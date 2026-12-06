@@ -34,10 +34,12 @@ CURVATURE_EDGE_TOL = 1e-9  # numerical noise at the reachable edge is normalised
 FLOAT32_EDGE_ULPS = 2  # float32 steps at each end -- an edge angle sent or read as an mcu-link f32
 _TOP = {"schema", "chassis_model", "wheel_counts", "wheel_radius", "steering_map", "wheel_rate_limit",
         "steering_control", "teleop_speed_limit", "encoder_jump_limit"}
-_OPTIONAL = {"chassis_model", "lift"}  # lift: absent or null is the provisional section (lift multi-turn plan 2.7)
+_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign"}  # lift: absent or null is the provisional section (lift
+# multi-turn plan 2.7); wheel_duty_sign: absent is (+1, +1) (teleop degraded parts plan 2.2)
 FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
-_STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad")
+_STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad",
+                     "command_margin_rad")
 _PROV_KEYS = {"source", "measured", "until"}
 
 
@@ -142,6 +144,19 @@ class RealVehicleConfig:
     teleop_speed_limit_mps: float = 0.0  # teleop cap without SLAM, judged on encoder speed (truth audit 3a)
     enc_jump_rad_s: float = 0.0  # the firmware's wheel-encoder bound: jump, physical maximum (2026-12-02 bench)
     lift: LiftConfig = field(default_factory=lambda: lift_from_mapping(None))  # in the calibration id (plan 2.7)
+    # the wheels' duty_sign (L, R), the firmware's and the teleop's polarity check's one source (teleop degraded parts
+    # plan 2.2/2.8); in the calibration id only when it is not the old default (+1, +1), so ids made before it existed
+    # stay what they were and a changed driving direction changes the id
+    wheel_duty_sign: tuple[int, int] = (1, 1)
+
+    @property
+    def command_curvature_range(self) -> tuple[float, float]:
+        """The curvatures a command may ask for: the steering map's ends drawn in by ``command_margin_rad`` on q, so a
+        target never sits on the joint limit the firmware latches STEER_OUT_OF_RANGE beyond (one KTH count past it,
+        transport plan PR-a, ws1 job 24830). The map's own range stays the physical one the measurements read."""
+        lo, hi = self.steering.angle_range
+        m = float(self.steering_control["command_margin_rad"])
+        return self.steering.curvature(lo + m), self.steering.curvature(hi - m)
 
     @property
     def enc_gap_max_us(self) -> int:
@@ -162,6 +177,7 @@ class RealVehicleConfig:
             "steering": {"kind": self.steering.kind, "angles_rad": list(self.steering.angles_rad),
                          "curvatures_inv_m": list(self.steering.curvatures_inv_m)},
             "lift": self.lift.section,
+            **({} if self.wheel_duty_sign == (1, 1) else {"wheel_duty_sign": list(self.wheel_duty_sign)}),
         }
 
 
@@ -219,6 +235,11 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     if not isinstance(sc, dict) or set(sc) != {*_STEERING_CONTROL, "provenance"}:
         raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance")
     control = {k: _positive(sc[k], f"steering_control.{k}") for k in _STEERING_CONTROL}
+    q_lo, q_hi = steering.angle_range
+    q_straight = steering.angle(0.0)  # a table need not put straight ahead at q = 0 (Codex transport round 30 P2)
+    margin = control["command_margin_rad"]
+    if q_straight is None or not q_lo + margin < q_straight < q_hi - margin:
+        raise ValueError("steering_control.command_margin_rad must leave both sides of straight ahead")
     prov["steering_control"] = _provenance(sc, "steering_control")
     tl = data["teleop_speed_limit"]
     if not isinstance(tl, dict) or set(tl) != {"mps", "provenance"}:
@@ -249,12 +270,22 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     if min(sides) <= rate:
         raise ValueError("encoder_jump_limit must be above wheel_rate_limit.rad_s (a commanded speed is no jump)")
     lift = lift_from_mapping(data.get("lift"))
+    duty_sign = (1, 1)
+    if "wheel_duty_sign" in data:
+        ds = data["wheel_duty_sign"]
+        if not isinstance(ds, dict) or set(ds) != {"left", "right", "provenance"}:
+            raise ValueError("wheel_duty_sign must hold left, right and provenance")
+        for side in ("left", "right"):
+            if isinstance(ds[side], bool) or ds[side] not in (1, -1):
+                raise ValueError(f"wheel_duty_sign.{side} must be 1 or -1")
+        duty_sign = (int(ds["left"]), int(ds["right"]))
+        prov["wheel_duty_sign"] = _provenance(ds, "wheel_duty_sign")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
-                                jump, lift)
+                                jump, lift, duty_sign)
     if partial.enc_gap_max_us < 2000:
         raise ValueError("encoder_jump_limit.rad_s: the read-gap limit it gives is under 2 ms")
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
-                             _calibration_id(partial.resolved_values()), control, teleop, jump, lift)
+                             _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign)
 
 
 def chassis_path_from(path: str | Path, data) -> Path:

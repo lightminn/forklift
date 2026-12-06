@@ -1,0 +1,727 @@
+# ⑩b-2/3 — open B, C and C_reverse missions on the real truck (2026-12-06, 20th edition)
+
+## Purpose
+
+Lead assignment 2026-12-06: make B (approach only), C (insert) and C_reverse submittable and attemptable on the real
+truck. The recognition feed (#758) and the attempt bundle (#763) are now in.
+
+## Sources
+
+- Design: `docs/design/2026-12-04-real-recognition-bc.md`, 11th edition (sections 4.2–4.5, 5.1–5.3, 9).
+- Wiring plan: `docs/plans/2026-12-04-p8b-real-b-wiring.md`, section 2.3.
+
+## Base
+
+This plan maps the design onto main f1503d45 *after* the pipeline's PR-a (`feat/real-transport-pra`), which merges
+first.
+
+## Rule applied
+
+User rule 2026-12-05: a nominal or evidence shortfall gives a warning and a record, and the scenario goes on. Only the
+stopping protections refuse.
+
+The lead's list of what stays: fork gap, physical judgements, the `c_region` restart and the operator's ID choice.
+
+## Edition 2 changes
+
+Codex round 1 (P1 ×6, P2 ×7, P3 ×2) changed edition 2:
+- per-write checks without a P4 claim;
+- operator binding independent of bypasses;
+- a continuous range hull;
+- a C approach grid that keeps the target;
+- depth bounds before adoption;
+- C opened only together with its physical gates.
+
+## 0. What the code has today (f1503d45)
+
+### Approach-only missions
+
+Nothing plans or ends an approach-only mission:
+- `plan_transport` plans every stage and fails as a whole (`pallet_mission.py` 1878–2150).
+- `real_option_refusal` needs `mission_stages == S10A_STAGES` and a speed for each (`real_autonomy.py` 508–520).
+- `_install_mission_plan` reads `paths["transport"]` unconditionally (`core.py` 4809).
+- The real loop ignores `arrive().stop` (`real_loop.py` 2871–2875). It ends missions only through
+  `commands.terminate`.
+- The planned normal end of an operating mission is `recovery_required / s10_lifted`.
+
+### Start pose
+
+One tape start (`start_rear`, `START_TOL_M` 0.10 m / 5°) is judged at:
+- the submit (`_operating_submit_refusal` 2590, before the list, plus `placement_refusal` per pallet 2604);
+- the preparation (`not_at_start` 2718);
+- the ARM send (3474);
+- the first moving DRIVE's first byte and continuations (`_off_start(self._rear_now)`, 3537–3539).
+
+### Case A checks
+
+`_case_a_started` at adoption (`real_run.py` 1339) refuses:
+- a missing approach or insert path;
+- any reverse;
+- a path outside the 0.10 m corridor from `start_rear` to the rear-axle position of the insert end
+  (`check_pallet_pose` minus the insert offset; `real_case_a.py` 46–75).
+
+### Docking
+
+- The known-pallet path waits for a D5 first frame (`core.py` 2013–2075).
+- The bypass occupancy exemption opens only under `d5_bypassed`.
+- The docking grid is used on the approach's final straight whenever a mission has a target (`real_assembly.py`
+  228–244, `pallet_mission.py` 1993–2042).
+- The real preparation grid already suppresses returns around the registered pallet (`real_layer.py` 591–609).
+- `pocket_check` is in `REQUIRED_ON`.
+
+### Fork trial
+
+- `fork_trial.lateral_fits` and `max_reach_m` are not called on the real path.
+- `config/real/bundled_pallet_measurements.yaml` has `fork_trial: null` (measurement ⑨-2).
+- The reason strings `insert_start_misaligned`, `insert_fit_bound` and `past_forward_limit` exist only in documents
+  and tools.
+
+### P4 and the handoff
+
+- Real runs open the transport without a claim (`tools/real_autonomy.py` 296), so `ownership` is None.
+- Nothing writes `b_handoff.json` or sets `send_verify`.
+- The gate refuses a verify hook without a claim (`send:verify_without_claim`, `real_loop.py` 3648–3652).
+
+### Operator start
+
+The operator start is skipped entirely while `operator_start` is bypassed (`real_loop.py` 2728).
+
+### Recognition C
+
+- The worker's C branch exists (`Handoff`, `c_decide`, C `commit_check`).
+- `Recognition.request` and `register` refuse C (`recognition_stage_not_ready`).
+- `submit_refusal` and the loop's second defence refuse B and C (`recognition_mission_not_ready`).
+- `recognition_cases_approved()` is False.
+
+## 1. Decisions
+
+### 1. Approval becomes a warning
+
+- `recognition_mission_not_ready` and the second defence go away.
+- `recognition_cases_approved()` stays as a record check, but its False adds the warning `evidence_pending` to the
+  submit and the mission record instead of closing anything.
+- The section 6 evidence (recognition record item, C4/C9 `approved_cases`) is what later clears that warning (⑩b-4).
+
+### 2. Handoff without P4 is in memory; the per-write checks run either way
+
+- **Without a claim.** The handoff lives in the loop with the warning `handoff_not_durable`. A restart loses it, and
+  the operator starts again from B.
+  - **This amends design 4.5's durable-only rule** for runs without P4. A same-process handoff is allowed; the stand
+    continuity (`stand_since_ns`, an unbroken stop window from the B end through the rearm, any wait and C's first
+    drive) is what proves the pose, never an endpoint comparison alone.
+- **With a claim.** The row is written with `write_beside` and the gates read the durable copy (design 4.5).
+- **The per-write identity checks run with or without a claim** (Codex P1-1).
+  - The autonomy gate gets a loop-side hook, `_recognition_write_check(frame)`. It is called inside `check()` for
+    every ARM and first-moving-DRIVE piece (first and continuation) of a B/C mission, after the existing verdict
+    passed. It is not tied to P4.
+  - It refuses as an alarm when any of these fails:
+    - camera token valid: a non-blocking read of an immutable `(token, valid_until_ns, invalid)` tuple that the
+      ring publishes, never the ring lock;
+    - `handoff_gen` current (C);
+    - `reloc_key` and mount unchanged;
+    - the first-drive watch (odometry, lift and STATE continuity within the stop window's tolerance; reason
+      `stop_ended`);
+    - the SLAM hold still valid, independent of the `slam` bypass (`hold_expired`);
+    - the frozen face's range and direction verdict (`b_gate` / C range check) re-judged with the current correction
+      (`range_changed`).
+  - **Order inside the hook.** Geometry first, then the camera token **last**: the lock-free loss state is re-read
+    after the geometry, and the token's `valid_until_ns` is judged against the latest permitted write time of that
+    piece, not the hook's start. `final_check` does not read the token, so the hook has to (Codex round 6 P1-2).
+    - for C with a claim, also `GuardResult.beside` under the same lock.
+  - A pass re-runs `final_check` on a fresh clock, as the P4 verify does.
+  - The refusal latch `_handoff_refusal` keeps every later ARM/DRIVE of that mission refused until DISARM is
+    confirmed (wiring plan 2.3).
+  - No second moving frame goes before the first one is applied, judged as follows:
+    - a mission-scoped first-DRIVE acknowledgement is kept: the sequence the STATE names as applied (`OutputBook`
+      exact confirmation), with the MCU boot and the arm generation;
+    - a fresh STATE measured after that arrives before the frame's expiry;
+    - the STATEs in between are continuous and within the displacement tolerance;
+    - the write completing alone does not count, since it already sets `_moved_for` (`real_loop.py` 3740–3744).
+
+    - **The watch is frozen at the first byte** (Codex round 7 P2-1). An in-flight nonzero DRIVE closes the ordinary
+      `_still()` window before the MCU can acknowledge, so the baseline pose and lift are frozen then. That sequence
+      is tracked through its continuations, and later STATEs are judged against the frozen baseline, not the live
+      stand window.
+
+    No such STATE before the expiry gives `stop_ended`. If a zero-wheel HOLD or a safety stop supersedes the first
+    DRIVE before the proof arrives, the start attempt ends (`first_drive_unproven`, a mission end, no retry inside the
+    mission). Command settle after an expiry or replacement does not count (Codex round 6 P2-1). A truncated frame is
+    discarded by the transport's existing poison, and DISARM is never blocked.
+  - A partly written first frame is not completed after a refusal.
+- **At submit and preparation** the section 4.3 checks are explicit: stop window, range, mount, reloc, token.
+
+### 3. Policy names warn; physical checks stay
+
+- `b_reverse`, the `C_reverse` approval name and the missing C5 union-corridor evidence become warnings
+  (`b_reverse`, `case_reverse_unapproved`, `c5_unverified`).
+- What still protects a reverse or any motion is unchanged: the drive permission's stop arc, new occupancy, unknown
+  cells (`drive_permission.py` 984–1006, `real_layer.py` 488–512), fork clearance and zone control. The planner's grid
+  alone does not justify a reverse, because it does not treat unknown cells as obstacles.
+
+### 4. Operator choice is bound per mission
+
+Codex P1-2.
+- A B or C submit needs the operator start whether or not `operator_start` is bypassed. An earlier or pending bypass
+  does not skip it.
+- The confirmation binds `register_serial`, pallet, registration revision, stop window, lease and `reloc_key`.
+- B consumes scope `approach`, C scope `insert`. A B confirmation never starts a C.
+- A C confirmation also carries the `c_region` shown on screen, frozen into the mission.
+
+### 5. Still refusals or stops
+
+- **Pre-insert geometry:** fork clearance against the range hull (`b_fork_clearance`), and the C approach clearance
+  on the grown footprint.
+- **Transition and insert:** `lateral_fits` at the approach → insert transition (`insert_start_misaligned`), at the
+  first insert write and on every insert piece (`insert_fit_bound`), and `insert_yaw_bound`.
+- **Depth:**
+  - `past_forward_limit` and `depth_unknown` are judged before adoption, at the transition and at the first insert
+    write, from the **independent** reach calculation. The nominal model's output is not used, because it leaves the
+    reach unset when support fails.
+  - `short_of_lift_minimum` is judged at the settled pre-lift check. A predicted shortfall is the warning
+    `support_short_predicted` (Codex round 6 P2-4).
+- **Fork trial:** a measured fork trial that says the blades do not fit refuses. A null trial uses the nominal fork
+  geometry with `fork_trial_nominal` and the 0.06 m/s insert cap (7a).
+- **Hold:** valid at the transition, at the first insert write and during the insert (`hold_expired_before_insert`).
+- **Region and identity:** `c_region_exceeded` ends the mission and sends the operator back to B; also
+  `parent_invalid`, the camera token, `reloc_key`, the mount and `stop_ended`.
+
+### 6. Warnings and records
+
+- **11th edition list:** `d7_budget`, `hold_budget` (predicted), `correction_moved` for B and C, `parent_moved`,
+  `path_end_latency_bound`, `b_too_close`.
+- **Added by this plan:** `evidence_pending`, `handoff_not_durable`, `b_reverse`, `case_reverse_unapproved`,
+  `c5_unverified`.
+- **Each warning feeds the physical judgement where it has a value** (Codex P2-4):
+  - **`correction_moved`.** It no longer refuses the C commit (11th edition 4.3). Its per-component drift goes into
+    the `fork_trial` lateral, along and yaw terms and into `max_reach_m`.
+  - **Actual hold exceedance stops a B/C mission.** This amends design 5.3: the substitute-pose continuation of the
+    approach is not built here, which is the simpler, stopping side. A valid hold stays mandatory for insertion.
+    - The existing `_ready` check sits inside `if "slam" not in bypass` (`real_autonomy.py` 639, 669–680; PR-a
+      685–696), so for B/C missions the hold validity is judged **outside the `slam` bypass**.
+    - It is judged in control (wheels zero, mission ended `hold_expired`).
+    - It is also judged in the shared transmit judgement for **every** moving DRIVE piece of a B/C mission, later
+      frames and continuations included, not only the ARM and first frame of decision 2 (`real_loop.py` 3430–3433,
+      3486–3487; Codex round 4).
+    - `hold_budget` is the predicted warning only (Codex round 3 P1-1).
+  - **`path_end_latency_bound`.** Recorded only when the confirmed path's end limit alone is short. A short stop arc
+    moves the approach end back and re-checks. Occupied or unknown cells follow the existing stop.
+
+### 7. Operation, entry points and visibility
+
+- **Operator and zone.** An operator on site watches the zone with the stop at hand from the B observation through the
+  C insertion (design 4.2 zone control). B and C each take their own operator confirmation (decision 4). Any intrusion
+  or loss of supervision restarts from B.
+- **Entry points.**
+  - #763 already lets recognize and register run with `evidence_pending`.
+  - ⑩b-3a opens C recognize and register the same way, keeping the identity and physical registration gates.
+  - Each PR tests its entry points with the approval evidence absent.
+- **Visibility.** Every new warning and refusal of this plan gets a console text (`realrecognition.js` `WARN_TEXT`,
+  `profile.js`) and the recovery action ("B부터", "재위치추정 뒤 B"). It is shown on the live panel and kept in the
+  mission record. There is no approval gate for advisory warnings.
+
+### 7a. Unmeasured inputs: nominal values with a warning (lead 2026-12-06)
+
+This follows the user's 2026-12-05 decision for unmeasured LiDAR mount and chassis dimensions: use the nominal value,
+warn, and proceed.
+
+- **Camera mount.**
+  - With `mount.base_from_optical: null`, recognition no longer stays off. It uses the model's nominal mount: the
+    measured-chassis carriage mount `carriage_low_measured`, base_link (0.619, 0, 0.27) m with a 0.10 rad down tilt,
+    from the near-field mount study (`sim/isaac/perception_adapter.py` 78). It is valid at lift 0.
+  - The mount is copied into `config/real/depth.yaml` as `mount.nominal` with that provenance.
+  - Every observation, registration and mission record carries the warning `mount_unmeasured`, and the console shows
+    it with the action "카메라 마운트 측정".
+  - `mount_from_depth()` takes the nominal only when the measured one is null. A measured mount always wins.
+- **Fork trial.**
+  - With `fork_trial: null`, C is not refused. The lateral fit is computed from the nominal fork geometry
+    (`dls08_measured`: spacing 0.3725 m, blade width 0.055 m, thickness 0.025 m, centre height 0.04 m) against the
+    pallet's pocket walls.
+  - The run gets the warning `fork_trial_nominal`, and the insert speed is capped at 0.06 m/s, as with the
+    pocket-evidence shortfall decision.
+  - A measured `fork_trial` whose fit says the blades do not fit still refuses (physical judgement).
+  - **Open:** the pocket wall positions of the bundled pallet have no measured or estimated value
+    (`front_row_walls_cm` / face leg widths null; `tools/bundled_pallet_model.py` `ESTIMATES_CM` has none). Until the
+    lead decides how to get them (asked 2026-12-06), C stops right before the insert with `fork_fit_unknown`. B, C
+    observation, registration and the C approach run.
+- **Full transport.** Operating C stops at the lift for now. When the pipeline's PR-c turns on operating full
+  transport, B and C open with it through the same option. No separate gate for B/C.
+
+### 8. Error inputs, frames and units
+
+- **Error inputs.** Each C physical input has a named producer:
+  - `e_along`, `e_lat` and the stop error: `config/real/s10a.yaml` budget and the vehicle config;
+  - `recognition_c`: `recognition_bundled.yaml`;
+  - drift: the measured projection difference (4.3);
+  - relative yaw: the measured relative pose;
+  - the blades and usable depth: `bundled_pallet_measurements.yaml`.
+
+  An unmeasured mount or fork trial uses the nominal value with its warning (7a). Any other missing or invalid
+  value refuses the action it guards (`depth_unknown`, `fork_fit_unknown`), never a silent default.
+  The reverse travel's odometry error is included in the along term.
+- **Frames.**
+  - Recognition gives the front face in `base_link`. The registration and planner use the pallet centre in the map
+    (face + `deck_depth_m / 2` along the insertion, the #739 convention).
+  - C's fit and insert end use the face in odometry, relative to the truck.
+  - `b_face_base` is converted to odometry at the arrival tick and carried by odometry to the settled pose.
+  - A map-only correction at the hold release does not touch it.
+  - If the odometry between is not continuous, the handoff is discarded.
+  - Yaw is in radians everywhere except the `fork_trial` degree arguments, converted at the call.
+  - The conversions are owned by `real_recognition` (face → registration) and the C gate module (face → odometry
+    relative).
+
+## 2. PR split
+
+Each PR touches the mission core and runner, so each needs the runs29 replay gate. That gate is labelled as the
+shared simulator boundary regression, with recognition off. The operating behaviour of A and the B/C entry points are
+checked separately in the operating rig and HIL.
+
+Isaac smoke, if needed, is submitted without asking; the job number goes to the lead.
+
+### ⑩b-2 — B approach-only mission and handoff (opens B on the real truck)
+
+- **Kind per request.**
+  - At submit, each request resolves its kind (A / B / C) from the pallet's registration origin before any start
+    check.
+  - The kind and `mission_start_rear` are frozen into `FrozenSubmit` and carried to the preparation, the ARM and the
+    first moving DRIVE:
+    - A: the tape start, in the map;
+    - B: `b_observe_rear`, in the map, with `START_TOL`;
+    - C: the handoff's `end_odom_rear`, compared **in odometry** against the current odometry rear with `D5_STILL`
+      at every gate, so a correction change does not move it (Codex round 2 new P2-1).
+  - The preparation's first tick freezes the kind before its start check. Today `not_at_start` (2717) runs before
+    `freeze_submit` (2747); the order is swapped for a recognition origin.
+  - `placement_refusal` and `_case_a_started` run for A only. A stays byte for byte.
+  - The run-option check (`real_option_refusal`) stays the run's. A per-submit stage check accepts `("approach",)`
+    for B.
+  - B's stages and geometry are installed at adoption, after the baseline restore.
+- **Plan the approach only.**
+  - A new planner job, `plan_approach`, runs the approach search plus the straight of `plan_transport` and nothing
+    after it.
+  - `approach_gap_m = c_stop_distance_m − lens_to_fork_tip_m`.
+  - The straight is `min(alignment_straight_m, d_now − c_stop_distance_m − 0.10)`, floored at `b_min_straight_m`
+    (0.30 m). A shorter result is planned at the floor with the warning `b_too_close`, and its reverse is warned as
+    `b_reverse`.
+  - **This amends design 4.4's forward-only B.** It only happens below d_now 1.20 m, which a valid B start never
+    reaches. The reverse still runs under the drive permission's stop arc, and zone control covers the swept area.
+  - `known_pallet_request` takes the job by kind. `_install_mission_plan` installs `("approach",)` for B without
+    reading transport.
+- **Range hull** (Codex P1-3).
+  - The target obstacle for B is a conservative hull of the pallet footprint over the continuous range. In the range
+    frame it is the Minkowski sum of the position box with the footprint swept over the yaw interval.
+  - The sweep samples every 1° and adds the chord sagitta `r·(1 − cos(Δψ/2))` of the farthest corner.
+  - The same hull is used for the whole approach's collision check and for the end-point fork clearance of both blades
+    (`b_fork_clearance`: tip-to-hull < `stop_error_m + 0.05` refuses adoption).
+  - No D5 first frame, exemption or docking grid in B. B takes the no-D5 branch explicitly (`pocket_check` is not
+    asked for B), and A's `REQUIRED_ON` is unchanged.
+  - **Physical containment rests on the placement, not on the candidate or the LiDAR.**
+    - The pallet is placed by the operator inside the range marked on the floor: the ⑧ `recognition_range`, taped
+      like A's placement. The operator's B confirmation states it.
+    - The hull is drawn from that placement range, so a detector bias does not move it.
+    - **Map-to-truck error enters the clearance** (Codex round 7 P1). The hull is a map-frame bound tested against
+      the estimated truck pose, so the B fork clearance and the swept-path clearance add up these errors:
+      - the tape placement tolerance;
+      - the localization error bound, `slam_pose_error_m` / `_rad`. #700 measured it in simulation only, so on the
+        real truck it is a planning value with the warning `slam_bound_unqualified` until a site measurement exists;
+      - the B cross-track bound over the **whole path**, not the arrival tolerance (below);
+      - the braking (stop arc) error.
+
+      A missing value refuses adoption (`clearance_unknown`).
+    - **B path-following stop** (Codex round 8 P1-2, round 9 P1-3).
+      - The mission tracker tolerates up to 0.35 m of cross-track error before declaring off-path (`core.py` 4768,
+        `path_tracking.py` 571). That bound is for the rear axle only.
+      - B uses its own bounds: cross-track `b_cross_track_max_m` (provisional 0.10 m) and heading relative to the
+        local path `b_heading_max_rad` (provisional 5°). Beyond either, the mission stops with `b_off_path`.
+      - The swept clearance check over the planned path grows both blades' footprints by the cross-track bound and the
+        outer blade corner swung by the heading bound.
+      - Both blades are then **swept through the full stop**, as `DrivePermission` sweeps its footprint
+        (`drive_permission.py` 874). The sweep covers the outstanding DRIVE lifetime and the STATE age at nonzero
+        steering, then the deceleration along the curved arc.
+      - A scalar braking distance is not used, because a blade corner travels farther than the rear axle on a curve
+        (Codex round 10 P1-2).
+      - So a blade cannot enter the hull mid-curve or while braking, even with the rear axle on path.
+    - **B speed cap = A's supervised cap.** While the localization bound is unqualified, B's commands are capped at
+      command output by the same effective cap as A's `d5_pocket` bypass (0.06 m/s default, `real_loop.py` 1238).
+      The cap limits the command; it does not bound the motion.
+    - **The sweep uses the conservative possible-motion bound, not the cap** (Codex round 11 P1).
+      - The real loop's `_possible_motion()` (`core.py` 7383) includes the encoder speed bound and the outputs that can
+        still act. The confirmed sweep is drawn with that bound.
+      - During execution, each moving write (first piece and continuations) runs **one conservative sweep** for
+        the exact frame being written, against the hull **and** the operator-confirmed area. It covers the
+        steering transition the MCU slews independently of the wheel speed (`firmware/core/src/drive.c` 2602;
+        Codex round 13 P1):
+        - speed: the larger of `_possible_motion()`'s residual bound and the candidate frame's speed;
+        - steering: every angle in the interval spanned by:
+          - the measured steering;
+          - the candidate frame's target;
+          - **every steering target written in this mission**, kept as the minimum and maximum.
+          - **seeded at ARM with the mechanical steering limits.** The MCU latches `steer_ref` from its own
+            steering measurement at ARM (`drive.c` 566, 1116) and slews only the reference (`drive.c` 2620). The
+            physical angle follows through a PI loop with no enforced rate, and the host never sees the latched value.
+            No qualified bound on the ARM-time angle exists, so the seed is the full mechanical range, plus the arming
+            zero's target (Codex rounds 16–18).
+            - At B's 0.06 m/s cap the stopping distance is a few centimetres, so the full-range sweep adds little.
+            - A STATE field for the latched reference would narrow this later. That is a protocol change, outside
+              this plan.
+
+          The MCU's internal `steer_ref` can still be travelling back from a superseded target that `OutputBook`
+          dropped on the replacement's acknowledgement (`drive.c` 2620, `output_book.py` 62). STATE reports only the
+          measured angle, so no sample proves the reference settled; three in-tolerance samples span 20 ms, in which
+          the reference moves only about 0.01 rad at 0.5 rad/s (`board_config.c` 67). The extremes are therefore kept
+          until DISARM is confirmed, and never cleared earlier (Codex round 14 P1, round 15). A B mission is short and
+          slow, so this conservative interval costs little.
+        - both blades swept through the full stop at that speed over that steering interval.
+
+        `_possible_motion()` alone does not hold the candidate frame (`real_loop.py` 3343).
+      - If the sweep intersects the hull or leaves the confirmed area, that DRIVE is not sent, the wheels go to zero
+        and the mission ends (`b_sweep_bound`; Codex round 12).
+      - **On a refused continuation** the mission reason stays `b_sweep_bound` ahead of `link_stuck`, as the transmit
+        gate keeps the ownership and verify-hook causes (`real_loop.py` 3688). The transport resync and DISARM run as
+        today (Codex round 13 P2).
+    - **Localization follows A's existing practice.** No site-qualified SLAM pose error exists for any real mission:
+      `config/real/depth.yaml` `pocket.error.slam_m: null`, and A's D5 runs only under the operator-confirmed
+      `d5_pocket` bypass.
+      - B uses the same footing. The planning value goes into the clearance with the warning
+        `slam_bound_unqualified`.
+      - The operator's B confirmation shows the hull, the stand point and the swept area. That geometry is frozen
+        with the confirmation (decision 4).
+      - `slam_bound_unqualified` is shown as a warning on that **existing** start-confirmation screen. It adds no
+        button, step or re-entry (lead 2026-12-06).
+      - **Before confirmation.** The confirmation shows a conservative envelope computed without the planner: the
+        `b_observe_rear` start tolerance to the stand point, grown by the B bounds.
+      - **At adoption.** The adopted plan's stand and swept area must lie inside the confirmed geometry.
+      - **If it does not** (`b_plan_changed`; Codex round 10 P2-2, round 11 P2):
+        - the mission ends without ARM;
+        - the console shows the adopted plan as a versioned no-ARM preview (plan hash);
+        - the operator's next confirmation binds that preview hash, and the next submit's adoption is accepted when it
+          lies inside the envelope or that confirmed preview.
+      - The operator on site with the stop (decision 7) is the remaining physical layer, as for A today.
+      - A live depth guard is not added: the camera mount is unmeasured (`mount.base_from_optical: null`) and it would
+        be a new subsystem outside the design (Codex round 9 P1-1/P1-2/P2 concern that guard). When the site
+        measurement of `slam_m` exists, the warning clears.
+    - B has no exemption, so the pallet's scan returns stay in the live drive permission. That is extra protection
+      only: a 2D scan plane can pass over structure at fork height (`obstacle_grid.py` 622), so it is not the hard
+      bound (Codex round 6 P1-1).
+- **Normal end** (Codex P2-2).
+  - B skips the insert run-time check.
+  - On the arrival tick, `core.arrive` (approach-only) transitions to `approach_stopped`. The loop then:
+    - takes a stop decision in the same tick, so no new motion is output and a pending moving frame's continuation
+      is refused;
+    - terminates `done / approach_only_done` once;
+    - takes the existing collect → latch → DISARM, with the hold release where the existing collect does it. That
+      release may come before the latch (`real_loop.py` 3155–3173).
+  - `b_face_base` is taken on the arrival tick and kept in the same `base_link` frame as the settled `end_odom_rear`.
+    It is dropped if pose or odometry continuity breaks before the handoff.
+- **Handoff** (Codex P2-3).
+  - The first tick with **both** `_disarm_confirmed()` and the hold released, in either order, and the stand open
+    builds the row
+    `{run_id, pallet_id, b_register_serial, b_candidate_id, end_odom_rear, b_face_base, b_openings_through,
+    stand_since_ns, reloc_key, odom_gen, handoff_gen, t}`.
+  - With a claim, the row is published only after the P4 writer's success notice whose `handoff_gen` is still
+    current. Without a claim, it is published in memory with `handoff_not_durable`.
+  - Invalidation bumps `handoff_gen` and clears the copy in that tick, then writes `{"cleared": true}` when a claim
+    exists. Triggers: an A registration, a field recovery, a new B registration, a link loss.
+  - A B that ended through `relocalize` (hold exceeded) leaves no handoff. The operator gets a warning, relocalizes
+    and observes B again.
+- **Consumption.**
+  - A C submit binds the C registration it consumes to its mission id.
+  - Once a C mission has a complete first moving frame, that B handoff is consumed. A later C needs a new B.
+- **Opening B.**
+  - `submit_refusal` no longer returns `recognition_mission_not_ready` for B. The second defence becomes
+    stage-specific (C is still closed in ⑩b-2).
+  - `evidence_pending` is added.
+  - The operator binding follows decision 4.
+  - The per-write check follows decision 2.
+
+### ⑩b-3a — C observe, register and no-drive preparation (C submit still closed)
+
+- **C recognize.** Opens only on a valid handoff:
+  - same `reloc_key` and `odom_gen`;
+  - the stand unbroken since `stand_since_ns`;
+  - odometry within `D5_STILL` of `end_odom_rear`;
+  - no other registration since;
+  - B had `b_openings_through`.
+
+  A move gives the warning `parent_moved`, clears the handoff and sends the operator back to B.
+- **C observation details.**
+  - The window is centred on `b_face_base` (`c_decide`, `Setup.n_c` frames).
+  - Statuses are `c_result | c_unresolved | c_ambiguous`.
+  - The range re-check is done on the chosen face only.
+- **C register.**
+  - Stage C, with `parent_serial` = the handoff's B serial and scope `insert`.
+  - The handoff and the B serial are checked again at register.
+  - Replacing a C is allowed when it is not submitted yet, or when its mission ended before its first moving frame
+    was complete (design 4.5; Codex round 2 new P2-2). Both cases check the same parent, `handoff_gen` and unbroken
+    stand.
+- **Nominal budget.** `fork_trial` with the per-component drift. A nominal `d7_budget` miss warns.
+- **`c_region`.** Fixed at registration: the pallet pose error plus a raster margin, bound to `register_serial`. It is
+  shown on the confirmation screen and frozen into the mission (decision 4).
+- **C preparation runs, C submit still refused.** The C preparation (planning only, no ARM) runs in the rig to test
+  the plan and grid. A C submit stays refused with `c_mission_not_open` until ⑩b-3b. No drive path exists between the
+  two PRs (Codex P1-6).
+
+### ⑩b-3b — C mission with its physical gates (opens C and C_reverse)
+
+- **Mission.**
+  - It is the known-pallet mission, operating = stop at lift (`recovery_required / s10_lifted`).
+  - PR-a's full transport is HIL-only and is not opened on the real truck here (Codex P2-6).
+  - Start reference: the handoff.
+  - Alignment straight: `c_alignment_straight_m`, 0.50 m.
+  - The approach end is pushed back by `max(0.10, recognition_c.along + drift.along + e_along + stop_error)`.
+  - Adoption checks both blade corners at the final planned pose against the grown footprint.
+  - **Path-end slack.** The production path passes the path-end slack only when a D5 pocket check exists
+    (`core.py` 2123). B and C get the same preparation and runtime path-end rules through their own branch, so they
+    do not hold short at a standstill (the 11 mm case, `core.py` 7405). Arrival is tested through the normal operating
+    loop, not only a rig call (Codex round 6 P2-3).
+  - A reverse warns `case_reverse_unapproved`.
+  - `hold_budget` is predicted and warned. The straight is shortened toward 0.30 m first when the insert would pass
+    the hold.
+- **Grid** (Codex P1-4).
+  - The whole C approach, search and final straight, is checked on a grid that keeps the target's returns plus the
+    grown footprint: face error + `e_lat` + yaw + stop margin. It does not use the existing docking grid or the D5
+    exemption.
+  - Insert and extract get their own stage grids.
+  - Zone control (design 4.2) applies from the B observation on.
+- **Transition.**
+  - **Definitions.**
+    - The footprint is the pallet's (registered outline).
+    - `c_region` is bound to `register_serial` and to the grid rules at registration.
+    - Its margin is derived from the production rasterizer itself. The pallet outline at the worst-case pose error and
+      the oldest scan that can still contribute an occupied mark goes through the rasterizer's range and yaw
+      inflation and radius rounding. "Oldest" here is up to `occupied_max_age_s`, not the live freshness check's
+      newest scan (Codex round 7 P2-2). The
+      region must contain every cell the rasterizer would mark, under the exemption's all-four-corners rule
+      (`obstacle_grid.py` 780, `real_layer.py` 81; Codex round 6 P2-2).
+  - **The check.** At the approach end, still in `approach`, the current projected footprint plus raster margin must
+    lie inside the frozen `c_region`. This judges the footprint itself, not the exemption key match of
+    `real_layer.py` 470–486.
+  - Right before the first insert byte, the check is repeated together with the scan age and the exemption
+    snapshot's generation.
+  - **If the footprint is outside before the transition:** the mission ends `cancelled / c_region_exceeded` with cargo
+    still free, and the operator goes back to B.
+  - **If it is inside:** the transition happens, the wheels stay at zero, and the loop waits for the new path and the
+    exemption snapshot. The same check runs again right before the first real insert write.
+  - **Failing the second check** (after the transition) refuses the insert write and takes the existing path for an
+    insert-phase end: `recovery_required / c_region_exceeded`, with the field recovery, the operator's check and the
+    P4 record handling as today.
+    - A zero-byte shortcut back to free cargo is not built. The arrival does not prove the approach commands settled,
+      and `cargo.observe()` sets `pocket_entered` after the transition even on zero-wheel frames (Codex round 3 P1-2,
+      P2-3: `path_tracking.py` 697–705, `cargo.py` 91–123, `real_loop.py` 609–656).
+    - After the recovery the operator goes back to B.
+  - The exemption is cleared on leaving insert and on every end.
+- **Depth and fit** (Codex P1-5).
+  - At adoption, an independent `FitResult` uses the reach bound `max_reach_m`, with along = recognition + drift +
+    `e_along` + stop tolerance, the yaw bound and the front-face lateral offset bound. The depth-line requirement comes
+    from the same bound.
+  - `past_forward_limit` and `depth_unknown` refuse the adoption. The same values are checked again at the
+    transition and right before the first insert write.
+  - A predicted minimum support below the lift floor gives the warning `support_short_predicted`. The hard
+    `short_of_lift_minimum` is judged at the settled pre-lift check (design 5.3): the insertion is attempted and the
+    lift is withheld.
+  - `lateral_fits` is checked at both yaw ends at the transition, at the first insert write and on every insert piece,
+    partial writes included.
+  - The lift is entered only after the settled stop's minimum-support check.
+  - Any required value that cannot be computed blocks that action.
+- **Insert end.**
+  - C uses its own insert-protection branch, so `pocket_check_missing_at_insert` / `pocket_missing` do not apply to C
+    and no fake `pocket["check"]` is filled.
+  - The end is judged on the pose relative to `face_odom`, keeping the command-settle and stand wait of
+    `_real_insert_end`.
+  - The arrival yaw room comes from D7. If it is None or ≤ 0, the warning is `d7_budget` and the default 0.02 rad
+    applies.
+- **Opening C.** C and C_reverse submits open, with `evidence_pending`.
+
+## 3. Tests (written first, per PR)
+
+### ⑩b-2: B from the operating entry to a rearmable handoff
+
+- **Operating rig: start and kind.**
+  - Kind resolution at submit; A unchanged at all four gates.
+  - B accepted at `b_observe_rear` and refused 0.11 m off at each gate.
+  - `placement_refusal` and `_case_a_started` not called for B.
+- **Operating rig: operator binding.**
+  - A B submit needs `approach` with `operator_start` bypassed, pending bypass or none.
+  - A same-pose re-registration needs a new confirmation.
+- **Operating rig: planning.**
+  - `plan_approach`: a transport failure no longer refuses B.
+  - Straights 0.60 m at 1.50 and 0.80 m at 2.00, neither reversing.
+  - Planner unit tests below the operating B floor of 1.50 m:
+    - 1.35 m gives 0.45 m;
+    - a synthetic 1.15 m gives 0.30 m with `b_too_close` and `b_reverse`.
+  - B's no-D5 approach reaches its end within the path-end stop limit through the operating loop, with the path-end
+    slack wired for B.
+- **Operating rig: range hull.**
+  - The hull covers a mid-yaw corner that the corner-pose union misses (the counterexample).
+  - `b_fork_clearance` refused.
+  - No D5 or docking grid for B.
+- **Operating rig: end.**
+  - Pending moving frame on the end tick: no continuation.
+  - `done / approach_only_done` collected once, then latch and fake DISARM confirmation.
+  - Hold release both immediate (before the latch) and deferred (after DISARM): in each case no handoff until both
+    conditions hold.
+  - Deferred or failed release; relocalize end gives no handoff.
+- **Operating rig: handoff.**
+  - With a fake claim: zero-byte retry, partial write, and a late write completion after invalidation does not
+    reopen.
+  - Without a claim: memory copy with `handoff_not_durable`.
+  - Invalidation by an A registration and by a new B.
+- **Operating rig: per-write check, with and without a claim.**
+  - Token invalidated between queue and write.
+  - First ARM with zero bytes, then the token goes invalid, then no write.
+  - Partial first DRIVE then refusal, then latch, then end.
+  - No second moving frame before the first is applied.
+  - `stop_ended` on odometry, lift or STATE gap.
+- **Frames.** A rotated map correction, a negative yaw and degree/radian inputs through face → registration.
+- **Handoff after arrival.**
+  - A small roll after arrival is carried to the settled pose.
+  - A map-only correction jump at the ordinary hold release, with continuous odometry and the same `reloc_key`, keeps
+    the handoff (the face is carried in odometry).
+  - A real odometry continuity break discards it (Codex round 6 P2-5).
+- **Range.** A correction change that moves the frozen face out of range between confirmation and the first DRIVE
+  refuses with `range_changed`.
+- **Console.** Each new warning and refusal has a text and an action.
+- **First DRIVE.**
+  - A HOLD supersedes the first DRIVE before its STATE proof, so the mission ends with `first_drive_unproven`.
+  - A healthy first DRIVE split across two ticks passes on the frozen watch.
+- **Clearance.**
+  - A pallet at the tape boundary under a biased but valid hold (the localization error at its bound) keeps the fork
+    clearance.
+  - A missing `slam_pose_error_m` gives `clearance_unknown`. The real run warns `slam_bound_unqualified`.
+  - A mid-path deviation past `b_cross_track_max_m` with a safe endpoint stops with `b_off_path`.
+  - A heading error past `b_heading_max_rad` with the rear axle on path stops with `b_off_path`.
+  - The swept clearance grows by the blade swing and the outstanding steering arc; a path whose blade corner enters
+    the hull mid-curve is not adopted.
+  - A blade corner that clears through command expiry but enters the hull during the curved deceleration: the path is
+    not adopted.
+  - B commands are capped at A's supervised cap at command output.
+  - An adopted plan outside the confirmed swept area gives `b_plan_changed` and no ARM. The retry runs end to end:
+    preview → reconfirmation of that hash → resubmit → adoption → ARM.
+  - A capped command with a higher encoder speed bound: the sweep uses the possible-motion bound. A possible-motion
+    sweep that reaches the hull during execution gives `b_sweep_bound`.
+  - A first DRIVE whose own stopping arc intersects the hull while the stationary sweep clears: not sent,
+    `b_sweep_bound`.
+  - A sweep that leaves the confirmed area while still clearing the pallet: `b_sweep_bound`.
+  - A slower turning command issued while faster straight motion persists: the transition is inside the one sweep,
+    and an intersecting case is refused.
+  - A steering reversal acknowledged while the axis is still catching up to the superseded target: the old target
+    stays in the interval until DISARM is confirmed, even after three in-tolerance measured samples.
+  - A nonzero steering angle at ARM that changes before the first motion command: the ARM-time angle stays in the
+    interval.
+  - The steering interval of a B mission covers the mechanical limits from ARM. A path whose full-range stopping
+    sweep at the cap reaches the hull or leaves the confirmed area is refused (`b_sweep_bound`). A normal B with
+    centimetre-scale braking still adopts.
+  - A later DRIVE split across ticks with a sweep failure before its continuation: the mission reason is
+    `b_sweep_bound`, not `link_stuck`; resync and DISARM still run.
+  - With the mount unmeasured, recognition runs on the nominal mount and the console shows `mount_unmeasured`.
+- **Token.** It is lost while the range is re-judged in the hook, so the piece is refused.
+- **Operating rig: hold.** With `slam` bypassed, the hold is exceeded after the first-move check. No new moving DRIVE
+  goes out and the remaining continuation is refused (Codex round 4 new P2).
+- **Operating HIL.** B approach-only end and handoff through the production ring and the fake D435i owner.
+
+### ⑩b-3a
+
+- **Recognize.** C recognize refused without a handoff (`parent_invalid`), and after a B without
+  `b_openings_through`.
+- **Moves after the handoff.**
+  - The 10 mm handoff comparison, isolated: 12 mm gives `parent_moved` and sends the operator back to B; 6 mm keeps
+    it.
+  - In the operating rig, both of these clear the handoff:
+    - a real MCU stand break;
+    - a recognition-window displacement past `_span_out` (`> D5_STILL_M / 2`: 5 mm keeps it, 6 mm breaks it) that
+      then returns to the base pose.
+  - C's start compared in odometry is unchanged under a non-identity correction and under a correction change during
+    the preparation.
+- **Register.**
+  - The window is centred on `b_face_base`.
+  - Register carries `parent_serial`, and C replacement works only before the first moving frame is complete.
+  - A drift gives a `correction_moved` warning and that drift enters the budget.
+  - `c_region` is frozen and shown.
+  - The C preparation plans; the C submit is still `c_mission_not_open`.
+
+### ⑩b-3b
+
+- **Physical cases, design 9 numbers.**
+  - Target 180 mm, along error 34 mm, usable depth 225 mm: maximum 214 mm passes.
+    - Adoption warns `support_short_predicted`.
+    - The insertion runs to the settled check.
+    - Minimum support 146 < 150, so `short_of_lift_minimum` and no lift command.
+  - Independent reach 214 mm, line 229 mm: no `depth_line_short`.
+  - `depth_unknown`.
+  - A 1° body yaw at a 220 mm line refuses.
+  - Yaw 0.02 → 0.04 rad during the insert stops with `insert_yaw_bound`.
+- **Gates.**
+  - Both yaw ends at the transition.
+  - Depth re-checked at the first insert write.
+- **Grid.**
+  - A path with a safe end whose middle touches the grown footprint is not adopted.
+  - A separate object in front of the pallet stays in the C approach grid.
+- **`c_region`.**
+  - A rotated pallet with hits near cell corners, at the oldest accepted scan age, still inserts normally (the margin
+    from the rasterizer).
+  - A snapshot holding both a fresh scan and a retained older pallet return stays inside `c_region`.
+  - A snapshot delay holds the wheels at zero.
+  - New occupancy outside `c_region` gives no first insert byte.
+  - Leaving the region before the transition gives `cancelled / c_region_exceeded` with cargo free, then back to B.
+  - Leaving it after the transition gives `recovery_required / c_region_exceeded`, then field recovery, then B.
+- **Hold.** With `slam` bypassed, an injected hold exceedance still sends no moving frame (C approach and insert).
+- **End and lift.**
+  - Insert end on the relative pose.
+  - Lift only after the settled minimum support.
+  - The operating C ends `s10_lifted`.
+- **Fork trial input.**
+  - Tests use a fixture `fork_trial`.
+  - A `null` trial gives the nominal fit with `fork_trial_nominal` and an insert speed ≤ 0.06 m/s.
+  - A measured non-fitting trial refuses.
+  - Missing pocket walls give `fork_fit_unknown` before the insert.
+- **Mount.** A null measured mount runs recognition on the nominal mount with `mount_unmeasured`; a measured mount
+  overrides it.
+- **Operating HIL.** A normal C insert and lift through the production ring with fixture physical inputs. Also a
+  depth-gap token refusal, and a reverse cusp with unknown space behind it stopping on the drive permission.
+- **No B → C → transport HIL in this plan.** PR-a's HIL sources (`make_hil_sources`) give no recognition feed.
+  B → C is tested in the operating HIL, and the transport after the lift stays in PR-a's own HIL (Codex round 2 new
+  P2-4).
+
+### Replay gate
+
+runs29 for each PR (shared simulator boundary).
+
+## 4. Order and overlap
+
+- **PR-a merges first.** This plan, its reviews and the tests come first; the implementation starts on main after
+  PR-a.
+- **Re-align with the pipeline before editing these:**
+  - `real_loop.py` around the first-drive gate and the transmit gate;
+  - `real_run.prepare_run` option assembly (`full_transport`, `stop_at_lift`);
+  - the `tools/real_autonomy.py` parser;
+  - PR-a's HIL end rule (`done`).
+
+## 5. Self-review
+
+| Review | Finding | Handling |
+|---|---|---|
+| Raw recalculation (Claude) | `max_reach_m` with yaw 0 gives 180 + 34 = 214 and 180 − 34 = 146, matching design 9. The plan's B-straight floor case at 1.40 m was wrong (0.50 m ≥ 0.30). | Floor case moved to a synthetic 1.15 m planner unit test. |
+| Codex round 1 P1-1 | Without a claim the per-write camera and stop protections are lost. | Decision 2: the loop-side write check runs with or without a claim. |
+| Codex round 1 P1-2 | A bypass skips the operator choice. | Decision 4. |
+| Codex round 1 P1-3 | The corner-pose union misses mid-yaw corners. | Continuous hull. |
+| Codex round 1 P1-4 | The C approach grid drops the target. | Target-keeping grid; `c_region` only after the transition. |
+| Codex round 1 P1-5 | Depth judged only before the lift. | Depth gates at adoption, transition and first insert write. |
+| Codex round 1 P1-6 | Drive path between 3a and 3b. | 3a keeps C submit closed. |
+| Codex round 1 P2-1 to P2-7 | A-only checks; B end tick; handoff publish rule; warning-to-physical links; C D5 branch; PR-a HIL `done`; test staging. | Folded in above. |
+| Codex round 1 P3-1, P3-2 | Section 0 facts; scope of the reverse warning. | Corrected. |
+| Codex round 2 | 5 of 13 resolved, 8 partly; new P2: C start frame, C replacement before submit, test bounds, B → C → transport HIL feed. | First applied after the MCU's STATE; `c_region` before the transition and at the first write; freeze before the start check; handoff needs both DISARM and hold release; consumption binding; hold exceedance stops; `no_insert_byte` end; tests and HIL scope. |
+| Codex round 3 | 10 of 12 resolved; new P1: hold check inside the `slam` bypass, `no_insert_byte` not physical proof; P2: zero-byte cancel leaves the P4 record, 5 mm boundary. | B/C hold judged outside the bypass in control and per write; after-transition failure takes the existing recovery; boundary and release-order tests. |
+| Codex round 4 | 4 of 5 resolved; the hold per-write check covered only the first frame; B hold test sat in 3b. | Hold judged on every B/C moving piece; B hold test moved to ⑩b-2. |
+| Codex round 6 | P1: the LiDAR is not a hard pallet bound; token stale after the range check. P2: first-DRIVE proof; `c_region` margin; B/C path-end slack; decision 5 inconsistent; hold-release jump. | Placement range as the hard bound; token last at the latest write time; mission-scoped acknowledgement and `first_drive_unproven`; margin from the rasterizer; path-end rules for B/C; decision 5 fixed; a map-only jump keeps the handoff. |
+| Codex round 7 | 4 of 7 resolved; P1: map-to-truck error in the hull clearance; P2: first-DRIVE watch at the first byte; raster margin over retained scans. | Clearance adds tape, localization, tracking and braking errors (`clearance_unknown`); watch frozen at the first byte; margin up to `occupied_max_age_s`; tests. |
+| Codex round 8 | Round 7 P2s resolved; P1: #700 is simulation only; P1: the arrival tolerance does not bound the swept path. | Localization bound as a planning value with `slam_bound_unqualified` on real; B cross-track stop `b_off_path` used in the swept check; live D435i fork-corridor face-distance stop (`b_face_too_close`, `b_depth_stale`) as the physical bound. |
+| Codex round 9 | The live depth stop needs a stopping envelope, valid coverage and a new consumer; the cross-track stop bounds the rear axle only. | Live depth stop dropped (new subsystem, mount unmeasured). B heading bound with blade swing and steering arc in the swept clearance; speed cap with the stopping model as the braking term; localization on A's existing footing (warning + operator confirmation + operator with the stop). |
+| Codex round 10 | Localization P1 closed (A runs on the same footing). P1: mount prerequisite; curved braking. P2: speed parity with A; bind B's displayed geometry. | 7a mount prerequisite + console reason; blades swept through the full stop; B cap = A's 0.06 m/s at command output; frozen B geometry, `b_plan_changed`. |
+| Codex round 11 | Round 10 resolved; P1: the command cap does not bound the motion; P2: how to reconfirm after `b_plan_changed`. | Sweep with `_possible_motion()` and a per-tick check (`b_sweep_bound`); conservative envelope before confirmation; versioned no-ARM preview for reconfirmation; retry test. |
+| Codex round 12 | Round 11 resolved; P1: the candidate DRIVE is not in `_possible_motion()`; P2: the live sweep must also stay inside the confirmed area. | Each moving write sweeps the residual motion and the candidate DRIVE against the hull and the confirmed area; tests. |
+| Codex round 13 | Round 12 resolved; P1: two sweeps miss the steering transition; P2: a continuation refusal is reported as `link_stuck`. | One sweep per piece at the larger speed over the whole steering interval; `b_sweep_bound` kept ahead of `link_stuck`; tests. |
+| Codex round 14 | Round 13 resolved; P1: leftover steering from a superseded target. | A loop-side steering-target history since the axis last settled is part of the interval; test. |
+| Codex round 15 | Settle by three samples cannot bound `steer_ref`. | Steering-target extremes kept through confirmed DISARM. |
+| Codex round 16 | Round 14/15 resolved; P2: seed the steering interval at ARM. | Extremes seeded from the STATEs around the ARM write and the arming zero's target; test. |
+| Codex round 17 | P2: the ARM-time angle can fall between reports. | Seed widened by slew rate × the largest STATE gap; mechanical limits after a continuity break; tests. |
+| Codex round 18 | The slew limit is on `steer_ref`, not on the physical angle; round 17 P2 remains. | Seed = mechanical steering limits (no qualified bound); the cost is small at the 0.06 m/s cap; test that a normal B still adopts. |
+| Lead 2026-12-06 | `slam_bound_unqualified` only as a warning on the existing screen; unmeasured mount and fork trial use nominal values with warnings (user decision 2026-12-05); full transport follows PR-c. | 7a rewritten: nominal mount, nominal fork fit with `fork_trial_nominal` and a 0.06 m/s insert cap, measured misfit still refuses; pocket walls open (asked); B/C open with PR-c. |
+| Independent review ③ (fresh Codex thread; agy Gemini quota exhausted, 58 h) | 15 unstated premises: zone supervision, error-input owners, blade corners and the stop envelope, `c_region` definition, containment beyond the candidate, reverse and C5, command-to-STATE proof, face frame after arrival, memory handoff vs the design, frames and units, range verdict at write, entry points, early support refusal, hold expiry vs the design, warning visibility. | Decisions 7–8 added; per-write range verdict; command-settle proof; explicit design amendments (4.4 forward-only, 4.5 durable-only, 5.3 substitute pose); `support_short_predicted` as a warning with the hard check at the settled pre-lift; blade-corner and `DrivePermission` checks; `c_region` definition; tests. |

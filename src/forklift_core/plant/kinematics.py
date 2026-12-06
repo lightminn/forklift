@@ -12,6 +12,7 @@ kinematics cannot tell (an invalid or out-of-map q) is ``None``, never 0.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 
@@ -121,11 +122,23 @@ class RealKinematics:
 
     def command(self, speed_mps: float, curvature_inv_m: float) -> RealDrive | DriveRefusal:
         out = rear_drive_command(speed_mps, curvature_inv_m, self.cfg)
-        return out if isinstance(out, DriveRefusal) else RealDrive.of(out)
+        if isinstance(out, DriveRefusal):
+            return out
+        d = RealDrive.of(out)  # a new target held inside the command range; the wheels follow finalize's slewed q
+        return dataclasses.replace(d, steering_rad=(self._command_q(d.steering_rad[0]),))
 
     def steering_targets(self, curvature_inv_m: float):
         q = self.cfg.steering.angle(float(curvature_inv_m))
-        return None if q is None else (q,)
+        return None if q is None else (self._command_q(q),)
+
+    def _command_q(self, q: float) -> float:
+        """A new steering target held ``command_margin_rad`` inside each end of the map: on the joint limit itself
+        the firmware latches STEER_OUT_OF_RANGE one sensor count past it (transport plan PR-a, ws1 job 24830). A
+        request inside the map is never refused for this -- a hold or a dwell's braking on a measured q past the
+        command range keeps its own q (the core holds ``steering_command`` then; Codex transport round 30 P1)."""
+        lo, hi = self.cfg.steering.angle_range
+        m = float(self.cfg.steering_control["command_margin_rad"])
+        return min(max(float(q), lo + m), hi - m)
 
     def slew_steering(self, steering_command: np.ndarray, target, dt: float) -> None:
         _vec(steering_command, 1, "steering_command")

@@ -43,7 +43,9 @@ FLOWS = {
                           ("call", "bench_request", [("tools/bench_console.py",
                                                       frozenset({"_on_request", "_start_clear"}))]),
                           # the real survey (plan 2026-12-03 2.1): the teleop bridge's recorder answers
-                          ("call", "survey_request", [("tools/teleop_bridge.py", frozenset({"_survey_request"}))])],
+                          ("call", "survey_request", [("tools/teleop_bridge.py", frozenset({"_survey_request"}))]),
+                          # teleop degraded parts (plan 2.4, 2.7): parts_set / duty_cap_set, applied by the bridge
+                          ("call", "parts_request", [("tools/teleop_bridge.py", frozenset({"_parts_request"}))])],
     ("tools/teleop_bridge.py", "self.survey.request(kind, now_ns, mark=msg.get('mark'))"): (
         "direct", None, [("src/forklift_core/live/survey_record.py", frozenset({"request"}))]),
     ("src/forklift_core/live/survey_record.py", "why"): (
@@ -52,6 +54,9 @@ FLOWS = {
         "direct", None, [("tools/bench_console.py", frozenset({"_start_clear"}))]),
     ("src/forklift_core/live/real_loop.py", "refusal"): (
         "call", "_bypass_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_bypass_refusal"}))]),
+    # 10b-2 (Codex impl round 1 P1-2): a B confirmation naming geometry or a preview that changed since
+    ("src/forklift_core/live/real_loop.py", "why_b"): (
+        "call", "_b_confirm_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_b_confirm_refusal"}))]),
     # 5c-2 (design 6, 5): the relocalization attempt's refusals
     ("src/forklift_core/live/real_loop.py", "self._attempt_request(kind, msg, now_ns)"): (
         "direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_attempt_request"}))]),
@@ -86,6 +91,10 @@ FLOWS = {
     (REC, "refused"): ("call", "register", [("src/forklift_core/live/real_loop.py",
                                              frozenset({"_register_recognised"}))]),
     (REC, "rw.recheck(cand, res, view.correction)"): ("direct", None, [(RW, frozenset({"recheck"}))]),
+    # bundle 3 (plan 2026-12-05 1): a B candidate's gates on its projected face, and its members' blockage
+    (REC, "rw.b_gate(cand, res, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
+    (REC, "rw.b_gate(reg.candidate, reg.result, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
+    (RW, "why"): ("call", "range_check_c", [(BD, frozenset({"range_check_c"}))]),
     ("src/forklift_core/live/real_loop.py", "done[1]"): (
         "direct", None, [("src/forklift_core/mission/core.py", frozenset({"field_recovery_done"}))]),
     # P4b-2b-3 (executor wiring design §2 item 10): 'recovery done' with a claim -- the core's acceptance, then the

@@ -35,7 +35,7 @@ from test_core_async_plan import FakeJobs  # noqa: E402
 
 EPOCH = 9
 KIN = RealKinematics(VEH)
-CAP = min(-KIN.cfg.steering.curvature_range[0], KIN.cfg.steering.curvature_range[1])
+CAP = min(-KIN.cfg.command_curvature_range[0], KIN.cfg.command_curvature_range[1])  # the command range (PR-a)
 STAGES = ra.S10A_STAGES
 PALLET = (3.0, 0.0, 0.0)
 
@@ -51,6 +51,21 @@ class Path_:
     @property
     def success(self):
         return self.status == "success"
+
+
+class CuspPath(Path_):
+    """Two gear legs on the x axis: ``x0`` -> ``xc`` in ``direction``, a cusp, ``xc`` -> ``x1`` the other way;
+    ``yaw_c`` the cusp sample's heading (a heading miss there, the truck staying at yaw 0)."""
+
+    def __init__(self, x0, xc, x1, direction, yaw_c=0.0):
+        n1, n2 = max(int(abs(xc - x0) / 0.02) + 1, 2), max(int(abs(x1 - xc) / 0.02) + 1, 2)
+        xs = np.concatenate((np.linspace(x0, xc, n1), np.linspace(xc, x1, n2)[1:]))
+        self.poses = np.column_stack((xs, np.zeros(len(xs)), np.zeros(len(xs))))
+        self.poses[n1 - 1, 2] = yaw_c
+        self.directions = np.concatenate((np.full(n1, direction), np.full(n2 - 1, -direction)))
+        self.curvatures_inv_m = np.zeros(len(xs))
+        self.length_m = abs(xc - x0) + abs(x1 - xc)
+        self.expanded_nodes, self.status, self.turnaround = 1, "success", None
 
 
 class Plan:
@@ -323,7 +338,7 @@ class Rig:
     def __init__(self, *, cfg=None, plan=None, frames=None, check=None, operator=None, direction_evidence=True,
                  initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, reloc=False,
                  check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10,
-                 recognition=None):
+                 recognition=None, full_transport=False, started_of=None):
         self.direction_evidence = direction_evidence
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
@@ -342,7 +357,8 @@ class Rig:
             self.tracker.receive(0, -1.0, "processed", (0.0, 0.0, 0.0))
         else:
             self.tracker = Tracker()
-        self.answers = list(operator or [])
+        self.answers = ["confirm_all"] if operator == "confirm_all" else list(operator or [])
+        self.asked = []
         self.frames = frames
         geometry = SyntheticMissionGeometry()
         loop_box = {}
@@ -369,12 +385,13 @@ class Rig:
             from forklift_core.localization.start_reloc import rear_from_base
 
             # the real hooks' contract (design 6, 2b): the age and the hold limit not read while the outputs are closed
+            self.tracker.hold_limit_m = loop_box["loop"].hold_limit_now()  # as real_run's slam_rear (PR-a 5)
             base = self.tracker.map_from_base(t, self.odom_base(), closed=loop_box["loop"].outputs_closed)
             return np.asarray(rear_from_base(base, REAR_OFFSET_M), dtype=float)
 
         tick = SimpleNamespace(
             slam_rear=slam_rear, speed=speed, steering=steering,
-            kinematics=KIN, loaded=lambda: False, cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(),
+            kinematics=KIN, loaded=lambda: loop_box["loop"].loaded(), cusp_holds=_NullHolds(), cusp_monitor=_cusp_monitor(),
             standing=lambda: bool(loop_box["loop"].core.slam.get("stop_now")),
             now_s=lambda: (self.now - 10_000 * MS) / 1e9)
         built = {}
@@ -425,7 +442,10 @@ class Rig:
         self._loop_box = loop_box
         hooks = asm.RealHooks(lift_m=lambda: self.mcu.state().lift_m,
                               odom_base=self.odom_base if reloc else (lambda: (0.0, 0.0, 0.0)),
-                              ready=lambda t, inputs: None, started=lambda *a: None, record=lambda *a: None,
+                              ready=lambda t, inputs: None,
+                              # the operating run's adoption hook when given (``started_of(geometry)``), else none
+                              started=(lambda *a: None) if started_of is None else started_of(geometry),
+                              record=lambda *a: None,
                               geometry=geometry, pocket_frame=self._frame,
                               pocket_check=build_check if check_builder else None,  # 5d: no builder (PR 7)
                               operator=((lambda r: loop_box["loop"].operator_check(r)) if real_requests
@@ -438,15 +458,19 @@ class Rig:
                                   pallet_width_m=0.4, check_pallet_pose=PALLET)
         settings = {"drive_acceleration_mps2": 0.3, "lift_rate_mps": 0.05, "lift_target_m": 0.08,
                     "steering_command_rate_rad_s": 1.0, "withdraw_speed_mps": 0.05, "tracker_curvature_inv_m": CAP}
-        planner = SimpleNamespace(curvature_limit_inv_m=CAP)
+        from forklift_core.planning import pallet_mission as pm
+
+        # the real planner config (a dataclass: the core's leg payload replaces its clearance past the lift)
+        planner = pm.make_transport_planner_config(curvature_limit_inv_m=CAP)
         self.jobs = FakeJobs()
+        self._leg_held = {}  # live-leg job -> ticks held so far
         core = asm.assemble(
             cfg=base_cfg, loaded_map_id="hall-1", geometry=geometry, pallet_geometry=None, kinematics=KIN,
             settings=settings, planner_config=planner, travel_config=planner,
             speeds={name: 0.1 for name in STAGES}, mission_stages=STAGES, curvatures={"preview": CAP},
             layer=self.layer if real_layer else Layer(), applied=(0.0, 0.0, 0.0), slam_tracker=self.tracker,
-            jobs=self.jobs, hooks=hooks,
-            extra_options={"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": ("return_home",),
+            jobs=self.jobs, hooks=hooks, stop_at_lift=not full_transport, full_transport_allowed=full_transport,
+            extra_options={"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (),
                            "tracker_profile": None, "command_accel_mps2": 0.3, "mid_still_decel_mps2": 0.3,
                            "max_cusp_replans": 0, "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05,
                            "cusp_heading_hold_position_m": 0.03, "observe_replans_per_leg": 0,
@@ -493,7 +517,7 @@ class Rig:
             measurement=lambda n: ra.MeasurementView(True, True, True, True),
             odometry_continuous=lambda n: loop_box["loop"].odom_continuous,
             slam=lambda n: ra.SlamView(self.tracker.mode, n, float(getattr(self.tracker, "hold_travel_m", 0.0)),
-                                       core.commands.mission_gen),
+                                       core.commands.mission_gen, loop_box["loop"].hold_limit_now()),
             snapshot=snapshot_view,
             operator_start_ok=(lambda n: self.loop.operator_start.ok(self.lease)) if real_requests
             else (lambda n: True), core_refusal=lambda n: real_auto_refusal(core.safety_state(None)),
@@ -570,7 +594,14 @@ class Rig:
         return [SimpleNamespace(stamp_s=f.stamp_s, depth=None, mission_gen=f.mission_gen, phase=f.phase,
                                 correction=f.correction)]
 
+    asked: list  # the operator requests' kinds in order (``operator="confirm_all"``)
+
     def _operator(self, request):
+        if self.answers == ["confirm_all"]:
+            # the full transport (transport plan PR-a): the operator confirms each request as it comes
+            if not self.asked or self.asked[-1] != (request["kind"], request["serial"]):
+                self.asked.append((request["kind"], request["serial"]))
+            return request["serial"], "confirm"
         return self.answers.pop(0) if self.answers else None
 
     # --- driving --------------------------------------------------------------------------------------------------
@@ -642,10 +673,30 @@ class Rig:
                 last = ticks[-1]
                 self.channels.message("c1", "op", {"t": "echo", "session_epoch": EPOCH, "lease_id": self.lease,
                                                    "echo": {"state_seq": last["state_seq"], "token": last["token"]}})
-            if self.core.commands.status == "preparing" and self.jobs.submitted and self.core.pending is not None \
-                    and self.core.pending.job not in self.jobs.answers:
-                self.jobs.answers[self.core.pending.job] = (True, {"result": self.plan, "trace": []})
+            pend = self.core.pending
+            if self.core.commands.status == "preparing" and self.jobs.submitted and pend is not None \
+                    and pend.job not in self.jobs.answers:
+                self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": []})
+            elif pend is not None and pend.site == "live_leg" and pend.job not in self.jobs.answers:
+                # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end,
+                # answered after ``live_leg_hold_ticks`` ticks (a worker that takes its time)
+                held = self._leg_held.get(pend.job, 0)
+                if held < self.live_leg_hold_ticks:
+                    self._leg_held[pend.job] = held + 1
+                else:
+                    self.jobs.answers[pend.job] = (True, {"result": self.live_leg(pend.phase, pend.rear),
+                                                          "trace": []})
         return rec
+
+    live_legs: dict = {}  # tests: phase -> rear -> path, instead of the plan's straight stage path
+    live_leg_hold_ticks = 0  # tests: the ticks a live leg's answer is held back
+
+    def live_leg(self, phase, rear):
+        """The worker's live leg (the full transport): the plan's stage path, from the asking pose's x."""
+        if phase in self.live_legs:
+            return self.live_legs[phase](rear)
+        leg = getattr(self.plan, phase)
+        return Path_(float(rear[0]), float(leg.poses[-1, 0]), int(leg.directions[-1]))
 
     def say(self, kind_, /, **fields):
         kind = kind_  # positional only: a request may carry its own ``kind`` field (operator_answer)
@@ -710,9 +761,9 @@ class _NullHolds:
 
 
 def _cusp_monitor():
-    from forklift_core.control.cusp_stall import CuspStallMonitor
+    from forklift_core.live.real_cusp import RealCuspMonitor
 
-    return CuspStallMonitor([])
+    return RealCuspMonitor()  # the real assembly's (transport plan PR-a 3)
 
 
 class _OkCheck:

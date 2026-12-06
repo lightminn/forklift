@@ -561,6 +561,24 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
     return tuple(out), shape, False
 
 
+def registration_blocked(ev: dict | None, params: BundledParams = BundledParams()) -> bool:
+    """A registration blockage from the same evidence as ``judge_evidence``, read for every opening on its own (plan
+    docs/plans/2026-12-05-recognition-attempt.md 1): an unobserved opening never hides a blocked other one. The dense
+    rule (``lane_blocked_cluster`` returns in one 2 x 2 cm block) holds however few rays the opening returned; the share
+    rules need their samples -- the opening share ``opening_min_pixels`` rays, a lane bin ``lane_bin_min_px`` -- so one
+    stray return cannot refuse a registration. ``judge_evidence`` is not changed by this."""
+    if ev is None:
+        return False
+    for o in ev["openings"]:
+        if o["blocked_cluster"] >= params.lane_blocked_cluster:
+            return True
+        if o["observed"] >= params.opening_min_pixels and o["blocked"] > params.opening_blocked_max:
+            return True
+        if any(u >= params.lane_bin_min_px and b > params.lane_blocked_max * u for _, u, b, *_ in o["lane"]):
+            return True
+    return False
+
+
 def bundled_candidates(scene, spec: BundledPalletSpec, *, stage: str, b_openings_through: bool | None = None,
                        params: BundledParams = BundledParams(), proposals=None) -> list[BundledCandidate]:
     """Every geometric proposal of one frame read as the bundled pallet under ``stage``'s rules. No truth, no ROI:
@@ -593,16 +611,20 @@ DECISION_KEYS = ("n_b_frames", "b_cluster_m", "b_cluster_deg", "b_vote_share", "
                  "b_distance_min_m", "b_distance_max_m")
 
 
-def load_recognition_config(path) -> dict:
+def load_recognition_config(path, *, data: bytes | None = None) -> dict:
     """``config/real/recognition_bundled.yaml``: the two distances, the decision rules and BundledParams. Unknown or
-    missing keys are refused (the file and the code must not drift apart)."""
+    missing keys are refused (the file and the code must not drift apart). ``data``: the file's bytes already read
+    (hashed by the caller), parsed instead of opening ``path`` again."""
     import dataclasses
 
     import yaml
 
-    with open(path) as fh:
-        raw = yaml.safe_load(fh)
-    want = {"b_observe_distance_m", "c_stop_distance_m", "decision", "format_params"}
+    if data is not None:
+        raw = yaml.safe_load(data.decode("utf-8"))
+    else:
+        with open(path) as fh:
+            raw = yaml.safe_load(fh)
+    want = {"b_observe_distance_m", "c_stop_distance_m", "decision", "format_params", "b_bounds"}
     if not isinstance(raw, dict) or set(raw) != want:
         raise ValueError(f"{path}: keys must be {sorted(want)}")
     for k in ("b_observe_distance_m", "c_stop_distance_m"):
@@ -615,6 +637,17 @@ def load_recognition_config(path) -> dict:
     lo, hi = raw["decision"]["b_distance_min_m"], raw["decision"]["b_distance_max_m"]
     if not lo <= raw["b_observe_distance_m"] <= hi:
         raise ValueError(f"{path}: B observes inside its distance cells [{lo}, {hi}] m")
+    from forklift_core.planning.b_approach import BOUND_KEYS
+
+    bb = raw["b_bounds"]
+    if not isinstance(bb, dict) or set(bb) != set(BOUND_KEYS):
+        raise ValueError(f"{path}: b_bounds keys must be {list(BOUND_KEYS)}")
+    for k in BOUND_KEYS:
+        if k == "slam_pose_error_qualified":
+            if not isinstance(bb[k], bool):
+                raise ValueError(f"{path}: b_bounds.{k} must be true or false")
+        elif isinstance(bb[k], bool) or not isinstance(bb[k], (int, float)) or not bb[k] >= 0:
+            raise ValueError(f"{path}: b_bounds.{k} must be a non-negative number")
     fp = raw["format_params"]
     if not isinstance(fp, dict) or set(fp) != {"bundled"}:
         raise ValueError(f"{path}: format_params holds the bundled format only (EPAL 6 / T11 are not touched)")
@@ -624,7 +657,8 @@ def load_recognition_config(path) -> dict:
         raise ValueError(f"{path}: not BundledParams fields: {sorted(unknown)}")
     return {"b_observe_distance_m": float(raw["b_observe_distance_m"]),
             "c_stop_distance_m": float(raw["c_stop_distance_m"]),
-            "decision": dict(raw["decision"]), "params": BundledParams(**fp["bundled"])}
+            "decision": dict(raw["decision"]), "params": BundledParams(**fp["bundled"]),
+            "b_bounds": dict(bb)}
 
 
 __all__ = ["BundledCandidate", "BundledParams", "DECISION_KEYS", "LayeredFront", "bundled_candidates",

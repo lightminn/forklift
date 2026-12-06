@@ -235,7 +235,7 @@ def test_a_commit_is_refused_while_the_ring_queue_lock_is_held(tmp_path):
     o, stereo, motion, rgb, clock, token = approved(tmp_path)
     told = []
     o.imu_face().start(lambda *a: None, on_lost=told.append)
-    with o.ring._qlock:
+    with o.ring._queue_lock:
         loss = threading.Thread(target=rs_removed, args=(o,))
         loss.start()
         loss.join(0.5)

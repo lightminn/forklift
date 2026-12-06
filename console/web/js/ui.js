@@ -6,6 +6,7 @@ import { blockReason, carriedLabel, currentDestination, missionProgress, PHASES,
 import { badge as alarmBadge, blockedText, queueStopText } from "./health.js";
 import { summarize } from "./summary.js";
 import { bypassBanner } from "./realstatus.js";
+import { capView, partsRows, sessionLines } from "./parts.js";
 import { bayCheckKey, candidateButtons, placeActions, relocActions, relocOf, relocSummary } from "./reloc.js";
 import { poseBand, poseCheckOf, startBand } from "./posecheck.js";
 import { ACTIVE as MISSION_ACTIVE, adviceText, destinationLabel, reasonText, noteText, recoveryGuide, sessionButtons, slamLabel } from "./results.js";
@@ -160,6 +161,7 @@ export function log(text, level = "") {
 export function render(m) {
   if (m.alarms) renderHealth(m); // status panel plan D4: drawn whatever the connection
   const st = m.session.state;
+  renderParts(m, st);
   const gens = m.session.generations;
   // the real truck's bypassed checks (5c-1): shown as long as they are bypassed
   const bypass = bypassBanner(m.session.realStatus);
@@ -485,6 +487,25 @@ function wallTime(unix) {
 
 // Persistent console plan D13: the scene banner, the results book, the recovery guidance, the advice, the session
 // buttons. The vehicle decides; these show what it said and enable a button only when it could be taken.
+// The S6 bridge's DEGRADE session (teleop degraded parts plan 2.7): open loop and the cap always, the parts table,
+// the operator's off per part; nothing of it outside DEGRADE.
+function renderParts(m, st) {
+  const rows = partsRows(st?.parts ?? null, st?.speed_estimate ?? null);
+  $("parts").hidden = rows.length === 0;
+  if (!rows.length) return;
+  const cap = capView(st.parts, m.teleop?.lastRead?.driveReleased ?? null, st.degrade_permit ?? null);
+  $("parts-cap").textContent = cap.text;
+  $("parts-input").textContent = cap.input;
+  $("parts-session").textContent = sessionLines(st.parts).join(" · ");
+  const input = $("duty-cap");
+  if (document.activeElement !== input) input.value = cap.value.toFixed(2); // never under the operator's typing
+  const lease = m.session.hasLease;
+  $("parts-table").innerHTML = rows.map((r) => `<tr><td>${esc(r.label)}</td><td class="${r.cls}">${esc(r.text)}</td>`
+    + `<td>${r.offable ? `<button class="btn" type="button" data-part="${r.part}"${lease ? "" : " disabled"}>`
+      + `${r.off ? "켜기" : "끄기"}</button>` : ""}</td></tr>`).join("");
+  input.disabled = !lease;
+}
+
 function renderSession(m, stIn, lease, prof, monitor) {
   const st = stIn ?? {};
   const damaged = st.scene?.damaged ?? null;

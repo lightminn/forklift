@@ -63,6 +63,22 @@ out.observeKeys = Object.keys(R.OBSERVE_TEXT);
 out.regWhy = [R.registrationWhy(st), R.registrationWhy({...st, recognition: {...rec, registration: {
   ...rec.registration, valid: false, why: "camera_changed"}}}), R.registrationWhy({...base, recognition: null})];
 out.candText = R.observeText({...st, recognition: {...rec, observe: {...rec.observe, status: "candidate"}}});
+// bundle 3 (plan docs/plans/2026-12-05-recognition-attempt.md 3): several pallets' rows by rank, warnings, suggested
+const many = {...rec, candidates: [
+  {candidate_id: "B9", stage: "B", pallet_id: "P2", face_map: [1, 0, 0], votes: 4, rank: 0, suggested: true,
+   registrable: true, confidence: "low", flags: ["unconfirmed"], warnings: ["unconfirmed", "evidence_pending"],
+   expires_in_s: 5},
+  {candidate_id: "B7", stage: "B", pallet_id: "P1", face_map: [1, 0, 0], votes: 2, rank: 1, suggested: false,
+   registrable: false, why: "opening_blocked", confidence: "low", warnings: [], expires_in_s: 5},
+  {candidate_id: "B8", stage: "B", pallet_id: "P1", face_map: [1, 0, 0], votes: 5, rank: 0, suggested: true,
+   registrable: true, confidence: "high", warnings: ["correction_moved"], expires_in_s: 5}]};
+out.many = R.candidateRows({...st, recognition: many}, (r) => `T:${r}`);
+out.lowText = R.observeText({...st, recognition: {...rec, observe: {...rec.observe, status: "low_confidence",
+  frames: [9, 10], result_warnings: ["correction_moved"]}}});
+out.regWarn = [R.registrationWarnings({...st, recognition: {...rec, registration: {...rec.registration,
+  warnings: ["frames_short", "evidence_pending"]}}}), R.registrationWarnings(st)];
+out.sigReg = P.statusSig({...st, recognition: many}) !== P.statusSig({...st, recognition: {...many,
+  candidates: many.candidates.map((c) => ({...c, registrable: !c.registrable}))}});
 console.log(JSON.stringify(out));
 """
 
@@ -132,10 +148,26 @@ def test_every_observe_state_has_a_text(out):
     made |= set(re.findall(r'discard\("([a-z_]+)"', (ROOT / "src/forklift_core/live/real_loop.py").read_text()))
     made.discard("observe_again")  # the pallet's own candidates only: never an observation's end
     from forklift_core.live import recognition_worker as rw  # noqa: F401 -- the worker's result statuses
-    results = {"candidate", "several", "none", "b_unresolved", "b_distance_out", "c_result", "c_unresolved",
+    results = {"candidate", "several", "low_confidence", "opening_blocked", "none", "b_unresolved", "b_distance_out", "c_result", "c_unresolved",
                "c_ambiguous", "stop_changed", "relocalized", "mount_changed", "correction_moved", "range_changed",
                "outside_recognition_range", "face_direction", "range_revision_changed"}
     assert made | results <= set(out["observeKeys"])
+
+
+def test_rows_are_grouped_by_pallet_and_ranked_with_warnings_and_the_suggestion(out):
+    rows = out["many"]
+    assert [r["id"] for r in rows] == ["B8", "B7", "B9"]  # P1 by rank, then P2
+    b8, b7, b9 = rows
+    assert b8["suggested"] and b8["confidence"] == "높음" and b8["warnings"] == ["관측 뒤 위치 보정 변화"]
+    assert not b7["registrable"] and not b7["suggested"] and b7["why"] == "T:opening_blocked"
+    assert b9["confidence"] == "낮음" and b9["warnings"] == ["형상 미확정", "실차 검증 근거 대기"]
+    assert out["sigReg"]
+
+
+def test_low_confidence_line_shows_the_frames_and_the_warnings(out):
+    assert out["lowText"] == ("관측 #2 · P1 · 신뢰도가 낮은 후보입니다 · 경고를 보고 등록할 수 있습니다 (프레임 9/10)"
+                              " · 경고: 관측 뒤 위치 보정 변화")
+    assert out["regWarn"] == [["프레임 부족", "실차 검증 근거 대기"], []]
 
 
 def test_an_invalid_registration_blocks_the_confirmation_and_the_submit(out):

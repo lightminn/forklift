@@ -5,6 +5,22 @@
 // (failures.classify): a preparation, a recovery or a delivery verdict ends one mission and the session goes on.
 // tests/unit/console/test_results_reasons.py checks that every reason a result can carry has a head here.
 export const REASONS = {
+  // 10b-2: the B approach-only mission's ends
+  "approach_only_done": "B 접근을 마치고 정지 지점에 섰습니다(접근만)",
+  "b_off_path": "B 경로에서 허용보다 벗어나 멈췄습니다",
+  "b_fork_clearance": "계획 끝에서 포크 끝이 배치 범위에 너무 가까워 시작하지 않았습니다",
+  "b_plan_changed": "계획 경로가 확인한 영역을 벗어나 시작하지 않았습니다 · 미리보기를 보고 다시 확인하세요",
+  "stop_ended": "첫 주행 명령이 적용된 것을 확인하지 못해 끝냈습니다",
+  "b_inputs:": "B 계획에 필요한 값(배치 범위·정지 지점·여유)을 만들지 못해 시작하지 않았습니다",
+  "first_drive_unproven": "첫 주행 명령의 적용 확인 전에 정지 명령이 나가 끝냈습니다",
+  "b_geometry_changed": "확인한 B 영역이 지금 값과 달라 시작하지 않았습니다 · 새로 그려진 영역을 보고 다시 확인하세요",
+  // the real loop's other mission ends (10b-2, Codex impl round 2 P3: scanned from real_loop.py too)
+  "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
+  "cusp_off_tolerance": "방향 전환 지점에서 허용보다 벗어나 오래 서 있어 끝냈습니다",
+  "registration_changed": "팔레트 등록이 바뀌어 시작하지 않았습니다 · 새 등록으로 다시 제출하세요",
+  "c_mission_not_open": "C 작업은 아직 열리지 않았습니다 · B 접근까지만 됩니다",
+  "not_at_start": "출발 위치에서 벗어나 시작하지 않았습니다",
+  "complete": "운반을 마쳤습니다",
   // the real truck's tick failed while the mission's command was being applied (6a design 5): ended, not resumed
   "tick_failed": "차 쪽 처리 중 오류로 임무를 끝냈습니다 · 정지 상태를 확인하세요",
   // the truth checks (simulation only): the scene is damaged, latched until it is reset

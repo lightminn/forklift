@@ -124,11 +124,12 @@ def open_floor(curvatures, direction, check):
 
 class Rig:
     def __init__(self, *, confirmed=ALL, safety=None, floor=open_floor, mcu_flags=StateFlag.DRIVERS_READY,
-                 rate_rho=None, watch=None):
+                 rate_rho=None, watch=None, mcu=None, bridge_kw=None, arbiter_kw=None):
         self.now = 50_000 * MS
         tokens = itertools.count(1)
         limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(RealKinematics(VEH))), CAP)
-        self.arbiter = Arbiter(EPOCH, ArbiterConfig(tick_s=0.02, teleop_limits=limits), lambda: f"t{next(tokens)}")
+        self.arbiter = Arbiter(EPOCH, ArbiterConfig(tick_s=0.02, teleop_limits=limits, **(arbiter_kw or {})),
+                               lambda: f"t{next(tokens)}")
         self.channels = Channels()
         self.link = Link(self.arbiter, self.channels, tick_period_s=0.05, state_period_s=0.1)
         self.tap = LinkDecoder()
@@ -144,8 +145,8 @@ class Rig:
                                       params=PARAMS, limit_mps=VEH.teleop_speed_limit_mps, floor_permit=floor,
                                       safety_provider=provider,
                                       rate_rho=TEST_RATE_RHO if rate_rho is None else rate_rho,
-                                      safety_watch=watch)
-        self.mcu = FakeMcu(mcu_flags)
+                                      safety_watch=watch, **(bridge_kw or {}))
+        self.mcu = FakeMcu(mcu_flags) if mcu is None else mcu
         self.dec = LinkDecoder()
         self.sent = []  # (now_ns, message) written to the MCU
         self.seq = itertools.count(1)
@@ -184,7 +185,7 @@ class Rig:
                                                "echo": {"state_seq": self.tick["state_seq"],
                                                         "token": self.tick["token"]}})
 
-    def teleop(self, speed_ratio=1.0, curvature_ratio=0.0, deadman=True, client=None):
+    def teleop(self, speed_ratio=1.0, curvature_ratio=0.0, deadman=True, client=None, extra=None):
         a = self.arbiter
         msg = {
             "t": "teleop", "session_epoch": EPOCH, "lease_id": self.lease, "control_gen": a.control_gen,
@@ -193,6 +194,7 @@ class Rig:
             "echo": {"state_seq": self.tick["state_seq"], "token": self.tick["token"]}}
         if client is not None:
             msg["client"] = client
+        msg.update(extra or {})
         self.channels.message("c1", "op", msg)
 
     def cycle(self, *, echo=True, transmit=True, teleop=None, before=None):
@@ -908,14 +910,29 @@ def test_a_current_under_the_limit_never_stops():
     assert r.arbiter.mode == "TELEOP" and not any(x.get("stop") for x in r.recs)
 
 
-def test_one_wheel_that_does_not_turn_stops_on_the_wheel_watch():
+def test_one_wheel_that_does_not_turn_warns_on_the_wheel_watch_and_keeps_driving():
+    """User 2026-12-05 (lead item 5): the wheel watch warns and records, it does not stop the truck."""
     r = armed_rig(watch=_watch())
     r.mcu.stuck = 0
-    for _ in range(80):
+    r.run(80, teleop={"speed_ratio": 1.0})
+    warned = [x for x in r.recs if (x.get("watch") or {}).get("warn") == "watch_wheel"]
+    assert warned and warned[0]["watch"]["wheel"] == 0 and warned[0]["watch"]["counts"]["watch_wheel"] >= 1
+    assert not any(x.get("stop") for x in r.recs) and r.arbiter.mode == "TELEOP"
+    n = len(r.sent)
+    r.run(5, teleop={"speed_ratio": 1.0})
+    assert r.nonzero_sent(n)
+
+
+def test_a_stuck_wheel_with_a_held_overcurrent_still_stops_on_the_current_watch():
+    r = armed_rig(watch=_watch())
+    r.mcu.stuck = 0
+    r.run(10, teleop={"speed_ratio": 1.0})
+    r.mcu.current_ma = (3500, 500, 200, 0)
+    for _ in range(60):
         rec = r.cycle(teleop={"speed_ratio": 1.0})
         if rec.get("stop"):
             break
-    assert rec["stop"] == "watch_wheel" and rec["watch"]["wheel"] == 0
+    assert rec["stop"] == "watch_current" and r.arbiter.mode == "STOPPED"
 
 
 def test_without_a_watch_nothing_is_recorded():

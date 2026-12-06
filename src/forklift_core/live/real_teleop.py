@@ -18,18 +18,49 @@ from pathlib import Path
 
 import numpy as np
 
-from forklift_core.mcu_link.messages import FaultFlag, Mode, wheel_count_delta
+from forklift_core.mcu_link.messages import (
+    ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, FaultFlag, Mode, wheel_count_delta,
+)
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.real_vehicle import DriveRefusal
-from forklift_core.safety.arbiter import Feedback
-from forklift_core.safety.teleop_drive import TeleopLimits, bundle
+from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
+from forklift_core.safety.teleop_drive import REVERSE_HOLD_S, TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
+
+from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
 STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
 _SPEED_BITS = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
                | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R
                | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_POLARITY_R)
+# teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward is
+# 1 / (max_wheel_rad_s x KFF_HEADROOM) duty per wheel rad/s (board_config.c; a test reads it there), the open-loop
+# duty a DEGRADE arming applies; the operator's duty cap (2.4) and its range
+KFF_HEADROOM = 1.25
+DUTY_CAP_DEFAULT = 0.30
+DUTY_CAP_RANGE = (0.05, 0.80)
+FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session keeps stopping on these
+UNMEASURED = "unmeasured"
+# plan 2.6: the floor permit's reasons that say it cannot judge (no scan source, none yet, stale, slow, no layer, the
+# odometry under it invalid): a DEGRADE session takes the operator's cap on them instead of 0
+UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_snapshot", "scan_period")
+UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
+LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
+STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
+# what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
+STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
+              "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0",
+              "reverse_wait": "정지: 방향 전환 대기"}
+
+
+def unjudgeable(reason: str) -> bool:
+    return reason in UNJUDGEABLE or reason.startswith(UNJUDGEABLE_PREFIX)
+
+
+def open_loop_kff(vehicle) -> float:
+    """The board's wheel feed-forward (duty per wheel rad/s) from the vehicle config's wheel rate limit."""
+    return 1.0 / (float(vehicle.wheel_rate_limit_rad_s) * KFF_HEADROOM)
 
 
 # --------------------------------------------------------------------------------------------- encoder speed (design 2)
@@ -93,6 +124,8 @@ class EncoderReading:
     steering_rad: float | None = None
     wheel_mps: tuple | None = None  # each wheel's measured speed (left, right), wheel forward positive
     wheel_err: tuple | None = None  # each wheel's error width
+    steering_known: bool = True  # False: a DEGRADE session without its steering reading (steering_rad 0.0)
+    estimate: dict | None = None  # DEGRADE, unmeasured: one wheel's speed for the display only (never judged)
 
 
 _INVALID = SafetySpeed(0.0, 0.0, (1, -1), valid=False)
@@ -103,7 +136,8 @@ def _invalid(reason: str, *, age_s=None) -> EncoderReading:
 
 
 def encoder_speed(samples: Sequence[Sample], now_ns: int, p: EncoderSpeedParams,
-                  steering_ok: Callable[[float], bool], delay_s: float | None = 0.0) -> EncoderReading:
+                  steering_ok: Callable[[float], bool], delay_s: float | None = 0.0, *,
+                  steering_unknown_zero: bool = False) -> EncoderReading:
     """The safety speed from the newest STATE and the latest earlier STATE of the same boot at least ``dt_min_s``
     before it (MCU time), at most ``dt_max_s``: per wheel ``v = 2 pi r dc / (CPR dt)``, the mean, the yaw rate from
     the wheel difference, the bound on the outer wheel, the directions from ``signed +- e`` (design 2)."""
@@ -135,8 +169,11 @@ def encoder_speed(samples: Sequence[Sample], now_ns: int, p: EncoderSpeedParams,
     if (s0.fault_flags | s1.fault_flags) & _SPEED_BITS:
         return _invalid("encoder_fault", age_s=age)
     q = float(s1.steering_rad)
+    known = True
     if not (math.isfinite(q) and steering_ok(q)):
-        return _invalid("steering_invalid", age_s=age)
+        if not steering_unknown_zero:
+            return _invalid("steering_invalid", age_s=age)
+        q, known = 0.0, False  # DEGRADE (plan 2.2): the steering unknown reads as straight, the mean of two wheels
     dt = (s1.mcu_time_us - s0.mcu_time_us) / 1e6
     v, e = [], []
     for w, (c1, c0) in enumerate(((s1.wheel_count_left, s0.wheel_count_left),
@@ -151,7 +188,28 @@ def encoder_speed(samples: Sequence[Sample], now_ns: int, p: EncoderSpeedParams,
     directions = (1, -1) if (lo < 0.0 < hi) else ((1,) if lo >= 0.0 else (-1,))
     return EncoderReading(SafetySpeed(signed, bound, directions, valid=True, age_s=age),
                           (v[1] - v[0]) / p.track_m, None, dt_s=dt, age_s=age, steering_rad=q,
-                          wheel_mps=(v[0], v[1]), wheel_err=(e[0], e[1]))
+                          wheel_mps=(v[0], v[1]), wheel_err=(e[0], e[1]), steering_known=known)
+
+
+def wheel_speed_estimate(samples: Sequence[Sample], p: EncoderSpeedParams, wheel: int) -> float | None:
+    """One wheel's speed over the newest STATE and the latest same-boot one at least ``dt_min_s`` before it, with no
+    freshness or error width: the DEGRADE display's one-wheel estimate (plan 2.2), never a judged speed."""
+    if not samples:
+        return None
+    s1 = samples[-1].state
+    for smp in reversed(samples[:-1]):
+        s0 = smp.state
+        if s0.boot_id != s1.boot_id:
+            return None
+        dt = (s1.mcu_time_us - s0.mcu_time_us) / 1e6
+        if dt < p.dt_min_s:
+            continue
+        if dt > p.dt_max_s:
+            return None
+        c1, c0 = (s1.wheel_count_left, s0.wheel_count_left) if wheel == 0 else \
+            (s1.wheel_count_right, s0.wheel_count_right)
+        return 2.0 * math.pi * p.radius_m[wheel] * wheel_count_delta(c1, c0) / (p.counts_per_rev[wheel] * dt)
+    return None
 
 
 class DelayBound:
@@ -356,6 +414,14 @@ STILL_WINDOW_S = 0.2  # a stand before an MCU ARM: counts still over at least th
 STILL_COUNTS = 2  # ... within this many counts per wheel
 
 
+def clamp_duty_cap(value: float) -> float:
+    """The operator's duty cap as a session applies it (plan 2.4): within DUTY_CAP_RANGE, the default when not a
+    number -- the record header writes the same value (Codex impl review round 18 P2-2)."""
+    lo, hi = DUTY_CAP_RANGE
+    v = float(value)
+    return min(hi, max(lo, v)) if math.isfinite(v) else DUTY_CAP_DEFAULT
+
+
 def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: float = STILL_WINDOW_S,
                  tol_counts: int = STILL_COUNTS) -> bool:
     """A measured stand (design 4): the newest STATEs of one boot, contiguous (no gap over ``dt_max_s``) and fault
@@ -490,12 +556,13 @@ def enforce_real(safety: dict | None) -> dict | None:
 
 
 # ------------------------------------------------------------------------------------------------------ config file
-def load_bridge_params(path: str | Path, vehicle) -> EncoderSpeedParams:
+def load_bridge_params(path: str | Path, vehicle, *, text: str | None = None) -> EncoderSpeedParams:
     """``config/real/teleop_bridge.yaml`` (strict: exactly its keys, each block with a provenance) with the vehicle's
-    radii, counts per revolution, track and steering map."""
+    radii, counts per revolution, track and steering map. ``text``: the file's content already read (the caller
+    hashed those bytes); None reads ``path``."""
     import yaml
 
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8") if text is None else text)
     if not isinstance(data, dict) or set(data) != {"schema", "encoder_speed"} or data["schema"] != SCHEMA:
         raise ValueError(f"teleop bridge config must hold schema {SCHEMA!r} and encoder_speed only")
     es = data["encoder_speed"]
@@ -560,7 +627,8 @@ class TeleopBridge:
 
     def __init__(self, *, link, host, port, kinematics, params: EncoderSpeedParams, limit_mps: float, floor_permit,
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
-                 rate_rho: float = RATE_RHO_MAX, safety_watch=None) -> None:
+                 rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
+                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT) -> None:
         self.link, self.arbiter = link, link.a
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
@@ -612,6 +680,56 @@ class TeleopBridge:
         self.watch = safety_watch
         self._watch_rx: int | None = None  # the STATE receipt the watch last judged
         self._wheel_target: tuple[tuple[float, float], int] = ((0.0, 0.0), 0)  # last queued DRIVE's wheels, expiry
+        # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): None = the session as before
+        self.parts = parts
+        self.degrade = parts is not None
+        if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
+            raise ValueError("a DEGRADE session needs the board's kff")
+        self.kff = None if kff is None else float(kff)
+        self.mt = MtTracker(parts.config) if self.degrade else None
+        self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False}
+        self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
+        self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
+        self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
+        self._lift_cut: tuple[int, int] | None = None  # (boot, arm_gen) of the arming whose lift KTH was cut
+        self._permit_last: str | None = None
+        self.permit_events: list[dict] = []  # transitions for the record (drained by the cycle)
+        # per direction, a latch's transition waiting for the board's first nonzero duty: {"event", "seq"} -- seq the
+        # first nonzero DRIVE in that direction made after it (Codex impl review round 13 P2-5: both directions may
+        # latch in one cycle)
+        self._first_duty: dict[int, dict] = {}
+        self._out_kappa = 0.0  # the curvature of the last nonzero DRIVE (the shown permit's cap)
+        self._out_dir = 1  # its direction (forward before any; the console's cap, Codex impl review round 26 P2-1)
+        self._out_moving = False  # the last DRIVE queued was nonzero (a zero after it cuts what is pending, round 28)
+        self._dir_cut = None  # this cycle's output held at 0 by the asked direction's permit (round 28 P2-2)
+        self._perm_lim = None  # this cycle's arbiter permit limit (round 29 P1-1)
+        # the arcs (lowest, highest curvature) this cycle's permit was judged over in the output's direction: a
+        # DRIVE whose own arcs reach past them is not covered (Codex impl review round 33 P1-1)
+        self._perm_arcs: tuple | None = None
+        self._held_zeros: deque = deque(maxlen=8)  # the zero frames held cycles queued (kept by later cuts)
+        # the arbiter's (control_gen, arm_gen, armed) the last DRIVE was made under: a DEGRADE cycle that finds them
+        # changed cuts what is still on its way (Codex impl review round 12 P1-1)
+        self._made_under: tuple | None = None
+        # the nonzero DRIVEs made lately with their largest wheel target: a lowered cap cuts the ones over it
+        self._made_nonzero: deque = deque(maxlen=32)  # (Outgoing, top wheel rate, axle speed)
+        self._fd_rx = 0  # the receive number up to which the STATEs were checked for a latch's first duty
+        # every DRIVE made lately: (Outgoing, made under, signed axle speed, top wheel rate, curvature) -- the send
+        # gate's record of what each frame is (lead 2026-12-05)
+        self._made_all: deque = deque(maxlen=64)
+        # the board's own direction: the sign of the duty its STATEs report applied, and the MCU time its applied duty
+        # went to 0 (a reversal waits REVERSE_HOLD_S of the board's zero, Codex impl review round 31 P1-1)
+        self._board_dir = 0
+        self._board_zero_us: tuple | None = None  # (boot id, MCU time)
+        self._board_hold = False
+        # the seq of the last nonzero DRIVE the gate let through: the board may have applied it, so a STATE naming an
+        # earlier receipt says nothing of the board's direction (Codex impl review round 33 P1-2)
+        self._zero_after_seq: int | None = None
+        # per nonzero DRIVE let through, the board's (direction, zero) before it first passed: asked again while it
+        # is written, its reversal is judged on those, not on the direction it set itself (lead 2026-12-05)
+        self._pass_base: dict = {}
+        self._speed_valid = False  # the last cycle's speed reading was valid (measured)
+        if self.degrade:
+            host.drive_gate = self._drive_gate
 
     # ------------------------------------------------------------------ inputs
     def add_sample(self, sample: Sample) -> None:
@@ -632,6 +750,11 @@ class TeleopBridge:
             self.delays.drift_max = self.rate.drift_allowance(self.delays.base_drift)
         self.samples.append(sample)
         self.rx_count += 1
+        if self.mt is not None:
+            self._board_duty(st)
+            self.mt.on_state(st)  # before its counts reach any odometry (plan 2.6's order)
+            if st.mode == Mode.ARMED and st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID:
+                self._lift_cut = (st.boot_id, st.arm_gen)  # the firmware keeps the axis cut for this arming (1.3)
 
     # ------------------------------------------------------------------ the host's freshness source (D5 3.3a)
     def delay_s(self, state, rx_ns: int) -> float | None:
@@ -666,6 +789,356 @@ class TeleopBridge:
     def _steering_ok(self, q: float) -> bool:
         return self.kin.cfg.steering.curvature(q) is not None
 
+    # ------------------------------------------------------------------ teleop degraded parts
+    def set_duty_cap(self, value: float) -> float:
+        """The operator's open-loop duty cap (plan 2.4), clamped to DUTY_CAP_RANGE; no confirmation step."""
+        old, self.duty_cap = self.duty_cap, clamp_duty_cap(value)
+        if self.degrade and self.duty_cap < old:
+            # with no delay (plan 2.4): a nonzero DRIVE made under the old cap never reaches the board after it --
+            # queued or being written (Codex impl review round 13 P1-2); this cycle's output is under the new one
+            self._cut_cap(self._last_cycle_ns or 0)
+        return self.duty_cap
+
+    def set_part_off(self, part: str, off: bool) -> None:
+        """The operator's off per part (plan 2.7): steering and lift go out with the next ARM, an MT at once (host
+        side only: a DEGRADE arming does not control with them)."""
+        if part not in self.part_off:
+            raise ValueError(f"unknown part {part!r}")
+        self.part_off[part] = bool(off)
+        if self.mt is not None:
+            self.mt.set_off((self.part_off["mt_left"], self.part_off["mt_right"]))
+
+    def _arm_flags(self) -> int:
+        return ARM_DEGRADE | (ARM_STEER_OFF if self.part_off["steering"] else 0) \
+            | (ARM_LIFT_OFF if self.part_off["lift"] else 0)
+
+    def _steering_unknown(self) -> bool:
+        """DEGRADE: the steering is cut or off in this arming (the host sends 0 for it). The operator's off goes with
+        the next ARM (plan 2.7): it does not change the arming that is driving (Codex impl review P1-4)."""
+        return self.host.steering_zeroed
+
+    def _degrade_reading(self, reading: EncoderReading) -> EncoderReading:
+        """Plan 2.2: a freshness failure stays what it was (a stop); a speed both MT readings stand behind stays
+        measured; anything else is unmeasured -- the judged speed is the invalid one (bound 0, both directions), and
+        one ok wheel's speed goes to ``estimate`` for the display only."""
+        if reading.reason in FRESHNESS_REASONS or (reading.speed.valid and self.mt.measured()):
+            return reading
+        st = self.samples[-1].state if self.samples else None
+        q = None if st is None else float(st.steering_rad)
+        known = q is not None and math.isfinite(q) and self._steering_ok(q) and not self._steering_unknown()
+        w = self.mt.single()
+        est = None
+        if w is not None:
+            v = wheel_speed_estimate(self.samples, self.params, w)
+            est = None if v is None else {"wheel": w, "mps": v}
+        return EncoderReading(replace(_INVALID, age_s=reading.age_s), None, UNMEASURED, age_s=reading.age_s,
+                              steering_rad=q if known else 0.0, steering_known=known, estimate=est)
+
+    def _cap_axle_mps(self, direction: int = 1, kappa: float = 0.0) -> float:
+        """The axle speed allowed in ``direction`` at curvature ``kappa`` (straight ahead by default): the effective
+        cap -- the operator's duty cap (kff x the fastest wheel's rate <= cap) or the teleop command cap, the lower --
+        halved while latched (plan 2.8: half the effective cap, Codex impl review P1-5; the turn's outer wheel,
+        round 4 P2-2)."""
+        per = None
+        if kappa:
+            ref = self.kin.command(0.01 * direction, float(kappa))  # small: never clipped at the wheel limit
+            if not isinstance(ref, DriveRefusal) and ref.speed_mps:
+                # the fastest wheel's rate per m/s of axle speed
+                per = max(abs(float(w)) for w in ref.wheel_rates_rad_s) / abs(float(ref.speed_mps))
+        duty_mps = self.duty_cap / self.kff * min(self.params.radius_m) if not per else self.duty_cap / self.kff / per
+        return min(duty_mps, self._teleop_cap_mps(direction)) * self._cap_factor()
+
+    def _teleop_cap_mps(self, direction: int) -> float:
+        lim = self.arbiter.config.teleop_limits
+        return float(lim.direct_forward_mps if direction > 0 else lim.direct_reverse_mps)
+
+    def _cap_factor(self) -> float:
+        return LATCH_CAP_FACTOR if self._latch else 1.0
+
+    def _input_released(self) -> bool:
+        """Only the console's own report of the controls let go ends the latch: no command (a disarm in between)
+        says nothing of the keys (Codex impl review P1-5)."""
+        t = self.arbiter.teleop
+        # a release report replaced by the next press within one cycle is not seen: the console sends at most every
+        # 33 ms against the 20 ms cycle, and the halved cap then stays to the next release -- the safe side (Codex
+        # impl review round 18 P2-1, argued; the channel merge tried in round 19 let an expired report end the latch)
+        return t is not None and t.get("drive_input_released") is True
+
+    def _permit(self, curvatures, direction, check_speed):
+        """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit
+        that cannot be judged gives the operator's cap -- half of it, and the obstacle's reason kept, when it
+        follows a layer zero in that direction while the same drive input is still held."""
+        lim, why = self.floor_permit(curvatures, direction, check_speed)
+        if not self.degrade:
+            return lim, why
+        released = self._input_released()
+        if released:
+            self._latch.clear()
+            self._obstacle_zero.clear()
+        if why in STOPS_ABOVE_CAP:
+            self._permit_last = why
+            return lim, why  # above the cap in priority; an obstacle remembered stays remembered
+        if unjudgeable(why):
+            ob = self._obstacle_zero.get(direction)
+            if ob is not None and direction not in self._latch and not released:
+                self._latch[direction] = ob
+                event = {"kind": "lidar_unjudgeable", "direction": direction, "from": ob, "to": why,
+                         "cap_factor": LATCH_CAP_FACTOR}
+                self.permit_events.append(event)
+                self._first_duty[direction] = {"event": event, "seq": None}  # followed by the duty applied (P2-4)
+                # a DRIVE made before the latch never goes out after it (Codex impl review round 4 P1-2): this
+                # cycle's output queues one under the halved cap
+                self._cut_pending(self._last_cycle_ns or 0, "latch")
+            self._permit_last = f"unjudgeable:{why}" + (f":after:{self._latch[direction]}"
+                                                         if direction in self._latch else "")
+            # the cap bounds the output at the wheels (_submit); a permit that cannot judge never cuts a motion check
+            # below its own speed -- a stand's speed bound above the halved cap would hold the truck at 0 for good
+            # (Codex impl review round 2 P1-2)
+            return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
+        self._latch.pop(direction, None)
+        if lim <= 0.0 and not released:
+            # an obstacle zero belongs to the input held while it is seen: with the controls let go there is none
+            # (Codex impl review round 2 P2-3)
+            self._obstacle_zero[direction] = why
+        else:
+            self._obstacle_zero.pop(direction, None)
+        self._permit_last = why
+        return lim, why
+
+    def permit_view(self) -> dict:
+        return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
+                "cap_mps": None if not self.degrade else self._cap_axle_mps(),
+                "duty_now": None if not self.degrade else (0.0 if self._stopped_above() else self._duty_now()),
+                "duty_turning": None if not self.degrade else self._duty_at_turn(),
+                "stopped": None if not self.degrade else self._stopped_above()}
+
+    def cap_note(self) -> str:
+        """The cap line of the session's notes (plan 2.7, 2.8; the console's parts.js capView reads the same view): the
+        operator's cap; while something holds the output at 0, that; while latched, the halved duty in force."""
+        v = self.permit_view()
+        text = f"개루프(DEGRADE) · duty 상한 {self.duty_cap:.2f}"
+        if v["stopped"]:
+            return text + f" → 지금 0({STOP_NOTES.get(v['stopped'], v['stopped'])})"
+        if self._latch:
+            return text + f" → 지금 {v['duty_now']:.2f}(장애물 정지 해제 · 현재 키 입력으로 주행 가능)"
+        return text
+
+    def _stopped_above(self) -> str | None:
+        """What holds the output at 0 while any latch is kept (the console then shows no duty in force): a STOP
+        ("stop"), no arming ("disarmed") or a permit above the cap in priority (plan 2.6) -- its reason (Codex impl
+        review round 26 P2-2, round 27 P2-2)."""
+        a = self.arbiter
+        if a.mode == "STOPPED":
+            return "stop"
+        if not a.armed:
+            return "disarmed"
+        if self._permit_last in STOPS_ABOVE_CAP:
+            return self._permit_last
+        # the asked direction's permit cut this cycle's output to 0 -- a latch the other way says nothing of it
+        # (Codex impl review round 28 P2-2)
+        if self._dir_cut is not None:
+            return "blocked"
+        # the open-loop direction change waits REVERSE_HOLD_S at 0 (round 29 P2-3) -- once the old direction's output
+        # has slowed to 0 (round 30 P2-2)
+        waiting = getattr(a.drive, "reverse_wait", False) or self._board_hold
+        return "reverse_wait" if waiting and not self._out_moving else None
+
+    def _cut_pending(self, now_ns: int, why: str) -> None:
+        """The DRIVEs made before this cycle never reach the board: the queued ones dropped, the one the adapter is
+        writing voided -- abandoned with the poison (Codex impl review rounds 4, 6, 7); the arming zero goes on. At
+        the latch only the nonzero ones (a zero is under any cap); at a boundary every one (round 12 P1-2: a zero-wheel
+        DRIVE of the old control may still turn the steering); in a held cycle every DRIVE but the zeros held cycles
+        made, by identity (round 8 P1-1: kept across held cycles; round 9 P1-3: a zero-wheel DRIVE may turn the
+        steering; round 10 P1-1: a seq comes round)."""
+        self._out_moving = False  # what was pending is cut here; the next zero needs no second cut
+        if why in ("motion_held", "boundary"):
+            keep = tuple(self._held_zeros) if why == "motion_held" else ()
+            self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, keep=keep)
+            self.host.void_inflight_drive(int(now_ns), why, keep=keep)
+        else:
+            self.host.drop_frames(("DRIVE",), why, keep_arming_zero=True, nonzero_only=True)
+            self.host.void_inflight_drive(int(now_ns), why)
+
+    def _cut_cap(self, now_ns: int) -> None:
+        """A lowered cap (plan 2.4, no delay): the nonzero DRIVEs made over it go -- queued and in flight; the ones
+        already under it go on (Codex impl review round 13 P1-2, round 14 P1-1: a needless void spends the link's
+        room on the poison). The halved cap of a latch applies to both sides of the comparison alike."""
+        lim = self.duty_cap / self.kff * self._cap_factor() + 1e-9
+        over = tuple(o for o, top, _v in self._made_nonzero if top > lim)
+        if over:
+            self.host.drop_frames(("DRIVE",), "duty_cap", keep_arming_zero=True, only=over)
+            self.host.void_inflight_drive(int(now_ns), "duty_cap", only=over)
+
+    def _duty_after_latch(self, st, direction: int) -> bool:
+        """The STATE shows a duty the board applied from a DRIVE made after the latch (its last received frame
+        reached that one) and in the latch's direction (Codex impl review round 3 P2-4): the duty in hand when the
+        latch formed -- a reverse braking before a forward press -- is not its first."""
+        seq = self._first_duty[direction]["seq"]
+        if seq is None or (int(st.last_rx_seq) - seq) & 0xFFFF >= 0x8000:
+            return False
+        sign = self.parts.config.duty_sign
+        signed = [st.duty_e4[w] * sign[w] for w in (0, 1) if st.duty_e4[w]]
+        return bool(signed) and all(d * direction > 0 for d in signed)
+
+    def shown_permit(self, permit: dict | None) -> dict | None:
+        """The state message's permit as the console shows it (Codex impl review round 3 P2-3): while the floor
+        permit cannot be judged its limit passes the motion check at that motion's speed, so the console gets what
+        the wheels may get -- the effective cap in the asked direction, halved while latched. Otherwise as given."""
+        if permit is None or not self.degrade or not str(self._permit_last or "").startswith("unjudgeable"):
+            return permit
+        t = self.arbiter.teleop
+        direction = -1 if t is not None and float(t.get("speed_ratio") or 0.0) < 0 else 1
+        lim = permit.get("limit_mps")
+        if lim is None:
+            return permit  # no limit to show (a STOP): none is made up from the last reason (round 4 P2-2)
+        return {**permit, "limit_mps": min(float(lim), self._cap_axle_mps(direction, self._out_kappa))}
+
+    def _turn_duty(self) -> float | None:
+        """The fastest wheel's duty at the turn last driven under the effective cap; None straight or before any."""
+        k, d = self._out_kappa, self._out_dir
+        if k:
+            v = self._cap_axle_mps(d, k)
+            ref = self.kin.command(d * v, k)
+            if not isinstance(ref, DriveRefusal) and v > 0:
+                return self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
+        return None
+
+    def _duty_at_turn(self) -> bool:
+        """Whether _duty_now is a turn's outer wheel (the console then does not call it straight; round 25 P2-1)."""
+        return self._turn_duty() is not None
+
+    def _duty_now(self) -> float:
+        """The open-loop duty the effective cap allows the fastest wheel at the turn last driven (straight ahead
+        before any): the operator's duty cap or the teleop command cap's wheel duty, the lower, halved while latched
+        (the console's cap line; Codex impl review round 24 P2-1: the outer wheel of a turn)."""
+        turn = self._turn_duty()
+        if turn is not None:
+            return turn
+        ref = self.kin.command(self._out_dir * self._teleop_cap_mps(self._out_dir), 0.0)
+        teleop = math.inf if isinstance(ref, DriveRefusal) else \
+            self.kff * max(abs(float(w)) for w in ref.wheel_rates_rad_s)
+        return min(self.duty_cap, teleop) * self._cap_factor()
+
+    def _board_duty(self, st) -> None:
+        """The direction the board drives in (its applied duty, vehicle-forward by duty_sign) and since when, in its
+        own time, it has applied none. A STATE from before the board received the last nonzero DRIVE let through is
+        not read: that DRIVE may run there whatever the STATE shows."""
+        if self._zero_after_seq is not None:
+            if ((st.last_rx_seq - self._zero_after_seq) & 0xFFFF) >= 0x8000:
+                return
+            self._zero_after_seq = None
+        sign = self.parts.config.duty_sign
+        signed = [st.duty_e4[w] * sign[w] for w in (0, 1) if st.duty_e4[w]]
+        if signed:
+            if all(d > 0 for d in signed):
+                self._board_dir = 1
+            elif all(d < 0 for d in signed):
+                self._board_dir = -1
+            self._board_zero_us = None
+        elif self._board_zero_us is None or self._board_zero_us[0] != st.boot_id:
+            self._board_zero_us = (st.boot_id, st.mcu_time_us)
+
+    def _wheel_cap(self, direction: int, kappa: float) -> float:
+        """The largest wheel rate a DRIVE may ask (plan 2.4): the operator's duty cap; latched (2.8), half the
+        effective cap -- the lower of the duty cap and the teleop command cap at this curvature."""
+        lim = self.duty_cap / self.kff
+        if self._cap_factor() < 1.0:
+            ref = self.kin.command(direction * self._teleop_cap_mps(direction), kappa)
+            if not isinstance(ref, DriveRefusal):
+                lim = min(lim, max(abs(float(w)) for w in ref.wheel_rates_rad_s))
+            lim *= self._cap_factor()
+        return lim
+
+    def _drive_gate(self, o) -> str | None:
+        """The last check on a DRIVE before the board (lead 2026-12-05; the host asks it when handing the frame to
+        the adapter and again while the adapter is writing it): made under the arming and control in force; a
+        nonzero one only while nothing holds the output at 0, in the direction last driven, within this moment's
+        permit (over arcs covering its own) and cap, and -- with no measured speed -- not the other way before the board has applied 0 for
+        REVERSE_HOLD_S. The queue-time cuts stay; safety rests on this one."""
+        meta = next((m for m in reversed(self._made_all) if m[0] is o), None)
+        if meta is None:
+            return "unknown" if o.nonzero else None
+        _o, made, v, top, kappa = meta
+        a = self.arbiter
+        if made != (a.control_gen, a.arm_gen, a.armed):
+            return "generation"
+        if not o.nonzero:
+            return None
+        stopped = self._stopped_above()
+        if stopped is not None:
+            return stopped
+        d = 1 if v > 0 else -1
+        if not self._out_moving or d != self._out_dir:
+            return "direction"
+        if self._perm_lim is not None and abs(v) > self._perm_lim + 1e-6:
+            return "permit"
+        if self._perm_arcs is None:
+            return "no_permit"
+        own = bundle(kappa, kappa, self.arbiter.config.teleop_limits.curvature_margin_inv_m)
+        if own[0] < self._perm_arcs[0] - 1e-9 or own[-1] > self._perm_arcs[1] + 1e-9:
+            return "curvature"
+        if top > self._wheel_cap(d, kappa) + 1e-9:
+            return "duty_cap"
+        seq = int(o.seq) & 0xFFFF
+        base = self._pass_base.get(seq)
+        if self._board_reverse_wait(d, base):
+            return "reverse_hold"
+        if base is None:
+            self._pass_base[seq] = (self._board_dir, self._board_zero_us)
+            while len(self._pass_base) > 16:
+                del self._pass_base[next(iter(self._pass_base))]
+        # let through: from now the board may drive this way, and no earlier STATE says otherwise (round 33 P1-2)
+        self._board_dir, self._board_zero_us, self._zero_after_seq = d, None, seq
+        return None
+
+    def _board_reverse_wait(self, d: int, base: tuple | None = None) -> bool:
+        """A DRIVE in direction ``d`` would reverse the board before it has reported no duty for REVERSE_HOLD_S of
+        its own time -- unless the last cycle's speed was measured and valid (Codex impl review rounds 31-32: a late
+        zero, an invalid reading over sound MTs)."""
+        board_dir, z = base if base is not None else (self._board_dir, self._board_zero_us)
+        if not board_dir or d == board_dir or (self._speed_valid and self.mt.measured()):
+            return False
+        st = self.host.state
+        return z is None or st is None or st.boot_id != z[0] or st.mcu_time_us - z[1] < REVERSE_HOLD_S * 1e6
+
+    def observe_state(self, state) -> dict:
+        """DEGRADE (plan 2.6's order): take this STATE into the MT reading and say what the scan permit's odometry
+        may rest on -- the steering (cut, off, flagged invalid or unreadable) and each MT (missing)."""
+        self.mt.on_state(state)
+        q = float(state.steering_rad)
+        # the host's cut belongs to the DEGRADE arming this STATE is in, its first ARMED STATE included (Codex impl
+        # review P1-3, round 2 P2-1); the operator's off goes with the next ARM (P1-4)
+        unknown = (self.host.steering_unknown(state)
+                   or bool(state.fault_flags & FaultFlag.STEER_SENSOR_INVALID)
+                   or not (math.isfinite(q) and self._steering_ok(q)))
+        return {"steering_unknown": unknown,
+                "mt_missing": tuple(self.mt.status(w).state == MISSING for w in (0, 1))}
+
+    def _unmeasured(self, reading: EncoderReading) -> bool:
+        return self.degrade and reading.reason == UNMEASURED
+
+    def parts_view(self) -> dict | None:
+        if not self.degrade:
+            return None
+        r = self.reading
+        flags = self.host.arm_flags
+
+        def off(part, bit):
+            """The operator's off goes out with the next ARM (plan 2.7): while an arming runs without it (or with
+            it, switched on since), the row says what the next arming will be."""
+            if flags is None:
+                return "off" if self.part_off[part] else None
+            now = bool(flags & bit)
+            return ("off" if now else "off_next") if self.part_off[part] else ("on_next" if now else None)
+        steer = off("steering", ARM_STEER_OFF) or ("unknown" if r is not None and not r.steering_known else "ok")
+        st = self.samples[-1].state if self.samples else None
+        cut = st is not None and bool(st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID
+                                      or (st.mode == Mode.ARMED and self._lift_cut == (st.boot_id, st.arm_gen)))
+        lift = off("lift", ARM_LIFT_OFF) or ("missing" if cut else "ok")
+        return {"degrade": True, "duty_cap": self.duty_cap, "mt": self.mt.view(), "steering": steer, "lift": lift,
+                "off": dict(self.part_off), "parts_sha256": self.parts.sha256,
+                "direction_evidence": list(self.parts.direction_evidence)}
+
     def _deadline_ns(self, now_ns: int, teleop_cut: bool) -> int:
         """Design 6: decision + 100 ms, the teleop command's deadline (nonzero) and the lease's."""
         a = self.arbiter
@@ -681,6 +1154,24 @@ class TeleopBridge:
         return speed if now_ns < expires else 0.0
 
     # ------------------------------------------------------------------ the cycle
+    def _read(self, now_ns: int, delay, lift):
+        """The cycle's speed reading (kept as ``self.reading``) and the arbiter's feedback from it."""
+        if self.degrade:
+            unknown = self._steering_unknown()
+            ok = (lambda q: False) if unknown else self._steering_ok
+            reading = self._degrade_reading(encoder_speed(self.samples, now_ns, self.params, ok, delay,
+                                                          steering_unknown_zero=True))
+        else:
+            reading = encoder_speed(self.samples, now_ns, self.params, self._steering_ok, delay)
+        self.reading = reading
+        if reading.speed.valid:
+            return Feedback(self.samples[-1].host_ns / 1e9, reading.speed.signed_mps, reading.yaw_rate or 0.0,
+                            lift_m=lift, steering_rad=abs(reading.steering_rad))
+        if self._unmeasured(reading):
+            return Feedback(self.samples[-1].host_ns / 1e9, None, 0.0, lift_m=lift,
+                            steering_rad=abs(reading.steering_rad), speed_measured=False)
+        return None
+
     def cycle(self, now_ns: int) -> dict:
         a, now = self.arbiter, now_ns / 1e9
         rec: dict = {"now_ns": now_ns}
@@ -698,30 +1189,48 @@ class TeleopBridge:
             self.delays.restart_check()  # a lost link: check the session again before any anchor
             self._step_b = None
         delay = self.delays.delay_s(self.samples[-1]) if self.samples else None
-        reading = encoder_speed(self.samples, now_ns, self.params, self._steering_ok, delay)
         rec["delay_s"] = delay
         if delay is not None:
             rec["delay_terms"] = self.delays.terms(self.samples[-1])
-        self.reading = reading
         st = self.host.state
         was_driving = a.mode == "TELEOP" and a.armed  # before observe can disarm it (design 4)
         lift = st.lift_m if st is not None and math.isfinite(st.lift_m) else None
-        feedback = None
-        if reading.speed.valid:
-            feedback = Feedback(self.samples[-1].host_ns / 1e9, reading.speed.signed_mps, reading.yaw_rate or 0.0,
-                                lift_m=lift, steering_rad=abs(reading.steering_rad))
         gen_before = a.control_gen
-        self.link.gate(now)
-        self.link.begin(now, feedback)
+        if self.degrade:
+            # the cycle's parts requests first, then the reading they change, then the arbiter's observe and the
+            # other requests on it (Codex impl review round 2 P1-1)
+            self.link.gate(now)
+            self.link.begin(now, lambda: self._read(now_ns, delay, lift),
+                            first=lambda msg: msg.get("t") in PARTS_LEASED)
+            reading = self.reading
+            if self.link.motion_held:
+                rec["motion_held"] = True
+                # the held cycle's cut, before anything this cycle may return on (an arming change, a disarm):
+                # nothing made before it reaches the board (Codex impl review rounds 7-8 P1-1/P1-2)
+                self._cut_pending(now_ns, "motion_held")
+            elif self._made_under is not None and self._made_under != (a.control_gen, a.arm_gen, a.armed):
+                # a boundary since the last DRIVE was made (a disarm, a STOP, a reconnect taking the lease, a new
+                # arming -- this cycle's requests or the CLI's handle_first before it): the DRIVEs still on their way
+                # go, queued and in flight (Codex impl review rounds 11-12 P1-1)
+                self._cut_pending(now_ns, "boundary")
+                self._made_under = None
+        else:
+            feedback = self._read(now_ns, delay, lift)
+            reading = self.reading
+            self.link.gate(now)
+            self.link.begin(now, feedback)
         safety = enforce_real(self.safety_provider(now))
         drive = None
-        if reading.speed.valid:
+        if reading.speed.valid or self._unmeasured(reading):
             q = reading.steering_rad
             kappa = self.kin.held_curvature((q,))
             target = self.kin.steering_targets(a.drive.kappa)
-            drive = {"measured_mps": reading.speed.signed_mps, "measured_kappa": 0.0 if kappa is None else kappa,
-                     "steering_error_rad": math.inf if target is None else abs(target[0] - q),
-                     "permit": self.floor_permit}
+            error = math.inf if target is None else abs(target[0] - q)
+            if not reading.steering_known:
+                error = 0.0  # plan 2.2: the steering held at 0 is all there is -- no creep waiting for it
+            drive = {"measured_mps": reading.speed.signed_mps if reading.speed.valid else None,
+                     "measured_kappa": 0.0 if kappa is None else kappa, "steering_error_rad": error,
+                     "permit": self._permit}
         out = self.link.end(now, [], safety, (0.0, 0.0), drive)
         # a boundary the arbiter took this cycle (an operator STOP, a lease or feedback loss, a disarm): it outranks
         # an MCU STOPPING first seen in the same cycle (Codex impl P1-3)
@@ -732,11 +1241,19 @@ class TeleopBridge:
                    {"signed": reading.speed.signed_mps, "bound": reading.speed.bound_mps,
                     "dirs": list(reading.speed.directions)},
                    speed_invalid=reading.reason)
-        # design 3/4: an invalid speed while driving, or a bound over the limit, is a STOP (not only the latch)
-        if was_driving and not reading.speed.valid:
+        if self.degrade:
+            rec["speed_estimate"] = reading.estimate
+            rec["parts"] = self.parts_view()
+            rec["permit"] = self.permit_view()
+        # design 3/4: an invalid speed while driving, or a bound over the limit, is a STOP (not only the latch); a
+        # DEGRADE session's unmeasured speed is neither (plan 2.2: only a measured overspeed stops)
+        if was_driving and not reading.speed.valid and not self._unmeasured(reading):
             self._stop(now_ns, "speed_invalid", rec)
             self._urgent = True
-        elif a.armed and reading.speed.valid and reading.speed.bound_mps > self.limit_mps:
+        elif a.armed and reading.speed.valid and reading.speed.bound_mps > self.limit_mps \
+                and (not self.degrade or self.mt.measured()):
+            # DEGRADE: both MTs still ok after this cycle's requests (an MT switched off in this cycle's link.begin
+            # no longer stands behind the speed read before it -- Codex impl review P1-2)
             self._stop(now_ns, "overspeed", rec)
             self._urgent = True
         if a.armed and len(self._slow_cycles) >= self.loop_slow_count:
@@ -766,10 +1283,26 @@ class TeleopBridge:
         self._arm_machine(now_ns, reading, rec)
         self._ping(now_ns, rec)
         applied = self._output(now_ns, out, reading, rec)
+        if self.degrade:
+            rec["permit"] = self.permit_view()  # after this cycle's own output (Codex impl review round 29 P2-2)
         if self._tail is not None and self.escape is None:
             self._tail_step(now_ns, applied, rec)
         if self._events_out:
             rec["escape_events"], self._events_out = self._events_out, []
+        fresh = [s.state for s in self._since(self._fd_rx)]  # every STATE of the cycle (round 15 P2-2)
+        self._fd_rx = self.rx_count
+        for d in list(self._first_duty):
+            # the STATEs in hand first: they may show the first duty in the cycle its latch ends (round 14 P2-3)
+            hit = next((s for s in fresh if s.mode == Mode.ARMED and self._duty_after_latch(s, d)), None)
+            if hit is not None:
+                ev = self._first_duty.pop(d)["event"]
+                self.permit_events.append({"kind": "lidar_unjudgeable_first_duty", "direction": ev["direction"],
+                                           "from": ev["from"], "to": ev["to"], "mcu_time_us": int(hit.mcu_time_us),
+                                           "duty": [hit.duty_e4[0] / 1e4, hit.duty_e4[1] / 1e4]})
+            elif self._latch.get(d) is None:
+                del self._first_duty[d]  # its latch ended (released, the lidar judged again): nothing to tie
+        if self.permit_events:
+            rec["permit_events"], self.permit_events = self.permit_events, []
         a.last_applied = applied  # what was put on the port, not the arbiter's target (Codex P1-3)
         rec["applied_mps"] = applied
         rec["phase"] = self.phase
@@ -787,7 +1320,9 @@ class TeleopBridge:
 
     def _watch_step(self, now_ns: int, st, rec: dict) -> None:
         """The safety watch on this cycle's newest STATE against the wheels of the DRIVE last queued (judged only
-        on a fresh, newly received STATE); a trip is an arbiter STOP like ``overspeed`` (STOPPED, disarmed)."""
+        on a fresh, newly received STATE); a trip is an arbiter STOP like ``overspeed`` (STOPPED, disarmed). The wheel
+        watch only warns (recorded and counted, no stop; user 2026-12-05: try to the end instead of stopping on
+        quality) -- the current watch still stops."""
         rx = self.host.state_rx_ns
         new = st is not None and rx is not None and rx != self._watch_rx
         self._watch_rx = rx
@@ -796,9 +1331,14 @@ class TeleopBridge:
         res = self.watch.step(
             now_ns / 1e9, armed=self.arbiter.armed, fresh=self.host.health(now_ns).fresh, new_state=new,
             currents_a=None if st is None else st.current_a, wheel_targets_rad_s=target,
-            wheel_rates_rad_s=None if st is None else (st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s))
+            wheel_rates_rad_s=None if st is None else (st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
+            # plan 2.5: open-loop wheels differ from their targets by design -- the wheel watch is not judged in a
+            # DEGRADE session (the current watch is); elsewhere it is judged and only warns
+            **({"skip": frozenset({"watch_wheel"})} if self.degrade else {"warn": frozenset({"watch_wheel"})}))
         if res.values:
             rec["watch"] = dict(res.values)
+        if res.warn is not None:
+            rec.setdefault("watch", {}).update(warn=res.warn, counts=dict(self.watch.counts))
         if res.trip is not None:
             rec.setdefault("watch", {}).update(trip=res.trip, counts=dict(self.watch.counts))
             self._stop(now_ns, res.trip, rec)
@@ -832,6 +1372,11 @@ class TeleopBridge:
         self.seen_control_gen = self.arbiter.control_gen  # our own boundary: the port's generation follows below
         self.port.new_control_generation()
         rec.setdefault("stop", why)
+        if self.degrade:
+            # a stop the core takes itself (overspeed, the watch, the MCU's own end, ...) comes after the cycle's
+            # boundary check: what is still on its way goes now (Codex impl review round 13 P1-1)
+            self._cut_pending(now_ns, "boundary")
+            self._made_under = None
 
     def _arm_machine(self, now_ns: int, reading: EncoderReading, rec: dict) -> None:
         a, h = self.arbiter, self.host
@@ -877,7 +1422,11 @@ class TeleopBridge:
             if why is None:
                 rec["arm_still"] = counts_still(self.samples, self.params)
                 self.used_gens.add(g)
-                blocked = h.request_arm(now_ns)
+                if self.degrade:
+                    rec["arm_flags"] = self._arm_flags()
+                    blocked = h.request_arm(now_ns, teleop_flags=rec["arm_flags"])
+                else:
+                    blocked = h.request_arm(now_ns)
                 if blocked is not None:
                     self._stop(now_ns, f"mcu_arm_refused:{blocked.reason}", rec)
                     self.phase = HELD
@@ -928,12 +1477,16 @@ class TeleopBridge:
             return "clock_rate"  # D5 3.11: this boot's clock is outside 1 +- rho_max
         if self.rate.verdict != RATE_VERIFIED:
             return "clock_rate_unverified"
-        if st.mode != Mode.DISARMED:
+        # a DEGRADE ARM may go from a FAULT with no stop bit latched (plan 1.2): the MCU decides from its own latch
+        part_fault = self.degrade and st.mode == Mode.FAULT and not (st.fault_flags & STOP_FAULTS)
+        if st.mode != Mode.DISARMED and not part_fault:
             if self.host.authorized:
                 return "mcu_armed"
             return f"mcu_{st.mode.name.lower()}"
         if self.port.older_nonzero_may_act(now_ns):
             return "older_drive_may_act"
+        if self._unmeasured(reading):
+            return None  # plan 2.2: no stand to judge; the arbiter's speed_unmeasured waiver let the entry through
         if not (reading.speed.valid and counts_still(self.samples, self.params) and self.arbiter.stop_confirmed):
             return "not_standing"
         return None
@@ -941,6 +1494,11 @@ class TeleopBridge:
     # ------------------------------------------------------------------ design 6
     def _output(self, now_ns: int, out, reading: EncoderReading, rec: dict) -> float:
         a = self.arbiter
+        self._dir_cut = None
+        self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
+        self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait
+        self._perm_arcs = None
+        self._speed_valid = bool(reading.speed.valid)
         if self.escape is not None and self._escape_lost(now_ns, rec):
             return 0.0
         if self.phase != READY or not self.host.ready:
@@ -950,9 +1508,18 @@ class TeleopBridge:
         # a teleop command counts until its deadline, not at it (Codex re-review P2: the arbiter expires only past
         # the deadline -- at it, the old steering target must not be renewed)
         active = a.teleop is not None and int(a.teleop["deadline"] * 1e9) - now_ns >= MIN_LIFE_NS
+        # a request that takes motion away waits behind a parts request for the next cycle's reading: the motion is
+        # held now -- a hard zero, the steering kept (Link.motion_held, Codex impl review rounds 5-6 P1-1)
+        held = self.degrade and bool(getattr(self.link, "motion_held", False))
         follow = (out.source == "teleop" and out.policy.drive_allowed and a.armed and a.preempt_latch is None
-                  and active and bool(a.teleop.get("deadman")) and reading.speed.valid)
+                  and active and bool(a.teleop.get("deadman")) and not held
+                  and (reading.speed.valid or self._unmeasured(reading)))
         requested = a.drive.target(a.teleop, loaded=out.policy.loaded)[0] if a.teleop is not None else 0.0
+        perm = getattr(out, "permit", None)
+        if perm is not None and math.isfinite(float(perm[0])):
+            self._perm_lim = max(0.0, float(perm[0]))
+        if requested != 0.0 and perm is not None and float(perm[0]) <= 0.0:
+            self._dir_cut = perm[1]  # the asked direction's permit holds the output at 0 (round 28 P2-2)
         if self.escape is not None:
             return self._escape_output(now_ns, out, reading, rec, follow=follow, active=active, requested=requested)
         if not follow:
@@ -970,7 +1537,9 @@ class TeleopBridge:
             self.q_cmd = q_meas
         speed = float(out.speed_mps) if follow else 0.0
         q_cmd = [self.q_cmd]
-        if follow:
+        if self.degrade and not reading.steering_known:
+            self.q_cmd, q_cmd = 0.0, [0.0]  # plan 2.2: no steering reading -- the command is straight
+        elif follow:
             target = self.kin.steering_targets(out.curvature_inv_m)
             if target is None:
                 self._stop(now_ns, "steering_invalid", rec)
@@ -987,10 +1556,23 @@ class TeleopBridge:
             k_cmd = self.kin.held_curvature(q_cmd)
             ends = [k for k in (k_meas, k_cmd, float(out.curvature_inv_m)) if k is not None]
             curvs = bundle(min(ends), max(ends), a.config.teleop_limits.curvature_margin_inv_m)
-            limit_fn = lambda d, v: self.floor_permit(curvs, d, v)  # noqa: E731
+            out_dir = 1 if speed > 0 else -1
+
+            def limit_fn(d, v):
+                lim, why = self._permit(curvs, d, v)
+                if d == out_dir:
+                    self._perm_arcs = (min(curvs), max(curvs))
+                if d == out_dir and math.isfinite(float(lim)):
+                    # the final check's permit in the output's own direction bounds the DRIVEs pending too (Codex
+                    # impl review round 30 P1-1)
+                    lo = max(0.0, float(lim))
+                    self._perm_lim = lo if self._perm_lim is None else min(self._perm_lim, lo)
+                return lim, why
             commanded = self._commanded(now_ns)
             out_speed = speed
             speed, why = output_direction_check(limit_fn, reading.speed, requested, speed, commanded)
+            if speed == 0.0 and why is not None:
+                self._dir_cut = why
             if why is not None:
                 rec["direction_cut"] = why
             started = self._offer_or_start(now_ns, reading, rec, limit_fn, requested, out_speed, commanded, why)
@@ -999,14 +1581,50 @@ class TeleopBridge:
                                            requested=requested)
         else:
             self._drop_offer()
-        return self._submit(now_ns, speed, q_cmd, q_meas, follow, rec)
+        applied = self._submit(now_ns, speed, q_cmd, q_meas, follow, rec)
+        if held and rec.get("port") == "queued":
+            self._held_zeros.append(self.host.last_queued)  # this held cycle's own zero goes on
+        return applied
 
     def _submit(self, now_ns: int, speed: float, q_cmd: list, q_meas, follow: bool, rec: dict,
                 deadline_ns: int | None = None) -> float:
         if speed == 0.0:
+            if self.degrade and self._out_moving:
+                # the open-loop output turns to 0 (a permit zero, a stop above the cap, the keys let go): the nonzero
+                # DRIVEs made before never reach the board ahead of it -- queued ones dropped, the one being written
+                # voided, zeros left alone (Codex impl review rounds 27-28 P1-1)
+                made = tuple(o for o, _top, _v in self._made_nonzero)
+                self.host.drop_frames(("DRIVE",), "zero_output", keep_arming_zero=True, nonzero_only=True)
+                if made:
+                    self.host.void_inflight_drive(int(now_ns), "zero_output", only=made)
+            drive = self.kin.stopped(q_cmd)
+        elif self.degrade and self._board_reverse_wait(1 if speed > 0 else -1):
+            # the board has not yet stood REVERSE_HOLD_S: a zero goes instead, so its command never runs out while
+            # the gate would refuse the other way (Codex impl review round 32)
+            self._board_hold = True
+            rec["board_reverse_hold"] = True
+            speed = 0.0
             drive = self.kin.stopped(q_cmd)
         else:
-            raw = self.kin.command(speed, self.kin.held_curvature(q_cmd) or 0.0)
+            if self.degrade and self._perm_lim is not None:
+                # the permit fell below DRIVEs made before (the first valid scan after an unjudged drive): those
+                # faster than it never reach the board -- queued dropped, the one being written voided (Codex impl
+                # review round 29 P1-1); a slew down under an unchanged permit cuts nothing
+                over = tuple(o for o, _top, v in self._made_nonzero if v > self._perm_lim + 1e-6)
+                if over:
+                    self.host.drop_frames(("DRIVE",), "permit", keep_arming_zero=True, only=over)
+                    self.host.void_inflight_drive(int(now_ns), "permit", only=over)
+            kappa = self.kin.held_curvature(q_cmd) or 0.0
+            raw = self.kin.command(speed, kappa)
+            if self.degrade and not isinstance(raw, DriveRefusal):
+                # plan 2.4: every wheel's open-loop duty (kff x target) within the operator's cap; latched (2.8), half
+                # the effective cap -- the lower of the duty cap and the teleop command cap at this curvature
+                lim = self._wheel_cap(1 if speed > 0 else -1, kappa)
+                top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
+                if top > lim:
+                    speed *= lim / top
+                    raw = self.kin.command(speed, kappa)
+                    rec["duty_cap_cut"] = self.duty_cap
             if isinstance(raw, DriveRefusal):
                 self._stop(now_ns, f"port_refused:{raw.reason}", rec)
                 self._disarm(now_ns, "port_refused", rec)
@@ -1033,6 +1651,22 @@ class TeleopBridge:
             self._disarm(now_ns, "port_not_queued", rec)
             return 0.0
         self._wheel_target = (tuple(float(w) for w in drive.wheel_rates_rad_s), expires)
+        a = self.arbiter
+        self._made_under = (a.control_gen, a.arm_gen, a.armed)
+        if speed != 0.0:
+            self._made_nonzero.append((self.host.last_queued, max(abs(float(w)) for w in drive.wheel_rates_rad_s),
+                                       abs(float(speed))))
+        self._made_all.append((self.host.last_queued, self._made_under, float(speed),
+                               max(abs(float(w)) for w in drive.wheel_rates_rad_s), self.kin.held_curvature(q_cmd) or 0.0))
+        self._out_moving = speed != 0.0
+        if speed != 0.0:
+            self._out_kappa = self.kin.held_curvature(q_cmd) or 0.0  # the console's cap at the turn driven
+            self._out_dir = 1 if speed > 0 else -1
+        wait = self._first_duty.get(1 if speed > 0 else -1) if speed != 0.0 else None
+        if wait is not None and wait["seq"] is None:
+            # the first nonzero DRIVE in the latch's direction made after it (round 4 P1-2: made, not written -- the
+            # ones made before it were dropped); a STATE that has received it shows a duty decided under the latch
+            wait["seq"] = int(self.host.last_queued_seq)
         if speed != 0.0:
             self.last_cmd = (speed, expires)  # a nonzero DRIVE may act until its expiry, whatever follows it
             if self.escape is not None:
@@ -1141,8 +1775,12 @@ class TeleopBridge:
     def _offer_or_start(self, now_ns, reading, rec, limit_fn, requested, out_speed, commanded, cut) -> bool:
         """Design 4.1: an offer while the requested direction's own permit allows the output and only the unasked
         direction holds it, at a fresh stand with nothing nonzero in effect and the steering straight; an approval
-        of the offer starts the escape (returns True)."""
+        of the offer starts the escape (returns True). Never in a DEGRADE session (plan 2.3: open loop cannot tell
+        its distance evidence is lost)."""
         a = self.arbiter
+        if self.degrade:
+            self._drop_offer()
+            return False
         d = 0 if requested == 0.0 else (1 if requested > 0 else -1)
         ok = False
         if cut is not None and d != 0 and (out_speed > 0) == (d > 0):

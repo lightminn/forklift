@@ -141,7 +141,8 @@ class Console:
 
 
 class Run:
-    def __init__(self, exe, *extra, floor=lambda c, d, v: (1.0, "ok"), confirmed=ALL, profile=None, scan_permit=None):
+    def __init__(self, exe, *extra, floor=lambda c, d, v: (1.0, "ok"), confirmed=ALL, profile=None, scan_permit=None,
+                 degrade=False):
         self.model = Model(exe, *extra)
         self.dev = PtyDevice(self.model.master)
         # the operating rate guard (D5 3.11, rho 0.001): the model MCU runs on the host's monotonic clock, so its rate
@@ -149,7 +150,7 @@ class Run:
         # and that deviation is the delay bound's drift coefficient: ws1 showed age stales of 51-53 ms made of anchor
         # 20.8 + offset 6.7 + drift 23.8 ms at k 0.046 (job 19326) -- a harness artifact, not the operating bound
         self.b = tb.Bridge(self.dev, confirmed=set(confirmed), floor_permit=floor, profile=profile,
-                           rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit)
+                           rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade)
         # this harness is not real time: on a loaded CI node its own cycles can run late three times in a second and
         # stop the armed truck as loop_slow (D5 3.12) -- a test artefact; loop_slow has its own unit tests
         self.b.core.loop_slow_count = HARNESS_LOOP_SLOW_OFF
@@ -328,6 +329,8 @@ def test_a_wall_escape_against_the_model(run):
 
 
 def test_the_cli_floor_without_a_scan_moves_nothing(run):
+    """--no-degrade (the Bridge's default here): no scan source, nothing moves. A DEGRADE session drives under the
+    operator's cap instead (test_teleop_bridge_degrade.py)."""
     r = run(floor=tb.no_scan)
     r.to_ready()
     r.cycles(40, teleop={"speed_ratio": 1.0})
@@ -376,9 +379,9 @@ def test_the_scan_permit_holds_the_truck_before_a_box(run):
 
 def test_the_cli_refuses_half_a_scan_setup(tmp_path, capsys):
     flags = [f"--{n.replace('_', '-')}" for n in ALL]
-    # PR 7 design 4: the mount's one source is config/real/lidar.yaml once measured; unmeasured, it is given here
-    assert tb.main(["--device", "pty", "--scan-socket", str(tmp_path / "s.sock"), *flags]) == 2
-    assert "lidar.yaml" in capsys.readouterr().err
+    # PR 7 design 4: the mount's one source is config/real/lidar.yaml once measured; unmeasured, the session starts
+    # without the lidar (user 2026-12-05, test_teleop_bridge_warn_not_refuse); a mount given half or malformed is
+    # still refused
     assert tb.main(["--device", "pty", "--lidar-mount", "0.9,0,1.05,0", *flags]) == 2
     assert "needs --scan-socket" in capsys.readouterr().err
     assert tb.main(["--device", "pty", "--scan-socket", str(tmp_path / "s.sock"), "--lidar-mount", "0.9,0,1.05",
@@ -543,6 +546,11 @@ def test_the_cli_runs_against_the_model_records_and_disarms_at_the_end(mcu_model
         assert cfg["vehicle"]["chassis_model"]["sha256"] == hashlib.sha256(chassis.read_bytes()).hexdigest()
         assert cfg["bridge_params"]["sha256"] == hashlib.sha256(tb.BRIDGE_PARAMS_YAML.read_bytes()).hexdigest()
         assert cfg["profile"] is None
+        # teleop degraded parts plan 2.8: DEGRADE by default, the cap, the parts file by hash, the host commit
+        tel = rows[0]["teleop"]
+        assert tel["degrade"] is True and tel["duty_cap"] == rt.DUTY_CAP_DEFAULT and tel["lidar"] == "not_given"
+        assert tel["parts"]["sha256"] == hashlib.sha256(tb.TELEOP_PARTS_YAML.read_bytes()).hexdigest()
+        assert tel["host_commit"] is None or len(tel["host_commit"]) == 40
         assert rows[-1]["t"] == "footer" and rows[-1]["dropped"] == 0 and rows[-1]["write_errors"] == 0
         states = [i for i, r in enumerate(rows) if r.get("t") == "state"]
         cycles = [i for i, r in enumerate(rows) if "t" not in r]
@@ -718,8 +726,10 @@ def test_an_unreadable_profile_stops_before_the_record_exists(tmp_path, capsys):
     assert code == 2 and not rec.exists() and "cannot be read" in capsys.readouterr().err
 
 
-def test_a_configuration_changed_while_starting_closes_the_record_and_refuses(mcu_model, tmp_path, monkeypatch,  # noqa: F811
-                                                                           capsys):
+def test_a_configuration_changed_while_starting_is_recorded_and_the_drive_goes_on(mcu_model, tmp_path,  # noqa: F811
+                                                                                 monkeypatch, capsys):
+    """User 2026-12-05: a plain driving session warns, records the files as loaded and goes on (a profile or survey
+    session still refuses: test_teleop_bridge_warn_not_refuse)."""
     m = Model(mcu_model)
     try:
         dev = PtyDevice(m.master)
@@ -736,9 +746,11 @@ def test_a_configuration_changed_while_starting_closes_the_record_and_refuses(mc
         rec = tmp_path / "run.jsonl"
         code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0",
                         *[f"--{n.replace('_', '-')}" for n in ALL]])
-        assert code == 2 and "configuration changed" in capsys.readouterr().err
+        assert code == 0 and "configuration changed" in capsys.readouterr().err
         rows = [json.loads(x) for x in rec.read_text().splitlines()]
-        assert rows[0]["t"] == "header" and any(r.get("t") == "refused" for r in rows) and rows[-1]["t"] == "footer"
+        assert rows[0]["t"] == "header" and rows[-1]["t"] == "footer" and not any(r.get("t") == "refused" for r in rows)
+        changed = next(r for r in rows if r.get("t") == "config_changed")
+        assert changed["what"] == ["chassis_model"] and len(changed["now"]["chassis_model"]) == 64
     finally:
         m.close()
 

@@ -69,9 +69,11 @@ export function resumeSteps(steps) {
 // Rearm, entering TELEOP, a mission submit and a resume are refused (not_stopped) until the
 // vehicle says the truck stands; a vehicle that does not report it judges the request.
 // waivable: rearm and TELEOP entry, which the vehicle takes unconfirmed while it waives the stand
-// (stand_waiver "lower_only": only lowering is allowed and the truck is still, plan D14).
+// (stand_waiver "lower_only": only lowering is allowed and the truck is still, plan D14; "speed_unmeasured":
+// a DEGRADE session whose speed is not measured, so no stand can be confirmed at all -- teleop degraded parts 2.3).
+const STAND_WAIVERS = ["lower_only", "speed_unmeasured"];
 export function standWhy(st, { waivable = false } = {}) {
-  if (waivable && st?.stand_waiver === "lower_only") return null;
+  if (waivable && STAND_WAIVERS.includes(st?.stand_waiver)) return null;
   return st?.stopped_confirmed === false ? "정지 확인을 기다리는 중" : null;
 }
 
@@ -288,12 +290,13 @@ export const REJECT = {
   no_recognition_range: "이 팔레트에는 인식 범위가 없습니다",
   candidate_unknown: "그 후보가 없습니다 · 다시 관측하세요",
   candidate_expired: "후보의 기한이 지났습니다 · 다시 관측하세요",
-  candidate_not_registrable: "등록할 수 없는 후보입니다(후보가 여럿이거나 형상이 확정되지 않음)",
+  candidate_not_registrable: "등록할 수 없는 관측 결과입니다 · 다시 관측하세요",
   candidate_pallet_mismatch: "그 후보는 다른 팔레트를 관측한 것입니다",
   range_revision_changed: "인식 범위가 바뀌었습니다 · 다시 관측하세요",
   range_changed: "지금 위치 보정으로 다시 보니 범위 판정이 달라졌습니다 · 다시 관측하세요",
   outside_recognition_range: "팔레트 중심이 인식 범위 밖입니다",
   face_direction: "팔레트 앞면이 접근 방향과 맞지 않습니다",
+  opening_blocked: "포크 구멍이 막혀 있어 등록할 수 없습니다",
   stop_changed: "관측 뒤 차가 움직였습니다 · 다시 관측하세요",
   camera_changed: "관측 뒤 카메라 연결이 바뀌었습니다 · 다시 관측하세요",
   correction_moved: "관측 뒤 위치 보정이 허용보다 크게 바뀌었습니다 · 다시 관측하세요",
@@ -301,6 +304,26 @@ export const REJECT = {
   mount_changed: "카메라 장착 기록이 바뀌었습니다 · 다시 관측하세요",
   relocalized: "관측 뒤 위치를 다시 잡았습니다 · 다시 관측하세요",
   recognition_mission_not_ready: "인식으로 등록한 팔레트의 작업은 아직 열리지 않았습니다",
+  // 10b-2: the B approach-only mission
+  c_mission_not_open: "C 작업은 아직 열리지 않았습니다 · B 접근까지만 됩니다",
+  b_inputs_unknown: "B 확인에 필요한 값이 없습니다(화면의 B 확인 불가 사유를 보세요)",
+  b_geometry_changed: "화면에 그려진 B 영역이 지금과 다릅니다 · 새로 그려진 영역을 보고 다시 확인하세요",
+  b_preview_changed: "화면의 새 경로 미리보기가 지금과 다릅니다 · 새 미리보기를 보고 다시 확인하세요",
+  "b:start_unknown": "B 출발 위치를 모릅니다",
+  "b:not_at_start": "B 관측 위치에 서 있지 않습니다 · 관측한 자리로 돌아가세요",
+  b_range_unknown: "이 팔레트의 배치 범위가 없습니다",
+  b_stop_unknown: "B 정지 거리 설정이 없습니다",
+  b_stop_inside_forks: "B 정지 거리가 포크 끝보다 가깝습니다",
+  clearance_unknown: "B 여유 값이 없습니다(recognition_bundled.yaml b_bounds)",
+  b_fork_clearance: "계획 끝에서 포크 끝이 배치 범위에 너무 가깝습니다",
+  b_plan_changed: "계획 경로가 확인한 영역을 벗어납니다 · 미리보기를 보고 다시 확인하세요",
+  b_sweep_bound: "정지 거리 안에서 포크가 배치 범위나 확인 영역에 닿을 수 있어 멈췄습니다",
+  b_off_path: "B 경로에서 허용보다 벗어나 멈췄습니다",
+  first_drive_unproven: "첫 주행 명령이 적용된 것을 확인하기 전에 정지했습니다",
+  stop_ended: "첫 주행 명령이 적용된 것을 확인하지 못했습니다",
+  first_drive_wait: "첫 주행 명령의 적용 확인을 기다립니다",
+  "rec_write:": "출발 직전 인식 등록 확인에 실패했습니다",
+  pallet_not_registered: "등록된 팔레트 자세가 없습니다",
   registration_changed: "화면의 등록이 지금 등록과 다릅니다 · 새로 고친 뒤 다시 제출하세요",
   "d5_pocket:no_depth_source": "깊이 카메라가 없어 D5 포켓 우회를 켜야 제출할 수 있습니다",
   "operator_start:unconfirmed": "이 팔레트·등록 번호의 시작 확인이 없습니다 · 화면을 보고 다시 확인하세요",

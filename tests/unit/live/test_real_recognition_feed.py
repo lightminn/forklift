@@ -1,0 +1,483 @@
+"""The recognition feed on the real run (docs/plans/2026-12-05-recognition-feed.md): the D435i owner's frame ring
+adapted to the 10b-1 ring protocol, ring frames read as perception scenes through the measured mount, the placement
+range and the setup. The real ``FrameRing`` is used throughout (only the owner is faked)."""
+
+from __future__ import annotations
+
+import math
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+from forklift_core.live import real_recognition_feed as feed
+from forklift_core.perception import bundled_decision as bd
+from forklift_core.sensors.frame_ring import FrameRing
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "perception"))
+
+MS = 1_000_000
+HW = "hardware_clock"
+MOUNT = "0123456789ab"
+BASE_Z = 0.05  # base_link above the floor (the URDF's)
+
+
+def _ring(*, depth_bound_ns=40 * MS, provisional_bound_ns=None, capacity=16, clock=None):
+    return FrameRing(depth_bound_ns=depth_bound_ns, color_bound_ns=None, receive_gap_ns=300 * MS, capacity=capacity,
+                     queue_max=32, color_pair_max_ns=67 * MS, camera_generation=1, profile_sha256="p" * 64,
+                     mount_record=MOUNT, clock=clock, provisional_depth_bound_ns=provisional_bound_ns)
+
+
+def _payload(z16, intr):
+    return {"z16": z16, "depth_scale": 0.001, "intrinsics": intr, "meta": {"frame_emitter_mode": 1}}
+
+
+INTR = {"width": 8, "height": 6, "fx": 10.0, "fy": 10.0, "ppx": 3.5, "ppy": 2.5, "model": "brown_conrady",
+        "coeffs": [0.0] * 5}
+
+
+def _feed(r, count, *, z16=None, start=0, period_ms=67):
+    z = np.full((6, 8), 1000, np.uint16) if z16 is None else z16
+    for i in range(start, start + count):
+        r.push("depth", (1000 + i * period_ms) * MS, 100 + i, 1000.0 + i * period_ms, HW, _payload(z, INTR))
+
+
+def _now(i, period_ms=67):
+    return (1000 + i * period_ms + 5) * MS
+
+
+# --- RingAdapter (Codex feed round 1 P1-1, P1-3) --------------------------------------------------------------------
+def test_the_adapter_gives_the_window_its_times_token_and_mount():
+    r = _ring()
+    _feed(r, 5)
+    t = {"now": _now(4)}
+    a = feed.RingAdapter(r, clock=lambda: t["now"])
+    w = a.window(0, t["now"], 3)
+    assert [f["frame_number"] for f in w.frames] == [102, 103, 104]
+    assert w.t_first_ns == w.frames[0]["t0_ns"] and w.t_last_ns == w.frames[-1]["t1_ns"]
+    assert w.token == r.token and w.mount_record == MOUNT
+    assert a.token_valid(w.token, t["now"]) and not a.token_valid((9, 9), t["now"])
+    assert a.window(0, t["now"], 9) is None  # fewer than asked: nothing
+
+
+def test_token_valid_inside_the_commit_does_not_take_the_ring_lock_again():
+    r = _ring()
+    _feed(r, 3)
+    now = _now(2)
+    a = feed.RingAdapter(r, clock=lambda: now)
+    w = a.window(0, now, 3)
+    seen = {}
+
+    def commit():
+        seen["inside"] = a.token_valid(w.token, now)
+
+    done = threading.Event()
+
+    def run():
+        seen["ok"] = a.commit_if_valid(w.token, now, commit)
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(5.0), "deadlock: token_valid re-entered the ring lock inside commit_if_valid"
+    assert seen == {"inside": True, "ok": True}
+    assert a.token_valid(w.token, now)  # outside a commit the ring is asked again
+
+
+def test_an_unapproved_bound_keeps_provisional_frames_for_the_adapter_only():
+    r = _ring(depth_bound_ns=None, provisional_bound_ns=50 * MS)
+    _feed(r, 4)
+    now = _now(3)
+    assert r.window(0, now, 3, now) is None  # every other caller: as before (diagnostic)
+    a = feed.RingAdapter(r, clock=lambda: now)
+    w = a.window(0, now, 3)
+    assert w is not None and len(w.frames) == 3
+    assert all(f["provisional"] for f in w.frames)
+    assert w.frames[-1]["t1_ns"] - w.frames[-1]["t0_ns"] == 50 * MS
+    assert a.warnings() == {"ring_bound_provisional": {"depth_bound_s": 0.05}}
+
+
+def test_an_approved_bound_gives_no_warning():
+    r = _ring()
+    _feed(r, 3)
+    now = _now(2)
+    a = feed.RingAdapter(r, clock=lambda: now)
+    w = a.window(0, now, 3)
+    assert not any(f["provisional"] for f in w.frames) and a.warnings() == {}
+
+
+def test_a_riding_camera_stamps_the_lift_of_the_tick_and_without_one_gives_nothing():
+    r = _ring()
+    _feed(r, 3)
+    now = _now(2)
+    lift = {"m": 0.12}
+    a = feed.RingAdapter(r, clock=lambda: now, rides_lift=True, lift_now=lambda: lift["m"])
+    assert [f["lift_m"] for f in a.window(0, now, 3).frames] == [0.12] * 3
+    lift["m"] = None
+    assert a.window(0, now, 3) is None and "lift_unknown" in a.warnings()
+    fixed = feed.RingAdapter(r, clock=lambda: now)
+    assert [f["lift_m"] for f in fixed.window(0, now, 3).frames] == [0.0] * 3
+
+
+# --- scene_from_frame (round 1 P2-1, P2-5) ---------------------------------------------------------------------------
+def _level_mount(height_above_base):
+    """base_link <- optical for a level camera looking along +x at ``height_above_base`` over base_link."""
+    rot = np.array(((0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)))  # optical x right, y down, z fwd
+    m = np.eye(4)
+    m[:3, :3] = rot
+    m[2, 3] = height_above_base
+    return m
+
+
+def test_a_frame_is_read_through_the_mount_as_it_is_with_the_floor_at_zero():
+    z = np.full((6, 8), 2000, np.uint16)
+    z[0, 0] = 0
+    frame = {"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.0}
+    mount = feed.Mount(transform=_level_mount(0.25), record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    scene, warn = feed.scene_from_frame(frame, mount)
+    assert np.isnan(scene.depth_m[0, 0]) and scene.depth_m[1, 1] == pytest.approx(2.0)
+    t = scene.base_from_optical
+    assert np.asarray(t.translation_m)[2] == pytest.approx(0.25 + BASE_Z)  # z from the floor
+    # the centre ray points along +x (no second optical rotation)
+    from forklift_core.perception.instance_fit import pixel_rays
+
+    ray = pixel_rays(scene)[2, 3]  # near the principal point (3.5, 2.5)
+    assert ray[0] == pytest.approx(1.0) and abs(ray[1]) < 0.06 and abs(ray[2]) < 0.06
+    assert warn == {}
+
+
+def test_a_riding_camera_adds_the_frames_lift():
+    z = np.full((6, 8), 1500, np.uint16)
+    mount = feed.Mount(transform=_level_mount(0.25), record=MOUNT, rides_lift=True, base_z_m=BASE_Z)
+    scene, _ = feed.scene_from_frame({"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.10}, mount)
+    assert np.asarray(scene.base_from_optical.translation_m)[2] == pytest.approx(0.25 + BASE_Z + 0.10)
+
+
+def test_distortion_is_read_as_a_pinhole_with_its_shift_recorded():
+    intr = dict(INTR, coeffs=[0.05, 0.0, 0.0, 0.0, 0.0])
+    z = np.full((6, 8), 1500, np.uint16)
+    mount = feed.Mount(transform=_level_mount(0.25), record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    scene, warn = feed.scene_from_frame({"z16": z, "depth_scale": 0.001, "intrinsics": intr, "lift_m": 0.0}, mount)
+    assert scene is not None and warn["distortion_px"] > 0
+
+
+# --- PlacementRanges (round 1 P2-2, P2-3) -----------------------------------------------------------------------------
+def _ranges(**kw):
+    args = dict(pallet_id="P-S10", centre=(3.0, 1.0, math.radians(30.0)), half_m=0.15, half_deg=15.0,
+                deck_depth_m=0.30, b_observe_distance_m=1.75, camera_xy=(0.40, 0.02), rear_offset_m=0.10,
+                map_id="map-a")
+    args.update(kw)
+    return feed.PlacementRanges(**args)
+
+
+def test_the_range_is_the_placement_and_the_observe_pose_stands_the_lens_at_the_b_distance():
+    rng, rev, rear = _ranges().recognition_range("P-S10")
+    assert rng == bd.Range(3.0, 1.0, math.radians(30.0), 0.15, 15.0)
+    assert isinstance(rev, int)
+    c, s = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+    back = 0.15 + 1.75 + 0.40 + 0.10  # half deck + lens->face + base_link->lens + rear->base_link, along the yaw
+    lateral = 0.02  # the lens is 2 cm left of base_link: the rear axle 2 cm right of the face's line
+    assert rear[0] == pytest.approx(3.0 - back * c + lateral * s)
+    assert rear[1] == pytest.approx(1.0 - back * s - lateral * c)
+    assert rear[2] == pytest.approx(math.radians(30.0))
+    assert _ranges().recognition_range("P-OTHER") is None
+
+
+@pytest.mark.parametrize("change", [dict(camera_xy=(0.41, 0.02)), dict(deck_depth_m=0.31),
+                                    dict(centre=(3.01, 1.0, math.radians(30.0))), dict(map_id="map-b"),
+                                    dict(rear_offset_m=0.11)])
+def test_the_revision_follows_every_input_of_the_range_and_the_observe_pose(change):
+    assert _ranges().recognition_range("P-S10")[1] != _ranges(**change).recognition_range("P-S10")[1]
+    assert _ranges().recognition_range("P-S10")[1] == _ranges().recognition_range("P-S10")[1]
+
+
+# --- make_setup (round 1 P2-4, P2-5) --------------------------------------------------------------------------------
+def test_frame_counts_come_from_the_decision_and_must_fit_the_ring():
+    with pytest.raises(feed.FeedRefused, match="ring_capacity"):
+        feed.check_counts({"n_b_frames": 10, "n_c_frames": 15}, capacity=12)
+    assert feed.check_counts({"n_b_frames": 10, "n_c_frames": 15}, capacity=16) == (10, 15)
+
+
+def test_an_unmeasured_mount_with_the_nominal_one_recognises_through_it():
+    """10b-2 / plan 7a (lead 2026-12-06): the file's nominal mount stands in, marked nominal; a measured one wins."""
+    nom = {"xyz_m": [0.619, 0.0, 0.27], "tilt_down_rad": 0.10, "rides_lift": True, "source": "carriage_low_measured"}
+    m = feed.mount_from_depth({"mount": {"base_from_optical": None, "measured": False, "nominal": nom,
+                                         "record": {"serial": None, "sha12": None}}}, base_z_m=BASE_Z,
+                              opened_serial="any")
+    assert m.nominal and m.record == "nominal:carriage_low_measured" and m.rides_lift
+    assert np.allclose(m.transform[:3, 3], [0.619, 0.0, 0.27])
+    assert np.allclose(m.transform[:3, 2], [math.cos(0.10), 0.0, -math.sin(0.10)])  # looking forward, pitched down
+    r = m.transform[:3, :3]
+    assert np.allclose(r @ r.T, np.eye(3)) and np.linalg.det(r) > 0
+    real = yaml.safe_load(Path(__file__).resolve().parents[3].joinpath("config/real/depth.yaml").read_text())
+    assert feed.mount_from_depth(real, base_z_m=BASE_Z).nominal  # the repository's file: unmeasured, nominal
+    measured = feed.mount_from_depth({"mount": {"base_from_optical": _level_mount(0.25).ravel().tolist(),
+                                                "rides_lift": False, "measured": True, "nominal": nom,
+                                                "record": {"serial": "123", "sha12": MOUNT}}}, base_z_m=BASE_Z)
+    assert not measured.nominal and measured.record == MOUNT
+
+
+def test_an_unmeasured_mount_turns_recognition_off():
+    with pytest.raises(feed.FeedRefused, match="mount_unmeasured"):
+        feed.mount_from_depth({"mount": {"base_from_optical": None, "measured": False,
+                                         "record": {"serial": None, "sha12": None}}}, base_z_m=BASE_Z)
+    m = feed.mount_from_depth({"mount": {"base_from_optical": _level_mount(0.25).ravel().tolist(), "rides_lift": False,
+                                         "measured": True, "record": {"serial": "123", "sha12": MOUNT}}},
+                              base_z_m=BASE_Z)
+    assert m.record == MOUNT and not m.rides_lift and m.transform.shape == (4, 4)
+
+
+# --- end to end on rendered frames (round 1 P3: a measured test spec) ------------------------------------------------
+def _z16_frames(spec, count, *, face_x=1.75, y=0.0, yaw_deg=0.0):
+    from test_bundled_layered_front import _scene
+
+    out = []
+    for s in range(count):
+        sc = _scene(spec, face_x=face_x, y=y, yaw_deg=yaw_deg, seed=s)
+        z = np.where(np.isfinite(sc.depth_m), np.round(sc.depth_m * 1000.0), 0).astype(np.uint16)
+        k = sc.intrinsics
+        intr = {"width": k.width, "height": k.height, "fx": k.fx, "fy": k.fy, "ppx": k.cx, "ppy": k.cy,
+                "model": "brown_conrady", "coeffs": [0.0] * 5}
+        m = np.eye(4)
+        m[:3, :3] = np.asarray(sc.base_from_optical.rotation, float)
+        m[:3, 3] = np.asarray(sc.base_from_optical.translation_m, float)
+        m[2, 3] -= BASE_Z  # depth.yaml keeps it above base_link
+        out.append((z, intr, m))
+    return out
+
+
+def test_ring_frames_read_through_the_feed_give_the_pallet_where_it_was_rendered():
+    from test_bundled_layered_front import _spec
+
+    spec = _spec()
+    frames = _z16_frames(spec, 3, face_x=1.75, y=0.03, yaw_deg=4.0)
+    mount = feed.Mount(transform=frames[0][2], record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    r = _ring()
+    for i, (z, intr, _m) in enumerate(frames):
+        r.push("depth", (1000 + i * 67) * MS, 100 + i, 1000.0 + i * 67, HW, _payload(z, intr))
+    now = _now(2)
+    w = feed.RingAdapter(r, clock=lambda: now).window(0, now, 3)
+    read = feed.make_read(mount)
+    reads = read(w.frames, spec, "B", None, None)
+    rng = bd.Range(1.90, 0.03, math.radians(4.0), 0.15, 15.0)
+    dec = {"n_b_frames": 3, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share": 0.5,
+           "b_distance_min_m": 1.5, "b_distance_max_m": 2.0}
+    got = bd.range_stage(reads, rng, dec, deck_depth_m=spec.deck_depth_m)
+    assert got.status == "candidate", got
+    c = got.clusters[0]
+    assert abs(c.x - 1.75) < 0.02 and abs(c.y - 0.03) < 0.02 and abs(math.degrees(c.yaw) - 4.0) < 2.0
+
+
+def test_a_spread_past_the_provisional_bound_cuts_the_generation_and_is_recorded_not_final():
+    # Codex feed round 2 P2-3: the device time steady, the host receipt delay jumps 70 ms past a 50 ms guess
+    r = _ring(depth_bound_ns=None, provisional_bound_ns=50 * MS)
+    z = np.full((6, 8), 1000, np.uint16)
+    for i in range(3):
+        r.push("depth", (1000 + i * 67) * MS, 100 + i, 1000.0 + i * 67, HW, _payload(z, INTR))
+    for i in range(3, 8):
+        r.push("depth", (1000 + i * 67 + 70) * MS, 100 + i, 1000.0 + i * 67, HW, _payload(z, INTR))
+    now = (1000 + 7 * 67 + 75) * MS
+    a = feed.RingAdapter(r, clock=lambda: now)
+    w = a.window(0, now, 3)
+    assert r.final is None and w is not None and [f["frame_number"] for f in w.frames] == [105, 106, 107]
+    assert a.warnings()["ring_bound_provisional"]["excess_s"] == pytest.approx(0.02, abs=1e-3)
+
+
+# --- the loop on the real ring (Codex feed round 1 P1-1: the real FrameRing from recognize to the status) ------------
+@pytest.mark.parametrize("operating", [False, True])
+def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed(operating):
+    from test_bundled_layered_front import _spec
+    from test_real_loop_recognition import DEC, PID, REAR, ask
+
+    from forklift_core.live import real_recognition as rec
+    from forklift_core.live import recognition_worker as rw
+    from real_loop_rig import Rig
+
+    spec = _spec()
+    frames = _z16_frames(spec, 3, face_x=1.75)
+    frames = [(z, dict(intr, coeffs=[0.01, 0.0, 0.0, 0.0, 0.0]), m) for z, intr, m in frames]  # a distortion warning
+    mount = feed.Mount(transform=frames[0][2], record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    box = {}
+    ring = _ring(clock=lambda: box["r"].now)
+    recognition = {"decision": dict(DEC), "params": None, "b_observe_distance_m": 1.75, "c_stop_distance_m": 0.8}
+    made = feed.build_setup(ring=ring, mount=mount, spec=spec, spec_hash="sh", recognition=recognition,
+                            config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
+                            rear_offset_m=REAR, clock=lambda: box["r"].now,
+                            worker=rec.SyncWorker(read=feed.make_read(mount)))
+    r = Rig(real_requests=True, recognition=made.setup, operating=operating, **({"no_depth": True} if operating else {}))
+    box["r"] = r
+    r.start()
+    if operating:
+        r.loop.run_deadline_ns = r.now + int(1000 * 1e9)
+    r.tick(30)  # stands
+    base = rw.base_pose(r.loop.odom_pose, REAR)
+    # the placement where the rendered pallet stands (rendered in base_link: face 1.75 m ahead)
+    made.setup.ranges.__init__(pallet_id=PID, centre=(base[0] + 1.75 + spec.deck_depth_m / 2, base[1], base[2]),
+                               half_m=0.15, half_deg=15.0, deck_depth_m=spec.deck_depth_m, b_observe_distance_m=1.75,
+                               camera_xy=feed.camera_xy(mount), rear_offset_m=REAR, map_id="m")
+    reply, _ = ask(r, "recognize", stage="B", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    for i, (z, intr, _m) in enumerate(frames):  # the camera's frames after the request, inside the still window
+        r.tick(3)  # the frame's interval [t1 - 40 ms, t1] starts after the request
+        ring.push("depth", r.now - 5 * MS, 100 + i, 1000.0 + i * 60, HW, _payload(z, intr))
+    r.tick(6)
+    st = r.loop.real_status(r.now)["recognition"]
+    assert st["observe"]["status"] == "candidate", st
+    (c,) = st["candidates"]
+    assert abs(c["face_map"][0] - (base[0] + 1.75)) < 0.03 and abs(c["face_map"][1] - base[1]) < 0.03
+    # bundle 3 (plan 2026-12-05 1): a run with the feed registers B; an operating one warns evidence_pending
+    assert st["observe_only"] is False and st["approved"] is True and st["evidence_pending"] is operating
+    assert st["observe"]["warnings"]["distortion_px"] > 0
+    assert c["registrable"] and ("evidence_pending" in c["warnings"]) is operating
+    reg, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reg["t"] == "ack" and ("evidence_pending" in reg["warnings"]) is operating, reg
+    # Codex feed round 4 P2-1: a second observation that gets no frame carries none of the first one's frame warnings
+    reply, _ = ask(r, "recognize", stage="B", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    r.tick(400)  # past the observation's deadline, no frame pushed
+    st = r.loop.real_status(r.now)["recognition"]
+    assert st["observe"]["status"] == "frames_short" and "distortion_px" not in st["observe"]["warnings"], st
+
+
+# --- the real assembly's part (make_real_sources -> _real_recognition) ----------------------------------------------
+def _assembly_prep(mount_measured=True, serial="123", base_z=BASE_Z, nominal=True):
+    from types import SimpleNamespace
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[3]
+    depth = yaml.safe_load((repo / "config/real/depth.yaml").read_text())
+    if mount_measured:
+        depth["mount"].update(base_from_optical=_level_mount(0.25).ravel().tolist(), rides_lift=False, measured=True,
+                              record={"serial": serial, "sha12": MOUNT})
+    if not nominal:
+        depth["mount"].pop("nominal", None)
+    return SimpleNamespace(owner_files={"depth": yaml.safe_dump(depth).encode()}, base_z_m=base_z,
+                           cfg=SimpleNamespace(pallet_id="P-S10", check_pallet_pose=(3.0, 0.0, 0.0)), map_id="m",
+                           rear_offset_m=0.2)
+
+
+def _spec_pair():
+    from test_bundled_layered_front import _spec
+
+    return _spec(), "sh"
+
+
+def test_an_unmeasured_mount_builds_the_feed_on_the_nominal_one_with_its_warning():
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    closers = []
+    owner = SimpleNamespace(ring=_ring(), serial="123")
+    made, why = rr._real_recognition(_assembly_prep(mount_measured=False), owner, _spec_pair(), closers,  # noqa: SLF001
+                                     lambda: 0, {})
+    assert why is None and made.setup.mount_now() == "nominal:carriage_low_measured"
+    assert made.warnings().get("mount_unmeasured") is True
+    assert made.setup.camera_xy == pytest.approx((0.619, 0.0))
+    closers[0]()
+
+
+def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker():
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    closers, box = [], {}
+    owner = SimpleNamespace(ring=_ring(), serial="123")
+    made, why = rr._real_recognition(_assembly_prep(), owner, _spec_pair(), closers, lambda: 0, box)  # noqa: SLF001
+    assert why is None and made is not None
+    setup = made.setup
+    assert setup.n_b == 10 and setup.mount_now() == MOUNT  # the shipped decision's counts
+    assert setup.ranges.recognition_range("P-S10")[0].x == 3.0
+    assert len(closers) == 1
+    closers[0]()  # the worker thread ends
+
+
+@pytest.mark.parametrize("owner, spec, prep, why", [
+    (None, True, {}, "no_ring"),
+    ("ring", True, {"base_z": None}, "no_base_z"),
+    ("ring", False, {}, "no_spec"),
+    ("ring", True, {"mount_measured": False, "nominal": False}, "mount_unmeasured"),
+    ("ring", True, {"serial": "999"}, "mount_other_device"),
+])
+def test_recognition_off_says_why_and_starts_nothing(owner, spec, prep, why):
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    closers = []
+    o = None if owner is None else SimpleNamespace(ring=_ring(), serial="123")
+    got = rr._real_recognition(_assembly_prep(**prep), o, _spec_pair() if spec else None, closers,  # noqa: SLF001
+                               lambda: 0, {})
+    assert got == (None, why) and closers == []
+
+
+# --- Codex feed round 3 --------------------------------------------------------------------------------------------
+def test_another_token_inside_a_commit_is_not_current_and_does_not_wait():
+    r = _ring()
+    _feed(r, 3)
+    now = _now(2)
+    a = feed.RingAdapter(r, clock=lambda: now)
+    w = a.window(0, now, 3)
+    seen, done = {}, threading.Event()
+
+    def run():
+        a.commit_if_valid(w.token, now, lambda: seen.__setitem__("other", a.token_valid((99, 99), now)))
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(5.0) and seen == {"other": False}
+
+
+@pytest.mark.parametrize("matrix", [np.zeros((4, 4)), np.diag([1.0, 1.0, -1.0, 1.0]),
+                                    np.vstack([np.eye(4)[:3], [[0.0, 0.0, 0.1, 1.0]]])])
+def test_a_mount_that_is_not_a_rigid_transform_is_refused_not_projected(matrix):
+    with pytest.raises(feed.FeedRefused, match="mount_not_rigid"):
+        feed.mount_from_depth({"mount": {"base_from_optical": matrix.ravel().tolist(), "measured": True,
+                                         "record": {"serial": "1", "sha12": MOUNT}}}, base_z_m=BASE_Z)
+
+
+def test_six_decimal_rounding_of_a_rotation_still_reads():
+    m = _level_mount(0.25)
+    c, s_ = math.cos(0.1234567), math.sin(0.1234567)
+    m[:3, :3] = m[:3, :3] @ np.array(((1.0, 0.0, 0.0), (0.0, c, -s_), (0.0, s_, c)))
+    got = feed.mount_from_depth({"mount": {"base_from_optical": np.round(m, 6).ravel().tolist(), "measured": True,
+                                           "record": {"serial": "1", "sha12": MOUNT}}}, base_z_m=BASE_Z)
+    assert got.record == MOUNT
+
+
+def test_the_warnings_go_to_the_run_log_when_they_change():
+    r = _ring(depth_bound_ns=None, provisional_bound_ns=50 * MS)
+    _feed(r, 3)
+    now = _now(2)
+    rows = []
+    a = feed.RingAdapter(r, clock=lambda: now)
+    f = feed.Feed(None, a)
+    f.events = rows.append
+    f.warnings()
+    f.warnings()
+    assert rows == [{"t": "recognition_warnings", "warnings": {"ring_bound_provisional": {"depth_bound_s": 0.05}}}]
+    f.warnings({"distortion_px": 0.7})
+    assert len(rows) == 2 and rows[-1]["warnings"]["distortion_px"] == 0.7
+
+
+def test_the_base_height_is_read_from_the_bytes_prep_judged():
+    from forklift_core.live import real_run as rr
+
+    urdf = Path(__file__).resolve().parents[3] / "sim/models/dls08_measured/forklift.urdf"
+    assert rr._base_z_or_none(urdf.read_bytes()) == pytest.approx(rr._base_z_or_none(urdf))  # noqa: SLF001
+    assert rr._base_z_or_none(b"not xml") is None  # noqa: SLF001
+
+
+def test_an_unreadable_measurement_file_turns_recognition_off_not_the_run(monkeypatch, tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import real_autonomy as ra
+    from tools import bundled_spec
+
+    bad = tmp_path / "m.yaml"
+    bad.write_text("")
+    monkeypatch.setattr(bundled_spec, "DEFAULT_MEASUREMENTS", bad)
+    assert ra._bundled_spec() is None  # noqa: SLF001

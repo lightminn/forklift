@@ -35,6 +35,11 @@ the frame is queued, and a query judges the gap at the ring's own time when it h
 then unused). The clock must be fast and non-blocking (it is read under the queue lock the callbacks share;
 ``time.monotonic_ns`` is). Without a clock (synchronous input, tests) a push is taken as copied at once unless ``done_ns`` says
 otherwise; asynchronous copies need the clock or ``done_ns`` to be judged the same with or without a query.
+
+A depth stream without an approved bound but with ``provisional_depth_bound_ns`` (docs/plans/
+2026-12-05-recognition-feed.md 7) is judged the same way under that bound and its frames are kept marked
+``provisional``; ``window`` gives them only to a caller that passes ``provisional_ok=True`` (the recognition's still
+observation, which records the bound as a warning), and to everyone else answers as for a diagnostic stream.
 """
 
 from __future__ import annotations
@@ -42,12 +47,17 @@ from __future__ import annotations
 import contextlib
 import math
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 
 SUPPORTED_DOMAIN = "hardware_clock"
 SLACK_NS = 1_000_000  # 1 ms, as DepthSource
 DRIFT_DIV = 10_000  # 100 ppm of a device time in ns
+
+
+class RingBusy(RuntimeError):
+    """A bounded read found a ring lock held past its budget."""
 
 
 @dataclass(frozen=True)
@@ -61,7 +71,11 @@ class FrameWindow:
 
 
 class _Stream:
-    def __init__(self, bound_ns, capacity: int) -> None:
+    def __init__(self, bound_ns, capacity: int, provisional_ns=None) -> None:
+        # no approved bound: the provisional one, if given, keeps the frames marked ``provisional`` (2026-12-05 feed
+        # plan 7) -- only a caller that asks for them (``window(provisional_ok=True)``) gets them
+        self.provisional = bound_ns is None and provisional_ns is not None
+        bound_ns = provisional_ns if bound_ns is None else bound_ns
         self.bound_ns = None if bound_ns is None else int(bound_ns)
         self.capacity = capacity
         self.kept: deque = deque()
@@ -74,24 +88,25 @@ class _Stream:
 class FrameRing:
     def __init__(self, *, depth_bound_ns, color_bound_ns, receive_gap_ns: int, capacity: int, queue_max: int,
                  color_pair_max_ns: int, camera_generation: int, profile_sha256: str | None,
-                 mount_record: str | None, clock=None, loss_probe=None) -> None:
+                 mount_record: str | None, clock=None, loss_probe=None, provisional_depth_bound_ns=None) -> None:
         if int(capacity) <= 0 or int(queue_max) <= 0 or int(receive_gap_ns) <= 0 or int(color_pair_max_ns) < 0:
             raise ValueError("frame_ring: capacity, queue_max and receive_gap_ns must be positive")
         self.capacity, self.queue_max = int(capacity), int(queue_max)
         self.gap_ns, self.pair_ns = int(receive_gap_ns), int(color_pair_max_ns)
         self.camera_generation = int(camera_generation)
         self.profile_sha256, self.mount_record = profile_sha256, mount_record
-        self._streams = {"depth": _Stream(depth_bound_ns, self.capacity),
+        self._streams = {"depth": _Stream(depth_bound_ns, self.capacity, provisional_depth_bound_ns),
                          "color": _Stream(color_bound_ns, self.capacity)}
         self._lock = threading.Lock()  # the ring's state; held by a query and by commit_if_valid's commit
-        self._qlock = threading.Lock()  # the queue only: a callback never waits for a query
+        self._queue_lock = threading.Lock()  # the queue only: a callback never waits for a query
         self._queue: deque = deque()
         self._nq = 0
         self._dropped = 0
         self._entering: list = []  # depth callback entries (begin) not yet pushed or aborted: copies in flight
-        self._late = 0  # depth copies longer than the receive gap, decided at the push (under _qlock)
-        self._killed: str | None = None  # a loss notice's reason, set before anything else (kill, under _qlock)
-        self._after_kill = 0  # frames pushed after the kill (under _qlock)
+        self._settled_entering: list = []  # those copies as the last query's queue snapshot saw them (still live)
+        self._late = 0  # depth copies longer than the receive gap, decided at the push (under _queue_lock)
+        self._killed: str | None = None  # a loss notice's reason, set before anything else (kill, under _queue_lock)
+        self._after_kill = 0  # frames pushed after the kill (under _queue_lock)
         self._clock = clock  # the host monotonic clock t1 is on: the copy's end is read when the frame is queued
         # 5b-2a: the owner's lock-free loss probe (one attribute read, never blocks): a set probe refuses every
         # judgement before anything else is read, whoever holds the queue lock or the owner's guard
@@ -101,8 +116,9 @@ class FrameRing:
         self._boundary_ns: int | None = None
         self._last_t1: int | None = None
         self._gap_marked: int | None = None
+        self.provisional_excess_ns = 0  # the largest delay spread past the provisional bound (recorded, feed plan 7)
         self.counts = {"frames": 0, "kept": 0, "expired": 0, "lost": 0, "diagnostic": 0, "dup": 0,
-                       "before_boundary": 0, "after_final": 0, "generations": 0, "late_copy": 0}
+                       "before_boundary": 0, "after_final": 0, "generations": 0, "late_copy": 0, "provisional": 0}
 
     # --- the callback side --------------------------------------------------------------------------------------------
     def push(self, stream: str, t1_ns: int, frame_number, device_time_ms, domain, payload: dict, *,
@@ -114,7 +130,7 @@ class FrameRing:
         if stream not in self._streams:
             raise ValueError(f"frame_ring: unknown stream {stream!r}")
         t1 = int(t1_ns)
-        with self._qlock:
+        with self._queue_lock:
             done = int(done_ns) if done_ns is not None else (int(self._clock()) if self._clock is not None else t1)
             if stream == "depth":
                 self._forget(t1)
@@ -134,7 +150,7 @@ class FrameRing:
         while it could still prove the stream unbroken: entered no later than one receive gap after the last
         reception, and for at most one receive gap (Codex 5b-1 round 2 P2-1)."""
         if stream == "depth":
-            with self._qlock:
+            with self._queue_lock:
                 self._entering.append(int(t1_ns))
 
     def enter(self, stream: str) -> int:
@@ -142,7 +158,7 @@ class FrameRing:
         no query falls between the two (Codex 5b-1 round 4 P2-1). Returns t1."""
         if self._clock is None:
             raise RuntimeError("frame_ring: enter() needs the ring's clock")
-        with self._qlock:
+        with self._queue_lock:
             t = int(self._clock())
             if stream == "depth":
                 self._entering.append(t)
@@ -151,10 +167,10 @@ class FrameRing:
     def abort(self, stream: str, t1_ns: int) -> None:
         """The callback entered at ``t1_ns`` failed before its push: no reception, it holds nothing off."""
         if stream == "depth":
-            with self._qlock:
+            with self._queue_lock:
                 self._forget(int(t1_ns))
 
-    def _forget(self, t1: int) -> None:  # under _qlock
+    def _forget(self, t1: int) -> None:  # under _queue_lock
         try:
             self._entering.remove(t1)
         except ValueError:
@@ -175,7 +191,7 @@ class FrameRing:
         -- sees it in receipt order, and a frame queued after it is after the end (Codex 5b-1 rounds 7-8). The
         recorded reason also survives a judgement that was interrupted after taking the queue. The owner calls it
         in its close's finally, so even an interrupt cannot leave a closed owner's token alive."""
-        with self._qlock:
+        with self._queue_lock:
             if self._killed is None:
                 self._killed = str(why)
                 self._queue.append(("l", str(why), None if at_ns is None else int(at_ns)))
@@ -198,11 +214,13 @@ class FrameRing:
             self._drain()
 
     # --- judgement (under self._lock) -----------------------------------------------------------------------------------
-    def _drain(self, *, read_clock: bool = False) -> tuple:
+    def _drain(self, *, read_clock: bool = False, qtimeout: float | None = None) -> tuple:
         """Judge what is queued; returns the depth entries in flight and, for a query (``read_clock``), the ring's
         clock (None otherwise), both read in the same step as the queue. A push or a loss never reads the clock
-        here (Codex 5b-1 round 5)."""
-        with self._qlock:
+        here (Codex 5b-1 round 5). ``qtimeout``: the queue lock waited for at most that long (``RingBusy``)."""
+        if not self._queue_lock.acquire(timeout=-1 if qtimeout is None else max(0.0, float(qtimeout))):
+            raise RingBusy("queue")
+        try:
             killed = self._killed  # read with the queue: a loss is never missed by a check made in this step
             now_q = int(self._clock()) if read_clock and killed is None and self._clock is not None else None
             items = list(self._queue)
@@ -212,6 +230,8 @@ class FrameRing:
             late, self._late = self._late, 0
             after_kill, self._after_kill = self._after_kill, 0
             entering = list(self._entering)
+        finally:
+            self._queue_lock.release()
         self.counts["frames"] += late + after_kill
         self.counts["late_copy"] += late
         self.counts["after_final"] += after_kill
@@ -293,7 +313,16 @@ class FrameRing:
         a, b = off - drift, off + drift
         limit = s.bound_ns + SLACK_NS
         if s.env_lo is not None and (a - s.env_lo > limit or s.env_hi - b > limit):
-            self._boundary("clock_mismatch", t1, final=True)
+            if not s.provisional:
+                self._boundary("clock_mismatch", t1, final=True)
+                return
+            # a provisional bound is a guess: going past it cuts the generation (the window gathers again in the next
+            # one) and is recorded, never final (feed plan 7, Codex feed round 2 P2-3)
+            excess = max(a - s.env_lo, s.env_hi - b) - s.bound_ns
+            self.provisional_excess_ns = max(self.provisional_excess_ns, int(excess))
+            self.counts["provisional_mismatch"] = self.counts.get("provisional_mismatch", 0) + 1
+            self._boundary("provisional_clock_mismatch", t1, final=False)
+            s.env_lo, s.env_hi, s.last_dev = a, b, dev
             return
         s.env_lo = a if s.env_lo is None else min(s.env_lo, a)
         s.env_hi = b if s.env_hi is None else max(s.env_hi, b)
@@ -306,17 +335,22 @@ class FrameRing:
             s.kept.popleft()
             self.counts["expired"] += 1
         s.kept.append({"frame_number": frame_number, "t0_ns": t0, "t1_ns": t1, "device_time_ms": device_time_ms,
-                       "domain": domain, "payload": payload})
+                       "domain": domain, "payload": payload, "provisional": s.provisional})
         self.counts["kept"] += 1
+        if s.provisional:
+            self.counts["provisional"] += 1
 
-    def _settle(self, now_ns: int) -> bool:
+    def _settle(self, now_ns: int, qtimeout: float | None = None) -> bool:
         """Judge the queue and the gap at ``now_ns``. True while the gap from the last reception has passed and only a
         copy still in flight could show the stream unbroken: the cut waits for it, a commit does not
         (Codex 5b-1 round 3 P2-2)."""
+        self._settled_entering = []
+        # one absolute deadline for every queue acquisition of this settle (Codex 10b-2 impl round 2 P2-2)
+        dl = None if qtimeout is None else time.monotonic() + float(qtimeout)
         if self.final is not None:  # an ended ring answers without the clock (round 6 P3); late frames are counted
-            self._drain()
+            self._drain(qtimeout=qtimeout)
             return False
-        entering, now_q = self._drain(read_clock=True)  # read in the same step as the queue (round 3 P2-1)
+        entering, now_q = self._drain(read_clock=True, qtimeout=qtimeout)  # read in the same step as the queue (round 3 P2-1)
         if self.final is not None:  # a loss mark among them (no clock was read)
             return False
         # with a clock the gap is judged on the ring's own time when it is held, never on the caller's (round 4 P2-2,
@@ -324,8 +358,17 @@ class FrameRing:
         now = int(now_ns) if now_q is None else now_q
         last = self._last_t1
         live = [e for e in entering if now <= e + self.gap_ns]  # older: failed receptions
-        with self._qlock:
-            self._entering = [e for e in self._entering if now <= e + self.gap_ns]
+        self._settled_entering = live  # read with the queue: a copy pushed after the snapshot still counts in flight
+        if dl is None:
+            with self._queue_lock:
+                self._entering = [e for e in self._entering if now <= e + self.gap_ns]
+        elif self._queue_lock.acquire(timeout=max(0.0, dl - time.monotonic())):
+            try:
+                self._entering = [e for e in self._entering if now <= e + self.gap_ns]
+            finally:
+                self._queue_lock.release()
+        # else: the queue is busy past the deadline -- the pruning is housekeeping only (``live`` above is the
+        # judgement's snapshot); it is left for the next settle
         held = last is not None and any(e <= last + self.gap_ns for e in live)
         if not held:  # a copy in flight that would prove the stream unbroken: its push or its expiry decides
             self._gap_before(now)
@@ -337,7 +380,17 @@ class FrameRing:
     def token(self) -> tuple:
         return (self.camera_generation, self.frame_gen)
 
-    def window(self, ta_ns: int, tb_ns: int, n: int, now_ns: int) -> FrameWindow | None:
+    @property
+    def depth_provisional_bound_ns(self) -> int | None:
+        """The depth stream's bound when it is the provisional one (no approved bound), else None."""
+        s = self._streams["depth"]
+        return s.bound_ns if s.provisional else None
+
+    def window(self, ta_ns: int, tb_ns: int, n: int, now_ns: int, *, provisional_ok: bool = False,
+               min_n: int | None = None) -> FrameWindow | None:
+        """The most recent unbroken ``n`` frames inside [ta, tb]. ``min_n`` (the recognition's deadline, plan
+        docs/plans/2026-12-05-recognition-attempt.md 1): when no run of ``n`` is there, the longest run of at least
+        ``min_n`` (the latest among equals) -- in the same lock and queue drain as the full query."""
         if n > self.capacity:
             raise ValueError(f"frame_ring: n {n} above the capacity {self.capacity}")
         with self._lock:
@@ -346,9 +399,15 @@ class FrameRing:
             self._settle(now_ns)
             if self._lost_probed() or self.final is not None or n <= 0 or ta_ns > tb_ns:
                 return None
+            if self._streams["depth"].provisional and not provisional_ok:
+                return None  # as a diagnostic stream: only the recognition's still observation takes these
             inside = [f for f in self._streams["depth"].kept if f["t0_ns"] >= ta_ns and f["t1_ns"] <= tb_ns]
-            run = self._recent_run(inside, n)
+            run = self._recent_run(inside, n, min_n)
             if run is None:
+                return None
+            # a frame received by the span's end still copying at the queue snapshot: the caller asks again (Codex
+            # bundle-3 impl rounds 1-2 P2 -- judged on the same snapshot as the frames, never on a later one)
+            if len(run) < n and any(e <= tb_ns for e in self._settled_entering):
                 return None
             colors = [c for c in self._streams["color"].kept if c["t0_ns"] >= ta_ns and c["t1_ns"] <= tb_ns]
             paired = self._pair(run, colors)
@@ -359,14 +418,19 @@ class FrameRing:
                                profile_sha256=self.profile_sha256, mount_record=self.mount_record, frames=frames)
 
     @staticmethod
-    def _recent_run(frames: list, n: int):
+    def _recent_run(frames: list, n: int, min_n: int | None = None):
         run: list = []
+        best: list = []
         for f in reversed(frames):
             if run and f["frame_number"] != run[-1]["frame_number"] - 1:
                 run = []
             run.append(f)
             if len(run) == n:
                 return run[::-1]
+            if len(run) > len(best):  # scanning from the latest: an equal later run is kept
+                best = list(run)
+        if min_n is not None and len(best) >= max(int(min_n), 1):
+            return best[::-1]
         return None
 
     def _pair(self, run: list, colors: list) -> dict:
@@ -387,7 +451,8 @@ class FrameRing:
         out = {"frame_number": f["frame_number"], "t0_ns": f["t0_ns"], "t1_ns": f["t1_ns"],
                "device_time_ms": f["device_time_ms"], "domain": f["domain"], "z16": p.get("z16"),
                "depth_scale": p.get("depth_scale"), "intrinsics": p.get("intrinsics"),
-               "emitter": (p.get("meta") or {}).get("frame_emitter_mode"), "color": None}
+               "emitter": (p.get("meta") or {}).get("frame_emitter_mode"), "color": None,
+               "provisional": bool(f.get("provisional"))}
         if c is not None:
             q = c["payload"]
             out["color"] = {"frame_number": c["frame_number"], "t0_ns": c["t0_ns"], "t1_ns": c["t1_ns"],
@@ -403,6 +468,33 @@ class FrameRing:
                 return False
             pending = self._settle(now_ns)
             return not self._lost_probed() and self.final is None and not pending and tuple(token) == self.token
+
+    def still_valid_bounded(self, token, now_ns: int, horizon_ns: int | None = None,
+                            timeout_s: float = 0.002) -> bool:
+        """``still_valid`` for the transmit gate (plan 2026-12-06 decision 2): both of the ring's locks waited for at
+        most ``timeout_s`` together -- busy longer, the token counts as not valid (fail closed, never a stalled
+        write) -- and the stream judged at ``horizon_ns``, the latest instant the write may happen: a receive gap
+        that would have run out by then is not valid either (Codex 10b-2 impl round 1 P1-3). The settle itself keeps
+        the ring's own clock (round 4 P2-2)."""
+        deadline = time.monotonic() + float(timeout_s)
+        if not self._lock.acquire(timeout=float(timeout_s)):
+            return False
+        try:
+            if self._lost_probed():
+                return False
+            try:
+                pending = self._settle(now_ns, qtimeout=deadline - time.monotonic())
+            except RingBusy:
+                return False
+            if self._lost_probed() or self.final is not None or pending or tuple(token) != self.token:
+                return False
+            if time.monotonic() > deadline:
+                return False  # the read itself ran past its bound (round 2 P2-2): fail closed
+            last = self._last_t1
+            h = int(now_ns if horizon_ns is None else max(int(now_ns), int(horizon_ns)))
+            return last is None or h <= int(last) + int(self.gap_ns)
+        finally:
+            self._lock.release()
 
     def commit_if_valid(self, token, now_ns: int, commit) -> bool:
         """Check the token and, only if it is still current, call ``commit()`` -- both under the ring's lock, which a

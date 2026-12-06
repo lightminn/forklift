@@ -33,6 +33,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from forklift_core.mcu_link.messages import (
+    ARM_DEGRADE,
+    ARM_STEER_OFF,
+    STOP_FAULTS,
     Arm,
     BenchArm,
     BenchHold,
@@ -44,6 +47,7 @@ from forklift_core.mcu_link.messages import (
     Commission,
     Disarm,
     Drive,
+    FaultFlag,
     LinkDecoder,
     McuState,
     Mode,
@@ -130,8 +134,20 @@ _MOTION = ("DRIVE", "COMMISSION", "BENCH_HOLD")  # the commands that move an axi
 _NONE, _ARM_PENDING, _ZERO_PENDING, _READY = "none", "arm_pending", "zero_pending", "ready"
 
 
+def _steer_unknown(s: McuState, flags: int) -> bool:
+    """A DEGRADE arming's steering is unknown when the operator switched it off, the MCU cut it (STEER_SENSOR_INVALID
+    means "cut" in that arming, plan 1.3) or the STATE has no angle."""
+    q = s.steering_rad
+    return bool(flags & ARM_STEER_OFF) or bool(s.fault_flags & FaultFlag.STEER_SENSOR_INVALID) or q != q or \
+        abs(q) == float("inf")
+
+
 class McuLinkHost:
     pre_bench_arm = None  # bench tools: called right before a BENCH_ARM's first byte; False drops it
+    # a DEGRADE teleop session's last check on a DRIVE before the adapter writes it, and again while the adapter is
+    # still writing it (lead 2026-12-05): (Outgoing) -> why it may not reach the board now, or None. The arming
+    # zero never goes through it.
+    drive_gate = None
     on_accepted = None  # bench tools: (STATE, received ns) for every STATE this host accepted, in order
     on_pair = None  # bench tools: (STATE, BENCH_STATE, received ns) for every pair whose STATE it accepted
 
@@ -176,6 +192,9 @@ class McuLinkHost:
         self.arming_zero_seq: int | None = None  # the seq of the last commissioning arming zero queued
         self.estop_waived = False
         self._outbox: deque[Outgoing] = deque()
+        self.last_queued: Outgoing | None = None  # the frame queued last (a held cycle keeps its zero by identity)
+        self._void: Outgoing | None = None  # the in-flight DRIVE the adapter abandons instead of finishing
+        self._later: list[HostEvent] = []  # events made while writing (next_frame), given with the next tick/read
         self._auth = _NONE
         self._auth_gen = 0  # bumps whenever authorization starts or ends
         self._arm: dict | None = None  # boot, prev_gen, gen, deadline_ns, reject_at_request
@@ -191,8 +210,41 @@ class McuLinkHost:
         self._accepted_ids: set = set()  # the STATEs this host accepted during the current on_bytes call
         self.bench_state_of: McuState | None = None  # the accepted STATE the kept BENCH_STATE came with
         self._conn_first_flags: StateFlag | None = None  # the build bits of this connection's first valid STATE
+        # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.1): the (boot_id, arm_gen) the MCU
+        # armed for this host's last DEGRADE ARM, and whether that arming's steering is unknown (cut, off or NaN:
+        # steering 0); both end with the arming (the revoke) or the next request (Codex impl review P1-3)
+        self.degrade_arming: tuple[int, int] | None = None
+        self._steer_zero = False
 
     # ---------------------------------------------------------------- state
+    @property
+    def steering_zeroed(self) -> bool:
+        """A DEGRADE arming whose steering is cut, off or NaN: its DRIVEs carry steering 0 (plan 2.1)."""
+        return self._steer_zero
+
+    def steering_unknown(self, s: McuState) -> bool:
+        """For the parts reading of ``s`` -- asked from the on_state callback, before this STATE advances the arming
+        (Codex impl review round 2 P2-1): the DEGRADE arming ``s`` belongs to has an unknown steering -- the arming in
+        force with its steering cut, or the first ARMED STATE answering a DEGRADE ARM whose steering will be zeroed,
+        when that STATE is fresh at its receipt (one past the age fails the arming stale, round 3 P2-6). False
+        outside a DEGRADE arming of this boot (the STATE's own bits are the caller's)."""
+        a = self._arm
+        if a is None or not (a.get("flags") or 0) & ARM_DEGRADE or s.boot_id != a["boot"]:
+            return False
+        if self._auth in (_ZERO_PENDING, _READY) and s.arm_gen == a.get("gen") \
+                and s.mode in (Mode.ARMED, Mode.STOPPING):
+            return self._steer_zero or _steer_unknown(s, a["flags"])
+        if self._auth == _ARM_PENDING and s.mode == Mode.ARMED and s.arm_gen not in (0, a["prev_gen"]) \
+                and s is self._state and self._fresh(self._state_rx_ns):
+            # only a STATE whose own delay bound lets the host take it anticipates the arming (round 3 P2-6)
+            return _steer_unknown(s, a["flags"])
+        return False
+
+    @property
+    def arm_flags(self) -> int | None:
+        """The teleop flags of the ARM in force (authorized), None outside one."""
+        return (self._arm or {}).get("flags") or 0 if self.authorized else None
+
     @property
     def authorized(self) -> bool:
         return self._auth in (_ZERO_PENDING, _READY)
@@ -235,14 +287,49 @@ class McuLinkHost:
         the adapter and tracked when written: cutting it is not a cancel (4a' design D4)."""
         self._drop(lambda o: o.kind in _MOTION, reason)
 
-    def drop_frames(self, kinds, reason: str, *, keep_arming_zero: bool = False) -> None:
+    def void_inflight_drive(self, now_ns: int, reason: str, *, keep=None, only=None) -> bool:
+        """Mark the nonzero DRIVE the adapter is writing as void (the DEGRADE latch, teleop degraded parts Codex impl review
+        round 6 P1-2): the adapter abandons it before its next piece and writes the poison, so the board drops what
+        it has of it. True when there was one. ``keep`` None: a zero DRIVE goes on (round 8 P1-1); given: only those
+        frames go on, by identity -- a seq comes round (round 9 P1-3: a zero-wheel DRIVE can still turn the steering;
+        round 10 P1-1). ``only`` given: that frame alone may be voided, by identity (round 14 P1-1: a lowered cap
+        cuts what it forbids). The arming zero and every other frame in flight are finished as before (4a' design
+        D4)."""
+        o = self._inflight
+        if o is None or o.kind != "DRIVE" or o.echo is not None \
+                or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq):
+            return False  # the zero an ARM waits on is finished (round 7 P1-3)
+        if only is not None:
+            if not any(o is k for k in only):
+                return False
+        elif (not o.nonzero) if keep is None else any(o is k for k in keep):
+            return False  # kept: a zero (keep None), or one of the given frames (round 9 P1-3, round 10 P1-1)
+        self._void = o
+        self._log("voided", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": reason})
+        return True
+
+    def voided(self, out: Outgoing) -> bool:
+        """The adapter abandons ``out`` before its next piece: voided by the host, or refused by the drive gate now."""
+        return out is not None and (out is self._void or self._gate_refuses(out) is not None)
+
+    def _gate_refuses(self, o: Outgoing) -> str | None:
+        if self.drive_gate is None or o.kind != "DRIVE" or o.echo is not None \
+                or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq):
+            return None
+        return self.drive_gate(o)
+
+    def drop_frames(self, kinds, reason: str, *, keep_arming_zero: bool = False, nonzero_only: bool = False,
+                    keep=None, only=None) -> None:
         """Drop the queued frames of these kinds (the bench console's cancelled run, plan 2026-11-27 3.1: its
         BENCH_SET, BENCH_ARM or motion frames handed back unsent never go out later). ``keep_arming_zero``: the zero
         this host made for an ARM already answered stays (it closes the arming exchange). The arming exchange is left as
-        it is: ``cancel_arm`` ends that."""
-        kinds = tuple(kinds)
-        self._drop(lambda o: o.kind in kinds and not (keep_arming_zero and o.kind in _MOTION and (
-            o.echo is not None or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq))), reason)
+        it is: ``cancel_arm`` ends that. ``only``: those frames alone may go, by identity (round 14 P1-1)."""
+        kinds, keep = tuple(kinds), tuple(keep or ())  # ``keep``: frames that stay, by identity (round 10 P1-1)
+        self._drop(lambda o: o.kind in kinds and not (nonzero_only and not o.nonzero)
+                   and (only is None or any(o is k for k in only))
+                   and not any(o is k for k in keep) and not (
+            keep_arming_zero and o.kind in _MOTION and (
+                o.echo is not None or (self.arming_zero_seq is not None and o.seq == self.arming_zero_seq))), reason)
 
     def _mcu_rule(self) -> bool:
         return self.cfg.gap_clock == "mcu" and bool(self._freshness.rate_verified())
@@ -279,11 +366,18 @@ class McuLinkHost:
     def state(self) -> McuState | None:
         return self._state
 
-    def _revoke(self, reason: str, events: list) -> None:
+    def _revoke(self, reason: str, events: list, **extra) -> None:
         if self._auth != _NONE:
-            events.append(HostEvent("authorization_revoked" if self.authorized else "arm_failed", {"reason": reason}))
+            # a DEGRADE arming's revoke names whether its zero was seen: before it, the board's own command expiry
+            # (STOPPING) is an ARM that never took (Codex impl review round 3 P2-5); a plain arming's as before
+            degrade = self.authorized and bool(((self._arm or {}).get("flags") or 0) & ARM_DEGRADE)
+            events.append(HostEvent("authorization_revoked" if self.authorized else "arm_failed",
+                                    {"reason": reason, **extra,
+                                     **({"zero_seen": self._auth == _READY} if degrade else {})}))
         self._auth, self._arm = _NONE, None
         self._auth_gen += 1
+        # a DEGRADE arming's cut steering ends with the arming (Codex impl review P1-3)
+        self.degrade_arming, self._steer_zero = None, False
         # a BENCH_SET too: one queued before a boot change or a revoke never reaches the next boot (A1a-2 P2)
         self._drop(lambda o: o.kind in _MOTION or o.kind in ("ARM", "BENCH_ARM", "BENCH_SET"), f"revoked: {reason}")
 
@@ -291,7 +385,7 @@ class McuLinkHost:
     def on_bytes(self, data: bytes, now_ns: int) -> list[HostEvent]:
         self._log("received", now_ns, bytes(data), None)
         before = self._decoder.errors
-        events: list[HostEvent] = []
+        events, self._later = self._later, []
         states = []
         pairs = []  # (STATE, its BENCH_STATE)
         self._accepted_ids = {id(self._state)} if self._state is not None else set()
@@ -437,7 +531,7 @@ class McuLinkHost:
                 elif host_gap > self.cfg.state_max_age_s:
                     self._stale("host_gap", host_gap, events, mcu_gap_s=raw_mcu_gap, delay_s=d)
             if self._auth in (_ARM_PENDING, _ZERO_PENDING) and rx > self._arm["deadline_ns"]:
-                self._revoke("arm_timeout", events)
+                self._revoke("arm_timeout", events, **self._timeout_detail())
             first = False
             self._state, self._state_rx_ns, self._state_delay_s = s, rx, d
             self._accepted_ids.add(id(s))
@@ -501,12 +595,17 @@ class McuLinkHost:
                 self.arming_zero_seq = self.last_queued_seq  # the bench console lets it through a stop (plan 3.1)
                 events.append(HostEvent("zero_sent", {"arm_gen": s.arm_gen}))
             elif s.mode == Mode.ARMED and s.arm_gen not in (0, a["prev_gen"]):
-                if s.steering_rad != s.steering_rad or abs(s.steering_rad) == float("inf"):
+                degrade = bool((a.get("flags") or 0) & ARM_DEGRADE)
+                unknown = degrade and _steer_unknown(s, a["flags"])
+                if not unknown and (s.steering_rad != s.steering_rad or abs(s.steering_rad) == float("inf")):
                     self._revoke("steering_invalid", events)
                     self._enqueue_disarm(now_ns)  # do not leave an ARMED MCU we will not drive
                     return
                 a["gen"] = s.arm_gen
-                zero = Drive(0.0, 0.0, float(s.steering_rad), 0.0,
+                if degrade:
+                    # the DEGRADE arming: a cut, off or unreadable steering is driven at 0 (plan 2.1)
+                    self.degrade_arming, self._steer_zero = (s.boot_id, s.arm_gen), unknown
+                zero = Drive(0.0, 0.0, 0.0 if unknown else float(s.steering_rad), 0.0,
                              valid_after_echo_ms(now_ns + self.cfg.zero_valid_ms * 1_000_000, now_ns),
                              True, s.arm_gen, s.boot_id, s.mcu_time_us)
                 self._auth = _ZERO_PENDING
@@ -522,9 +621,12 @@ class McuLinkHost:
                 self._revoke("arm_gen_changed", events)
             elif s.mode != Mode.ARMED:
                 self._revoke(f"mode_{s.mode.name.lower()}", events)
-            elif forward and self._auth == _ZERO_PENDING and s.flags & StateFlag.ZERO_SEEN:
-                self._auth = _READY
-                events.append(HostEvent("armed_ready", {"arm_gen": s.arm_gen}))
+            else:
+                if self.degrade_arming is not None and _steer_unknown(s, a.get("flags") or 0):
+                    self._steer_zero = True  # cut in this arming: it stays cut (plan 1.3)
+                if forward and self._auth == _ZERO_PENDING and s.flags & StateFlag.ZERO_SEEN:
+                    self._auth = _READY
+                    events.append(HostEvent("armed_ready", {"arm_gen": s.arm_gen}))
 
     def _expire(self, now_ns: int, events: list) -> None:
         """Staleness of the last receipt and the arm deadline, as of now_ns."""
@@ -537,10 +639,17 @@ class McuLinkHost:
                 events.append(HostEvent("stale", {"age_s": (now_ns - self._state_rx_ns) / 1e9}))
                 self._revoke("stale", events)
         if self._auth in (_ARM_PENDING, _ZERO_PENDING) and now_ns > self._arm["deadline_ns"]:
-            self._revoke("arm_timeout", events)
+            self._revoke("arm_timeout", events, **self._timeout_detail())
+
+    def _timeout_detail(self) -> dict:
+        """A DEGRADE ARM's timeout names the last STATE's reject reason (plan 1.2): a refusal with the reason the MCU
+        already showed is no new answer, so a timeout is all the host sees of it."""
+        if self._arm is None or not (self._arm.get("flags") or 0) & ARM_DEGRADE or self._state is None:
+            return {}
+        return {"last_reject": self._state.reject_reason.name.lower()}
 
     def tick(self, now_ns: int) -> list[HostEvent]:
-        events: list[HostEvent] = []
+        events, self._later = self._later, []
         self._expire(now_ns, events)
         return events
 
@@ -623,20 +732,25 @@ class McuLinkHost:
             return Blocked(f"bench_refused: {refused}")
         return self._request_arm(now_ns, lambda s: ("BENCH_ARM", BenchArm(s.boot_id, s.mcu_time_us, int(run_id))))
 
-    def request_arm(self, now_ns: int) -> Blocked | None:
+    def request_arm(self, now_ns: int, teleop_flags: int | None = None) -> Blocked | None:
+        """``teleop_flags`` (teleop degraded parts, plan 1.1-1.2): None sends the 12-byte ARM; with ARM_DEGRADE the
+        ARM may also go from a FAULT without a stop bit latched (STOP_FAULTS) -- the MCU decides from its own latch."""
         if self.commission_mode and bl.bench_image(self.usb_product):
             return Blocked("bench_image_arms_with_bench_arm")  # the board refuses a plain ARM (wrong_build)
-        return self._request_arm(now_ns, lambda s: ("ARM", Arm(s.boot_id, s.mcu_time_us)))
+        degrade = bool((teleop_flags or 0) & ARM_DEGRADE)
+        return self._request_arm(now_ns, lambda s: ("ARM", Arm(s.boot_id, s.mcu_time_us, teleop_flags)),
+                                 degrade=degrade, flags=teleop_flags)
 
-    def _request_arm(self, now_ns: int, build) -> Blocked | None:
+    def _request_arm(self, now_ns: int, build, *, degrade: bool = False, flags: int | None = None) -> Blocked | None:
         s = self._state
         if s is None or not self._fresh(now_ns):
             return Blocked("no_state")
         if s.mode == Mode.ARMED or s.mode == Mode.STOPPING:
             return Blocked("disarm_first")
-        if s.mode in (Mode.FAULT, Mode.ESTOP):
+        if s.mode in (Mode.FAULT, Mode.ESTOP) and not (degrade and s.mode == Mode.FAULT
+                                                        and not s.fault_flags & STOP_FAULTS):
             return Blocked("latched")
-        if s.mode != Mode.DISARMED:
+        if s.mode not in (Mode.DISARMED, Mode.FAULT):
             return Blocked("not_disarmed")
         refused = self.build_refusal(s)
         if refused is not None:
@@ -647,7 +761,9 @@ class McuLinkHost:
             return Blocked("outbox_full")
         self._auth_gen += 1
         self._auth = _ARM_PENDING
+        self.degrade_arming, self._steer_zero = None, False
         self._arm = {"boot": s.boot_id, "prev_gen": s.arm_gen, "gen": None, "reject_at_request": s.reject_reason,
+                     "flags": flags,
                      "deadline_ns": now_ns + int(self.cfg.arm_timeout_s * 1e9)}
         kind, msg = build(s)
         self._enqueue(kind, msg, now_ns, echo=(s.boot_id, s.mcu_time_us))
@@ -707,7 +823,8 @@ class McuLinkHost:
         if blocked is not None:
             return blocked
         s = self._state
-        msg = Drive(cmd.left_wheel_rad_s, cmd.right_wheel_rad_s, cmd.steering_rad, float(lift_m), valid,
+        steer = 0.0 if self._steer_zero else cmd.steering_rad  # a DEGRADE arming without steering (plan 2.1)
+        msg = Drive(cmd.left_wheel_rad_s, cmd.right_wheel_rad_s, steer, float(lift_m), valid,
                     bool(lift_hold), s.arm_gen, s.boot_id, s.mcu_time_us)
         wheels_ = cmd.left_wheel_rad_s != 0.0 or cmd.right_wheel_rad_s != 0.0
         self._enqueue("DRIVE", msg, now_ns, expires_ns=expires_ns,
@@ -785,6 +902,7 @@ class McuLinkHost:
         self._seq = (self._seq + 1) & 0xFFFF
         self.last_queued_seq = seq
         out = Outgoing(kind, seq, encode(msg, seq), expires_ns, self._auth_gen, nonzero, echo)
+        self.last_queued = out
         self._outbox.append(out)
         self._log("queued", now_ns, out.data, {"kind": kind, "seq": seq})
 
@@ -811,8 +929,15 @@ class McuLinkHost:
             if o.kind in _MOTION and (o.expires_ns <= now_ns or o.generation != self._auth_gen):
                 self._log("dropped", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": "expired or stale"})
                 if o.echo is not None and self._auth == _ZERO_PENDING and o.generation == self._auth_gen:
-                    # the arming zero ran out unsent (real HIL 6a impl round 1 P2-2): the exchange ends here
-                    self._revoke("zero_expired", [])
+                    # the arming zero ran out unsent (real HIL 6a impl round 1 P2-2): the exchange ends here; a DEGRADE
+                    # arming's revoke is reported with the next tick or read (Codex impl review round 4 P2-3) -- a
+                    # plain arming's stays silent as before
+                    degrade = bool(((self._arm or {}).get("flags") or 0) & ARM_DEGRADE)
+                    self._revoke("zero_expired", self._later if degrade else [])
+                continue
+            why = self._gate_refuses(o)
+            if why is not None:
+                self._log("dropped", now_ns, o.data, {"kind": o.kind, "seq": o.seq, "why": f"gate:{why}"})
                 continue
             self._inflight = o
             return o
@@ -821,6 +946,8 @@ class McuLinkHost:
     def _sent(self, out: Outgoing, now_ns: int) -> None:
         if self._inflight is out:
             self._inflight = None
+        if self._void is out:
+            self._void = None
         if out.kind in _MOTION:
             self._written.append({"seq": out.seq, "nonzero": out.nonzero, "expires_ns": out.expires_ns,
                                   "written_ns": now_ns})

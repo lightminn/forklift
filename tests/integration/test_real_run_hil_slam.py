@@ -13,6 +13,7 @@ assertion says why from the run's record (``explained``)."""
 
 from __future__ import annotations
 
+import hashlib
 import signal
 import time
 
@@ -32,8 +33,31 @@ def _bridge(tmp_path, **kw):
     return b
 
 
+# The rig's layer: a watchdog stop held this long ends the mission (layer_latency_exceeded; shipped 1.0 s). The runner,
+# the MCU model, the layer worker and the fake bridge share the job's CPUs on the wall clock, and a loaded full run
+# starved the worker past 1 s (lead 2026-12-06); the layer's latency is not what this file checks. The budget B and the
+# watchdog's stops are unchanged.
+RIG_OVERDUE_END_S = 5.0
+
+
+def _rig_budget_path(tmp_path):
+    return tmp_path.parent / f"{tmp_path.name}_obstacle_layer_rig.yaml"  # beside the run folder, not in it
+
+
+def _rig_budget(tmp_path):
+    from test_real_run_hil import REPO
+
+    text = (REPO / "config/real/obstacle_layer.yaml").read_text()
+    old = "overdue_end:\n  seconds: 1.0\n"
+    assert text.count(old) == 1, "the shipped overdue_end moved: re-read the rig's widening"
+    path = _rig_budget_path(tmp_path)
+    path.write_text(text.replace(old, f"overdue_end:\n  seconds: {RIG_OVERDUE_END_S}\n"))
+    return path
+
+
 def _runner(model, tmp_path, bridge, duration_s, model_args=(), config=None):
-    extra = [f"--hil-slam-bridge={bridge.path}"] + ([f"--config={config}"] if config is not None else [])
+    extra = [f"--hil-slam-bridge={bridge.path}", f"--budget={_rig_budget(tmp_path)}"] \
+        + ([f"--config={config}"] if config is not None else [])
     return Runner(model, tmp_path, duration_s=duration_s, model_args=model_args, extra_args=extra)
 
 
@@ -125,6 +149,8 @@ def test_s10_a_runs_to_the_lift_on_the_real_slam_source(mcu_model, tmp_path):
         end = complete(rows, code)
         assert [e["reason"] for e in end["results"]] == ["s10_lifted"], end
         assert end["closing"] == "confirmed" and bridge.error is None
+        [head] = events(rows, "head")  # the rig's budget is the one the run read (Codex flaky-tests round 1 P2)
+        assert head["hashes"]["budget"] == hashlib.sha256(_rig_budget_path(tmp_path).read_bytes()).hexdigest()
         kinds = [g[1] for g in bridge.got]
         assert kinds[0] == "Hello" and kinds.count("RealScan") > 7 and "Seed" not in kinds
         assert ("ready", 1) in [(k, i) for _, k, i in bridge.sent]

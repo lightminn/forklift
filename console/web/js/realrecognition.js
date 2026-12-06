@@ -7,7 +7,8 @@ export const OBSERVE_TEXT = {
   observing: "프레임을 모으는 중",
   computing: "판정하는 중",
   candidate: "후보 하나를 찾았습니다",  // registrable or not: the candidate table says (Codex 10b-1 round 1 P2-6)
-  several: "후보가 여럿입니다 · 장면을 정리하고 다시 관측하세요",
+  several: "후보가 여럿입니다 · 표에서 골라 등록하세요(추천 표시는 참고만)",
+  low_confidence: "신뢰도가 낮은 후보입니다 · 경고를 보고 등록할 수 있습니다",
   none: "팔레트를 찾지 못했습니다",
   b_unresolved: "범위 안에 판정할 수 없는 물체가 있습니다",
   b_distance_out: "관측 거리가 승인 구간 밖입니다",
@@ -25,10 +26,37 @@ export const OBSERVE_TEXT = {
   worker_failed: "판정 중 오류가 났습니다",
   outside_recognition_range: "팔레트 중심이 인식 범위 밖입니다",
   face_direction: "팔레트 앞면이 접근 방향과 맞지 않습니다",
+  opening_blocked: "포크 구멍이 막혀 있습니다",
   range_revision_changed: "관측 중 인식 범위가 바뀌었습니다",
   lease_changed: "조종 권한이 바뀌어 관측과 후보를 버렸습니다",
   field_recovery: "현장 복구로 관측과 후보를 버렸습니다",
 };
+
+// A candidate's or registration's warnings (bundle 3, plan docs/plans/2026-12-05-recognition-attempt.md 3): shown,
+// never blocking
+export const WARN_TEXT = {
+  unconfirmed: "형상 미확정",
+  opening_unobserved: "구멍 관측 부족",
+  distance: "관측 거리 승인 구간 밖",
+  vote_short: "표 부족",
+  frames_short: "프레임 부족",
+  spec_provisional: "규격 임시값",
+  oversize_in_range: "범위 안 큰 물체",
+  correction_moved: "관측 뒤 위치 보정 변화",
+  evidence_pending: "실차 검증 근거 대기",
+  // 10b-2
+  slam_bound_unqualified: "위치 오차 계획값",
+  mount_unmeasured: "카메라 장착 공칭값",
+  b_stand_moved_back: "정지 지점 뒤로 이동",
+  handoff_not_durable: "인계 메모리에만 있음",
+  b_too_close: "B 출발이 가까움",
+  b_reverse: "B 후진 포함",
+  fork_trial_nominal: "포크 공칭 기하",
+};
+
+export function warnText(w) {
+  return WARN_TEXT[w] ?? w;
+}
 
 export const OBSERVE_ONLY_NOTICE = "관측만 — 인식 승인 전이라 등록·구동은 막혀 있음";
 
@@ -42,27 +70,44 @@ export function observeText(status) {
   if (!o) return "";
   const text = OBSERVE_TEXT[o.status] ?? o.status;
   const have = o.status === "observing" ? ` (${o.have ?? 0}/${o.n})` : "";
-  return `관측 #${o.observe_id} · ${o.pallet_id} · ${text}${have}${o.reason ? ` · ${o.reason}` : ""}`;
+  const frames = Array.isArray(o.frames) && o.frames[0] < o.frames[1] ? ` (프레임 ${o.frames[0]}/${o.frames[1]})` : "";
+  const warn = (o.result_warnings ?? []).map(warnText).join(", ");
+  return `관측 #${o.observe_id} · ${o.pallet_id} · ${text}${have}${frames}${o.reason ? ` · ${o.reason}` : ""}`
+    + (warn ? ` · 경고: ${warn}` : "");
 }
 
 export function observeOnlyNotice(status) {
   return recognitionOf(status)?.observe_only ? OBSERVE_ONLY_NOTICE : "";
 }
 
-// The candidate table's rows: id, stage, map x, y, yaw (degrees), votes, whether it can be registered and why not.
+// The candidate table's rows: id, stage, map x, y, yaw (degrees), votes, confidence, warnings, whether it is the
+// suggested one, whether it can be registered and why not -- grouped by pallet, by rank inside (bundle 3 plan 3; the
+// operator picks by id, the suggestion is never registered by itself).
 export function candidateRows(status, whyText = (r) => r) {
   const rec = recognitionOf(status);
   if (!rec) return [];
-  return (rec.candidates ?? []).map((c) => {
+  const list = (rec.candidates ?? []).map((c, i) => ({ c, i }));
+  list.sort((a, b) => String(a.c.pallet_id).localeCompare(String(b.c.pallet_id))
+    || (a.c.rank ?? a.i) - (b.c.rank ?? b.i) || a.i - b.i);
+  return list.map(({ c }) => {
     const f = Array.isArray(c.face_map) ? c.face_map.map(Number) : null;
     return {
       id: c.candidate_id, stage: c.stage, pallet: c.pallet_id,
       where: f ? `(${f[0].toFixed(2)}, ${f[1].toFixed(2)}) m · ${((f[2] * 180) / Math.PI).toFixed(1)}°` : "—",
       votes: c.votes, registrable: Boolean(c.registrable),
+      confidence: c.confidence === "low" ? "낮음" : "높음",
+      warnings: (c.warnings ?? []).map(warnText),
+      suggested: Boolean(c.suggested && c.registrable),
       why: c.registrable ? "" : (c.why ? whyText(c.why) : (rec.approved ? "" : OBSERVE_ONLY_NOTICE)),
       expires: `${Number(c.expires_in_s).toFixed(0)} s`,
     };
   });
+}
+
+// The vehicle's recognition registration's warnings, as texts (never blocking).
+export function registrationWarnings(status) {
+  const r = recognitionOf(status)?.registration;
+  return r ? (r.warnings ?? []).map(warnText) : [];
 }
 
 // The candidate register request: the candidate's id only, never a pose (plan 3.2).
@@ -133,6 +178,7 @@ export function submitFields(registered, palletId, destinationId, revision) {
 export function recognitionSig(status) {
   const rec = recognitionOf(status);
   if (!rec) return null;
-  return [rec.observe ? rec.observe.observe_id : null, (rec.candidates ?? []).map((c) => c.candidate_id),
+  return [rec.observe ? rec.observe.observe_id : null,
+    (rec.candidates ?? []).map((c) => [c.candidate_id, Boolean(c.registrable)]),
     rec.registration ? rec.registration.register_serial : null];
 }

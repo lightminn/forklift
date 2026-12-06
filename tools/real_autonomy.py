@@ -26,6 +26,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -283,6 +284,19 @@ def real_origin_hosts(args) -> tuple:
     return hosts + ((str(args.console_origin_host),) if args.console_lan else ())
 
 
+def new_run_id() -> str:
+    """One executor start's run id: the durable recovery record's generation for this run's claim
+    (docs/design/2026-12-03-p4-recovery-record.md: one run id per executor start, a new claim per reconnection)."""
+    return uuid.uuid4().hex
+
+
+def _operating_factory(rlt, run_id: str):
+    """The operating board's opening with this run's recovery claim (transport plan PR-a 6): without it the
+    transport's ``ownership`` is None and the loop's recovery tick, insert record and record close stay inert. The
+    record lives in the vehicle's one state directory (``recovery_record.default_paths``)."""
+    return lambda device: rlt.RealTtyTransport.open(device, claim=run_id)
+
+
 def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     """The operating run (plan 6.1 steps 2-12). ``transport_factory(device)`` opens the board -- the real
     ``RealTtyTransport.open`` unless a test hands one in (the end-to-end test's pty; the CLI never does). The judgement
@@ -293,7 +307,8 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     from forklift_core.live import real_run as rr
     from forklift_core.live.real_assembly import AssemblyRefused
 
-    factory = transport_factory or (lambda device: rlt.RealTtyTransport.open(device))
+    run_id = new_run_id()
+    factory = transport_factory or _operating_factory(rlt, run_id)
     stop = threading.Event()
     old = {s: signal.signal(s, lambda *_: stop.set()) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -305,8 +320,9 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
             _write({"run": False, "refused": [f"record_unopenable:{type(err).__name__}:{err}"], "opened": []}, None)
             return 2
         end = {"t": "end", "reason": None, "opened": []}
-        held = SimpleNamespace(tr=None, fd_closed=False, server=None, run=None, sources=None, scan_path=None,
-                               scan_receiver=None, prep=None, trace=None, owner_hold=None, owner_face=None)
+        held = SimpleNamespace(run_id=run_id, tr=None, fd_closed=False, server=None, run=None, sources=None,
+                               scan_path=None, scan_receiver=None, prep=None, trace=None, owner_hold=None,
+                               owner_face=None)
         code = EXIT_FAILED
         try:
             code = _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
@@ -359,13 +375,31 @@ def _open_board(factory, device, rlt, held, end) -> int | None:
     return None
 
 
+def _bundled_spec():
+    """(spec, sha256 of the measurement bytes) of the bundled toy pallet, or None when the file does not build
+    (recognition then stays off as ``no_spec``; the run goes on)."""
+    import hashlib
+
+    try:
+        import yaml
+
+        if str(REPO) not in sys.path:
+            sys.path.insert(0, str(REPO))  # tools.bundled_spec imports tools.bundled_pallet_model
+        from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
+
+        raw = Path(DEFAULT_MEASUREMENTS).read_bytes()
+        return build(yaml.safe_load(raw.decode("utf-8"))), hashlib.sha256(raw).hexdigest()
+    except Exception:  # noqa: BLE001 -- optional: an unreadable file turns recognition off, never the run (r3 P2-3)
+        return None
+
+
 def _hold_d435i_owner(cfgs):
     """The D435i owner from the configs prep kept (5b-2b): its serial locked, the owner built with that lock; nothing
     written to the device until the holder starts it."""
     from d435i_owner import hold_d435i
 
     return hold_d435i(cfgs.depth, cfgs.camera, accel_hz=cfgs.imu.accel_hz, gyro_hz=cfgs.imu.gyro_hz,
-                      accel_gap_s=cfgs.gap_max_s)
+                      accel_gap_s=cfgs.gap_max_s, provisional_ring=True)
 
 
 def _hold_camera(rr, prep, held, end, owner_factory) -> int | None:
@@ -443,8 +477,11 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         return 2
     deadline = time.monotonic() + startup
     record.put(rr.header_row(prep, synthetic=False, extra={"client": "real", "device": str(args.device),
+                                                           "run_id": getattr(held, "run_id", None),
                                                            "duration_s": float(args.duration_s),
                                                            "console_lan": bool(args.console_lan)}))
+    for line in rr.site_warning_lines(prep):  # a warned survey map: one screen line each, the head row keeps figures
+        print(line, file=sys.stderr, flush=True)
     # step 3b: the scan socket, this run's own under the receiver's lifetime lock (④a Task 1), claimed before the
     # board (Codex ④a impl round 1 P2): a live receiver's name is refused with nothing opened, a stale one replaced
     # inside the lock, and only the inode bound here is removed at the end -- an ending run's cleanup never unlinks a
@@ -502,13 +539,23 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
         return 2
     try:
+        owner = None if held.owner_hold is None else held.owner_hold.owner
         held.sources = sources = rr.make_real_sources(prep, host, tr, scan_sock=sock, slam_socket=args.slam_bridge,
                                                       imu_device=held.owner_face,
-                                                      connect_timeout_s=max(0.001, _remaining(deadline)))
+                                                      connect_timeout_s=max(0.001, _remaining(deadline)),
+                                                      owner=owner,
+                                                      recognition_spec=None if getattr(owner, "ring", None) is None
+                                                      else _bundled_spec())
         if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
             record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
+        # the recognition feed (2026-12-05 feed plan): on, or off with its reason -- never a refusal of the run
+        record.put({"t": "recognition_feed", "on": sources.recognition is not None,
+                    "reason": sources.recognition_reason,
+                    "warnings": None if sources.recognition is None or sources.recognition.warnings is None
+                    else sources.recognition.warnings()})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
+        run.loop.run_id = held.run_id  # 10b-2 (Codex round 4 P3): the handoff joins the run record by it
     except AssemblyRefused as err:
         end["reason"] = f"refused:{err.reasons}"
         end["refused"] = list(err.reasons)
@@ -569,6 +616,7 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
         now = time.monotonic_ns()
         run.start_session(now)
         record.put({"t": "session", "ns": now})
+        run.freeze_gc = True  # the start-up's objects frozen out of the collections, once before the first tick
         reason = run.run(float(duration_s), stop=stop, record=record)
     except Exception as err:  # noqa: BLE001 -- the closing below still runs while the link lives
         import traceback
@@ -629,7 +677,7 @@ def _settle_closes(run, end, reason, held=None):
     if got is not None:
         end["record_close"] = got
     tr = getattr(getattr(run, "sources", None), "transport", None)
-    if (reason in ("deadline", "signal", "replay_eof") and tr is not None
+    if (reason in ("deadline", "signal", "replay_eof", "mission_done") and tr is not None
             and getattr(tr, "ownership", None) is not None and getattr(tr, "revoked", None) is not None):
         reason = f"revoked:{tr.revoked}"
         end["reason"] = reason
@@ -713,11 +761,14 @@ def _real_cleanup(held, record, end) -> bool:
                 if held.run is not None:
                     end["workers_late"] = held.run.close_workers()
                 else:
+                    late = []
                     for fn in (() if held.sources is None else held.sources.closers):
                         try:
                             fn()
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception as err:  # noqa: BLE001 -- recorded (Codex feed round 3 P2-3)
+                            late.append(f"source_closer:{err}")
+                    if late:
+                        end["workers_late"] = late
                     if held.prep is not None and held.prep.jobs is not None:
                         held.prep.jobs.close()
             finally:
@@ -982,8 +1033,10 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
     from forklift_core.live.real_assembly import AssemblyRefused
 
     paths = rr.RunPaths(s10a=args.s10a, settings=args.settings, vehicle=args.vehicle, watch=args.watch,
+                        layer=args.layer, budget=args.budget,  # as the operating run (Codex flaky-tests round 1 P2)
                         map_bundle=args.map_bundle, hil=True, replay=args.replay, lidar_config=args.lidar_config,
-                        imu_config=args.imu_config, allow_synthetic=bool(args.allow_synthetic))
+                        imu_config=args.imu_config, allow_synthetic=bool(args.allow_synthetic),
+                        full_transport=bool(getattr(args, "full_transport", False)))
     try:
         prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -1000,7 +1053,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
         prep.jobs.close()
         _write({"run": False, "end": f"record_unopenable:{err}"}, None)
         return rr.EXIT_RECORD
-    held = SimpleNamespace(pty=None, server=None, run=None, sources=None)
+    held = SimpleNamespace(pty=None, server=None, run=None, sources=None, claimed=None, claim_dir_fd=None)
     end = {"t": "end", "reason": None}
     code = EXIT_FAILED
     try:
@@ -1013,8 +1066,17 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
         code = EXIT_FAILED
     finally:
         ok = _cleanup(held, prep, record, end)
+    return _hil_exit(end, ok, code)
+
+
+def _hil_exit(end: dict, ok: bool, code: int) -> int:
+    """The HIL run's exit code from its end row, the record's completeness and the body's verdict."""
+    from forklift_core.live import real_run as rr
+
     if not ok or end.get("model_exit") == 4:
         return rr.EXIT_RECORD  # the host's record or the model's log is not complete (round 1 P2)
+    if end.get("claim_released") is False:
+        return EXIT_FAILED  # Codex round 19 P2: the claim still held (its fd kept)
     if code == rr.EXIT_OK and end.get("model_exit") != 0:
         return EXIT_FAILED  # the model ended other than by the closing's own stop
     return code
@@ -1038,10 +1100,24 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                                     "duration_s": float(args.duration_s), "injections": injections,
                                     # 7r plan 4: what was replayed and the output marks
                                     **({} if prep.replay is None else prep.replay.head())}))
+    for line in rr.site_warning_lines(prep):
+        print(line, file=sys.stderr, flush=True)
     # ④ the host and the transport: the first STATE of a verified HIL board
     host = real_host(rr.RUN_HOST_CFG, client=Client.HIL)
     transport = rlt.LoopTtyTransport(held.pty.slave)
     transport.on_event = record.put
+    if getattr(args, "recovery_state", None):
+        # transport plan PR-a 6: the opt-in recovery claim on the pty, in this run's own state directory
+        try:
+            held.claimed = transport
+            run_id = new_run_id()
+            own, held.claim_dir_fd = _hil_claim(transport, held.pty.slave, Path(args.recovery_state), run_id)
+            record.put({"t": "recovery_claim", "run_id": run_id, "status": own.record.status,
+                        "unconfirmed": bool((own.record.opened or {}).get("unconfirmed"))})
+        except Exception as err:  # noqa: BLE001 -- a failed claim fails the opening (stop side)
+            held.claimed = None
+            end["reason"] = f"recovery_claim_failed:{type(err).__name__}:{err}"
+            return EXIT_FAILED
     why = _first_state(host, transport, held.pty, stop, rlt)
     if why is not None:
         end["reason"] = why
@@ -1093,6 +1169,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                 put(ev)
 
             run.loop.events = events
+        run.freeze_gc = True  # as the operating session (``_run_session``): once before the first tick
         reason = run.run(float(args.duration_s), stop=stop, model_exit=held.pty.poll, record=record,
                          before_tick=None if inj is None else inj.tick)
     except Exception as err:  # noqa: BLE001 -- the closing below still runs while the link lives (rounds 1-2)
@@ -1127,17 +1204,77 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     if sources.replay is not None:
         end["replay"] = sources.replay.summary()  # 7r plan 4: the replay's counts
         end["replay"]["layer"] = dict(getattr(run.layer, "counts", {}) or {})  # scans taken, dropped, installs
-    ok_reasons = ("deadline", "signal", "replay_eof")
-    return rr.EXIT_OK if closing == "confirmed" and reason in ok_reasons else EXIT_FAILED
+    ok_reasons = ("deadline", "signal", "replay_eof", "mission_done")  # PR-a 8: the full transport's own end
+    # transport plan PR-a 8: the full transport also needs its last mission done (else deadline_before_done)
+    ir = getattr(loop, "_insert_record", None)
+    end["insert_record"] = None if ir is None else {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}
+    code, verdict = rr.exit_verdict(closing, reason, loop.session.results, ok_reasons,
+                                    full_transport=bool(getattr(args, "full_transport", False)), insert_record=ir,
+                                    closes_under_way=loop.closes_under_way())
+    if verdict != reason:
+        end["reason"] = verdict
+    return code
+
+
+def _hil_claim(transport, slave: int, state_dir: Path, run_id: str):
+    """Transport plan PR-a 6: the HIL link's recovery claim on its pty, the record in ``state_dir`` (this run's own
+    directory, never the vehicle's state directory). Returns (ownership, directory fd): the directory checked is
+    pinned by that fd and every record operation goes through ``/proc/self/fd/<fd>`` (Codex transport round 21 P1:
+    a name swapped after the check never receives the writes). The caller closes the fd after the release."""
+    from forklift_core.live import recovery_record as rec
+
+    state_dir = Path(state_dir).expanduser().absolute()  # the one path the check and the claim both use
+    _refuse_vehicle_state(state_dir, rec)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    dfd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        pinned = Path(f"/proc/self/fd/{dfd}")
+        _refuse_vehicle_state(pinned, rec)  # again, on the directory object the claim will use
+        paths = rec.RecordPaths(record=pinned / rec.RECORD_NAME, lock=pinned / rec.LOCK_NAME)
+        return transport.claim(run_id, os.ttyname(slave), paths), dfd
+    except BaseException:
+        os.close(dfd)
+        raise
+
+
+def _refuse_vehicle_state(state_dir: Path, rec) -> None:
+    """Codex transport rounds 19-20 P1: the HIL claim never touches the vehicle's record -- its state directory (the
+    env's and the default), an alias of it, or a record / lock that is a link or the same file object as the
+    vehicle's (a bind mount, a hard link: ``samefile``) is refused (``ValueError``) before anything is written."""
+    mine = Path(state_dir)
+    vehicles = [Path(p).expanduser().absolute() for p in (rec.default_paths().record.parent, rec.DEFAULT_STATE_DIR)]
+
+    def same(a: Path, b: Path) -> bool:
+        if a.resolve() == b.resolve():
+            return True
+        try:
+            return os.path.samefile(a, b)
+        except OSError:  # one of them does not exist: not the same object
+            return False
+
+    for v in vehicles:
+        if same(mine, v):
+            raise ValueError(f"recovery_state_is_vehicle:{state_dir}")
+        for name in (rec.RECORD_NAME, rec.LOCK_NAME):
+            if same(mine / name, v / name):
+                raise ValueError(f"recovery_state_is_vehicle:{mine / name}")
+    for name in (rec.RECORD_NAME, rec.LOCK_NAME):
+        if (mine / name).is_symlink():
+            raise ValueError(f"recovery_state_is_vehicle:{mine / name} is a link")
 
 
 def _cleanup(held, prep, record, end) -> bool:
     """The model first (its exit code completes a device loss's reason), then the server, the workers (the plan
     worker last) and the record; a step that fails does not skip the next. True when the record is complete."""
     model_code = late = None
+    claimed = getattr(held, "claimed", None)
+    if claimed is not None:
+        end["claim_released"] = claimed.release_claim()  # PR-a 6: released before the pty's fd closes
     try:
         if held.pty is not None:
-            model_code = held.pty.close()
+            # Codex round 19 P2: a release timed out twice keeps the claimed fd (the vehicle's discard_fd); the model
+            # still ends, and the run fails (_hil_exit)
+            model_code = held.pty.close(keep_fd=end.get("claim_released") is False)
     finally:
         try:
             if held.server is not None:
@@ -1156,6 +1293,16 @@ def _cleanup(held, prep, record, end) -> bool:
                     if prep.jobs is not None:
                         prep.jobs.close()
             finally:
+                dfd = getattr(held, "claim_dir_fd", None)
+                # the writer confirmed stopped (no run: none was started); a writer still alive or a failed close
+                # may still reach /proc/self/fd/<fd> -- kept, the process end closes it (Codex round 23 P2)
+                writer_done = held.run is None or (late is not None and not any(
+                    str(x).startswith("recovery_writer") for x in late))
+                if dfd is not None and end.get("claim_released") is not False and writer_done:
+                    # the pinned state directory, once the workers (the recovery writer among them) stopped and
+                    # nothing is held in it (Codex transport round 22 P2); kept with a claim still held
+                    held.claim_dir_fd = None
+                    os.close(dfd)
                 tr = None if held.run is None else held.run.sources.transport
                 lost = None if tr is None else tr.lost
                 if lost is not None:
@@ -1197,6 +1344,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--allow-synthetic", action="store_true",
                     help="--replay: a synthetic record may be replayed (the output is marked not_for_judgement)")
     ap.add_argument("--duration-s", type=float, default=None, help="--hil: required, 0 < s <= 3600")
+    ap.add_argument("--full-transport", action="store_true",
+                    help="--run --hil: the full transport mission (S10's stop at the carry height off; transport plan "
+                         "PR-a -- refused elsewhere until PR-c)")
+    ap.add_argument("--recovery-state", default=None,
+                    help="--run --hil: take the durable recovery record's claim on the pty, the record in this "
+                         "directory (a run's own, never the vehicle's; transport plan PR-a 6)")
     ap.add_argument("--device", default=None, help="--run --client real: the real board's tty")
     ap.add_argument("--client", choices=("hil", "real"), default=None,
                     help="--run --client real: the operating run (unlock U3e-1); with --precheck: open the real board "
@@ -1227,9 +1380,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--vehicle", type=Path, default=REPO / "config/real/vehicle.yaml")
     ap.add_argument("--watch", type=Path, default=REPO / "config/real/safety_watch.yaml")
     ap.add_argument("--layer", type=Path, default=REPO / "config/real/obstacle_layer_real.yaml",
-                    help="--client real: the operating obstacle layer (its stop model is C13's)")
+                    help="the obstacle layer (its stop model is C13's; --client real and --hil)")
     ap.add_argument("--budget", type=Path, default=REPO / "config/real/obstacle_layer.yaml",
-                    help="--client real: the layer latency budget file")
+                    help="the layer latency budget file (--client real and --hil)")
     ap.add_argument("--map-bundle", type=Path, default=None,
                     help="the surveyed map bundle (verified by its manifest; its map id must be s10a.yaml's)")
     ap.add_argument("--out", type=Path, default=None)
@@ -1242,6 +1395,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.full_transport and not (args.run and args.hil and args.client != "real"):
+        # printed only, before any branch can write --out or open a device (transport plan PR-a 1)
+        from forklift_core.live.real_autonomy import FULL_TRANSPORT_REFUSAL
+
+        _write({"run": False, "refused": [FULL_TRANSPORT_REFUSAL], "opened": []}, None)
+        return 2
+    if args.recovery_state is not None and not (args.run and args.hil and args.client != "real"):
+        _write({"run": False, "refused": ["recovery_state_hil_only"], "opened": []}, None)
+        return 2
     if args.imu_device is not None and not (args.run and args.client == "real" and not args.precheck):
         # printed only, before any branch can write --out or open a device (5b-2 plan step 4)
         _write({"run": False, "refused": ["imu_device_only_on_the_operating_run"], "opened": []}, None)

@@ -40,7 +40,8 @@ def test_b_one_cluster_with_half_the_votes_is_the_candidate_at_its_median():
 
 def test_b_one_frame_gives_one_cluster_one_vote():
     reads = [_f(_e(1.75), _e(1.76)), _f(), _f(), _f()]
-    assert _stage(reads, RNG, DEC).status == "none"
+    got = _stage(reads, RNG, DEC)  # strict: nothing; low pass (plan 2026-12-05): one vote, vote_short
+    assert got.status == "low_confidence" and got.clusters[0].votes == 1 and "vote_short" in got.clusters[0].flags
 
 
 def test_b_two_clusters_are_both_shown():
@@ -52,13 +53,13 @@ def test_b_two_clusters_are_both_shown():
 def test_b_out_of_range_unconfirmed_and_wrong_direction_do_not_vote():
     reads = [_f(_e(1.75, 0.20), _e(1.75, ok=False), _e(1.75, yaw_deg=180.0))] * 4
     got = _stage(reads, RNG, DEC)
-    assert got.status == "none"
+    assert got.status == "low_confidence"  # the strict pass gave nothing; its dropped counts stand
     assert got.dropped["outside_range"] == 4 and got.dropped["unconfirmed"] == 4 and got.dropped["face_direction"] == 4
 
 
 def test_b_oversize_inside_the_range_is_unresolved():
     reads = [_f(_e(1.75), oversize=[bd.Oversize(1.80, 0.05, 0.4)])] + [_f(_e(1.75))] * 3
-    assert _stage(reads, RNG, DEC).status == "b_unresolved"
+    assert "oversize_in_range" in _stage(reads, RNG, DEC).clusters[0].flags
     far = [_f(_e(1.75), oversize=[bd.Oversize(3.0, 1.0, 0.4)])] + [_f(_e(1.75))] * 3
     assert _stage(far, RNG, DEC).status == "candidate"
 
@@ -66,13 +67,13 @@ def test_b_oversize_inside_the_range_is_unresolved():
 def test_b_distance_outside_the_b_cells_gives_no_candidate():
     reads = [_f(_e(1.62, dist=1.45))] * 4
     got = _stage(reads, RNG, DEC)
-    assert got.status == "b_distance_out" and not got.clusters
+    assert got.status == "low_confidence" and "distance" in got.clusters[0].flags
 
 
 def test_the_range_stage_moves_with_the_correction_not_the_proposals():
     # the same odom reads, two corrections 5 mm apart: an oversize at the range's edge flips (design 3.3, P2-2)
     reads = [_f(_e(1.75), oversize=[bd.Oversize(RNG.x + 0.148, 0.0, 0.001)])] + [_f(_e(1.75))] * 3
-    assert _stage(reads, RNG, DEC).status == "b_unresolved"
+    assert "oversize_in_range" in _stage(reads, RNG, DEC).clusters[0].flags
     moved = [bd.moved(r, (0.005, 0.0, 0.0)) for r in reads]
     assert _stage(moved, RNG, DEC).status == "candidate"
 
@@ -120,7 +121,8 @@ def test_the_range_holds_the_pallet_centre_not_the_face():
     assert bd.range_check_c((1.85, 0.0, 0.0), rng, deck_depth_m=DEPTH) is None
     # the same in B's vote: the 2.10 m faces are dropped as outside, the 1.85 m ones are the candidate
     near = [_f(_e(2.10, dist=1.80)) for _ in range(4)]
-    assert bd.range_stage(near, rng, DEC, deck_depth_m=DEPTH).status == "none"
+    got = bd.range_stage(near, rng, DEC, deck_depth_m=DEPTH)
+    assert got.status == "low_confidence" and not got.clusters[0].registrable
     ok = [_f(_e(1.85)) for _ in range(4)]
     assert bd.range_stage(ok, rng, DEC, deck_depth_m=DEPTH).status == "candidate"
 
@@ -171,7 +173,7 @@ def test_judge_b_on_rendered_frames_finds_the_pallet_at_the_nominal_b_distance()
 def test_an_oversize_reaching_into_the_range_blocks_b():
     # its centre 100 mm beyond the range's edge, its extent 300 mm: it covers part of the range
     reads = [_f(_e(1.75), oversize=[bd.Oversize(RNG.x + 0.15 + 0.10, 0.0, 0.30)])] + [_f(_e(1.75))] * 3
-    assert _stage(reads, RNG, DEC).status == "b_unresolved"
+    assert "oversize_in_range" in _stage(reads, RNG, DEC).clusters[0].flags
     short = [_f(_e(1.75), oversize=[bd.Oversize(RNG.x + 0.15 + 0.10, 0.0, 0.05)])] + [_f(_e(1.75))] * 3
     assert _stage(short, RNG, DEC).status == "candidate"
 
@@ -197,7 +199,7 @@ def test_a_wall_beyond_the_range_does_not_block_b_by_its_extent():
     assert _stage(reads, RNG, DEC).status == "candidate"
     near = tuple((1.88, -1.5 + 0.02 * k) for k in range(151))  # inside the range's far edge (1.90)
     reads = [_f(_e(1.75), oversize=[bd.Oversize(1.88, 0.0, 1.5, near)])] + [_f(_e(1.75))] * 3
-    assert _stage(reads, RNG, DEC).status == "b_unresolved"
+    assert "oversize_in_range" in _stage(reads, RNG, DEC).clusters[0].flags
 
 
 def test_the_vote_counts_against_the_configured_frame_count():

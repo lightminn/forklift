@@ -812,7 +812,9 @@ static void read_sensors(drive *d, const drive_inputs *in)
             wheel_enc_update(e, &c->wheel[i], in->wheel_hw[i], in->now_us);
         }
     }
-    if (bits) {
+    if (bits && d->degrade && driving(d)) {
+        d->mt_diag |= bits; /* a DEGRADE arming reports them: its wheels run open loop (plan 1.3) */
+    } else if (bits) {
         enter_fault(d, bits); /* in every mode: the odometry count lost a step */
     }
     abs_axis_update(&d->steer, &c->steer, in->abs_frame[0], in->abs_fresh[0]);
@@ -1009,7 +1011,14 @@ static void judge_driving_faults(drive *d, const drive_inputs *in)
 {
     const drive_config *c = d->cfg;
     uint32_t bits = driving_sensor_bits(d);
-    if (outputs_act(d)) {
+    if (d->degrade) {
+        /* plan 1.3: an axis without its KTH is cut for the rest of the arming instead of a FAULT; the open-loop
+           wheels have no stuck or polarity judgement. The current sense still faults. */
+        d->steer_cut = d->steer_cut || !axis_ok(&d->steer);
+        d->lift_cut = d->lift_cut || !axis_ok(&d->lift);
+        bits &= DRIVE_FAULT_CURRENT_SENSE_INVALID;
+        clear_encoder_episodes(d);
+    } else if (outputs_act(d)) {
         uint32_t enc = judge_encoder(d, 0) | judge_encoder(d, 1);
         if (c->commission_build) {
             d->latched |= enc; /* reported only; cleared by the next ARM (design 3.1) */
@@ -1041,10 +1050,27 @@ static void judge_driving_faults(drive *d, const drive_inputs *in)
     }
 }
 
+/* A DEGRADE arming's state ends with the arming (DISARMED, FAULT, ESTOP, BOOT). */
+static void degrade_end_if_left(drive *d)
+{
+    if (!driving(d)) {
+        d->degrade = false;
+        d->steer_cut = d->lift_cut = false;
+        d->mt_diag = 0;
+    }
+}
+
 /* Latched bits | live status bits; recomputed after every state change a message makes. */
 static void refresh_flags(drive *d)
 {
     uint32_t live = sensor_bits(d);
+    if (d->degrade) {
+        /* plan 1.3: in a DEGRADE arming the sensor-invalid bits say the axis is cut, and the MT bits say an anomaly
+           was seen in this arming (live, not latched) */
+        live &= ~(DRIVE_FAULT_STEER_SENSOR_INVALID | DRIVE_FAULT_LIFT_SENSOR_INVALID);
+        live |= (d->steer_cut ? DRIVE_FAULT_STEER_SENSOR_INVALID : 0u) |
+                (d->lift_cut ? DRIVE_FAULT_LIFT_SENSOR_INVALID : 0u) | d->mt_diag;
+    }
     if (d->estop_now) {
         live |= DRIVE_FAULT_ESTOP_INPUT;
     }
@@ -1509,6 +1535,7 @@ void drive_begin(drive *d, const drive_inputs *in)
     step_driver_init(d, in);
     step_status_poll(d);
     bench_close_if_left(d);
+    degrade_end_if_left(d);
     refresh_flags(d);
     d->first_cycle = false;
 }
@@ -1520,13 +1547,34 @@ static bool echo_fresh(const drive *d, uint64_t echo, uint32_t window_ms)
     return echo <= d->time_us && d->time_us - echo <= (uint64_t)window_ms * US_PER_MS;
 }
 
-static uint8_t arm_check(const drive *d, const link_arm *a)
+/* An ARM's teleop flags (plan 1.1): bits the contract does not define, or an off bit without DEGRADE, are a bad
+   value. A 12-byte ARM carries none. */
+static uint8_t arm_flags_check(const link_arm *a)
+{
+    uint8_t f = a->flags_present ? a->teleop_flags : 0u;
+    if ((f & (uint8_t)~LINK_ARM_FLAGS_DEFINED) != 0u || (f != 0u && (f & LINK_ARM_DEGRADE) == 0u)) {
+        return DRIVE_REJECT_BAD_VALUE;
+    }
+    return DRIVE_REJECT_NONE;
+}
+
+static bool arm_degrade(const link_arm *a)
+{
+    return a->flags_present && (a->teleop_flags & LINK_ARM_DEGRADE) != 0u;
+}
+
+/* degrade (plan 1.2): a normal build only; a FAULT with nothing but DRIVE_PART_FAULTS latched is taken once the drivers
+   are ready; the current sense is the only sensor condition. */
+static uint8_t arm_check(const drive *d, const link_arm *a, bool degrade)
 {
     if (a->boot_id != d->boot_id) {
         return DRIVE_REJECT_BOOT_MISMATCH;
     }
     if (!echo_fresh(d, a->echo_mcu_time_us, d->cfg->command_timeout_ms)) {
         return DRIVE_REJECT_STALE_ECHO;
+    }
+    if (degrade && d->cfg->commission_build) {
+        return DRIVE_REJECT_WRONG_BUILD;
     }
     switch (d->mode) {
     case DRIVE_MODE_BOOT:
@@ -1536,6 +1584,10 @@ static uint8_t arm_check(const drive *d, const link_arm *a)
     case DRIVE_MODE_ARMED:
         return DRIVE_REJECT_NOT_DISARMED;
     case DRIVE_MODE_FAULT:
+        if (degrade && (d->latched & ~DRIVE_PART_FAULTS) == 0u && d->drivers_ready) {
+            break;
+        }
+        return DRIVE_REJECT_LATCHED;
     case DRIVE_MODE_ESTOP:
         return DRIVE_REJECT_LATCHED;
     default:
@@ -1559,10 +1611,21 @@ static uint8_t arm_check(const drive *d, const link_arm *a)
     if (!c->estop_wired && !c->outputs_locked && !c->commission_build && !c->estop_waived) {
         return DRIVE_REJECT_ESTOP_UNWIRED;
     }
-    if (!sensors_valid(d)) {
+    if (degrade ? !d->adc_valid : !sensors_valid(d)) {
         return DRIVE_REJECT_SENSOR_INVALID;
     }
     return DRIVE_REJECT_NONE;
+}
+
+/* An accepted DEGRADE ARM (plan 1.2-1.3): the axes without a KTH or switched off are cut, and the part faults it
+   cleared become the arming's first diagnosis. */
+static void degrade_begin(drive *d, uint8_t flags)
+{
+    d->degrade = true;
+    d->steer_cut = !axis_ok(&d->steer) || (flags & LINK_ARM_STEER_OFF) != 0u;
+    d->lift_cut = !axis_ok(&d->lift) || (flags & LINK_ARM_LIFT_OFF) != 0u;
+    d->mt_diag = d->latched & DRIVE_PART_FAULTS;
+    d->latched &= ~DRIVE_PART_FAULTS;
 }
 
 #if defined(FW_CORE_BENCH)
@@ -1574,12 +1637,20 @@ static void handle_arm(drive *d, const link_msg *m)
         d->reject_reason = DRIVE_REJECT_WRONG_BUILD; /* the bench image arms with BENCH_ARM only */
         return;
     }
-    uint8_t why = arm_check(d, &m->u.arm);
+    const link_arm *a = &m->u.arm;
+    bool degrade = arm_degrade(a);
+    uint8_t why = arm_flags_check(a);
+    if (why == DRIVE_REJECT_NONE) {
+        why = arm_check(d, a, degrade);
+    }
     d->reject_reason = why;
     if (why != DRIVE_REJECT_NONE) {
         return;
     }
-    arm_accept(d, m->u.arm.echo_mcu_time_us, m->seq);
+    arm_accept(d, a->echo_mcu_time_us, m->seq);
+    if (degrade) {
+        degrade_begin(d, a->teleop_flags);
+    }
 }
 
 static void arm_accept(drive *d, uint64_t echo_mcu_time_us, uint16_t seq)
@@ -1600,7 +1671,12 @@ static void arm_accept(drive *d, uint64_t echo_mcu_time_us, uint16_t seq)
 #else
 static void handle_arm(drive *d, const link_msg *m)
 {
-    uint8_t why = arm_check(d, &m->u.arm);
+    const link_arm *a = &m->u.arm;
+    bool degrade = arm_degrade(a);
+    uint8_t why = arm_flags_check(a);
+    if (why == DRIVE_REJECT_NONE) {
+        why = arm_check(d, a, degrade);
+    }
     d->reject_reason = why;
     if (why != DRIVE_REJECT_NONE) {
         return;
@@ -1616,6 +1692,9 @@ static void handle_arm(drive *d, const link_msg *m)
     d->has_deadline = true;
     d->deadline_us = m->u.arm.echo_mcu_time_us + (uint64_t)d->cfg->command_timeout_ms * US_PER_MS;
     d->last_rx_seq = m->seq;
+    if (degrade) {
+        degrade_begin(d, a->teleop_flags);
+    }
 }
 
 #endif
@@ -1877,8 +1956,10 @@ static void handle_drive(drive *d, const link_msg *m)
     float w = cfg->max_wheel_rad_s;
     d->wheel_target[0] = clip(c->left_wheel_rad_s, -w, w, &limited);
     d->wheel_target[1] = clip(c->right_wheel_rad_s, -w, w, &limited);
-    d->steer_target = clip(c->steering_rad, cfg->steer.min_joint, cfg->steer.max_joint, &limited);
-    if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD)) {
+    if (!d->steer_cut) { /* a cut axis's command is checked above and ignored (plan 1.3) */
+        d->steer_target = clip(c->steering_rad, cfg->steer.min_joint, cfg->steer.max_joint, &limited);
+    }
+    if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);
     }
     d->limited = limited;
@@ -2059,7 +2140,7 @@ static void handle_bench_arm(drive *d, const link_msg *m)
         return;
     }
     link_arm as_arm = {.boot_id = a->boot_id, .echo_mcu_time_us = a->echo_mcu_time_us};
-    uint8_t why = arm_check(d, &as_arm);
+    uint8_t why = arm_check(d, &as_arm, false);
     if (why == DRIVE_REJECT_NONE && a->echo_mcu_time_us < d->boundary_us) {
         why = DRIVE_REJECT_STALE_ECHO;
     }
@@ -2357,6 +2438,7 @@ void drive_handle(drive *d, const link_msg *m)
         break;
     }
     bench_close_if_left(d);
+    degrade_end_if_left(d);
     refresh_flags(d);
 }
 
@@ -2521,19 +2603,30 @@ void drive_finish(drive *d, drive_outputs *out)
         float duty[DRIVE_CH_COUNT];
         for (int i = 0; i < 2; i++) {
             float lo, hi;
-            slew_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, c->wheel_pi.out_max, &lo,
-                       &hi);
-            duty[i] = pi_step_range(&c->wheel_pi, &d->wheel_pi[i], d->wheel_target[i],
-                                    d->wheel[i].rate_rad_s, dt, lo, hi);
+            if (d->degrade) {
+                /* plan 1.3: open loop -- the PI's feed-forward alone, capped at kff x max_wheel_rad_s, through the
+                   same slew; the MT count is not used */
+                float cap = fabsf(c->wheel_pi.kff) * c->max_wheel_rad_s;
+                slew_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, cap, &lo, &hi);
+                duty[i] = clamp_to(c->wheel_pi.kff * d->wheel_target[i], lo, hi);
+            } else {
+                slew_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, c->wheel_pi.out_max, &lo,
+                           &hi);
+                duty[i] = pi_step_range(&c->wheel_pi, &d->wheel_pi[i], d->wheel_target[i],
+                                        d->wheel[i].rate_rad_s, dt, lo, hi);
+            }
             d->wheel_duty[i] = duty[i];
         }
         d->steer_ref = slew_step(d->steer_ref, d->steer_target, c->steer_rate_max, dt);
         d->lift_ref = slew_step(d->lift_ref, d->lift_target, c->lift_rate_max, dt);
-        duty[DRIVE_CH_M] = pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt);
-        duty[DRIVE_CH_H] = pi_step(&c->lift_pi, &d->lift_pi, d->lift_ref, d->lift.position, dt);
+        duty[DRIVE_CH_M] =
+            d->steer_cut ? 0.0f : pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt);
+        duty[DRIVE_CH_H] = d->lift_cut ? 0.0f : pi_step(&c->lift_pi, &d->lift_pi, d->lift_ref, d->lift.position, dt);
         for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
             o.duty[ch] = (float)c->duty_sign[ch] * duty[ch];
         }
+        o.drvoff[DRIVE_CH_M] = d->steer_cut; /* a cut axis's driver is off (plan 1.3) */
+        o.drvoff[DRIVE_CH_H] = d->lift_cut;
     } else if (driving(d)) {
 #if defined(FW_CORE_BENCH)
         if (BENCH(c) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_HOLD && d->mode == DRIVE_MODE_ARMED &&
