@@ -225,7 +225,10 @@ class Site:
 class ScanProducer(threading.Thread):
     """The scan container's stand-in: the adapter's own v2 frames (``SdkStream`` + ``make_frame``) of an empty
     corridor at 10 Hz on the run's datagram socket, a new scan id and first-sample time each revolution. ``cut()``
-    stops sending (the run sees a receive gap)."""
+    stops sending (the run sees a receive gap). Bundle 5a: the next ``sparse_next`` frames carry four beams in five as
+    no return (NaN); ``mode`` "empty" makes every beam NaN; the next ``long_next`` frames span 0.2 s (longer than
+    lidar.yaml's 0.12 s period, a defect of that frame alone). ``last_valid_ns``: the newest frame sent not empty;
+    ``first_empty_ns``: the first frame sent empty."""
 
     def __init__(self, path, *, n=800, range_m=8.0, hz=10.0):
         super().__init__(daemon=True)
@@ -237,6 +240,8 @@ class ScanProducer(threading.Thread):
                                         **{k: mr.FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")}}))
         self._halt, self._cut = threading.Event(), threading.Event()
         self.sent, self.cut_ns = 0, None
+        self.mode, self.long_next, self.long_sent, self.sparse_next, self.last_valid_ns = "normal", 0, 0, 0, None
+        self.first_empty_ns = None
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
     def cut(self):
@@ -248,15 +253,25 @@ class ScanProducer(threading.Thread):
         self.join(5)
         self.sock.close()
 
+    def _ranges(self, empty_):
+        r = np.full(self.n, self.range_m)
+        if empty_:
+            r[:] = np.nan
+        elif self.sparse_next > 0:
+            r[np.arange(self.n) % 5 != 0] = np.nan
+        return list(r)
+
     def run(self):
-        span = 0.098
         j = 0
         while not self._halt.is_set():
             if not self._cut.is_set() and os.path.exists(self.path):
+                long_ = self.long_next > 0
+                empty_ = self.mode == "empty"  # one read: the frame made and its record agree (Codex impl r3)
+                span = 0.2 if long_ else 0.098
                 now = time.monotonic_ns()
                 first = now - int(span * 1e9) - 2_000_000
                 msg = SimpleNamespace(
-                    ranges=list(np.full(self.n, self.range_m)), intensities=[], angle_min=-math.pi,
+                    ranges=self._ranges(empty_), intensities=[], angle_min=-math.pi,
                     angle_increment=2 * math.pi / self.n, time_increment=float(np.float32(span / (self.n - 1))),
                     scan_time=float(np.float32(span)), range_min=0.1, range_max=12.0,
                     header=SimpleNamespace(stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
@@ -270,6 +285,15 @@ class ScanProducer(threading.Thread):
                     with contextlib.suppress(OSError):
                         self.sock.sendto(frame, self.path)
                         self.sent += 1
+                        if long_:
+                            self.long_next -= 1
+                            self.long_sent += 1
+                        if not empty_:
+                            self.last_valid_ns = now
+                        elif self.first_empty_ns is None:
+                            self.first_empty_ns = now
+                        if self.sparse_next > 0 and not empty_:
+                            self.sparse_next -= 1
             self._halt.wait(self.period)
 
 
@@ -585,6 +609,115 @@ def test_one_reason_left_in_the_judgement_refuses_the_assembly(mcu_model, tmp_pa
 
 
 # --- case 5: the scan cut while driving --------------------------------------------------------------------------
+def _moving_accepted(run, timeout_s=90):
+    """The model's acceptance row of the first moving DRIVE the run wrote (same boot and seq, at or after its last
+    write's entry)."""
+    end_t = time.monotonic() + timeout_s
+    while True:
+        assert time.monotonic() < end_t, "no moving DRIVE accepted by the board"
+        rows = run.rows()
+        speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
+        written = [w for w in _events(rows, "frame_written")
+                   if w["kind"] == "DRIVE" and speed.get(w["seq"]) not in (None, 0.0)]
+        acc = accept_rows(run.accept_log) if run.accept_log.exists() else []
+        for w in written:
+            hit = accepted(acc, "DRIVE", w["seq"], BOOT, w["last_write_ns"] or w["written_ns"])
+            if hit is not None and hit["verdict"] == "accepted":
+                return hit
+        time.sleep(0.2)
+
+
+def _moving_rows(rows):
+    """The moving DRIVEs written whole (their frame_written rows)."""
+    speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
+    return [w for w in _events(rows, "frame_written") if w["kind"] == "DRIVE" and speed.get(w["seq"]) not in (None, 0.0)]
+
+
+def _driving_accepted(run, c):
+    reg = _ready_to_submit(c)
+    assert _confirm_pallet(c, reg)["t"] == "ack"
+    assert c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
+                 targets_revision=reg["targets_revision"])["t"] == "ack"
+    return _moving_accepted(run)
+
+
+def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_model, tmp_path):
+    """Bundle 5a (user 2026-12-06): while driving, one frame spanning longer than the period is dropped alone (no
+    boundary, no latch), and two scans with four beams in five missing are taken by the layer with one warning at
+    their start and one at their end, kept from SLAM; the truck goes on moving."""
+    site = Site(tmp_path / "site")
+    with operating(mcu_model, tmp_path, site, duration_s=150) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            _driving_accepted(run, c)
+            t0 = time.monotonic_ns()
+            run.scan.long_next = 1
+            time.sleep(1.0)
+            # two sparse revolutions: SLAM, offered neither, sees 0.3 s between good scans -- inside its 0.5 s
+            # freshness limit with the first beam's lead (Codex impl r1 P2-5, r2 P2); what is checked is the layer's
+            # intake and the warnings, not SLAM's own stop
+            run.scan.sparse_next = 2
+            time.sleep(1.5)
+            t1 = time.monotonic_ns()
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            run.bridge.closing()
+            code = run.finish(signal.SIGINT, timeout=60)
+        rows = run.rows()
+        assert run.scan.long_sent == 1
+        warned = [(w["kind"], w.get("sensor"), w.get("episode")) for w in _events(rows, "warning")
+                  if w["kind"].startswith("scan_sparse")]
+        assert warned[:2] == [("scan_sparse", "lidar", 1), ("scan_sparse_end", "lidar", 1)], warned
+        assert not [p for p in _events(rows, "permit") if p.get("event") == "latched" and t0 <= p["ns"] <= t1], \
+            [(p["event"], p.get("reason")) for p in _events(rows, "permit") if p["ns"] >= t0]
+        assert not [b for b in _events(rows, "scan_boundary") if t0 <= b["ns"] <= t1]
+        assert [w for w in _moving_rows(rows) if t0 <= w["written_ns"] <= t1]  # moving through it
+        end = run.end()["end"]
+        assert end["scan_counts"].get("layer_scan_too_long") == 1, end["scan_counts"]
+        assert end["layer_counts"].get("scans_sparse") == 2 and run.scan.sparse_next == 0, end["layer_counts"]
+        assert end["counts"].get("slam_skipped_sparse") == 2, end["counts"]  # neither offered SLAM
+        assert code == 0, _explain(run)
+
+
+def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_model, tmp_path):
+    """Bundle 5a (Codex plan r6): scans with every beam missing are no obstacle evidence -- never placed, the scan
+    deadline unmet -- so past the layer's deadline and its overdue end no moving DRIVE is written, and the warning names
+    the empty scan."""
+    site = Site(tmp_path / "site")
+    with operating(mcu_model, tmp_path, site, duration_s=150) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            _driving_accepted(run, c)
+            run.scan.mode = "empty"
+            time.sleep(3.0)
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            run.bridge.closing()
+            code = run.finish(signal.SIGINT, timeout=60)
+        rows = run.rows()
+        w = [x for x in _events(rows, "warning") if x["kind"] == "scan_sparse"]
+        assert w and w[0]["reason"] == "empty_scan" and w[0]["sensor"] == "lidar", _events(rows, "warning")
+        # Codex impl r1 P2-5, r2-r3 P2: the stop is the layer's own -- the first hold after the first empty
+        # revolution names the layer's deadline (wait:layer_overdue), not the snapshot's staleness or SLAM's, which
+        # come later; no moving DRIVE is queued after it
+        holds = [q for q in _events(rows, "frame_queued")
+                 if q.get("purpose") == "hold" and q["decided_ns"] >= run.scan.first_empty_ns]
+        assert holds and str(holds[0].get("why")).endswith("layer_overdue"), [q.get("why") for q in holds[:5]]
+        moved = [q for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"
+                 and q["speed_mps"] != 0.0 and q["decided_ns"] > holds[0]["decided_ns"]]
+        assert moved == [], moved[:3]
+        # nor one queued earlier and written out after it (Codex impl r4 P2): the hold drops the old queue
+        sent = [w for w in _moving_rows(rows) if w["written_ns"] > holds[0]["decided_ns"]]
+        assert sent == [], sent[:3]
+        end = run.end()["end"]
+        assert end["layer_counts"].get("scans_empty", 0) >= 10, end["layer_counts"]
+        assert code == 0, _explain(run)
+
+
 def test_a_scan_cut_while_driving_latches_and_no_motion_byte_follows(mcu_model, tmp_path):
     """Plan 6.1 case 5 (Codex impl round 1 P2-test-1): a moving DRIVE accepted by the board first; then the scans stop
     -- the host latches on the scan's own evidence (a scan boundary or the scan stale), its DISARM is written and a
@@ -599,22 +732,7 @@ def test_a_scan_cut_while_driving_latches_and_no_motion_byte_follows(mcu_model, 
             assert _confirm_pallet(c, reg)["t"] == "ack"
             assert c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
                          targets_revision=reg["targets_revision"])["t"] == "ack"
-            end_t = time.monotonic() + 90
-            moving_accepted = None
-            while moving_accepted is None:
-                assert time.monotonic() < end_t, "no moving DRIVE accepted by the board"
-                rows = run.rows()
-                speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
-                written = [w for w in _events(rows, "frame_written")
-                           if w["kind"] == "DRIVE" and speed.get(w["seq"]) not in (None, 0.0)]
-                acc = accept_rows(run.accept_log) if run.accept_log.exists() else []
-                for w in written:
-                    # the model's acceptance of that write: same boot and seq, at or after its last write's entry
-                    hit = accepted(acc, "DRIVE", w["seq"], BOOT, w["last_write_ns"] or w["written_ns"])
-                    if hit is not None and hit["verdict"] == "accepted":
-                        moving_accepted = hit
-                        break
-                time.sleep(0.2)
+            moving_accepted = _moving_accepted(run)
             run.scan.cut()
             c.wait(lambda s: s["permit"]["state"] == "LATCHED", 30)
             time.sleep(1.5)  # the latch's DISARM goes out and is answered

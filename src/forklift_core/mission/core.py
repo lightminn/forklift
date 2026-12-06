@@ -2938,6 +2938,8 @@ class MissionCore:
             dump_tracking("timeout", ms.last_tracking)
         require(self.commands.work_elapsed(ms.phase_started, t) < limit, f"Tracking timeout in {ms.phase}")
         tracking = trackers[ms.phase].update(rear, signed_speed, dt)
+        if getattr(self, "real_cusp_ready", None) is not None:
+            tracking = self._real_cusp_decide(t, tracking)  # real cusp continue: the loop's measured stand
         raw_tracking_ = tracking  # the tracker's own result, before any rule below rewrites it
         # Fix A / A' records (cusp_heading_hold): every tracker tick, on the tracker's own
         # result before any rule below rewrites it or replaces the tracker (Codex A' design
@@ -4825,9 +4827,13 @@ class MissionCore:
             # (docs/plans/2026-10-02-planner-tracker-robustness.md, P2).
             cusp_brake_window_m=0.008,
             # The return holds a cusp heading miss of 0.05-0.08 rad for
-            # judgement (EPAL 6 fork spacing plan, A').
+            # judgement (EPAL 6 fork spacing plan, A'); on the real truck a
+            # real_cusp_release_phases leg holds one up to real_cusp_release_rad
+            # for the loop's release (real cusp continue; None: off).
             cusp_heading_pending_rad=CUSP_HEADING_HOLD_RAD
             if name in CUSP_HEADING_HOLD_PHASES
+            else getattr(self.options, "real_cusp_release_rad", None)
+            if name in (getattr(self.options, "real_cusp_release_phases", ()) or ())
             else None,
             # Optional path speed caps; absent from the settings = off.
             max_lateral_acceleration_mps2=settings.get(
@@ -7471,10 +7477,25 @@ class MissionCore:
             # what the loop's outputs may still do the asked way is beyond what the layer allows that way (a slowing
             # request does not slow an unconfirmed faster output): the wheels hold (Codex 4c impl P1-9)
             allowed, why, hold = 0.0, (why if why != "ok" else "residual_over_allowed"), True
+        # a possible motion against the installed path, from the reading alone, held to its own stop arc (HIL
+        # 2026-12-06) -- only where the permission acts on the request (Codex review P1: on a docking straight this
+        # hold is the only stop); computed once, only when another direction is checked
+        acting_ = None
         for d_ in motion:
             if d_ == direction:
                 continue  # the asked direction: the permission's own limit
-            covered, w_ = self._motion_covered(limit_fn, d_, motion, end_kw)  # U3e-1b: D5 stages' end slack
+            if acting_ is None:
+                # no layer, no leg or nothing asked (the watch, a zero request): no arc-only answer (Codex round 2)
+                acting_ = (direction is not None and getattr(self, "obstacle", None) is not None
+                           and self.ms.phase in self.trackers
+                           and bool(self.permission_acting()[0]))
+                asked_v_ = motion.get(direction, 0.0) if direction is not None else 0.0
+                if acting_ and asked_v_ > 0.0:
+                    # the asked way's own stop arc covers what the truck may already do that way (Codex round 2 P1:
+                    # a request capped under its limit does not stop a motion already faster than that limit)
+                    acting_ = limit_fn(direction, asked_v_, stop_arc_only=True)[0] >= asked_v_
+            covered, w_ = self._motion_covered(limit_fn, d_, motion, end_kw,  # U3e-1b: D5 stages' end slack
+                                               reading_arc=acting_)
             if not covered:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "direction_unsure"), True
         if hold and isinstance(getattr(self, "state", None), dict):
@@ -7537,23 +7558,29 @@ class MissionCore:
                 out[int(d_)] = max(out.get(int(d_), 0.0), float(v_))
         return out
 
-    def _motion_covered(self, limit_fn, d_, motion: dict, end_kw: dict | None) -> tuple[bool, str]:
+    def _motion_covered(self, limit_fn, d_, motion: dict, end_kw: dict | None,
+                        reading_arc: bool = False) -> tuple[bool, str]:
         """Whether the layer covers the possible motion in direction ``d_``. Without an end slack: one question at
         ``motion[d_]``, as before. With it (U3e-1b, the D5 stages): the loop's own outputs and the command in effect
         at no slack -- a command is held to the path end (Codex round 4 P2: else a 0 request kept slewing on an
         unexpired output) -- and the whole possible motion, the reading's bound included, at the slack, always: the
-        no-slack question keeps the end creep floor, so it cannot stand in for the slack's stop (Codex round 6 P2)."""
+        no-slack question keeps the end creep floor, so it cannot stand in for the slack's stop (Codex round 6 P2).
+        ``reading_arc`` (the permission acting): a motion in ``d_`` that only the measured reading may have -- no
+        command or output of the loop's still acting that way (Codex review P2) -- is asked held to its own stop arc
+        when it is against the installed path, not to that path's end (HIL 2026-12-06: the possible reverse of a truck
+        creeping to a forward end stood on the end creep for 30 s)."""
         v_ = motion.get(d_, 0.0)
+        o_ = self._output_motion().get(d_, 0.0) if (reading_arc or end_kw) else 0.0  # unread when neither asks
+        arc_ = {"against_path_arc_only": True} if reading_arc and o_ <= 0.0 else {}
         if not end_kw:
-            a_, w_ = limit_fn(d_, v_)
+            a_, w_ = limit_fn(d_, v_, **arc_)
             return (a_ >= v_), w_
-        o_ = self._output_motion().get(d_, 0.0)
         if o_ > 0.0:
-            a_, w_ = limit_fn(d_, o_)
+            a_, w_ = limit_fn(d_, o_, **arc_)
             if a_ < o_:
                 return False, w_
         if v_ > 0.0:
-            a_, w_ = limit_fn(d_, v_, **end_kw)
+            a_, w_ = limit_fn(d_, v_, **end_kw, **arc_)
             if a_ < v_:
                 return False, w_
         return True, "ok"
@@ -7925,6 +7952,42 @@ class MissionCore:
             "passes": passes_.blocked, "first_unknown_m": passes_.first_unknown_m,
             "evidence_age_s": age_ if math.isfinite(age_) else None, "silent": silent_,
         }
+
+    REAL_CUSP_RELEASE_POSITION_M = 0.03  # the cusp's own acceptance, read as a straight line (Codex round 2)
+
+    def _real_cusp_decide(self, t: float, tracking):
+        """Real cusp continue (lead 2026-12-06; docs/plans/2026-12-03-real-full-pipeline.md): the loop asked for a
+        decision on a ``cusp_pending`` stop it saw stand (``real_cusp_ready``: the stop and its tracker). Judged on this
+        tick's tracking, never the stop's (Codex round 1 P1): the same tracker and leg still held, a
+        ``real_cusp_release_phases`` phase, not failed, position <= 3 cm and heading <= ``real_cusp_release_rad`` ->
+        ``release_cusp`` (the next leg starts from the measured pose); otherwise ``fail_pending`` (the stop ends by its
+        own rule). The row goes to ``state["cusp_releases"]`` with the stop's and the decision's errors. The tick
+        itself stays at zero (``braking``): the next leg's first command is the next tick's update, after the loop's
+        installing wait for the new leg (Codex round 1 P2). A stale ask (another tracker, leg or phase, no longer
+        held) decides nothing."""
+        ready, self.real_cusp_ready = self.real_cusp_ready, None
+        ms, options = self.ms, self.options
+        stop, tracker = ready["stop"], self.trackers.get(ms.phase)
+        bound = getattr(options, "real_cusp_release_rad", None)
+        if not (bound is not None and ms.phase in (getattr(options, "real_cusp_release_phases", ()) or ())
+                and ms.phase == stop["phase"] and tracker is not None and id(tracker) == ready["tracker"]
+                and int(tracker.leg_index) == int(stop["leg"]) and tracking.cusp_pending):
+            return tracking
+        ok_ = (tracking.status != "failed" and tracking.position_error_m <= self.REAL_CUSP_RELEASE_POSITION_M
+               and abs(tracking.yaw_error_rad) <= float(bound))
+        released = bool(ok_ and tracker.release_cusp(True))
+        if not released:
+            tracker.fail_pending()
+        self.state.setdefault("cusp_releases", []).append({
+            "t": float(t), "phase": ms.phase, "leg": int(stop["leg"]), "stop_t": float(stop["t"]),
+            "decision": "released" if released else "refused", "bound_rad": float(bound),
+            "bound_m": self.REAL_CUSP_RELEASE_POSITION_M,
+            "stop_position_error_m": float(stop["position_error_m"]), "stop_yaw_error_rad": float(stop["yaw_error_rad"]),
+            "decided_position_error_m": float(tracking.position_error_m),
+            "decided_yaw_error_rad": float(tracking.yaw_error_rad), "remaining_m": float(stop["remaining_m"])})
+        if released:
+            return replace(tracking, status="braking", speed_mps=0.0, cusp_pending=False)
+        return replace(tracking, status="failed", speed_mps=0.0, cusp_pending=False, failure="endpoint_heading")
 
     def _return_cusp_replan(self, t: float, rear, tracking, signed_speed: float, dt: float, step: int):
         """docs/plans/2026-10-31-return-cusp-replan.md D1: a heading failure at a return_home cusp, after the cusp

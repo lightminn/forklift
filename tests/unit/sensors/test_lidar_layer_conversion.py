@@ -179,6 +179,21 @@ def test_an_unmeasured_bound_or_a_time_after_receipt_keeps_the_scan_diagnostic()
     assert lc.to_layer_scan(scan(first=9 * 10**9, recv=2 * 10**9), cfg(), 0)[1] == "after_receipt"
 
 
+def test_the_binding_is_judged_first_then_the_time_contradiction_then_the_frame_defects():
+    """Bundle 5a (Codex plan r1-r3): only three reasons are a defect of one frame (real_sources drops that frame and
+    nothing else); a frame of another source or format, or one whose last beam is after its receipt, stays a boundary
+    even when it is also defective."""
+    assert lc.FRAME_DEFECTS == frozenset({"no_acquisition_time", "no_beam_timing", "scan_too_long"})
+    assert lc.to_layer_scan(scan(src=None), cfg(), 0)[1] == "no_source_facts"  # no time either: the binding wins
+    assert lc.to_layer_scan(scan(kind="header"), cfg(), 0)[1] == "not_arrival_stamped"
+    assert lc.to_layer_scan(scan(src=source(usb="x")), cfg(), 0)[1] == "source_mismatch"
+    # too long and after its receipt at once: the contradiction (a boundary), not the frame defect
+    assert lc.to_layer_scan(scan(n=10, first=10**9, step=0.011, recv=10**9), cfg(), 0)[1] == "after_receipt"
+    assert lc.to_layer_scan(scan(n=10, first=10**9, step=0.011), cfg(), 0)[1] == "scan_too_long"
+    for why in ("no_source_facts", "not_arrival_stamped", "source_mismatch", "after_receipt", "no_time_bound"):
+        assert why not in lc.FRAME_DEFECTS
+
+
 def test_generation_rules():
     """Codex 7a-1 P2-4: a broken frame changes nothing, a duplicate and a late frame of a replaced producer are
     refused, an adapter without a nonce restarting opens a generation."""

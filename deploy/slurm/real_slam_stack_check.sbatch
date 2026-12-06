@@ -18,6 +18,9 @@ CPUS=$(taskset -cp $$ | awk -F': ' '{print $2}')
 NAME=real_slam_stack_check_${JOB}
 trap 'docker rm -f "$NAME" >/dev/null 2>&1' EXIT
 echo "job=$JOB bundle=$BUNDLE start $(date -Is)"
+# laser_xyz_yaw [0,0,0,0] below is this check's own: tools/real_slam_stack_check.py ray-casts from the pose it gives,
+# with no extrinsic, to check the bridge's start, seed and cancel. It is not the HIL's mount (the layer file's nominal
+# mount, compared on every HIL hello since bundle 5a) and does not check it.
 docker run --name "$NAME" --network none --cpuset-cpus "$CPUS" --memory 4g --group-add 2000 \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:/workspace:ro" -v "$BUNDLE:/bundle:ro" -v "$OUT:/out" \
   forklift/ros2-dev:jazzy bash -c '

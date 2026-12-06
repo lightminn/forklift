@@ -32,10 +32,14 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-__all__ = ["APPLIES_KEYS", "BASES", "LidarConfig", "LIDAR_YAML", "RX_STAMP", "band_limit_m", "frame_bound",
+__all__ = ["APPLIES_KEYS", "BASES", "FRAME_DEFECTS", "LidarConfig", "LIDAR_YAML", "RX_STAMP", "band_limit_m", "frame_bound",
            "load_lidar_config", "self_hit_mask", "source_facts", "to_layer_scan"]
 
 LIDAR_YAML = Path(__file__).resolve().parents[3] / "config" / "real" / "lidar.yaml"
+
+# bundle 5a (Codex plan r1-r3): the reasons that are a defect of this one frame of a stream still bound to its source and
+# clock -- real_sources drops that frame alone (no boundary, no feed generation). Every other reason is a boundary.
+FRAME_DEFECTS = frozenset({"no_acquisition_time", "no_beam_timing", "scan_too_long"})
 
 RX_STAMP = "sdk_first_sample_rx"  # patch 0002: the SDK's sample times from the receive thread's byte arrival
 BASES = ("measured", "engineering")  # timing.basis: what the bound rests on (null: no bound)
@@ -213,24 +217,28 @@ def to_layer_scan(scan, cfg: LidarConfig, start_ns: int, *, sensor: str = "lidar
     scan's origin when the caller knows it (a replay says ``replayed``, PR 7 7r); else from the frame's own mark."""
     from forklift_core.live.real_layer import RealScan as LayerScan
 
-    first = scan.meta.get("first_beam_mono_ns")
-    if not isinstance(first, int) or isinstance(first, bool):
-        return None, "no_acquisition_time"
+    # bundle 5a order (Codex plan r2-r3): the binding first -- a frame of another source or format is a boundary even
+    # when it has no acquisition time; then the time contradiction while the last beam is readable; then the defects
+    # of this one frame (FRAME_DEFECTS)
     bound, why = frame_bound(scan, cfg)
     if why is not None:
         return None, why  # no bound for this frame keeps it diagnostic (Codex 7a-1 P2-3, 7a-3 plan 3)
-    n = len(scan.ranges)
+    err_ns = int(round(bound * 1e9))
     end = scan.meta.get("last_beam_mono_ns")
-    if not isinstance(end, int) or isinstance(end, bool) or end <= first or n < 2:
+    readable = isinstance(end, int) and not isinstance(end, bool)
+    if readable and end - err_ns > int(scan.recv_mono_ns):
+        return None, "after_receipt"
+    first = scan.meta.get("first_beam_mono_ns")
+    if not isinstance(first, int) or isinstance(first, bool):
+        return None, "no_acquisition_time"
+    n = len(scan.ranges)
+    if not readable or end <= first or n < 2:
         # the last sample of the scan's own buffer (forklift patch 0001): never derived from a period or a beam step
         # (Codex 7a-2 P1-1: the previous rotation's length is not this scan's end)
         return None, "no_beam_timing"
-    err_ns = int(round(bound * 1e9))
     flo, elo, ehi = first - err_ns, end - err_ns, end + err_ns
     if (ehi - flo) > cfg.scan_period_s * 1e9:
         return None, "scan_too_long"
-    if elo > int(scan.recv_mono_ns):
-        return None, "after_receipt"
     ranges = np.asarray(scan.ranges, dtype=float)
     valid = np.isfinite(ranges)
     out = LayerScan(sensor=sensor, first_s=(flo - start_ns) / 1e9, last_s=(ehi - start_ns) / 1e9,

@@ -29,6 +29,7 @@ MISSION_KEYS = {
         "return_cusp_replans",  # plan 2026-10-31-return-cusp-replan D1: the return's own budget, per mission
         "return_cusp_waits",  # each qualifying return cusp failure the rule acted on (the batch's "touched" runs)
         "cusp_heading_holds",
+        "cusp_releases",  # real cusp continue: each release decision on the real truck
         "perception", "near_capture", "near_capture_history", "near_capture_refused",
         "adoption_zone",  # plan 2026-10-28-adoption-zone-check: each adoption's check, the refusal
         "cusp_replans", "stall_replans", "docking_retries", "cusp_heading_watch", "cusp_stalls", "cusp_heading_hold",

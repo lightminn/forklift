@@ -155,3 +155,22 @@ def test_a_call_with_more_scans_than_one_tick_takes_keeps_the_newest(frames):
     assert seen == got[extra:] and offered == got[extra:-1]
     assert counts["scans_dropped"] == extra and counts["layer_refused_test_refused"] == 1
 
+
+def test_a_sparse_scan_goes_to_the_layer_only_and_an_empty_one_to_neither():
+    """Bundle 5a (Codex plan r2-r3): the layer takes a sparse scan as obstacle evidence, SLAM keeps its input as
+    before (no sparse scan offered); an empty scan (no evidence) is the layer's refusal and goes to neither."""
+    import numpy as np
+
+    from test_real_layer import _sparse, layer, wall
+
+    lay = layer()
+    empty = wall(1.2)
+    empty.ranges_m = np.full(len(empty.ranges_m), np.nan)
+    got = [wall(1.0), _sparse(1.1), empty]
+    offered, counts = [], {"scans_dropped": 0}
+    rr.deliver_scans(got, lay, now_s=lambda: 1.3, initial=lambda: ((0.0, 0.0, 0.0), 0), slam_feed=offered.append,
+                     counts=counts, mark=lambda m: None)
+    assert offered == [got[0]]
+    assert counts["slam_skipped_sparse"] == 1 and counts["layer_refused_empty_scan"] == 1
+    assert lay.counts["scans_sparse"] == 1 and lay.counts["scans_empty"] == 1
+

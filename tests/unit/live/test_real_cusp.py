@@ -129,3 +129,23 @@ def test_a_window_with_progress_older_than_two_seconds_is_not_a_stall():
         judged += t - 1.0 >= 2.0
         t += 0.0201
     assert judged > 100 and m2.stop is None
+
+
+def pending(progress=0.598, yaw=0.06):
+    return TrackingCommand(0.0, 0.0, "braking", progress, 0, 0.004, yaw, at_cusp=True, cusp_pending=True)
+
+
+def test_a_cusp_held_for_judgement_is_a_stop_at_once_named_cusp_pending():
+    """Real cusp continue (lead 2026-12-06): a cusp heading miss the tracker holds for judgement (``cusp_pending``,
+    the real core's ``real_cusp_release_rad``) is published at once -- no 2 s window -- with its own reason, the one
+    the loop may release; a plain stall keeps ``no_progress`` / ``failed``."""
+    m, trk = RealCuspMonitor(), Trk(remaining=0.004)
+    r = tick(m, 1.0, trk, pending())
+    assert r.hold and r.tracking.speed_mps == 0.0
+    assert m.stop["reason"] == "cusp_pending" and abs(m.stop["yaw_error_rad"] - 0.06) < 1e-12
+
+
+def test_a_cusp_pending_is_published_even_while_the_obstacle_layer_holds():
+    m, trk = RealCuspMonitor(), Trk(remaining=0.004)
+    m.note_obstacle(True)
+    assert tick(m, 1.0, trk, pending()).hold and m.stop["reason"] == "cusp_pending"
