@@ -1,0 +1,64 @@
+"""console/web/js/realpanel.js, PR-c2 console and records (transport plan PR-c, Ay-7, Cx-P2-4): the transport mode on
+one line, the lifted / settled / withdrawn prompts naming the physical condition (lifted also the mode), the live
+warning rows, the precondition scope and the session's final verdict."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="needs Node to run console/web/js")
+
+DRIVER = """
+import * as P from "file://%s";
+const st = (extra = {}) => ({t: "real_status", session_epoch: 3, permit: {state: "OFF"}, mission: {status: "idle"},
+  bypassed: [], ...extra});
+const req = (kind, mode) => st({transport_mode: mode, operator_request: {kind, serial: 4}});
+const out = {};
+out.mode = [P.modeLine(st({transport_mode: "full"})), P.modeLine(st({transport_mode: "s10"})), P.modeLine(st()),
+            P.modeLine(null)];
+out.req = [P.requestText(req("lifted", "full")), P.requestText(req("lifted", "s10")),
+           P.requestText(req("settled", "full")), P.requestText(req("withdrawn", "full")),
+           P.requestText(req("other", "full")), P.requestText(st())];
+out.warn = P.runWarningRows(st({warnings: [
+    {kind: "duration_capped", computed_s: 4000, applied_s: 3600},
+    {kind: "run_time_short", remaining_s: 120.5, budget_s: 300},
+    {kind: "withdraw_blocked"}, {kind: "loaded_stop_over_model"}],
+  cap_zero: {check: "layer", direction: -1, reason: "occupied"}, record_close_pending: [7]}));
+out.noWarn = P.runWarningRows(st());
+out.scope = [P.scopeText(st({precondition_scope: {C5: "start_to_insert_corridor", C11: "test_pallet_mass_lift",
+                                                  C13: "unloaded_braking"}})), P.scopeText(st())];
+out.final = [P.finalText({t: "real_final", exit: 0, verdict: "done", reason: "mission_done"}),
+             P.finalText({t: "real_final", exit: 3, verdict: "record_incomplete", reason: "mission_done"}),
+             P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "deadline"}), P.finalText(null)];
+console.log(JSON.stringify(out));
+"""
+
+
+def test_the_transport_texts(tmp_path):
+    script = tmp_path / "d.mjs"
+    script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
+    out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    full, s10, none_, null_ = out["mode"]
+    assert "전체 운반" in full and "운반 높이" in s10 and none_ == "" and null_ == ""
+    lifted_full, lifted_s10, settled, withdrawn, other, no_req = out["req"]
+    assert "바닥에서" in lifted_full and "전체 운반" in lifted_full  # the physical condition and the mode
+    assert "운반 높이" in lifted_s10
+    assert "바닥" in settled and "포크" in withdrawn
+    assert other == "other" and no_req == ""
+    kinds = [r["key"] for r in out["warn"]]
+    assert kinds == ["duration_capped", "run_time_short", "withdraw_blocked", "loaded_stop_over_model", "cap_zero",
+                     "record_close"]
+    assert all(r["cls"] == "note" and r["text"] for r in out["warn"])
+    assert "3600" in out["warn"][0]["text"] and "120" in out["warn"][1]["text"]
+    assert out["noWarn"] == []
+    scope, no_scope = out["scope"]
+    assert "C5" in scope and "C11" in scope and "C13" in scope and no_scope == ""
+    ok, rec, not_done, nothing = out["final"]
+    assert "0" in ok and "기록" in rec and "3" in rec and "deadline" in not_done and nothing == ""

@@ -294,6 +294,10 @@ NOT_BYPASSABLE = ("stop", "disarm", "lease", "rearm", "link", "measurement_stale
                   "relocalize",  # relocalize: the declaration's session mark is no toggle (5c-2, 7b)
                   "wait_axis_moved")  # 6a: the axis watch over a holding span (design 2, lead decision A')
 
+# PR-c2 (Ay-1, Cx-P2-5): on the full transport, the operating preconditions' scope -- C5 covers the start to the
+# insert corridor, C11 the test pallet, its mass and the lift, C13 the unloaded braking
+PRECONDITION_SCOPE = {"C5": "start_to_insert_corridor", "C11": "test_pallet_mass_lift", "C13": "unloaded_braking"}
+
 # the operating REAL run's checks that are not bypassable there although they are elsewhere (unlock U3a, plan 2.5:
 # with no deadline judged a late layer drives on old evidence -- a stopping-side protection)
 OPERATING_NOT_BYPASSABLE = ("layer_timing",)
@@ -1417,7 +1421,19 @@ class RealLoop:
                      "no_return": self._no_return_view()},
             # U3c (plan 2.9): the operating run's precondition rows (None elsewhere)
             "preconditions": self._preconditions_view(a) if self.operating else None,
+            # PR-c2 console and records: the transport mode (also inside the lifted prompt), the live warnings
+            # (duration_capped, run_time_short, withdraw_blocked, ...), the zero cap holding now (C2a) and, on the
+            # full transport, what the preconditions covered (C5 start to insert, C11 test pallet, C13 unloaded)
+            "transport_mode": self.transport_mode(),
+            "warnings": [dict(w) for w in self.warnings],
+            "cap_zero": None if self._cap_zero_last is None
+            else dict(zip(("check", "direction", "reason"), self._cap_zero_last[:3])),
+            "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
         }
+
+    def transport_mode(self) -> str:
+        """PR-c2 C6: ``s10`` (the stop at the carry height) or ``full`` (the full transport), from the core's option."""
+        return "s10" if getattr(self.core.options, "s10_stop_at_lift", True) else "full"
 
     def _scan_sparse_view(self) -> dict:
         lay = self.real_layer

@@ -380,3 +380,66 @@ export function confirmWaitText(registered, status, targets = null) {
   if (confirmRegion(registered, status, targets)) return "";
   return "팔레트를 (다시) 등록하면 확인할 영역과 여섯 항목이 나옵니다";
 }
+
+// PR-c2 (transport plan PR-c, Ay-7): the transport mode on one line -- the full transport is the default, S10 is the
+// operator's --stop-at-lift. Empty when the status names none.
+const MODE_TEXT = { full: "전체 운반 (내려놓고 출발 자리로 복귀)", s10: "S10 (운반 높이에서 멈춤)" };
+export function modeLine(status) {
+  const m = status && status.transport_mode;
+  return MODE_TEXT[m] ? `운반 모드: ${MODE_TEXT[m]}` : "";
+}
+
+// PR-c2 (Ay-8): the operator request names the physical condition being confirmed; lifted also the mode.
+const REQUEST_TEXT = {
+  lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌는지 확인",
+  settled: "팔레트가 내려놓을 자리 바닥에 완전히 닿았는지 확인",
+  withdrawn: "포크가 팔레트에서 완전히 빠졌는지 확인",
+};
+export function requestText(status) {
+  const req = status && status.operator_request;
+  if (!req || !req.kind) return "";
+  const text = REQUEST_TEXT[req.kind];
+  if (!text) return String(req.kind);
+  if (req.kind !== "lifted") return text;
+  const m = MODE_TEXT[status.transport_mode];
+  return m ? `${text} · ${m}` : text;
+}
+
+// PR-c2 (Cx-P2-4): the run's live warnings, the zero cap holding now and a record close under way -- orange rows
+// beside the preconditions, never blocking.
+const WARN_TEXT = {
+  duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
+  run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
+  withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 원격조종으로 마칠 수 있습니다",
+  loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
+};
+export function runWarningRows(status) {
+  if (!status) return [];
+  const rows = [];
+  for (const w of Array.isArray(status.warnings) ? status.warnings : []) {
+    const f = WARN_TEXT[w.kind];
+    rows.push({ key: w.kind, cls: "note", text: f ? f(w) : `경고: ${w.kind}` });
+  }
+  const c = status.cap_zero;
+  if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
+  const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];
+  if (pending.length) rows.push({ key: "record_close", cls: "note", text: `작업 기록 닫는 중 · #${pending.join(", #")}` });
+  return rows;
+}
+
+// PR-c2 (Ay-1, Cx-P2-5): on the full transport, what the operating preconditions covered.
+const SCOPE_TEXT = { C5: "C5 출발–삽입 통로", C11: "C11 시험 팔레트·질량·승강", C13: "C13 빈 차 제동" };
+export function scopeText(status) {
+  const s = status && status.precondition_scope;
+  if (!s) return "";
+  return `사전 점검 범위: ${Object.keys(s).map((k) => SCOPE_TEXT[k] ?? k).join(" · ")}`;
+}
+
+// PR-c2 "two results, in order": the session's final verdict (the CLI's exit too), after the run record closed.
+const VERDICT_TEXT = { done: "완료", not_done: "미완료", record_incomplete: "실행 기록 불완전",
+  release_timeout: "보드 해제 실패", camera_close_failed: "카메라 닫기 실패" };
+export function finalText(final) {
+  if (!final || final.t !== "real_final") return "";
+  const v = VERDICT_TEXT[final.verdict] ?? final.verdict;
+  return `세션 종료 · ${v} · 종료 코드 ${final.exit} · ${final.reason ?? "—"}`;
+}

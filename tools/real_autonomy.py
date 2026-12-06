@@ -836,7 +836,7 @@ def _publish_final(held) -> None:
     if server is None or prep is None or getattr(held, "final", None) is None:
         return
     try:
-        prep.channels.put(None, {"t": "real_final", **held.final})
+        prep.channels.put(None, {"t": "real_final", "session_epoch": prep.epoch, **held.final})
         deadline = time.monotonic() + FINAL_DRAIN_S
         while time.monotonic() < deadline and not server.control_drained(timeout_s=0.05):
             time.sleep(0.01)

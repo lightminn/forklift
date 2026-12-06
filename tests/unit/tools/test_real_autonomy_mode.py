@@ -173,7 +173,7 @@ class _Record:
 
 def _cleanup_held(order, **kw):
     return SimpleNamespace(tr=None, fd_closed=True, scan_receiver=None, scan_path=None, run=None, sources=None,
-                           prep=SimpleNamespace(jobs=None, channels=_Channels(order)), server=_Server(order),
+                           prep=SimpleNamespace(jobs=None, channels=_Channels(order), epoch=3), server=_Server(order),
                            owner_hold=None, owner_face=None, body_code=0, final=None, **kw)
 
 

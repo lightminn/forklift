@@ -4,7 +4,8 @@
 
 import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
   panelShown, poseOf, preconditionRows, regionText, scanSparseRows, scanNoReturnRows, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, bStartText, statusIsMine,
-  statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine } from "./realpanel.js";
+  statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine, modeLine, requestText, runWarningRows, scopeText,
+  finalText } from "./realpanel.js";
 import { reasonText } from "./results.js";
 import { candidateRegisterFields, candidateRows, isRecognitionRegistered, observeOnlyNotice, observeText,
   missionWarnings, retryLine, retryRegistered, recognitionCurrent, recognitionOf, recognitionRegistered, registeredPose, registrationWarnings,
@@ -363,7 +364,10 @@ export function renderRealPanel(m, clientId) {
   }
   const linkUp = !m.link || m.link.up !== false;
   const fresh = linkUp && m.session.realStatusLease !== null && m.session.realStatusLease === gens.lease_id;
-  const shown = st ? `허가 ${st.permit?.state ?? "—"} · ${missionLine(st, reasonText)}` : "실차 상태 대기 중";
+  // PR-c2: the transport mode on the status line; the session's final verdict once the run has ended
+  const final = finalText(m.session.realFinal);
+  const shown = final || (st ? [`허가 ${st.permit?.state ?? "—"} · ${missionLine(st, reasonText)}`, modeLine(st)]
+    .filter(Boolean).join(" · ") : "실차 상태 대기 중");
   // disconnected, or reconnected with no status of this lease yet: the last received values, said so (r12-r13 P3)
   $("rp-status").textContent = fresh ? shown : `${linkUp ? "새 상태 대기" : "연결 끊김"} · 마지막 수신 값: ${shown}`;
   el.classList.toggle("stale", !fresh);
@@ -381,11 +385,13 @@ export function renderRealPanel(m, clientId) {
   for (const id of ["rp-register", "rp-start", "rp-submit"]) $(id).disabled = why !== null;
   $("rp-why").textContent = why ?? "";
   $("rp-rearm").hidden = !(mine && (st.permit?.state === "LATCHED" || st.mode === "STOPPED"));
-  $("rp-start-state").textContent = [startStateText(st), bStartText(st)].filter(Boolean).join(" · ");
+  $("rp-start-state").textContent = [startStateText(st), bStartText(st), scopeText(st)].filter(Boolean).join(" · ");
   // U3c (plan 2.9): the precondition rows -- pass grey, blocked red, bypassed orange
   // bundle 5a: an open sparse or empty scan episode follows as an orange warning row
   // bundle 5b: the no-return clearing's warnings (unmeasured mount, ring-off directions, format, closed sectors)
-  const rows = [...preconditionRows(st, panel.rejectText ?? ((r) => r)), ...scanSparseRows(st), ...scanNoReturnRows(st)];
+  // PR-c2: the run's live warnings (duration_capped, run_time_short, withdraw_blocked, the zero cap, a record close)
+  const rows = [...preconditionRows(st, panel.rejectText ?? ((r) => r)), ...scanSparseRows(st), ...scanNoReturnRows(st),
+    ...runWarningRows(st)];
   const pre = $("rp-pre");
   const rowSig = rows.map((r) => `${r.key}:${r.cls}:${r.text}`).join("|");
   if (pre.dataset.sig !== rowSig) {
@@ -461,7 +467,7 @@ export function renderRealPanel(m, clientId) {
   }
   const key = answerKey(st);
   panel.opKey = key;
-  $("rp-op").textContent = key ? `확인 요청 #${key.serial} · ${key.kind}` : "열린 확인 요청 없음";
+  $("rp-op").textContent = key ? `확인 요청 #${key.serial} · ${requestText(st) || key.kind}` : "열린 확인 요청 없음";
   $("rp-confirm").disabled = $("rp-reject").disabled = !key || !mine;
   panel.recoveryId = st && Number.isInteger(st.field_recovery) ? st.field_recovery : null;
   $("rp-recovery").hidden = panel.recoveryId === null;
