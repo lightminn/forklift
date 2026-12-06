@@ -161,3 +161,51 @@ def test_a_partly_written_moving_drive_is_not_finished_on_a_zero_cap():
     assert (partial.kind, partial.seq) not in sent, "the half-written moving DRIVE was finished under a zero cap"
     assert r.transport.resyncs == 1 and sent and sent[0][0] == "DISARM", sent
     assert not moving(r.loop_drives(k))
+
+
+def test_a_zero_cap_gives_one_cause_row_per_change_not_per_scan():
+    """C2a: entering a zero cap in a C1 stretch gives one ``cap_zero`` row (check, direction, reason, key, newest scan,
+    the tick's final send); holding at zero over newer scans adds none; a changed reason adds one; a key wait gives its
+    own row."""
+    r, blocked = _extract_moving()
+    r.events = []
+    r.loop.events = r.events.append
+    perm = r.core.permission
+    why = {"v": "occupied"}
+
+    def permission(*a, **kw):
+        res = perm(*a, **kw)
+        if blocked["on"]:
+            res.allowed, res.why = 0.0, why["v"]
+        return res
+    r.core.permission = permission
+    blocked["on"] = True
+    r.tick(20)  # the stop: the winning check may change once while the truck slows (one direction -> both)
+    rows = [e for e in r.events if e.get("t") == "cap_zero"]
+    assert 1 <= len(rows) <= 2, rows
+    row = rows[0]
+    assert row["reason"] == "occupied" and row["phase"] == "extract"
+    assert {"check", "direction", "key", "scan_s", "sent"} <= set(row), row
+    assert row["sent"] == "wait:cap_zero", row
+    n = len(rows)
+    r.tick(60)  # standing at zero over newer scans: no row
+    assert len([e for e in r.events if e.get("t") == "cap_zero"]) == n
+    why["v"] = "unknown"
+    r.tick(20)
+    rows = [e for e in r.events if e.get("t") == "cap_zero"]
+    assert len(rows) == n + 1 and rows[-1]["reason"] == "unknown", rows
+    key = {"n": 0}
+    r.loop._layer_key = lambda: key["n"]  # noqa: SLF001
+    leg = r.core.live_leg
+
+    def live_leg(*a, **kw):
+        key["n"] += 1
+        r.core.live_leg = leg
+        return leg(*a, **kw)
+    r.core.live_leg = live_leg
+    r.tick()
+    rows = [e for e in r.events if e.get("t") == "cap_zero"]
+    assert rows[-1]["reason"] == "cap_key_wait" and rows[-1]["check"] == "key_wait", rows
+    blocked["on"] = False
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")

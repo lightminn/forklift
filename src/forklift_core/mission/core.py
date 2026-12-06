@@ -2760,7 +2760,8 @@ class MissionCore:
                 occ_["entries"].add(mid_)
                 self._occupied_dump("entry", t, rear, truth_rear, **common_)
         return SimpleNamespace(allowed=allowed, why=why, acting=acting, pocket_phase=pocket_phase,
-                               obstacle_hold=obstacle_hold, requested_speed=requested_speed)
+                               obstacle_hold=obstacle_hold, requested_speed=requested_speed,
+                               direction=direction, motion_hold=bool(motion_hold_), unsure=bool(unsure_))
 
     def permit_stop_tick(self, t: float, rear, allowed: float, why: str, acting: bool, *, gate_only: bool = False) -> None:
         """P6 (docs/plans/2026-10-23-planner-permission-clearance.md 3 P6): a scene layout's travel leg the acting

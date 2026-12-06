@@ -4337,6 +4337,7 @@ class RealLoop:
             # a zero is an obstacle hold on a wait frame
             if perm_ is None or perm_at_ != (ms.phase, self._layer_key()):
                 c1_wait_ = "cap_key_wait"
+                self._cap_zero_note(t, ("key_wait", None, "cap_key_wait", self._layer_key()))
             else:
                 cap_ = float(perm_.allowed)
                 prev_ = core.obstacle.get("permission_cap")
@@ -4345,6 +4346,13 @@ class RealLoop:
                 core.obstacle["permission_cap"] = (t, cap_)
                 if cap_ == 0.0:
                     obstacle_hold, c1_wait_ = True, "cap_zero"
+                    check_ = ("motion_hold" if getattr(perm_, "motion_hold", False)
+                              else "both_directions" if getattr(perm_, "unsure", False) else "layer")
+                    self._cap_zero_note(t, (check_, getattr(perm_, "direction", None), str(perm_.why), perm_at_[1]))
+                else:
+                    self._cap_zero_last = None
+        else:
+            self._cap_zero_last = None
         note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
             else None
         if note_ is not None:
@@ -4444,6 +4452,22 @@ class RealLoop:
         return None
 
     C1_PHASES = ("extract", "withdraw", "transport")  # PR-c1 C1: where a non-acting stretch takes the final cap
+    _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
+    _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
+
+    def _cap_zero_note(self, t: float, key) -> None:
+        """C2a (transport plan PR-c1): one ``cap_zero`` row on entry to a zero cap and on each change of its winning
+        check, direction, reason or layer key -- never for newer scan times alone (bounded: one row per change)."""
+        if key == self._cap_zero_last:
+            return
+        self._cap_zero_last = key
+        layer = (self.core.obstacle or {}).get("layer")
+        newest_ = getattr(layer, "installed_newest_s", None)
+        check, direction, reason, layer_key = key
+        self._cap_zero_row = {"t": "cap_zero", "time": float(t), "phase": self.core.ms.phase, "check": check,
+                              "direction": direction, "reason": reason,
+                              "key": None if layer_key is None else repr(layer_key),
+                              "scan_s": newest_() if callable(newest_) else None}
     _c1_key = None  # the (phase, layer key) the last tick's C1 limit was asked under
 
     def _c1_stretch(self) -> bool:
@@ -4733,6 +4757,11 @@ class RealLoop:
         else:
             rec.branch = rec.branch or "none"
         self._candidate = None
+        if self._cap_zero_row is not None:
+            # C2a: the row carries the tick's final send verdict (what the send actually chose)
+            row_, self._cap_zero_row = self._cap_zero_row, None
+            row_["sent"] = f"{rec.branch}:{rec.reason}" if rec.reason else str(rec.branch or "none")
+            self._emit(row_)
         self._transmit(now_ns)
 
     def _cut_stuck_write(self, now_ns: int):
