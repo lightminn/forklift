@@ -94,6 +94,7 @@ class Settings:
     lidar_sha256: str
     chassis_sha256: str
     calibration_id: str
+    chassis: dict | None = None  # the chassis model's parameters (bundle 5b: the no-return policy's nominal body)
 
 
 def load_settings(vehicle: Path, lidar: Path) -> Settings:
@@ -120,7 +121,7 @@ def load_settings(vehicle: Path, lidar: Path) -> Settings:
                                 axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)
     laser = tuple(float(v) for v in bridge_laser_xyz_yaw(lidar_cfg, float(rear_offset)))
     return Settings(cfg, params, lidar_cfg, float(rear_offset), laser, hashlib.sha256(lidar_bytes).hexdigest(),
-                    hashlib.sha256(urdf).hexdigest(), cfg.calibration_id)
+                    hashlib.sha256(urdf).hexdigest(), cfg.calibration_id, chassis=chassis)
 
 
 def laser_arg(settings: Settings) -> str:
@@ -1177,16 +1178,22 @@ def _l4_check(*, record: Path, site_record: Path, bundle: Path, layer: Path, set
 
     manifest = json.loads((Path(bundle) / "manifest.json").read_text())
     rec = load_site_record(site_record)
-    lcfg = real_layer_cfg(yaml.safe_load(Path(layer).read_text()), settings.lidar_cfg)
+    from forklift_core.sensors.lidar_cfg import policy_head, run_no_return_policy
+
+    layer_raw = yaml.safe_load(Path(layer).read_text())
+    # bundle 5b: the operating run's no-return policy, by the one rule (the L4 judges what the operating layer takes)
+    lidar_cfg = settings.lidar_cfg if settings.chassis is None else run_no_return_policy(
+        settings.lidar_cfg, chassis=settings.chassis, layer_cfg=layer_raw)
+    lcfg = real_layer_cfg(layer_raw, lidar_cfg)
     extra = {"map_id": manifest.get("map_id"), "bundle": str(Path(bundle).resolve()), "record_sha256": _sha(record),
              "socket": None if socket_path is None else str(Path(socket_path).resolve()),
              "lidar_sha256": settings.lidar_sha256, "chassis_sha256": settings.chassis_sha256,
              "calibration_id": settings.calibration_id, "code_sha256": code_sha256(),
              "layer_sha256": _sha(layer), "slam_params_sha256": None if slam_params is None else _sha(slam_params),
              "image": image, "laser_xyz_yaw": [float(v) for v in settings.laser_xyz_yaw],
-             "start_rear": [float(v) for v in rec.start_rear]}
+             "start_rear": [float(v) for v in rec.start_rear], "no_return": policy_head(lidar_cfg)}
     inputs = survey_l4.l4_inputs(record, vehicle=settings.vehicle, params=settings.params,
-                                 lidar_cfg=settings.lidar_cfg, layer_cfg=lcfg)
+                                 lidar_cfg=lidar_cfg, layer_cfg=lcfg)
     pre = survey_l4.precheck(inputs)
     if pre is not None:
         return {**pre, **extra}

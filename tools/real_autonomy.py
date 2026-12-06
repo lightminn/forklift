@@ -480,7 +480,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            "run_id": getattr(held, "run_id", None),
                                                            "duration_s": float(args.duration_s),
                                                            "console_lan": bool(args.console_lan)}))
-    for line in rr.site_warning_lines(prep):  # a warned survey map: one screen line each, the head row keeps figures
+    for line in rr.run_warning_lines(prep):  # a warned survey map: one screen line each, the head row keeps figures
         print(line, file=sys.stderr, flush=True)
     # step 3b: the scan socket, this run's own under the receiver's lifetime lock (④a Task 1), claimed before the
     # board (Codex ④a impl round 1 P2): a live receiver's name is refused with nothing opened, a stale one replaced
@@ -1104,7 +1104,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                                     "duration_s": float(args.duration_s), "injections": injections,
                                     # 7r plan 4: what was replayed and the output marks
                                     **({} if prep.replay is None else prep.replay.head())}))
-    for line in rr.site_warning_lines(prep):
+    for line in rr.run_warning_lines(prep):
         print(line, file=sys.stderr, flush=True)
     # ④ the host and the transport: the first STATE of a verified HIL board
     host = real_host(rr.RUN_HOST_CFG, client=Client.HIL)

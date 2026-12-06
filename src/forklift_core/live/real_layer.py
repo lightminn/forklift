@@ -15,6 +15,10 @@ truck does not import it. This layer puts the S10-A part of it on the shared ``O
   scan -- ``layer_overdue``; held over ``overdue_end_s`` -- ``layer_latency_exceeded``; a dead worker at once;
 - **planning grid**: the worker also builds the planning snapshot with the frozen pallet's returns suppressed
   (``ObstacleGrid.snapshot(suppress=)``); the driving snapshot keeps them (the D5 exemption covers the pocket).
+- **no-return beams** (bundle 5b): when the copy holds a scan with promoted no-return beams, the worker first computes
+  a baseline snapshot with those beams off (as before 5b); the driving snapshot keeps the baseline's final OCCUPIED
+  (``snapshot(keep_occupied=)``), so a promoted beam frees only cells the baseline did not hold, and the planning
+  snapshot is the baseline's alone.
 
 Times are core seconds (the loop converts host ns before handing them in).
 """
@@ -24,6 +28,7 @@ from __future__ import annotations
 import copy
 import math
 import threading
+from collections import deque
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -35,6 +40,7 @@ from forklift_core.control.drive_permission import (
 )
 from forklift_core.perception.obstacle_grid import (
     FREE,
+    OCCUPIED,
     AgeErrorTable,
     GridConfig,
     ObstacleGrid,
@@ -44,7 +50,8 @@ from forklift_core.perception.obstacle_grid import (
 from forklift_core.planning.geometry import Footprint
 
 __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker",
-           "beam_evidence", "evidence_config", "real_layer_configs", "exempt_region", "intake_refusal", "valid_fraction"]
+           "beam_evidence", "evidence_config", "real_layer_configs", "exempt_region", "intake_refusal", "slam_eligible",
+           "slam_fraction", "valid_fraction"]
 
 # below this valid fraction a scan is sparse: the layer takes it and warns once per episode (bundle 5a, user
 # 2026-12-06); SLAM is not offered it (real_run.deliver_scans, the offline L4 alike), so the start check and the
@@ -79,6 +86,12 @@ class RealScan:
     # None: ``last_s`` for both (synthetic and HIL scans, one instant).
     deadline_last_s: float | None = None
     origin: str | None = None  # "real", "replayed" or "synthetic" (PR 7 design 4: never mixed up); None: not said
+    # bundle 5b: the real no-return beams this conversion promoted to valid +inf (cleared to their limit, never in
+    # SLAM's count -- ``slam_fraction``), and the guard's closed sectors that held one; None / (): none
+    no_return: np.ndarray | None = None
+    no_return_closed: tuple = ()
+    # with a policy, the frame's range format ("nr1", "nan0" or "none": lidar_cfg._ranges_mode); None: no policy
+    no_return_mode: str | None = None
 
 
 def exempt_region(snapshot, region):
@@ -251,6 +264,12 @@ class RealLayer:
         self._timing_bypassed = False
         self.correction_bypassed = False  # the operator's snapshot bypass (5c-1): installing()'s default
         self._dirty = False
+        # bundle 5b: (first beam, sensor) of a placed scan -> its promoted no-return beams, kept while the grid keeps it
+        self._promoted: dict = {}
+        # bundle 5b: sensor -> the newest taken scan's range format and closed guard sectors (the console's row); the
+        # assembly sets ``no_return_static`` to the run's policy view (``real_run.no_return_static``) or leaves None
+        self.no_return_state: dict = {}
+        self.no_return_static = None
         self.counts = {"scans": 0, "scans_dropped": 0, "stale_results": 0, "installs": 0, "scans_sparse": 0,
                        "scans_empty": 0}
         # bundle 5a: sensor -> the open sparse episode (since_s, reason, fraction, usable_fraction, min_fraction, scans,
@@ -340,6 +359,7 @@ class RealLayer:
         job["newest_scan_s"] = max(self.last_scan_s.values(), default=None)
         job["newest_scan_last_s"] = max(self.last_beam_s.values(), default=None)
         job["grid"] = copy.deepcopy(self.grid)  # the worker owns its copy: the control thread never shares state
+        job["promoted"] = dict(self._promoted)  # the masks are never changed after placement
         job["planning_pallet"] = self.planning_pallet
         footprint, own = self.footprints(r["loaded"], r["direction"])
         job["footprint"], job["own"] = footprint, own
@@ -370,8 +390,9 @@ class RealLayer:
         if why is not None:
             self._drop(sid)
             return why
+        self._note_no_return(scan, float(now_s))
         evidence = beam_evidence(scan, self.grid_config, self.sensors[scan.sensor][1])
-        fraction = valid_fraction(scan)
+        fraction = slam_fraction(scan)  # 5b: the sparse warning is about SLAM's count (the promoted beams left out)
         self._note_sparse(scan.sensor, float(now_s), fraction, float(np.mean(evidence)), not evidence.any())
         if not evidence.any():
             # no beam marks or clears anything (Codex 5a r2 P1): never placed, so neither the drive evidence nor the
@@ -405,6 +426,24 @@ class RealLayer:
         elif open_ is not None:
             self._end_sparse(sensor, now_s)
 
+    def _note_no_return(self, scan: RealScan, now_s: float) -> None:
+        """Bundle 5b: a frame the driver could not mark (``no_return_unsupported``: no clearing) and closed guard
+        sectors (``no_return_sector_closed``: their no-return beams stay unknown) are told when they change; the loop
+        warns once per mission and the status keeps the newest."""
+        mode = getattr(scan, "no_return_mode", None)
+        if mode is None:
+            return
+        closed = tuple(sorted(int(v) for v in (scan.no_return_closed or ())))
+        prev = self.no_return_state.get(scan.sensor)
+        self.no_return_state[scan.sensor] = {"mode": mode, "closed": closed, "at_s": now_s}
+        if mode != "nr1" and (prev is None or prev["mode"] != mode):
+            self._sparse_events.append(("no_return_unsupported", scan.sensor, 0, {"ranges": mode, "at_s": now_s}))
+        if closed and (prev is None or prev["closed"] != closed):
+            static = self.no_return_static or {}
+            self._sparse_events.append(("no_return_sector_closed", scan.sensor, 0, {
+                "sectors": list(closed), "sector_deg": static.get("sector_deg"),
+                "sector_base_deg": static.get("sector_base_deg"), "at_s": now_s}))
+
     def _end_sparse(self, sensor: str, now_s: float) -> None:
         ep = self.sparse.pop(sensor)
         self._sparse_events.append(("scan_sparse_end", sensor, ep["episode"], {
@@ -412,8 +451,9 @@ class RealLayer:
             "at_s": float(now_s)}))
 
     def slam_eligible(self, scan: RealScan) -> bool:
-        """Whether a scan this layer took also goes to SLAM: not a sparse one (bundle 5a -- SLAM's input as before)."""
-        return valid_fraction(scan) >= self.valid_fraction_min
+        """Whether a scan this layer took also goes to SLAM: not a sparse one (bundle 5a -- SLAM's input as before; 5b:
+        the promoted no-return beams never count)."""
+        return slam_fraction(scan) >= self.valid_fraction_min
 
     def close_sparse(self, now_s: float) -> None:
         """The run's end: every open sparse episode is ended once."""
@@ -470,6 +510,12 @@ class RealLayer:
         self.last_beam_s[scan.sensor] = float(scan.last_s if scan.deadline_last_s is None else scan.deadline_last_s)
         self._placed_id = sid
         self.grid.prune(float(scan.first_s))  # the original keeps what a snapshot may still use (Codex 5a impl P2-5)
+        nr = getattr(scan, "no_return", None)
+        if nr is not None and np.shape(nr) == valid.shape and np.any(nr):
+            self._promoted[(float(scan.first_s), scan.sensor)] = np.asarray(nr, dtype=bool).copy()
+        if self._promoted:
+            held = {(s.stamp_s, s.sensor) for s in self.grid.scans}
+            self._promoted = {k: m for k, m in self._promoted.items() if k in held}
 
     # --- install (control thread, tick head) ---------------------------------------------------------------------
     def install_ready(self, now_s: float, odom_travel=None) -> int:
@@ -648,17 +694,42 @@ class RealLayer:
         return inst["planning"][1]
 
 
+def _baseline_grid(grid: ObstacleGrid, promoted: dict) -> ObstacleGrid:
+    """The grid copy with every promoted no-return beam off: no range and the truck's own, so it neither marks nor
+    clears -- each such scan as the layer placed it before bundle 5b."""
+    base = ObstacleGrid(grid.config)
+    base.version = grid.version
+    scans = deque()
+    for s in grid.scans:
+        m = promoted.get((s.stamp_s, s.sensor))
+        if m is not None and m.shape == np.shape(s.ranges_m):
+            s = replace(s, ranges_m=np.where(m, np.nan, np.asarray(s.ranges_m, dtype=float)),
+                        self_hit=np.asarray(s.self_hit, dtype=bool) | m)
+        scans.append(s)
+    base.scans = scans
+    return base
+
+
 def _compute(job: dict) -> dict:
     """The worker's part: the driving snapshot (with the exemption) and the planning snapshot (the frozen pallet's
-    returns suppressed) on the job's own grid copy."""
+    returns suppressed) on the job's own grid copy. With promoted no-return beams in the copy (bundle 5b) the baseline
+    without them is computed first: its final OCCUPIED is kept in the driving snapshot, and the planning snapshot is
+    built from it alone."""
     grid, now_s = job["grid"], job["now_s"]
-    raw = grid.snapshot(now_s, job["correction"], job["version"])
+    promoted = job.get("promoted") or {}
+    plan_grid = grid
+    if promoted:
+        plan_grid = _baseline_grid(grid, promoted)
+        base = plan_grid.snapshot(now_s, job["correction"], job["version"])
+        raw = grid.snapshot(now_s, job["correction"], job["version"], keep_occupied=base.state == OCCUPIED)
+    else:
+        raw = grid.snapshot(now_s, job["correction"], job["version"])
     snapshot = exempt_region(raw, job["exempt"]) if job["exempt"] is not None else raw
     planning = None
     pallet = job.get("planning_pallet")
     if pallet is not None:
         rect, pallet_key = pallet
-        planning = (pallet_key, snapshot_to_occupancy(grid.snapshot(
+        planning = (pallet_key, snapshot_to_occupancy(plan_grid.snapshot(
             now_s, job["correction"], job["version"], suppress=[(*rect, True)])))
         # each hit's own range bound grows the pallet for that hit alone (Codex 5a impl round 7 P2): a far scan's
         # wide bound does not clear what only a near scan saw beside the pallet
@@ -691,6 +762,21 @@ def valid_fraction(scan: RealScan) -> float:
     is sparse."""
     valid = _beam_valid(scan)
     return float(np.mean(valid)) if valid.size else 0.0
+
+
+def slam_fraction(scan: RealScan) -> float:
+    """``valid_fraction`` without the promoted no-return beams (bundle 5b plan 3): SLAM's and the sparse warning's
+    count, as before 5b. A synthetic scan's own +inf beams are not promoted and still count."""
+    valid = _beam_valid(scan)
+    nr = getattr(scan, "no_return", None)
+    if nr is not None and np.shape(nr) == valid.shape:
+        valid = valid & ~np.asarray(nr, dtype=bool)
+    return float(np.mean(valid)) if valid.size else 0.0
+
+
+def slam_eligible(scan: RealScan, minimum: float = VALID_FRACTION_MIN) -> bool:
+    """Whether SLAM may take the scan (the operating layer's and the survey L4's one rule)."""
+    return slam_fraction(scan) >= float(minimum)
 
 
 def evidence_config(layer: dict) -> GridConfig:

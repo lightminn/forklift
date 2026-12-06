@@ -467,7 +467,8 @@ class ObstacleGrid:
         changed("grid_snapshot.correction", tuple(float(v) for v in a[1])), min(r.scans_used, 4),
         bool((r.state == FREE).any())))
     @dual("grid_snapshot")
-    def snapshot(self, now_s: float, map_from_odom, correction_version: int = 0, *, suppress=None) -> GridSnapshot:
+    def snapshot(self, now_s: float, map_from_odom, correction_version: int = 0, *, suppress=None,
+                 keep_occupied=None) -> GridSnapshot:
         """``suppress`` (real safety wiring design 2, the real truck's planning grid only): map-frame rectangles
         ``(cx, cy, yaw, half_length, half_width)``, or with a sixth element True, grown for each hit by that hit's
         own range bound (``sensor_bound_at`` of its range: where the grid places it); a normal finite hit whose end
@@ -532,6 +533,14 @@ class ObstacleGrid:
             # (Codex design P1: a disk closing left the ends), and unlike a convex
             # hull no concave open area around a long group is filled.
             state[_line_close(state == OCCUPIED, int(round(2 * cfg.close_gap_m / res)))] = OCCUPIED
+        if keep_occupied is not None:
+            # bundle 5b (the real layer only): the baseline snapshot's final OCCUPIED -- its gap closing already in it,
+            # so it goes in after this one's -- is kept before the width, the taper and the free stamps run once on
+            # the merged state: a promoted no-return beam adds FREE and never clears an obstacle
+            keep = np.asarray(keep_occupied, dtype=bool)
+            if keep.shape != state.shape:
+                raise ValueError(f"keep_occupied has shape {keep.shape}, the grid {state.shape}")
+            state[keep] = OCCUPIED
         if cfg.free_min_width_m > 0 and (state == FREE).any():
             # A pocket a beam ran through is a free strip narrower than any truck;
             # if a flank was hidden, closing could not fill it. FREE survives only
