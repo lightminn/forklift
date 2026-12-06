@@ -77,6 +77,18 @@ out.lowText = R.observeText({...st, recognition: {...rec, observe: {...rec.obser
   frames: [9, 10], result_warnings: ["correction_moved"]}}});
 out.missionWarn = [R.missionWarnings({...st, c_mission_warnings: ["depth_estimated", "short_of_lift_minimum"]}),
   R.missionWarnings(st)];
+// 10b-3b-3: the C hold retry's line and the console taking the vehicle's own re-registration
+const creg = {pallet_id: "P1", stage: "C", candidate_id: "C2", register_serial: 9, targets_revision: 11,
+  scope: "insert", valid: true, why: null};
+const rt = (state, extra = {}) => ({...st, recognition: {...rec, registration: creg},
+  c_retry: {record: {state, count: 1, root_serial: 6, register_serial: 9, pallet_id: "P1", ...extra}, last: null,
+            max: 2}});
+out.retryLine = [R.retryLine(st), R.retryLine(rt("pending")), R.retryLine(rt("standing")), R.retryLine(rt("bound")),
+  R.retryLine({...st, c_retry: {record: null, last: {why: "exhausted", root_serial: 6, count: 2}, max: 2}})];
+const old = {session_epoch: 3, revision: 10, pallet: "P1", serial: 6, stage: "C", pose: [1, 2, 3]};
+out.retryReg = [R.retryRegistered(rt("bound"), old, 3), R.retryRegistered(rt("bound"), null, 3),
+  R.retryRegistered(rt("standing"), old, 3), R.retryRegistered(rt("bound"), {...old, serial: 9}, 3),
+  R.retryRegistered(rt("bound"), {...old, pallet: "P2"}, 3), R.retryRegistered(rt("bound"), old, 4)];
 out.regWarn = [R.registrationWarnings({...st, recognition: {...rec, registration: {...rec.registration,
   warnings: ["frames_short", "evidence_pending"]}}}), R.registrationWarnings(st)];
 out.sigReg = P.statusSig({...st, recognition: many}) !== P.statusSig({...st, recognition: {...many,
@@ -183,3 +195,20 @@ def test_an_invalid_registration_blocks_the_confirmation_and_the_submit(out):
 def test_the_c_mission_warnings_are_texts(out):
     """10b-3b-2: the C mission's warnings shown as texts; none when the status carries none."""
     assert out["missionWarn"] == [["팔레트 깊이 명목값", "얕게 넣고 들기"], []]
+
+
+def test_the_c_hold_retry_line_follows_the_vehicles_retry_state(out):
+    """10b-3b-3 (Codex plan r1 P3): the line comes from the retry state now, not from the end's reason."""
+    none, pending, standing, bound, ended_ = out["retryLine"]
+    assert none == "" and pending.startswith("C 재시도 1/2 · 정지")
+    assert "재위치추정" in standing and "C 확인 뒤 제출" in bound and "B 부터 다시" in ended_
+
+
+def test_the_console_takes_the_vehicles_c_retry_registration(out):
+    """10b-3b-3 (Codex plan r1 P2-6): the bound retry's registration replaces an older one of that pallet (or none),
+    pose from the targets; never a standing record, the same serial, another pallet or another session."""
+    took, fresh, standing, same, other, session = out["retryReg"]
+    want = {"session_epoch": 3, "revision": 11, "pallet": "P1", "serial": 9, "stage": "C", "scope": "insert",
+            "candidate_id": "C2", "pose": None}
+    assert took == want and fresh == want
+    assert standing is None and same is None and other is None and session is None

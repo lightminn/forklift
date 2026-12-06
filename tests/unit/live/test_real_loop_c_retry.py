@@ -140,15 +140,11 @@ def test_a_send_path_hold_expiry_before_the_insert_is_the_same_end_and_the_recor
     run_until(r, lambda: r.loop._moved_for == r.core.commands.mission_id, limit=6000)  # noqa: SLF001
     assert r.core.ms.phase == "approach"
     sl_ = r.loop.evidence.slam
-    if where == "rec_write":
-        # the hold over the loop's limit on the next moving piece, as the recognition write gate reads it (the SLAM
-        # tracker's own limit is untouched, so its pose read does not raise first)
-        r.loop.evidence.slam = lambda ns: dataclasses.replace(sl_(ns), mode="holding", hold_travel_m=50.0)
-        run_until(r, lambda: r.loop.permit.state == ra.LATCHED, limit=400)
-    else:
-        # the readiness verdict at the send, as ``_ready`` returns it
-        r.loop._c_hold_mark("readiness", "slam:hold_too_long")  # noqa: SLF001
-        r.loop._emergency(r.now, "send:slam:hold_too_long")  # noqa: SLF001
+    # the hold over its limit as the evidence reports it (the SLAM tracker's own limit untouched, so its pose read does
+    # not raise first): with the slam bypass the recognition write gate finds it, without it the readiness does
+    r.loop.evidence.slam = lambda ns: dataclasses.replace(sl_(ns), mode="holding", hold_travel_m=50.0,
+                                                          hold_mission_gen=r.loop.evidence.mission_gen(ns))
+    run_until(r, lambda: r.loop.permit.state == ra.LATCHED, limit=400)
     assert r.loop.permit.state == ra.LATCHED  # the DISARM is immediate, as today
     run_until(r, lambda: r.loop.session.results, limit=400)
     assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [
@@ -156,8 +152,7 @@ def test_a_send_path_hold_expiry_before_the_insert_is_the_same_end_and_the_recor
     pend = r.loop.recognition.c_retry
     assert pend is not None and pend["state"] == "pending"  # not issued at the end itself
     assert pend["cause"]["where"] == ("rec_write" if where == "rec_write" else "readiness")
-    if where == "rec_write":
-        r.loop.evidence.slam = sl_
+    r.loop.evidence.slam = sl_
     run_until(r, lambda: r.loop.recognition.c_retry["state"] == "standing", limit=800)
     assert r.loop.stand_since_ns is not None and r.loop.recognition.c_retry["stand_odom_rear"] is not None
 
@@ -301,4 +296,100 @@ def test_the_retry_keeps_the_confirmed_rectangle_and_draws_the_outline_under_the
     want = cr.pose_rect(face, float(reg.result.frozen.deck_depth_m), float(rec_.s.spec.deck_width_m),
                         lateral_m=err[0], along_m=err[1], yaw_rad=err[2])
     assert got["pose_rect"] == pytest.approx(list(want), abs=1e-12)
-    assert got["correction"] == pytest.approx(list(reg.correction), abs=1e-12)
+    assert got["correction"] == root["correction"]  # the allowance's reference stays the root's (r2 P2-5)
+
+
+
+def _to_standing(r):
+    expire_at_the_stand(r)
+    ended_with(r, "hold_expired_before_insert")
+    run_until(r, lambda: (r.loop.recognition.c_retry or {}).get("state") == "standing", limit=400)
+
+
+def test_a_tape_declaration_closing_the_generation_drops_the_record(c_open):
+    """Codex 3b-3 r2 P2-1: only a confirmation where the truck stands binds; the declaration seeds the tape start."""
+    r = retry_rig()
+    c_submitted(r)
+    _to_standing(r)
+    events = events_of(r)
+    gen = r.core.relocalize_generation()
+    reply, _ = ask(r, "relocalize_declare", generation=gen)
+    assert reply["t"] == "ack", reply
+    run_until(r, lambda: r.core.relocalize_generation() is None, limit=400)
+    r.tick(3)
+    assert r.loop.recognition.c_retry is None
+    assert any(e.get("t") == "c_retry_cleared" and e.get("why") == "declared" for e in events)
+    assert r.loop.recognition.registration_why(r.loop._rec_view(r.now)) == "parent_invalid"
+
+
+def test_a_retry_cancelled_before_it_moves_leaves_no_new_record(c_open):
+    """Codex 3b-3 r2 P2-2: an immediate cancel keeps the last end's reason; no hold mark of this mission, no retry and
+    no relocalization asked."""
+    r = retry_rig()
+    c_submitted(r)
+    _to_standing(r)
+    relocalize_here(r)
+    assert retry_submit(r)["t"] == "ack"
+    r.tick()
+    reply, _ = ask(r, "mission_cancel")
+    run_until(r, lambda: r.core.commands.status not in rl.RealLoop.MISSION_ACTIVE, limit=400)
+    r.tick(30)
+    assert r.loop.recognition.c_retry is None and r.core.relocalize_generation() is None
+
+
+def test_another_stop_after_the_hold_was_seen_is_not_a_hold_end(c_open):
+    """Codex 3b-3 r2 P2-3: the mark belongs to the stop adopted -- a console DISARM after the hold was read ends the
+    mission as that DISARM."""
+    r = retry_rig()
+    c_submitted(r)
+    run_until(r, lambda: r.loop._moved_for == r.core.commands.mission_id, limit=6000)  # noqa: SLF001
+    r.loop._c_hold_mark("readiness", "slam:hold_too_long")  # noqa: SLF001 -- read, then another stop adopted
+    r.loop._emergency(r.now, "console_disarm")  # noqa: SLF001
+    run_until(r, lambda: r.loop.session.results, limit=400)
+    assert r.loop.session.results[-1]["reason"] == "real:console_disarm"
+    r.tick(30)
+    assert r.loop.recognition.c_retry is None
+
+
+def test_a_correction_moved_after_the_retry_submit_keeps_the_start(c_open):
+    """Codex 3b-3 r2 P2-4 (r3 P3): the gates after the submit project the record's odometry stand with the correction
+    now -- the first C expires on the approach, and the retry's own first moving DRIVE goes out after a 2 cm move."""
+    r = retry_rig()
+    c_submitted(r)
+    run_until(r, lambda: r.loop._moved_for == r.core.commands.mission_id, limit=6000)  # noqa: SLF001
+    first_mid = r.core.commands.mission_id
+    sl_ = r.loop.evidence.slam
+    r.loop.evidence.slam = lambda ns: dataclasses.replace(sl_(ns), mode="holding", hold_travel_m=50.0,
+                                                          hold_mission_gen=r.loop.evidence.mission_gen(ns))
+    run_until(r, lambda: r.loop.session.results, limit=400)
+    r.loop.evidence.slam = sl_
+    assert r.loop.session.results[-1]["reason"] == "hold_expired_before_insert"
+    run_until(r, lambda: (r.loop.recognition.c_retry or {}).get("state") == "standing", limit=800)
+    relocalize_here(r)
+    assert retry_submit(r)["t"] == "ack"
+    retry_mid = r.core.commands.mission_id
+    assert retry_mid != first_mid
+    cx, cy, cyaw = r.slam.correction
+    r.slam.correction = (cx + 0.02, cy, cyaw)  # SLAM moves the map 2 cm under a truck that stands
+    run_until(r, lambda: r.loop._moved_for == retry_mid or ended(r), limit=6000)  # noqa: SLF001
+    assert r.loop._moved_for == retry_mid, r.core.commands.end_reason  # noqa: SLF001 -- past every start gate
+
+
+def test_the_count_runs_one_two_then_exhausted_on_the_same_root(c_open):
+    """Codex 3b-3 r2 P3: the lineage through two retries, then back to B."""
+    r = retry_rig()
+    first = c_submitted(r)
+    rec_ = r.loop.recognition
+    events = events_of(r)
+    for n in (1, 2):
+        _to_standing(r)
+        assert rec_.c_retry["count"] == n and rec_.c_retry["root_serial"] == first["register_serial"]
+        relocalize_here(r)
+        assert rec_.registration.extra["c_retry"] == {"root_serial": first["register_serial"], "count": n}
+        assert retry_submit(r)["t"] == "ack"
+    expire_at_the_stand(r)
+    ended_with(r, "hold_expired_before_insert")
+    r.tick(60)
+    assert rec_.c_retry is None and rec_.c_retry_last["why"] == "exhausted"
+    assert any(e.get("t") == "c_retry_exhausted" and e.get("count") == 2 for e in events)
+    assert r.loop.real_status(r.now)["c_retry"]["last"]["why"] == "exhausted"

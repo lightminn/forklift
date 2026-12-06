@@ -167,6 +167,11 @@ class Recognition:
         # and every invalidation bumps the generation and drops it
         self.handoff: dict | None = None
         self.handoff_gen = 0
+        # 10b-3b-3 (R7): the retry record of a C whose hold expired before the insert -- the loop issues it after the
+        # stand, binds it to the one relocalization that follows and guards it; it stands in for the B handoff of
+        # that C registration only
+        self.c_retry: dict | None = None
+        self.c_retry_last: dict | None = None  # why the last record ended (the console's line), until a new one
         # 10b-3a-ii (Codex impl round 1 P2): the loop's own C region check (``RealLoop._c_region_why``), so a C row is
         # shown registrable only when the loop would freeze its region; None: the recognition side's checks alone
         self.c_preflight: Callable | None = None
@@ -597,14 +602,15 @@ class Recognition:
             return rw.b_gate(cand, res, view.correction)
         return rw.c_gate(cand) or self.c_why(cand, res, view)
 
-    def currency(self, cand, res, view: View, *, stop: bool = True) -> str | None:
+    def currency(self, cand, res, view: View, *, stop: bool = True, reloc_key=None) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
         tolerance registers again under the current one): its window open, the same relocalization and mount, and
-        the range conclusion unchanged under the current correction."""
+        the range conclusion unchanged under the current correction. ``reloc_key``: a C retry's bound key in place of
+        the candidate's (10b-3b-3, R7)."""
         fz = res.frozen
         if stop and not self.tracker.covers(cand.stop_id, fz.t_first_ns, fz.t_last_ns):
             return "stop_changed"
-        if tuple(view.reloc_key) != tuple(cand.reloc_key):
+        if tuple(view.reloc_key) != tuple(cand.reloc_key if reloc_key is None else reloc_key):
             return "relocalized"
         if self.s.mount_now() != cand.mount_record:
             return "mount_changed"
@@ -625,6 +631,26 @@ class Recognition:
         except Exception:  # noqa: BLE001 -- a feed that cannot say: nothing added
             pass
         return out
+
+    def invalidate_c_retry(self, why: str) -> None:
+        rt = self.c_retry
+        if rt is not None:
+            if self._emit is not None:
+                self._emit({"t": "c_retry_cleared", "why": str(why), "root_serial": rt["root_serial"],
+                            "count": rt["count"]})
+            self.c_retry_last = None if why == "mission_ended" else {"why": str(why), "root_serial":
+                                                                      rt["root_serial"], "count": rt["count"]}
+        elif str(why).startswith("registered:"):
+            self.c_retry_last = None  # a new registration: the last retry's line goes
+        self.c_retry = None
+
+    def c_retry_live(self, reg) -> dict | None:
+        """The bound retry record of registration ``reg`` (None: it is not a live retry)."""
+        rt = self.c_retry
+        if reg is None or "c_retry" not in reg.extra or rt is None or rt["bound_reloc_gen"] is None \
+                or int(rt["register_serial"]) != int(reg.register_serial):
+            return None
+        return rt
 
     def invalidate_handoff(self, why: str) -> None:
         if self.handoff is not None and self._emit is not None:
@@ -651,11 +677,19 @@ class Recognition:
         fz = reg.result.frozen
         if reg.extra.get("observed_again"):
             return "observed_again"  # round 2 P2-2
-        if reg.stage == "C" and (self.handoff is None or reg.extra.get("handoff_gen") != self.handoff_gen):
+        reloc_key = None
+        if reg.stage == "C" and "c_retry" in reg.extra:
+            # 10b-3b-3 (R7): a retry registration stands on its live, bound retry record, not the B handoff; the
+            # observation's stop is gone with the truck that left it (the record's stand stands in for it)
+            rt = self.c_retry_live(reg)
+            if rt is None:
+                return "parent_invalid"
+            reloc_key, stop = tuple(rt["reloc_key"]), False
+        elif reg.stage == "C" and (self.handoff is None or reg.extra.get("handoff_gen") != self.handoff_gen):
             return "parent_invalid"  # 10b-3a: C's start reference is the handoff
         if not self._range_current(fz):
             return "range_revision_changed"  # round 1 P2-4
-        why = self.currency(reg.candidate, reg.result, view, stop=stop)
+        why = self.currency(reg.candidate, reg.result, view, stop=stop, reloc_key=reloc_key)
         if why is not None:
             return why
         if token and not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
@@ -672,6 +706,8 @@ class Recognition:
             return []
         out = self.candidate_warnings(reg.candidate, reg.result, view)
         out += [w for w in reg.extra.get("c_warnings", ()) if w not in out]  # 10b-3a-ii: frozen at the register
+        if "c_retry" in reg.extra and "c_hold_retry" not in out:
+            out.append("c_hold_retry")  # 10b-3b-3: the same C again after a hold expiry
         if view.correction is not None:
             fz = reg.result.frozen
             points = [reg.candidate.face_odom, rw.compose(rw.inverse(reg.correction), reg.pose), fz.start_ref_odom]
@@ -682,8 +718,10 @@ class Recognition:
 
     # --- the origins ---------------------------------------------------------------------------------------------
     def note_origin(self, pallet_id: str, stage: str, register_serial: int, targets_revision: int,
-                    candidate_id: str | None = None) -> None:
+                    candidate_id: str | None = None, *, retry: bool = False) -> None:
         self.origin[pallet_id] = Origin(stage, int(register_serial), int(targets_revision), candidate_id)
+        if not retry:
+            self.invalidate_c_retry(f"registered:{stage}")  # 10b-3b-3: any other registration ends a C retry
         if stage != "C":  # 10b-2: a new A or B registration ends the B handoff; a C keeps it (10b-3a: replaceable)
             self.invalidate_handoff(f"registered:{stage}")
         if stage == "A" and self.registration is not None and self.registration.pallet_id == pallet_id:

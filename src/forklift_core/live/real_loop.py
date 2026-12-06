@@ -331,6 +331,9 @@ def _imu_item(item):
 # 10b-3b-2 (Codex 3b-2 r1 P1): the steering axis's response error past its targets -- unmeasured until S4, so a nominal
 # value with the warning ``steer_response_nominal`` (the size of the presteer tolerance, vehicle.yaml)
 STEER_RESPONSE_NOMINAL_RAD = 0.02
+# 10b-3b-3 (lead 2026-12-06, R7): how many times the same C registration is retried after a hold expiry before the
+# insert; past it the operator goes back to B
+C_HOLD_RETRIES = 2
 
 class RealLoop:
     def __init__(self, *, core, session: RealSession, permit, port, host, link, channels, transport, params,
@@ -590,6 +593,11 @@ class RealLoop:
         self._rear_now = None  # this tick's control rear pose (the transmit gate's start comparison)
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
         self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
+        # 10b-3b-3 (R7, Codex plan r1 P2-2): the running C's hold expiry before the insert, wherever it was found
+        # (the transition, the recognition write gate, the readiness, the SLAM pose read) -- the end is classified
+        # by it; and the retry record's still span (every STATE, as the B handoff's)
+        self._c_hold_seen = None
+        self._c_retry_span: dict | None = None
         # 10b-2 (plan decision 2): a B/C mission's first moving DRIVE until a STATE proves it applied, the per-write
         # refusal latched for its mission, and the B end kept until the DISARM and the hold release (the handoff)
         self._first_drive: dict | None = None
@@ -627,6 +635,8 @@ class RealLoop:
             record_ = self._record_refusal()
             if ra.latches(record_) or why is None:
                 why = record_ or why
+        if why is not None and str(why).endswith("slam:hold_too_long"):
+            self._c_hold_mark("readiness", why)
         if why is not None and ra.latches(why):
             # 6a-2b (impl round 4): a latching reason with the instant its evidence was judged at
             self._emit({"t": "cause", "ns": int(now_ns), "why": why, "where": "ready"})
@@ -1353,6 +1363,8 @@ class RealLoop:
             "b_confirm": (b_conf_ := self._b_confirm_status()),
             # 10b-3a-ii: the newest C registration's frozen region (= register_region.region) and nominal budget
             "c_confirm": self._c_confirm_status(),
+            # 10b-3b-3: the C hold retry -- the live record, or what ended the last one (the console's line)
+            "c_retry": self._c_retry_status(),
             # 10b-3b-2: the C mission's warnings (adoption, transition, insert end) -- shown, never blocking
             "c_mission_warnings": list((self.core.state.get("c_mission") or {}).get("warnings", []))
             if self.core.mission_kind == "C" else [],
@@ -1834,6 +1846,13 @@ class RealLoop:
         start; B: the range's b_observe_rear in the map."""
         fz = self.frozen
         if fz is not None:
+            if fz.kind == "C" and self.recognition is not None and self.recognition.registration is not None \
+                    and int(self.recognition.registration.register_serial) == int(fz.register_serial):
+                # Codex 3b-3 r2 P2-4: the C's odometry stand (handoff or retry record) under the correction now, so a
+                # correction moved after the submit does not move the stand the gates compare with
+                live = self._c_start_rear()
+                if live is not None:
+                    return fz.kind, live
             return fz.kind, fz.start_rear
         m_ = self.core.commands.mission
         if self.recognition is None or m_ is None or self.core.commands.status not in ("accepted", "preparing"):
@@ -1846,7 +1865,13 @@ class RealLoop:
     def _c_start_rear(self):
         """10b-3b: C's start reference in the map -- the B end's handoff stand (its odometry rear under the applied
         correction now); None without a handoff."""
-        h = None if self.recognition is None else self.recognition.handoff
+        rec_ = self.recognition
+        rt = None if rec_ is None else rec_.c_retry_live(rec_.registration)
+        if rt is not None:
+            # 10b-3b-3 (R7): a retry starts where its record's stand is, not at the B handoff (gone with the first C)
+            applied = self.core._applied_now()  # noqa: SLF001
+            return tuple(float(v) for v in compose(tuple(applied), tuple(rt["stand_odom_rear"])))
+        h = None if rec_ is None else rec_.handoff
         if h is None:
             return None
         applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
@@ -1914,6 +1939,7 @@ class RealLoop:
             # Codex 10b-2 impl round 1 P2-2: the SLAM hold on every ARM and moving piece, whatever the slam bypass
             sl_ = self.evidence.slam(int(self.clock()))
             if sl_.mode == "holding" and sl_.hold_travel_m > self.hold_limit_now():
+                self._c_hold_mark("rec_write", "rec_write:hold_expired")
                 self._rec_write_latch = (mid, "rec_write:hold_expired")
                 return "rec_write:hold_expired", "alarm"
         fd = self._first_drive
@@ -2086,6 +2112,7 @@ class RealLoop:
         if self.core.slam is not None:
             sl = self.evidence.slam(ns)
             if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
+                self._c_hold_mark("rec_write", "rec_write:hold_expired")
                 return "rec_write:hold_expired"  # whatever the slam bypass
         reg = rec_.registration
         if reg is None or reg.pallet_id != fz.pallet_id or reg.register_serial != fz.register_serial:
@@ -2180,6 +2207,171 @@ class RealLoop:
         if why_ is not None:
             rec_.invalidate_handoff(why_)
             self._handoff_span = None
+
+    def _c_retry_note_end(self) -> None:
+        """10b-3b-3 (R7): at a mission's end. Any end takes the record it ran on with it; a C ended ``cancelled /
+        hold_expired_before_insert`` (cargo free, no pocket entered, no field recovery) leaves a pending record --
+        count + 1, at most ``C_HOLD_RETRIES``, the relocalization generation the end opened, the odometry
+        generation -- issued only after the stand that follows."""
+        rec_, cmds = self.recognition, self.core.commands
+        hold_end = self._c_hold_end()
+        seen, self._c_hold_seen = self._c_hold_seen, None
+        if rec_ is None:
+            return
+        rec_.invalidate_c_retry("mission_ended")
+        self._c_retry_span = None
+        fz, reg = self.frozen, rec_.registration
+        # the frozen submit's kind: the core's own is reset with the end
+        if (not hold_end or fz is None or fz.kind != "C" or reg is None
+                or reg.stage != "C" or int(reg.register_serial) != int(fz.register_serial)
+                or self.core.cargo.pocket_entered or self.core.cargo.relation != "free"
+                or getattr(self.core, "field_recovery", None) is not None):
+            return
+        prev = reg.extra.get("c_retry") or {}
+        count = int(prev.get("count", 0)) + 1
+        root = int(prev.get("root_serial", reg.register_serial))
+        gen = self.core.relocalize_generation()
+        if count > C_HOLD_RETRIES or gen is None:
+            why_ = "exhausted" if gen is not None else "no_relocalization"
+            rec_.c_retry_last = {"why": why_, "root_serial": root, "count": count - 1}
+            if rec_._emit is not None:  # noqa: SLF001
+                rec_._emit({"t": "c_retry_exhausted" if gen is not None else "c_retry_unavailable",  # noqa: SLF001
+                            "root_serial": root, "count": count - 1})
+            return
+        cause = {k: v for k, v in seen.items() if k != "mission_id"}
+        rec_.c_retry = {"state": "pending", "root_serial": root, "register_serial": int(reg.register_serial),
+                        "pallet_id": reg.pallet_id, "count": count, "odom_gen": self.odom_gen,
+                        "reloc_open_gen": gen, "stand_odom_rear": None, "bound_reloc_gen": None, "reloc_key": None,
+                        "cause": cause}
+
+    def _c_retry_tick(self, now_ns: int) -> None:
+        """10b-3b-3 (R7; Codex plan r1 P2-3, P2-4): guard the record from the end on -- an odometry break, a field
+        recovery, a relocalization other than the one the end opened, a second one after it; once issued, the truck
+        off its stand (every STATE, as the B handoff's span) until the retry's first moving DRIVE. A pending record
+        is issued once the DISARM is confirmed and the MCU measures a stand (not ``_still()``: a hold expiry has no
+        fresh SLAM). When the end's own generation closes, the record binds it and the same C is registered again."""
+        rec_ = self.recognition
+        rt = rec_.c_retry
+        if rt is None:
+            self._c_retry_span = None
+            return
+        active = self.core.commands.status in self.MISSION_ACTIVE
+        if active and self._moved_for == self.core.commands.mission_id:
+            return  # the retry's first moving DRIVE is out: its own gates judge it, its end takes the record
+        open_ = self.core.relocalize_generation()
+        why_ = None
+        if self.odom_gen != rt["odom_gen"] or not self.odom_continuous:
+            why_ = "odometry_broken"
+        elif getattr(self.core, "field_recovery", None) is not None:
+            why_ = "field_recovery"
+        elif rt["bound_reloc_gen"] is None and open_ not in (None, rt["reloc_open_gen"]):
+            why_ = "relocalized"  # the end's generation superseded before it closed
+        elif rt["bound_reloc_gen"] is not None and (open_ is not None or self.reloc_gen != rt["bound_reloc_gen"]):
+            why_ = "relocalized"  # a second relocalization
+        elif rt["state"] != "pending" and (self._c_retry_span is None or self._span_out(self._c_retry_span)):
+            why_ = "parent_moved"
+        if why_ is None and rt["state"] != "pending":
+            sx, sy, sh = (float(v) for v in rt["stand_odom_rear"])
+            x, y, h = (float(v) for v in self.odom_pose)
+            if math.hypot(x - sx, y - sy) > D5_STILL_M or abs(math.remainder(h - sh, math.tau)) > D5_STILL_RAD:
+                why_ = "parent_moved"
+        if why_ is not None:
+            rec_.invalidate_c_retry(why_)
+            self._c_retry_span = None
+            return
+        if rt["state"] == "pending":
+            if active or self.stand_since_ns is None or not self._disarm_confirmed(now_ns):
+                return
+            rt["state"], rt["stand_odom_rear"] = "standing", tuple(float(v) for v in self.odom_pose)
+            lift = float(self.samples[-1].state.lift_m) if self.samples else None
+            self._c_retry_span = {"pose": rt["stand_odom_rear"], "lo": lift, "hi": lift,
+                                  "bad": lift is None or not math.isfinite(lift)}
+            if rec_._emit is not None:  # noqa: SLF001
+                rec_._emit({"t": "c_retry_issued", "root_serial": rt["root_serial"], "count": rt["count"],  # noqa: SLF001
+                            "stand_odom_rear": list(rt["stand_odom_rear"]), "reloc_open_gen": rt["reloc_open_gen"],
+                            "cause": dict(rt["cause"])})
+        if rt["state"] == "standing" and open_ is None and self.reloc_gen == rt["reloc_open_gen"]:
+            rs = self.relocalize_status or {}
+            if rs.get("generation") != rt["reloc_open_gen"] or rs.get("state") != "confirmed":
+                # Codex 3b-3 r2 P2-1: closed by the tape declaration (seeded at the start, not where it stands)
+                rec_.invalidate_c_retry("declared")
+                self._c_retry_span = None
+                return
+            view = self._rec_view(now_ns)
+            if view.correction is None:
+                return
+            rt["state"], rt["bound_reloc_gen"], rt["reloc_key"] = "bound", self.reloc_gen, tuple(view.reloc_key)
+            why_ = self._c_retry_register(view, rt)
+            if why_ is not None:
+                rec_.invalidate_c_retry(why_)
+                self._c_retry_span = None
+
+    def _c_retry_status(self):
+        rec_ = self.recognition
+        if rec_ is None or (rec_.c_retry is None and rec_.c_retry_last is None):
+            return None
+        rt = rec_.c_retry
+        rec = None if rt is None else {
+            "state": rt["state"], "count": int(rt["count"]), "root_serial": int(rt["root_serial"]),
+            "register_serial": int(rt["register_serial"]), "pallet_id": rt["pallet_id"],
+            "reloc_open_gen": rt["reloc_open_gen"], "cause": dict(rt["cause"])}
+        return {"record": rec, "last": None if rt is not None else dict(rec_.c_retry_last), "max": C_HOLD_RETRIES}
+
+    def _c_retry_in_place(self, generation) -> bool:
+        """10b-3b-3 (Codex plan r1 P2-1): the generation a C hold expiry opened closes where the truck stands -- the
+        confirmation's new SLAM reply, layer and stand as for any, without the tape start (the truck is mid-field). A
+        wrong fix is caught by the frozen ``c_region`` at the retry's transition. The tape declaration is not this."""
+        rt = None if self.recognition is None else self.recognition.c_retry
+        return rt is not None and rt["state"] == "standing" and rt["reloc_open_gen"] == generation
+
+    def _c_retry_register(self, view, rt) -> str | None:
+        """The same C registered again (R7): the pose is the candidate's ``face_odom`` under the correction now; the
+        confirmed and exempted rectangle is the root's frozen ``c_region``, the planner's outline (``pose_rect``)
+        drawn again under the correction now (Codex plan r1 P2-5); a new targets revision and serial (the
+        confirmation binds them; the root serial keeps the lineage and the count). Only the fork fit's physical
+        refusal is judged again."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.live.real_assembly import register_pallet
+        from forklift_core.live.real_recognition import Registration
+        from forklift_core.live.recognition_worker import compose
+        from forklift_core.perception import bundled_decision as bd
+
+        rec_ = self.recognition
+        reg = rec_.registration
+        if reg is None or reg.stage != "C" or int(reg.register_serial) != int(rt["register_serial"]) \
+                or "c_region" not in reg.extra:
+            return "registration_changed"
+        fit = rec_.s.fork_fit
+        if fit is not None and not fit.ready and "m_eff_negative" in fit.not_ready:
+            return "m_eff_negative"
+        pid, old = reg.pallet_id, reg.extra["c_region"]
+        face_map = compose(view.correction, reg.candidate.face_odom)
+        depth = float(reg.result.frozen.deck_depth_m)
+        pose = tuple(float(v) for v in bd.pallet_centre(face_map, depth))
+        err = old["pose_error"]
+        pose_rect = cr.pose_rect(face_map, depth, float(rec_.s.spec.deck_width_m), lateral_m=float(err[0]),
+                                 along_m=float(err[1]), yaw_rad=float(err[2]))
+        rev_ = register_pallet(self.core, pid, pose)
+        got = self.core.targets.pallets[pid].pose
+        if got is None or math.hypot(got.x_m - pose[0], got.y_m - pose[1]) > 1e-9 \
+                or abs(math.remainder(got.yaw_rad - pose[2], math.tau)) > 1e-9:
+            return "pallet_not_registered"
+        fields = self._issue_registration(pid, rev_, pose, c_region=old["rect"])
+        serial = int(fields["register_serial"])
+        rec_.note_origin(pid, "C", serial, rev_, reg.candidate.candidate_id, retry=True)
+        # the region's ``correction`` stays the root's: the transition's allowance is judged from it (Codex 3b-3 r2
+        # P2-5); the registration's own correction is the new one
+        extra = {**reg.extra, "c_region": {**old, "pose_rect": [float(v) for v in pose_rect],
+                                           "register_serial": serial},
+                 "c_retry": {"root_serial": int(rt["root_serial"]), "count": int(rt["count"])}}
+        rec_.registration = Registration(pid, "C", reg.candidate, reg.result, serial, int(rev_),
+                                         tuple(view.correction), pose, reg.range_revision, extra)
+        rt["register_serial"] = serial
+        if rec_._emit is not None:  # noqa: SLF001
+            rec_._emit({"t": "c_retry_registered", "register_serial": serial, "targets_revision": int(rev_),  # noqa: SLF001
+                        "root_serial": int(rt["root_serial"]), "count": int(rt["count"]),
+                        "pose": [float(v) for v in pose], "reloc_gen": rt["bound_reloc_gen"]})
+        return None
 
     def _b_handoff_tick(self, now_ns: int) -> None:
         """The first tick with the DISARM confirmed, the hold released and the stand open builds the in-memory row
@@ -2314,7 +2506,8 @@ class RealLoop:
                 rear = rear_from_base(compose(tuple(tr.applied[0]), odom), self.rear_offset_m)
                 d, yaw = self._start_gap(rear)
                 self.relocalize_status.update(start_pose_m=float(d), start_pose_deg=float(math.degrees(yaw)))
-                if self._off_start(rear):
+                if self._off_start(rear) and not (a["kind"] == "confirm"
+                                                  and self._c_retry_in_place(a["generation"])):
                     failed = "not_at_start"
         if failed is None:
             lay = self.real_layer  # no layer: no generation closes (impl round 1 P2-3)
@@ -2672,6 +2865,7 @@ class RealLoop:
         record["hold"] = {"mode": sl.mode, "travel_m": float(sl.hold_travel_m), "limit_m": float(self.hold_limit_now())}
         if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
             record["why"] = "hold_expired_before_insert"
+            self._c_hold_mark("transition", record["why"])
             return record["why"]
         region = reg.extra["c_region"]
         spec = rec_.s.spec
@@ -3111,7 +3305,7 @@ class RealLoop:
         whether the odometry left them (D5-confirmation run, or recognition on: 10b plan 7)."""
         if not (self._d5_confirm_required() or self.recognition is not None):
             return
-        for b in (self._span_base, self._d5_used_span, self._handoff_span):
+        for b in (self._span_base, self._d5_used_span, self._handoff_span, self._c_retry_span):
             if b is None:
                 continue
             if broken or not math.isfinite(lift) or b["lo"] is None:
@@ -3163,6 +3357,8 @@ class RealLoop:
                 self._control_and_output(now_ns, t, rec)
         except Exception as exc:  # noqa: BLE001 -- any failure before the output is the emergency branch
             rec.branch, rec.reason = "emergency", f"exception:{type(exc).__name__}:{exc}"
+            if type(exc).__name__ == "LocalizationStale" and "while holding" in str(exc):
+                self._c_hold_mark("slam_rear", rec.reason)  # 10b-3b-3: the hold raised inside slam_rear()
             self._emergency(now_ns, rec.reason)
             self._settle_exception(now_ns, t, rec.reason)
         try:
@@ -3283,6 +3479,7 @@ class RealLoop:
             self._handoff_guard(now_ns)  # before the commit: a C result never lands on a moved handoff
             self.recognition.tick(self._rec_view(now_ns), self._still_serial if still else None)
             self._b_handoff_tick(now_ns)  # 10b-2: the B end's in-memory handoff once DISARM and hold allow
+            self._c_retry_tick(now_ns)  # 10b-3b-3: the C retry record -- issue, guard, bind and register again
         if not still and self.operator_start is not None:
             self.operator_start.void("moved")  # 5c-1: a check given before the truck moved does not count
         if self.operator_start is not None and self._d5_confirm_required() and self._d5_disturbed():
@@ -3807,7 +4004,40 @@ class RealLoop:
         if cmds.status in ("accepted", "preparing", "running", "paused", "resuming", "held"):
             outcome = "recovery_required" if (self.core.cargo.pocket_entered
                                               or self.core.cargo.relation != "free") else "cancelled"
+            seen = self._c_hold_seen
+            if outcome == "cancelled" and seen is not None and seen["mission_id"] == cmds.mission_id \
+                    and self._hold_latch(reason):
+                # 10b-3b-3 (R7, re-review 3 P2; Codex plan r1 P2-2): a C before the transition ends with the same
+                # reason wherever its hold expiry was found -- whatever prefix or later stop (``first_byte:``,
+                # ``link_stuck``) the latch carries; the DISARM went first, the latch reason stays in the cause
+                seen["latch"] = str(reason)
+                cmds.terminate(outcome, self._t(now_ns), "hold_expired_before_insert")
+                return
             cmds.terminate(outcome, self._t(now_ns), f"real:{reason}")
+
+    @staticmethod
+    def _hold_latch(reason) -> bool:
+        """Codex 3b-3 r2 P2-3: the latch reason adopted is the hold itself (the write gate's, the readiness's or the
+        pose read's), not another stop taken after the hold was seen."""
+        r_ = str(reason)
+        return (r_.endswith("rec_write:hold_expired") or r_.endswith("slam:hold_too_long")
+                or ("LocalizationStale" in r_ and "while holding" in r_))
+
+    def _c_hold_end(self) -> bool:
+        """The mission now ending is a C ended ``cancelled / hold_expired_before_insert`` on this mission's own hold
+        mark (Codex 3b-3 r2 P2-2: an immediate cancel leaves the last end's reason in place)."""
+        cmds, seen = self.core.commands, self._c_hold_seen
+        return (seen is not None and seen["mission_id"] == cmds.mission_id and cmds.status == "cancelled"
+                and cmds.end_reason == "hold_expired_before_insert")
+
+    def _c_hold_mark(self, where: str, reason) -> None:
+        """10b-3b-3: the running C mission's hold expiry while its cargo is free (before the transition), once."""
+        cmds, cargo = self.core.commands, self.core.cargo
+        c_ = self.core.mission_kind == "C" or (self.frozen is not None and self.frozen.kind == "C")
+        if not c_ or cmds.status not in self.MISSION_ACTIVE or cargo.pocket_entered or cargo.relation != "free":
+            return
+        if self._c_hold_seen is None or self._c_hold_seen["mission_id"] != cmds.mission_id:
+            self._c_hold_seen = {"mission_id": cmds.mission_id, "where": str(where), "reason": str(reason)}
 
     CUSP_STAND_S = 5.0  # transport plan PR-a 3: the stand at a cusp stall before the mission ends
     CUSP_RELEASE_STAND_S = 0.5  # real cusp continue: the settle on a measured stand before a held cusp is judged
@@ -4533,12 +4763,15 @@ class RealLoop:
                 self._mission_bypass.add("d5_pocket")
             used, self._mission_bypass = sorted(self._mission_bypass | self._shown_bypass()), set()
             self.session.end_mission(t, lift_m=self._measured_lift(), release_allowed=release, bypassed=used)
+            self._c_retry_note_end()
             # S10's end leaves the authority through its own control stop (STOP_PENDING); any other end latches
             if self.permit.state in (ra.ARMING, ra.READY, ra.DRIVING):
                 self.permit.mission_ended(now_ns, self.core.commands.end_reason or "end")
             self.frozen, self.adopted_for, self.waiting = None, None, None
 
     def _release_allowed(self, now_ns: int):
+        if self._c_hold_end():
+            return "relocalize"  # 10b-3b-3 (Codex plan r1 P2-2): by the end's cause, not the hold read again now
         sl = self.evidence.slam(now_ns)
         if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
             return "relocalize"
@@ -5110,7 +5343,7 @@ class RealLoop:
                 why, cls = verdict
                 if continuing:
                     if why == OWNER_LOST or (hooked and cls == "alarm") or why == "b_sweep_bound" \
-                            or str(why).startswith("rec_write:"):
+                            or str(why).startswith("rec_write:") or str(why).endswith("slam:hold_too_long"):
                         # P4b §1-3 ⓑ first: the run's reason (Codex P4b-1 round 1 P2-3); a verify refusal likewise
                         # (P4b-2b, design §2), ahead of link_stuck
                         alarm.append(why)
