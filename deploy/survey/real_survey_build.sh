@@ -78,7 +78,7 @@ map_pass() {
   # the pass's token: its bridge container, its drive and its read-back each write it, the bundle needs all three
   local PASS_ID
   PASS_ID=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" "${LIMIT[@]}" --memory 3g --group-add 2000 \
+  docker run -d --name "$NAME" --network none --cpuset-cpus "$CPUS" ${LIMIT[@]+"${LIMIT[@]}"} --memory 3g --group-add 2000 \
     -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_SERIALIZE=/out/bundle/map \
     -e SLAM_PARAMS=/params/slam.yaml -e SLAM_KEYFRAME_GATE=every -e SLAM_PASS_ID="$PASS_ID" \
     -v "$ROOT:/workspace:ro" -v "$PARAMS:/params/slam.yaml:ro" -v "$D/bridge:/out" -v "$D/sock:/run/slam" \
@@ -106,7 +106,7 @@ map_pass() {
   cp "$PARAMS" "$LOC"
   sed -i "s/^    mode: .*/    mode: localization\n    map_file_name: \/bundle\/map\n    map_start_pose: [0.0, 0.0, 0.0]/" "$LOC"
   if [ -f "$D/bridge/bundle/map.posegraph" ]; then
-    docker run --rm --name "$RB" --network none --cpuset-cpus "$CPUS" "${LIMIT[@]}" --memory 3g --group-add 2000 \
+    docker run --rm --name "$RB" --network none --cpuset-cpus "$CPUS" ${LIMIT[@]+"${LIMIT[@]}"} --memory 3g --group-add 2000 \
       -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e SLAM_GRAPH_DUMP=/dumper/slam_graph_dump \
       -e SLAM_PASS_ID="$PASS_ID" \
       -v "$ROOT:/workspace:ro" -v "$DUMPDIR:/dumper" \
@@ -221,7 +221,7 @@ L4SCRIPT=$("${TOOL[@]}" l4-script && printf x) || stop 3 "l4_script_unreadable"
 L4SCRIPT=${L4SCRIPT%x}
 # the judged code's hash before the bridge loads it; the l4 command compares it with its own at its start and end
 L4CODE=$("${TOOL[@]}" code-sha256) || stop 3 "code_unreadable"
-docker run -d --name "$L4N" --label "forklift.l4_token=$L4TOKEN" --entrypoint "" --network none --cpuset-cpus "$CPUS" "${LIMIT[@]}" --memory 3g --group-add 2000 \
+docker run -d --name "$L4N" --label "forklift.l4_token=$L4TOKEN" --entrypoint "" --network none --cpuset-cpus "$CPUS" ${LIMIT[@]+"${LIMIT[@]}"} --memory 3g --group-add 2000 \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e ROS_LOG_DIR=/tmp/roslog -e LASER="[${LASER//,/, }]" \
   -v "$ROOT:/workspace:ro" -v "$FINAL:/bundle:ro" -v "$PARAMS:/params/slam.yaml:ro" \
   -v "$BUILD/l4_sock:/run/slam" -v "$BUILD/l4_bridge:/out" \

@@ -49,8 +49,10 @@ export VENV_PY=~/forklift/.venv/bin/python DOCKER_HOST=unix:///var/run/docker.so
 docker info > /dev/null && test -d /run/user/$(id -u)
 # 가장 긴 소켓 경로가 107 바이트 안인지(조사 폴더·b<k> 는 실제 값으로)
 printf %s "$(realpath <조사 폴더>)/b1/control/sock/slam.sock" | wc -c
-nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layout <현장 기록 YAML>
+nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layout <현장 배치 YAML>
 ```
+
+- `--site-layout` 은 3 의 현장 기록(`site_record/1`)이 아니라 현장 배치(`site_layout/1`) 파일이다. `config/real/site/site_layout.template.yaml` 을 복사해 `site` 를 현장 기록과 같게 쓴다(팔레트·하역 자리 목록은 비워도 된다).
 
 - 이미지는 운영 런처와 같은 것(arm64 표의 태그)이 기본이다. 운영에서 `FORKLIFT_SLAM_IMAGE` 를 따로 줬다면 `IMAGE=` 도 같게 준다.
 - 컨테이너는 CPU 2 개 상한(`CPU_LIMIT`, 빈 값이면 없음), 빌드 전체는 `nice 10`. 빌드는 한 번에 하나만 돌린다.

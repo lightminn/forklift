@@ -62,9 +62,11 @@ def _cpu_block() -> str:
 ])
 def test_the_containers_cpu_quota(env, expect):
     clean = {k: v for k, v in os.environ.items() if k not in ("ARCH", "CPU_LIMIT", "NICE")}
-    got = subprocess.run(["bash", "-c", _cpu_block() + '\necho "${LIMIT[*]}"'], env={**clean, **env},
+    # under set -u, as the runner runs it (an empty array expands to nothing through the + guard)
+    got = subprocess.run(["bash", "-c", "set -u\nCPUS=0-3\n" + _cpu_block()
+                          + '\nprintf "%s " --cpuset-cpus "$CPUS" ${LIMIT[@]+"${LIMIT[@]}"}'], env={**clean, **env},
                          capture_output=True, text=True, check=True).stdout.strip()
-    assert got == expect
+    assert got == f"--cpuset-cpus 0-3 {expect}".strip()
 
 
 def test_every_container_keeps_the_cpuset_and_takes_the_quota():
@@ -72,7 +74,7 @@ def test_every_container_keeps_the_cpuset_and_takes_the_quota():
     runs = [ln for ln in src.splitlines() if "docker run" in ln]
     assert len(runs) == 3
     for ln in runs:
-        assert '--cpuset-cpus "$CPUS" "${LIMIT[@]}"' in ln, ln
+        assert '--cpuset-cpus "$CPUS" ${LIMIT[@]+"${LIMIT[@]}"}' in ln, ln
     assert "nice" not in "".join(runs)  # the L4 container's command stays the one the report checks
 
 
@@ -109,6 +111,9 @@ def test_the_runner_and_the_read_back_use_the_shared_helper():
     pre = (REPO / "tools/slam_graph_dump_prebuild.sh").read_text()
     assert "slam_graph_dump_build.sh key" in pre and "slam_graph_dump_build.sh build" in pre
     assert "--platform linux/arm64" in pre and "usage: slam_graph_dump" in pre
+    # built and checked in its own folder, published after the usage check
+    assert pre.index('[[ "$rc" == 2') < pre.index('mv -f "$work/slam_graph_dump" "$out/slam_graph_dump"')
+    assert '-v "$work:/out"' in pre and '-v "$out:/out"' not in pre
 
 
 def _fake_bin(tmp_path: Path, name: str, body: str) -> Path:
@@ -166,7 +171,8 @@ exit 9
 '''
 
 
-def _loader(tmp_path, state: dict, tarball_lines: list[str] | None, load_fails=False):
+def _loader(tmp_path, state: dict, tarball_lines: list[str] | None, load_fails=False, remote_zstd=True,
+            unzip_fails=False):
     st = tmp_path / "state"
     st.mkdir()
     for name, image_id in state.items():
@@ -174,11 +180,15 @@ def _loader(tmp_path, state: dict, tarball_lines: list[str] | None, load_fails=F
     if load_fails:
         (st / "load_fails").write_text("")
     _fake_bin(tmp_path, "docker", FAKE_DOCKER)
-    binp = _fake_bin(tmp_path, "zstd", '[ "$1" = -dc ] || exit 9\nif [ -n "${2:-}" ]; then cat "$2"; else cat; fi\n')
+    fail = "cat > /dev/null; exit 1\n" if unzip_fails else ""
+    binp = _fake_bin(tmp_path, "zstd", '[ "$1" = -dc ] || exit 9\n' + fail
+                     + 'if [ -n "${2:-}" ]; then cat "$2"; else cat; fi\n')
     tar = tmp_path / "scan.tar.zst"
     if tarball_lines is not None:
         tar.write_text("".join(f"{ln}\n" for ln in tarball_lines))
-    script = (f'set -euo pipefail\njssh() {{ bash -c "$1"; }}\nsource "{LOADER}"\n'
+    # the remote side: `command -v zstd` answered by the stub (the local zstd is on PATH either way)
+    probe = "" if remote_zstd else 'case "$1" in "command -v zstd"*) return 1;; esac; '
+    script = (f'set -euo pipefail\njssh() {{ {probe}bash -c "$1"; }}\nsource "{LOADER}"\n'
               f'jload_scan_image forklift/ros2-scan:t "{tar}" forklift/ros2-dev:b sha256:B')
     return subprocess.run(["bash", "-c", script], env={**os.environ, "PATH": f"{binp}:{os.environ['PATH']}",
                                                        "FAKE_STATE": str(st)},
@@ -211,6 +221,20 @@ def test_a_failed_load_stops(tmp_path):
     r, st = _loader(tmp_path, {}, ["forklift/ros2-scan:t sha256:S", "forklift/ros2-dev:b sha256:B"],
                     load_fails=True)
     assert r.returncode == 1 and "load failed" in r.stdout
+
+
+@pytest.mark.parametrize("remote_zstd", [True, False])
+def test_a_failed_decompression_stops_on_either_side(tmp_path, remote_zstd):
+    """pipefail in both branches: zstd failing (remote or local) is a failed load, not one docker load accepted."""
+    r, st = _loader(tmp_path, {}, ["forklift/ros2-scan:t sha256:S", "forklift/ros2-dev:b sha256:B"],
+                    remote_zstd=remote_zstd, unzip_fails=True)
+    assert r.returncode == 1 and "load failed" in r.stdout
+
+
+def test_the_local_branch_loads_when_the_jetson_has_no_zstd(tmp_path):
+    r, st = _loader(tmp_path, {}, ["forklift/ros2-scan:t sha256:S", "forklift/ros2-dev:b sha256:B"],
+                    remote_zstd=False)
+    assert r.returncode == 0 and _id(st, "forklift/ros2-dev:b") == "sha256:B"
 
 
 def test_no_tarball_stops(tmp_path):
@@ -255,8 +279,15 @@ def test_the_save_script_writes_both_tags_through_a_temporary(tmp_path):
     r = subprocess.run(["bash", str(REPO / "tools/scan_image_save_arm64.sh")], env=env, capture_output=True,
                        text=True)
     assert r.returncode != 0 and out.read_text().splitlines()[1] == f"{base} {base_id}"  # the old file kept
+    # a pipe failing after the checks (docker save of a tag that vanished): the old file kept, no temporary left
+    (st / base.replace("/", "_").replace(":", "_")).write_text(base_id + "\n")
+    _fake_bin(tmp_path, "docker", FAKE_DOCKER.replace('  save) shift;', '  save) exit 1; shift;'))
+    before = out.read_text()
+    r = subprocess.run(["bash", str(REPO / "tools/scan_image_save_arm64.sh")], env=env, capture_output=True,
+                       text=True)
+    assert r.returncode != 0 and out.read_text() == before and not list(out.parent.glob("*.tmp*"))
     build = (REPO / "tools/scan_image_build_arm64.sh").read_text()
-    assert "tools/scan_image_save_arm64.sh" in build and "docker save" not in build
+    assert 'SCAN_TARBALL="$tarball" bash tools/scan_image_save_arm64.sh' in build and "docker save" not in build
 
 
 if __name__ == "__main__":  # pragma: no cover

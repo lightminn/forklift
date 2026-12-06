@@ -19,14 +19,21 @@ key="$(bash tools/slam_graph_dump_build.sh key tools/slam_graph_dump.cpp "$image
 out="$out_root/$key"
 mkdir -p "$out"
 out="$(cd "$out" && pwd -P)"
+# compiled and checked in a folder of its own beside the result; published only after the usage check passed (a
+# binary that failed it never reaches the cache path, and an earlier good one stays)
+work="$(mktemp -d "$out/.build.XXXXXXXX")"
+trap 'rm -rf "$work"' EXIT
 echo "building slam_graph_dump in $image ($image_id) -> $out" >&2
 nice -n 19 docker run --rm --platform linux/arm64 --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$repo_root:/workspace:ro" -v "$out:/out" "$image_id" \
+  -v "$repo_root:/workspace:ro" -v "$work:/out" "$image_id" \
   bash /workspace/tools/slam_graph_dump_build.sh build /out/slam_graph_dump /out/dump_build.log
 rc=0
-usage="$(docker run --rm --platform linux/arm64 --network none -v "$out:/out:ro" "$image_id" \
+usage="$(docker run --rm --platform linux/arm64 --network none -v "$work:/out:ro" "$image_id" \
   /out/slam_graph_dump 2>&1)" || rc=$?
 [[ "$rc" == 2 && "$usage" == *"usage: slam_graph_dump"* ]] \
   || { echo "the built binary did not print its usage with exit 2 (exit $rc): $usage" >&2; exit 1; }
-printf '%s\n' "$image_id" > "$out/image_id"
+printf '%s\n' "$image_id" > "$work/image_id"
+mv -f "$work/dump_build.log" "$out/dump_build.log"
+mv -f "$work/image_id" "$out/image_id"
+mv -f "$work/slam_graph_dump" "$out/slam_graph_dump"
 echo "$key $image_id $out/slam_graph_dump"
