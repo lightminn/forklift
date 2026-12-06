@@ -1438,7 +1438,9 @@ class RealLoop:
         """The rear-axle command cap: 0.06 m/s while slam, d5_pocket or f1 is bypassed or the session carries a
         declaration (6, 7b; f1: 7c-2b, lead #623 decision 2)."""
         if ("slam" in self._tick_bypass or "d5_pocket" in self._tick_bypass or "f1" in self._tick_bypass
-                or self._declared() or self.core.mission_kind == "B"):  # 10b-2: B at A's supervised cap
+                or self._declared() or self.core.mission_kind in ("B", "C")):  # 10b-2: B at A's supervised cap
+            # 10b-3b-2: C too -- its check is always the bypass form on the confirmed c_region, whatever the session
+            # toggle, and its depth is the spec's (``depth_estimated``: the insert at 0.06 m/s)
             return self._b_speed_cap()  # 5d: the D5 bypass keeps the insertion's low speed
         return self.max_speed_mps
 
@@ -2673,6 +2675,8 @@ class RealLoop:
         if fit_["why"] is not None:
             record["why"] = {"lateral": "insert_start_misaligned", "yaw": "insert_yaw_bound"}[fit_["why"]]
             return record["why"]
+        # R6: the tips' along distance to the face at this proven stand (negative before it): the insert's start depth
+        record["tip_depth_m"] = float(fit_["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)
         return None
 
     def _c_envelope(self, booked) -> dict:

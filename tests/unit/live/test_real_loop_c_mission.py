@@ -31,13 +31,14 @@ def c_open(monkeypatch):
 FACE_AHEAD_M = 1.75  # the rig's pallet face ahead of base_link (test_real_loop_recognition.rig)
 
 
-def c_rig(**kw):
-    """The recognition rig whose canned plan ends the approach 0.30 m before the face (tips) and inserts 0.15 m."""
+def c_rig(insert_m=0.45, **kw):
+    """The recognition rig whose canned plan ends the approach 0.30 m before the face (tips) and inserts ``insert_m``
+    (0.15 m into the pallet by default)."""
     r = rig(**kw)
     g = r.core.geometry
     face_rear_x = float(r.loop.odom_pose[0]) + REAR + FACE_AHEAD_M
     approach_to = face_rear_x - g.axle_to_fork_tip_m - 0.30
-    r.plan = Plan(approach_to=approach_to, insert_to=approach_to + 0.45)
+    r.plan = Plan(approach_to=approach_to, insert_to=approach_to + insert_m)
     return r
 
 
@@ -516,3 +517,47 @@ def test_the_first_insert_piece_judges_the_region_again_on_the_exemption_snapsho
     fz_rec = r.loop.recognition.registration.extra["c_region"]
     fz_rec["rect"] = list(fz_rec["pose_rect"])
     _ended_in_insert(r, "c_region_exceeded")
+
+
+
+# --- 10b-3b-2: the cap, the start depth and the support before the lift ----------------------------------------------
+def test_a_c_mission_runs_under_the_supervised_cap_with_the_session_toggle_off(c_open):
+    """Plan "The check": C is always the bypass form, so its sends are capped at 0.06 m/s (``_b_speed_cap``) with
+    no session bypass set -- every moving drive piece of the mission, the insert's included."""
+    r = c_rig()
+    assert r.loop.max_speed_mps > r.loop._b_speed_cap() and not r.loop._tick_bypass
+    c_submitted(r)
+    speeds = []
+    orig = r.loop._c_insert_write_refusal
+
+    def spy(booked):
+        speeds.append(abs(float(booked.speed_mps)))
+        return orig(booked)
+
+    r.loop._c_insert_write_refusal = spy
+    run_until(r, lambda: r.core.ms.phase == "approach" or ended(r), limit=600)
+    assert r.loop._speed_cap() == pytest.approx(r.loop._b_speed_cap())
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert speeds and max(speeds) <= r.loop._b_speed_cap() + 1e-9
+
+
+def test_the_insert_depth_starts_at_the_tips_measured_distance_to_the_face(c_open):
+    """R6: a C insert's depth starts at the tips' along distance to the face at the transition pose, not -0.10 m."""
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    run_until(r, lambda: r.core.cargo.trace, limit=50)
+    tip = r.core.state["c_mission"]["transition"]["tip_depth_m"]
+    assert tip == pytest.approx(-0.30, abs=0.02)  # the rig's approach ends 0.30 m before the face
+    assert r.core.cargo.trace[0][1] == pytest.approx(tip) and r.core.cargo.insert_start_depth is None
+
+
+def test_a_short_support_before_the_lift_warns_and_the_lift_goes_on(c_open):
+    """Plan 3b-2 item 4, lead 2026-12-06: below the deck depth / 2 at the settled stand is
+    ``short_of_lift_minimum``, a warning; the mission lifts as A's does."""
+    r = c_rig(insert_m=0.36)  # 0.06 m into the pallet, the floor 0.15 m
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", r.core.commands.end_reason
+    cm = r.core.state["c_mission"]
+    assert cm["support"]["depth_m"] < cm["support"]["floor_m"] and "short_of_lift_minimum" in cm["warnings"]

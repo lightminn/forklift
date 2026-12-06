@@ -699,6 +699,8 @@ class MissionCore:
                 if why_c is not None:
                     self.commands.terminate("cancelled", t, str(why_c))
                     return SimpleNamespace(stop=False, rear=rear)
+                tip_ = (state.get("c_mission") or {}).get("transition", {}).get("tip_depth_m")
+                self.cargo.insert_start_depth = None if tip_ is None else float(tip_)  # R6
             if self.mission_kind == "C" and self.obstacle is not None:
                 # 10b-3b: the exemption opens with the insert; its new serial makes every installed layer result
                 # stale, so the wheels stay at 0 until the snapshot with this region is installed
@@ -807,6 +809,15 @@ class MissionCore:
                                             "yaw_rad": float(yaw_err)}
             if "insert_end_off_target" not in cm_.setdefault("warnings", []):
                 cm_["warnings"].append("insert_end_off_target")
+        if self.mission_kind == "C" and self.c_plan is not None:
+            # 10b-3b-2 item 4: the support at the settled stand against the lift's floor (the deck depth / 2) -- a
+            # warning and the lift goes on, as A's (lead 2026-12-06; no tilt detection is a stated operating risk)
+            support_ = float(self.cargo.depth(tuple(float(v) for v in rear)))
+            floor_ = float(self.c_plan["deck_depth_m"]) / 2.0
+            cm_ = self.state.setdefault("c_mission", {})
+            cm_["support"] = {"time_s": float(t), "depth_m": support_, "floor_m": floor_}
+            if support_ < floor_ and "short_of_lift_minimum" not in cm_.setdefault("warnings", []):
+                cm_["warnings"].append("short_of_lift_minimum")
         check = pocket.get("check")
         if getattr(self.options, "pocket_check", False):
             if check is None:
