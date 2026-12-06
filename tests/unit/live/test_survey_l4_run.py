@@ -527,3 +527,32 @@ def test_the_l4_check_records_the_code_hash_only_when_the_bridge_and_client_agre
     block = rsb.l4_check(record=Path(args[args.index("--record") + 1]), site_record=None, bundle=None, layer=None,
                          settings=settings, socket_path=tmp_path / "s", code_before=rsb.code_sha256())
     assert block["code_sha256"] is None
+
+
+def test_l4_judges_an_empty_scan_by_the_operating_layers_own_rule():
+    """Codex 5a impl r1 P2-3: with limit_m 0.04 m a plain 1.0 m return gives the grid no evidence (the operating layer's
+    ``empty_scan``) and is not offered; a near return under the same limit is evidence and goes on."""
+    import collections
+    import math
+
+    from forklift_core.live import survey_l4
+    from forklift_core.live.real_layer import RealScan, _checked_sensors, evidence_config
+
+    root = Path(__file__).resolve().parents[3]
+    layer = yaml.safe_load((root / "config/real/obstacle_layer_real.yaml").read_text())
+    from forklift_core.live.real_run import _layer_sensors
+
+    sensors = _checked_sensors(_layer_sensors(layer))
+    n = 360
+    angles = np.linspace(-math.pi, math.pi, n, endpoint=False)
+
+    def scan(r):
+        return RealScan("lidar", 1.0, 1.1, angles, np.full(n, r), np.ones(n, bool), np.zeros(n, bool), np.full(n, 0.04))
+
+    offered = []
+    source = SimpleNamespace(offer_for=offered.append)
+    gate = SimpleNamespace(layer_last_s=None)
+    counts: collections.Counter = collections.Counter()
+    far, near = scan(1.0), scan(-np.inf)
+    survey_l4._deliver(source, gate, [far, near], sensors, counts, evidence_config(layer))  # noqa: SLF001
+    assert counts == {"empty_scan": 1} and offered == [near]

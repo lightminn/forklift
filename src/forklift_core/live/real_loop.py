@@ -1372,10 +1372,20 @@ class RealLoop:
             # refusal and evidence boundaries (plan 2.5)
             "operating": self.operating,
             "imu_unqualified": self.imu_unqualified,
-            "scan": {"last_refusal": self._scan_refusal_now(), "boundaries": self.scan_boundaries},
+            "scan": {"last_refusal": self._scan_refusal_now(), "boundaries": self.scan_boundaries,
+                     # bundle 5a: each sensor's open sparse or empty episode, for the console's warning line
+                     "sparse": self._scan_sparse_view()},
             # U3c (plan 2.9): the operating run's precondition rows (None elsewhere)
             "preconditions": self._preconditions_view(a) if self.operating else None,
         }
+
+    def _scan_sparse_view(self) -> dict:
+        lay = self.real_layer
+        sparse = getattr(lay, "sparse", None) if lay is not None else None
+        if not isinstance(sparse, dict):
+            return {}
+        keys = ("since_s", "reason", "fraction", "usable_fraction", "min_fraction")
+        return {str(s): {k: ep[k] for k in keys} for s, ep in sparse.items()}
 
     def _preconditions_view(self, a) -> dict:
         """The console's precondition rows (plan 2.9): the assembly's passed items, then the run-time ones -- C7 IMU,
@@ -3647,6 +3657,7 @@ class RealLoop:
         # the layer latency watchdog on every tick, whatever the phase (as the Isaac loop with its budget on; Codex 4c
         # impl P1-12): past its end it is ①, a watchdog stop holds the wheels and the lift (the wait frame)
         layer_ = None if core.obstacle is None else core.obstacle.get("layer")
+        self.scan_sparse_warnings(t)  # bundle 5a: a sparse or empty episode's start and end, once each
         layer_stop = layer_.watchdog(t) if layer_ is not None and hasattr(layer_, "watchdog") else None
         if layer_stop in LAYER_ENDS:
             rec.branch, rec.reason = "emergency", layer_stop
@@ -4067,6 +4078,19 @@ class RealLoop:
 
     WARNINGS_KEPT = 8
 
+    def scan_sparse_warnings(self, t: float, *, closing: bool = False) -> None:
+        """Bundle 5a (user 2026-12-06: a sparse scan is warned and recorded, not dropped): the real layer's sparse
+        episodes as warnings -- ``scan_sparse`` at an episode's start, ``scan_sparse_end`` at its end, keyed by (sensor,
+        episode) so a second episode of the same mission is its own row. ``closing``: the run ends, an open episode is
+        ended first (every way out of the run, the device's loss included)."""
+        lay = self.real_layer
+        if lay is None or not hasattr(lay, "take_sparse_events"):
+            return
+        if closing:
+            lay.close_sparse(t)
+        for kind, sensor, episode, values in lay.take_sparse_events():
+            self.warn(t, kind, {"sensor": sensor, "episode": episode, **values}, key=(sensor, episode))
+
     def warn(self, t: float, kind: str, values: dict, key=None) -> None:
         """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes
         on or ends by its own rule): one record row and the status's last few, once per (mission, kind, key)."""
@@ -4277,7 +4301,9 @@ class RealLoop:
         if r.kind != "queued":
             self._emergency(now_ns, f"wait:{r.reason}")
             return
+        self._hold_why = None if rec is None else rec.reason  # bundle 5a: the hold's cause in its frame_queued row
         self._book(now_ns, r.seq, 0.0, 0.0, (q,), lift, False, "hold", steer=(q,))
+        self._hold_why = None
         self._hold_acq[int(r.seq) & 0xFFFF] = acq
         if self._cusp_wait is not None:
             self._cusp_wait["seqs"].add(int(r.seq) & 0xFFFF)  # PR-a 3: a zero frame of the cusp stand
@@ -4348,10 +4374,15 @@ class RealLoop:
             self._steer_of.pop(old, None)
             self._hold_acq.pop(old, None)
             self._frame_mission.pop(old, None)
-        self._emit({"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
-                    "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
-                    "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
-                    "echo_mcu_time_us": None if s is None else int(s.mcu_time_us)})
+        queued = {"t": "frame_queued", "seq": seq, "purpose": kind, "speed_mps": float(speed), "lift_m": float(lift),
+                  "decided_ns": int(now_ns), "expires_ns": int(now_ns + int(DRIVE_LIFE_S * 1e9)),
+                  "boot": None if s is None else s.boot_id, "arm_gen": None if s is None else s.arm_gen,
+                  "echo_mcu_time_us": None if s is None else int(s.mcu_time_us)}
+        if kind == "hold":
+            # bundle 5a (Codex impl r3 P2): which wait held it (e.g. layer:layer_overdue), so a record tells the
+            # layer's own stop from a later one
+            queued["why"] = getattr(self, "_hold_why", None)
+        self._emit(queued)
         self.book.queued(Frame(int(seq) & 0xFFFF, None if s is None else s.boot_id, None if s is None else s.arm_gen,
                                now_ns + int(DRIVE_LIFE_S * 1e9), float(speed), float(kappa), tuple(steering),
                                float(lift), bool(movable), kind, queued_ns=int(now_ns)))

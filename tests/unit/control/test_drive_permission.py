@@ -418,3 +418,81 @@ def test_one_check_can_walk_farther_than_the_configured_lookahead():
     assert perm.check_path(snap, STRAIGHT, FOOT, BODY, current_pose=(0, 0, 0)).blocked is None
     assert perm.check_path(snap, STRAIGHT, FOOT, BODY, current_pose=(0, 0, 0), lookahead_m=6.05).blocked == "occupied"
     assert perm.snapshot is None  # a check leaves the permission as it is
+
+
+def test_a_motion_against_the_paths_direction_is_held_to_its_arc_not_to_the_paths_end():
+    """HIL full transport (2026-12-06, hold:direction_unsure for 30 s at a leg's end): the real truck's possible
+    reverse motion while it creeps to a forward path's end was limited by that path's end (the end creep), a limit
+    of the forward path the reverse motion never follows -- below its possible speed with reason ``ok``. With the path's
+    direction known, a motion the other way is held to its own stop arc; the path's way keeps the end limit."""
+    perm = DrivePermission(CONFIG)
+    perm.update(snapshot(), np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]), FOOT, BODY, current_pose=(0, 0, 0),
+                direction=1)
+    perm.path_direction = 1  # as the real layer installs it
+    end_limit = max(STOP.speed_for(0.01 + STOP.margin_m), CONFIG.end_creep_mps)
+    forward, _ = allowed(perm, 0.05, direction=1, cap=0.05)
+    reverse, why = perm.allowed_speed(0.05, {"low": 0.05}, current_pose=(0, 0, 0), curvature_inv_m=0.0, direction=-1,
+                                      footprint=FOOT, own_footprint=BODY, speed_cap_mps=0.05,
+                                      against_path_arc_only=True)
+    assert forward <= end_limit + 1e-12
+    assert reverse >= 0.05 and why == "ok"
+    assert allowed(perm, 0.05, direction=-1, cap=0.05)[0] <= end_limit + 1e-12  # the asked direction: as before
+
+
+def test_a_path_of_unknown_direction_limits_both_ways_as_before():
+    """Without the path's direction (the default, every caller but the real layer -- the simulation's layer passes
+    its direction to ``update`` and keeps its limits), as before: the end limit for both."""
+    perm = DrivePermission(CONFIG)
+    perm.update(snapshot(), np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]), FOOT, BODY, current_pose=(0, 0, 0),
+                direction=1)
+    assert perm.path_direction == 0
+    end_limit = max(STOP.speed_for(0.01 + STOP.margin_m), CONFIG.end_creep_mps)
+    assert perm.allowed_speed(0.05, {"low": 0.05}, current_pose=(0, 0, 0), curvature_inv_m=0.0, direction=-1,
+                              footprint=FOOT, own_footprint=BODY, speed_cap_mps=0.05,
+                              against_path_arc_only=True)[0] <= end_limit + 1e-12
+    assert allowed(perm, 0.05, direction=-1, cap=0.05)[0] <= end_limit + 1e-12
+
+
+def test_a_reverse_arc_blocked_behind_still_stops_the_reverse_motion():
+    """The arc keeps its own check: an occupied cell just behind the body stops the reverse motion."""
+    perm = DrivePermission(CONFIG)
+    snap = snapshot()
+    set_cell(snap, -0.20, 0.0, OCCUPIED)
+    perm.update(snap, np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]), FOOT, BODY, current_pose=(0, 0, 0), direction=1)
+    perm.path_direction = 1
+    speed, why = perm.allowed_speed(0.05, {"low": 0.05}, current_pose=(0, 0, 0), curvature_inv_m=0.0, direction=-1,
+                                    footprint=FOOT, own_footprint=BODY, speed_cap_mps=0.05, against_path_arc_only=True)
+    assert speed < 0.05 and why == "occupied"
+
+
+def test_stop_arc_only_answers_the_arc_alone_in_either_direction():
+    """The possible-motion check's question whether the asked way's own arc covers its possible motion: the arc's
+    answer whatever the path's end (forward, the path's own way) and an occupied arc still answers occupied."""
+    perm = DrivePermission(CONFIG)
+    snap = snapshot()
+    perm.update(snap, np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]), FOOT, BODY, current_pose=(0, 0, 0), direction=1)
+    kw = dict(current_pose=(0, 0, 0), curvature_inv_m=0.0, footprint=FOOT, own_footprint=BODY, speed_cap_mps=0.05,
+              stop_arc_only=True)
+    assert perm.allowed_speed(0.05, {"low": 0.05}, direction=1, **kw) == (perm.allowed_speed(
+        0.05, {"low": 0.05}, direction=1, **kw)[0], "ok")
+    assert perm.allowed_speed(0.05, {"low": 0.05}, direction=1, **kw)[0] >= 0.05
+    set_cell(snap, 1.40, 0.0, OCCUPIED)
+    perm.update(snap, np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]), FOOT, BODY, current_pose=(0, 0, 0), direction=1)
+    speed, why = perm.allowed_speed(0.05, {"low": 0.05}, direction=1, **kw)
+    assert why == "occupied" and speed < 0.05
+
+
+def test_an_occupied_path_keeps_its_limit_on_the_motion_against_it():
+    """Codex review round 3 P2: only a clear path end is not the other way's limit -- a path blocked (or unknown) ahead
+    keeps its limit and its reason on the motion against it, as before."""
+    perm = DrivePermission(CONFIG)
+    snap = snapshot()
+    set_cell(snap, 1.40, 0.0, OCCUPIED)
+    check = perm.update(snap, STRAIGHT, FOOT, BODY, current_pose=(0, 0, 0), direction=1)
+    assert check.blocked == "occupied"
+    perm.path_direction = 1
+    speed, why = perm.allowed_speed(0.05, {"low": 0.05}, current_pose=(0, 0, 0), curvature_inv_m=0.3, direction=-1,
+                                    footprint=FOOT, own_footprint=BODY, speed_cap_mps=0.6, against_path_arc_only=True)
+    plain = perm.allowed_speed(0.05, {"low": 0.05}, current_pose=(0, 0, 0), curvature_inv_m=0.3, direction=-1,
+                               footprint=FOOT, own_footprint=BODY, speed_cap_mps=0.6)
+    assert (speed, why) == plain and why == "occupied"
