@@ -50,7 +50,7 @@ TICK_HOOKS = frozenset({
     "plan_return_leg", "plan_observation_leg", "safety_speed", "steering_position", "dump_tracking", "path_stats",
     "path_record", "wall", "lift_position", "save_npz", "known_pocket_frame", "build_pocket_check", "operator_check",
     "echo", "record_json", "snapshot", "write_paths", "show_path", "add_path_display", "now_s",
-    "build_bypass_pocket_check", "build_c_pocket_check",
+    "build_bypass_pocket_check", "build_c_pocket_check", "c_transition_check",
 })
 
 # the pocket check's exemption bands (sim/isaac/pocket_check.py PocketConfig band_along_m / band_across_m): the D5
@@ -123,11 +123,12 @@ class RealHooks:
 
     def __init__(self, *, lift_m, odom_base, ready, started, record, geometry, occupancy=None,
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
-                 confirmed_region=None, c_grids=None, c_confirmed_region=None) -> None:
+                 confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None) -> None:
         self._confirmed_region = confirmed_region  # () -> the region this mission's D5 confirmation named (U3b-2)
         self._c_grids = c_grids  # 10b-3b: (c) -> a C mission's grid kwargs (the loop's ``c_planning_grids``)
         # 10b-3b (R9): () -> the C confirmation's region for the running C mission, whatever the depth source
         self._c_confirmed_region = c_confirmed_region
+        self._c_transition = c_transition  # 10b-3b-2: (t) -> the loop's ``c_transition_check``
         self._lift_m, self._odom_base, self._ready, self._started = lift_m, odom_base, ready, started
         self._record, self._occupancy, self._geometry = record, occupancy, geometry
         # PR 7 supplies the depth frame and the check (until then: no frame -- 4a's wait ends the mission); the
@@ -307,6 +308,11 @@ class RealHooks:
                                           for a, b in zip(confirmed, (cx, cy, length, width, yaw))):
                 raise RealRequireFailed("c_region_mismatch")
         return BypassPocketCheck((cx, cy), length, width, yaw)
+
+    def c_transition_check(self, t):
+        """10b-3b-2: C's check at the approach end before the insert transition (the loop's): None, "wait:<why>" or
+        the refusal. Without the loop's check (a rig without it) nothing is judged here."""
+        return None if self._c_transition is None else self._c_transition(t)
 
     def c_grid_kwargs(self, c) -> dict:
         """10b-3b: a C mission's ``plan_transport`` grids (``occupancy`` and ``stage_occupancy``) from the loop; {}

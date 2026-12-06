@@ -687,6 +687,18 @@ class MissionCore:
                     transition("raise_pick", t)  # plan 2.3: stand at the approach end and lift to the pick surface
                     return SimpleNamespace(stop=False, rear=rear)
                 self._insert_clearance_or_fail(t, float(hooks.lift_position()))
+            if self.mission_kind == "C" and self._real_vehicle():
+                # 10b-3b-2 (R2, plan 3b-2 items 1 and 5): the stand proved first (the tracker's arrival does not stop
+                # an applied DRIVE before its MCU expiry), then the loop's check -- the hold, c_region, the measured
+                # fit -- with cargo still free: a refusal here ends ``cancelled`` from that stand
+                if self.slam is not None and not self.slam.get("stop_now"):
+                    return SimpleNamespace(stop=False, rear=rear, wait="c_transition_stand")
+                why_c = hooks.c_transition_check(t)
+                if why_c is not None and str(why_c).startswith("wait:"):
+                    return SimpleNamespace(stop=False, rear=rear, wait=str(why_c)[5:])
+                if why_c is not None:
+                    self.commands.terminate("cancelled", t, str(why_c))
+                    return SimpleNamespace(stop=False, rear=rear)
             if self.mission_kind == "C" and self.obstacle is not None:
                 # 10b-3b: the exemption opens with the insert; its new serial makes every installed layer result
                 # stale, so the wheels stay at 0 until the snapshot with this region is installed

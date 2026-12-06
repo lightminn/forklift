@@ -2624,6 +2624,56 @@ class RealLoop:
 
         return judge
 
+    def c_transition_check(self, t: float):
+        """10b-3b-2 (plan 3b-2 items 1 and 5, R2, R8): C's check at the approach end, still in ``approach`` and after
+        the core proved the stand, before ``transition("insert")`` (cargo free): the SLAM hold within its travel
+        limit (``hold_expired_before_insert``; the end then asks for a relocalization, ``_release_allowed``), the
+        registration's ``c_region`` on the installed layer result of the current key (``c_raw``: its raw snapshot's
+        placed scans; ``c_region_exceeded`` / ``c_region_unknown``; a result still installing waits), and the
+        measured fork fit at both ends of the yaw interval (``insert_start_misaligned`` / ``insert_yaw_bound``).
+        None (go on), "wait:<why>" or the refusal; the verdict is kept in ``state["c_mission"]["transition"]``."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.live.recognition_worker import compose
+
+        fz, rec_ = self.frozen, self.recognition
+        reg = None if rec_ is None else rec_.registration
+        if fz is None or fz.kind != "C" or reg is None or reg.register_serial != fz.register_serial \
+                or "c_region" not in reg.extra:
+            return "c_registration_lost"
+        now_ns = int(self.clock())
+        record = {"time_s": float(t)}
+        self.core.state.setdefault("c_mission", {})["transition"] = record
+        sl = self.evidence.slam(now_ns)
+        record["hold"] = {"mode": sl.mode, "travel_m": float(sl.hold_travel_m), "limit_m": float(self.hold_limit_now())}
+        if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
+            record["why"] = "hold_expired_before_insert"
+            return record["why"]
+        region = reg.extra["c_region"]
+        spec = rec_.s.spec
+        if self.real_layer is None:
+            record["region"] = {"why": None, "detail": "no_layer"}  # rigs without the layer only
+        else:
+            if self.real_layer.installing(ignore_correction=False):
+                return "wait:c_region_installing"
+            got = self.real_layer.installed_c_raw()
+            cfg, lidar_m = self.c_grid
+            got_ = cr.transition_check(region, face_odom=reg.candidate.face_odom,
+                                       correction=self.real_layer.installed_correction(),
+                                       placed=None if got is None else got[1], config=cfg, lidar_m=float(lidar_m),
+                                       depth_m=float(spec.deck_depth_m), width_m=float(spec.deck_width_m))
+            record["region"] = got_
+            if got_["why"] is not None:
+                record["why"] = got_["why"]
+                return record["why"]
+        applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
+        fit_ = cr.fit_check(rec_.s.fork_fit, rear=compose(applied, self.odom_pose),
+                            face=compose(applied, reg.candidate.face_odom), recog=region["recognition"])
+        record["fit"] = fit_
+        if fit_["why"] is not None:
+            record["why"] = {"lateral": "insert_start_misaligned", "yaw": "insert_yaw_bound"}[fit_["why"]]
+            return record["why"]
+        return None
+
     def c_confirmed_region(self):
         """10b-3b (R9, Codex 3b-1 impl P2-5): the region of the C confirmation the running C mission consumed -- its
         mission, stage C and the frozen registration's serial -- whatever the depth source; None otherwise."""

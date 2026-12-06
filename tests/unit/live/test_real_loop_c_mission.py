@@ -385,3 +385,72 @@ def test_new_occupancy_in_the_region_after_the_check_and_before_the_insert_stops
     assert r.core.ms.phase == "approach" and r.core.obstacle["layer"].exempt is None, (
         r.core.ms.phase, r.core.commands.end_reason)
     assert "pocket_stop in approach: occupied" in r.core.commands.end_reason  # stopped by the box, held 5 s
+
+
+
+# --- 10b-3b-2: the check before the insert transition ----------------------------------------------------------------
+def _spy_transition(r):
+    """The loop's transition check wrapped: each call's verdict with the core's stand flag at that moment."""
+    calls, orig = [], r.loop.c_transition_check
+
+    def spy(t):
+        stand = bool(r.core.slam.get("stop_now"))
+        got = orig(t)
+        calls.append((stand, got))
+        return got
+
+    r.loop.c_transition_check = spy
+    return calls
+
+
+def _ended_before_insert(r, reason):
+    run_until(r, lambda: ended(r) or r.core.ms.phase != "approach", limit=6000)
+    run_until(r, lambda: r.loop.session.results, limit=400)
+    assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [("cancelled", reason)], stages(r)
+    assert "insert" not in stages(r) and r.core.field_recovery is None  # cargo free: no field recovery
+
+
+def test_the_transition_is_judged_only_from_a_proven_stand_and_passes_a_true_c(c_open):
+    """R2: the tracker's arrival does not prove the stand; the loop's check runs only once the stand is proved,
+    and on the real layer it judges the region on the installed result and the measured fit."""
+    r = c_rig(rig_kw={"real_layer": True})
+    c_submitted(r)
+    calls = _spy_transition(r)
+    run_until(r, lambda: r.core.ms.phase == "insert" or ended(r), limit=8000)
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason
+    assert calls and all(stand for stand, _ in calls)
+    tr = r.core.state["c_mission"]["transition"]
+    assert tr["region"]["why"] is None and tr["region"]["footprint"] and tr["fit"]["why"] is None
+    assert tr["time_s"] <= r.core.state["c_mission"]["exempt_opened_s"]
+
+
+def test_a_region_the_footprint_leaves_ends_cancelled_before_the_transition(c_open):
+    r = c_rig(rig_kw={"real_layer": True})
+    c_submitted(r)
+    fz_rec = r.loop.recognition.registration.extra["c_region"]
+    fz_rec["rect"] = list(fz_rec["pose_rect"])  # the outline alone: no room for the raster margin
+    _ended_before_insert(r, "c_region_exceeded")
+    assert r.loop.session.results[0]["c_mission"]["transition"]["region"]["detail"] == "outside"
+
+
+def test_a_measured_misfit_at_the_stand_ends_cancelled_before_the_transition(c_open):
+    r = c_rig()
+    c_submitted(r)
+    rec_ = r.loop.recognition
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=0.004)  # walls 4 mm from the blades
+    _ended_before_insert(r, "insert_start_misaligned")
+
+
+def test_a_hold_past_its_limit_at_the_stand_ends_cancelled_and_asks_for_a_relocalization(c_open):
+    """Plan "Hold expiry": judged before the transition, cargo free; the end's release asks for a relocalization."""
+    r = c_rig()
+    c_submitted(r)
+    orig = r.loop.c_transition_check
+
+    def expired_at_the_stand(t):  # the send path's own hold stop is R7's (3b-3); this is the stand's check
+        r.loop.hold_limit_now = lambda: -1.0
+        return orig(t)
+
+    r.loop.c_transition_check = expired_at_the_stand
+    _ended_before_insert(r, "hold_expired_before_insert")
+    assert r.core.relocalize_generation() is not None

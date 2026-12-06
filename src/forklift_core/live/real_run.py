@@ -1631,6 +1631,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                               operator=lambda r: box["loop"].operator_check(r), tick=tick, layer=layer,
                               occupancy=lambda: box["loop"].planning_occupancy(),
                               c_grids=lambda c: box["loop"].c_planning_grids(c),  # 10b-3b
+                              c_transition=lambda t: box["loop"].c_transition_check(t),  # 10b-3b-2
                               # 10b-3b (R9): a C mission's confirmed region on the operating client, any depth source
                               c_confirmed_region=(lambda: box["loop"].c_confirmed_region())
                               if sources.client is Client.REAL else None)

@@ -321,8 +321,8 @@ def relative_pose(rear, face) -> tuple:
 def fit_check(fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
     """10b-3b-2 (plan "Refusal inputs"): the measured fork fit of the truck at ``rear`` against the pallet face
     ``face`` (map, the face's centre on its plane, yaw into the pallet). The truck's centre line meets the face plane
-    at ``offset``; its yaw is taken at both ends of the interval ``yaw_rel`` +- (the recognition's yaw + the
-    envelope's), each judged by ``fork_trial.lateral_fits`` with the lateral budget = the recognition's lateral + the
+    at ``offset`` (the measured yaw's); the depth line's yaw is taken at both ends of the interval ``yaw_rel`` +-
+    (the recognition's yaw + the envelope's), each judged by ``fork_trial.lateral_fits`` with the lateral budget = the recognition's lateral + the
     envelope's (``envelope``: (lateral m, yaw rad) the residual and candidate output may still move the truck; zero
     at a proven stand). Measured terms only -- the nominal odometry terms are the budget's warning, never here.
     {"why": None | "lateral" | "yaw", "offset_m", "yaw_rad", the interval}."""
@@ -335,17 +335,23 @@ def fit_check(fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
     out = {"why": None, "along_m": along, "offset_m": lateral, "yaw_rad": yaw, "yaw_interval_rad": ends,
            "budget_m": budget}
 
+    # where the centre line meets the face plane is the measured pose's (the recognition's yaw error turns the face
+    # about its centre, not the truck); the interval's ends turn the blades along the depth line
+    if not abs(math.degrees(yaw)) < ft.YAW_MAX_DEG:
+        return {**out, "why": "yaw"}
+    off = ft.offset_at_face_m(lateral, yaw_deg=math.degrees(yaw), reference_to_face_m=reach)
+    out["offset_at_face_m"] = off
+
     def fits(y, b):
         if not abs(math.degrees(y)) < ft.YAW_MAX_DEG:
             return False
-        off = ft.offset_at_face_m(lateral, yaw_deg=math.degrees(y), reference_to_face_m=reach)
         return ft.lateral_fits(fit, offset_m=off, yaw_deg=math.degrees(y), budget_m=b)
 
     if fit is None:
         return {**out, "why": "lateral"}  # nothing to judge with is never a pass (lateral_fits' rule)
     if all(fits(y, budget) for y in ends):
         return out
-    straight_ = ft.lateral_fits(fit, offset_m=lateral + math.tan(yaw) * reach, yaw_deg=0.0, budget_m=budget)
+    straight_ = ft.lateral_fits(fit, offset_m=off, yaw_deg=0.0, budget_m=budget)
     return {**out, "why": "yaw" if straight_ else "lateral"}
 
 
