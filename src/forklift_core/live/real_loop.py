@@ -4308,9 +4308,11 @@ class RealLoop:
             return
         kappa = float(self.kin.held_curvature((self._measured_steering() or 0.0,)) or 0.0)
         obstacle_hold = obstacle_zero_ = False
+        perm_ = perm_at_ = None
         if (not paused_ and core.obstacle is not None and ms.phase in core.trackers and not plan_wait_
-                and self._permission_needed(requested_speed)):
+                and (self._permission_needed(requested_speed) or self._c1_stretch())):
             perm_ = core.permission(t, rear, kappa, requested_speed, self.loaded(), None)
+            perm_at_ = (ms.phase, self._layer_key())  # PR-c1 C1: the key the limit was asked under
             requested_speed, obstacle_hold = perm_.requested_speed, perm_.obstacle_hold
             obstacle_zero_ = float(getattr(perm_, "allowed", 1.0)) == 0.0
         elif (plan_wait_ or paused_) and core.obstacle is not None and not paused_:
@@ -4326,6 +4328,23 @@ class RealLoop:
             requested_speed = 0.0
             if core.jobs is not None and core.real_transport_core() and core.job_pending():
                 plan_wait_ = True  # PR-b 3 (Codex PR-b round 1 P2-2): the plan asked this tick waits from this tick
+        c1_wait_ = None
+        self._c1_key = perm_at_  # the (phase, key) this tick's limit was asked under (None: not asked)
+        if not paused_ and not plan_wait_ and self._c1_stretch():
+            # transport plan PR-c1 C1 (b)-(c): where the permission does not act, the same tick's layer limit is the
+            # final DRIVE cap, applied after follow / arrive / lift_and_timers / live_leg -- under the key it was asked
+            # with (a transition since then waits for the new key's answer: no old-key cap, Codex PR-c round 1 P1-1);
+            # a zero is an obstacle hold on a wait frame
+            if perm_ is None or perm_at_ != (ms.phase, self._layer_key()):
+                c1_wait_ = "cap_key_wait"
+            else:
+                cap_ = float(perm_.allowed)
+                prev_ = core.obstacle.get("permission_cap")
+                if prev_ is not None and prev_[0] == t:
+                    cap_ = min(cap_, float(prev_[1]))
+                core.obstacle["permission_cap"] = (t, cap_)
+                if cap_ == 0.0:
+                    obstacle_hold, c1_wait_ = True, "cap_zero"
         note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
             else None
         if note_ is not None:
@@ -4349,6 +4368,9 @@ class RealLoop:
                 # continuation of an earlier moving DRIVE while the release waits (the extract's allowance holds)
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
                 self._wait_reason = "slam_release"
+            elif c1_wait_ is not None:
+                requested_speed, curvature, dwell_hold = 0.0, 0.0, True
+                self._wait_reason = c1_wait_  # PR-c1 C1 (c): the wait frame, not a zero that keeps the old motion
             elif plan_wait_:
                 self._wait_reason = "plan_wait"
         self._assemble_and_arbitrate(now_ns, t, rear, requested_speed, curvature, dwell_hold, rec,
@@ -4420,6 +4442,25 @@ class RealLoop:
         if h and abs(h[-1][0] - stamp) < 1e-9 and h[-1][2] and h[-1][4] is not None:
             return h[-1][1], h[-1][3], rate(len(h) - 2), float(h[-1][4])
         return None
+
+    C1_PHASES = ("extract", "withdraw", "transport")  # PR-c1 C1: where a non-acting stretch takes the final cap
+    _c1_key = None  # the (phase, layer key) the last tick's C1 limit was asked under
+
+    def _c1_stretch(self) -> bool:
+        """Transport plan PR-c1 C1: a stretch of the real transport core where the obstacle permission does not act
+        (extract, the non-certified withdraw, the transport's delivery straight) -- the loop applies the layer's limit
+        there itself, asked every tick (no skip on a zero request, C1 (d))."""
+        core = self.core
+        # only these three: the approach's docking straight and the insert are the pocket check's (D5)
+        return bool(core.real_transport_core() and core.obstacle is not None
+                    and core.ms.phase in self.C1_PHASES and core.ms.phase in core.trackers
+                    and not core.permission_acting()[0])
+
+    def _layer_key(self):
+        """The layer's current request key (None without a real layer)."""
+        layer = (self.core.obstacle or {}).get("layer")
+        key_ = getattr(layer, "current_key", None)
+        return key_() if callable(key_) else None
 
     def _permission_needed(self, requested_speed: float) -> bool:
         """Whether this tick asks the permission (4c: a request, or a measured speed over 0.05 m/s); 5d (design 7.1 5):
