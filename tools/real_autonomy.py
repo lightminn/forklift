@@ -646,6 +646,10 @@ def _run_session(run, sources, duration_s, stop, record, held, end):
             loop = run.loop
             end.update(results=list(loop.session.results), permit=loop.permit.state,
                        permit_reason=loop.permit.reason, counts=dict(sources.counts),
+                       # bundle 5a (Codex impl r1 P2-4): the scan source's single-frame drops, the layer's sparse
+                       # and empty scans, in the operating record too
+                       scan_counts=dict(getattr(getattr(sources, "scans", None), "counts", {}) or {}),
+                       layer_counts=dict(getattr(getattr(run, "layer", None), "counts", {}) or {}),
                        mission_counts=mission_counts(loop.session.results), ticks=run.ticks)
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
@@ -1192,6 +1196,9 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                axis_watch_times=[list(d) for d in loop.axis_watch_times], results=list(loop.session.results),
                permit=loop.permit.state, permit_reason=loop.permit.reason, counts=dict(sources.counts),
                slam_counts=dict(getattr(sources.slam, "counts", {}) or {}),
+               # bundle 5a: the scan source's and the layer's own counts (single-frame drops, sparse and empty scans)
+               scan_counts=dict(getattr(getattr(sources, "scans", None), "counts", {}) or {}),
+               layer_counts=dict(getattr(getattr(run, "layer", None), "counts", {}) or {}),
                reloc_dropped=dict(loop.reloc_dropped),
                # PR 7 design 6.1, 7 (7c-2b): the seeds, the F1 block and its events, and the missions counted for the
                # F1 and validation figures (f1-bypassed ones left out)

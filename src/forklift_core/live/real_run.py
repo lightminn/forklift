@@ -148,6 +148,12 @@ def deliver_scans(got, layer, *, now_s, initial, slam_feed, counts, mark) -> Non
         if refused is not None:
             counts[f"layer_refused_{refused}"] = counts.get(f"layer_refused_{refused}", 0) + 1
             continue  # the scan the layer takes is the scan SLAM takes: a refused one goes to neither
+        eligible = getattr(layer, "slam_eligible", None)
+        if eligible is not None and not eligible(scan):
+            # a sparse scan is the layer's obstacle evidence only (bundle 5a, Codex plan r2-r3): SLAM keeps its input
+            # as before, so the start check and the localization take no scan of a few returns
+            counts["slam_skipped_sparse"] = counts.get("slam_skipped_sparse", 0) + 1
+            continue
         if slam_feed is not None:
             try:
                 slam_feed(scan)  # the SLAM path's branch: the same scan (PR 7 design 6.1, 1)
@@ -1130,6 +1136,18 @@ def bridge_laser_xyz_yaw(lidar, rear_offset_m: float) -> tuple:
     return base_from_laser(lidar.mount, rear_offset_m)
 
 
+def hil_laser_xyz_yaw(layer_cfg: dict, rear_offset_m: float, sensor: str = "lidar") -> tuple:
+    """base_link <- laser (x, y, z, yaw) from the layer file's own mount (rear-axle frame, all four parts -- the
+    synthetic cast takes only the planar ones): the synthetic HIL's hello carries it, so a bridge launched with another
+    mount refuses the run as the operating one does (bundle 5a, Codex plan r3-r5)."""
+    from forklift_core.localization.slam_real_scan import base_from_laser
+
+    # the entry the cast and the layer take (_layer_sensors: the last of a repeated name -- Codex impl r1 P3)
+    s = [s for s in layer_cfg.get("sensors") or () if str(s.get("name")) == sensor][-1]
+    x, y, z = (float(v) for v in s["xyz"])
+    return base_from_laser((x, y, z, math.radians(float(s.get("yaw_deg", 0.0)))), rear_offset_m)
+
+
 def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
                          connect_timeout_s: float = 5.0) -> RunSources:
     """The real SLAM source for the operating run: as the HIL's (``_real_slam_sources``) but the REAL client, no HIL
@@ -1211,7 +1229,10 @@ def _real_slam_on(sock, prep, host, transport, scan, imu, box, boot) -> RunSourc
         session_epoch=lambda: prep.epoch,
         # 7r plan 3: the HIL transport's own check, judged at every entry point (a HIL run's source only)
         hil_gate=lambda: (getattr(transport, "hil_plant", False) is True, getattr(transport, "hil_boot", None),
-                          getattr(transport, "hil_losses", 0)))
+                          getattr(transport, "hil_losses", 0)),
+        # bundle 5a: the mount the synthetic scan casts from, compared by the bridge (its digest on every ready); a
+        # replay (scan None here, its record's mount judged by replay_start) keeps its own path (Codex impl r1 P2-2)
+        base_from_laser=None if scan is None else hil_laser_xyz_yaw(prep.layer_cfg, prep.rear_offset_m))
     slam.client = Client.HIL
     sources = RunSources(client=Client.HIL, host=host, transport=transport, scans=scan, slam=slam, imu=imu,
                          slam_feed=lambda layer_scan: slam.offer(from_layer(layer_scan, prep.start_ns)))
@@ -2085,6 +2106,10 @@ class RealRun:
 
     def _close(self, *, record, sleep, confirm_s: float) -> str:
         loop, tr = self.loop, self.sources.transport
+        try:  # bundle 5a: an open sparse episode is ended on every way out, the device's loss included
+            loop.scan_sparse_warnings(loop._t(int(self.clock())), closing=True)  # noqa: SLF001
+        except Exception:  # noqa: BLE001 -- a warning row never holds the closing
+            pass
         if getattr(tr, "lost", None) is not None:
             return "link_lost"
         sleep = sleep or time.sleep

@@ -99,8 +99,7 @@ def estimated_walls_cm(width_cm: float, spacing_cm: float, top_cm: float) -> lis
     deck ``width_cm`` wide, as [left pocket left, left pocket right, right pocket left, right pocket right] from the
     deck's left edge. Recomputed from the width in use, so a measured deck never leaves walls on the old outline
     (Codex walls round 1 P1-1)."""
-    c = width_cm / 2
-    return [c - spacing_cm + top_cm / 2, c - top_cm / 2, c + top_cm / 2, c + spacing_cm - top_cm / 2]
+    return ft.estimated_walls_m(width_cm, spacing_cm, top_cm)  # the live setup's own (10b-3a-ii); any unit
 FACES = ("face_42", "face_30")
 FACE_KEYS = ("leg_width_top_cm", "leg_width_bottom_cm", "leg_width_mid_cm", "leg_spacing_cm", "leg_setback_cm")
 TOP_KEYS = (*FACES, "entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm", "skirt",

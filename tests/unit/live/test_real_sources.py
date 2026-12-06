@@ -678,6 +678,77 @@ def test_a_lost_qualification_in_one_producer_generation_is_a_boundary(frames, m
     assert [o[1][0] for o in offers] == [src.feed.generation] and gens[0][0] == src.feed.generation
 
 
+@pytest.mark.parametrize("why", ["scan_too_long", "no_beam_timing", "no_acquisition_time"])
+def test_a_defect_of_one_frame_drops_that_frame_only(frames, monkeypatch, why):
+    """Bundle 5a (Codex plan r1-r3, lidar_cfg.FRAME_DEFECTS): good A, defective B, good C of the same producer -- B
+    alone is dropped and counted; no boundary, no feed generation, A and C both delivered in the generation SLAM had."""
+    from forklift_core.sensors import lidar_cfg
+
+    tx, rx = pair()
+    clock, slam = Clock(), Slam()
+    src = source(rx, clock, slam)
+    i = _warm(src, tx, clock, frames)
+    bad_id = decode_frame(frames[i + 1][1])[0]["scan_id"]
+    real_layer = lidar_cfg.to_layer_scan
+    monkeypatch.setattr(lidar_cfg, "to_layer_scan", lambda scan, *a, **kw: (
+        (None, why) if scan.scan_id == bad_id else real_layer(scan, *a, **kw)))
+    burst = frames[i:i + 3]
+    stamps = iter(r for r, _ in burst)
+    monkeypatch.setattr(src, "clock", lambda: next(stamps, burst[-1][0]))
+    for _recv, data in burst:
+        tx.send(data)
+    gen_before, boundaries = src.feed.generation, src.counts["boundaries"]
+    told = len(slam.log)
+    assert src.scan_source_events(burst[-1][0]) == []
+    out = src.scans(burst[-1][0])
+    for layer in out:
+        src.offer_for(layer)
+    assert len(out) == 2 and src.counts["before_boundary_dropped"] == 0
+    assert src.counts[f"layer_{why}"] == 1 and src.last_refusal == f"frame:{why}"
+    assert src.feed.generation == gen_before and src.counts["boundaries"] == boundaries
+    offers = [e for e in slam.log[told:] if e[0] == "offer"]
+    assert [o[1][0] for o in offers] == [gen_before, gen_before]
+    assert bad_id not in [o[2][2] for o in offers]
+
+
+def test_a_frame_defect_on_a_new_producers_first_frame_is_still_a_boundary(frames, monkeypatch):
+    """Bundle 5a (Codex plan r3): the producer change is judged first -- its frame being defective too does not make
+    it a single-frame drop."""
+    from forklift_core.sensors import lidar_cfg
+
+    tx, rx = pair()
+    clock, slam = Clock(), Slam()
+    src = source(rx, clock, slam)
+    i = _warm(src, tx, clock, frames)
+    real, real_layer = src.feed.judge, lidar_cfg.to_layer_scan
+    switch_at = frames[i + 1][0]
+
+    def judge(data, recv):
+        scan, why = real(data, recv)
+        if scan is not None and recv >= switch_at:
+            scan = dataclasses.replace(scan, producer_gen=(scan.producer_gen or 0) + 1)
+        return scan, why
+
+    first_new = decode_frame(frames[i + 1][1])[0]["scan_id"]
+    monkeypatch.setattr(src.feed, "judge", judge)
+    monkeypatch.setattr(lidar_cfg, "to_layer_scan", lambda scan, *a, **kw: (
+        (None, "scan_too_long") if scan.scan_id == first_new else real_layer(scan, *a, **kw)))
+    burst = frames[i:i + 2]  # the read ends on the defective frame: no good frame of the new producer after it
+    stamps = iter(r for r, _ in burst)
+    monkeypatch.setattr(src, "clock", lambda: next(stamps, burst[-1][0]))
+    for _recv, data in burst:
+        tx.send(data)
+    told = len(slam.log)
+    assert src.scan_source_events(burst[-1][0]) == [("boundary", "lidar")]
+    assert src.last_boundary == "generation_changed" and src.last_refusal == "frame:scan_too_long"
+    out = src.scans(burst[-1][0])
+    # Codex 5a impl r1 P2-1: SLAM is told the new generation now (what it holds of the old one is void), the
+    # defective frame itself is neither delivered nor offered
+    gens = [e[1] for e in slam.log[told:] if e[0] == "gen"]
+    assert gens and gens[-1][1] == src._producer  # noqa: SLF001
+    assert out == [] and not [e for e in slam.log[told:] if e[0] == "offer"]
+
+
 def _warm(src, tx, clock, frames):
     i = 0
     while src.counts["delivered"] == 0:

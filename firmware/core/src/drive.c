@@ -1972,6 +1972,18 @@ static void handle_drive(drive *d, const link_msg *m)
             hi = fminf(fmaxf(hi, d->steer.position), cfg->steer.max_joint);
         }
         d->steer_target = clip(c->steering_rad, lo, hi, &limited);
+        /* The reference slews at steer_rate_max and runs ahead of a lagging axis; a new target that is not further
+           along that lead (a stop or wait frame at an angle the axis already passed, a reversal, a nearer target)
+           takes it back toward the measurement now -- to the target when it lies between them, else to the
+           measurement -- so the reference leaves no position error away from the new target (HIL full transport,
+           wait_axis_moved:steer; with the P-only steering of the board and the HIL model the tick's duty follows,
+           the axis's own inertia does not). It only ever moves toward the measurement: a target further along
+           keeps the reference and its rate limit. Applied per accepted frame (several in one tick each take it in
+           turn). The last good position while the axis is valid. */
+        if (d->steer.valid) {
+            float p = d->steer.position;
+            d->steer_ref = fminf(fmaxf(d->steer_target, fminf(p, d->steer_ref)), fmaxf(p, d->steer_ref));
+        }
     }
     if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);

@@ -58,6 +58,10 @@ export const WARN_TEXT = {
   c_low_votes: "C 표 부족",
   c_spread_wide: "C 관측 퍼짐 큼",
   c_competitor_seen: "다른 물체 한 번 보임",
+  // 10b-3a-ii: the C registration's nominal fit and budget
+  d7_budget: "명목 오차 예산 초과",
+  fork_fit_estimated: "포켓 벽 추정값",
+  fork_config_unmeasured: "포크 날 공칭 간격",
 };
 
 export function warnText(w) {

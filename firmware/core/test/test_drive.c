@@ -824,6 +824,76 @@ static void steer_command_margin(void)
     cfg.steer_command_margin = 0.0f;
 }
 
+static void steer_ref_never_leads_away_from_a_new_target(void)
+{
+    /* The steering reference slews to its target at steer_rate_max, so while the axis lags it the reference runs
+       ahead of the measurement. A DRIVE whose target is not further along the reference's lead (a stop or wait
+       frame carrying an angle the axis already passed, a reversal, a nearer target) takes the reference back
+       toward the measurement at once -- to the target if it lies between them, else to the measurement -- so the
+       accepted frame never keeps pushing the axis away from its new target (HIL full transport,
+       wait_axis_moved:steer). A target further along the lead keeps the reference and its rate limit. */
+    boot(0);
+    arm_and_zero();
+    set_steer(0.0);
+    tick();
+    float pos = d.steer.position;
+    float step = cfg.steer_rate_max * 0.001f; /* send() is a whole tick: the frame, then one slew step */
+    send(drive_msg(80, 0, 0, 0.3f, 150, echo_now())); /* presteer: the reference starts at the measurement */
+    CHECK_NEAR(d.steer_ref, pos + step, 1e-6);
+    ticks(100); /* the axis does not move here: the reference runs about 0.1 rad ahead */
+    CHECK_NEAR(d.steer_ref, pos + 101 * step, 1e-4);
+    float lead = d.steer_ref;
+    send(drive_msg(81, 0, 0, 0.4f, 150, echo_now())); /* further along the lead: kept, still rate limited */
+    CHECK_NEAR(d.steer_ref, lead + step, 1e-6);
+    send(drive_msg(82, 0, 0, pos + 0.05f, 150, echo_now())); /* between the measurement and the reference */
+    CHECK_NEAR(d.steer_ref, pos + 0.05, 1e-6);
+    send(drive_msg(83, 0, 0, pos - 0.02f, 150, echo_now())); /* the other side of the measurement: a stop frame */
+    CHECK_NEAR(d.steer_target, pos - 0.02, 1e-6);
+    CHECK_NEAR(d.steer_ref, pos - step, 1e-6); /* from the measurement toward the target, never outward first */
+    CHECK(out.duty[DRIVE_CH_M] * (float)cfg.duty_sign[DRIVE_CH_M] < 0.0f);
+    ticks(50); /* the reference reaches the target and stays there, behind the measurement */
+    CHECK_NEAR(d.steer_ref, pos - 0.02, 1e-6);
+    /* a target ahead while the reference trails: the reference restarts at the measurement, not behind it */
+    send(drive_msg(84, 1.0f, 1.0f, 0.3f, 150, echo_now()));
+    CHECK_NEAR(d.steer_ref, pos + step, 1e-6);
+    ticks(100);
+    CHECK(d.steer_ref > pos + 0.05f);
+    send(drive_msg(85, 0, 0, pos, 150, echo_now())); /* the target at the measurement itself */
+    CHECK_NEAR(d.steer_ref, pos, 1e-6);
+    CHECK_NEAR(out.duty[DRIVE_CH_M], 0.0, 1e-6);
+    /* a driving frame takes the same rule (the reversal of a curvature while moving) */
+    send(drive_msg(86, 1.0f, 1.0f, 0.3f, 150, echo_now()));
+    ticks(100);
+    send(drive_msg(87, 1.0f, 1.0f, -0.3f, 150, echo_now()));
+    CHECK_NEAR(d.steer_ref, pos - step, 1e-6);
+    /* a failed read on the accepting tick (axis still valid) uses the last good position */
+    send(drive_msg(88, 0, 0, 0.3f, 150, echo_now()));
+    ticks(100);
+    in.abs_fresh[0] = false;
+    tick();
+    CHECK(d.steer.valid && d.steer.bad_streak > 0);
+    send(drive_msg(89, 0, 0, pos - 0.02f, 150, echo_now()));
+    CHECK_NEAR(d.steer_ref, pos - step, 1e-6);
+    in.abs_fresh[0] = true;
+    /* per accepted frame: a stop frame then a target ahead in the same tick -- the first takes the reference to the
+       measurement, the last slews on from there (Codex ref r1 P3) */
+    send(drive_msg(90, 0, 0, 0.3f, 150, echo_now()));
+    ticks(100);
+    CHECK(d.steer_ref > pos + 0.05f);
+    link_msg two[2] = {drive_msg(91, 0, 0, pos, 150, echo_now()), drive_msg(92, 0, 0, 0.3f, 150, echo_now())};
+    tick_msgs(two, 2);
+    CHECK_EQ_U(d.last_drive_seq, 92);
+    CHECK_NEAR(d.steer_ref, pos + step, 1e-6);
+    send(drive_msg(93, 0, 0, pos - 0.02f, 150, echo_now()));
+    /* a rejected frame (an old seq) changes nothing: the reference settled on its target first */
+    ticks(30);
+    CHECK_NEAR(d.steer_ref, d.steer_target, 1e-6);
+    float kept = d.steer_ref;
+    send(drive_msg(85, 0, 0, pos + 0.3f, 150, echo_now()));
+    CHECK(d.reject_reason != DRIVE_REJECT_NONE);
+    CHECK_NEAR(d.steer_ref, kept, 1e-6);
+}
+
 static void state_report(void)
 {
     boot(0);
@@ -5797,6 +5867,7 @@ int main(void)
     config_validation();
     control_directions_and_limits();
     steer_command_margin();
+    steer_ref_never_leads_away_from_a_new_target();
     state_report();
     kth_counters_in_state();
     lift_turns_in_state();

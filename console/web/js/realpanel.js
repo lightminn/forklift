@@ -198,6 +198,22 @@ export function preconditionRows(status, rejectText = (r) => r) {
   return out;
 }
 
+// Bundle 5a (user 2026-12-06: a sparse scan is warned, not dropped): one warning row per sensor with an open sparse
+// or empty episode (real_status scan.sparse). A sparse scan still clears and marks the grid but is not offered to SLAM;
+// an empty one is no obstacle evidence, so a run of them ends in the layer's own stop. Runs on HIL too.
+const pct = (v) => `${Math.round(Number(v) * 100)} %`;
+export function scanSparseRows(status) {
+  const sparse = status && status.scan && status.scan.sparse;
+  if (!sparse || typeof sparse !== "object") return [];
+  return Object.keys(sparse).sort().map((sensor) => {
+    const s = sparse[sensor] || {};
+    const text = s.reason === "empty_scan"
+      ? `경고: ${sensor} 스캔 비어 있음 · 장애물 판정에 못 씀 (계속되면 정지)`
+      : `경고: ${sensor} 스캔 성김 · 유효 빔 ${pct(s.fraction)} (최저 ${pct(s.min_fraction)}) · 장애물 판정에는 쓰고 SLAM 에는 안 넣음`;
+    return { key: `sparse:${sensor}`, cls: "warn", text };
+  });
+}
+
 // U3c (plan 2.6): the six lines the operator checks before the pallet confirmation, or null when this run needs no
 // per-pallet confirmation (register_serial is set only on the operating run without depth). The fourth shows the lift
 // target and the sixth the C11 test pallet and mass from the record the assembly judged ("—" where it gave none).
@@ -254,6 +270,18 @@ export function bStartText(status) {
   // Codex 10b-2 impl round 4 P2: the stand moved back so the forks clear the placement range by the stopping reach
   const back = status.b_confirm && Number(status.b_confirm.stand_moved_back_m);
   if (back > 0) parts.push(`정지 지점을 ${Math.round(back * 1000)} mm 뒤로 옮겼습니다(정지 거리 여유)`);
+  // 10b-3a-ii: a C registration's nominal fork budget and fit warnings -- shown, never blocking
+  const cc = status.c_confirm;
+  if (cc && Array.isArray(cc.warnings)) {
+    const b = cc.budget || {};
+    if (cc.warnings.includes("d7_budget")) {
+      parts.push(Number.isFinite(b.need_m) && Number.isFinite(b.m_eff_m)
+        ? `명목 오차 예산 초과: 필요 ${Math.round(b.need_m * 1000)} mm > 날 여유 ${Math.round(b.m_eff_m * 1000)} mm`
+        : `명목 오차 예산을 계산하지 못했습니다(${(b.missing || []).join(", ")})`);
+    }
+    if (cc.warnings.includes("fork_fit_estimated")) parts.push("포켓 벽이 측정 전 추정값입니다");
+    if (cc.warnings.includes("fork_config_unmeasured")) parts.push("포크 날 간격이 측정 전 공칭값(19 cm)입니다");
+  }
   const p = status.b_preview;
   if (p && typeof p.hash === "string") {
     parts.push(`확인 영역 밖 새 경로 ${p.hash.slice(0, 8)} (${Array.isArray(p.poses) ? p.poses.length : 0} 점) · 확인하면 이 경로로 다시 제출됩니다`);
@@ -291,10 +319,12 @@ export function confirmRegion(registered, status, targets = null) {
   return r.region.map(Number);
 }
 
-export function regionText(region) {
+export function regionText(region, kind = null) {
   if (!region) return "";
   const [x, y, len, wid, yaw] = region;
-  return `확인할 영역(팔레트 + 띠, 지도에 주황 점선) · 중심 (${x.toFixed(2)}, ${y.toFixed(2)}) m · `
+  // 10b-3a-ii: a C registration's rectangle is its frozen C region (the pallet, its pose error and the grid's margin)
+  const what = kind === "c_region" ? "팔레트 + 자세 오차 + 격자 여유" : "팔레트 + 띠";
+  return `확인할 영역(${what}, 지도에 주황 점선) · 중심 (${x.toFixed(2)}, ${y.toFixed(2)}) m · `
     + `${len.toFixed(2)}×${wid.toFixed(2)} m · ${((yaw * 180) / Math.PI).toFixed(1)}°`;
 }
 
