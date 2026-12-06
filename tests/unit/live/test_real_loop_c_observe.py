@@ -42,11 +42,12 @@ def c_grid():
     return GridConfig(-10.0, 10.0, -10.0, 10.0, table, resolution_m=0.05, occupied_max_age_s=3.0, sensor_bound_m=0.010)
 
 
-def c_ready(r, *, fit=True):
+def c_ready(r, *, fit=True, grid=True):
     reg = b_registered(r)
     s = r.loop.recognition.s
     s.n_c, s.decision = N_C, {**s.decision, "n_c_frames": N_C}
-    r.loop.c_grid = (c_grid(), 0.25)  # 10b-3a-ii: the real layer's grid and LiDAR offset
+    if grid:  # grid=False: the one the loop took from its real layer
+        r.loop.c_grid = (c_grid(), 0.25)  # 10b-3a-ii: the real layer's grid and LiDAR offset
     if fit:
         from forklift_core.live import fork_trial as ft
 
@@ -420,10 +421,19 @@ def test_without_a_fit_the_budget_warns_d7_budget_and_the_c_still_registers():
     assert "fork_fit" in r.loop.real_status(r.now)["c_confirm"]["budget"]["missing"]
 
 
+def c_observed_rows(got):
+    """The C clusters of the newest ``recognition_observed`` record."""
+    ev = [e for e in got if e.get("t") == "recognition_observed" and e.get("stage") == "C"][-1]
+    return ev["clusters"]
+
+
 def test_blades_that_miss_the_walls_refuse_the_c_registration():
+    """The row, the observation record and the registration give the same refusal (Codex 3a-ii impl round 1 P2)."""
     from forklift_core.live import fork_trial as ft
 
     r = rig()
+    got: list = []
+    r.loop.events = got.append
     c_ready(r)
     s = r.loop.recognition.s
     s.fork_blades = ((0.18625, 0.055), (-0.18625, 0.055))  # EPAL's 0.3725 m into the outer legs
@@ -431,6 +441,9 @@ def test_blades_that_miss_the_walls_refuse_the_c_registration():
                                    reach_m=0.2, walls_provenance="estimate", fork_provenance="nominal",
                                    row_grid=(0.19, 0.045))
     c = c_candidate(r)
+    assert not c["registrable"] and c["why"] == "m_eff_negative" and not c["suggested"], c
+    (row,) = c_observed_rows(got)
+    assert not row["registrable"] and row["why"] == "m_eff_negative", row
     reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
     assert reply["reason"] == "m_eff_negative", reply
     assert r.loop.recognition.origin[PID].stage == "B"  # the targets did not move
@@ -438,12 +451,44 @@ def test_blades_that_miss_the_walls_refuse_the_c_registration():
 
 def test_without_the_layer_grid_the_c_registration_refuses_c_region_unknown():
     r = rig()
+    got: list = []
+    r.loop.events = got.append
     c_ready(r)
     r.loop.c_grid = None
     c = c_candidate(r)
+    assert not c["registrable"] and c["why"] == "c_region_unknown", c
+    (row,) = c_observed_rows(got)
+    assert not row["registrable"] and row["why"] == "c_region_unknown", row
     reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
     assert reply["reason"] == "c_region_unknown", reply
     assert r.loop.recognition.origin[PID].stage == "B"
+
+
+def test_a_registrable_c_row_turns_refused_when_the_grid_goes():
+    """The row is judged now, not at the observation: the same preflight as the registration's."""
+    r = rig()
+    c_ready(r)
+    c = c_candidate(r)
+    assert c["registrable"] and c["why"] is None, c
+    r.loop.c_grid = None
+    (c2,) = [x for x in status(r)["candidates"] if x["stage"] == "C"]
+    assert not c2["registrable"] and c2["why"] == "c_region_unknown"
+
+
+def test_the_c_region_is_drawn_for_the_grid_the_real_layer_gives():
+    """Codex 3a-ii impl round 1 P3: the loop's own grid (the real layer's GridConfig and its LiDAR offsets), not one
+    a test injects."""
+    r = rig(rig_kw={"real_layer": True})
+    lay = r.loop.real_layer
+    assert r.loop.c_grid is not None and r.loop.c_grid[0] is lay.grid_config
+    c_ready(r, grid=False)
+    c = c_candidate(r)
+    assert c["registrable"], c
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack", reply
+    frozen = r.loop.recognition.registration.extra["c_region"]
+    assert frozen["sized_for"]["age_s"] == pytest.approx(lay.grid_config.occupied_max_age_s)
+    assert frozen["raster"]["margin_m"] > 0.0 and reply["region"] == frozen["rect"]
 
 
 def test_the_region_stays_frozen_under_a_later_correction():

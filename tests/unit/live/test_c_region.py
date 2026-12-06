@@ -59,16 +59,28 @@ def test_recognition_term_carried_into_the_face_axes_is_never_smaller():
     assert along == pytest.approx(0.015 * math.cos(t) + 0.010 * math.sin(t))
 
 
-def test_drift_components_are_in_the_face_axes():
+def test_drift_components_are_in_the_registered_face_axes():
     face = (2.0, 0.0, 0.0)
     a = (0.0, 0.0, 0.0)
     b = (0.003, 0.007, math.radians(0.2))  # map <- odom moved
     lat, along, yaw = cr.drift_term(face, a, b)
     fa = cr.compose(a, face)
     fb = cr.compose(b, face)
+    c, s = math.cos(fb[2]), math.sin(fb[2])
+    dx, dy = fb[0] - fa[0], fb[1] - fa[1]
     assert yaw == pytest.approx(math.radians(0.2))
-    assert along == pytest.approx(abs(fb[0] - fa[0]))
-    assert lat == pytest.approx(abs(fb[1] - fa[1]))
+    assert along == pytest.approx(abs(c * dx + s * dy))
+    assert lat == pytest.approx(abs(-s * dx + c * dy))
+
+
+def test_drift_is_projected_signed_onto_the_registration_axes():
+    """Codex 3a-ii impl round 1 P2: 80 mm along the observed face's axis under a 10 deg correction is 13.9 mm lateral
+    in the registered face's axes, where the region is drawn -- not the 0 mm of the observation's axes."""
+    lat, along, yaw = cr.drift_term((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.08, 0.0, math.radians(10.0)))
+    assert lat == pytest.approx(0.08 * math.sin(math.radians(10.0)))
+    assert lat == pytest.approx(0.0139, abs=5e-5)
+    assert along == pytest.approx(0.08 * math.cos(math.radians(10.0)))
+    assert yaw == pytest.approx(math.radians(10.0))
 
 
 # --- the pose part of the region -------------------------------------------------------------------------------------
@@ -118,8 +130,10 @@ def test_pose_error_floors_the_drift_at_the_design_allowance():
 
 
 # --- the raster margin -----------------------------------------------------------------------------------------------
-def grid_config(res=0.05, model="const"):
-    table = AgeErrorTable((0.0, 1.0, 3.0), (0.005, 0.010, 0.020), (0.001, 0.002, 0.004))
+def grid_config(res=0.05, model="const", *, tiny=False):
+    # tiny: odometry errors small enough that the radius found from the truth stays short of an A2 step
+    table = (AgeErrorTable((0.0, 1.0, 3.0), (0.0002, 0.0003, 0.0005), (0.00001, 0.00001, 0.00002)) if tiny
+             else AgeErrorTable((0.0, 1.0, 3.0), (0.005, 0.010, 0.020), (0.001, 0.002, 0.004)))
     return GridConfig(-4.0, 4.0, -4.0, 4.0, table, resolution_m=res, max_mark_m=6.0, max_clear_m=6.0,
                       occupied_max_age_s=3.0, sensor_bound_m=0.010, range_bound_model=model)
 
@@ -131,11 +145,46 @@ def test_raster_margin_is_the_hits_displacement_plus_the_farthest_marked_corner(
     m = raster_margin_m(cfg, rho_m=1.5, range_m=1.8)
     # evaluated at the measured hit, which is r farther out (Codex plan round 2 P2): never smaller than at the truth
     r = g.radius_m(3.0, 1.5 + m["radius_m"], sensor=False) + float(cfg.sensor_bound_at(np.array(1.8 + m["radius_m"])))
-    assert m["radius_m"] >= r0 and m["radius_m"] == pytest.approx(r, abs=1e-9)
+    # the search's step bounds the gap above the last consistent read (impl round 1 P2)
+    assert m["radius_m"] >= r0 and r - 1e-9 <= m["radius_m"] <= r + cr.RANGE_STEP_M
     level = math.ceil(m["radius_m"] / (cfg.resolution_m / 4)) * (cfg.resolution_m / 4)
     assert m["level_m"] == pytest.approx(level)
     assert m["margin_m"] == pytest.approx(m["radius_m"] + m["far_m"])
     assert m["far_m"] >= level + math.sqrt(2) * cfg.resolution_m - 1e-12
+
+
+def test_raster_margin_takes_the_farthest_measured_hit_the_bound_allows():
+    """Codex 3a-ii impl round 1 P2: under a2_spec a hit of a 2.83 m outline may be read at 2.92 m (0.09 m long is within
+    the bound ``_marks`` gives a 2.92 m hit), whose radius is a step larger than the fixed point found from the truth.
+    The margin bounds the largest radius of every measured range the grid's own bound is consistent with."""
+    cfg = grid_config(model="a2_spec", tiny=True)
+    rho, rng = 2.63, 2.83
+    e, psi = cfg.error.at(cfg.occupied_max_age_s)
+
+    def radius(x):
+        return e + 2 * (rho + x) * math.sin(psi / 2) + float(cfg.sensor_bound_at(np.array(rng + x)))
+
+    assert 0.09 <= float(cfg.sensor_bound_at(np.array(2.92)))
+    r = radius(0.0)
+    for _ in range(20):
+        r = radius(r)
+    assert r < 0.05 < radius(0.09)  # the fixed point from the truth stays on the short side of the step
+    m = raster_margin_m(cfg, rho_m=rho, range_m=rng)
+    assert m["radius_m"] >= radius(0.09)
+    xs = np.arange(0.0, 1.0, 1e-4)
+    worst = max(radius(x) for x in xs if x <= radius(x))
+    assert m["radius_m"] >= worst - 1e-12
+    assert m["radius_m"] <= worst + 2e-3  # not loose by more than the search step
+    level = math.ceil(m["radius_m"] / (cfg.resolution_m / 4)) * (cfg.resolution_m / 4)
+    assert m["level_m"] == pytest.approx(level) and m["margin_m"] == pytest.approx(m["radius_m"] + m["far_m"])
+
+
+def test_raster_margin_past_the_marking_range_stops_at_the_last_marked_hit():
+    cfg = grid_config(model="a2_spec")  # max_mark_m 6.0: a hit read beyond it marks nothing
+    e, psi = cfg.error.at(cfg.occupied_max_age_s)
+    m = raster_margin_m(cfg, rho_m=5.9, range_m=5.95)
+    top = e + 2 * (5.9 + 0.05) * math.sin(psi / 2) + float(cfg.sensor_bound_at(np.array(6.0)))
+    assert m["radius_m"] <= top + 1e-3
 
 
 @dataclass
@@ -156,10 +205,20 @@ def outline_points(face, n_depth=13, n_width=17):
     return [(x + c * u - s * v, y + s * u + c * v) for u, v in pts]
 
 
-def marked_by_production(cfg, rear, laser_in_rear, truths, rs, age):
+def longest_read(cfg, true_r, step=1e-4):
+    """The longest range a hit at ``true_r`` may be read at that the grid's bound at the read range still covers
+    (Codex 3a-ii impl round 1 P2: not the fixed point reached from the truth, which stops on the short side of an A2
+    step)."""
+    xs = np.arange(0.0, 0.5, step)
+    ok = xs[xs <= cfg.sensor_bound_at(true_r + xs)]
+    return true_r + float(ok.max())
+
+
+def marked_by_production(cfg, rear, laser_in_rear, truths, rs, age, *, longest=False):
     """The grid's own ``_marks`` and ``_mark_disks`` for hits of ``truths`` seen from ``rear`` with the worst errors the
     radius allows: the odometry placing the laser off by ``e + 2 rho sin(psi/2)`` across the beam and the range read
-    long by the bound at the measured range (both push the hit outward)."""
+    long by the bound at the measured range (both push the hit outward); ``longest``: read as long as that bound
+    allows across its steps."""
     g = ObstacleGrid(cfg)
     e, psi = cfg.error.at(age)
     lx, ly, lyaw = cr.compose(rear, laser_in_rear)
@@ -170,6 +229,8 @@ def marked_by_production(cfg, rear, laser_in_rear, truths, rs, age):
         meas = true_r
         for _ in range(20):  # the bound at the measured range (it steps with range under a2_spec)
             meas = true_r + float(cfg.sensor_bound_at(np.array(meas)))
+        if longest:
+            meas = longest_read(cfg, true_r)
         rho = math.hypot(tx - rear[0], ty - rear[1]) + (meas - true_r)
         odo = e + 2 * rho * math.sin(psi / 2)
         side = rs.choice((-1.0, 1.0))
@@ -182,13 +243,16 @@ def marked_by_production(cfg, rear, laser_in_rear, truths, rs, age):
     return state
 
 
-@pytest.mark.parametrize("model,true_range", [("const", 2.2), ("a2_spec", 2.6), ("a2_spec", 2.88), ("a2_spec", 4.9)])
+@pytest.mark.parametrize("longest", [False, True])
+@pytest.mark.parametrize("model,true_range,tiny", [("const", 2.2, False), ("a2_spec", 2.6, False),
+                                                   ("a2_spec", 2.88, False), ("a2_spec", 4.9, False),
+                                                   ("a2_spec", 2.53, True), ("a2_spec", 2.83, True)])
 @pytest.mark.parametrize("yaw", [0.0, 0.37, 0.785])
-def test_every_cell_the_grid_marks_for_the_outline_lies_inside_the_region(model, true_range, yaw):
+def test_every_cell_the_grid_marks_for_the_outline_lies_inside_the_region(model, true_range, tiny, yaw, longest):
     """The production marker on hits of the true outline pushed outward by the worst range and odometry errors, at the
     oldest kept age, across the A2 bound's range steps (Codex plan round 2 P2): every OCCUPIED cell is wholly inside
     the region under ``exempt_region``'s four-corner rule."""
-    cfg = grid_config(model=model)
+    cfg = grid_config(model=model, tiny=tiny)
     face = (0.013, -0.024, yaw)  # off the cell grid
     rear = (-true_range * math.cos(yaw) - 0.2, -true_range * math.sin(yaw), yaw)  # looking at the face
     laser_in_rear = (0.2, 0.0, 0.0)
@@ -199,7 +263,8 @@ def test_every_cell_the_grid_marks_for_the_outline_lies_inside_the_region(model,
     m = raster_margin_m(cfg, rho_m=far, range_m=far_range)
     outline = cr.pose_rect(face, DEPTH, WIDTH, lateral_m=0.0, along_m=0.0, yaw_rad=0.0, pad_m=0.0)
     region = cr.grow(outline, m["margin_m"])
-    state = marked_by_production(cfg, rear, laser_in_rear, truths, np.random.default_rng(7), cfg.occupied_max_age_s)
+    state = marked_by_production(cfg, rear, laser_in_rear, truths, np.random.default_rng(7), cfg.occupied_max_age_s,
+                                 longest=longest)
     assert (state == OCCUPIED).any()
     out = exempt_region(Snap(cfg.resolution_m, cfg.x_min_m, cfg.y_min_m, state, np.zeros(cfg.shape), 0.0), region)
     assert not (out.state == OCCUPIED).any()

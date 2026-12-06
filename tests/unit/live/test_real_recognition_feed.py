@@ -306,6 +306,9 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed(opera
                             config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
                             rear_offset_m=REAR, clock=lambda: box["r"].now,
                             worker=rec.SyncWorker(read=feed.make_read(mount)))
+    # 10b-3a-ii (Codex impl round 1 P3): the setup the feed builds carries the nominal fit it computes
+    want_fit, want_blades = feed.nominal_fork_fit(spec)
+    assert made.setup.fork_fit == want_fit and made.setup.fork_blades == want_blades and want_fit is not None
     r = Rig(real_requests=True, recognition=made.setup, operating=operating, **({"no_depth": True} if operating else {}))
     box["r"] = r
     r.start()

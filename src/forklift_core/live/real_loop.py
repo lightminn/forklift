@@ -563,6 +563,7 @@ class RealLoop:
 
             self.recognition = Recognition(recognition, session=f"run-{int(start_ns)}", approved=True,
                                            emit=self._emit, evidence_pending=bool(operating))
+            self.recognition.c_preflight = self._c_region_why  # 10b-3a-ii: a C row shows the region check too
             # Codex 10b-1 round 1 P1-1: a submit is classified by the origin it was sent under, before it is queued
             link.a.submit_admit = self._submit_admit
         # U3c (Codex round 2 P1): every still span (standing, continuous odometry, fresh SLAM) gets a number; the

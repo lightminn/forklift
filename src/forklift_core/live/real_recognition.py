@@ -164,6 +164,9 @@ class Recognition:
         # and every invalidation bumps the generation and drops it
         self.handoff: dict | None = None
         self.handoff_gen = 0
+        # 10b-3a-ii (Codex impl round 1 P2): the loop's own C region check (``RealLoop._c_region_why``), so a C row is
+        # shown registrable only when the loop would freeze its region; None: the recognition side's checks alone
+        self.c_preflight: Callable | None = None
         self._boundary: Any = _UNSEEN  # the console lease the table was made under (Codex 10b-1 round 1 P2-5)
 
     # --- the tick ------------------------------------------------------------------------------------------------
@@ -296,6 +299,8 @@ class Recognition:
             ranks = rw.b_ranked(res, corr) if res.frozen.stage == "B" else {}
             for c in res.candidates:
                 gate = rw.b_gate(c, res, corr) if c.stage == "B" else rw.c_gate(c)
+                if gate is None and committed and c.stage == "C":
+                    gate = self.c_why(c, res, view)  # the registration's own C preflight (impl round 1 P2)
                 rank, sug = ranks.get(c.candidate_id, (c.rank, False))
                 clusters.append({"candidate_id": c.candidate_id if committed else None,
                                  "face_map": [float(v) for v in rw.compose(corr, c.face_odom)],
@@ -511,6 +516,19 @@ class Recognition:
             return "c_region_unknown"  # the outline the region is drawn around
         return None
 
+    def c_why(self, cand, res, view: View) -> str | None:
+        """10b-3a-ii (Codex impl round 1 P2): the C registration's preflight as the row, the observation record and the
+        registration all judge it -- ``c_register_why`` and the loop's region check on the same inputs. The
+        registration runs the loop's check again before the targets move."""
+        first = self.c_register_why(view)
+        if first is not None or self.c_preflight is None:
+            return first
+        try:
+            inputs = self.c_register_inputs(cand, res, view)
+        except ValueError:
+            return "c_region_unknown"
+        return self.c_preflight(inputs)
+
     def c_register_inputs(self, cand, res, view: View) -> dict:
         """10b-3a-ii: what a C registration freezes besides its pose, from the recognition side (after
         ``c_register_why``) -- the face in the map, the recognition and drift terms in the face's axes, the pose error
@@ -570,8 +588,11 @@ class Recognition:
         if stale is not None:
             return stale
         # the pick gates on the very pallet centre to be registered (the frozen face projected now) and the
-        # registration blockage of its members (plan 2026-12-05 1); C: a blocked read of its face (10b-3a)
-        return rw.b_gate(cand, res, view.correction) if cand.stage == "B" else rw.c_gate(cand)
+        # registration blockage of its members (plan 2026-12-05 1); C: a blocked read of its face (10b-3a), then the
+        # registration's own region and fit preflight (10b-3a-ii, Codex impl round 1 P2)
+        if cand.stage == "B":
+            return rw.b_gate(cand, res, view.correction)
+        return rw.c_gate(cand) or self.c_why(cand, res, view)
 
     def currency(self, cand, res, view: View, *, stop: bool = True) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the

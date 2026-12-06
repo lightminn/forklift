@@ -506,8 +506,9 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   tool's `estimated_walls_cm` calls the same function), provenance `estimate` until 9-2 brings measured walls. Its
   `fit_warnings` ride the C registration. A fit whose blades miss the walls refuses the C register (`m_eff_negative`).
 - **Nominal budget (`c_region.c_budget`).** Recognition = the vote spread or the decision's spread limits, whichever is
-  wider, carried into the chosen face's axes; drift = the face's per-component projection change between the
-  observation's correction and the register's; tracker = the approach tracker's arrival tolerances (8 mm, 0.02 rad)
+  wider, carried into the chosen face's axes; drift = the face's signed displacement between the observation's
+  correction and the register's, projected onto the registered face's axes before the magnitudes (Codex 3a-ii impl
+  round 1 P2); tracker = the approach tracker's arrival tolerances (8 mm, 0.02 rad)
   and B's stop error. At the front-face plane, budget = recognition lateral + drift lateral + tracker lateral +
   `d_start` x tan(tracker yaw), `d_start` = axle to tip + approach gap + the along errors (Codex 3a-ii plan P2: the
   rear axle's yaw carried to the face); the depth-line yaw = tracker + recognition + drift yaw; the reach is
@@ -517,14 +518,18 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - Pose part: the outline's corners for every face pose within the recognition term plus the drift floored at the
     design's allowance (10 mm, 0.5°), the yaw pivoting on the face (Codex 3a-ii plan P2), enclosed in the registered
     axes.
-  - Raster part: `c_region.raster_margin_m` (reading the grid's own `_reach_offsets`) -- the placement radius at the oldest kept age evaluated at the
-    *measured* hit (rho and range grown by the radius until it settles: the A2 bound steps with range), plus the
-    farthest corner of the cells `_mark_disks` marks; rho = the handoff rear to the outline's far corner + the
+  - Raster part: `c_region.raster_margin_m` (reading the grid's own `_reach_offsets`) -- the largest placement
+    radius at the oldest kept age of any *measured* hit the grid's bound is consistent with (read `x` long while
+    `x <= r(rho + x, range + x)`, up to `max_mark_m`, searched every 1 mm: a longer read past an A2 step has a step
+    larger radius; Codex 3a-ii impl round 1 P2), plus the farthest corner of the cells `_mark_disks` marks; rho = the handoff rear to the outline's far corner + the
     operating speed cap x `occupied_max_age_s`, range = rho + the LiDAR offset (Codex 3a-ii plan rounds 1-2 P2).
   - Frozen with `register_serial`: the rectangle, the pose part, the pose error, the allowance, the correction,
     the raster margin and what it was sized for (`sized_for`). For a C registration the loop's registration region
     *is* `c_region` -- drawn, confirmed, bound (`operator_start.binding.region`) and acknowledged as one rectangle,
     never `d5_region(pose)`. No layer grid, no deck width: `c_region_unknown`.
+  - The same preflight (`m_eff_negative`, `c_region_unknown`, the loop's region check) on the candidate row, the
+    observation record and the registration, the loop's check run again before the targets move (Codex 3a-ii impl
+    round 1 P2).
   - Shown: `real_status.register_region` (`kind: c_region`) and `real_status.c_confirm` (region, budget, warnings).
 - **No C planner here; C submit still refused** (Codex 3a-ii plan check). The C planning branch (handoff start,
   alignment straight, pushed-back approach end, blade corners, the C grid) is all 10b-3b's, so running the A planner
@@ -810,3 +815,4 @@ runs29 for each PR (shared simulator boundary).
 | Lead 2026-12-06 (pocket walls) | User decision (b): photo/estimate walls first, replaced by the team's tape values; C inserts on the estimate with `fork_fit_estimated` and the 0.06 m/s cap. | 7a: estimated walls in `ESTIMATES_CM` with basis and photo, `nominal_result` / `fit_warnings`, `m_eff_negative` still refuses; ceiling (11 b) not readable from the photos. |
 | Codex 3a-ii plan check | Defer the planner to 3b. P2: the budget lacks the rear-axle yaw carried to the face; the region's yaw pivots on the face and the spread is in B's window axes; reserve the correction allowance; the raster margin must include the hit's own displacement and use the production radius; one rectangle for C everywhere. | Planner deferred; `d_start` x tan(tracker yaw); face-pivot corner bound in the face's axes; 10 mm / 0.5° floor frozen; `raster_margin_m` from the grid code; `c_region` as the registration region. |
 | Codex 3a-ii plan round 2 | P2: the radius is taken at the measured hit (A2 step); the scan-pose bound needs an enforced speed, not the insertion cap; containment alone does not enforce the allowance. | Radius at rho + r, range + r until it settles, tested through `_marks` across the steps; rho with the operating cap and `sized_for` checked in 3b against the snapshot's own scans; 3b's check compares the correction against the frozen allowance separately. |
+| Codex 3a-ii impl round 1 | P2: C rows shown registrable that the server refuses; drift in the observation's axes, the region in the registration's; the fixed point from the truth stops short of an A2 step. P3: tests bypass the setup wiring. | `Recognition.c_why` (+ the loop's `_c_region_why` as `c_preflight`) on the row, the record and the register; signed drift on the registered axes (80 mm / 10° → 13.9 mm test); the largest consistent read searched up to `max_mark_m` (2.83 m / 2.92 m test, `_marks` with the longest read); `build_setup`'s fit asserted, one C registration on the real layer's grid. |

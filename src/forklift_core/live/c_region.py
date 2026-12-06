@@ -32,6 +32,7 @@ TRACKER_LATERAL_M = 0.008
 TRACKER_YAW_RAD = 0.02
 YAW_STEPS = 41                           # the face yaw sampled over its error (a corner is not monotonic in yaw)
 PAD_M = 1e-4                             # what the sampling may miss, at a few degrees of yaw: far below this
+RANGE_STEP_M = 1e-3                      # the measured ranges searched for the raster radius (the bound's own error)
 
 
 def _wrap(a: float) -> float:
@@ -58,9 +59,11 @@ def recognition_term(spread, decision: dict, *, axes_turn_rad: float) -> tuple:
 
 
 def drift_term(face_odom, corr_a, corr_b) -> tuple:
-    """(lateral, along, yaw rad) the face moved between two corrections, in the face's axes under ``corr_a``."""
+    """(lateral, along, yaw rad) the face moved between two corrections (``corr_a`` the observation's, ``corr_b`` the
+    registration's): the signed displacement projected onto the face's axes under ``corr_b`` -- the registered axes
+    the region and the budget are drawn in -- before the magnitudes are taken (Codex 3a-ii impl round 1 P2)."""
     fa, fb = compose(corr_a, face_odom), compose(corr_b, face_odom)
-    c, s = math.cos(fa[2]), math.sin(fa[2])
+    c, s = math.cos(fb[2]), math.sin(fb[2])
     dx, dy = fb[0] - fa[0], fb[1] - fa[1]
     return abs(-s * dx + c * dy), abs(c * dx + s * dy), abs(_wrap(fb[2] - fa[2]))
 
@@ -105,9 +108,12 @@ def raster_margin_m(config, *, rho_m: float, range_m: float) -> dict:
     """How far beyond an object's true outline the obstacle grid (``config``: its ``GridConfig``) can mark OCCUPIED,
     for a hit ``rho_m`` from the rear axle and ``range_m`` from the laser (both of the true point) at the oldest age a
     hit is kept (``occupied_max_age_s``). The placement radius ``r`` is ``ObstacleGrid._marks``' own (the odometry
-    bound plus ``2 rho sin(psi/2)`` plus ``sensor_bound_at`` once) and it moves the measured hit off the truth; since
-    ``_marks`` evaluates it at the *measured* hit, ``r`` is taken at ``rho + r`` and ``range + r`` until it stops
-    growing (the A2 bound steps with range; Codex 3a-ii plan round 2 P2). ``_mark_disks`` rounds ``r`` up to a quarter
+    bound plus ``2 rho sin(psi/2)`` plus ``sensor_bound_at`` once), evaluated at the *measured* hit, and the grid takes
+    the truth to lie within it: a hit read ``x`` long is consistent while ``x <= r(rho + x, range + x)``. ``r`` is the
+    largest radius of any consistent read up to ``max_mark_m`` (Codex 3a-ii plan round 2 P2, impl round 1 P2: a fixed
+    point reached from the truth stops on the short side of an A2 step, while a longer read the bound still covers has
+    a step larger radius), searched every ``RANGE_STEP_M`` with the gap above the last consistent step bounded by the
+    next step itself. ``_mark_disks`` rounds ``r`` up to a quarter
     cell and marks every cell ``_reach_offsets`` names -- the farthest corner of those cells from a hit anywhere in its
     own cell is ``far_m``. The margin is ``r + far_m``: a rectangle grown by it holds every cell the grid marks for
     that object, under the exemption's all-four-corners rule (design 5.3; Codex plan check P2). The grid's code is
@@ -120,17 +126,12 @@ def raster_margin_m(config, *, rho_m: float, range_m: float) -> dict:
         raise ValueError("occupied_max_age_s is past the age table")
     e, psi = bound
 
-    def radius(extra: float) -> float:
-        return e + 2 * (rho + extra) * math.sin(psi / 2) + float(config.sensor_bound_at(np.array(rng + extra)))
-
-    r = radius(0.0)
-    for _ in range(16):  # monotone in the displacement; a step of the range bound settles in a few rounds
-        nxt = radius(r)
-        if nxt <= r + 1e-12:
-            break
-        r = nxt
-    else:
-        raise ValueError("raster radius does not settle")
+    top = max(0.0, float(config.max_mark_m) - rng)  # a read past max_mark_m marks nothing
+    xs = np.append(np.arange(0.0, top, RANGE_STEP_M), top)
+    rs = e + 2 * (rho + xs) * math.sin(psi / 2) + np.asarray(config.sensor_bound_at(rng + xs), dtype=float)
+    k = int(np.flatnonzero(xs <= rs + 1e-12)[-1])  # x = 0 is always consistent
+    # the radius is monotone in x: a consistent read between xs[k] and xs[k+1] has a radius under xs[k+1]
+    r = float(rs[k]) if k == len(xs) - 1 else max(float(rs[k]), float(xs[k + 1]))
     res = config.resolution_m
     level = math.ceil(r / (res / 4)) * (res / 4)
     offsets = _reach_offsets(level / res)
@@ -188,5 +189,6 @@ def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, tar
             "warnings": [] if fits else ["d7_budget"]}
 
 
-__all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "TRACKER_LATERAL_M", "TRACKER_YAW_RAD", "c_budget", "compose", "drift_term", "far_corner_m",
-           "grow", "pose_error", "pose_rect", "raster_margin_m", "recognition_term"]
+__all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "RANGE_STEP_M", "TRACKER_LATERAL_M",
+           "TRACKER_YAW_RAD", "c_budget", "compose", "drift_term", "far_corner_m", "grow", "pose_error", "pose_rect",
+           "raster_margin_m", "recognition_term"]
