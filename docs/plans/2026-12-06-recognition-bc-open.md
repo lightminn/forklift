@@ -611,9 +611,11 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - The end keeps the command-settle and stand wait of `_real_insert_end` and adds the gates on the pose relative to
     `face_odom`.
   - Arrival yaw (design 11판 5.3): the approach tracker's yaw tolerance on the real truck is min(0.02 rad, room) with
-    room = D7's `arrival_yaw_room_rad` - `e_rel` (C subtracts the odometry term, not `slam_heading_deg`). A room that
-    is None or <= 0 gives `d7_budget` and the default 0.02 rad; a nominal `e_rel` makes the room nominal
-    (`c_odom_terms_nominal`).
+    room = D7's `arrival_yaw_room_rad` - `e_rel` (C subtracts the odometry term, not `slam_heading_deg`), only when
+    `e_rel` is measured. With a nominal `e_rel` the tolerance stays 0.02 rad and the nominal room is a warning
+    (`d7_budget`, `c_odom_terms_nominal`): a nominal value never narrows the arrival so far that the tracker ends the
+    mission before the physical transition check (round 3 P2-3, `path_tracking.py` 598). A room that is None or <= 0
+    gives `d7_budget` and the default 0.02 rad.
 - **Opening C.** C and C_reverse submits open, with `evidence_pending`.
 
 #### 3b slices and rules (lead instruction 2026-12-06)
@@ -660,8 +662,11 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
   - **The check.** C's D5 check is always the bypass form with the frozen `c_region` as its region (the rectangle the
     C confirmation bound, 3a-ii), whether or not a depth source exists: C does not run the depth pocket check in this
     plan (its internal region is not `c_region`). The C confirmation is the operator's acknowledgement of that
-    region, so a C mission sets the core's bypass for its own D5 itself; no separate bypass toggle is needed and C
-    never waits for a first depth frame (P2-4).
+    region, so no separate bypass toggle is needed and C never waits for a first depth frame (P2-4). The loop decides
+    a C mission's bypass from the consumed C confirmation and the mission ID (not the session toggle, which
+    `_apply_bypass` rewrites every tick) and feeds it to the check's creation, to `_speed_cap`'s D5-bypass output cap
+    (0.06 m/s) and to the record (round 3 P2-2); a test starts C with the session toggle off and an insert speed
+    above 0.06 m/s set, and sees the sends capped.
   - **When the exemption opens (P1-1).** At the first-frame stand the check is registered **without** setting the
     layer exemption: the C approach, straight included, runs on the full grid. The exemption opens at the transition
     after the `c_region` check passes, with the wheels held at zero until the snapshot with the new exemption serial
@@ -677,16 +682,22 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
     (new argument `stage_occupancy`, a dict of stage name to grid; None keeps today's behaviour for A and B).
     Adoption needs the whole plan, as A. The approach gap is max(physical gap, grid gap: the raster margin plus the
     stop arc), moved back and re-planned when either is short (design 11판 5.3).
-  - **`sized_for` (P2-3).** The transition and first-write checks bound the contributing scans by the loop's pose
-    history over the snapshot's occupied window (`occupied_max_age_s` back from the snapshot time): every rear pose in
-    it gives the rho the raster margin is checked against; no new layer metadata.
+  - **`sized_for` (P2-3; round 3 P2-1).** The layer job of a C mission returns the raw `GridSnapshot` itself (not an
+    occupancy: `exempt_region` needs its `state` and `free_stamp`) and the bound of the scans placed in it: the
+    largest rear-to-far-corner distance of their rear poses as the worker projects them with the snapshot's
+    correction, and their largest age. The approach grid, the insert grid (`exempt_region(c_region)` on that same
+    snapshot) and the `sized_for` check all come from that one result; a scan whose pose the worker cannot give makes
+    the check fail (`c_region_unknown`), never a guess.
 - **Refusal inputs (Codex round 1 P2-5, round 2 P2-5).** The fork fit is an accepted input whether measured or
   nominal (lead: a nominal fit runs with `fork_trial_nominal`, and nominal blades missing the walls still refuse
   `m_eff_negative`, as 3a-ii). The unmeasured **odometry** terms (`e_rel`, `Δψ_cmd`, `e_lat`, `e_along`) and a nominal
-  depth widen only the warning budget: `lateral_fits` refuses on the measured relative pose plus the physical motion
-  bound of the current and candidate output over the send window (`_possible_motion()`: speed x (command life +
-  measurement delay + stop), as B's sweep), with the yaw interval widened only by measured terms; the same call with
-  the nominal odometry terms gives `d7_budget`. `past_forward_limit` refuses only against a measured usable depth
+  depth widen only the warning budget: `lateral_fits` and `insert_yaw_bound` refuse on the measured relative pose
+  plus the stopping envelope of the residual output and the candidate DRIVE from the measurement to the command's
+  expiry and stop -- the blade corners' lateral move and the yaw change over the mechanical steering range, built as
+  B's transmit sweep is (`real_loop.py` ~1815, the candidate's booked speed included; round 3 P1) -- and, with a
+  measured usable depth, the reach over that envelope; the yaw interval is widened only by measured terms; the same
+  call with the nominal odometry terms gives `d7_budget`. Tests at the first byte and at a later piece: the current
+  pose passes but the candidate's stopping envelope crosses the gap, and the piece is not sent. `past_forward_limit` refuses only against a measured usable depth
   and warns (`depth_estimated`) against the nominal one. Nominal `e_along` moves the planned approach end (a
   geometry input, never a refusal); a test changes it and sees only the end move.
 - **Insert end (Codex round 1 P3).** C keeps `_real_insert_end`'s settle and stand; after it, a pose off the path end
@@ -707,9 +718,13 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
 - **3b-1 (core and planner; the C submit stays refused, rig tests only).**
   1. `mission_kind` "C" (and C_reverse) in `start_known_pallet_mission`; a `c_mission_request` asking
      `plan_transport` with the C geometry: the registered spec's deck depth and width, `alignment_straight_m` 0.50 m
-     (0.30 m floor when the hold would pass, then `hold_budget`), `approach_gap_m` = max(0.10, recognition along +
-     drift along + `e_along` + stop error).
-  2. Grids: as A's split above (no new `plan_transport` argument).
+     (0.30 m floor when the hold would pass, then `hold_budget`), `approach_gap_m` = the final gap rule of "Grids"
+     above: max(physical gap = max(0.10, recognition along + drift along + `e_along` + stop error), grid gap = raster
+     margin + stop arc). A plan that fails only because of the nominal `e_along` is planned again with the measured
+     terms alone and carries `c_odom_terms_nominal` (Codex round 3 P2-3); a test sets `e_along` at that boundary.
+  2. Grids: the per-stage grids of "Grids" above through `plan_transport`'s new `stage_occupancy` (None keeps A
+     and B as today). The extract regression keeps a separate object outside `pose_rect` and inside the `c_region`
+     band.
   3. Adoption (`_c_adoption_refusal`): `c_fork_clearance`, the independent `FitResult` reach (`past_forward_limit`,
      `depth_unknown` only without a nominal depth), and the warnings `depth_estimated`, `hold_budget`, `case_reverse_unapproved`, `support_short_predicted`,
      `c_odom_terms_nominal`, `d7_budget` (arrival yaw room missing: default 0.02 rad).
@@ -961,3 +976,4 @@ runs29 for each PR (shared simulator boundary).
 | Lead 2026-12-06 (3b) | Classification of five more gates. | `c_fork_clearance`, `past_forward_limit` refuse; `short_of_lift_minimum` warns as A (P5b 19판; Codex noted the 150 mm floor is a conservative proxy, not a proven tip); `depth_unknown` only without a nominal depth (`depth_estimated` + 0.06 m/s); hold expiry: stop, relocalize, same C at most twice. |
 | Codex 3b plan round 1 | P1: C without `pocket["check"]` skips the residual-output check; P2: A-only start guards; the planning grid already suppresses the target; per-stage grids; approach gap lacks raster and stop margins; nominal odometry values decide refusals; C full-transport HIL input; P3: 11판 contract changes, `pose_out_of_range`. | C runs A's D5 path with `c_region` as the check's region and A's grid split (no new planner argument); refusals on measured values only, nominal terms warn; gap = max(physical, grid) re-planned; A-only start guards, C handoff with `D5_STILL`; HIL recognition fixture; a per-piece C insert write check; `insert_end_off_target` warning. |
 | Codex 3b plan round 2 | P1: the exemption opened at the first-frame stand clears new occupancy on the C approach; a hold expiry after the transition cannot end with cargo free; P2: the retry needs its own start record; the C band leaks into extract; hit suppression vs raster exemption differ; depth-check coverage and the bypass toggle; the send window's motion; P3: stale lines, arrival yaw room. | Check registered at the stand, exemption opened at the transition after the `c_region` check with a zero-speed wait; hold judged before the transition (`cancelled`), after it the field recovery; retry moved to 3b-3 with its own record; per-stage grids (raw raster / raster with `exempt_region(c_region)` / `pose_rect`-suppressed for extract on); C always the bypass form with `c_region`, set by the C mission itself; `_possible_motion()` in the refusal; stale lines fixed, min(0.02, room - `e_rel`). |
+| Codex 3b plan round 3 | P1: `_possible_motion()` and the current yaw do not bound the send window (the candidate DRIVE and steering); P2: the tick pose history is no `sized_for` bound and occupancy loses what `exempt_region` needs; the C bypass is rewritten every tick and misses the 0.06 m/s cap; a nominal `e_rel` narrows the arrival into a tracker end; P3: stale 3b-1 items. | Stopping envelope of residual + candidate output as B's transmit sweep, in `lateral_fits`, `insert_yaw_bound` and the reach; the C layer job returns the raw `GridSnapshot` and its placed scans' pose/age bound; C bypass from the consumed C confirmation and mission ID, fed to the check, `_speed_cap` and the record; arrival narrowed only by a measured `e_rel`, a nominal-only planning failure re-planned on measured terms; 3b-1 items point at the per-stage grids and the final gap rule. |
