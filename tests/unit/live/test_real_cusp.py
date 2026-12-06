@@ -149,3 +149,138 @@ def test_a_cusp_pending_is_published_even_while_the_obstacle_layer_holds():
     m, trk = RealCuspMonitor(), Trk(remaining=0.004)
     m.note_obstacle(True)
     assert tick(m, 1.0, trk, pending()).hold and m.stop["reason"] == "cusp_pending"
+
+
+# --- transport plan PR-b 4+0: the branch order with stop replans on (``replan_phases``) ----------------------------
+REPLAN = ("transport", "return_home")
+
+
+def off(remaining=0.2, cusp=True, failure="cross_track", off_path=True, status="failed"):
+    return TrackingCommand(0.0, 0.0, status, 0.3, 0, 0.36, 0.02, failure=failure, at_cusp=cusp, off_path=off_path)
+
+
+def test_off_path_anywhere_on_the_leg_is_a_stop_at_once_with_replans_on():
+    """PR-b 0(a): off the path (the tracker's cross-track failure, or off_path now) far from any cusp is held at zero
+    at once under ``off_path`` -- before the cusp branches; the default monitor keeps today's behaviour."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    r = tick(m, 1.0, Trk(remaining=0.2), off())
+    assert r.hold and r.tracking.speed_mps == 0.0 and m.stop["reason"] == "off_path"
+    m2 = RealCuspMonitor(replan_phases=REPLAN)
+    assert tick(m2, 1.0, Trk(remaining=0.2), off(status="tracking", failure=None)).hold  # off_path alone
+    assert m2.stop["reason"] == "off_path"
+    m3 = RealCuspMonitor(replan_phases=REPLAN)  # a cross-track failure at the cusp is off path, not "failed"
+    assert tick(m3, 1.0, Trk(remaining=0.02), off(remaining=0.02)).hold and m3.stop["reason"] == "off_path"
+    m4 = RealCuspMonitor()
+    assert not tick(m4, 1.0, Trk(remaining=0.2), off()).hold and m4.stop is None
+    m5 = RealCuspMonitor(replan_phases=REPLAN)  # another phase: as today
+    assert not tick(m5, 1.0, Trk(remaining=0.2), off(), phase="approach").hold
+
+
+def drive(m, t0, trk, progress, n=101, phase="transport", speed=0.03, obstacle=False, dt=0.02, odom=None):
+    """Ticks with the loop's note before each monitor tick: the applied speed (``speed``) and the odometry travel
+    (``odom(k)``, the progress itself unless given -- a SLAM-only change of the control pose moves progress, not it)."""
+    odom = odom or progress
+    held = None
+    for k in range(n):
+        m.note_request(speed, odom(k))
+        m.note_obstacle(obstacle)
+        if tick(m, t0 + dt * k, trk, cmd(progress=progress(k)), phase=phase).hold:
+            held = t0 + dt * k
+            break
+    return held
+
+
+def test_a_stall_with_written_drive_requests_is_a_stop_named_stalled():
+    """PR-b 0(c): two seconds of written drive requests (6 cm commanded at 0.03 m/s) with under a quarter of it
+    travelled, away from a cusp's reach -- on any leg, the final one outside its end window too."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    held = drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3 + 0.00004 * k)
+    assert held is not None and 2.0 <= held - 1.0 <= 2.0 + 0.02 + 1e-9 and m.stop["reason"] == "stalled"
+    m2 = RealCuspMonitor(replan_phases=REPLAN)
+    assert drive(m2, 1.0, Trk(remaining=0.3, cusp=False), lambda k: 0.3) is not None
+    assert m2.stop["reason"] == "stalled"
+
+
+def test_a_slow_request_followed_or_too_little_commanded_travel_is_not_a_stall():
+    """Codex PR-b round 15 P2: 0.002 m/s followed for 2 s (4 mm) is no stall -- the commanded travel is under 2 cm;
+    a truck that keeps up with 0.03 m/s is no stall either."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3 + 0.00004 * k, n=300, speed=0.002) is None
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3 + 0.0006 * k, n=300) is None
+
+
+def test_a_zero_frame_an_obstacle_stand_or_a_skipped_follow_restarts_the_window():
+    for kw in ({"speed": 0.0}, {"obstacle": True}):
+        m = RealCuspMonitor(replan_phases=REPLAN)
+        assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=300, **kw) is None and m.stop is None
+    m = RealCuspMonitor(replan_phases=REPLAN)  # a zero frame inside the window restarts it
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=90) is None
+    m.note_request(0.0, 0.3)  # a zero applied speed, then follow skipped (a plan wait): no monitor tick
+    held = drive(m, 2.82, Trk(remaining=0.3), lambda k: 0.3)
+    assert held is not None and held - 2.82 >= 2.0 - 1e-9
+    m = RealCuspMonitor(replan_phases=REPLAN)  # Codex round 15: follow skipped for 1 s, then resumed
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=90) is None
+    held = drive(m, 3.0, Trk(remaining=0.3), lambda k: 0.3)
+    assert held is not None and held - 3.0 >= 2.0 - 1e-9
+    m = RealCuspMonitor()  # replans off: never watched (today's monitor)
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=300) is None
+    m = RealCuspMonitor(replan_phases=REPLAN)  # another phase
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=300, phase="approach") is None
+
+
+def test_a_stall_inside_the_final_legs_end_window_is_an_end_stall():
+    """Codex PR-b round 15 P2-3: within 5 cm of the final goal (3 cm left, 0.045 m/s asked, not followed) the stop is
+    ``end_stall`` -- the core's endpoint branch takes it (warn and arrive), never a replan; off path there is still off
+    path."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    assert drive(m, 1.0, Trk(remaining=0.03, cusp=False), lambda k: 0.97, speed=0.045) is not None
+    assert m.stop["reason"] == "end_stall"
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    assert tick(m, 1.0, Trk(remaining=0.03, cusp=False), off(remaining=0.03, cusp=False)).hold
+    assert m.stop["reason"] == "off_path"
+
+
+def test_a_slow_request_stalls_once_the_window_holds_two_centimetres_commanded():
+    """Codex PR-b round 16 P2-4: 0.0075 m/s asked and not followed -- 15 mm in 2 s; the window keeps growing until
+    it holds 2 cm commanded (about 2.67 s), then it is a stall."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    held = drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3, n=300, speed=0.0075)
+    assert held is not None and 2.6 <= held - 1.0 <= 2.75 and m.stop["reason"] == "stalled"
+    m = RealCuspMonitor(replan_phases=REPLAN)  # 5 mm from the final goal: the end window's own stall
+    assert drive(m, 1.0, Trk(remaining=0.005, cusp=False), lambda k: 0.995, n=300, speed=0.0075) is not None
+    assert m.stop["reason"] == "end_stall"
+
+
+def test_progress_from_a_slam_correction_alone_is_no_motion():
+    """Codex PR-b round 16 P2-4: the path progress moves with a correction of the control pose (16 mm/s here) while
+    the odometry stands -- the stall is judged on the odometry."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    assert drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3 + 0.00032 * k, odom=lambda k: 5.0) is not None
+    assert m.stop["reason"] == "stalled"
+
+
+def test_a_late_off_path_replaces_a_held_stop():
+    """Codex PR-b round 16 P1-2: an end stall held, then 40 cm off the path -- the stop becomes off_path (a new record,
+    a new time), never an end stall the endpoint branch could take as an arrival."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    trk = Trk(remaining=0.03, cusp=False)
+    assert drive(m, 1.0, trk, lambda k: 0.97, speed=0.045) is not None and m.stop["reason"] == "end_stall"
+    r = tick(m, 3.5, trk, off(remaining=0.03, cusp=False, status="tracking", off_path=False))  # cross_track kept
+    assert r.hold and m.stop["reason"] == "off_path" and m.stop["t"] == 3.5 and len(m.records) == 2
+    assert tick(m, 3.52, trk, off(remaining=0.03, cusp=False)).hold and len(m.records) == 2  # held, no new record
+    m = RealCuspMonitor()  # replans off: the held stop stays as today
+    tick(m, 1.0, Trk(), cmd("failed", failure="endpoint_heading", speed=0.0))
+    assert tick(m, 1.02, Trk(), off(remaining=0.02)).hold and m.stop["reason"] == "failed"
+
+
+def test_a_normal_arrival_passes_through_a_full_stall_window():
+    """Codex PR-b round 17 P2-3: the tick the tracker arrives (inside 8 mm) is an arrival, even with a stall window
+    that would latch on it -- never an end stall."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    trk = Trk(remaining=0.006, cusp=False)
+    assert drive(m, 1.0, trk, lambda k: 0.994, n=99, speed=0.03) is None  # 1.96 s, not yet a stall
+    m.note_request(0.03, 0.994)
+    arrived = TrackingCommand(0.0, 0.0, "arrived", 0.995, 0, 0.004, 0.01)
+    r = tick(m, 3.0, trk, arrived)
+    assert not r.hold and r.tracking.status == "arrived" and m.stop is None
