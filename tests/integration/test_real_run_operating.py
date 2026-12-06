@@ -710,6 +710,9 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         moved = [q for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"
                  and q["speed_mps"] != 0.0 and q["decided_ns"] > holds[0]["decided_ns"]]
         assert moved == [], moved[:3]
+        # nor one queued earlier and written out after it (Codex impl r4 P2): the hold drops the old queue
+        sent = [w for w in _moving_rows(rows) if w["written_ns"] > holds[0]["decided_ns"]]
+        assert sent == [], sent[:3]
         end = run.end()["end"]
         assert end["layer_counts"].get("scans_empty", 0) >= 10, end["layer_counts"]
         assert code == 0, _explain(run)
