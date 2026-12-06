@@ -249,6 +249,9 @@ class RealSession:
         releases_ = (records.get("state") or {}).get("cusp_releases") if isinstance(records, dict) else None
         if releases_:
             entry["cusp_releases"] = list(releases_)  # real cusp continue: the mission's release decisions
+        stops_ = (records.get("state") or {}).get("stop_replans") if isinstance(records, dict) else None
+        if stops_:
+            entry["stop_replans"] = list(stops_)  # PR-b 4+0: the mission's stop replans (asked, taken, timed out)
         b_rec = (records.get("state") or {}).get("b_approach") if isinstance(records, dict) else None
         if b_rec is not None:
             entry["b_approach"] = b_rec  # 10b-2 (round 3 P3): the B record in its mission's result
@@ -4286,6 +4289,8 @@ class RealLoop:
         elif permit.state in (ra.READY, ra.DRIVING) and getattr(self, "_candidate", None) is not None:
             command_, steer, out, sink = self._candidate
             wait = self._wait_reason_now(send_ns, out)
+            if wait is None and elapsed > SLOW_TICK_S:
+                self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 20 P2): the late send's own wait
             if wait is not None or elapsed > SLOW_TICK_S:
                 rec.branch, rec.reason = "wait", wait or "tick_slow"
                 self._wait_frame(now_ns, rec)

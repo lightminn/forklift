@@ -72,6 +72,8 @@ def test_a_transport_cusp_held_for_judgement_is_replanned_after_the_stand_and_th
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     assert not any(rec.branch == "emergency" for rec in r.loop.records)
+    result = r.loop.session.results[-1]  # Codex PR-b round 20 P3: the mission's result keeps its stop replans
+    assert [x["status"] for x in result["stop_replans"]] == ["success"]
 
 
 def test_without_budget_the_stop_ends_the_mission_as_before():
@@ -188,7 +190,7 @@ def test_a_return_cusp_beyond_the_release_bound_is_replanned_instead_of_ending()
     assert len(w) == 1 and w[0]["replan_asked"] is True
 
 
-def inject(r, monkeypatch, reason, phase="transport", when=None, motion_hold=None):
+def inject(r, monkeypatch, reason, phase="transport", when=None, motion_hold=None, slow_ns=None):
     """The real monitor's own stop forced once in ``phase`` (``when(rig)`` true), as its branches would make it
     (``motion_hold``: the permission's unconfirmed-output hold on that same tick)."""
     m = r.core.hooks.cusp_monitor()
@@ -200,6 +202,8 @@ def inject(r, monkeypatch, reason, phase="transport", when=None, motion_hold=Non
             done.append(now_s)
             if motion_hold is not None:
                 r.core.state["motion_hold"] = motion_hold
+            if slow_ns is not None:
+                r.tick_cost_ns = slow_ns  # this tick's send runs late (the loop's tick_slow wait)
             m._key = (phase_, id(tracker), int(tracker.leg_index))  # noqa: SLF001
             m._ticks += 1  # noqa: SLF001
             return m._stop(reason, now_s, phase_, tracker, float(tracker.leg_remaining_m()), raw, tracking)  # noqa: SLF001
@@ -345,3 +349,19 @@ def test_a_stall_decided_on_a_tick_the_permission_holds_is_withdrawn(monkeypatch
     assert m.stop is None and m.records[-1].get("withdrawn") is True
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and r.stop_asked == []
+
+
+def test_an_end_stall_decided_on_a_slow_tick_is_withdrawn(monkeypatch):
+    """Codex PR-b round 20 P2: the stall's own tick sent late (tick_slow's wait frame) -- the end stall is not
+    confirmed; the arrival comes the normal way."""
+    from real_loop_rig import MS
+
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    done = inject(r, monkeypatch, "end_stall", phase="return_home",
+                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04, slow_ns=31 * MS)
+    detect_tick(r, done)
+    r.tick_cost_ns = 0
+    m = r.core.hooks.cusp_monitor()
+    assert m.stop is None and m.records[-1].get("withdrawn") is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
