@@ -226,15 +226,29 @@ def test_a_box_before_the_pallet_face_stands_the_approach_before_the_exemption_o
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
+def real_gate(r):
+    """The loop's real inside-body gate (both cargo states approved over any height, its binding the rig's), so a
+    revolution is judged by the gate's own segment rule, not a stand-in (Codex PR-c1 impl round 4 P2)."""
+    from forklift_core.live.inside_free_gate import Approval, InsideFreeGate
+    from forklift_core.live.real_loop import LATE_TICK_S
+
+    gate = InsideFreeGate(approvals={k: Approval((-1.0, 1.0), {"lidar_sha256": "rig"}) for k in ("loaded", "unloaded")},
+                          counts_per_m=1000.0, reading_error_m=0.001, speed_bound_mps=0.02, lidar_sha256="rig",
+                          transition_margin_s=LATE_TICK_S)
+    r.loop.inside_free = gate
+    r.layer.inside_free_gate = gate.verdict
+    return gate
+
+
 def test_a_scan_across_the_loading_transition_is_placed_unsuppressed_and_stands_the_transport_while_occupied():
-    """Stop test (the loading transition, Codex PR-c1 impl round 3 P2): the revolution across extract -> transport
-    (first beam before the change, last after) is refused by the gate (off:segment, as the real gate does for a span
-    across a change) and still placed whole -- its return of a box on the transport's way is occupied and the
-    transport stands while those cells stay occupied; later revolutions without the box clear them and the transport
-    completes. (A reflection of the carried pallet itself lies under the loaded body, which the permission does not
-    check, and the rig's transport moves away from it: no stop is expected for that one.)"""
+    """Stop test (the loading transition, Codex PR-c1 impl rounds 3-4 P2): the revolution across extract -> transport
+    (first beam before the change, last after) is refused by the real gate (off:segment: a span across a change) and
+    still placed whole -- on the tick whose installed result first holds it, the permission is zero for its occupied
+    cells (the cap_zero row of that tick names them) and no DRIVE written moves; later revolutions without the box
+    clear them and the transport completes. (A reflection of the carried pallet itself lies under the loaded body,
+    which the permission does not check, and the rig's transport moves away from it: no stop is expected for that.)"""
     r = rig()
-    r.layer.inside_free_gate = lambda first_s, last_s, margin_s: "off:segment"
+    real_gate(r)
     run_until(r, lambda rec: r.core.ms.phase == "transport", limit=30000)
     t_change = r.loop._t(r.now)  # noqa: SLF001
     box = behind(r, 0.45)
@@ -244,15 +258,21 @@ def test_a_scan_across_the_loading_transition_is_placed_unsuppressed_and_stands_
     r.extra_boxes = ()
     t_scan = r.loop._t(r.now) - 0.1  # noqa: SLF001 -- its first beam
     assert t_scan < t_change, (t_scan, t_change)
-    for _ in range(50):  # until the installed result holds it
+    for _ in range(100):  # until the installed result holds it
         k = len(r.transport.sent)
         r.tick()
         newest = r.layer.installed_newest_s()
         if newest is not None and newest >= t_scan - 1e-9:
             break
-    assert not moving(r.loop_drives(k))
-    assert any("occupied" in e["reason"] for e in rows(r, "cap_zero")[-3:]), rows(r, "cap_zero")[-3:]
+    else:
+        raise AssertionError("the transition scan was never installed")
     verdicts = [e for e in rows(r, "inside_free") if abs(e["first_s"] - t_scan) < 1e-6]
     assert verdicts and verdicts[-1]["verdict"] == "off:segment", rows(r, "inside_free")[-3:]
+    cap = r.core.obstacle.get("permission_cap")
+    assert cap is not None and cap[1] == 0.0, cap
+    drives = r.loop_drives(k)
+    assert drives and not moving(drives), drives
+    row = [e for e in rows(r, "cap_zero") if e["time"] == cap[0]]
+    assert row and "occupied" in row[-1]["reason"], (row, rows(r, "cap_zero")[-3:])
     run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")

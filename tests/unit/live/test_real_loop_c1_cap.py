@@ -211,6 +211,23 @@ def test_a_zero_cap_gives_one_cause_row_per_change_not_per_scan():
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
+def test_a_reinstall_is_suppressed_only_under_the_same_layer_key():
+    """Codex PR-c1 impl round 4 P2: standing at zero, a re-install of the same zero (``snapshot_installing``, one per
+    scan) under the same layer key adds no row; under a new key it is that key's own row (the plan's key-change rule)."""
+    r = Rig(frames=True)
+    loop = r.loop
+
+    def note(key):
+        loop._cap_zero_row = None  # noqa: SLF001
+        loop._cap_zero_note(1.0, key)  # noqa: SLF001
+        return loop._cap_zero_row  # noqa: SLF001
+    assert note(("layer", 1, "occupied", "k1"))["reason"] == "occupied"
+    assert note(("layer", 1, "snapshot_installing", "k1")) is None
+    row = note(("layer", 1, "snapshot_installing", "k2"))
+    assert row is not None and row["reason"] == "snapshot_installing" and row["key"] == repr("k2"), row
+    assert note(("layer", 1, "snapshot_installing", "k2")) is None
+
+
 def test_a_loaded_stop_in_the_transport_gives_one_loaded_stop_row():
     """C2b: a zero layer limit while loaded and moving in the transport gives one ``loaded_stop`` row with the stop
     measured to standstill against the permission's model (a record: the run goes on); the loaded leg ends record their

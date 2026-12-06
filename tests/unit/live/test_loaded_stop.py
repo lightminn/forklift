@@ -108,3 +108,23 @@ def test_the_frame_sent_is_what_was_written_whole_this_tick():
     assert sent_of([("ARM", None)], wait=False) == "none"  # round 3: an ARM is no stop frame
     assert sent_of([("drive", 0.05)], wait=False) == "none"  # a moving DRIVE is no stop frame
     assert sent_of([("drive", None)], wait=False) == "none"  # nor one whose speed is not booked
+
+
+def test_an_invalid_speed_is_no_standstill():
+    """Codex PR-c1 impl round 4 P2: a speed with no delay bound reads 0.0 with ``valid`` False -- during a stop it
+    concludes nothing (the stop is judged on the next valid reading); on the decision tick, a truck seen moving just
+    before is a stop that cannot be measured (undetermined)."""
+    w = LoadedStopWatch()
+    assert step(w, 0.0, 0.12, 1.0, trigger=True) == []
+    assert step(w, 0.02, 0.0, 1.01, speed_valid=False) == []  # not a standstill at 1 cm
+    assert step(w, 0.04, 0.06, 1.03) == []
+    rows = step(w, 0.10, 0.0, 1.06)
+    assert len(rows) == 1 and rows[0]["verdict"] == "within" and abs(rows[0]["distance_m"] - 0.06) < 1e-9, rows
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.12, 1.0)  # moving, no trigger
+    rows = step(w, 0.02, 0.0, 1.002, trigger=True, speed_valid=False)
+    assert [(r["verdict"], r["reason"]) for r in rows] == [("undetermined", "no_valid_speed")], rows
+    assert rows[0]["speed_mps"] == 0.12
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.0, 1.0)  # standing
+    assert step(w, 0.02, 0.0, 1.0, trigger=True, speed_valid=False) == []

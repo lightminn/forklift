@@ -15,6 +15,7 @@ from collections import deque
 STILL_MPS = 0.005  # standstill: the measured speed below this
 MOVING_MPS = 0.01  # a stop is measured only from a truck moving faster than this
 TRACE_S = 2.0  # the speed trace kept for the leg-end deceleration
+RECENT_S = 0.2  # a valid speed this recent stands for a decision tick whose own reading is invalid
 
 
 def sent_of(written: list, *, wait: bool) -> str:
@@ -54,20 +55,33 @@ class LoadedStopWatch:
                 "reason": reason}
 
     def step(self, t: float, *, speed: float, odom: float, loaded: bool, trigger: bool, sent: str, fresh: bool,
-             resumed: bool, link_lost: bool, model: dict | None, odom_broken: bool = False) -> list[dict]:
-        """One tick. ``sent``: the frame this tick actually wrote (``sent_of``: ``wheel0`` / ``drive0`` / ``stop`` / ``disarm``; ``none``
-        when nothing was written); ``odom_broken``: the odometry's continuity broke this tick (its travel is not in
-        ``odom``)."""
+             resumed: bool, link_lost: bool, model: dict | None, odom_broken: bool = False,
+             speed_valid: bool = True) -> list[dict]:
+        """One tick. ``sent``: the frame this tick actually wrote (``sent_of``: ``wheel0`` / ``drive0`` / ``stop`` /
+        ``disarm``; ``none`` when nothing was written); ``odom_broken``: the odometry's continuity broke this tick (its
+        travel is not in ``odom``); ``speed_valid``: this tick's speed is a reading (an invalid one reads 0.0 and is no
+        standstill -- Codex PR-c1 impl round 4 P2)."""
         t, v = float(t), abs(float(speed))
         if loaded:
-            self.trace.append((t, v))
+            if speed_valid:
+                self.trace.append((t, v))
             while self.trace and t - self.trace[0][0] > TRACE_S:
                 self.trace.popleft()
         else:
             self.trace.clear()
         a = self.active
         if a is None:
-            if not (loaded and trigger and v > MOVING_MPS):
+            if not (loaded and trigger):
+                return []
+            if not speed_valid:
+                # no reading on the decision tick: a truck seen moving just before is a stop that cannot be measured
+                recent = self.trace[-1] if self.trace else None
+                if recent is None or t - recent[0] > RECENT_S or recent[1] <= MOVING_MPS:
+                    return []
+                a = {"t0": t, "v0": recent[1], "sent": str(sent), "odom0": float(odom),
+                     "model_m": stop_model_m(recent[1], model)}
+                return [self._row(a, "undetermined", "no_valid_speed", None, t)]
+            if v <= MOVING_MPS:
                 return []
             a = {"t0": t, "v0": v, "sent": str(sent), "odom0": float(odom), "model_m": stop_model_m(v, model)}
             if not fresh:
@@ -87,8 +101,8 @@ class LoadedStopWatch:
         if resumed:
             self.active = None
             return [self._row(a, "undetermined", "resumed", None, t)]
-        if v >= STILL_MPS:
-            return []
+        if not speed_valid or v >= STILL_MPS:
+            return []  # standstill only on a valid reading
         self.active = None
         distance = abs(float(odom) - a["odom0"])
         if a["model_m"] is None:

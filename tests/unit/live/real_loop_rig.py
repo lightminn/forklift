@@ -561,6 +561,7 @@ class Rig:
         if operating:
             self.loop.check_pallet_pose = tuple(float(v) for v in PALLET)  # U3b-1: the rig's pallet is case A's
         loop_box["loop"] = self.loop
+        self.loop.odom_listeners.append(self._pallet_note)  # PR-c1 C5: the settled tick's pose (round 4 P2)
         # 5c-2 (design 6, 2b): the arbiter's stop evidence is the physical stand (no SLAM term)
         self.arbiter.stop_evidence = lambda now: self.loop.physical_stop(now)
         self.core = core
@@ -629,7 +630,7 @@ class Rig:
     lidar_mount = (0.0, 0.0, 0.0)  # (x, y, yaw) in the rear-axle frame; a real-layer rig takes the layer file's
     _next_scan_ns = None
     # transport plan PR-c1 C5: the moving pallet model -- carried with the forks from the extract (after ``lifted``)
-    # until the lower's ``settled`` answer (Codex PR-c1 impl round 2 P2), then left where it was put down; ``carried_returns`` False (default, PR-a 11's
+    # until the lower's ``settled`` answer (Codex PR-c1 impl rounds 2-4 P2: at the answering tick's pose, ``_pallet_note``), then left where it was put down; ``carried_returns`` False (default, PR-a 11's
     # stand-in, the plan's premise (ii)): the carried and placed pallet give no returns; True: they do (the loaded
     # self-reflection case, a stop expected)
     carried_returns = False
@@ -645,9 +646,6 @@ class Rig:
             c, s_ = math.cos(yaw), math.sin(yaw)
             rel = (c * (px - x) + s_ * (py - y), -s_ * (px - x) + c * (py - y), pyaw - yaw)
             self._carry = ("carried", rel)
-        elif self._carry is not None and self._carry[0] == "carried" and ph == "lower" \
-                and self.core.settled_at is not None:
-            self._carry = ("placed", self._carried_now(self._carry[1]))  # at the answer, the truck's pose then
         elif self._carry is not None and self._carry[0] == "carried" and ph not in ("extract", "transport", "lower"):
             self._carry = ("placed", self._carried_now(self._carry[1], self._carry_last))  # where the lowering ended
         if self._carry is not None and self._carry[0] == "carried":
@@ -656,6 +654,17 @@ class Rig:
             return PALLET, True
         pose = self._carried_now(self._carry[1]) if self._carry[0] == "carried" else self._carry[1]
         return pose, bool(self.carried_returns)
+
+    _pallet_seen = None  # the odometry pose before the latest STATE step
+
+    def _pallet_note(self, _entry):
+        """Each STATE's odometry step (Codex PR-c1 impl round 4 P2, as the HIL's ``HilPallet.note``): the pose before
+        this step is the one the previous control used, so the first STATE after the ``settled`` answer puts the
+        carried pallet down at the answering tick's pose -- not at the next revolution's."""
+        if self._pallet_seen is not None and self._carry is not None and self._carry[0] == "carried" \
+                and self.core.ms.phase == "lower" and self.core.settled_at is not None:
+            self._carry = ("placed", self._carried_now(self._carry[1], self._pallet_seen))
+        self._pallet_seen = tuple(self.loop.odom_pose)
 
     def _carried_now(self, rel, pose=None):
         x, y, yaw = self.loop.odom_pose if pose is None else pose

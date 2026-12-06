@@ -4547,7 +4547,7 @@ class RealLoop:
                 t, speed=float(self.speed.signed_mps), odom=float(self.odom_travel), loaded=self.loaded(),
                 trigger=trigger, sent=sent, fresh=fresh, resumed=moving_ and not trigger,
                 link_lost=(not fresh) or "link_stuck" in reason, model=model,
-                odom_broken=bool(getattr(self, "_odom_broken", False)))
+                odom_broken=bool(getattr(self, "_odom_broken", False)), speed_valid=bool(self.speed.valid))
             if self._ls_leg_end:
                 end_ = self._loaded_stop.leg_end(t, float(self.speed.signed_mps))
                 if end_ is not None:
@@ -4567,8 +4567,10 @@ class RealLoop:
         check, direction, reason or layer key -- never for newer scan times alone (bounded: one row per change)."""
         if key == self._cap_zero_last:
             return
-        if self._cap_zero_last is not None and key[2] == "snapshot_installing":
-            return  # a re-install of the same zero (one per scan) is no new cause (bounded rows)
+        if self._cap_zero_last is not None and key[2] == "snapshot_installing" and key[3] == self._cap_zero_last[3]:
+            # a re-install under the same layer key (one per scan) is no new cause (bounded rows); under a new key it
+            # is that key's own row (Codex PR-c1 impl round 4 P2)
+            return
         self._cap_zero_last = key
         layer = (self.core.obstacle or {}).get("layer")
         newest_ = getattr(layer, "installed_newest_s", None)
