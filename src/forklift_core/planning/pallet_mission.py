@@ -1875,6 +1875,10 @@ def plan_loaded_delivery(
     return MissionPlan(True, "success", None, None, None, transport, withdraw, return_home)
 
 
+# plan_transport's stage groups that ``stage_occupancy`` may give their own grid (10b-3b)
+STAGE_GRID_KEYS = ("approach", "approach_straight", "insert", "extract", "later")
+
+
 def plan_transport(
     scenario: TransportScenario,
     config: PlannerConfig | None = None,
@@ -1894,6 +1898,7 @@ def plan_transport(
     return_start_backoff_m: float = 0.0,
     return_start_backoff_boxed: bool = False,
     transport_travel_config: PlannerConfig | None = None,
+    stage_occupancy: dict | None = None,
 ) -> MissionPlan:
     """Plan all stages with exact final straight approaches and loaded geometry.
 
@@ -1929,10 +1934,24 @@ def plan_transport(
     the carried pallet) on the grid with the perceived pallet's band cleared,
     since the forks must enter what the LiDAR sees as the pallet (plan D5).
     The runner replans the travel legs on the live grid when they start.
+    stage_occupancy optionally gives a stage group its own grid in place of the
+    one above (10b-3b, the real C mission: the approach on the raw raster, the
+    insert with the frozen region cleared, the extract and later stages with the
+    lifted target's returns only): keys from STAGE_GRID_KEYS -- "approach" (the
+    search), "approach_straight", "insert", "extract", "later" (transport,
+    withdraw, return). None, or a missing key, keeps that stage's grid as above.
     """
     geometry = geometry if geometry is not None else SyntheticMissionGeometry()
     config = config if config is not None else make_transport_planner_config()
     travel_config = travel_config if travel_config is not None else config
+    stage_grids = dict(stage_occupancy or {})
+    unknown_ = set(stage_grids) - set(STAGE_GRID_KEYS)
+    if unknown_:
+        raise ValueError(f"stage_occupancy: unknown stage group(s) {sorted(unknown_)}")
+    docking_grid = docking_occupancy if docking_occupancy is not None else occupancy
+
+    def grid_of(group: str, default):
+        return stage_grids[group] if group in stage_grids else default
 
     def note(stage: str, result: PlanResult) -> PlanResult:
         if trace is not None:
@@ -1984,7 +2003,7 @@ def plan_transport(
             geometry.unloaded_footprint,
             near_bounds,
             approach_config,
-            occupancy=occupancy,
+            occupancy=grid_of("approach", occupancy),
             deadline=deadline,
         ),
     )
@@ -2000,7 +2019,7 @@ def plan_transport(
             geometry.unloaded_footprint,
             near_bounds,
             approach_config.clearance_m,
-            docking_occupancy if docking_occupancy is not None else occupancy,
+            grid_of("approach_straight", docking_grid),
         ),
     )
     if not approach_tail.success:
@@ -2021,7 +2040,7 @@ def plan_transport(
             geometry.unloaded_footprint,
             near_bounds,
             docking_clearance,
-            docking_occupancy if docking_occupancy is not None else occupancy,
+            grid_of("insert", docking_grid),
         ),
     )
     if not insert.success:
@@ -2039,7 +2058,7 @@ def plan_transport(
             # gap to a neighbour exists by construction; on a grid no clearance
             # is added to the swelling (L3c seed 4: a prop beside the pallet).
             0.0 if occupancy is not None else config.clearance_m,
-            docking_occupancy if docking_occupancy is not None else occupancy,
+            grid_of("extract", docking_grid),
         ),
     )
     if not extract.success:
@@ -2055,7 +2074,7 @@ def plan_transport(
             geometry.loaded_footprint,
             scenario.bounds,
             loaded_travel,
-            occupancy=docking_occupancy if docking_occupancy is not None else occupancy,
+            occupancy=grid_of("later", docking_grid),
             deadline=deadline,
             exit_prefix=exit_,
             straight_props=props,
@@ -2075,7 +2094,7 @@ def plan_transport(
                 geometry.loaded_footprint,
                 scenario.bounds,
                 replace(loaded_travel, clearance_m=0.0),
-                occupancy=docking_occupancy if docking_occupancy is not None else occupancy,
+                occupancy=grid_of("later", docking_grid),
                 deadline=deadline,
                 exit_prefix=exit_,
                 straight_props=props,
@@ -2093,7 +2112,7 @@ def plan_transport(
             geometry.loaded_footprint,
             scenario.bounds,
             config.clearance_m,
-            docking_occupancy if docking_occupancy is not None else occupancy,
+            grid_of("later", docking_grid),
         ),
     )
     if not transport_tail.success:
@@ -2109,7 +2128,7 @@ def plan_transport(
             geometry.unloaded_footprint,
             scenario.bounds,
             config.clearance_m,
-            docking_occupancy if docking_occupancy is not None else occupancy,
+            grid_of("later", docking_grid),
         ),
     )
     if not withdraw.success:
@@ -2134,7 +2153,7 @@ def plan_transport(
             geometry.unloaded_footprint,
             scenario.bounds,
             travel_config,
-            occupancy=docking_occupancy if docking_occupancy is not None else occupancy,
+            occupancy=grid_of("later", docking_grid),
             deadline=deadline,
             slot_props=slot_props,
             straight_clearance_m=config.clearance_m,

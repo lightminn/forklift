@@ -75,6 +75,8 @@ const many = {...rec, candidates: [
 out.many = R.candidateRows({...st, recognition: many}, (r) => `T:${r}`);
 out.lowText = R.observeText({...st, recognition: {...rec, observe: {...rec.observe, status: "low_confidence",
   frames: [9, 10], result_warnings: ["correction_moved"]}}});
+out.missionWarn = [R.missionWarnings({...st, c_mission_warnings: ["depth_estimated", "short_of_lift_minimum"]}),
+  R.missionWarnings(st)];
 out.regWarn = [R.registrationWarnings({...st, recognition: {...rec, registration: {...rec.registration,
   warnings: ["frames_short", "evidence_pending"]}}}), R.registrationWarnings(st)];
 out.sigReg = P.statusSig({...st, recognition: many}) !== P.statusSig({...st, recognition: {...many,
@@ -126,7 +128,8 @@ def test_the_third_line_by_stage(out):
     a, b, c = out["third"]
     assert a == "팔레트 윗면과 등록 사각형 안에 다른 물체 없음"
     assert b.startswith("팔레트 P1 가 화면의 후보 자리에 있고") and "B 관측부터 삽입이 끝날 때까지" in b
-    assert c.startswith("팔레트 P1 가 화면의 C 후보 자리에 있고, ") and a in c and c.endswith("아무도 건드리지 않았음")
+    assert c.startswith("팔레트 P1 가 화면의 C 후보 자리에 있고, ") and a in c and "아무도 건드리지 않았음" in c
+    assert c.endswith("(삽입 중 등록 사각형 안은 LiDAR 가 장애물로 보지 않으니 현장에서 지켜봄)")  # R1 (Codex 3b-2 r1 P3)
     texts = out["texts"]
     assert texts[0] == a and texts[1] == b and texts[2] == c and texts[3] == texts[4] == 6
 
@@ -175,3 +178,8 @@ def test_an_invalid_registration_blocks_the_confirmation_and_the_submit(out):
     """Codex 10b-1 round 1 P2-3: the vehicle's valid flag is read; P2-6: a result line never promises registration."""
     assert out["regWhy"] == [None, "camera_changed", None]
     assert "등록할 수" not in out["candText"]
+
+
+def test_the_c_mission_warnings_are_texts(out):
+    """10b-3b-2: the C mission's warnings shown as texts; none when the status carries none."""
+    assert out["missionWarn"] == [["팔레트 깊이 명목값", "얕게 넣고 들기"], []]

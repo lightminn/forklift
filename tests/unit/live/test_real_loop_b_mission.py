@@ -179,7 +179,10 @@ def test_b_is_refused_off_its_own_start_and_accepted_at_it():
     assert say_submit(r, reg) == "not_at_start"
 
 
-def test_a_c_registration_submit_stays_closed():
+def test_a_c_registration_submit_stays_closed_with_the_switch_shut(monkeypatch):
+    from forklift_core.live import real_recognition as rreco
+
+    monkeypatch.setattr(rreco, "C_MISSION_OPEN", False)  # 10b-3b-2 opened C; the switch still closes it
     r = b_rig()
     reg = b_registered(r)
     rec = r.loop.recognition

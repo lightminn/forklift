@@ -58,6 +58,7 @@ class CargoState:
         # Plan D4 (6th ed.): the insert's axis and trace, from which the depth and a recovery's retrace are made.
         self.anchor = None  # (rear pose) where the depth was last anchored; the depth there is depth0
         self.depth0 = -APPROACH_GAP_M
+        self.insert_start_depth: float | None = None  # 10b-3b-2 (R6): the next insert's measured start depth
         self.trace: list = []  # [(map pose, depth)] every TRACE_STEP_M of depth during the insert
         self.insert_end = None  # the rear pose at the insert's end (insert -> lift)
         self.placed: list | None = None  # the trace placed at the destination (once, at -> lower)
@@ -89,8 +90,11 @@ class CargoState:
 
     # --- plan D4: the depth along the insert axis and the recovery's retrace ----------------------------------------
     def on_insert_start(self, rear) -> None:
-        self.anchor, self.depth0 = tuple(float(v) for v in rear), -APPROACH_GAP_M
-        self.trace = [(self.anchor, -APPROACH_GAP_M)]
+        # 10b-3b-2 (R6): a C insert starts at the depth its transition measured, not the constant gap (taken once)
+        start, self.insert_start_depth = (-APPROACH_GAP_M if self.insert_start_depth is None
+                                          else float(self.insert_start_depth)), None
+        self.anchor, self.depth0 = tuple(float(v) for v in rear), start
+        self.trace = [(self.anchor, start)]
         self.insert_end, self.placed, self.trace_valid = None, None, self.assume_trace_valid
         self.pocket_entered = True
 
