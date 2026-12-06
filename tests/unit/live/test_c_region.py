@@ -216,17 +216,38 @@ def test_a_heading_bound_near_90_degrees_gives_a_finite_radius():
     assert m["radius_m"] <= top + 1e-9 and m["margin_m"] < 5.0
 
 
-def test_the_radius_is_exact_so_its_quarter_cell_is_not_rounded_up():
-    """Codex 3a-ii impl round 3 P2: a radius just under a quarter-cell level stays on it. Const 34.15 mm bound: the
-    fixed point is 62.4 mm (level 62.5 mm); a 1 mm search returned 63 mm (level 75 mm), a rectangle about 13 mm wider
-    a side that cleared the next cell, which the exact one keeps OCCUPIED."""
-    cfg = grid_config(sensor_bound_m=0.03415)
+def bound_for_fixed_point(target):
+    """The const range bound whose fixed point (the largest consistent radius at rho 2.0 m) is ``target``, nudged
+    down until the radius at ``target`` is not above it in floating point (an exact tie, not one an ulp over)."""
+    cfg = grid_config()
     e, psi = cfg.error.at(3.0)
     s2 = 2 * math.sin(psi / 2)
-    exact = (e + s2 * 2.0 + 0.03415) / (1 - s2)
-    assert 0.0623 < exact < 0.0625
+    b = target * (1 - s2) - e - s2 * 2.0
+    while e + s2 * (2.0 + target) + b > target:
+        b = float(np.nextafter(b, 0.0))
+    return b, (e + s2 * 2.0 + b) / (1 - s2)
+
+
+@pytest.mark.parametrize("target", [0.0624, 0.0625])
+def test_the_radius_is_exact_so_its_quarter_cell_is_not_rounded_up(target):
+    """Codex 3a-ii impl rounds 3-4 P2: a radius just under (62.4 mm) or exactly on (62.5 mm) a quarter-cell level stays
+    on it (62.5 mm). A 1 mm search returned 63 mm and a 1e-9 m bound 62.500000007 mm, both level 75 mm: a rectangle
+    about 13 mm wider a side that cleared the next cell, which the exact one keeps OCCUPIED."""
+    bound, exact = bound_for_fixed_point(target)
+    cfg = grid_config(sensor_bound_m=bound)
+    assert exact == pytest.approx(target, abs=1e-12)
     m = raster_margin_m(cfg, rho_m=2.0, range_m=2.2, lidar_m=0.2)
     assert m["radius_m"] == pytest.approx(exact, abs=1e-8) and m["level_m"] == pytest.approx(0.0625)
+    # whatever the search grid's alignment with the boundary (its top end moves the points)
+    e, psi = cfg.error.at(3.0)
+    s2 = 2 * math.sin(psi / 2)
+
+    def radii(x):
+        return e + s2 * (2.0 + x) + bound
+
+    for top in (1.0, 0.7, 0.3, 0.125, 0.0626):
+        r = cr._largest_consistent_radius(radii, top, 0.0125)  # noqa: SLF001
+        assert exact - 1e-12 <= r <= exact + 1e-8 and math.ceil(r / 0.0125) * 0.0125 == pytest.approx(0.0625), top
     # an outline whose grown edge stops 5 mm short of the far edge of the cell [1.00, 1.05] x [0.00, 0.05]
     length, width = 0.30, 0.42
     cx = 1.045 - m["margin_m"] - length / 2
@@ -358,9 +379,16 @@ def test_cells_marked_by_nearer_points_read_at_the_marking_range_lie_inside_the_
 
 
 def test_raster_margin_refuses_an_age_past_the_table():
-    cfg = grid_config()
-    with pytest.raises(ValueError):
-        raster_margin_m(cfg, rho_m=-1.0, range_m=1.0, lidar_m=0.0)
+    import dataclasses
+
+    cfg = dataclasses.replace(grid_config(), occupied_max_age_s=5.0)  # the table ends at 3 s
+    with pytest.raises(ValueError, match="past the age table"):
+        raster_margin_m(cfg, rho_m=1.0, range_m=1.2, lidar_m=0.2)
+
+
+def test_raster_margin_refuses_a_negative_distance():
+    with pytest.raises(ValueError, match="finite and >= 0"):
+        raster_margin_m(grid_config(), rho_m=-1.0, range_m=1.0, lidar_m=0.0)
 
 
 # --- the nominal budget ----------------------------------------------------------------------------------------------

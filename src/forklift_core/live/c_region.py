@@ -106,14 +106,28 @@ def pose_rect(face, depth_m: float, width_m: float, *, lateral_m: float, along_m
     return (x + c * uc - s * vc, y + s * uc + c * vc, u1 - u0, v1 - v0, yaw)
 
 
-def _largest_consistent_radius(radii, top: float) -> float:
+def _largest_consistent_radius(radii, top: float, quantum: float) -> float:
     """The largest ``radii(x)`` over ``0 <= x <= top`` with ``x <= radii(x)``, ``radii`` vectorised and monotone
-    non-decreasing in ``x`` (it jumps at the A2 bound's steps), bounded above to ``SEARCH_TOL_M`` (Codex 3a-ii impl
-    round 3 P2: a 1 mm search could round a quarter cell up). Scanned from the right: a consistent point is the last
-    one, so its radius is the largest; between two points a consistent x needs ``radii(right) > left`` and has a
-    radius below ``right`` when ``right`` is not consistent -- such an interval is refined, and one narrower than the
-    tolerance (or past the refinement budget) counts at ``right``."""
+    non-decreasing in ``x`` (it jumps at the A2 bound's steps), bounded above to ``SEARCH_TOL_M`` and resolved against
+    the ``quantum`` (the quarter cell the grid rounds to) it may straddle (Codex 3a-ii impl rounds 3-4 P2: a bound
+    past a level boundary rounds a whole level up). Scanned from the right: a consistent point is the last one, so
+    its radius is the largest; between two points a consistent x needs ``radii(right) > left`` and has a radius below
+    ``right`` when ``right`` is not consistent -- such an interval is refined, and one narrower than the tolerance
+    (or past the refinement budget) counts at ``right`` unless ``_below_boundary`` shows none of it exceeds the
+    level boundary just under ``right``."""
     budget = [SEARCH_BUDGET]
+
+    def at(x: float) -> float:
+        return float(np.asarray(radii(np.array([x])), dtype=float)[0])
+
+    def settle(lo: float, hi: float) -> float:
+        b = (math.ceil(hi / quantum) - 1) * quantum  # the level boundary just under ``hi``
+        # every x in (lo, hi) at or below b has a radius <= radii(b) <= b; one above b would need radii to gain at
+        # least its own distance from b, which a rise over (b, hi) smaller than (hi - b) rules out (the grid's
+        # bounds are piecewise linear with sub-unit slope between steps of millimetres)
+        if lo <= b < hi and at(b) <= b and at(hi) - at(b) < hi - b:
+            return b
+        return hi
 
     def search(lo: float, hi: float):
         xs = np.linspace(lo, hi, SEARCH_POINTS)
@@ -122,7 +136,7 @@ def _largest_consistent_radius(radii, top: float) -> float:
         for j in range(len(xs) - 1, -1, -1):
             if j < len(xs) - 1 and not ok[j + 1] and rs[j + 1] > xs[j]:
                 if xs[j + 1] - xs[j] <= SEARCH_TOL_M or budget[0] <= 0:
-                    return float(xs[j + 1])
+                    return settle(float(xs[j]), float(xs[j + 1]))
                 budget[0] -= 1
                 got = search(float(xs[j]), float(xs[j + 1]))
                 if got is not None:
@@ -170,8 +184,8 @@ def raster_margin_m(config, *, rho_m: float, range_m: float, lidar_m: float) -> 
                                                                    dtype=float)
 
     top = e + s2 * rho_cap + float(config.sensor_bound_at(np.array(cap)))  # no radius above it: no consistent x
-    r = _largest_consistent_radius(radii, top)
     res = config.resolution_m
+    r = _largest_consistent_radius(radii, top, res / 4)
     level = math.ceil(r / (res / 4)) * (res / 4)
     offsets = _reach_offsets(level / res)
     far = float(np.max(np.hypot((np.abs(offsets[:, 0]) + 1) * res, (np.abs(offsets[:, 1]) + 1) * res)))
