@@ -2700,9 +2700,10 @@ class RealLoop:
         and over it the yaw and the rear axle's sideways move at the largest curvature the axis can reach before the
         stop (Codex 3b-2 r1 P1): the steering between the measured angle and every target still in force (each booked
         frame not yet expired, this piece's included), widened by the axis response error -- unmeasured until S4, so
-        the nominal ``STEER_RESPONSE_NOMINAL_RAD`` with the warning ``steer_response_nominal`` -- and no farther from
-        the measured angle than the steering rate allows over the STATE's age, the latency and the time to stop;
-        without a measured angle, the mechanical range's largest. ``stop_m`` adds the permission's margin along (the
+        the nominal ``STEER_RESPONSE_NOMINAL_RAD`` with the warning ``steer_response_nominal`` (lead rule 7a: an
+        unmeasured input takes a stated nominal value and warns; Codex 3b-2 r2 keeps a P1 that a contact check needs a
+        verified bound -- the lead's to decide) -- inside the mechanical range; without a measured angle, the
+        mechanical range's largest. ``stop_m`` adds the permission's margin along (the
         reach)."""
         model = self._b_stop_model()
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
@@ -2718,12 +2719,9 @@ class RealLoop:
             for f in [*self.book.frames, self.book.confirmed]:
                 if f is not None and f.steering and int(f.expires_ns) > now_ns:
                     targets.append(float(f.steering[0]))
-            age = 0.0 if not self.samples else max(0.0, (now_ns - int(self.samples[-1].host_ns)) / 1e9)
-            horizon = age + float(model["latency_s"]) + v / float(model["decel_mps2"])
-            rate = float(self.kin.steering_rate_rad_s) * horizon
             lo_, hi_ = self.kin.cfg.steering.angle_range
-            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD, float(q_meas) - rate, float(lo_))
-            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD, float(q_meas) + rate, float(hi_))
+            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD, float(lo_))
+            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD, float(hi_))
             ks = [self.kin.held_curvature((q,)) for q in (lo, hi)]
             if all(k is not None for k in ks):
                 kappa, basis, q_span = min(kappa, max(abs(float(k)) for k in ks)), "steer_bound", [lo, hi]
@@ -2821,10 +2819,16 @@ class RealLoop:
         """R4 (Codex 3b-2 r1 P2): the pocket height where the fit is judged -- the transition and every insert piece.
         No measured pocket entry or blade top exists yet (⑨-2 measurements), so it never refuses: the warning
         ``pocket_height_estimated``, the newest lift sample recorded (``height``), and ``lift_sample_unusable`` when
-        there is none or it is older than ``state_max_age_s``. A refusal needs a measured entry and blade top."""
+        there is none, its delay bound is missing or its acquisition is older than ``state_max_age_s``. A refusal needs a measured entry and blade top."""
         now_ns = int(self.clock())
         smp = self.samples[-1] if self.samples else None
-        age = None if smp is None else (now_ns - int(smp.host_ns)) / 1e9
+        age = None
+        if smp is not None:
+            st = smp.state
+            b = 0.0 if self.delay_bound is None else \
+                (self._sample_delay.get((int(st.boot_id), int(st.mcu_time_us))) or (None, None))[1]
+            # the acquisition age as ``_hold_sample`` (Codex 3b-2 r2 P2): receipt age plus the STATE's delay bound
+            age = None if b is None else (now_ns - int(smp.host_ns) + int(round(float(b) * 1e9))) / 1e9
         lift = None if smp is None or smp.state.lift_m is None else float(smp.state.lift_m)
         usable = lift is not None and math.isfinite(lift) and age is not None \
             and age <= float(self.host.cfg.state_max_age_s) + 1e-9

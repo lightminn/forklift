@@ -689,3 +689,80 @@ def test_the_c_insert_waits_for_its_durable_record_before_any_check_or_motion(c_
     w.run_all()
     run_until(r, lambda: len(moving_in(r, k)) > 0 or ended(r), limit=400)
     assert r.core.state["c_mission"]["insert_writes"]["judged"] > 0
+
+
+
+# --- Codex 3b-2 r2: R4's acquisition age, R9 with a depth source, item 8 on an unfinished piece ------------------------
+def test_a_lift_sample_whose_acquisition_is_too_old_is_unusable(c_open):
+    """Codex 3b-2 r2 P2: R4 judges the STATE's acquisition age (receipt age plus its delay bound), as ``_hold_sample``."""
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    cm = r.core.state["c_mission"]
+    st = r.loop.samples[-1].state
+    r.loop.delay_bound = r.loop.delay_bound or object()
+    r.loop._sample_delay[(int(st.boot_id), int(st.mcu_time_us))] = (None, 0.06)  # noqa: SLF001
+    cm["warnings"] = [w for w in cm["warnings"] if w != "lift_sample_unusable"]
+    r.loop._c_height_note(cm)  # noqa: SLF001
+    assert cm["height"]["usable"] is False and cm["height"]["age_s"] >= 0.06
+    assert "lift_sample_unusable" in cm["warnings"]
+
+
+def test_on_the_operating_run_with_a_depth_source_the_c_check_binds_the_c_confirmation(c_open):
+    """R9 (Codex 3b-2 r2 P2): the operating client wires the C confirmed region whatever the depth source -- with a
+    depth source present the C mission still binds its C confirmation's region and reaches the lift."""
+    r = c_rig(operating=True, rig_kw={"real_layer": True, "no_depth": False})
+    seen = {}
+    orig = r.loop.c_confirmed_region
+
+    def spy():
+        got = orig()
+        seen.setdefault("region", got)
+        return got
+
+    r.loop.c_confirmed_region = spy
+    c_submitted(r)
+    answered_until(r, lambda: ended(r) or bool(r.loop.session.results))
+    assert seen.get("region") is not None and [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_an_unfinished_insert_piece_is_judged_again_before_its_continuation(c_open, lost):
+    """Plan 3b-2 item 8 (Codex r2): a piece whose write stalled half-way is judged again by C's check before it goes
+    on -- the fit lost in between refuses the continuation (``insert_fit_bound``): the half frame is abandoned and the
+    link resynced (the send boundary's ``link_stuck``, as any refused continuation). The control: fit kept, the piece
+    is written whole. New occupancy inside ``c_region`` is the accepted R1 exemption; outside it the layer stops as
+    for A."""
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    run_until(r, lambda: r.core.state["c_mission"].get("insert_writes", {}).get("judged", 0) > 0, limit=400)
+    rec_ = r.loop.recognition
+    r.transport.stall = True
+    r.tick()
+    partial = r.transport.partial_frame
+    assert partial is not None
+    r.transport.stall = False
+    seq = int(partial.seq) & 0xFFFF
+    verdicts, orig = [], r.loop._c_insert_write_refusal  # noqa: SLF001
+
+    def spy(booked):
+        got = orig(booked)
+        verdicts.append((int(booked.seq) & 0xFFFF, got))
+        return got
+
+    r.loop._c_insert_write_refusal = spy  # noqa: SLF001
+
+    def shrink():  # right before the half-written piece goes on: the walls 4 mm off
+        rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=0.004)
+
+    r.transport.before_continue = shrink if lost else None
+    k, resyncs = len(r.transport.sent), r.transport.resyncs
+    r.tick()
+    r.transport.before_continue = None
+    written = [int(q) & 0xFFFF for _, kind, q, _ in r.transport.sent[k:] if kind == "DRIVE"]
+    if lost:
+        assert (seq, ("insert_fit_bound", "alarm")) in verdicts, verdicts
+        assert seq not in written and r.transport.resyncs == resyncs + 1
+    else:
+        assert seq in written and r.transport.resyncs == resyncs
