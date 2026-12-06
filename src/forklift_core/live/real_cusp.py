@@ -50,6 +50,8 @@ class RealCuspMonitor:
         self._obstacle_owned = False
         self._written = 0.0
         self._odom = 0.0
+        self._ticks = 0  # monitor ticks so far (a stop's own tick: ``_stop_tick``)
+        self._stop_tick = None
         self.replan_phases = tuple(replan_phases)
 
     def note_request(self, speed_mps: float, odom_travel_m: float) -> None:
@@ -75,6 +77,18 @@ class RealCuspMonitor:
         """The last tick's obstacle-side stand (``note_obstacle``): a release is not asked or taken on it."""
         return self._obstacle_owned
 
+    def withdraw_new_stall(self) -> None:
+        """PR-b 4+0 (Codex PR-b round 18 P2-4): the loop turned this tick's output into a wait it found after
+        ``follow`` (the first-byte gate) -- a ``stalled`` / ``end_stall`` stop decided on this very tick is not
+        confirmed (its record marked ``withdrawn``) and the window starts over; a stop of an earlier monitor tick or of
+        another reason stays."""
+        stop = self.stop
+        if stop is not None and stop["reason"] in ("stalled", "end_stall") and self._stop_tick == self._ticks:
+            self.stop = None
+            if self.records and self.records[-1].get("t") == stop["t"]:
+                self.records[-1]["withdrawn"] = True
+            self._clear_mid()
+
     # --- the core's contract ----------------------------------------------------------------------------------------
     def holds_observe(self) -> bool:
         return False
@@ -93,12 +107,16 @@ class RealCuspMonitor:
         self._clear_mid()
 
     def tick(self, now_s, phase, tracker, raw, tracking, **_) -> TickResult:
+        self._ticks += 1
         key = (phase, id(tracker), int(tracker.leg_index))
         if key != self._key:
             self.reset()
             self._key = key
         replans = phase in self.replan_phases
         off_ = replans and (getattr(raw, "off_path", False) or raw.failure == "cross_track")
+        if (self.stop is not None and replans and not off_ and raw.status == "arrived"
+                and self.stop["reason"] == "end_stall"):
+            self.stop = None  # a held end stall gives way to a normal arrival (Codex PR-b round 18 P2-3)
         if self.stop is not None and not (off_ and self.stop["reason"] != "off_path"):
             return TickResult(replace(tracking, status="braking", speed_mps=0.0), hold=True)
         poses = tracker.path_arrays()[0]
@@ -168,6 +186,7 @@ class RealCuspMonitor:
                      "remaining_m": remaining, "failure": raw.failure,
                      "position_error_m": float(raw.position_error_m), "yaw_error_rad": float(raw.yaw_error_rad)}
         self.records.append(dict(self.stop))
+        self._stop_tick = self._ticks
         return TickResult(replace(tracking, status="braking", speed_mps=0.0), hold=True)
 
 

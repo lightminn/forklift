@@ -284,3 +284,34 @@ def test_a_normal_arrival_passes_through_a_full_stall_window():
     arrived = TrackingCommand(0.0, 0.0, "arrived", 0.995, 0, 0.004, 0.01)
     r = tick(m, 3.0, trk, arrived)
     assert not r.hold and r.tracking.status == "arrived" and m.stop is None
+
+
+def test_a_held_end_stall_gives_way_to_a_normal_arrival_on_a_later_tick():
+    """Codex PR-b round 18 P2-3: the end stall held, then the tracker arrives inside its tolerance -- the stop clears
+    and the arrival passes (off path still first)."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    trk = Trk(remaining=0.03, cusp=False)
+    assert drive(m, 1.0, trk, lambda k: 0.97, speed=0.045) is not None and m.stop["reason"] == "end_stall"
+    arrived = TrackingCommand(0.0, 0.0, "arrived", 0.995, 0, 0.004, 0.01)
+    r = tick(m, 3.5, trk, arrived)
+    assert not r.hold and r.tracking.status == "arrived" and m.stop is None
+
+
+def test_a_stall_found_on_a_tick_the_loop_turns_into_a_wait_is_withdrawn():
+    """Codex PR-b round 18 P2-4: a wait first seen at the first-byte gate (after follow) -- a stall decided on that
+    very tick is not confirmed (the wait's own zero is sent); an older stop stays."""
+    m = RealCuspMonitor(replan_phases=REPLAN)
+    held = drive(m, 1.0, Trk(remaining=0.3), lambda k: 0.3)
+    assert held is not None and m.stop["reason"] == "stalled"
+    m.withdraw_new_stall()
+    assert m.stop is None and len(m.records) == 1 and m.records[0].get("withdrawn") is True
+    assert drive(m, held + 0.02, Trk(remaining=0.3), lambda k: 0.3, n=50) is None  # the window starts over
+    m2 = RealCuspMonitor(replan_phases=REPLAN)
+    held = drive(m2, 1.0, Trk(remaining=0.3), lambda k: 0.3)
+    tick(m2, held + 0.02, Trk(remaining=0.3), cmd(progress=0.3))  # a later monitor tick: the stop stands
+    m2.withdraw_new_stall()
+    assert m2.stop is not None
+    m3 = RealCuspMonitor(replan_phases=REPLAN)  # an off-path stop is never withdrawn
+    tick(m3, 1.0, Trk(remaining=0.2), off())
+    m3.withdraw_new_stall()
+    assert m3.stop is not None
