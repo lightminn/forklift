@@ -228,16 +228,33 @@ def bound_for_fixed_point(target):
     return b, (e + s2 * 2.0 + b) / (1 - s2)
 
 
-@pytest.mark.parametrize("target", [0.0624, 0.0625])
-def test_the_radius_is_exact_so_its_quarter_cell_is_not_rounded_up(target):
-    """Codex 3a-ii impl rounds 3-4 P2: a radius just under (62.4 mm) or exactly on (62.5 mm) a quarter-cell level stays
-    on it (62.5 mm). A 1 mm search returned 63 mm and a 1e-9 m bound 62.500000007 mm, both level 75 mm: a rectangle
-    about 13 mm wider a side that cleared the next cell, which the exact one keeps OCCUPIED."""
+Q = 0.05 / 4  # the grid's quarter cell, as _mark_disks computes it
+
+
+def production_level(r):
+    return math.ceil(r / Q) * Q
+
+
+def test_level_top_is_the_largest_float_the_quantizer_keeps_on_the_level():
+    for n in range(1, 40):
+        top = cr.level_top(n, Q)
+        assert math.ceil(top / Q) == n and math.ceil(math.nextafter(top, math.inf) / Q) == n + 1
+    assert 3 * Q > cr.level_top(3, Q)  # 0.037500000000000006 already rounds to level 4
+
+
+@pytest.mark.parametrize("target,n", [(0.0624, 5), (0.0625, 5), (0.0375 - 1e-11, 3), ("top3", 3)])
+def test_the_radius_is_exact_so_its_quarter_cell_is_not_rounded_up(target, n):
+    """Codex 3a-ii impl rounds 3-5 P2: a radius just under (62.4 mm) or exactly on (62.5 mm) a quarter-cell level stays
+    on it (62.5 mm). A 1 mm search returned 63 mm and a 1e-9 m bound 62.500000007 mm, both level 75 mm; snapping to
+    ``3 * 0.0125`` gave 0.037500000000000006, level 50 mm. Each is a rectangle about 13 mm wider a side that cleared
+    the next cell, which the exact one keeps OCCUPIED."""
+    target = cr.level_top(3, Q) if target == "top3" else target
     bound, exact = bound_for_fixed_point(target)
     cfg = grid_config(sensor_bound_m=bound)
     assert exact == pytest.approx(target, abs=1e-12)
     m = raster_margin_m(cfg, rho_m=2.0, range_m=2.2, lidar_m=0.2)
-    assert m["radius_m"] == pytest.approx(exact, abs=1e-8) and m["level_m"] == pytest.approx(0.0625)
+    assert m["radius_m"] == pytest.approx(exact, abs=1e-8) and m["level_m"] == pytest.approx(n * Q)
+    assert math.ceil(m["radius_m"] / Q) == n
     # whatever the search grid's alignment with the boundary (its top end moves the points)
     e, psi = cfg.error.at(3.0)
     s2 = 2 * math.sin(psi / 2)
@@ -245,9 +262,9 @@ def test_the_radius_is_exact_so_its_quarter_cell_is_not_rounded_up(target):
     def radii(x):
         return e + s2 * (2.0 + x) + bound
 
-    for top in (1.0, 0.7, 0.3, 0.125, 0.0626):
-        r = cr._largest_consistent_radius(radii, top, 0.0125)  # noqa: SLF001
-        assert exact - 1e-12 <= r <= exact + 1e-8 and math.ceil(r / 0.0125) * 0.0125 == pytest.approx(0.0625), top
+    for top in [t for t in (1.0, 0.7, 0.3, 0.125, 0.0626, 0.0376) if t > exact]:
+        r = cr._largest_consistent_radius(radii, top, Q)  # noqa: SLF001
+        assert exact - 1e-12 <= r <= exact + 1e-8 and math.ceil(r / Q) == n, top
     # an outline whose grown edge stops 5 mm short of the far edge of the cell [1.00, 1.05] x [0.00, 0.05]
     length, width = 0.30, 0.42
     cx = 1.045 - m["margin_m"] - length / 2
@@ -257,11 +274,11 @@ def test_the_radius_is_exact_so_its_quarter_cell_is_not_rounded_up(target):
     state[i, j] = OCCUPIED
     snap = Snap(cfg.resolution_m, cfg.x_min_m, cfg.y_min_m, state, np.zeros(cfg.shape), 0.0)
     assert exempt_region(snap, region).state[i, j] == OCCUPIED
-    # the 1 mm search's 63 mm at its 75 mm level reaches past it
-    offsets = _reach_offsets(0.075 / cfg.resolution_m)
+    # a radius a hair over, at the next level, reaches past it
+    offsets = _reach_offsets((n + 1) * Q / cfg.resolution_m)
     far_old = float(np.max(np.hypot((np.abs(offsets[:, 0]) + 1) * cfg.resolution_m,
                                     (np.abs(offsets[:, 1]) + 1) * cfg.resolution_m)))
-    wider = cr.grow((cx, 0.025, length, width, 0.0), 0.063 + far_old)
+    wider = cr.grow((cx, 0.025, length, width, 0.0), exact + far_old)
     assert exempt_region(snap, wider).state[i, j] != OCCUPIED
 
 

@@ -106,6 +106,18 @@ def pose_rect(face, depth_m: float, width_m: float, *, lateral_m: float, along_m
     return (x + c * uc - s * vc, y + s * uc + c * vc, u1 - u0, v1 - v0, yaw)
 
 
+def level_top(n: int, quantum: float) -> float:
+    """The largest float ``r`` the grid's own quantizer (``_mark_disks``: ``ceil(r / quantum) * quantum``) puts on level
+    ``n`` -- not ``n * quantum``, which in floating point may already round to ``n + 1`` (Codex 3a-ii impl round 5 P2:
+    ``3 * 0.0125`` is 0.037500000000000006)."""
+    r = n * quantum
+    while math.ceil(r / quantum) > n:
+        r = math.nextafter(r, -math.inf)
+    while math.ceil(math.nextafter(r, math.inf) / quantum) <= n:
+        r = math.nextafter(r, math.inf)
+    return r
+
+
 def _largest_consistent_radius(radii, top: float, quantum: float) -> float:
     """The largest ``radii(x)`` over ``0 <= x <= top`` with ``x <= radii(x)``, ``radii`` vectorised and monotone
     non-decreasing in ``x`` (it jumps at the A2 bound's steps), bounded above to ``SEARCH_TOL_M`` and resolved against
@@ -113,15 +125,15 @@ def _largest_consistent_radius(radii, top: float, quantum: float) -> float:
     past a level boundary rounds a whole level up). Scanned from the right: a consistent point is the last one, so
     its radius is the largest; between two points a consistent x needs ``radii(right) > left`` and has a radius below
     ``right`` when ``right`` is not consistent -- such an interval is refined, and one narrower than the tolerance
-    (or past the refinement budget) counts at ``right`` unless ``_below_boundary`` shows none of it exceeds the
-    level boundary just under ``right``."""
+    (or past the refinement budget) counts at ``right`` unless none of it can exceed the top of the level just
+    under ``right`` (``level_top``, the grid's own quantizer; impl round 5 P2)."""
     budget = [SEARCH_BUDGET]
 
     def at(x: float) -> float:
         return float(np.asarray(radii(np.array([x])), dtype=float)[0])
 
     def settle(lo: float, hi: float) -> float:
-        b = (math.ceil(hi / quantum) - 1) * quantum  # the level boundary just under ``hi``
+        b = level_top(math.ceil(hi / quantum) - 1, quantum)  # the top of the level just under ``hi``
         # every x in (lo, hi) at or below b has a radius <= radii(b) <= b; one above b would need radii to gain at
         # least its own distance from b, which a rise over (b, hi) smaller than (hi - b) rules out (the grid's
         # bounds are piecewise linear with sub-unit slope between steps of millimetres)
@@ -243,5 +255,6 @@ def c_budget(fit, *, recog, drift, tracker: dict, axle_to_fork_tip_m: float, tar
 
 
 __all__ = ["APPROACH_GAP_M", "DRIFT_FLOOR_M", "DRIFT_FLOOR_RAD", "SEARCH_TOL_M", "TRACKER_LATERAL_M",
-           "TRACKER_YAW_RAD", "c_budget", "compose", "drift_term", "far_corner_m", "grow", "pose_error", "pose_rect",
+           "TRACKER_YAW_RAD", "c_budget", "compose", "drift_term", "far_corner_m", "grow", "level_top", "pose_error",
+           "pose_rect",
            "raster_margin_m", "recognition_term"]
