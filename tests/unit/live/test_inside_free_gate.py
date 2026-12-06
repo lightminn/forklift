@@ -154,4 +154,25 @@ def test_a_sample_gap_is_off():
     segment(g, 0.0)
     fill(g, [0.200] * 11)  # up to 0.10
     fill(g, [0.200] * 10, t0=0.70)  # nothing between 0.10 and 0.70
-    assert g.verdict(0.10, 0.15).startswith("off:height")  # the 0.6 s gap's possible motion (12 mm) leaves it
+    assert g.verdict(0.10, 0.15).startswith("off:sample_gap")  # the missing STATEs themselves (before any widening)
+
+
+def test_a_segment_counts_only_one_tick_after_its_change():
+    """Codex PR-c1 impl round 1 P1-2: a segment is noted at the start of the tick whose control changed it, and its
+    commands go out during that tick -- beams before ``t + margin`` are not its evidence."""
+    g = gate(transition_margin_s=0.02)
+    segment(g, 0.0, phase="extract")
+    segment(g, 0.12, phase="transport")
+    fill(g, [0.200] * 40)
+    assert g.verdict(0.13, 0.18).startswith("off:segment")  # inside the change's tick
+    assert g.verdict(0.15, 0.20) == "on"
+
+
+def test_a_state_gap_inside_the_range_is_still_off():
+    """Codex PR-c1 impl round 1 P2-1: two STATEs 80 ms apart at the same height bracket a scan -- the missing STATEs
+    are themselves a gap (off), even when the widening would stay inside the range."""
+    g = gate()
+    segment(g, 0.0)
+    fill(g, [0.200] * 11)  # up to 0.10
+    fill(g, [0.200] * 10, t0=0.18)  # 80 ms with no STATE
+    assert g.verdict(0.11, 0.16).startswith("off:sample_gap")

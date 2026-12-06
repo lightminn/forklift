@@ -744,6 +744,12 @@ def test_the_operating_client_refuses_a_plain_true_and_builds_the_gate_from_the_
     m = {**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": APPROVED}}
     g = inside_free_for_run(m, Client.REAL, counts_per_m=16384.0, lidar_sha256="aa")
     assert g is not None and g.counts_per_m == 16384.0 and g.lidar_sha256 == "aa"
+    from forklift_core.live.real_loop import LATE_TICK_S
+    assert g.transition_margin_s == LATE_TICK_S
+    # the synthetic HIL keeps its own rule unless the flag or a replay asks for the file's (Codex impl round 1 P2-4)
+    assert inside_free_for_run(m, Client.HIL, counts_per_m=16384.0, lidar_sha256="aa") is None
+    assert inside_free_for_run(m, Client.HIL, counts_per_m=16384.0, lidar_sha256="aa", keep_file=True) is not None
+    assert inside_free_for_run(m, Client.HIL, counts_per_m=16384.0, lidar_sha256="aa", replay=True) is not None
 
 
 def test_the_hil_flag_keeps_the_layer_files_value():

@@ -38,7 +38,10 @@ class LoadedStopWatch:
                 "reason": reason}
 
     def step(self, t: float, *, speed: float, odom: float, loaded: bool, trigger: bool, sent: str, fresh: bool,
-             resumed: bool, link_lost: bool, model: dict | None) -> list[dict]:
+             resumed: bool, link_lost: bool, model: dict | None, odom_broken: bool = False) -> list[dict]:
+        """One tick. ``sent``: the frame this tick actually wrote (``wheel0`` / ``drive0`` / ``disarm``; ``none``
+        when nothing was written); ``odom_broken``: the odometry's continuity broke this tick (its travel is not in
+        ``odom``)."""
         t, v = float(t), abs(float(speed))
         if loaded:
             self.trace.append((t, v))
@@ -53,8 +56,15 @@ class LoadedStopWatch:
             a = {"t0": t, "v0": v, "sent": str(sent), "odom0": float(odom), "model_m": stop_model_m(v, model)}
             if not fresh:
                 return [self._row(a, "undetermined", "no_fresh_reading", None, t)]
+            if sent == "none":
+                return [self._row(a, "undetermined", "no_frame_sent", None, t)]
+            if odom_broken:
+                return [self._row(a, "undetermined", "odometry_break", None, t)]
             self.active = a
             return []
+        if odom_broken:
+            self.active = None
+            return [self._row(a, "undetermined", "odometry_break", None, t)]
         if link_lost:
             self.active = None
             return [self._row(a, "undetermined", "link_loss", None, t)]

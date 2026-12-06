@@ -3215,7 +3215,15 @@ class RealLoop:
         partial_ = getattr(self.transport, "partial_frame", None)
         if partial_ is not None:
             rec.notes.append(f"partial:{int(partial_.seq) & 0xFFFF}:{getattr(self.transport, 'partial_since_ns', None)}")
-        self._loaded_stop_tick(now_ns, t, rec)
+        written_ = self._written_kinds()
+        if self._cap_zero_row is not None:
+            # C2a (Codex PR-c1 impl round 1 P2-2): after the transmit -- the send's verdict and the frames actually
+            # written this tick (none, a wait frame, a DISARM after a refused half frame, ...)
+            row_, self._cap_zero_row = self._cap_zero_row, None
+            row_["sent"] = f"{rec.branch}:{rec.reason}" if rec.reason else str(rec.branch or "none")
+            row_["written"] = written_
+            self._emit(row_)
+        self._loaded_stop_tick(now_ns, t, rec, written_)
         try:
             self._collect(now_ns, t, rec)
         except Exception as exc:  # noqa: BLE001 -- 6a impl round 1 P1-2: a failing collection is ① too, DISARM written
@@ -4350,7 +4358,10 @@ class RealLoop:
             # final DRIVE cap, applied after follow / arrive / lift_and_timers / live_leg -- under the key it was asked
             # with (a transition since then waits for the new key's answer: no old-key cap, Codex PR-c round 1 P1-1);
             # a zero is an obstacle hold on a wait frame
-            if perm_ is None or perm_at_ != (ms.phase, self._layer_key()):
+            # the final state's context too (Codex PR-c1 impl round 1 P1-1): the request was refreshed at the tick
+            # head; a leg, phase or load change since leaves it -- and its installed result -- on the old context
+            stale_ = self.real_layer is not None and self._layer_context() != self._layer_asked
+            if perm_ is None or perm_at_ != (ms.phase, self._layer_key()) or stale_:
                 c1_wait_ = "cap_key_wait"
                 self._cap_zero_note(t, ("key_wait", None, "cap_key_wait", self._layer_key()))
             else:
@@ -4361,9 +4372,8 @@ class RealLoop:
                 core.obstacle["permission_cap"] = (t, cap_)
                 if cap_ == 0.0:
                     obstacle_hold, c1_wait_ = True, "cap_zero"
-                    check_ = ("motion_hold" if getattr(perm_, "motion_hold", False)
-                              else "both_directions" if getattr(perm_, "unsure", False) else "layer")
-                    self._cap_zero_note(t, (check_, getattr(perm_, "direction", None), str(perm_.why), perm_at_[1]))
+                    basis_ = getattr(perm_, "limit_basis", None) or ("layer", getattr(perm_, "direction", None))
+                    self._cap_zero_note(t, (basis_[0], basis_[1], str(perm_.why), perm_at_[1]))
                 else:
                     self._cap_zero_last = None
         else:
@@ -4485,7 +4495,11 @@ class RealLoop:
 
     LS_TRIGGER_REASONS = ("cap_zero", "hold:", "layer:")  # C2b: the wait frames that are a stop to record
 
-    def _loaded_stop_tick(self, now_ns: int, t: float, rec: TickRecord) -> None:
+    def _written_kinds(self) -> list:
+        """The frames written whole this tick, by the kind they were booked as (``other`` unbooked: DISARM, ARM)."""
+        return [self._frame_motion.get(int(q) & 0xFFFF, ("other", 0.0, 0.0))[0] for q in self._written_now]
+
+    def _loaded_stop_tick(self, now_ns: int, t: float, rec: TickRecord, written=None) -> None:
         """C2b (transport plan PR-c1): feed the loaded stop record one step -- the tick's zero limit, motion hold or
         STOP while loaded and moving, the frame actually sent, the reading's freshness, a moving frame written again
         (a resume before standstill) and a link loss. A record only: it never holds the tick."""
@@ -4497,7 +4511,9 @@ class RealLoop:
             disarm = rec.branch == "emergency" or self.permit.state in (ra.OFF, ra.LATCHED)
             trigger = (self._ls_trigger or disarm
                        or (rec.branch == "wait" and reason.startswith(self.LS_TRIGGER_REASONS)))
-            sent = "disarm" if disarm else "wheel0" if rec.branch == "wait" else "drive0"
+            # the frame actually written (Codex PR-c1 impl round 1 P2-3): none written is no stop sent from here
+            sent = ("disarm" if disarm else "none" if not self._written_now
+                    else "wheel0" if rec.branch == "wait" else "drive0")
             moving_ = any(self._frame_motion.get(int(q) & 0xFFFF, ("", 0.0, 0.0))[1] != 0.0
                           for q in self._written_now)
             fresh = bool(self.host.health(now_ns).fresh)
@@ -4511,7 +4527,8 @@ class RealLoop:
             rows = self._loaded_stop.step(
                 t, speed=float(self.speed.signed_mps), odom=float(self.odom_travel), loaded=self.loaded(),
                 trigger=trigger, sent=sent, fresh=fresh, resumed=moving_ and not trigger,
-                link_lost=(not fresh) or "link_stuck" in reason, model=model)
+                link_lost=(not fresh) or "link_stuck" in reason, model=model,
+                odom_broken=bool(getattr(self, "_odom_broken", False)))
             if self._ls_leg_end:
                 end_ = self._loaded_stop.leg_end(t, float(self.speed.signed_mps))
                 if end_ is not None:
@@ -4531,6 +4548,8 @@ class RealLoop:
         check, direction, reason or layer key -- never for newer scan times alone (bounded: one row per change)."""
         if key == self._cap_zero_last:
             return
+        if self._cap_zero_last is not None and key[2] == "snapshot_installing":
+            return  # a re-install of the same zero (one per scan) is no new cause (bounded rows)
         self._cap_zero_last = key
         layer = (self.core.obstacle or {}).get("layer")
         newest_ = getattr(layer, "installed_newest_s", None)
@@ -4833,11 +4852,6 @@ class RealLoop:
         else:
             rec.branch = rec.branch or "none"
         self._candidate = None
-        if self._cap_zero_row is not None:
-            # C2a: the row carries the tick's final send verdict (what the send actually chose)
-            row_, self._cap_zero_row = self._cap_zero_row, None
-            row_["sent"] = f"{rec.branch}:{rec.reason}" if rec.reason else str(rec.branch or "none")
-            self._emit(row_)
         self._transmit(now_ns)
 
     def _cut_stuck_write(self, now_ns: int):

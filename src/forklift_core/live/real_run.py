@@ -851,6 +851,47 @@ class RunSources:
     replay: object = None  # replay_assembly.ReplayControl (7r): the run's EOF, drain and read-failure step
 
 
+class HilPallet:
+    """The synthetic HIL's moving pallet (transport plan PR-c1 C5): at its pose until the extract, carried with the
+    forks (the pose it was picked at, relative to the rear axle) through the transport and the lowering, then left
+    where the lowering ended. ``returns`` False (default, PR-a 11's stand-in: the pallet out of the scan plane once
+    picked) gives no returns from the carried or placed pallet; True makes them reflect (the loaded self-reflection
+    case, a stop expected)."""
+
+    CARRIED = ("extract", "transport", "lower")
+
+    def __init__(self, box: tuple, *, returns: bool = False) -> None:
+        self.box, self.returns = tuple(box), bool(returns)
+        self.state: tuple | None = None  # None: at its pose; ("carried", relative pose); ("placed", box)
+        self._last = None  # the truck's last pose while carrying
+
+    @staticmethod
+    def _at(pose, rel):
+        x, y, yaw = pose
+        c, s = math.cos(yaw), math.sin(yaw)
+        return (x + c * rel[0] - s * rel[1], y + s * rel[0] + c * rel[1], yaw + rel[2])
+
+    def boxes(self, phase: str, pose) -> list:
+        bx, by, hl, hw, byaw = self.box
+        if self.state is None and phase in self.CARRIED:
+            x, y, yaw = pose
+            c, s = math.cos(yaw), math.sin(yaw)
+            self.state = ("carried", (c * (bx - x) + s * (by - y), -s * (bx - x) + c * (by - y), byaw - yaw))
+        elif self.state is not None and self.state[0] == "carried" and phase not in self.CARRIED:
+            px, py, pyaw = self._at(self._last, self.state[1])  # where the lowering ended, not where the truck is now
+            self.state = ("placed", (px, py, hl, hw, pyaw))
+        if self.state is None:
+            return [self.box]
+        if self.state[0] == "carried":
+            self._last = tuple(pose)
+        if not self.returns:
+            return []
+        if self.state[0] == "placed":
+            return [self.state[1]]
+        px, py, pyaw = self._at(pose, self.state[1])
+        return [(px, py, hl, hw, pyaw)]
+
+
 def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_socket: str | None = None) -> RunSources:
     """The HIL run's synthetic sources (design 10.2) on a transport whose HIL check holds (else ``SyntheticRefused``):
     the LiDAR casts the scene's obstacles and the target pallet from the loop's odometry pose with the layer's mount,
@@ -865,16 +906,17 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
     box: dict = {}
     fixed, pallet = list(prep.obstacles), pallet_box(prep.cfg)
     if getattr(prep.paths, "full_transport", False):
-        # transport plan PR-a 11: the box is fixed, and at the extract's end the carried pallet's front stands 5 cm
-        # short of it -- in the full transport it leaves the scan when the mission enters the extract (only after its
-        # ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a recovery restore, Codex round
-        # 21 P2) and stays out after the lowering: the pallet out of the scan plane, PR-c 5's completion condition
-        # (PR-c's moving model replaces this; its reflection and occlusion stops are PR-c's tests)
+        # transport plan PR-a 11 / PR-c1 C5: the box is fixed; the pallet is picked when the mission enters the
+        # extract (only after its ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a
+        # recovery restore, Codex round 21 P2), carried until the lowering ends and left there (``HilPallet``; no
+        # returns once picked unless ``box["pallet"].returns``)
+        box["pallet"] = HilPallet(pallet)
+
         def boxes():
             loop = box.get("loop")
-            if loop is not None and not box.get("pallet_gone") and loop.core.ms.phase == "extract":
-                box["pallet_gone"] = True
-            return fixed if box.get("pallet_gone") else fixed + [pallet]
+            if loop is None:
+                return fixed + [pallet]
+            return fixed + box["pallet"].boxes(loop.core.ms.phase, loop.odom_pose)
     else:
         boxes = fixed + [pallet]
     scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=lambda: box["loop"].odom_pose,
@@ -1549,14 +1591,24 @@ def layer_grid_for(grid_cfg, client, *, replay: bool, keep_file: bool = False):
     return grid_cfg
 
 
-def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256):
+def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, replay: bool = False,
+                        keep_file: bool = False):
     """PR-c1 C5: the per-scan inside-body gate this run takes from the layer file's 4b mapping (None: none). A plain
-    ``true`` is the synthetic HIL's run-wide form only: the operating client refuses it."""
+    ``true`` is the synthetic HIL's run-wide form only: the operating client refuses it. The synthetic HIL run keeps its
+    own run-wide rule (``layer_grid_for``) unless ``keep_file`` (``--layer-file-inside-free``) or a replay of recorded
+    real scans asks for the file's (Codex PR-c1 impl round 1 P2-4: its synthetic STATEs never match a real 4b
+    binding). A segment change counts one late tick later (a tick's commands go out within ``LATE_TICK_S``)."""
     from forklift_core.live.real_layer import inside_free_gate_from
+    from forklift_core.live.real_loop import LATE_TICK_S
 
     if client is Client.REAL and (layer_cfg.get("grid") or {}).get("inside_free_observed") is True:
         raise AssemblyRefused(["inside_free_observed_true_operating"])
-    return inside_free_gate_from(layer_cfg, counts_per_m=counts_per_m, lidar_sha256=lidar_sha256)
+    if client is not Client.REAL and not replay and not keep_file:
+        return None
+    gate = inside_free_gate_from(layer_cfg, counts_per_m=counts_per_m, lidar_sha256=lidar_sha256)
+    if gate is not None:
+        gate.transition_margin_s = float(LATE_TICK_S)
+    return gate
 
 
 def _layer_sensors(layer_cfg: dict) -> dict:
@@ -1677,7 +1729,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     lift_ = getattr(vehicle, "lift", None)
     inside_gate = inside_free_for_run(
         lc, sources.client, lidar_sha256=prep.hashes.get("lidar"),
-        counts_per_m=(float(lift_.counts_per_m) if lift_ is not None and lift_.measured("turns_per_m") else None))
+        counts_per_m=(float(lift_.counts_per_m) if lift_ is not None and lift_.measured("turns_per_m") else None),
+        replay=prep.replay is not None, keep_file=bool(getattr(prep.paths, "layer_file_inside_free", False)))
     hull = prep.geometry.unloaded_footprint
     body = Footprint(prep.body_front_m, hull.rear_m, hull.half_width_m)
     worker = ThreadWorker() if layer_worker is None else layer_worker

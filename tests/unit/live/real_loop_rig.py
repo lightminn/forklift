@@ -628,6 +628,36 @@ class Rig:
     scan_edit = None  # tests: scan -> scan, applied to each revolution before the layer takes it
     lidar_mount = (0.0, 0.0, 0.0)  # (x, y, yaw) in the rear-axle frame; a real-layer rig takes the layer file's
     _next_scan_ns = None
+    # transport plan PR-c1 C5: the moving pallet model -- carried with the forks from the extract (after ``lifted``)
+    # until the lower's ``settled``, then left where it was put down; ``carried_returns`` False (default, PR-a 11's
+    # stand-in, the plan's premise (ii)): the carried and placed pallet give no returns; True: they do (the loaded
+    # self-reflection case, a stop expected)
+    carried_returns = False
+    _carry = None  # None: at PALLET; ("carried", relative pose); ("placed", pose)
+    _carry_last = None  # the truck's last pose while carrying
+
+    def pallet_pose(self):
+        """The pallet's pose now (x, y, yaw) and whether the fake LiDAR sees it."""
+        ph = self.core.ms.phase
+        if self._carry is None and ph in ("extract", "transport", "lower"):
+            x, y, yaw = self.loop.odom_pose
+            px, py, pyaw = PALLET
+            c, s_ = math.cos(yaw), math.sin(yaw)
+            rel = (c * (px - x) + s_ * (py - y), -s_ * (px - x) + c * (py - y), pyaw - yaw)
+            self._carry = ("carried", rel)
+        elif self._carry is not None and self._carry[0] == "carried" and ph not in ("extract", "transport", "lower"):
+            self._carry = ("placed", self._carried_now(self._carry[1], self._carry_last))  # where the lowering ended
+        if self._carry is not None and self._carry[0] == "carried":
+            self._carry_last = tuple(self.loop.odom_pose)
+        if self._carry is None:
+            return PALLET, True
+        pose = self._carried_now(self._carry[1]) if self._carry[0] == "carried" else self._carry[1]
+        return pose, bool(self.carried_returns)
+
+    def _carried_now(self, rel, pose=None):
+        x, y, yaw = self.loop.odom_pose if pose is None else pose
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        return (x + c * rel[0] - s_ * rel[1], y + s_ * rel[0] + c * rel[1], yaw + rel[2])
 
     def _scan_maybe(self):
         """A revolution every 100 ms: the registered pallet's outline ray-cast from the truck's odometry pose (the
@@ -649,11 +679,11 @@ class Rig:
         lx, ly, lyaw = x + math.cos(yaw) * mx - math.sin(yaw) * my, y + math.sin(yaw) * mx + math.cos(yaw) * my, yaw + myaw
         angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
         ranges = np.full(len(angles), np.inf)
-        px, py, pyaw = PALLET
+        (px, py, pyaw), seen_ = self.pallet_pose()
         hl, hw = 0.3, 0.2
         c, s_ = math.cos(pyaw), math.sin(pyaw)
         corners = [(px + c * u - s_ * v, py + s_ * u + c * v) for u, v in ((hl, hw), (hl, -hw), (-hl, -hw), (-hl, hw))]
-        edges = list(zip(corners, corners[1:] + corners[:1]))
+        edges = list(zip(corners, corners[1:] + corners[:1])) if seen_ else []
         for bx0, by0, bhl, bhw in self.extra_boxes:  # 5d tests: axis-aligned obstacles (centre, half sizes)
             bc = [(bx0 + bhl, by0 + bhw), (bx0 + bhl, by0 - bhw), (bx0 - bhl, by0 - bhw), (bx0 - bhl, by0 + bhw)]
             edges += list(zip(bc, bc[1:] + bc[:1]))

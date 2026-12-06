@@ -62,7 +62,11 @@ class LiftSample:
 
 class InsideFreeGate:
     def __init__(self, *, approvals: dict, counts_per_m: float | None, reading_error_m: float | None,
-                 speed_bound_mps: float | None, lidar_sha256: str | None) -> None:
+                 speed_bound_mps: float | None, lidar_sha256: str | None, transition_margin_s: float = 0.0,
+                 max_gap_s: float = 0.03) -> None:
+        """``transition_margin_s``: a segment noted at its tick's start counts from one tick later (its commands go
+        out during the tick); ``max_gap_s``: the longest STATE spacing (MCU time, else receipt) still continuous."""
+        self.transition_margin_s, self.max_gap_s = float(transition_margin_s), float(max_gap_s)
         self.approvals = dict(approvals)
         self.counts_per_m, self.reading_error_m, self.speed_bound_mps = counts_per_m, reading_error_m, speed_bound_mps
         self.lidar_sha256 = lidar_sha256
@@ -86,12 +90,16 @@ class InsideFreeGate:
             self.segments.append((float(t), *seg))
 
     def _segment(self, start: float, end: float):
+        """The one segment confirmed over ``[start, end]``: noted at least a margin before the start, no change before
+        the end (a change at ``t`` leaves beams before ``t`` under the old commands)."""
         at = None
         for seg in self.segments:
             if seg[0] <= start:
                 at = seg
-            elif seg[0] <= end:
+            elif seg[0] < end:
                 return None  # a change inside the span
+        if at is None or at[0] + self.transition_margin_s > start:
+            return None
         return at
 
     def verdict(self, first_s: float, last_s: float, margin_s: float = 0.0) -> str:
@@ -120,6 +128,12 @@ class InsideFreeGate:
         if left is None or right is None:
             return "off:samples"
         window = ordered[left:right + 1]
+        for a, b in zip(window, window[1:]):
+            # a missing STATE is a gap whatever the heights (Codex PR-c1 impl round 1 P2-1)
+            same_clock = a.mcu_time_us is not None and b.mcu_time_us is not None and a.boot_id == b.boot_id
+            gap = (b.mcu_time_us - a.mcu_time_us) * 1e-6 if same_clock else b.rx_s - a.rx_s
+            if gap > self.max_gap_s:
+                return "off:sample_gap"
         for s in window:
             if not s.usable():
                 return "off:sample"

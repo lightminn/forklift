@@ -1,0 +1,36 @@
+"""Transport plan PR-c1 C5: the synthetic HIL's moving pallet (docs/plans/2026-12-03-real-full-pipeline.md PR-c rows)
+-- carried with the forks from the extract until the lowering ends, then left where it was put down; by default the
+carried and placed pallet give no returns (PR-a 11's stand-in: the pallet out of the scan plane), ``returns`` True makes
+them reflect (the loaded self-reflection case)."""
+
+import math
+
+import pytest
+
+from forklift_core.live.real_run import HilPallet
+
+BOX = (2.0, 0.0, 0.6, 0.4, 0.0)  # x, y, half length, half width, yaw
+
+
+def test_the_pallet_stands_at_its_pose_before_the_extract():
+    p = HilPallet(BOX)
+    assert p.boxes("approach", (0.0, 0.0, 0.0)) == [BOX]
+    assert p.boxes("insert", (1.0, 0.0, 0.0)) == [BOX]
+
+
+def test_the_carried_pallet_gives_no_returns_by_default():
+    p = HilPallet(BOX)
+    assert p.boxes("extract", (1.0, 0.0, 0.0)) == []
+    assert p.boxes("transport", (3.0, 1.0, 0.5)) == []
+    assert p.boxes("return_home", (3.0, 1.0, 0.5)) == []
+
+
+def test_a_reflecting_pallet_moves_with_the_truck_and_stays_where_it_was_put_down():
+    p = HilPallet(BOX, returns=True)
+    assert p.boxes("extract", (1.0, 0.0, 0.0)) == [BOX]  # picked at its pose: 1 m ahead of the rear axle
+    (x, y, hl, hw, yaw), = p.boxes("transport", (3.0, 1.0, math.pi / 2))
+    assert (x, y, yaw) == pytest.approx((3.0, 2.0, math.pi / 2))  # still 1 m ahead, turned with the truck
+    assert (hl, hw) == (0.6, 0.4)
+    p.boxes("lower", (5.0, 1.0, 0.0))
+    assert p.boxes("withdraw", (4.0, 1.0, 0.0)) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]  # put down at lower's end
+    assert p.boxes("return_home", (0.0, 0.0, 0.0)) == [pytest.approx((6.0, 1.0, 0.6, 0.4, 0.0))]

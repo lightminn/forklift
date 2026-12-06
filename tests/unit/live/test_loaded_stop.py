@@ -9,7 +9,7 @@ MODEL = {"latency_s": 0.52, "decel_mps2": 0.5, "margin_m": 0.05}
 
 def step(w, t, speed, odom, **kw):
     args = {"loaded": True, "trigger": False, "sent": "wheel0", "fresh": True, "resumed": False,
-            "link_lost": False, "model": MODEL}
+            "link_lost": False, "model": MODEL, "odom_broken": False}
     args.update(kw)
     return w.step(t, speed=speed, odom=odom, **args)
 
@@ -73,3 +73,22 @@ def test_a_loaded_leg_end_records_the_achieved_deceleration():
     row = w.leg_end(0.5, 0.0)
     assert row["t"] == "loaded_leg_end" and abs(row["decel_mps2"] - 0.12 / 0.4) < 1e-9, row
     assert LoadedStopWatch().leg_end(0.0, 0.0) is None
+
+
+def test_no_frame_written_on_the_decision_tick_is_undetermined():
+    """Codex PR-c1 impl round 1 P2-3: a stop decided on a tick that wrote no frame (no wait frame sent) is not
+    measured from there."""
+    w = LoadedStopWatch()
+    rows = step(w, 0.0, 0.12, 1.0, trigger=True, sent="none")
+    assert rows and rows[0]["verdict"] == "undetermined" and rows[0]["reason"] == "no_frame_sent", rows
+
+
+def test_an_odometry_break_during_the_stop_is_undetermined():
+    """Codex PR-c1 impl round 1 P2-3: a broken odometry drops that stretch's travel from the running total."""
+    w = LoadedStopWatch()
+    step(w, 0.0, 0.12, 1.0, trigger=True)
+    rows = step(w, 0.02, 0.1, 1.002, odom_broken=True)
+    assert rows and rows[0]["verdict"] == "undetermined" and rows[0]["reason"] == "odometry_break", rows
+    w = LoadedStopWatch()
+    rows = step(w, 0.0, 0.12, 1.0, trigger=True, odom_broken=True)
+    assert rows and rows[0]["reason"] == "odometry_break", rows
