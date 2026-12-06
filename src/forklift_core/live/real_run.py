@@ -148,6 +148,12 @@ def deliver_scans(got, layer, *, now_s, initial, slam_feed, counts, mark) -> Non
         if refused is not None:
             counts[f"layer_refused_{refused}"] = counts.get(f"layer_refused_{refused}", 0) + 1
             continue  # the scan the layer takes is the scan SLAM takes: a refused one goes to neither
+        eligible = getattr(layer, "slam_eligible", None)
+        if eligible is not None and not eligible(scan):
+            # a sparse scan is the layer's obstacle evidence only (bundle 5a, Codex plan r2-r3): SLAM keeps its input
+            # as before, so the start check and the localization take no scan of a few returns
+            counts["slam_skipped_sparse"] = counts.get("slam_skipped_sparse", 0) + 1
+            continue
         if slam_feed is not None:
             try:
                 slam_feed(scan)  # the SLAM path's branch: the same scan (PR 7 design 6.1, 1)
@@ -232,8 +238,12 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     model's."""
     accel = float(settings["drive_acceleration_mps2"])
     # cusp_heading_hold_phases (): no phase holds a cusp heading miss for the Isaac watch, whose candidate checks the
-    # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead)
+    # real layer has not (transport plan PR-a 3 -- the real cusp monitor judges the stall instead). real_cusp_release_*
+    # (real cusp continue, lead 2026-12-06, bound with Codex): a return_home cusp missed by up to 0.070 rad (4 deg;
+    # the cusp's 3 cm / 8 mm acceptance unchanged) is held, judged again on a measured stand and released to the next
+    # leg with a warning; approach and transport are left out (the delivery straight drops the permission's output cap)
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
+            "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
@@ -1130,6 +1140,18 @@ def bridge_laser_xyz_yaw(lidar, rear_offset_m: float) -> tuple:
     return base_from_laser(lidar.mount, rear_offset_m)
 
 
+def hil_laser_xyz_yaw(layer_cfg: dict, rear_offset_m: float, sensor: str = "lidar") -> tuple:
+    """base_link <- laser (x, y, z, yaw) from the layer file's own mount (rear-axle frame, all four parts -- the
+    synthetic cast takes only the planar ones): the synthetic HIL's hello carries it, so a bridge launched with another
+    mount refuses the run as the operating one does (bundle 5a, Codex plan r3-r5)."""
+    from forklift_core.localization.slam_real_scan import base_from_laser
+
+    # the entry the cast and the layer take (_layer_sensors: the last of a repeated name -- Codex impl r1 P3)
+    s = [s for s in layer_cfg.get("sensors") or () if str(s.get("name")) == sensor][-1]
+    x, y, z = (float(v) for v in s["xyz"])
+    return base_from_laser((x, y, z, math.radians(float(s.get("yaw_deg", 0.0)))), rear_offset_m)
+
+
 def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
                          connect_timeout_s: float = 5.0) -> RunSources:
     """The real SLAM source for the operating run: as the HIL's (``_real_slam_sources``) but the REAL client, no HIL
@@ -1211,7 +1233,10 @@ def _real_slam_on(sock, prep, host, transport, scan, imu, box, boot) -> RunSourc
         session_epoch=lambda: prep.epoch,
         # 7r plan 3: the HIL transport's own check, judged at every entry point (a HIL run's source only)
         hil_gate=lambda: (getattr(transport, "hil_plant", False) is True, getattr(transport, "hil_boot", None),
-                          getattr(transport, "hil_losses", 0)))
+                          getattr(transport, "hil_losses", 0)),
+        # bundle 5a: the mount the synthetic scan casts from, compared by the bridge (its digest on every ready); a
+        # replay (scan None here, its record's mount judged by replay_start) keeps its own path (Codex impl r1 P2-2)
+        base_from_laser=None if scan is None else hil_laser_xyz_yaw(prep.layer_cfg, prep.rear_offset_m))
     slam.client = Client.HIL
     sources = RunSources(client=Client.HIL, host=host, transport=transport, scans=scan, slam=slam, imu=imu,
                          slam_feed=lambda layer_scan: slam.offer(from_layer(layer_scan, prep.start_ns)))
@@ -1419,6 +1444,8 @@ def _case_a_started(prep):
     from forklift_core.live import real_case_a as rca
 
     def started(t, inputs, plan, ready):
+        if (inputs or {}).get("kind") == "B":
+            return  # 10b-2: B's adoption is the core's own (range rectangle, fork clearance, confirmed area)
         cfg = prep.cfg
         if cfg.check_pallet_pose is None:
             raise asm.RealRequireFailed("case_a:placement_unset")
@@ -1492,6 +1519,16 @@ def real_layer_cfg(layer_cfg: dict, lidar) -> dict:
     out = replay_layer_cfg(layer_cfg, lidar)
     out["sensors"][0]["measured"] = bool(lidar.mount_measured)
     return out
+
+
+def layer_grid_for(grid_cfg, client, *, replay: bool):
+    """The layer's grid for this run: the synthetic HIL run (no self mask to confirm) frees the cells under the body on
+    the beams alone (GridConfig.inside_free_observed, HIL 2026-12-06 hold:unknown); the operating run and a replay of
+    recorded real scans (a HIL client too) keep the layer file's value until the hardware day's real-scan check
+    (Codex boundary round 5 P2)."""
+    if client is Client.HIL and not replay and not grid_cfg.inside_free_observed:
+        return replace(grid_cfg, inside_free_observed=True)
+    return grid_cfg
 
 
 def _layer_sensors(layer_cfg: dict) -> dict:
@@ -1603,6 +1640,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                             scan_period_s=scan_period_s, state_delay_s=state_delay_s,
                                             v_scan_mps=1.5 * float(cfg.max_speed_mps), kappa_max_inv_m=kappa,
                                             hall=hall)
+    grid_cfg = layer_grid_for(grid_cfg, sources.client, replay=prep.replay is not None)
     hull = prep.geometry.unloaded_footprint
     body = Footprint(prep.body_front_m, hull.rear_m, hull.half_width_m)
     worker = ThreadWorker() if layer_worker is None else layer_worker
@@ -2086,6 +2124,10 @@ class RealRun:
 
     def _close(self, *, record, sleep, confirm_s: float) -> str:
         loop, tr = self.loop, self.sources.transport
+        try:  # bundle 5a: an open sparse episode is ended on every way out, the device's loss included
+            loop.scan_sparse_warnings(loop._t(int(self.clock())), closing=True)  # noqa: SLF001
+        except Exception:  # noqa: BLE001 -- a warning row never holds the closing
+            pass
         if getattr(tr, "lost", None) is not None:
             return "link_lost"
         sleep = sleep or time.sleep

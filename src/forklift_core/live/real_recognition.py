@@ -15,8 +15,9 @@ The two protocols the loop is given (plan 2.1, 2.2; the camera ring comes with 5
   ``ring.token_valid(token, now_ns) -> bool``;
 * ``ranges.recognition_range(pallet_id) -> (bd.Range, revision, b_observe_rear) | None``.
 
-10b-1 opens observation and the B registration only; C registration is ``recognition_stage_not_ready`` and every
-submit of a recognition registration is refused by the loop (plan 3.4). Nothing here reads a clock.
+10b-1 opened observation and the B registration; 10b-2 the B submit. 10b-3a opens C observe and register on the B
+end's in-memory handoff (``parent_moved`` / ``parent_invalid`` when it no longer holds); the C submit stays
+``c_mission_not_open`` until 10b-3b. Nothing here reads a clock.
 
 Bundle 3 (plan docs/plans/2026-12-05-recognition-attempt.md): the attempt instead of the refusal. A low-confidence
 result makes candidates too; several are chosen by the operator by ID (the first registrable one by rank is only
@@ -28,6 +29,7 @@ row and the registration. Refusals and warnings travel as separate values everyw
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -67,8 +69,17 @@ class Setup:
     timeout_ns: int = 5_000_000_000      # observe_timeout_s (provisional 5 s)
     copy_grace_ns: int = 0               # past the deadline, how long a frame still copying is waited for (the ring's gap)
     ttl_ns: int = 60_000_000_000         # candidate_ttl_s (provisional 60 s)
+    # 10b-2: B's approach-only plan -- the lens's stop distance from the face, the lens's base_link (x, y) and the
+    # clearance the range rectangle grows by (tape, localization, cross-track and braking; None: clearance_unknown)
+    c_stop_distance_m: float | None = None
+    camera_xy: tuple | None = None
+    b_bounds: dict | None = None          # recognition_bundled.yaml b_bounds (None: clearance_unknown)
     # the feed's quality warnings (2026-12-05 feed plan), given this observation's frame warnings; shown as they are
     warnings: Callable[..., dict] | None = None
+    # 10b-3a-ii: the C insertion's lateral fit while no fork trial is taken (``fork_trial.nominal_result`` on the
+    # estimated or measured pocket walls) and the blades it was drawn for; None: the budget's ``d7_budget`` (missing)
+    fork_fit: Any = None
+    fork_blades: tuple | None = None
 
 
 class SyncWorker:
@@ -123,6 +134,7 @@ class Registration:
 
 
 ACCURACY_GATES = rw.B_GATES_PROJECTED + ("opening_blocked",)
+_REGISTRABLE = {"B": rw.B_STATUSES, "C": ("c_result",)}
 
 
 class Recognition:
@@ -135,6 +147,7 @@ class Recognition:
         self.evidence_pending = bool(evidence_pending)  # an operating run: 10b-4's evidence not yet in (a warning)
         self._result_warnings: dict[str, list] = {}  # candidate_id -> the result's warnings at its commit
         self._observe_of: dict[str, int] = {}  # candidate_id -> the observation that made it (round 1 P3)
+        self._handoff_of: dict[str, int] = {}  # C candidate_id -> the handoff generation it was observed under
         self.tracker = StopWindowTracker(session)
         self.table = rw.CandidateTable(ttl_ns=setup.ttl_ns)
         self.worker = setup.worker if setup.worker is not None else rw.Worker()
@@ -147,6 +160,13 @@ class Recognition:
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
         self.registration: Registration | None = None
+        # 10b-2 (plan decision 2, handoff): the B end's row, in memory (handoff_not_durable); every new registration
+        # and every invalidation bumps the generation and drops it
+        self.handoff: dict | None = None
+        self.handoff_gen = 0
+        # 10b-3a-ii (Codex impl round 1 P2): the loop's own C region check (``RealLoop._c_region_why``), so a C row is
+        # shown registrable only when the loop would freeze its region; None: the recognition side's checks alone
+        self.c_preflight: Callable | None = None
         self._boundary: Any = _UNSEEN  # the console lease the table was made under (Codex 10b-1 round 1 P2-5)
 
     # --- the tick ------------------------------------------------------------------------------------------------
@@ -183,8 +203,19 @@ class Recognition:
             self._end("relocalized")
             return
         rng, revision, b_observe_rear = ctx["range"]
-        short = len(got[1]) < self.s.n_b  # the deadline's longest run (plan 1): the frames got are the denominator
+        h = ctx.get("handoff")
+        # the deadline's run (plan 1): the frames got are the denominator, ``frames_short`` a warning; C as B since
+        # Codex 10b-3a impl round 1 P2-1 (no frame at all ends ``frames_short`` at the collector)
+        want = self.s.n_b if h is None else self.s.n_c
+        short = len(got[1]) < want
         try:
+            c_kw = {} if h is None else {
+                "handoff": rw.Handoff(tuple(float(v) for v in h["b_face_base"]), bool(h["b_openings_through"]),
+                                      int(h["b_register_serial"]),
+                                      # B's face frozen in odom at publication: every C's anchor (plan check P2)
+                                      b_face_odom=tuple(float(v) for v in h["b_face_odom"])),
+                # C's start reference is the handover: the truck where B left it (plan 10b-3a)
+                "start_ref_odom": tuple(float(v) for v in h["end_odom_rear"])}
             fz = rw.Frozen(
                 stage=ctx["stage"], pallet_id=ctx["pallet_id"], stop_id=ctx["stop_id"], frames=tuple(got[1]),
                 t_first_ns=int(w.t_first_ns), t_last_ns=int(w.t_last_ns), token=tuple(w.token),
@@ -193,8 +224,9 @@ class Recognition:
                 spec=self.s.spec, spec_hash=self.s.spec_hash, config_hash=self.s.config_hash, range_map=rng,
                 range_revision=int(revision), decision=self.s.decision, params=self.s.params,
                 # plan 2.2: B's start reference is the observe tape carried into odom by the freeze's correction
-                start_ref_odom=rw.compose(rw.inverse(view.correction), b_observe_rear),
-                frames_wanted=self.s.n_b if short else None)
+                **({"start_ref_odom": rw.compose(rw.inverse(view.correction), b_observe_rear)} if h is None
+                   else c_kw),
+                frames_wanted=want if short else None)
         except (ValueError, TypeError) as exc:
             self._end("worker_failed", reason=f"error:{type(exc).__name__}")
             return
@@ -216,15 +248,20 @@ class Recognition:
                                   correction=view.correction)
             if why is None and not self._range_current(fz):
                 why = "range_revision_changed"  # Codex 10b-1 round 1 P2-4: the range moved while it computed
+            if why is None and fz.stage == "C" and not self._handoff_still(fz, (self._ctx or {}).get("handoff_gen")):
+                why = "parent_invalid"  # the handoff it was observed under is gone (Codex 10b-3a impl round 2 P2-1)
             out["why"] = why
             if why is None:
-                warn = rw.drift_warnings(res, view.correction) if fz.stage == "B" else []
+                warn = rw.drift_warnings(res, view.correction)  # C's as B's (Codex 10b-3a impl round 1 P2-2)
+                warn += [w for w in rw.c_warnings(res, view.correction) if w not in warn]
                 out["warnings"] = warn
                 for c in res.candidates:
                     self.table.add(c, now_ns=view.now_ns)
                     self._results[c.candidate_id] = res
                     self._result_warnings[c.candidate_id] = list(warn)
                     self._observe_of[c.candidate_id] = (self._ctx or {}).get("observe_id")
+                    if c.stage == "C":
+                        self._handoff_of[c.candidate_id] = (self._ctx or {}).get("handoff_gen")
 
         if view.correction is None:
             self._end("relocalized", res=res)
@@ -261,7 +298,9 @@ class Recognition:
             corr = view.correction if committed else res.frozen.correction
             ranks = rw.b_ranked(res, corr) if res.frozen.stage == "B" else {}
             for c in res.candidates:
-                gate = rw.b_gate(c, res, corr) if c.stage == "B" else None
+                gate = rw.b_gate(c, res, corr) if c.stage == "B" else rw.c_gate(c)
+                if gate is None and committed and c.stage == "C":
+                    gate = self.c_why(c, res, view)  # the registration's own C preflight (impl round 1 P2)
                 rank, sug = ranks.get(c.candidate_id, (c.rank, False))
                 clusters.append({"candidate_id": c.candidate_id if committed else None,
                                  "face_map": [float(v) for v in rw.compose(corr, c.face_odom)],
@@ -314,10 +353,12 @@ class Recognition:
     def busy(self) -> bool:
         return self._collector is not None or self._job is not None
 
-    def request(self, msg: dict, now_ns: int) -> tuple:
-        """``recognize`` after the loop's own refusals (lease, mission, armed, relocalization, still, pallet)."""
-        if msg["stage"] != "B":
-            return "recognition_stage_not_ready", {}  # 10b-3 opens C
+    def request(self, msg: dict, now_ns: int, *, view: View | None = None, odom_gen: int | None = None) -> tuple:
+        """``recognize`` after the loop's own refusals (lease, mission, armed, relocalization, still, pallet). C
+        (10b-3a) needs the B end's handoff, still valid: ``view`` and ``odom_gen`` are the loop's now."""
+        stage = msg["stage"]
+        if stage not in ("B", "C"):
+            return "recognition_stage_not_ready", {}
         rng = self.s.ranges.recognition_range(msg["pallet_id"])
         if rng is None:
             return "no_recognition_range", {}
@@ -326,21 +367,68 @@ class Recognition:
         stop = self.tracker.current()
         if stop is None:
             return "not_still", {}
-        n = self.s.n_b
+        handoff = None
+        if stage == "C":
+            why = self._c_request_why(msg["pallet_id"], view, odom_gen, stop)
+            if why is not None:
+                return why, {}
+            handoff = dict(self.handoff)
+        n = self.s.n_c if stage == "C" else self.s.n_b
         self.discard("observe_again", msg["pallet_id"])  # Codex 10b-1 round 1 P2-5: the last observation's go
         if self.registration is not None and self.registration.pallet_id == msg["pallet_id"]:
             self.registration.extra["observed_again"] = True  # round 2 P2-2: what it saw may have moved
-        self._collector = rw.Collector(stage="B", stop_id=stop, t_start_ns=self.tracker.t_start(stop),
+        self._collector = rw.Collector(stage=stage, stop_id=stop, t_start_ns=self.tracker.t_start(stop),
                                        requested_ns=int(now_ns), n=n, timeout_ns=self.s.timeout_ns,
                                        grace_ns=self.s.copy_grace_ns)
         observe_id = next(self._ids)
-        self._ctx = {"stage": "B", "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng),
-                     "observe_id": observe_id}
+        self._ctx = {"stage": stage, "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng),
+                     "observe_id": observe_id, "handoff": handoff,
+                     "handoff_gen": None if handoff is None else self.handoff_gen}
         self._frame_warnings = {}  # this observation's frames' warnings only (Codex feed round 4 P2-1)
-        self.observe = {"observe_id": observe_id, "stage": "B", "pallet_id": msg["pallet_id"],
+        self.observe = {"observe_id": observe_id, "stage": stage, "pallet_id": msg["pallet_id"],
                         "stop_id": [stop.session, stop.serial], "n": n, "have": 0, "status": "observing",
                         "reason": None}
-        return None, {"observe_id": observe_id, "stage": "B", "stop_id": [stop.session, stop.serial], "n": n}
+        return None, {"observe_id": observe_id, "stage": stage, "stop_id": [stop.session, stop.serial], "n": n}
+
+    def _c_request_why(self, pallet_id, view: View | None, odom_gen, stop) -> str | None:
+        """C opens only on a valid handoff (plan 10b-3a): the same relocalization and odometry, the stand unbroken
+        since B's end, the truck within D5_STILL of where B left it, and B's openings seen through. A move clears the
+        handoff (``parent_moved``): the operator goes back to B."""
+        h = self.handoff
+        if h is None:
+            return "no_handoff"
+        if h["pallet_id"] != pallet_id:
+            return "handoff_pallet_mismatch"
+        # the MCU stand and the handoff's own span are the loop's guard (``_handoff_guard``, run before this): an
+        # observation stop restarted by a SLAM freshness loss alone keeps the handoff (Codex 10b-3a impl round 1 P2-3)
+        moved = view is None or odom_gen is None or int(odom_gen) != int(h["odom_gen"]) \
+            or list(view.reloc_key) != list(h["reloc_key"])
+        if not moved:
+            ex, ey, eyaw = (float(v) for v in h["end_odom_rear"])
+            x, y, yaw = view.odom_rear
+            moved = (math.hypot(x - ex, y - ey) > rw.D5_STILL_M + 1e-12
+                     or abs(math.remainder(yaw - eyaw, math.tau)) > rw.D5_STILL_RAD + 1e-12)
+        if moved:
+            self.invalidate_handoff("parent_moved")
+            return "parent_moved"
+        if not h["b_openings_through"]:
+            return "b_openings_not_through"
+        return None
+
+    def _handoff_still(self, fz, handoff_gen) -> bool:
+        """The handoff a C observation was frozen under still published: its generation, pallet and B serial."""
+        h = self.handoff
+        return (h is not None and handoff_gen == self.handoff_gen and h["pallet_id"] == fz.pallet_id
+                and fz.handoff is not None and int(h["b_register_serial"]) == int(fz.handoff.parent_serial))
+
+    def _handoff_why(self, cand) -> str | None:
+        """A C candidate's handoff still the one it was observed under, with B's serial as its parent (plan 10b-3a:
+        checked again at register)."""
+        h = self.handoff
+        if h is None or self._handoff_of.get(cand.candidate_id) != self.handoff_gen \
+                or int(h["b_register_serial"]) != cand.parent_serial or h["pallet_id"] != cand.pallet_id:
+            return "parent_invalid"
+        return None
 
     def register(self, msg: dict, view: View, register: Callable) -> tuple:
         """The B/C form of ``pallet_register`` (plan 3.2) after the loop's mission and pallet refusals. ``register(
@@ -353,10 +441,12 @@ class Recognition:
             return ("candidate_expired" if cand == "candidate_expired" else "candidate_unknown"), {}
         if cand.pallet_id != msg["pallet_id"]:
             return "candidate_pallet_mismatch", {}
-        if cand.stage != "B":
+        if cand.stage not in ("B", "C"):
             return "recognition_stage_not_ready", {}
+        if cand.stage == "C" and self._handoff_why(cand) is not None:
+            return "parent_invalid", {}
         res = self._results[cand.candidate_id]
-        if res.status not in rw.B_STATUSES:
+        if res.status not in _REGISTRABLE[cand.stage]:
             return "candidate_not_registrable", {}
         if not self._range_current(res.frozen):
             return "range_revision_changed", {}
@@ -376,15 +466,28 @@ class Recognition:
         if stale is not None:
             return stale, {}
         pose = bd.pallet_centre(rw.compose(view.correction, cand.face_odom), fz.deck_depth_m)
-        refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id)
+        if cand.stage == "C":
+            c_why = self.c_register_why(view)
+            if c_why is not None:
+                return c_why, {}
+            refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id,
+                                       c=self.c_register_inputs(cand, res, view))
+        else:
+            refused, fields = register(cand.pallet_id, pose, cand.stage, cand.candidate_id)
         if refused is not None:
             return refused, {}
         warnings = self.candidate_warnings(cand, res, view)
+        extra: dict = {}
+        if cand.stage == "C":
+            # 10b-3a-ii: the region and the nominal budget frozen with this serial; their warnings ride the registration
+            extra = {"handoff_gen": self.handoff_gen, "c_region": fields["c_region"],
+                     "c_warnings": list(fields["c_warnings"])}
+            warnings += [w for w in fields["c_warnings"] if w not in warnings]
         self.registration = Registration(cand.pallet_id, cand.stage, cand, res, int(fields["register_serial"]),
                                          int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
-                                         int(fz.range_revision))
+                                         int(fz.range_revision), extra)
         if self._emit is not None:
-            ranks = rw.b_ranked(res, view.correction)
+            ranks = rw.b_ranked(res, view.correction) if cand.stage == "B" else {}
             pos, yaw = rw.projection_drift([cand.face_odom], fz.correction, view.correction)
             self._emit({"t": "recognition_registered", "observe_id": self._observe_of.get(cand.candidate_id),
                         "register_serial": int(fields["register_serial"]),
@@ -393,16 +496,75 @@ class Recognition:
                         "votes": int(cand.votes), "reasons": dict(cand.reasons), "counts": dict(res.counts),
                         "range_votes": dict(cand.range_votes),
                         "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings,
-                        "drift": {"pos_m": float(pos), "yaw_rad": float(yaw)}})
+                        "drift": {"pos_m": float(pos), "yaw_rad": float(yaw)},
+                        "parent_serial": cand.parent_serial,
+                        **({"c_region": fields["c_region"]} if cand.stage == "C" else {})})
+        more = {} if cand.stage != "C" else {"parent_serial": int(cand.parent_serial)}
+        fields = {k: v for k, v in fields.items() if k != "c_warnings"}
         return None, {**fields, "stage": cand.stage, "scope": SCOPE[cand.stage], "candidate_id": cand.candidate_id,
-                      "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings}
+                      "confidence": cand.confidence, "flags": list(cand.flags), "warnings": warnings, **more}
+
+    def c_register_why(self, view: View) -> str | None:
+        """10b-3a-ii: why a C registration cannot freeze its region and budget (None: it can). A fit whose blades miss
+        the walls (``m_eff_negative``) refuses: a physical judgement (plan 7a)."""
+        fit = self.s.fork_fit
+        if fit is not None and not fit.ready:
+            return "m_eff_negative" if "m_eff_negative" in fit.not_ready else "fork_fit_not_ready"
+        if self.handoff is None or view.correction is None:
+            return "parent_invalid"
+        if getattr(self.s.spec, "deck_width_m", None) is None:
+            return "c_region_unknown"  # the outline the region is drawn around
+        return None
+
+    def c_why(self, cand, res, view: View) -> str | None:
+        """10b-3a-ii (Codex impl round 1 P2): the C registration's preflight as the row, the observation record and the
+        registration all judge it -- ``c_register_why`` and the loop's region check on the same inputs. The
+        registration runs the loop's check again before the targets move."""
+        first = self.c_register_why(view)
+        if first is not None or self.c_preflight is None:
+            return first
+        try:
+            inputs = self.c_register_inputs(cand, res, view)
+        except ValueError:
+            return "c_region_unknown"
+        return self.c_preflight(inputs)
+
+    def c_register_inputs(self, cand, res, view: View) -> dict:
+        """10b-3a-ii: what a C registration freezes besides its pose, from the recognition side (after
+        ``c_register_why``) -- the face in the map, the recognition and drift terms in the face's axes, the pose error
+        the region is drawn for (the drift floored at the design's allowance), the outline under it, the handoff's
+        rear in the map and the fork fit."""
+        from forklift_core.live import c_region as cr
+
+        fz = res.frozen
+        fit = self.s.fork_fit
+        width = self.s.spec.deck_width_m
+        face_map = rw.compose(view.correction, cand.face_odom)
+        d = cand.face_odom[2] - rw.b_face_odom(fz)[2]
+        recog = cr.recognition_term(cand.spread, fz.decision, axes_turn_rad=math.atan2(math.sin(d), math.cos(d)))
+        drift = cr.drift_term(cand.face_odom, fz.correction, view.correction)
+        err = cr.pose_error(recog, drift)
+        rect = cr.pose_rect(face_map, fz.deck_depth_m, float(width), lateral_m=err[0],
+                            along_m=err[1], yaw_rad=err[2])
+        return {"face_map": tuple(face_map), "recognition": recog, "drift": drift, "pose_error": err,
+                "allowance": (max(drift[0], cr.DRIFT_FLOOR_M), max(drift[1], cr.DRIFT_FLOOR_M),
+                              max(drift[2], cr.DRIFT_FLOOR_RAD)),
+                "pose_rect": rect, "correction": tuple(view.correction), "deck_depth_m": float(fz.deck_depth_m),
+                "handoff_rear_map": tuple(rw.compose(view.correction, tuple(self.handoff["end_odom_rear"]))),
+                "fit": fit, "blades": self.s.fork_blades,
+                "stop_error_m": None if not self.s.b_bounds else self.s.b_bounds.get("stop_error_m")}
 
     def candidate_warnings(self, cand, res, view: View) -> list:
         """The row's and the registration's warnings (plan 1): its accuracy flags, the drift now, ``evidence_pending``
         -- never a refusal."""
-        out = [f for f in cand.flags if f not in ACCURACY_GATES]
-        if view.correction is not None and cand.stage == "B":
+        # C's rival warning is the projected verdict now, not the observation's flag (that stays in the record;
+        # Codex 10b-3a impl round 3 P3)
+        out = [f for f in cand.flags if f not in ACCURACY_GATES and f != "c_competitor_seen"]
+        if view.correction is not None:
             out += [w for w in rw.drift_warnings(res, view.correction) if w not in out]
+            out += [w for w in rw.c_warnings(res, view.correction) if w not in out]
+        if cand.stage == "C" and "handoff_not_durable" not in out:
+            out.append("handoff_not_durable")
         if self.evidence_pending:
             out.append("evidence_pending")
         return out
@@ -410,8 +572,12 @@ class Recognition:
     def candidate_why(self, cand, res, view: View) -> str | None:
         """Why a stored candidate cannot be registered now (None: it can) -- the registration's checks after the
         table, shared with real_status so a row shown registrable is one the server registers (round 1 P2-6)."""
-        if res.status not in rw.B_STATUSES:
+        if res.status not in _REGISTRABLE.get(cand.stage, ()):
             return "candidate_not_registrable"
+        if cand.stage == "C":
+            why = self._handoff_why(cand)
+            if why is not None:
+                return why
         if not self._range_current(res.frozen):
             return "range_revision_changed"
         if view.correction is None:
@@ -422,15 +588,18 @@ class Recognition:
         if stale is not None:
             return stale
         # the pick gates on the very pallet centre to be registered (the frozen face projected now) and the
-        # registration blockage of its members (plan 2026-12-05 1)
-        return rw.b_gate(cand, res, view.correction)
+        # registration blockage of its members (plan 2026-12-05 1); C: a blocked read of its face (10b-3a), then the
+        # registration's own region and fit preflight (10b-3a-ii, Codex impl round 1 P2)
+        if cand.stage == "B":
+            return rw.b_gate(cand, res, view.correction)
+        return rw.c_gate(cand) or self.c_why(cand, res, view)
 
-    def currency(self, cand, res, view: View) -> str | None:
+    def currency(self, cand, res, view: View, *, stop: bool = True) -> str | None:
         """The stored candidate still current (plan 3.2 step 1; not ``commit_check``: a correction moved within the
         tolerance registers again under the current one): its window open, the same relocalization and mount, and
         the range conclusion unchanged under the current correction."""
         fz = res.frozen
-        if not self.tracker.covers(cand.stop_id, fz.t_first_ns, fz.t_last_ns):
+        if stop and not self.tracker.covers(cand.stop_id, fz.t_first_ns, fz.t_last_ns):
             return "stop_changed"
         if tuple(view.reloc_key) != tuple(cand.reloc_key):
             return "relocalized"
@@ -438,8 +607,39 @@ class Recognition:
             return "mount_changed"
         return rw.recheck(cand, res, view.correction)
 
-    def registration_why(self, view: View) -> str | None:
-        """Design 4.3's five conditions on the current recognition registration (None: valid)."""
+    def b_start_warnings(self) -> list:
+        """10b-2 (lead 2026-12-06): what the existing start confirmation shows for a B -- no button, no step:
+        ``slam_bound_unqualified`` while the localization bound is a planning value, ``mount_unmeasured`` while the
+        camera mount is the model's nominal one."""
+        out = []
+        bb = self.s.b_bounds or {}
+        if not bb.get("slam_pose_error_qualified"):
+            out.append("slam_bound_unqualified")
+        warn = getattr(self.s, "warnings", None)
+        try:
+            if callable(warn) and (warn() or {}).get("mount_unmeasured"):
+                out.append("mount_unmeasured")
+        except Exception:  # noqa: BLE001 -- a feed that cannot say: nothing added
+            pass
+        return out
+
+    def invalidate_handoff(self, why: str) -> None:
+        if self.handoff is not None and self._emit is not None:
+            self._emit({"t": "handoff_cleared", "why": str(why), "handoff_gen": self.handoff_gen})
+        self.handoff = None
+        self.handoff_gen += 1
+
+    def token_ok(self, token, now_ns: int, horizon_ns: int | None = None) -> bool:
+        """The camera token at the transmit gate: the bounded read where the ring has one, judged at the write
+        horizon (the latest instant the write may happen)."""
+        bounded = getattr(self.s.ring, "token_valid_bounded", None)
+        if bounded is not None:
+            return bool(bounded(token, now_ns, horizon_ns))
+        return bool(self.s.ring.token_valid(token, now_ns if horizon_ns is None else max(now_ns, horizon_ns)))
+
+    def registration_why(self, view: View, *, token: bool = True, stop: bool = True) -> str | None:
+        """Design 4.3's five conditions on the current recognition registration (None: valid). ``token=False``: the
+        geometry only (the transmit gate reads the camera token itself, last)."""
         reg = self.registration
         if reg is None:
             return "pallet_not_registered"
@@ -448,15 +648,19 @@ class Recognition:
         fz = reg.result.frozen
         if reg.extra.get("observed_again"):
             return "observed_again"  # round 2 P2-2
+        if reg.stage == "C" and (self.handoff is None or reg.extra.get("handoff_gen") != self.handoff_gen):
+            return "parent_invalid"  # 10b-3a: C's start reference is the handoff
         if not self._range_current(fz):
             return "range_revision_changed"  # round 1 P2-4
-        why = self.currency(reg.candidate, reg.result, view)
+        why = self.currency(reg.candidate, reg.result, view, stop=stop)
         if why is not None:
             return why
-        if not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
+        if token and not self.s.ring.token_valid(reg.candidate.token, view.now_ns):
             return "camera_changed"
         # round 2 P2-1: the registered centre itself (the candidate's face under the current correction) inside the
         # range, and its members' blockage (plan 2026-12-05 1). The drift is a warning (``registration_warnings``).
+        if reg.stage == "C":
+            return rw.c_gate(reg.candidate)
         return rw.b_gate(reg.candidate, reg.result, view.correction)
 
     def registration_warnings(self, view: View) -> list:
@@ -464,6 +668,7 @@ class Recognition:
         if reg is None:
             return []
         out = self.candidate_warnings(reg.candidate, reg.result, view)
+        out += [w for w in reg.extra.get("c_warnings", ()) if w not in out]  # 10b-3a-ii: frozen at the register
         if view.correction is not None:
             fz = reg.result.frozen
             points = [reg.candidate.face_odom, rw.compose(rw.inverse(reg.correction), reg.pose), fz.start_ref_odom]
@@ -476,6 +681,8 @@ class Recognition:
     def note_origin(self, pallet_id: str, stage: str, register_serial: int, targets_revision: int,
                     candidate_id: str | None = None) -> None:
         self.origin[pallet_id] = Origin(stage, int(register_serial), int(targets_revision), candidate_id)
+        if stage != "C":  # 10b-2: a new A or B registration ends the B handoff; a C keeps it (10b-3a: replaceable)
+            self.invalidate_handoff(f"registered:{stage}")
         if stage == "A" and self.registration is not None and self.registration.pallet_id == pallet_id:
             self.registration = None  # an A pose replaces the recognition registration of that pallet
 
@@ -489,10 +696,85 @@ class Recognition:
         if o.stage in ("B", "C"):
             if serial is None or serial != o.register_serial:
                 return "registration_changed"
-            return "recognition_mission_not_ready"  # 10b-2 opens B as approach_only, 10b-3 C
+            # 10b-2 (plan 1.1): B opens as an approach-only mission with evidence_pending; C waits for 10b-3b
+            return "c_mission_not_open" if o.stage == "C" else None
         if serial is not None and serial != o.register_serial:
             return "registration_changed"
         return None
+
+    def kind_of(self, sub) -> str:
+        """10b-2: a submit's mission kind from its pallet's registration origin and the serial it names ("A" unless
+        both are a recognition registration's)."""
+        o = self.origin.get(getattr(sub, "pallet_id", None))
+        serial = getattr(sub, "register_serial", None)
+        if serial is not None and (o is None or serial != o.register_serial):
+            return "stale"  # it names a registration no longer current: never read as another kind's submit
+        if o is None or o.stage not in ("B", "C") or serial != o.register_serial:
+            return "A"
+        return o.stage
+
+    def b_start_rear(self, pallet_id) -> tuple | None:
+        """B's start reference in the map: the range's ``b_observe_rear`` (plan 10b-2, START_TOL)."""
+        got = self.s.ranges.recognition_range(pallet_id)
+        return None if got is None else tuple(float(v) for v in got[2])
+
+    def b_plan_inputs(self, pallet_id, geometry, footprint, pose, start_tol_m: float,
+                      stop_reach_m: float = 0.0, hull_reach_m: float = 0.0, fork_margin_m: float = 0.05) -> dict | str:
+        """B's ``plan_approach`` inputs or the refusal (plan 10b-2): the lens's stop, the lens-to-fork-tip distance,
+        the range rectangle grown along / across by the clearance (``footprint``: the pallet's (depth, width)), the
+        confirmation's envelope from ``b_observe_rear`` to the stand of the registered ``pose``, the bounds and the
+        warnings (``slam_bound_unqualified`` while the localization error is a planning value). The envelope is
+        grown by ``stop_reach_m`` too, the transmit sweep's stopping reach, so the area the operator confirms is the
+        one the sweep checks (Codex 10b-2 impl round 3 P2). The stand moves back along its heading until the fork
+        clearance covers ``hull_reach_m`` (the sweep's reach at the standing speed bound) and the stop error plus
+        ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
+        from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.geometry import Pose2D
+
+        s = self.s
+        got = s.ranges.recognition_range(pallet_id)
+        if got is None:
+            return "b_range_unknown"
+        if s.c_stop_distance_m is None or s.camera_xy is None:
+            return "b_stop_unknown"
+        try:
+            along, lateral = ba.b_clearance(s.b_bounds, axle_to_fork_tip_m=geometry.axle_to_fork_tip_m)
+        except ValueError:
+            return "clearance_unknown"
+        rng = got[0]
+        lens_to_tip = float(geometry.axle_to_fork_tip_m) - float(s.camera_xy[0]) - float(s.rear_offset_m)
+        if not lens_to_tip < float(s.c_stop_distance_m):
+            return "b_stop_inside_forks"
+        hull = ba.range_rectangle((rng.x, rng.y, rng.yaw), rng.half_m, rng.half_deg, float(footprint[0]),
+                                  float(footprint[1]), grow_m=along, grow_lateral_m=lateral)
+        stand_off = (float(geometry.axle_to_fork_tip_m) + float(footprint[0]) / 2
+                     + float(s.c_stop_distance_m) - lens_to_tip)
+        px, py, pyaw = (float(v) for v in pose)
+        stand = Pose2D(px - stand_off * math.cos(pyaw), py - stand_off * math.sin(pyaw), pyaw)
+        warnings = [] if s.b_bounds.get("slam_pose_error_qualified") else ["slam_bound_unqualified"]
+        need = max(float(s.b_bounds["stop_error_m"]) + float(fork_margin_m), float(hull_reach_m) + 0.005)
+        back = 0.0
+        for _ in range(8):  # the clearance grows about one for one along the heading; a few steps settle it
+            short = need - ba.fork_clearance(stand, geometry.unloaded_footprint, hull)
+            if short <= 0.0:
+                break
+            back += short
+            stand = Pose2D(stand.x_m - short * math.cos(pyaw), stand.y_m - short * math.sin(pyaw), pyaw)
+        if back > 0.0:
+            warnings.append("b_stand_moved_back")
+        start = Pose2D(*(float(v) for v in got[2]))
+        reach = max(0.0, float(stop_reach_m))
+        area = ba.b_envelope(start, stand, geometry.unloaded_footprint, start_tol_m=float(start_tol_m),
+                             grow_m=lateral + reach)
+        hull_t = (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad)
+        area_t = (area.x_m, area.y_m, area.length_m, area.width_m, area.yaw_rad)
+        stand_t = (stand.x_m, stand.y_m, stand.yaw_rad)
+        # the planner's stop is the moved stand's (Codex 10b-2 impl round 5 P2): the lens that much farther out
+        return {"c_stop_distance_m": float(s.c_stop_distance_m) + back, "c_stop_nominal_m": float(s.c_stop_distance_m),
+                "lens_to_fork_tip_m": lens_to_tip,
+                "hull": hull_t, "area": area_t, "stand": stand_t, "key": ba.geometry_key(hull_t, area_t, stand_t),
+                "bounds": dict(s.b_bounds), "stop_reach_m": reach, "hull_reach_m": float(hull_reach_m),
+                "stand_moved_back_m": back, "warnings": warnings}
 
     def recognition_current(self, pallet_id: str | None = None) -> bool:
         """Whether the newest registration (of ``pallet_id``, or any) is a recognition one."""

@@ -477,9 +477,16 @@ class FrozenSubmit:
     pose: tuple
     destination: tuple
     targets_revision: int
+    # 10b-2 (plan 1.12): the mission kind and its start reference, frozen with the submit -- A: the tape start (the
+    # loop's own), B: the range's b_observe_rear in the map; B's plan inputs and its registration serial
+    kind: str = "A"
+    start_rear: tuple | None = None
+    register_serial: int | None = None
+    b: dict | None = None
 
 
-def freeze_submit(core: MissionCore) -> FrozenSubmit:
+def freeze_submit(core: MissionCore, *, kind: str = "A", start_rear=None, register_serial=None,
+                  b: dict | None = None) -> FrozenSubmit:
     """At the approval (the commands' accepted mission): refused when the list moved since that submit's revision --
     the pose it was approved on is no longer the one registered."""
     cmds, tb = core.commands, core.targets
@@ -494,7 +501,9 @@ def freeze_submit(core: MissionCore) -> FrozenSubmit:
     p, d = tb.pallets[mission.pallet_id].pose, tb.destinations[mission.destination_id]
     return FrozenSubmit(cmds.mission_id, mission.pallet_id, mission.destination_id,
                         (float(p.x_m), float(p.y_m), float(p.yaw_rad)),
-                        (float(d.x_m), float(d.y_m), float(d.yaw_rad)), int(mission.targets_revision))
+                        (float(d.x_m), float(d.y_m), float(d.yaw_rad)), int(mission.targets_revision),
+                        kind=str(kind), start_rear=None if start_rear is None else tuple(float(v) for v in start_rear),
+                        register_serial=register_serial, b=None if b is None else dict(b))
 
 
 def known_request(core: MissionCore, t: float, rear, frozen: FrozenSubmit, *, base_scenario, wait_pose,
@@ -511,6 +520,8 @@ def known_request(core: MissionCore, t: float, rear, frozen: FrozenSubmit, *, ba
         return "submit_mismatch"
     scenario = replace(base_scenario, destination=PalletSite(*frozen.destination))
     inputs = {"scenario": scenario, "wait_pose": wait_pose, "pickup_bounds": pickup_bounds, "pickup_zone": pickup_zone}
+    if frozen.kind == "B":  # 10b-2: the approach alone
+        return core.b_approach_request(t, rear, inputs, frozen.pose, frozen.targets_revision, frozen.b)
     return core.known_pallet_request(t, rear, inputs, frozen.pose, targets_revision=frozen.targets_revision)
 
 

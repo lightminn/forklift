@@ -81,6 +81,8 @@ bool drive_config_valid(const drive_config *c)
         !abs_axis_config_valid(&c->steer) || !abs_axis_config_valid(&c->lift) ||
         !finite_pos(c->steer_rate_max) || !finite_pos(c->lift_rate_max) ||
         !finite_pos(c->max_wheel_rad_s) || !drv8244_config3_valid(c->drv_config3) ||
+        !(c->steer_command_margin >= 0.0f) || !isfinite(c->steer_command_margin) ||
+        !(c->steer.min_joint + c->steer_command_margin < c->steer.max_joint - c->steer_command_margin) ||
         !finite_pos(c->ipropi_ohm) || !finite_pos(c->ipropi_gain) || !finite_pos(c->adc_vref_v) ||
         c->adc_full_scale == 0) {
         return false;
@@ -1957,7 +1959,31 @@ static void handle_drive(drive *d, const link_msg *m)
     d->wheel_target[0] = clip(c->left_wheel_rad_s, -w, w, &limited);
     d->wheel_target[1] = clip(c->right_wheel_rad_s, -w, w, &limited);
     if (!d->steer_cut) { /* a cut axis's command is checked above and ignored (plan 1.3) */
-        d->steer_target = clip(c->steering_rad, cfg->steer.min_joint, cfg->steer.max_joint, &limited);
+        /* inside the joint limits by the command margin, so a target never sits on the limit the fault judges --
+           except that a still frame (both wheels 0: the host's stop and wait frames carry the measured angle and
+           move nothing) may hold an axis already in the margin band where it is -- its last good position while
+           the axis is valid, so one failed read does not make the stop an inward command: never pulled in, never
+           pushed further out. A driving frame keeps the fixed margin. */
+        float lo = cfg->steer.min_joint + cfg->steer_command_margin;
+        float hi = cfg->steer.max_joint - cfg->steer_command_margin;
+        bool still = c->left_wheel_rad_s == 0.0f && c->right_wheel_rad_s == 0.0f;
+        if (still && d->steer.valid) {
+            lo = fmaxf(fminf(lo, d->steer.position), cfg->steer.min_joint);
+            hi = fminf(fmaxf(hi, d->steer.position), cfg->steer.max_joint);
+        }
+        d->steer_target = clip(c->steering_rad, lo, hi, &limited);
+        /* The reference slews at steer_rate_max and runs ahead of a lagging axis; a new target that is not further
+           along that lead (a stop or wait frame at an angle the axis already passed, a reversal, a nearer target)
+           takes it back toward the measurement now -- to the target when it lies between them, else to the
+           measurement -- so the reference leaves no position error away from the new target (HIL full transport,
+           wait_axis_moved:steer; with the P-only steering of the board and the HIL model the tick's duty follows,
+           the axis's own inertia does not). It only ever moves toward the measurement: a target further along
+           keeps the reference and its rate limit. Applied per accepted frame (several in one tick each take it in
+           turn). The last good position while the axis is valid. */
+        if (d->steer.valid) {
+            float p = d->steer.position;
+            d->steer_ref = fminf(fmaxf(d->steer_target, fminf(p, d->steer_ref)), fmaxf(p, d->steer_ref));
+        }
     }
     if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);

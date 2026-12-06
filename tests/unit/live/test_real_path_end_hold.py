@@ -78,7 +78,8 @@ class PermissionLayer:
         return self.permission.snapshot
 
     def limit(self, t, *, current_pose, curvature_inv_m, direction, loaded, cap_mps, evidence_s=None,
-              path_end_slack_m=0.0, path_end_ahead_m=None):
+              path_end_slack_m=0.0, path_end_ahead_m=None, against_path_arc_only=False,
+              stop_arc_only=False):
         self.calls.append((direction, cap_mps, path_end_slack_m))
         ev = t if evidence_s is None else evidence_s
         kw = {"path_end_slack_m": path_end_slack_m, "path_end_ahead_m": path_end_ahead_m} if path_end_slack_m else {}
@@ -112,13 +113,19 @@ class LegTo:
         return 1.0
 
 
-def core_at_end(speed, *occupied, phase="insert", left=LEFT, leg_left=None):
+_POCKET = object()
+
+
+def core_at_end(speed, *occupied, phase="insert", left=LEFT, leg_left=None, pocket=_POCKET, kind=None):
     """The truck at the origin, the layer's path ``left`` long; the tracker's leg ends ``leg_left`` ahead (default:
-    the same end)."""
+    the same end). ``pocket=None``: no pocket check (a B approach's); ``kind``: the core's mission kind."""
     perm = DrivePermission(CONFIG)
     path = np.array([[0.0, 0.0, 0.0], [left, 0.0, 0.0]])
     perm.update(grid(*occupied), path, FOOT, BODY, current_pose=(0.0, 0.0, 0.0), direction=1)
-    c, _ = permission_core(speed, phase=phase, pocket_check=BypassPocketCheck((0.0, 0.0), 1.8, 0.8, 0.0))
+    c, _ = permission_core(speed, phase=phase, pocket_check=(BypassPocketCheck((0.0, 0.0), 1.8, 0.8, 0.0)
+                                                             if pocket is _POCKET else pocket))
+    if kind is not None:
+        c.mission_kind = kind
     c.trackers[phase] = LegTo((left if leg_left is None else leg_left, 0.0, 0.0))
     layer = PermissionLayer(perm)
     c.obstacle["layer"] = layer
@@ -319,3 +326,16 @@ def test_the_bypassed_s10_reaches_the_lift_at_a_27_8_ms_delay_bound(slack, monke
     else:
         assert "pocket_stop" in str(r.core.commands.end_reason) + str(r.permit.reason), (
             r.core.commands.end_reason, r.permit.reason)
+
+
+def test_a_b_approach_without_a_pocket_check_creeps_on_where_a_bare_approach_holds():
+    """10b-2 (Codex impl round 1 P2-4, round 2 P3): the B approach-only mission has no pocket check yet ends on the
+    same tracker tolerance -- the standing reading's width 11.26 mm short of its end does not hold it for good; an A
+    approach without a pocket check keeps the path end's 0, as before."""
+    c, layer, _ = core_at_end(standing_speed(), phase="approach", pocket=None, kind="B")
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
+    assert not out.obstacle_hold and 0.0 < out.requested_speed <= path_end_limit() + 1e-9, out
+    assert any(sl == MissionCore.POCKET_END_SLACK_M for _, _, sl in layer.calls)
+    c, _, _ = core_at_end(standing_speed(), phase="approach", pocket=None, kind="A")
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
+    assert out.requested_speed == 0.0 and out.obstacle_hold

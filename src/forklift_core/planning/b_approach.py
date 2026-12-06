@@ -1,0 +1,338 @@
+"""B's approach-only planning (docs/plans/2026-12-06-recognition-bc-open.md, 10b-2 "Plan the approach only" and
+"Range hull").
+
+B drives from the observation stand to the C stop point, ``c_stop_distance_m`` from the lens to the pallet face, and
+nothing after it. The approach is ``plan_transport``'s approach search plus its final straight; the straight is
+``min(alignment_straight_m, d_now - c_stop - 0.10)`` floored at ``B_MIN_STRAIGHT_M`` (a shorter one is planned at the
+floor with ``b_too_close``; a plan that reverses warns ``b_reverse``).
+
+The target obstacle is ``range_rectangle``: a rectangle in the range frame that contains the pallet footprint at
+every position of the range's box and every yaw of its interval. Its half extents use the exact maximum of the
+rotated footprint's reach over the interval, so it is a superset of the plan's continuous Minkowski hull (1 degree
+samples plus the sagitta) and is checked by the planner's rectangle collision as it is.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from forklift_core.planning.geometry import Pose2D, Rectangle
+from forklift_core.planning.pallet_mission import (
+    MissionPlan,
+    PalletSite,
+    SyntheticMissionGeometry,
+    TransportScenario,
+    _append_straight,
+    _keepout_of,
+    _search,
+    _straight_plan,
+    make_transport_planner_config,
+    scenario_props,
+    site_poses,
+)
+
+B_MIN_STRAIGHT_M = 0.30
+B_STRAIGHT_MARGIN_M = 0.10
+
+
+def b_straight_m(d_now_m: float, c_stop_m: float, alignment_m: float, floor_m: float = B_MIN_STRAIGHT_M,
+                 margin_m: float = B_STRAIGHT_MARGIN_M) -> tuple[float, tuple[str, ...]]:
+    """(straight length, warnings) for a start ``d_now_m`` from the lens to the face."""
+    room = float(d_now_m) - float(c_stop_m) - float(margin_m)
+    straight = min(float(alignment_m), room)
+    if straight < floor_m:
+        return float(floor_m), ("b_too_close",)
+    return straight, ()
+
+
+def b_geometry(geometry: SyntheticMissionGeometry, *, c_stop_distance_m: float, lens_to_fork_tip_m: float,
+               straight_m: float) -> SyntheticMissionGeometry:
+    """The mission geometry whose ``approach`` pose is B's stop: the lens ``c_stop_distance_m`` from the face."""
+    gap = float(c_stop_distance_m) - float(lens_to_fork_tip_m)
+    if not (math.isfinite(gap) and gap > 0.0 and math.isfinite(straight_m) and straight_m > 0.0):
+        raise ValueError(f"b_geometry: the stop {c_stop_distance_m} m must lie beyond the fork tip "
+                         f"({lens_to_fork_tip_m} m from the lens) and the straight {straight_m} m be positive")
+    return replace(geometry, approach_gap_m=gap, alignment_straight_m=float(straight_m))
+
+
+def lens_face_distance(geometry: SyntheticMissionGeometry, rear: Pose2D, pickup: PalletSite,
+                       lens_to_fork_tip_m: float) -> float:
+    """The lens-to-face distance along the pallet's axis of a rear-axle pose."""
+    along = (pickup.x_m - rear.x_m) * math.cos(pickup.yaw_rad) + (pickup.y_m - rear.y_m) * math.sin(pickup.yaw_rad)
+    return float(along - geometry.pallet_depth_m / 2 - geometry.axle_to_fork_tip_m + lens_to_fork_tip_m)
+
+
+def _reach(a: float, b: float, half_rad: float) -> float:
+    """max over |psi| <= half_rad of a*cos(psi) + b*|sin(psi)| (a, b >= 0)."""
+    peak = math.atan2(b, a)
+    psi = peak if peak <= half_rad else half_rad
+    return a * math.cos(psi) + b * math.sin(psi)
+
+
+def range_rectangle(centre, half_m: float, half_deg: float, depth_m: float, width_m: float, *,
+                    grow_m: float = 0.0, grow_lateral_m: float | None = None) -> Rectangle:
+    """The conservative target rectangle of a pick range (centre x, y, yaw; position box +-``half_m`` on both
+    axes; yaw +-``half_deg``), grown by ``grow_m`` along the range's axis and ``grow_lateral_m`` (``grow_m`` when
+    None) across it, on each side."""
+    x, y, yaw = (float(v) for v in centre)
+    half = math.radians(float(half_deg))
+    grow_lat = float(grow_m) if grow_lateral_m is None else float(grow_lateral_m)
+    if not (0.0 <= half < math.pi / 2 and half_m >= 0.0 and grow_m >= 0.0 and grow_lat >= 0.0):
+        raise ValueError("range_rectangle: half_deg in [0, 90), half_m and the grows non-negative")
+    along = float(half_m) + _reach(depth_m / 2, width_m / 2, half) + float(grow_m)
+    lateral = float(half_m) + _reach(width_m / 2, depth_m / 2, half) + grow_lat
+    return Rectangle(x, y, 2 * along, 2 * lateral, yaw)
+
+
+BOUND_KEYS = ("tape_tolerance_m", "slam_pose_error_m", "slam_pose_error_rad", "slam_pose_error_qualified",
+              "cross_track_max_m", "heading_max_deg", "stop_error_m")
+
+
+def b_clearance(bounds: dict | None, *, axle_to_fork_tip_m: float) -> tuple[float, float]:
+    """(along, lateral) growth of the range rectangle (plan 10b-2 "Map-to-truck error enters the clearance"): along
+    the axis the tape tolerance and the localization error; across it also B's cross-track bound and the fork tip's
+    swing at the heading bound plus the localization heading error. A missing value raises ``clearance_unknown``."""
+    if not isinstance(bounds, dict) or any(bounds.get(k) is None for k in BOUND_KEYS):
+        raise ValueError("clearance_unknown")
+    pos = float(bounds["tape_tolerance_m"]) + float(bounds["slam_pose_error_m"])
+    swing = float(axle_to_fork_tip_m) * math.sin(math.radians(float(bounds["heading_max_deg"]))
+                                                 + float(bounds["slam_pose_error_rad"]))
+    return pos, pos + float(bounds["cross_track_max_m"]) + swing
+
+
+def _corners(rear, footprint) -> np.ndarray:
+    x, y, yaw = (float(v) for v in (rear.x_m, rear.y_m, rear.yaw_rad)) if hasattr(rear, "x_m") else (
+        float(rear[0]), float(rear[1]), float(rear[2]))
+    c, s = math.cos(yaw), math.sin(yaw)
+    pts = [(footprint.front_m, footprint.half_width_m), (footprint.front_m, -footprint.half_width_m),
+           (-footprint.rear_m, -footprint.half_width_m), (-footprint.rear_m, footprint.half_width_m)]
+    return np.array([(x + c * u - s * v, y + s * u + c * v) for u, v in pts])
+
+
+def _rect_corners(r: Rectangle) -> np.ndarray:
+    c, s = math.cos(r.yaw_rad), math.sin(r.yaw_rad)
+    hl, hw = r.length_m / 2, r.width_m / 2
+    return np.array([(r.x_m + c * u - s * v, r.y_m + s * u + c * v)
+                     for u, v in ((hl, hw), (hl, -hw), (-hl, -hw), (-hl, hw))])
+
+
+def _local(r: Rectangle, p) -> tuple[float, float]:
+    c, s = math.cos(r.yaw_rad), math.sin(r.yaw_rad)
+    dx, dy = float(p[0]) - r.x_m, float(p[1]) - r.y_m
+    return c * dx + s * dy, -s * dx + c * dy
+
+
+def _seg_dist(p, a, b) -> float:
+    ab = b - a
+    t = 0.0 if not ab.any() else min(1.0, max(0.0, float(np.dot(p - a, ab) / np.dot(ab, ab))))
+    return float(np.hypot(*(a + t * ab - p)))
+
+
+def _convex_overlap(pa: np.ndarray, pb: np.ndarray) -> bool:
+    for poly in (pa, pb):
+        for i in range(len(poly)):
+            e = poly[(i + 1) % len(poly)] - poly[i]
+            n = np.array((-e[1], e[0]))
+            a, b = pa @ n, pb @ n
+            if a.max() < b.min() or b.max() < a.min():
+                return False
+    return True
+
+
+def polygon_distance(pa: np.ndarray, pb: np.ndarray) -> float:
+    """The distance between two convex polygons (0 when they touch or overlap)."""
+    if _convex_overlap(pa, pb):
+        return 0.0
+    out = math.inf
+    for p, q in ((pa, pb), (pb, pa)):
+        for v in p:
+            for i in range(len(q)):
+                out = min(out, _seg_dist(v, q[i], q[(i + 1) % len(q)]))
+    return out
+
+
+def fork_clearance(rear, footprint, hull: Rectangle) -> float:
+    """The truck outline's (forks included) distance to the target rectangle at ``rear`` (0: touching)."""
+    return polygon_distance(_corners(rear, footprint), _rect_corners(hull))
+
+
+def hull_clear_of_reach(poses, footprint, hull: Rectangle, reach_m: float) -> bool:
+    """Every pose's outline farther from the target rectangle than ``reach_m`` (the transmit sweep's hull test at
+    each pose; Codex 10b-2 impl round 4 P2)."""
+    rc = _rect_corners(hull)
+    return all(polygon_distance(_corners(p, footprint), rc) > float(reach_m) for p in np.asarray(poses, float))
+
+
+def b_envelope(start, stand, footprint, *, start_tol_m: float, grow_m: float) -> Rectangle:
+    """The confirmation's conservative swept area without the planner (plan 10b-2 "Before confirmation"): in the
+    stand's heading frame, from behind the start (its tolerance) to in front of the stand, as wide as the truck
+    plus the start's and the stand's lateral offsets and the tolerance, grown by ``grow_m`` on every side."""
+    yaw = float(stand.yaw_rad)
+    c, s = math.cos(yaw), math.sin(yaw)
+
+    def loc(p):
+        return c * (p.x_m - stand.x_m) + s * (p.y_m - stand.y_m), -s * (p.x_m - stand.x_m) + c * (p.y_m - stand.y_m)
+
+    sa, sl = loc(start)
+    lo = min(sa, 0.0) - float(start_tol_m) - footprint.rear_m - grow_m
+    hi = max(sa, 0.0) + footprint.front_m + grow_m
+    half_w = footprint.half_width_m + abs(sl) + float(start_tol_m) + grow_m
+    mid = (lo + hi) / 2
+    return Rectangle(stand.x_m + c * mid, stand.y_m + s * mid, hi - lo, 2 * half_w, yaw)
+
+
+def path_inside(poses, footprint, area: Rectangle, margin_m: float = 0.0) -> bool:
+    """Every pose's outline inside ``area`` shrunk by ``margin_m``."""
+    hl, hw = area.length_m / 2 - margin_m, area.width_m / 2 - margin_m
+    for p in np.asarray(poses, float):
+        for q in _corners(p, footprint):
+            a, b = _local(area, q)
+            if abs(a) > hl + 1e-9 or abs(b) > hw + 1e-9:
+                return False
+    return True
+
+
+def path_deviation(poses, rear) -> tuple[float, float]:
+    """(cross-track m, |heading error| rad) of ``rear`` against the nearest segment of the path (B's off-path stop,
+    plan 10b-2: the tracker's own errors refer to the leg's end)."""
+    p = np.asarray(poses, float)
+    q = np.array((float(rear.x_m), float(rear.y_m))) if hasattr(rear, "x_m") else np.asarray(rear[:2], float)
+    yaw = float(rear.yaw_rad) if hasattr(rear, "yaw_rad") else float(rear[2])
+    best = (math.inf, 0.0)
+    for i in range(max(len(p) - 1, 1)):
+        a, b = p[i, :2], p[min(i + 1, len(p) - 1), :2]
+        d = _seg_dist(q, a, b)
+        if d < best[0]:
+            seg_yaw = math.atan2(b[1] - a[1], b[0] - a[0]) if (b - a).any() else float(p[i, 2])
+            if math.cos(seg_yaw - float(p[i, 2])) < 0.0:
+                seg_yaw += math.pi  # a reverse segment: the truck faces against its travel
+            best = (d, abs(math.atan2(math.sin(yaw - seg_yaw), math.cos(yaw - seg_yaw))))
+    return best
+
+
+def geometry_key(hull, area, stand) -> str:
+    """The B confirmation's geometry version (Codex 10b-2 impl round 1 P1-2): what the console drew and the operator
+    confirmed, mm / mrad rounded."""
+    vals = [round(float(v) * 1000) for v in (*hull, *area, *stand)]
+    return hashlib.sha256(json.dumps(vals).encode()).hexdigest()[:16]
+
+
+def widened_area(area, poses, footprint, grow_m: float = 0.0):
+    """The confirmed area of a plan adopted on a confirmed preview: ``area`` (a Rectangle) widened, along its own
+    axes, to the outline of every pose of the preview grown by ``grow_m`` -- the transmit gate's stopping reach, so a
+    path that visits its own extremum still clears the per-piece sweep (Codex 10b-2 impl round 2 P2-4) -- one
+    rectangle, drawn with the preview."""
+    g = max(0.0, float(grow_m))
+    pts = np.vstack([_corners(p, footprint) for p in np.asarray(poses, float)])
+    c, s = math.cos(area.yaw_rad), math.sin(area.yaw_rad)
+    a_p = (pts[:, 0] - area.x_m) * c + (pts[:, 1] - area.y_m) * s
+    l_p = -(pts[:, 0] - area.x_m) * s + (pts[:, 1] - area.y_m) * c
+    box = _rect_corners(area)
+    a_b = (box[:, 0] - area.x_m) * c + (box[:, 1] - area.y_m) * s
+    l_b = -(box[:, 0] - area.x_m) * s + (box[:, 1] - area.y_m) * c
+    a = np.concatenate([a_p - g, a_p + g, a_b])
+    l_ = np.concatenate([l_p - g, l_p + g, l_b])
+    ma, ml = (a.min() + a.max()) / 2, (l_.min() + l_.max()) / 2
+    return Rectangle(area.x_m + c * ma - s * ml, area.y_m + s * ma + c * ml, a.max() - a.min(), l_.max() - l_.min(),
+                     area.yaw_rad)
+
+
+def b_path_hash(poses) -> str:
+    """A plan's identity for the operator's preview (mm / mrad rounding)."""
+    q = np.round(np.asarray(poses, float) * 1000.0).astype(np.int64)
+    return hashlib.sha256(q.tobytes()).hexdigest()[:16]
+
+
+def sweep_reach(footprint, *, speed_mps: float, latency_s: float, decel_mps2: float, kappa_max_inv_m: float,
+                margin_m: float = 0.0) -> float:
+    """How far any outline point may move through the full stop (``b_sweep_refusal``'s bound): ``s (1 + r kappa)``
+    with ``s = v latency + v^2 / (2 a) + margin`` and ``r`` the farthest outline corner from the rear axle."""
+    v = abs(float(speed_mps))
+    s = v * float(latency_s) + (v * v / (2.0 * float(decel_mps2)) if v > 0.0 else 0.0) + max(0.0, float(margin_m))
+    r_max = max(float(np.hypot(q[0], q[1])) for q in _corners((0.0, 0.0, 0.0), footprint))
+    return s * (1.0 + r_max * abs(float(kappa_max_inv_m)))
+
+
+def b_sweep_refusal(rear, footprint, hull: Rectangle, area: Rectangle, *, speed_mps: float, latency_s: float,
+                    decel_mps2: float, kappa_max_inv_m: float, margin_m: float = 0.0) -> str | None:
+    """Both blades (the whole outline) through the full stop (plan 10b-2, Codex rounds 10-18): the rear axle may
+    travel ``s = v * latency + v^2 / (2 a)`` along an arc of curvature at most ``kappa_max`` (the steering interval,
+    seeded at the mechanical limits), so every outline point moves at most ``s (1 + r kappa)`` with ``r`` its
+    distance from the rear axle. Refused (``b_sweep_bound``) when that reach meets the target rectangle or leaves the
+    confirmed area."""
+    corners = _corners(rear, footprint)
+    x0 = (rear.x_m, rear.y_m) if hasattr(rear, "x_m") else (float(rear[0]), float(rear[1]))
+    reach = sweep_reach(footprint, speed_mps=speed_mps, latency_s=latency_s, decel_mps2=decel_mps2,
+                        kappa_max_inv_m=kappa_max_inv_m, margin_m=margin_m)
+    if not polygon_distance(corners, _rect_corners(hull)) > reach:
+        return "b_sweep_bound"
+    if not path_inside([(x0[0], x0[1], rear.yaw_rad if hasattr(rear, "yaw_rad") else float(rear[2]))], footprint,
+                       area, margin_m=reach):
+        return "b_sweep_bound"
+    return None
+
+
+@dataclass(frozen=True)
+class BApproach:
+    plan: MissionPlan
+    straight_m: float
+    warnings: tuple
+    geometry: SyntheticMissionGeometry
+    d_now_m: float
+
+
+def plan_approach(scenario: TransportScenario, config=None, *, geometry: SyntheticMissionGeometry,
+                  target_pickup: PalletSite, start_rear: Pose2D, c_stop_distance_m: float, lens_to_fork_tip_m: float,
+                  pickup_bounds=None, occupancy=None, docking_occupancy=None, pickup_obstacle: Rectangle | None = None,
+                  deadline=None, trace: list | None = None) -> BApproach:
+    """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
+    the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise)."""
+    config = config if config is not None else make_transport_planner_config()
+    start = Pose2D(float(start_rear.x_m), float(start_rear.y_m), float(start_rear.yaw_rad))
+    probe = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
+                       straight_m=geometry.alignment_straight_m)
+    d_now = lens_face_distance(probe, start, target_pickup, lens_to_fork_tip_m)
+    straight, warnings = b_straight_m(d_now, c_stop_distance_m, geometry.alignment_straight_m)
+    geo = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
+                     straight_m=straight)
+
+    def note(stage, result):
+        if trace is not None:
+            trace.append({"stage": stage, "status": result.status, "length_m": float(result.length_m),
+                          "expansions": int(result.expanded_nodes)})
+        return result
+
+    def done(plan):
+        warn = tuple(warnings)
+        if plan.success and np.any(np.asarray(plan.approach.directions) < 0):
+            warn = warn + ("b_reverse",)
+        return BApproach(plan, straight, warn, geo, d_now)
+
+    props = scenario_props(scenario)
+    search_props = scenario_props(scenario, **_keepout_of(geo))
+    pickup = site_poses(target_pickup, geo)
+    pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
+        scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
+    bounds = pickup_bounds if pickup_bounds is not None else scenario.bounds
+    approach_config = replace(config, clearance_m=min(config.clearance_m, geo.approach_gap_m / 2))
+    approach = note("approach_search", _search(start, pickup["prealign"], search_props + [pallet],
+                                               geo.unloaded_footprint, bounds, approach_config,
+                                               occupancy=occupancy, deadline=deadline))
+    if not approach.success:
+        return done(MissionPlan(False, f"approach:{approach.status}"))
+    tail = note("approach_straight", _straight_plan(pickup["prealign"], pickup["approach"], 1, props + [pallet],
+                                                    geo.unloaded_footprint, bounds, approach_config.clearance_m,
+                                                    docking_occupancy if docking_occupancy is not None else occupancy))
+    if not tail.success:
+        return done(MissionPlan(False, f"approach:{tail.status}"))
+    return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
+
+
+__all__ = ["BOUND_KEYS", "B_MIN_STRAIGHT_M", "BApproach", "Rectangle", "b_clearance", "b_envelope", "b_geometry",
+           "b_straight_m", "b_sweep_refusal", "fork_clearance", "lens_face_distance", "path_deviation", "path_inside", "plan_approach",
+           "b_path_hash", "polygon_distance", "range_rectangle"]

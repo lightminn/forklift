@@ -201,7 +201,8 @@ def test_scans_are_recorded_and_stay_diagnostic_without_the_first_sample_time(mo
         scans = [r for r in _rows(rec) if r["t"] == "scan"]
         assert len(scans) == 14
         accepted = [r for r in scans if r["verdict"] is None]
-        assert accepted and all(r["layer"] == "no_acquisition_time" and r["producer_gen"] == 5 for r in accepted)
+        # the shipped lidar.yaml has no bound: judged before the missing first-sample time (bundle 5a, Codex plan r1)
+        assert accepted and all(r["layer"] == "no_time_bound" and r["producer_gen"] == 5 for r in accepted)
         assert obs.counts["scans_layer_ok"] == 0
         _replay_reads(_rows(rec))
     finally:

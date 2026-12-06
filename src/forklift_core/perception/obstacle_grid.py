@@ -127,6 +127,12 @@ class GridConfig:
     # the range error bound: "const" -- sensor_bound_m for every range (as every earlier run); "a2_spec" -- P3a's,
     # read from the measured range (sensor_bound_at)
     range_bound_model: str = "const"
+    # (last, so the positional fields keep their order -- Codex boundary round 4 P2)
+    # a cell wholly inside the body at a scan's pose: False -- never FREE (as every earlier run); True -- FREE on the
+    # beams alone (the band erosion over the cells they crossed, the body never filling the disc) and never over an
+    # OCCUPIED cell, so a check made after the truck moved finds the band it left under its old outline seen (HIL
+    # 2026-12-06 hold:unknown, Codex boundary rounds 1-3)
+    inside_free_observed: bool = False
 
     @property
     def use_age_s(self) -> float:
@@ -644,7 +650,9 @@ class ObstacleGrid:
         # Support for the shrink: every cell the body may touch is not an
         # external obstacle. Withheld from FREE: only cells wholly inside the
         # body (centre inside it shrunk by a half diagonal) -- a subset of the
-        # cells the drive permission exempts (Codex L0b P1).
+        # cells the drive permission exempts (Codex L0b P1) only while the truck
+        # stands where it was scanned; inside_free_observed frees them on the
+        # beams alone, so a moved truck's check finds them seen.
         own = self._rect_mask(rear_map, scan.own_footprint, grow_m=cfg.half_diagonal_m) if scan.own_footprint else None
         inside = self._rect_mask(rear_map, scan.own_footprint, grow_m=-cfg.half_diagonal_m) if scan.own_footprint else None
         support = raw | own if own is not None else raw
@@ -667,6 +675,11 @@ class ObstacleGrid:
                 eroded &= ~inside
             state[eroded] = FREE
             free_stamp[eroded] = scan.stamp_s
+            if inside is not None and cfg.inside_free_observed:
+                # the beams alone (no body in the support), never over an OCCUPIED cell (the closing's end points)
+                seen = _erode(raw, r_band / res) & raw & band & inside & (state != OCCUPIED)
+                state[seen] = FREE
+                free_stamp[seen] = scan.stamp_s
 
     def _clear_group_cells(self, group, state, free_stamp):
         """_clear_group judged at the beams' cells (plan 5.26): the same raw, the same body rectangles, each beam
@@ -709,6 +722,7 @@ class ObstacleGrid:
         gy = cfg.y_min_m + (np.arange(ny) + 0.5) * res
         rho = np.hypot(gx[ci] - rear_map[0], gy[cj] - rear_map[1])  # the original's elements, at the raw cells
         cache: dict = {}
+        raw_cache: dict = {}  # one erosion cache per mask: the numba path keeps its mask's offsets table in it
         lower = 0.0
         for edge in cfg.rho_bands_m:
             in_band = (rho >= lower) & (rho < edge)
@@ -718,6 +732,14 @@ class ObstacleGrid:
             r_band = self.radius_m(max(age, cfg.use_age_s), edge, sensor=False)
             if r_band is None or r_band > cfg.free_r_cap_m:
                 continue
+            if cfg.inside_free_observed:
+                sel_in = in_band & ~keep
+                if sel_in.any():
+                    ii, jj = ci[sel_in], cj[sel_in]
+                    ok_in = _cells_eroded(raw, ii, jj, _offsets_cached(max(r_band / res, 0.0)), raw_cache)
+                    ok_in &= state[ii, jj] != OCCUPIED
+                    state[ii[ok_in], jj[ok_in]] = FREE
+                    free_stamp[ii[ok_in], jj[ok_in]] = scan.stamp_s
             sel = in_band & keep
             if not sel.any():
                 continue

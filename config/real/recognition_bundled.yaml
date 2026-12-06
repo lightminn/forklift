@@ -9,6 +9,18 @@
 b_observe_distance_m: 1.75
 c_stop_distance_m: 0.8
 
+# 10b-2 (docs/plans/2026-12-06-recognition-bc-open.md): B's approach-only bounds, all provisional. The localization
+# error is the simulated #700 maximum (7.1 cm, 0.016 rad; docs/validation/2026-11-30-slam-loc-accuracy.md), a planning
+# value until a site measurement -- while slam_pose_error_qualified is false every B carries slam_bound_unqualified.
+b_bounds:
+  tape_tolerance_m: 0.02
+  slam_pose_error_m: 0.075
+  slam_pose_error_rad: 0.016
+  slam_pose_error_qualified: false
+  cross_track_max_m: 0.10
+  heading_max_deg: 5.0
+  stop_error_m: 0.03
+
 # Design 5. The C window's half sizes are fixed from the dev data before row 0 and never widened past the B cluster
 # spread + the T_C<-B error (Codex round 4 P2-2); these are placeholders.
 decision:

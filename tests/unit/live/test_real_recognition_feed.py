@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from forklift_core.live import real_recognition_feed as feed
 from forklift_core.perception import bundled_decision as bd
@@ -199,6 +200,25 @@ def test_frame_counts_come_from_the_decision_and_must_fit_the_ring():
     assert feed.check_counts({"n_b_frames": 10, "n_c_frames": 15}, capacity=16) == (10, 15)
 
 
+def test_an_unmeasured_mount_with_the_nominal_one_recognises_through_it():
+    """10b-2 / plan 7a (lead 2026-12-06): the file's nominal mount stands in, marked nominal; a measured one wins."""
+    nom = {"xyz_m": [0.619, 0.0, 0.27], "tilt_down_rad": 0.10, "rides_lift": True, "source": "carriage_low_measured"}
+    m = feed.mount_from_depth({"mount": {"base_from_optical": None, "measured": False, "nominal": nom,
+                                         "record": {"serial": None, "sha12": None}}}, base_z_m=BASE_Z,
+                              opened_serial="any")
+    assert m.nominal and m.record == "nominal:carriage_low_measured" and m.rides_lift
+    assert np.allclose(m.transform[:3, 3], [0.619, 0.0, 0.27])
+    assert np.allclose(m.transform[:3, 2], [math.cos(0.10), 0.0, -math.sin(0.10)])  # looking forward, pitched down
+    r = m.transform[:3, :3]
+    assert np.allclose(r @ r.T, np.eye(3)) and np.linalg.det(r) > 0
+    real = yaml.safe_load(Path(__file__).resolve().parents[3].joinpath("config/real/depth.yaml").read_text())
+    assert feed.mount_from_depth(real, base_z_m=BASE_Z).nominal  # the repository's file: unmeasured, nominal
+    measured = feed.mount_from_depth({"mount": {"base_from_optical": _level_mount(0.25).ravel().tolist(),
+                                                "rides_lift": False, "measured": True, "nominal": nom,
+                                                "record": {"serial": "123", "sha12": MOUNT}}}, base_z_m=BASE_Z)
+    assert not measured.nominal and measured.record == MOUNT
+
+
 def test_an_unmeasured_mount_turns_recognition_off():
     with pytest.raises(feed.FeedRefused, match="mount_unmeasured"):
         feed.mount_from_depth({"mount": {"base_from_optical": None, "measured": False,
@@ -286,6 +306,9 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed(opera
                             config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
                             rear_offset_m=REAR, clock=lambda: box["r"].now,
                             worker=rec.SyncWorker(read=feed.make_read(mount)))
+    # 10b-3a-ii (Codex impl round 1 P3): the setup the feed builds carries the nominal fit it computes
+    want_fit, want_blades = feed.nominal_fork_fit(spec)
+    assert made.setup.fork_fit == want_fit and made.setup.fork_blades == want_blades and want_fit is not None
     r = Rig(real_requests=True, recognition=made.setup, operating=operating, **({"no_depth": True} if operating else {}))
     box["r"] = r
     r.start()
@@ -322,7 +345,7 @@ def test_the_loop_observes_a_candidate_from_the_real_ring_through_the_feed(opera
 
 
 # --- the real assembly's part (make_real_sources -> _real_recognition) ----------------------------------------------
-def _assembly_prep(mount_measured=True, serial="123", base_z=BASE_Z):
+def _assembly_prep(mount_measured=True, serial="123", base_z=BASE_Z, nominal=True):
     from types import SimpleNamespace
 
     import yaml
@@ -332,6 +355,8 @@ def _assembly_prep(mount_measured=True, serial="123", base_z=BASE_Z):
     if mount_measured:
         depth["mount"].update(base_from_optical=_level_mount(0.25).ravel().tolist(), rides_lift=False, measured=True,
                               record={"serial": serial, "sha12": MOUNT})
+    if not nominal:
+        depth["mount"].pop("nominal", None)
     return SimpleNamespace(owner_files={"depth": yaml.safe_dump(depth).encode()}, base_z_m=base_z,
                            cfg=SimpleNamespace(pallet_id="P-S10", check_pallet_pose=(3.0, 0.0, 0.0)), map_id="m",
                            rear_offset_m=0.2)
@@ -341,6 +366,21 @@ def _spec_pair():
     from test_bundled_layered_front import _spec
 
     return _spec(), "sh"
+
+
+def test_an_unmeasured_mount_builds_the_feed_on_the_nominal_one_with_its_warning():
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    closers = []
+    owner = SimpleNamespace(ring=_ring(), serial="123")
+    made, why = rr._real_recognition(_assembly_prep(mount_measured=False), owner, _spec_pair(), closers,  # noqa: SLF001
+                                     lambda: 0, {})
+    assert why is None and made.setup.mount_now() == "nominal:carriage_low_measured"
+    assert made.warnings().get("mount_unmeasured") is True
+    assert made.setup.camera_xy == pytest.approx((0.619, 0.0))
+    closers[0]()
 
 
 def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker():
@@ -363,7 +403,7 @@ def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker()
     (None, True, {}, "no_ring"),
     ("ring", True, {"base_z": None}, "no_base_z"),
     ("ring", False, {}, "no_spec"),
-    ("ring", True, {"mount_measured": False}, "mount_unmeasured"),
+    ("ring", True, {"mount_measured": False, "nominal": False}, "mount_unmeasured"),
     ("ring", True, {"serial": "999"}, "mount_other_device"),
 ])
 def test_recognition_off_says_why_and_starts_nothing(owner, spec, prep, why):
@@ -444,3 +484,30 @@ def test_an_unreadable_measurement_file_turns_recognition_off_not_the_run(monkey
     bad.write_text("")
     monkeypatch.setattr(bundled_spec, "DEFAULT_MEASUREMENTS", bad)
     assert ra._bundled_spec() is None  # noqa: SLF001
+
+
+# --- 10b-3a-ii: the C insertion's nominal fork fit -------------------------------------------------------------------
+def test_the_setup_carries_the_nominal_fork_fit_on_the_estimated_walls():
+    """Plan 7a (lead 2026-12-06): NOMINAL_REAL_FORK against the walls estimated from the spec's legs (centres apart by
+    the column spacing, the widest leg width, centred on the deck), provenance estimate; the walls are the model
+    tool's own computation."""
+    from test_bundled_layered_front import _spec
+
+    from forklift_core.live import fork_trial as ft
+
+    spec = _spec()
+    fit, blades = feed.nominal_fork_fit(spec)
+    leg = max(spec.column_width_top_m, spec.column_width_bottom_m)
+    walls = ft.estimated_walls_m(spec.deck_width_m, spec.column_spacing_m, leg)
+    want = ft.nominal_result(walls, deck_width_m=spec.deck_width_m, blades=blades, reach_m=spec.deck_depth_m,
+                             walls_provenance="estimate", fork_provenance="nominal",
+                             row_grid=(spec.column_spacing_m, leg))
+    assert blades == tuple(tuple(b) for b in ft.NOMINAL_REAL_FORK["blades"])
+    assert fit == want and fit.basis == "nominal" and fit.walls_provenance == "estimate"
+    assert ft.fit_warnings(fit) == ["fork_trial_nominal", "fork_fit_estimated", "fork_config_unmeasured"]
+
+
+def test_a_spec_without_legs_gives_no_fit():
+    from types import SimpleNamespace
+
+    assert feed.nominal_fork_fit(SimpleNamespace(deck_depth_m=0.3)) == (None, None)

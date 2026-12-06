@@ -458,6 +458,9 @@ class DrivePermission:
         self.snapshot: GridSnapshot | None = None
         self.path_check: Check | None = None
         self._driven_since_m = 0.0
+        # the gear direction ``path_check`` was walked in, set only by a caller that knows it (the real layer's
+        # install); 0: unknown -- the path's limits then hold both ways, as before
+        self.path_direction = 0
         # Start-band release (docs/plans/2026-10-24-start-band-release.md): the pose latched at the first standing
         # tick, its correction version and each start-band cell's best (largest) part distances since.
         self.release_anchor: dict | None = None
@@ -966,6 +969,8 @@ class DrivePermission:
         speed_cap_mps: float,
         path_end_slack_m: float = 0.0,
         path_end_ahead_m: float | None = None,
+        against_path_arc_only: bool = False,
+        stop_arc_only: bool = False,
     ) -> tuple[float, str]:
         """(speed limit, reason) for this control tick. ``path_end_slack_m`` (U3e-1b, the real truck's possible-motion
         check in the D5 stages only): when the path was verified to its end, unblocked and with no unknown passed, the
@@ -973,7 +978,11 @@ class DrivePermission:
         there has arrived), the stopping model inverted with no end creep floor (Codex U3e-1b round 4 P1: a creep floor
         would let a stop run past the slack); the stop arc is checked as always. ``path_end_ahead_m``: the caller's own
         distance from the current pose to that end (negative past it); the nearer of it and this check's ``path_left``
-        counts (round 5 P2: the snapshot's progress can lag the pose). Otherwise, and at 0 (the default), as before."""
+        counts (round 5 P2: the snapshot's progress can lag the pose). Otherwise, and at 0 (the default), as before.
+        ``against_path_arc_only`` (the real truck's possible-motion check, HIL 2026-12-06): with the path verified to a
+        clear end (no block, no unknown passed), a direction other than ``path_direction`` (when known) is held to the
+        stop arc alone; False (the default), the direction unknown or the path not clear: as before. ``stop_arc_only``: the stop arc's answer alone, whatever the direction (that check's question
+        whether the asked way's own arc covers its possible motion)."""
         cfg = self.config
         snap, path = self.snapshot, self.path_check
         if snap is None or path is None:
@@ -988,6 +997,14 @@ class DrivePermission:
         if now_s - estop.oldest_free_s > cfg.evidence_max_age_s or now_s - path.oldest_free_s > cfg.evidence_max_age_s:
             return 0.0, "evidence_stale"
         arc_limit = cfg.stopping.speed_for(estop.verified_m)
+        clear_end_ = path.reached_end and path.blocked is None and path.first_unknown_m is None
+        if stop_arc_only or (against_path_arc_only and clear_end_ and self.path_direction
+                             and (1 if direction >= 0 else -1) != self.path_direction):
+            # a possible motion against the path's own direction (the real truck's possible reverse while it creeps
+            # forward, HIL 2026-12-06) never follows that path: a clear end and its creep floor are not its limits --
+            # the stop arc, which walks that motion's own volume, is; a path blocked or unknown ahead keeps its limit
+            # (Codex review round 3 P2)
+            return arc_limit, estop.blocked or ("ok" if arc_limit > 0 else "limit")
         if path_end_slack_m > 0.0 and path.reached_end and path.blocked is None and path.first_unknown_m is None:
             # only a clear end's target moves; a blocked or unverified end stays as it is
             left_ = path_left if path_end_ahead_m is None else min(path_left, float(path_end_ahead_m))

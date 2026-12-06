@@ -18,8 +18,9 @@ Reads the team's measurement file (``config/real/bundled_pallet_measurements.yam
 - ``lateral``: the blades' common lateral clearance. With the fork trial (``fork_trial``, sheet item 12, row 10b --
   the real forks pushed into both 42 cm faces to a depth line, then sideways until they touch) it is ``m_eff``
   (``forklift_core.live.fork_trial.judge``: the smallest of the eight moves less 2 mm, less the trial's reference
-  shift), bound to the fork configuration and lift height it was taken at; without it the face gap (leg spacing -
-  widest leg) stands in, labelled ``face_only``. Also whether the recognition's ``fork_fit`` (66 mm required) would
+  shift), bound to the fork configuration and lift height it was taken at; without it, on the 42 face, the walls'
+  corridor C inserts on (``fork_trial.nominal_result``: the front row's walls, measured or estimated, their mirror and
+  the tape leg grid), labelled ``walls``; on the 30 face the face gap (leg spacing - widest leg), ``face_only``. Also whether the recognition's ``fork_fit`` (66 mm required) would
   refuse it -- reported, never changed. ``front_row_walls_cm`` (item 11 (a)) gives the middle leg's width when it is
   not measured itself.
 - ``depth_line``: the depth line to draw on the blades for the trial -- the blades' maximum reach (target + the
@@ -75,6 +76,30 @@ CHASSIS_URDF = REPO / "sim/models/dls08_measured/forklift.urdf"
 # file leaves null, and always labelled "estimate".
 ESTIMATES_CM = {"entry_height_cm": 6.5, "overall_height_cm": 8.5, "deck_thickness_cm": 2.0,
                 "deck_outline_cm": [42.0, 30.0]}
+INTAKE_PHOTO = "docs/validation/assets/2026-09-23-chassis-intake/01_chassis_and_pallet.jpg"
+_OUTLINE_BASIS = ("photo-scale reading of the 2026-09-23 chassis intake (docs/validation/2026-09-23-chassis-intake.md "
+                  "7, 'approx.')")
+# Where each estimate comes from; an estimate gives way to the measured value when the team fills the item.
+ESTIMATE_BASIS = {
+    "entry_height_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
+    "overall_height_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
+    "deck_thickness_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
+    "deck_outline_m": {"basis": _OUTLINE_BASIS, "photos": [INTAKE_PHOTO]},
+    "front_row_walls_m": {
+        "basis": ("computed, not read: the 42 face's legs as taped on 2026-10-16 (leg_spacing_cm, leg_width_top_cm -- "
+                  "the widest, the conservative side for the blades) centred on the deck width in use (deck_outline_cm,"
+                  " measured or the photo estimate); the intake photo shows the three legs under the deck symmetric "
+                  "but does not resolve centimetres (lead 2026-12-06, user decision (b))"),
+        "photos": [INTAKE_PHOTO]},
+}
+
+
+def estimated_walls_cm(width_cm: float, spacing_cm: float, top_cm: float) -> list:
+    """Item 11 (a)'s stand-in: the 42 face's three legs (centres ``spacing_cm`` apart, ``top_cm`` wide) centred on a
+    deck ``width_cm`` wide, as [left pocket left, left pocket right, right pocket left, right pocket right] from the
+    deck's left edge. Recomputed from the width in use, so a measured deck never leaves walls on the old outline
+    (Codex walls round 1 P1-1)."""
+    return ft.estimated_walls_m(width_cm, spacing_cm, top_cm)  # the live setup's own (10b-3a-ii); any unit
 FACES = ("face_42", "face_30")
 FACE_KEYS = ("leg_width_top_cm", "leg_width_bottom_cm", "leg_width_mid_cm", "leg_spacing_cm", "leg_setback_cm")
 TOP_KEYS = (*FACES, "entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm", "skirt",
@@ -288,13 +313,40 @@ def make_spec(raw: dict) -> dict:
         # the middle leg between the two pockets: right pocket's left wall - left pocket's right wall
         spec["face_42"]["leg_width_mid_m"] = {"value": round((walls[2] - walls[1]) / 100.0, 6),
                                               "provenance": "measured", "from": "front_row_walls"}
-    for k in ("entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm"):
+    for k in ("entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm", "front_row_walls_cm"):
         spec[k.replace("_cm", "_m")] = _metres(m, k)
+    if walls is None:
+        est = estimated_walls_cm(spec["deck_outline_m"]["value"][0] * 100.0, m["face_42"]["leg_spacing_cm"]["value"],
+                                 widest_leg_cm(m))
+        spec["front_row_walls_m"] = {"value": [round(v / 100.0, 6) for v in est], "provenance": "estimate"}
+    spec["estimate_basis"] = {k: v for k, v in ESTIMATE_BASIS.items() if spec[k]["provenance"] == "estimate"}
     spec["mass_kg"] = ({"value": m["mass_kg"]["value"], "provenance": "measured"} if m["mass_kg"]["value"]
                        is not None else {"value": None, "provenance": "unmeasured"})
     spec["skirt"] = {"value": m["skirt"]["value"],
                      "provenance": "measured" if m["skirt"]["value"] is not None else "unmeasured"}
     return spec
+
+
+def widest_leg_cm(m: dict) -> float:
+    """The 42 face's widest taped leg width (top, bottom, mid where measured): the blades' band spans most of the leg
+    height (Codex walls round 2 P1)."""
+    return max(m["face_42"][k]["value"] for k in ("leg_width_top_cm", "leg_width_bottom_cm", "leg_width_mid_cm")
+               if m["face_42"][k]["value"] is not None)
+
+
+def widest_leg_m(spec: dict) -> float:
+    """The spec's widest 42 face leg width, a mid width derived from measured walls included (Codex walls round 3
+    P2-3)."""
+    return max(spec["face_42"][k]["value"] for k in ("leg_width_top_m", "leg_width_bottom_m", "leg_width_mid_m")
+               if spec["face_42"][k]["value"] is not None)
+
+
+def walls_fit(spec: dict, m: dict, blades, fork_provenance: str, *, reach_m: float):
+    """``fork_trial.nominal_result`` on the spec's 42 face walls (measured or estimated) and the tape leg grid."""
+    walls = spec["front_row_walls_m"]
+    return ft.nominal_result(walls["value"], deck_width_m=spec["deck_outline_m"]["value"][0], blades=blades,
+                             reach_m=reach_m, walls_provenance=walls["provenance"], fork_provenance=fork_provenance,
+                             row_grid=(m["face_42"]["leg_spacing_cm"]["value"] / 100.0, widest_leg_m(spec)))
 
 
 def _angle(name: str, value) -> float:
@@ -362,7 +414,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         raise ValueError("entry_face must be '42' or '30'")
     m = validate(raw)
     spec = make_spec(raw)
-    measured_complete = all(v["provenance"] == "measured" for k, v in spec.items() if not k.startswith("face_")) and all(
+    measured_complete = all(v["provenance"] == "measured" for k, v in spec.items()
+                            if not k.startswith("face_") and k != "estimate_basis") and all(
         v["provenance"] == "measured" for f in FACES for v in spec[f].values())
 
     outline = spec["deck_outline_m"]
@@ -411,7 +464,10 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     spacing = face["leg_spacing_m"]["value"]
     if blades is None:
         blades_prov = "assumed"
-        blades = [(spacing / 2, BLADE_WIDTH_M), (-spacing / 2, BLADE_WIDTH_M)]
+        # the 42 face: the real truck's nominal configuration C inserts with (Codex walls round 2 P3); the 30 face
+        # keeps blades matched to its leg spacing
+        blades = ([tuple(b) for b in ft.NOMINAL_REAL_FORK["blades"]] if entry_face == "42"
+                  else [(spacing / 2, BLADE_WIDTH_M), (-spacing / 2, BLADE_WIDTH_M)])
     else:
         blades_prov = "measured"
         if len(blades) != 2 or not all(len(b) == 2 for b in blades):
@@ -437,8 +493,18 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     pre_fit = None if trial is None or entry_face != "42" else ft.judge(
         trial, blades=None, top_m=None, lift_height_m=None, lift_tol_m=None, max_reach_m=None, required_line_m=None,
         forward_limit_m=None)
-    lat_bound = (max(face_gap["clearance_per_side_m"], 0.0) if pre_fit is None or pre_fit.m_eff_m is None
-                 else max(pre_fit.m_eff_m, 0.0))
+    # without a usable trial the 42 face's bound is the corridor fit C inserts on (Codex walls round 2 P2-1)
+    nominal = None
+    if pre_fit is not None and pre_fit.m_eff_m is not None:
+        lat_bound = max(pre_fit.m_eff_m, 0.0)
+    elif entry_face == "42":
+        # only when the trial gives no clearance: a wall reading the corridor cannot take never blocks a usable trial
+        # (Codex walls round 3 P2-2)
+        nominal = walls_fit(spec, m, blades, "measured" if blades_prov == "measured" else "nominal",
+                            reach_m=max(insertion, 1e-6))
+        lat_bound = max(nominal.m_eff_m, 0.0)
+    else:
+        lat_bound = max(face_gap["clearance_per_side_m"], 0.0)
     axle_l = axle_to_tip_m() if axle_to_tip is None else _nonneg("axle_to_tip", axle_to_tip)
     # the insertion's start: the approach gap and the approach tracker's arrival tolerance short of it (round 9 P2)
     gap0 = ((approach_gap_m() if approach_gap is None else _nonneg("approach_gap", approach_gap))
@@ -484,8 +550,11 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
             if place_along_m is None:
                 longitudinal["place_along_tol_m"] = round(max(margin, 0.0), 6)
             along_total = err + (max(margin, 0.0) if place_along_m is None else 0.0)
-    op_reach = (None if along_total is None
-                else ft.max_reach_m(insertion, along_error_m=along_total, yaw_max_deg=yaw_meas, blades=blades,
+    # whenever its inputs are known, a predicted support shortfall included: the lateral check's lever does not
+    # depend on the support verdict (Codex walls round 3 P2-1)
+    reach_along = along_total if along_total is not None else err
+    op_reach = (None if reach_along is None
+                else ft.max_reach_m(insertion, along_error_m=reach_along, yaw_max_deg=yaw_meas, blades=blades,
                                     lateral_offset_m=lat_bound))
 
     entry_h = spec["entry_height_m"]
@@ -525,8 +594,9 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         depth_line.update(max_reach_m=round(prior_reach, 6), depth_line_raw_mm=round(raw_mm, 3),
                           depth_line_mm=float(math.ceil(raw_mm - 1e-9)),
                           unreachable=math.ceil(raw_mm - 1e-9) / 1000.0 > max_forward + 1e-9)
-        depth_line["stale"] = (None if along_total is None or yaw_meas is None
-                               else along_total > along_prior_m + 1e-9 or yaw_meas > yaw_prior_deg + 1e-9)
+        # the same along error as the operating reach, a predicted support shortfall included (Codex walls round 4)
+        depth_line["stale"] = (None if reach_along is None or yaw_meas is None
+                               else reach_along > along_prior_m + 1e-9 or yaw_meas > yaw_prior_deg + 1e-9)
 
     fit = None
     if trial is not None and entry_face == "42":
@@ -548,6 +618,15 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
         clearance = fit.m_eff_m  # raw: the budget is computed on it, only the report is rounded
         lateral = {"source": "fork_trial", "clearance_per_side_m": r6(clearance), "fork_trial": trial_report,
                    "face_gap": face_gap}
+    elif entry_face == "42":
+        # the no-trial fit the C insertion asks (fork_trial.nominal_result) on the same walls (Codex walls round 1 P2)
+        if nominal is None:
+            nominal = walls_fit(spec, m, blades, "measured" if blades_prov == "measured" else "nominal",
+                                reach_m=max(insertion, 1e-6))
+        clearance = nominal.m_eff_m
+        lateral = {"source": "walls", "clearance_per_side_m": r6(clearance),
+                   "walls_provenance": spec["front_row_walls_m"]["provenance"],
+                   "warnings": ft.fit_warnings(nominal), "face_gap": face_gap, "fork_trial": trial_report}
     else:
         clearance = face_gap["clearance_per_side_m"]
         lateral = {"source": "face_only", **face_gap, "fork_trial": trial_report}
@@ -563,6 +642,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     # the lever: the depth inside the pallet past the front-face plane the lateral errors are taken at
     if lateral["source"] == "fork_trial":
         lever = fit.depth_line_m
+    elif lateral["source"] == "walls" and op_reach is not None:
+        lever = op_reach  # the reach lateral_fits takes as its lever without a trial (Codex walls round 2 P2-2)
     else:
         lever = insertion if along_total is None else insertion + along_total
     budget = {"place_yaw_tol_deg": place_yaw_deg, "current": dict(CURRENT), "errors": errors,
@@ -622,7 +703,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
                  if spec[k]["provenance"] != "measured"]
     for k in ("front_row_walls_cm", "pocket_ceiling_cm"):
         if m[k]["value"] is None:
-            not_ready.append(f"{k} unmeasured")
+            not_ready.append(f"{k} {'estimate' if k == 'front_row_walls_cm' else 'unmeasured'}")
     if entry_face == "30":
         not_ready.append("face_30_untried")
     elif trial is None:
@@ -659,7 +740,7 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
 def spec_document(result: dict) -> dict:
     """The shape file (``config/pallet_spec_bundled.yaml`` on the hardware day): the spec with its provenance."""
     note = ("bundled toy pallet; every value carries its provenance (measured / estimate / unmeasured). An estimate "
-            "is a photo reading and is not a measured specification.")
+            "is not a measured specification; estimate_basis says where each one comes from.")
     return {"kind": "bundled_toy", "note": note, **result["spec"]}
 
 

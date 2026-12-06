@@ -226,6 +226,44 @@ export function drawMap(cv, model, tok, view, layers) {
     c.restore();
   }
 
+  // 10b-2 (Codex impl round 1 P1-2): what a B confirmation binds -- the range rectangle the forks keep out of
+  // (solid, danger), the area every stop must stay inside (dashed), the stand point; a refused plan's preview with
+  // the area it would widen to
+  const rect5 = (r, colour, dash) => {
+    if (!Array.isArray(r) || r.length !== 5 || !r.every(Number.isFinite)) return;
+    const [x, y] = P(r[0], r[1]);
+    c.save();
+    c.translate(x, y);
+    c.rotate(-r[4]);
+    c.strokeStyle = colour;
+    c.lineWidth = 1.6;
+    c.setLineDash(dash);
+    c.strokeRect((-r[2] / 2) * sc, (-r[3] / 2) * sc, r[2] * sc, r[3] * sc);
+    c.setLineDash([]);
+    c.restore();
+  };
+  const bc = model.bConfirm;
+  if (bc && typeof bc.key === "string") {
+    rect5(bc.hull, tok.danger ?? "#e5484d", []);
+    rect5(bc.area, tok.accent ?? "#3e9bff", [4, 4]);
+    if (Array.isArray(bc.stand) && bc.stand.length === 3) {
+      const [sx, sy] = P(bc.stand[0], bc.stand[1]);
+      c.fillStyle = tok.accent ?? "#3e9bff";
+      c.beginPath();
+      c.arc(sx, sy, 4, 0, 2 * Math.PI);
+      c.fill();
+    }
+  }
+  const bp = model.bPreview;
+  if (bp && Array.isArray(bp.poses) && bp.poses.length > 1) {
+    rect5(bp.area, tok.warn ?? "#f5a524", [2, 3]);
+    c.strokeStyle = tok.warn ?? "#f5a524";
+    c.lineWidth = 2;
+    c.beginPath();
+    bp.poses.forEach(([x, y], i) => { const [px, py] = P(x, y); if (i) c.lineTo(px, py); else c.moveTo(px, py); });
+    c.stroke();
+  }
+
   // plan as a road: wide grey band, darker core, reverse stretches dashed amber, nodes at cusps
   const plan = st?.plan;
   if (layers.plan && plan && plan.poses.length > 1 && st.mode !== "TELEOP") {

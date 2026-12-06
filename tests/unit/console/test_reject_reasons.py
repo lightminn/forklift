@@ -54,6 +54,9 @@ FLOWS = {
         "direct", None, [("tools/bench_console.py", frozenset({"_start_clear"}))]),
     ("src/forklift_core/live/real_loop.py", "refusal"): (
         "call", "_bypass_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_bypass_refusal"}))]),
+    # 10b-2 (Codex impl round 1 P1-2): a B confirmation naming geometry or a preview that changed since
+    ("src/forklift_core/live/real_loop.py", "why_b"): (
+        "call", "_b_confirm_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_b_confirm_refusal"}))]),
     # 5c-2 (design 6, 5): the relocalization attempt's refusals
     ("src/forklift_core/live/real_loop.py", "self._attempt_request(kind, msg, now_ns)"): (
         "direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_attempt_request"}))]),
@@ -77,7 +80,10 @@ FLOWS = {
     (REC, "out['why']"): ("direct", None, [(REC, frozenset({"_register_locked"}))]),
     (REC, "stale"): [("call", "currency", [(REC, frozenset({"currency"}))]),
                      ("call", "candidate_why", [(REC, frozenset({"candidate_why"}))])],
-    (REC, "why"): ("call", "currency", [(REC, frozenset({"currency"}))]),
+    (REC, "why"): [("call", "currency", [(REC, frozenset({"currency"}))]),
+                   # 10b-3a: C's handoff at the request and at the candidate's check
+                   ("call", "_c_request_why", [(REC, frozenset({"_c_request_why"}))]),
+                   ("call", "_handoff_why", [(REC, frozenset({"_handoff_why"}))])],
     # Codex 10b-1 round 1: the submit judged at receipt, and an invalid recognition registration's confirmation
     (ARBITER, "admit"): ("call", "submit_admit", [("src/forklift_core/live/real_loop.py",
                                                    frozenset({"_submit_admit"}))]),
@@ -91,6 +97,20 @@ FLOWS = {
     # bundle 3 (plan 2026-12-05 1): a B candidate's gates on its projected face, and its members' blockage
     (REC, "rw.b_gate(cand, res, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
     (REC, "rw.b_gate(reg.candidate, reg.result, view.correction)"): ("direct", None, [(RW, frozenset({"b_gate"}))]),
+    # 10b-3a (Codex impl round 1): C's blockage gate and its frozen rivals judged again
+    (REC, "rw.c_gate(cand)"): ("direct", None, [(RW, frozenset({"c_gate"}))]),
+    # 10b-3a-ii: the C registration's fork fit, its frozen region and budget
+    (REC, "c_why"): ("call", "c_register_why", [(REC, frozenset({"c_register_why"}))]),
+    # Codex 3a-ii impl round 1 P2: the same preflight on the row (candidate_why) as at the registration
+    (REC, "rw.c_gate(cand) or self.c_why(cand, res, view)"): (
+        "direct", None, [(RW, frozenset({"c_gate"})), (REC, frozenset({"c_why"}))]),
+    (REC, "first"): ("call", "c_register_why", [(REC, frozenset({"c_register_why"}))]),
+    (REC, "self.c_preflight(inputs)"): (
+        "direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_c_region_why"}))]),
+    ("src/forklift_core/live/real_loop.py", "c_why"): (
+        "call", "_c_region_why", [("src/forklift_core/live/real_loop.py", frozenset({"_c_region_why"}))]),
+    (REC, "rw.c_gate(reg.candidate)"): ("direct", None, [(RW, frozenset({"c_gate"}))]),
+    (RW, "c_rivals_why(cand, res, correction)"): ("direct", None, [(RW, frozenset({"c_rivals_why"}))]),
     (RW, "why"): ("call", "range_check_c", [(BD, frozenset({"range_check_c"}))]),
     ("src/forklift_core/live/real_loop.py", "done[1]"): (
         "direct", None, [("src/forklift_core/mission/core.py", frozenset({"field_recovery_done"}))]),

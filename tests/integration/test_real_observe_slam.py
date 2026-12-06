@@ -175,7 +175,9 @@ def test_the_observe_run_records_the_real_slam_source_diagnostic(model, tmp_path
                                         -np.pi, 2 * np.pi / n, 0.1, 10.0)
     no_mount = slam_map.endpoint_fraction(_grid(), (0.0, 0.0, 0.0), np.full(n, 2.0), -np.pi, 2 * np.pi / n, 0.1,
                                           10.0)
-    assert expect > 0.9 and no_mount < expect - 0.3  # the grid tells the mount transform apart (round 2 P3)
+    # the grid tells the mount transform apart (round 2 P3); bundle 5a's nominal mount sits 0.12 m behind base_link
+    # (it was 0.34 m), so the fractions part by 0.25 here -- a fixed computation on this grid, not a measurement
+    assert expect > 0.9 and no_mount < expect - 0.2
     fr = [e["endpoint_fraction"] for e in replies]
     assert fr and all(f is not None and abs(f - expect) < 1e-6 for f in fr), (fr[:3], expect)
     assert any(e["event"] == "state" and e["kind"] == "ready" and e["id"] == 1 for e in ev)

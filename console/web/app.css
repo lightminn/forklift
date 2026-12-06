@@ -456,7 +456,7 @@ select { border: 1px solid var(--line-2); background: var(--panel-2); border-rad
 .real-panel .rp-pres[hidden], .real-panel .rp-checks[hidden] { display: none; }
 .real-panel .rp-pre.pass, .real-panel .rp-pre.note { color: var(--muted); }
 .real-panel .rp-pre.blocked { color: var(--crit); }
-.real-panel .rp-pre.bypassed { color: var(--warn); }
+.real-panel .rp-pre.bypassed, .real-panel .rp-pre.warn { color: var(--warn); }
 .real-panel .rp-cand { display: flex; gap: 8px; align-items: center; }
 .real-panel .rp-cand.off { color: var(--muted); }
 .real-panel .rp-checks { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }

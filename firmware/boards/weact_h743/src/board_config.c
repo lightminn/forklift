@@ -67,6 +67,7 @@ static drive_config make(void)
     c.steer_rate_max = 0.5f; /* rad/s, S4 실측 대기 */
     c.lift_rate_max = 0.02f; /* m/s, S4 실측 대기 */
     c.max_wheel_rad_s = FW_MAX_WHEEL_RAD_S;
+    c.steer_command_margin = FW_STEER_COMMAND_MARGIN_RAD; /* the host's command clip (vehicle.yaml) */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;        /* M, H: S3 실측 대기; L, R below */
         c.safe_brake[ch] = false;   /* idle = cut; S4/S5 decide per axis */

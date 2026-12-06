@@ -408,6 +408,7 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.steer_rate_max = 1.0f;
     c.lift_rate_max = 0.1f;
     c.max_wheel_rad_s = FW_MAX_WHEEL_RAD_S;
+    c.steer_command_margin = FW_STEER_COMMAND_MARGIN_RAD; /* the host's command clip (vehicle.yaml) */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;
         c.overcurrent_a[ch] = 5.0f;

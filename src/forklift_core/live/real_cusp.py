@@ -39,6 +39,11 @@ class RealCuspMonitor:
         window restarts after it (Codex PR-a independent round 1 P2-2). A tracker failure is still a stall."""
         self._obstacle_owned = bool(owned)
 
+    @property
+    def obstacle_owned(self) -> bool:
+        """The last tick's obstacle-side stand (``note_obstacle``): a release is not asked or taken on it."""
+        return self._obstacle_owned
+
     # --- the core's contract ----------------------------------------------------------------------------------------
     def holds_observe(self) -> bool:
         return False
@@ -64,6 +69,10 @@ class RealCuspMonitor:
         poses = tracker.path_arrays()[0]
         at_cusp = int(tracker.leg_end_index) != len(poses) - 1
         remaining = float(tracker.leg_remaining_m())
+        if at_cusp and getattr(raw, "cusp_pending", False) and raw.status != "failed":
+            # a cusp heading miss the tracker holds for judgement (the real core's real_cusp_release_rad): published
+            # at once under its own reason, the only stop the loop may release to the next leg (real cusp continue)
+            return self._stop("cusp_pending", now_s, phase, tracker, remaining, raw, tracking)
         if not at_cusp or remaining > CUSP_NEAR_M or (self._obstacle_owned and raw.status != "failed"):
             self._progress.clear()
             return TickResult(tracking)
@@ -81,7 +90,10 @@ class RealCuspMonitor:
             reason = "no_progress"
         if reason is None:
             return TickResult(tracking)
-        self.stop = {"reason": reason, "phase": phase, "leg": int(tracker.leg_index), "t": now_s,
+        return self._stop(reason, now_s, phase, tracker, remaining, raw, tracking)
+
+    def _stop(self, reason, now_s, phase, tracker, remaining, raw, tracking) -> TickResult:
+        self.stop = {"reason": reason, "phase": phase, "leg": int(tracker.leg_index), "t": float(now_s),
                      "remaining_m": remaining, "failure": raw.failure,
                      "position_error_m": float(raw.position_error_m), "yaw_error_rad": float(raw.yaw_error_rad)}
         self.records.append(dict(self.stop))

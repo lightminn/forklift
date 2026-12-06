@@ -1090,6 +1090,9 @@ function frame(now) {
       armedCandidate: m.armedCandidate,
       placeGhost: m.placeMode ? m.placeGhost : null,
       confirmRegion: m.realPanel?.confirmRegion ?? null, // U3c: the pallet confirmation's region
+      // 10b-2 (Codex impl round 1 P1-2): the B confirmation's geometry and a refused plan's preview, drawn
+      bConfirm: m.realPanel?.confirmRegion ? (m.session.realStatus?.b_confirm ?? null) : null,
+      bPreview: m.realPanel?.confirmRegion ? (m.session.realStatus?.b_preview ?? null) : null,
     },
     tok,
     m.view,

@@ -338,7 +338,7 @@ class Rig:
     def __init__(self, *, cfg=None, plan=None, frames=None, check=None, operator=None, direction_evidence=True,
                  initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, reloc=False,
                  check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10,
-                 recognition=None, full_transport=False, core_options=None, grid_ready=None):
+                 recognition=None, full_transport=False, started_of=None, core_options=None, grid_ready=None):
         self.direction_evidence = direction_evidence
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
@@ -431,7 +431,10 @@ class Rig:
             # Isaac layer's rule) -- the cells under the forks may be FREE
             hull = geometry.unloaded_footprint
             body = Footprint(0.35, hull.rear_m, hull.half_width_m)
-            self.layer = RealLayer(grid_cfg, perm_cfg, sensors={"lidar": ((0.0, 0.0, 0.0), True, {"measured": False})},
+            # bundle 5a: the LiDAR at the layer file's nominal mount (the model's, unmeasured), the rays cast from it
+            lid_ = next(s_ for s_ in layer_cfg["sensors"] if s_["name"] == "lidar")
+            self.lidar_mount = (float(lid_["xyz"][0]), float(lid_["xyz"][1]), math.radians(float(lid_.get("yaw_deg", 0))))
+            self.layer = RealLayer(grid_cfg, perm_cfg, sensors={"lidar": (self.lidar_mount, True, {"measured": False})},
                                    unloaded=hull,
                                    loaded=geometry.loaded_footprint, body=body,
                                    placer=lambda a, b: loop_box["loop"].place_scan(a, b),
@@ -442,7 +445,10 @@ class Rig:
         self._loop_box = loop_box
         hooks = asm.RealHooks(lift_m=lambda: self.mcu.state().lift_m,
                               odom_base=self.odom_base if reloc else (lambda: (0.0, 0.0, 0.0)),
-                              ready=lambda t, inputs: None, started=lambda *a: None, record=lambda *a: None,
+                              ready=lambda t, inputs: None,
+                              # the operating run's adoption hook when given (``started_of(geometry)``), else none
+                              started=(lambda *a: None) if started_of is None else started_of(geometry),
+                              record=lambda *a: None,
                               geometry=geometry, pocket_frame=self._frame,
                               pocket_check=build_check if check_builder else None,  # 5d: no builder (PR 7)
                               operator=((lambda r: loop_box["loop"].operator_check(r)) if real_requests
@@ -613,6 +619,8 @@ class Rig:
     echo = True  # the console answers every tick (it keeps the lease); False: a console gone quiet
     extra_boxes: tuple = ()  # 5d: obstacles besides the pallet the fake LiDAR sees, (x, y, half length, half width)
     scan_on = True  # the fake LiDAR revolves (10 Hz) while the rig has a real layer
+    scan_edit = None  # tests: scan -> scan, applied to each revolution before the layer takes it
+    lidar_mount = (0.0, 0.0, 0.0)  # (x, y, yaw) in the rear-axle frame; a real-layer rig takes the layer file's
     _next_scan_ns = None
 
     def _scan_maybe(self):
@@ -631,7 +639,8 @@ class Rig:
         loop = self.loop
         t = loop._t(self.now)
         x, y, yaw = loop.odom_pose
-        lx, ly, lyaw = x, y, yaw  # the rig's LiDAR over the rear axle: its 0.2 m blind zone stays inside the body
+        mx, my, myaw = self.lidar_mount  # the rays from the layer's own mount (rear-axle frame)
+        lx, ly, lyaw = x + math.cos(yaw) * mx - math.sin(yaw) * my, y + math.sin(yaw) * mx + math.cos(yaw) * my, yaw + myaw
         angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
         ranges = np.full(len(angles), np.inf)
         px, py, pyaw = PALLET
@@ -658,6 +667,8 @@ class Rig:
         # a level mount: every beam stays in its band (the limit an S7-measured tilt would give is finite)
         scan = RealScan("lidar", t - 0.1, t, angles, ranges, np.ones(len(angles), bool), np.zeros(len(angles), bool),
                         np.full(len(angles), np.inf))
+        if self.scan_edit is not None:
+            scan = self.scan_edit(scan)  # tests: a sparse or empty revolution (bundle 5a)
         self.layer.add_scan(scan, t, initial_correction=tuple(self.core.obstacle["applied"]),
                             initial_version=int(self.core.obstacle["version"]))
 
