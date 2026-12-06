@@ -367,6 +367,8 @@ class RunPaths:
     imu_owner: bool = False
     # transport plan PR-a 1: the full transport mission (S10's stop at the carry height off) -- HIL only until PR-c
     full_transport: bool = False
+    # PR-c1 C5 (Cx2-P2-2): the synthetic HIL run keeps the layer file's inside-body value (HIL only)
+    layer_file_inside_free: bool = False
 
 
 @dataclass
@@ -602,6 +604,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     operating_ = paths.replay is None and not paths.hil
     if paths.full_transport and not paths.hil:
         raise AssemblyRefused([ra.FULL_TRANSPORT_REFUSAL])  # transport plan PR-a 1: PR-c opens it on the operating run
+    if paths.layer_file_inside_free and not paths.hil:
+        raise AssemblyRefused(["layer_file_inside_free_hil_only"])  # PR-c1 C5: a HIL test flag
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
     if not operating_:
         try:
@@ -1534,14 +1538,25 @@ def real_layer_cfg(layer_cfg: dict, lidar) -> dict:
     return out
 
 
-def layer_grid_for(grid_cfg, client, *, replay: bool):
+def layer_grid_for(grid_cfg, client, *, replay: bool, keep_file: bool = False):
     """The layer's grid for this run: the synthetic HIL run (no self mask to confirm) frees the cells under the body on
     the beams alone (GridConfig.inside_free_observed, HIL 2026-12-06 hold:unknown); the operating run and a replay of
     recorded real scans (a HIL client too) keep the layer file's value until the hardware day's real-scan check
-    (Codex boundary round 5 P2)."""
-    if client is Client.HIL and not replay and not grid_cfg.inside_free_observed:
+    (Codex boundary round 5 P2). ``keep_file`` (``--layer-file-inside-free``, PR-c1 C5): the synthetic HIL run keeps
+    the file's value too."""
+    if client is Client.HIL and not replay and not keep_file and not grid_cfg.inside_free_observed:
         return replace(grid_cfg, inside_free_observed=True)
     return grid_cfg
+
+
+def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256):
+    """PR-c1 C5: the per-scan inside-body gate this run takes from the layer file's 4b mapping (None: none). A plain
+    ``true`` is the synthetic HIL's run-wide form only: the operating client refuses it."""
+    from forklift_core.live.real_layer import inside_free_gate_from
+
+    if client is Client.REAL and (layer_cfg.get("grid") or {}).get("inside_free_observed") is True:
+        raise AssemblyRefused(["inside_free_observed_true_operating"])
+    return inside_free_gate_from(layer_cfg, counts_per_m=counts_per_m, lidar_sha256=lidar_sha256)
 
 
 def _layer_sensors(layer_cfg: dict) -> dict:
@@ -1655,7 +1670,14 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                             scan_period_s=scan_period_s, state_delay_s=state_delay_s,
                                             v_scan_mps=1.5 * float(cfg.max_speed_mps), kappa_max_inv_m=kappa,
                                             hall=hall)
-    grid_cfg = layer_grid_for(grid_cfg, sources.client, replay=prep.replay is not None)
+    grid_cfg = layer_grid_for(grid_cfg, sources.client, replay=prep.replay is not None,
+                              keep_file=bool(getattr(prep.paths, "layer_file_inside_free", False)))
+    # PR-c1 C5: the per-scan inside-body gate from the layer file's 4b mapping (counts per metre only from a measured
+    # turns_per_m; the LiDAR settings hash this run reads)
+    lift_ = getattr(vehicle, "lift", None)
+    inside_gate = inside_free_for_run(
+        lc, sources.client, lidar_sha256=prep.hashes.get("lidar"),
+        counts_per_m=(float(lift_.counts_per_m) if lift_ is not None and lift_.measured("turns_per_m") else None))
     hull = prep.geometry.unloaded_footprint
     body = Footprint(prep.body_front_m, hull.rear_m, hull.half_width_m)
     worker = ThreadWorker() if layer_worker is None else layer_worker
@@ -1666,6 +1688,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           overdue_end_s=prep.overdue_end_s, scan_period_s=scan_period_s,
                           scan_max_age_s=float(lc["permission"]["sensor_timeout_s"]), worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
+        if inside_gate is not None:
+            layer.inside_free_gate = inside_gate.verdict
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None else float(host.state.lift_m),
                               odom_base=odom_base, ready=lambda t, inputs: None,
                               started=_case_a_started(prep) if sources.client is Client.REAL else (lambda *a: None),
@@ -1815,6 +1839,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         # 27 -> 45 ms over 500 s); the run's record file holds every tick
         loop.records = collections.deque(loop.records, maxlen=RUN_RECORDS_KEPT)
         box["loop"] = loop
+        loop.inside_free = inside_gate  # PR-c1 C5: the loop feeds it the STATEs and the travel segments
         arbiter.stop_evidence = lambda now: loop.physical_stop(now)
         if real_slam:
             # 6.1, 6: the session's start generation, before the first tick -- nothing is submitted before the

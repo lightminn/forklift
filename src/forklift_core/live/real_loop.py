@@ -563,6 +563,7 @@ class RealLoop:
         self.warnings: list = []
         self._warned: set = set()
         self._loaded_stop = LoadedStopWatch()  # C2b: the loaded stop record (record only)
+        self.inside_free = None  # PR-c1 C5: the inside-body gate (InsideFreeGate) the loop feeds, None without one
         self._ls_trigger = self._ls_leg_end = False
         self._moved_for = None  # the mission whose first moving DRIVE has been written whole (design 6, 6)
         # U3b-2: (mission id, odometry pose, lift) when the D5 confirmation was used, and the mission whose first ARM
@@ -2425,6 +2426,8 @@ class RealLoop:
             if len(self._sample_delay) > 4 * SAMPLES_KEPT:
                 for key in list(self._sample_delay)[: len(self._sample_delay) - 2 * SAMPLES_KEPT]:
                     self._sample_delay.pop(key, None)
+        if self.inside_free is not None:
+            self._inside_free_sample(state, int(rx_ns))
         if self.events is not None:
             # 6a-2b (design 10.3): what the gate judged this STATE by -- its receipt, its delay bound and the rule
             sd_ = self._sample_delay.get((int(state.boot_id), int(state.mcu_time_us)))
@@ -3188,6 +3191,11 @@ class RealLoop:
             self._head(now_ns, t, interval, rec)
             if rec.branch != "emergency":
                 self._control_and_output(now_ns, t, rec)
+            if self.inside_free is not None:
+                # PR-c1 C5: this tick's travel segment (phase, cargo, a pending job) on the loop's clock
+                core_ = self.core
+                self.inside_free.note_segment(t, core_.ms.phase, self.loaded(),
+                                              bool(core_.jobs is not None and core_.job_pending()))
         except Exception as exc:  # noqa: BLE001 -- any failure before the output is the emergency branch
             rec.branch, rec.reason = "emergency", f"exception:{type(exc).__name__}:{exc}"
             self._emergency(now_ns, rec.reason)
@@ -4462,6 +4470,19 @@ class RealLoop:
     _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
 
+    def _inside_free_sample(self, state, rx_ns: int) -> None:
+        """PR-c1 C5: one received STATE's lift evidence for the inside-body gate -- its receipt and delay bound on the
+        loop's clock (the bound the head recorded for it; None when it has none: the gate is off over it)."""
+        from forklift_core.live.inside_free_gate import LiftSample
+
+        sd_ = self._sample_delay.get((int(state.boot_id), int(state.mcu_time_us)))
+        delay = None if sd_ is None or sd_[1] is None or not math.isfinite(float(sd_[1])) else float(sd_[1])
+        self.inside_free.note_sample(LiftSample(
+            rx_s=self._t(rx_ns), delay_s=delay, boot_id=int(state.boot_id),
+            vehicle_calibration=int(state.vehicle_calibration), count=int(state.lift_count),
+            origin=int(state.lift_origin_count), epoch=int(state.lift_epoch), status=int(state.lift_status),
+            age_us=int(state.lift_count_age_us), mcu_time_us=int(state.mcu_time_us)))
+
     LS_TRIGGER_REASONS = ("cap_zero", "hold:", "layer:")  # C2b: the wait frames that are a stop to record
 
     def _loaded_stop_tick(self, now_ns: int, t: float, rec: TickRecord) -> None:
@@ -4686,6 +4707,8 @@ class RealLoop:
             lay.close_sparse(t)
         for kind, sensor, episode, values in lay.take_sparse_events():
             self.warn(t, kind, {"sensor": sensor, "episode": episode, **values}, key=(sensor, episode))
+        for row in getattr(lay, "take_inside_free_events", lambda: [])():
+            self._emit(row)  # PR-c1 C5: each placed scan's inside-body verdict, kept with the scan in the record
 
     def warn(self, t: float, kind: str, values: dict, key=None) -> None:
         """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes

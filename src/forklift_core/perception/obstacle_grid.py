@@ -192,6 +192,9 @@ class ObstacleScan:
     may_clear: bool = True
     own_footprint: tuple[float, float, float] | None = None  # front, rear, half width from the rear axle
     limit_m: np.ndarray | None = None  # per beam: farthest range still in the valid height band
+    # this scan's own inside-body verdict (transport plan PR-c1 C5): None -- the run-wide GridConfig flag; True / False
+    # -- whether its beams may free the cells wholly inside the body (an approved travel segment and lift height)
+    inside_free: bool | None = None
 
 
 def compose(a, b):
@@ -625,6 +628,14 @@ class ObstacleGrid:
             return None
         return np.concatenate(xs), np.concatenate(ys), np.concatenate(rs)
 
+    def _inside_free(self, group) -> bool:
+        """Whether a same-instant group's beams may free the inside cells: the scans' own verdicts when any is given
+        (every one approved), else the run-wide flag (PR-c1 C5)."""
+        flags = [getattr(scan, "inside_free", None) for scan, _age, _geo in group]
+        if all(f is None for f in flags):
+            return bool(self.config.inside_free_observed)
+        return all(f is True for f in flags)
+
     def _clear_group(self, group, state, free_stamp):
         """FREE where the beams of same-instant scans passed, shrunk once by their error radius."""
         if CLEAR_KERNEL and all(b > a for a, b in zip(self.config.rho_bands_m, self.config.rho_bands_m[1:])):
@@ -647,6 +658,7 @@ class ObstacleGrid:
             return
         scan, age, geo = group[0]
         rear_map = geo[0]
+        inside_free_ = self._inside_free(group)
         # Support for the shrink: every cell the body may touch is not an
         # external obstacle. Withheld from FREE: only cells wholly inside the
         # body (centre inside it shrunk by a half diagonal) -- a subset of the
@@ -675,7 +687,7 @@ class ObstacleGrid:
                 eroded &= ~inside
             state[eroded] = FREE
             free_stamp[eroded] = scan.stamp_s
-            if inside is not None and cfg.inside_free_observed:
+            if inside is not None and inside_free_:
                 # the beams alone (no body in the support), never over an OCCUPIED cell (the closing's end points)
                 seen = _erode(raw, r_band / res) & raw & band & inside & (state != OCCUPIED)
                 state[seen] = FREE
@@ -700,6 +712,7 @@ class ObstacleGrid:
             return
         scan, age, geo = group[0]
         rear_map = geo[0]
+        inside_free_ = self._inside_free(group)
         ci, cj = np.nonzero(raw)
         support = raw
         keep = np.ones(len(ci), dtype=bool)
@@ -732,7 +745,7 @@ class ObstacleGrid:
             r_band = self.radius_m(max(age, cfg.use_age_s), edge, sensor=False)
             if r_band is None or r_band > cfg.free_r_cap_m:
                 continue
-            if cfg.inside_free_observed:
+            if inside_free_:
                 sel_in = in_band & ~keep
                 if sel_in.any():
                     ii, jj = ci[sel_in], cj[sel_in]
