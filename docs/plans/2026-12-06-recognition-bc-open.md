@@ -247,6 +247,11 @@ warn, and proceed.
   - A gap at or below zero (`m_eff_negative`: the forks set for another pallet, e.g. the EPAL spacing 0.3725 m into
     the outer legs) refuses whatever the walls' provenance -- a physical judgement on the taped legs. A measured
     `fork_trial` whose fit says the blades do not fit still refuses too.
+  - **Fork configuration** (lead 2026-12-06): the real forks are adjusted by hand (centre spacing 55-380 mm, intake
+    record 7); `dls08_measured`'s 0.3725 m is the Isaac EPAL 6 setting, not the real truck's. Until row 6b is taped
+    the blades are `fork_trial.NOMINAL_REAL_FORK` (+-0.095 m, width 0.055 m, top 0.0525 m, the fork trial design's
+    configuration for the 42 face) with the warning `fork_config_unmeasured` (same 0.06 m/s cap). The hardware day
+    sets the forks to 19 cm and tapes row 6b (`docs/plans/2026-12-03-real-full-pipeline.md` 5.1 row 6b).
   - The lowest pocket ceiling (item 11 (b)) cannot be read from the photos (ribs under the deck are hidden); the
     vertical check keeps the estimated entry height (6.5 cm) until it is measured.
 - **Full transport.** Operating C stops at the lift for now. When the pipeline's PR-c turns on operating full
