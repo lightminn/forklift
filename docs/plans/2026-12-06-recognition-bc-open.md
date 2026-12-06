@@ -595,9 +595,11 @@ Isaac smoke, if needed, is submitted without asking; the job number goes to the 
     - After the recovery the operator goes back to B.
   - The exemption is cleared on leaving insert and on every end.
 - **Depth and fit** (Codex P1-5).
-  - At adoption, an independent `FitResult` uses the reach bound `max_reach_m`, with along = recognition + drift +
-    `e_along` + stop tolerance, the yaw bound and the front-face lateral offset bound. The depth-line requirement comes
-    from the same bound.
+  - Two separate inputs (Codex 3b plan round 5 P3): `max_reach_m` is the action's physical reach bound (along =
+    recognition + drift + stop tolerance + the measured terms, the yaw bound and the front-face lateral offset bound),
+    which `judge()` compares with the usable depth (a measured trial's depth line less its set-back and ruler error,
+    `fork_trial.py` 267); a measured trial's `depth_line_m` is a different value, the yaw term of `lateral_fits()`
+    (`fork_trial.py` 388).
   - **Two fit judgements (Codex 3b plan round 4 P2).** The `FitResult` built with the nominal odometry terms (and a
     nominal depth) is the **warning** judgement: its `not_ready` (`depth_short`, `depth_line_short`) and a
     `lateral_fits` False give `d7_budget` / `depth_estimated`, never a refusal. The **physical** judgement, from
@@ -987,3 +989,4 @@ runs29 for each PR (shared simulator boundary).
 | Codex 3b plan round 2 | P1: the exemption opened at the first-frame stand clears new occupancy on the C approach; a hold expiry after the transition cannot end with cargo free; P2: the retry needs its own start record; the C band leaks into extract; hit suppression vs raster exemption differ; depth-check coverage and the bypass toggle; the send window's motion; P3: stale lines, arrival yaw room. | Check registered at the stand, exemption opened at the transition after the `c_region` check with a zero-speed wait; hold judged before the transition (`cancelled`), after it the field recovery; retry moved to 3b-3 with its own record; per-stage grids (raw raster / raster with `exempt_region(c_region)` / `pose_rect`-suppressed for extract on); C always the bypass form with `c_region`, set by the C mission itself; `_possible_motion()` in the refusal; stale lines fixed, min(0.02, room - `e_rel`). |
 | Codex 3b plan round 3 | P1: `_possible_motion()` and the current yaw do not bound the send window (the candidate DRIVE and steering); P2: the tick pose history is no `sized_for` bound and occupancy loses what `exempt_region` needs; the C bypass is rewritten every tick and misses the 0.06 m/s cap; a nominal `e_rel` narrows the arrival into a tracker end; P3: stale 3b-1 items. | Stopping envelope of residual + candidate output as B's transmit sweep, in `lateral_fits`, `insert_yaw_bound` and the reach; the C layer job returns the raw `GridSnapshot` and its placed scans' pose/age bound; C bypass from the consumed C confirmation and mission ID, fed to the check, `_speed_cap` and the record; arrival narrowed only by a measured `e_rel`, a nominal-only planning failure re-planned on measured terms; 3b-1 items point at the per-stage grids and the final gap rule. |
 | Codex 3b plan round 4 | P2: the nominal `FitResult` (`e_along`, deck-depth proxy) still refuses through `not_ready` / `lateral_fits`; P3: two grid return contracts. | Two fit judgements: the nominal one warns only; the physical one (measured trial depth line, or the action's physical reach bound) alone refuses; boundary test; the layer job returns the raw `GridSnapshot` and each stage converts after its exemption. |
+| Codex 3b plan round 5 | New P1/P2: none; P3: state reach and depth line as separate inputs. | Reach = the action's physical bound against the usable depth; a trial's depth line = the yaw term of `lateral_fits`. |
