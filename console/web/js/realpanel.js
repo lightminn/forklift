@@ -415,7 +415,7 @@ const WARN_TEXT = {
   layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).map((s) => {
     const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
     return why && why !== "no_approval" ? `${s}: ${why}` : s;
-  }).join(", ")}) · 귀환이 막히면 실행을 끝내고 장치 해제·삽입 기록 닫힘을 확인한 뒤 원격조종으로 마칩니다`,
+  }).join(", ")}) · 귀환이 장애물 처리로 설 수 있습니다 (마치는 방법은 세션 종료 판정이 안내합니다)`,
 };
 export function runWarningRows(status) {
   if (!status) return [];
@@ -450,5 +450,22 @@ export function finalText(final) {
   if (final.claim_released != null) parts.push(final.claim_released ? "장치 해제됨" : "장치 해제 안 됨");
   const ir = final.insert_record;
   if (ir) parts.push(ir.state === "closed" ? "삽입 기록 닫힘" : `삽입 기록 열림 (${ir.state})`);
+  const handoff = returnHandoffText(final);
+  if (handoff) parts.push(handoff);
   return parts.join(" · ");
+}
+
+// plan row 4b (lead 2026-12-07, Codex PR-c2 impl round 5 P2): the teleop-assisted finish is the return's only, when
+// it ended on the obstacle handling and the run's end shows the device released and this insert record closed; a
+// Tracking timeout in the return only when its last ticks were obstacle holds (the run record shows them); otherwise
+// the field recovery. Any other end offers nothing here.
+function returnHandoffText(final) {
+  const why = String(final.last_result?.outcome === "cancelled" ? final.last_result.reason ?? "" : "");
+  const obstacle = why.endsWith("obstacle_no_progress in return_home");
+  const timeout = why.endsWith("Tracking timeout in return_home");
+  if (!obstacle && !timeout) return "";
+  const ready = final.claim_released === true && final.insert_record?.state === "closed";
+  if (!ready) return "귀환이 섰지만 장치 해제·삽입 기록 닫힘이 확인되지 않아 현장 복구 절차로 마칩니다";
+  if (obstacle) return "귀환이 장애물 처리로 섰습니다 · 원격조종으로 귀환을 마치고 원격조종 보조 완주로 기록합니다";
+  return "귀환 추종 시간 초과 · 실행 기록에서 귀환 마지막 틱이 장애물 hold 였을 때만 원격조종으로 마치고, 아니면 현장 복구 절차로 마칩니다";
 }

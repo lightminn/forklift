@@ -44,6 +44,12 @@ out.handoff = [P.finalText({t: "real_final", exit: 1, verdict: "not_done", reaso
                             insert_record: {state: "closed", how: "withdrawn"}}),
                P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal", claim_released: false,
                             insert_record: {state: "durable"}})];
+const ended = (reason, released, state) => P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal",
+  claim_released: released, insert_record: {state}, last_result: {outcome: "cancelled", reason}});
+const ONP = "real:exception:RealRequireFailed:obstacle_no_progress in return_home";
+out.teleop = [ended(ONP, true, "closed"), ended(ONP, true, "durable"), ended(ONP, false, "closed"),
+              ended("Tracking timeout in return_home", true, "closed"), ended("Tracking timeout in approach", true, "closed"),
+              ended("real:exception:RealRequireFailed:obstacle_no_progress in approach", true, "closed")];
 console.log(JSON.stringify(out));
 """
 
@@ -62,7 +68,8 @@ def test_the_transport_texts(tmp_path):
     kinds = [r["key"] for r in out["warn"]]
     assert kinds == ["duration_capped", "run_time_short", "withdraw_blocked", "loaded_stop_over_model",
                      "layer_inside_free_unconfirmed", "cap_zero", "record_close"]
-    assert "loaded, unloaded" in out["warn"][4]["text"] and "원격조종" in out["warn"][4]["text"]
+    assert "loaded, unloaded" in out["warn"][4]["text"] and "귀환" in out["warn"][4]["text"]
+    assert "원격조종" not in out["warn"][4]["text"]  # the start cannot tell the return's end (Codex round 5 P2)
     assert all(r["cls"] == "note" and r["text"] for r in out["warn"])
     assert "3600" in out["warn"][0]["text"] and "120" in out["warn"][1]["text"]
     assert out["noWarn"] == []
@@ -74,7 +81,15 @@ def test_the_transport_texts(tmp_path):
     # finish waits for the run's end showing the device released and this insert record closed
     blocked = out["warn"][2]["text"]
     assert "현장 복구" in blocked and "원격조종" not in blocked
-    assert "장치 해제" in out["warn"][4]["text"] and "삽입 기록" in out["warn"][4]["text"]
+    # Codex PR-c2 impl round 5 P2: teleop is offered only from the final verdict, when the return ended on the obstacle
+    # handling and the run's end shows the device released and this insert record closed; a Tracking timeout in the
+    # return is teleop only if its last ticks were obstacle holds (the record says), any other end is not teleop's
+    onp, onp_open, onp_kept, timeout, other_timeout, onp_approach = out["teleop"]
+    assert "원격조종" in onp and "현장 복구" not in onp
+    assert "현장 복구" in onp_open and "원격조종으로" not in onp_open
+    assert "현장 복구" in onp_kept and "원격조종으로" not in onp_kept
+    assert "장애물 hold" in timeout and "현장 복구" in timeout
+    assert "원격조종" not in other_timeout and "원격조종" not in onp_approach
     released, kept = out["handoff"]
     assert "장치 해제됨" in released and "삽입 기록 닫힘" in released
     assert "장치 해제 안 됨" in kept and "삽입 기록 열림" in kept

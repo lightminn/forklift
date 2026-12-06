@@ -996,7 +996,14 @@ def test_one_final_verdict_for_the_cli_and_the_console(record_ok, extra, want):
     end = {"reason": "mission_done", "verdict": "done", **extra}
     assert rr.final_verdict(0, record_ok, end) == {"exit": want[0], "verdict": want[1], "reason": "mission_done",
                                                     "record_complete": record_ok, "claim_released": None,
-                                                    "insert_record": None}
+                                                    "insert_record": None, "last_result": None}
+
+
+def test_the_final_verdict_names_the_last_mission_result():
+    # Codex PR-c2 impl round 5 P2: the console offers the return's teleop finish from the end cause it is shown
+    end = {"reason": "signal", "results": [{"outcome": "done", "reason": "complete", "mission_id": 1},
+                                           {"outcome": "cancelled", "reason": "x in return_home", "mission_id": 2}]}
+    assert rr.final_verdict(1, True, end)["last_result"] == {"outcome": "cancelled", "reason": "x in return_home"}
 
 
 def test_a_body_failure_stays_the_final_verdict():

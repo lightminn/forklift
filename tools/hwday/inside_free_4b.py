@@ -213,22 +213,40 @@ def cmd_shot(args) -> int:
     except Refused as err:
         return _refuse(err.why, **err.extra)
     out = Path(args.out)
-    png = out.with_suffix(".png")
+    older = _named_picture(out)
     if rec["usable"]:
         # the picture first, whole, then the record naming it (Codex PR-c2 impl round 3 P1-2): the picture an operator
-        # looks at is the one drawn for the scan this record pairs, or approve refuses
+        # looks at is the one drawn for the scan this record pairs, or approve refuses. Drawn to this shot's own
+        # temporary file, hashed from those bytes and published at a path named by that hash (round 5 P1): another
+        # shot on the same --out publishes under its own name and never lends its picture to this record
         chosen = next(s for s in scans if s.recv_ns == rec["scan"]["recv_ns"])
-        tmp_png = png.with_name(png.name + ".drawing.png")
-        _picture(rec, chosen.scan, tmp_png)
-        os.replace(tmp_png, png)
-        rec["picture"] = {"path": str(png.resolve()), "sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
-                          "frame_sha256": rec["scan"]["frame_sha256"]}
-    else:
-        png.unlink(missing_ok=True)  # an older shot's picture never stands beside a record that pairs nothing
+        fd, tmp_png = tempfile.mkstemp(dir=out.parent, prefix=out.stem + ".", suffix=".drawing.png")
+        os.close(fd)
+        try:
+            _picture(rec, chosen.scan, tmp_png)
+            sha = hashlib.sha256(Path(tmp_png).read_bytes()).hexdigest()
+            png = out.with_name(f"{out.stem}.{sha[:16]}.png")
+            os.replace(tmp_png, png)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp_png)
+            raise
+        rec["picture"] = {"path": str(png.resolve()), "sha256": sha, "frame_sha256": rec["scan"]["frame_sha256"]}
     _atomic_write(out, json.dumps(rec, indent=1) + "\n")
+    if older is not None and older != Path(rec.get("picture", {}).get("path", "")):
+        older.unlink(missing_ok=True)  # the replaced record's picture never stands beside this one
     print(json.dumps({"result": "usable" if rec["usable"] else "not_usable", "reason": rec["reason"],
                       "height_m": rec.get("height_m"), "out": str(out)}))
     return 0 if rec["usable"] else 2
+
+
+def _named_picture(out: Path):
+    """The picture the endpoint record at ``out`` names now (None: no record, none named, or not beside it)."""
+    try:
+        path = Path(json.loads(out.read_text(encoding="utf-8"))["picture"]["path"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return path if path.parent == out.resolve().parent else None
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -272,8 +290,8 @@ def judged_again(stored_path, state: str, end: str, args) -> dict:
     if rec.get("usable"):  # the picture the operator saw is the one drawn for this very scan (round 3 P1-2)
         pic = stored.get("picture") if isinstance(stored.get("picture"), dict) else {}
         png = Path(pic.get("path") or "")
-        if not png.is_file():
-            png = Path(stored_path).resolve().with_suffix(".png")
+        if not png.is_file() and png.name:
+            png = Path(stored_path).resolve().parent / png.name  # the 4b folder moved as a whole
         if (pic.get("frame_sha256") != rec["scan"]["frame_sha256"] or not png.is_file()
                 or hashlib.sha256(png.read_bytes()).hexdigest() != pic.get("sha256")):
             raise Refused("picture_differs", shot=str(stored_path), picture=str(png))

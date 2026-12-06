@@ -6,6 +6,7 @@ the lidar.yaml it judged its scans with (header ``lidar.sha256``) and that must 
 import hashlib
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -285,7 +286,7 @@ def test_the_picture_looked_at_must_be_the_one_drawn_for_the_scan_approved(tmp_p
 
 def test_a_shot_that_pairs_nothing_leaves_no_older_picture_behind(tmp_path, monkeypatch, capsys):
     lo, _ = shots(tmp_path, monkeypatch, capsys)
-    png = lo.with_suffix(".png")
+    png = Path(json.loads(lo.read_text())["picture"]["path"])
     assert png.is_file()
     obs = Path(json.loads(lo.read_text())["observe_record"]["path"])
     monkeypatch.setattr(tool, "_vehicle", lambda path: (None, 77))  # this time nothing pairs
@@ -313,3 +314,29 @@ def test_the_observation_record_is_judged_from_the_very_bytes_its_hash_was_check
     layer = layer_copy(tmp_path)
     assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 0, capsys.readouterr().out
     assert seen and all(r is not None for r in seen) and seen[0] == good
+
+
+# --- Codex PR-c2 impl round 5 -----------------------------------------------------------------------------------------
+def test_a_shots_picture_hash_is_of_the_bytes_it_drew_whatever_another_shot_publishes_meanwhile(tmp_path, monkeypatch,
+                                                                                                  capsys):
+    # P1: two shots on one --out -- B's picture published right after A's never takes A's scan hash: A hashes what it
+    # drew, at a path named by that hash, and the record names that path
+    drawn = []
+    real_picture, real_replace = tool._picture, os.replace
+
+    def picture(rec, scan, path):
+        real_picture(rec, scan, path)
+        drawn.append(hashlib.sha256(Path(path).read_bytes()).hexdigest())
+
+    def replace(src, dst):
+        real_replace(src, dst)
+        if str(dst).endswith(".png"):
+            Path(dst).write_bytes(b"another shot's picture")  # B, right after A's publish
+            (Path(dst).parent / (Path(dst).stem.split(".")[0] + ".png")).write_bytes(b"B at the shared name")
+
+    monkeypatch.setattr(tool, "_picture", picture)
+    monkeypatch.setattr(tool.os, "replace", replace)
+    lo, _ = shots(tmp_path, monkeypatch, capsys)
+    pic = json.loads(lo.read_text())["picture"]
+    assert pic["sha256"] == drawn[0], (pic, drawn)
+    assert drawn[0][:16] in Path(pic["path"]).name  # its own path, by the content's hash
