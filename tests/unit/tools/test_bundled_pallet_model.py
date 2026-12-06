@@ -952,7 +952,7 @@ def test_a_support_shortfall_still_flags_a_stale_depth_line():
     assert out["depth_line"]["stale"] is True and "depth_line_stale" in out["not_ready"]
 
 
-def test_the_grid_alone_binds_with_a_derived_mid_width_and_asymmetric_blades():
+def test_the_grid_alone_binds_with_a_derived_mid_width_and_wider_blades():
     """Round 4 P3: blades 10 mm further out each; the walls (outer walls 1 cm further out) give 44.5 mm, the 5.5 cm
     grid (the derived mid width) 30 mm."""
     m = measured(fork_trial=None)
