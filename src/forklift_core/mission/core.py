@@ -2749,8 +2749,14 @@ class MissionCore:
         # (a restart-confirmation tick neither counts nor resets the blocked stop: the raw limit allowed a restart)
         progress_left = trackers[ms.phase].remaining_to_goal_m()
         watch = obstacle.setdefault("progress", {})
-        if watch.get("phase") != ms.phase or not acting or progress_left < watch["best_m"] - 1.0:
+        # #23 C1: on the real core one baseline per installed tracker (a held reference, compared by identity, kept
+        # outside the recorded dict): any install mid-phase -- the stop replan's, a live leg's, a release's -- starts
+        # it again without a clear at each site. Off the real core the per-site clears stay the only restarts.
+        new_tracker = self.real_transport_core() and getattr(self, "_progress_tracker", None) is not trackers[ms.phase]
+        if new_tracker or watch.get("phase") != ms.phase or not acting or progress_left < watch["best_m"] - 1.0:
             watch.update(phase=ms.phase, best_m=progress_left, since_s=t)
+            if self.real_transport_core():
+                self._progress_tracker = trackers[ms.phase]
         hooks.require(
             not (options.grid_planning and acting and self.commands.work_elapsed(watch["since_s"], t) > 60.0),
             f"obstacle_no_progress in {ms.phase}",
