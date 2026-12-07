@@ -250,6 +250,10 @@ class RealSession:
         releases_ = (records.get("state") or {}).get("cusp_releases") if isinstance(records, dict) else None
         if releases_:
             entry["cusp_releases"] = list(releases_)  # real cusp continue: the mission's release decisions
+        state_ = (records.get("state") or {}) if isinstance(records, dict) else {}
+        for key_ in ("lift_target_residual", "lift_accepted", "a_mission"):  # refusal bundle 4 (r5 P2-3), A's warning
+            if state_.get(key_):
+                entry[key_] = state_[key_]
         stops_ = (records.get("state") or {}).get("stop_replans") if isinstance(records, dict) else None
         if stops_:
             entry["stop_replans"] = list(stops_)  # PR-b 4+0: the mission's stop replans (asked, taken, timed out)
@@ -2974,6 +2978,59 @@ class RealLoop:
         # R6: the tips' along distance to the face at this proven stand (negative before it): the insert's start depth
         record["tip_depth_m"] = float(fit_["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)
         return None
+
+    def c_insert_end_check(self, t: float):
+        """Refusal bundle 4 (Codex r4 P1): C's settled insert end, before the lift -- the measured fork fit at the stand
+        (no envelope: the truck stands) against the registered face (``insert_fit_bound`` / ``insert_yaw_bound``) and,
+        with a measured trial's usable depth, the reach (``past_forward_limit``). None (lift) or the refusal; the
+        verdict is kept in ``state["c_mission"]["insert_end_fit"]``."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.live.recognition_worker import compose
+
+        fz, rec_ = self.frozen, self.recognition
+        reg = None if rec_ is None else rec_.registration
+        if fz is None or fz.kind != "C" or reg is None or reg.register_serial != fz.register_serial \
+                or "c_region" not in reg.extra:
+            return "c_registration_lost"
+        region = reg.extra["c_region"]
+        applied = self.core._applied_now()  # noqa: SLF001
+        fit_ = cr.fit_check(rec_.s.fork_fit, rear=compose(applied, self.odom_pose),
+                            face=compose(applied, reg.candidate.face_odom), recog=region["recognition"])
+        record = {"time_s": float(t), "fit": fit_}
+        self.core.state.setdefault("c_mission", {})["insert_end_fit"] = record
+        if fit_["why"] is not None:
+            record["why"] = {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]]
+            return record["why"]
+        reach = self._c_reach(fit_, region, stop_m=0.0, yaw_rad=0.0)
+        record["reach_m"] = reach
+        if reach is not None and reach > float(rec_.s.fork_fit.usable_depth_m) + 1e-12:
+            record["why"] = "past_forward_limit"
+            return record["why"]
+        return None
+
+    def lift_sample(self):
+        """Refusal bundle 4 item 3 (Codex r4 P2-2, r5 P2-1, P3): the newest STATE's lift, its receipt on the loop's
+        clock, its delay bound, whether its acquisition age (receipt age + delay bound, as ``_c_height_note``) is within
+        ``state_max_age_s``, and the lowest and highest lift of every STATE received within the core's
+        LIFT_SAMPLE_GAP_S up to it (one read carries several STATEs) -- (m, receipt s, delay s, fresh, low, high). No
+        delay estimator or no bound for this STATE: delay None (never a residual stand) and freshness by the receipt
+        age alone, so the target height still counts (Codex r6 P2)."""
+        nan = float("nan")
+        smp = self.samples[-1] if self.samples else None
+        if smp is None:
+            return nan, None, None, False, nan, nan
+        st = smp.state
+        lift = nan if st.lift_m is None else float(st.lift_m)
+        rx_s = self._t(int(smp.host_ns))
+        b = None if self.delay_bound is None else \
+            (self._sample_delay.get((int(st.boot_id), int(st.mcu_time_us))) or (None, None))[1]
+        bound = None if b is None or not math.isfinite(float(b)) else float(b)
+        since_ns = int(smp.host_ns) - int(round(float(self.core.LIFT_SAMPLE_GAP_S) * 1e9))
+        lifts = [nan if s.state.lift_m is None else float(s.state.lift_m)
+                 for s in self.samples if int(s.host_ns) >= since_ns]
+        age = (int(self.clock()) - int(smp.host_ns)) / 1e9 + (0.0 if bound is None else bound)
+        fresh = all(math.isfinite(x) for x in lifts) and age <= float(self.host.cfg.state_max_age_s) + 1e-9
+        return lift, rx_s, bound, bool(fresh), min(lifts), max(lifts)
 
     def _c_envelope(self, booked) -> dict:
         """The stopping envelope of a C insert piece (plan "Refusal inputs", R3): B's transmit sweep model at the larger

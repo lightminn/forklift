@@ -41,6 +41,8 @@ def insert_core(*, stop_now=True, rear=(2.0, 0.0, 0.0), check=None, real=True):
     core.pocket["frames_read"] = 3
     core.obstacle = {"layer": SimpleNamespace(exempt="E", depth_support="D", known_enabled=False)}
     core.commands.status, core.commands.mission_id = "running", "m1"
+    core.warned = []
+    core.hooks.warn = lambda t, kind, values, key=None: core.warned.append((kind, dict(values)))
     return core, ms, state, log
 
 
@@ -74,10 +76,23 @@ def test_a_stale_or_refusing_d5_at_the_standing_pose_ends_without_the_lift(answe
     assert ms.phase == "insert" and core.commands.status == "recovery_required" and core.commands.end_reason == why
 
 
-def test_a_residual_motion_past_the_arrival_window_ends_without_the_lift():
+def test_a_residual_motion_past_the_arrival_window_warns_and_lifts():
+    """A's insert end pose error is a warning and the lift goes on (user decision 2026-12-07 (b),
+    docs/plans/2026-12-07-a-endpoint-warn.md 3)."""
     core, ms, state, log = insert_core(rear=(2.03, 0.0, 0.0))  # 3 cm deeper than the goal after the first arrival
     core.arrive(20.0, tracking())
-    assert ms.phase == "insert" and core.commands.end_reason == "insert_end:pose_out_of_range"
+    assert ms.phase == "lift" and core.commands.status == "running"
+    row = state["a_mission"]["insert_end_off_target"]
+    assert row["along_m"] == pytest.approx(-0.03) and row["across_m"] == pytest.approx(0.0)
+    assert state["a_mission"]["warnings"] == ["insert_end_off_target"]
+    assert [k for k, _ in core.warned] == ["insert_end_off_target"]  # one screen row
+
+
+def test_an_a_insert_end_off_target_still_asks_d5_at_the_stand():
+    core, ms, state, log = insert_core(rear=(2.0, 0.02, 0.0), check=Check((0.0, "depth_stale")))
+    core.arrive(20.0, tracking())
+    assert ms.phase == "insert" and core.commands.end_reason == "insert_end:pocket:depth_stale"
+    assert "insert_end_off_target" in state["a_mission"]["warnings"]  # warned first, the D5 answer still decides
 
 
 def test_the_simulation_insert_end_is_as_before():
@@ -173,18 +188,16 @@ def test_a_faster_unconfirmed_output_the_same_way_than_allowed_holds_the_wheels(
     assert core._residual_speed(1) == 0.0  # noqa: SLF001 -- the simulation has no such record
 
 
-@pytest.mark.parametrize("offset, lifts", [((-0.0095, 0.0), True), ((-0.0105, 0.0), False),
-                                           ((0.0, 0.0095), False), ((0.0095, 0.0), False)])
-def test_the_insert_end_recheck_allows_only_a_small_settle_back_along_the_insertion(offset, lifts):
+@pytest.mark.parametrize("offset, warns", [((-0.0095, 0.0), False), ((-0.0105, 0.0), True),
+                                           ((0.0, 0.0095), True), ((0.0095, 0.0), True)])
+def test_the_insert_end_recheck_allows_only_a_small_settle_back_along_the_insertion(offset, warns):
     """6a-2b (Codex impl round 2 P2-1): the arrival latches within 8 mm; a stand that settles the truck back along the
-    insertion up to 2 mm further still lifts -- 9.5 mm short lifts, 10.5 mm short ends; 9.5 mm sideways or 9.5 mm past
-    the goal end as pose_out_of_range (the HIL model drew back 0.3 mm from an arrival 8.0 mm short)."""
+    insertion up to 2 mm further is on target -- 9.5 mm short; 10.5 mm short, 9.5 mm sideways or 9.5 mm past the goal
+    are off target, which for A is now the warning and the lift (user decision 2026-12-07 (b))."""
     core, ms, state, log = insert_core(rear=(2.0 + offset[0], offset[1], 0.0))
     core.arrive(20.0, tracking())
-    if lifts:
-        assert ms.phase == "lift", core.commands.end_reason
-    else:
-        assert ms.phase == "insert" and core.commands.end_reason == "insert_end:pose_out_of_range"
+    assert ms.phase == "lift", core.commands.end_reason
+    assert ("insert_end_off_target" in (state.get("a_mission") or {}).get("warnings", [])) == warns
 
 
 def test_the_limit_basis_names_the_check_that_decided_the_zero():
