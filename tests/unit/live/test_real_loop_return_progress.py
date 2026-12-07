@@ -55,3 +55,24 @@ def test_off_the_real_core_a_tracker_swap_keeps_the_watch_as_before():
 def test_on_the_real_core_any_tracker_swap_restarts_the_watch():
     before, after = _swap_in_return(ON)
     assert after["since_s"] > before["since_s"]
+
+
+def test_warnings_are_counted_per_mission_kind_and_phase_past_the_dedup():
+    """C2/C3: the status keeps the last few warning rows of all kinds; the count shown and the return's stall
+    evidence come from the loop's own counter (Codex plan r3 P3)."""
+    from real_loop_rig import Rig
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON)
+    r.start()
+    r.submit()
+    loop, mid = r.loop, r.core.commands.mission_id
+    loop.warn(1.0, "progress_stalled", {"phase": "return_home"}, key=("return_home", 0.0))
+    loop.warn(1.0, "progress_stalled", {"phase": "return_home"}, key=("return_home", 0.0))  # deduped: not counted
+    loop.warn(61.0, "progress_stalled", {"phase": "return_home"}, key=("return_home", 1.0))
+    loop.warn(70.0, "tracking_slow", {"phase": "return_home"}, key=("return_home", 5.0, 1))
+    loop.warn(80.0, "progress_stalled", {"phase": "transport"}, key=("transport", 2.0))
+    for i in range(10):
+        loop.warn(90.0 + i, "other_kind", {}, key=i)  # pushes the stalls out of the kept rows
+    assert loop.mission_warning_counts() == {"progress_stalled": 3, "tracking_slow": 1, "other_kind": 10}
+    assert loop.stall_warnings(mid) == 3  # return_home only
+    assert loop.stall_warnings("another") == 0
+    assert loop.real_status(int(loop.clock()))["warning_counts"]["progress_stalled"] == 3
