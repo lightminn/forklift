@@ -51,3 +51,23 @@ def test_the_real_layers_early_returns_name_themselves():
                            _installed={"newest_scan_s": 0.0}, permission=SimpleNamespace(last_answer=None))
     assert RealLayer.limit(fake, 1.0, **kw) == (0.0, "scan_stale")
     assert fake.permission.last_answer["branch"] == "scan_stale"
+
+
+def test_the_answer_names_the_term_that_limited_it():
+    """Codex impl r1 P2-2: under one branch the limiting term can change -- the slack's end ahead or the path left,
+    the clear end's creep floor or its stopping distance, the arc -- and the record names it."""
+    from test_drive_permission import STOP
+
+    perm = DrivePermission(CONFIG)
+    perm.update(snapshot(), np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]), FOOT, BODY, current_pose=(0, 0, 0))
+    kw = dict(current_pose=(0.0, 0.0, 0.0), curvature_inv_m=0.0, direction=1, footprint=FOOT, own_footprint=BODY,
+              speed_cap_mps=0.6, path_end_slack_m=0.008)
+    perm.allowed_speed(0.05, {"low": 0.05}, path_end_ahead_m=0.004, **kw)
+    assert perm.last_answer["path_branch"] == "slack_end" and perm.last_answer["limited_by"] == "end_ahead"
+    perm.allowed_speed(0.05, {"low": 0.05}, path_end_ahead_m=0.5, **kw)
+    assert perm.last_answer["path_branch"] == "slack_end" and perm.last_answer["limited_by"] == "path_left"
+    path_end(perm, 0.05, 0.0)
+    floor_ = CONFIG.end_creep_mps > STOP.speed_for(0.01 + STOP.margin_m)
+    assert perm.last_answer["limited_by"] == ("creep_floor" if floor_ else "stopping")
+    perm.allowed_speed(0.05, {"low": 0.05}, stop_arc_only=True, **kw)
+    assert perm.last_answer["limited_by"] == "arc"

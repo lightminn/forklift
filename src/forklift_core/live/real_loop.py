@@ -5312,14 +5312,19 @@ class RealLoop:
             return
         qs_, k_ = diag.get("questions") or [], diag.get("decided_by")
         q_ = qs_[k_] if k_ is not None and k_ < len(qs_) else {}
-        key = f"{q_.get('role', 'none')}:{(q_.get('answer') or {}).get('branch')}"
+        ans_ = q_.get("answer") or {}
+        inputs_ = self._motion_inputs(diag, q_)
+        # Codex impl r1 P2-2: the deciding question, its branch, the term that limited the answer and the input that
+        # set the asked speed -- one key each, so one cause per slot
+        key = f"{q_.get('role', 'none')}:{ans_.get('branch')}:{ans_.get('limited_by')}:{inputs_['source']}"
         if mh is None:
             mh = self._mh = {"last_t": None, "held": 0, "released": 0, "by": {}}
         mh["held"] += 1
         by = mh["by"]
         if key not in by and len(by) >= self.MOTION_HOLD_KEYS:
             key = "other"
-        slot = by.setdefault(key, {"ticks": 0, "why": diag.get("why"), "answer": q_.get("answer")})
+        slot = by.setdefault(key, {"ticks": 0, "why": diag.get("why"), "answer": q_.get("answer"),
+                                   "asked_mps": q_.get("asked_mps"), "allowed": q_.get("allowed"), **inputs_})
         slot["ticks"] += 1
         if mh["last_t"] is not None and t - mh["last_t"] < self.MOTION_HOLD_ROW_S:
             return
@@ -5342,6 +5347,23 @@ class RealLoop:
                "written": [k for k, _v in written_]}
         self._emit(row)
         mh.update(last_t=float(t), held=0, released=0, by={})
+
+    @staticmethod
+    def _motion_inputs(diag: dict, q_: dict) -> dict:
+        """The possible-motion inputs in the deciding question's direction -- the speed reading's bound (when that
+        direction is one it may have), the command in effect, the loop's outstanding output -- and which of them the
+        asked speed equals (``source``, joined with ``+``; ``none`` when it is none of them, e.g. a driving request)."""
+        d_ = q_.get("direction")
+        sp_ = diag.get("speed") or {}
+        bound_ = float(sp_.get("bound") or 0.0) if d_ in (sp_.get("directions") or []) else 0.0
+        c_ = float(diag.get("commanded") or 0.0)
+        cmd_ = abs(c_) if d_ is not None and c_ != 0.0 and (1 if c_ > 0 else -1) == d_ else 0.0
+        out_d = diag.get("outstanding") or {}
+        out_ = float(out_d.get(d_, out_d.get(str(d_), 0.0)) or 0.0)
+        a_ = q_.get("asked_mps")
+        names = [] if a_ is None else [n for n, v in (("bound", bound_), ("command", cmd_), ("output", out_))
+                                       if v > 0.0 and math.isclose(float(a_), v, rel_tol=1e-9, abs_tol=1e-12)]
+        return {"source": "+".join(names) or "none", "bound": bound_, "commanded": cmd_, "outstanding": out_}
 
     def _blocked_rows_tick(self) -> None:
         """D3: each closed blocked replan row once, as ``blocked_replan`` (its cells and every submit's lookup)."""

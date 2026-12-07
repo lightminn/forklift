@@ -18,7 +18,7 @@ def motion_rows(r):
     return [e for e in r.events if e.get("t") == "motion_hold"]
 
 
-def slow_return(answer, *, where=lambda x: x < 0.9, branch="path"):
+def slow_return(answer, *, where=lambda x: x < 0.9, branch="path", extra=None):
     """The full transport; in return_home where ``where(x)`` the layer allows ``answer`` m/s with "ok" (below any
     motion: the possible-motion checks hold) and leaves a ``last_answer`` naming ``branch`` (a callable of the tick
     count gives one per tick, every question of a tick the same)."""
@@ -31,7 +31,8 @@ def slow_return(answer, *, where=lambda x: x < 0.9, branch="path"):
             if a[0] != calls["t"]:
                 calls["n"], calls["t"] = calls["n"] + 1, a[0]
             b_ = branch(calls["n"]) if callable(branch) else branch
-            perm.last_answer = {"branch": b_, "value": answer, "path_left": 0.01, "arc_verified_m": 1.0}
+            perm.last_answer = {"branch": b_, "value": answer, "path_left": 0.01, "arc_verified_m": 1.0,
+                                **(extra(calls["n"]) if extra else {})}
             return answer, "ok"
         perm.last_answer = {"branch": "clear_end", "value": math.inf}
         return math.inf, "ok"
@@ -88,6 +89,27 @@ def test_a_changed_bottleneck_under_the_same_hold_is_counted():
     for e in motion_rows(r)[1:]:
         keys |= set(e["by_limit"])
     assert any("path" in k for k in keys) and any("stop_arc" in k for k in keys), keys
+
+
+def test_the_same_branch_with_another_limiting_term_or_input_is_counted_apart():
+    """Codex impl r1 P2-2: the same why, basis and branch, the limiting term changing every tick -- two keys, each
+    with its own asked speed and the input it came from."""
+    r = slow_return(0.004, branch="slack_end",
+                    extra=lambda n: {"limited_by": "end_ahead" if n % 2 else "path_left"})
+    held(r)
+    t0 = now(r)
+    run_until(r, lambda rec: now(r) - t0 > 2.5)
+    slots = {}
+    for e in motion_rows(r)[1:]:
+        slots.update(e["by_limit"])
+    assert any(":end_ahead:" in k for k in slots) and any(":path_left:" in k for k in slots), slots
+    for k, v in slots.items():
+        if k == "other":
+            continue
+        assert {"asked_mps", "allowed", "source", "bound", "commanded", "outstanding"} <= set(v), v
+        assert k.endswith(":" + v["source"]) and v["source"] in ("bound", "command", "output", "bound+command",
+                                                                  "bound+output", "command+output",
+                                                                  "bound+command+output", "none")
 
 
 def test_without_a_hold_no_row_and_the_state_key_is_cleared():
@@ -148,6 +170,51 @@ def test_a_closed_blocked_replan_records_its_cells_as_the_planner_was_given_them
     sub = out["submits"]
     assert sub and sub[0]["states"] == ["occupied", "free"] and sub[0]["job"] is not None
     assert sub[0]["correction_changed"] is False
+
+
+def cells_of(answer_fn, payload_fn=None):
+    r, _ = blocked_return()
+    perm = r.core.obstacle["layer"].permission
+    perm.snapshot = SimpleNamespace(origin_x_m=-1.0, origin_y_m=-3.0, resolution_m=0.05)
+    occ = np.zeros((200, 120), dtype=bool)
+    occ[30, 60] = True
+    grid = OccupancyGrid(origin_x_m=-1.0, origin_y_m=-3.0, resolution_m=0.05, occupied=occ)
+    keep = r.core.obstacle["layer"].limit
+
+    def limit(*a, **k):
+        out = keep(*a, **k)
+        perm.last_answer = answer_fn(out)
+        return out
+    r.core.obstacle["layer"].limit = limit
+    real_payload = r.core._leg_payload  # noqa: SLF001
+
+    def with_grid(*a, **k):
+        p = real_payload(*a, **k)
+        p["kwargs"]["occupancy"] = grid
+        if payload_fn:
+            payload_fn(r)
+        return p
+    r.core._leg_payload = with_grid  # noqa: SLF001
+    first_hold(r)
+    run_until(r, lambda rec: [e for e in r.events if e.get("t") == "blocked_replan"])
+    return [e for e in r.events if e.get("t") == "blocked_replan"][0]
+
+
+def test_an_arc_against_the_path_keeps_its_cells():
+    """Codex impl r1 P2-1: ``against_path_arc`` and ``stop_arc_only`` decide by the arc -- its cells, not the path's
+    (empty at a clear end)."""
+    for b_ in ("against_path_arc", "stop_arc_only"):
+        out = cells_of(lambda o, b_=b_: {"branch": b_, "value": o[0], "arc_cells": ((30, 60),), "path_cells": ()})
+        assert out["cells"]["source"] == b_ and len(out["cells"]["cells_xy"]) == 1, out["cells"]
+
+
+def test_a_correction_changed_before_the_submit_is_not_compared():
+    """Codex impl r1 P2-3: the cells were seen on another correction -- the job's grid at those centres says nothing."""
+    def moved(r):
+        r.core.obstacle["applied"] = {"moved": True}
+    out = cells_of(lambda o: {"branch": "path", "value": o[0], "path_cells": ((30, 60),)}, moved)
+    sub = out["submits"][0]
+    assert sub["correction_changed"] is True and sub["states"] == "not_comparable"
 
 
 def test_a_need_closed_before_its_submit_records_not_submitted():

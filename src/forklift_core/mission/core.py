@@ -8215,7 +8215,8 @@ class MissionCore:
             qs_, k_ = lt_.get("questions") or [], lt_.get("decided_by")
             ans_ = (qs_[k_].get("answer") if k_ is not None and k_ < len(qs_) else None) or {}
             source = ans_.get("branch")
-            cells = tuple(ans_.get("arc_cells") if source == "stop_arc" else ans_.get("path_cells") or ())
+            arc_ = source in ("stop_arc", "against_path_arc", "stop_arc_only")  # Codex impl r1 P2-1: every arc branch
+            cells = tuple((ans_.get("arc_cells") if arc_ else ans_.get("path_cells")) or ())
         layer_ = (self.obstacle or {}).get("layer")
         snap_ = getattr(getattr(layer_, "permission", None), "snapshot", None)
         try:
@@ -10549,6 +10550,8 @@ class MissionCore:
                  "applied": applied_, "correction_changed": cells_.get("applied", applied_) != applied_}
         if grid_ is None:
             entry["states"] = "no_occupancy"
+        elif entry["correction_changed"]:
+            entry["states"] = "not_comparable"  # Codex impl r1 P2-3: the cells were seen on another correction
         else:
             states = []
             for x, y in cells_.get("cells_xy") or []:

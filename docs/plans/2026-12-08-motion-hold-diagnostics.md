@@ -120,3 +120,11 @@ the fix with the lead.
   itself, `None` without an update this tick; (2) cells from the path-blocked branch's `check_now` or the deciding
   answer's winning check, `no_occupancy` beside `not_submitted`; (3) per-interval counts per (role, branch) with a
   representative answer, and a test for the same why and basis with a changed bottleneck.
+- Codex impl r1 (same thread, tree 600efcb3): no P1, three P2 -- (1) D3 read the arc cells only for `stop_arc`, so
+  `against_path_arc` / `stop_arc_only` recorded none → every arc branch takes `arc_cells`; (2) one `by_limit` key
+  could hold ticks of different causes → `last_answer` names the term that limited it (`limited_by`: `arc`,
+  `end_ahead` / `path_left` under the slack, `creep_floor` / `stopping` at a clear end, `path_left`), and the key is
+  (role, branch, limited_by, source) where `source` says which possible-motion input (bound, command, output) the
+  asked speed equals, each slot with its asked speed, answer and the three inputs; (3) a submit on another
+  correction now records `not_comparable`. P3 left: the loop calls the cusp monitor hook again (it returns the same
+  reference); a closed row in the tick the mission is collected stays only in the mission result.
