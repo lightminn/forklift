@@ -245,6 +245,9 @@ class Bridge:
         # the server; its outcome and the placement's end are notes, never a stop
         self.site_loader = None
         self.site_note: str | None = None
+        # teleop console (f): the SLAM pose's status (tools/teleop_slam; state.slam_pose), set by the CLI in a session
+        # with a scan permit; f-1 sends only why it is off
+        self.slam_pose: dict | None = None
         # ``loaded``: the CLI's one read of the vehicle, chassis and bridge parameter files (LoadedConfig) -- the
         # scan permit gets the same vehicle and the record the hashes of those bytes; None reads them here
         if loaded is not None:
@@ -509,6 +512,8 @@ class Bridge:
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site
+            if self.slam_pose is not None:
+                msg["slam_pose"] = dict(self.slam_pose)
             # the wall escape (standing-direction-rule design 4.1/4.3): the offer the console's button answers, and
             # the escape running
             msg["escape_offer"] = self.core.offer_view()
@@ -1419,6 +1424,14 @@ def _main(argv, stop_asked: dict) -> int:
             bridge.attach_media(media)
             media.start()  # its own thread: never the 20 ms tick
             site_load = site_map_loader(args, map_start, surveying, store, media)
+            import teleop_slam
+
+            # (f): why the SLAM pose is off at the start (f-1: the live path is f-2); a status, never a stop
+            bridge.slam_pose = teleop_slam.start_status(surveying=surveying, no_site_map=args.no_site_map,
+                                                        check_map=args.map_bundle is not None,
+                                                        bundle_root=args.bundle_root)
+            if record is not None:
+                record.put_row({"t": "slam_pose", **bridge.slam_pose})
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
         server = LiveServer(bridge.channels, store,

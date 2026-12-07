@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { poseSourceChip, SiteMapFetcher, siteGridLike, siteMapToDraw, viewGenMatches } from "../js/sitemap.js";
+import { poseSourceChip, slamPoseRow, SiteMapFetcher, siteGridLike, siteMapToDraw, viewGenMatches } from "../js/sitemap.js";
 import { healthRows } from "../js/health.js";
 
 const decl = { map_id: "abc", url: "/api/v1/site_map/abc.png", frame: "map", origin_m: [-2, -1], resolution_m: 0.05,
@@ -87,4 +87,24 @@ test("the location chip names the pose's source in words, never undefined", () =
   assert.deepEqual(poseSourceChip({ source: "start_odometry" }), ["ok", "출발점 기준 주행거리"]);
   assert.deepEqual(poseSourceChip({ source: "mock_truth" }), ["", "정답 위치(가짜 차량)"]);
   assert.deepEqual(poseSourceChip({ source: "amcl" }), ["ok", "amcl"]);
+});
+
+test("the SLAM pose's status is one health row and the detail label, only when the vehicle sends it", async () => {
+  const { slamLabel } = await import("../js/results.js");
+  assert.equal(slamPoseRow(undefined), null);
+  assert.deepEqual(slamPoseRow({ state: "off", why: "lidar_timing_unmeasured" }), ["off", "꺼짐 · 라이다 시각 오차 미측정(7a-3)"]);
+  assert.deepEqual(slamPoseRow({ state: "localized" }), ["ok", "위치 확인"]);
+  assert.deepEqual(slamPoseRow({ state: "lost", why: "stale" }), ["warn", "위치 잃음 · stale"]);
+  assert.equal(slamLabel({ slam_pose: { state: "off", why: "check_map" } }).text,
+    "SLAM 위치 꺼짐 · 확인용 지도(등록된 현장 아님)");
+  assert.equal(slamLabel({}).text, "온라인 작성 또는 모름"); // the Isaac console's field is read as before
+  const base = { nowMs: 1000, welcomeAt: 0, link: { up: true, mediaUp: true }, sessionEnding: null,
+    caps: { media: { scan: {}, grid: {} } }, monitor: false, hasLease: true, clientId: "c", stateAt: 900,
+    cameraAt: null, scanAt: null, scanReceivedAt: null, standby: null,
+    queue: { run: false, stopReason: null, items: 0, blocked: null }, bench: null,
+    grid: { present: true }, siteMap: { shown: false, off: null } };
+  const rows = healthRows({ ...base, state: { pose: null, slam_pose: { state: "off", why: "check_map" } } });
+  const row = rows.find((x) => x.key === "slam_pose");
+  assert.ok(row && row.level === "off" && row.label === "SLAM 위치", JSON.stringify(row));
+  assert.ok(!healthRows({ ...base, state: { pose: null } }).some((x) => x.key === "slam_pose"));
 });
