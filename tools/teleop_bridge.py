@@ -295,7 +295,8 @@ class Bridge:
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
                                     if safety_watch else None,
                                     **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
-                                        "duty_cap": duty_cap} if self.degrade else {}))
+                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle)}
+                                       if self.degrade else {}))
         self._fresh.target = self.core
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)
         self._gc_t0: int | None = None
@@ -542,6 +543,18 @@ class Bridge:
         if trip is not None:
             # the safety watch's stop: one kind (the console paints a kind with "stop" red), the reason the check
             self.channels.put(None, {"t": "event", "kind": "watch_stop", "reason": trip})
+        stuck = rec.get("steering_stuck")
+        if stuck is not None:
+            # lead 2026-12-07: warned, not stopped -- the drive goes on at the creep speed
+            self.channels.put(None, {"t": "event", "kind": "steering_stuck",
+                                     "reason": f"조향이 목표로 안 감(오차 {stuck['error_rad']:.2f} rad, "
+                                               f"{stuck['since_s']:.1f} s) — 느린 속도로 계속"})
+        over = rec.get("duty_over_cap")
+        if over is not None:
+            # Codex kff review P2-1: warned, not stopped -- the board's flashed kff is likely not this host's
+            self.channels.put(None, {"t": "event", "kind": "duty_over_cap",
+                                     "reason": f"보드 duty {over['applied']:.3f} 가 상한 {over['cap']:.2f} 을 넘음 — "
+                                               f"보드 kff 가 호스트 값({over['kff']:.3f})과 다를 수 있음(재빌드·플래시 확인)"})
         for why in ("mcu_stopping", "loop_slow", "clock_rate"):
             # D5 decisions 2-3: the grey zone's MCU stop, a slow loop and a clock out of range are shown, not hidden
             if (why == "mcu_stopping" and rec.get("mcu_stopping")) or rec.get("stop") == why:

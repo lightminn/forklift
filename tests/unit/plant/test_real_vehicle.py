@@ -533,24 +533,28 @@ def test_wheel_feedforward_is_its_own_value_apart_from_the_rate_limit(cfg):
     1 / (wheel_rate_limit x 1.25). Absent is that old derived value and leaves the calibration id as it was; the same
     value given leaves it too; another value enters the id (the board's output changes)."""
     assert cfg.wheel_kff_duty_per_rad_s == pytest.approx(1.0 / (8.0 * 1.25))
-    same = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "provenance": PROV}), CHASSIS)
+    same = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "start_duty": 0.06, "provenance": PROV}), CHASSIS)
     assert same.wheel_kff_duty_per_rad_s == 0.1 and same.calibration_id == cfg.calibration_id
     assert same.provenance["wheel_feedforward"] == PROV
-    other = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.06, "provenance": PROV}),
+    other = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.06, "start_duty": 0.06, "provenance": PROV}),
                                       CHASSIS)
     assert other.wheel_kff_duty_per_rad_s == 0.06 and other.calibration_id != cfg.calibration_id
-    faster_limit = mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "provenance": PROV})
+    faster_limit = mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "start_duty": 0.06, "provenance": PROV})
     faster_limit["wheel_rate_limit"] = {"rad_s": 6.0, "provenance": PROV}
     assert real_vehicle_from_mapping(faster_limit, CHASSIS).wheel_kff_duty_per_rad_s == 0.1  # no longer derived
 
 
 @pytest.mark.parametrize("bad", [
-    {"duty_per_rad_s": 0.0, "provenance": PROV},
-    {"duty_per_rad_s": -0.1, "provenance": PROV},
-    {"duty_per_rad_s": 1.5, "provenance": PROV},
-    {"duty_per_rad_s": float("nan"), "provenance": PROV},
-    {"duty_per_rad_s": 0.1},
-    {"duty_per_rad_s": 0.1, "provenance": PROV, "extra": 1},
+    {"duty_per_rad_s": 0.0, "start_duty": 0.06, "provenance": PROV},
+    {"duty_per_rad_s": -0.1, "start_duty": 0.06, "provenance": PROV},
+    {"duty_per_rad_s": 1.5, "start_duty": 0.06, "provenance": PROV},
+    {"duty_per_rad_s": 1e-46, "start_duty": 0.06, "provenance": PROV},  # a C float 0 (Codex kff P2-5)
+    {"duty_per_rad_s": float("nan"), "start_duty": 0.06, "provenance": PROV},
+    {"duty_per_rad_s": 0.1, "start_duty": 0.0, "provenance": PROV},
+    {"duty_per_rad_s": 0.1, "start_duty": 1.0, "provenance": PROV},
+    {"duty_per_rad_s": 0.1, "provenance": PROV},  # no start_duty
+    {"duty_per_rad_s": 0.1, "start_duty": 0.06},
+    {"duty_per_rad_s": 0.1, "start_duty": 0.06, "provenance": PROV, "extra": 1},
 ])
 def test_wheel_feedforward_must_be_a_duty_per_rad_s_with_provenance(bad):
     with pytest.raises(ValueError):
@@ -561,3 +565,28 @@ def test_the_repo_vehicle_keeps_kff_0_1_as_an_unmeasured_assumption():
     v = load_real_vehicle(VEHICLE_YAML)
     assert v.wheel_kff_duty_per_rad_s == 0.1
     assert v.provenance["wheel_feedforward"]["measured"] is False
+    assert v.wheel_start_duty == 0.06
+
+
+def test_the_start_duty_is_host_only_and_never_in_the_calibration_id(cfg):
+    a = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "start_duty": 0.06,
+                                                            "provenance": PROV}), CHASSIS)
+    b = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "start_duty": 0.08,
+                                                            "provenance": PROV}), CHASSIS)
+    assert a.calibration_id == b.calibration_id == cfg.calibration_id and b.wheel_start_duty == 0.08
+
+
+def test_kff_is_in_the_id_by_the_float_the_board_holds(cfg):
+    """Codex kff P3: a value the header writes as the same C float as the derived one keeps the id; one ulp of float
+    away changes it."""
+    import struct
+    derived = 1.0 / (8.0 * 1.25)
+    same_float = struct.unpack("<f", struct.pack("<f", derived))[0]  # 0.1 as the board holds it
+    near = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": same_float, "start_duty": 0.06,
+                                                               "provenance": PROV}), CHASSIS)
+    assert near.calibration_id == cfg.calibration_id
+    bits = struct.unpack("<I", struct.pack("<f", derived))[0]
+    next_float = struct.unpack("<f", struct.pack("<I", bits + 1))[0]
+    far = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": next_float, "start_duty": 0.06,
+                                                              "provenance": PROV}), CHASSIS)
+    assert far.calibration_id != cfg.calibration_id

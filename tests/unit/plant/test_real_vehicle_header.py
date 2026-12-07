@@ -231,7 +231,8 @@ def test_the_board_takes_the_wheel_duty_signs_from_the_header():
 
 
 def test_header_carries_the_wheel_feedforward():
-    cfg = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.06, "provenance": PROV}), CHASSIS)
+    cfg = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.06, "start_duty": 0.06,
+                                                                      "provenance": PROV}), CHASSIS)
     assert define(gen.render_header(cfg), "FW_WHEEL_KFF_DUTY_PER_RAD_S") == "0.06f"
 
 

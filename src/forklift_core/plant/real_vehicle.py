@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +40,7 @@ _OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign", "wheel_feedforward"}  #
 # wheel_feedforward: absent is the old derived kff, 1 / (wheel_rate_limit x KFF_HEADROOM) (lead 2026-12-07)
 KFF_HEADROOM = 1.25  # the old derivation's margin: what an absent wheel_feedforward still means
 KFF_MAX = 1.0  # duty per wheel rad/s: a full duty at 1 rad/s is far past any wheel this truck has
+KFF_MIN = 1e-3  # a full duty at 1000 rad/s; below it a C float header value may round to 0 (Codex kff P2-5)
 FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
 _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad",
@@ -154,6 +156,9 @@ class RealVehicleConfig:
     # the wheel PI's feed-forward, duty per wheel rad/s (vehicle.yaml wheel_feedforward; lead 2026-12-07): the board's
     # kff and DEGRADE's open-loop duty (kff x the wheel target). None: absent, the old 1 / (wheel_rate_limit x 1.25)
     wheel_kff: float | None = None
+    # the open-loop duty that still starts the wheels (wheel_feedforward.start_duty, lead 2026-12-07): DEGRADE's creep
+    # never asks less; host only, not in the calibration id (the board does not read it). 0: none given
+    wheel_start_duty: float = 0.0
 
     @property
     def wheel_kff_duty_per_rad_s(self) -> float:
@@ -165,7 +170,9 @@ class RealVehicleConfig:
         """In the calibration id only when it differs from the old derived value: ids made before the field existed
         stay what they were, and a changed feed-forward (the board's output) changes the id."""
         derived = 1.0 / (self.wheel_rate_limit_rad_s * KFF_HEADROOM)
-        return self.wheel_kff is not None and not math.isclose(self.wheel_kff, derived, rel_tol=1e-12, abs_tol=0.0)
+        # judged as the board's C float holds them: two values the header writes as different floats never share an
+        # id (Codex kff P3)
+        return self.wheel_kff is not None and struct.pack("<f", self.wheel_kff) != struct.pack("<f", derived)
 
     @property
     def command_curvature_range(self) -> tuple[float, float]:
@@ -299,21 +306,25 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
                 raise ValueError(f"wheel_duty_sign.{side} must be 1 or -1")
         duty_sign = (int(ds["left"]), int(ds["right"]))
         prov["wheel_duty_sign"] = _provenance(ds, "wheel_duty_sign")
-    kff = None
+    kff, start_duty = None, 0.0
     if "wheel_feedforward" in data:
         ff = data["wheel_feedforward"]
-        if not isinstance(ff, dict) or set(ff) != {"duty_per_rad_s", "provenance"}:
-            raise ValueError("wheel_feedforward must hold duty_per_rad_s and provenance")
+        if not isinstance(ff, dict) or set(ff) != {"duty_per_rad_s", "start_duty", "provenance"}:
+            raise ValueError("wheel_feedforward must hold duty_per_rad_s, start_duty and provenance")
         kff = _positive(ff["duty_per_rad_s"], "wheel_feedforward.duty_per_rad_s")
-        if kff > KFF_MAX:
-            raise ValueError(f"wheel_feedforward.duty_per_rad_s must be at most {KFF_MAX}")
+        if not KFF_MIN <= kff <= KFF_MAX:
+            raise ValueError(f"wheel_feedforward.duty_per_rad_s must be in [{KFF_MIN}, {KFF_MAX}]")
+        start_duty = _positive(ff["start_duty"], "wheel_feedforward.start_duty")
+        if start_duty >= 1.0:
+            raise ValueError("wheel_feedforward.start_duty must be below 1")
         prov["wheel_feedforward"] = _provenance(ff, "wheel_feedforward")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
-                                jump, lift, duty_sign, kff)
+                                jump, lift, duty_sign, kff, start_duty)
     if partial.enc_gap_max_us < 2000:
         raise ValueError("encoder_jump_limit.rad_s: the read-gap limit it gives is under 2 ms")
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
-                             _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign, kff)
+                             _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign, kff,
+                             start_duty)
 
 
 def chassis_path_from(path: str | Path, data) -> Path:
