@@ -664,6 +664,14 @@ def test_the_c_capture_s_blocked_shares_are_kept_whatever_b_decided(tmp_path, mo
     with contextlib.redirect_stdout(out):
         assert R.main(["operate", str(root), "--out", str(tmp_path / "o3")]) == 0
     assert "C alone 15/15 frames read, 15 blocked" in out.getvalue()
+    # a C capture too short for the record leaves why; B's result stands and operate goes on
+    _pair_capture(root, "toy_1p75m_cmp_B_424", n=10, pair={"id": "cmp", "role": "B"}, truth=None,
+                  rng={**RANGE15, "distance_m": 1.75})
+    _pair_capture(root, "toy_0p80m_cmp_C_424", n=9, truth=None,
+                  pair={"id": "cmp", "role": "C", "b_label": "toy_1p75m_cmp_B", "t_b_from_c": None})
+    rows = {q["c_capture"]: q for q in R.operate(root, tmp_path / "o4")["pairs"]}
+    short = rows["toy_0p80m_cmp_C_424"]
+    assert short["b"]["status"] == "none" and "15 consecutive" in short["c_alone"]["error"]
 
 
 def test_the_eval_band_is_read_once(tmp_path, monkeypatch):

@@ -714,7 +714,7 @@ def operate_pair(b_dir: Path, c_dir: Path, spec, cfg: dict) -> dict:
     row = {"b_capture": b_dir.name, "c_capture": c_dir.name, "range": [rng.x, rng.y, rng.yaw, rng.half_m,
                                                                        rng.half_deg],
            "b": {"status": b.status, "clusters": [_cluster_row(c) for c in b.clusters], "counts": dict(b.counts)},
-           "c": [], "c_alone": c_alone(c_dir, c_meta, spec, cfg)}
+           "c": [], "c_alone": _c_alone_or_why(c_dir, c_meta, spec, cfg)}
     rel = c_meta["setup"]["pair"].get("t_b_from_c")
     if b.status not in B_STATUSES:
         return row
@@ -738,6 +738,15 @@ def operate_pair(b_dir: Path, c_dir: Path, spec, cfg: dict) -> dict:
             branch["face_c"] = [round(v, 6) for v in compose(inverse(t), c.face)]  # in the C capture's base_link
         row["c"].append(branch)
     return row
+
+
+def _c_alone_or_why(c_dir: Path, c_meta: dict, spec, cfg: dict) -> dict:
+    """The record never stops the pair: a C capture it cannot read (no ``n_c_frames`` consecutive frames, a frame
+    that will not stage) leaves why, and B's result stands as it did without the record."""
+    try:
+        return c_alone(c_dir, c_meta, spec, cfg)
+    except ValueError as exc:
+        return {"error": str(exc)}
 
 
 def c_alone(c_dir: Path, c_meta: dict, spec, cfg: dict) -> dict:
@@ -1032,8 +1041,9 @@ def main(argv: list[str] | None = None) -> int:
         for p in res["pairs"]:
             cs = ", ".join(c["status"] for c in p.get("c", [])) or p.get("c_skipped") or p.get("skipped", "-")
             alone = p.get("c_alone")
-            tail = "" if alone is None else (f"  C alone {alone['frames_with_read']}/{len(alone['frames'])} frames "
-                                             f"read, {alone['blocked_reads']} blocked")
+            tail = ("" if alone is None else f"  C alone not read: {alone['error']}" if "error" in alone
+                    else f"  C alone {alone['frames_with_read']}/{len(alone['frames'])} frames read, "
+                         f"{alone['blocked_reads']} blocked")
             print(f"pair {p['pair']:<10} {p.get('b_capture', p.get('c_capture', '')):<24} "
                   f"B {p.get('b', {}).get('status', '-'):<15} C {cs}{tail}")
         for s in res["singles"]:

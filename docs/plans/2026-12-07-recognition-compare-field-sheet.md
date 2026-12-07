@@ -4,17 +4,18 @@
 
 ## 미리 (10 분 밖)
 
-- 행 0 의 `camera-mount` 를 마쳐 Jetson 의 `config/real/depth.yaml` 에 `mount.measured: true` 가 있어야 한다. 아래 명령의 `--mount-from` 이 이 값을 그대로 읽으므로 장착 숫자를 손으로 치지 않는다. 측정 전이면 거부한다. 카메라가 승강을 타면(`rides_lift`) 승강을 `camera-mount` 를 잰 높이(하단 정지)에 둔다. 도구가 시작할 때 이것을 알려 준다.
+- 행 0 의 `camera-mount` 를 마쳐 Jetson 의 `config/real/depth.yaml` 에 `mount.measured: true` 가 있어야 한다. 아래 명령의 `--mount-from` 이 이 값을 그대로 읽으므로 장착 숫자를 손으로 치지 않는다. 측정 전이면 거부한다. 도구는 `camera-mount` 를 잰 카메라(`mount.record.serial`)만 열고, 다른 D435i 가 꽂혀 있으면 예열 전에 거부한다. 카메라가 승강을 타면(`rides_lift`) 승강을 `camera-mount` 를 잰 높이(하단 정지)에 둔다. 도구가 시작할 때 이것을 알려 준다.
 - 동봉 팔레트를 42 cm 면이 차를 향하게 정면으로 놓는다. 바닥에 테이프를 붙인다.
   - 팔레트 앞면 선.
   - 렌즈–앞면 1.75 m 가 되는 차체 자리(B)와 0.80 m 자리(C). 각 자리에 차체 기준점(base_link 원점의 바닥 점)과 차체 방향을 표시한다.
   - 두 자리가 곧게 0.95 m 떨어지게 둔다. 그러면 C 칸의 둘째 질문 답이 `0.95 0 0` 이다.
 - 거리는 줄자 cm 로 잰다. 1 cm 안으로 맞추면 된다.
+- 카메라는 USB 3 케이블로 Jetson 에 바로 꽂는다. USB 2 케이블이나 허브를 거치면 640 은 찍혀도 848×480 이 열리지 않을 수 있다.
 
 ## 현장 (Jetson, `~/forklift`)
 
 1. 콘솔에서 DISARM 한다. 차는 손으로 민다(행 0 과 같음).
-2. 콘솔을 내리고, 촬영 → 판정 → 콘솔 다시 올리기를 한 줄로 한다. 촬영이나 판정이 실패해도 마지막 `start` 는 돈다.
+2. 콘솔을 내리고, 촬영 → 판정 → 콘솔 다시 올리기를 한 줄로 한다. 촬영이나 판정이 실패해도 마지막 `start` 는 돈다. 단 `Ctrl+C` 로 끊으면 셸이 줄 전체를 멈추므로 `systemctl --user start forklift-teleop-console` 를 따로 친다.
 
    ```bash
    systemctl --user stop forklift-teleop-console; cd ~/forklift && OUT=~/recog_runs/cmp_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_compare_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --profile 848x480 --fps 15 --frames 30 --warmup-s 60 && PYTHONPATH=src .venv/bin/python tools/recognition_rejudge.py operate $OUT/cap --out $OUT/judge; systemctl --user start forklift-teleop-console
