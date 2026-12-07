@@ -1900,7 +1900,6 @@ class RealLoop:
                 # a later reply's Flo may be earlier than an older one's; the evidence is the newest reply, as the
                 # provenance is, never a max over replies)
                 self._fresh_ns = self.start_ns + int(round(lo * 1e9))
-                self._processed_rx_ns = getattr(self, "_replies_rx_ns", None)  # plan 2.4: taken in at this read
                 a = self.attempt
                 if (a is not None and a["kind"] == "confirm" and getattr(reply, "attempt", None) == a["attempt"]
                         and lo >= a["t"]):
@@ -1911,9 +1910,6 @@ class RealLoop:
         """This tick's SLAM replies into the core (the epoch mode: the declaration first, then the filtered replies,
         the applied correction's provenance kept)."""
         raw = self.slam_source.replies(now_ns)
-        # refusal bundle 1 (plan 2.4): the host instant these replies were received by -- the clock after the read,
-        # a bound no earlier than any of them; the stale wait ends only on a processed one received before its deadline
-        self._replies_rx_ns = int(self.clock())
         if not self._epoch_mode:
             self.core.slam_replies(t, raw, loaded)
             return
@@ -1922,6 +1918,11 @@ class RealLoop:
         passed = self._filter_replies(t, raw)
         tr = self._tracker()
         self.core.slam_replies(t, passed, loaded)
+        if any(it[0].status == "processed" for it in passed):
+            # refusal bundle 1 (plan 2.4; Codex impl rounds 1-2 P1): the clock once the tracker has taken this read's
+            # processed reply into ``received`` -- no earlier than its receipt; the stale wait ends only on one taken in
+            # before its deadline
+            self._processed_rx_ns = int(self.clock())
         # the applied correction's source (impl round 1 P2-2): outside a hold every processed becomes applied, so the
         # batch's last processed is it -- a later skipped only refreshes the stamp; under a hold nothing was applied
         last = next((it[0] for it in reversed(passed) if it[0].status == "processed"), None)
@@ -4196,6 +4197,7 @@ class RealLoop:
 
     def _emergency(self, now_ns: int, reason: str) -> None:
         self._emit({"t": "cause", "ns": int(now_ns), "why": str(reason), "where": "emergency"})
+        self._stale_wait_drop(now_ns, f"emergency:{reason}")  # refusal bundle 1: the wait's end row (Codex r2 P3)
         if self._cause is None:
             self._cause = (int(now_ns), str(reason))
         self.waiting = None
@@ -4591,18 +4593,6 @@ class RealLoop:
             if before_arm:
                 self._end_now(now_ns, "obstacle_layer_off")  # before the ARM too (Codex 5a impl round 2 P2-3)
             return
-        if stale_out_ and self._stale_read:
-            # refusal bundle 1 (plan 2.4): past the deadline, after the layer's own ends above (Codex impl round 1
-            # P2-1) -- an independent latch (the tick head judged STOP, DISARM and the authority) names the end first;
-            # else the run ends on the SLAM link, once (the first fatal cause wins)
-            why_ = self._ready(now_ns, "drive")
-            self._stale_wait_drop(now_ns, "deadline")
-            if why_ is None or not ra.latches(why_):
-                self.mark_fatal(real_slam_end.STALE_TIMEOUT)
-                why_ = f"source_fatal:{self.fatal_source}"
-            rec.branch, rec.reason = "emergency", why_
-            self._emergency(now_ns, why_)
-            return
         if self.real_layer is not None and cmds.status in ("accepted", "preparing") and core.job_pending():
             # before the adoption (design 1.2, round 3 P2-3/P2-4): a planning answer from another correction
             # generation is dropped and asked again; a fault latches and ends the preparation; a wait defers it
@@ -4618,6 +4608,18 @@ class RealLoop:
             plan_wait_ = True
         if cmds.status in FINAL:
             self.frozen = None
+        if stale_out_ and self._stale_read:
+            # refusal bundle 1 (plan 2.4): past the deadline, after the layer's own ends and the plan watches above
+            # (Codex impl rounds 1-2 P2) -- an independent latch (the tick head judged STOP, DISARM and the authority)
+            # names the end first; else the run ends on the SLAM link, once (the first fatal cause wins)
+            why_ = self._ready(now_ns, "drive")
+            self._stale_wait_drop(now_ns, "deadline")
+            if why_ is None or not ra.latches(why_):
+                self.mark_fatal(real_slam_end.STALE_TIMEOUT)
+                why_ = f"source_fatal:{self.fatal_source}"
+            rec.branch, rec.reason = "emergency", why_
+            self._emergency(now_ns, why_)
+            return
         if self.real_layer is not None:
             # the adoption may have changed the mission, the tracker or the leg this tick: the key and the request
             # follow before readiness is read (Codex 5a impl P2-1); then the computation the placements asked for
@@ -4754,7 +4756,7 @@ class RealLoop:
         if core.jobs is not None and not plan_wait_ and core.job_pending():
             plan_wait_ = True
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte
-        ramp_hold = layer_stop is not None or (
+        ramp_hold = layer_stop is not None or self._stale_read or (
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())

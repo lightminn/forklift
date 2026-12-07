@@ -211,3 +211,68 @@ def test_the_collection_judges_the_holds_expiry_before_the_wait():
     r.tracker.hold_travel_m = ra.HOLD_MAX_M + 0.1
     assert r.loop._release_allowed(r.now) == "relocalize"  # noqa: SLF001
     assert [w["where"] for w in r.loop.warnings if w["kind"] == "slam_hold_too_long"] == ["collection"]
+
+
+# --- Codex impl round 2 ----------------------------------------------------------------------------------------------
+def test_a_reply_taken_into_the_tracker_after_the_deadline_does_not_end_the_wait():
+    """P1: received before the deadline but taken in after it -- the instant compared is the take-in's."""
+    r = driving()
+    w = silence(r)
+    while r.now + 2 * r.step_ns < w["deadline_ns"]:
+        r.tick()
+    plain = r.core.slam_replies
+
+    def slow(*a, **k):
+        out = plain(*a, **k)
+        r.tick_cost_ns = 25 * MS  # the tracker's take-in returns past the deadline
+        return out
+
+    r.slam.auto, r.core.slam_replies = True, slow
+    r.tick()
+    r.core.slam_replies, r.tick_cost_ns = plain, 0
+    assert r.loop._stale_wait is not None  # noqa: SLF001
+    assert r.tick().reason == "source_fatal:slam_stale_timeout"
+
+
+def test_the_plan_watch_runs_on_the_expiry_tick_first():
+    """P2: a grid limit passing on the deadline's tick names the end, not the SLAM timeout."""
+    from types import SimpleNamespace
+
+    r = driving()
+    w = silence(r)
+    while r.now + r.step_ns < w["deadline_ns"]:
+        r.tick()
+    r.core.grid_need = SimpleNamespace(site="live_leg", newer_than=None, submit=lambda *a: None)
+    r.core.grid_since = r.loop._t(r.now) - r.core.GRID_WAIT_S - 1.0  # noqa: SLF001
+    rec = r.tick()
+    assert rec.branch == "emergency" and "grid_wait_timeout:live_leg" in rec.reason, rec
+    assert r.loop.fatal_source is None
+
+
+def test_the_missions_timers_stay_frozen_when_an_independent_latch_lands_while_waiting():
+    """P2: no lift-and-timers step on a waiting tick, whatever the readiness says."""
+    from dataclasses import replace
+
+    r = driving()
+    silence(r)
+    stepped = []
+    plain = r.core.lift_and_timers
+    r.core.lift_and_timers = lambda *a, **k: stepped.append(a[0]) or plain(*a, **k)
+    ev = r.loop.evidence
+    r.loop.evidence = replace(ev, snapshot=lambda n: ra.SnapshotView((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), n - 10**9,
+                                                                    False, 0, 0))
+    r.tick()
+    assert stepped == []
+
+
+def test_an_emergency_from_the_tick_head_still_ends_the_waits_record():
+    """P3: a source fatal at the head (no control tick) closes the wait with its end row."""
+    r = driving()
+    seen = []
+    r.loop.events = seen.append
+    silence(r)
+    r.loop.mark_fatal("scan:OSError:gone")
+    r.tick()
+    rows = [(e["event"], e.get("why")) for e in seen if e.get("t") == "slam_stale_wait"]
+    assert rows[-1][0] == "end" and rows[-1][1].startswith("emergency:"), rows
+    assert r.loop._stale_wait is None  # noqa: SLF001
