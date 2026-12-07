@@ -77,6 +77,9 @@ class BundledParams:
     floor_height_max_m: float = 0.015  # 3.5 floor check at the candidate site: stated vs local floor
     floor_tilt_max_deg: float = 1.5
     c_max_reach_m: float = 1.1         # C registers within this lens-to-face distance (1.0 m along + range lateral)
+    # read-frame speed, not a judgement value (plan 2026-12-08 read-frame exact speedups 2.1): the model's expected
+    # returns computed only on the rays that can enter a count -- the same dict either way
+    evidence_ray_subset: bool = False
 
 
 @dataclass(frozen=True)
@@ -295,13 +298,18 @@ def fit_layered_front(pallet_pts: np.ndarray, scene_pts: np.ndarray, camera, spe
 NONE, FLOOR, DECK_FRONT, DECK_OTHER, LEG_FRONT, LEG_INNER = 0, 1, 2, 3, 4, 5
 
 
-def _slab(origin, dirs, centre, size, yaw):
-    """First entry t of rays (N x 3, unit optical z) into a yawed box, inf if missed, and whether it entered through
-    the box's local -x face."""
+def _yaw_rot(yaw):
     c, s = math.cos(yaw), math.sin(yaw)
-    rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _slab(origin, dirs, centre, size, yaw, turned=None):
+    """First entry t of rays (N x 3, unit optical z) into a yawed box, inf if missed, and whether it entered through
+    the box's local -x face. ``turned``: ``dirs @ rot`` for this yaw, already computed (rows of it, see
+    ``bundled_evidence``)."""
+    rot = _yaw_rot(yaw)
     o = (np.asarray(origin, float) - centre) @ rot
-    d = dirs @ rot
+    d = dirs @ rot if turned is None else turned
     half = np.asarray(size, float) / 2
     with np.errstate(divide="ignore", invalid="ignore"):
         t1, t2 = (-half - o) / d, (half - o) / d
@@ -349,9 +357,9 @@ def model_boxes(spec: BundledPalletSpec, fit: LayeredFront, *, interior: bool = 
     return out
 
 
-def expected_returns(origin, dirs, boxes, floor):
+def expected_returns(origin, dirs, boxes, floor, turned=None):
     """Model first-return t (unit optical z rays) and what it hits: NONE / FLOOR / DECK_FRONT / DECK_OTHER /
-    LEG_FRONT (front-row legs) / LEG_INNER."""
+    LEG_FRONT (front-row legs) / LEG_INNER. ``turned``: ``dirs @ rot`` for the boxes' common yaw (see ``_slab``)."""
     a, b, c = floor
     o = np.asarray(origin, float)
     den = dirs[:, 2] - a * dirs[:, 0] - b * dirs[:, 1]
@@ -360,7 +368,7 @@ def expected_returns(origin, dirs, boxes, floor):
     t = np.where((den < 0) & (tf > 0), tf, np.inf)
     label = np.where(np.isfinite(t), FLOOR, NONE)
     for name, centre, size, yaw in boxes:
-        tb, front = _slab(o, dirs, centre, size, yaw)
+        tb, front = _slab(o, dirs, centre, size, yaw, turned)
         near = tb < t
         if name == "top_deck":
             lab = np.where(front, DECK_FRONT, DECK_OTHER)
@@ -375,6 +383,91 @@ def expected_returns(origin, dirs, boxes, floor):
 
 def _share(num, den):
     return float(num) / float(den) if den else math.nan
+
+
+def _evidence_rays(o, d, turned, uc, hc, crosses, fit: LayeredFront, spec: BundledPalletSpec,
+                   params: BundledParams) -> np.ndarray:
+    """The rays ``bundled_evidence`` can count (plan 2026-12-08 read-frame exact speedups 2.1), two families:
+
+    * crossing the face plane inside an opening corridor at the leg or blocking band, or inside an exterior strip at
+      the deck band -- the same expressions on the same values as the counts in ``bundled_evidence``, whose ray sets
+      (corridor, corridor_blk, used, blocked, hit, in_way, through, reach, expect, strip, on_face) are all subsets;
+    * meeting, at t > 0, the box (in the pallet's yaw) around the interior model's boxes, 1 mm out: a ray the model
+      labels DECK_FRONT / LEG_FRONT (material_n / material_fill / seen_through) first meets one of them there.
+
+    A ray outside both enters no count. ``turned``: ``d @ rot`` for the fit's yaw."""
+    sp = spec.column_spacing_m
+    half_open = (sp - max(spec.column_width_top_m, spec.column_width_bottom_m)) / 2 - params.opening_margin_m
+    band = (hc >= params.leg_band_lo_m) & (hc <= spec.entry_height_m - params.leg_band_hi_m)
+    band_blk = (hc >= params.leg_band_lo_m) & (hc <= spec.entry_height_m - params.block_band_hi_m)
+    corridor = np.zeros(len(uc), bool)
+    for centre_u in (-sp / 2, sp / 2):
+        corridor |= np.abs(uc - centre_u) <= half_open
+    deck_band = (hc >= spec.entry_height_m + params.deck_band_lo_m) & (
+        hc <= spec.overall_height_m - params.deck_band_hi_m)
+    halfw = spec.deck_width_m / 2
+    strip = np.zeros(len(uc), bool)
+    for sign in (-1.0, 1.0):
+        strip |= (sign * uc >= halfw + params.exterior_in_m) & (sign * uc <= halfw + params.exterior_out_m)
+    face = crosses & (((band | band_blk) & corridor) | (deck_band & strip))
+    rot = _yaw_rot(fit.yaw_rad)
+    boxes = model_boxes(spec, fit, interior=True)
+    ref = np.asarray(boxes[0][1], float)
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    for _, centre, size, _ in boxes:
+        local = (np.asarray(centre, float) - ref) @ rot
+        lo = np.minimum(lo, local - np.asarray(size, float) / 2)
+        hi = np.maximum(hi, local + np.asarray(size, float) / 2)
+    lo, hi = lo - 1e-3, hi + 1e-3
+    ol = (o - ref) @ rot
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t1, t2 = (lo - ol) / turned, (hi - ol) / turned
+    near, far = np.fmin(t1, t2), np.fmax(t1, t2)
+    par = np.abs(turned) < 1e-12
+    inside = (ol >= lo) & (ol <= hi)
+    near = np.where(par, np.where(inside, -np.inf, np.inf), near)
+    far = np.where(par, np.where(inside, np.inf, -np.inf), far)
+    entry, leave = near.max(axis=1), far.min(axis=1)
+    return face | ((entry <= leave) & (leave > 0))
+
+
+def _expect_on_subset(o, d, uc, hc, crosses, fit: LayeredFront, spec: BundledPalletSpec, params: BundledParams):
+    """``expected_returns`` on the rays that can count only, scattered back (inf / NONE elsewhere, read by no count).
+
+    Bit for bit on the rays kept: the turn into the boxes' yaw is the same ``d @ rot`` main computes per box, on the
+    same full array, so no matrix product runs on a different number of rows; what ``_slab`` / ``expected_returns``
+    do after it is element by element. Everything else in ``bundled_evidence`` still runs on every ray as before."""
+    turned = d @ _yaw_rot(fit.yaw_rad)
+    keep = _evidence_rays(o, d, turned, uc, hc, crosses, fit, spec, params)
+    dk, tk = d[keep], turned[keep]
+
+    def expect(boxes):
+        assert all(b[3] == fit.yaw_rad for b in boxes)
+        t_k, lab_k = expected_returns(o, dk, boxes, fit.floor, turned=tk)
+        t = np.full(len(d), np.inf)
+        lab = np.full(len(d), NONE)
+        t[keep], lab[keep] = t_k, lab_k
+        return t, lab
+    return expect
+
+
+def evidence_ray_mask(depth_m, rays, origin, fit: LayeredFront, spec: BundledPalletSpec,
+                      params: BundledParams = BundledParams()) -> np.ndarray:
+    """The rays (flattened) whose expected returns ``evidence_ray_subset`` computes; for checks."""
+    o = np.asarray(origin, float)
+    d = np.asarray(rays, float).reshape(-1, 3)
+    n = np.array([math.cos(fit.yaw_rad), math.sin(fit.yaw_rad)])
+    left = np.array([-n[1], n[0]])
+    f = np.asarray(fit.face_centre_xy, float)
+    a, b, c = fit.floor
+    norm = math.sqrt(1 + a * a + b * b)
+    dn = d[:, :2] @ n
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tc = ((f - o[:2]) @ n) / dn
+    pc = o + tc[:, None] * d
+    uc = (pc[:, :2] - f) @ left
+    hc = (pc[:, 2] - (a * pc[:, 0] + b * pc[:, 1] + c)) / norm
+    return _evidence_rays(o, d, d @ _yaw_rot(fit.yaw_rad), uc, hc, (dn > 0) & (tc > 0), fit, spec, params)
 
 
 def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPalletSpec,
@@ -401,9 +494,11 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
     crosses = (dn > 0) & (tc > 0)
     # the model: the interior rows' places are estimates, so a ray whose expected return depends on them is not
     # used for blocking or for the opening's depth (Codex round 4 P2-3)
-    t_full, lab = expected_returns(o, d, model_boxes(spec, fit, interior=True), fit.floor)
-    t_front, _ = expected_returns(o, d, model_boxes(spec, fit, interior=False), fit.floor)
-    t_grown, _ = expected_returns(o, d, model_boxes(spec, fit, interior_grow_m=params.interior_tol_m), fit.floor)
+    expect = _expect_on_subset(o, d, uc, hc, crosses, fit, spec, params) if params.evidence_ray_subset else (
+        lambda boxes: expected_returns(o, d, boxes, fit.floor))
+    t_full, lab = expect(model_boxes(spec, fit, interior=True))
+    t_front, _ = expect(model_boxes(spec, fit, interior=False))
+    t_grown, _ = expect(model_boxes(spec, fit, interior_grow_m=params.interior_tol_m))
     with np.errstate(invalid="ignore"):
         s_front = (o[:2] + np.where(np.isfinite(t_front), t_front, 0.0)[:, None] * d[:, :2] - f) @ n
     t_ref = np.where(np.isfinite(t_full), t_full, 0.0)
@@ -696,7 +791,7 @@ def load_recognition_config(path, *, data: bytes | None = None) -> dict:
 
 
 __all__ = ["BundledCandidate", "BundledParams", "DECISION_KEYS", "LayeredFront", "bundled_candidates",
-           "bundled_evidence", "expected_returns", "fit_layered_front", "judge_evidence", "load_recognition_config",
+           "bundled_evidence", "evidence_ray_mask", "expected_returns", "fit_layered_front", "judge_evidence", "load_recognition_config",
            "local_floor", "model_boxes"]
 
 

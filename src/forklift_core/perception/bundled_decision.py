@@ -555,7 +555,7 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
                b_openings_through: bool | None = None, crop=None) -> FrameRead:
     """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize.
     ``crop``: the proposer's ``ProposalCrop`` (None = as before, byte for byte). A component it keeps is labelled
-    and read whole as before, so ``_outline`` (all components) needs no crop."""
+    and read whole as before, so ``_outlines`` (all components) needs no crop."""
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.instance_fit import camera_xyz
 
@@ -580,15 +580,22 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
         ents.append(Entry(fx, fy, float(f.yaw_rad), c.identity, tuple(c.reasons), bool(c.openings_through),
                           float(along), blocked=registration_blocked(c.evidence, params), evidence_only=not f.ok,
                           blockage=opening_blockage(c.evidence)))
-    over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m),
-                          _outline(scene, o.centre_xy))
-                 for o in found.failures if o.reason == "oversize" and o.centre_xy is not None)
+    big = [o for o in found.failures if o.reason == "oversize" and o.centre_xy is not None]
+    outlines = _outlines(scene, [o.centre_xy for o in big]) if big else ()
+    over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m), cells)
+                 for o, cells in zip(big, outlines))
     return FrameRead(tuple(ents), over, counts)
 
 
-def _outline(scene, centre_xy) -> tuple:
-    """The oversize component's observed cells: the proposer's components labelled again the same way (its private
-    labelling, read only -- the proposer itself is not changed) and the one whose median is this failure's centre."""
+def _outlines(scene, centres) -> tuple:
+    """Each oversize component's observed cells: the proposer's components labelled again the same way (its private
+    labelling, read only -- the proposer itself is not changed), and for each centre the first component, in label
+    order, of at least ``min_pixels`` whose median is that centre; () when none is.
+
+    One labelling serves every oversize of the frame, and the components are grouped by one stable sort of their
+    labels instead of a full-image mask per label: each group holds its pixels in the same row-major order as
+    ``points[labels == lab]``, so its median and cells are the same (plan 2026-12-08 read-frame exact speedups 2.2;
+    the per-oversize form took about 0.5 s of a 1.6 s offline read)."""
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.instance_fit import camera_xyz, pixel_rays
 
@@ -599,13 +606,28 @@ def _outline(scene, centre_xy) -> tuple:
     points = cam + np.where(valid, depth, 0.0)[..., None] * pixel_rays(scene)
     r = np.hypot(points[..., 0] - cam[0], points[..., 1] - cam[1])
     keep = valid & (r <= gp.range_max_m) & (points[..., 2] > gp.floor_a_m + gp.floor_b_per_m * r * r)
-    labels = G._components(keep, depth, gp)  # noqa: SLF001
-    want = np.asarray(centre_xy, float)
-    for lab in np.unique(labels[labels >= 0]):
-        xy = points[labels == lab][:, :2]
-        if len(xy) >= gp.min_pixels and np.allclose(np.median(xy, axis=0), want, atol=1e-9):
-            return tuple((float((i + 0.5) * CELL_M), float((j + 0.5) * CELL_M)) for i, j in _cells(xy))
-    return ()
+    labels = G._components(keep, depth, gp).ravel()  # noqa: SLF001
+    pix = np.flatnonzero(labels >= 0)
+    order = np.argsort(labels[pix], kind="stable")
+    pix, labs = pix[order], labels[pix][order]
+    starts = np.flatnonzero(np.r_[True, labs[1:] != labs[:-1]])
+    ends = np.r_[starts[1:], len(labs)]
+    xy_all = points.reshape(-1, 3)[:, :2]
+    groups = []  # (xy, median) of every component of min_pixels or more, in label order
+    for a, b in zip(starts, ends):
+        if b - a >= gp.min_pixels:
+            xy = xy_all[pix[a:b]]
+            groups.append((xy, np.median(xy, axis=0)))
+    out = []
+    for centre in centres:
+        want = np.asarray(centre, float)
+        cells = ()
+        for xy, med in groups:
+            if np.allclose(med, want, atol=1e-9):
+                cells = tuple((float((i + 0.5) * CELL_M), float((j + 0.5) * CELL_M)) for i, j in _cells(xy))
+                break
+        out.append(cells)
+    return tuple(out)
 
 
 def _cells(xy) -> np.ndarray:
