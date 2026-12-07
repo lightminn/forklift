@@ -52,6 +52,21 @@ class GeometricParams:
 
 
 @dataclass(frozen=True)
+class ProposalCrop:
+    """Where proposals may come from (#46 4, plan 2026-12-07 read-frame speed section 10). Every field None = no
+    crop. ``range_max_m``: horizontal range from the camera, on top of ``GeometricParams.range_max_m``.
+    ``z_max_m`` + ``z_max_per_m`` * r: the height cap (base_link z; the per-metre term takes a mount pitch error).
+    A component linked by the depth rule to a pixel above the cap is reported as ``oversize`` -- something taller
+    than the cap stands there -- never proposed from its cut lower part. ``z_min_m``: points at or under it leave
+    the components (they join the floor band, as the band step expects). The floor fit (``fit_layered_front``'s
+    scene points) keeps every valid point."""
+    range_max_m: float | None = None
+    z_max_m: float | None = None
+    z_max_per_m: float = 0.0
+    z_min_m: float | None = None
+
+
+@dataclass(frozen=True)
 class GeometricResult:
     proposals: list
     failures: list                   # FitFailure(reason "oversize")
@@ -89,6 +104,49 @@ def _components(keep, depth, params):
             break
     labels = np.where(keep.ravel(), parent, -1).reshape(h, w)
     return labels
+
+
+def _masks(scene, params, crop):
+    """depth, valid, points, r, near, keep, band and the cap's ``above`` (None without a height cap): the one
+    place the proposer and ``bundled_decision._outline`` build their components from."""
+    depth = np.asarray(scene.depth_m, dtype=float)
+    valid = np.isfinite(depth) & (depth > 0)
+    rays = pixel_rays(scene)
+    cam = camera_xyz(scene)
+    points = cam + np.where(valid, depth, 0.0)[..., None] * rays
+    r = np.hypot(points[..., 0] - cam[0], points[..., 1] - cam[1])
+    floor = params.floor_a_m + params.floor_b_per_m * r * r
+    near = valid & (r <= params.range_max_m)
+    above = None
+    if crop is not None and crop.range_max_m is not None:
+        near &= r <= crop.range_max_m
+    keep = near & (points[..., 2] > floor)
+    if crop is not None and crop.z_min_m is not None:
+        keep &= points[..., 2] > crop.z_min_m
+    if crop is not None and crop.z_max_m is not None:
+        above = near & (points[..., 2] > crop.z_max_m + crop.z_max_per_m * r)
+        keep &= ~above
+    band = near & ~keep & (points[..., 2] > -0.05)
+    if above is not None:
+        band &= ~above
+    return depth, valid, points, cam, keep, band, above
+
+
+def _cut_labels(labels, above, depth, params) -> set:
+    """Labels linked by ``_components``' depth rule (8 neighbours) to a pixel above the crop's cap."""
+    h, w = labels.shape
+    tol = params.jump_c_m + params.jump_d * np.where(np.isfinite(depth), depth, 0.0)
+    kept = labels >= 0
+    out = []
+    for dv, du in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        v0, v1 = (0, h - dv)
+        u0, u1 = (max(0, -du), w - max(0, du))
+        a = (slice(v0, v1), slice(u0, u1))
+        b = (slice(v0 + dv, v1 + dv), slice(u0 + du, u1 + du))
+        near = np.abs(depth[a] - depth[b]) <= np.minimum(tol[a], tol[b])
+        out.append(labels[a][kept[a] & above[b] & near])
+        out.append(labels[b][kept[b] & above[a] & near])
+    return {int(v) for v in np.unique(np.concatenate(out))}
 
 
 def _fill_holes(mask, invalid, radius):
@@ -189,26 +247,19 @@ def _attach_interior(comp, faces, labels, small, points, max_depth_m=1.3, margin
 
 
 def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
-            bundled_params=None) -> GeometricResult:
+            bundled_params=None, crop: ProposalCrop | None = None) -> GeometricResult:
     """``bundled``: a ``BundledPalletSpec`` when the site's format is the bundled toy pallet (design
     docs/design/2026-12-03-p8b-synthetic-bundled-recognition.md 3.1). A component without a vertical face is then
     tried once more as that pallet's two-layer front and kept if it reads as one (warning ``bundled_layered``).
     None (the default) is the path as before, byte for byte. ``bundled_params``: the site's ``BundledParams`` (the
-    tuned ones reach the fallback too, Codex round 5 P2-3); None = the defaults."""
-    depth = np.asarray(scene.depth_m, dtype=float)
-    valid = np.isfinite(depth) & (depth > 0)
-    rays = pixel_rays(scene)
-    cam = camera_xyz(scene)
-    points = cam + np.where(valid, depth, 0.0)[..., None] * rays
-    r = np.hypot(points[..., 0] - cam[0], points[..., 1] - cam[1])
-    floor = params.floor_a_m + params.floor_b_per_m * r * r
-    near = valid & (r <= params.range_max_m)
-    keep = near & (points[..., 2] > floor)
-    band = near & ~keep & (points[..., 2] > -0.05)
+    tuned ones reach the fallback too, Codex round 5 P2-3); None = the defaults. ``crop``: ``ProposalCrop``; None
+    (the default) is the path as before, byte for byte."""
+    depth, valid, points, cam, keep, band, above = _masks(scene, params, crop)
     labels = _components(keep, depth, params)
+    cut = set() if above is None else _cut_labels(labels, above, depth, params)
     found, failures = [], []
     all_labels, sizes = np.unique(labels[labels >= 0], return_counts=True)
-    small = [lab for lab, n in zip(all_labels, sizes) if n < params.min_pixels]
+    small = [lab for lab, n in zip(all_labels, sizes) if n < params.min_pixels and int(lab) not in cut]
     small_px = None  # built on the first component that needs it
     for lab, n in zip(all_labels, sizes):
         n = int(n)
@@ -222,6 +273,10 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
         extent = float(np.max(np.linalg.norm(xy - centre, axis=1)))
         bearing = np.arctan2(xy[:, 1] - cam[1], xy[:, 0] - cam[0])
         width = float(np.median(np.hypot(xy[:, 0] - cam[0], xy[:, 1] - cam[1])) * (bearing.max() - bearing.min()))
+        if int(lab) in cut:  # taller than the crop's cap: an object, not a pallet (its cut part is not fitted)
+            failures.append(FitFailure(f"g_oversize_{len(failures)}", "oversize",
+                                       (float(centre[0]), float(centre[1])), extent))
+            continue
         faces = fit_faces(pts, cam, FitParams(), np.random.default_rng(0))
         layered = False
         if not faces and bundled is not None:
@@ -250,5 +305,5 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
     return GeometricResult(proposals, failures, dropped, warnings)
 
 
-__all__ = ["BUNDLED_WARNING", "GeometricParams", "GeometricResult", "WARNING", "propose"]
+__all__ = ["BUNDLED_WARNING", "GeometricParams", "GeometricResult", "ProposalCrop", "WARNING", "propose"]
 _ = math

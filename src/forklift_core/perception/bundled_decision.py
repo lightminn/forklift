@@ -552,12 +552,13 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),
-               b_openings_through: bool | None = None) -> FrameRead:
-    """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize."""
+               b_openings_through: bool | None = None, crop=None) -> FrameRead:
+    """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize.
+    ``crop``: the proposer's ``ProposalCrop`` (None = as before, byte for byte)."""
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.instance_fit import camera_xyz
 
-    found = G.propose(scene, bundled=spec, bundled_params=params)
+    found = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
                                proposals=found.proposals)
     cam = np.asarray(camera_xyz(scene), float)
@@ -579,24 +580,19 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
                           float(along), blocked=registration_blocked(c.evidence, params), evidence_only=not f.ok,
                           blockage=opening_blockage(c.evidence)))
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m),
-                          _outline(scene, o.centre_xy))
+                          _outline(scene, o.centre_xy, crop))
                  for o in found.failures if o.reason == "oversize" and o.centre_xy is not None)
     return FrameRead(tuple(ents), over, counts)
 
 
-def _outline(scene, centre_xy) -> tuple:
+def _outline(scene, centre_xy, crop=None) -> tuple:
     """The oversize component's observed cells: the proposer's components labelled again the same way (its private
-    labelling, read only -- the proposer itself is not changed) and the one whose median is this failure's centre."""
+    labelling, read only -- the proposer itself is not changed; the same ``crop``) and the one whose median is this
+    failure's centre."""
     from forklift_core.perception import geometric_proposals as G
-    from forklift_core.perception.instance_fit import camera_xyz, pixel_rays
 
     gp = G.GeometricParams()
-    depth = np.asarray(scene.depth_m, dtype=float)
-    valid = np.isfinite(depth) & (depth > 0)
-    cam = camera_xyz(scene)
-    points = cam + np.where(valid, depth, 0.0)[..., None] * pixel_rays(scene)
-    r = np.hypot(points[..., 0] - cam[0], points[..., 1] - cam[1])
-    keep = valid & (r <= gp.range_max_m) & (points[..., 2] > gp.floor_a_m + gp.floor_b_per_m * r * r)
+    depth, _, points, _, keep, _, _ = G._masks(scene, gp, crop)  # noqa: SLF001
     labels = G._components(keep, depth, gp)  # noqa: SLF001
     want = np.asarray(centre_xy, float)
     for lab in np.unique(labels[labels >= 0]):
