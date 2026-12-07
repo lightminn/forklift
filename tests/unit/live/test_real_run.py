@@ -657,15 +657,16 @@ def test_an_unparsable_vehicle_file_is_still_a_structured_refusal(tmp_path):
         rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, vehicle=bad), jobs_factory=InlineJobs)
 
 
-def test_full_transport_is_a_hil_choice_and_reaches_the_core_options(base_prep):
-    """Transport plan PR-a 1: ``RunPaths.full_transport`` turns S10's stop at the carry height off on the HIL run;
-    the operating run refuses it (PR-c opens it there); off by default."""
+def test_full_transport_reaches_the_core_options_and_a_replay_refuses_it(base_prep, tmp_path):
+    """Transport plan PR-a 1 / PR-c2 C6: ``RunPaths.full_transport`` turns S10's stop at the carry height off (the CLI
+    resolves it; ``RunPaths`` itself keeps S10 unless told); a replay carries no unloading or return and refuses it."""
     assert Run(base_prep).loop.core.options.s10_stop_at_lift is True
     full = dataclasses.replace(base_prep, paths=dataclasses.replace(base_prep.paths, full_transport=True))
     assert Run(full).loop.core.options.s10_stop_at_lift is False
     with pytest.raises(AssemblyRefused) as err:
-        rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, hil=False, full_transport=True), jobs_factory=InlineJobs)
-    assert err.value.reasons == [ra.FULL_TRANSPORT_REFUSAL]
+        rr.prepare_run(rr.RunPaths(s10a=HIL_YAML, replay=tmp_path / "r.jsonl", full_transport=True),
+                       jobs_factory=InlineJobs)
+    assert err.value.reasons == ["full_transport_not_in_replay"]
 
 
 def test_the_reference_plan_legs_set_the_full_transport_run_time_margin(base_prep):
@@ -902,3 +903,112 @@ def test_a_run_asked_to_freeze_collects_and_freezes_before_its_first_tick(monkey
     loop.now = 0
     run.run(0.03, sleep=sleep)
     assert "freeze" not in calls
+
+
+# --- PR-c2 D3 / C10: the session's deadline when --duration-s is omitted --------------------------------------------
+def _full(prep):
+    return dataclasses.replace(prep, paths=dataclasses.replace(prep.paths, full_transport=True))
+
+
+def test_an_omitted_duration_is_the_run_budget_plus_the_start_confirmation(base_prep):
+    full = _full(base_prep)
+    d = rr.session_duration(full, recognition_on=False, requested_s=None)
+    assert d == {"requested_s": None, "computed_s": rr.run_time_budget_s(full) + 60.0,
+                 "applied_s": rr.run_time_budget_s(full) + 60.0, "capped": False}
+
+
+def test_the_recognition_feed_adds_one_approach_only_budget_and_the_b_choice(base_prep):
+    full = _full(base_prep)
+    approach = rr.run_time_setting(full.data, "mission_time_budget_s", 300.0)
+    off = rr.session_duration(full, recognition_on=False, requested_s=None)
+    on = rr.session_duration(full, recognition_on=True, requested_s=None)
+    assert on["computed_s"] == pytest.approx(off["computed_s"] + approach + 60.0)
+
+
+def test_a_computed_duration_over_an_hour_starts_at_an_hour_and_says_so(base_prep):
+    data = {**base_prep.data, "mission_time_budget_s": 3500.0}
+    big = dataclasses.replace(base_prep, data=data)
+    d = rr.session_duration(big, recognition_on=True, requested_s=None)
+    assert d["computed_s"] > 3600.0 and d["applied_s"] == 3600.0 and d["capped"] is True
+
+
+def test_an_explicit_duration_is_the_operators_choice(base_prep):
+    d = rr.session_duration(_full(base_prep), recognition_on=True, requested_s=90.0)
+    assert d == {"requested_s": 90.0, "computed_s": None, "applied_s": 90.0, "capped": False}
+
+
+# --- PR-c2 exit contract: the operating run's verdict and the one final verdict for the CLI and the console ---------
+DONE = [{"outcome": "done", "reason": "complete"}]
+CLOSED = {"recovery_id": "r1", "state": "closed"}
+
+
+def test_the_operating_full_transport_exits_0_only_on_mission_done_with_its_record_closed():
+    ok = ("mission_done",)
+    v = rr.exit_verdict
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=CLOSED, operating=True) == (
+        rr.EXIT_OK, "mission_done")
+    # the end cause is kept by the caller; the verdict says why it is no success
+    for reason in ("deadline", "signal", "idle"):
+        assert v("confirmed", reason, [], ok, full_transport=True, insert_record=None, operating=True) == (
+            1, reason)
+        assert v("confirmed", reason, [{"outcome": "done", "reason": "approach_only_done"}], ok,
+                 full_transport=True, insert_record=None, operating=True)[0] == 1
+    # an A/C complete without an insert record is no success on the operating client (the HIL helper's leniency)
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=None, operating=True) == (
+        1, "insert_record_missing")
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=None) == (rr.EXIT_OK,
+                                                                                                "mission_done")
+    open_ = {"recovery_id": "r1", "state": "durable"}
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=open_, operating=True) == (
+        1, "insert_record_open")
+    assert v("confirmed", "mission_done", DONE, ok, full_transport=True, insert_record=open_,
+             closes_under_way=("r1",), operating=True) == (1, "record_close_unresolved")
+    assert v("unconfirmed", "mission_done", DONE, ok, full_transport=True, insert_record=CLOSED, operating=True)[0] == 1
+
+
+def test_the_operating_verdict_names_not_done_and_keeps_the_end_cause():
+    end = {"reason": "deadline"}
+    code = rr.operating_verdict(end, "confirmed", "deadline", [], mode="full", insert_record=None,
+                                closes_under_way=())
+    assert code == 1 and end == {"reason": "deadline", "verdict": "not_done"}
+    end = {"reason": "mission_done"}
+    assert rr.operating_verdict(end, "confirmed", "mission_done", DONE, mode="full", insert_record=CLOSED,
+                                closes_under_way=()) == 0
+    assert end["verdict"] == "done"
+    # S10 as before: a confirmed closing at the deadline or a signal
+    for reason, want in (("deadline", 0), ("signal", 0), ("revoked:x", 1)):
+        end = {"reason": reason}
+        assert rr.operating_verdict(end, "confirmed", reason, [], mode="s10", insert_record=None,
+                                    closes_under_way=()) == want
+    end = {"reason": "deadline", "end_fields_error": "x"}
+    assert rr.operating_verdict(end, "confirmed", "deadline", [], mode="s10", insert_record=None,
+                                closes_under_way=()) == 1
+
+
+@pytest.mark.parametrize("record_ok,extra,want", [
+    (True, {}, (0, "done")),
+    (False, {}, (rr.EXIT_RECORD, "record_incomplete")),
+    (True, {"camera_close_failed": "OSError: x"}, (1, "camera_close_failed")),
+    (True, {"release_timeout": True}, (1, "release_timeout")),
+    (False, {"release_timeout": True}, (rr.EXIT_RECORD, "record_incomplete")),
+])
+def test_one_final_verdict_for_the_cli_and_the_console(record_ok, extra, want):
+    end = {"reason": "mission_done", "verdict": "done", **extra}
+    assert rr.final_verdict(0, record_ok, end) == {"exit": want[0], "verdict": want[1], "reason": "mission_done",
+                                                    "record_complete": record_ok, "claim_released": None,
+                                                    "insert_record": None, "last_result": None,
+                                                    "inside_free_unapproved": None}
+
+
+def test_the_final_verdict_names_the_last_mission_result():
+    # Codex PR-c2 impl round 5 P2: the console offers the return's teleop finish from the end cause it is shown
+    end = {"reason": "signal", "results": [{"outcome": "done", "reason": "complete", "mission_id": 1},
+                                           {"outcome": "cancelled", "reason": "x in return_home", "mission_id": 2}]}
+    assert rr.final_verdict(1, True, end)["last_result"] == {"outcome": "cancelled", "reason": "x in return_home"}
+    end["inside_free_unapproved"] = ["loaded", "unloaded"]  # round 6 P2: the states row 4b could not free at the start
+    assert rr.final_verdict(1, True, end)["inside_free_unapproved"] == ["loaded", "unloaded"]
+
+
+def test_a_body_failure_stays_the_final_verdict():
+    end = {"reason": "deadline", "verdict": "not_done"}
+    assert rr.final_verdict(1, True, end)["exit"] == 1 and rr.final_verdict(1, True, end)["verdict"] == "not_done"

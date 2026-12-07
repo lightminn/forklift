@@ -24,6 +24,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
   let realStatusLease = null; // the lease this console held when that status came (5c-1b: a status from before a
   // lease was taken back does not open the real panel's buttons)
   let benchState = null; // the bench console's bench_state (plan 2026-11-27 4.1), the newest of this session
+  let realFinal = null; // PR-c2: the real run's final verdict (real_final), of this session
   // persistent console plan D7: the connection's request token (from its welcome) and its seq; none from a back end
   // that gives none (the fake vehicle)
   let requestToken = null;
@@ -54,6 +55,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
     targets = null;
     realStatus = null;
     realStatusLease = null;
+    realFinal = null;
     benchState = null;
     armed = false;
     controlGen = null;
@@ -122,6 +124,11 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
         realStatusLease = leaseId;
         break;
       }
+      case "real_final":
+        // PR-c2 "two results, in order": the session's final verdict after the run record closed
+        if (msg.session_epoch !== epoch) return;
+        realFinal = msg;
+        break;
       case "bench_state": {
         // the bench console (plan 2026-11-27 4.1): its generation and lease holder, as a state would give them; only
         // the bench back end sends it
@@ -261,6 +268,9 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
     },
     get realStatusLease() {
       return realStatusLease;
+    },
+    get realFinal() {
+      return realFinal;
     },
     get benchState() {
       return benchState;
