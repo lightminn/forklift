@@ -90,23 +90,34 @@ def test_the_epoch_filter():
     assert r.core.relocalize_generation() == gen
 
 
-def test_off_the_start_refused_then_confirmed_with_the_start_pose_bypass():
+def test_off_the_start_is_confirmed_with_a_warning_after_the_close():
+    """Refusal bundle 2 (plan 1.1 #1): the residual no longer refuses the attempt -- confirmed, its figures kept on
+    the status, one start_off_tape (where=reloc, keyed by the generation and attempt) after the generation closed."""
     r = rig()
     gen = open_generation(r)
     r.slam.correction = (0.15, 0.0, 0.0)  # SLAM puts the truck 0.15 m off the taped start
     stand(r)
     ask(r, "relocalize_confirm", generation=gen)
     run_until(r, lambda rec: status(r)["state"] != "waiting", 400)
-    assert status(r)["state"] == "refused" and status(r)["reason"] == "not_at_start"
+    assert status(r)["state"] == "confirmed", status(r)
     assert status(r)["start_pose_m"] == pytest.approx(0.15, abs=1e-6)
+    w = [x for x in r.loop.warnings if x["kind"] == "start_off_tape"]
+    assert len(w) == 1 and w[0]["where"] == "reloc" and w[0]["generation"] == gen, w
+    assert w[0]["start_m"] == pytest.approx(0.15, abs=1e-6)
+    assert r.core.relocalize_generation() is None  # closed before the warning
+
+
+def test_off_the_start_with_the_start_pose_bypass_warns_nothing():
+    r = rig()
+    gen = open_generation(r)
+    r.slam.correction = (0.15, 0.0, 0.0)
     reply, _ = ask(r, "check_bypass", check="start_pose", on=True)
     assert reply["t"] == "ack"
-    r.tick()
-    stand(r, 2)
+    stand(r)
     ask(r, "relocalize_confirm", generation=gen)
-    run_until(r, lambda rec: status(r)["state"] != "waiting", 200)
+    run_until(r, lambda rec: status(r)["state"] != "waiting", 400)
     assert status(r)["state"] == "confirmed"
-    assert "start_pose" in r.loop.real_status(r.now)["bypassed"]
+    assert not [x for x in r.loop.warnings if x["kind"] == "start_off_tape"]
 
 
 def test_a_declaration_seeds_the_start_and_marks_the_session():
@@ -182,13 +193,15 @@ def test_no_emergency_while_closed_without_slam_and_the_arbiter_sees_the_stand()
     assert r.permit.state == ra.OFF and r.arbiter.mode != "STOPPED"
 
 
-def test_a_mission_off_the_start_ends_before_the_arm():
+def test_a_mission_off_the_start_arms_with_a_warning():
+    """Refusal bundle 2 (plan 1.1 #2): A's residual at the preparation is a warning; the mission arms."""
     r = rig()
     r.loop.start_rear = (0.3, 0.0, 0.0)  # the tape 0.3 m away from where the truck stands
     start_and_submit(r)
-    run_until(r, lambda rec: r.core.commands.status in ("cancelled", "failed", "done"), 400)
-    assert r.core.commands.end_reason == "not_at_start"
-    assert r.permit.state == ra.OFF
+    run_until(r, lambda rec: r.permit.state in (ra.ARMING, ra.READY, ra.DRIVING), 600)
+    assert r.permit.state in (ra.ARMING, ra.READY, ra.DRIVING), r.core.commands.end_reason
+    w = [x for x in r.loop.warnings if x["kind"] == "start_off_tape"]
+    assert len(w) == 1 and w[0]["where"] == "prepare" and w[0]["start_m"] == pytest.approx(0.3, abs=1e-6), w
 
 
 def test_a_tracker_whose_age_differs_is_refused():
@@ -279,15 +292,19 @@ def test_a_closed_hold_over_its_limit_opens_a_generation():
     assert any(e.get("reason") == "hold_too_long" for e in r.core.state.get("field_recoveries", []))
 
 
-def test_a_truck_pushed_off_the_start_after_the_arm_is_stopped_at_the_transmit_gate():
+def test_a_tape_residual_first_seen_after_the_arm_is_warned_at_the_first_drive():
+    """Refusal bundle 2 (plan 1.1 #5): the tape start moved 0.3 m while the ARM was answered -- a residual from the
+    tape only (the drift from the adopted plan's start is the operating run's recheck, plan 1.2): the first moving
+    DRIVE goes out and one start_off_tape follows it (where=first_drive, or arm when an ARM was written after)."""
     r = rig()
     start_and_submit(r)
     run_until(r, lambda rec: r.permit.state in (ra.ARMING, ra.READY), 600)
     mid = r.core.commands.mission_id
-    r.loop.start_rear = (0.3, 0.0, 0.0)  # as if the truck were pushed 0.3 m off while the ARM was answered
-    rec = run_until(r, lambda rec: rec.branch == "emergency", 200)
-    assert "not_at_start" in (rec.reason or "")
-    assert mid is not None and r.loop._moved_for != mid  # no moving DRIVE of this mission was written
+    r.loop.start_rear = (0.3, 0.0, 0.0)
+    run_until(r, lambda rec: r.loop._moved_for == mid, 400)  # noqa: SLF001
+    assert mid is not None and r.loop._moved_for == mid  # noqa: SLF001
+    w = [x for x in r.loop.warnings if x["kind"] == "start_off_tape"]
+    assert len(w) == 1 and w[0]["where"] in ("first_drive", "arm"), w
 
 
 # --- impl round 1 ---------------------------------------------------------------------------------------------------
@@ -457,7 +474,10 @@ def test_a_push_off_the_start_during_the_arm_is_stopped_before_it_reaches_the_ga
     assert mid is not None and r.permit.state == ra.LATCHED and r.loop._moved_for != mid
 
 
-def test_a_half_written_first_drive_continued_off_the_start_is_link_stuck():
+def test_a_half_written_first_drive_continued_off_the_tape_is_finished_with_a_warning():
+    """Refusal bundle 2 (plan 1.1 #5): the tape moved 0.3 m before the rest of the first moving DRIVE -- a tape
+    residual only, so the continuation goes out whole and one start_off_tape follows (the drift since the adopted
+    plan's start is the operating recheck's: test_real_loop_bundle2)."""
     r = rig()
     orig = r.loop._book
 
@@ -473,9 +493,10 @@ def test_a_half_written_first_drive_continued_off_the_start_is_link_stuck():
     mid = r.core.commands.mission_id
     r.loop.start_rear = (0.3, 0.0, 0.0)  # off the start before the rest of the frame
     r.transport.stall = False
-    rec = run_until(r, lambda rec: rec.branch == "emergency", 50)
-    assert "link_stuck" in (rec.reason or "") and r.transport.resyncs == 1, rec  # the half frame abandoned
-    assert mid is not None and r.loop._moved_for != mid
+    run_until(r, lambda rec: r.loop._moved_for == mid or rec.branch == "emergency", 50)  # noqa: SLF001
+    assert mid is not None and r.loop._moved_for == mid and r.transport.resyncs == 0  # noqa: SLF001
+    w = [x for x in r.loop.warnings if x["kind"] == "start_off_tape"]
+    assert len(w) == 1 and w[0]["where"] == "first_drive", w
 
 
 def test_the_cap_follows_the_slam_bypass_and_the_declaration():
@@ -661,9 +682,10 @@ def test_a_layer_worker_dying_before_the_close_voids_the_attempt():
     assert r.core.relocalize_generation() == gen
 
 
-def test_a_push_with_the_start_fixed_is_stopped_at_the_transmit_gate():
+def test_a_push_past_the_tape_tolerance_is_warned_at_the_first_drive():
     """The start target fixed 0.095 m behind the truck; the ARM answered 150 ms late; both encoders advance 1.5 mm
-    every 20 ms meanwhile -- the first moving DRIVE meets the gate past 0.10 m."""
+    every 20 ms meanwhile -- the first moving DRIVE meets the gate past 0.10 m from the tape: refusal bundle 2 (plan
+    1.1 #5) warns it and the DRIVE goes out (no adopted plan's start on this run to recheck against)."""
     import math as _m
 
     r = rig()
@@ -678,10 +700,11 @@ def test_a_push_with_the_start_fixed_is_stopped_at_the_transmit_gate():
         r.mcu.counts[0] += 0.0015 * cpm
         r.mcu.counts[1] += 0.0015 * cpm
         rec = r.tick()
-        if rec.branch == "emergency":
+        if rec.branch == "emergency" or r.loop._moved_for == mid:  # noqa: SLF001
             break
-    assert rec.branch == "emergency" and "not_at_start" in (rec.reason or ""), rec
-    assert r.loop._moved_for != mid
+    assert rec.branch != "emergency" and r.loop._moved_for == mid, rec  # noqa: SLF001
+    w = [x for x in r.loop.warnings if x["kind"] == "start_off_tape"]
+    assert len(w) == 1 and w[0]["where"] == "first_drive" and w[0]["start_m"] > 0.10, w
 
 
 

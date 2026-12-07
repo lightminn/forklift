@@ -24,6 +24,7 @@ import { ConfirmGate, ResultsBook, standbyText } from "./results.js";
 import { bayCheckKey, candidateAt, pickKey, placeActions, placeFromDrag, placeKey, previewKey, relocActions, relocOf } from "./reloc.js";
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
+import { caseAViewFor } from "./realpanel.js";
 import { createBenchController } from "./bench.js";
 import { noteLeaseButton, renderBench, syncBench } from "./bench_dom.js";
 
@@ -1216,6 +1217,9 @@ function frame(now) {
       // 10b-2 (Codex impl round 1 P1-2): the B confirmation's geometry and a refused plan's preview, drawn
       bConfirm: m.realPanel?.confirmRegion ? (m.session.realStatus?.b_confirm ?? null) : null,
       bPreview: m.realPanel?.confirmRegion ? (m.session.realStatus?.b_preview ?? null) : null,
+      // refusal bundle 2 (plan 4): the operating A mission's adopted path, while that mission is the active one
+      // the operating run's active mission is real_status's own (its tick state may carry none, Codex impl r1 P2-1)
+      caseAView: caseAViewFor(m.session.realStatus, m.session.realStatus?.mission?.mission_id ?? missionId()),
     },
     tok,
     m.view,

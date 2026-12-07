@@ -4,6 +4,8 @@
 
 **준비물**: 줄자(5 m 이상), 마스킹 테이프, 틀 `config/real/site/line_site_record.template.yaml`.
 
+**조사 전에 0 절(7a-3, 약 15 분)을 먼저 끝낸다.** 아래 13 분은 조사만이다.
+
 | 순서 | 할 일 | 분 |
 |---|---|---|
 | 0 | (필요할 때만) 유리·거울 면에 LiDAR 높이로 종이를 붙이고, 바닥의 팔레트를 치운다 | 0–3 |
@@ -12,6 +14,29 @@
 | 3 | 틀 복사, 두 칸 채우기 | 1 |
 | 4 | 조사 주행 | 7 |
 | | **합계** | **13 (+0–3)** |
+
+## 0. 조사보다 먼저: 7a-3 LiDAR 시각 상한 (약 15 분)
+
+계획 [`2026-12-07-7a3-bench-day.md`](2026-12-07-7a3-bench-day.md). `lidar.yaml` 이 바뀌면 그 해시에 묶인 조사 묶음이 무효가 된다. 그래서 순서는 **스캔 모드 → 7a-3 기입 → 조사**다. `python` 은 저장소 의존성이 있는 파이썬이다(노트북은 conda base).
+
+| 단계 | 어디서 | 명령 한 줄 | 통과 기준 |
+|---|---|---|---|
+| 0-0 스캔 모드 | 노트북 | `HW_DAY=<날짜> bash tools/hwday/jetson_scan_mode.sh` | `scan mode ok`. 아니면 화면 안내대로 전환하고 다시 확인한다(모드를 바꾸는 것도 `lidar.yaml` 을 바꾸므로 0-1 보다 먼저) |
+| 0-1 캡처 (100 초) | 노트북 | `HW_DAY=<날짜> bash tools/hwday/jetson_7a3.sh` | 차를 긴 벽이 1–3 m 앞이나 옆에 보이게 세운다(뒤는 안 됨). 화면 신호대로 손으로 돌린다: 20 초 정지 → (왼쪽 30° 3 초, 5 초 정지, 오른쪽으로 되돌림 3 초, 5 초 정지) × 4 → 끝까지 정지. 스크립트가 `forklift-scan` 서비스를 멈췄다가 끝에 다시 켠다(같은 장치 링크 `station.yaml` 의 `lidar_device` 를 쓴다) |
+| 0-2 판정 | 0-1 의 마지막 출력 | — | `rx: ok`(넘친 줄 0, `E` 줄 있음, 단위 1000 개 이상) · `shift: ok`(정지 10 초 이상, 양쪽 회전 각 5 초 이상, 벽 80 % 이상, gain 0.8–1.2) · `propose: ok`(`bound_ms` 11 이하; 자이로 자신의 지연은 총괄 가정 5 ms 로 들어간다) |
+| 0-3 결정 | 총괄 | — | 기입할 값(ms)과 `decision_id` |
+| 0-4 근거 문서 | 노트북 | `cp <캡처>/basis_draft.md docs/validation/<날짜>-7a3-a2m12-timing.md` | 문서 끝 Decision 두 줄을 채우고, 원자료 세 파일은 `gdrive:forklift-archive/` 에 올려 보관명을 적는다 |
+| 0-5 기입 | 노트북 | `PYTHONPATH=src python tools/lidar_timing_bench.py write --bound-ms <값> --decision-id <id> --basis-doc docs/validation/<날짜>-7a3-a2m12-timing.md --scans <캡처>/scans.scan.jsonl` | `"verdict": "ok"`(캡처의 모든 프레임이 상한을 받고, 95 % 이상이 상한을 양 끝에 더해도 `scan_period_s` 안). `sha256_after` 를 적어 둔다 |
+| 0-6 반영 | 노트북 | `git switch -c hwday/7a3-<날짜>` → 두 파일을 하나씩 `git add` → 커밋·push·PR·머지 → `bash tools/hwday/sync_main.sh` → `HW_DAY=<날짜> bash tools/hwday/jetson_prep.sh` | Jetson 의 `sha256sum ~/forklift/config/real/lidar.yaml` 이 0-5 의 `sha256_after` 와 같다 |
+
+`<캡처>` 는 0-1 이 마지막 줄에 알려 주는 `data/a2m12_check/7a3_<날짜>_<시각>` 이다. 안 될 때:
+
+- `shift` 의 `turn_pos_s`·`turn_neg_s`: 회전이 작거나 빨랐다. 0-1 을 다시 한다.
+- `wall_share`·`wall directions`: 벽이 뒤에 있거나 6 m 보다 멀다. 차를 돌려 세우고 0-1 을 다시 한다.
+- `rx` 의 `queue_full_lines`·`no_end_line`: 0-1 을 한 번 더 한다. 또 나오면 총괄에 알린다.
+- `rx` 의 `no_end_line` 은 0-1 이 이미 실패로 끝낸다(드라이버를 SIGINT 로 끝낸 뒤 `E` 줄을 기다린다).
+- `shift` 의 `tau_not_stationary`: 캡처 동안 지연이 2 ms 넘게 움직였다. 0-1 을 한 번 더 한다. 또 나오면 총괄에 알린다.
+- `over_budget`: 기입하지 않고 **조사도 멈춘다.** 총괄이 예산을 실측 스캔 폭으로 다시 정하면(그때 `propose`·`write` 에 `--budget-ms <값>`), 아니면 A·C 를 다시 정한 뒤에 조사한다(7a-3 계획 9). 나중에 기입하면 `lidar.yaml` 해시가 바뀌어 그 조사 묶음을 다시 만들어야 하기 때문이다.
 
 ## 1. 시작 T 와 기준선 (3 분)
 

@@ -142,10 +142,15 @@ def test_todays_settings_are_refused_with_their_reasons():
     out = rp.operating_preconditions(f)
     assert out and "precondition:unlock_incomplete" not in out  # U3e-2: what refuses is S10's own judgement
     for reason in ("precondition:C1:board:no_state", "precondition:C5:lidar:first_beam_err_s",
-                   "precondition:C5:lidar:mount_unmeasured", "precondition:C2:s5_safety:unset",
-                   "precondition:C11:lift:unset", "precondition:C12:vehicle:wheel_radius:unmeasured",
+                   "precondition:C2:s5_safety:unset", "precondition:C11:lift:unset",
                    "precondition:C13:watch:current:unmeasured"):
         assert reason in out
+    # refusal bundle 2: the mount and the C12 accuracy keys run on nominal values with a warning
+    assert "precondition:C5:lidar:mount_unmeasured" not in out
+    assert "precondition:C12:vehicle:wheel_radius:unmeasured" not in out
+    lines = [w["line"] for w in rp.operating_warnings(f)]
+    assert "precondition:C5:lidar:mount_unmeasured" in lines
+    assert "precondition:C12:vehicle:wheel_radius:unmeasured" in lines
     # the teleop bridge's own values are not S10's
     assert not any("teleop_speed_limit" in r or ":watch:tilt:" in r for r in out)
 
@@ -483,12 +488,12 @@ def test_a_whole_range_self_locking_document_replaces_the_worst_height_row(site)
 def test_an_unmeasured_value_needs_a_lead_exception(site):
     veh = site.root / "config/real/vehicle.yaml"
     d = yaml.safe_load(veh.read_text())
-    d["wheel_radius"]["provenance"]["measured"] = False
+    d["encoder_jump_limit"]["left"]["provenance"]["measured"] = False  # a stop-side value (bundle 2 keeps it)
     veh.write_text(yaml.safe_dump(d, sort_keys=False))
     rec = site.full_record()  # the vehicle hash moved: the record rebuilt on the new stop files
     site.write_record(rec)
-    assert "precondition:C12:vehicle:wheel_radius:unmeasured" in rp.operating_preconditions(site.facts())
-    rec["config_exceptions"] = [{"file": "vehicle", "key": "wheel_radius", "decision_id": "D-3"}]
+    assert "precondition:C12:vehicle:encoder_jump_limit.left:unmeasured" in rp.operating_preconditions(site.facts())
+    rec["config_exceptions"] = [{"file": "vehicle", "key": "encoder_jump_limit.left", "decision_id": "D-3"}]
     site.write_record(rec)
     assert rp.operating_preconditions(site.facts()) == []
 
@@ -549,10 +554,11 @@ def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
                                         "precondition:C13:budget:overdue_end:unmeasured",
                                         "precondition:C12:vehicle:encoder_jump_limit.right:unmeasured"}
     assert set(after) <= set(before) and len(before) - len(after) == 3 and len(after) == len(set(after))
-    # today's defaults (2026-12-07): 33 -> 30 -- the wheel_feedforward field (kff, unmeasured until the floor row of
-    # the hardware day) adds one; a later filled item lowers both and updates these two numbers
+    # today's defaults (2026-12-02): 32 -> 29; a later filled item lowers both and updates these two numbers. Refusal
+    # bundle 2 (2026-12-07): the mount and the six C12 accuracy keys became warnings, 7 fewer on both sides. The
+    # wheel_feedforward field (2026-12-07, kff, unmeasured until the hardware day's floor row) adds one
     assert "precondition:C12:vehicle:wheel_feedforward:unmeasured" in after
-    assert (len(before), len(after)) == (33, 30), (len(before), len(after))
+    assert (len(before), len(after)) == (26, 23), (len(before), len(after))
     assert "precondition:C13:budget:latency_budget:unmeasured" in after  # the budget itself still waits for S5
 
 
@@ -560,7 +566,6 @@ def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
     (lambda l: l["timing"].update(basis=None), "precondition:C5:lidar:basis"),
     (lambda l: l["timing"].update(applies_to=None), "precondition:C5:lidar:applies_to"),
     (lambda l: l["timing"].update(basis_doc="docs/none.md"), "precondition:C5:lidar:basis_doc"),
-    (lambda l: l["mount"].update(measured=False), "precondition:C5:lidar:mount_unmeasured"),
 ])
 def test_scan_qualification_is_read_from_lidar_yaml(site, change, reason):
     p = site.root / "config/real/lidar.yaml"
@@ -874,3 +879,92 @@ def test_the_judgement_reads_the_vehicle_and_its_chassis_files_once_each(site, m
     monkeypatch.setattr(P, "read_text", read_text)
     site.facts()
     assert counts == {"vehicle.yaml": 1, "parameters.yaml": 1, "forklift.urdf": 1}, counts
+
+
+# --- refusal bundle 2 (docs/plans/2026-12-07-refusal-bundle2-start-placement.md 1.4): nominal values with warnings ---
+ACCURACY_KEYS = ("wheel_counts.left", "wheel_counts.right", "wheel_radius", "steering_map", "wheel_rate_limit",
+                 "steering_control")
+
+
+def _vehicle_unmeasured(site, keys):
+    veh = site.root / "config/real/vehicle.yaml"
+    d = yaml.safe_load(veh.read_text())
+    for key in keys:
+        node = d
+        for part in key.split("."):
+            node = node[part]
+        node["provenance"]["measured"] = False
+    veh.write_text(yaml.safe_dump(d, sort_keys=False))
+    site.write_record(site.full_record())  # the vehicle hash moved: the record rebuilt on the new stop files
+
+
+def test_the_c12_accuracy_keys_unmeasured_are_warnings_not_refusals(site):
+    _vehicle_unmeasured(site, ACCURACY_KEYS)
+    f = site.facts()
+    assert rp.operating_preconditions(f) == []
+    warns = rp.operating_warnings(f)
+    assert [(w["precondition"], w["file"], w["key"]) for w in warns] == [("C12", "vehicle", k) for k in ACCURACY_KEYS]
+    assert all(w["line"] == f"precondition:C12:vehicle:{w['key']}:unmeasured" for w in warns)
+
+
+def test_a_lead_exception_leaves_no_warning_either(site):
+    _vehicle_unmeasured(site, ["wheel_radius"])
+    rec = site.full_record()
+    rec["config_exceptions"] = [{"file": "vehicle", "key": "wheel_radius", "decision_id": "D-3"}]
+    site.write_record(rec)
+    f = site.facts()
+    assert rp.operating_preconditions(f) == [] and rp.operating_warnings(f) == []
+
+
+def test_a_stop_side_vehicle_key_unmeasured_stays_refused(site):
+    _vehicle_unmeasured(site, ["encoder_jump_limit.right"])
+    f = site.facts()
+    assert rp.operating_preconditions(f) == ["precondition:C12:vehicle:encoder_jump_limit.right:unmeasured"]
+    assert rp.operating_warnings(f) == []
+
+
+def test_a_missing_or_null_accuracy_provenance_stays_refused(site):
+    """Plan 1.4 (Codex plan round 1 P2-6): only a schema-valid ``measured: false`` is warned."""
+    veh = site.root / "config/real/vehicle.yaml"
+    d = yaml.safe_load(veh.read_text())
+    d["wheel_radius"]["provenance"] = None
+    veh.write_text(yaml.safe_dump(d, sort_keys=False))
+    site.write_record(site.full_record())
+    f = site.facts()
+    assert "precondition:C12:vehicle:wheel_radius:unmeasured" in rp.operating_preconditions(f)
+    assert rp.operating_warnings(f) == []
+
+
+def test_the_mount_unmeasured_is_a_warning(site):
+    p = site.root / "config/real/lidar.yaml"
+    d = yaml.safe_load(p.read_text())
+    d["mount"]["measured"] = False
+    p.write_text(yaml.safe_dump(d, sort_keys=False))
+    site.write_record(site.full_record())  # lidar.yaml's hash is bound by the scan items
+    f = site.facts()
+    assert rp.operating_preconditions(f) == []
+    assert rp.operating_warnings(f) == [{"precondition": "C5", "file": "lidar", "key": "mount",
+                                         "line": "precondition:C5:lidar:mount_unmeasured"}]
+
+
+def test_everything_measured_warns_nothing(site):
+    assert rp.operating_warnings(site.facts()) == []
+
+
+def test_the_start_screen_lines_are_read_before_the_board(site):
+    """Refusal bundle 2 (plan 2.2 path 2, Codex impl r1 P2-3): the nominal-value lines come from the run's files with
+    no board fact, so the CLI prints them before the device is opened; an unreadable file gives none."""
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    _vehicle_unmeasured(site, ["wheel_radius", "wheel_counts.left"])
+    pa = site.paths()
+    paths = SimpleNamespace(preconditions=pa["record_path"], lidar_config=pa["lidar_path"], imu_config=pa["imu_path"],
+                            settings=pa["settings_path"], s10a=pa["s10a_path"], layer=pa["layer_path"],
+                            budget=pa["budget_path"], vehicle=pa["vehicle_path"], watch=pa["watch_path"])
+    assert rr.precondition_warning_lines(SimpleNamespace(paths=paths)) == [
+        "precondition_warning:C12:vehicle:wheel_counts.left", "precondition_warning:C12:vehicle:wheel_radius"]
+    paths.vehicle = site.root / "missing.yaml"
+    assert rr.precondition_warning_lines(SimpleNamespace(paths=paths)) == []
+    assert rr.precondition_warning_lines(SimpleNamespace(paths=None)) == []

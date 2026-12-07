@@ -331,6 +331,14 @@ def _typed_truth(answer) -> dict | None:
     return truth
 
 
+def _prompt(msg: str) -> str:
+    """``input`` that ends its line when the answer is piped (a terminal echoes the typed Enter itself)."""
+    text = input(msg)
+    if not sys.stdin.isatty():
+        print(flush=True)
+    return text
+
+
 def _ask_pose(prompt, msg: str) -> dict | None:
     while True:
         try:
@@ -498,6 +506,29 @@ def _mount(args):
     return None if args.mount_xyz is None else {"xyz_m": args.mount_xyz, "rpy_rad": args.mount_rpy}
 
 
+OPTICAL_TO_BODY = np.array(((0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)))  # recognition_rejudge's: x right, y down
+
+
+def mount_from_depth(path: Path) -> tuple[list, list, bool, str]:
+    """``--mount-from``: (xyz m, roll-pitch-yaw rad, rides_lift, serial) of base_link from the camera body out of the
+    measured ``mount.base_from_optical`` in a depth.yaml (``real_calibrate.py camera-mount``), so the field types no
+    numbers. The inverse of recognition_rejudge's ``R(rpy) @ OPTICAL_TO_BODY`` (rpy about fixed x, y, z). Refused unless
+    measured with the serial of the camera it was measured on (``mount.record.serial``): the capture opens that one."""
+    import yaml
+
+    mount = (yaml.safe_load(Path(path).read_text()) or {}).get("mount") or {}
+    if mount.get("measured") is not True or mount.get("base_from_optical") is None:
+        raise ValueError(f"{path}: the mount is not measured -- run tools/real_calibrate.py camera-mount first")
+    serial = (mount.get("record") or {}).get("serial")
+    if not serial:
+        raise ValueError(f"{path}: the measured mount names no camera (mount.record.serial) -- run camera-mount again")
+    t = np.asarray(mount["base_from_optical"], float).reshape(4, 4)
+    r = t[:3, :3] @ OPTICAL_TO_BODY.T
+    rpy = [math.atan2(r[2, 1], r[2, 2]), -math.asin(max(-1.0, min(1.0, r[2, 0]))), math.atan2(r[1, 0], r[0, 0])]
+    return ([round(float(v), 6) for v in t[:3, 3]], [round(v, 6) for v in rpy], bool(mount.get("rides_lift")),
+            str(serial))
+
+
 def capture(args, rs=None) -> None:
     with open_camera(args, args.width, args.height, rs=rs) as (grab, device):
         frames = grab(args.frames)
@@ -533,7 +564,7 @@ def capture_cells(args) -> None:
         with open_camera(args, w, h) as (grab, device):
             saved = run_cells(cells, grab, args.out, device, frames=args.frames,
                               distance_method=args.distance_method, mount=_mount(args), warmup_s=args.warmup_s,
-                              prompt=input, head=head)
+                              prompt=_prompt, head=head)
         print(json.dumps({"profile": f"{w}x{h}", "saved": [str(p) for p in saved]}))
 
 
@@ -569,11 +600,26 @@ def main(argv=None):
                    help="base_link from the camera body, radians (camera-mount)")
     p.add_argument("--truth", type=float, nargs=3, metavar=("X", "Y", "YAW_DEG"),
                    help="the pallet front centre in base_link by tape")
+    p.add_argument("--mount-from", type=Path, default=None, metavar="DEPTH_YAML",
+                   help="the mount out of a depth.yaml's measured camera-mount (instead of --mount-xyz/--mount-rpy)")
     args = p.parse_args(argv)
     if args.frames < 1:
         p.error("--frames must be at least 1")
     if (args.mount_xyz is None) != (args.mount_rpy is None):
         p.error("--mount-xyz and --mount-rpy go together")
+    if args.mount_from is not None:
+        if args.mount_xyz is not None:
+            p.error("--mount-from or --mount-xyz/--mount-rpy, not both")
+        try:
+            args.mount_xyz, args.mount_rpy, rides, serial = mount_from_depth(args.mount_from)
+        except (OSError, ValueError, KeyError) as exc:
+            p.error(str(exc))
+        if args.serial is not None and args.serial != serial:
+            p.error(f"--serial {args.serial} is not the camera the mount was measured on ({serial})")
+        args.serial = serial  # opening any other camera is refused before it warms up
+        print(f"mount from {args.mount_from} (camera {serial}): xyz {args.mount_xyz} rpy {args.mount_rpy}"
+              + (" -- the camera rides the lift: keep the lift where camera-mount measured it" if rides else ""),
+              flush=True)
     if args.cells is not None:
         if any(v is not None for v in (args.label, args.distance_m, args.surface, args.truth, args.roi)):
             p.error("--cells takes label, distance, surface, truth and roi from the cell list")
