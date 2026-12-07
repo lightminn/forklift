@@ -25,6 +25,7 @@ import numpy as np
 from forklift_core.live.loaded_stop import LoadedStopWatch, sent_of
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
+from forklift_core.live import real_slam_end
 from forklift_core.live.real_hold import HoldAllowance
 from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_step
 from forklift_core.live.output_book import Frame, OutputBook
@@ -396,6 +397,8 @@ class RealLoop:
         # no source called) with the DISARMs written in it, an event sink for the run's record (never blocks)
         self.scan_feed, self.events = scan_feed, events
         self.fatal_source: str | None = None
+        self._fatal_exc = None  # refusal bundle 1 (plan 2.6): the first fatal cause's exception, for its class
+        self._restored_open = False  # a field recovery restored from an open record of an earlier claim
         self.closing = False
         self.closing_started_ns: int | None = None
         self.closing_disarms: list = []  # (boot, seq, written_ns) of each DISARM written whole while closing
@@ -618,6 +621,8 @@ class RealLoop:
         # (the transition, the recognition write gate, the readiness, the SLAM pose read) -- the end is classified
         # by it; and the retry record's still span (every STATE, as the B handoff's)
         self._c_hold_seen = None
+        self._hold_warned: set = set()  # refusal bundle 1 (plan 2.3): holds already warned
+        self._hold_seen = self._allowance_seen = None
         self._c_retry_span: dict | None = None
         # 10b-2 (plan decision 2): a B/C mission's first moving DRIVE until a STATE proves it applied, the per-write
         # refusal latched for its mission, and the B end kept until the DISARM and the hold release (the handoff)
@@ -657,7 +662,7 @@ class RealLoop:
             if ra.latches(record_) or why is None:
                 why = record_ or why
         if why is not None and str(why).endswith("slam:hold_too_long"):
-            self._c_hold_mark("readiness", why)
+            self._hold_expired("readiness", why)
         if why is not None and ra.latches(why):
             # 6a-2b (impl round 4): a latching reason with the instant its evidence was judged at
             self._emit({"t": "cause", "ns": int(now_ns), "why": why, "where": "ready"})
@@ -680,6 +685,7 @@ class RealLoop:
                 opened = held.opened or {}
                 cid = core.restore_field_recovery(t, mission_id=opened.get("mission_id"),
                                                   pallet_id=opened.get("pallet_id"))
+                self._restored_open = True
                 self.recovery_ids[cid] = held.recovery_id
                 self._emit({"t": "recovery_record", "event": "restored", "recovery_id": held.recovery_id,
                             "field_recovery": cid})
@@ -1560,9 +1566,15 @@ class RealLoop:
         """Transport plan PR-a 5: the hold's travel limit now -- ``HOLD_MAX_M``, or this hold's extract allowance. The
         tracker (``slam_rear``), the readiness's SLAM view and the loop's three hold checks all read this one value."""
         key = self._hold_key()
+        if self.hold_allowance.key is not None:
+            # refusal bundle 1 (plan 2.3): the allowance as it was before a stop or a release discards it
+            self._allowance_seen = (self.hold_allowance.key, self.hold_allowance.value)
         if self.outputs_closed or (self.hold_allowance.key is not None and key != self.hold_allowance.key):
             self.hold_allowance.discard()  # closed outputs, a release, another mission or a new hold end it
-        return self.hold_allowance.limit(key)
+        limit = self.hold_allowance.limit(key)
+        if key is not None:
+            self._hold_seen = (key, float(limit))
+        return limit
 
     def _hold_extract_grant(self, t: float) -> None:
         """At the extract's first tick under a hold: h0 (the hold's travel so far) and the extract path's length give
@@ -1715,6 +1727,11 @@ class RealLoop:
         self.relocalize_status.update(state=state, reason=reason)
         self.reloc_events.append({"t": float(t), "event": state, "reason": reason, "attempt": a["attempt"],
                                   "kind": a["kind"]})
+        # refusal bundle 1 (plan 2.5): the void stays; the operator's next declaration is the retry
+        if reason == "relocalize_voided:seed:seed_moved":
+            self.warn(t, "seed_moved", {"attempt": a["attempt"], "declaration": a["kind"]}, key=a["attempt"])
+        elif reason == "relocalize_moved":
+            self.warn(t, "relocalize_moved", {"attempt": a["attempt"], "declaration": a["kind"]}, key=a["attempt"])
 
     def _hil_watch(self):
         """PR 7 7r plan 3: ``(held, round)`` of the HIL check now -- the round raised at every loss and every boot
@@ -1997,7 +2014,7 @@ class RealLoop:
             # Codex 10b-2 impl round 1 P2-2: the SLAM hold on every ARM and moving piece, whatever the slam bypass
             sl_ = self.evidence.slam(int(self.clock()))
             if sl_.mode == "holding" and sl_.hold_travel_m > self.hold_limit_now():
-                self._c_hold_mark("rec_write", "rec_write:hold_expired")
+                self._hold_expired("rec_write", "rec_write:hold_expired")
                 self._rec_write_latch = (mid, "rec_write:hold_expired")
                 return "rec_write:hold_expired", "alarm"
         fd = self._first_drive
@@ -2170,7 +2187,7 @@ class RealLoop:
         if self.core.slam is not None:
             sl = self.evidence.slam(ns)
             if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
-                self._c_hold_mark("rec_write", "rec_write:hold_expired")
+                self._hold_expired("rec_write", "rec_write:hold_expired")
                 return "rec_write:hold_expired"  # whatever the slam bypass
         reg = rec_.registration
         if reg is None or reg.pallet_id != fz.pallet_id or reg.register_serial != fz.register_serial:
@@ -2603,6 +2620,8 @@ class RealLoop:
                                 "generation": a["generation"], "attempt": a["attempt"], "epoch": a["seed_epoch"],
                                 "seed_id": a.get("seed_id"), "since": float(t)}
             self.reloc_events.append({"t": float(t), "event": "manual_only", **self.manual_only})
+            # refusal bundle 1 (plan 2.2): kept for the session -- the line says to end it and start again
+            self.warn(t, "slam_not_localized", {"seed_id": a.get("seed_id"), "attempt": a["attempt"]})
         self._attempt_end(t, "confirmed" if a["kind"] == "confirm" else "declared", None)
 
     def _f1_judge(self, t: float, a: dict) -> None:
@@ -2663,7 +2682,7 @@ class RealLoop:
                     try:
                         self.on_first_bounded_state(int(rx_ns))
                     except Exception as exc:  # noqa: BLE001 -- the run ends on it
-                        self.fatal_source = self.fatal_source or f"anchor:{type(exc).__name__}:{exc}"
+                        self.mark_fatal(f"anchor:{type(exc).__name__}:{exc}", exc)
             if len(self._sample_delay) > 4 * SAMPLES_KEPT:
                 for key in list(self._sample_delay)[: len(self._sample_delay) - 2 * SAMPLES_KEPT]:
                     self._sample_delay.pop(key, None)
@@ -2942,7 +2961,7 @@ class RealLoop:
         record["hold"] = {"mode": sl.mode, "travel_m": float(sl.hold_travel_m), "limit_m": float(self.hold_limit_now())}
         if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
             record["why"] = "hold_expired_before_insert"
-            self._c_hold_mark("transition", record["why"])
+            self._hold_expired("transition", record["why"])
             return record["why"]
         region = reg.extra["c_region"]
         spec = rec_.s.spec
@@ -3496,7 +3515,7 @@ class RealLoop:
         except Exception as exc:  # noqa: BLE001 -- any failure before the output is the emergency branch
             rec.branch, rec.reason = "emergency", f"exception:{type(exc).__name__}:{exc}"
             if type(exc).__name__ == "LocalizationStale" and "while holding" in str(exc):
-                self._c_hold_mark("slam_rear", rec.reason)  # 10b-3b-3: the hold raised inside slam_rear()
+                self._hold_expired("slam_rear", rec.reason)  # 10b-3b-3: the hold raised inside slam_rear()
             self._emergency(now_ns, rec.reason)
             self._settle_exception(now_ns, t, rec.reason)
         if self.inside_free is not None:
@@ -3595,14 +3614,14 @@ class RealLoop:
             try:
                 self.scan_events(now_ns)
             except Exception as exc:  # noqa: BLE001 -- a source's error ends the run (the run reads fatal_source)
-                self.fatal_source = self.fatal_source or f"scan:{type(exc).__name__}:{exc}"
+                self.mark_fatal(f"scan:{type(exc).__name__}:{exc}", exc)
         self._odometry_head(now_ns, t)  # before any early return: a break's lock is never skipped (round 2 P1-3)
         self._sync_relocalization(now_ns, t)  # 5c-2 (6, 1): a reboot's or a break's generation
         if self.scan_feed is not None and self.fatal_source is None:
             try:
                 self.scan_feed(now_ns)  # 6a-2b (design 10.1): after the STATE, the reboot and the odometry
             except Exception as exc:  # noqa: BLE001 -- a source's error ends the run (the run reads fatal_source)
-                self.fatal_source = self.fatal_source or f"scan:{type(exc).__name__}:{exc}"
+                self.mark_fatal(f"scan:{type(exc).__name__}:{exc}", exc)
         if self.fatal_source is not None:
             rec.branch, rec.reason = "emergency", f"source_fatal:{self.fatal_source}"
             self._emergency(now_ns, rec.reason)
@@ -4208,6 +4227,28 @@ class RealLoop:
         return (seen is not None and seen["mission_id"] == cmds.mission_id and cmds.status == "cancelled"
                 and cmds.end_reason == "hold_expired_before_insert")
 
+    def _hold_expired(self, where: str, reason) -> None:
+        """Refusal bundle 1 (plan 2.3): a hold's travel past its limit, on any of its expiry paths -- C's in-place
+        retry mark first, then one warning row per hold (by the hold's key, not the mission: the collection keeps it
+        to one) with the travel, the limit in force and the extract allowance as it was before a stop discarded it.
+        The latch, the re-registration and C's retry stay as they were."""
+        self._c_hold_mark(where, reason)
+        key = self._hold_key()
+        seen = getattr(self, "_hold_seen", None)
+        if key is None and seen is not None:
+            key = seen[0]  # the hold just released by the stop: its last key
+        if key is None or key in self._hold_warned:
+            return
+        self._hold_warned.add(key)
+        tr = self._tracker()
+        allowance = getattr(self, "_allowance_seen", None)
+        limit = seen[1] if seen is not None and seen[0] == key else float(self.hold_allowance.base_m)
+        self.warn(self._t(int(self.clock())), "slam_hold_too_long", {
+            "where": str(where), "reason": str(reason), "hold_key": repr(key),
+            "travel_m": None if tr is None else float(getattr(tr, "hold_travel_m", 0.0)), "limit_m": limit,
+            "allowance_m": allowance[1] if allowance is not None and allowance[0] == key else None},
+            key=("hold", repr(key)))
+
     def _c_hold_mark(self, where: str, reason) -> None:
         """10b-3b-3: the running C mission's hold expiry while its cargo is free (before the transition), once."""
         cmds, cargo = self.core.commands, self.core.cargo
@@ -4382,6 +4423,7 @@ class RealLoop:
             sl_ = self.evidence.slam(now_ns)
             if sl_.mode == "holding" and sl_.hold_travel_m > self.hold_limit_now() \
                     and core.relocalize_generation() is None:
+                self._hold_expired("closed_outputs", "hold_too_long")
                 core.require_relocalization(t, "hold_too_long")
             self._sync_relocalization(now_ns, t)
         lift_ = self._measured_lift()
@@ -4491,6 +4533,7 @@ class RealLoop:
             if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
                 # a deferred release re-checks the hold's travel each tick, not only at the collection (Codex 4c impl
                 # P1-10): too long a hold is not released -- a relocalization instead
+                self._hold_expired("deferred_release", "hold_too_long")
                 core.require_relocalization(t, "hold_too_long")
                 self._sync_relocalization(now_ns, t)  # 5c-2 (6, 1)
         gate_ = core.release_gate(t, rear)
@@ -5135,6 +5178,35 @@ class RealLoop:
         for row in getattr(lay, "take_inside_free_events", lambda: [])():
             self._emit(row)  # PR-c1 C5: each placed scan's inside-body verdict, kept with the scan in the record
 
+    def mark_fatal(self, why: str, exc=None) -> None:
+        """A source's fatal error: the first one is the run's end cause (``fatal_source``), kept with its exception so
+        the end can say whether it was SLAM's link or integrity (refusal bundle 1, plan 2.6)."""
+        if self.fatal_source is None:
+            self.fatal_source, self._fatal_exc = str(why), exc
+
+    def slam_end_fields(self, now_ns: int) -> dict | None:
+        """Plan 2.6: the run's SLAM end -- the classified cause and the evidence the console's teleop line needs (the
+        device's release is the runner's, added by ``final_verdict``) -- or None when the run did not end on SLAM."""
+        got = real_slam_end.classify(self.fatal_source, self._fatal_exc)
+        if got is None:
+            return None
+        core = self.core
+        try:
+            disarmed = bool(self._disarm_confirmed(now_ns))
+        except Exception:  # noqa: BLE001 -- unknown is no evidence
+            disarmed = None
+        try:
+            sf = core.cargo.safety_fields()
+            fork, loaded = bool(sf["fork_in_pocket"]["value"]), bool(sf["load"]["loaded"])
+        except Exception:  # noqa: BLE001
+            fork = loaded = None
+        ir = self._insert_record
+        return {**got, "evidence": {
+            "disarm_confirmed": disarmed, "field_recovery_open": core.field_recovery is not None,
+            "insert_record": None if ir is None else {"state": ir.get("state")},
+            "restored_open": bool(self._restored_open and core.field_recovery is not None),
+            "fork_in_pocket": fork, "loaded": loaded}}
+
     def warn(self, t: float, kind: str, values: dict, key=None) -> None:
         """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes
         on or ends by its own rule): one record row and the status's last few, once per (mission, kind, key)."""
@@ -5206,6 +5278,7 @@ class RealLoop:
             return "relocalize"  # 10b-3b-3 (Codex plan r1 P2-2): by the end's cause, not the hold read again now
         sl = self.evidence.slam(now_ns)
         if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
+            self._hold_expired("collection", "hold_too_long")
             return "relocalize"
         fresh = sl.pose_reply_ns is not None and now_ns - sl.pose_reply_ns <= ra.SLAM_MAX_AGE_S * 1e9
         return bool(fresh and self.odom_continuous and self.core.slam.get("stop_now"))

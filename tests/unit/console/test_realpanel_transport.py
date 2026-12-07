@@ -54,6 +54,11 @@ out.teleop = [ended(ONP, true, "closed"), ended(ONP, true, "durable"), ended(ONP
               ended(ONP, true, "closed", {inside_free_unapproved: ["loaded"]}),
               ended(ONP, true, "closed", {inside_free_unapproved: []}),
               ended(ONP, true, "closed", {record_complete: false, exit: 3, verdict: "record_incomplete"})];
+out.slam = [P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "source_fatal:slam_stale_timeout",
+                         slam_end: {reason: "slam_stale_timeout", class: "link", line: "SLAM 연결 끊김 -- x"}}),
+            P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal", slam_end: null})];
+out.slamWarn = P.runWarningRows({warnings: [{kind: "slam_hold_too_long", travel_m: 1.234, limit_m: 1.0},
+  {kind: "seed_moved"}, {kind: "relocalize_moved"}, {kind: "slam_not_localized"}]}).map((r) => r.text);
 console.log(JSON.stringify(out));
 """
 
@@ -104,3 +109,15 @@ def test_the_transport_texts(tmp_path):
     assert "장치 해제 안 됨" in kept and "삽입 기록 열림" in kept
     ok, rec, not_done, nothing = out["final"]
     assert "0" in ok and "기록" in rec and "3" in rec and "deadline" in not_done and nothing == ""
+
+
+def test_bundle1_the_slam_end_line_and_the_slam_warning_rows(tmp_path):
+    script = tmp_path / "d.mjs"
+    script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
+    out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    shown, plain = out["slam"]
+    assert "slam_stale_timeout · SLAM 연결 끊김 -- x" in shown and "SLAM" not in plain
+    hold, moved, stand, lost = out["slamWarn"]
+    assert "1.23 m" in hold and "1.00 m" in hold
+    assert "다시 선언" in moved and "다시 선언" in stand and "정지 확인" in stand
+    assert "세션을 끝내고" in lost and "경고:" not in " ".join(out["slamWarn"])

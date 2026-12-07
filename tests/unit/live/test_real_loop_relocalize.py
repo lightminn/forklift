@@ -797,3 +797,22 @@ def test_a_stale_link_at_the_close_voids_the_attempt():
     r.tick_cost_ns = 0
     assert status(r)["state"] == "refused" and status(r)["reason"] == "relocalize_voided:link"
     assert r.core.relocalize_generation() == gen
+
+
+def test_bundle1_a_hold_over_its_limit_warns_once_per_hold_with_travel_and_limit():
+    """Refusal bundle 1 (plan 2.3): the generation opens as before, with one warning row per hold key (travel, the
+    limit in force); a second expiry path of the same hold, or the same hold under another mission id, adds none."""
+    r = rig()
+    stand(r)
+    x, y, yaw = r.odom_base()
+    r.tracker.hold(odom_from_base=(x - ra.HOLD_MAX_M - 0.1, y, yaw))
+    r.tick()
+    assert r.core.relocalize_generation() is not None
+    rows = [w for w in r.loop.warnings if w["kind"] == "slam_hold_too_long"]
+    assert len(rows) == 1, rows
+    assert rows[0]["where"] == "closed_outputs" and rows[0]["travel_m"] > ra.HOLD_MAX_M
+    assert rows[0]["limit_m"] == ra.HOLD_MAX_M and rows[0]["allowance_m"] is None
+    r.loop._hold_expired("collection", "hold_too_long")
+    r.core.commands.mission_id = "another"  # the collection's next mission id: still the same hold
+    r.loop._hold_expired("collection", "hold_too_long")
+    assert [w["kind"] for w in r.loop.warnings].count("slam_hold_too_long") == 1

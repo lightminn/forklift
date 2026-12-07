@@ -640,6 +640,10 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         loop = run.loop
         ir = getattr(loop, "_insert_record", None)
         end["insert_record"] = None if ir is None else {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}
+        try:  # refusal bundle 1 (plan 2.6): the SLAM end's class and the teleop line's evidence
+            end["slam_end"] = loop.slam_end_fields(time.monotonic_ns())
+        except Exception as err:  # noqa: BLE001 -- no SLAM end is no teleop line
+            end.setdefault("end_fields_error", f"slam_end:{type(err).__name__}:{err}")
         return rr.operating_verdict(end, closing, reason, list(loop.session.results), mode=resolved_mode(args),
                                     insert_record=ir, closes_under_way=loop.closes_under_way())
     except Exception as err:  # noqa: BLE001 -- no verdict is no clean run
