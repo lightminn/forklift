@@ -80,6 +80,12 @@ NOT_C12_C13 = {("vehicle", "teleop_speed_limit"), ("watch", "tilt"), ("watch", "
 # approved phase exception leaves floor_phase unmeasured by design, and the lift's operating gate is L3's
 # lift_not_operating (plan 4) -- L1 does not change the lift's control
 NOT_C12_C13_PREFIX = {("vehicle", "lift.")}
+# refusal bundle 2 (docs/plans/2026-12-07-refusal-bundle2-start-placement.md 1.4; user decision 2026-12-05): vehicle
+# accuracy values whose schema-valid ``measured: false`` runs on the written nominal value with a warning
+# (``operating_warnings``) instead of a refusal -- the stop-side ones (encoder_jump_limit.*) and every C13 value stay
+# refusals, and a deleted or null provenance stays ``unmeasured`` / ``provenance_missing``
+NOMINAL_WARN = frozenset(("vehicle", k) for k in ("wheel_counts.left", "wheel_counts.right", "wheel_radius",
+                                                  "steering_map", "wheel_rate_limit", "steering_control"))
 # entries that must carry a provenance at all (a deleted or null provenance is not a pass)
 REQUIRED_PROVENANCE = {
     "vehicle": ("wheel_counts.left", "wheel_counts.right", "wheel_radius", "steering_map", "wheel_rate_limit",
@@ -518,23 +524,49 @@ def _c5_scan(f: Facts) -> list:
         out.append("precondition:C5:lidar:applies_to")
     if t.get("basis") is not None and not _inside_repo(f, t.get("basis_doc")):
         out.append("precondition:C5:lidar:basis_doc")
+    # refusal bundle 2: an unmeasured mount is ``operating_warnings``'s (the nominal mount the layer already uses)
+    return out
+
+
+def _exceptions(f: Facts) -> set:
+    """The lead exceptions as (file, key): a blank decision_id is none (Codex U3e-1 implementation round 1 P2-5)."""
+    return {(e["file"], e["key"]) for e in (f.record or {}).get("config_exceptions") or ()
+            if isinstance(e.get("decision_id"), str) and e["decision_id"].strip()}
+
+
+def _nominal_warned(name: str, key, prov, exc: set) -> bool:
+    """A NOMINAL_WARN entry whose provenance is a dict saying ``measured: false`` and has no lead exception."""
+    return (name, key) in NOMINAL_WARN and (name, key) not in exc and isinstance(prov, dict) \
+        and prov.get("measured") is False
+
+
+def operating_warnings(f: Facts) -> list:
+    """Refusal bundle 2 (plan 1.4): what the operating run goes on with on nominal values, one
+    ``{precondition, file, key, line}`` each -- the LiDAR mount unmeasured, then the C12 accuracy keys in the order the
+    vehicle file lists them. The caller adds the values the run actually applies."""
+    out = []
+    m = f.lidar.get("mount") if isinstance(f.lidar.get("mount"), dict) else {}
     if m.get("measured") is not True:
-        out.append("precondition:C5:lidar:mount_unmeasured")
+        out.append({"precondition": "C5", "file": "lidar", "key": "mount",
+                    "line": "precondition:C5:lidar:mount_unmeasured"})
+    exc = _exceptions(f)
+    for key, prov in f.provenance.get("vehicle", ()):
+        if _nominal_warned("vehicle", key, prov, exc):
+            out.append({"precondition": "C12", "file": "vehicle", "key": key,
+                        "line": f"precondition:C12:vehicle:{key}:unmeasured"})
     return out
 
 
 def _provenance_reasons(f: Facts) -> list:
     """C12 (vehicle) / C13 (layer budget, watches): an unmeasured or missing provenance needs a lead exception."""
-    # a lead exception names its decision: a blank decision_id is none (Codex U3e-1 implementation round 1 P2-5)
-    exc = {(e["file"], e["key"]) for e in (f.record or {}).get("config_exceptions") or ()
-           if isinstance(e.get("decision_id"), str) and e["decision_id"].strip()}
+    exc = _exceptions(f)
     out = []
     for name in PROVENANCE_FILES:
         c = "C12" if name == "vehicle" else "C13"
         found = set()
         for key, prov in f.provenance.get(name, ()):
             found.add(key)
-            if (name, key) in NOT_C12_C13 or (name, key) in exc or \
+            if (name, key) in NOT_C12_C13 or (name, key) in exc or _nominal_warned(name, key, prov, exc) or \
                     any(name == n and str(key).startswith(pre) for n, pre in NOT_C12_C13_PREFIX):
                 continue
             if not isinstance(prov, dict) or prov.get("measured") is not True:
@@ -697,5 +729,5 @@ def operating_preconditions(f: Facts) -> list:
     return out
 
 
-__all__ = ["Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "image_commit", "RECORD_YAML", "SCHEMA", "STOP_FILES", "gather",
-           "imu_qualified", "load_record", "operating_preconditions"]
+__all__ = ["Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "NOMINAL_WARN", "image_commit", "RECORD_YAML", "SCHEMA",
+           "STOP_FILES", "gather", "imu_qualified", "load_record", "operating_preconditions", "operating_warnings"]
