@@ -396,7 +396,7 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.wheel[1] =
         (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = 1};
     c.wheel_pi = (pi_config){
-        .kp = 0.05f, .ki = 0.5f, .kff = 1.0f / (FW_MAX_WHEEL_RAD_S * 1.25f), .out_max = 1.0f};
+        .kp = 0.05f, .ki = 0.5f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 1.0f};
     c.steer_pi = (pi_config){.kp = 4.0f, .out_max = 0.8f};
     c.lift_pi = (pi_config){.kp = 20.0f, .out_max = 0.8f};
     c.steer = (abs_axis_config){.crc = KTH_CRC_G704_BYTES,
