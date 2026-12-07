@@ -118,8 +118,9 @@ def test_a_device_frame_going_back_is_a_restart_and_turns_the_display_off():
     d = td.DepthDisplay(store, epoch=1)
     d.tap(10 * S, _z(), 100, 5000.0, SCALE)
     d.step(10 * S + 10 * MS)
-    d.tap(10 * S + 200 * MS, _z(), 2, 40.0, SCALE)
-    d.step(10 * S + 210 * MS)
+    later = 10 * S + int(td.START_RESET_S * S)  # past the start window (#45)
+    d.tap(later, _z(), 2, 40.0, SCALE)
+    d.step(later + 10 * MS)
     assert store.get("camera_depth") is None and d.off.startswith("camera_restart")
 
 
@@ -193,16 +194,36 @@ def test_a_frame_number_reset_in_the_start_window_rebases_and_keeps_the_display(
     assert d.off is None and d.counts["put"] == 3
 
 
+
 def test_past_the_start_window_a_frame_number_going_back_still_turns_the_display_off():
+    """The window is host time from the first frame read, not a frame number (Codex #45 round 1 P2: at a high fps
+    the number passes any count within a fraction of a second)."""
     store = MediaStore()
     d = td.DepthDisplay(store, epoch=1)
-    d.tap(10 * S, _z(), td.START_RESET_FRAMES - 1, 900.0, SCALE)
+    d.tap(10 * S, _z(), 18, 200.0, SCALE)
     d.step(10 * S + 10 * MS)
-    d.tap(10 * S + 200 * MS, _z(), 1, 33.0, SCALE)  # last seen 29: still the start window
+    d.tap(10 * S + 200 * MS, _z(), 36, 400.0, SCALE)
     d.step(10 * S + 210 * MS)
-    assert d.off is None and d.counts["start_reset"] == 1
-    d.tap(10 * S + 400 * MS, _z(), td.START_RESET_FRAMES, 1000.0, SCALE)
+    d.tap(10 * S + 400 * MS, _z(), 14, 150.0, SCALE)  # back, 0.4 s after the first frame: the device starting
     d.step(10 * S + 410 * MS)
-    d.tap(10 * S + 600 * MS, _z(), 2, 66.0, SCALE)  # last seen 30: past it, a restart
-    d.step(10 * S + 610 * MS)
-    assert store.get("camera_depth") is None and d.off == f"camera_restart: frame {td.START_RESET_FRAMES} -> 2"
+    assert d.off is None and d.counts["start_reset"] == 1
+    late = 10 * S + int(td.START_RESET_S * S)
+    d.tap(late, _z(), 60, 2150.0, SCALE)
+    d.step(late + 10 * MS)
+    d.tap(late + 200 * MS, _z(), 2, 66.0, SCALE)  # back, past the window: a restart
+    d.step(late + 210 * MS)
+    assert store.get("camera_depth") is None
+    assert d.off == "camera_restart: frame 60 -> 2, device ms 2150.000 -> 66.000"
+
+
+def test_the_same_frame_again_in_the_start_window_is_skipped_and_the_picture_still_goes_stale():
+    """Codex #45 round 1 P2: a frame repeated with new callback times must not keep a frozen picture fresh."""
+    store = MediaStore()
+    d = td.DepthDisplay(store, epoch=1)
+    d.tap(10 * S, _z(), 3, 100.0, SCALE)
+    d.step(10 * S + 10 * MS)
+    for k in range(1, 8):  # 1.4 s of the same device frame
+        d.tap(10 * S + k * 200 * MS, _z(), 3, 100.0, SCALE)
+        d.step(10 * S + k * 200 * MS + 10 * MS)
+    assert d.off is None and d.counts["put"] == 1 and d.counts["start_dup"] == 7
+    assert store.get("camera_depth") is None and d.counts["dropped"] == 1
