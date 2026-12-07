@@ -7670,7 +7670,7 @@ class MissionCore:
                     s_[:] = [s_[-1]] if s_[-1][2] - s_[-1][1] <= self.LIFT_RESIDUAL_STILL_M else []
                 while len(s_) >= 2 and s_[-1][3] - s_[1][0] >= self.LIFT_RESIDUAL_STILL_S - 1e-9:
                     s_.pop(0)
-            if (mode is None and s_ and v > self.LIFT_FLOOR_BAND_M
+            if (mode is None and s_ and min(x[1] for x in s_) > self.LIFT_FLOOR_BAND_M  # the whole stand (r6 P3)
                     and s_[-1][3] - s_[0][0] >= self.LIFT_RESIDUAL_STILL_S - 1e-9):
                 acc = st["accepted"]
                 if acc is None or abs(v - acc) > self.LIFT_REACH_M:
@@ -7824,6 +7824,7 @@ class MissionCore:
         if self.field_recovery is not None:
             return self.field_recovery["id"]
         self.cargo.relation, self.cargo.load = "unknown", "unknown"
+        self.cargo.lift_accepted = None  # refusal bundle 4 (Codex r6 P3): no known load, no accepted height
         self._field_recovery_serial += 1
         self.field_recovery = {"id": self._field_recovery_serial, "since_s": float(t), "mission_id": mission_id,
                                "pallet_id": pallet_id, "relation": "unknown"}

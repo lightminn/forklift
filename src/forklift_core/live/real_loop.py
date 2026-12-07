@@ -2981,7 +2981,8 @@ class RealLoop:
         clock, its delay bound, whether its acquisition age (receipt age + delay bound, as ``_c_height_note``) is within
         ``state_max_age_s``, and the lowest and highest lift of every STATE received within the core's
         LIFT_SAMPLE_GAP_S up to it (one read carries several STATEs) -- (m, receipt s, delay s, fresh, low, high). No
-        delay estimator or no bound for this STATE: delay None, not fresh (never a residual stand)."""
+        delay estimator or no bound for this STATE: delay None (never a residual stand) and freshness by the receipt
+        age alone, so the target height still counts (Codex r6 P2)."""
         nan = float("nan")
         smp = self.samples[-1] if self.samples else None
         if smp is None:
@@ -2991,14 +2992,13 @@ class RealLoop:
         rx_s = self._t(int(smp.host_ns))
         b = None if self.delay_bound is None else \
             (self._sample_delay.get((int(st.boot_id), int(st.mcu_time_us))) or (None, None))[1]
-        if b is None or not math.isfinite(float(b)):
-            return lift, rx_s, None, False, lift, lift
+        bound = None if b is None or not math.isfinite(float(b)) else float(b)
         since_ns = int(smp.host_ns) - int(round(float(self.core.LIFT_SAMPLE_GAP_S) * 1e9))
         lifts = [nan if s.state.lift_m is None else float(s.state.lift_m)
                  for s in self.samples if int(s.host_ns) >= since_ns]
-        age = (int(self.clock()) - int(smp.host_ns)) / 1e9 + float(b)
+        age = (int(self.clock()) - int(smp.host_ns)) / 1e9 + (0.0 if bound is None else bound)
         fresh = all(math.isfinite(x) for x in lifts) and age <= float(self.host.cfg.state_max_age_s) + 1e-9
-        return lift, rx_s, float(b), bool(fresh), min(lifts), max(lifts)
+        return lift, rx_s, bound, bool(fresh), min(lifts), max(lifts)
 
     def _c_envelope(self, booked) -> dict:
         """The stopping envelope of a C insert piece (plan "Refusal inputs", R3): B's transmit sweep model at the larger

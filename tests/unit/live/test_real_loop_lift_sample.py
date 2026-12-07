@@ -35,9 +35,11 @@ def test_an_old_newest_state_is_not_fresh():
     assert delay == 0.01 and not fresh  # 50 ms + 10 ms bound > 50 ms
 
 
-def test_no_delay_estimator_is_never_a_stand():
+def test_no_delay_estimator_is_never_a_stand_but_the_height_is_fresh():
     v, rx, delay, fresh, lo, hi = RealLoop.lift_sample(loop([(1000, 0.07)], estimator=False))
-    assert delay is None and not fresh  # Codex r5 P3: a rig without the estimator is not delay 0
+    assert delay is None  # Codex r5 P3: a rig without the estimator is not delay 0 -- never a residual stand
+    assert fresh  # Codex r6 P2: the target height still counts on the receipt age
+    assert not RealLoop.lift_sample(loop([(1000, 0.07)], estimator=False, now_ms=1060))[3]
 
 
 def test_a_missing_lift_in_the_window_is_not_fresh():

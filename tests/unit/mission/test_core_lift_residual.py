@@ -118,6 +118,31 @@ def test_a_lift_that_never_leaves_the_floor_band_keeps_the_reach_limit():
         tick(core, hooks, 15.1)
 
 
+def test_a_stand_that_was_in_the_floor_band_is_not_a_residual_stand():
+    core, hooks, moved, warned = real(0.0115)
+    run(core, hooks, 5.0, 6.5)
+    hooks.lift = 0.0125  # 1 mm up out of the band: the stand still holds readings inside it (Codex r6 P3)
+    tick(core, hooks, 6.55)
+    assert hooks.asked == [] and warned == []
+
+
+def test_a_recovery_restored_at_start_drops_the_accepted_height():
+    core, hooks, moved, warned = real(0.07)
+    stand(core, hooks)
+    hooks.answer = (1, "confirm")
+    tick(core, hooks, 6.1)
+    core.cargo.field_recovery = True
+    core.restore_field_recovery(7.0)
+    assert core.lift_accepted_m is None  # Codex r6 P3
+
+
+def test_without_a_delay_bound_the_target_still_counts():
+    core, hooks, moved, warned = real(0.10)
+    hooks.lift_sample.delay = None
+    tick(core, hooks, 5.0)
+    assert len(hooks.asked) == 1 and warned == []  # Codex r6 P2: the target mode does not need the bound
+
+
 def test_a_lift_that_never_stands_still_keeps_the_reach_limit():
     core, hooks, moved, warned = real(0.05)
     t = 5.0
