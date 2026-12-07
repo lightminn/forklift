@@ -745,7 +745,7 @@ def _c_alone_or_why(c_dir: Path, c_meta: dict, spec, cfg: dict) -> dict:
     that will not stage) leaves why, and B's result stands as it did without the record."""
     try:
         return c_alone(c_dir, c_meta, spec, cfg)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:  # a short window, a missing or broken frame
         return {"error": str(exc)}
 
 

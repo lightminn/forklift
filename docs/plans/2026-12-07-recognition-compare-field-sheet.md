@@ -4,7 +4,7 @@
 
 ## 미리 (10 분 밖)
 
-- 행 0 의 `camera-mount` 를 마쳐 Jetson 의 `config/real/depth.yaml` 에 `mount.measured: true` 가 있어야 한다. 아래 명령의 `--mount-from` 이 이 값을 그대로 읽으므로 장착 숫자를 손으로 치지 않는다. 측정 전이면 거부한다. 도구는 `camera-mount` 를 잰 카메라(`mount.record.serial`)만 열고, 다른 D435i 가 꽂혀 있으면 예열 전에 거부한다. 카메라가 승강을 타면(`rides_lift`) 승강을 `camera-mount` 를 잰 높이(하단 정지)에 둔다. 도구가 시작할 때 이것을 알려 준다.
+- 행 0 의 `camera-mount` 를 마쳐 Jetson 의 `config/real/depth.yaml` 에 `mount.measured: true` 가 있어야 한다. 아래 명령의 `--mount-from` 이 이 값을 그대로 읽으므로 장착 숫자를 손으로 치지 않는다. 측정 전이면 거부한다. 도구는 `camera-mount` 를 잰 카메라(`mount.record.serial`)만 열고, 그 카메라가 꽂혀 있지 않으면 예열 전에 거부한다. 카메라가 승강을 타면(`rides_lift`) 승강을 `camera-mount` 를 잰 높이(하단 정지)에 둔다. 도구가 시작할 때 이것을 알려 준다.
 - 동봉 팔레트를 42 cm 면이 차를 향하게 정면으로 놓는다. 바닥에 테이프를 붙인다.
   - 팔레트 앞면 선.
   - 렌즈–앞면 1.75 m 가 되는 차체 자리(B)와 0.80 m 자리(C). 각 자리에 차체 기준점(base_link 원점의 바닥 점)과 차체 방향을 표시한다.
