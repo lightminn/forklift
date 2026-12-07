@@ -122,5 +122,9 @@ ws1 프로파일(2 CPU, cProfile 포함, operate 50 읽기 138 s): 92 % 가 `geo
   - `sys.setprofile` 로 긴 C 호출을 추적했다. 프로브 멈춤(ws1 94 ms)과 겹친 것은 `bundled_decision._outline` 의 `np.unique(..., axis=0)` 정렬(76 ms) 하나였다. 행 단위 unique 는 구조체 dtype 정렬이라 GIL 을 쥔다. oversize 실패가 난 성분의 윤곽을 2 cm 칸으로 만들 때만 돈다.
   - 수정: 행마다 정수 키 하나로 1 차원 unique 를 한다(`_cells`). 행과 순서가 같다. 수정 뒤 ws1 직렬 C 848·B 848 창의 프로브 최대는 26.6·24.4 ms(20 ms 주기), 초과 0. 남은 가장 긴 C 호출인 `geometric_proposals` 의 1 차원 unique(약 29 ms)는 프로브의 큰 간격과 겹치지 않는다.
   - 같은 출력: 리허설 4 촬영 × 15 프레임 × B·C·C+through = 240 읽기가 수정 전과 읽기별 pickle 바이트로 같다(oversize 윤곽이 있는 읽기 4). `tests/unit/perception/test_outline_cells.py` 가 원래 식과 같은 결과를 무작위·경계·음수 입력으로 확인한다.
-- 무장 중 폴백: 정상 B·C 관측은 비무장·임무 없음에서 시작하고, 그때의 폴백 읽기는 그대로 둔다. 창을 버리면 그 창의 인식이 없어 임무가 진행하지 못하기 때문이다. 다만 비무장 때 받은 창이 나중에 무장과 겹칠 수 있다(예: 관측을 넘긴 뒤 수동 A 임무 시작). 그 사이 풀이 실패하면 부모가 주행 중에 창을 읽게 되므로, 부모 폴백 읽기는 출력이 닫혀 있을 때만 한다(permit OFF·LATCHED 이고 임무 없음, `RealLoop.outputs_closed`; 프레임마다 확인). 열려 있으면 그 창은 `ParentReadRefused` 로 끝나고 결과는 `error:ParentReadRefused` 로 남는다. 풀 자식의 읽기는 출력과 상관없이 그대로 한다. `read_workers=0`(예전 경로)은 바꾸지 않는다. 품질 경고 뒤 진행 원칙은 제어 마감 초과를 허용하는 근거가 아니다(Codex).
+- 무장 중 폴백: 정상 B·C 관측은 비무장·임무 없음에서 시작하고, 그때의 폴백 읽기는 그대로 둔다. 창을 버리면 그 창의 인식이 없어 임무가 진행하지 못하기 때문이다. 다만 비무장 때 받은 창이 나중에 무장과 겹칠 수 있다(예: 관측을 넘긴 뒤 수동 A 임무 시작). 그래서 부모 폴백 읽기와 ARM 이 잠금 하나(`real_recognition_feed.ParentReadGate`)를 같이 쓴다.
+  - 루프는 매 틱 허용 여부를 게시한다. 조건은 임무가 없고, permit 이 OFF 이거나, LATCHED 에서 그 뒤 DISARMED 를 한 번 본 것이다. 정차 중 주기 DISARM 은 응답 전까지 `armed` 를 다시 켜는데, 이것으로는 게이트를 다시 닫지 않는다.
+  - 워커는 부모 폴백 프레임마다 게이트에 들어갔다 나온다(장면 변환 포함). 게이트가 닫혀 있으면 그 창은 `ParentReadRefused` 로 끝나고 결과는 `error:ParentReadRefused` 로 남는다. 재관측은 막히지 않는다(Codex 가 실제 워커에서 확인).
+  - ARM 분기는 같은 잠금 안에서, 부모가 프레임을 읽는 중이면 ARM 을 다음 틱으로 미루고, 아니면 게이트를 닫는다. 보류가 `PARENT_READ_HOLD_S`(30 s; Jetson 한 프레임 최대 약 8 s)를 넘으면 임무를 `cancelled`·`parent_read_hold` 로 끝낸다. 읽기 자체는 끝까지 둔다.
+  - 풀 자식의 읽기는 출력과 상관없이 그대로 한다. `read_workers=0`(예전 경로)은 바꾸지 않는다. 품질 경고 뒤 진행 원칙은 제어 마감 초과를 허용하는 근거가 아니다(Codex).
 - 통과 판정: Jetson 프로브는 원인 확인용이다. 수정 뒤 직렬 BLAS 1 실행에서 30 ms 3 연속 0 건과 60 ms 초과 0 건을 다시 확인하고(총괄), 실루프 기록으로 최종 판정한다. 270 / 94 ≈ 2.9 는 두 관측의 비율이지 Jetson 의 일반 배속이 아니다.
