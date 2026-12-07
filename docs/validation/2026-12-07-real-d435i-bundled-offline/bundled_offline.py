@@ -117,15 +117,20 @@ def toy_component(scene, roi_mask, spec, params) -> dict:
     return out
 
 
-def _cand(c, ref):
+def _cand(c, ref, params):
     f = c.fit
     fx, fy = (float(v) for v in f.face_centre_xy)
     yaw = math.degrees(f.yaw_rad) if math.isfinite(f.yaw_rad) else math.nan
     row = {"id": c.proposal_id, "fit_ok": bool(f.ok), "fit_reason": f.reason, "face_xy": [fx, fy], "yaw_deg": yaw,
-           "reach_m": float(f.reach_m), "deck_scale_m": float(f.deck_scale_m),
+           "reach_m": float(f.reach_m), "deck_scale_m": float(f.deck_scale_m), "deck_span_m": float(f.deck_span_m),
            "leg_scale_m": (f.counts or {}).get("leg_scale_m"), "setback_err_m": float(f.setback_err_m),
            "face": f.face, "shape_reasons": list(c.shape_reasons), "reasons": list(c.reasons),
            "shape_ok": not c.shape_reasons}
+    if ref is not None:
+        # the fit's face-scale cap at the reference front's range (the fit keeps no reach when it stops early; the
+        # camera is over base_link's origin in these captures, so the range is the front's horizontal distance)
+        reach = math.hypot(ref[0], ref[1])
+        row["cap_ref_m"] = max(params.max_face_scale_m, 0.5 * params.ray_margin_k * reach * reach)
     if ref is not None and math.isfinite(fx) and math.isfinite(yaw):
         row["d_front_m"] = fx - ref[0]
         row["d_across_m"] = fy - ref[1]
@@ -210,7 +215,7 @@ def run_capture(task: tuple) -> dict:
                            "proposer_failures": dict(fails), "oversize": len(over), "oversize_near": over_near,
                            "proposer_ms": prop_ms if p == "geometric" else 0.0,
                            "read_ms": 1e3 * (time.perf_counter() - t1),
-                           "candidates": [dict(_cand(c, ref), toy=c.proposal_id in ids) for c in cands]}
+                           "candidates": [dict(_cand(c, ref, params), toy=c.proposal_id in ids) for c in cands]}
                     if p == "geometric" and diag is not None:
                         row["toy_component"] = diag
                     rows[(p, st)].append(row)
@@ -218,6 +223,11 @@ def run_capture(task: tuple) -> dict:
             if got:
                 out["arms"][f"{p}/{mount}/{st}"] = {"reference": None if ref is None else list(ref), "frames": got}
     return out
+
+
+def _correct(c, kind):
+    """A shape-confirmed reading of the 42 cm face where it stands: on the toy's proposal, at the reference pose."""
+    return bool(kind == "toy" and c["shape_ok"] and c["toy"] and c["near_ref"])
 
 
 def summarise(doc: dict) -> list[dict]:
@@ -228,15 +238,20 @@ def summarise(doc: dict) -> list[dict]:
         for arm, got in cap.get("arms", {}).items():
             fr = got["frames"]
             n = len(fr)
+            kind = cap["kind"]
             toy_prop = sum(1 for f in fr if f["toy_proposals"])
             toy_fit = sum(1 for f in fr if any(c["toy"] and c["fit_ok"] for c in f["candidates"]))
-            on_toy = sum(1 for f in fr if any(c["shape_ok"] and c["near_ref"] for c in f["candidates"]))
-            toy_shape_off = sum(1 for f in fr if any(c["shape_ok"] and c["toy"] and not c["near_ref"]
+            hits = [any(_correct(c, kind) for c in f["candidates"]) for f in fr]
+            on_toy = sum(hits)
+            # the best window of n_c_frames consecutive frames (C votes over 15; 10 make the high-confidence share)
+            win = 15
+            best_win = max((sum(hits[i:i + win]) for i in range(max(1, len(hits) - win + 1))), default=0)
+            # every other shape-confirmed candidate is a misreading: off the toy, off its pose, or the 30 cm face
+            # (Codex review P2: a candidate overlapping the ROI at a wrong pose is one too)
+            toy_shape_off = sum(1 for f in fr if any(c["shape_ok"] and c["toy"] and not _correct(c, kind)
                                                      for c in f["candidates"]))
-            false = sum(1 for f in fr if any(c["shape_ok"] and not c["near_ref"] and not c["toy"]
-                                             for c in f["candidates"]))
-            n_false = sum(sum(1 for c in f["candidates"] if c["shape_ok"] and not c["near_ref"] and not c["toy"])
-                          for f in fr)
+            false = sum(1 for f in fr if any(c["shape_ok"] and not _correct(c, kind) for c in f["candidates"]))
+            n_false = sum(sum(1 for c in f["candidates"] if c["shape_ok"] and not _correct(c, kind)) for f in fr)
             why = Counter()
             for f in fr:
                 toys = [c for c in f["candidates"] if c["toy"]]
@@ -250,12 +265,12 @@ def summarise(doc: dict) -> list[dict]:
                         why["toy_component_oversize_or_cut"] += 1
                     else:
                         why[f"no_face:{(comp['layered'] or {}).get('reason')}"] += 1
-                elif not any(c["shape_ok"] for c in toys):
-                    c = toys[0]
-                    why[(c["shape_reasons"] or ["?"])[0]] += 1
+                elif not any(_correct(c, kind) for c in toys):
+                    for r in {r for c in toys for r in (c["shape_reasons"] or ["pose_off_ref"])}:
+                        why[r] += 1  # every reason of every toy candidate, once per frame
             table.append({"capture": cap["capture"], "kind": cap["kind"], "distance_m": cap["distance_m"],
                           "width": cap["width"], "arm": arm, "frames": n, "toy_proposal": toy_prop, "toy_fit": toy_fit,
-                          "on_toy": on_toy, "toy_shape_off_ref": toy_shape_off, "false_frames": false,
+                          "on_toy": on_toy, "best_window_15": best_win, "toy_shape_off_ref": toy_shape_off, "false_frames": false,
                           "false_candidates": n_false, "oversize_near": sum(1 for f in fr if f["oversize_near"]),
                           "candidates_per_frame": sum(len(f["candidates"]) for f in fr) / max(n, 1),
                           "toy_fail": dict(why.most_common(4)),
@@ -264,9 +279,10 @@ def summarise(doc: dict) -> list[dict]:
 
 
 def print_table(table: list[dict]) -> None:
-    print("capture           arm                   toyP toyFit onToy toyOff falseF falseN ovNear cand/f  toy_fail")
+    print("capture           arm                   toyP toyFit onToy win15 toyOff falseF falseN ovNear cand/f  toy_fail")
     for r in table:
         print(f"{r['capture']:<17} {r['arm']:<21} {r['toy_proposal']:>4} {r['toy_fit']:>6} {r['on_toy']:>5} "
+              f"{r['best_window_15']:>5} "
               f"{r['toy_shape_off_ref']:>6} {r['false_frames']:>6} {r['false_candidates']:>6} {r['oversize_near']:>6} "
               f"{r['candidates_per_frame']:>6.1f}  {r['toy_fail']}")
 
