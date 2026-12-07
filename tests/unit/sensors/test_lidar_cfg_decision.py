@@ -25,6 +25,7 @@ def test_a_blank_decision_is_none(blank):
 
 def _with_usb(usb):
     d = engineering("D-1")
+    d["scan_mode"] = "Sensitivity"  # the facts below are the Ultra capsule's (0x84): the mode they were taken in
     d["timing"]["applies_to"] = {"image_id": "sha256:" + "a" * 64, "usb": usb, "host": "jetson", "ans_type": 132,
                                  "sample_period_us": 31.25, "baudrate": 256000}
     return d
