@@ -1797,7 +1797,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         from forklift_core.localization.start_reloc import rear_from_base
 
         tracker.hold_limit_m = box["loop"].hold_limit_now()  # PR-a 5: the tracker reads the loop's one limit
-        base = tracker.map_from_base(t, odom_base(), closed=box["loop"].outputs_closed)
+        base = tracker.map_from_base(t, odom_base(), closed=box["loop"].slam_read_closed)
         return np.asarray(rear_from_base(base, prep.rear_offset_m), dtype=float)
 
     def steering():
