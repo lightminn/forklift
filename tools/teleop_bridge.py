@@ -990,16 +990,25 @@ def start_camera(bridge, store, record, *, opener=None):
                 store, epoch=bridge.epoch, hold_factory=teleop_camera.hold_from_files,
                 model_of=lambda owner: teleop_camera.model_from_files(owner, vehicle_yaml=VEHICLE_YAML,
                                                                      lift=bridge.vehicle.lift))
-    try:
-        camera = opener()
-    except teleop_camera.CameraUnavailable as why:
+    def off(why) -> None:
         print(f"teleop_bridge: the camera picture is off ({why})", file=sys.stderr, flush=True)
         bridge.start_notes.append(f"카메라 없음({why}) — 조종은 그대로")
         if record is not None:
             record.put_row({"t": "camera", "on": False, "why": str(why), "host_ns": time.monotonic_ns()})
+
+    try:
+        camera = opener()
+    except teleop_camera.CameraUnavailable as why:
+        off(why)
+        return None
+    try:
+        camera.display.start()
+    except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
+        camera.display.stop()
+        teleop_camera.close_quietly(camera.hold)
+        off(f"{type(exc).__name__}: {exc}")
         return None
     bridge.attach_display(camera.display)
-    camera.display.start()
     if camera.model is None:
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
     if record is not None:

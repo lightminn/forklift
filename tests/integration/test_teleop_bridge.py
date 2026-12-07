@@ -459,7 +459,12 @@ def test_the_camera_picture_turning_off_mid_drive_leaves_the_drive_and_tells_the
             time.sleep(0.02)
         n = len(r.dev.sent)
         r.cycles(30, teleop={"speed_ratio": 1.0})
-        assert r.nonzero(n), r.recs[-1]  # the drive goes on
+        # the drive goes on through every cycle after the picture went off, still armed, no stop (Codex camera b
+        # r1 P2: one moving DRIVE sent before the event was handled would not show a stop that followed it)
+        moving = r.nonzero(n)
+        assert len(moving) >= 25 and moving[-1] == [m for _t, m in r.dev.sent if isinstance(m, Drive)][-1]
+        assert r.b.arbiter.mode == "TELEOP" and r.b.arbiter.armed, r.recs[-1]
+        assert not any(x.get("stop") for x in r.recs[-30:]), r.recs[-1]
     finally:
         stop.set()
         cam.stop()

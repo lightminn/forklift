@@ -255,3 +255,29 @@ def test_an_opened_camera_is_attached_and_started_and_a_missing_model_is_a_note(
         display.stop()
     assert b.start_notes == ["카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음(FeedRefused: mount_unmeasured)"]
     assert rec.rows[0]["on"] is True and rec.rows[0]["width"] == 640 and rec.rows[0]["model"] is None
+
+
+def test_a_worker_that_cannot_start_closes_the_camera_and_starts_the_console_without_it():
+    """Codex camera b r1 P2: an opened camera whose worker thread fails to start is closed here (its lock let go),
+    never left for a shutdown step that would not know it."""
+    import teleop_bridge as tb
+    import teleop_camera as tc
+
+    class Hold:
+        closed = False
+
+        def close(self):
+            Hold.closed = True
+
+    display = tc.CameraDisplay(MediaStore(), epoch=1)
+
+    def no_thread(period_s=0.1):
+        raise RuntimeError("can't start new thread")
+
+    display.start = no_thread
+    opened = tc.OpenedCamera(display, hold=Hold(), width=640, model=None, model_why=None)
+    b, shown = _cam_bridge()
+    rec = _Rows()
+    assert tb.start_camera(b, MediaStore(), rec, opener=lambda: opened) is None
+    assert Hold.closed and shown == [] and b.start_notes == ["카메라 없음(RuntimeError: can't start new thread) — 조종은 그대로"]
+    assert rec.rows[0]["on"] is False

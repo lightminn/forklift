@@ -70,7 +70,7 @@ class CameraDisplay:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread is not None:
+        if self._thread is not None and self._thread.is_alive():  # a start that failed left nothing to join
             self._thread.join(timeout=1.0)
 
     def step(self, now_ns: int) -> None:
@@ -178,12 +178,12 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None,
                     model_why = f"{type(exc).__name__}: {exc}"
             out = OpenedCamera(display, hold, int(intr["width"]), model, model_why)
         except BaseException as exc:  # noqa: BLE001 -- every failure is a reason; the console starts without it
-            _close_quietly(hold)
+            close_quietly(hold)
             out = exc if isinstance(exc, CameraUnavailable) else CameraUnavailable(f"{type(exc).__name__}: {exc}")
         with lock:
             if box["abandoned"]:
                 if isinstance(out, OpenedCamera):
-                    _close_quietly(out.hold)
+                    close_quietly(out.hold)
                 return
             box["out"] = out
             done.set()
@@ -200,7 +200,7 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None,
     return out
 
 
-def _close_quietly(hold) -> None:
+def close_quietly(hold) -> None:
     if hold is None:
         return
     try:
