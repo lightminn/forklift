@@ -403,6 +403,7 @@ class RealLoop:
         self._stale_wait: dict | None = None
         self._stale_read = False
         self._processed_rx_ns: int | None = None  # the receipt bound of the newest processed reply passed this epoch
+        self._stale_tick_ns: int | None = None  # the tick a wait ended in: that tick's collection still sees it open
         self._restored_open = False  # a field recovery restored from an open record of an earlier claim
         self.closing = False
         self.closing_started_ns: int | None = None
@@ -4612,14 +4613,19 @@ class RealLoop:
             # refusal bundle 1 (plan 2.4): past the deadline, after the layer's own ends and the plan watches above
             # (Codex impl rounds 1-2 P2) -- an independent latch (the tick head judged STOP, DISARM and the authority)
             # names the end first; else the run ends on the SLAM link, once (the first fatal cause wins)
-            why_ = self._ready(now_ns, "drive")
-            self._stale_wait_drop(now_ns, "deadline")
-            if why_ is None or not ra.latches(why_):
-                self.mark_fatal(real_slam_end.STALE_TIMEOUT)
-                why_ = f"source_fatal:{self.fatal_source}"
-            rec.branch, rec.reason = "emergency", why_
-            self._emergency(now_ns, why_)
-            return
+            if self._emergency_pending() or not self._lease_valid(int(self.clock())):
+                # Codex impl round 3 P2-2: a STOP or DISARM queued since the tick's batch, or the lease run out, is
+                # judged first -- the wait (output closed) goes on and the next tick's head takes it
+                pass
+            else:
+                why_ = self._ready(now_ns, "drive")
+                self._stale_wait_drop(now_ns, "deadline")
+                if why_ is None or not ra.latches(why_):
+                    self.mark_fatal(real_slam_end.STALE_TIMEOUT)
+                    why_ = f"source_fatal:{self.fatal_source}"
+                rec.branch, rec.reason = "emergency", why_
+                self._emergency(now_ns, why_)
+                return
         if self.real_layer is not None:
             # the adoption may have changed the mission, the tracker or the leg this tick: the key and the request
             # follow before readiness is read (Codex 5a impl P2-1); then the computation the placements asked for
@@ -5160,6 +5166,7 @@ class RealLoop:
             return
         self.closing, self.closing_started_ns = True, int(self.clock())
         self._cause, self._tick_ns = None, int(now_ns)  # the closing's own decision (round 6 P2-1)
+        self._stale_wait_drop(now_ns, f"closing:{reason}")  # refusal bundle 1: the wait's end row (Codex r3 P3)
         cancel = getattr(self.permit, "cancel_session", None)
         if cancel is not None:
             cancel()  # design 10.6: no second session DISARM while closing
@@ -5258,6 +5265,7 @@ class RealLoop:
     def _stale_wait_drop(self, now_ns: int, why: str) -> None:
         w, self._stale_wait = self._stale_wait, None
         if w is not None:
+            self._stale_tick_ns = getattr(self, "_tick_ns", None)  # Codex impl round 3 P2-1
             self._emit({"t": "slam_stale_wait", "event": "end", "why": str(why), "ns": int(now_ns), **w})
 
     def _stale_wait_head(self, now_ns: int) -> bool:
@@ -5409,8 +5417,11 @@ class RealLoop:
         if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
             self._hold_expired("collection", "hold_too_long")
             return "relocalize"
-        if self._stale_wait is not None:
-            return False  # refusal bundle 1 (plan 2.4): no hold released on a stale correction (its expiry first)
+        if self._stale_wait is not None or (self._stale_tick_ns is not None
+                                            and self._stale_tick_ns == getattr(self, "_tick_ns", None)):
+            # refusal bundle 1 (plan 2.4): no hold released on a stale correction (its expiry first) -- in the tick the
+            # wait ended in too, whatever ended it (Codex impl round 3 P2-1)
+            return False
         fresh = sl.pose_reply_ns is not None and now_ns - sl.pose_reply_ns <= ra.SLAM_MAX_AGE_S * 1e9
         return bool(fresh and self.odom_continuous and self.core.slam.get("stop_now"))
 

@@ -276,3 +276,45 @@ def test_an_emergency_from_the_tick_head_still_ends_the_waits_record():
     rows = [(e["event"], e.get("why")) for e in seen if e.get("t") == "slam_stale_wait"]
     assert rows[-1][0] == "end" and rows[-1][1].startswith("emergency:"), rows
     assert r.loop._stale_wait is None  # noqa: SLF001
+
+
+# --- Codex impl round 3 ----------------------------------------------------------------------------------------------
+def _to_expiry(r, w):
+    while r.now + r.step_ns < w["deadline_ns"]:
+        r.tick()
+
+
+def test_a_stop_queued_in_the_expiry_tick_is_judged_before_the_slam_timeout():
+    """P2-2: a STOP that came after the tick's batch ends the run as a stop, not as the SLAM link."""
+    r = driving()
+    w = silence(r)
+    _to_expiry(r, w)
+    plain = r.slam.replies
+    r.slam.replies = lambda now_ns: (r.say("stop"), plain(now_ns))[1]
+    rec = r.tick()
+    r.slam.replies = plain
+    # the send's gate takes the STOP queued since the batch (first_byte:emergency_event), as on any tick
+    assert rec.reason == "first_byte:emergency_event" and r.loop.fatal_source is None, rec
+    r.tick(3)
+    assert r.loop.fatal_source is None and r.loop._stale_wait is None  # noqa: SLF001
+
+
+def test_the_timeout_ticks_collection_releases_no_hold():
+    """P2-1: the wait's end (by the timeout) still refuses a release in that tick's collection."""
+    r = driving()
+    w = silence(r)
+    _to_expiry(r, w)
+    rec = r.tick()
+    assert rec.reason == "source_fatal:slam_stale_timeout"
+    assert r.loop._stale_wait is None and r.loop._release_allowed(r.now) is False  # noqa: SLF001
+
+
+def test_the_closing_ends_the_waits_record():
+    """P3: a signal's closing (no emergency) closes the wait with its end row."""
+    r = driving()
+    seen = []
+    r.loop.events = seen.append
+    silence(r)
+    r.loop.begin_closing(r.now, "signal")
+    rows = [(e["event"], e.get("why")) for e in seen if e.get("t") == "slam_stale_wait"]
+    assert rows[-1] == ("end", "closing:signal") and r.loop._stale_wait is None  # noqa: SLF001
