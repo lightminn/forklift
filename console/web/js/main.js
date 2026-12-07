@@ -3,7 +3,7 @@
 
 import { drawCamera } from "./camera.js";
 import { createFrameTracker } from "./frames.js";
-import { chooseClientId, createTeleopGate, shouldReclaim } from "./gate.js";
+import { chooseClientId, createTeleopGate, shouldReclaim, videoReady } from "./gate.js";
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
 import { bindHold } from "./hold.js";
 import { offRequest, releasedField } from "./parts.js";
@@ -89,6 +89,14 @@ function storedFlag(key) {
   }
 }
 
+// teleop console (e) design 5: the old direct-view confirmation's keys, cleared once so nothing is left behind
+try {
+  sessionStorage.removeItem("console.need_direct_confirm");
+  sessionStorage.removeItem("console.video_used");
+} catch {
+  /* storage unavailable */
+}
+
 function storeFlag(key, on) {
   try {
     if (on) sessionStorage.setItem(key, "1");
@@ -116,10 +124,7 @@ const m = {
   chassis: null,
   cameraModel: null,
   camera: { bitmap: null, frameId: null, lastAt: null },
-  teleop: { gate: createTeleopGate({
-      needConfirm: storedFlag("console.need_direct_confirm"),
-      videoUsed: storedFlag("console.video_used"),
-    }), lastSentAt: 0, lastRead: null },
+  teleop: { gate: createTeleopGate(), lastSentAt: 0, lastRead: null },
   padStopHeld: false,
   cache: { phaseKey: "", targetsRev: null, loadKey: "" },
   dropUntil: 0,
@@ -161,10 +166,21 @@ const cameraVisible = () => camOnScreen && !document.hidden;
 // video teleop must not go on with the camera off screen: ask the vehicle to disarm now
 // (the displayed frame also stops advancing, so the vehicle would expire it anyway)
 function cameraLeftScreen() {
-  if (m.teleop.gate.mode === "video" && m.session.armed) {
-    askDisarm();
-    log("조종 준비 해제 요청 · 카메라가 화면에서 사라짐", "warn");
-  }
+  frames.hidden(); // design 6: no frame counts as watched until one is drawn on screen again
+  videoLostNow("카메라가 화면에서 사라짐");
+}
+// Teleop console (e) design 6 (Codex plan r2 P1-2, r3 P1-2): video lost while armed, or with an arm in flight, zeroes
+// every command, video and direct, and asks for the disarm -- again while an arm stands (a refused disarm, an arm
+// answered late) -- until the operator presses ARM again. A state from before the loss never lifts it.
+function videoLostNow(why) {
+  if (!m.teleop.gate.videoLost()) return;
+  m.teleop.mustDisarm = true;
+  if (m.session.armed && m.session.hasLease) pageDisarm(why);
+  else log(`영상 조종 해제 · ${why}`, "warn");
+}
+function currentVideoReady() {
+  return videoReady({ capabilities: m.linkWelcome?.capabilities, cameraVisible: cameraVisible(),
+                      displayedFrameId: frames.displayedFrameId });
 }
 const frames = createFrameTracker({ raf: (cb) => requestAnimationFrame(cb), visible: cameraVisible });
 const clientId = tabClientId();
@@ -309,9 +325,6 @@ m.session.subscribe((msg) => {
     }
     if (msg.mode === "TELEOP" && m.lastMode !== "TELEOP") showTab("tele"); // controls on screen when teleop starts
     m.lastMode = msg.mode;
-    m.teleop.gate.onArmed(Boolean(msg.armed) && m.session.hasLease);
-    storeFlag("console.need_direct_confirm", m.teleop.gate.needConfirm); // survives a reload
-    storeFlag("console.video_used", m.teleop.gate.videoUsed);
     try {
       // remembered across a reload so the page reclaims its lease (contract 2)
       if (m.session.hasLease) sessionStorage.setItem("console.held_lease", clientId);
@@ -762,14 +775,7 @@ $("t-arm").onclick = () => {
 };
 $("m-direct").onclick = () => m.teleop.gate.setMode("direct");
 $("m-video").onclick = () => {
-  m.teleop.gate.setMode("video");
-  storeFlag("console.video_used", true); // a reload before the disarm arrives still asks
-};
-$("direct-ok").onclick = () => {
-  m.teleop.gate.confirmDirect();
-  storeFlag("console.need_direct_confirm", false);
-  storeFlag("console.video_used", m.teleop.gate.videoUsed);
-  log("육안 조종 전환 · 지게차가 직접 보인다고 확인함", "warn");
+  if (!m.teleop.gate.setMode("video", currentVideoReady())) log("영상 조종 불가 · 카메라 화면이 보이고 영상 조종이 켜져 있어야 합니다", "warn");
 };
 $("l-drop").onclick = () => {
   m.dropUntil = performance.now() + 3000;
@@ -1049,7 +1055,9 @@ function frame(now) {
   // a disarm this page is asking for (a release, hidden, unfocused, an arm after a release): zeros until it lands
   const r = m.teleop.mustDisarm ? { ...read, active: false, speedRatio: 0, curvatureRatio: 0, liftDir: 0 } : read;
   m.teleop.lastRead = r;
-  const allowed = m.teleop.gate.canSend() && m.session.hasLease && teleShown; // hidden controls never drive
+  m.teleop.videoReady = currentVideoReady();
+  if (m.teleop.gate.mode === "video" && !m.teleop.videoReady) videoLostNow("영상 조종 조건이 사라짐");
+  const allowed = m.session.hasLease && teleShown; // hidden controls never drive
   if (!m.session.armed) sendGap.reset(); // a gap across a disarm says nothing of this page's pace
   if (st && st.mode === "TELEOP" && m.session.armed && allowed && now - m.teleop.lastSentAt >= TELEOP_MIN_INTERVAL_MS) {
     const cmd = m.session.teleopCommand({
