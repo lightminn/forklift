@@ -1,0 +1,83 @@
+"""console/web/js/realpanel.js, refusal bundle 2 (docs/plans/2026-12-07-refusal-bundle2-start-placement.md 2.2, 4): the
+start and placement warnings' Korean lines, the preconditions run on nominal values shown as warned (never as passed,
+never as blocked), and the adopted case-A path drawn only while its mission is the active one."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="needs Node to run console/web/js")
+
+DRIVER = """
+import * as P from "file://%s";
+const st = (extra = {}) => ({t: "real_status", session_epoch: 3, permit: {state: "OFF"}, mission: {status: "idle"},
+  bypassed: [], ...extra});
+const out = {};
+out.warn = P.runWarningRows(st({warnings: [
+  {kind: "case_a_path", reasons: ["case_a:approach_outside_corridor"], max_off_m: 0.234, reverse_m: 0.0},
+  {kind: "case_a_path", reasons: ["case_a:approach_outside_corridor", "case_a:approach_reverse"], max_off_m: 0.2,
+   reverse_m: 0.45},
+  {kind: "case_a_placement", d_m: 0.12, yaw_deg: 1.25, pallet_id: "P-1"},
+  {kind: "case_a_placement", d_m: 0.13, yaw_deg: 0.5, pallet_id: "P-2"},
+  {kind: "start_off_tape", start_m: 0.153, start_deg: 2.0, where: "submit"},
+  {kind: "not_at_plan_start", moved_m: 0.2},
+  {kind: "precondition_unmeasured", precondition: "C12", file: "vehicle", key: "wheel_radius"},
+  {kind: "precondition_unmeasured", precondition: "C5", file: "lidar", key: "mount"}]}));
+out.pre = P.preconditionRows(st({preconditions: {passed: ["C1", "C2"], runtime: [],
+  warned: [{precondition: "C5", file: "lidar", key: "mount"},
+           {precondition: "C12", file: "vehicle", key: "wheel_counts.left"}]}}));
+const view = {mission_id: "m2", poses: [[0, 0, 1], [1, 0, 1]], corridor: [[0, 0], [2, 0]], half_m: 0.1, breach: null};
+out.view = [P.caseAViewFor(st({case_a_view: view}), "m2"), P.caseAViewFor(st({case_a_view: view}), "m3"),
+            P.caseAViewFor(st({case_a_view: view}), undefined), P.caseAViewFor(st(), "m2"), P.caseAViewFor(null, "m2")];
+console.log(JSON.stringify(out));
+"""
+
+
+def test_the_bundle2_texts(tmp_path):
+    script = tmp_path / "d.mjs"
+    script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
+    out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    w = out["warn"]
+    assert [r["key"] for r in w] == ["case_a_path", "case_a_path", "case_a_placement:P-1", "case_a_placement:P-2",
+                                     "start_off_tape", "not_at_plan_start", "precondition_unmeasured:vehicle:wheel_radius",
+                                     "precondition_unmeasured:lidar:mount"]
+    assert all(not r["text"].startswith("경고: ") for r in w)  # every kind has its own line
+    assert "승인 통로 밖" in w[0]["text"] and "23 cm" in w[0]["text"] and "후진" not in w[0]["text"]
+    assert "승인 통로 밖" in w[1]["text"] and "후진 0.45 m" in w[1]["text"]  # both reasons, split
+    assert "12 cm" in w[2]["text"] and "1.3°" in w[2]["text"]
+    assert "15 cm" in w[4]["text"] and "다시 제출" in w[5]["text"]
+    assert "바퀴 반지름" in w[6]["text"] and "공칭값" in w[6]["text"] and "LiDAR 장착" in w[7]["text"]
+    pre = out["pre"]
+    assert pre[0]["cls"] == "pass" and "C1 · C2" in pre[0]["text"]
+    warned = [r for r in pre if r["key"].startswith("warned:")]
+    assert [r["cls"] for r in warned] == ["warn", "warn"] and all("공칭값" in r["text"] for r in warned)
+    assert "막힘" not in json.dumps(pre, ensure_ascii=False)
+    shown, other, no_mission, none_, null_ = out["view"]
+    assert shown["mission_id"] == "m2" and other is None and no_mission is None and none_ is None and null_ is None
+
+
+MAPVIEW = """
+import { contentBounds } from "file://%s";
+const view = {mission_id: "m2", poses: [[0, 0, 1], [-3, 0, -1], [-3, 2, 1]], corridor: [[0, 0], [5, 0]], half_m: 0.1};
+const targets = {pallets: [{pose: {x_m: 5, y_m: 0}}], destinations: []};
+console.log(JSON.stringify([contentBounds(null, targets, null), contentBounds(null, targets, null, view),
+                            contentBounds(null, targets, null, null)]));
+"""
+
+
+def test_the_map_fit_holds_the_adopted_path(tmp_path):
+    """Codex impl r2 P2-1: an operating console with no grid and no tick state -- the fit takes in the adopted path's
+    reverse piece behind the start, not only the pallet."""
+    script = tmp_path / "m.mjs"
+    script.write_text(MAPVIEW % (ROOT / "console/web/js/mapview.js"))
+    plain, with_view, none = json.loads(
+        subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    assert plain == none and plain["x0"] == pytest.approx(4.0)
+    assert with_view["x0"] <= -3.5 and with_view["x0"] + with_view["w"] >= 6.0 and with_view["y0"] + with_view["h"] >= 2.5

@@ -195,6 +195,11 @@ def test_the_real_precheck_reads_the_first_state_judges_and_writes_nothing(monke
     assert tool.main(["--run", "--client", "real", "--precheck", "--device", "/dev/forklift-mcu"]) == 2
     rec = json.loads(capsys.readouterr().out)
     assert rec["refused"] and "precondition:unlock_incomplete" not in rec["refused"]  # U3e-2: the lock is gone
+    # refusal bundle 2 (plan 1.5 #11): the repository's unmeasured mount and wheel radius are warnings, listed apart;
+    # the exit code stays the refusals'
+    warned = {(w["file"], w["key"]) for w in rec["warnings"]}
+    assert {("lidar", "mount"), ("vehicle", "wheel_radius")} <= warned, rec["warnings"]
+    assert not any(r.endswith(":mount_unmeasured") or ":wheel_radius:" in r for r in rec["refused"])
     assert rec["board"]["state_seen"] is True and rec["board"]["usb_serial"] == "ABC"
     assert made and made[0].real_operating is False
     import errno
@@ -402,7 +407,7 @@ def test_a_busy_scan_socket_is_refused_before_the_board_is_opened(tmp_path):
     rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
                          run_time_setting=lambda data, key, default: default,
                          header_row=lambda prep, synthetic, extra: {"t": "header"},
-                         run_warning_lines=lambda prep: [])
+                         run_warning_lines=lambda prep: [], precondition_warning_lines=lambda prep: [])
     args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
                                            "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
                                            "--duration-s", "1"])
@@ -435,7 +440,7 @@ def test_a_stop_during_the_scan_claim_never_opens_the_board(tmp_path, monkeypatc
     rr = SimpleNamespace(RunPaths=lambda **kw: kw, prepare_run=lambda paths, stop: SimpleNamespace(data={}),
                          run_time_setting=lambda data, key, default: default,
                          header_row=lambda prep, synthetic, extra: {"t": "header"},
-                         run_warning_lines=lambda prep: [])
+                         run_warning_lines=lambda prep: [], precondition_warning_lines=lambda prep: [])
     args = tool.build_parser().parse_args(["--run", "--client", "real", "--device", str(tmp_path / "tty"),
                                            "--scan-socket", str(path), "--out-dir", str(tmp_path / "rec"),
                                            "--duration-s", "1"])
@@ -1024,3 +1029,17 @@ def test_the_hil_run_prepares_with_the_layer_and_budget_files_it_was_given(tmp_p
                                            "--out-dir", str(tmp_path / "rec"), "--duration-s", "1"])
     assert tool._run_hil(args, None, None, (), ()) == tool.EXIT_FAILED  # noqa: SLF001
     assert seen["paths"].layer == layer and seen["paths"].budget == budget
+
+
+def test_a_closed_stderr_drops_the_start_lines_without_stopping(monkeypatch):
+    """Refusal bundle 2 (Codex impl r2 P2-3): the screen lines before the board opens -- a stderr whose reader is gone
+    raises a broken pipe on the first line; the rest are dropped and the start goes on."""
+    class Gone:
+        def write(self, _s):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(sys, "stderr", Gone())
+    tool._screen_lines(["precondition_warning:C12:vehicle:wheel_radius", "second"])  # no exception
