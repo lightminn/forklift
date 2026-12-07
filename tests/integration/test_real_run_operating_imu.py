@@ -361,3 +361,32 @@ def test_invalidate_mount_between_prep_and_the_lock_refuses_the_start(mcu_model,
     assert end["end"]["refused"] == ["config_changed_since_prep:depth"], end
     assert _motion_bytes(run.writes()) == 0
     assert [e["event"] for e in ev] == ["invalidated", "locked", "released"]
+
+
+# --- PR-c2 "two results, in order" under failures (Codex PR-c2 impl round 2 P2) ------------------------------------
+@pytest.mark.parametrize("case, fake_kw, run_kw, want", [
+    ("camera_close", {"close_fails": True}, {}, (1, "camera_close_failed")),
+    ("record_close", {}, {"record_close_fails": True}, (3, "record_incomplete")),
+])
+def test_a_failed_close_is_the_final_verdict_the_console_is_shown_and_the_exit(mcu_model, tmp_path, case, fake_kw,
+                                                                                run_kw, want):
+    """The camera that will not close (exit 1, its lock kept) and the run record not written whole (exit 3) come
+    after the body's own clean verdict: the console still gets the one ``real_final``, last, equal to the CLI's exit."""
+    site = owner_site(tmp_path / "site")
+    with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),
+                   fake_owner=fake(tmp_path, **fake_kw), **run_kw) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            c.wait(lambda s: True, 30)  # the session's first status: the console is up
+            run.bridge.closing()
+            code = run.finish(signal.SIGINT, timeout=60)
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+    assert code == want[0], (case, _explain(run))
+    assert c.final is not None and (c.final["exit"], c.final["verdict"]) == want, c.final
+    kinds = [k for k, _ in c.seen]
+    assert kinds[-1] == "final" and kinds.count("final") == 1, kinds[-5:]
+    if case == "camera_close":
+        assert [e["event"] for e in owner_events(tmp_path)][-2:] == ["closed", "close_failed"]

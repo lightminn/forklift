@@ -76,7 +76,7 @@ from forklift_core.sensors.depth_source import DepthSource  # noqa: E402
 from forklift_core.sensors.imu_source import IMU_YAML, ImuSource, fits_watch, imu_source_config_from  # noqa: E402
 from forklift_core.sensors.lidar_cfg import (  # noqa: E402
     LIDAR_YAML,
-    load_lidar_config,
+    lidar_config_from,
     policy_head,
     run_no_return_policy,
     to_layer_scan,
@@ -685,14 +685,21 @@ def _timing_header(lidar) -> dict:
 def observe_lidar_config(args):
     """lidar.yaml with the no-return policy the operating run would build (bundle 5b: one rule, ``run_no_return_policy``,
     from the vehicle file's chassis model and the layer file); the header binds it for a replay."""
+    return observe_lidar_config_and_sha(args)[0]
+
+
+def observe_lidar_config_and_sha(args):
+    """``observe_lidar_config`` and the SHA-256 of the lidar.yaml bytes it parsed (one read: the header's hash names
+    the very values the scans were judged with -- row 4b's approval binds it, transport plan PR-c Cx12-P1)."""
     import yaml
 
     from forklift_core.plant.real_vehicle import chassis_model_path
 
-    lidar = load_lidar_config(args.lidar_config)
+    raw = Path(args.lidar_config).read_bytes()
+    lidar = lidar_config_from(yaml.safe_load(raw.decode("utf-8")))
     chassis = yaml.safe_load(chassis_model_path(args.vehicle).read_text(encoding="utf-8"))
     layer = yaml.safe_load(Path(args.layer_config).read_text(encoding="utf-8"))
-    return run_no_return_policy(lidar, chassis=chassis, layer_cfg=layer)
+    return run_no_return_policy(lidar, chassis=chassis, layer_cfg=layer), hashlib.sha256(raw).hexdigest()
 
 
 def _slam_parts(args, lidar) -> dict:
@@ -808,7 +815,7 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
     owner_cfgs = None
     try:
         synthetic = writer_marker(args.device, args.bench)
-        lidar = observe_lidar_config(args)
+        lidar, lidar_sha256 = observe_lidar_config_and_sha(args)
         # parsed and hashed from one read: the header's hash names the very values judged (Codex 5b-2a review 1 P2)
         imu_bytes = Path(args.imu_config).read_bytes() if args.imu else None
         imu_cfg = None if imu_bytes is None else imu_source_config_from(_yaml_load(imu_bytes))
@@ -879,7 +886,7 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
         rec.put({"t": "header", "schema": SCHEMA, "tool": "real_observe.py", "device": args.device,
                  "device_id": device_identity(args.device), "synthetic": synthetic, "start_wall": time.time(),
                  "start_mono_ns": time.monotonic_ns(), "seconds": args.seconds, "scan_socket": args.scan_socket,
-                 "lidar": {"path": str(args.lidar_config), "mount_measured": lidar.mount_measured,
+                 "lidar": {"path": str(args.lidar_config), "sha256": lidar_sha256, "mount_measured": lidar.mount_measured,
                            **_timing_header(lidar),
                            # bundle 5b: the no-return policy the layer verdicts were judged by; a replay binds it
                            "no_return": policy_head(lidar)},

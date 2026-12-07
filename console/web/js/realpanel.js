@@ -380,3 +380,98 @@ export function confirmWaitText(registered, status, targets = null) {
   if (confirmRegion(registered, status, targets)) return "";
   return "팔레트를 (다시) 등록하면 확인할 영역과 여섯 항목이 나옵니다";
 }
+
+// PR-c2 (transport plan PR-c, Ay-7): the transport mode on one line -- the full transport is the default, S10 is the
+// operator's --stop-at-lift. Empty when the status names none.
+const MODE_TEXT = { full: "전체 운반 (내려놓고 출발 자리로 복귀)", s10: "S10 (운반 높이에서 멈춤)" };
+export function modeLine(status) {
+  const m = status && status.transport_mode;
+  return MODE_TEXT[m] ? `운반 모드: ${MODE_TEXT[m]}` : "";
+}
+
+// PR-c2 (Ay-8): the operator request names the physical condition being confirmed; lifted also the mode.
+const REQUEST_TEXT = {
+  lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌는지 확인",
+  settled: "팔레트가 내려놓을 자리 바닥에 완전히 닿았는지 확인",
+  withdrawn: "포크가 팔레트에서 완전히 빠졌는지 확인",
+};
+export function requestText(status) {
+  const req = status && status.operator_request;
+  if (!req || !req.kind) return "";
+  const text = REQUEST_TEXT[req.kind];
+  if (!text) return String(req.kind);
+  if (req.kind !== "lifted") return text;
+  const m = MODE_TEXT[status.transport_mode];
+  return m ? `${text} · ${m}` : text;
+}
+
+// PR-c2 (Cx-P2-4): the run's live warnings, the zero cap holding now and a record close under way -- orange rows
+// beside the preconditions, never blocking.
+const WARN_TEXT = {
+  duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
+  run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
+  withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다",
+  loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
+  layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).map((s) => {
+    const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
+    return why && why !== "no_approval" ? `${s}: ${why}` : s;
+  }).join(", ")}) · 귀환이 장애물 처리로 설 수 있습니다 (마치는 방법은 세션 종료 판정이 안내합니다)`,
+};
+export function runWarningRows(status) {
+  if (!status) return [];
+  const rows = [];
+  for (const w of Array.isArray(status.warnings) ? status.warnings : []) {
+    const f = WARN_TEXT[w.kind];
+    rows.push({ key: w.kind, cls: "note", text: f ? f(w) : `경고: ${w.kind}` });
+  }
+  const c = status.cap_zero;
+  if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
+  const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];
+  if (pending.length) rows.push({ key: "record_close", cls: "note", text: `작업 기록 닫는 중 · #${pending.join(", #")}` });
+  return rows;
+}
+
+// PR-c2 (Ay-1, Cx-P2-5): on the full transport, what the operating preconditions covered.
+const SCOPE_TEXT = { C5: "C5 출발–삽입 통로", C11: "C11 시험 팔레트·질량·승강", C13: "C13 빈 차 제동" };
+export function scopeText(status) {
+  const s = status && status.precondition_scope;
+  if (!s) return "";
+  return `사전 점검 범위: ${Object.keys(s).map((k) => SCOPE_TEXT[k] ?? k).join(" · ")}`;
+}
+
+// PR-c2 "two results, in order": the session's final verdict (the CLI's exit too), after the run record closed.
+const VERDICT_TEXT = { done: "완료", not_done: "미완료", record_incomplete: "실행 기록 불완전",
+  release_timeout: "보드 해제 실패", camera_close_failed: "카메라 닫기 실패" };
+export function finalText(final) {
+  if (!final || final.t !== "real_final") return "";
+  const v = VERDICT_TEXT[final.verdict] ?? final.verdict;
+  const parts = [`세션 종료 · ${v} · 종료 코드 ${final.exit} · ${final.reason ?? "—"}`];
+  // what a teleop finish after a blocked return checks first (Codex PR-c2 impl round 3 P1-3)
+  if (final.claim_released != null) parts.push(final.claim_released ? "장치 해제됨" : "장치 해제 안 됨");
+  const ir = final.insert_record;
+  if (ir) parts.push(ir.state === "closed" ? "삽입 기록 닫힘" : `삽입 기록 열림 (${ir.state})`);
+  const handoff = returnHandoffText(final);
+  if (handoff) parts.push(handoff);
+  return parts.join(" · ");
+}
+
+// plan row 4b (lead 2026-12-07, Codex PR-c2 impl round 5-6 P2): the teleop-assisted finish is the return's only, on
+// a day no cargo state was usable at the start (row 4b), when it ended on the obstacle handling, the run record is
+// complete and the run's end shows the device released and this insert record closed; a Tracking timeout in the
+// return only when its last ticks were obstacle holds (the run record shows them); otherwise the field recovery. Any
+// other end offers nothing here.
+function returnHandoffText(final) {
+  const why = String(final.last_result?.outcome === "cancelled" ? final.last_result.reason ?? "" : "");
+  const obstacle = why.endsWith("obstacle_no_progress in return_home");
+  const timeout = why.endsWith("Tracking timeout in return_home");
+  if (!obstacle && !timeout) return "";
+  if (final.record_complete === false) return "실행 기록이 불완전해 원격조종 인계 판단을 보류합니다 · 현장 복구 절차로 마칩니다";
+  const unapproved = Array.isArray(final.inside_free_unapproved) ? final.inside_free_unapproved : [];
+  if (!(unapproved.includes("loaded") && unapproved.includes("unloaded"))) {
+    return "차체 안 비우기 승인이 있는 운행의 귀환 정지 · 원격조종 보조 대상이 아니므로 현장 복구 절차로 마칩니다";
+  }
+  const ready = final.claim_released === true && final.insert_record?.state === "closed";
+  if (!ready) return "귀환이 섰지만 장치 해제·삽입 기록 닫힘이 확인되지 않아 현장 복구 절차로 마칩니다";
+  if (obstacle) return "귀환이 장애물 처리로 섰습니다 · 원격조종으로 귀환을 마치고 원격조종 보조 완주로 기록합니다";
+  return "귀환 추종 시간 초과 · 실행 기록에서 귀환 마지막 틱이 장애물 hold 였을 때만 원격조종으로 마치고, 아니면 현장 복구 절차로 마칩니다";
+}

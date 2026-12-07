@@ -173,7 +173,7 @@ def assert_restored_and_held(rows, replies) -> None:
 
 
 def args_for(state: Path) -> list:
-    return ["--full-transport", "--recovery-state", str(state)]
+    return ["--recovery-state", str(state)]  # PR-c2 C6: no mode flag -- the full transport is the default
 
 
 def answer_until_ended(c: Console, run: Runner, timeout_s: float) -> list:
@@ -247,7 +247,7 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
     closed_record(state)
-    run = Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state))
+    run = Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state), mode="default")
     opened_seen, code = False, None
     with session(run) as c, explained(run):
         start_s10(c, answer=False)
@@ -311,7 +311,7 @@ def test_a_run_stopped_with_its_insert_record_open_leaves_it_for_the_next_claim(
     paths = rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME)
     out1 = tmp_path / "run1"
     out1.mkdir()
-    run = Runner(mcu_model, out1, duration_s=FULL_DURATION_S, extra_args=args_for(state))
+    run = Runner(mcu_model, out1, duration_s=FULL_DURATION_S, extra_args=args_for(state), mode="default")
     with session(run) as c, explained(run):
         start_s10(c, answer=False)
         t_end = time.monotonic() + 180
@@ -323,7 +323,7 @@ def test_a_run_stopped_with_its_insert_record_open_leaves_it_for_the_next_claim(
     # the next run claims the open record and moves nothing
     out2 = tmp_path / "run2"
     out2.mkdir()
-    run2 = Runner(mcu_model, out2, duration_s=40, extra_args=args_for(state))
+    run2 = Runner(mcu_model, out2, duration_s=40, extra_args=args_for(state), mode="default")
     with session(run2) as c2:
         replies = attempt_submit(c2)
     rows = run2.rows()
@@ -340,7 +340,7 @@ def test_a_missing_or_broken_record_opens_unconfirmed_and_nothing_moves(mcu_mode
     out.mkdir()
     if case == "broken":
         (state / rec.RECORD_NAME).write_text("{not json")
-    run = Runner(mcu_model, out, duration_s=40, extra_args=args_for(state))
+    run = Runner(mcu_model, out, duration_s=40, extra_args=args_for(state), mode="default")
     with session(run) as c:
         replies = attempt_submit(c)
     rows = run.rows()
@@ -369,7 +369,7 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     out.mkdir()
     closed_record(state)
     run = Runner(mcu_model, out, duration_s=FULL_DURATION_S,
-                 extra_args=[*args_for(state), "--layer-file-inside-free"])
+                 extra_args=[*args_for(state), "--layer-file-inside-free"], mode="default")
     code = None
     with session(run) as c, explained(run):
         start_s10(c, answer=False)
