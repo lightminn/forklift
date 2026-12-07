@@ -147,6 +147,7 @@ class Candidate:
     reasons: tuple = ()
     spread: tuple | None = None  # C: (lateral, along, yaw deg) of its votes, for the fork error budget (10b-3a)
     rivals: tuple = ()  # C: bd.Rival reads frozen in odom, projected again at commit and register (10b-3a)
+    blockage: tuple = ()  # C: bd.CDecision.blockage, the members' blocked shares for the record (design 6.5)
 
 
 @dataclass(frozen=True)
@@ -224,7 +225,7 @@ def _compute(fz: Frozen, *, read) -> Result:
                      fz.correction, fz.mount_record, h.parent_serial, dec.votes, bool(h.b_openings_through),
                      confidence=dec.confidence,
                      flags=tuple(dec.flags), blocked=dec.blocked, reasons=tuple(sorted(dec.reasons.items())),
-                     spread=dec.spread,
+                     spread=dec.spread, members=len(dec.blockage), blockage=dec.blockage,
                      rivals=tuple(bd.Rival(compose(inverse(fz.correction), rv.face), rv.frame) for rv in dec.rivals))
     return Result(fz, "c_result", (cand,), (), frames=frames)
 

@@ -68,3 +68,31 @@ def _spec_measured():
     from test_bundled_layered_front import _spec
 
     return _spec()
+
+
+def _rule_from_record(op):
+    """``registration_blocked`` read back from one opening's ``opening_blockage`` record (design 6.5)."""
+    observed, share, cluster, lanes = op
+    return (cluster >= P.lane_blocked_cluster
+            or (observed >= P.opening_min_pixels and share is not None and share > P.opening_blocked_max)
+            or any(u >= P.lane_bin_min_px and b > P.lane_blocked_max * u for u, b in lanes))
+
+
+def test_the_blockage_record_keeps_what_the_gate_read():
+    """Design 6.5 (user 2026-12-07, Codex review P2): the record is full precision -- 201 / 2009 is past 0.10 and
+    refuses, a rounded 0.1000 would not show it -- an opening with no ray records None (strict JSON), and the gate's
+    verdict follows from the recorded numbers alone."""
+    import json
+
+    just_past = _ev(_opening(observed=2009, blocked=201 / 2009), _opening())
+    unseen = _ev(_opening(observed=0, blocked=float("nan"), lane=_lane(8, 0, 0)), _opening())
+    lane_hit = _ev(_opening(lane=[(8, 8, 3, 4, 2)] + _lane()[1:]), _opening())
+    dense = _ev(_opening(cluster=P.lane_blocked_cluster), _opening())
+    for ev in (just_past, unseen, lane_hit, dense, _ev(_opening(), _opening())):
+        rec = br.opening_blockage(ev)
+        assert len(rec) == 2 and all(len(op[3]) == N_LANE for op in rec)
+        assert any(_rule_from_record(op) for op in rec) == br.registration_blocked(ev, P)
+        json.dumps(rec, allow_nan=False)
+    assert br.opening_blockage(just_past)[0][1] == 201 / 2009 > P.opening_blocked_max
+    assert br.opening_blockage(unseen)[0][1] is None
+    assert br.opening_blockage(None) == ()
