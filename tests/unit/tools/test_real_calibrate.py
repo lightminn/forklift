@@ -91,6 +91,21 @@ def test_imu_level_needs_the_mount_of_the_same_device(cfg):
     assert e.value.code == "mount_other_device"
 
 
+def test_camera_mount_on_a_depth_file_without_the_lift_reference_key_still_writes_the_mount(cfg):
+    """Codex lower-stop round 1 P2-2: an older depth.yaml (no mount.lift_at_measure) is not refused."""
+    text = cfg.depth.read_text()
+    lines = [ln for ln in text.splitlines(keepends=True) if not ln.lstrip().startswith("lift_at_measure:")]
+    assert len(lines) == len(text.splitlines(keepends=True)) - 1
+    cfg.depth.write_text("".join(lines))
+    out = rc.run_camera_mount(cfg, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
+                              depth_scale=0.001, serial="SN9", xy=(0.10, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
+                              rides_lift=True, lift_at_bottom=True)
+    mount = _load(cfg.depth)["mount"]
+    assert mount["measured"] is True and mount["record"]["sha12"] == out.sha12 and "lift_at_measure" not in mount
+    rc.run_invalidate_mount(cfg)
+    assert _load(cfg.depth)["mount"]["measured"] is False
+
+
 def test_camera_mount_riding_the_lift_needs_it_at_the_bottom(cfg):
     with pytest.raises(CalibrationRefused) as e:
         rc.run_camera_mount(cfg, frames=[_floor_depth(0.30, 20.0)] * 15, intr=INTR, depth_scale=0.001, serial="SN9",

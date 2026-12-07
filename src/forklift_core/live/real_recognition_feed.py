@@ -169,9 +169,17 @@ def scene_from_frame(frame: dict, mount: Mount):
     t = np.array(mount.transform[:3, 3], float)
     t[2] += mount.base_z_m
     if mount.rides_lift:
-        t[2] += float(frame.get("lift_m") or 0.0) - (mount.lift_ref_m or 0.0)
-        if mount.lift_ref_m is None:
-            warn["lift_reference"] = "lower_stop_unscaled" if mount.lift_ref == "lower_stop" else "unrecorded"
+        # the lower stop's reading is in the homed origin's coordinates: a STATE not homed (v4 abs_axis, or before
+        # L2's homing) is used as it is, warned (Codex lower-stop round 1 P2-1)
+        homed = frame.get("lift_homed") is True
+        ref = mount.lift_ref_m if mount.lift_ref == "lower_stop" and homed else None
+        t[2] += float(frame.get("lift_m") or 0.0) - (ref or 0.0)
+        if mount.lift_ref != "lower_stop":
+            warn["lift_reference"] = "unrecorded"
+        elif not homed:
+            warn["lift_reference"] = "not_homed"
+        elif ref is None:
+            warn["lift_reference"] = "lower_stop_unscaled"
     k = PinholeIntrinsics(int(w), int(h), float(i["fx"]), float(i["fy"]), float(i["ppx"]), float(i["ppy"]),
                           "camera_optical_frame")
     tf = RigidTransform("camera_optical_frame", "base_link", _orthonormal(mount.transform[:3, :3]), t)
@@ -205,26 +213,28 @@ def make_read(mount: Mount):
 
 # --- the ring ------------------------------------------------------------------------------------------------------
 class RingAdapter:
-    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None) -> None:
+    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None, lift_homed_now=None) -> None:
         self.ring, self._clock = ring, clock
         self.rides_lift, self._lift_now = bool(rides_lift), lift_now
+        self._lift_homed_now = lift_homed_now  # whether that reading is in the homed origin's coordinates
         self._local = threading.local()
         self._lift_missing = False
 
     def window(self, t0_ns: int, t1_ns: int, n: int, min_n: int | None = None):
-        lift = 0.0
+        lift, homed = 0.0, None
         if self.rides_lift:
             got = None if self._lift_now is None else self._lift_now()
             if got is None or not math.isfinite(float(got)):
                 self._lift_missing = True
                 return None
             self._lift_missing, lift = False, float(got)
+            homed = None if self._lift_homed_now is None else self._lift_homed_now()
         w = self.ring.window(int(t0_ns), int(t1_ns), int(n), int(self._clock()), provisional_ok=True, min_n=min_n)
         if w is None or not w.frames:
             return None
         from forklift_core.live.real_recognition import Window
 
-        frames = tuple(dict(f, lift_m=lift) for f in w.frames)
+        frames = tuple(dict(f, lift_m=lift, lift_homed=homed) for f in w.frames)
         return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]), w.mount_record)
 
     def token_valid(self, token, now_ns: int) -> bool:
@@ -356,8 +366,8 @@ def nominal_fork_fit(spec):
 
 
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
-                check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, worker=None,
-                closers: list | None = None) -> Feed:
+                check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
+                worker=None, closers: list | None = None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
     given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's)."""
     from forklift_core.live import recognition_worker as rw
@@ -368,7 +378,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     decision = dict(recognition["decision"])
     n_b, n_c = check_counts(decision, capacity=int(getattr(ring, "capacity", max(decision["n_b_frames"],
                                                                                  decision["n_c_frames"]))))
-    adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now)
+    adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
+                          lift_homed_now=lift_homed_now)
     if worker is None:
         worker = rw.Worker(read=make_read(mount))
         if closers is not None:

@@ -26,10 +26,19 @@ was meant to be `depth.yaml mount.lift_at_measure_m`, which nothing wrote, so ev
    None otherwise.
    - `mount_from_depth(..., lower_stop_m=)` uses that value as `Mount.lift_ref_m` when the record says `lower_stop`.
    - Any other value of the key is refused (`lift_reference_unknown`), and recognition turns off.
-3. Warnings, one line each, and the run goes on:
-   - `lift_reference: lower_stop_unscaled`: measured at the stop, but `turns_per_m` is not measured yet. The
-     reference is taken as 0.
+3. **Homed coordinates only (Codex round 1 P2-1).** The reading at the stop is in the homed origin's coordinates.
+   The v4 firmware's `STATE.lift_m` is still `abs_axis`, so the reference is applied only to a frame whose STATE is
+   homed (`STATE.lift_status` HOMED).
+   - The ring adapter stamps `lift_homed` beside `lift_m` on every frame, from the loop's newest STATE
+     (`real_run._lift_homed`).
+   - A frame that is not homed uses its lift as it is.
+4. Warnings, one line each, and the run goes on:
+   - `lift_reference: not_homed`: a lower-stop mount, but the STATE is not homed.
+   - `lift_reference: lower_stop_unscaled`: homed, but `turns_per_m` is not measured yet. The reference is taken as 0.
    - `lift_reference: unrecorded`: a record from before this change.
+5. **An older `depth.yaml` is not refused (Codex round 1 P2-2).** `patch_config` only changes keys that exist. When
+   the file has no `mount.lift_at_measure`, camera-mount writes the mount without it, prints one warning line, and
+   the feed warns `unrecorded`. invalidate-mount clears the key only when it is there.
 
 ## What stays
 
@@ -40,10 +49,21 @@ was meant to be `depth.yaml mount.lift_at_measure_m`, which nothing wrote, so ev
 
 ## Tests
 
-- `tests/unit/tools/test_real_calibrate.py`: the key is written by camera-mount and cleared by invalidate-mount.
+- `tests/unit/tools/test_real_calibrate.py`: the key is written by camera-mount and cleared by invalidate-mount; an
+  older file without the key still takes the mount.
 - `tests/unit/live/test_real_recognition_feed.py`:
-  - the frame height is `lift − (−backoff)`;
+  - the frame height is `lift − (−backoff)` when homed, and the raw lift with `not_homed` otherwise;
+  - the ring adapter stamps `lift_homed`;
   - an unscaled lift warns;
   - an old record warns;
   - an unknown key is refused;
   - `lower_stop_reading_m` returns None while the scale is unmeasured.
+
+## Review
+
+- **Codex round 1.**
+  - P2-1: the v4 STATE is not in homed coordinates. → The reference is applied only to homed frames (`not_homed`
+    otherwise).
+  - P2-2: an older `depth.yaml` made both commands fail with `no_key`. → They now skip the key with a warning.
+  - P3: the 2048 counts are nominal, and the board's rise check allows 1024 counts. → The reference is a nominal
+    correction; C11-a's three homings check the bottom-to-settle difference.

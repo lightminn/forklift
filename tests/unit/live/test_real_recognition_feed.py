@@ -115,6 +115,9 @@ def test_a_riding_camera_stamps_the_lift_of_the_tick_and_without_one_gives_nothi
     lift = {"m": 0.12}
     a = feed.RingAdapter(r, clock=lambda: now, rides_lift=True, lift_now=lambda: lift["m"])
     assert [f["lift_m"] for f in a.window(0, now, 3).frames] == [0.12] * 3
+    assert [f["lift_homed"] for f in a.window(0, now, 3).frames] == [None] * 3
+    h = feed.RingAdapter(r, clock=lambda: now, rides_lift=True, lift_now=lambda: 0.12, lift_homed_now=lambda: True)
+    assert [f["lift_homed"] for f in h.window(0, now, 3).frames] == [True] * 3
     lift["m"] = None
     assert a.window(0, now, 3) is None and "lift_unknown" in a.warnings()
     fixed = feed.RingAdapter(r, clock=lambda: now)
@@ -166,16 +169,23 @@ def test_a_mount_taken_at_the_lower_stop_reads_the_lift_from_there():
     m = feed.mount_from_depth(_measured_riding(lift_at_measure="lower_stop"), base_z_m=BASE_Z, lower_stop_m=-0.004)
     assert m.lift_ref_m == pytest.approx(-0.004) and m.lift_ref == "lower_stop"
     z = np.full((6, 8), 1500, np.uint16)
-    scene, warn = feed.scene_from_frame({"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.10}, m)
+    homed = {"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.10, "lift_homed": True}
+    scene, warn = feed.scene_from_frame(homed, m)
     assert np.asarray(scene.base_from_optical.translation_m)[2] == pytest.approx(0.25 + BASE_Z + 0.104)
     assert "lift_reference" not in warn
+    # a STATE not in the homed coordinates (v4 abs_axis, before L2's homing): used as it is, warned
+    scene, warn = feed.scene_from_frame(dict(homed, lift_homed=False), m)
+    assert np.asarray(scene.base_from_optical.translation_m)[2] == pytest.approx(0.25 + BASE_Z + 0.10)
+    assert warn["lift_reference"] == "not_homed"
+    assert feed.scene_from_frame(dict(homed, lift_homed=None), m)[1]["lift_reference"] == "not_homed"
 
 
 def test_a_lower_stop_mount_without_a_measured_lift_scale_warns_and_reads_as_zero():
     m = feed.mount_from_depth(_measured_riding(lift_at_measure="lower_stop"), base_z_m=BASE_Z, lower_stop_m=None)
     assert m.lift_ref_m is None and m.lift_ref == "lower_stop"
     z = np.full((6, 8), 1500, np.uint16)
-    scene, warn = feed.scene_from_frame({"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.10}, m)
+    scene, warn = feed.scene_from_frame({"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.10,
+                                         "lift_homed": True}, m)
     assert np.asarray(scene.base_from_optical.translation_m)[2] == pytest.approx(0.25 + BASE_Z + 0.10)
     assert warn["lift_reference"] == "lower_stop_unscaled"
     old = feed.mount_from_depth(_measured_riding(), base_z_m=BASE_Z, lower_stop_m=-0.004)  # recorded before this

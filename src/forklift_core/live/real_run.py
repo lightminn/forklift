@@ -1039,6 +1039,12 @@ def _base_z_or_none(urdf_src):
         return None
 
 
+def _lift_homed(box) -> bool | None:
+    """Whether the loop's newest STATE lift is in the homed origin's coordinates (``STATE.lift_status`` HOMED)."""
+    st = box["loop"].host.state if "loop" in box else None
+    return None if st is None else bool(getattr(st, "lift_homed", False))
+
+
 def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
     """(Feed or None, reason or None): the feed on the owner's ring (module text of ``make_real_sources``). Optional:
     every failure here is a reason, never a refusal of the run."""
@@ -1073,6 +1079,7 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
                                 pallet_id=prep.cfg.pallet_id, check_pallet_pose=prep.cfg.check_pallet_pose,
                                 map_id=prep.map_id, rear_offset_m=prep.rear_offset_m, clock=clock,
                                 lift_now=lambda: box["loop"]._measured_lift() if "loop" in box else None,  # noqa: SLF001
+                                lift_homed_now=lambda: _lift_homed(box),
                                 closers=closers)
     except feed.FeedRefused as err:
         return None, err.reason
