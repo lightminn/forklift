@@ -428,3 +428,10 @@ def test_a_slow_adoption_tick_while_standing_is_the_emergency():
     r.tick_cost_ns = 52 * MS
     rec = r.tick()
     assert rec.branch == "emergency" and "measurement_stale" in str(rec.reason), (rec.branch, rec.reason)
+
+
+def test_a_b_approach_done_is_not_the_sessions_end():
+    """PR-c2 C6 (Cx-P1-3, Ay-6): the full transport's end binds to a collected ``complete``; B's ``approach_only_done``
+    keeps the session open for C."""
+    assert not mission_done([{"outcome": "done", "reason": "approach_only_done"}])
+    assert mission_done([{"outcome": "done", "reason": "approach_only_done"}, {"outcome": "done", "reason": "complete"}])

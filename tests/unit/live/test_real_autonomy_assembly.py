@@ -225,3 +225,37 @@ def test_a_cap_on_the_steering_maps_own_end_is_beyond_the_command_range():
     wide = SimpleNamespace(curvature_limit_inv_m=edge)
     assert any(r.startswith("curvature_beyond_steering") for r in refusal(
         options(planner_config=wide, travel_config=wide), tracker=edge, preview=edge))
+
+
+# --- PR-c2 tripwire for P5b-2 (Ay-11): an early insert end needs an extract handoff before the full transport ------
+def _full(**extra):
+    return ra.real_options(kinematics=KIN, planner_config=PLAN, travel_config=PLAN, scenario="SC",
+                           speeds={name: 0.05 for name in ra.S10A_STAGES}, mission_stages=ra.S10A_STAGES,
+                           stop_at_lift=False, **extra)
+
+
+def _allowed(o):
+    return ra.real_option_refusal(o, tracker_curvature_inv_m=CAP, preview_curvature_inv_m=CAP, max_speed_mps=0.15,
+                                  full_transport_allowed=True)
+
+
+def test_an_insert_end_here_without_an_extract_handoff_refuses_the_full_transport():
+    assert _allowed(_full()) == []
+    assert _allowed(_full(insert_end_here=True)) == ["full_transport_needs_extract_handoff"]
+    assert _allowed(_full(insert_end_here=True, extract_handoff=True)) == []
+    o = ra.real_options(kinematics=KIN, planner_config=PLAN, travel_config=PLAN, scenario="SC",
+                        speeds={name: 0.05 for name in ra.S10A_STAGES}, mission_stages=ra.S10A_STAGES,
+                        insert_end_here=True)
+    assert "full_transport_needs_extract_handoff" not in _allowed(o)  # S10 stops at the lift: no handoff needed
+
+
+def test_the_tripwire_fails_if_core_gains_insert_end_here_without_the_refusal():
+    """Ay-11: once the core can end an insert early (P5b-2 ``insert_end_here``), the full transport has to hand the
+    extract over or be refused -- this test ties the core's word to the refusal's."""
+    from pathlib import Path
+
+    core_src = (Path(ra.__file__).resolve().parents[1] / "mission" / "core.py").read_text()
+    refusal_src = Path(ra.__file__).read_text()
+    if "insert_end_here" in core_src:
+        assert "full_transport_needs_extract_handoff" in refusal_src
+        assert _allowed(_full(insert_end_here=True)) == ["full_transport_needs_extract_handoff"]

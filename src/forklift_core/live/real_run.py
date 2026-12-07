@@ -61,23 +61,69 @@ EXIT_NOT_DONE = 1  # the CLI's EXIT_FAILED
 
 
 def exit_verdict(closing, reason, results, ok_reasons, *, full_transport: bool, insert_record=None,
-                 closes_under_way=()) -> tuple:
+                 closes_under_way=(), operating: bool = False) -> tuple:
     """The run's exit code and end reason (transport plan PR-a 8): a confirmed closing and a clean reason as before;
-    the full transport also needs its session's last mission done (``mission_done``), else ``deadline_before_done``,
-    and this claim's insert record closed (``insert_record``: the loop's, after the end's close wait), else
-    ``insert_record_open`` -- the next claim would restore it as a field recovery (Codex PR-a independent round 1) --
-    or ``record_close_unresolved`` while its close is still under way (``closes_under_way``: the record ids, round 3)."""
+    the full transport also needs its session's last mission done (``mission_done``), else ``deadline_before_done``
+    (``not_done`` on the operating client), and this claim's insert record closed (``insert_record``: the loop's,
+    after the end's close wait), else ``insert_record_open`` -- the next claim would restore it as a field recovery
+    (Codex PR-a independent round 1) -- or ``record_close_unresolved`` while its close is still under way
+    (``closes_under_way``: the record ids, round 3). PR-c2 exit contract: on the operating client a complete without
+    an insert record is no success (``insert_record_missing``; the HIL helper keeps its leniency)."""
     from forklift_core.live.real_loop import mission_done
 
     if closing != "confirmed" or reason not in ok_reasons:
         return EXIT_NOT_DONE, reason
     if full_transport and not mission_done(results):
-        return EXIT_NOT_DONE, "deadline_before_done"
+        return EXIT_NOT_DONE, "not_done" if operating else "deadline_before_done"
+    if full_transport and operating and insert_record is None:
+        return EXIT_NOT_DONE, "insert_record_missing"
     if full_transport and insert_record is not None and insert_record.get("state") != "closed":
         if insert_record.get("recovery_id") in set(closes_under_way):
             return EXIT_NOT_DONE, "record_close_unresolved"
         return EXIT_NOT_DONE, "insert_record_open"
     return EXIT_OK, reason
+
+
+def operating_verdict(end: dict, closing, reason, results, *, mode: str, insert_record, closes_under_way) -> int:
+    """PR-c2 exit contract, the operating run's body verdict: ``end["verdict"]`` set (``done``, ``not_done`` or why a
+    done run is no success), the end cause in ``end["reason"]`` never rewritten. Full transport: 0 only on
+    ``mission_done`` with this claim's insert record closed. S10 as before: a confirmed closing at the deadline or a
+    signal. A record missing its own fields (``end_fields_error``) is no clean run either way."""
+    if mode == "full":
+        code, why = exit_verdict(closing, reason, results, ("mission_done",), full_transport=True,
+                                 insert_record=insert_record, closes_under_way=closes_under_way, operating=True)
+        verdict = "done" if code == EXIT_OK else ("not_done" if why == reason else why)
+    else:
+        code = EXIT_OK if closing == "confirmed" and reason in ("deadline", "signal") else EXIT_NOT_DONE
+        verdict = "done" if code == EXIT_OK else "not_done"
+    if code == EXIT_OK and "end_fields_error" in end:
+        code, verdict = EXIT_NOT_DONE, "end_fields_error"  # impl round 6 P3
+    end["verdict"] = verdict
+    return code
+
+
+def final_verdict(body_code: int, record_ok: bool, end: dict) -> dict:
+    """PR-c2 "two results, in order": the session's one final verdict, the same for the CLI's exit and the console --
+    an incomplete run record is exit 3, a claim release that timed out or a camera that would not close is exit 1
+    (its lock kept), else the body's verdict."""
+    if not record_ok:
+        code, verdict = EXIT_RECORD, "record_incomplete"
+    elif end.get("release_timeout"):
+        code, verdict = EXIT_NOT_DONE, "release_timeout"
+    elif "camera_close_failed" in end:
+        code, verdict = EXIT_NOT_DONE, "camera_close_failed"
+    else:
+        code = int(body_code)
+        verdict = end.get("verdict") or ("done" if code == EXIT_OK else "not_done")
+    # what the teleop handoff after a blocked return checks (Codex PR-c2 impl round 3 P1-3): the device released by
+    # this run and the state of this claim's insert record (``closed`` once its withdrawn close landed)
+    # and the last mission result, the end cause the console offers the return's teleop finish from (round 5 P2)
+    results = end.get("results") or []
+    last = results[-1] if results and isinstance(results[-1], dict) else None
+    return {"exit": code, "verdict": verdict, "reason": end.get("reason"), "record_complete": bool(record_ok),
+            "claim_released": end.get("claim_released"), "insert_record": end.get("insert_record"),
+            "last_result": None if last is None else {"outcome": last.get("outcome"), "reason": last.get("reason")},
+            "inside_free_unapproved": end.get("inside_free_unapproved")}
 
 
 class SourceFatal(RuntimeError):
@@ -249,8 +295,8 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     # taken where it stands, the withdraw checked by the worker, plans asked on the applied correction's grid, and a
     # held stop in transport / return_home (a cusp miss held up to cusp_heading_pending_rad 0.08, a cusp stall, off the
     # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) per mission
-    # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0); the operating
-    # full transport stays refused until PR-c.
+    # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0). PR-c2: the
+    # operating default is the full transport (--stop-at-lift for S10).
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
             "real_transport_core": True, "real_stop_replans": 2,
@@ -365,7 +411,8 @@ class RunPaths:
     depth: Path = REPO / "config/real/depth.yaml"
     camera_owner: Path = REPO / "config/real/camera_owner.yaml"
     imu_owner: bool = False
-    # transport plan PR-a 1: the full transport mission (S10's stop at the carry height off) -- HIL only until PR-c
+    # transport plan PR-a 1 / PR-c2 C6: the full transport mission (S10's stop at the carry height off); the CLI
+    # resolves it (the default on the operating and synthetic HIL runs, never on a replay)
     full_transport: bool = False
     # PR-c1 C5 (Cx2-P2-2): the synthetic HIL run keeps the layer file's inside-body value (HIL only)
     layer_file_inside_free: bool = False
@@ -602,8 +649,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         pass  # the vehicle loader below refuses it with its own reason (vehicle_unreadable)
     operating_ = paths.replay is None and not paths.hil
-    if paths.full_transport and not paths.hil:
-        raise AssemblyRefused([ra.FULL_TRANSPORT_REFUSAL])  # transport plan PR-a 1: PR-c opens it on the operating run
+    if paths.full_transport and paths.replay is not None:
+        raise AssemblyRefused(["full_transport_not_in_replay"])  # PR-c2 C6: a replay carries no unloading or return
     if paths.layer_file_inside_free and not paths.hil:
         raise AssemblyRefused(["layer_file_inside_free_hil_only"])  # PR-c1 C5: a HIL test flag
     chassis_p = None  # the operating run: the chassis path its vehicle bytes named, kept for the URDF and the end
@@ -1522,6 +1569,28 @@ def run_time_setting(data: dict, key: str, default: float) -> float:
     return float(v)
 
 
+START_CONFIRM_S = 60.0  # PR-c2 D3: the operator's start confirmation (and, with B -> C, the B choice)
+SESSION_MAX_S = 3600.0
+
+
+def session_duration(prep, *, recognition_on: bool, requested_s: float | None) -> dict:
+    """PR-c2 D3 / C10: the session's duration. An explicit ``--duration-s`` is the operator's choice (its range is the
+    CLI's refusal). Omitted: the run budget (``run_time_budget_s``, one mission) + the start confirmation; with the
+    recognition feed on at start, one approach-only budget (``mission_time_budget_s``) and the operator's B choice
+    more (B -> C). The session clock starts after start-up, so ``real_startup_max_s`` is not added. Over an hour the
+    session starts with an hour and ``capped`` (the ``duration_capped`` warning)."""
+    if requested_s is not None:
+        return {"requested_s": float(requested_s), "computed_s": None, "applied_s": float(requested_s),
+                "capped": False}
+    from forklift_core.live import real_case_a as rca
+
+    computed = run_time_budget_s(prep) + START_CONFIRM_S
+    if recognition_on:
+        computed += run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S) + START_CONFIRM_S
+    return {"requested_s": None, "computed_s": computed, "applied_s": min(computed, SESSION_MAX_S),
+            "capped": computed > SESSION_MAX_S}
+
+
 def _case_a_started(prep):
     """The operating run's adoption check (plan 2.4, U3b-1): the adopted plan's approach and insert go forward only
     and stay within the approved corridor -- S10-A's taped start to the insert end on the approved placement -- else
@@ -1809,7 +1878,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks, extra_options=core_options(prep.settings, prep.rear_offset_m),
-            stop_at_lift=not prep.paths.full_transport, full_transport_allowed=prep.paths.hil)
+            stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
         token_prefix = secrets.token_hex(4)
@@ -1888,7 +1957,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         def scan_feed(now_ns):
             scan_events(now_ns)
             loop_ = box["loop"]
-            deliver_scans(scans.scans(now_ns), layer, now_s=lambda: loop_._t(now_ns),  # noqa: SLF001
+            got = list(scans.scans(now_ns))
+            if loop_.standstill is not None:
+                for sc in got:  # PR-c2 C-hw: the raw scans, before the layer (the standstill record's ring)
+                    loop_.standstill.offer(sc)
+            deliver_scans(got, layer, now_s=lambda: loop_._t(now_ns),  # noqa: SLF001
                           initial=lambda: (tuple(core.obstacle["applied"]), int(core.obstacle["version"])),
                           slam_feed=sources.slam_feed, counts=counts, mark=mark)
             fatal = getattr(scans, "fatal", None)
@@ -1915,6 +1988,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if made_feed is not None:
             made_feed.events = events  # the feed's warnings, a run row whenever they change (Codex feed round 3 P2-6)
         loop.scan_refusal = lambda: getattr(scans, "last_refusal", None)
+        # PR-c2 C-hw (Cx4-P2-2): one scan recorded at each lifted / settled confirmation, with the files in effect
+        from forklift_core.live.standstill_scan import StandstillScans
+
+        loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
+                                           "lidar_sha256": prep.hashes.get("lidar")})
         if operating:
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)
             loop.check_pallet_pose = None if cfg.check_pallet_pose is None else tuple(cfg.check_pallet_pose)
@@ -1930,6 +2008,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.records = collections.deque(loop.records, maxlen=RUN_RECORDS_KEPT)
         box["loop"] = loop
         loop.inside_free = inside_gate  # PR-c1 C5: the loop feeds it the STATEs and the travel segments
+        # PR-c2 4b: the operating client's start warns what row 4b cannot free now (the synthetic HIL frees anyway)
+        loop.inside_free_start_check = sources.client is Client.REAL
         arbiter.stop_evidence = lambda now: loop.physical_stop(now)
         if real_slam:
             # 6.1, 6: the session's start generation, before the first tick -- nothing is submitted before the

@@ -38,7 +38,12 @@ from forklift_core.control.drive_permission import (
     PermissionConfig,
     StoppingModel,
 )
-from forklift_core.live.inside_free_gate import BINDING_KEYS, Approval, InsideFreeGate
+from forklift_core.live.inside_free_gate import (
+    BINDING_KEYS,
+    Approval,
+    InsideFreeGate,
+    span_margin,
+)
 from forklift_core.perception.obstacle_grid import (
     FREE,
     OCCUPIED,
@@ -579,7 +584,7 @@ class RealLayer:
         if self.inside_free_gate is not None:
             # PR-c1 C5: the scan's whole beam span -- the last beam's range (deadline_last_s .. last_s) widens the
             # first beam's start by the same width -- judged by the gate; anything but "on" keeps the inside unfreed
-            margin = 0.0 if scan.deadline_last_s is None else max(0.0, float(scan.last_s) - float(scan.deadline_last_s))
+            margin = span_margin(scan)
             try:
                 verdict = str(self.inside_free_gate(float(scan.first_s), float(scan.last_s), margin))
             except Exception as exc:  # noqa: BLE001 -- a failing gate is an off verdict, never a FREE
@@ -917,6 +922,14 @@ def beam_evidence(scan: RealScan, grid_config: GridConfig, may_clear: bool) -> n
     own, that is a near return (-inf, or finite below ``range_min_m``: the grid marks it whatever its limit), a hit the
     grid may mark (``_marks``), or a ray the grid clears along (``_clear_group``'s length before the body and the
     erosion, positive). The grid's own expressions, read here without changing the grid."""
+    ok, near, mark, clear_to = beam_use(scan, grid_config, may_clear)
+    return ok & (near | mark | (clear_to > 0.0))
+
+
+def beam_use(scan: RealScan, grid_config: GridConfig, may_clear: bool) -> tuple:
+    """``(ok, near, mark, clear_to)`` per beam, ``beam_evidence``'s parts: valid and not the truck's own, a near
+    return, a hit the grid may mark, and the length the grid clears along it (0 where it clears nothing) -- what row
+    4b's picture draws (Codex PR-c2 impl round 8 P2)."""
     cfg = grid_config
     r = np.asarray(scan.ranges_m, dtype=float)
     ok = _beam_valid(scan) & ~np.asarray(scan.self_hit, dtype=bool)
@@ -930,10 +943,10 @@ def beam_evidence(scan: RealScan, grid_config: GridConfig, may_clear: bool) -> n
             clear_to = np.minimum(np.minimum(base, cfg.max_clear_m), limit)
             bound = cfg.sensor_bound_at(np.where(finite, r, 0.0))
             clear_to = np.where(finite & (r <= cfg.max_mark_m), clear_to - bound - cfg.resolution_m, clear_to)
-            clears = clear_to > 0.0
+            clear_to = np.where(clear_to > 0.0, clear_to, 0.0)
         else:
-            clears = np.zeros(r.shape, dtype=bool)
-    return ok & (near | mark | clears)
+            clear_to = np.zeros(r.shape)
+    return ok, near, mark, clear_to
 
 
 def _beam_valid(scan: RealScan) -> np.ndarray:
