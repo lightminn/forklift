@@ -2053,6 +2053,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         made_feed = getattr(sources, "recognition_feed", None)
         if made_feed is not None:
             made_feed.events = events  # the feed's warnings, a run row whenever they change (Codex feed round 3 P2-6)
+            loop.parent_read_gate = getattr(made_feed, "parent_gate", None)  # the pool's fallback vs the ARM
         loop.scan_refusal = lambda: getattr(scans, "last_refusal", None)
         # PR-c2 C-hw (Cx4-P2-2): one scan recorded at each lifted / settled confirmation, with the files in effect
         from forklift_core.live.standstill_scan import StandstillScans

@@ -602,9 +602,21 @@ def _outline(scene, centre_xy) -> tuple:
     for lab in np.unique(labels[labels >= 0]):
         xy = points[labels == lab][:, :2]
         if len(xy) >= gp.min_pixels and np.allclose(np.median(xy, axis=0), want, atol=1e-9):
-            cells = np.unique(np.floor(xy / CELL_M).astype(int), axis=0)
-            return tuple((float((i + 0.5) * CELL_M), float((j + 0.5) * CELL_M)) for i, j in cells)
+            return tuple((float((i + 0.5) * CELL_M), float((j + 0.5) * CELL_M)) for i, j in _cells(xy))
     return ()
+
+
+def _cells(xy) -> np.ndarray:
+    """``np.unique(np.floor(xy / CELL_M).astype(int), axis=0)``: the same rows in the same (i, then j) order, through
+    one integer key per row. The row form sorts a structured view, which holds the GIL: one C 848 oversize outline
+    took about 270 ms on the Jetson (2026-12-07), a stall of the control loop sharing the process on a fallback read;
+    the integer sort releases it."""
+    ij = np.floor(np.asarray(xy, float) / CELL_M).astype(int)
+    lo = ij.min(axis=0)
+    off = (ij - lo).astype(np.int64)
+    width = int(off[:, 1].max()) + 1
+    keys = np.unique(off[:, 0] * width + off[:, 1])
+    return np.stack((keys // width, keys % width), axis=1).astype(ij.dtype) + lo
 
 
 def judge_b(frames, spec: BundledPalletSpec, range_base: Range, decision: dict,

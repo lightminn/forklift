@@ -770,3 +770,123 @@ def test_a_pool_closing_during_the_fallback_reads_no_further_frame(monkeypatch):
     with pytest.raises(rp.ReadPoolClosed):
         feed.make_read(mount, pool)(w.frames, spec, "B", None, None)
     assert len(calls) == 1
+
+
+# --- the parent's fallback read behind the loop's gate (2026-12-07 Jetson, Codex GIL rounds 1-2 P2) ---------------
+def _shut_gate():
+    g = feed.ParentReadGate()
+    g.publish(False)
+    return g
+
+
+def test_a_fallback_read_is_refused_while_the_gate_is_shut(monkeypatch):
+    """A window accepted disarmed, the pool lost later while a mission armed: the control loop's process does not
+    read it (its reads stalled the loop's thread)."""
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(2)
+    calls = []
+    real = feed.bd.read_frame
+    monkeypatch.setattr(feed.bd, "read_frame", lambda *a, **kw: calls.append(1) or real(*a, **kw))
+    for pool in (_FakePool(rp.PoolUnavailable("starting"), state="starting"),
+                 _FakePool(rp.PoolUnavailable("stalled"), state="broken", reason="stalled"),
+                 _FakePool(rp.ChildFailed("ValueError"), state="ready")):
+        gate = _shut_gate()
+        with pytest.raises(feed.ParentReadRefused, match="outputs_open"):
+            feed.make_read(mount, pool, gate)(w.frames, spec, "B", None, None)
+        assert gate.reading == 0
+    assert calls == []
+
+
+def test_an_arm_while_a_fallback_frame_is_read_waits_and_the_next_frame_is_refused(monkeypatch):
+    """Codex GIL round 2 P2-1: the ARM asked during a frame read here is held; once that frame ends the ARM's check
+    shuts the gate in the same step and the next frame is not read."""
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(3)
+    pool = _FakePool(rp.ChildFailed("ValueError"), state="ready")
+    gate = feed.ParentReadGate()
+    real = feed.bd.read_frame
+    held = []
+
+    def read_with_an_arm_asked(*a, **kw):
+        held.append(gate.hold_arm())  # the loop's ARM check while this frame is read
+        return real(*a, **kw)
+
+    monkeypatch.setattr(feed.bd, "read_frame", read_with_an_arm_asked)
+    real_leave = gate.leave
+
+    def leave_then_arm():
+        real_leave()
+        held.append(gate.hold_arm())  # the next tick's check, between frames: no frame read -> the gate shuts
+
+    gate.leave = leave_then_arm
+    with pytest.raises(feed.ParentReadRefused):
+        feed.make_read(mount, pool, gate)(w.frames, spec, "B", None, None)
+    assert held == [True, False] and gate.reading == 0 and not gate.allowed
+
+
+def test_a_failing_fallback_frame_still_leaves_the_gate(monkeypatch):
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(2)
+    gate = feed.ParentReadGate()
+
+    def bad(*a, **kw):
+        raise ValueError("read failed")
+
+    monkeypatch.setattr(feed.bd, "read_frame", bad)
+    with pytest.raises(ValueError):
+        feed.make_read(mount, _FakePool(rp.ChildFailed("ValueError"), state="ready"), gate)(
+            w.frames, spec, "B", None, None)
+    assert gate.reading == 0 and gate.allowed
+
+
+def test_the_pools_children_still_read_while_the_gate_is_shut():
+    import pickle
+
+    spec, mount, w = _pool_window(2)
+    alone = feed.make_read(mount)(w.frames, spec, "B", None, None)
+
+    class _Ready:
+        state, reason = "ready", None
+
+        def read(self, scenes, spec_, stage, params, through):
+            return [feed.bd.read_frame(s, spec_, stage=stage, b_openings_through=through) for s in scenes]
+
+    got = feed.make_read(mount, _Ready(), _shut_gate())(w.frames, spec, "B", None, None)
+    assert [pickle.dumps(r) for r in got] == [pickle.dumps(r) for r in alone]
+
+
+def test_without_a_pool_the_thread_reads_as_before_whatever_the_gate():
+    """read_workers=0 is the explicit old path: unchanged."""
+    import pickle
+
+    spec, mount, w = _pool_window(2)
+    alone = feed.make_read(mount)(w.frames, spec, "B", None, None)
+    got = feed.make_read(mount, None, _shut_gate())(w.frames, spec, "B", None, None)
+    assert [pickle.dumps(r) for r in got] == [pickle.dumps(r) for r in alone]
+
+
+def test_a_feed_with_a_pool_carries_its_gate():
+    import time
+
+    from test_real_loop_recognition import DEC, PID, REAR
+
+    spec, mount, _w = _pool_window(1)
+    recognition = {"decision": dict(DEC), "params": None, "b_observe_distance_m": 1.75, "c_stop_distance_m": 0.8}
+    made = feed.build_setup(ring=_ring(), mount=mount, spec=spec, spec_hash="sh", recognition=recognition,
+                            config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
+                            rear_offset_m=REAR, clock=lambda: 0)
+    try:
+        assert isinstance(made.parent_gate, feed.ParentReadGate)
+    finally:
+        made.setup.worker.close()
+    off = feed.build_setup(ring=_ring(), mount=mount, spec=spec, spec_hash="sh", recognition=recognition,
+                           config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
+                           rear_offset_m=REAR, clock=lambda: 0, read_workers=0)
+    try:
+        assert off.parent_gate is None
+    finally:
+        off.setup.worker.close()
+    _ = time

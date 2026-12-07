@@ -177,6 +177,11 @@ def motion_allowed(transport) -> bool:
             or getattr(transport, "real_operating", False) is True)
 
 
+# The ARM's longest wait on a frame the read pool's fallback reads in this process (one Jetson frame took up to
+# about 8 s on 2026-12-07); past it the mission ends as cancelled "parent_read_hold" (Codex GIL round 3 P2-2)
+PARENT_READ_HOLD_S = 30.0
+
+
 @dataclass
 class TickRecord:
     t: float
@@ -633,6 +638,11 @@ class RealLoop:
         # -- an operating one too, its feed on (#758) -- with the warning evidence_pending (10b-4's evidence not yet
         # in); the B/C missions stay refused until 10b-2/3 and recognition_cases_approved() stays False
         self.recognition = None
+        # the read pool's fallback in this process (real_recognition_feed.ParentReadGate; None: no pool): published
+        # each tick, and the ARM held while a frame is read here (2026-12-07 Jetson, Codex GIL rounds 1-2 P2)
+        self.parent_read_gate = None
+        self._latch_disarm_seen = False  # a DISARMED seen since the permit last left OFF / LATCHED
+        self._parent_hold_since_ns: int | None = None  # the ARM held on a frame read here since
         if recognition is not None:
             from forklift_core.live.real_recognition import Recognition
 
@@ -3729,6 +3739,17 @@ class RealLoop:
         host.tick(now_ns)
         self._bind_permit(now_ns)
         permit.tick(now_ns)
+        if self.parent_read_gate is not None:
+            # a frame may be read in this process only with the DISARMED seen (``armed`` stays on after a latch until
+            # then; Codex GIL round 2 P2-2) and no mission. Once seen, the stand's periodic DISARM (the reference's
+            # refresh, answered a tick later) does not shut it again (round 3 P2-1)
+            if permit.state not in (ra.OFF, ra.LATCHED):
+                self._latch_disarm_seen = False
+            elif not permit.armed:
+                self._latch_disarm_seen = True
+            self.parent_read_gate.publish(
+                core.commands.status not in self.MISSION_ACTIVE
+                and (permit.state == ra.OFF or (permit.state == ra.LATCHED and self._latch_disarm_seen)))
         if self._s10_stopping and permit.state == ra.LATCHED:
             # the control stop confirmed and DISARMED seen (or the DISARM after a failure): the arbiter STOPPED with
             # the permit, so only a rearm in STOPPED goes on (design 4 5)
@@ -4834,9 +4855,21 @@ class RealLoop:
         ready_wait = self._ready(now_ns, "drive")
         layer_wait = (self.real_layer is not None and (self.real_layer.installing() or layer_stop is not None)) \
             or bool(self._bypass_pending)  # 5c-1: no ARM while a bypass toggle waits for the next tick head
-        if (cmds.status == "running" and cmds.adopted_id == cmds.mission_id and ms.phase == "approach"
-                and self.adopted_for != cmds.mission_id and permit.state == ra.OFF and not layer_wait
-                and not (ready_wait or "").startswith("wait:")):  # no ARM while a wait holds (Codex 4c impl P2-3)
+        arm_due = (cmds.status == "running" and cmds.adopted_id == cmds.mission_id and ms.phase == "approach"
+                   and self.adopted_for != cmds.mission_id and permit.state == ra.OFF and not layer_wait
+                   and not (ready_wait or "").startswith("wait:"))  # no ARM while a wait holds (Codex 4c impl P2-3)
+        # a frame read in this process holds the ARM to the next tick; none -> the gate shuts in the same step. A hold
+        # past PARENT_READ_HOLD_S ends the mission (Codex GIL round 3 P2-2); the read itself is left to finish
+        held = arm_due and self.parent_read_gate is not None and self.parent_read_gate.hold_arm()
+        if not held:
+            self._parent_hold_since_ns = None
+        else:
+            if self._parent_hold_since_ns is None:
+                self._parent_hold_since_ns = now_ns
+            if now_ns - self._parent_hold_since_ns > PARENT_READ_HOLD_S * 1e9:
+                self._parent_hold_since_ns = None
+                cmds.terminate("cancelled", t, "parent_read_hold")
+        if arm_due and not held:
             why = self._pre_arm_refusal(now_ns)  # the existing refusals first (round 3 P2-2)
             gate_imu = ("ok", None)
             if self.imu_watch is not None and not self._bypassed("imu") and why in (None, "not_still"):
