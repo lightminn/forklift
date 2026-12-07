@@ -89,9 +89,12 @@ def cache_state() -> dict:
             src_t = src.stat().st_mtime
         except OSError:
             continue
-        idx = sorted(cache.glob(f"{src.stem}.*.nbi")) if cache.exists() else []
-        with_index += bool(idx)
-        fresh += any(i.stat().st_mtime >= src_t for i in idx)
+        try:
+            idx_t = [i.stat().st_mtime for i in cache.glob(f"{src.stem}.*.nbi")] if cache.exists() else []
+        except OSError:  # an index removed between the listing and its time: this module's cache is not known
+            continue
+        with_index += bool(idx_t)
+        fresh += any(t >= src_t for t in idx_t)
     return {"modules": len(NUMBA_MODULES), "with_index": with_index, "fresh": fresh, "writable": writable}
 
 

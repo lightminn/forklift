@@ -795,14 +795,27 @@ def start_kernels() -> dict:
     state before the warm-up (kernels.cache_state)."""
     from forklift_core import kernels
 
-    cache = kernels.cache_state() if kernels.find_numba() else None
-    mode = kernels.prefer_compiled()
-    warm = kernels.warm_up()
-    version = None
-    if mode == "numba":
-        import numba
+    cache = None
+    if kernels.find_numba():
+        try:
+            cache = kernels.cache_state()
+        except OSError as exc:  # the cache state is a note: unreadable, it stays unknown and the start goes on
+            cache = {"error": f"{type(exc).__name__}: {exc}"}
+    before = kernels.mode()
+    try:
+        mode = kernels.prefer_compiled()
+        warm = kernels.warm_up()
+        version = None
+        if mode == "numba":
+            import numba
 
-        version = numba.__version__
+            version = numba.__version__
+    except Exception as exc:  # noqa: BLE001 -- numba found but not loadable here (Codex kernels r1 P2)
+        if kernels._ASKED != "auto":
+            raise  # FORKLIFT_KERNELS named a mode: it fails as asked, not silently replaced
+        kernels.set_mode(before)  # auto: the session keeps the mode it had, and says why
+        return {"mode": before, "numba": None, "warm_up_s": 0.0, "cache": cache,
+                "error": f"{type(exc).__name__}: {exc}"[:300]}
     return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache}
 
 
@@ -810,7 +823,8 @@ def kernel_note(head: dict) -> str | None:
     """The console's start line about the kernels: a slow kernel always, a compile at start when it happened
     (a new deploy drops the cache), nothing on a warm start."""
     if head["mode"] != "numba":
-        return (f"느린 커널({head['mode']}) — numba 없음: 새 snapshot 마다 허가 계산이 길어 무장 중 loop_slow 가 날 수 "
+        why = f"numba 로드 실패({head['error']})" if head.get("error") else "numba 없음"
+        return (f"느린 커널({head['mode']}) — {why}: 새 snapshot 마다 허가 계산이 길어 무장 중 loop_slow 가 날 수 "
                 "있음 · perf extra(numba) 설치 권장")
     cache = head.get("cache") or {}
     if cache.get("fresh", 0) < cache.get("modules", 0):
@@ -1543,6 +1557,7 @@ def _main(argv, stop_asked: dict) -> int:
               flush=True)
         try:
             frozen = freeze_startup()  # before the loop's time base: the collection spends none of a cycle
+            bridge._gc_ms = 0.0  # that collection is the start's, not the first cycle's (Codex kernels r1 P3)
             if record is not None:
                 record.put_row({**frozen, "host_ns": time.monotonic_ns()})
             run(bridge, duration_s=args.duration_s, stop=lambda: stop_asked["v"], rotate_s=args.rotate_s,
