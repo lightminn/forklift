@@ -235,8 +235,11 @@ class ReplayScan(_Anchored):
             if it[0] == "gen":
                 self._tell(it[1])
             elif i in kept:
+                from forklift_core.sensors.lidar_cfg import taken_source_key
+
                 self._ready.append(it[2])
                 self.counts["delivered"] += 1
+                self.counts[taken_source_key(it[1])] += 1  # C14: the image and range format delivered
                 if self.slam is not None:
                     self._offer(it[1])
 
