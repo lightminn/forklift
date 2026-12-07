@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { START_WAIT_S, surveyCard, surveyRequest } from "../js/survey.js";
+import { START_WAIT_S, STILL_HINT, surveyCard, surveyRequest } from "../js/survey.js";
 
 const view = (over = {}) => ({ state: "ready", folder: "office_s1", file: "survey.jsonl", marks: 0, marked: [],
   mark_ids: ["M1", "M2", "M3"], scans: 0, scan_rx_error: null, dropped: 0, write_errors: 0, record: null, ...over });
@@ -28,6 +28,13 @@ test("started: one button per mark not yet pressed, then the end; the start wait
   assert.equal(later.wait, "출발");
   const unknown = surveyCard(view({ state: "started" }), { hasLease: true });
   assert.equal(unknown.wait, null); // a page opened after the start does not invent a countdown
+  assert.equal(c.hint, STILL_HINT);
+  assert.equal(surveyCard(view(), { hasLease: true }).hint, null);
+});
+
+test("a press waiting for its answer holds every button", () => {
+  const c = surveyCard(view({ state: "started" }), { hasLease: true, pending: true });
+  assert.ok(c.buttons.length === 4 && c.buttons.every((b) => !b.enabled));
 });
 
 test("a supplement drive (no marks) shows the end only", () => {

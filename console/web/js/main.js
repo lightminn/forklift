@@ -606,10 +606,12 @@ $("parts-table").addEventListener("click", (e) => {
 // the survey card (survey.js): start, the mark the button names, end -- the recorder judges each press
 $("survey-buttons").addEventListener("click", (e) => {
   const r = surveyRequest(e.target?.dataset);
-  if (!r) return;
+  if (!r || m.surveyPending) return;
+  m.surveyPending = true; // every button waits for this answer
+  const epoch = m.session.generations?.session_epoch;
   req(r.kind, r.fields).then((reply) => {
-    if (r.kind === "survey_start" && reply?.t === "ack") m.surveyStartedAt = performance.now(); // the 5 s wait
-  });
+    if (r.kind === "survey_start" && reply?.t === "ack") m.surveyStart = { epoch, at: performance.now() }; // the 5 s wait
+  }).finally(() => { m.surveyPending = false; });
   e.target?.blur?.(); // W/S drive again at once
 });
 const dutyCap = $("duty-cap");

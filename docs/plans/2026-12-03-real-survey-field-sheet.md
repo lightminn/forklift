@@ -9,11 +9,16 @@
 
 **아침 첫 줄(노트북)**: `bash tools/hwday/sync_main.sh` — 노트북 체크아웃을 main 으로 맞춘다. Jetson 의 `~/forklift` 는 git
 체크아웃이 아니다. hwday 스크립트가 노트북 체크아웃의 추적 파일을 tar 로 덮어쓰므로(`jetson_lib.sh` 의 `jsync`) 이 줄이
-Jetson 에 갈 코드를 정한다.
+Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아웃**(`~/school/2-2/embedded-design/forklift`)에서 돌린다. 이미지
+타르볼과 덤퍼가 그 체크아웃의 `data/hwday/` 에만 있다(작업 트리에는 없다).
+
+**Jetson 셸마다 첫 줄**: `export SLAM_BUNDLE_ROOT=$HOME/map_bundles && test -d "$SLAM_BUNDLE_ROOT" -a -w "$SLAM_BUNDLE_ROOT" && echo ok`
+— 운영 묶음 뿌리다(2026-12-07 Jetson 에서 확인: 로그인 셸에는 이 변수가 없다). 조사·빌드·등록이 모두 이 뿌리를 쓴다.
 
 **조사 전에 0 절(S7 장착 → 스캔 모드 → 7a-3, 약 25 분)을 먼저 끝낸다.** 아래 13 분은 조사만이다. 조사 기록은 `lidar.yaml`
 의 해시에 묶이고 지도는 그 파일의 장착값으로 그려진다. 그래서 0 절의 세 가지가 모두 들어간 뒤의 조사만 등록할 수 있다(조사 계획
-4 절, 운영 C6).
+4 절, 운영 C6). `vehicle.yaml` 의 S2·S8 보정(바퀴·조향)도 같다: 빌드와 등록이 조사 때의 보정 ID 와 지금 것을 대조하므로
+(`settings_vehicle_calibration`), S2·S8 이 조사 뒤에 바뀌면 그 조사는 다시 해야 한다. S2·S8 이 아직이면 이날 조사는 **연습**이다.
 
 | 순서 | 할 일 | 분 |
 |---|---|---|
@@ -32,7 +37,7 @@ Jetson 에 갈 코드를 정한다.
 |---|---|---|---|
 | 0-A S7 장착 (약 10 분) | 노트북 | `config/real/lidar.yaml` 의 `mount.xyz`·`yaw_deg`(뒤축 중심 기준, 줄자)와 `self_mask_deg`(마스트·차체가 가리는 각도 구간)를 쓰고 `measured: true` — 방법은 [S10 채우기 표](2026-11-27-s10-precondition-fill-order.md) 7 행 | `PYTHONPATH=src python -c "from forklift_core.sensors.lidar_cfg import load_lidar_config as l; c=l(); print(c.mount_measured, c.mount, c.mask_rad)"` 가 `True` 와 잰 값을 낸다. 0-6 의 커밋에 이 값도 함께 들어간다 |
 | 0-0 스캔 모드 | 노트북 | `HW_DAY=<날짜> bash tools/hwday/jetson_scan_mode.sh` | `scan mode ok`. 아니면 화면 안내대로 전환하고 다시 확인한다(모드를 바꾸는 것도 `lidar.yaml` 을 바꾸므로 0-1 보다 먼저) |
-| 0-1 캡처 (100 초) | 노트북 | `HW_DAY=<날짜> bash tools/hwday/jetson_7a3.sh` | 차를 긴 벽이 1–3 m 앞이나 옆에 보이게 세운다(뒤는 안 됨). 화면 신호대로 손으로 돌린다: 20 초 정지 → (왼쪽 30° 3 초, 5 초 정지, 오른쪽으로 되돌림 3 초, 5 초 정지) × 4 → 끝까지 정지. 스크립트가 `forklift-scan` 서비스를 멈췄다가 끝에 다시 켠다(같은 장치 링크 `station.yaml` 의 `lidar_device` 를 쓴다) |
+| 0-1 캡처 (100 초) | 노트북 | `HW_DAY=<날짜> bash tools/hwday/jetson_7a3.sh` | 차를 긴 벽이 1–3 m 앞이나 옆에 보이게 세운다(뒤는 안 됨). 화면 신호대로 손으로 돌린다: 20 초 정지 → (왼쪽 30° 3 초, 5 초 정지, 오른쪽으로 되돌림 3 초, 5 초 정지) × 4 → 끝까지 정지. 스크립트가 `forklift-scan` 서비스와 켜져 있는 콘솔(텔레옵·벤치: 카메라가 D435i 를 쥔다)을 멈췄다가 끝에 다시 켠다(같은 장치 링크 `station.yaml` 의 `lidar_device` 를 쓴다). 끝에 `... started again: active` 가 나와야 한다 |
 | 0-2 판정 | 0-1 의 마지막 출력 | — | `rx: ok`(넘친 줄 0, `E` 줄 있음, 단위 1000 개 이상) · `shift: ok`(정지 10 초 이상, 양쪽 회전 각 5 초 이상, 벽 80 % 이상, gain 0.8–1.2) · `propose: ok`(`bound_ms` 11 이하; 자이로 자신의 지연은 총괄 가정 5 ms 로 들어간다) |
 | 0-3 결정 | 총괄 | — | 기입할 값(ms)과 `decision_id` |
 | 0-4 근거 문서 | 노트북 | `cp <캡처>/basis_draft.md docs/validation/<날짜>-7a3-a2m12-timing.md` | 문서 끝 Decision 두 줄을 채우고, 원자료 세 파일은 `gdrive:forklift-archive/` 에 올려 보관명을 적는다 |
@@ -65,13 +70,13 @@ Jetson 에 갈 코드를 정한다.
 1. Jetson 에서 콘솔 서비스를 멈추고 조사 다리를 띄운다(보드와 포트를 서비스와 함께 쓸 수 없다). 묶음 뿌리는 운영 뿌리(`$SLAM_BUNDLE_ROOT`)이고, 현장 기록은 3 의 파일이다:
 
    ```bash
-   systemctl --user stop forklift-teleop-console && cd ~/forklift && S=/run/user/$(id -u)/forklift && PYTHONPATH=src .venv/bin/python tools/teleop_bridge.py --device /dev/forklift-mcu --bundle-root "$SLAM_BUNDLE_ROOT" --survey <이름> --site-record <현장 기록> --survey-socket $S/scan_sdk.sock --scan-socket $S/scan.sock
+   cd ~/forklift && S=$(.venv/bin/python tools/scan_service.py --print-scan-dir) && test -d "$SLAM_BUNDLE_ROOT" && systemctl --user stop forklift-teleop-console && PYTHONPATH=src .venv/bin/python tools/teleop_bridge.py --device /dev/forklift-mcu --bundle-root "$SLAM_BUNDLE_ROOT" --survey <이름> --site-record <현장 기록> --survey-socket $S/scan_sdk.sock --scan-socket $S/scan.sock
    ```
 
-   첫 줄에 `{"survey": ".../<이름>_s<n>/survey.jsonl"}` 이 나오고, `mount is not measured` 줄이 없어야 한다(있으면 0-A 를 빠뜨린 것). 콘솔의 조사 카드가 보이면 조종권을 잡고 차를 시작 T 에 맞춰 세운다.
-2. **[조사 시작]** 을 누른 뒤 5 초 동안 그대로 둔다.
-3. 기준선을 따라 천천히 앞으로 가며 T 마다 멈추고 **[M1 도착]·[M2 도착]·[M3 도착]** 을 누른다. 멈춘 뒤에 누르면 된다. 단추 앞뒤 5 초 안의 정지를 도구가 찾는다. 틀린 표시나 이미 누른 표시는 거부되니 화면 문구를 보고 다시 누른다.
-4. 구역을 천천히(0.15 m/s 이하) 한 바퀴 돌고 시작 T 근처로 돌아와 멈춘 뒤 **[조사 끝]** 을 누른다.
+   첫 줄에 `{"survey": ".../<이름>_s<n>/survey.jsonl"}` 이 나온다. 이 폴더가 빌드·등록의 `<조사 폴더>` 다. `mount is not measured` 줄이 없어야 한다(있으면 0-A 를 빠뜨린 것). 콘솔(수동 조종 탭)의 조사 카드에서 스캔 수가 늘어나는지 보고, 조종권을 잡고 차를 시작 T 에 맞춰 세운다.
+2. **[조사 시작]** 을 누른 뒤 카드가 `출발` 을 보일 때까지(5 초) 그대로 둔다.
+3. 기준선을 따라 천천히 앞으로 가며 T 마다 **완전히 멈추고** 그 표시의 **[M1 도착]·[M2 도착]·[M3 도착]** 을 누른 뒤 **2 초 더 그대로** 있다가 출발한다. 빌드는 단추 앞뒤 5 초 안에서 1 초 이상 측정된 정지를 찾는다. 잠깐 멈췄다 바로 떠나면 카드는 받아도 빌드가 그 표시를 놓친다(`mark_*_not_still`). 틀린 표시나 이미 누른 표시는 거부되니 화면 문구를 보고 다시 누른다.
+4. 구역을 천천히(0.15 m/s 이하) 한 바퀴 돌고 시작 T 근처로 돌아와 **멈춘 채 2 초** 기다린 뒤 **[조사 끝]** 을 누른다(끝의 정지는 단추 **전에** 있어야 한다).
 5. 카드가 `ended`·기록 완료를 보이면 다리를 Ctrl-C 로 끝내고 서비스를 다시 켠다: `systemctl --user start forklift-teleop-console`. 조사 폴더에 `survey.jsonl` 과 `survey.jsonl.ok` 가 있어야 한다. [조사 시작] 을 누르지 않은 다리는 끝날 때 폴더째 버려지고, [조사 끝] 전에 끝낸 다리는 끝 없는 기록을 남긴다(빌드가 받지 않는다 — 4 부터 다시).
 
 ## Jetson 에서 빌드 (하드웨어 날 전에 노트북에서 준비)
@@ -85,7 +90,7 @@ Jetson 에 갈 코드를 정한다.
    ```
 2. **사전 준비 완료(확인만)** — arm64 덤퍼도 2026-12-07 qemu 로 만들어 사용법 확인까지 마쳤다(`tools/slam_graph_dump_prebuild.sh`). `find data/hwday/slam_graph_dump -name slam_graph_dump -perm -u+x` 가 한 줄을 내면 된다(덤퍼 소스나 arm64 이미지가 바뀌었으면 그 스크립트를 다시 돌린다).
 3. `HW_DAY=<날짜> bash tools/hwday/jetson_prep.sh` — 저장소·venv 동기화, 이미지 로드(스캔 태그 + 바탕 ID 가 맞아야 준비 완료).
-4. 덤퍼 복사: `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` — 코드와 `data/hwday/slam_graph_dump/<key>/` 를 Jetson 의 `~/.cache/forklift/slam_graph_dump/<key>/` 로 보낸다. `dumper:` 줄이 하나 이상, 마지막 줄 `synced`.
+4. 덤퍼 복사: `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` — 코드와 `data/hwday/slam_graph_dump/<key>/` 를 Jetson 의 `~/.cache/forklift/slam_graph_dump/<key>/` 로 보내고, 빌드가 Jetson 에서 계산할 키(빌드 이미지 + 덤퍼 소스)의 실행 파일이 있는지 본다. `dumper ready: <key> (<이미지>)` 와 마지막 줄 `synced`(2026-12-07: `baa4f6b1230219ca`, `forklift/ros2-dev:jazzy-arm64-738215dc`).
 
 Jetson 에서, 운영 런처와 같은 사용자로 새로 로그인해:
 

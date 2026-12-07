@@ -511,8 +511,10 @@ function renderParts(m, st) {
 // The survey card (survey.js): only while the bridge records a survey. The buttons are rebuilt only when what they
 // are changes, so a press is never lost to a redraw between its mouse down and up.
 function renderSurvey(m, st) {
-  const card = surveyCard(st?.survey ?? null, { hasLease: m.session.hasLease, startedAtMs: m.surveyStartedAt ?? null,
-    nowMs: performance.now() });
+  // the 5 s wait belongs to the session whose start this page saw (a restarted bridge starts a new one)
+  const started = m.surveyStart && m.surveyStart.epoch === m.session.generations?.session_epoch ? m.surveyStart.at : null;
+  const card = surveyCard(st?.survey ?? null, { hasLease: m.session.hasLease, startedAtMs: started,
+    nowMs: performance.now(), pending: Boolean(m.surveyPending) });
   $("survey").hidden = !card.visible;
   if (!card.visible) return;
   const chip = $("survey-state");
@@ -522,6 +524,9 @@ function renderSurvey(m, st) {
   const wait = $("survey-wait");
   wait.hidden = card.wait === null;
   wait.textContent = card.wait ?? "";
+  const hint = $("survey-hint");
+  hint.hidden = !card.hint;
+  hint.textContent = card.hint ?? "";
   const key = JSON.stringify(card.buttons);
   const box = $("survey-buttons");
   if (box.dataset.key !== key) {

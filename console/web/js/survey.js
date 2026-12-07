@@ -6,6 +6,9 @@
 // marks: start and end only.
 
 export const START_WAIT_S = 5; // field sheet 4-2: stand still this long after [조사 시작] before driving off
+// the build finds each mark's stop (at least 1 s measured still, within 5 s of the press) and the end's stop before
+// the press (survey_build): the operator stops fully, presses, and stays 2 s (Codex office-survey r1 P2-4)
+export const STILL_HINT = "표시: 완전히 멈춘 뒤 누르고 2 초 더 그대로 · 끝: 2 초 멈춘 뒤 [조사 끝]";
 
 const STATE_TEXT = {
   ready: ["조사 전", ""],
@@ -15,19 +18,21 @@ const STATE_TEXT = {
 };
 
 // the recorder's view and the page's own time of the start's ack (performance.now() ms, or null)
-export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs = 0 } = {}) {
+// pending: a press sent and not answered yet -- every button waits (a redraw never moves a second click onto another)
+export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs = 0, pending = false } = {}) {
   if (!survey || typeof survey !== "object") return { visible: false };
   const state = typeof survey.state === "string" ? survey.state : "ready";
   const [text, cls] = STATE_TEXT[state] ?? [state, "warn"];
   const ids = Array.isArray(survey.mark_ids) ? survey.mark_ids.filter((id) => typeof id === "string") : [];
   const marked = new Set(Array.isArray(survey.marked) ? survey.marked : []);
   const buttons = [];
-  if (state === "ready") buttons.push({ kind: "survey_start", label: "조사 시작", enabled: hasLease });
+  const can = hasLease && !pending;
+  if (state === "ready") buttons.push({ kind: "survey_start", label: "조사 시작", enabled: can });
   if (state === "started") {
     for (const id of ids) {
-      if (!marked.has(id)) buttons.push({ kind: "survey_mark", mark: id, label: `${id} 도착`, enabled: hasLease });
+      if (!marked.has(id)) buttons.push({ kind: "survey_mark", mark: id, label: `${id} 도착`, enabled: can });
     }
-    buttons.push({ kind: "survey_end", label: "조사 끝", enabled: hasLease });
+    buttons.push({ kind: "survey_end", label: "조사 끝", enabled: can });
   }
   let wait = null;
   if (state === "started" && Number.isFinite(startedAtMs)) {
@@ -51,6 +56,7 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
   }
   return {
     visible: true, state, text, cls, buttons, wait, folder: String(survey.folder ?? ""),
+    hint: state === "started" ? STILL_HINT : null,
     counts: lines.join(" · "), problems, result,
     lease: hasLease ? null : "조종 권한을 받아야 누를 수 있습니다",
   };

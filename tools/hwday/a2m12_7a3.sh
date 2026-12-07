@@ -6,10 +6,11 @@
 # prints the hand cues (still, then four slow turns left and back, then still).
 # - The device is station.yaml's lidar_device (the operating service's own link, so the frames' usb fact is the
 #   service's -- Codex r1 P2-2); DEV=... overrides. A running forklift-scan.service is stopped for the capture and
-#   started again on every exit.
+#   started again on every exit; so is a running console (forklift-teleop-console / forklift-bench-console), whose
+#   camera holds the D435i's lock imu_record needs (office-survey rehearsal Codex r1 P2).
 # - The driver is ended with SIGINT and the receive record's closing E line is waited for before the container goes
 #   (docker stop alone may kill it before its destructor writes E -- Codex r1 P2-1).
-# Exit 3: no capture or no E line; 4: the capture ended but forklift-scan did not start again.
+# Exit 3: no capture or no E line; 4: the capture ended but a stopped service did not start again.
 # Results: data/a2m12_check/<name>/ (name given by the caller, default 7a3_<date>_<time>). Nothing drives; the LiDAR
 # spins and a person turns the truck by hand.
 #   bash tools/hwday/a2m12_7a3.sh [seconds] [name]
@@ -28,28 +29,31 @@ fi
 a_device
 mkdir -p "$out"
 echo "device: $DEV -> $(readlink -f "$DEV")" | tee "$out/device.txt"
-# the operating scan service hands the device over and gets it back on every exit
-restart=0 restore_failed=0
-if systemctl --user is-active --quiet forklift-scan 2>/dev/null; then
-  # a service that does not stop still holds the device: no capture (Codex r2 P2-3)
-  systemctl --user stop forklift-scan || { echo "FAIL  forklift-scan did not stop: no capture" >&2; exit 3; }
-  restart=1
-  echo "forklift-scan stopped for the capture (started again at the end)"
-fi
+# the operating scan service hands the LiDAR over, a console the D435i; each gets it back on every exit
+stopped=() restore_failed=0
 b_cleanup() {
   a_cleanup
-  if (( restart )); then
-    restart=0
-    if systemctl --user start forklift-scan && systemctl --user is-active --quiet forklift-scan; then
-      echo "forklift-scan started again: active"
+  local u
+  for u in "${stopped[@]}"; do
+    if systemctl --user start "$u" && systemctl --user is-active --quiet "$u"; then
+      echo "$u started again: active"
     else
-      echo "FAIL  forklift-scan did not start again: systemctl --user start forklift-scan" >&2
+      echo "FAIL  $u did not start again: systemctl --user start $u" >&2
       restore_failed=1
     fi
-  fi
+  done
+  stopped=()
 }
 trap 'b_cleanup; (( restore_failed == 0 )) || exit 4' EXIT
 trap 'b_cleanup; exit 130' INT TERM
+for unit in forklift-scan forklift-teleop-console forklift-bench-console; do
+  if systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+    # a service that does not stop still holds its device: no capture (Codex r2 P2-3)
+    systemctl --user stop "$unit" || { echo "FAIL  $unit did not stop: no capture" >&2; exit 3; }
+    stopped+=("$unit")
+    echo "$unit stopped for the capture (started again at the end)"
+  fi
+done
 # the USB serial's latency_timer (FTDI has one; the A2M12's CP210x has none -> "absent")
 lt="/sys/bus/usb-serial/devices/$(basename -- "$(readlink -f "$DEV")")/latency_timer"
 if [[ -r "$lt" ]]; then cat "$lt" > "$out/latency_timer.txt"; else echo absent > "$out/latency_timer.txt"; fi
