@@ -353,3 +353,73 @@ def test_entering_the_map_view_after_a_stale_withdrawal_withdraws_again_for_the_
     m.step(int(10.1 * S))
     head = store.get("grid")[1]["head"]
     assert head["reason"] == "map_view" and head["view_gen"] == m.view[2] == 1
+
+
+# ------------------------------------------------------------------------------------------------- the child
+VEHICLE = REPO / "config" / "real" / "vehicle.yaml"
+
+
+def test_the_child_loads_the_map_and_the_rear_offset_and_the_parent_only_reads_the_pipe(tmp_path):
+    """Codex impl r3 P2-2: every parse runs in a child interpreter; the bridge gets the declaration, the start, the
+    rear offset and the same PNG bytes."""
+    map_id = _bundle(tmp_path / "b")
+    site = sm.load_in_child(sm.child_argv(vehicle=VEHICLE, check_folder=tmp_path / "b", check_start=START))
+    assert site.map_id == map_id and site.source == "check" and site.start_pose == START
+    assert site.png == sm.encode_png(_grid()) and (site.width, site.height) == (5, 4)
+    assert site.rear_offset_m is not None and 0.0 < site.rear_offset_m < 1.0
+    with pytest.raises(sm.SiteMapRefused, match="bundle_file_missing"):
+        sm.load_in_child(sm.child_argv(vehicle=VEHICLE, check_folder=tmp_path / "missing", check_start=START))
+    with pytest.raises(sm.SiteMapRefused, match="no_registry"):
+        sm.load_in_child(sm.child_argv(vehicle=VEHICLE, bundle_root=tmp_path / "nowhere"))
+    with pytest.raises(sm.SiteMapRefused, match="FileNotFoundError"):
+        sm.load_in_child(sm.child_argv(vehicle=tmp_path / "no_vehicle.yaml", check_folder=tmp_path / "b",
+                                       check_start=START))
+
+
+def test_a_header_with_negative_dimensions_is_refused_before_any_allocation(tmp_path):
+    """Codex impl r3 P2-1: (-a) x (-b) is positive in Python, overflows in NumPy."""
+    import zipfile
+
+    folder = tmp_path / "n"
+    _bundle(folder)
+    hdr = io.BytesIO()
+    np.lib.format.write_array_header_1_0(hdr, {"descr": "|i1", "fortran_order": False, "shape": (-50000, -2000)})
+    with zipfile.ZipFile(folder / "grid.npz", "w") as z:
+        z.writestr("data.npy", hdr.getvalue())
+        for name, value in (("origin.npy", np.zeros(3)), ("resolution_m.npy", np.float64(0.05))):
+            buf = io.BytesIO()
+            np.lib.format.write_array(buf, np.asarray(value))
+            z.writestr(name, buf.getvalue())
+    _rehash(folder)
+    with pytest.raises(sm.SiteMapRefused, match="grid_shape"):
+        sm.read_bundle(folder)
+
+
+def test_the_parent_keeps_its_gil_free_while_the_child_loads_a_large_map(tmp_path):
+    """A 2000 x 2000 map loaded in the child: a 2 ms ticker in this process never waits 20 ms (the cycle's period)."""
+    import threading
+    import time
+
+    data = np.full((2000, 2000), -1, np.int8)
+    data[::7, ::3] = 0
+    data[::11, ::5] = 100
+    _bundle(tmp_path / "big", data=data, res=0.05)
+    gaps, stop = [], threading.Event()
+
+    def tick():
+        last = time.perf_counter()
+        while not stop.is_set():
+            time.sleep(0.002)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    t = threading.Thread(target=tick, daemon=True)
+    t.start()
+    try:
+        site = sm.load_in_child(sm.child_argv(vehicle=VEHICLE, check_folder=tmp_path / "big", check_start=START))
+    finally:
+        stop.set()
+        t.join(2)
+    assert site.width == site.height == 2000 and len(gaps) > 20
+    assert max(gaps) < 0.020, sorted(gaps)[-5:]

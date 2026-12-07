@@ -8,7 +8,11 @@ the grid array's header), every bundle file is read once and hashed and parsed f
 
 The result is one ``SiteMap`` for the session: its map id, registration id, the registered start (map <- base_link)
 and the grid as an 8-bit grey+alpha PNG, rows top = highest y. The PNG is served over HTTP, never on the media
-WebSocket. Any refusal is one warning; the console then stays on the local map as before."""
+WebSocket. Any refusal is one warning; the console then stays on the local map as before.
+
+The bridge never parses any of it itself: ``load_in_child`` runs this file as a child interpreter, so the YAML, JSON and
+array parsing and the PNG encoding hold that process's GIL, not the control cycle's (Codex impl r3 P2-2). The bridge
+reads one header line the child wrote and the PNG bytes from its pipe."""
 
 from __future__ import annotations
 
@@ -20,6 +24,8 @@ import math
 import os
 import queue
 import struct
+import subprocess
+import sys
 import threading
 import zipfile
 import zlib
@@ -58,6 +64,7 @@ class SiteMap:
     png: bytes
     label: str
     source: str  # "site" (the operating pointer) or "check" (a bundle named for a display check)
+    rear_offset_m: float | None = None  # base_link ahead of the rear axle (set by the child loader)
 
     @property
     def url(self) -> str:
@@ -133,7 +140,7 @@ def _npz_check(blob: bytes) -> tuple:
             raise
         raise SiteMapRefused(f"grid_unreadable:{type(err).__name__}") from err
     shape, dtype = heads["data.npy"]
-    if len(shape) != 2 or not all(shape) or shape[0] * shape[1] > CELL_CAP or dtype.kind not in "iu" \
+    if len(shape) != 2 or not all(v > 0 for v in shape) or shape[0] * shape[1] > CELL_CAP or dtype.kind not in "iu" \
             or dtype.itemsize > 2:
         raise SiteMapRefused(f"grid_shape:{shape}:{dtype}")
     oshape, odtype = heads["origin.npy"]
@@ -348,3 +355,90 @@ class SiteMapLoader:
                 out.append(self._events.get_nowait())
             except queue.Empty:
                 return out
+
+
+# ------------------------------------------------------------------------------------------------- child process
+HEADER_CAP = 4096  # the child's one header line (its own fields only)
+CHILD_TIMEOUT_S = 120.0
+REPO = Path(__file__).resolve().parents[1]
+
+
+def child_argv(*, vehicle, bundle_root=None, check_folder=None, check_start=None) -> list:
+    """The child's arguments: the operating site under ``bundle_root``, or a check bundle with its start."""
+    argv = ["--vehicle", str(vehicle)]
+    if check_folder is not None:
+        return argv + ["--check", str(check_folder), "--start", ",".join(repr(float(v)) for v in check_start)]
+    return argv + ["--site", str(bundle_root)]
+
+
+def load_in_child(argv: list, *, timeout_s: float = CHILD_TIMEOUT_S) -> SiteMap:
+    """The ``SiteMap`` (with its ``rear_offset_m``) a child interpreter running this file loaded: the bridge only reads
+    the pipe (the read releases the GIL) and one small header line. A child that refuses, crashes, says nothing or
+    takes longer than ``timeout_s`` is a refusal."""
+    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *argv], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise SiteMapRefused("load_timeout") from None
+    head, sep, png = out.partition(b"\n")
+    if not sep or len(head) > HEADER_CAP:
+        tail = err.decode("utf-8", "replace").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
+        raise SiteMapRefused(f"loader_failed:{tail[0][:200]}")
+    try:
+        h = json.loads(head.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise SiteMapRefused("loader_header") from exc
+    if not isinstance(h, dict):
+        raise SiteMapRefused("loader_header")
+    if "refused" in h:
+        raise SiteMapRefused(str(h["refused"]))
+    if proc.returncode != 0 or h.get("png_bytes") != len(png):
+        raise SiteMapRefused(f"loader_output:{proc.returncode}")
+    try:
+        return SiteMap(map_id=str(h["map_id"]), registration_id=h["registration_id"],
+                       start_pose=_pose3(h["start_pose"]), origin_m=tuple(float(v) for v in h["origin_m"]),
+                       resolution_m=float(h["resolution_m"]), width=int(h["width"]), height=int(h["height"]),
+                       png=png, label=str(h["label"]), source=str(h["source"]),
+                       rear_offset_m=float(h["rear_offset_m"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SiteMapRefused("loader_header") from exc
+
+
+def main(argv=None) -> int:
+    """The child: load, then write one header line and the PNG to stdout. A refusal is a header ``{"refused": ...}``."""
+    import argparse
+
+    ap = argparse.ArgumentParser(description="teleop console (c) survey map loader (child process)")
+    ap.add_argument("--vehicle", required=True)
+    ap.add_argument("--site")
+    ap.add_argument("--check")
+    ap.add_argument("--start")
+    args = ap.parse_args(argv)
+    try:
+        if args.check is not None:
+            site = load_check(args.check, [float(v) for v in str(args.start).split(",")])
+        else:
+            site = load_site(args.site)
+        offset = rear_offset_from(args.vehicle)
+        if not math.isfinite(offset):
+            raise SiteMapRefused("rear_offset")
+    except Exception as exc:  # noqa: BLE001 -- every failure is one refusal line for the parent
+        why = str(exc) if isinstance(exc, SiteMapRefused) else f"{type(exc).__name__}: {exc}"
+        sys.stdout.buffer.write(json.dumps({"refused": why[:500]}).encode("utf-8") + b"\n")
+        return 0
+    head = {"map_id": site.map_id, "registration_id": site.registration_id, "start_pose": list(site.start_pose),
+            "origin_m": list(site.origin_m), "resolution_m": site.resolution_m, "width": site.width,
+            "height": site.height, "label": site.label, "source": site.source, "rear_offset_m": offset,
+            "png_bytes": len(site.png)}
+    sys.stdout.buffer.write(json.dumps(head, ensure_ascii=True).encode("utf-8") + b"\n" + site.png)
+    sys.stdout.buffer.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(REPO / "src"))
+    sys.path.insert(0, str(REPO))
+    sys.exit(main())

@@ -1000,24 +1000,26 @@ def session_degrade(*, no_degrade: bool, surveying: bool, profile) -> bool:
 def site_map_loader(args, map_start, surveying: bool, store, media):
     """Teleop console (c): the session's survey map loader, or None (no map asked for, a survey drive, or no bundle
     root). It loads off the cycle and, once it has the map, puts the PNG where the server serves it and attaches the
-    map to the media worker; a refusal is one note."""
+    map to the media worker; a refusal is one note. Every parse (the pointer, the registry, the bundle, the chassis for
+    the rear offset) and the PNG encoding run in a child interpreter: none of them holds this process's GIL against the
+    20 ms cycle (Codex impl r3 P2-2)."""
     import teleop_site_map
 
     if args.no_site_map or surveying:
         return None
     if args.map_bundle is not None:
-        def load():
-            return teleop_site_map.load_check(args.map_bundle, map_start)
+        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start)
     elif args.bundle_root:
-        def load():
-            return teleop_site_map.load_site(args.bundle_root)
+        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, bundle_root=args.bundle_root)
     else:
         return None
 
+    def load():
+        return teleop_site_map.load_in_child(argv)
+
     def ready(site):
-        offset = teleop_site_map.rear_offset_from(VEHICLE_YAML)  # here, in the loader thread: never the start path
         store.put_static(site.url, "image/png", site.png)
-        media.attach_site(site, offset)
+        media.attach_site(site, site.rear_offset_m)
 
     return teleop_site_map.SiteMapLoader(load, ready)
 
