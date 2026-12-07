@@ -42,7 +42,7 @@ was meant to be `depth.yaml mount.lift_at_measure_m`, which nothing wrote, so ev
 
 ## What stays
 
-- **Settle overshoot.** The settle may overshoot the backoff by a few counts (sub-millimetre at a realistic scale).
+- **Settle versus the nominal backoff.** The settle can differ from the nominal 2048 counts (the board accepts a rise from 1024).
   C11-a measures origin repeatability, so this is not corrected here.
 - **The nominal mount.** It is the model's mount at lift 0, has no record, and keeps its own `mount_unmeasured`
   warning. It is unchanged.
