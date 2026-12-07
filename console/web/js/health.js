@@ -245,7 +245,7 @@ function shownRows(inp) {
   const st = inp.state;
   const rows = [];
   rows.push(r("lease", "off", leaseValue(inp)));
-  rows.push(r("slam", "off", slamLabel(st).text));
+  if (!st?.slam_pose) rows.push(r("slam", "off", slamLabel(st).text)); // a teleop session has its slam_pose row
   rows.push(r("freshness", "off", freshnessValue(st)));
   rows.push(sessionRow(inp));
   rows.push(queueRow(inp.queue));

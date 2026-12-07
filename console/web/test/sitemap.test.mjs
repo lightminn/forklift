@@ -106,5 +106,6 @@ test("the SLAM pose's status is one health row and the detail label, only when t
   const rows = healthRows({ ...base, state: { pose: null, slam_pose: { state: "off", why: "check_map" } } });
   const row = rows.find((x) => x.key === "slam_pose");
   assert.ok(row && row.level === "off" && row.label === "SLAM 위치", JSON.stringify(row));
+  assert.ok(!rows.some((x) => x.key === "slam"), "the start check's row would repeat the same words");
   assert.ok(!healthRows({ ...base, state: { pose: null } }).some((x) => x.key === "slam_pose"));
 });
