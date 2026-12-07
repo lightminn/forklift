@@ -301,3 +301,68 @@ def test_the_judge_prints_the_valid_share_as_info_without_changing_the_verdict(t
     out = capsys.readouterr().out
     assert out.startswith(out_before.rsplit("info", 1)[0]) and "info  valid share" in out
     assert "requested Standard" in out and "unconfirmed" in out
+
+
+def test_near_returns_are_the_degree_intervals_most_scans_see_within_a_metre():
+    """The self mask's evidence (lead 2026-12-07): a body behind (across +-180) and a mast post on the right come back
+    in every scan and give self_mask_deg-form intervals; a box seen in a third of the scans is only weak bins."""
+    frames = []
+    for k in range(30):
+        r = with_box(360, math.pi, dist=0.35, width_rad=math.radians(10.5))  # behind: beams 170..-170 across 180
+        post = with_box(360, -math.pi / 2, dist=0.6, width_rad=math.radians(2.5))  # right: beams -92..-88
+        r = np.minimum(r, post)
+        if k % 3 == 0:
+            r = np.minimum(r, with_box(360, math.radians(40), dist=0.8, width_rad=math.radians(3)))
+        frames.append(frame(k, ranges=r))
+    _feed, scans = accepted(frames)
+    n = sc.near_returns(scans)
+    assert n["scans"] == len(scans) and n["max_m"] == 1.0 and n["min_share"] == 0.5
+    assert n["self_mask_deg_form"] == [[-180, -169], [-92, -87], [170, 180]]
+    assert all(-180 <= a <= b <= 180 for a, b in n["self_mask_deg_form"])
+    back = n["intervals"][0]
+    assert back["share_min"] == back["share_max"] == 1.0 and back["range_m_p50"] == pytest.approx(0.35)
+    assert n["intervals"][1]["range_m_p50"] == pytest.approx(0.6)
+    assert n["weak_bins"] >= 5  # the box at 40 deg, a third of the scans
+    line = sc.near_line(n)
+    assert "[-180, -169]" in line and "[-92, -87]" in line and "by hand" in line
+
+
+def test_near_returns_far_and_unknown_beams_give_no_interval():
+    r = np.full(360, 3.0)
+    r[:20] = np.nan
+    r[20:40] = 1.2  # beyond a metre
+    _feed, scans = accepted([frame(k, ranges=r) for k in range(15)])
+    n = sc.near_returns(scans)
+    assert n["intervals"] == [] and n["self_mask_deg_form"] == [] and n["weak_bins"] == 0
+    assert "none" in sc.near_line(n)
+    assert sc.near_returns([])["intervals"] == []
+
+
+def test_main_prints_the_near_returns_line_and_keeps_them_in_the_summary(tmp_path, capsys):
+    sock = tmp_path / "scan.sock"
+    out = tmp_path / "out.json"
+
+    def send():
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "adapter", REPO / "ros2/src/forklift_ros/forklift_ros/real_scan_adapter.py")
+        ad = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ad)
+        for _ in range(100):
+            if sock.exists():
+                break
+            time.sleep(0.01)
+        sender = ad.DatagramSender(str(sock))
+        for k in range(15):
+            sender.send(frame(k, ranges=with_box(360, math.pi, dist=0.4, width_rad=math.radians(5.5))))
+        sender.close()
+
+    t = threading.Thread(target=send)
+    t.start()
+    rc = sc.main(["--socket", str(sock), "--seconds", "0.5", "--out", str(out)])
+    t.join()
+    assert rc == 0
+    s = json.loads(out.read_text())
+    assert s["near_returns"]["self_mask_deg_form"] == [[-180, -174], [175, 180]]
+    assert "near returns within 1 m" in capsys.readouterr().err
