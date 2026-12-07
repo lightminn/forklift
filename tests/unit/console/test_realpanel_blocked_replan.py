@@ -1,0 +1,91 @@
+"""console/web/js/realpanel.js, 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md D5-D6): the blocked
+replan's warnings -- its latest ask or answer, the spent budget and an occupied goal -- each state what the run does
+now and what its end offers, and none tells the operator to stop the run."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="needs Node to run console/web/js")
+
+DRIVER = """
+import * as P from "file://%s";
+const st = (warnings, counts = {}, mid = 2) => ({t: "real_status", warnings, warning_counts: counts,
+  mission: {status: "running", mission_id: mid}});
+const out = {};
+out.asked = P.runWarningRows(st([
+  {kind: "obstacle_replan", mission_id: 2, phase: "return_home", stage: "asked", count: 1, leg: 2},
+  {kind: "obstacle_replan", mission_id: 2, phase: "return_home", stage: "answered", count: 1, status: "no_path",
+   installed: false},
+  {kind: "obstacle_replan", mission_id: 2, phase: "return_home", stage: "asked", count: 2, leg: 2}],
+  {obstacle_replan: 3}));
+out.installed = P.runWarningRows(st([
+  {kind: "obstacle_replan", mission_id: 2, phase: "transport", stage: "answered", count: 1, status: "success",
+   installed: true, length_m: 3.24}]));
+out.closed = P.runWarningRows(st([
+  {kind: "obstacle_replan", mission_id: 2, phase: "return_home", stage: "answered", count: 2, status: "same_path",
+   installed: false}]));
+out.spentReturn = P.runWarningRows(st([
+  {kind: "obstacle_replans_spent", mission_id: 2, phase: "return_home", used: 5, last_status: "no_path"}]));
+out.spentTransport = P.runWarningRows(st([
+  {kind: "obstacle_replans_spent", mission_id: 2, phase: "transport", used: 5, last_status: "timeout"}]));
+out.goalReturn = P.runWarningRows(st([
+  {kind: "obstacle_at_goal", mission_id: 2, phase: "return_home", remaining_m: 0.31}]));
+out.goalTransport = P.runWarningRows(st([
+  {kind: "obstacle_at_goal", mission_id: 2, phase: "transport", remaining_m: 0.2}]));
+out.otherMission = P.runWarningRows(st([
+  {kind: "obstacle_replan", mission_id: 1, phase: "return_home", stage: "asked", count: 1}], {}, 3));
+console.log(JSON.stringify(out));
+"""
+
+
+def run(tmp_path):
+    script = tmp_path / "d.mjs"
+    script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
+    return json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+
+
+def texts(rows):
+    return " ".join(r["text"] for r in rows)
+
+
+def test_the_replan_shows_its_latest_row_with_the_count(tmp_path):
+    rows = run(tmp_path)["asked"]
+    assert [r["key"] for r in rows] == ["obstacle_replan"]
+    assert "2번째" in rows[0]["text"] and "귀환" in rows[0]["text"]
+
+
+def test_an_answer_says_whether_the_path_changed(tmp_path):
+    out = run(tmp_path)
+    assert "3.2 m" in texts(out["installed"]) and "운반" in texts(out["installed"])
+    assert "같은 경로" in texts(out["closed"]) and "기다" in texts(out["closed"])
+
+
+def test_the_spent_budget_states_what_the_end_offers_per_phase(tmp_path):
+    out = run(tmp_path)
+    assert "5회" in texts(out["spentReturn"]) and "원격조종" in texts(out["spentReturn"])
+    assert "현장 복구" in texts(out["spentTransport"]) and "원격조종" not in texts(out["spentTransport"])
+
+
+def test_an_occupied_goal_is_warned_with_the_same_end(tmp_path):
+    out = run(tmp_path)
+    assert "목표" in texts(out["goalReturn"]) and "원격조종" in texts(out["goalReturn"])
+    assert "현장 복구" in texts(out["goalTransport"])
+
+
+def test_no_row_tells_the_operator_to_stop_the_run(tmp_path):
+    out = run(tmp_path)
+    for name in ("asked", "installed", "closed", "spentReturn", "spentTransport", "goalReturn", "goalTransport"):
+        text = texts(out[name])
+        assert "중지하" not in text and "멈추세요" not in text and "종료하세요" not in text, name
+
+
+def test_an_earlier_missions_replan_is_not_shown_as_this_ones(tmp_path):
+    assert run(tmp_path)["otherMission"] == []

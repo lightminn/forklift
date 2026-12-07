@@ -94,6 +94,7 @@ from forklift_core.localization.scan_docking import laser_points
 from forklift_core.localization.slam_pose import compose, invert
 from forklift_core.planning import PlanResult, Rectangle, collision_free_pose
 from forklift_core.planning.pallet_mission import SearchBudget, failed_plan_reason
+from forklift_core.planning.path_compare import same_path as _same_path_fn
 from forklift_core.planning import Pose2D as PlanningPose
 
 ENTRY_RADIUS_M = 3.0  # --occupied-dumps: the transport's entry, the rear axle this near the destination
@@ -353,6 +354,12 @@ class MissionCore:
         # transport plan PR-b 4+0: the stop replan asked from the measured pose (``stop_replan``) and the mission's count
         self.stop_need: dict | None = None
         self.stop_replans_used = 0
+        # 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md): the blocked replans' count, the accumulated
+        # occupied hold, the last blocked need's close (the next waits BLOCKED_RETRY_S) and the final goal hold's key
+        self.blocked_replans_used = 0
+        self._blocked_acc: dict | None = None
+        self._blocked_retry_s = None
+        self._goal_hold_key = None
         self.endpoint_stop_t = None  # transport plan PR-b 1: the tick a final goal miss stopped the wheels on
         self.withdraw_length_m = None  # PR-b 1: the planned withdraw's length (the checks keep it)
         self.settled_at = None  # PR-b 1: the operator's settled confirmation, its check (2) asked from it
@@ -2748,6 +2755,9 @@ class MissionCore:
         elif not gate_only:
             obstacle["blocked_ticks"] = 0
         # (a restart-confirmation tick neither counts nor resets the blocked stop: the raw limit allowed a restart)
+        if self.real_transport_core() and not gate_only:
+            # 8.1 follow-up D1: the real core's own accumulated hold (blocked_ticks stays the Isaac runner's)
+            self._blocked_tick(t, rear, bool(acting and obstacle_hold and why == "occupied"))
         progress_left = trackers[ms.phase].remaining_to_goal_m()
         watch = obstacle.setdefault("progress", {})
         # #23 C1: on the real core one baseline per installed tracker (a held reference, compared by identity, kept
@@ -3379,6 +3389,8 @@ class MissionCore:
             slam["holds"].append(
                 {"phase": ms.phase, "time_s": t, "event": "hold", "error": slam_error()}
             )
+            # 8.1 follow-up D1 scope: an occupied hold inside this hold is the goal's own (warned, no blocked replan)
+            self._goal_hold_key = (self.commands.mission_id, ms.phase, id(trackers[ms.phase]))
         return SimpleNamespace(tracking=tracking, cusp_hold=cusp_hold, scene_raised=False)
 
     # The final goal's creep stall (docs/plans/2026-10-24-goal-creep-stall.md G2).
@@ -7450,7 +7462,8 @@ class MissionCore:
                 hooks.set_rear(rear)  # the runner's closures read its rear (Codex slice-3 P2)
                 slam["control"][-1][1:4] = rear.tolist()
         sn_ = self.stop_need
-        if (sn_ is not None and slam is not None and not releasing and not waiting and sn_["released"] is None
+        if (sn_ is not None and sn_.get("kind", "stop") == "stop" and slam is not None and not releasing
+                and not waiting and sn_["released"] is None
                 and slam["tracker"].mode == "holding" and slam.get("pending_release") is None
                 and self.release_replan_needed is None and self.pending is None and self.grid_need is None
                 and self._stop_need_owned(t)):
@@ -9930,6 +9943,11 @@ class MissionCore:
 
     def _grid_try(self, t: float, rear) -> None:
         need = self.grid_need
+        sn_ = self.stop_need
+        if (need.site == "stop_replan" and sn_ is not None and sn_.get("kind") == "blocked"
+                and t - float(self.grid_since) > self.GRID_WAIT_S):
+            self._blocked_close(t, "timeout")  # 8.1 follow-up D3: on every wait branch, not the run's end
+            return
         # the limit first (Codex PR-b round 1 P2-3): a grid ready only past it, or a re-ask after a late drop, ends too
         self.hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{need.site}")
         if self._grid_ok(getattr(need, "newer_than", None)):
@@ -10121,15 +10139,19 @@ class MissionCore:
         asked by job_hold on the next ticks (the hold near the goal released first, standing) on the applied
         correction's grid, in one plan wait at most ``GRID_WAIT_S`` from now; False: the caller ends as before."""
         ms, options = self.ms, self.options
+        open_ = self.stop_need
         if not (self.real_transport_core() and getattr(options, "grid_planning", False) and self.jobs is not None
-                and ms.phase in self.STOP_REPLAN_PHASES and ms.phase in self.trackers and self.stop_need is None
+                and ms.phase in self.STOP_REPLAN_PHASES and ms.phase in self.trackers
+                and (open_ is None or open_.get("kind") == "blocked")
                 and self.stop_replans_used < int(getattr(options, "real_stop_replans", 0) or 0)):
             return False
+        if open_ is not None:
+            self._blocked_close(t, "superseded")  # 8.1 follow-up D4: the held stop takes over
         row = {"time_s": float(t), "phase": ms.phase, "reason": reason, "leg": stop.get("leg"),
                "position_error_m": stop.get("position_error_m"), "yaw_error_rad": stop.get("yaw_error_rad"),
                "status": "asked"}
         self.state.setdefault("stop_replans", []).append(row)
-        self.stop_need = {"phase": ms.phase, "reason": reason, "mission_id": self.commands.mission_id,
+        self.stop_need = {"kind": "stop", "phase": ms.phase, "reason": reason, "mission_id": self.commands.mission_id,
                           "tracker_id": id(self.trackers[ms.phase]), "first_s": float(t), "charged": False,
                           "asked": False, "retry_after_s": float(t), "newer_than": None, "released": None, "row": row}
         return True
@@ -10152,6 +10174,9 @@ class MissionCore:
             why = "superseded"
         if why is None:
             return True
+        if sn.get("kind") == "blocked":
+            self._blocked_close(t, why)  # 8.1 follow-up D4: dropped as a stop need, through the one closing step
+            return False
         sn["row"]["status"] = why
         self.stop_need = None
         if self.pending is not None and self.pending.site == "stop_replan":
@@ -10162,6 +10187,10 @@ class MissionCore:
 
     def _stop_need_deadline(self, t: float) -> None:
         sn = self.stop_need
+        if sn.get("kind") == "blocked":
+            if t - sn["first_s"] > self.GRID_WAIT_S:
+                self._blocked_close(t, "timeout")  # 8.1 follow-up D3: the limit closes it, the mission goes on
+            return
         if t - sn["first_s"] > self.GRID_WAIT_S:
             sn["row"]["status"] = "timeout"
         self.hooks.require(t - sn["first_s"] <= self.GRID_WAIT_S, "grid_wait_timeout:stop_replan")
@@ -10196,21 +10225,28 @@ class MissionCore:
         first return's turnaround (Codex PR-b round 14 P3). The first submit charges the mission's count."""
         hooks, slam, options = self.hooks, self.slam, self.options
         start = PlanningPose(float(rear[0]), float(rear[1]), float(rear[2]))
+        blocked_ = sn.get("kind") == "blocked"
+        # 8.1 follow-up D2: a blocked need has no clearance-0 or newer-grid retry -- the clearance keeps the detour off
+        # the cell that stopped the truck
+        retry_ = () if blocked_ else ("invalid_start", "no_path")
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
             payload = self._leg_payload("transport", hooks.grid_world(sc_), start, hooks.grid_kwargs(None),
-                                        retry_on=("invalid_start", "no_path"))
+                                        retry_on=retry_)
         else:
             sc_ = options.scenario if slam is None else slam.get("return_scenario",
                                                                  slam.get("transport_scenario", options.scenario))
             sc_ = self._placed_world(sc_)
             payload = self._leg_payload("return", hooks.grid_world(sc_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
-                                        retry_on=("invalid_start", "no_path"),
+                                        retry_on=retry_,
                                         extra_kw=self._return_backoff_kwargs(hooks.grid_world(sc_)))
         if not sn["charged"]:
             sn["charged"] = True
-            self.stop_replans_used += 1
+            if blocked_:
+                self.blocked_replans_used += 1
+            else:
+                self.stop_replans_used += 1
         newest_ = getattr(hooks, "grid_newest_s", None)
         # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
         self._request("stop_replan", "leg", payload, t, rear, self._applied_now(),
@@ -10225,6 +10261,14 @@ class MissionCore:
         live = value["result"]
         row = sn["row"]
         row.setdefault("answers", []).append({"asked_s": float(p.t), "taken_s": float(t), "status": live.status})
+        if sn.get("kind") == "blocked" and self.stop_need is sn:
+            # 8.1 follow-up D3: no path, or the path the truck is on -- closed, the truck stands under the permission
+            if not live.success:
+                self._blocked_close(t, str(live.status))
+                return
+            if self._same_path(live, paths[sn["phase"]], trackers[sn["phase"]].remaining_to_goal_m()):
+                self._blocked_close(t, "same_path")
+                return
         if not live.success:
             if self.stop_need is sn:
                 sn.update(asked=False, retry_after_s=float(t) + 1.0, newer_than=p.ctx.get("grid_newest_s"))
@@ -10241,6 +10285,129 @@ class MissionCore:
         self._refresh_for_new_leg(t, rear)
         row.update(status="success", taken_s=float(t), length_m=float(getattr(live, "length_m", 0.0)))
         self.stop_need = None
+        if sn.get("kind") == "blocked":
+            self._blocked_acc = None
+            hooks.warn(t, "obstacle_replan", {"phase": phase, "stage": "answered", "status": "success", "installed": True,
+                                              "count": row["count"], "length_m": row["length_m"]},
+                       key=(phase, row["count"], "answered"))
+
+    # --- 8.1 follow-up: the blocked replan (docs/plans/2026-12-07-real-blocked-replan.md) ------------------------
+    BLOCKED_REPLAN_S = 1.0  # accumulated held output for an occupied cell before a plan is asked (the Isaac runner's)
+    BLOCKED_RESET_S = 2.0  # work time without the hold that starts the accumulation again
+    BLOCKED_RESET_M = 0.10  # odometry travel since the accumulation's start that starts it again
+    BLOCKED_RETRY_S = 5.0  # a closed blocked need: the next one not before this much work time (and a fresh 1 s)
+    BLOCKED_DROPS = 3  # adoption drops (moving, drift, slam_mode) that close a blocked need
+    _same_path = staticmethod(_same_path_fn)
+
+    def _blocked_odom(self, rear) -> tuple:
+        """The odometry base position the accumulation's travel is measured on (the control pose without the hook)."""
+        odom_ = getattr(self.hooks, "slam_odom_base", None)
+        pose = odom_() if callable(odom_) else None
+        pose = rear if pose is None else pose
+        return float(pose[0]), float(pose[1])
+
+    def _blocked_tick(self, t: float, rear, held: bool, *, at_goal: bool = False) -> None:
+        """D1: one tick of the real core's accumulated occupied hold -- ``held``: the permission held the output at
+        zero for an occupied cell this tick (``at_goal``: the loop's C1 cap where the permission does not act). Keyed by
+        (mission, phase, tracker, leg direction); a tick without the hold neither adds nor resets; 2 s of work time
+        without it or 0.10 m of odometry travel since its start resets it. At 1 s the need is judged (_blocked_due)."""
+        ms, trackers, cmds = self.ms, self.trackers, self.commands
+        limit = int(getattr(self.options, "real_blocked_replans", 0) or 0)
+        if limit <= 0 or ms.phase not in self.STOP_REPLAN_PHASES or ms.phase not in trackers:
+            self._blocked_acc = None
+            return
+        tracker = trackers[ms.phase]
+        leg_dir = tracker.leg_ahead()[1]
+        key = (cmds.mission_id, ms.phase, id(tracker), 1 if float(leg_dir or 0.0) >= 0.0 else -1)
+        odom = self._blocked_odom(rear)
+        acc = self._blocked_acc
+        if acc is not None and (acc["key"] != key or cmds.work_elapsed(acc["last_s"], t) > self.BLOCKED_RESET_S
+                                or math.hypot(odom[0] - acc["odom"][0], odom[1] - acc["odom"][1])
+                                > self.BLOCKED_RESET_M):
+            acc = self._blocked_acc = None
+        if not held:
+            return
+        if acc is None:
+            acc = self._blocked_acc = {"key": key, "held_s": 0.0, "odom": odom, "last_s": float(t)}
+        acc["held_s"] += self._tick_dt()
+        acc["last_s"] = float(t)
+        if acc["held_s"] + 1e-9 >= self.BLOCKED_REPLAN_S:
+            self._blocked_due(t, rear, tracker, limit, at_goal)
+
+    def blocked_cap_tick(self, t: float, rear, held: bool) -> None:
+        """D1 scope (Codex plan r3 P2): the loop's C1 final cap where the permission does not act (the transport's
+        delivery straight) held at zero for an occupied cell -- the goal's own approach: its second warns
+        ``obstacle_at_goal``, no plan is asked."""
+        if self.real_transport_core():
+            self._blocked_tick(t, rear, held, at_goal=True)
+
+    def _blocked_refusal(self) -> str | None:
+        """Why no blocked need may open now (None: it may): off, another plan or need open, the real cusp monitor
+        holding a stop (it goes first), the SLAM tracker holding or a release pending (D3a)."""
+        options, slam = self.options, self.slam
+        if not (self.real_transport_core() and getattr(options, "grid_planning", False) and self.jobs is not None):
+            return "off"
+        if (self.stop_need is not None or self.pending is not None or self.grid_need is not None
+                or self.withdraw_guard is not None):
+            return "busy"
+        mon_ = self.hooks.cusp_monitor() if hasattr(self.hooks, "cusp_monitor") else None
+        if mon_ is not None and getattr(mon_, "stop", None) is not None:
+            return "cusp_stop"
+        if slam is not None and (slam["tracker"].mode == "holding" or slam.get("pending_release") is not None
+                                 or self.release_replan_needed is not None):
+            return "slam_hold"
+        return None
+
+    def _blocked_due(self, t: float, rear, tracker, limit: int, at_goal: bool) -> None:
+        """D1-D5 at 1 s of accumulated hold: inside the final goal hold a warning only; otherwise, unless refused or
+        before the retry time, a blocked need -- or, the budget spent, its warning once per (mission, phase)."""
+        ms, cmds, hooks = self.ms, self.commands, self.hooks
+        values = {"phase": ms.phase, "leg": int(getattr(tracker, "leg_index", -1)),
+                  "pose": [float(v) for v in tuple(rear)[:3]]}
+        if at_goal or self._goal_hold_key == (cmds.mission_id, ms.phase, id(tracker)):
+            hooks.warn(t, "obstacle_at_goal", {**values, "remaining_m": float(tracker.remaining_to_goal_m())},
+                       key=(ms.phase,))
+            return
+        if self._blocked_refusal() is not None:
+            return
+        if self._blocked_retry_s is not None and cmds.work_elapsed(self._blocked_retry_s, t) < self.BLOCKED_RETRY_S:
+            return
+        rows = self.state.setdefault("blocked_replans", [])
+        if self.blocked_replans_used >= limit:
+            hooks.warn(t, "obstacle_replans_spent", {**values, "used": int(self.blocked_replans_used),
+                                                     "last_status": rows[-1]["status"] if rows else None},
+                       key=(ms.phase,))
+            return
+        row = {"time_s": float(t), "phase": ms.phase, "leg": values["leg"], "rear": values["pose"],
+               "count": len(rows) + 1, "status": "asked"}
+        rows.append(row)
+        self.stop_need = {"kind": "blocked", "phase": ms.phase, "reason": "occupied", "mission_id": cmds.mission_id,
+                          "tracker_id": id(tracker), "first_s": float(t), "charged": False, "asked": False,
+                          "retry_after_s": float(t), "newer_than": None, "released": None, "row": row}
+        self._blocked_acc = None
+        hooks.warn(t, "obstacle_replan", {**values, "stage": "asked", "count": row["count"]},
+                   key=(ms.phase, row["count"], "asked"))
+
+    def _blocked_close(self, t: float, status: str) -> None:
+        """D3: the one closing step of a blocked need that installs nothing -- its job and grid need dropped, the plan
+        wait ended (the work clock runs again), the next need after BLOCKED_RETRY_S and a fresh second of hold. Never
+        the mission's end; a submitted need was charged at its submit."""
+        sn, self.stop_need = self.stop_need, None
+        row = sn["row"]
+        row.update(status=status, closed_s=float(t))
+        p = self.pending
+        if p is not None and p.site == "stop_replan" and (p.ctx or {}).get("need") is sn:
+            self._drop(p, t, status, count=False)
+        if self.grid_need is not None and self.grid_need.site == "stop_replan":
+            self.grid_need = None
+        if self._wait_open():
+            self.commands.end_wait(t)
+        self.grid_since = None
+        self._moving_carry = None
+        self._blocked_retry_s, self._blocked_acc = float(t), None
+        self.hooks.warn(t, "obstacle_replan", {"phase": sn["phase"], "stage": "answered", "status": status,
+                                               "installed": False, "count": row["count"]},
+                        key=(sn["phase"], row["count"], "answered"))
 
     def _dock_finish(self, p, value, t: float, rear) -> None:
         """D9b: the match taken -- the rest of the docking from it, then this tick's pose as the asking call sites
@@ -10470,7 +10637,16 @@ class MissionCore:
             self._prepare_answer(p, why, ok, value, t)
             return SimpleNamespace(hold=True)
         if why is not None:
-            if keep_wait_ and p.site == "stop_replan" and why in ("moving", "drift", "slam_mode"):
+            sn_drop_ = (p.ctx or {}).get("need") if p.site == "stop_replan" else None
+            if (keep_wait_ and sn_drop_ is not None and sn_drop_.get("kind") == "blocked"
+                    and why in ("moving", "drift", "slam_mode")):
+                # 8.1 follow-up D3: counted on the need, not in the stop replan's drop limit; the third closes it
+                sn_drop_["row"]["drops"] = sn_drop_["row"].get("drops", 0) + 1
+                if sn_drop_["row"]["drops"] >= self.BLOCKED_DROPS and self.stop_need is sn_drop_:
+                    record["dropped"] = why
+                    self._blocked_close(t, "dropped")
+                    return SimpleNamespace(hold=True)
+            elif keep_wait_ and p.site == "stop_replan" and why in ("moving", "drift", "slam_mode"):
                 # PR-b 4+0 (Codex PR-b round 19 P2-2): kept in the same wait and limit, but counted as any such drop
                 drops_ = state.setdefault("async_plan_drops", {})
                 drops_[p.site] = drops_.get(p.site, 0) + 1
@@ -12006,6 +12182,7 @@ class MissionCore:
         self.grid_since = None
         self.release_replan_needed = None
         self.stop_need, self.stop_replans_used = None, 0  # PR-b 4+0: per mission
+        self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()

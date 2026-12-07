@@ -437,6 +437,14 @@ const WARN_TEXT = {
   // #23 C2: on the real core a missing progress or an overrun tracking time in transport / return_home goes on
   progress_stalled: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 진척 없음 ${Math.round(Number(w.stalled_s))} s · 남은 거리 ${Number(w.remaining_m).toFixed(1)} m · 계속 진행 (이번 임무 ${n}회)`,
   tracking_slow: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 예상 시간 초과 ${Math.round(Number(w.elapsed_s))} s / ${Math.round(Number(w.limit_s))} s · 계속 진행 (이번 임무 ${n}회)`,
+  // 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md D5-D6): an occupied cell held the transport / return 1 s
+  obstacle_replan: (w) => (w.stage === "asked"
+    ? `${PHASE_TEXT[w.phase] ?? w.phase} 장애물로 1 s 멈춤 · 우회 경로를 다시 계획합니다 (${w.count}번째)`
+    : w.installed
+      ? `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로로 바꿨습니다 (${Number(w.length_m).toFixed(1)} m)`
+      : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status}) · 장애물이 치워지기를 기다립니다`),
+  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다 · ${blockedEnd(w.phase)}`,
+  obstacle_at_goal: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 목표 바로 앞이 막혔습니다 (남은 ${Number(w.remaining_m).toFixed(2)} m) · ${blockedEnd(w.phase)}`,
   // refusal bundle 1 (plan 2.2-2.5): what a SLAM refusal leaves to the operator -- the refusal itself is unchanged
   slam_not_localized: () => "출발점에서 위치를 찾지 못했습니다 · 이 세션은 자율 불가 · 세션을 끝내고 차를 출발점에 놓은 뒤 다시 시작",
   slam_hold_too_long: (w) => `SLAM 없이 ${Number(w.travel_m).toFixed(2)} m 이동 (한도 ${Number(w.limit_m).toFixed(2)} m) · 위치 다시 잡기가 필요합니다`,
@@ -444,8 +452,15 @@ const WARN_TEXT = {
   relocalize_moved: () => "정지 확인이 끊겨 선언 무효 · 차가 테이프 출발점 위에 서 있는지 확인하고 다시 선언",
 };
 const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
+const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
+  dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김" };
+// D5: what the run's end offers while the truck stands on the hold -- the return after its withdrawn answer gets the
+// #23 C3 teleop-finish offer at the run's deadline; the transport the field recovery (the operator is not told to stop)
+const blockedEnd = (phase) => (phase === "return_home"
+  ? "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 원격조종 마무리 안내가 나옵니다"
+  : "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
-const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow"]);
+const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
 export function runWarningRows(status) {
   if (!status) return [];
   const rows = [];

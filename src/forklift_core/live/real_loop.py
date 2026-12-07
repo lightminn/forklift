@@ -282,6 +282,9 @@ class RealSession:
         stops_ = (records.get("state") or {}).get("stop_replans") if isinstance(records, dict) else None
         if stops_:
             entry["stop_replans"] = list(stops_)  # PR-b 4+0: the mission's stop replans (asked, taken, timed out)
+        blocked_ = (records.get("state") or {}).get("blocked_replans") if isinstance(records, dict) else None
+        if blocked_:
+            entry["blocked_replans"] = list(blocked_)  # 8.1 follow-up D6: the mission's blocked replans
         b_rec = (records.get("state") or {}).get("b_approach") if isinstance(records, dict) else None
         if b_rec is not None:
             entry["b_approach"] = b_rec  # 10b-2 (round 3 P3): the B record in its mission's result
@@ -5034,6 +5037,9 @@ class RealLoop:
                     self._cap_zero_note(t, (basis_[0], basis_[1], str(perm_.why), perm_at_[1]))
                 else:
                     self._cap_zero_last = None
+                # 8.1 follow-up D1 scope (Codex plan r3 P2): a zero cap for an occupied cell on the delivery straight is
+                # the goal's own approach -- its second is warned obstacle_at_goal, no plan asked
+                core.blocked_cap_tick(t, rear, cap_ == 0.0 and str(perm_.why) == "occupied")
         else:
             self._cap_zero_last = None
         note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
