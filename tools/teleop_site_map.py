@@ -411,7 +411,7 @@ def load_in_child(argv: list, *, timeout_s: float = CHILD_TIMEOUT_S) -> SiteMap:
         try:
             head = proc.stdout.readline(HEADER_CAP + 1)
             h = None
-            if head.endswith(b"\n"):
+            if head.endswith(b"\n") and len(head) <= HEADER_CAP:
                 try:
                     h = json.loads(head.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
@@ -422,7 +422,9 @@ def load_in_child(argv: list, *, timeout_s: float = CHILD_TIMEOUT_S) -> SiteMap:
             extra = proc.stdout.read(1) if png else b""
         finally:
             timer.cancel()
-            if proc.poll() is None:
+            try:  # a child that wrote everything is given a moment to exit; any other is stopped now
+                proc.wait(timeout=5.0 if png and not extra else 0.0)
+            except subprocess.TimeoutExpired:
                 proc.kill()
             proc.stdout.close()
             proc.wait()
