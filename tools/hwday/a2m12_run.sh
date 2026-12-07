@@ -17,5 +17,5 @@ a_first_scans "$out"
 seconds=$(( minutes * 60 ))
 echo "scan_check ${seconds} s -> $out ..."
 "$A_PY" tools/scan_check.py --socket "$A_SOCK_DIR/scan.sock" --seconds "$seconds" --record "$out/scan.jsonl" \
-  --out "$out/summary.json" > "$out/scan_check.out" 2>&1
+  --out "$out/summary.json" --launch-record "$A_SOCK_DIR/_scan_launch.json" > "$out/scan_check.out" 2>&1
 "$A_PY" tools/hwday/judge.py a2m12 "$out/summary.json" --minutes "$minutes" | tee "$out/verdict.txt"
