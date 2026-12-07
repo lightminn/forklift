@@ -77,7 +77,7 @@ class Cluster:
     rank: int = 0
     shape: bool = True           # a confirmed or spec-only vote
     blocked: int = 0             # members with a registration blockage
-    registrable: bool = True     # no pick gate: outside_recognition_range, face_direction, opening_blocked
+    registrable: bool = True     # no pick gate: outside_recognition_range, face_direction
     suggested: bool = False      # the first registrable row by rank; never registered by itself
     range_votes: tuple = ()      # (gate, member count) for the record
     members: int = 0
@@ -221,7 +221,11 @@ def _median(group, axes: Range):
     return axes.x + c * a - s * b, axes.y + s * a + c * b, _wrap(ref + d)
 
 
-GATES = ("outside_recognition_range", "face_direction", "opening_blocked")
+# B's pick gates. A member's registration blockage is not one (plan 2026-12-07, lead (i-b)): on the real bundled
+# pallet B cannot resolve the openings at 1.5-2 m (the D435i's edge mixing reads the empty pocket as blocked), so B
+# registers the approach with the warning b_opening_blocked and hands over openings_through False; C's own blockage
+# (``c_gate``) and its low confidence on the unverified handoff carry the insertion.
+GATES = ("outside_recognition_range", "face_direction")
 
 
 def _near_entry(a, b, cluster_m, cluster_deg) -> bool:
@@ -289,7 +293,12 @@ def _cluster_of(votes, members, rng: Range, *, n, share, lo, hi, deck_depth_m, l
         flags.add(gate)
     blocked = sum(1 for _, e in members if e.blocked)
     if blocked:
-        flags.add("opening_blocked")
+        flags.add("b_opening_blocked")
+    # a blocked member hands over unverified too (Codex plan 2026-12-07 round 2 P1): nine confirmed votes beside one
+    # blocked member must not give C a verified opening
+    through = all(e.openings_through for _, e in votes) and not blocked
+    if not through:
+        flags.add("b_openings_unverified")
     rv: dict = {}
     reasons: dict = {}  # the chosen cluster's own per-reason counts (plan 2: the registration record)
     for _, e in members:
@@ -300,8 +309,7 @@ def _cluster_of(votes, members, rng: Range, *, n, share, lo, hi, deck_depth_m, l
             why = range_check_c((e.x, e.y, e.yaw), rng, deck_depth_m=deck_depth_m)
             if why is not None:
                 rv[why] = rv.get(why, 0) + 1
-    return Cluster(*pose, len(votes), all(e.openings_through for _, e in votes),
-                   confidence="low" if low else "high", flags=tuple(sorted(flags)),
+    return Cluster(*pose, len(votes), through, confidence="low" if low else "high", flags=tuple(sorted(flags)),
                    shape=any(_shape(e) for _, e in votes), blocked=blocked,
                    registrable=not flags & set(GATES), range_votes=tuple(sorted(rv.items())), members=len(members),
                    reasons=tuple(sorted(reasons.items())))

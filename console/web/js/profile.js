@@ -310,7 +310,6 @@ export const REJECT = {
   no_handoff: "B 접근이 끝난 자리가 없습니다 · B 접근을 먼저 마치세요",
   handoff_pallet_mismatch: "B 접근을 마친 팔레트가 아닙니다",
   parent_moved: "B 접근을 마친 뒤 차가 움직였습니다 · B 부터 다시 하세요",
-  b_openings_not_through: "B 관측에서 포켓이 뚫려 보이지 않았습니다 · B 부터 다시 하세요",
   parent_invalid: "이 C 후보의 B 인계가 더는 유효하지 않습니다 · B 부터 다시 하세요",
   c_ambiguous: "C 관측에 다른 팔레트로 보이는 물체가 함께 있습니다 · 다시 관측하세요",
   // 10b-3a-ii: the C registration's fork fit and its frozen region

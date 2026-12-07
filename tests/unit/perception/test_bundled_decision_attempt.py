@@ -117,21 +117,38 @@ def test_the_yaw_median_is_taken_around_the_first_vote():
 
 
 # --- members and the registration blockage ---------------------------------------------------------------------------
-def test_a_blocked_member_outvoted_by_confirmed_ones_still_refuses_the_strict_candidate():
+def test_a_blocked_member_outvoted_by_confirmed_ones_warns_and_hands_over_unverified():
+    """Plan 2026-12-07 B openings unverified (lead (i-b)): B covers the approach only, so a member's blockage is the
+    warning b_opening_blocked, not a gate; the cluster then hands over openings_through False (Codex plan round 2 P1:
+    nine confirmed votes and one blocked member must not hand C a verified opening)."""
     dec = dict(DEC, n_b_frames=10)
     reads = [_f(_e(1.75, 0.0))] + [_f(_e(1.75, -0.04))] * 8 + [_f(_e(1.75, 0.04, reasons=("opening_blocked",),
                                                                  blocked=True))]
     got = _stage(reads, dec)
     assert got.status == "candidate"
     c = got.clusters[0]
-    assert abs(c.y + 0.04) < 1e-9 and c.blocked == 1 and "opening_blocked" in c.flags and not c.registrable
-    assert not c.suggested
+    assert abs(c.y + 0.04) < 1e-9 and c.blocked == 1 and c.registrable and c.suggested
+    assert {"b_opening_blocked", "b_openings_unverified"} <= set(c.flags) and "opening_blocked" not in c.flags
+    assert not c.openings_through and c.confidence == "high"
+
+
+def test_a_b_cluster_whose_votes_were_not_seen_through_is_registrable_and_says_so():
+    reads = [_f(_e(1.75, reasons=("opening_not_through",), through=False))] * 4
+    c = _stage(reads).clusters[0]
+    assert c.registrable and not c.openings_through and "b_openings_unverified" in c.flags
+    clean = _stage([_f(_e(1.75))] * 4).clusters[0]
+    assert clean.openings_through and clean.flags == ()
+
+
+def test_outside_the_range_and_the_wrong_direction_still_refuse_b():
+    far = _stage([_f(_e(1.75, 0.40, reasons=("opening_not_through",), through=False))] * 4)
+    assert all(not c.registrable for c in far.clusters)
 
 
 def test_the_blocked_member_flags_the_low_confidence_cluster_too():
     reads = [_f(_e(1.75, reasons=("material_fill",)))] * 3 + [_f(_e(1.76, reasons=("material_fill",), blocked=True))]
     c = _stage(reads).clusters[0]
-    assert "opening_blocked" in c.flags and c.blocked == 1 and not c.registrable
+    assert "b_opening_blocked" in c.flags and c.blocked == 1 and c.registrable and not c.openings_through
 
 
 def test_an_evidence_only_read_never_votes_but_flags_its_neighbours():
@@ -194,25 +211,27 @@ def test_read_frame_counts_a_failed_fit_and_keeps_its_blocked_evidence(monkeypat
     assert e.evidence_only and e.blocked and abs(e.x - 1.76) < 1e-9
     got = _stage([_f(_e(1.75))] * 9 + [r], dict(DEC, n_b_frames=10))
     c = got.clusters[0]
-    assert got.status == "candidate" and c.votes == 9 and c.blocked == 1 and not c.registrable
+    assert got.status == "candidate" and c.votes == 9 and c.blocked == 1 and c.registrable
+    assert "b_opening_blocked" in c.flags and not c.openings_through
     assert got.counts["fit:deck_scale"] == 1 and got.counts["evidence_only"] == 1
 
 
 def test_an_entry_the_one_vote_rule_dropped_still_links_its_neighbours_blockage():
     """Codex bundle-3 impl round 1 P1: frame 0 holds 0 and +40 mm (the +40 dropped by one vote per frame); a blocked
-    entry at +80 mm in frame 2 is 40 mm from the dropped one, so it is a member and refuses the candidate."""
+    entry at +80 mm in frame 2 is 40 mm from the dropped one, so it is a member: its blockage warns and the cluster
+    hands over unverified (plan 2026-12-07)."""
     reads = [_f(_e(1.75, 0.0), _e(1.75, 0.04)), _f(_e(1.75, 0.0)),
              _f(_e(1.75, 0.08, reasons=("opening_blocked",), blocked=True)), _f()]
     got = _stage(reads)
     c = got.clusters[0]
-    assert c.blocked == 1 and "opening_blocked" in c.flags and not c.registrable and not c.suggested
+    assert c.blocked == 1 and "b_opening_blocked" in c.flags and c.registrable and not c.openings_through
     assert dict(c.reasons)["blocked"] == 1 and c.members == 4
 
 
 @pytest.mark.parametrize("strict", [True, False])
 def test_a_neighbours_blockage_does_not_cross_an_evidence_entry(strict):
     """Codex bundle-3 impl round 2 P2-2: candidates at 0 and +90 mm, a weak entry at +45 mm, the second one's blocked
-    evidence at +120 mm -- only the second is refused."""
+    evidence at +120 mm -- only the second carries the blockage (and hands over unverified)."""
     reason = () if strict else ("material_fill",)
     a = [_e(1.75, 0.0, reasons=reason), _e(1.75, 0.09, reasons=reason)]
     reads = [_f(*a, _e(1.75, 0.045, reasons=("material_fill",))), _f(*a),
@@ -221,7 +240,9 @@ def test_a_neighbours_blockage_does_not_cross_an_evidence_entry(strict):
     assert got.status == ("several" if strict else "low_confidence"), got
     by_y = {round(c.y, 3): c for c in got.clusters}
     assert by_y[0.0].blocked == 0 and by_y[0.0].registrable and by_y[0.0].suggested
-    assert by_y[0.09].blocked == 1 and not by_y[0.09].registrable
+    assert by_y[0.0].openings_through
+    assert by_y[0.09].blocked == 1 and by_y[0.09].registrable and not by_y[0.09].openings_through
+    assert "b_opening_blocked" in by_y[0.09].flags and "b_opening_blocked" not in by_y[0.0].flags
 
 
 def test_every_reads_own_reasons_are_counted():
