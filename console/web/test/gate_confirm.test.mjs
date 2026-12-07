@@ -84,3 +84,11 @@ test("losing video while armed, or with an arm in flight, zeroes the commands an
   const left = main.slice(main.indexOf("function cameraLeftScreen"), main.indexOf("function cameraLeftScreen") + 400);
   assert.ok(left.indexOf("frames.hidden()") >= 0 && left.indexOf("frames.hidden()") < left.indexOf("videoLostNow"));
 });
+
+test("a camera turned off on the vehicle or a picture expired drops the frame id and loses video", () => {
+  const src = readFileSync(new URL("../js/main.js", import.meta.url), "utf8");
+  assert.match(src, /msg\.kind === "display_off" && String\(msg\.reason \?\? ""\)\.startsWith\("camera_rgb"\)\) cameraWithdrawn\(/);
+  const body = src.slice(src.indexOf("function cameraWithdrawn("), src.indexOf("function videoLostNow("));
+  assert.match(body, /frames\.hidden\(\);\s*videoLostNow\(why\);/);
+  assert.match(src, /if \(cameraExpired\(m\.camera, performance\.now\(\)\)\) \{[^}]*cameraWithdrawn\(/);
+});

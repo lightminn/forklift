@@ -173,6 +173,13 @@ function cameraLeftScreen() {
 // Teleop console (e) design 6 (Codex plan r2 P1-2, r3 P1-2): video lost while armed, or with an arm in flight, zeroes
 // every command, video and direct, and asks for the disarm -- again while an arm stands (a refused disarm, an arm
 // answered late) -- until the operator presses ARM again. A state from before the loss never lifts it.
+// the picture is gone (the vehicle turned the camera display off, or no new picture came): nothing counts as watched
+function cameraWithdrawn(why) {
+  m.camera.bitmap?.close?.();
+  m.camera = { ...m.camera, bitmap: null };
+  frames.hidden();
+  videoLostNow(why);
+}
 function videoLostNow(why) {
   if (!m.teleop.gate.videoLost()) return;
   m.teleop.mustDisarm = true;
@@ -293,6 +300,9 @@ m.session.subscribe((msg) => {
     m.queue.onResults(msg.results ?? []);
   } else if (msg.t === "event") {
     log(`${msg.kind}${msg.reason ? ` · ${msg.reason}` : ""}${msg.phase ? ` · ${msg.phase}` : ""}${msg.status ? ` · ${msg.status}` : ""}`, msg.kind.includes("stop") ? "crit" : "");
+    // teleop console (e) design 6: the camera display turned off on the vehicle -- the picture and its frame id go,
+    // and video is lost (the vehicle's own age judgement stops the truck either way)
+    if (msg.kind === "display_off" && String(msg.reason ?? "").startsWith("camera_rgb")) cameraWithdrawn("카메라 표시 꺼짐");
   } else if (msg.t === "ack" && typeof msg.lease_id === "string") {
     try {
       sessionStorage.setItem("console.held_lease", clientId); // a reload right after this reclaims
@@ -1120,8 +1130,9 @@ function frame(now) {
   const zp = zoomPercent(m.view);
   $("zoom-pct").textContent = zp === null ? "—" : `${Math.round(zp)}%`;
   if (cameraExpired(m.camera, performance.now())) {
-    m.camera.bitmap.close?.(); // no new picture: the old one is not kept on screen (teleop console (b))
-    m.camera = { ...m.camera, bitmap: null };
+    // no new picture: the old one is not kept on screen (teleop console (b)), and it no longer counts as watched
+    // for video (teleop console (e) design 6)
+    cameraWithdrawn("새 카메라 영상 없음");
   }
   if (!m.camera.bitmap) drawCamera($("cam"), { state: st, cameraModel: m.cameraModel, chassis: m.chassis }, tok);
 }

@@ -70,6 +70,7 @@ from forklift_core.plant.real_vehicle import (  # noqa: E402
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config  # noqa: E402
 from forklift_core.safety.arbiter import PARTS_LEASED, Arbiter, ArbiterConfig  # noqa: E402
 from forklift_core.safety.state import state_message  # noqa: E402
+from forklift_core.sensors import camera_owner_cfg as coc  # noqa: E402
 from forklift_core.safety.teleop_drive import TeleopLimits  # noqa: E402
 from real_mcu_link import run_all, _BAUDS, ReconnectingLink, open_raw  # noqa: E402
 
@@ -168,20 +169,49 @@ DISPLAY_LABEL = {"scan_grid": "스캔·격자", "camera_rgb": "카메라"}  # th
 CAMERA_MAX_HZ = 10  # teleop console (b): the picture about 10 a second (tools/teleop_camera.PERIOD_S)
 
 
-def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None) -> dict:
+# Teleop console (e) design 2a (docs/plans/2026-12-07-teleop-video-mode.md): what video_max_age_s must leave after
+# the camera's delay bound -- one frame interval at the published rate, the publish wait, the display and the
+# command's return trip. An engineering value (Codex plan r2 P2-2), not a measurement.
+VIDEO_DRIVE_ROOM_S = 0.25
+VIDEO_OFF_UNMEASURED = "영상 조종 꺼짐(카메라 지연 미측정) — 컬러 보기만"
+
+
+def video_switch(display_attached: bool, owner, profile_sha: str | None,
+                 video_max_age_s: float) -> tuple[float | None, str | None]:
+    """Teleop console (e) design 2: the one video switch, computed once at start. ``(bound_s, None)`` when video
+    teleop is on -- a camera display is attached, config/real/camera_owner.yaml's colour delay bound is set with its
+    basis (the file's own check pairs the two), applies to the opened profile's ``profile_sha256`` and leaves
+    ``VIDEO_DRIVE_ROOM_S`` to drive; otherwise ``(None, the console's and the launch log's reason)``."""
+    if not display_attached:
+        return None, "영상 조종 꺼짐(카메라 화면 없음)"
+    bound_ns = None if profile_sha is None else coc.color_bound_ns(owner, profile_sha)
+    if bound_ns is None:
+        return None, VIDEO_OFF_UNMEASURED
+    bound_s = bound_ns / 1e9
+    if bound_s > video_max_age_s - VIDEO_DRIVE_ROOM_S + 1e-9:
+        return None, f"영상 조종 꺼짐(카메라 지연 {bound_s:.2f} s, 조종 여유 부족) — 컬러 보기만"
+    return bound_s, None
+
+
+def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None,
+            video_off: str | None = VIDEO_OFF_UNMEASURED) -> dict:
     """``scan``: the session has a scan permit, so the console gets the scan and the grid (and the chassis outline
     to draw the truck on them); without it the media stay empty as before. ``camera`` (teleop console (b)): the
     D435i opened for the picture -- ``{"width": <sent width>, "model": <camera_model or None>}``; only then is
-    camera_rgb declared (and the camera_model, display only, when the mount was read)."""
+    camera_rgb declared (and the camera_model, display only, when the mount was read). ``video_off`` (teleop console
+    (e) design 2): why video teleop is off, None when it is on -- the page and the arbiter read the same switch."""
     media = dict(SCAN_MEDIA) if scan else {}
     if camera is not None:
         media["camera_rgb"] = {"max_hz": CAMERA_MAX_HZ, "max_width": int(camera["width"])}
-    caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": False, "lift": False,
+    caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": video_off is None,
+            "lift": False,
             "recovery_actions": [], "sim_reset": False,
             "feedback": {"rear_axle_speed": True, "steering": True, "lift_height": True, "load_state": False},
             "media": media, "provisional_limits": True}
     if camera is not None and camera.get("model") is not None:
         caps["camera_model"] = dict(camera["model"])  # display only (contract 3)
+    if video_off is not None:
+        caps["teleop_video_off"] = video_off
     if scan:
         from console.vehicle_outline import DLS08_MEASURED_CHASSIS
 
@@ -264,10 +294,13 @@ class Bridge:
         self.parts = ((parts if parts is not None else load_parts(TELEOP_PARTS_YAML,
                                                                   duty_sign=self.vehicle.wheel_duty_sign))
                       if self.degrade else None)
+        # teleop console (e) design 2: video off until ``set_video`` turns it on at start (the real bridge always
+        # passes the switch explicitly, Codex plan r3 P2-1); the welcome reads ``video_off``
+        self.video_off: str | None = VIDEO_OFF_UNMEASURED
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
                                                          survey_requests=survey is not None,
                                                          speed_unmeasured_ok=self.degrade,
-                                                         parts_requests=self.degrade),
+                                                         parts_requests=self.degrade, video_enabled=False),
                                lambda: secrets.token_hex(16), mission=None)
         if survey is not None:
             self.arbiter.survey_request = self._survey_request
@@ -478,6 +511,8 @@ class Bridge:
             now_ns = max(now_ns, t_rx)
         if self.scan_permit is not None:
             self.scan_permit.poll(now_ns)  # the scans received since the last cycle, before the decision
+        if self.displays:
+            self._register_frames()  # teleop console (e) design 1: before the decision reads frame echoes
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
@@ -628,6 +663,18 @@ class Bridge:
         self.record_paused = True
         self.start_notes.append(f"기록 일시 중지: 여유 공간 {free / 2**30:.1f} GB — 조작은 계속, 다음 세션에서 다시 판단")
 
+    def set_video(self, bound_s: float | None, why: str | None) -> None:
+        """Teleop console (e) design 2: ``video_switch``'s result, set once before the console and the cycle start --
+        the arbiter and the welcome get the same switch, and with video on the arbiter's camera bound is that
+        measured or decided bound."""
+        if bound_s is None:
+            self.video_off = why or VIDEO_OFF_UNMEASURED
+            self.arbiter.config = dataclasses.replace(self.arbiter.config, video_enabled=False)
+        else:
+            self.video_off = None
+            self.arbiter.config = dataclasses.replace(self.arbiter.config, video_enabled=True,
+                                                      camera_latency_bound_s=float(bound_s))
+
     def attach_media(self, media) -> None:
         """Teleop console (a): ``media`` (tools/teleop_media.ConsoleMedia) gets the scan permit's last placed scan,
         its layer snapshot and generation each cycle. Only with a scan permit: the pose, the scan and the grid are all
@@ -639,8 +686,18 @@ class Bridge:
 
     def attach_display(self, display) -> None:
         """Teleop console (b): a display fed off the control thread by its own source (the camera's colour tap); the
-        cycle only empties its events."""
+        cycle only empties its events. A display with a ``tick`` (the camera, teleop console (e) design 1) is gated:
+        the cycle registers each of its frames with the arbiter before the display may publish it."""
+        if callable(getattr(display, "tick", None)):
+            display.gated = True
         self.displays.append(display)
+
+    def _register_frames(self) -> None:
+        """Teleop console (e) design 1: each gated display's newest frame registered with the arbiter before the
+        decision (a slot read, a ledger insert, an assignment; the display turns itself off on a failure)."""
+        for d in self.displays:
+            if getattr(d, "gated", False):
+                d.tick(self.arbiter)
 
     def _media_step(self, now_ns: int) -> None:
         """The scan display's one slot replaced, then every display's own events: a display turned off is a console
@@ -1343,10 +1400,19 @@ def _main(argv, stop_asked: dict) -> int:
             media.start()  # its own thread: never the 20 ms tick
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
+        # teleop console (e) design 2: the video switch, once, from the opened camera and its profile
+        video_bound, video_why = video_switch(
+            camera is not None, None if camera is None else camera.hold.owner.camera,
+            None if camera is None else camera.hold.owner.profile_sha256, bridge.arbiter.config.video_max_age_s)
+        bridge.set_video(video_bound, video_why)
+        if record is not None:
+            record.put_row({"t": "video_switch", "on": video_bound is not None, "bound_s": video_bound,
+                            "why": video_why, "host_ns": time.monotonic_ns()})
         server = LiveServer(bridge.channels, store,
                             welcome(bridge.epoch, scan=scan_permit is not None,
                                     camera=None if camera is None else {"width": camera.width,
-                                                                        "model": camera.model}),
+                                                                        "model": camera.model},
+                                    video_off=bridge.video_off),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
         started = True
@@ -1355,7 +1421,7 @@ def _main(argv, stop_asked: dict) -> int:
                                            else "scan (7b, provisional: the memo's operating conditions)"
                                            if scan_permit is not None else "no_scan (bring-up 7 adds the scan)"),
                           "degrade": degrade, "duty_cap": bridge.core.duty_cap if degrade else None,
-                          "lidar": lidar_note}),
+                          "lidar": lidar_note, "video": video_why or f"on (bound {video_bound:.3f} s)"}),
               flush=True)
         try:
             run(bridge, duration_s=args.duration_s, stop=lambda: stop_asked["v"], rotate_s=args.rotate_s,
