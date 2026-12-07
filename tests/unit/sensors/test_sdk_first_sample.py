@@ -323,6 +323,7 @@ def test_a_port_named_adapter_holds_the_bound_only_on_its_own_port(framed, ok):
     import yaml
 
     d = yaml.safe_load((REPO / "config/real/lidar.yaml").read_text())
+    d["scan_mode"] = "Sensitivity"  # SDK_INFO is the Ultra capsule's (0x84): the copy runs the mode it was taken in
     d["mount"].update(xyz=[0.1, 0.0, 0.3], measured=True)
     port = {**LAUNCH, "usb": "10c4:ea60:path=platform-3610000.usb-usb-0:2.1:1.0"}
     d["timing"].update(first_beam_err_s=0.005, basis="measured", applies_to={**port, **SDK_INFO})
