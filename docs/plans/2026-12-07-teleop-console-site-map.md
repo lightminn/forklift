@@ -132,7 +132,10 @@ Conditions from the lead, for both:
 
 ### f-2 design (2026-12-07, before code)
 
-The concrete choices for f.1–f.4 above.
+**Codex design review r1 (2026-12-07): no P1, seven P2s. The first draft below is superseded by "f-2 design r2" after
+it.** It is kept for the record.
+
+The concrete choices for f.1–f.4 above (first draft).
 
 1. **The bridge in a child process.**
    - The SLAM thread starts `tools/real_slam_bridge.py --bundle-root R --out <session dir>/slam_bridge --lidar-mount x,y,z,yaw` once the server is up.
@@ -176,6 +179,23 @@ The concrete choices for f.1–f.4 above.
    - a site mismatch is `off`;
    - the child is started after the server and closed after the DISARM;
    - the cycle's own share stays under 5 ms while the thread runs.
+
+### f-2 design r2 (after Codex design r1; not reviewed yet)
+
+| r1 | Finding | Change |
+|---|---|---|
+| P2-1 | `from_feed` makes every frame diagnostic while `mount_measured` is false, so the desk override would never send a scan. | The teleop display path takes `--lidar-mount` as a mount used for display (lead 2026-12-07). One effective mount, converted from CLI degrees to radians, goes to the SDK conversion, the container and the hello. `lidar.yaml`'s `measured` stays as it is, and the record and `slam_pose` name the mount as the override. The timing gate is unchanged. |
+| P2-2 | The start check needs the truck standing at the registered start for its 7 scans. The start's motion watch covers only seeds, so driving off does not cancel the check. | The worker watches for departure from start from the first STATE. Moving before or during the check gives up SLAM for the session: `off("moved_before_localized")`, one warning, (c) or odometry. The 7 scans must fall inside a verified standstill, as L4 requires. |
+| P2-3 | The break markers miss `odom_gen` edges: `host.disconnects`, a boot change, `continuity_broken`, the SDK producer generation. A 512-item queue overflows during a 60 s start. | The bridge keeps one break generation counter (raised at each of these edges and at every permit `restarts`) and sends it with each input. It is state, not a queued marker, so an overflow cannot lose it. `placed_pose` checks it too. The worker tracks its expected first `seq` from the session start. `generation()` on the source after `ready` ends adoption. |
+| P2-4 | Two odometries do not stay comparable in DEGRADE (NaN steering, skipped steps), and the media code does not handle a new correction within the same `("map", "slam")` view. | There is no separate odometry. The SLAM history is the permit's adopted steps: the parent computes `odom_entry` on the permit's pose for each STATE it accepts, which is O(1) arithmetic. SLAM's `map_from_odom` is then directly the permit frame's. Each new correction raises `view.gen`, so pose and scan are redrawn under the same correction. |
+| P2-5 | `state_delay_s` 30 ms makes `pick_odom` refuse normal STATEs. | Use the operating loop's 50 ms, as L4 does; the permit's own bound is unchanged. The intake uses the lidar and layer configs as `prepare_run` assembles them, including the no-return policy, built in the worker. |
+| P2-6 | A thread in the bridge process still contends for the GIL: frame decoding, intake and SLAM framing. `loop_slow` stops on three cycles over 40 ms in a second. | The whole chain runs in **one worker process**: `prepare_run` bound to (c)'s registration, the launch, the SDK socket, intake, `RealSlamSource`. The bridge only writes fixed-size records to a non-blocking pipe (dropped, and counted as a break, when full) and reads short status lines in the media worker. The test measures the whole cycle's start intervals, not only `_media_step`. |
+| P2-7 | The child re-resolves the site; `starting` / `not_localized` / "ready but no reply" are not specified. | The worker gets (c)'s `registration_id`, `map_id` and bundle folder and refuses a pointer that differs from them. `slam_pose` is `starting` / `localizing` until a handed-over reply arrives. An initial `not_localized` gives one warning, as does a ready with no handed-over reply within 3 s. Every failure turns only the SLAM display off and falls back to (c), then to odometry. |
+| P3 | Shutdown order. | After the DISARM, close the SLAM link (EOF), then wait up to 45 s for the worker's own launch close before killing it. |
+
+Size: a new worker process with a bounded pipe protocol, a parent-side history encoder, the departure watch, the
+view-generation handling for corrections, and fakes for the child, bridge and SDK. Several hundred lines of code and
+tests. On the truck it shows nothing until 7a-3 fills `first_beam_err_s` and an office survey is registered.
 
 ## Demo bundle
 
