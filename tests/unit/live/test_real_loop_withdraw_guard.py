@@ -223,11 +223,11 @@ def test_a_deferred_lower_waits_for_the_stand_again(monkeypatch):
     defer(r, monkeypatch, when)
     orig = r.core.job_hold
 
-    def job_hold(t, rear, speed, paused):
+    def job_hold(t, rear, speed, paused, **kw):
         if box["lost"] > 0:
             box["lost"] -= 1
             r.core.slam["stop_now"] = False
-        return orig(t, rear, speed, paused)
+        return orig(t, rear, speed, paused, **kw)
     monkeypatch.setattr(r.core, "job_hold", job_hold)
     run_until(r, lambda rec: r.core.ms.phase == "transport" and withdraw_jobs(r))
     carry = float(r.core.ms.lift_command)
@@ -303,11 +303,11 @@ def test_the_adoption_judges_the_speed_bound_too(monkeypatch):
     orig = r.core.job_hold
     box = {"n": 20}
 
-    def job_hold(t, rear, speed, paused):
+    def job_hold(t, rear, speed, paused, **kw):
         if box["n"] > 0 and r.core.pending is not None:
             box["n"] -= 1
             speed = 0.06
-        return orig(t, rear, speed, paused)
+        return orig(t, rear, speed, paused, **kw)
     monkeypatch.setattr(r.core, "job_hold", job_hold)
     while box["n"] > 0 and not ended(r):
         r.tick()
@@ -405,10 +405,10 @@ def test_a_re_ask_inside_the_wait_keeps_the_motion_watch(monkeypatch):
     monkeypatch.setattr(r.core, "_job_invalid", job_invalid)
     orig = r.core.job_hold
 
-    def job_hold(t, rear, speed, paused):
+    def job_hold(t, rear, speed, paused, **kw):
         if withdraw_jobs(r):
             speed = 0.06
-        return orig(t, rear, speed, paused)
+        return orig(t, rear, speed, paused, **kw)
     monkeypatch.setattr(r.core, "job_hold", job_hold)
     run_until(r, lambda rec: withdraw_jobs(r))
     t0 = r.now
@@ -437,10 +437,10 @@ def grid_blocked_after_first_drop(monkeypatch, speed_while):
     monkeypatch.setattr(r.core, "_job_invalid", job_invalid)
     orig = r.core.job_hold
 
-    def job_hold(t, rear, speed, paused):
+    def job_hold(t, rear, speed, paused, **kw):
         if withdraw_jobs(r):
             speed = speed_while(r)
-        return orig(t, rear, speed, paused)
+        return orig(t, rear, speed, paused, **kw)
     monkeypatch.setattr(r.core, "job_hold", job_hold)
     run_until(r, lambda rec: withdraw_jobs(r))
     return r, box
@@ -480,10 +480,10 @@ def test_the_guard_keeps_the_one_second_motion_watch(monkeypatch):
     defer(r, monkeypatch, lambda b: r.core.ms.phase == "lower")
     orig = r.core.job_hold
 
-    def job_hold(t, rear, speed, paused):
+    def job_hold(t, rear, speed, paused, **kw):
         if r.core.withdraw_guard is not None and r.core.ms.phase == "lower":
             box["fast"] = True
-        return orig(t, rear, 0.06 if box["fast"] else speed, paused)
+        return orig(t, rear, 0.06 if box["fast"] else speed, paused, **kw)
     monkeypatch.setattr(r.core, "job_hold", job_hold)
     run_until(r, lambda rec: box["fast"])
     t0 = r.now

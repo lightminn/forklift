@@ -789,3 +789,24 @@ def test_a_scan_across_the_loading_transition_frees_nothing_inside_and_the_next_
     lay.place_pending(1.5)
     assert added == [False, True]
     assert [e["verdict"] for e in lay.take_inside_free_events()] == ["off:segment", "on"]
+
+
+def test_the_layer_gathers_the_valid_share_at_acceptance_and_summarises_on_request():
+    """Plan 2026-12-07 D2a: the accepted scans' share and finite count, the refused ones counted apart, a lost source
+    ending the sparse stretch; the summary is computed only when asked (after the closing)."""
+    from forklift_core.live import real_layer as rl
+
+    lay = layer()
+    sparse = np.zeros(len(ANGLES), bool)
+    sparse[np.abs(ANGLES) < math.radians(20)] = True
+    for i in range(3):
+        assert lay.add_scan(wall(1.0 + i * PERIOD, valid=sparse), 1.0 + i * PERIOD) is None
+    lay.source_lost("lidar")
+    for i in range(2):
+        t = 1.0 + (3 + i) * PERIOD
+        assert lay.add_scan(wall(t, valid=sparse), t) is None
+    assert lay.add_scan(wall(1.6, valid=np.zeros(len(ANGLES), bool)), 1.6) == "empty_scan"
+    s = lay.valid_summary()["lidar"]
+    assert s["accepted"] == 5 and s["sparse"] == 5 and s["refused"] == {"empty_scan": 1}
+    assert s["longest_sparse"]["scans"] == 3 and s["below_min_share"] == 1.0
+    assert s["fraction"]["p50"] == rl.slam_fraction(wall(1.0, valid=sparse))

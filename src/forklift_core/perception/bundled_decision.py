@@ -19,7 +19,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from forklift_core.perception.bundled_pallet import BundledPalletSpec
-from forklift_core.perception.bundled_recognition import BundledParams, bundled_candidates, registration_blocked
+from forklift_core.perception.bundled_recognition import (BundledParams, bundled_candidates, opening_blockage,
+                                                          registration_blocked)
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Entry:
     lens_to_face_m: float
     blocked: bool = False        # the registration blockage of this read (``registration_blocked``)
     evidence_only: bool = False  # a failed fit with a finite face pose: never a vote, only a member's evidence
+    blockage: tuple = ()         # ``opening_blockage`` of this read, for the record only (design 6.5)
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,7 @@ class Cluster:
     rank: int = 0
     shape: bool = True           # a confirmed or spec-only vote
     blocked: int = 0             # members with a registration blockage
-    registrable: bool = True     # no pick gate: outside_recognition_range, face_direction, opening_blocked
+    registrable: bool = True     # no pick gate: outside_recognition_range, face_direction
     suggested: bool = False      # the first registrable row by rank; never registered by itself
     range_votes: tuple = ()      # (gate, member count) for the record
     members: int = 0
@@ -107,6 +109,7 @@ class CDecision:
     frames: tuple = ()   # (got, wanted)
     reasons: dict = field(default_factory=dict)  # the unconfirmed votes' reasons (the fallback pool)
     rivals: tuple = ()   # Rival reads (frame of the reads): projected again at commit and register
+    blockage: tuple = ()  # (frame, blocked, Entry.blockage) per member of the chosen face, the record only (6.5)
 
 
 def _wrap(a: float) -> float:
@@ -131,6 +134,15 @@ def moved(read: FrameRead, pose) -> FrameRead:
         x, y = _apply(pose, o.x, o.y)
         over.append(replace(o, x=x, y=y, cells=tuple(_apply(pose, cx, cy) for cx, cy in o.cells)))
     return FrameRead(tuple(ents), tuple(over), dict(read.counts))
+
+
+def blockage_record(blockage) -> list:
+    """``CDecision.blockage`` as JSON: one row per member, its frame, whether it is a blocked member (the gate's own
+    verdict) and per opening the observed rays, the blocked share (None with no ray), the densest block and the lane
+    bins' [returned, blocked] (design 6.5)."""
+    return [{"frame": int(k), "blocked": bool(b),
+             "openings": [{"observed": o, "share": s, "cluster": c, "lanes": [list(v) for v in lanes]}
+                          for o, s, c, lanes in ops]} for k, b, ops in blockage]
 
 
 def _oversize_hits(rng: Range, o: Oversize) -> bool:
@@ -221,7 +233,11 @@ def _median(group, axes: Range):
     return axes.x + c * a - s * b, axes.y + s * a + c * b, _wrap(ref + d)
 
 
-GATES = ("outside_recognition_range", "face_direction", "opening_blocked")
+# B's pick gates. A member's registration blockage is not one (plan 2026-12-07, lead (i-b)): on the real bundled
+# pallet B cannot resolve the openings at 1.5-2 m (the D435i's edge mixing reads the empty pocket as blocked), so B
+# registers the approach with the warning b_opening_blocked and hands over openings_through False; C's own blockage
+# (``c_gate``) and its low confidence on the unverified handoff carry the insertion.
+GATES = ("outside_recognition_range", "face_direction")
 
 
 def _near_entry(a, b, cluster_m, cluster_deg) -> bool:
@@ -289,7 +305,12 @@ def _cluster_of(votes, members, rng: Range, *, n, share, lo, hi, deck_depth_m, l
         flags.add(gate)
     blocked = sum(1 for _, e in members if e.blocked)
     if blocked:
-        flags.add("opening_blocked")
+        flags.add("b_opening_blocked")
+    # a blocked member hands over unverified too (Codex plan 2026-12-07 round 2 P1): nine confirmed votes beside one
+    # blocked member must not give C a verified opening
+    through = all(e.openings_through for _, e in votes) and not blocked
+    if not through:
+        flags.add("b_openings_unverified")
     rv: dict = {}
     reasons: dict = {}  # the chosen cluster's own per-reason counts (plan 2: the registration record)
     for _, e in members:
@@ -300,8 +321,7 @@ def _cluster_of(votes, members, rng: Range, *, n, share, lo, hi, deck_depth_m, l
             why = range_check_c((e.x, e.y, e.yaw), rng, deck_depth_m=deck_depth_m)
             if why is not None:
                 rv[why] = rv.get(why, 0) + 1
-    return Cluster(*pose, len(votes), all(e.openings_through for _, e in votes),
-                   confidence="low" if low else "high", flags=tuple(sorted(flags)),
+    return Cluster(*pose, len(votes), through, confidence="low" if low else "high", flags=tuple(sorted(flags)),
                    shape=any(_shape(e) for _, e in votes), blocked=blocked,
                    registrable=not flags & set(GATES), range_votes=tuple(sorted(rv.items())), members=len(members),
                    reasons=tuple(sorted(reasons.items())))
@@ -528,7 +548,7 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     blocked = sum(1 for _, e in members if e.blocked)
     low = any(f != "c_competitor_seen" for f in flags)
     return CDecision("c_result", face, len(best), ambiguous, spread, tuple(flags), "low" if low else "high",
-                     blocked, frames, reasons, rivals)
+                     blocked, frames, reasons, rivals, tuple((k, e.blocked, e.blockage) for k, e in members))
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),
@@ -556,7 +576,8 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
             continue
         along = (fx - cam[0]) * math.cos(f.yaw_rad) + (fy - cam[1]) * math.sin(f.yaw_rad)
         ents.append(Entry(fx, fy, float(f.yaw_rad), c.identity, tuple(c.reasons), bool(c.openings_through),
-                          float(along), blocked=registration_blocked(c.evidence, params), evidence_only=not f.ok))
+                          float(along), blocked=registration_blocked(c.evidence, params), evidence_only=not f.ok,
+                          blockage=opening_blockage(c.evidence)))
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m),
                           _outline(scene, o.centre_xy))
                  for o in found.failures if o.reason == "oversize" and o.centre_xy is not None)

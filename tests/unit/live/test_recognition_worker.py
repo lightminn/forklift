@@ -103,6 +103,18 @@ def test_c_uses_the_handed_over_b_face_and_stores_in_odom():
     assert res.candidates[0].parent_serial == 7
 
 
+@pytest.mark.parametrize("through", [True, False])
+def test_c_candidate_carries_the_handoffs_openings_and_its_warning(through):
+    """Plan 2026-12-07: a C on an unverified B handoff is built with openings_through False (not a fixed True) and
+    warns b_openings_unverified beside the drift and rival warnings."""
+    hand = rw.Handoff(b_face_base=(0.80, 0.0, 0.0), b_openings_through=through, parent_serial=7)
+    fz = _frozen("C", handoff=hand, rng=bd.Range(2.34 + 0.80 + 0.15, 1.0, 0.0, 0.15, 15.0))
+    res = rw.compute(fz, read=_reads([_e(0.80)], [_e(0.801)], [_e(0.802)]))
+    (cand,) = res.candidates
+    assert cand.openings_through is through
+    assert ("b_openings_unverified" in rw.c_warnings(res, (0.0, 0.0, 0.0))) is (not through)
+
+
 def test_c_face_outside_the_range_now_is_refused():
     hand = rw.Handoff(b_face_base=(0.80, 0.0, 0.0), b_openings_through=True, parent_serial=7)
     fz = _frozen("C", handoff=hand, rng=bd.Range(2.34 + 0.80, 1.0 + 0.2, 0.0, 0.15, 15.0))

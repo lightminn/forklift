@@ -145,13 +145,40 @@ class SyntheticPermit:
         return 1.0, "synthetic_permit"
 
 
-def welcome(epoch: int) -> dict:
+def json_finite(value):
+    """``value`` with every non-finite float (NaN, +-inf, numpy's included) replaced by None, recursively through
+    dicts, lists and tuples; anything else unchanged."""
+    if isinstance(value, dict):
+        return {k: json_finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_finite(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if type(value).__module__ == "numpy" and hasattr(value, "item"):
+        item = value.item()
+        return None if isinstance(item, float) and not math.isfinite(item) else item
+    return value
+
+
+# teleop console (a): what the console may subscribe to when the session has a scan permit -- the scan as the
+# A2M12 delivers it (~10 Hz), the local grid at most 1 Hz (tools/teleop_media.py)
+SCAN_MEDIA = {"scan": {"max_hz": 10}, "grid": {"max_hz": 1}}
+SCAN_RANGE_MAX_M = 12.0  # the A2M12's catalogue range: the console's scan frame field, display only
+
+
+def welcome(epoch: int, *, scan: bool = False) -> dict:
+    """``scan``: the session has a scan permit, so the console gets the scan and the grid (and the chassis outline
+    to draw the truck on them); without it the media stay empty as before."""
+    caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": False, "lift": False,
+            "recovery_actions": [], "sim_reset": False,
+            "feedback": {"rear_axle_speed": True, "steering": True, "lift_height": True, "load_state": False},
+            "media": dict(SCAN_MEDIA) if scan else {}, "provisional_limits": True}
+    if scan:
+        from console.vehicle_outline import DLS08_MEASURED_CHASSIS
+
+        caps["chassis"] = dict(DLS08_MEASURED_CHASSIS)
     return {"t": "welcome", "api": "console/1", "vehicle_id": "real-forklift", "session_epoch": epoch,
-            "backend": "real", "capabilities": {
-                "control": True, "mission": False, "teleop_direct": True, "teleop_video": False, "lift": False,
-                "recovery_actions": [], "sim_reset": False,
-                "feedback": {"rear_axle_speed": True, "steering": True, "lift_height": True, "load_state": False},
-                "media": {}, "provisional_limits": True}}
+            "backend": "real", "capabilities": caps}
 
 
 class ProfileChannels(Channels):
@@ -197,6 +224,10 @@ class Bridge:
         self.scan_permit = scan_permit
         if scan_permit is not None:
             floor_permit = scan_permit
+        # teleop console (a): the scan and grid display (tools/teleop_media.ConsoleMedia), attached by the CLI when
+        # the session has a scan permit; the cycle only hands it one offer
+        self.media = None
+        self.media_off: str | None = None
         # ``loaded``: the CLI's one read of the vehicle, chassis and bridge parameter files (LoadedConfig) -- the
         # scan permit gets the same vehicle and the record the hashes of those bytes; None reads them here
         if loaded is not None:
@@ -444,13 +475,16 @@ class Bridge:
             reading = self.core.reading
             st = self.host.state
             q = None if reading is None or reading.steering_rad is None else reading.steering_rad
+            q = q if q is None or math.isfinite(q) else None  # an invalid KTH reads NaN: shown as no value
+            lift = None if st is None or st.lift_m is None or not math.isfinite(st.lift_m) else st.lift_m
             # the final state and the command actually submitted (Codex impl P3): ``out`` was refreshed after every
             # stop the cycle took; ``applied`` is the port's speed and the steering command's own curvature
             msg = state_message(self.arbiter, out, self.core.safety_provider(now), now_mono=now,
                                 rear_axle_speed_mps=None if reading is None or not reading.speed.valid
                                 else reading.speed.signed_mps,
                                 applied=rec["applied"], steering_rad=None if q is None else [q],
-                                lift_m=None if st is None else st.lift_m)
+                                lift_m=lift,
+                                pose=None if self.media is None else self.scan_permit.shown_pose(now))
             # the wall escape (standing-direction-rule design 4.1/4.3): the offer the console's button answers, and
             # the escape running
             msg["escape_offer"] = self.core.offer_view()
@@ -475,7 +509,10 @@ class Bridge:
             notes = self.notes(now_ns)
             if notes:
                 msg["notes"] = notes
-            self.channels.put(None, msg)
+            # the console's wire sends standard JSON only and drops a message with a NaN in it (console/wire.encode):
+            # a sensor reading NaN anywhere would silence every state (Jetson 2026-12-07, KTH CRC errors) -- each
+            # non-finite number goes as null instead
+            self.channels.put(None, json_finite(msg))
         for e in rec.get("escape_events", ()):
             # the console logs vehicle events (standing-direction-rule design 4.3; Codex impl review P2-2)
             kind = "escape_stop" if e["event"] == "end" and e.get("stop") else f"escape_{e['event']}"
@@ -543,6 +580,8 @@ class Bridge:
             rec["stage_ms"] = {"rx": round((t_rx - t0) / 1e6, 3), "dec": round((t_dec - now_ns) / 1e6, 3),
                                "tx": round((t_tx - t_dec) / 1e6, 3)}
             rec["gc_ms"], self._gc_ms = round(self._gc_ms, 3), 0.0
+        if self.media is not None:
+            self._media_step(now_ns)
         if self.record is not None:
             self.record.put_row(rec)
         if self.profile is not None:
@@ -577,6 +616,28 @@ class Bridge:
         self.record_paused = True
         self.start_notes.append(f"기록 일시 중지: 여유 공간 {free / 2**30:.1f} GB — 조작은 계속, 다음 세션에서 다시 판단")
 
+    def attach_media(self, media) -> None:
+        """Teleop console (a): ``media`` (tools/teleop_media.ConsoleMedia) gets the scan permit's last placed scan,
+        its layer snapshot and generation each cycle. Only with a scan permit: the pose, the scan and the grid are all
+        in its odometry frame."""
+        if self.scan_permit is None:
+            raise ValueError("the scan display needs the scan permit")
+        self.media = media
+
+    def _media_step(self, now_ns: int) -> None:
+        """One slot replaced, then the display's own events: a display turned off is a console event, a note and a
+        record row -- the drive goes on (lead 2026-12-07: a display failure turns off only that display)."""
+        import teleop_media
+
+        p = self.scan_permit
+        self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.layer.snapshot, generation=p.generation,
+                                            now_ns=now_ns))
+        for ev in self.media.take_events():
+            self.media_off = ev.get("why") or "?"
+            self.channels.put(None, {"t": "event", "kind": "display_off", "reason": f"scan_grid: {self.media_off}"})
+            if self.record is not None:
+                self.record.put_row({**ev, "host_ns": now_ns})
+
     def notes(self, now_ns: int) -> list[str]:
         """The console's session row (state.notes): the power-cycle hint while the MCU sends nothing. The truck is
         already stopping by then -- the arbiter's feedback loss and the MCU's own command expiry -- so this only tells
@@ -593,6 +654,8 @@ class Bridge:
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
                          f"MCU 시계 확인 중 {prog[0]:.0f}/{max(prog[1], prog[0]):.0f} s — 확인 뒤 무장할 수 있습니다")
         notes += self.start_notes
+        if self.media_off is not None:
+            notes.append(f"스캔·격자 표시 꺼짐({self.media_off}) — 조종은 그대로")
         notes.append(rt.START_GUIDANCE_TEXT)  # what nobody is asked to state: the operator's own look (2026-12-07)
         if self.degrade:
             notes += self.degrade_notes()
@@ -1204,8 +1267,16 @@ def _main(argv, stop_asked: dict) -> int:
             reader = marker_reader(bridge.mark)
             bridge.marker_poll = reader.poll if reader.active else None
             print(json.dumps({"markers": "on" if reader.active else f"off: {reader.reason}"}), flush=True)
-        server = LiveServer(bridge.channels, MediaStore(), welcome(bridge.epoch), host=args.host, port=args.port,
-                            web_root=Path(args.web_root))
+        store = MediaStore()
+        if scan_permit is not None:
+            import teleop_media
+
+            media = teleop_media.ConsoleMedia(store, epoch=bridge.epoch, mount=scan_permit.mount,
+                                              range_max_m=SCAN_RANGE_MAX_M)
+            bridge.attach_media(media)
+            media.start()  # its own thread: never the 20 ms tick
+        server = LiveServer(bridge.channels, store, welcome(bridge.epoch, scan=scan_permit is not None),
+                            host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
         started = True
         print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4),
@@ -1261,6 +1332,10 @@ def _main(argv, stop_asked: dict) -> int:
             if record is not None and out.get("link_ended") is not None:
                 record.put_row({"t": "link_ended", "why": out["link_ended"], "host_ns": time.monotonic_ns()})
 
+        def stop_media():
+            if bridge is not None and bridge.media is not None:
+                bridge.media.stop()  # after the DISARM (release): a stuck worker's join never delays the stop
+
         def stop_server():
             if started:
                 server.stop()
@@ -1278,7 +1353,7 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             # every step runs whatever an earlier one raised (Codex P4b-1 round 4 P2-3)
-            run_all(close_scan, release, link_rows, stop_server, close_survey, close_record,
+            run_all(close_scan, release, stop_media, link_rows, stop_server, close_survey, close_record,
                     lambda: print(json.dumps(out), flush=True))
         finally:
             if out.get("link_ended") is not None or out.get("release_timeout"):

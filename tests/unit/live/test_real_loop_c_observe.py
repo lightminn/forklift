@@ -3,6 +3,7 @@ validity at the request (same relocalization and odometry, the stand unbroken, t
 seen through), the C window around B's face, the C registration (stage C, B's serial as parent, scope insert) with the
 handoff checked again inside the lock, and a C replaced from the same handoff. The C submit stays closed."""
 
+import json
 import pytest
 
 from forklift_core.live import real_recognition as rr
@@ -174,11 +175,46 @@ def test_another_relocalization_or_odometry_gives_no_c():
         assert rec.handoff is None
 
 
-def test_b_without_its_openings_seen_through_gives_no_c():
+def test_b_without_its_openings_seen_through_opens_a_low_confidence_c_that_warns_and_registers():
+    """Plan 2026-12-07 (lead (i-b)): an unverified B handoff no longer refuses C; C reads with the inherited
+    b_openings_unverified, so it is low confidence, warns, and still registers for insertion (the user's rule: try to
+    the end, warnings and a record)."""
+    r = rig()
+    reg = c_ready(r)
+    r.loop.recognition.handoff["b_openings_through"] = False
+    got = []
+    r.loop.events = got.append
+    c = c_candidate(r)
+    assert c["registrable"] and c["confidence"] == "low" and "b_openings_unverified" in c["warnings"]
+    ended = [e for e in got if e.get("t") == "recognition_observed"]
+    assert ended and "b_openings_unverified" in ended[-1]["warnings"]
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack" and reply["stage"] == "C" and reply["scope"] == "insert", reply
+    assert reply["parent_serial"] == reg["register_serial"] and "b_openings_unverified" in reply["warnings"]
+    registered = [e for e in got if e.get("t") == "recognition_registered"]
+    assert registered and "b_openings_unverified" in registered[-1]["warnings"]
+
+
+def test_the_unverified_warning_rides_without_a_correction_and_on_every_c_end():
+    """Codex impl round 4 P2-1: b_openings_unverified is the frozen handoff's fact -- the row keeps it while the map
+    correction is lost, and an observation that ends without a C result (here c_unresolved) records it too."""
     r = rig()
     c_ready(r)
     r.loop.recognition.handoff["b_openings_through"] = False
-    assert ask(r, "recognize", stage="C", pallet_id=PID)[0]["reason"] == "b_openings_not_through"
+    got = []
+    r.loop.events = got.append
+    c = c_candidate(r)
+    rec = r.loop.recognition
+    cand = rec.table.get(c["candidate_id"], now_ns=r.now)
+    res = rec._results[c["candidate_id"]]  # noqa: SLF001
+    lost = rr.View(**{**r.loop._rec_view(r.now).__dict__, "correction": None})  # noqa: SLF001
+    assert "b_openings_unverified" in rec.candidate_warnings(cand, res, lost)
+    r.reads.ahead = 1.75 + 0.2  # outside the C window: c_unresolved
+    _, st = observe_c(r)
+    assert st["observe"]["status"] == "c_unresolved"
+    assert "b_openings_unverified" in st["observe"]["result_warnings"]
+    ended = [e for e in got if e.get("t") == "recognition_observed"]
+    assert ended[-1]["status"] == "c_unresolved" and "b_openings_unverified" in ended[-1]["warnings"]
 
 
 def test_no_face_near_bs_is_c_unresolved_and_nothing_registrable():
@@ -266,6 +302,29 @@ def test_after_a_real_b_mission_c_observes_from_its_handoff_and_registers():
     c = c_candidate(r)
     reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
     assert reply["t"] == "ack" and reply["stage"] == "C" and reply["parent_serial"] == reg["register_serial"]
+
+
+def test_after_a_real_b_mission_whose_openings_were_blocked_c_still_registers_low_with_the_warning():
+    """Plan 2026-12-07 (Codex round 2 P2-2): B registered with a blocked member -> the handoff real_loop publishes
+    says not through -> C observes, low confidence, and pallet_register gives scope insert with the warning."""
+    from test_real_loop_b_mission import b_rig, b_submitted, ended, run_until
+
+    r = b_rig()
+    r.reads.b_blocked = True
+    reg = b_submitted(r)
+    assert "b_opening_blocked" in reg["warnings"]
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: r.loop.real_status(r.now)["recognition_handoff"] is not None)
+    h = r.loop.recognition.handoff
+    assert h["b_openings_through"] is False
+    r.loop.recognition.s.n_c = 3
+    r.loop.c_grid = (c_grid(), 0.25)
+    r.reads.ahead, r.reads.side, r.reads.yaw = h["b_face_base"]
+    c = c_candidate(r)
+    assert c["confidence"] == "low" and "b_openings_unverified" in c["warnings"]
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack" and reply["stage"] == "C" and reply["scope"] == "insert", reply
+    assert reply["confidence"] == "low" and "b_openings_unverified" in reply["warnings"]
 
 
 # --- Codex 10b-3a impl round 1: blockage refuses, drift warns, rivals refuse ------------------------------------------
@@ -422,6 +481,52 @@ def test_without_a_fit_the_budget_warns_d7_budget_and_the_c_still_registers():
     _, _, reply = c_registered(r, fit=False)
     assert reply["t"] == "ack" and "d7_budget" in reply["warnings"], reply
     assert "fork_fit" in r.loop.real_status(r.now)["c_confirm"]["budget"]["missing"]
+
+
+def test_the_c_observation_record_carries_each_members_blocked_share():
+    """Design 6.5 (user 2026-12-07): the ``recognition_observed`` C row keeps, per member, its frame and per opening the
+    observed rays, the blocked share, the densest block and the lane bins -- the hardware day's distribution, refused
+    or not; a B row has none."""
+    from forklift_core.perception import bundled_decision as bd
+
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    c_ready(r)
+    lanes = tuple((40, 2 if k == 3 else 0) for k in range(8))
+    ops = ((900, 0.0123, 2, lanes), (0, None, 0, tuple((0, 0) for _ in range(8))))  # the second opening unseen
+    seen = bd.Entry(1.75, 0.0, 0.0, "unconfirmed", (), True, 1.75, blockage=ops)
+    _reads_with(r, lambda k: (seen,) if k == 1 else ())
+    c = c_candidate(r)
+    (row,) = c_observed_rows(got)
+    assert row["blocked"] == 0 and row["registrable"] == c["registrable"]
+    assert len(row["blockage"]) == row["members"] > 1  # the confirmed reads (no evidence) and the one seen
+    (rec,) = [m for m in row["blockage"] if m["openings"]]
+    assert rec["frame"] == 1 and rec["blocked"] is False and rec["openings"][1]["share"] is None
+    json.dumps(row, allow_nan=False)
+    assert rec["openings"][0] == {"observed": 900, "share": 0.0123, "cluster": 2, "lanes": [list(v) for v in lanes]}
+    b_rows = [cl for e in got if e.get("t") == "recognition_observed" and e.get("stage") == "B" for cl in e["clusters"]]
+    assert b_rows and all(cl["blockage"] == [] for cl in b_rows)
+
+
+def test_a_refused_c_records_which_member_was_blocked():
+    """Design 6.5: the refusal's own member is marked in the record, with its numbers, so the hardware day sees the
+    distribution behind each refusal (Codex review P2)."""
+    from forklift_core.perception import bundled_decision as bd
+
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    c_ready(r)
+    ops = ((2009, 201 / 2009, 1, tuple((40, 0) for _ in range(8))), (900, 0.0, 0, tuple((40, 0) for _ in range(8))))
+    blocked = bd.Entry(1.75, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 1.75, blocked=True, blockage=ops)
+    _reads_with(r, lambda k: (blocked,) if k == 0 else ())
+    c = c_candidate(r)
+    assert not c["registrable"] and c["why"] == "opening_blocked"
+    (row,) = c_observed_rows(got)
+    marked = [m for m in row["blockage"] if m["blocked"]]
+    assert row["blocked"] == len(marked) == 1 and marked[0]["frame"] == 0
+    assert marked[0]["openings"][0]["share"] == 201 / 2009
 
 
 def c_observed_rows(got):

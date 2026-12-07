@@ -193,3 +193,111 @@ def test_the_end_never_removes_a_newer_receivers_name(tmp_path, monkeypatch):
     finally:
         for r in newer:
             r.close()
+
+
+# --- plan 2026-12-07 D2b: the capture's valid-share distribution ------------------------------------------------------
+def test_the_valid_share_distribution_and_the_longest_stretch_below_the_minimum():
+    dense, sparse = np.full(360, 3.0), np.full(360, np.inf)
+    sparse[:120] = 3.0  # 1/3 finite
+    rows = [dense] * 20 + [sparse] * 6 + [dense] * 10 + [sparse] * 2 + [dense] * 10
+    feed, scans = accepted([frame(k, ranges=r) for k, r in enumerate(rows)])
+    v = sc.valid_share(scans)
+    assert v["population"] == "feed_accepted_finite_slots" and v["scans"] == len(scans)
+    assert v["fraction"]["min"] == pytest.approx(1 / 3) and v["fraction"]["p50"] == pytest.approx(1.0)
+    assert v["below_min_share"] == pytest.approx(8 / len(scans)) and v["valid_fraction_min"] == 0.5
+    assert v["longest_below_s"] == pytest.approx(0.5) and v["longest_below_scans"] == 6
+
+
+def test_a_receipt_gap_ends_a_stretch_below_the_minimum():
+    sparse = np.full(360, np.inf)
+    sparse[:100] = 3.0
+    frames = [frame(k, ranges=sparse) for k in range(16)] + [frame(k, ranges=sparse) for k in range(19, 23)]
+    _feed, scans = accepted(frames)
+    v = sc.valid_share(scans)
+    assert v["longest_below_scans"] == 16 - (sf.ESTABLISH_COUNT - 1)
+
+
+def test_the_adjacent_equal_rate_counts_duplicated_slots():
+    r = np.repeat(np.linspace(1.0, 3.0, 180), 2)  # every value in two slots, as the driver's multiple 2
+    _feed, scans = accepted([frame(k, ranges=r) for k in range(15)])
+    assert sc.valid_share(scans)["adjacent_equal_rate"] == pytest.approx(180 / 359, abs=1e-3)
+
+
+def test_the_format_names_the_requested_mode_and_an_unconfirmed_raw_capture(tmp_path):
+    rec = tmp_path / "_scan_launch.json"
+    rec.write_text(json.dumps({"run_id": "r1", "scan_mode": "Standard", "lidar_sha256": "0" * 64}))
+    _feed, scans = accepted([frame(k) for k in range(15)])
+    assert sc.capture_format(scans, rec) == {"requested_mode": "Standard", "source": "raw",
+                                             "ranges": "unconfirmed", "launch_run_id": "r1"}
+    assert sc.capture_format(scans, tmp_path / "missing.json")["requested_mode"] is None
+
+
+def _fake(ranges, stamp_ns, recv_ns, meta=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(ranges=np.asarray(ranges, float), stamp_mono_ns=stamp_ns, recv_mono_ns=recv_ns,
+                           meta=meta or {})
+
+
+def test_a_receipt_stall_ends_a_capture_stretch_even_with_even_stamps():
+    """Codex impl r1 P2-1 / P3: the receipt gap in integer ns; exactly two periods does not end it."""
+    sparse = np.full(360, np.nan)
+    sparse[:100] = 3.0
+    P = 120 * MS
+    scans = [_fake(sparse, k * P, k * P + 90 * MS) for k in range(3)]
+    scans += [_fake(sparse, (3 + k) * P, 2 * P + 90 * MS + 255 * MS + k * MS) for k in range(2)]
+    assert sc.valid_share(scans)["longest_below_scans"] == 3
+    even = [_fake(sparse, 0, 0), _fake(sparse, P, P), _fake(sparse, 3 * P, 3 * P)]  # receipts 1 and 2 periods apart
+    assert sc.valid_share(even)["longest_below_scans"] == 3
+
+
+def test_the_capture_source_reads_the_stamp_kind_and_the_launch_run_and_mixed_formats(tmp_path):
+    rec = tmp_path / "_scan_launch.json"
+    rec.write_text(json.dumps({"run_id": "r1", "scan_mode": "Standard"}))
+    v1 = [_fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample"})]  # SDK v1: no source facts
+    assert sc.capture_format(v1, rec)["source"] == "sdk"
+    other = [_fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": {"run": "r0", "start": "s"}})]
+    got = sc.capture_format(other, rec)
+    assert got["requested_mode"] is None and got["launch_run_mismatch"] == ["r0"]
+    mixed = [_fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx",
+                                 "source": {"run": "r1", "start": "s", "sdk_info": {"ranges": r}}}) for r in ("nr1", "nan0")]
+    got = sc.capture_format(mixed, rec)
+    assert got["ranges"] == "mixed:nan0,nr1" and got["requested_mode"] == "Standard"
+    # Codex impl r2 P2-2: after a conflict the adapter drops the start's format -- the later frames are not nr1
+    src = {"run": "r1", "start": "s"}
+    lost = [_fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": {**src, "sdk_info": {"ranges": "nr1"}}}),
+            _fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": dict(src)})]
+    got = sc.capture_format(lost, rec)
+    assert got["ranges"] == "nr1+lost" and got["ranges_lost_frames"] == 1
+    # impl r3 P3: a second start that never said its format is not taken as nr1
+    silent = [lost[0], _fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": {"run": "r1", "start": "s2"}})]
+    got = sc.capture_format(silent, rec)
+    assert got["ranges"] == "nr1+unconfirmed" and got["starts_without_format"] == 1
+
+
+def test_exactly_two_periods_with_a_half_ns_median_stays_in_the_stretch():
+    sparse = np.full(360, np.nan)
+    sparse[:100] = 3.0
+    # stamp steps 100000000 and 100000001 ns: median 100000000.5; the last receipt exactly two of those after the one before
+    scans = [_fake(sparse, 0, 0), _fake(sparse, 100_000_000, 0), _fake(sparse, 200_000_001, 200_000_001)]
+    assert sc.valid_share(scans)["longest_below_scans"] == 3
+
+
+def test_the_judge_prints_the_valid_share_as_info_without_changing_the_verdict(tmp_path, capsys):
+    sys.path.insert(0, str(REPO / "tools" / "hwday"))
+    import judge
+
+    feed, scans = accepted([frame(k) for k in range(40)])
+    s = sc.summarize(scans, feed)
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps(s))
+    before = judge.a2m12(path, 0.05)
+    out_before = capsys.readouterr().out
+    s["valid_share"] = sc.valid_share(scans)
+    s["capture_format"] = {"requested_mode": "Standard", "source": "raw", "ranges": "unconfirmed",
+                           "launch_run_id": "r1"}
+    path.write_text(json.dumps(s))
+    assert judge.a2m12(path, 0.05) == before
+    out = capsys.readouterr().out
+    assert out.startswith(out_before.rsplit("info", 1)[0]) and "info  valid share" in out
+    assert "requested Standard" in out and "unconfirmed" in out

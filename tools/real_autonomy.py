@@ -655,6 +655,10 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         loop = run.loop
         ir = getattr(loop, "_insert_record", None)
         end["insert_record"] = None if ir is None else {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}
+        try:  # refusal bundle 1 (plan 2.6): the SLAM end's class and the teleop line's evidence
+            end["slam_end"] = loop.slam_end_fields(time.monotonic_ns())
+        except Exception as err:  # noqa: BLE001 -- no SLAM end is no teleop line
+            end.setdefault("end_fields_error", f"slam_end:{type(err).__name__}:{err}")
         return rr.operating_verdict(end, closing, reason, list(loop.session.results), mode=resolved_mode(args),
                                     insert_record=ir, closes_under_way=loop.closes_under_way())
     except Exception as err:  # noqa: BLE001 -- no verdict is no clean run
@@ -723,6 +727,12 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
                        mission_counts=mission_counts(loop.session.results), ticks=run.ticks)
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
+        try:  # the accepted scans' valid-share distribution, computed only now, after the closing (plan 2026-12-07 D2a)
+            layer = getattr(run, "layer", None)
+            if layer is not None and hasattr(layer, "valid_summary"):
+                end["scan_valid_summary"] = layer.valid_summary()
+        except Exception as err:  # noqa: BLE001 -- a field record never stops the session's end
+            end.setdefault("end_fields_error", f"scan_valid_summary:{type(err).__name__}:{err}")
     return reason, closing
 
 
@@ -1320,6 +1330,10 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     # transport plan PR-a 8: the full transport also needs its last mission done (else deadline_before_done)
     ir = getattr(loop, "_insert_record", None)
     end["insert_record"] = None if ir is None else {k: ir.get(k) for k in ("recovery_id", "mission_id", "state")}
+    try:  # refusal bundle 1 (plan 2.6): the SLAM end's class, as the operating session records it
+        end["slam_end"] = loop.slam_end_fields(time.monotonic_ns())
+    except Exception as err:  # noqa: BLE001 -- no SLAM end is no teleop line
+        end.setdefault("end_fields_error", f"slam_end:{type(err).__name__}:{err}")
     code, verdict = rr.exit_verdict(closing, reason, loop.session.results, ok_reasons,
                                     full_transport=resolved_mode(args) == "full", insert_record=ir,
                                     closes_under_way=loop.closes_under_way())

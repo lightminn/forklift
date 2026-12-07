@@ -899,6 +899,8 @@ def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_mode
         assert end["scan_counts"].get("layer_scan_too_long") == 1, end["scan_counts"]
         assert end["layer_counts"].get("scans_sparse") == 2 and run.scan.sparse_next == 0, end["layer_counts"]
         assert end["counts"].get("slam_skipped_sparse") == 2, end["counts"]  # neither offered SLAM
+        vs = end["scan_valid_summary"]["lidar"]  # plan 2026-12-07 D2a: in the end row, after the closing
+        assert vs["sparse"] == 2 and vs["accepted"] > 2 and vs["longest_sparse"]["scans"] >= 1, vs
         assert code == 0, _explain(run)
 
 

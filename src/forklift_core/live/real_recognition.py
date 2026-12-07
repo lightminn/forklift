@@ -283,6 +283,10 @@ class Recognition:
     def _end(self, status: str, *, reason: str | None = None, res: rw.Result | None = None, view: View | None = None,
              result_warnings: list = ()) -> None:
         ctx, self._ctx = self._ctx, None
+        h = None if ctx is None else ctx.get("handoff")
+        if h is not None and not h["b_openings_through"] and "b_openings_unverified" not in result_warnings:
+            # every C end on an unverified B handoff records it, a result or not (Codex impl round 4 P2-1)
+            result_warnings = [*result_warnings, "b_openings_unverified"]
         if self.observe is not None:
             self.observe.update(status=status, reason=reason)
             # the result's own warnings (plan 2): beside the status, apart from the feed's quality warnings below
@@ -316,7 +320,8 @@ class Recognition:
                                  "rank": int(rank), "suggested": bool(sug and committed),
                                  "registrable": committed and gate is None,
                                  "why": gate if committed else status, "blocked": int(c.blocked), "range_votes": dict(c.range_votes),
-                                 "reasons": dict(c.reasons), "members": int(c.members)})
+                                 "reasons": dict(c.reasons), "members": int(c.members),
+                                 "blockage": bd.blockage_record(c.blockage)})
         fz = None if res is None else res.frozen
         rng = None if ctx is None else ctx.get("range")
         oversize = []
@@ -419,8 +424,8 @@ class Recognition:
         if moved:
             self.invalidate_handoff("parent_moved")
             return "parent_moved"
-        if not h["b_openings_through"]:
-            return "b_openings_not_through"
+        # an unverified B handoff (b_openings_through False) opens C too: C reads with b_openings_unverified, stays
+        # low confidence and warns (rw.c_warnings) -- plan 2026-12-07, lead (i-b)
         return None
 
     def _handoff_still(self, fz, handoff_gen) -> bool:
@@ -571,6 +576,7 @@ class Recognition:
         if view.correction is not None:
             out += [w for w in rw.drift_warnings(res, view.correction) if w not in out]
             out += [w for w in rw.c_warnings(res, view.correction) if w not in out]
+        out += [w for w in rw.handoff_warnings(res) if w not in out]  # with or without a correction (round 4 P2-1)
         if cand.stage == "C" and "handoff_not_durable" not in out:
             out.append("handoff_not_durable")
         if self.evidence_pending:

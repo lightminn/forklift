@@ -53,16 +53,20 @@ def test_several_candidates_are_registered_by_the_operators_id():
     assert registered[0]["register_serial"] == reply["register_serial"] and registered[0]["warnings"] == []
 
 
-def test_a_blocked_opening_refuses_only_that_row():
+def test_a_blocked_opening_warns_on_its_row_and_registers_the_approach():
+    """Plan 2026-12-07 B openings unverified: B covers the approach only, so its row stays registrable with the
+    warnings b_opening_blocked / b_openings_unverified; the clear row is still the suggestion."""
     r = rig(reads=TwoFaces(blocked=True))
     _, st = observe(r)
     rows = {c["face_map"][1] > rw.base_pose(r.loop.odom_pose, REAR)[1]: c for c in st["candidates"]}
     blocked, clear = rows[True], rows[False]
-    assert not blocked["registrable"] and blocked["why"] == "opening_blocked" and not blocked["suggested"]
-    assert clear["registrable"] and clear["suggested"]
-    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=blocked["candidate_id"])[0]["reason"] == \
-        "opening_blocked"
-    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=clear["candidate_id"])[0]["t"] == "ack"
+    assert blocked["registrable"] and blocked["why"] is None and not blocked["suggested"]
+    assert {"b_opening_blocked", "b_openings_unverified"} <= set(blocked["warnings"])
+    assert clear["registrable"] and clear["suggested"] and "b_opening_blocked" not in clear["warnings"]
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=blocked["candidate_id"])
+    assert reply["t"] == "ack" and reply["scope"] == "approach", reply
+    assert {"b_opening_blocked", "b_openings_unverified"} <= set(reply["warnings"])
+    assert not r.loop.recognition.registration.candidate.openings_through
 
 
 def test_a_window_cut_short_at_the_deadline_is_judged_on_the_frames_got():
