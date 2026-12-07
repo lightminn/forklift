@@ -94,7 +94,8 @@ class Probe:
 
     def __enter__(self):
         self.thread.start()
-        self.started.wait(5)  # the load starts only once the reference is taken
+        if not self.started.wait(5):  # the load starts only once the reference is taken
+            raise RuntimeError("probe thread did not start")
         return self
 
     def __exit__(self, *exc):
@@ -143,10 +144,11 @@ def serial(a) -> dict:
     rows, reads = [], {}
     for name, stage, through, scenes in windows:  # warm-up outside the timed part
         bd.read_frame(scenes[0], spec, stage=stage, params=params, b_openings_through=through)
-    wall_start = time.time()
-    with _probe(a) as probe:
+    with _probe(a) as probe:  # the reads' own start and end, inside the probe
+        wall_start = time.time()
         _serial_windows(bd, spec, params, windows, rows, reads)
-    return {"mode": "serial", "env": _env(), "wall_start": wall_start, "wall_end": time.time(),
+        wall_end = time.time()
+    return {"mode": "serial", "env": _env(), "wall_start": wall_start, "wall_end": wall_end,
             "probe": probe.summary(), "windows": rows}, reads
 
 
@@ -174,9 +176,9 @@ def pool(a) -> dict:
     if p.state != "ready":
         raise SystemExit(f"pool {p.state}: {p.reason}")
     rows, reads = [], {}
-    wall_start = time.time()
     try:
-        with _probe(a) as probe:
+        with _probe(a) as probe:  # the reads' own start and end, inside the probe
+            wall_start = time.time()
             for name, stage, through, scenes in windows:
                 t = time.perf_counter()
                 got = p.read(scenes, spec, stage, params, through)
@@ -184,8 +186,8 @@ def pool(a) -> dict:
                              "window_s": time.perf_counter() - t})
                 for i, r in enumerate(got):
                     reads[(name, i)] = r
+            wall_end = time.time()
     finally:
-        wall_end = time.time()  # the reads' end, before the children are reaped
         p.close()
     return {"mode": "pool", "env": _env(), "start_s": start_s, "reports": p.reports, "wall_start": wall_start,
             "wall_end": wall_end, "probe": probe.summary(), "windows": rows}, reads

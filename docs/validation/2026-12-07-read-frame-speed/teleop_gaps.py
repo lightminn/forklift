@@ -10,11 +10,14 @@ Run it on the Jetson: ISO times without an offset and tegrastats times are read 
 
 A phase is a bench output folder (its bench.json ``wall_start`` / ``wall_end``) or two ISO times. ``before`` and
 ``after`` (``--margin-s`` each side of all phases) are added. The gaps come from the record's cycle rows (no ``t``
-key): ``start`` is the difference of consecutive ``cycle_start_ns``, ``gap`` the row's own ``cycle_gap_ms`` (what
-the loop's slow-cycle check sees). A gap belongs to a phase only when both of its ends are in it; one that spans a
-phase boundary or a space between phases is counted under ``spans``. Per phase: gaps over ``--limit-ms`` (default
-40), the largest, the most over the limit in any 1 s window (sliding, as the teleop check), and the autonomy loop's
-stop shapes: runs of 3 gaps over 30 ms and single gaps over 60 ms.
+key), in integer nanoseconds: ``start`` between consecutive ``cycle_start_ns``, ``now`` between consecutive
+``now_ns`` (taken after the board's bytes are read: what the loop's slow-cycle check sees), each series placed by its
+own clock. A gap belongs to a phase only when both of its ends are in it; one that spans a phase boundary or a space
+between phases is counted under ``spans``. Per phase: gaps over ``--limit-ms`` (default 40) and the largest. The
+event counts are found on the whole series first and then given the phase of the gap that completes them: the most
+over the limit in any sliding 1 s (the teleop check), runs of 3 gaps over 30 ms and single gaps over 60 ms (the
+autonomy loop's stop shapes). The footer's ``dropped`` / ``write_errors`` are printed; with no footer (the console
+not closed) the record's completeness is unknown and a missing row would show as a long gap or hide one.
 """
 import argparse
 import json
@@ -35,26 +38,28 @@ def _phase(text):
     return name, datetime.fromisoformat(a).timestamp(), datetime.fromisoformat(z).timestamp()
 
 
-def _most_in_window(times, window=1.0):
-    best, lo = 0, 0
-    for hi, t in enumerate(times):
-        while t - times[lo] > window:
-            lo += 1
-        best = max(best, hi - lo + 1)
-    return best
-
-
-def _summary(gaps, limit):
-    """gaps: [(end wall time, gap ms)] in order."""
-    over = [t for t, g in gaps if g > limit]
-    runs3 = run = 0
-    for _, g in gaps:
+def _tables(series, names, limit):
+    """series: [(end wall time, gap ms, phase)] in order, phase a name or "spans". Per phase: counts of its own gaps,
+    and the event counts found on the whole series, each given the phase of the gap that completes it."""
+    out = {n: {"n": 0, "over": 0, "max": 0.0, "per_s": 0, "runs3_30": 0, "over60": 0, "first": []} for n in names}
+    over_t = []
+    lo = run = 0
+    for t, g, n in series:
+        s = out[n]
+        s["n"] += 1
+        s["max"] = max(s["max"], g)
         run = run + 1 if g > 30.0 else 0
-        runs3 += run == 3
-    return {"n": len(gaps), "over": len(over), "max": max((g for _, g in gaps), default=0.0),
-            "per_s": _most_in_window(over), "runs3_30": runs3, "over60": sum(g > 60.0 for _, g in gaps),
-            "first": [(datetime.fromtimestamp(t).strftime("%H:%M:%S.%f")[:-3], round(g, 1))
-                      for t, g in gaps if g > limit][:5]}
+        s["runs3_30"] += run == 3
+        s["over60"] += g > 60.0
+        if g > limit:
+            s["over"] += 1
+            if len(s["first"]) < 5:
+                s["first"].append((datetime.fromtimestamp(t).strftime("%H:%M:%S.%f")[:-3], round(g, 1)))
+            over_t.append(t)
+            while t - over_t[lo] > 1.0:
+                lo += 1
+            s["per_s"] = max(s["per_s"], len(over_t) - lo)
+    return out
 
 
 def main(argv=None) -> int:
@@ -76,31 +81,38 @@ def main(argv=None) -> int:
                 return n
         return None
 
-    start_gaps = {n: [] for n in names}
-    row_gaps = {n: [] for n in names}
-    start_wall = start_mono = prev = None
+    series = {"start": [], "now": []}
+    prev = {"start": None, "now": None}
+    start_wall = start_mono = footer = None
     with open(a.record) as f:
         for line in f:
             r = json.loads(line)
             if start_wall is None:
                 start_wall, start_mono = r["start_wall"], r["start_mono_ns"]
                 continue
+            if r.get("t") == "footer":
+                footer = r
             if "t" in r or "cycle_start_ns" not in r:
                 continue
-            ns = int(r["cycle_start_ns"])
-            t = start_wall + (ns - start_mono) / 1e9
-            if prev is not None:
-                t0 = start_wall + (prev - start_mono) / 1e9
-                n0, n1 = which(t0), which(t)
-                n = n1 if n0 == n1 else "spans"
-                if n is not None and (n0 is not None or n1 is not None):
-                    start_gaps[n].append((t, (ns - prev) / 1e6))
-                    if r.get("cycle_gap_ms") is not None:
-                        row_gaps[n].append((t, float(r["cycle_gap_ms"])))
-            prev = ns
-    for label, table in (("start", start_gaps), ("gap", row_gaps)):
+            for key, field in (("start", "cycle_start_ns"), ("now", "now_ns")):
+                if r.get(field) is None:
+                    continue
+                ns = int(r[field])
+                if prev[key] is not None:
+                    t0 = start_wall + (prev[key] - start_mono) / 1e9
+                    t = start_wall + (ns - start_mono) / 1e9
+                    n0, n1 = which(t0), which(t)
+                    if n0 is not None or n1 is not None:
+                        series[key].append((t, (ns - prev[key]) / 1e6, n1 if n0 == n1 else "spans"))
+                prev[key] = ns
+    if footer is None:
+        print("record: no footer (console not closed): completeness unknown")
+    else:
+        print(f"record: footer dropped {footer.get('dropped')} write_errors {footer.get('write_errors')}")
+    for label in ("start", "now"):
+        table = _tables(series[label], names, a.limit_ms)
         for n in names:
-            s = _summary(table[n], a.limit_ms)
+            s = table[n]
             print(f"{label:<5} {n:<8} cycles {s['n']:>6}  over {a.limit_ms:.0f} ms {s['over']:>3}  max {s['max']:6.1f} ms"
                   f"  most in 1 s {s['per_s']}  3x>30 ms {s['runs3_30']}  >60 ms {s['over60']}  first {s['first']}")
     if a.tegra:
