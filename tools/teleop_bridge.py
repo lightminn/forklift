@@ -553,8 +553,9 @@ class Bridge:
         if over is not None:
             # Codex kff review P2-1: warned, not stopped -- the board's flashed kff is likely not this host's
             self.channels.put(None, {"t": "event", "kind": "duty_over_cap",
-                                     "reason": f"보드 duty {over['applied']:.3f} 가 상한 {over['cap']:.2f} 을 넘음 — "
-                                               f"보드 kff 가 호스트 값({over['kff']:.3f})과 다를 수 있음(재빌드·플래시 확인)"})
+                                     "reason": f"보드 duty {over['applied']:.3f} 가 보낸 목표의 duty "
+                                               f"{over['expected']:.3f} 를 넘음 — 보드 kff 가 호스트 값({over['kff']:.3f})과 "
+                                               f"다를 수 있음(재빌드·플래시 확인)"})
         for why in ("mcu_stopping", "loop_slow", "clock_rate"):
             # D5 decisions 2-3: the grey zone's MCU stop, a slow loop and a clock out of range are shown, not hidden
             if (why == "mcu_stopping" and rec.get("mcu_stopping")) or rec.get("stop") == why:

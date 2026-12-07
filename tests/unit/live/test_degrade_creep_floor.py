@@ -59,6 +59,12 @@ def test_the_floor_lifts_the_crept_speed_never_above_the_target():
     assert creep(2.0, 0.2, 0.05, floor_mps=0.2) == pytest.approx(2.0 * CREEP_FACTOR)  # a quarter above the floor
 
 
+def test_a_nan_steering_error_does_not_creep_as_before():
+    """Codex kff r2 P2-3: the mission core's NaN steering keeps its old answer, floor or not."""
+    assert creep(0.4, math.nan, 0.05) == 0.4
+    assert creep(0.4, math.nan, 0.05, floor_mps=0.2) == 0.4
+
+
 def test_the_vehicle_file_carries_the_start_duty_as_an_assumption():
     assert START == pytest.approx(0.06)
     assert VEH.provenance["wheel_feedforward"]["measured"] is False
@@ -175,3 +181,12 @@ def test_a_board_with_the_hosts_kff_is_not_warned():
     k = len(r.recs)
     r.run(150, teleop={"speed_ratio": 1.0, "curvature_ratio": 0.0})
     assert not over_recs(r, k)
+
+
+def test_a_released_deadman_is_not_warned_as_a_stuck_steering():
+    """Codex kff r2 P3-2: no speed asked, the steering held where it is -- nothing to warn."""
+    r = armed(drig(mcu=StuckSteerMcu(), start_duty=START))
+    r.run(20, teleop=TURN)
+    k = len(r.recs)
+    r.run(200, teleop={"speed_ratio": 0.0, "curvature_ratio": 1.0})
+    assert not stuck_recs(r, k)

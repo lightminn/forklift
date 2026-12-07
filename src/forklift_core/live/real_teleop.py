@@ -61,9 +61,11 @@ def unjudgeable(reason: str) -> bool:
 # (console and record), the drive goes on at the creep speed (lead 2026-12-07, warn and go on)
 STEER_STUCK_S = 2.0
 STEER_PROGRESS_RAD = 0.005
-# DEGRADE: the board applying more duty than the operator's cap for DUTY_OVER_S is warned once per arming -- the
-# board's kff (its flashed header) is not the host's (Codex kff review P2-1: the board reports no calibration id).
-# Warned, not stopped (user 2026-12-05); the tolerance covers the duty's 1e-4 steps and the board's own rounding
+# DEGRADE: the board applying more duty than the host's kff x the largest wheel target it sent in the last
+# DUTY_OVER_S, for DUTY_OVER_S, is warned once per arming -- the board's kff (its flashed header) is not the host's
+# (Codex kff review P2-1: the board reports no calibration id; r2 P2-1: judged against what was sent, so the latch's
+# half cap and the creep floor are covered). Warned, not stopped (user 2026-12-05); the tolerance covers the duty's
+# 1e-4 steps and the board's own rounding
 DUTY_OVER_TOL = 0.01
 DUTY_OVER_S = 1.0
 
@@ -711,8 +713,9 @@ class TeleopBridge:
         self.start_duty = float(start_duty)  # DEGRADE's creep floor (lead 2026-12-07); 0: none
         self._steer_best: tuple[float, int] | None = None  # (smallest error, when) while above the creep threshold
         self._steer_warned = False
-        self._duty_over: int | None = None  # since when the board's applied duty is over the cap (host ns)
-        self._duty_over_warned = False
+        self._duty_over: int | None = None  # since when the board's applied duty is over what was sent (host ns)
+        self._duty_over_warned: tuple | None = None  # the arming (boot-free arm_gen) already warned
+        self._sent_tops: list[tuple[int, float]] = []  # (host ns, largest |wheel target|) of the DRIVEs sent
         self.mt = MtTracker(parts.config) if self.degrade else None
         self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False}
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
@@ -1261,10 +1264,10 @@ class TeleopBridge:
             if self.degrade and self.start_duty > 0.0:
                 # the open loop's crept speed keeps the duty that starts the wheels (the duty cap still bounds it)
                 drive["creep_floor_mps"] = min(self.start_duty, self.duty_cap) / self.kff * min(self.params.radius_m)
-            self._steer_watch(now_ns, error if a.armed else None, rec)
-        else:
-            self._steer_watch(now_ns, None, rec)
         out = self.link.end(now, [], safety, (0.0, 0.0), drive)
+        # warned only while a speed is asked: a released deadman holds the steering where it is (Codex kff r2 P3-2)
+        moving = drive is not None and a.armed and out.speed_mps != 0.0
+        self._steer_watch(now_ns, drive["steering_error_rad"] if moving else None, rec)
         # a boundary the arbiter took this cycle (an operator STOP, a lease or feedback loss, a disarm): it outranks
         # an MCU STOPPING first seen in the same cycle (Codex impl P1-3)
         self._urgent = a.control_gen != gen_before
@@ -1356,18 +1359,24 @@ class TeleopBridge:
     def _duty_check(self, now_ns: int, st, rec: dict) -> None:
         """Codex kff review P2-1: the open-loop duty the board applies is kff x target with the board's own kff; over
         the operator's cap for DUTY_OVER_S, the flashed kff is not the host's -- warned once per arming."""
+        wheels, expires = self._wheel_target
+        top = max(abs(float(w)) for w in wheels) if now_ns < expires else 0.0
+        self._sent_tops = [(t, v) for t, v in self._sent_tops if now_ns - t <= DUTY_OVER_S * 1e9] + [(now_ns, top)]
         if not self.arbiter.armed:
-            self._duty_over, self._duty_over_warned = None, False
+            self._duty_over, self._sent_tops = None, []
             return
         applied = None if st is None else max(abs(st.duty_e4[0]), abs(st.duty_e4[1])) / 1e4
-        if applied is None or applied <= self.duty_cap + DUTY_OVER_TOL:
+        expected = self.kff * max(v for _t, v in self._sent_tops)
+        if applied is None or applied <= expected + DUTY_OVER_TOL:
             self._duty_over = None
             return
         if self._duty_over is None:
             self._duty_over = now_ns
-        if not self._duty_over_warned and now_ns - self._duty_over >= DUTY_OVER_S * 1e9:
-            self._duty_over_warned = True
-            rec["duty_over_cap"] = {"applied": round(applied, 4), "cap": self.duty_cap, "kff": self.kff}
+        arming = self.arbiter.arm_gen
+        if self._duty_over_warned != arming and now_ns - self._duty_over >= DUTY_OVER_S * 1e9:
+            self._duty_over_warned = arming  # once per arming, a new arm_gen warns again (r2 P3-1)
+            rec["duty_over_cap"] = {"applied": round(applied, 4), "expected": round(expected, 4),
+                                    "cap": self.duty_cap, "kff": self.kff}
 
     def _steer_watch(self, now_ns: int, error: float | None, rec: dict) -> None:
         """Lead 2026-12-07: a steering error above the creep threshold that does not shrink for STEER_STUCK_S (a

@@ -309,14 +309,16 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     kff, start_duty = None, 0.0
     if "wheel_feedforward" in data:
         ff = data["wheel_feedforward"]
-        if not isinstance(ff, dict) or set(ff) != {"duty_per_rad_s", "start_duty", "provenance"}:
-            raise ValueError("wheel_feedforward must hold duty_per_rad_s, start_duty and provenance")
+        if not isinstance(ff, dict) or not {"duty_per_rad_s", "provenance"} <= set(ff) \
+                or not set(ff) <= {"duty_per_rad_s", "start_duty", "provenance"}:
+            raise ValueError("wheel_feedforward must hold duty_per_rad_s and provenance (start_duty optional)")
         kff = _positive(ff["duty_per_rad_s"], "wheel_feedforward.duty_per_rad_s")
         if not KFF_MIN <= kff <= KFF_MAX:
             raise ValueError(f"wheel_feedforward.duty_per_rad_s must be in [{KFF_MIN}, {KFF_MAX}]")
-        start_duty = _positive(ff["start_duty"], "wheel_feedforward.start_duty")
-        if start_duty >= 1.0:
-            raise ValueError("wheel_feedforward.start_duty must be below 1")
+        if "start_duty" in ff:  # absent: no creep floor (Codex kff r2 P2-2)
+            start_duty = _positive(ff["start_duty"], "wheel_feedforward.start_duty")
+            if start_duty >= 1.0:
+                raise ValueError("wheel_feedforward.start_duty must be below 1")
         prov["wheel_feedforward"] = _provenance(ff, "wheel_feedforward")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
                                 jump, lift, duty_sign, kff, start_duty)

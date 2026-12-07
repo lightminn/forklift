@@ -22,7 +22,7 @@ def creep(target_mps: float, steering_error_rad: float, threshold_rad: float = C
     wheel angle; the real truck's on its mechanism angle comes from its kinematics) from where it is going.
     ``floor_mps`` (the real truck's open-loop DEGRADE, lead 2026-12-07): the crept speed never drops below the speed
     whose duty still starts the wheels, and never above the target itself."""
-    if steering_error_rad <= threshold_rad:
+    if not steering_error_rad > threshold_rad:  # as before: a NaN error does not creep (Codex kff r2 P2-3)
         return target_mps
     crept = target_mps * CREEP_FACTOR
     if floor_mps > 0.0 and target_mps != 0.0:

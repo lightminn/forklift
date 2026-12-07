@@ -552,7 +552,6 @@ def test_wheel_feedforward_is_its_own_value_apart_from_the_rate_limit(cfg):
     {"duty_per_rad_s": float("nan"), "start_duty": 0.06, "provenance": PROV},
     {"duty_per_rad_s": 0.1, "start_duty": 0.0, "provenance": PROV},
     {"duty_per_rad_s": 0.1, "start_duty": 1.0, "provenance": PROV},
-    {"duty_per_rad_s": 0.1, "provenance": PROV},  # no start_duty
     {"duty_per_rad_s": 0.1, "start_duty": 0.06},
     {"duty_per_rad_s": 0.1, "start_duty": 0.06, "provenance": PROV, "extra": 1},
 ])
@@ -566,6 +565,12 @@ def test_the_repo_vehicle_keeps_kff_0_1_as_an_unmeasured_assumption():
     assert v.wheel_kff_duty_per_rad_s == 0.1
     assert v.provenance["wheel_feedforward"]["measured"] is False
     assert v.wheel_start_duty == 0.06
+
+
+def test_without_a_start_duty_there_is_no_floor(cfg):
+    """Codex kff r2 P2-2: a wheel_feedforward written before start_duty still loads (no creep floor)."""
+    v = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "provenance": PROV}), CHASSIS)
+    assert v.wheel_start_duty == 0.0 and v.calibration_id == cfg.calibration_id
 
 
 def test_the_start_duty_is_host_only_and_never_in_the_calibration_id(cfg):
