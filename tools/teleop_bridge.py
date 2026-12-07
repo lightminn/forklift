@@ -3,12 +3,14 @@
 encoder speed cap -> McuLinkHost, on a real MCU over a serial link, outside the Isaac live runtime.
 
 The floor permission has no scan source yet (bring-up 7 adds the A2M12): it is always 0, so the wheels do not turn
--- the lease, STOP, re-arm, the MCU ARM/DISARM and the zero DRIVEs close now (design 8). Teleop opens only after the
-operator confirms four things separately (design 7); ``--yes`` is not one of them.
+-- the lease, STOP, re-arm, the MCU ARM/DISARM and the zero DRIVEs close now (design 8). The operator states nothing
+at start (lead assignment 2026-12-07; design 7 as changed): the bridge takes empty forks out of any pocket with the lift
+low, shows that on the console as what to look at before driving and writes it into the record header as assumed; it
+reads the recovery record itself and warns, shows and records an open or unreadable one without refusing. The old
+statement flags (``--empty-forks --forks-clear --lift-low --no-open-recovery``) are still taken and change nothing.
 
-usage: teleop_bridge.py --device D [--baud B] --empty-forks --forks-clear --lift-low --no-open-recovery
-                        [--port 8765] [--host 127.0.0.1] [--web-root console/web] [--record run.jsonl [--markers]]
-                        [--duration-s S] [--no-degrade] [--duty-cap C]
+usage: teleop_bridge.py --device D [--baud B] [--port 8765] [--host 127.0.0.1] [--web-root console/web]
+                        [--record run.jsonl [--markers]] [--duration-s S] [--no-degrade] [--duty-cap C]
 
 DEGRADE by default (docs/plans/2026-12-04-teleop-degraded-parts.md): a missing or invalid part (a KTH, an MT, the
 lidar) takes away only what rests on it -- the wheels run open loop under the operator's duty cap (console-editable,
@@ -34,6 +36,7 @@ import json
 import os
 import secrets
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -45,6 +48,7 @@ from console.live.server import LiveServer, MediaStore  # noqa: E402
 from forklift_core.live import drive_profile as dprof  # noqa: E402
 from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
+from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
@@ -166,10 +170,11 @@ class ProfileChannels(Channels):
 class Bridge:
     """The bridge's parts on one device and one console (the CLI and the end-to-end test build it the same way)."""
 
-    def __init__(self, device_link, *, confirmed, floor_permit=no_scan, session_epoch=None, record=None,
+    def __init__(self, device_link, *, floor_permit=no_scan, session_epoch=None, record=None,
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
                  survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None,
-                 loaded=None):
+                 loaded=None, record_min_free_b: int | None = None, record_dir=None, disk_free=None,
+                 disk_period_s: float = 1.0):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -238,7 +243,7 @@ class Bridge:
         self.host = McuLinkHost(HOST_CFG, client=Client.REAL, on_state=self._on_state, log=self._log,
                                 initial_seq=secrets.randbelow(0x10000), freshness=self._fresh)
         self.port = RealPlantPort(self.host, self.kin)
-        self.safety = rt.bench_safety(confirmed)
+        self.safety = rt.bench_safety()  # no operator statement (2026-12-07)
         self.core = rt.TeleopBridge(link=self.link, host=self.host, port=self.port, kinematics=self.kin,
                                     params=self.params, limit_mps=self.vehicle.teleop_speed_limit_mps,
                                     floor_permit=floor_permit, safety_provider=lambda now: self.safety,
@@ -255,6 +260,19 @@ class Bridge:
             gc.callbacks.append(self._gc_cb)
         self.dev = device_link
         self.record = record
+        # Codex teleop r4/r5 P2: the record pauses (one row, then no more rows) once the free space under
+        # ``record_dir`` falls below ``record_min_free_b``. A thread of its own looks every ``disk_period_s`` (a disk
+        # query or a journal write never holds the 50 Hz loop); the loop only reads what it found. The control session
+        # goes on and the footer is still written at the end.
+        self.record_min_free_b = record_min_free_b
+        self.record_dir = record_dir
+        self._disk_free = disk_free if disk_free is not None else (lambda d: __import__("shutil").disk_usage(d).free)
+        self._disk_low: int | None = None  # the free bytes the watcher found under the floor (set once)
+        self._disk_stop = threading.Event()
+        self.record_paused = False
+        if record is not None and record_min_free_b is not None and record_dir is not None:
+            threading.Thread(target=self._disk_watch, args=(disk_period_s,), name="record-disk-watch",
+                             daemon=True).start()
         self.marker_poll = None  # set by the CLI's --markers
         self._markers = 0
         self._profile_ended = None  # the last trial whose profile_end row was written
@@ -405,6 +423,7 @@ class Bridge:
         receive (D5 3.3b) and the stage times go in the record."""
         self.looped = True
         t0 = now_ns
+        self._disk_check(now_ns)
         if self.degrade:
             # the console's parts requests before the receive: the STATEs read below, and the scan permit's odometry
             # on them, see a part switched off in this cycle as off (Codex impl review round 3 P2-2)
@@ -532,6 +551,32 @@ class Bridge:
             self.marker_poll()
         return rec
 
+    def _disk_watch(self, period_s: float) -> None:
+        """The free-space watcher's thread: the query and the journal line happen here, never on the control loop."""
+        while not self._disk_stop.wait(period_s):
+            try:
+                free = int(self._disk_free(self.record_dir))
+            except OSError:
+                continue
+            if self._disk_stop.is_set():
+                return  # a query that came back after the session ended says nothing (Codex teleop r6 P3)
+            if free < self.record_min_free_b:
+                self._disk_low = free
+                print(f"teleop_bridge: WARNING only {free / 2**30:.1f} GB free under {self.record_dir}: the record "
+                      "pauses (the session goes on)", file=sys.stderr, flush=True)
+                return
+
+    def _disk_check(self, now_ns: int) -> None:
+        """On the loop: only reads what the watcher found; the pause itself is a queued row and two assignments."""
+        free = self._disk_low
+        if free is None or self.record is None:
+            return
+        self.record.put_row({"t": "record_paused", "why": "disk_low", "host_ns": now_ns, "free_b": free,
+                             "floor_b": self.record_min_free_b})
+        self.record = None
+        self.record_paused = True
+        self.start_notes.append(f"기록 일시 중지: 여유 공간 {free / 2**30:.1f} GB — 조작은 계속, 다음 세션에서 다시 판단")
+
     def notes(self, now_ns: int) -> list[str]:
         """The console's session row (state.notes): the power-cycle hint while the MCU sends nothing. The truck is
         already stopping by then -- the arbiter's feedback loss and the MCU's own command expiry -- so this only tells
@@ -548,6 +593,7 @@ class Bridge:
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
                          f"MCU 시계 확인 중 {prog[0]:.0f}/{max(prog[1], prog[0]):.0f} s — 확인 뒤 무장할 수 있습니다")
         notes += self.start_notes
+        notes.append(rt.START_GUIDANCE_TEXT)  # what nobody is asked to state: the operator's own look (2026-12-07)
         if self.degrade:
             notes += self.degrade_notes()
         else:
@@ -598,6 +644,7 @@ class Bridge:
     def close(self, now_ns: int) -> bool:
         """Leave the MCU disarmed: a DISARM written, a few cycles to let it out; then the device goes through the link's
         one release path (P4b-1 1-5). False: the recovery claim's release timed out (the run ends with a failure)."""
+        self._disk_stop.set()  # the free-space watcher ends with the session
         if self._gc_cb in gc.callbacks:
             gc.callbacks.remove(self._gc_cb)
         release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
@@ -711,6 +758,34 @@ def teleop_identity(degrade: bool, duty_cap: float, lidar_note: str | None, part
             "lidar": lidar_note}
 
 
+def recovery_start(record, *, recorded: bool = True) -> tuple[dict, str | None, str | None]:
+    """The recovery record as the session starts on it (lead assignment 2026-12-07: read by the bridge instead of the
+    operator's ``--no-open-recovery``): (the record header's summary, the terminal warning or None, the console note or
+    None). An open or unreadable record is warned about and shown; it never refuses (the truck may be driven out of a
+    recovery by hand -- the operator sees that the forks may be caught). ``record``: a ``recovery_record`` read;
+    ``recorded``: the session writes a record (else the console says the warning is in the terminal log only)."""
+    kept = "기록됨" if recorded else "터미널 로그에만 남음"
+    st = record.status
+    if st == "open":
+        opened = record.opened or {}
+        reason = opened.get("reason")
+        summary = {"status": st, "recovery_id": record.recovery_id, "generation": record.generation,
+                   "reason": reason, "opened_unix": opened.get("time_unix")}
+        rid = (record.recovery_id or "")[:8]
+        return (summary,
+                f"teleop_bridge: an open recovery record ({reason}, {rid}): the forks may be caught -- going on "
+                "(not a refusal, recorded)",
+                f"시작 때 열린 복구 기록이 있었습니다({reason}, {rid}) — 포크가 팔레트에 걸려 있을 수 있습니다. "
+                f"막지 않고 계속, {kept}")
+    if st == "broken":
+        return ({"status": st, "error": record.error},
+                f"teleop_bridge: the recovery record cannot be read ({record.error}) -- going on (recorded)",
+                f"시작 때 복구 기록을 읽을 수 없었습니다({record.error}) — 막지 않고 계속, {kept}")
+    if st == "closed":
+        return {"status": st, "generation": record.generation}, None, None
+    return {"status": st}, None, None
+
+
 @dataclasses.dataclass(frozen=True)
 class LoadedConfig:
     """The vehicle (with its chassis model) and the bridge parameters as parsed from one read of each file, with the
@@ -761,17 +836,46 @@ def config_identity(profile_path: str | None, profile_bytes: bytes | None = None
 OVERRUN_TOLERANCE_NS = 2_000_000  # a cycle starting this much past its slot counts as an overrun
 
 
-def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sleep=time.sleep) -> list[int]:
+def on_sigterm(stop_asked: dict):
+    """SIGTERM (the service manager's stop) only asks: the loop ends at a cycle's boundary and the close disarms and
+    writes the footer -- never an exception in the middle of a frame. Returns the handler it replaced (None: not the
+    main thread, nothing installed)."""
+    import signal
+    import threading
+
+    if threading.current_thread() is not threading.main_thread():
+        return None
+
+    def ask(signum, frame):  # noqa: ARG001
+        stop_asked["v"] = True
+
+    return signal.signal(signal.SIGTERM, ask)
+
+
+def restore_sigterm(prev) -> None:
+    if prev is not None:
+        import signal
+
+        signal.signal(signal.SIGTERM, prev)
+
+
+def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sleep=time.sleep,
+        stop=lambda: False, rotate_s: float | None = None, idle=lambda: True) -> list[int]:
     """The 50 Hz wall-clock loop. Every cycle starts at least a period after the previous one started; a late start
     is counted and the schedule restarts from it -- no catching up (Codex impl P2-6: two cycles 5 ms apart each took
-    a 20 ms slew). Returns the start times (tests)."""
+    a 20 ms slew). ``stop()``: true ends the loop at a cycle's boundary (SIGTERM from the service manager; the close
+    then disarms and writes the footer). ``rotate_s``: after this long the loop ends at the first cycle where
+    ``idle()`` holds (the truck not armed) -- the boot service's record rotation, never in the middle of a drive (Codex
+    teleop r2 P2). Returns the start times (tests)."""
     period = int(CYCLE_S * 1e9)
     t0 = clock()
     slot = t0
     starts: list[int] = []
     for _ in itertools.count():
         now = clock()
-        if duration_s is not None and now - t0 >= duration_s * 1e9:
+        if (duration_s is not None and now - t0 >= duration_s * 1e9) or stop():
+            break
+        if rotate_s is not None and now - t0 >= rotate_s * 1e9 and idle():
             break
         if now - slot > OVERRUN_TOLERANCE_NS:
             bridge.overruns += 1
@@ -786,6 +890,16 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
     return starts
 
 
+def rotation_idle(bridge) -> bool:
+    """The record rotation's moment (Codex teleop r3/r4 P2): the arbiter not armed and the MCU's own last STATE
+    neither ARMED nor STOPPING (or no STATE at all) -- never while it still brakes; a board resting in FAULT or ESTOP
+    rotates (nothing of ours moves it)."""
+    from forklift_core.mcu_link.messages import Mode
+
+    st = bridge.host.state
+    return not bridge.arbiter.armed and (st is None or st.mode not in (Mode.ARMED, Mode.STOPPING))
+
+
 def session_degrade(*, no_degrade: bool, surveying: bool, profile) -> bool:
     """DEGRADE unless ``--no-degrade``; a survey and a profile always drive as before (plan 2.8: the survey's
     odometry rebuild, the profile's trials, rest on every part -- DEGRADE surveys: later)."""
@@ -793,11 +907,23 @@ def session_degrade(*, no_degrade: bool, surveying: bool, profile) -> bool:
 
 
 def main(argv=None) -> int:
+    """SIGTERM is turned into a stop request for the whole session -- before the record exists until its close is
+    done (Codex teleop r1 P2-1) -- so a service stop ends the way the session's own end does."""
+    stop_asked = {"v": False}
+    prev = on_sigterm(stop_asked)
+    try:
+        return _main(argv, stop_asked)
+    finally:
+        restore_sigterm(prev)
+
+
+def _main(argv, stop_asked: dict) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--device", required=True)
     ap.add_argument("--baud", type=int, choices=sorted(_BAUDS))
-    for name in rt.CONFIRMATIONS:
-        ap.add_argument("--" + name.replace("_", "-"), action="store_true")
+    for name in ("empty_forks", "forks_clear", "lift_low", "no_open_recovery"):
+        # the old start statements: still taken so an old command line runs, and change nothing (2026-12-07)
+        ap.add_argument("--" + name.replace("_", "-"), action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--web-root", default=str(REPO / "console" / "web"))
@@ -807,6 +933,11 @@ def main(argv=None) -> int:
                     help="turn the real truck's safety watch off (config/real/safety_watch.yaml; on by default)")
     ap.add_argument("--profile", help="drive profile YAML (G6): Enter on this terminal starts a trial; needs --record")
     ap.add_argument("--duration-s", type=float)
+    ap.add_argument("--record-min-free-gb", type=float,
+                    help="pause the record (the session goes on) once the free space under it falls below this")
+    ap.add_argument("--rotate-s", type=float,
+                    help="end the session after this many seconds at the first cycle the truck is not armed (the boot "
+                         "service starts the next one with a new record; never in the middle of a drive)")
     ap.add_argument("--no-degrade", action="store_true",
                     help="the session as before parts could go missing (docs/plans/2026-12-04-teleop-degraded-parts.md:"
                          " every part required; a survey always drives this way)")
@@ -875,11 +1006,10 @@ def main(argv=None) -> int:
         return 2
     if synthetic is not None:
         synthetic["permit"] = bool(args.synthetic_permit)
-    confirmed = {n for n in rt.CONFIRMATIONS if getattr(args, n)}
-    missing = sorted(set(rt.CONFIRMATIONS) - confirmed)
-    if missing:
-        print(f"teleop stays closed until confirmed: {', '.join('--' + m.replace('_', '-') for m in missing)}",
-              file=sys.stderr)
+    recovery_head, recovery_warning, recovery_note = recovery_start(recovery_record.peek_record(),
+                                                                    recorded=bool(args.record))
+    if recovery_warning is not None:
+        print(recovery_warning, file=sys.stderr, flush=True)
     if args.markers and not args.record:
         print("--markers needs --record", file=sys.stderr)
         return 2
@@ -936,6 +1066,9 @@ def main(argv=None) -> int:
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
                         "teleop": teleop_head,
+                        # what the start took for granted: nothing stated by the operator (2026-12-07)
+                        "start": {"operator_statement": None, "assumed": list(rt.START_GUIDANCE),
+                                  "recovery_record": recovery_head},
                         **({} if marks is None else {"markers": marks})})
     survey = None
     if surveying:
@@ -1005,10 +1138,15 @@ def main(argv=None) -> int:
                 if synthetic is None
                 else ReconnectingLink(args.device, baud=args.baud, opener=bench_opener(open_raw, synthetic["bench"]),
                                       clock=time.monotonic_ns, exclusive=True))
-        bridge = Bridge(link, confirmed=confirmed, record=record, clock=time.monotonic_ns,
+        bridge = Bridge(link, record=record, clock=time.monotonic_ns,
+                        record_min_free_b=(None if args.record_min_free_gb is None or record is None
+                                           else int(args.record_min_free_gb * 2**30)),
+                        record_dir=None if not args.record else str(Path(args.record).resolve().parent),
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded)
+        if recovery_note is not None:
+            bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
         before = loaded.hashes  # the bytes the scan permit and the bridge parsed
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
@@ -1076,7 +1214,8 @@ def main(argv=None) -> int:
                           "lidar": lidar_note}),
               flush=True)
         try:
-            run(bridge, duration_s=args.duration_s)
+            run(bridge, duration_s=args.duration_s, stop=lambda: stop_asked["v"], rotate_s=args.rotate_s,
+                idle=lambda: rotation_idle(bridge))
         except KeyboardInterrupt:
             pass
         except DeviceBusy as busy:
@@ -1094,6 +1233,8 @@ def main(argv=None) -> int:
                 scan_sock.close()
 
         def release():
+            if bridge is not None:
+                bridge._disk_stop.set()  # every exit path ends the free-space watcher (Codex teleop r6 P3)
             if bridge is not None and getattr(bridge, "looped", False):
                 out["overruns"] = bridge.overruns
                 st["released"] = bridge.close(time.monotonic_ns())
@@ -1130,6 +1271,7 @@ def main(argv=None) -> int:
             if record is not None:
                 out["record"] = record.close({"overruns": out.get("overruns"),
                                               "markers": 0 if bridge is None else bridge._markers,
+                                              "paused": bool(bridge is not None and bridge.record_paused),
                                               "end_mono_ns": time.monotonic_ns()})
 
         try:

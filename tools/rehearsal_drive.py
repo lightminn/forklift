@@ -31,7 +31,6 @@ sys.path.insert(0, str(REPO / "src"))
 
 from live_console_probe import Probe  # noqa: E402
 
-CONFIRMATIONS = ("--empty-forks", "--forks-clear", "--lift-low", "--no-open-recovery")
 
 
 class BridgeOnPty:
@@ -162,7 +161,7 @@ def main(argv=None) -> int:
     record = args.out / "teleop.jsonl"
     argv_ = [sys.executable, str(REPO / "tools" / "teleop_bridge.py"), "--device", bench["pts"], "--bench",
              str(args.bench), "--synthetic-permit", "--record", str(record), "--profile", str(args.profile),
-             "--port", "0", *CONFIRMATIONS]
+             "--port", "0"]
     bridge = BridgeOnPty(argv_)
     report: dict = {"tool": "rehearsal_drive.py", "synthetic": True, "bridge_argv": argv_}
     try:
