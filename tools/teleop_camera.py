@@ -178,9 +178,11 @@ class OpenedCamera:
     width: int            # the colour picture's width as sent (the welcome's max_width)
     model: dict | None    # camera_model for the page's overlay, None when it could not be made
     model_why: str | None
+    depth: object | None = None   # teleop console (d): the depth display (not started), None when not made
+    depth_why: str | None = None
 
 
-def open_camera(store, *, epoch: int, hold_factory, model_of=None,
+def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None,
                 deadline_s: float = OPEN_DEADLINE_S) -> OpenedCamera:
     """Lock and start the D435i owner with colour in a thread of its own, the display tapped onto its colour callback
     before the start; wait ``deadline_s`` for it. Past the deadline the start goes on without the picture: that thread
@@ -214,6 +216,16 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None,
             owner = hold.owner
             display = CameraDisplay(store, epoch=epoch, loss_probe=owner.loss_probe)
             owner.color_tap = display.tap
+            depth, depth_why = None, None
+            if depth_of is not None:
+                try:  # teleop console (d): its failure is the depth picture's only (Codex plan review P2)
+                    depth = depth_of(owner)
+                    owner.depth_tap = depth.tap
+                except Exception as exc:  # noqa: BLE001
+                    owner.depth_tap, depth, depth_why = None, None, f"{type(exc).__name__}: {exc}"
+            if abandoned():  # past the deadline while being tapped (Codex depth r1 P2): no start once abandoned
+                settle(hold)
+                return
             hold.start()
             intr = getattr(owner.src, "color_intr", None)
             if not intr:
@@ -224,7 +236,7 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None,
                     model = model_of(owner)
                 except Exception as exc:  # noqa: BLE001 -- the overlay only: the picture stays on
                     model_why = f"{type(exc).__name__}: {exc}"
-            out = OpenedCamera(display, hold, int(intr["width"]), model, model_why)
+            out = OpenedCamera(display, hold, int(intr["width"]), model, model_why, depth, depth_why)
         except BaseException as exc:  # noqa: BLE001 -- every failure is a reason; the console starts without it
             if abandoned():
                 settle(hold)

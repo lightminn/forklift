@@ -1,6 +1,8 @@
 // Persistent console plan D13 (docs/plans/2026-10-18-persistent-live-console.md, 3rd edition): what the screen makes
 // of the results book, the scene, the recovery and the session requests. Display rules only; the vehicle decides.
 
+import { slamPoseRow } from "./sitemap.js";
+
 // The results explanation table: reason head -> what it means. It is not the exception classification
 // (failures.classify): a preparation, a recovery or a delivery verdict ends one mission and the session goes on.
 // tests/unit/console/test_results_reasons.py checks that every reason a result can carry has a head here.
@@ -390,6 +392,11 @@ export function standbyText(s) {
 export function slamLabel(st) {
   if (!st) return { text: "—", title: "" };
   const slam = st.slam;
+  if (!slam && st.slam_pose) {
+    // teleop console (f): the teleop bridge sends its SLAM pose's status, not the Isaac console's slam
+    const row = slamPoseRow(st.slam_pose);
+    return { text: `SLAM 위치 ${row[1]}`, title: `slam_pose ${st.slam_pose.state ?? ""} ${st.slam_pose.why ?? ""}`.trim() };
+  }
   if (!slam) return { text: "온라인 작성 또는 모름", title: "상태에 slam 필드가 없음" };
   if (slam.mode === "mapping") {
     const choice = String(slam.choice ?? "");

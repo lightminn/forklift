@@ -562,3 +562,29 @@ def test_the_colour_tap_gets_each_frame_after_the_ring_and_its_failure_stays_its
     stream(stereo, rgb, clock, frames=1)
     assert len(got) == 2
     o.close()
+
+
+def test_the_depth_tap_gets_each_frame_and_its_scale_after_the_ring_and_its_failure_stays_its_own():
+    """Teleop console (d): the depth display's tap is called after the ring with (t1, z16, n, ts, scale); a tap that
+    raises changes nothing for the ring, the owner's counts or the frame the ring holds; after the loss it is not
+    called."""
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+    o = make_owner(rs, clock)
+    got = []
+    o.depth_tap = lambda t1, z, n, ts, scale: got.append((t1, z.dtype, scale))
+    o.start()
+    stream(stereo, rgb, clock, frames=2)
+    assert len(got) == 2 and all(isinstance(t1, int) and s == o.depth_scale for t1, _, s in got)
+
+    def boom(*_):
+        raise RuntimeError("display failed")
+
+    o.depth_tap = boom
+    stream(stereo, rgb, clock, frames=2)
+    assert o.stream_counts()["depth"]["frames"] == 4 and o.ring.counts["diagnostic"] == 8
+    o.depth_tap = lambda t1, z, n, ts, scale: got.append((t1, z.dtype, scale))
+    rs.context.cb(type("info", (), {"was_removed": lambda self, d: True})())
+    stream(stereo, rgb, clock, frames=1)
+    assert len(got) == 2
+    o.close()

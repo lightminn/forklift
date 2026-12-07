@@ -123,7 +123,12 @@ def final_verdict(body_code: int, record_ok: bool, end: dict) -> dict:
     return {"exit": code, "verdict": verdict, "reason": end.get("reason"), "record_complete": bool(record_ok),
             "claim_released": end.get("claim_released"), "insert_record": end.get("insert_record"),
             "last_result": None if last is None else {"outcome": last.get("outcome"), "reason": last.get("reason")},
-            "inside_free_unapproved": end.get("inside_free_unapproved"), "slam_end": _slam_end(end)}
+            "inside_free_unapproved": end.get("inside_free_unapproved"),
+            # #23 C3: the closing's result (``confirmed`` / ``disarm_unconfirmed`` / ``link_lost``), the end snapshot
+            # where a clean deadline was found, and the return's stall warnings -- the deadline handoff reads them
+            "closing": end.get("closing"), "end_snapshot": end.get("end_snapshot"),
+            "stall_warnings": end.get("stall_warnings"),
+            "slam_end": _slam_end(end)}
 
 
 def _slam_end(end: dict) -> dict | None:
@@ -2233,7 +2238,10 @@ class RealRun:
         """Why the run ends now, or None (10.3): the stop flag, the deadline, the device loss, the model's exit, a
         fatal source or the record's writer failing."""
         tr, loop = self.sources.transport, self.loop
+        note = getattr(loop, "note_end", None)  # #23 C3: the end snapshot where a clean end is found
         if stop is not None and stop.is_set():
+            if note is not None:
+                note("signal", now_ns)
             return "signal"
         if getattr(tr, "lost", None) is not None:
             return str(tr.lost["reason"] if isinstance(tr.lost, dict) else tr.lost)
@@ -2263,6 +2271,8 @@ class RealRun:
             if mission_done(loop.session.results):
                 return "mission_done"  # transport plan PR-a 8: the full transport's own end, through the closing
         if now_ns >= deadline_ns:
+            if note is not None:
+                note("deadline", now_ns)
             return "deadline"
         return None
 

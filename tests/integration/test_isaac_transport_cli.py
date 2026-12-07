@@ -475,7 +475,7 @@ def test_slam_release_replans_both_travel_legs_and_gates_on_a_stop() -> None:
     assert "plan_transport_leg(" in body and "plan_return_leg(" in body
     source = SCRIPT.read_text()
     gate = CORE.read_text()  # the release gate moved to the mission core (M-a1 slice 5)
-    assert "if slam[\"stop_now\"]:\n                slam_release(t)" in gate
+    assert "if slam[\"stop_now\"] and not waiting:\n                slam_release(t)" in gate
     assert "rear = slam_rear(t)  # the released estimate" in gate
     # (M-a3: nor while paused, resuming or cancelling, plan E3; real-time plan D8: nor while a plan is waited for;
     # persistent console plan D5 6c: nor in a loaded start wait; scene replan plan 2.1: nor on a tick the device owns)
