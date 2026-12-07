@@ -401,7 +401,13 @@ class Operating:
 
     def rows(self):
         p = self.out / "run.jsonl"
-        return [json.loads(x) for x in p.read_text().splitlines() if x.strip()] if p.exists() else []
+        if not p.exists():
+            return []
+        # the run may be writing a row as this reads: only whole lines (a newline after them) are rows (ws1 25812:
+        # a half-written tick row failed json.loads while the test polled)
+        text = p.read_text()
+        whole = text if text.endswith("\n") else text[:text.rfind("\n") + 1]
+        return [json.loads(x) for x in whole.splitlines() if x.strip()]
 
     def writes(self):
         if not self.writes_log.exists():
