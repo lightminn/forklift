@@ -49,6 +49,7 @@ class FitParams:
     min_points: int = 60
     ransac_iters: int = 300
     ransac_tol_m: float = 0.03
+    ransac_count_stride: int = 1      # count candidates' inliers on every k-th point (#46 2); 1 = all points
     max_faces: int = 2
     min_face_span_m: float = 0.15
     top_exclude_m: float = 0.015      # planes are fitted without the top surface
@@ -229,6 +230,10 @@ def fit_faces(points, camera, params: FitParams, rng) -> list[FacePlane]:
         if len(fit_from) < params.min_points:
             break
         sub = points[fit_from, :2]
+        # the candidates are drawn from every point; with a stride their inliers are counted on every k-th one,
+        # and the chosen line's count is taken on all points again (#46 2)
+        stride = int(params.ransac_count_stride)
+        counted = sub if stride == 1 else sub[::stride]
         best = None
         for _ in range(params.ransac_iters):
             i, j = rng.choice(len(sub), 2, replace=False)
@@ -237,10 +242,13 @@ def fit_faces(points, camera, params: FitParams, rng) -> list[FacePlane]:
             if length < 0.05:
                 continue
             n = np.array([-d[1], d[0]]) / length
-            inliers = np.abs((sub - sub[i]) @ n) < tol
+            inliers = np.abs((counted - sub[i]) @ n) < tol
             count = int(inliers.sum())
             if best is None or count > best[0]:
                 best = (count, inliers, sub[i], n)
+        if best is not None and stride != 1:
+            full = np.abs((sub - best[2]) @ best[3]) < tol
+            best = (int(full.sum()), full, best[2], best[3])
         if best is None or best[0] < params.min_points:
             break
         _, inliers, c0, n0 = best
