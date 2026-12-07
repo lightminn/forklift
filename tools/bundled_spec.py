@@ -25,7 +25,7 @@ from pathlib import Path
 import yaml
 
 from forklift_core.perception.bundled_pallet import BundledPalletSpec, spec_from_model
-from tools.bundled_pallet_model import DEFAULT_MEASUREMENTS, make_spec
+from tools.bundled_pallet_model import DEFAULT_MEASUREMENTS, _prov, make_spec
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO / "config/pallet_spec_bundled.yaml"
@@ -49,7 +49,9 @@ def build(raw: dict, *, setback_b_cm=None, setback_b_source: str | None = None) 
     if setback_b_cm is not None:
         if len(setback_b_cm) != 3:
             raise ValueError("--setback-b-cm: [centre, left end, right end] seen from face b")
-        setback_b = {"value": [v / 100.0 for v in setback_b_cm], "provenance": "measured"}
+        # a "derived ..." source (one reading taken for all by symmetry) stays derived on face b too
+        setback_b = {"value": [v / 100.0 for v in setback_b_cm],
+                     "provenance": _prov({"source": setback_b_source})}
     return spec_from_model(make_spec(raw), setback_b=setback_b)
 
 
