@@ -21,7 +21,8 @@ Load on the control loop (2026-12-07 Jetson run: the teleop loop overran during 
                     every core on the Jetson's OpenBLAS)
   --probe-hz HZ     a thread in this process waking at HZ for the whole timed part, as the real run's control loop
                     beside the recognition worker: wake-to-wake gaps over 2 periods, the largest, the most in one
-                    second, and when (``probe`` in bench.json). The serial run's probe stands for the reads in the
+                    second (sliding), the autonomy loop's stop shapes (3 consecutive over 30 ms, one over 60 ms), and when
+                    (``probe`` in bench.json). It separates causes; the pass is judged on the real loop's record. The serial run's probe stands for the reads in the
                     control process itself (the pool's fallback, or the code before the pool).
 
 bench.json carries ``wall_start`` / ``wall_end`` (epoch s) of the timed part, for ``teleop_gaps.py``.
@@ -71,26 +72,29 @@ class Probe:
 
         self.period = 1.0 / float(hz)
         self.stop = threading.Event()
+        self.started = threading.Event()
         self.gaps: list = []  # (wall time, gap s)
         self.thread = threading.Thread(target=self._run, name="probe", daemon=True)
 
     def _run(self) -> None:
-        nxt = time.monotonic()
-        last = None
-        while not self.stop.is_set():
+        last = nxt = time.monotonic()  # the first wake is measured against this reference
+        self.started.set()
+        while True:
             nxt += self.period
             delay = nxt - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
             else:
                 nxt = time.monotonic()  # missed: restart the schedule from now
+            if self.stop.is_set():  # a wake after the timed part ended is not counted
+                return
             now = time.monotonic()
-            if last is not None:
-                self.gaps.append((time.time(), now - last))
+            self.gaps.append((time.time(), now - last))
             last = now
 
     def __enter__(self):
         self.thread.start()
+        self.started.wait(5)  # the load starts only once the reference is taken
         return self
 
     def __exit__(self, *exc):
@@ -98,14 +102,22 @@ class Probe:
         self.thread.join(5)
 
     def summary(self) -> dict:
+        """Over 2 periods, the most of those in any sliding 1 s (the teleop check: 3 over 40 ms in 1 s), and the
+        autonomy loop's stop shapes (3 consecutive over 30 ms, one over 60 ms)."""
         limit = 2 * self.period
         over = [(t, g) for t, g in self.gaps if g > limit]
-        per_s: dict = {}
-        for t, _ in over:
-            per_s[int(t)] = per_s.get(int(t), 0) + 1
+        best = lo = 0
+        for hi, (t, _) in enumerate(over):
+            while t - over[lo][0] > 1.0:
+                lo += 1
+            best = max(best, hi - lo + 1)
+        runs3 = run = 0
+        for _, g in self.gaps:
+            run = run + 1 if g > 0.030 else 0
+            runs3 += run == 3
         return {"hz": round(1 / self.period, 3), "cycles": len(self.gaps), "limit_ms": limit * 1e3,
                 "over": len(over), "max_ms": max((g for _, g in self.gaps), default=0.0) * 1e3,
-                "max_per_s": max(per_s.values(), default=0),
+                "max_per_s": best, "runs3_over30": runs3, "over60": sum(g > 0.060 for _, g in self.gaps),
                 "over_at": [(round(t, 3), round(g * 1e3, 1)) for t, g in over[:50]]}
 
 
@@ -173,9 +185,10 @@ def pool(a) -> dict:
                 for i, r in enumerate(got):
                     reads[(name, i)] = r
     finally:
+        wall_end = time.time()  # the reads' end, before the children are reaped
         p.close()
     return {"mode": "pool", "env": _env(), "start_s": start_s, "reports": p.reports, "wall_start": wall_start,
-            "wall_end": time.time(), "probe": probe.summary(), "windows": rows}, reads
+            "wall_end": wall_end, "probe": probe.summary(), "windows": rows}, reads
 
 
 def compare(a) -> int:
@@ -224,7 +237,8 @@ def main(argv=None) -> int:
     if result.get("probe"):
         pr = result["probe"]
         print(f"probe {pr['hz']} Hz: {pr['cycles']} cycles, over {pr['limit_ms']:.0f} ms {pr['over']}, "
-              f"max {pr['max_ms']:.1f} ms, most in 1 s {pr['max_per_s']}")
+              f"max {pr['max_ms']:.1f} ms, most in 1 s {pr['max_per_s']}, 3x>30 ms {pr['runs3_over30']}, "
+              f">60 ms {pr['over60']}")
     return 0
 
 
