@@ -76,7 +76,12 @@ static drive_config make(void)
     /* the wheels' duty_sign from vehicle.yaml (the host's teleop polarity check reads the same values) */
     c.duty_sign[DRIVE_CH_L] = FW_WHEEL_DUTY_SIGN_L;
     c.duty_sign[DRIVE_CH_R] = FW_WHEEL_DUTY_SIGN_R;
-    c.drv_config3 = 0x40; /* DRV8244 CONFIG3/4 as the core tests; S2 확인 */
+    /* DRV8244 CONFIG3: TOFF 01b, S_SR 100b = 17 V/us, S_MODE 00b (PH/EN) -- the bench image's value since bench13
+       (DRV8244_CONFIG3_BENCH). The reset 0x40 (1.2 V/us) takes about 10 us per 12 V edge, longer than the on-time of a
+       low duty at 20 kHz (duty 0.106 = 5.3 us): the open-loop wheel never started on the teleop session of
+       2026-12-07, where the bench image started the same motor at duty 0.05-0.07 (lead approval 2026-12-07). */
+    c.drv_config3 = 0x50;
+    /* CONFIG4 as the core tests; S2 확인 */
     c.drv_config4 = 0x04;
     c.ipropi_ohm = 1000.0f;   /* schematic V1.0 R5/R6/R15/R12 */
     c.ipropi_gain = 4750.0f;  /* SLVSG24C typical, VQFN-HR */
