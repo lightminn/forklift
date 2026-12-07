@@ -2,7 +2,8 @@
 """#46 4: the proposer's crop (``geometric_proposals.ProposalCrop``) against no crop, on saved D435i frames.
 
 Every ``bundled_decision.read_frame`` call of a frozen tool is wrapped to pass the variant's crop, time the read and
-count its oversize objects; nothing else changes.
+count its oversize objects; ``range_stage`` is wrapped to keep each B window's ``oversize_in_range`` count (Codex
+crop round 1 P2: a window with no cluster drops it); nothing else changes.
 
 * ``offline DATA``: ``2026-12-07-real-d435i-bundled-offline/decision_offline.py``'s ``run_capture`` per capture
   (levelled floor, B windows and independent C windows against the capture's median front; wall / toy30 negatives).
@@ -10,7 +11,7 @@ count its oversize objects; nothing else changes.
   C on the B handoff, singles).
 
   PYTHONPATH=<repo>/src:<repo> python crop_table.py {offline,operate} DATA --json OUT.json
-      [--variants base,r35,z,rz,rzf] [--jobs N]
+      [--variants base,r35,z,rz] [--jobs N]
 """
 
 import argparse
@@ -26,8 +27,7 @@ REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / "docs/validation/2026-12-07-real-d435i-bundled-offline"))
 
 CAP = dict(z_max_m=0.235, z_max_per_m=0.0524)  # deck top 0.085 + 0.15; tan(3 deg) per metre of range
-VARIANTS = {"base": None, "r35": dict(range_max_m=3.5), "z": dict(CAP), "rz": dict(CAP, range_max_m=3.5),
-            "rzf": dict(CAP, range_max_m=3.5, z_min_m=0.03)}
+VARIANTS = {"base": None, "r35": dict(range_max_m=3.5), "z": dict(CAP), "rz": dict(CAP, range_max_m=3.5)}
 
 
 def _wrapped(variant):
@@ -54,11 +54,20 @@ def offline_task(task):
 
     root, name, meas, variant = task
     bd, real, wrapped, log = _wrapped(variant)
-    bd.read_frame = wrapped
+    real_stage, stages = bd.range_stage, []
+
+    def range_stage(*a, **k):
+        d = real_stage(*a, **k)
+        stages.append({"status": d.status, "oversize_in_range": int(d.counts.get("oversize_in_range", 0))})
+        return d
+
+    bd.read_frame, bd.range_stage = wrapped, range_stage
     try:
         out = DO.run_capture((root, name, meas))
     finally:
-        bd.read_frame = real
+        bd.read_frame, bd.range_stage = real, real_stage
+    for w, st in zip(out.get("b", []), stages):
+        w.update(st)
     out.update(variant=variant, reads=log)
     return out
 
@@ -91,9 +100,16 @@ def offline_summary(caps):
     for c in caps:
         if "skipped" in c:
             continue
-        v = rows.setdefault(c["variant"], {"b_pass": 0, "b_windows": 0, "b_false": 0, "c_insert": 0, "c_windows": 0,
-                                           "c_false": 0, "b_oversize_flag": 0, "oversize_reads": 0, "reads": []})
+        v = rows.setdefault(c["variant"], {"b_pass": 0, "b_pass_strict": 0, "b_windows": 0, "b_false": 0,
+                                           "b_false_negatives": 0, "c_insert": 0, "c_windows": 0, "c_false": 0,
+                                           "b_oversize_in_range": 0, "oversize_reads": 0, "b_status": {},
+                                           "reads": []})
         v["b_pass"] += sum(w["pass"] for w in c["b"]) if c["kind"] == "toy" else 0
+        v["b_pass_strict"] += sum(1 for w in c["b"] if w["pass"] and w["status"] == "candidate")
+        if c["kind"] != "toy":  # wall / toy30: every registrable cluster is a false one
+            v["b_false_negatives"] += sum(w["false"] for w in c["b"])
+        for w in c["b"]:
+            v["b_status"][w["status"]] = v["b_status"].get(w["status"], 0) + 1
         v["b_windows"] += len(c["b"]) if c["kind"] == "toy" else 0
         v["b_false"] += sum(w["false"] for w in c["b"])
         ins = [w for w in c["c"] if w.get("inserts")]
@@ -101,7 +117,7 @@ def offline_summary(caps):
         v["c_insert"] += good
         v["c_windows"] += len(c["c"]) if c["kind"] == "toy" else 0
         v["c_false"] += len(ins) - good
-        v["b_oversize_flag"] += sum(1 for w in c["b"] if any("oversize_in_range" in r["flags"] for r in w["clusters"]))
+        v["b_oversize_in_range"] += sum(1 for w in c["b"] if w["oversize_in_range"])
         v["oversize_reads"] += sum(1 for r in c["reads"] if r["oversize"])
         v["reads"] += c["reads"]
     for v in rows.values():
