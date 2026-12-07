@@ -46,7 +46,7 @@ class Mount:
     """``transform``: 4x4 base_link <- optical at the lift's lower stop (``depth.yaml mount.base_from_optical``);
     ``record``: the camera-mount record's sha12 (what the ring stamps and ``mount_now`` returns); ``base_z_m``: the
     URDF base_link's height over the floor; ``lift_ref_m``: the STATE lift reading the mount was measured at (None:
-    not recorded -- taken as 0 with a warning)."""
+    not known -- taken as 0 with a warning); ``lift_ref``: where it was measured (``lower_stop`` or None)."""
     transform: np.ndarray
     record: str
     rides_lift: bool
@@ -54,6 +54,21 @@ class Mount:
     serial: str | None = None
     lift_ref_m: float | None = None
     nominal: bool = False  # 10b-2 / plan 7a: the model's nominal mount (warning mount_unmeasured)
+    lift_ref: str | None = None
+
+
+LIFT_REFS = ("lower_stop",)
+
+
+def lower_stop_reading_m(lift) -> float | None:
+    """The STATE lift reading at the lift's lower stop: the homed origin is the settle after the homing backoff above
+    the floor stop (plan 2026-12-03-lift-multiturn-homing 2.3, ``origin`` = the settled count), so the stop reads the
+    backoff below 0. None while ``turns_per_m`` is not measured (its provisional figure would put it decimetres off)."""
+    from forklift_core.plant.bench_home import HomeSettings
+
+    if lift is None or not lift.measured("turns_per_m"):
+        return None
+    return -float(HomeSettings().backoff_counts) / float(lift.counts_per_m)
 
 
 def nominal_base_from_optical(xyz, tilt_down_rad: float) -> np.ndarray:
@@ -80,7 +95,8 @@ def _nominal_mount(mount: dict, base_z_m: float) -> Mount | None:
                  base_z_m=float(base_z_m), serial=None, lift_ref_m=None, nominal=True)
 
 
-def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = None) -> Mount:
+def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = None,
+                     lower_stop_m: float | None = None) -> Mount:
     """The measured mount from ``depth.yaml`` (parsed), checked against the camera actually opened (Codex feed round 2
     P2-2: a camera swapped under an unchanged file would be read through the old camera's mount). Unmeasured: the
     file's nominal mount (10b-2, plan 7a: recognition runs with mount_unmeasured), else refused."""
@@ -102,10 +118,14 @@ def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = 
     if not np.allclose(m[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6) or not np.allclose(r @ r.T, np.eye(3), atol=1e-5) \
             or not np.linalg.det(r) > 0:
         raise FeedRefused("mount_not_rigid")
-    ref = mount.get("lift_at_measure_m")
+    where = mount.get("lift_at_measure")
+    if where is not None and where not in LIFT_REFS:
+        raise FeedRefused("lift_reference_unknown")
+    # ``lower_stop_m``: lower_stop_reading_m of the run's vehicle.yaml lift (None while unscaled)
+    ref = lower_stop_m if where == "lower_stop" else None
     return Mount(transform=m, record=str(rec["sha12"]), rides_lift=bool(mount.get("rides_lift")),
                  base_z_m=float(base_z_m), serial=None if rec.get("serial") is None else str(rec["serial"]),
-                 lift_ref_m=None if ref is None else float(ref))
+                 lift_ref_m=None if ref is None else float(ref), lift_ref=where)
 
 
 def _orthonormal(r: np.ndarray) -> np.ndarray:
@@ -149,9 +169,17 @@ def scene_from_frame(frame: dict, mount: Mount):
     t = np.array(mount.transform[:3, 3], float)
     t[2] += mount.base_z_m
     if mount.rides_lift:
-        t[2] += float(frame.get("lift_m") or 0.0) - (mount.lift_ref_m or 0.0)
-        if mount.lift_ref_m is None:
+        # the lower stop's reading is in the homed origin's coordinates: a STATE not homed (v4 abs_axis, or before
+        # L2's homing) is used as it is, warned (Codex lower-stop round 1 P2-1)
+        homed = frame.get("lift_homed") is True
+        ref = mount.lift_ref_m if mount.lift_ref == "lower_stop" and homed else None
+        t[2] += float(frame.get("lift_m") or 0.0) - (ref or 0.0)
+        if mount.lift_ref != "lower_stop":
             warn["lift_reference"] = "unrecorded"
+        elif not homed:
+            warn["lift_reference"] = "not_homed"
+        elif ref is None:
+            warn["lift_reference"] = "lower_stop_unscaled"
     k = PinholeIntrinsics(int(w), int(h), float(i["fx"]), float(i["fy"]), float(i["ppx"]), float(i["ppy"]),
                           "camera_optical_frame")
     tf = RigidTransform("camera_optical_frame", "base_link", _orthonormal(mount.transform[:3, :3]), t)
@@ -185,26 +213,28 @@ def make_read(mount: Mount):
 
 # --- the ring ------------------------------------------------------------------------------------------------------
 class RingAdapter:
-    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None) -> None:
+    def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None, lift_homed_now=None) -> None:
         self.ring, self._clock = ring, clock
         self.rides_lift, self._lift_now = bool(rides_lift), lift_now
+        self._lift_homed_now = lift_homed_now  # whether that reading is in the homed origin's coordinates
         self._local = threading.local()
         self._lift_missing = False
 
     def window(self, t0_ns: int, t1_ns: int, n: int, min_n: int | None = None):
-        lift = 0.0
+        lift, homed = 0.0, None
         if self.rides_lift:
             got = None if self._lift_now is None else self._lift_now()
             if got is None or not math.isfinite(float(got)):
                 self._lift_missing = True
                 return None
             self._lift_missing, lift = False, float(got)
+            homed = None if self._lift_homed_now is None else self._lift_homed_now()
         w = self.ring.window(int(t0_ns), int(t1_ns), int(n), int(self._clock()), provisional_ok=True, min_n=min_n)
         if w is None or not w.frames:
             return None
         from forklift_core.live.real_recognition import Window
 
-        frames = tuple(dict(f, lift_m=lift) for f in w.frames)
+        frames = tuple(dict(f, lift_m=lift, lift_homed=homed) for f in w.frames)
         return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]), w.mount_record)
 
     def token_valid(self, token, now_ns: int) -> bool:
@@ -336,8 +366,8 @@ def nominal_fork_fit(spec):
 
 
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
-                check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, worker=None,
-                closers: list | None = None) -> Feed:
+                check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
+                worker=None, closers: list | None = None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
     given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's)."""
     from forklift_core.live import recognition_worker as rw
@@ -348,7 +378,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     decision = dict(recognition["decision"])
     n_b, n_c = check_counts(decision, capacity=int(getattr(ring, "capacity", max(decision["n_b_frames"],
                                                                                  decision["n_c_frames"]))))
-    adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now)
+    adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
+                          lift_homed_now=lift_homed_now)
     if worker is None:
         worker = rw.Worker(read=make_read(mount))
         if closers is not None:
@@ -380,4 +411,4 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
 
 
 __all__ = ["Feed", "FeedRefused", "Mount", "PlacementRanges", "RingAdapter", "build_setup", "camera_xy",
-           "check_counts", "make_read", "mount_from_depth", "nominal_fork_fit", "scene_from_frame"]
+           "check_counts", "lower_stop_reading_m", "make_read", "mount_from_depth", "nominal_fork_fit", "scene_from_frame"]
