@@ -117,6 +117,7 @@ nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layo
 - 이미지는 운영 런처와 같은 것(arm64 표의 태그)이 기본이다. 운영에서 `FORKLIFT_SLAM_IMAGE` 를 따로 줬다면 `IMAGE=` 도 같게 준다.
 - 컨테이너는 CPU 2 개 상한(`CPU_LIMIT`, 빈 값이면 없음), 빌드 전체는 `nice 10`. 빌드는 한 번에 하나만 돌린다.
 - 첫 빌드는 차를 세워 둔 채 콘솔을 띄워 놓고 돌려, 틱 지연·남은 RAM·스왑·빌드 시간을 적는다. 콘솔이 밀리면 이후 빌드는 콘솔을 쓰지 않을 때만 돌린다.
+- 빌드가 끝나면 `"$VENV_PY" -c "import json,sys; print(json.load(open(sys.argv[1]))['counts'].get('odom_broken', 0))" <조사 폴더>/b1/first/drive/drive.json` 이 `0` 을 내는지 본다. 0 이 아니면 STATE 지연이 50 ms 를 넘어 스캔이 빠진 것이니 총괄에 알린다([책상 리허설](../validation/2026-12-07-desk-survey-rehearsal.md)).
 
 ## 등록 (Jetson, 약 1 분)
 
