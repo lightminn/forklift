@@ -58,8 +58,9 @@ bridge:
   scan_period_s: 0.1        # nominal 10 Hz; a measured median beyond 1.5x this closes the permit
   state_delay_s: 0.03       # STATE measurement-time uncertainty (DelayBound measured <= 28 ms)
   max_stamp_to_recv_s: 0.15
-  layer_budget_s: 0.15      # the layer refresh runs on a worker: a snapshot this far behind its scan still judges
-                            # (Jetson 2026-12-07: refresh 50-76 ms, max about 125 ms); added to the stopping latency,
-                            # the FREE use age and the age table's dt (docs/plans/2026-12-07-teleop-scan-worker.md)
+  layer_budget_s: 0.20      # the layer refresh runs on a worker: added to the stopping latency, the FREE use age and
+                            # the snapshot's age limit (sensor_timeout_s + this), not to the age table's dt. Jetson
+                            # 2026-12-07: input to first read p99 84 ms, max 182 ms; a published scan 290-330 ms old
+                            # at use, max 420 ms (docs/plans/2026-12-07-teleop-scan-worker.md)
   hall_half_m: 20.0         # the grid's area around the start pose (odometry frame)
   # the height band (max_tilt_deg, band_half_m) moved to config/real/lidar.yaml, its one source (PR 7 design 4)

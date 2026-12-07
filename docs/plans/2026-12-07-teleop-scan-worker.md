@@ -49,4 +49,9 @@
   - P2-2(첫 사용 시각을 주기 시작 시각으로 재서, 주기 안에서 늦게 읽은 결과가 기한 안으로 보임) → `now_ns` 에 그 poll 이 지금까지 쓴 시간(`perf_counter_ns`)을 더한 읽은 시각으로 잰다. 미반영 투입의 지연 검사도 같은 시각.
   - P2-3(죽은 작업자에 스캔이 계속 쌓임) → 예외로 끝나면 큐를 비우고 이후 투입을 버린다. 허가 쪽도 작업자가 죽었으면 넘기지 않는다.
   - P3(DEGRADE 우선순위를 `RealTeleop._permit` 까지 거쳐 고정) → r2 P2-1 시험이 `health()` 와 `real_teleop.unjudgeable` 을 함께 본다.
+- Jetson 3e29279a 실측(teleop_20261207_205459_13809)과 Codex 구현 r3:
+  - 무장 해제·속도 0 무장 모두 허가 이유가 50–100 ms 마다 `occupied` → `layer_pending` → `layer_lag` 로 바뀌었다. 게시된 스캔은 처음 쓸 때 이미 290–330 ms(최대 420 ms) 묵었다(스캔 시각 = 스탬프 − 주기, 수신·투입 지연, 작업자 지연). 그래서 파일의 0.35 s 시간 초과에 다음 결과 전마다 걸렸고, 첫 사용이 0.15 s 를 넘긴 8 건은 `layer_lag` 로 닫혔다. Codex r3 P2-1 도 같은 경우(게시 시점 360 ms → `scan_stale`)를 재현했다.
+  - 총괄 결정에 따라 바꾼다. 게시된 snapshot 은 가장 새 스캔이 나이 상한(`sensor_timeout_s + layer_budget_s`) 안이면 판정에 쓴다. 0 은 첫 결과 전(`layer_pending`)과, 상한을 넘었는데 더 새 스캔이 계산 중일 때(`layer_pending`)에만 낸다. 늦은 첫 사용과 작업자 지연은 `lag_events` 로 기록만 한다. 그래서 Codex r3 P2-2(시각 채취 순서)는 판정에 들어가지 않는다.
+  - 예산 0.15 → 0.20 s: 투입부터 첫 읽기까지 p99 84 ms, 최대 182 ms(같은 실행). 상한 0.55 s 는 관측 최대 나이 420 ms 보다 130 ms 여유가 있다. 정지 모델 지연은 0.50 s 이고, 원격조종 상한 0.13 m/s 에서 0.05 s 가 늘면 6.5 mm 를 더 간다.
+  - 같은 실행의 STOPPED(9187.19 s)는 `loop_slow` 였다. 0.34 s 안에 40 ms 를 넘은 주기가 셋(55.4·71.3·65.8 ms) 있었고, 셋 다 앞 주기의 판정(dec)이 52–68 ms 였다. 바로 새 snapshot 에 허가 호 묶음을 다시 설치한 주기다(`BundlePermit.limit` 이 snapshot 마다 `DrivePermission.update`). 노트북 측정으로는 곡률 0.29 근처 양방향 2호에 55 ms, 여유 0.05 를 넣은 4호에 103 ms, 같은 snapshot 재사용은 8 ms 였다. 작업자 전 구조에서도 있던 비용이고 이 PR 범위 밖이다. 설치를 작업자로 옮기는 안은 총괄에 따로 올린다.
 - 총괄(2026-12-07): `layer_worker_dead` 의 DEGRADE 판정 불가(운전자 상한) 동의. 비DEGRADE 에서는 허가 0 으로 닫히고(`test_a_dead_worker_closes_the_permit`), 그 이유는 콘솔의 구동 허가 줄과 기록의 `permit.reason`·`status.layer.worker_error` 에 남는다.

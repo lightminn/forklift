@@ -225,6 +225,11 @@ class ScanPermit:
         if not (math.isfinite(self.layer_budget_s) and self.layer_budget_s > 0.0):
             raise ValueError("bridge.layer_budget_s must be a positive number")
         cfg = lm.worker_config(lm.load_layer_config(config_path), 0, added_s=self.layer_budget_s)
+        # the snapshot's age limit takes the budget too (Jetson 2026-12-07: a published scan is 290-330 ms old at
+        # use, up to 420 ms; with the file's 0.35 s the permit closed between results): what was the sensor timeout
+        # in the cycle is sensor_timeout_s + layer_budget_s at the worker's snapshot
+        cfg["permission"] = dict(cfg["permission"])
+        cfg["permission"]["sensor_timeout_s"] = float(cfg["permission"]["sensor_timeout_s"]) + self.layer_budget_s
         table_path = Path(cfg["odometry_age"])
         table_path = table_path if table_path.is_absolute() else REPO / table_path
         t = json.loads(table_path.read_text())
@@ -291,11 +296,11 @@ class ScanPermit:
         self.snap_last_s: dict = {}  # that snapshot's own newest scan per sensor
         self.snap_input_ns: int | None = None
         self.refresh_ms: deque = deque(maxlen=200)  # the worker's refresh times (the Jetson check reads them)
-        self.lag_events = 0  # polls that found the worker behind by more than layer_budget_s
+        self.lag_events = 0  # polls that found the worker behind by more than layer_budget_s (recorded, not closed on)
         self._pending: deque = deque()  # handover times not yet in a published snapshot (current layer)
         self._seen = None
         self._lagging = False
-        self._late = False  # the newest result was first read past layer_budget_s after its input (Codex plan P2-3)
+        self._late = False  # the newest result was first read past layer_budget_s after its input (counted only)
         # the cycle's own time since poll() began: a read later in the cycle is that much past now_ns (Codex r2 P2-2)
         self._clock = time.perf_counter_ns
         self._poll_t0 = None
@@ -496,8 +501,9 @@ class ScanPermit:
         self.refresh_ms.append(r.refresh_ms)
         if r.generation != self.generation:
             return
-        # the budget holds at first use, as the operating layer's (docs/plans/2026-11-11-layer-latency-budget.md): a
-        # result read later than layer_budget_s after its input is not judged on, until one is read in time
+        # a result first read later than layer_budget_s after its input is counted (lag_events, the record's
+        # check of the budget); it is judged on while its scan is within the age limit (lead 2026-12-07: closing on
+        # it made the permit flicker between results on the Jetson)
         self._late = self._read_ns() - r.input_ns > self.layer_budget_s * 1e9
         self.snapshot, self.snap_last_s, self.snap_input_ns = r.snapshot, dict(r.last_scan_s), r.input_ns
         while self._pending and self._pending[0] <= r.input_ns:
@@ -523,9 +529,11 @@ class ScanPermit:
                                  footprint=fp, own_footprint=own)
 
     def health(self) -> str | None:
-        """Why the layer cannot judge a permit now, None when it can: in DEGRADE (plan 2.6) the odometry's reason,
-        no_scan_yet and scan_stale first; then no_snapshot and a slow scan period. The console's lidar row reads it
-        before any drive asks. The layer's worker first: dead, or behind its budget, nothing can be judged."""
+        """Why the layer cannot judge a permit now, None when it can: a dead worker first; in DEGRADE (plan 2.6) the
+        odometry's reason, then (no scan in work) no_scan_yet and scan_stale; then no snapshot yet, a snapshot past
+        its age limit (sensor_timeout_s + layer_budget_s) with a newer scan in work, and a slow scan period. A late
+        first use or a lagging worker is counted (lag_events), not closed on (lead 2026-12-07, Jetson). The console's
+        lidar row reads it before any drive asks."""
         if not self.worker.alive:
             return "layer_worker_dead"
         if self.degrade:
@@ -543,8 +551,6 @@ class ScanPermit:
             # a scan handed over and being computed: held at 0 until its result (never the DEGRADE cap of
             # no_snapshot -- the scan may show an obstacle, Codex plan P2-1)
             return "layer_pending" if self._pending else "no_snapshot"
-        if self._lagging or self._late:
-            return "layer_lag"
         last = self.snap_last_s.get(SENSOR)
         if self._pending and (last is None or
                               self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s):
