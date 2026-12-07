@@ -43,7 +43,7 @@ from multiprocessing.connection import Connection
 BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS")
 DEFAULT_READ = "forklift_core.perception.bundled_decision:read_frame"
 WORKERS = 3          # lead 2026-12-07: three of the Jetson's six cores; teleop, the loop, the scan layer and SLAM keep 3
-NICE = 10            # behind the control loop
+NICE = 10            # behind the control loop; the 2026-12-07 Jetson run had no teleop overrun at 10 (19 untested)
 READY_S = 60.0       # every child's ready report, from the start
 STALL_S = 90.0       # one window's wait; the Jetson's slowest window (C 15 frames on one child) is about 90 s today
 POLL_S = 0.5         # the read's wait step: the closing flag is seen within it

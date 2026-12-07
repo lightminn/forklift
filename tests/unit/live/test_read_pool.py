@@ -71,7 +71,7 @@ def test_three_children_niced_with_one_blas_thread_each(pool):
     assert _ready(p) == "ready"
     pids = {r["pid"] for r in p.reports}
     assert len(pids) == 3 and os.getpid() not in pids
-    assert {r["nice"] for r in p.reports} == {os.nice(0) + rp.NICE}
+    assert {r["nice"] for r in p.reports} == {min(19, os.nice(0) + rp.NICE)}  # the kernel caps nice at 19
     for r in p.reports:
         assert set(r["env"].values()) == {"1"} and (r["blas_threads"] in (None, 1))
         assert r["main"] is None  # the launching script (here pytest) is not imported again in the child
