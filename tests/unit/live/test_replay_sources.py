@@ -801,3 +801,18 @@ def test_a_read_failure_found_by_take_is_a_source_fatal_too(good):
     src.reader.take = failing_take
     with pytest.raises(SourceFatal, match="replay read"):
         src.samples(rec.anchor_ns + 10**9, 64)
+
+
+def test_each_replayed_frame_the_layer_took_is_counted_by_its_image_and_range_format(good):
+    """C14: as the operating source, from the recorded frames' own source heads."""
+    from forklift_core.sensors.lidar_cfg import TAKEN_SOURCE
+
+    rec = load(good[0])
+    hil = 7_000_000 * MS
+    tr = SimpleNamespace(hil_plant=True, hil_boot=1)
+    src, _ = scan_source(rec, start_ns=hil - 10**9, transport=tr)
+    src.set_anchor(hil, hil)
+    given = drive(src, hil, hil + 3 * 10**9)
+    taken = {k: v for k, v in src.counts.items() if k.startswith(TAKEN_SOURCE)}
+    n = sum(len(g[2]) for g in given)  # drive gives (now, events, scans) per call
+    assert len(taken) == 1 and sum(taken.values()) >= n > 0, taken

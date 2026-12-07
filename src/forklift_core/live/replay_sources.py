@@ -227,6 +227,10 @@ class ReplayScan(_Anchored):
             elif not self.gate.after_boundary(int(round(layer.first_s * 1e9)) + self.start_ns):
                 self.counts["before_boot_boundary"] += 1
                 layer = None
+            if layer is not None:
+                from forklift_core.sensors.lidar_cfg import taken_source_key
+
+                self.counts[taken_source_key(moved)] += 1  # C14: the image and range format that ran
             items.append(("scan", moved, layer))
         layered = [i for i, it in enumerate(items) if it[0] == "scan" and it[2] is not None]
         kept = set(layered[-SCANS_PER_CALL:])

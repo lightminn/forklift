@@ -1108,3 +1108,22 @@ def test_make_real_sources_builds_the_recognition_feed_on_the_owners_ring(tmp_pa
             tx.close()
     finally:
         srv.close()
+
+
+def test_each_frame_the_layer_took_is_counted_by_the_image_and_range_format_that_ran(frames):
+    """C14 (docs/plans/2026-12-07-c14-jetson-load-check.md): the end row's scan_counts say which image ran and which
+    range format it gave, from the frames themselves."""
+    from forklift_core.sensors.lidar_cfg import TAKEN_SOURCE
+
+    tx, rx = pair()
+    clock = Clock()
+    src = source(rx, clock)
+    delivered = 0
+    for recv, data in frames:
+        tx.send(data)
+        clock.ns = recv
+        delivered += len(src.scans(recv))
+    taken = {k: v for k, v in src.counts.items() if k.startswith(TAKEN_SOURCE)}
+    f = mr.FACTS
+    assert list(taken) == [f"{TAKEN_SOURCE}{f['image_id']}|{f['ans_type']}|{f.get('ranges') or 'none'}"], taken
+    assert sum(taken.values()) >= delivered > 0
