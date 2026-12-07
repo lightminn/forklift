@@ -3,6 +3,7 @@ validity at the request (same relocalization and odometry, the stand unbroken, t
 seen through), the C window around B's face, the C registration (stage C, B's serial as parent, scope insert) with the
 handoff checked again inside the lock, and a C replaced from the same handoff. The C submit stays closed."""
 
+import json
 import pytest
 
 from forklift_core.live import real_recognition as rr
@@ -480,6 +481,52 @@ def test_without_a_fit_the_budget_warns_d7_budget_and_the_c_still_registers():
     _, _, reply = c_registered(r, fit=False)
     assert reply["t"] == "ack" and "d7_budget" in reply["warnings"], reply
     assert "fork_fit" in r.loop.real_status(r.now)["c_confirm"]["budget"]["missing"]
+
+
+def test_the_c_observation_record_carries_each_members_blocked_share():
+    """Design 6.5 (user 2026-12-07): the ``recognition_observed`` C row keeps, per member, its frame and per opening the
+    observed rays, the blocked share, the densest block and the lane bins -- the hardware day's distribution, refused
+    or not; a B row has none."""
+    from forklift_core.perception import bundled_decision as bd
+
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    c_ready(r)
+    lanes = tuple((40, 2 if k == 3 else 0) for k in range(8))
+    ops = ((900, 0.0123, 2, lanes), (0, None, 0, tuple((0, 0) for _ in range(8))))  # the second opening unseen
+    seen = bd.Entry(1.75, 0.0, 0.0, "unconfirmed", (), True, 1.75, blockage=ops)
+    _reads_with(r, lambda k: (seen,) if k == 1 else ())
+    c = c_candidate(r)
+    (row,) = c_observed_rows(got)
+    assert row["blocked"] == 0 and row["registrable"] == c["registrable"]
+    assert len(row["blockage"]) == row["members"] > 1  # the confirmed reads (no evidence) and the one seen
+    (rec,) = [m for m in row["blockage"] if m["openings"]]
+    assert rec["frame"] == 1 and rec["blocked"] is False and rec["openings"][1]["share"] is None
+    json.dumps(row, allow_nan=False)
+    assert rec["openings"][0] == {"observed": 900, "share": 0.0123, "cluster": 2, "lanes": [list(v) for v in lanes]}
+    b_rows = [cl for e in got if e.get("t") == "recognition_observed" and e.get("stage") == "B" for cl in e["clusters"]]
+    assert b_rows and all(cl["blockage"] == [] for cl in b_rows)
+
+
+def test_a_refused_c_records_which_member_was_blocked():
+    """Design 6.5: the refusal's own member is marked in the record, with its numbers, so the hardware day sees the
+    distribution behind each refusal (Codex review P2)."""
+    from forklift_core.perception import bundled_decision as bd
+
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    c_ready(r)
+    ops = ((2009, 201 / 2009, 1, tuple((40, 0) for _ in range(8))), (900, 0.0, 0, tuple((40, 0) for _ in range(8))))
+    blocked = bd.Entry(1.75, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 1.75, blocked=True, blockage=ops)
+    _reads_with(r, lambda k: (blocked,) if k == 0 else ())
+    c = c_candidate(r)
+    assert not c["registrable"] and c["why"] == "opening_blocked"
+    (row,) = c_observed_rows(got)
+    marked = [m for m in row["blockage"] if m["blocked"]]
+    assert row["blocked"] == len(marked) == 1 and marked[0]["frame"] == 0
+    assert marked[0]["openings"][0]["share"] == 201 / 2009
 
 
 def c_observed_rows(got):

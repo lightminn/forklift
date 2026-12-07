@@ -320,7 +320,8 @@ class Recognition:
                                  "rank": int(rank), "suggested": bool(sug and committed),
                                  "registrable": committed and gate is None,
                                  "why": gate if committed else status, "blocked": int(c.blocked), "range_votes": dict(c.range_votes),
-                                 "reasons": dict(c.reasons), "members": int(c.members)})
+                                 "reasons": dict(c.reasons), "members": int(c.members),
+                                 "blockage": bd.blockage_record(c.blockage)})
         fz = None if res is None else res.frozen
         rng = None if ctx is None else ctx.get("range")
         oversize = []
