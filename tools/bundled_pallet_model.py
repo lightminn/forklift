@@ -6,7 +6,9 @@ Reads the team's measurement file (``config/real/bundled_pallet_measurements.yam
 ``{value, source}``) and gives, in one go:
 
 - ``spec``: every dimension in metres with its provenance -- ``measured`` (the file has it, with a source),
-  ``estimate`` (the photo reading of the 2026-10-27 plan 5.1, used only where nothing is measured) or ``unmeasured``.
+  ``derived`` (the file has it with a source starting ``derived``: computed from measured values under a stated
+  assumption, such as symmetry, or judged from a photo -- not taped itself), ``estimate`` (the photo reading of the
+  2026-10-27 plan 5.1, used only where nothing is measured) or ``unmeasured``.
 - ``s10a_pallet``: ``depth_m`` / ``width_m`` for ``config/real/s10a.yaml``. That file takes measured values only, so
   they stay withheld until the deck outline is measured.
 - ``entry``: fork spacing (the leg spacing of the entry face) and the insertion depth rule
@@ -129,6 +131,15 @@ INSERTION_DEPTH_FRACTION = 0.6
 CURRENT = {"place_tol_m": 0.10, "place_tol_deg": 5.0, "corridor_half_m": 0.10}
 
 
+DERIVED_PREFIX = "derived"  # a source starting with it: computed from measured values, not taped itself
+
+
+def _prov(item: dict) -> str:
+    """``derived`` for a source starting with DERIVED_PREFIX (lead 2026-12-07: values computed from the tape under a
+    symmetry assumption are told apart from the tape), ``measured`` otherwise."""
+    return "derived" if str(item["source"]).strip().lower().startswith(DERIVED_PREFIX) else "measured"
+
+
 def _positive(name: str, value) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name}: expected a positive number, got {value!r}")
@@ -191,7 +202,15 @@ def validate(raw: dict) -> dict:
     if walls is not None and not all(a < b for a, b in zip(walls, walls[1:], strict=False)):
         raise ValueError(f"front_row_walls_cm: [left pocket left, left pocket right, right pocket left, right pocket "
                          f"right] from the deck's left edge, increasing; got {walls!r}")
-    out["pocket_ceiling_cm"] = _item("pocket_ceiling_cm", raw["pocket_ceiling_cm"], numbers=2)
+    ceiling = raw["pocket_ceiling_cm"]
+    if isinstance(ceiling, dict) and isinstance(ceiling.get("value"), list) and len(ceiling["value"]) == 2 \
+            and ceiling["value"][1] == 0 and not isinstance(ceiling["value"][1], bool):
+        # [lowest ceiling, 0]: the lowest ceiling is the front rim itself, at the face (user 2026-12-07: the ribs sit
+        # shallower than the front edge)
+        head = _item("pocket_ceiling_cm", {**ceiling, "value": ceiling["value"][:1]}, numbers=1)
+        out["pocket_ceiling_cm"] = {**head, "value": [head["value"][0], 0.0]}
+    else:
+        out["pocket_ceiling_cm"] = _item("pocket_ceiling_cm", ceiling, numbers=2)
     out["fork_trial"] = _item("fork_trial", raw["fork_trial"], numbers=0)
     if out["fork_trial"]["value"] is not None:
         try:
@@ -244,7 +263,7 @@ def _metres(m: dict, key: str) -> dict:
     """{value in m, provenance} of a top-level cm item, the estimate standing in for a null."""
     value = m[key]["value"]
     if value is not None:
-        prov = "measured"
+        prov = _prov(m[key])
     elif key in ESTIMATES_CM:
         value, prov = ESTIMATES_CM[key], "estimate"
     else:
@@ -262,7 +281,7 @@ def _face_metres(m: dict, face: str) -> dict:
             out[name] = {"value": None, "provenance": "unmeasured"}
         else:
             conv = [round(v / 100.0, 6) for v in value] if isinstance(value, list) else round(value / 100.0, 6)
-            out[name] = {"value": conv, "provenance": "measured"}
+            out[name] = {"value": conv, "provenance": _prov(m[face][k])}
     return out
 
 
@@ -305,14 +324,15 @@ def approach_gap_m() -> float:
 
 
 def make_spec(raw: dict) -> dict:
-    """The pallet in metres, each value with its provenance (measured / estimate / unmeasured)."""
+    """The pallet in metres, each value with its provenance (measured / derived / estimate / unmeasured)."""
     m = validate(raw)
     spec = {"face_42": _face_metres(m, "face_42"), "face_30": _face_metres(m, "face_30")}
     walls = m["front_row_walls_cm"]["value"]
     if walls is not None and spec["face_42"]["leg_width_mid_m"]["value"] is None:
         # the middle leg between the two pockets: right pocket's left wall - left pocket's right wall
         spec["face_42"]["leg_width_mid_m"] = {"value": round((walls[2] - walls[1]) / 100.0, 6),
-                                              "provenance": "measured", "from": "front_row_walls"}
+                                              "provenance": _prov(m["front_row_walls_cm"]),
+                                              "from": "front_row_walls"}
     for k in ("entry_height_cm", "overall_height_cm", "deck_thickness_cm", "deck_outline_cm", "front_row_walls_cm"):
         spec[k.replace("_cm", "_m")] = _metres(m, k)
     if walls is None:
@@ -320,10 +340,10 @@ def make_spec(raw: dict) -> dict:
                                  widest_leg_cm(m))
         spec["front_row_walls_m"] = {"value": [round(v / 100.0, 6) for v in est], "provenance": "estimate"}
     spec["estimate_basis"] = {k: v for k, v in ESTIMATE_BASIS.items() if spec[k]["provenance"] == "estimate"}
-    spec["mass_kg"] = ({"value": m["mass_kg"]["value"], "provenance": "measured"} if m["mass_kg"]["value"]
+    spec["mass_kg"] = ({"value": m["mass_kg"]["value"], "provenance": _prov(m["mass_kg"])} if m["mass_kg"]["value"]
                        is not None else {"value": None, "provenance": "unmeasured"})
     spec["skirt"] = {"value": m["skirt"]["value"],
-                     "provenance": "measured" if m["skirt"]["value"] is not None else "unmeasured"}
+                     "provenance": _prov(m["skirt"]) if m["skirt"]["value"] is not None else "unmeasured"}
     return spec
 
 
@@ -345,7 +365,10 @@ def walls_fit(spec: dict, m: dict, blades, fork_provenance: str, *, reach_m: flo
     """``fork_trial.nominal_result`` on the spec's 42 face walls (measured or estimated) and the tape leg grid."""
     walls = spec["front_row_walls_m"]
     return ft.nominal_result(walls["value"], deck_width_m=spec["deck_outline_m"]["value"][0], blades=blades,
-                             reach_m=reach_m, walls_provenance=walls["provenance"], fork_provenance=fork_provenance,
+                             # derived walls are not taped: the fit stays an estimate (fork_fit_estimated)
+                             reach_m=reach_m,
+                             walls_provenance="measured" if walls["provenance"] == "measured" else "estimate",
+                             fork_provenance=fork_provenance,
                              row_grid=(m["face_42"]["leg_spacing_cm"]["value"] / 100.0, widest_leg_m(spec)))
 
 
@@ -704,6 +727,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
     for k in ("front_row_walls_cm", "pocket_ceiling_cm"):
         if m[k]["value"] is None:
             not_ready.append(f"{k} {'estimate' if k == 'front_row_walls_cm' else 'unmeasured'}")
+        elif _prov(m[k]) == "derived":
+            not_ready.append(f"{k} derived")
     if entry_face == "30":
         not_ready.append("face_30_untried")
     elif trial is None:
@@ -739,7 +764,8 @@ def build(raw: dict, *, entry_face: str = "42", errors: dict | None = None,
 
 def spec_document(result: dict) -> dict:
     """The shape file (``config/pallet_spec_bundled.yaml`` on the hardware day): the spec with its provenance."""
-    note = ("bundled toy pallet; every value carries its provenance (measured / estimate / unmeasured). An estimate "
+    note = ("bundled toy pallet; every value carries its provenance (measured / derived / estimate / unmeasured). "
+            "A derived value is computed from measured ones under the assumption its source states; an estimate "
             "is not a measured specification; estimate_basis says where each one comes from.")
     return {"kind": "bundled_toy", "note": note, **result["spec"]}
 
