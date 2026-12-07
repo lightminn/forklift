@@ -8,8 +8,20 @@ from tools import bundled_pallet_model as B
 TEMPLATE = B.REPO / "config/real/bundled_pallet_measurements.yaml"
 
 
+BASELINE_SOURCE = "measured 2026-10-16 tape"
+
+
+def _blank(node):
+    """Every {value, source} item not from the 2026-10-16 tape set back to unmeasured."""
+    if isinstance(node, dict) and set(node) == {"value", "source"}:
+        return node if node["source"] == BASELINE_SOURCE else {"value": None, "source": None}
+    return {k: _blank(v) for k, v in node.items()} if isinstance(node, dict) else node
+
+
 def template() -> dict:
-    return yaml.safe_load(TEMPLATE.read_text())
+    """The measurement file as of the 2026-10-16 tape (later readings blanked), so the estimate paths stay tested
+    whatever the team has filled in since."""
+    return _blank(yaml.safe_load(TEMPLATE.read_text()))
 
 
 def trial_value(**over) -> dict:
@@ -40,6 +52,18 @@ def measured(**over) -> dict:
     for key, value in over.items():
         m[key] = {"value": value, "source": src}
     return m
+
+
+def test_the_file_holds_the_2026_12_07_readings_and_keeps_the_single_setback_out_of_the_values():
+    m = yaml.safe_load(TEMPLATE.read_text())
+    assert m["deck_outline_cm"]["value"] == [45.5, 29.5]
+    assert m["entry_height_cm"]["value"] == 6.5 and m["deck_thickness_cm"]["value"] == 2.0
+    assert m["overall_height_cm"]["value"] == 8.5 and m["overall_height_cm"]["source"].startswith("computed")
+    # one reading at an unrecorded leg is not [centre, left, right]: kept in the source, the estimate stands in
+    assert m["face_42"]["leg_setback_cm"]["value"] is None and "1.4" in m["face_42"]["leg_setback_cm"]["source"]
+    spec = B.make_spec(m)
+    assert spec["deck_outline_m"] == {"value": [0.455, 0.295], "provenance": "measured"}
+    assert spec["face_42"]["leg_setback_m"]["provenance"] in ("estimate", "unmeasured")
 
 
 def test_template_holds_the_2026_10_16_tape_values_and_nulls_for_the_rest():
@@ -184,7 +208,9 @@ def test_a_measured_value_needs_a_source():
 
 def test_spec_file_carries_provenance(tmp_path):
     out = tmp_path / "pallet_spec_bundled.yaml"
-    assert B.main(["--measurements", str(TEMPLATE), "--write-spec", str(out), "--json", str(tmp_path / "r.json")]) == 0
+    src = tmp_path / "m.yaml"
+    src.write_text(yaml.safe_dump(template()))
+    assert B.main(["--measurements", str(src), "--write-spec", str(out), "--json", str(tmp_path / "r.json")]) == 0
     spec = yaml.safe_load(out.read_text())
     assert spec["kind"] == "bundled_toy"
     assert spec["entry_height_m"]["provenance"] == "estimate"

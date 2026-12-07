@@ -8,18 +8,22 @@ face_42:                          # the 42 cm face (default entry face)
   leg_width_bottom_cm: {value: 4.0, source: "measured 2026-10-16 tape"}
   leg_width_mid_cm: {value: null, source: null}     # item 6: once more at mid height (depth image reads ~6)
   leg_spacing_cm: {value: 19.0, source: "measured 2026-10-16 tape"}   # leg centre to leg centre
-  leg_setback_cm: {value: null, source: null}       # item 1: [A centre, left, right, B centre, left, right] leg front
-                                                    # behind deck edge, left/right facing that face (A alone: 3)
+  # item 1: [A centre, left, right, B centre, left, right] leg front behind deck edge, left/right facing that face
+  # (A alone: 3). 2026-12-07 (user, ruler): one reading of 1.4 cm on a 42 face, which leg not recorded -- not a
+  # [centre, left, right] reading, so the value stays null (the 1.25 cm estimate stands in, 1.5 mm off this reading,
+  # inside the C setback check's 5 mm) and the reading is kept in the source until the six are taken
+  leg_setback_cm: {value: null, source: "single reading 1.4 cm, one leg of a 42 face, which leg not recorded (user 2026-12-07 ruler)"}
 face_30:
   leg_width_top_cm: {value: 3.5, source: "measured 2026-10-16 tape"}
   leg_width_bottom_cm: {value: 3.0, source: "measured 2026-10-16 tape"}
   leg_width_mid_cm: {value: null, source: null}
   leg_spacing_cm: {value: 12.0, source: "measured 2026-10-16 tape"}
   leg_setback_cm: {value: null, source: null}       # item 1: [centre] or [centre, left end, right end]
-entry_height_cm: {value: null, source: null}        # item 2: floor to deck underside, middle of a 42-face opening
-overall_height_cm: {value: null, source: null}      # item 3: floor to deck top
-deck_thickness_cm: {value: null, source: null}      # item 4: at the front edge
-deck_outline_cm: {value: null, source: null}        # item 5: [42-face width, 30-face width]
+entry_height_cm: {value: 6.5, source: "user 2026-12-07 tape/ruler"}       # item 2: floor to deck underside, middle of a 42-face opening
+overall_height_cm: {value: 8.5, source: "computed 2026-12-07: entry height 6.5 + deck thickness 2.0 (user tape/ruler)"}  # item 3: floor to deck top
+deck_thickness_cm: {value: 2.0, source: "user 2026-12-07 tape/ruler"}     # item 4: at the front edge
+deck_outline_cm: {value: [45.5, 29.5], source: "user 2026-12-07 tape/ruler"}  # item 5: [42-face width, 30-face width] (the long
+                                                    # entry face reads 45.5, not the 42 photo estimate)
 skirt: {value: null, source: null}                  # item 7: {present: bool, height_cm: float|null, corner_round: str}
 mass_kg: {value: null, source: null}                # item 8
 photos: {value: null, source: null}                 # item 9: [42 face front, 30 face front, top with a ruler]
