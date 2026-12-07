@@ -873,9 +873,10 @@ class Bridge:
             stop.set()  # the free-space watcher ends with the session
         if self._gc_cb in gc.callbacks:
             gc.callbacks.remove(self._gc_cb)
-        if self.record is not None and hasattr(self, "video_counts"):
+        record = getattr(self, "_record", None)  # absent on a bridge built only for its close (tool tests)
+        if record is not None and hasattr(self, "video_counts"):
             try:
-                self.record.put_row({**self.video_summary(), "host_ns": now_ns})  # design 7: recorded only
+                record.put_row({**self.video_summary(), "host_ns": now_ns})  # design 7: recorded only
             except Exception:  # noqa: BLE001 -- the summary never keeps the DISARM below from going out
                 pass
         release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
