@@ -1133,7 +1133,8 @@ class Arbiter:
                     self.teleop, armed=self.armed, drive_allowed=policy.drive_allowed, loaded=policy.loaded,
                     preempt=False, last_applied_mps=self.last_applied, measured_mps=drive["measured_mps"],
                     measured_kappa=drive["measured_kappa"], steering_error_rad=drive["steering_error_rad"],
-                    permit=drive["permit"], mode=policy.drive_mode, steering_rad=self.steering_rad)
+                    permit=drive["permit"], mode=policy.drive_mode, steering_rad=self.steering_rad,
+                    creep_floor_mps=float(drive.get("creep_floor_mps") or 0.0))
         # Plan D14: the manual lift -- TELEOP owns the target; leaving it hands the last one over once.
         lift_target = self.lift.step(
             self.mode == "TELEOP" and self.preempt_latch is None, self.teleop, armed=self.armed,

@@ -472,6 +472,8 @@ class RunPrep:
     operator_load: dict | None = None
     # U3e-1 (plan 6.1): the operating preconditions' list as the assembly judged it (None: not judged -- HIL, replay)
     judgement: list | None = None
+    # refusal bundle 2 (plan 2.2): what the operating run goes on with on nominal values, with the applied values
+    precondition_warnings: list = field(default_factory=list)
     # 5b-2b: the owner's files as prep read them once (``read_owner_files``), None without ``paths.imu_owner``
     owner_files: dict | None = None
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
@@ -1507,7 +1509,7 @@ class _DepthGuard:
             raise
 
 
-def assembly_refusal(prep: RunPrep, sources: RunSources) -> list:
+def assembly_refusal(prep: RunPrep, sources: RunSources, events=None) -> list:
     """Every structural reason the run is not assembled (design 10.1); empty: it may."""
     out = []
     client = sources.client
@@ -1517,6 +1519,9 @@ def assembly_refusal(prep: RunPrep, sources: RunSources) -> list:
         judged = real_preconditions(prep, sources.host, sources.transport)
         prep.judgement = list(judged)  # the list the assembly judged on; the run's grant takes this one (U3e-1)
         out += judged
+        if prep.precondition_warnings:
+            # refusal bundle 2 (plan 2.2 path 1): the record's row right after the judgement
+            _emit(events, {"t": "precondition_warnings", "warnings": [dict(w) for w in prep.precondition_warnings]})
     elif client is not Client.HIL:
         out.append(f"client_unsupported:{client}")
     host_client = getattr(sources.host, "client", None)
@@ -1617,11 +1622,13 @@ def session_duration(prep, *, recognition_on: bool, requested_s: float | None) -
             "capped": computed > SESSION_MAX_S}
 
 
-def _case_a_started(prep):
-    """The operating run's adoption check (plan 2.4, U3b-1): the adopted plan's approach and insert go forward only
-    and stay within the approved corridor -- S10-A's taped start to the insert end on the approved placement -- else
-    the adoption raises and the loop ends the mission before any ARM."""
+def _case_a_started(prep, box=None):
+    """The operating run's adoption check (plan 2.4, U3b-1; refusal bundle 2 plan 1.3 #7): every driven stage is read
+    to its end (``rca.path_check``). A structural refusal -- a stage missing, an insert reverse, an approach reverse
+    within the D5 lead -- raises and the loop ends the mission before any ARM; a corridor breach or an approach
+    reverse goes on with a ``case_a_path`` warning and the console's view of the adopted path (``box["loop"]``)."""
     from forklift_core.live import real_case_a as rca
+    from forklift_core.mission.core import MissionCore
 
     def started(t, inputs, plan, ready):
         if (inputs or {}).get("kind") in ("B", "C"):
@@ -1632,9 +1639,13 @@ def _case_a_started(prep):
         if cfg.check_pallet_pose is None:
             raise asm.RealRequireFailed("case_a:placement_unset")
         seg = rca.corridor(cfg.start_rear, cfg.check_pallet_pose, prep.geometry.inserted_offset_m)
-        why = rca.path_refusal(plan, seg)
-        if why is not None:
-            raise asm.RealRequireFailed(why)
+        check = rca.path_check(plan, seg, d5_lead_m=float(prep.geometry.alignment_straight_m)
+                               + float(MissionCore.KNOWN_FRAME_LEAD_M))
+        if check.refusals:
+            raise asm.RealRequireFailed(check.refusals[0])
+        loop_ = None if box is None else box.get("loop")
+        if loop_ is not None:
+            loop_.case_a_adopted(t, plan, check, seg)
 
     return started
 
@@ -1680,6 +1691,8 @@ def real_preconditions(prep, host, transport) -> list:
     facts.vehicle_calibration_id = prep.vehicle.calibration_id
     out = rp.operating_preconditions(facts)
     prep.operator_load = rp.operator_load(facts)  # the same record bytes as the judgement (plan 2.9)
+    prep.precondition_warnings = [{**w, "applied": applied_value(prep, w["file"], w["key"])}
+                                  for w in rp.operating_warnings(facts)]
     if changed_calib:
         out.append("precondition:files_changed:vehicle_calibration")
     # the judgement's bytes are the ones the run loaded (Codex unlock U1 review P1-2)
@@ -1690,6 +1703,31 @@ def real_preconditions(prep, host, transport) -> list:
     if facts.stop_files.get("odometry_age") != prep.hashes.get("odometry_age"):
         out.append("precondition:files_changed:odometry_age")
     return out
+
+
+def applied_value(prep, file: str, key: str):
+    """Refusal bundle 2 (plan 1.4): the value the run actually applies for a warned precondition -- read from the
+    resolved vehicle (a nominal wheel radius is the chassis model's) and the run's LidarConfig, not the raw YAML."""
+    v = prep.vehicle
+    try:
+        if file == "lidar" and key == "mount":
+            m = prep.lidar.mount
+            return {"xyz_m": [float(m[0]), float(m[1]), float(m[2])], "yaw_deg": float(math.degrees(m[3]))}
+        if key in ("wheel_counts.left", "wheel_counts.right"):
+            return float(v.counts_per_wheel_rev[0 if key.endswith("left") else 1])
+        if key == "wheel_radius":
+            return [float(r) for r in v.wheel_radius_m]
+        if key == "steering_map":
+            return {"kind": v.steering.kind, "angle_range_rad": [float(a) for a in v.steering.angle_range],
+                    "curvature_range_inv_m": [float(c) for c in v.steering.curvature_range]}
+        if key == "wheel_rate_limit":
+            return float(v.wheel_rate_limit_rad_s)
+        if key == "steering_control":
+            return {k: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
+                    for k, x in dict(v.steering_control).items()}
+    except Exception as err:  # noqa: BLE001 -- a value not readable is told as such, never a refusal
+        return {"error": type(err).__name__}
+    return None
 
 
 def real_layer_cfg(layer_cfg: dict, lidar) -> dict:
@@ -1778,7 +1816,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     from forklift_core.live.real_cusp import RealCuspMonitor
     from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
 
-    refused = assembly_refusal(prep, sources)
+    refused = assembly_refusal(prep, sources, events)
     if refused:
         raise AssemblyRefused(refused)
     cfg, kin, vehicle, host = prep.cfg, prep.kin, prep.vehicle, sources.host
@@ -1877,11 +1915,12 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                                    else (float("nan"), None, None, False, float("nan"),
                                                          float("nan"))),
                               odom_base=odom_base, ready=lambda t, inputs: None,
-                              started=_case_a_started(prep) if sources.client is Client.REAL else (lambda *a: None),
+                              started=_case_a_started(prep, box) if sources.client is Client.REAL
+                              else (lambda *a: None),
                               # U3b-2: the operating run's bypass region must be the one its D5 confirmation named
                               confirmed_region=(lambda: box["loop"].confirmed_region())
                               if sources.client is Client.REAL and sources.depth is None else None,
-                              record=lambda name, obj: _emit(events, {"t": "record", "name": str(name)}),
+                              record=lambda name, obj: _emit(events, record_row(name, obj)),  # bundle 2 1.5
                               geometry=prep.geometry,
                               # the depth source's frame and check builder (PR 7; HIL has none: D5 only by the bypass)
                               pocket_frame=None if sources.depth is None else (
@@ -2029,6 +2068,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             from forklift_core.live.real_preconditions import ASSEMBLY_CHECKS
 
             loop.preconditions_passed = ASSEMBLY_CHECKS
+            loop.precondition_warnings = [dict(w) for w in prep.precondition_warnings]  # refusal bundle 2 (2.2)
             loop.operator_load = prep.operator_load
         # the newest ticks' records only (HIL pytest-62: every tick's record kept, the generation-2 collections grew
         # 27 -> 45 ms over 500 s); the run's record file holds every tick
@@ -2091,6 +2131,54 @@ def _register_check(box, depth, args):
     if check is not None and getattr(check, "valid", False):
         core.pocket["check"] = check  # registered before the exemption is set (round 2 P1-1)
     return check
+
+
+RECORD_DEPTH, RECORD_LIST, RECORD_TEXT, RECORD_ROW_BYTES = 4, 64, 1024, 8192
+
+
+def _record_obj(obj, depth: int = 0, seen=None):
+    """Refusal bundle 2 (plan 1.5): a hook's record object as JSON -- numbers, text, bools and None kept, lists and
+    dicts kept to depth 4 and 64 items, text to 1024 characters (``truncated`` marks a cut), anything else as its
+    ``str``; a cycle raises (the row then names it)."""
+    seen = set() if seen is None else seen
+    if obj is None or isinstance(obj, (bool, int)):
+        return obj
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else str(obj)
+    if isinstance(obj, str):
+        return obj if len(obj) <= RECORD_TEXT else {"text": obj[:RECORD_TEXT], "truncated": True}
+    if isinstance(obj, (list, tuple, dict)):
+        if id(obj) in seen:
+            raise ValueError("cycle")
+        if depth >= RECORD_DEPTH:
+            return {"truncated": True}
+        seen = seen | {id(obj)}
+        items = list(obj.items()) if isinstance(obj, dict) else list(obj)
+        cut = len(items) > RECORD_LIST
+        items = items[:RECORD_LIST]
+        if isinstance(obj, dict):
+            out = {str(k): _record_obj(v, depth + 1, seen) for k, v in items}
+            if cut:
+                out["truncated"] = True
+            return out
+        out = [_record_obj(v, depth + 1, seen) for v in items]
+        return out + [{"truncated": True}] if cut else out
+    return _record_obj(str(obj), depth, seen)
+
+
+def record_row(name, obj) -> dict:
+    """The hooks' ``record(name, obj)`` as one run row ``{"t": "record", "name", "obj"}`` (plan 1.5): a row over
+    8 KiB keeps only ``{"truncated": true, "bytes": n}``, an object that cannot be made ``obj_error: <type>``."""
+    row = {"t": "record", "name": str(name)}
+    try:
+        row["obj"] = _record_obj(obj)
+        n = len(json.dumps(row, allow_nan=False))
+        if n > RECORD_ROW_BYTES:
+            row["obj"] = {"truncated": True, "bytes": n}
+    except Exception as err:  # noqa: BLE001 -- the record never holds the tick
+        row.pop("obj", None)
+        row["obj_error"] = type(err).__name__
+    return row
 
 
 def _emit(events, event: dict) -> None:
@@ -2313,6 +2401,7 @@ class RealRun:
             why = self.stop_reason(now, deadline, stop, model_exit, record)
             if why is not None:
                 self.end_reason = why
+                self.end_due_ns = int(nxt)  # C14: the next boundary when the run ended (skips after the last tick)
                 return why
             if before_tick is not None:
                 before_tick(now)  # the tests' injections (tools/real_autonomy.py)
@@ -2328,7 +2417,8 @@ class RealRun:
                 row.update(odom=[round(float(v), 5) for v in loop.odom_pose],
                            rear=None if rear is None else [round(float(v), 5) for v in rear],
                            # the layer watchdog's stored first overdue evaluation (core s; the scan judge's 1 s start)
-                           overdue_since=getattr(self.layer, "_overdue_since", None))
+                           overdue_since=getattr(self.layer, "_overdue_since", None),
+                           due_ns=int(nxt))  # C14: the 50 Hz boundary this tick ran for (skips are told by it)
                 record.put(row)
                 self.permit_events(record)
                 self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)
@@ -2522,6 +2612,26 @@ def no_return_warnings(prep) -> list:
     return out
 
 
+def precondition_warning_lines(prep) -> list:
+    """Refusal bundle 2 (plan 2.2): the nominal-value warnings as screen lines ``precondition_warning:<C>:<file>:<key>``
+    -- read from this run's files before the board is opened (no stderr write while the device is held, Codex impl r1
+    P2-3; ``operating_warnings`` reads no board fact), the assembly's ``precondition_warnings`` row keeping the
+    applied values. An unreadable file gives none here (the assembly's judgement refuses it)."""
+    from forklift_core.live import real_preconditions as rp
+
+    p = getattr(prep, "paths", None)
+    if p is None or getattr(p, "preconditions", None) is None:
+        return []
+    try:
+        facts = rp.gather(record_path=p.preconditions, lidar_path=p.lidar_config, imu_path=p.imu_config,
+                          settings_path=p.settings, s10a_path=p.s10a, layer_path=p.layer, budget_path=p.budget,
+                          vehicle_path=p.vehicle, watch_path=p.watch, board=None)
+        warns = rp.operating_warnings(facts)
+    except Exception:  # noqa: BLE001 -- the assembly judges the same files and refuses what cannot be read
+        return []
+    return [f"precondition_warning:{w['precondition']}:{w['file']}:{w['key']}" for w in warns]
+
+
 def run_warning_lines(prep) -> list:
     """The start's screen lines: the site's (``site_warning_lines``), then the no-return policy's
     (``no_return_warning:<what>``); the head row keeps the figures."""
@@ -2561,5 +2671,5 @@ __all__ = ["EXIT_NOT_DONE", "EXIT_OK", "exit_verdict", "EXIT_RECORD", "EXIT_REFU
            "check_plan", "core_options", "header_row", "lidar_mount", "make_hil_sources", "make_run_sources",
            "map_occupancy", "measurement_view", "mission_geometry",
            "motion_allowed", "pallet_box", "planning_settings", "prepare_run", "read_hil_scene", "read_map",
-           "read_settings", "read_vehicle", "run_welcome", "run_warning_lines", "scene_occupancy",
+           "precondition_warning_lines", "read_settings", "read_vehicle", "run_welcome", "run_warning_lines", "scene_occupancy",
            "site_warning_lines", "tick_row", "no_return_static", "no_return_warnings", "scan_lidar"]

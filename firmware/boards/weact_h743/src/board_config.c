@@ -43,7 +43,7 @@ static drive_config make(void)
         (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = 1};
     /* Gains: deliberately low starting values (core design 7); S4 실측 대기. */
     c.wheel_pi = (pi_config){
-        .kp = 0.02f, .ki = 0.1f, .kff = 1.0f / (FW_MAX_WHEEL_RAD_S * 1.25f), .out_max = 0.3f};
+        .kp = 0.02f, .ki = 0.1f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 0.3f};
     c.steer_pi = (pi_config){.kp = 1.0f, .out_max = 0.2f};
     c.lift_pi = (pi_config){.kp = 2.0f, .out_max = 0.2f};
     /* KTH7801 axes: the CRC bit order is chosen on first hardware (S2), so is each axis's zero.

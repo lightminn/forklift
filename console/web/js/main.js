@@ -9,6 +9,7 @@ import { chooseClientId, createTeleopGate, shouldReclaim, videoReady } from "./g
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
 import { bindHold } from "./hold.js";
 import { offRequest, releasedField } from "./parts.js";
+import { surveyRequest } from "./survey.js";
 import { drawMap, fitCanvas, palletAt } from "./map.js";
 import { safeCall } from "./gridimage.js";
 import { fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
@@ -24,6 +25,7 @@ import { ConfirmGate, ResultsBook, standbyText } from "./results.js";
 import { bayCheckKey, candidateAt, pickKey, placeActions, placeFromDrag, placeKey, previewKey, relocActions, relocOf } from "./reloc.js";
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
+import { caseAViewFor } from "./realpanel.js";
 import { createBenchController } from "./bench.js";
 import { noteLeaseButton, renderBench, syncBench } from "./bench_dom.js";
 
@@ -630,6 +632,17 @@ $("parts-table").addEventListener("click", (e) => {
   const fields = part ? offRequest(m.session.state?.parts ?? null, part) : null;
   if (fields) req("parts_set", fields);
   e.target?.blur?.();
+});
+// the survey card (survey.js): start, the mark the button names, end -- the recorder judges each press
+$("survey-buttons").addEventListener("click", (e) => {
+  const r = surveyRequest(e.target?.dataset);
+  if (!r || m.surveyPending) return;
+  m.surveyPending = true; // every button waits for this answer
+  const epoch = m.session.generations?.session_epoch;
+  req(r.kind, r.fields).then((reply) => {
+    if (r.kind === "survey_start" && reply?.t === "ack") m.surveyStart = { epoch, at: performance.now() }; // the 5 s wait
+  }).finally(() => { m.surveyPending = false; });
+  e.target?.blur?.(); // W/S drive again at once
 });
 const dutyCap = $("duty-cap");
 dutyCap.addEventListener("change", () => {
@@ -1241,6 +1254,9 @@ function frame(now) {
       // 10b-2 (Codex impl round 1 P1-2): the B confirmation's geometry and a refused plan's preview, drawn
       bConfirm: m.realPanel?.confirmRegion ? (m.session.realStatus?.b_confirm ?? null) : null,
       bPreview: m.realPanel?.confirmRegion ? (m.session.realStatus?.b_preview ?? null) : null,
+      // refusal bundle 2 (plan 4): the operating A mission's adopted path, while that mission is the active one
+      // the operating run's active mission is real_status's own (its tick state may carry none, Codex impl r1 P2-1)
+      caseAView: caseAViewFor(m.session.realStatus, m.session.realStatus?.mission?.mission_id ?? missionId()),
     },
     tok,
     m.view,

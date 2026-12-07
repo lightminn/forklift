@@ -352,7 +352,8 @@ class Bridge:
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
                                     if safety_watch else None,
                                     **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
-                                        "duty_cap": duty_cap} if self.degrade else {}))
+                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle)}
+                                       if self.degrade else {}))
         self._fresh.target = self.core
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)
         self._gc_t0: int | None = None
@@ -610,6 +611,19 @@ class Bridge:
         if trip is not None:
             # the safety watch's stop: one kind (the console paints a kind with "stop" red), the reason the check
             self.channels.put(None, {"t": "event", "kind": "watch_stop", "reason": trip})
+        stuck = rec.get("steering_stuck")
+        if stuck is not None:
+            # lead 2026-12-07: warned, not stopped -- the drive goes on at the creep speed
+            self.channels.put(None, {"t": "event", "kind": "steering_stuck",
+                                     "reason": f"조향이 목표로 안 감(오차 {stuck['error_rad']:.2f} rad, "
+                                               f"{stuck['since_s']:.1f} s) — 느린 속도로 계속"})
+        over = rec.get("duty_over_cap")
+        if over is not None:
+            # Codex kff review P2-1: warned, not stopped -- the board's flashed kff is likely not this host's
+            self.channels.put(None, {"t": "event", "kind": "duty_over_cap",
+                                     "reason": f"보드 duty {over['applied']:.3f} 가 보낸 목표의 duty "
+                                               f"{over['expected']:.3f} 를 넘음 — 보드 kff 가 호스트 값({over['kff']:.3f})과 "
+                                               f"다를 수 있음(재빌드·플래시 확인)"})
         for why in ("mcu_stopping", "loop_slow", "clock_rate"):
             # D5 decisions 2-3: the grey zone's MCU stop, a slow loop and a clock out of range are shown, not hidden
             if (why == "mcu_stopping" and rec.get("mcu_stopping")) or rec.get("stop") == why:
@@ -777,7 +791,7 @@ class Bridge:
             p = self.scan_permit
             if not p.anchor_frozen and not rotation_idle(self):
                 p.anchor_frozen = True  # (c): from the first arm the truck may move, the start anchor stays put
-            self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.layer.snapshot,
+            self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.snapshot,
                                                 generation=p.generation, now_ns=now_ns, anchor=p.anchor,
                                                 anchor_restarts=p.anchor_restarts, restarts=p.restarts,
                                                 hold=bool(p.hold), anchor_frozen=p.anchor_frozen))
@@ -895,6 +909,61 @@ class Bridge:
 
 
 RECORD_SCHEMA = "teleop_bridge_record/1"
+
+
+def start_kernels() -> dict:
+    """The obstacle and permission kernels for this session (2026-12-07, Jetson): numba when installed (warmed up
+    now, before the loop), else the reference kept; the record header's ``kernels``. ``cache`` is the on-disk
+    state before the warm-up (kernels.cache_state)."""
+    from forklift_core import kernels
+
+    cache = None
+    if kernels.find_numba():
+        try:
+            cache = kernels.cache_state()
+        except OSError as exc:  # the cache state is a note: unreadable, it stays unknown and the start goes on
+            cache = {"error": f"{type(exc).__name__}: {exc}"}
+    before = kernels.mode()
+    try:
+        mode = kernels.prefer_compiled()
+        warm = kernels.warm_up()
+        version = None
+        if mode == "numba":
+            import numba
+
+            version = numba.__version__
+    except Exception as exc:  # noqa: BLE001 -- numba found but not loadable here (Codex kernels r1 P2)
+        if kernels._ASKED != "auto":
+            raise  # FORKLIFT_KERNELS named a mode: it fails as asked, not silently replaced
+        kernels.set_mode(before)  # auto: the session keeps the mode it had, and says why
+        return {"mode": before, "numba": None, "warm_up_s": 0.0, "cache": cache,
+                "error": f"{type(exc).__name__}: {exc}"[:300]}
+    return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache}
+
+
+def kernel_env_refusal(env) -> str | None:
+    """The scan layer refreshes on a worker thread: FORKLIFT_KERNELS_DUAL and FORKLIFT_PERF_DUMP wrap the kernels in
+    decorators that switch the process-wide kernel mode, so off the main thread they would run a mode the session did
+    not choose or record (Codex kernels r2 P2; Isaac's threaded layer worker refuses the same pair)."""
+    named = [k for k in ("FORKLIFT_KERNELS_DUAL", "FORKLIFT_PERF_DUMP") if env.get(k)]
+    if not named:
+        return None
+    return (f"{' and '.join(named)} cannot be used with the teleop bridge: its scan layer refreshes on a worker thread "
+            "and those decorators change process-wide state off the main thread")
+
+
+def kernel_note(head: dict) -> str | None:
+    """The console's start line about the kernels: a slow kernel always, a compile at start when it happened
+    (a new deploy drops the cache), nothing on a warm start."""
+    if head["mode"] != "numba":
+        why = f"numba 로드 실패({head['error']})" if head.get("error") else "numba 없음"
+        return (f"느린 커널({head['mode']}) — {why}: 새 snapshot 마다 허가 계산이 길어 무장 중 loop_slow 가 날 수 "
+                "있음 · perf extra(numba) 설치 권장")
+    cache = head.get("cache") or {}
+    if cache.get("fresh", 0) < cache.get("modules", 0):
+        return (f"커널 numba {head['numba']} · 시작 때 컴파일 {head['warm_up_s']:.1f} s(캐시 없음 또는 새 배포로 "
+                "무효) — 다음 시작부터 짧음")
+    return None
 VEHICLE_YAML = REPO / "config" / "real" / "vehicle.yaml"
 BRIDGE_PARAMS_YAML = REPO / "config" / "real" / "teleop_bridge.yaml"
 SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
@@ -1089,6 +1158,16 @@ def restore_sigterm(prev) -> None:
         import signal
 
         signal.signal(signal.SIGTERM, prev)
+
+
+def freeze_startup() -> dict:
+    """The start-up's objects out of every later collection, once before the first cycle, as the operating run does
+    (real_run.Runner.run): the Jetson 2026-12-07 (numba loaded, teleop_20261207_211319) had one generation-2
+    collection of 208 ms inside a cycle. Returns what the record keeps."""
+    t = time.perf_counter()
+    gc.collect()
+    gc.freeze()
+    return {"t": "gc_freeze", "collect_ms": round((time.perf_counter() - t) * 1e3, 3), "frozen": gc.get_freeze_count()}
 
 
 def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sleep=time.sleep,
@@ -1414,6 +1493,13 @@ def _main(argv, stop_asked: dict) -> int:
             return 2
     else:
         teleop_head = None
+    refusal = kernel_env_refusal(os.environ)
+    if refusal is not None:
+        print(f"teleop_bridge: {refusal}", file=sys.stderr)
+        return 2
+    kernel_head = start_kernels()  # before the record and the loop: a compile never lands in a cycle
+    print(f"kernels: {kernel_head['mode']} (warm-up {kernel_head['warm_up_s']:.1f} s, cache {kernel_head['cache']})",
+          file=sys.stderr)
     if args.record:
         try:
             sink = open(args.record, "x", encoding="utf-8")  # noqa: SIM115 -- a new record per run (design 3)
@@ -1430,7 +1516,7 @@ def _main(argv, stop_asked: dict) -> int:
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
-                        "teleop": teleop_head,
+                        "teleop": teleop_head, "kernels": kernel_head,
                         # what the start took for granted: nothing stated by the operator (2026-12-07)
                         "start": {"operator_statement": None, "assumed": list(rt.START_GUIDANCE),
                                   "recovery_record": recovery_head},
@@ -1512,6 +1598,9 @@ def _main(argv, stop_asked: dict) -> int:
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded)
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
+        knote = kernel_note(kernel_head)
+        if knote is not None:
+            bridge.start_notes.append(knote)  # a slow kernel, or a compile at start (the record header has the rest)
         before = loaded.hashes  # the bytes the scan permit and the bridge parsed
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
@@ -1616,6 +1705,10 @@ def _main(argv, stop_asked: dict) -> int:
                           "lidar": lidar_note, "video": video_why or f"on (bound {video_bound:.3f} s)"}),
               flush=True)
         try:
+            frozen = freeze_startup()  # before the loop's time base: the collection spends none of a cycle
+            bridge._gc_ms = 0.0  # that collection is the start's, not the first cycle's (Codex kernels r1 P3)
+            if record is not None:
+                record.put_row({**frozen, "host_ns": time.monotonic_ns()})
             run(bridge, duration_s=args.duration_s, stop=lambda: stop_asked["v"], rotate_s=args.rotate_s,
                 idle=lambda: rotation_idle(bridge))
         except KeyboardInterrupt:
@@ -1631,6 +1724,9 @@ def _main(argv, stop_asked: dict) -> int:
         st = {"released": True}
 
         def close_scan():
+            permit = None if bridge is None else getattr(bridge, "scan_permit", None)
+            if permit is not None:
+                permit.close()  # the layer worker's thread ends (docs/plans/2026-12-07-teleop-scan-worker.md)
             if scan_sock is not None:
                 scan_sock.close()
 

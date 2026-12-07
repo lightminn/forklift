@@ -9,8 +9,9 @@ export function createMapView() {
 }
 
 // World rectangle worth showing: the grid (Isaac sends only the window around the truck), the pallets and
-// destinations, the truck and the plan. Nothing known yet: a 14 x 9 m floor.
-export function contentBounds(grid, targets, state) {
+// destinations, the truck and the plan, and the operating A mission's adopted path with its corridor (refusal bundle
+// 2: a reverse piece behind the start stays on screen, Codex impl r2 P2-1). Nothing known yet: a 14 x 9 m floor.
+export function contentBounds(grid, targets, state, caseAView = null) {
   const xs = [];
   const ys = [];
   const add = (x, y, r = 0) => {
@@ -28,6 +29,11 @@ export function contentBounds(grid, targets, state) {
   // B-P2c: while the start is unknown, the start's candidates (base poses) are what is worth showing
   for (const c of state?.slam?.reloc?.candidates ?? []) add(c.base[0], c.base[1], 1);
   for (const [x, y] of state?.plan?.poses ?? []) add(x, y);
+  if (Array.isArray(caseAView?.poses)) for (const [x, y] of caseAView.poses) add(x, y, 0.5);
+  if (Array.isArray(caseAView?.corridor)) {
+    const r = Number.isFinite(caseAView.half_m) ? caseAView.half_m : 0;
+    for (const [x, y] of caseAView.corridor) add(x, y, r);
+  }
   if (!xs.length) return { x0: 0, y0: 0, w: 14, h: 9 };
   const x0 = Math.min(...xs);
   const y0 = Math.min(...ys);

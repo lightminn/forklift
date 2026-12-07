@@ -193,17 +193,73 @@ class Reads(list):
     warnings: dict = {}
 
 
-def make_read(mount: Mount):
+def make_read(mount: Mount, pool=None):
     """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
-    these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1)."""
+    these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1).
+
+    With ``pool`` (``read_pool.ReadPool``) the frame reads run on its children once every frame's scene is made;
+    when a scene cannot be made, the pool is not ready or has given up, or a child's read raised, the window is read
+    here frame by frame exactly as without it (scene, read, scene, read, ...: the same reads, the same first
+    exception -- Codex impl round 1 P2-1) and ``warnings["read_pool"]`` says why. A pool closing ends the read
+    (``ReadPoolClosed``)."""
+    from forklift_core.live import read_pool as rp
+
+    def merge(warn, w):
+        for key, val in w.items():
+            warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
+
+    def closed():
+        if pool is not None and pool.state == "closed":
+            raise rp.ReadPoolClosed()  # between frames too: a closing session reads nothing more (impl r3 P2-1)
+
+    def unavailable_why():
+        state = pool.state
+        if state == "closed":
+            raise rp.ReadPoolClosed()
+        return "not_ready" if state == "starting" else f"broken:{getattr(pool, 'reason', None) or state}"
+
     def read(frames, spec, stage, params, through):
         kw = {} if params is None else {"params": params}
-        out, warn = [], {}
-        for f in frames:
-            scene, w = scene_from_frame(f, mount)
-            for key, val in w.items():
-                warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
-            out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+        warn = {}
+        if pool is None or pool.state != "ready":
+            # frame by frame, exactly as without a pool (scene, read, scene, read, ...); frames iterated once
+            why = None if pool is None else unavailable_why()
+            out = []
+            for f in frames:
+                closed()
+                scene, w = scene_from_frame(f, mount)
+                merge(warn, w)
+                out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+        else:
+            scenes, pending, why, out = [], None, None, None
+            for f in frames:  # iterated once; the fallback below reads these scenes, never the frames again
+                try:
+                    scene, w = scene_from_frame(f, mount)
+                except Exception as exc:  # noqa: BLE001 -- raised below after the frames before it are read
+                    pending, why = exc, f"scene_failed:{type(exc).__name__}"
+                    break
+                merge(warn, w)
+                scenes.append(scene)
+            if pending is None:
+                try:
+                    out = pool.read(scenes, spec, stage, params, through)
+                except rp.PoolUnavailable as exc:
+                    if (exc.args and exc.args[0] == "closed") or pool.state == "closed":
+                        raise rp.ReadPoolClosed() from exc
+                    why = unavailable_why()
+                except rp.ChildFailed as exc:
+                    why = f"child_failed:{exc}"
+            if out is None:
+                # the original order: every frame before a failed scene is read first, so a read's exception
+                # comes out before the scene's (impl round 1 P2-1); then the scene's
+                out = []
+                for scene in scenes:
+                    closed()
+                    out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+                if pending is not None:
+                    raise pending
+        if why is not None:
+            warn["read_pool"] = why
         got = Reads(out)
         got.warnings = warn
         return got
@@ -367,9 +423,11 @@ def nominal_fork_fit(spec):
 
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
                 check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
-                worker=None, closers: list | None = None) -> Feed:
+                worker=None, closers: list | None = None, read_workers: int | None = None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
-    given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's)."""
+    given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's). Its frame reads
+    run on ``read_workers`` child processes (``read_pool``; default ``read_pool.WORKERS``, 0 = in the worker's own
+    thread), started now in the background and closed ahead of the worker."""
     from forklift_core.live import recognition_worker as rw
     from forklift_core.live.real_recognition import Setup
 
@@ -380,8 +438,26 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
                           lift_homed_now=lift_homed_now)
+    pool = None
     if worker is None:
-        worker = rw.Worker(read=make_read(mount))
+        from forklift_core.live import read_pool as rp
+
+        n_workers = rp.WORKERS if read_workers is None else int(read_workers)
+        pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None  # start() never raises
+        try:
+            worker = rw.Worker(read=make_read(mount, pool))
+        except BaseException:
+            if pool is not None:
+                pool.close()
+            raise
+        if pool is not None:
+            worker_close = worker.close
+
+            def close_with_pool(*a, **kw):
+                pool.close()  # an in-flight read ends (ReadPoolClosed) and every child is reaped first
+                return worker_close(*a, **kw)
+
+            worker.close = close_with_pool  # every path that closes the worker (closers or not) closes the pool
         if closers is not None:
             def close_worker(w=worker):
                 w.close()
@@ -390,24 +466,30 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                     raise RuntimeError("recognition_worker")  # -> the run's workers_late (Codex feed round 1 P2-4)
 
             closers.append(close_worker)
-    ranges = PlacementRanges(pallet_id=pallet_id, centre=check_pallet_pose, half_m=decision["range_half_m"],
-                             half_deg=decision["range_half_deg"], deck_depth_m=spec.deck_depth_m,
-                             b_observe_distance_m=recognition["b_observe_distance_m"], camera_xy=camera_xy(mount),
-                             rear_offset_m=rear_offset_m, map_id=map_id,
-                             c_stop_distance_m=recognition["c_stop_distance_m"])
-    feed: Feed | None = None
-    setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
-                  decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
-                  params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
-                  copy_grace_ns=int(ring.gap_ns),  # a copy in flight expires within one receive gap
-                  warnings=lambda frames=None: feed.warnings(frames),
-                  # 10b-2: B's approach-only plan inputs
-                  c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
-                  b_bounds=dict(recognition.get("b_bounds") or {}) or None)
-    setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
-    feed = Feed(setup, adapter)
-    feed.mount_nominal = bool(getattr(mount, "nominal", False))
-    return feed
+    try:
+        ranges = PlacementRanges(pallet_id=pallet_id, centre=check_pallet_pose, half_m=decision["range_half_m"],
+                                 half_deg=decision["range_half_deg"], deck_depth_m=spec.deck_depth_m,
+                                 b_observe_distance_m=recognition["b_observe_distance_m"], camera_xy=camera_xy(mount),
+                                 rear_offset_m=rear_offset_m, map_id=map_id,
+                                 c_stop_distance_m=recognition["c_stop_distance_m"])
+        feed: Feed | None = None
+        setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
+                      decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
+                      params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
+                      copy_grace_ns=int(ring.gap_ns),  # a copy in flight expires within one receive gap
+                      warnings=lambda frames=None: feed.warnings(frames),
+                      # 10b-2: B's approach-only plan inputs
+                      c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
+                      b_bounds=dict(recognition.get("b_bounds") or {}) or None)
+        setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
+        feed = Feed(setup, adapter)
+        feed.mount_nominal = bool(getattr(mount, "nominal", False))
+        feed.read_pool = pool
+        return feed
+    except BaseException:
+        if pool is not None and closers is None:
+            worker.close()  # nobody else holds the worker or its children (impl r2 P2-4)
+        raise
 
 
 __all__ = ["Feed", "FeedRefused", "Mount", "PlacementRanges", "RingAdapter", "build_setup", "camera_xy",

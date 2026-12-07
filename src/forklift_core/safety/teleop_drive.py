@@ -203,7 +203,8 @@ class TeleopDrive:
 
     def step(self, teleop: dict | None, *, armed: bool, drive_allowed: bool, loaded: bool, preempt: bool,
              last_applied_mps: float, measured_mps: float | None, measured_kappa: float, steering_error_rad: float,
-             permit, mode: str = "normal", steering_rad: float | None = 0.0) -> tuple[float, float, tuple[float, str]]:
+             permit, mode: str = "normal", steering_rad: float | None = 0.0,
+             creep_floor_mps: float = 0.0) -> tuple[float, float, tuple[float, str]]:
         """(speed, curvature, (limit, reason)) for this cycle. ``permit(curvatures, direction, check_speed)`` asks
         the arc bundle; ``steering_error_rad`` is how far the measured steering is from this cycle's target.
         ``mode`` "reverse_straight" (plan D14): curvature 0, backward only, at most recovery_reverse_mps, and no
@@ -245,7 +246,8 @@ class TeleopDrive:
         else:
             arcs = bundle(measured_kappa, self.kappa, lim.curvature_margin_inv_m)
             limit, why = min((permit(arcs, d, check) for d in sorted(directions)), key=lambda r: r[0])
-        speed = slew_cap_stop(last_applied_mps, creep(speed_target, steering_error_rad, lim.creep_threshold_rad), decel_mps2=self.decel_mps2,
+        crept = creep(speed_target, steering_error_rad, lim.creep_threshold_rad, creep_floor_mps)
+        speed = slew_cap_stop(last_applied_mps, crept, decel_mps2=self.decel_mps2,
                               accel_mps2=lim.accel_mps2, dt=self.dt, cap_mps=max(0.0, limit), stop=preempt)
         return speed, self.kappa, (limit, why)
 

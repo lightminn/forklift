@@ -462,7 +462,7 @@ class SurveyRecorder:
 
     def view(self) -> dict:
         return {"state": self.state, "folder": self.folder.name, "file": self.path.name, "marks": self.marks,
-                "marked": list(self.marked),
+                "marked": list(self.marked), "mark_ids": list(self.mark_ids),  # the console card's buttons
                 "scans": self.scans, "scan_rx_error": self.rx_error,
                 "dropped": self.w.dropped, "write_errors": self.w.write_errors, "record": self.close_result}
 

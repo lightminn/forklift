@@ -202,6 +202,9 @@ def run_real_precheck(args) -> int:
                               layer_path=args.layer, budget_path=args.budget, vehicle_path=args.vehicle,
                               watch_path=args.watch, board=board)
             record["refused"] = rp.operating_preconditions(facts)
+            # refusal bundle 2 (plan 1.5 #11): what an operating run would go on with on nominal values; the exit
+            # code is the refusals' alone
+            record["warnings"] = rp.operating_warnings(facts)
             record["imu_qualified"] = rp.imu_qualified(facts)
         except rp.GATHER_ERRORS as err:
             record["refused"] = [f"precondition:facts_unreadable:{type(err).__name__}:{err}"]
@@ -467,6 +470,17 @@ def _close_camera(held, end) -> None:
         end["camera_close_failed"] = f"{type(err).__name__}: {err}"
 
 
+
+def _screen_lines(lines) -> None:
+    """The start's warning lines on stderr, one each. A stderr that cannot be written (its reader gone: a broken pipe)
+    drops the rest: the record keeps every warning, and a screen line is never a reason to stop the start (refusal
+    bundle 2, Codex impl r2 P2-3)."""
+    for line in lines:
+        try:
+            print(line, file=sys.stderr, flush=True)
+        except OSError:
+            return
+
 def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory, owner_factory) -> int:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))  # console.live, as tools/teleop_bridge.py
@@ -507,8 +521,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            else float(args.duration_s),
                                                            "transport_mode": resolved_mode(args),
                                                            "console_lan": bool(args.console_lan)}))
-    for line in rr.run_warning_lines(prep):  # a warned survey map: one screen line each, the head row keeps figures
-        print(line, file=sys.stderr, flush=True)
+    _screen_lines(rr.run_warning_lines(prep))  # a warned survey map: one screen line each, the head row keeps figures
+    # refusal bundle 2 (plan 2.2 path 2): the nominal-value warnings, one screen line each, before the board opens
+    _screen_lines(rr.precondition_warning_lines(prep))
     # step 3b: the scan socket, this run's own under the receiver's lifetime lock (④a Task 1), claimed before the
     # board (Codex ④a impl round 1 P2): a live receiver's name is refused with nothing opened, a stale one replaced
     # inside the lock, and only the inode bound here is removed at the end -- an ending run's cleanup never unlinks a
@@ -709,7 +724,10 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
                        # and empty scans, in the operating record too
                        scan_counts=dict(getattr(getattr(sources, "scans", None), "counts", {}) or {}),
                        layer_counts=dict(getattr(getattr(run, "layer", None), "counts", {}) or {}),
-                       mission_counts=mission_counts(loop.session.results), ticks=run.ticks)
+                       mission_counts=mission_counts(loop.session.results), ticks=run.ticks,
+                       # C14: every bypass applied in the session (between missions too) and the end's boundary
+                       bypass_events=[dict(e) for e in getattr(loop, "bypass_events", [])],
+                       end_due_ns=getattr(run, "end_due_ns", None))
             _end_snapshot_fields(loop, end)
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
@@ -1317,6 +1335,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                reloc_events=[dict(e) for e in getattr(loop, "reloc_events", [])],
                mission_counts=mission_counts(loop.session.results),
                ticks=run.ticks, records_kept=len(loop.records),
+               bypass_events=[dict(e) for e in getattr(loop, "bypass_events", [])],  # C14: the session's bypasses
+               end_due_ns=getattr(run, "end_due_ns", None),  # C14: the next boundary when the run ended
                hil_check_round=getattr(loop, "hil_check_round", None))
     _end_snapshot_fields(loop, end)
     if sources.replay is not None:

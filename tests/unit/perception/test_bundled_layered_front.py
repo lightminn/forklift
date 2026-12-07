@@ -119,3 +119,34 @@ def test_params_are_frozen_defaults():
     p = br.BundledParams()
     with pytest.raises(dataclasses.FrozenInstanceError):
         p.yaw_half_deg = 1.0
+
+
+def test_the_binned_envelope_is_the_per_bin_envelope_bit_for_bit():
+    """Read-speed plan (a)-1: one stable sort and one percentile per bin length give, bin by bin, exactly the
+    support the per-bin loop gave -- ties, single-point bins and values on the quantile included."""
+    g = np.random.default_rng(7)
+    params = br.BundledParams()
+    for trial in range(300):
+        n = int(g.integers(0, 500))
+        s = g.normal(1.5, 0.04, n)
+        if trial % 3 == 0:
+            s = np.round(s, 3)  # the depth grid: many ties
+        bins = g.integers(-6, 7, n) if trial % 5 else np.zeros(n, int)
+        tol = float(g.uniform(0.0, 0.02))
+        want = np.zeros(n, bool)
+        for b in np.unique(bins):
+            idx = np.nonzero(bins == b)[0]
+            want[idx] = br._envelope(s[idx], tol, params.env_quantile)  # noqa: SLF001
+        got = br._binned_envelope(s, bins, tol, params.env_quantile)  # noqa: SLF001
+        assert got.dtype == want.dtype and got.tobytes() == want.tobytes()
+    # a one-element quantile list (the config loader passes it through) reads as the per-bin loop did
+    s = g.normal(1.5, 0.04, 40)
+    bins = np.repeat(np.arange(8), 5)
+    want = np.zeros(40, bool)
+    for b in range(8):
+        want[bins == b] = br._envelope(s[bins == b], 0.01, [10.0])  # noqa: SLF001
+    assert br._binned_envelope(s, bins, 0.01, [10.0]).tobytes() == want.tobytes()  # noqa: SLF001
+    # the stacked percentile itself, row by row, is the 1-D one to the bit (the plan's premise, checked here)
+    rows = np.round(g.normal(1.5, 0.04, (40, 17)), 3)
+    stacked = np.percentile(rows, params.env_quantile, axis=1)
+    assert stacked.tobytes() == np.array([np.percentile(r, params.env_quantile) for r in rows]).tobytes()
