@@ -331,6 +331,14 @@ def _typed_truth(answer) -> dict | None:
     return truth
 
 
+def _prompt(msg: str) -> str:
+    """``input`` that ends its line when the answer is piped (a terminal echoes the typed Enter itself)."""
+    text = input(msg)
+    if not sys.stdin.isatty():
+        print(flush=True)
+    return text
+
+
 def _ask_pose(prompt, msg: str) -> dict | None:
     while True:
         try:
@@ -556,7 +564,7 @@ def capture_cells(args) -> None:
         with open_camera(args, w, h) as (grab, device):
             saved = run_cells(cells, grab, args.out, device, frames=args.frames,
                               distance_method=args.distance_method, mount=_mount(args), warmup_s=args.warmup_s,
-                              prompt=input, head=head)
+                              prompt=_prompt, head=head)
         print(json.dumps({"profile": f"{w}x{h}", "saved": [str(p) for p in saved]}))
 
 
