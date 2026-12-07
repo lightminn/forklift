@@ -427,10 +427,13 @@ export function runWarningRows(status) {
   if (!status) return [];
   const rows = [];
   const list = Array.isArray(status.warnings) ? status.warnings : [];
-  const last = new Map(list.map((w, i) => [w.kind, i]));
+  // the two repeating kinds of this mission only (the rows are the session's last few; Codex #23 impl round 1 P3)
+  const mid = status.mission?.mission_id;
+  const mine = (w) => !LATEST_ONLY.has(w.kind) || (mid != null && w.mission_id === mid);
+  const last = new Map(list.map((w, i) => [w, i]).filter(([w]) => mine(w)).map(([w, i]) => [w.kind, i]));
   const counts = status.warning_counts ?? {};
   list.forEach((w, i) => {
-    if (LATEST_ONLY.has(w.kind) && last.get(w.kind) !== i) return;
+    if (LATEST_ONLY.has(w.kind) && (!mine(w) || last.get(w.kind) !== i)) return;
     const f = WARN_TEXT[w.kind];
     rows.push({ key: w.kind, cls: "note", text: f ? f(w, counts[w.kind] ?? 1) : `경고: ${w.kind}` });
   });
@@ -498,16 +501,17 @@ function deadlineHandoffText(final) {
   if (final.reason !== "deadline" || !s || s.cause !== "deadline" || s.phase !== "return_home") return null;
   const field = "현장 복구 절차로 마칩니다";
   if (final.record_complete !== true) return `실행 기록이 불완전해 원격조종 인계 판단을 보류합니다 · ${field}`;
-  if (s.status !== "running" || !s.withdrawn) return `귀환이 진행 중인 상태로 끝나지 않았습니다 · ${field}`;
-  if (s.latched_in_mission) return `임무 중 비상 정지(래치)가 있었습니다 · ${field}`;
-  if (s.emergency_queued) return `운행 끝에 처리되지 않은 STOP/DISARM 이 있습니다 · ${field}`;
+  // every piece of evidence explicit (Codex #23 impl round 1 P2-1): a missing field is not a pass
+  if (s.status !== "running" || s.withdrawn !== true) return `귀환이 진행 중인 상태로 끝나지 않았습니다 · ${field}`;
+  if (s.latched_in_mission !== false) return `임무 중 비상 정지(래치)가 있었거나 확인되지 않습니다 · ${field}`;
+  if (s.emergency_queued !== false) return `운행 끝에 처리되지 않은 STOP/DISARM 이 있거나 확인되지 않습니다 · ${field}`;
   const unapproved = Array.isArray(final.inside_free_unapproved) ? final.inside_free_unapproved : [];
   if (!(unapproved.includes("loaded") && unapproved.includes("unloaded"))) {
     return `차체 안 비우기 승인이 있는 운행의 귀환 기한 종료 · 원격조종 보조 대상이 아니므로 ${field}`;
   }
   const ir = final.insert_record;
   const ready = final.closing === "confirmed" && final.claim_released === true && ir?.state === "closed"
-    && ir?.mission_id === s.mission_id;
+    && s.mission_id != null && ir?.mission_id != null && ir.mission_id === s.mission_id;
   if (!ready) return `귀환이 기한에 섰지만 종료 DISARM 확인·장치 해제·이 임무의 삽입 기록 닫힘이 확인되지 않아 ${field}`;
   const n = Number(final.stall_warnings ?? 0);
   return `귀환이 운행 기한까지 끝나지 않았습니다 (진척 경고 ${n}회) · 원격조종으로 귀환을 마치고 원격조종 보조 완주로 기록합니다`;

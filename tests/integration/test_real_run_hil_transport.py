@@ -370,14 +370,20 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     closed_record(state)
     run = Runner(mcu_model, out, duration_s=FULL_DURATION_S,
                  extra_args=[*args_for(state), "--layer-file-inside-free"], mode="default")
-    code = None
+    code, forced = None, False
+    # one outer limit for the answers and the process (Codex #23 impl round 1 P2-2): the run's own deadline counts
+    # from its session start (after the preparation), its closing then needs its seconds -- the test never signals the
+    # run before that; a forced end after it is a failure of its own
+    outer = time.monotonic() + FULL_DURATION_S + 180
     with session(run) as c, explained(run):
         start_s10(c, answer=False)
-        answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
+        answered = answer_until_ended(c, run, outer - time.monotonic())
         try:
-            code = run.finish(timeout=150)  # past the run's own deadline (Codex #23 plan r1 P2-4)
+            code = run.finish(timeout=max(1.0, outer - time.monotonic()))
         except subprocess.TimeoutExpired:
+            forced = True
             code = run.finish(signal.SIGTERM, timeout=30)
+    assert not forced, "the run did not end by itself within its own deadline and closing"
     rows = run.rows()
     cfg = events(rows, "inside_free_config")
     assert cfg == [{"t": "inside_free_config", "grid": False, "per_scan_gate": False, "keep_file": True}], cfg

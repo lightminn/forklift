@@ -32,7 +32,7 @@ def test_no_progress_is_a_warning_and_a_restart_on_the_real_core(phase):
     assert w[0][2]["phase"] == phase and w[0][2]["best_m"] == 5.0 and w[0][2]["remaining_m"] == 5.0
     assert w[0][2]["since_s"] == 10.0 and w[0][2]["stalled_s"] == pytest.approx(60.1)
     assert obstacle["progress"] == {"phase": phase, "best_m": 5.0, "since_s": 70.1}  # the watch from now
-    assert core.state.get("stop_need") is None  # no replan asked from the warning
+    assert core.stop_need is None and core.stop_replans_used == 0  # no replan asked from the warning
     core.permission(130.1, REAR, 0.0, 0.3, False, None)
     assert len(warns(calls, "progress_stalled")) == 1
     core.permission(130.2, REAR, 0.0, 0.3, False, None)  # another 60 s: a second warning with its own key
