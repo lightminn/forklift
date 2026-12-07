@@ -107,7 +107,7 @@ def test_the_same_branch_with_another_limiting_term_or_input_is_counted_apart():
         if k == "other":
             continue
         assert {"asked_mps", "allowed", "source", "bound", "commanded", "outstanding"} <= set(v), v
-        assert k.endswith(":" + v["source"]) and v["source"] in ("bound", "command", "output", "bound+command",
+        assert k.endswith(f":{v['source']}:over={v['over']}") and v["source"] in ("bound", "command", "output", "bound+command",
                                                                   "bound+output", "command+output",
                                                                   "bound+command+output", "none")
 
@@ -242,3 +242,20 @@ def test_a_submit_without_occupancy_is_told_apart():
     run_until(r, lambda rec: [e for e in r.events if e.get("t") == "blocked_replan"])
     out = [e for e in r.events if e.get("t") == "blocked_replan"][0]
     assert out["submits"][0]["states"] == "no_occupancy"
+
+
+def test_inputs_over_the_allowed_speed_split_one_source():
+    """Codex impl r2 P2: the same deciding question, branch, term and source -- the residual output setting the asked
+    speed -- with the bound once below and once above the allowed speed: once the output is gone, the first releases
+    and the second holds, so they are two slots."""
+    from forklift_core.live.real_loop import RealLoop
+
+    q_ = {"role": "measured_reading", "direction": 1, "asked_mps": 0.018, "allowed": 0.010,
+          "answer": {"branch": "slack_end", "limited_by": "end_ahead"}}
+
+    def diag(bound):
+        return {"speed": {"bound": bound, "directions": [1]}, "commanded": 0.0, "outstanding": {"1": 0.018}}
+    low, low_in = RealLoop._motion_hold_key(diag(0.008), q_)  # noqa: SLF001
+    high, high_in = RealLoop._motion_hold_key(diag(0.011), q_)  # noqa: SLF001
+    assert low_in["source"] == high_in["source"] == "output"
+    assert low != high and low_in["over"] == "output" and high_in["over"] == "bound+output"

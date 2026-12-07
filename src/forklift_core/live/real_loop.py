@@ -5312,11 +5312,7 @@ class RealLoop:
             return
         qs_, k_ = diag.get("questions") or [], diag.get("decided_by")
         q_ = qs_[k_] if k_ is not None and k_ < len(qs_) else {}
-        ans_ = q_.get("answer") or {}
-        inputs_ = self._motion_inputs(diag, q_)
-        # Codex impl r1 P2-2: the deciding question, its branch, the term that limited the answer and the input that
-        # set the asked speed -- one key each, so one cause per slot
-        key = f"{q_.get('role', 'none')}:{ans_.get('branch')}:{ans_.get('limited_by')}:{inputs_['source']}"
+        key, inputs_ = self._motion_hold_key(diag, q_)
         if mh is None:
             mh = self._mh = {"last_t": None, "held": 0, "released": 0, "by": {}}
         mh["held"] += 1
@@ -5348,11 +5344,22 @@ class RealLoop:
         self._emit(row)
         mh.update(last_t=float(t), held=0, released=0, by={})
 
+    @classmethod
+    def _motion_hold_key(cls, diag: dict, q_: dict) -> tuple[str, dict]:
+        """The ``by_limit`` slot of a held tick: the deciding question's role, its answer's branch and limiting term,
+        the input that set the asked speed (Codex impl r1 P2-2) and the inputs over the allowed speed -- what has to
+        go for the hold to release (Codex impl r2 P2) -- so one cause per slot. Returns (key, inputs)."""
+        ans_ = q_.get("answer") or {}
+        inputs_ = cls._motion_inputs(diag, q_)
+        return (f"{q_.get('role', 'none')}:{ans_.get('branch')}:{ans_.get('limited_by')}:{inputs_['source']}"
+                f":over={inputs_['over']}"), inputs_
+
     @staticmethod
     def _motion_inputs(diag: dict, q_: dict) -> dict:
         """The possible-motion inputs in the deciding question's direction -- the speed reading's bound (when that
         direction is one it may have), the command in effect, the loop's outstanding output -- and which of them the
-        asked speed equals (``source``, joined with ``+``; ``none`` when it is none of them, e.g. a driving request)."""
+        asked speed equals (``source``, joined with ``+``; ``none`` when it is none of them, e.g. a driving request) and
+        which of them are over the question's allowed speed (``over``)."""
         d_ = q_.get("direction")
         sp_ = diag.get("speed") or {}
         bound_ = float(sp_.get("bound") or 0.0) if d_ in (sp_.get("directions") or []) else 0.0
@@ -5363,7 +5370,11 @@ class RealLoop:
         a_ = q_.get("asked_mps")
         names = [] if a_ is None else [n for n, v in (("bound", bound_), ("command", cmd_), ("output", out_))
                                        if v > 0.0 and math.isclose(float(a_), v, rel_tol=1e-9, abs_tol=1e-12)]
-        return {"source": "+".join(names) or "none", "bound": bound_, "commanded": cmd_, "outstanding": out_}
+        al_ = q_.get("allowed")
+        over_ = [] if al_ is None else [n for n, v in (("bound", bound_), ("command", cmd_), ("output", out_))
+                                        if v > float(al_)]
+        return {"source": "+".join(names) or "none", "over": "+".join(over_) or "none", "bound": bound_,
+                "commanded": cmd_, "outstanding": out_}
 
     def _blocked_rows_tick(self) -> None:
         """D3: each closed blocked replan row once, as ``blocked_replan`` (its cells and every submit's lookup)."""

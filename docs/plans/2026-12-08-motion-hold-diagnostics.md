@@ -128,3 +128,6 @@ the fix with the lead.
   asked speed equals, each slot with its asked speed, answer and the three inputs; (3) a submit on another
   correction now records `not_comparable`. P3 left: the loop calls the cusp monitor hook again (it returns the same
   reference); a closed row in the tick the mission is collected stays only in the mission result.
+- Codex impl r2 (same thread, 9006cecd): r1 P2-1 and P2-3 resolved; P2-2 left in part -- one source can hide
+  whether the bound alone also stays over the allowed speed once the output is gone → the key also carries `over`,
+  the inputs above the deciding question's allowed speed (what has to go for the hold to release).
