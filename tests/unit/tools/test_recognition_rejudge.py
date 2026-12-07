@@ -532,6 +532,21 @@ def test_operate_reads_no_truth_and_plays_b_then_c_through_the_taped_relative_po
     # the shipped 13-cell list: one pair scored is not the row (Codex operate round 1 P2-2)
     part = R.score_operate(tmp_path / "a", res)
     assert not part["criteria"]["complete"] and not part["criteria"]["c_every_pair"] and part["missing"]
+    assert good["recognition_c_candidate"]["n_cells"] == 1
+    # the profile is part of the cell: the same pair at another width is not scored (Codex operate round 2 P2-1)
+    other = R.score_operate(tmp_path / "a", res, cells_file=cells, width=848)
+    assert other["pairs"] == [] and not other["criteria"]["complete"]
+    # an error past the limits: no candidate block (round 2 P3-1)
+    far_c = json.loads(json.dumps(res))
+    far_c["pairs"][0]["c"][0]["face_c"][0] += 0.03
+    got = R.score_operate(tmp_path / "a", far_c, cells_file=cells, width=640)
+    assert got["criteria"]["c_every_pair"] and not got["criteria"]["c_within"]
+    assert got["recognition_c_candidate"] is None
+    # a changed capture record after operate: the score refuses (round 2 P3-2)
+    stale = json.loads(json.dumps(res))
+    stale["captures_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="not the ones"):
+        R.score_operate(tmp_path / "a", stale, cells_file=cells, width=640)
     # a C the live path refuses (blocked, outside the range, a vote warning) does not pass the score
     for patch in ({"blocked": 1}, {"range_check": "outside_recognition_range"}, {"flags": ["c_low_votes"]}):
         worse = json.loads(json.dumps(res))
@@ -549,6 +564,10 @@ def test_operate_without_the_relative_pose_skips_c_and_a_single_counts_registrab
     _pair_capture(root, "toy_0p80m_front_C_640", n=15, truth=None,
                   pair={"id": "f", "role": "C", "b_label": "toy_1p50m_front_B", "t_b_from_c": None})
     _pair_capture(root, "wall_shelf_1p00m_640", n=3, pair=None, truth=None)
+    # a single keeps every recorded frame, gaps and all (round 2 P2-2)
+    meta = json.loads((root / "wall_shelf_1p00m_640" / "capture.json").read_text())
+    meta["frames"][2]["number"] += 5
+    (root / "wall_shelf_1p00m_640" / "capture.json").write_text(json.dumps(meta))
     res = R.operate(root, tmp_path / "o")
     assert res["pairs"][0]["c_skipped"] == "no_relative_pose"
     assert res["singles"] == [{"capture": "wall_shelf_1p00m_640", "frames": 3, "registrable_per_frame": [1, 1, 1],

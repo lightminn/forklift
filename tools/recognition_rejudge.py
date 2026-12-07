@@ -670,12 +670,14 @@ def consecutive_window(rows: list, n: int) -> list:
 
 
 def _scenes(folder: Path, meta: dict, n: int | None) -> list:
+    """``n`` consecutive frames (a B / C window), or every recorded frame (``None``: a single, any gaps kept)."""
     from PIL import Image
 
     rows = list(meta.get("frames") or [{"file": p.name} for p in sorted(folder.glob("z16_*.png"))])
-    rows = consecutive_window(rows, len(rows) if n is None else n)
-    if not rows:
-        raise ValueError(f"{folder.name}: no {n} consecutive frames")
+    if n is not None:
+        rows = consecutive_window(rows, n)
+        if not rows:
+            raise ValueError(f"{folder.name}: no {n} consecutive frames")
     out = []
     for p in (folder / r["file"] for r in rows):
         scene, why = scene_input(meta, np.asarray(Image.open(p)))
@@ -752,12 +754,20 @@ def _capture_dirs(data: Path) -> dict:
     return {p.parent.name: json.loads(p.read_text()) for p in sorted(Path(data).glob("*/capture.json"))}
 
 
+def captures_sha256(data: Path) -> str:
+    """One hash over every capture record in ``data`` (names and bytes): what operate read, what the score reads."""
+    import hashlib
+
+    data = Path(data)
+    return hashlib.sha256("".join(
+        f"{p.parent.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}\n"
+        for p in sorted(data.glob("*/capture.json"))).encode()).hexdigest()
+
+
 def operate(data: Path, out: Path, *, measurements: Path | None = None, config: Path | None = None,
             eval_read: bool = False) -> dict:
     """``operate.json`` in ``out``: every pair and single of the captures in ``data``. ``eval_read``: the eval band
     -- a read record is left in ``out`` and a second read there is refused (design 7)."""
-    import hashlib
-
     import yaml
 
     from forklift_core.perception.bundled_recognition import load_recognition_config
@@ -787,9 +797,7 @@ def operate(data: Path, out: Path, *, measurements: Path | None = None, config: 
             pairs.append({"pair": pair["id"], **operate_pair(data / b_name, data / name, spec, cfg)})
     result = {"data": str(data), "spec_provisional": list(spec.provisional),
               "c_search_half": [float(cfg["decision"]["c_search_half_m"]), float(cfg["decision"]["c_search_half_deg"])],
-              "captures_sha256": hashlib.sha256("".join(
-                  f"{n}:{hashlib.sha256((data / n / 'capture.json').read_bytes()).hexdigest()}\n"
-                  for n in caps).encode()).hexdigest(),
+              "captures_sha256": captures_sha256(data),
               "pairs": pairs, "singles": singles}
     (out / OPERATE_FILE).write_text(json.dumps(result, indent=1) + "\n")
     if eval_read:
@@ -812,15 +820,24 @@ def _err_in_truth_frame(face, truth: dict) -> dict:
 C_WARNINGS = ("c_unconfirmed", "c_low_votes", "c_spread_wide", "frames_short")  # design 5's vote / spread rules
 
 
-def expected_cells(cells_file: Path | None, width: int) -> tuple[set, set]:
-    """(pair ids, single capture names) the cell list asks for at this width -- design 6 counts every one."""
+ROW0_FRAMES = 30  # design 7: one pass, 30 frames
+
+
+def expected_cells(cells_file: Path | None, width: int) -> tuple[dict, set]:
+    """({pair id: (B capture, C capture)}, single capture names) the cell list asks for at this profile width --
+    design 6 counts every one."""
     import yaml
 
     from tools.capture_d435i_noise import load_cell_list
 
     cells, _ = load_cell_list(yaml.safe_load((cells_file or REPO / "config/real/bundled_pallet_capture_cells.yaml")
                                              .read_text()))
-    pairs = {c["pair_id"] for c in cells if c.get("pair_id") is not None}
+    pairs: dict = {}
+    for c in cells:
+        if c.get("pair_id") is not None:
+            b, cc = pairs.get(c["pair_id"], (None, None))
+            name = f"{c['label']}_{width}"
+            pairs[c["pair_id"]] = (name, cc) if c["role"] == "B" else (b, name)
     singles = {f"{c['label']}_{width}" for c in cells if c.get("pair_id") is None}
     return pairs, singles
 
@@ -832,11 +849,14 @@ def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, w
     from forklift_core.perception import bundled_decision as bd
 
     caps = _capture_dirs(data)
-    if result.get("data") is not None and Path(result["data"]).resolve() != Path(data).resolve():
-        print(f"warning: operate.json was made from {result['data']}, scored against {data}")
+    if captures_sha256(data) != result.get("captures_sha256"):
+        raise ValueError(f"{data}: the capture records are not the ones operate.json was made from")
     want_pairs, want_singles = expected_cells(cells_file, width)
+    wanted = {names: pid for pid, names in want_pairs.items()}
     rows, errors = [], []
     for p in result["pairs"]:
+        if (p.get("b_capture"), p.get("c_capture")) not in wanted:
+            continue  # another profile or a pair the cell list does not ask for
         row = {"pair": p["pair"], "b_status": p.get("b", {}).get("status"), "skipped": p.get("skipped")}
         rows.append(row)
         if "b" not in p:
@@ -869,10 +889,10 @@ def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, w
                        and bool(row["b_covering_registrable"]) and row["b_false"] == 0)
         row["ok_c"] = bool(row["c"]) and all(not g["refused"] and "error" in g for g in row["c"])
     singles = [{"capture": s["capture"], "frames_with_registrable": s["frames_with_registrable"],
-                "frames": s["frames"]} for s in result["singles"]]
+                "frames": s["frames"]} for s in result["singles"] if s["capture"] in want_singles]
     seen_pairs = {r["pair"] for r in rows}
-    seen_singles = {s["capture"] for s in singles}
-    missing = sorted(want_pairs - seen_pairs) + sorted(want_singles - seen_singles)
+    seen_singles = {s["capture"] for s in singles if s["frames"] >= ROW0_FRAMES}
+    missing = sorted(set(want_pairs) - seen_pairs) + sorted(want_singles - seen_singles)
     worst = {k: max((abs(e[k]) for e in errors), default=None) for k in ("lateral_m", "along_m", "yaw_deg")}
     by_pair = {r["pair"]: r for r in rows}
     c_every = not missing and all(by_pair[p].get("ok_c") for p in want_pairs)
@@ -883,10 +903,10 @@ def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, w
                 "c_every_pair": c_every,
                 "c_within": c_every and all(worst[k] is not None and worst[k] <= C_LIMITS[k] for k in C_LIMITS)}
     block = None
-    if c_every:
+    if criteria["c_within"]:
         block = {"lateral_m": round(worst["lateral_m"] + TAPE_POS_M, 6),
                  "along_m": round(worst["along_m"] + TAPE_POS_M, 6),
-                 "yaw_rad": round(math.radians(worst["yaw_deg"] + TAPE_YAW_DEG), 6), "n_cells": len(errors),
+                 "yaw_rad": round(math.radians(worst["yaw_deg"] + TAPE_YAW_DEG), 6), "n_cells": len(want_pairs),
                  "cells_hash": result.get("captures_sha256")}
     return {"pairs": rows, "singles": singles, "missing": missing, "c_max": worst, "criteria": criteria,
             "recognition_c_candidate": block}
