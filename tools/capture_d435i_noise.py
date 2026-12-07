@@ -29,10 +29,15 @@ opens and warms up once per profile; each cell is taken after Enter and saved as
       --mount-xyz X Y Z --mount-rpy R P Y --profile 848x480 --profile 1280x720 --warmup-s 60
 
 The cell file is a plain list, or ``{recognition_range, cells}`` for B-C pairs (P8b design 5-7): a pair is two cells
-with one ``pair_id``, ``role: B`` then ``role: C`` nearer, the pallet left where it is while the truck moves. The B
-cell's capture records the recognition range fixed before the pallet was placed (the file's head, at that cell's
-nominal distance); the C cell's records ``T_B<-C``, the truck's C pose in its B pose frame by floor tape, typed at a
-second prompt -- never computed from the typed truths, which the operate path does not read.
+with one ``pair_id``, ``role: B`` then right after it ``role: C`` nearer, the pallet left where it is while the truck
+moves; pairs need the mount (``--mount-xyz/--mount-rpy``). The B cell's capture records the recognition range fixed
+before the pallet was placed (the file's head, at that cell's nominal distance); the C cell's records ``T_B<-C``, the
+truck's C pose in its B pose frame -- both poses the floor projection of the base_link origin, by floor tape -- typed
+at a second prompt and never computed from the typed truths, which the operate path does not read.
+
+Range contract for the operate path (Codex cells round 1 P2-1): ``lens_forward`` is the floor point ``distance_m``
+ahead of the lens through the measured mount, i.e. the nominal pallet FRONT; ``judge_b`` compares the pallet CENTRE,
+so the operate path adds half the spec's deck depth along that lens-forward direction before judging.
 """
 
 import argparse
@@ -190,7 +195,9 @@ def _check_pairs(cells, head) -> None:
     every B distance."""
     open_b: dict = {}
     done = set()
+    prev = None
     for cell in cells:
+        last, prev = prev, cell
         pid, role = cell.get("pair_id"), cell.get("role")
         if pid is None and role is None:
             continue
@@ -207,8 +214,8 @@ def _check_pairs(cells, head) -> None:
             open_b[pid] = cell
             continue
         b = open_b.pop(pid, None)
-        if b is None:
-            raise ValueError(f"pair: the C cell {name!r} comes before (or without) its B cell")
+        if b is None or last is not b:
+            raise ValueError(f"pair: the C cell {name!r} must come right after its B cell (the pallet stays put)")
         if not cell["distance_m"] < b["distance_m"]:
             raise ValueError(f"pair: the C cell {name!r} must be nearer than its B cell")
         done.add(pid)
@@ -225,6 +232,9 @@ def check_cells(cells, *, width: int, height: int, distance_method: str, mount, 
     """Every cell is checked before the first frame, so a typo does not stop the session halfway."""
     if not isinstance(cells, list) or not cells:
         raise ValueError("the cell list must be a non-empty list")
+    if mount is None and any(isinstance(c, dict) and c.get("role") is not None for c in cells):
+        raise ValueError("pair: B-C pairs need the mount (--mount-xyz / --mount-rpy) -- the range and T_B<-C are "
+                         "in base_link")
     if head is not None:
         _check_range(head)
     seen = set()
@@ -262,8 +272,15 @@ def _cell_setup(cell: dict, distance_method: str, mount, head=None, b_label: str
 _UNSET = object()
 
 
+def _expected_pair(cell: dict, head) -> tuple:
+    """(pair id, role, recognition range) a capture of this cell records."""
+    setup = _cell_setup(cell, "", None, head)
+    pair = setup.get("pair") or {}
+    return pair.get("id"), pair.get("role"), setup.get("recognition_range")
+
+
 def pending_cells(cells, out_root, width: int, *, height: int | None = None, frames: int | None = None,
-                  mount=_UNSET, distance_method: str | None = None) -> list[dict]:
+                  mount=_UNSET, distance_method: str | None = None, head=_UNSET) -> list[dict]:
     """The cells not yet saved at this width (a finished cell is a folder with its capture.json). A finished cell
     saved with other settings (height, frame count, mount, distance method -- whichever are given) is an error, not
     a skip: a rerun with new settings goes to another ``--out``."""
@@ -280,6 +297,10 @@ def pending_cells(cells, out_root, width: int, *, height: int | None = None, fra
         differ = [k for k, v in asked.items() if v is not None and saved[k] != v]
         if mount is not _UNSET and meta["setup"].get("mount") != mount:
             differ.append("mount")
+        if head is not _UNSET:  # a pair's saved half must be this list's (Codex cells round 1 P2-3)
+            pair = meta["setup"].get("pair") or {}
+            if (pair.get("id"), pair.get("role"), meta["setup"].get("recognition_range")) != _expected_pair(c, head):
+                differ.append("pair")
         if differ:
             clash.append(f"{path.parent.name} ({', '.join(differ)})")
     if clash:
@@ -319,24 +340,31 @@ def run_cells(cells, grab, out_root, device: dict, *, frames: int, distance_meth
     b_labels = {c["pair_id"]: c["label"] for c in cells if c.get("role") == "B"}
     out_root = Path(out_root)
     todo = pending_cells(cells, out_root, stream["width"], height=stream["height"], frames=frames, mount=mount,
-                         distance_method=distance_method)
+                         distance_method=distance_method, head=head)
     saved = []
     for i, cell in enumerate(todo, 1):
+        if cell.get("role") == "C" and not any(t.get("pair_id") == cell["pair_id"] for t in todo[:i - 1]):
+            print(f"resuming pair {cell['pair_id']!r} at its C cell: only if the pallet and the B pose mark are as "
+                  "they were at its B capture", flush=True)
         if cell.get("truth") is not None:
             keep = "Enter for the listed one"
         elif cell["surface"] == "pallet_front":
             keep = "Enter = no truth (a pallet capture without truth or ROI is left out of the rejudge)"
         else:
             keep = "Enter for none (no pallet)"
-        msg = (f"[{i}/{len(todo)}] {cell['label']}: {cell['surface']} at {cell['distance_m']} m -- "
+        where = {"B": " [pair B: mark the base_link origin on the floor]",
+                 "C": " [pair C: pallet NOT moved, truck only]"}.get(cell.get("role"), "")
+        notes = f" ({cell['notes']})" if cell.get("notes") else ""
+        msg = (f"[{i}/{len(todo)}] {cell['label']}{notes}{where}: {cell['surface']} at {cell['distance_m']} m -- "
                f"type the measured pose 'x y yaw' (m m deg) or {keep}, then capture")
         truth = _ask_pose(prompt, msg)
         setup = _cell_setup(cell, distance_method, mount, head, b_labels.get(cell.get("pair_id")))
         if truth is not None:
             setup["truth"] = truth
         if cell.get("role") == "C":
-            rel = _ask_pose(prompt, f"  {cell['label']}: the truck's C pose in its B pose ({setup['pair']['b_label']}) "
-                                    "by floor tape, 'x y yaw' (m m deg, x forward, y left), or Enter if not taped")
+            rel = _ask_pose(prompt, f"  {cell['label']}: the truck's C pose in its B pose ({setup['pair']['b_label']}),"
+                                    " base_link origin's floor point, by floor tape, 'x y yaw' (m m deg, x forward,"
+                                    " y left), or Enter if not taped")
             setup["pair"]["t_b_from_c"] = rel
             if rel is None:
                 print(f"warning: {cell['label']}: no B-C relative pose recorded; the operate path cannot judge "
@@ -488,7 +516,7 @@ def capture_cells(args) -> None:
         check_cells(cells, width=w, height=h, distance_method=args.distance_method, mount=_mount(args), head=head)
     for w, h in profiles:
         if not pending_cells(cells, args.out, w, height=h, frames=args.frames, mount=_mount(args),
-                             distance_method=args.distance_method):
+                             distance_method=args.distance_method, head=head):
             print(f"profile {w}x{h}: every cell already saved", flush=True)
             continue
         print(f"profile {w}x{h}: warming up {args.warmup_s:.0f} s", flush=True)

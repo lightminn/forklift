@@ -415,6 +415,11 @@ def test_the_pair_rules_are_checked_before_any_frame():
         check([PAIR[0]])  # a B without its C
     with pytest.raises(ValueError, match="pair"):
         check([PAIR[1], PAIR[0]])  # C listed before its B
+    single = {"label": "wall_x", "distance_m": 1.0, "surface": "shelf"}
+    with pytest.raises(ValueError, match="right after"):
+        check([PAIR[0], single, PAIR[1]])  # another cell between: the pallet may have been moved
+    with pytest.raises(ValueError, match="mount"):
+        cap.check_cells(PAIR, width=640, height=480, distance_method="tape", mount=None, head=HEAD)
     with pytest.raises(ValueError, match="pair"):
         check([PAIR[0], {**PAIR[1], "distance_m": 1.6}])  # C not nearer than B
     with pytest.raises(ValueError, match="pair"):
@@ -427,6 +432,25 @@ def test_the_pair_rules_are_checked_before_any_frame():
         check(PAIR, head={**HEAD, "b_distances_m": [2.0]})  # no range for this B distance
     with pytest.raises(ValueError, match="recognition_range"):
         check(PAIR, head={**HEAD, "half_width_m": -1})
+
+
+def test_a_rerun_resumes_a_pair_at_c_only_on_a_matching_saved_b(tmp_path, capsys):
+    # B saved by this list, C not yet: resume at C with a reminder
+    setup_b = cap._cell_setup(PAIR[0], "tape", MOUNT, HEAD)  # noqa: SLF001
+    cap.write_capture(tmp_path / "toy_1p50m_front_B_640", _rgb_frames(1), DEVICE, setup_b, warmup_s=0.0)
+    todo = cap.pending_cells(PAIR, tmp_path, 640, height=480, frames=1, mount=MOUNT, distance_method="tape",
+                             head=HEAD)
+    assert [c["label"] for c in todo] == ["toy_0p80m_front_C"]
+    answers = iter(["", "0.7 0 0"])
+    cap.run_cells(PAIR, _rgb_frames, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT, warmup_s=0.0,
+                  prompt=lambda _: next(answers), head=HEAD)
+    assert "resuming pair 'f'" in capsys.readouterr().out
+    # a saved B without the pair fields (an older list) is not taken as this pair's half
+    other = tmp_path / "o"
+    plain = cap._cell_setup({k: v for k, v in PAIR[0].items() if k not in ("pair_id", "role")}, "tape", MOUNT)  # noqa: SLF001
+    cap.write_capture(other / "toy_1p50m_front_B_640", _rgb_frames(1), DEVICE, plain, warmup_s=0.0)
+    with pytest.raises(ValueError, match="pair"):
+        cap.pending_cells(PAIR, other, 640, height=480, frames=1, mount=MOUNT, distance_method="tape", head=HEAD)
 
 
 def test_the_old_plain_list_still_loads():

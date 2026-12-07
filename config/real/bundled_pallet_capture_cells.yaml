@@ -13,12 +13,14 @@
 # the face's yaw, the same frame as --mount-xyz. Negatives have no truth.
 #
 # A pair: place the pallet, take the B cell, then drive the truck nearer WITHOUT touching the pallet and take the C
-# cell. Mark the truck's B pose on the floor before moving (e.g. tape at both rear wheels); at the C cell's second
-# prompt type the truck's C pose in that B pose frame, 'x y yaw' (straight ahead 0.7 m = '0.70 0 0'). That relative
-# pose is what the operate judgement reads (never the typed truths).
+# cell right after. Before moving, mark the floor point under the base_link origin and the truck's heading (a tape
+# line along the body); at the C cell's second prompt type the truck's C pose in that B pose frame, the same base_link
+# point, 'x y yaw' (straight ahead 0.7 m = '0.70 0 0'). That relative pose is what the operate judgement reads (never
+# the typed truths). Pairs need --mount-xyz / --mount-rpy.
 #
-# recognition_range: fixed before any pallet is placed, once per nominal B distance (design 5): centred on the floor
-# point distance_m ahead of the lens through the measured mount, half width 0.15 m and 15 deg.
+# recognition_range: fixed before any pallet is placed, once per nominal B distance (design 5): the floor point
+# distance_m ahead of the lens through the measured mount is the nominal pallet FRONT; the operate path adds half the
+# spec's deck depth along that direction (judge_b compares the pallet centre); half width 0.15 m and 15 deg.
 recognition_range:
   centre: lens_forward
   half_width_m: 0.15
