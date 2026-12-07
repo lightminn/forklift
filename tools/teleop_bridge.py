@@ -787,6 +787,36 @@ class Bridge:
 
 
 RECORD_SCHEMA = "teleop_bridge_record/1"
+
+
+def start_kernels() -> dict:
+    """The obstacle and permission kernels for this session (2026-12-07, Jetson): numba when installed (warmed up
+    now, before the loop), else the reference kept; the record header's ``kernels``. ``cache`` is the on-disk
+    state before the warm-up (kernels.cache_state)."""
+    from forklift_core import kernels
+
+    cache = kernels.cache_state() if kernels.find_numba() else None
+    mode = kernels.prefer_compiled()
+    warm = kernels.warm_up()
+    version = None
+    if mode == "numba":
+        import numba
+
+        version = numba.__version__
+    return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache}
+
+
+def kernel_note(head: dict) -> str | None:
+    """The console's start line about the kernels: a slow kernel always, a compile at start when it happened
+    (a new deploy drops the cache), nothing on a warm start."""
+    if head["mode"] != "numba":
+        return (f"느린 커널({head['mode']}) — numba 없음: 새 snapshot 마다 허가 계산이 길어 무장 중 loop_slow 가 날 수 "
+                "있음 · perf extra(numba) 설치 권장")
+    cache = head.get("cache") or {}
+    if cache.get("fresh", 0) < cache.get("modules", 0):
+        return (f"커널 numba {head['numba']} · 시작 때 컴파일 {head['warm_up_s']:.1f} s(캐시 없음 또는 새 배포로 "
+                "무효) — 다음 시작부터 짧음")
+    return None
 VEHICLE_YAML = REPO / "config" / "real" / "vehicle.yaml"
 BRIDGE_PARAMS_YAML = REPO / "config" / "real" / "teleop_bridge.yaml"
 SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
@@ -1304,6 +1334,9 @@ def _main(argv, stop_asked: dict) -> int:
             return 2
     else:
         teleop_head = None
+    kernel_head = start_kernels()  # before the record and the loop: a compile never lands in a cycle
+    print(f"kernels: {kernel_head['mode']} (warm-up {kernel_head['warm_up_s']:.1f} s, cache {kernel_head['cache']})",
+          file=sys.stderr)
     if args.record:
         try:
             sink = open(args.record, "x", encoding="utf-8")  # noqa: SIM115 -- a new record per run (design 3)
@@ -1320,7 +1353,7 @@ def _main(argv, stop_asked: dict) -> int:
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
-                        "teleop": teleop_head,
+                        "teleop": teleop_head, "kernels": kernel_head,
                         # what the start took for granted: nothing stated by the operator (2026-12-07)
                         "start": {"operator_statement": None, "assumed": list(rt.START_GUIDANCE),
                                   "recovery_record": recovery_head},
@@ -1402,6 +1435,9 @@ def _main(argv, stop_asked: dict) -> int:
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded)
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
+        knote = kernel_note(kernel_head)
+        if knote is not None:
+            bridge.start_notes.append(knote)  # a slow kernel, or a compile at start (the record header has the rest)
         before = loaded.hashes  # the bytes the scan permit and the bridge parsed
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
