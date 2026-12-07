@@ -67,11 +67,42 @@ def test_a_closed_opening_reads_the_same_blocked_counts(plate, x):
         assert any("opening_blocked" in c.reasons for c in cands), [c.reasons for c in cands]
 
 
-def test_a_bar_at_the_blades_height_reads_the_same():
+@pytest.mark.parametrize("depth_in, size, z", [(0.17, (0.02, 0.015), 0.030), (0.10, (0.055, 0.010), 0.040)])
+def test_a_dense_block_refused_by_the_cluster_alone_reads_the_same(depth_in, size, z):
+    # Codex implementation round 2 P2-4: C after a verified B, a small bar in the right blade's lane whose opening
+    # share and lane shares stay under their limits -- only the 2 x 2 cm cluster closes the gate
     from tools.bundled_scenes import INTRINSICS_848
-    boxes = _stand_boxes(setback=0.0125, x=0.8) + [R.Box((0.8 + 0.175, -0.095, 0.040), (0.01, 0.055, 0.010))]
+    x = 1.0
+    boxes = _stand_boxes(setback=0.0125, x=x) + [R.Box((x + depth_in, -0.095, z), (0.01, *size))]
     scene = R.render(boxes, camera=CAM, noise_k=NOISE_K, noise_seed=2, min_range_m=0.28, intrinsics=INTRINSICS_848)
-    _check(scene, "C")
+    p = br.BundledParams()
+    (c,) = [c for c in _check(scene, "C") if c.evidence is not None and abs(c.face_centre_xy[0] - x) < 0.03]
+    ops = c.evidence["openings"]
+    assert all(o["blocked"] <= p.opening_blocked_max for o in ops)
+    assert all(b <= p.lane_blocked_max * u for o in ops for _, u, b, *_ in o["lane"])
+    assert max(o["blocked_cluster"] for o in ops) >= p.lane_blocked_cluster
+    assert "opening_blocked" in c.reasons and br.registration_blocked(c.evidence, p)
+
+
+def test_the_on_path_computes_expected_returns_on_fewer_rays(monkeypatch):
+    # the switch really takes the subset inside bundled_evidence, not only in evidence_ray_mask
+    scene = _scene(_spec(), face_x=0.8, seed=1)
+    spec = _spec()
+    (c,) = [c for c in br.bundled_candidates(scene, spec, stage="C", b_openings_through=True)
+            if c.evidence is not None and abs(c.face_centre_xy[0] - 0.8) < 0.02]
+    rays, cam = pixel_rays(scene), camera_xyz(scene)
+    sizes, real = [], br.expected_returns
+
+    def spy(origin, dirs, *a, **k):
+        sizes.append(len(dirs))
+        return real(origin, dirs, *a, **k)
+
+    monkeypatch.setattr(br, "expected_returns", spy)
+    br.bundled_evidence(scene.depth_m, rays, cam, c.fit, spec)
+    full = list(sizes)
+    sizes.clear()
+    br.bundled_evidence(scene.depth_m, rays, cam, c.fit, spec, ON)
+    assert full == [rays.size // 3] * 3 and len(sizes) == 3 and max(sizes) < rays.size // 3 // 4
 
 
 @pytest.mark.parametrize("field, value", [

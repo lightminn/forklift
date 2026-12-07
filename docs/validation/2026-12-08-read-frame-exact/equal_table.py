@@ -3,8 +3,10 @@
 (or the evidence ray subset off / on) can be compared read by read.
 
 Each read logs the sha256 of ``pickle.dumps(FrameRead)``, of ``pickle.dumps`` of its candidates (fits and evidence
-dicts) and its time. ``off`` runs the tree as it is; ``on`` sets ``BundledParams.evidence_ray_subset`` on every read
-(refused by a tree without the field).
+dicts), the switch it ran with and its time. ``off`` sets ``BundledParams.evidence_ray_subset`` false on every read
+(a tree without the field runs as it is), ``on`` true (refused by a tree without the field). The output records the
+tree (``TREE_REV`` from the environment), the variant and the BLAS thread variables; ``compare`` refuses two runs of
+the same tree and variant, a key read zero times on either side and a capture ``run_capture`` skipped.
 
 Modes: ``offline DATA`` (``decision_offline.run_capture``, levelled 2026-10-16 captures), ``operate DATA``
 (``recognition_rejudge operate``), ``synthetic`` (the synthetic DEV band of ``tools/bundled_scenes``, every case,
@@ -38,7 +40,8 @@ def install(variant, log):
     from forklift_core.perception import bundled_decision as bd
     from forklift_core.perception.bundled_recognition import BundledParams
 
-    if variant == "on" and "evidence_ray_subset" not in {f.name for f in dataclasses.fields(BundledParams)}:
+    has = "evidence_ray_subset" in {f.name for f in dataclasses.fields(BundledParams)}
+    if variant == "on" and not has:
         raise SystemExit("this tree has no evidence_ray_subset")
     real_read, real_cands = bd.read_frame, bd.bundled_candidates
     last = {}
@@ -49,12 +52,14 @@ def install(variant, log):
         return out
 
     def read_frame(scene, *a, **k):
-        if variant == "on":
-            k = dict(k, params=dataclasses.replace(k.get("params") or BundledParams(), evidence_ray_subset=True))
+        if has:
+            k = dict(k, params=dataclasses.replace(k.get("params") or BundledParams(),
+                                                   evidence_ray_subset=variant == "on"))
         t = time.perf_counter()
         r = real_read(scene, *a, **k)
         log.append({"stage": k.get("stage"), "width": int(scene.intrinsics.width), "s": time.perf_counter() - t,
-                    "frame": _sha(r), "cands": last.pop("c")})
+                    "frame": _sha(r), "cands": last.pop("c"),
+                    "subset": bool(k["params"].evidence_ray_subset) if has else None})
         return r
 
     bd.read_frame, bd.bundled_candidates = read_frame, cands
@@ -66,8 +71,8 @@ def offline_task(task):
     root, name, meas, variant = task
     log = []
     install(variant, log)
-    DO.run_capture((root, name, meas))
-    return {"key": name, "reads": log}
+    out = DO.run_capture((root, name, meas))
+    return {"key": name, "reads": log, "skipped": out.get("skipped")}
 
 
 def operate_task(task):
@@ -99,6 +104,20 @@ def synthetic_task(task):
 
 def compare(a_path, b_path) -> int:
     a, b = (json.loads(Path(p).read_text()) for p in (a_path, b_path))
+    print("A", a.get("tree"), a.get("variant"), a.get("blas"), "| B", b.get("tree"), b.get("variant"), b.get("blas"))
+    if (a.get("tree"), a.get("variant")) == (b.get("tree"), b.get("variant")):
+        print("SAME RUN TWICE")
+        return 1
+    bad = [(side, r["key"]) for side, run in (("A", a), ("B", b)) for r in run["results"]
+           if not r["reads"] or r.get("skipped")]
+    if bad:
+        print("EMPTY OR SKIPPED", bad)
+        return 1
+    for side, run in (("A", a), ("B", b)):
+        want = {"on": True, "off": False}[run["variant"]]
+        if any(x["subset"] not in (want, None) for r in run["results"] for x in r["reads"]):
+            print("SWITCH NOT AS ASKED", side)
+            return 1
     ra = {r["key"]: r["reads"] for r in a["results"]}
     rb = {r["key"]: r["reads"] for r in b["results"]}
     if ra.keys() != rb.keys():
@@ -150,7 +169,12 @@ def main(argv=None) -> int:
         fn = synthetic_task
     with multiprocessing.Pool(a.jobs) as pool:
         got = pool.map(fn, tasks, chunksize=1)
-    a.json.write_text(json.dumps({"mode": a.mode, "data": str(a.data), "variant": a.variant, "results": got}))
+    import os
+
+    a.json.write_text(json.dumps({"mode": a.mode, "data": str(a.data), "variant": a.variant,
+                                  "tree": os.environ.get("TREE_REV", str(Path.cwd())),
+                                  "blas": {v: os.environ.get(v) for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")},
+                                  "results": got}))
     print(a.mode, a.variant, sum(len(g["reads"]) for g in got), "reads")
     return 0
 

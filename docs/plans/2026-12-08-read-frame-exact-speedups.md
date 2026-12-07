@@ -45,7 +45,7 @@
   - 상자 yaw 로의 회전 `d @ rot` 은 main 이 상자마다 하는 것과 같은 식이다. 같은 전체 배열에서 한 번 계산해 행을 고른다. 그래서 행렬곱이 다른 행 수로 도는 일이 없다.
   - 그 뒤 `_slab`·`expected_returns` 의 계산은 원소별(IEEE 사칙연산·fmin/fmax·비교)이다.
 - 이 설계는 새 스레드 P2-1 을 반영한 것이다. 처음 안은 모든 `@` 를 원소 연산으로 바꿨는데, 그러면 꺼짐까지 main 과 ULP 단위로 달라졌다. Codex 가 경계 반례에서 `material_fill` 1.0 → 0.0, C `c_result` → `c_unresolved` 를 재현했다.
-- 예외·경고도 main 과 같다. 모든 광선에서 도는 부분(예: bin 정수 변환)은 그대로이고, 줄인 `expected_returns` 는 errstate 안에서만 나눈다(새 스레드 P2-4).
+- 같다고 주장하는 것은 **출력**(증거 dict, 후보, `FrameRead`)이다. 경고는 다를 수 있다. 집계 밖 광선은 켜짐에서 기대 반환이 inf 라 `margin` 을 0 으로 계산하는데, main 은 그 광선의 실제 값으로 계산한다. 방향 z 가 10⁻¹⁶⁰ 같은 퇴화 광선이면 main 만 overflow 경고를 낸다(Codex 구현 2회차 P2-1). 실차 경로(`live/`·`perception/`)는 경고를 오류로 바꾸지 않으므로(2026-12-08 grep) 동작은 같다. 모든 광선에서 도는 부분(bin 정수 변환 등)의 경고는 그대로다.
 
 ### 2.2 oversize 윤곽 (`_outline`) 공유
 
@@ -72,11 +72,12 @@
 - `bundled_evidence` 켬·끔 dict 동일, 그리고 `bundled_candidates`(main 경로)가 낸 dict 와 동일. 대상 장면:
   - 정면·yaw·면 b
   - **C 거리 0.8 m** 막힘 판 30/60/120/170 mm(검증된 B 인계 뒤 `opening_blocked` 가 실제로 나는지 확인)와 B 1.5 m 판
-  - C 0.8 m 날 높이 막대
+  - C 1.0 m 에서 개구·차선 비율은 문턱 아래이고 2 × 2 cm 밀집 묶음만으로 막히는 막대 두 가지(`registration_blocked` 참, Codex 구현 2회차 P2-4)
   - 카메라가 모형 상자 안
   - 로더가 허용하는 띠 값: `deck_band_hi_m` −0.20, `deck_band_lo_m`·`leg_band_lo_m`·`opening_margin_m` 음수, 넓은 `exterior_out_m`·`lane_half_m`
   - 홀수 행·열 크기 영상
   - NaN·0 깊이
+  - 켜짐이 실제로 `bundled_evidence` 안에서 적은 광선으로 `expected_returns` 를 부르는지(Codex 구현 2회차 P2-2)
   - (`tests/unit/perception/test_evidence_ray_subset.py`)
 - `_outlines` 가 옛 `_outline`(시험 안에 둔 사본)과 같은 튜플을 내는지: 2 m 넘는 받침의 oversize, 없는 중심, 반복 중심.
 - `read_frame` 의 `FrameRead` 켬·끔 피클 동일: 팔레트 + 뒤의 넓은 받침(oversize) 장면.
@@ -86,7 +87,8 @@
 - 셋을 비교한다: main(242d1f229), 새 트리 꺼짐, 새 트리 켬.
 - 도구: `docs/validation/2026-12-08-read-frame-exact/equal_table.py`.
   - 읽기마다 `FrameRead` 피클과 후보 목록 피클(맞춤·증거 dict 포함)의 sha256 을 남긴다.
-  - `compare` 는 키·읽기 수가 다르거나, 읽기가 0 이거나, 해시 하나라도 다르면 실패한다.
+  - `off`·`on` 은 스위치를 매 읽기에 명시해 넣고 읽기마다 기록한다. 결과에는 트리(`TREE_REV`)·변형·BLAS 변수가 남는다.
+  - `compare` 는 다음 경우에 실패한다: 같은 트리·변형 두 번, 키·읽기 수 불일치, 읽기 0 인 키나 `run_capture` 가 건너뛴 캡처, 요청과 다른 스위치, 해시 하나라도 다름(Codex 구현 2회차 P2-2·P2-3).
 - 기준: 모든 읽기에서 두 해시가 같을 것.
 - 합성 eval 대역은 반복 시험에 쓰지 않는다(Codex 3회차 P2-3). 장부 계약을 지킨다.
 
@@ -110,4 +112,5 @@ Jetson(총괄 실행, 하드웨어 날):
 | 원자료 재계산 | 합성 BP dev 6 장: 제안 0.07–0.57 s vs 후보 판독 약 2 s. 실기록 분할은 1 절 표(ws1 26077) | 순서 변경 |
 | Codex 2회차(2×2 제안 축소 계획) | 시간 전제 불성립; C 거부 채점이 실차 하드 게이트와 다름(P1); 유효 교집합 순서·대체 적합 문턱·양성 C·독립 음성(P2) | 2단계 계획으로 넘김. 이 문서 범위 밖 |
 | Codex 3회차(이 방향) | P1 없음. 띠 높이는 실제 문턱에서(P2-1). 행렬곱 동일성(P2-2). eval 대역 보존(P2-3). 2단계·GPU 순서는 Jetson 실측 뒤(P2-4) | 2.1·4·3 절에 반영 |
+| Codex 구현 2회차(0f4fdecbd) | P1 없음, P2 4 건: ① 집계 밖 광선의 inf 치환이 퇴화 광선의 overflow 경고를 바꿈 ② `compare` 가 off/on 실행·트리를 확인 안 함, 시험이 실제 부분집합 경로를 확인 안 함 ③ 건너뛴·0 읽기 캡처가 통과 ④ C 밀집 묶음 게이트 장면 없음 | ① 출력 동일만 주장, 실차 경로는 경고를 오류로 안 바꿈(2.1) ② 스위치 명시·기록, 트리·BLAS 기록, 같은 실행 거부, `expected_returns` 크기 시험 ③ 0 읽기·skipped 거부 ④ C 1.0 m 묶음 전용 막대 두 장면 |
 | 새 스레드 "적히지 않은 전제"(Codex) | P1 없음, P2 5 건: ① `@` → 원소 연산이 main 과 ULP 차이로 C 판정을 바꿈(반례 재현) ② Jetson `compare` 가 증거 dict·읽기 0 을 못 봄 ③ 바깥 띠를 `|uc|` 로 쓰면 음수 설정에서 틀림 ④ 집계 밖 광선이 main 에서 일으키던 예외 ⑤ BN·BH 는 B 장면뿐이라 C 막힘 경로 미검증, 부모 폴백 BLAS 스레드 | ① 줄이는 것을 `expected_returns` 로 한정, 회전은 전체 배열에서(2.1) ② `equal_table.py`(후보 해시, 0 읽기 실패) + Jetson 동일성 뒤 기본값(4) ③ 부호별 strip 그대로 ④ 나머지는 모든 광선에서 그대로 ⑤ C 0.8 m 판·막대 시험, Jetson 은 BLAS 1·기본 두 가지 |
