@@ -202,6 +202,9 @@ def run_real_precheck(args) -> int:
                               layer_path=args.layer, budget_path=args.budget, vehicle_path=args.vehicle,
                               watch_path=args.watch, board=board)
             record["refused"] = rp.operating_preconditions(facts)
+            # refusal bundle 2 (plan 1.5 #11): what an operating run would go on with on nominal values; the exit
+            # code is the refusals' alone
+            record["warnings"] = rp.operating_warnings(facts)
             record["imu_qualified"] = rp.imu_qualified(facts)
         except rp.GATHER_ERRORS as err:
             record["refused"] = [f"precondition:facts_unreadable:{type(err).__name__}:{err}"]
@@ -467,6 +470,17 @@ def _close_camera(held, end) -> None:
         end["camera_close_failed"] = f"{type(err).__name__}: {err}"
 
 
+
+def _screen_lines(lines) -> None:
+    """The start's warning lines on stderr, one each. A stderr that cannot be written (its reader gone: a broken pipe)
+    drops the rest: the record keeps every warning, and a screen line is never a reason to stop the start (refusal
+    bundle 2, Codex impl r2 P2-3)."""
+    for line in lines:
+        try:
+            print(line, file=sys.stderr, flush=True)
+        except OSError:
+            return
+
 def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory, owner_factory) -> int:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))  # console.live, as tools/teleop_bridge.py
@@ -507,8 +521,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            else float(args.duration_s),
                                                            "transport_mode": resolved_mode(args),
                                                            "console_lan": bool(args.console_lan)}))
-    for line in rr.run_warning_lines(prep):  # a warned survey map: one screen line each, the head row keeps figures
-        print(line, file=sys.stderr, flush=True)
+    _screen_lines(rr.run_warning_lines(prep))  # a warned survey map: one screen line each, the head row keeps figures
+    # refusal bundle 2 (plan 2.2 path 2): the nominal-value warnings, one screen line each, before the board opens
+    _screen_lines(rr.precondition_warning_lines(prep))
     # step 3b: the scan socket, this run's own under the receiver's lifetime lock (④a Task 1), claimed before the
     # board (Codex ④a impl round 1 P2): a live receiver's name is refused with nothing opened, a stale one replaced
     # inside the lock, and only the inode bound here is removed at the end -- an ending run's cleanup never unlinks a

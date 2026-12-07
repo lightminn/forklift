@@ -1,0 +1,22 @@
+# The hardware day's 640/848 comparison (design docs/design/2026-12-03-p8b-synthetic-bundled-recognition.md 6.6; not a
+# pass criterion): the operating B and C distances only (config/real/recognition_bundled.yaml b_observe_distance_m
+# 1.75, c_stop_distance_m 0.8), one B-C pair taken once per profile at the operating 15 fps. Separate from row 0's
+# 13 cells (bundled_pallet_capture_cells.yaml, 848x480 @ 30): its own --out folder, its own range.
+#
+#   python tools/capture_d435i_noise.py --out <run dir> --cells config/real/bundled_pallet_compare_cells.yaml \
+#       --distance-method tape --color $(mount args) --profile 640x480 --profile 848x480 --fps 15 --frames 30 \
+#       --warmup-s 60
+#
+# The camera opens once per profile, so the pair is taken twice: 640 B, 640 C, then 848 B, 848 C -- the truck is
+# pushed back to its B mark between the two profiles (mark both truck positions on the floor before the first capture;
+# the pallet never moves). Same conventions as the row 0 file: distance_m is lens to the 42 face's centre by tape,
+# the truth prompt is the pallet front centre in base_link 'x y yaw', the C cell's second prompt is the truck's C pose
+# in its B pose 'x y yaw' (straight ahead 0.95 m = '0.95 0 0'). Label prefix toy = 42 face toward the camera.
+recognition_range:
+  centre: lens_forward
+  half_width_m: 0.15
+  half_yaw_deg: 15.0
+  b_distances_m: [1.75]
+cells:
+  - {label: toy_1p75m_cmp_B, distance_m: 1.75, surface: pallet_front, pair_id: cmp_1p75, role: B, notes: "42 face, square, the operating B distance"}
+  - {label: toy_0p80m_cmp_C, distance_m: 0.80, surface: pallet_front, pair_id: cmp_1p75, role: C, notes: "42 face, square, truck pushed from 1.75 (pallet not moved)"}

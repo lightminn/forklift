@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import lzma
 import math
@@ -611,6 +613,65 @@ def test_operate_without_the_relative_pose_skips_c_and_a_single_counts_registrab
     assert res["singles"] == [{"capture": "wall_shelf_1p00m_640", "frames": 3, "registrable_per_frame": [1, 1, 1],
                                "frames_with_registrable": 3}]
     assert not R.score_operate(root, res)["criteria"]["negatives_zero"]
+
+
+def test_the_c_capture_s_blocked_shares_are_kept_whatever_b_decided(tmp_path, monkeypatch):
+    """Design 6.5 (the hardware day's 640/848 comparison sheet): every C frame's reads and their blocked shares on the
+    C capture alone -- no B evidence, its own base_link -- even when B found nothing or no relative pose was taped.
+    The record only: B's and C's decisions are what they were."""
+    from forklift_core.perception import bundled_decision as bd
+
+    def scene(meta, z16):
+        return meta["setup"]["label"], None
+
+    monkeypatch.setattr(R, "scene_input", scene)
+    seen = []
+    ops = (((120, 0.25, 9, ((4, 1),)),), ((80, None, 0, ()),))  # opening 1 blocked a quarter, opening 2 none seen
+
+    def read(scene, spec, *, stage, params=None, b_openings_through=None):
+        seen.append((scene, stage, b_openings_through))
+        if scene != "toy_0p80m_cmp_C":
+            return bd.FrameRead(())  # B sees nothing
+        return bd.FrameRead((bd.Entry(0.80, 0.01, 0.02, "confirmed_shape", (), False, 0.80, blocked=True,
+                                      blockage=ops[0] + ops[1]),
+                             bd.Entry(0.9, 0.0, 0.0, "x", ("fit_failed",), False, 0.9, evidence_only=True)))
+
+    monkeypatch.setattr(bd, "read_frame", read)
+    root = tmp_path / "cmp"
+    _pair_capture(root, "toy_1p75m_cmp_B_848", n=10, pair={"id": "cmp", "role": "B"}, truth=None,
+                  rng={**RANGE15, "distance_m": 1.75})
+    _pair_capture(root, "toy_0p80m_cmp_C_848", n=15, truth=None,
+                  pair={"id": "cmp", "role": "C", "b_label": "toy_1p75m_cmp_B", "t_b_from_c": None})
+    p = R.operate(root, tmp_path / "o")["pairs"][0]
+    assert p["b"]["status"] == "none" and p["c"] == [] and "c_skipped" not in p
+    alone = p["c_alone"]
+    assert [f["frame"] for f in alone["frames"]] == list(range(15))
+    assert alone["frames_with_read"] == 15 and alone["blocked_reads"] == 15
+    read0 = alone["frames"][0]["reads"]
+    assert read0 == [{"face": [0.8, 0.01, 0.02], "shape_ok": True, "blocked": True,
+                      "openings": [{"observed": 120, "share": 0.25, "cluster": 9, "lanes": [[4, 1]]},
+                                   {"observed": 80, "share": None, "cluster": 0, "lanes": []}]}]  # evidence-only out
+    assert ("toy_0p80m_cmp_C", "C", None) in seen  # C read on its own: no B openings handed over
+    # with B found and no relative pose the record is still there
+    _pair_capture(root, "toy_1p75m_cmp_B_640", n=10, pair={"id": "cmp", "role": "B"}, truth=None,
+                  rng={**RANGE15, "distance_m": 1.75})
+    _pair_capture(root, "toy_0p80m_cmp_C_640", n=15, truth=None,
+                  pair={"id": "cmp", "role": "C", "b_label": "toy_1p75m_cmp_B", "t_b_from_c": None})
+    rows = {q["c_capture"]: q for q in R.operate(root, tmp_path / "o2")["pairs"]}
+    assert rows["toy_0p80m_cmp_C_640"]["c_alone"]["frames_with_read"] == 15
+    # the CLI line says it
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert R.main(["operate", str(root), "--out", str(tmp_path / "o3")]) == 0
+    assert "C alone 15/15 frames read, 15 blocked" in out.getvalue()
+    # a C capture too short for the record leaves why; B's result stands and operate goes on
+    _pair_capture(root, "toy_1p75m_cmp_B_424", n=10, pair={"id": "cmp", "role": "B"}, truth=None,
+                  rng={**RANGE15, "distance_m": 1.75})
+    _pair_capture(root, "toy_0p80m_cmp_C_424", n=9, truth=None,
+                  pair={"id": "cmp", "role": "C", "b_label": "toy_1p75m_cmp_B", "t_b_from_c": None})
+    rows = {q["c_capture"]: q for q in R.operate(root, tmp_path / "o4")["pairs"]}
+    short = rows["toy_0p80m_cmp_C_424"]
+    assert short["b"]["status"] == "none" and "15 consecutive" in short["c_alone"]["error"]
 
 
 def test_the_eval_band_is_read_once(tmp_path, monkeypatch):
