@@ -208,49 +208,58 @@ def make_read(mount: Mount, pool=None):
         for key, val in w.items():
             warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
 
-    def one_by_one(frames, spec, stage, kw, through, why=None):
-        out, warn = [], {}
-        for f in frames:
-            scene, w = scene_from_frame(f, mount)
-            merge(warn, w)
-            out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
-        if why is not None:
-            warn["read_pool"] = why
-        return out, warn
+    def closed():
+        if pool is not None and pool.state == "closed":
+            raise rp.ReadPoolClosed()  # between frames too: a closing session reads nothing more (impl r3 P2-1)
 
-    def pooled(frames, spec, stage, params, through):
-        """(reads, warnings), or (None, why) for the frame-by-frame read; a closing pool ends the read."""
-        state, reason = pool.state, getattr(pool, "reason", None)
+    def unavailable_why():
+        state = pool.state
         if state == "closed":
             raise rp.ReadPoolClosed()
-        if state != "ready":  # no scene made twice while the pool cannot read (impl r2 P3)
-            return None, "not_ready" if state == "starting" else f"broken:{reason or state}"
-        scenes, warn = [], {}
-        try:
-            for f in frames:
-                scene, w = scene_from_frame(f, mount)
-                merge(warn, w)
-                scenes.append(scene)
-        except Exception as exc:  # noqa: BLE001 -- raised again, in its place, by the frame-by-frame read
-            if pool.state == "closed":
-                raise rp.ReadPoolClosed() from exc
-            return None, f"scene_failed:{type(exc).__name__}"
-        try:
-            return pool.read(scenes, spec, stage, params, through), warn
-        except rp.PoolUnavailable as exc:
-            why = str(exc.args[0]) if exc.args else "unavailable"
-            if why == "closed" or pool.state == "closed":
-                raise rp.ReadPoolClosed() from exc
-            return None, "not_ready" if why == "starting" else f"broken:{why}"
-        except rp.ChildFailed as exc:
-            return None, f"child_failed:{exc}"
+        return "not_ready" if state == "starting" else f"broken:{getattr(pool, 'reason', None) or state}"
 
     def read(frames, spec, stage, params, through):
-        frames = list(frames)  # read twice on a fallback (impl r2 P2-3)
         kw = {} if params is None else {"params": params}
-        out, warn = (None, None) if pool is None else pooled(frames, spec, stage, params, through)
-        if out is None:
-            out, warn = one_by_one(frames, spec, stage, kw, through, why=warn)
+        warn = {}
+        if pool is None or pool.state != "ready":
+            # frame by frame, exactly as without a pool (scene, read, scene, read, ...); frames iterated once
+            why = None if pool is None else unavailable_why()
+            out = []
+            for f in frames:
+                closed()
+                scene, w = scene_from_frame(f, mount)
+                merge(warn, w)
+                out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+        else:
+            scenes, pending, why, out = [], None, None, None
+            for f in frames:  # iterated once; the fallback below reads these scenes, never the frames again
+                try:
+                    scene, w = scene_from_frame(f, mount)
+                except Exception as exc:  # noqa: BLE001 -- raised below after the frames before it are read
+                    pending, why = exc, f"scene_failed:{type(exc).__name__}"
+                    break
+                merge(warn, w)
+                scenes.append(scene)
+            if pending is None:
+                try:
+                    out = pool.read(scenes, spec, stage, params, through)
+                except rp.PoolUnavailable as exc:
+                    if (exc.args and exc.args[0] == "closed") or pool.state == "closed":
+                        raise rp.ReadPoolClosed() from exc
+                    why = unavailable_why()
+                except rp.ChildFailed as exc:
+                    why = f"child_failed:{exc}"
+            if out is None:
+                # the original order: every frame before a failed scene is read first, so a read's exception
+                # comes out before the scene's (impl round 1 P2-1); then the scene's
+                out = []
+                for scene in scenes:
+                    closed()
+                    out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+                if pending is not None:
+                    raise pending
+        if why is not None:
+            warn["read_pool"] = why
         got = Reads(out)
         got.warnings = warn
         return got

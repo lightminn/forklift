@@ -677,7 +677,8 @@ def test_without_a_pool_or_with_one_the_first_exception_is_the_one_frame_by_fram
         raise ValueError("read failed")
 
     monkeypatch.setattr(feed.bd, "read_frame", bad)
-    for pool in (None, _FakePool(rp.PoolUnavailable("starting"), state="starting")):
+    for pool in (None, _FakePool(rp.PoolUnavailable("starting"), state="starting"),
+                 _FakePool(rp.ChildFailed("ValueError"), state="ready")):  # ready: the scene fails before the pool
         with pytest.raises(ValueError, match="read failed"):
             feed.make_read(mount, pool)(broken, spec, "B", None, None)
 
@@ -749,3 +750,23 @@ def test_an_assembly_that_fails_after_the_pool_started_leaves_no_children():
     for proc in pool._procs:  # noqa: SLF001
         proc.wait(timeout=10)
     _ = time
+
+
+def test_a_pool_closing_during_the_fallback_reads_no_further_frame(monkeypatch):
+    """Codex impl round 3 P2-1."""
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(3)
+    pool = _FakePool(rp.ChildFailed("ValueError"), state="ready")
+    real = feed.bd.read_frame
+    calls = []
+
+    def read_then_close(*a, **kw):
+        calls.append(1)
+        pool.state = "closed"  # close arrives while the first fallback frame is read
+        return real(*a, **kw)
+
+    monkeypatch.setattr(feed.bd, "read_frame", read_then_close)
+    with pytest.raises(rp.ReadPoolClosed):
+        feed.make_read(mount, pool)(w.frames, spec, "B", None, None)
+    assert len(calls) == 1
