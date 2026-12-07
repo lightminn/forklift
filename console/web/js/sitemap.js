@@ -86,3 +86,33 @@ export async function fetchSiteBitmap(url) {
 
 // The pose label's source words.
 export const VIEW_SOURCE_TEXT = { start_odometry: "출발점 기준 주행거리", slam: "SLAM", odom: "국소" };
+
+// The detail panel's location chip: [kind, text] for a state.pose (the teleop bridge's source is its view's; a
+// publisher that names none gets a word, never "undefined").
+export function poseSourceChip(pose) {
+  if (!pose) return ["warn", "위치 없음"];
+  if (pose.source === "mock_truth") return ["", "정답 위치(가짜 차량)"];
+  if (typeof pose.source !== "string" || pose.source === "") return ["ok", "출처 모름"];
+  return ["ok", VIEW_SOURCE_TEXT[pose.source] ?? pose.source];
+}
+
+// Teleop console (f): state.slam_pose -- {state, why} -- in words (tools/teleop_slam.py names the codes).
+export const SLAM_POSE_WHY = {
+  surveying: "조사 주행 중",
+  no_site_map: "현장 지도 끔",
+  check_map: "확인용 지도(등록된 현장 아님)",
+  no_site: "현장 지도 묶음 경로 없음",
+  lidar_unreadable: "라이다 설정을 못 읽음",
+  lidar_timing_unmeasured: "라이다 시각 오차 미측정(7a-3)",
+  live_path_pending: "실시간 경로 아직 없음",
+};
+const SLAM_POSE_STATE = { starting: "시작 중", localizing: "위치 찾는 중", localized: "위치 확인", lost: "위치 잃음", off: "꺼짐" };
+
+// [health level, value] for the health panel's SLAM pose row; null when the vehicle sends no slam_pose.
+export function slamPoseRow(sp) {
+  if (!sp || typeof sp !== "object") return null;
+  const word = SLAM_POSE_STATE[sp.state] ?? String(sp.state ?? "모름");
+  const why = sp.why ? ` · ${SLAM_POSE_WHY[sp.why] ?? sp.why}` : "";
+  const level = sp.state === "localized" ? "ok" : sp.state === "lost" ? "warn" : sp.state === "off" ? "off" : "unknown";
+  return [level, `${word}${why}`];
+}

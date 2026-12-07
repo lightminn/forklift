@@ -475,7 +475,8 @@ def test_the_console_puts_the_truck_and_its_scan_on_the_survey_map_and_the_cycle
     st = r.c.states[-1]
     assert st["site_map"]["map_id"] == loader.site.map_id and st["site_map"]["label"] == teleop_site_map.LABEL_CHECK
     assert st["view"]["frame"] == "map" and st["view"]["source"] == "start_odometry"
-    assert st["pose"]["frame"] == "map"
+    assert st["pose"]["frame"] == "map" and st["pose"]["source"] == "start_odometry"
+    assert permit.anchor_frozen  # the first arm froze the start anchor (a later restart ends the placement)
     _, scan = store.get("scan")
     _, grid = store.get("grid")
     assert scan["head"]["frame"] == "map" and scan["head"]["view_gen"] == st["view"]["gen"]
@@ -496,11 +497,16 @@ def test_a_refused_survey_map_is_one_note_and_the_drive_goes_on(run, tmp_path):
     args = SimpleNamespace(no_site_map=False, map_bundle=str(tmp_path / "missing"), bundle_root=None)
     loader = tb.site_map_loader(args, (0.0, 0.0, 0.0), False, store, media)
     r.b.site_loader = loader
+    import teleop_slam
+
+    # (f-1): the CLI's start status for this session (a check map); the state carries it, the drive goes on
+    r.b.slam_pose = teleop_slam.start_status(surveying=False, no_site_map=False, check_map=True, bundle_root=None)
     loader.start()
     loader.join(5)
     r.to_ready()
     r.cycles(40, teleop={"speed_ratio": 1.0})
     assert r.nonzero()
+    assert r.c.states[-1]["slam_pose"] == {"state": "off", "why": "check_map"}
     assert r.b.site_note and "현장 지도 없음" in r.b.site_note and "bundle_file_missing" in r.b.site_note
     assert "site_map" not in r.c.states[-1] and r.c.states[-1]["view"]["frame"] == "odom"
     assert any(r.b.site_note in n for n in r.c.states[-1].get("notes", []))

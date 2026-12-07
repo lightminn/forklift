@@ -6,6 +6,7 @@ import { blockReason, carriedLabel, currentDestination, missionProgress, PHASES,
 import { badge as alarmBadge, blockedText, queueStopText } from "./health.js";
 import { summarize } from "./summary.js";
 import { bypassBanner } from "./realstatus.js";
+import { poseSourceChip } from "./sitemap.js";
 import { capView, partsRows, sessionLines } from "./parts.js";
 import { bayCheckKey, candidateButtons, placeActions, relocActions, relocOf, relocSummary } from "./reloc.js";
 import { poseBand, poseCheckOf, startBand } from "./posecheck.js";
@@ -416,8 +417,7 @@ export function render(m) {
   const parts = [["격자", fr.grid_free_age_s], ["스캔", fr.scan_age_s], ["SLAM 보정", fr.slam_correction_age_s], ["근접 관측", fr.near_obs_age_s]];
   $("r-fresh").textContent = parts.map(([k, v]) => `${k} ${v === null || v === undefined ? "측정 안 됨" : `${v.toFixed(1)} s`}`).join(" · ");
   $("r-still").textContent = st.stopped_confirmed ? "정지 확인됨" : "확인 안 됨";
-  if (!pose) chip($("loc-chip"), "warn", "위치 없음");
-  else chip($("loc-chip"), pose.source === "mock_truth" ? "" : "ok", pose.source === "mock_truth" ? "정답 위치(가짜 차량)" : pose.source);
+  chip($("loc-chip"), ...poseSourceChip(pose));
 
   // teleop
   const inTele = mode === "TELEOP";

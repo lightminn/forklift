@@ -83,6 +83,18 @@ Conditions from the lead, for both:
 
 ## (f) Live SLAM pose — design
 
+(f) is two PRs (2026-12-07, told to the lead):
+
+- **f-1** sends the status alone, as `state.slam_pose = {state, why}`. It is its own field because `state.slam` is the
+  Isaac console's (mode, map_id, reloc). It goes only to a session with a scan permit. At the start it is off for the
+  first reason that holds: `surveying`, `no_site_map`, `check_map` (`--map-bundle` is no registered site), `no_site`,
+  `lidar_unreadable`, `lidar_timing_unmeasured` (not `LidarConfig.bound_usable`), else `live_path_pending`. The page
+  shows one health row ("SLAM 위치") and the detail panel's SLAM line, and the record gets one row. It is never a
+  stop.
+- **f-2** is the live path below. It also runs `tools/real_slam_bridge.py`'s preparation and launch in a child
+  process, so `prepare_run`'s parsing never holds the bridge's GIL against the 20 ms cycle, the same reason as (c).
+  `state.slam` below reads `state.slam_pose`.
+
 1. **Inputs.** The permit keeps the raw `scan.sock`. SLAM takes the existing SDK socket (`scan_sdk.sock`, the second
    adapter the survey uses) in its own thread and runs `RealSlamSource` in **operating** mode, adopting only the replies
    `replies()` hands over (never the record's `map_from_odom`, which includes start checks, diagnostic and
