@@ -11,12 +11,9 @@ img="$(python3 "$HW_REPO/tools/scan_image.py" configured --arch arm64)" || exit 
 tarball="$HW_REPO/data/hwday/$(python3 "$HW_REPO/tools/scan_image.py" tarball --arch arm64)" || exit 2
 jssh 'command -v docker >/dev/null && docker info >/dev/null 2>&1' \
   || { echo "docker missing on the Jetson, or this user cannot use it: skip (A2M12 measured on the laptop); ask the user before installing docker"; exit 3; }
-if ! jssh "docker image inspect $img >/dev/null 2>&1"; then
-  [[ -e "$tarball" ]] || { echo "no $tarball: build it with tools/scan_image_build_arm64.sh first" >&2; exit 2; }
-  echo "loading $img onto the Jetson (about 560 MB over the LAN) ..."
-  if jssh 'command -v zstd >/dev/null'; then jssh 'zstd -dc | docker load' < "$tarball"
-  else zstd -dc "$tarball" | jssh 'docker load'; fi
-fi
+read -r base base_id < <(python3 "$HW_REPO/tools/scan_image.py" base --arch arm64) || exit 2
+echo "the scan image $img and its base on the Jetson (a load is about 560 MB over the LAN) ..."
+jload_scan_image "$img" "$tarball" "$base" "$base_id" || exit 2
 jsync
 rc=0
 jssh "cd ~/forklift && bash tools/hwday/a2m12_run.sh jetson $minutes" > "$HW_OUT/a2m12_run.txt" 2>&1 || rc=$?

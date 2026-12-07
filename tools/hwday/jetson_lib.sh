@@ -27,6 +27,8 @@ jsudo() {
   printf '%s\n' "$JETSON_SUDO_PASS" | SSHPASS="$JETSON_SSH_PASS" sshpass -e ssh "${JOPTS[@]}" "$JHOST" \
     "sudo -S -p '' sh -c 'exec </dev/null; $1'"
 }
+# the arm64 scan image's readiness and load (jload_scan_image), shared by jetson_prep.sh and jetson_a2m12.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/jetson_image.sh"
 # the repo's tracked files to ~/forklift on the Jetson (uncommitted edits included, like the ws1 pytest wrapper)
 jsync() {
   (cd "$HW_REPO" && git ls-files -z | tar --null -T - -cf -) | jssh 'mkdir -p ~/forklift && tar -xf - -C ~/forklift'
