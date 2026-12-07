@@ -297,17 +297,28 @@ def run_camera_mount(paths: Paths, *, frames, intr: dict, depth_scale: float, se
                            nominal_pitch_deg=nominal_pitch_deg, rear_axle_offset_m=frame["rear_axle_offset_m"],
                            base_z_m=frame["base_z_m"])
     old = _sha(paths.depth)
+    # a depth.yaml from before the key (plan 2026-12-07-camera-mount-lower-stop): the mount is written without it and
+    # recognition warns lift_reference: unrecorded (Codex lower-stop round 1 P2-2: never refuse for it)
+    has_ref = _has_lift_ref_key(paths.depth)
     rec, sha12 = _write_record(paths, "camera-mount", {
         "serial": serial, "inputs": {"xy": list(xy), "yaw_deg": yaw_deg, "nominal_pitch_deg": nominal_pitch_deg,
                                      "rides_lift": rides_lift, "lift_at_bottom": lift_at_bottom,
                                      "intrinsics": intr, "depth_scale": depth_scale},
         "frame": frame, "result": res, "config": {"path": str(paths.depth), "sha256_before": old}},
         {"depth_z16": np.stack([np.asarray(f) for f in frames])})
-    patch = patch_config(paths.depth, {
-        ("mount", "base_from_optical"): _r6(res.base_from_optical), ("mount", "rides_lift"): bool(rides_lift),
-        ("mount", "measured"): True, ("mount", "record"): {"serial": serial, "sha12": sha12}},
-        validate=_check_depth(paths.depth), expect_sha256=old)
+    edits = {("mount", "base_from_optical"): _r6(res.base_from_optical), ("mount", "rides_lift"): bool(rides_lift),
+             ("mount", "measured"): True, ("mount", "record"): {"serial": serial, "sha12": sha12}}
+    if has_ref:
+        edits[("mount", "lift_at_measure")] = "lower_stop" if rides_lift else None
+    elif rides_lift:
+        print("warning: depth.yaml has no mount.lift_at_measure (older file): the lift reference is not recorded and "
+              "recognition will warn lift_reference: unrecorded")
+    patch = patch_config(paths.depth, edits, validate=_check_depth(paths.depth), expect_sha256=old)
     return _outcome(paths, "depth", sha12, rec, patch)
+
+
+def _has_lift_ref_key(path: Path) -> bool:
+    return "lift_at_measure" in ((_read(path).get("mount")) or {})
 
 
 def _mount_record(paths: Paths) -> dict:
@@ -354,8 +365,10 @@ def run_invalidate_mount(paths: Paths, *, serial: str | None = None) -> Outcome:
     rec, sha12 = _write_record(paths, "invalidate-mount", {
         "serial": serial, "previous": raw.get("mount"), "config": {"path": str(paths.depth), "sha256_before": old}},
         None)
-    patch = patch_config(paths.depth, {("mount", "measured"): False,
-                                       ("mount", "record"): {"serial": None, "sha12": None}},
+    edits = {("mount", "measured"): False, ("mount", "record"): {"serial": None, "sha12": None}}
+    if "lift_at_measure" in (raw.get("mount") or {}):
+        edits[("mount", "lift_at_measure")] = None
+    patch = patch_config(paths.depth, edits,
                          validate=_check_depth(paths.depth), expect_sha256=old)
     return _outcome(paths, "depth", sha12, rec, patch)
 
