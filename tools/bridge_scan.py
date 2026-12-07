@@ -158,6 +158,9 @@ class ScanPermit:
                                       rear_axle_x_in_base_m=0.0, noise_seed=0, blades_rear_m=())
         self.bundle = BundlePermit(self.layer.permission.config)
         self.generation += 1
+        # the console display (teleop console (a)): the last scan placed into *this* layer -- a new layer drops it so
+        # a scan of the old one is never shown on the new one
+        self.shown_scan = None
 
     def _drop(self, why: str) -> None:
         self.dropped[why] = self.dropped.get(why, 0) + 1
@@ -301,6 +304,8 @@ class ScanPermit:
                 (own.front_m, own.rear_m, own.half_width_m), np.full(len(angles), self.limit_m)))
             self.layer.last_scan_s[SENSOR] = t_scan
             self.last_used_s = t_scan
+            # references the permit already holds, for the console display only (never read back by the permit)
+            self.shown_scan = (t_scan, pose, angles, ranges, self.generation)
             self.scans_used += 1
             added = True
         if added:
@@ -350,6 +355,14 @@ class ScanPermit:
         if self.degrade:
             out.update(hold=self.hold, holds=self.holds, odometry_invalid=self.odo_reason)
         return out
+
+    def shown_pose(self, now_s: float) -> dict | None:
+        """The console's ``state.pose`` (display only): the newest pose in the history the scans are placed on (rear
+        axle, odometry frame) with its age; None while there is none -- held, an invalid step, a fresh layer."""
+        if self.hold or not self.hist:
+            return None
+        t, (x, y, yaw) = self.hist[-1]
+        return {"x_m": x, "y_m": y, "yaw_rad": yaw, "frame": "odom", "age_s": max(0.0, float(now_s) - float(t))}
 
     def record_view(self) -> dict:
         """What each cycle record carries (small): scans used, the newest scan time and the drops so far."""
