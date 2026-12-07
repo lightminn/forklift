@@ -183,6 +183,7 @@ class McuLinkHost:
         self._seq = int(initial_seq) & 0xFFFF
         self.last_queued_seq: int | None = None  # the newest queued frame's seq (the port's result names it)
         self.disconnects = 0  # how many times the adapter lost the device (the teleop bridge rechecks its session)
+        self.stales = 0  # how many times the link went stale (a gap between two cycles counts: video braking, e)
         # the e-stop waiver (docs/plans/2026-11-18-v1-estop-waiver.md 3): the opened tty's USB product string, read by
         # the adapter at each opening and forgotten on a disconnect; only it makes bit 7 a warning
         self.usb_product: str | None = None
@@ -367,6 +368,8 @@ class McuLinkHost:
         return self._state
 
     def _revoke(self, reason: str, events: list, **extra) -> None:
+        if reason == "stale":
+            self.stales += 1
         if self._auth != _NONE:
             # a DEGRADE arming's revoke names whether its zero was seen: before it, the board's own command expiry
             # (STOPPING) is an ARM that never took (Codex impl review round 3 P2-5); a plain arming's as before

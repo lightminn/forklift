@@ -399,3 +399,19 @@ test("drive released: unknown while the page is not live and after a release too
   i.setKeys({ w: false });
   assert.equal(i.read().driveReleased, true);
 });
+
+test("video loss latch: each input held then counts again only once let go (Codex impl r3 P2-2)", () => {
+  const released = [];
+  const i = createInputs({ onRelease: (r) => released.push(r) });
+  i.setKeys({ w: true, s: true });
+  assert.equal(i.read().speedRatio, 0); // W and S together: zero
+  i.latch("video_lost");
+  assert.deepEqual(released, []); // not a release: the page asks for the disarm itself
+  i.setKeys({ s: false }); // S let go, W still held through the loss
+  i.setKeys({ w: true }, { repeat: true }); // its auto-repeat never starts it again
+  assert.equal(i.read().speedRatio, 0);
+  assert.equal(i.read().driveReleased, false); // but the drive input is reported as not released
+  i.setKeys({ w: false });
+  i.setKeys({ w: true }); // a fresh press counts
+  assert.equal(i.read().speedRatio, 1);
+});

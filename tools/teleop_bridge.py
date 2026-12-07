@@ -70,6 +70,7 @@ from forklift_core.plant.real_vehicle import (  # noqa: E402
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config  # noqa: E402
 from forklift_core.safety.arbiter import PARTS_LEASED, Arbiter, ArbiterConfig  # noqa: E402
 from forklift_core.safety.state import state_message  # noqa: E402
+from forklift_core.sensors import camera_owner_cfg as coc  # noqa: E402
 from forklift_core.safety.teleop_drive import TeleopLimits  # noqa: E402
 from real_mcu_link import run_all, _BAUDS, ReconnectingLink, open_raw  # noqa: E402
 
@@ -170,15 +171,46 @@ DISPLAY_LABEL = {"scan_grid": "스캔·격자", "camera_rgb": "카메라",  # th
 CAMERA_MAX_HZ = 10  # teleop console (b): the picture about 10 a second (tools/teleop_camera.PERIOD_S)
 
 
-def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None) -> dict:
+# Teleop console (e) design 2a (docs/plans/2026-12-07-teleop-video-mode.md): what video_max_age_s must leave after
+# the camera's delay bound -- one frame interval at the published rate, the publish wait, the display and the
+# command's return trip. An engineering value (Codex plan r2 P2-2), not a measurement.
+VIDEO_DRIVE_ROOM_S = 0.25
+VIDEO_OFF_UNMEASURED = "영상 조종 꺼짐(카메라 지연 미측정) — 컬러 보기만"
+
+
+def video_switch(display_attached: bool, owner, profile_sha: str | None,
+                 video_max_age_s: float, approvable: bool = True) -> tuple[float | None, str | None]:
+    """Teleop console (e) design 2: the one video switch, computed once at start. ``(bound_s, None)`` when video
+    teleop is on -- a camera display is attached, config/real/camera_owner.yaml's colour delay bound is set with its
+    basis (the file's own check pairs the two), applies to the opened profile's ``profile_sha256`` and leaves
+    ``VIDEO_DRIVE_ROOM_S`` to drive; otherwise ``(None, the console's and the launch log's reason)``."""
+    if not display_attached:
+        return None, "영상 조종 꺼짐(카메라 화면 없음)"
+    if not approvable:
+        # the opened capture's fingerprint names an unknown SDK, host, image or device: no bound can apply to it
+        # (the owner's ring is diagnostic then too; Codex impl r1 P2-2)
+        return None, "영상 조종 꺼짐(카메라 지문 미확인) — 컬러 보기만"
+    bound_ns = None if profile_sha is None else coc.color_bound_ns(owner, profile_sha)
+    if bound_ns is None:
+        return None, VIDEO_OFF_UNMEASURED
+    bound_s = bound_ns / 1e9
+    if bound_s > video_max_age_s - VIDEO_DRIVE_ROOM_S + 1e-9:
+        return None, f"영상 조종 꺼짐(카메라 지연 {bound_s:.2f} s, 조종 여유 부족) — 컬러 보기만"
+    return bound_s, None
+
+
+def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None,
+            video_off: str | None = VIDEO_OFF_UNMEASURED) -> dict:
     """``scan``: the session has a scan permit, so the console gets the scan and the grid (and the chassis outline
     to draw the truck on them); without it the media stay empty as before. ``camera`` (teleop console (b)): the
     D435i opened for the picture -- ``{"width": <sent width>, "model": <camera_model or None>}``; only then is
-    camera_rgb declared (and the camera_model, display only, when the mount was read)."""
+    camera_rgb declared (and the camera_model, display only, when the mount was read). ``video_off`` (teleop console
+    (e) design 2): why video teleop is off, None when it is on -- the page and the arbiter read the same switch."""
     media = dict(SCAN_MEDIA) if scan else {}
     if camera is not None:
         media["camera_rgb"] = {"max_hz": CAMERA_MAX_HZ, "max_width": int(camera["width"])}
-    caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": False, "lift": False,
+    caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": video_off is None,
+            "lift": False,
             "recovery_actions": [], "sim_reset": False,
             "feedback": {"rear_axle_speed": True, "steering": True, "lift_height": True, "load_state": False},
             "media": media, "provisional_limits": True}
@@ -189,6 +221,8 @@ def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None) -> di
                                  "colours": [list(c) for c in teleop_depth.STOPS]}
     if camera is not None and camera.get("model") is not None:
         caps["camera_model"] = dict(camera["model"])  # display only (contract 3)
+    if video_off is not None:
+        caps["teleop_video_off"] = video_off
     if scan:
         from console.vehicle_outline import DLS08_MEASURED_CHASSIS
 
@@ -278,10 +312,19 @@ class Bridge:
         self.parts = ((parts if parts is not None else load_parts(TELEOP_PARTS_YAML,
                                                                   duty_sign=self.vehicle.wheel_duty_sign))
                       if self.degrade else None)
+        # teleop console (e) design 2: video off until ``set_video`` turns it on at start (the real bridge always
+        # passes the switch explicitly, Codex plan r3 P2-1); the welcome reads ``video_off``
+        self.video_off: str | None = VIDEO_OFF_UNMEASURED
+        # teleop console (e) design 7: the bridge's own index into arbiter.events (the real path only appends), the
+        # video_off refusals already recorded and when, and the session's counts -- rows that only record
+        self._video_ev = 0
+        self._video_off_seen = 0
+        self._video_off_row_s: float | None = None
+        self.video_counts = {"video_disarms": 0, "mcu_expiries": 0, "video_off_refused": 0}
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
                                                          survey_requests=survey is not None,
                                                          speed_unmeasured_ok=self.degrade,
-                                                         parts_requests=self.degrade),
+                                                         parts_requests=self.degrade, video_enabled=False),
                                lambda: secrets.token_hex(16), mission=None)
         if survey is not None:
             self.arbiter.survey_request = self._survey_request
@@ -309,7 +352,8 @@ class Bridge:
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
                                     if safety_watch else None,
                                     **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
-                                        "duty_cap": duty_cap} if self.degrade else {}))
+                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle)}
+                                       if self.degrade else {}))
         self._fresh.target = self.core
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)
         self._gc_t0: int | None = None
@@ -492,6 +536,8 @@ class Bridge:
             now_ns = max(now_ns, t_rx)
         if self.scan_permit is not None:
             self.scan_permit.poll(now_ns)  # the scans received since the last cycle, before the decision
+        if self.displays:
+            self._register_frames()  # teleop console (e) design 1: before the decision reads frame echoes
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
@@ -565,6 +611,19 @@ class Bridge:
         if trip is not None:
             # the safety watch's stop: one kind (the console paints a kind with "stop" red), the reason the check
             self.channels.put(None, {"t": "event", "kind": "watch_stop", "reason": trip})
+        stuck = rec.get("steering_stuck")
+        if stuck is not None:
+            # lead 2026-12-07: warned, not stopped -- the drive goes on at the creep speed
+            self.channels.put(None, {"t": "event", "kind": "steering_stuck",
+                                     "reason": f"조향이 목표로 안 감(오차 {stuck['error_rad']:.2f} rad, "
+                                               f"{stuck['since_s']:.1f} s) — 느린 속도로 계속"})
+        over = rec.get("duty_over_cap")
+        if over is not None:
+            # Codex kff review P2-1: warned, not stopped -- the board's flashed kff is likely not this host's
+            self.channels.put(None, {"t": "event", "kind": "duty_over_cap",
+                                     "reason": f"보드 duty {over['applied']:.3f} 가 보낸 목표의 duty "
+                                               f"{over['expected']:.3f} 를 넘음 — 보드 kff 가 호스트 값({over['kff']:.3f})과 "
+                                               f"다를 수 있음(재빌드·플래시 확인)"})
         for why in ("mcu_stopping", "loop_slow", "clock_rate"):
             # D5 decisions 2-3: the grey zone's MCU stop, a slow loop and a clock out of range are shown, not hidden
             if (why == "mcu_stopping" and rec.get("mcu_stopping")) or rec.get("stop") == why:
@@ -617,13 +676,48 @@ class Bridge:
             rec["gc_ms"], self._gc_ms = round(self._gc_ms, 3), 0.0
         if self.displays:
             self._media_step(now_ns)
+        rows = self._video_rows(now_ns, rec)  # after the MCU transmit: recording never delays the frames
         if self.record is not None:
             self.record.put_row(rec)
+            for row in rows:
+                self.record.put_row(row)
         if self.profile is not None:
             self._profile_step(now_ns, rec, out)
         if self.marker_poll is not None:
             self.marker_poll()
         return rec
+
+    VIDEO_OFF_ROW_S = 1.0  # video_off refusals: at most one row a second
+
+    def _video_rows(self, now_ns: int, rec: dict) -> list[dict]:
+        """Teleop console (e) design 7: one row per stale_video disarm and latch release, per MCU expiry taken as
+        stale_video (design 4) and, at most once a second, the video_off refusals since the last such row."""
+        now, rows = now_ns / 1e9, []
+        ev = self.arbiter.events
+        if len(ev) < self._video_ev:
+            self._video_ev = 0  # never cleared on the real path; a cleared list is read from its start
+        for e in ev[self._video_ev:]:
+            if e.get("event") in ("disarm", "latch_released") and e.get("reason") == "stale_video":
+                rows.append({"t": "video", "event": e["event"], "t_mono": e.get("t")})
+                if e["event"] == "disarm":
+                    self.video_counts["video_disarms"] += 1
+        self._video_ev = len(ev)
+        if rec.get("video_brake"):
+            rows.append({"t": "video", "event": "mcu_expiry", "t_mono": now})
+            self.video_counts["mcu_expiries"] += 1
+        refused = self.arbiter.video_off_refused
+        if refused > self._video_off_seen and (self._video_off_row_s is None
+                                               or now - self._video_off_row_s >= self.VIDEO_OFF_ROW_S):
+            rows.append({"t": "video", "event": "video_off", "count": refused - self._video_off_seen, "t_mono": now})
+            self.video_counts["video_off_refused"] = refused
+            self._video_off_seen, self._video_off_row_s = refused, now
+        return rows
+
+    def video_summary(self) -> dict:
+        """The session's video counts (design 7): frames registered with the arbiter and the video stops."""
+        registered = sum(int((getattr(d, "counts", None) or {}).get("registered", 0)) for d in self.displays)
+        return {"t": "video_summary", "video_on": self.video_off is None, "frames_registered": registered,
+                **self.video_counts, "video_off_refused": self.arbiter.video_off_refused}
 
     def _disk_watch(self, period_s: float) -> None:
         """The free-space watcher's thread: the query and the journal line happen here, never on the control loop."""
@@ -651,6 +745,18 @@ class Bridge:
         self.record_paused = True
         self.start_notes.append(f"기록 일시 중지: 여유 공간 {free / 2**30:.1f} GB — 조작은 계속, 다음 세션에서 다시 판단")
 
+    def set_video(self, bound_s: float | None, why: str | None) -> None:
+        """Teleop console (e) design 2: ``video_switch``'s result, set once before the console and the cycle start --
+        the arbiter and the welcome get the same switch, and with video on the arbiter's camera bound is that
+        measured or decided bound."""
+        if bound_s is None:
+            self.video_off = why or VIDEO_OFF_UNMEASURED
+            self.arbiter.config = dataclasses.replace(self.arbiter.config, video_enabled=False)
+        else:
+            self.video_off = None
+            self.arbiter.config = dataclasses.replace(self.arbiter.config, video_enabled=True,
+                                                      camera_latency_bound_s=float(bound_s))
+
     def attach_media(self, media) -> None:
         """Teleop console (a): ``media`` (tools/teleop_media.ConsoleMedia) gets the scan permit's last placed scan,
         its layer snapshot and generation each cycle. Only with a scan permit: the pose, the scan and the grid are all
@@ -662,8 +768,18 @@ class Bridge:
 
     def attach_display(self, display) -> None:
         """Teleop console (b): a display fed off the control thread by its own source (the camera's colour tap); the
-        cycle only empties its events."""
+        cycle only empties its events. A display with a ``tick`` (the camera, teleop console (e) design 1) is gated:
+        the cycle registers each of its frames with the arbiter before the display may publish it."""
+        if callable(getattr(display, "tick", None)):
+            display.gated = True
         self.displays.append(display)
+
+    def _register_frames(self) -> None:
+        """Teleop console (e) design 1: each gated display's newest frame registered with the arbiter before the
+        decision (a slot read, a ledger insert, an assignment; the display turns itself off on a failure)."""
+        for d in self.displays:
+            if getattr(d, "gated", False):
+                d.tick(self.arbiter)
 
     def _media_step(self, now_ns: int) -> None:
         """The scan display's one slot replaced, then every display's own events: a display turned off is a console
@@ -771,6 +887,12 @@ class Bridge:
             stop.set()  # the free-space watcher ends with the session
         if self._gc_cb in gc.callbacks:
             gc.callbacks.remove(self._gc_cb)
+        record = getattr(self, "_record", None)  # absent on a bridge built only for its close (tool tests)
+        if record is not None and hasattr(self, "video_counts"):
+            try:
+                record.put_row({**self.video_summary(), "host_ns": now_ns})  # design 7: recorded only
+            except Exception:  # noqa: BLE001 -- the summary never keeps the DISARM below from going out
+                pass
         release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
         try:
             if getattr(self.dev, "ever_connected", True) is not False:
@@ -787,6 +909,61 @@ class Bridge:
 
 
 RECORD_SCHEMA = "teleop_bridge_record/1"
+
+
+def start_kernels() -> dict:
+    """The obstacle and permission kernels for this session (2026-12-07, Jetson): numba when installed (warmed up
+    now, before the loop), else the reference kept; the record header's ``kernels``. ``cache`` is the on-disk
+    state before the warm-up (kernels.cache_state)."""
+    from forklift_core import kernels
+
+    cache = None
+    if kernels.find_numba():
+        try:
+            cache = kernels.cache_state()
+        except OSError as exc:  # the cache state is a note: unreadable, it stays unknown and the start goes on
+            cache = {"error": f"{type(exc).__name__}: {exc}"}
+    before = kernels.mode()
+    try:
+        mode = kernels.prefer_compiled()
+        warm = kernels.warm_up()
+        version = None
+        if mode == "numba":
+            import numba
+
+            version = numba.__version__
+    except Exception as exc:  # noqa: BLE001 -- numba found but not loadable here (Codex kernels r1 P2)
+        if kernels._ASKED != "auto":
+            raise  # FORKLIFT_KERNELS named a mode: it fails as asked, not silently replaced
+        kernels.set_mode(before)  # auto: the session keeps the mode it had, and says why
+        return {"mode": before, "numba": None, "warm_up_s": 0.0, "cache": cache,
+                "error": f"{type(exc).__name__}: {exc}"[:300]}
+    return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache}
+
+
+def kernel_env_refusal(env) -> str | None:
+    """The scan layer refreshes on a worker thread: FORKLIFT_KERNELS_DUAL and FORKLIFT_PERF_DUMP wrap the kernels in
+    decorators that switch the process-wide kernel mode, so off the main thread they would run a mode the session did
+    not choose or record (Codex kernels r2 P2; Isaac's threaded layer worker refuses the same pair)."""
+    named = [k for k in ("FORKLIFT_KERNELS_DUAL", "FORKLIFT_PERF_DUMP") if env.get(k)]
+    if not named:
+        return None
+    return (f"{' and '.join(named)} cannot be used with the teleop bridge: its scan layer refreshes on a worker thread "
+            "and those decorators change process-wide state off the main thread")
+
+
+def kernel_note(head: dict) -> str | None:
+    """The console's start line about the kernels: a slow kernel always, a compile at start when it happened
+    (a new deploy drops the cache), nothing on a warm start."""
+    if head["mode"] != "numba":
+        why = f"numba 로드 실패({head['error']})" if head.get("error") else "numba 없음"
+        return (f"느린 커널({head['mode']}) — {why}: 새 snapshot 마다 허가 계산이 길어 무장 중 loop_slow 가 날 수 "
+                "있음 · perf extra(numba) 설치 권장")
+    cache = head.get("cache") or {}
+    if cache.get("fresh", 0) < cache.get("modules", 0):
+        return (f"커널 numba {head['numba']} · 시작 때 컴파일 {head['warm_up_s']:.1f} s(캐시 없음 또는 새 배포로 "
+                "무효) — 다음 시작부터 짧음")
+    return None
 VEHICLE_YAML = REPO / "config" / "real" / "vehicle.yaml"
 BRIDGE_PARAMS_YAML = REPO / "config" / "real" / "teleop_bridge.yaml"
 SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
@@ -983,6 +1160,16 @@ def restore_sigterm(prev) -> None:
         signal.signal(signal.SIGTERM, prev)
 
 
+def freeze_startup() -> dict:
+    """The start-up's objects out of every later collection, once before the first cycle, as the operating run does
+    (real_run.Runner.run): the Jetson 2026-12-07 (numba loaded, teleop_20261207_211319) had one generation-2
+    collection of 208 ms inside a cycle. Returns what the record keeps."""
+    t = time.perf_counter()
+    gc.collect()
+    gc.freeze()
+    return {"t": "gc_freeze", "collect_ms": round((time.perf_counter() - t) * 1e3, 3), "frozen": gc.get_freeze_count()}
+
+
 def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sleep=time.sleep,
         stop=lambda: False, rotate_s: float | None = None, idle=lambda: True) -> list[int]:
     """The 50 Hz wall-clock loop. Every cycle starts at least a period after the previous one started; a late start
@@ -1040,6 +1227,8 @@ def start_camera(bridge, store, record, *, opener=None):
     except teleop_camera.CameraUnavailable as why:
         off(why)
         return None, None if why.late is None else why.late.close
+    if callable(getattr(camera.display, "tick", None)):
+        camera.display.gated = True  # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
     try:
         camera.display.start()
     except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
@@ -1304,6 +1493,13 @@ def _main(argv, stop_asked: dict) -> int:
             return 2
     else:
         teleop_head = None
+    refusal = kernel_env_refusal(os.environ)
+    if refusal is not None:
+        print(f"teleop_bridge: {refusal}", file=sys.stderr)
+        return 2
+    kernel_head = start_kernels()  # before the record and the loop: a compile never lands in a cycle
+    print(f"kernels: {kernel_head['mode']} (warm-up {kernel_head['warm_up_s']:.1f} s, cache {kernel_head['cache']})",
+          file=sys.stderr)
     if args.record:
         try:
             sink = open(args.record, "x", encoding="utf-8")  # noqa: SIM115 -- a new record per run (design 3)
@@ -1320,7 +1516,7 @@ def _main(argv, stop_asked: dict) -> int:
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
-                        "teleop": teleop_head,
+                        "teleop": teleop_head, "kernels": kernel_head,
                         # what the start took for granted: nothing stated by the operator (2026-12-07)
                         "start": {"operator_statement": None, "assumed": list(rt.START_GUIDANCE),
                                   "recovery_record": recovery_head},
@@ -1402,6 +1598,9 @@ def _main(argv, stop_asked: dict) -> int:
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded)
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
+        knote = kernel_note(kernel_head)
+        if knote is not None:
+            bridge.start_notes.append(knote)  # a slow kernel, or a compile at start (the record header has the rest)
         before = loaded.hashes  # the bytes the scan permit and the bridge parsed
         if identity is not None:
             # the configuration the bridge loaded is the one the header names (Codex #530 P2: the files are read by
@@ -1477,11 +1676,21 @@ def _main(argv, stop_asked: dict) -> int:
                 record.put_row({"t": "slam_pose", **bridge.slam_pose})
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
+        # teleop console (e) design 2: the video switch, once, from the opened camera and its profile
+        video_bound, video_why = video_switch(
+            camera is not None, None if camera is None else camera.hold.owner.camera,
+            None if camera is None else camera.hold.owner.profile_sha256, bridge.arbiter.config.video_max_age_s,
+            approvable=camera is not None and bool(getattr(camera.hold.owner, "approvable", False)))
+        bridge.set_video(video_bound, video_why)
+        if record is not None:
+            record.put_row({"t": "video_switch", "on": video_bound is not None, "bound_s": video_bound,
+                            "why": video_why, "host_ns": time.monotonic_ns()})
         server = LiveServer(bridge.channels, store,
                             welcome(bridge.epoch, scan=scan_permit is not None,
                                     camera=None if camera is None else {"width": camera.width,
                                                                         "model": camera.model,
-                                                                        "depth": camera.depth is not None}),
+                                                                        "depth": camera.depth is not None},
+                                    video_off=bridge.video_off),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
         started = True
@@ -1493,9 +1702,13 @@ def _main(argv, stop_asked: dict) -> int:
                                            else "scan (7b, provisional: the memo's operating conditions)"
                                            if scan_permit is not None else "no_scan (bring-up 7 adds the scan)"),
                           "degrade": degrade, "duty_cap": bridge.core.duty_cap if degrade else None,
-                          "lidar": lidar_note}),
+                          "lidar": lidar_note, "video": video_why or f"on (bound {video_bound:.3f} s)"}),
               flush=True)
         try:
+            frozen = freeze_startup()  # before the loop's time base: the collection spends none of a cycle
+            bridge._gc_ms = 0.0  # that collection is the start's, not the first cycle's (Codex kernels r1 P3)
+            if record is not None:
+                record.put_row({**frozen, "host_ns": time.monotonic_ns()})
             run(bridge, duration_s=args.duration_s, stop=lambda: stop_asked["v"], rotate_s=args.rotate_s,
                 idle=lambda: rotation_idle(bridge))
         except KeyboardInterrupt:

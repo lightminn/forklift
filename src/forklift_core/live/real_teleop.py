@@ -11,7 +11,7 @@ from __future__ import annotations
 import itertools
 import math
 import secrets
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -34,10 +34,9 @@ STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
 _SPEED_BITS = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
                | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R
                | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_POLARITY_R)
-# teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward is
-# 1 / (max_wheel_rad_s x KFF_HEADROOM) duty per wheel rad/s (board_config.c; a test reads it there), the open-loop
-# duty a DEGRADE arming applies; the operator's duty cap (2.4) and its range
-KFF_HEADROOM = 1.25
+# teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward (vehicle.yaml
+# wheel_feedforward, the header's FW_WHEEL_KFF_DUTY_PER_RAD_S) is the open-loop duty per wheel rad/s a DEGRADE arming
+# applies; the operator's duty cap (2.4) and its range
 DUTY_CAP_DEFAULT = 0.30
 DUTY_CAP_RANGE = (0.05, 0.80)
 FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session keeps stopping on these
@@ -61,9 +60,28 @@ def unjudgeable(reason: str) -> bool:
     return reason in UNJUDGEABLE or reason.startswith(UNJUDGEABLE_PREFIX)
 
 
+# a steering error above the creep threshold that has not shrunk by STEER_PROGRESS_RAD for STEER_STUCK_S: warned once
+# (console and record), the drive goes on at the creep speed (lead 2026-12-07, warn and go on)
+STEER_STUCK_S = 2.0
+STEER_PROGRESS_RAD = 0.005
+# DEGRADE: the board applying more duty than the host's kff x the largest wheel target it sent in the last
+# DUTY_OVER_S, for DUTY_OVER_S, is warned once per arming -- the board's kff (its flashed header) is not the host's
+# (Codex kff review P2-1: the board reports no calibration id; r2 P2-1: judged against what was sent, so the latch's
+# half cap and the creep floor are covered). Warned, not stopped (user 2026-12-05); the tolerance covers the duty's
+# 1e-4 steps and the board's own rounding
+DUTY_OVER_TOL = 0.01
+DUTY_OVER_S = 1.0
+
+
+def open_loop_start_duty(vehicle) -> float:
+    """The open-loop duty that still starts the wheels (vehicle.yaml wheel_feedforward.start_duty; 0: none)."""
+    return float(vehicle.wheel_start_duty)
+
+
 def open_loop_kff(vehicle) -> float:
-    """The board's wheel feed-forward (duty per wheel rad/s) from the vehicle config's wheel rate limit."""
-    return 1.0 / (float(vehicle.wheel_rate_limit_rad_s) * KFF_HEADROOM)
+    """The board's wheel feed-forward (duty per wheel rad/s): vehicle.yaml's wheel_feedforward, the value the
+    firmware header carries."""
+    return float(vehicle.wheel_kff_duty_per_rad_s)
 
 
 # --------------------------------------------------------------------------------------------- encoder speed (design 2)
@@ -214,6 +232,11 @@ def wheel_speed_estimate(samples: Sequence[Sample], p: EncoderSpeedParams, wheel
         return 2.0 * math.pi * p.radius_m[wheel] * wheel_count_delta(c1, c0) / (p.counts_per_rev[wheel] * dt)
     return None
 
+
+# teleop console (e) design 4: a STOPPING is that video-cut DRIVE's own end only near it (host ns; the MCU's clock
+# runs it out within the link's delay; a 16-bit number reused by a later DRIVE is far from it -- Codex impl r1 P2-4)
+VIDEO_CUT_EARLY_NS = 200_000_000
+VIDEO_CUT_LATE_NS = 1_000_000_000
 
 class DelayBound:
     """An upper bound on each STATE's delay from its measurement to its receipt, by round trip (design 2; Codex
@@ -635,7 +658,7 @@ class TeleopBridge:
     def __init__(self, *, link, host, port, kinematics, params: EncoderSpeedParams, limit_mps: float, floor_permit,
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
-                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT) -> None:
+                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0) -> None:
         self.link, self.arbiter = link, link.a
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
@@ -657,6 +680,7 @@ class TeleopBridge:
         self._newest_mcu: dict[int, int] = {}
         self.dropped_old = 0
         self._disconnects_seen = 0
+        self._link_counts = (0, 0)
         self._step_b: int | None = None
         self._step_since = 0
         self.last_ping_ns: int | None = None
@@ -668,6 +692,12 @@ class TeleopBridge:
         self.holding = True  # the steering is held (not following the teleop curvature)
         self.last_cmd: tuple[float, int] = (0.0, 0)  # (speed, expiry ns) of the last DRIVE queued
         self.mcu_wait: dict | None = None  # an MCU-originated STOPPING: {"control_gen", "until_ns"}
+        # teleop console (e) design 4: the MCU's own expiry at a video deadline is the arbiter's stale_video -- the
+        # DRIVEs whose life the video deadline cut (wire seq -> (boot, arm_gen)), the faults the armed MCU already
+        # showed, and the braking being waited out ({"boot", "arm_gen", "faults", "until_ns"})
+        self._video_cut: OrderedDict = OrderedDict()
+        self._armed_faults = 0
+        self.video_brake: dict | None = None
         self._urgent = False  # this cycle took a higher-priority stop than an MCU STOPPING
         self.reading: EncoderReading | None = None
         # the newest cycle records only (a debugging tail): the record file is the bridge's RecordWriter (D5 (나): an
@@ -693,6 +723,14 @@ class TeleopBridge:
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
         self.kff = None if kff is None else float(kff)
+        if not (isinstance(start_duty, (int, float)) and math.isfinite(start_duty) and 0.0 <= start_duty < 1.0):
+            raise ValueError("start_duty must be in [0, 1)")
+        self.start_duty = float(start_duty)  # DEGRADE's creep floor (lead 2026-12-07); 0: none
+        self._steer_best: tuple[float, int] | None = None  # (smallest error, when) while above the creep threshold
+        self._steer_warned = False
+        self._duty_over: int | None = None  # since when the board's applied duty is over what was sent (host ns)
+        self._duty_over_warned: tuple | None = None  # the arming (boot-free arm_gen) already warned
+        self._sent_tops: list[tuple[int, float]] = []  # (host ns, largest |wheel target|) of the DRIVEs sent
         self.mt = MtTracker(parts.config) if self.degrade else None
         self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False}
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
@@ -1191,6 +1229,9 @@ class TeleopBridge:
                 self._slow_cycles.append(now_ns)
             while self._slow_cycles and now_ns - self._slow_cycles[0] > LOOP_SLOW_WINDOW_S * 1e9:
                 self._slow_cycles.popleft()
+        # the link's loss and STATE-gap counts before this cycle's I/O: a braking that begins in this cycle measures
+        # from them, so a gap inside this cycle ends it (Codex impl r3 P2-1)
+        self._link_counts = (self.host.disconnects, self.host.stales)
         if self.host.disconnects != self._disconnects_seen:
             self._disconnects_seen = self.host.disconnects
             self.delays.restart_check()  # a lost link: check the session again before any anchor
@@ -1238,7 +1279,13 @@ class TeleopBridge:
             drive = {"measured_mps": reading.speed.signed_mps if reading.speed.valid else None,
                      "measured_kappa": 0.0 if kappa is None else kappa, "steering_error_rad": error,
                      "permit": self._permit}
+            if self.degrade and self.start_duty > 0.0:
+                # the open loop's crept speed keeps the duty that starts the wheels (the duty cap still bounds it)
+                drive["creep_floor_mps"] = min(self.start_duty, self.duty_cap) / self.kff * min(self.params.radius_m)
         out = self.link.end(now, [], safety, (0.0, 0.0), drive)
+        # warned only while a speed is asked: a released deadman holds the steering where it is (Codex kff r2 P3-2)
+        moving = drive is not None and a.armed and out.speed_mps != 0.0
+        self._steer_watch(now_ns, drive["steering_error_rad"] if moving else None, rec)
         # a boundary the arbiter took this cycle (an operator STOP, a lease or feedback loss, a disarm): it outranks
         # an MCU STOPPING first seen in the same cycle (Codex impl P1-3)
         self._urgent = a.control_gen != gen_before
@@ -1270,6 +1317,8 @@ class TeleopBridge:
             self._urgent = True
         if self.watch is not None:
             self._watch_step(now_ns, st, rec)
+        if self.degrade:
+            self._duty_check(now_ns, st, rec)
         rec["rate"] = self.rate.verdict
         tele = a.teleop
         # R2-3 (b): how long since the last accepted teleop and the console's own report (diagnostics only)
@@ -1324,6 +1373,43 @@ class TeleopBridge:
                               reason=a.preempt_latch,
                               **({"stop_kind": "preempt", "source": "zero"} if stopped else {}))
         return rec
+
+    def _duty_check(self, now_ns: int, st, rec: dict) -> None:
+        """Codex kff review P2-1: the open-loop duty the board applies is kff x target with the board's own kff; over
+        the operator's cap for DUTY_OVER_S, the flashed kff is not the host's -- warned once per arming."""
+        wheels, expires = self._wheel_target
+        top = max(abs(float(w)) for w in wheels) if now_ns < expires else 0.0
+        self._sent_tops = [(t, v) for t, v in self._sent_tops if now_ns - t <= DUTY_OVER_S * 1e9] + [(now_ns, top)]
+        if not self.arbiter.armed:
+            self._duty_over, self._sent_tops = None, []
+            return
+        applied = None if st is None else max(abs(st.duty_e4[0]), abs(st.duty_e4[1])) / 1e4
+        expected = self.kff * max(v for _t, v in self._sent_tops)
+        if applied is None or applied <= expected + DUTY_OVER_TOL:
+            self._duty_over = None
+            return
+        if self._duty_over is None:
+            self._duty_over = now_ns
+        arming = self.arbiter.arm_gen
+        if self._duty_over_warned != arming and now_ns - self._duty_over >= DUTY_OVER_S * 1e9:
+            self._duty_over_warned = arming  # once per arming, a new arm_gen warns again (r2 P3-1)
+            rec["duty_over_cap"] = {"applied": round(applied, 4), "expected": round(expected, 4),
+                                    "cap": self.duty_cap, "kff": self.kff}
+
+    def _steer_watch(self, now_ns: int, error: float | None, rec: dict) -> None:
+        """Lead 2026-12-07: a steering error above the creep threshold that does not shrink for STEER_STUCK_S (a
+        blocked or unpowered steering motor) is warned once -- the drive goes on at the creep speed."""
+        threshold = self.arbiter.drive.limits.creep_threshold_rad
+        if error is None or not math.isfinite(error) or error <= threshold:
+            self._steer_best, self._steer_warned = None, False
+            return
+        if self._steer_best is None or error < self._steer_best[0] - STEER_PROGRESS_RAD:
+            self._steer_best = (error, now_ns)
+            return
+        if not self._steer_warned and now_ns - self._steer_best[1] > STEER_STUCK_S * 1e9:
+            self._steer_warned = True
+            rec["steering_stuck"] = {"error_rad": round(float(error), 4),
+                                     "since_s": round((now_ns - self._steer_best[1]) / 1e9, 2)}
 
     def _watch_step(self, now_ns: int, st, rec: dict) -> None:
         """The safety watch on this cycle's newest STATE against the wheels of the DRIVE last queued (judged only
@@ -1389,6 +1475,11 @@ class TeleopBridge:
         a, h = self.arbiter, self.host
         st = h.state
         mcu_mode = None if st is None else st.mode
+        if mcu_mode == Mode.ARMED:
+            self._armed_faults = int(st.fault_flags)
+        if self.video_brake is not None:
+            self._video_brake_step(now_ns, st, rec)
+            return
         # an MCU-originated STOPPING being let run out (design 4, DISARM priority 2)
         if self.mcu_wait is not None:
             operator_event = a.control_gen != self.mcu_wait["control_gen"]
@@ -1402,6 +1493,9 @@ class TeleopBridge:
             # the host's authorization ended on its own: MCU STOPPING / FAULT / ESTOP / boot / link / build
             reason = "link" if mcu_mode is None or not h.health(now_ns).fresh else mcu_mode.name.lower()
             what = "mcu_arm_refused" if self.phase == ARMING else f"mcu_{reason}"
+            if self.phase == READY and self._video_expiry(now_ns, st):
+                self._video_brake_start(now_ns, st, rec)
+                return
             self._stop(now_ns, what, rec)
             if mcu_mode == Mode.STOPPING and h.health(now_ns).fresh and not self._urgent:
                 self.mcu_wait = {"control_gen": a.control_gen, "until_ns": now_ns + STOPPING_WAIT_NS}
@@ -1441,6 +1535,77 @@ class TeleopBridge:
                     self.phase, self.bound_gen = ARMING, g
                     rec["arm"] = g
 
+    def _video_expiry(self, now_ns: int, st) -> bool:
+        """Teleop console (e) design 4: this STOPPING is the MCU running out a DRIVE the video deadline cut -- its
+        last received DRIVE is one, in the same (boot, arm_gen), the faults carry COMMAND_TIMEOUT and nothing new
+        besides, the link is fresh and no other stop came (the arbiter's own stale_video in this cycle is the same
+        stop). Anything else or unclear: today's STOPPED."""
+        a = self.arbiter
+        if st is None or st.mode != Mode.STOPPING or not self.host.health(now_ns).fresh:
+            return False
+        cut = self._video_cut.get(int(st.last_rx_seq) & 0xFFFF)
+        if cut is None or cut[:2] != (st.boot_id, st.arm_gen):
+            return False
+        # that DRIVE's own end, not one 65536 frames older under the same 16-bit number (Codex impl r1 P2-4)
+        if not -VIDEO_CUT_EARLY_NS <= now_ns - cut[2] <= VIDEO_CUT_LATE_NS:
+            return False
+        faults = int(st.fault_flags)
+        timeout = int(FaultFlag.COMMAND_TIMEOUT)
+        if not faults & timeout or faults & ~timeout & ~self._armed_faults:
+            return False
+        if a.mode != "TELEOP" or (self._urgent and a.preempt_latch != "stale_video"):
+            return False
+        return True
+
+    def _video_brake_start(self, now_ns: int, st, rec: dict) -> None:
+        a = self.arbiter
+        a.video_expired(now_ns / 1e9)  # disarmed and latched until a stand; kept if the arbiter took it already
+        self.seen_control_gen = a.control_gen  # our own boundary: the port's generation follows
+        self.port.new_control_generation()
+        if self.degrade:
+            self._cut_pending(now_ns, "boundary")
+            self._made_under = None
+        self.video_brake = {"boot": st.boot_id, "arm_gen": st.arm_gen, "faults": int(st.fault_flags),
+                            "until_ns": now_ns + STOPPING_WAIT_NS, "disconnects": self._link_counts[0],
+                            "stales": self._link_counts[1]}
+        rec["video_brake"] = True
+        rec["mcu_stopping"] = True  # the console shows the braking as for any MCU STOPPING
+        self.phase, self.bound_gen = HELD, None
+        self.host.drop_drives("video_stopping")  # no DISARM: it would cut the braking
+
+    def _video_brake_step(self, now_ns: int, st, rec: dict) -> None:
+        """Teleop console (e) design 4 (Codex plan r3 P2-2): every cycle of the braking checks the link, the
+        generation, the faults and the wait's own limit; any of them, an ESTOP or an operator STOP is today's STOPPED.
+        It ends normally only on a fresh DISARMED of the same generation -- no ARM before that."""
+        vb, a = self.video_brake, self.arbiter
+        why = None
+        if st is None or not self.host.health(now_ns).fresh or self.host.disconnects != vb["disconnects"] \
+                or self.host.stales != vb["stales"]:
+            why = "link"  # a loss or a STATE gap between two cycles counts too (Codex impl r1 P2-3, r2 P2-2)
+        elif st.boot_id != vb["boot"] or st.arm_gen != vb["arm_gen"]:
+            why = "generation"
+        elif st.mode in (Mode.FAULT, Mode.ESTOP) or int(st.fault_flags) & ~vb["faults"]:
+            why = "fault"
+        elif a.mode == "STOPPED":
+            why = "stop"
+        elif a.mode != "TELEOP":
+            why = "arbiter"  # the lease ran out (PAUSED) or the mode changed: no longer this braking's
+        elif st.mode == Mode.DISARMED:
+            self.video_brake = None
+            self.phase = IDLE
+            rec["video_brake_over"] = True
+            return
+        elif st.mode != Mode.STOPPING:
+            why = "mode"
+        elif now_ns >= vb["until_ns"]:
+            why = "timeout"
+        if why is None:
+            return
+        self.video_brake = None
+        if a.mode != "STOPPED":
+            self._stop(now_ns, f"video_brake_{why}", rec)
+        self._disarm(now_ns, f"video_brake_{why}", rec)
+
     PING_NS = 500_000_000
     PING_FAST_NS = 100_000_000
 
@@ -1449,7 +1614,8 @@ class TeleopBridge:
         disarmed MCU but is acknowledged (``last_rx_seq``), which keeps a round-trip delay anchor -- so the safety
         speed (the stand check, the arbiter's feedback) stays measurable when no DRIVE flows."""
         h, st = self.host, self.host.state
-        if self.phase not in (IDLE, HELD) or self.mcu_wait is not None or h.authorized or h.arming:
+        if self.phase not in (IDLE, HELD) or self.mcu_wait is not None or self.video_brake is not None \
+                or h.authorized or h.arming:
             return
         if st is None or st.mode == Mode.STOPPING:
             return
@@ -1639,9 +1805,16 @@ class TeleopBridge:
             drive = self.kin.finalize(raw, q_cmd)
             speed = drive.speed_mps
         expires = self._deadline_ns(now_ns, follow)  # an active teleop command, wheels or steering only
+        tele = self.arbiter.teleop
+        # teleop console (e) design 4: the video deadline is this DRIVE's end -- the MCU running it out is stale_video
+        video_end = (int(tele["deadline"] * 1e9) if follow and tele is not None
+                     and tele.get("expiry") == "stale_video" and tele.get("deadline") is not None else None)
         if deadline_ns is not None:
             expires = min(expires, deadline_ns)  # the escape's end (design 4.3)
+        # the video deadline still this DRIVE's end, with or without an escape's (Codex impl r1 P2-5)
+        video_cut = video_end is not None and expires == video_end
         if expires <= now_ns:
+            video_cut = False
             # the lease's end has come: nothing renews the old target -- the steering held where it is measured
             if q_meas is not None and deadline_ns is None:
                 self.q_cmd, self.holding = q_meas, True
@@ -1658,6 +1831,11 @@ class TeleopBridge:
             self._disarm(now_ns, "port_not_queued", rec)
             return 0.0
         self._wheel_target = (tuple(float(w) for w in drive.wheel_rates_rad_s), expires)
+        st = self.host.state
+        if video_cut and st is not None and self.host.last_queued_seq is not None:
+            self._video_cut[int(self.host.last_queued_seq) & 0xFFFF] = (st.boot_id, st.arm_gen, int(expires))
+            while len(self._video_cut) > 64:
+                self._video_cut.popitem(last=False)
         a = self.arbiter
         self._made_under = (a.control_gen, a.arm_gen, a.armed)
         if speed != 0.0:
@@ -1843,6 +2021,10 @@ class TeleopBridge:
     def _escape_lost(self, now_ns: int, rec: dict) -> bool:
         """Design 4.3: an operator STOP, a lease loss, a disarm, a generation change or a reconnect ends it at once."""
         a, e = self.arbiter, self.escape
+        if self.video_brake is not None:
+            # the escape's DRIVE ran out on the video deadline: the braking owns the end (Codex impl r2 P2-3)
+            self._escape_end(now_ns, "video", rec, stop=False)
+            return True
         if (self.phase == READY and self.host.ready and a.control_gen == e["control_gen"]
                 and a.arm_gen == e["arm_gen"] and self.host.disconnects == e["disconnects"]):
             return False
