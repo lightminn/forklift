@@ -73,6 +73,61 @@ def summarize(scans, feed) -> dict:
     return out
 
 
+def valid_share(scans) -> dict:
+    """Plan 2026-12-07 D2b: each accepted scan's finite share (its finite, positive slots -- the feed keeps a no-return
+    as NaN), its min / p1 / p5 / p50, the share below the layer's minimum, the longest stretch below it (from the first
+    such scan's stamp to the last one's; more than two periods without a scan ends it) and the adjacent finite slots'
+    equal rate (the driver copies one sample into neighbouring slots; not converted to a count of samples). The
+    population differs from the operating layer's (accepted, self mask applied): not compared row for row."""
+    from forklift_core.live.real_layer import VALID_FRACTION_MIN
+
+    if not scans:
+        return {"population": "feed_accepted_finite_slots", "scans": 0}
+    fr, stamps, equal, pairs = [], [], 0, 0
+    for s in scans:
+        r = np.asarray(s.ranges, dtype=float)
+        fin = np.isfinite(r) & (r > 0)
+        fr.append(float(fin.mean()) if fin.size else 0.0)
+        stamps.append(s.stamp_mono_ns / 1e9)
+        both = fin[1:] & fin[:-1]
+        pairs += int(both.sum())
+        equal += int((both & (r[1:] == r[:-1])).sum())
+    period = float(np.median(np.diff(stamps))) if len(stamps) > 1 else 0.0
+    longest, run = (0.0, 0), None
+    for f, t in zip(fr, stamps):
+        if run is not None and t - run[1] > 2 * period:
+            run = None
+        if f < VALID_FRACTION_MIN:
+            run = (t, t, 1) if run is None else (run[0], t, run[2] + 1)
+            longest = max(longest, (run[1] - run[0], run[2]))
+        else:
+            run = None
+    v = np.asarray(fr)
+    return {"population": "feed_accepted_finite_slots", "scans": len(fr), "valid_fraction_min": VALID_FRACTION_MIN,
+            "fraction": {"min": float(v.min()), "p1": float(np.percentile(v, 1)), "p5": float(np.percentile(v, 5)),
+                         "p50": float(np.percentile(v, 50))},
+            "below_min_share": float((v < VALID_FRACTION_MIN).mean()),
+            "longest_below_s": longest[0], "longest_below_scans": longest[1],
+            "adjacent_equal_rate": (equal / pairs) if pairs else None}
+
+
+def capture_format(scans, launch_record) -> dict:
+    """Plan 2026-12-07 D2b: the mode the same run's launcher asked for (``_scan_launch.json``, tools/ros2_dev.sh), the
+    frames' source (``sdk`` when they carry the node's source facts, else ``raw``) and their range format -- a raw
+    capture cannot say it (``unconfirmed``); the separate mode check's driver start is not this capture's."""
+    requested = run_id = None
+    try:
+        rec = json.loads(Path(launch_record).read_text(encoding="utf-8"))
+        requested, run_id = rec.get("scan_mode"), rec.get("run_id")
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    infos = [((s.meta.get("source") or {}).get("sdk_info") or {}) for s in scans if isinstance(s.meta, dict)]
+    sdk = any((s.meta.get("source") if isinstance(s.meta, dict) else None) for s in scans)
+    ranges = next((i.get("ranges") for i in infos if i.get("ranges")), None)
+    return {"requested_mode": requested, "source": "sdk" if sdk else "raw",
+            "ranges": ranges if ranges else "unconfirmed", "launch_run_id": run_id}
+
+
 def _side(angle: float) -> str:
     for name, (lo, hi) in SECTORS.items():
         if lo <= angle <= hi:
@@ -221,6 +276,7 @@ def main(argv=None) -> int:
     ap.add_argument("--probe", choices=("right", "left", "front", "back"))
     ap.add_argument("--record")
     ap.add_argument("--out")
+    ap.add_argument("--launch-record", help="the same run's _scan_launch.json (the requested scan mode)")
     ap.add_argument("--mode-check", nargs="?", const=str(Path(__file__).resolve().parents[1] / "config" / "real"
                                                          / "lidar.yaml"), default=None, metavar="LIDAR_YAML")
     args = ap.parse_args(argv)
@@ -248,6 +304,10 @@ def main(argv=None) -> int:
         summary = {**OUTPUT_MARKS, "synthetic_frames": feed.synthetic_frames, **summary}
     if args.probe:
         summary["probe"] = probe(scans, args.probe)
+    if scans:  # plan 2026-12-07 D2b: info for the hardware day, no verdict of its own
+        summary["valid_share"] = valid_share(scans)
+        if args.launch_record:
+            summary["capture_format"] = capture_format(scans, args.launch_record)
     lines = []
     if args.mode_check:
         import yaml
