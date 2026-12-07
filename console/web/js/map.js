@@ -85,7 +85,7 @@ export function drawMap(cv, model, tok, view, layers) {
   const c = cv.getContext("2d");
   const grid = model.grid;
   const B = worldBounds(grid); // the grid's own rectangle (its cells and lines)
-  syncView(view, contentBounds(grid, model.targets, model.state), w, h);
+  syncView(view, contentBounds(grid, model.targets, model.state, model.caseAView), w, h);
   const st = model.state;
   if (view.follow && st?.pose) {
     view.cx = st.pose.x_m;
@@ -262,6 +262,73 @@ export function drawMap(cv, model, tok, view, layers) {
     c.beginPath();
     bp.poses.forEach(([x, y], i) => { const [px, py] = P(x, y); if (i) c.lineTo(px, py); else c.moveTo(px, py); });
     c.stroke();
+  }
+
+  // refusal bundle 2 (plan 4): the operating A mission's adopted path -- the approved corridor as a dashed band, the
+  // path in the warning colour when it breaches (the road colour otherwise), reverse pieces dashed amber, greyed after
+  // a replan
+  const av = model.caseAView;
+  if (av && Array.isArray(av.poses) && av.poses.length > 1) {
+    c.save();
+    if (av.replanned_since) c.globalAlpha = 0.35;
+    const cor = av.corridor;
+    if (Array.isArray(cor) && cor.length === 2 && Number.isFinite(av.half_m)) {
+      const [ax, ay] = P(cor[0][0], cor[0][1]);
+      const [bx, by] = P(cor[1][0], cor[1][1]);
+      c.strokeStyle = tok.accent ?? "#3e9bff";
+      c.lineWidth = Math.max(2, 2 * av.half_m * sc);
+      c.globalAlpha *= 0.25;
+      c.lineCap = "butt";
+      c.beginPath();
+      c.moveTo(ax, ay);
+      c.lineTo(bx, by);
+      c.stroke();
+      c.globalAlpha /= 0.25;
+      c.lineWidth = 1;
+      c.setLineDash([5, 4]);
+      const n = Math.hypot(bx - ax, by - ay) || 1;
+      const [ox, oy] = [(-(by - ay) / n) * av.half_m * sc, ((bx - ax) / n) * av.half_m * sc];
+      c.beginPath();
+      for (const s_ of [1, -1]) {
+        c.moveTo(ax + s_ * ox, ay + s_ * oy);
+        c.lineTo(bx + s_ * ox, by + s_ * oy);
+      }
+      c.stroke();
+      c.setLineDash([]);
+    }
+    const pts = av.poses.map(([x, y, dir]) => [...P(x, y), dir]);
+    c.strokeStyle = av.breach ? (tok.warn ?? "#f5a524") : (tok["road-in"] ?? "#888");
+    c.lineWidth = 2.5;
+    c.beginPath();
+    pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+    c.stroke();
+    // reverse pieces over it, wider and in the danger colour so they stand apart from a warning-coloured path; each
+    // run of reverse samples is one sub-path so the dash keeps its rhythm along it (Codex impl r2 P3-1)
+    c.strokeStyle = tok.danger ?? "#e5484d";
+    c.lineWidth = 4;
+    c.setLineDash([6, 5]);
+    c.beginPath();
+    let open = false;
+    for (let i = 1; i < pts.length; i += 1) {
+      if (pts[i][2] >= 0) {
+        open = false;
+        continue;
+      }
+      if (!open) c.moveTo(pts[i - 1][0], pts[i - 1][1]);
+      c.lineTo(pts[i][0], pts[i][1]);
+      open = true;
+    }
+    c.stroke();
+    c.setLineDash([]);
+    // the label (plan 4): this is the path as adopted, not a live plan
+    const [lx, ly] = pts[0];
+    c.font = `500 10.5px ${tok.font}`;
+    c.fillStyle = av.breach ? (tok.warn ?? "#f5a524") : tok.fg;
+    c.textAlign = "left";
+    c.textBaseline = "bottom";
+    c.fillText(av.replanned_since ? "채택 때 경로 (재계획됨)" : "채택 때 경로", lx + 6, ly - 6);
+    c.textBaseline = "alphabetic";
+    c.restore();
   }
 
   // plan as a road: wide grey band, darker core, reverse stretches dashed amber, nodes at cusps

@@ -128,6 +128,30 @@ SEED_WAIT_S = 20.0
 DECLARE_COMMIT_S = 0.5
 START_TOL_M = 0.10  # the registered start's tolerance (provisional)
 START_TOL_RAD = math.radians(5.0)
+
+
+def _view_poses(poses, directions, spacing_m: float) -> list:
+    """Refusal bundle 2 (plan 4): a stage's poses as ``[x, y, dir]`` thinned to ``spacing_m`` -- the first and last
+    sample, every gear change and both ends of each direction run are kept, so a reverse piece shorter than the
+    spacing still shows. ``dir`` of sample i is the piece i-1 -> i's (``directions[0]`` a copy)."""
+    n = len(poses)
+    if n == 0:
+        return []
+    dirs = [1] * n if directions is None else [int(directions[min(i, len(directions) - 1)]) for i in range(n)]
+    keep = {0, n - 1}
+    for i in range(1, n):
+        if dirs[i] != dirs[i - 1]:
+            keep.update((i - 1, i))
+    out, last, acc = [], None, 0.0
+    for i in range(n):
+        x, y = float(poses[i][0]), float(poses[i][1])
+        if last is not None:
+            acc += math.hypot(x - last[0], y - last[1])
+        last = (x, y)
+        if i in keep or acc >= spacing_m:
+            out.append([round(x, 4), round(y, 4), dirs[i]])
+            acc = 0.0
+    return out
 DECLARED_SPEED_MPS = 0.06  # the slam-bypass / declared-start cap (provisional, S10 speed approval)
 
 
@@ -383,6 +407,9 @@ class RealLoop:
         # U3c (plan 2.9): the assembly's passed preconditions and the load the pallet confirmation's sixth line shows
         # ({lift_target_m, test_pallet, pallet_mass_kg} from the record the assembly judged) -- the run sets them
         self.preconditions_passed: tuple = ()
+        # refusal bundle 2 (plan 2.2): the assembly's warnings ({precondition, file, key, line, applied}), shown on the
+        # preconditions panel as ``warned`` and warned once at the run's start
+        self.precondition_warnings: list = []
         self.operator_load: dict | None = None
         self._insert_moving = False
         self._zero_judged = False
@@ -608,6 +635,17 @@ class RealLoop:
         # first ARM is written (Codex round 5 P2-2: the eyes' tolerance is from what they saw, not from the submit)
         self._d5_used_span: dict | None = None
         self._rear_now = None  # this tick's control rear pose (the transmit gate's start comparison)
+        # refusal bundle 2 (docs/plans/2026-12-07-refusal-bundle2-start-placement.md): the A submit's judged rear
+        # (warned after the apply, on the accepted mission), the start residuals judged at a write (warned once that
+        # frame is written whole), the figures of a frame the gate refused on the plan start, the adopted approach's
+        # first pose and the console's view of the adopted path
+        self._submit_rear = None
+        self._start_figs: dict = {}
+        self._gate_figs: dict | None = None
+        self._plan_start_rear = None
+        self.case_a_view: dict | None = None
+        self._case_a_paths: tuple = ()
+        self._view_sent = None
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
         self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
         # 10b-3b-3 (R7, Codex plan r1 P2-2): the running C's hold expiry before the insert, wherever it was found
@@ -1426,6 +1464,7 @@ class RealLoop:
             # full transport, what the preconditions covered (C5 start to insert, C11 test pallet, C13 unloaded)
             "transport_mode": self.transport_mode(),
             "warnings": [dict(w) for w in self.warnings],
+            "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
             "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
@@ -1436,6 +1475,11 @@ class RealLoop:
         now -- none written, or one bound to another boot, origin, epoch, calibration or LiDAR file, or its terms
         unmeasured (``InsideFreeGate.start_issues``, Codex PR-c2 impl round 2 P2) -- goes on with the existing obstacle
         handling over the body: one ``layer_inside_free_unconfirmed`` warning naming those states and why."""
+        for w in self.precondition_warnings:
+            # refusal bundle 2 (plan 2.2): the assembly's nominal-value warnings, ahead of the transport-mode check
+            self.warn(t, "precondition_unmeasured", {"precondition": w["precondition"], "file": w["file"],
+                                                     "key": w["key"], "applied": w.get("applied")},
+                      key=(w["file"], w["key"]))
         if not self.inside_free_start_check or self.transport_mode() != "full":
             return
         gate = self.inside_free
@@ -1494,7 +1538,10 @@ class RealLoop:
         # the scan source keeps its newest refusal after later frames are taken: told, not a block (``note``)
         refusal = self._scan_refusal_now()
         rows.append(row("C5", "scan", "note", None if refusal is None else str(refusal)))
-        return {"passed": list(self.preconditions_passed),
+        # refusal bundle 2 (plan 2.2): an item run on nominal values shows as warned, not passed, with every key
+        warned = [dict(w) for w in self.precondition_warnings]
+        warned_ids = {w["precondition"] for w in warned}
+        return {"passed": [c for c in self.preconditions_passed if c not in warned_ids], "warned": warned,
                 "load": None if self.operator_load is None else dict(self.operator_load), "runtime": rows}
 
     def _scan_refusal_now(self):
@@ -2560,9 +2607,11 @@ class RealLoop:
                 rear = rear_from_base(compose(tuple(tr.applied[0]), odom), self.rear_offset_m)
                 d, yaw = self._start_gap(rear)
                 self.relocalize_status.update(start_pose_m=float(d), start_pose_deg=float(math.degrees(yaw)))
-                if self._off_start(rear) and not (a["kind"] == "confirm"
-                                                  and self._c_retry_in_place(a["generation"])):
-                    failed = "not_at_start"
+                # refusal bundle 2 (plan 1.1 #1): a residual no longer refuses the attempt -- the latest judgement's
+                # figures are kept (none when back within tolerance) and warned once the generation closed, outside
+                # the lock
+                a["start_off"] = (rear, (d, yaw)) if self._off_start(rear) and not (
+                    a["kind"] == "confirm" and self._c_retry_in_place(a["generation"])) else None
         if failed is None:
             lay = self.real_layer  # no layer: no generation closes (impl round 1 P2-3)
             newest = None if lay is None else lay.installed_newest_s()
@@ -2582,6 +2631,9 @@ class RealLoop:
                     self._attempt_end(t, "refused", why)
                     return
                 self._close_generation(t, a)
+            if a.get("start_off") is not None:
+                self._warn_start(t, a["start_off"][0], "reloc", key=("reloc", a["generation"], a["attempt"]),
+                                 gap=a["start_off"][1], generation=a["generation"], attempt=a["attempt"])
             return
 
     def _close_generation(self, t: float, a: dict) -> None:
@@ -3492,13 +3544,22 @@ class RealLoop:
         self.records.append(rec)
         self.record(rec)
         n_results = len(self.session.results)
+        view_ = self._case_a_view_now()
+        view_key = None if view_ is None else (view_["mission_id"], view_["adopted_s"], view_["replanned_since"])
         if getattr(self.link.a.config, "real_requests", False) and (self.link.state_due(now_ns / 1e9)
-                                                                     or n_results != self._status_results):
+                                                                     or n_results != self._status_results
+                                                                     or view_key != self._view_sent):
             # a mission result collected this tick goes out on this tick's status: the next tick may already close
-            # the session, and its final verdict must follow the result (Codex PR-c2 impl round 1 P2-6)
+            # the session, and its final verdict must follow the result (Codex PR-c2 impl round 1 P2-6). Refusal
+            # bundle 2 (plan 4): so does a changed case-A view -- put on the channel before the mission's first moving
+            # DRIVE (publish order only; the screen's arrival is not a start condition)
             self._status_results = n_results
             try:
                 self.channels.put(None, self.real_status(now_ns))  # 5c-1: the console's real fields (design 5)
+                if view_key != self._view_sent and view_ is not None:
+                    self._emit({"t": "case_a_view_published", "mission_id": view_["mission_id"],
+                                "mono_ns": int(self.clock())})
+                self._view_sent = view_key
             except Exception:  # noqa: BLE001 -- a status the console misses is not a reason to stop
                 pass
         return rec
@@ -3652,11 +3713,13 @@ class RealLoop:
         refusal = ("not_ready:collect_failed" if self.session.collect_failed is not None else None) \
             or core.cargo.submit_refusal() or self._submit_refusal(now_ns)
         self.serial = self.link.emergency(now_ns / 1e9)  # the emergency batch first (its serial: the send's reference)
+        self._submit_rear = None
         self._stop_kind, self._cmd_records = self.session.tick_start(
             t, now_ns / 1e9, feedback, {"submit_refusal": refusal, "clear_for_submit": True,
                                         "localization_ok": True, "start_blocked": self._start_blocked()}, collect=lambda: self._collect(now_ns, t, rec),
             submit_check=(lambda q: self._operating_submit_refusal(q, now_ns)) if self.operating else None,
             submit_first=None if self.recognition is None else self._recognition_submit_refusal)
+        self._submit_warnings(t)  # refusal bundle 2 (plan 2.1): on the mission the apply accepted
         self._sync_relocalization(now_ns, t)  # 5c-2 (6, 1): after the batch's requests and the end's collection
         if self.fatal_source is not None:
             # 6a-2b (design 10.5): a source call made by the console's requests (relocalize, request_processed); the
@@ -4035,8 +4098,9 @@ class RealLoop:
             return "c:not_at_start" if d > D5_STILL_M or yaw > D5_STILL_RAD else None
         if self.start_rear is None or rear is None:
             return "case_a:start_unknown"
-        if self._off_start(rear):
-            return "case_a:not_at_start"
+        # refusal bundle 2 (plan 1.1 #3): a residual from the tape start is warned after the apply, on the mission it
+        # accepted (``_submit_warnings``); the checks go on
+        self._submit_rear = rear
         # on the D5 run every submit of the batch is judged on its own and the first refusal refuses the batch (Codex
         # U3b-2 round 1 P2-2: a later submit must never ride an earlier one's judgement); elsewhere the batch's first
         # submit as before (round 2 P2-2: the commands accept only the first submit of a batch)
@@ -4052,8 +4116,12 @@ class RealLoop:
         pose = None if pallet is None or pallet.pose is None else (
             float(pallet.pose.x_m), float(pallet.pose.y_m), float(pallet.pose.yaw_rad))
         why = rca.placement_refusal(pose, self.check_pallet_pose)
-        if why is not None or not self._d5_confirm_required():
+        if why == "case_a:placement_unset":
             return why
+        # refusal bundle 2 (plan 1.3 #6): a placement outside the tolerance is warned after the apply
+        # (``_submit_warnings``) and never skips the D5 checks below
+        if not self._d5_confirm_required():
+            return None
         # U3b-2 (plan 2.6): no depth source -- the D5 bypass is the only way, and the operator's confirmation must be
         # for this very submit's pallet and registration revision, this lease and relocalization generation
         if "d5_pocket" not in self._tick_bypass:
@@ -4063,6 +4131,120 @@ class RealLoop:
                 None if lease is None else lease.lease_id, self._d5_key(sub)):
             return "operator_start:unconfirmed"
         return None
+
+    def _submit_warnings(self, t: float) -> None:
+        """Refusal bundle 2 (plan 2.1): the A submit's start residual and placement, recomputed after the apply for the
+        mission it accepted -- its new mission id and the accepted record's request id. A refused submit warns
+        nothing (its refusal is recorded); a batch not judged here (``_submit_rear`` unset) neither."""
+        rear, self._submit_rear = self._submit_rear, None
+        if rear is None:
+            return
+        acc = next((r for r in (self._cmd_records or ()) if r.get("command") == "submit" and r.get("accepted")), None)
+        if acc is None or self._mission_start()[0] != "A":
+            return
+        extra = {} if acc.get("request_id") is None else {"request_id": acc["request_id"]}
+        if self._off_start(rear):
+            self._warn_start(t, rear, "submit", **extra)
+        pid = getattr(self.core.commands.mission, "pallet_id", None)
+        pallet = self.core.targets.pallets.get(pid)
+        pose = None if pallet is None or pallet.pose is None else (
+            float(pallet.pose.x_m), float(pallet.pose.y_m), float(pallet.pose.yaw_rad))
+        why, figs = rca.placement_check(pose, self.check_pallet_pose)
+        if why == "case_a:placement":
+            self.warn(t, "case_a_placement", {**figs, "pallet_id": pid, **extra}, key=pid)
+
+    def _warn_start(self, t: float, rear, where: str, key=None, gap=None, **extra) -> None:
+        """``start_off_tape`` (plan 2.1): the residual from the taped start, once per mission (the first site's
+        ``where``) unless keyed (a relocalization attempt). ``gap``: (distance, yaw) as judged earlier (a write's
+        judgement), else measured from ``rear`` now."""
+        d, yaw = self._start_gap(rear) if gap is None else gap
+        self.warn(t, "start_off_tape", {"start_m": float(d), "start_deg": float(math.degrees(yaw)),
+                                        "tol_m": float(START_TOL_M), "tol_deg": float(math.degrees(START_TOL_RAD)),
+                                        "where": where, **extra}, key=key)
+
+    def _note_start(self, frame, where: str) -> None:
+        """Inside the write gate (plan 1.1 #4, #5): an A residual is noted for this frame only; the warning goes out
+        once the frame is written whole (``_transmit``), never from inside the judgement."""
+        rear = self._rear_now
+        if rear is not None and self._off_start(rear):
+            # the figures as judged now: the frame's warning tells what its own judgement saw
+            self._start_figs[(self.core.commands.mission_id, int(frame.seq) & 0xFFFF)] = (
+                rear, where, self._start_gap(rear))
+
+    def _plan_start_refusal(self) -> tuple | None:
+        """Plan 1.2: the operating A mission's first moving DRIVE against the adopted approach's first pose -- the
+        planar distance and the body yaw (constant time); outside START_TOL the frame is refused ``not_at_plan_start``
+        (the mission ends, a new submit plans from where the truck is). No pose now passes (the ARM holds it)."""
+        ps, rear = self._plan_start_rear, self._rear_now
+        if not self.operating or ps is None or ps[0] != self.core.commands.mission_id or rear is None:
+            return None
+        ref = ps[1]
+        d = math.hypot(float(rear[0]) - ref[0], float(rear[1]) - ref[1])
+        yaw = abs(math.atan2(math.sin(float(rear[2]) - ref[2]), math.cos(float(rear[2]) - ref[2])))
+        if d <= START_TOL_M and yaw <= START_TOL_RAD:
+            return None
+        self._gate_figs = {"moved_m": float(d), "yaw_deg": float(math.degrees(yaw)), "tol_m": float(START_TOL_M),
+                           "tol_deg": float(math.degrees(START_TOL_RAD))}
+        return "not_at_plan_start", "alarm"
+
+    def _view_unsent(self) -> bool:
+        """The operating A mission's adopted path not yet put on the console's channel (``_view_sent`` names the
+        mission and adoption of the last status that went out with it)."""
+        if not self.operating or not getattr(self.link.a.config, "real_requests", False):
+            return False
+        v = self._case_a_view_now()
+        return v is not None and (self._view_sent is None
+                                  or tuple(self._view_sent[:2]) != (v["mission_id"], v["adopted_s"]))
+
+    VIEW_SPACING_M = 0.05
+    VIEW_MAX_POSES = 400
+
+    def case_a_adopted(self, t: float, plan, check, segment) -> None:
+        """Refusal bundle 2 (plan 1.2, 4): the operating A adoption passed its structural checks -- the approach's first
+        pose fixed for the first moving DRIVE's recheck, a ``case_a_path`` warning when the path leaves the corridor
+        or reverses on the approach, and the console's view of the adopted path (filled whether or not it breaches)."""
+        mid = self.core.commands.mission_id
+        p0 = plan.approach.poses[0]
+        self._plan_start_rear = (mid, (float(p0[0]), float(p0[1]), float(p0[2])))
+        f = check.figures
+        if check.warnings:
+            self.warn(t, "case_a_path", {"reasons": list(check.warnings), "stage": f["stage"],
+                                         "max_off_m": float(f["max_off_m"]), "half_m": float(f["half_m"]),
+                                         "reverse_m": float(f["reverse_m"])})
+        poses = []
+        for name in ("approach", "insert"):
+            stage = getattr(plan, name)
+            poses.extend(_view_poses(stage.poses, getattr(stage, "directions", None), self.VIEW_SPACING_M))
+        if len(poses) > self.VIEW_MAX_POSES:
+            # the first, the last and both sides of every direction change stay (Codex impl r1 P3-2); the rest evenly
+            must = {0, len(poses) - 1} | {j for i in range(1, len(poses)) if poses[i][2] != poses[i - 1][2]
+                                         for j in (i - 1, i)}
+            if len(must) > self.VIEW_MAX_POSES:
+                # more gear changes than the cap holds (Codex impl r2-r3 P3): the first and the last, and gear changes
+                # picked evenly, each with both its sides -- so the reverse pieces stay drawn
+                changes = [i for i in range(1, len(poses)) if poses[i][2] != poses[i - 1][2]]
+                k = (self.VIEW_MAX_POSES - 2) // 2
+                picked = [changes[round(j * (len(changes) - 1) / (k - 1))] for j in range(k)] if k > 1 else changes[:k]
+                must = {0, len(poses) - 1} | {j for i in picked for j in (i - 1, i)}
+            rest = [i for i in range(len(poses)) if i not in must]
+            room = max(0, self.VIEW_MAX_POSES - len(must))
+            pick = set(rest[round(k * (len(rest) - 1) / (room - 1))] for k in range(room)) if room > 1 and rest \
+                else set(rest[:room])
+            poses = [poses[i] for i in sorted(must | pick)]
+        self.case_a_view = {"mission_id": mid, "adopted_s": float(t), "poses": poses,
+                            "corridor": [[float(v) for v in segment[0]], [float(v) for v in segment[1]]],
+                            "half_m": float(f["half_m"]), "breach": list(check.warnings) or None}
+        self._case_a_paths = (self.core.paths.get("approach"), self.core.paths.get("insert"))
+
+    def _case_a_view_now(self) -> dict | None:
+        """The adopted path while its mission is the running one (cleared when it ends or another starts); after a
+        replan it is shown greyed (``replanned_since``)."""
+        v = self.case_a_view
+        cmds = self.core.commands
+        if v is None or v["mission_id"] != cmds.mission_id or cmds.status in FINAL:
+            return None
+        now = (self.core.paths.get("approach"), self.core.paths.get("insert"))
+        return {**v, "replanned_since": any(a is not b for a, b in zip(now, self._case_a_paths))}
 
     def _d5_key(self, sub) -> tuple:
         """(pallet id, registration revision, relocalization generation) of a submit; a revision that is not an int
@@ -4358,7 +4540,10 @@ class RealLoop:
             # which has no reference for either
             cmds.terminate("cancelled", t, "c_mission_not_open" if kind_ == "C" else "registration_changed")
             return
-        if self._before_arm() and self._off_mission_start(rear):
+        if self._before_arm() and kind_ in ("A", "stale"):
+            if self._off_start(rear):
+                self._warn_start(t, rear, "prepare")  # refusal bundle 2 (plan 1.1 #2): A's residual is a warning
+        elif self._before_arm() and self._off_mission_start(rear):
             cmds.terminate("cancelled", t, "not_at_start")  # 5c-2 (6, 6): the start held until the first move
             return
         # the preparation (design 2.2 5)
@@ -5397,6 +5582,12 @@ class RealLoop:
         permit's own transmits (``escalate=False``) never come back to ①."""
         a, permit = self.link.a, self.permit
         refused, alarm, waits = [], [], []
+        after: list = []  # refusal bundle 2: warnings judged at the gate, emitted after the transmit, outside the lock
+        # a frame judged again next time notes its residual again; a frame part-written keeps the residual noted at
+        # its first bytes, so a value back within tolerance at its continuation does not lose it (Codex impl r1 P2-2)
+        pf_ = getattr(self.transport, "partial_frame", None)
+        keep_ = None if pf_ is None else (self.core.commands.mission_id, int(pf_.seq) & 0xFFFF)
+        self._start_figs = {k: v for k, v in self._start_figs.items() if k == keep_}
         authority = (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING)
         can_escalate = escalate and not self._in_transmit
 
@@ -5424,6 +5615,7 @@ class RealLoop:
             more than EVIDENCE_READ_MAX_S refuses (round 5 P1-3)."""
             self._judged_ns = None
             self._gate_at = (None, None)
+            self._gate_figs = None  # refusal bundle 2: the figures of this frame's refusal (not_at_plan_start)
             judge.fin = None  # the final check's inputs, set only once every earlier judgement passed (P4b-2b)
             if self.fatal_source is not None:
                 return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b (design 10.5): at every send
@@ -5481,7 +5673,11 @@ class RealLoop:
                     return "run_deadline", "alarm"
                 if self.run_stopping is not None and self.run_stopping():
                     return "run_stopping", "alarm"
-                if frame.kind == "ARM" and (self._rear_now is None or self._off_mission_start(self._rear_now)):
+                if frame.kind == "ARM" and self._rear_now is None:
+                    return "not_at_start", "alarm"
+                if frame.kind == "ARM" and self._mission_start()[0] in ("A", "stale"):
+                    self._note_start(frame, "arm")  # refusal bundle 2 (plan 1.1 #4): A's residual is a warning
+                elif frame.kind == "ARM" and self._off_mission_start(self._rear_now):
                     return "not_at_start", "alarm"
                 if frame.kind == "ARM" and self._d5_confirm_required() and self._d5_disturbed():
                     return "operator_start_moved", "alarm"  # U3b-2: at every ARM written, until the first one
@@ -5556,9 +5752,21 @@ class RealLoop:
                 if got_c is not None:
                     return got_c
             if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
-                    and self._moved_for != self.core.commands.mission_id
-                    and self._off_mission_start(self._rear_now)):
-                return "not_at_start", "alarm"  # 5c-2 (6, 6): at the first byte and a continuation alike
+                    and self._moved_for != self.core.commands.mission_id):
+                # 5c-2 (6, 6): at the first byte and a continuation alike. Refusal bundle 2 (plan 1.1 #5, 1.2): A's
+                # residual from the tape is a warning, the drift since the adopted plan's start is refused
+                if self._mission_start()[0] in ("A", "stale"):
+                    self._note_start(frame, "first_drive")
+                    got_ps = self._plan_start_refusal()
+                    if got_ps is not None:
+                        return got_ps
+                    if not continuing_ and self._view_unsent():
+                        # plan 4 (Codex impl r2 P2-2): the adopted path goes on the channel before the first moving
+                        # DRIVE's first byte -- a status that failed to go out holds it (publish order only: the
+                        # console's arrival is not waited for)
+                        return "case_a_view_unsent", "wait"
+                elif self._off_mission_start(self._rear_now):
+                    return "not_at_start", "alarm"
             if self.operating and booked is not None and (
                     booked.kind in HOLDING_KINDS or (booked.kind == "drive" and float(booked.speed_mps) == 0.0)):
                 # Codex U3b-1 round 1 P2-1: a zero or a hold going out (its continuation included) ends the insert's
@@ -5715,9 +5923,13 @@ class RealLoop:
             ns0_, ns_ = getattr(self, "_gate_at", (None, None))
             if not ok and verdict is not None and verdict[1] == "alarm":
                 self._cause = (int(ns_ if ns_ is not None else self.clock()), str(verdict[0]))  # round 5
-            self._emit({"t": "gate", "seq": int(frame.seq) & 0xFFFF, "kind": frame.kind, "continuing": continuing,
-                        "ns0": ns0_, "ns": ns_, "judged_ns": self._judged_ns,
-                        "verdict": "pass" if ok else f"{verdict[0]}:{verdict[1]}"})  # 6a-2b (design 10.7)
+            row_g = {"t": "gate", "seq": int(frame.seq) & 0xFFFF, "kind": frame.kind, "continuing": continuing,
+                     "ns0": ns0_, "ns": ns_, "judged_ns": self._judged_ns,
+                     "verdict": "pass" if ok else f"{verdict[0]}:{verdict[1]}"}  # 6a-2b (design 10.7)
+            if not ok and verdict is not None and verdict[0] == "not_at_plan_start" and self._gate_figs:
+                row_g["figures"] = dict(self._gate_figs)  # refusal bundle 2 (plan 1.2): on the refusing frame's row
+                after.append(("not_at_plan_start", dict(self._gate_figs)))
+            self._emit(row_g)
             if not ok:
                 refused.append((frame.kind, frame.seq))
                 why, cls = verdict
@@ -5749,6 +5961,9 @@ class RealLoop:
         moving_before, self._zero_judged, zero_out = self._insert_moving, False, False
         for kind, seq, written_ns in self.transport.transmit(self.host, now_ns, gate):
             self._written_all.append((str(kind), int(seq) & 0xFFFF))  # every frame written whole (C2a / C2b)
+            sf_ = self._start_figs.pop((self.core.commands.mission_id, int(seq) & 0xFFFF), None)
+            if sf_ is not None:
+                after.append(("start_off_tape", sf_))  # refusal bundle 2 (plan 1.1): the frame went out whole
             if kind == "DRIVE":
                 self._written_now.append(int(seq) & 0xFFFF)  # the record's DRIVEs (a DISARM is not one)
                 cw_ = self._cusp_wait
@@ -5805,6 +6020,12 @@ class RealLoop:
                 if steer is not None:
                     self.steering_command = steer.copy()  # the next slew starts from what was written (P2-5)
         self._first_drive_started()  # 10b-2: the first moving frame's first byte out starts its watch
+        t_w = self._t(now_ns)
+        for kind_w, val_w in after:
+            if kind_w == "start_off_tape":
+                self._warn_start(t_w, val_w[0], val_w[1], gap=val_w[2])
+            else:
+                self.warn(t_w, kind_w, val_w)
         if self._zero_judged and not zero_out and not self._partial_is_zero():
             self._insert_moving = moving_before  # no byte of the judged zero went out: the motion never stopped
         if self._cancel_arm is not None:

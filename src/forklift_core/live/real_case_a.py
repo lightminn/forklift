@@ -48,8 +48,12 @@ def placement_check(pallet_pose, check_pose) -> tuple:
 
 
 def placement_refusal(pallet_pose, check_pose) -> str | None:
-    """``case_a:placement`` when the registered pallet is off the approved placement (or either is missing)."""
-    return placement_check(pallet_pose, check_pose)[0]
+    """``case_a:placement`` when the registered pallet is off the approved placement, ``case_a:placement_unset`` when
+    either is missing -- placement_check's reason, spelled out so the console's reason scan reads its literals."""
+    if pallet_pose is None or check_pose is None:
+        return "case_a:placement_unset"
+    d, yaw = _gap(pallet_pose, check_pose)
+    return "case_a:placement" if d > PLACE_TOL_M or yaw > PLACE_TOL_RAD else None
 
 
 def corridor(start_rear, check_pallet_pose, inserted_offset_m: float) -> tuple:

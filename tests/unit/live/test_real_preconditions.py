@@ -948,3 +948,22 @@ def test_the_mount_unmeasured_is_a_warning(site):
 
 def test_everything_measured_warns_nothing(site):
     assert rp.operating_warnings(site.facts()) == []
+
+
+def test_the_start_screen_lines_are_read_before_the_board(site):
+    """Refusal bundle 2 (plan 2.2 path 2, Codex impl r1 P2-3): the nominal-value lines come from the run's files with
+    no board fact, so the CLI prints them before the device is opened; an unreadable file gives none."""
+    from types import SimpleNamespace
+
+    from forklift_core.live import real_run as rr
+
+    _vehicle_unmeasured(site, ["wheel_radius", "wheel_counts.left"])
+    pa = site.paths()
+    paths = SimpleNamespace(preconditions=pa["record_path"], lidar_config=pa["lidar_path"], imu_config=pa["imu_path"],
+                            settings=pa["settings_path"], s10a=pa["s10a_path"], layer=pa["layer_path"],
+                            budget=pa["budget_path"], vehicle=pa["vehicle_path"], watch=pa["watch_path"])
+    assert rr.precondition_warning_lines(SimpleNamespace(paths=paths)) == [
+        "precondition_warning:C12:vehicle:wheel_counts.left", "precondition_warning:C12:vehicle:wheel_radius"]
+    paths.vehicle = site.root / "missing.yaml"
+    assert rr.precondition_warning_lines(SimpleNamespace(paths=paths)) == []
+    assert rr.precondition_warning_lines(SimpleNamespace(paths=None)) == []

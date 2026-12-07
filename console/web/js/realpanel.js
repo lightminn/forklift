@@ -174,6 +174,11 @@ export function relocalizeResult(ack, status) {
 // Each row: {key, cls: "pass" | "blocked" | "bypassed" | "note", text}. Empty when the status has no preconditions
 // (HIL, replay). rejectText(reason) turns a refusal into the operator's words (profile.js).
 const RUNTIME_LABELS = { imu: "IMU", d5_pocket: "D5 포켓", pallet_confirm: "팔레트 확인", scan: "스캔" };
+// refusal bundle 2: the warned precondition keys in the operator's words
+const PRE_ITEM = { "lidar:mount": "LiDAR 장착 위치", "vehicle:wheel_counts.left": "왼쪽 바퀴 카운트",
+  "vehicle:wheel_counts.right": "오른쪽 바퀴 카운트", "vehicle:wheel_radius": "바퀴 반지름",
+  "vehicle:steering_map": "조향 맵", "vehicle:wheel_rate_limit": "바퀴 속도 상한",
+  "vehicle:steering_control": "조향 제어 값" };
 const BYPASS_NOTE = { imu: " (기울기 감시 꺼짐)" };
 export function preconditionRows(status, rejectText = (r) => r) {
   const pre = status && status.preconditions;
@@ -181,6 +186,11 @@ export function preconditionRows(status, rejectText = (r) => r) {
   const out = [];
   const passed = Array.isArray(pre.passed) ? pre.passed : [];
   if (passed.length) out.push({ key: "passed", cls: "pass", text: `조립 통과: ${passed.join(" · ")}` });
+  // refusal bundle 2 (plan 2.2): an item the run goes on with on nominal values -- one row per key, not passed
+  for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
+    out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
+      text: `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
+  }
   for (const r of Array.isArray(pre.runtime) ? pre.runtime : []) {
     const label = `${r.id} ${RUNTIME_LABELS[r.item] ?? r.item}`;
     const key = `${r.id}:${r.item}`;
@@ -412,6 +422,14 @@ const WARN_TEXT = {
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
   withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다",
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
+  // refusal bundle 2 (plan 4): the start and placement allowance
+  case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
+    ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
+    : `승인 경로에 없는 후진 ${Number(w.reverse_m).toFixed(2)} m — 지도에 점선 표시`)).join(" · "),
+  case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
+  start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
+  not_at_plan_start: () => "계획 뒤 차가 움직임 — 다시 제출",
+  precondition_unmeasured: (w) => `${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정 — 공칭값 사용`,
   layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).map((s) => {
     const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
     return why && why !== "no_approval" ? `${s}: ${why}` : s;
@@ -422,13 +440,24 @@ export function runWarningRows(status) {
   const rows = [];
   for (const w of Array.isArray(status.warnings) ? status.warnings : []) {
     const f = WARN_TEXT[w.kind];
-    rows.push({ key: w.kind, cls: "note", text: f ? f(w) : `경고: ${w.kind}` });
+    // a kind can repeat (one row per precondition key, per pallet): the key carries what tells them apart
+    const k = w.kind === "precondition_unmeasured" ? `${w.kind}:${w.file}:${w.key}`
+      : w.kind === "case_a_placement" ? `${w.kind}:${w.pallet_id}` : w.kind;
+    rows.push({ key: k, cls: "note", text: f ? f(w) : `경고: ${w.kind}` });
   }
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
   const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];
   if (pending.length) rows.push({ key: "record_close", cls: "note", text: `작업 기록 닫는 중 · #${pending.join(", #")}` });
   return rows;
+}
+
+// Refusal bundle 2 (plan 4): the adopted case-A path to draw -- only while its mission is the active one (not gated on a
+// confirmation: it shows what the mission drives, whatever the console is doing).
+export function caseAViewFor(status, activeMissionId) {
+  const v = status && status.case_a_view;
+  if (!v || activeMissionId == null || v.mission_id !== activeMissionId) return null;
+  return v;
 }
 
 // PR-c2 (Ay-1, Cx-P2-5): on the full transport, what the operating preconditions covered.
