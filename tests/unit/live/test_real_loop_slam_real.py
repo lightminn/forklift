@@ -480,3 +480,54 @@ def test_each_mission_result_carries_the_bypasses_applied_during_it():
     start_and_submit(r)
     run_until(r, lambda rec: r.permit.state == ra.LATCHED and r.loop.session.results, 4000)
     assert r.loop.session.results[-1]["bypassed"] == ["slam"]
+
+
+def test_bundle1_a_void_seed_warns_once_to_stop_check_the_tape_and_declare_again():
+    """Refusal bundle 1 (plan 2.5): the void stays, with one warning row per attempt; a loop void of the stand is its
+    own line (the stand check was interrupted, not a proven move)."""
+    r = rig()
+    gen = open_generation(r)
+    src = seeding(r)
+    stand(r)
+    ask(r, "relocalize_declare", generation=gen)
+    attempt = r.loop.attempt["attempt"]
+    r.tick(5)
+    src.end("void", "seed_moved")
+    run_until(r, lambda rec: status(r)["state"] != "waiting", 20)
+    rows = [w for w in r.loop.warnings if w["kind"] == "seed_moved"]
+    assert [(w["attempt"], w["declaration"]) for w in rows] == [(attempt, "declare")]
+    assert status(r)["reason"] == "relocalize_voided:seed:seed_moved"
+    r.loop.attempt = {"attempt": attempt + 1, "kind": "declare"}
+    r.loop._attempt_end(r.loop._t(r.now), "refused", "relocalize_moved")
+    assert [w["attempt"] for w in r.loop.warnings if w["kind"] == "relocalize_moved"] == [attempt + 1]
+    assert [w["kind"] for w in r.loop.warnings].count("seed_moved") == 1
+
+
+def test_bundle1_a_slam_link_failure_ends_the_run_with_its_class_and_the_end_evidence():
+    """Refusal bundle 1 (plan 2.6): the run's guard keeps the source's exception; the end reads its class (a link
+    failure) and the teleop line's evidence from the loop -- forks out, unloaded, no recovery open."""
+    import sys
+    from collections import Counter
+
+    from forklift_core.live import real_slam_end as se
+    from forklift_core.live.real_run import _SlamGuard
+    from forklift_core.live.real_slam_source import SlamSourceFatal
+
+    r = rig()
+    open_generation(r)
+
+    class Src:
+        map_id = getattr(r.slam, "map_id", None)
+
+        def replies(self, n):
+            raise SlamSourceFatal("the bridge closed the connection")
+
+    r.loop.slam_source = _SlamGuard(Src(), lambda why: r.loop.mark_fatal(why, sys.exc_info()[1]), Counter())
+    r.tick(2)
+    assert r.loop.fatal_source.startswith("slam:replies:SlamSourceFatal")
+    got = r.loop.slam_end_fields(r.now)
+    assert got["class"] == "link" and got["reason"] == "slam_link_lost:the bridge closed the connection"
+    ev = got["evidence"]
+    assert ev["fork_in_pocket"] is False and ev["loaded"] is False and ev["field_recovery_open"] is False
+    assert ev["restored_open"] is False and ev["insert_record"] is None
+    assert se.end_line(got, {**ev, "claim_released": True, "disarm_confirmed": True}) == se.LINE_LINK

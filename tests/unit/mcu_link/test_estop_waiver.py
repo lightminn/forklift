@@ -185,7 +185,7 @@ def test_the_bridge_shows_the_waiver_to_the_console_and_on_stderr(capsys):
         def transmit(self, host, now_ns):
             return []
 
-    b = tb.Bridge(Dev(), confirmed=set())
+    b = tb.Bridge(Dev())
     rec = b.cycle(1_000_000_000)
     shown = [m for _c, m in b.channels.take_out() if m.get("t") == "event" and m.get("kind") == "estop_waived"]
     assert len(shown) == 1 and WAIVED in shown[0]["reason"]

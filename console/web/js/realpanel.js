@@ -416,6 +416,11 @@ const WARN_TEXT = {
     const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
     return why && why !== "no_approval" ? `${s}: ${why}` : s;
   }).join(", ")}) · 귀환이 장애물 처리로 설 수 있습니다 (마치는 방법은 세션 종료 판정이 안내합니다)`,
+  // refusal bundle 1 (plan 2.2-2.5): what a SLAM refusal leaves to the operator -- the refusal itself is unchanged
+  slam_not_localized: () => "출발점에서 위치를 찾지 못했습니다 · 이 세션은 자율 불가 · 세션을 끝내고 차를 출발점에 놓은 뒤 다시 시작",
+  slam_hold_too_long: (w) => `SLAM 없이 ${Number(w.travel_m).toFixed(2)} m 이동 (한도 ${Number(w.limit_m).toFixed(2)} m) · 위치 다시 잡기가 필요합니다`,
+  seed_moved: () => "차가 움직여 선언 무효 · 멈춘 뒤 테이프 출발점 위인지 확인하고 다시 선언",
+  relocalize_moved: () => "정지 확인이 끊겨 선언 무효 · 차가 테이프 출발점 위에 서 있는지 확인하고 다시 선언",
 };
 export function runWarningRows(status) {
   if (!status) return [];
@@ -450,7 +455,11 @@ export function finalText(final) {
   if (final.claim_released != null) parts.push(final.claim_released ? "장치 해제됨" : "장치 해제 안 됨");
   const ir = final.insert_record;
   if (ir) parts.push(ir.state === "closed" ? "삽입 기록 닫힘" : `삽입 기록 열림 (${ir.state})`);
-  const handoff = returnHandoffText(final);
+  // refusal bundle 1 (plan 2.6): a run that ended on SLAM -- its class's reason and the one line the runner chose;
+  // that end's own line replaces an earlier mission's return handoff (Codex impl round 1 P1-2)
+  const se = final.slam_end;
+  if (se && se.line) parts.push(`${se.reason} · ${se.line}`);
+  const handoff = se && se.line ? "" : returnHandoffText(final);
   if (handoff) parts.push(handoff);
   return parts.join(" · ");
 }

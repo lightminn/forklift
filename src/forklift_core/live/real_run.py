@@ -123,7 +123,19 @@ def final_verdict(body_code: int, record_ok: bool, end: dict) -> dict:
     return {"exit": code, "verdict": verdict, "reason": end.get("reason"), "record_complete": bool(record_ok),
             "claim_released": end.get("claim_released"), "insert_record": end.get("insert_record"),
             "last_result": None if last is None else {"outcome": last.get("outcome"), "reason": last.get("reason")},
-            "inside_free_unapproved": end.get("inside_free_unapproved")}
+            "inside_free_unapproved": end.get("inside_free_unapproved"), "slam_end": _slam_end(end)}
+
+
+def _slam_end(end: dict) -> dict | None:
+    """Refusal bundle 1 (plan 2.6): a run that ended on SLAM -- its class, cause and the console line, the teleop line
+    only with every item of the end's evidence (this run's device release added here)."""
+    from forklift_core.live import real_slam_end
+
+    got = end.get("slam_end")
+    if not isinstance(got, dict):
+        return None
+    ev = {**(got.get("evidence") or {}), "claim_released": end.get("claim_released")}
+    return {**got, "evidence": ev, "line": real_slam_end.end_line(got, ev)}
 
 
 class SourceFatal(RuntimeError):
@@ -1769,8 +1781,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
     def mark(why: str) -> None:
         loop_ = box.get("loop")
-        if loop_ is not None and loop_.fatal_source is None:
-            loop_.fatal_source = why
+        if loop_ is not None:
+            # the guard calls this inside its except: the exception kept for the SLAM end's class (refusal bundle 1)
+            loop_.mark_fatal(why, sys.exc_info()[1])
 
     port = RealPlantPort(host, kin, lift_motion_counts=True)
     odo = RealOdometry(vehicle, max_gap_s=0.2)
@@ -1793,7 +1806,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         from forklift_core.localization.start_reloc import rear_from_base
 
         tracker.hold_limit_m = box["loop"].hold_limit_now()  # PR-a 5: the tracker reads the loop's one limit
-        base = tracker.map_from_base(t, odom_base(), closed=box["loop"].outputs_closed)
+        base = tracker.map_from_base(t, odom_base(), closed=box["loop"].slam_read_closed)
         return np.asarray(rear_from_base(base, prep.rear_offset_m), dtype=float)
 
     def steering():

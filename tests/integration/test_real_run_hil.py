@@ -38,6 +38,7 @@ ARMED, STOPPING, DISARMED = 2, 3, 1
 WHEEL_TAU_S, MODEL_GAP_S, STOP_GRACE_S = 0.05, 0.005, 0.100  # plant.h, design 2, mcu_model --stop-grace-ms default
 MCU_TIMEOUT_MS = 200  # mcu_model.c make_config: command_timeout_ms (drive.c window_for's cap)
 A_NS, W_NS = 1_000_000, 35_000_000  # the write allowance and the write margin (real_loop)
+EVIDENCE_READ_NS = 5_000_000  # real_loop.EVIDENCE_READ_MAX_S: the send gate judges an age this long after its read
 
 
 @pytest.fixture(scope="module")
@@ -491,7 +492,10 @@ def push_seen(rows, out, spans, push, axis_name):
 
 
 # --- the stop injections (6) -----------------------------------------------------------------------------------------
-def _injected(model, tmp_path, name, ms=2000, model_args=(), extra=(), until="LATCHED", wait_s=60, settle_s=0.5):
+def _injected(model, tmp_path, name, ms=2000, model_args=(), extra=(), until="LATCHED", wait_s=60, settle_s=0.5,
+              own_end_s=None):
+    """``own_end_s``: the run is expected to end by itself -- waited for that long without a signal (a SIGTERM after
+    it, and the run's reason is then the signal's, which the caller's reason check refuses)."""
     run = Runner(model, tmp_path, duration_s=90, model_args=model_args, inject=[f"{name}:{ms}", *extra])
     c = Console(run.port)
     try:
@@ -505,7 +509,14 @@ def _injected(model, tmp_path, name, ms=2000, model_args=(), extra=(), until="LA
         time.sleep(settle_s)  # the model keeps logging the stop's tail before the run ends
     finally:
         c.close()
-        code = run.finish(signal.SIGTERM)
+        code = None
+        if own_end_s is not None:
+            try:
+                code = run.finish(timeout=own_end_s)
+            except subprocess.TimeoutExpired:
+                code = None
+        if code is None:
+            code = run.finish(signal.SIGTERM)
     return run, run.rows(), code
 
 
@@ -630,9 +641,15 @@ def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
     (wheels, lift or steering alike) decided after F, every one written judged <= F - A, <= its decision + W - A and
     written <= F + 1 ms; every holding DRIVE written within its own decision + W; the latch names exactly this
     source's expiry, at or after F; that latch's DISARM is written by the tick deadline after F (scan: after the
-    watchdog's stored first overdue evaluation + overdue_end); the STATEs stay fresh to the latch."""
-    run, rows, code = _injected(mcu_model, tmp_path, name)
-    complete(rows, code)
+    watchdog's stored first overdue evaluation + overdue_end); the STATEs stay fresh to the latch.
+
+    SLAM since refusal bundle 1 (plan 2026-12-07 2.4, lead decision): stale while driving is a wheels-zero wait of at
+    most 5 s from the first stale instant, its frames holding ones; replies that never come back end the run at the
+    wait's deadline on ``source_fatal:slam_stale_timeout`` (a failed run, exit 1) with its SLAM end line."""
+    run, rows, code = _injected(mcu_model, tmp_path, name, own_end_s=None if name == "scan" else 30)
+    complete(rows, code, expect_code=0 if name == "scan" else 1)
+    if name == "slam":  # the run's own end, not a signal or a lost device taking the reason first (Codex HIL P2-2)
+        assert end_of(rows)["reason"] == "source_fatal:slam_stale_timeout", end_of(rows)["reason"]
     head = rows[0]
     inj = events(rows, "inject")[0]
     acc = accept_rows(tmp_path / "accept.log")
@@ -667,9 +684,19 @@ def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
         decision = first_stop(rows, r"layer_latency_exceeded|layer:missing", inj["ns"])
         expiry = end_ns
     else:
-        # the readiness's slam:stale, or the SLAM tracker's own stale correction in the control tick
-        decision = first_stop(rows, r"slam:stale|correction [0-9.]+ s old", inj["ns"])
-        expiry = f_ns
+        # bundle 1: the wait opened at or after F and ran to its deadline; the end is decided there, not at F
+        waits = [w for w in events(rows, "slam_stale_wait") if w.get("ns", 0) >= inj["ns"]]
+        start = next((w for w in waits if w["event"] == "start"), None)
+        # the send gate judges the stale at its observed instant + the 5 ms evidence read and records that instant
+        # (Codex HIL P2-1): the wait may start up to 5 ms before F
+        assert start is not None and start["since_ns"] >= f_ns - EVIDENCE_READ_NS, (start, f_ns)
+        assert start["deadline_ns"] == start["since_ns"] + 5_000_000_000, start  # STALE_WAIT_S, integer ns
+        ended = [w for w in waits if w["event"] == "end"]
+        assert ended and ended[0]["why"] == "deadline", ended[:1]
+        decision = first_stop(rows, r"slam_stale_timeout", inj["ns"])
+        expiry = start["deadline_ns"]
+        final = end_of(rows).get("slam_end") or {}
+        assert final.get("reason") == "slam_stale_timeout" and final.get("class") == "link", final
     assert decision["cause_ns"] >= expiry, (decision, expiry)  # the evidence that decided it had reached the expiry
     dis = its_disarm(rows, decision, end_of(rows)["closing_started_ns"])
     assert dis["written_ns"] <= tick_deadline(rows, expiry), (dis, expiry)
