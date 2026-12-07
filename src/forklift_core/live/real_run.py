@@ -2313,6 +2313,7 @@ class RealRun:
             why = self.stop_reason(now, deadline, stop, model_exit, record)
             if why is not None:
                 self.end_reason = why
+                self.end_due_ns = int(nxt)  # C14: the next boundary when the run ended (skips after the last tick)
                 return why
             if before_tick is not None:
                 before_tick(now)  # the tests' injections (tools/real_autonomy.py)

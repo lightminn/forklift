@@ -65,6 +65,7 @@ def run_rows(lidar_path, *, n=600, gate_ms=3.0, state_lag_ms=5.0, late=None, ext
     rows.extend(extra)
     if end:
         rows.append({"t": "end", "reason": "deadline", "closing": "confirmed", "record_incomplete": None,
+                     "end_due_ns": (nxt + TICK) if due else None,
                      "layer_counts": {"scans": 300, "installs": installs},
                      "scan_counts": {"delivered": 300, **(TAKEN if taken is None else taken)}, **(end_kw or {})})
     return rows
@@ -288,3 +289,43 @@ def test_a_row_after_the_end_leaves_the_record_unread(tmp_path):
     rows = run_rows(lp) + [{"t": "state", "rx_ns": 99_000 * MS}]
     r = judge(tmp_path, rows, lp)
     assert r["verdict"] == "undecidable" and any(w.startswith("no_end_row") for w in r["why"]), r["why"]
+
+
+def test_review3_a_latch_before_the_first_candidate_still_fails(tmp_path):
+    """Codex impl r3 P2-1: the planning snapshot and the watchdog run before arming; only the transient overdue is the
+    start-up's."""
+    lp, _raw = lidar_file(tmp_path)
+    for why in ("layer_latency_exceeded", "layer_worker_dead"):
+        rows = run_rows(lp)
+        rows.insert(1, {"t": "cause", "ns": 500 * MS, "why": why, "where": "emergency"})
+        r = judge(tmp_path, rows, lp)
+        assert r["verdict"] == "fail" and r["layer"]["recorded_deadline_events"] == 1, r["why"]
+
+
+def test_review3_a_layer_timing_bypass_between_missions_is_no_evidence(tmp_path):
+    """Codex impl r3 P2-2: a bypass applied while no mission ran is in no result, only in the session's history."""
+    lp, _raw = lidar_file(tmp_path)
+    ev = [{"ns": 5_000 * MS, "event": "bypass_on", "check": "layer_timing", "lease_id": 1},
+          {"ns": 6_000 * MS, "event": "bypass_off", "check": "layer_timing", "lease_id": 1}]
+    r = judge(tmp_path, run_rows(lp, end_kw={"bypass_events": ev}), lp)
+    assert r["verdict"] == "undecidable" and any(w.startswith("bypass:layer_timing") for w in r["why"]), r["why"]
+    other = [{"ns": 5_000 * MS, "event": "bypass_on", "check": "d5_pocket", "lease_id": 1}]
+    assert judge(tmp_path, run_rows(lp, end_kw={"bypass_events": other}), lp)["verdict"] == "pass"
+
+
+def test_review3_a_skip_after_the_last_tick_is_told_by_the_end_boundary(tmp_path):
+    """Codex impl r3 P2-3: the last tick ran past two boundaries and the deadline came before a next tick."""
+    lp, _raw = lidar_file(tmp_path)
+    last_due = 1_000 * MS + 599 * TICK
+    r = judge(tmp_path, run_rows(lp, end_kw={"end_due_ns": last_due + 3 * TICK}), lp)
+    assert r["verdict"] == "fail" and r["ticks"]["skipped"] == 2, r["ticks"]
+
+
+def test_review3_a_cut_last_line_is_undecidable_not_an_exception(tmp_path):
+    """Codex impl r3 P2-4."""
+    lp, _raw = lidar_file(tmp_path)
+    p = write(tmp_path, run_rows(lp))
+    p.write_bytes(p.read_bytes() + b'{"t":"en')
+    r = chk.check(p, lp)
+    assert r["verdict"] == "undecidable" and any(w.startswith("unreadable_lines") for w in r["why"]), r["why"]
+    assert chk.main([str(p), "--lidar", str(lp)]) == 2

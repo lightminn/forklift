@@ -709,7 +709,10 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
                        # and empty scans, in the operating record too
                        scan_counts=dict(getattr(getattr(sources, "scans", None), "counts", {}) or {}),
                        layer_counts=dict(getattr(getattr(run, "layer", None), "counts", {}) or {}),
-                       mission_counts=mission_counts(loop.session.results), ticks=run.ticks)
+                       mission_counts=mission_counts(loop.session.results), ticks=run.ticks,
+                       # C14: every bypass applied in the session (between missions too) and the end's boundary
+                       bypass_events=[dict(e) for e in getattr(loop, "bypass_events", [])],
+                       end_due_ns=getattr(run, "end_due_ns", None))
             _end_snapshot_fields(loop, end)
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
@@ -1317,6 +1320,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                reloc_events=[dict(e) for e in getattr(loop, "reloc_events", [])],
                mission_counts=mission_counts(loop.session.results),
                ticks=run.ticks, records_kept=len(loop.records),
+               bypass_events=[dict(e) for e in getattr(loop, "bypass_events", [])],  # C14: the session's bypasses
+               end_due_ns=getattr(run, "end_due_ns", None),  # C14: the next boundary when the run ended
                hil_check_round=getattr(loop, "hil_check_round", None))
     _end_snapshot_fields(loop, end)
     if sources.replay is not None:

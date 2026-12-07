@@ -48,7 +48,7 @@ def _dist_ms(ns) -> dict:
             "max_ms": float(a.max())}
 
 
-def _ticks(rows) -> dict:
+def _ticks(rows, end_due_ns=None) -> dict:
     """The run's own ticks (the closing has its own schedule), by the boundary each one ran for (``due_ns``, the
     runner's ``first + k x 20 ms``): a step of more than one period between two ticks' boundaries skipped one. A
     record without ``due_ns`` cannot tell a skip (the start's own offset is unknown): None."""
@@ -59,6 +59,8 @@ def _ticks(rows) -> dict:
         return {"ticks": len(ticks), "skipped": None, "late": _dist_ms([]), "interval": _dist_ms(iv),
                 "elapsed": _dist_ms(el)}
     due = [int(r["due_ns"]) for r in ticks]
+    if end_due_ns is not None:
+        due.append(int(end_due_ns))  # the boundary the next tick would have run for: a skip after the last tick
     skipped = sum(max(0, (b - a) // TICK_NS - 1) for a, b in zip(due, due[1:]))
     late = [int(r["ns"]) - d for r, d in zip(ticks, due)]
     return {"ticks": len(ticks), "skipped": skipped, "late": _dist_ms(late), "interval": _dist_ms(iv),
@@ -138,8 +140,9 @@ def _event_ns(r):
 
 
 def _layer(rows, head, end, window_start_ns) -> dict:
-    """The recorded deadline events; those before the first normal DRIVE candidate's tick (the start-up, while the
-    odometry history the layer's placement needs is still being built) are reported apart and not judged."""
+    """The recorded deadline events. A transient ``layer_overdue`` before the first normal DRIVE candidate's tick
+    (the start-up, while the odometry history the layer's placement needs is still being built) is reported apart
+    and not judged; a latch (``layer_latency_exceeded``) or a dead worker counts wherever it is."""
     events, start_events = [], []
     for r in rows:
         t = r.get("t")
@@ -154,8 +157,9 @@ def _layer(rows, head, end, window_start_ns) -> dict:
             txt = "layer_overdue"
         if txt and any(e in txt for e in LAYER_EVENTS):
             ns = _event_ns(r)
-            (start_events if window_start_ns is None or (ns is not None and ns < window_start_ns)
-             else events).append({"t": t, "what": txt, "ns": ns})
+            latch = "layer_latency_exceeded" in txt or "layer_worker_dead" in txt
+            early = window_start_ns is None or (ns is not None and ns < window_start_ns)
+            (start_events if early and not latch else events).append({"t": t, "what": txt, "ns": ns})
     counts = (end or {}).get("layer_counts") or {}
     nr = head.get("no_return")
     return {"recorded_deadline_events": len(events), "first_events": events[:5],
@@ -228,10 +232,24 @@ def check(run_path, lidar_path, *, arch: str = "arm64") -> dict:
     if run_path.is_dir():
         run_path = run_path / "run.jsonl"
     data = run_path.read_bytes()  # the rows judged and the sha256 reported come from these same bytes
-    rows = [json.loads(line) for line in data.decode("utf-8").splitlines() if line.strip()]
+    rows, bad = [], 0
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            bad += 1  # a line cut while it was written (the last) or damaged: the record is not read whole
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+        else:
+            bad += 1
     head = next((r for r in rows if r.get("t") == "head"), None) or {}
     end = rows[-1] if rows and rows[-1].get("t") == "end" else None
     undecidable = []
+    if bad:
+        undecidable.append(f"unreadable_lines:{bad}")
     if end is None:
         undecidable.append("no_end_row (the record's last row is not its end)")
     elif end.get("record_incomplete"):
@@ -242,7 +260,9 @@ def check(run_path, lidar_path, *, arch: str = "arm64") -> dict:
     if marks:
         undecidable.append(f"rehearsal:{'+'.join(marks)} (a synthetic record or a config outside config/real)")
     bypassed = sorted({str(b) for r in ((end or {}).get("results") or []) if isinstance(r, dict)
-                       for b in (r.get("bypassed") or [])})
+                       for b in (r.get("bypassed") or [])}
+                      | {str(e.get("check")) for e in ((end or {}).get("bypass_events") or [])
+                         if isinstance(e, dict) and e.get("event") == "bypass_on"})
     if "layer_timing" in bypassed:
         undecidable.append("bypass:layer_timing (the layer's deadline was not watched)")
     lidar_bytes = Path(lidar_path).read_bytes()
@@ -250,7 +270,7 @@ def check(run_path, lidar_path, *, arch: str = "arm64") -> dict:
         undecidable.append("lidar:not_the_runs_file")
     lidar_raw = yaml.safe_load(lidar_bytes.decode("utf-8")) or {}
 
-    ticks = _ticks(rows)
+    ticks = _ticks(rows, (end or {}).get("end_due_ns"))
     state = _state(rows, head.get("state_max_age_s"), end)
     gate = _gate(rows)
     layer = _layer(rows, head, end, gate["first_candidate_tick_ns"])

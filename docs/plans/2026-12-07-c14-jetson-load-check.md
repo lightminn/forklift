@@ -11,12 +11,12 @@
 ## 2. 기록에서 읽는 것
 
 - 기록 완결: 기록의 **마지막 행**이 `end` 이고 `record_incomplete` 값이 null. 판정하는 행과 보고하는 sha256 은 한 번 읽은 같은 바이트에서 낸다.
-- 증거가 아닌 기록: head 의 `not_for_judgement`·`synthetic_inputs`(합성 기록이나 `config/real` 밖 설정을 읽은 리허설), `end.results[].bypassed` 의 `layer_timing`(층 마감을 보지 않은 실행).
+- 증거가 아닌 기록: head 의 `not_for_judgement`·`synthetic_inputs`(합성 기록이나 `config/real` 밖 설정을 읽은 리허설), `layer_timing` 우회(층 마감을 보지 않은 실행: `end.results[].bypassed` 와, 미션 사이 우회까지 담는 세션 이력 `end.bypass_events` 의 `bypass_on` — 이 PR 이 end 행에 더한다). 읽지 못한 행(쓰다 잘린 마지막 행 포함)이 있어도 판정 불가.
 - 끝: `end.reason` 이 `deadline`·`signal`·`replay_eof`·`mission_done` 중 하나이고 `closing == "confirmed"`, `end_fields_error`·`device_lost` 없음.
-- 틱: `tick` 행 `ns`(틱 시작)와 `due_ns`(그 틱이 돈 예정 경계, `real_run` 의 `first + k × 20 ms`; 이 PR 이 틱 행에 더한다). `branch == "closing"` 은 닫기의 별도 스케줄이라 뺀다. 이웃 틱의 `due_ns` 가 한 주기보다 더 뛰면 그 사이 경계를 건너뛴 것이다(러너는 틱이 다음 경계를 지나 끝나면 놓친 경계를 건너뛴다). 추정하지 않는다: `due_ns` 없는 기록은 건너뜀을 말할 수 없다. 늦음(`ns − due_ns`)·간격·`elapsed_s` 분포는 보고만.
+- 틱: `tick` 행 `ns`(틱 시작)와 `due_ns`(그 틱이 돈 예정 경계, `real_run` 의 `first + k × 20 ms`; 이 PR 이 틱 행에 더한다). `branch == "closing"` 은 닫기의 별도 스케줄이라 뺀다. 이웃 틱의 `due_ns` 가 한 주기보다 더 뛰면 그 사이 경계를 건너뛴 것이다(러너는 틱이 다음 경계를 지나 끝나면 놓친 경계를 건너뛴다). 마지막 틱 뒤의 건너뜀은 end 행의 `end_due_ns`(실행이 끝날 때 다음 틱이 돌 경계)로 센다. 추정하지 않는다: `due_ns` 없는 기록은 건너뜀을 말할 수 없다. 늦음(`ns − due_ns`)·간격·`elapsed_s` 분포는 보고만.
 - STATE: `state` 행 `rx_ns`. 틱 안에서 읽은 STATE 는 틱 행보다 먼저 기록되지만 틱 시작 뒤에 받은 것이라, 각 틱의 나이는 **틱 시작 이전에 받은** 가장 새 STATE 로 잰다. 받은 STATE 사이의 간격도 잰다. `cause` 의 `measurement_stale`, `end.reason == "link_lost"` 도 본다. 상한은 head 의 `state_max_age_s`(0.05).
 - 관문: `gate` 행(`real_loop.py:6085`). 정상 DRIVE 후보 = `kind == "DRIVE"`, `continuing` 거짓, `ns0` 있음, 같은 16 비트 `seq` 로 **가장 최근에** 쌓인 `frame_queued` 가 `purpose == "drive"`(0 속도·승강 DRIVE 포함). 한 틱의 `gate` 행은 그 틱의 `tick` 행보다 먼저 기록되므로, 후보는 다음 `tick` 행에 속한다. 25 ms 는 `tick_slow` 의 `ns0 − 틱 시작 > SLOW_TICK_S − EVIDENCE_READ_MAX_S`. 시간 거부는 관문의 `tick_slow`·`write_late`·`measurement_stale`·`evidence_slow`, 송신 쪽 `tick.reason` 의 `tick_slow` 모두 센다.
-- 층: 첫 정상 DRIVE 후보가 속한 틱 시작 전(기동 중, 층 배치에 필요한 주행 이력이 쌓이는 동안)의 사건은 따로 세어 보고만 하고 판정하지 않는다. 사용별 "마지막 빔 → 첫 사용" 지연, 감시가 보기 전에 풀린 일시 초과, 승격과 계획용 스냅숏의 동시 실행은 **기록되지 않는다**. 기록된 마감 사건(`cause`·`gate` 판정·`frame_queued.why` 의 `layer_overdue`·`layer_latency_exceeded`·`layer_worker_dead`, 틱의 `overdue_since`)만 센다 — 총괄 결정(2026-12-07, `2026-12-07-scan-standard-mode-c14-key.md` §3) 그대로, 출력은 "기록된 마감 사건 0" 과 "무반사 정책 켜짐" 으로만 말한다.
+- 층: 첫 정상 DRIVE 후보가 속한 틱 시작 전(기동 중, 층 배치에 필요한 주행 이력이 쌓이는 동안)의 일시 `layer_overdue` 는 따로 세어 보고만 하고 판정하지 않는다. 래치(`layer_latency_exceeded`)·작업자 사망은 시각과 무관하게 센다(계획 스냅숏과 감시는 무장 전에도 돈다). 사용별 "마지막 빔 → 첫 사용" 지연, 감시가 보기 전에 풀린 일시 초과, 승격과 계획용 스냅숏의 동시 실행은 **기록되지 않는다**. 기록된 마감 사건(`cause`·`gate` 판정·`frame_queued.why` 의 `layer_overdue`·`layer_latency_exceeded`·`layer_worker_dead`, 틱의 `overdue_since`)만 센다 — 총괄 결정(2026-12-07, `2026-12-07-scan-standard-mode-c14-key.md` §3) 그대로, 출력은 "기록된 마감 사건 0" 과 "무반사 정책 켜짐" 으로만 말한다.
 - binds:
   - `stop_files`: head `hashes` 의 다섯 파일(= `STOP_FILES`).
   - `no_return_policy_sha256`: head `no_return`(`policy_head(run_no_return_policy(...))`) 을 `real_preconditions.no_return_policy_sha256` 과 같은 규칙으로 해시.
@@ -33,7 +33,7 @@
 
 ## 4. 하지 않는 것
 
-- `real_loop`·층 코드는 바꾸지 않는다. `real_run` 은 틱 행에 `due_ns` 하나만 더한다. 사용별 층 지연 기록은 하드웨어 날 기록에서 마감 위반이 보이면 따로 배정(총괄 결정 그대로).
+- `real_loop`·층 코드는 바꾸지 않는다. `real_run` 은 틱 행에 `due_ns`, 끝에 `end_due_ns` 를 남기고, `real_autonomy` 의 end 행이 `end_due_ns`·`bypass_events` 를 싣는다. 사용별 층 지연 기록은 하드웨어 날 기록에서 마감 위반이 보이면 따로 배정(총괄 결정 그대로).
 - `s10_preconditions.yaml` 을 쓰지 않는다.
 
 ## 5. 시험(먼저)
@@ -46,3 +46,4 @@
 
 - Codex 계획 r1: P1(첫 승인 경로·실행 종류) → §1. P2-1(예약 경계) → 경계 번호. P2-2(STATE 계산) → 틱 시작 이전 수신·간격·stale·link_lost. P2-3(관문 귀속·seq 재사용·숨은 시간 거부) → §2 관문. P2-4(이미지·형식 증명) → `taken_source` 카운터. P2-5(층 표현) → "기록된" 사건·"정책 켜짐". P3(`record_incomplete` 값, 제안 항목 형식, 한 호스트 근거) → 반영.
 - Codex 구현 r2: P2-1(건너뜀 추정) → 러너가 틱 행에 `due_ns`, 도구는 그것만 쓴다. P2-2(리허설 기록) → head 표지면 판정 불가. P2-3(층 마감 우회) → `layer_timing` 우회면 판정 불가. P2-4(비정상 끝) → 정상 끝 네 가지·closing confirmed·`end_fields_error`·`device_lost`. P2-5(카운터 위치) → `delivered` 와 같은 갈래에서 센다. P2-6(기동 사건) → 첫 후보 틱 전 사건은 따로 보고. P2-7(마지막 행·이중 읽기) → 마지막 행이 end, 한 번 읽은 바이트. P3(재생 통합 확인) → `test_real_run_hil_replay.py`.
+- Codex 구현 r3(마지막 회차): P2-1(무장 전 래치가 기동 사건으로 빠짐) → 기동 예외는 일시 `layer_overdue` 만. P2-2(미션 사이 `layer_timing` 우회) → end 행 `bypass_events`. P2-3(마지막 틱 뒤 건너뜀) → `end_due_ns`. P2-4(잘린 마지막 행이 예외) → 읽지 못한 행은 판정 불가, 종료 코드 2. P3(카운터는 층에 넘긴 프레임) → §2 표현 그대로. PR 당 1–3회 규칙으로 4회차 검토는 하지 않았다.

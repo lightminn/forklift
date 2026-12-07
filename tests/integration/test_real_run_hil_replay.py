@@ -105,6 +105,8 @@ def test_a_record_from_another_day_confirms_its_start_and_ends_on_its_own_eof(mc
         # as a replay HIL run -- a rehearsal here (synthetic fixture), so no verdict
         ticks = [r for r in rows if r.get("t") == "tick" and r.get("branch") != "closing"]
         assert ticks and all(isinstance(r.get("due_ns"), int) for r in ticks)
+        assert isinstance(end["end_due_ns"], int) and end["end_due_ns"] > ticks[-1]["due_ns"]
+        assert isinstance(end["bypass_events"], list)
         taken = {k: v for k, v in end["scan_counts"].items() if k.startswith("taken_source:")}
         assert taken and sum(taken.values()) == end["scan_counts"]["delivered"], end["scan_counts"]
         sys.path.insert(0, str(REPO / "tools"))
