@@ -219,7 +219,12 @@ def make_read(mount: Mount, pool=None):
         return out, warn
 
     def pooled(frames, spec, stage, params, through):
-        """(reads, warnings), or (None, why) for the frame-by-frame read."""
+        """(reads, warnings), or (None, why) for the frame-by-frame read; a closing pool ends the read."""
+        state, reason = pool.state, getattr(pool, "reason", None)
+        if state == "closed":
+            raise rp.ReadPoolClosed()
+        if state != "ready":  # no scene made twice while the pool cannot read (impl r2 P3)
+            return None, "not_ready" if state == "starting" else f"broken:{reason or state}"
         scenes, warn = [], {}
         try:
             for f in frames:
@@ -227,18 +232,21 @@ def make_read(mount: Mount, pool=None):
                 merge(warn, w)
                 scenes.append(scene)
         except Exception as exc:  # noqa: BLE001 -- raised again, in its place, by the frame-by-frame read
+            if pool.state == "closed":
+                raise rp.ReadPoolClosed() from exc
             return None, f"scene_failed:{type(exc).__name__}"
         try:
             return pool.read(scenes, spec, stage, params, through), warn
         except rp.PoolUnavailable as exc:
             why = str(exc.args[0]) if exc.args else "unavailable"
-            if why == "closed":
+            if why == "closed" or pool.state == "closed":
                 raise rp.ReadPoolClosed() from exc
             return None, "not_ready" if why == "starting" else f"broken:{why}"
         except rp.ChildFailed as exc:
             return None, f"child_failed:{exc}"
 
     def read(frames, spec, stage, params, through):
+        frames = list(frames)  # read twice on a fallback (impl r2 P2-3)
         kw = {} if params is None else {"params": params}
         out, warn = (None, None) if pool is None else pooled(frames, spec, stage, params, through)
         if out is None:
@@ -449,25 +457,30 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                     raise RuntimeError("recognition_worker")  # -> the run's workers_late (Codex feed round 1 P2-4)
 
             closers.append(close_worker)
-    ranges = PlacementRanges(pallet_id=pallet_id, centre=check_pallet_pose, half_m=decision["range_half_m"],
-                             half_deg=decision["range_half_deg"], deck_depth_m=spec.deck_depth_m,
-                             b_observe_distance_m=recognition["b_observe_distance_m"], camera_xy=camera_xy(mount),
-                             rear_offset_m=rear_offset_m, map_id=map_id,
-                             c_stop_distance_m=recognition["c_stop_distance_m"])
-    feed: Feed | None = None
-    setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
-                  decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
-                  params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
-                  copy_grace_ns=int(ring.gap_ns),  # a copy in flight expires within one receive gap
-                  warnings=lambda frames=None: feed.warnings(frames),
-                  # 10b-2: B's approach-only plan inputs
-                  c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
-                  b_bounds=dict(recognition.get("b_bounds") or {}) or None)
-    setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
-    feed = Feed(setup, adapter)
-    feed.mount_nominal = bool(getattr(mount, "nominal", False))
-    feed.read_pool = pool
-    return feed
+    try:
+        ranges = PlacementRanges(pallet_id=pallet_id, centre=check_pallet_pose, half_m=decision["range_half_m"],
+                                 half_deg=decision["range_half_deg"], deck_depth_m=spec.deck_depth_m,
+                                 b_observe_distance_m=recognition["b_observe_distance_m"], camera_xy=camera_xy(mount),
+                                 rear_offset_m=rear_offset_m, map_id=map_id,
+                                 c_stop_distance_m=recognition["c_stop_distance_m"])
+        feed: Feed | None = None
+        setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
+                      decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
+                      params=recognition["params"], worker=worker, n_b=n_b, n_c=n_c,
+                      copy_grace_ns=int(ring.gap_ns),  # a copy in flight expires within one receive gap
+                      warnings=lambda frames=None: feed.warnings(frames),
+                      # 10b-2: B's approach-only plan inputs
+                      c_stop_distance_m=float(recognition["c_stop_distance_m"]), camera_xy=camera_xy(mount),
+                      b_bounds=dict(recognition.get("b_bounds") or {}) or None)
+        setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
+        feed = Feed(setup, adapter)
+        feed.mount_nominal = bool(getattr(mount, "nominal", False))
+        feed.read_pool = pool
+        return feed
+    except BaseException:
+        if pool is not None and closers is None:
+            worker.close()  # nobody else holds the worker or its children (impl r2 P2-4)
+        raise
 
 
 __all__ = ["Feed", "FeedRefused", "Mount", "PlacementRanges", "RingAdapter", "build_setup", "camera_xy",

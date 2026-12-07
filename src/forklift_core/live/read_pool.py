@@ -208,6 +208,9 @@ class ReadPool:
             for i in range(self.workers):
                 if self._closing.is_set():
                     return
+                if self._clock() >= deadline:  # checked before every start, not only after the last (impl r2 P2-2)
+                    self._give_up("ready_timeout")
+                    return
                 ours, theirs = socket.socketpair()
                 try:
                     proc = subprocess.Popen(
@@ -282,6 +285,8 @@ class ReadPool:
                 left = deadline - self._clock()
                 if left <= 0:
                     self._give_up("stalled")
+                    if self._closing.is_set():
+                        raise ReadPoolClosed()  # a close during the give-up is still a close (impl r2 P2-1)
                     raise PoolUnavailable("stalled")
                 try:
                     _, msg = self._results.get(timeout=min(POLL_S, left))
@@ -292,6 +297,8 @@ class ReadPool:
                 kind = msg[0]
                 if kind == "gone":
                     self._give_up("died")
+                    if self._closing.is_set():
+                        raise ReadPoolClosed()
                     raise PoolUnavailable("died")
                 if kind not in ("ok", "err") or msg[1] != window:
                     continue  # another window's reply, or a late ready report

@@ -239,9 +239,43 @@ def test_a_receiver_that_cannot_start_leaves_no_thread_socket_or_child(monkeypat
     p = rp.ReadPool(read_target=HELPERS).start()
     assert _ready(p, timeout=20) == "broken" and p.reason == "start_failed:RuntimeError"
     procs = list(p._procs)  # noqa: SLF001
-    assert len(procs) == 1 and procs[0].returncode is not None
+    assert len(procs) == 1
+    procs[0].wait(timeout=10)  # broken is published before the reap finishes (impl r2 P2-5)
     child = p._children[0]  # noqa: SLF001
     assert child.conn.closed
     child.sender.join(2)
     assert not child.sender.is_alive()
     p.close()
+
+
+def test_a_close_while_a_stall_is_given_up_still_ends_the_read_as_closed(pool, monkeypatch):
+    """Codex impl round 2 P2-1."""
+    p = pool(stall_s=1.0)
+    assert _ready(p) == "ready"
+    real_kill = p._kill_all  # noqa: SLF001
+
+    def kill_and_close(join_s):
+        p._closing.set()  # noqa: SLF001 -- close arrives while the stall is being given up
+        real_kill(join_s)
+
+    monkeypatch.setattr(p, "_kill_all", kill_and_close)
+    with pytest.raises(rp.ReadPoolClosed):
+        p.read([("stop",)], "s", "B", None, None)
+
+
+def test_the_ready_deadline_is_checked_before_every_child_start(pool, monkeypatch):
+    """Codex impl round 2 P2-2: a slow first start does not start the second past the deadline."""
+    real = rp.subprocess.Popen
+    calls = []
+
+    def slow(*a, **kw):
+        calls.append(1)
+        time.sleep(0.3)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(rp.subprocess, "Popen", slow)
+    p = pool(ready_s=0.1)
+    assert _ready(p, timeout=20) == "broken" and p.reason == "ready_timeout"
+    assert len(calls) == 1
+    for proc in p._procs:  # noqa: SLF001
+        proc.wait(timeout=10)

@@ -700,3 +700,52 @@ def test_a_worker_closed_directly_closes_its_pool_too():
     procs = list(pool._procs)  # noqa: SLF001
     made.setup.worker.close()
     assert pool.state == "closed" and procs and all(p.returncode is not None for p in procs)
+
+
+def test_frames_given_once_are_read_on_the_fallback_too():
+    """Codex impl round 2 P2-3: an iterator of frames survives the pool's refusal."""
+    import pickle
+
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(2)
+    alone = feed.make_read(mount)(w.frames, spec, "B", None, None)
+    pool = _FakePool(rp.ChildFailed("ValueError"), state="ready")
+    got = feed.make_read(mount, pool)(iter(w.frames), spec, "B", None, None)
+    assert [pickle.dumps(r) for r in got] == [pickle.dumps(r) for r in alone]
+
+
+def test_an_assembly_that_fails_after_the_pool_started_leaves_no_children():
+    """Codex impl round 2 P2-4: without closers nobody else could close them."""
+    import time
+
+    from forklift_core.live import read_pool as rp
+    from test_real_loop_recognition import DEC, PID, REAR
+
+    spec, mount, _w = _pool_window(1)
+    made = []
+    real = rp.ReadPool.start
+
+    def keep(self):
+        made.append(self)
+        return real(self)
+
+    recognition = {"decision": dict(DEC, range_half_deg="invalid"), "params": None, "b_observe_distance_m": 1.75,
+                   "c_stop_distance_m": 0.8}
+    import pytest as _pt
+
+    mp = _pt.MonkeyPatch()
+    mp.setattr(rp.ReadPool, "start", keep)
+    try:
+        with _pt.raises(Exception):
+            feed.build_setup(ring=_ring(), mount=mount, spec=spec, spec_hash="sh", recognition=recognition,
+                             config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
+                             rear_offset_m=REAR, clock=lambda: 0)
+    finally:
+        mp.undo()
+    (pool,) = made
+    assert pool.state == "closed"
+    pool._starter.join(10)  # noqa: SLF001
+    for proc in pool._procs:  # noqa: SLF001
+        proc.wait(timeout=10)
+    _ = time
