@@ -104,3 +104,72 @@ def test_the_proposals_are_deterministic():
     a, b = G.propose(scene), G.propose(scene)
     assert [p.proposal_id for p in a.proposals] == [p.proposal_id for p in b.proposals]
     assert all((p.mask == q.mask).all() for p, q in zip(a.proposals, b.proposals))
+
+
+def _attach_one_label_at_a_time(comp, faces, labels, small, points, max_depth_m=1.3, margin_m=0.05):
+    """The attach as it was before the read-speed plan (a)-2: the whole label image compared once per small label."""
+    v, u = np.nonzero(comp)
+    v0, v1, u0, u1 = v.min(), v.max(), u.min(), u.max()
+    comp_xy = points[comp][:, :2]
+    out = comp.copy()
+    for lab in small:
+        part = labels == lab
+        pv, pu = np.nonzero(part)
+        if pv.min() < v0 or pv.max() > v1 or pu.min() < u0 or pu.max() > u1:
+            continue
+        xy = points[part][:, :2]
+        for f in faces:
+            rel = xy - f.centre_xy
+            behind = -(rel @ f.normal_xy)
+            span = (comp_xy - f.centre_xy) @ f.left_xy
+            lateral = rel @ f.left_xy
+            if (np.all(behind >= -margin_m) and np.all(behind <= max_depth_m)
+                    and np.all(lateral >= span.min() - margin_m) and np.all(lateral <= span.max() + margin_m)):
+                out |= part
+                break
+    return out
+
+
+def test_the_small_components_attach_exactly_as_one_label_at_a_time():
+    """Read-speed plan (a)-2: the label pixel lists built once give the same points in the same order as
+    ``points[labels == lab]``, and the attach the same mask, without touching the component."""
+    from forklift_core.perception.instance_fit import FacePlane
+
+    g = np.random.default_rng(11)
+    attached = 0
+    for trial in range(60):
+        h, w = 40, 60
+        labels = np.full((h, w), -1)
+        comp = np.zeros((h, w), bool)
+        comp[5:35, 8:52] = True
+        labels[comp] = 99
+        # the component on the face plane x = 1.2 m, spread across y; small blobs behind it, beside it or too deep
+        points = np.dstack([np.full((h, w), 1.2) + g.normal(0, 0.003, (h, w)),
+                            np.tile(np.linspace(-0.6, 0.6, w), (h, 1)), g.uniform(0.0, 0.3, (h, w))])
+        for lab in range(12):
+            v0, u0 = int(g.integers(0, h - 4)), int(g.integers(0, w - 4))
+            blob = (slice(v0, v0 + int(g.integers(1, 4))), slice(u0, u0 + int(g.integers(1, 4))))
+            labels[blob] = lab
+            comp[blob] = False
+            points[blob + (0,)] = 1.2 + float(g.choice([0.3, 0.9, 2.0, -0.2]))  # behind / deep / too deep / in front
+            if lab % 4 == 3:
+                points[blob + (1,)] = 2.0  # beside the component's extent
+        if trial % 2:
+            points = np.asfortranarray(points)
+        small = sorted(int(v) for v in np.unique(labels) if 0 <= v < 99)
+        faces = [FacePlane(np.array([1.2, 0.0]), np.array([-1.0, 0.0]), 0.01, np.arange(3))]
+        if trial % 3 == 0:
+            faces.insert(0, FacePlane(np.array([1.0, 0.3]), np.array([0.0, -1.0]), 0.01, np.arange(3)))
+        px = G._label_pixels(labels, small)  # noqa: SLF001
+        for lab in small:
+            idx = px[lab][0]
+            assert np.array_equal(points.reshape(-1, 3)[idx][:, :2], points[labels == lab][:, :2])
+        before = comp.copy()
+        want = _attach_one_label_at_a_time(comp, faces, labels, small, points, max_depth_m=1.3, margin_m=0.05)
+        got = G._attach_interior(comp, faces, labels, small, points, max_depth_m=1.3, margin_m=0.05,  # noqa: SLF001
+                                 small_px=px)
+        assert np.array_equal(comp, before) and got.tobytes() == want.tobytes()
+        attached += int(want.sum() > comp.sum())
+        assert G._attach_interior(comp, faces, labels, small, points, max_depth_m=1.3,  # noqa: SLF001
+                                  margin_m=0.05).tobytes() == want.tobytes()
+    assert 10 <= attached < 60  # the attach both happens and is refused across the trials
