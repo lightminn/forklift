@@ -320,7 +320,8 @@ def test_cli_runs_the_day_end_to_end(capture, lidar_copy, capsys):
                     "--out", str(d / "shift.json")]) == 0
     assert tb.main(["propose", "--rx", str(d / "rx.json"), "--shift", str(d / "shift.json"), "--imu-fixed-ms", "1",
                     "--doc-out", str(d / "basis.md"), "--out", str(d / "propose.json")]) == 0
-    bound = json.loads((d / "propose.json").read_text())["bound_ms"]
+    # the value is the lead's; this synthetic rotation is 100 ms, so it is capped where its scans still fit the layer
+    bound = min(json.loads((d / "propose.json").read_text())["bound_ms"], 9.0)
     assert (d / "basis.md").read_text().startswith("# 7a-3")
     capsys.readouterr()
     assert tb.main(["write", "--bound-ms", str(bound), "--decision-id", "d1", "--basis-doc", DOC, "--scans",
@@ -352,15 +353,16 @@ def test_rx_refuses_a_delivery_pause_between_consecutive_units(tmp_path):
     assert out["verdict"] == "refused" and "delivery_pauses:1" in out["why"]
 
 
-def test_a_delay_that_drifts_through_the_capture_shows_in_the_worst_window(tmp_path, capture):
-    """Codex r2 P1: stamps 0 ms late at the start and 12 ms late at the end -- the whole capture's tau is the middle,
-    the worst 30 s window carries most of the end."""
-    scans = scan_record(tmp_path / "d.scan.jsonl", delay_ms=1.0, drift_ms=12.0)
+def test_a_small_drift_is_carried_by_the_worst_window_and_the_spread(tmp_path, capture):
+    """Codex r2 P1: stamps 1 ms late at the start and 3 ms late at the end -- the windows agree within 2 ms, and the
+    bound carries the worst window plus the spread."""
+    scans = scan_record(tmp_path / "d.scan.jsonl", delay_ms=1.0, drift_ms=2.0)
     sh = tb.shift_summary(scans, capture["imu"])
-    assert len(sh["tau_windows"]) >= 2
-    assert sh["tau_window_worst_ms"] > abs(sh["tau_ms"]) + 2.0
+    assert sh["verdict"] == "ok", sh["why"]
+    assert len(sh["tau_windows"]) >= 2 and sh["tau_window_worst_ms"] >= abs(sh["tau_ms"])
     p = tb.propose(tb.rx_summary(capture["rx"]), sh, latency_timer_ms=None, imu_fixed_ms=1.0)
-    assert p["terms"]["tau_ms"] == sh["tau_window_worst_ms"]
+    assert p["terms"]["tau_ms"] == pytest.approx(sh["tau_window_worst_ms"] + sh["tau_window_spread_ms"])
+    assert p["terms"]["tau_ms"] >= 3.0 - 1.0 - 0.6  # the end's 3 ms against the gyro's 1 ms, within the grid
 
 
 @pytest.mark.parametrize("kw", [{"imu_fixed_ms": -3.0}, {"imu_fixed_ms": float("nan")}, {"latency_timer_ms": -1.0}])
@@ -383,3 +385,23 @@ def test_write_takes_the_layers_own_span_test(capture, lidar_copy):
     err = int(round(cfg.first_beam_err_s * 1e9))
     assert all((s.meta["last_beam_mono_ns"] + err) - (s.meta["first_beam_mono_ns"] - err) <= 120_000_000
                for s in frames)
+
+
+def test_a_delay_that_moves_through_the_capture_gives_no_bound(tmp_path, capture):
+    """Codex r3 P1: a delay that grows steadily keeps growing through the still stretches no window sees -- the
+    windows disagree, and the capture is refused rather than bounded."""
+    scans = scan_record(tmp_path / "d.scan.jsonl", delay_ms=0.0, drift_ms=14.0)
+    sh = tb.shift_summary(scans, capture["imu"])
+    assert sh["verdict"] == "refused" and any(w.startswith("tau_not_stationary") for w in sh["why"])
+    clean = tb.shift_summary(capture["scans"], capture["imu"])
+    assert clean["tau_window_spread_ms"] <= 1.0
+
+
+def test_the_budget_is_an_argument_the_lead_sets(tmp_path, lidar_copy):
+    """Codex r3 P2: the lead may set the budget again from the measured span (Standard: 83 ms at 12 Hz)."""
+    scans = scan_record(tmp_path / "s.scan.jsonl", delay_ms=0.0, period_s=0.083, span_s=0.083 - 252e-6)
+    with pytest.raises(tb.Refused, match="not in"):
+        tb.write_bound(bound_ms=11.5, decision_id="d", doc=DOC, scans_path=scans, lidar=lidar_copy, replace=False)
+    out = tb.write_bound(bound_ms=11.5, decision_id="d", doc=DOC, scans_path=scans, lidar=lidar_copy,
+                         replace=False, budget_ms=18.0)
+    assert out["verdict"] == "ok" and lc.load_lidar_config(lidar_copy).first_beam_err_s == 0.0115

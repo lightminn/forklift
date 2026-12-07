@@ -34,6 +34,8 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 
 BUDGET_MS = 11.0  # one side at scan_period_s 0.12 for a 98 ms rotation (plan 4, decision B)
+BUDGET_HELP = ("the one-side budget, ms (default 11, decision B). Only the lead changes it (2026-12-07: from the "
+               "measured span if (나) needs more); a larger bound also widens the layer's evidence time and stop model")
 RUN_GAP_US = 50_000  # a pause this long between two consecutive units is a delivery stall: the record is refused
 MIN_RUN_UNITS = 50
 MIN_UNITS = 1000
@@ -42,6 +44,7 @@ WINDOW_S = 30.0
 WINDOW_STEP_S = 15.0
 WINDOW_TURN_S = 1.5
 MIN_WINDOWS = 2
+TAU_SPREAD_MS = 2.0  # the windows' tau must agree within this: a delay that moves more gives no bound
 END_PAIR_MAX_NS = 50_000_000  # a pair of scans further apart than this skipped a rotation
 UNIT_BYTES = {0x81: 5}  # the answer types whose SDK delay model is written here: Standard's plain 5-byte node
 TAU_RANGE_MS = 150.0
@@ -380,6 +383,12 @@ def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
                             else None})
         a += WINDOW_STEP_S * 1e9
     worst = [abs(w["tau_ms"]) + w["tau_3sigma_ms"] for w in windows if w["tau_3sigma_ms"] is not None]
+    # a delay that drifts keeps drifting through the still stretches no window sees (Codex r3 P1): the windows must
+    # agree within TAU_SPREAD_MS (a stationary delay), and their spread is added to the bound for the stretches between
+    spread = None
+    good = [w["tau_ms"] for w in windows if w["tau_3sigma_ms"] is not None]
+    if len(good) >= MIN_WINDOWS:
+        spread = float(max(good) - min(good))
     secs = {"still_s": float((np.abs(sm) < STILL_RAD_S).sum() * dt), "turn_pos_s": float((sm > TURN_RAD_S).sum() * dt),
             "turn_neg_s": float((sm < -TURN_RAD_S).sum() * dt)}
     if wall_share < MIN_WALL_SHARE:
@@ -397,6 +406,8 @@ def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
         why.append("tau_not_resolved")
     if len(worst) < MIN_WINDOWS:
         why.append(f"tau_windows:{len(worst)}")
+    elif spread > TAU_SPREAD_MS:
+        why.append(f"tau_not_stationary:{spread:.1f}ms")  # the delay moved through the capture: no bound from it
     runs = sorted({s.meta["source"]["run"] for s in scans if isinstance(s.meta.get("source"), dict)})
     gaps, odd = end_gaps(scans)
     if gaps.size < MIN_END_PAIRS:
@@ -410,6 +421,7 @@ def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
         "wall_lost": lost, "wall_share": wall_share, "tau_ms": tau,
         "tau_3sigma_ms": 3 * sigma_tau if math.isfinite(sigma_tau) else None,
         "tau_windows": windows, "tau_window_worst_ms": max(worst) if worst else None,
+        "tau_window_spread_ms": spread,
         "rms_deg": math.degrees(rms), "gain": gain, **secs, "imu_time_source": g["time_source"],
         "imu_host_lag_p99_5_ms": g["host_lag_p99_5_ms"],
         "end_pairs": int(gaps.size), "end_pairs_jumped": odd, "end_gap_median_ms": float(np.median(gaps)) if gaps.size else None,
@@ -430,7 +442,8 @@ def sdk_model_ms(info) -> float | None:
     return 1.5 * period + UNIT_BYTES[info["ans_type"]] * 10 * 1000.0 / float(info["baudrate"])
 
 
-def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms: float | None) -> dict:
+def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms: float | None,
+            budget_ms: float = BUDGET_MS) -> dict:
     why = []
     if imu_fixed_ms is None:
         why.append("imu_fixed_ms:not_given (the gyro's own delay is the lead's assumption: --imu-fixed-ms)")
@@ -447,9 +460,9 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
     if rx.get("run") and sh.get("runs") and sh["runs"] != [rx["run"]]:
         why.append(f"other_capture:rx {rx['run']} scans {sh['runs']}")
     terms = {
-        # the worse of the whole capture and its worst 30 s window
+        # the worse of the whole capture and its worst 30 s window, plus the windows' spread
         "tau_ms": max(abs(sh.get("tau_ms") or 0.0) + (sh.get("tau_3sigma_ms") or 0.0),
-                      sh.get("tau_window_worst_ms") or 0.0),
+                      sh.get("tau_window_worst_ms") or 0.0) + (sh.get("tau_window_spread_ms") or 0.0),
         "rx_jitter_ms": rx.get("jitter_ms") or 0.0,
         "end_gap_ms": sh.get("end_gap_max_abs_ms") or 0.0,
         "sdk_model_ms": model or 0.0,
@@ -461,8 +474,10 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
         "tau is the scan stamps' delay relative to the gyro mapped through its fastest delivery (tau = scan error - "
         "gyro delay); the gyro's own delay is not measured (config/real/imu.yaml delay_bound_s is null) and is the "
         f"lead's assumption: {imu_fixed_ms} ms",
-        "tau with its 3 sigma is the worse of the whole capture and its worst 30 s window (a delay that drifts "
-        "through the capture shows in a window); a delivery pause between consecutive units refuses the capture",
+        "tau with its 3 sigma is the worse of the whole capture and its worst 30 s window, plus the spread of the "
+        f"windows' tau (they must agree within {TAU_SPREAD_MS:g} ms: a stationary delay); the still stretches "
+        "between turns are covered by that spread, and beyond the capture the delay is taken as stationary -- the "
+        "re-measurement under load checks it; a delivery pause between consecutive units refuses the capture",
         "the jitter about the mean delay is the largest receive-record residual (arrival against unit number, "
         "straight line per run); the mean delay is inside tau",
         "the difference between a scan's two ends is the largest |first(k+1) - last(k) - one sample|: the wall's "
@@ -475,9 +490,9 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
         "measured at rest on the bench (one wall, hand turns); not under operating load, where the receive stalls "
         "may grow -- remeasure there (decision B), and a diagnostic over half the bound voids it",
     ]
-    if bound > BUDGET_MS:
-        why.append(f"over_budget:{bound:.2f}>{BUDGET_MS}")
-    return {"kind": "propose", "bound_ms": round(bound, 2), "budget_ms": BUDGET_MS, "terms": terms,
+    if bound > budget_ms:
+        why.append(f"over_budget:{bound:.2f}>{budget_ms}")
+    return {"kind": "propose", "bound_ms": round(bound, 2), "budget_ms": budget_ms, "terms": terms,
             "assumptions": assumptions, "rx": rx, "shift": sh,
             "verdict": "ok" if not why else "refused", "why": why,
             "next": ("the lead decides the value and its decision_id; then: lidar_timing_bench.py write --bound-ms "
@@ -515,7 +530,8 @@ def basis_doc(p: dict) -> str:
         "",
         "| term | ms |",
         "|---|---|",
-        f"| abs(tau) + 3 sigma, worse of the whole capture and its worst 30 s window | {t['tau_ms']:.2f} |",
+        f"| abs(tau) + 3 sigma (worse of the whole capture and its worst 30 s window) + the windows' spread | "
+        f"{t['tau_ms']:.2f} |",
         f"| receive jitter: largest residual (p0.5 {rx.get('resid_p0_5_ms')}, p99.5 {rx.get('resid_p99_5_ms')}) | "
         f"{t['rx_jitter_ms']:.2f} |",
         f"| ends of a scan: max abs(first(k+1) - last(k) - one sample) | {t['end_gap_ms']:.2f} |",
@@ -598,7 +614,8 @@ def new_timing_text(text: str, values: dict, *, replace: bool) -> str:
     return "".join(lines)
 
 
-def write_bound(*, bound_ms: float, decision_id: str, doc: str, scans_path, lidar: Path, replace: bool) -> dict:
+def write_bound(*, bound_ms: float, decision_id: str, doc: str, scans_path, lidar: Path, replace: bool,
+                budget_ms: float = BUDGET_MS) -> dict:
     import yaml
 
     from forklift_core.sensors.lidar_cfg import (
@@ -610,8 +627,8 @@ def write_bound(*, bound_ms: float, decision_id: str, doc: str, scans_path, lida
     sys.path.insert(0, str(REPO / "tools"))
     import scan_image
 
-    if not (0 < bound_ms <= BUDGET_MS):
-        raise Refused(f"bound {bound_ms} ms is not in (0, {BUDGET_MS}]")
+    if not (0 < bound_ms <= budget_ms):
+        raise Refused(f"bound {bound_ms} ms is not in (0, {budget_ms}]")
     if not decision_id.strip():
         raise Refused("an empty decision id")
     if not _inside_repo(doc):
@@ -684,6 +701,7 @@ def main(argv=None) -> int:
     p.add_argument("--imu-fixed-ms", type=float, help="the gyro's own delay, the lead's assumption (no default)")
     p.add_argument("--doc-out")
     p.add_argument("--out")
+    p.add_argument("--budget-ms", type=float, default=BUDGET_MS, help=BUDGET_HELP)
     p = sub.add_parser("write")
     p.add_argument("--bound-ms", type=float, required=True)
     p.add_argument("--decision-id", required=True)
@@ -691,6 +709,7 @@ def main(argv=None) -> int:
     p.add_argument("--scans", required=True)
     p.add_argument("--lidar", default=str(REPO / "config" / "real" / "lidar.yaml"))
     p.add_argument("--replace", action="store_true")
+    p.add_argument("--budget-ms", type=float, default=BUDGET_MS, help=BUDGET_HELP)
     args = ap.parse_args(argv)
     try:
         if args.cmd == "rx":
@@ -700,13 +719,15 @@ def main(argv=None) -> int:
         elif args.cmd == "propose":
             rx = json.loads(Path(args.rx).read_text(encoding="utf-8"))
             sh = json.loads(Path(args.shift).read_text(encoding="utf-8"))
-            out = propose(rx, sh, latency_timer_ms=args.latency_timer_ms, imu_fixed_ms=args.imu_fixed_ms)
+            out = propose(rx, sh, latency_timer_ms=args.latency_timer_ms, imu_fixed_ms=args.imu_fixed_ms,
+                          budget_ms=args.budget_ms)
             if args.doc_out:
                 Path(args.doc_out).write_text(basis_doc(out), encoding="utf-8")
                 out["doc"] = args.doc_out
         else:
             out = write_bound(bound_ms=args.bound_ms, decision_id=args.decision_id, doc=args.basis_doc,
-                              scans_path=args.scans, lidar=Path(args.lidar), replace=args.replace)
+                              scans_path=args.scans, lidar=Path(args.lidar), replace=args.replace,
+                              budget_ms=args.budget_ms)
     except Refused as exc:
         out = {"kind": args.cmd, "verdict": "refused", "why": [str(exc)]}
     except (OSError, ValueError, KeyError) as exc:
