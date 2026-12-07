@@ -10317,8 +10317,9 @@ class MissionCore:
     def _blocked_tick(self, t: float, rear, held: bool, *, at_goal: bool = False) -> None:
         """D1: one tick of the real core's accumulated occupied hold -- ``held``: the permission held the output at
         zero for an occupied cell this tick (``at_goal``: the loop's C1 cap where the permission does not act). Keyed by
-        (mission, phase, tracker, leg direction); a tick without the hold neither adds nor resets; 2 s of work time
-        without it or 0.10 m of odometry travel since its start resets it. At 1 s the need is judged (_blocked_due)."""
+        (mission, phase, tracker, leg direction, inside the goal's hold); a tick without the hold neither adds nor
+        resets; 2 s of work time without it or 0.10 m of odometry travel since its start resets it. At 1 s the need is
+        judged (_blocked_due)."""
         ms, trackers, cmds = self.ms, self.trackers, self.commands
         limit = int(getattr(self.options, "real_blocked_replans", 0) or 0)
         if limit <= 0 or ms.phase not in self.STOP_REPLAN_PHASES or ms.phase not in trackers:
@@ -10326,16 +10327,20 @@ class MissionCore:
             return
         tracker = trackers[ms.phase]
         leg_dir = tracker.leg_ahead()[1]
-        key = (cmds.mission_id, ms.phase, id(tracker), 1 if float(leg_dir or 0.0) >= 0.0 else -1)
+        at_goal = at_goal or self._goal_hold_key == (cmds.mission_id, ms.phase, id(tracker))
+        # the goal's hold is its own count (Codex impl r3 P2): a second held outside it is not carried in
+        key = (cmds.mission_id, ms.phase, id(tracker), 1 if float(leg_dir or 0.0) >= 0.0 else -1, bool(at_goal))
         odom = self._blocked_odom(rear)
         acc = self._blocked_acc
-        if acc is not None and (acc["key"] != key or cmds.work_elapsed(acc["last_s"], t) > self.BLOCKED_RESET_S
+        # the key is judged on a held tick only: a tick without the hold neither adds nor resets (the delivery
+        # straight's permission tick, not held, comes before the loop's C1 cap tick in the same cycle)
+        if acc is not None and ((held and acc["key"] != key)
+                                or cmds.work_elapsed(acc["last_s"], t) > self.BLOCKED_RESET_S
                                 or math.hypot(odom[0] - acc["odom"][0], odom[1] - acc["odom"][1])
                                 > self.BLOCKED_RESET_M):
             acc = self._blocked_acc = None
         if not held:
             return
-        at_goal = at_goal or self._goal_hold_key == (cmds.mission_id, ms.phase, id(tracker))
         if (not at_goal and self._blocked_retry_s is not None
                 and cmds.work_elapsed(self._blocked_retry_s, t) < self.BLOCKED_RETRY_S):
             # D3 (Codex impl r1 P2-3): after a close the fresh second is counted from the retry time on -- not the

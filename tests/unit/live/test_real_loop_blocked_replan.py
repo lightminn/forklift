@@ -439,7 +439,23 @@ def test_the_goal_warning_keeps_its_own_second_inside_the_retry_time():
     assert t_hold - t_close < MissionCore.BLOCKED_RETRY_S - 1.2  # the hold starts well inside the retry time
     run_until(r, lambda rec: warnings(r, "obstacle_at_goal") or now(r) - t_hold > 3.0)
     at_goal = warnings(r, "obstacle_at_goal")
-    assert at_goal and at_goal[0]["time_s"] - t_hold <= MissionCore.BLOCKED_REPLAN_S + 0.1
+    assert at_goal and 1.0 - 0.03 <= at_goal[0]["time_s"] - t_hold <= MissionCore.BLOCKED_REPLAN_S + 0.1
+
+
+def test_the_goal_warning_does_not_inherit_a_hold_counted_outside_the_goal():
+    """Codex impl r3 P2: 0.8 s held just outside the goal's hold, released, a few centimetres on and held inside it --
+    the goal's second is its own."""
+    r, block = blocked_return(where=lambda x: x < 0.58)
+    t0 = first_hold(r)
+    assert r.core.slam["tracker"].mode == "tracking"
+    run_until(r, lambda rec: now(r) - t0 >= 0.8)
+    assert rows(r) == []
+    block["where"] = lambda x: x < 0.5
+    run_until(r, lambda rec: r.core.slam["tracker"].mode == "holding")
+    t_hold = first_hold(r)
+    run_until(r, lambda rec: warnings(r, "obstacle_at_goal") or now(r) - t_hold > 3.0)
+    at_goal = warnings(r, "obstacle_at_goal")
+    assert at_goal and at_goal[0]["time_s"] - t_hold >= 1.0 - 0.03
 
 
 def test_the_plan_worker_adds_the_same_path_answer_only_when_asked(monkeypatch):
