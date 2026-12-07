@@ -31,7 +31,7 @@ from console import wire
 from console.wire import CONTROL_PATH, MEDIA_PATH
 
 API = "console/1"
-CAPS_HZ = {"camera_rgb": 10.0, "scan": 10.0, "grid": 1.0}
+CAPS_HZ = {"camera_rgb": 10.0, "scan": 10.0, "grid": 1.0, "camera_depth": 5.0}  # depth: teleop console (d)
 
 
 class MediaStore:
