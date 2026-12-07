@@ -36,8 +36,12 @@
 
 계획 [`2026-12-07-jetson-survey-runtime.md`](2026-12-07-jetson-survey-runtime.md). 노트북에서 한 번:
 
-1. `bash tools/scan_image_save_arm64.sh` — 스캔 이미지와 그 바탕 이미지를 한 타르볼에 담는다(이미 빌드했으면 빌드 없이).
-2. `bash tools/slam_graph_dump_prebuild.sh` — qemu 로 arm64 덤퍼를 만들고 사용법 출력·종료 2 까지 확인한다(몇 분).
+1. **사전 준비 완료(확인만)** — 두 태그 타르볼은 2026-12-07 노트북에서 만들어 두었다(`tools/scan_image_save_arm64.sh`). 타르볼이 `lidar.yaml` 의 태그와 그 바탕을 담았는지만 확인한다(두 줄 모두 `OK`; 아니면 그 스크립트를 다시 돌린다):
+
+   ```bash
+   m=$(zstd -dc "data/hwday/$(python3 tools/scan_image.py tarball --arch arm64)" | tar -xOf - manifest.json); for t in "$(python3 tools/scan_image.py configured --arch arm64)" "$(python3 tools/scan_image.py base --arch arm64 | cut -d' ' -f1)"; do grep -qF "\"$t\"" <<<"$m" && echo "OK $t" || echo "MISSING $t"; done
+   ```
+2. **사전 준비 완료(확인만)** — arm64 덤퍼도 2026-12-07 qemu 로 만들어 사용법 확인까지 마쳤다(`tools/slam_graph_dump_prebuild.sh`). `find data/hwday/slam_graph_dump -name slam_graph_dump -perm -u+x` 가 한 줄을 내면 된다(덤퍼 소스나 arm64 이미지가 바뀌었으면 그 스크립트를 다시 돌린다).
 3. `HW_DAY=<날짜> bash tools/hwday/jetson_prep.sh` — 저장소·venv 동기화, 이미지 로드(스캔 태그 + 바탕 ID 가 맞아야 준비 완료).
 4. 덤퍼 복사: `data/hwday/slam_graph_dump/<key>/` 를 Jetson 의 `${XDG_CACHE_HOME:-~/.cache}/forklift/slam_graph_dump/<key>/` 로.
 
