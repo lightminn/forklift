@@ -32,6 +32,36 @@
 3. 기준선을 따라 천천히 앞으로 가며 T 마다 멈추고 **[M1 도착]·[M2 도착]·[M3 도착]** 을 누른다. 멈춘 뒤에 누르면 된다. 단추 앞뒤 5 초 안의 정지를 도구가 찾는다. 틀린 표시나 이미 누른 표시는 거부되니 화면 문구를 보고 다시 누른다.
 4. 구역을 천천히(0.15 m/s 이하) 한 바퀴 돌고 시작 T 근처로 돌아와 멈춘 뒤 **[조사 끝]** 을 누른다.
 
+## Jetson 에서 빌드 (하드웨어 날 전에 노트북에서 준비)
+
+계획 [`2026-12-07-jetson-survey-runtime.md`](2026-12-07-jetson-survey-runtime.md). 노트북에서 한 번:
+
+1. **사전 준비 완료(확인만)** — 두 태그 타르볼은 2026-12-07 노트북에서 만들어 두었다(`tools/scan_image_save_arm64.sh`). 타르볼이 `lidar.yaml` 의 태그와 그 바탕을 담았는지만 확인한다(두 줄 모두 `OK`; 아니면 그 스크립트를 다시 돌린다):
+
+   ```bash
+   m=$(zstd -dc "data/hwday/$(python3 tools/scan_image.py tarball --arch arm64)" | tar -xOf - manifest.json); for t in "$(python3 tools/scan_image.py configured --arch arm64)" "$(python3 tools/scan_image.py base --arch arm64 | cut -d' ' -f1)"; do grep -qF "\"$t\"" <<<"$m" && echo "OK $t" || echo "MISSING $t"; done
+   ```
+2. **사전 준비 완료(확인만)** — arm64 덤퍼도 2026-12-07 qemu 로 만들어 사용법 확인까지 마쳤다(`tools/slam_graph_dump_prebuild.sh`). `find data/hwday/slam_graph_dump -name slam_graph_dump -perm -u+x` 가 한 줄을 내면 된다(덤퍼 소스나 arm64 이미지가 바뀌었으면 그 스크립트를 다시 돌린다).
+3. `HW_DAY=<날짜> bash tools/hwday/jetson_prep.sh` — 저장소·venv 동기화, 이미지 로드(스캔 태그 + 바탕 ID 가 맞아야 준비 완료).
+4. 덤퍼 복사: `data/hwday/slam_graph_dump/<key>/` 를 Jetson 의 `${XDG_CACHE_HOME:-~/.cache}/forklift/slam_graph_dump/<key>/` 로.
+
+Jetson 에서, 운영 런처와 같은 사용자로 새로 로그인해:
+
+```bash
+cd ~/forklift
+export VENV_PY=~/forklift/.venv/bin/python DOCKER_HOST=unix:///var/run/docker.sock
+docker info > /dev/null && test -d /run/user/$(id -u)
+# 가장 긴 소켓 경로가 107 바이트 안인지(조사 폴더·b<k> 는 실제 값으로)
+printf %s "$(realpath <조사 폴더>)/b1/control/sock/slam.sock" | wc -c
+nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layout <현장 배치 YAML>
+```
+
+- `--site-layout` 은 3 의 현장 기록(`site_record/1`)이 아니라 현장 배치(`site_layout/1`) 파일이다. `config/real/site/site_layout.template.yaml` 을 복사해 `site` 를 현장 기록과 같게 쓴다(팔레트·하역 자리 목록은 비워도 된다).
+
+- 이미지는 운영 런처와 같은 것(arm64 표의 태그)이 기본이다. 운영에서 `FORKLIFT_SLAM_IMAGE` 를 따로 줬다면 `IMAGE=` 도 같게 준다.
+- 컨테이너는 CPU 2 개 상한(`CPU_LIMIT`, 빈 값이면 없음), 빌드 전체는 `nice 10`. 빌드는 한 번에 하나만 돌린다.
+- 첫 빌드는 차를 세워 둔 채 콘솔을 띄워 놓고 돌려, 틱 지연·남은 RAM·스왑·빌드 시간을 적는다. 콘솔이 밀리면 이후 빌드는 콘솔을 쓰지 않을 때만 돌린다.
+
 ## 결과를 보고 할 일
 
 결과 줄의 `registrable` 을 먼저 본다(`docs/plans/2026-12-05-survey-map-warn-not-refuse.md`). `true` 면 등록할 수 있고, `warnings` 는 지도와 함께 등록·운영 기록에 남는다. `false` 면 `fix`·`hint` 가 고치는 길이다.

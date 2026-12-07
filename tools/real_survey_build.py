@@ -1895,7 +1895,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("laser", "check", "drive", "bundle", "fit", "site-check", "report", "l4", "all", "l4-script",
-                 "code-sha256", "mask", "mask-empty", "recount-check", "select"):
+                 "code-sha256", "mask", "mask-empty", "recount-check", "select", "image"):
         p = sub.add_parser(name)
         p.add_argument("--vehicle", type=Path, default=ROOT / "config" / "real" / "vehicle.yaml")
         p.add_argument("--lidar", type=Path, default=ROOT / "config" / "real" / "lidar.yaml")
@@ -1918,6 +1918,8 @@ def main(argv=None) -> int:
             p.add_argument("--send-all-sha256", default=None, help="with --send-all: the hash the select step printed")
             p.add_argument("--fallback-pass", type=Path, default=None,
                            help="with --mask: the build's control pass, placing the records a mask chain did not map")
+        if name == "image":  # the runner's default image: the operating launcher's for this machine
+            p.add_argument("--machine", default=None, help="uname -m to answer for (default: this machine)")
         if name == "mask":
             p.add_argument("build", type=Path, help="the build folder b<k> (its first pass, fit and survey copy)")
             p.add_argument("--slam-params", type=Path, required=True)
@@ -1972,6 +1974,9 @@ def main(argv=None) -> int:
         ap.error("--mask goes with --fit, --first-report and --slam-params (the final mapping)")
     if a.cmd == "drive" and (a.fit is None) != (a.first_report is None):
         ap.error("--fit and --first-report go together")
+    if a.cmd == "image":  # Jetson plan 2.1: the build, its L4 container and the live run on one image id
+        print(real_slam_launch.default_image(ROOT, a.machine))
+        return 0
     if a.cmd == "code-sha256":  # the judged code's hash, taken by the runner before it starts the L4 bridge
         got = code_sha256()
         print(got or "")

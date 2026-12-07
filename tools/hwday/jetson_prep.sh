@@ -3,7 +3,7 @@
 #   HW_DAY=2026-11-19 bash tools/hwday/jetson_prep.sh       (about 15 min the first time: the scan image load is the long part)
 # Needs the Jetson on and on the zetin Wi-Fi (jetson.local); JETSON_SSH_PASS / JETSON_SUDO_PASS from the session.
 # Parts: the repo (this checkout's tracked files) and the venv; the arm64 scan image config/real/lidar.yaml scan_image
-# names, loaded into docker if missing (data/hwday/<its tag>.tar.zst, built by tools/scan_image_build_arm64.sh -- no
+# names and its base at scan_image_base.txt's ID, loaded into docker when either is not so (data/hwday/<its tag>.tar.zst, built by tools/scan_image_build_arm64.sh -- no
 # older image in its place); the power state as the Jetson booted --
 # nvpmodel and jetson_clocks --show, to see whether jetson_clocks has to be run again after a reboot (not known since
 # 11-17). Changes no power setting itself (jetson_power.sh does). Exits non-zero if a part failed; later parts still run.
@@ -19,13 +19,8 @@ run "D435i: pyrealsense2 from the source build still imports" \
   jssh 'cd ~/forklift && .venv/bin/python -c "import pyrealsense2; print(pyrealsense2.__file__)"'
 img="$(python3 "$HW_REPO/tools/scan_image.py" configured --arch arm64)" || img="(lidar.yaml scan_image unreadable)"
 tarball="$HW_REPO/data/hwday/$(python3 "$HW_REPO/tools/scan_image.py" tarball --arch arm64 2>/dev/null)"
-load_image() {
-  jssh "docker image inspect $img >/dev/null 2>&1" && { echo "already loaded"; return 0; }
-  [[ -e "$tarball" ]] || { echo "no $tarball on this laptop"; return 1; }
-  if jssh 'command -v zstd >/dev/null'; then jssh 'zstd -dc | docker load' < "$tarball"
-  else zstd -dc "$tarball" | jssh 'docker load'; fi
-  jssh "docker image inspect $img >/dev/null 2>&1"
-}
+read -r base base_id < <(python3 "$HW_REPO/tools/scan_image.py" base --arch arm64) || base="(table unreadable)"
+load_image() { jload_scan_image "$img" "$tarball" "$base" "$base_id"; }
 run "scan image $img in docker" load_image
 say "== power state as booted ($(date -Is))"
 jsudo 'nvpmodel -q' 2>&1 | tee -a "$log"
