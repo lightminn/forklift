@@ -280,7 +280,10 @@ def main(argv=None) -> int:
     ap.add_argument("--report", type=Path, help="print the table from a saved result and stop")
     a = ap.parse_args(argv)
     if a.report:
-        doc = json.loads(a.report.read_text())
+        import lzma
+
+        raw = lzma.open(a.report).read() if a.report.suffix == ".xz" else a.report.read_bytes()
+        doc = json.loads(raw)
         print_table(summarise(doc))
         return 0
     if a.data is None or a.json is None:
