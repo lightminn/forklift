@@ -430,7 +430,7 @@ export function render(m) {
   $("t-enter").title = enterStand ?? "";
   $("t-exit").disabled = !lease || !inTele;
   const gate = m.teleop.gate;
-  $("t-arm").disabled = !lease || !inTele || !gate.canSend();
+  $("t-arm").disabled = !lease || !inTele;
   $("t-arm").textContent = st.armed ? "조종 준비 풀기" : "조종 준비";
   const arm = $("arm-chip");
   if (!inTele) chip(arm, "", "해제됨");
@@ -445,7 +445,11 @@ export function render(m) {
   $("lift-val").textContent = `${Number.isFinite(st.lift_m) ? Math.round(st.lift_m * 1000) : "—"} / ${lc.limitMm} mm`;
   $("m-direct").setAttribute("aria-pressed", String(gate.mode === "direct"));
   $("m-video").setAttribute("aria-pressed", String(gate.mode === "video"));
-  $("direct-confirm").hidden = gate.canSend();
+  // teleop console (e) design 6: video only while it is offered and watched
+  const offered = m.linkWelcome?.capabilities?.teleop_video === true;
+  $("m-video").disabled = gate.mode !== "video" && !m.teleop.videoReady;
+  $("m-video").title = !offered ? (m.linkWelcome?.capabilities?.teleop_video_off ?? "영상 조종 꺼짐")
+    : m.teleop.videoReady ? "" : "카메라 화면이 보이고 영상이 그려져야 합니다";
   const lim = st.limits ?? { forward_mps: 0, reverse_mps: 0, curvature_inv_m: 0, provisional: false };
   const cmd = st.command ?? { speed_mps: 0, curvature_inv_m: 0 };
   const vn = lim.forward_mps ? cmd.speed_mps / lim.forward_mps : 0;

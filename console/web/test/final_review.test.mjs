@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSession } from "../js/protocol.js";
-import { chooseClientId, createTeleopGate } from "../js/gate.js";
+import { chooseClientId } from "../js/gate.js";
 
 function setup() {
   const sent = [];
@@ -42,20 +42,6 @@ test("teleop needs this tab's lease, not just an armed vehicle", () => {
   assert.equal(s.teleopCommand({ mode: "direct", deadman: true, speedRatio: 0.5, curvatureRatio: 0, liftDir: 0 }), null);
 });
 
-test("direct-view confirmation is cleared only by the explicit confirmation", () => {
-  const g = createTeleopGate();
-  g.setMode("video");
-  g.onArmed(true);
-  g.onArmed(false); // any disarm in video mode: the vehicle may have expired the video
-  g.setMode("direct");
-  assert.equal(g.canSend(), false);
-  g.setMode("video");
-  g.setMode("direct");
-  assert.equal(g.canSend(), false);
-  g.confirmDirect();
-  assert.equal(g.canSend(), true);
-});
-
 test("a copied tab gets its own client id; a reload keeps it", () => {
   const ids = ["fresh-1", "fresh-2"];
   const first = chooseClientId({ stored: null, windowName: "", newId: () => ids.shift() });
@@ -64,15 +50,6 @@ test("a copied tab gets its own client id; a reload keeps it", () => {
   assert.equal(reload.id, "fresh-1");
   const copied = chooseClientId({ stored: "fresh-1", windowName: "", newId: () => ids.shift() });
   assert.equal(copied.id, "fresh-2");
-});
-
-test("any disarm in video mode requires the direct-view confirmation", () => {
-  const g = createTeleopGate();
-  g.setMode("video");
-  g.onArmed(true);
-  g.onArmed(false);
-  g.setMode("direct");
-  assert.equal(g.canSend(), false);
 });
 
 test("a reload that held the lease reclaims it on the first welcome", () => {
@@ -97,15 +74,6 @@ test("a lease request unanswered before a disconnect is replaced, not resent", a
   assert.notEqual(fresh.at(-1).request_id, oldId);
 });
 
-test("switching to direct before the disarm arrives still needs the confirmation", () => {
-  const g = createTeleopGate();
-  g.setMode("video");
-  g.onArmed(true);
-  g.setMode("direct"); // pressed before the disarm state arrived
-  g.onArmed(false);
-  assert.equal(g.canSend(), false);
-});
-
 test("requests never carry null generations", () => {
   const sent = [];
   let n = 0;
@@ -123,18 +91,6 @@ test("a STOP pressed before the first welcome carries no null epoch", () => {
   const s = createSession({ clientId: "a", send: (m) => sent.push(m), now: () => 0, newId: () => "s1" });
   s.stop("console");
   assert.ok(!Object.values(sent.at(-1)).includes(null));
-});
-
-test("a pending direct-view confirmation survives a reload", () => {
-  const g = createTeleopGate({ needConfirm: true });
-  assert.equal(g.canSend(), false);
-  g.confirmDirect();
-  assert.equal(g.canSend(), true);
-});
-
-test("video use before a reload asks for the confirmation after it", () => {
-  const g = createTeleopGate({ videoUsed: true });
-  assert.equal(g.canSend(), false);
 });
 
 test("an unanswered STOP survives a vehicle session change", () => {

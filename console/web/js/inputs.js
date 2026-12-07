@@ -162,6 +162,12 @@ export function createInputs({ onRelease }) {
         release("blur");
       }
     },
+    // video lost (teleop console (e) design 6): whatever is held now counts again only once it is let go -- each
+    // input on its own, so a W held through the loss stays out when a S pressed with it is let go (Codex impl r3
+    // P2-2); not a release (the page asks for the disarm itself)
+    latch(reason) {
+      latchHeld(reason);
+    },
     // the teleop controls and their feedback left the screen (tab switch)
     controlsHidden() {
       release("controls_hidden");
