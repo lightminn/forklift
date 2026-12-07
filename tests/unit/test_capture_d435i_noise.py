@@ -454,14 +454,27 @@ def test_a_rerun_resumes_a_pair_at_c_only_on_a_matching_saved_b(tmp_path, capsys
     with pytest.raises(ValueError, match="pair"):
         cap.pending_cells(PAIR, other, 640, height=480, frames=1, mount=MOUNT, distance_method="tape", head=HEAD)
     # a saved C without its B (folder gone), or with a renamed B, or a moved C distance: never reused
-    lone = tmp_path / "lone"
-    cap.write_capture(lone / "toy_0p80m_front_C_640", _rgb_frames(1), DEVICE,
-                      cap._cell_setup(PAIR[1], "tape", MOUNT, HEAD, "toy_1p50m_front_B"), warmup_s=0.0)  # noqa: SLF001
-    for cells in (PAIR, [{**PAIR[0], "label": "toy_1p50m_front_B2"}, PAIR[1]],
-                  [PAIR[0], {**PAIR[1], "distance_m": 0.6}]):
-        with pytest.raises(ValueError, match="pair|distance"):
-            cap.pending_cells(cells, lone, 640, height=480, frames=1, mount=MOUNT, distance_method="tape",
-                              head=HEAD)
+    def save(root, cell, b_label=None):
+        cap.write_capture(root / f"{cell['label']}_640", _rgb_frames(1), DEVICE,
+                          cap._cell_setup(cell, "tape", MOUNT, HEAD, b_label), warmup_s=0.0)  # noqa: SLF001
+
+    def refused(cells, root):
+        with pytest.raises(ValueError) as e:
+            cap.pending_cells(cells, root, 640, height=480, frames=1, mount=MOUNT, distance_method="tape", head=HEAD)
+        return str(e.value)
+
+    save(tmp_path / "lone", PAIR[1], "toy_1p50m_front_B")
+    assert "C saved without its B" in refused(PAIR, tmp_path / "lone")
+    renamed = [{**PAIR[0], "label": "toy_1p50m_front_B2"}, PAIR[1]]
+    save(tmp_path / "ren", renamed[0])
+    save(tmp_path / "ren", PAIR[1], "toy_1p50m_front_B")  # taped against the old B label
+    got = refused(renamed, tmp_path / "ren")
+    assert "toy_0p80m_front_C_640 (pair)" in got and "without its B" not in got
+    moved = [PAIR[0], {**PAIR[1], "distance_m": 0.6}]
+    save(tmp_path / "mov", PAIR[0])
+    save(tmp_path / "mov", PAIR[1], "toy_1p50m_front_B")
+    got = refused(moved, tmp_path / "mov")
+    assert "toy_0p80m_front_C_640 (distance)" in got and "without its B" not in got
 
 
 def test_the_old_plain_list_still_loads():
