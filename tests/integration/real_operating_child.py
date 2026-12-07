@@ -54,18 +54,45 @@ def main() -> int:
                                   "seq": getattr(frame, "seq", None), "n": int(n or 0)}) + "\n")
             return n
 
-    def opener(path, before_config=None):
+    def opener(path, before_config=None, before_close=None):
         if before_config is not None:
-            before_config(fd)  # the executor lock on this very fd first, as on the board
-        rlt._raw(fd)  # noqa: SLF001
-        os.set_blocking(fd, False)  # as the board's open_raw leaves it: a full pty is EAGAIN, never a wait
+            before_config(fd)  # the executor lock (and the recovery claim) on this very fd first, as on the board
+        try:
+            rlt._raw(fd)  # noqa: SLF001
+            os.set_blocking(fd, False)  # as the board's open_raw leaves it: a full pty is EAGAIN, never a wait
+        except BaseException:
+            # as open_raw (Codex PR-c2 impl round 5 P3): the claim handed back first; False keeps the fd open
+            if before_close is None or before_close(fd) is not False:
+                os.close(fd)
+            raise
         return fd
+
+    claim = {}
+    if cfg.get("recovery_state") is not None:  # PR-c2: the operating opening's recovery claim, as _operating_factory
+        import uuid
+
+        from forklift_core.live import recovery_record as rec
+
+        run_id = uuid.uuid4().hex
+        tool.new_run_id = lambda: run_id  # the run's id is the claim's generation, as on the board
+        state = Path(cfg["recovery_state"])
+        claim = {"claim": run_id, "recovery_paths": rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME)}
 
     def factory(device):
         return LoggedTransport.open(device, opener=opener, allow_pty=True, product_reader=lambda _fd: cfg["product"],
-                                    serial_reader=lambda _fd: cfg["serial"])
+                                    serial_reader=lambda _fd: cfg["serial"], **claim)
 
     args = tool.build_parser().parse_args(cfg["argv"])
+    if cfg.get("record_close_fails"):  # PR-c2: the run record's end not written whole (exit 3 on both sides)
+        from forklift_core.live import real_run as rrun
+
+        closing = rrun.RunRecord.close
+
+        def close_fails(self, end, *a, **k):
+            closing(self, end, *a, **k)
+            return False
+
+        rrun.RunRecord.close = close_fails
     owner_factory = None
     if cfg.get("fake_owner") is not None:  # 5b-2b: the D435i owner faked (tests/integration/fake_d435i_owner.py)
         sys.path.insert(0, str(REPO / "tests" / "integration"))

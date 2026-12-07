@@ -270,10 +270,12 @@ def _excluded(bypassed) -> dict:
 
 
 def mission_done(results) -> bool:
-    """The full transport's success (transport plan PR-a 8): the session's last mission ended ``done`` and its
-    collection held (a ``collect_failed`` entry is no success)."""
+    """The full transport's success (transport plan PR-a 8): the session's last mission ended ``done`` with
+    ``complete`` and its collection held (a ``collect_failed`` entry is no success). PR-c2 C6: B's
+    ``approach_only_done`` is no end -- the session stays open for C."""
     rows = list(results)
-    return bool(rows) and rows[-1].get("outcome") == "done" and not rows[-1].get("collect_failed")
+    return (bool(rows) and rows[-1].get("outcome") == "done" and rows[-1].get("reason") == "complete"
+            and not rows[-1].get("collect_failed"))
 
 
 def mission_counts(results) -> dict:
@@ -291,6 +293,10 @@ NOT_BYPASSABLE = ("stop", "disarm", "lease", "rearm", "link", "measurement_stale
                   "obstacle_layer", "overspeed", "loop_slow", "worker", "baseline", "core",
                   "relocalize",  # relocalize: the declaration's session mark is no toggle (5c-2, 7b)
                   "wait_axis_moved")  # 6a: the axis watch over a holding span (design 2, lead decision A')
+
+# PR-c2 (Ay-1, Cx-P2-5): on the full transport, the operating preconditions' scope -- C5 covers the start to the
+# insert corridor, C11 the test pallet, its mass and the lift, C13 the unloaded braking
+PRECONDITION_SCOPE = {"C5": "start_to_insert_corridor", "C11": "test_pallet_mass_lift", "C13": "unloaded_braking"}
 
 # the operating REAL run's checks that are not bypassable there although they are elsewhere (unlock U3a, plan 2.5:
 # with no deadline judged a late layer drives on old evidence -- a stopping-side protection)
@@ -1415,7 +1421,33 @@ class RealLoop:
                      "no_return": self._no_return_view()},
             # U3c (plan 2.9): the operating run's precondition rows (None elsewhere)
             "preconditions": self._preconditions_view(a) if self.operating else None,
+            # PR-c2 console and records: the transport mode (also inside the lifted prompt), the live warnings
+            # (duration_capped, run_time_short, withdraw_blocked, ...), the zero cap holding now (C2a) and, on the
+            # full transport, what the preconditions covered (C5 start to insert, C11 test pallet, C13 unloaded)
+            "transport_mode": self.transport_mode(),
+            "warnings": [dict(w) for w in self.warnings],
+            "cap_zero": None if self._cap_zero_now is None
+            else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
+            "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
         }
+
+    def start_warnings(self, t: float) -> None:
+        """PR-c2 (plan row 4b): a full transport whose row-4b approval cannot free a cargo state's scans on the board of
+        now -- none written, or one bound to another boot, origin, epoch, calibration or LiDAR file, or its terms
+        unmeasured (``InsideFreeGate.start_issues``, Codex PR-c2 impl round 2 P2) -- goes on with the existing obstacle
+        handling over the body: one ``layer_inside_free_unconfirmed`` warning naming those states and why."""
+        if not self.inside_free_start_check or self.transport_mode() != "full":
+            return
+        gate = self.inside_free
+        issues = ({c: "no_approval" for c in ("loaded", "unloaded")} if gate is None
+                  else gate.start_issues(getattr(self.host, "state", None)))
+        self.inside_free_start_issues = dict(issues)  # the run's end names them (round 6 P2: the teleop rule's day)
+        if issues:
+            self.warn(t, "layer_inside_free_unconfirmed", {"states": sorted(issues), "reasons": dict(issues)})
+
+    def transport_mode(self) -> str:
+        """PR-c2 C6: ``s10`` (the stop at the carry height) or ``full`` (the full transport), from the core's option."""
+        return "s10" if getattr(self.core.options, "s10_stop_at_lift", True) else "full"
 
     def _scan_sparse_view(self) -> dict:
         lay = self.real_layer
@@ -3390,6 +3422,7 @@ class RealLoop:
         self._stop_decided = False  # 5d (7.1 6): this tick decided a stop or a wait (no moving continuation then)
         self._ls_trigger = self._ls_leg_end = False  # C2b: this tick's zero limit / loaded arrival
         self._speed_now = False  # C2b: this tick computed its own speed (Codex PR-c1 impl rounds 5-6 P2)
+        self._cap_zero_now = None  # PR-c2: the zero cap this tick judged (the console's; Codex impl r1 P2-8)
         self._wait_frames_tick = 0  # 6a: at most one wait frame per tick (design 2, round 10 P2-1)
         self.session.last_records, self.session.began = None, False  # 6a (design 5)
         self._tick_end_tried = False
@@ -3433,6 +3466,9 @@ class RealLoop:
         partial_ = getattr(self.transport, "partial_frame", None)
         if partial_ is not None:
             rec.notes.append(f"partial:{int(partial_.seq) & 0xFFFF}:{getattr(self.transport, 'partial_since_ns', None)}")
+        # PR-c2 C-hw: before the collection -- S10 ends on its lifted confirmation's tick and the end resets the core's
+        # operator_checks (Codex PR-c2 impl round 1 P2-7)
+        self._standstill_tick()
         try:
             self._collect(now_ns, t, rec)
         except Exception as exc:  # noqa: BLE001 -- 6a impl round 1 P1-2: a failing collection is ① too, DISARM written
@@ -3455,7 +3491,12 @@ class RealLoop:
         rec.phase, rec.permit = core.ms.phase, permit.state
         self.records.append(rec)
         self.record(rec)
-        if getattr(self.link.a.config, "real_requests", False) and self.link.state_due(now_ns / 1e9):
+        n_results = len(self.session.results)
+        if getattr(self.link.a.config, "real_requests", False) and (self.link.state_due(now_ns / 1e9)
+                                                                     or n_results != self._status_results):
+            # a mission result collected this tick goes out on this tick's status: the next tick may already close
+            # the session, and its final verdict must follow the result (Codex PR-c2 impl round 1 P2-6)
+            self._status_results = n_results
             try:
                 self.channels.put(None, self.real_status(now_ns))  # 5c-1: the console's real fields (design 5)
             except Exception:  # noqa: BLE001 -- a status the console misses is not a reason to stop
@@ -3950,10 +3991,23 @@ class RealLoop:
 
     def _operating_submit_refusal(self, queued, now_ns: int) -> str | None:
         """The operating run's judgement of this batch's submit (plan 2.2, 2.4): enough run time left, the truck at
-        the taped start whatever the start_pose bypass, and the submitted pallet on the approved placement."""
+        the taped start whatever the start_pose bypass, and the submitted pallet on the approved placement. PR-c2 D4:
+        on the full transport a short remainder is a warning with its numbers on a submit that passes the rest, and
+        the run goes on; the insert's minimum-time waits and the absolute deadline before each write still hold."""
         judged = int(self.clock())  # the instant it is judged at, not the tick's start (Codex U3b-1 round 1 P2-3)
-        if rca.remaining_s(self.run_deadline_ns, judged) < self.mission_time_budget_s:
+        left = rca.remaining_s(self.run_deadline_ns, judged)
+        short = left < self.mission_time_budget_s
+        if short and getattr(self.core.options, "s10_stop_at_lift", True):
             return "run_time_short"
+        why = self._operating_submit_place_refusal(queued, judged)
+        if why is None and short:
+            self.warn(self._t(judged), "run_time_short", {"remaining_s": round(float(left), 3),
+                                                          "budget_s": float(self.mission_time_budget_s)},
+                      key=("submit", int(self.core.targets.revision), judged))
+        return why
+
+    def _operating_submit_place_refusal(self, queued, judged: int) -> str | None:
+        """The submit's start and placement checks (``_operating_submit_refusal``), at the judgement's instant."""
         try:
             # this tick's odometry under the applied correction (the tick's own control pose comes later)
             rear = tuple(float(v) for v in self.core.hooks.slam_rear(self._t(judged)))
@@ -4732,7 +4786,35 @@ class RealLoop:
     C1_PHASES = ("extract", "withdraw", "transport")  # PR-c1 C1: where a non-acting stretch takes the final cap
     _speed_now = False  # C2b: the speed was computed this tick (a head that returned early leaves the last one)
     _cap_zero_last = None  # C2a: the (check, direction, reason, key) of the zero cap last recorded
+    _cap_zero_now = None  # PR-c2: (check, direction, reason) of the zero cap judged this tick, else None
+    inside_free_start_check = False  # PR-c2 4b: the operating client warns at the start what row 4b cannot free
+    inside_free_start_issues: dict | None = None  # PR-c2 4b: what that start check found (None: not judged)
+    _status_results = 0  # PR-c2: the session results the last real_status carried
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
+    standstill = None  # PR-c2 C-hw: the StandstillScans the run feeds raw scans to (None: no record)
+    _ops_seen = 0  # PR-c2 C-hw: the core's operator_checks entries already looked at
+    STANDSTILL_KINDS = ("lifted", "settled")
+
+    def _standstill_tick(self) -> None:
+        """PR-c2 C-hw (Cx4-P2-2): a ``lifted`` or ``settled`` confirmation the core took this tick -> one
+        ``standstill_scan`` row, judged on this tick's still span (computed at the head, before any motion the
+        confirmation releases). A record only: nothing here holds the tick or the transport."""
+        if self.standstill is None:
+            return
+        try:
+            checks = self.core.state.get("operator_checks") or []
+            if len(checks) < self._ops_seen:
+                self._ops_seen = 0  # a new core state (the end reset)
+            new, self._ops_seen = checks[self._ops_seen:], len(checks)
+            for c in new:
+                if c.get("event") != "confirm" or c.get("kind") not in self.STANDSTILL_KINDS:
+                    continue
+                since = None if self.still_since_ns is None else self._t(self.still_since_ns)
+                lift = [(self._t(x.host_ns), float(x.state.lift_m)) for x in self.samples]
+                self._emit(self.standstill.confirm(c["kind"], c["serial"], t_s=float(c["time_s"]),
+                                                   still_since_s=since, lift_samples=lift))
+        except Exception as exc:  # noqa: BLE001 -- the record never holds the tick (design 10.3)
+            self._emit({"t": "standstill_scan", "reason": f"exception:{type(exc).__name__}:{exc}"})
 
     def _inside_free_sample(self, state, rx_ns: int) -> None:
         """PR-c1 C5: one received STATE's lift evidence for the inside-body gate -- its receipt and delay bound on the
@@ -4809,6 +4891,7 @@ class RealLoop:
     def _cap_zero_note(self, t: float, key) -> None:
         """C2a (transport plan PR-c1): one ``cap_zero`` row on entry to a zero cap and on each change of its winning
         check, direction, reason or layer key -- never for newer scan times alone (bounded: one row per change)."""
+        self._cap_zero_now = tuple(key[:3])  # what holds now, whatever the record's dedup says
         if key == self._cap_zero_last:
             return
         if self._cap_zero_last is not None and key[2] == "snapshot_installing" and key[3] == self._cap_zero_last[3]:

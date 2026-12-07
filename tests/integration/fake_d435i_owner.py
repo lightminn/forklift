@@ -185,9 +185,10 @@ class FakeOwner:
 
 
 class FakeHold:
-    def __init__(self, owner, log, lock=None):
+    def __init__(self, owner, log, lock=None, close_fails=False):
         self.owner, self.log, self.lock = owner, log, lock
         self.started = False
+        self.close_fails = close_fails  # PR-c2: a camera that will not close (the run keeps its lock, exit 1)
 
     def start(self):
         self.started = True
@@ -198,6 +199,9 @@ class FakeHold:
         if self.started:
             self.owner.close()
             self.log.put("closed")
+        if self.close_fails:
+            self.log.put("close_failed")
+            raise OSError("fake camera close failure")  # before the release: the lock stays held
         if self.lock is not None:
             self.lock.release()
         self.log.put("released")
@@ -248,6 +252,6 @@ def factory(cfg: dict):
         if cfg.get("mutate_on_lock"):
             with open(cfg["mutate_on_lock"], "a", encoding="utf-8") as f:
                 f.write("\n# changed while the run held the camera\n")
-        return FakeHold(FakeOwner(cfg, log), log, lock)
+        return FakeHold(FakeOwner(cfg, log), log, lock, close_fails=bool(cfg.get("close_fails")))
 
     return make
