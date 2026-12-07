@@ -132,11 +132,31 @@ def test_an_exception_turns_the_display_off_once_and_later_offers_do_nothing():
 def test_offer_never_waits_on_the_store_or_the_worker():
     store = MediaStore()
     m = _media(store)
-    with store._lock:  # the worker would block here; the cycle's offer must not
+    offers = [tm.Offer(scan=_scan(10.0 + k), snapshot=None, generation=1, now_ns=10 * S + k) for k in range(1000)]
+    held, release = threading.Event(), threading.Event()
+
+    def worker_holding_the_store():  # a worker stuck inside a put
+        with store._lock:
+            held.set()
+            release.wait(5.0)
+
+    def cycle():
+        for o in offers:
+            m.offer(o)
+
+    w = threading.Thread(target=worker_holding_the_store, daemon=True)
+    w.start()
+    assert held.wait(1.0)
+    try:
+        c = threading.Thread(target=cycle, daemon=True)
         t0 = time.perf_counter()
-        for k in range(1000):
-            m.offer(tm.Offer(scan=_scan(10.0 + k), snapshot=None, generation=1, now_ns=10 * S + k))
+        c.start()
+        c.join(1.0)
+        assert not c.is_alive(), "offer waited on the store's lock"
         assert time.perf_counter() - t0 < 0.05
+    finally:
+        release.set()
+        w.join(1.0)
     assert m._slot.now_ns == 10 * S + 999  # the latest replaced the others
 
 

@@ -382,7 +382,7 @@ def test_the_scan_permit_holds_the_truck_before_a_box(run):
 def test_the_console_shows_the_scan_the_grid_and_the_pose_while_driving_and_the_cycle_only_offers(run):
     """Teleop console (a): with the display worker running on its own thread the armed truck drives as before; the
     store holds the scan and the grid in the permit's odometry frame, the state carries the pose in the same frame,
-    and the cycle's own share (one offer, the event drain) stays far below the 20 ms tick."""
+    and the cycle's own share (one offer, the event drain) stays far below the 20 ms tick on every armed cycle."""
     import teleop_media
     from console.live.server import MediaStore
 
@@ -398,10 +398,10 @@ def test_the_console_shows_the_scan_the_grid_and_the_pose_while_driving_and_the_
         step(now_ns)
         spent.append(time.perf_counter() - t0)
 
-    r.b._media_step = timed
     media.start(period_s=0.02)
     try:
         r.to_ready()
+        r.b._media_step = timed  # the armed drive only: what loop_slow would judge on the truck
         r.cycles(60, teleop={"speed_ratio": 1.0})
         assert r.nonzero(), (r.recs[-1].get("scan"), permit.status())
         end = time.monotonic() + 2.0
@@ -416,8 +416,8 @@ def test_the_console_shows_the_scan_the_grid_and_the_pose_while_driving_and_the_
     assert grid["head"]["correction_version"] == permit.generation
     pose = r.c.states[-1].get("pose")
     assert pose is not None and pose["frame"] == "odom" and pose["age_s"] < 1.0
-    spent.sort()
-    assert spent[int(0.99 * (len(spent) - 1))] < 1e-3, spent[-5:]
+    # every armed cycle's share, not a percentile: loop_slow stops the truck on three late cycles in a second
+    assert len(spent) >= 50 and max(spent) < 5e-3, sorted(spent)[-5:]
 
 
 def test_the_cli_refuses_half_a_scan_setup(tmp_path, capsys):

@@ -1286,8 +1286,6 @@ def _main(argv, stop_asked: dict) -> int:
                 scan_sock.close()
 
         def release():
-            if bridge is not None and bridge.media is not None:
-                bridge.media.stop()  # the display's thread ends first: nothing packs after the session
             if bridge is not None:
                 bridge._disk_stop.set()  # every exit path ends the free-space watcher (Codex teleop r6 P3)
             if bridge is not None and getattr(bridge, "looped", False):
@@ -1314,6 +1312,10 @@ def _main(argv, stop_asked: dict) -> int:
             if record is not None and out.get("link_ended") is not None:
                 record.put_row({"t": "link_ended", "why": out["link_ended"], "host_ns": time.monotonic_ns()})
 
+        def stop_media():
+            if bridge is not None and bridge.media is not None:
+                bridge.media.stop()  # after the DISARM (release): a stuck worker's join never delays the stop
+
         def stop_server():
             if started:
                 server.stop()
@@ -1331,7 +1333,7 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             # every step runs whatever an earlier one raised (Codex P4b-1 round 4 P2-3)
-            run_all(close_scan, release, link_rows, stop_server, close_survey, close_record,
+            run_all(close_scan, release, stop_media, link_rows, stop_server, close_survey, close_record,
                     lambda: print(json.dumps(out), flush=True))
         finally:
             if out.get("link_ended") is not None or out.get("release_timeout"):
