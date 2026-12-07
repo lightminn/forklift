@@ -58,13 +58,15 @@ def test_the_file_holds_the_2026_12_07_readings_and_the_values_derived_from_them
     m = yaml.safe_load(TEMPLATE.read_text())
     assert m["deck_outline_cm"]["value"] == [45.5, 29.5]
     assert m["entry_height_cm"]["value"] == 6.5 and m["deck_thickness_cm"]["value"] == 2.0
-    assert m["overall_height_cm"]["value"] == 8.5 and m["overall_height_cm"]["source"].startswith("computed")
+    assert m["overall_height_cm"]["value"] == 8.5 and m["overall_height_cm"]["source"].startswith("derived")
     spec = B.make_spec(m)
     assert spec["deck_outline_m"] == {"value": [0.455, 0.295], "provenance": "measured"}
     # the one setback reading taken for all six by symmetry, the walls from the tape legs: derived, not measured
     assert spec["face_42"]["leg_setback_m"] == {"value": [0.014] * 6, "provenance": "derived"}
     assert spec["front_row_walls_m"]["provenance"] == "derived"
     assert spec["face_42"]["leg_width_mid_m"]["provenance"] == "derived"
+    assert spec["overall_height_m"]["provenance"] == "derived"
+    assert "pocket_ceiling_cm derived" in B.build(m)["not_ready"]
     # the walls agree with the derived mid width
     w = m["front_row_walls_cm"]["value"]
     assert w[2] - w[1] == pytest.approx(m["face_42"]["leg_width_mid_cm"]["value"])

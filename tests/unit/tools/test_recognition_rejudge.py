@@ -357,6 +357,11 @@ def test_measured_leg_setbacks_push_each_leg_back():
                                      "leg_setback_m": {"value": [0.015, 0.012, 0.010, 0.030, 0.030, 0.030]}}}
     six, how6 = R._legs_mask(meta, both, "42", 0.085, 0.02)  # six: face A's three (as with three alone)
     assert how6 == "measured" and np.array_equal(six, pushed)
+    # one reading taken for all six by symmetry: drawn the same, but not read as every leg measured
+    der = {**SPEC_LEGS, "face_42": {**SPEC_LEGS["face_42"], "leg_setback_m": {
+        "value": [0.015, 0.012, 0.010, 0.030, 0.030, 0.030], "provenance": "derived"}}}
+    dmask, dhow = R._legs_mask(meta, der, "42", 0.085, 0.02)  # noqa: SLF001
+    assert dhow == "derived" and np.array_equal(dmask, pushed)
     one = {**SPEC_LEGS, "face_30": {**SPEC_LEGS["face_30"], "leg_setback_m": {"value": [0.01]}}}
     assert R._legs_mask(meta, one, "30", 0.085, 0.02)[1] == "partial"
 
@@ -380,9 +385,21 @@ def test_the_dropout_command_runs_as_a_script(tmp_path):
 
 
 def test_dropout_cli_prints_and_writes(tmp_path):
+    import yaml
+
     _dropout_capture(tmp_path / "d", "toy30_1p00m_a_640", {"x_m": 1.0, "y_m": 0.0, "yaw_deg": 0.0})
     out = tmp_path / "dropout.json"
-    assert R.main(["dropout", str(tmp_path / "d"), "--json", str(out)]) == 0
+    # the measurement file as of the 2026-10-16 tape (later readings blanked): the estimate path stays tested
+
+    def blank(node):
+        if isinstance(node, dict) and set(node) == {"value", "source"}:
+            return node if node["source"] == "measured 2026-10-16 tape" else {"value": None, "source": None}
+        return {k: blank(v) for k, v in node.items()} if isinstance(node, dict) else node
+
+    base = tmp_path / "m.yaml"
+    base.write_text(yaml.safe_dump(blank(yaml.safe_load((R.REPO / "config/real/bundled_pallet_measurements.yaml")
+                                                        .read_text()))))
+    assert R.main(["dropout", str(tmp_path / "d"), "--json", str(out), "--measurements", str(base)]) == 0
     row = json.loads(out.read_text())["rows"][0]
     assert row["face"] == "30" and row["face_zero"]["median"] == 0.0
     assert json.loads(out.read_text())["face_size_provenance"]["deck_outline_m"] == "estimate"  # nothing measured

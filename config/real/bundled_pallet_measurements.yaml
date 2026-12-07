@@ -22,7 +22,7 @@ face_30:
   # 4.25) / 2, the outer legs centred on the deck
   leg_setback_cm: {value: [1.6], source: "derived 2026-12-07: (45.5 - 2 x 19.0 - 4.25) / 2 = 1.625, legs centred on the deck (symmetry)"}
 entry_height_cm: {value: 6.5, source: "user 2026-12-07 tape/ruler"}       # item 2: floor to deck underside, middle of a 42-face opening
-overall_height_cm: {value: 8.5, source: "computed 2026-12-07: entry height 6.5 + deck thickness 2.0 (user tape/ruler)"}  # item 3: floor to deck top
+overall_height_cm: {value: 8.5, source: "derived 2026-12-07: entry height 6.5 + deck thickness 2.0 (user tape/ruler)"}  # item 3: floor to deck top
 deck_thickness_cm: {value: 2.0, source: "user 2026-12-07 tape/ruler"}     # item 4: at the front edge
 deck_outline_cm: {value: [45.5, 29.5], source: "user 2026-12-07 tape/ruler"}  # item 5: [42-face width, 30-face width] (the long
                                                     # entry face reads 45.5, not the 42 photo estimate)
@@ -40,7 +40,7 @@ front_row_walls_cm: {value: [5.875, 20.625, 24.875, 39.625], source: "derived 20
                                                     # Null: the tool uses its labelled estimate [4.25, 18.75, 23.25,
                                                     # 37.75] (tape legs centred on the photo outline) and C inserts
                                                     # with fork_fit_estimated at 0.06 m/s
-pocket_ceiling_cm: {value: [6.5, 0.0], source: "user visual 2026-12-07: ribs shallower than the 2.0 cm front edge; lowest ceiling is the front rim (= entry height)"}  # item 11 (b): [the lowest ceiling over the pockets anywhere along
+pocket_ceiling_cm: {value: [6.5, 0.0], source: "derived (user visual 2026-12-07): ribs shallower than the 2.0 cm front edge; lowest ceiling is the front rim (= entry height)"}  # item 11 (b): [the lowest ceiling over the pockets anywhere along
                                                     # the depth (deck underside or a rib), its depth from the face]
 fork_trial: {value: null, source: null}             # item 12, row 10b: the real forks pushed into both 42 faces to the
                                                     # depth line, then sideways until they touch -- {pallet_id,
