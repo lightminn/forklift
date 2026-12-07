@@ -130,6 +130,53 @@ Conditions from the lead, for both:
      in view, about 2 min). From those the lead's engineering-bound decision writes `first_beam_err_s`, `basis:
      engineering`, `decision_id`, `basis_doc` and `applies_to` in `lidar.yaml`.
 
+### f-2 design (2026-12-07, before code)
+
+The concrete choices for f.1–f.4 above.
+
+1. **The bridge in a child process.**
+   - The SLAM thread starts `tools/real_slam_bridge.py --bundle-root R --out <session dir>/slam_bridge --lidar-mount x,y,z,yaw` once the server is up.
+     - `real_slam_bridge.py` gets a new flag, `--lidar-mount`: it replaces `prep.lidar.mount`, the only lidar value `real_slam_launch.start` reads, through `bridge_laser_xyz_yaw`. Its ready line then carries `laser_override: true`.
+     - `prepare_run`'s parsing and the docker start never run in the bridge process.
+   - It is started only when all of these hold:
+     - (c)'s site is attached from the operating pointer (not `--map-bundle`);
+     - `start_status` reached `live_path_pending` (the bound is usable);
+     - the session has `--slam-socket` (the second SDK adapter's socket, as `--survey-socket` is for the survey drive).
+   - The ready line is read bounded, as in (c): at most 4 KiB and at most 60 s, which covers `prepare_run` and the launch. Its `map_id` and `registration_id` must equal (c)'s site, else `off("site_changed")`. A refusal line is `off("launch:<reason>")`.
+   - The child is closed by SIGTERM after the DISARM at the session's end (`stop_media`). It closes the container itself; it is killed if it has not exited 10 s later.
+2. **Inputs from the cycle**, O(1) per STATE.
+   - `_on_state` (after the permit's `on_state`) appends `(seq, Sample, delay bound, the permit's rear pose and restarts after this STATE)` to a deque (maxlen 512).
+   - A break marker goes in at once on its edge: the device's openings changing, a DEGRADE hold's entry, a permit `restarts` change.
+   - A full deque drops the oldest. The thread sees the gap in `seq` and takes it as a break.
+3. **The thread** steps every 20 ms on its own clock.
+   - Odometry: it drains the inputs into its own `RealOdometry`, with the vehicle's parameters, as the permit's. `odom_history.odom_entry` uses `state_delay_s` from the bridge's parameters and `v_scan` / `kappa_max` from the vehicle. The result is a history deque(256). `odom_gen` is raised at every break, and `slam.odom_step(entry)` is called.
+   - Scans: `RealScanSource` reads the SDK socket with the lidar config carrying the override mount. Each scan goes through the operating layer file's intake checks (`survey_l4._deliver`'s three rules), so only scans the operating layer would take reach SLAM, then into `RealSlamSource(mode="operating", base_from_laser=<the override mount's>, start_pose=<(c)'s site>)`.
+   - Replies: `slam.replies(now)` gives the newest handed-over reply's `map_from_odom` and its receipt time.
+4. **One frame.**
+   - With each STATE the thread keeps its own rear pose `P_s` and the permit's `P_p` of the same STATE.
+   - It publishes `map_from_permit = map_from_odom ∘ P_s ∘ P_p⁻¹` at the newest such pair, as one immutable tuple `(map_from_permit, permit_restarts, reply_ns, gen)`.
+   - The media worker then places pose and scan exactly as (c) does: the scans stay the permit's.
+5. **The view.**
+   - The media worker prefers SLAM while it is fresh: `now − reply_ns ≤ 1 s`, the tuple's `permit_restarts` equals the Offer's, and adoption has not ended. The view is then `("map", "slam")`, with the tuple's transform.
+   - Otherwise it uses (c)'s start placement if that is still valid, else odometry. Every switch raises `view.gen`.
+   - `placed_pose` also checks the permit's restarts on the control thread, as (c) does.
+   - Leaving SLAM gives one warning event: "SLAM 위치 없음(<why>) — 조종은 그대로".
+6. **The end of adoption**, for the session: a break, a `seq` gap, `SlamSourceFatal`, the child's exit, or the replies stale while the start check had passed. `state.slam_pose` goes `lost` / `off` with the reason. The source is kept until `stop_media` (plan f.3: no relocalization in this step).
+7. **`state.slam_pose.state`**:
+   - `starting` (child not ready);
+   - `localizing` (the start check is running);
+   - `localized` (a ready instance with a fresh reply);
+   - `lost(why)` (stale or ended after `localized`);
+   - `off(why)` (never got there).
+8. **Tests** (fake bridge, a fake child):
+   - only handed-over replies become the map pose;
+   - the frame relation holds over a permit/thread odometry offset;
+   - a `seq` gap and a break end adoption;
+   - staleness falls back to (c), then to odometry;
+   - a site mismatch is `off`;
+   - the child is started after the server and closed after the DISARM;
+   - the cycle's own share stays under 5 ms while the thread runs.
+
 ## Demo bundle
 
 - (c) is checked on the Jetson with an existing **sim survey bundle** (`random_m` row, copied from
