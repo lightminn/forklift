@@ -7,6 +7,12 @@ bundled spec, then ``bundled_candidates`` under stage B and stage C). Nothing in
 is the one the real run builds (``tools.bundled_spec.build`` on ``config/real/bundled_pallet_measurements.yaml``) and
 the parameters are ``config/real/recognition_bundled.yaml``'s. This reports, it does not tune.
 
+Proposers: ``geometric`` -- the runtime's depth-only proposer with the bundled fallback (what B / C read). ``roi`` --
+one oracle proposal per frame, the capture's hand-drawn ROI cut to points above the floor and before the front + 0.5 m:
+a stand-in for a perfect segmentation, to separate the proposer from the fit (no runtime has the ROI). Per frame the
+toy's connected component (the proposer's labelling, the one holding most of the ROI's points) is also diagnosed: its
+size and horizontal width, whether ``fit_faces`` finds a vertical face, and the bundled two-layer fallback's reason.
+
 Mounts: ``nominal`` -- base_link on the floor under the lens, level (E4's toy_input). ``level`` -- the floor fitted per
 capture (E4's floor_fit, the pallet ROI left out) moved onto z = 0: a floor alignment, not an extrinsic calibration.
 
@@ -42,13 +48,14 @@ FACE_M, YAW_DEG = 0.06, 15.0
 TOY_COVER = 0.3  # a proposal is the toy's when its mask holds this share of the ROI's points above the floor
 STAGES = ("B", "C")
 MOUNTS = ("nominal", "level")
+PROPOSERS = ("geometric", "roi")
 
 
 def _setup():
     import yaml
-    from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
 
     from forklift_core.perception.bundled_recognition import load_recognition_config
+    from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
 
     spec = build(yaml.safe_load(Path(DEFAULT_MEASUREMENTS).read_text()))
     cfg = load_recognition_config(REPO / "config/real/recognition_bundled.yaml")
@@ -65,6 +72,49 @@ def _roi_mask(scene, roi, front_x):
     ok = np.isfinite(p).all(axis=2) & (p[..., 2] > 0.006) & (p[..., 0] < front_x + 0.5)
     mask[y0:y1, x0:x1] = ok
     return mask
+
+
+def toy_component(scene, roi_mask, spec, params) -> dict:
+    """The proposer's own labelling (read only) and the component holding most of the ROI's points: why it was kept
+    or dropped (``propose`` drops a component with no face silently)."""
+    from forklift_core.perception import geometric_proposals as G
+    from forklift_core.perception.instance_fit import FitParams, camera_xyz, fit_faces, pixel_rays
+
+    gp = G.GeometricParams()
+    depth = np.asarray(scene.depth_m, float)
+    valid = np.isfinite(depth) & (depth > 0)
+    rays = pixel_rays(scene)
+    cam = camera_xyz(scene)
+    points = cam + np.where(valid, depth, 0.0)[..., None] * rays
+    r = np.hypot(points[..., 0] - cam[0], points[..., 1] - cam[1])
+    keep = valid & (r <= gp.range_max_m) & (points[..., 2] > gp.floor_a_m + gp.floor_b_per_m * r * r)
+    labels = G._components(keep, depth, gp)  # noqa: SLF001
+    n_roi = int(roi_mask.sum())
+    out = {"roi_px": n_roi, "roi_kept_px": int((roi_mask & keep).sum())}
+    hit = labels[roi_mask & (labels >= 0)]
+    if not n_roi or hit.size == 0:
+        out["component"] = None
+        return out
+    labs, counts = np.unique(hit, return_counts=True)
+    lab = int(labs[np.argmax(counts)])
+    comp = labels == lab
+    pts = points[comp]
+    xy = pts[:, :2]
+    centre = np.median(xy, axis=0)
+    bearing = np.arctan2(xy[:, 1] - cam[1], xy[:, 0] - cam[0])
+    width = float(np.median(np.hypot(xy[:, 0] - cam[0], xy[:, 1] - cam[1])) * (bearing.max() - bearing.min()))
+    faces = fit_faces(pts, cam, FitParams(), np.random.default_rng(0))
+    from forklift_core.perception.bundled_recognition import fit_layered_front
+
+    lay = fit_layered_front(pts, points[valid], cam, spec, params, stage="B") if not faces else None
+    out["component"] = {"px": int(comp.sum()), "roi_share": float(counts.max() / n_roi),
+                        "share_in_roi": float(counts.max() / comp.sum()), "centre_xy": [float(v) for v in centre],
+                        "width_m": width, "z_range_m": [float(pts[:, 2].min()), float(pts[:, 2].max())],
+                        "small": bool(comp.sum() < gp.min_pixels), "faces": len(faces),
+                        "layered": None if lay is None else {"ok": bool(lay.ok), "reason": lay.reason,
+                                                             "deck_scale_m": float(lay.deck_scale_m),
+                                                             "counts": lay.counts}}
+    return out
 
 
 def _cand(c, ref):
@@ -92,6 +142,7 @@ def run_capture(task: tuple) -> dict:
 
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.bundled_recognition import bundled_candidates
+    from forklift_core.perception.instance_proposals import InstanceProposal
 
     root, name = task
     spec, params = _setup()
@@ -128,15 +179,16 @@ def run_capture(task: tuple) -> dict:
         ref = None
         if kind != "wall" and roi:
             ref = E.front_of(m_scene, roi, distance)
-        rows = {st: [] for st in STAGES}
+        rows = {(p, st): [] for p in PROPOSERS for st in STAGES}
         for scene in scenes:
             s = E.levelled(scene, floor) if mount == "level" else scene
             t0 = time.perf_counter()
             found = G.propose(s, bundled=spec, bundled_params=params)
             prop_ms = 1e3 * (time.perf_counter() - t0)
-            toy_ids = []
+            toy_ids, roi_mask, diag = [], None, None
             if ref is not None:
                 roi_mask = _roi_mask(s, roi, ref[0])
+                diag = toy_component(s, roi_mask, spec, params)
                 n_roi = int(roi_mask.sum())
                 for prop in found.proposals:
                     if n_roi and (np.asarray(prop.mask, bool) & roi_mask).sum() >= TOY_COVER * n_roi:
@@ -145,16 +197,26 @@ def run_capture(task: tuple) -> dict:
             over_near = ref is not None and any(
                 math.hypot(o.centre_xy[0] - ref[0], o.centre_xy[1] - ref[1]) <= 0.5 for o in over)
             fails = Counter(o.reason for o in found.failures)
-            for st in STAGES:
-                t1 = time.perf_counter()
-                cands = bundled_candidates(s, spec, stage=st, b_openings_through=True, params=params,
-                                           proposals=found.proposals)
-                rows[st].append({"proposals": len(found.proposals), "toy_proposals": toy_ids,
-                                 "proposer_failures": dict(fails), "oversize": len(over), "oversize_near": over_near,
-                                 "proposer_ms": prop_ms, "read_ms": 1e3 * (time.perf_counter() - t1),
-                                 "candidates": [dict(_cand(c, ref), toy=c.proposal_id in toy_ids) for c in cands]})
-        for st in STAGES:
-            out["arms"][f"{mount}/{st}"] = {"reference": None if ref is None else list(ref), "frames": rows[st]}
+            for p in PROPOSERS:
+                if p == "roi" and roi_mask is None:
+                    continue
+                props = found.proposals if p == "geometric" else [InstanceProposal("roi", roi_mask, 1.0, "oracle")]
+                ids = toy_ids if p == "geometric" else ["roi"]
+                for st in STAGES:
+                    t1 = time.perf_counter()
+                    cands = bundled_candidates(s, spec, stage=st, b_openings_through=True, params=params,
+                                               proposals=props)
+                    row = {"proposals": len(props), "toy_proposals": ids,
+                           "proposer_failures": dict(fails), "oversize": len(over), "oversize_near": over_near,
+                           "proposer_ms": prop_ms if p == "geometric" else 0.0,
+                           "read_ms": 1e3 * (time.perf_counter() - t1),
+                           "candidates": [dict(_cand(c, ref), toy=c.proposal_id in ids) for c in cands]}
+                    if p == "geometric" and diag is not None:
+                        row["toy_component"] = diag
+                    rows[(p, st)].append(row)
+        for (p, st), got in rows.items():
+            if got:
+                out["arms"][f"{p}/{mount}/{st}"] = {"reference": None if ref is None else list(ref), "frames": got}
     return out
 
 
@@ -179,7 +241,15 @@ def summarise(doc: dict) -> list[dict]:
             for f in fr:
                 toys = [c for c in f["candidates"] if c["toy"]]
                 if not f["toy_proposals"]:
-                    why["no_toy_proposal"] += 1
+                    comp = (f.get("toy_component") or {}).get("component")
+                    if comp is None:
+                        why["no_toy_component"] += 1
+                    elif comp["small"]:
+                        why["toy_component_small"] += 1
+                    elif comp["faces"]:
+                        why["toy_component_oversize_or_cut"] += 1
+                    else:
+                        why[f"no_face:{(comp['layered'] or {}).get('reason')}"] += 1
                 elif not any(c["shape_ok"] for c in toys):
                     c = toys[0]
                     why[(c["shape_reasons"] or ["?"])[0]] += 1
@@ -194,9 +264,9 @@ def summarise(doc: dict) -> list[dict]:
 
 
 def print_table(table: list[dict]) -> None:
-    print("capture           arm         toyP toyFit onToy toyOff falseF falseN ovNear cand/f  toy_fail")
+    print("capture           arm                   toyP toyFit onToy toyOff falseF falseN ovNear cand/f  toy_fail")
     for r in table:
-        print(f"{r['capture']:<17} {r['arm']:<11} {r['toy_proposal']:>4} {r['toy_fit']:>6} {r['on_toy']:>5} "
+        print(f"{r['capture']:<17} {r['arm']:<21} {r['toy_proposal']:>4} {r['toy_fit']:>6} {r['on_toy']:>5} "
               f"{r['toy_shape_off_ref']:>6} {r['false_frames']:>6} {r['false_candidates']:>6} {r['oversize_near']:>6} "
               f"{r['candidates_per_frame']:>6.1f}  {r['toy_fail']}")
 
