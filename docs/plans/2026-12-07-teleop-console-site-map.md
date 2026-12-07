@@ -101,13 +101,22 @@ Conditions from the lead, for both:
    could otherwise pass as fresh; relocalization is out of scope in this step. Not localized, stale or ended: one
    warning ("SLAM 위치 없음(…) — 조종은 그대로"), then (c)'s start placement if still valid, else the odometry view. The
    fallback to the start placement is this plan's choice under the lead's rule (SLAM loss is a warning only; the
-   interface names no fallback) -- the lead may ask for the odometry view instead.
+   interface names no fallback); the lead confirmed it on 2026-12-07.
 4. **Never blocks teleop.** `SlamSourceFatal`, a launch refusal or the container dying: `state.slam = off(why)`,
    `display_off` `slam_pose`, the container closed in `stop_media` after the DISARM.
 5. **Measurement dependency.** With `lidar.yaml` as it is, operating mode sends no scan, so no SLAM pose can come out
    until the S7 mount and the 7a-3 first-beam bound are measured (the same gate the operating autonomy's SLAM waits
    on). Until then (f) says `state.slam = off("lidar_timing_unmeasured")` and the map view stays on (c)'s placement.
    (f) is built and tested on the fake bridge, and shown live only after those measurements.
+   - Mount: (f)'s operating scan path takes the teleop's `--lidar-mount` override as the mount (lead 2026-12-07: the
+     Jetson desk test runs `--lidar-mount 0.22,0,1.05,0`, `lidar.yaml`'s nominal, for display), so the mount half of
+     the gate lifts on the desk; the record and `state.slam` name the mount as the override, not a measurement.
+   - What 7a-3's bench measures to fill `first_beam_err_s` (plan 2026-11-26-7a3 4, 9): (가) the residual range
+     (p0.5–p99.5) of the capsule-completion arrival times fitted on the capsule index from the adapter's diagnostic
+     record, with zero overflowed lines and the `latency_timer` value; (나) the time shift that best aligns the wall
+     direction from the scans with the integrated IMU yaw while the truck is turned slowly by hand in place (one wall
+     in view, about 2 min). From those the lead's engineering-bound decision writes `first_beam_err_s`, `basis:
+     engineering`, `decision_id`, `basis_doc` and `applies_to` in `lidar.yaml`.
 
 ## Demo bundle
 
