@@ -1013,6 +1013,16 @@ def restore_sigterm(prev) -> None:
         signal.signal(signal.SIGTERM, prev)
 
 
+def freeze_startup() -> dict:
+    """The start-up's objects out of every later collection, once before the first cycle, as the operating run does
+    (real_run.Runner.run): the Jetson 2026-12-07 (numba loaded, teleop_20261207_211319) had one generation-2
+    collection of 208 ms inside a cycle. Returns what the record keeps."""
+    t = time.perf_counter()
+    gc.collect()
+    gc.freeze()
+    return {"t": "gc_freeze", "collect_ms": round((time.perf_counter() - t) * 1e3, 3), "frozen": gc.get_freeze_count()}
+
+
 def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sleep=time.sleep,
         stop=lambda: False, rotate_s: float | None = None, idle=lambda: True) -> list[int]:
     """The 50 Hz wall-clock loop. Every cycle starts at least a period after the previous one started; a late start
@@ -1532,6 +1542,9 @@ def _main(argv, stop_asked: dict) -> int:
                           "lidar": lidar_note}),
               flush=True)
         try:
+            frozen = freeze_startup()  # before the loop's time base: the collection spends none of a cycle
+            if record is not None:
+                record.put_row({**frozen, "host_ns": time.monotonic_ns()})
             run(bridge, duration_s=args.duration_s, stop=lambda: stop_asked["v"], rotate_s=args.rotate_s,
                 idle=lambda: rotation_idle(bridge))
         except KeyboardInterrupt:

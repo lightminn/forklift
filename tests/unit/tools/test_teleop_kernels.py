@@ -74,3 +74,22 @@ def test_start_kernels_head_and_note(monkeypatch, restore_mode):
     assert "컴파일" in teleop_bridge.kernel_note(numba_head)
     warm = {"mode": "numba", "numba": "0.68.1", "warm_up_s": 0.9, "cache": {"modules": 3, "fresh": 3}}
     assert teleop_bridge.kernel_note(warm) is None  # a warm start says nothing
+
+
+def test_freeze_startup_moves_the_startup_objects_out_of_collections():
+    """Jetson 2026-12-07: a 208 ms generation-2 collection in a cycle; the bridge freezes before its loop, as the
+    operating run does."""
+    import gc
+
+    try:
+        row = teleop_bridge.freeze_startup()
+        assert row["t"] == "gc_freeze" and row["frozen"] > 0 and row["frozen"] == gc.get_freeze_count()
+        assert row["collect_ms"] >= 0.0
+    finally:
+        gc.unfreeze()
+
+
+def test_main_freezes_before_the_loop():
+    src = (REPO / "tools" / "teleop_bridge.py").read_text()
+    main = src[src.index("def _main("):]
+    assert main.index("freeze_startup()") < main.index("run(bridge, duration_s=args.duration_s")
