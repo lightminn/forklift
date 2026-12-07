@@ -15,10 +15,11 @@
 - 주기 쪽(`poll`): 지금처럼 스캔을 받아 거르고(hold·stamp_kind·late·이력 밖) 자세를 보간해 `ObstacleScan` 을 만든다. 층은 건드리지 않고 `(층, 세대, 스캔, 투입 시각)` 을 작업자에게 넘긴다. `shown_scan`·`last_used_s`·`scans_used` 는 넘긴 시점에 갱신한다.
 - 작업자(`LayerThread`, 데몬 스레드 하나): 쌓인 스캔을 모두 꺼내 가장 최근 세대의 것만 `add_scan` 하고 `refresh` 한 번, 그 결과 `(세대, snapshot, last_scan_s 사본, 투입 시각, refresh 시간)` 을 잠금 아래 게시한다. 바쁠 때 들어온 스캔은 버리지 않고 다음 refresh 에 함께 넣는다.
 - 주기는 매번 최신 게시물을 읽어 현재 세대와 같을 때만 쓴다. 허가(`__call__`)·`health`·`status`·`record_view`·표시(`teleop_media` 의 snapshot)가 모두 게시된 snapshot 과 그 `last_scan_s` 를 읽는다. 층이 새로 만들어지면(세대 증가) 옛 세대의 게시물은 쓰지 않는다.
-- 판정 불가(허가 0, 이유는 `health` 로):
-  - `layer_worker_dead`: 작업자 스레드가 죽음(예외). 한 번 기록한다.
-  - `layer_lag`: 넘긴 가장 오래된 미반영 투입이 `layer_budget_s` 넘게 snapshot 에 반영되지 않음.
-  - 기존의 `no_snapshot`·`scan_stale`·`scan_period`·센서 시간 초과는 그대로.
+- 허가 0 사유(`health`):
+  - `layer_worker_dead`: 작업자 스레드가 죽음(예외). 라이다 기능을 잃은 것이라 DEGRADE 에서는 `no_scan` 처럼 판정 불가(운전자 상한)로 둔다(`real_teleop.UNJUDGEABLE`).
+  - `layer_pending`: 넘긴 스캔이 계산 중인데 쓸 snapshot 이 없음(시작·새 층 직후), 또는 게시된 snapshot 의 스캔이 센서 시간 초과(0.35 s)를 넘겼는데 더 새 스캔이 계산 중. DEGRADE 에서도 0 이다(판정 불가 목록에 넣지 않음). 계산 중인 스캔이 장애물을 보일 수 있으니 운전자 상한으로 열지 않는다(Codex 계획 P2-1·P2-2).
+  - `layer_lag`: 넘긴 가장 오래된 미반영 투입이 `layer_budget_s` 넘게 반영되지 않음, 또는 최신 결과를 처음 읽은 때가 그 투입에서 `layer_budget_s` 를 넘김(운영 층처럼 예산은 첫 사용 기준, Codex 계획 P2-3). 기한 안에 읽힌 결과가 오면 풀린다. DEGRADE 에서도 0.
+  - 기존의 `no_snapshot`(넘긴 스캔도 없음)·`scan_stale`·`scan_period`·센서 시간 초과는 그대로.
 - 정지 모델(총괄 조건): 새 설정 `bridge.layer_budget_s: 0.15`(Jetson refresh 최대 관측 약 125 ms 위). ScanPermit 이 층 설정의 `permission.latency_s` 와 `grid.free_use_age_s` 에 더한다(`obstacle_layer.worker_config`, 운영 `RealLayer` 가 `budget_s` 를 더하는 것과 같은 자리). 허가는 최대 한 스캔과 그 계산 시간만큼 옛 격자로 판정되고, 그만큼 정지 거리가 커지며 그만큼 오래된 FREE 증거까지 쓴다. 나이 오차표의 `dt`(2 × 스캔 주기 + STATE 지연)는 스캔을 놓는 자세의 불확실성이라 더하지 않는다. 스캔은 지금처럼 주기 안에서 자기 시각의 자세로 보간되고, 작업자는 그 배치를 바꾸지 않는다. 처음에 dt 에도 더해 보니 뒤 10° 가림에서 전진이 unknown 으로 닫혔다(격자 부풂).
 - 기본은 스레드다. 결정적인 단위 시험과 오프라인 도구(`tools/hwday/scan_permit_check.py`)는 같은 자리에서 바로 계산하는 `InlineLayer` 를 넘긴다.
 - 기록: `record_view` 에 게시된 snapshot 의 투입 뒤 경과(`lag_ms`)와 refresh 시간, `status` 에 `layer_lag`·`layer_worker_dead` 횟수와 refresh 시간 분포. Jetson 실측이 이것을 읽는다.
@@ -32,8 +33,14 @@
 
 - 단위 시험(먼저): 작업자가 스캔을 넣고 게시한 뒤에만 허가가 열림; 바쁠 때 들어온 스캔이 버려지지 않음; 옛 세대 게시물은 무시; 작업자 예외 → `layer_worker_dead`, 허가 0; 투입이 `layer_budget_s` 넘게 반영되지 않으면 `layer_lag`, 허가 0; `latency_s`·`free_use_age_s` 에 예산이 더해지고 `dt` 는 그대로; 주기 쪽 `poll` 이 refresh 를 부르지 않음(스레드 경로에서 주기 시간이 refresh 와 무관).
 - 기존 시험은 `InlineLayer` 로 같은 결과.
-- Jetson 실측(머지 전, 총괄이 브랜치를 풀어 줌): 무장하지 않은 원격조종 세션(라이다·카메라 켬)에서 `cycle_gap` p99·최대와 1 s 창 40 ms 초과 수. 기준: 1 s 창 40 ms 초과 최대 < 3(`loop_slow` 미만), p99 ≤ 25 ms. 같은 실행의 refresh 시간 분포로 운영 층(`RealLayer.budget_s`) 여유를 한 줄 적는다.
+- Jetson 실측(머지 전, 총괄이 브랜치를 풀어 줌): 무장하지 않은 원격조종 세션(라이다·카메라 켬)에서 `cycle_gap` p99·최대와 1 s 창 40 ms 초과 수. 기준: 1 s 창 40 ms 초과 최대 < 3(`loop_slow` 미만), p99 ≤ 25 ms, 기록의 `layer_lag` 0. 같은 실행의 refresh 시간 분포로 운영 층(`RealLayer.budget_s`) 여유를 한 줄 적는다. 무장 해제 상태에서는 허가(`BundlePermit`)가 새 snapshot 마다 호 묶음을 다시 계산하는 비용이 주기에 들어가지 않을 수 있다(Codex r1 P3). 그래서 바퀴 출력을 막은 상태에서 허가 경로를 도는 실측을 총괄에 제안한다.
 
 ## 5. 자체 검토
 
-(Codex 계획 검토 뒤 채움)
+- Codex 계획 r1(P1 없음):
+  - P2-1(첫 결과 전 `no_snapshot` 이 DEGRADE 상한으로 열림) → `layer_pending` 0.
+  - P2-2(계산 중 게시본 만료가 `sensor_silent` 로 DEGRADE 상한) → `layer_pending` 0.
+  - P2-3(마감 뒤 게시된 결과가 바로 열림) → 첫 사용 시점 검사, 기한 안 결과로만 해제.
+  - P3(Jetson 검증에 허가 계산 부하 포함) → §4 에 무장 해제 실측 뒤 출력 차단 상태의 허가 경로 실측을 총괄에 제안.
+  - P3(최종 출력 기준 회귀 시험) → `test_bridge_scan_worker.py` 의 plan_p2 시험 셋.
+- 나이 오차표 `dt` 에 예산을 더하지 않는 수정은 r1 이 맞다고 확인했다.

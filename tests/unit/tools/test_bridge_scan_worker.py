@@ -44,7 +44,7 @@ def test_the_permit_opens_only_on_a_published_snapshot_and_the_cycle_never_refre
     held = Held()
     w = tb.World(worker=held)
     w.step(25)
-    assert w.permit.snapshot is None and w.permit.health() == "no_snapshot" and w.ask()[0] == 0.0
+    assert w.permit.snapshot is None and w.permit.health() == "layer_pending" and w.ask()[0] == 0.0
     assert held.jobs and all(isinstance(j, bs.LayerJob) for j in held.jobs)
     assert w.permit.layer.snapshot is None  # nothing refreshed in the cycle
     held.run()
@@ -161,3 +161,61 @@ def test_the_cycle_does_not_wait_on_a_slow_refresh():
         assert w.permit.snapshot is not None
     finally:
         w.permit.close()
+
+
+# ---------------------------------------------------------------- Codex plan review P2 (the final output held at 0)
+def test_plan_p2_1_a_scan_being_computed_holds_zero_not_no_snapshot():
+    """Before the first result (start, or a new layer) a handed-over scan is layer_pending: 0, never no_snapshot,
+    which DEGRADE turns into the operator's cap -- the scan may show the box ahead."""
+    from forklift_core.live import real_teleop as rt
+
+    held = Held()
+    w = tb.World([tb.BOX_AHEAD], worker=held)
+    w.step(25)
+    assert w.ask() == (0.0, "layer_pending") and not rt.unjudgeable("layer_pending")
+    held.run()
+    w.step(1, scans=False)
+    assert w.ask(1)[0] == 0.0 and w.ask(1)[1] != "layer_pending"  # the box, judged
+    w.permit._new_layer()
+    w.step(5)  # a scan of the new layer handed over, not yet computed
+    assert w.ask() == (0.0, "layer_pending")
+
+
+def test_plan_p2_2_an_aged_out_snapshot_with_a_newer_scan_in_work_holds_zero():
+    held = Held()
+    w = tb.World([tb.BOX_AHEAD], worker=held)
+    w.permit.layer_budget_s = 10.0  # the lag rule apart: only the snapshot's age is at stake here
+    w.step(25)
+    held.run()
+    w.step(1, scans=False)
+    assert w.ask(1)[0] == 0.0
+    timeout = w.permit.layer.permission.config.sensor_timeout_s
+    w.step(int(timeout / 0.02) + 6)  # scans handed over, none computed: the published scan ages past the timeout
+    assert w.permit.health() == "layer_pending" and w.ask(1) == (0.0, "layer_pending")
+
+
+def test_plan_p2_3_a_result_first_read_past_the_budget_is_not_judged_on():
+    held = Held()
+    w = tb.World(worker=held)
+    w.step(25)
+    held.run()
+    w.step(1, scans=False)
+    assert w.ask()[0] > 0.0
+    while not held.jobs:
+        w.step(1)  # one scan handed over
+    w.step(int(w.permit.layer_budget_s / 0.02) + 1, scans=False)
+    assert w.ask() == (0.0, "layer_lag")
+    held.run()  # published late: its input is past the budget at first use
+    w.step(1, scans=False)
+    assert w.permit.health() == "layer_lag" and w.ask() == (0.0, "layer_lag")
+    while not held.jobs:
+        w.step(1)
+    held.run()  # in time
+    w.step(1, scans=False)
+    assert w.permit.health() is None and w.ask()[0] > 0.0
+
+
+def test_a_dead_worker_is_unjudgeable_for_degrade_as_a_lost_lidar():
+    from forklift_core.live import real_teleop as rt
+
+    assert rt.unjudgeable("layer_worker_dead") and not rt.unjudgeable("layer_lag")

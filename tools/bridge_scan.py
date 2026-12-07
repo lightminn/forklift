@@ -290,6 +290,7 @@ class ScanPermit:
         self._pending: deque = deque()  # handover times not yet in a published snapshot (current layer)
         self._seen = None
         self._lagging = False
+        self._late = False  # the newest result was first read past layer_budget_s after its input (Codex plan P2-3)
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -304,6 +305,7 @@ class ScanPermit:
         self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
         if hasattr(self, "_pending"):
             self._pending.clear()
+            self._late = False
         # the console display (teleop console (a)): the last scan placed into *this* layer -- a new layer drops it so
         # a scan of the old one is never shown on the new one
         self.shown_scan = None
@@ -468,7 +470,7 @@ class ScanPermit:
                                         tuple(self.pose)))
             self._take()  # an inline worker has published already
         self._lagging = bool(self._pending) and self.now_ns - self._pending[0] > self.layer_budget_s * 1e9
-        self.lag_events += self._lagging
+        self.lag_events += self._lagging or self._late
 
     def _take(self) -> None:
         """The worker's newest result, when it is of the current layer: the snapshot the permit judges on."""
@@ -479,6 +481,9 @@ class ScanPermit:
         self.refresh_ms.append(r.refresh_ms)
         if r.generation != self.generation:
             return
+        # the budget holds at first use, as the operating layer's (docs/plans/2026-11-11-layer-latency-budget.md): a
+        # result read later than layer_budget_s after its input is not judged on, until one is read in time
+        self._late = self.now_ns - r.input_ns > self.layer_budget_s * 1e9
         self.snapshot, self.snap_last_s, self.snap_input_ns = r.snapshot, dict(r.last_scan_s), r.input_ns
         while self._pending and self._pending[0] <= r.input_ns:
             self._pending.popleft()
@@ -517,9 +522,17 @@ class ScanPermit:
             if last is not None and self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s:
                 return "scan_stale"
         if self.snapshot is None:
-            return "no_snapshot"
-        if self._lagging:
+            # a scan handed over and being computed: held at 0 until its result (never the DEGRADE cap of
+            # no_snapshot -- the scan may show an obstacle, Codex plan P2-1)
+            return "layer_pending" if self._pending else "no_snapshot"
+        if self._lagging or self._late:
             return "layer_lag"
+        last = self.snap_last_s.get(SENSOR)
+        if self._pending and (last is None or
+                              self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s):
+            # the published snapshot's scan has aged out while a newer one is being computed: held at 0 (a
+            # sensor_silent here would be the DEGRADE cap over an obstacle the last snapshot held, Codex plan P2-2)
+            return "layer_pending"
         period = self.period_s()
         if period is not None and period > 1.5 * self.period_nominal:
             return "scan_period"
