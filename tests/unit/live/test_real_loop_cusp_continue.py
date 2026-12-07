@@ -227,8 +227,8 @@ def test_a_snapshot_installing_wait_during_the_ask_withholds_the_release_until_i
     run_until(r, lambda rec: getattr(r.core, "real_cusp_ready", None) is not None)
     ready = r.loop._ready  # noqa: SLF001
     held = {"on": True}
-    r.loop._ready = lambda now_ns, what: ("wait:snapshot_installing" if held["on"] and what == "drive"  # noqa: SLF001
-                                          else ready(now_ns, what))
+    r.loop._ready = lambda now_ns, what, **kw: ("wait:snapshot_installing" if held["on"] and what == "drive"  # noqa: SLF001
+                                          else ready(now_ns, what, **kw))
     leg0 = int(r.core.trackers["return_home"].leg_index)
     for _ in range(25):
         r.tick()
@@ -256,8 +256,8 @@ def test_a_wait_first_seen_at_the_send_withdraws_the_ask_made_on_that_tick():
             inject["on"] = inject["done"] = True  # the ask was made this tick: the send's readiness waits
         return out
     r.loop._cusp_stand = stand_  # noqa: SLF001
-    r.loop._ready = lambda now_ns, what: ("wait:layer_overdue" if inject["on"] and what == "drive"  # noqa: SLF001
-                                          else ready(now_ns, what))
+    r.loop._ready = lambda now_ns, what, **kw: ("wait:layer_overdue" if inject["on"] and what == "drive"  # noqa: SLF001
+                                          else ready(now_ns, what, **kw))
     rec = run_until(r, lambda rec: inject["done"])
     assert rec.reason == "wait:layer_overdue"
     t_wait = r.loop._t(r.now)  # noqa: SLF001
@@ -287,8 +287,8 @@ def test_a_wait_first_seen_at_the_write_gate_withdraws_the_ask():
             st["decided"] = st["on"] = True  # from here (the write's gate) the readiness waits, this tick only
         return why
     r.loop._cusp_stand, r.loop._wait_reason_now = stand_, wait_now_  # noqa: SLF001
-    r.loop._ready = lambda now_ns, what: ("wait:layer_overdue" if st["on"] and what == "drive"  # noqa: SLF001
-                                          else ready(now_ns, what))
+    r.loop._ready = lambda now_ns, what, **kw: ("wait:layer_overdue" if st["on"] and what == "drive"  # noqa: SLF001
+                                          else ready(now_ns, what, **kw))
     run_until(r, lambda rec: st["decided"])
     t_wait = r.loop._t(r.now)  # noqa: SLF001
     st["on"] = False

@@ -398,7 +398,7 @@ class Rig:
 
             # the real hooks' contract (design 6, 2b): the age and the hold limit not read while the outputs are closed
             self.tracker.hold_limit_m = loop_box["loop"].hold_limit_now()  # as real_run's slam_rear (PR-a 5)
-            base = self.tracker.map_from_base(t, self.odom_base(), closed=loop_box["loop"].outputs_closed)
+            base = self.tracker.map_from_base(t, self.odom_base(), closed=loop_box["loop"].slam_read_closed)
             return np.asarray(rear_from_base(base, REAR_OFFSET_M), dtype=float)
 
         tick = SimpleNamespace(

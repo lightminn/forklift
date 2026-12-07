@@ -349,7 +349,9 @@ def test_a_continuation_is_refused_when_the_slam_evidence_expired_after_the_body
     if expire:
         assert seq not in [int(s) & 0xFFFF for s in written] and r.transport.resyncs == 1
         notes = [n for n in rec.notes if n.startswith("continuation_refused:")]
-        assert notes and "slam:stale" in notes[0], rec.notes
+        # refusal bundle 1 (plan 2.4): driving, a stale answer is the SLAM stale wait -- the half frame's continuation
+        # is still refused and the link reset kept
+        assert notes and "wait:slam_stale" in notes[0], rec.notes
         # the body had decided no stop (the refusal is the evidence's, not stop_decided): only the gate saw the expiry,
         # and the emergency that follows abandons the half frame
         assert "stop_decided" not in notes[0] and "link_stuck" in (rec.reason or "")
