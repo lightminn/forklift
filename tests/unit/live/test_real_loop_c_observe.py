@@ -174,11 +174,46 @@ def test_another_relocalization_or_odometry_gives_no_c():
         assert rec.handoff is None
 
 
-def test_b_without_its_openings_seen_through_gives_no_c():
+def test_b_without_its_openings_seen_through_opens_a_low_confidence_c_that_warns_and_registers():
+    """Plan 2026-12-07 (lead (i-b)): an unverified B handoff no longer refuses C; C reads with the inherited
+    b_openings_unverified, so it is low confidence, warns, and still registers for insertion (the user's rule: try to
+    the end, warnings and a record)."""
+    r = rig()
+    reg = c_ready(r)
+    r.loop.recognition.handoff["b_openings_through"] = False
+    got = []
+    r.loop.events = got.append
+    c = c_candidate(r)
+    assert c["registrable"] and c["confidence"] == "low" and "b_openings_unverified" in c["warnings"]
+    ended = [e for e in got if e.get("t") == "recognition_observed"]
+    assert ended and "b_openings_unverified" in ended[-1]["warnings"]
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack" and reply["stage"] == "C" and reply["scope"] == "insert", reply
+    assert reply["parent_serial"] == reg["register_serial"] and "b_openings_unverified" in reply["warnings"]
+    registered = [e for e in got if e.get("t") == "recognition_registered"]
+    assert registered and "b_openings_unverified" in registered[-1]["warnings"]
+
+
+def test_the_unverified_warning_rides_without_a_correction_and_on_every_c_end():
+    """Codex impl round 4 P2-1: b_openings_unverified is the frozen handoff's fact -- the row keeps it while the map
+    correction is lost, and an observation that ends without a C result (here c_unresolved) records it too."""
     r = rig()
     c_ready(r)
     r.loop.recognition.handoff["b_openings_through"] = False
-    assert ask(r, "recognize", stage="C", pallet_id=PID)[0]["reason"] == "b_openings_not_through"
+    got = []
+    r.loop.events = got.append
+    c = c_candidate(r)
+    rec = r.loop.recognition
+    cand = rec.table.get(c["candidate_id"], now_ns=r.now)
+    res = rec._results[c["candidate_id"]]  # noqa: SLF001
+    lost = rr.View(**{**r.loop._rec_view(r.now).__dict__, "correction": None})  # noqa: SLF001
+    assert "b_openings_unverified" in rec.candidate_warnings(cand, res, lost)
+    r.reads.ahead = 1.75 + 0.2  # outside the C window: c_unresolved
+    _, st = observe_c(r)
+    assert st["observe"]["status"] == "c_unresolved"
+    assert "b_openings_unverified" in st["observe"]["result_warnings"]
+    ended = [e for e in got if e.get("t") == "recognition_observed"]
+    assert ended[-1]["status"] == "c_unresolved" and "b_openings_unverified" in ended[-1]["warnings"]
 
 
 def test_no_face_near_bs_is_c_unresolved_and_nothing_registrable():
@@ -266,6 +301,29 @@ def test_after_a_real_b_mission_c_observes_from_its_handoff_and_registers():
     c = c_candidate(r)
     reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
     assert reply["t"] == "ack" and reply["stage"] == "C" and reply["parent_serial"] == reg["register_serial"]
+
+
+def test_after_a_real_b_mission_whose_openings_were_blocked_c_still_registers_low_with_the_warning():
+    """Plan 2026-12-07 (Codex round 2 P2-2): B registered with a blocked member -> the handoff real_loop publishes
+    says not through -> C observes, low confidence, and pallet_register gives scope insert with the warning."""
+    from test_real_loop_b_mission import b_rig, b_submitted, ended, run_until
+
+    r = b_rig()
+    r.reads.b_blocked = True
+    reg = b_submitted(r)
+    assert "b_opening_blocked" in reg["warnings"]
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: r.loop.real_status(r.now)["recognition_handoff"] is not None)
+    h = r.loop.recognition.handoff
+    assert h["b_openings_through"] is False
+    r.loop.recognition.s.n_c = 3
+    r.loop.c_grid = (c_grid(), 0.25)
+    r.reads.ahead, r.reads.side, r.reads.yaw = h["b_face_base"]
+    c = c_candidate(r)
+    assert c["confidence"] == "low" and "b_openings_unverified" in c["warnings"]
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack" and reply["stage"] == "C" and reply["scope"] == "insert", reply
+    assert reply["confidence"] == "low" and "b_openings_unverified" in reply["warnings"]
 
 
 # --- Codex 10b-3a impl round 1: blockage refuses, drift warns, rivals refuse ------------------------------------------

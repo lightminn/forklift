@@ -87,12 +87,14 @@ def test_a_short_window_is_projected_later_without_a_revote():
     assert "frames_short" in c.flags and rw.b_gate(c, res, (0.0, 0.004, 0.0)) is None
 
 
-def test_a_blocked_candidate_is_refused_by_its_gate():
+def test_a_blocked_b_candidate_passes_its_gate_with_the_warning_and_unverified_openings():
+    """Plan 2026-12-07: B's registration covers the approach only; the blockage is a warning, never B's gate."""
     fz = _frozen()
     blk = bd.Entry(1.76, 0.0, 0.0, "unconfirmed", ("opening_blocked",), False, 1.76, blocked=True)
     res = rw.compute(fz, read=_reads([_e(1.75)], [_e(1.75)], [blk]))
     (c,) = res.candidates
-    assert c.blocked == 1 and rw.b_gate(c, res, fz.correction) == "opening_blocked"
+    assert c.blocked == 1 and rw.b_gate(c, res, fz.correction) is None
+    assert "b_opening_blocked" in c.flags and "b_openings_unverified" in c.flags and not c.openings_through
 
 
 # --- the collector with a real FrameRing -------------------------------------------------------------------------------
