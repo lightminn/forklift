@@ -244,6 +244,8 @@ def check_cells(cells, *, width: int, height: int, distance_method: str, mount, 
         extra = set(cell) - CELL_KEYS
         if extra:
             raise ValueError(f"unknown cell keys {sorted(extra)} in {cell.get('label')!r}")
+        if ("pair_id" in cell) != ("role" in cell) or cell.get("role", "B") not in ("B", "C"):
+            raise ValueError(f"pair: {cell.get('label')!r} needs both pair_id and role B|C")
         if cell.get("label") in seen:
             raise ValueError(f"duplicate cell label {cell['label']!r}")
         seen.add(cell.get("label"))
@@ -272,11 +274,11 @@ def _cell_setup(cell: dict, distance_method: str, mount, head=None, b_label: str
 _UNSET = object()
 
 
-def _expected_pair(cell: dict, head) -> tuple:
-    """(pair id, role, recognition range) a capture of this cell records."""
-    setup = _cell_setup(cell, "", None, head)
+def _expected_pair(cell: dict, head, b_label: str | None) -> tuple:
+    """(pair id, role, B label, recognition range) a capture of this cell records."""
+    setup = _cell_setup(cell, "", None, head, b_label)
     pair = setup.get("pair") or {}
-    return pair.get("id"), pair.get("role"), setup.get("recognition_range")
+    return pair.get("id"), pair.get("role"), pair.get("b_label"), setup.get("recognition_range")
 
 
 def pending_cells(cells, out_root, width: int, *, height: int | None = None, frames: int | None = None,
@@ -285,6 +287,7 @@ def pending_cells(cells, out_root, width: int, *, height: int | None = None, fra
     saved with other settings (height, frame count, mount, distance method -- whichever are given) is an error, not
     a skip: a rerun with new settings goes to another ``--out``."""
     asked = {"height": height, "frames": frames, "distance_method": distance_method}
+    b_labels = {c["pair_id"]: c["label"] for c in cells if c.get("role") == "B"}
     todo, clash = [], []
     for c in cells:
         path = Path(out_root) / f"{c['label']}_{width}" / "capture.json"
@@ -297,12 +300,19 @@ def pending_cells(cells, out_root, width: int, *, height: int | None = None, fra
         differ = [k for k, v in asked.items() if v is not None and saved[k] != v]
         if mount is not _UNSET and meta["setup"].get("mount") != mount:
             differ.append("mount")
-        if head is not _UNSET:  # a pair's saved half must be this list's (Codex cells round 1 P2-3)
+        if meta["setup"].get("distance_m") != c["distance_m"]:
+            differ.append("distance")
+        if head is not _UNSET:  # a pair's saved half must be this list's (Codex cells rounds 1-2 P2)
             pair = meta["setup"].get("pair") or {}
-            if (pair.get("id"), pair.get("role"), meta["setup"].get("recognition_range")) != _expected_pair(c, head):
+            got = (pair.get("id"), pair.get("role"), pair.get("b_label"), meta["setup"].get("recognition_range"))
+            if got != _expected_pair(c, head, b_labels.get(c.get("pair_id"))):
                 differ.append("pair")
         if differ:
             clash.append(f"{path.parent.name} ({', '.join(differ)})")
+    # a saved C whose B is still to take: its T_B<-C was taped from another B capture -- retake the whole pair
+    retake = sorted({c["pair_id"] for c in cells if c.get("role") == "C" and c not in todo}
+                    & {c["pair_id"] for c in todo if c.get("role") == "B"})
+    clash += [f"pair {p!r} (C saved without its B: retake the pair)" for p in retake]
     if clash:
         raise ValueError("already saved with other settings -- use another --out: " + "; ".join(clash))
     return todo

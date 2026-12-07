@@ -426,6 +426,8 @@ def test_the_pair_rules_are_checked_before_any_frame():
         check([{**PAIR[0], "role": "A"}, PAIR[1]])
     with pytest.raises(ValueError, match="pair"):
         check([{k: v for k, v in PAIR[0].items() if k != "role"}, PAIR[1]])  # pair_id without role
+    with pytest.raises(ValueError, match="pair"):
+        check([{k: v for k, v in PAIR[0].items() if k != "pair_id"}, PAIR[1]])  # role without pair_id
     with pytest.raises(ValueError, match="recognition_range"):
         check(PAIR, head=None)  # a pair needs the range at the head
     with pytest.raises(ValueError, match="recognition_range"):
@@ -451,6 +453,15 @@ def test_a_rerun_resumes_a_pair_at_c_only_on_a_matching_saved_b(tmp_path, capsys
     cap.write_capture(other / "toy_1p50m_front_B_640", _rgb_frames(1), DEVICE, plain, warmup_s=0.0)
     with pytest.raises(ValueError, match="pair"):
         cap.pending_cells(PAIR, other, 640, height=480, frames=1, mount=MOUNT, distance_method="tape", head=HEAD)
+    # a saved C without its B (folder gone), or with a renamed B, or a moved C distance: never reused
+    lone = tmp_path / "lone"
+    cap.write_capture(lone / "toy_0p80m_front_C_640", _rgb_frames(1), DEVICE,
+                      cap._cell_setup(PAIR[1], "tape", MOUNT, HEAD, "toy_1p50m_front_B"), warmup_s=0.0)  # noqa: SLF001
+    for cells in (PAIR, [{**PAIR[0], "label": "toy_1p50m_front_B2"}, PAIR[1]],
+                  [PAIR[0], {**PAIR[1], "distance_m": 0.6}]):
+        with pytest.raises(ValueError, match="pair|distance"):
+            cap.pending_cells(cells, lone, 640, height=480, frames=1, mount=MOUNT, distance_method="tape",
+                              head=HEAD)
 
 
 def test_the_old_plain_list_still_loads():
