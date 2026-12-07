@@ -5,6 +5,7 @@
 import { STALE_S, permitText, rejectText, staleness, stopKind, videoStaleAfterS } from "./profile.js";
 import { CALM_REASONS, SILENCE_MS } from "./queue.js";
 import { reasonText, slamLabel, standbyText } from "./results.js";
+import { DEPTH_STALE_S } from "./depthview.js";
 import { slamPoseRow } from "./sitemap.js";
 
 const OPEN_MS = 500; // warn/crit this long opens an alarm (plan D3; damping, not a limit)
@@ -15,7 +16,7 @@ const RANK = { warn: 1, crit: 2 };
 const LABELS = {
   control: "제어 연결", state: "상태 수신", pose: "위치", camera: "영상(최근 프레임 수신)", scan: "스캔", grid: "지도", site_map: "현장 지도", slam_pose: "SLAM 위치",
   media: "미디어 연결", feedback: "차량 피드백", stop: "정지", permit: "구동 허가", scene: "장면", lease: "조종 권한",
-  slam: "SLAM 시작 검사", freshness: "차량 신선도", session: "세션", queue: "대기열",
+  slam: "SLAM 시작 검사", freshness: "차량 신선도", session: "세션", queue: "대기열", depth: "깊이 영상",
 };
 
 const r = (key, level, value, detail = "") => ({ key, label: LABELS[key], level, value, detail });
@@ -193,6 +194,12 @@ export function healthRows(inp) {
   }
   rows.push(mediaRow("camera", Boolean(media.camera_rgb), inp.cameraAt, inp.cameraAt, videoStaleAfterS(st), inp));
   rows.push(mediaRow("scan", Boolean(media.scan), inp.scanAt, inp.scanReceivedAt, paced(STALE_S, st), inp));
+  if (media.camera_depth) {
+    // teleop console (d): judged only while its window is open, with taken and received times; closed, nothing is
+    // subscribed and the row is off, which closes an alarm it had open (Codex depth r1 P3)
+    rows.push(inp.depth?.open ? mediaRow("depth", true, inp.depth.at, inp.depth.receivedAt, DEPTH_STALE_S, inp)
+      : r("depth", "off", "창 접힘"));
+  }
   return rows.concat(stateRows(inp, media, fresh, false));
 }
 

@@ -3,12 +3,13 @@
 
 import { drawCamera } from "./camera.js";
 import { cameraExpired, cameraTakenAt } from "./camerafresh.js";
+import { depthAccepts, depthLegend, emptyDepth } from "./depthview.js";
 import { createFrameTracker } from "./frames.js";
 import { chooseClientId, createTeleopGate, shouldReclaim } from "./gate.js";
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
 import { bindHold } from "./hold.js";
 import { offRequest, releasedField } from "./parts.js";
-import { drawMap, palletAt } from "./map.js";
+import { drawMap, fitCanvas, palletAt } from "./map.js";
 import { safeCall } from "./gridimage.js";
 import { fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
@@ -126,6 +127,8 @@ const m = {
   chassis: null,
   cameraModel: null,
   camera: { bitmap: null, frameId: null, lastAt: null },
+  depthDecl: null, // teleop console (d): the welcome's camera_depth declaration, null when not given
+  depth: emptyDepth(),
   teleop: { gate: createTeleopGate({
       needConfirm: storedFlag("console.need_direct_confirm"),
       videoUsed: storedFlag("console.video_used"),
@@ -269,6 +272,7 @@ m.session.subscribe((msg) => {
     m.chassis = msg.capabilities?.chassis ?? null;
     m.cameraModel = msg.capabilities?.camera_model ?? null;
     m.camera = { bitmap: null, frameId: null, lastAt: null };
+    depthWelcome(msg.capabilities?.media?.camera_depth ?? null);
     log(`${msg.vehicle_id}에 연결 · session ${msg.session_epoch}`);
   } else if (msg.t === "tick") {
     const now = performance.now();
@@ -835,6 +839,96 @@ $("cam-toggle").onclick = () => {
   $("cam-toggle").textContent = collapsed ? "+" : "–";
 };
 
+// ------------------------------------------------------------------ depth window (teleop console (d))
+// Its own window beside the colour camera, never over it, and its own media connection, open only while the
+// window is open: a slow depth frame never closes the colour picture's socket (Codex plan review P1/P2).
+let depthSock = null;
+const depthOpen = () => !$("p-depth").hidden && !$("p-depth").classList.contains("collapsed");
+
+function clearDepth(keepOrder = false) {
+  m.depth.bitmap?.close?.();
+  // expired: the picture goes but its session and frame stay the order a late decode is judged by (Codex depth r1 P3)
+  m.depth = keepOrder ? { ...emptyDepth(), frameId: m.depth.frameId, epoch: m.depth.epoch } : emptyDepth();
+  const cv = $("depth");
+  cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
+}
+
+function depthWelcome(decl) {
+  m.depthDecl = decl;
+  const legend = depthLegend(decl);
+  $("p-depth").hidden = legend === null;
+  if (legend !== null) {
+    $("depth-bar").style.background = legend.gradient;
+    $("depth-near").textContent = legend.near;
+    $("depth-far").textContent = legend.far;
+  }
+  clearDepth();
+  if (depthSock) depthSock.close(); // the new session subscribes again (or the depth went away)
+  else if (depthOpen()) connectDepth();
+}
+
+function subscribeDepth() {
+  if (depthSock && depthSock.readyState === WebSocket.OPEN && m.session.epoch !== null && m.depthDecl) {
+    depthSock.send(JSON.stringify({ t: "media_subscribe", client_id: clientId, camera_depth: { hz: m.depthDecl.max_hz ?? 5 } }));
+  }
+}
+
+function connectDepth() {
+  const ws = new WebSocket(`ws://${location.host}/api/v1/media`);
+  depthSock = ws;
+  ws.binaryType = "arraybuffer";
+  ws.addEventListener("open", subscribeDepth);
+  ws.addEventListener("message", async (ev) => {
+    if (!(ev.data instanceof ArrayBuffer)) return;
+    const { head, body } = parseFrame(ev.data);
+    const receivedAt = performance.now(); // before the decode (Codex plan review P3)
+    if (!depthAccepts(m.depth, head, m.session.epoch)) return;
+    const bitmap = await createImageBitmap(new Blob([body], { type: "image/jpeg" }));
+    // decoded: still this session, still newer, still open
+    if (ws !== depthSock || !depthOpen() || !depthAccepts(m.depth, head, m.session.epoch)) {
+      bitmap.close?.();
+      return;
+    }
+    m.depth.bitmap?.close?.();
+    m.depth = { bitmap, frameId: head.frame_id, epoch: head.session_epoch, receivedAt,
+                lastAt: cameraTakenAt(receivedAt, head.age_s), aged: Number.isFinite(head.age_s) };
+    drawDepth();
+  });
+  ws.addEventListener("close", () => {
+    if (depthSock !== ws) return;
+    depthSock = null;
+    if (depthOpen() && m.depthDecl) setTimeout(() => { if (!depthSock && depthOpen()) connectDepth(); }, 1000);
+  });
+}
+
+function drawDepth() {
+  const cv = $("depth");
+  const { w, h } = fitCanvas(cv);
+  const c = cv.getContext("2d");
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.fillStyle = "#07090c";
+  c.fillRect(0, 0, w, h);
+  if (m.depth.bitmap) c.drawImage(m.depth.bitmap, 0, 0, w, h);
+}
+
+$("depth-toggle").onclick = () => {
+  const collapsed = $("p-depth").classList.toggle("collapsed");
+  $("depth-toggle").setAttribute("aria-expanded", String(!collapsed));
+  $("depth-toggle").setAttribute("aria-label", collapsed ? "깊이 펼치기" : "깊이 접기");
+  $("depth-toggle").textContent = collapsed ? "+" : "–";
+  $("depth-meta").textContent = collapsed ? "접힘" : "";
+  if (collapsed) {
+    if (depthSock) {
+      const ws = depthSock;
+      depthSock = null;
+      ws.close();
+    }
+    clearDepth();
+  } else if (!depthSock) {
+    connectDepth();
+  }
+};
+
 // ------------------------------------------------------------------ map: drag to pan, wheel / pinch to zoom, click a pallet
 const mapCv = $("map");
 const pointers = new Map();
@@ -1137,6 +1231,9 @@ function frame(now) {
   }
   const zp = zoomPercent(m.view);
   $("zoom-pct").textContent = zp === null ? "—" : `${Math.round(zp)}%`;
+  if (cameraExpired(m.depth, performance.now())) {
+    clearDepth(true); // no new depth picture: the old one is not kept (teleop console (d))
+  }
   if (cameraExpired(m.camera, performance.now())) {
     m.camera.bitmap.close?.(); // no new picture: the old one is not kept on screen (teleop console (b))
     m.camera = { ...m.camera, bitmap: null };
@@ -1159,6 +1256,7 @@ function healthTick() {
     nowMs: performance.now(), welcomeAt: m.welcomeAt, link: { up: m.link.up, mediaUp: m.link.mediaUp },
     sessionEnding: m.sessionEnding, caps: m.session.welcome?.capabilities ?? null,
     monitor: stopIsRefused(m.linkWelcome), hasLease: m.session.hasLease, clientId, state: m.session.state, stateAt: m.stateAt,
+    depth: { open: depthOpen(), at: m.depth.lastAt, receivedAt: m.depth.receivedAt },
     cameraAt: m.camera.lastAt, scanAt: m.scan?.at ?? null, scanReceivedAt: m.scan?.receivedAt ?? null,
     grid: { present: Boolean(m.grid), withdrawnReason: m.gridWithdrawn }, standby: m.standby,
     siteMap: { shown: Boolean(m.siteFetch.site), off: m.siteMapOff },
