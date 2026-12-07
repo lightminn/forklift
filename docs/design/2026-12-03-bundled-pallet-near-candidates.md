@@ -25,7 +25,7 @@
 
 ## 3. 원인별 후보
 
-판정 칸 이름은 `config/real/bundled_pallet_capture_cells.yaml` 의 칸이다(해상도 접미사 `_848`·`_1280` 은 생략).
+판정 칸 이름은 `config/real/bundled_pallet_capture_cells.yaml` 의 칸이다(해상도 접미사 `_848`·`_1280` 은 생략). 2026-12-07 부터 그 파일은 P8b 설계(`2026-12-03-p8b-synthetic-bundled-recognition.md` 7 절)의 행 0 13 칸이고, 아래 칸 이름은 그 전 20 칸 목록(git 기록)이다.
 
 | 원인 | 지금 근거 | 후보 수정(결정 아님) | 판정 칸 | 음성에서 잃을 수 있는 것 |
 |---|---|---|---|---|
