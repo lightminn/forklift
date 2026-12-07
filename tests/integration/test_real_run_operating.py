@@ -618,10 +618,12 @@ def _lift_epoch_after_stalls(model, *args) -> tuple[int, int]:
                            and b.state().lift_status & int(LiftStatus.COUNT_VALID), timeout_s=5.0), b.state()
         before = int(b.state().lift_epoch)
         for _ in range(3):
+            stalled_at = int(b.state().mcu_time_us)
             b.proc.send_signal(signal.SIGSTOP)
             time.sleep(0.010)
             b.proc.send_signal(signal.SIGCONT)
-            b.run_until(lambda: False, timeout_s=0.3)
+            # a STATE the board sent 100 ms after the stall (not one kept from before it)
+            assert b.run_until(lambda t=stalled_at: int(b.state().mcu_time_us) > t + 100_000, timeout_s=2.0), b.state()
         s = b.state()
         assert s.lift_status & int(LiftStatus.COUNT_VALID), s
         return before, int(s.lift_epoch)
@@ -634,6 +636,19 @@ def test_a_host_stall_loses_the_model_lift_count_unless_given_the_test_gap(mcu_m
     assert after > before  # the board's own 3 ms gap: each stall is a loss
     before, after = _lift_epoch_after_stalls(mcu_model, *LIFT_STALL_PROOF)
     assert after == before
+
+
+def test_the_model_refuses_a_lift_turns_value_it_cannot_read_whole(mcu_model):
+    master, slave = os.openpty()
+    try:
+        for args in (["--lift-turns", "2:500000junk"], ["--lift-turns", "2"], ["--lift-turns", "2:5:6"],
+                     ["--lift-turns", "2:500000", "--lift-turns", "2:500000"], ["--lift-turns"]):
+            r = subprocess.run([str(mcu_model), "--link", os.ttyname(slave), "--duration-ms", "50", *args],
+                               capture_output=True, text=True, timeout=10)
+            assert r.returncode == 2 and "--lift-turns" in r.stderr, (args, r.returncode, r.stderr)
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def _board_lift_identity(model) -> dict:

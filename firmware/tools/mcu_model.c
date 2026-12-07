@@ -642,11 +642,14 @@ int main(int argc, char **argv)
     static fw_app app;
     cfg = make_config(commission, commission_time_ms, locked || hil_plant, enc_test, stop_grace_ms);
     cfg.hil_plant = hil_plant; /* 6a: with outputs_locked; fw_app_init refuses it with a commissioning build */
-    const char *lift_turns_arg = arg_str(argc, argv, "--lift-turns");
-    if (lift_turns_arg) {
+    const char *lift_turns_arg = NULL;
+    int lift_turns_n = arg_all(argc, argv, "--lift-turns", &lift_turns_arg, 1);
+    if (lift_turns_n != 0) {
         unsigned step = 0, gap = 0; /* a test allowance for this host's stalls (usage above) */
-        if (sscanf(lift_turns_arg, "%u:%u", &step, &gap) != 2) {
-            fprintf(stderr, "--lift-turns STEP_PER_MS:GAP_US: two counts\n");
+        int used = -1;
+        if (lift_turns_n != 1 || sscanf(lift_turns_arg, "%u:%u%n", &step, &gap, &used) != 2 ||
+            used != (int)strlen(lift_turns_arg)) {
+            fprintf(stderr, "--lift-turns STEP_PER_MS:GAP_US: once, two counts and nothing else\n");
             return 2;
         }
         cfg.lift_turns.step_per_ms = step;
