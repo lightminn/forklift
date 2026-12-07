@@ -25,7 +25,7 @@ class DWorld(World):
     def __init__(self, boxes=(), **kw):
         super().__init__(boxes, **kw)
         self.permit = bs.ScanPermit(self.feed, mount=MOUNT, config_path=CONFIG, vehicle=VEH,
-                                    v_max_mps=0.2, degrade=True)
+                                    v_max_mps=0.2, degrade=True, worker=bs.InlineLayer())
         self.frozen: set[int] = set()
         self.parts = {"steering_unknown": False, "mt_missing": (False, False)}
 
