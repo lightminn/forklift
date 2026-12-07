@@ -815,4 +815,4 @@ def test_each_replayed_frame_the_layer_took_is_counted_by_its_image_and_range_fo
     given = drive(src, hil, hil + 3 * 10**9)
     taken = {k: v for k, v in src.counts.items() if k.startswith(TAKEN_SOURCE)}
     n = sum(len(g[2]) for g in given)  # drive gives (now, events, scans) per call
-    assert len(taken) == 1 and sum(taken.values()) >= n > 0, taken
+    assert len(taken) == 1 and sum(taken.values()) == src.counts["delivered"] == n > 0, taken

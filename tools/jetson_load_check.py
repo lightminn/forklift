@@ -32,19 +32,12 @@ STOP_FILES = ("layer", "budget", "odometry_age", "vehicle", "watch")  # real_pre
 EXIT_PASS, EXIT_FAIL, EXIT_UNDECIDABLE = 0, 1, 2
 TAKEN_SOURCE = "taken_source:"  # lidar_cfg.TAKEN_SOURCE
 NR1_ANS = (0x81, 0x82, 0x83, 0x85)  # real_preconditions.NR1_ANS (patch 0003's nr1 answer types)
+NORMAL_ENDS = ("deadline", "signal", "replay_eof", "mission_done")  # real_run.stop_reason's clean ends
 
 
 def policy_sha256(head_policy) -> str:
     """real_preconditions.no_return_policy_sha256's hash of a policy head (sorted JSON, no spaces)."""
     return hashlib.sha256(json.dumps(head_policy, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-
-
-def _rows(path: Path) -> list[dict]:
-    rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            rows.append(json.loads(line))
-    return rows
 
 
 def _dist_ms(ns) -> dict:
@@ -56,18 +49,18 @@ def _dist_ms(ns) -> dict:
 
 
 def _ticks(rows) -> dict:
-    """The run's own ticks (the closing has its own schedule): each start's 50 Hz boundary counted from the first --
-    real_run's schedule is ``first + k x 20 ms`` with missed boundaries skipped, and a tick starts at or after its
-    boundary, so a start more than one period after the previous boundary skipped one (a wake 20 ms late included)."""
+    """The run's own ticks (the closing has its own schedule), by the boundary each one ran for (``due_ns``, the
+    runner's ``first + k x 20 ms``): a step of more than one period between two ticks' boundaries skipped one. A
+    record without ``due_ns`` cannot tell a skip (the start's own offset is unknown): None."""
     ticks = [r for r in rows if r.get("t") == "tick" and r.get("ns") is not None and r.get("branch") != "closing"]
-    if not ticks:
-        return {"ticks": 0, "skipped": 0, "late": _dist_ms([]), "interval": _dist_ms([]), "elapsed": _dist_ms([])}
-    first = int(ticks[0]["ns"])
-    idx = [(int(r["ns"]) - first) // TICK_NS for r in ticks]
-    skipped = sum(max(0, b - a - 1) for a, b in zip(idx, idx[1:]))
-    late = [int(r["ns"]) - first - k * TICK_NS for r, k in zip(ticks, idx)]
     iv = [int(round(float(r["interval_s"]) * 1e9)) for r in ticks if r.get("interval_s") is not None]
     el = [int(round(float(r["elapsed_s"]) * 1e9)) for r in ticks if r.get("elapsed_s") is not None]
+    if not ticks or any(r.get("due_ns") is None for r in ticks):
+        return {"ticks": len(ticks), "skipped": None, "late": _dist_ms([]), "interval": _dist_ms(iv),
+                "elapsed": _dist_ms(el)}
+    due = [int(r["due_ns"]) for r in ticks]
+    skipped = sum(max(0, (b - a) // TICK_NS - 1) for a, b in zip(due, due[1:]))
+    late = [int(r["ns"]) - d for r, d in zip(ticks, due)]
     return {"ticks": len(ticks), "skipped": skipped, "late": _dist_ms(late), "interval": _dist_ms(iv),
             "elapsed": _dist_ms(el)}
 
@@ -96,7 +89,8 @@ def _state(rows, max_age_s, end) -> dict:
     rx = sorted(rx_seen)
     gaps = [b - a for a, b in zip(rx, rx[1:])]
     stale = sum(1 for r in rows if r.get("t") == "cause" and str(r.get("why")) == "measurement_stale")
-    lost = str((end or {}).get("reason")) == "link_lost"
+    lost = "link_lost" in str((end or {}).get("reason")) or "link_lost" in str((end or {}).get("closing")) \
+        or bool((end or {}).get("device_lost"))
     over = None if limit is None else sum(1 for a in ages if a > limit)
     gaps_over = None if limit is None else sum(1 for g in gaps if g > limit)
     return {"max_age_ms": None if limit is None else limit / 1e6, "before_first_state": before, "over": over,
@@ -110,7 +104,7 @@ def _gate(rows) -> dict:
     of the tick it belongs to (the next tick row: the loop records a tick's gate rows before its tick row). Any timing
     refusal in the record fails it, the gate's and the send's alike."""
     purpose: dict = {}
-    pending, budgets, verdicts, fails = [], [], {}, 0
+    pending, budgets, verdicts, fails, first_tick = [], [], {}, 0, None
     for r in rows:
         t = r.get("t")
         if t == "frame_queued":
@@ -126,16 +120,27 @@ def _gate(rows) -> dict:
         elif t == "tick" and r.get("ns") is not None:
             if "tick_slow" in str(r.get("reason") or ""):
                 fails += 1  # the send's own tick_slow is only in the tick's reason
+            if pending and first_tick is None:
+                first_tick = int(r["ns"])
             budgets.extend(ns0 - int(r["ns"]) for ns0 in pending)
             pending = []
     over = sum(1 for b in budgets if b > GATE_BUDGET_NS)
     return {"candidates": len(budgets), "min_candidates": MIN_CANDIDATES, "over_budget": over,
             "budget_ms": GATE_BUDGET_NS / 1e6, "after_tick": _dist_ms(budgets), "timing_refusals": fails,
-            "verdicts": verdicts, "unmatched": len(pending)}
+            "verdicts": verdicts, "unmatched": len(pending), "first_candidate_tick_ns": first_tick}
 
 
-def _layer(rows, head, end) -> dict:
-    events = []
+def _event_ns(r):
+    for k in ("ns", "ns0", "decided_ns"):
+        if r.get(k) is not None:
+            return int(r[k])
+    return None
+
+
+def _layer(rows, head, end, window_start_ns) -> dict:
+    """The recorded deadline events; those before the first normal DRIVE candidate's tick (the start-up, while the
+    odometry history the layer's placement needs is still being built) are reported apart and not judged."""
+    events, start_events = [], []
     for r in rows:
         t = r.get("t")
         txt = None
@@ -148,10 +153,14 @@ def _layer(rows, head, end) -> dict:
         elif t == "tick" and r.get("overdue_since") is not None:
             txt = "layer_overdue"
         if txt and any(e in txt for e in LAYER_EVENTS):
-            events.append({"t": t, "what": txt})
+            ns = _event_ns(r)
+            (start_events if window_start_ns is None or (ns is not None and ns < window_start_ns)
+             else events).append({"t": t, "what": txt, "ns": ns})
     counts = (end or {}).get("layer_counts") or {}
     nr = head.get("no_return")
     return {"recorded_deadline_events": len(events), "first_events": events[:5],
+            "start_up_events": len(start_events), "first_start_up_events": start_events[:5],
+            "window_start_ns": window_start_ns,
             "installs": int(counts.get("installs") or 0), "layer_counts": counts,
             "promotion_policy_active": None if nr is None else not nr.get("disabled", False),
             "not_recorded": "each use's last beam -> first use latency, a transient overdue cleared before the "
@@ -218,17 +227,24 @@ def check(run_path, lidar_path, *, arch: str = "arm64") -> dict:
     run_path = Path(run_path)
     if run_path.is_dir():
         run_path = run_path / "run.jsonl"
-    data = run_path.read_bytes()
-    rows = _rows(run_path)
+    data = run_path.read_bytes()  # the rows judged and the sha256 reported come from these same bytes
+    rows = [json.loads(line) for line in data.decode("utf-8").splitlines() if line.strip()]
     head = next((r for r in rows if r.get("t") == "head"), None) or {}
-    end = next((r for r in reversed(rows) if r.get("t") == "end"), None)
+    end = rows[-1] if rows and rows[-1].get("t") == "end" else None
     undecidable = []
     if end is None:
-        undecidable.append("no_end_row")
+        undecidable.append("no_end_row (the record's last row is not its end)")
     elif end.get("record_incomplete"):
         undecidable.append(f"record_incomplete:{end['record_incomplete']}")
     if not head:
         undecidable.append("no_head_row")
+    marks = [k for k in ("not_for_judgement", "synthetic_inputs") if head.get(k)]
+    if marks:
+        undecidable.append(f"rehearsal:{'+'.join(marks)} (a synthetic record or a config outside config/real)")
+    bypassed = sorted({str(b) for r in ((end or {}).get("results") or []) if isinstance(r, dict)
+                       for b in (r.get("bypassed") or [])})
+    if "layer_timing" in bypassed:
+        undecidable.append("bypass:layer_timing (the layer's deadline was not watched)")
     lidar_bytes = Path(lidar_path).read_bytes()
     if hashlib.sha256(lidar_bytes).hexdigest() != (head.get("hashes") or {}).get("lidar"):
         undecidable.append("lidar:not_the_runs_file")
@@ -237,13 +253,19 @@ def check(run_path, lidar_path, *, arch: str = "arm64") -> dict:
     ticks = _ticks(rows)
     state = _state(rows, head.get("state_max_age_s"), end)
     gate = _gate(rows)
-    layer = _layer(rows, head, end)
+    layer = _layer(rows, head, end, gate["first_candidate_tick_ns"])
     binds, bind_why, sources = _binds(head, end, lidar_raw, arch)
     kind = _kind(head)
 
-    fail = []
-    if ticks["skipped"]:
+    fail, unknown = [], []
+    if ticks["skipped"] is None:
+        unknown.append("tick:no due_ns in the tick rows (a record from before the C14 check)")
+    elif ticks["skipped"]:
         fail.append(f"tick:{ticks['skipped']} skipped 50 Hz boundaries")
+    reason, closing = str((end or {}).get("reason")), (end or {}).get("closing")
+    if end is not None and (reason not in NORMAL_ENDS or closing != "confirmed" or end.get("device_lost")
+                            or "end_fields_error" in end):
+        fail.append(f"end:{reason} (closing {closing}) -- not a clean end of the run")
     if state["over"] is None:
         undecidable.append("state:no max age in the head")
     else:
@@ -268,17 +290,19 @@ def check(run_path, lidar_path, *, arch: str = "arm64") -> dict:
     if layer["promotion_policy_active"] is False:
         fail.append("layer:the no-return policy was off (head no_return disabled)")
 
-    # a record that cannot be read whole says nothing; a complete one that breaches a limit fails whatever its binds;
-    # one inside every limit passes only with all six binds told
+    # a record that cannot be read whole (or is no evidence: a rehearsal, an unwatched layer) says nothing; a complete
+    # one that breaches a limit fails whatever its binds and its tick schedule; one inside every limit passes only
+    # with the skips told and all six binds told
+    unknown += bind_why
     if undecidable:
-        verdict, why = "undecidable", undecidable + fail + bind_why
+        verdict, why = "undecidable", undecidable + fail + unknown
     elif fail:
-        verdict, why = "fail", fail + bind_why
+        verdict, why = "fail", fail + unknown
     else:
-        verdict, why = ("undecidable", bind_why) if bind_why else ("pass", [])
+        verdict, why = ("undecidable", unknown) if unknown else ("pass", [])
     out = {"verdict": verdict, "why": why, "kind": kind, "run": str(run_path),
            "ticks": ticks, "state": state, "gate": gate, "layer": layer, "binds": binds,
-           "scan_sources": sources}
+           "scan_sources": sources, "bypassed": bypassed, "end": {"reason": reason, "closing": closing}}
     # the tool's own summary for the lead and the user, not the YAML entry itself (that takes status: pass and an
     # evidence path in the repository)
     out["proposed_entry"] = {
@@ -301,13 +325,15 @@ def main(argv=None) -> int:
         a.json.parent.mkdir(parents=True, exist_ok=True)
         a.json.write_text(json.dumps(r, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({k: r[k] for k in ("verdict", "why", "kind")}, ensure_ascii=False))
-    print(f"ticks {r['ticks']['ticks']} skipped {r['ticks']['skipped']} interval {r['ticks']['interval']}")
+    print(f"ticks {r['ticks']['ticks']} skipped {r['ticks']['skipped']} late {r['ticks']['late']} "
+          f"interval {r['ticks']['interval']}")
     print(f"STATE age {r['state']['age']} over {r['state']['over']}")
     g = r["gate"]
     print(f"gate candidates {g['candidates']} over {g['over_budget']} after tick {g['after_tick']} "
           f"refusals {g['timing_refusals']}")
     print(f"layer recorded deadline events {r['layer']['recorded_deadline_events']} "
-          f"installs {r['layer']['installs']}")
+          f"(start-up {r['layer']['start_up_events']}) installs {r['layer']['installs']}")
+    print(f"end {r['end']['reason']} closing {r['end']['closing']} bypassed {r['bypassed']}")
     print(f"binds {json.dumps(r['binds'], ensure_ascii=False)}")
     return {"pass": EXIT_PASS, "fail": EXIT_FAIL}.get(r["verdict"], EXIT_UNDECIDABLE)
 

@@ -2328,7 +2328,8 @@ class RealRun:
                 row.update(odom=[round(float(v), 5) for v in loop.odom_pose],
                            rear=None if rear is None else [round(float(v), 5) for v in rear],
                            # the layer watchdog's stored first overdue evaluation (core s; the scan judge's 1 s start)
-                           overdue_since=getattr(self.layer, "_overdue_since", None))
+                           overdue_since=getattr(self.layer, "_overdue_since", None),
+                           due_ns=int(nxt))  # C14: the 50 Hz boundary this tick ran for (skips are told by it)
                 record.put(row)
                 self.permit_events(record)
                 self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)

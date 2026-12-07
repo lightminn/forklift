@@ -38,14 +38,20 @@ def head(lidar_path, **kw):
 
 
 def run_rows(lidar_path, *, n=600, gate_ms=3.0, state_lag_ms=5.0, late=None, extra=(), head_kw=None,
-             verdicts=None, installs=100, end=True, end_kw=None, taken=None):
+             verdicts=None, installs=100, end=True, end_kw=None, taken=None, due=True):
     """``n`` 50 Hz ticks, each with a STATE, one queued drive frame and its gate row before the tick row (the loop
     emits during the cycle, the tick row after it). ``late``: {tick index: interval ms} (a slow start);
-    ``verdicts``: {tick index: verdict}."""
+    ``verdicts``: {tick index: verdict}. Each tick carries the boundary it ran for as real_run schedules it (``nxt``
+    one period on, missed boundaries skipped after a tick that ended past it); ``due=False`` leaves it out."""
     rows = [head(lidar_path, **(head_kw or {}))]
     t = 1_000 * MS
+    nxt = t
     for k in range(n):
         if k:
+            nxt += TICK
+            after = t + 4 * MS  # the previous tick's end (elapsed 4 ms)
+            if after >= nxt:
+                nxt += ((after - nxt) // TICK + 1) * TICK
             t += int((late or {}).get(k, 20) * MS)
         rows.append({"t": "state", "rx_ns": t - int(state_lag_ms * MS), "boot": 1, "mode": "ARMED"})
         seq = k + 1
@@ -54,10 +60,11 @@ def run_rows(lidar_path, *, n=600, gate_ms=3.0, state_lag_ms=5.0, late=None, ext
         rows.append({"t": "gate", "seq": seq, "kind": "DRIVE", "continuing": False, "ns0": ns0, "ns": ns0 + 5 * MS,
                      "judged_ns": ns0 + 1 * MS, "verdict": (verdicts or {}).get(k, "pass")})
         rows.append({"t": "tick", "ns": t, "core_t": (t - 1_000 * MS) / 1e9,
-                     "interval_s": None if k == 0 else (late or {}).get(k, 20) / 1e3, "elapsed_s": 0.004})
+                     "interval_s": None if k == 0 else (late or {}).get(k, 20) / 1e3, "elapsed_s": 0.004,
+                     **({"due_ns": nxt} if due else {})})
     rows.extend(extra)
     if end:
-        rows.append({"t": "end", "reason": "deadline", "record_incomplete": None,
+        rows.append({"t": "end", "reason": "deadline", "closing": "confirmed", "record_incomplete": None,
                      "layer_counts": {"scans": 300, "installs": installs},
                      "scan_counts": {"delivered": 300, **(TAKEN if taken is None else taken)}, **(end_kw or {})})
     return rows
@@ -121,8 +128,11 @@ def test_the_policy_hash_is_the_preconditions_own_rule():
     ({"end_kw": {"reason": "link_lost"}}, "state"),
     ({"extra": [{"t": "cause", "ns": 1, "why": "measurement_stale", "where": "send"}]}, "state"),
     ({"verdicts": {10: "evidence_slow:alarm"}}, "gate"),
-    ({"extra": [{"t": "tick", "ns": 99_000 * MS, "interval_s": 0.02, "reason": "tick_slow", "branch": "wait"}]},
-     "gate"),
+    ({"extra": [{"t": "tick", "ns": 99_000 * MS, "due_ns": 99_000 * MS, "interval_s": 0.02, "reason": "tick_slow",
+                 "branch": "wait"}]}, "gate"),
+    ({"end_kw": {"reason": "source_fatal:scan"}}, "end"),       # a run the runner did not end cleanly
+    ({"end_kw": {"closing": "disarm_unconfirmed"}}, "end"),
+    ({"end_kw": {"end_fields_error": "results"}}, "end"),
     ({"head_kw": {"no_return": {"rule": "nr1-sector20-edge1-pad1-v1", "disabled": True}}}, "layer"),
 ])
 def test_one_breach_fails(tmp_path, change, why):
@@ -133,13 +143,14 @@ def test_one_breach_fails(tmp_path, change, why):
 
 @pytest.mark.parametrize("row", [
     {"t": "cause", "ns": 2_000 * MS, "why": "layer_latency_exceeded", "where": "emergency"},
-    {"t": "gate", "seq": 9_999, "kind": "DRIVE", "continuing": False, "ns0": 1, "ns": 2, "judged_ns": None,
-     "verdict": "layer_overdue:wait"},
-    {"t": "frame_queued", "seq": 9_998, "purpose": "hold", "decided_ns": 1, "why": "layer:layer_overdue"},
-    {"t": "tick", "ns": 99_000 * MS, "interval_s": 0.02, "elapsed_s": 0.004, "overdue_since": 98.0},
+    {"t": "gate", "seq": 9_999, "kind": "DRIVE", "continuing": False, "ns0": 2_000 * MS, "ns": 2_001 * MS,
+     "judged_ns": None, "verdict": "layer_overdue:wait"},
+    {"t": "frame_queued", "seq": 9_998, "purpose": "hold", "decided_ns": 2_000 * MS, "why": "layer:layer_overdue"},
+    {"t": "tick", "ns": 99_000 * MS, "due_ns": 99_000 * MS, "interval_s": 0.02, "elapsed_s": 0.004,
+     "overdue_since": 98.0},
     {"t": "cause", "ns": 2_000 * MS, "why": "layer_worker_dead", "where": "emergency"},
 ])
-def test_a_layer_deadline_event_anywhere_fails(tmp_path, row):
+def test_a_layer_deadline_event_in_the_judged_window_fails(tmp_path, row):
     lp, _raw = lidar_file(tmp_path)
     r = judge(tmp_path, run_rows(lp, extra=[row]), lp)
     assert r["verdict"] == "fail" and any(w.startswith("layer") for w in r["why"]), r["why"]
@@ -192,7 +203,7 @@ def test_a_reused_seq_queued_as_a_hold_is_not_a_candidate(tmp_path):
     extra = [{"t": "frame_queued", "seq": 1, "purpose": "hold", "decided_ns": 1},
              {"t": "gate", "seq": 1, "kind": "DRIVE", "continuing": False, "ns0": 1, "ns": 2, "judged_ns": 2,
               "verdict": "pass"},
-             {"t": "tick", "ns": 99_000 * MS, "interval_s": 0.02, "elapsed_s": 0.004}]
+             {"t": "tick", "ns": 99_000 * MS, "due_ns": 99_000 * MS, "interval_s": 0.02, "elapsed_s": 0.004}]
     r = judge(tmp_path, run_rows(lp, extra=extra), lp)
     assert r["gate"]["candidates"] == 600
 
@@ -235,3 +246,45 @@ def test_the_cli_exit_codes(tmp_path, capsys):
     assert chk.main([str(p), "--lidar", str(lp)]) == 1
     p.write_text("".join(json.dumps(r) + "\n" for r in run_rows(lp, end=False)), encoding="utf-8")
     assert chk.main([str(tmp_path), "--lidar", str(lp)]) == 2  # a run folder is read as its run.jsonl
+
+
+def test_a_skip_is_told_by_the_runners_boundary_and_a_record_without_it_cannot_tell(tmp_path):
+    lp, _raw = lidar_file(tmp_path)
+    r = judge(tmp_path, run_rows(lp, late={300: 45}), lp)  # woke 25 ms late, ended past the next boundary
+    assert r["ticks"]["skipped"] == 1 and r["ticks"]["late"]["max_ms"] == pytest.approx(25.0), r["ticks"]
+    r = judge(tmp_path, run_rows(lp, late={300: 35}), lp)  # late but back before the next boundary: none skipped
+    assert r["verdict"] == "pass" and r["ticks"]["skipped"] == 0, r["why"]
+    r = judge(tmp_path, run_rows(lp, due=False), lp)
+    assert r["verdict"] == "undecidable" and r["ticks"]["skipped"] is None
+    assert any(w.startswith("tick:no due_ns") for w in r["why"]), r["why"]
+    r = judge(tmp_path, run_rows(lp, due=False, gate_ms=26.0), lp)  # a breach still fails without the schedule
+    assert r["verdict"] == "fail", r["why"]
+
+
+@pytest.mark.parametrize("head_kw, end_kw, why", [
+    ({"not_for_judgement": True}, {}, "rehearsal"),           # a config outside config/real (real_run head)
+    ({"synthetic_inputs": True}, {}, "rehearsal"),
+    ({}, {"results": [{"outcome": "done", "bypassed": ["layer_timing"]}]}, "bypass:layer_timing"),
+])
+def test_a_record_that_is_no_evidence_is_undecidable_even_with_a_breach(tmp_path, head_kw, end_kw, why):
+    lp, _raw = lidar_file(tmp_path)
+    r = judge(tmp_path, run_rows(lp, head_kw=head_kw, end_kw=end_kw, gate_ms=26.0), lp)
+    assert r["verdict"] == "undecidable" and any(w.startswith(why) for w in r["why"]), r["why"]
+
+
+def test_layer_events_before_the_first_candidate_are_the_start_up_and_reported_apart(tmp_path):
+    lp, _raw = lidar_file(tmp_path)
+    early = {"t": "cause", "ns": 500 * MS, "why": "layer_overdue", "where": "send"}  # before the 1000 ms first tick
+    rows = run_rows(lp)
+    rows.insert(1, early)
+    r = judge(tmp_path, rows, lp)
+    assert r["verdict"] == "pass", r["why"]
+    assert r["layer"]["start_up_events"] == 1 and r["layer"]["recorded_deadline_events"] == 0
+    assert r["layer"]["window_start_ns"] == 1_000 * MS
+
+
+def test_a_row_after_the_end_leaves_the_record_unread(tmp_path):
+    lp, _raw = lidar_file(tmp_path)
+    rows = run_rows(lp) + [{"t": "state", "rx_ns": 99_000 * MS}]
+    r = judge(tmp_path, rows, lp)
+    assert r["verdict"] == "undecidable" and any(w.startswith("no_end_row") for w in r["why"]), r["why"]

@@ -100,6 +100,19 @@ def test_a_record_from_another_day_confirms_its_start_and_ends_on_its_own_eof(mc
         assert rep["scan"].get("replay_mismatch", 0) == 0 and rep["imu"] is not None
         confirmed = [e for e in end["reloc_events"] if e["event"] == "confirmed"]
         assert confirmed and end["f1_block"] is None
+        # C14 (docs/plans/2026-12-07-c14-jetson-load-check.md 2): every main tick carries its boundary, the replayed
+        # scans the layer took are counted by image and range format in the end row, and the check reads the record
+        # as a replay HIL run -- a rehearsal here (synthetic fixture), so no verdict
+        ticks = [r for r in rows if r.get("t") == "tick" and r.get("branch") != "closing"]
+        assert ticks and all(isinstance(r.get("due_ns"), int) for r in ticks)
+        taken = {k: v for k, v in end["scan_counts"].items() if k.startswith("taken_source:")}
+        assert taken and sum(taken.values()) == end["scan_counts"]["delivered"], end["scan_counts"]
+        sys.path.insert(0, str(REPO / "tools"))
+        import jetson_load_check as chk
+
+        c14 = chk.check(run.out / "run.jsonl", inp.lidar, arch="amd64")
+        assert c14["kind"] == "replay_hil" and c14["ticks"]["skipped"] is not None
+        assert c14["verdict"] == "undecidable" and any(w.startswith("rehearsal") for w in c14["why"]), c14["why"]
 
 
 def test_a_stopped_declaration_whose_seed_runs_to_ready_then_a_confirmation_blocks_f1(mcu_model, tmp_path):

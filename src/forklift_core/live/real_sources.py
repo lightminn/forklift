@@ -265,7 +265,6 @@ class RealScanSource:
                 self._tell((self.feed.generation, self._producer))
                 continue
             self._any_taken = True
-            self.counts[taken_source_key(scan)] += 1  # C14: the image and range format that ran (end scan_counts)
             items.append(("scan", scan, layer))
         if not items and not self._gap_open and self._last_rx is not None and now - self._last_rx > SCAN_GAP_NS:
             self._open_gap(items)  # a quiet call past the gap
@@ -286,6 +285,7 @@ class RealScanSource:
                 self._ready.append(layer)
                 self._pending[id(layer)] = scan
                 self.counts["delivered"] += 1
+                self.counts[taken_source_key(scan)] += 1  # C14: the image and range format delivered (end scan_counts)
                 self.last_delivered_s = float(layer.last_s)
 
 
