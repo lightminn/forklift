@@ -97,9 +97,9 @@
 - 2.0 m 의 'B 오인'은 다른 물체가 아니다. 같은 팔레트를 7–9 cm 멀게 읽은 접근 등록이다(x 2.09–2.10 대 2.00–2.02). 6 cm 기준을 넘어 오인으로 셌다. 2.0 m 는 보고만 한다.
 - 30 cm 면·벽에서는 등록 가능 B 와 삽입 C 가 모두 0 이다.
 
-노트북 장면(2026-12-07, 렌즈 0.14 m, 0.74 m, 848, 총괄 촬영; ROI 는 이 판정에서 그림, 원본 기록에는 없음): 독립 C 16 창 모두 `c_result` 지만 막힌 구성원(10–11)이 있어 `c_gate` 가 삽입을 거부한다. 같은 장면의 개구 진단(`diag_open.py`)은 개구마다 관통 화소 180–470·막힘 몫 0.03–0.09 로, 0.27 m 기록의 관통 0 과 달리 시선이 포켓 안까지 들어간다. B 관통 판정은 날 자리 칸의 깊이 결손(`lane_unobserved`) 때문에 여전히 실패한다. 이 장면의 B 표 'B 오인 21' 은 손으로 그린 ROI 의 기준 y(0.155)가 틀린 탓이다. 영상의 팔레트 가운데 열에서 구한 y(0.080)는 맞춤 y(0.082–0.086)와 같다.
+노트북 장면(2026-12-07, 렌즈 0.14 m, 0.74 m, 848, 총괄 촬영; ROI 는 이 판정에서 그림, 원본 기록에는 없음): 독립 C 16 창 모두 `c_result` 지만 막힌 구성원(10–14)이 있어 `c_gate` 가 삽입을 거부한다. 같은 장면의 개구 진단(`diag_open.py`)은 개구마다 관통 화소 180–470·막힘 몫 0.03–0.09 로, 0.27 m 기록의 관통 0 과 달리 시선이 포켓 안까지 들어간다. B 관통 판정은 날 자리 칸의 깊이 결손(`lane_unobserved`) 때문에 여전히 실패한다. 이 장면의 B 표 'B 오인 21' 은 손으로 그린 ROI 의 기준 y(0.155)가 틀린 탓이다. 영상의 팔레트 가운데 열에서 구한 y(0.080)는 맞춤 y(0.082–0.086)와 같다.
 
-실행 조건과 결과(Codex 5 회차 P2): 실행 트리는 origin/main ad91a8c8 에 측정 브랜치 `data/bundled-measurements-1207`(b1331951, 측정 파서 `tools/bundled_spec.py` 변경 포함 — 측정 YAML 만으로는 main 의 로더가 읽지 못함), `feat/capture-cells-bc`(399d30de), `feat/camera-mount-lower-stop`(a635385f)을 합친 63fbd4d3 위에 이 브랜치의 변경을 얹은 것이다. 결과 JSON 은 `docs/validation/assets/2026-12-07-real-d435i-bundled-offline/decision_offline_1016.json.xz`·`decision_offline_laptop.json.xz` 로 보관했다(각 JSON 의 `meta` 에 측정 파일 경로·sha256·spec 값·임시 항목·매개변수). 측정 브랜치가 main 에 들어간 뒤에는 main 에서 그대로 재현된다.
+실행 조건과 결과(Codex 5 회차 P2): 실행 트리는 origin/main ad91a8c8 에 측정 브랜치 `data/bundled-measurements-1207`(b1331951, 측정 파서 `tools/bundled_spec.py` 변경 포함 — 측정 YAML 만으로는 main 의 로더가 읽지 못함), `feat/capture-cells-bc`(399d30de), `feat/camera-mount-lower-stop`(a635385f)을 합친 63fbd4d3 위에 이 브랜치의 변경을 얹은 것이다. 결과 JSON 은 `docs/validation/assets/2026-12-07-real-d435i-bundled-offline/decision_offline_1016.json.xz`·`decision_offline_laptop.json.xz` 로 보관했다(각 JSON 의 `meta` 에 측정 파일 경로·sha256·spec 값·임시 항목·매개변수). 측정 파서가 들어간 main 과 이 브랜치를 합친 794a7ac5 에서 재현되고, 이 브랜치가 머지된 뒤에는 main 에서 재현된다(Codex 6 회차 P3).
 
 ```bash
 # ws1, 6 CPU, 8G, 약 20 분 (잡 25813)
