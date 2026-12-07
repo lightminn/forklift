@@ -57,7 +57,7 @@ Conditions from the lead:
    - The state message carries `pose`.
    - Without a permit (no lidar, unmeasured mount, `--synthetic-permit`), the welcome and the state message stay as
      before.
-   - The worker starts with the server and stops first at release.
+   - The worker starts with the server and stops after the release (DISARM).
 6. **Browser changes.**
    - `frame()` schedules the next frame before anything else.
    - The map draw runs inside `safeCall`. A throw sets `m.mapOff`, logs one line and skips only the map; the teleop
@@ -73,7 +73,7 @@ Conditions from the lead:
 |---|---|
 | `tests/unit/tools/test_teleop_console_media.py` | Laser pose and stamp; non-uniform angles; 1 Hz transposed grid with its generation; layer restart; silent-LiDAR expiry; an exception turns the display off once; `offer` never waits on the store lock; worker start and stop; `media_head`; `MediaStore.drop`; the welcome with and without a scan permit. |
 | `tests/unit/console/test_gridimage.py` | Node runs `console/web/test/gridimage.test.mjs`: pixel per cell, flipped rows, cache per grid and colours, `safeCall`. Source check: `frame()` schedules itself first and guards the map. |
-| `tests/integration/test_teleop_bridge.py` | MCU model plus `CastFeed` with the worker running. The armed truck drives. Scan and grid reach the store in `"odom"`, the grid version is the permit generation, and the state pose is `"odom"`. The cycle's own share (offer plus event drain) has p99 under 1 ms. |
+| `tests/integration/test_teleop_bridge.py` | MCU model plus `CastFeed` with the worker running. The armed truck drives. Scan and grid reach the store in `"odom"`, the grid version is the permit generation, and the state pose is `"odom"`. The cycle's own share (offer plus event drain) stays under 5 ms on every armed cycle (at least 50 of them). |
 | After merge, on the Jetson | `--device pty` with the real A2M12 socket; screenshot of the console map (lead). |
 
 ## Self-review (Codex plan reviews r1 and r2)
@@ -88,7 +88,10 @@ The criterion is: P1 or P2 only for points that change the truck's behaviour or 
 | r2 P2-1 | `Event.set()` on the control thread can wait on the worker's lock. | The cycle only replaces the slot. The worker polls on its own period. |
 | r2 P2-2 | A slow draw still delays the next send on the same browser thread. | The per-frame grid walk is replaced by one `drawImage` of the cached image. The scan stays at no more than 1 800 points a frame, as on Isaac. |
 | r2 P2-3 | Drop does not clear the browser's copy; DEGRADE hold; `shown_scan` across layers. | Withdrawn grid, send-time age, a 3 s grid expiry, `shown_scan` carrying its generation and cleared on a new layer, and no pose during a hold. |
-| r2 P2-4 | The harness writes `frame_written` at the cycle's `now_ns` and has `loop_slow` off, so it cannot see a delayed send. | The cycle's added work is now a slot assignment and a queue drain. The integration test bounds that share directly (p99 under 1 ms). The real-time send interval is left to the Jetson `--device pty` check. Under the 2026-12-07 criterion the harness change is a test addition (P3). |
+| r2 P2-4 | The harness writes `frame_written` at the cycle's `now_ns` and has `loop_slow` off, so it cannot see a delayed send. | The cycle's added work is now a slot assignment and a queue drain. The integration test bounds that share directly (now its maximum, see r3). The real-time send interval is left to the Jetson `--device pty` check. Under the 2026-12-07 criterion the harness change is a test addition (P3). |
+| impl r3 P2-1 | A p99 hides the few long cycles that `loop_slow` stops the truck on. | The integration test times the armed drive only and bounds the maximum of every cycle's share (under 5 ms). |
+| impl r3 P2-2 | The `offer` test held the store's lock on the same thread, so it could not show a wait. | The cycle runs in its own thread while another thread holds the lock, with the inputs built beforehand. |
+| impl r3 P3 | Stopping the worker before the DISARM lets a stuck worker's join delay the stop. | The worker now stops after the release (DISARM). Not handled: grid pixels can be skipped when zoomed far out, and a failing store write leaves the last grid shown. |
 
 ## Out of scope
 
