@@ -4613,16 +4613,19 @@ class RealLoop:
             # refusal bundle 1 (plan 2.4): past the deadline, after the layer's own ends and the plan watches above
             # (Codex impl rounds 1-2 P2) -- an independent latch (the tick head judged STOP, DISARM and the authority)
             # names the end first; else the run ends on the SLAM link, once (the first fatal cause wins)
-            if self._emergency_pending() or not self._lease_valid(int(self.clock())):
-                # Codex impl round 3 P2-2: a STOP or DISARM queued since the tick's batch, or the lease run out, is
-                # judged first -- the wait (output closed) goes on and the next tick's head takes it
-                pass
-            else:
-                why_ = self._ready(now_ns, "drive")
-                self._stale_wait_drop(now_ns, "deadline")
-                if why_ is None or not ra.latches(why_):
-                    self.mark_fatal(real_slam_end.STALE_TIMEOUT)
-                    why_ = f"source_fatal:{self.fatal_source}"
+            why_ = self._ready(now_ns, "drive")
+            # Codex impl rounds 3-4 P2: decided as the send boundary decides a write -- under the channels' lock, only
+            # with no emergency event (a STOP, a DISARM, a connection change) since this tick's batch and the lease
+            # still valid; otherwise the wait (output closed) goes on and the next tick's head takes the event
+            decided_ = False
+            with self.channels.lock:
+                if self.channels.emergency_serial == self.serial and self._lease_valid(int(self.clock())):
+                    decided_ = True
+                    self._stale_wait_drop(now_ns, "deadline")
+                    if why_ is None or not ra.latches(why_):
+                        self.mark_fatal(real_slam_end.STALE_TIMEOUT)
+                        why_ = f"source_fatal:{self.fatal_source}"
+            if decided_:
                 rec.branch, rec.reason = "emergency", why_
                 self._emergency(now_ns, why_)
                 return
@@ -5265,8 +5268,10 @@ class RealLoop:
     def _stale_wait_drop(self, now_ns: int, why: str) -> None:
         w, self._stale_wait = self._stale_wait, None
         if w is not None:
-            self._stale_tick_ns = getattr(self, "_tick_ns", None)  # Codex impl round 3 P2-1
-            self._emit({"t": "slam_stale_wait", "event": "end", "why": str(why), "ns": int(now_ns), **w})
+            self._stale_tick_ns = getattr(self, "_tick_ns", None)  # Codex impl round 3 P2-1: the collection reads it
+            # the end row at the instant it ended (round 4 P3: a wait begun at a write boundary began after the tick)
+            end_ns = max(int(now_ns), int(self.clock()))
+            self._emit({"t": "slam_stale_wait", "event": "end", "why": str(why), "ns": end_ns, **w})
 
     def _stale_wait_head(self, now_ns: int) -> bool:
         """At the tick head: a timer whose mission ended, whose epoch changed or whose authority went (STOP, DISARM,
@@ -5334,7 +5339,7 @@ class RealLoop:
             disarmed = None
         try:
             sf = core.cargo.safety_fields()
-            fork, loaded = sf["fork_in_pocket"]["value"], sf["load"]["loaded"]  # as they are: handoff_ok asks `is False`
+            fork, loaded = sf["fork_in_pocket"]["value"], sf["load"]["loaded"]  # as they are: handoff asks `is False`
         except Exception:  # noqa: BLE001
             fork = loaded = None
         ir = self._insert_record

@@ -318,3 +318,44 @@ def test_the_closing_ends_the_waits_record():
     r.loop.begin_closing(r.now, "signal")
     rows = [(e["event"], e.get("why")) for e in seen if e.get("t") == "slam_stale_wait"]
     assert rows[-1] == ("end", "closing:signal") and r.loop._stale_wait is None  # noqa: SLF001
+
+
+# --- Codex impl round 4 ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("event", ["disconnect", "stop_during_readiness"])
+def test_an_authority_change_up_to_the_decision_defers_the_slam_timeout(event):
+    """P2: a connection change in the expiry tick's SLAM read, or a STOP while its last readiness is read, is taken
+    before the SLAM end (the decision under the channels' lock, as a write)."""
+    r = driving()
+    w = silence(r)
+    _to_expiry(r, w)
+    if event == "disconnect":
+        plain = r.slam.replies
+        r.slam.replies = lambda now_ns: (r.channels.disconnect("c1", "op"), plain(now_ns))[1]
+    else:
+        plain = r.loop._ready  # noqa: SLF001
+
+        def ready(*a, **k):
+            if r.loop._stale_wait is not None and r.now >= w["deadline_ns"]:  # noqa: SLF001
+                r.say("stop")
+            return plain(*a, **k)
+        r.loop._ready = ready  # noqa: SLF001
+    rec = r.tick()
+    if event == "disconnect":
+        r.slam.replies = plain
+    else:
+        r.loop._ready = plain  # noqa: SLF001
+    assert rec.reason != "source_fatal:slam_stale_timeout" and r.loop.fatal_source is None, rec
+    r.tick(3)
+    assert r.loop.fatal_source is None
+
+
+def test_the_end_row_is_never_before_the_start_row():
+    """P3: the end row at the instant it ended."""
+    r = driving()
+    seen = []
+    r.loop.events = seen.append
+    silence(r)
+    r.loop.begin_closing(r.now - 5 * MS, "signal")  # an end instant handed in earlier than the clock
+    start = next(e for e in seen if e.get("t") == "slam_stale_wait" and e["event"] == "start")
+    end = [e for e in seen if e.get("t") == "slam_stale_wait" and e["event"] == "end"][-1]
+    assert end["ns"] >= start["ns"]
