@@ -598,7 +598,42 @@ FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds 
 
 # the lift's KTH at a non-zero raw angle at its zero (the firmware's zero offset moves with it): at raw 0 every frame
 # reads 0x0000 and the multi-turn count is never trusted, so row 4b's gate would have no usable STATE
+# The model ticks on this host's wall clock: a host stall longer than the lift counter's 3 ms gap (vehicle.yaml lift
+# gap_us) loses the multi-turn count and raises the epoch, which voids a row 4b approval bound to the epoch -- a
+# loaded test host, not the MCU's 1 kHz tick. The operating e2e gives the model a 0.5 s test gap (and a speed
+# bound the core accepts with it, still 3x the plant's lift).
 LIFT_COUNTED = ("--kth-start-raw", "0,1000")
+LIFT_STALL_PROOF = ("--lift-turns", "2:500000")  # 2 counts/ms x 0.5 s: the core's 1536-count bound
+
+
+def _lift_epoch_after_stalls(model, *args) -> tuple[int, int]:
+    """The model's lift epoch before and after three 10 ms SIGSTOP stalls (the count must be trusted first)."""
+    from test_mcu_host_pty import Bench  # noqa: PLC0415
+
+    from forklift_core.mcu_link.messages import LiftStatus  # noqa: PLC0415
+
+    b = Bench(Path(model), "--hil-plant", "0", *LIFT_COUNTED, *args)
+    try:
+        assert b.run_until(lambda: b.state() is not None
+                           and b.state().lift_status & int(LiftStatus.COUNT_VALID), timeout_s=5.0), b.state()
+        before = int(b.state().lift_epoch)
+        for _ in range(3):
+            b.proc.send_signal(signal.SIGSTOP)
+            time.sleep(0.010)
+            b.proc.send_signal(signal.SIGCONT)
+            b.run_until(lambda: False, timeout_s=0.3)
+        s = b.state()
+        assert s.lift_status & int(LiftStatus.COUNT_VALID), s
+        return before, int(s.lift_epoch)
+    finally:
+        b.close()
+
+
+def test_a_host_stall_loses_the_model_lift_count_unless_given_the_test_gap(mcu_model):
+    before, after = _lift_epoch_after_stalls(mcu_model)
+    assert after > before  # the board's own 3 ms gap: each stall is a loss
+    before, after = _lift_epoch_after_stalls(mcu_model, *LIFT_STALL_PROOF)
+    assert after == before
 
 
 def _board_lift_identity(model) -> dict:
@@ -609,7 +644,7 @@ def _board_lift_identity(model) -> dict:
 
     from forklift_core.mcu_link.messages import LiftStatus  # noqa: PLC0415
 
-    b = Bench(Path(model), "--hil-plant", "0", *LIFT_COUNTED)
+    b = Bench(Path(model), "--hil-plant", "0", *LIFT_COUNTED, *LIFT_STALL_PROOF)
     try:
         assert b.run_until(lambda: b.state() is not None
                            and b.state().lift_status & int(LiftStatus.COUNT_VALID), timeout_s=5.0), b.state()
@@ -657,7 +692,7 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     state = tmp_path / "state"
     _closed_record(state)  # the vehicle's record closed: the opening claims it and the insert opens and closes its own
     with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",),
-                   recovery_state=state, model_args=LIFT_COUNTED) as run:
+                   recovery_state=state, model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         answered, seen = [], set()
