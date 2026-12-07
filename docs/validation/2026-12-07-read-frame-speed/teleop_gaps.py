@@ -16,8 +16,10 @@ own clock. A gap belongs to a phase only when both of its ends are in it; one th
 between phases is counted under ``spans``. Per phase: gaps over ``--limit-ms`` (default 40) and the largest. The
 event counts are found on the whole series first and then given the phase of the gap that completes them: the most
 over the limit in any sliding 1 s (the teleop check), runs of 3 gaps over 30 ms and single gaps over 60 ms (the
-autonomy loop's stop shapes). The footer's ``dropped`` / ``write_errors`` are printed; with no footer (the console
-not closed) the record's completeness is unknown and a missing row would show as a long gap or hide one.
+autonomy loop's stop shapes); gaps outside every phase still carry the run and the window. The footer's ``dropped``
+/ ``write_errors`` / ``paused`` are printed; with no footer (the console not closed) the record's completeness is
+unknown and a missing row would show as a long gap or hide one. A phase whose cycle rows do not reach both of its
+ends (within 1 s), or that holds a ``record_paused`` row, is marked ``partial``: judge it on another record.
 """
 import argparse
 import json
@@ -41,7 +43,8 @@ def _phase(text):
 def _tables(series, names, limit):
     """series: [(end wall time, gap ms, phase)] in order, phase a name or "spans". Per phase: counts of its own gaps,
     and the event counts found on the whole series, each given the phase of the gap that completes it."""
-    out = {n: {"n": 0, "over": 0, "max": 0.0, "per_s": 0, "runs3_30": 0, "over60": 0, "first": []} for n in names}
+    out = {n: {"n": 0, "over": 0, "max": 0.0, "per_s": 0, "runs3_30": 0, "over60": 0, "first": []}
+           for n in list(names) + ["outside"]}
     over_t = []
     lo = run = 0
     for t, g, n in series:
@@ -84,6 +87,8 @@ def main(argv=None) -> int:
     series = {"start": [], "now": []}
     prev = {"start": None, "now": None}
     start_wall = start_mono = footer = None
+    paused_at = []
+    seen = {}  # phase -> [first, last] cycle start time inside it
     with open(a.record) as f:
         for line in f:
             r = json.loads(line)
@@ -92,23 +97,34 @@ def main(argv=None) -> int:
                 continue
             if r.get("t") == "footer":
                 footer = r
+            if r.get("t") == "record_paused" and r.get("host_ns") is not None:
+                paused_at.append(start_wall + (int(r["host_ns"]) - start_mono) / 1e9)
             if "t" in r or "cycle_start_ns" not in r:
                 continue
             for key, field in (("start", "cycle_start_ns"), ("now", "now_ns")):
                 if r.get(field) is None:
                     continue
                 ns = int(r[field])
+                t = start_wall + (ns - start_mono) / 1e9
+                if key == "start" and which(t) is not None:
+                    se = seen.setdefault(which(t), [t, t])
+                    se[1] = t
                 if prev[key] is not None:
-                    t0 = start_wall + (prev[key] - start_mono) / 1e9
-                    t = start_wall + (ns - start_mono) / 1e9
-                    n0, n1 = which(t0), which(t)
-                    if n0 is not None or n1 is not None:
-                        series[key].append((t, (ns - prev[key]) / 1e6, n1 if n0 == n1 else "spans"))
+                    n0, n1 = which(start_wall + (prev[key] - start_mono) / 1e9), which(t)
+                    label = "spans" if n0 != n1 else (n1 or "outside")
+                    series[key].append((t, (ns - prev[key]) / 1e6, label))
                 prev[key] = ns
     if footer is None:
         print("record: no footer (console not closed): completeness unknown")
     else:
-        print(f"record: footer dropped {footer.get('dropped')} write_errors {footer.get('write_errors')}")
+        print(f"record: footer dropped {footer.get('dropped')} write_errors {footer.get('write_errors')} "
+              f"paused {footer.get('paused')}")
+    for n, st, en in phases:
+        se = seen.get(n)
+        paused = [t for t in paused_at if st <= t < en]  # one before the phase leaves it without rows (caught above)
+        if se is None or se[0] - st > 1.0 or en - se[1] > 1.0 or paused:
+            have = "no rows" if se is None else f"rows {se[0] - st:+.1f} s .. {se[1] - en:+.1f} s of its ends"
+            print(f"record: phase {n} partial ({have}{', record paused' if paused else ''})")
     for label in ("start", "now"):
         table = _tables(series[label], names, a.limit_ms)
         for n in names:
