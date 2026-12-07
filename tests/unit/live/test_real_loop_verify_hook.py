@@ -281,6 +281,28 @@ def test_a_run_deadline_passing_during_verify_is_the_deadline_alarm():
     assert any(e["verdict"] == "run_deadline:alarm" for e in gates(seen))
 
 
+def test_a_deadline_first_found_at_the_send_boundary_withholds_the_teleop_handoff():
+    """#23 C3 (Codex plan r3-r5): the send boundary's deadline latches; the latch time is kept, and the end snapshot the
+    run takes at its next stop_reason marks the mission latched -- the console then offers the field recovery."""
+    v = Verify()
+    r, own, seen = rig_with(v, which=moving_frame)
+    driving(r)
+    assert r.permit.last_latch_ns is None
+
+    def deadline():
+        r.loop.operating = True
+        r.loop.run_deadline_ns = r.now
+
+    v.side = deadline
+    run_until(r, lambda rec: r.permit.state == ra.LATCHED, limit=20)
+    assert r.permit.last_latch_ns is not None
+    mid = r.core.commands.mission_id
+    r.loop.note_end("deadline", r.now + 20 * MS)
+    snap = r.loop.end_snapshot
+    assert snap["cause"] == "deadline"
+    assert mid is not None and snap["latched_in_mission"] is True, (mid, snap)
+
+
 def test_the_transport_is_handed_the_instant_read_after_verify():
     v = Verify()
     r, own, seen = rig_with(v, which=moving_frame)
