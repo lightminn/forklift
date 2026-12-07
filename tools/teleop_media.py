@@ -9,7 +9,15 @@ the console's ``MediaStore``.
 Display only: a failure in packing turns this display off for the session -- the grid withdrawn, the scan dropped, one
 ``display_off`` event for the bridge's note and record -- and the drive never sees it. A layer restart (odometry break)
 withdraws the old grid and drops the old scan; a scan older than 1 s is dropped and a grid with no scan placed for 3 s
-is withdrawn, so nothing stale stays on the page."""
+is withdrawn, so nothing stale stays on the page.
+
+Teleop console (c) (plan 2026-12-07-teleop-console-site-map): with a survey map attached (``attach_site``, from the
+loader thread) the worker places the truck on it by start-referenced odometry -- ``map_from_odom = rear_from_base(start,
+rear offset) o inverse(anchor)``, the anchor being the permit's first history pose -- for as long as the permit's
+history never restarts and no hold starts. One view at a time: ``view = (frame, source, gen, map_from_odom)``,
+published whole by the worker; in the map view the scan is placed in ``"map"`` and the local grid (``odom``, rotated
+against the map) is withdrawn ``map_view``; every scan and grid head carries the ``view_gen`` it was placed under, and
+the page draws only those of the state's ``view.gen``. A failure of the map placement turns only the site map off."""
 
 from __future__ import annotations
 
@@ -22,6 +30,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from console.live.server import grid_item, scan_item
+from forklift_core.localization.slam_pose import compose, invert
+from forklift_core.localization.start_reloc import rear_from_base
 
 FRAME = "odom"  # the scan permit's odometry frame: state.pose, the scan and the grid all in it (profile.frameAgreement)
 SCAN_STALE_S = 1.0
@@ -36,11 +46,29 @@ class Offer:
     snapshot: object | None  # the layer's snapshot (.state x by y, .resolution_m, .origin_x_m, .origin_y_m)
     generation: int
     now_ns: int
+    # teleop console (c): the permit's placement inputs (ScanPermit.anchor / anchor_restarts / restarts / hold)
+    anchor: tuple | None = None
+    anchor_restarts: int | None = None
+    restarts: int = 0
+    hold: bool = False
+    anchor_frozen: bool = False  # the truck has been armed: the anchor no longer follows a restart
+
+
+ODOM_VIEW = ("odom", "odom", 0, None, None)
 
 
 class ConsoleMedia:
     def __init__(self, store, *, epoch: int, mount, range_max_m: float) -> None:
         self.store, self.epoch = store, int(epoch)
+        self.rear_offset_m: float | None = None  # set with the site, in the loader thread
+        self._site = None  # the session's SiteMap (tools/teleop_site_map), set once by the loader thread
+        self.site_off: str | None = None
+        # (frame, source, gen, map_from_odom, the permit's restarts it holds for): replaced whole by the worker only
+        self.view: tuple = ODOM_VIEW
+        self._place: tuple | None = None
+        self._place_restarts: int | None = None
+        self._place_ended: str | None = None
+        self._dead_gen: int | None = None  # the control thread's own latch: that map view's placement is over
         self.mount = tuple(float(v) for v in mount)
         self.range_max_m = float(range_max_m)
         self._slot: Offer | None = None
@@ -60,6 +88,37 @@ class ConsoleMedia:
     def offer(self, offer: Offer) -> None:
         """The cycle's one call: replaces the slot (the latest wins), nothing else."""
         self._slot = offer
+
+    def placed_pose(self, pose: dict | None, restarts: int = 0, hold: bool = False) -> tuple:
+        """``(pose, view)`` for the state message, both from one read of the published view: the permit's ``odom``
+        pose as it is, or composed into ``"map"`` in the map view (three multiplications, no lock). The permit's own
+        ``restarts`` / ``hold`` of this cycle are checked here too, so a pose after a history restart is never sent on
+        the old placement while the worker has not seen it yet -- or never will, once its display is off (Codex impl
+        r1 P2-2): that view is over for good (latched), and the state says the odom view the worker switches to."""
+        frame, source, gen, place, place_restarts = self.view
+        if place is not None and (gen == self._dead_gen or restarts != place_restarts or hold):
+            self._dead_gen = gen
+            return (None if pose is None else dict(pose, source="odom")), {"frame": "odom", "source": "odom",
+                                                                            "gen": gen + 1}
+        view = {"frame": frame, "source": source, "gen": gen}
+        if pose is None or place is None:
+            return (None if pose is None else dict(pose, source=source)), view
+        x, y, yaw = compose(place, (pose["x_m"], pose["y_m"], pose["yaw_rad"]))
+        return dict(pose, x_m=x, y_m=y, yaw_rad=yaw, frame="map", source=source), view
+
+    def site_declaration(self) -> dict | None:
+        site = self._site
+        return None if site is None or self.site_off is not None else site.declaration()
+
+    # ---------------------------------------------------------------- the loader thread
+    def attach_site(self, site, rear_offset_m: float) -> None:
+        """The loader thread's one call: the rear offset (read there from the chassis, never on the start path; Codex
+        impl r1 P2-1), then the map."""
+        offset = float(rear_offset_m)
+        if not math.isfinite(offset):
+            raise ValueError("the site map placement needs a finite rear offset")
+        self.rear_offset_m = offset
+        self._site = site
 
     def take_events(self) -> list:
         out = []
@@ -103,6 +162,11 @@ class ConsoleMedia:
             self._clear("layer_restart")
             self._scan_t, self._grid_ns = None, None
         self._gen = o.generation
+        if self._site is not None and self.site_off is None:
+            try:
+                self._update_view(o)
+            except Exception as exc:  # noqa: BLE001 -- only the site map goes off; the scan and grid stay
+                self._site_turn_off(f"{type(exc).__name__}: {exc}")
         sc = o.scan if o.scan is not None and o.scan[4] == o.generation else None
         if sc is not None and sc[0] != self._scan_t:
             self._scan_t = sc[0]
@@ -111,10 +175,51 @@ class ConsoleMedia:
         if self._scan_shown and (placed_ns is None or now_ns - placed_ns > SCAN_STALE_S * 1e9):
             self.store.drop("scan")
             self._scan_shown = False
-        if placed_ns is None or now_ns - placed_ns > GRID_STALE_S * 1e9:
+        if self.view[0] == "map":
+            self._withdraw("map_view")  # the local grid is odom, rotated against the map: not drawn in the map view
+        elif placed_ns is None or now_ns - placed_ns > GRID_STALE_S * 1e9:
             self._withdraw("no_recent_scan")
         elif o.snapshot is not None and (self._grid_ns is None or now_ns - self._grid_ns >= GRID_PERIOD_S * 1e9):
             self._put_grid(o.snapshot, o.generation, now_ns)
+
+    # ---------------------------------------------------------------- the survey map placement (c)
+    def _update_view(self, o: Offer) -> None:
+        site = self._site
+        if self._place_ended is None:
+            if self._place is None:
+                current = o.anchor is not None and o.anchor_restarts == o.restarts
+                if current and not o.hold:
+                    start_rear = rear_from_base(site.start_pose, self.rear_offset_m)
+                    self._place = compose(start_rear, invert(tuple(float(v) for v in o.anchor)))
+                    self._place_restarts = o.anchor_restarts
+                elif not current and o.anchor_frozen:
+                    # a restart after the truck was armed, before the map was placed: where it stands is not known
+                    self._end_place("odometry_restart_before_map")
+                # else: not armed yet -- the permit takes its anchor again at the next history pose, the truck still
+                # stands at the start (the Jetson check 2026-12-07: a restart at the second STATE ended it here)
+            elif o.restarts != self._place_restarts or o.hold:
+                self._end_place("hold" if o.hold else "odometry_restart")
+        want = ("map", "start_odometry") if self._place is not None else ("odom", "odom")
+        if want != self.view[:2]:
+            self._switch(*want)
+
+    def _switch(self, frame: str, source: str) -> None:
+        place = self._place if frame == "map" else None
+        self.view = (frame, source, self.view[2] + 1, place, self._place_restarts if place is not None else None)
+        self._scan_t = None  # the last scan goes again, placed under the new view
+        if frame == "odom":
+            self._grid_ns = None  # the local grid comes back at once
+
+    def _end_place(self, why: str) -> None:
+        self._place, self._place_ended = None, why
+        self._events.put({"t": "site_map_placement", "ended": why})
+
+    def _site_turn_off(self, why: str) -> None:
+        self.site_off = why
+        self._place = None
+        if self.view[0] != "odom":
+            self._switch("odom", "odom")
+        self._events.put({"t": "display_off", "what": "site_map", "why": why})
 
     def _put_scan(self, sc: tuple, now_ns: int) -> None:
         t, pose, angles, ranges, _gen = sc
@@ -127,13 +232,15 @@ class ConsoleMedia:
         if not np.allclose(d, inc, rtol=0.0, atol=UNIFORM_TOL_RAD):
             self.counts["scan_nonuniform"] += 1  # the console's scan frame is angle_min + i * increment
             return
-        x, y, yaw = (float(v) for v in pose)
+        frame, _source, view_gen, place, _restarts = self.view
+        x, y, yaw = (float(v) for v in pose) if place is None else compose(place, pose)
         mx, my, _mz, myaw = self.mount
         c, s = math.cos(yaw), math.sin(yaw)
         laser = {"x_m": x + c * mx - s * my, "y_m": y + s * mx + c * my, "yaw_rad": yaw + myaw}
         stamp = int(round(float(t) * 1e9))
         item = scan_item(np.asarray(ranges, dtype=float).tolist(), float(a[0]), inc, self.range_max_m, laser,
-                         session_epoch=self.epoch, frame=FRAME, age_s=max(0.0, (now_ns - stamp) / 1e9))
+                         session_epoch=self.epoch, frame=frame, age_s=max(0.0, (now_ns - stamp) / 1e9))
+        item["head"]["view_gen"] = view_gen
         item["stamp_ns"] = stamp  # the server sends the age as of each send (media_head)
         self.store.put("scan", self._next(), item)
         self._scan_shown = True
@@ -145,17 +252,22 @@ class ConsoleMedia:
         item = grid_item(cells.tobytes(), int(state.shape[0]), int(state.shape[1]), float(snap.resolution_m),
                          (float(snap.origin_x_m), float(snap.origin_y_m)), session_epoch=self.epoch, frame=FRAME,
                          correction_version=int(generation))
+        item["head"]["view_gen"] = self.view[2]
         self.store.put("grid", self._next(), item)
         self._grid_ns = now_ns
         self._grid_withdrawn = False
         self.counts["grid"] += 1
 
     def _withdraw(self, reason: str) -> None:
-        if self._grid_withdrawn:
+        # once per (reason, view): entering the map view after a "no_recent_scan" withdrawal still says "map_view"
+        # under the new view (Codex impl r1 P2-6)
+        key = (reason, self.view[2])
+        if self._grid_withdrawn == key:
             return
-        head = {"t": "grid", "session_epoch": self.epoch, "frame": FRAME, "withdrawn": True, "reason": reason}
+        head = {"t": "grid", "session_epoch": self.epoch, "frame": FRAME, "withdrawn": True, "reason": reason,
+                "view_gen": self.view[2]}
         self.store.put("grid", self._next(), {"head": head, "body": b""})
-        self._grid_withdrawn = True
+        self._grid_withdrawn = key
         self._grid_ns = None
         self.counts["withdrawn"] += 1
 

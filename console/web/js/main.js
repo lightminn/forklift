@@ -3,13 +3,15 @@
 
 import { drawCamera } from "./camera.js";
 import { cameraExpired, cameraTakenAt } from "./camerafresh.js";
+import { depthAccepts, depthLegend, emptyDepth } from "./depthview.js";
 import { createFrameTracker } from "./frames.js";
 import { chooseClientId, createTeleopGate, shouldReclaim, videoReady } from "./gate.js";
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
 import { bindHold } from "./hold.js";
 import { offRequest, releasedField } from "./parts.js";
-import { drawMap, palletAt } from "./map.js";
+import { drawMap, fitCanvas, palletAt } from "./map.js";
 import { safeCall } from "./gridimage.js";
+import { fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
 import { API, createSession } from "./protocol.js";
@@ -119,12 +121,21 @@ const m = {
   gridWithdrawn: null, // the reason of a withdrawn grid
   standby: null, // the standby's own answer (contract 6), beside its note
   grid: null,
-  scan: null, // {frame, points, at, approx}
+  scan: null, // {frame, points, at, approx, viewGen}
+  // teleop console (c): the survey map fetched once per map_id; its own off switch (not mapOff)
+  siteFetch: new SiteMapFetcher(fetchSiteBitmap, (reason) => {
+    m.siteMapOff = reason;
+    log(`현장 지도 표시 꺼짐: ${reason} — 국소 지도와 조종은 그대로`, "warn");
+  }),
+  siteMapOff: null,
+  lastViewGen: null,
   mediaEpoch: null,
   frameNote: null,
   chassis: null,
   cameraModel: null,
   camera: { bitmap: null, frameId: null, lastAt: null },
+  depthDecl: null, // teleop console (d): the welcome's camera_depth declaration, null when not given
+  depth: emptyDepth(),
   teleop: { gate: createTeleopGate(), lastSentAt: 0, lastRead: null },
   padStopHeld: false,
   cache: { phaseKey: "", targetsRev: null, loadKey: "" },
@@ -253,6 +264,9 @@ m.session.subscribe((msg) => {
       m.grid = null;
       m.scan = null;
       m.gridWithdrawn = null;
+      m.siteFetch.reset(); // a new session declares its own map (or none)
+      m.siteMapOff = null;
+      m.lastViewGen = null;
       m.mediaEpoch = msg.session_epoch;
       m.cameraOff = false; // the vehicle's display_off was for its own session (Codex impl r3 P2-3)
       m.cache.targetsRev = null; // the same revision number in a new session is a new list
@@ -284,6 +298,7 @@ m.session.subscribe((msg) => {
     m.chassis = msg.capabilities?.chassis ?? null;
     m.cameraModel = msg.capabilities?.camera_model ?? null;
     m.camera = { bitmap: null, frameId: null, lastAt: null };
+    depthWelcome(msg.capabilities?.media?.camera_depth ?? null);
     log(`${msg.vehicle_id}에 연결 · session ${msg.session_epoch}`);
   } else if (msg.t === "tick") {
     const now = performance.now();
@@ -322,6 +337,7 @@ m.session.subscribe((msg) => {
     }
   } else if (msg.t === "state") {
     m.stateAt = performance.now();
+    m.siteFetch.onState(msg); // teleop console (c): fetches a newly declared survey map once, off the frame loop
     m.queue.onState(msg); // mission queue plan D3, D4: silence, anomalies, the lease, last_result
     healthTick(); // status panel plan D3: also on each state (a background tab slows the timers, not the socket)
     const asked = disarmAsked(m.askedDisarm, m.prevState, performance.now());
@@ -456,7 +472,7 @@ function connectMedia() {
       // age from the vehicle's own count: a scan resent on resubscribe is not fresh
       const at = performance.now() - (Number.isFinite(head.age_s) ? head.age_s * 1000 : 0);
       m.scan = { frame: head.frame ?? null, points: decodeScan(head, body), at, approx: head.pose_at === "latest",
-                 receivedAt: performance.now() };
+                 receivedAt: performance.now(), viewGen: head.view_gen ?? null };
     } else if (head.t === "grid") {
       m.grid = head.withdrawn ? null : { head, cells: new Uint8Array(body) }; // withdrawn: drop the old map
       m.gridWithdrawn = head.withdrawn ? String(head.reason ?? "사유 없음") : null;
@@ -844,6 +860,96 @@ $("cam-toggle").onclick = () => {
   $("cam-toggle").textContent = collapsed ? "+" : "–";
 };
 
+// ------------------------------------------------------------------ depth window (teleop console (d))
+// Its own window beside the colour camera, never over it, and its own media connection, open only while the
+// window is open: a slow depth frame never closes the colour picture's socket (Codex plan review P1/P2).
+let depthSock = null;
+const depthOpen = () => !$("p-depth").hidden && !$("p-depth").classList.contains("collapsed");
+
+function clearDepth(keepOrder = false) {
+  m.depth.bitmap?.close?.();
+  // expired: the picture goes but its session and frame stay the order a late decode is judged by (Codex depth r1 P3)
+  m.depth = keepOrder ? { ...emptyDepth(), frameId: m.depth.frameId, epoch: m.depth.epoch } : emptyDepth();
+  const cv = $("depth");
+  cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
+}
+
+function depthWelcome(decl) {
+  m.depthDecl = decl;
+  const legend = depthLegend(decl);
+  $("p-depth").hidden = legend === null;
+  if (legend !== null) {
+    $("depth-bar").style.background = legend.gradient;
+    $("depth-near").textContent = legend.near;
+    $("depth-far").textContent = legend.far;
+  }
+  clearDepth();
+  if (depthSock) depthSock.close(); // the new session subscribes again (or the depth went away)
+  else if (depthOpen()) connectDepth();
+}
+
+function subscribeDepth() {
+  if (depthSock && depthSock.readyState === WebSocket.OPEN && m.session.epoch !== null && m.depthDecl) {
+    depthSock.send(JSON.stringify({ t: "media_subscribe", client_id: clientId, camera_depth: { hz: m.depthDecl.max_hz ?? 5 } }));
+  }
+}
+
+function connectDepth() {
+  const ws = new WebSocket(`ws://${location.host}/api/v1/media`);
+  depthSock = ws;
+  ws.binaryType = "arraybuffer";
+  ws.addEventListener("open", subscribeDepth);
+  ws.addEventListener("message", async (ev) => {
+    if (!(ev.data instanceof ArrayBuffer)) return;
+    const { head, body } = parseFrame(ev.data);
+    const receivedAt = performance.now(); // before the decode (Codex plan review P3)
+    if (!depthAccepts(m.depth, head, m.session.epoch)) return;
+    const bitmap = await createImageBitmap(new Blob([body], { type: "image/jpeg" }));
+    // decoded: still this session, still newer, still open
+    if (ws !== depthSock || !depthOpen() || !depthAccepts(m.depth, head, m.session.epoch)) {
+      bitmap.close?.();
+      return;
+    }
+    m.depth.bitmap?.close?.();
+    m.depth = { bitmap, frameId: head.frame_id, epoch: head.session_epoch, receivedAt,
+                lastAt: cameraTakenAt(receivedAt, head.age_s), aged: Number.isFinite(head.age_s) };
+    drawDepth();
+  });
+  ws.addEventListener("close", () => {
+    if (depthSock !== ws) return;
+    depthSock = null;
+    if (depthOpen() && m.depthDecl) setTimeout(() => { if (!depthSock && depthOpen()) connectDepth(); }, 1000);
+  });
+}
+
+function drawDepth() {
+  const cv = $("depth");
+  const { w, h } = fitCanvas(cv);
+  const c = cv.getContext("2d");
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.fillStyle = "#07090c";
+  c.fillRect(0, 0, w, h);
+  if (m.depth.bitmap) c.drawImage(m.depth.bitmap, 0, 0, w, h);
+}
+
+$("depth-toggle").onclick = () => {
+  const collapsed = $("p-depth").classList.toggle("collapsed");
+  $("depth-toggle").setAttribute("aria-expanded", String(!collapsed));
+  $("depth-toggle").setAttribute("aria-label", collapsed ? "깊이 펼치기" : "깊이 접기");
+  $("depth-toggle").textContent = collapsed ? "+" : "–";
+  $("depth-meta").textContent = collapsed ? "접힘" : "";
+  if (collapsed) {
+    if (depthSock) {
+      const ws = depthSock;
+      depthSock = null;
+      ws.close();
+    }
+    clearDepth();
+  } else if (!depthSock) {
+    connectDepth();
+  }
+};
+
 // ------------------------------------------------------------------ map: drag to pan, wheel / pinch to zoom, click a pallet
 const mapCv = $("map");
 const pointers = new Map();
@@ -1100,9 +1206,17 @@ function frame(now) {
   }
   showSendGap(now);
   updateCoverWarning();
-  const agree = frameAgreement({ gridFrame: m.grid?.head.frame ?? null, poseFrame: st?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
+  // teleop console (c): only items placed under the state's view are drawn; a new view refits the map once
+  const grid = m.grid && viewGenMatches(m.grid.head.view_gen ?? null, st?.view) ? m.grid : null;
+  if (st?.view && st.view.gen !== m.lastViewGen) {
+    if (m.lastViewGen !== null) m.view.fitted = false;
+    m.lastViewGen = st.view.gen;
+  }
+  const siteMap = siteMapToDraw(st, m.siteFetch.site, m.siteMapOff);
+  const agree = frameAgreement({ gridFrame: grid?.head.frame ?? null, poseFrame: st?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
   m.frameNote = agree.note;
-  const scanOk = agree.scan && scanDrawable(m.scan ? { ageS: (now - m.scan.at) / 1000 } : null);
+  const scanOk = agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
+    && scanDrawable(m.scan ? { ageS: (now - m.scan.at) / 1000 } : null);
   // B-P2c: the candidate a first click armed (drawn filled, its button says once more) until sent or timed out
   const armedKey = m.confirm.armed?.key;
   m.armedCandidate = armedKey?.kind === "relocalize_pick" && m.confirm.pending(armedKey, performance.now())
@@ -1111,7 +1225,9 @@ function frame(now) {
   const drawn = m.mapOff ? null : safeCall(() => drawMap(
     $("map"),
     {
-      grid: m.grid,
+      grid,
+      siteMap,
+      onSiteMapError: (reason) => m.siteFetch.turnOff(`그리기 실패: ${reason}`),
       scanPoints: scanOk ? m.scan.points : [],
       scanApprox: Boolean(m.scan?.approx),
       state: st && !agree.pose ? { ...st, pose: null } : st,
@@ -1136,6 +1252,9 @@ function frame(now) {
   }
   const zp = zoomPercent(m.view);
   $("zoom-pct").textContent = zp === null ? "—" : `${Math.round(zp)}%`;
+  if (cameraExpired(m.depth, performance.now())) {
+    clearDepth(true); // no new depth picture: the old one is not kept (teleop console (d))
+  }
   if (cameraExpired(m.camera, performance.now())) {
     // no new picture: the old one is not kept on screen (teleop console (b)), and it no longer counts as watched
     // for video (teleop console (e) design 6)
@@ -1159,8 +1278,10 @@ function healthTick() {
     nowMs: performance.now(), welcomeAt: m.welcomeAt, link: { up: m.link.up, mediaUp: m.link.mediaUp },
     sessionEnding: m.sessionEnding, caps: m.session.welcome?.capabilities ?? null,
     monitor: stopIsRefused(m.linkWelcome), hasLease: m.session.hasLease, clientId, state: m.session.state, stateAt: m.stateAt,
+    depth: { open: depthOpen(), at: m.depth.lastAt, receivedAt: m.depth.receivedAt },
     cameraAt: m.camera.lastAt, scanAt: m.scan?.at ?? null, scanReceivedAt: m.scan?.receivedAt ?? null,
     grid: { present: Boolean(m.grid), withdrawnReason: m.gridWithdrawn }, standby: m.standby,
+    siteMap: { shown: Boolean(m.siteFetch.site), off: m.siteMapOff },
     queue: { run: q.run, stopReason: q.stopReason, items: q.items.length, blocked: q.lastPickBlocked },
     bench: m.bench.visible ? { stateAt: m.bench.stateAt } : null,
   });

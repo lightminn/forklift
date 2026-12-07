@@ -100,6 +100,35 @@ def test_hello_lease_stop_and_a_camera_frame_through_the_live_server(tmp_path):
         assert s.a.mode == "STOPPED"
 
 
+def test_the_depth_picture_goes_only_to_a_connection_that_subscribed_it_with_its_age_at_send():
+    """Teleop console (d): camera_depth takes the server's plain body path; the colour connection, which never asks
+    for it, never carries it (Codex plan review P2: its slow frame must not close the colour socket)."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import teleop_depth as td
+
+    async def client(port):
+        async with connect(f"ws://127.0.0.1:{port}/api/v1/media") as colour, \
+                connect(f"ws://127.0.0.1:{port}/api/v1/media") as depth:
+            await colour.send(json.dumps({"t": "media_subscribe", "camera_rgb": {"hz": 10}}))
+            await depth.send(json.dumps({"t": "media_subscribe", "camera_depth": {"hz": 5}}))
+            got = await asyncio.wait_for(depth.recv(), 3.0)
+            colours = [await asyncio.wait_for(colour.recv(), 3.0) for _ in range(3)]
+            return got, colours
+
+    with StandIn() as s:
+        d = td.DepthDisplay(s.store, epoch=EPOCH)
+        d.tap(time.monotonic_ns(), np.full((40, 64), 1500, dtype=np.uint16), 1, 1.0, 0.001)
+        d.step(time.monotonic_ns())
+        got, colours = asyncio.run(client(s.port))
+    n = int.from_bytes(got[:4], "big")  # console/wire.frame: length, JSON head, body
+    head = json.loads(got[4:4 + n])
+    assert head["t"] == "depth" and head["frame_id"] == 1 and head["age_s"] >= 0.0 and got[4 + n:][:2] == b"\xff\xd8"
+    assert all(json.loads(c[4:4 + int.from_bytes(c[:4], "big")])["t"] == "camera" for c in colours)
+
+
 def test_stopping_the_server_closes_connections_with_1001():
     async def client(port, stopped):
         async with connect(f"ws://127.0.0.1:{port}/api/v1/control") as ws:

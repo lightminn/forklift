@@ -122,6 +122,11 @@
             <div class="cam-wrap"><canvas id="cam"></canvas><div class="cam-banner" id="cam-banner" hidden></div></div>
             <footer><span><i class="sw" style="background:var(--teleop)"></i>예상 궤적 바닥 투영</span><span id="cam-age">마지막 프레임 이후 —</span></footer>
           </div>
+          <div class="pip depth collapsed" id="p-depth" hidden>
+            <header><b>깊이</b><span class="hint mono" id="depth-meta">접힘</span><button class="icon" id="depth-toggle" type="button" aria-expanded="false" aria-label="깊이 펼치기">+</button></header>
+            <div class="cam-wrap"><canvas id="depth"></canvas></div>
+            <footer><span id="depth-near">—</span><i class="depth-bar" id="depth-bar"></i><span id="depth-far">—</span><span>검정 = 반사 없음</span></footer>
+          </div>
         </div>
       </section>
 

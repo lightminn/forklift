@@ -113,6 +113,7 @@ OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-g
 # than C2's wait, the arrival's second and a second of margin are left before the leg's time limit
 NEAR_LOOSE_DEADLINE_MARGIN_S = OBSERVE_END_STAND_S + 1.0 + 1.0
 STALL_REPLANS = 2  # the stall replans per mission (transport and return; #117's R2 band reads the same count)
+REAL_PROGRESS_WARN_PHASES = ("transport", "return_home")  # #23 C2 (lead 2026-12-07): progress judgements warn here on the real core
 CLEAR_OUT_BUDGET_M = 1.0  # plan D4b: the most a cancelled truck backs out to where the next preparation can start
 CLEAR_OUT_MARGIN_M = 0.08  # its end: clear with the arrival and tracking tolerances (0.03 + 0.008 + 0.02 rad x 1.66 m)
 OBSERVE_BACKOFF_LIMIT_M = 0.30  # plan 2026-10-26-observe-start-backoff B3: the most a start backoff goes
@@ -2749,12 +2750,30 @@ class MissionCore:
         # (a restart-confirmation tick neither counts nor resets the blocked stop: the raw limit allowed a restart)
         progress_left = trackers[ms.phase].remaining_to_goal_m()
         watch = obstacle.setdefault("progress", {})
-        if watch.get("phase") != ms.phase or not acting or progress_left < watch["best_m"] - 1.0:
+        # #23 C1: on the real core one baseline per installed tracker (a held reference, compared by identity, kept
+        # outside the recorded dict): any install mid-phase -- the stop replan's, a live leg's, a release's -- starts
+        # it again without a clear at each site. Off the real core the per-site clears stay the only restarts.
+        new_tracker = self.real_transport_core() and getattr(self, "_progress_tracker", None) is not trackers[ms.phase]
+        if new_tracker or watch.get("phase") != ms.phase or not acting or progress_left < watch["best_m"] - 1.0:
             watch.update(phase=ms.phase, best_m=progress_left, since_s=t)
-        hooks.require(
-            not (options.grid_planning and acting and self.commands.work_elapsed(watch["since_s"], t) > 60.0),
-            f"obstacle_no_progress in {ms.phase}",
-        )
+            if self.real_transport_core():
+                self._progress_tracker = trackers[ms.phase]
+        stalled_ = options.grid_planning and acting and self.commands.work_elapsed(watch["since_s"], t) > 60.0
+        if stalled_ and self.real_transport_core() and ms.phase in REAL_PROGRESS_WARN_PHASES:
+            # #23 C2: on the real truck a missing progress in transport / return_home is shown and recorded, the watch
+            # restarts from now, and the run goes on under its stopping protections (no replan asked from here: its
+            # grid wait would be a new end and it would spend the stop replans a measured cusp stop needs)
+            last_ = ms.last_tracking
+            hooks.warn(t, "progress_stalled", {
+                "phase": ms.phase, "leg": int(getattr(trackers[ms.phase], "leg_index", -1)),
+                "best_m": float(watch["best_m"]), "remaining_m": float(progress_left),
+                "since_s": float(watch["since_s"]), "stalled_s": float(self.commands.work_elapsed(watch["since_s"], t)),
+                "position_error_m": None if last_ is None else float(last_.position_error_m),
+                "yaw_error_rad": None if last_ is None else float(last_.yaw_error_rad)},
+                key=(ms.phase, float(watch["since_s"])))
+            watch.update(phase=ms.phase, best_m=progress_left, since_s=t)
+        else:
+            hooks.require(not stalled_, f"obstacle_no_progress in {ms.phase}")
         self.permit_stop_tick(t, rear, allowed, why, acting, gate_only=gate_only)
         if getattr(self, "_exit_latch", None) is not None:
             self.exit_exempt_tick_end(t, rear, loaded, allowed, why, gate_only)
@@ -3247,6 +3266,34 @@ class MissionCore:
             requested_speed = 0.0
         return SimpleNamespace(rear=rear, requested_speed=requested_speed)
 
+    def tracking_time(self, t: float) -> None:
+        """The follower's time limit (M-a1 slice 2): work time in the phase against ``tracking_limit``. Off the real core
+        and in the other phases its overrun ends the mission as always; on the real core in transport / return_home
+        (#23 C2) it is a ``tracking_slow`` warning at each multiple of the limit, ``phase_started`` untouched, the count
+        restarting with the tracking clock (a site that sets ``phase_started``), each warning its own key."""
+        ms = self.ms
+        limit = self.tracking_limit(t)
+        elapsed = self.commands.work_elapsed(ms.phase_started, t)
+        if self.real_transport_core() and ms.phase in REAL_PROGRESS_WARN_PHASES:
+            clock_ = (ms.phase, float(ms.phase_started))
+            slow_ = getattr(self, "_tracking_slow", None)
+            if slow_ is None or slow_[0] != clock_:
+                slow_ = self._tracking_slow = [clock_, 1]
+            if elapsed >= slow_[1] * limit:
+                last_ = ms.last_tracking
+                remaining_ = self.trackers[ms.phase].remaining_to_goal_m() if ms.phase in self.trackers else None
+                self.hooks.warn(t, "tracking_slow", {
+                    "phase": ms.phase, "elapsed_s": float(elapsed), "limit_s": float(limit), "count": int(slow_[1]),
+                    "remaining_m": None if remaining_ is None else float(remaining_),
+                    "position_error_m": None if last_ is None else float(last_.position_error_m),
+                    "yaw_error_rad": None if last_ is None else float(last_.yaw_error_rad)},
+                    key=(*clock_, int(slow_[1])))
+                slow_[1] = int(elapsed // limit) + 1 if limit > 0 else slow_[1] + 1
+            return
+        if elapsed >= limit:
+            self.hooks.dump_tracking("timeout", ms.last_tracking)
+        self.hooks.require(elapsed < limit, f"Tracking timeout in {ms.phase}")
+
     def follow(self, t: float, rear, signed_speed: float, dt: float) -> SimpleNamespace:
         """The follower's tick: the time limit, the tracker update and the rules that rewrite its result
         before anything else reads it -- the cusp heading holds' records, a re-observation stand, an
@@ -3260,10 +3307,7 @@ class MissionCore:
         slam_odom_base, slam_error = hooks.slam_odom_base, hooks.slam_error
         cusp_holds, CUSP_HEADING_HOLD_PHASES = hooks.cusp_holds(), options.cusp_heading_hold_phases
         self.scene_raised = False
-        limit = core.tracking_limit(t)  # M-a1 slice 2
-        if self.commands.work_elapsed(ms.phase_started, t) >= limit:
-            dump_tracking("timeout", ms.last_tracking)
-        require(self.commands.work_elapsed(ms.phase_started, t) < limit, f"Tracking timeout in {ms.phase}")
+        self.tracking_time(t)
         tracking = trackers[ms.phase].update(rear, signed_speed, dt)
         if getattr(self, "real_cusp_ready", None) is not None:
             tracking = self._real_cusp_decide(t, tracking)  # real cusp continue: the loop's measured stand

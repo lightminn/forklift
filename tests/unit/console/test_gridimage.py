@@ -29,3 +29,11 @@ def test_the_frame_loop_schedules_itself_before_anything_can_throw_and_guards_th
     assert first == "requestAnimationFrame(frame);"
     assert body.count("requestAnimationFrame(frame)") == 1
     assert "safeCall(() => drawMap(" in body
+
+
+def test_the_survey_map_page_helpers_pass_under_node():
+    """Teleop console (c): view_gen matching, the one fetch per map id, the site map drawn only in the map view and its
+    health row (console/web/test/sitemap.test.mjs)."""
+    out = subprocess.run([NODE, "--test", str(ROOT / "console" / "web" / "test" / "sitemap.test.mjs")],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stdout + out.stderr

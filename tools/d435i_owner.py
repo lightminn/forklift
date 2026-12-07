@@ -78,6 +78,9 @@ class D435iOwner:
         # teleop console (b): a display's colour tap, set before the start -- called last in the colour callback with
         # (t1_ns, pixels); it only replaces a slot, and its failure never reaches the owner or the ring
         self.color_tap = None
+        # teleop console (d): the depth picture's tap, same rules -- (t1_ns, z16, n, ts_ms, depth scale) after the
+        # ring; the z16 array is the ring's, read only by the display
+        self.depth_tap = None
 
     @property
     def serial(self) -> str:
@@ -117,6 +120,12 @@ class D435iOwner:
         if t1_ns is not None:
             self._to_ring("depth", t1_ns, n, ts_ms, dom, {"z16": pixels, "depth_scale": float(units),
                                                           "intrinsics": intr, "meta": meta})
+            tap = self.depth_tap  # teleop console (d): the frame as the ring has it, read only by the display
+            if tap is not None and self._lost_flag is None:
+                try:
+                    tap(t1_ns, pixels, n, ts_ms, float(units))
+                except Exception:  # noqa: BLE001 -- a display's failure is the display's
+                    pass
 
     def _on_color(self, n, ts_ms, dom, intr, extr, pixels, t1_ns=None) -> None:
         if t1_ns is not None:
