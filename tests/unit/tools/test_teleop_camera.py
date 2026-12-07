@@ -280,6 +280,53 @@ def test_past_the_deadline_a_hold_not_yet_started_is_let_go_and_never_started():
     assert hold.closed.wait(2.0) and hold.order == [] and e.value.late.hold is None
 
 
+def test_a_depth_tap_that_runs_past_the_deadline_never_starts_the_owner():
+    """Codex depth r1 P2: the deadline passing while the depth picture is being tapped -- the hold is let go, never
+    started after the console went on without the camera."""
+    gate = threading.Event()
+    hold = _Hold()
+    hold.started = False
+    import pytest
+
+    def slow_depth(_owner):
+        gate.wait(5.0)
+        return SimpleNamespace(tap=lambda *a: None)
+
+    with pytest.raises(tc.CameraUnavailable, match="open_timeout"):
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=lambda: hold, depth_of=slow_depth, deadline_s=0.1)
+    gate.set()
+    assert hold.closed.wait(2.0) and hold.order == []
+
+
+def test_the_bridge_makes_the_depth_display_before_the_opening_thread_and_only_binds_it_there():
+    """Codex depth r1 P2: the console's depth_of is an attribute bind -- the display is made before the open's
+    deadline starts; a display that could not be made is the depth reason only."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import teleop_bridge
+    import teleop_depth
+
+    made = []
+    real = teleop_depth.DepthDisplay
+    try:
+        teleop_depth.DepthDisplay = lambda *a, **k: made.append(real(*a, **k)) or made[-1]
+        depth_of = teleop_bridge._depth_binder(MediaStore(), 3)
+        assert len(made) == 1  # made now, not in the opening thread
+        owner = _Owner()
+        assert depth_of(owner) is made[0] and made[0].loss_probe == owner.loss_probe and made[0].epoch == 3
+
+        def broken(*a, **k):
+            raise MemoryError("no room")
+        teleop_depth.DepthDisplay = broken
+        failing = teleop_bridge._depth_binder(MediaStore(), 3)
+    finally:
+        teleop_depth.DepthDisplay = real
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_Hold, depth_of=failing)
+    assert got.depth is None and got.depth_why == "MemoryError: no room" and got.display is not None
+
+
 def test_no_thread_to_open_in_is_a_reason_not_a_crash(monkeypatch):
     import pytest
 

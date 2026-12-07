@@ -138,6 +138,8 @@ class DepthDisplay:
             raise ValueError(f"no depth scale: {scale!r}")
         rgb = colour_depth(z16, float(scale))
         jpeg = encode_jpeg(rgb)
+        if self._stop.is_set():  # stopped while encoding past the stop's join (Codex depth r1 P3): nothing more put
+            return
         self._seq += 1
         h, w = rgb.shape[:2]
         head = {"t": "depth", "session_epoch": self.epoch, "frame_id": self._seq, "acquired_mono_ns": t1,

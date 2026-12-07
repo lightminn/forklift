@@ -158,3 +158,19 @@ def test_the_worker_thread_starts_and_stops():
         time.sleep(0.01)
     d.stop()
     assert store.get("camera_depth") is not None and not d._thread.is_alive()  # noqa: SLF001
+
+
+def test_a_frame_encoded_after_the_stop_is_not_put(monkeypatch):
+    """Codex depth r1 P3: an encode outlasting the stop's 1 s join puts nothing after the media stop returned."""
+    store = MediaStore()
+    d = td.DepthDisplay(store, epoch=1)
+    real = td.encode_jpeg
+
+    def slow(rgb):
+        d.stop()  # the stop arrives while this frame is being encoded
+        return real(rgb)
+
+    monkeypatch.setattr(td, "encode_jpeg", slow)
+    d.tap(10 * S, _z(), 1, 1.0, SCALE)
+    d.step(10 * S + 40 * MS)
+    assert store.get("camera_depth") is None and d.off is None

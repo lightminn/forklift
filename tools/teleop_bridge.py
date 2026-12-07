@@ -996,7 +996,7 @@ def start_camera(bridge, store, record, *, opener=None):
                 store, epoch=bridge.epoch, hold_factory=teleop_camera.hold_from_files,
                 model_of=lambda owner: teleop_camera.model_from_files(owner, vehicle_yaml=VEHICLE_YAML,
                                                                      lift=bridge.vehicle.lift),
-                depth_of=lambda owner: _depth_display(store, bridge.epoch, owner))
+                depth_of=_depth_binder(store, bridge.epoch))
     def off(why) -> None:
         print(f"teleop_bridge: the camera picture is off ({why})", file=sys.stderr, flush=True)
         bridge.start_notes.append(f"카메라 없음({why}) — 조종은 그대로")
@@ -1039,10 +1039,25 @@ def start_camera(bridge, store, record, *, opener=None):
     return camera, camera.hold.close
 
 
-def _depth_display(store, epoch, owner):
-    import teleop_depth
+def _depth_binder(store, epoch):
+    """Teleop console (d): the depth display made here, before the camera's opening thread, so that thread only binds
+    it to the owner within the open's deadline (Codex depth r1 P2); a display that could not be made is that thread's
+    depth reason, never the colour picture's."""
+    try:
+        import teleop_depth
 
-    return teleop_depth.DepthDisplay(store, epoch=epoch, loss_probe=owner.loss_probe)
+        display = teleop_depth.DepthDisplay(store, epoch=epoch)
+    except Exception as exc:  # noqa: BLE001
+        made = exc
+
+        def depth_of(owner):
+            raise made
+        return depth_of
+
+    def depth_of(owner):
+        display.loss_probe = owner.loss_probe
+        return display
+    return depth_of
 
 
 def rotation_idle(bridge) -> bool:

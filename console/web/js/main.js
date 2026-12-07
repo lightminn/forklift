@@ -832,9 +832,10 @@ $("cam-toggle").onclick = () => {
 let depthSock = null;
 const depthOpen = () => !$("p-depth").hidden && !$("p-depth").classList.contains("collapsed");
 
-function clearDepth() {
+function clearDepth(keepOrder = false) {
   m.depth.bitmap?.close?.();
-  m.depth = emptyDepth();
+  // expired: the picture goes but its session and frame stay the order a late decode is judged by (Codex depth r1 P3)
+  m.depth = keepOrder ? { ...emptyDepth(), frameId: m.depth.frameId, epoch: m.depth.epoch } : emptyDepth();
   const cv = $("depth");
   cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
 }
@@ -1205,7 +1206,7 @@ function frame(now) {
   const zp = zoomPercent(m.view);
   $("zoom-pct").textContent = zp === null ? "—" : `${Math.round(zp)}%`;
   if (cameraExpired(m.depth, performance.now())) {
-    clearDepth(); // no new depth picture: the old one is not kept (teleop console (d))
+    clearDepth(true); // no new depth picture: the old one is not kept (teleop console (d))
   }
   if (cameraExpired(m.camera, performance.now())) {
     m.camera.bitmap.close?.(); // no new picture: the old one is not kept on screen (teleop console (b))

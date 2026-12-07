@@ -48,3 +48,4 @@ def test_the_frame_loop_clears_a_stale_depth_picture():
     body = MAIN[MAIN.index("function frame(now) {"):]
     body = body[:body.index("\n}\n")]
     assert "cameraExpired(m.depth, performance.now())" in body
+    assert "clearDepth(true)" in body  # Codex depth r1 P3: expiry keeps the order a late decode is judged by

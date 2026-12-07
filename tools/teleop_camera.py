@@ -223,6 +223,9 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
                     owner.depth_tap = depth.tap
                 except Exception as exc:  # noqa: BLE001
                     owner.depth_tap, depth, depth_why = None, None, f"{type(exc).__name__}: {exc}"
+            if abandoned():  # past the deadline while being tapped (Codex depth r1 P2): no start once abandoned
+                settle(hold)
+                return
             hold.start()
             intr = getattr(owner.src, "color_intr", None)
             if not intr:

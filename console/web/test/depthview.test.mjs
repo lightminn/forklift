@@ -20,7 +20,7 @@ test("a decoded frame replaces the shown one only in this session and in order",
   assert.equal(depthAccepts(shown, { t: "camera", session_epoch: 2, frame_id: 9 }, 2), false);
 });
 
-test("the status table has a depth row only while the depth window is open", async () => {
+test("the status table judges the depth only while its window is open; closed, the row is off", async () => {
   const { healthRows } = await import("../js/health.js");
   const W = 10_000;
   const base = {
@@ -31,7 +31,9 @@ test("the status table has a depth row only while the depth window is open", asy
     queue: { run: "stopped", stopReason: "시작 전", items: 0 },
   };
   const depth = (rows) => rows.find((r) => r.key === "depth");
-  assert.equal(depth(healthRows({ ...base, depth: { open: false, at: null, receivedAt: null } })), undefined);
+  assert.equal(depth(healthRows({ ...base, depth: { open: false, at: null, receivedAt: null } })).level, "off");
+  const noDepth = { ...base, caps: { control: true, media: { camera_rgb: { max_hz: 10 } } } };
+  assert.equal(depth(healthRows({ ...noDepth, depth: { open: true, at: null, receivedAt: null } })), undefined);
   const fresh = depth(healthRows({ ...base, depth: { open: true, at: W + 4_700, receivedAt: W + 4_900 } }));
   assert.equal(fresh.level, "ok");
   // taken before the welcome but received after it: received, aged by its taken time (Codex plan review P3)

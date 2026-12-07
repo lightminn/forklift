@@ -193,9 +193,11 @@ export function healthRows(inp) {
   }
   rows.push(mediaRow("camera", Boolean(media.camera_rgb), inp.cameraAt, inp.cameraAt, videoStaleAfterS(st), inp));
   rows.push(mediaRow("scan", Boolean(media.scan), inp.scanAt, inp.scanReceivedAt, paced(STALE_S, st), inp));
-  if (media.camera_depth && inp.depth?.open) {
-    // teleop console (d): only while its window is open (closed, nothing is subscribed); taken and received times
-    rows.push(mediaRow("depth", true, inp.depth.at, inp.depth.receivedAt, DEPTH_STALE_S, inp));
+  if (media.camera_depth) {
+    // teleop console (d): judged only while its window is open, with taken and received times; closed, nothing is
+    // subscribed and the row is off, which closes an alarm it had open (Codex depth r1 P3)
+    rows.push(inp.depth?.open ? mediaRow("depth", true, inp.depth.at, inp.depth.receivedAt, DEPTH_STALE_S, inp)
+      : r("depth", "off", "창 접힘"));
   }
   return rows.concat(stateRows(inp, media, fresh, false));
 }
