@@ -25,11 +25,14 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 CELL_CAP = 4_000_000  # the grid's cells (2000 x 2000 at 5 cm is 100 x 100 m)
 BYTES_CAP = 64 << 20  # the bundle's files together
+EXTENT_M = 1000.0  # the origin's distance and the map's side, metres (a site is tens of metres)
+RES_RANGE_M = (0.005, 1.0)
 LABEL_SITE = "현장 지도"
 LABEL_CHECK = "표시 확인용 지도 — 현장 지도 아님"
 URL_PREFIX = "/api/v1/site_map/"
@@ -104,24 +107,53 @@ def decode_png(png: bytes) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------------------------------- bundle
-def _npz_shape(npz: Path) -> tuple:
-    """The grid array's shape from its header inside ``grid.npz``, read before anything is expanded."""
+SMALL_NPY = 4096  # origin.npy, resolution_m.npy: a header and a few floats
+
+
+def _npz_check(blob: bytes) -> tuple:
+    """The grid's shape, from the three arrays' headers and uncompressed sizes inside ``grid.npz`` (the bytes already
+    read and hashed), before anything is expanded: ``data`` a 2-D integer array of 1-2 byte cells within the cell cap,
+    ``origin`` three floats, ``resolution_m`` one float."""
     try:
-        with zipfile.ZipFile(npz) as z:
-            with z.open("data.npy") as f:
-                version = np.lib.format.read_magic(f)
-                if version == (1, 0):
-                    shape, _fortran, _dtype = np.lib.format.read_array_header_1_0(f)
-                else:
-                    shape, _fortran, _dtype = np.lib.format.read_array_header_2_0(f)
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            heads = {}
+            for name, limit in (("data.npy", CELL_CAP * 2 + SMALL_NPY), ("origin.npy", SMALL_NPY),
+                                ("resolution_m.npy", SMALL_NPY)):
+                if z.getinfo(name).file_size > limit:
+                    raise SiteMapRefused(f"grid_member_too_large:{name}")
+                with z.open(name) as f:
+                    version = np.lib.format.read_magic(f)
+                    read = (np.lib.format.read_array_header_1_0 if version == (1, 0)
+                            else np.lib.format.read_array_header_2_0)
+                    shape, _fortran, dtype = read(f)
+                heads[name] = (tuple(int(v) for v in shape), np.dtype(dtype))
     except (OSError, KeyError, ValueError, zipfile.BadZipFile) as err:
+        if isinstance(err, SiteMapRefused):
+            raise
         raise SiteMapRefused(f"grid_unreadable:{type(err).__name__}") from err
-    return tuple(int(v) for v in shape)
+    shape, dtype = heads["data.npy"]
+    if len(shape) != 2 or not all(shape) or shape[0] * shape[1] > CELL_CAP or dtype.kind not in "iu" \
+            or dtype.itemsize > 2:
+        raise SiteMapRefused(f"grid_shape:{shape}:{dtype}")
+    oshape, odtype = heads["origin.npy"]
+    rshape, rdtype = heads["resolution_m.npy"]
+    if oshape != (3,) or rshape not in ((), (1,)) or odtype.kind != "f" or rdtype.kind != "f":
+        raise SiteMapRefused("grid_form")
+    return shape
+
+
+def _read_capped(path: Path, budget: int) -> bytes:
+    """At most ``budget`` bytes: a file that grew past it since its stat is refused, never read to its end."""
+    with open(path, "rb") as f:
+        body = f.read(budget + 1)
+    if len(body) > budget:
+        raise SiteMapRefused("bundle_too_large")
+    return body
 
 
 def read_bundle(folder, expected_map_id: str | None = None) -> tuple:
     """``(map_id, data, origin, resolution_m)`` of a ``slam_map_bundle/1`` folder: sizes capped first, every file read
-    once, hashed and parsed from the same bytes; an unrotated origin only (the page draws axis-aligned images)."""
+    once (capped), hashed and parsed from the same bytes; an unrotated origin and an extent the page can draw."""
     from forklift_core.localization import slam_map as sm
 
     folder = Path(folder)
@@ -132,13 +164,15 @@ def read_bundle(folder, expected_map_id: str | None = None) -> tuple:
         raise SiteMapRefused(f"bundle_file_missing:{type(err).__name__}") from err
     if sum(sizes) > BYTES_CAP:
         raise SiteMapRefused(f"bundle_too_large:{sum(sizes)}")
-    shape = _npz_shape(folder / "grid.npz")
-    if len(shape) != 2 or not all(shape) or shape[0] * shape[1] > CELL_CAP:
-        raise SiteMapRefused(f"grid_shape:{shape}")
+    raw, budget = {}, BYTES_CAP
     try:
-        raw = {n: (folder / n).read_bytes() for n in names}
+        for n in names:
+            raw[n] = _read_capped(folder / n, budget)
+            budget -= len(raw[n])
         manifest = json.loads(raw["manifest.json"].decode("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as err:
+        if isinstance(err, SiteMapRefused):
+            raise
         raise SiteMapRefused(f"manifest_unreadable:{type(err).__name__}") from err
     if not isinstance(manifest, dict) or manifest.get("format") != sm.FORMAT or not isinstance(manifest.get("files"), dict):
         raise SiteMapRefused("not_a_bundle")
@@ -148,6 +182,7 @@ def read_bundle(folder, expected_map_id: str | None = None) -> tuple:
     map_id = sm.map_id_of(hashes)
     if map_id != manifest.get("map_id") or (expected_map_id is not None and map_id != expected_map_id):
         raise SiteMapRefused("map_id")
+    shape = _npz_check(raw["grid.npz"])
     try:
         with np.load(io.BytesIO(raw["grid.npz"])) as z:
             data = np.asarray(z["data"], np.int8)
@@ -160,6 +195,12 @@ def read_bundle(folder, expected_map_id: str | None = None) -> tuple:
         raise SiteMapRefused("grid_form")
     if abs(origin[2]) > 1e-9:
         raise SiteMapRefused("rotated_origin")
+    # the page draws metre lines over the map and runs teleop in the same frame loop: a far origin or a huge extent
+    # would never finish a frame (Codex impl r1 P2-5)
+    h, w = data.shape
+    if not (RES_RANGE_M[0] <= res <= RES_RANGE_M[1]) or max(abs(origin[0]), abs(origin[1])) > EXTENT_M \
+            or max(w, h) * res > EXTENT_M:
+        raise SiteMapRefused("extent")
     return map_id, data, origin, res
 
 
@@ -224,8 +265,20 @@ def load_site(bundle_root) -> SiteMap:
                 raise SiteMapRefused("registry_unreadable") from err
             if row is None:
                 raise SiteMapRefused("no_registry_row")
-            if row.get("map_id") != pointer["map_id"]:
-                raise SiteMapRefused("pointer_row_map_id")
+            # the pointer, the live row and the files it names are one registration, as a real run checks it
+            # (site_pointer.pointer_refusal; Codex impl r1 P2-3): its id, its map, the S10-A and site record bytes
+            try:
+                file_sha = {k: hashlib.sha256(_read_capped(Path(pointer[k]), 1 << 20)).hexdigest()
+                            for k in ("s10a", "site_record")}
+            except OSError as err:
+                raise SiteMapRefused("pointer_files_unreadable") from err
+            refused = sp.pointer_refusal(
+                pointer, row=row, live_row=row, s10a_sha256=file_sha["s10a"],
+                site_record_sha256=file_sha["site_record"],
+                paths=SimpleNamespace(s10a=pointer["s10a"], site_record=pointer["site_record"], registry=registry,
+                                      bundle_root=root))
+            if refused:
+                raise SiteMapRefused(f"pointer_row:{','.join(refused)}")
             folder = (root / str(row.get("folder"))).resolve()
             if folder.parent != root:
                 raise SiteMapRefused("row_folder_outside_root")

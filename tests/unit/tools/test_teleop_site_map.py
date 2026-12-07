@@ -103,17 +103,21 @@ def test_a_rotated_origin_a_changed_file_and_a_bad_start_are_refused(tmp_path):
         sm.load_check(tmp_path / "s", (0.0, float("nan"), 0.0))
 
 
-def _site_root(root: Path, *, map_id=None, start=(1.0, 0.5, 0.25)) -> str:
+def _site_root(root: Path, *, map_id=None, start=(1.0, 0.5, 0.25), row_registration="reg-1") -> str:
     mid = _bundle(root / "site_a")
-    sha = "a" * 64
+    (root / "s10a.yaml").write_bytes(b"s10a: 1\n")
+    (root / "site.yaml").write_bytes(b"site: 1\n")
+    sha = hashlib.sha256(b"site: 1\n").hexdigest()
+    s10a_sha = hashlib.sha256(b"s10a: 1\n").hexdigest()
     registry = root / sp.REGISTRY
     registry.write_text(yaml.safe_dump({"bundles": [
         {"name": "site_a", "site_record_sha256": sha, "encoder_model": "real_wheel_odometry/1", "folder": "site_a",
-         "map_id": map_id or mid, "start_pose": list(start), "registration_id": "reg-1"}]}))
+         "map_id": map_id or mid, "start_pose": list(start), "registration_id": row_registration,
+         "s10a_sha256": s10a_sha}]}))
     (root / (sp.REGISTRY + ".lock")).write_bytes(b"")
     (root / sp.POINTER).write_bytes(sp.pointer_bytes(
         s10a=root / "s10a.yaml", site_record=root / "site.yaml", registry=registry, bundle_root=root,
-        journal=root / "journal", map_id=mid, registration_id="reg-1", s10a_sha256="b" * 64,
+        journal=root / "journal", map_id=mid, registration_id="reg-1", s10a_sha256=s10a_sha,
         site_record_sha256=sha))
     return mid
 
@@ -143,10 +147,44 @@ def test_a_pending_registration_no_pointer_or_a_mismatched_row_is_refused(tmp_pa
     with pytest.raises(sm.SiteMapRefused, match="no_pointer"):
         sm.load_site(tmp_path / "n")
     _site_root(tmp_path / "m", map_id="f" * 64)
-    with pytest.raises(sm.SiteMapRefused, match="pointer_row_map_id"):
+    with pytest.raises(sm.SiteMapRefused, match="pointer_row:.*map_id"):
         sm.load_site(tmp_path / "m")
     with pytest.raises(sm.SiteMapRefused, match="no_bundle_root"):
         sm.load_site(None)
+
+
+def test_a_row_of_another_registration_or_changed_pointer_files_is_refused(tmp_path):
+    """Codex impl r1 P2-3: the pointer, the live row and the files the pointer names are one registration."""
+    _site_root(tmp_path / "r", row_registration="reg-2")  # the same map, another registration's row
+    with pytest.raises(sm.SiteMapRefused, match="pointer_row:.*registration_id"):
+        sm.load_site(tmp_path / "r")
+    _site_root(tmp_path / "s")
+    (tmp_path / "s" / "s10a.yaml").write_bytes(b"s10a: 2\n")  # the S10-A changed since the registration
+    with pytest.raises(sm.SiteMapRefused, match="pointer_row:.*s10a_sha256"):
+        sm.load_site(tmp_path / "s")
+    _site_root(tmp_path / "f")
+    (tmp_path / "f" / "site.yaml").unlink()
+    with pytest.raises(sm.SiteMapRefused, match="pointer_files_unreadable"):
+        sm.load_site(tmp_path / "f")
+
+
+def test_the_grid_arrays_are_checked_from_their_headers_and_the_extent_must_be_drawable(tmp_path):
+    """Codex impl r1 P2-4/P2-5: a cell dtype that would expand past the cap, a far origin and a huge cell are refused
+    before the page ever sees them."""
+    _bundle(tmp_path / "d", data=_grid().astype(np.float64))
+    with pytest.raises(sm.SiteMapRefused, match="grid_shape"):
+        sm.load_check(tmp_path / "d", START)
+    _bundle(tmp_path / "o", origin=(1e20, 0.0, 0.0))
+    with pytest.raises(sm.SiteMapRefused, match="extent"):
+        sm.load_check(tmp_path / "o", START)
+    _bundle(tmp_path / "r", res=50.0)
+    with pytest.raises(sm.SiteMapRefused, match="extent"):
+        sm.load_check(tmp_path / "r", START)
+    big = tmp_path / "grown.bin"
+    big.write_bytes(b"x" * 11)
+    with pytest.raises(sm.SiteMapRefused, match="bundle_too_large"):
+        sm._read_capped(big, 10)  # noqa: SLF001 -- a file grown past its stat is never read to its end
+    assert sm._read_capped(big, 11) == b"x" * 11  # noqa: SLF001
 
 
 def test_the_loader_runs_once_off_the_caller_and_reports_one_event(tmp_path):
@@ -184,9 +222,9 @@ def test_the_png_is_served_over_http_and_not_on_the_media_socket(tmp_path):
 # ------------------------------------------------------------------------------------------------- placement
 def _media(start=START):
     store = MediaStore()
-    m = tm.ConsoleMedia(store, epoch=7, mount=MOUNT, range_max_m=12.0, rear_offset_m=REAR)
+    m = tm.ConsoleMedia(store, epoch=7, mount=MOUNT, range_max_m=12.0)
     m.attach_site(sm.SiteMap(map_id="m1", registration_id=None, start_pose=start, origin_m=(0.0, 0.0),
-                             resolution_m=0.05, width=4, height=4, png=b"", label="x", source="check"))
+                             resolution_m=0.05, width=4, height=4, png=b"", label="x", source="check"), REAR)
     return m, store
 
 
@@ -201,7 +239,7 @@ def test_the_truck_is_placed_on_the_map_by_start_referenced_odometry():
     m, store = _media()
     m.offer(_offer(pose=(1.0, 0.0, 0.0)))
     m.step(10 * S)
-    frame, source, gen, _place = m.view
+    frame, source, gen, _place, _restarts = m.view
     assert (frame, source, gen) == ("map", "start_odometry", 1)
     # the anchor (odom origin) is the start's rear axle: base (2, 1, 90 deg) minus 0.34 m along its heading
     pose, view = m.placed_pose({"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom", "age_s": 0.0})
@@ -259,4 +297,39 @@ def test_without_a_site_the_media_stays_as_console_a_left_it():
     assert m.view == tm.ODOM_VIEW and m.site_declaration() is None
     assert store.get("scan")[1]["head"]["frame"] == "odom"
     with pytest.raises(ValueError):
-        m.attach_site(object())
+        m.attach_site(object(), float("nan"))
+
+
+def test_the_state_leaves_the_map_view_on_the_cycle_that_sees_the_restart_even_with_the_worker_off():
+    """Codex impl r1 P2-2: the control thread checks the permit's own counter and hold; once over, the view stays
+    over (a hold released later, or a worker that never runs again, does not bring the old placement back)."""
+    m, _store = _media()
+    m.offer(_offer())
+    m.step(10 * S)
+    odom = {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom", "age_s": 0.0}
+    assert m.placed_pose(odom, 0, False)[1]["frame"] == "map"
+    m.off = "packing failed"  # the scan display is off: the worker no longer switches the view
+    pose, view = m.placed_pose(odom, 1, False)
+    assert pose is odom and view == {"frame": "odom", "source": "odom", "gen": 2}
+    assert m.placed_pose(odom, 0, False)[1] == {"frame": "odom", "source": "odom", "gen": 2}  # latched
+    m2, _ = _media()
+    m2.offer(_offer())
+    m2.step(10 * S)
+    assert m2.placed_pose(odom, 0, True)[1]["frame"] == "odom"
+    assert m2.placed_pose(odom, 0, False)[1]["frame"] == "odom"  # the hold released: still over
+
+
+def test_entering_the_map_view_after_a_stale_withdrawal_withdraws_again_for_the_map_view():
+    """Codex impl r1 P2-6: a grid withdrawn ``no_recent_scan`` before the map view is withdrawn again ``map_view``
+    under the new view generation."""
+    store = MediaStore()
+    m = tm.ConsoleMedia(store, epoch=7, mount=MOUNT, range_max_m=12.0)
+    m.offer(tm.Offer(scan=None, snapshot=None, generation=1, now_ns=10 * S))
+    m.step(10 * S)
+    assert store.get("grid")[1]["head"]["reason"] == "no_recent_scan"
+    m.attach_site(sm.SiteMap(map_id="m1", registration_id=None, start_pose=START, origin_m=(0.0, 0.0),
+                             resolution_m=0.05, width=4, height=4, png=b"", label="x", source="check"), REAR)
+    m.offer(_offer(10.1))
+    m.step(int(10.1 * S))
+    head = store.get("grid")[1]["head"]
+    assert head["reason"] == "map_view" and head["view_gen"] == m.view[2] == 1

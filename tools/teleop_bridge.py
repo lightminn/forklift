@@ -491,7 +491,8 @@ class Bridge:
             if self.media is not None:
                 # teleop console (c): the pose and the view it is drawn in from one read of the worker's view; the
                 # survey map declared only while it is attached
-                msg["pose"], msg["view"] = self.media.placed_pose(self.scan_permit.shown_pose(now))
+                p = self.scan_permit
+                msg["pose"], msg["view"] = self.media.placed_pose(p.shown_pose(now), p.restarts, bool(p.hold))
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site
@@ -1014,8 +1015,9 @@ def site_map_loader(args, map_start, surveying: bool, store, media):
         return None
 
     def ready(site):
+        offset = teleop_site_map.rear_offset_from(VEHICLE_YAML)  # here, in the loader thread: never the start path
         store.put_static(site.url, "image/png", site.png)
-        media.attach_site(site)
+        media.attach_site(site, offset)
 
     return teleop_site_map.SiteMapLoader(load, ready)
 
@@ -1344,11 +1346,8 @@ def _main(argv, stop_asked: dict) -> int:
         if scan_permit is not None:
             import teleop_media
 
-            import teleop_site_map
-
             media = teleop_media.ConsoleMedia(store, epoch=bridge.epoch, mount=scan_permit.mount,
-                                              range_max_m=SCAN_RANGE_MAX_M,
-                                              rear_offset_m=teleop_site_map.rear_offset_from(VEHICLE_YAML))
+                                              range_max_m=SCAN_RANGE_MAX_M)
             bridge.attach_media(media)
             media.start()  # its own thread: never the 20 ms tick
             site_load = site_map_loader(args, map_start, surveying, store, media)

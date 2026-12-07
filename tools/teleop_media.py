@@ -53,18 +53,21 @@ class Offer:
     hold: bool = False
 
 
-ODOM_VIEW = ("odom", "odom", 0, None)
+ODOM_VIEW = ("odom", "odom", 0, None, None)
 
 
 class ConsoleMedia:
-    def __init__(self, store, *, epoch: int, mount, range_max_m: float, rear_offset_m: float | None = None) -> None:
+    def __init__(self, store, *, epoch: int, mount, range_max_m: float) -> None:
         self.store, self.epoch = store, int(epoch)
-        self.rear_offset_m = None if rear_offset_m is None else float(rear_offset_m)
+        self.rear_offset_m: float | None = None  # set with the site, in the loader thread
         self._site = None  # the session's SiteMap (tools/teleop_site_map), set once by the loader thread
         self.site_off: str | None = None
-        self.view: tuple = ODOM_VIEW  # (frame, source, gen, map_from_odom): replaced whole by the worker only
+        # (frame, source, gen, map_from_odom, the permit's restarts it holds for): replaced whole by the worker only
+        self.view: tuple = ODOM_VIEW
         self._place: tuple | None = None
+        self._place_restarts: int | None = None
         self._place_ended: str | None = None
+        self._dead_gen: int | None = None  # the control thread's own latch: that map view's placement is over
         self.mount = tuple(float(v) for v in mount)
         self.range_max_m = float(range_max_m)
         self._slot: Offer | None = None
@@ -85,10 +88,16 @@ class ConsoleMedia:
         """The cycle's one call: replaces the slot (the latest wins), nothing else."""
         self._slot = offer
 
-    def placed_pose(self, pose: dict | None) -> tuple:
+    def placed_pose(self, pose: dict | None, restarts: int = 0, hold: bool = False) -> tuple:
         """``(pose, view)`` for the state message, both from one read of the published view: the permit's ``odom``
-        pose as it is, or composed into ``"map"`` in the map view (three multiplications, no lock)."""
-        frame, source, gen, place = self.view
+        pose as it is, or composed into ``"map"`` in the map view (three multiplications, no lock). The permit's own
+        ``restarts`` / ``hold`` of this cycle are checked here too, so a pose after a history restart is never sent on
+        the old placement while the worker has not seen it yet -- or never will, once its display is off (Codex impl
+        r1 P2-2): that view is over for good (latched), and the state says the odom view the worker switches to."""
+        frame, source, gen, place, place_restarts = self.view
+        if place is not None and (gen == self._dead_gen or restarts != place_restarts or hold):
+            self._dead_gen = gen
+            return pose, {"frame": "odom", "source": "odom", "gen": gen + 1}
         view = {"frame": frame, "source": source, "gen": gen}
         if pose is None or place is None:
             return pose, view
@@ -100,9 +109,13 @@ class ConsoleMedia:
         return None if site is None or self.site_off is not None else site.declaration()
 
     # ---------------------------------------------------------------- the loader thread
-    def attach_site(self, site) -> None:
-        if self.rear_offset_m is None:
-            raise ValueError("the site map placement needs the rear offset")
+    def attach_site(self, site, rear_offset_m: float) -> None:
+        """The loader thread's one call: the rear offset (read there from the chassis, never on the start path; Codex
+        impl r1 P2-1), then the map."""
+        offset = float(rear_offset_m)
+        if not math.isfinite(offset):
+            raise ValueError("the site map placement needs a finite rear offset")
+        self.rear_offset_m = offset
         self._site = site
 
     def take_events(self) -> list:
@@ -178,6 +191,7 @@ class ConsoleMedia:
                     elif not o.hold:
                         start_rear = rear_from_base(site.start_pose, self.rear_offset_m)
                         self._place = compose(start_rear, invert(tuple(float(v) for v in o.anchor)))
+                        self._place_restarts = o.anchor_restarts
             elif o.restarts != o.anchor_restarts or o.hold:
                 self._end_place("hold" if o.hold else "odometry_restart")
         want = ("map", "start_odometry") if self._place is not None else ("odom", "odom")
@@ -185,7 +199,8 @@ class ConsoleMedia:
             self._switch(*want)
 
     def _switch(self, frame: str, source: str) -> None:
-        self.view = (frame, source, self.view[2] + 1, self._place if frame == "map" else None)
+        place = self._place if frame == "map" else None
+        self.view = (frame, source, self.view[2] + 1, place, self._place_restarts if place is not None else None)
         self._scan_t = None  # the last scan goes again, placed under the new view
         if frame == "odom":
             self._grid_ns = None  # the local grid comes back at once
@@ -212,7 +227,7 @@ class ConsoleMedia:
         if not np.allclose(d, inc, rtol=0.0, atol=UNIFORM_TOL_RAD):
             self.counts["scan_nonuniform"] += 1  # the console's scan frame is angle_min + i * increment
             return
-        frame, _source, view_gen, place = self.view
+        frame, _source, view_gen, place, _restarts = self.view
         x, y, yaw = (float(v) for v in pose) if place is None else compose(place, pose)
         mx, my, _mz, myaw = self.mount
         c, s = math.cos(yaw), math.sin(yaw)
@@ -239,12 +254,15 @@ class ConsoleMedia:
         self.counts["grid"] += 1
 
     def _withdraw(self, reason: str) -> None:
-        if self._grid_withdrawn:
+        # once per (reason, view): entering the map view after a "no_recent_scan" withdrawal still says "map_view"
+        # under the new view (Codex impl r1 P2-6)
+        key = (reason, self.view[2])
+        if self._grid_withdrawn == key:
             return
         head = {"t": "grid", "session_epoch": self.epoch, "frame": FRAME, "withdrawn": True, "reason": reason,
                 "view_gen": self.view[2]}
         self.store.put("grid", self._next(), {"head": head, "body": b""})
-        self._grid_withdrawn = True
+        self._grid_withdrawn = key
         self._grid_ns = None
         self.counts["withdrawn"] += 1
 

@@ -137,7 +137,11 @@ export function drawMap(cv, model, tok, view, layers) {
     c.imageSmoothingEnabled = smooth;
   }
   // metre lines, brighter every 5 m
-  for (const [step, color, lw] of [[1, tok["map-grid"], 1], [5, tok["line-2"], 1]]) {
+  // never more lines than a frame can draw: a huge or far rectangle skips them, the frame loop goes on (Codex impl
+  // r1 P2-5 for the survey map; the loader also refuses such a map)
+  const lineSteps = (B.w + B.h) <= 4000 && Number.isFinite(B.x0 + B.y0 + B.w + B.h)
+    ? [[1, tok["map-grid"], 1], [5, tok["line-2"], 1]] : [];
+  for (const [step, color, lw] of lineSteps) {
     c.strokeStyle = color;
     c.lineWidth = lw;
     c.beginPath();

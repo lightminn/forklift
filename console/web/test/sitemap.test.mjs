@@ -49,6 +49,19 @@ test("one fetch per map id; a failed fetch turns off only the site map", async (
   assert.equal(f.site, null);
 });
 
+test("a fetch of an earlier session never turns off the next session's map", async () => {
+  const offs = [];
+  let fail;
+  const f = new SiteMapFetcher(() => new Promise((_, reject) => { fail = reject; }), (why) => offs.push(why));
+  const late = f.onState(mapState);
+  await Promise.resolve();
+  f.reset(); // a new session
+  fail(new Error("HTTP 404"));
+  await late;
+  assert.equal(f.off, null);
+  assert.deepEqual(offs, []);
+});
+
 test("the health panel has a site map row only when the vehicle declares a map or the page turned it off", () => {
   const base = { nowMs: 1000, welcomeAt: 0, link: { up: true, mediaUp: true }, sessionEnding: null,
     caps: { media: { scan: {}, grid: {} } }, monitor: false, hasLease: true, clientId: "c", stateAt: 900,

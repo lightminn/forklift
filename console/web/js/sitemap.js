@@ -33,17 +33,19 @@ export class SiteMapFetcher {
     this.site = null; // {mapId, bitmap}
     this.pending = null; // the map_id being fetched
     this.off = null;
+    this.token = 0;
   }
 
   onState(state) {
     const decl = state?.site_map;
     if (this.off || !decl || decl.map_id === this.site?.mapId || decl.map_id === this.pending) return null;
     const mapId = decl.map_id;
+    const token = this.token; // a fetch of an earlier session answers into nothing
     this.pending = mapId;
     return Promise.resolve()
       .then(() => this.fetchBitmap(decl.url))
       .then((bitmap) => {
-        if (this.pending !== mapId) {
+        if (token !== this.token || this.pending !== mapId) {
           bitmap?.close?.();
           return;
         }
@@ -52,6 +54,7 @@ export class SiteMapFetcher {
         this.pending = null;
       })
       .catch((error) => {
+        if (token !== this.token) return;
         this.pending = null;
         this.turnOff(`불러오기 실패: ${String(error?.message ?? error)}`);
       });
@@ -66,6 +69,7 @@ export class SiteMapFetcher {
   }
 
   reset() {
+    this.token += 1;
     this.site?.bitmap?.close?.();
     this.site = null;
     this.pending = null;

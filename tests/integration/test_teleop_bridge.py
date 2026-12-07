@@ -438,8 +438,7 @@ def test_the_console_puts_the_truck_and_its_scan_on_the_survey_map_and_the_cycle
     _bundle(tmp_path / "b")
     r, permit = _scan_run(run, [])
     store = MediaStore()
-    media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M,
-                                      rear_offset_m=teleop_site_map.rear_offset_from(tb.VEHICLE_YAML))
+    media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
     r.b.attach_media(media)
     args = SimpleNamespace(no_site_map=False, map_bundle=str(tmp_path / "b"), bundle_root=None)
     loader = tb.site_map_loader(args, (0.5, 0.25, 0.0), False, store, media)
@@ -491,8 +490,7 @@ def test_a_refused_survey_map_is_one_note_and_the_drive_goes_on(run, tmp_path):
 
     r, permit = _scan_run(run, [])
     store = MediaStore()
-    media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M,
-                                      rear_offset_m=0.34)
+    media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
     r.b.attach_media(media)
     args = SimpleNamespace(no_site_map=False, map_bundle=str(tmp_path / "missing"), bundle_root=None)
     loader = tb.site_map_loader(args, (0.0, 0.0, 0.0), False, store, media)
