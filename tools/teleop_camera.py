@@ -154,14 +154,19 @@ class LateOpen:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.hold = None
+        self._closed = False
 
     def keep(self, hold) -> None:
         with self._lock:
-            self.hold = hold
+            closed = self._closed
+            if not closed:
+                self.hold = hold
+        if closed:
+            close_quietly(hold)  # the session already ended (after its DISARM): closed now (Codex r3 P3)
 
     def close(self) -> None:
         with self._lock:
-            hold, self.hold = self.hold, None
+            hold, self.hold, self._closed = self.hold, None, True
         if hold is not None:
             hold.close()
 

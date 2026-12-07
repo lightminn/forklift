@@ -298,3 +298,11 @@ def test_the_depth_to_colour_extrinsics_move_the_camera():
     model = tc.colour_camera_model(_Src.color_intr, extr, _Mount(_forward_mount([0.30, 0.0, 0.20]), rides=False),
                                    rear_offset_m=0.0)
     assert np.allclose(model["base_from_camera"]["xyz_m"], [0.30, -0.015, 0.25])
+
+
+def test_a_late_open_kept_after_the_session_ended_is_closed_then():
+    late = tc.LateOpen()
+    late.close()
+    hold = _Hold()
+    late.keep(hold)
+    assert hold.closed.is_set() and late.hold is None
