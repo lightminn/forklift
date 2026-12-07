@@ -29,8 +29,10 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
   const can = hasLease && !pending;
   if (state === "ready") buttons.push({ kind: "survey_start", label: "조사 시작", enabled: can });
   if (state === "started") {
+    // every mark keeps its place (a pressed one stays, disabled): a quick second click never lands on [조사 끝]
     for (const id of ids) {
-      if (!marked.has(id)) buttons.push({ kind: "survey_mark", mark: id, label: `${id} 도착`, enabled: can });
+      const done = marked.has(id);
+      buttons.push({ kind: "survey_mark", mark: id, label: done ? `${id} ✓` : `${id} 도착`, enabled: can && !done });
     }
     buttons.push({ kind: "survey_end", label: "조사 끝", enabled: can });
   }

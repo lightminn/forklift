@@ -18,10 +18,12 @@ test("before the start only [조사 시작], enabled with the lease", () => {
   assert.ok(off.lease);
 });
 
-test("started: one button per mark not yet pressed, then the end; the start wait counts down", () => {
+test("started: one button per mark in place (a pressed one disabled), then the end; the start wait counts down", () => {
   const c = surveyCard(view({ state: "started", marks: 1, marked: ["M2"], scans: 40 }),
     { hasLease: true, startedAtMs: 1000, nowMs: 2500 });
-  assert.deepEqual(c.buttons.map((b) => b.mark ?? b.kind), ["M1", "M3", "survey_end"]);
+  assert.deepEqual(c.buttons.map((b) => [b.mark ?? b.kind, b.enabled]),
+    [["M1", true], ["M2", false], ["M3", true], ["survey_end", true]]);
+  assert.equal(c.buttons[1].label, "M2 ✓");
   assert.equal(c.counts, "표시 1/3 · 스캔 40");
   assert.equal(c.wait, `${START_WAIT_S - 1} 초 그대로 두세요`);
   const later = surveyCard(view({ state: "started" }), { hasLease: true, startedAtMs: 1000, nowMs: 1000 + START_WAIT_S * 1000 });
