@@ -292,3 +292,19 @@ def test_a_loss_hidden_by_a_new_boot_in_the_same_read_still_ends_the_attempt():
     r.loop.transport.hil_losses += 1  # lost and held again within one read, on the same boot as far as it shows
     r.tick()
     assert status(r)["state"] == "refused" and status(r)["reason"] == "hil_check_lost", status(r)
+
+
+def test_bundle1_a_not_localized_seed_keeps_manual_only_and_warns_to_restart_the_session():
+    """Refusal bundle 1 (plan 2.2, lead decision 3): the latch stays for the session; one warning row names the seed."""
+    r = rig()
+    src, bridge, marks = real(r, end="not_localized")
+    gen = open_generation(r)
+    run_until(r, lambda rec: src.can_confirm(), 200)
+    stand(r)
+    ask(r, "relocalize_declare", generation=gen)
+    run_until(r, lambda rec: status(r)["state"] != "waiting", 400)
+    rows = [w for w in r.loop.warnings if w["kind"] == "slam_not_localized"]
+    assert len(rows) == 1 and rows[0]["seed_id"] == r.loop.manual_only["seed_id"]
+    assert rows[0]["attempt"] == r.loop.manual_only["attempt"]
+    reply, _ = ask(r, "mode_request", to="AUTO")
+    assert reply["reason"] == "operator_placed_start"  # still refused

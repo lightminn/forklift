@@ -997,7 +997,7 @@ def test_one_final_verdict_for_the_cli_and_the_console(record_ok, extra, want):
     assert rr.final_verdict(0, record_ok, end) == {"exit": want[0], "verdict": want[1], "reason": "mission_done",
                                                     "record_complete": record_ok, "claim_released": None,
                                                     "insert_record": None, "last_result": None,
-                                                    "inside_free_unapproved": None}
+                                                    "inside_free_unapproved": None, "slam_end": None}
 
 
 def test_the_final_verdict_names_the_last_mission_result():

@@ -75,7 +75,7 @@ def test_a_pty_without_the_bench_and_a_bench_on_a_real_device_are_refused(bench,
 
 def test_the_bridges_synthetic_permit_is_refused_off_the_bench(bench, tmp_path, capsys):
     _proc, path, record = bench
-    flags = ["--empty-forks", "--forks-clear", "--lift-low", "--no-open-recovery", "--port", "0"]
+    flags = ["--port", "0"]
     assert tb.main(["--device", "/dev/null", "--synthetic-permit", *flags]) == 2  # a real device
     assert tb.main(["--device", "/dev/null", "--bench", str(path), "--synthetic-permit", *flags]) == 2
     assert tb.main(["--device", record["pts"], "--synthetic-permit", *flags]) == 2  # no bench

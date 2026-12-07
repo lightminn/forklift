@@ -190,7 +190,7 @@ def test_a_parts_file_changed_while_starting_is_recorded_and_the_drive_goes_on(m
     import hashlib
     import json
 
-    from test_teleop_bridge import ALL, Model, PtyDevice
+    from test_teleop_bridge import Model, PtyDevice
 
     m = Model(mcu_model)
     try:
@@ -205,8 +205,7 @@ def test_a_parts_file_changed_while_starting_is_recorded_and_the_drive_goes_on(m
 
         monkeypatch.setattr(tb, "teleop_identity", stale)
         rec = tmp_path / "run.jsonl"
-        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0",
-                        *[f"--{n.replace('_', '-')}" for n in ALL]])
+        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0"])
         err = capsys.readouterr().err
         assert code == 0 and "configuration changed" in err and "teleop_parts" in err, err
         rows = [json.loads(x) for x in rec.read_text().splitlines()]

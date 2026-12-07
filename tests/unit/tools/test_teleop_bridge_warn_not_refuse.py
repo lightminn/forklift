@@ -9,7 +9,6 @@ from pathlib import Path
 import teleop_bridge as tb
 from forklift_core.sensors import lidar_cfg
 
-FLAGS = ["--empty-forks", "--forks-clear", "--lift-low", "--no-open-recovery"]
 
 
 class NoDevice:
@@ -54,8 +53,7 @@ def _device(tmp_path):
 
 def _run(tmp_path, *extra):
     rec = tmp_path / "run.jsonl"
-    code = tb.main(["--device", _device(tmp_path), "--port", "0", "--record", str(rec), "--duration-s", "0.2", *FLAGS,
-                    *extra])
+    code = tb.main(["--device", _device(tmp_path), "--port", "0", "--record", str(rec), "--duration-s", "0.2", *extra])
     return code, [json.loads(x) for x in rec.read_text().splitlines()]
 
 
@@ -88,7 +86,7 @@ def test_a_scan_socket_that_cannot_be_bound_starts_a_non_degrade_session_without
 
 
 def test_a_non_degrade_session_without_the_lidar_tells_the_operator_what_to_do_next():
-    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, degrade=False, lidar_note="mount_unmeasured")
+    b = tb.Bridge(NoDevice(), safety_watch=False, degrade=False, lidar_note="mount_unmeasured")
     notes = b.notes(0)
     hint = [n for n in notes if n.startswith("라이다 없음")]
     assert hint and "장착 미측정" in hint[0] and "주행 불가" in hint[0] and "DEGRADE" in hint[0]
@@ -96,19 +94,19 @@ def test_a_non_degrade_session_without_the_lidar_tells_the_operator_what_to_do_n
 
 
 def test_a_survey_or_profile_session_without_the_lidar_is_not_told_to_switch_to_degrade():
-    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, degrade=False, lidar_note="socket_bind_failed")
+    b = tb.Bridge(NoDevice(), safety_watch=False, degrade=False, lidar_note="socket_bind_failed")
     b.survey = object()  # a survey session: always non-DEGRADE (plan 2.8)
     hint = [n for n in b.notes(0) if n.startswith("라이다 없음")]
     assert hint and "소켓 바인딩 실패" in hint[0] and "DEGRADE" not in hint[0]
 
 
 def test_a_non_degrade_session_with_its_lidar_gets_no_lidar_hint():
-    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, degrade=False)
+    b = tb.Bridge(NoDevice(), safety_watch=False, degrade=False)
     assert not [n for n in b.notes(0) if n.startswith("라이다 없음")]
 
 
 def test_the_wheel_watch_warnings_reach_the_console():
-    b = tb.Bridge(NoDevice(), confirmed=set(), degrade=False)
+    b = tb.Bridge(NoDevice(), degrade=False)
     assert b.core.watch is not None
     assert not [n for n in b.notes(0) if "바퀴 감시" in n]
     b.core.watch.counts["watch_wheel"] = 3
@@ -214,7 +212,7 @@ def test_a_survey_without_its_own_teleop_record_refuses_a_changed_configuration_
     site.write_bytes((tb.REPO / "config" / "real" / "site" / "example_site_record.yaml").read_bytes())
     root = tmp_path / "root"
     root.mkdir()
-    code = tb.main(["--device", _device(tmp_path), "--port", "0", "--duration-s", "0.2", *FLAGS,
+    code = tb.main(["--device", _device(tmp_path), "--port", "0", "--duration-s", "0.2",
                     "--bundle-root", str(root),
                     "--survey", "hall-a", "--site-record", str(site), "--survey-socket", str(tmp_path / "s.sock")])
     err = capsys.readouterr().err

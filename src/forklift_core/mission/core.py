@@ -7368,10 +7368,12 @@ class MissionCore:
                 out["recovery"] = report_  # plan D14: the recovery stage the teleop policy reads
         return out
 
-    def release_gate(self, t: float, rear) -> SimpleNamespace:
+    def release_gate(self, t: float, rear, waiting: bool = False) -> SimpleNamespace:
         """At each control tick's start: a pending SLAM release waits for the truck to stand (10 s at most), then
         releases and re-reads the control pose; SLAM warming up holds the follower. Returns ``releasing``,
-        ``warming`` and ``rear``."""
+        ``warming`` and ``rear``. ``waiting`` (the real loop's SLAM stale wait, refusal bundle 1 plan 2.4): nothing is
+        released -- no deferred end release, scheduled release or stop replan release -- while the release watchdog
+        keeps running."""
         slam, hooks = self.slam, self.hooks
         require, slam_release, slam_rear = hooks.require, self.slam_release, hooks.slam_rear
         if (self.commands.status == "recovering" and self.ms.phase in ("recover_lower", "recover_withdraw")
@@ -7385,7 +7387,7 @@ class MissionCore:
                 # gone already, or the forks' state no longer allows it (a pallet check failed since the reservation:
                 # unknown keeps the hold, plan D5a, Codex impl round 1 P2)
                 self.end_release_due = None
-            elif slam["stop_now"]:
+            elif slam["stop_now"] and not waiting:
                 self.end_release(t, deferred=True)
                 rear = slam_rear(t)
         releasing = slam is not None and slam.get("pending_release") is not None
@@ -7397,14 +7399,14 @@ class MissionCore:
         if releasing:
             waited = self.commands.work_elapsed(slam["release_wait_from"], t)
             require(waited < 10.0, f"slam_release_no_stop after {waited:.1f} s")
-            if slam["stop_now"]:
+            if slam["stop_now"] and not waiting:
                 slam_release(t)
                 releasing = False
                 rear = slam_rear(t)  # the released estimate, this very tick
                 hooks.set_rear(rear)  # the runner's closures read its rear (Codex slice-3 P2)
                 slam["control"][-1][1:4] = rear.tolist()
         sn_ = self.stop_need
-        if (sn_ is not None and slam is not None and not releasing and sn_["released"] is None
+        if (sn_ is not None and slam is not None and not releasing and not waiting and sn_["released"] is None
                 and slam["tracker"].mode == "holding" and slam.get("pending_release") is None
                 and self.release_replan_needed is None and self.pending is None and self.grid_need is None
                 and self._stop_need_owned(t)):
@@ -10279,10 +10281,14 @@ class MissionCore:
             return "drift"
         return None
 
-    def job_hold(self, t: float, rear, truth_speed: float, paused: bool) -> SimpleNamespace:
+    def job_hold(self, t: float, rear, truth_speed: float, paused: bool, adopt: bool = True) -> SimpleNamespace:
         """At each control tick's start in a real-time run (D8b): whether this tick stands for a plan. A finished
         plan is checked and taken (or dropped) here, once; a dropped release replan is asked again when the
-        mission runs; the first fresh depth frame after an asynchronous near build is watched."""
+        mission runs; the first fresh depth frame after an asynchronous near build is watched.
+
+        ``adopt`` false (the real loop's SLAM stale wait, refusal bundle 1 plan 2.4): the watches run (motion during
+        planning, the grid and withdraw limits, the stop replan's deadline, the fresh depth frame), but nothing is
+        asked on this tick's pose and an arrived answer is neither taken nor dropped -- the wait's end judges it."""
         hooks, state = self.hooks, self.state
         if self.stop_need is not None and self._stop_need_owned(t):
             self._stop_need_deadline(t)  # PR-b 4+0: from the first need, whatever the state (Codex PR-b round 15 P2-1)
@@ -10302,9 +10308,25 @@ class MissionCore:
                 hooks.require(t - self._moving_carry <= 1.0, "planning_wait_moving")
             else:
                 self._moving_carry = None
-            self._grid_try(t, rear)
+            if adopt:
+                self._grid_try(t, rear)
+            else:  # the limit still runs (Codex impl round 1 P2-3); only the ask waits for the wait's end
+                hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{self.grid_need.site}")
             return SimpleNamespace(hold=True)
         if p is None and self.withdraw_guard is not None:
+            if not adopt:
+                g_ = self.withdraw_guard
+                if not paused and self.commands.status == "running":
+                    # the guard's watches without its check (Codex impl round 1 P2-3): the wait's limit and the 1 s
+                    # motion watch, as _withdraw_guard_tick runs them
+                    hooks.require(t - float(g_["since"]) <= self.GRID_WAIT_S, "grid_wait_timeout:withdraw")
+                    speed_ = truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))
+                    if speed_ > 0.05:
+                        g_["moving_since"] = t if g_.get("moving_since") is None else g_["moving_since"]
+                        hooks.require(t - float(g_["moving_since"]) <= 1.0, "planning_wait_moving")
+                    else:
+                        g_["moving_since"] = None
+                return SimpleNamespace(hold=True)
             return self._withdraw_guard_tick(t, rear, paused, truth_speed)
         if p is None:
             if self.fresh_depth_wait is not None:
@@ -10317,6 +10339,17 @@ class MissionCore:
                     self.fresh_depth_wait = None  # a new pocket frame the check itself takes as fresh
                 else:
                     hooks.require(t - since <= self.ASYNC_FRESH_DEPTH_S, "async_near_no_fresh_depth")
+            if not adopt:
+                running_ = not paused and self.commands.status == "running"
+                if running_ and self.stop_need is not None:
+                    if self._grid_wait_moving(t, truth_speed):
+                        self._moving_carry = t if self._moving_carry is None else self._moving_carry
+                        hooks.require(t - self._moving_carry <= 1.0, "planning_wait_moving")
+                    else:
+                        self._moving_carry = None  # a stand ends the motion watch (Codex impl round 1 P2-3)
+                return SimpleNamespace(hold=running_ and (self.release_replan_needed is not None
+                                                          or self.observe_failed_needed is not None
+                                                          or self.stop_need is not None))
             if self.release_replan_needed is not None and not paused and self.commands.status == "running":
                 need, self.release_replan_needed = self.release_replan_needed, None
                 self._ask("release", lambda t_, rear_, need_=need: self._release_request(t_, need_),
@@ -10343,6 +10376,8 @@ class MissionCore:
             # (Codex PR-b round 5 P2-1), kept for the stand confirmation (round 6 P2-2), or taken past it (round 4
             # P2-3: not taken, the wait's own end, as a grid ready only past the limit)
             hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, "grid_wait_timeout:withdraw")
+        if not adopt:
+            return SimpleNamespace(hold=True)  # the answer stays where it is until the wait ends
         out = p.answer if p.answer is not None else self.jobs.poll(p.job)
         if out is None:
             return SimpleNamespace(hold=True)

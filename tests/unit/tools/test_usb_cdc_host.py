@@ -208,8 +208,9 @@ class _Silent:
 
 def test_the_console_is_told_to_cycle_the_power_when_states_stop():
     import teleop_bridge as tb
+    from forklift_core.live import real_teleop as rt
 
-    b = tb.Bridge(_Silent(), confirmed=set())
+    b = tb.Bridge(_Silent())
     t0 = 1_000_000_000_000
     seen = []
     for k in range(0, 160):  # 3.2 s of cycles
@@ -220,16 +221,18 @@ def test_the_console_is_told_to_cycle_the_power_when_states_stop():
                 seen.append((now - t0, msg.get("notes")))
     early = [n for t, n in seen if t < 1.9e9]
     late = [n for t, n in seen if t >= 2.0e9]
-    assert all(not n for n in early) and late and all(n == [tb.NO_STATE_HINT] for n in late)
+    # the start guidance is always on the row (2026-12-07); the hint comes before it only after 2 s
+    assert all(n == [rt.START_GUIDANCE_TEXT] for n in early) and late and all(n == [tb.NO_STATE_HINT, rt.START_GUIDANCE_TEXT] for n in late)
     assert "주 전원" in tb.NO_STATE_HINT
 
 
 def test_a_disconnect_right_after_a_state_waits_two_seconds_before_the_hint():
     """Codex P3: the host forgets its receipt time on a disconnect; the bridge keeps the last one."""
     import teleop_bridge as tb
+    from forklift_core.live import real_teleop as rt
     from forklift_core.mcu_link.messages import FaultFlag, McuState, Mode, RejectReason, StateFlag, encode
 
-    b = tb.Bridge(_Silent(), confirmed=set())
+    b = tb.Bridge(_Silent())
     t0 = 1_000_000_000_000
     for k in range(5):  # STATEs flow for 5 cycles
         now = t0 + k * 20_000_000
@@ -239,6 +242,6 @@ def test_a_disconnect_right_after_a_state_waits_two_seconds_before_the_hint():
         b.cycle(now)
     last_rx = t0 + 4 * 20_000_000
     b.host.disconnected(last_rx + 20_000_000)
-    assert b.notes(last_rx + 40_000_000) == []  # 40 ms after the last STATE: not yet
-    assert b.notes(last_rx + 1_900_000_000) == []
-    assert b.notes(last_rx + 2_000_000_000) == [tb.NO_STATE_HINT]
+    assert b.notes(last_rx + 40_000_000) == [rt.START_GUIDANCE_TEXT]  # 40 ms after the last STATE: not yet
+    assert b.notes(last_rx + 1_900_000_000) == [rt.START_GUIDANCE_TEXT]
+    assert b.notes(last_rx + 2_000_000_000) == [tb.NO_STATE_HINT, rt.START_GUIDANCE_TEXT]

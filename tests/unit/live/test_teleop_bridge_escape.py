@@ -627,7 +627,7 @@ def test_the_bridge_puts_the_offer_and_the_escape_on_the_state_message():
                 host.frame_written(f, now_ns)
             return []
 
-    b = tb.Bridge(_Silent(), confirmed=set())
+    b = tb.Bridge(_Silent())
     assert b.arbiter.escape is not None  # injected by the bridge
     t0 = 1_000_000_000_000
     states = []
