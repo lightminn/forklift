@@ -357,14 +357,14 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     assembled grid frees nothing inside the body (the file has no 4b mapping, so no per-scan gate either) -- and one
     full transport runs on it and is recorded (plan: "runs one full transport and records it").
 
-    Recorded outcome (ws1 job 25551, 2026-12-07): the pallet is delivered (lower, withdraw, settle) and the return
-    stops at a cusp, ``obstacle_no_progress in return_home`` at 388 s -- the cells the body covered stay unknown
-    without the inside-body FREE (the 2026-12-06 ``hold:unknown``), which is what the real truck meets before row 4b
-    approves a range. ws1 job 25553 released the same cusp by a stop_replan and completed (463 s). The test holds
-    what the lead's rule for that day allows (2026-12-07: a return stopped by ``obstacle_no_progress`` is finished by
-    teleop, in the ``withdraw_blocked`` frame): the delivery with its ``withdrawn`` answer taken, a closed and complete
-    record in either case, and then the completion or that return-phase obstacle end only (Codex PR-c1 impl round 4
-    P2)."""
+    #23 (docs/plans/2026-12-07-real-return-progress.md): ws1 jobs 25551/25688/25691/25693 delivered the pallet and
+    then ended the return on ``obstacle_no_progress`` 34-47 s after a stop replan (the watch kept the old path's
+    baseline), 25657 on the tracking timeout. On the real core neither judgement ends a return now (C2) and the watch
+    restarts on every installed tracker (C1), so the test holds the completion: the delivery with its ``withdrawn``
+    answer taken, the record closed ``withdrawn``, ``mission_done``, no progress judgement ending anything, and no
+    ``progress_stalled`` within 60 s after a stop replan's install (C1 in the run; its proof is the unit test). A run
+    that still reaches its own deadline is a finding to diagnose (plan 8.1), not a pass. The process's deadline
+    (900 s) is well past the recorded completes (463 s) and the waits below outlast it."""
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
     closed_record(state)
@@ -375,7 +375,7 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
         start_s10(c, answer=False)
         answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
         try:
-            code = run.finish(timeout=60)
+            code = run.finish(timeout=150)  # past the run's own deadline (Codex #23 plan r1 P2-4)
         except subprocess.TimeoutExpired:
             code = run.finish(signal.SIGTERM, timeout=30)
     rows = run.rows()
@@ -385,35 +385,23 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     print(f"-- the transport on the layer file's value: {story}")
     assert {"lifted", "settled", "withdrawn"} <= set(answered), (answered, story)  # delivered and withdrawn
     final = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
-    assert final.status == "closed" and final.closed["how"] == "withdrawn", (final, story)  # closed on disk, either way
+    assert final.status == "closed" and final.closed["how"] == "withdrawn", (final, story)
     end = end_of(rows)
     assert end["record_incomplete"] is None, f"inconclusive: host record {end['record_incomplete']}"
     model_complete(end)
-    assert end.get("closing") == "confirmed", story  # the closing DISARM confirmed whichever way it ended
-    assert end.get("claim_released") is True, story  # the device handed back (teleop takes it next; round 6 P2)
+    assert end.get("closing") == "confirmed", story
+    assert end.get("claim_released") is True, story
+    text = json.dumps(rows)
+    assert "obstacle_no_progress" not in text and "Tracking timeout" not in text, story  # no progress judgement ended it
     results = end.get("results") or []
     last = results[-1] if results else {}
-    if (last.get("outcome"), last.get("reason")) == ("done", "complete"):
-        assert code == 0 and end["reason"] == "mission_done", story
-    else:
-        # the only other end the lead's rule covers: the return stopped by the obstacle handling (then teleop) --
-        # ``obstacle_no_progress`` (job 25551), or the tracking timeout after the obstacle holds stalled it (job 25557:
-        # its last ticks alternate a creep and ``hold:occupied`` until the timeout); either needs the holds in the
-        # return's last ticks, so another tracking failure is not taken for it
-        assert last.get("outcome") == "cancelled", story
-        reason = str(last.get("reason"))
-        assert reason.endswith(("obstacle_no_progress in return_home", "Tracking timeout in return_home")), story
-        # held to the end (Codex PR-c1 impl round 5 P2): most of the return's last 4 s (200 ticks) are permission holds,
-        # one of them among its last 10 ticks -- a stall by the obstacle handling, not another tracking failure
-        ret = [r for r in events(rows, "tick") if r.get("phase") == "return_home"]
-        ends_ = [i for i, r in enumerate(ret) if r.get("branch") == "emergency"]
-        assert ends_, story
-        last_ = ret[:ends_[0]][-200:]  # up to the ending tick (the ticks after it are the closing's)
-
-        def obstacle_hold(r):
-            # the permission's holds: a cell occupied or unknown, or its allowed speed under the measured bound (job
-            # 25561's obstacle_no_progress: its last 200 ticks all hold:measured_over_allowed, the truck standing)
-            return str(r.get("reason")).startswith(("hold:occupied", "hold:unknown", "hold:measured_over_allowed"))
-        assert len(last_) == 200 and sum(map(obstacle_hold, last_)) >= 100, story
-        assert any(map(obstacle_hold, last_[-10:])), story
-        assert code == 1, story
+    assert (last.get("outcome"), last.get("reason")) == ("done", "complete"), story
+    assert code == 0 and end["reason"] == "mission_done", story
+    stalls = [w for w in events(rows, "warning") if w.get("kind") == "progress_stalled"]
+    for r_ in results:
+        for sr in r_.get("stop_replans") or []:
+            if sr.get("status") != "success":
+                continue
+            near = [w for w in stalls if w.get("mission_id") == r_.get("mission_id") and w.get("phase") == sr.get("phase")
+                    and 0.0 <= float(w["time_s"]) - float(sr["taken_s"]) < 60.0]
+            assert not near, (sr, near, story)  # the new path's own baseline (C1)
