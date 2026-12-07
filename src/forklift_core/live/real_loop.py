@@ -5268,7 +5268,8 @@ class RealLoop:
         if self._stale_wait is not None:
             return
         self._stale_wait = {"mission_id": self.core.commands.mission_id, "epoch": self.epoch,
-                            "since_ns": int(observed_ns), "deadline_ns": int(observed_ns + self.STALE_WAIT_S * 1e9)}
+                            "since_ns": int(observed_ns),  # integer ns: no float rounding at long uptimes
+                            "deadline_ns": int(observed_ns) + round(self.STALE_WAIT_S * 1e9)}
         self._emit({"t": "slam_stale_wait", "event": "start", "ns": int(observed_ns), **self._stale_wait})
 
     def _stale_wait_drop(self, now_ns: int, why: str) -> None:
