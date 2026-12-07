@@ -1146,8 +1146,6 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
                                 map_id=prep.map_id, rear_offset_m=prep.rear_offset_m, clock=clock,
                                 lift_now=lambda: box["loop"]._measured_lift() if "loop" in box else None,  # noqa: SLF001
                                 lift_homed_now=lambda: _lift_homed(box),
-                                # the pool's fallback reads here only while no mission can drive (2026-12-07 Jetson)
-                                parent_read_ok=lambda: "loop" not in box or box["loop"].outputs_closed,
                                 closers=closers)
     except feed.FeedRefused as err:
         return None, err.reason
@@ -2055,6 +2053,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         made_feed = getattr(sources, "recognition_feed", None)
         if made_feed is not None:
             made_feed.events = events  # the feed's warnings, a run row whenever they change (Codex feed round 3 P2-6)
+            loop.parent_read_gate = getattr(made_feed, "parent_gate", None)  # the pool's fallback vs the ARM
         loop.scan_refusal = lambda: getattr(scans, "last_refusal", None)
         # PR-c2 C-hw (Cx4-P2-2): one scan recorded at each lifted / settled confirmation, with the files in effect
         from forklift_core.live.standstill_scan import StandstillScans

@@ -633,6 +633,9 @@ class RealLoop:
         # -- an operating one too, its feed on (#758) -- with the warning evidence_pending (10b-4's evidence not yet
         # in); the B/C missions stay refused until 10b-2/3 and recognition_cases_approved() stays False
         self.recognition = None
+        # the read pool's fallback in this process (real_recognition_feed.ParentReadGate; None: no pool): published
+        # each tick, and the ARM held while a frame is read here (2026-12-07 Jetson, Codex GIL rounds 1-2 P2)
+        self.parent_read_gate = None
         if recognition is not None:
             from forklift_core.live.real_recognition import Recognition
 
@@ -3729,6 +3732,11 @@ class RealLoop:
         host.tick(now_ns)
         self._bind_permit(now_ns)
         permit.tick(now_ns)
+        if self.parent_read_gate is not None:
+            # a frame may be read in this process only with the DISARMED seen (``armed`` stays on after a latch until
+            # then) and no mission (Codex GIL round 2 P2-2)
+            self.parent_read_gate.publish(permit.state in (ra.OFF, ra.LATCHED) and not permit.armed
+                                          and core.commands.status not in self.MISSION_ACTIVE)
         if self._s10_stopping and permit.state == ra.LATCHED:
             # the control stop confirmed and DISARMED seen (or the DISARM after a failure): the arbiter STOPPED with
             # the permit, so only a rearm in STOPPED goes on (design 4 5)
@@ -4836,7 +4844,9 @@ class RealLoop:
             or bool(self._bypass_pending)  # 5c-1: no ARM while a bypass toggle waits for the next tick head
         if (cmds.status == "running" and cmds.adopted_id == cmds.mission_id and ms.phase == "approach"
                 and self.adopted_for != cmds.mission_id and permit.state == ra.OFF and not layer_wait
-                and not (ready_wait or "").startswith("wait:")):  # no ARM while a wait holds (Codex 4c impl P2-3)
+                and not (ready_wait or "").startswith("wait:")  # no ARM while a wait holds (Codex 4c impl P2-3)
+                and not (self.parent_read_gate is not None and self.parent_read_gate.hold_arm())):
+            # the last term: a frame read in this process holds the ARM to the next tick; none -> the gate shuts
             why = self._pre_arm_refusal(now_ns)  # the existing refusals first (round 3 P2-2)
             gate_imu = ("ok", None)
             if self.imu_watch is not None and not self._bypassed("imu") and why in (None, "not_still"):

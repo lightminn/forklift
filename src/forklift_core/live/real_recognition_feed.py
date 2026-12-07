@@ -194,11 +194,46 @@ class Reads(list):
 
 
 class ParentReadRefused(RuntimeError):
-    """The pool could not read the window and the outputs were open: the control loop's process does not read it
-    (2026-12-07 Jetson: a read there stalled the loop's thread; Codex GIL round 1 P2-1)."""
+    """The pool could not read the window and the gate was shut: the control loop's process does not read it
+    (2026-12-07 Jetson: a read there stalled the loop's thread; Codex GIL rounds 1-2 P2)."""
 
 
-def make_read(mount: Mount, pool=None, parent_ok=None):
+class ParentReadGate:
+    """When the control loop's process may read a frame itself (the pool's fallback), shared by the loop and the
+    worker under one lock: the loop publishes each tick whether the outputs are closed (disarmed seen, no mission);
+    the worker enters around each frame it reads; the ARM is held while a frame is read and, when none is, shuts the
+    gate in the same step -- no read starts between the loop's check and its ARM (Codex GIL round 2 P2-1)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.allowed = True  # no loop yet: nothing can arm
+        self.reading = 0
+
+    def publish(self, allowed: bool) -> None:
+        with self.lock:
+            self.allowed = bool(allowed)
+
+    def enter(self) -> bool:
+        with self.lock:
+            if not self.allowed:
+                return False
+            self.reading += 1
+            return True
+
+    def leave(self) -> None:
+        with self.lock:
+            self.reading -= 1
+
+    def hold_arm(self) -> bool:
+        """True while a frame is being read here (the ARM waits); else the gate shuts and False."""
+        with self.lock:
+            if self.reading:
+                return True
+            self.allowed = False
+            return False
+
+
+def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
     """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
     these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1).
 
@@ -206,9 +241,9 @@ def make_read(mount: Mount, pool=None, parent_ok=None):
     when a scene cannot be made, the pool is not ready or has given up, or a child's read raised, the window is read
     here frame by frame exactly as without it (scene, read, scene, read, ...: the same reads, the same first
     exception -- Codex impl round 1 P2-1) and ``warnings["read_pool"]`` says why. A pool closing ends the read
-    (``ReadPoolClosed``). With ``parent_ok`` that fallback reads each frame only while ``parent_ok()`` holds (the
-    outputs closed): otherwise the window ends with ``ParentReadRefused`` -- the loop's own thread is not slowed by
-    a read while a mission may drive. Without a pool (``read_workers=0``) the thread reads as before."""
+    (``ReadPoolClosed``). With ``gate`` that fallback reads each frame inside ``gate.enter()`` / ``leave()``: a
+    shut gate ends the window with ``ParentReadRefused`` -- the loop's own thread is not slowed by a read while a
+    mission may drive. Without a pool (``read_workers=0``) the thread reads as before."""
     from forklift_core.live import read_pool as rp
 
     def merge(warn, w):
@@ -219,9 +254,13 @@ def make_read(mount: Mount, pool=None, parent_ok=None):
         if pool is not None and pool.state == "closed":
             raise rp.ReadPoolClosed()  # between frames too: a closing session reads nothing more (impl r3 P2-1)
 
-    def parent_allowed(why):
-        if parent_ok is not None and not parent_ok():
+    def entered(why):
+        if gate is not None and not gate.enter():
             raise ParentReadRefused(f"outputs_open:{why}")
+
+    def left():
+        if gate is not None:
+            gate.leave()
 
     def unavailable_why():
         state = pool.state
@@ -238,11 +277,18 @@ def make_read(mount: Mount, pool=None, parent_ok=None):
             out = []
             for f in frames:
                 closed()
-                if pool is not None:
-                    parent_allowed(why)
-                scene, w = scene_from_frame(f, mount)
-                merge(warn, w)
-                out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+                if pool is None:
+                    scene, w = scene_from_frame(f, mount)
+                    merge(warn, w)
+                    out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+                    continue
+                entered(why)
+                try:
+                    scene, w = scene_from_frame(f, mount)
+                    merge(warn, w)
+                    out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+                finally:
+                    left()
         else:
             scenes, pending, why, out = [], None, None, None
             for f in frames:  # iterated once; the fallback below reads these scenes, never the frames again
@@ -268,8 +314,11 @@ def make_read(mount: Mount, pool=None, parent_ok=None):
                 out = []
                 for scene in scenes:
                     closed()
-                    parent_allowed(why)
-                    out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+                    entered(why)
+                    try:
+                        out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+                    finally:
+                        left()
                 if pending is not None:
                     raise pending
         if why is not None:
@@ -399,6 +448,7 @@ class Feed:
     def __init__(self, setup, adapter: RingAdapter) -> None:
         self.setup, self.adapter = setup, adapter
         self.mount_nominal = False
+        self.read_pool = self.parent_gate = None
         self.events = None
         self._last: dict | None = None
         self._lock = threading.Lock()
@@ -437,14 +487,13 @@ def nominal_fork_fit(spec):
 
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
                 check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
-                worker=None, closers: list | None = None, read_workers: int | None = None,
-                parent_read_ok=None) -> Feed:
+                worker=None, closers: list | None = None, read_workers: int | None = None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
     given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's). Its frame reads
     run on ``read_workers`` child processes (``read_pool``; default ``read_pool.WORKERS``, 0 = in the worker's own
-    thread), started now in the background and closed ahead of the worker. ``parent_read_ok``: when the pool
-    cannot read a window, whether this process may (``make_read``'s ``parent_ok``; the run gives the outputs
-    closed)."""
+    thread), started now in the background and closed ahead of the worker. With a pool, ``Feed.parent_gate``
+    (``ParentReadGate``) decides when this process may read a window the pool could not: the run hands it to the
+    loop, which publishes it and holds the ARM on it."""
     from forklift_core.live import recognition_worker as rw
     from forklift_core.live.real_recognition import Setup
 
@@ -455,14 +504,15 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
                           lift_homed_now=lift_homed_now)
-    pool = None
+    pool = gate = None
     if worker is None:
         from forklift_core.live import read_pool as rp
 
         n_workers = rp.WORKERS if read_workers is None else int(read_workers)
         pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None  # start() never raises
         try:
-            worker = rw.Worker(read=make_read(mount, pool, parent_ok=parent_read_ok))
+            gate = ParentReadGate() if pool is not None else None
+            worker = rw.Worker(read=make_read(mount, pool, gate))
         except BaseException:
             if pool is not None:
                 pool.close()
@@ -502,6 +552,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool
+        feed.parent_gate = gate  # the run gives it to the loop (publish each tick, hold the ARM on it)
         return feed
     except BaseException:
         if pool is not None and closers is None:
