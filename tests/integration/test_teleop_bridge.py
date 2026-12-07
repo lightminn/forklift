@@ -12,6 +12,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tty
 from pathlib import Path
@@ -517,6 +518,62 @@ def test_the_cli_refuses_half_a_map_bundle_setup(tmp_path, capsys):
     assert tb.main(["--device", "pty", "--scan-socket", str(tmp_path / "s.sock"), "--map-bundle", str(tmp_path),
                     "--map-start", "0,0"]) == 2
     assert "three finite" in capsys.readouterr().err
+
+
+def test_the_camera_picture_turning_off_mid_drive_leaves_the_drive_and_tells_the_operator(run):
+    """Teleop console (b): the colour tap (an SDK thread) feeds the camera display's own worker; the device lost
+    mid-drive turns off only the picture -- one console event, a session note, a record row -- and the armed truck
+    drives on."""
+    import numpy as np
+    import teleop_camera
+    from console.live.server import MediaStore
+
+    r = run()
+    r.b.record = io.StringIO()
+    store = MediaStore()
+    lost = {"why": None}
+    cam = teleop_camera.CameraDisplay(store, epoch=r.b.epoch, loss_probe=lambda: lost["why"])
+    r.b.attach_display(cam)
+    stop = threading.Event()
+
+    def sdk():
+        k = 0
+        while not stop.wait(0.033):
+            k += 1
+            cam.tap(time.monotonic_ns(), np.zeros((48, 64, 3), np.uint8), k, k * 33.0)
+
+    th = threading.Thread(target=sdk, daemon=True)
+    th.start()
+    cam.start(period_s=0.02)
+    try:
+        r.to_ready()
+        r.cycles(20, teleop={"speed_ratio": 1.0})
+        end = time.monotonic() + 2.0
+        while store.get("camera_rgb") is None and time.monotonic() < end:
+            time.sleep(0.02)
+        assert store.get("camera_rgb") is not None and r.nonzero()
+        lost["why"] = "device_disconnected"
+        end = time.monotonic() + 2.0
+        while cam.off is None and time.monotonic() < end:
+            time.sleep(0.02)
+        n = len(r.dev.sent)
+        r.cycles(30, teleop={"speed_ratio": 1.0})
+        # the drive goes on through every cycle after the picture went off, still armed, no stop (Codex camera b
+        # r1 P2: one moving DRIVE sent before the event was handled would not show a stop that followed it)
+        moving = r.nonzero(n)
+        assert len(moving) >= 25 and moving[-1] == [m for _t, m in r.dev.sent if isinstance(m, Drive)][-1]
+        assert r.b.arbiter.mode == "TELEOP" and r.b.arbiter.armed, r.recs[-1]
+        assert not any(x.get("stop") for x in r.recs[-30:]), r.recs[-1]
+    finally:
+        stop.set()
+        cam.stop()
+        th.join(1.0)
+    why = "camera_lost: device_disconnected"
+    assert store.get("camera_rgb") is None and cam.off == why
+    assert [e["reason"] for e in r.c.events if e.get("kind") == "display_off"] == [f"camera_rgb: {why}"]
+    assert f"카메라 표시 꺼짐({why}) — 조종은 그대로" in r.c.states[-1]["notes"]
+    rows = [json.loads(x) for x in r.b.record.sink.getvalue().splitlines()]
+    assert [(x["what"], x["why"]) for x in rows if x.get("t") == "display_off"] == [("camera_rgb", why)]
 
 
 def test_the_cli_refuses_half_a_scan_setup(tmp_path, capsys):

@@ -2,6 +2,7 @@
 // The vehicle judges every command; this page only reports what it read and shows state.
 
 import { drawCamera } from "./camera.js";
+import { cameraExpired, cameraTakenAt } from "./camerafresh.js";
 import { createFrameTracker } from "./frames.js";
 import { chooseClientId, createTeleopGate, shouldReclaim } from "./gate.js";
 import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
@@ -429,7 +430,9 @@ function connectMedia() {
         return;
       }
       m.camera.bitmap?.close?.();
-      m.camera = { bitmap, frameId: head.frame_id, lastAt: performance.now() };
+      // its age at send taken off (a teleop picture carries age_s): a resent old picture is not fresh
+      m.camera = { bitmap, frameId: head.frame_id, lastAt: cameraTakenAt(performance.now(), head.age_s),
+                   aged: Number.isFinite(head.age_s) };
       drawCamera($("cam"), { ...m.camera, state: m.session.state, cameraModel: m.cameraModel, chassis: m.chassis }, tok);
       frames.drawn(head.session_epoch, head.frame_id);
     } else if (head.t === "scan") {
@@ -1130,6 +1133,10 @@ function frame(now) {
   }
   const zp = zoomPercent(m.view);
   $("zoom-pct").textContent = zp === null ? "—" : `${Math.round(zp)}%`;
+  if (cameraExpired(m.camera, performance.now())) {
+    m.camera.bitmap.close?.(); // no new picture: the old one is not kept on screen (teleop console (b))
+    m.camera = { ...m.camera, bitmap: null };
+  }
   if (!m.camera.bitmap) drawCamera($("cam"), { state: st, cameraModel: m.cameraModel, chassis: m.chassis }, tok);
 }
 

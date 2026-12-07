@@ -218,11 +218,14 @@ class LiveHandle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
         if not due:
             return
         if kind == "camera_rgb":
-            if self._jpeg is None or self._jpeg[0] != seq:
-                loop = asyncio.get_running_loop()
-                self._jpeg = (seq, await loop.run_in_executor(self.executor, encode_jpeg, content["rgb"]))
-            jpeg = self._jpeg[1]
-            head = dict(content["head"], jpeg_bytes=len(jpeg))
+            jpeg = content.get("jpeg")  # a teleop camera item comes encoded by its display (teleop console (b))
+            if jpeg is None:
+                if self._jpeg is None or self._jpeg[0] != seq:
+                    loop = asyncio.get_running_loop()
+                    self._jpeg = (seq, await loop.run_in_executor(self.executor, encode_jpeg, content["rgb"]))
+                jpeg = self._jpeg[1]
+            # a teleop camera item carries stamp_ns: its age goes out as of this send (teleop console (b))
+            head = dict(media_head(content), jpeg_bytes=len(jpeg))
             payload = wire.frame(head, jpeg)
         else:
             payload = wire.frame(media_head(content), content["body"])

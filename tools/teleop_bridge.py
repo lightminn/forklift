@@ -164,15 +164,25 @@ def json_finite(value):
 # A2M12 delivers it (~10 Hz), the local grid at most 1 Hz (tools/teleop_media.py)
 SCAN_MEDIA = {"scan": {"max_hz": 10}, "grid": {"max_hz": 1}}
 SCAN_RANGE_MAX_M = 12.0  # the A2M12's catalogue range: the console's scan frame field, display only
+DISPLAY_LABEL = {"scan_grid": "스캔·격자", "camera_rgb": "카메라",  # the operator's note per display name
+                 "site_map": "현장 지도"}  # (c): off, the console stays on the local map
+CAMERA_MAX_HZ = 10  # teleop console (b): the picture about 10 a second (tools/teleop_camera.PERIOD_S)
 
 
-def welcome(epoch: int, *, scan: bool = False) -> dict:
+def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None) -> dict:
     """``scan``: the session has a scan permit, so the console gets the scan and the grid (and the chassis outline
-    to draw the truck on them); without it the media stay empty as before."""
+    to draw the truck on them); without it the media stay empty as before. ``camera`` (teleop console (b)): the
+    D435i opened for the picture -- ``{"width": <sent width>, "model": <camera_model or None>}``; only then is
+    camera_rgb declared (and the camera_model, display only, when the mount was read)."""
+    media = dict(SCAN_MEDIA) if scan else {}
+    if camera is not None:
+        media["camera_rgb"] = {"max_hz": CAMERA_MAX_HZ, "max_width": int(camera["width"])}
     caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": False, "lift": False,
             "recovery_actions": [], "sim_reset": False,
             "feedback": {"rear_axle_speed": True, "steering": True, "lift_height": True, "load_state": False},
-            "media": dict(SCAN_MEDIA) if scan else {}, "provisional_limits": True}
+            "media": media, "provisional_limits": True}
+    if camera is not None and camera.get("model") is not None:
+        caps["camera_model"] = dict(camera["model"])  # display only (contract 3)
     if scan:
         from console.vehicle_outline import DLS08_MEASURED_CHASSIS
 
@@ -225,9 +235,12 @@ class Bridge:
         if scan_permit is not None:
             floor_permit = scan_permit
         # teleop console (a): the scan and grid display (tools/teleop_media.ConsoleMedia), attached by the CLI when
-        # the session has a scan permit; the cycle only hands it one offer
+        # the session has a scan permit; the cycle only hands it one offer. (b): every display the console has (the
+        # scan's, the camera's) in ``displays``; the cycle empties their events, and ``display_off`` keeps, per
+        # display name, why it was turned off
         self.media = None
-        self.media_off: str | None = None
+        self.displays: list = []
+        self.display_off: dict[str, str] = {}
         # teleop console (c): the survey map loader (tools/teleop_site_map.SiteMapLoader), started by the CLI after
         # the server; its outcome and the placement's end are notes, never a stop
         self.site_loader = None
@@ -591,7 +604,7 @@ class Bridge:
             rec["stage_ms"] = {"rx": round((t_rx - t0) / 1e6, 3), "dec": round((t_dec - now_ns) / 1e6, 3),
                                "tx": round((t_tx - t_dec) / 1e6, 3)}
             rec["gc_ms"], self._gc_ms = round(self._gc_ms, 3), 0.0
-        if self.media is not None:
+        if self.displays:
             self._media_step(now_ns)
         if self.record is not None:
             self.record.put_row(rec)
@@ -634,33 +647,40 @@ class Bridge:
         if self.scan_permit is None:
             raise ValueError("the scan display needs the scan permit")
         self.media = media
+        self.displays.append(media)
+
+    def attach_display(self, display) -> None:
+        """Teleop console (b): a display fed off the control thread by its own source (the camera's colour tap); the
+        cycle only empties its events."""
+        self.displays.append(display)
 
     def _media_step(self, now_ns: int) -> None:
-        """One slot replaced, then the display's own events: a display turned off is a console event, a note and a
-        record row -- the drive goes on (lead 2026-12-07: a display failure turns off only that display)."""
-        import teleop_media
+        """The scan display's one slot replaced, then every display's own events: a display turned off is a console
+        event, a note and a record row -- the drive goes on (lead 2026-12-07: a display failure turns off only that
+        display)."""
+        if self.media is not None:
+            import teleop_media
 
-        p = self.scan_permit
-        self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.layer.snapshot, generation=p.generation,
-                                            now_ns=now_ns, anchor=p.anchor, anchor_restarts=p.anchor_restarts,
-                                            restarts=p.restarts, hold=bool(p.hold)))
-        events = self.media.take_events()
-        if self.site_loader is not None:
-            events += self.site_loader.take_events()
-        for ev in events:
-            if ev.get("t") == "display_off" and ev.get("what") == "site_map":
-                self.site_note = f"현장 지도 표시 꺼짐({ev.get('why') or '?'}) — 국소 지도로 표시, 조종은 그대로"
-                self.channels.put(None, {"t": "event", "kind": "display_off", "reason": f"site_map: {ev.get('why')}"})
-            elif ev.get("t") == "display_off":
-                self.media_off = ev.get("why") or "?"
-                self.channels.put(None, {"t": "event", "kind": "display_off",
-                                         "reason": f"scan_grid: {self.media_off}"})
-            elif ev.get("t") == "site_map_placement":
-                self.site_note = "출발점 기준 위치 끊김 — 국소 지도로 표시"
-            elif ev.get("t") == "site_map" and not ev.get("loaded"):
-                self.site_note = f"현장 지도 없음({ev.get('why') or '?'}) — 국소 지도로 표시, 조종은 그대로"
-            if self.record is not None:
-                self.record.put_row({**ev, "host_ns": now_ns})
+            p = self.scan_permit
+            self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.layer.snapshot,
+                                                generation=p.generation, now_ns=now_ns, anchor=p.anchor,
+                                                anchor_restarts=p.anchor_restarts, restarts=p.restarts,
+                                                hold=bool(p.hold)))
+        # (c): the map loader's outcome and the placement's end are notes and record rows, not displays turned off
+        sources = self.displays + ([self.site_loader] if self.site_loader is not None else [])
+        for d in sources:
+            for ev in d.take_events():
+                if ev.get("t") == "site_map_placement":
+                    self.site_note = "출발점 기준 위치 끊김 — 국소 지도로 표시"
+                elif ev.get("t") == "site_map":
+                    if not ev.get("loaded"):
+                        self.site_note = f"현장 지도 없음({ev.get('why') or '?'}) — 국소 지도로 표시, 조종은 그대로"
+                else:
+                    what, why = str(ev.get("what") or "?"), ev.get("why") or "?"
+                    self.display_off[what] = why
+                    self.channels.put(None, {"t": "event", "kind": "display_off", "reason": f"{what}: {why}"})
+                if self.record is not None:
+                    self.record.put_row({**ev, "host_ns": now_ns})
 
     def notes(self, now_ns: int) -> list[str]:
         """The console's session row (state.notes): the power-cycle hint while the MCU sends nothing. The truck is
@@ -678,8 +698,8 @@ class Bridge:
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
                          f"MCU 시계 확인 중 {prog[0]:.0f}/{max(prog[1], prog[0]):.0f} s — 확인 뒤 무장할 수 있습니다")
         notes += self.start_notes
-        if self.media_off is not None:
-            notes.append(f"스캔·격자 표시 꺼짐({self.media_off}) — 조종은 그대로")
+        for what, why in self.display_off.items():
+            notes.append(f"{DISPLAY_LABEL.get(what, what)} 표시 꺼짐({why}) — 조종은 그대로")
         if self.site_note is not None:
             notes.append(self.site_note)
         notes.append(rt.START_GUIDANCE_TEXT)  # what nobody is asked to state: the operator's own look (2026-12-07)
@@ -981,6 +1001,47 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
     return starts
 
 
+def start_camera(bridge, store, record, *, opener=None):
+    """Teleop console (b): the D435i colour picture, opened once before the console starts (tools/teleop_camera
+    open_camera: its own thread, a deadline). Opened: the display attached and its worker started, a record row; not
+    opened: the console starts without it, a note for the session and a record row -- the drive is the same either
+    way. Returns (``OpenedCamera`` or None, the close the session's cleanup calls after the DISARM or None) -- past
+    the open's deadline the camera may still be opening, and what it opens is closed then too."""
+    import teleop_camera
+
+    if opener is None:
+        def opener():
+            return teleop_camera.open_camera(
+                store, epoch=bridge.epoch, hold_factory=teleop_camera.hold_from_files,
+                model_of=lambda owner: teleop_camera.model_from_files(owner, vehicle_yaml=VEHICLE_YAML,
+                                                                     lift=bridge.vehicle.lift))
+    def off(why) -> None:
+        print(f"teleop_bridge: the camera picture is off ({why})", file=sys.stderr, flush=True)
+        bridge.start_notes.append(f"카메라 없음({why}) — 조종은 그대로")
+        if record is not None:
+            record.put_row({"t": "camera", "on": False, "why": str(why), "host_ns": time.monotonic_ns()})
+
+    try:
+        camera = opener()
+    except teleop_camera.CameraUnavailable as why:
+        off(why)
+        return None, None if why.late is None else why.late.close
+    try:
+        camera.display.start()
+    except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
+        camera.display.stop()
+        teleop_camera.close_quietly(camera.hold)
+        off(f"{type(exc).__name__}: {exc}")
+        return None, None
+    bridge.attach_display(camera.display)
+    if camera.model is None:
+        bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
+    if record is not None:
+        record.put_row({"t": "camera", "on": True, "width": camera.width, "model": camera.model,
+                        "model_why": camera.model_why, "host_ns": time.monotonic_ns()})
+    return camera, camera.hold.close
+
+
 def rotation_idle(bridge) -> bool:
     """The record rotation's moment (Codex teleop r3/r4 P2): the arbiter not armed and the MCU's own last STATE
     neither ARMED nor STOPPING (or no STATE at all) -- never while it still brakes; a board resting in FAULT or ESTOP
@@ -1089,6 +1150,9 @@ def _main(argv, stop_asked: dict) -> int:
     ap.add_argument("--no-site-map", action="store_true",
                     help="teleop console (c): no survey map under the console (default: the operating site's map "
                          "under the bundle root, when there is one)")
+    ap.add_argument("--camera", choices=("auto", "off"), default="auto",
+                    help="teleop console (b): the D435i colour picture on the console (display only; auto: tried on "
+                         "a real device, the console starts without it when it does not open; off on a bench device)")
     args = ap.parse_args(argv)
     if (args.map_bundle is None) != (args.map_start is None):
         print("--map-bundle and --map-start go together", file=sys.stderr)
@@ -1236,7 +1300,7 @@ def _main(argv, stop_asked: dict) -> int:
             return 2
     # from the record's creation on, every exit path closes it (Codex code review P2-3: a failed start left the writer
     # and the sink open)
-    bridge = server = scan_sock = None
+    bridge = server = scan_sock = camera = camera_close = None
     started = False
     out: dict = {}
     code = 0
@@ -1353,7 +1417,12 @@ def _main(argv, stop_asked: dict) -> int:
             bridge.attach_media(media)
             media.start()  # its own thread: never the 20 ms tick
             site_load = site_map_loader(args, map_start, surveying, store, media)
-        server = LiveServer(bridge.channels, store, welcome(bridge.epoch, scan=scan_permit is not None),
+        if args.camera == "auto" and synthetic is None:
+            camera, camera_close = start_camera(bridge, store, record)
+        server = LiveServer(bridge.channels, store,
+                            welcome(bridge.epoch, scan=scan_permit is not None,
+                                    camera=None if camera is None else {"width": camera.width,
+                                                                        "model": camera.model}),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
         started = True
@@ -1414,8 +1483,14 @@ def _main(argv, stop_asked: dict) -> int:
                 record.put_row({"t": "link_ended", "why": out["link_ended"], "host_ns": time.monotonic_ns()})
 
         def stop_media():
-            if bridge is not None and bridge.media is not None:
-                bridge.media.stop()  # after the DISARM (release): a stuck worker's join never delays the stop
+            if bridge is not None:
+                # after the DISARM (release): a stuck worker's join never delays the stop; one display's failing
+                # stop never skips another's
+                run_all(*[d.stop for d in bridge.displays])
+
+        def close_camera():
+            if camera_close is not None:
+                camera_close()  # after its display stopped; a close that raises keeps the lock (process end)
 
         def stop_server():
             if started:
@@ -1434,7 +1509,7 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             # every step runs whatever an earlier one raised (Codex P4b-1 round 4 P2-3)
-            run_all(close_scan, release, stop_media, link_rows, stop_server, close_survey, close_record,
+            run_all(close_scan, release, stop_media, close_camera, link_rows, stop_server, close_survey, close_record,
                     lambda: print(json.dumps(out), flush=True))
         finally:
             if out.get("link_ended") is not None or out.get("release_timeout"):
