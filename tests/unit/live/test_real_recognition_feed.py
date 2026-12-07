@@ -465,7 +465,17 @@ def test_the_assembly_builds_the_feed_on_the_owners_ring_and_closes_its_worker()
     assert setup.n_b == 10 and setup.mount_now() == MOUNT  # the shipped decision's counts
     assert setup.ranges.recognition_range("P-S10")[0].x == 3.0
     assert len(closers) == 1
-    closers[0]()  # the worker thread ends
+    pool = made.read_pool
+    assert pool is not None and pool.workers == 3
+    import time
+
+    end = time.monotonic() + 60
+    while pool.state == "starting" and time.monotonic() < end:
+        time.sleep(0.05)
+    assert pool.state == "ready", pool.reason
+    procs = list(pool._procs)  # noqa: SLF001
+    closers[0]()  # the worker thread ends, and the read pool's children are reaped before it
+    assert pool.state == "closed" and len(procs) == 3 and all(p.returncode is not None for p in procs)
 
 
 @pytest.mark.parametrize("owner, spec, prep, why", [
@@ -580,3 +590,76 @@ def test_a_spec_without_legs_gives_no_fit():
     from types import SimpleNamespace
 
     assert feed.nominal_fork_fit(SimpleNamespace(deck_depth_m=0.3)) == (None, None)
+
+
+# --- the read pool (read-speed plan 2026-12-07 3) ---------------------------------------------------------------------
+def _pool_window(count=4):
+    from test_bundled_layered_front import _spec
+
+    spec = _spec()
+    frames = _z16_frames(spec, count, face_x=1.75, y=0.03, yaw_deg=4.0)
+    mount = feed.Mount(transform=frames[0][2], record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    r = _ring()
+    for i, (z, intr, _m) in enumerate(frames):
+        r.push("depth", (1000 + i * 67) * MS, 100 + i, 1000.0 + i * 67, HW, _payload(z, intr))
+    now = _now(count - 1)
+    return spec, mount, feed.RingAdapter(r, clock=lambda: now).window(0, now, count)
+
+
+def test_the_read_pools_children_read_the_window_to_the_byte_as_the_worker_thread_does():
+    import pickle
+    import time
+
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window()
+    pool = rp.ReadPool().start()
+    try:
+        end = time.monotonic() + 60
+        while pool.state == "starting" and time.monotonic() < end:
+            time.sleep(0.05)
+        assert pool.state == "ready", pool.reason
+        for stage, through in (("B", None), ("C", True)):
+            alone = feed.make_read(mount)(w.frames, spec, stage, None, through)
+            pooled = feed.make_read(mount, pool)(w.frames, spec, stage, None, through)
+            # frame by frame: the pipe drops object sharing between frames, which the list's pickle would show
+            assert [pickle.dumps(r) for r in pooled] == [pickle.dumps(r) for r in alone]
+            assert pooled.warnings == alone.warnings and "read_pool" not in pooled.warnings
+            assert len({r["pid"] for r in pool.reports}) == 3
+    finally:
+        pool.close()
+
+
+class _FakePool:
+    def __init__(self, exc, state="ready", reason=None):
+        self.exc, self.state, self.reason = exc, state, reason
+
+    def read(self, *a):
+        raise self.exc
+
+
+@pytest.mark.parametrize("pool, warning", [
+    (_FakePool(None, state="starting"), "not_ready"),
+    (_FakePool(None, state="broken", reason="stalled"), "broken:stalled"),
+    (_FakePool(None, state="ready"), "child_failed:ValueError"),
+])
+def test_a_pool_that_cannot_read_the_window_leaves_it_to_the_worker_thread_with_a_warning(pool, warning):
+    import pickle
+
+    from forklift_core.live import read_pool as rp
+
+    pool.exc = (rp.ChildFailed("ValueError") if warning.startswith("child_failed")
+                else rp.PoolUnavailable(pool.state))
+    spec, mount, w = _pool_window(2)
+    alone = feed.make_read(mount)(w.frames, spec, "B", None, None)
+    got = feed.make_read(mount, pool)(w.frames, spec, "B", None, None)
+    assert [pickle.dumps(r) for r in got] == [pickle.dumps(r) for r in alone]
+    assert got.warnings == dict(alone.warnings, read_pool=warning)
+
+
+def test_a_closing_pool_ends_the_read_instead_of_reading_in_the_thread():
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(2)
+    with pytest.raises(rp.ReadPoolClosed):
+        feed.make_read(mount, _FakePool(rp.ReadPoolClosed()))(w.frames, spec, "B", None, None)

@@ -193,17 +193,34 @@ class Reads(list):
     warnings: dict = {}
 
 
-def make_read(mount: Mount):
+def make_read(mount: Mount, pool=None):
     """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
-    these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1)."""
+    these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1).
+
+    With ``pool`` (``read_pool.ReadPool``) the frame reads run on its children; when it is not ready, has given up or
+    a child's read raised, the window is read here frame by frame as without it -- the same reads, the same
+    exception -- and ``warnings["read_pool"]`` says why. A pool closing ends the read (``ReadPoolClosed``)."""
+    from forklift_core.live import read_pool as rp
+
     def read(frames, spec, stage, params, through):
         kw = {} if params is None else {"params": params}
-        out, warn = [], {}
+        scenes, warn = [], {}
         for f in frames:
             scene, w = scene_from_frame(f, mount)
             for key, val in w.items():
                 warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
-            out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+            scenes.append(scene)
+        out = None
+        if pool is not None:
+            try:
+                out = pool.read(scenes, spec, stage, params, through)
+            except rp.PoolUnavailable:
+                warn["read_pool"] = ("not_ready" if pool.state == "starting"
+                                     else f"broken:{pool.reason or pool.state}")
+            except rp.ChildFailed as err:
+                warn["read_pool"] = f"child_failed:{err}"
+        if out is None:
+            out = [bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw) for scene in scenes]
         got = Reads(out)
         got.warnings = warn
         return got
@@ -367,9 +384,11 @@ def nominal_fork_fit(spec):
 
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
                 check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
-                worker=None, closers: list | None = None) -> Feed:
+                worker=None, closers: list | None = None, read_workers: int | None = None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
-    given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's)."""
+    given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's). Its frame reads
+    run on ``read_workers`` child processes (``read_pool``; default ``read_pool.WORKERS``, 0 = in the worker's own
+    thread), started now in the background and closed ahead of the worker."""
     from forklift_core.live import recognition_worker as rw
     from forklift_core.live.real_recognition import Setup
 
@@ -380,10 +399,22 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
                           lift_homed_now=lift_homed_now)
+    pool = None
     if worker is None:
-        worker = rw.Worker(read=make_read(mount))
+        from forklift_core.live import read_pool as rp
+
+        n_workers = rp.WORKERS if read_workers is None else int(read_workers)
+        pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None
+        try:
+            worker = rw.Worker(read=make_read(mount, pool))
+        except BaseException:
+            if pool is not None:
+                pool.close()
+            raise
         if closers is not None:
-            def close_worker(w=worker):
+            def close_worker(w=worker, pool=pool):
+                if pool is not None:
+                    pool.close()  # an in-flight read ends (ReadPoolClosed) and every child is reaped first
                 w.close()
                 th = getattr(w, "_thread", None)
                 if th is not None and th.is_alive():
@@ -407,6 +438,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
     feed = Feed(setup, adapter)
     feed.mount_nominal = bool(getattr(mount, "nominal", False))
+    feed.read_pool = pool
     return feed
 
 
