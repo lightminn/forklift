@@ -774,7 +774,11 @@ class Rig:
                     answer = (self.stop_answers.pop(0)(pend) if self.stop_answers
                               else self.live_leg(pend.phase, pend.rear, stop=True))
                     self.stop_asked.append((pend.phase, pend.rear, pend.applied))
-                    self.jobs.answers[pend.job] = (True, {"result": answer, "trace": []})
+                    # the worker's same-path judgement for a blocked replan's job (8.1 follow-up), as plan_worker adds it
+                    from forklift_core.planning.path_compare import same_as_answer
+
+                    same_ = same_as_answer(answer, self.jobs.submitted[pend.job - 1][1].get("same_as"))
+                    self.jobs.answers[pend.job] = (True, {"result": answer, "trace": [], **same_})
             elif pend is not None and pend.site == "live_leg" and pend.job not in self.jobs.answers:
                 # the full transport (transport plan PR-a): a live leg from where it was asked to the stage's end,
                 # answered after ``live_leg_hold_ticks`` ticks (a worker that takes its time)

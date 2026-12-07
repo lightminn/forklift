@@ -94,7 +94,6 @@ from forklift_core.localization.scan_docking import laser_points
 from forklift_core.localization.slam_pose import compose, invert
 from forklift_core.planning import PlanResult, Rectangle, collision_free_pose
 from forklift_core.planning.pallet_mission import SearchBudget, failed_plan_reason
-from forklift_core.planning.path_compare import same_path as _same_path_fn
 from forklift_core.planning import Pose2D as PlanningPose
 
 ENTRY_RADIUS_M = 3.0  # --occupied-dumps: the transport's entry, the rear axle this near the destination
@@ -10241,6 +10240,12 @@ class MissionCore:
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_,
                                         extra_kw=self._return_backoff_kwargs(hooks.grid_world(sc_)))
+        if blocked_:
+            # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
+            # rule, off the control tick)
+            cur_ = self.trackers[sn["phase"]]
+            payload["same_as"] = {"poses": np.asarray(self.paths[sn["phase"]].poses, dtype=float),
+                                  "remaining_m": float(cur_.remaining_to_goal_m())}
         if not sn["charged"]:
             sn["charged"] = True
             if blocked_:
@@ -10266,7 +10271,7 @@ class MissionCore:
             if not live.success:
                 self._blocked_close(t, str(live.status))
                 return
-            if self._same_path(live, paths[sn["phase"]], trackers[sn["phase"]].remaining_to_goal_m()):
+            if value.get("same_path"):
                 self._blocked_close(t, "same_path")
                 return
         if not live.success:
@@ -10282,6 +10287,10 @@ class MissionCore:
         if phase == "transport" and slam is not None:
             self.arm_docking()
         ms.phase_started = p.t
+        if sn.get("kind") == "blocked" and self.obstacle is not None:
+            # Codex impl r2 P2-1: the path from the measured pose on the grid of now is the stage's live leg too -- a
+            # first live leg still to come (its first answer had no path) must not replace it
+            self.obstacle.setdefault("live_replanned", {})[phase] = True
         self._refresh_for_new_leg(t, rear)
         row.update(status="success", taken_s=float(t), length_m=float(getattr(live, "length_m", 0.0)))
         self.stop_need = None
@@ -10297,7 +10306,6 @@ class MissionCore:
     BLOCKED_RESET_M = 0.10  # odometry travel since the accumulation's start that starts it again
     BLOCKED_RETRY_S = 5.0  # a closed blocked need: the next one not before this much work time (and a fresh 1 s)
     BLOCKED_DROPS = 3  # adoption drops (moving, drift, slam_mode) that close a blocked need
-    _same_path = staticmethod(_same_path_fn)
 
     def _blocked_odom(self, rear) -> tuple:
         """The odometry base position the accumulation's travel is measured on (the control pose without the hook)."""
@@ -10327,8 +10335,12 @@ class MissionCore:
             acc = self._blocked_acc = None
         if not held:
             return
-        if self._blocked_retry_s is not None and cmds.work_elapsed(self._blocked_retry_s, t) < self.BLOCKED_RETRY_S:
-            return  # D3 (Codex impl r1 P2-3): after a close the fresh second is counted from the retry time on
+        at_goal = at_goal or self._goal_hold_key == (cmds.mission_id, ms.phase, id(tracker))
+        if (not at_goal and self._blocked_retry_s is not None
+                and cmds.work_elapsed(self._blocked_retry_s, t) < self.BLOCKED_RETRY_S):
+            # D3 (Codex impl r1 P2-3): after a close the fresh second is counted from the retry time on -- not the
+            # goal's warning, which keeps its own second (impl r2 P2-3)
+            return
         if acc is None:
             acc = self._blocked_acc = {"key": key, "held_s": 0.0, "odom": odom, "last_s": float(t)}
         acc["held_s"] += self._tick_dt()
@@ -10366,7 +10378,7 @@ class MissionCore:
         ms, cmds, hooks = self.ms, self.commands, self.hooks
         values = {"phase": ms.phase, "leg": int(getattr(tracker, "leg_index", -1)),
                   "pose": [float(v) for v in tuple(rear)[:3]]}
-        if at_goal or self._goal_hold_key == (cmds.mission_id, ms.phase, id(tracker)):
+        if at_goal:
             hooks.warn(t, "obstacle_at_goal", {**values, "remaining_m": float(tracker.remaining_to_goal_m())},
                        key=(ms.phase,))
             return

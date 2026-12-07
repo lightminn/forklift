@@ -29,15 +29,17 @@ def other_path(pend):
     return Path_(float(pend.rear[0]), -0.03, -1)
 
 
-def blocked_return(options=None, where=lambda x: x < 0.9, phase="return_home"):
+def blocked_return(options=None, where=lambda x: x < 0.9, phase="return_home", live_legs=None):
     """The full transport on the fake truck; in ``phase`` the layer answers ``occupied`` where ``where(x)`` holds of the
     asking pose, while ``block['on']`` and no blocked replan has been installed."""
     r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options={**ON, **(options or {})})
     r.events = []
     r.loop.events = r.events.append
+    if live_legs is not None:
+        r.live_legs = live_legs
     r.start()
     r.submit()
-    block = {"on": True}
+    block = {"on": True, "where": where}
     run_until(r, lambda rec: r.core.ms.phase == phase)
     obstacle = r.core.obstacle
     obstacle["dumps"] = 99  # the fake layer has no snapshot to dump
@@ -45,7 +47,8 @@ def blocked_return(options=None, where=lambda x: x < 0.9, phase="return_home"):
 
     def limit(*a, **k):
         installed = any(row.get("status") == "success" for row in r.core.state.get("blocked_replans", []))
-        if block["on"] and not installed and r.core.ms.phase == phase and where(float(k["current_pose"][0])):
+        if (block["on"] and not installed and r.core.ms.phase == phase
+                and block["where"](float(k["current_pose"][0]))):
             return 0.0, "occupied"
         return math.inf, "ok"
     obstacle["layer"].limit = limit
@@ -347,67 +350,6 @@ def test_a_zero_c1_cap_on_the_delivery_straight_is_warned_at_the_goal():
     assert rows(r) == [] and r.core.stop_need is None
 
 
-def test_same_path_is_the_cores_own():
-    """The real hooks have no same-path hook: the core's pure function judges (a real-assembly hooks object adopts)."""
-    from forklift_core.planning.path_compare import same_path
-    assert MissionCore._same_path is same_path or MissionCore._same_path.__func__ is same_path  # noqa: SLF001
-
-
-def _brute_same_path(new, current, remaining_m, tol_m=0.01, yaw_tol_rad=0.02):
-    """The Isaac runner's all-against-all rule (sim/isaac/run_transport.py same_path), for comparison."""
-    a, b = np.asarray(new.poses, dtype=float), np.asarray(current.poses, dtype=float)
-    seg = np.hypot(*np.diff(b[:, :2], axis=0).T)
-    from_end = np.concatenate((np.cumsum(seg[::-1])[::-1], [0.0]))
-    b = b[max(int(np.argmax(from_end <= remaining_m + 2 * tol_m)) - 1, 0):]
-    length = float(np.sum(np.hypot(*np.diff(a[:, :2], axis=0).T)))
-    if len(b) < 2 or abs(length - remaining_m) > 2 * tol_m:
-        return False
-    p0, v = b[:-1, :2], b[1:, :2] - b[:-1, :2]
-    u = np.clip(np.sum((a[:, None, :2] - p0[None]) * v[None], axis=2) / np.maximum(np.sum(v * v, axis=1), 1e-12)[None],
-                0.0, 1.0)
-    d = np.hypot(*(a[:, None, :2] - (p0[None] + u[..., None] * v[None])).transpose(2, 0, 1))
-    k = np.argmin(d, axis=1)
-    dyaw = np.abs(np.arctan2(np.sin(a[:, 2] - b[:-1, 2][k]), np.cos(a[:, 2] - b[:-1, 2][k])))
-    return bool(np.all(d[np.arange(len(a)), k] <= tol_m) and np.all(dyaw <= yaw_tol_rad))
-
-
-def _arc(n, length, bend, start=0.0):
-    s = np.linspace(start, length, n)
-    yaw = bend * s
-    x = np.concatenate(([0.0], np.cumsum(np.cos(yaw[:-1]) * np.diff(s))))
-    y = np.concatenate(([0.0], np.cumsum(np.sin(yaw[:-1]) * np.diff(s))))
-    return SimpleNamespace(poses=np.column_stack((x, y, yaw)))
-
-
-def test_same_path_agrees_with_the_isaac_rule_on_curved_paths():
-    rng = np.random.default_rng(7)
-    cur = _arc(400, 8.0, 0.15)
-    agree = 0
-    for _ in range(40):
-        cut = int(rng.integers(0, 300))
-        rest = cur.poses[cut:]
-        n = int(rng.integers(50, 600))
-        s_ = np.linspace(0.0, 1.0, n)
-        base = np.array([np.interp(s_, np.linspace(0, 1, len(rest)), rest[:, j]) for j in range(3)]).T
-        noise = rng.normal(0.0, float(rng.choice([0.0, 0.003, 0.02])), size=(n, 2))
-        new = SimpleNamespace(poses=np.column_stack((base[:, :2] + noise, base[:, 2])))
-        remaining = float(np.sum(np.hypot(*np.diff(rest[:, :2], axis=0).T)))
-        agree += same_path(new, cur, remaining) == _brute_same_path(new, cur, remaining)
-    assert agree == 40
-
-
-def test_same_path_is_bounded_on_long_paths():
-    """Codex impl r1 P2-2: two 1000-point paths compared in the control tick."""
-    import time
-    cur = _arc(1000, 60.0, 0.02)
-    best = math.inf
-    for _ in range(3):
-        t0 = time.perf_counter()
-        assert same_path(cur, cur, 60.0)
-        best = min(best, time.perf_counter() - t0)
-    assert best < 0.02, best
-
-
 def test_same_path_rules():
     cur = SimpleNamespace(poses=np.column_stack((np.linspace(2.0, 0.0, 101), np.zeros(101), np.zeros(101))))
     rest = SimpleNamespace(poses=np.column_stack((np.linspace(1.0, 0.0, 37), np.zeros(37), np.zeros(37))))
@@ -418,3 +360,96 @@ def test_same_path_rules():
     assert not same_path(longer, cur, 1.0)
     turned = SimpleNamespace(poses=rest.poses + np.array([0.0, 0.0, 0.03]))
     assert not same_path(turned, cur, 1.0)
+
+
+def test_the_isaac_rule_holds_where_a_window_would_not():
+    """Codex impl r2 P2-2: the whole rule (in the worker) -- a there-and-back path and a densely sampled straight are
+    the path the truck is on."""
+    def line(*xs, step=0.05):
+        pts = [np.linspace(a, b, max(int(abs(b - a) / step) + 1, 2)) for a, b in zip(xs[:-1], xs[1:])]
+        x = np.concatenate([p if i == 0 else p[1:] for i, p in enumerate(pts)])
+        return SimpleNamespace(poses=np.column_stack((x, np.zeros(len(x)), np.zeros(len(x)))))
+    assert same_path(line(0, 2, 0.7, 3), line(0, 2.3, 1, 3), 5.6)
+    dense = line(0, 1.5, step=0.0015)
+    assert same_path(dense, dense, 1.5)
+
+
+def test_the_blocked_job_carries_the_current_path_and_the_worker_judges_it():
+    from forklift_core.planning.path_compare import same_as_answer
+    r, _ = blocked_return()
+    r.stop_hold_ticks = 10 ** 9
+    first_hold(r)
+    run_until(r, lambda rec: r.core.pending is not None and r.core.pending.site == "stop_replan")
+    payload = r.jobs.submitted[-1][1]
+    cur = r.core.trackers["return_home"]
+    assert payload["same_as"]["remaining_m"] == pytest.approx(cur.remaining_to_goal_m(), abs=0.02)
+    ok = Path_(1.0, 0.0, -1)
+    assert same_as_answer(ok, {"poses": ok.poses, "remaining_m": 1.0}) == {"same_path": True}
+    assert same_as_answer(no_path(None), payload["same_as"]) == {}
+    assert same_as_answer(ok, None) == {}
+
+
+def test_a_stop_jobs_payload_is_unchanged():
+    from test_real_loop_stop_replan import transport_cusp
+    r = transport_cusp()
+    run_until(r, lambda rec: r.core.pending is not None and r.core.pending.site == "stop_replan")
+    assert "same_as" not in r.jobs.submitted[-1][1]
+
+
+def test_an_installed_blocked_path_is_not_replaced_by_a_first_live_leg_still_to_come(monkeypatch):
+    """Codex impl r2 P2-1: the first return leg answered no path; the blocked replan's path is taken -- the live leg
+    is not asked again over it (it replaced the path, then failed the mission at its fifth no-path)."""
+    fails, after, box = {"n": 1}, [], {}
+
+    def leg(rear):
+        state = box["r"].core.state
+        if any(x["status"] == "success" for x in state.get("blocked_replans", [])):
+            after.append(float(rear[0]))  # asked over the installed blocked path
+        if fails["n"] > 0:
+            fails["n"] -= 1
+            return no_path(None)
+        return no_path(None) if state.get("blocked_replans") else Path_(float(rear[0]), 0.0, -1)
+    orig_init = Rig.__init__
+
+    def init(self, *a, **k):
+        orig_init(self, *a, **k)
+        box["r"] = self
+    monkeypatch.setattr(Rig, "__init__", init)  # the leg reads the rig being built
+    r, _ = blocked_return(live_legs={"return_home": leg}, where=lambda x: True)
+    r.stop_answers = [other_path]
+    first_hold(r)
+    run_until(r, lambda rec: any(x["status"] == "success" for x in rows(r)) or r.core.commands.status in ENDED)
+    assert fails["n"] == 0  # the first live leg had answered no path
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert after == []
+
+
+def test_the_goal_warning_keeps_its_own_second_inside_the_retry_time():
+    """Codex impl r2 P2-3: a need closed (no path), the truck goes on and stops on an occupied cell inside the goal's
+    hold within the 5 s -- warned one second after that hold, not after the retry time."""
+    r, block = blocked_return(where=lambda x: x < 0.7)
+    r.stop_answers = [no_path]
+    first_hold(r)
+    run_until(r, lambda rec: rows(r) and rows(r)[0]["status"] != "asked")
+    t_close = now(r)
+    block["where"] = lambda x: x < 0.45
+    t_hold = first_hold(r)
+    assert r.core.slam["tracker"].mode == "holding"
+    assert t_hold - t_close < MissionCore.BLOCKED_RETRY_S - 1.2  # the hold starts well inside the retry time
+    run_until(r, lambda rec: warnings(r, "obstacle_at_goal") or now(r) - t_hold > 3.0)
+    at_goal = warnings(r, "obstacle_at_goal")
+    assert at_goal and at_goal[0]["time_s"] - t_hold <= MissionCore.BLOCKED_REPLAN_S + 0.1
+
+
+def test_the_plan_worker_adds_the_same_path_answer_only_when_asked(monkeypatch):
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning import plan_worker
+    path = Path_(1.0, 0.0, -1)
+    monkeypatch.setattr(pm, "plan_return_leg", lambda *a, **k: path)
+    job = {"kind": "return", "args": (), "kwargs": {}, "retry_on": (), "tight_args": (), "tight_kwargs": {}}
+    assert "same_path" not in plan_worker._run("leg", job)  # noqa: SLF001 -- every other leg's answer as before
+    same = plan_worker._run("leg", {**job, "same_as": {"poses": path.poses, "remaining_m": 1.0}})  # noqa: SLF001
+    assert same["same_path"] is True
+    other = plan_worker._run("leg", {**job, "same_as": {"poses": path.poses + [0.0, 0.03, 0.0], "remaining_m": 1.0}})  # noqa: SLF001,E501
+    assert other["same_path"] is False

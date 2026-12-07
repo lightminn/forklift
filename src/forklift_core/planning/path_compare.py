@@ -1,12 +1,13 @@
 """Whether a replan returned the path the truck is already on (docs/plans/2026-12-07-real-blocked-replan.md D3).
 
 The Isaac runner's rule (``sim/isaac/run_transport.py`` ``same_path``, which keeps its own copy) as a pure function the
-mission core calls directly: the real hooks have no same-path hook."""
+plan worker runs beside a blocked replan's leg (``same_as`` in the job), off the control tick: the real hooks have no
+same-path hook."""
+
+from types import SimpleNamespace
 
 import numpy as np
 
-WINDOW_M = 0.10  # the arc-length window a new pose is matched in, beyond the first segment and 2 tol_m
-WINDOW_MAX_SEGMENTS = 64  # the window's segments at most (a cost bound: a pose matched nowhere reads as different)
 
 
 def same_path(new, current, remaining_m: float, tol_m: float = 0.01, yaw_tol_rad: float = 0.02) -> bool:
@@ -26,31 +27,24 @@ def same_path(new, current, remaining_m: float, tol_m: float = 0.01, yaw_tol_rad
     length = float(np.sum(np.hypot(*np.diff(a[:, :2], axis=0).T)))
     if len(b) < 2 or abs(length - remaining_m) > 2 * tol_m:
         return False
-    # each new pose is measured only to the remaining segments within WINDOW_M of its own arc length (Codex impl r1 P2-2:
-    # all against all took 72-151 ms on two 1000-point paths in the control tick); the lengths already agree within
-    # 2 tol_m, so a pose of the same path lies there -- one whose nearest segment is outside reads as a different path
-    seg_b = np.hypot(*np.diff(b[:, :2], axis=0).T)
-    s_b = np.concatenate(([0.0], np.cumsum(seg_b)))
-    s_a = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(a[:, :2], axis=0).T))))
-    slack = WINDOW_M + float(seg_b[0]) + 2 * tol_m  # the truck stands somewhere on the first remaining segment
-    n_seg = len(seg_b)
-    lo = np.searchsorted(s_b[1:], s_a - slack, side="left")
-    hi = np.minimum(np.searchsorted(s_b[:-1], s_a + slack, side="right"), n_seg)
-    lo = np.minimum(lo, hi - 1)
-    width = int(min(max(int(np.max(hi - lo)), 1), WINDOW_MAX_SEGMENTS))
-    idx = lo[:, None] + np.arange(width)[None]
-    valid = idx < hi[:, None]
-    idx = np.clip(idx, 0, n_seg - 1)
-    p0 = b[idx, :2]
-    v = b[idx + 1, :2] - p0
-    vv = np.maximum(np.sum(v * v, axis=2), 1e-12)
-    rel = a[:, None, :2] - p0
-    u = np.clip(np.sum(rel * v, axis=2) / vv, 0.0, 1.0)
-    near = p0 + u[..., None] * v
+    p0, p1 = b[:-1, :2], b[1:, :2]
+    v = p1 - p0
+    vv = np.maximum(np.sum(v * v, axis=1), 1e-12)
+    rel = a[:, None, :2] - p0[None]
+    u = np.clip(np.sum(rel * v[None], axis=2) / vv[None], 0.0, 1.0)
+    near = p0[None] + u[..., None] * v[None]
     d = np.hypot(*(a[:, None, :2] - near).transpose(2, 0, 1))
-    d = np.where(valid, d, np.inf)
     k = np.argmin(d, axis=1)
-    rows = np.arange(len(a))
-    yaw_b = b[idx[rows, k], 2]
+    yaw_b = b[:-1, 2][k]
     dyaw = np.abs(np.arctan2(np.sin(a[:, 2] - yaw_b), np.cos(a[:, 2] - yaw_b)))
-    return bool(np.all(d[rows, k] <= tol_m) and np.all(dyaw <= yaw_tol_rad))
+    return bool(np.all(d[np.arange(len(a)), k] <= tol_m) and np.all(dyaw <= yaw_tol_rad))
+
+
+def same_as_answer(result, same_as: dict | None) -> dict:
+    """The worker's part of a blocked replan's answer (Codex impl r1-r2 P2-2: all against all is too slow for the
+    control tick): ``same_path`` judged on the current path's poses and remaining length the job was asked with; nothing
+    without ``same_as`` or without a path."""
+    if same_as is None or not getattr(result, "success", False):
+        return {}
+    current = SimpleNamespace(poses=same_as["poses"])
+    return {"same_path": same_path(result, current, float(same_as["remaining_m"]))}
