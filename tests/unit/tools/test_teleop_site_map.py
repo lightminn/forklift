@@ -1,0 +1,262 @@
+"""Teleop console (c): the survey map under the console (plan 2026-12-07-teleop-console-site-map).
+
+The map is loaded once per session off the cycle (capped before anything is read or expanded, every file hashed and
+parsed from the same bytes), sent as one PNG over HTTP, and the truck placed on it by start-referenced odometry for as
+long as the scan permit's history never restarts. Any refusal or failure turns only the site map off."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import io
+import json
+import math
+import sys
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools"))
+
+import teleop_media as tm  # noqa: E402
+import teleop_site_map as sm  # noqa: E402
+from console.live.server import LiveServer, MediaStore  # noqa: E402
+from forklift_core.live import site_pointer as sp  # noqa: E402
+from forklift_core.localization import slam_map  # noqa: E402
+
+MOUNT = (0.40, 0.0, 0.30, 0.0)
+REAR = 0.34
+S = 1_000_000_000
+START = (2.0, 1.0, math.pi / 2)  # map <- base_link
+
+
+def _grid(h=4, w=5):
+    data = np.full((h, w), -1, np.int8)
+    data[0, 0] = 0  # free at the lowest y
+    data[h - 1, w - 1] = 100  # occupied at the highest y
+    return data
+
+
+def _bundle(folder: Path, data=None, origin=(-1.0, -2.0, 0.0), res=0.05) -> str:
+    folder.mkdir(parents=True, exist_ok=True)
+    buf = io.BytesIO()
+    np.savez(buf, data=_grid() if data is None else data, origin=np.asarray(origin, float), resolution_m=np.float64(res))
+    (folder / "grid.npz").write_bytes(buf.getvalue())
+    (folder / "map.posegraph").write_bytes(b"graph")
+    (folder / "map.data").write_bytes(b"data")
+    hashes = {n: hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in slam_map.BUNDLE_FILES}
+    map_id = slam_map.map_id_of(hashes)
+    (folder / "manifest.json").write_text(json.dumps({"format": slam_map.FORMAT, "files": hashes, "map_id": map_id}))
+    return map_id
+
+
+# ------------------------------------------------------------------------------------------------------- PNG
+def test_the_png_is_grey_alpha_with_the_top_row_the_highest_y():
+    px = sm.decode_png(sm.encode_png(_grid()))
+    assert px.shape == (4, 5, 2)
+    assert tuple(px[0, 4]) == sm.PIXEL_OCCUPIED  # grid row 3 (highest y) is the image's top row
+    assert tuple(px[3, 0]) == sm.PIXEL_FREE
+    assert tuple(px[1, 1]) == sm.PIXEL_UNKNOWN and px[1, 1, 1] == 0  # unknown is transparent
+
+
+# ---------------------------------------------------------------------------------------------------- bundle
+def test_a_check_bundle_loads_with_its_label_start_and_declaration(tmp_path):
+    map_id = _bundle(tmp_path / "b")
+    site = sm.load_check(tmp_path / "b", START)
+    assert site.map_id == map_id and site.source == "check" and site.label == sm.LABEL_CHECK
+    assert site.start_pose == START and site.registration_id is None
+    d = site.declaration()
+    assert d["url"] == f"/api/v1/site_map/{map_id}.png" and d["frame"] == "map"
+    assert d["origin_m"] == [-1.0, -2.0] and d["width"] == 5 and d["height"] == 4 and d["resolution_m"] == 0.05
+
+
+def test_the_cell_cap_refuses_from_the_header_before_the_array_is_read(tmp_path, monkeypatch):
+    _bundle(tmp_path / "b")
+    monkeypatch.setattr(sm, "CELL_CAP", 19)
+    real_load = np.load
+    monkeypatch.setattr(np, "load", lambda *a, **k: pytest.fail("the array was expanded") or real_load(*a, **k))
+    with pytest.raises(sm.SiteMapRefused, match="grid_shape"):
+        sm.load_check(tmp_path / "b", START)
+
+
+def test_the_byte_cap_refuses_before_any_file_is_read(tmp_path, monkeypatch):
+    _bundle(tmp_path / "b")
+    monkeypatch.setattr(sm, "BYTES_CAP", 10)
+    with pytest.raises(sm.SiteMapRefused, match="bundle_too_large"):
+        sm.load_check(tmp_path / "b", START)
+
+
+def test_a_rotated_origin_a_changed_file_and_a_bad_start_are_refused(tmp_path):
+    _bundle(tmp_path / "r", origin=(0.0, 0.0, 0.3))
+    with pytest.raises(sm.SiteMapRefused, match="rotated_origin"):
+        sm.load_check(tmp_path / "r", START)
+    _bundle(tmp_path / "c")
+    (tmp_path / "c" / "map.data").write_bytes(b"other")
+    with pytest.raises(sm.SiteMapRefused, match="bundle_files"):
+        sm.load_check(tmp_path / "c", START)
+    _bundle(tmp_path / "s")
+    with pytest.raises(sm.SiteMapRefused, match="start_pose"):
+        sm.load_check(tmp_path / "s", (0.0, float("nan"), 0.0))
+
+
+def _site_root(root: Path, *, map_id=None, start=(1.0, 0.5, 0.25)) -> str:
+    mid = _bundle(root / "site_a")
+    sha = "a" * 64
+    registry = root / sp.REGISTRY
+    registry.write_text(yaml.safe_dump({"bundles": [
+        {"name": "site_a", "site_record_sha256": sha, "encoder_model": "real_wheel_odometry/1", "folder": "site_a",
+         "map_id": map_id or mid, "start_pose": list(start), "registration_id": "reg-1"}]}))
+    (root / (sp.REGISTRY + ".lock")).write_bytes(b"")
+    (root / sp.POINTER).write_bytes(sp.pointer_bytes(
+        s10a=root / "s10a.yaml", site_record=root / "site.yaml", registry=registry, bundle_root=root,
+        journal=root / "journal", map_id=mid, registration_id="reg-1", s10a_sha256="b" * 64,
+        site_record_sha256=sha))
+    return mid
+
+
+def test_the_operating_site_loads_from_the_pointer_and_its_registry_row(tmp_path):
+    mid = _site_root(tmp_path)
+    site = sm.load_site(tmp_path)
+    assert site.map_id == mid and site.source == "site" and site.label == sm.LABEL_SITE
+    assert site.registration_id == "reg-1" and site.start_pose == (1.0, 0.5, 0.25)
+
+
+def test_a_registration_holding_the_lock_is_a_refusal_not_a_wait(tmp_path):
+    _site_root(tmp_path)
+    with open(tmp_path / (sp.REGISTRY + ".lock"), "rb") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        with pytest.raises(sm.SiteMapRefused, match="registration_in_progress"):
+            sm.load_site(tmp_path)
+
+
+def test_a_pending_registration_no_pointer_or_a_mismatched_row_is_refused(tmp_path):
+    _site_root(tmp_path / "p")
+    (tmp_path / "p" / sp.PENDING).write_bytes(b"")
+    with pytest.raises(sm.SiteMapRefused, match="registration_pending"):
+        sm.load_site(tmp_path / "p")
+    _site_root(tmp_path / "n")
+    (tmp_path / "n" / sp.POINTER).unlink()
+    with pytest.raises(sm.SiteMapRefused, match="no_pointer"):
+        sm.load_site(tmp_path / "n")
+    _site_root(tmp_path / "m", map_id="f" * 64)
+    with pytest.raises(sm.SiteMapRefused, match="pointer_row_map_id"):
+        sm.load_site(tmp_path / "m")
+    with pytest.raises(sm.SiteMapRefused, match="no_bundle_root"):
+        sm.load_site(None)
+
+
+def test_the_loader_runs_once_off_the_caller_and_reports_one_event(tmp_path):
+    _bundle(tmp_path / "b")
+    got = []
+    ok = sm.SiteMapLoader(lambda: sm.load_check(tmp_path / "b", START), got.append)
+    ok.start()
+    ok.join(5)
+    assert len(got) == 1 and ok.site is got[0]
+    assert [e["loaded"] for e in ok.take_events()] == [True] and ok.take_events() == []
+    bad = sm.SiteMapLoader(lambda: sm.load_check(tmp_path / "missing", START), got.append)
+    bad.start()
+    bad.join(5)
+    (ev,) = bad.take_events()
+    assert ev == {"t": "site_map", "loaded": False, "why": bad.refused} and "bundle_file_missing" in bad.refused
+
+
+def test_the_png_is_served_over_http_and_not_on_the_media_socket(tmp_path):
+    from console.live.server import CAPS_HZ
+
+    store = MediaStore()
+    store.put_static("/api/v1/site_map/x.png", "image/png", b"\x89PNG-bytes")
+    from forklift_core.live.link import Channels
+
+    server = LiveServer(Channels(), store, {"t": "welcome"})
+    port = server.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/site_map/x.png", timeout=5) as r:
+            assert r.status == 200 and r.headers["Content-Type"] == "image/png" and r.read() == b"\x89PNG-bytes"
+    finally:
+        server.stop()
+    assert "site_map" not in CAPS_HZ and store.get("site_map") is None
+
+
+# ------------------------------------------------------------------------------------------------- placement
+def _media(start=START):
+    store = MediaStore()
+    m = tm.ConsoleMedia(store, epoch=7, mount=MOUNT, range_max_m=12.0, rear_offset_m=REAR)
+    m.attach_site(sm.SiteMap(map_id="m1", registration_id=None, start_pose=start, origin_m=(0.0, 0.0),
+                             resolution_m=0.05, width=4, height=4, png=b"", label="x", source="check"))
+    return m, store
+
+
+def _offer(t_s=10.0, pose=(0.0, 0.0, 0.0), *, anchor=(0.0, 0.0, 0.0), anchor_restarts=0, restarts=0, hold=False,
+           snapshot=None, gen=1):
+    return tm.Offer(scan=(t_s, pose, np.linspace(-math.pi, math.pi, 8, endpoint=False), np.full(8, 2.0), gen),
+                    snapshot=snapshot, generation=gen, now_ns=int(t_s * S), anchor=anchor,
+                    anchor_restarts=anchor_restarts, restarts=restarts, hold=hold)
+
+
+def test_the_truck_is_placed_on_the_map_by_start_referenced_odometry():
+    m, store = _media()
+    m.offer(_offer(pose=(1.0, 0.0, 0.0)))
+    m.step(10 * S)
+    frame, source, gen, _place = m.view
+    assert (frame, source, gen) == ("map", "start_odometry", 1)
+    # the anchor (odom origin) is the start's rear axle: base (2, 1, 90 deg) minus 0.34 m along its heading
+    pose, view = m.placed_pose({"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom", "age_s": 0.0})
+    assert view == {"frame": "map", "source": "start_odometry", "gen": 1}
+    assert pose["frame"] == "map" and math.isclose(pose["x_m"], 2.0, abs_tol=1e-12)
+    assert math.isclose(pose["y_m"], 1.0 - REAR + 1.0) and math.isclose(pose["yaw_rad"], math.pi / 2)
+    _seq, item = store.get("scan")
+    assert item["head"]["frame"] == "map" and item["head"]["view_gen"] == 1
+    assert math.isclose(item["head"]["pose"]["y_m"], 1.0 - REAR + 1.0 + 0.40)  # the mount ahead along +y
+    _seq, grid = store.get("grid")
+    assert grid["head"]["withdrawn"] and grid["head"]["reason"] == "map_view" and grid["head"]["view_gen"] == 1
+
+
+def test_a_history_restart_or_a_hold_ends_the_placement_for_the_session():
+    for kw, why in (({"restarts": 1}, "odometry_restart"), ({"hold": True}, "hold")):
+        m, store = _media()
+        m.offer(_offer())
+        m.step(10 * S)
+        assert m.view[0] == "map"
+        m.offer(_offer(10.1, **kw))
+        m.step(int(10.1 * S))
+        assert m.view[:3] == ("odom", "odom", 2)
+        assert m.take_events() == [{"t": "site_map_placement", "ended": why}]
+        _seq, item = store.get("scan")
+        assert item["head"]["frame"] == "odom" and item["head"]["view_gen"] == 2  # the last scan placed again
+        m.offer(_offer(10.2))  # the counter back where it was does not restore the map view
+        m.step(int(10.2 * S))
+        assert m.view[0] == "odom" and m.placed_pose(None) == (None, {"frame": "odom", "source": "odom", "gen": 2})
+
+
+def test_a_restart_while_the_map_was_loading_never_places_the_truck():
+    m, _store = _media()
+    m.offer(_offer(anchor_restarts=0, restarts=2))
+    m.step(10 * S)
+    assert m.view == tm.ODOM_VIEW
+    assert m.take_events() == [{"t": "site_map_placement", "ended": "odometry_restart_before_map"}]
+
+
+def test_a_placement_failure_turns_off_only_the_site_map():
+    m, store = _media(start=("not", "a", "pose"))
+    m.offer(_offer())
+    m.step(10 * S)
+    assert m.site_off and m.off is None and m.site_declaration() is None and m.view[0] == "odom"
+    (ev,) = m.take_events()
+    assert ev["t"] == "display_off" and ev["what"] == "site_map"
+    _seq, item = store.get("scan")
+    assert item["head"]["frame"] == "odom"  # the scan display goes on
+
+
+def test_without_a_site_the_media_stays_as_console_a_left_it():
+    store = MediaStore()
+    m = tm.ConsoleMedia(store, epoch=7, mount=MOUNT, range_max_m=12.0)
+    m.offer(_offer())
+    m.step(10 * S)
+    assert m.view == tm.ODOM_VIEW and m.site_declaration() is None
+    assert store.get("scan")[1]["head"]["frame"] == "odom"
+    with pytest.raises(ValueError):
+        m.attach_site(object())

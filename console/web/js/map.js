@@ -6,6 +6,7 @@ import { contentBounds, syncView, worldToScreen } from "./mapview.js";
 import { palletKindLabel } from "./profile.js";
 import { poseCheckOf, poseZones } from "./posecheck.js";
 import { gridImage } from "./gridimage.js";
+import { siteGridLike, VIEW_SOURCE_TEXT } from "./sitemap.js";
 
 function makeCanvas(w, h) {
   if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(w, h);
@@ -93,8 +94,11 @@ export function drawMap(cv, model, tok, view, layers) {
   const h = H / dpr;
   const c = cv.getContext("2d");
   const grid = model.grid;
-  const B = worldBounds(grid); // the grid's own rectangle (its cells and lines)
-  syncView(view, contentBounds(grid, model.targets, model.state), w, h);
+  // teleop console (c): in the map view the survey map's rectangle stands where the local grid's would
+  const site = model.siteMap;
+  const frameGrid = grid ?? siteGridLike(site?.decl);
+  const B = worldBounds(frameGrid); // the grid's own rectangle (its cells and lines)
+  syncView(view, contentBounds(frameGrid, model.targets, model.state), w, h);
   const st = model.state;
   if (view.follow && st?.pose) {
     view.cx = st.pose.x_m;
@@ -105,6 +109,21 @@ export function drawMap(cv, model, tok, view, layers) {
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.fillStyle = tok["map-bg"];
   c.fillRect(0, 0, w, h);
+
+  // the survey map first, under everything (teleop console (c)): its own guard -- a throw here turns off only the site
+  // map (model.onSiteMapError), the rest of the map is drawn as before
+  if (site?.bitmap) {
+    try {
+      const d = site.decl;
+      const [x, y] = P(d.origin_m[0], d.origin_m[1] + d.height * d.resolution_m);
+      const smooth = c.imageSmoothingEnabled;
+      c.imageSmoothingEnabled = false;
+      c.drawImage(site.bitmap, x, y, d.width * d.resolution_m * sc, d.height * d.resolution_m * sc);
+      c.imageSmoothingEnabled = smooth;
+    } catch (error) {
+      model.onSiteMapError?.(String(error?.message ?? error));
+    }
+  }
 
   // grid cells: free floor slightly lifted, occupied in blue, unknown left dark
   // (one image per grid, built when the grid arrives -- at most 1 Hz -- and scaled here: a frame no longer walks the
@@ -383,7 +402,10 @@ export function drawMap(cv, model, tok, view, layers) {
     c.lineCap = "butt";
     c.restore();
     const reach = (ch.nose_from_rear_m + 0.1) * sc;
-    tag(c, `${model.vehicleId ?? "차량"} · ${model.stale ? "위치 지연" : st.mode ?? "관찰"}`, x, y + Math.max(reach * 0.55, hw) + 8, color, tok);
+    // teleop console (c): which estimate the pose is (start-referenced odometry, SLAM, local) when the vehicle says
+    const source = st.view?.source ? VIEW_SOURCE_TEXT[st.view.source] ?? st.view.source : null;
+    tag(c, `${model.vehicleId ?? "차량"} · ${model.stale ? "위치 지연" : st.mode ?? "관찰"}${source ? ` · ${source}` : ""}`,
+      x, y + Math.max(reach * 0.55, hw) + 8, color, tok);
     c.globalAlpha = 1;
   }
 
