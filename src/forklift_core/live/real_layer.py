@@ -481,7 +481,7 @@ class RealLayer:
             self.valid_stats.refused(scan.sensor, "empty_scan")
             self._drop(sid)
             return "empty_scan"
-        self.valid_stats.accepted(scan.sensor, scan.first_s, fraction, finite_count(scan),
+        self.valid_stats.accepted(scan.sensor, scan.first_s, float(now_s), fraction, finite_count(scan),
                                   fraction < self.valid_fraction_min)
         if fraction < self.valid_fraction_min:
             self.counts["scans_sparse"] += 1

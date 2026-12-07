@@ -232,6 +232,39 @@ def test_the_format_names_the_requested_mode_and_an_unconfirmed_raw_capture(tmp_
     assert sc.capture_format(scans, tmp_path / "missing.json")["requested_mode"] is None
 
 
+def _fake(ranges, stamp_ns, recv_ns, meta=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(ranges=np.asarray(ranges, float), stamp_mono_ns=stamp_ns, recv_mono_ns=recv_ns,
+                           meta=meta or {})
+
+
+def test_a_receipt_stall_ends_a_capture_stretch_even_with_even_stamps():
+    """Codex impl r1 P2-1 / P3: the receipt gap in integer ns; exactly two periods does not end it."""
+    sparse = np.full(360, np.nan)
+    sparse[:100] = 3.0
+    P = 120 * MS
+    scans = [_fake(sparse, k * P, k * P + 90 * MS) for k in range(3)]
+    scans += [_fake(sparse, (3 + k) * P, 2 * P + 90 * MS + 255 * MS + k * MS) for k in range(2)]
+    assert sc.valid_share(scans)["longest_below_scans"] == 3
+    even = [_fake(sparse, 0, 0), _fake(sparse, P, P), _fake(sparse, 3 * P, 3 * P)]  # receipts 1 and 2 periods apart
+    assert sc.valid_share(even)["longest_below_scans"] == 3
+
+
+def test_the_capture_source_reads_the_stamp_kind_and_the_launch_run_and_mixed_formats(tmp_path):
+    rec = tmp_path / "_scan_launch.json"
+    rec.write_text(json.dumps({"run_id": "r1", "scan_mode": "Standard"}))
+    v1 = [_fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample"})]  # SDK v1: no source facts
+    assert sc.capture_format(v1, rec)["source"] == "sdk"
+    other = [_fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": {"run": "r0", "start": "s"}})]
+    got = sc.capture_format(other, rec)
+    assert got["requested_mode"] is None and got["launch_run_mismatch"] == ["r0"]
+    mixed = [_fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx",
+                                 "source": {"run": "r1", "start": "s", "sdk_info": {"ranges": r}}}) for r in ("nr1", "nan0")]
+    got = sc.capture_format(mixed, rec)
+    assert got["ranges"] == "mixed:nan0,nr1" and got["requested_mode"] == "Standard"
+
+
 def test_the_judge_prints_the_valid_share_as_info_without_changing_the_verdict(tmp_path, capsys):
     sys.path.insert(0, str(REPO / "tools" / "hwday"))
     import judge

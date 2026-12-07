@@ -83,23 +83,27 @@ def valid_share(scans) -> dict:
 
     if not scans:
         return {"population": "feed_accepted_finite_slots", "scans": 0}
-    fr, stamps, equal, pairs = [], [], 0, 0
+    fr, stamps, recvs, equal, pairs = [], [], [], 0, 0
     for s in scans:
         r = np.asarray(s.ranges, dtype=float)
         fin = np.isfinite(r) & (r > 0)
         fr.append(float(fin.mean()) if fin.size else 0.0)
-        stamps.append(s.stamp_mono_ns / 1e9)
+        stamps.append(int(s.stamp_mono_ns))
+        recvs.append(int(s.recv_mono_ns))
         both = fin[1:] & fin[:-1]
         pairs += int(both.sum())
         equal += int((both & (r[1:] == r[:-1])).sum())
-    period = float(np.median(np.diff(stamps))) if len(stamps) > 1 else 0.0
-    longest, run = (0.0, 0), None
-    for f, t in zip(fr, stamps):
-        if run is not None and t - run[1] > 2 * period:
+    period_ns = int(np.median(np.diff(stamps))) if len(stamps) > 1 else 0
+    # the stretch is measured on the stamps and ended by a receipt gap over two periods, in integer nanoseconds (Codex
+    # impl r1 P2-1, P3: scans bunched after a stall keep even stamps; exactly two periods does not end it)
+    longest, run, last_recv = (0.0, 0), None, None
+    for f, t, rv in zip(fr, stamps, recvs):
+        if run is not None and last_recv is not None and rv - last_recv > 2 * period_ns:
             run = None
+        last_recv = rv
         if f < VALID_FRACTION_MIN:
             run = (t, t, 1) if run is None else (run[0], t, run[2] + 1)
-            longest = max(longest, (run[1] - run[0], run[2]))
+            longest = max(longest, ((run[1] - run[0]) / 1e9, run[2]))
         else:
             run = None
     v = np.asarray(fr)
@@ -113,19 +117,29 @@ def valid_share(scans) -> dict:
 
 def capture_format(scans, launch_record) -> dict:
     """Plan 2026-12-07 D2b: the mode the same run's launcher asked for (``_scan_launch.json``, tools/ros2_dev.sh), the
-    frames' source (``sdk`` when they carry the node's source facts, else ``raw``) and their range format -- a raw
-    capture cannot say it (``unconfirmed``); the separate mode check's driver start is not this capture's."""
+    frames' source (``sdk`` when their stamp kind is an SDK one -- v1 frames carry no source facts -- else ``raw``)
+    and their range format -- a raw capture cannot say it (``unconfirmed``), formats that differ in one capture are
+    ``mixed:...``; the separate mode check's driver start is not this capture's. A launch record of another run than
+    the frames name is not attached (``requested_mode`` None, ``launch_run_mismatch``; Codex impl r1 P2-2)."""
+    from forklift_core.sensors.scan_feed import SDK_STAMPS
+
     requested = run_id = None
     try:
         rec = json.loads(Path(launch_record).read_text(encoding="utf-8"))
         requested, run_id = rec.get("scan_mode"), rec.get("run_id")
     except (OSError, ValueError, TypeError, AttributeError):
         pass
-    infos = [((s.meta.get("source") or {}).get("sdk_info") or {}) for s in scans if isinstance(s.meta, dict)]
-    sdk = any((s.meta.get("source") if isinstance(s.meta, dict) else None) for s in scans)
-    ranges = next((i.get("ranges") for i in infos if i.get("ranges")), None)
-    return {"requested_mode": requested, "source": "sdk" if sdk else "raw",
-            "ranges": ranges if ranges else "unconfirmed", "launch_run_id": run_id}
+    metas = [s.meta for s in scans if isinstance(s.meta, dict)]
+    sdk = any(m.get("stamp_kind") in SDK_STAMPS for m in metas)
+    runs = {(m.get("source") or {}).get("run") for m in metas} - {None}
+    seen = sorted({str(r) for r in (((m.get("source") or {}).get("sdk_info") or {}).get("ranges") for m in metas)
+                   if r})
+    out = {"requested_mode": requested, "source": "sdk" if sdk else "raw",
+           "ranges": "unconfirmed" if not seen else seen[0] if len(seen) == 1 else "mixed:" + ",".join(seen),
+           "launch_run_id": run_id}
+    if runs and run_id is not None and runs != {run_id}:
+        out.update(requested_mode=None, launch_run_mismatch=sorted(str(r) for r in runs))
+    return out
 
 
 def _side(angle: float) -> str:

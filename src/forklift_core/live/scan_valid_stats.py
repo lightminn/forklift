@@ -32,7 +32,7 @@ class _Sensor:
         self.counts: list = []
         self.sparse = 0
         self.refused: Counter = Counter()
-        self.last_s = None  # the newest accepted scan's first beam
+        self.last_s = None  # the newest accepted scan's receipt
         self.open = None  # (from_s, to_s, scans) of the stretch now running
         self.longest = None
 
@@ -53,12 +53,15 @@ class ScanValidStats:
     def _get(self, sensor: str) -> _Sensor:
         return self._s.setdefault(str(sensor), _Sensor())
 
-    def accepted(self, sensor: str, first_s: float, fraction: float, finite: int, sparse: bool) -> None:
+    def accepted(self, sensor: str, first_s: float, recv_s: float, fraction: float, finite: int, sparse: bool) -> None:
+        """One accepted scan: ``first_s`` (its first beam) measures the stretch, ``recv_s`` (its receipt) ends it after
+        more than two periods without a scan -- scans bunched after a stall keep even first-beam times (Codex impl r1
+        P2-1); exactly two periods does not end it (the float tolerance, r1 P3)."""
         s = self._get(sensor)
-        first_s = float(first_s)
-        if s.last_s is not None and first_s - s.last_s > GAP_PERIODS * self.scan_period_s:
+        first_s, recv_s = float(first_s), float(recv_s)
+        if s.last_s is not None and recv_s - s.last_s > GAP_PERIODS * self.scan_period_s + 1e-9:
             s.close()
-        s.last_s = first_s
+        s.last_s = recv_s
         s.fractions.append(float(fraction))
         s.counts.append(int(finite))
         if sparse:

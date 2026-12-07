@@ -10,10 +10,28 @@ from forklift_core.live.scan_valid_stats import ScanValidStats
 P = 0.0834  # one Standard rotation
 
 
-def feed(st, fracs, t0=0.0, sensor="lidar", period=P, count=None):
+def feed(st, fracs, t0=0.0, sensor="lidar", period=P, count=None, recv0=None):
     for i, f in enumerate(fracs):
-        st.accepted(sensor, t0 + i * period, f, int(round(720 * f)) if count is None else count, f < 0.5)
+        t = t0 + i * period
+        st.accepted(sensor, t, t + 0.09 if recv0 is None else recv0 + i * 0.001, f,
+                    int(round(720 * f)) if count is None else count, f < 0.5)
     return t0 + len(fracs) * period
+
+
+def test_a_receipt_stall_ends_a_stretch_even_with_even_first_beams():
+    """Codex impl r1 P2-1: scans bunched after a stall keep even first-beam times; the receipt gap ends the stretch."""
+    st = ScanValidStats(scan_period_s=0.12, valid_fraction_min=0.5)
+    feed(st, [0.4] * 3, period=0.12)  # received at 0.09, 0.21, 0.33
+    feed(st, [0.4] * 2, t0=0.36, period=0.12, recv0=0.33 + 0.255)  # nothing for 255 ms, then two at once
+    lon = st.summary()["lidar"]["longest_sparse"]
+    assert lon["scans"] == 3, lon
+
+
+def test_exactly_two_periods_does_not_end_a_stretch():
+    st = ScanValidStats(scan_period_s=0.12, valid_fraction_min=0.5)
+    st.accepted("lidar", 10.00, 10.00, 0.4, 100, True)
+    st.accepted("lidar", 10.24, 10.24, 0.4, 100, True)  # 0.2400000000000002 in floats
+    assert st.summary()["lidar"]["longest_sparse"]["scans"] == 2
 
 
 def test_population_quantiles_and_share_below():
@@ -71,6 +89,16 @@ def test_nothing_accepted_and_no_sparse():
     assert s["accepted"] == 0 and s["fraction"] is None and s["longest_sparse"] is None
     feed(st, [0.6] * 4)
     assert st.summary()["lidar"]["longest_sparse"] is None
+
+
+def test_the_tool_summarises_only_after_the_runs_closing():
+    """Codex plan r3 P2 / impl r1 P3: the quantiles never run before the first DISARM -- the call sits after
+    ``run.close()`` in the tool's end path."""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[3] / "tools" / "real_autonomy.py").read_text()
+    close, summ = src.index("closing = run.close(record=record)"), src.index("layer.valid_summary()")
+    assert close < summ and src.count("valid_summary(") == 1
 
 
 def test_the_layer_gathers_at_acceptance_and_summarises_on_request():
