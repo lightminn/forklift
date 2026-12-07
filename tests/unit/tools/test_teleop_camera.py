@@ -10,6 +10,7 @@ import math
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -194,6 +195,32 @@ def test_the_camera_opens_with_the_tap_set_before_the_start_and_its_model():
     assert hold.order == [("start", True)] and hold.owner.color_tap == got.display.tap
     assert (got.width, got.model, got.model_why, got.hold) == (640, {"m": "123"}, None, hold)
     assert not hold.closed.is_set()
+
+
+def test_the_depth_display_is_tapped_before_the_start_and_its_failure_keeps_the_colour_picture():
+    """Teleop console (d): the depth display is made and tapped before the owner starts; a failure making it is the
+    depth picture's only (Codex plan review P2)."""
+    made = []
+
+    def depth_of(owner):
+        d = SimpleNamespace(tap=lambda *a: None)
+        made.append(d)
+        return d
+
+    hold = _Hold()
+    seen = []
+    start = hold.start
+    hold.start = lambda: (seen.append(hold.owner.depth_tap), start())
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=lambda: hold, depth_of=depth_of)
+    assert got.depth is made[0] and seen == [made[0].tap] and got.depth_why is None
+
+    def bad(_owner):
+        raise ImportError("teleop_depth")
+
+    hold2 = _Hold()
+    got2 = tc.open_camera(MediaStore(), epoch=1, hold_factory=lambda: hold2, depth_of=bad)
+    assert got2.depth is None and got2.depth_why == "ImportError: teleop_depth" and got2.display is not None
+    assert getattr(hold2.owner, "depth_tap", None) is None and not hold2.closed.is_set()
 
 
 def test_a_model_failure_keeps_the_picture_without_the_overlay():

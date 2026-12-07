@@ -243,20 +243,65 @@ def test_an_opened_camera_is_attached_and_started_and_a_missing_model_is_a_note(
     import teleop_bridge as tb
     import teleop_camera as tc
 
+    import teleop_depth as td
+
     store = MediaStore()
     display = tc.CameraDisplay(store, epoch=1)
+    depth = td.DepthDisplay(store, epoch=1)
     opened = tc.OpenedCamera(display, hold=SimpleNamespace(close=lambda: None), width=640, model=None,
-                             model_why="FeedRefused: mount_unmeasured")
+                             model_why="FeedRefused: mount_unmeasured", depth=depth)
     b, shown = _cam_bridge()
     rec = _Rows()
     try:
         got, close = tb.start_camera(b, store, rec, opener=lambda: opened)
         assert got is opened and close is not None
-        assert shown == [display] and display._thread is not None and display._thread.is_alive()  # noqa: SLF001
+        assert shown == [display, depth] and display._thread.is_alive() and depth._thread.is_alive()  # noqa: SLF001
     finally:
         display.stop()
+        depth.stop()
     assert b.start_notes == ["카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음(FeedRefused: mount_unmeasured)"]
     assert rec.rows[0]["on"] is True and rec.rows[0]["width"] == 640 and rec.rows[0]["model"] is None
+    assert rec.rows[0]["depth"] is True
+
+
+def test_a_depth_picture_that_cannot_start_leaves_the_colour_picture_and_the_camera_on():
+    """Codex plan review P2 (teleop console (d)): the depth display's own failure never closes the shared camera."""
+    import teleop_bridge as tb
+    import teleop_camera as tc
+    import teleop_depth as td
+
+    store = MediaStore()
+    display = tc.CameraDisplay(store, epoch=1)
+    depth = td.DepthDisplay(store, epoch=1)
+
+    def no_thread(period_s=0.2):
+        raise RuntimeError("can't start new thread")
+
+    depth.start = no_thread
+    closed = []
+    owner = SimpleNamespace(depth_tap=depth.tap)
+    hold = SimpleNamespace(close=lambda: closed.append(1), owner=owner)
+    opened = tc.OpenedCamera(display, hold=hold, width=640, model={"m": 1}, model_why=None, depth=depth)
+    b, shown = _cam_bridge()
+    rec = _Rows()
+    try:
+        got, close = tb.start_camera(b, store, rec, opener=lambda: opened)
+        assert got is opened and got.depth is None and shown == [display] and display._thread.is_alive()  # noqa: SLF001
+    finally:
+        display.stop()
+    assert closed == [] and owner.depth_tap is None
+    assert b.start_notes == ["깊이 화면 없음(RuntimeError: can't start new thread) — 조종은 그대로"]
+    assert rec.rows[0]["on"] is True and rec.rows[0]["depth"] is False
+
+
+def test_the_welcome_declares_the_depth_only_when_its_display_started():
+    import teleop_bridge as tb
+    import teleop_depth as td
+
+    without = tb.welcome(3, camera={"width": 640, "model": None, "depth": False})["capabilities"]["media"]
+    with_ = tb.welcome(3, camera={"width": 640, "model": None, "depth": True})["capabilities"]["media"]
+    assert "camera_depth" not in without
+    assert with_["camera_depth"] == {"max_hz": 5, "range_m": [0.2, 4.0], "colours": [list(c) for c in td.STOPS]}
 
 
 def test_a_worker_that_cannot_start_closes_the_camera_and_starts_the_console_without_it():

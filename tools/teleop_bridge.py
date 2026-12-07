@@ -164,7 +164,7 @@ def json_finite(value):
 # A2M12 delivers it (~10 Hz), the local grid at most 1 Hz (tools/teleop_media.py)
 SCAN_MEDIA = {"scan": {"max_hz": 10}, "grid": {"max_hz": 1}}
 SCAN_RANGE_MAX_M = 12.0  # the A2M12's catalogue range: the console's scan frame field, display only
-DISPLAY_LABEL = {"scan_grid": "스캔·격자", "camera_rgb": "카메라"}  # the operator's note per display name
+DISPLAY_LABEL = {"scan_grid": "스캔·격자", "camera_rgb": "카메라", "camera_depth": "깊이"}  # the operator's note per display name
 CAMERA_MAX_HZ = 10  # teleop console (b): the picture about 10 a second (tools/teleop_camera.PERIOD_S)
 
 
@@ -180,6 +180,11 @@ def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None) -> di
             "recovery_actions": [], "sim_reset": False,
             "feedback": {"rear_axle_speed": True, "steering": True, "lift_height": True, "load_state": False},
             "media": media, "provisional_limits": True}
+    if camera is not None and camera.get("depth"):
+        import teleop_depth  # teleop console (d): declared only for a depth display that started
+
+        media["camera_depth"] = {"max_hz": teleop_depth.MAX_HZ, "range_m": list(teleop_depth.RANGE_M),
+                                 "colours": [list(c) for c in teleop_depth.STOPS]}
     if camera is not None and camera.get("model") is not None:
         caps["camera_model"] = dict(camera["model"])  # display only (contract 3)
     if scan:
@@ -990,7 +995,8 @@ def start_camera(bridge, store, record, *, opener=None):
             return teleop_camera.open_camera(
                 store, epoch=bridge.epoch, hold_factory=teleop_camera.hold_from_files,
                 model_of=lambda owner: teleop_camera.model_from_files(owner, vehicle_yaml=VEHICLE_YAML,
-                                                                     lift=bridge.vehicle.lift))
+                                                                     lift=bridge.vehicle.lift),
+                depth_of=lambda owner: _depth_display(store, bridge.epoch, owner))
     def off(why) -> None:
         print(f"teleop_bridge: the camera picture is off ({why})", file=sys.stderr, flush=True)
         bridge.start_notes.append(f"카메라 없음({why}) — 조종은 그대로")
@@ -1010,12 +1016,33 @@ def start_camera(bridge, store, record, *, opener=None):
         off(f"{type(exc).__name__}: {exc}")
         return None, None
     bridge.attach_display(camera.display)
+    depth_why = camera.depth_why
+    if camera.depth is not None:
+        try:  # teleop console (d): its own worker; a failure here is the depth picture's only (Codex plan P2)
+            camera.depth.start()
+        except Exception as exc:  # noqa: BLE001
+            camera.depth.stop()
+            owner = getattr(camera.hold, "owner", None)
+            if owner is not None:
+                owner.depth_tap = None
+            camera.depth, depth_why = None, f"{type(exc).__name__}: {exc}"
+        else:
+            bridge.attach_display(camera.depth)
+    if camera.depth is None:
+        bridge.start_notes.append(f"깊이 화면 없음({depth_why or 'not_made'}) — 조종은 그대로")
     if camera.model is None:
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
     if record is not None:
         record.put_row({"t": "camera", "on": True, "width": camera.width, "model": camera.model,
-                        "model_why": camera.model_why, "host_ns": time.monotonic_ns()})
+                        "model_why": camera.model_why, "depth": camera.depth is not None, "depth_why": depth_why,
+                        "host_ns": time.monotonic_ns()})
     return camera, camera.hold.close
+
+
+def _depth_display(store, epoch, owner):
+    import teleop_depth
+
+    return teleop_depth.DepthDisplay(store, epoch=epoch, loss_probe=owner.loss_probe)
 
 
 def rotation_idle(bridge) -> bool:
@@ -1346,7 +1373,8 @@ def _main(argv, stop_asked: dict) -> int:
         server = LiveServer(bridge.channels, store,
                             welcome(bridge.epoch, scan=scan_permit is not None,
                                     camera=None if camera is None else {"width": camera.width,
-                                                                        "model": camera.model}),
+                                                                        "model": camera.model,
+                                                                        "depth": camera.depth is not None}),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
         started = True

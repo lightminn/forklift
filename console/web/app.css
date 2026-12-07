@@ -117,6 +117,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .pip.collapsed .cam-wrap, .pip.collapsed footer { display: none; }
 .cam-wrap { position: relative; aspect-ratio: 16 / 10; background: #07090c; }
 .cam-wrap canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.pip.depth { left: auto; right: 12px; bottom: 56px; width: min(300px, 32%); }
+.depth-bar { flex: 1; height: 8px; border-radius: 4px; min-width: 40px; }
 .cam-banner { position: absolute; inset: auto 8px 8px 8px; background: rgb(239 68 68 / 0.92); color: #fff; font-size: 12px; padding: 5px 9px; border-radius: 6px; }
 
 /* full pages (events, link) */
