@@ -5,6 +5,15 @@
 import { contentBounds, syncView, worldToScreen } from "./mapview.js";
 import { palletKindLabel } from "./profile.js";
 import { poseCheckOf, poseZones } from "./posecheck.js";
+import { gridImage } from "./gridimage.js";
+
+function makeCanvas(w, h) {
+  if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(w, h);
+  const cv = document.createElement("canvas");
+  cv.width = w;
+  cv.height = h;
+  return cv;
+}
 
 export function fitCanvas(cv) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -98,22 +107,15 @@ export function drawMap(cv, model, tok, view, layers) {
   c.fillRect(0, 0, w, h);
 
   // grid cells: free floor slightly lifted, occupied in blue, unknown left dark
+  // (one image per grid, built when the grid arrives -- at most 1 Hz -- and scaled here: a frame no longer walks the
+  // cells; nearest-neighbour so a cell stays a square)
   if (grid && layers.grid) {
-    const { width: nx, height: ny, resolution_m: res } = grid.head;
-    const values = grid.head.values ?? { unknown: 0, free: 1, occupied: 2 };
-    const cells = grid.cells;
-    const cell = res * sc + 0.6;
-    for (const [value, color] of [[values.free, tok["map-free"]], [values.occupied, tok.obst]]) {
-      c.fillStyle = color;
-      for (let j = 0; j < ny; j += 1) {
-        for (let i = 0; i < nx; i += 1) {
-          if (cells[j * nx + i] !== value) continue;
-          const [x, y] = P(B.x0 + i * res, B.y0 + (j + 1) * res);
-          if (x > w || y > h || x + cell < 0 || y + cell < 0) continue;
-          c.fillRect(x, y, cell, cell);
-        }
-      }
-    }
+    const img = gridImage(grid, { free: tok["map-free"], occupied: tok.obst }, makeCanvas);
+    const [x, y] = P(B.x0, B.y0 + B.h);
+    const smooth = c.imageSmoothingEnabled;
+    c.imageSmoothingEnabled = false;
+    c.drawImage(img, x, y, B.w * sc, B.h * sc);
+    c.imageSmoothingEnabled = smooth;
   }
   // metre lines, brighter every 5 m
   for (const [step, color, lw] of [[1, tok["map-grid"], 1], [5, tok["line-2"], 1]]) {

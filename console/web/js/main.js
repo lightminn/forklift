@@ -8,6 +8,7 @@ import { createInputs, hiddenEdge, padSnapshot } from "./inputs.js";
 import { bindHold } from "./hold.js";
 import { offRequest, releasedField } from "./parts.js";
 import { drawMap, palletAt } from "./map.js";
+import { safeCall } from "./gridimage.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
 import { API, createSession } from "./protocol.js";
@@ -1038,6 +1039,8 @@ function checkTeleVisible() {
 setInterval(checkTeleVisible, 250);
 
 function frame(now) {
+  // the next frame first: a throw anywhere below must not end the loop that sends the teleop commands
+  requestAnimationFrame(frame);
   checkTeleVisible();
   const st = m.session.state;
   const snap = readPad();
@@ -1076,7 +1079,8 @@ function frame(now) {
   const armedKey = m.confirm.armed?.key;
   m.armedCandidate = armedKey?.kind === "relocalize_pick" && m.confirm.pending(armedKey, performance.now())
     ? armedKey.candidate : null;
-  drawMap(
+  // a failed map draw turns off only the map (once, with a line in the log); the commands above already went out
+  const drawn = m.mapOff ? null : safeCall(() => drawMap(
     $("map"),
     {
       grid: m.grid,
@@ -1097,11 +1101,14 @@ function frame(now) {
     tok,
     m.view,
     m.layers,
-  );
+  ));
+  if (drawn && !drawn.ok) {
+    m.mapOff = drawn.error;
+    log(`지도 표시 꺼짐: ${drawn.error} — 조종은 그대로`, "warn");
+  }
   const zp = zoomPercent(m.view);
   $("zoom-pct").textContent = zp === null ? "—" : `${Math.round(zp)}%`;
   if (!m.camera.bitmap) drawCamera($("cam"), { state: st, cameraModel: m.cameraModel, chassis: m.chassis }, tok);
-  requestAnimationFrame(frame);
 }
 
 readTokens();

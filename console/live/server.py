@@ -17,7 +17,7 @@ import json
 import os
 import struct
 import threading
-
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -47,6 +47,22 @@ class MediaStore:
     def get(self, kind: str):
         with self._lock:
             return self._items.get(kind)
+
+    def drop(self, kind: str) -> None:
+        """No current item of this kind: nothing is sent for it (a resubscribe gets nothing old)."""
+        with self._lock:
+            self._items.pop(kind, None)
+
+
+def media_head(content: dict, now_ns: int | None = None) -> dict:
+    """The item's header as sent: an item carrying ``stamp_ns`` (host monotonic) is sent with its age at this send,
+    not at its packing -- a resend after a resubscribe never makes an old scan look fresh (teleop console (a))."""
+    head = content["head"]
+    stamp = content.get("stamp_ns")
+    if stamp is None:
+        return head
+    now = time.monotonic_ns() if now_ns is None else int(now_ns)
+    return dict(head, age_s=max(0.0, (now - int(stamp)) / 1e9))
 
 
 def write_port_file(path: Path, info: dict) -> None:
@@ -192,7 +208,7 @@ class LiveHandle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
             head = dict(content["head"], jpeg_bytes=len(jpeg))
             payload = wire.frame(head, jpeg)
         else:
-            payload = wire.frame(content["head"], content["body"])
+            payload = wire.frame(media_head(content), content["body"])
         for conn_id, sub in due:
             if await self._send_media(conn_id, sub, kind, payload):
                 sub["sent"][kind] = seq
