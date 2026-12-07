@@ -52,6 +52,19 @@ class GeometricParams:
 
 
 @dataclass(frozen=True)
+class ProposalCrop:
+    """Which components are read at all (#46 4, plan 2026-12-07 read-frame speed section 10). The box: horizontal
+    range from the camera <= ``range_max_m`` and base_link z <= ``z_max_m`` + ``z_max_per_m`` * r (the per-metre term
+    takes a mount pitch error); a None bound is open. Components are labelled from every point as before; one with
+    no pixel inside the box is skipped (not fitted, not proposed, no oversize). One with any pixel inside is read
+    whole, exactly as without the crop -- never cut at the box (Codex crop round 1 P1: a cut object turned a blocked
+    pocket into an oversize object and C inserted). The floor fit and the evidence keep every point."""
+    range_max_m: float | None = None
+    z_max_m: float | None = None
+    z_max_per_m: float = 0.0
+
+
+@dataclass(frozen=True)
 class GeometricResult:
     proposals: list
     failures: list                   # FitFailure(reason "oversize")
@@ -89,6 +102,16 @@ def _components(keep, depth, params):
             break
     labels = np.where(keep.ravel(), parent, -1).reshape(h, w)
     return labels
+
+
+def _crop_box(points, r, crop):
+    """``ProposalCrop``'s box as a pixel mask (None bounds open)."""
+    inside = np.ones(r.shape, bool)
+    if crop.range_max_m is not None:
+        inside &= r <= crop.range_max_m
+    if crop.z_max_m is not None:
+        inside &= points[..., 2] <= crop.z_max_m + crop.z_max_per_m * r
+    return inside
 
 
 def _fill_holes(mask, invalid, radius):
@@ -189,12 +212,13 @@ def _attach_interior(comp, faces, labels, small, points, max_depth_m=1.3, margin
 
 
 def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
-            bundled_params=None) -> GeometricResult:
+            bundled_params=None, crop: ProposalCrop | None = None) -> GeometricResult:
     """``bundled``: a ``BundledPalletSpec`` when the site's format is the bundled toy pallet (design
     docs/design/2026-12-03-p8b-synthetic-bundled-recognition.md 3.1). A component without a vertical face is then
     tried once more as that pallet's two-layer front and kept if it reads as one (warning ``bundled_layered``).
     None (the default) is the path as before, byte for byte. ``bundled_params``: the site's ``BundledParams`` (the
-    tuned ones reach the fallback too, Codex round 5 P2-3); None = the defaults."""
+    tuned ones reach the fallback too, Codex round 5 P2-3); None = the defaults. ``crop``: ``ProposalCrop``, the
+    components wholly outside its box skipped; None (the default) is the path as before, byte for byte."""
     depth = np.asarray(scene.depth_m, dtype=float)
     valid = np.isfinite(depth) & (depth > 0)
     rays = pixel_rays(scene)
@@ -206,6 +230,7 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
     keep = near & (points[..., 2] > floor)
     band = near & ~keep & (points[..., 2] > -0.05)
     labels = _components(keep, depth, params)
+    inside = None if crop is None else _crop_box(points, r, crop)
     found, failures = [], []
     all_labels, sizes = np.unique(labels[labels >= 0], return_counts=True)
     small = [lab for lab, n in zip(all_labels, sizes) if n < params.min_pixels]
@@ -215,6 +240,8 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
         if n < params.min_pixels:
             continue
         comp = labels == lab
+        if inside is not None and not np.any(inside[comp]):
+            continue  # wholly outside the crop's box
         pts = points[comp]
         xy = pts[:, :2]
         # horizontal width: the extent across the camera's view of the component's points
@@ -250,5 +277,5 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
     return GeometricResult(proposals, failures, dropped, warnings)
 
 
-__all__ = ["BUNDLED_WARNING", "GeometricParams", "GeometricResult", "WARNING", "propose"]
+__all__ = ["BUNDLED_WARNING", "GeometricParams", "GeometricResult", "ProposalCrop", "WARNING", "propose"]
 _ = math
