@@ -75,6 +75,9 @@ class CargoState:
         # Plan D14: what a manual recovery needs once the mission that left the forks in a pocket is gone (the
         # pallet's ID and estimate, the SLAM hold's basis, the stage); None when there is none.
         self.recovery_context: dict | None = None
+        # refusal bundle 4 item 3: the residual lift height the operator confirmed for this load (mission, pallet,
+        # measured_m), kept while the load rides the forks; None once they are empty
+        self.lift_accepted: dict | None = None
         self._last_phase = None
 
     def on_transition(self, from_phase: str | None, to_phase: str, pallet_id: str | None) -> None:
@@ -87,6 +90,8 @@ class CargoState:
         if pallet_id is not None:
             self.pallet_id = pallet_id
         self.invalidated = None
+        if self.load == "none":
+            self.lift_accepted = None
 
     # --- plan D4: the depth along the insert axis and the recovery's retrace ----------------------------------------
     def on_insert_start(self, rear) -> None:
@@ -219,16 +224,19 @@ class CargoState:
             return "recovery_required"
         if in_withdraw and self.depth(rear) < -(APPROACH_GAP_M + self.band(rear)):
             self.relation, self.load = "free", "none"  # already out (a late withdraw cancel)
+            self.lift_accepted = None
             return "cancelled"
         return "recover"
 
     def recovered(self) -> None:
         self.relation, self.load = "free", "none"
+        self.lift_accepted = None  # refusal bundle 4 (Codex r5 P2-2): the accepted height goes with the load
 
     def invalidate(self, reason: str) -> None:
         """A pallet check failed (dropped, slipped, displaced, forbidden contact, a measured pallet overlap, its
         tilt): whatever the forks were in is no longer known -- with or without a mission."""
         self.relation, self.load, self.invalidated = "unknown", "unknown", reason
+        self.lift_accepted = None  # refusal bundle 4 (Codex r5 P2-2): no known load, no accepted height
 
     def submit_refusal(self) -> str | None:
         if self.field_recovery and (self.pocket_entered or self.relation != "free"):

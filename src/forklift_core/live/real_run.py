@@ -1883,6 +1883,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             layer.inside_free_gate = inside_gate.verdict
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None else float(host.state.lift_m),
+                              # refusal bundle 4 item 3: the raise's stand is judged on distinct, fresh STATEs
+                              lift_sample=lambda: (box["loop"].lift_sample() if "loop" in box
+                                                   else (float("nan"), None, None, False, float("nan"),
+                                                         float("nan"))),
                               odom_base=odom_base, ready=lambda t, inputs: None,
                               started=_case_a_started(prep, box) if sources.client is Client.REAL
                               else (lambda *a: None),
@@ -1903,6 +1907,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                               warn=lambda t, kind, values, key=None: box["loop"].warn(t, kind, values, key),  # PR-b 1
                               c_grids=lambda c: box["loop"].c_planning_grids(c),  # 10b-3b
                               c_transition=lambda t: box["loop"].c_transition_check(t),  # 10b-3b-2
+                              c_insert_end=lambda t: box["loop"].c_insert_end_check(t),  # refusal bundle 4
                               # 10b-3b (R9): a C mission's confirmed region on the operating client, any depth source
                               c_confirmed_region=(lambda: box["loop"].c_confirmed_region())
                               if sources.client is Client.REAL else None)
