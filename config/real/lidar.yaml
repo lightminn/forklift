@@ -42,7 +42,7 @@ no_return:
 # hardware day's first scan_sdk_info shows an Ultra answer (0x84: patch 0003 gives nan0, no-return clearing off), run
 # Standard instead -- the one manual line: python3 tools/scan_image.py set-scan-mode Standard. A change here changes
 # this file's sha256, so the approvals and survey bundles bound to it are voided: switch before the bench and survey.
-scan_mode: Sensitivity
+scan_mode: Standard
 # what each mode's scan_sdk_info should show -- from a public A2M12 measurement (firmware 1.32, model 0x2C, hw 6) and
 # the A2M12 datasheet (Enhanced mode 16 kHz, 0.225 deg at 10 Hz; it names no Standard rate), not from our device: the
 # first scan_sdk_info is the source. timing.applies_to.ans_type must be the scan_mode's (a bound taken in one mode is

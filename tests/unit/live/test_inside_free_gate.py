@@ -220,3 +220,25 @@ def test_every_state_whose_interval_meets_the_span_is_checked_whatever_its_recei
     g.note_sample(sample(0.16, 0.200))  # acquired 0.1542 .. 0.16: past the span's end 0.149 -- the first bracket
     g.note_sample(sample(0.19, 0.200, delay=0.05, status=0))  # acquired 0.1392 .. 0.19: meets the span, invalid
     assert g.verdict(0.101, 0.149).startswith("off:sample")
+
+
+# --- Codex PR-c2 impl round 2 P2: what the start can already tell ----------------------------------------------------
+def _state(**kw):
+    from types import SimpleNamespace
+
+    b = {**BIND, **kw}
+    return SimpleNamespace(boot_id=b["boot_id"], vehicle_calibration=b["vehicle_calibration"],
+                           lift_origin_count=b["lift_origin_count"], lift_epoch=b["lift_epoch"])
+
+
+def test_at_the_start_every_cargo_state_the_gate_cannot_use_now_is_named_with_its_reason():
+    assert gate().start_issues(_state()) == {}
+    assert gate().start_issues(_state(boot_id=12)) == {"loaded": "binding:boot_id", "unloaded": "binding:boot_id"}
+    assert gate().start_issues(_state(lift_origin_count=1)) == {"loaded": "binding:lift_origin_count",
+                                                                "unloaded": "binding:lift_origin_count"}
+    assert gate(lidar_sha256="bb").start_issues(_state()) == {"loaded": "binding:lidar_sha256",
+                                                             "unloaded": "binding:lidar_sha256"}
+    only = gate(approvals={"loaded": Approval((0.190, 0.210), BIND)})
+    assert only.start_issues(_state()) == {"unloaded": "no_approval"}
+    assert gate(reading_error_m=None).start_issues(_state()) == {"loaded": "unmeasured", "unloaded": "unmeasured"}
+    assert gate().start_issues(None) == {"loaded": "no_state", "unloaded": "no_state"}

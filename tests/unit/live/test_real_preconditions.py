@@ -63,7 +63,9 @@ class Site:
 
         applies = {k: f"v-{k}" for k in APPLIES_KEYS}
         # usb as tools/ros2_dev.sh names it (vendor:product:serial, lidar_cfg.USB_FACT -- 4a Task 2)
-        applies.update(image_id="img", usb="10c4:ea60:0001", ans_type=132, sample_period_us=63, baudrate=256000)
+        row = lidar["scan_modes"][lidar["scan_mode"]]  # the bound on the shipped mode's answer (the loader checks it)
+        applies.update(image_id="img", usb="10c4:ea60:0001", ans_type=row["ans_type"],
+                       sample_period_us=row["sample_period_us"], baudrate=256000)
         lidar["timing"].update(first_beam_err_s=0.002, basis="engineering", decision_id="D-1", basis_doc="docs/bound.md",
                                applies_to=applies)
         lidar["mount"]["measured"] = True
@@ -204,18 +206,18 @@ def test_c14_is_bound_to_the_scan_image_the_mode_and_the_no_return_policy(site):
     """Lead decision 2 (2026-12-07): the load approval names what it was measured with -- the scan image tag of this
     machine's architecture, the A2M12 mode, and the no-return policy the run builds (a hash of its head)."""
     f = site.facts()
-    assert f.scan_mode == "Sensitivity" and f.scan_image_tag == yaml.safe_load(
+    assert f.scan_mode == "Standard" and f.scan_image_tag == yaml.safe_load(
         (REAL / "lidar.yaml").read_text())["scan_image"][rp.machine_arch()]
     assert len(f.no_return_policy_sha256) == 64 and _c14(site) == []
 
 
-def _standard(d):
-    d["scan_mode"] = "Standard"
-    d["timing"]["applies_to"].update(ans_type=0x81, sample_period_us=252)
+def _sensitivity(d):
+    d["scan_mode"] = "Sensitivity"
+    d["timing"]["applies_to"].update(ans_type=0x84, sample_period_us=63)
 
 
 @pytest.mark.parametrize("change,reason", [
-    (_standard, "scan_mode"),  # an approval taken in Sensitivity (nan0) does not stand for Standard (nr1)
+    (_sensitivity, "scan_mode"),  # an approval taken in Standard (nr1) does not stand for Sensitivity (nan0)
     (lambda d: d["scan_image"].update({rp.machine_arch(): "forklift/ros2-scan:jazzy-s" + "0" * 8
                                        + ("-arm64" if rp.machine_arch() == "arm64" else "")}), "scan_image_tag"),
     (lambda d: d["no_return"].update(clear_m=0.0), "no_return_policy_sha256"),  # clearing off -> on is another load
@@ -245,10 +247,7 @@ def test_a_changed_body_outline_voids_c14(site):
 def test_c14_names_the_image_that_ran_and_the_range_format_it_saw(site, bind, value, reason):
     """Codex plan r1 P2-1: the record also says which image ID ran (C5's applies_to.image_id) and which range format
     that run's scan_sdk_info showed -- it must be the mode's (Sensitivity's Ultra answer: nan0; Standard: nr1)."""
-    if bind == "scan_ranges":
-        _edit_lidar(site, _standard)  # Standard expects nr1
-        site.write_record(site.full_record())
-
+    # the shipped file runs Standard (expects nr1), so a record that saw nan0 is not its load
     def change(rec):
         rec["items"]["jetson_load"]["binds"][bind] = value
     assert f"precondition:C14:jetson_load:{reason}" in [r for r in site.change_record(change)
@@ -256,9 +255,9 @@ def test_c14_names_the_image_that_ran_and_the_range_format_it_saw(site, bind, va
 
 
 def test_standard_expects_nr1_and_sensitivity_nan0(site):
-    assert rp.expected_ranges(site.facts()) == "nan0"  # the operating file runs Sensitivity (Ultra 0x84)
-    _edit_lidar(site, _standard)
-    assert rp.expected_ranges(site.facts()) == "nr1"
+    assert rp.expected_ranges(site.facts()) == "nr1"  # the operating file runs Standard (plain 0x81)
+    _edit_lidar(site, _sensitivity)
+    assert rp.expected_ranges(site.facts()) == "nan0"  # Sensitivity's Ultra answer (0x84)
 
 
 def test_an_answer_outside_the_patch_whitelist_expects_nan0(site):
@@ -266,7 +265,7 @@ def test_an_answer_outside_the_patch_whitelist_expects_nan0(site):
     assert rp.NR1_ANS == (0x81, 0x82, 0x83, 0x85)
 
     def odd(d):
-        d["scan_modes"]["Sensitivity"]["ans_type"] = 0x87
+        d["scan_modes"][d["scan_mode"]]["ans_type"] = 0x87
         d["timing"]["applies_to"]["ans_type"] = 0x87
     _edit_lidar(site, odd)
     assert rp.expected_ranges(site.facts()) == "nan0"
