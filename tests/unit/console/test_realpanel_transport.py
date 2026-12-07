@@ -56,7 +56,8 @@ out.teleop = [ended(ONP, true, "closed"), ended(ONP, true, "durable"), ended(ONP
               ended(ONP, true, "closed", {record_complete: false, exit: 3, verdict: "record_incomplete"})];
 out.slam = [P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "source_fatal:slam_stale_timeout",
                          slam_end: {reason: "slam_stale_timeout", class: "link", line: "SLAM 연결 끊김 -- x"}}),
-            P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal", slam_end: null})];
+            P.finalText({t: "real_final", exit: 1, verdict: "not_done", reason: "signal", slam_end: null}),
+            ended(ONP, true, "closed", {slam_end: {reason: "slam_link_lost:x", class: "link", line: "포크 상태 확인 -- y"}})];
 out.slamWarn = P.runWarningRows({warnings: [{kind: "slam_hold_too_long", travel_m: 1.234, limit_m: 1.0},
   {kind: "seed_moved"}, {kind: "relocalize_moved"}, {kind: "slam_not_localized"}]}).map((r) => r.text);
 console.log(JSON.stringify(out));
@@ -115,7 +116,9 @@ def test_bundle1_the_slam_end_line_and_the_slam_warning_rows(tmp_path):
     script = tmp_path / "d.mjs"
     script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
     out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
-    shown, plain = out["slam"]
+    shown, plain, over_return = out["slam"]
+    # Codex impl round 1 P1-2: the SLAM end's line replaces an earlier mission's return handoff
+    assert "포크 상태 확인 -- y" in over_return and "원격조종으로 귀환" not in over_return
     assert "slam_stale_timeout · SLAM 연결 끊김 -- x" in shown and "SLAM" not in plain
     hold, moved, stand, lost = out["slamWarn"]
     assert "1.23 m" in hold and "1.00 m" in hold

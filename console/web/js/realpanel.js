@@ -455,11 +455,12 @@ export function finalText(final) {
   if (final.claim_released != null) parts.push(final.claim_released ? "장치 해제됨" : "장치 해제 안 됨");
   const ir = final.insert_record;
   if (ir) parts.push(ir.state === "closed" ? "삽입 기록 닫힘" : `삽입 기록 열림 (${ir.state})`);
-  const handoff = returnHandoffText(final);
-  if (handoff) parts.push(handoff);
-  // refusal bundle 1 (plan 2.6): a run that ended on SLAM -- its class's reason and the one line the runner chose
+  // refusal bundle 1 (plan 2.6): a run that ended on SLAM -- its class's reason and the one line the runner chose;
+  // that end's own line replaces an earlier mission's return handoff (Codex impl round 1 P1-2)
   const se = final.slam_end;
   if (se && se.line) parts.push(`${se.reason} · ${se.line}`);
+  const handoff = se && se.line ? "" : returnHandoffText(final);
+  if (handoff) parts.push(handoff);
   return parts.join(" · ");
 }
 

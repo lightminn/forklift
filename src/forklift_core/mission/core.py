@@ -10310,12 +10310,22 @@ class MissionCore:
                 self._moving_carry = None
             if adopt:
                 self._grid_try(t, rear)
+            else:  # the limit still runs (Codex impl round 1 P2-3); only the ask waits for the wait's end
+                hooks.require(t - float(self.grid_since) <= self.GRID_WAIT_S, f"grid_wait_timeout:{self.grid_need.site}")
             return SimpleNamespace(hold=True)
         if p is None and self.withdraw_guard is not None:
             if not adopt:
+                g_ = self.withdraw_guard
                 if not paused and self.commands.status == "running":
-                    hooks.require(t - float(self.withdraw_guard["since"]) <= self.GRID_WAIT_S,
-                                  "grid_wait_timeout:withdraw")
+                    # the guard's watches without its check (Codex impl round 1 P2-3): the wait's limit and the 1 s
+                    # motion watch, as _withdraw_guard_tick runs them
+                    hooks.require(t - float(g_["since"]) <= self.GRID_WAIT_S, "grid_wait_timeout:withdraw")
+                    speed_ = truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))
+                    if speed_ > 0.05:
+                        g_["moving_since"] = t if g_.get("moving_since") is None else g_["moving_since"]
+                        hooks.require(t - float(g_["moving_since"]) <= 1.0, "planning_wait_moving")
+                    else:
+                        g_["moving_since"] = None
                 return SimpleNamespace(hold=True)
             return self._withdraw_guard_tick(t, rear, paused, truth_speed)
         if p is None:
@@ -10331,9 +10341,12 @@ class MissionCore:
                     hooks.require(t - since <= self.ASYNC_FRESH_DEPTH_S, "async_near_no_fresh_depth")
             if not adopt:
                 running_ = not paused and self.commands.status == "running"
-                if running_ and self.stop_need is not None and self._grid_wait_moving(t, truth_speed):
-                    self._moving_carry = t if self._moving_carry is None else self._moving_carry
-                    hooks.require(t - self._moving_carry <= 1.0, "planning_wait_moving")
+                if running_ and self.stop_need is not None:
+                    if self._grid_wait_moving(t, truth_speed):
+                        self._moving_carry = t if self._moving_carry is None else self._moving_carry
+                        hooks.require(t - self._moving_carry <= 1.0, "planning_wait_moving")
+                    else:
+                        self._moving_carry = None  # a stand ends the motion watch (Codex impl round 1 P2-3)
                 return SimpleNamespace(hold=running_ and (self.release_replan_needed is not None
                                                           or self.observe_failed_needed is not None
                                                           or self.stop_need is not None))

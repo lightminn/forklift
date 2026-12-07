@@ -147,3 +147,67 @@ def test_a_stop_discards_the_timer_and_a_stale_answer_off_authority_latches_as_b
     assert r.loop._stale_wait_eligible() is False  # noqa: SLF001
     stale = ra.auto_ready_refusal(NOW, "drive", evidence(**STALE), slam_wait=r.loop._stale_wait_eligible)  # noqa: SLF001
     assert stale == "slam:stale"
+
+
+# --- Codex impl round 1 ----------------------------------------------------------------------------------------------
+def test_a_reply_received_after_the_deadline_in_a_tick_begun_before_it_does_not_end_the_wait():
+    """P1-1: the wait ends on a processed reply's receipt before the deadline, not on the tick's start."""
+    r = driving()
+    w = silence(r)
+    while r.now + 2 * r.step_ns < w["deadline_ns"]:
+        r.tick()
+    plain = r.slam.replies
+
+    def late(now_ns):
+        out = plain(now_ns)
+        r.tick_cost_ns = 25 * MS  # the read returns past the deadline (the tick began 20 ms before it)
+        return out
+
+    r.slam.auto, r.slam.replies = True, late
+    rec = r.tick()
+    r.slam.replies, r.tick_cost_ns = plain, 0
+    assert r.now < w["deadline_ns"] and rec.branch != "emergency"
+    assert r.loop._stale_wait is not None  # noqa: SLF001 -- not ended by that reply
+    rec = r.tick()
+    assert rec.reason == "source_fatal:slam_stale_timeout", rec
+
+
+def test_no_leg_is_asked_while_waiting():
+    """P2-2: live_leg is not asked on the wait's pose."""
+    r = driving()
+    silence(r)
+    asked = []
+    plain = r.core.live_leg
+    r.core.live_leg = lambda *a, **k: asked.append(a[0]) or plain(*a, **k)
+    r.tick(10)
+    assert asked == []
+
+
+def test_the_grid_limit_still_runs_while_waiting_and_nothing_is_submitted():
+    """P2-3: the grid wait's limit is a watch; only the ask waits."""
+    from types import SimpleNamespace
+
+    r = driving()
+    silence(r)
+    submitted = []
+    t = r.loop._t(r.now)  # noqa: SLF001
+    r.core.grid_need = SimpleNamespace(site="live_leg", newer_than=None, submit=lambda *a: submitted.append(a))
+    r.core.grid_since = t - 1.0
+    r.tick(3)
+    assert submitted == [] and all(rec.branch != "emergency" for rec in r.loop.records[-3:])
+    r.core.grid_since = t - r.core.GRID_WAIT_S - 1.0
+    rec = r.tick()
+    assert rec.branch == "emergency" and "grid_wait_timeout:live_leg" in (rec.reason or ""), rec
+    assert submitted == []
+
+
+def test_the_collection_judges_the_holds_expiry_before_the_wait():
+    """P2-4: a hold over its limit at the collection asks for the relocalization (and warns) even while waiting."""
+    r = driving()
+    silence(r)
+    x, y, yaw = r.odom_base()
+    r.tracker.mode = "tracking"
+    r.tracker.hold(odom_from_base=(x, y, yaw))
+    r.tracker.hold_travel_m = ra.HOLD_MAX_M + 0.1
+    assert r.loop._release_allowed(r.now) == "relocalize"  # noqa: SLF001
+    assert [w["where"] for w in r.loop.warnings if w["kind"] == "slam_hold_too_long"] == ["collection"]
