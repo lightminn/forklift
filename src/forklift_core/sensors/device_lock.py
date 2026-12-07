@@ -145,8 +145,17 @@ class DeviceLock:
             text = os.pread(fd, 32, 0).decode("ascii", "replace").strip()
             os.close(fd)
             raise CameraBusy(self.serial, int(text) if text.isdigit() else None) from None
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, str(os.getpid()).encode("ascii"), 0)
+        try:
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, str(os.getpid()).encode("ascii"), 0)
+        except OSError as exc:
+            # held but the holder's pid not written (a full disk): let go, or a process that goes on without the
+            # camera (the teleop console) would keep the device from the next run (Codex camera b r1 P2)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+            raise CameraLockRefused("camera_lock_dir_unavailable", f"{path}: {exc}") from exc
         self._f = fd
         return self
 
