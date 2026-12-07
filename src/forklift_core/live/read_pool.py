@@ -11,16 +11,19 @@ whose start-up keeps failing is started again for ever (Codex plan rounds 2-3).
   and wait reap them; fork-then-exec is safe beside the loop's threads), each on its own socket pair wrapped as a
   ``multiprocessing`` ``Connection``, ``os.nice(nice)``, BLAS threads 1 in their own environment, SIGINT ignored (the
   parent ends them). Not ``multiprocessing`` spawn: that imports the launching tool's ``__main__`` again in every
-  child, with all it imports -- memory the Jetson does not have. Started once, at session start, by a daemon
-  starter thread: assembly never waits. Every child reports its PID, nice and threads on
-  its own pipe within ``ready_s``; one that does not, or fails to start, gives up the pool.
+  child, with all it imports -- memory the Jetson does not have. The parent's ``sys.path`` is set before anything is
+  imported, and a child that loaded this module from another file than the parent gives the pool up (another tree's
+  reads). Started once, at session start, by a daemon starter thread: assembly never waits; a starter that cannot
+  start leaves the pool given up, never the feed. Every child reports its PID, nice and threads on its own pipe
+  within ``ready_s`` of the start; one that does not, or fails to start, gives up the pool.
 - Per child a sender thread (a stopped child blocks it, not the read) and a receiver thread (a child that sent part
   of a message blocks it, not the read). Every task carries the window's number and the frame's; a reply from another
   window is dropped.
 - ``read`` raises ``PoolUnavailable`` when the pool is not ready, gave up or a child is silent past ``stall_s`` or
   gone (then every child is SIGKILLed and reaped), ``ChildFailed`` when a child's read raised (the pool stays),
-  ``ReadPoolClosed`` once closing. The caller reads the window frame by frame itself on the first two -- the original
-  path, so the same reads and the same exception.
+  ``ReadPoolClosed`` once closing -- checked after every reply too, so a child ending because of ``close`` never
+  reads as a death. The caller reads the window frame by frame itself on the first two -- the original path, so the
+  same reads and the same exception.
 """
 from __future__ import annotations
 
@@ -41,14 +44,17 @@ BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS
 DEFAULT_READ = "forklift_core.perception.bundled_decision:read_frame"
 WORKERS = 3          # lead 2026-12-07: three of the Jetson's six cores; teleop, the loop, the scan layer and SLAM keep 3
 NICE = 10            # behind the control loop
-READY_S = 60.0       # every child's ready report
+READY_S = 60.0       # every child's ready report, from the start
 STALL_S = 90.0       # one window's wait; the Jetson's slowest window (C 15 frames on one child) is about 90 s today
 POLL_S = 0.5         # the read's wait step: the closing flag is seen within it
-_CHILD_CODE = "from forklift_core.live.read_pool import _child_entry; _child_entry()"
+# argv: socket fd, sys.path (JSON), nice, read target. sys.path first: nothing of the repository is imported before.
+_CHILD_CODE = ("import json, sys; sys.path[:] = json.loads(sys.argv[2]); "
+               "from forklift_core.live.read_pool import _child_entry; _child_entry()")
 
 
 class PoolUnavailable(RuntimeError):
-    """Not ready, given up, or broken during this read: read the window in the parent."""
+    """Not ready, given up, or broken during this read: read the window in the parent. ``args[0]``: "starting" or
+    why it gave up."""
 
 
 class ChildFailed(RuntimeError):
@@ -65,10 +71,8 @@ def _resolve(target: str):
 
 
 def _child_entry() -> None:
-    """``python -c``: argv = socket fd, the parent's ``sys.path`` (JSON), nice, read target."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    fd, path, nice, target = sys.argv[1:5]
-    sys.path[:] = json.loads(path)
+    fd, _path, nice, target = sys.argv[1:5]
     _child_main(Connection(int(fd)), int(nice), target)
 
 
@@ -78,7 +82,8 @@ def _child_main(conn, nice: int, read_target: str) -> None:
         os.nice(int(nice))
         read = _resolve(read_target)
         info = {"pid": os.getpid(), "nice": os.nice(0), "env": {k: os.environ.get(k) for k in BLAS_VARS},
-                "main": getattr(sys.modules.get("__main__"), "__file__", None)}  # None: no tool imported again
+                "main": getattr(sys.modules.get("__main__"), "__file__", None),  # None: no tool imported again
+                "module": os.path.realpath(__file__)}
         try:
             from threadpoolctl import threadpool_info
         except ImportError:
@@ -105,6 +110,9 @@ def _child_main(conn, nice: int, read_target: str) -> None:
         conn.send(("ok", window, frame, out))
 
 
+_STOP_SENDER = object()
+
+
 class _Child:
     def __init__(self, index: int, proc, conn, results: queue.Queue):
         self.index, self.proc, self.conn = index, proc, conn
@@ -112,8 +120,22 @@ class _Child:
         self.sender = threading.Thread(target=self._send, name=f"read-pool-send-{index}", daemon=True)
         self.receiver = threading.Thread(target=self._recv, args=(results,), name=f"read-pool-recv-{index}",
                                          daemon=True)
-        self.sender.start()
-        self.receiver.start()
+
+    def start(self) -> None:
+        """Both threads, or neither left running and the socket closed (the caller then gives the pool up)."""
+        try:
+            self.sender.start()
+            self.receiver.start()
+        except BaseException:
+            self.stop()
+            raise
+
+    def stop(self) -> None:
+        self.out.put(_STOP_SENDER)
+        try:
+            self.conn.close()  # the receiver's recv ends with OSError
+        except OSError:
+            pass
 
     def _send(self) -> None:
         while True:
@@ -140,9 +162,6 @@ class _Child:
             results.put((self.index, msg))
 
 
-_STOP_SENDER = object()
-
-
 class ReadPool:
     """See the module docstring. ``state``: starting | ready | broken | closed; ``reason`` why it broke."""
 
@@ -157,7 +176,7 @@ class ReadPool:
         self._children: list[_Child] = []
         self._procs: list = []
         self._results: queue.Queue = queue.Queue()
-        self._lock = threading.Lock()        # state, children
+        self._lock = threading.Lock()        # state and the two lists; never held across a blocking call
         self._read_lock = threading.Lock()   # one window at a time
         self._closing = threading.Event()
         self._windows = itertools.count(1)
@@ -165,8 +184,13 @@ class ReadPool:
 
     # --- start -------------------------------------------------------------------------------------------------
     def start(self) -> "ReadPool":
-        self._starter = threading.Thread(target=self._start, name="read-pool-start", daemon=True)
-        self._starter.start()
+        """Never raises: a starter thread that cannot start gives the pool up (``start_failed``)."""
+        try:
+            self._starter = threading.Thread(target=self._start, name="read-pool-start", daemon=True)
+            self._starter.start()
+        except Exception as exc:  # noqa: BLE001 -- the reads stay in the parent
+            self._starter = None
+            self._give_up(f"start_failed:{type(exc).__name__}")
         return self
 
     def _start(self) -> None:
@@ -177,6 +201,7 @@ class ReadPool:
                 self._kill_all(join_s=5.0)  # a child started after ``close`` took its list is reaped here
 
     def _start_children(self) -> None:
+        deadline = self._clock() + self.ready_s
         env = dict(os.environ, **{k: "1" for k in BLAS_VARS})
         path = json.dumps([p for p in sys.path if isinstance(p, str)])
         try:
@@ -185,23 +210,24 @@ class ReadPool:
                     return
                 ours, theirs = socket.socketpair()
                 try:
-                    with self._lock:
-                        if self._closing.is_set():
-                            return
-                        proc = subprocess.Popen(
-                            [sys.executable, "-c", _CHILD_CODE, str(theirs.fileno()), path, str(self.nice),
-                             self.read_target],
-                            pass_fds=(theirs.fileno(),), env=env, stdin=subprocess.DEVNULL, close_fds=True)
-                        self._procs.append(proc)
+                    proc = subprocess.Popen(
+                        [sys.executable, "-c", _CHILD_CODE, str(theirs.fileno()), path, str(self.nice),
+                         self.read_target],
+                        pass_fds=(theirs.fileno(),), env=env, stdin=subprocess.DEVNULL, close_fds=True)
+                except BaseException:
+                    ours.close()
+                    raise
                 finally:
                     theirs.close()
-                conn = Connection(ours.detach())
                 with self._lock:
-                    self._children.append(_Child(i, proc, conn, self._results))
+                    self._procs.append(proc)  # registered before anything else can fail: reaped by _kill_all
+                child = _Child(i, proc, Connection(ours.detach()), self._results)
+                with self._lock:
+                    self._children.append(child)
+                child.start()
         except Exception as exc:  # noqa: BLE001 -- the reads stay in the parent
             self._give_up(f"start_failed:{type(exc).__name__}")
             return
-        deadline = self._clock() + self.ready_s
         ready: dict = {}
         while len(ready) < self.workers:
             if self._closing.is_set():
@@ -223,13 +249,16 @@ class ReadPool:
                 self._give_up("died")
                 return
         reports = [ready[i] for i in sorted(ready)]
+        self.reports = reports
         if any((r.get("blas_threads") or 1) > 1 for r in reports):
-            self.reports = reports
             self._give_up("threads")
+            return
+        if any(r.get("module") != os.path.realpath(__file__) for r in reports):
+            self._give_up("other_tree")
             return
         with self._lock:
             if self.state == "starting":
-                self.reports, self.state = reports, "ready"
+                self.state = "ready"
 
     # --- read --------------------------------------------------------------------------------------------------
     def read(self, scenes, spec, stage, params, through) -> list:
@@ -238,11 +267,11 @@ class ReadPool:
         with self._read_lock:
             if self._closing.is_set():
                 raise ReadPoolClosed()
-            if self.state != "ready":
-                raise PoolUnavailable(self.state)
-            window = next(self._windows)
             with self._lock:
-                children = list(self._children)
+                state, reason, children = self.state, self.reason, list(self._children)
+            if state != "ready":
+                raise PoolUnavailable(reason if state == "broken" else state)
+            window = next(self._windows)
             for k, scene in enumerate(scenes):
                 children[k % len(children)].out.put((window, k, scene, spec, stage, through, kw))
             got: dict = {}
@@ -258,6 +287,8 @@ class ReadPool:
                     _, msg = self._results.get(timeout=min(POLL_S, left))
                 except queue.Empty:
                     continue
+                if self._closing.is_set():
+                    raise ReadPoolClosed()  # a child ending because of close is not a death
                 kind = msg[0]
                 if kind == "gone":
                     self._give_up("died")
@@ -267,6 +298,8 @@ class ReadPool:
                 if kind == "err":
                     raise ChildFailed(msg[3])
                 got[msg[2]] = msg[3]
+            if self._closing.is_set():
+                raise ReadPoolClosed()
             return [got[k] for k in range(len(scenes))]
 
     # --- stop --------------------------------------------------------------------------------------------------
@@ -286,11 +319,7 @@ class ReadPool:
             except subprocess.TimeoutExpired:
                 pass
         for c in children:
-            c.out.put(_STOP_SENDER)
-            try:
-                c.conn.close()
-            except OSError:
-                pass
+            c.stop()
 
     def _give_up(self, reason: str) -> None:
         with self._lock:
@@ -300,7 +329,7 @@ class ReadPool:
         self._kill_all(join_s=5.0)
 
     def close(self, *, grace_s: float = 1.0, join_s: float = 5.0) -> None:
-        """Closing flag, the end message to every child, ``grace_s``, SIGKILL, reap within ``join_s``."""
+        """Closing flag, the end message to every child, ``grace_s``, SIGKILL, reap within ``join_s``. Idempotent."""
         self._closing.set()
         with self._lock:
             already = self.state == "closed"

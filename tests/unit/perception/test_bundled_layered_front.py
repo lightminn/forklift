@@ -139,6 +139,13 @@ def test_the_binned_envelope_is_the_per_bin_envelope_bit_for_bit():
             want[idx] = br._envelope(s[idx], tol, params.env_quantile)  # noqa: SLF001
         got = br._binned_envelope(s, bins, tol, params.env_quantile)  # noqa: SLF001
         assert got.dtype == want.dtype and got.tobytes() == want.tobytes()
+    # a one-element quantile list (the config loader passes it through) reads as the per-bin loop did
+    s = g.normal(1.5, 0.04, 40)
+    bins = np.repeat(np.arange(8), 5)
+    want = np.zeros(40, bool)
+    for b in range(8):
+        want[bins == b] = br._envelope(s[bins == b], 0.01, [10.0])  # noqa: SLF001
+    assert br._binned_envelope(s, bins, 0.01, [10.0]).tobytes() == want.tobytes()  # noqa: SLF001
     # the stacked percentile itself, row by row, is the 1-D one to the bit (the plan's premise, checked here)
     rows = np.round(g.normal(1.5, 0.04, (40, 17)), 3)
     stacked = np.percentile(rows, params.env_quantile, axis=1)

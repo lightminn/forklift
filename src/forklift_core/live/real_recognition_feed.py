@@ -197,30 +197,52 @@ def make_read(mount: Mount, pool=None):
     """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
     these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1).
 
-    With ``pool`` (``read_pool.ReadPool``) the frame reads run on its children; when it is not ready, has given up or
-    a child's read raised, the window is read here frame by frame as without it -- the same reads, the same
-    exception -- and ``warnings["read_pool"]`` says why. A pool closing ends the read (``ReadPoolClosed``)."""
+    With ``pool`` (``read_pool.ReadPool``) the frame reads run on its children once every frame's scene is made;
+    when a scene cannot be made, the pool is not ready or has given up, or a child's read raised, the window is read
+    here frame by frame exactly as without it (scene, read, scene, read, ...: the same reads, the same first
+    exception -- Codex impl round 1 P2-1) and ``warnings["read_pool"]`` says why. A pool closing ends the read
+    (``ReadPoolClosed``)."""
     from forklift_core.live import read_pool as rp
+
+    def merge(warn, w):
+        for key, val in w.items():
+            warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
+
+    def one_by_one(frames, spec, stage, kw, through, why=None):
+        out, warn = [], {}
+        for f in frames:
+            scene, w = scene_from_frame(f, mount)
+            merge(warn, w)
+            out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
+        if why is not None:
+            warn["read_pool"] = why
+        return out, warn
+
+    def pooled(frames, spec, stage, params, through):
+        """(reads, warnings), or (None, why) for the frame-by-frame read."""
+        scenes, warn = [], {}
+        try:
+            for f in frames:
+                scene, w = scene_from_frame(f, mount)
+                merge(warn, w)
+                scenes.append(scene)
+        except Exception as exc:  # noqa: BLE001 -- raised again, in its place, by the frame-by-frame read
+            return None, f"scene_failed:{type(exc).__name__}"
+        try:
+            return pool.read(scenes, spec, stage, params, through), warn
+        except rp.PoolUnavailable as exc:
+            why = str(exc.args[0]) if exc.args else "unavailable"
+            if why == "closed":
+                raise rp.ReadPoolClosed() from exc
+            return None, "not_ready" if why == "starting" else f"broken:{why}"
+        except rp.ChildFailed as exc:
+            return None, f"child_failed:{exc}"
 
     def read(frames, spec, stage, params, through):
         kw = {} if params is None else {"params": params}
-        scenes, warn = [], {}
-        for f in frames:
-            scene, w = scene_from_frame(f, mount)
-            for key, val in w.items():
-                warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
-            scenes.append(scene)
-        out = None
-        if pool is not None:
-            try:
-                out = pool.read(scenes, spec, stage, params, through)
-            except rp.PoolUnavailable:
-                warn["read_pool"] = ("not_ready" if pool.state == "starting"
-                                     else f"broken:{pool.reason or pool.state}")
-            except rp.ChildFailed as err:
-                warn["read_pool"] = f"child_failed:{err}"
+        out, warn = (None, None) if pool is None else pooled(frames, spec, stage, params, through)
         if out is None:
-            out = [bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw) for scene in scenes]
+            out, warn = one_by_one(frames, spec, stage, kw, through, why=warn)
         got = Reads(out)
         got.warnings = warn
         return got
@@ -404,17 +426,23 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         from forklift_core.live import read_pool as rp
 
         n_workers = rp.WORKERS if read_workers is None else int(read_workers)
-        pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None
+        pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None  # start() never raises
         try:
             worker = rw.Worker(read=make_read(mount, pool))
         except BaseException:
             if pool is not None:
                 pool.close()
             raise
+        if pool is not None:
+            worker_close = worker.close
+
+            def close_with_pool(*a, **kw):
+                pool.close()  # an in-flight read ends (ReadPoolClosed) and every child is reaped first
+                return worker_close(*a, **kw)
+
+            worker.close = close_with_pool  # every path that closes the worker (closers or not) closes the pool
         if closers is not None:
-            def close_worker(w=worker, pool=pool):
-                if pool is not None:
-                    pool.close()  # an in-flight read ends (ReadPoolClosed) and every child is reaped first
+            def close_worker(w=worker):
                 w.close()
                 th = getattr(w, "_thread", None)
                 if th is not None and th.is_alive():

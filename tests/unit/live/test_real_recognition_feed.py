@@ -649,7 +649,7 @@ def test_a_pool_that_cannot_read_the_window_leaves_it_to_the_worker_thread_with_
     from forklift_core.live import read_pool as rp
 
     pool.exc = (rp.ChildFailed("ValueError") if warning.startswith("child_failed")
-                else rp.PoolUnavailable(pool.state))
+                else rp.PoolUnavailable(pool.reason or pool.state))
     spec, mount, w = _pool_window(2)
     alone = feed.make_read(mount)(w.frames, spec, "B", None, None)
     got = feed.make_read(mount, pool)(w.frames, spec, "B", None, None)
@@ -663,3 +663,40 @@ def test_a_closing_pool_ends_the_read_instead_of_reading_in_the_thread():
     spec, mount, w = _pool_window(2)
     with pytest.raises(rp.ReadPoolClosed):
         feed.make_read(mount, _FakePool(rp.ReadPoolClosed()))(w.frames, spec, "B", None, None)
+
+
+def test_without_a_pool_or_with_one_the_first_exception_is_the_one_frame_by_frame_gave(monkeypatch):
+    """Codex impl round 1 P2-1: frame 0's read raises before frame 1's scene could fail."""
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(2)
+    broken = list(w.frames)
+    broken[1] = None  # scene_from_frame cannot read it
+
+    def bad(*a, **kw):
+        raise ValueError("read failed")
+
+    monkeypatch.setattr(feed.bd, "read_frame", bad)
+    for pool in (None, _FakePool(rp.PoolUnavailable("starting"), state="starting")):
+        with pytest.raises(ValueError, match="read failed"):
+            feed.make_read(mount, pool)(broken, spec, "B", None, None)
+
+
+def test_a_worker_closed_directly_closes_its_pool_too():
+    """Codex impl round 1 P2-6: assembled without closers, ``worker.close()`` still reaps the children."""
+    import time
+
+    from test_real_loop_recognition import DEC, PID, REAR
+
+    spec, mount, _w = _pool_window(1)
+    recognition = {"decision": dict(DEC), "params": None, "b_observe_distance_m": 1.75, "c_stop_distance_m": 0.8}
+    made = feed.build_setup(ring=_ring(), mount=mount, spec=spec, spec_hash="sh", recognition=recognition,
+                            config_hash="ch", pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m",
+                            rear_offset_m=REAR, clock=lambda: 0)
+    pool = made.read_pool
+    end = time.monotonic() + 60
+    while pool.state == "starting" and time.monotonic() < end:
+        time.sleep(0.05)
+    procs = list(pool._procs)  # noqa: SLF001
+    made.setup.worker.close()
+    assert pool.state == "closed" and procs and all(p.returncode is not None for p in procs)

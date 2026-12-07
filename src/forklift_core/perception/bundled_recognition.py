@@ -141,6 +141,11 @@ def _binned_envelope(s, bins, tol, quantile):
     keep = np.zeros(len(s), bool)
     if len(s) == 0:
         return keep
+    if np.ndim(quantile) != 0:  # a quantile list (the loader accepts one): the per-bin loop, as it was (impl r1 P2-8)
+        for b in np.unique(bins):
+            idx = np.nonzero(bins == b)[0]
+            keep[idx] = _envelope(s[idx], tol, quantile)
+        return keep
     order = np.argsort(bins, kind="stable")
     sb = bins[order]
     starts = np.flatnonzero(np.r_[True, sb[1:] != sb[:-1]])
