@@ -113,9 +113,12 @@ def wall_ranges(angles, yaw):
     return np.where(ok, r, np.inf)
 
 
-def scan_record(path, *, delay_ms, n=180, period_s=0.1, span_s=0.098, facts=None, noise=0.005, seed=2):
-    """``scans.scan.jsonl`` as scan_check --record writes it: v2 frames whose stamps are ``delay_ms`` late. Beam j's
-    true time follows the node's reverse order (the last beam is the first sample)."""
+def scan_record(path, *, delay_ms, n=180, period_s=0.1, span_s=0.1 - 252e-6, end_ms=None, facts=None, noise=0.005,
+                seed=2):
+    """``scans.scan.jsonl`` as scan_check --record writes it: v2 frames whose first stamp is ``delay_ms`` late and whose
+    last stamp is ``end_ms`` late (default the same). The SDK buffers tile the rotation (span = period - one sample).
+    Beam j's true time follows the node's reverse order (the last beam is the first sample)."""
+    end_ms = delay_ms if end_ms is None else end_ms
     ra = _adapter()
     rng = np.random.default_rng(seed)
     st = ra.SdkStream(RUN, facts or LAUNCH)
@@ -129,10 +132,11 @@ def scan_record(path, *, delay_ms, n=180, period_s=0.1, span_s=0.098, facts=None
         bt = t + span_s * frac  # true times
         r = wall_ranges(angles, yaw_profile(bt)) + rng.normal(0, noise, n)
         first = T0_NS + int(round((t + delay_ms / 1000) * 1e9))
-        span32 = float(np.float32(span_s))
-        recv = first + int(span_s * 1e9) + 15_000_000
+        stamped = span_s + (end_ms - delay_ms) / 1000
+        span32 = float(np.float32(stamped))
+        recv = first + int(stamped * 1e9) + 15_000_000
         msg = SimpleNamespace(ranges=list(np.float32(r)), intensities=[], angle_min=-math.pi,
-                              angle_increment=2 * math.pi / n, time_increment=float(np.float32(span_s / (n - 1))),
+                              angle_increment=2 * math.pi / n, time_increment=float(np.float32(stamped / (n - 1))),
                               scan_time=span32, range_min=0.05, range_max=12.0,
                               header=SimpleNamespace(stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
                                                      frame_id=v2_id()))
@@ -202,6 +206,8 @@ def test_propose_adds_the_terms_and_refuses_over_the_budget(capture, tmp_path):
     sh = tb.shift_summary(capture["scans"], capture["imu"])
     p = tb.propose(rx, sh, latency_timer_ms=None, imu_fixed_ms=1.0)
     t = p["terms"]
+    assert t["end_gap_ms"] < 0.1 and t["sdk_model_ms"] == pytest.approx(1.5 * 0.252 + 50 / 256, abs=1e-6)
+    assert t["rx_jitter_ms"] == rx["resid_max_abs_ms"]
     assert p["bound_ms"] == pytest.approx(sum(t.values()), abs=0.01)
     assert p["verdict"] == "ok", p["why"]
     assert p["bound_ms"] < tb.BUDGET_MS
@@ -211,6 +217,33 @@ def test_propose_adds_the_terms_and_refuses_over_the_budget(capture, tmp_path):
     assert over["verdict"] == "refused" and over["why"][0].startswith("over_budget")
     other = tb.propose(dict(rx, run="ffffffffffffffff"), sh, latency_timer_ms=None, imu_fixed_ms=1.0)
     assert other["verdict"] == "refused" and other["why"][0].startswith("other_capture")
+    unset = tb.propose(rx, sh, latency_timer_ms=None, imu_fixed_ms=None)
+    assert unset["verdict"] == "refused" and unset["why"][0].startswith("imu_fixed_ms:not_given")
+    ultra = tb.propose(rx, dict(sh, sdk_info={"ans_type": 0x84, "sample_period_us": 63.0, "baudrate": 256000}),
+                       latency_timer_ms=None, imu_fixed_ms=1.0)
+    assert ultra["verdict"] == "refused" and ultra["why"][0].startswith("sdk_model_unknown")
+
+
+def test_the_ends_of_a_scan_are_carried_when_they_disagree(tmp_path, capture):
+    """Codex r1 P1-2: first beam 14 ms late, last 2 ms early -- the wall's time sees only part of it; the end gap
+    (first(k+1) - last(k)) shows the 16 ms and the bound carries it."""
+    scans = scan_record(tmp_path / "e.scan.jsonl", delay_ms=14.0, end_ms=-2.0)
+    sh = tb.shift_summary(scans, capture["imu"])
+    assert sh["end_gap_max_abs_ms"] == pytest.approx(16.0, abs=0.5)
+    p = tb.propose(tb.rx_summary(capture["rx"]), sh, latency_timer_ms=None, imu_fixed_ms=1.0)
+    assert p["bound_ms"] > 14.0 and p["verdict"] == "refused"
+
+
+def test_rx_takes_the_largest_residual_for_the_bound(tmp_path):
+    """Codex r1 P1-3: one read 14 ms late among 60 000 units hides below p99.5 but not below the largest residual."""
+    p = rx_log(tmp_path / "sdk_rx_x.log", n=60_000, jitter_us=0)
+    lines = p.read_text().splitlines()
+    k = next(i for i, ln in enumerate(lines) if ln.startswith("R 1000 "))
+    f = lines[k].split()
+    lines[k] = f"R 1000 {int(f[2]) + 14_000} {f[3]} {f[4]}"
+    p.write_text("\n".join(lines) + "\n")
+    out = tb.rx_summary(p)
+    assert out["resid_p99_5_ms"] < 3.0 and out["jitter_ms"] == out["resid_max_abs_ms"] > 12.0
 
 
 # ---------------------------------------------------------------------------------------------------------- write
@@ -284,7 +317,7 @@ def test_cli_runs_the_day_end_to_end(capture, lidar_copy, capsys):
     assert tb.main(["rx", str(capture["rx"]), "--out", str(d / "rx.json")]) == 0
     assert tb.main(["shift", "--scans", str(capture["scans"]), "--imu", str(capture["imu"]),
                     "--out", str(d / "shift.json")]) == 0
-    assert tb.main(["propose", "--rx", str(d / "rx.json"), "--shift", str(d / "shift.json"),
+    assert tb.main(["propose", "--rx", str(d / "rx.json"), "--shift", str(d / "shift.json"), "--imu-fixed-ms", "1",
                     "--doc-out", str(d / "basis.md"), "--out", str(d / "propose.json")]) == 0
     bound = json.loads((d / "propose.json").read_text())["bound_ms"]
     assert (d / "basis.md").read_text().startswith("# 7a-3")

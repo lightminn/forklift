@@ -37,6 +37,9 @@ BUDGET_MS = 11.0  # one side at scan_period_s 0.12 for a 98 ms rotation (plan 4,
 RUN_GAP_US = 50_000  # a pause this long between two units starts a new run (a scan restart)
 MIN_RUN_UNITS = 50
 MIN_UNITS = 1000
+MIN_END_PAIRS = 100
+END_PAIR_MAX_NS = 50_000_000  # a pair of scans further apart than this skipped a rotation
+UNIT_BYTES = {0x81: 5}  # the answer types whose SDK delay model is written here: Standard's plain 5-byte node
 TAU_RANGE_MS = 150.0
 TAU_STEP_MS = 0.5
 WALL_RANGE_M = (0.15, 6.0)
@@ -51,6 +54,7 @@ MIN_TURN_S = 5.0
 MIN_SCANS = 300
 MIN_WALL_SHARE = 0.8
 GAIN_RANGE = (0.8, 1.2)
+MIN_LAYER_SHARE = 0.95  # write: this share of the captured scans must still fit the layer's scan period
 TIMING_KEYS = ("first_beam_err_s", "basis", "decision_id", "basis_doc", "applies_to")
 
 
@@ -131,7 +135,9 @@ def rx_summary(path) -> dict:
         "unit_period_ms": float(np.median(slopes)) / 1000.0 if slopes else None,
         "resid_p0_5_ms": _pct(r, 0.5) if r.size else None, "resid_p99_5_ms": _pct(r, 99.5) if r.size else None,
     }
-    out["jitter_ms"] = max(abs(out["resid_p0_5_ms"]), abs(out["resid_p99_5_ms"])) if r.size else None
+    out["resid_max_abs_ms"] = float(np.max(np.abs(r))) if r.size else None
+    # the bound takes the largest residual, not a percentile: one late read moves every sample it carried (Codex r1)
+    out["jitter_ms"] = out["resid_max_abs_ms"]
     out["verdict"], out["why"] = ("ok" if not why else "refused"), why
     return out
 
@@ -280,6 +286,23 @@ def load_gyro(path) -> dict:
     return {"t_ns": t_ns, "xyz": xyz, "time_source": source, "host_lag_p99_5_ms": (_pct(res, 99.5) - edge) / 1000.0}
 
 
+def end_gaps(scans) -> np.ndarray:
+    """``first(k+1) - last(k) - one sample period`` (ms) for consecutive scans of one driver start: the SDK's scan
+    buffers tile the rotation, so this is the difference between the error at one scan's start and the error at the
+    scan before's end. The wall time sits between the two ends; this term carries it out to either end (Codex r1)."""
+    out, prev = [], None
+    for s in scans:
+        src = s.meta.get("source") or {}
+        key = (src.get("start"), s.producer_gen)
+        if prev is not None and key == prev[0] and s.scan_id == prev[1] + 1:
+            gap = s.meta["first_beam_mono_ns"] - prev[2]
+            period_ns = float((src.get("sdk_info") or {}).get("sample_period_us", 0.0)) * 1e3
+            if 0 < gap < END_PAIR_MAX_NS:
+                out.append((gap - period_ns) / 1e6)
+        prev = (key, s.scan_id, s.meta["last_beam_mono_ns"])
+    return np.asarray(out)
+
+
 def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
     scans, other = accepted_frames(scans_path)
     why = []
@@ -338,6 +361,10 @@ def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
     if not math.isfinite(sigma_tau):
         why.append("tau_not_resolved")
     runs = sorted({s.meta["source"]["run"] for s in scans if isinstance(s.meta.get("source"), dict)})
+    gaps = end_gaps(scans)
+    if gaps.size < MIN_END_PAIRS:
+        why.append(f"end_pairs:{gaps.size}")
+    infos = {json.dumps((s.meta.get("source") or {}).get("sdk_info"), sort_keys=True) for s in scans}
     return {
         "kind": "shift", "scans_path": str(scans_path), "imu_path": str(imu_path), "runs": runs,
         "beam_order": order, "scans": len(scans), "other_frames": other, "wall_scans": int(tw.size),
@@ -345,14 +372,31 @@ def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
         "tau_3sigma_ms": 3 * sigma_tau if math.isfinite(sigma_tau) else None,
         "rms_deg": math.degrees(rms), "gain": gain, **secs, "imu_time_source": g["time_source"],
         "imu_host_lag_p99_5_ms": g["host_lag_p99_5_ms"],
+        "end_pairs": int(gaps.size), "end_gap_median_ms": float(np.median(gaps)) if gaps.size else None,
+        "end_gap_max_abs_ms": float(np.max(np.abs(gaps))) if gaps.size else None,
+        "sdk_info": json.loads(next(iter(infos))) if len(infos) == 1 else None,
         "sign": "tau > 0: the scan times are later than the gyro's for the same motion",
         "verdict": "ok" if not why else "refused", "why": why,
     }
 
 
 # ------------------------------------------------------------------------------------------------------- propose
-def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms: float) -> dict:
+def sdk_model_ms(info) -> float | None:
+    """What the SDK's delay model takes off a Standard node (handler_normalnode: half a sample, one filter period and
+    the node's transfer) -- carried whole as the model's own uncertainty. None for an answer type not written here."""
+    if not isinstance(info, dict) or info.get("ans_type") not in UNIT_BYTES:
+        return None
+    period = float(info["sample_period_us"]) / 1000.0
+    return 1.5 * period + UNIT_BYTES[info["ans_type"]] * 10 * 1000.0 / float(info["baudrate"])
+
+
+def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms: float | None) -> dict:
     why = []
+    if imu_fixed_ms is None:
+        why.append("imu_fixed_ms:not_given (the gyro's own delay is the lead's assumption: --imu-fixed-ms)")
+    model = sdk_model_ms(sh.get("sdk_info"))
+    if model is None:
+        why.append(f"sdk_model_unknown:{sh.get('sdk_info')}")
     if rx.get("verdict") != "ok":
         why.append(f"rx:{rx.get('why')}")
     if sh.get("verdict") != "ok":
@@ -363,21 +407,25 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
         "tau_abs_ms": abs(sh.get("tau_ms") or 0.0),
         "tau_3sigma_ms": sh.get("tau_3sigma_ms") or 0.0,
         "rx_jitter_ms": rx.get("jitter_ms") or 0.0,
-        "unit_period_ms": rx.get("unit_period_ms") or 0.0,
-        "imu_fixed_ms": float(imu_fixed_ms),
+        "end_gap_ms": sh.get("end_gap_max_abs_ms") or 0.0,
+        "sdk_model_ms": model or 0.0,
+        "imu_fixed_ms": float(imu_fixed_ms or 0.0),
         "latency_timer_ms": float(latency_timer_ms or 0.0),
     }
     bound = sum(terms.values())
     assumptions = [
-        "tau is the scan stamps' delay relative to the gyro mapped through its fastest delivery; the gyro's own fixed "
-        f"USB delay is not measured and is taken as {imu_fixed_ms:g} ms",
-        "the jitter about the mean delay is the receive record's residual (p0.5-p99.5 of arrival against unit "
-        "number, straight line per run); the mean delay is inside tau",
-        "one unit's period covers the SDK's sample delay model inside a unit",
+        "tau is the scan stamps' delay relative to the gyro mapped through its fastest delivery (tau = scan error - "
+        "gyro delay); the gyro's own delay is not measured (config/real/imu.yaml delay_bound_s is null) and is the "
+        f"lead's assumption: {imu_fixed_ms} ms",
+        "the jitter about the mean delay is the largest receive-record residual (arrival against unit number, "
+        "straight line per run); the mean delay is inside tau",
+        "the difference between a scan's two ends is the largest |first(k+1) - last(k) - one sample|: the wall's "
+        "time lies between the ends, this carries it out to either end",
+        "the SDK's Standard delay model (1.5 samples + one node's transfer) is carried whole as its uncertainty",
         "the beams are in reverse time order (sllidar_node reverse_data, inverted false); the wall time is the mean "
         "time of its own beams",
         "latency_timer " + (f"{latency_timer_ms:g} ms added" if latency_timer_ms is not None
-                            else "absent (CP210x has none) and taken as 0"),
+                            else "absent (CP210x has none): the USB/TTY delay is inside tau and the residual"),
         "measured at rest on the bench (one wall, hand turns); not under operating load -- remeasure there "
         "(decision B), and a diagnostic over half the bound voids it",
     ]
@@ -388,7 +436,8 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
             "verdict": "ok" if not why else "refused", "why": why,
             "next": ("the lead decides the value and its decision_id; then: lidar_timing_bench.py write --bound-ms "
                      f"{bound:.2f} --decision-id <id> --basis-doc <this document> --scans {sh.get('scans_path')}")
-            if not why else "over the budget or a refused input: no bound; the lead looks again at A or C (plan 9)"}
+            if not why else ("no bound: tell the lead (over the budget: A or C, plan 9); the survey waits for the "
+                             "lead's decision")}
 
 
 def _md5(path) -> str:
@@ -422,9 +471,11 @@ def basis_doc(p: dict) -> str:
         "|---|---|",
         f"| tau (scan vs gyro shift), absolute | {t['tau_abs_ms']:.2f} |",
         f"| tau 3 sigma | {t['tau_3sigma_ms']:.2f} |",
-        f"| receive jitter max(|p0.5|, |p99.5|) | {t['rx_jitter_ms']:.2f} |",
-        f"| one unit's period | {t['unit_period_ms']:.3f} |",
-        f"| gyro fixed delay (assumed) | {t['imu_fixed_ms']:.2f} |",
+        f"| receive jitter: largest residual (p0.5 {rx.get('resid_p0_5_ms')}, p99.5 {rx.get('resid_p99_5_ms')}) | "
+        f"{t['rx_jitter_ms']:.2f} |",
+        f"| ends of a scan: max abs(first(k+1) - last(k) - one sample) | {t['end_gap_ms']:.2f} |",
+        f"| SDK delay model (Standard), whole | {t['sdk_model_ms']:.3f} |",
+        f"| gyro delay (the lead's assumption) | {t['imu_fixed_ms']:.2f} |",
         f"| latency_timer | {t['latency_timer_ms']:.2f} |",
         f"| **sum = proposed bound** | **{p['bound_ms']:.2f}** (budget {p['budget_ms']:g}) |",
         "",
@@ -546,6 +597,9 @@ def write_bound(*, bound_ms: float, decision_id: str, doc: str, scans_path, lida
         raise Refused(f"{len(bad)} of {len(scans)} frames get no bound ({sorted(set(bad))})")
     span_ok = sum(1 for s in scans if (s.meta["last_beam_mono_ns"] - s.meta["first_beam_mono_ns"]) / 1e9
                   + 2 * bound_s <= cfg.scan_period_s)
+    if span_ok < MIN_LAYER_SHARE * len(scans):
+        raise Refused(f"only {span_ok} of {len(scans)} captured scans fit scan_period_s {cfg.scan_period_s} with the "
+                      f"bound at both ends: the obstacle layer would drop the rest (scan_too_long)")
     fd, tmp = tempfile.mkstemp(dir=lidar.parent, prefix=".lidar.", suffix=".yaml")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
@@ -581,7 +635,7 @@ def main(argv=None) -> int:
     p.add_argument("--rx", required=True)
     p.add_argument("--shift", required=True)
     p.add_argument("--latency-timer-ms", type=float)
-    p.add_argument("--imu-fixed-ms", type=float, default=1.0)
+    p.add_argument("--imu-fixed-ms", type=float, help="the gyro's own delay, the lead's assumption (no default)")
     p.add_argument("--doc-out")
     p.add_argument("--out")
     p = sub.add_parser("write")

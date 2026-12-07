@@ -3,18 +3,45 @@
 # machine (the Jetson, through tools/hwday/jetson_7a3.sh). For <seconds> (default 100) at the same time:
 #   the patched driver on its SDK topic with patch 0002's receive record (FORKLIFT_SCAN_SOURCE=sdk,
 #   FORKLIFT_SDK_RX_LOG_DIR), scan_check --record, and imu_record (the D435i gyro);
-# prints the hand cues (still, then four slow turns left and back, then still). The driver is stopped before the end
-# so the receive record gets its closing E line. Results: data/a2m12_check/7a3_<date>_<time>/ (named in
-# data/a2m12_check/7a3_latest.txt). Nothing drives; the LiDAR spins and a person turns the truck by hand.
-#   bash tools/hwday/a2m12_7a3.sh [seconds]
+# prints the hand cues (still, then four slow turns left and back, then still).
+# - The device is station.yaml's lidar_device (the operating service's own link, so the frames' usb fact is the
+#   service's -- Codex r1 P2-2); DEV=... overrides. A running forklift-scan.service is stopped for the capture and
+#   started again on every exit.
+# - The driver is ended with SIGINT and the receive record's closing E line is waited for before the container goes
+#   (docker stop alone may kill it before its destructor writes E -- Codex r1 P2-1).
+# Results: data/a2m12_check/<name>/ (name given by the caller, default 7a3_<date>_<time>). Nothing drives; the LiDAR
+# spins and a person turns the truck by hand.
+#   bash tools/hwday/a2m12_7a3.sh [seconds] [name]
 source "$(dirname -- "${BASH_SOURCE[0]}")/a2m12_lib.sh"
 secs="${1:-100}"
+name="${2:-7a3_$(date +%F_%H%M%S)}"
 (( secs >= 90 )) || { echo "at least 90 s (the cues take 84 s)" >&2; exit 2; }
+[[ "$name" =~ ^7a3_[0-9_-]+$ ]] || { echo "name must be 7a3_<date>_<time>, not '$name'" >&2; exit 2; }
+out="data/a2m12_check/$name"
+[[ ! -e "$out" ]] || { echo "$out exists already" >&2; exit 2; }
 "$A_PY" -c 'import pyrealsense2' 2>/dev/null || { echo "pyrealsense2 missing in $A_PY: no gyro, no capture" >&2; exit 3; }
+station="$HOME/.config/forklift-station/station.yaml"
+if [[ -z "${DEV:-}" && -r "$station" ]]; then
+  DEV="$("$A_PY" -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["lidar_device"])' "$station")"
+fi
 a_device
-out="data/a2m12_check/7a3_$(date +%F_%H%M%S)"
 mkdir -p "$out"
-echo "$out" > data/a2m12_check/7a3_latest.txt
+echo "device: $DEV -> $(readlink -f "$DEV")" | tee "$out/device.txt"
+# the operating scan service hands the device over and gets it back on every exit
+restart=0
+if systemctl --user is-active --quiet forklift-scan 2>/dev/null; then
+  systemctl --user stop forklift-scan && restart=1
+  echo "forklift-scan stopped for the capture (started again at the end)"
+fi
+b_cleanup() {
+  a_cleanup
+  if (( restart )); then
+    systemctl --user start forklift-scan && echo "forklift-scan started again: $(systemctl --user is-active forklift-scan)"
+    restart=0
+  fi
+}
+trap b_cleanup EXIT
+trap 'b_cleanup; exit 130' INT TERM
 # the USB serial's latency_timer (FTDI has one; the A2M12's CP210x has none -> "absent")
 lt="/sys/bus/usb-serial/devices/$(basename -- "$(readlink -f "$DEV")")/latency_timer"
 if [[ -r "$lt" ]]; then cat "$lt" > "$out/latency_timer.txt"; else echo absent > "$out/latency_timer.txt"; fi
@@ -40,10 +67,18 @@ cue 84 "STILL to the end ($(( secs - 84 )) s)"
 rc=0
 wait "$scan" || rc=$?
 wait "$imu" || rc=$?
-docker stop -t 5 "$A_NAME" > /dev/null 2>&1 || true
-wait "$A_CLIENT" 2>/dev/null || true
-A_CLIENT=""
-ls "$out"/sdk_rx_*.log > /dev/null 2>&1 || { echo "no receive record in $out" >&2; rc=3; }
+# end the node itself (its destructor closes the receive record with E), then the container
+docker exec "$A_NAME" bash -c \
+  'for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = sllidar_node ] && kill -INT ${p#/proc/}; done' || true
+log="$(find "$out" -maxdepth 1 -name 'sdk_rx_*.log' | head -1)"
+for _ in $(seq 1 40); do
+  [[ -n "$log" ]] && tail -1 "$log" | grep -q '^E ' && break
+  sleep 0.5
+  log="$(find "$out" -maxdepth 1 -name 'sdk_rx_*.log' | head -1)"
+done
+if [[ -z "$log" ]]; then echo "no receive record in $out" >&2; rc=3
+elif ! tail -1 "$log" | grep -q '^E '; then echo "the receive record has no closing E line ($log)" >&2; rc=3
+else echo "receive record closed: $(tail -1 "$log")"; fi
 tail -3 "$out/scan_check.out" "$out/imu.out" || true
 echo "capture: $out (exit $rc)"
 exit "$rc"
