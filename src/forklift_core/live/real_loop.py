@@ -4613,16 +4613,18 @@ class RealLoop:
             # refusal bundle 1 (plan 2.4): past the deadline, after the layer's own ends and the plan watches above
             # (Codex impl rounds 1-2 P2) -- an independent latch (the tick head judged STOP, DISARM and the authority)
             # names the end first; else the run ends on the SLAM link, once (the first fatal cause wins)
-            why_ = self._ready(now_ns, "drive")
-            # Codex impl rounds 3-4 P2: decided as the send boundary decides a write -- under the channels' lock, only
+            # Codex impl rounds 3-5 P2: decided as the send boundary decides a write -- under the channels' lock, only
             # with no emergency event (a STOP, a DISARM, a connection change) since this tick's batch and the lease
-            # still valid; otherwise the wait (output closed) goes on and the next tick's head takes the event
+            # still valid, after the time-bound protections judged on the clock now; otherwise the wait (output
+            # closed) goes on and the next tick's head takes the event
             decided_ = False
             with self.channels.lock:
-                if self.channels.emergency_serial == self.serial and self._lease_valid(int(self.clock())):
+                ns_ = int(self.clock())
+                if self.channels.emergency_serial == self.serial and self._lease_valid(ns_):
                     decided_ = True
+                    why_ = self._stale_end_latch(now_ns, ns_)
                     self._stale_wait_drop(now_ns, "deadline")
-                    if why_ is None or not ra.latches(why_):
+                    if why_ is None:
                         self.mark_fatal(real_slam_end.STALE_TIMEOUT)
                         why_ = f"source_fatal:{self.fatal_source}"
             if decided_:
@@ -5297,6 +5299,27 @@ class RealLoop:
         tr = self._tracker()
         rcv = None if tr is None else getattr(tr, "received", None)
         return rcv is not None and t - float(rcv[1]) > float(getattr(tr, "max_age_s", ra.SLAM_MAX_AGE_S)) + 1e-12
+
+    def _stale_end_latch(self, now_ns: int, ns: int) -> str | None:
+        """Plan 2.4, Codex impl round 5 P2: the protections the send boundary judges on its clock, at ``ns`` (the clock
+        now) -- the tick's own time, the measurement, the IMU watch, the layer's ends, the run's deadline and the
+        readiness's latches; the first one that holds names the run's end ahead of the SLAM timeout, else None."""
+        if (ns - now_ns) / 1e9 > LATE_TICK_S:
+            return "tick_late"
+        if not self.host.health(ns).fresh:
+            return "measurement_stale"
+        if self.imu_watch is not None and not self._bypassed("imu"):
+            trip = self.imu_watch.judge(ns)
+            if trip is not None:
+                return f"send:watch:{trip}"
+        if self.real_layer is not None:
+            lw = self.real_layer.watchdog(self._t(ns))
+            if lw in LAYER_ENDS:
+                return f"send:{lw}"
+        if self.operating and self.run_deadline_ns is not None and ns >= int(self.run_deadline_ns):
+            return "run_deadline"
+        why = self._ready(ns, "drive")
+        return why if why is not None and ra.latches(why) else None
 
     def _stale_wait_read(self, now_ns: int, t: float, timed_out: bool) -> bool:
         """After this tick's replies: whether the control pose is read closed. Past the deadline it stays closed (the

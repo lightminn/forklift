@@ -359,3 +359,20 @@ def test_the_end_row_is_never_before_the_start_row():
     start = next(e for e in seen if e.get("t") == "slam_stale_wait" and e["event"] == "start")
     end = [e for e in seen if e.get("t") == "slam_stale_wait" and e["event"] == "end"][-1]
     assert end["ns"] >= start["ns"]
+
+
+# --- Codex impl round 5 ----------------------------------------------------------------------------------------------
+def test_a_measurement_gone_stale_by_the_decision_names_the_end():
+    """P2: the time-bound protections at the decision's clock, not the tick's start."""
+    from types import SimpleNamespace
+
+    r = driving()
+    w = silence(r)
+    _to_expiry(r, w)
+    plain = r.loop.host.health
+    tick_ns = r.now + r.step_ns
+    r.loop.host.health = lambda ns: SimpleNamespace(fresh=False) if ns > tick_ns else plain(ns)
+    r.tick_cost_ns = 5 * MS
+    rec = r.tick()
+    r.loop.host.health, r.tick_cost_ns = plain, 0
+    assert rec.reason == "measurement_stale" and r.loop.fatal_source is None, rec
