@@ -141,3 +141,56 @@ ws1 프로파일(2 CPU, cProfile 포함, operate 50 읽기 138 s): 92 % 가 `geo
   - 평균 읽기 시간은 offline 15–17 %, 리허설 6–9 %, 노트북 0 % 줄었다.
 - 남은 판정 변경 경로(Codex 2 회차, 합성 장면): 상한 위 oversize 의 `oversize_in_range` 소멸, 8 개 제한 안 순위 변화, 상한 위 경쟁·막힘 판독 소멸. 실기록에서는 나타나지 않았다.
 - 결론: 판정을 좋게 하지 않으므로 (c) 보다 먼저 넣지 않는다. 실차에 켜는 것(설정 키·읽기 풀 경로)은 총괄이 정한다.
+
+## 11. 입력 줄이기 ①②③ 과 (c) 설치 목록 (2026-12-08)
+
+총괄 지시(2026-12-08): Jetson 풀 B640 약 1.6 s/프레임에서 목표 0.5 s 까지 3 배 넘게 남았다. GPU 만으로 닿을지 모르므로 ①②③ 표를 (c) 패키지 목록과 함께 낸다. 결과는 [2026-12-08 검증](../validation/2026-12-08-input-reduction.md)에 있다.
+
+- ② `FitParams.ransac_count_stride`(선택, 기본 1 = 바이트 동일): 실기록에서 통과·오인·삽입·창 상태가 같다. 등록 앞면은 최대 8 mm 움직였고 한 팔레트가 두 군집으로 나뉜 창이 3 개 있다. 15–25 % 단축, Jetson 추정 1.24–1.36 s. (c) 와 같은 대상이다.
+- ① 2×2 축소: Jetson 추정 약 0.5 s(가정에 따라 0.49–0.52 s)로 목표 근처에 닿는 유일한 안이다. 문턱을 그대로 두면 B 통과 7 창(1.0 m 848)과 리허설 C 판독 3 프레임을 잃고, 문턱을 1/4 로 줄이면 2 m 자세 밖 등록이 9 → 73 으로 는다. 쓰려면 축소 해상도의 문턱을 별도 개발 자료로 정해야 한다.
+- ③ 창 6·8 프레임: 통과율·삽입률이 거의 같다. 풀 자식 3 개 기준 B 창 시간은 0.5·0.75 배다. 정지 촬영이라 투표 흔들림은 보지 못했다.
+
+(c) 설치 목록. Jetson 에 연결되지 않아 웹 자료로 정리했고, 장치에서 확인할 항목은 따로 적었다. 휠 이름·크기는 PyPI JSON 으로 대조했다(2026-12-08).
+
+| 패키지 | 버전 | 출처 | aarch64 cp312 | 크기 | 용도 |
+|---|---|---|---|---|---|
+| cupy-cuda13x | 14.2.0 | PyPI | 있음 (`cp312-manylinux2014_aarch64`) | 73.4 MB | ElementwiseKernel·RawKernel. numpy >=2.0,<2.6 (Jetson venv 2.5.5) |
+| cuda-pathfinder | 1.x (cupy 의존성) | PyPI | 순수 파이썬 | 0.06 MB | CUDA 위치 찾기 |
+| nvidia-cuda-nvrtc | 13.2.86 (시스템 13.2 에 맞춤; 최신 13.5.37) | PyPI | 있음 | 44.8 MB (최신 56.4 MB) | 커널 JIT |
+| nvidia-cuda-runtime | 13.2.x (최신 13.5.37) | PyPI | 있음 | 약 2.5 MB | cudart·헤더(NVRTC 컴파일에 필요) |
+
+- JetPack 7.2.1(L4T R39.2.1)의 CUDA 는 13.2.2 다(NVIDIA JetPack 7.2.1 아카이브 페이지). JetPack 7.2 부터 Orin 도 SBSA 드라이버를 쓴다는 NVIDIA 포럼 답변이 있다. CuPy 문서에는 Jetson 언급이 없어 장치에서 확인해야 한다.
+- 합계 약 120 MB. `cupy-cuda13x[ctk]` 는 cuBLAS 등까지 받아 수백 MB 이므로 쓰지 않는다. 시스템 CUDA 툴킷(`/usr/local/cuda`)이 있으면 nvrtc·runtime 휠 없이도 될 수 있다.
+- 장치 확인 항목: `/usr/local/cuda` 의 툴킷·NVRTC 유무, `import cupy` 와 원소별 커널 한 번 실행, FP32 커널 시간, CUDA 컨텍스트 메모리(포럼 사례 약 300 MB, 프로세스마다 따로), 풀 자식 3 개가 각각 컨텍스트를 만들지 정하기.
+- 비교: numba-cuda 0.30.4(1.9 MB, Jetson 동작 미확인), PyTorch(약 484 MB)는 원소별 커널 하나에는 과하다.
+
+## 12. (c) Jetson 장치 확인·설치 (2026-12-08, 사용자 승인)
+
+총괄이 노트북에서 단계마다 한 줄씩 실행한다. 각 단계는 첫 실패에서 멈추고 0 이 아닌 값으로 끝난다. sudo 는 쓰지 않는다.
+
+```bash
+bash tools/hwday/jetson_gpu.sh check      # 읽기만: L4T, /usr/local/cuda, venv numpy, 휠, 메모리
+bash tools/hwday/jetson_gpu.sh install    # 고정 휠 넷을 .venv 에, numpy 2.5.5 확인(앞뒤)
+bash tools/hwday/jetson_gpu.sh smoke      # gpu_smoke.py 를 1 프로세스, 이어서 3 프로세스로
+bash tools/hwday/jetson_gpu.sh rollback   # 필요할 때만: 휠 넷과 CuPy 커널 캐시를 지움
+```
+
+- `jetson_gpu.sh` 는 `JETSON_HOST` 를 주면 그것을 쓰고(저장된 `host.txt` 보다 먼저), 어느 주소든 대상의 호스트 이름이 `forklift-jetson`(`JETSON_HOSTNAME`)인지 먼저 확인한다. 그다음 저장소의 추적 파일을 Jetson `~/forklift` 로 보내고(`jsync`), 거기서 `tools/hwday/gpu_setup.sh <단계>` 를 돈다. Jetson 에서 직접 칠 때는 `bash tools/hwday/gpu_setup.sh <단계>` 다.
+- **휠.**
+  - `requirements/jetson-gpu.txt`: cupy-cuda13x 14.2.0, cuda-pathfinder 1.9.1.
+  - `requirements/jetson-gpu-ctk.txt`: nvidia-cuda-nvrtc 13.2.86, nvidia-cuda-runtime 13.2.86.
+  - 버전과 sha256 을 고정했다. 같은 파일로 `pip download --platform manylinux2014_aarch64 --python-version 3.12 --only-binary=:all: --no-deps --require-hashes` 를 돌려 휠 네 개(115 MB)의 해시가 맞는 것을 확인했다(2026-12-08).
+  - 설치는 `--only-binary=:all: --no-deps --require-hashes` 로만 한다. 의존성을 풀지 않으므로 numpy 는 2.5.5 그대로다. 스크립트가 설치 앞뒤로 이를 확인하고, 다르면 멈춘다.
+  - 설치 뒤 `tools/hwday/gpu_wheels_check.py` 가 네 휠의 고정 판과 `pip check` 출력(stdout·stderr)을 본다. 판이 다르거나, 네 휠 중 하나의 이름이 나오는 줄이 있으면 멈춘다. 다른 패키지의 줄은 보여 주기만 한다(Codex GPU 2·3 회차 P2).
+- **CTK 휠은 늘 설치한다.** cuda-pathfinder 는 시스템 툴킷보다 pip 휠을 먼저 찾는다. CTK 휠에는 NVRTC builtins 와 CuPy 가 컴파일할 때 쓰는 헤더(`cuda_fp16.h`·`vector_types.h` 등)가 들어 있다. 시스템 `/usr/local/cuda` 는 라이브러리만 있고 그것들이 빠져 있을 수 있다(Codex GPU 1 회차 P2-1). 그래서 고르지 않는다. `check` 는 시스템 툴킷의 상태를 기록용으로만 남긴다. CCCL 은 CuPy 휠에 들어 있다.
+- **스모크(`tools/hwday/gpu_smoke.py`).** N 개 프로세스가 각자 CuPy 를 import 하고, CUDA 컨텍스트를 만들고, 원소별 커널을 두 번 돌리고, 결과를 확인한 뒤 붙잡고 있는다. 그동안 부모가 시스템 `MemAvailable` 을 띄우기 전과 N 개가 모두 붙잡은 때 잰다. JSON 한 줄을 낸다.
+  - 프로세스마다 남기는 것:
+    - CuPy 판, 정적 runtime 판, 드라이버 판, NVRTC 판(`nvrtc.getVersion`)
+    - 실제로 로드된 CUDA 라이브러리 경로(`/proc/self/maps`)
+    - 첫 커널(JIT)과 두 번째 커널 시간
+    - RSS(import 뒤·컨텍스트 뒤·커널 뒤)
+  - 종료 값: 0 은 모두 맞고 메모리를 읽을 때 모두 살아 있었음, 1 은 import 뒤 실패나 먼저 끝난 프로세스, 2 는 import 실패, 3 은 `--timeout-s`(기본 300 s, 실행 전체에 하나) 안에 다 보고하지 않음이다. 3 이어도 온 보고는 JSON 에 남고, 남은 프로세스는 정리한다(SIGTERM 뒤 살아 있으면 SIGKILL, Codex GPU 2·3 회차 P2).
+  - 1 프로세스와 3 프로세스의 `per_process_mib` 를 비교해, 풀 자식 3 개가 각자 GPU 를 쓸지 부모 하나만 쓸지 정한다(Codex GPU 1 회차 P2-3).
+- 스모크가 실패하면 그 JSON 을 그대로 받아 판단한다. 다른 판을 그 자리에서 깔지 않는다.
+- CuPy 는 커널을 `~/.cupy/kernel_cache` 에 캐시한다. 그래서 첫 JIT 시간은 실행마다 들지 않는다.
+- 결과로 기록할 것: `check` 출력(L4T·시스템 CUDA), 설치 로그의 마지막 줄, 스모크 JSON 두 줄. 이것으로 (c) 구현의 GPU 사용 방식(자식별·부모만)을 정한다.

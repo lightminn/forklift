@@ -9,7 +9,10 @@ Display only: nothing drives or judges by it. A frame older than ``FRAME_STALE_S
 put, and the picture is dropped when no new frame came for ``SHOWN_STALE_S``. The owner's loss (the device removed:
 the owner's own loss path), the device's frame time or number going back or repeating (a restart, e.g. RSUSB, that
 the removal notice did not report -- final as in the owner's ring) or any failure in the worker turns this display off
-for the session: the picture dropped, one ``display_off`` event, never a retry."""
+for the session: the picture dropped, one ``display_off`` event, never a retry. The one exception is the start window
+(#45): within ``START_RESET_S`` of the stream's first callback (host time) the device is still starting; a frame
+number or time going back there takes the new numbering (``start_reset``), and the same frame again is skipped without
+renewing the picture (``start_dup``)."""
 
 from __future__ import annotations
 
@@ -28,6 +31,23 @@ NAME = "camera_rgb"
 PERIOD_S = 0.1          # about 10 frames a second to the console
 FRAME_STALE_S = 0.5     # a frame this old when read is not put
 SHOWN_STALE_S = 1.0     # no new frame for this long: the picture is dropped
+# #45 (Jetson survey teleop 2026-12-07): right after opening, the D435i depth stream's frame number went back 3 -> 1.
+# Within this long of the stream's first callback (host monotonic, its entry stamp) the device is still
+# starting, and going back there is not a restart. A time, not a frame number: the window must not depend on the fps
+# (Codex #45 round 1 P2).
+START_RESET_S = 2.0
+
+
+def device_order(last: tuple | None, dev: tuple, since_first_ns: int) -> str:
+    """``(frame number, device ms)`` of the last frame read and of this one, and this frame's host time since the
+    stream's first callback -> ``"ok"`` (both went forward), ``"start_dup"`` (the very same frame again, inside the
+    start window), ``"start_reset"`` (either went back or repeated, inside it) or ``"restart"`` (the same, past it:
+    final)."""
+    if last is None or (dev[0] > last[0] and dev[1] > last[1]):
+        return "ok"
+    if since_first_ns >= START_RESET_S * 1e9:
+        return "restart"
+    return "start_dup" if dev == last else "start_reset"
 
 
 class CameraDisplay:
@@ -36,7 +56,8 @@ class CameraDisplay:
         self.store, self.epoch, self.loss_probe = store, int(epoch), loss_probe
         self._slot: tuple | None = None  # (t1_ns, pixels, frame number, device ms): replaced whole by the tap
         self.off: str | None = None
-        self.counts = {"put": 0, "stale": 0, "dropped": 0, "registered": 0}
+        self.counts = {"put": 0, "stale": 0, "dropped": 0, "registered": 0, "start_reset": 0,
+                       "start_dup": 0}
         # teleop console (e) design 1: ``gated`` (set by the bridge that ticks this display) -- the worker puts only
         # a frame the control cycle registered with the arbiter first (``tick``), under that frame's id
         self.gated = False
@@ -44,6 +65,8 @@ class CameraDisplay:
         self._ticked_t1: int | None = None
         self._events: queue.SimpleQueue = queue.SimpleQueue()
         self._last_t1: int | None = None
+        self._first_t1: int | None = None  # the stream's first callback (tap): the start window (#45) runs from it
+        self._fresh_t1: int | None = None  # the last frame read that was not a repeat: the picture's freshness
         self._last_dev: tuple | None = None  # (frame number, device ms) of the last frame read
         self._shown = False
         self._seq = 0
@@ -52,7 +75,10 @@ class CameraDisplay:
 
     # ---------------------------------------------------------------- the SDK's colour thread
     def tap(self, t1_ns: int, pixels, n=None, ts_ms=None, dom=None) -> None:
-        """The owner's colour callback: the slot replaced (the latest wins), nothing else."""
+        """The owner's colour callback: the slot replaced (the latest wins); the first one also starts the start
+        window (#45), so a late first read (a gated display's first tick) does not open it late (Codex #45 r2 P2)."""
+        if self._first_t1 is None:
+            self._first_t1 = int(t1_ns)
         self._slot = (int(t1_ns), pixels, n, ts_ms)
 
     # ---------------------------------------------------------------- the control thread
@@ -120,18 +146,27 @@ class CameraDisplay:
         if got is not None and got[0] != self._last_t1:
             t1, pixels, n, ts_ms = got
             self._last_t1 = t1
+            first = t1 if self._first_t1 is None else self._first_t1
+            order = "ok"
             if n is not None and ts_ms is not None:
                 dev = (int(n), float(ts_ms))
                 last = self._last_dev
-                if last is not None and (dev[0] <= last[0] or dev[1] <= last[1]):
-                    self._turn_off(f"camera_restart: frame {last[0]} -> {dev[0]}")
+                order = device_order(last, dev, t1 - first)
+                if order == "restart":
+                    self._turn_off(f"camera_restart: frame {last[0]} -> {dev[0]}, "
+                                   f"device ms {last[1]:.3f} -> {dev[1]:.3f}")
                     return
-                self._last_dev = dev
-            if now_ns - t1 > FRAME_STALE_S * 1e9:
-                self.counts["stale"] += 1
-            else:
-                self._put(t1, pixels, now_ns, fid)
-        if self._shown and (self._last_t1 is None or now_ns - self._last_t1 > SHOWN_STALE_S * 1e9):
+                if order != "ok":
+                    self.counts[order] += 1
+                if order != "start_dup":
+                    self._last_dev = dev
+            if order != "start_dup":  # the same frame again (start window): not put, freshness not renewed
+                self._fresh_t1 = t1
+                if now_ns - t1 > FRAME_STALE_S * 1e9:
+                    self.counts["stale"] += 1
+                else:
+                    self._put(t1, pixels, now_ns, fid)
+        if self._shown and (self._fresh_t1 is None or now_ns - self._fresh_t1 > SHOWN_STALE_S * 1e9):
             self.store.drop(NAME)
             self._shown = False
             self.counts["dropped"] += 1
