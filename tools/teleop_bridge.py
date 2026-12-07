@@ -819,6 +819,17 @@ def start_kernels() -> dict:
     return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache}
 
 
+def kernel_env_refusal(env) -> str | None:
+    """The scan layer refreshes on a worker thread: FORKLIFT_KERNELS_DUAL and FORKLIFT_PERF_DUMP wrap the kernels in
+    decorators that switch the process-wide kernel mode, so off the main thread they would run a mode the session did
+    not choose or record (Codex kernels r2 P2; Isaac's threaded layer worker refuses the same pair)."""
+    named = [k for k in ("FORKLIFT_KERNELS_DUAL", "FORKLIFT_PERF_DUMP") if env.get(k)]
+    if not named:
+        return None
+    return (f"{' and '.join(named)} cannot be used with the teleop bridge: its scan layer refreshes on a worker thread "
+            "and those decorators change process-wide state off the main thread")
+
+
 def kernel_note(head: dict) -> str | None:
     """The console's start line about the kernels: a slow kernel always, a compile at start when it happened
     (a new deploy drops the cache), nothing on a warm start."""
@@ -1358,6 +1369,10 @@ def _main(argv, stop_asked: dict) -> int:
             return 2
     else:
         teleop_head = None
+    refusal = kernel_env_refusal(os.environ)
+    if refusal is not None:
+        print(f"teleop_bridge: {refusal}", file=sys.stderr)
+        return 2
     kernel_head = start_kernels()  # before the record and the loop: a compile never lands in a cycle
     print(f"kernels: {kernel_head['mode']} (warm-up {kernel_head['warm_up_s']:.1f} s, cache {kernel_head['cache']})",
           file=sys.stderr)

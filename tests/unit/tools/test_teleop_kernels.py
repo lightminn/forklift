@@ -132,6 +132,17 @@ def test_an_unreadable_cache_state_does_not_stop_the_start(monkeypatch, restore_
     assert head["mode"] == "reference" and "FileNotFoundError" in head["cache"]["error"]
 
 
+def test_the_dual_and_perf_dump_decorators_are_refused_beside_the_layer_thread():
+    """Codex kernels r2 P2: their decorators switch the process-wide mode off the main thread (the scan worker)."""
+    assert teleop_bridge.kernel_env_refusal({}) is None
+    assert teleop_bridge.kernel_env_refusal({"FORKLIFT_KERNELS_DUAL": ""}) is None
+    assert "FORKLIFT_KERNELS_DUAL" in teleop_bridge.kernel_env_refusal({"FORKLIFT_KERNELS_DUAL": "numba"})
+    assert "FORKLIFT_PERF_DUMP" in teleop_bridge.kernel_env_refusal({"FORKLIFT_PERF_DUMP": "/tmp/x"})
+    src = (REPO / "tools" / "teleop_bridge.py").read_text()
+    main = src[src.index("def _main("):]
+    assert main.index("kernel_env_refusal(os.environ)") < main.index("kernel_head = start_kernels()")
+
+
 def test_cache_state_skips_an_index_removed_while_it_reads(tmp_path, monkeypatch):
     src = tmp_path / "control" / "permission_numba.py"
     (src.parent / "__pycache__").mkdir(parents=True)
