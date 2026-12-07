@@ -301,8 +301,8 @@ def test_the_release_wait_ticks_are_wait_frames_and_keep_the_allowance():
     r = hold_rig()
     orig, seen = r.core.release_gate, []
 
-    def gate(t, rear):
-        res = orig(t, rear)
+    def gate(t, rear, **kw):
+        res = orig(t, rear, **kw)
         seen.append(bool(res.releasing))
         return res
     r.core.release_gate = gate
