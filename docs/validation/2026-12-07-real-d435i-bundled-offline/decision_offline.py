@@ -3,18 +3,22 @@
 (ws1 data/d435i_noise/2026-10-16): the runtime's geometric proposer and ``read_frame`` per frame under the level mount
 (the floor fitted per capture, as ``bundled_offline.py``), then
 
-* B: ``range_stage`` on non-overlapping windows of ``n_b_frames`` (config/real/recognition_bundled.yaml) with the fixed
-  range the plan names -- centre at the tape distance + deck depth / 2, on the axis, +-0.15 m / +-15 deg. A window
+* B: ``range_stage`` on every window of ``n_b_frames`` consecutive frames (config/real/recognition_bundled.yaml; 30
+  frames give 21) with the fixed range the plan names -- centre at the tape distance + deck depth / 2, on the axis, +-0.15 m / +-15 deg. A window
   passes when it has a registrable cluster (``recognition_worker.b_gate`` is the range check alone now) whose face is
   within 6 cm / 15 deg of the capture's reference front and whose C window (``c_search_half_*``) covers that front.
-* C: ``c_decide`` on non-overlapping windows of ``n_c_frames`` around the reference front, read with
-  ``b_openings_through=False`` (the handoff B gives on these frames), the range as above. A window inserts when it is
-  ``c_result``, the face in range and no blocked member (``c_gate``).
+* C (an independent C observation: these captures hold no B, so its window is centred on the reference front --
+  or on the tape distance where there is none): ``c_decide`` on every window of ``n_c_frames`` consecutive frames
+  (16 of 30), read with ``b_openings_through=False`` (the handoff B gives on these frames), the range as above. A
+  window inserts when it is ``c_result``, the face in range and no blocked member (``c_gate``).
 
-Wall captures: every registrable B cluster and every inserting C window is a false one. This reports, it does not
-tune. ``through_rows`` style numbers stay in ``diag_open.py``; nothing here feeds back into the recognition.
+Only ``toy`` captures (the 42 cm face, the one the spec registers) are positives. Wall and ``toy30`` (the 30 cm face)
+captures are negatives: every registrable B cluster and every inserting C window there is a false one (Codex impl
+round 4 P2-3). The spec is built from ``--measurements`` (default the repository's file); its values, provisional
+fields and the file's sha256 are written into the result (round 4 P2-2). This reports, it does not tune.
 
-  PYTHONPATH=<repo>/src python decision_offline.py DATA_DIR --json OUT.json [--only NAME ...] [--jobs N]
+  PYTHONPATH=<repo>/src python decision_offline.py DATA_DIR --json OUT.json [--measurements YAML] [--only NAME ...]
+      [--jobs N]
 """
 
 import argparse
@@ -38,6 +42,16 @@ def _decision():
     return dict(yaml.safe_load((BO.REPO / "config/real/recognition_bundled.yaml").read_text())["decision"])
 
 
+def _spec_params(measurements):
+    import yaml
+
+    from forklift_core.perception.bundled_recognition import load_recognition_config
+    from tools.bundled_spec import build
+
+    spec = build(yaml.safe_load(Path(measurements).read_text()))
+    return spec, load_recognition_config(BO.REPO / "config/real/recognition_bundled.yaml")["params"]
+
+
 def _near(face, ref):
     return (abs(face[0] - ref[0]) <= BO.FACE_M and abs(face[1] - ref[1]) <= BO.FACE_M
             and abs(math.degrees(face[2])) <= BO.YAW_DEG)
@@ -55,8 +69,8 @@ def run_capture(task):
 
     from forklift_core.perception import bundled_decision as bd
 
-    root, name = task
-    spec, params = BO._setup()  # noqa: SLF001
+    root, name, measurements = task
+    spec, params = _spec_params(measurements)
     dec = _decision()
     capture = Path(root) / name
     meta = json.loads((capture / "capture.json").read_text())
@@ -96,7 +110,7 @@ def run_capture(task):
     b_reads = [bd.read_frame(s, spec, stage="B", params=params) for s in levelled]
     nb = int(dec["n_b_frames"])
     out["b"] = []
-    for k in range(0, len(b_reads) - nb + 1, nb):
+    for k in range(len(b_reads) - nb + 1):
         d = bd.range_stage(b_reads[k:k + nb], rng, dec, deck_depth_m=spec.deck_depth_m)
         rows = []
         for c in d.clusters:
@@ -108,14 +122,15 @@ def run_capture(task):
                          "c_window_covers": None if ref is None else _covers(face, ref, dec)})
         ok = [r for r in rows if r["registrable"]]
         out["b"].append({"window": [k, k + nb], "status": d.status, "clusters": rows,
-                         "pass": bool(ref is not None and any(r["near_ref"] and r["c_window_covers"] for r in ok)),
-                         "false": len(ok) if kind == "wall" else sum(1 for r in ok if not r["near_ref"])})
+                         "pass": bool(kind == "toy" and ref is not None
+                                      and any(r["near_ref"] and r["c_window_covers"] for r in ok)),
+                         "false": len(ok) if kind != "toy" else sum(1 for r in ok if not r["near_ref"])})
     out["c"] = []
     face0 = (ref[0], ref[1], 0.0) if ref is not None else (distance, 0.0, 0.0)
     window = (float(dec["c_search_half_m"]), float(dec["c_search_half_deg"]))
     c_reads = [bd.read_frame(s, spec, stage="C", params=params, b_openings_through=False) for s in levelled]
     nc = int(dec["n_c_frames"])
-    for k in range(0, len(c_reads) - nc + 1, nc):
+    for k in range(len(c_reads) - nc + 1):
         d = bd.c_decide(c_reads[k:k + nc], face0, window, dec, rng=rng, deck_depth_m=spec.deck_depth_m)
         row = {"window": [k, k + nc], "status": d.status}
         if d.status == "c_result":
@@ -136,7 +151,7 @@ def print_table(captures):
         bp = sum(w["pass"] for w in c["b"])
         bf = sum(w["false"] for w in c["b"])
         ins = [w for w in c["c"] if w.get("inserts")]
-        good = sum(1 for w in ins if c["kind"] != "wall" and w.get("near_ref"))
+        good = sum(1 for w in ins if c["kind"] == "toy" and w.get("near_ref"))
         cf = len(ins) - good
         conf = sorted({w.get("confidence") for w in ins})
         flags = sorted({f for w in c["b"] for r in w["clusters"] if r["registrable"] for f in r["flags"]})
@@ -150,19 +165,31 @@ def main(argv=None) -> int:
     ap.add_argument("data", type=Path)
     ap.add_argument("--json", type=Path, required=True)
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--measurements", type=Path, default=None, help="default config/real/bundled_pallet_measurements.yaml")
     ap.add_argument("--jobs", type=int, default=1)
     a = ap.parse_args(argv)
     names = sorted(p.name for p in a.data.iterdir() if p.is_dir() and (p / "capture.json").exists())
     if a.only:
         names = [n for n in names if n in a.only]
-    tasks = [(str(a.data), n) for n in names]
+    import dataclasses
+    import hashlib
+
+    from tools.bundled_spec import DEFAULT_MEASUREMENTS
+
+    meas = Path(a.measurements or DEFAULT_MEASUREMENTS).resolve()
+    tasks = [(str(a.data), n, str(meas)) for n in names]
     if a.jobs > 1:
         with multiprocessing.Pool(a.jobs) as pool:
             captures = pool.map(run_capture, tasks)
     else:
         captures = [run_capture(t) for t in tasks]
-    a.json.write_text(json.dumps({"data": str(a.data), "decision": _decision(), "captures": captures}, indent=1,
-                                 default=str))
+    spec, params = _spec_params(meas)
+    meta = {"measurements": str(meas), "measurements_sha256": hashlib.sha256(meas.read_bytes()).hexdigest(),
+            "spec": {k: (list(v) if isinstance(v, tuple) else v) for k, v in dataclasses.asdict(spec).items()},
+            "spec_provisional": list(spec.provisional), "params": dataclasses.asdict(params)}
+    print(f"spec: deck {spec.deck_width_m:.3f} x {spec.deck_depth_m:.3f} m, provisional {list(spec.provisional)}")
+    a.json.write_text(json.dumps({"data": str(a.data), "decision": _decision(), "meta": meta, "captures": captures},
+                                 indent=1, default=str))
     print_table(captures)
     return 0
 
