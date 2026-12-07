@@ -39,6 +39,9 @@ STRIDE = 2             # every second pixel each way
 MIN_CONTRAST = 40.0    # grey levels between a block's white and black
 LOW, HIGH = 0.35, 0.65  # a block between these fractions of its black-to-white range is unreadable
 TAIL_S = 1.0           # frames still read after the last change
+RUN = 2                # a number counts as shown from the first of RUN readable frames in a row showing it
+MIN_PAIRED = 0.95      # the share of changes that must pair for a pass (a camera lost mid-run is no bound)
+EXIT_PASS, EXIT_OVER = 0, 4  # anything else: not measured
 
 
 # ------------------------------------------------------------------------------------------------ the number
@@ -98,18 +101,20 @@ def decode(rgb, masks) -> int | None:
 # ------------------------------------------------------------------------------------------------ the analysis
 def pair(changes: list[tuple[int, int]], frames: list[tuple[int, int | None]]) -> dict:
     """``changes``: (monotonic ns just before the change, number), in order; ``frames``: (t1 ns, decoded number or
-    None). Each change pairs with the first frame after it that shows its number and comes before the same number's
-    next change."""
+    None). Each change pairs with the first frame after it that starts a run of RUN readable frames showing its
+    number, before the same number's next change (Codex impl r1 P1-2: one misread frame never makes a short delay;
+    a misread can only make it longer)."""
     frames = sorted(frames, key=lambda f: f[0])
-    times = [f[0] for f in frames]
+    readable = [f for f in frames if f[1] is not None]
+    times = [f[0] for f in readable]
     delays, missed = [], []
     for k, (c, n) in enumerate(changes):
         end = changes[k + 16][0] if k + 16 < len(changes) else None
         i = bisect.bisect_right(times, c)
         hit = None
-        while i < len(frames) and (end is None or frames[i][0] < end):
-            if frames[i][1] == n:
-                hit = frames[i][0] - c
+        while i + RUN <= len(readable) and (end is None or readable[i][0] < end):
+            if all(readable[i + j][1] == n for j in range(RUN)):
+                hit = readable[i][0] - c
                 break
             i += 1
         if hit is None:
@@ -125,11 +130,20 @@ def summary(delays_ns, *, missed, unreadable: int, changes: int, profile_sha256:
          "profile_sha256": profile_sha256, "pass_max_s": PASS_S, "method": "screen flip, docs/plans/"
          "2026-12-07-teleop-video-mode.md design 8 (screen latency included: an upper bound)"}
     if d.size == 0:
-        return {**s, "p50_s": None, "p99_s": None, "max_s": None, "delay_bound_s": None, "pass": False}
+        return {**s, "p50_s": None, "p99_s": None, "max_s": None, "delay_bound_s": None, "pass": False,
+                "why": "no change paired"}
     max_ns = int(max(delays_ns))
     bound = -(-max_ns // 10_000_000) / 100  # rounded up to 10 ms, in whole ns steps (no float ceiling error)
     return {**s, "p50_s": float(np.percentile(d, 50)), "p99_s": float(np.percentile(d, 99)), "max_s": max_ns / 1e9,
-            "delay_bound_s": bound, "pass": max_ns / 1e9 <= PASS_S}
+            "delay_bound_s": bound, **_verdict(max_ns / 1e9, d.size / max(1, changes))}
+
+
+def _verdict(max_s: float, share: float) -> dict:
+    if share < MIN_PAIRED:  # Codex impl r1 P2-1: a few pairs are not the run's bound
+        return {"pass": False, "why": f"only {share:.0%} of changes paired (needs {MIN_PAIRED:.0%})"}
+    if max_s > PASS_S:
+        return {"pass": False, "why": f"max {max_s:.3f} s over {PASS_S} s"}
+    return {"pass": True, "why": None}
 
 
 def write(s: dict, path: Path) -> Path:
@@ -245,7 +259,7 @@ def main(argv=None) -> int:
                 profile_sha256=profile)
     print(json.dumps(s, indent=2, ensure_ascii=False))
     print(f"written: {write(s, args.out)}")
-    return 0 if s["pass"] else 1
+    return EXIT_PASS if s["pass"] else EXIT_OVER
 
 
 if __name__ == "__main__":

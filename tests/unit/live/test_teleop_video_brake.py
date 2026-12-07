@@ -204,4 +204,43 @@ def test_a_video_cut_drive_is_recorded_with_its_generation():
     drive_on_video(r)
     st = r.host.state
     seqs = [m for _t, m in r.sent if isinstance(m, Drive)]
-    assert seqs and all(v == (st.boot_id, st.arm_gen) for v in r.bridge._video_cut.values())
+    assert seqs and all(v[:2] == (st.boot_id, st.arm_gen) for v in r.bridge._video_cut.values())
+    assert all(isinstance(v[2], int) for v in r.bridge._video_cut.values())  # each DRIVE's own end
+
+
+def test_a_disconnect_between_two_cycles_goes_to_stopped():
+    """Codex impl r1 P2-3: the link lost and back between two cycles (a fresh STOPPING again) still ends it."""
+    r = video_rig()
+    drive_on_video(r)
+    expire_now(r)
+    r.cycle()
+    assert r.bridge.video_brake is not None
+    r.host.disconnects += 1  # the adapter lost the device and found it again before this cycle
+    rec = r.cycle()
+    assert r.bridge.video_brake is None and r.arbiter.mode == "STOPPED" and rec.get("stop") == "video_brake_link"
+
+
+def test_the_arbiter_leaving_teleop_ends_the_braking_with_a_disarm():
+    """Codex impl r1 P2-3: a lease run out (PAUSED) is no longer this braking's to wait out."""
+    r = video_rig()
+    drive_on_video(r)
+    expire_now(r)
+    r.cycle()
+    assert r.bridge.video_brake is not None
+    r.arbiter.mode = "PAUSED"
+    r.mcu.deaf = False
+    n = len(r.sent)
+    r.cycle()
+    assert r.bridge.video_brake is None and any(isinstance(m, Disarm) for _t, m in r.sent[n:])
+
+
+def test_a_reused_sequence_number_far_from_its_cut_is_not_video():
+    """Codex impl r1 P2-4: a STOPPING whose last DRIVE carries the 16-bit number of an old video cut is today's."""
+    r = video_rig()
+    drive_on_video(r)
+    for k in list(r.bridge._video_cut):
+        b, g, _end = r.bridge._video_cut[k]
+        r.bridge._video_cut[k] = (b, g, r.now - 5_000 * MS)  # cut 5 s before: another DRIVE under the number now
+    expire_now(r)
+    rec = r.cycle()
+    assert r.bridge.video_brake is None and rec.get("video_brake") is None

@@ -177,13 +177,17 @@ VIDEO_OFF_UNMEASURED = "영상 조종 꺼짐(카메라 지연 미측정) — 컬
 
 
 def video_switch(display_attached: bool, owner, profile_sha: str | None,
-                 video_max_age_s: float) -> tuple[float | None, str | None]:
+                 video_max_age_s: float, approvable: bool = True) -> tuple[float | None, str | None]:
     """Teleop console (e) design 2: the one video switch, computed once at start. ``(bound_s, None)`` when video
     teleop is on -- a camera display is attached, config/real/camera_owner.yaml's colour delay bound is set with its
     basis (the file's own check pairs the two), applies to the opened profile's ``profile_sha256`` and leaves
     ``VIDEO_DRIVE_ROOM_S`` to drive; otherwise ``(None, the console's and the launch log's reason)``."""
     if not display_attached:
         return None, "영상 조종 꺼짐(카메라 화면 없음)"
+    if not approvable:
+        # the opened capture's fingerprint names an unknown SDK, host, image or device: no bound can apply to it
+        # (the owner's ring is diagnostic then too; Codex impl r1 P2-2)
+        return None, "영상 조종 꺼짐(카메라 지문 미확인) — 컬러 보기만"
     bound_ns = None if profile_sha is None else coc.color_bound_ns(owner, profile_sha)
     if bound_ns is None:
         return None, VIDEO_OFF_UNMEASURED
@@ -1105,6 +1109,8 @@ def start_camera(bridge, store, record, *, opener=None):
     except teleop_camera.CameraUnavailable as why:
         off(why)
         return None, None if why.late is None else why.late.close
+    if callable(getattr(camera.display, "tick", None)):
+        camera.display.gated = True  # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
     try:
         camera.display.start()
     except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
@@ -1449,7 +1455,8 @@ def _main(argv, stop_asked: dict) -> int:
         # teleop console (e) design 2: the video switch, once, from the opened camera and its profile
         video_bound, video_why = video_switch(
             camera is not None, None if camera is None else camera.hold.owner.camera,
-            None if camera is None else camera.hold.owner.profile_sha256, bridge.arbiter.config.video_max_age_s)
+            None if camera is None else camera.hold.owner.profile_sha256, bridge.arbiter.config.video_max_age_s,
+            approvable=camera is not None and bool(getattr(camera.hold.owner, "approvable", False)))
         bridge.set_video(video_bound, video_why)
         if record is not None:
             record.put_row({"t": "video_switch", "on": video_bound is not None, "bound_s": video_bound,

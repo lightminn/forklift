@@ -212,6 +212,11 @@ def wheel_speed_estimate(samples: Sequence[Sample], p: EncoderSpeedParams, wheel
     return None
 
 
+# teleop console (e) design 4: a STOPPING is that video-cut DRIVE's own end only near it (host ns; the MCU's clock
+# runs it out within the link's delay; a 16-bit number reused by a later DRIVE is far from it -- Codex impl r1 P2-4)
+VIDEO_CUT_EARLY_NS = 200_000_000
+VIDEO_CUT_LATE_NS = 1_000_000_000
+
 class DelayBound:
     """An upper bound on each STATE's delay from its measurement to its receipt, by round trip (design 2; Codex
     re-review 3 P1: no offset baseline survives a clock rate difference -- a fast MCU clock hid a growing delay).
@@ -1460,7 +1465,11 @@ class TeleopBridge:
         a = self.arbiter
         if st is None or st.mode != Mode.STOPPING or not self.host.health(now_ns).fresh:
             return False
-        if self._video_cut.get(int(st.last_rx_seq) & 0xFFFF) != (st.boot_id, st.arm_gen):
+        cut = self._video_cut.get(int(st.last_rx_seq) & 0xFFFF)
+        if cut is None or cut[:2] != (st.boot_id, st.arm_gen):
+            return False
+        # that DRIVE's own end, not one 65536 frames older under the same 16-bit number (Codex impl r1 P2-4)
+        if not -VIDEO_CUT_EARLY_NS <= now_ns - cut[2] <= VIDEO_CUT_LATE_NS:
             return False
         faults = int(st.fault_flags)
         timeout = int(FaultFlag.COMMAND_TIMEOUT)
@@ -1479,7 +1488,7 @@ class TeleopBridge:
             self._cut_pending(now_ns, "boundary")
             self._made_under = None
         self.video_brake = {"boot": st.boot_id, "arm_gen": st.arm_gen, "faults": int(st.fault_flags),
-                            "until_ns": now_ns + STOPPING_WAIT_NS}
+                            "until_ns": now_ns + STOPPING_WAIT_NS, "disconnects": self.host.disconnects}
         rec["video_brake"] = True
         rec["mcu_stopping"] = True  # the console shows the braking as for any MCU STOPPING
         self.phase, self.bound_gen = HELD, None
@@ -1491,14 +1500,16 @@ class TeleopBridge:
         It ends normally only on a fresh DISARMED of the same generation -- no ARM before that."""
         vb, a = self.video_brake, self.arbiter
         why = None
-        if st is None or not self.host.health(now_ns).fresh:
-            why = "link"
+        if st is None or not self.host.health(now_ns).fresh or self.host.disconnects != vb["disconnects"]:
+            why = "link"  # a loss between two cycles counts too (Codex impl r1 P2-3)
         elif st.boot_id != vb["boot"] or st.arm_gen != vb["arm_gen"]:
             why = "generation"
         elif st.mode in (Mode.FAULT, Mode.ESTOP) or int(st.fault_flags) & ~vb["faults"]:
             why = "fault"
         elif a.mode == "STOPPED":
             why = "stop"
+        elif a.mode != "TELEOP":
+            why = "arbiter"  # the lease ran out (PAUSED) or the mode changed: no longer this braking's
         elif st.mode == Mode.DISARMED:
             self.video_brake = None
             self.phase = IDLE
@@ -1716,10 +1727,12 @@ class TeleopBridge:
         expires = self._deadline_ns(now_ns, follow)  # an active teleop command, wheels or steering only
         tele = self.arbiter.teleop
         # teleop console (e) design 4: the video deadline is this DRIVE's end -- the MCU running it out is stale_video
-        video_cut = (follow and deadline_ns is None and tele is not None and tele.get("expiry") == "stale_video"
-                     and tele.get("deadline") is not None and expires == int(tele["deadline"] * 1e9))
+        video_end = (int(tele["deadline"] * 1e9) if follow and tele is not None
+                     and tele.get("expiry") == "stale_video" and tele.get("deadline") is not None else None)
         if deadline_ns is not None:
             expires = min(expires, deadline_ns)  # the escape's end (design 4.3)
+        # the video deadline still this DRIVE's end, with or without an escape's (Codex impl r1 P2-5)
+        video_cut = video_end is not None and expires == video_end
         if expires <= now_ns:
             video_cut = False
             # the lease's end has come: nothing renews the old target -- the steering held where it is measured
@@ -1740,7 +1753,7 @@ class TeleopBridge:
         self._wheel_target = (tuple(float(w) for w in drive.wheel_rates_rad_s), expires)
         st = self.host.state
         if video_cut and st is not None and self.host.last_queued_seq is not None:
-            self._video_cut[int(self.host.last_queued_seq) & 0xFFFF] = (st.boot_id, st.arm_gen)
+            self._video_cut[int(self.host.last_queued_seq) & 0xFFFF] = (st.boot_id, st.arm_gen, int(expires))
             while len(self._video_cut) > 64:
                 self._video_cut.popitem(last=False)
         a = self.arbiter

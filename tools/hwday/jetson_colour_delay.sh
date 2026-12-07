@@ -9,10 +9,15 @@ jsync
 jssh 'cd ~/forklift && .venv/bin/python -c "import pyrealsense2, tkinter" 2>/dev/null' \
   || { echo "pyrealsense2 or tkinter missing in the Jetson venv: not measured"; exit 3; }
 day="${HW_DAY:-$(date +%F)}"
+jssh "rm -f ~/forklift/data/hwday/$day/colour_delay.json"  # never an older run's file as this one's
 set +e
 jssh "cd ~/forklift && DISPLAY=${JETSON_DISPLAY:-:0} PYTHONPATH=src:tools .venv/bin/python tools/hwday/colour_delay.py --out data/hwday/$day/colour_delay.json" 2>&1 | tee "$HW_OUT/colour_delay.txt"
 rc=${PIPESTATUS[0]}
 set -e
-jssh "cat ~/forklift/data/hwday/$day/colour_delay.json" > "$HW_OUT/colour_delay.json" || true
-echo "exit $rc (0 = max <= 0.25 s; 1 = measured but over; else not measured) -> $HW_OUT/colour_delay.json"
+if [[ $rc == 0 || $rc == 4 ]]; then
+  jssh "cat ~/forklift/data/hwday/$day/colour_delay.json" > "$HW_OUT/colour_delay.json"
+  echo "exit $rc (0 = pass; 4 = measured, not passed: see why) -> $HW_OUT/colour_delay.json"
+else
+  echo "exit $rc: not measured (the tool failed; see $HW_OUT/colour_delay.txt)"
+fi
 exit "$rc"

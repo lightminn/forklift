@@ -175,6 +175,7 @@ function cameraLeftScreen() {
 // answered late) -- until the operator presses ARM again. A state from before the loss never lifts it.
 // the picture is gone (the vehicle turned the camera display off, or no new picture came): nothing counts as watched
 function cameraWithdrawn(why) {
+  m.cameraGen = (m.cameraGen ?? 0) + 1; // a decode begun before this is dropped when it ends (Codex impl r1 P2-7)
   m.camera.bitmap?.close?.();
   m.camera = { ...m.camera, bitmap: null };
   frames.hidden();
@@ -434,9 +435,10 @@ function connectMedia() {
     const epoch = m.session.epoch;
     if (head.session_epoch !== epoch) return; // another session's frame
     if (head.t === "camera") {
+      const gen = m.cameraGen ?? 0;
       const bitmap = await createImageBitmap(new Blob([body.slice(0, head.jpeg_bytes ?? body.byteLength)], { type: "image/jpeg" }));
-      // decoded: draw only if still the current session and newer than what is shown
-      if (!frames.shouldDraw(head.session_epoch, head.frame_id)) {
+      // decoded: draw only if still the current session, not withdrawn meanwhile and newer than what is shown
+      if ((m.cameraGen ?? 0) !== gen || !frames.shouldDraw(head.session_epoch, head.frame_id)) {
         bitmap.close?.();
         return;
       }

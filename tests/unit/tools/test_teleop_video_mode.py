@@ -37,6 +37,10 @@ def owner(bound=None, *, applies=PROFILE, basis="measured"):
 
 def test_video_is_off_without_a_camera_display():
     bound, why = tb.video_switch(False, owner(0.12), PROFILE, 0.5)
+    assert bound is None
+    # Codex impl r1 P2-2: an unapprovable fingerprint (unknown SDK, host, image or device) never turns video on
+    bound2, why2 = tb.video_switch(True, owner(0.12), PROFILE, 0.5, approvable=False)
+    assert bound2 is None and "지문 미확인" in why2
     assert bound is None and "카메라" in why
 
 

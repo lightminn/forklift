@@ -65,19 +65,32 @@ def changes(n, period=500 * MS, t0=1_000 * MS):
     return [(t0 + k * period, cd.number(k)) for k in range(n)]
 
 
-def test_the_first_frame_showing_a_number_gives_its_delay():
+def shown(t, n, k=2):
+    """``k`` camera frames (33 ms apart) showing ``n`` from ``t``."""
+    return [(t + j * 33 * MS, n) for j in range(k)]
+
+
+def test_the_first_frame_of_a_run_showing_a_number_gives_its_delay():
     ch = changes(4)
-    frames = [(ch[0][0] + 30 * MS, ch[0][1]), (ch[0][0] + 60 * MS, ch[0][1]),
-              (ch[1][0] + 10 * MS, ch[0][1]),  # still the old number
-              (ch[1][0] + 45 * MS, ch[1][1]), (ch[2][0] + 70 * MS, ch[2][1]), (ch[3][0] + 80 * MS, ch[3][1])]
+    frames = (shown(ch[0][0] + 30 * MS, ch[0][1], 3) + shown(ch[1][0] + 10 * MS, ch[0][1], 1)  # still the old one
+              + shown(ch[1][0] + 45 * MS, ch[1][1]) + shown(ch[2][0] + 70 * MS, ch[2][1])
+              + shown(ch[3][0] + 80 * MS, ch[3][1]))
     r = cd.pair(ch, frames)
     assert r["delays_ns"] == [30 * MS, 45 * MS, 70 * MS, 80 * MS] and r["missed"] == []
+
+
+def test_one_misread_frame_never_makes_a_short_delay():
+    """Codex impl r1 P1-2: a lone frame decoding to the new number before it is really shown is not its start."""
+    ch = changes(2)
+    frames = (shown(ch[0][0] + 30 * MS, ch[0][1]) + [(ch[1][0] + 5 * MS, ch[1][1])]  # a misread
+              + shown(ch[1][0] + 40 * MS, ch[0][1], 1) + shown(ch[1][0] + 90 * MS, ch[1][1]))
+    assert cd.pair(ch, frames)["delays_ns"] == [30 * MS, 90 * MS]
 
 
 def test_a_late_frame_of_an_older_number_is_never_paired_with_a_newer_change():
     ch = changes(4)
     # change 0's number shows only 1.05 s late (after changes 1 and 2), never change 1's or 2's
-    frames = [(ch[0][0] + 1050 * MS, ch[0][1]), (ch[3][0] + 20 * MS, ch[3][1])]
+    frames = shown(ch[0][0] + 1050 * MS, ch[0][1]) + shown(ch[3][0] + 20 * MS, ch[3][1])
     r = cd.pair(ch, frames)
     assert r["delays_ns"] == [1050 * MS, 20 * MS]
     assert r["missed"] == [1, 2]
@@ -86,14 +99,14 @@ def test_a_late_frame_of_an_older_number_is_never_paired_with_a_newer_change():
 def test_a_frame_before_its_change_is_not_that_changes():
     """The same number 16 changes later: a frame of the earlier showing is not the later change's."""
     ch = changes(18)
-    frames = [(ch[0][0] + 20 * MS, ch[0][1]), (ch[16][0] - 1 * MS, ch[0][1])]
+    frames = shown(ch[0][0] + 20 * MS, ch[0][1]) + shown(ch[16][0] - 40 * MS, ch[0][1])
     r = cd.pair(ch, frames)
     assert r["delays_ns"] == [20 * MS] and 16 in r["missed"]
 
 
 def test_unreadable_frames_are_counted_not_paired():
     ch = changes(2)
-    frames = [(ch[0][0] + 10 * MS, None), (ch[0][0] + 40 * MS, ch[0][1]), (ch[1][0] + 5 * MS, None)]
+    frames = [(ch[0][0] + 10 * MS, None)] + shown(ch[0][0] + 40 * MS, ch[0][1]) + [(ch[1][0] + 5 * MS, None)]
     r = cd.pair(ch, frames)
     assert r["unreadable"] == 2 and r["delays_ns"] == [40 * MS] and r["missed"] == [1]
 
@@ -106,6 +119,12 @@ def test_the_summary_rounds_the_max_up_to_10_ms_and_judges_it():
     assert cd.summary([260 * MS], missed=[], unreadable=0, changes=1, profile_sha256=None)["pass"] is False
     exact = cd.summary([120 * MS], missed=[], unreadable=0, changes=1, profile_sha256=None)
     assert exact["delay_bound_s"] == pytest.approx(0.12)
+
+
+def test_too_few_pairs_do_not_pass():
+    """Codex impl r1 P2-1: a camera lost mid-run leaves a few pairs, not the run's bound."""
+    s = cd.summary([50 * MS] * 10, missed=list(range(90)), unreadable=0, changes=100, profile_sha256=None)
+    assert s["pass"] is False and "paired" in s["why"] and s["delay_bound_s"] == pytest.approx(0.05)
 
 
 def test_no_pairs_is_no_bound():
