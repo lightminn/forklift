@@ -1,6 +1,6 @@
 """C14 ``jetson_load`` (docs/plans/2026-12-07-c14-jetson-load-check.md): tools/jetson_load_check.py reads one
 operating run's record and judges the 50 Hz tick, the STATE age, the 25 ms send gate over the normal DRIVE candidates
-and the layer's deadline events, and proposes the six binds -- or says it cannot tell."""
+and the layer's deadline events, and proposes the seven binds -- or says it cannot tell."""
 
 import hashlib
 import json
@@ -34,7 +34,8 @@ def lidar_file(tmp_path, *, applies=True):
 def head(lidar_path, **kw):
     sha = hashlib.sha256(Path(lidar_path).read_bytes()).hexdigest()
     return {"t": "head", "synthetic": False, "start_ns": 0, "hashes": {**STOP, "lidar": sha}, "no_return": NR_HEAD,
-            "state_rule": "host_receipt", "state_max_age_s": 0.05, **kw}
+            "state_rule": "host_receipt", "state_max_age_s": 0.05, "kernels": {"mode": "numba", "warm_up_s": 1.0},
+            **kw}
 
 
 def run_rows(lidar_path, *, n=600, gate_ms=3.0, state_lag_ms=5.0, late=None, extra=(), head_kw=None,
@@ -87,7 +88,7 @@ def test_a_run_inside_every_limit_passes_and_proposes_the_six_binds(tmp_path):
     assert r["verdict"] == "pass", r["why"]
     assert r["gate"]["candidates"] == 600 and r["gate"]["over_budget"] == 0
     b = r["binds"]
-    assert b["stop_files"] == STOP
+    assert b["stop_files"] == STOP and b["kernels"] == "numba"
     assert b["scan_image_tag"] == raw["scan_image"]["arm64"] and b["scan_mode"] == raw["scan_mode"]
     assert b["scan_image"] == IMAGE_ID and b["scan_ranges"] == "nr1"
     canon = json.dumps(NR_HEAD, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -329,3 +330,12 @@ def test_review3_a_cut_last_line_is_undecidable_not_an_exception(tmp_path):
     r = chk.check(p, lp)
     assert r["verdict"] == "undecidable" and any(w.startswith("unreadable_lines") for w in r["why"]), r["why"]
     assert chk.main([str(p), "--lidar", str(lp)]) == 2
+
+
+@pytest.mark.parametrize("kernels", [{"mode": "reference", "warm_up_s": 0.0}, {"mode": "numpy", "warm_up_s": 0.0}, None])
+def test_a_run_not_on_numba_is_undecidable(tmp_path, kernels):
+    """2026-12-07 (lead): numba on the Jetson; C14 binds the kernels the run computed with."""
+    lp, _ = lidar_file(tmp_path)
+    r = judge(tmp_path, run_rows(lp, head_kw={"kernels": kernels}), lp)
+    assert r["verdict"] == "undecidable" and r["binds"]["kernels"] is None
+    assert any(w.startswith("binds:kernels") for w in r["why"])

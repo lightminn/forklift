@@ -19,6 +19,7 @@
 - 층: 첫 정상 DRIVE 후보가 속한 틱 시작 전(기동 중, 층 배치에 필요한 주행 이력이 쌓이는 동안)의 일시 `layer_overdue` 는 따로 세어 보고만 하고 판정하지 않는다. 래치(`layer_latency_exceeded`)·작업자 사망은 시각과 무관하게 센다(계획 스냅숏과 감시는 무장 전에도 돈다). 사용별 "마지막 빔 → 첫 사용" 지연, 감시가 보기 전에 풀린 일시 초과, 승격과 계획용 스냅숏의 동시 실행은 **기록되지 않는다**. 기록된 마감 사건(`cause`·`gate` 판정·`frame_queued.why` 의 `layer_overdue`·`layer_latency_exceeded`·`layer_worker_dead`, 틱의 `overdue_since`)만 센다 — 총괄 결정(2026-12-07, `2026-12-07-scan-standard-mode-c14-key.md` §3) 그대로, 출력은 "기록된 마감 사건 0" 과 "무반사 정책 켜짐" 으로만 말한다.
 - binds:
   - `stop_files`: head `hashes` 의 다섯 파일(= `STOP_FILES`).
+  - `kernels`: head `kernels.mode` 가 `numba` 여야 한다(총괄 2026-12-07: Jetson venv 에 numba 0.68.1 설치, `real_run` 은 `kernels.prefer_fast` 로 그것을 고른다). 다른 커널로 돈 실행은 다른 부하를 잰 것이라 판정 불가.
   - `no_return_policy_sha256`: head `no_return`(`policy_head(run_no_return_policy(...))`) 을 `real_preconditions.no_return_policy_sha256` 과 같은 규칙으로 해시.
   - `scan_image_tag`·`scan_mode`: 함께 받은 `lidar.yaml`(sha256 이 head `hashes.lidar` 와 같아야 함)의 `scan_image[arch]`·`scan_mode`. arch 는 `--arch`(기본 `arm64`).
   - `scan_image`·`scan_ranges`: **실제로 돈 프레임에서**. 운영·재생 스캔 원천이 층이 받은 프레임마다 `taken_source:<image_id>|<ans_type>|<ranges>` 를 세고(`lidar_cfg.taken_source_key`; 런타임 변경은 이것과 틱 행의 `due_ns` 뿐), 그 카운터가 `end.scan_counts` 에 남는다. 종류가 정확히 하나이고, ans_type 이 `scan_mode` 의 것, ranges 가 그 모드의 기대값(`NR1_ANS` 면 nr1, 아니면 nan0 — `real_preconditions.expected_ranges`), image_id 가 `timing.applies_to.image_id` 일 때만 값을 낸다(Codex 계획 r1 P2-4: 설치 횟수와 경고 부재만으로는 증명이 안 됨).
@@ -27,7 +28,7 @@
 
 `tools/jetson_load_check.py <실행 폴더 또는 run.jsonl> --lidar <lidar.yaml> [--arch arm64] [--json <out>]`. 종료 0 통과 · 1 불통과 · 2 판정 불가.
 
-- 판정 불가(2): 기록 미완결(마지막 행이 end 가 아님 포함), head 없음, `lidar.yaml` sha 불일치, 리허설 표지, `layer_timing` 우회. 이것이 없고 한계를 어겼으면 binds·`due_ns` 유무와 무관하게 불통과(1). 한계 안이면 건너뜀을 셀 수 있고(`due_ns`) binds 여섯이 모두 정해져야 통과, 아니면 2.
+- 판정 불가(2): 기록 미완결(마지막 행이 end 가 아님 포함), head 없음, `lidar.yaml` sha 불일치, 리허설 표지, `layer_timing` 우회. 이것이 없고 한계를 어겼으면 binds·`due_ns` 유무와 무관하게 불통과(1). 한계 안이면 건너뜀을 셀 수 있고(`due_ns`) binds 일곱이 모두 정해져야 통과, 아니면 2.
 - 불통과(1): 정상 끝이 아님(§2 끝); 건너뛴 경계 ≥ 1; STATE 나이 > 상한인 틱 ≥ 1, STATE 사이 간격 > 상한 ≥ 1, `measurement_stale` ≥ 1, 링크 상실; 정상 DRIVE 후보 < 500(잠정), 후보의 `ns0 − 틱 시작` > 25 ms ≥ 1, 시간 거부 ≥ 1; 기록된 층 마감 사건 ≥ 1, 층이 받은 프레임 0 또는 설치 0, head 무반사 정책 꺼짐.
 - 출력 `proposed_entry` 는 도구의 요약(`result`, `kind`, 기록 경로와 sha256, 날짜, binds)이다. YAML 의 실제 항목은 `status: pass` 와 저장소 안의 `evidence` 경로를 받으므로, 총괄·사용자가 옮겨 적는다.
 

@@ -2,7 +2,7 @@
 """C14 ``jetson_load`` (docs/plans/2026-12-07-c14-jetson-load-check.md, s10 fill order row 31): one operating run's
 record (``run.jsonl`` of tools/real_autonomy.py, run on the Jetson with the scan source, the bridge and the runner)
 judged for the 50 Hz tick, the STATE age, the 25 ms send gate over the normal DRIVE candidates and the layer's deadline
-events, with the six binds ``s10_preconditions.yaml``'s ``jetson_load`` takes proposed from the record and the run's
+events, with the seven binds ``s10_preconditions.yaml``'s ``jetson_load`` takes proposed from the record and the run's
 own ``lidar.yaml``. The tool writes no approval: the entry it proposes is the lead's and the user's to enter.
 
     python tools/jetson_load_check.py <run folder or run.jsonl> --lidar config/real/lidar.yaml [--arch arm64]
@@ -211,7 +211,13 @@ def _binds(head, end, lidar_raw, arch) -> tuple[dict, list, dict]:
         else:
             image = image_id
     nr = head.get("no_return")
-    out = {"stop_files": stop, "scan_image_tag": tag if isinstance(tag, str) and tag else None,
+    # the kernels the run computed with (real_run.prepare_run: kernels.prefer_fast): C14 is the Jetson's load with
+    # numba (installed 2026-12-07); a run on other kernels measured another load
+    kern = head.get("kernels") if isinstance(head.get("kernels"), dict) else {}
+    kmode = kern.get("mode")
+    if kmode is not None and kmode != "numba":
+        why.append(f"binds:kernels (the run computed with {kmode}; C14 is measured with numba)")
+    out = {"stop_files": stop, "kernels": "numba" if kmode == "numba" else None, "scan_image_tag": tag if isinstance(tag, str) and tag else None,
            "scan_image": image, "scan_mode": mode if isinstance(mode, str) and mode else None, "scan_ranges": ranges,
            "no_return_policy_sha256": None if nr is None else policy_sha256(nr)}
     why += [f"binds:{k}" for k, v in out.items() if k != "stop_files" and v is None
@@ -312,7 +318,7 @@ def check(run_path, lidar_path, *, arch: str = "arm64") -> dict:
 
     # a record that cannot be read whole (or is no evidence: a rehearsal, an unwatched layer) says nothing; a complete
     # one that breaches a limit fails whatever its binds and its tick schedule; one inside every limit passes only
-    # with the skips told and all six binds told
+    # with the skips told and all seven binds told
     unknown += bind_why
     if undecidable:
         verdict, why = "undecidable", undecidable + fail + unknown
