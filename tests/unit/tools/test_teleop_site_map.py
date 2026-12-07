@@ -249,10 +249,10 @@ def _media(start=START):
 
 
 def _offer(t_s=10.0, pose=(0.0, 0.0, 0.0), *, anchor=(0.0, 0.0, 0.0), anchor_restarts=0, restarts=0, hold=False,
-           snapshot=None, gen=1):
+           snapshot=None, gen=1, frozen=False):
     return tm.Offer(scan=(t_s, pose, np.linspace(-math.pi, math.pi, 8, endpoint=False), np.full(8, 2.0), gen),
                     snapshot=snapshot, generation=gen, now_ns=int(t_s * S), anchor=anchor,
-                    anchor_restarts=anchor_restarts, restarts=restarts, hold=hold)
+                    anchor_restarts=anchor_restarts, restarts=restarts, hold=hold, anchor_frozen=frozen)
 
 
 def test_the_truck_is_placed_on_the_map_by_start_referenced_odometry():
@@ -290,12 +290,37 @@ def test_a_history_restart_or_a_hold_ends_the_placement_for_the_session():
         assert m.view[0] == "odom" and m.placed_pose(None) == (None, {"frame": "odom", "source": "odom", "gen": 2})
 
 
-def test_a_restart_while_the_map_was_loading_never_places_the_truck():
+def test_a_restart_after_the_first_arm_while_the_map_was_loading_never_places_the_truck():
     m, _store = _media()
-    m.offer(_offer(anchor_restarts=0, restarts=2))
+    m.offer(_offer(anchor_restarts=0, restarts=2, frozen=True))
     m.step(10 * S)
     assert m.view == tm.ODOM_VIEW
     assert m.take_events() == [{"t": "site_map_placement", "ended": "odometry_restart_before_map"}]
+
+
+def test_a_restart_before_the_first_arm_waits_for_the_new_anchor_and_places_on_it():
+    """The Jetson check 2026-12-07: the history restarted at the second STATE, before the map was loaded and before
+    any arm -- the truck still stood at the start, so the placement waits for the permit's new anchor."""
+    m, _store = _media()
+    m.offer(_offer(anchor=None, anchor_restarts=0, restarts=1))  # cleared, the new history has no pose yet
+    m.step(10 * S)
+    assert m.view == tm.ODOM_VIEW and m.take_events() == []
+    m.offer(_offer(10.1, pose=(5.0, 1.0, 0.0), anchor=(5.0, 1.0, 0.0), anchor_restarts=1, restarts=1))
+    m.step(int(10.1 * S))
+    assert m.view[:2] == ("map", "start_odometry") and m.take_events() == []
+    pose, view = m.placed_pose({"x_m": 5.0, "y_m": 1.0, "yaw_rad": 0.0, "frame": "odom"}, 1)
+    assert view["source"] == "start_odometry" and pose["source"] == "start_odometry"
+    start_rear = tm.rear_from_base(m._site.start_pose, m.rear_offset_m)  # noqa: SLF001
+    assert (pose["x_m"], pose["y_m"], pose["yaw_rad"]) == pytest.approx(start_rear)
+    m.offer(_offer(10.2, anchor=(5.0, 1.0, 0.0), anchor_restarts=1, restarts=2, frozen=True))
+    m.step(int(10.2 * S))  # a later restart, once placed, still ends it
+    assert m.view[0] == "odom" and m.take_events() == [{"t": "site_map_placement", "ended": "odometry_restart"}]
+
+
+def test_the_state_pose_names_its_source():
+    m, _store = _media()
+    assert m.placed_pose({"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom"})[0]["source"] == "odom"
+    assert m.placed_pose(None)[0] is None
 
 
 def test_a_placement_failure_turns_off_only_the_site_map():
@@ -330,7 +355,7 @@ def test_the_state_leaves_the_map_view_on_the_cycle_that_sees_the_restart_even_w
     assert m.placed_pose(odom, 0, False)[1]["frame"] == "map"
     m.off = "packing failed"  # the scan display is off: the worker no longer switches the view
     pose, view = m.placed_pose(odom, 1, False)
-    assert pose is odom and view == {"frame": "odom", "source": "odom", "gen": 2}
+    assert pose == dict(odom, source="odom") and view == {"frame": "odom", "source": "odom", "gen": 2}
     assert m.placed_pose(odom, 0, False)[1] == {"frame": "odom", "source": "odom", "gen": 2}  # latched
     m2, _ = _media()
     m2.offer(_offer())

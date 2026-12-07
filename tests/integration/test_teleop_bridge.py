@@ -475,7 +475,8 @@ def test_the_console_puts_the_truck_and_its_scan_on_the_survey_map_and_the_cycle
     st = r.c.states[-1]
     assert st["site_map"]["map_id"] == loader.site.map_id and st["site_map"]["label"] == teleop_site_map.LABEL_CHECK
     assert st["view"]["frame"] == "map" and st["view"]["source"] == "start_odometry"
-    assert st["pose"]["frame"] == "map"
+    assert st["pose"]["frame"] == "map" and st["pose"]["source"] == "start_odometry"
+    assert permit.anchor_frozen  # the first arm froze the start anchor (a later restart ends the placement)
     _, scan = store.get("scan")
     _, grid = store.get("grid")
     assert scan["head"]["frame"] == "map" and scan["head"]["view_gen"] == st["view"]["gen"]

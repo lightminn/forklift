@@ -86,3 +86,12 @@ export async function fetchSiteBitmap(url) {
 
 // The pose label's source words.
 export const VIEW_SOURCE_TEXT = { start_odometry: "출발점 기준 주행거리", slam: "SLAM", odom: "국소" };
+
+// The detail panel's location chip: [kind, text] for a state.pose (the teleop bridge's source is its view's; a
+// publisher that names none gets a word, never "undefined").
+export function poseSourceChip(pose) {
+  if (!pose) return ["warn", "위치 없음"];
+  if (pose.source === "mock_truth") return ["", "정답 위치(가짜 차량)"];
+  if (typeof pose.source !== "string" || pose.source === "") return ["ok", "출처 모름"];
+  return ["ok", VIEW_SOURCE_TEXT[pose.source] ?? pose.source];
+}

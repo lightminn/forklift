@@ -149,11 +149,15 @@ class ScanPermit:
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
         self._zero_since_us: int | None = None
         # the console's survey map placement (teleop console (c)): every history clear raises ``restarts`` (a break, a
-        # coast, a DEGRADE ``moved`` release, an invalid step); ``anchor`` is the session's first history pose and
-        # ``anchor_restarts`` the counter then, so a break before the map is loaded is still seen
+        # coast, a DEGRADE ``moved`` release, an invalid step); ``anchor`` is the first pose of the newest history and
+        # ``anchor_restarts`` the counter then. Until ``anchor_frozen`` (the bridge sets it once the truck is first
+        # armed) a restart takes the anchor again: the truck still stands at the start, so a restart in the first
+        # moments (the Jetson check 2026-12-07: one at the second STATE) is not a lost placement. Once frozen it never
+        # moves, so a break after the truck could move is still seen
         self.restarts = 0
         self.anchor: tuple | None = None
         self.anchor_restarts: int | None = None
+        self.anchor_frozen = False
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -171,6 +175,8 @@ class ScanPermit:
     def _clear_hist(self) -> None:
         self.hist.clear()
         self.restarts += 1
+        if not self.anchor_frozen:
+            self.anchor = None  # taken again at the next history pose (the truck has not been armed yet)
 
     def _drop(self, why: str) -> None:
         self.dropped[why] = self.dropped.get(why, 0) + 1
@@ -232,7 +238,7 @@ class ScanPermit:
         if self.degrade and self.hold:
             return  # plan 2.6: held, no new position goes into the history either (Codex impl review round 13 P2-4)
         self.hist.append((t, new))
-        if self.anchor is None:
+        if self.anchor is None and not self.anchor_frozen:
             self.anchor, self.anchor_restarts = new, self.restarts
         while self.hist and self.hist[0][0] < t - HISTORY_S:
             self.hist.popleft()
