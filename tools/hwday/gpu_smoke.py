@@ -127,6 +127,9 @@ def run(procs: int, module: str = "cupy", timeout_s: float = 300.0) -> tuple[int
             if p.is_alive():
                 p.terminate()
                 p.join(timeout=5)
+            if p.is_alive():  # a child that ignores SIGTERM would hold the interpreter's exit (Codex GPU r3 P2)
+                p.kill()
+                p.join(timeout=5)
     out = {"procs": procs, "reports": len(reps), "timed_out": timed_out,
            "mem_available_mib": {"before": round(before, 1),
                                  "all_holding": None if holding is None else round(holding, 1)},

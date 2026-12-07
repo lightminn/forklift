@@ -93,25 +93,23 @@ PINNED = dict(gw.PINS)
 
 
 def test_the_wheels_check_passes_on_the_pins_and_a_clean_pip_check():
-    assert gw.problems("No broken requirements found.\n", 0, PINNED) == []
+    assert gw.problems("No broken requirements found.\n", PINNED) == []
 
 
-def test_an_unrelated_conflict_is_shown_but_does_not_fail():
-    out = "torch 2.9.0 requires nvidia-cuda-cupti, which is not installed.\n"
-    assert gw.problems(out, 1, PINNED) == []
+def test_other_packages_lines_are_shown_but_do_not_fail():
+    text = ("torch 2.9.0 requires nvidia-cuda-cupti, which is not installed.\n"
+            "jetson-stats 4.3.2 is not supported on this platform\n")
+    assert gw.problems(text, PINNED) == []
 
 
-def test_a_conflict_naming_a_gpu_wheel_fails_as_package_or_requirement():
-    assert gw.problems("cupy-cuda13x 14.2.0 has requirement numpy<2.6,>=2.0, but you have numpy 2.7.0.\n", 1,
-                       PINNED)
-    assert gw.problems("somepkg 1.0 requires cuda_pathfinder, which is not installed.\n", 1, PINNED)
+def test_a_line_naming_a_gpu_wheel_fails_on_stdout_or_stderr():
+    assert gw.problems("cupy-cuda13x 14.2.0 has requirement numpy<2.6,>=2.0, but you have numpy 2.7.0.\n", PINNED)
+    assert gw.problems("somepkg 1.0 requires cuda_pathfinder, which is not installed.\n", PINNED)
+    # pip writes an unreadable package's metadata error to stderr (Codex GPU r3 P2)
+    assert gw.problems("torch 2.9.0 requires nvidia-cuda-cupti, which is not installed.\n\n"
+                       "Error parsing dependencies of cupy-cuda13x: Invalid version\n", PINNED)
 
 
 def test_a_missing_or_other_version_wheel_fails():
-    assert gw.problems("", 0, {**PINNED, "nvidia-cuda-nvrtc": None}) == ["nvidia-cuda-nvrtc not installed"]
-    assert gw.problems("", 0, {**PINNED, "cupy-cuda13x": "14.1.0"}) == ["cupy-cuda13x 14.1.0, pinned 14.2.0"]
-
-
-def test_a_failed_pip_check_without_a_readable_report_fails():
-    assert gw.problems("", 2, PINNED) == ["pip check exited 2 without a report"]
-    assert gw.problems("Traceback (most recent call last):\n", 1, PINNED)
+    assert gw.problems("", {**PINNED, "nvidia-cuda-nvrtc": None}) == ["nvidia-cuda-nvrtc not installed"]
+    assert gw.problems("", {**PINNED, "cupy-cuda13x": "14.1.0"}) == ["cupy-cuda13x 14.1.0, pinned 14.2.0"]
