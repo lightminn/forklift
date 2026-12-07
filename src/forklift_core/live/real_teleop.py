@@ -43,7 +43,10 @@ FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session
 UNMEASURED = "unmeasured"
 # plan 2.6: the floor permit's reasons that say it cannot judge (no scan source, none yet, stale, slow, no layer, the
 # odometry under it invalid): a DEGRADE session takes the operator's cap on them instead of 0
-UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_snapshot", "scan_period")
+# layer_worker_dead: the scan permit's layer worker ended (docs/plans/2026-12-07-teleop-scan-worker.md) -- the LiDAR
+# function lost, as no_scan; layer_pending and layer_lag are not here: a result is due within the budget, held at 0
+UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_snapshot", "scan_period",
+               "layer_worker_dead")
 UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
 LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
 STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
