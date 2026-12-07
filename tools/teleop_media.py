@@ -51,6 +51,7 @@ class Offer:
     anchor_restarts: int | None = None
     restarts: int = 0
     hold: bool = False
+    anchor_frozen: bool = False  # the truck has been armed: the anchor no longer follows a restart
 
 
 ODOM_VIEW = ("odom", "odom", 0, None, None)
@@ -97,12 +98,13 @@ class ConsoleMedia:
         frame, source, gen, place, place_restarts = self.view
         if place is not None and (gen == self._dead_gen or restarts != place_restarts or hold):
             self._dead_gen = gen
-            return pose, {"frame": "odom", "source": "odom", "gen": gen + 1}
+            return (None if pose is None else dict(pose, source="odom")), {"frame": "odom", "source": "odom",
+                                                                            "gen": gen + 1}
         view = {"frame": frame, "source": source, "gen": gen}
         if pose is None or place is None:
-            return pose, view
+            return (None if pose is None else dict(pose, source=source)), view
         x, y, yaw = compose(place, (pose["x_m"], pose["y_m"], pose["yaw_rad"]))
-        return dict(pose, x_m=x, y_m=y, yaw_rad=yaw, frame="map"), view
+        return dict(pose, x_m=x, y_m=y, yaw_rad=yaw, frame="map", source=source), view
 
     def site_declaration(self) -> dict | None:
         site = self._site
@@ -185,14 +187,17 @@ class ConsoleMedia:
         site = self._site
         if self._place_ended is None:
             if self._place is None:
-                if o.anchor is not None:
-                    if o.anchor_restarts is None or o.restarts != o.anchor_restarts:
-                        self._end_place("odometry_restart_before_map")  # a break while the map was loading
-                    elif not o.hold:
-                        start_rear = rear_from_base(site.start_pose, self.rear_offset_m)
-                        self._place = compose(start_rear, invert(tuple(float(v) for v in o.anchor)))
-                        self._place_restarts = o.anchor_restarts
-            elif o.restarts != o.anchor_restarts or o.hold:
+                current = o.anchor is not None and o.anchor_restarts == o.restarts
+                if current and not o.hold:
+                    start_rear = rear_from_base(site.start_pose, self.rear_offset_m)
+                    self._place = compose(start_rear, invert(tuple(float(v) for v in o.anchor)))
+                    self._place_restarts = o.anchor_restarts
+                elif not current and o.anchor_frozen:
+                    # a restart after the truck was armed, before the map was placed: where it stands is not known
+                    self._end_place("odometry_restart_before_map")
+                # else: not armed yet -- the permit takes its anchor again at the next history pose, the truck still
+                # stands at the start (the Jetson check 2026-12-07: a restart at the second STATE ended it here)
+            elif o.restarts != self._place_restarts or o.hold:
                 self._end_place("hold" if o.hold else "odometry_restart")
         want = ("map", "start_odometry") if self._place is not None else ("odom", "odom")
         if want != self.view[:2]:

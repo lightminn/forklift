@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SiteMapFetcher, siteGridLike, siteMapToDraw, viewGenMatches } from "../js/sitemap.js";
+import { poseSourceChip, SiteMapFetcher, siteGridLike, siteMapToDraw, viewGenMatches } from "../js/sitemap.js";
 import { healthRows } from "../js/health.js";
 
 const decl = { map_id: "abc", url: "/api/v1/site_map/abc.png", frame: "map", origin_m: [-2, -1], resolution_m: 0.05,
@@ -78,4 +78,13 @@ test("the health panel has a site map row only when the vehicle declares a map o
   assert.equal(shown.find((x) => x.key === "grid").level, "ok"); // the grid withdrawn for the map view is no warning
   const off = healthRows({ ...base, state: mapState, grid: { present: false }, siteMap: { shown: false, off: "HTTP 404" } });
   assert.equal(off.find((x) => x.key === "site_map").level, "warn");
+});
+
+test("the location chip names the pose's source in words, never undefined", () => {
+  assert.deepEqual(poseSourceChip(null), ["warn", "위치 없음"]);
+  assert.deepEqual(poseSourceChip({ x_m: 0 }), ["ok", "출처 모름"]);
+  assert.deepEqual(poseSourceChip({ source: "odom" }), ["ok", "국소"]);
+  assert.deepEqual(poseSourceChip({ source: "start_odometry" }), ["ok", "출발점 기준 주행거리"]);
+  assert.deepEqual(poseSourceChip({ source: "mock_truth" }), ["", "정답 위치(가짜 차량)"]);
+  assert.deepEqual(poseSourceChip({ source: "amcl" }), ["ok", "amcl"]);
 });

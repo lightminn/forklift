@@ -662,10 +662,12 @@ class Bridge:
             import teleop_media
 
             p = self.scan_permit
+            if not p.anchor_frozen and not rotation_idle(self):
+                p.anchor_frozen = True  # (c): from the first arm the truck may move, the start anchor stays put
             self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.layer.snapshot,
                                                 generation=p.generation, now_ns=now_ns, anchor=p.anchor,
                                                 anchor_restarts=p.anchor_restarts, restarts=p.restarts,
-                                                hold=bool(p.hold)))
+                                                hold=bool(p.hold), anchor_frozen=p.anchor_frozen))
         # (c): the map loader's outcome and the placement's end are notes and record rows, not displays turned off
         sources = self.displays + ([self.site_loader] if self.site_loader is not None else [])
         for d in sources:
