@@ -297,6 +297,12 @@ class Bridge:
         # teleop console (e) design 2: video off until ``set_video`` turns it on at start (the real bridge always
         # passes the switch explicitly, Codex plan r3 P2-1); the welcome reads ``video_off``
         self.video_off: str | None = VIDEO_OFF_UNMEASURED
+        # teleop console (e) design 7: the bridge's own index into arbiter.events (the real path only appends), the
+        # video_off refusals already recorded and when, and the session's counts -- rows that only record
+        self._video_ev = 0
+        self._video_off_seen = 0
+        self._video_off_row_s: float | None = None
+        self.video_counts = {"video_disarms": 0, "mcu_expiries": 0, "video_off_refused": 0}
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
                                                          survey_requests=survey is not None,
                                                          speed_unmeasured_ok=self.degrade,
@@ -629,13 +635,48 @@ class Bridge:
             rec["gc_ms"], self._gc_ms = round(self._gc_ms, 3), 0.0
         if self.displays:
             self._media_step(now_ns)
+        rows = self._video_rows(now_ns, rec)  # after the MCU transmit: recording never delays the frames
         if self.record is not None:
             self.record.put_row(rec)
+            for row in rows:
+                self.record.put_row(row)
         if self.profile is not None:
             self._profile_step(now_ns, rec, out)
         if self.marker_poll is not None:
             self.marker_poll()
         return rec
+
+    VIDEO_OFF_ROW_S = 1.0  # video_off refusals: at most one row a second
+
+    def _video_rows(self, now_ns: int, rec: dict) -> list[dict]:
+        """Teleop console (e) design 7: one row per stale_video disarm and latch release, per MCU expiry taken as
+        stale_video (design 4) and, at most once a second, the video_off refusals since the last such row."""
+        now, rows = now_ns / 1e9, []
+        ev = self.arbiter.events
+        if len(ev) < self._video_ev:
+            self._video_ev = 0  # never cleared on the real path; a cleared list is read from its start
+        for e in ev[self._video_ev:]:
+            if e.get("event") in ("disarm", "latch_released") and e.get("reason") == "stale_video":
+                rows.append({"t": "video", "event": e["event"], "t_mono": e.get("t")})
+                if e["event"] == "disarm":
+                    self.video_counts["video_disarms"] += 1
+        self._video_ev = len(ev)
+        if rec.get("video_brake"):
+            rows.append({"t": "video", "event": "mcu_expiry", "t_mono": now})
+            self.video_counts["mcu_expiries"] += 1
+        refused = self.arbiter.video_off_refused
+        if refused > self._video_off_seen and (self._video_off_row_s is None
+                                               or now - self._video_off_row_s >= self.VIDEO_OFF_ROW_S):
+            rows.append({"t": "video", "event": "video_off", "count": refused - self._video_off_seen, "t_mono": now})
+            self.video_counts["video_off_refused"] = refused
+            self._video_off_seen, self._video_off_row_s = refused, now
+        return rows
+
+    def video_summary(self) -> dict:
+        """The session's video counts (design 7): frames registered with the arbiter and the video stops."""
+        registered = sum(int((getattr(d, "counts", None) or {}).get("registered", 0)) for d in self.displays)
+        return {"t": "video_summary", "video_on": self.video_off is None, "frames_registered": registered,
+                **self.video_counts, "video_off_refused": self.arbiter.video_off_refused}
 
     def _disk_watch(self, period_s: float) -> None:
         """The free-space watcher's thread: the query and the journal line happen here, never on the control loop."""
@@ -791,6 +832,11 @@ class Bridge:
             stop.set()  # the free-space watcher ends with the session
         if self._gc_cb in gc.callbacks:
             gc.callbacks.remove(self._gc_cb)
+        if self.record is not None and hasattr(self, "video_counts"):
+            try:
+                self.record.put_row({**self.video_summary(), "host_ns": now_ns})  # design 7: recorded only
+            except Exception:  # noqa: BLE001 -- the summary never keeps the DISARM below from going out
+                pass
         release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
         try:
             if getattr(self.dev, "ever_connected", True) is not False:

@@ -100,3 +100,39 @@ def test_the_cli_sets_the_switch_before_the_console_starts():
     src = (REPO / "tools" / "teleop_bridge.py").read_text(encoding="utf-8")
     assert src.index("bridge.set_video(video_bound, video_why)") < src.index("server = LiveServer(")
     assert "video_off=bridge.video_off" in src
+
+
+def test_video_stops_and_refusals_are_recorded_and_counted():
+    b = tb.Bridge(NoDevice(), safety_watch=False, record=InlineRecord(io.StringIO()))
+    a = b.arbiter
+    a.events.append({"t": 1.0, "event": "disarm", "reason": "stale_video"})
+    a.events.append({"t": 1.0, "event": "disarm", "reason": "operator"})
+    a.events.append({"t": 2.0, "event": "latch_released", "reason": "stale_video"})
+    rows = b._video_rows(2_000_000_000, {"video_brake": True})
+    assert [r["event"] for r in rows] == ["disarm", "latch_released", "mcu_expiry"]
+    assert b._video_rows(2_020_000_000, {}) == []  # its own index: each event once
+    a.video_off_refused = 3
+    (row,) = b._video_rows(2_040_000_000, {})
+    assert row == {"t": "video", "event": "video_off", "count": 3, "t_mono": 2.04}
+    a.video_off_refused = 9
+    assert b._video_rows(2_500_000_000, {}) == []  # at most one refusal row a second
+    (row,) = b._video_rows(3_100_000_000, {})
+    assert row["count"] == 6
+    s = b.video_summary()
+    assert s["video_disarms"] == 1 and s["mcu_expiries"] == 1 and s["video_off_refused"] == 9
+    assert s["frames_registered"] == 0 and s["video_on"] is False
+
+
+def test_the_rows_are_written_after_the_transmit():
+    src = (REPO / "tools" / "teleop_bridge.py").read_text(encoding="utf-8")
+    body = src[src.index("    def cycle(self, now_ns: int) -> dict:"):]
+    assert body.index("events += self.dev.transmit(self.host, now_ns)") < body.index("self._video_rows(now_ns, rec)")
+
+
+def test_the_arbiter_counts_video_off_refusals():
+    from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
+
+    assert Arbiter(1, ArbiterConfig(video_enabled=False), lambda: "t").video_off_refused == 0
+    src = (REPO / "src" / "forklift_core" / "safety" / "arbiter.py").read_text(encoding="utf-8")
+    i = src.index('if mode == "video" and not self.config.video_enabled:')
+    assert "self.video_off_refused += 1" in src[i:i + 200]
