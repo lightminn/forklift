@@ -36,7 +36,6 @@ _bscan_spec = importlib.util.spec_from_file_location(
 bscan_t = importlib.util.module_from_spec(_bscan_spec)
 _bscan_spec.loader.exec_module(bscan_t)
 
-ALL = ("empty_forks", "forks_clear", "lift_low", "no_open_recovery")
 # The end-to-end harness does not test loop_slow (D5 3.12; its unit tests do): its own loop is not real time, so a
 # loaded CI node could stop an armed truck through it. Out of reach rather than a magic number.
 HARNESS_LOOP_SLOW_OFF = 10**6
@@ -141,7 +140,7 @@ class Console:
 
 
 class Run:
-    def __init__(self, exe, *extra, floor=lambda c, d, v: (1.0, "ok"), confirmed=ALL, profile=None, scan_permit=None,
+    def __init__(self, exe, *extra, floor=lambda c, d, v: (1.0, "ok"), profile=None, scan_permit=None,
                  degrade=False):
         self.model = Model(exe, *extra)
         self.dev = PtyDevice(self.model.master)
@@ -149,7 +148,7 @@ class Run:
         # verifies in ~20 s. A widened rho (0.05 until 2026-11-16) verified early with a range deviation of up to 5 %,
         # and that deviation is the delay bound's drift coefficient: ws1 showed age stales of 51-53 ms made of anchor
         # 20.8 + offset 6.7 + drift 23.8 ms at k 0.046 (job 19326) -- a harness artifact, not the operating bound
-        self.b = tb.Bridge(self.dev, confirmed=set(confirmed), floor_permit=floor, profile=profile,
+        self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile,
                            rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade)
         # this harness is not real time: on a loaded CI node its own cycles can run late three times in a second and
         # stop the armed truck as loop_slow (D5 3.12) -- a test artefact; loop_slow has its own unit tests
@@ -378,17 +377,15 @@ def test_the_scan_permit_holds_the_truck_before_a_box(run):
 
 
 def test_the_cli_refuses_half_a_scan_setup(tmp_path, capsys):
-    flags = [f"--{n.replace('_', '-')}" for n in ALL]
     # PR 7 design 4: the mount's one source is config/real/lidar.yaml once measured; unmeasured, the session starts
     # without the lidar (user 2026-12-05, test_teleop_bridge_warn_not_refuse); a mount given half or malformed is
     # still refused
-    assert tb.main(["--device", "pty", "--lidar-mount", "0.9,0,1.05,0", *flags]) == 2
+    assert tb.main(["--device", "pty", "--lidar-mount", "0.9,0,1.05,0"]) == 2
     assert "needs --scan-socket" in capsys.readouterr().err
-    assert tb.main(["--device", "pty", "--scan-socket", str(tmp_path / "s.sock"), "--lidar-mount", "0.9,0,1.05",
-                    *flags]) == 2
+    assert tb.main(["--device", "pty", "--scan-socket", str(tmp_path / "s.sock"), "--lidar-mount", "0.9,0,1.05"]) == 2
     assert "four finite" in capsys.readouterr().err
     assert tb.main(["--device", "pty", "--scan-socket", str(tmp_path / "s.sock"), "--lidar-mount", "0.9,0,1.05,0",
-                    "--synthetic-permit", *flags]) == 2
+                    "--synthetic-permit"]) == 2
     assert "not combined" in capsys.readouterr().err
 
 
@@ -421,15 +418,44 @@ def test_a_locked_board_is_never_armed(run):
     assert any(str(x.get("stop", "")).startswith("mcu_arm_refused") for x in r.recs)
 
 
-def test_without_the_four_confirmations_teleop_stays_closed(run):
-    r = run(confirmed=ALL[:3])
-    r.cycles(25)
-    r.c.request("lease_request")
-    r.cycles(50)
-    r.c.request("mode_request", to="TELEOP")
-    r.c.request("arm")
-    r.cycles(30)
-    assert r.b.arbiter.mode != "TELEOP" and r.b.host.state.mode == Mode.DISARMED and r.nonzero() == []
+def test_the_cli_starts_on_the_model_with_an_open_recovery_record_warns_and_records_it(mcu_model, tmp_path,  # noqa: F811
+                                                                                       monkeypatch, capsys):
+    """2026-12-07 (lead assignment, operating HIL): no start statement on the command line, an open recovery record in
+    the vehicle's state directory -- the session starts against the model MCU, warns on the terminal, shows it on the
+    console and in the record header, never refuses, and leaves the MCU disarmed at the end. The record is read, not
+    written."""
+    state = tmp_path / "state"
+    state.mkdir()
+    body = {"schema": 1, "status": "open", "generation": "run-7", "recovery_id": "cd" * 16,
+            "opened": {"time_unix": 1.0, "reason": "insert", "unconfirmed": False}, "closed": None, "grant": None}
+    (state / "recovery_record.json").write_text(json.dumps(body))
+    monkeypatch.setenv("FORKLIFT_STATE_DIR", str(state))
+    m = Model(mcu_model)
+    made = []
+    orig = tb.Bridge.__init__
+
+    def init(self, *a, **k):
+        orig(self, *a, **k)
+        made.append(self)
+
+    try:
+        dev = PtyDevice(m.master)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        monkeypatch.setattr(tb.Bridge, "__init__", init)
+        rec = tmp_path / "run.jsonl"
+        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0"])
+        err = capsys.readouterr().err
+        assert code == 0 and "open recovery record" in err and "stays closed" not in err
+        rows = [json.loads(x) for x in rec.read_text().splitlines()]
+        assert rows[0]["start"]["operator_statement"] is None
+        assert rows[0]["start"]["recovery_record"]["status"] == "open"
+        assert rows[-1]["t"] == "footer"
+        b = made[0]
+        assert b.safety == rt.bench_safety() and any("열린 복구 기록" in n for n in b.notes(time.monotonic_ns()))
+        assert b.host.state is not None and b.host.state.mode == Mode.DISARMED
+        assert json.loads((state / "recovery_record.json").read_text()) == body
+    finally:
+        m.close()
 
 
 def test_the_loop_never_catches_up():
@@ -502,8 +528,7 @@ def test_the_cli_exits_armed_and_leaves_the_mcu_disarmed(mcu_model, tmp_path, mo
                 pass
 
         monkeypatch.setattr(tb, "LiveServer", NoServer)
-        code = tb.main(["--device", "pty", "--port", "0", "--record", str(tmp_path / "r.jsonl"),
-                        *[f"--{n.replace('_', '-')}" for n in ALL]])
+        code = tb.main(["--device", "pty", "--port", "0", "--record", str(tmp_path / "r.jsonl")])
         assert code == 0 and seen["ready"]
         b = seen["bridge"]
         assert b.host.state.mode == Mode.DISARMED
@@ -527,8 +552,7 @@ def test_the_cli_runs_against_the_model_records_and_disarms_at_the_end(mcu_model
         monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
         monkeypatch.setattr(tb.Bridge, "__init__", init)
         rec = tmp_path / "run.jsonl"
-        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0",
-                        *[f"--{n.replace('_', '-')}" for n in ALL]])
+        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0"])
         out = capsys.readouterr().out
         assert code == 0 and '"command_cap_mps"' in out and "no_scan" in out
         assert rec.read_text().count("\n") >= 20
@@ -586,17 +610,15 @@ def test_the_record_keeps_every_state_the_host_took_and_the_markers(run):
 def test_the_cli_refuses_an_existing_record_and_markers_without_a_record(tmp_path, capsys):
     rec = tmp_path / "old.jsonl"
     rec.write_text("x\n")
-    flags = [f"--{n.replace('_', '-')}" for n in ALL]
-    assert tb.main(["--device", "pty", "--record", str(rec), *flags]) == 2
+    assert tb.main(["--device", "pty", "--record", str(rec)]) == 2
     assert "exists" in capsys.readouterr().err and rec.read_text() == "x\n"
-    assert tb.main(["--device", "pty", "--markers", *flags]) == 2
+    assert tb.main(["--device", "pty", "--markers"]) == 2
     assert "--markers needs --record" in capsys.readouterr().err
 
 
 def test_a_failed_start_or_ctrl_c_still_closes_the_record_with_its_footer(mcu_model, tmp_path, monkeypatch):  # noqa: F811
     """Codex code review P2-3: from the record's creation on every exit path closes it -- a console that fails to
     start, and Ctrl-C in the loop."""
-    flags = [f"--{n.replace('_', '-')}" for n in ALL]
     m = Model(mcu_model)
     try:
         dev = PtyDevice(m.master)
@@ -612,7 +634,7 @@ def test_a_failed_start_or_ctrl_c_still_closes_the_record_with_its_footer(mcu_mo
         monkeypatch.setattr(tb, "LiveServer", BadServer)
         rec = tmp_path / "fail.jsonl"
         with pytest.raises(OSError):
-            tb.main(["--device", "pty", "--record", str(rec), *flags])
+            tb.main(["--device", "pty", "--record", str(rec)])
         rows = [json.loads(x) for x in rec.read_text().splitlines()]
         assert rows[0]["t"] == "header" and rows[-1]["t"] == "footer"
 
@@ -631,13 +653,13 @@ def test_a_failed_start_or_ctrl_c_still_closes_the_record_with_its_footer(mcu_mo
         monkeypatch.setattr(tb, "LiveServer", NoServer)
         real_run = tb.run
 
-        def run_then_interrupt(bridge, *, duration_s):
+        def run_then_interrupt(bridge, *, duration_s, **kw):
             real_run(bridge, duration_s=0.4)
             raise KeyboardInterrupt
 
         monkeypatch.setattr(tb, "run", run_then_interrupt)
         rec2 = tmp_path / "ctrlc.jsonl"
-        assert tb.main(["--device", "pty", "--record", str(rec2), *flags]) == 0
+        assert tb.main(["--device", "pty", "--record", str(rec2)]) == 0
         rows = [json.loads(x) for x in rec2.read_text().splitlines()]
         assert rows[-1]["t"] == "footer" and any(r.get("t") == "state" for r in rows)
     finally:
@@ -721,8 +743,7 @@ def test_the_config_identity_names_a_profile_by_hash_and_name(tmp_path):
 def test_an_unreadable_profile_stops_before_the_record_exists(tmp_path, capsys):
     """Codex #530 P2: the configuration is identified before the record file is made."""
     rec = tmp_path / "run.jsonl"
-    code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--profile", str(tmp_path / "none.yaml"),
-                    *[f"--{n.replace('_', '-')}" for n in ALL]])
+    code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--profile", str(tmp_path / "none.yaml")])
     assert code == 2 and not rec.exists() and "cannot be read" in capsys.readouterr().err
 
 
@@ -744,8 +765,7 @@ def test_a_configuration_changed_while_starting_is_recorded_and_the_drive_goes_o
 
         monkeypatch.setattr(tb, "config_identity", stale)
         rec = tmp_path / "run.jsonl"
-        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0",
-                        *[f"--{n.replace('_', '-')}" for n in ALL]])
+        code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0"])
         assert code == 0 and "configuration changed" in capsys.readouterr().err
         rows = [json.loads(x) for x in rec.read_text().splitlines()]
         assert rows[0]["t"] == "header" and rows[-1]["t"] == "footer" and not any(r.get("t") == "refused" for r in rows)

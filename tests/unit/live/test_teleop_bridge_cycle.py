@@ -27,7 +27,6 @@ VEH = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
 PARAMS = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", VEH)
 CAP = rt.command_cap_mps(VEH.teleop_speed_limit_mps, PARAMS)
 EPOCH = 5
-ALL = frozenset(rt.CONFIRMATIONS)
 MS = 1_000_000
 # the rate guard's rho (D5 3.11) widened so a rig verifies within a second of anchors; the 0.001 default needs a
 # baseline of tens of seconds (its own tests: test_rate_guard.py)
@@ -123,7 +122,7 @@ def open_floor(curvatures, direction, check):
 
 
 class Rig:
-    def __init__(self, *, confirmed=ALL, safety=None, floor=open_floor, mcu_flags=StateFlag.DRIVERS_READY,
+    def __init__(self, *, safety=None, floor=open_floor, mcu_flags=StateFlag.DRIVERS_READY,
                  rate_rho=None, watch=None, mcu=None, bridge_kw=None, arbiter_kw=None):
         self.now = 50_000 * MS
         tokens = itertools.count(1)
@@ -140,7 +139,7 @@ class Rig:
                                 log=self._log)
         self.kin = RealKinematics(VEH)
         self.port = RealPlantPort(self.host, self.kin)
-        provider = (lambda now: safety) if safety is not None else (lambda now: rt.bench_safety(confirmed))
+        provider = (lambda now: safety) if safety is not None else (lambda now: rt.bench_safety())
         self.bridge = rt.TeleopBridge(link=self.link, host=self.host, port=self.port, kinematics=self.kin,
                                       params=PARAMS, limit_mps=VEH.teleop_speed_limit_mps, floor_permit=floor,
                                       safety_provider=provider,
@@ -299,7 +298,7 @@ def test_auto_is_invalid_and_missions_unsupported():
      "recovery": {"stage": "in_pocket", "grounded": True, "evidence": True, "aligned": True}},
 ])
 def test_the_real_truck_refusals_send_no_nonzero_drive(change):
-    r = Rig(safety={**rt.bench_safety(ALL), **change})
+    r = Rig(safety={**rt.bench_safety(), **change})
     r.grant()
     r.say("mode_request", to="TELEOP")
     r.run(3)
@@ -309,9 +308,11 @@ def test_the_real_truck_refusals_send_no_nonzero_drive(change):
     assert r.nonzero_sent() == []
 
 
-@pytest.mark.parametrize("missing", rt.CONFIRMATIONS)
-def test_a_missing_start_confirmation_sends_no_nonzero_drive(missing):
-    r = Rig(confirmed=ALL - {missing})
+def test_an_unknown_safety_picture_sends_no_nonzero_drive():
+    """The bridge's own picture is never unknown now (no start statement, 2026-12-07); a provider that gives none
+    still keeps teleop closed."""
+    r = Rig()
+    r.bridge.safety_provider = lambda now: None
     r.grant()
     r.say("mode_request", to="TELEOP")
     r.say("arm")
