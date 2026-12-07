@@ -5347,8 +5347,9 @@ class RealLoop:
     @classmethod
     def _motion_hold_key(cls, diag: dict, q_: dict) -> tuple[str, dict]:
         """The ``by_limit`` slot of a held tick: the deciding question's role, its answer's branch and limiting term,
-        the input that set the asked speed (Codex impl r1 P2-2) and the inputs over the allowed speed -- what has to
-        go for the hold to release (Codex impl r2 P2) -- so one cause per slot. Returns (key, inputs)."""
+        the input that set the asked speed (Codex impl r1 P2-2) and the inputs over that question's allowed speed (Codex
+        impl r2 P2; not by itself what must go for a release -- without an output the next question may be another,
+        e.g. the slack's) -- so one cause per slot. Returns (key, inputs)."""
         ans_ = q_.get("answer") or {}
         inputs_ = cls._motion_inputs(diag, q_)
         return (f"{q_.get('role', 'none')}:{ans_.get('branch')}:{ans_.get('limited_by')}:{inputs_['source']}"

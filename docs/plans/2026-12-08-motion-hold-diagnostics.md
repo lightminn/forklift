@@ -131,3 +131,6 @@ the fix with the lead.
 - Codex impl r2 (same thread, 9006cecd): r1 P2-1 and P2-3 resolved; P2-2 left in part -- one source can hide
   whether the bound alone also stays over the allowed speed once the output is gone → the key also carries `over`,
   the inputs above the deciding question's allowed speed (what has to go for the hold to release).
+- Codex impl r3 (same thread, af5f2f50): no new P1/P2. P3: `over` names the inputs over that question's allowed
+  speed, not what must go for a release (without an output the next question may be the slack's) → the docstring
+  says so.
