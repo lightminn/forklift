@@ -376,3 +376,25 @@ def test_first_sample_stamped_scans_are_dropped_before_they_touch_the_period():
     w.permit.poll(w.host)
     assert w.permit.dropped.get("stamp_kind") == 8
     assert w.permit.period_s() == period_before
+
+
+def test_the_console_anchor_follows_a_restart_until_the_first_arm_and_every_history_clear_counts():
+    """Teleop console (c): the survey map placement reads ``anchor``/``anchor_restarts`` against ``restarts``. Before
+    the first arm (``anchor_frozen``) a history restart takes the anchor again (the Jetson check 2026-12-07: a restart
+    at the second STATE); once frozen it stays where it was."""
+    w = World()
+    assert w.permit.anchor is None and w.permit.restarts == 0 and not w.permit.anchor_frozen
+    w.step(5)
+    anchor = w.permit.anchor
+    assert anchor is not None and w.permit.anchor_restarts == 0 and w.permit.restarts == 0
+    w.step(5, speed=0.2)
+    assert w.permit.anchor == anchor  # the anchor stays where the history began
+    w.boot = 2  # an odometry break clears the history: not armed yet, so the anchor goes with it
+    w.step(1, scans=False)
+    assert w.permit.restarts == 1 and w.permit.anchor_restarts == 1
+    assert w.permit.anchor == w.permit.hist[0][1] and w.permit.anchor != anchor
+    retaken = w.permit.anchor
+    w.permit.anchor_frozen = True  # the bridge's first arm
+    w.boot = 3
+    w.step(1, scans=False)
+    assert w.permit.restarts == 2 and w.permit.anchor == retaken and w.permit.anchor_restarts == 1
