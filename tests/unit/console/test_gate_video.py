@@ -27,3 +27,17 @@ def test_the_gate_tests_pass_under_node(name):
 def test_the_video_button_is_disabled_unless_video_is_ready():
     src = (ROOT / "console" / "web" / "js" / "ui.js").read_text(encoding="utf-8")
     assert '$("m-video").disabled = gate.mode !== "video" && !m.teleop.videoReady;' in src
+
+
+def test_keys_held_through_a_video_loss_never_drive_after_the_next_arm():
+    """Codex impl r2 P2-1: the loss asks for every drive and lift input let go once before a nonzero command."""
+    src = (ROOT / "console" / "web" / "js" / "main.js").read_text(encoding="utf-8")
+    assert "m.teleop.needNeutral = true;" in src.split("function videoLostNow")[1].split("\n}")[0]
+    assert "m.teleop.mustDisarm || m.teleop.needNeutral" in src
+
+
+def test_the_vehicles_display_off_ends_the_picture_for_the_session():
+    """Codex impl r2 P2-4: a picture arriving after the vehicle turned the display off is not drawn."""
+    src = (ROOT / "console" / "web" / "js" / "main.js").read_text(encoding="utf-8")
+    assert 'cameraWithdrawn("카메라 표시 꺼짐", true)' in src
+    assert "if (m.cameraOff) return;" in src

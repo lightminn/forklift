@@ -174,8 +174,9 @@ function cameraLeftScreen() {
 // every command, video and direct, and asks for the disarm -- again while an arm stands (a refused disarm, an arm
 // answered late) -- until the operator presses ARM again. A state from before the loss never lifts it.
 // the picture is gone (the vehicle turned the camera display off, or no new picture came): nothing counts as watched
-function cameraWithdrawn(why) {
+function cameraWithdrawn(why, final = false) {
   m.cameraGen = (m.cameraGen ?? 0) + 1; // a decode begun before this is dropped when it ends (Codex impl r1 P2-7)
+  if (final) m.cameraOff = true; // the vehicle's display_off is for the session: no later picture (r2 P2-4)
   m.camera.bitmap?.close?.();
   m.camera = { ...m.camera, bitmap: null };
   frames.hidden();
@@ -184,6 +185,7 @@ function cameraWithdrawn(why) {
 function videoLostNow(why) {
   if (!m.teleop.gate.videoLost()) return;
   m.teleop.mustDisarm = true;
+  m.teleop.needNeutral = true; // keys held through the loss never drive after the next ARM (Codex impl r2 P2-1)
   if (m.session.armed && m.session.hasLease) pageDisarm(why);
   else log(`영상 조종 해제 · ${why}`, "warn");
 }
@@ -303,7 +305,7 @@ m.session.subscribe((msg) => {
     log(`${msg.kind}${msg.reason ? ` · ${msg.reason}` : ""}${msg.phase ? ` · ${msg.phase}` : ""}${msg.status ? ` · ${msg.status}` : ""}`, msg.kind.includes("stop") ? "crit" : "");
     // teleop console (e) design 6: the camera display turned off on the vehicle -- the picture and its frame id go,
     // and video is lost (the vehicle's own age judgement stops the truck either way)
-    if (msg.kind === "display_off" && String(msg.reason ?? "").startsWith("camera_rgb")) cameraWithdrawn("카메라 표시 꺼짐");
+    if (msg.kind === "display_off" && String(msg.reason ?? "").startsWith("camera_rgb")) cameraWithdrawn("카메라 표시 꺼짐", true);
   } else if (msg.t === "ack" && typeof msg.lease_id === "string") {
     try {
       sessionStorage.setItem("console.held_lease", clientId); // a reload right after this reclaims
@@ -435,6 +437,7 @@ function connectMedia() {
     const epoch = m.session.epoch;
     if (head.session_epoch !== epoch) return; // another session's frame
     if (head.t === "camera") {
+      if (m.cameraOff) return; // turned off by the vehicle for this session
       const gen = m.cameraGen ?? 0;
       const bitmap = await createImageBitmap(new Blob([body.slice(0, head.jpeg_bytes ?? body.byteLength)], { type: "image/jpeg" }));
       // decoded: draw only if still the current session, not withdrawn meanwhile and newer than what is shown
@@ -1068,7 +1071,10 @@ function frame(now) {
   inputs.setPad(snap);
   const read = inputs.read();
   // a disarm this page is asking for (a release, hidden, unfocused, an arm after a release): zeros until it lands
-  const r = m.teleop.mustDisarm ? { ...read, active: false, speedRatio: 0, curvatureRatio: 0, liftDir: 0 } : read;
+  // after a video loss: zeros until every drive and lift input is let go once
+  if (m.teleop.needNeutral && !m.teleop.mustDisarm && !read.speedRatio && !read.liftDir) m.teleop.needNeutral = false;
+  const r = m.teleop.mustDisarm || m.teleop.needNeutral
+    ? { ...read, active: false, speedRatio: 0, curvatureRatio: 0, liftDir: 0 } : read;
   m.teleop.lastRead = r;
   m.teleop.videoReady = currentVideoReady();
   if (m.teleop.gate.mode === "video" && !m.teleop.videoReady) videoLostNow("영상 조종 조건이 사라짐");

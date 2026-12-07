@@ -1488,7 +1488,8 @@ class TeleopBridge:
             self._cut_pending(now_ns, "boundary")
             self._made_under = None
         self.video_brake = {"boot": st.boot_id, "arm_gen": st.arm_gen, "faults": int(st.fault_flags),
-                            "until_ns": now_ns + STOPPING_WAIT_NS, "disconnects": self.host.disconnects}
+                            "until_ns": now_ns + STOPPING_WAIT_NS, "disconnects": self.host.disconnects,
+                            "stales": self.host.stales}
         rec["video_brake"] = True
         rec["mcu_stopping"] = True  # the console shows the braking as for any MCU STOPPING
         self.phase, self.bound_gen = HELD, None
@@ -1500,8 +1501,9 @@ class TeleopBridge:
         It ends normally only on a fresh DISARMED of the same generation -- no ARM before that."""
         vb, a = self.video_brake, self.arbiter
         why = None
-        if st is None or not self.host.health(now_ns).fresh or self.host.disconnects != vb["disconnects"]:
-            why = "link"  # a loss between two cycles counts too (Codex impl r1 P2-3)
+        if st is None or not self.host.health(now_ns).fresh or self.host.disconnects != vb["disconnects"] \
+                or self.host.stales != vb["stales"]:
+            why = "link"  # a loss or a STATE gap between two cycles counts too (Codex impl r1 P2-3, r2 P2-2)
         elif st.boot_id != vb["boot"] or st.arm_gen != vb["arm_gen"]:
             why = "generation"
         elif st.mode in (Mode.FAULT, Mode.ESTOP) or int(st.fault_flags) & ~vb["faults"]:
@@ -1941,6 +1943,10 @@ class TeleopBridge:
     def _escape_lost(self, now_ns: int, rec: dict) -> bool:
         """Design 4.3: an operator STOP, a lease loss, a disarm, a generation change or a reconnect ends it at once."""
         a, e = self.arbiter, self.escape
+        if self.video_brake is not None:
+            # the escape's DRIVE ran out on the video deadline: the braking owns the end (Codex impl r2 P2-3)
+            self._escape_end(now_ns, "video", rec, stop=False)
+            return True
         if (self.phase == READY and self.host.ready and a.control_gen == e["control_gen"]
                 and a.arm_gen == e["arm_gen"] and self.host.disconnects == e["disconnects"]):
             return False

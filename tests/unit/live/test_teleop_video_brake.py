@@ -244,3 +244,15 @@ def test_a_reused_sequence_number_far_from_its_cut_is_not_video():
     expire_now(r)
     rec = r.cycle()
     assert r.bridge.video_brake is None and rec.get("video_brake") is None
+
+
+def test_a_state_gap_between_two_cycles_goes_to_stopped():
+    """Codex impl r2 P2-2: the link went stale and recovered between two cycles, the USB still there."""
+    r = video_rig()
+    drive_on_video(r)
+    expire_now(r)
+    r.cycle()
+    assert r.bridge.video_brake is not None
+    r.host.stales += 1
+    rec = r.cycle()
+    assert r.bridge.video_brake is None and r.arbiter.mode == "STOPPED" and rec.get("stop") == "video_brake_link"
