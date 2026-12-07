@@ -1146,6 +1146,8 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
                                 map_id=prep.map_id, rear_offset_m=prep.rear_offset_m, clock=clock,
                                 lift_now=lambda: box["loop"]._measured_lift() if "loop" in box else None,  # noqa: SLF001
                                 lift_homed_now=lambda: _lift_homed(box),
+                                # the pool's fallback reads here only while no mission can drive (2026-12-07 Jetson)
+                                parent_read_ok=lambda: "loop" not in box or box["loop"].outputs_closed,
                                 closers=closers)
     except feed.FeedRefused as err:
         return None, err.reason

@@ -770,3 +770,67 @@ def test_a_pool_closing_during_the_fallback_reads_no_further_frame(monkeypatch):
     with pytest.raises(rp.ReadPoolClosed):
         feed.make_read(mount, pool)(w.frames, spec, "B", None, None)
     assert len(calls) == 1
+
+
+# --- the parent's fallback read only while the outputs are closed (2026-12-07 Jetson, Codex GIL round 1 P2-1) -----
+def test_a_fallback_read_is_refused_while_the_outputs_are_open(monkeypatch):
+    """A window accepted disarmed, the pool lost later while a mission armed: the control loop's process does not
+    read it (its reads stalled the loop's thread); the pool's own reads stay allowed."""
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(2)
+    calls = []
+    real = feed.bd.read_frame
+    monkeypatch.setattr(feed.bd, "read_frame", lambda *a, **kw: calls.append(1) or real(*a, **kw))
+    for pool in (_FakePool(rp.PoolUnavailable("starting"), state="starting"),
+                 _FakePool(rp.PoolUnavailable("stalled"), state="broken", reason="stalled"),
+                 _FakePool(rp.ChildFailed("ValueError"), state="ready")):
+        with pytest.raises(feed.ParentReadRefused, match="outputs_open"):
+            feed.make_read(mount, pool, parent_ok=lambda: False)(w.frames, spec, "B", None, None)
+    assert calls == []
+
+
+def test_outputs_opening_during_a_fallback_read_stop_it_at_the_next_frame(monkeypatch):
+    from forklift_core.live import read_pool as rp
+
+    spec, mount, w = _pool_window(3)
+    pool = _FakePool(rp.ChildFailed("ValueError"), state="ready")
+    state = {"closed": True}
+    real = feed.bd.read_frame
+    calls = []
+
+    def read_then_arm(*a, **kw):
+        calls.append(1)
+        state["closed"] = False  # armed while the first fallback frame is read
+        return real(*a, **kw)
+
+    monkeypatch.setattr(feed.bd, "read_frame", read_then_arm)
+    with pytest.raises(feed.ParentReadRefused):
+        feed.make_read(mount, pool, parent_ok=lambda: state["closed"])(w.frames, spec, "B", None, None)
+    assert len(calls) == 1
+
+
+def test_the_pools_children_still_read_while_the_outputs_are_open():
+    import pickle
+
+    spec, mount, w = _pool_window(2)
+    alone = feed.make_read(mount)(w.frames, spec, "B", None, None)
+
+    class _Ready:
+        state, reason = "ready", None
+
+        def read(self, scenes, spec_, stage, params, through):
+            return [feed.bd.read_frame(s, spec_, stage=stage, b_openings_through=through) for s in scenes]
+
+    got = feed.make_read(mount, _Ready(), parent_ok=lambda: False)(w.frames, spec, "B", None, None)
+    assert [pickle.dumps(r) for r in got] == [pickle.dumps(r) for r in alone]
+
+
+def test_without_a_pool_the_thread_reads_as_before_whatever_the_outputs():
+    """read_workers=0 is the explicit old path: unchanged."""
+    import pickle
+
+    spec, mount, w = _pool_window(2)
+    alone = feed.make_read(mount)(w.frames, spec, "B", None, None)
+    got = feed.make_read(mount, None, parent_ok=lambda: False)(w.frames, spec, "B", None, None)
+    assert [pickle.dumps(r) for r in got] == [pickle.dumps(r) for r in alone]

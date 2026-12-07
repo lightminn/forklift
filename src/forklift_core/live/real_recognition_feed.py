@@ -193,7 +193,12 @@ class Reads(list):
     warnings: dict = {}
 
 
-def make_read(mount: Mount, pool=None):
+class ParentReadRefused(RuntimeError):
+    """The pool could not read the window and the outputs were open: the control loop's process does not read it
+    (2026-12-07 Jetson: a read there stalled the loop's thread; Codex GIL round 1 P2-1)."""
+
+
+def make_read(mount: Mount, pool=None, parent_ok=None):
     """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
     these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1).
 
@@ -201,7 +206,9 @@ def make_read(mount: Mount, pool=None):
     when a scene cannot be made, the pool is not ready or has given up, or a child's read raised, the window is read
     here frame by frame exactly as without it (scene, read, scene, read, ...: the same reads, the same first
     exception -- Codex impl round 1 P2-1) and ``warnings["read_pool"]`` says why. A pool closing ends the read
-    (``ReadPoolClosed``)."""
+    (``ReadPoolClosed``). With ``parent_ok`` that fallback reads each frame only while ``parent_ok()`` holds (the
+    outputs closed): otherwise the window ends with ``ParentReadRefused`` -- the loop's own thread is not slowed by
+    a read while a mission may drive. Without a pool (``read_workers=0``) the thread reads as before."""
     from forklift_core.live import read_pool as rp
 
     def merge(warn, w):
@@ -211,6 +218,10 @@ def make_read(mount: Mount, pool=None):
     def closed():
         if pool is not None and pool.state == "closed":
             raise rp.ReadPoolClosed()  # between frames too: a closing session reads nothing more (impl r3 P2-1)
+
+    def parent_allowed(why):
+        if parent_ok is not None and not parent_ok():
+            raise ParentReadRefused(f"outputs_open:{why}")
 
     def unavailable_why():
         state = pool.state
@@ -227,6 +238,8 @@ def make_read(mount: Mount, pool=None):
             out = []
             for f in frames:
                 closed()
+                if pool is not None:
+                    parent_allowed(why)
                 scene, w = scene_from_frame(f, mount)
                 merge(warn, w)
                 out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
@@ -255,6 +268,7 @@ def make_read(mount: Mount, pool=None):
                 out = []
                 for scene in scenes:
                     closed()
+                    parent_allowed(why)
                     out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
                 if pending is not None:
                     raise pending
@@ -423,11 +437,14 @@ def nominal_fork_fit(spec):
 
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
                 check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
-                worker=None, closers: list | None = None, read_workers: int | None = None) -> Feed:
+                worker=None, closers: list | None = None, read_workers: int | None = None,
+                parent_read_ok=None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
     given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's). Its frame reads
     run on ``read_workers`` child processes (``read_pool``; default ``read_pool.WORKERS``, 0 = in the worker's own
-    thread), started now in the background and closed ahead of the worker."""
+    thread), started now in the background and closed ahead of the worker. ``parent_read_ok``: when the pool
+    cannot read a window, whether this process may (``make_read``'s ``parent_ok``; the run gives the outputs
+    closed)."""
     from forklift_core.live import recognition_worker as rw
     from forklift_core.live.real_recognition import Setup
 
@@ -445,7 +462,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         n_workers = rp.WORKERS if read_workers is None else int(read_workers)
         pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None  # start() never raises
         try:
-            worker = rw.Worker(read=make_read(mount, pool))
+            worker = rw.Worker(read=make_read(mount, pool, parent_ok=parent_read_ok))
         except BaseException:
             if pool is not None:
                 pool.close()
