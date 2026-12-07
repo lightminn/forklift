@@ -203,6 +203,8 @@ def test_the_last_scans_of_a_call_reach_the_layer_and_slam(frames):
     clock.ns = burst[-1][0]
     out = src.scans(clock.ns)
     assert len(out) == rs.SCANS_PER_CALL and src.counts["cut"] == len(burst) - rs.SCANS_PER_CALL
+    # C14: the cut frames are not counted as delivered by their image and format
+    assert sum(v for k, v in src.counts.items() if k.startswith("taken_source:")) == src.counts["delivered"]
     want = [decode_frame(data)[0]["scan_id"] for _recv, data in burst][-rs.SCANS_PER_CALL:]
     assert [src._pending[id(layer)].scan_id for layer in out] == want  # noqa: SLF001 -- the layer's four
     for layer in out:
@@ -1108,3 +1110,22 @@ def test_make_real_sources_builds_the_recognition_feed_on_the_owners_ring(tmp_pa
             tx.close()
     finally:
         srv.close()
+
+
+def test_each_frame_the_layer_took_is_counted_by_the_image_and_range_format_that_ran(frames):
+    """C14 (docs/plans/2026-12-07-c14-jetson-load-check.md): the end row's scan_counts say which image ran and which
+    range format it gave, from the frames themselves."""
+    from forklift_core.sensors.lidar_cfg import TAKEN_SOURCE
+
+    tx, rx = pair()
+    clock = Clock()
+    src = source(rx, clock)
+    delivered = 0
+    for recv, data in frames:
+        tx.send(data)
+        clock.ns = recv
+        delivered += len(src.scans(recv))
+    taken = {k: v for k, v in src.counts.items() if k.startswith(TAKEN_SOURCE)}
+    f = mr.FACTS
+    assert list(taken) == [f"{TAKEN_SOURCE}{f['image_id']}|{f['ans_type']}|{f.get('ranges') or 'none'}"], taken
+    assert sum(taken.values()) == src.counts["delivered"] == delivered > 0  # what reached the layer, not the cut

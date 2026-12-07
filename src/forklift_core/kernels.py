@@ -15,12 +15,22 @@ from __future__ import annotations
 
 import importlib.util
 import os
+from pathlib import Path
 
 MODES = ("reference", "numpy", "numba")
 
 
+_PKG = Path(__file__).resolve().parent
+# the modules whose kernels numba compiles with cache=True (their cache files sit in each one's __pycache__)
+NUMBA_MODULES = ("control/permission_numba.py", "control/shadow_numba.py", "perception/grid_numba.py")
+
+
+def find_numba() -> bool:
+    return importlib.util.find_spec("numba") is not None
+
+
 def _fastest() -> str:
-    return "numba" if importlib.util.find_spec("numba") is not None else "numpy"
+    return "numba" if find_numba() else "numpy"
 
 
 def _resolve(name: str) -> str:
@@ -53,6 +63,39 @@ def prefer_fast() -> str:
     if _ASKED == "auto":
         set_mode(_fastest())
     return _mode
+
+
+def prefer_compiled() -> str:
+    """numba when installed, unless FORKLIFT_KERNELS names one; otherwise the mode stays as it is. The teleop
+    bridge's choice (2026-12-07): on its permit path the numpy kernels are no faster than the reference (a bundle
+    of two arcs both ways 63 ms against 54 ms on a laptop, numba 4.3 ms)."""
+    if _ASKED == "auto" and _fastest() == "numba":
+        set_mode("numba")
+    return _mode
+
+
+def cache_state() -> dict:
+    """The compiled modules' on-disk numba cache before a warm-up: per module an index file (``*.nbi``) in its
+    ``__pycache__``, and whether one is newer than its source. numba drops an entry whose source file's time or size
+    changed -- a deploy that writes the tree again (git archive gives every file the commit's time) means a full
+    compile at the next warm-up; the same commit written again keeps the cache when ``__pycache__`` is left."""
+    with_index = fresh = 0
+    writable = True
+    for rel in NUMBA_MODULES:
+        src = _PKG / rel
+        cache = src.parent / "__pycache__"
+        writable = writable and os.access(cache if cache.exists() else src.parent, os.W_OK)
+        try:
+            src_t = src.stat().st_mtime
+        except OSError:
+            continue
+        try:
+            idx_t = [i.stat().st_mtime for i in cache.glob(f"{src.stem}.*.nbi")] if cache.exists() else []
+        except OSError:  # an index removed between the listing and its time: this module's cache is not known
+            continue
+        with_index += bool(idx_t)
+        fresh += any(t >= src_t for t in idx_t)
+    return {"modules": len(NUMBA_MODULES), "with_index": with_index, "fresh": fresh, "writable": writable}
 
 
 def warm_up() -> float:
@@ -92,4 +135,5 @@ def warm_up() -> float:
     return time.perf_counter() - start
 
 
-__all__ = ["MODES", "mode", "prefer_fast", "set_mode", "warm_up"]
+__all__ = ["MODES", "NUMBA_MODULES", "cache_state", "find_numba", "mode", "prefer_compiled", "prefer_fast",
+           "set_mode", "warm_up"]
