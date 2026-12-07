@@ -17,6 +17,7 @@ run applies whatever the ``start_pose`` bypass says."""
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 
 PLACE_TOL_M = 0.10
 PLACE_TOL_RAD = math.radians(5.0)
@@ -34,14 +35,21 @@ def _gap(a, b) -> tuple:
     return d, yaw
 
 
+def placement_check(pallet_pose, check_pose) -> tuple:
+    """(reason or None, figures): ``case_a:placement`` when the registered pallet is off the approved placement, with
+    ``{d_m, yaw_deg, tol_m, tol_deg}``; ``case_a:placement_unset`` (no figures) when either pose is missing. Refusal
+    bundle 2 (plan 1.3): the placement is warned, the unset one stays refused -- the caller decides."""
+    if pallet_pose is None or check_pose is None:
+        return "case_a:placement_unset", {}
+    d, yaw = _gap(pallet_pose, check_pose)
+    fig = {"d_m": float(d), "yaw_deg": float(math.degrees(yaw)), "tol_m": float(PLACE_TOL_M),
+           "tol_deg": float(math.degrees(PLACE_TOL_RAD))}
+    return ("case_a:placement" if d > PLACE_TOL_M or yaw > PLACE_TOL_RAD else None), fig
+
+
 def placement_refusal(pallet_pose, check_pose) -> str | None:
     """``case_a:placement`` when the registered pallet is off the approved placement (or either is missing)."""
-    if pallet_pose is None or check_pose is None:
-        return "case_a:placement_unset"
-    d, yaw = _gap(pallet_pose, check_pose)
-    if d > PLACE_TOL_M or yaw > PLACE_TOL_RAD:
-        return "case_a:placement"
-    return None
+    return placement_check(pallet_pose, check_pose)[0]
 
 
 def corridor(start_rear, check_pallet_pose, inserted_offset_m: float) -> tuple:
@@ -59,6 +67,63 @@ def _off_segment(p, a, b) -> float:
     n2 = vx * vx + vy * vy
     s = 0.0 if n2 == 0.0 else max(0.0, min(1.0, ((p[0] - ax) * vx + (p[1] - ay) * vy) / n2))
     return math.hypot(p[0] - (ax + s * vx), p[1] - (ay + s * vy))
+
+
+@dataclass
+class PathCheck:
+    """``path_check``'s answer: the structural refusals (kept), the warnings (refusal bundle 2) and the figures."""
+    refusals: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    figures: dict = field(default_factory=dict)
+
+
+def _piece_lengths(poses) -> list:
+    """The planar length of each sample-to-sample piece: ``out[i]`` is ``i-1 -> i`` (``out[0]`` is 0)."""
+    out = [0.0]
+    for a, b in zip(poses[:-1], poses[1:]):
+        out.append(math.hypot(float(b[0]) - float(a[0]), float(b[1]) - float(a[1])))
+    return out
+
+
+def path_check(plan, segment, *, d5_lead_m: float) -> PathCheck:
+    """Every driven stage read to its end (refusal bundle 2, plan 1.3; Codex plan round 1 P2-2: a warning never hides
+    a later refusal).
+
+    Refusals (structural): ``case_a:<stage>_missing``; ``case_a:insert_reverse`` (the insert is planned forward and
+    the cargo record and recovery assume it); ``case_a:approach_reverse_in_d5_lead`` -- a reverse piece whose end
+    sample lies within ``d5_lead_m`` (equal included) of the approach's end, measured as the sum of the
+    sample-to-sample planar lengths (the tracker's ``remaining_to_goal_m``), because the first-frame stand and the D5
+    exemption open on that remaining length whether or not the last reverse is done (``core._known_first_frame``).
+
+    Warnings: ``case_a:<stage>_outside_corridor`` and ``case_a:approach_reverse``. ``directions[i]`` is the
+    direction of the piece ``i-1 -> i`` (``directions[0]`` a copy, never counted). Figures: ``max_off_m`` and its
+    ``stage``, ``half_m``, ``reverse_m`` (the approach's reverse pieces summed)."""
+    out = PathCheck(figures={"max_off_m": 0.0, "stage": None, "half_m": float(CORRIDOR_HALF_M), "reverse_m": 0.0})
+    for name in DRIVEN_STAGES:
+        stage = getattr(plan, name, None)
+        poses = getattr(stage, "poses", None)
+        if stage is None or poses is None or len(poses) == 0:
+            out.refusals.append(f"case_a:{name}_missing")
+            continue
+        dirs = getattr(stage, "directions", None)
+        pieces = _piece_lengths(poses)
+        rev = [] if dirs is None else [i for i in range(1, min(len(dirs), len(poses))) if int(dirs[i]) < 0]
+        worst = max(_off_segment((float(p[0]), float(p[1])), *segment) for p in poses)
+        if worst > out.figures["max_off_m"]:
+            out.figures["max_off_m"], out.figures["stage"] = float(worst), name
+        if worst > CORRIDOR_HALF_M + 1e-9:
+            out.warnings.append(f"case_a:{name}_outside_corridor")
+        if rev and name == "insert":
+            out.refusals.append("case_a:insert_reverse")
+        elif rev:
+            out.figures["reverse_m"] = float(sum(pieces[i] for i in rev))
+            out.warnings.append("case_a:approach_reverse")
+            tail = [0.0] * len(poses)  # the sample-to-sample length from sample i to the stage's end
+            for i in range(len(poses) - 2, -1, -1):
+                tail[i] = tail[i + 1] + pieces[i + 1]
+            if any(tail[i] <= float(d5_lead_m) + 1e-9 for i in rev):
+                out.refusals.append("case_a:approach_reverse_in_d5_lead")
+    return out
 
 
 def path_refusal(plan, segment) -> str | None:
@@ -103,5 +168,6 @@ def remaining_s(deadline_ns, now_ns: int) -> float:
 
 
 __all__ = ["ANSWER_S", "CORRIDOR_HALF_M", "DRIVEN_STAGES", "FULL_TRANSPORT_ANSWERS", "FULL_TRANSPORT_LEGS",
-           "INSERT_TIME_MIN_S", "LEG_TIME_FACTOR", "MISSION_TIME_BUDGET_S", "PLACE_TOL_M", "PLACE_TOL_RAD", "corridor",
-           "full_transport_budget_s", "path_refusal", "placement_refusal", "remaining_s"]
+           "INSERT_TIME_MIN_S", "LEG_TIME_FACTOR", "MISSION_TIME_BUDGET_S", "PLACE_TOL_M", "PLACE_TOL_RAD", "PathCheck",
+           "corridor", "full_transport_budget_s", "path_check", "path_refusal", "placement_check", "placement_refusal",
+           "remaining_s"]
