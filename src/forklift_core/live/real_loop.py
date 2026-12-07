@@ -4622,9 +4622,10 @@ class RealLoop:
                 ns_ = int(self.clock())
                 if self.channels.emergency_serial == self.serial and self._lease_valid(ns_):
                     why_ = self._stale_end_latch(now_ns)
-                    # compared again after the checks, as send_boundary does (round 6 P2): an event or a lease run
-                    # out while they ran is taken first
-                    if self.channels.emergency_serial == self.serial and self._lease_valid(int(self.clock())):
+                    # compared again after the checks, as send_boundary does (round 6 P2): an event, a lease run out,
+                    # the run's stop flag or its deadline reached while they ran is taken first (round 8 P2)
+                    if (self.channels.emergency_serial == self.serial and self._lease_valid(int(self.clock()))
+                            and not self._run_ending(int(self.clock()))):
                         decided_ = True
                         self._stale_wait_drop(now_ns, "deadline")
                         if why_ is None:
@@ -5331,6 +5332,15 @@ class RealLoop:
             return "run_deadline"
         why = self._ready(ns, "drive")
         return why if why is not None and ra.latches(why) else None
+
+    def _run_ending(self, ns: int) -> bool:
+        """The operating run's own end at ``ns`` -- its stop flag (a signal) or its deadline -- as the send gate reads
+        them; the run's stop_reason names that end, not the SLAM timeout."""
+        if not self.operating:
+            return False
+        if self.run_deadline_ns is not None and ns >= int(self.run_deadline_ns):
+            return True
+        return bool(self.run_stopping is not None and self.run_stopping())
 
     def _stale_wait_read(self, now_ns: int, t: float, timed_out: bool) -> bool:
         """After this tick's replies: whether the control pose is read closed. Past the deadline it stays closed (the

@@ -427,3 +427,22 @@ def test_the_decision_reads_the_imu_first_and_judges_on_the_clock_after_it():
     r.loop.host.health = plain
     assert r.loop._stale_end_latch(r.now) is None and judged == [r.now + 5 * MS]  # noqa: SLF001
     r.tick_cost_ns = 0
+
+
+# --- Codex impl round 8 ----------------------------------------------------------------------------------------------
+def test_the_runs_own_end_reached_during_the_final_checks_defers_the_slam_timeout():
+    """P2: the run's stop flag or deadline reached while the checks ran -- stop_reason names that end."""
+    r = driving()
+    w = silence(r)
+    _to_expiry(r, w)
+    loop = r.loop
+    plain = loop._stale_end_latch  # noqa: SLF001
+    loop.operating, loop.run_deadline_ns = True, None
+    flag = []
+    loop.run_stopping = lambda: bool(flag)
+    loop._stale_end_latch = lambda *a: (flag.append(1), plain(*a))[1]  # noqa: SLF001 -- a signal during the checks
+    assert loop._run_ending(r.now) is False  # noqa: SLF001
+    loop._control_and_output(r.now + r.step_ns, loop._t(r.now + r.step_ns), r.loop.records[-1])  # noqa: SLF001
+    assert loop.fatal_source is None and loop._stale_wait is not None  # noqa: SLF001
+    loop.run_deadline_ns = r.now
+    assert loop._run_ending(r.now) is True  # noqa: SLF001
