@@ -24,6 +24,7 @@ from pathlib import Path
 
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
+from websockets.datastructures import Headers
 from websockets.http11 import Request, Response
 
 from console import wire
@@ -39,6 +40,7 @@ class MediaStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._items: dict = {}
+        self._static: dict = {}
 
     def put(self, kind: str, seq: int, item: dict) -> None:
         with self._lock:
@@ -52,6 +54,16 @@ class MediaStore:
         """No current item of this kind: nothing is sent for it (a resubscribe gets nothing old)."""
         with self._lock:
             self._items.pop(kind, None)
+
+    # teleop console (c): one-shot HTTP objects (the survey map PNG), served at their path by GET and never on the
+    # media WebSocket; written once by a loader thread, read by the server's request hook
+    def put_static(self, path: str, content_type: str, body: bytes) -> None:
+        with self._lock:
+            self._static = {**self._static, str(path): (str(content_type), bytes(body))}
+
+    def get_static(self, path: str):
+        with self._lock:
+            return self._static.get(path)
 
 
 def media_head(content: dict, now_ns: int | None = None) -> dict:
@@ -105,6 +117,11 @@ class LiveHandle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
             # spelled (Codex U3e-1 design round 2 P1-2, implementation round 1 P2-3)
             if request.headers.get("Origin") not in self.allowed_origins:
                 return connection.respond(403, "origin not allowed\n")
+        static = self.store.get_static(request.path.split("?", 1)[0])
+        if static is not None:
+            ctype, body = static
+            return Response(200, "OK", Headers([("Content-Type", ctype), ("Content-Length", str(len(body))),
+                                                ("Cache-Control", "no-store")]), body)
         if self.web_root is None:
             return None
         return wire.static_response(connection, request, self.web_root)

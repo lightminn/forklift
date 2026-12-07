@@ -376,3 +376,17 @@ def test_first_sample_stamped_scans_are_dropped_before_they_touch_the_period():
     w.permit.poll(w.host)
     assert w.permit.dropped.get("stamp_kind") == 8
     assert w.permit.period_s() == period_before
+
+
+def test_the_console_anchor_is_the_first_history_pose_and_every_history_clear_counts():
+    """Teleop console (c): the survey map placement reads ``anchor``/``anchor_restarts`` against ``restarts``."""
+    w = World()
+    assert w.permit.anchor is None and w.permit.restarts == 0
+    w.step(5)
+    anchor = w.permit.anchor
+    assert anchor is not None and w.permit.anchor_restarts == 0 and w.permit.restarts == 0
+    w.step(5, speed=0.2)
+    assert w.permit.anchor == anchor  # the anchor stays where the history began
+    w.boot = 2  # an odometry break clears the history
+    w.step(1, scans=False)
+    assert w.permit.restarts == 1 and w.permit.anchor == anchor and w.permit.anchor_restarts == 0

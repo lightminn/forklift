@@ -1,0 +1,88 @@
+// The teleop console's survey map background (teleop console (c), docs/plans/2026-12-07-teleop-console-site-map.md).
+//
+// The vehicle declares the map in its state (`site_map`: map_id, url, frame "map", origin_m, resolution_m, width,
+// height, label) only while it is attached, and says which view the pose is drawn in (`view`: frame, source, gen).
+// The page fetches the PNG once per map_id over HTTP and decodes it off the frame loop; the map is drawn under the
+// scan and the truck only in the map view. Scan and grid items carry the `view_gen` they were placed under: one of
+// another view is not drawn (a scan placed in odom never lands on the map, nor one placed on the map on the odom grid).
+
+// An item placed under the state's view (or a vehicle that sends no view, as the simulation).
+export function viewGenMatches(itemGen, view) {
+  return view == null || itemGen == null || itemGen === view.gen;
+}
+
+// The declaration as a grid-like object for the map's bounds (worldBounds, contentBounds read head only).
+export function siteGridLike(decl) {
+  if (!decl) return null;
+  return { head: { origin_m: decl.origin_m, width: decl.width, height: decl.height, resolution_m: decl.resolution_m } };
+}
+
+// What to draw now: the fetched map when the state still declares it and the pose is in the map view.
+export function siteMapToDraw(state, site, off) {
+  if (off || !site?.bitmap || !state?.site_map) return null;
+  if (state.site_map.map_id !== site.mapId || state.view?.frame !== "map" || state.pose?.frame !== "map") return null;
+  return { decl: state.site_map, bitmap: site.bitmap };
+}
+
+// One fetch per map_id; `fetchBitmap(url)` resolves to an ImageBitmap-like object. A failure turns off only the site
+// map (`onOff(reason)`), never the frame loop or the other displays.
+export class SiteMapFetcher {
+  constructor(fetchBitmap, onOff) {
+    this.fetchBitmap = fetchBitmap;
+    this.onOff = onOff;
+    this.site = null; // {mapId, bitmap}
+    this.pending = null; // the map_id being fetched
+    this.off = null;
+    this.token = 0;
+  }
+
+  onState(state) {
+    const decl = state?.site_map;
+    if (this.off || !decl || decl.map_id === this.site?.mapId || decl.map_id === this.pending) return null;
+    const mapId = decl.map_id;
+    const token = this.token; // a fetch of an earlier session answers into nothing
+    this.pending = mapId;
+    return Promise.resolve()
+      .then(() => this.fetchBitmap(decl.url))
+      .then((bitmap) => {
+        if (token !== this.token || this.pending !== mapId) {
+          bitmap?.close?.();
+          return;
+        }
+        this.site?.bitmap?.close?.();
+        this.site = { mapId, bitmap };
+        this.pending = null;
+      })
+      .catch((error) => {
+        if (token !== this.token) return;
+        this.pending = null;
+        this.turnOff(`불러오기 실패: ${String(error?.message ?? error)}`);
+      });
+  }
+
+  turnOff(reason) {
+    if (this.off) return;
+    this.off = reason;
+    this.site?.bitmap?.close?.();
+    this.site = null;
+    this.onOff(reason);
+  }
+
+  reset() {
+    this.token += 1;
+    this.site?.bitmap?.close?.();
+    this.site = null;
+    this.pending = null;
+    this.off = null;
+  }
+}
+
+// The browser's fetch: the PNG over HTTP, decoded with createImageBitmap (off the frame loop).
+export async function fetchSiteBitmap(url) {
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return createImageBitmap(await res.blob());
+}
+
+// The pose label's source words.
+export const VIEW_SOURCE_TEXT = { start_odometry: "출발점 기준 주행거리", slam: "SLAM", odom: "국소" };

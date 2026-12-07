@@ -10,6 +10,7 @@ import { bindHold } from "./hold.js";
 import { offRequest, releasedField } from "./parts.js";
 import { drawMap, palletAt } from "./map.js";
 import { safeCall } from "./gridimage.js";
+import { fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createMapView, panBy, zoomAt, zoomPercent } from "./mapview.js";
 import { decodeScan, parseFrame } from "./media.js";
 import { API, createSession } from "./protocol.js";
@@ -111,7 +112,14 @@ const m = {
   gridWithdrawn: null, // the reason of a withdrawn grid
   standby: null, // the standby's own answer (contract 6), beside its note
   grid: null,
-  scan: null, // {frame, points, at, approx}
+  scan: null, // {frame, points, at, approx, viewGen}
+  // teleop console (c): the survey map fetched once per map_id; its own off switch (not mapOff)
+  siteFetch: new SiteMapFetcher(fetchSiteBitmap, (reason) => {
+    m.siteMapOff = reason;
+    log(`현장 지도 표시 꺼짐: ${reason} — 국소 지도와 조종은 그대로`, "warn");
+  }),
+  siteMapOff: null,
+  lastViewGen: null,
   mediaEpoch: null,
   frameNote: null,
   chassis: null,
@@ -227,6 +235,9 @@ m.session.subscribe((msg) => {
       m.grid = null;
       m.scan = null;
       m.gridWithdrawn = null;
+      m.siteFetch.reset(); // a new session declares its own map (or none)
+      m.siteMapOff = null;
+      m.lastViewGen = null;
       m.mediaEpoch = msg.session_epoch;
       m.cache.targetsRev = null; // the same revision number in a new session is a new list
       $("pallet-list").innerHTML = "";
@@ -292,6 +303,7 @@ m.session.subscribe((msg) => {
     }
   } else if (msg.t === "state") {
     m.stateAt = performance.now();
+    m.siteFetch.onState(msg); // teleop console (c): fetches a newly declared survey map once, off the frame loop
     m.queue.onState(msg); // mission queue plan D3, D4: silence, anomalies, the lease, last_result
     healthTick(); // status panel plan D3: also on each state (a background tab slows the timers, not the socket)
     const asked = disarmAsked(m.askedDisarm, m.prevState, performance.now());
@@ -427,7 +439,7 @@ function connectMedia() {
       // age from the vehicle's own count: a scan resent on resubscribe is not fresh
       const at = performance.now() - (Number.isFinite(head.age_s) ? head.age_s * 1000 : 0);
       m.scan = { frame: head.frame ?? null, points: decodeScan(head, body), at, approx: head.pose_at === "latest",
-                 receivedAt: performance.now() };
+                 receivedAt: performance.now(), viewGen: head.view_gen ?? null };
     } else if (head.t === "grid") {
       m.grid = head.withdrawn ? null : { head, cells: new Uint8Array(body) }; // withdrawn: drop the old map
       m.gridWithdrawn = head.withdrawn ? String(head.reason ?? "사유 없음") : null;
@@ -1075,9 +1087,17 @@ function frame(now) {
   }
   showSendGap(now);
   updateCoverWarning();
-  const agree = frameAgreement({ gridFrame: m.grid?.head.frame ?? null, poseFrame: st?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
+  // teleop console (c): only items placed under the state's view are drawn; a new view refits the map once
+  const grid = m.grid && viewGenMatches(m.grid.head.view_gen ?? null, st?.view) ? m.grid : null;
+  if (st?.view && st.view.gen !== m.lastViewGen) {
+    if (m.lastViewGen !== null) m.view.fitted = false;
+    m.lastViewGen = st.view.gen;
+  }
+  const siteMap = siteMapToDraw(st, m.siteFetch.site, m.siteMapOff);
+  const agree = frameAgreement({ gridFrame: grid?.head.frame ?? null, poseFrame: st?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
   m.frameNote = agree.note;
-  const scanOk = agree.scan && scanDrawable(m.scan ? { ageS: (now - m.scan.at) / 1000 } : null);
+  const scanOk = agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
+    && scanDrawable(m.scan ? { ageS: (now - m.scan.at) / 1000 } : null);
   // B-P2c: the candidate a first click armed (drawn filled, its button says once more) until sent or timed out
   const armedKey = m.confirm.armed?.key;
   m.armedCandidate = armedKey?.kind === "relocalize_pick" && m.confirm.pending(armedKey, performance.now())
@@ -1086,7 +1106,9 @@ function frame(now) {
   const drawn = m.mapOff ? null : safeCall(() => drawMap(
     $("map"),
     {
-      grid: m.grid,
+      grid,
+      siteMap,
+      onSiteMapError: (reason) => m.siteFetch.turnOff(`그리기 실패: ${reason}`),
       scanPoints: scanOk ? m.scan.points : [],
       scanApprox: Boolean(m.scan?.approx),
       state: st && !agree.pose ? { ...st, pose: null } : st,
@@ -1135,6 +1157,7 @@ function healthTick() {
     monitor: stopIsRefused(m.linkWelcome), hasLease: m.session.hasLease, clientId, state: m.session.state, stateAt: m.stateAt,
     cameraAt: m.camera.lastAt, scanAt: m.scan?.at ?? null, scanReceivedAt: m.scan?.receivedAt ?? null,
     grid: { present: Boolean(m.grid), withdrawnReason: m.gridWithdrawn }, standby: m.standby,
+    siteMap: { shown: Boolean(m.siteFetch.site), off: m.siteMapOff },
     queue: { run: q.run, stopReason: q.stopReason, items: q.items.length, blocked: q.lastPickBlocked },
     bench: m.bench.visible ? { stateAt: m.bench.stateAt } : null,
   });
