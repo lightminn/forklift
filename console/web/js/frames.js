@@ -30,6 +30,12 @@ export function createFrameTracker({ raf, visible = () => true }) {
         if (gen === generation && sessionEpoch === epoch && visible()) displayed = frameId;
       });
     },
+    // the camera left the screen or was withdrawn (teleop console (e) design 6): nothing counts as displayed until a
+    // frame is drawn while it is on screen again; a callback scheduled before this never restores the old one
+    hidden() {
+      generation += 1;
+      displayed = null;
+    },
     get displayedFrameId() {
       return displayed;
     },

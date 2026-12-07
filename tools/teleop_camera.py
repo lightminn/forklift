@@ -36,7 +36,12 @@ class CameraDisplay:
         self.store, self.epoch, self.loss_probe = store, int(epoch), loss_probe
         self._slot: tuple | None = None  # (t1_ns, pixels, frame number, device ms): replaced whole by the tap
         self.off: str | None = None
-        self.counts = {"put": 0, "stale": 0, "dropped": 0}
+        self.counts = {"put": 0, "stale": 0, "dropped": 0, "registered": 0}
+        # teleop console (e) design 1: ``gated`` (set by the bridge that ticks this display) -- the worker puts only
+        # a frame the control cycle registered with the arbiter first (``tick``), under that frame's id
+        self.gated = False
+        self._released: tuple | None = None  # (frame id, slot tuple): replaced whole by the control thread
+        self._ticked_t1: int | None = None
         self._events: queue.SimpleQueue = queue.SimpleQueue()
         self._last_t1: int | None = None
         self._last_dev: tuple | None = None  # (frame number, device ms) of the last frame read
@@ -46,11 +51,30 @@ class CameraDisplay:
         self._thread: threading.Thread | None = None
 
     # ---------------------------------------------------------------- the SDK's colour thread
-    def tap(self, t1_ns: int, pixels, n=None, ts_ms=None) -> None:
+    def tap(self, t1_ns: int, pixels, n=None, ts_ms=None, dom=None) -> None:
         """The owner's colour callback: the slot replaced (the latest wins), nothing else."""
         self._slot = (int(t1_ns), pixels, n, ts_ms)
 
     # ---------------------------------------------------------------- the control thread
+    def tick(self, arbiter) -> None:
+        """Teleop console (e) design 1: at the cycle's start, at most one new frame from the slot gets the next id
+        (increasing within the session), is registered with the arbiter at its callback entry time (the bridge's
+        monotonic clock, never the device's) and only then released to the worker. Never raises into the cycle: a
+        failure turns this display off."""
+        if self.off is not None:
+            return
+        try:
+            got = self._slot
+            if got is None or got[0] == self._ticked_t1:
+                return
+            self._ticked_t1 = got[0]
+            self._seq += 1
+            arbiter.register_frame(self._seq, got[0] / 1e9)
+            self.counts["registered"] += 1
+            self._released = (self._seq, got)
+        except Exception as exc:  # noqa: BLE001 -- display only: this display off, never the drive
+            self._turn_off(f"{type(exc).__name__}: {exc}")
+
     def take_events(self) -> list:
         out = []
         while True:
@@ -86,7 +110,13 @@ class CameraDisplay:
             self._turn_off(f"{type(exc).__name__}: {exc}")
 
     def _process(self, now_ns: int) -> None:
-        got = self._slot
+        fid = None
+        if self.gated:
+            rel = self._released
+            got = None if rel is None else rel[1]
+            fid = None if rel is None else rel[0]
+        else:
+            got = self._slot
         if got is not None and got[0] != self._last_t1:
             t1, pixels, n, ts_ms = got
             self._last_t1 = t1
@@ -100,24 +130,26 @@ class CameraDisplay:
             if now_ns - t1 > FRAME_STALE_S * 1e9:
                 self.counts["stale"] += 1
             else:
-                self._put(t1, pixels, now_ns)
+                self._put(t1, pixels, now_ns, fid)
         if self._shown and (self._last_t1 is None or now_ns - self._last_t1 > SHOWN_STALE_S * 1e9):
             self.store.drop(NAME)
             self._shown = False
             self.counts["dropped"] += 1
 
-    def _put(self, t1: int, pixels, now_ns: int) -> None:
+    def _put(self, t1: int, pixels, now_ns: int, fid: int | None = None) -> None:
         rgb = np.asarray(pixels)
         if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
             raise ValueError(f"colour frame is not rgb8: shape {rgb.shape}, {rgb.dtype}")
         jpeg = encode_jpeg(np.ascontiguousarray(rgb))
-        self._seq += 1
+        if fid is None:  # ungated (b's own numbering); gated, the id the cycle registered
+            self._seq += 1
+            fid = self._seq
         h, w = rgb.shape[:2]
-        head = {"t": "camera", "session_epoch": self.epoch, "frame_id": self._seq, "acquired_mono_ns": t1,
+        head = {"t": "camera", "session_epoch": self.epoch, "frame_id": fid, "acquired_mono_ns": t1,
                 "capture": {"domain": "host_monotonic", "stamp_ns": t1}, "calibration_version": 0,
                 "format": "jpeg", "width": int(w), "height": int(h)}
         # the server sends this JPEG as it is, with the age as of each send (media_head)
-        self.store.put(NAME, self._seq, {"jpeg": jpeg, "head": head, "stamp_ns": t1})
+        self.store.put(NAME, fid, {"jpeg": jpeg, "head": head, "stamp_ns": t1})
         self._shown = True
         self.counts["put"] += 1
 

@@ -109,8 +109,14 @@ class ArbiterConfig:
     # feedback whose speed is not measured is feedback -- never a confirmed stand, no no_feedback preempt, no
     # not_stopped fault -- and the entry and the rearm take the ``speed_unmeasured`` waiver. Off: as before.
     speed_unmeasured_ok: bool = False
+    # Teleop console (e) design 2 (docs/plans/2026-12-07-teleop-video-mode.md): the vehicle's half of the one video
+    # switch -- off: every video command is refused ``video_off`` (no preempt: nothing drove on video). The real
+    # bridge sets it from its camera's delay bound; the default keeps the Isaac consoles as before.
+    video_enabled: bool = True
 
     def __post_init__(self):
+        if not isinstance(self.video_enabled, bool):
+            raise ValueError("video_enabled must be a bool")
         if self.auto_lease_loss not in ("continue", "stop"):
             raise ValueError("auto_lease_loss must be 'continue' or 'stop'")
         for name in ("command_max_age_s", "lease_timeout_s", "grace_s", "video_max_age_s", "camera_latency_bound_s",
@@ -170,6 +176,7 @@ class Arbiter:
         self._token = token_source
         self.ticks = TickLedger(max(config.command_max_age_s, config.lease_timeout_s), token_source)
         self.frames = FrameLedger(config.frame_window_s)
+        self.video_off_refused = 0  # teleop console (e) design 7: video commands refused video_off (recorded only)
         self.requests = RequestBook(config.request_capacity)
         self.ledger = RequestLedger()  # persistent console plan D7: used when config.request_tokens
         self._ledger_key: tuple | None = None  # the request being run's (token, seq), kept by a pending one
@@ -816,6 +823,9 @@ class Arbiter:
         mode = msg.get("mode")
         if mode not in ("direct", "video"):
             return "invalid"
+        if mode == "video" and not self.config.video_enabled:
+            self.video_off_refused += 1
+            return "video_off"  # design 2: the page was told so too; the last accepted command's deadline still runs
         if mode == "video":
             frame_id = (msg.get("frame_echo") or {}).get("frame_id")
             acquired = self.frames.acquired_mono(frame_id)
@@ -867,6 +877,12 @@ class Arbiter:
         self._disarm(now_mono, reason)
         self.preempt_latch = reason
         self._boundary(now_mono, reason)
+
+    def video_expired(self, now_mono: float) -> None:
+        """Teleop console (e) design 4: the vehicle's own expiry ran out a command the video deadline cut -- the same
+        stale_video preempt as a stale picture (disarmed, latched until a stand); kept if already taken."""
+        if self.preempt_latch != "stale_video":
+            self._preempt(now_mono, "stale_video")
 
     def register_frame(self, frame_id: int, acquired_mono: float, pixel_mono: float | None = None) -> None:
         """A camera shot as the runner received it from the driver or renderer (vehicle time); `pixel_mono`, when
