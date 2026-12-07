@@ -195,3 +195,110 @@ def test_the_welcome_offers_the_scan_and_the_grid_only_with_a_scan_permit():
     assert plain["media"] == {} and "chassis" not in plain
     assert scan["media"] == {"scan": {"max_hz": 10}, "grid": {"max_hz": 1}}
     assert scan["chassis"]["half_width_m"] > 0 and scan["teleop_video"] is False and scan["lift"] is False
+
+
+def test_the_welcome_declares_the_camera_only_when_it_opened_and_its_model_only_when_known():
+    """Teleop console (b): camera_rgb is declared only for a camera that opened; camera_model (display only) only when
+    the mount was read."""
+    import teleop_bridge as tb
+
+    model = {"width": 640, "height": 480, "fx": 600.0}
+    none = tb.welcome(3, scan=True)["capabilities"]
+    pic = tb.welcome(3, scan=True, camera={"width": 640, "model": None})["capabilities"]
+    full = tb.welcome(3, camera={"width": 640, "model": model})["capabilities"]
+    assert "camera_rgb" not in none["media"] and "camera_model" not in none
+    assert pic["media"]["camera_rgb"] == {"max_hz": 10, "max_width": 640} and "camera_model" not in pic
+    assert pic["media"]["scan"] == {"max_hz": 10}
+    assert full["media"] == {"camera_rgb": {"max_hz": 10, "max_width": 640}} and full["camera_model"] == model
+
+
+class _Rows:
+    def __init__(self):
+        self.rows = []
+
+    def put_row(self, row):
+        self.rows.append(row)
+
+
+def _cam_bridge():
+    shown = []
+    return SimpleNamespace(epoch=1, start_notes=[], displays=shown, attach_display=shown.append), shown
+
+
+def test_a_camera_that_does_not_open_starts_the_console_without_it_with_a_note_and_a_row():
+    import teleop_bridge as tb
+    import teleop_camera as tc
+
+    def opener():
+        raise tc.CameraUnavailable("open_timeout: 8 s")
+
+    b, shown = _cam_bridge()
+    rec = _Rows()
+    assert tb.start_camera(b, MediaStore(), rec, opener=opener) == (None, None)
+    assert shown == [] and b.start_notes == ["카메라 없음(open_timeout: 8 s) — 조종은 그대로"]
+    assert [(r["t"], r["on"], r["why"]) for r in rec.rows] == [("camera", False, "open_timeout: 8 s")]
+
+
+def test_an_opened_camera_is_attached_and_started_and_a_missing_model_is_a_note():
+    import teleop_bridge as tb
+    import teleop_camera as tc
+
+    store = MediaStore()
+    display = tc.CameraDisplay(store, epoch=1)
+    opened = tc.OpenedCamera(display, hold=SimpleNamespace(close=lambda: None), width=640, model=None,
+                             model_why="FeedRefused: mount_unmeasured")
+    b, shown = _cam_bridge()
+    rec = _Rows()
+    try:
+        got, close = tb.start_camera(b, store, rec, opener=lambda: opened)
+        assert got is opened and close is not None
+        assert shown == [display] and display._thread is not None and display._thread.is_alive()  # noqa: SLF001
+    finally:
+        display.stop()
+    assert b.start_notes == ["카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음(FeedRefused: mount_unmeasured)"]
+    assert rec.rows[0]["on"] is True and rec.rows[0]["width"] == 640 and rec.rows[0]["model"] is None
+
+
+def test_a_worker_that_cannot_start_closes_the_camera_and_starts_the_console_without_it():
+    """Codex camera b r1 P2: an opened camera whose worker thread fails to start is closed here (its lock let go),
+    never left for a shutdown step that would not know it."""
+    import teleop_bridge as tb
+    import teleop_camera as tc
+
+    class Hold:
+        closed = False
+
+        def close(self):
+            Hold.closed = True
+
+    display = tc.CameraDisplay(MediaStore(), epoch=1)
+
+    def no_thread(period_s=0.1):
+        raise RuntimeError("can't start new thread")
+
+    display.start = no_thread
+    opened = tc.OpenedCamera(display, hold=Hold(), width=640, model=None, model_why=None)
+    b, shown = _cam_bridge()
+    rec = _Rows()
+    assert tb.start_camera(b, MediaStore(), rec, opener=lambda: opened) == (None, None)
+    assert Hold.closed and shown == [] and b.start_notes == ["카메라 없음(RuntimeError: can't start new thread) — 조종은 그대로"]
+    assert rec.rows[0]["on"] is False
+
+
+
+def test_a_camera_past_its_deadline_is_closed_by_the_session_cleanup():
+    import teleop_bridge as tb
+    import teleop_camera as tc
+
+    late = tc.LateOpen()
+    closed = []
+    late.keep(SimpleNamespace(close=lambda: closed.append(1)))
+
+    def opener():
+        raise tc.CameraUnavailable("open_timeout: 8 s", late=late)
+
+    b, _shown = _cam_bridge()
+    got, close = tb.start_camera(b, MediaStore(), _Rows(), opener=opener)
+    assert got is None and closed == []
+    close()
+    assert closed == [1]
