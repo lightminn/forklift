@@ -56,6 +56,7 @@ class AutoPermit:
         self._disarm_seq: int | None = None  # and its seq: the MCU records it in last_rx_seq when it processed it
         self._disarm_first_ns: int | None = None  # the unanswered DISARM episode's first ask (retries keep it)
         self.disarm_unconfirmed = False  # past DISARM_DEADLINE_S with no answer: no rearm, no recovery done
+        self.last_latch_ns: int | None = None  # #23 C3: the newest latch's first call (every latch cause passes here)
         self.session_started = False
         import random
 
@@ -310,6 +311,7 @@ class AutoPermit:
         first = self.state != LATCHED
         if first:
             self.reason = reason
+            self.last_latch_ns = int(now_ns)
             self._stop_decided(reason)
         self.state = LATCHED
         self._stop = None
