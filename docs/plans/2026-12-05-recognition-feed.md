@@ -45,8 +45,10 @@ New module `src/forklift_core/live/real_recognition_feed.py` (this line's file):
    with the frames in the frozen record and read by the worker from them; no `View` / `Frozen` change). The reference
    is the STATE reading where camera-mount measured the camera: `depth.yaml mount.lift_at_measure: lower_stop`, turned
    into `-backoff / counts_per_m` at the feed's start from the measured `turns_per_m`
-   (docs/plans/2026-12-07-camera-mount-lower-stop.md); unscaled it is taken as 0 with `lift_reference:
-   lower_stop_unscaled`, a record from before that change with `lift_reference: unrecorded` (round 2 P2-1). No
+   (docs/plans/2026-12-07-camera-mount-lower-stop.md), applied only to a homed STATE. Otherwise the reference is
+   taken as 0 and warned: `lift_reference: not_homed` (the v4 abs_axis lift, before L2's homing),
+   `lower_stop_unscaled` (homed, but `turns_per_m` not measured), `unrecorded` (no `lift_at_measure` in the file)
+   (round 2 P2-1). No
    reading while `rides_lift` is true -> the window is not given, the observation ends `frames_short` with
    `lift_unknown` in the warnings.
 4. The mount: the identity (`mount.record` sha12, what the ring stamps and `mount_now()` returns, compared as today)
