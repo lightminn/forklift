@@ -5,8 +5,10 @@
 Each read logs the sha256 of ``pickle.dumps(FrameRead)``, of ``pickle.dumps`` of its candidates (fits and evidence
 dicts), the switch it ran with and its time. ``off`` sets ``BundledParams.evidence_ray_subset`` false on every read
 (a tree without the field runs as it is), ``on`` true (refused by a tree without the field). The output records the
-tree (``TREE_REV`` from the environment), the variant and the BLAS thread variables; ``compare`` refuses two runs of
-the same tree and variant, a key read zero times on either side and a capture ``run_capture`` skipped.
+tree (``TREE_REV`` from the environment, required), the variant and the BLAS thread variables; ``compare`` refuses
+two runs of the same tree and variant, runs under different BLAS settings, a key read zero times on either side, a
+capture ``run_capture`` skipped, and -- with ``--keys N`` / ``--groups B640,C848,...`` -- a run without exactly N keys
+or without reads in every listed stage-width group (a capture or a pair missing on both sides alike).
 
 Modes: ``offline DATA`` (``decision_offline.run_capture``, levelled 2026-10-16 captures), ``operate DATA``
 (``recognition_rejudge operate``), ``synthetic`` (the synthetic DEV band of ``tools/bundled_scenes``, every case,
@@ -14,7 +16,7 @@ read with the site config's params; the eval band is never read here).
 
   PYTHONPATH=<tree>/src:<tree> python equal_table.py {offline DATA,operate DATA,synthetic} --variant off|on
       --json OUT.json [--jobs N]
-  python equal_table.py compare A.json B.json
+  python equal_table.py compare A.json B.json [--keys N] [--groups B640,B848,C640,C848]
 """
 import argparse
 import dataclasses
@@ -102,12 +104,24 @@ def synthetic_task(task):
     return {"key": f"{case}:{rank}", "reads": log}
 
 
-def compare(a_path, b_path) -> int:
+def compare(a_path, b_path, keys=None, groups=()) -> int:
     a, b = (json.loads(Path(p).read_text()) for p in (a_path, b_path))
     print("A", a.get("tree"), a.get("variant"), a.get("blas"), "| B", b.get("tree"), b.get("variant"), b.get("blas"))
     if (a.get("tree"), a.get("variant")) == (b.get("tree"), b.get("variant")):
         print("SAME RUN TWICE")
         return 1
+    if a.get("blas") != b.get("blas"):
+        print("DIFFERENT BLAS SETTINGS")
+        return 1
+    for side, run in (("A", a), ("B", b)):
+        if keys is not None and len(run["results"]) != keys:
+            print("KEYS", side, len(run["results"]), "!=", keys)
+            return 1
+        have = {f'{x["stage"]}{x["width"]}' for r in run["results"] for x in r["reads"]}
+        missing = [g for g in groups if g not in have]
+        if missing:
+            print("GROUPS MISSING", side, missing)
+            return 1
     bad = [(side, r["key"]) for side, run in (("A", a), ("B", b)) for r in run["results"]
            if not r["reads"] or r.get("skipped")]
     if bad:
@@ -146,7 +160,13 @@ def compare(a_path, b_path) -> int:
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "compare":
-        return compare(*argv[1:3])
+        cp = argparse.ArgumentParser()
+        cp.add_argument("a")
+        cp.add_argument("b")
+        cp.add_argument("--keys", type=int)
+        cp.add_argument("--groups", default="")
+        c = cp.parse_args(argv[1:])
+        return compare(c.a, c.b, c.keys, tuple(g for g in c.groups.split(",") if g))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("mode", choices=("offline", "operate", "synthetic"))
     ap.add_argument("data", type=Path, nargs="?")
@@ -154,6 +174,10 @@ def main(argv=None) -> int:
     ap.add_argument("--json", type=Path, required=True)
     ap.add_argument("--jobs", type=int, default=1)
     a = ap.parse_args(argv)
+    import os
+
+    if not os.environ.get("TREE_REV"):
+        raise SystemExit("set TREE_REV (the tree's revision) so compare can tell runs apart")
     if a.mode == "offline":
         from tools.bundled_spec import DEFAULT_MEASUREMENTS
 
@@ -172,7 +196,7 @@ def main(argv=None) -> int:
     import os
 
     a.json.write_text(json.dumps({"mode": a.mode, "data": str(a.data), "variant": a.variant,
-                                  "tree": os.environ.get("TREE_REV", str(Path.cwd())),
+                                  "tree": os.environ["TREE_REV"],
                                   "blas": {v: os.environ.get(v) for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")},
                                   "results": got}))
     print(a.mode, a.variant, sum(len(g["reads"]) for g in got), "reads")
