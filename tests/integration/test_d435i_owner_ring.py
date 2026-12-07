@@ -537,3 +537,28 @@ def test_in_a_container_an_unknown_launcher_id_is_no_identity(monkeypatch):
     assert own._host_id() is None and own._image_id() is None
     monkeypatch.setenv("FORKLIFT_IMAGE_ID", "sha256:abc")
     assert own._image_id() == "sha256:abc"
+
+
+def test_the_colour_tap_gets_each_frame_after_the_ring_and_its_failure_stays_its_own():
+    """Teleop console (b): the display's tap is called last in the colour callback with (t1, pixels); a tap that
+    raises changes nothing for the ring or the owner; after the loss the tap is not called."""
+    rs, stereo, motion, rgb = rig()
+    clock = Clock()
+    o = make_owner(rs, clock)
+    got = []
+    o.color_tap = lambda t1, px, *_: got.append((t1, px.shape))
+    o.start()
+    stream(stereo, rgb, clock, frames=2)
+    assert len(got) == 2 and all(isinstance(t1, int) for t1, _ in got)
+
+    def boom(t1, px, *_):
+        raise RuntimeError("display failed")
+
+    o.color_tap = boom
+    stream(stereo, rgb, clock, frames=2)
+    assert o.stream_counts()["color"]["frames"] == 4 and o.ring.counts["diagnostic"] == 8
+    o.color_tap = lambda t1, px, *_: got.append((t1, px.shape))
+    rs.context.cb(type("info", (), {"was_removed": lambda self, d: True})())
+    stream(stereo, rgb, clock, frames=1)
+    assert len(got) == 2
+    o.close()

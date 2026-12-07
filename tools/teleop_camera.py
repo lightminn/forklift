@@ -1,0 +1,281 @@
+"""The teleop console's camera picture (teleop console (b), plan docs/plans/2026-12-07-teleop-camera-rgb.md).
+
+The D435i owner's colour callback hands each frame to ``tap`` (an SDK thread): one slot replaced with the latest frame,
+no lock, no wait. A daemon worker reads the slot about 10 times a second, makes the JPEG itself (so its failure is this
+display's, Codex plan review P2) and puts it in the console's ``MediaStore`` as ``camera_rgb``; the bridge's control
+cycle only empties this display's events.
+
+Display only: nothing drives or judges by it. A frame older than ``FRAME_STALE_S`` when the worker reads it is not
+put, and the picture is dropped when no new frame came for ``SHOWN_STALE_S``. The owner's loss (the device removed:
+the owner's own loss path), the device's frame time or number going back or repeating (a restart, e.g. RSUSB, that
+the removal notice did not report -- final as in the owner's ring) or any failure in the worker turns this display off
+for the session: the picture dropped, one ``display_off`` event, never a retry."""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+import queue
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+from console.live.server import encode_jpeg
+
+NAME = "camera_rgb"
+PERIOD_S = 0.1          # about 10 frames a second to the console
+FRAME_STALE_S = 0.5     # a frame this old when read is not put
+SHOWN_STALE_S = 1.0     # no new frame for this long: the picture is dropped
+
+
+class CameraDisplay:
+    def __init__(self, store, *, epoch: int, loss_probe=None) -> None:
+        """``loss_probe``: the owner's lock-free probe (its loss reason once one was reported, else None)."""
+        self.store, self.epoch, self.loss_probe = store, int(epoch), loss_probe
+        self._slot: tuple | None = None  # (t1_ns, pixels, frame number, device ms): replaced whole by the tap
+        self.off: str | None = None
+        self.counts = {"put": 0, "stale": 0, "dropped": 0}
+        self._events: queue.SimpleQueue = queue.SimpleQueue()
+        self._last_t1: int | None = None
+        self._last_dev: tuple | None = None  # (frame number, device ms) of the last frame read
+        self._shown = False
+        self._seq = 0
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ---------------------------------------------------------------- the SDK's colour thread
+    def tap(self, t1_ns: int, pixels, n=None, ts_ms=None) -> None:
+        """The owner's colour callback: the slot replaced (the latest wins), nothing else."""
+        self._slot = (int(t1_ns), pixels, n, ts_ms)
+
+    # ---------------------------------------------------------------- the control thread
+    def take_events(self) -> list:
+        out = []
+        while True:
+            try:
+                out.append(self._events.get_nowait())
+            except queue.Empty:
+                return out
+
+    # ---------------------------------------------------------------- the worker
+    def start(self, period_s: float = PERIOD_S) -> None:
+        def loop() -> None:
+            while not self._stop.wait(period_s):
+                self.step(time.monotonic_ns())
+
+        self._thread = threading.Thread(target=loop, name="teleop-console-camera", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+    def step(self, now_ns: int) -> None:
+        if self.off is not None:
+            return
+        try:
+            lost = None if self.loss_probe is None else self.loss_probe()
+            if lost is not None:
+                self._turn_off(f"camera_lost: {lost}")
+                return
+            self._process(int(now_ns))
+        except Exception as exc:  # noqa: BLE001 -- display only: any failure turns this display off, never the drive
+            self._turn_off(f"{type(exc).__name__}: {exc}")
+
+    def _process(self, now_ns: int) -> None:
+        got = self._slot
+        if got is not None and got[0] != self._last_t1:
+            t1, pixels, n, ts_ms = got
+            self._last_t1 = t1
+            if n is not None and ts_ms is not None:
+                dev = (int(n), float(ts_ms))
+                last = self._last_dev
+                if last is not None and (dev[0] <= last[0] or dev[1] <= last[1]):
+                    self._turn_off(f"camera_restart: frame {last[0]} -> {dev[0]}")
+                    return
+                self._last_dev = dev
+            if now_ns - t1 > FRAME_STALE_S * 1e9:
+                self.counts["stale"] += 1
+            else:
+                self._put(t1, pixels, now_ns)
+        if self._shown and (self._last_t1 is None or now_ns - self._last_t1 > SHOWN_STALE_S * 1e9):
+            self.store.drop(NAME)
+            self._shown = False
+            self.counts["dropped"] += 1
+
+    def _put(self, t1: int, pixels, now_ns: int) -> None:
+        rgb = np.asarray(pixels)
+        if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
+            raise ValueError(f"colour frame is not rgb8: shape {rgb.shape}, {rgb.dtype}")
+        jpeg = encode_jpeg(np.ascontiguousarray(rgb))
+        self._seq += 1
+        h, w = rgb.shape[:2]
+        head = {"t": "camera", "session_epoch": self.epoch, "frame_id": self._seq, "acquired_mono_ns": t1,
+                "capture": {"domain": "host_monotonic", "stamp_ns": t1}, "calibration_version": 0,
+                "format": "jpeg", "width": int(w), "height": int(h)}
+        # the server sends this JPEG as it is, with the age as of each send (media_head)
+        self.store.put(NAME, self._seq, {"jpeg": jpeg, "head": head, "stamp_ns": t1})
+        self._shown = True
+        self.counts["put"] += 1
+
+    def _turn_off(self, why: str) -> None:
+        self.off = why
+        try:
+            self.store.drop(NAME)
+        except Exception:  # noqa: BLE001 -- the store itself failed: nothing more to clear
+            pass
+        self._shown = False
+        self._events.put({"t": "display_off", "what": NAME, "why": why})
+
+
+# ==================================================================== opening the camera (once, at start)
+OPEN_DEADLINE_S = 8.0   # the start waits this long for the camera, then goes on without it (Codex plan review P2)
+CONFIG = Path(__file__).resolve().parents[1] / "config" / "real"
+
+
+class CameraUnavailable(Exception):
+    """The console starts without the picture; the reason goes to the notes and the record."""
+
+
+@dataclasses.dataclass
+class OpenedCamera:
+    display: CameraDisplay
+    hold: object          # OwnerHold: closed after the console's media stop
+    width: int            # the colour picture's width as sent (the welcome's max_width)
+    model: dict | None    # camera_model for the page's overlay, None when it could not be made
+    model_why: str | None
+
+
+def open_camera(store, *, epoch: int, hold_factory, model_of=None,
+                deadline_s: float = OPEN_DEADLINE_S) -> OpenedCamera:
+    """Lock and start the D435i owner with colour in a thread of its own, the display tapped onto its colour callback
+    before the start; wait ``deadline_s`` for it. Past the deadline the start goes on without the picture and that
+    thread, once it ends, closes what it opened itself. ``model_of(owner)`` -> camera_model; its failure leaves the
+    picture on without the overlay. Raises ``CameraUnavailable`` with the reason."""
+    done = threading.Event()
+    lock = threading.Lock()
+    box: dict = {"abandoned": False}
+
+    def work() -> None:
+        hold, out = None, None
+        try:
+            hold = hold_factory()
+            owner = hold.owner
+            display = CameraDisplay(store, epoch=epoch, loss_probe=owner.loss_probe)
+            owner.color_tap = display.tap
+            hold.start()
+            intr = getattr(owner.src, "color_intr", None)
+            if not intr:
+                raise CameraUnavailable("colour_not_opened")
+            model, model_why = None, None
+            if model_of is not None:
+                try:
+                    model = model_of(owner)
+                except Exception as exc:  # noqa: BLE001 -- the overlay only: the picture stays on
+                    model_why = f"{type(exc).__name__}: {exc}"
+            out = OpenedCamera(display, hold, int(intr["width"]), model, model_why)
+        except BaseException as exc:  # noqa: BLE001 -- every failure is a reason; the console starts without it
+            _close_quietly(hold)
+            out = exc if isinstance(exc, CameraUnavailable) else CameraUnavailable(f"{type(exc).__name__}: {exc}")
+        with lock:
+            if box["abandoned"]:
+                if isinstance(out, OpenedCamera):
+                    _close_quietly(out.hold)
+                return
+            box["out"] = out
+            done.set()
+
+    threading.Thread(target=work, name="teleop-console-camera-open", daemon=True).start()
+    done.wait(deadline_s)
+    with lock:
+        if "out" not in box:
+            box["abandoned"] = True
+            raise CameraUnavailable(f"open_timeout: {deadline_s:g} s")
+    out = box["out"]
+    if isinstance(out, CameraUnavailable):
+        raise out
+    return out
+
+
+def _close_quietly(hold) -> None:
+    if hold is None:
+        return
+    try:
+        hold.close()
+    except Exception:  # noqa: BLE001 -- a close that raised keeps the lock; the process end frees it
+        pass
+
+
+def hold_from_files(config: Path = CONFIG):
+    """The owner as the operating entry points build it (the same four files), colour on for the picture."""
+    import yaml
+
+    from d435i_owner import hold_d435i
+    from forklift_core.safety.real_watch import imu_config_from
+    from forklift_core.sensors.camera_owner_cfg import camera_owner_from
+    from forklift_core.sensors.depth_cfg import depth_config_from
+    from forklift_core.sensors.imu_source import imu_source_config_from
+
+    def load(name):
+        return yaml.safe_load((config / name).read_text(encoding="utf-8"))
+
+    if not (config / "camera_owner.yaml").exists():
+        raise CameraUnavailable("no camera_owner.yaml")  # without it the owner opens no colour
+    imu = imu_source_config_from(load("imu.yaml"))
+    return hold_d435i(depth_config_from(load("depth.yaml")), camera_owner_from(load("camera_owner.yaml")),
+                      accel_hz=imu.accel_hz, gyro_hz=imu.gyro_hz,
+                      accel_gap_s=float(imu_config_from(load("safety_watch.yaml")).gap_max_s), colour=True)
+
+
+# ==================================================================== the page's camera_model (overlay, display only)
+_OPTICAL_FROM_LINK = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
+
+
+def colour_camera_model(intr: dict, extr: dict | None, mount, *, rear_offset_m: float) -> dict:
+    """camera_model (contract 3, as ``sim/isaac/live_runtime.live_camera_model``) for the colour picture as sent:
+    the colour intrinsics, and the colour camera's camera_link placed from the rear axle on the floor at lift 0.
+    ``mount``: the recognition feed's ``Mount`` (base_link <- depth optical, measured or nominal; z from base_link);
+    ``extr``: the SDK's depth -> colour extrinsics (column-major rotation, metres), applied when known."""
+    m = np.asarray(mount.transform, dtype=float)
+    if extr is not None:
+        colour_from_depth = np.eye(4)
+        colour_from_depth[:3, :3] = np.asarray(extr["rotation"], dtype=float).reshape(3, 3).T  # column-major
+        colour_from_depth[:3, 3] = np.asarray(extr["translation"], dtype=float)
+        m = m @ np.linalg.inv(colour_from_depth)
+    rotation = m[:3, :3] @ _OPTICAL_FROM_LINK
+    w = math.sqrt(max(0.0, 1.0 + np.trace(rotation))) / 2.0
+    if w < 1e-6:
+        raise ValueError("camera mount turned half a turn: not a forward camera")
+    q = [(rotation[2, 1] - rotation[1, 2]) / (4 * w), (rotation[0, 2] - rotation[2, 0]) / (4 * w),
+         (rotation[1, 0] - rotation[0, 1]) / (4 * w), w]
+    t = m[:3, 3]
+    z = float(t[2]) + float(mount.base_z_m)
+    if mount.rides_lift and getattr(mount, "lift_ref", None) == "lower_stop" and mount.lift_ref_m is not None:
+        z -= float(mount.lift_ref_m)  # measured at the lower stop: the page adds the STATE lift reading
+    return {"calibration_version": 0, "width": int(intr["width"]), "height": int(intr["height"]),
+            "fx": float(intr["fx"]), "fy": float(intr["fy"]), "cx": float(intr["ppx"]), "cy": float(intr["ppy"]),
+            "base_from_camera": {
+                "frame": "camera_link (x forward, y left, z up) from the rear axle on the floor, lift 0",
+                "xyz_m": [float(t[0]) + abs(float(rear_offset_m)), float(t[1]), z],
+                "quaternion_xyzw": [float(v) for v in q]},
+            "rides_lift": bool(mount.rides_lift)}
+
+
+def model_from_files(owner, *, vehicle_yaml: Path, lift=None, config: Path = CONFIG) -> dict:
+    """camera_model from depth.yaml's mount (checked against the opened serial) and the chassis URDF."""
+    import yaml
+
+    from forklift_core.live import real_recognition_feed as feed
+    from forklift_core.live.real_depth import base_z_from_urdf
+    from forklift_core.live.real_run import chassis_reference
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    urdf = chassis_model_path(vehicle_yaml).parent / "forklift.urdf"
+    _tip, rear, _carriage = chassis_reference(urdf)
+    mount = feed.mount_from_depth(yaml.safe_load((config / "depth.yaml").read_text(encoding="utf-8")),
+                                  base_z_m=float(base_z_from_urdf(urdf)), opened_serial=owner.serial,
+                                  lower_stop_m=feed.lower_stop_reading_m(lift))
+    return colour_camera_model(owner.src.color_intr, owner.src.color_extr, mount, rear_offset_m=rear)
