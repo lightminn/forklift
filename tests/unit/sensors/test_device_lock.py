@@ -40,6 +40,19 @@ def test_second_holder_is_refused_with_the_first_pid(run_user):
     dl.DeviceLock("123456").acquire().release()  # free again
 
 
+def test_a_pid_that_cannot_be_written_lets_the_lock_go(run_user, monkeypatch):
+    real = os.pwrite
+
+    def full(*_a):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(dl.os, "pwrite", full)
+    with pytest.raises(dl.CameraLockRefused):
+        dl.DeviceLock("123456").acquire()
+    monkeypatch.setattr(dl.os, "pwrite", real)
+    dl.DeviceLock("123456").acquire().release()  # not left held by the failed attempt
+
+
 def test_another_serial_is_not_blocked(run_user):
     a = dl.DeviceLock("111").acquire()
     b = dl.DeviceLock("222").acquire()

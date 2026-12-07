@@ -725,6 +725,7 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
                        scan_counts=dict(getattr(getattr(sources, "scans", None), "counts", {}) or {}),
                        layer_counts=dict(getattr(getattr(run, "layer", None), "counts", {}) or {}),
                        mission_counts=mission_counts(loop.session.results), ticks=run.ticks)
+            _end_snapshot_fields(loop, end)
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
         try:  # the accepted scans' valid-share distribution, computed only now, after the closing (plan 2026-12-07 D2a)
@@ -734,6 +735,15 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
         except Exception as err:  # noqa: BLE001 -- a field record never stops the session's end
             end.setdefault("end_fields_error", f"scan_valid_summary:{type(err).__name__}:{err}")
     return reason, closing
+
+
+def _end_snapshot_fields(loop, end) -> None:
+    """#23 C3: the end snapshot (where a clean deadline or the stop flag was found) and that mission's stall warnings in
+    the return -- what the console's deadline handoff reads from the final verdict."""
+    snap = getattr(loop, "end_snapshot", None)
+    end["end_snapshot"] = None if snap is None else dict(snap)
+    end["stall_warnings"] = None if snap is None or snap.get("mission_id") is None \
+        else int(loop.stall_warnings(snap["mission_id"]))
 
 
 def rr_imu_pace():
@@ -1323,6 +1333,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                mission_counts=mission_counts(loop.session.results),
                ticks=run.ticks, records_kept=len(loop.records),
                hil_check_round=getattr(loop, "hil_check_round", None))
+    _end_snapshot_fields(loop, end)
     if sources.replay is not None:
         end["replay"] = sources.replay.summary()  # 7r plan 4: the replay's counts
         end["replay"]["layer"] = dict(getattr(run.layer, "counts", {}) or {})  # scans taken, dropped, installs

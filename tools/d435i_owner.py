@@ -75,6 +75,9 @@ class D435iOwner:
         self._received = {s: {"frames": 0, "last_t1_ns": None} for s in ("depth", "color")}
         self._running = False
         self.depth_scale: float | None = None
+        # teleop console (b): a display's colour tap, set before the start -- called last in the colour callback with
+        # (t1_ns, pixels); it only replaces a slot, and its failure never reaches the owner or the ring
+        self.color_tap = None
 
     @property
     def serial(self) -> str:
@@ -119,6 +122,12 @@ class D435iOwner:
         if t1_ns is not None:
             self._count("color", t1_ns)
             self._to_ring("color", t1_ns, n, ts_ms, dom, {"pixels": pixels, "intrinsics": intr, "extrinsics": extr})
+            tap = self.color_tap
+            if tap is not None and self._lost_flag is None:
+                try:
+                    tap(t1_ns, pixels, n, ts_ms)
+                except Exception:  # noqa: BLE001 -- a display's failure is the display's (teleop console (b))
+                    pass
 
     def _entry(self, stream: str) -> int:
         """A ring callback's entry time; with the ring up it is read and registered in one ring step (Codex 5b-1
@@ -427,12 +436,14 @@ class OwnerHold:
 
 def hold_d435i(depth_cfg, camera, *, accel_hz: int, gyro_hz: int, accel_gap_s: float, rs=None,
                now_ns=time.monotonic_ns, host_id: str | None = None, image_id: str | None = None,
-               provisional_ring: bool = False) -> OwnerHold:
+               provisional_ring: bool = False, colour: bool | None = None) -> OwnerHold:
     """Lock the first device's serial, then build its owner with that lock (nothing written to the device until
     ``start``). ``camera``: ``camera_owner.yaml``'s config, or None (no file: no ring, no colour -- diagnostic only);
     colour opens when its ``color.enabled`` says so, the motion rates are ``imu.yaml``'s -- the same at every entry
-    point, so an observed capture and an operating one differ only where the device does. A busy serial raises
-    ``CameraBusy``; an owner that cannot be built releases the lock and raises."""
+    point, so an observed capture and an operating one differ only where the device does. ``colour`` overrides that
+    for the teleop console's picture only (teleop console (b): display, never an approved capture; the fingerprint
+    then differs from any observed one). A busy serial raises ``CameraBusy``; an owner that cannot be built releases
+    the lock and raises."""
     if rs is None:
         import pyrealsense2 as rs
     devices = rs.context().query_devices()
@@ -443,7 +454,8 @@ def hold_d435i(depth_cfg, camera, *, accel_hz: int, gyro_hz: int, accel_gap_s: f
     try:
         owner = D435iOwner(depth_cfg=depth_cfg, accel_gap_s=accel_gap_s, depth_gap_s=depth_cfg.receive_gap_s,
                            gyro_hz=gyro_hz, accel_hz=accel_hz, rs=rs, lock=lock, now_ns=now_ns, camera=camera,
-                           colour=bool(camera is not None and camera.color_enabled), host_id=host_id,
+                           colour=bool(camera is not None and (camera.color_enabled if colour is None
+                                                               else colour)), host_id=host_id,
                            image_id=image_id, device=dev, provisional_ring=provisional_ring)
     except BaseException:
         lock.release()

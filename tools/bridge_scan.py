@@ -148,6 +148,16 @@ class ScanPermit:
         self.scans_seen = 0  # every scan polled, used or not
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
         self._zero_since_us: int | None = None
+        # the console's survey map placement (teleop console (c)): every history clear raises ``restarts`` (a break, a
+        # coast, a DEGRADE ``moved`` release, an invalid step); ``anchor`` is the first pose of the newest history and
+        # ``anchor_restarts`` the counter then. Until ``anchor_frozen`` (the bridge sets it once the truck is first
+        # armed) a restart takes the anchor again: the truck still stands at the start, so a restart in the first
+        # moments (the Jetson check 2026-12-07: one at the second STATE) is not a lost placement. Once frozen it never
+        # moves, so a break after the truck could move is still seen
+        self.restarts = 0
+        self.anchor: tuple | None = None
+        self.anchor_restarts: int | None = None
+        self.anchor_frozen = False
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -161,6 +171,12 @@ class ScanPermit:
         # the console display (teleop console (a)): the last scan placed into *this* layer -- a new layer drops it so
         # a scan of the old one is never shown on the new one
         self.shown_scan = None
+
+    def _clear_hist(self) -> None:
+        self.hist.clear()
+        self.restarts += 1
+        if not self.anchor_frozen:
+            self.anchor = None  # taken again at the next history pose (the truck has not been armed yet)
 
     def _drop(self, why: str) -> None:
         self.dropped[why] = self.dropped.get(why, 0) + 1
@@ -202,7 +218,7 @@ class ScanPermit:
             delay_s = float(self.bcfg["state_delay_s"])
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
-            self.hist.clear()
+            self._clear_hist()
             self._new_layer()
         t = (int(sample.host_ns) - int(float(delay_s) * 1e9)) / 1e9
         new = tuple(float(v) for v in step.pose)
@@ -213,15 +229,17 @@ class ScanPermit:
                 self.driven_m += d
         self.pose = new
         if restart == "moved":
-            self.hist.clear()  # the history starts again at the pose the counts came back at (plan 2.6 (i))
+            self._clear_hist()  # the history starts again at the pose the counts came back at (plan 2.6 (i))
         if self.degrade and self.odo_reason is not None:
             # plan 2.6: an invalid step's position never goes into the history, so no scan is placed on it (Codex
             # impl review P2-2)
-            self.hist.clear()
+            self._clear_hist()
             return
         if self.degrade and self.hold:
             return  # plan 2.6: held, no new position goes into the history either (Codex impl review round 13 P2-4)
         self.hist.append((t, new))
+        if self.anchor is None and not self.anchor_frozen:
+            self.anchor, self.anchor_restarts = new, self.restarts
         while self.hist and self.hist[0][0] < t - HISTORY_S:
             self.hist.popleft()
 
