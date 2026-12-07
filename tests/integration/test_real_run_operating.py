@@ -101,6 +101,19 @@ def _bundle(root):
     return folder, map_id
 
 
+
+def _shipped_mode_facts() -> dict:
+    """The facts the run's bound applies to and the scan producer answers with: the record maker's launch facts and
+    baud rate, and the shipped lidar.yaml's own mode row (Standard since 2026-12-07: 0x81, 252 us) -- the loader
+    refuses a bound in another mode's answer, and a frame in another answer than the bound is source_mismatch."""
+    d = yaml.safe_load((REAL / "lidar.yaml").read_text())
+    row = d["scan_modes"][d["scan_mode"]]
+    return {**{k: mr.FACTS[k] for k in ("image_id", "usb", "host", "baudrate")},
+            "ans_type": int(row["ans_type"]), "sample_period_us": row["sample_period_us"]}
+
+
+SDK_FACTS = _shipped_mode_facts()
+
 class Site:
     """A valid temporary operating site (plan 6.1): configs measured, lidar.yaml first, the survey and registry bound
     to it, the S10 precondition record bound to the board this test gives."""
@@ -122,8 +135,7 @@ class Site:
             (cfg / name).write_text(yaml.safe_dump(d, sort_keys=False))
         lidar = yaml.safe_load((REAL / "lidar.yaml").read_text())
         lidar["timing"].update(first_beam_err_s=0.002, basis="engineering", decision_id="D-E2E", basis_doc=BOUND,
-                               applies_to={k: mr.FACTS[k] for k in ("image_id", "usb", "host", "ans_type",
-                                                                    "sample_period_us", "baudrate")})
+                               applies_to=dict(SDK_FACTS))
         lidar["mount"]["measured"] = True
         (cfg / "lidar.yaml").write_text(yaml.safe_dump(lidar, sort_keys=False))
         if cfg_over is not None:
@@ -241,7 +253,7 @@ class ScanProducer(threading.Thread):
         self.stream = ra.SdkStream(RUN, {k: v for k, v in mr.FACTS.items() if k in ("image_id", "usb", "host")})
         self.start_id = "fedcba9876543210"
         self.stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": self.start_id,
-                                        **{k: mr.FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")}}))
+                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")}}))
         self._halt, self._cut = threading.Event(), threading.Event()
         self.sent, self.cut_ns = 0, None
         self.mode, self.long_next, self.long_sent, self.sparse_next, self.last_valid_ns = "normal", 0, 0, 0, None

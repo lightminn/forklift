@@ -2,39 +2,45 @@
 # Units as the team measures them: cm (one decimal) and kg. Every item is {value, source}; a null value is not yet
 # measured, and the tool then uses the labelled estimate (docs/plans/2026-10-27-bottomless-and-bundled-pallets.md 5.1)
 # and says so in its output. A measured value needs a source (who, when, how). The numbers in comments are the
-# 2026-11-18 measurement list's items (sent to the user that day).
+# 2026-11-18 measurement list's items (sent to the user that day). A source starting "derived" marks a value computed
+# from the measured ones under the assumption it names (provenance derived, told apart from the tape; lead 2026-12-07).
 face_42:                          # the 42 cm face (default entry face)
   leg_width_top_cm: {value: 4.5, source: "measured 2026-10-16 tape"}
   leg_width_bottom_cm: {value: 4.0, source: "measured 2026-10-16 tape"}
-  leg_width_mid_cm: {value: null, source: null}     # item 6: once more at mid height (depth image reads ~6)
+  leg_width_mid_cm: {value: 4.25, source: "derived 2026-12-07: mean of the 2026-10-16 top 4.5 and bottom 4.0 (straight taper assumed)"}  # item 6 (depth image reads ~6)
   leg_spacing_cm: {value: 19.0, source: "measured 2026-10-16 tape"}   # leg centre to leg centre
-  leg_setback_cm: {value: null, source: null}       # item 1: [A centre, left, right, B centre, left, right] leg front
-                                                    # behind deck edge, left/right facing that face (A alone: 3)
+  # item 1: [A centre, left, right, B centre, left, right] leg front behind deck edge, left/right facing that face
+  # (A alone: 3). 2026-12-07: one reading of 1.4 cm (user, ruler, which leg not recorded), the six taken equal by
+  # symmetry (lead 2026-12-07)
+  leg_setback_cm: {value: [1.4, 1.4, 1.4, 1.4, 1.4, 1.4], source: "derived 2026-12-07: one reading 1.4 cm at one leg of a 42 face, which leg not recorded (user ruler); all six assumed equal by symmetry"}
 face_30:
   leg_width_top_cm: {value: 3.5, source: "measured 2026-10-16 tape"}
   leg_width_bottom_cm: {value: 3.0, source: "measured 2026-10-16 tape"}
-  leg_width_mid_cm: {value: null, source: null}
+  leg_width_mid_cm: {value: 3.25, source: "derived 2026-12-07: mean of the 2026-10-16 top 3.5 and bottom 3.0 (straight taper assumed)"}
   leg_spacing_cm: {value: 12.0, source: "measured 2026-10-16 tape"}
-  leg_setback_cm: {value: null, source: null}       # item 1: [centre] or [centre, left end, right end]
-entry_height_cm: {value: null, source: null}        # item 2: floor to deck underside, middle of a 42-face opening
-overall_height_cm: {value: null, source: null}      # item 3: floor to deck top
-deck_thickness_cm: {value: null, source: null}      # item 4: at the front edge
-deck_outline_cm: {value: null, source: null}        # item 5: [42-face width, 30-face width]
-skirt: {value: null, source: null}                  # item 7: {present: bool, height_cm: float|null, corner_round: str}
+  # item 1: [centre] or [centre, left end, right end]. Derived: (deck 45.5 - 2 x spacing 19.0 - 42-face mid width
+  # 4.25) / 2, the outer legs centred on the deck
+  leg_setback_cm: {value: [1.6], source: "derived 2026-12-07: (45.5 - 2 x 19.0 - 4.25) / 2 = 1.625, legs centred on the deck (symmetry)"}
+entry_height_cm: {value: 6.5, source: "user 2026-12-07 tape/ruler"}       # item 2: floor to deck underside, middle of a 42-face opening
+overall_height_cm: {value: 8.5, source: "derived 2026-12-07: entry height 6.5 + deck thickness 2.0 (user tape/ruler)"}  # item 3: floor to deck top
+deck_thickness_cm: {value: 2.0, source: "user 2026-12-07 tape/ruler"}     # item 4: at the front edge
+deck_outline_cm: {value: [45.5, 29.5], source: "user 2026-12-07 tape/ruler"}  # item 5: [42-face width, 30-face width] (the long
+                                                    # entry face reads 45.5, not the 42 photo estimate)
+skirt: {value: {present: false, height_cm: null, corner_round: null}, source: "derived (photo): 2026-09-23 chassis intake 01_chassis_and_pallet.jpg shows the legs standing clear under the deck edge, no skirt"}  # item 7: {present: bool, height_cm: float|null, corner_round: str}
 mass_kg: {value: null, source: null}                # item 8
 photos: {value: null, source: null}                 # item 9: [42 face front, 30 face front, top with a ruler]
-side_faces: {value: null, source: null}             # item 10 (lead, 2026-12-03): each of the four faces open|closed,
+side_faces: {value: {face_42_a: open, face_42_b: open, face_30_a: open, face_30_b: open}, source: "derived (photo + tape): the 2026-09-23 photo shows one face open between its legs; the 2026-10-16 tape found separate legs on both face sizes, the other faces assumed the same"}  # item 10 (lead, 2026-12-03): each of the four faces open|closed,
                                                     # {face_42_a, face_42_b, face_30_a, face_30_b} (_a / _b the two of
                                                     # a size, opposite each other) -- closed = no gap between the legs
                                                     # along the face (a skirt or a continuous side); a photo of each
-front_row_walls_cm: {value: null, source: null}     # item 11 (a): the 42 face's four pocket walls at the face, from
+front_row_walls_cm: {value: [5.875, 20.625, 24.875, 39.625], source: "derived 2026-12-07: legs 4.25 wide (mid), centres 19.0 apart, the middle one at the deck centre 22.75 (symmetry)"}  # item 11 (a): the 42 face's four pocket walls at the face, from
                                                     # the deck's left outer edge, increasing: [left pocket left, left
                                                     # pocket right, right pocket left, right pocket right] (the middle
                                                     # leg's width = the 3rd - the 2nd when not measured itself).
                                                     # Null: the tool uses its labelled estimate [4.25, 18.75, 23.25,
                                                     # 37.75] (tape legs centred on the photo outline) and C inserts
                                                     # with fork_fit_estimated at 0.06 m/s
-pocket_ceiling_cm: {value: null, source: null}      # item 11 (b): [the lowest ceiling over the pockets anywhere along
+pocket_ceiling_cm: {value: [6.5, 0.0], source: "derived (user visual 2026-12-07): ribs shallower than the 2.0 cm front edge; lowest ceiling is the front rim (= entry height)"}  # item 11 (b): [the lowest ceiling over the pockets anywhere along
                                                     # the depth (deck underside or a rib), its depth from the face]
 fork_trial: {value: null, source: null}             # item 12, row 10b: the real forks pushed into both 42 faces to the
                                                     # depth line, then sideways until they touch -- {pallet_id,

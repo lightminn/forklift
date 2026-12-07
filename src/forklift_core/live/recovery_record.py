@@ -315,6 +315,13 @@ def read_record(paths: RecordPaths | None = None, *, timeout_s: float = 1.0) -> 
         return held.read()
 
 
+def peek_record(paths: RecordPaths | None = None) -> RecoveryRecord:
+    """The record as it is now, without the state lock and without making the directory or the lock file: a look for
+    a display (the teleop bridge's start warning), never the ground for a send -- the writes replace the file whole,
+    so a peek sees the record before or after a write."""
+    return _read_unlocked(paths or default_paths())
+
+
 # --- refusal -------------------------------------------------------------------------------------------------------
 
 def motion_refusal(record: RecoveryRecord, actor: str, *, run_id: str | None = None,

@@ -1088,6 +1088,12 @@ def _base_z_or_none(urdf_src):
         return None
 
 
+def _lift_homed(box) -> bool | None:
+    """Whether the loop's newest STATE lift is in the homed origin's coordinates (``STATE.lift_status`` HOMED)."""
+    st = box["loop"].host.state if "loop" in box else None
+    return None if st is None else bool(getattr(st, "lift_homed", False))
+
+
 def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
     """(Feed or None, reason or None): the feed on the owner's ring (module text of ``make_real_sources``). Optional:
     every failure here is a reason, never a refusal of the run."""
@@ -1111,7 +1117,9 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
         if getattr(prep, "base_z_m", None) is None:
             raise feed.FeedRefused("no_base_z")
         depth_raw = yaml.safe_load(files["depth"].decode("utf-8"))
-        mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None))
+        lower_stop = feed.lower_stop_reading_m(getattr(getattr(prep, "vehicle", None), "lift", None))
+        mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None),
+                                      lower_stop_m=lower_stop)
         cfg_bytes = RECOGNITION_CONFIG.read_bytes()  # one read: hashed and parsed (round 3 P2-4)
         recognition = load_recognition_config(RECOGNITION_CONFIG, data=cfg_bytes)
         spec, spec_hash = spec_pair
@@ -1120,6 +1128,7 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
                                 pallet_id=prep.cfg.pallet_id, check_pallet_pose=prep.cfg.check_pallet_pose,
                                 map_id=prep.map_id, rear_offset_m=prep.rear_offset_m, clock=clock,
                                 lift_now=lambda: box["loop"]._measured_lift() if "loop" in box else None,  # noqa: SLF001
+                                lift_homed_now=lambda: _lift_homed(box),
                                 closers=closers)
     except feed.FeedRefused as err:
         return None, err.reason
