@@ -135,6 +135,26 @@ def _envelope(s, tol, quantile):
     return s <= np.percentile(s, quantile) + tol
 
 
+def _binned_envelope(s, bins, tol, quantile):
+    """``_envelope`` within every bin: each bin's values in their original order, as ``np.nonzero(bins == b)``
+    gives them, and one percentile call per bin length over the stacked bins (row by row the same numbers)."""
+    keep = np.zeros(len(s), bool)
+    if len(s) == 0:
+        return keep
+    order = np.argsort(bins, kind="stable")
+    sb = bins[order]
+    starts = np.flatnonzero(np.r_[True, sb[1:] != sb[:-1]])
+    ends = np.r_[starts[1:], len(sb)]
+    lengths = ends - starts
+    for n in np.unique(lengths):
+        which = np.flatnonzero(lengths == n)
+        idx = order[starts[which][:, None] + np.arange(n)]
+        vals = s[idx]
+        q = np.percentile(vals, quantile, axis=1)
+        keep[idx] = vals <= q[:, None] + tol
+    return keep
+
+
 def _layers(pts_xy, deck, legs_h, theta, spec, params, tol):
     """Deck and leg support and the cost at yaw theta. deck / legs_h: boolean masks of pts_xy by height band."""
     n = np.array([math.cos(theta), math.sin(theta)])
@@ -144,10 +164,7 @@ def _layers(pts_xy, deck, legs_h, theta, spec, params, tol):
     if len(ds) < params.deck_min_points:
         return None
     bins = np.floor(du / params.bin_m).astype(int)
-    keep = np.zeros(len(ds), bool)
-    for b in np.unique(bins):
-        idx = np.nonzero(bins == b)[0]
-        keep[idx] = _envelope(ds[idx], tol, params.env_quantile)
+    keep = _binned_envelope(ds, bins, tol, params.env_quantile)
     sup_s, sup_u = ds[keep], du[keep]
     if len(sup_s) < params.deck_min_points:
         return None

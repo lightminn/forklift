@@ -144,27 +144,46 @@ def _grow_into_band(comp, band, points, faces, cam, params, max_px=15):
     return grown
 
 
-def _attach_interior(comp, faces, labels, small, points, max_depth_m=1.3, margin_m=0.05):
+def _label_pixels(labels, wanted):
+    """Every wanted label's pixels as flat row-major indices with its bounding box, in one pass (what
+    ``np.nonzero(labels == lab)`` gives for each, in the same order)."""
+    flat = labels.ravel()
+    order = np.argsort(flat, kind="stable")
+    sorted_labels = flat[order]
+    width = labels.shape[1]
+    out = {}
+    for lab in wanted:
+        lo, hi = np.searchsorted(sorted_labels, [lab, lab + 1])
+        idx = order[lo:hi]
+        v, u = idx // width, idx % width
+        out[lab] = (idx, int(v.min()), int(v.max()), int(u.min()), int(u.max()))
+    return out
+
+
+def _attach_interior(comp, faces, labels, small, points, max_depth_m=1.3, margin_m=0.05, small_px=None):
     """Small components seen through the component's openings -- behind one of its faces by at most a pallet
     depth and inside its lateral extent -- are the same object (the fitter's evidence ownership needs them)."""
+    if small_px is None:
+        small_px = _label_pixels(labels, small)
     v, u = np.nonzero(comp)
     v0, v1, u0, u1 = v.min(), v.max(), u.min(), u.max()
     comp_xy = points[comp][:, :2]
+    spans = [(comp_xy - f.centre_xy) @ f.left_xy for f in faces]
     out = comp.copy()
+    out_flat = out.reshape(-1)
+    flat_xy = points.reshape(-1, points.shape[-1])
     for lab in small:
-        part = labels == lab
-        pv, pu = np.nonzero(part)
-        if pv.min() < v0 or pv.max() > v1 or pu.min() < u0 or pu.max() > u1:
+        idx, pv0, pv1, pu0, pu1 = small_px[lab]
+        if pv0 < v0 or pv1 > v1 or pu0 < u0 or pu1 > u1:
             continue
-        xy = points[part][:, :2]
-        for f in faces:
+        xy = flat_xy[idx][:, :2]
+        for f, span in zip(faces, spans):
             rel = xy - f.centre_xy
             behind = -(rel @ f.normal_xy)  # normal points to the camera
-            span = (comp_xy - f.centre_xy) @ f.left_xy
             lateral = rel @ f.left_xy
             if (np.all(behind >= -margin_m) and np.all(behind <= max_depth_m)
                     and np.all(lateral >= span.min() - margin_m) and np.all(lateral <= span.max() + margin_m)):
-                out |= part
+                out_flat[idx] = True
                 break
     return out
 
@@ -190,6 +209,7 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
     found, failures = [], []
     all_labels, sizes = np.unique(labels[labels >= 0], return_counts=True)
     small = [lab for lab, n in zip(all_labels, sizes) if n < params.min_pixels]
+    small_px = None  # built on the first component that needs it
     for lab, n in zip(all_labels, sizes):
         n = int(n)
         if n < params.min_pixels:
@@ -213,7 +233,9 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
                                        (float(centre[0]), float(centre[1])), extent))
             continue
         comp = _grow_into_band(comp, band, points, faces, cam, params)
-        comp = _attach_interior(comp, faces, labels, small, points)
+        if small_px is None:
+            small_px = _label_pixels(labels, small)
+        comp = _attach_interior(comp, faces, labels, small, points, small_px=small_px)
         v, u = np.nonzero(comp)
         found.append((n, int(v.min()), int(u.min()), comp, layered))
     found.sort(key=lambda f: (-f[0], f[1], f[2]))
