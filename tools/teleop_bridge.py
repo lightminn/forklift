@@ -164,7 +164,9 @@ def json_finite(value):
 # A2M12 delivers it (~10 Hz), the local grid at most 1 Hz (tools/teleop_media.py)
 SCAN_MEDIA = {"scan": {"max_hz": 10}, "grid": {"max_hz": 1}}
 SCAN_RANGE_MAX_M = 12.0  # the A2M12's catalogue range: the console's scan frame field, display only
-DISPLAY_LABEL = {"scan_grid": "스캔·격자", "camera_rgb": "카메라", "camera_depth": "깊이"}  # the operator's note per display name
+DISPLAY_LABEL = {"scan_grid": "스캔·격자", "camera_rgb": "카메라",  # the operator's note per display name
+                 "site_map": "현장 지도",  # (c): off, the console stays on the local map
+                 "camera_depth": "깊이"}  # (d)
 CAMERA_MAX_HZ = 10  # teleop console (b): the picture about 10 a second (tools/teleop_camera.PERIOD_S)
 
 
@@ -245,6 +247,10 @@ class Bridge:
         self.media = None
         self.displays: list = []
         self.display_off: dict[str, str] = {}
+        # teleop console (c): the survey map loader (tools/teleop_site_map.SiteMapLoader), started by the CLI after
+        # the server; its outcome and the placement's end are notes, never a stop
+        self.site_loader = None
+        self.site_note: str | None = None
         # ``loaded``: the CLI's one read of the vehicle, chassis and bridge parameter files (LoadedConfig) -- the
         # scan permit gets the same vehicle and the record the hashes of those bytes; None reads them here
         if loaded is not None:
@@ -500,8 +506,15 @@ class Bridge:
                                 rear_axle_speed_mps=None if reading is None or not reading.speed.valid
                                 else reading.speed.signed_mps,
                                 applied=rec["applied"], steering_rad=None if q is None else [q],
-                                lift_m=lift,
-                                pose=None if self.media is None else self.scan_permit.shown_pose(now))
+                                lift_m=lift, pose=None)
+            if self.media is not None:
+                # teleop console (c): the pose and the view it is drawn in from one read of the worker's view; the
+                # survey map declared only while it is attached
+                p = self.scan_permit
+                msg["pose"], msg["view"] = self.media.placed_pose(p.shown_pose(now), p.restarts, bool(p.hold))
+                site = self.media.site_declaration()
+                if site is not None:
+                    msg["site_map"] = site
             # the wall escape (standing-direction-rule design 4.1/4.3): the offer the console's button answers, and
             # the escape running
             msg["escape_offer"] = self.core.offer_view()
@@ -656,12 +669,22 @@ class Bridge:
 
             p = self.scan_permit
             self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.layer.snapshot,
-                                                generation=p.generation, now_ns=now_ns))
-        for d in self.displays:
+                                                generation=p.generation, now_ns=now_ns, anchor=p.anchor,
+                                                anchor_restarts=p.anchor_restarts, restarts=p.restarts,
+                                                hold=bool(p.hold)))
+        # (c): the map loader's outcome and the placement's end are notes and record rows, not displays turned off
+        sources = self.displays + ([self.site_loader] if self.site_loader is not None else [])
+        for d in sources:
             for ev in d.take_events():
-                what, why = str(ev.get("what") or "?"), ev.get("why") or "?"
-                self.display_off[what] = why
-                self.channels.put(None, {"t": "event", "kind": "display_off", "reason": f"{what}: {why}"})
+                if ev.get("t") == "site_map_placement":
+                    self.site_note = "출발점 기준 위치 끊김 — 국소 지도로 표시"
+                elif ev.get("t") == "site_map":
+                    if not ev.get("loaded"):
+                        self.site_note = f"현장 지도 없음({ev.get('why') or '?'}) — 국소 지도로 표시, 조종은 그대로"
+                else:
+                    what, why = str(ev.get("what") or "?"), ev.get("why") or "?"
+                    self.display_off[what] = why
+                    self.channels.put(None, {"t": "event", "kind": "display_off", "reason": f"{what}: {why}"})
                 if self.record is not None:
                     self.record.put_row({**ev, "host_ns": now_ns})
 
@@ -683,6 +706,8 @@ class Bridge:
         notes += self.start_notes
         for what, why in self.display_off.items():
             notes.append(f"{DISPLAY_LABEL.get(what, what)} 표시 꺼짐({why}) — 조종은 그대로")
+        if self.site_note is not None:
+            notes.append(self.site_note)
         notes.append(rt.START_GUIDANCE_TEXT)  # what nobody is asked to state: the operator's own look (2026-12-07)
         if self.degrade:
             notes += self.degrade_notes()
@@ -1076,6 +1101,33 @@ def session_degrade(*, no_degrade: bool, surveying: bool, profile) -> bool:
     return not no_degrade and not surveying and not profile
 
 
+def site_map_loader(args, map_start, surveying: bool, store, media):
+    """Teleop console (c): the session's survey map loader, or None (no map asked for, a survey drive, or no bundle
+    root). It loads off the cycle and, once it has the map, puts the PNG where the server serves it and attaches the
+    map to the media worker; a refusal is one note. Every parse (the pointer, the registry, the bundle, the chassis for
+    the rear offset) and the PNG encoding run in a child interpreter: none of them holds this process's GIL against the
+    20 ms cycle (Codex impl r3 P2-2)."""
+    import teleop_site_map
+
+    if args.no_site_map or surveying:
+        return None
+    if args.map_bundle is not None:
+        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start)
+    elif args.bundle_root:
+        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, bundle_root=args.bundle_root)
+    else:
+        return None
+
+    def load():
+        return teleop_site_map.load_in_child(argv)
+
+    def ready(site):
+        store.put_static(site.url, "image/png", site.png)
+        media.attach_site(site, site.rear_offset_m)
+
+    return teleop_site_map.SiteMapLoader(load, ready)
+
+
 def main(argv=None) -> int:
     """SIGTERM is turned into a stop request for the whole session -- before the record exists until its close is
     done (Codex teleop r1 P2-1) -- so a service stop ends the way the session's own end does."""
@@ -1133,10 +1185,33 @@ def _main(argv, stop_asked: dict) -> int:
     ap.add_argument("--survey-socket", help="the second scan adapter's socket (--source sdk; bound here, raw frames)")
     ap.add_argument("--bundle-root", default=os.environ.get("SLAM_BUNDLE_ROOT"),
                     help="the map bundles' root (default $SLAM_BUNDLE_ROOT)")
+    ap.add_argument("--map-bundle", metavar="FOLDER",
+                    help="teleop console (c): show this survey bundle under the console for a format/display check "
+                         "(not the site's map); needs --map-start and the scan permit")
+    ap.add_argument("--map-start", metavar="X,Y,YAW",
+                    help="the start (map <- base_link, metres, radians) the truck stands on for --map-bundle")
+    ap.add_argument("--no-site-map", action="store_true",
+                    help="teleop console (c): no survey map under the console (default: the operating site's map "
+                         "under the bundle root, when there is one)")
     ap.add_argument("--camera", choices=("auto", "off"), default="auto",
                     help="teleop console (b): the D435i colour picture on the console (display only; auto: tried on "
                          "a real device, the console starts without it when it does not open; off on a bench device)")
     args = ap.parse_args(argv)
+    if (args.map_bundle is None) != (args.map_start is None):
+        print("--map-bundle and --map-start go together", file=sys.stderr)
+        return 2
+    if args.map_bundle is not None and args.scan_socket is None:
+        print("--map-bundle needs the scan permit (--scan-socket): the truck is placed by its odometry", file=sys.stderr)
+        return 2
+    map_start = None
+    if args.map_start is not None:
+        try:
+            map_start = tuple(float(v) for v in args.map_start.split(","))
+        except ValueError:
+            map_start = ()
+        if len(map_start) != 3 or not all(math.isfinite(v) for v in map_start):
+            print("--map-start is x,y,yaw (three finite numbers)", file=sys.stderr)
+            return 2
     if args.survey is not None and args.survey_supplement is not None:
         print("--survey and --survey-supplement are two kinds of drive: give one", file=sys.stderr)
         return 2
@@ -1376,6 +1451,7 @@ def _main(argv, stop_asked: dict) -> int:
             bridge.marker_poll = reader.poll if reader.active else None
             print(json.dumps({"markers": "on" if reader.active else f"off: {reader.reason}"}), flush=True)
         store = MediaStore()
+        site_load = None
         if scan_permit is not None:
             import teleop_media
 
@@ -1383,6 +1459,7 @@ def _main(argv, stop_asked: dict) -> int:
                                               range_max_m=SCAN_RANGE_MAX_M)
             bridge.attach_media(media)
             media.start()  # its own thread: never the 20 ms tick
+            site_load = site_map_loader(args, map_start, surveying, store, media)
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
         server = LiveServer(bridge.channels, store,
@@ -1393,6 +1470,9 @@ def _main(argv, stop_asked: dict) -> int:
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
         started = True
+        if site_load is not None:
+            bridge.site_loader = site_load
+            site_load.start()  # teleop console (c): after the server and before the cycle; nothing waits on it
         print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4),
                           "floor_permit": ("synthetic_permit (rehearsal, model MCU only)" if args.synthetic_permit
                                            else "scan (7b, provisional: the memo's operating conditions)"

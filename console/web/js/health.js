@@ -13,7 +13,7 @@ const GAP_MS = 2000; // calls further apart than this: what happened between was
 const KEEP = 100;
 const RANK = { warn: 1, crit: 2 };
 const LABELS = {
-  control: "제어 연결", state: "상태 수신", pose: "위치", camera: "영상(최근 프레임 수신)", scan: "스캔", grid: "지도",
+  control: "제어 연결", state: "상태 수신", pose: "위치", camera: "영상(최근 프레임 수신)", scan: "스캔", grid: "지도", site_map: "현장 지도",
   media: "미디어 연결", feedback: "차량 피드백", stop: "정지", permit: "구동 허가", scene: "장면", lease: "조종 권한",
   slam: "SLAM 시작 검사", freshness: "차량 신선도", session: "세션", queue: "대기열", depth: "깊이 영상",
 };
@@ -209,8 +209,15 @@ function stateRows(inp, media, fresh, ended) {
   const rows = [];
   if (!media.grid) rows.push(r("grid", "off", "차량이 주지 않음"));
   else if (inp.grid?.present) rows.push(r("grid", "ok", "있음"));
+  else if (inp.grid?.withdrawnReason === "map_view") rows.push(r("grid", "ok", "현장 지도 보기 — 국소 격자 숨김"));
   else if (inp.grid?.withdrawnReason) rows.push(r("grid", "warn", `지도 철회됨(${inp.grid.withdrawnReason})`));
   else rows.push(r("grid", "unknown", "아직 없음"));
+  // teleop console (c): the survey map's row only when the vehicle declares one or the page turned it off
+  const site = st?.site_map;
+  if (inp.siteMap?.off) rows.push(r("site_map", "warn", `표시 꺼짐(${inp.siteMap.off})`));
+  else if (site && inp.siteMap?.shown) {
+    rows.push(r("site_map", "ok", `${site.label ?? "현장 지도"} · ${st.view?.frame === "map" ? "지도 보기" : "국소 보기"}`));
+  } else if (site) rows.push(r("site_map", "unknown", "불러오는 중"));
 
   // what the state says
   if (!fresh) {

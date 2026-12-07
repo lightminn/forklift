@@ -16,6 +16,7 @@ import threading
 import time
 import tty
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -419,6 +420,104 @@ def test_the_console_shows_the_scan_the_grid_and_the_pose_while_driving_and_the_
     assert pose is not None and pose["frame"] == "odom" and pose["age_s"] < 1.0
     # every armed cycle's share, not a percentile: loop_slow stops the truck on three late cycles in a second
     assert len(spent) >= 50 and max(spent) < 5e-3, sorted(spent)[-5:]
+
+
+def test_the_console_puts_the_truck_and_its_scan_on_the_survey_map_and_the_cycle_only_offers(run, tmp_path):
+    """Teleop console (c): a survey map loaded off the cycle is declared in the state with its view; the pose and the
+    scan go out in "map" under the same view generation, the local grid is withdrawn ``map_view``, the PNG is served
+    over HTTP, and the cycle's share stays under 5 ms on every armed cycle."""
+    import urllib.request
+
+    import teleop_media
+    import teleop_site_map
+    from console.live.server import LiveServer, MediaStore
+    from forklift_core.live.link import Channels  # the HTTP route only: the test console keeps the bridge's channels
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit" / "tools"))
+    from test_teleop_site_map import _bundle
+
+    _bundle(tmp_path / "b")
+    r, permit = _scan_run(run, [])
+    store = MediaStore()
+    media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
+    r.b.attach_media(media)
+    args = SimpleNamespace(no_site_map=False, map_bundle=str(tmp_path / "b"), bundle_root=None)
+    loader = tb.site_map_loader(args, (0.5, 0.25, 0.0), False, store, media)
+    spent = []
+    step = r.b._media_step
+
+    def timed(now_ns):
+        t0 = time.perf_counter()
+        step(now_ns)
+        spent.append(time.perf_counter() - t0)
+
+    media.start(period_s=0.02)
+    server = LiveServer(Channels(), store, tb.welcome(r.b.epoch, scan=True))
+    port = server.start()
+    try:
+        r.b.site_loader = loader
+        loader.start()
+        loader.join(5)
+        assert loader.site is not None, loader.refused
+        r.to_ready()
+        r.b._media_step = timed
+        r.cycles(60, teleop={"speed_ratio": 1.0})
+        assert r.nonzero(), (r.recs[-1].get("scan"), permit.status())
+        end = time.monotonic() + 2.0
+        while (store.get("scan") is None or store.get("scan")[1]["head"]["frame"] != "map") and time.monotonic() < end:
+            time.sleep(0.02)
+        r.cycles(5)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{loader.site.url}", timeout=5) as resp:
+            assert resp.read() == loader.site.png
+    finally:
+        server.stop()
+        media.stop()
+    st = r.c.states[-1]
+    assert st["site_map"]["map_id"] == loader.site.map_id and st["site_map"]["label"] == teleop_site_map.LABEL_CHECK
+    assert st["view"]["frame"] == "map" and st["view"]["source"] == "start_odometry"
+    assert st["pose"]["frame"] == "map"
+    _, scan = store.get("scan")
+    _, grid = store.get("grid")
+    assert scan["head"]["frame"] == "map" and scan["head"]["view_gen"] == st["view"]["gen"]
+    assert grid["head"]["withdrawn"] and grid["head"]["reason"] == "map_view"
+    assert media.off is None and media.site_off is None and r.b.site_note is None
+    assert len(spent) >= 50 and max(spent) < 5e-3, sorted(spent)[-5:]
+
+
+def test_a_refused_survey_map_is_one_note_and_the_drive_goes_on(run, tmp_path):
+    import teleop_media
+    import teleop_site_map
+    from console.live.server import MediaStore
+
+    r, permit = _scan_run(run, [])
+    store = MediaStore()
+    media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
+    r.b.attach_media(media)
+    args = SimpleNamespace(no_site_map=False, map_bundle=str(tmp_path / "missing"), bundle_root=None)
+    loader = tb.site_map_loader(args, (0.0, 0.0, 0.0), False, store, media)
+    r.b.site_loader = loader
+    loader.start()
+    loader.join(5)
+    r.to_ready()
+    r.cycles(40, teleop={"speed_ratio": 1.0})
+    assert r.nonzero()
+    assert r.b.site_note and "현장 지도 없음" in r.b.site_note and "bundle_file_missing" in r.b.site_note
+    assert "site_map" not in r.c.states[-1] and r.c.states[-1]["view"]["frame"] == "odom"
+    assert any(r.b.site_note in n for n in r.c.states[-1].get("notes", []))
+    # no map asked for, a survey drive, or no bundle root: no loader at all
+    for kw in ({"no_site_map": True}, {"map_bundle": None}):
+        assert tb.site_map_loader(SimpleNamespace(**{**vars(args), **kw}), None, False, store, media) is None
+    assert tb.site_map_loader(args, None, True, store, media) is None
+
+
+def test_the_cli_refuses_half_a_map_bundle_setup(tmp_path, capsys):
+    assert tb.main(["--device", "pty", "--map-bundle", str(tmp_path)]) == 2
+    assert "go together" in capsys.readouterr().err
+    assert tb.main(["--device", "pty", "--map-bundle", str(tmp_path), "--map-start", "0,0,0"]) == 2
+    assert "needs the scan permit" in capsys.readouterr().err
+    assert tb.main(["--device", "pty", "--scan-socket", str(tmp_path / "s.sock"), "--map-bundle", str(tmp_path),
+                    "--map-start", "0,0"]) == 2
+    assert "three finite" in capsys.readouterr().err
 
 
 def test_the_camera_picture_turning_off_mid_drive_leaves_the_drive_and_tells_the_operator(run):
