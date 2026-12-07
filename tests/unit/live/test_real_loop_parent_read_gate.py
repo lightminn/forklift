@@ -42,3 +42,38 @@ def test_a_frame_read_in_the_loops_process_holds_the_arm_until_it_ends():
             break
     assert len(_arms(r, since)) == 1 and r.permit.state == ra.DRIVING
     assert not gate.enter()  # armed: no frame may start here
+
+
+def test_a_frame_read_that_does_not_end_cancels_the_mission_after_the_hold_limit(monkeypatch):
+    from forklift_core.live import real_loop
+
+    monkeypatch.setattr(real_loop, "PARENT_READ_HOLD_S", 0.2)
+    r = Rig()
+    r.loop.parent_read_gate = gate = ParentReadGate()
+    r.start()
+    r.tick()
+    assert gate.enter()  # never left
+    since = len(r.transport.sent)
+    r.submit()
+    for _ in range(60):
+        r.tick()
+        if r.core.commands.status not in r.loop.MISSION_ACTIVE:
+            break
+    assert r.core.commands.status == "cancelled" and _arms(r, since) == []
+    assert gate.reading == 1  # the read itself is not forced out
+
+
+def test_the_stands_periodic_disarm_does_not_shut_the_gate_once_disarmed_is_seen():
+    r = Rig()
+    r.loop.parent_read_gate = gate = ParentReadGate()
+    r.start()
+    r.tick()
+    r.loop._latch_disarm_seen = True  # noqa: SLF001 -- a DISARMED seen after a latch
+    r.permit.state = ra.LATCHED
+    armed = type(r.permit).armed
+    try:
+        type(r.permit).armed = property(lambda self: True)  # the refresh DISARM written, its answer not yet in
+        r.tick()
+        assert gate.allowed
+    finally:
+        type(r.permit).armed = armed
