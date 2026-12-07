@@ -712,6 +712,12 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
                        mission_counts=mission_counts(loop.session.results), ticks=run.ticks)
         except Exception as err:  # noqa: BLE001
             end.setdefault("end_fields_error", f"summary:{type(err).__name__}:{err}")
+        try:  # the accepted scans' valid-share distribution, computed only now, after the closing (plan 2026-12-07 D2a)
+            layer = getattr(run, "layer", None)
+            if layer is not None and hasattr(layer, "valid_summary"):
+                end["scan_valid_summary"] = layer.valid_summary()
+        except Exception as err:  # noqa: BLE001 -- a field record never stops the session's end
+            end.setdefault("end_fields_error", f"scan_valid_summary:{type(err).__name__}:{err}")
     return reason, closing
 
 
