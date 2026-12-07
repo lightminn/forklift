@@ -721,14 +721,19 @@ class RealLayer:
         (U3e-1b; the possible motion against the path's direction and the stop arc alone, HIL 2026-12-06), after every
         check here."""
         ev = float(now_s) if evidence_s is None else float(evidence_s)
+        early = None
         if self.installing(ignore_correction):
-            return 0.0, "snapshot_installing"
-        newest = self._installed["newest_scan_s"]
-        if not self.timing_bypassed and (newest is None or ev - newest > self.scan_max_age_s):
-            return 0.0, "scan_stale"
-        watch_ = self.watchdog(now_s)
-        if watch_ is not None:
-            return 0.0, watch_
+            early = "snapshot_installing"
+        else:
+            newest = self._installed["newest_scan_s"]
+            if not self.timing_bypassed and (newest is None or ev - newest > self.scan_max_age_s):
+                early = "scan_stale"
+            else:
+                early = self.watchdog(now_s)
+        if early is not None:
+            # 8.1 follow-up 2 (Codex plan r1 P2-1): an early return has no arc -- it names itself as the last answer
+            self.permission.last_answer = {"branch": early, "value": 0.0}
+            return 0.0, early
         footprint, own = self.footprints(loaded, direction)
         kw = {}
         if path_end_slack_m > 0.0:

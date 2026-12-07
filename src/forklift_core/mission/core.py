@@ -2526,9 +2526,15 @@ class MissionCore:
             measured_kw_ = (self._end_slack(tracker_, rear)
                             if direction is not None and leg_dir_ is not None
                             and (1 if leg_dir_ >= 0 else -1) == direction else {})
+        diag_ = self.real_transport_core()
+        if diag_:
+            self._limit_trace = None
         allowed, why, motion_hold_, directions_, unsure_ = self._direction_limits(
             layer_fn_, speed_, direction, max(abs(requested_speed), speed_.bound_mps), end_slack_,
-            measured_kw=measured_kw_)
+            measured_kw=measured_kw_, diag=diag_)
+        if diag_:
+            # 8.1 follow-up 2 D1: this tick's hold values for the loop's motion_hold row (the loop takes the key)
+            self._note_motion_hold(t, speed_, measured_kw_, end_slack_)
         limit_basis_ = state.pop("limit_basis", None) if isinstance(state, dict) else None
         if direction is None:
             direction = directions_[0]  # what the rest of the tick records (unsure: the first checked)
@@ -2720,8 +2726,12 @@ class MissionCore:
                 trace.pop("rear_stopped", None)
             # The N9 outcome: stopped and standing 1 s (Codex stage-1 P1-1, 2nd P2-4) ends the run.
             hooks.require(not ("stopped_s" in trace and t - trace["stopped_s"] >= 1.0), "sensor_silence_stopped")
+        path_stop_ = False
         if obstacle["path_blocked_ticks"] >= ticks_for(self.PATH_BLOCKED_S, self._tick_dt()) and allowed > 0.0:
             allowed, why = 0.0, "occupied"
+            path_stop_ = True
+        if diag_:
+            self._note_occupied_cells(allowed, why, check_now if path_stop_ else None)
         self.last_permission = (float(allowed), why)  # for the safety state's reason (E8)
         if abs(requested_speed) > allowed + 1e-9:
             obstacle["slowed"][ms.phase] = obstacle["slowed"].get(ms.phase, 0) + 1
@@ -3317,7 +3327,17 @@ class MissionCore:
         cusp_holds, CUSP_HEADING_HOLD_PHASES = hooks.cusp_holds(), options.cusp_heading_hold_phases
         self.scene_raised = False
         self.tracking_time(t)
+        real_diag_ = self.real_transport_core()
+        if real_diag_:
+            trackers[ms.phase].keep_endpoint = True  # D1: the update's own leg-end judgement (records only)
         tracking = trackers[ms.phase].update(rear, signed_speed, dt)
+        if real_diag_:
+            tr_ = trackers[ms.phase]
+            self._raw_tracking = {"t": float(t), "tracker": id(tr_), **(getattr(tr_, "last_endpoint", None) or {}),
+                                  "leg_after": int(tr_.leg_index), "legs": int(len(getattr(tr_, "_leg_ends", ()))),
+                                  "leg_remaining_m": float(tr_.leg_remaining_m()), "status": tracking.status,
+                                  "cusp_pending": bool(tracking.cusp_pending), "failure": tracking.failure,
+                                  "speed_mps": float(tracking.speed_mps)}
         if getattr(self, "real_cusp_ready", None) is not None:
             tracking = self._real_cusp_decide(t, tracking)  # real cusp continue: the loop's measured stand
         raw_tracking_ = tracking  # the tracker's own result, before any rule below rewrites it
@@ -8012,6 +8032,10 @@ class MissionCore:
         return SafetySpeed.exact(self.hooks.truth_speed())
 
     STANDING_MPS = 0.01  # the stop confirmation's speed (the N9 trace's, the SLAM-off standing)
+    # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md): the real core's records, never set off it
+    _limit_trace = None  # this tick's traced questions of _direction_limits (permission() only)
+    _occupied_cells = None  # the cells behind this tick's occupied zero (D3)
+    _raw_tracking = None  # the last tracker update's own leg-end judgement and result (D1)
 
     def _speed_hold(self, speed: SafetySpeed) -> bool:
         """An invalid safety speed holds the wheels (4d-1, truth audit 3a); the simulation's is always valid."""
@@ -8026,7 +8050,7 @@ class MissionCore:
     MEASURED_ASK_PHASES = ("transport", "return_home", "extract", "withdraw")
 
     def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None,
-                          measured_kw: dict | None = None):
+                          measured_kw: dict | None = None, diag: bool = False):
         """The layer's limit ``limit_fn(direction, cap)`` over the motion directions a safety check covers (4d-1).
         Returns ``(allowed, why, hold, driving, unsure)``.
 
@@ -8046,6 +8070,10 @@ class MissionCore:
             allowed, why = limit_fn(d_, cap_mps)
             return allowed, why, False, [d_], False
         motion, residual = self._possible_motion(speed)
+        # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D1): ``permission()`` on the real core
+        # traces every question of this call with the layer's own answer (records only; off it nothing is read)
+        trace = [] if (diag and self.real_transport_core()) else None
+        ask = limit_fn if trace is None else self._traced_limit(limit_fn, trace)
         possible = set(motion) | ({direction} if direction is not None else set())
         if direction is not None:
             # the asked direction at the larger of the request and what the loop's outputs may still do that way
@@ -8053,7 +8081,12 @@ class MissionCore:
         else:
             driving = list(motion) or [speed.directions[0]]
             cap = max([cap_mps, *motion.values()])
-        allowed, why = min((limit_fn(d_, cap) for d_ in driving), key=lambda r: r[0])
+        if trace is None:
+            allowed, why = min((limit_fn(d_, cap) for d_ in driving), key=lambda r: r[0])
+            decided_ = None
+        else:
+            answers_ = [(ask(d_, cap, role_="driving"), len(trace) - 1) for d_ in driving]
+            (allowed, why), decided_ = min(answers_, key=lambda r: r[0][0])
         basis_ = ("layer", driving[0] if len(driving) == 1 else None)  # PR-c1 C2a: what decided a zero, and which way
         hold = False
         if direction is not None and residual.get(direction, 0.0) > allowed:
@@ -8062,14 +8095,17 @@ class MissionCore:
             allowed, why, hold = 0.0, (why if why != "ok" else "residual_over_allowed"), True
             basis_ = ("residual", direction)
         if measured_kw is not None and direction is not None and not hold:
+            n_ = None if trace is None else len(trace)
             # PR-c1 C1 (e) (Codex PR-c rounds 2-3): the asked way's whole possible motion -- the measured bound with the
             # loop's outputs, not the request -- must stop within what the layer allows that way: ``_motion_covered``'s
             # two questions (outputs and command at no slack; outputs and reading together at the leg end's slack),
             # never the reading alone at the slack. A cap below the possible motion alone does not stop it
-            covered_, w_ = self._motion_covered(limit_fn, direction, motion, measured_kw)
+            covered_, w_ = self._motion_covered(ask, direction, motion, measured_kw, role_="measured")
             if not covered_:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "measured_over_allowed"), True
                 basis_ = ("measured", direction)
+                if trace is not None and len(trace) > n_:
+                    decided_ = len(trace) - 1  # _motion_covered returns at its first uncovered question
         # a possible motion against the installed path, from the reading alone, held to its own stop arc (HIL
         # 2026-12-06) -- only where the permission acts on the request (Codex review P1: on a docking straight this
         # hold is the only stop); computed once, only when another direction is checked
@@ -8088,11 +8124,15 @@ class MissionCore:
                 if acting_ and asked_v_ > 0.0:
                     # the asked way's own stop arc covers what the truck may already do that way (Codex round 2 P1:
                     # a request capped under its limit does not stop a motion already faster than that limit)
-                    acting_ = limit_fn(direction, asked_v_, stop_arc_only=True)[0] >= asked_v_
-            covered, w_ = self._motion_covered(limit_fn, d_, motion, end_kw,  # U3e-1b: D5 stages' end slack
-                                               reading_arc=acting_)
+                    acting_ = (ask(direction, asked_v_, stop_arc_only=True, role_="own_arc") if trace is not None
+                               else limit_fn(direction, asked_v_, stop_arc_only=True))[0] >= asked_v_
+            n_ = None if trace is None else len(trace)
+            covered, w_ = self._motion_covered(ask, d_, motion, end_kw,  # U3e-1b: D5 stages' end slack
+                                               reading_arc=acting_, role_="opposite")
             if not covered:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "direction_unsure"), True
+                if trace is not None and len(trace) > n_:
+                    decided_ = len(trace) - 1
                 # the opposite way's check (Codex PR-c1 impl rounds 2-3 P2-2: whether only its stop arc or the path
                 # too decided is the permission's own, not told here -- one name for both)
                 basis_ = ("opposite", d_)
@@ -8100,7 +8140,92 @@ class MissionCore:
             self.state["motion_hold"] = why  # the real loop's wait frame: wheels 0 and the old queue dropped (P1-4)
         if isinstance(getattr(self, "state", None), dict):
             self.state["limit_basis"] = basis_  # the real truck only (the simulation returned above)
+        if trace is not None:
+            self._limit_trace = {"questions": trace, "decided_by": decided_, "hold": bool(hold), "why": why,
+                                 "basis": list(basis_), "direction": direction, "motion": dict(motion),
+                                 "residual": dict(residual)}
         return allowed, why, hold, driving, len(possible) > 1
+
+    @staticmethod
+    def _diag_value(v):
+        """A JSON-ready copy of a recorded value (tuples of cells to lists, numpy scalars to floats)."""
+        if isinstance(v, dict):
+            return {str(k): MissionCore._diag_value(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [MissionCore._diag_value(x) for x in v]
+        if isinstance(v, (bool, str)) or v is None:
+            return v
+        if isinstance(v, (int, np.integer)):
+            return int(v)
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return repr(v)
+
+    def _traced_limit(self, limit_fn, trace: list):
+        """D1: ``limit_fn`` with each question appended to ``trace`` -- its role, direction, speed asked, keywords, the
+        layer's answer and that answer's ``last_answer`` (the permission's branch and values, read right after it)."""
+        layer_ = (self.obstacle or {}).get("layer")
+
+        def ask(d_, v_, role_="question", **kw):
+            a_, w_ = limit_fn(d_, v_, **kw)
+            perm_ = getattr(layer_, "permission", None)
+            ans_ = getattr(perm_, "last_answer", None)
+            trace.append({"role": role_, "direction": int(d_), "asked_mps": float(v_), "kw": self._diag_value(kw),
+                          "allowed": float(a_), "why": str(w_),
+                          "answer": None if not isinstance(ans_, dict) else self._diag_value(ans_)})
+            return a_, w_
+        ask.traced = True
+        return ask
+
+    def _note_motion_hold(self, t: float, speed: SafetySpeed, measured_kw, end_kw) -> None:
+        """D1: on a hold of this tick's ``_direction_limits`` (traced), ``state["motion_hold_diag"]`` -- the questions,
+        the deciding one, the possible motion and the speed reading; the loop adds the tracker and the cusp monitor."""
+        lt_ = self._limit_trace
+        if lt_ is None or not lt_["hold"]:
+            self.state.pop("motion_hold_diag", None)
+            return
+        tracker_ = self.trackers.get(self.ms.phase)
+        self.state["motion_hold_diag"] = {
+            "time": float(t), "mission_id": self.commands.mission_id, "phase": self.ms.phase, "why": lt_["why"],
+            "basis": lt_["basis"], "direction": lt_["direction"], "questions": lt_["questions"],
+            "decided_by": lt_["decided_by"],
+            "speed": {"signed": float(speed.signed_mps), "bound": float(speed.bound_mps),
+                      "directions": [int(d) for d in speed.directions], "valid": bool(speed.valid),
+                      "age_s": None if speed.age_s is None else float(speed.age_s)},
+            "commanded": float(self._commanded_now()),
+            "outstanding": self._diag_value(dict((self.state.get("outstanding_motion") or {}))),
+            "motion": self._diag_value(lt_["motion"]), "residual": self._diag_value(lt_["residual"]),
+            "measured_kw": self._diag_value(measured_kw), "end_kw": self._diag_value(end_kw),
+            "tracker_id": None if tracker_ is None else id(tracker_),
+            "remaining_to_goal_m": None if tracker_ is None else float(tracker_.remaining_to_goal_m())}
+
+    def _note_occupied_cells(self, allowed: float, why: str, path_check) -> None:
+        """D3 (Codex plan r2 P2-2): the cells behind this tick's occupied zero, as world centres on the installed
+        snapshot -- the permission's own path-blocked stop's ``check_now`` cells, or the deciding question's winning
+        check (its stop arc or its path); None without an occupied zero."""
+        if not (allowed == 0.0 and why == "occupied"):
+            self._occupied_cells = None
+            return
+        cells = ()
+        if path_check is not None:
+            cells, source = tuple(getattr(path_check, "blocked_cells", ()) or ()), "path_blocked"
+        else:
+            lt_ = self._limit_trace or {}
+            qs_, k_ = lt_.get("questions") or [], lt_.get("decided_by")
+            ans_ = (qs_[k_].get("answer") if k_ is not None and k_ < len(qs_) else None) or {}
+            source = ans_.get("branch")
+            cells = tuple(ans_.get("arc_cells") if source == "stop_arc" else ans_.get("path_cells") or ())
+        layer_ = (self.obstacle or {}).get("layer")
+        snap_ = getattr(getattr(layer_, "permission", None), "snapshot", None)
+        try:
+            ox, oy, res = float(snap_.origin_x_m), float(snap_.origin_y_m), float(snap_.resolution_m)
+        except (AttributeError, TypeError, ValueError):
+            ox = oy = res = None
+        xy_ = None if res is None else [[ox + (int(i) + 0.5) * res, oy + (int(j) + 0.5) * res] for i, j in cells[:20]]
+        self._occupied_cells = {"source": source, "cells": [[int(i), int(j)] for i, j in cells[:20]],
+                                "cells_xy": xy_, "applied": self._diag_value(self.obstacle.get("applied")),
+                                "version": self.obstacle.get("version")}
 
     def _possible_motion(self, speed: SafetySpeed) -> tuple[dict, dict]:
         """The real truck's motion it may have unasked, by direction (4d-1; shared by ``_direction_limits`` and the
@@ -8159,7 +8284,7 @@ class MissionCore:
         return out
 
     def _motion_covered(self, limit_fn, d_, motion: dict, end_kw: dict | None,
-                        reading_arc: bool = False) -> tuple[bool, str]:
+                        reading_arc: bool = False, role_: str | None = None) -> tuple[bool, str]:
         """Whether the layer covers the possible motion in direction ``d_``. Without an end slack: one question at
         ``motion[d_]``, as before. With it (U3e-1b, the D5 stages): the loop's own outputs and the command in effect
         at no slack -- a command is held to the path end (Codex round 4 P2: else a 0 request kept slewing on an
@@ -8172,15 +8297,17 @@ class MissionCore:
         v_ = motion.get(d_, 0.0)
         o_ = self._output_motion().get(d_, 0.0) if (reading_arc or end_kw) else 0.0  # unread when neither asks
         arc_ = {"against_path_arc_only": True} if reading_arc and o_ <= 0.0 else {}
+        # D1 (8.1 follow-up 2): a traced ``limit_fn`` (``_traced_limit``) is told each question's role
+        tr_ = role_ is not None and getattr(limit_fn, "traced", False)
         if not end_kw:
-            a_, w_ = limit_fn(d_, v_, **arc_)
+            a_, w_ = limit_fn(d_, v_, **arc_, **({"role_": f"{role_}_single"} if tr_ else {}))
             return (a_ >= v_), w_
         if o_ > 0.0:
-            a_, w_ = limit_fn(d_, o_, **arc_)
+            a_, w_ = limit_fn(d_, o_, **arc_, **({"role_": f"{role_}_output"} if tr_ else {}))
             if a_ < o_:
                 return False, w_
         if v_ > 0.0:
-            a_, w_ = limit_fn(d_, v_, **end_kw, **arc_)
+            a_, w_ = limit_fn(d_, v_, **end_kw, **arc_, **({"role_": f"{role_}_reading"} if tr_ else {}))
             if a_ < v_:
                 return False, w_
         return True, "ok"
@@ -10256,6 +10383,8 @@ class MissionCore:
         # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
         self._request("stop_replan", "leg", payload, t, rear, self._applied_now(),
                       ctx={"need": sn, "grid_newest_s": None if newest_ is None else newest_()})
+        if blocked_:
+            self._note_blocked_submit(sn, payload, t)
 
     def _stop_replan_finish(self, p, value, t: float, rear) -> None:
         """A stop replan's answer taken: a path replaces the stage's whole remaining path and its tracker (as the first
@@ -10397,7 +10526,9 @@ class MissionCore:
                        key=(ms.phase,))
             return
         row = {"time_s": float(t), "phase": ms.phase, "leg": values["leg"], "rear": values["pose"],
-               "count": len(rows) + 1, "status": "asked"}
+               "count": len(rows) + 1, "status": "asked", "submits": []}
+        if self._occupied_cells is not None:
+            row["cells"] = dict(self._occupied_cells)  # 8.1 follow-up 2 D3: what stopped the truck, as asked
         rows.append(row)
         self.stop_need = {"kind": "blocked", "phase": ms.phase, "reason": "occupied", "mission_id": cmds.mission_id,
                           "tracker_id": id(tracker), "first_s": float(t), "charged": False, "asked": False,
@@ -10406,6 +10537,29 @@ class MissionCore:
         hooks.warn(t, "obstacle_replan", {**values, "stage": "asked", "count": row["count"]},
                    key=(ms.phase, row["count"], "asked"))
 
+    def _note_blocked_submit(self, sn: dict, payload: dict, t: float) -> None:
+        """8.1 follow-up 2 D3 (Codex plan r1-r2 P2-4): the planning grid this submit gave the worker, looked up at the
+        cells that stopped the truck -- ``occupied``, ``free`` (unknown is free to the planner) or ``out_of_grid`` --
+        with the job and the correction it was asked on; ``no_occupancy`` when the payload carries none."""
+        row = sn["row"]
+        cells_ = row.get("cells") or {}
+        grid_ = (payload.get("kwargs") or {}).get("occupancy")
+        applied_ = self._diag_value(self.obstacle.get("applied"))
+        entry = {"t": float(t), "job": None if self.pending is None else self._diag_value(self.pending.job),
+                 "applied": applied_, "correction_changed": cells_.get("applied", applied_) != applied_}
+        if grid_ is None:
+            entry["states"] = "no_occupancy"
+        else:
+            states = []
+            for x, y in cells_.get("cells_xy") or []:
+                i, j = grid_.cell_of(float(x), float(y))
+                if 0 <= i < grid_.occupied.shape[0] and 0 <= j < grid_.occupied.shape[1]:
+                    states.append("occupied" if bool(grid_.occupied[i, j]) else "free")
+                else:
+                    states.append("out_of_grid")
+            entry["states"] = states
+        row.setdefault("submits", []).append(entry)
+
     def _blocked_close(self, t: float, status: str) -> None:
         """D3: the one closing step of a blocked need that installs nothing -- its job and grid need dropped, the plan
         wait ended (the work clock runs again), the next need after BLOCKED_RETRY_S and a fresh second of hold. Never
@@ -10413,6 +10567,8 @@ class MissionCore:
         sn, self.stop_need = self.stop_need, None
         row = sn["row"]
         row.update(status=status, closed_s=float(t))
+        if not row.get("submits"):
+            row["not_submitted"] = True  # D3: closed before the worker was asked
         p = self.pending
         if p is not None and p.site == "stop_replan" and (p.ctx or {}).get("need") is sn:
             self._drop(p, t, status, count=False)

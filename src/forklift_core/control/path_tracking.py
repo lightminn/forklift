@@ -599,6 +599,13 @@ class RearAxlePathTracker:
             position_error <= position_tolerance
             or self._overshoot_accepted(pose, goal, endpoint, position_tolerance)
         )
+        if getattr(self, "keep_endpoint", False):
+            # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D1): this update's own leg-end judgement,
+            # for the real core's motion-hold record only (set when the caller asks; nothing reads it otherwise)
+            self.last_endpoint = {"leg": int(self._leg), "endpoint": int(endpoint), "remaining_m": float(remaining),
+                                  "window_m": float(brake_window), "position_tolerance_m": float(position_tolerance),
+                                  "position_error_m": float(position_error), "yaw_error_rad": float(yaw_error),
+                                  "at_endpoint": bool(at_endpoint), "pending": bool(self._pending)}
         if self._pending:
             pass  # held: only release_cusp(), fail_pending() or a cross-track failure end it
         elif at_endpoint and abs(yaw_error) > yaw_tolerance:
