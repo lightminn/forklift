@@ -20,7 +20,7 @@ from forklift_core.live import real_teleop as rt  # noqa: E402
 
 
 def rig(**kw):
-    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, **kw)
+    b = tb.Bridge(NoDevice(), safety_watch=False, **kw)
     c = Console(b)
     now = [1_000_000_000]
 
@@ -166,7 +166,7 @@ def test_the_record_names_the_board_of_each_opening_once():
     import io
     import json
 
-    b = tb.Bridge(Connecting(["fw A", "fw A", "fw B"]), confirmed=set(), safety_watch=False, degrade=True,
+    b = tb.Bridge(Connecting(["fw A", "fw A", "fw B"]), safety_watch=False, degrade=True,
                   record=io.StringIO())
     for k in range(5):
         b.cycle(1_000_000_000 + k * 20_000_000)
@@ -221,7 +221,7 @@ def test_an_arm_timeout_names_the_boards_last_refusal_or_says_the_cause_is_unkno
 
     b = tb.Bridge(Failing([{"reason": "arm_timeout", "last_reject": "latched"}, {"reason": "arm_timeout"},
                            {"reason": "arm_timeout", "last_reject": "none"}, {"reason": "rejected: bad_value"}]),
-                  confirmed=set(), safety_watch=False, degrade=True, record=io.StringIO())
+                  safety_watch=False, degrade=True, record=io.StringIO())
     c = EvConsole(b)
     for k in range(5):
         b.cycle(1_000_000_000 + k * 20_000_000)
@@ -238,7 +238,7 @@ def test_an_arm_timeout_names_the_boards_last_refusal_or_says_the_cause_is_unkno
 
 
 def test_without_degrade_an_arm_failure_is_no_console_event():
-    b = tb.Bridge(Failing([{"reason": "arm_timeout"}]), confirmed=set(), safety_watch=False)
+    b = tb.Bridge(Failing([{"reason": "arm_timeout"}]), safety_watch=False)
     c = EvConsole(b)
     b.cycle(1_000_000_000)
     c.pump()
@@ -300,7 +300,7 @@ def test_an_armed_board_that_never_confirms_the_zero_is_named_too():
     b = tb.Bridge(Revoking([{"reason": "arm_timeout", "zero_seen": False}, {"reason": "disarm", "zero_seen": True},
                             {"reason": "mode_stopping", "zero_seen": False},
                             {"reason": "mode_stopping", "zero_seen": True}]),
-                  confirmed=set(), safety_watch=False, degrade=True, record=io.StringIO())
+                  safety_watch=False, degrade=True, record=io.StringIO())
     c = EvConsole(b)
     for k in range(5):
         b.cycle(1_000_000_000 + k * 20_000_000)
@@ -334,7 +334,7 @@ def test_an_mt_switched_off_reaches_the_scan_with_the_state_of_the_same_cycle():
     the receive, so the scan permit's odometry already leaves that MT out."""
     permit = StubPermit()
     dev = Feeding()
-    b = tb.Bridge(dev, confirmed=set(), safety_watch=False, degrade=True, scan_permit=permit)
+    b = tb.Bridge(dev, safety_watch=False, degrade=True, scan_permit=permit)
     c = Console(b)
     now = [1_000_000_000]
 
@@ -375,7 +375,7 @@ def test_a_profile_session_is_never_degrade():
     assert tb.session_degrade(no_degrade=False, surveying=True, profile=None) is False
     assert tb.session_degrade(no_degrade=True, surveying=False, profile=None) is False
     with pytest.raises(ValueError, match="profile"):
-        tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, profile=object(), degrade=True)
+        tb.Bridge(NoDevice(), safety_watch=False, profile=object(), degrade=True)
 
 
 def test_the_header_records_the_cap_the_core_applies():
@@ -391,8 +391,7 @@ def test_an_unreadable_parts_file_stops_before_the_record_is_made(tmp_path, monk
     cannot be read stops the start with no half-made record."""
     monkeypatch.setattr(tb, "TELEOP_PARTS_YAML", tmp_path / "gone.yaml")
     rec = tmp_path / "run.jsonl"
-    code = tb.main(["--device", "/dev/null", "--port", "0", "--record", str(rec), "--duration-s", "0.1",
-                    "--empty-forks", "--forks-clear", "--lift-low", "--no-open-recovery"])
+    code = tb.main(["--device", "/dev/null", "--port", "0", "--record", str(rec), "--duration-s", "0.1"])
     assert code == 2 and "cannot be identified" in capsys.readouterr().err
     assert not rec.exists()
 
@@ -406,8 +405,7 @@ def test_a_parts_file_that_does_not_parse_stops_before_the_record_is_made(tmp_pa
                    .replace("right: false", "right: fasle"))
     monkeypatch.setattr(tb, "TELEOP_PARTS_YAML", bad)
     rec = tmp_path / "run.jsonl"
-    code = tb.main(["--device", "/dev/null", "--port", "0", "--record", str(rec), "--duration-s", "0.1",
-                    "--empty-forks", "--forks-clear", "--lift-low", "--no-open-recovery"])
+    code = tb.main(["--device", "/dev/null", "--port", "0", "--record", str(rec), "--duration-s", "0.1"])
     assert code == 2 and "cannot be identified" in capsys.readouterr().err
     assert not rec.exists()
 
@@ -415,7 +413,7 @@ def test_a_parts_file_that_does_not_parse_stops_before_the_record_is_made(tmp_pa
 def test_the_bridge_takes_the_parts_it_is_given():
     """The parts the CLI read once go to the bridge as they are: the file is not read again."""
     good = tb.load_parts(tb.TELEOP_PARTS_YAML, duty_sign=tb.load_real_vehicle(tb.VEHICLE_YAML).wheel_duty_sign)
-    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, degrade=True, parts=good)
+    b = tb.Bridge(NoDevice(), safety_watch=False, degrade=True, parts=good)
     assert b.parts is good and b.core.parts is good
     ident = tb.teleop_identity(True, 0.3, None, parts=good)
     assert ident["parts"]["sha256"] == good.sha256
@@ -428,7 +426,7 @@ def test_the_bridge_takes_the_duty_sign_from_its_own_vehicle():
     from dataclasses import replace
 
     good = tb.load_parts(tb.TELEOP_PARTS_YAML, duty_sign=(-1, -1))
-    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False, degrade=True, parts=good)
+    b = tb.Bridge(NoDevice(), safety_watch=False, degrade=True, parts=good)
     assert tuple(b.parts.config.duty_sign) == tuple(b.vehicle.wheel_duty_sign) == (1, 1)
     assert b.core.parts is b.parts and b.parts.sha256 == good.sha256
     assert replace(good, config=b.parts.config) == b.parts

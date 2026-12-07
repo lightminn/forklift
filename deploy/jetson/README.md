@@ -68,6 +68,32 @@ Check: `cat $XDG_RUNTIME_DIR/forklift/service_status.json` says `running` with `
 Settings for the start script go in `~/.config/forklift-station/env` (`KEY=value`, read by bash): `SCAN_REPO`,
 `SCAN_PY`. Machine facts stay in `station.yaml`; neither file is tracked.
 
+## Teleop console
+
+`forklift-teleop-console.service` (systemd `--user`) → `teleop_console_run.sh` → `tools/teleop_bridge.py` from the
+checkout, as `forklift-bench-console.service` starts the bench console. It waits for the board's port, records each
+start into its own `~/teleop_runs/teleop_<date>_<pid>/teleop.jsonl`, binds `$XDG_RUNTIME_DIR/forklift/scan.sock` for
+the scan service's raw scans, and serves the console on 127.0.0.1:8765 (the bench tunnel reaches it the same way). No
+start statement is passed or needed: the console shows what to look at before driving, and an open recovery record is
+warned about and shown, not refused (docs/design/2026-11-12-teleop-bridge.md 7).
+
+The two consoles hold the same board and port; one line chooses which one the Jetson starts, now and at boot (it
+installs that unit and its start script from this checkout, stops and disables the other, enables and starts it):
+
+```bash
+~/forklift/deploy/jetson/console_mode.sh teleop    # or: bench, status
+```
+
+Settings go in `~/.config/forklift-teleop/env` (`KEY=value`, read by bash): `TELEOP_REPO`, `TELEOP_PY`,
+`TELEOP_DEVICE`, `TELEOP_RUNS`, `TELEOP_PORT`, `TELEOP_SCAN_SOCKET` (`none`: no lidar), `TELEOP_EXTRA` (more bridge
+arguments, e.g. `--no-degrade`), `TELEOP_ROTATE_S` (default 8 h) and `TELEOP_MIN_FREE_GB` (default 20). A record
+grows about 70 KB/s even idle: after `TELEOP_ROTATE_S` a recording session closes at the first moment the truck is not
+armed (never mid-drive; DISARM, footer) and the next one starts with a new record, and below the free-space floor a session starts without a record, or a running one pauses its record (checked once a
+second; a `record_paused` row, a journal warning and a console note; the session goes on). Nothing is deleted;
+old `teleop_*` folders are cleared by hand. Lingering (`sudo loginctl enable-linger "$USER"`, above) is what starts it at boot.
+`journalctl --user -u forklift-teleop-console -n 30` shows its start line and the bridge's warnings; `systemctl --user
+stop forklift-teleop-console` ends the session the way its own end does (DISARM, the record's footer).
+
 ## Power mode and clocks
 
 No unit here. The clock-pinning boot unit `forklift-jetson-clocks.service` installed on 2026-11-22 is described in

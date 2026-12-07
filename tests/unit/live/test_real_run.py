@@ -998,7 +998,8 @@ def test_one_final_verdict_for_the_cli_and_the_console(record_ok, extra, want):
                                                     "record_complete": record_ok, "claim_released": None,
                                                     "insert_record": None, "last_result": None,
                                                     "inside_free_unapproved": None, "closing": None,
-                                                    "end_snapshot": None, "stall_warnings": None}
+                                                    "end_snapshot": None, "stall_warnings": None,
+                                                    "slam_end": None}
 
 
 def test_the_final_verdict_carries_the_end_snapshot_the_closing_and_the_stall_evidence():

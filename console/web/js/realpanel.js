@@ -419,6 +419,11 @@ const WARN_TEXT = {
   // #23 C2: on the real core a missing progress or an overrun tracking time in transport / return_home goes on
   progress_stalled: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 진척 없음 ${Math.round(Number(w.stalled_s))} s · 남은 거리 ${Number(w.remaining_m).toFixed(1)} m · 계속 진행 (이번 임무 ${n}회)`,
   tracking_slow: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 예상 시간 초과 ${Math.round(Number(w.elapsed_s))} s / ${Math.round(Number(w.limit_s))} s · 계속 진행 (이번 임무 ${n}회)`,
+  // refusal bundle 1 (plan 2.2-2.5): what a SLAM refusal leaves to the operator -- the refusal itself is unchanged
+  slam_not_localized: () => "출발점에서 위치를 찾지 못했습니다 · 이 세션은 자율 불가 · 세션을 끝내고 차를 출발점에 놓은 뒤 다시 시작",
+  slam_hold_too_long: (w) => `SLAM 없이 ${Number(w.travel_m).toFixed(2)} m 이동 (한도 ${Number(w.limit_m).toFixed(2)} m) · 위치 다시 잡기가 필요합니다`,
+  seed_moved: () => "차가 움직여 선언 무효 · 멈춘 뒤 테이프 출발점 위인지 확인하고 다시 선언",
+  relocalize_moved: () => "정지 확인이 끊겨 선언 무효 · 차가 테이프 출발점 위에 서 있는지 확인하고 다시 선언",
 };
 const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
@@ -463,7 +468,11 @@ export function finalText(final) {
   if (final.claim_released != null) parts.push(final.claim_released ? "장치 해제됨" : "장치 해제 안 됨");
   const ir = final.insert_record;
   if (ir) parts.push(ir.state === "closed" ? "삽입 기록 닫힘" : `삽입 기록 열림 (${ir.state})`);
-  const handoff = returnHandoffText(final);
+  // refusal bundle 1 (plan 2.6): a run that ended on SLAM -- its class's reason and the one line the runner chose;
+  // that end's own line replaces an earlier mission's return handoff (Codex impl round 1 P1-2)
+  const se = final.slam_end;
+  if (se && se.line) parts.push(`${se.reason} · ${se.line}`);
+  const handoff = se && se.line ? "" : returnHandoffText(final);
   if (handoff) parts.push(handoff);
   return parts.join(" · ");
 }

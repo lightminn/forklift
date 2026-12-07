@@ -8,8 +8,20 @@ from tools import bundled_pallet_model as B
 TEMPLATE = B.REPO / "config/real/bundled_pallet_measurements.yaml"
 
 
+BASELINE_SOURCE = "measured 2026-10-16 tape"
+
+
+def _blank(node):
+    """Every {value, source} item not from the 2026-10-16 tape set back to unmeasured."""
+    if isinstance(node, dict) and set(node) == {"value", "source"}:
+        return node if node["source"] == BASELINE_SOURCE else {"value": None, "source": None}
+    return {k: _blank(v) for k, v in node.items()} if isinstance(node, dict) else node
+
+
 def template() -> dict:
-    return yaml.safe_load(TEMPLATE.read_text())
+    """The measurement file as of the 2026-10-16 tape (later readings blanked), so the estimate paths stay tested
+    whatever the team has filled in since."""
+    return _blank(yaml.safe_load(TEMPLATE.read_text()))
 
 
 def trial_value(**over) -> dict:
@@ -40,6 +52,46 @@ def measured(**over) -> dict:
     for key, value in over.items():
         m[key] = {"value": value, "source": src}
     return m
+
+
+def test_the_file_holds_the_2026_12_07_readings_and_the_values_derived_from_them():
+    m = yaml.safe_load(TEMPLATE.read_text())
+    assert m["deck_outline_cm"]["value"] == [45.5, 29.5]
+    assert m["entry_height_cm"]["value"] == 6.5 and m["deck_thickness_cm"]["value"] == 2.0
+    assert m["overall_height_cm"]["value"] == 8.5 and m["overall_height_cm"]["source"].startswith("derived")
+    spec = B.make_spec(m)
+    assert spec["deck_outline_m"] == {"value": [0.455, 0.295], "provenance": "measured"}
+    # the one setback reading taken for all six by symmetry, the walls from the tape legs: derived, not measured
+    assert spec["face_42"]["leg_setback_m"] == {"value": [0.014] * 6, "provenance": "derived"}
+    assert spec["front_row_walls_m"]["provenance"] == "derived"
+    assert spec["face_42"]["leg_width_mid_m"]["provenance"] == "derived"
+    assert spec["overall_height_m"]["provenance"] == "derived"
+    assert "pocket_ceiling_cm derived" in B.build(m)["not_ready"]
+    # the walls agree with the derived mid width
+    w = m["front_row_walls_cm"]["value"]
+    assert w[2] - w[1] == pytest.approx(m["face_42"]["leg_width_mid_cm"]["value"])
+    assert w[1] + w[2] == pytest.approx(m["deck_outline_cm"]["value"][0])
+
+
+def test_a_derived_source_is_told_apart_and_keeps_the_report_not_ready():
+    m = measured()
+    m["front_row_walls_cm"]["source"] = "derived: symmetry"
+    m["fork_trial"] = {"value": None, "source": None}  # the walls' corridor reports its provenance without a trial
+    out = B.build(m)
+    assert out["spec"]["front_row_walls_m"]["provenance"] == "derived"
+    assert out["measured_complete"] is False
+    assert "front_row_walls_cm derived" in out["not_ready"]
+    # derived walls are not taped: C's fit stays an estimate
+    assert out["lateral"]["walls_provenance"] == "derived"
+
+
+def test_the_pocket_ceiling_may_be_the_front_rim_at_depth_zero():
+    m = measured(pocket_ceiling_cm=[6.2, 0.0])
+    out = B.build(m)
+    assert out["vertical"]["pocket_ceiling_depth_m"] == 0.0 and out["vertical"]["ceiling_m"] == pytest.approx(0.062)
+    for bad in ([6.2, -1.0], [0.0, 0.0], [6.2, None], [6.2, False]):
+        with pytest.raises(ValueError):
+            B.validate(measured(pocket_ceiling_cm=bad))
 
 
 def test_template_holds_the_2026_10_16_tape_values_and_nulls_for_the_rest():
@@ -184,7 +236,9 @@ def test_a_measured_value_needs_a_source():
 
 def test_spec_file_carries_provenance(tmp_path):
     out = tmp_path / "pallet_spec_bundled.yaml"
-    assert B.main(["--measurements", str(TEMPLATE), "--write-spec", str(out), "--json", str(tmp_path / "r.json")]) == 0
+    src = tmp_path / "m.yaml"
+    src.write_text(yaml.safe_dump(template()))
+    assert B.main(["--measurements", str(src), "--write-spec", str(out), "--json", str(tmp_path / "r.json")]) == 0
     spec = yaml.safe_load(out.read_text())
     assert spec["kind"] == "bundled_toy"
     assert spec["entry_height_m"]["provenance"] == "estimate"

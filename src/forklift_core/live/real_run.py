@@ -127,7 +127,20 @@ def final_verdict(body_code: int, record_ok: bool, end: dict) -> dict:
             # #23 C3: the closing's result (``confirmed`` / ``disarm_unconfirmed`` / ``link_lost``), the end snapshot
             # where a clean deadline was found, and the return's stall warnings -- the deadline handoff reads them
             "closing": end.get("closing"), "end_snapshot": end.get("end_snapshot"),
-            "stall_warnings": end.get("stall_warnings")}
+            "stall_warnings": end.get("stall_warnings"),
+            "slam_end": _slam_end(end)}
+
+
+def _slam_end(end: dict) -> dict | None:
+    """Refusal bundle 1 (plan 2.6): a run that ended on SLAM -- its class, cause and the console line, the teleop line
+    only with every item of the end's evidence (this run's device release added here)."""
+    from forklift_core.live import real_slam_end
+
+    got = end.get("slam_end")
+    if not isinstance(got, dict):
+        return None
+    ev = {**(got.get("evidence") or {}), "claim_released": end.get("claim_released")}
+    return {**got, "evidence": ev, "line": real_slam_end.end_line(got, ev)}
 
 
 class SourceFatal(RuntimeError):
@@ -1090,6 +1103,12 @@ def _base_z_or_none(urdf_src):
         return None
 
 
+def _lift_homed(box) -> bool | None:
+    """Whether the loop's newest STATE lift is in the homed origin's coordinates (``STATE.lift_status`` HOMED)."""
+    st = box["loop"].host.state if "loop" in box else None
+    return None if st is None else bool(getattr(st, "lift_homed", False))
+
+
 def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
     """(Feed or None, reason or None): the feed on the owner's ring (module text of ``make_real_sources``). Optional:
     every failure here is a reason, never a refusal of the run."""
@@ -1113,7 +1132,9 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
         if getattr(prep, "base_z_m", None) is None:
             raise feed.FeedRefused("no_base_z")
         depth_raw = yaml.safe_load(files["depth"].decode("utf-8"))
-        mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None))
+        lower_stop = feed.lower_stop_reading_m(getattr(getattr(prep, "vehicle", None), "lift", None))
+        mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None),
+                                      lower_stop_m=lower_stop)
         cfg_bytes = RECOGNITION_CONFIG.read_bytes()  # one read: hashed and parsed (round 3 P2-4)
         recognition = load_recognition_config(RECOGNITION_CONFIG, data=cfg_bytes)
         spec, spec_hash = spec_pair
@@ -1122,6 +1143,7 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
                                 pallet_id=prep.cfg.pallet_id, check_pallet_pose=prep.cfg.check_pallet_pose,
                                 map_id=prep.map_id, rear_offset_m=prep.rear_offset_m, clock=clock,
                                 lift_now=lambda: box["loop"]._measured_lift() if "loop" in box else None,  # noqa: SLF001
+                                lift_homed_now=lambda: _lift_homed(box),
                                 closers=closers)
     except feed.FeedRefused as err:
         return None, err.reason
@@ -1764,8 +1786,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
     def mark(why: str) -> None:
         loop_ = box.get("loop")
-        if loop_ is not None and loop_.fatal_source is None:
-            loop_.fatal_source = why
+        if loop_ is not None:
+            # the guard calls this inside its except: the exception kept for the SLAM end's class (refusal bundle 1)
+            loop_.mark_fatal(why, sys.exc_info()[1])
 
     port = RealPlantPort(host, kin, lift_motion_counts=True)
     odo = RealOdometry(vehicle, max_gap_s=0.2)
@@ -1788,7 +1811,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         from forklift_core.localization.start_reloc import rear_from_base
 
         tracker.hold_limit_m = box["loop"].hold_limit_now()  # PR-a 5: the tracker reads the loop's one limit
-        base = tracker.map_from_base(t, odom_base(), closed=box["loop"].outputs_closed)
+        base = tracker.map_from_base(t, odom_base(), closed=box["loop"].slam_read_closed)
         return np.asarray(rear_from_base(base, prep.rear_offset_m), dtype=float)
 
     def steering():

@@ -661,10 +661,14 @@ class Evidence:
 READY_BYPASSABLE = ("measurement", "odometry", "slam", "layer_timing", "operator_start", "snapshot")
 
 
-def auto_ready_refusal(now_ns: int, stage: str, ev: Evidence, bypass=frozenset()) -> str | None:
+def auto_ready_refusal(now_ns: int, stage: str, ev: Evidence, bypass=frozenset(), slam_wait=None) -> str | None:
     """The first unmet readiness condition (design 6), or None. ``stage``: "submit" (a submit and the adoption) or
     "drive" (arming and driving). Every latch reason comes before a wait: a reason starting "wait:" (a snapshot
-    being installed after a correction change) closes the output without a latch (``latches``)."""
+    being installed after a correction change) closes the output without a latch (``latches``).
+
+    ``slam_wait`` (refusal bundle 1, plan 2.4): a callable the loop passes while driving; when it answers true a stale
+    SLAM answer is ``wait:slam_stale`` instead of the ``slam:stale`` latch -- ranked behind the hold's ownership and
+    travel and the snapshot's latch reasons, so an independent latch still wins."""
     if stage not in ("submit", "drive"):
         raise ValueError(stage)
     if not ev.worker_ok(now_ns):
@@ -688,13 +692,16 @@ def auto_ready_refusal(now_ns: int, stage: str, ev: Evidence, bypass=frozenset()
                 return f"measurement:{name[:-3]}"
     if "odometry" not in bypass and not ev.odometry_continuous(now_ns):
         return "odometry:cut"
+    stale_wait = False
     if "slam" not in bypass:
         sl = ev.slam(now_ns)
         allowed = ("tracking",) if stage == "submit" else ("tracking", "holding")
         if sl.mode not in allowed:
             return f"slam:mode_{sl.mode}"
         if sl.pose_reply_ns is None or now_ns - sl.pose_reply_ns > SLAM_MAX_AGE_S * 1e9:
-            return "slam:stale"
+            if not (stage == "drive" and sl.pose_reply_ns is not None and slam_wait is not None and slam_wait()):
+                return "slam:stale"
+            stale_wait = True
         if sl.mode == "holding":
             if ev.mission_gen is None or sl.hold_mission_gen is None or sl.hold_mission_gen != ev.mission_gen(now_ns):
                 return "slam:hold_not_this_missions"
@@ -708,6 +715,8 @@ def auto_ready_refusal(now_ns: int, stage: str, ev: Evidence, bypass=frozenset()
         return "snapshot:scan_stale"
     if stage == "submit" and "operator_start" not in bypass and not ev.operator_start_ok(now_ns):
         return "operator_start:unconfirmed"
+    if stale_wait:
+        return "wait:slam_stale"
     if layer_wait is not None:
         return f"wait:{layer_wait}"
     # the correction generation's match is what the snapshot bypass skips; an install still waited for (another
