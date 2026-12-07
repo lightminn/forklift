@@ -105,7 +105,7 @@ def offline_summary(caps):
                                            "b_oversize_in_range": 0, "oversize_reads": 0, "b_status": {},
                                            "reads": []})
         v["b_pass"] += sum(w["pass"] for w in c["b"]) if c["kind"] == "toy" else 0
-        v["b_pass_strict"] += sum(1 for w in c["b"] if w["pass"] and w["status"] == "candidate")
+        v["b_pass_strict"] += sum(1 for w in c["b"] if w["pass"] and w["status"] in ("candidate", "several"))
         if c["kind"] != "toy":  # wall / toy30: every registrable cluster is a false one
             v["b_false_negatives"] += sum(w["false"] for w in c["b"])
         for w in c["b"]:
