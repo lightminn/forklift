@@ -58,6 +58,9 @@ export const WARN_TEXT = {
   c_low_votes: "C 표 부족",
   c_spread_wide: "C 관측 퍼짐 큼",
   c_competitor_seen: "다른 물체 한 번 보임",
+  // plan 2026-12-07: B registers the approach only; C carries the insertion at low confidence
+  b_opening_blocked: "B 에서 포켓 막힘 관측",
+  b_openings_unverified: "B 에서 포켓 관통 미확인",
   // 10b-3a-ii: the C registration's nominal fit and budget
   d7_budget: "명목 오차 예산 초과",
   fork_fit_estimated: "포켓 벽 추정값",

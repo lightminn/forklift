@@ -145,6 +145,21 @@ class SyntheticPermit:
         return 1.0, "synthetic_permit"
 
 
+def json_finite(value):
+    """``value`` with every non-finite float (NaN, +-inf, numpy's included) replaced by None, recursively through
+    dicts, lists and tuples; anything else unchanged."""
+    if isinstance(value, dict):
+        return {k: json_finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_finite(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if type(value).__module__ == "numpy" and hasattr(value, "item"):
+        item = value.item()
+        return None if isinstance(item, float) and not math.isfinite(item) else item
+    return value
+
+
 # teleop console (a): what the console may subscribe to when the session has a scan permit -- the scan as the
 # A2M12 delivers it (~10 Hz), the local grid at most 1 Hz (tools/teleop_media.py)
 SCAN_MEDIA = {"scan": {"max_hz": 10}, "grid": {"max_hz": 1}}
@@ -460,13 +475,15 @@ class Bridge:
             reading = self.core.reading
             st = self.host.state
             q = None if reading is None or reading.steering_rad is None else reading.steering_rad
+            q = q if q is None or math.isfinite(q) else None  # an invalid KTH reads NaN: shown as no value
+            lift = None if st is None or st.lift_m is None or not math.isfinite(st.lift_m) else st.lift_m
             # the final state and the command actually submitted (Codex impl P3): ``out`` was refreshed after every
             # stop the cycle took; ``applied`` is the port's speed and the steering command's own curvature
             msg = state_message(self.arbiter, out, self.core.safety_provider(now), now_mono=now,
                                 rear_axle_speed_mps=None if reading is None or not reading.speed.valid
                                 else reading.speed.signed_mps,
                                 applied=rec["applied"], steering_rad=None if q is None else [q],
-                                lift_m=None if st is None else st.lift_m,
+                                lift_m=lift,
                                 pose=None if self.media is None else self.scan_permit.shown_pose(now))
             # the wall escape (standing-direction-rule design 4.1/4.3): the offer the console's button answers, and
             # the escape running
@@ -492,7 +509,10 @@ class Bridge:
             notes = self.notes(now_ns)
             if notes:
                 msg["notes"] = notes
-            self.channels.put(None, msg)
+            # the console's wire sends standard JSON only and drops a message with a NaN in it (console/wire.encode):
+            # a sensor reading NaN anywhere would silence every state (Jetson 2026-12-07, KTH CRC errors) -- each
+            # non-finite number goes as null instead
+            self.channels.put(None, json_finite(msg))
         for e in rec.get("escape_events", ()):
             # the console logs vehicle events (standing-direction-rule design 4.3; Codex impl review P2-2)
             kind = "escape_stop" if e["event"] == "end" and e.get("stop") else f"escape_{e['event']}"

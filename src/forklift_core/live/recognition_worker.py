@@ -221,7 +221,8 @@ def _compute(fz: Frozen, *, read) -> Result:
     if why is not None:
         return Result(fz, why, (), (), frames=frames)
     cand = Candidate(f"C{next(_ids)}", "C", fz.pallet_id, face_odom, fz.stop_id, fz.token, fz.reloc_key,
-                     fz.correction, fz.mount_record, h.parent_serial, dec.votes, True, confidence=dec.confidence,
+                     fz.correction, fz.mount_record, h.parent_serial, dec.votes, bool(h.b_openings_through),
+                     confidence=dec.confidence,
                      flags=tuple(dec.flags), blocked=dec.blocked, reasons=tuple(sorted(dec.reasons.items())),
                      spread=dec.spread,
                      rivals=tuple(bd.Rival(compose(inverse(fz.correction), rv.face), rv.frame) for rv in dec.rivals))
@@ -239,13 +240,12 @@ B_GATES_PROJECTED = ("outside_recognition_range", "face_direction")  # judged ag
 
 def b_gate(cand: Candidate, res: Result, correction) -> str | None:
     """A B candidate's pick gates now (plan 2026-12-05 1): its frozen face projected with ``correction`` -- the same
-    pose the display and the registration use -- against the range and the approach direction, then the
-    registration blockage of its members. A lost gate holds that row only."""
+    pose the display and the registration use -- against the range and the approach direction. A lost gate holds
+    that row only. A member's registration blockage is a warning (``b_opening_blocked``), not a gate: B registers the
+    approach only (plan 2026-12-07)."""
     fz = res.frozen
     why = bd.range_check_c(compose(correction, cand.face_odom), fz.range_map, deck_depth_m=fz.deck_depth_m)
-    if why is not None:
-        return why
-    return "opening_blocked" if cand.blocked else None
+    return why
 
 
 def b_face_odom(fz: Frozen) -> tuple:
@@ -273,10 +273,19 @@ def c_rivals_why(cand: Candidate, res: Result, correction) -> str | None:
     return "c_ambiguous" if c_rival_status(cand, res, correction) == "c_ambiguous" else None
 
 
+def handoff_warnings(res: Result) -> list:
+    """``b_openings_unverified`` for a C observed on a B handoff that did not see the openings through (plan
+    2026-12-07): the frozen handoff's fact, so it needs no correction (Codex impl round 4 P2-1)."""
+    h = res.frozen.handoff
+    return ["b_openings_unverified"] if res.frozen.stage == "C" and h is not None and not h.b_openings_through else []
+
+
 def c_warnings(res: Result, correction) -> list:
-    """A C result's projected rival warning (``c_competitor_seen``), beside ``drift_warnings``."""
-    return (["c_competitor_seen"] if any(c.stage == "C" and c_rival_status(c, res, correction) == "c_competitor_seen"
-                                         for c in res.candidates) else [])
+    """A C result's warnings beside ``drift_warnings``: the projected rival warning (``c_competitor_seen``) and
+    ``handoff_warnings``."""
+    cs = [c for c in res.candidates if c.stage == "C"]
+    out = ["c_competitor_seen"] if any(c_rival_status(c, res, correction) == "c_competitor_seen" for c in cs) else []
+    return out + handoff_warnings(res)
 
 
 def c_gate(cand: Candidate) -> str | None:
