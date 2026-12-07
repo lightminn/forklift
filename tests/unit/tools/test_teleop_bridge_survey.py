@@ -76,7 +76,7 @@ def rig(tmp_path):
     site.write_bytes((REPO / "config" / "real" / "site" / "example_site_record.yaml").read_bytes())
     rec = sv.SurveyRecorder.open(tmp_path, "hall-a", site_record=site, header={"tool": "teleop_bridge.py"},
                                  state_row=tb.state_row)
-    b = tb.Bridge(NoDevice(), confirmed=set(), survey=rec, safety_watch=False)
+    b = tb.Bridge(NoDevice(), survey=rec, safety_watch=False)
     c = Console(b)
     now = [1_000_000_000]
 
@@ -142,7 +142,7 @@ def test_the_console_state_shows_the_survey(rig):
 
 
 def test_without_a_survey_the_requests_are_not_answered(tmp_path):
-    b = tb.Bridge(NoDevice(), confirmed=set(), safety_watch=False)
+    b = tb.Bridge(NoDevice(), safety_watch=False)
     c = Console(b)
     c.request("lease_request")
     for _ in range(3):

@@ -510,14 +510,18 @@ def output_direction_check(limit_fn, speed: SafetySpeed, requested_mps: float, o
 
 
 # ---------------------------------------------------------------------------------------- the safety state (design 7)
-CONFIRMATIONS = ("empty_forks", "forks_clear", "lift_low", "no_open_recovery")
+# What the standalone run takes for granted without asking (lead assignment 2026-12-07, the user's 2026-11-30 principle:
+# no formal check gates, no confirmation steps): the operator states nothing; the console shows these as what to look at
+# before driving, and the record header lists them as assumed. The open recovery the fourth statement used to cover is
+# read from the recovery record by the bridge itself (warned and shown, never a refusal).
+START_GUIDANCE = ("empty_forks", "forks_clear", "lift_low")
+START_GUIDANCE_TEXT = ("출발 전 눈으로 확인: 포크 비어 있음 · 포크 앞 비어 있음 · 승강 낮음 "
+                       "(묻지 않고 빈 포크로 보고 시작합니다)")
 
 
-def bench_safety(confirmed) -> dict | None:
-    """The standalone S6 run's safety picture: unknown (None -- the policy refuses) unless the operator confirmed all
-    four separately; then empty forks out of any pocket, no SLAM, no mission."""
-    if not set(CONFIRMATIONS) <= set(confirmed):
-        return None
+def bench_safety() -> dict:
+    """The standalone S6 run's safety picture: empty forks out of any pocket, no SLAM, no mission -- always, with no
+    operator statement (``START_GUIDANCE``)."""
     return {"load": {"loaded": False}, "fork_in_pocket": {"value": False}, "near": None,
             "frame": {"hold": "none", "slam": False}, "mission": {"phase": "idle"}}
 
@@ -1903,6 +1907,6 @@ class TeleopBridge:
         return self._submit(now_ns, speed, q_cmd, reading.steering_rad, True, rec, deadline_ns=e["deadline_ns"])
 
 
-__all__ = ["CONFIRMATIONS", "EncoderReading", "EncoderSpeedParams", "STANDING_MPS", "bench_safety", "command_cap_mps",
+__all__ = ["START_GUIDANCE", "START_GUIDANCE_TEXT", "EncoderReading", "EncoderSpeedParams", "STANDING_MPS", "bench_safety", "command_cap_mps",
            "direction_limits", "encoder_speed", "enforce_real", "real_auto_refusal", "load_bridge_params", "real_teleop_limits", "TeleopBridge", "counts_still", "DelayBound", "output_direction_check", "ESCAPE_MPS", "ESCAPE_DISTANCE_M",
            "ESCAPE_TIME_S", "ESCAPE_BRAKE_MIN_MPS2", "escape_stop_reach_m"]

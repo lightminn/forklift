@@ -21,7 +21,10 @@ import yaml
 from forklift_core.perception.pallet_geometry import PalletBox
 
 NAME = "bundled"
-PROVENANCES = ("measured", "estimate", "unmeasured")
+PROVENANCES = ("measured", "derived", "estimate", "unmeasured")
+# provenances recognition may register on: "derived" = computed from the tape under a stated assumption (symmetry),
+# lead 2026-12-07 (the user: what follows from the measured values is filled in from them)
+REGISTRABLE_PROVENANCES = ("measured", "derived")
 # Fields recognition judges with: an estimate among them leaves every candidate provisional (not registrable).
 RECOGNITION_FIELDS = ("deck_width_m", "deck_depth_m", "deck_thickness_m", "entry_height_m", "column_spacing_m",
                       "column_width_top_m", "column_width_bottom_m", "setback_a_m", "setback_b_m")
@@ -63,7 +66,7 @@ class BundledPalletSpec:
     row_width_bottom_m: float
     setback_a_m: tuple           # face a legs' front behind the deck edge, [centre, left end, right end]
     setback_b_m: tuple           # face b, the same order seen from face b
-    provenance: dict = field(default_factory=dict)  # field name -> measured / estimate / unmeasured
+    provenance: dict = field(default_factory=dict)  # field name -> measured / derived / estimate / unmeasured
     name: str = NAME
 
     def __post_init__(self) -> None:
@@ -99,8 +102,10 @@ class BundledPalletSpec:
 
     @property
     def provisional(self) -> tuple:
-        """The recognition fields still not measured (an empty tuple: candidates may be registered)."""
-        return tuple(k for k in RECOGNITION_FIELDS if self.provenance.get(k, "unmeasured") != "measured")
+        """The recognition fields neither measured nor derived from measurements (an empty tuple: candidates may be
+        registered)."""
+        return tuple(k for k in RECOGNITION_FIELDS
+                     if self.provenance.get(k, "unmeasured") not in REGISTRABLE_PROVENANCES)
 
     def column_centres_y(self) -> tuple:
         return (-self.column_spacing_m, 0.0, self.column_spacing_m)

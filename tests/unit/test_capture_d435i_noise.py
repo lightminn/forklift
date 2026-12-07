@@ -348,19 +348,140 @@ def test_raw_colour_and_its_time_domain_are_saved_beside_the_aligned_one(tmp_pat
     assert np.asarray(Image.open(tmp_path / "c" / "rgb_raw_000000.png"))[0, 0, 0] == 7
 
 
-def test_the_shipped_cell_list_is_the_plans_twenty_cells():
+def test_the_shipped_cell_list_is_row_0s_thirteen_cells():
+    """P8b design 7: five B-C pairs (front 1.5->0.8, 2.0->0.5, yaw +-10 1.5->0.8, lateral +0.1 1.5->0.8) and three
+    singles (30 face 0.8, shelf 1.0, legged stand 1.0); the recognition range once at the head."""
     import yaml
 
     from tools.recognition_rejudge import FACE
 
-    cells = yaml.safe_load((cap.Path(cap.__file__).parents[1] / "config/real/bundled_pallet_capture_cells.yaml")
-                           .read_text())
-    for w, h in ((848, 480), (1280, 720)):
-        cap.check_cells(cells, width=w, height=h, distance_method="tape", mount=MOUNT)
-    assert len(cells) == 20
+    raw = yaml.safe_load((cap.Path(cap.__file__).parents[1] / "config/real/bundled_pallet_capture_cells.yaml")
+                         .read_text())
+    cells, head = cap.load_cell_list(raw)
+    cap.check_cells(cells, width=848, height=480, distance_method="tape", mount=MOUNT, head=head)
+    assert len(cells) == 13
     kinds = [c["label"].split("_")[0] for c in cells]
     assert set(kinds) <= set(FACE) | {"wall"}  # the kinds the reproduction scripts read
-    assert kinds.count("wall") == 4 and kinds.count("toy30") == 2
+    assert kinds.count("wall") == 2 and kinds.count("toy30") == 1
+    pairs = {}
+    for c in cells:
+        if "pair_id" in c:
+            pairs.setdefault(c["pair_id"], {})[c["role"]] = c["distance_m"]
+    assert sorted(tuple(sorted(p.items())) for p in pairs.values()) == sorted(
+        [(("B", 1.5), ("C", 0.8))] * 4 + [(("B", 2.0), ("C", 0.5))])
+    assert head == {"centre": "lens_forward", "half_width_m": 0.15, "half_yaw_deg": 15.0, "b_distances_m": [1.5, 2.0]}
+
+
+PAIR = [{"label": "toy_1p50m_front_B", "distance_m": 1.5, "surface": "pallet_front", "pair_id": "f", "role": "B"},
+        {"label": "toy_0p80m_front_C", "distance_m": 0.8, "surface": "pallet_front", "pair_id": "f", "role": "C"}]
+HEAD = {"centre": "lens_forward", "half_width_m": 0.15, "half_yaw_deg": 15.0, "b_distances_m": [1.5]}
+
+
+def test_a_pair_records_the_range_on_b_and_the_taped_relative_pose_on_c(tmp_path):
+    msgs = []
+    answers = iter(["1.51 0.0 0.0", "0.81 0.0 0.0", "0.70 0.01 -0.5"])
+
+    def prompt(m):
+        msgs.append(m)
+        return next(answers)
+
+    saved = cap.run_cells(PAIR, _rgb_frames, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT,
+                          warmup_s=0.0, prompt=prompt, head=HEAD)
+    b = json.loads((saved[0] / "capture.json").read_text())["setup"]
+    c = json.loads((saved[1] / "capture.json").read_text())["setup"]
+    assert b["pair"] == {"id": "f", "role": "B"}
+    assert b["recognition_range"] == {"centre": "lens_forward", "distance_m": 1.5, "half_width_m": 0.15,
+                                      "half_yaw_deg": 15.0}
+    assert c["pair"] == {"id": "f", "role": "C", "b_label": "toy_1p50m_front_B",
+                         "t_b_from_c": {"x_m": 0.70, "y_m": 0.01, "yaw_deg": -0.5}}
+    assert "recognition_range" not in c and c["truth"]["x_m"] == 0.81
+    assert len(msgs) == 3 and "B" in msgs[2] and "x y yaw" in msgs[2]
+
+
+def test_a_c_cell_without_the_relative_pose_is_kept_and_says_so(tmp_path, capsys):
+    answers = iter(["", "", ""])
+    saved = cap.run_cells(PAIR, _rgb_frames, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT,
+                          warmup_s=0.0, prompt=lambda _: next(answers), head=HEAD)
+    assert json.loads((saved[1] / "capture.json").read_text())["setup"]["pair"]["t_b_from_c"] is None
+    assert "warning" in capsys.readouterr().out
+
+
+def test_the_pair_rules_are_checked_before_any_frame():
+    def check(cells, head=HEAD):
+        cap.check_cells(cells, width=640, height=480, distance_method="tape", mount=MOUNT, head=head)
+
+    check(PAIR)
+    with pytest.raises(ValueError, match="pair"):
+        check([PAIR[0]])  # a B without its C
+    with pytest.raises(ValueError, match="pair"):
+        check([PAIR[1], PAIR[0]])  # C listed before its B
+    single = {"label": "wall_x", "distance_m": 1.0, "surface": "shelf"}
+    with pytest.raises(ValueError, match="right after"):
+        check([PAIR[0], single, PAIR[1]])  # another cell between: the pallet may have been moved
+    with pytest.raises(ValueError, match="mount"):
+        cap.check_cells(PAIR, width=640, height=480, distance_method="tape", mount=None, head=HEAD)
+    with pytest.raises(ValueError, match="pair"):
+        check([PAIR[0], {**PAIR[1], "distance_m": 1.6}])  # C not nearer than B
+    with pytest.raises(ValueError, match="pair"):
+        check([{**PAIR[0], "role": "A"}, PAIR[1]])
+    with pytest.raises(ValueError, match="pair"):
+        check([{k: v for k, v in PAIR[0].items() if k != "role"}, PAIR[1]])  # pair_id without role
+    with pytest.raises(ValueError, match="pair"):
+        check([{k: v for k, v in PAIR[0].items() if k != "pair_id"}, PAIR[1]])  # role without pair_id
+    with pytest.raises(ValueError, match="recognition_range"):
+        check(PAIR, head=None)  # a pair needs the range at the head
+    with pytest.raises(ValueError, match="recognition_range"):
+        check(PAIR, head={**HEAD, "b_distances_m": [2.0]})  # no range for this B distance
+    with pytest.raises(ValueError, match="recognition_range"):
+        check(PAIR, head={**HEAD, "half_width_m": -1})
+
+
+def test_a_rerun_resumes_a_pair_at_c_only_on_a_matching_saved_b(tmp_path, capsys):
+    # B saved by this list, C not yet: resume at C with a reminder
+    setup_b = cap._cell_setup(PAIR[0], "tape", MOUNT, HEAD)  # noqa: SLF001
+    cap.write_capture(tmp_path / "toy_1p50m_front_B_640", _rgb_frames(1), DEVICE, setup_b, warmup_s=0.0)
+    todo = cap.pending_cells(PAIR, tmp_path, 640, height=480, frames=1, mount=MOUNT, distance_method="tape",
+                             head=HEAD)
+    assert [c["label"] for c in todo] == ["toy_0p80m_front_C"]
+    answers = iter(["", "0.7 0 0"])
+    cap.run_cells(PAIR, _rgb_frames, tmp_path, DEVICE, frames=1, distance_method="tape", mount=MOUNT, warmup_s=0.0,
+                  prompt=lambda _: next(answers), head=HEAD)
+    assert "resuming pair 'f'" in capsys.readouterr().out
+    # a saved B without the pair fields (an older list) is not taken as this pair's half
+    other = tmp_path / "o"
+    plain = cap._cell_setup({k: v for k, v in PAIR[0].items() if k not in ("pair_id", "role")}, "tape", MOUNT)  # noqa: SLF001
+    cap.write_capture(other / "toy_1p50m_front_B_640", _rgb_frames(1), DEVICE, plain, warmup_s=0.0)
+    with pytest.raises(ValueError, match="pair"):
+        cap.pending_cells(PAIR, other, 640, height=480, frames=1, mount=MOUNT, distance_method="tape", head=HEAD)
+    # a saved C without its B (folder gone), or with a renamed B, or a moved C distance: never reused
+    def save(root, cell, b_label=None):
+        cap.write_capture(root / f"{cell['label']}_640", _rgb_frames(1), DEVICE,
+                          cap._cell_setup(cell, "tape", MOUNT, HEAD, b_label), warmup_s=0.0)  # noqa: SLF001
+
+    def refused(cells, root):
+        with pytest.raises(ValueError) as e:
+            cap.pending_cells(cells, root, 640, height=480, frames=1, mount=MOUNT, distance_method="tape", head=HEAD)
+        return str(e.value)
+
+    save(tmp_path / "lone", PAIR[1], "toy_1p50m_front_B")
+    assert "C saved without its B" in refused(PAIR, tmp_path / "lone")
+    renamed = [{**PAIR[0], "label": "toy_1p50m_front_B2"}, PAIR[1]]
+    save(tmp_path / "ren", renamed[0])
+    save(tmp_path / "ren", PAIR[1], "toy_1p50m_front_B")  # taped against the old B label
+    got = refused(renamed, tmp_path / "ren")
+    assert "toy_0p80m_front_C_640 (pair)" in got and "without its B" not in got
+    moved = [PAIR[0], {**PAIR[1], "distance_m": 0.6}]
+    save(tmp_path / "mov", PAIR[0])
+    save(tmp_path / "mov", PAIR[1], "toy_1p50m_front_B")
+    got = refused(moved, tmp_path / "mov")
+    assert "toy_0p80m_front_C_640 (distance)" in got and "without its B" not in got
+
+
+def test_the_old_plain_list_still_loads():
+    cells, head = cap.load_cell_list(CELLS)
+    assert cells == CELLS and head is None
+    with pytest.raises(ValueError):
+        cap.load_cell_list({"cells": CELLS, "extra": 1})
 
 
 def test_batch_mode_refuses_single_capture_arguments_before_the_camera(tmp_path):

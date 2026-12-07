@@ -115,6 +115,9 @@ def test_a_riding_camera_stamps_the_lift_of_the_tick_and_without_one_gives_nothi
     lift = {"m": 0.12}
     a = feed.RingAdapter(r, clock=lambda: now, rides_lift=True, lift_now=lambda: lift["m"])
     assert [f["lift_m"] for f in a.window(0, now, 3).frames] == [0.12] * 3
+    assert [f["lift_homed"] for f in a.window(0, now, 3).frames] == [None] * 3
+    h = feed.RingAdapter(r, clock=lambda: now, rides_lift=True, lift_now=lambda: 0.12, lift_homed_now=lambda: True)
+    assert [f["lift_homed"] for f in h.window(0, now, 3).frames] == [True] * 3
     lift["m"] = None
     assert a.window(0, now, 3) is None and "lift_unknown" in a.warnings()
     fixed = feed.RingAdapter(r, clock=lambda: now)
@@ -153,6 +156,72 @@ def test_a_riding_camera_adds_the_frames_lift():
     mount = feed.Mount(transform=_level_mount(0.25), record=MOUNT, rides_lift=True, base_z_m=BASE_Z)
     scene, _ = feed.scene_from_frame({"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.10}, mount)
     assert np.asarray(scene.base_from_optical.translation_m)[2] == pytest.approx(0.25 + BASE_Z + 0.10)
+
+
+def _measured_riding(**mount_kw):
+    return {"mount": {"base_from_optical": _level_mount(0.25).ravel().tolist(), "rides_lift": True, "measured": True,
+                      "record": {"serial": "123", "sha12": MOUNT}, **mount_kw}}
+
+
+def test_a_mount_taken_at_the_lower_stop_reads_the_lift_from_there():
+    """camera-mount measures a riding camera at the lift's lower stop, which sits the homing backoff below the
+    origin: the lift reading there is negative, and the frame's camera height is lift - that reading."""
+    m = feed.mount_from_depth(_measured_riding(lift_at_measure="lower_stop"), base_z_m=BASE_Z, lower_stop_m=-0.004)
+    assert m.lift_ref_m == pytest.approx(-0.004) and m.lift_ref == "lower_stop"
+    z = np.full((6, 8), 1500, np.uint16)
+    homed = {"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.10, "lift_homed": True}
+    scene, warn = feed.scene_from_frame(homed, m)
+    assert np.asarray(scene.base_from_optical.translation_m)[2] == pytest.approx(0.25 + BASE_Z + 0.104)
+    assert "lift_reference" not in warn
+    # a STATE not in the homed coordinates (v4 abs_axis, before L2's homing): used as it is, warned
+    scene, warn = feed.scene_from_frame(dict(homed, lift_homed=False), m)
+    assert np.asarray(scene.base_from_optical.translation_m)[2] == pytest.approx(0.25 + BASE_Z + 0.10)
+    assert warn["lift_reference"] == "not_homed"
+    assert feed.scene_from_frame(dict(homed, lift_homed=None), m)[1]["lift_reference"] == "not_homed"
+
+
+def test_a_lower_stop_mount_without_a_measured_lift_scale_warns_and_reads_as_zero():
+    m = feed.mount_from_depth(_measured_riding(lift_at_measure="lower_stop"), base_z_m=BASE_Z, lower_stop_m=None)
+    assert m.lift_ref_m is None and m.lift_ref == "lower_stop"
+    z = np.full((6, 8), 1500, np.uint16)
+    scene, warn = feed.scene_from_frame({"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.10,
+                                         "lift_homed": True}, m)
+    assert np.asarray(scene.base_from_optical.translation_m)[2] == pytest.approx(0.25 + BASE_Z + 0.10)
+    assert warn["lift_reference"] == "lower_stop_unscaled"
+    old = feed.mount_from_depth(_measured_riding(), base_z_m=BASE_Z, lower_stop_m=-0.004)  # recorded before this
+    assert old.lift_ref_m is None and old.lift_ref is None
+    assert feed.scene_from_frame({"z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.1}, old)[1][
+        "lift_reference"] == "unrecorded"
+
+
+def test_an_unknown_lift_reference_is_refused():
+    with pytest.raises(feed.FeedRefused, match="lift_reference_unknown"):
+        feed.mount_from_depth(_measured_riding(lift_at_measure="top"), base_z_m=BASE_Z)
+
+
+def test_the_lower_stop_reading_is_the_homing_backoff_below_the_origin_once_the_scale_is_measured():
+    from forklift_core.plant.bench_home import HomeSettings
+    from forklift_core.plant.real_lift import KTH_COUNTS
+
+    class Lift:
+        def __init__(self, measured):
+            self._m = measured
+
+        def value(self, name):
+            assert name == "turns_per_m"
+            return 250.0
+
+        def measured(self, name):
+            return self._m
+
+        @property
+        def counts_per_m(self):
+            return KTH_COUNTS * 250.0
+
+    want = -HomeSettings().backoff_counts / (KTH_COUNTS * 250.0)
+    assert feed.lower_stop_reading_m(Lift(True)) == pytest.approx(want) and want < 0
+    assert feed.lower_stop_reading_m(Lift(False)) is None  # the provisional scale would put it decimetres off
+    assert feed.lower_stop_reading_m(None) is None
 
 
 def test_distortion_is_read_as_a_pinhole_with_its_shift_recorded():

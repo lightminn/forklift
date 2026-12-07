@@ -154,16 +154,13 @@ def test_the_two_counterexamples_hold():
 
 # --- safety state (design 7) ---------------------------------------------------------------------------------------
 
-ALL = frozenset(rt.CONFIRMATIONS)
-
-
-def test_the_bench_safety_is_unknown_unless_all_four_are_confirmed():
-    for missing in rt.CONFIRMATIONS:
-        s = rt.bench_safety(ALL - {missing})
-        assert teleop_policy(s, feedback_ok=True, standing=True).reason == "state_unknown"
-    s = rt.bench_safety(ALL)
+def test_the_bench_safety_is_the_empty_fork_picture_with_no_statement():
+    """2026-12-07: the operator states nothing; the picture is empty forks out of any pocket, no SLAM, no mission."""
+    s = rt.bench_safety()
     p = teleop_policy(s, feedback_ok=True, standing=True)
-    assert p.drive_allowed and s["frame"]["slam"] is False
+    assert p.drive_allowed and s["frame"]["slam"] is False and s["load"]["loaded"] is False
+    assert s["fork_in_pocket"]["value"] is False and s["mission"]["phase"] == "idle"
+    assert rt.START_GUIDANCE == ("empty_forks", "forks_clear", "lift_low")
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -173,14 +170,14 @@ def test_the_bench_safety_is_unknown_unless_all_four_are_confirmed():
     ({"fork_in_pocket": {"value": True, "relation": "carrying"}}, "real_in_pocket"),
 ])
 def test_the_real_truck_overrides_come_before_the_policy(change, reason):
-    s = rt.enforce_real({**rt.bench_safety(ALL), **change})
+    s = rt.enforce_real({**rt.bench_safety(), **change})
     assert s["teleop_refused"] == reason
     assert not teleop_policy(s, feedback_ok=True, standing=True).drive_allowed
 
 
 def test_a_recovery_context_cannot_open_the_straight_reverse():
     """Codex re-review P1-3: the policy alone opens reverse_straight for this picture."""
-    s = {**rt.bench_safety(ALL), "recovery_required": True,
+    s = {**rt.bench_safety(), "recovery_required": True,
          "fork_in_pocket": {"value": True, "relation": "constrained"},
          "recovery": {"stage": "in_pocket", "grounded": True, "evidence": True, "aligned": True}}
     plain = teleop_policy(s, feedback_ok=True, standing=True, lift_m=0.0, steering_rad=0.0)
@@ -201,12 +198,12 @@ def test_unknown_stays_unknown():
     ({"recovery_required": True, "relocalize_required": True}, "recovery_required"),
 ])
 def test_the_real_auto_permit_refuses_on_the_core_keys(safety, reason):
-    base = rt.bench_safety(ALL) if safety else safety
+    base = rt.bench_safety() if safety else safety
     assert rt.real_auto_refusal(base if safety is None or safety == {} else {**base, **safety}) == reason
 
 
 def test_the_real_auto_permit_opens_on_a_clear_picture():
-    assert rt.real_auto_refusal(rt.bench_safety(ALL)) is None
+    assert rt.real_auto_refusal(rt.bench_safety()) is None
 
 
 def test_the_repository_config_loads_and_gives_a_command_cap():
