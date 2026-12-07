@@ -561,6 +561,16 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
     return tuple(out), shape, False
 
 
+def opening_blockage(ev: dict | None) -> tuple:
+    """Per opening: (observed rays, blocked share, densest 2 x 2 cm block, ((returned, blocked) per lane bin)) -- the
+    numbers ``registration_blocked`` reads, kept for the record (design 6.5, user 2026-12-07: whether a blocked-share
+    threshold goes in is decided from this distribution at the real lens height). No rule reads it."""
+    if ev is None:
+        return ()
+    return tuple((int(o["observed"]), round(float(o["blocked"]), 4), int(o["blocked_cluster"]),
+                  tuple((int(u), int(b)) for _, u, b, *_ in o["lane"])) for o in ev["openings"])
+
+
 def registration_blocked(ev: dict | None, params: BundledParams = BundledParams()) -> bool:
     """A registration blockage from the same evidence as ``judge_evidence``, read for every opening on its own (plan
     docs/plans/2026-12-05-recognition-attempt.md 1): an unobserved opening never hides a blocked other one. The dense

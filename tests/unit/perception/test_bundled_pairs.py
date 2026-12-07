@@ -15,6 +15,7 @@ from forklift_core.live import recognition_worker as rw
 from forklift_core.live.stop_window import StopId
 from forklift_core.perception import bundled_decision as bd
 from forklift_core.perception import bundled_pallet as bp
+from forklift_core.perception.bundled_recognition import BundledParams
 from test_bundled_evidence import _stand, _stand_boxes
 from test_bundled_layered_front import CAM, NOISE_K, _scene, _spec
 from tools import scene_rig as R
@@ -153,3 +154,30 @@ def test_a_half_hidden_pallet_gets_no_insertion_registration():
         for c_x in (0.5, 0.8):
             c, inserts = _c("hidden", c_x)
             assert not inserts, (c.status, [k.flags for k in c.candidates])
+
+
+def _blocked_by_record(op, params):
+    """``registration_blocked``'s rule read back from one opening's record (design 6.5's distribution)."""
+    observed, share, cluster, lanes = op
+    return (cluster >= params.lane_blocked_cluster
+            or (observed >= params.opening_min_pixels and share > params.opening_blocked_max)
+            or any(u >= params.lane_bin_min_px and b > params.lane_blocked_max * u for u, b in lanes))
+
+
+@pytest.mark.parametrize("case, c_x", [("pallet", 0.5), ("plate30", 0.5), ("bar50", 0.8)])
+def test_c_records_each_members_blocked_share_per_opening_and_lane(case, c_x):
+    """Design 6.5 (user 2026-12-07): every member of the C face carries its frame and, per opening, the observed rays,
+    the blocked share, the densest block and each lane bin's (returned, blocked); the blocked members are the records
+    that meet ``registration_blocked``'s rule, so the hardware day can read the distribution behind a refusal."""
+    c, _ = _c(case, c_x)
+    assert c.status == "c_result", c.status
+    (cand,) = c.candidates
+    params = BundledParams()
+    assert cand.blockage and all(isinstance(k, int) for k, _ in cand.blockage)
+    for _, ops in cand.blockage:
+        assert len(ops) == 2 and all(len(op[3]) == 8 and 0.0 <= op[1] <= 1.0 for op in ops)
+    assert sum(any(_blocked_by_record(op, params) for op in ops) for _, ops in cand.blockage) == cand.blocked
+    assert (cand.blocked == 0) == (case == "pallet")
+    rec = bd.blockage_record(cand.blockage)
+    assert len(rec) == len(cand.blockage) and rec[0]["frame"] == cand.blockage[0][0]
+    assert set(rec[0]["openings"][0]) == {"observed", "share", "cluster", "lanes"}
