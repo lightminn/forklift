@@ -1,0 +1,53 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { START_WAIT_S, surveyCard, surveyRequest } from "../js/survey.js";
+
+const view = (over = {}) => ({ state: "ready", folder: "office_s1", file: "survey.jsonl", marks: 0, marked: [],
+  mark_ids: ["M1", "M2", "M3"], scans: 0, scan_rx_error: null, dropped: 0, write_errors: 0, record: null, ...over });
+
+test("no survey in the state: no card", () => {
+  assert.equal(surveyCard(undefined).visible, false);
+  assert.equal(surveyCard(null).visible, false);
+});
+
+test("before the start only [조사 시작], enabled with the lease", () => {
+  const c = surveyCard(view(), { hasLease: true });
+  assert.deepEqual(c.buttons.map((b) => [b.kind, b.enabled]), [["survey_start", true]]);
+  const off = surveyCard(view(), { hasLease: false });
+  assert.equal(off.buttons[0].enabled, false);
+  assert.ok(off.lease);
+});
+
+test("started: one button per mark not yet pressed, then the end; the start wait counts down", () => {
+  const c = surveyCard(view({ state: "started", marks: 1, marked: ["M2"], scans: 40 }),
+    { hasLease: true, startedAtMs: 1000, nowMs: 2500 });
+  assert.deepEqual(c.buttons.map((b) => b.mark ?? b.kind), ["M1", "M3", "survey_end"]);
+  assert.equal(c.counts, "표시 1/3 · 스캔 40");
+  assert.equal(c.wait, `${START_WAIT_S - 1} 초 그대로 두세요`);
+  const later = surveyCard(view({ state: "started" }), { hasLease: true, startedAtMs: 1000, nowMs: 1000 + START_WAIT_S * 1000 });
+  assert.equal(later.wait, "출발");
+  const unknown = surveyCard(view({ state: "started" }), { hasLease: true });
+  assert.equal(unknown.wait, null); // a page opened after the start does not invent a countdown
+});
+
+test("a supplement drive (no marks) shows the end only", () => {
+  const c = surveyCard(view({ state: "started", mark_ids: [] }), { hasLease: true });
+  assert.deepEqual(c.buttons.map((b) => b.kind), ["survey_end"]);
+});
+
+test("ended: complete or not, from the recorder's close result; problems are listed", () => {
+  const ok = surveyCard(view({ state: "ended", record: { complete: true } }));
+  assert.equal(ok.result.cls, "ok");
+  assert.equal(ok.buttons.length, 0);
+  const bad = surveyCard(view({ state: "ended", record: { complete: false }, dropped: 2, write_errors: 1 }));
+  assert.equal(bad.result.cls, "crit");
+  assert.deepEqual(bad.problems, ["버린 줄 2", "쓰기 오류 1"]);
+});
+
+test("the button's request: start and end bare, a mark with its id, nothing else", () => {
+  assert.deepEqual(surveyRequest({ survey: "survey_start" }), { kind: "survey_start", fields: {} });
+  assert.deepEqual(surveyRequest({ survey: "survey_mark", mark: "M2" }), { kind: "survey_mark", fields: { mark: "M2" } });
+  assert.equal(surveyRequest({ survey: "survey_mark" }), null);
+  assert.equal(surveyRequest({ part: "lidar" }), null);
+  assert.equal(surveyRequest(undefined), null);
+});
