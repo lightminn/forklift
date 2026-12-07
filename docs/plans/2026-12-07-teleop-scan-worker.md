@@ -44,3 +44,9 @@
   - P3(Jetson 검증에 허가 계산 부하 포함) → §4 에 무장 해제 실측 뒤 출력 차단 상태의 허가 경로 실측을 총괄에 제안.
   - P3(최종 출력 기준 회귀 시험) → `test_bridge_scan_worker.py` 의 plan_p2 시험 셋.
 - 나이 오차표 `dt` 에 예산을 더하지 않는 수정은 r1 이 맞다고 확인했다.
+- Codex 구현 r2(P1 없음, 83–100 ms 스캔·60–76 ms 갱신에서 0 고착 없음 확인):
+  - P2-1(DEGRADE 에서 계산 중인 스캔이 있는데 `scan_stale` 이 먼저 상한으로 열림) → 이 층의 스캔이 계산 중이면 `no_scan_yet`·`scan_stale` 검사를 건너뛰고 `layer_pending`·`layer_lag` 가 먼저 판정한다.
+  - P2-2(첫 사용 시각을 주기 시작 시각으로 재서, 주기 안에서 늦게 읽은 결과가 기한 안으로 보임) → `now_ns` 에 그 poll 이 지금까지 쓴 시간(`perf_counter_ns`)을 더한 읽은 시각으로 잰다. 미반영 투입의 지연 검사도 같은 시각.
+  - P2-3(죽은 작업자에 스캔이 계속 쌓임) → 예외로 끝나면 큐를 비우고 이후 투입을 버린다. 허가 쪽도 작업자가 죽었으면 넘기지 않는다.
+  - P3(DEGRADE 우선순위를 `RealTeleop._permit` 까지 거쳐 고정) → r2 P2-1 시험이 `health()` 와 `real_teleop.unjudgeable` 을 함께 본다.
+- 총괄(2026-12-07): `layer_worker_dead` 의 DEGRADE 판정 불가(운전자 상한) 동의. 비DEGRADE 에서는 허가 0 으로 닫히고(`test_a_dead_worker_closes_the_permit`), 그 이유는 콘솔의 구동 허가 줄과 기록의 `permit.reason`·`status.layer.worker_error` 에 남는다.

@@ -141,6 +141,8 @@ class LayerThread:
 
     def submit(self, job: LayerJob) -> None:
         with self._wake:
+            if self._stop:
+                return  # ended (closed, or an exception): nothing more is held (Codex r2 P2-3)
             self._jobs.append(job)
             self._wake.notify()
 
@@ -155,7 +157,10 @@ class LayerThread:
             try:
                 result = run_jobs(jobs)
             except Exception as exc:  # noqa: BLE001 -- the permit reads alive and closes (layer_worker_dead)
-                self.error = f"{type(exc).__name__}: {exc}"
+                with self._wake:
+                    self.error = f"{type(exc).__name__}: {exc}"
+                    self._stop = True  # later jobs are refused and the queue is dropped, never held for the session
+                    self._jobs.clear()
                 return
             with self._lock:
                 self._result = result
@@ -291,6 +296,9 @@ class ScanPermit:
         self._seen = None
         self._lagging = False
         self._late = False  # the newest result was first read past layer_budget_s after its input (Codex plan P2-3)
+        # the cycle's own time since poll() began: a read later in the cycle is that much past now_ns (Codex r2 P2-2)
+        self._clock = time.perf_counter_ns
+        self._poll_t0 = None
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -421,6 +429,7 @@ class ScanPermit:
     def poll(self, now_ns: int) -> None:
         """The scans received since the last cycle, each into the grid at its pose, then a new snapshot."""
         self.now_ns = int(now_ns)
+        self._poll_t0 = self._clock()
         self._take()
         batch = []
         for scan in self.feed.poll():
@@ -463,14 +472,20 @@ class ScanPermit:
             # references the permit already holds, for the console display only (never read back by the permit)
             self.shown_scan = (t_scan, pose, angles, ranges, self.generation)
             self.scans_used += 1
-        if batch:
+        if batch and self.worker.alive:  # a dead worker gets nothing more (layer_worker_dead closes the permit)
             # the layer is the worker's from here: the scans and one refresh there, the cycle goes on
             self._pending.append(self.now_ns)
             self.worker.submit(LayerJob(self.layer, self.generation, tuple(batch), self.now_ns, self.now_ns / 1e9,
                                         tuple(self.pose)))
             self._take()  # an inline worker has published already
-        self._lagging = bool(self._pending) and self.now_ns - self._pending[0] > self.layer_budget_s * 1e9
+        self._lagging = bool(self._pending) and self._read_ns() - self._pending[0] > self.layer_budget_s * 1e9
         self.lag_events += self._lagging or self._late
+
+    def _read_ns(self) -> int:
+        """Now on the cycle's clock: now_ns plus the time this poll has taken so far."""
+        if self._poll_t0 is None:
+            return self.now_ns
+        return self.now_ns + max(0, int(self._clock() - self._poll_t0))
 
     def _take(self) -> None:
         """The worker's newest result, when it is of the current layer: the snapshot the permit judges on."""
@@ -483,7 +498,7 @@ class ScanPermit:
             return
         # the budget holds at first use, as the operating layer's (docs/plans/2026-11-11-layer-latency-budget.md): a
         # result read later than layer_budget_s after its input is not judged on, until one is read in time
-        self._late = self.now_ns - r.input_ns > self.layer_budget_s * 1e9
+        self._late = self._read_ns() - r.input_ns > self.layer_budget_s * 1e9
         self.snapshot, self.snap_last_s, self.snap_input_ns = r.snapshot, dict(r.last_scan_s), r.input_ns
         while self._pending and self._pending[0] <= r.input_ns:
             self._pending.popleft()
@@ -516,6 +531,9 @@ class ScanPermit:
         if self.degrade:
             if self.odo_reason is not None:
                 return f"odometry_invalid:{self.odo_reason}"
+        if self.degrade and not self._pending:
+            # with a scan of this layer in work, layer_pending / layer_lag below come first: a scan_stale here would
+            # be the DEGRADE cap while a result that may close it is being computed (Codex r2 P2-1)
             last = self.last_used_s  # across layer restarts: a stale lidar stays scan_stale (Codex P2-2)
             if last is None and self.scans_seen == 0:
                 return "no_scan_yet"
