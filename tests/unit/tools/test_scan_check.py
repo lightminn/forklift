@@ -269,6 +269,10 @@ def test_the_capture_source_reads_the_stamp_kind_and_the_launch_run_and_mixed_fo
             _fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": dict(src)})]
     got = sc.capture_format(lost, rec)
     assert got["ranges"] == "nr1+lost" and got["ranges_lost_frames"] == 1
+    # impl r3 P3: a second start that never said its format is not taken as nr1
+    silent = [lost[0], _fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": {"run": "r1", "start": "s2"}})]
+    got = sc.capture_format(silent, rec)
+    assert got["ranges"] == "nr1+unconfirmed" and got["starts_without_format"] == 1
 
 
 def test_exactly_two_periods_with_a_half_ns_median_stays_in_the_stretch():

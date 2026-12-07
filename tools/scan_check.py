@@ -144,11 +144,18 @@ def capture_format(scans, launch_record) -> dict:
         elif m.get("stamp_kind") in SDK_STAMPS and key in known:
             lost += 1  # the adapter dropped the start's format after a conflict (impl r2 P2-2): no longer confirmed
     seen = sorted(seen)
+    # an SDK start that never said its format in the capture (impl r3 P3): the others' format is not its own
+    silent = {((m.get("source") or {}).get("run"), (m.get("source") or {}).get("start")) for m in metas
+              if m.get("stamp_kind") in SDK_STAMPS and m.get("source")} - known
     ranges = "unconfirmed" if not seen else seen[0] if len(seen) == 1 else "mixed:" + ",".join(seen)
+    if seen and silent:
+        ranges += "+unconfirmed"
     out = {"requested_mode": requested, "source": "sdk" if sdk else "raw",
            "ranges": f"{ranges}+lost" if lost else ranges, "launch_run_id": run_id}
     if lost:
         out["ranges_lost_frames"] = lost
+    if silent:
+        out["starts_without_format"] = len(silent)
     if runs and run_id is not None and runs != {run_id}:
         out.update(requested_mode=None, launch_run_mismatch=sorted(str(r) for r in runs))
     return out
