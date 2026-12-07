@@ -74,8 +74,8 @@ def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], leve
         # edited as text: the shipped one-line values stay one-line, so real_calibrate's patch_config can rewrite
         # them (invalidate-mount refuses a block mapping with not_a_line_value)
         text = (REAL / "depth.yaml").read_text()
-        for old, new in (("  measured: false\n  # the camera-mount", f"  measured: {str(measured).lower()}\n"
-                          "  # the camera-mount"),
+        for old, new in (("  measured: false\n  # where a camera riding", f"  measured: {str(measured).lower()}\n"
+                          "  # where a camera riding"),
                          ("  record: {serial: null, sha12: null}", f"  record: {{serial: {serial}, sha12: '{MOUNT[1]}'}}")):
             assert text.count(old) == 1, old
             text = text.replace(old, new)
