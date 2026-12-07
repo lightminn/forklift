@@ -498,6 +498,24 @@ def _mount(args):
     return None if args.mount_xyz is None else {"xyz_m": args.mount_xyz, "rpy_rad": args.mount_rpy}
 
 
+OPTICAL_TO_BODY = np.array(((0.0, 0.0, 1.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)))  # recognition_rejudge's: x right, y down
+
+
+def mount_from_depth(path: Path) -> tuple[list, list, bool]:
+    """``--mount-from``: (xyz m, roll-pitch-yaw rad, rides_lift) of base_link from the camera body out of the measured
+    ``mount.base_from_optical`` in a depth.yaml (``real_calibrate.py camera-mount``), so the field types no numbers. The
+    inverse of recognition_rejudge's ``R(rpy) @ OPTICAL_TO_BODY`` (rpy about fixed x, y, z). Refused unless measured."""
+    import yaml
+
+    mount = (yaml.safe_load(Path(path).read_text()) or {}).get("mount") or {}
+    if mount.get("measured") is not True or mount.get("base_from_optical") is None:
+        raise ValueError(f"{path}: the mount is not measured -- run tools/real_calibrate.py camera-mount first")
+    t = np.asarray(mount["base_from_optical"], float).reshape(4, 4)
+    r = t[:3, :3] @ OPTICAL_TO_BODY.T
+    rpy = [math.atan2(r[2, 1], r[2, 2]), -math.asin(max(-1.0, min(1.0, r[2, 0]))), math.atan2(r[1, 0], r[0, 0])]
+    return [round(float(v), 6) for v in t[:3, 3]], [round(v, 6) for v in rpy], bool(mount.get("rides_lift"))
+
+
 def capture(args, rs=None) -> None:
     with open_camera(args, args.width, args.height, rs=rs) as (grab, device):
         frames = grab(args.frames)
@@ -569,11 +587,23 @@ def main(argv=None):
                    help="base_link from the camera body, radians (camera-mount)")
     p.add_argument("--truth", type=float, nargs=3, metavar=("X", "Y", "YAW_DEG"),
                    help="the pallet front centre in base_link by tape")
+    p.add_argument("--mount-from", type=Path, default=None, metavar="DEPTH_YAML",
+                   help="the mount out of a depth.yaml's measured camera-mount (instead of --mount-xyz/--mount-rpy)")
     args = p.parse_args(argv)
     if args.frames < 1:
         p.error("--frames must be at least 1")
     if (args.mount_xyz is None) != (args.mount_rpy is None):
         p.error("--mount-xyz and --mount-rpy go together")
+    if args.mount_from is not None:
+        if args.mount_xyz is not None:
+            p.error("--mount-from or --mount-xyz/--mount-rpy, not both")
+        try:
+            args.mount_xyz, args.mount_rpy, rides = mount_from_depth(args.mount_from)
+        except (OSError, ValueError, KeyError) as exc:
+            p.error(str(exc))
+        print(f"mount from {args.mount_from}: xyz {args.mount_xyz} rpy {args.mount_rpy}"
+              + (" -- the camera rides the lift: keep the lift where camera-mount measured it" if rides else ""),
+              flush=True)
     if args.cells is not None:
         if any(v is not None for v in (args.label, args.distance_m, args.surface, args.truth, args.roi)):
             p.error("--cells takes label, distance, surface, truth and roi from the cell list")

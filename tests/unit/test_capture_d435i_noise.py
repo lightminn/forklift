@@ -507,3 +507,31 @@ def test_colour_timestamps_are_kept_per_frame(tmp_path):
 def test_a_stated_mount_or_truth_must_be_complete(change):
     with pytest.raises(ValueError):
         cap.check_setup({**SETUP, **change}, width=640, height=480)
+
+
+def test_the_mount_comes_out_of_a_measured_depth_yaml_as_the_rejudge_reads_it(tmp_path):
+    """The field types no mount numbers (the 640/848 comparison sheet): --mount-from inverts the rejudge's
+    base<-optical = R(rpy) @ OPTICAL_TO_BODY on depth.yaml's measured camera-mount; unmeasured is refused."""
+    import pytest
+    import yaml
+
+    from tools import recognition_rejudge as R
+
+    xyz, rpy = [0.312, -0.021, 0.448], [0.012, 0.171, -0.034]
+    t = np.eye(4)
+    t[:3, :3] = R._rotation_rpy(*rpy) @ R.OPTICAL_TO_BODY  # noqa: SLF001
+    t[:3, 3] = xyz
+    path = tmp_path / "depth.yaml"
+    path.write_text(yaml.safe_dump({"mount": {"base_from_optical": t.tolist(), "rides_lift": True, "measured": True}}))
+    got_xyz, got_rpy, rides = cap.mount_from_depth(path)
+    assert got_xyz == pytest.approx(xyz, abs=1e-6) and got_rpy == pytest.approx(rpy, abs=1e-6) and rides is True
+    for mount in ({"base_from_optical": None, "measured": False}, {"base_from_optical": t.tolist(), "measured": False}):
+        path.write_text(yaml.safe_dump({"mount": mount}))
+        with pytest.raises(ValueError, match="not measured"):
+            cap.mount_from_depth(path)
+        with pytest.raises(SystemExit):
+            cap.main(["--out", str(tmp_path / "o"), "--cells", "c.yaml", "--distance-method", "tape",
+                      "--mount-from", str(path)])
+    with pytest.raises(SystemExit):
+        cap.main(["--out", str(tmp_path / "o"), "--cells", "c.yaml", "--distance-method", "tape",
+                  "--mount-from", str(path), "--mount-xyz", "0", "0", "0", "--mount-rpy", "0", "0", "0"])

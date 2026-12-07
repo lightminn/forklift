@@ -714,7 +714,7 @@ def operate_pair(b_dir: Path, c_dir: Path, spec, cfg: dict) -> dict:
     row = {"b_capture": b_dir.name, "c_capture": c_dir.name, "range": [rng.x, rng.y, rng.yaw, rng.half_m,
                                                                        rng.half_deg],
            "b": {"status": b.status, "clusters": [_cluster_row(c) for c in b.clusters], "counts": dict(b.counts)},
-           "c": []}
+           "c": [], "c_alone": c_alone(c_dir, c_meta, spec, cfg)}
     rel = c_meta["setup"]["pair"].get("t_b_from_c")
     if b.status not in B_STATUSES:
         return row
@@ -738,6 +738,25 @@ def operate_pair(b_dir: Path, c_dir: Path, spec, cfg: dict) -> dict:
             branch["face_c"] = [round(v, 6) for v in compose(inverse(t), c.face)]  # in the C capture's base_link
         row["c"].append(branch)
     return row
+
+
+def c_alone(c_dir: Path, c_meta: dict, spec, cfg: dict) -> dict:
+    """Design 6.5's blocked-share record of a pair's C capture on its own -- no B evidence, its own base_link, the
+    first ``n_c_frames`` consecutive frames -- kept whatever B decided, so a B that found nothing (or no taped relative
+    pose) still leaves C's record. Every non-evidence read with its face, whether its shape held, its registration
+    blockage and per opening the observed rays, blocked share, densest block and lane bins. The record only: no
+    decision reads it."""
+    from forklift_core.perception import bundled_decision as bd
+
+    frames = []
+    for k, s in enumerate(_scenes(c_dir, c_meta, int(cfg["decision"]["n_c_frames"]))):
+        r = bd.read_frame(s, spec, stage="C", params=cfg["params"], b_openings_through=None)
+        frames.append({"frame": k, "reads": [
+            {"face": [round(float(v), 6) for v in (e.x, e.y, e.yaw)], "shape_ok": set(e.reasons) <= SOFT_REASONS,
+             "blocked": bool(e.blocked), "openings": bd.blockage_record([(k, e.blocked, e.blockage)])[0]["openings"]}
+            for e in r.entries if not e.evidence_only]})
+    return {"frames": frames, "frames_with_read": sum(1 for f in frames if f["reads"]),
+            "blocked_reads": sum(1 for f in frames for e in f["reads"] if e["blocked"])}
 
 
 def operate_single(folder: Path, spec, cfg: dict) -> dict:
@@ -1012,7 +1031,11 @@ def main(argv: list[str] | None = None) -> int:
         res = operate(a.data, a.out, measurements=a.measurements, config=a.config, eval_read=a.eval)
         for p in res["pairs"]:
             cs = ", ".join(c["status"] for c in p.get("c", [])) or p.get("c_skipped") or p.get("skipped", "-")
-            print(f"pair {p['pair']:<10} B {p.get('b', {}).get('status', '-'):<15} C {cs}")
+            alone = p.get("c_alone")
+            tail = "" if alone is None else (f"  C alone {alone['frames_with_read']}/{len(alone['frames'])} frames "
+                                             f"read, {alone['blocked_reads']} blocked")
+            print(f"pair {p['pair']:<10} {p.get('b_capture', p.get('c_capture', '')):<24} "
+                  f"B {p.get('b', {}).get('status', '-'):<15} C {cs}{tail}")
         for s in res["singles"]:
             print(f"single {s['capture']:<28} frames with a registrable read {s['frames_with_registrable']}/"
                   f"{s['frames']}")
