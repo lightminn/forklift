@@ -64,6 +64,9 @@ def test_camera_mount_then_imu_level_on_the_shipped_files(cfg):
     mount = _load(cfg.depth)["mount"]
     assert mount["measured"] is True and mount["rides_lift"] is True and len(mount["base_from_optical"]) == 16
     assert mount["record"] == {"serial": "SN9", "sha12": out.sha12}
+    # measured at the lift's lower stop, which is below the homed origin by the homing backoff: the reading there is
+    # resolved at run time from the measured turns_per_m, never written as a number before S3 (plan 2026-12-07)
+    assert mount["lift_at_measure"] == "lower_stop"
     rec = _record_of(cfg, {"source": f"real_calibrate:camera-mount:{out.sha12}"})
     assert rec["command"] == "camera-mount" and rec["serial"] == "SN9"
     assert (cfg.records / rec["raw"]["file"]).exists()  # the depth frames themselves, hashed in the record
@@ -99,10 +102,12 @@ def test_invalidate_mount_clears_the_record_and_leaves_the_level_reference_stale
     out = rc.run_camera_mount(cfg, frames=[_floor_depth(0.30, 20.0, seed=i) for i in range(15)], intr=INTR,
                               depth_scale=0.001, serial="SN9", xy=(0.1, 0.0), yaw_deg=0.0, nominal_pitch_deg=20.0,
                               rides_lift=False, lift_at_bottom=False)
+    assert _load(cfg.depth)["mount"]["lift_at_measure"] is None  # a fixed camera has no lift reference
     rc.run_imu_level(cfg, samples=_accel([0, 0, 1]), serial="SN9", deck_level_deg=0.1)
     rc.run_invalidate_mount(cfg)
     mount = _load(cfg.depth)["mount"]
     assert mount["measured"] is False and mount["record"] == {"serial": None, "sha12": None}
+    assert mount["lift_at_measure"] is None
     assert _load(cfg.watch)["imu"]["level_ref_for"]["mount_record"] == out.sha12  # now matches no mount record
 
 

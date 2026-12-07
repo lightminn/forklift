@@ -305,6 +305,7 @@ def run_camera_mount(paths: Paths, *, frames, intr: dict, depth_scale: float, se
         {"depth_z16": np.stack([np.asarray(f) for f in frames])})
     patch = patch_config(paths.depth, {
         ("mount", "base_from_optical"): _r6(res.base_from_optical), ("mount", "rides_lift"): bool(rides_lift),
+        ("mount", "lift_at_measure"): "lower_stop" if rides_lift else None,
         ("mount", "measured"): True, ("mount", "record"): {"serial": serial, "sha12": sha12}},
         validate=_check_depth(paths.depth), expect_sha256=old)
     return _outcome(paths, "depth", sha12, rec, patch)
@@ -354,7 +355,7 @@ def run_invalidate_mount(paths: Paths, *, serial: str | None = None) -> Outcome:
     rec, sha12 = _write_record(paths, "invalidate-mount", {
         "serial": serial, "previous": raw.get("mount"), "config": {"path": str(paths.depth), "sha256_before": old}},
         None)
-    patch = patch_config(paths.depth, {("mount", "measured"): False,
+    patch = patch_config(paths.depth, {("mount", "measured"): False, ("mount", "lift_at_measure"): None,
                                        ("mount", "record"): {"serial": None, "sha12": None}},
                          validate=_check_depth(paths.depth), expect_sha256=old)
     return _outcome(paths, "depth", sha12, rec, patch)

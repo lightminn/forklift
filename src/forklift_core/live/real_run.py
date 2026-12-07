@@ -1062,7 +1062,9 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
         if getattr(prep, "base_z_m", None) is None:
             raise feed.FeedRefused("no_base_z")
         depth_raw = yaml.safe_load(files["depth"].decode("utf-8"))
-        mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None))
+        lower_stop = feed.lower_stop_reading_m(getattr(getattr(prep, "vehicle", None), "lift", None))
+        mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None),
+                                      lower_stop_m=lower_stop)
         cfg_bytes = RECOGNITION_CONFIG.read_bytes()  # one read: hashed and parsed (round 3 P2-4)
         recognition = load_recognition_config(RECOGNITION_CONFIG, data=cfg_bytes)
         spec, spec_hash = spec_pair

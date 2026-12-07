@@ -55,6 +55,11 @@ mount:
   base_from_optical: null
   rides_lift: null
   measured: false
+  # where a camera riding the lift was measured (camera-mount writes it): lower_stop = the lift's lower mechanical stop,
+  # which sits the homing backoff below the homed origin; the recognition feed turns it into the STATE reading there
+  # from the measured turns_per_m at its start (plan docs/plans/2026-12-07-camera-mount-lower-stop.md). null: fixed
+  # camera or not measured
+  lift_at_measure: null
   # the camera-mount measurement these values came from: the serial of the device it actually opened and the first
   # 12 hex of its record's sha256 (tools/real_calibrate.py camera-mount writes it; invalidate-mount clears it before a
   # planned remount). The IMU level reference names the same pair (safety_watch.yaml imu.level_ref_for)

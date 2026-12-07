@@ -46,7 +46,7 @@ class Mount:
     """``transform``: 4x4 base_link <- optical at the lift's lower stop (``depth.yaml mount.base_from_optical``);
     ``record``: the camera-mount record's sha12 (what the ring stamps and ``mount_now`` returns); ``base_z_m``: the
     URDF base_link's height over the floor; ``lift_ref_m``: the STATE lift reading the mount was measured at (None:
-    not recorded -- taken as 0 with a warning)."""
+    not known -- taken as 0 with a warning); ``lift_ref``: where it was measured (``lower_stop`` or None)."""
     transform: np.ndarray
     record: str
     rides_lift: bool
@@ -54,6 +54,21 @@ class Mount:
     serial: str | None = None
     lift_ref_m: float | None = None
     nominal: bool = False  # 10b-2 / plan 7a: the model's nominal mount (warning mount_unmeasured)
+    lift_ref: str | None = None
+
+
+LIFT_REFS = ("lower_stop",)
+
+
+def lower_stop_reading_m(lift) -> float | None:
+    """The STATE lift reading at the lift's lower stop: the homed origin is the settle after the homing backoff above
+    the floor stop (plan 2026-12-03-lift-multiturn-homing 2.3, ``origin`` = the settled count), so the stop reads the
+    backoff below 0. None while ``turns_per_m`` is not measured (its provisional figure would put it decimetres off)."""
+    from forklift_core.plant.bench_home import HomeSettings
+
+    if lift is None or not lift.measured("turns_per_m"):
+        return None
+    return -float(HomeSettings().backoff_counts) / float(lift.counts_per_m)
 
 
 def nominal_base_from_optical(xyz, tilt_down_rad: float) -> np.ndarray:
@@ -80,7 +95,8 @@ def _nominal_mount(mount: dict, base_z_m: float) -> Mount | None:
                  base_z_m=float(base_z_m), serial=None, lift_ref_m=None, nominal=True)
 
 
-def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = None) -> Mount:
+def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = None,
+                     lower_stop_m: float | None = None) -> Mount:
     """The measured mount from ``depth.yaml`` (parsed), checked against the camera actually opened (Codex feed round 2
     P2-2: a camera swapped under an unchanged file would be read through the old camera's mount). Unmeasured: the
     file's nominal mount (10b-2, plan 7a: recognition runs with mount_unmeasured), else refused."""
@@ -102,10 +118,14 @@ def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = 
     if not np.allclose(m[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6) or not np.allclose(r @ r.T, np.eye(3), atol=1e-5) \
             or not np.linalg.det(r) > 0:
         raise FeedRefused("mount_not_rigid")
-    ref = mount.get("lift_at_measure_m")
+    where = mount.get("lift_at_measure")
+    if where is not None and where not in LIFT_REFS:
+        raise FeedRefused("lift_reference_unknown")
+    # ``lower_stop_m``: lower_stop_reading_m of the run's vehicle.yaml lift (None while unscaled)
+    ref = lower_stop_m if where == "lower_stop" else None
     return Mount(transform=m, record=str(rec["sha12"]), rides_lift=bool(mount.get("rides_lift")),
                  base_z_m=float(base_z_m), serial=None if rec.get("serial") is None else str(rec["serial"]),
-                 lift_ref_m=None if ref is None else float(ref))
+                 lift_ref_m=None if ref is None else float(ref), lift_ref=where)
 
 
 def _orthonormal(r: np.ndarray) -> np.ndarray:
@@ -151,7 +171,7 @@ def scene_from_frame(frame: dict, mount: Mount):
     if mount.rides_lift:
         t[2] += float(frame.get("lift_m") or 0.0) - (mount.lift_ref_m or 0.0)
         if mount.lift_ref_m is None:
-            warn["lift_reference"] = "unrecorded"
+            warn["lift_reference"] = "lower_stop_unscaled" if mount.lift_ref == "lower_stop" else "unrecorded"
     k = PinholeIntrinsics(int(w), int(h), float(i["fx"]), float(i["fy"]), float(i["ppx"]), float(i["ppy"]),
                           "camera_optical_frame")
     tf = RigidTransform("camera_optical_frame", "base_link", _orthonormal(mount.transform[:3, :3]), t)
@@ -380,4 +400,4 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
 
 
 __all__ = ["Feed", "FeedRefused", "Mount", "PlacementRanges", "RingAdapter", "build_setup", "camera_xy",
-           "check_counts", "make_read", "mount_from_depth", "nominal_fork_fit", "scene_from_frame"]
+           "check_counts", "lower_stop_reading_m", "make_read", "mount_from_depth", "nominal_fork_fit", "scene_from_frame"]
