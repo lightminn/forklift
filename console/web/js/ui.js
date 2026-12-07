@@ -8,6 +8,7 @@ import { summarize } from "./summary.js";
 import { bypassBanner } from "./realstatus.js";
 import { poseSourceChip } from "./sitemap.js";
 import { capView, partsRows, sessionLines } from "./parts.js";
+import { surveyCard } from "./survey.js";
 import { bayCheckKey, candidateButtons, placeActions, relocActions, relocOf, relocSummary } from "./reloc.js";
 import { poseBand, poseCheckOf, startBand } from "./posecheck.js";
 import { ACTIVE as MISSION_ACTIVE, adviceText, destinationLabel, reasonText, noteText, recoveryGuide, sessionButtons, slamLabel } from "./results.js";
@@ -163,6 +164,7 @@ export function render(m) {
   if (m.alarms) renderHealth(m); // status panel plan D4: drawn whatever the connection
   const st = m.session.state;
   renderParts(m, st);
+  renderSurvey(m, st);
   const gens = m.session.generations;
   // the real truck's bypassed checks (5c-1): shown as long as they are bypassed
   const bypass = bypassBanner(m.session.realStatus);
@@ -504,6 +506,45 @@ function renderParts(m, st) {
     + `<td>${r.offable ? `<button class="btn" type="button" data-part="${r.part}"${lease ? "" : " disabled"}>`
       + `${r.off ? "켜기" : "끄기"}</button>` : ""}</td></tr>`).join("");
   input.disabled = !lease;
+}
+
+// The survey card (survey.js): only while the bridge records a survey. The buttons are rebuilt only when what they
+// are changes, so a press is never lost to a redraw between its mouse down and up.
+function renderSurvey(m, st) {
+  // the 5 s wait belongs to the session whose start this page saw (a restarted bridge starts a new one)
+  const started = m.surveyStart && m.surveyStart.epoch === m.session.generations?.session_epoch ? m.surveyStart.at : null;
+  const card = surveyCard(st?.survey ?? null, { hasLease: m.session.hasLease, startedAtMs: started,
+    nowMs: performance.now(), pending: Boolean(m.surveyPending) });
+  $("survey").hidden = !card.visible;
+  if (!card.visible) return;
+  const chip = $("survey-state");
+  chip.textContent = card.text;
+  chip.className = `chip ${card.cls}`;
+  $("survey-folder").textContent = card.folder;
+  const wait = $("survey-wait");
+  wait.hidden = card.wait === null;
+  wait.textContent = card.wait ?? "";
+  const hint = $("survey-hint");
+  hint.hidden = !card.hint;
+  hint.textContent = card.hint ?? "";
+  const key = JSON.stringify(card.buttons);
+  const box = $("survey-buttons");
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.innerHTML = card.buttons.map((b) => `<button class="btn" type="button" data-survey="${esc(b.kind)}"`
+      + `${b.mark ? ` data-mark="${esc(b.mark)}"` : ""}${b.enabled ? "" : " disabled"}>${esc(b.label)}</button>`).join("");
+  }
+  $("survey-counts").textContent = card.counts;
+  const lease = $("survey-lease");
+  lease.hidden = !card.lease || card.buttons.length === 0;
+  lease.textContent = card.lease ?? "";
+  const problems = $("survey-problems");
+  problems.hidden = card.problems.length === 0;
+  problems.textContent = card.problems.join(" · ");
+  const result = $("survey-result");
+  result.hidden = !card.result;
+  result.className = `notice ${card.result?.cls ?? ""}`;
+  result.textContent = card.result?.text ?? "";
 }
 
 function renderSession(m, stIn, lease, prof, monitor) {
