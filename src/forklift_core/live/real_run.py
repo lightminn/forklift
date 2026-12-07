@@ -313,10 +313,12 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
     # held stop in transport / return_home (a cusp miss held up to cusp_heading_pending_rad 0.08, a cusp stall, off the
     # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) per mission
     # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0). PR-c2: the
-    # operating default is the full transport (--stop-at-lift for S10).
+    # operating default is the full transport (--stop-at-lift for S10). 8.1 follow-up: a transport / return_home held
+    # 1 s on an occupied cell is replanned from the measured pose, real_blocked_replans (5) per mission
+    # (docs/plans/2026-12-07-real-blocked-replan.md).
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
-            "real_transport_core": True, "real_stop_replans": 2,
+            "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
             "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,

@@ -95,8 +95,12 @@ def _run(name: str, payload: dict):
             tight = True
         # the first try's return-start backoff, replaced by the tight retry (plan 2026-10-27-return-start R6): only when
         # there was one, so an answer without the backoff is as before
+        from forklift_core.planning.path_compare import same_as_answer
+
+        # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
         return {"result": result, "tight": tight,
-                **({} if first_backoff is None else {"first_backoff": first_backoff})}
+                **({} if first_backoff is None else {"first_backoff": first_backoff}),
+                **same_as_answer(result, payload.get("same_as"))}
     if name == "dock":  # real-time plan D9b: the delivery docking match
         from forklift_core.localization.scan_docking import dock
 
