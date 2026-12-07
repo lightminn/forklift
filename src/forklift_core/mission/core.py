@@ -10308,9 +10308,8 @@ class MissionCore:
     BLOCKED_DROPS = 3  # adoption drops (moving, drift, slam_mode) that close a blocked need
 
     def _blocked_odom(self, rear) -> tuple:
-        """The odometry base position the accumulation's travel is measured on (the control pose without the hook)."""
-        odom_ = getattr(self.hooks, "slam_odom_base", None)
-        pose = odom_() if callable(odom_) else None
+        """The odometry base position the accumulation's travel is measured on (the control pose when it answers none)."""
+        pose = self.hooks.slam_odom_base()
         pose = rear if pose is None else pose
         return float(pose[0]), float(pose[1])
 
