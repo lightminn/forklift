@@ -755,7 +755,7 @@ def _capture_dirs(data: Path) -> dict:
 
 
 def _value_sha256(value) -> str:
-    """A hash of an effective setting (a config mapping or a spec dataclass) as operate used it."""
+    """A hash of the built spec dataclass's values as operate used it (not a file's bytes)."""
     import dataclasses
     import hashlib
 
@@ -789,9 +789,14 @@ def operate(data: Path, out: Path, *, measurements: Path | None = None, config: 
     mark = out / EVAL_MARK
     if mark.exists():
         raise SystemExit(f"{mark}: the eval captures were read once already into this folder")
+    import hashlib
+
     caps = _capture_dirs(data)
-    spec = build(yaml.safe_load((measurements or model.DEFAULT_MEASUREMENTS).read_text()))
-    cfg = load_recognition_config(config or REPO / "config/real/recognition_bundled.yaml")
+    meas_bytes = (measurements or model.DEFAULT_MEASUREMENTS).read_bytes()
+    spec = build(yaml.safe_load(meas_bytes.decode("utf-8")))
+    cfg_path = config or REPO / "config/real/recognition_bundled.yaml"
+    cfg_bytes = cfg_path.read_bytes()
+    cfg = load_recognition_config(cfg_path, data=cfg_bytes)
     pairs, singles = [], []
     for name, meta in caps.items():
         pair = meta["setup"].get("pair")
@@ -808,7 +813,10 @@ def operate(data: Path, out: Path, *, measurements: Path | None = None, config: 
     result = {"data": str(data), "spec_provisional": list(spec.provisional),
               "c_search_half": [float(cfg["decision"]["c_search_half_m"]), float(cfg["decision"]["c_search_half_deg"])],
               "captures_sha256": captures_sha256(data),
-              "config_sha256": _value_sha256(cfg), "spec_sha256": _value_sha256(spec),
+              # the config file's bytes: the same basis as the live run's config_hash; the spec as built values
+              "config_file_sha256": hashlib.sha256(cfg_bytes).hexdigest(),
+              "measurements_file_sha256": hashlib.sha256(meas_bytes).hexdigest(),
+              "spec_values_sha256": _value_sha256(spec),
               "pairs": pairs, "singles": singles}
     (out / OPERATE_FILE).write_text(json.dumps(result, indent=1) + "\n")
     if eval_read:
@@ -853,13 +861,18 @@ def expected_cells(cells_file: Path | None, width: int) -> tuple[dict, set]:
     return pairs, singles
 
 
-def _profile_short(meta: dict, width: int, height: int, frames: int) -> str | None:
-    """Why a capture is not a design 7 recording of this profile (stream size, raw frame count), else None."""
+def _profile_short(folder: Path, meta: dict, width: int, height: int, frames: int) -> str | None:
+    """Why a capture is not a design 7 recording of this profile (stream size, raw frame count, every listed depth
+    file present), else None."""
     stream = meta.get("device", {}).get("stream", {})
     if (stream.get("width"), stream.get("height")) != (width, height):
         return f"stream {stream.get('width')}x{stream.get('height')}, not {width}x{height}"
-    if len(meta.get("frames") or ()) < frames:
-        return f"{len(meta.get('frames') or ())} frames, not {frames}"
+    rows = meta.get("frames") or ()
+    if len(rows) < frames:
+        return f"{len(rows)} frames, not {frames}"
+    gone = [r["file"] for r in rows if not (folder / r["file"]).is_file()]
+    if gone:
+        return f"{len(gone)} listed depth files missing ({gone[0]} ...)"
     return None
 
 
@@ -919,7 +932,7 @@ def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, w
     # (B / C are then judged on their first consecutive 10 / 15)
     wanted_names = sorted({n for names in want_pairs.values() for n in names if n} | want_singles)
     profile = {n: why for n in wanted_names if n in caps
-               and (why := _profile_short(caps[n], width, height, frames)) is not None}
+               and (why := _profile_short(Path(data) / n, caps[n], width, height, frames)) is not None}
     missing += [f"{n}: {why}" for n, why in profile.items()]
     worst = {k: max((abs(e[k]) for e in errors), default=None) for k in ("lateral_m", "along_m", "yaw_deg")}
     by_pair = {r["pair"]: r for r in rows}

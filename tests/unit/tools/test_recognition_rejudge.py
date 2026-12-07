@@ -2,6 +2,7 @@ import json
 import lzma
 import math
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -540,7 +541,13 @@ def test_operate_reads_no_truth_and_plays_b_then_c_through_the_taped_relative_po
         assert not short["criteria"]["complete"] and short["recognition_c_candidate"] is None
         assert any("toy_1p50m_front_B_640:" in m for m in short["missing"])
     # the effective config and shape are on the record (round 3 P3)
-    assert len(res["config_sha256"]) == 64 and len(res["spec_sha256"]) == 64
+    assert all(len(res[k]) == 64 for k in ("config_file_sha256", "measurements_file_sha256", "spec_values_sha256"))
+    # a listed depth file lost in the copy: incomplete (round 4 P3)
+    (tmp_path / "a" / "toy_0p80m_front_C_640" / "z16_000014.png").unlink()
+    gone = R.score_operate(tmp_path / "a", res, cells_file=cells, width=640, height=48, frames=10)
+    assert not gone["criteria"]["complete"] and any("depth files missing" in m for m in gone["missing"])
+    shutil.copy(tmp_path / "a" / "toy_0p80m_front_C_640" / "z16_000013.png",
+                tmp_path / "a" / "toy_0p80m_front_C_640" / "z16_000014.png")  # the same constant frame back
     # the profile is part of the cell: the same pair at another width is not scored (Codex operate round 2 P2-1)
     other = R.score_operate(tmp_path / "a", res, cells_file=cells, width=848)
     assert other["pairs"] == [] and not other["criteria"]["complete"]
