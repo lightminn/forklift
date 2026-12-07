@@ -1050,12 +1050,13 @@ class MissionCore:
         stop, self.s10_stop = self.s10_stop, None
         return stop
 
-    _c_end_miss = None  # refusal bundle 4: (mission, generation, phase, start) whose final heading miss C took
+    _end_miss = None  # refusal bundle 4: (mission, generation, phase, start) whose final heading miss was taken
 
-    def _real_c_endpoint(self) -> bool:
-        """Refusal bundle 4 item 2: a real C mission's approach or insert -- their final ends take the transport
-        core's endpoint branch (wheels 0, a 1 s stand, ``endpoint_off_tolerance``, the arrival where it stands)."""
-        return (self._real_vehicle() and self.mission_kind == "C" and self.ms.phase in ("approach", "insert")
+    def _real_latched_endpoint(self) -> bool:
+        """Refusal bundle 4 item 2 and docs/plans/2026-12-07-a-endpoint-warn.md 1: a real A or C mission's approach or
+        insert -- their final ends take the transport core's endpoint branch after a latched heading miss (wheels 0, a
+        1 s stand, ``endpoint_off_tolerance``, the arrival where it stands). B's approach-only end is its own."""
+        return (self._real_vehicle() and self.mission_kind in ("A", "C") and self.ms.phase in ("approach", "insert")
                 and self.slam is not None)
 
     def _real_insert_end(self, t: float) -> str | None:
@@ -1079,15 +1080,18 @@ class MissionCore:
         across = -dx * math.sin(float(goal[2])) + dy * math.cos(float(goal[2]))
         short_ = max(0.0, along - REAL_INSERT_SETTLE_M) if along > 0.0 else along
         if math.hypot(short_, across) > cfg.position_tolerance_m or abs(yaw_err) > cfg.yaw_tolerance_rad:
-            if self.mission_kind != "C":
+            if self.mission_kind not in ("A", "C"):
                 return "pose_out_of_range"
             # 10b-3b: C keeps the settle and stand; a pose off the path end is a warning with its error recorded
-            # (its physical gates are the loop's), and the lift goes on
-            cm_ = self.state.setdefault("c_mission", {})
-            cm_["insert_end_off_target"] = {"time_s": float(t), "along_m": float(along), "across_m": float(across),
-                                            "yaw_rad": float(yaw_err)}
-            if "insert_end_off_target" not in cm_.setdefault("warnings", []):
-                cm_["warnings"].append("insert_end_off_target")
+            # (its physical gates are the loop's), and the lift goes on. A the same, with no fit judgement (user
+            # decision 2026-12-07 (b), docs/plans/2026-12-07-a-endpoint-warn.md 3): one screen row and its record.
+            row_ = {"time_s": float(t), "along_m": float(along), "across_m": float(across), "yaw_rad": float(yaw_err)}
+            rec_ = self.state.setdefault("c_mission" if self.mission_kind == "C" else "a_mission", {})
+            rec_["insert_end_off_target"] = row_
+            if "insert_end_off_target" not in rec_.setdefault("warnings", []):
+                rec_["warnings"].append("insert_end_off_target")
+                if self.mission_kind == "A":
+                    hooks.warn(t, "insert_end_off_target", {k: v for k, v in row_.items() if k != "time_s"})
         if self.mission_kind == "C" and self.c_plan is not None:
             # 10b-3b-2 item 4: the support at the settled stand against the lift's floor (the deck depth / 2) -- a
             # warning and the lift goes on, as A's (lead 2026-12-06; no tilt detection is a stated operating risk)
@@ -3503,15 +3507,16 @@ class MissionCore:
         # warned and taken where the truck stands below, never a stall replan inside the pallet)
         endpoint_phases_ = ("transport", "return_home") + (("withdraw",) if self.real_transport_core() else ())
         # refusal bundle 4 item 2: a real C's approach and insert ends too -- the arrival where it stands goes to C's own
-        # physical gates (the transition's measured fit, the insert end's settle and stand)
+        # physical gates (the transition's measured fit, the insert end's settle and stand); A's the same with no fit
+        # judgement (docs/plans/2026-12-07-a-endpoint-warn.md 1-2: the insert, the insert end's warning)
         # only after the final heading miss itself (Codex r4 P1): a plain stall at the path end stays the tracker's
-        c_end_ = self._real_c_endpoint()
+        c_end_ = self._real_latched_endpoint()
         if c_end_:
             key_ = (self.commands.mission_id, self.commands.mission_gen, ms.phase, float(ms.phase_started))
             if (slam is not None and not dock_stop and tracking.status == "failed"
                     and tracking.failure == "endpoint_heading" and not tracking.at_cusp and not tracking.off_path):
-                self._c_end_miss = key_
-            c_end_ = self._c_end_miss == key_
+                self._end_miss = key_
+            c_end_ = self._end_miss == key_
         if c_end_:
             endpoint_phases_ = endpoint_phases_ + (ms.phase,)
         goal_heading_miss = (
@@ -3522,7 +3527,8 @@ class MissionCore:
             and tracking.failure == "endpoint_heading"
             and not tracking.at_cusp
             and not tracking.off_path
-            and (len(state["stall_replans"]) < 2 or d7_owned)
+            # a latched A / C end is not a stall replan's (Codex A r1 P3): its miss is warned whatever the budget
+            and (len(state["stall_replans"]) < 2 or d7_owned or c_end_)
         )
         if goal_heading_miss:
             # Judged inside the 8 mm brake window, still creeping
@@ -3593,7 +3599,9 @@ class MissionCore:
             row_ = {"phase": ms.phase, "position_error_m": float(tracking.position_error_m),
                     "yaw_error_rad": float(tracking.yaw_error_rad), "failure": tracking.failure,
                     "rear": [float(v) for v in rear], "stand_since_s": float(stand_since_)}
-            state.setdefault("endpoint_off_tolerance", []).append({"time_s": float(t), **row_})
+            rows_ = state.setdefault("endpoint_off_tolerance", [])
+            if not (rows_ and rows_[-1]["phase"] == ms.phase and rows_[-1]["stand_since_s"] == row_["stand_since_s"]):
+                rows_.append({"time_s": float(t), **row_})  # one per stand: a waiting transition re-arrives (A r1 P3)
             warn_ = getattr(hooks, "warn", None)
             if warn_ is not None:
                 warn_(t, "endpoint_off_tolerance", row_, key=ms.phase)  # one per stage (Codex PR-b round 3 P2-2)

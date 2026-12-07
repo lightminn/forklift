@@ -251,7 +251,7 @@ class RealSession:
         if releases_:
             entry["cusp_releases"] = list(releases_)  # real cusp continue: the mission's release decisions
         state_ = (records.get("state") or {}) if isinstance(records, dict) else {}
-        for key_ in ("lift_target_residual", "lift_accepted"):  # refusal bundle 4 (Codex r5 P2-3)
+        for key_ in ("lift_target_residual", "lift_accepted", "a_mission"):  # refusal bundle 4 (r5 P2-3), A's warning
             if state_.get(key_):
                 entry[key_] = state_[key_]
         stops_ = (records.get("state") or {}).get("stop_replans") if isinstance(records, dict) else None

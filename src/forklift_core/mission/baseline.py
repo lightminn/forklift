@@ -68,6 +68,7 @@ MISSION_KEYS = {
         "operator_checks",  # the real truck's operator confirmations (sim-to-real 4d-2b-1)
         "s10_end",  # S10 case A's end at the carry height (design 2026-11-19-known-pallet-start 3)
         "lift_target_residual", "lift_accepted",  # refusal bundle 4 item 3: the raise's residual warning and acceptance
+        "a_mission",  # docs/plans/2026-12-07-a-endpoint-warn.md: A's insert end warning record
         # docs/plans/2026-12-03-lift-height-surfaces.md: the raised stages' latches and records (the stand windows
         # are rebuilt from these: a missing entry starts a new window)
         "raise_pick", "lift_surface", "raised_end", "raised_settle", "raised_pause", "withdraw_permit",
@@ -131,7 +132,7 @@ CORE_FIELDS = ("release_replan_needed", "observe_failed_needed", "far_leg_recapt
                "_moving_carry",
                "mission_kind", "b_plan",  # 10b-2: the adopted mission's kind and B's plan values
                "c_plan",  # 10b-3b: C's frozen region and plan inputs
-               "_c_end_miss")  # refusal bundle 4: C's final heading miss latch
+               "_end_miss")  # refusal bundle 4: the A / C final heading miss latch
 
 
 def _plain(value, where: str):
