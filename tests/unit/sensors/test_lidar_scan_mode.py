@@ -22,23 +22,32 @@ def _raw():
     return yaml.safe_load(LIDAR.read_text(encoding="utf-8"))
 
 
+# the switch's starting point on the hardware day: the shipped file with its one scan_mode line on Sensitivity (the
+# shipped file runs Standard since 2026-12-07, after the Jetson check's Ultra answer)
+SENS = LIDAR.read_bytes().replace(b"\nscan_mode: Standard\n", b"\nscan_mode: Sensitivity\n")
+
+
 def _copy(tmp_path):
     p = tmp_path / "lidar.yaml"
-    p.write_bytes(LIDAR.read_bytes())
+    p.write_bytes(SENS)
     return p
 
 
 # --- the file and its readers ----------------------------------------------------------------------------------------
 
-def test_the_operating_file_runs_sensitivity_with_both_modes_tabled():
-    """The lead's decision keeps Sensitivity until the first scan_sdk_info shows an Ultra answer; both rows are the
-    public figures (Ultra 0x84 at 63 us, plain 0x81 at 252 us)."""
+def test_the_operating_file_runs_standard_with_both_modes_tabled():
+    """The lead's decision: Sensitivity until the first scan_sdk_info showed an Ultra answer -- the Jetson check of
+    2026-12-07 did (ans_type 0x84, 63 us, nan0), so the file runs Standard; both rows are the public figures (Ultra 0x84
+    at 63 us, plain 0x81 at 252 us). SENS differs from it in that one line only."""
     raw = _raw()
-    assert raw["scan_mode"] == "Sensitivity"
+    assert raw["scan_mode"] == "Standard"
     assert raw["scan_modes"] == {"Sensitivity": {"ans_type": 0x84, "sample_period_us": 63},
                                  "Standard": {"ans_type": 0x81, "sample_period_us": 252}}
     cfg = lidar_config_from(raw)
-    assert cfg.scan_mode == "Sensitivity" and dict(cfg.scan_mode_facts) == {"ans_type": 0x84, "sample_period_us": 63}
+    assert cfg.scan_mode == "Standard" and dict(cfg.scan_mode_facts) == {"ans_type": 0x81, "sample_period_us": 252}
+    shipped, sens = LIDAR.read_bytes().splitlines(), SENS.splitlines()
+    assert len(shipped) == len(sens) and [i for i, (a, b) in enumerate(zip(shipped, sens)) if a != b] == [
+        shipped.index(b"scan_mode: Standard")]
 
 
 def test_the_stdlib_reader_reads_what_yaml_reads():
@@ -58,7 +67,7 @@ def test_the_switch_changes_that_one_line_only(tmp_path):
     assert lidar_config_from(yaml.safe_load(p.read_text())).scan_mode == "Standard"
     assert si.set_scan_mode("Standard", p) is False  # again: the same file
     si.set_scan_mode("Sensitivity", p)
-    assert p.read_bytes() == LIDAR.read_bytes()  # and back: byte for byte
+    assert p.read_bytes() == SENS  # and back: byte for byte
 
 
 def test_the_switch_keeps_a_comment_on_the_line(tmp_path):
@@ -72,7 +81,7 @@ def test_the_switch_refuses_a_mode_not_tabled(tmp_path):
     p = _copy(tmp_path)
     with pytest.raises(ValueError, match="scan_modes"):
         si.set_scan_mode("Boost", p)
-    assert p.read_bytes() == LIDAR.read_bytes()
+    assert p.read_bytes() == SENS
 
 
 @pytest.mark.parametrize("edit", [
@@ -272,7 +281,7 @@ def test_the_mode_and_its_sha_come_from_one_read(tmp_path):
     assert si.scan_mode_with_sha(p) == ("Sensitivity", hashlib.sha256(p.read_bytes()).hexdigest())
     r = subprocess.run([sys.executable, str(REPO / "tools/scan_image.py"), "scan-mode", "--sha"],
                        capture_output=True, text=True, check=True)
-    assert r.stdout.split() == ["Sensitivity", hashlib.sha256(LIDAR.read_bytes()).hexdigest()]
+    assert r.stdout.split() == ["Standard", hashlib.sha256(LIDAR.read_bytes()).hexdigest()]
 
 
 def test_the_switch_keeps_crlf_and_the_comment(tmp_path):

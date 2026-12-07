@@ -330,6 +330,7 @@ def _write_cfg(tmp_path, **timing):
     import yaml
 
     raw = yaml.safe_load((REPO / "config" / "real" / "lidar.yaml").read_text(encoding="utf-8"))
+    raw["scan_mode"] = "Sensitivity"  # FACTS are the Ultra capsule's (0x84): the copy runs the mode they were taken in
     raw["timing"].update(timing)
     raw["timing"] = {k: v for k, v in raw["timing"].items() if v != "DROP"}
     p = tmp_path / "lidar.yaml"
