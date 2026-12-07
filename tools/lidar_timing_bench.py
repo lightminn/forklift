@@ -34,10 +34,14 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 
 BUDGET_MS = 11.0  # one side at scan_period_s 0.12 for a 98 ms rotation (plan 4, decision B)
-RUN_GAP_US = 50_000  # a pause this long between two units starts a new run (a scan restart)
+RUN_GAP_US = 50_000  # a pause this long between two consecutive units is a delivery stall: the record is refused
 MIN_RUN_UNITS = 50
 MIN_UNITS = 1000
 MIN_END_PAIRS = 100
+WINDOW_S = 30.0
+WINDOW_STEP_S = 15.0
+WINDOW_TURN_S = 1.5
+MIN_WINDOWS = 2
 END_PAIR_MAX_NS = 50_000_000  # a pair of scans further apart than this skipped a rotation
 UNIT_BYTES = {0x81: 5}  # the answer types whose SDK delay model is written here: Standard's plain 5-byte node
 TAU_RANGE_MS = 150.0
@@ -69,7 +73,7 @@ def _pct(a, q) -> float:
 # ---------------------------------------------------------------------------------------------------------- (가) rx
 def rx_summary(path) -> dict:
     """The receive record's completed units: each one's arrival is the ``rx_us`` of the read its last byte came in.
-    Within each run of consecutive ``unit_seq`` (no gap, no pause over ``RUN_GAP_US``, one answer type) arrival is
+    Within each run of consecutive ``unit_seq`` (no gap, one answer type; a pause over ``RUN_GAP_US`` refuses) arrival is
     fitted on ``unit_seq`` with a straight line; the residual is the jitter the bound must carry."""
     reads, units, overflow, end, bad = {}, [], 0, None, 0
     for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
@@ -82,7 +86,7 @@ def rx_summary(path) -> dict:
             elif f[0] == "C" and len(f) == 5:
                 units.append((int(f[2]), int(f[1]), int(f[3]), int(f[4])))
             elif f[0] == "D" and len(f) == 2:
-                overflow += int(f[1])
+                overflow = max(overflow, int(f[1]))  # the writer's running count, every 200 ms flush
             elif f[0] == "E" and len(f) == 3:
                 end = (int(f[1]), int(f[2]))
             else:
@@ -92,12 +96,14 @@ def rx_summary(path) -> dict:
     units.sort()
     no_read = sum(1 for u in units if u[1] not in reads)
     inexact = sum(1 for u in units if u[3] != 1)
-    runs, cur, prev = [], [], None
+    runs, cur, prev, pauses = [], [], None, 0
     for seq, rx, ans, _exact in units:
         if rx not in reads:
             continue
         t = reads[rx]
-        if prev is not None and (seq != prev[0] + 1 or t - prev[1] > RUN_GAP_US or ans != prev[2]):
+        if prev is not None and seq == prev[0] + 1 and t - prev[1] > RUN_GAP_US:
+            pauses += 1  # consecutive units with a long pause between them: the delivery stalled (Codex r2 P1)
+        if prev is not None and (seq != prev[0] + 1 or ans != prev[2]):
             runs.append(cur)
             cur = []
         cur.append((seq, t))
@@ -125,11 +131,13 @@ def rx_summary(path) -> dict:
         why.append(f"units_without_read:{no_read}")
     if used < MIN_UNITS:
         why.append(f"too_few_units:{used}")
+    if pauses:
+        why.append(f"delivery_pauses:{pauses}")  # a stall over RUN_GAP_US between consecutive units: no bound
     r = np.concatenate(resid) / 1000.0 if resid else np.zeros(0)
     m = re.search(r"sdk_rx_([0-9a-f]{8,32})\.log$", str(path))
     out = {
         "kind": "rx", "path": str(path), "run": m.group(1) if m else None,
-        "units": len(units), "units_fitted": used, "runs": len(runs),
+        "units": len(units), "units_fitted": used, "runs": len(runs), "delivery_pauses": pauses,
         "runs_fitted": len(slopes), "inexact_units": inexact, "queue_full_lines": overflow,
         "end": list(end) if end else None, "ans_types": sorted({u[2] for u in units}),
         "unit_period_ms": float(np.median(slopes)) / 1000.0 if slopes else None,
@@ -286,11 +294,13 @@ def load_gyro(path) -> dict:
     return {"t_ns": t_ns, "xyz": xyz, "time_source": source, "host_lag_p99_5_ms": (_pct(res, 99.5) - edge) / 1000.0}
 
 
-def end_gaps(scans) -> np.ndarray:
+def end_gaps(scans) -> tuple[np.ndarray, int]:
     """``first(k+1) - last(k) - one sample period`` (ms) for consecutive scans of one driver start: the SDK's scan
     buffers tile the rotation, so this is the difference between the error at one scan's start and the error at the
     scan before's end. The wall time sits between the two ends; this term carries it out to either end (Codex r1)."""
-    out, prev = [], None
+    out, prev, odd = [], None, 0
+    firsts = [s.meta["first_beam_mono_ns"] for s in scans]
+    rot = float(np.median(np.diff(firsts))) if len(firsts) > 1 else 0.0
     for s in scans:
         src = s.meta.get("source") or {}
         key = (src.get("start"), s.producer_gen)
@@ -299,8 +309,32 @@ def end_gaps(scans) -> np.ndarray:
             period_ns = float((src.get("sdk_info") or {}).get("sample_period_us", 0.0)) * 1e3
             if 0 < gap < END_PAIR_MAX_NS:
                 out.append((gap - period_ns) / 1e6)
+            elif rot <= 0 or abs(gap - round(gap / rot) * rot) > END_PAIR_MAX_NS / 10:
+                odd += 1  # neither the next buffer nor whole rotations later: the stamps jumped (Codex r2 P1)
         prev = (key, s.scan_id, s.meta["last_beam_mono_ns"])
-    return np.asarray(out)
+    return np.asarray(out), odd
+
+
+def fit_tau(tw, aw, t, yaw) -> tuple[float, float, float, float]:
+    """``(tau ms, sigma of tau ms, gain, rms rad)``: the shift that best fits ``wall = a * yaw(t - tau) + c + d * t``,
+    sigma from the curvature of the squared error around it."""
+    t0 = tw[0]
+    taus = np.arange(-TAU_RANGE_MS, TAU_RANGE_MS + TAU_STEP_MS / 2, TAU_STEP_MS)
+    sse, fits = [], []
+    for tau in taus:
+        X = np.column_stack([np.interp(tw - tau * 1e6, t, yaw), np.ones_like(tw), (tw - t0) / 1e9])
+        coef, *_ = np.linalg.lstsq(X, aw, rcond=None)
+        e = aw - X @ coef
+        sse.append(float(e @ e))
+        fits.append(coef)
+    sse = np.asarray(sse)
+    k = int(np.argmin(sse))
+    tau, gain = float(taus[k]), float(fits[k][0])
+    near = np.abs(taus - tau) <= 5.0
+    c2 = np.polyfit(taus[near] - tau, sse[near], 2)[0] if near.sum() >= 5 else 0.0
+    sigma2 = sse[k] / max(tw.size - 4, 1)
+    sigma_tau = math.sqrt(sigma2 / c2) if c2 > 0 else math.inf
+    return tau, sigma_tau, gain, math.sqrt(sse[k] / tw.size)
 
 
 def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
@@ -323,28 +357,29 @@ def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
     tw, aw = tw[inside], aw[inside]
     if tw.size < MIN_SCANS:
         raise Refused(f"{tw.size} wall directions inside the gyro record (need {MIN_SCANS})")
-    t0 = tw[0]
-    taus = np.arange(-TAU_RANGE_MS, TAU_RANGE_MS + TAU_STEP_MS / 2, TAU_STEP_MS)
-    sse, fits = [], []
-    for tau in taus:
-        X = np.column_stack([np.interp(tw - tau * 1e6, t, yaw), np.ones_like(tw), (tw - t0) / 1e9])
-        coef, *_ = np.linalg.lstsq(X, aw, rcond=None)
-        e = aw - X @ coef
-        sse.append(float(e @ e))
-        fits.append(coef)
-    sse = np.asarray(sse)
-    k = int(np.argmin(sse))
-    tau, gain = float(taus[k]), float(fits[k][0])
-    rms = math.sqrt(sse[k] / tw.size)
-    near = np.abs(taus - tau) <= 5.0
-    c2 = np.polyfit(taus[near] - tau, sse[near], 2)[0] if near.sum() >= 5 else 0.0
-    sigma2 = sse[k] / max(tw.size - 4, 1)
-    sigma_tau = math.sqrt(sigma2 / c2) if c2 > 0 else math.inf
+    tau, sigma_tau, gain, rms = fit_tau(tw, aw, t, yaw)
     # still and turning seconds from the gyro over the scans' span (0.2 s mean)
     span = (t >= tw[0]) & (t <= tw[-1])
     dt = float(np.median(np.diff(t))) / 1e9
     win = max(int(round(0.2 / dt)), 1)
-    sm = np.convolve(om, np.ones(win) / win, mode="same")[span]
+    smooth = np.convolve(om, np.ones(win) / win, mode="same")
+    sm = smooth[span]
+    # the same fit in 30 s windows (15 s apart) holding turns both ways: a delay that drifts through the capture shows
+    # in some window, and the bound takes the worst window (Codex r2 P1)
+    windows = []
+    a = tw[0]
+    while a + WINDOW_S * 1e9 <= tw[-1] + 1:
+        b = a + WINDOW_S * 1e9
+        g_in = (t >= a) & (t < b)
+        pos = float((smooth[g_in] > TURN_RAD_S).sum() * dt)
+        neg = float((smooth[g_in] < -TURN_RAD_S).sum() * dt)
+        w_in = (tw >= a) & (tw < b)
+        if pos >= WINDOW_TURN_S and neg >= WINDOW_TURN_S and w_in.sum() >= 50:
+            wt, ws, _, _ = fit_tau(tw[w_in], aw[w_in], t, yaw)
+            windows.append({"from_s": (a - tw[0]) / 1e9, "tau_ms": wt, "tau_3sigma_ms": 3 * ws if math.isfinite(ws)
+                            else None})
+        a += WINDOW_STEP_S * 1e9
+    worst = [abs(w["tau_ms"]) + w["tau_3sigma_ms"] for w in windows if w["tau_3sigma_ms"] is not None]
     secs = {"still_s": float((np.abs(sm) < STILL_RAD_S).sum() * dt), "turn_pos_s": float((sm > TURN_RAD_S).sum() * dt),
             "turn_neg_s": float((sm < -TURN_RAD_S).sum() * dt)}
     if wall_share < MIN_WALL_SHARE:
@@ -360,19 +395,24 @@ def shift_summary(scans_path, imu_path, *, order: str = "reversed") -> dict:
         why.append("tau_at_edge")
     if not math.isfinite(sigma_tau):
         why.append("tau_not_resolved")
+    if len(worst) < MIN_WINDOWS:
+        why.append(f"tau_windows:{len(worst)}")
     runs = sorted({s.meta["source"]["run"] for s in scans if isinstance(s.meta.get("source"), dict)})
-    gaps = end_gaps(scans)
+    gaps, odd = end_gaps(scans)
     if gaps.size < MIN_END_PAIRS:
         why.append(f"end_pairs:{gaps.size}")
+    if odd:
+        why.append(f"end_pairs_jumped:{odd}")
     infos = {json.dumps((s.meta.get("source") or {}).get("sdk_info"), sort_keys=True) for s in scans}
     return {
         "kind": "shift", "scans_path": str(scans_path), "imu_path": str(imu_path), "runs": runs,
         "beam_order": order, "scans": len(scans), "other_frames": other, "wall_scans": int(tw.size),
         "wall_lost": lost, "wall_share": wall_share, "tau_ms": tau,
         "tau_3sigma_ms": 3 * sigma_tau if math.isfinite(sigma_tau) else None,
+        "tau_windows": windows, "tau_window_worst_ms": max(worst) if worst else None,
         "rms_deg": math.degrees(rms), "gain": gain, **secs, "imu_time_source": g["time_source"],
         "imu_host_lag_p99_5_ms": g["host_lag_p99_5_ms"],
-        "end_pairs": int(gaps.size), "end_gap_median_ms": float(np.median(gaps)) if gaps.size else None,
+        "end_pairs": int(gaps.size), "end_pairs_jumped": odd, "end_gap_median_ms": float(np.median(gaps)) if gaps.size else None,
         "end_gap_max_abs_ms": float(np.max(np.abs(gaps))) if gaps.size else None,
         "sdk_info": json.loads(next(iter(infos))) if len(infos) == 1 else None,
         "sign": "tau > 0: the scan times are later than the gyro's for the same motion",
@@ -394,6 +434,9 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
     why = []
     if imu_fixed_ms is None:
         why.append("imu_fixed_ms:not_given (the gyro's own delay is the lead's assumption: --imu-fixed-ms)")
+    for name, v in (("imu_fixed_ms", imu_fixed_ms), ("latency_timer_ms", latency_timer_ms)):
+        if v is not None and not (math.isfinite(v) and 0 <= v <= 100):
+            why.append(f"{name}:out_of_range:{v}")  # a delay is not negative (Codex r2 P2-1)
     model = sdk_model_ms(sh.get("sdk_info"))
     if model is None:
         why.append(f"sdk_model_unknown:{sh.get('sdk_info')}")
@@ -404,8 +447,9 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
     if rx.get("run") and sh.get("runs") and sh["runs"] != [rx["run"]]:
         why.append(f"other_capture:rx {rx['run']} scans {sh['runs']}")
     terms = {
-        "tau_abs_ms": abs(sh.get("tau_ms") or 0.0),
-        "tau_3sigma_ms": sh.get("tau_3sigma_ms") or 0.0,
+        # the worse of the whole capture and its worst 30 s window
+        "tau_ms": max(abs(sh.get("tau_ms") or 0.0) + (sh.get("tau_3sigma_ms") or 0.0),
+                      sh.get("tau_window_worst_ms") or 0.0),
         "rx_jitter_ms": rx.get("jitter_ms") or 0.0,
         "end_gap_ms": sh.get("end_gap_max_abs_ms") or 0.0,
         "sdk_model_ms": model or 0.0,
@@ -417,6 +461,8 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
         "tau is the scan stamps' delay relative to the gyro mapped through its fastest delivery (tau = scan error - "
         "gyro delay); the gyro's own delay is not measured (config/real/imu.yaml delay_bound_s is null) and is the "
         f"lead's assumption: {imu_fixed_ms} ms",
+        "tau with its 3 sigma is the worse of the whole capture and its worst 30 s window (a delay that drifts "
+        "through the capture shows in a window); a delivery pause between consecutive units refuses the capture",
         "the jitter about the mean delay is the largest receive-record residual (arrival against unit number, "
         "straight line per run); the mean delay is inside tau",
         "the difference between a scan's two ends is the largest |first(k+1) - last(k) - one sample|: the wall's "
@@ -426,8 +472,8 @@ def propose(rx: dict, sh: dict, *, latency_timer_ms: float | None, imu_fixed_ms:
         "time of its own beams",
         "latency_timer " + (f"{latency_timer_ms:g} ms added" if latency_timer_ms is not None
                             else "absent (CP210x has none): the USB/TTY delay is inside tau and the residual"),
-        "measured at rest on the bench (one wall, hand turns); not under operating load -- remeasure there "
-        "(decision B), and a diagnostic over half the bound voids it",
+        "measured at rest on the bench (one wall, hand turns); not under operating load, where the receive stalls "
+        "may grow -- remeasure there (decision B), and a diagnostic over half the bound voids it",
     ]
     if bound > BUDGET_MS:
         why.append(f"over_budget:{bound:.2f}>{BUDGET_MS}")
@@ -469,8 +515,7 @@ def basis_doc(p: dict) -> str:
         "",
         "| term | ms |",
         "|---|---|",
-        f"| tau (scan vs gyro shift), absolute | {t['tau_abs_ms']:.2f} |",
-        f"| tau 3 sigma | {t['tau_3sigma_ms']:.2f} |",
+        f"| abs(tau) + 3 sigma, worse of the whole capture and its worst 30 s window | {t['tau_ms']:.2f} |",
         f"| receive jitter: largest residual (p0.5 {rx.get('resid_p0_5_ms')}, p99.5 {rx.get('resid_p99_5_ms')}) | "
         f"{t['rx_jitter_ms']:.2f} |",
         f"| ends of a scan: max abs(first(k+1) - last(k) - one sample) | {t['end_gap_ms']:.2f} |",
@@ -595,8 +640,9 @@ def write_bound(*, bound_ms: float, decision_id: str, doc: str, scans_path, lida
     bad = [w for b, w in got if b != bound_s]
     if bad:
         raise Refused(f"{len(bad)} of {len(scans)} frames get no bound ({sorted(set(bad))})")
-    span_ok = sum(1 for s in scans if (s.meta["last_beam_mono_ns"] - s.meta["first_beam_mono_ns"]) / 1e9
-                  + 2 * bound_s <= cfg.scan_period_s)
+    err_ns = int(round(bound_s * 1e9))  # the obstacle layer's own test (lidar_cfg.to_layer_scan), in integer ns
+    span_ok = sum(1 for s in scans if not ((s.meta["last_beam_mono_ns"] + err_ns) - (s.meta["first_beam_mono_ns"] - err_ns)
+                                           > cfg.scan_period_s * 1e9))
     if span_ok < MIN_LAYER_SHARE * len(scans):
         raise Refused(f"only {span_ok} of {len(scans)} captured scans fit scan_period_s {cfg.scan_period_s} with the "
                       f"bound at both ends: the obstacle layer would drop the rest (scan_too_long)")

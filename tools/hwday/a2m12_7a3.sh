@@ -9,6 +9,7 @@
 #   started again on every exit.
 # - The driver is ended with SIGINT and the receive record's closing E line is waited for before the container goes
 #   (docker stop alone may kill it before its destructor writes E -- Codex r1 P2-1).
+# Exit 3: no capture or no E line; 4: the capture ended but forklift-scan did not start again.
 # Results: data/a2m12_check/<name>/ (name given by the caller, default 7a3_<date>_<time>). Nothing drives; the LiDAR
 # spins and a person turns the truck by hand.
 #   bash tools/hwday/a2m12_7a3.sh [seconds] [name]
@@ -28,19 +29,26 @@ a_device
 mkdir -p "$out"
 echo "device: $DEV -> $(readlink -f "$DEV")" | tee "$out/device.txt"
 # the operating scan service hands the device over and gets it back on every exit
-restart=0
+restart=0 restore_failed=0
 if systemctl --user is-active --quiet forklift-scan 2>/dev/null; then
-  systemctl --user stop forklift-scan && restart=1
+  # a service that does not stop still holds the device: no capture (Codex r2 P2-3)
+  systemctl --user stop forklift-scan || { echo "FAIL  forklift-scan did not stop: no capture" >&2; exit 3; }
+  restart=1
   echo "forklift-scan stopped for the capture (started again at the end)"
 fi
 b_cleanup() {
   a_cleanup
   if (( restart )); then
-    systemctl --user start forklift-scan && echo "forklift-scan started again: $(systemctl --user is-active forklift-scan)"
     restart=0
+    if systemctl --user start forklift-scan && systemctl --user is-active --quiet forklift-scan; then
+      echo "forklift-scan started again: active"
+    else
+      echo "FAIL  forklift-scan did not start again: systemctl --user start forklift-scan" >&2
+      restore_failed=1
+    fi
   fi
 }
-trap b_cleanup EXIT
+trap 'b_cleanup; (( restore_failed == 0 )) || exit 4' EXIT
 trap 'b_cleanup; exit 130' INT TERM
 # the USB serial's latency_timer (FTDI has one; the A2M12's CP210x has none -> "absent")
 lt="/sys/bus/usb-serial/devices/$(basename -- "$(readlink -f "$DEV")")/latency_timer"

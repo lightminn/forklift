@@ -18,7 +18,12 @@ jsync
 rc=0
 jssh "cd ~/forklift && bash tools/hwday/a2m12_7a3.sh $secs $name" 2>&1 | tee "$HW_OUT/${name}_capture.txt" || rc=$?
 mkdir -p "$HW_REPO/data/a2m12_check"
-jssh "cd ~/forklift && test -d $d && tar -cf - $d" | tar -xf - -C "$HW_REPO" || true
+crc=0
+jssh "cd ~/forklift && test -d $d && tar -cf - $d" | tar -xf - -C "$HW_REPO" || crc=$?
+if (( rc == 0 && crc != 0 )); then
+  echo "FAIL  the capture ended but copying it back failed ($crc): not analysed (Codex r2 P2-4)" >&2
+  exit 3
+fi
 if (( rc != 0 )); then
   echo "FAIL  the capture exited $rc (what came back is in $d, not analysed); see $HW_OUT/${name}_capture.txt" >&2
   exit "$rc"

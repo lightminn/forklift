@@ -114,10 +114,11 @@ def wall_ranges(angles, yaw):
 
 
 def scan_record(path, *, delay_ms, n=180, period_s=0.1, span_s=0.1 - 252e-6, end_ms=None, facts=None, noise=0.005,
-                seed=2):
+                seed=2, drift_ms=0.0):
     """``scans.scan.jsonl`` as scan_check --record writes it: v2 frames whose first stamp is ``delay_ms`` late and whose
     last stamp is ``end_ms`` late (default the same). The SDK buffers tile the rotation (span = period - one sample).
-    Beam j's true time follows the node's reverse order (the last beam is the first sample)."""
+    Beam j's true time follows the node's reverse order (the last beam is the first sample). ``drift_ms``: both stamps
+    grow later by this much over the capture."""
     end_ms = delay_ms if end_ms is None else end_ms
     ra = _adapter()
     rng = np.random.default_rng(seed)
@@ -131,7 +132,7 @@ def scan_record(path, *, delay_ms, n=180, period_s=0.1, span_s=0.1 - 252e-6, end
         frac = (np.arange(n) / (n - 1))[::-1]
         bt = t + span_s * frac  # true times
         r = wall_ranges(angles, yaw_profile(bt)) + rng.normal(0, noise, n)
-        first = T0_NS + int(round((t + delay_ms / 1000) * 1e9))
+        first = T0_NS + int(round((t + (delay_ms + drift_ms * t / DURATION_S) / 1000) * 1e9))
         stamped = span_s + (end_ms - delay_ms) / 1000
         span32 = float(np.float32(stamped))
         recv = first + int(stamped * 1e9) + 15_000_000
@@ -335,3 +336,50 @@ def test_shift_drops_a_wall_behind_the_sensor(tmp_path, monkeypatch):
     scans = scan_record(tmp_path / "b.scan.jsonl", delay_ms=0.0)
     with pytest.raises(tb.Refused, match="wall directions"):
         tb.shift_summary(scans, imu_record(tmp_path / "i.jsonl"))
+
+
+def test_rx_refuses_a_delivery_pause_between_consecutive_units(tmp_path):
+    """Codex r2 P1: a 55 ms stall with no unit lost is not a new run -- it is unexplained delay, and no bound is taken."""
+    p = rx_log(tmp_path / "sdk_rx_x.log", n=6000)
+    lines = []
+    for ln in p.read_text().splitlines():
+        f = ln.split()
+        if f[0] == "R" and int(f[1]) >= 200:
+            ln = f"R {f[1]} {int(f[2]) + 55_000} {f[3]} {f[4]}"
+        lines.append(ln)
+    p.write_text("\n".join(lines) + "\n")
+    out = tb.rx_summary(p)
+    assert out["verdict"] == "refused" and "delivery_pauses:1" in out["why"]
+
+
+def test_a_delay_that_drifts_through_the_capture_shows_in_the_worst_window(tmp_path, capture):
+    """Codex r2 P1: stamps 0 ms late at the start and 12 ms late at the end -- the whole capture's tau is the middle,
+    the worst 30 s window carries most of the end."""
+    scans = scan_record(tmp_path / "d.scan.jsonl", delay_ms=1.0, drift_ms=12.0)
+    sh = tb.shift_summary(scans, capture["imu"])
+    assert len(sh["tau_windows"]) >= 2
+    assert sh["tau_window_worst_ms"] > abs(sh["tau_ms"]) + 2.0
+    p = tb.propose(tb.rx_summary(capture["rx"]), sh, latency_timer_ms=None, imu_fixed_ms=1.0)
+    assert p["terms"]["tau_ms"] == sh["tau_window_worst_ms"]
+
+
+@pytest.mark.parametrize("kw", [{"imu_fixed_ms": -3.0}, {"imu_fixed_ms": float("nan")}, {"latency_timer_ms": -1.0}])
+def test_propose_refuses_a_negative_or_unknown_delay(capture, kw):
+    rx = tb.rx_summary(capture["rx"])
+    sh = tb.shift_summary(capture["scans"], capture["imu"])
+    p = tb.propose(rx, sh, **{"latency_timer_ms": None, "imu_fixed_ms": 1.0, **kw})
+    assert p["verdict"] == "refused" and any("out_of_range" in w for w in p["why"])
+
+
+def test_write_takes_the_layers_own_span_test(capture, lidar_copy):
+    """Codex r2 P2-2: a bound that just fits the longest captured scan into scan_period_s is accepted, as the layer
+    (integer ns) accepts it; one 0.1 ms more is refused."""
+    frames, _ = tb.accepted_frames(capture["scans"])
+    longest = max(s.meta["last_beam_mono_ns"] - s.meta["first_beam_mono_ns"] for s in frames)
+    fit_us = (120_000_000 - longest) // 2 // 1000  # whole microseconds, as write rounds the bound
+    tb.write_bound(bound_ms=fit_us / 1000, decision_id="d", doc=DOC, scans_path=capture["scans"], lidar=lidar_copy,
+                   replace=False)
+    cfg = lc.load_lidar_config(lidar_copy)
+    err = int(round(cfg.first_beam_err_s * 1e9))
+    assert all((s.meta["last_beam_mono_ns"] + err) - (s.meta["first_beam_mono_ns"] - err) <= 120_000_000
+               for s in frames)
