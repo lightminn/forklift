@@ -2211,7 +2211,10 @@ class RealRun:
         """Why the run ends now, or None (10.3): the stop flag, the deadline, the device loss, the model's exit, a
         fatal source or the record's writer failing."""
         tr, loop = self.sources.transport, self.loop
+        note = getattr(loop, "note_end", None)  # #23 C3: the end snapshot where a clean end is found
         if stop is not None and stop.is_set():
+            if note is not None:
+                note("signal", now_ns)
             return "signal"
         if getattr(tr, "lost", None) is not None:
             return str(tr.lost["reason"] if isinstance(tr.lost, dict) else tr.lost)
@@ -2241,6 +2244,8 @@ class RealRun:
             if mission_done(loop.session.results):
                 return "mission_done"  # transport plan PR-a 8: the full transport's own end, through the closing
         if now_ns >= deadline_ns:
+            if note is not None:
+                note("deadline", now_ns)
             return "deadline"
         return None
 

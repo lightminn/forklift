@@ -579,6 +579,7 @@ class RealLoop:
         # #23: how many warnings passed the dedup, per (mission, kind, phase) -- the status keeps only the last few rows
         # of all kinds, so a count shown or judged on is kept here
         self.warn_counts: dict = {}
+        self.end_snapshot: dict | None = None  # #23 C3: the run's end as the core stood when a clean end was found
         self._loaded_stop = LoadedStopWatch()  # C2b: the loaded stop record (record only)
         self.inside_free = None  # PR-c1 C5: the inside-body gate (InsideFreeGate) the loop feeds, None without one
         self._ls_trigger = self._ls_leg_end = False
@@ -5152,6 +5153,30 @@ class RealLoop:
         self.warnings.append(row)
         del self.warnings[:-self.WARNINGS_KEPT]
         self._emit(row)
+
+    def note_end(self, cause: str, now_ns: int) -> None:
+        """#23 C3: the run's end snapshot, on the first call only (``RealRun.stop_reason`` on the deadline or the stop
+        flag): the core read now -- every earlier tick has run, so a cancel taken or a home arrival in the last tick is
+        seen -- with whether the permit latched since this mission was accepted (any latch withholds the teleop
+        handoff: the send boundary's deadline refusal, a link alarm, the permit's own latches) and whether a STOP or
+        DISARM still waits in the channels."""
+        if self.end_snapshot is not None:
+            return
+        core = self.core
+        cmds = core.commands
+        mid = cmds.mission_id
+        withdrawn = mid is not None and any(
+            c.get("event") == "confirm" and c.get("kind") == "withdrawn" and c.get("mission_id") == mid
+            for c in core.state.get("operator_checks", []))
+        accepted = [r["t"] for r in cmds.log
+                    if r.get("command") == "submit" and r.get("accepted") and r.get("mission_id") == mid]
+        latch_ns = getattr(self.permit, "last_latch_ns", None)
+        latched = (mid is not None and latch_ns is not None and bool(accepted)
+                   and self._t(latch_ns) >= float(accepted[-1]))
+        self.end_snapshot = {
+            "cause": str(cause), "time_s": self._t(now_ns), "mission_id": mid,
+            "phase": None if mid is None else core.ms.phase, "status": cmds.status, "withdrawn": bool(withdrawn),
+            "latched_in_mission": bool(latched), "emergency_queued": bool(self._emergency_pending())}
 
     def mission_warning_counts(self, mission_id=None) -> dict:
         """#23: this mission's warnings by kind (every phase), as counted past the dedup (default: the active one)."""
