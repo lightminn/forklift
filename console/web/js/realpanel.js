@@ -416,14 +416,24 @@ const WARN_TEXT = {
     const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
     return why && why !== "no_approval" ? `${s}: ${why}` : s;
   }).join(", ")}) · 귀환이 장애물 처리로 설 수 있습니다 (마치는 방법은 세션 종료 판정이 안내합니다)`,
+  // #23 C2: on the real core a missing progress or an overrun tracking time in transport / return_home goes on
+  progress_stalled: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 진척 없음 ${Math.round(Number(w.stalled_s))} s · 남은 거리 ${Number(w.remaining_m).toFixed(1)} m · 계속 진행 (이번 임무 ${n}회)`,
+  tracking_slow: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 예상 시간 초과 ${Math.round(Number(w.elapsed_s))} s / ${Math.round(Number(w.limit_s))} s · 계속 진행 (이번 임무 ${n}회)`,
 };
+const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
+// #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
+const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow"]);
 export function runWarningRows(status) {
   if (!status) return [];
   const rows = [];
-  for (const w of Array.isArray(status.warnings) ? status.warnings : []) {
+  const list = Array.isArray(status.warnings) ? status.warnings : [];
+  const last = new Map(list.map((w, i) => [w.kind, i]));
+  const counts = status.warning_counts ?? {};
+  list.forEach((w, i) => {
+    if (LATEST_ONLY.has(w.kind) && last.get(w.kind) !== i) return;
     const f = WARN_TEXT[w.kind];
-    rows.push({ key: w.kind, cls: "note", text: f ? f(w) : `경고: ${w.kind}` });
-  }
+    rows.push({ key: w.kind, cls: "note", text: f ? f(w, counts[w.kind] ?? 1) : `경고: ${w.kind}` });
+  });
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
   const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];
@@ -461,6 +471,8 @@ export function finalText(final) {
 // return only when its last ticks were obstacle holds (the run record shows them); otherwise the field recovery. Any
 // other end offers nothing here.
 function returnHandoffText(final) {
+  const deadline = deadlineHandoffText(final);
+  if (deadline !== null) return deadline;
   const why = String(final.last_result?.outcome === "cancelled" ? final.last_result.reason ?? "" : "");
   const obstacle = why.endsWith("obstacle_no_progress in return_home");
   const timeout = why.endsWith("Tracking timeout in return_home");
@@ -474,4 +486,29 @@ function returnHandoffText(final) {
   if (!ready) return "귀환이 섰지만 장치 해제·삽입 기록 닫힘이 확인되지 않아 현장 복구 절차로 마칩니다";
   if (obstacle) return "귀환이 장애물 처리로 섰습니다 · 원격조종으로 귀환을 마치고 원격조종 보조 완주로 기록합니다";
   return "귀환 추종 시간 초과 · 실행 기록에서 귀환 마지막 틱이 장애물 hold 였을 때만 원격조종으로 마치고, 아니면 현장 복구 절차로 마칩니다";
+}
+
+// #23 C3 (lead 2026-12-07, docs/plans/2026-12-07-real-return-progress.md): on the real core a stalled return goes on
+// to the run's deadline instead of ending on a progress judgement. That deadline is the teleop finish's only when it
+// was found clean at a tick start (no latch in this mission), the return running after its withdrawn answer, no STOP or
+// DISARM waiting, the closing DISARM confirmed, the record complete, the device released, this mission's insert record
+// closed, and on a row 4b day with no cargo state usable. null: not this end (the older rules read it).
+function deadlineHandoffText(final) {
+  const s = final.end_snapshot;
+  if (final.reason !== "deadline" || !s || s.cause !== "deadline" || s.phase !== "return_home") return null;
+  const field = "현장 복구 절차로 마칩니다";
+  if (final.record_complete !== true) return `실행 기록이 불완전해 원격조종 인계 판단을 보류합니다 · ${field}`;
+  if (s.status !== "running" || !s.withdrawn) return `귀환이 진행 중인 상태로 끝나지 않았습니다 · ${field}`;
+  if (s.latched_in_mission) return `임무 중 비상 정지(래치)가 있었습니다 · ${field}`;
+  if (s.emergency_queued) return `운행 끝에 처리되지 않은 STOP/DISARM 이 있습니다 · ${field}`;
+  const unapproved = Array.isArray(final.inside_free_unapproved) ? final.inside_free_unapproved : [];
+  if (!(unapproved.includes("loaded") && unapproved.includes("unloaded"))) {
+    return `차체 안 비우기 승인이 있는 운행의 귀환 기한 종료 · 원격조종 보조 대상이 아니므로 ${field}`;
+  }
+  const ir = final.insert_record;
+  const ready = final.closing === "confirmed" && final.claim_released === true && ir?.state === "closed"
+    && ir?.mission_id === s.mission_id;
+  if (!ready) return `귀환이 기한에 섰지만 종료 DISARM 확인·장치 해제·이 임무의 삽입 기록 닫힘이 확인되지 않아 ${field}`;
+  const n = Number(final.stall_warnings ?? 0);
+  return `귀환이 운행 기한까지 끝나지 않았습니다 (진척 경고 ${n}회) · 원격조종으로 귀환을 마치고 원격조종 보조 완주로 기록합니다`;
 }
