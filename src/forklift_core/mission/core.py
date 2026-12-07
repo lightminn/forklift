@@ -10327,6 +10327,8 @@ class MissionCore:
             acc = self._blocked_acc = None
         if not held:
             return
+        if self._blocked_retry_s is not None and cmds.work_elapsed(self._blocked_retry_s, t) < self.BLOCKED_RETRY_S:
+            return  # D3 (Codex impl r1 P2-3): after a close the fresh second is counted from the retry time on
         if acc is None:
             acc = self._blocked_acc = {"key": key, "held_s": 0.0, "odom": odom, "last_s": float(t)}
         acc["held_s"] += self._tick_dt()
@@ -10400,10 +10402,12 @@ class MissionCore:
             self._drop(p, t, status, count=False)
         if self.grid_need is not None and self.grid_need.site == "stop_replan":
             self.grid_need = None
-        if self._wait_open():
-            self.commands.end_wait(t)
-        self.grid_since = None
-        self._moving_carry = None
+        if self.pending is None and self.grid_need is None and self.withdraw_guard is None:
+            # only the need's own wait and grid anchor (Codex impl r1 P2-1): another plan's stay as they are
+            if self._wait_open():
+                self.commands.end_wait(t)
+            self.grid_since = None
+            self._moving_carry = None
         self._blocked_retry_s, self._blocked_acc = float(t), None
         self.hooks.warn(t, "obstacle_replan", {"phase": sn["phase"], "stage": "answered", "status": status,
                                                "installed": False, "count": row["count"]},

@@ -454,10 +454,11 @@ const WARN_TEXT = {
 const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
   dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김" };
-// D5: what the run's end offers while the truck stands on the hold -- the return after its withdrawn answer gets the
-// #23 C3 teleop-finish offer at the run's deadline; the transport the field recovery (the operator is not told to stop)
+// D5: what the run's end offers while the truck stands on the hold -- a return reaching the run's deadline is judged
+// by #23 C3 at the end (teleop finish or the field recovery, Codex impl r1 P2-5); a transport ends in the field recovery
+// (the operator is not told to stop)
 const blockedEnd = (phase) => (phase === "return_home"
-  ? "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 원격조종 마무리 안내가 나옵니다"
+  ? "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 끝나고, 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
   : "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
 const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);

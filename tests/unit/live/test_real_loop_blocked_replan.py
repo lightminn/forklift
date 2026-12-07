@@ -16,6 +16,7 @@ from test_real_loop_stop_replan import ENDED, no_path, run_until
 
 from forklift_core.mcu_link.messages import Drive
 from forklift_core.mission.core import MissionCore
+from forklift_core.planning.path_compare import same_path
 
 ON = {"real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
       "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
@@ -96,6 +97,37 @@ def test_an_occupied_return_is_replanned_after_one_second_and_completes():
     assert [x["status"] for x in result["blocked_replans"]] == ["success"]
 
 
+def test_a_blocked_need_never_opens_beside_a_live_leg_ask():
+    """Codex impl r1 P2-1: the first return leg answered no path, its retry and the blocked need fell on one tick; the
+    need's close then took the live leg's wait and grid anchor and the mission was cancelled. The need opened in the
+    permission makes its tick a plan wait (no live leg asked beside it), and a close leaves another plan's wait."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON)
+    fails = {"n": 2}
+
+    def leg(rear):
+        if fails["n"] > 0:
+            fails["n"] -= 1
+            return no_path(None)
+        return Path_(float(rear[0]), 0.0, -1)
+    r.live_legs = {"return_home": leg}
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "return_home")
+    obstacle = r.core.obstacle
+    obstacle["dumps"] = 99
+    obstacle.setdefault("dumped_phases", set()).update({"return_home"})
+    obstacle["layer"].limit = lambda *a, **k: ((0.0, "occupied") if r.core.ms.phase == "return_home"
+                                               else (math.inf, "ok"))
+    core, both = r.core, 0
+    for _ in range(2500):
+        r.tick()
+        live_ = ((core.grid_need is not None and core.grid_need.site == "live_leg")
+                 or (core.pending is not None and core.pending.site == "live_leg"))
+        both += core.stop_need is not None and live_
+        assert core.commands.status not in ENDED, core.commands.end_reason
+    assert both == 0 and rows(r)
+
+
 def test_without_a_budget_the_hold_asks_nothing():
     r, _ = blocked_return({"real_blocked_replans": 0})
     t0 = first_hold(r)
@@ -105,21 +137,24 @@ def test_without_a_budget_the_hold_asks_nothing():
 
 
 def test_held_time_accumulates_across_single_released_ticks():
-    """A hold that a single tick releases now and then (one moving frame drops the stop detector's stand) still opens
-    the need on its accumulated second (Codex plan r2 P2-1)."""
+    """A hold that one control tick in twelve releases (a moving DRIVE goes out and the stop detector loses its stand)
+    still opens the need on its accumulated second (Codex plan r2 P2-1, impl r1 P2-4: released per tick, the motion
+    and the lost stand checked)."""
     r, block = blocked_return()
     r.stop_answers = [other_path]
-    obstacle = r.core.obstacle
-    inner = obstacle["layer"].limit
-    n = {"i": 0}
-
-    def flicker(*a, **k):
-        n["i"] += 1
-        return (math.inf, "ok") if n["i"] % 12 == 0 else inner(*a, **k)
-    obstacle["layer"].limit = flicker
     t0 = first_hold(r)
-    run_until(r, lambda rec: rows(r) or now(r) - t0 > 3.0)
+    k = len(r.transport.sent)
+    lost_stand = 0
+    for i in range(1, 400):
+        block["on"] = i % 12 != 0
+        r.tick()
+        lost_stand += not r.core.slam["stop_now"]
+        if rows(r):
+            break
+    block["on"] = True
     assert rows(r) and rows(r)[0]["time_s"] - t0 >= 1.0 - 0.03
+    moving = [m for m in drives_since(r, k) if m.left_wheel_rad_s != 0.0 or m.right_wheel_rad_s != 0.0]
+    assert moving and lost_stand > 0  # the released ticks moved the truck and broke the stand
 
 
 def test_a_hold_that_lifts_for_two_seconds_starts_again():
@@ -151,7 +186,9 @@ def test_the_same_path_closes_the_need_and_the_next_opens_after_five_seconds():
     assert not r.core._wait_open()  # noqa: SLF001 -- the work clock runs again
     assert r.core.blocked_replans_used == 1 and r.core.commands.status == "running"
     run_until(r, lambda rec: len(rows(r)) == 2 or now(r) - t_close > 8.0)
-    assert len(rows(r)) == 2 and rows(r)[1]["time_s"] - t_close >= MissionCore.BLOCKED_RETRY_S - 0.03
+    # 5 s, then a fresh second of hold counted from there (Codex impl r1 P2-3)
+    gap = rows(r)[1]["time_s"] - t_close if len(rows(r)) == 2 else None
+    assert gap is not None and gap >= MissionCore.BLOCKED_RETRY_S + MissionCore.BLOCKED_REPLAN_S - 0.03, gap
 
 
 def test_no_path_closes_the_need_without_ending_the_mission():
@@ -316,8 +353,62 @@ def test_same_path_is_the_cores_own():
     assert MissionCore._same_path is same_path or MissionCore._same_path.__func__ is same_path  # noqa: SLF001
 
 
+def _brute_same_path(new, current, remaining_m, tol_m=0.01, yaw_tol_rad=0.02):
+    """The Isaac runner's all-against-all rule (sim/isaac/run_transport.py same_path), for comparison."""
+    a, b = np.asarray(new.poses, dtype=float), np.asarray(current.poses, dtype=float)
+    seg = np.hypot(*np.diff(b[:, :2], axis=0).T)
+    from_end = np.concatenate((np.cumsum(seg[::-1])[::-1], [0.0]))
+    b = b[max(int(np.argmax(from_end <= remaining_m + 2 * tol_m)) - 1, 0):]
+    length = float(np.sum(np.hypot(*np.diff(a[:, :2], axis=0).T)))
+    if len(b) < 2 or abs(length - remaining_m) > 2 * tol_m:
+        return False
+    p0, v = b[:-1, :2], b[1:, :2] - b[:-1, :2]
+    u = np.clip(np.sum((a[:, None, :2] - p0[None]) * v[None], axis=2) / np.maximum(np.sum(v * v, axis=1), 1e-12)[None],
+                0.0, 1.0)
+    d = np.hypot(*(a[:, None, :2] - (p0[None] + u[..., None] * v[None])).transpose(2, 0, 1))
+    k = np.argmin(d, axis=1)
+    dyaw = np.abs(np.arctan2(np.sin(a[:, 2] - b[:-1, 2][k]), np.cos(a[:, 2] - b[:-1, 2][k])))
+    return bool(np.all(d[np.arange(len(a)), k] <= tol_m) and np.all(dyaw <= yaw_tol_rad))
+
+
+def _arc(n, length, bend, start=0.0):
+    s = np.linspace(start, length, n)
+    yaw = bend * s
+    x = np.concatenate(([0.0], np.cumsum(np.cos(yaw[:-1]) * np.diff(s))))
+    y = np.concatenate(([0.0], np.cumsum(np.sin(yaw[:-1]) * np.diff(s))))
+    return SimpleNamespace(poses=np.column_stack((x, y, yaw)))
+
+
+def test_same_path_agrees_with_the_isaac_rule_on_curved_paths():
+    rng = np.random.default_rng(7)
+    cur = _arc(400, 8.0, 0.15)
+    agree = 0
+    for _ in range(40):
+        cut = int(rng.integers(0, 300))
+        rest = cur.poses[cut:]
+        n = int(rng.integers(50, 600))
+        s_ = np.linspace(0.0, 1.0, n)
+        base = np.array([np.interp(s_, np.linspace(0, 1, len(rest)), rest[:, j]) for j in range(3)]).T
+        noise = rng.normal(0.0, float(rng.choice([0.0, 0.003, 0.02])), size=(n, 2))
+        new = SimpleNamespace(poses=np.column_stack((base[:, :2] + noise, base[:, 2])))
+        remaining = float(np.sum(np.hypot(*np.diff(rest[:, :2], axis=0).T)))
+        agree += same_path(new, cur, remaining) == _brute_same_path(new, cur, remaining)
+    assert agree == 40
+
+
+def test_same_path_is_bounded_on_long_paths():
+    """Codex impl r1 P2-2: two 1000-point paths compared in the control tick."""
+    import time
+    cur = _arc(1000, 60.0, 0.02)
+    best = math.inf
+    for _ in range(3):
+        t0 = time.perf_counter()
+        assert same_path(cur, cur, 60.0)
+        best = min(best, time.perf_counter() - t0)
+    assert best < 0.02, best
+
+
 def test_same_path_rules():
-    from forklift_core.planning.path_compare import same_path
     cur = SimpleNamespace(poses=np.column_stack((np.linspace(2.0, 0.0, 101), np.zeros(101), np.zeros(101))))
     rest = SimpleNamespace(poses=np.column_stack((np.linspace(1.0, 0.0, 37), np.zeros(37), np.zeros(37))))
     assert same_path(rest, cur, 1.0)

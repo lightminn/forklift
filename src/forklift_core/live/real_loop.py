@@ -4998,6 +4998,10 @@ class RealLoop:
             requested_speed, obstacle_hold = perm_.requested_speed, perm_.obstacle_hold
             obstacle_zero_ = float(getattr(perm_, "allowed", 1.0)) == 0.0
             self._ls_trigger = self._ls_trigger or obstacle_zero_  # C2b: a zero limit is a stop to record
+            if core.stop_need is not None and core.stop_need.get("kind") == "blocked":
+                # 8.1 follow-up (Codex impl r1 P2-1): a blocked need the permission opened this tick waits from this
+                # tick -- no live leg is asked beside it
+                plan_wait_ = True
         elif (plan_wait_ or paused_) and core.obstacle is not None and not paused_:
             watch_ = core.permission_watch(t, rear, kappa, self.loaded())
             obstacle_hold = watch_.obstacle_hold
