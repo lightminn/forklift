@@ -1,0 +1,105 @@
+"""Refusal bundle 4 item 2 (docs/plans/2026-12-07-refusal-bundle-4.md): on the real truck a C mission's final leg end in
+``approach`` or ``insert`` missed on heading -- not off the path, not a cusp -- is held at wheels 0, stands 1 s, warns
+``endpoint_off_tolerance`` and arrives where it stands; the arrival hands that stand to C's own physical gates (the
+transition check's measured fit, the insert end's settle and stand). A's approach end keeps its stop (no physical fork
+judgement on A while the D5 runs by the bypass)."""
+
+import numpy as np
+
+from test_real_loop_b_mission import ended, run_until, stages
+from test_real_loop_c_mission import c_open, c_rig, c_submitted  # noqa: F401 -- c_open is a fixture
+
+assert c_open
+
+
+def miss_in(r, phase, monkeypatch, yaw_off=0.04):
+    """The measured heading turns ``yaw_off`` in the last 5 cm of ``phase``'s path (and stays so in that phase)."""
+    tick = r.core.hooks._base._tick  # noqa: SLF001
+    orig = tick.slam_rear
+    box = {"on": False}
+
+    def slam_rear(t):
+        rear = np.asarray(orig(t), dtype=float).copy()
+        tr = r.core.trackers.get(phase)
+        if r.core.ms.phase == phase and tr is not None and tr.remaining_to_goal_m() < 0.05:
+            box["on"] = True
+        if box["on"] and r.core.ms.phase == phase:
+            rear[2] += yaw_off
+        return rear
+    monkeypatch.setattr(tick, "slam_rear", slam_rear)
+
+
+def warned(r, kind):
+    return [w for w in r.loop.warnings if w["kind"] == kind]
+
+
+def test_a_c_approach_end_off_heading_warns_and_goes_to_the_transition_check(c_open, monkeypatch):
+    r = c_rig()
+    miss_in(r, "approach", monkeypatch, yaw_off=0.03)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase != "approach" or ended(r), limit=8000)
+    rows = warned(r, "endpoint_off_tolerance")
+    assert [row["phase"] for row in rows] == ["approach"], (r.core.commands.end_reason, stages(r))
+    assert rows[0]["failure"] == "endpoint_heading" and abs(rows[0]["yaw_error_rad"]) > 0.02
+    assert "transition" in r.core.state["c_mission"]  # the stand went to C's own check
+    assert "Tracking failed" not in str(r.core.commands.end_reason)
+
+
+def test_a_c_insert_end_off_heading_warns_and_lifts_from_that_stand(c_open, monkeypatch):
+    r = c_rig()
+    miss_in(r, "insert", monkeypatch, yaw_off=0.03)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", (r.core.commands.end_reason, stages(r))
+    assert [row["phase"] for row in warned(r, "endpoint_off_tolerance")] == ["insert"]
+    assert "insert_end_off_target" in r.core.state["c_mission"].get("warnings", [])
+
+
+def shifted(r, name, monkeypatch, lateral=0.08):
+    """The loop's check ``name`` judges a stand ``lateral`` metres to the side of the measured one (a real stand
+    error, not a patched answer): the odometry pose moved across the truck for that call only."""
+    orig = getattr(r.loop, name)
+
+    def call(t):
+        x, y, yaw = r.loop.odom_pose
+        saved = r.loop.odom_pose
+        r.loop.odom_pose = (x - lateral * np.sin(yaw), y + lateral * np.cos(yaw), yaw)
+        try:
+            return orig(t)
+        finally:
+            r.loop.odom_pose = saved
+    monkeypatch.setattr(r.loop, name, call)
+
+
+def test_a_c_approach_end_whose_stand_does_not_fit_is_refused_before_the_insert(c_open, monkeypatch):
+    r = c_rig()
+    miss_in(r, "approach", monkeypatch, yaw_off=0.03)
+    shifted(r, "c_transition_check", monkeypatch)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase != "approach" or ended(r), limit=8000)
+    assert ended(r) and "insert_start_misaligned" in str(r.core.commands.end_reason), stages(r)
+    cm = r.loop.session.results[0]["c_mission"]  # the ended mission's result (the end resets the state)
+    assert "insert" not in stages(r) and "exempt_opened_s" not in cm
+    assert cm["transition"]["why"] == "insert_start_misaligned"
+    assert [row["phase"] for row in warned(r, "endpoint_off_tolerance")] == ["approach"]
+
+
+def test_a_c_insert_end_whose_stand_does_not_fit_ends_before_the_lift(c_open, monkeypatch):
+    r = c_rig()
+    miss_in(r, "insert", monkeypatch, yaw_off=0.03)
+    shifted(r, "c_insert_end_check", monkeypatch)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert ended(r) and "lift" not in stages(r), stages(r)
+    assert "insert_end:insert_fit_bound" in str(r.core.commands.end_reason)
+    assert r.loop.session.results[0]["c_mission"]["insert_end_fit"]["why"] == "insert_fit_bound"
+
+
+def test_a_c_insert_end_that_fits_records_its_judgement(c_open, monkeypatch):
+    r = c_rig()
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", (r.core.commands.end_reason, stages(r))
+    fit_ = r.core.state["c_mission"]["insert_end_fit"]
+    assert "why" not in fit_ and fit_["fit"]["why"] is None
+    assert warned(r, "endpoint_off_tolerance") == []  # no miss: the tracker's own arrival

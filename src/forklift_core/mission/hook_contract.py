@@ -36,6 +36,7 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     # control: pose, motion, actuators
     "require": (_C, False), "rear": (_C, False), "set_rear": (_C, False), "slam_rear": (_C, False),
     "slam_odom_base": (_C, False), "lift_position": (_C, False), "steering_position": (_C, False),
+    "lift_sample": (_C, True),  # refusal bundle 4 item 3: the lift with its STATE's receipt and freshness (real only)
     "steering_command": (_C, False), "steering_actual": (_C, False), "safety_speed": (_C, True),
     "signed_speed": (_C, False), "held_kappa": (_C, False), "loaded": (_C, False), "loaded_cargo_ok": (_C, False),
     # control: planning
@@ -56,6 +57,7 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "build_c_pocket_check": (_C, True),  # 10b-3b: a C mission's check on its frozen c_region (the real truck only)
     "c_grid_kwargs": (_C, True),  # 10b-3b: a C mission's stage grids from one layer result (the real truck only)
     "c_transition_check": (_C, True),  # 10b-3b-2: C's check before its insert transition (the real truck only)
+    "c_insert_end_check": (_C, True),  # refusal bundle 4: C's settled insert end judged before the lift (real only)
     "far_recognition": (_C, True), "far_recognition_cancel": (_C, True), "far_recognition_mission_end": (_C, True),
     "far_recognition_poll": (_C, False), "far_recognition_submit": (_C, True), "far_recognition_zone": (_C, True),
     # control: cusp and live
