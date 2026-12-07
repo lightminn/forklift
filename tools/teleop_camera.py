@@ -10,7 +10,7 @@ put, and the picture is dropped when no new frame came for ``SHOWN_STALE_S``. Th
 the owner's own loss path), the device's frame time or number going back or repeating (a restart, e.g. RSUSB, that
 the removal notice did not report -- final as in the owner's ring) or any failure in the worker turns this display off
 for the session: the picture dropped, one ``display_off`` event, never a retry. The one exception is the start window
-(#45): within ``START_RESET_S`` of the first frame this display read (host time) the device is still starting; a frame
+(#45): within ``START_RESET_S`` of the stream's first callback (host time) the device is still starting; a frame
 number or time going back there takes the new numbering (``start_reset``), and the same frame again is skipped without
 renewing the picture (``start_dup``)."""
 
@@ -32,7 +32,7 @@ PERIOD_S = 0.1          # about 10 frames a second to the console
 FRAME_STALE_S = 0.5     # a frame this old when read is not put
 SHOWN_STALE_S = 1.0     # no new frame for this long: the picture is dropped
 # #45 (Jetson survey teleop 2026-12-07): right after opening, the D435i depth stream's frame number went back 3 -> 1.
-# Within this long of the first frame a display read (host monotonic, from the callback entry) the device is still
+# Within this long of the stream's first callback (host monotonic, its entry stamp) the device is still
 # starting, and going back there is not a restart. A time, not a frame number: the window must not depend on the fps
 # (Codex #45 round 1 P2).
 START_RESET_S = 2.0
@@ -40,8 +40,9 @@ START_RESET_S = 2.0
 
 def device_order(last: tuple | None, dev: tuple, since_first_ns: int) -> str:
     """``(frame number, device ms)`` of the last frame read and of this one, and this frame's host time since the
-    display's first frame -> ``"ok"`` (both went forward), ``"start_dup"`` (the very same frame again, inside the start
-    window), ``"start_reset"`` (either went back or repeated, inside it) or ``"restart"`` (the same, past it: final)."""
+    stream's first callback -> ``"ok"`` (both went forward), ``"start_dup"`` (the very same frame again, inside the
+    start window), ``"start_reset"`` (either went back or repeated, inside it) or ``"restart"`` (the same, past it:
+    final)."""
     if last is None or (dev[0] > last[0] and dev[1] > last[1]):
         return "ok"
     if since_first_ns >= START_RESET_S * 1e9:
@@ -64,7 +65,7 @@ class CameraDisplay:
         self._ticked_t1: int | None = None
         self._events: queue.SimpleQueue = queue.SimpleQueue()
         self._last_t1: int | None = None
-        self._first_t1: int | None = None  # the first frame read: the start window (#45) runs from it
+        self._first_t1: int | None = None  # the stream's first callback (tap): the start window (#45) runs from it
         self._fresh_t1: int | None = None  # the last frame read that was not a repeat: the picture's freshness
         self._last_dev: tuple | None = None  # (frame number, device ms) of the last frame read
         self._shown = False
@@ -74,7 +75,10 @@ class CameraDisplay:
 
     # ---------------------------------------------------------------- the SDK's colour thread
     def tap(self, t1_ns: int, pixels, n=None, ts_ms=None, dom=None) -> None:
-        """The owner's colour callback: the slot replaced (the latest wins), nothing else."""
+        """The owner's colour callback: the slot replaced (the latest wins); the first one also starts the start
+        window (#45), so a late first read (a gated display's first tick) does not open it late (Codex #45 r2 P2)."""
+        if self._first_t1 is None:
+            self._first_t1 = int(t1_ns)
         self._slot = (int(t1_ns), pixels, n, ts_ms)
 
     # ---------------------------------------------------------------- the control thread
@@ -142,13 +146,12 @@ class CameraDisplay:
         if got is not None and got[0] != self._last_t1:
             t1, pixels, n, ts_ms = got
             self._last_t1 = t1
-            if self._first_t1 is None:
-                self._first_t1 = t1
+            first = t1 if self._first_t1 is None else self._first_t1
             order = "ok"
             if n is not None and ts_ms is not None:
                 dev = (int(n), float(ts_ms))
                 last = self._last_dev
-                order = device_order(last, dev, t1 - self._first_t1)
+                order = device_order(last, dev, t1 - first)
                 if order == "restart":
                     self._turn_off(f"camera_restart: frame {last[0]} -> {dev[0]}, "
                                    f"device ms {last[1]:.3f} -> {dev[1]:.3f}")

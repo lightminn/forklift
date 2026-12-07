@@ -227,3 +227,15 @@ def test_the_same_frame_again_in_the_start_window_is_skipped_and_the_picture_sti
         d.step(10 * S + k * 200 * MS + 10 * MS)
     assert d.off is None and d.counts["put"] == 1 and d.counts["start_dup"] == 7
     assert store.get("camera_depth") is None and d.counts["dropped"] == 1
+
+
+def test_the_start_window_runs_from_the_first_callback_not_the_first_read():
+    store = MediaStore()
+    d = td.DepthDisplay(store, epoch=1)
+    d.tap(10 * S, _z(), 1, 66.0, SCALE)  # the first callback, never read
+    late = 10 * S + int(td.START_RESET_S * S)
+    d.tap(late, _z(), 30, 2000.0, SCALE)
+    d.step(late + 10 * MS)
+    d.tap(late + 200 * MS, _z(), 2, 132.0, SCALE)
+    d.step(late + 210 * MS)
+    assert d.off is not None and d.off.startswith("camera_restart: frame 30 -> 2")

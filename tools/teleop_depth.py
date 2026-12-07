@@ -69,7 +69,7 @@ class DepthDisplay:
         self.counts = {"put": 0, "stale": 0, "dropped": 0, "start_reset": 0, "start_dup": 0}
         self._events: queue.SimpleQueue = queue.SimpleQueue()
         self._last_t1: int | None = None
-        self._first_t1: int | None = None  # the first frame read: the start window (#45) runs from it
+        self._first_t1: int | None = None  # the stream's first callback (tap): the start window (#45) runs from it
         self._fresh_t1: int | None = None  # the last frame read that was not a repeat: the picture's freshness
         self._last_dev: tuple | None = None
         self._shown = False
@@ -79,7 +79,10 @@ class DepthDisplay:
 
     # ---------------------------------------------------------------- the SDK's depth thread
     def tap(self, t1_ns: int, z16, n=None, ts_ms=None, depth_scale=None) -> None:
-        """The owner's depth callback: the slot replaced (the latest wins), nothing else."""
+        """The owner's depth callback: the slot replaced (the latest wins); the first one also starts the start
+        window (#45)."""
+        if self._first_t1 is None:
+            self._first_t1 = int(t1_ns)
         self._slot = (int(t1_ns), z16, n, ts_ms, depth_scale)
 
     # ---------------------------------------------------------------- the control thread
@@ -122,13 +125,12 @@ class DepthDisplay:
         if got is not None and got[0] != self._last_t1:
             t1, z16, n, ts_ms, scale = got
             self._last_t1 = t1
-            if self._first_t1 is None:
-                self._first_t1 = t1
+            first = t1 if self._first_t1 is None else self._first_t1
             order = "ok"
             if n is not None and ts_ms is not None:
                 dev = (int(n), float(ts_ms))
                 last = self._last_dev
-                order = device_order(last, dev, t1 - self._first_t1)
+                order = device_order(last, dev, t1 - first)
                 if order == "restart":
                     self._turn_off(f"camera_restart: frame {last[0]} -> {dev[0]}, "
                                    f"device ms {last[1]:.3f} -> {dev[1]:.3f}")

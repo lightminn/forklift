@@ -426,3 +426,17 @@ def test_the_same_frame_again_in_the_start_window_is_skipped_not_put():
     d.tap(10 * S + 100 * MS, _rgb(), 3, 100.0)
     d.step(10 * S + 110 * MS)
     assert d.off is None and d.counts["put"] == 1 and d.counts["start_dup"] == 1 and d.counts["start_reset"] == 0
+
+
+def test_the_start_window_runs_from_the_first_callback_not_the_first_read():
+    """Codex #45 round 2 P2: a display first read 3 s after the stream started (a gated display's late first tick)
+    must not open the start window then -- the reset there is a restart, as before #45."""
+    store = MediaStore()
+    d = tc.CameraDisplay(store, epoch=1)
+    for k in range(46):  # 15 fps for 3 s, never read
+        d.tap(10 * S + k * 66 * MS, _rgb(), k + 1, 66.0 * (k + 1))
+    d.step(10 * S + 45 * 66 * MS + 10 * MS)
+    assert d.off is None and d.counts["put"] == 1
+    d.tap(10 * S + 46 * 66 * MS, _rgb(), 2, 66.0)
+    d.step(10 * S + 46 * 66 * MS + 10 * MS)
+    assert d.off == "camera_restart: frame 46 -> 2, device ms 3036.000 -> 66.000"
