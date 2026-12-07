@@ -123,7 +123,11 @@ def final_verdict(body_code: int, record_ok: bool, end: dict) -> dict:
     return {"exit": code, "verdict": verdict, "reason": end.get("reason"), "record_complete": bool(record_ok),
             "claim_released": end.get("claim_released"), "insert_record": end.get("insert_record"),
             "last_result": None if last is None else {"outcome": last.get("outcome"), "reason": last.get("reason")},
-            "inside_free_unapproved": end.get("inside_free_unapproved")}
+            "inside_free_unapproved": end.get("inside_free_unapproved"),
+            # #23 C3: the closing's result (``confirmed`` / ``disarm_unconfirmed`` / ``link_lost``), the end snapshot
+            # where a clean deadline was found, and the return's stall warnings -- the deadline handoff reads them
+            "closing": end.get("closing"), "end_snapshot": end.get("end_snapshot"),
+            "stall_warnings": end.get("stall_warnings")}
 
 
 class SourceFatal(RuntimeError):

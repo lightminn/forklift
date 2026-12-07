@@ -292,3 +292,15 @@ def test_the_final_verdict_names_the_device_release_and_this_insert_records_stat
     (shown,) = held.prep.channels.put_rows
     assert shown["claim_released"] is released and shown["insert_record"]["state"] == "closed"
     assert held.final["claim_released"] is released
+
+
+def test_the_end_row_carries_the_end_snapshot_and_that_missions_return_stalls():
+    # #23 C3: the operating and HIL end rows both take the loop's end snapshot and its mission's stall warnings
+    snap = {"cause": "deadline", "mission_id": 4, "phase": "return_home"}
+    loop = SimpleNamespace(end_snapshot=snap, stall_warnings=lambda mid: {4: 2}.get(mid, 0))
+    end: dict = {}
+    tool._end_snapshot_fields(loop, end)  # noqa: SLF001
+    assert end == {"end_snapshot": snap, "stall_warnings": 2} and end["end_snapshot"] is not snap
+    end = {}
+    tool._end_snapshot_fields(SimpleNamespace(end_snapshot=None), end)  # noqa: SLF001
+    assert end == {"end_snapshot": None, "stall_warnings": None}

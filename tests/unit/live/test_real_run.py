@@ -997,7 +997,18 @@ def test_one_final_verdict_for_the_cli_and_the_console(record_ok, extra, want):
     assert rr.final_verdict(0, record_ok, end) == {"exit": want[0], "verdict": want[1], "reason": "mission_done",
                                                     "record_complete": record_ok, "claim_released": None,
                                                     "insert_record": None, "last_result": None,
-                                                    "inside_free_unapproved": None}
+                                                    "inside_free_unapproved": None, "closing": None,
+                                                    "end_snapshot": None, "stall_warnings": None}
+
+
+def test_the_final_verdict_carries_the_end_snapshot_the_closing_and_the_stall_evidence():
+    # #23 C3: what the console's handoff for a return the run deadline ended reads
+    snap = {"cause": "deadline", "mission_id": 2, "phase": "return_home", "status": "running", "withdrawn": True,
+            "latched_in_mission": False, "emergency_queued": False, "time_s": 500.0}
+    end = {"reason": "deadline", "verdict": "not_done", "closing": "confirmed", "end_snapshot": snap,
+           "stall_warnings": 3}
+    out = rr.final_verdict(1, True, end)
+    assert (out["closing"], out["end_snapshot"], out["stall_warnings"]) == ("confirmed", snap, 3)
 
 
 def test_the_final_verdict_names_the_last_mission_result():
