@@ -644,7 +644,9 @@ class Bridge:
     def close(self, now_ns: int) -> bool:
         """Leave the MCU disarmed: a DISARM written, a few cycles to let it out; then the device goes through the link's
         one release path (P4b-1 1-5). False: the recovery claim's release timed out (the run ends with a failure)."""
-        self._disk_stop.set()  # the free-space watcher ends with the session
+        stop = getattr(self, "_disk_stop", None)  # absent on a bridge built only for its close (tool tests)
+        if stop is not None:
+            stop.set()  # the free-space watcher ends with the session
         if self._gc_cb in gc.callbacks:
             gc.callbacks.remove(self._gc_cb)
         release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
