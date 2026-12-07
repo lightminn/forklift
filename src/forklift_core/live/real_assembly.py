@@ -40,7 +40,9 @@ ADOPTION_HOOKS = frozenset({
 # The first-frame stand and the S10 end at the lift read these (design 4); the follow / command / permission tick's
 # table is 4c's, with its loop.
 STAND_AND_END_HOOKS = frozenset({"known_pocket_frame", "build_pocket_check", "require", "operator_check",
-                                 "lift_position", "build_bypass_pocket_check", "build_c_pocket_check"})
+                                 "lift_position", "build_bypass_pocket_check", "build_c_pocket_check",
+                                 "lift_sample", "warn",  # bundle 4 item 3: the raise's stand and its warning
+                                 "c_insert_end_check"})  # bundle 4: C's insert end at its stand
 
 # The control tick's hooks on S10-A's phases (docs/design/2026-11-19-real-loop.md 6; read every tick, by name or
 # called, in follow / docking_and_stall / cusp_and_observe_recovery / command / permission / assemble_command).
@@ -51,6 +53,8 @@ TICK_HOOKS = frozenset({
     "path_record", "wall", "lift_position", "save_npz", "known_pocket_frame", "build_pocket_check", "operator_check",
     "echo", "record_json", "snapshot", "write_paths", "show_path", "add_path_display", "now_s",
     "build_bypass_pocket_check", "build_c_pocket_check", "c_transition_check", "grid_ready", "warn", "grid_newest_s",
+    "lift_sample",  # refusal bundle 4 item 3
+    "c_insert_end_check",  # refusal bundle 4
 })
 
 # the pocket check's exemption bands (sim/isaac/pocket_check.py PocketConfig band_along_m / band_across_m): the D5
@@ -124,7 +128,9 @@ class RealHooks:
     def __init__(self, *, lift_m, odom_base, ready, started, record, geometry, occupancy=None,
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
                  confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None, grid_ready=None,
-                 warn=None, grid_newest=None) -> None:
+                 c_insert_end=None,
+                 warn=None, grid_newest=None, lift_sample=None) -> None:
+        self._lift_sample = lift_sample  # () -> the loop's lift_sample() 6-tuple: refusal bundle 4 item 3
         self._warn = warn  # (t, kind, values, key) -> the real loop's warning row (PR-b 1)
         self._grid_ready = grid_ready  # ([newer_than_s]) -> the applied correction's planning grid is installed (PR-b 3)
         self._grid_newest = grid_newest  # () -> the installed grid's newest scan's first beam (PR-b 1)
@@ -133,6 +139,7 @@ class RealHooks:
         # 10b-3b (R9): () -> the C confirmation's region for the running C mission, whatever the depth source
         self._c_confirmed_region = c_confirmed_region
         self._c_transition = c_transition  # 10b-3b-2: (t) -> the loop's ``c_transition_check``
+        self._c_insert_end = c_insert_end  # refusal bundle 4: (t) -> the loop's ``c_insert_end_check``
         self._lift_m, self._odom_base, self._ready, self._started = lift_m, odom_base, ready, started
         self._record, self._occupancy, self._geometry = record, occupancy, geometry
         # PR 7 supplies the depth frame and the check (until then: no frame -- 4a's wait ends the mission); the
@@ -237,6 +244,16 @@ class RealHooks:
     def lift_position(self):
         return float(self._lift_m())
 
+    def lift_sample(self):
+        """Refusal bundle 4 item 3: the measured lift with its STATE's receipt and delay bound on the loop's clock and
+        its acquisition freshness and the extremes of the STATEs received with it -- (m, receipt s, delay s, fresh,
+        low, high); without a source, the height alone (no receipt: never a residual stand)."""
+        if self._lift_sample is None:
+            v = float(self._lift_m())
+            return v, None, None, v == v, v, v
+        v, rx, delay, fresh, lo, hi = self._lift_sample()
+        return float(v), rx, delay, bool(fresh), float(lo), float(hi)
+
     def slam_odom_base(self):
         return self._odom_base()
 
@@ -335,6 +352,11 @@ class RealHooks:
         """10b-3b-2: C's check at the approach end before the insert transition (the loop's): None, "wait:<why>" or
         the refusal. Without the loop's check (a rig without it) nothing is judged here."""
         return None if self._c_transition is None else self._c_transition(t)
+
+    def c_insert_end_check(self, t):
+        """Refusal bundle 4 (Codex r4 P1): C's settled insert end judged before the lift (the loop's): None or the
+        refusal. Without the loop's check (a rig without it) nothing is judged here."""
+        return None if self._c_insert_end is None else self._c_insert_end(t)
 
     def c_grid_kwargs(self, c) -> dict:
         """10b-3b: a C mission's ``plan_transport`` grids (``occupancy`` and ``stage_occupancy``) from the loop; {}

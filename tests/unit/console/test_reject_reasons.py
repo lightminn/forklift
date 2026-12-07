@@ -65,6 +65,9 @@ FLOWS = {
         ("call", "_d5_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_d5_refusal"}))]),
         ("call", "_operating_submit_refusal_of",
          [("src/forklift_core/live/real_loop.py", frozenset({"_operating_submit_refusal_of"}))]),
+        # PR-c2 D4: the operating submit's start and placement checks, split out of _operating_submit_refusal
+        ("call", "_operating_submit_place_refusal",
+         [("src/forklift_core/live/real_loop.py", frozenset({"_operating_submit_place_refusal"}))]),
         ("call", "placement_refusal", [("src/forklift_core/live/real_case_a.py", frozenset({"placement_refusal"}))]),
         # 10b-1 (plan 3.4): a recognition registration's submit
         ("call", "submit_refusal", [(REC, frozenset({"submit_refusal"}))]),

@@ -10,7 +10,7 @@
                     [--commission-build 1 [--commission-time-ms N] [--commission-single 1 | --bench 1]]
                     [--outputs-locked 1]
                     [--encoder-sign-flip 0|1] [--encoder-frozen 0|1] [--encoder-test-thresholds 1]
-                    [--stop-grace-ms N]
+                    [--stop-grace-ms N] [--lift-turns STEP:GAP]
    --link-fd N: an inherited open fd instead of a path (the rehearsal bench passes the pty master).
    --fault-at-ms: nFAULT L goes low then and stays low until the core sends CLR_FLT.
    --silent-at-ms: from then the model neither reads nor writes the link (host silence detection
@@ -30,6 +30,12 @@
   speak. The model has no connection changes (no link_conn). The model links the bench core even without
   --bench, so there a bench frame (0x06-0x08) reaches the core as wrong_build where a non-bench board drops it as an
   unknown type (rx_errors); the bench types' unknown-ness is held by test_link_nobench, not by this model.
+  --lift-turns STEP_PER_MS:GAP_US (a test allowance): the lift multi-turn counter's speed and gap bounds in place of
+  vehicle.yaml lift step_per_ms / gap_us. The model ticks on this host's wall clock, so a host stall longer than the
+  gap loses the count and raises the lift epoch -- a loaded test host, not the MCU's 1 kHz tick; a run that needs the
+  epoch to hold (a row 4b approval is bound to it) gives a gap longer than any stall, with a speed bound low enough
+  for the core's check (step x gap within 1536 counts) and above the plant's lift (0.1 m/s a unit duty, about 0.65
+  counts a ms at 10 rad/m). The late bound is unchanged; fw_app_init refuses a pair the core would.
   --kth-start-raw M,H: the KTH raw angles (0..4095) of M and H at their joint zero (each axis's zero offset), so a
   distance run can start on a non-zero frame (bench console plan 4.2 A1b-1b). --kth-zero-at-ms AXIS:MS (AXIS M or
   H): from MS on, that axis's reported KTH frame is 0x0000 (a MISO stuck low) while the plant goes on moving; the
@@ -636,6 +642,19 @@ int main(int argc, char **argv)
     static fw_app app;
     cfg = make_config(commission, commission_time_ms, locked || hil_plant, enc_test, stop_grace_ms);
     cfg.hil_plant = hil_plant; /* 6a: with outputs_locked; fw_app_init refuses it with a commissioning build */
+    const char *lift_turns_arg = NULL;
+    int lift_turns_n = arg_all(argc, argv, "--lift-turns", &lift_turns_arg, 1);
+    if (lift_turns_n != 0) {
+        unsigned step = 0, gap = 0; /* a test allowance for this host's stalls (usage above) */
+        int used = -1;
+        if (lift_turns_n != 1 || sscanf(lift_turns_arg, "%u:%u%n", &step, &gap, &used) != 2 ||
+            used != (int)strlen(lift_turns_arg)) {
+            fprintf(stderr, "--lift-turns STEP_PER_MS:GAP_US: once, two counts and nothing else\n");
+            return 2;
+        }
+        cfg.lift_turns.step_per_ms = step;
+        cfg.lift_turns.gap_us = gap;
+    }
     cfg.commission_single_axis = arg_long(argc, argv, "--commission-single", 0) != 0; /* fw-single */
     cfg.bench_build = arg_long(argc, argv, "--bench", 0) != 0; /* the bench image (core refuses it off commissioning) */
     B.bench = cfg.bench_build;
