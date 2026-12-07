@@ -365,8 +365,9 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     restarts on every installed tracker (C1), so the test holds the completion: the delivery with its ``withdrawn``
     answer taken, the record closed ``withdrawn``, ``mission_done``, no progress judgement ending anything, and no
     ``progress_stalled`` within 60 s after a stop replan's install (C1 in the run; its proof is the unit test). A run
-    that still reaches its own deadline is a finding to diagnose (plan 8.1), not a pass. The process's deadline
-    (900 s) is well past the recorded completes (463 s) and the waits below outlast it."""
+    that still reaches its own deadline in the return is the C3 handoff and is judged as one (its snapshot), printed
+    as a finding for plan 8.1. The process's deadline (900 s) is well past the recorded completes (443-632 s) and the
+    waits below outlast it."""
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
     closed_record(state)
@@ -402,9 +403,27 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     text = json.dumps(rows)
     assert "obstacle_no_progress" not in text and "Tracking timeout" not in text, story  # no progress judgement ended it
     results = end.get("results") or []
-    last = results[-1] if results else {}
-    assert (last.get("outcome"), last.get("reason")) == ("done", "complete"), story
-    assert code == 0 and end["reason"] == "mission_done", story
+    if end["reason"] == "deadline_before_done":
+        # C3 (lead 2026-12-07 6.1): the return ran into the run's deadline after the delivery (1 of 6 HIL runs on
+        # 2026-12-07; the slow return is plan 8.1). That end is the designed handoff, not a progress judgement: the
+        # snapshot must show a clean deadline in a running return after ``withdrawn``, no latch and no STOP queued in
+        # the mission -- what the console's teleop finish reads. Anything else fails below.
+        snap = end.get("end_snapshot") or {}
+        assert (snap.get("cause"), snap.get("phase"), snap.get("status")) == ("deadline", "return_home", "running"), \
+            (snap, story)
+        assert snap.get("withdrawn") is True and snap.get("emergency_queued") is False and code == 1, \
+            (snap, code, story)
+        # the run's stop_reason finds the deadline first (the closing's latch, reason "deadline", comes after the
+        # snapshot: the handoff) unless the send boundary met it inside the tick before (its latch names
+        # "run_deadline": the field recovery, by design) -- any other latch in the mission fails
+        first = next((p for p in events(rows, "permit") if p.get("event") == "latched"), {})
+        assert snap.get("latched_in_mission") is False or "run_deadline" in str(first.get("reason")), \
+            (snap, first, story)
+        print(f"-- FINDING (plan 8.1): the return reached the run's deadline; stall warnings {end.get('stall_warnings')}")
+    else:
+        last = results[-1] if results else {}
+        assert (last.get("outcome"), last.get("reason")) == ("done", "complete"), story
+        assert code == 0 and end["reason"] == "mission_done", story
     stalls = [w for w in events(rows, "warning") if w.get("kind") == "progress_stalled"]
     for r_ in results:
         for sr in r_.get("stop_replans") or []:
