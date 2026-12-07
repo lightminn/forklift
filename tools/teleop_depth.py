@@ -8,7 +8,8 @@ from near to far through a fixed colour table), makes the JPEG and puts it in th
 Display only: nothing drives or judges by it. The rules are the colour picture's (tools/teleop_camera.CameraDisplay):
 a frame older than ``FRAME_STALE_S`` when read is not put, the picture is dropped after ``SHOWN_STALE_S`` without a
 new frame, and the owner's loss, the device's frame number or time going back or repeating, or any failure in the
-worker turns this display off for the session -- the picture dropped, one ``display_off`` event, never a retry. It
+worker turns this display off for the session -- the picture dropped, one ``display_off`` event, never a retry,
+except inside the colour picture's start window (#45: the depth stream's number went back 3 -> 1 right after opening). It
 is a class of its own (no control-cycle gate): the teleop video mode (e) changes the colour display, not this one."""
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import time
 import numpy as np
 
 from console.live.server import encode_jpeg
+from teleop_camera import START_RESET_FRAMES, device_order  # noqa: F401 -- the colour picture's rule, one copy
 
 NAME = "camera_depth"
 PERIOD_S = 0.2          # about 5 pictures a second
@@ -63,7 +65,7 @@ class DepthDisplay:
         self.store, self.epoch, self.loss_probe = store, int(epoch), loss_probe
         self._slot: tuple | None = None  # (t1_ns, z16, frame number, device ms, depth scale): replaced whole
         self.off: str | None = None
-        self.counts = {"put": 0, "stale": 0, "dropped": 0}
+        self.counts = {"put": 0, "stale": 0, "dropped": 0, "start_reset": 0}
         self._events: queue.SimpleQueue = queue.SimpleQueue()
         self._last_t1: int | None = None
         self._last_dev: tuple | None = None
@@ -120,9 +122,12 @@ class DepthDisplay:
             if n is not None and ts_ms is not None:
                 dev = (int(n), float(ts_ms))
                 last = self._last_dev
-                if last is not None and (dev[0] <= last[0] or dev[1] <= last[1]):
+                order = device_order(last, dev)
+                if order == "restart":
                     self._turn_off(f"camera_restart: frame {last[0]} -> {dev[0]}")
                     return
+                if order == "start_reset":
+                    self.counts["start_reset"] += 1
                 self._last_dev = dev
             if now_ns - t1 > FRAME_STALE_S * 1e9:
                 self.counts["stale"] += 1

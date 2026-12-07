@@ -174,3 +174,35 @@ def test_a_frame_encoded_after_the_stop_is_not_put(monkeypatch):
     d.tap(10 * S, _z(), 1, 1.0, SCALE)
     d.step(10 * S + 40 * MS)
     assert store.get("camera_depth") is None and d.off is None
+
+
+def test_a_frame_number_reset_in_the_start_window_rebases_and_keeps_the_display():
+    """#45 (Jetson survey teleop 2026-12-07): right after the camera opened, the depth stream's frame number went back
+    ``3 -> 1`` while colour kept going. A reset while the last frame number seen is still inside the start window is the
+    device starting, not a restart: the display takes the new numbering and keeps showing."""
+    store = MediaStore()
+    d = td.DepthDisplay(store, epoch=1)
+    d.tap(10 * S, _z(), 3, 100.0, SCALE)
+    d.step(10 * S + 10 * MS)
+    d.tap(10 * S + 200 * MS, _z(), 1, 33.0, SCALE)
+    d.step(10 * S + 210 * MS)
+    assert d.off is None and d.counts["start_reset"] == 1 and d.counts["put"] == 2
+    assert store.get("camera_depth") is not None and d.take_events() == []
+    d.tap(10 * S + 400 * MS, _z(), 7, 233.0, SCALE)
+    d.step(10 * S + 410 * MS)
+    assert d.off is None and d.counts["put"] == 3
+
+
+def test_past_the_start_window_a_frame_number_going_back_still_turns_the_display_off():
+    store = MediaStore()
+    d = td.DepthDisplay(store, epoch=1)
+    d.tap(10 * S, _z(), td.START_RESET_FRAMES - 1, 900.0, SCALE)
+    d.step(10 * S + 10 * MS)
+    d.tap(10 * S + 200 * MS, _z(), 1, 33.0, SCALE)  # last seen 29: still the start window
+    d.step(10 * S + 210 * MS)
+    assert d.off is None and d.counts["start_reset"] == 1
+    d.tap(10 * S + 400 * MS, _z(), td.START_RESET_FRAMES, 1000.0, SCALE)
+    d.step(10 * S + 410 * MS)
+    d.tap(10 * S + 600 * MS, _z(), 2, 66.0, SCALE)  # last seen 30: past it, a restart
+    d.step(10 * S + 610 * MS)
+    assert store.get("camera_depth") is None and d.off == f"camera_restart: frame {td.START_RESET_FRAMES} -> 2"
