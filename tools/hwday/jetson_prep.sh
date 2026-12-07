@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 11-19 (the day before the main board arrives): bring the truck's Jetson to the current main and record its state.
 #   HW_DAY=2026-11-19 bash tools/hwday/jetson_prep.sh       (about 15 min the first time: the scan image load is the long part)
-# Needs the Jetson on and on the zetin Wi-Fi (jetson.local); JETSON_SSH_PASS / JETSON_SUDO_PASS from the session.
+# Needs the Jetson on and on the zetin Wi-Fi (forklift-jetson.local); JETSON_SSH_PASS / JETSON_SUDO_PASS from the session.
 # Parts: the repo (this checkout's tracked files) and the venv; the arm64 scan image config/real/lidar.yaml scan_image
 # names and its base at scan_image_base.txt's ID, loaded into docker when either is not so (data/hwday/<its tag>.tar.zst, built by tools/scan_image_build_arm64.sh -- no
 # older image in its place); the power state as the Jetson booted --

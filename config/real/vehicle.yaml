@@ -45,6 +45,19 @@ wheel_rate_limit:
   rad_s: 8.0
   provenance: {source: simulation_assumption_wheel_speed_limit_radps, measured: false, until: S3}
 
+wheel_feedforward:
+  # The wheel PI's feed-forward, duty per wheel rad/s: the firmware's kff (header FW_WHEEL_KFF_DUTY_PER_RAD_S) and
+  # DEGRADE's open-loop duty (kff x the wheel target; the host's duty cap reads the same value). Was derived as
+  # 1 / (wheel_rate_limit 8 x 1.25) = 0.1; its own value since 2026-12-07 (lead) so the speed limit and the
+  # feed-forward change apart. Still that assumption: unloaded, the L wheel read about 15-18 rad/s per duty (duty 0.1057
+  # -> 1.9 rad/s on 2026-12-07, 0.49 -> 7.3 and 1.0 -> 15.6 on 2026-12-02), faster than 0.1 assumes. The value waits
+  # for the floor duty steps (hw-day row 13) and the user's decision. start_duty: the open-loop duty that still starts
+  # the wheels -- DEGRADE's creep (steering away from its target) never asks less (lead 2026-12-07; unloaded the L
+  # wheel started between 0.05 and 0.07 on 2026-12-07, measured with kff on the floor day). Host only.
+  duty_per_rad_s: 0.1
+  start_duty: 0.06
+  provenance: {source: assumption_1_over_wheel_rate_limit_x_1_25, measured: false, until: floor_duty_steps}
+
 encoder_jump_limit:
   # The firmware's wheel-encoder bounds (rad/s at the wheel), the larger side for both wheels: a tick's MT step
   # implying a faster wheel is dropped as a jump (enc_jump_rad_s), and the same figure is the physical maximum the

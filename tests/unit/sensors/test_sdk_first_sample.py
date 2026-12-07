@@ -5,6 +5,7 @@ gives its true age."""
 
 import math
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -308,6 +309,8 @@ def test_the_teleop_bridge_drops_a_v2_frame_before_its_stamp_history():
         obj.feed = SimpleNamespace(poll=lambda scan=scan: [scan])
         obj.stamps, obj.dropped, obj.max_lag_ns = [], {}, 10**12
         obj.scans_seen, obj.hold = 0, False  # the DEGRADE scan hold (teleop degraded parts plan 2.6), not held
+        # the layer worker (teleop scan worker, 2026-12-07): poll first takes its newest result -- none here
+        obj.worker, obj._clock = SimpleNamespace(latest=lambda: None), time.perf_counter_ns
         try:
             obj.poll(2 * 10**9)
         except AttributeError:  # only the stamp rule is exercised; what follows the scans needs a whole permit

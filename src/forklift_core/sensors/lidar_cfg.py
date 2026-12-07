@@ -377,6 +377,19 @@ def source_facts(meta: dict) -> dict | None:
     return facts
 
 
+TAKEN_SOURCE = "taken_source:"
+
+
+def taken_source_key(scan) -> str:
+    """C14 (docs/plans/2026-12-07-c14-jetson-load-check.md): the counter a scan source keeps per frame the layer took --
+    ``taken_source:<image_id>|<ans_type>|<ranges>`` from the frame's own source head -- so a run's record says which
+    image ran and which range format it gave (the binds ``scan_image`` and ``scan_ranges``), not what was configured."""
+    meta = scan.meta if isinstance(getattr(scan, "meta", None), dict) else {}
+    src = meta.get("source") if isinstance(meta.get("source"), dict) else {}
+    info = src.get("sdk_info") if isinstance(src.get("sdk_info"), dict) else {}
+    return f"{TAKEN_SOURCE}{src.get('image_id')}|{info.get('ans_type')}|{info.get('ranges') or 'none'}"
+
+
 def frame_bound(scan, cfg: LidarConfig) -> tuple[float | None, str | None]:
     """``(first_beam_err_s, None)`` when ``cfg``'s bound holds for this frame, else ``(None, why)``: ``no_time_bound``
     (no usable bound in the config), ``not_arrival_stamped`` (not a patch-0002 frame), ``no_source_facts`` (the frame

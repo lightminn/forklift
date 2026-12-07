@@ -181,7 +181,7 @@ class RealScanSource:
             self.counts["tell_failed_at_end"] += 1
 
     def _advance(self, now: int) -> None:
-        from forklift_core.sensors.lidar_cfg import FRAME_DEFECTS, to_layer_scan
+        from forklift_core.sensors.lidar_cfg import FRAME_DEFECTS, taken_source_key, to_layer_scan
 
         if self._advanced_at == now or self.fatal is not None:
             return
@@ -285,6 +285,7 @@ class RealScanSource:
                 self._ready.append(layer)
                 self._pending[id(layer)] = scan
                 self.counts["delivered"] += 1
+                self.counts[taken_source_key(scan)] += 1  # C14: the image and range format delivered (end scan_counts)
                 self.last_delivered_s = float(layer.last_s)
 
 

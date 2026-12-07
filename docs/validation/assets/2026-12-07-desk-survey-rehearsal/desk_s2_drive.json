@@ -1,0 +1,78 @@
+{
+ "ok": false,
+ "complete": true,
+ "sent": 5,
+ "replies": {
+  "processed": 2,
+  "skipped": 3
+ },
+ "unexpected_status": [],
+ "failed": null,
+ "problems": [
+  [
+   0,
+   "marks_share_a_still"
+  ],
+  [
+   0,
+   "marks_share_a_still"
+  ]
+ ],
+ "end_problems": [],
+ "counts": {
+  "after_end_node": 147,
+  "diagnostic": 152,
+  "scan_before_start": 202,
+  "scan_refused_by_feed": 9
+ },
+ "forced": [
+  {
+   "role": "start",
+   "record": 0,
+   "scan_id": 1,
+   "stamp_s": 12957.865315,
+   "status": "processed"
+  },
+  {
+   "role": "mark_1",
+   "record": 0,
+   "scan_id": 1,
+   "stamp_s": 12957.865315,
+   "status": "processed"
+  },
+  {
+   "role": "end",
+   "record": 0,
+   "scan_id": 5,
+   "stamp_s": 12958.1923,
+   "status": "processed"
+  }
+ ],
+ "records": [
+  {
+   "name": "survey.jsonl",
+   "sha256": "e3d7253f31627231e44ab36d5a55515f18ebf18720cc4c155a5b7fb3eb808f74"
+  }
+ ],
+ "settings": {
+  "lidar_sha256": "434c742de8819454136c627c149d9ea541af32d7fea6ba9643714b1fe4687cf8",
+  "chassis_sha256": "f5a348d38efae07cd7fcc6ffe523c94c3049b2fc90dc0d937639ee5ed25fbcdb",
+  "calibration_id": "32e546c55a3d38ce",
+  "laser_xyz_yaw": [
+   -0.12000000000000002,
+   0.0,
+   1.05,
+   0.0
+  ]
+ },
+ "fit": null,
+ "pass_id": "78aad0f7b4a928b42c323ea6dfb171c7",
+ "sends_sha256": "f05ad99a0fc90261699b0000f197bda0b0775e4b39a461f070d223f6c3e12bcc",
+ "laser": {
+  "range_min_m": 0.05000000074505806,
+  "range_max_m": 16.0
+ },
+ "mask": null,
+ "send_all": null,
+ "fallback": null
+}

@@ -89,10 +89,10 @@ def state(t_us, counts=(0, 0), *, boot=1, steer=0.0, faults=None):
 class World:
     """The permit, a synthetic feed and a synthetic MCU: STATE every 20 ms, a scan every 100 ms."""
 
-    def __init__(self, boxes=(), *, mount=MOUNT, mask=None, config=CONFIG):
+    def __init__(self, boxes=(), *, mount=MOUNT, mask=None, config=CONFIG, worker=None):
         self.feed = Feed()
         self.permit = bs.ScanPermit(self.feed, mount=mount, config_path=config, vehicle=VEH, v_max_mps=0.2,
-                                    mask_deg=mask)
+                                    mask_deg=mask, worker=bs.InlineLayer() if worker is None else worker)
         self.boxes, self.mount = list(boxes), mount
         self.host, self.t_us, self.k, self.counts, self.boot, self.pose_x = T0, 1_000_000, 0, [0.0, 0.0], 1, 0.0
         self.override = None  # ranges to send instead of the cast
@@ -272,7 +272,7 @@ def test_a_table_shorter_than_the_use_age_is_refused(tmp_path):
     path = tmp_path / "layer.yaml"
     path.write_text(yaml.safe_dump(cfg))
     with pytest.raises(ValueError, match="age table"):
-        bs.ScanPermit(Feed(), mount=MOUNT, config_path=path, vehicle=VEH, v_max_mps=0.2)
+        bs.ScanPermit(Feed(), mount=MOUNT, config_path=path, vehicle=VEH, v_max_mps=0.2, worker=bs.InlineLayer())
 
 
 def test_an_odometry_break_closes_at_once_and_reopens_on_new_scans():
@@ -300,7 +300,8 @@ def test_driving_advances_the_bundle_cache():
 
 def test_bad_config_or_mount_is_refused():
     with pytest.raises(ValueError):
-        bs.ScanPermit(Feed(), mount=(0.9, 0.0, float("nan"), 0.0), config_path=CONFIG, vehicle=VEH, v_max_mps=0.2)
+        bs.ScanPermit(Feed(), mount=(0.9, 0.0, float("nan"), 0.0), config_path=CONFIG, vehicle=VEH, v_max_mps=0.2,
+                      worker=bs.InlineLayer())
     with pytest.raises(ValueError):
         bs.parse_mount("0.9,0.0,1.05")
     assert bs.parse_mount("0.9,0,1.05,180") == pytest.approx((0.9, 0.0, 1.05, math.pi))

@@ -11,6 +11,11 @@ usage: scan_check.py --socket /tmp/forklift-scan/scan.sock [--seconds 30] [--pro
 ``--mode-check`` (2026-12-07, docs/plans/2026-12-07-scan-standard-mode-c14-key.md 2-5) reads what the patched node's
 scan_sdk_info said (the sdk source only) against lidar.yaml scan_mode and prints the hardware day's verdict: on an Ultra
 answer with no-return clearing on, the one line that switches to Standard. A warning, never a failed exit.
+
+Every run also reports ``near_returns`` (lead 2026-12-07): the sensor-frame degree intervals where a return within
+``PROBE_NEAR_M`` comes back in at least ``NEAR_MIN_SHARE`` of the scans, in ``self_mask_deg``'s own form (split at
++-180). With nothing else within 1 m of the truck these are its own body -- the numbers ``self_mask_deg`` is decided
+from by hand. Information only: nothing is written and the exit is unchanged.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from forklift_core.sensors.scan_feed import ScanFeed, bind_socket
 PROBE_NEAR_M = 1.0  # the probe's box is put this close or closer
 PROBE_SUPPORT = 0.8  # this share of the scans with a near return must put it on the asked side
 PROBE_MIN_SCANS = 5
+NEAR_MIN_SHARE = 0.5  # a degree bin is the truck's own when this share of the scans has a near return in it
 ULTRA_ANS = (0x84, 0x86)  # patch 0003: an Ultra capsule answer gives nan0 (no no-return mark, no clearing)
 SWITCH_LINE = "python3 tools/scan_image.py set-scan-mode Standard"
 SECTORS = {"front": (-math.pi / 4, math.pi / 4), "left": (math.pi / 4, 3 * math.pi / 4),
@@ -194,6 +200,59 @@ def probe(scans, side: str) -> dict:
             "nearest_angle_deg": float(np.degrees(np.angle(np.mean(np.exp(1j * np.array(on_side))))))}
 
 
+def near_returns(scans, max_m: float = PROBE_NEAR_M, min_share: float = NEAR_MIN_SHARE) -> dict:
+    """Where the near returns are, per whole sensor-frame degree bin ``[d, d + 1)``, d in -180..179 (the last one
+    closed at +180): a bin counts a
+    scan once when any of its valid returns within ``max_m`` falls in it. Bins with at least ``min_share`` of the
+    scans, joined where adjacent, are the intervals ``[a, b]`` (degrees, ``self_mask_deg``'s form: -180 <= a <= b <=
+    180, so one across +-180 is two), each with its smallest and largest bin share and the median near range.
+    ``weak_bins``: bins with a near return in fewer scans (a person, a cable, noise) -- left out of the intervals."""
+    hits = np.zeros(360, dtype=int)
+    near = [[] for _ in range(360)]
+    for s in scans:
+        r = np.asarray(s.ranges, dtype=float)
+        a = np.asarray(s.angles, dtype=float)
+        ok = np.isfinite(r) & (r > 0) & (r <= max_m)
+        if not ok.any():
+            continue
+        deg = np.degrees(np.arctan2(np.sin(a[ok]), np.cos(a[ok])))  # wrapped to [-180, 180]
+        # bin k holds [k - 180, k - 179); +180 itself goes in the top bin [179, 180], so the interval printed covers it
+        # as lidar_cfg.self_hit_mask reads it (Codex r1 P3). Rounded first: a beam on a whole degree that the float
+        # arithmetic puts a hair below it stays in its own bin
+        bins = np.minimum(np.floor(np.round(deg, 6)).astype(int), 179) + 180
+        for k in np.unique(bins):
+            hits[k] += 1
+        for k, d in zip(bins, r[ok], strict=True):
+            near[k].append(float(d))
+    n = len(scans)
+    share = hits / n if n else np.zeros(360)
+    runs = []
+    for k in range(360):
+        if not (n and share[k] >= min_share):
+            continue
+        if runs and k == runs[-1][-1] + 1:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    intervals = [{"deg": [run[0] - 180, run[-1] + 1 - 180],
+                  "share_min": float(min(share[k] for k in run)),
+                  "share_max": float(max(share[k] for k in run)),
+                  "range_m_p50": float(np.median([d for k in run for d in near[k]]))} for run in runs]
+    weak = int(sum(1 for k in range(360) if hits[k] and share[k] < min_share))
+    return {"max_m": float(max_m), "min_share": float(min_share), "scans": n, "intervals": intervals,
+            "self_mask_deg_form": [iv["deg"] for iv in intervals], "weak_bins": weak}
+
+
+def near_line(near: dict) -> str:
+    """The one stderr line the hand decision reads."""
+    head = f"near returns within {near['max_m']:g} m in {near['min_share']:.0%}+ of {near['scans']} scans"
+    if not near["intervals"]:
+        return f"{head}: none ({near['weak_bins']} weak bins)"
+    parts = ", ".join(f"[{iv['deg'][0]}, {iv['deg'][1]}] ({iv['range_m_p50']:.2f} m, {iv['share_min']:.0%}-"
+                      f"{iv['share_max']:.0%})" for iv in near["intervals"])
+    return f"{head}, sensor deg: {parts}; {near['weak_bins']} weak bins -- self_mask_deg is decided by hand from these"
+
+
 def sdk_info_seen(scans) -> dict:
     """What the scans' sdk_info said (the sdk source's frames carry it; the raw source's do not): the first one's
     ans_type, sample_period_us, baudrate and ranges, how many scans said something else, and per driver start
@@ -337,11 +396,13 @@ def main(argv=None) -> int:
         summary = {**OUTPUT_MARKS, "synthetic_frames": feed.synthetic_frames, **summary}
     if args.probe:
         summary["probe"] = probe(scans, args.probe)
+    lines = []
     if scans:  # plan 2026-12-07 D2b: info for the hardware day, no verdict of its own
         summary["valid_share"] = valid_share(scans)
         if args.launch_record:
             summary["capture_format"] = capture_format(scans, args.launch_record)
-    lines = []
+        summary["near_returns"] = near_returns(scans)  # the self mask's evidence (lead 2026-12-07)
+        lines.append(near_line(summary["near_returns"]))
     if args.mode_check:
         import yaml
 
@@ -349,7 +410,7 @@ def main(argv=None) -> int:
         seen = {**sdk_info_seen(scans), "last_info_age_s": last_info_age_s(scans, window_end_ns)}
         summary["mode_check"] = {**mode_check(seen, yaml.safe_load(data.decode("utf-8"))),
                                  "lidar_sha256": hashlib.sha256(data).hexdigest()}
-        lines = mode_lines(summary["mode_check"])
+        lines += mode_lines(summary["mode_check"])
     text = json.dumps(summary, indent=2)
     if args.out:  # first: a failed write ends here, before any verdict line is printed (Codex impl r1 P2-4)
         Path(args.out).write_text(text + "\n", encoding="utf-8")
