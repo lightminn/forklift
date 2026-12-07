@@ -302,9 +302,10 @@ def _legs_mask(meta: dict, spec: dict, face: str, height: float,
     pushed back by its measured setback (``leg_setback_m``: [centre, left end, right end], or [centre] alone; six
     on the 42 face are faces A then B, and face A's three are used -- as with three alone, the captures do not say
     which 42 face they saw).
-    Returns the mask and how the setbacks were set: ``measured`` (every leg), ``partial`` (the centre's used for the
-    ends) or ``approximate`` (none measured: the legs drawn on the deck's face plane, so near or turned captures can
-    mix pocket or background pixels in)."""
+    Returns the mask and how the setbacks were set: ``measured`` (every leg), ``derived`` (every leg given, but
+    computed from fewer readings, e.g. one leg taken for all by symmetry: held like a partial one), ``partial`` (the
+    centre's used for the ends) or ``approximate`` (none measured: the legs drawn on the deck's face plane, so near or
+    turned captures can mix pocket or background pixels in)."""
     body = spec.get(f"face_{face}")
     if not body:
         return None, None
@@ -313,11 +314,14 @@ def _legs_mask(meta: dict, spec: dict, face: str, height: float,
               if body.get(k, {}).get("value") is not None]
     if spacing is None or not widths or min(widths) <= 2 * INSET_M or height - deck <= 2 * INSET_M:
         return None, None
-    back = (body.get("leg_setback_m") or {}).get("value")
+    item = body.get("leg_setback_m") or {}
+    back = item.get("value")
     if back is None:
         setbacks, how = (0.0, 0.0, 0.0), "approximate"
     elif len(back) in (3, 6):
-        setbacks, how = (back[2], back[0], back[1]), "measured"  # offsets -spacing (right), 0, +spacing (left)
+        # offsets -spacing (right), 0, +spacing (left); a derived set is not every leg read (Codex derived r1 P2)
+        setbacks = (back[2], back[0], back[1])
+        how = "derived" if item.get("provenance") == "derived" else "measured"
     else:
         setbacks, how = (back[0], back[0], back[0]), "partial"
     masks = [face_mask(meta, width_m=min(widths), z_lo_m=0.0, z_hi_m=height - deck, offset_m=o, setback_m=b)
