@@ -579,6 +579,12 @@ def test_operate_reads_no_truth_and_plays_b_then_c_through_the_taped_relative_po
     stale["captures_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="not the ones"):
         R.score_operate(tmp_path / "a", stale, cells_file=cells, width=640, height=48, frames=10)
+    # the members' blocked shares ride the operate branch and the score row, the record only (design 6.5)
+    assert isinstance(res["pairs"][0]["c"][0]["blockage"], list)
+    rich = json.loads(json.dumps(res))
+    rich["pairs"][0]["c"][0]["blockage"] = [{"frame": 2, "openings": []}]
+    got = R.score_operate(tmp_path / "a", rich, cells_file=cells, width=640, height=48, frames=10)
+    assert got["pairs"][0]["c"][0]["blockage"] == [{"frame": 2, "openings": []}]
     # a C the live path refuses (blocked, outside the range, a vote warning) does not pass the score
     for patch in ({"blocked": 1}, {"range_check": "outside_recognition_range"}, {"flags": ["c_low_votes"]}):
         worse = json.loads(json.dumps(res))

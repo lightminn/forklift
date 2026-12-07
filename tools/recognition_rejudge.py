@@ -730,6 +730,7 @@ def operate_pair(b_dir: Path, c_dir: Path, spec, cfg: dict) -> dict:
         c = bd.c_decide(reads, (cl.x, cl.y, cl.yaw), window, dec_cfg, rng=rng, deck_depth_m=spec.deck_depth_m)
         branch = {"b_cluster": i, "status": c.status, "votes": c.votes, "ambiguous": c.ambiguous,
                   "flags": list(c.flags), "confidence": c.confidence, "blocked": c.blocked,
+                  "blockage": bd.blockage_record(c.blockage),
                   "spread": None if c.spread is None else list(c.spread)}
         if c.status == "c_result":
             branch["range_check"] = bd.range_check_c(c.face, rng, deck_depth_m=spec.deck_depth_m)
@@ -918,7 +919,8 @@ def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, w
             why = [w for w in (br["status"] if br["status"] != "c_result" else None,
                                br.get("range_check"), "opening_blocked" if br.get("blocked") else None) if w]
             why += [f for f in br["flags"] if f in C_WARNINGS]
-            got = {"b_cluster": br["b_cluster"], "status": br["status"], "refused": why}
+            got = {"b_cluster": br["b_cluster"], "status": br["status"], "refused": why,
+                   "blockage": br.get("blockage", [])}  # design 6.5: the members' blocked shares, the record only
             if br["status"] == "c_result" and c_truth is not None:
                 got["error"] = _err_in_truth_frame(br["face_c"], c_truth)
                 if not why:
