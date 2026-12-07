@@ -5,6 +5,7 @@
 import { STALE_S, permitText, rejectText, staleness, stopKind, videoStaleAfterS } from "./profile.js";
 import { CALM_REASONS, SILENCE_MS } from "./queue.js";
 import { reasonText, slamLabel, standbyText } from "./results.js";
+import { slamPoseRow } from "./sitemap.js";
 
 const OPEN_MS = 500; // warn/crit this long opens an alarm (plan D3; damping, not a limit)
 const CLEAR_MS = 1000; // ok this long closes it
@@ -12,7 +13,7 @@ const GAP_MS = 2000; // calls further apart than this: what happened between was
 const KEEP = 100;
 const RANK = { warn: 1, crit: 2 };
 const LABELS = {
-  control: "제어 연결", state: "상태 수신", pose: "위치", camera: "영상(최근 프레임 수신)", scan: "스캔", grid: "지도", site_map: "현장 지도",
+  control: "제어 연결", state: "상태 수신", pose: "위치", camera: "영상(최근 프레임 수신)", scan: "스캔", grid: "지도", site_map: "현장 지도", slam_pose: "SLAM 위치",
   media: "미디어 연결", feedback: "차량 피드백", stop: "정지", permit: "구동 허가", scene: "장면", lease: "조종 권한",
   slam: "SLAM 시작 검사", freshness: "차량 신선도", session: "세션", queue: "대기열",
 };
@@ -211,6 +212,9 @@ function stateRows(inp, media, fresh, ended) {
   else if (site && inp.siteMap?.shown) {
     rows.push(r("site_map", "ok", `${site.label ?? "현장 지도"} · ${st.view?.frame === "map" ? "지도 보기" : "국소 보기"}`));
   } else if (site) rows.push(r("site_map", "unknown", "불러오는 중"));
+  // teleop console (f): the SLAM pose's row only when the vehicle sends slam_pose
+  const sp = slamPoseRow(st?.slam_pose);
+  if (sp) rows.push(r("slam_pose", ...sp));
 
   // what the state says
   if (!fresh) {
@@ -241,7 +245,7 @@ function shownRows(inp) {
   const st = inp.state;
   const rows = [];
   rows.push(r("lease", "off", leaseValue(inp)));
-  rows.push(r("slam", "off", slamLabel(st).text));
+  if (!st?.slam_pose) rows.push(r("slam", "off", slamLabel(st).text)); // a teleop session has its slam_pose row
   rows.push(r("freshness", "off", freshnessValue(st)));
   rows.push(sessionRow(inp));
   rows.push(queueRow(inp.queue));
