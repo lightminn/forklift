@@ -436,3 +436,104 @@ def test_running_today_s_near_detector_on_the_raw_captures_reproduces_valid_0(tm
              "toy30_1p00m_640", "toy30_1p00m_848"]
     assert R.main(["run-near", DATA, "--out", str(out), "--only", *names, "--jobs", "4"]) == 0
     assert R.near_table(json.loads(Path(out).read_text()))["total"] == {"valid": 0, "valid_right": 0, "frames": 240}
+
+
+# --- operate / score-operate (P8b design 5-6) -------------------------------------------------------------------------
+def _pair_capture(root, name, *, n, pair, truth, rng=None):
+    from PIL import Image
+
+    cap = root / name
+    cap.mkdir(parents=True)
+    rows = []
+    for i in range(n):
+        Image.fromarray(np.full((48, 64), 1000, np.uint16)).save(cap / f"z16_{i:06d}.png")
+        rows.append({"file": f"z16_{i:06d}.png"})
+    setup = {"label": name.rsplit("_", 1)[0], "distance_m": 1.5, "surface": "pallet_front", "mount": LEVEL,
+             "pair": pair}
+    if rng is not None:
+        setup["recognition_range"] = rng
+    if truth is not None:
+        setup["truth"] = truth
+    meta = {"device": {"depth_scale_m": 0.001, "intrinsics": {"fx": 40.0, "fy": 40.0, "ppx": 32.0, "ppy": 24.0,
+                                                               "coeffs": [0, 0, 0, 0, 0]},
+                       "stream": {"width": 64, "height": 48}}, "setup": setup, "frames": rows}
+    (cap / "capture.json").write_text(json.dumps(meta))
+
+
+RANGE15 = {"centre": "lens_forward", "distance_m": 1.5, "half_width_m": 0.15, "half_yaw_deg": 15.0}
+
+
+def _fake_reads(monkeypatch, faces):
+    """scene_input -> the capture label; read_frame -> one confirmed read at ``faces[label]`` (x, y, yaw) per frame."""
+    from forklift_core.perception import bundled_decision as bd
+
+    monkeypatch.setattr(R, "scene_input", lambda meta, z16: (meta["setup"]["label"], None))
+
+    def read(scene, spec, *, stage, params=None, b_openings_through=None):
+        f = faces.get(scene)
+        if f is None:
+            return bd.FrameRead(())
+        return bd.FrameRead((bd.Entry(f[0], f[1], f[2], "confirmed_shape", (), True, f[0]),))
+
+    monkeypatch.setattr(bd, "read_frame", read)
+
+
+def _pair_set(root, *, b_truth, c_truth, rel=(0.70, 0.0, 0.0)):
+    _pair_capture(root, "toy_1p50m_front_B_640", n=10, pair={"id": "f", "role": "B"}, truth=b_truth, rng=RANGE15)
+    _pair_capture(root, "toy_0p80m_front_C_640", n=15, truth=c_truth,
+                  pair={"id": "f", "role": "C", "b_label": "toy_1p50m_front_B",
+                        "t_b_from_c": dict(zip(("x_m", "y_m", "yaw_deg"), rel, strict=True))})
+
+
+def test_operate_reads_no_truth_and_plays_b_then_c_through_the_taped_relative_pose(tmp_path, monkeypatch):
+    # B sees the front at 1.50 m, C (truck 0.70 m nearer) at 0.80 m: the same face in the B frame
+    _fake_reads(monkeypatch, {"toy_1p50m_front_B": (1.50, 0.0, 0.0), "toy_0p80m_front_C": (0.802, 0.004, 0.0)})
+    _pair_set(tmp_path / "a", b_truth={"x_m": 1.50, "y_m": 0.0, "yaw_deg": 0.0},
+              c_truth={"x_m": 0.80, "y_m": 0.0, "yaw_deg": 0.0})
+    res = R.operate(tmp_path / "a", tmp_path / "out_a")
+    p = res["pairs"][0]
+    assert p["b"]["status"] == "candidate" and p["c"][0]["status"] == "c_result"
+    assert p["c"][0]["face_c"] == pytest.approx([0.802, 0.004, 0.0], abs=1e-6)
+    assert p["c"][0]["face_b"] == pytest.approx([1.502, 0.004, 0.0], abs=1e-6)
+    # the range sits on the pallet centre: the lens-forward front plus half the deck depth
+    import yaml
+
+    from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
+
+    depth = build(yaml.safe_load(DEFAULT_MEASUREMENTS.read_text())).deck_depth_m
+    assert p["range"][0] == pytest.approx(1.5 + depth / 2)
+    # the same captures with absurd truths: byte-identical operate output (the score alone changes)
+    _pair_set(tmp_path / "b", b_truth={"x_m": 9.0, "y_m": 9.0, "yaw_deg": 90.0},
+              c_truth={"x_m": -3.0, "y_m": 2.0, "yaw_deg": 45.0})
+    res_b = R.operate(tmp_path / "b", tmp_path / "out_b")
+    strip = {"data", "captures_sha256"}
+    assert {k: v for k, v in res.items() if k not in strip} == {k: v for k, v in res_b.items() if k not in strip}
+    good = R.score_operate(tmp_path / "a", res)
+    assert good["pairs"][0]["b_covering"] == [0] and good["pairs"][0]["c_error"] == pytest.approx(
+        {"lateral_m": 0.004, "along_m": 0.002, "yaw_deg": 0.0}, abs=1e-6)
+    assert good["criteria"]["c_every_pair"] and good["criteria"]["c_within"]
+    assert good["recognition_c_candidate"]["lateral_m"] == pytest.approx(0.009)
+    bad = R.score_operate(tmp_path / "b", res_b)
+    assert bad["pairs"][0]["b_covering"] == [] and not bad["criteria"]["b_every_pair"]
+
+
+def test_operate_without_the_relative_pose_skips_c_and_a_single_counts_registrable_reads(tmp_path, monkeypatch):
+    _fake_reads(monkeypatch, {"toy_1p50m_front_B": (1.50, 0.0, 0.0), "wall_shelf_1p00m": (1.0, 0.0, 0.0)})
+    root = tmp_path / "d"
+    _pair_capture(root, "toy_1p50m_front_B_640", n=10, pair={"id": "f", "role": "B"}, truth=None, rng=RANGE15)
+    _pair_capture(root, "toy_0p80m_front_C_640", n=15, truth=None,
+                  pair={"id": "f", "role": "C", "b_label": "toy_1p50m_front_B", "t_b_from_c": None})
+    _pair_capture(root, "wall_shelf_1p00m_640", n=3, pair=None, truth=None)
+    res = R.operate(root, tmp_path / "o")
+    assert res["pairs"][0]["c_skipped"] == "no_relative_pose"
+    assert res["singles"] == [{"capture": "wall_shelf_1p00m_640", "frames": 3, "registrable_per_frame": [1, 1, 1],
+                               "frames_with_registrable": 3}]
+    assert not R.score_operate(root, res)["criteria"]["negatives_zero"]
+
+
+def test_the_eval_band_is_read_once(tmp_path, monkeypatch):
+    _fake_reads(monkeypatch, {})
+    _pair_set(tmp_path / "e", b_truth=None, c_truth=None)
+    R.operate(tmp_path / "e", tmp_path / "o", eval_read=True)
+    with pytest.raises(SystemExit, match="once"):
+        R.operate(tmp_path / "e", tmp_path / "o", eval_read=True)

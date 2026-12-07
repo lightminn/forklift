@@ -46,6 +46,17 @@ truth-based ones.
   python tools/recognition_rejudge.py score far.json[.xz] [--near near.json] [--arm geometric/level]
       [--split-resolution] [--json OUT]
   python tools/recognition_rejudge.py dropout DATA [--measurements YAML] [--json OUT]
+  python tools/recognition_rejudge.py operate DATA --out DIR [--measurements YAML] [--config YAML] [--eval]
+  python tools/recognition_rejudge.py score-operate DATA --operate DIR/operate.json [--json OUT]
+
+``operate`` / ``score-operate`` are row 0's judgement on the operating path (P8b design 5-6): each B-C pair recorded
+by ``tools/capture_d435i_noise.py`` (``setup.pair``) runs B's range stage on the recorded lens-forward range and, for
+every B cluster, the C decision on the C reads carried into the B frame by the taped ``T_B<-C`` -- the same
+``bundled_decision`` functions the live worker calls, with the B frame where the map would be. Singles are read
+without B's inheritance (registrable reads counted per frame). ``operate`` never reads ``setup.truth`` (it is dropped
+from every record before use); ``score-operate`` alone reads it and gives the design 6 criteria and the
+``recognition_c`` candidate block (the C maxima plus the tape share). ``--eval`` leaves a read record in ``--out`` and
+refuses a second read there.
 
 ``dropout`` is the black pallet's depth loss (lead, 2026-12-03): on each pallet capture with a stated mount and tape
 truth, the share of zero-depth pixels (Z16 0 = no depth) on the pallet's front face, projected from the truth, the
@@ -614,6 +625,225 @@ def _pct(share: dict | None) -> str:
     return "n/a" if share is None else f"{share['median']:.1%} (max {share['max']:.1%})"
 
 
+# --- operate / score-operate (P8b design 5-6): row 0's B -> C judgement on the operating path, truth never read -----
+OPERATE_FILE = "operate.json"
+EVAL_MARK = "operate_eval_read.json"
+TAPE_POS_M, TAPE_YAW_DEG = 0.005, 0.5  # the tape reading's share added to the C maxima (design 6.3)
+C_LIMITS = {"lateral_m": 0.015, "along_m": 0.020, "yaw_deg": 2.0}  # design 6.3
+SOFT_REASONS = frozenset({"spec_provisional", "b_openings_unverified"})  # judge_evidence's non-shape reasons
+B_STATUSES = ("candidate", "several", "low_confidence")
+
+
+def without_truth(meta: dict) -> dict:
+    """The capture record the operate path may read: ``setup.truth`` (and a ROI made from it) dropped."""
+    setup = {k: v for k, v in meta["setup"].items() if k not in ("truth", "roi")}
+    return {**meta, "setup": setup}
+
+
+def lens_forward_range(setup: dict, deck_depth_m: float):
+    """The recorded recognition range in base_link (capture-cell contract): the floor point ``distance_m`` ahead of
+    the lens through the mount is the nominal pallet front; ``judge_b`` compares the pallet centre, so the range sits
+    half the deck depth further along that direction (Codex cells round 1 P2-1)."""
+    from forklift_core.perception import bundled_decision as bd
+
+    rng, mount = setup["recognition_range"], setup.get("mount")
+    if rng.get("centre") != "lens_forward" or mount is None:
+        raise ValueError("operate: the B capture needs a lens_forward recognition_range and the mount")
+    fwd = _rotation_rpy(*_three("rpy_rad", mount["rpy_rad"])) @ np.array((1.0, 0.0, 0.0))
+    h = math.atan2(fwd[1], fwd[0])
+    x0, y0, _ = _three("xyz_m", mount["xyz_m"])
+    d = float(rng["distance_m"]) + float(deck_depth_m) / 2
+    return bd.Range(x0 + d * math.cos(h), y0 + d * math.sin(h), h, float(rng["half_width_m"]),
+                    float(rng["half_yaw_deg"]))
+
+
+def _scenes(folder: Path, meta: dict, n: int) -> list:
+    from PIL import Image
+
+    paths = sorted(folder.glob("z16_*.png"))[:n]
+    if len(paths) < n:
+        raise ValueError(f"{folder.name}: {len(paths)} frames where {n} are needed")
+    out = []
+    for p in paths:
+        scene, why = scene_input(meta, np.asarray(Image.open(p)))
+        if scene is None:
+            raise ValueError(f"{folder.name}: {why}")
+        out.append(scene)
+    return out
+
+
+def _cluster_row(c) -> dict:
+    return {"face": [round(c.x, 6), round(c.y, 6), round(c.yaw, 6)], "votes": c.votes, "rank": c.rank,
+            "registrable": c.registrable, "suggested": c.suggested, "confidence": c.confidence,
+            "flags": list(c.flags), "openings_through": bool(c.openings_through), "shape": c.shape}
+
+
+def operate_pair(b_dir: Path, c_dir: Path, spec, cfg: dict) -> dict:
+    """One pair on the operating path (design 5): B's range stage in the B base frame, then for every B cluster the
+    C decision on the C reads carried into that frame by the taped ``T_B<-C`` -- both branches of a ``several`` B
+    are played. Inputs: z16, intrinsics, mount, the recorded range and pair; never ``setup.truth``."""
+    from forklift_core.live.recognition_worker import compose, inverse
+    from forklift_core.perception import bundled_decision as bd
+
+    dec_cfg, params = cfg["decision"], cfg["params"]
+    b_meta = without_truth(json.loads((b_dir / "capture.json").read_text()))
+    c_meta = without_truth(json.loads((c_dir / "capture.json").read_text()))
+    rng = lens_forward_range(b_meta["setup"], spec.deck_depth_m)
+    b_reads = [bd.read_frame(s, spec, stage="B", params=params)
+               for s in _scenes(b_dir, b_meta, int(dec_cfg["n_b_frames"]))]
+    b = bd.range_stage(b_reads, rng, dec_cfg, deck_depth_m=spec.deck_depth_m)
+    row = {"b_capture": b_dir.name, "c_capture": c_dir.name, "range": [rng.x, rng.y, rng.yaw, rng.half_m,
+                                                                       rng.half_deg],
+           "b": {"status": b.status, "clusters": [_cluster_row(c) for c in b.clusters], "counts": dict(b.counts)},
+           "c": []}
+    rel = c_meta["setup"]["pair"].get("t_b_from_c")
+    if b.status not in B_STATUSES:
+        return row
+    if rel is None:
+        row["c_skipped"] = "no_relative_pose"
+        return row
+    t = (float(rel["x_m"]), float(rel["y_m"]), math.radians(float(rel["yaw_deg"])))
+    c_scenes = _scenes(c_dir, c_meta, int(dec_cfg["n_c_frames"]))
+    window = (float(dec_cfg["c_search_half_m"]), float(dec_cfg["c_search_half_deg"]))
+    for i, cl in enumerate(b.clusters):
+        reads = [bd.moved(bd.read_frame(s, spec, stage="C", params=params, b_openings_through=cl.openings_through), t)
+                 for s in c_scenes]
+        c = bd.c_decide(reads, (cl.x, cl.y, cl.yaw), window, dec_cfg, rng=rng, deck_depth_m=spec.deck_depth_m)
+        branch = {"b_cluster": i, "status": c.status, "votes": c.votes, "ambiguous": c.ambiguous,
+                  "flags": list(c.flags), "confidence": c.confidence, "blocked": c.blocked,
+                  "spread": None if c.spread is None else list(c.spread)}
+        if c.status == "c_result":
+            branch["range_check"] = bd.range_check_c(c.face, rng, deck_depth_m=spec.deck_depth_m)
+            branch["face_b"] = [round(v, 6) for v in c.face]
+            branch["face_c"] = [round(v, 6) for v in compose(inverse(t), c.face)]  # in the C capture's base_link
+        row["c"].append(branch)
+    return row
+
+
+def operate_single(folder: Path, spec, cfg: dict) -> dict:
+    """A single (no B pair): C reads without B's inheritance (design 6.1), every frame -- the shape-confirmed,
+    unblocked entries (only the non-shape reasons left) are what would be registrable."""
+    from forklift_core.perception import bundled_decision as bd
+
+    meta = without_truth(json.loads((folder / "capture.json").read_text()))
+    n = len(sorted(folder.glob("z16_*.png")))
+    per_frame = []
+    for s in _scenes(folder, meta, n):
+        r = bd.read_frame(s, spec, stage="C", params=cfg["params"], b_openings_through=None)
+        per_frame.append(sum(1 for e in r.entries if not e.evidence_only and not e.blocked
+                             and set(e.reasons) <= SOFT_REASONS))
+    return {"capture": folder.name, "frames": n, "registrable_per_frame": per_frame,
+            "frames_with_registrable": sum(1 for v in per_frame if v)}
+
+
+def _capture_dirs(data: Path) -> dict:
+    return {p.parent.name: json.loads(p.read_text()) for p in sorted(Path(data).glob("*/capture.json"))}
+
+
+def operate(data: Path, out: Path, *, measurements: Path | None = None, config: Path | None = None,
+            eval_read: bool = False) -> dict:
+    """``operate.json`` in ``out``: every pair and single of the captures in ``data``. ``eval_read``: the eval band
+    -- a read record is left in ``out`` and a second read there is refused (design 7)."""
+    import hashlib
+
+    import yaml
+
+    from forklift_core.perception.bundled_recognition import load_recognition_config
+    from tools import bundled_pallet_model as model
+    from tools.bundled_spec import build
+
+    data, out = Path(data), Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    mark = out / EVAL_MARK
+    if eval_read and mark.exists():
+        raise SystemExit(f"{mark}: the eval captures were read once already")
+    caps = _capture_dirs(data)
+    spec = build(yaml.safe_load((measurements or model.DEFAULT_MEASUREMENTS).read_text()))
+    cfg = load_recognition_config(config or REPO / "config/real/recognition_bundled.yaml")
+    pairs, singles = [], []
+    for name, meta in caps.items():
+        pair = meta["setup"].get("pair")
+        width = name.rsplit("_", 1)[-1]
+        if pair is None:
+            if name.split("_")[0] in ("toy", "toy30", "wall"):
+                singles.append(operate_single(data / name, spec, cfg))
+        elif pair["role"] == "C":
+            b_name = f"{pair['b_label']}_{width}"
+            if b_name not in caps:
+                pairs.append({"pair": pair["id"], "c_capture": name, "skipped": "b_capture_missing"})
+                continue
+            pairs.append({"pair": pair["id"], **operate_pair(data / b_name, data / name, spec, cfg)})
+    result = {"data": str(data), "spec_provisional": list(spec.provisional),
+              "c_search_half": [float(cfg["decision"]["c_search_half_m"]), float(cfg["decision"]["c_search_half_deg"])],
+              "captures_sha256": hashlib.sha256("".join(
+                  f"{n}:{hashlib.sha256((data / n / 'capture.json').read_bytes()).hexdigest()}\n"
+                  for n in caps).encode()).hexdigest(),
+              "pairs": pairs, "singles": singles}
+    (out / OPERATE_FILE).write_text(json.dumps(result, indent=1) + "\n")
+    if eval_read:
+        mark.write_text(json.dumps({"data": str(data), "captures_sha256": result["captures_sha256"]}) + "\n")
+    return result
+
+
+def _err_in_truth_frame(face, truth: dict) -> dict:
+    """A face (x, y, yaw rad) against the taped truth (front centre, yaw deg) on design 1.1's axes: along the
+    truth's insertion and across it, and the yaw."""
+    ty = math.radians(float(truth["yaw_deg"]))
+    dx, dy = float(face[0]) - float(truth["x_m"]), float(face[1]) - float(truth["y_m"])
+    along = math.cos(ty) * dx + math.sin(ty) * dy
+    lateral = -math.sin(ty) * dx + math.cos(ty) * dy
+    return {"lateral_m": round(lateral, 6), "along_m": round(along, 6),
+            "yaw_deg": round(_yaw_err_deg(math.degrees(float(face[2])), float(truth["yaw_deg"])), 4)}
+
+
+def score_operate(data: Path, result: dict) -> dict:
+    """The tool-only scoring (design 5-6) of an ``operate.json``: here, and only here, the truths are read."""
+    from forklift_core.perception import bundled_decision as bd
+
+    caps = _capture_dirs(data)
+    if result.get("data") is not None and Path(result["data"]).resolve() != Path(data).resolve():
+        print(f"warning: operate.json was made from {result['data']}, scored against {data}")
+    rows, worst = [], {"lateral_m": 0.0, "along_m": 0.0, "yaw_deg": 0.0}
+    for p in result["pairs"]:
+        row = {"pair": p["pair"], "b_status": p.get("b", {}).get("status"), "skipped": p.get("skipped")}
+        if "b" not in p:
+            rows.append(row)
+            continue
+        b_truth = caps[p["b_capture"]]["setup"].get("truth")
+        c_truth = caps[p["c_capture"]]["setup"].get("truth")
+        covering = []
+        for i, cl in enumerate(p["b"]["clusters"]):
+            if b_truth is None:
+                continue
+            tface = (float(b_truth["x_m"]), float(b_truth["y_m"]), math.radians(float(b_truth["yaw_deg"])))
+            box = bd.Range(*cl["face"], *result["c_search_half"])
+            if bd._face_check(tface, box) is None:  # noqa: SLF001
+                covering.append(i)
+        row.update(b_clusters=len(p["b"]["clusters"]), b_covering=covering,
+                   b_false=len(p["b"]["clusters"]) - len(covering) if b_truth is not None else None)
+        branch = next((c for c in p["c"] if c["b_cluster"] in covering), None)
+        row["c_status"] = None if branch is None else branch["status"]
+        if branch is not None and branch["status"] == "c_result" and c_truth is not None:
+            err = _err_in_truth_frame(branch["face_c"], c_truth)
+            row["c_error"] = err
+            for k in worst:
+                worst[k] = max(worst[k], abs(err[k]))
+        rows.append(row)
+    singles = [{"capture": s["capture"], "frames_with_registrable": s["frames_with_registrable"],
+                "frames": s["frames"]} for s in result["singles"]]
+    n = sum(1 for r in rows if "c_error" in r)
+    c_ok = (n == len(rows) and n > 0 and all(r["c_status"] == "c_result" for r in rows))
+    block = {"lateral_m": round(worst["lateral_m"] + TAPE_POS_M, 6), "along_m": round(worst["along_m"] + TAPE_POS_M, 6),
+             "yaw_rad": round(math.radians(worst["yaw_deg"] + TAPE_YAW_DEG), 6), "n_cells": n,
+             "cells_hash": result.get("captures_sha256")}
+    return {"pairs": rows, "singles": singles, "c_max": worst,
+            "criteria": {"negatives_zero": all(s["frames_with_registrable"] == 0 for s in singles),
+                         "b_every_pair": all(r.get("b_covering") for r in rows) and bool(rows),
+                         "c_every_pair": c_ok,
+                         "c_within": c_ok and all(worst[k] <= C_LIMITS[k] for k in C_LIMITS)},
+            "recognition_c_candidate": block}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -640,6 +870,16 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("data", type=Path)
     d.add_argument("--measurements", type=Path, default=None, help="default config/real/bundled_pallet_measurements.yaml")
     d.add_argument("--json", type=Path)
+    o = sub.add_parser("operate", help="row 0 pairs on the operating path (design 5): truth never read")
+    o.add_argument("data", type=Path)
+    o.add_argument("--out", type=Path, required=True)
+    o.add_argument("--measurements", type=Path, default=None)
+    o.add_argument("--config", type=Path, default=None, help="default config/real/recognition_bundled.yaml")
+    o.add_argument("--eval", action="store_true", help="the eval band: read once (a record left in --out)")
+    so = sub.add_parser("score-operate", help="score an operate.json against the taped truths")
+    so.add_argument("data", type=Path)
+    so.add_argument("--operate", type=Path, required=True)
+    so.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     if str(REPO) not in sys.path:  # run as a script: ``tools`` is the repository's folder, not an installed package
         sys.path.insert(0, str(REPO))
@@ -651,6 +891,24 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "run-near":
         run_near(a.data, a.out, a.only, a.jobs, a.measurements)
+        return 0
+    if a.cmd == "operate":
+        res = operate(a.data, a.out, measurements=a.measurements, config=a.config, eval_read=a.eval)
+        for p in res["pairs"]:
+            cs = ", ".join(c["status"] for c in p.get("c", [])) or p.get("c_skipped") or p.get("skipped", "-")
+            print(f"pair {p['pair']:<10} B {p.get('b', {}).get('status', '-'):<15} C {cs}")
+        for s in res["singles"]:
+            print(f"single {s['capture']:<28} frames with a registrable read {s['frames_with_registrable']}/"
+                  f"{s['frames']}")
+        return 0
+    if a.cmd == "score-operate":
+        rep = score_operate(a.data, json.loads(a.operate.read_text()))
+        for r in rep["pairs"]:
+            print(f"pair {r['pair']:<10} B {r.get('b_status')} covering {r.get('b_covering')} false {r.get('b_false')}"
+                  f"  C {r.get('c_status')} {r.get('c_error', '')}")
+        print(f"criteria {rep['criteria']}  recognition_c candidate {rep['recognition_c_candidate']}")
+        if a.json:
+            a.json.write_text(json.dumps(rep, indent=1) + "\n")
         return 0
     if a.cmd == "dropout":
         spec = _spec(a.measurements)
