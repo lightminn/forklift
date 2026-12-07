@@ -30,43 +30,57 @@ old place), clearing them after the lift is a separate change.
 Only on the real transport core (`real_transport_core()`), in `transport` and `return_home` (`STOP_REPLAN_PHASES`). The
 Isaac runner and every off-core path keep `blocked_replan` as now.
 
-D1 Trigger. `permission()` already counts `obstacle["blocked_ticks"]`: grid planning, acting, in observe / transport /
-return_home, `allowed == 0` for `occupied` (or an occupied prefix of the next leg), the stop detector standing. On the
-real core, when that count reaches `ticks_for(BLOCKED_REPLAN_S, dt)` with `BLOCKED_REPLAN_S = 1.0`, the core opens a
-blocked need through the stop-need path (D2). Nothing is opened while a stop need is open, a plan is pending, a grid need
-is open, the cusp monitor holds a latch, or the retry time of D4 has not come.
+D1 Trigger (Codex plan r1 P2-1). A real-core accumulator of the time the truck is held by an occupied cell, kept apart
+from `blocked_ticks` (which stays the Isaac runner's): keyed by (mission, phase, tracker identity, leg direction); each
+`permission()` tick with `acting`, `allowed == 0` for `occupied` (or an occupied prefix of the next leg) and the stop
+detector standing adds the tick's work time; a tick without the hold adds nothing and does not reset it. It resets on a
+new key, on 2.0 s of work time without the hold, or on 0.10 m of odometry travel since its start. At
+`BLOCKED_REPLAN_S = 1.0` s accumulated, and the hold present on that tick, the core opens a blocked need (D2). Not while
+a stop need, a pending plan or a grid need is open, the real cusp monitor holds a stop (`RealCuspMonitor.stop`; it goes
+first), the SLAM tracker is holding or a release is pending (D3a), or the retry time of D3 has not come. During a plan
+wait only `permission_watch()` runs, so nothing accumulates there; after the wait the next `permission()` decides.
 
 D2 One need path, two kinds. `stop_need` gets `kind`: `"stop"` (today's, from `stop_replan`) or `"blocked"`. The blocked
-need is asked, submitted and taken by the same code (`_stop_need_tick`, `_stop_replan_submit`, `_stop_replan_finish`):
-a plan from the measured pose to the stage's final goal on the applied correction's grid (the return planner around the
-put-down pallet for `return_home`). Its rows go to `state["blocked_replans"]` (the stop rows stay in
-`state["stop_replans"]`), and its count is `blocked_replans_used` against the option `real_blocked_replans`, charged at
-the first submit as the stop count is. `real_run.core_options` sets `real_blocked_replans = 5`; the off-core default is
-0 (never opened).
+need is asked and submitted by the same code (`_stop_need_tick`, `_stop_replan_submit`): a plan from the measured pose to
+the stage's final goal on the applied correction's grid (the return planner around the put-down pallet for
+`return_home`), with `retry_on=()` for a blocked need (no clearance-0 retry: the clearance is what keeps the detour off
+the cell that stopped the truck; Codex r1 P2-4). Its rows go to `state["blocked_replans"]` (stop rows stay in
+`state["stop_replans"]`); its count `blocked_replans_used` against `real_blocked_replans`, charged at the first submit.
+`real_run.core_options` sets `real_blocked_replans = 5`; the off-core default 0 never opens one.
 
-D3 Answers.
-- A path that differs from the current one (`same_path` false, the Isaac rule: within 1 cm / 0.02 rad and the length
-  within 2 cm is the same) is installed as the stop replan installs it (new tracker, `phase_started`, docking re-armed in
-  transport, `_refresh_for_new_leg`). #23 C1 restarts the progress watch on the new tracker.
-- The same path, or no path (`invalid_start`, `no_path`, ...): nothing is installed; the need closes with that status;
-  the next blocked need may open `BLOCKED_RETRY_S = 5.0` s of work time later if the truck still stands blocked.
-  A same path is charged like any answer (it is the bound that keeps a planner / permission disagreement from asking
-  forever).
-- The grid wait's limit (`GRID_WAIT_S`, 10 s from the need's first tick) does not end the mission for a blocked need: the
-  need closes `timeout` (charged if it was submitted) and the truck stands. A stop need keeps its
-  `grid_wait_timeout:stop_replan` end.
+D3 Answers and closing (Codex r1 P2-2).
+- A path that differs from the current one is installed as the stop replan installs it (new tracker, `phase_started`,
+  docking re-armed in transport, `_refresh_for_new_leg`); #23 C1 restarts the progress watch on it. "Differs" is the
+  Isaac rule (every new pose within 1 cm of the current path's remainder, headings within 0.02 rad, lengths within
+  2 cm is the same path), moved into a pure function in `forklift_core` that the core calls directly (not a hook: the
+  real hooks have none; Codex r1 P2-4). The Isaac runner keeps its own copy, untouched.
+- Every other end closes the blocked need through one closing step that also drops its pending job and its grid need
+  and ends the work clock's wait it opened: the same path (`same_path`), no path (`invalid_start`, `no_path`, ...),
+  the grid wait's limit (`GRID_WAIT_S`, 10 s from the need's first tick, checked on every wait branch the need passes:
+  `release_gate`, `_grid_try`, `adopt=False`; `timeout`), three adoption drops (`moving`, `drift`, `slam_mode`,
+  counted on the need, not in the stop replan's drop limit; `dropped`). None of these ends the mission; the truck stands
+  under the permission. Charged once if it was submitted.
+- After any close the next blocked need may open only after `BLOCKED_RETRY_S = 5.0` s of work time and a fresh 1 s of
+  accumulated hold (so a need that timed out before its submit does not reopen at once).
+- `planning_wait_moving` (a real motion in the wait ends the run) and a stop need's own ends stay as they are.
+
+D3a SLAM (Codex r1 P2-3). A blocked need never releases the SLAM hold itself: it opens only with the tracker not holding
+and no release pending (D1), and the stop need's release branch (`core.py` ~7452) serves `kind == "stop"` only. So a
+blocked need that closes without a path leaves the truck on its own tracker under the correction that tracker was
+installed with. A correction change while the need is open drops the need (`correction`, as `_job_invalid`), the
+ordinary release path then replans.
 
 D4 Ownership. A blocked need is dropped like a stop need when the mission, the phase or the tracker changes. A held
-stop that arrives while a blocked need is open takes over: the blocked need is dropped (`superseded`, not charged if
-not yet submitted) and the stop need opens, so `stop_replan` never returns False (the mission's end) only because a
-blocked need was open.
+stop that arrives while a blocked need is open takes over: the blocked need closes `superseded` (charged only if
+submitted) and the stop need opens, so `stop_replan` never returns False (the mission's end) because a blocked need
+was open.
 
-D5 Limit spent. When `blocked_replans_used == real_blocked_replans` and the truck stands blocked again for
-`BLOCKED_REPLAN_S`, the loop warns `obstacle_replans_spent` once per (mission, phase) with phase, leg, pose, the last
-answer's status and the blocked side (path or stop volume). Nothing ends: the hold stands under the permission (as now),
-the run's deadline or the operator's stop ends it. The console row says what to do: in `return_home` after the
-withdrawn confirmation, stop the run and finish the return by teleop (the #23 C3 handoff then reads the snapshot); in
-`transport`, the field recovery.
+D5 Limit spent (Codex r1 P2-5). When `blocked_replans_used == real_blocked_replans` and D1 reaches 1 s again, the loop
+warns `obstacle_replans_spent` once per (mission, phase) with phase, leg, pose and the last answer's status. Nothing
+ends: the hold stands under the permission, and the run ends on its deadline or the operator's stop as now. The console
+row states what the end will offer and does not tell the operator to stop the run: in `return_home` after the withdrawn
+confirmation, the run's deadline leads to the #23 C3 teleop-finish offer (C3 judges a clean deadline only; a stop flag
+is `signal` and gets the field recovery, unchanged); in `transport`, the field recovery.
 
 D6 Warnings and record. `obstacle_replan` (asked: phase, leg, pose, count; answered: status, installed, length) through
 `hooks.warn` with key (mission, phase, count); `obstacle_replans_spent` above. The mission result carries
@@ -78,10 +92,17 @@ permission or the planner clearance.
 ## 3. Tests (written first)
 
 Unit, `tests/unit/mission/test_core_real_blocked_replan.py` (core rig of `test_core_permission` / the stop replan rig):
-- a 1 s occupied stand in return_home opens a blocked need; 0.98 s does not; off the real core nothing opens;
+- 1 s of accumulated occupied hold in return_home opens a blocked need, also when single ticks release it in between;
+  0.98 s does not; 2 s without the hold or 0.10 m of travel resets it; off the real core nothing opens;
+- no blocked need while the SLAM tracker holds, a release is pending, or the cusp monitor holds a stop;
 - a different path is installed (new tracker, `phase_started`, row `success`, count 1);
-- the same path and no path install nothing, close the need, and the next opens only after 5 s of standing;
-- the grid wait's limit closes a blocked need `timeout` without ending the mission; a stop need still ends;
+- the same path and no path install nothing, close the need with its job, grid need and wait, the work clock runs
+  again, and the next opens only after 5 s and a fresh 1 s of hold;
+- the grid wait's limit closes a blocked need `timeout` on each wait branch without ending the mission; a stop need
+  still ends; three adoption drops close it `dropped` and leave the stop replan's drop count untouched;
+- a blocked need never calls the release; a correction change drops it;
+- a blocked plan is submitted with `retry_on=()`; the same-path function is the real core's own (a real-assembly rig
+  adopts an answer without an injected hook);
 - the sixth stand after 5 charged answers opens nothing and warns `obstacle_replans_spent` once;
 - a held stop while a blocked need is open takes over and `stop_replan` returns True.
 
@@ -89,8 +110,10 @@ Loop, `tests/unit/live/test_real_loop_blocked_replan.py` (the stop-replan loop r
 ahead -> one `obstacle_replan` warning, a plan asked through the worker, the detour installed and the return completes;
 with the cell's planner world blocked too (no path), five asks then `obstacle_replans_spent`, no end before the deadline.
 
-HIL: the layer-file full transport keeps requiring completion; the run's rows must show a blocked need asked whenever a
-return stood on `hold:occupied` for more than 1 s.
+HIL: the layer-file full transport keeps requiring completion (a return left standing on an occupied hold until the
+deadline fails it, as today); the story line prints the `obstacle_replan` / `obstacle_replans_spent` warnings so a
+blocked return that recovered is visible. The trigger itself is proven by the unit tests above on the core's own
+accumulator, not reconstructed from tick rows (they carry neither the tracker nor the stand).
 
 Console: `WARN_TEXT` rows for both kinds (node test beside `test_realpanel_return_deadline.py`).
 
