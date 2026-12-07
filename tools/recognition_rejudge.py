@@ -657,14 +657,27 @@ def lens_forward_range(setup: dict, deck_depth_m: float):
                     float(rng["half_yaw_deg"]))
 
 
-def _scenes(folder: Path, meta: dict, n: int) -> list:
+def consecutive_window(rows: list, n: int) -> list:
+    """The first ``n`` rows whose device frame numbers run consecutively (no gap, no repeat): the window the live
+    ring would hand over whole. Rows without numbers are taken in order."""
+    nums = [r.get("number") for r in rows]
+    if any(v is None for v in nums):
+        return rows[:n] if len(rows) >= n else []
+    for i in range(len(rows) - n + 1):
+        if all(nums[i + k + 1] == nums[i + k] + 1 for k in range(n - 1)):
+            return rows[i:i + n]
+    return []
+
+
+def _scenes(folder: Path, meta: dict, n: int | None) -> list:
     from PIL import Image
 
-    paths = sorted(folder.glob("z16_*.png"))[:n]
-    if len(paths) < n:
-        raise ValueError(f"{folder.name}: {len(paths)} frames where {n} are needed")
+    rows = list(meta.get("frames") or [{"file": p.name} for p in sorted(folder.glob("z16_*.png"))])
+    rows = consecutive_window(rows, len(rows) if n is None else n)
+    if not rows:
+        raise ValueError(f"{folder.name}: no {n} consecutive frames")
     out = []
-    for p in paths:
+    for p in (folder / r["file"] for r in rows):
         scene, why = scene_input(meta, np.asarray(Image.open(p)))
         if scene is None:
             raise ValueError(f"{folder.name}: {why}")
@@ -726,13 +739,12 @@ def operate_single(folder: Path, spec, cfg: dict) -> dict:
     from forklift_core.perception import bundled_decision as bd
 
     meta = without_truth(json.loads((folder / "capture.json").read_text()))
-    n = len(sorted(folder.glob("z16_*.png")))
     per_frame = []
-    for s in _scenes(folder, meta, n):
+    for s in _scenes(folder, meta, None):
         r = bd.read_frame(s, spec, stage="C", params=cfg["params"], b_openings_through=None)
         per_frame.append(sum(1 for e in r.entries if not e.evidence_only and not e.blocked
                              and set(e.reasons) <= SOFT_REASONS))
-    return {"capture": folder.name, "frames": n, "registrable_per_frame": per_frame,
+    return {"capture": folder.name, "frames": len(per_frame), "registrable_per_frame": per_frame,
             "frames_with_registrable": sum(1 for v in per_frame if v)}
 
 
@@ -755,8 +767,8 @@ def operate(data: Path, out: Path, *, measurements: Path | None = None, config: 
     data, out = Path(data), Path(out)
     out.mkdir(parents=True, exist_ok=True)
     mark = out / EVAL_MARK
-    if eval_read and mark.exists():
-        raise SystemExit(f"{mark}: the eval captures were read once already")
+    if mark.exists():
+        raise SystemExit(f"{mark}: the eval captures were read once already into this folder")
     caps = _capture_dirs(data)
     spec = build(yaml.safe_load((measurements or model.DEFAULT_MEASUREMENTS).read_text()))
     cfg = load_recognition_config(config or REPO / "config/real/recognition_bundled.yaml")
@@ -787,62 +799,97 @@ def operate(data: Path, out: Path, *, measurements: Path | None = None, config: 
 
 def _err_in_truth_frame(face, truth: dict) -> dict:
     """A face (x, y, yaw rad) against the taped truth (front centre, yaw deg) on design 1.1's axes: along the
-    truth's insertion and across it, and the yaw."""
+    truth's insertion and across it, and the insertion direction's error wrapped over 360 deg (a face read the wrong
+    way round is 180 deg off, not 0)."""
     ty = math.radians(float(truth["yaw_deg"]))
     dx, dy = float(face[0]) - float(truth["x_m"]), float(face[1]) - float(truth["y_m"])
     along = math.cos(ty) * dx + math.sin(ty) * dy
     lateral = -math.sin(ty) * dx + math.cos(ty) * dy
-    return {"lateral_m": round(lateral, 6), "along_m": round(along, 6),
-            "yaw_deg": round(_yaw_err_deg(math.degrees(float(face[2])), float(truth["yaw_deg"])), 4)}
+    dyaw = abs((math.degrees(float(face[2])) - float(truth["yaw_deg"]) + 180.0) % 360.0 - 180.0)
+    return {"lateral_m": round(lateral, 6), "along_m": round(along, 6), "yaw_deg": round(dyaw, 4)}
 
 
-def score_operate(data: Path, result: dict) -> dict:
-    """The tool-only scoring (design 5-6) of an ``operate.json``: here, and only here, the truths are read."""
+C_WARNINGS = ("c_unconfirmed", "c_low_votes", "c_spread_wide", "frames_short")  # design 5's vote / spread rules
+
+
+def expected_cells(cells_file: Path | None, width: int) -> tuple[set, set]:
+    """(pair ids, single capture names) the cell list asks for at this width -- design 6 counts every one."""
+    import yaml
+
+    from tools.capture_d435i_noise import load_cell_list
+
+    cells, _ = load_cell_list(yaml.safe_load((cells_file or REPO / "config/real/bundled_pallet_capture_cells.yaml")
+                                             .read_text()))
+    pairs = {c["pair_id"] for c in cells if c.get("pair_id") is not None}
+    singles = {f"{c['label']}_{width}" for c in cells if c.get("pair_id") is None}
+    return pairs, singles
+
+
+def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, width: int = 848) -> dict:
+    """The tool-only scoring (design 5-6) of an ``operate.json``: here, and only here, the truths are read. A row
+    passes only as the live path would take it -- a registrable B cluster, a C result inside the range, unblocked and
+    without the vote / spread warnings -- and the criteria count every pair and single of the cell list."""
     from forklift_core.perception import bundled_decision as bd
 
     caps = _capture_dirs(data)
     if result.get("data") is not None and Path(result["data"]).resolve() != Path(data).resolve():
         print(f"warning: operate.json was made from {result['data']}, scored against {data}")
-    rows, worst = [], {"lateral_m": 0.0, "along_m": 0.0, "yaw_deg": 0.0}
+    want_pairs, want_singles = expected_cells(cells_file, width)
+    rows, errors = [], []
     for p in result["pairs"]:
         row = {"pair": p["pair"], "b_status": p.get("b", {}).get("status"), "skipped": p.get("skipped")}
+        rows.append(row)
         if "b" not in p:
-            rows.append(row)
             continue
         b_truth = caps[p["b_capture"]]["setup"].get("truth")
         c_truth = caps[p["c_capture"]]["setup"].get("truth")
+        clusters = p["b"]["clusters"]
         covering = []
-        for i, cl in enumerate(p["b"]["clusters"]):
-            if b_truth is None:
-                continue
+        if b_truth is not None:
             tface = (float(b_truth["x_m"]), float(b_truth["y_m"]), math.radians(float(b_truth["yaw_deg"])))
-            box = bd.Range(*cl["face"], *result["c_search_half"])
-            if bd._face_check(tface, box) is None:  # noqa: SLF001
-                covering.append(i)
-        row.update(b_clusters=len(p["b"]["clusters"]), b_covering=covering,
-                   b_false=len(p["b"]["clusters"]) - len(covering) if b_truth is not None else None)
-        branch = next((c for c in p["c"] if c["b_cluster"] in covering), None)
-        row["c_status"] = None if branch is None else branch["status"]
-        if branch is not None and branch["status"] == "c_result" and c_truth is not None:
-            err = _err_in_truth_frame(branch["face_c"], c_truth)
-            row["c_error"] = err
-            for k in worst:
-                worst[k] = max(worst[k], abs(err[k]))
-        rows.append(row)
+            covering = [i for i, cl in enumerate(clusters)
+                        if bd._face_check(tface, bd.Range(*cl["face"], *result["c_search_half"])) is None]  # noqa: SLF001
+        row.update(b_clusters=len(clusters), b_covering=covering,
+                   b_covering_registrable=[i for i in covering if clusters[i]["registrable"]],
+                   b_false=None if b_truth is None else sum(1 for i, cl in enumerate(clusters)
+                                                            if i not in covering and cl["registrable"]))
+        branches = [c for c in p["c"] if c["b_cluster"] in row["b_covering_registrable"]]
+        row["c"] = []
+        for br in branches:
+            why = [w for w in (br["status"] if br["status"] != "c_result" else None,
+                               br.get("range_check"), "opening_blocked" if br.get("blocked") else None) if w]
+            why += [f for f in br["flags"] if f in C_WARNINGS]
+            got = {"b_cluster": br["b_cluster"], "status": br["status"], "refused": why}
+            if br["status"] == "c_result" and c_truth is not None:
+                got["error"] = _err_in_truth_frame(br["face_c"], c_truth)
+                if not why:
+                    errors.append(got["error"])
+            row["c"].append(got)
+        row["ok_b"] = (row["b_status"] in ("candidate", "several") and 1 <= len(clusters) <= 2
+                       and bool(row["b_covering_registrable"]) and row["b_false"] == 0)
+        row["ok_c"] = bool(row["c"]) and all(not g["refused"] and "error" in g for g in row["c"])
     singles = [{"capture": s["capture"], "frames_with_registrable": s["frames_with_registrable"],
                 "frames": s["frames"]} for s in result["singles"]]
-    n = sum(1 for r in rows if "c_error" in r)
-    c_ok = (n == len(rows) and n > 0 and all(r["c_status"] == "c_result" for r in rows))
-    block = {"lateral_m": round(worst["lateral_m"] + TAPE_POS_M, 6), "along_m": round(worst["along_m"] + TAPE_POS_M, 6),
-             "yaw_rad": round(math.radians(worst["yaw_deg"] + TAPE_YAW_DEG), 6), "n_cells": n,
-             "cells_hash": result.get("captures_sha256")}
-    return {"pairs": rows, "singles": singles, "c_max": worst,
-            "criteria": {"negatives_zero": all(s["frames_with_registrable"] == 0 for s in singles),
-                         "b_every_pair": all(r.get("b_covering") for r in rows) and bool(rows),
-                         "c_every_pair": c_ok,
-                         "c_within": c_ok and all(worst[k] <= C_LIMITS[k] for k in C_LIMITS)},
+    seen_pairs = {r["pair"] for r in rows}
+    seen_singles = {s["capture"] for s in singles}
+    missing = sorted(want_pairs - seen_pairs) + sorted(want_singles - seen_singles)
+    worst = {k: max((abs(e[k]) for e in errors), default=None) for k in ("lateral_m", "along_m", "yaw_deg")}
+    by_pair = {r["pair"]: r for r in rows}
+    c_every = not missing and all(by_pair[p].get("ok_c") for p in want_pairs)
+    criteria = {"complete": not missing,
+                "negatives_zero": not missing and all(s["frames_with_registrable"] == 0 for s in singles
+                                                      if s["capture"] in want_singles),
+                "b_every_pair": not missing and all(by_pair[p].get("ok_b") for p in want_pairs),
+                "c_every_pair": c_every,
+                "c_within": c_every and all(worst[k] is not None and worst[k] <= C_LIMITS[k] for k in C_LIMITS)}
+    block = None
+    if c_every:
+        block = {"lateral_m": round(worst["lateral_m"] + TAPE_POS_M, 6),
+                 "along_m": round(worst["along_m"] + TAPE_POS_M, 6),
+                 "yaw_rad": round(math.radians(worst["yaw_deg"] + TAPE_YAW_DEG), 6), "n_cells": len(errors),
+                 "cells_hash": result.get("captures_sha256")}
+    return {"pairs": rows, "singles": singles, "missing": missing, "c_max": worst, "criteria": criteria,
             "recognition_c_candidate": block}
-
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -880,6 +927,8 @@ def main(argv: list[str] | None = None) -> int:
     so.add_argument("data", type=Path)
     so.add_argument("--operate", type=Path, required=True)
     so.add_argument("--json", type=Path)
+    so.add_argument("--cells", type=Path, default=None, help="default config/real/bundled_pallet_capture_cells.yaml")
+    so.add_argument("--width", type=int, default=848, help="the profile scored (row 0: 848x480)")
     a = ap.parse_args(argv)
     if str(REPO) not in sys.path:  # run as a script: ``tools`` is the repository's folder, not an installed package
         sys.path.insert(0, str(REPO))
@@ -902,10 +951,12 @@ def main(argv: list[str] | None = None) -> int:
                   f"{s['frames']}")
         return 0
     if a.cmd == "score-operate":
-        rep = score_operate(a.data, json.loads(a.operate.read_text()))
+        rep = score_operate(a.data, json.loads(a.operate.read_text()), cells_file=a.cells, width=a.width)
         for r in rep["pairs"]:
             print(f"pair {r['pair']:<10} B {r.get('b_status')} covering {r.get('b_covering')} false {r.get('b_false')}"
-                  f"  C {r.get('c_status')} {r.get('c_error', '')}")
+                  f"  C {[(g['status'], g['refused'], g.get('error')) for g in r.get('c', [])]}")
+        if rep["missing"]:
+            print(f"missing from the cell list: {rep['missing']}")
         print(f"criteria {rep['criteria']}  recognition_c candidate {rep['recognition_c_candidate']}")
         if a.json:
             a.json.write_text(json.dumps(rep, indent=1) + "\n")

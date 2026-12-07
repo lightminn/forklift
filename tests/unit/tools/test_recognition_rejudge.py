@@ -1,5 +1,6 @@
 import json
 import lzma
+import math
 import os
 from pathlib import Path
 
@@ -447,7 +448,7 @@ def _pair_capture(root, name, *, n, pair, truth, rng=None):
     rows = []
     for i in range(n):
         Image.fromarray(np.full((48, 64), 1000, np.uint16)).save(cap / f"z16_{i:06d}.png")
-        rows.append({"file": f"z16_{i:06d}.png"})
+        rows.append({"file": f"z16_{i:06d}.png", "number": 100 + i})
     setup = {"label": name.rsplit("_", 1)[0], "distance_m": 1.5, "surface": "pallet_front", "mount": LEVEL,
              "pair": pair}
     if rng is not None:
@@ -467,7 +468,11 @@ def _fake_reads(monkeypatch, faces):
     """scene_input -> the capture label; read_frame -> one confirmed read at ``faces[label]`` (x, y, yaw) per frame."""
     from forklift_core.perception import bundled_decision as bd
 
-    monkeypatch.setattr(R, "scene_input", lambda meta, z16: (meta["setup"]["label"], None))
+    def scene(meta, z16):
+        assert "truth" not in meta["setup"] and "roi" not in meta["setup"]  # without_truth ran first
+        return meta["setup"]["label"], None
+
+    monkeypatch.setattr(R, "scene_input", scene)
 
     def read(scene, spec, *, stage, params=None, b_openings_through=None):
         f = faces.get(scene)
@@ -508,13 +513,33 @@ def test_operate_reads_no_truth_and_plays_b_then_c_through_the_taped_relative_po
     res_b = R.operate(tmp_path / "b", tmp_path / "out_b")
     strip = {"data", "captures_sha256"}
     assert {k: v for k, v in res.items() if k not in strip} == {k: v for k, v in res_b.items() if k not in strip}
-    good = R.score_operate(tmp_path / "a", res)
-    assert good["pairs"][0]["b_covering"] == [0] and good["pairs"][0]["c_error"] == pytest.approx(
+    cells = tmp_path / "cells.yaml"
+    cells.write_text(json.dumps({"recognition_range": {"centre": "lens_forward", "half_width_m": 0.15,
+                                                       "half_yaw_deg": 15.0, "b_distances_m": [1.5]},
+                                 "cells": [{"label": "toy_1p50m_front_B", "distance_m": 1.5, "surface": "pallet_front",
+                                            "pair_id": "f", "role": "B"},
+                                           {"label": "toy_0p80m_front_C", "distance_m": 0.8, "surface": "pallet_front",
+                                            "pair_id": "f", "role": "C"}]}))
+    good = R.score_operate(tmp_path / "a", res, cells_file=cells, width=640)
+    row = good["pairs"][0]
+    assert row["b_covering"] == [0] and row["c"][0]["error"] == pytest.approx(
         {"lateral_m": 0.004, "along_m": 0.002, "yaw_deg": 0.0}, abs=1e-6)
-    assert good["criteria"]["c_every_pair"] and good["criteria"]["c_within"]
+    assert good["criteria"]["c_every_pair"] and good["criteria"]["c_within"] and good["criteria"]["complete"]
     assert good["recognition_c_candidate"]["lateral_m"] == pytest.approx(0.009)
-    bad = R.score_operate(tmp_path / "b", res_b)
+    bad = R.score_operate(tmp_path / "b", res_b, cells_file=cells, width=640)
     assert bad["pairs"][0]["b_covering"] == [] and not bad["criteria"]["b_every_pair"]
+    assert bad["recognition_c_candidate"] is None
+    # the shipped 13-cell list: one pair scored is not the row (Codex operate round 1 P2-2)
+    part = R.score_operate(tmp_path / "a", res)
+    assert not part["criteria"]["complete"] and not part["criteria"]["c_every_pair"] and part["missing"]
+    # a C the live path refuses (blocked, outside the range, a vote warning) does not pass the score
+    for patch in ({"blocked": 1}, {"range_check": "outside_recognition_range"}, {"flags": ["c_low_votes"]}):
+        worse = json.loads(json.dumps(res))
+        worse["pairs"][0]["c"][0].update(patch)
+        got = R.score_operate(tmp_path / "a", worse, cells_file=cells, width=640)
+        assert not got["criteria"]["c_every_pair"] and got["recognition_c_candidate"] is None
+    # a face read the wrong way round is 180 deg off, not 0
+    assert R._err_in_truth_frame((0.8, 0.0, math.pi), {"x_m": 0.8, "y_m": 0.0, "yaw_deg": 0.0})["yaw_deg"] == 180.0  # noqa: SLF001
 
 
 def test_operate_without_the_relative_pose_skips_c_and_a_single_counts_registrable_reads(tmp_path, monkeypatch):
@@ -535,5 +560,13 @@ def test_the_eval_band_is_read_once(tmp_path, monkeypatch):
     _fake_reads(monkeypatch, {})
     _pair_set(tmp_path / "e", b_truth=None, c_truth=None)
     R.operate(tmp_path / "e", tmp_path / "o", eval_read=True)
-    with pytest.raises(SystemExit, match="once"):
-        R.operate(tmp_path / "e", tmp_path / "o", eval_read=True)
+    for again in (True, False):  # the marked folder is never written again, --eval or not
+        with pytest.raises(SystemExit, match="once"):
+            R.operate(tmp_path / "e", tmp_path / "o", eval_read=again)
+
+
+def test_the_window_is_the_first_run_of_consecutive_frame_numbers():
+    rows = [{"file": f"z{i}", "number": n} for i, n in enumerate([1, 2, 4, 5, 6, 6, 7, 8, 9])]
+    assert [r["number"] for r in R.consecutive_window(rows, 3)] == [4, 5, 6]
+    assert [r["number"] for r in R.consecutive_window(rows, 4)] == [6, 7, 8, 9]
+    assert R.consecutive_window(rows, 5) == []
