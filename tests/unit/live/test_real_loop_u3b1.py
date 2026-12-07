@@ -72,13 +72,17 @@ def test_the_adoption_check_uses_the_approved_placement_not_the_plan():
     from forklift_core.live.real_assembly import RealRequireFailed
 
     prep = SimpleNamespace(cfg=SimpleNamespace(start_rear=(0.0, 0.0, 0.0), check_pallet_pose=(3.0, 0.0, 0.0)),
-                           geometry=SimpleNamespace(inserted_offset_m=1.0))
+                           geometry=SimpleNamespace(inserted_offset_m=1.0, alignment_straight_m=0.8))
     started = rr._case_a_started(prep)  # noqa: SLF001
     started(0.0, {}, SimpleNamespace(approach=_stage([(0.0, 0.0), (1.0, 0.0)]),
                                      insert=_stage([(1.0, 0.0), (2.0, 0.0)])), None)
-    with pytest.raises(RealRequireFailed, match="case_a:insert_outside_corridor"):
+    # refusal bundle 2 (plan 1.3 #7): past the insert end is a warning now (test_real_loop_bundle2); a structural
+    # refusal still raises
+    started(0.0, {}, SimpleNamespace(approach=_stage([(0.0, 0.0), (1.0, 0.0)]),
+                                     insert=_stage([(1.0, 0.0), (2.5, 0.0)])), None)
+    with pytest.raises(RealRequireFailed, match="case_a:insert_reverse"):
         started(0.0, {}, SimpleNamespace(approach=_stage([(0.0, 0.0), (1.0, 0.0)]),
-                                         insert=_stage([(1.0, 0.0), (2.5, 0.0)])), None)
+                                         insert=_stage([(1.0, 0.0), (1.5, 0.0), (1.4, 0.0)], [1, 1, -1])), None)
     prep.cfg.check_pallet_pose = None
     with pytest.raises(RealRequireFailed, match="placement_unset"):
         started(0.0, {}, None, None)
@@ -105,19 +109,8 @@ def submit(r, pose=PALLET):
     return reply
 
 
-def test_a_pallet_off_the_approved_placement_is_refused_at_the_submit():
-    r = rig()
-    reply = submit(r, (PALLET[0] + 0.11, PALLET[1], PALLET[2]))
-    assert reply["t"] == "reject" and reply["reason"] == "case_a:placement", reply
-
-
-def test_the_start_is_checked_whatever_the_start_pose_bypass():
-    r = rig()
-    ask(r, "check_bypass", check="start_pose", on=True)
-    r.tick(2)
-    r.loop.start_rear = (r.loop.start_rear[0] - 0.2, r.loop.start_rear[1], r.loop.start_rear[2])  # truck 0.2 m off
-    reply = submit(r)
-    assert reply["t"] == "reject" and reply["reason"] == "case_a:not_at_start", reply
+# refusal bundle 2: a pallet off the approved placement and a start residual are accepted with their warnings
+# (test_real_loop_bundle2.py)
 
 
 def test_too_little_run_time_refuses_the_submit():
@@ -278,31 +271,7 @@ def test_a_zero_frame_that_never_went_out_does_not_count_as_a_stop():
     assert any(d.left_wheel_rad_s or d.right_wheel_rad_s for d in r.loop_drives(since))
 
 
-def _pending_run(drift_m: float):
-    r = rig()
-    r.loop.run_deadline_ns = r.now + int(1000 * 1e9)
-    ask(r, "check_bypass", check="start_pose", on=True)
-    r.tick(2)
-    reply = submit(r)
-    assert reply["t"] == "ack", reply
-    assert r.core.commands.status in ("accepted", "preparing")  # the plan not ready yet: the drift lands in the wait
-    r.loop.start_rear = (r.loop.start_rear[0] - drift_m, r.loop.start_rear[1], r.loop.start_rear[2])
-    permits = []
-    for _ in range(600):
-        r.tick()
-        permits.append(r.permit.state)
-    return r, set(permits)
-
-
-def test_a_start_left_while_the_plan_is_pending_writes_no_arm():
-    """Plan 5 / 6.1 verification table (Codex U3e-1 round 2 P2-4, impl round 1): the submit accepted at the start, the
-    truck's start then 0.2 m off while the plan is pending -- with the start_pose bypass on -- ends the mission
-    not_at_start and never arms; the same run without the drift arms and drives (so the refusal is the drift's)."""
-    r, permits = _pending_run(0.2)
-    assert permits <= {"OFF"}, sorted(permits)
-    assert r.core.commands.end_reason == "not_at_start", r.core.commands.end_reason
-    _r, control = _pending_run(0.0)
-    assert {"ARMING", "DRIVING"} <= control, sorted(control)
+# the tape drift while the plan is pending: test_real_loop_bundle2.py (refusal bundle 2)
 
 
 def test_the_full_transport_budget_adds_the_carry_and_return_legs_the_lowering_and_three_answers():
