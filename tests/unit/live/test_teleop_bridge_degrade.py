@@ -79,11 +79,10 @@ def stops(r):
 
 
 # --- the kff the host assumes is the board's ---------------------------------------------------------------------
-def test_the_hosts_kff_is_the_boards_expression():
+def test_the_hosts_kff_is_the_boards_header_value():
     src = (REPO / "firmware" / "boards" / "weact_h743" / "src" / "board_config.c").read_text()
-    m = re.search(r"\.kff = 1\.0f / \(FW_MAX_WHEEL_RAD_S \* ([0-9.]+)f\)", src)
-    assert m and float(m.group(1)) == rt.KFF_HEADROOM
-    assert KFF == pytest.approx(1.0 / (VEH.wheel_rate_limit_rad_s * rt.KFF_HEADROOM))
+    assert ".kff = FW_WHEEL_KFF_DUTY_PER_RAD_S," in src  # the header's wheel_feedforward
+    assert KFF == VEH.wheel_kff_duty_per_rad_s == 0.1
 
 
 # --- arming ------------------------------------------------------------------------------------------------------

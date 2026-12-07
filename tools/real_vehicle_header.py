@@ -99,6 +99,9 @@ def render_header(cfg: RealVehicleConfig, repo_root: Path = REPO_ROOT) -> str:
         lines.append(f"/* {side}: host {value!r} counts/wheel rev, rounded by {error * 1e6:.2f} ppm */")
         lines.append(f"#define FW_WHEEL_COUNTS_PER_REV_{tag} {rounded}u")
     lines.append(f"#define FW_MAX_WHEEL_RAD_S {_float(cfg.wheel_rate_limit_rad_s)}")
+    lines.append("/* The wheel PI's feed-forward, duty per wheel rad/s (wheel_feedforward; DEGRADE's open-loop duty is this x")
+    lines.append("   the wheel target, the host's duty cap reads the same value) */")
+    lines.append(f"#define FW_WHEEL_KFF_DUTY_PER_RAD_S {_float(cfg.wheel_kff_duty_per_rad_s)}")
     lines.append("/* The wheels' duty_sign (+1: a positive duty drives the truck forward), the host's polarity check reads the")
     lines.append("   same values (teleop degraded parts plan 2.2) */")
     for side, sign in zip(("L", "R"), cfg.wheel_duty_sign, strict=True):

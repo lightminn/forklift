@@ -34,10 +34,9 @@ STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
 _SPEED_BITS = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
                | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R
                | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_POLARITY_R)
-# teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward is
-# 1 / (max_wheel_rad_s x KFF_HEADROOM) duty per wheel rad/s (board_config.c; a test reads it there), the open-loop
-# duty a DEGRADE arming applies; the operator's duty cap (2.4) and its range
-KFF_HEADROOM = 1.25
+# teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward (vehicle.yaml
+# wheel_feedforward, the header's FW_WHEEL_KFF_DUTY_PER_RAD_S) is the open-loop duty per wheel rad/s a DEGRADE arming
+# applies; the operator's duty cap (2.4) and its range
 DUTY_CAP_DEFAULT = 0.30
 DUTY_CAP_RANGE = (0.05, 0.80)
 FRESHNESS_REASONS = ("no_state", "stale", "no_delay_bound")  # a DEGRADE session keeps stopping on these
@@ -59,8 +58,9 @@ def unjudgeable(reason: str) -> bool:
 
 
 def open_loop_kff(vehicle) -> float:
-    """The board's wheel feed-forward (duty per wheel rad/s) from the vehicle config's wheel rate limit."""
-    return 1.0 / (float(vehicle.wheel_rate_limit_rad_s) * KFF_HEADROOM)
+    """The board's wheel feed-forward (duty per wheel rad/s): vehicle.yaml's wheel_feedforward, the value the
+    firmware header carries."""
+    return float(vehicle.wheel_kff_duty_per_rad_s)
 
 
 # --------------------------------------------------------------------------------------------- encoder speed (design 2)

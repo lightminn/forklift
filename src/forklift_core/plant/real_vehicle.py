@@ -34,8 +34,11 @@ CURVATURE_EDGE_TOL = 1e-9  # numerical noise at the reachable edge is normalised
 FLOAT32_EDGE_ULPS = 2  # float32 steps at each end -- an edge angle sent or read as an mcu-link f32
 _TOP = {"schema", "chassis_model", "wheel_counts", "wheel_radius", "steering_map", "wheel_rate_limit",
         "steering_control", "teleop_speed_limit", "encoder_jump_limit"}
-_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign"}  # lift: absent or null is the provisional section (lift
-# multi-turn plan 2.7); wheel_duty_sign: absent is (+1, +1) (teleop degraded parts plan 2.2)
+_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign", "wheel_feedforward"}  # lift: absent or null is the
+# provisional section (lift multi-turn plan 2.7); wheel_duty_sign: absent is (+1, +1) (teleop degraded parts plan 2.2);
+# wheel_feedforward: absent is the old derived kff, 1 / (wheel_rate_limit x KFF_HEADROOM) (lead 2026-12-07)
+KFF_HEADROOM = 1.25  # the old derivation's margin: what an absent wheel_feedforward still means
+KFF_MAX = 1.0  # duty per wheel rad/s: a full duty at 1 rad/s is far past any wheel this truck has
 FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
 _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad",
@@ -148,6 +151,21 @@ class RealVehicleConfig:
     # plan 2.2/2.8); in the calibration id only when it is not the old default (+1, +1), so ids made before it existed
     # stay what they were and a changed driving direction changes the id
     wheel_duty_sign: tuple[int, int] = (1, 1)
+    # the wheel PI's feed-forward, duty per wheel rad/s (vehicle.yaml wheel_feedforward; lead 2026-12-07): the board's
+    # kff and DEGRADE's open-loop duty (kff x the wheel target). None: absent, the old 1 / (wheel_rate_limit x 1.25)
+    wheel_kff: float | None = None
+
+    @property
+    def wheel_kff_duty_per_rad_s(self) -> float:
+        if self.wheel_kff is not None:
+            return self.wheel_kff
+        return 1.0 / (self.wheel_rate_limit_rad_s * KFF_HEADROOM)
+
+    def _kff_in_id(self) -> bool:
+        """In the calibration id only when it differs from the old derived value: ids made before the field existed
+        stay what they were, and a changed feed-forward (the board's output) changes the id."""
+        derived = 1.0 / (self.wheel_rate_limit_rad_s * KFF_HEADROOM)
+        return self.wheel_kff is not None and not math.isclose(self.wheel_kff, derived, rel_tol=1e-12, abs_tol=0.0)
 
     @property
     def command_curvature_range(self) -> tuple[float, float]:
@@ -178,6 +196,7 @@ class RealVehicleConfig:
                          "curvatures_inv_m": list(self.steering.curvatures_inv_m)},
             "lift": self.lift.section,
             **({} if self.wheel_duty_sign == (1, 1) else {"wheel_duty_sign": list(self.wheel_duty_sign)}),
+            **({"wheel_kff_duty_per_rad_s": self.wheel_kff} if self._kff_in_id() else {}),
         }
 
 
@@ -280,12 +299,21 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
                 raise ValueError(f"wheel_duty_sign.{side} must be 1 or -1")
         duty_sign = (int(ds["left"]), int(ds["right"]))
         prov["wheel_duty_sign"] = _provenance(ds, "wheel_duty_sign")
+    kff = None
+    if "wheel_feedforward" in data:
+        ff = data["wheel_feedforward"]
+        if not isinstance(ff, dict) or set(ff) != {"duty_per_rad_s", "provenance"}:
+            raise ValueError("wheel_feedforward must hold duty_per_rad_s and provenance")
+        kff = _positive(ff["duty_per_rad_s"], "wheel_feedforward.duty_per_rad_s")
+        if kff > KFF_MAX:
+            raise ValueError(f"wheel_feedforward.duty_per_rad_s must be at most {KFF_MAX}")
+        prov["wheel_feedforward"] = _provenance(ff, "wheel_feedforward")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
-                                jump, lift, duty_sign)
+                                jump, lift, duty_sign, kff)
     if partial.enc_gap_max_us < 2000:
         raise ValueError("encoder_jump_limit.rad_s: the read-gap limit it gives is under 2 ms")
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
-                             _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign)
+                             _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign, kff)
 
 
 def chassis_path_from(path: str | Path, data) -> Path:

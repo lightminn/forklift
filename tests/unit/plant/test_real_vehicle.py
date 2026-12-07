@@ -526,3 +526,38 @@ def test_wheel_duty_sign_is_one_source_for_firmware_and_host(cfg):
 def test_wheel_duty_sign_must_be_plus_or_minus_one_with_provenance(bad):
     with pytest.raises(ValueError):
         real_vehicle_from_mapping(mapping(wheel_duty_sign=bad), CHASSIS)
+
+
+def test_wheel_feedforward_is_its_own_value_apart_from_the_rate_limit(cfg):
+    """kff (lead 2026-12-07): the wheel feed-forward (duty per wheel rad/s) is its own vehicle.yaml value, no longer
+    1 / (wheel_rate_limit x 1.25). Absent is that old derived value and leaves the calibration id as it was; the same
+    value given leaves it too; another value enters the id (the board's output changes)."""
+    assert cfg.wheel_kff_duty_per_rad_s == pytest.approx(1.0 / (8.0 * 1.25))
+    same = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "provenance": PROV}), CHASSIS)
+    assert same.wheel_kff_duty_per_rad_s == 0.1 and same.calibration_id == cfg.calibration_id
+    assert same.provenance["wheel_feedforward"] == PROV
+    other = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.06, "provenance": PROV}),
+                                      CHASSIS)
+    assert other.wheel_kff_duty_per_rad_s == 0.06 and other.calibration_id != cfg.calibration_id
+    faster_limit = mapping(wheel_feedforward={"duty_per_rad_s": 0.1, "provenance": PROV})
+    faster_limit["wheel_rate_limit"] = {"rad_s": 6.0, "provenance": PROV}
+    assert real_vehicle_from_mapping(faster_limit, CHASSIS).wheel_kff_duty_per_rad_s == 0.1  # no longer derived
+
+
+@pytest.mark.parametrize("bad", [
+    {"duty_per_rad_s": 0.0, "provenance": PROV},
+    {"duty_per_rad_s": -0.1, "provenance": PROV},
+    {"duty_per_rad_s": 1.5, "provenance": PROV},
+    {"duty_per_rad_s": float("nan"), "provenance": PROV},
+    {"duty_per_rad_s": 0.1},
+    {"duty_per_rad_s": 0.1, "provenance": PROV, "extra": 1},
+])
+def test_wheel_feedforward_must_be_a_duty_per_rad_s_with_provenance(bad):
+    with pytest.raises(ValueError):
+        real_vehicle_from_mapping(mapping(wheel_feedforward=bad), CHASSIS)
+
+
+def test_the_repo_vehicle_keeps_kff_0_1_as_an_unmeasured_assumption():
+    v = load_real_vehicle(VEHICLE_YAML)
+    assert v.wheel_kff_duty_per_rad_s == 0.1
+    assert v.provenance["wheel_feedforward"]["measured"] is False
