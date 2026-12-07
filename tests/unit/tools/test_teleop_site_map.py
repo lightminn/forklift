@@ -48,6 +48,10 @@ def _bundle(folder: Path, data=None, origin=(-1.0, -2.0, 0.0), res=0.05) -> str:
     (folder / "grid.npz").write_bytes(buf.getvalue())
     (folder / "map.posegraph").write_bytes(b"graph")
     (folder / "map.data").write_bytes(b"data")
+    return _rehash(folder)
+
+
+def _rehash(folder: Path) -> str:
     hashes = {n: hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in slam_map.BUNDLE_FILES}
     map_id = slam_map.map_id_of(hashes)
     (folder / "manifest.json").write_text(json.dumps({"format": slam_map.FORMAT, "files": hashes, "map_id": map_id}))
@@ -180,6 +184,22 @@ def test_the_grid_arrays_are_checked_from_their_headers_and_the_extent_must_be_d
     _bundle(tmp_path / "r", res=50.0)
     with pytest.raises(sm.SiteMapRefused, match="extent"):
         sm.load_check(tmp_path / "r", START)
+    # Codex impl r2 P2-1: a "data" member beside "data.npy" is never what is loaded
+    _bundle(tmp_path / "x")
+    import zipfile
+
+    with zipfile.ZipFile(tmp_path / "x" / "grid.npz", "a") as z:
+        buf = io.BytesIO()
+        np.lib.format.write_array(buf, np.zeros((4, 5), np.float64))
+        z.writestr("data", buf.getvalue())
+    _rehash(tmp_path / "x")
+    _map_id, data, _origin, _res = sm.read_bundle(tmp_path / "x")
+    assert data.dtype == np.int8 and np.array_equal(data, _grid())
+    # Codex impl r2 P2-2: the manifest has its own cap, far below the bundle's
+    _bundle(tmp_path / "m")
+    (tmp_path / "m" / "manifest.json").write_bytes(b" " * (sm.MANIFEST_CAP + 1))
+    with pytest.raises(sm.SiteMapRefused, match="bundle_too_large"):
+        sm.read_bundle(tmp_path / "m")
     big = tmp_path / "grown.bin"
     big.write_bytes(b"x" * 11)
     with pytest.raises(sm.SiteMapRefused, match="bundle_too_large"):

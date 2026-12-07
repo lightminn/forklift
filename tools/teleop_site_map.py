@@ -31,6 +31,7 @@ import numpy as np
 
 CELL_CAP = 4_000_000  # the grid's cells (2000 x 2000 at 5 cm is 100 x 100 m)
 BYTES_CAP = 64 << 20  # the bundle's files together
+MANIFEST_CAP = 1 << 20
 EXTENT_M = 1000.0  # the origin's distance and the map's side, metres (a site is tens of metres)
 RES_RANGE_M = (0.005, 1.0)
 LABEL_SITE = "현장 지도"
@@ -167,7 +168,8 @@ def read_bundle(folder, expected_map_id: str | None = None) -> tuple:
     raw, budget = {}, BYTES_CAP
     try:
         for n in names:
-            raw[n] = _read_capped(folder / n, budget)
+            # the manifest is parsed holding the GIL: its own small cap keeps the parse short (Codex impl r2 P2-2)
+            raw[n] = _read_capped(folder / n, min(budget, MANIFEST_CAP) if n == "manifest.json" else budget)
             budget -= len(raw[n])
         manifest = json.loads(raw["manifest.json"].decode("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as err:
@@ -184,11 +186,17 @@ def read_bundle(folder, expected_map_id: str | None = None) -> tuple:
         raise SiteMapRefused("map_id")
     shape = _npz_check(raw["grid.npz"])
     try:
-        with np.load(io.BytesIO(raw["grid.npz"])) as z:
-            data = np.asarray(z["data"], np.int8)
-            origin = tuple(float(v) for v in z["origin"])
-            res = float(z["resolution_m"])
-    except (OSError, ValueError, KeyError, TypeError) as err:
+        # exactly the members checked above, by their full names (np.load's z["data"] would prefer a "data" member
+        # beside "data.npy"; Codex impl r2 P2-1)
+        with zipfile.ZipFile(io.BytesIO(raw["grid.npz"])) as z:
+            def member(name):
+                with z.open(name) as f:
+                    return np.lib.format.read_array(f, allow_pickle=False)
+
+            data = np.asarray(member("data.npy"), np.int8)
+            origin = tuple(float(v) for v in member("origin.npy"))
+            res = float(np.asarray(member("resolution_m.npy")).reshape(-1)[0])
+    except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile) as err:
         raise SiteMapRefused(f"grid_unreadable:{type(err).__name__}") from err
     if (data.ndim != 2 or data.shape != shape or len(origin) != 3 or not all(map(math.isfinite, origin))
             or not (math.isfinite(res) and res > 0)):
