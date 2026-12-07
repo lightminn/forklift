@@ -981,7 +981,8 @@ def start_camera(bridge, store, record, *, opener=None):
     """Teleop console (b): the D435i colour picture, opened once before the console starts (tools/teleop_camera
     open_camera: its own thread, a deadline). Opened: the display attached and its worker started, a record row; not
     opened: the console starts without it, a note for the session and a record row -- the drive is the same either
-    way. Returns the ``OpenedCamera`` or None."""
+    way. Returns (``OpenedCamera`` or None, the close the session's cleanup calls after the DISARM or None) -- past
+    the open's deadline the camera may still be opening, and what it opens is closed then too."""
     import teleop_camera
 
     if opener is None:
@@ -1000,21 +1001,21 @@ def start_camera(bridge, store, record, *, opener=None):
         camera = opener()
     except teleop_camera.CameraUnavailable as why:
         off(why)
-        return None
+        return None, None if why.late is None else why.late.close
     try:
         camera.display.start()
     except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
         camera.display.stop()
         teleop_camera.close_quietly(camera.hold)
         off(f"{type(exc).__name__}: {exc}")
-        return None
+        return None, None
     bridge.attach_display(camera.display)
     if camera.model is None:
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
     if record is not None:
         record.put_row({"t": "camera", "on": True, "width": camera.width, "model": camera.model,
                         "model_why": camera.model_why, "host_ns": time.monotonic_ns()})
-    return camera
+    return camera, camera.hold.close
 
 
 def rotation_idle(bridge) -> bool:
@@ -1225,7 +1226,7 @@ def _main(argv, stop_asked: dict) -> int:
             return 2
     # from the record's creation on, every exit path closes it (Codex code review P2-3: a failed start left the writer
     # and the sink open)
-    bridge = server = scan_sock = camera = None
+    bridge = server = scan_sock = camera = camera_close = None
     started = False
     out: dict = {}
     code = 0
@@ -1341,7 +1342,7 @@ def _main(argv, stop_asked: dict) -> int:
             bridge.attach_media(media)
             media.start()  # its own thread: never the 20 ms tick
         if args.camera == "auto" and synthetic is None:
-            camera = start_camera(bridge, store, record)
+            camera, camera_close = start_camera(bridge, store, record)
         server = LiveServer(bridge.channels, store,
                             welcome(bridge.epoch, scan=scan_permit is not None,
                                     camera=None if camera is None else {"width": camera.width,
@@ -1409,8 +1410,8 @@ def _main(argv, stop_asked: dict) -> int:
                 run_all(*[d.stop for d in bridge.displays])
 
         def close_camera():
-            if camera is not None:
-                camera.hold.close()  # after its display stopped; a close that raises keeps the lock (process end)
+            if camera_close is not None:
+                camera_close()  # after its display stopped; a close that raises keeps the lock (process end)
 
         def stop_server():
             if started:

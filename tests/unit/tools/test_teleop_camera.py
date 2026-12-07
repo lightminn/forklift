@@ -215,19 +215,57 @@ def test_a_failed_start_closes_what_it_opened_and_gives_the_reason():
         tc.open_camera(MediaStore(), epoch=1, hold_factory=lambda: (_ for _ in ()).throw(type("CameraBusy", (Exception,), {})("x")))
 
 
-def test_past_the_deadline_the_start_goes_on_and_the_late_open_is_closed_by_its_thread():
-    """Codex plan review P2: a stalled camera start never holds up the console (and so the control cycle)."""
+def test_past_the_deadline_the_start_goes_on_and_a_started_late_open_waits_for_the_session_cleanup():
+    """Codex plan review P2: a stalled camera start never holds up the console; Codex impl r2 P2: the late thread
+    never stops the camera itself while the truck may drive -- the session's cleanup does, after the DISARM."""
     gate = threading.Event()
     hold = _Hold(start_wait=gate)
+    hold.started = True
     import pytest
     import time
 
     t0 = time.monotonic()
-    with pytest.raises(tc.CameraUnavailable, match="open_timeout"):
+    with pytest.raises(tc.CameraUnavailable, match="open_timeout") as e:
         tc.open_camera(MediaStore(), epoch=1, hold_factory=lambda: hold, deadline_s=0.1)
     assert time.monotonic() - t0 < 1.0 and not hold.closed.is_set()
-    gate.set()  # the SDK comes back late: nothing uses it, its own thread closes it
-    assert hold.closed.wait(2.0)
+    gate.set()  # the SDK comes back late
+    end = time.monotonic() + 2.0
+    while e.value.late.hold is None and time.monotonic() < end:
+        time.sleep(0.01)
+    assert e.value.late.hold is hold and not hold.closed.is_set()
+    e.value.late.close()
+    assert hold.closed.is_set()
+
+
+def test_past_the_deadline_a_hold_not_yet_started_is_let_go_and_never_started():
+    gate = threading.Event()
+    hold = _Hold()
+    hold.started = False
+    import pytest
+
+    def slow_factory():
+        gate.wait(5.0)
+        return hold
+
+    with pytest.raises(tc.CameraUnavailable, match="open_timeout") as e:
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=slow_factory, deadline_s=0.1)
+    gate.set()
+    assert hold.closed.wait(2.0) and hold.order == [] and e.value.late.hold is None
+
+
+def test_no_thread_to_open_in_is_a_reason_not_a_crash(monkeypatch):
+    import pytest
+
+    class NoThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(tc.threading, "Thread", NoThread)
+    with pytest.raises(tc.CameraUnavailable, match="RuntimeError: can't start new thread"):
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=_Hold)
 
 
 # ---------------------------------------------------------------- camera_model

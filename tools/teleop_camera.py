@@ -137,7 +137,33 @@ CONFIG = Path(__file__).resolve().parents[1] / "config" / "real"
 
 
 class CameraUnavailable(Exception):
-    """The console starts without the picture; the reason goes to the notes and the record."""
+    """The console starts without the picture; the reason goes to the notes and the record. ``late``: past the
+    deadline, what the opening thread may still open (``LateOpen``), closed at the session's end."""
+
+    def __init__(self, why: str, late=None) -> None:
+        super().__init__(why)
+        self.late = late
+
+
+class LateOpen:
+    """What an opening thread past its deadline opened. That thread never stops a started camera itself -- an SDK stop
+    while the truck drives could hold the interpreter lock across control cycles (Codex camera b r2 P2) -- it keeps it
+    here, and the session's cleanup closes it after the DISARM. A hold never started is let go by the thread (the
+    lock only, no SDK call)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.hold = None
+
+    def keep(self, hold) -> None:
+        with self._lock:
+            self.hold = hold
+
+    def close(self) -> None:
+        with self._lock:
+            hold, self.hold = self.hold, None
+        if hold is not None:
+            hold.close()
 
 
 @dataclasses.dataclass
@@ -152,17 +178,34 @@ class OpenedCamera:
 def open_camera(store, *, epoch: int, hold_factory, model_of=None,
                 deadline_s: float = OPEN_DEADLINE_S) -> OpenedCamera:
     """Lock and start the D435i owner with colour in a thread of its own, the display tapped onto its colour callback
-    before the start; wait ``deadline_s`` for it. Past the deadline the start goes on without the picture and that
-    thread, once it ends, closes what it opened itself. ``model_of(owner)`` -> camera_model; its failure leaves the
-    picture on without the overlay. Raises ``CameraUnavailable`` with the reason."""
+    before the start; wait ``deadline_s`` for it. Past the deadline the start goes on without the picture: that thread
+    makes no further SDK call after the one it is in (no start once abandoned), lets a hold never started go, and keeps
+    a started one in the error's ``late`` for the session's end. ``model_of(owner)`` -> camera_model; its failure
+    leaves the picture on without the overlay. Raises ``CameraUnavailable`` with the reason."""
     done = threading.Event()
     lock = threading.Lock()
     box: dict = {"abandoned": False}
+    late = LateOpen()
+
+    def abandoned() -> bool:
+        with lock:
+            return box["abandoned"]
+
+    def settle(hold) -> None:
+        if hold is None:
+            return
+        if getattr(hold, "started", False):
+            late.keep(hold)
+        else:
+            close_quietly(hold)
 
     def work() -> None:
         hold, out = None, None
         try:
             hold = hold_factory()
+            if abandoned():
+                settle(hold)
+                return
             owner = hold.owner
             display = CameraDisplay(store, epoch=epoch, loss_probe=owner.loss_probe)
             owner.color_tap = display.tap
@@ -178,22 +221,28 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None,
                     model_why = f"{type(exc).__name__}: {exc}"
             out = OpenedCamera(display, hold, int(intr["width"]), model, model_why)
         except BaseException as exc:  # noqa: BLE001 -- every failure is a reason; the console starts without it
+            if abandoned():
+                settle(hold)
+                return
             close_quietly(hold)
             out = exc if isinstance(exc, CameraUnavailable) else CameraUnavailable(f"{type(exc).__name__}: {exc}")
         with lock:
             if box["abandoned"]:
                 if isinstance(out, OpenedCamera):
-                    close_quietly(out.hold)
+                    late.keep(out.hold)
                 return
             box["out"] = out
             done.set()
 
-    threading.Thread(target=work, name="teleop-console-camera-open", daemon=True).start()
+    try:
+        threading.Thread(target=work, name="teleop-console-camera-open", daemon=True).start()
+    except Exception as exc:  # noqa: BLE001 -- no thread to open it in (Codex camera b r2 P2): without the picture
+        raise CameraUnavailable(f"{type(exc).__name__}: {exc}") from exc
     done.wait(deadline_s)
     with lock:
         if "out" not in box:
             box["abandoned"] = True
-            raise CameraUnavailable(f"open_timeout: {deadline_s:g} s")
+            raise CameraUnavailable(f"open_timeout: {deadline_s:g} s", late=late)
     out = box["out"]
     if isinstance(out, CameraUnavailable):
         raise out
