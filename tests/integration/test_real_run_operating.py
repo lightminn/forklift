@@ -51,6 +51,7 @@ sys.path.insert(0, str(REPO / "tests" / "unit" / "live"))
 import make_record as mr  # noqa: E402
 
 from forklift_core.live import real_preconditions as rp  # noqa: E402
+from forklift_core.live import recovery_record as rec  # noqa: E402
 from forklift_core.live import real_run as rr  # noqa: E402
 from forklift_core.live.real_site import REAL_ENCODER_MODEL  # noqa: E402
 from forklift_core.localization import slam_map as sm  # noqa: E402
@@ -221,7 +222,8 @@ class Site:
                 "--layer", str(c / "obstacle_layer_real.yaml"), "--budget", str(c / "obstacle_layer.yaml"),
                 "--lidar-config", str(c / "lidar.yaml"), "--imu-config", str(c / "imu.yaml"),
                 "--preconditions", str(self.record), "--duration-s", str(duration_s), "--out-dir", str(out_dir),
-                *extra]
+                # PR-c2 C6: these runs are S10's unless a mode flag is given (the full transport is the default)
+                *(() if {"--full-transport", "--stop-at-lift"} & set(extra) else ("--stop-at-lift",)), *extra]
 
 
 class ScanProducer(threading.Thread):
@@ -314,7 +316,8 @@ class Operating:
     """The model on the test's pty, the scan producer, the fake bridge and the run's child."""
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
-                 product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None):
+                 product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
+                 recovery_state=None):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.writes_log = tmp_path / "writes.jsonl"
@@ -336,10 +339,14 @@ class Operating:
                                                      slam_path or self.bridge.path, *extra_argv),
                                    "product": product, "serial": SERIAL,
                                    "writes_log": str(self.writes_log), "fake_owner": fake_owner,
+                                   "record_close_fails": record_close_fails,
+                                   "recovery_state": None if recovery_state is None else str(recovery_state),
                                    "fd": slave}))
         self.proc = subprocess.Popen([sys.executable, str(REPO / "tests/integration/real_operating_child.py"),
                                       str(cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                     env={**os.environ, "PYTHONPATH": str(REPO / "src")}, start_new_session=True,
+                                     env={**os.environ, "PYTHONPATH": str(REPO / "src"),
+                                          **({} if recovery_state is None else {"FORKLIFT_STATE_DIR": str(recovery_state)})},
+                                     start_new_session=True,
                                      pass_fds=(slave,))
         # the child holds the slave now; the test's own copy closed at once -- one open file description shared by
         # both, so the lock the child takes on it is released only when every copy is closed (the run's own release
@@ -553,14 +560,24 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
             r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
             assert r["t"] == "ack", r
             c.wait(lambda s: s["permit"]["state"] == "LATCHED", 60)
+            # PR-c2 "two results, in order" (Codex impl round 1 P2-10): the console still open over the end
+            run.bridge.closing()
+            code = run.finish(signal.SIGINT, timeout=60)
         finally:
             with contextlib.suppress(Exception):
                 c.close()
-            run.bridge.closing()
-            code = run.finish(signal.SIGINT, timeout=60)
+            if run.proc.poll() is None:
+                run.bridge.closing()
+                code = run.finish(signal.SIGINT, timeout=60)
         rows = run.rows()
         end = _events(rows, "end")[-1]
         assert code == 0, _explain(run)
+        # the console was shown the mission's result, then the session's final verdict -- the CLI's own exit
+        assert c.final is not None and c.final["exit"] == code and c.final["verdict"] == end["verdict"], c.final
+        kinds = [k for k, _ in c.seen]
+        assert kinds[-1] == "final" and kinds.count("final") == 1, kinds[-5:]
+        shown = [m for k, m in c.seen if k == "status" and m.get("end_reason") == "s10_lifted"]
+        assert shown, c.seen[-5:]  # the result reached the console before the final verdict
         assert end["closing"] == "confirmed" and end["record_incomplete"] is None, end
         assert [e["reason"] for e in end["results"]] == ["s10_lifted"], end
         perm = _events(rows, "permit")
@@ -573,6 +590,190 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
         assert grants and grants[0]["granted"] is True and grants[0]["boot"] == BOOT, grants
         assert run.bridge.error is None and run.bridge.digest is not None
         assert _motion_bytes(run.writes()) > 0
+
+
+# --- PR-c2: the operating full transport ends by itself (Codex PR-c2 impl round 3 P2-3) ----------------------------
+FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds a run that never completes
+
+
+# the lift's KTH at a non-zero raw angle at its zero (the firmware's zero offset moves with it): at raw 0 every frame
+# reads 0x0000 and the multi-turn count is never trusted, so row 4b's gate would have no usable STATE
+# The model ticks on this host's wall clock: a host stall longer than the lift counter's 3 ms gap (vehicle.yaml lift
+# gap_us) loses the multi-turn count and raises the epoch, which voids a row 4b approval bound to the epoch -- a
+# loaded test host, not the MCU's 1 kHz tick. The operating e2e gives the model a 0.5 s test gap (and a speed
+# bound the core accepts with it, still 3x the plant's lift).
+LIFT_COUNTED = ("--kth-start-raw", "0,1000")
+LIFT_STALL_PROOF = ("--lift-turns", "2:500000")  # 2 counts/ms x 0.5 s: the core's 1536-count bound
+
+
+def _lift_epoch_after_stalls(model, *args) -> tuple[int, int]:
+    """The model's lift epoch before and after three 10 ms SIGSTOP stalls (the count must be trusted first)."""
+    from test_mcu_host_pty import Bench  # noqa: PLC0415
+
+    from forklift_core.mcu_link.messages import LiftStatus  # noqa: PLC0415
+
+    b = Bench(Path(model), "--hil-plant", "0", *LIFT_COUNTED, *args)
+    try:
+        assert b.run_until(lambda: b.state() is not None
+                           and b.state().lift_status & int(LiftStatus.COUNT_VALID), timeout_s=5.0), b.state()
+        before = int(b.state().lift_epoch)
+        for _ in range(3):
+            stalled_at = int(b.state().mcu_time_us)
+            b.proc.send_signal(signal.SIGSTOP)
+            time.sleep(0.010)
+            b.proc.send_signal(signal.SIGCONT)
+            # a STATE the board sent 100 ms after the stall (not one kept from before it)
+            assert b.run_until(lambda t=stalled_at: int(b.state().mcu_time_us) > t + 100_000, timeout_s=2.0), b.state()
+        s = b.state()
+        assert s.lift_status & int(LiftStatus.COUNT_VALID), s
+        return before, int(s.lift_epoch)
+    finally:
+        b.close()
+
+
+def test_a_host_stall_loses_the_model_lift_count_unless_given_the_test_gap(mcu_model):
+    before, after = _lift_epoch_after_stalls(mcu_model)
+    assert after > before  # the board's own 3 ms gap: each stall is a loss
+    before, after = _lift_epoch_after_stalls(mcu_model, *LIFT_STALL_PROOF)
+    assert after == before
+
+
+def test_the_model_refuses_a_lift_turns_value_it_cannot_read_whole(mcu_model):
+    master, slave = os.openpty()
+    try:
+        for args in (["--lift-turns", "2:500000junk"], ["--lift-turns", "2"], ["--lift-turns", "2:5:6"],
+                     ["--lift-turns", "2:500000", "--lift-turns", "2:500000"], ["--lift-turns"]):
+            r = subprocess.run([str(mcu_model), "--link", os.ttyname(slave), "--duration-ms", "50", *args],
+                               capture_output=True, text=True, timeout=10)
+            assert r.returncode == 2 and "--lift-turns" in r.stderr, (args, r.returncode, r.stderr)
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def _board_lift_identity(model) -> dict:
+    """The model board's own STATE identifiers a row 4b approval binds (calibration id, boot, count origin, epoch),
+    read from one trusted lift count of a short run of the same model with the same arguments (the plant starts the
+    same each time, so the origin -- the first trusted raw count -- is the one the operating run will see)."""
+    from test_mcu_host_pty import Bench  # noqa: PLC0415
+
+    from forklift_core.mcu_link.messages import LiftStatus  # noqa: PLC0415
+
+    b = Bench(Path(model), "--hil-plant", "0", *LIFT_COUNTED, *LIFT_STALL_PROOF)
+    try:
+        assert b.run_until(lambda: b.state() is not None
+                           and b.state().lift_status & int(LiftStatus.COUNT_VALID), timeout_s=5.0), b.state()
+        s = b.state()
+        return {"vehicle_calibration": int(s.vehicle_calibration), "boot_id": int(s.boot_id),
+                "lift_origin_count": int(s.lift_origin_count), "lift_epoch": int(s.lift_epoch)}
+    finally:
+        b.close()
+
+
+def _closed_record(state: Path) -> None:
+    """The vehicle's recovery record closed by an earlier run (as the HIL transport tests' ``closed_record``)."""
+    state.mkdir(parents=True, exist_ok=True)
+    (state / rec.RECORD_NAME).write_text(json.dumps({
+        "schema": 1, "status": "closed", "generation": "run-0", "recovery_id": None, "opened": None, "grant": None,
+        "closed": {"time_unix": 1.0, "how": "field_recovery", "by": "run-0"}}))
+
+
+def _approved_inside_free(identity: dict):
+    """A site whose layer file carries row 4b's per-state mapping, bound to the board's identifiers and this site's
+    LiDAR settings hash -- what the hardware day writes once both cargo states are approved (the operating loader
+    refuses a plain ``true``). The range spans the model's whole lift travel; the error terms are test values."""
+    def over(cfg: Path) -> None:
+        import hashlib  # noqa: PLC0415
+
+        layer = yaml.safe_load((cfg / "obstacle_layer_real.yaml").read_text())
+        binding = {**identity, "lidar_sha256": hashlib.sha256((cfg / "lidar.yaml").read_bytes()).hexdigest()}
+        layer["grid"]["inside_free_observed"] = {
+            "lift_speed_bound_mps": 0.12, "reading_error_m": 0.002,
+            "unloaded": {"lift_m": [-0.05, 0.40], "binding": binding},
+            "loaded": {"lift_m": [-0.05, 0.40], "binding": binding}}
+        (cfg / "obstacle_layer_real.yaml").write_text(yaml.safe_dump(layer, sort_keys=False))
+    return over
+
+
+def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_shown_then_exit_0(mcu_model, tmp_path):
+    """No signal: the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
+    ends on ``mission_done``; the console is shown the result, then the one ``real_final`` (exit 0, the insert
+    record closed, the device released), and the process exits 0. The site has both cargo states approved by row 4b
+    (bound to the model board), as the hardware day has before the operating full transport is expected to finish by
+    itself: without it the body's own cells stay unknown and the return may stop on the obstacle handling (the
+    teleop-assisted finish, held by the HIL test of the layer file's value)."""
+    identity = _board_lift_identity(mcu_model)
+    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(identity))
+    state = tmp_path / "state"
+    _closed_record(state)  # the vehicle's record closed: the opening claims it and the insert opens and closes its own
+    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",),
+                   recovery_state=state, model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        answered, seen = [], set()
+        try:
+            reg = _ready_to_submit(c)
+            r = _confirm_pallet(c, reg)
+            assert r["t"] == "ack" and r.get("region"), r
+            r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
+                      targets_revision=reg["targets_revision"])
+            assert r["t"] == "ack", r
+            end_at = time.monotonic() + FULL_S
+            while run.proc.poll() is None and time.monotonic() < end_at:
+                s = c.status
+                op = None if s is None else s.get("operator_request")
+                if op is not None and op["serial"] not in seen:
+                    seen.add(op["serial"])
+                    with contextlib.suppress(AssertionError):  # the run may end while answering
+                        a = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+                        if a["t"] == "ack":
+                            answered.append(op["kind"])
+                time.sleep(0.05)
+            code = run.finish(timeout=90)  # never a signal: the run ended on its own or the test fails here
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            if run.proc.poll() is None:
+                run.bridge.closing()
+                run.finish(signal.SIGINT, timeout=60)
+    rows = run.rows()
+    end = _events(rows, "end")[-1]
+    phases = []
+    for r in _events(rows, "tick"):
+        if not phases or phases[-1] != r.get("phase"):
+            phases.append(r.get("phase"))
+    latched = next((p for p in _events(rows, "permit") if p.get("event") == "latched"), None)
+    warns: dict = {}
+    for w in _events(rows, "warning"):
+        warns[w.get("kind")] = warns.get(w.get("kind"), 0) + 1
+    gate_rows = _events(rows, "inside_free")
+    verdicts: dict = {}
+    for g in gate_rows:
+        verdicts[g.get("verdict")] = verdicts.get(g.get("verdict"), 0) + 1
+    tail_verdicts: dict = {}
+    for g in gate_rows[-100:]:
+        tail_verdicts[g.get("verdict")] = tail_verdicts.get(g.get("verdict"), 0) + 1
+    unconf = [{k: w.get(k) for k in ("states", "reasons", "time_s")} for w in _events(rows, "warning")
+              if w.get("kind") == "layer_inside_free_unconfirmed"]
+    story = (f"gate verdicts {verdicts}, last 100 {tail_verdicts}; start issues {unconf}; probe {identity}; "
+             f"phases {phases[-14:]}; answered {answered}; results {end.get('results')}; latch "
+             f"{None if latched is None else (latched.get('reason'), latched.get('phase'))}; warnings {warns}; "
+             f"last status mission {None if c.status is None else c.status.get('mission')} refusal "
+             f"{None if c.status is None else c.status.get('last_refusal')}")
+    cfg_ev = _events(rows, "inside_free_config")
+    assert cfg_ev and cfg_ev[0]["per_scan_gate"] is True, cfg_ev  # the 4b gate assembled from the site's mapping
+    assert "layer_inside_free_unconfirmed" not in warns, story  # both states usable on the board of now
+    assert code == 0 and end["reason"] == "mission_done" and end["verdict"] == "done", story
+    assert [e["reason"] for e in end["results"]][-1:] == ["complete"], end["results"]
+    assert {"lifted", "settled", "withdrawn"} <= set(answered), answered
+    assert end["insert_record"]["state"] == "closed" and end["claim_released"] is True, end
+    on_disk = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
+    assert on_disk.status == "closed" and on_disk.closed["how"] == "withdrawn", on_disk
+    assert c.final is not None and c.final["exit"] == 0 and c.final["verdict"] == "done", c.final
+    assert c.final["claim_released"] is True and c.final["insert_record"]["state"] == "closed", c.final
+    kinds = [k for k, _ in c.seen]
+    assert kinds[-1] == "final" and kinds.count("final") == 1, kinds[-5:]
+    assert [m for k, m in c.seen if k == "status" and m.get("end_reason") == "complete"], c.seen[-5:]
 
 
 # --- case 4: refused before departure ----------------------------------------------------------------------------

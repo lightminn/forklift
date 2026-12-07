@@ -499,6 +499,10 @@ def real_option_refusal(options, *, tracker_curvature_inv_m, preview_curvature_i
         out.append("s10_stop_at_lift_not_bool")
     elif not stop_at_lift and not full_transport_allowed:
         out.append(FULL_TRANSPORT_REFUSAL)
+    elif not stop_at_lift and getattr(options, "insert_end_here", False) and not getattr(options, "extract_handoff",
+                                                                                         False):
+        # PR-c2 tripwire (Ay-11): an early insert end (P5b-2) must hand the extract over before the pallet is carried
+        out.append("full_transport_needs_extract_handoff")
     if getattr(options, "near_tracking", None) is not None:
         out.append("near_tracking_on")
     if getattr(options, "bottom_deck_check", "off") != "off":
