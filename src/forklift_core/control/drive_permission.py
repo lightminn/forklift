@@ -956,6 +956,8 @@ class DrivePermission:
         """Path length driven since the last snapshot (both directions count)."""
         self._driven_since_m += abs(distance_m)
 
+    last_answer = None  # the last allowed_speed answer's branch and values (diagnostics only)
+
     def allowed_speed(
         self,
         now_s: float,
@@ -985,18 +987,30 @@ class DrivePermission:
         whether the asked way's own arc covers its possible motion)."""
         cfg = self.config
         snap, path = self.snapshot, self.path_check
+        # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D1): the branch this answer came from and
+        # what it compared, kept for the real core's motion-hold record (a plain attribute: no call, no argument)
+        ans = self.last_answer = {"branch": None, "value": 0.0}
         if snap is None or path is None:
+            ans["branch"] = "no_snapshot"
             return 0.0, "no_snapshot"
         for name, last in sensors_last_s.items():
             if now_s - last > cfg.sensor_timeout_s:
+                ans["branch"] = "sensor_silent"
                 return 0.0, f"sensor_silent:{name}"
         # Emergency-stop arc at the present curvature and direction.
         estop = self.check_arc(snap, current_pose, curvature_inv_m, direction, footprint, own_footprint, speed_cap_mps)
         self.last_estop = estop
         path_left = path.verified_m - self._driven_since_m
+        ans.update(arc_verified_m=float(estop.verified_m), arc_blocked=estop.blocked,
+                   arc_cells=tuple(estop.blocked_cells), path_verified_m=float(path.verified_m),
+                   reached_end=bool(path.reached_end), path_blocked=path.blocked, first_unknown_m=path.first_unknown_m,
+                   path_cells=tuple(path.blocked_cells), driven_m=float(self._driven_since_m),
+                   path_left=float(path_left))
         if now_s - estop.oldest_free_s > cfg.evidence_max_age_s or now_s - path.oldest_free_s > cfg.evidence_max_age_s:
+            ans["branch"] = "evidence_stale"
             return 0.0, "evidence_stale"
         arc_limit = cfg.stopping.speed_for(estop.verified_m)
+        ans["arc_limit"] = float(arc_limit)
         clear_end_ = path.reached_end and path.blocked is None and path.first_unknown_m is None
         if stop_arc_only or (against_path_arc_only and clear_end_ and self.path_direction
                              and (1 if direction >= 0 else -1) != self.path_direction):
@@ -1004,22 +1018,31 @@ class DrivePermission:
             # forward, HIL 2026-12-06) never follows that path: a clear end and its creep floor are not its limits --
             # the stop arc, which walks that motion's own volume, is; a path blocked or unknown ahead keeps its limit
             # (Codex review round 3 P2)
+            ans.update(branch="stop_arc_only" if stop_arc_only else "against_path_arc", value=float(arc_limit),
+                       limited_by="arc")
             return arc_limit, estop.blocked or ("ok" if arc_limit > 0 else "limit")
         if path_end_slack_m > 0.0 and path.reached_end and path.blocked is None and path.first_unknown_m is None:
             # only a clear end's target moves; a blocked or unverified end stays as it is
             left_ = path_left if path_end_ahead_m is None else min(path_left, float(path_end_ahead_m))
             path_limit = cfg.stopping.speed_for(left_ + float(path_end_slack_m) + cfg.stopping.margin_m)
+            ans.update(branch="slack_end", left_m=float(left_), slack_m=float(path_end_slack_m),
+                       limited_by="end_ahead" if left_ < path_left else "path_left")
         elif path.reached_end:
             # Stopping at the goal needs no margin past it; the arc check
             # still covers the actual stopping volume beyond the end.
-            path_limit = max(
-                cfg.stopping.speed_for(path_left + cfg.stopping.margin_m),
-                cfg.end_creep_mps if path_left > 0 else 0.0,
-            )
+            stop_ = cfg.stopping.speed_for(path_left + cfg.stopping.margin_m)
+            floor_ = cfg.end_creep_mps if path_left > 0 else 0.0
+            path_limit = max(stop_, floor_)
+            ans.update(branch="clear_end", limited_by="creep_floor" if floor_ > stop_ else "stopping")
         else:
             path_limit = cfg.stopping.speed_for(path_left)
+            ans.update(branch="path", limited_by="path_left")
+        ans.update(path_limit=float(path_limit), path_branch=ans["branch"])
         if arc_limit <= path_limit:
+            ans.update(branch="stop_arc", value=float(arc_limit), path_limited_by=ans.get("limited_by"),
+                       limited_by="arc")  # the arc decided, the path's branch and term beside it
             return arc_limit, estop.blocked or ("ok" if arc_limit > 0 else "limit")
+        ans["value"] = float(path_limit)
         return path_limit, path.blocked or ("ok" if path_limit > 0 else "limit")
 
 

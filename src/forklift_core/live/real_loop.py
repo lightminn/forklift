@@ -3653,6 +3653,10 @@ class RealLoop:
             row_["sent"] = f"{rec.branch}:{rec.reason}" if rec.reason else str(rec.branch or "none")
             row_["written"] = [k for k, _v in written_]
             self._emit(row_)
+        if core.real_transport_core():
+            # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D2-D3): after the send, as cap_zero
+            self._motion_hold_tick(t, rec, written_)
+            self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
         rec.phase, rec.permit = core.ms.phase, permit.state
         self.records.append(rec)
@@ -5281,6 +5285,109 @@ class RealLoop:
                                                             "speed_mps": row["speed_mps"]}, key=row["time"])
         except Exception:  # noqa: BLE001 -- the record never holds the tick (design 10.3)
             pass
+
+    MOTION_HOLD_ROW_S = 1.0  # D2: at most one motion_hold row a second while holds go on (the entry row first)
+    MOTION_HOLD_KEYS = 8  # D2: by_limit keys kept per row, the rest counted under "other"
+    _mh = None  # D2: the open stretch of holds -- last row's time, counts since it, the last diag
+    _blocked_emitted = None  # D3: ids of the blocked replan rows already emitted
+
+    def _motion_hold_tick(self, t: float, rec, written_) -> None:
+        """D2: the permission's hold values of this tick (``state["motion_hold_diag"]``, taken here) with the tracker's
+        own judgement of this tick's update and the cusp monitor -- a row on entry to a hold, then at most one a second
+        while holds go on, each with the held / released ticks since the last row and the held ones counted per
+        (deciding question's role, its answer's branch) with one answer each (Codex plan r2 P2-3); a released stretch
+        over a second ends it with a closing row of its counts."""
+        core = self.core
+        diag = core.state.pop("motion_hold_diag", None)
+        mh = self._mh
+        if diag is None:
+            if mh is not None:
+                mh["released"] += 1
+                if t - mh["last_t"] >= self.MOTION_HOLD_ROW_S:
+                    if mh["held"]:
+                        self._emit({"t": "motion_hold", "time": float(t), "end": True, "phase": core.ms.phase,
+                                    "ticks": {"held": mh["held"], "released": mh["released"]},
+                                    "by_limit": mh["by"]})
+                    self._mh = None
+            return
+        qs_, k_ = diag.get("questions") or [], diag.get("decided_by")
+        q_ = qs_[k_] if k_ is not None and k_ < len(qs_) else {}
+        key, inputs_ = self._motion_hold_key(diag, q_)
+        if mh is None:
+            mh = self._mh = {"last_t": None, "held": 0, "released": 0, "by": {}}
+        mh["held"] += 1
+        by = mh["by"]
+        if key not in by and len(by) >= self.MOTION_HOLD_KEYS:
+            key = "other"
+        slot = by.setdefault(key, {"ticks": 0, "why": diag.get("why"), "answer": q_.get("answer"),
+                                   "asked_mps": q_.get("asked_mps"), "allowed": q_.get("allowed"), **inputs_})
+        slot["ticks"] += 1
+        if mh["last_t"] is not None and t - mh["last_t"] < self.MOTION_HOLD_ROW_S:
+            return
+        raw_ = core._raw_tracking  # noqa: SLF001 -- this tick's update only (Codex plan r2 P2-1)
+        tracker_ = None
+        if raw_ is not None and raw_.get("t") == float(t) and raw_.get("tracker") == diag.get("tracker_id"):
+            tracker_ = {k: v for k, v in raw_.items() if k not in ("t", "tracker")}
+        try:
+            mon_ = core.hooks.cusp_monitor() if hasattr(core.hooks, "cusp_monitor") else None
+        except Exception:  # noqa: BLE001 -- a record never stops the tick
+            mon_ = None
+        stop_ = getattr(mon_, "stop", None)
+        cusp_ = {"stop": None if stop_ is None else core._diag_value(  # noqa: SLF001
+            {k: v for k, v in dict(stop_).items() if k in ("reason", "phase", "leg", "t")}),
+            "ready": core.real_cusp_ready is not None if hasattr(core, "real_cusp_ready") else None}
+        row = {"t": "motion_hold", **{k: v for k, v in diag.items() if k != "tracker_id"}, "time": float(t),
+               "tracker": tracker_, "cusp": cusp_, "ticks": {"held": mh["held"], "released": mh["released"]},
+               "by_limit": by,
+               "sent": f"{rec.branch}:{rec.reason}" if rec.reason else str(rec.branch or "none"),
+               "written": [k for k, _v in written_]}
+        self._emit(row)
+        mh.update(last_t=float(t), held=0, released=0, by={})
+
+    @classmethod
+    def _motion_hold_key(cls, diag: dict, q_: dict) -> tuple[str, dict]:
+        """The ``by_limit`` slot of a held tick: the deciding question's role, its answer's branch and limiting term,
+        the input that set the asked speed (Codex impl r1 P2-2) and the inputs over that question's allowed speed (Codex
+        impl r2 P2; not by itself what must go for a release -- without an output the next question may be another,
+        e.g. the slack's) -- so one cause per slot. Returns (key, inputs)."""
+        ans_ = q_.get("answer") or {}
+        inputs_ = cls._motion_inputs(diag, q_)
+        return (f"{q_.get('role', 'none')}:{ans_.get('branch')}:{ans_.get('limited_by')}:{inputs_['source']}"
+                f":over={inputs_['over']}"), inputs_
+
+    @staticmethod
+    def _motion_inputs(diag: dict, q_: dict) -> dict:
+        """The possible-motion inputs in the deciding question's direction -- the speed reading's bound (when that
+        direction is one it may have), the command in effect, the loop's outstanding output -- and which of them the
+        asked speed equals (``source``, joined with ``+``; ``none`` when it is none of them, e.g. a driving request) and
+        which of them are over the question's allowed speed (``over``)."""
+        d_ = q_.get("direction")
+        sp_ = diag.get("speed") or {}
+        bound_ = float(sp_.get("bound") or 0.0) if d_ in (sp_.get("directions") or []) else 0.0
+        c_ = float(diag.get("commanded") or 0.0)
+        cmd_ = abs(c_) if d_ is not None and c_ != 0.0 and (1 if c_ > 0 else -1) == d_ else 0.0
+        out_d = diag.get("outstanding") or {}
+        out_ = float(out_d.get(d_, out_d.get(str(d_), 0.0)) or 0.0)
+        a_ = q_.get("asked_mps")
+        names = [] if a_ is None else [n for n, v in (("bound", bound_), ("command", cmd_), ("output", out_))
+                                       if v > 0.0 and math.isclose(float(a_), v, rel_tol=1e-9, abs_tol=1e-12)]
+        al_ = q_.get("allowed")
+        over_ = [] if al_ is None else [n for n, v in (("bound", bound_), ("command", cmd_), ("output", out_))
+                                        if v > float(al_)]
+        return {"source": "+".join(names) or "none", "over": "+".join(over_) or "none", "bound": bound_,
+                "commanded": cmd_, "outstanding": out_}
+
+    def _blocked_rows_tick(self) -> None:
+        """D3: each closed blocked replan row once, as ``blocked_replan`` (its cells and every submit's lookup)."""
+        rows_ = self.core.state.get("blocked_replans") or []
+        if not rows_:
+            return
+        if self._blocked_emitted is None:
+            self._blocked_emitted = set()
+        for row in rows_:
+            if row.get("status") != "asked" and id(row) not in self._blocked_emitted:
+                self._blocked_emitted.add(id(row))
+                self._emit({"t": "blocked_replan", **self.core._diag_value(row)})  # noqa: SLF001
 
     def _cap_zero_note(self, t: float, key) -> None:
         """C2a (transport plan PR-c1): one ``cap_zero`` row on entry to a zero cap and on each change of its winning
