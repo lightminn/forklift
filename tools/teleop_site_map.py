@@ -359,43 +359,84 @@ class SiteMapLoader:
 
 # ------------------------------------------------------------------------------------------------- child process
 HEADER_CAP = 4096  # the child's one header line (its own fields only)
+PNG_CAP = CELL_CAP * 2 + (1 << 20)  # grey+alpha bytes of the largest grid plus zlib's worst-case overhead
+ERR_TAIL = 2048
 CHILD_TIMEOUT_S = 120.0
 REPO = Path(__file__).resolve().parents[1]
 
 
 def child_argv(*, vehicle, bundle_root=None, check_folder=None, check_start=None) -> list:
-    """The child's arguments: the operating site under ``bundle_root``, or a check bundle with its start."""
-    argv = ["--vehicle", str(vehicle)]
+    """The child's arguments, each ``--name=value`` in one word: a start like ``-1.75,0,0`` is never read as an option
+    (Codex impl r4 P2-1)."""
+    argv = [f"--vehicle={vehicle}"]
     if check_folder is not None:
-        return argv + ["--check", str(check_folder), "--start", ",".join(repr(float(v)) for v in check_start)]
-    return argv + ["--site", str(bundle_root)]
+        return argv + [f"--check={check_folder}", "--start=" + ",".join(repr(float(v)) for v in check_start)]
+    return argv + [f"--site={bundle_root}"]
+
+
+def _child_cmd(argv: list) -> list:
+    return [sys.executable, str(Path(__file__).resolve()), *argv]
+
+
+def _read_exact(stream, n: int) -> bytes:
+    parts, got = [], 0
+    while got < n:
+        part = stream.read(min(n - got, 1 << 20))
+        if not part:
+            break
+        parts.append(part)
+        got += len(part)
+    return b"".join(parts)
 
 
 def load_in_child(argv: list, *, timeout_s: float = CHILD_TIMEOUT_S) -> SiteMap:
-    """The ``SiteMap`` (with its ``rear_offset_m``) a child interpreter running this file loaded: the bridge only reads
-    the pipe (the read releases the GIL) and one small header line. A child that refuses, crashes, says nothing or
-    takes longer than ``timeout_s`` is a refusal."""
-    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *argv], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        out, err = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise SiteMapRefused("load_timeout") from None
-    head, sep, png = out.partition(b"\n")
-    if not sep or len(head) > HEADER_CAP:
-        tail = err.decode("utf-8", "replace").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
-        raise SiteMapRefused(f"loader_failed:{tail[0][:200]}")
-    try:
-        h = json.loads(head.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise SiteMapRefused("loader_header") from exc
-    if not isinstance(h, dict):
-        raise SiteMapRefused("loader_header")
+    """The ``SiteMap`` (with its ``rear_offset_m``) a child interpreter running this file loaded. The bridge reads the
+    pipe in bounded steps -- one header line of at most ``HEADER_CAP`` bytes, then exactly the PNG's stated length,
+    at most ``PNG_CAP`` -- so neither its memory nor any parse grows with what the child writes (Codex impl r4 P2-2);
+    a timer kills a child that takes longer than ``timeout_s``. A child that refuses, crashes, says nothing, says too
+    much or runs out of time is a refusal."""
+    import tempfile
+
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(_child_cmd(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
+        expired = threading.Event()
+
+        def expire():
+            expired.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout_s, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            head = proc.stdout.readline(HEADER_CAP + 1)
+            h = None
+            if head.endswith(b"\n"):
+                try:
+                    h = json.loads(head.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    h = None
+            n = h.get("png_bytes") if isinstance(h, dict) else None
+            ok_n = isinstance(n, int) and not isinstance(n, bool) and 0 < n <= PNG_CAP
+            png = _read_exact(proc.stdout, n) if ok_n and "refused" not in h else b""
+            extra = proc.stdout.read(1) if png else b""
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdout.close()
+            proc.wait()
+        if expired.is_set():
+            raise SiteMapRefused("load_timeout")
+        if not isinstance(h, dict):
+            err.seek(0, os.SEEK_END)
+            err.seek(max(0, err.tell() - ERR_TAIL))
+            tail = err.read().decode("utf-8", "replace").strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
+            why = "loader_header_too_long" if len(head) > HEADER_CAP else f"loader_failed:{tail[0][:200]}"
+            raise SiteMapRefused(why)
     if "refused" in h:
-        raise SiteMapRefused(str(h["refused"]))
-    if proc.returncode != 0 or h.get("png_bytes") != len(png):
+        raise SiteMapRefused(str(h["refused"])[:500])
+    if not ok_n or len(png) != n or extra or proc.returncode != 0:
         raise SiteMapRefused(f"loader_output:{proc.returncode}")
     try:
         return SiteMap(map_id=str(h["map_id"]), registration_id=h["registration_id"],
@@ -433,7 +474,11 @@ def main(argv=None) -> int:
             "origin_m": list(site.origin_m), "resolution_m": site.resolution_m, "width": site.width,
             "height": site.height, "label": site.label, "source": site.source, "rear_offset_m": offset,
             "png_bytes": len(site.png)}
-    sys.stdout.buffer.write(json.dumps(head, ensure_ascii=True).encode("utf-8") + b"\n" + site.png)
+    line = json.dumps(head, ensure_ascii=True).encode("utf-8")
+    if len(line) >= HEADER_CAP or len(site.png) > PNG_CAP:  # checked here too: the parent refuses it either way
+        sys.stdout.buffer.write(json.dumps({"refused": "loader_header_too_long"}).encode("utf-8") + b"\n")
+        return 0
+    sys.stdout.buffer.write(line + b"\n" + site.png)
     sys.stdout.buffer.flush()
     return 0
 

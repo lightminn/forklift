@@ -376,6 +376,32 @@ def test_the_child_loads_the_map_and_the_rear_offset_and_the_parent_only_reads_t
                                        check_start=START))
 
 
+def test_a_negative_start_reaches_the_child_as_one_argument(tmp_path):
+    """Codex impl r4 P2-1: the random_m demo start (-1.75, 0, 0) is not read as an option."""
+    _bundle(tmp_path / "b")
+    site = sm.load_in_child(sm.child_argv(vehicle=VEHICLE, check_folder=tmp_path / "b", check_start=(-1.75, 0.0, 0.0)))
+    assert site.start_pose == (-1.75, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("script, why", [
+    ("import sys; sys.stdout.write('x' * 50_000_000)", "loader_header_too_long"),  # no newline within the cap
+    ("import sys, json; sys.stdout.write(json.dumps({'png_bytes': 10**12}) + '\\n')", "loader_output"),
+    ("import sys, json; sys.stdout.write(json.dumps({'png_bytes': 4}) + '\\nabcdEXTRA')", "loader_output"),
+    ("import sys; sys.stderr.write('ImportError: no numpy\\n'); sys.exit(1)", "loader_failed:ImportError"),
+    ("import time; time.sleep(30)", "load_timeout"),
+])
+def test_the_parent_reads_a_bounded_amount_and_refuses_what_it_does_not_expect(monkeypatch, script, why):
+    """Codex impl r4 P2-2: the header is capped before it is collected, the PNG by its stated length within PNG_CAP;
+    anything else, a crash or a child out of time is one refusal."""
+    import time
+
+    monkeypatch.setattr(sm, "_child_cmd", lambda argv: [sys.executable, "-c", script])
+    t0 = time.monotonic()
+    with pytest.raises(sm.SiteMapRefused, match=why):
+        sm.load_in_child([], timeout_s=2.0)
+    assert time.monotonic() - t0 < 10.0
+
+
 def test_a_header_with_negative_dimensions_is_refused_before_any_allocation(tmp_path):
     """Codex impl r3 P2-1: (-a) x (-b) is positive in Python, overflows in NumPy."""
     import zipfile
