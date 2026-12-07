@@ -4621,12 +4621,16 @@ class RealLoop:
             with self.channels.lock:
                 ns_ = int(self.clock())
                 if self.channels.emergency_serial == self.serial and self._lease_valid(ns_):
-                    decided_ = True
                     why_ = self._stale_end_latch(now_ns, ns_)
-                    self._stale_wait_drop(now_ns, "deadline")
-                    if why_ is None:
-                        self.mark_fatal(real_slam_end.STALE_TIMEOUT)
-                        why_ = f"source_fatal:{self.fatal_source}"
+                    # compared again after the checks, as send_boundary does (round 6 P2): an event or a lease run
+                    # out while they ran is taken first; an IMU read that could not judge its newest defers too
+                    if (why_ != "defer" and self.channels.emergency_serial == self.serial
+                            and self._lease_valid(int(self.clock()))):
+                        decided_ = True
+                        self._stale_wait_drop(now_ns, "deadline")
+                        if why_ is None:
+                            self.mark_fatal(real_slam_end.STALE_TIMEOUT)
+                            why_ = f"source_fatal:{self.fatal_source}"
             if decided_:
                 rec.branch, rec.reason = "emergency", why_
                 self._emergency(now_ns, why_)
@@ -5303,15 +5307,21 @@ class RealLoop:
     def _stale_end_latch(self, now_ns: int, ns: int) -> str | None:
         """Plan 2.4, Codex impl round 5 P2: the protections the send boundary judges on its clock, at ``ns`` (the clock
         now) -- the tick's own time, the measurement, the IMU watch, the layer's ends, the run's deadline and the
-        readiness's latches; the first one that holds names the run's end ahead of the SLAM timeout, else None."""
+        readiness's latches; the first one that holds names the run's end ahead of the SLAM timeout, else None;
+        ``"defer"`` when the IMU read stopped at its cap or could not ask the generation (decided on a later tick)."""
         if (ns - now_ns) / 1e9 > LATE_TICK_S:
             return "tick_late"
         if not self.host.health(ns).fresh:
             return "measurement_stale"
         if self.imu_watch is not None and not self._bypassed("imu"):
+            self._pull_imu()  # the samples (and the producer's generation) up to now, as the send's gate reads them
+            if self.fatal_source is not None:
+                return f"source_fatal:{self.fatal_source}"
             trip = self.imu_watch.judge(ns)
             if trip is not None:
                 return f"send:watch:{trip}"
+            if self.imu_backlog or self.imu_gen_unknown:
+                return "defer"  # the newest samples not judged: the gate's wait, so no decision this tick
         if self.real_layer is not None:
             lw = self.real_layer.watchdog(self._t(ns))
             if lw in LAYER_ENDS:

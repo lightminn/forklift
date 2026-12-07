@@ -376,3 +376,43 @@ def test_a_measurement_gone_stale_by_the_decision_names_the_end():
     rec = r.tick()
     r.loop.host.health, r.tick_cost_ns = plain, 0
     assert rec.reason == "measurement_stale" and r.loop.fatal_source is None, rec
+
+
+# --- Codex impl round 6 ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("event", ["stop", "lease"])
+def test_an_event_or_lease_end_during_the_final_checks_defers_the_slam_timeout(event):
+    """P2: the serial and the lease compared again after the protections ran (as send_boundary)."""
+    r = driving()
+    w = silence(r)
+    _to_expiry(r, w)
+    loop = r.loop
+    plain_latch, plain_lease = loop._stale_end_latch, loop._lease_valid  # noqa: SLF001
+    calls = []
+
+    def latch(*a):
+        out = plain_latch(*a)
+        calls.append("latch")
+        if event == "stop":
+            r.say("stop")
+        return out
+
+    loop._stale_end_latch = latch  # noqa: SLF001
+    if event == "lease":
+        loop._lease_valid = lambda ns: plain_lease(ns) and not calls  # noqa: SLF001 -- runs out during the checks
+    rec = r.tick()
+    loop._stale_end_latch, loop._lease_valid = plain_latch, plain_lease  # noqa: SLF001
+    assert calls == ["latch"]
+    assert rec.reason != "source_fatal:slam_stale_timeout" and loop.fatal_source is None, rec
+
+
+def test_the_decision_reads_the_imu_before_judging_it():
+    """P2: the IMU samples up to the decision are pulled (a capped read defers)."""
+    r = driving()
+    w = silence(r)
+    _to_expiry(r, w)
+    pulls = []
+    r.loop.imu_watch = type("W", (), {"judge": lambda self, ns: None})()
+    r.loop._pull_imu = lambda *a: pulls.append(a) or setattr(r.loop, "imu_backlog", True)  # noqa: SLF001
+    r.loop.imu_gen_unknown = False
+    got = r.loop._stale_end_latch(r.now, r.now)  # noqa: SLF001
+    assert pulls and got == "defer"
