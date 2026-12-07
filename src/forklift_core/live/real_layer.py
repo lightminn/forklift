@@ -100,6 +100,9 @@ class RealScan:
     no_return_closed: tuple = ()
     # with a policy, the frame's range format ("nr1", "nan0" or "none": lidar_cfg._ranges_mode); None: no policy
     no_return_mode: str | None = None
+    # the adapter's receipt of the frame, core seconds (plan 2026-12-07 D2a: a receipt gap ends a sparse stretch --
+    # the loop's tick time hides it, Codex impl r2 P2-1); None: not known (synthetic, HIL), the add_scan time is used
+    recv_s: float | None = None
 
 
 def exempt_region(snapshot, region):
@@ -481,8 +484,9 @@ class RealLayer:
             self.valid_stats.refused(scan.sensor, "empty_scan")
             self._drop(sid)
             return "empty_scan"
-        self.valid_stats.accepted(scan.sensor, scan.first_s, float(now_s), fraction, finite_count(scan),
-                                  fraction < self.valid_fraction_min)
+        recv_s = getattr(scan, "recv_s", None)
+        self.valid_stats.accepted(scan.sensor, scan.first_s, float(now_s if recv_s is None else recv_s), fraction,
+                                  finite_count(scan), fraction < self.valid_fraction_min)
         if fraction < self.valid_fraction_min:
             self.counts["scans_sparse"] += 1
         self._unplaced.append((sid, scan, float(now_s)))

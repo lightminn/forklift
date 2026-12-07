@@ -449,5 +449,6 @@ def to_layer_scan(scan, cfg: LidarConfig, start_ns: int, *, sensor: str = "lidar
                     valid=valid, self_hit=self_hit_mask(scan.angles, cfg.mask_rad),
                     limit_m=limit, deadline_last_s=(elo - start_ns) / 1e9,
                     origin=origin if origin is not None else ("synthetic" if scan.meta.get("synthetic") else "real"),
-                    no_return=promote, no_return_closed=closed, no_return_mode=_ranges_mode(scan, cfg))
+                    no_return=promote, no_return_closed=closed, no_return_mode=_ranges_mode(scan, cfg),
+                    recv_s=(int(scan.recv_mono_ns) - start_ns) / 1e9)
     return out, None

@@ -93,12 +93,13 @@ def valid_share(scans) -> dict:
         both = fin[1:] & fin[:-1]
         pairs += int(both.sum())
         equal += int((both & (r[1:] == r[:-1])).sum())
-    period_ns = int(np.median(np.diff(stamps))) if len(stamps) > 1 else 0
+    # doubled before the integer (impl r2 P3: a median of 100000000.5 ns keeps a 200000001 ns gap inside)
+    gap_ns = int(2 * float(np.median(np.diff(stamps)))) if len(stamps) > 1 else 0
     # the stretch is measured on the stamps and ended by a receipt gap over two periods, in integer nanoseconds (Codex
     # impl r1 P2-1, P3: scans bunched after a stall keep even stamps; exactly two periods does not end it)
     longest, run, last_recv = (0.0, 0), None, None
     for f, t, rv in zip(fr, stamps, recvs):
-        if run is not None and last_recv is not None and rv - last_recv > 2 * period_ns:
+        if run is not None and last_recv is not None and rv - last_recv > gap_ns:
             run = None
         last_recv = rv
         if f < VALID_FRACTION_MIN:
@@ -132,11 +133,22 @@ def capture_format(scans, launch_record) -> dict:
     metas = [s.meta for s in scans if isinstance(s.meta, dict)]
     sdk = any(m.get("stamp_kind") in SDK_STAMPS for m in metas)
     runs = {(m.get("source") or {}).get("run") for m in metas} - {None}
-    seen = sorted({str(r) for r in (((m.get("source") or {}).get("sdk_info") or {}).get("ranges") for m in metas)
-                   if r})
+    seen, known, lost = set(), set(), 0
+    for m in metas:
+        src = m.get("source") or {}
+        key = (src.get("run"), src.get("start"))
+        r = (src.get("sdk_info") or {}).get("ranges")
+        if r:
+            seen.add(str(r))
+            known.add(key)
+        elif m.get("stamp_kind") in SDK_STAMPS and key in known:
+            lost += 1  # the adapter dropped the start's format after a conflict (impl r2 P2-2): no longer confirmed
+    seen = sorted(seen)
+    ranges = "unconfirmed" if not seen else seen[0] if len(seen) == 1 else "mixed:" + ",".join(seen)
     out = {"requested_mode": requested, "source": "sdk" if sdk else "raw",
-           "ranges": "unconfirmed" if not seen else seen[0] if len(seen) == 1 else "mixed:" + ",".join(seen),
-           "launch_run_id": run_id}
+           "ranges": f"{ranges}+lost" if lost else ranges, "launch_run_id": run_id}
+    if lost:
+        out["ranges_lost_frames"] = lost
     if runs and run_id is not None and runs != {run_id}:
         out.update(requested_mode=None, launch_run_mismatch=sorted(str(r) for r in runs))
     return out

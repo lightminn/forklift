@@ -263,6 +263,20 @@ def test_the_capture_source_reads_the_stamp_kind_and_the_launch_run_and_mixed_fo
                                  "source": {"run": "r1", "start": "s", "sdk_info": {"ranges": r}}}) for r in ("nr1", "nan0")]
     got = sc.capture_format(mixed, rec)
     assert got["ranges"] == "mixed:nan0,nr1" and got["requested_mode"] == "Standard"
+    # Codex impl r2 P2-2: after a conflict the adapter drops the start's format -- the later frames are not nr1
+    src = {"run": "r1", "start": "s"}
+    lost = [_fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": {**src, "sdk_info": {"ranges": "nr1"}}}),
+            _fake([3.0], 0, 0, {"stamp_kind": "sdk_first_sample_rx", "source": dict(src)})]
+    got = sc.capture_format(lost, rec)
+    assert got["ranges"] == "nr1+lost" and got["ranges_lost_frames"] == 1
+
+
+def test_exactly_two_periods_with_a_half_ns_median_stays_in_the_stretch():
+    sparse = np.full(360, np.nan)
+    sparse[:100] = 3.0
+    # stamp steps 100000000 and 100000001 ns: median 100000000.5; the last receipt exactly two of those after the one before
+    scans = [_fake(sparse, 0, 0), _fake(sparse, 100_000_000, 0), _fake(sparse, 200_000_001, 200_000_001)]
+    assert sc.valid_share(scans)["longest_below_scans"] == 3
 
 
 def test_the_judge_prints_the_valid_share_as_info_without_changing_the_verdict(tmp_path, capsys):

@@ -91,6 +91,35 @@ def test_nothing_accepted_and_no_sparse():
     assert st.summary()["lidar"]["longest_sparse"] is None
 
 
+def test_the_layer_ends_a_stretch_on_the_frames_receipt_not_the_ticks():
+    """Codex impl r2 P2-1: add_scan's time is the 20 ms loop tick (240 ms apart here) while the adapter received the
+    frames 255 ms apart -- the frame's own receipt ends the stretch."""
+    from test_real_layer import ANGLES, PERIOD, layer, wall  # noqa: PLC0415 -- the layer test's rig
+    from dataclasses import replace
+
+    lay = layer()
+    lay.valid_stats.scan_period_s = 0.12  # two periods: 0.24 s -- the tick gap stays inside, the receipt gap not
+    sparse = np.zeros(len(ANGLES), bool)
+    sparse[:10] = True
+    a = replace(wall(1.0, valid=sparse), recv_s=1.10)
+    b = replace(wall(1.0 + PERIOD, valid=sparse), recv_s=1.10 + 0.255)
+    assert lay.add_scan(a, 1.10) is None and lay.add_scan(b, 1.10 + 0.24) is None
+    assert lay.valid_summary()["lidar"]["longest_sparse"]["scans"] == 1
+    lay = layer()
+    lay.valid_stats.scan_period_s = 0.12
+    assert lay.add_scan(replace(a, recv_s=None), 1.10) is None  # no receipt known: the add_scan time
+    assert lay.add_scan(replace(b, recv_s=None), 1.10 + 0.24) is None
+    assert lay.valid_summary()["lidar"]["longest_sparse"]["scans"] == 2
+
+
+def test_the_conversion_carries_the_frames_receipt():
+    import inspect
+
+    from forklift_core.sensors import lidar_cfg
+
+    assert "recv_s=(int(scan.recv_mono_ns) - start_ns) / 1e9" in inspect.getsource(lidar_cfg.to_layer_scan)
+
+
 def test_the_tool_summarises_only_after_the_runs_closing():
     """Codex plan r3 P2 / impl r1 P3: the quantiles never run before the first DISARM -- the call sits after
     ``run.close()`` in the tool's end path."""
