@@ -47,7 +47,9 @@ Scope (Codex r2 P2-2): the final goal hold -- `follow()` holds the SLAM tracker 
 the stage's final goal -- is outside the blocked replan. An occupied cell there blocks the goal's own approach, where a
 plan to the same goal has no room to detour, and a blocked need never releases the SLAM hold (D3a). On the first second
 of an occupied hold inside that hold, the loop warns `obstacle_at_goal` once per (mission, phase) and the truck stands
-under the permission, with the same end guidance as D5.
+under the permission, with the same end guidance as D5. The second counted there is the core's held time or, where the
+permission does not act (the delivery straight, `permission_acting()` False), the loop's C1 final cap at zero for
+`occupied` on the current path (Codex r3 P2): one warning, no plan asked.
 
 D2 One need path, two kinds. `stop_need` gets `kind`: `"stop"` (today's, from `stop_replan`) or `"blocked"`. The blocked
 need is asked and submitted by the same code (`_stop_need_tick`, `_stop_replan_submit`): a plan from the measured pose to
@@ -95,8 +97,8 @@ confirmation, the run's deadline leads to the #23 C3 teleop-finish offer (C3 jud
 is `signal` and gets the field recovery, unchanged); in `transport`, the field recovery.
 
 D6 Warnings and record. `obstacle_replan` (asked: phase, leg, pose, count; answered: status, installed, length) through
-`hooks.warn` with key (mission, phase, count); `obstacle_replans_spent` above. The mission result carries
-`blocked_replans` beside `stop_replans` (`real_loop` collection, as PR-b 4+0). Console `WARN_TEXT` gets both kinds.
+`hooks.warn` with key (mission, phase, count); `obstacle_replans_spent` and `obstacle_at_goal` above. The mission result carries
+`blocked_replans` beside `stop_replans` (`real_loop` collection, as PR-b 4+0). Console `WARN_TEXT` gets the three kinds.
 
 D7 Not in this change: the Isaac runner's backoff and escape after a failed replan, clearing stale cells, changing the
 permission or the planner clearance.
@@ -115,7 +117,8 @@ Unit, `tests/unit/mission/test_core_real_blocked_replan.py` (core rig of `test_c
 - a blocked need never calls the release; a correction change while it is out is asked again on the newer grid
   inside the need, not charged; repeated corrections end only in the need's 10 s `timeout`, never in the budget;
 - the accumulator counts held time while the stop detector drops between single moving frames;
-- inside the final goal hold an occupied hold warns `obstacle_at_goal` once and opens no need;
+- inside the final goal hold an occupied hold warns `obstacle_at_goal` once and opens no need; on the delivery
+  straight the C1 cap at zero for `occupied` warns it too (loop test);
 - a blocked plan is submitted with `retry_on=()`; the same-path function is the real core's own (a real-assembly rig
   adopts an answer without an injected hook);
 - the sixth stand after 5 charged answers opens nothing and warns `obstacle_replans_spent` once;
@@ -144,3 +147,11 @@ Console: `WARN_TEXT` rows for both kinds (node test beside `test_realpanel_retur
 
 Criterion (user 2026-12-07): P1/P2 only for what changes the truck's behaviour or a test verdict; records and docs P3.
 Plan review 1-2 rounds, PR review 1-3.
+
+Plan review record (Codex, fresh thread from round 1):
+- r1 P2 x5 -> D1 accumulator, D3 one closing step and own drop count, D3a no SLAM release, pure same-path function and
+  `retry_on=()`, D5 guidance after C3.
+- r2 P2 x3 -> held output time (not standing), the final goal hold out of scope with `obstacle_at_goal`, correction drops
+  asked again inside the need.
+- r3 P2 x1 -> the goal warning also counts the C1 cap on the delivery straight. No P1 in any round; the implementation
+  review checks this last change.
