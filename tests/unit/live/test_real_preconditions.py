@@ -549,8 +549,10 @@ def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
                                         "precondition:C13:budget:overdue_end:unmeasured",
                                         "precondition:C12:vehicle:encoder_jump_limit.right:unmeasured"}
     assert set(after) <= set(before) and len(before) - len(after) == 3 and len(after) == len(set(after))
-    # today's defaults (2026-12-02): 32 -> 29; a later filled item lowers both and updates these two numbers
-    assert (len(before), len(after)) == (32, 29), (len(before), len(after))
+    # today's defaults (2026-12-07): 33 -> 30 -- the wheel_feedforward field (kff, unmeasured until the floor row of
+    # the hardware day) adds one; a later filled item lowers both and updates these two numbers
+    assert "precondition:C12:vehicle:wheel_feedforward:unmeasured" in after
+    assert (len(before), len(after)) == (33, 30), (len(before), len(after))
     assert "precondition:C13:budget:latency_budget:unmeasured" in after  # the budget itself still waits for S5
 
 
