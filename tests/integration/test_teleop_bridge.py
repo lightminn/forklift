@@ -102,6 +102,7 @@ class Console:
         self.seq, self.rseq = itertools.count(1), itertools.count(1)
         self.tick, self.lease, self.replies = None, None, []
         self.events = []  # the vehicle's event messages (the console logs them)
+        self.states = []  # the state messages (teleop console (a): the pose the map draws)
 
     def pump(self):
         for _conn, msg in self.ch.take_out():
@@ -109,6 +110,8 @@ class Console:
                 self.tick = msg
             elif msg.get("t") == "event":
                 self.events.append(msg)
+            elif msg.get("t") == "state":
+                self.states.append(msg)
             elif "request_id" in msg:
                 self.replies.append(msg)
                 if msg.get("lease_id"):
@@ -374,6 +377,47 @@ def test_the_scan_permit_holds_the_truck_before_a_box(run):
     r.to_ready()
     r.cycles(40, teleop={"speed_ratio": 1.0})
     assert r.nonzero() == [] and permit.status()["scans_used"] > 10
+
+
+def test_the_console_shows_the_scan_the_grid_and_the_pose_while_driving_and_the_cycle_only_offers(run):
+    """Teleop console (a): with the display worker running on its own thread the armed truck drives as before; the
+    store holds the scan and the grid in the permit's odometry frame, the state carries the pose in the same frame,
+    and the cycle's own share (one offer, the event drain) stays far below the 20 ms tick on every armed cycle."""
+    import teleop_media
+    from console.live.server import MediaStore
+
+    r, permit = _scan_run(run, [])
+    store = MediaStore()
+    media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
+    r.b.attach_media(media)
+    spent = []
+    step = r.b._media_step
+
+    def timed(now_ns):
+        t0 = time.perf_counter()
+        step(now_ns)
+        spent.append(time.perf_counter() - t0)
+
+    media.start(period_s=0.02)
+    try:
+        r.to_ready()
+        r.b._media_step = timed  # the armed drive only: what loop_slow would judge on the truck
+        r.cycles(60, teleop={"speed_ratio": 1.0})
+        assert r.nonzero(), (r.recs[-1].get("scan"), permit.status())
+        end = time.monotonic() + 2.0
+        while (store.get("grid") is None or store.get("scan") is None) and time.monotonic() < end:
+            time.sleep(0.02)
+    finally:
+        media.stop()
+    assert media.off is None and media.counts["scan"] > 5 and media.counts["grid"] >= 1
+    _, scan = store.get("scan")
+    _, grid = store.get("grid")
+    assert scan["head"]["frame"] == grid["head"]["frame"] == "odom"
+    assert grid["head"]["correction_version"] == permit.generation
+    pose = r.c.states[-1].get("pose")
+    assert pose is not None and pose["frame"] == "odom" and pose["age_s"] < 1.0
+    # every armed cycle's share, not a percentile: loop_slow stops the truck on three late cycles in a second
+    assert len(spent) >= 50 and max(spent) < 5e-3, sorted(spent)[-5:]
 
 
 def test_the_cli_refuses_half_a_scan_setup(tmp_path, capsys):

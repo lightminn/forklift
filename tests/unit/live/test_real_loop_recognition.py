@@ -84,13 +84,19 @@ class Reads:
 
     def __init__(self):
         self.ahead, self.side, self.yaw, self.hook, self.empty = 1.75, 0.0, 0.0, None, False
+        self.b_blocked = False  # B's reads carry the registration blockage (plan 2026-12-07: a warning on B)
 
     def __call__(self, frames, spec, stage, params, through):
         if self.hook is not None:
             self.hook()
         if self.empty:
             return [bd.FrameRead(()) for _ in frames]
-        e = bd.Entry(self.ahead, self.side, self.yaw, "confirmed_shape", (), True, self.ahead)
+        if stage == "C" and through is False:  # read_frame's C under an unverified handoff
+            e = bd.Entry(self.ahead, self.side, self.yaw, "unconfirmed", ("b_openings_unverified",), False,
+                         self.ahead)
+        else:
+            e = bd.Entry(self.ahead, self.side, self.yaw, "confirmed_shape", (), True, self.ahead,
+                         blocked=stage == "B" and self.b_blocked)
         return [bd.FrameRead((e,)) for _ in frames]
 
 

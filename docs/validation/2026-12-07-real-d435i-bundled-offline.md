@@ -80,6 +80,33 @@
    - `max_face_scale_m` 만 올려도, 그 값이 거리 항(1.5 m 약 16.9 mm, 2.0 m 30 mm)을 넘기 전까지 1.5·2.0 m 의 상한은 그대로다.
 4. **실차 인식 금지를 풀 근거는 이 결과에 없다.** 행 0 재판정과 총괄 D2 가 그 자리다.
 
+## 결정 경로 재판정 (2026-12-07 B 개구 미확인, `decision_offline.py`)
+
+계획 `docs/plans/2026-12-07-b-openings-unverified.md` 3 절 (a)(b). 같은 10-16 기록을 실제 결정 경로로 다시 돌렸다(ws1 잡 25813): 기하 제안기 → `read_frame` → B `range_stage`(연속 10 프레임 창 21 개), C `c_decide`(연속 15 프레임 창 16 개, `b_openings_through=False`). 범위는 테이프 거리 + 상판 깊이/2 · ±0.15 m · ±15° 다. spec 은 12-07 실측(상판 0.455 × 0.295 m, 임시 항목 없음)으로 지었고, 장착은 level 이다. C 는 B 없이 기준 앞면에 창을 둔 독립 C 관측이다. 양성은 42 cm 면만이다.
+
+| 기록 | B 통과 창 640 / 848 | B 오인 640 / 848 | 독립 C 삽입 640 / 848 |
+|---|---|---|---|
+| 42 cm 0.5 m | 21/21 / 21/21 (거리 경고) | 0 / 0 | 16/16 / 16/16 (저신뢰) |
+| 42 cm 1.0 m | 21/21 / 21/21 (거리 경고) | 0 / 0 | 0/16 / 0/16 |
+| 42 cm 1.5 m | **17/21 / 21/21** | 0 / 0 | 0/16 / 0/16 (C 거리 밖) |
+| 42 cm 2.0 m | 0/21 / 0/21 | 1 / 8 | 0/16 / 0/16 |
+| 30 cm 면 0.5·1.0 m | 0 | 0 | 0 |
+| 벽 1·2·3 m | 0 | 0 | 0 |
+
+- 1.5 m 의 등록 가능 B 행은 모두 저신뢰다(flag `unconfirmed`·`vote_short`·`b_opening_blocked`·`b_openings_unverified`). 앞면은 기준보다 3–4 cm 멀고(x 1.57–1.58 대 1.541), 요는 −11…0° 로 흩어진다. 앞면이 기준 6 cm·15° 안이고 C 창(±0.10 m·10°)이 기준을 덮은 창이 640 에서 17/21, 848 에서 21/21 이다(표의 통과 창).
+- 2.0 m 의 'B 오인'은 다른 물체가 아니다. 같은 팔레트를 7–9 cm 멀게 읽은 접근 등록이다(x 2.09–2.10 대 2.00–2.02). 6 cm 기준을 넘어 오인으로 셌다. 2.0 m 는 보고만 한다.
+- 30 cm 면·벽에서는 등록 가능 B 와 삽입 C 가 모두 0 이다.
+
+노트북 장면(2026-12-07, 렌즈 0.14 m, 0.74 m, 848, 총괄 촬영; ROI 는 이 판정에서 그림, 원본 기록에는 없음): 독립 C 16 창 모두 `c_result` 지만 막힌 구성원(10–14)이 있어 `c_gate` 가 삽입을 거부한다. 같은 장면의 개구 진단(`diag_open.py`)은 개구마다 관통 화소 180–470·막힘 몫 0.03–0.09 로, 0.27 m 기록의 관통 0 과 달리 시선이 포켓 안까지 들어간다. B 관통 판정은 날 자리 칸의 깊이 결손(`lane_unobserved`) 때문에 여전히 실패한다. 이 장면의 B 표 'B 오인 21' 은 손으로 그린 ROI 의 기준 y(0.155)가 틀린 탓이다. 영상의 팔레트 가운데 열에서 구한 y(0.080)는 맞춤 y(0.082–0.086)와 같다.
+
+실행 조건과 결과(Codex 5 회차 P2): 실행 트리는 origin/main ad91a8c8 에 측정 브랜치 `data/bundled-measurements-1207`(b1331951, 측정 파서 `tools/bundled_spec.py` 변경 포함 — 측정 YAML 만으로는 main 의 로더가 읽지 못함), `feat/capture-cells-bc`(399d30de), `feat/camera-mount-lower-stop`(a635385f)을 합친 63fbd4d3 위에 이 브랜치의 변경을 얹은 것이다. 결과 JSON 은 `docs/validation/assets/2026-12-07-real-d435i-bundled-offline/decision_offline_1016.json.xz`·`decision_offline_laptop.json.xz` 로 보관했다(각 JSON 의 `meta` 에 측정 파일 경로·sha256·spec 값·임시 항목·매개변수). 측정 파서가 들어간 main 과 이 브랜치를 합친 794a7ac5 에서 재현되고, 이 브랜치가 머지된 뒤에는 main 에서 재현된다(Codex 6 회차 P3).
+
+```bash
+# ws1, 6 CPU, 8G, 약 20 분 (잡 25813)
+PYTHONPATH=src python docs/validation/2026-12-07-real-d435i-bundled-offline/decision_offline.py \
+  /home/projects/forklift/data/d435i_noise/2026-10-16 --json OUT.json --jobs 5
+```
+
 ## 재현
 
 ```bash

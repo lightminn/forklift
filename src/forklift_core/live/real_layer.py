@@ -44,6 +44,7 @@ from forklift_core.live.inside_free_gate import (
     InsideFreeGate,
     span_margin,
 )
+from forklift_core.live.scan_valid_stats import ScanValidStats
 from forklift_core.perception.obstacle_grid import (
     FREE,
     OCCUPIED,
@@ -58,7 +59,7 @@ from forklift_core.planning.geometry import Footprint
 
 __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker",
            "beam_evidence", "evidence_config", "real_layer_configs", "exempt_region", "intake_refusal", "slam_eligible",
-           "slam_fraction", "valid_fraction"]
+           "slam_fraction", "valid_fraction", "finite_count"]
 
 # below this valid fraction a scan is sparse: the layer takes it and warns once per episode (bundle 5a, user
 # 2026-12-06); SLAM is not offered it (real_run.deliver_scans, the offline L4 alike), so the start check and the
@@ -99,6 +100,9 @@ class RealScan:
     no_return_closed: tuple = ()
     # with a policy, the frame's range format ("nr1", "nan0" or "none": lidar_cfg._ranges_mode); None: no policy
     no_return_mode: str | None = None
+    # the adapter's receipt of the frame, core seconds (plan 2026-12-07 D2a: a receipt gap ends a sparse stretch --
+    # the loop's tick time hides it, Codex impl r2 P2-1); None: not known (synthetic, HIL), the add_scan time is used
+    recv_s: float | None = None
 
 
 def exempt_region(snapshot, region):
@@ -343,6 +347,9 @@ class RealLayer:
         # episode); its start and its end are told once each (``take_sparse_events``) and the loop warns on them
         self.sparse: dict = {}
         self._sparse_episodes: dict = {}
+        # the field distribution of the accepted scans' valid share (plan 2026-12-07 D2a): two numbers per scan here,
+        # summarised once after the run's closing (``valid_summary``)
+        self.valid_stats = ScanValidStats(scan_period_s=self.scan_period_s, valid_fraction_min=self.valid_fraction_min)
         self._sparse_events: list = []
         # PR-c1 C5: the per-scan inside-body gate ``(first_s, last_s, margin_s) -> "on" | "off:<reason>"`` (None: the
         # run-wide grid flag) and its verdicts for the record
@@ -463,6 +470,7 @@ class RealLayer:
         self._initial = (tuple(float(v) for v in initial_correction), int(initial_version))
         why = intake_refusal(scan, self.sensors)
         if why is not None:
+            self.valid_stats.refused(scan.sensor, why)
             self._drop(sid)
             return why
         self._note_no_return(scan, float(now_s))
@@ -473,8 +481,12 @@ class RealLayer:
             # no beam marks or clears anything (Codex 5a r2 P1): never placed, so neither the drive evidence nor the
             # installed result moves on -- its deadline stays unmet and the last good scan's still stops the truck
             self.counts["scans_empty"] += 1
+            self.valid_stats.refused(scan.sensor, "empty_scan")
             self._drop(sid)
             return "empty_scan"
+        recv_s = getattr(scan, "recv_s", None)
+        self.valid_stats.accepted(scan.sensor, scan.first_s, float(now_s if recv_s is None else recv_s), fraction,
+                                  finite_count(scan), fraction < self.valid_fraction_min)
         if fraction < self.valid_fraction_min:
             self.counts["scans_sparse"] += 1
         self._unplaced.append((sid, scan, float(now_s)))
@@ -529,6 +541,11 @@ class RealLayer:
         """Whether a scan this layer took also goes to SLAM: not a sparse one (bundle 5a -- SLAM's input as before; 5b:
         the promoted no-return beams never count)."""
         return slam_fraction(scan) >= self.valid_fraction_min
+
+    def valid_summary(self) -> dict:
+        """Per sensor, the accepted scans' valid share and finite returns (min, p1, p5, p50), the sparse share and the
+        longest sparse stretch (plan 2026-12-07 D2a): called once after the run's closing, never while it drives."""
+        return self.valid_stats.summary()
 
     def close_sparse(self, now_s: float) -> None:
         """The run's end: every open sparse episode is ended once."""
@@ -763,6 +780,7 @@ class RealLayer:
         self._watch_cache = None
         self.counts["sources_lost"] = self.counts.get("sources_lost", 0) + 1
         self.disconnected.add(str(sensor))
+        self.valid_stats.boundary(sensor)
 
     def source_connected(self, sensor: str) -> None:
         """The scan source says it is connected again (its scans still have to come and be installed)."""
@@ -772,6 +790,7 @@ class RealLayer:
         """The operating run's scan evidence boundary (unlock U3a, plan 2.5: a producer change or a lost
         qualification): a sticky end the loop latches on (``scan_generation_changed``); the loop resets the grid."""
         self._exceeded = "scan_generation_changed"
+        self.valid_stats.boundary()
         self._watch_cache = None
         self.counts["evidence_boundaries"] = self.counts.get("evidence_boundaries", 0) + 1
 
@@ -888,6 +907,17 @@ def valid_fraction(scan: RealScan) -> float:
     is sparse."""
     valid = _beam_valid(scan)
     return float(np.mean(valid)) if valid.size else 0.0
+
+
+def finite_count(scan: RealScan) -> int:
+    """The scan's finite returns SLAM could match: valid, finite, positive and not the truck's own (the self mask),
+    the promoted no-return beams (+inf) never among them (plan 2026-12-07 D2a)."""
+    r = np.asarray(scan.ranges_m, dtype=float)
+    valid = _beam_valid(scan) & np.isfinite(r)
+    own = np.asarray(scan.self_hit, dtype=bool)
+    if own.shape == valid.shape:
+        valid = valid & ~own
+    return int(valid.sum())
 
 
 def slam_fraction(scan: RealScan) -> float:

@@ -77,6 +77,17 @@ def a2m12(path: Path, minutes: float) -> bool:
     print(f"info  angles {s['angle_min_rad']:.3f}..{s['angle_max_rad']:.3f} rad, increment "
           f"{s['angle_increment_rad']:.5f}, range {s['range_min_m']}..{s['range_max_m']} m, scan_time "
           f"{s['scan_time_s']:.3f} s")
+    v, fmt = s.get("valid_share"), s.get("capture_format")
+    if v and v.get("scans"):  # plan 2026-12-07 D2b: information only, the verdict above is unchanged
+        f = v["fraction"]
+        eq = v.get("adjacent_equal_rate")
+        print(f"info  valid share (finite slots per accepted scan) min {f['min']:.3f} p1 {f['p1']:.3f} "
+              f"p5 {f['p5']:.3f} p50 {f['p50']:.3f}; below {v['valid_fraction_min']}: {v['below_min_share']:.3f}, "
+              f"longest {v['longest_below_s']:.2f} s ({v['longest_below_scans']} scans); adjacent equal slots "
+              f"{'n/a' if eq is None else f'{eq:.3f}'}")
+    if fmt:
+        print(f"info  capture format: requested {fmt.get('requested_mode')}, source {fmt.get('source')}, ranges "
+              f"{fmt.get('ranges')}")
     return all(oks)
 
 
