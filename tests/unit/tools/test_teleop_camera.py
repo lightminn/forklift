@@ -137,8 +137,9 @@ def test_a_device_frame_going_back_is_a_restart_and_turns_the_display_off():
     d.tap(10 * S + 100 * MS, _rgb(), 103, 5100.0)
     d.step(10 * S + 110 * MS)
     assert d.off is None and d.counts["put"] == 2
-    d.tap(10 * S + 200 * MS, _rgb(), 2, 40.0)  # the device started again
-    d.step(10 * S + 210 * MS)
+    later = 10 * S + int(tc.START_RESET_S * S)  # past the start window (#45)
+    d.tap(later, _rgb(), 2, 40.0)  # the device started again
+    d.step(later + 10 * MS)
     assert store.get("camera_rgb") is None and d.off.startswith("camera_restart")
     assert [e["what"] for e in d.take_events()] == ["camera_rgb"]
 
@@ -380,3 +381,62 @@ def test_a_late_open_kept_after_the_session_ended_is_closed_then():
     hold = _Hold()
     late.keep(hold)
     assert hold.closed.is_set() and late.hold is None
+
+
+def test_a_frame_number_reset_in_the_start_window_rebases_and_keeps_the_display():
+    """#45: the depth stream's ``3 -> 1`` right after opening; the colour display takes the same start window."""
+    store = MediaStore()
+    d = tc.CameraDisplay(store, epoch=1)
+    d.tap(10 * S, _rgb(), 3, 100.0)
+    d.step(10 * S + 10 * MS)
+    d.tap(10 * S + 100 * MS, _rgb(), 1, 33.0)
+    d.step(10 * S + 110 * MS)
+    assert d.off is None and d.counts["start_reset"] == 1 and d.counts["put"] == 2
+    assert store.get("camera_rgb") is not None and d.take_events() == []
+
+
+def test_past_the_start_window_a_frame_number_going_back_still_turns_the_display_off():
+    store = MediaStore()
+    d = tc.CameraDisplay(store, epoch=1)
+    d.tap(10 * S, _rgb(), 3, 100.0)
+    d.step(10 * S + 10 * MS)
+    late = 10 * S + int(tc.START_RESET_S * S)
+    d.tap(late, _rgb(), 33, 2100.0)
+    d.step(late + 10 * MS)
+    d.tap(late + 100 * MS, _rgb(), 2, 66.0)
+    d.step(late + 110 * MS)
+    assert store.get("camera_rgb") is None and d.off == "camera_restart: frame 33 -> 2, device ms 2100.000 -> 66.000"
+
+
+def test_a_repeated_device_time_in_the_start_window_also_rebases():
+    store = MediaStore()
+    d = tc.CameraDisplay(store, epoch=1)
+    d.tap(10 * S, _rgb(), 2, 66.0)
+    d.step(10 * S + 10 * MS)
+    d.tap(10 * S + 100 * MS, _rgb(), 3, 66.0)  # number forward, device time repeated: still the device starting
+    d.step(10 * S + 110 * MS)
+    assert d.off is None and d.counts["start_reset"] == 1
+
+
+def test_the_same_frame_again_in_the_start_window_is_skipped_not_put():
+    store = MediaStore()
+    d = tc.CameraDisplay(store, epoch=1)
+    d.tap(10 * S, _rgb(), 3, 100.0)
+    d.step(10 * S + 10 * MS)
+    d.tap(10 * S + 100 * MS, _rgb(), 3, 100.0)
+    d.step(10 * S + 110 * MS)
+    assert d.off is None and d.counts["put"] == 1 and d.counts["start_dup"] == 1 and d.counts["start_reset"] == 0
+
+
+def test_the_start_window_runs_from_the_first_callback_not_the_first_read():
+    """Codex #45 round 2 P2: a display first read 3 s after the stream started (a gated display's late first tick)
+    must not open the start window then -- the reset there is a restart, as before #45."""
+    store = MediaStore()
+    d = tc.CameraDisplay(store, epoch=1)
+    for k in range(46):  # 15 fps for 3 s, never read
+        d.tap(10 * S + k * 66 * MS, _rgb(), k + 1, 66.0 * (k + 1))
+    d.step(10 * S + 45 * 66 * MS + 10 * MS)
+    assert d.off is None and d.counts["put"] == 1
+    d.tap(10 * S + 46 * 66 * MS, _rgb(), 2, 66.0)
+    d.step(10 * S + 46 * 66 * MS + 10 * MS)
+    assert d.off == "camera_restart: frame 46 -> 2, device ms 3036.000 -> 66.000"

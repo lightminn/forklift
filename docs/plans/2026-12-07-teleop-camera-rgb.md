@@ -8,6 +8,7 @@
 - 여는 일은 별도 스레드가 한다(`teleop_camera.open_camera`): `hold_d435i` 로 잠그고 owner 를 만든 뒤, 표시의 탭을 owner 에 꽂고 나서 시작한다. 시작 쪽은 `OPEN_DEADLINE_S`(8 s)만 기다린다. 기한을 넘기면 카메라 없이 계속하고, 늦게 끝난 스레드가 자기가 연 것을 스스로 닫는다. 실패(장치 없음, 다른 실행이 잡음, `camera_owner.yaml` 없음, 시작 오류, 기한 초과)하면 운영 메모 "카메라 없음(이유) — 조종은 그대로" 와 기록 `{"t": "camera", "on": false, "why": …}` 를 남긴다.
 - owner 는 운영 진입점과 같은 네 파일(`depth.yaml`·`camera_owner.yaml`·`imu.yaml`·`safety_watch.yaml`)로 연다. 컬러는 teleop 에서만 `hold_d435i(..., colour=True)` 로 켠다. `camera_owner.yaml` 의 `color.enabled`(운영 승인 지문에 들어가는 값)는 바꾸지 않는다. IMU 소비자는 붙이지 않는다(teleop 은 IMU 를 쓰지 않음).
 - 장치 소실은 owner 의 손실 경로를 그대로 따른다: `loss_probe()` 가 이유를 내면 표시가 꺼진다. 제거 알림 없이 장치가 다시 시작된 경우(RSUSB 등)는 표시가 프레임 번호나 장치 시각이 되돌아가거나 같은 값이 다시 오는 것으로 알아채고 끈다(owner 링과 같은 규칙). 어느 쪽이든 재시도하지 않고 다시 열지 않는다.
+  - 시작 창(#45, 2026-12-08): 스트림의 첫 콜백(`tap`) 호스트 시각부터 `START_RESET_S`(2 s) 안의 되돌아감은 장치가 시작하는 것으로 보고 새 번호를 기준으로 삼는다(`start_reset`). 완전히 같은 프레임은 게시하지 않고 신선도도 갱신하지 않는다(`start_dup`). 2 s 가 지나면 재시작으로 보고 끈다. Jetson 조사 텔레옵에서 깊이가 열린 직후 `camera_restart: frame 3 -> 1` 로 꺼진 것이 계기다. 규칙은 `tools/teleop_camera.device_order` 하나를 두 표시가 같이 쓴다.
 
 ## 2. 프레임 경로 (20 ms 주기를 막지 않음)
 

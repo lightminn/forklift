@@ -16,6 +16,7 @@
 - 오래된 프레임과 실패는 (b) 와 같다.
   - 읽을 때 0.5 s 넘은 프레임은 넣지 않는다. 1 s 동안 새 프레임이 없으면 `drop`.
   - owner 손실, 프레임 번호·장치 시각이 되돌아가거나 반복됨, 워커·JPEG 예외는 이 표시만 끈다. drop 하고 `{"t": "display_off", "what": "camera_depth", "why"}` 를 낸다.
+    - 시작 창(#45, 2026-12-08): 스트림의 첫 콜백(`tap`) 호스트 시각부터 `START_RESET_S`(2 s) 안의 되돌아감은 장치가 시작하는 것으로 보고 새 번호를 기준으로 삼는다(`start_reset`). 완전히 같은 프레임은 게시하지 않고 신선도도 갱신하지 않는다(`start_dup`). 2 s 가 지나면 재시작으로 보고 끈다. Jetson 조사 텔레옵에서 깊이가 열린 직후 `camera_restart: frame 3 -> 1` 로 꺼진 것이 계기다. 규칙은 `tools/teleop_camera.device_order` 하나를 두 표시가 같이 쓴다.
 - 브리지 `start_camera`: 컬러를 붙인 뒤 깊이를 자기 try 안에서 시작한다. 시작이 실패하면 깊이만 멈추고 owner 의 `depth_tap` 을 비우고 이유를 남긴다. 공용 hold 와 컬러는 닫지 않는다. 시작이 성공했을 때만 `attach_display`(tick 없음)로 붙인다. 깊이가 없으면 "깊이 화면 없음(이유) — 조종은 그대로" 메모, 기록 행에 `depth`·`depth_why`. `stop_media` 가 다른 표시와 함께 멈춘다. 꺼짐 메모 이름은 "깊이".
 
 ## 3. 서버·welcome
