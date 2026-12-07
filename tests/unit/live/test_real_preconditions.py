@@ -555,8 +555,10 @@ def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
                                         "precondition:C12:vehicle:encoder_jump_limit.right:unmeasured"}
     assert set(after) <= set(before) and len(before) - len(after) == 3 and len(after) == len(set(after))
     # today's defaults (2026-12-02): 32 -> 29; a later filled item lowers both and updates these two numbers. Refusal
-    # bundle 2 (2026-12-07): the mount and the six C12 accuracy keys became warnings, 7 fewer on both sides
-    assert (len(before), len(after)) == (25, 22), (len(before), len(after))
+    # bundle 2 (2026-12-07): the mount and the six C12 accuracy keys became warnings, 7 fewer on both sides. The
+    # wheel_feedforward field (2026-12-07, kff, unmeasured until the hardware day's floor row) adds one
+    assert "precondition:C12:vehicle:wheel_feedforward:unmeasured" in after
+    assert (len(before), len(after)) == (26, 23), (len(before), len(after))
     assert "precondition:C13:budget:latency_budget:unmeasured" in after  # the budget itself still waits for S5
 
 
