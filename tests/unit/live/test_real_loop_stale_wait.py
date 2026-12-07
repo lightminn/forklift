@@ -405,14 +405,25 @@ def test_an_event_or_lease_end_during_the_final_checks_defers_the_slam_timeout(e
     assert rec.reason != "source_fatal:slam_stale_timeout" and loop.fatal_source is None, rec
 
 
-def test_the_decision_reads_the_imu_before_judging_it():
-    """P2: the IMU samples up to the decision are pulled (a capped read defers)."""
+def test_the_decision_reads_the_imu_first_and_judges_on_the_clock_after_it():
+    """Rounds 6-7 P2: the IMU samples up to the decision are pulled first; the measurement is judged on the clock
+    after that read; an IMU read that cannot judge its newest is no latch (the 5 s bound still ends the run)."""
+    from types import SimpleNamespace
+
     r = driving()
     w = silence(r)
     _to_expiry(r, w)
-    pulls = []
-    r.loop.imu_watch = type("W", (), {"judge": lambda self, ns: None})()
-    r.loop._pull_imu = lambda *a: pulls.append(a) or setattr(r.loop, "imu_backlog", True)  # noqa: SLF001
-    r.loop.imu_gen_unknown = False
-    got = r.loop._stale_end_latch(r.now, r.now)  # noqa: SLF001
-    assert pulls and got == "defer"
+    pulls, judged = [], []
+    r.loop.imu_watch = type("W", (), {"judge": lambda self, ns: judged.append(ns)})()
+
+    def pull(*a):
+        pulls.append(a)
+        r.tick_cost_ns = 5 * MS  # the read itself takes time
+        r.loop.imu_backlog, r.loop.imu_gen_unknown = False, True
+    r.loop._pull_imu = pull  # noqa: SLF001
+    plain = r.loop.host.health
+    r.loop.host.health = lambda ns: SimpleNamespace(fresh=False) if ns > r.now else plain(ns)
+    assert r.loop._stale_end_latch(r.now) == "measurement_stale" and pulls  # noqa: SLF001
+    r.loop.host.health = plain
+    assert r.loop._stale_end_latch(r.now) is None and judged == [r.now + 5 * MS]  # noqa: SLF001
+    r.tick_cost_ns = 0
