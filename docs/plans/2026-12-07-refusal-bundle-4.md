@@ -35,8 +35,10 @@ Today a real-truck final leg end outside its heading tolerance fails the tracker
 - PR-b's endpoint branch warns at the transport core's final goals (transport, return_home, withdraw);
 - the real cusp monitor owns every cusp miss (`_cusp_stand`, the stop replan).
 
-After, on the real truck, for a **C** mission with SLAM (`core._real_c_endpoint()`), approach and insert join the
-endpoint branch's phases. A final `endpoint_heading` that is not `off_path` there:
+After, on the real truck, for a **C** mission with SLAM (`core._real_c_endpoint()`), a final `endpoint_heading` that
+is not `off_path` and not at a cusp latches that phase (`_c_end_miss`: mission, generation, phase, phase start); only
+then does approach or insert join the endpoint branch's phases. A plain stall at the path end without that miss stays
+the tracker's, as today (Codex r4 P1). Once latched:
 1. wheels 0 from the tick it is seen (`endpoint_stop_t`);
 2. a 1 s stand on the loop's measured stand (`still_since`);
 3. `endpoint_off_tolerance` {phase, position, yaw, failure};
@@ -44,8 +46,12 @@ endpoint branch's phases. A final `endpoint_heading` that is not `off_path` ther
 
 The arrival leads to C's own physical guard:
 - approach -> the transition check (fit at the measured stand);
-- insert -> `_real_insert_end`, which already warns `insert_end_off_target` for C and lifts, with the lift operator
-  check as the "pallet came up" judgement.
+- insert -> `_real_insert_end`: the off-target pose is the warning `insert_end_off_target` (as before), and then the
+  settled stand is **judged again before the lift** (Codex r4 P1): the loop's new `c_insert_end_check(t)` runs
+  `fit_check` at the stand (no envelope) against the registered face and, with a measured trial's usable depth, the
+  reach. A refusal ends `recovery_required / insert_end:insert_fit_bound` (`insert_yaw_bound`, `past_forward_limit`);
+  the verdict is `c_mission.insert_end_fit`. This applies to every C insert end, missed or not. The lift operator
+  check stays the "pallet came up" judgement.
 
 Unchanged: A (both ends stop as today), B (its approach end has its own `b_off_path` end), the simulation.
 
@@ -58,10 +64,18 @@ there within `LIFT_REACH_LIMIT_S` (10 s) ends with `Lift did not reach its posit
 
 After, on the real truck, for the raise only (`settled` and `withdrawn` keep their 12 mm and standing conditions, the
 lower keeps target 0 -- the lead's "not a blanket 5 mm relaxation"):
-- **The reading.** A new optional hook `lift_sample()` gives (lift m, STATE receipt ns, fresh). The core keeps the
-  distinct fresh samples of the last `LIFT_STILL_S` = 1 s; a stale sample, or one already seen, never counts.
-- **Residual stand.** A raise has stopped short of the target or gone past it when all of these hold:
-  - the fresh distinct samples span at least 1 s of work time and stay within `LIFT_STILL_M` = 2 mm;
+- **The reading.** A new optional hook `lift_sample()` gives the loop's newest STATE: (lift m, receipt s on the
+  loop's clock, its delay bound s, fresh, low, high), fresh when its acquisition age (receipt age + delay bound) is
+  within `state_max_age_s` (the loop's `lift_sample()`, as `_c_height_note`); low and high are the extremes of every
+  STATE received within `LIFT_SAMPLE_GAP_S` up to it (the MCU sends at 100 Hz, the loop reads at 50 Hz, so one read
+  carries several STATEs; Codex r5 P2-1). A reading without a receipt or a delay bound (no hook, a loop without the
+  delay estimator) is never a residual stand: the target mode only.
+- **Residual stand** (observed, not inferred; Codex r4 P2-2). A raise has stopped short of the target or gone past it
+  when all of these hold:
+  - distinct fresh STATEs by receipt, none more than `LIFT_SAMPLE_GAP_S` = 0.1 s after the one before (a gap breaks
+    the stand), all within `LIFT_RESIDUAL_STILL_M` = 2 mm, from the oldest one's receipt to the newest one's earliest
+    acquisition (receipt less delay bound) at least `LIFT_RESIDUAL_STILL_S` = 1 s (own names: the raised stages'
+    `LIFT_STILL_S` = 0.2 s is a different rule, Codex r4 P2-1);
   - the lift is above the floor band (> `LIFT_FLOOR_BAND_M` = 0.012 m);
   - it is more than 5 mm from the target.
 
@@ -76,8 +90,12 @@ lower keeps target 0 -- the lead's "not a blanket 5 mm relaxation"):
     answer are dropped.
   - A stale STATE breaks the stand (no fresh samples), so an open residual request is dropped before its answer is
     used.
-- **On a confirmation in residual mode** the accepted height is recorded (`state["lift_accepted"]`,
-  `core.lift_accepted_m`); the pipeline's loaded-wait fix reads it (below).
+- **On a confirmation in residual mode** the accepted height is recorded for the mission (`state["lift_accepted"]`,
+  a mission record key with `lift_target_residual`) and **bound to the load** (`cargo.lift_accepted`: mission,
+  pallet, measured height), cleared whenever the forks hold no load or an unknown one (the transition table's
+  `load == "none"`, a field recovery, a failed pallet check; Codex r5 P2-2), and copied into the mission's session
+  result (Codex r5 P2-3). `core.lift_accepted_m`
+  reads the cargo's (Codex r4 P2-3); the pipeline's loaded-wait fix reads it (below).
 - **Unchanged:**
   - the lift command stays at `lift_target_m` (the actuator keeps its own target);
   - the operator's reject still ends the mission;
@@ -174,8 +192,14 @@ Unit, on the core and real loop rigs:
   the accepted height); the floor band and a never-still lift keep the 10 s limit; a move drops the request; reaching
   the target is a new key; stale samples never stand and drop an open request; the watch tick drops; the warning is
   once; no sample hook, the lower and the simulation are unchanged.
+- lift, observed stand: an unobserved gap is not a stand; a reading without a delay bound or without the hook never
+  stands; the accepted height rides with the load and goes when the forks are empty; the records are mission keys and
+  the raised stages' `LIFT_STILL_S` stays 0.2 s.
 - C endpoint (`tests/unit/live/test_real_loop_c_endpoint.py`): C's approach end off heading arrives and reaches the
-  transition with an `endpoint_off_tolerance` warning; C's insert end off heading lifts with `insert_end_off_target`.
+  transition with an `endpoint_off_tolerance` warning; C's insert end off heading lifts with `insert_end_off_target`;
+  a stand moved 8 cm sideways (the odometry pose, not a patched answer) is refused at the transition
+  (`insert_start_misaligned`, no insert, no exemption) and at the insert end (`insert_end:insert_fit_bound`, no
+  lift); a fitting insert end records its judgement.
 - A's ends still stop (existing tests unchanged).
 
 ## Gates
@@ -195,3 +219,5 @@ Unit, on the core and real loop rigs:
 | Pipeline 2026-12-07 | (a) the approach end feeds the insert alignment, so it should not be wider than the pocket/D5 allowance; (b) an insert end short of depth should get a warning plus an operator confirmation (2026-10-08 tipping at 7-8 mm short); the loaded wait should compare accepted +- 10 mm with no second sag and say that it turns the inside-free gate off. | (a) The acceptance hands the stand to the physical guard (D5 out-of-V or C's fit) rather than widening a tolerance. (b) Kept as a warning per the lead-approved P5b 19th edition (shallow lift = warning, no tilt detection stated). The pipeline's view is recorded here; it is the lead's call if they want the confirmation. Loaded wait taken as written. |
 | Codex plan round 3 | **P1:** the fallback's geometry arc uses the measured steering, not the steering the next DRIVE will send; the insert end judged at speed 0 on one pose loses the 20 mm forward reach the zero-speed limit keeps, and nothing shows the accepted stand can be lifted without interference (V is built for lowered forks). **P2:** the lift reading can expire between the tick's start and the gate (use the STATE's receipt and distinct fresh samples; `operator_watch` must drop on a key mismatch); the 5 s timer counts grid and residual output holds too, and `pocket_settle` hides a latched collision; the real check needs `frame_key`, which `_feed_depth` does not pass. **P3:** `inside_volume` can reuse `contained()`'s geometry. | The lift P2s are taken: `lift_sample` with receipt and freshness, distinct fresh samples over 1 s, `operator_watch` drops on a key mismatch. The P1s and the pocket P2s concern items 1 and 4, which are deferred (next row). |
 | User decision 2026-12-07 (via the lead) | Codex (keep A's stops under the bypass) and the user's 2026-12-05 rule (warn and go) disagreed on A. The user: keep A's approach-end heading and insert-end pose stops until real D5 is connected, hurry the connection; this PR carries only the lift residual and C's endpoint heading. | Scope narrowed to items 2 (C only) and 3. Items 1 and 4 moved to the deferred section. The lead was told that real D5 needs the 7e-2b source and a new evidence model (7e plan 6.5), not only `frame_key`. |
+| Codex implementation round 4 | **P1:** C's endpoint phases also accepted a plain stall at the path end (status tracking, nothing left), not only the heading miss; at the insert end the warning led to the lift with no fit judged at the stand (the insert pieces' checks never run on a standing truck). **P2:** the new `LIFT_STILL_S` shadowed the raised stages' 0.2 s; the stand counted tick time, so two fresh STATEs 1 s apart made a stand, and without the hook every read was new; `lift_accepted_m` and the records outlived the mission. **P3:** the C test changed only `slam_rear`, not the pose the fit reads. | C's branch latches on the final heading miss only; `c_insert_end_check` judges every C insert end's stand before the lift. Own constant names; the stand is observed STATEs by receipt with a 0.1 s gap limit and the delay bound, no receipt never stands; the acceptance rides with the load (`cargo.lift_accepted`) and the records are mission keys. Tests move the odometry pose. |
+| Codex implementation round 5 | No P1 (the C latch, both C fit checks and the frames confirmed). **P2:** the stand looked at each read's newest STATE only, so a move between two STATEs of one read went unseen; a field recovery or a failed pallet check left the accepted height; the session result did not carry it; the start digest lists the three new keys. **P3:** a loop without the delay estimator gave delay 0; the 10 s reach limit restarts with each residual stand and move. | The hook gives the extremes of every STATE in the last 0.1 s and the stand range uses them; `recovered()`, `invalidate()` and the late-withdraw cancel drop the acceptance; the session result copies `lift_target_residual` and `lift_accepted`; no delay estimator is delay None. Not changed: the digest -- a mission key it lists is compared between a run's own missions (U21), where a key absent at both starts compares equal, as when `stop_replans` became one (PR-b); the 10 s limit -- a residual stand opens the operator's check, and a raise that stops and moves again is the operator's to judge on the screen (no new confirmation step). |
