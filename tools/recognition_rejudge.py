@@ -754,6 +754,16 @@ def _capture_dirs(data: Path) -> dict:
     return {p.parent.name: json.loads(p.read_text()) for p in sorted(Path(data).glob("*/capture.json"))}
 
 
+def _value_sha256(value) -> str:
+    """A hash of an effective setting (a config mapping or a spec dataclass) as operate used it."""
+    import dataclasses
+    import hashlib
+
+    if dataclasses.is_dataclass(value):
+        value = dataclasses.asdict(value)
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=repr).encode()).hexdigest()
+
+
 def captures_sha256(data: Path) -> str:
     """One hash over every capture record in ``data`` (names and bytes): what operate read, what the score reads."""
     import hashlib
@@ -798,6 +808,7 @@ def operate(data: Path, out: Path, *, measurements: Path | None = None, config: 
     result = {"data": str(data), "spec_provisional": list(spec.provisional),
               "c_search_half": [float(cfg["decision"]["c_search_half_m"]), float(cfg["decision"]["c_search_half_deg"])],
               "captures_sha256": captures_sha256(data),
+              "config_sha256": _value_sha256(cfg), "spec_sha256": _value_sha256(spec),
               "pairs": pairs, "singles": singles}
     (out / OPERATE_FILE).write_text(json.dumps(result, indent=1) + "\n")
     if eval_read:
@@ -842,7 +853,18 @@ def expected_cells(cells_file: Path | None, width: int) -> tuple[dict, set]:
     return pairs, singles
 
 
-def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, width: int = 848) -> dict:
+def _profile_short(meta: dict, width: int, height: int, frames: int) -> str | None:
+    """Why a capture is not a design 7 recording of this profile (stream size, raw frame count), else None."""
+    stream = meta.get("device", {}).get("stream", {})
+    if (stream.get("width"), stream.get("height")) != (width, height):
+        return f"stream {stream.get('width')}x{stream.get('height')}, not {width}x{height}"
+    if len(meta.get("frames") or ()) < frames:
+        return f"{len(meta.get('frames') or ())} frames, not {frames}"
+    return None
+
+
+def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, width: int = 848, height: int = 480,
+                  frames: int = ROW0_FRAMES) -> dict:
     """The tool-only scoring (design 5-6) of an ``operate.json``: here, and only here, the truths are read. A row
     passes only as the live path would take it -- a registrable B cluster, a C result inside the range, unblocked and
     without the vote / spread warnings -- and the criteria count every pair and single of the cell list."""
@@ -891,8 +913,14 @@ def score_operate(data: Path, result: dict, *, cells_file: Path | None = None, w
     singles = [{"capture": s["capture"], "frames_with_registrable": s["frames_with_registrable"],
                 "frames": s["frames"]} for s in result["singles"] if s["capture"] in want_singles]
     seen_pairs = {r["pair"] for r in rows}
-    seen_singles = {s["capture"] for s in singles if s["frames"] >= ROW0_FRAMES}
+    seen_singles = {s["capture"] for s in singles}
     missing = sorted(set(want_pairs) - seen_pairs) + sorted(want_singles - seen_singles)
+    # every one of the list's captures must be a design 7 recording: the profile and the raw 30 frames
+    # (B / C are then judged on their first consecutive 10 / 15)
+    wanted_names = sorted({n for names in want_pairs.values() for n in names if n} | want_singles)
+    profile = {n: why for n in wanted_names if n in caps
+               and (why := _profile_short(caps[n], width, height, frames)) is not None}
+    missing += [f"{n}: {why}" for n, why in profile.items()]
     worst = {k: max((abs(e[k]) for e in errors), default=None) for k in ("lateral_m", "along_m", "yaw_deg")}
     by_pair = {r["pair"]: r for r in rows}
     c_every = not missing and all(by_pair[p].get("ok_c") for p in want_pairs)

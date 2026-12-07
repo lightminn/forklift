@@ -457,7 +457,8 @@ def _pair_capture(root, name, *, n, pair, truth, rng=None):
         setup["truth"] = truth
     meta = {"device": {"depth_scale_m": 0.001, "intrinsics": {"fx": 40.0, "fy": 40.0, "ppx": 32.0, "ppy": 24.0,
                                                                "coeffs": [0, 0, 0, 0, 0]},
-                       "stream": {"width": 64, "height": 48}}, "setup": setup, "frames": rows}
+                       "stream": {"width": int(name.rsplit("_", 1)[1]), "height": 48}}, "setup": setup,
+            "frames": rows}
     (cap / "capture.json").write_text(json.dumps(meta))
 
 
@@ -520,38 +521,45 @@ def test_operate_reads_no_truth_and_plays_b_then_c_through_the_taped_relative_po
                                             "pair_id": "f", "role": "B"},
                                            {"label": "toy_0p80m_front_C", "distance_m": 0.8, "surface": "pallet_front",
                                             "pair_id": "f", "role": "C"}]}))
-    good = R.score_operate(tmp_path / "a", res, cells_file=cells, width=640)
+    good = R.score_operate(tmp_path / "a", res, cells_file=cells, width=640, height=48, frames=10)
     row = good["pairs"][0]
     assert row["b_covering"] == [0] and row["c"][0]["error"] == pytest.approx(
         {"lateral_m": 0.004, "along_m": 0.002, "yaw_deg": 0.0}, abs=1e-6)
     assert good["criteria"]["c_every_pair"] and good["criteria"]["c_within"] and good["criteria"]["complete"]
     assert good["recognition_c_candidate"]["lateral_m"] == pytest.approx(0.009)
-    bad = R.score_operate(tmp_path / "b", res_b, cells_file=cells, width=640)
+    bad = R.score_operate(tmp_path / "b", res_b, cells_file=cells, width=640, height=48, frames=10)
     assert bad["pairs"][0]["b_covering"] == [] and not bad["criteria"]["b_every_pair"]
     assert bad["recognition_c_candidate"] is None
     # the shipped 13-cell list: one pair scored is not the row (Codex operate round 1 P2-2)
     part = R.score_operate(tmp_path / "a", res)
     assert not part["criteria"]["complete"] and not part["criteria"]["c_every_pair"] and part["missing"]
     assert good["recognition_c_candidate"]["n_cells"] == 1
+    # the captures must be design 7 recordings: the profile height and the raw frame count (round 3 P2)
+    for kw in ({"height": 480, "frames": 10}, {"height": 48, "frames": 30}):
+        short = R.score_operate(tmp_path / "a", res, cells_file=cells, width=640, **kw)
+        assert not short["criteria"]["complete"] and short["recognition_c_candidate"] is None
+        assert any("toy_1p50m_front_B_640:" in m for m in short["missing"])
+    # the effective config and shape are on the record (round 3 P3)
+    assert len(res["config_sha256"]) == 64 and len(res["spec_sha256"]) == 64
     # the profile is part of the cell: the same pair at another width is not scored (Codex operate round 2 P2-1)
     other = R.score_operate(tmp_path / "a", res, cells_file=cells, width=848)
     assert other["pairs"] == [] and not other["criteria"]["complete"]
     # an error past the limits: no candidate block (round 2 P3-1)
     far_c = json.loads(json.dumps(res))
     far_c["pairs"][0]["c"][0]["face_c"][0] += 0.03
-    got = R.score_operate(tmp_path / "a", far_c, cells_file=cells, width=640)
+    got = R.score_operate(tmp_path / "a", far_c, cells_file=cells, width=640, height=48, frames=10)
     assert got["criteria"]["c_every_pair"] and not got["criteria"]["c_within"]
     assert got["recognition_c_candidate"] is None
     # a changed capture record after operate: the score refuses (round 2 P3-2)
     stale = json.loads(json.dumps(res))
     stale["captures_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="not the ones"):
-        R.score_operate(tmp_path / "a", stale, cells_file=cells, width=640)
+        R.score_operate(tmp_path / "a", stale, cells_file=cells, width=640, height=48, frames=10)
     # a C the live path refuses (blocked, outside the range, a vote warning) does not pass the score
     for patch in ({"blocked": 1}, {"range_check": "outside_recognition_range"}, {"flags": ["c_low_votes"]}):
         worse = json.loads(json.dumps(res))
         worse["pairs"][0]["c"][0].update(patch)
-        got = R.score_operate(tmp_path / "a", worse, cells_file=cells, width=640)
+        got = R.score_operate(tmp_path / "a", worse, cells_file=cells, width=640, height=48, frames=10)
         assert not got["criteria"]["c_every_pair"] and got["recognition_c_candidate"] is None
     # a face read the wrong way round is 180 deg off, not 0
     assert R._err_in_truth_frame((0.8, 0.0, math.pi), {"x_m": 0.8, "y_m": 0.0, "yaw_deg": 0.0})["yaw_deg"] == 180.0  # noqa: SLF001
