@@ -40,12 +40,7 @@ install)
   done
   after=$(numpy_version)
   [ "$after" = "$NUMPY_PIN" ] || { echo "numpy changed to $after" >&2; exit 1; }
-  checked=$("$PY" -m pip check 2>&1 || true)
-  echo "$checked"
-  if grep -iqE 'cupy|cuda-pathfinder|nvidia-cuda' <<<"$checked"; then
-    echo "pip check: the gpu wheels are not consistent" >&2
-    exit 1
-  fi
+  "$PY" tools/hwday/gpu_wheels_check.py
   echo "installed; numpy $after"
   ;;
 smoke)

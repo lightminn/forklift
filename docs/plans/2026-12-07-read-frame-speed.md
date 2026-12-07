@@ -175,12 +175,13 @@ bash tools/hwday/jetson_gpu.sh smoke      # gpu_smoke.py 를 1 프로세스, 이
 bash tools/hwday/jetson_gpu.sh rollback   # 필요할 때만: 휠 넷과 CuPy 커널 캐시를 지움
 ```
 
-- `jetson_gpu.sh` 는 저장소의 추적 파일을 Jetson `~/forklift` 로 보내고(`jsync`), 거기서 `tools/hwday/gpu_setup.sh <단계>` 를 돈다. Jetson 에서 직접 칠 때는 `bash tools/hwday/gpu_setup.sh <단계>` 다.
+- `jetson_gpu.sh` 는 대상의 호스트 이름이 `forklift-jetson`(`JETSON_HOSTNAME`)인지, `JETSON_HOST` 가 저장된 `host.txt` 와 갈리지 않는지 먼저 확인한다. 그다음 저장소의 추적 파일을 Jetson `~/forklift` 로 보내고(`jsync`), 거기서 `tools/hwday/gpu_setup.sh <단계>` 를 돈다. Jetson 에서 직접 칠 때는 `bash tools/hwday/gpu_setup.sh <단계>` 다.
 - **휠.**
   - `requirements/jetson-gpu.txt`: cupy-cuda13x 14.2.0, cuda-pathfinder 1.9.1.
   - `requirements/jetson-gpu-ctk.txt`: nvidia-cuda-nvrtc 13.2.86, nvidia-cuda-runtime 13.2.86.
   - 버전과 sha256 을 고정했다. 같은 파일로 `pip download --platform manylinux2014_aarch64 --python-version 3.12 --only-binary=:all: --no-deps --require-hashes` 를 돌려 휠 네 개(115 MB)의 해시가 맞는 것을 확인했다(2026-12-08).
   - 설치는 `--only-binary=:all: --no-deps --require-hashes` 로만 한다. 의존성을 풀지 않으므로 numpy 는 2.5.5 그대로다. 스크립트가 설치 앞뒤로 이를 확인하고, 다르면 멈춘다.
+  - 설치 뒤 `tools/hwday/gpu_wheels_check.py` 가 네 휠의 고정 판과 `pip check` 를 본다. 네 휠 중 하나를 패키지나 요구로 이름 대는 충돌, 읽을 수 없는 `pip check` 실패는 멈춘다. 다른 패키지끼리의 충돌은 보여 주기만 한다.
 - **CTK 휠은 늘 설치한다.** cuda-pathfinder 는 시스템 툴킷보다 pip 휠을 먼저 찾는다. CTK 휠에는 NVRTC builtins 와 CuPy 가 컴파일할 때 쓰는 헤더(`cuda_fp16.h`·`vector_types.h` 등)가 들어 있다. 시스템 `/usr/local/cuda` 는 라이브러리만 있고 그것들이 빠져 있을 수 있다(Codex GPU 1 회차 P2-1). 그래서 고르지 않는다. `check` 는 시스템 툴킷의 상태를 기록용으로만 남긴다. CCCL 은 CuPy 휠에 들어 있다.
 - **스모크(`tools/hwday/gpu_smoke.py`).** N 개 프로세스가 각자 CuPy 를 import 하고, CUDA 컨텍스트를 만들고, 원소별 커널을 두 번 돌리고, 결과를 확인한 뒤 붙잡고 있는다. 그동안 부모가 시스템 `MemAvailable` 을 띄우기 전과 N 개가 모두 붙잡은 때 잰다. JSON 한 줄을 낸다.
   - 프로세스마다 남기는 것:
@@ -188,7 +189,7 @@ bash tools/hwday/jetson_gpu.sh rollback   # 필요할 때만: 휠 넷과 CuPy �
     - 실제로 로드된 CUDA 라이브러리 경로(`/proc/self/maps`)
     - 첫 커널(JIT)과 두 번째 커널 시간
     - RSS(import 뒤·컨텍스트 뒤·커널 뒤)
-  - 종료 값: 0 은 모두 맞음, 1 은 import 뒤 실패, 2 는 import 실패다.
+  - 종료 값: 0 은 모두 맞고 메모리를 읽을 때 모두 살아 있었음, 1 은 import 뒤 실패나 먼저 끝난 프로세스, 2 는 import 실패, 3 은 `--timeout-s`(기본 300 s, 실행 전체에 하나) 안에 다 보고하지 않음이다. 3 이어도 온 보고는 JSON 에 남고, 남은 프로세스는 정리한다(Codex GPU 2 회차 P2).
   - 1 프로세스와 3 프로세스의 `per_process_mib` 를 비교해, 풀 자식 3 개가 각자 GPU 를 쓸지 부모 하나만 쓸지 정한다(Codex GPU 1 회차 P2-3).
 - 스모크가 실패하면 그 JSON 을 그대로 받아 판단한다. 다른 판을 그 자리에서 깔지 않는다.
 - CuPy 는 커널을 `~/.cupy/kernel_cache` 에 캐시한다. 그래서 첫 JIT 시간은 실행마다 들지 않는다.

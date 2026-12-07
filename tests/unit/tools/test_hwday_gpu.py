@@ -13,6 +13,9 @@ REPO = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location("gpu_smoke", REPO / "tools" / "hwday" / "gpu_smoke.py")
 gs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gs)
+_spec2 = importlib.util.spec_from_file_location("gpu_wheels_check", REPO / "tools" / "hwday" / "gpu_wheels_check.py")
+gw = importlib.util.module_from_spec(_spec2)
+_spec2.loader.exec_module(gw)
 
 MEMINFO = "MemTotal:        7999999 kB\nMemFree:          100000 kB\nMemAvailable:    2097152 kB\n"
 MAPS = """\
@@ -46,6 +49,31 @@ def test_an_import_failure_is_exit_2_with_one_json_line():
     assert out["children"][0]["stage"] == "import" and "ModuleNotFoundError" in out["children"][0]["error"]
 
 
+def _smoke(*args, env_path=None, timeout=90):
+    import os
+
+    env = dict(os.environ)
+    if env_path is not None:
+        env["PYTHONPATH"] = str(env_path)
+    r = subprocess.run([sys.executable, str(REPO / "tools" / "hwday" / "gpu_smoke.py"), *args], capture_output=True,
+                       text=True, timeout=timeout, env=env)
+    lines = r.stdout.strip().splitlines()
+    assert len(lines) == 1, r.stderr
+    return r.returncode, json.loads(lines[0])
+
+
+def test_a_failure_after_import_is_exit_1_and_every_child_was_sampled_alive():
+    code, out = _smoke("--procs", "2", "--module", "json", "--timeout-s", "60")  # json has no .cuda
+    assert code == 1 and out["reports"] == 2 and out["alive_at_sample"] == 2
+    assert {c["stage"] for c in out["children"]} == {"cuda"}
+
+
+def test_a_child_that_never_reports_is_exit_3_with_the_reports_that_came(tmp_path):
+    (tmp_path / "slow_fk_smoke.py").write_text("import time\ntime.sleep(30)\n")
+    code, out = _smoke("--procs", "1", "--module", "slow_fk_smoke", "--timeout-s", "2", env_path=tmp_path)
+    assert code == 3 and out["timed_out"] and out["reports"] == 0 and out["per_process_mib"] is None
+
+
 def test_procs_below_one_is_refused():
     with pytest.raises(SystemExit):
         gs.main(["--procs", "0"])
@@ -59,3 +87,31 @@ def test_the_shell_steps_parse_and_refuse_an_unknown_step(script):
         r = subprocess.run(["bash", str(path), "nope"], capture_output=True, text=True, cwd=REPO,
                            env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "FORKLIFT_DIR": str(REPO)})
         assert r.returncode == 2 and "usage" in r.stderr
+
+
+PINNED = dict(gw.PINS)
+
+
+def test_the_wheels_check_passes_on_the_pins_and_a_clean_pip_check():
+    assert gw.problems("No broken requirements found.\n", 0, PINNED) == []
+
+
+def test_an_unrelated_conflict_is_shown_but_does_not_fail():
+    out = "torch 2.9.0 requires nvidia-cuda-cupti, which is not installed.\n"
+    assert gw.problems(out, 1, PINNED) == []
+
+
+def test_a_conflict_naming_a_gpu_wheel_fails_as_package_or_requirement():
+    assert gw.problems("cupy-cuda13x 14.2.0 has requirement numpy<2.6,>=2.0, but you have numpy 2.7.0.\n", 1,
+                       PINNED)
+    assert gw.problems("somepkg 1.0 requires cuda_pathfinder, which is not installed.\n", 1, PINNED)
+
+
+def test_a_missing_or_other_version_wheel_fails():
+    assert gw.problems("", 0, {**PINNED, "nvidia-cuda-nvrtc": None}) == ["nvidia-cuda-nvrtc not installed"]
+    assert gw.problems("", 0, {**PINNED, "cupy-cuda13x": "14.1.0"}) == ["cupy-cuda13x 14.1.0, pinned 14.2.0"]
+
+
+def test_a_failed_pip_check_without_a_readable_report_fails():
+    assert gw.problems("", 2, PINNED) == ["pip check exited 2 without a report"]
+    assert gw.problems("Traceback (most recent call last):\n", 1, PINNED)

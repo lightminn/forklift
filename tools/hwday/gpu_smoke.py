@@ -6,8 +6,9 @@ and with all N holding -- so a 1-process and a 3-process run say what each read-
 the context is gone). Each child also reports the CUDA libraries it actually loaded (``/proc/self/maps``) and the
 NVRTC version, since ``runtimeGetVersion`` is CuPy's statically linked number (P2-2).
 
-One JSON line on stdout. Exit 0: every child ran the kernel and its result matched; 1: a child failed after import;
-2: the import failed (nothing installed, or CUDA not found).
+One JSON line on stdout. Exit 0: every child ran the kernel, its result matched and it was still holding when the
+memory was read; 1: a child failed after import or had gone; 2: the import failed (nothing installed, or CUDA not
+found); 3: not every child reported within --timeout-s (the reports that came are in the line).
 
   PYTHONPATH=src .venv/bin/python tools/hwday/gpu_smoke.py --procs 1
   PYTHONPATH=src .venv/bin/python tools/hwday/gpu_smoke.py --procs 3
@@ -19,6 +20,7 @@ import argparse
 import json
 import multiprocessing as mp
 import os
+import queue
 import sys
 import time
 
@@ -86,30 +88,56 @@ def child(module: str, ready, go, hold_s: float) -> None:
     except Exception as exc:  # noqa: BLE001
         rep.update(stage="cuda", error=f"{type(exc).__name__}: {exc}")
     ready.put(rep)
-    go.wait(hold_s)  # hold the context until the parent has read the memory
+    # hold the context until the parent has read the memory and lets go; hold_s is only a backstop for a parent
+    # that died (the parent terminates whatever is still alive when it is done)
+    go.wait(hold_s)
 
 
 def run(procs: int, module: str = "cupy", timeout_s: float = 300.0) -> tuple[int, dict]:
+    """Exit 0 / 1 / 2 as in the module doc, 3 when not every child reported within ``timeout_s`` (one deadline for
+    the whole run; the reports that came are kept). The memory is read only while every child that ran the kernel
+    is still alive, and that is checked (Codex GPU round 2 P2)."""
     ctx = mp.get_context("spawn")
     ready, go = ctx.Queue(), ctx.Event()
     before = mem_available_mib()
-    kids = [ctx.Process(target=child, args=(module, ready, go, timeout_s)) for _ in range(procs)]
+    kids = [ctx.Process(target=child, args=(module, ready, go, 3 * timeout_s)) for _ in range(procs)]
     for p in kids:
         p.start()
-    reps = []
+    reps, holding, alive, timed_out = [], None, None, False
+    deadline = time.monotonic() + timeout_s
     try:
-        for _ in kids:
-            reps.append(ready.get(timeout=timeout_s))
-        holding = mem_available_mib()
+        while len(reps) < procs:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                timed_out = True
+                break
+            try:
+                reps.append(ready.get(timeout=left))
+            except queue.Empty:
+                timed_out = True
+                break
+        if not timed_out:
+            holding = mem_available_mib()
+            alive = sum(p.is_alive() for p in kids)
     finally:
         go.set()
         for p in kids:
-            p.join(timeout=30)
-    out = {"procs": procs, "mem_available_mib": {"before": round(before, 1), "all_holding": round(holding, 1)},
-           "per_process_mib": round((before - holding) / procs, 1), "children": reps}
+            p.join(timeout=10)
+        for p in kids:
+            if p.is_alive():
+                p.terminate()
+                p.join(timeout=5)
+    out = {"procs": procs, "reports": len(reps), "timed_out": timed_out,
+           "mem_available_mib": {"before": round(before, 1),
+                                 "all_holding": None if holding is None else round(holding, 1)},
+           "per_process_mib": None if holding is None else round((before - holding) / procs, 1),
+           "alive_at_sample": alive, "children": reps}
+    if timed_out:
+        return 3, out
     if any(r.get("stage") == "import" for r in reps):
         return 2, out
-    return (0 if all(r.get("stage") == "done" for r in reps) else 1), out
+    done = sum(r.get("stage") == "done" for r in reps)
+    return (0 if done == procs and alive == procs else 1), out
 
 
 def main(argv: list[str] | None = None) -> int:
