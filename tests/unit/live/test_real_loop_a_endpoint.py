@@ -43,3 +43,29 @@ def test_the_session_result_carries_the_a_record(monkeypatch):
     run_until(r, lambda rec: rec.branch == "s10", limit=8000)
     res = r.loop.session.results[0]
     assert res["reason"] == "s10_lifted" and res["a_mission"]["warnings"] == ["insert_end_off_target"]
+
+
+def test_a_latched_a_end_is_warned_whatever_the_stall_budget(monkeypatch):
+    r = s10_rig()
+    miss_in(r, "approach", monkeypatch, yaw_off=0.03)
+    run_until(r, lambda rec: r.core.ms.phase == "approach", limit=8000)
+    r.core.state["stall_replans"].extend([{"injected": 1}, {"injected": 2}])  # the budget spent (Codex A r1 P3)
+    run_until(r, lambda rec: r.core.ms.phase != "approach" or ended(r), limit=8000)
+    assert r.core.ms.phase == "insert", (r.core.commands.end_reason, stages(r))
+    assert [row["phase"] for row in warned(r, "endpoint_off_tolerance")] == ["approach"]
+
+
+def test_one_stand_is_one_record_while_the_insert_waits(monkeypatch):
+    r = s10_rig()
+    miss_in(r, "approach", monkeypatch, yaw_off=0.03)
+    hold = {"n": 0}
+    orig = r.core.transition
+
+    def transition(to, t, *a, **k):  # the insert held back for 20 ticks, as a run_time_short wait would
+        if to == "insert" and hold["n"] < 20:
+            hold["n"] += 1
+            return None
+        return orig(to, t, *a, **k)
+    monkeypatch.setattr(r.core, "transition", transition)
+    run_until(r, lambda rec: r.core.ms.phase not in ("idle", "approach") or ended(r), limit=8000)
+    assert hold["n"] == 20 and len(r.core.state["endpoint_off_tolerance"]) == 1

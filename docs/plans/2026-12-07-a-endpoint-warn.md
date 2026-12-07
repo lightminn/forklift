@@ -59,3 +59,4 @@ tree; Codex implementation review to "New P1/P2: none".
 | Review | Findings | Taken |
 |---|---|---|
 | Codex A fit plan round 1 | See `2026-12-07-a-fork-fit.md`: with the nominal fit (m_eff 45 mm, estimated walls) a heading miss past 20 mrad is refused at any offset, so the fit plan would not add attempts; three P1s for a real fit judgement. | User decision (b): warn and go on now, fit judgement after the walls are taped; the P1s are the follow-ups above. |
+| Codex implementation round 1 | No P1/P2. **P3:** while the insert waits at the approach end (`run_time_short:insert`) the same stand's `endpoint_off_tolerance` record was appended every tick (one screen row); a latched end was still bound to the stall replan budget (`len(stall_replans) < 2`), so a spent budget turned the miss back into `Tracking failed`. | One record per stand (same phase and stand start); a latched A / C end is warned whatever the budget. Tests for both. |

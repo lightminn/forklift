@@ -3527,7 +3527,8 @@ class MissionCore:
             and tracking.failure == "endpoint_heading"
             and not tracking.at_cusp
             and not tracking.off_path
-            and (len(state["stall_replans"]) < 2 or d7_owned)
+            # a latched A / C end is not a stall replan's (Codex A r1 P3): its miss is warned whatever the budget
+            and (len(state["stall_replans"]) < 2 or d7_owned or c_end_)
         )
         if goal_heading_miss:
             # Judged inside the 8 mm brake window, still creeping
@@ -3598,7 +3599,9 @@ class MissionCore:
             row_ = {"phase": ms.phase, "position_error_m": float(tracking.position_error_m),
                     "yaw_error_rad": float(tracking.yaw_error_rad), "failure": tracking.failure,
                     "rear": [float(v) for v in rear], "stand_since_s": float(stand_since_)}
-            state.setdefault("endpoint_off_tolerance", []).append({"time_s": float(t), **row_})
+            rows_ = state.setdefault("endpoint_off_tolerance", [])
+            if not (rows_ and rows_[-1]["phase"] == ms.phase and rows_[-1]["stand_since_s"] == row_["stand_since_s"]):
+                rows_.append({"time_s": float(t), **row_})  # one per stand: a waiting transition re-arrives (A r1 P3)
             warn_ = getattr(hooks, "warn", None)
             if warn_ is not None:
                 warn_(t, "endpoint_off_tolerance", row_, key=ms.phase)  # one per stage (Codex PR-b round 3 P2-2)
