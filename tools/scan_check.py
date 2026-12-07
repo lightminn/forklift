@@ -201,7 +201,8 @@ def probe(scans, side: str) -> dict:
 
 
 def near_returns(scans, max_m: float = PROBE_NEAR_M, min_share: float = NEAR_MIN_SHARE) -> dict:
-    """Where the near returns are, per whole sensor-frame degree bin ``[d, d + 1)``, d in -180..179: a bin counts a
+    """Where the near returns are, per whole sensor-frame degree bin ``[d, d + 1)``, d in -180..179 (the last one
+    closed at +180): a bin counts a
     scan once when any of its valid returns within ``max_m`` falls in it. Bins with at least ``min_share`` of the
     scans, joined where adjacent, are the intervals ``[a, b]`` (degrees, ``self_mask_deg``'s form: -180 <= a <= b <=
     180, so one across +-180 is two), each with its smallest and largest bin share and the median near range.
@@ -215,9 +216,10 @@ def near_returns(scans, max_m: float = PROBE_NEAR_M, min_share: float = NEAR_MIN
         if not ok.any():
             continue
         deg = np.degrees(np.arctan2(np.sin(a[ok]), np.cos(a[ok])))  # wrapped to [-180, 180]
-        # bin k holds [k - 180, k - 179); +180 itself is -180's. Rounded first: a beam on a whole degree that the
-        # float arithmetic puts a hair below it stays in its own bin
-        bins = (np.floor(np.round(deg, 6)).astype(int) + 180) % 360
+        # bin k holds [k - 180, k - 179); +180 itself goes in the top bin [179, 180], so the interval printed covers it
+        # as lidar_cfg.self_hit_mask reads it (Codex r1 P3). Rounded first: a beam on a whole degree that the float
+        # arithmetic puts a hair below it stays in its own bin
+        bins = np.minimum(np.floor(np.round(deg, 6)).astype(int), 179) + 180
         for k in np.unique(bins):
             hits[k] += 1
         for k, d in zip(bins, r[ok], strict=True):

@@ -366,3 +366,17 @@ def test_main_prints_the_near_returns_line_and_keeps_them_in_the_summary(tmp_pat
     s = json.loads(out.read_text())
     assert s["near_returns"]["self_mask_deg_form"] == [[-180, -174], [175, 180]]
     assert "near returns within 1 m" in capsys.readouterr().err
+
+
+def test_a_return_at_exactly_plus_180_is_in_an_interval_the_self_mask_covers():
+    """Codex r1 P3: +180 itself goes in [179, 180], which self_hit_mask reads as covering it; -180 stays in [-180, -179]."""
+    from types import SimpleNamespace
+
+    from forklift_core.sensors.lidar_cfg import self_hit_mask
+
+    for angle, want in ((math.pi, [[179, 180]]), (-math.pi, [[-180, -179]])):
+        scans = [SimpleNamespace(ranges=np.array([0.5, 3.0]), angles=np.array([angle, 0.0])) for _ in range(4)]
+        n = sc.near_returns(scans)
+        assert n["self_mask_deg_form"] == want
+        mask = [tuple(math.radians(v) for v in iv) for iv in want]
+        assert self_hit_mask(np.array([angle]), mask).all()
