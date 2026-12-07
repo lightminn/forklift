@@ -163,3 +163,62 @@ ws1 프로파일(2 CPU, cProfile 포함, operate 50 읽기 138 s): 92 % 가 `geo
 - 합계 약 120 MB. `cupy-cuda13x[ctk]` 는 cuBLAS 등까지 받아 수백 MB 이므로 쓰지 않는다. 시스템 CUDA 툴킷(`/usr/local/cuda`)이 있으면 nvrtc·runtime 휠 없이도 될 수 있다.
 - 장치 확인 항목: `/usr/local/cuda` 의 툴킷·NVRTC 유무, `import cupy` 와 원소별 커널 한 번 실행, FP32 커널 시간, CUDA 컨텍스트 메모리(포럼 사례 약 300 MB, 프로세스마다 따로), 풀 자식 3 개가 각각 컨텍스트를 만들지 정하기.
 - 비교: numba-cuda 0.30.4(1.9 MB, Jetson 동작 미확인), PyTorch(약 484 MB)는 원소별 커널 하나에는 과하다.
+
+## 12. (c) Jetson 장치 확인·설치 명령 (2026-12-08, 사용자 승인)
+
+총괄이 Jetson 에서 그대로 실행할 한 블록이다. 0 단계는 읽기만 하고, 그 결과로 1 단계에서 설치할 휠 묶음을 고른다. 버전과 sha256 은 PyPI JSON 으로 고정했고, 같은 파일로 `pip download --platform manylinux2014_aarch64 --python-version 3.12 --only-binary=:all: --no-deps --require-hashes` 를 돌려 휠 네 개(115 MB)의 해시가 맞는 것을 확인했다(2026-12-08). 설치는 `--only-binary=:all: --no-deps --require-hashes` 로만 한다. 그래서 numpy 는 venv 의 2.5.5 그대로 남고, 끝에 그 값을 확인한다.
+
+- `requirements/jetson-gpu.txt`: cupy-cuda13x 14.2.0, cuda-pathfinder 1.9.1 (늘 설치).
+- `requirements/jetson-gpu-ctk.txt`: nvidia-cuda-nvrtc 13.2.86, nvidia-cuda-runtime 13.2.86. 0 단계에서 `/usr/local/cuda` 에 NVRTC·cudart 13.2 가 없을 때만 설치한다.
+
+```bash
+# --- 0. 장치 확인 (설치 전, 읽기만) ---
+cd ~/forklift
+cat /etc/nv_tegra_release
+ls -d /usr/local/cuda* 2>/dev/null; grep -A2 '"cuda"' /usr/local/cuda/version.json 2>/dev/null
+find /usr/local/cuda/ -maxdepth 3 \( -name 'libnvrtc.so*' -o -name 'libcudart.so*' -o -name 'cuda_runtime.h' \) 2>/dev/null
+ldconfig -p | grep -E 'libcuda\.so|libnvrtc|libcudart'
+.venv/bin/python -c 'import sys, numpy; print(sys.version.split()[0], numpy.__version__)'   # 3.12.x 2.5.5
+.venv/bin/python -m pip list 2>/dev/null | grep -iE 'cupy|nvidia-cuda|cuda-pathfinder' || echo 'no gpu wheels yet'
+free -m; df -h ~
+
+# --- 1. 설치 (총괄) ---
+pipi() { .venv/bin/python -m pip install --only-binary=:all: --no-deps --require-hashes "$@"; }  # 함수로(zsh 는 변수 속 명령을 나누지 않는다)
+pipi -r requirements/jetson-gpu.txt
+# 0 단계에서 NVRTC 또는 cudart 13.2 가 없었을 때만:
+# pipi -r requirements/jetson-gpu-ctk.txt
+.venv/bin/python -m pip check | grep -iE 'cupy|cuda' || echo 'gpu wheels: dependencies ok'
+.venv/bin/python -c 'import numpy; assert numpy.__version__ == "2.5.5", numpy.__version__; print("numpy", numpy.__version__)'
+
+# --- 2. 스모크: import, 원소별 커널 1 회, 컨텍스트 메모리 ---
+# 시스템 툴킷을 쓰면 CUDA_PATH=/usr/local/cuda 를 붙인다(휠을 쓰면 붙이지 않는다).
+.venv/bin/python - <<'EOF'
+import os, time
+def rss():
+    return int(open(f"/proc/{os.getpid()}/status").read().split("VmRSS:")[1].split()[0]) / 1024
+r0 = rss()
+import numpy as np, cupy as cp
+r1 = rss()
+rt = cp.cuda.runtime
+print("cupy", cp.__version__, "runtime", rt.runtimeGetVersion(), "driver", rt.driverGetVersion(),
+      "device", rt.getDeviceProperties(0)["name"].decode())
+a = cp.arange(1 << 20, dtype=cp.float32)
+r2 = rss()
+k = cp.ElementwiseKernel("float32 x", "float32 z", "z = x * x + 1.0f", "fk_smoke")
+for i in range(2):
+    t = time.perf_counter(); z = k(a); cp.cuda.Device().synchronize()
+    print(("first (JIT)" if i == 0 else "second"), round((time.perf_counter() - t) * 1e3, 2), "ms")
+assert np.allclose(z[:5].get(), np.arange(5, dtype=np.float32) ** 2 + 1)
+print("RSS MiB: before import", round(r0), "after import", round(r1), "after context", round(r2), "after kernel", round(rss()))
+free, total = rt.memGetInfo(); print("memGetInfo MiB free/total", free >> 20, total >> 20)
+EOF
+free -m
+
+# --- 되돌리기 (필요할 때) ---
+# .venv/bin/python -m pip uninstall -y cupy-cuda13x cuda-pathfinder nvidia-cuda-nvrtc nvidia-cuda-runtime
+# rm -rf ~/.cupy/kernel_cache
+```
+
+- 결과로 기록할 것: L4T 판, `/usr/local/cuda` 판과 NVRTC·cudart 유무, ctk 휠 설치 여부, runtime·driver 판, 첫 커널(JIT)·두 번째 커널 시간, 컨텍스트 전후 RSS 와 `free -m` 차이. 이 값으로 풀 자식 3 개가 각각 컨텍스트를 만들지(프로세스마다 약 300 MB 로 알려짐), 부모 하나만 GPU 를 쓸지 정한다.
+- CuPy 는 커널을 `~/.cupy/kernel_cache` 에 캐시한다. 첫 JIT 시간은 실행마다 들지 않는다.
+- 스모크가 실패하면(import 실패, `CUDA_ERROR_*`, NVRTC 를 못 찾음) 그 출력을 그대로 받아 판단한다. 다른 판을 즉석에서 깔지 않는다.

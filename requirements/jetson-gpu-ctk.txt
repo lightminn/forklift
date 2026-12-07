@@ -1,0 +1,6 @@
+# Only when the Jetson's /usr/local/cuda has no NVRTC / cudart 13.2 (section 12 step 0 decides).
+# Matched to JetPack 7.2.1's CUDA 13.2; install with the same flags as jetson-gpu.txt.
+nvidia-cuda-nvrtc==13.2.86 \
+    --hash=sha256:1e5d7b411a2eb83f5c71c98d58133a763fc9fa86a4241ee320c5c4782d9ad1fd
+nvidia-cuda-runtime==13.2.86 \
+    --hash=sha256:37844957894bfdecf90243568d21a2cb251b66106915b71459a23c8e6ef2da69
