@@ -552,12 +552,14 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),
-               b_openings_through: bool | None = None) -> FrameRead:
-    """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize."""
+               b_openings_through: bool | None = None, crop=None) -> FrameRead:
+    """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize.
+    ``crop``: the proposer's ``ProposalCrop`` (None = as before, byte for byte). A component it keeps is labelled
+    and read whole as before, so ``_outline`` (all components) needs no crop."""
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.instance_fit import camera_xyz
 
-    found = G.propose(scene, bundled=spec, bundled_params=params)
+    found = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
                                proposals=found.proposals)
     cam = np.asarray(camera_xyz(scene), float)
