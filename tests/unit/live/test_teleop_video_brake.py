@@ -256,3 +256,24 @@ def test_a_state_gap_between_two_cycles_goes_to_stopped():
     r.host.stales += 1
     rec = r.cycle()
     assert r.bridge.video_brake is None and r.arbiter.mode == "STOPPED" and rec.get("stop") == "video_brake_link"
+
+
+def test_a_state_gap_inside_the_first_stopping_cycle_goes_to_stopped():
+    """Codex impl r3 P2-1: the link went stale and recovered within the cycle that first saw the STOPPING -- the
+    braking measures from the counts before that cycle's I/O, so the gap ends it."""
+    r = video_rig()
+    drive_on_video(r)
+    expire_now(r)
+    link = r.bridge.link
+    orig = link.begin
+
+    def begin(*args, **kw):
+        r.host.stales += 1  # a STATE gap the host saw while this cycle read the link
+        return orig(*args, **kw)
+
+    link.begin = begin
+    recs = [r.cycle()]
+    link.begin = orig
+    recs.append(r.cycle())
+    assert r.bridge.video_brake is None and r.arbiter.mode == "STOPPED", recs
+    assert any(x.get("stop") == "video_brake_link" for x in recs), recs

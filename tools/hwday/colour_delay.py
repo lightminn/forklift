@@ -14,10 +14,14 @@ A short calibration first (all white, all black, each block alone) finds where e
    number gives ``t1 - change`` (``t1``: the callback's entry time, the owner's monotonic clock). A number never seen
    counts as missed and is reported, not filled in.
 2. Every frame (Codex impl r2 P1-3: the vehicle applies the bound to each frame, not to the first of a showing). Each
-   frame's device timestamp ``ts`` is its capture time plus an unknown offset D. A first-sight frame was captured no
-   earlier than its change less one exposure (``EXPOSURE_S``), so D <= ts_f - change + exposure; the smallest such
-   value within ``WINDOW_S`` (device and host clocks drift) bounds D there, and every frame's delay is at most
-   ``t1 - ts + that``. A first-sight offset far below the others there is a mis-paired frame: the run is not a
+   frame's device timestamp ``ts`` (the device's own clock: ``hardware_clock`` only -- librealsense falls back to the
+   host's arrival time without metadata, which would measure nothing, Codex impl r3 P1-1) is its capture time plus
+   an unknown offset D. A first-sight frame was captured no earlier than its change less one exposure
+   (``EXPOSURE_S``), so each correctly paired first sight gives D <= ts_f - change + exposure. The median of those
+   within ``WINDOW_S`` is such a bound as long as most of them are paired correctly -- a minimum would follow a single
+   misread pair below D (Codex impl r3 P1-2) -- plus the clocks' drift over the window (``DRIFT_PPM``, r3 P2-1); every
+   frame's delay is at most ``t1 - ts + that``. A window with fewer than ``MIN_WINDOW`` first sights leaves its frames
+   uncovered, and a first-sight offset far below the others there is a mis-paired frame: either way the run is not a
    measurement.
 
 The screen's own latency only makes both larger: a safe upper bound. Writes p50, p99 and max of both, the proposed
@@ -54,6 +58,9 @@ MIN_PAIRED = 0.95      # the share of changes that must be seen for a pass (a ca
 EXPOSURE_S = 0.034     # a frame decoded as the new number began exposing at most this long before the change
 WINDOW_S = 10.0        # first-sight offsets used for a frame: within this much host time (clock drift)
 MISPAIR_S = 0.1        # a first-sight offset this far below its window's median: a mis-paired frame
+MIN_WINDOW = 5         # first sights a frame's window needs (the median stays a bound with a few misread pairs)
+DRIFT_PPM = 500        # device against host clock over a window, several times a crystal's (Codex impl r3 P2-1)
+DOMAIN = "hardware_clock"  # the only device time domain that is the device's own clock (frame_ring's too)
 EXIT_PASS, EXIT_OVER = 0, 4  # anything else: not measured
 NS = 1_000_000_000
 
@@ -145,11 +152,13 @@ def frame_bounds(changes, frames, first) -> dict:
     if not first:
         return {"bounds_ns": [], "uncovered": len(frames), "mispaired": 0, "why": "no first sight"}
     if any(len(f) < 3 or f[2] is None for f in frames):
-        return {"bounds_ns": [], "uncovered": len(frames), "mispaired": 0, "why": "frames without a device timestamp"}
+        return {"bounds_ns": [], "uncovered": len(frames), "mispaired": 0,
+                "why": f"frames without a {DOMAIN} device timestamp"}
     pts = sorted((frames[i][0], frames[i][2] - changes[k][0] + int(EXPOSURE_S * NS)) for k, i in first)
     at = [p[0] for p in pts]
     off = np.array([p[1] for p in pts], dtype=np.int64)
     win = int(WINDOW_S * NS)
+    drift = -(-int(WINDOW_S * NS) * DRIFT_PPM // 1_000_000)  # the offset can move this much across a window
     mispaired = 0
     for j, (t, o) in enumerate(pts):
         lo, hi = bisect.bisect_left(at, t - win), bisect.bisect_right(at, t + win)
@@ -158,10 +167,11 @@ def frame_bounds(changes, frames, first) -> dict:
     bounds, uncovered = [], 0
     for f in frames:
         lo, hi = bisect.bisect_left(at, f[0] - win), bisect.bisect_right(at, f[0] + win)
-        if lo == hi:
+        if hi - lo < MIN_WINDOW:
             uncovered += 1
             continue
-        bounds.append(int(f[0] - f[2] + off[lo:hi].min()))
+        d = int(np.ceil(np.median(off[lo:hi])))  # Codex impl r3 P1-2: a median, not the smallest
+        bounds.append(int(f[0] - f[2] + d + drift))
     return {"bounds_ns": bounds, "uncovered": uncovered, "mispaired": mispaired, "why": None}
 
 
@@ -217,11 +227,12 @@ class Collector:
         self.masks = None
         self.frames: list[tuple[int, int | None, int | None]] = []
 
-    def tap(self, t1_ns, pixels, n=None, ts_ms=None) -> None:
+    def tap(self, t1_ns, pixels, n=None, ts_ms=None, dom=None) -> None:
         if self.masks is None:
             self.raw.append((int(t1_ns), np.array(pixels, copy=True)))
         else:
-            ts = None if ts_ms is None else int(round(float(ts_ms) * 1e6))
+            # a timestamp in another domain (the host's arrival time) is no device timestamp (Codex impl r3 P1-1)
+            ts = None if ts_ms is None or dom != DOMAIN else int(round(float(ts_ms) * 1e6))
             self.frames.append((int(t1_ns), decode(pixels, self.masks), ts))
 
     def mean_between(self, t0: int, t1: int) -> np.ndarray:

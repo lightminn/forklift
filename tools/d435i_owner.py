@@ -125,7 +125,7 @@ class D435iOwner:
             tap = self.color_tap
             if tap is not None and self._lost_flag is None:
                 try:
-                    tap(t1_ns, pixels, n, ts_ms)
+                    tap(t1_ns, pixels, n, ts_ms, dom)
                 except Exception:  # noqa: BLE001 -- a display's failure is the display's (teleop console (b))
                     pass
 

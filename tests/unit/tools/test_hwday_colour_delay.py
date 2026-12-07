@@ -177,6 +177,55 @@ def test_a_mispaired_first_sight_is_no_measurement():
     assert s["pass"] is False and "mis-paired" in s["why"]
 
 
+def test_two_misread_frames_before_a_change_do_not_lower_the_bound():
+    """Codex impl r3 P1-2: the two frames just before change 20 misread as its number -- a first sight up to 32 ms
+    early, not far enough below the others to count as mis-paired. A true 270 ms delay must not pass."""
+    ch, frames = camera(latency=270 * MS)
+    c, n = ch[20]
+    before = [j for j, f in enumerate(frames) if f[2] - D < c][-2:]
+    for j in before:
+        f = frames[j]
+        frames[j] = (f[0], n, f[2])
+    r, fb = bounds(ch, frames)
+    assert fb["mispaired"] == 0  # the misread pair is inside the mis-pair margin
+    assert min(fb["bounds_ns"]) >= 270 * MS  # the median stays a bound: every frame's true 270 ms is covered
+    s = cd.summary(r["delays_ns"], missed=r["missed"], unreadable=r["unreadable"], changes=len(ch),
+                   profile_sha256=None, frames=fb)
+    assert s["pass"] is False and s["delay_bound_s"] >= 0.27
+
+
+@pytest.mark.parametrize("ppm", [100, -100])
+def test_clock_drift_over_the_window_stays_inside_the_bound(ppm):
+    """Codex impl r3 P2-1: 100 ppm of drift moved a 250.5 ms delay to 249.5 ms. The tightest case: every first sight
+    began exposing exactly one exposure before its change (its offset is D itself), one more frame per change."""
+    lat, exp = 250_500_000, int(cd.EXPOSURE_S * 1e9)
+    ch = changes(40)
+    t0 = ch[0][0]
+
+    def stamp(cap):
+        return cap + D + (cap - t0) * ppm // 1_000_000
+
+    frames, first = [], []
+    for k, (c, n) in enumerate(ch):
+        first.append((k, len(frames)))
+        frames.append((c - exp + lat, n, stamp(c - exp)))
+        frames.append((c + 250 * MS + lat, n, stamp(c + 250 * MS)))
+    fb = cd.frame_bounds(ch, frames, first)
+    assert fb["why"] is None and fb["uncovered"] == 0 and min(fb["bounds_ns"]) >= lat
+
+
+def test_a_frame_stamped_in_the_hosts_clock_has_no_device_timestamp():
+    """Codex impl r3 P1-1: librealsense stamps a frame with the host's arrival time when the metadata is missing;
+    that is no capture time, so the frame counts as without a device timestamp."""
+    col = cd.Collector()
+    col.masks = masks()
+    px = synthetic(5)
+    col.tap(10 * MS, px, 1, 500.0, "system_time")
+    col.tap(20 * MS, px, 2, 510.0, "global_time")
+    col.tap(30 * MS, px, 3, 520.0, "hardware_clock")
+    assert [f[2] for f in col.frames] == [None, None, 520 * MS]
+
+
 def test_frames_without_a_device_timestamp_are_no_measurement():
     ch, frames = camera()
     r = cd.pair(ch, [(t, n) for t, n, _ts in frames])

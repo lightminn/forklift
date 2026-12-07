@@ -659,6 +659,7 @@ class TeleopBridge:
         self._newest_mcu: dict[int, int] = {}
         self.dropped_old = 0
         self._disconnects_seen = 0
+        self._link_counts = (0, 0)
         self._step_b: int | None = None
         self._step_since = 0
         self.last_ping_ns: int | None = None
@@ -1199,6 +1200,9 @@ class TeleopBridge:
                 self._slow_cycles.append(now_ns)
             while self._slow_cycles and now_ns - self._slow_cycles[0] > LOOP_SLOW_WINDOW_S * 1e9:
                 self._slow_cycles.popleft()
+        # the link's loss and STATE-gap counts before this cycle's I/O: a braking that begins in this cycle measures
+        # from them, so a gap inside this cycle ends it (Codex impl r3 P2-1)
+        self._link_counts = (self.host.disconnects, self.host.stales)
         if self.host.disconnects != self._disconnects_seen:
             self._disconnects_seen = self.host.disconnects
             self.delays.restart_check()  # a lost link: check the session again before any anchor
@@ -1488,8 +1492,8 @@ class TeleopBridge:
             self._cut_pending(now_ns, "boundary")
             self._made_under = None
         self.video_brake = {"boot": st.boot_id, "arm_gen": st.arm_gen, "faults": int(st.fault_flags),
-                            "until_ns": now_ns + STOPPING_WAIT_NS, "disconnects": self.host.disconnects,
-                            "stales": self.host.stales}
+                            "until_ns": now_ns + STOPPING_WAIT_NS, "disconnects": self._link_counts[0],
+                            "stales": self._link_counts[1]}
         rec["video_brake"] = True
         rec["mcu_stopping"] = True  # the console shows the braking as for any MCU STOPPING
         self.phase, self.bound_gen = HELD, None

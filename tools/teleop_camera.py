@@ -51,7 +51,7 @@ class CameraDisplay:
         self._thread: threading.Thread | None = None
 
     # ---------------------------------------------------------------- the SDK's colour thread
-    def tap(self, t1_ns: int, pixels, n=None, ts_ms=None) -> None:
+    def tap(self, t1_ns: int, pixels, n=None, ts_ms=None, dom=None) -> None:
         """The owner's colour callback: the slot replaced (the latest wins), nothing else."""
         self._slot = (int(t1_ns), pixels, n, ts_ms)
 

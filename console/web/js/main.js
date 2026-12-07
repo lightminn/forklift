@@ -185,7 +185,7 @@ function cameraWithdrawn(why, final = false) {
 function videoLostNow(why) {
   if (!m.teleop.gate.videoLost()) return;
   m.teleop.mustDisarm = true;
-  m.teleop.needNeutral = true; // keys held through the loss never drive after the next ARM (Codex impl r2 P2-1)
+  inputs.latch("video_lost"); // inputs held through the loss never drive after the next ARM (r2 P2-1, r3 P2-2)
   if (m.session.armed && m.session.hasLease) pageDisarm(why);
   else log(`영상 조종 해제 · ${why}`, "warn");
 }
@@ -254,6 +254,7 @@ m.session.subscribe((msg) => {
       m.scan = null;
       m.gridWithdrawn = null;
       m.mediaEpoch = msg.session_epoch;
+      m.cameraOff = false; // the vehicle's display_off was for its own session (Codex impl r3 P2-3)
       m.cache.targetsRev = null; // the same revision number in a new session is a new list
       $("pallet-list").innerHTML = "";
       $("dest").innerHTML = "";
@@ -1071,9 +1072,7 @@ function frame(now) {
   inputs.setPad(snap);
   const read = inputs.read();
   // a disarm this page is asking for (a release, hidden, unfocused, an arm after a release): zeros until it lands
-  // after a video loss: zeros until every drive and lift input is let go once
-  if (m.teleop.needNeutral && !m.teleop.mustDisarm && !read.speedRatio && !read.liftDir) m.teleop.needNeutral = false;
-  const r = m.teleop.mustDisarm || m.teleop.needNeutral
+  const r = m.teleop.mustDisarm
     ? { ...read, active: false, speedRatio: 0, curvatureRatio: 0, liftDir: 0 } : read;
   m.teleop.lastRead = r;
   m.teleop.videoReady = currentVideoReady();
