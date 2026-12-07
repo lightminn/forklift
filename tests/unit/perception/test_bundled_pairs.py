@@ -8,6 +8,7 @@ and the refusal is C's. The residual risks the lead accepted are asserted as the
 170 mm plate and a narrow 170 mm plate at the blade pass C at 0.5 m (C at 0.8 m refuses them), and a bar at the
 blades' height 170 mm in passes C at both distances (lead decision 2026-12-07 (i-b), (가))."""
 import functools
+import json
 
 import pytest
 
@@ -160,24 +161,29 @@ def _blocked_by_record(op, params):
     """``registration_blocked``'s rule read back from one opening's record (design 6.5's distribution)."""
     observed, share, cluster, lanes = op
     return (cluster >= params.lane_blocked_cluster
-            or (observed >= params.opening_min_pixels and share > params.opening_blocked_max)
+            or (observed >= params.opening_min_pixels and share is not None and share > params.opening_blocked_max)
             or any(u >= params.lane_bin_min_px and b > params.lane_blocked_max * u for u, b in lanes))
 
 
-@pytest.mark.parametrize("case, c_x", [("pallet", 0.5), ("plate30", 0.5), ("bar50", 0.8)])
+@pytest.mark.parametrize("case, c_x", [("pallet", 0.5), ("pallet", 0.8)])
 def test_c_records_each_members_blocked_share_per_opening_and_lane(case, c_x):
-    """Design 6.5 (user 2026-12-07): every member of the C face carries its frame and, per opening, the observed rays,
-    the blocked share, the densest block and each lane bin's (returned, blocked); the blocked members are the records
-    that meet ``registration_blocked``'s rule, so the hardware day can read the distribution behind a refusal."""
+    """Design 6.5 (user 2026-12-07): every member of the C face carries its frame, the gate's blocked verdict and, per
+    opening, the observed rays, the blocked share, the densest block and each lane bin's (returned, blocked) -- read
+    from real evidence on the worker path. (The blocked stands here end c_unresolved, so the blocked member's record
+    is pinned on the loop's record and on hand-made evidence in test_bundled_registration_blockage.)"""
     c, _ = _c(case, c_x)
     assert c.status == "c_result", c.status
     (cand,) = c.candidates
     params = BundledParams()
-    assert cand.blockage and all(isinstance(k, int) for k, _ in cand.blockage)
-    for _, ops in cand.blockage:
-        assert len(ops) == 2 and all(len(op[3]) == 8 and 0.0 <= op[1] <= 1.0 for op in ops)
-    assert sum(any(_blocked_by_record(op, params) for op in ops) for _, ops in cand.blockage) == cand.blocked
-    assert (cand.blocked == 0) == (case == "pallet")
+    assert cand.blockage and all(isinstance(k, int) for k, _, _ in cand.blockage)
+    for _, blocked, ops in cand.blockage:
+        assert len(ops) == 2 and all(len(op[3]) == 8 and (op[1] is None or 0.0 <= op[1] <= 1.0) for op in ops)
+        if ops:  # the gate's verdict is the rule read back from the recorded numbers
+            assert blocked == any(_blocked_by_record(op, params) for op in ops)
+    assert sum(b for _, b, _ in cand.blockage) == cand.blocked
+    assert cand.blocked == 0
     rec = bd.blockage_record(cand.blockage)
     assert len(rec) == len(cand.blockage) and rec[0]["frame"] == cand.blockage[0][0]
+    assert set(rec[0]) == {"frame", "blocked", "openings"}
     assert set(rec[0]["openings"][0]) == {"observed", "share", "cluster", "lanes"}
+    json.dumps(rec, allow_nan=False)

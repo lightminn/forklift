@@ -109,7 +109,7 @@ class CDecision:
     frames: tuple = ()   # (got, wanted)
     reasons: dict = field(default_factory=dict)  # the unconfirmed votes' reasons (the fallback pool)
     rivals: tuple = ()   # Rival reads (frame of the reads): projected again at commit and register
-    blockage: tuple = ()  # (frame, Entry.blockage) of every member of the chosen face, the record only (design 6.5)
+    blockage: tuple = ()  # (frame, blocked, Entry.blockage) per member of the chosen face, the record only (6.5)
 
 
 def _wrap(a: float) -> float:
@@ -137,10 +137,12 @@ def moved(read: FrameRead, pose) -> FrameRead:
 
 
 def blockage_record(blockage) -> list:
-    """``CDecision.blockage`` as JSON: one row per member, its frame and per opening the observed rays, the blocked
-    share, the densest block and the lane bins' [returned, blocked] (design 6.5)."""
-    return [{"frame": int(k), "openings": [{"observed": o, "share": s, "cluster": c, "lanes": [list(v) for v in lanes]}
-                                           for o, s, c, lanes in ops]} for k, ops in blockage]
+    """``CDecision.blockage`` as JSON: one row per member, its frame, whether it is a blocked member (the gate's own
+    verdict) and per opening the observed rays, the blocked share (None with no ray), the densest block and the lane
+    bins' [returned, blocked] (design 6.5)."""
+    return [{"frame": int(k), "blocked": bool(b),
+             "openings": [{"observed": o, "share": s, "cluster": c, "lanes": [list(v) for v in lanes]}
+                          for o, s, c, lanes in ops]} for k, b, ops in blockage]
 
 
 def _oversize_hits(rng: Range, o: Oversize) -> bool:
@@ -546,7 +548,7 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     blocked = sum(1 for _, e in members if e.blocked)
     low = any(f != "c_competitor_seen" for f in flags)
     return CDecision("c_result", face, len(best), ambiguous, spread, tuple(flags), "low" if low else "high",
-                     blocked, frames, reasons, rivals, tuple((k, e.blockage) for k, e in members))
+                     blocked, frames, reasons, rivals, tuple((k, e.blocked, e.blockage) for k, e in members))
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),

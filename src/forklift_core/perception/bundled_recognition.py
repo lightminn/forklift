@@ -567,8 +567,10 @@ def opening_blockage(ev: dict | None) -> tuple:
     threshold goes in is decided from this distribution at the real lens height). No rule reads it."""
     if ev is None:
         return ()
-    return tuple((int(o["observed"]), round(float(o["blocked"]), 4), int(o["blocked_cluster"]),
-                  tuple((int(u), int(b)) for _, u, b, *_ in o["lane"])) for o in ev["openings"])
+    # the share at full precision (a rounded 0.1000 hides a refusal past 0.10) and None with no ray (strict JSON)
+    return tuple((int(o["observed"]), float(o["blocked"]) if math.isfinite(o["blocked"]) else None,
+                  int(o["blocked_cluster"]), tuple((int(u), int(b)) for _, u, b, *_ in o["lane"]))
+                 for o in ev["openings"])
 
 
 def registration_blocked(ev: dict | None, params: BundledParams = BundledParams()) -> bool:
