@@ -15,7 +15,10 @@ import importlib.util
 import json
 import math
 import sys
+import threading
+import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,6 +58,118 @@ def parse_mount(text: str) -> tuple[float, float, float, float]:
     return parts[0], parts[1], parts[2], math.radians(parts[3])
 
 
+@dataclass(frozen=True)
+class LayerJob:
+    """The scans the cycle accepted in one poll, for the layer that was current then (docs/plans/
+    2026-12-07-teleop-scan-worker.md 2)."""
+
+    layer: object
+    generation: int
+    scans: tuple  # ObstacleScan, in order
+    input_ns: int  # the cycle time they were handed over
+    now_s: float  # the refresh's time (the cycle's, at the handover)
+    pose: tuple  # the truck's pose then (the refresh's path ahead)
+
+
+@dataclass(frozen=True)
+class LayerResult:
+    """What the worker publishes: the snapshot of one generation's layer with every scan up to ``input_ns``."""
+
+    generation: int
+    snapshot: object
+    last_scan_s: dict  # a copy of the layer's: the snapshot's own newest scan per sensor
+    input_ns: int
+    refresh_ms: float
+    scans: int
+
+
+def run_jobs(jobs) -> LayerResult | None:
+    """The newest generation's scans into its layer, in order, then one refresh (the synchronous path's own calls)."""
+    gen = jobs[-1].generation
+    mine = [j for j in jobs if j.generation == gen]
+    layer, last = mine[-1].layer, mine[-1]
+    t0 = time.perf_counter()
+    n = 0
+    for j in mine:
+        for sc in j.scans:
+            layer.grid.add_scan(sc)
+            layer.last_scan_s[SENSOR] = float(sc.stamp_s)
+            n += 1
+    layer.refresh(last.now_s, (0.0, 0.0, 0.0), 0, current_pose=last.pose, path_ahead=np.array([last.pose]),
+                  loaded=False, direction=0)
+    return LayerResult(gen, layer.snapshot, dict(layer.last_scan_s), last.input_ns,
+                       (time.perf_counter() - t0) * 1e3, n)
+
+
+class InlineLayer:
+    """Tests and offline tools: the job runs in the caller, as the permit did before the worker."""
+
+    alive = True
+    error = None
+
+    def __init__(self) -> None:
+        self._result = None
+
+    def submit(self, job: LayerJob) -> None:
+        self._result = run_jobs([job])
+
+    def latest(self):
+        return self._result
+
+    def close(self) -> None:
+        pass
+
+
+class LayerThread:
+    """The bridge's layer worker: one daemon thread takes every job handed over since its last refresh, runs them as
+    one (``run_jobs``) and publishes the result; the 50 Hz cycle never waits on a refresh (the Jetson 2026-12-07: a
+    refresh took 50-76 ms there). An exception ends the thread: ``alive`` goes False and the permit closes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._wake = threading.Condition(self._lock)
+        self._jobs: list = []
+        self._result = None
+        self._stop = False
+        self.error: str | None = None
+        self._thread = threading.Thread(target=self._run, name="teleop-scan-layer", daemon=True)
+        self._thread.start()
+
+    @property
+    def alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def submit(self, job: LayerJob) -> None:
+        with self._wake:
+            self._jobs.append(job)
+            self._wake.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._wake:
+                while not self._jobs and not self._stop:
+                    self._wake.wait()
+                if self._stop:
+                    return
+                jobs, self._jobs = self._jobs, []
+            try:
+                result = run_jobs(jobs)
+            except Exception as exc:  # noqa: BLE001 -- the permit reads alive and closes (layer_worker_dead)
+                self.error = f"{type(exc).__name__}: {exc}"
+                return
+            with self._lock:
+                self._result = result
+
+    def latest(self):
+        with self._lock:
+            return self._result
+
+    def close(self) -> None:
+        with self._wake:
+            self._stop = True
+            self._wake.notify()
+
+
 def _interp_pose(hist, t: float):
     """The pose at ``t`` between the two history entries around it (yaw unwrapped); None outside the history (a
     scan newer than the newest STATE is never pinned to it)."""
@@ -80,7 +195,8 @@ class ScanPermit:
     their beams are self hits -- never marked or cleared, so what they cover stays unknown."""
 
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
-                 allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S) -> None:
+                 allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S,
+                 worker=None) -> None:
         import yaml
 
         self.mount = tuple(float(v) for v in mount)
@@ -96,7 +212,14 @@ class ScanPermit:
         raw = yaml.safe_load(Path(config_path).read_text())
         b = raw["bridge"]
         self.bcfg = b
-        cfg = lm.load_layer_config(config_path)
+        # the layer runs on a worker (docs/plans/2026-12-07-teleop-scan-worker.md 2): the permit judges on a snapshot
+        # up to layer_budget_s behind its newest scan -- the stopping model's latency and the FREE evidence's use age
+        # take it (as a live layer worker's, obstacle_layer.worker_config). The age table's dt below is where a scan
+        # is placed (its pose at its own time, interpolated in the cycle as before): the worker does not change it
+        self.layer_budget_s = float(b["layer_budget_s"])
+        if not (math.isfinite(self.layer_budget_s) and self.layer_budget_s > 0.0):
+            raise ValueError("bridge.layer_budget_s must be a positive number")
+        cfg = lm.worker_config(lm.load_layer_config(config_path), 0, added_s=self.layer_budget_s)
         table_path = Path(cfg["odometry_age"])
         table_path = table_path if table_path.is_absolute() else REPO / table_path
         t = json.loads(table_path.read_text())
@@ -158,6 +281,15 @@ class ScanPermit:
         self.anchor: tuple | None = None
         self.anchor_restarts: int | None = None
         self.anchor_frozen = False
+        self.worker = worker if worker is not None else LayerThread()
+        self.snapshot = None  # the newest published snapshot of the current layer (the permit's and the display's)
+        self.snap_last_s: dict = {}  # that snapshot's own newest scan per sensor
+        self.snap_input_ns: int | None = None
+        self.refresh_ms: deque = deque(maxlen=200)  # the worker's refresh times (the Jetson check reads them)
+        self.lag_events = 0  # polls that found the worker behind by more than layer_budget_s
+        self._pending: deque = deque()  # handover times not yet in a published snapshot (current layer)
+        self._seen = None
+        self._lagging = False
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
@@ -168,6 +300,10 @@ class ScanPermit:
                                       rear_axle_x_in_base_m=0.0, noise_seed=0, blades_rear_m=())
         self.bundle = BundlePermit(self.layer.permission.config)
         self.generation += 1
+        # a result of the old layer is never read (its generation); nothing handed over to it is pending any more
+        self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
+        if hasattr(self, "_pending"):
+            self._pending.clear()
         # the console display (teleop console (a)): the last scan placed into *this* layer -- a new layer drops it so
         # a scan of the old one is never shown on the new one
         self.shown_scan = None
@@ -283,7 +419,8 @@ class ScanPermit:
     def poll(self, now_ns: int) -> None:
         """The scans received since the last cycle, each into the grid at its pose, then a new snapshot."""
         self.now_ns = int(now_ns)
-        added = False
+        self._take()
+        batch = []
         for scan in self.feed.poll():
             self.scans_seen += 1
             if self.hold:
@@ -315,21 +452,39 @@ class ScanPermit:
                 self._drop("bad_scan")
                 continue
             self_hit = self_hit_mask(angles, self.mask)
-            own = self.layer.footprints(False)[1]
+            own = self.layer.footprints(False)[1]  # the layer's fixed outlines (read-only, the worker never sets them)
             mx, my, _mz, myaw = self.mount
-            self.layer.grid.add_scan(ObstacleScan(
+            batch.append(ObstacleScan(
                 t_scan, SENSOR, pose, (mx, my, myaw), angles, ranges, self_hit, True,
                 (own.front_m, own.rear_m, own.half_width_m), np.full(len(angles), self.limit_m)))
-            self.layer.last_scan_s[SENSOR] = t_scan
             self.last_used_s = t_scan
             # references the permit already holds, for the console display only (never read back by the permit)
             self.shown_scan = (t_scan, pose, angles, ranges, self.generation)
             self.scans_used += 1
-            added = True
-        if added:
-            now_s = self.now_ns / 1e9
-            self.layer.refresh(now_s, (0.0, 0.0, 0.0), 0, current_pose=self.pose,
-                               path_ahead=np.array([self.pose]), loaded=False, direction=0)
+        if batch:
+            # the layer is the worker's from here: the scans and one refresh there, the cycle goes on
+            self._pending.append(self.now_ns)
+            self.worker.submit(LayerJob(self.layer, self.generation, tuple(batch), self.now_ns, self.now_ns / 1e9,
+                                        tuple(self.pose)))
+            self._take()  # an inline worker has published already
+        self._lagging = bool(self._pending) and self.now_ns - self._pending[0] > self.layer_budget_s * 1e9
+        self.lag_events += self._lagging
+
+    def _take(self) -> None:
+        """The worker's newest result, when it is of the current layer: the snapshot the permit judges on."""
+        r = self.worker.latest()
+        if r is None or r is self._seen:
+            return
+        self._seen = r
+        self.refresh_ms.append(r.refresh_ms)
+        if r.generation != self.generation:
+            return
+        self.snapshot, self.snap_last_s, self.snap_input_ns = r.snapshot, dict(r.last_scan_s), r.input_ns
+        while self._pending and self._pending[0] <= r.input_ns:
+            self._pending.popleft()
+
+    def close(self) -> None:
+        self.worker.close()
 
     # ------------------------------------------------------------------ the permit
     def __call__(self, curvatures, direction, check_speed):
@@ -340,17 +495,19 @@ class ScanPermit:
         why = self.health()
         if why is not None:
             return 0.0, why
-        snap = self.layer.snapshot
+        snap = self.snapshot
         key = (id(snap), float(snap.stamp_s), self.generation)
         fp, own = self.layer.footprints(False, direction)
-        return self.bundle.limit(snap, key, self.now_ns / 1e9, self.layer.last_scan_s, pose=self.pose,
+        return self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, pose=self.pose,
                                  curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
                                  footprint=fp, own_footprint=own)
 
     def health(self) -> str | None:
         """Why the layer cannot judge a permit now, None when it can: in DEGRADE (plan 2.6) the odometry's reason,
         no_scan_yet and scan_stale first; then no_snapshot and a slow scan period. The console's lidar row reads it
-        before any drive asks."""
+        before any drive asks. The layer's worker first: dead, or behind its budget, nothing can be judged."""
+        if not self.worker.alive:
+            return "layer_worker_dead"
         if self.degrade:
             if self.odo_reason is not None:
                 return f"odometry_invalid:{self.odo_reason}"
@@ -359,8 +516,10 @@ class ScanPermit:
                 return "no_scan_yet"
             if last is not None and self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s:
                 return "scan_stale"
-        if self.layer.snapshot is None:
+        if self.snapshot is None:
             return "no_snapshot"
+        if self._lagging:
+            return "layer_lag"
         period = self.period_s()
         if period is not None and period > 1.5 * self.period_nominal:
             return "scan_period"
@@ -368,8 +527,10 @@ class ScanPermit:
 
     def status(self) -> dict:
         out = {"scans_used": self.scans_used, "dropped": dict(self.dropped), "breaks": self.breaks,
-               "last_scan_s": self.layer.last_scan_s.get(SENSOR), "driven_m": self.driven_m,
-               "period_s": self.period_s(), "generation": self.generation, "delay_over": self.delay_over}
+               "last_scan_s": self.snap_last_s.get(SENSOR), "driven_m": self.driven_m,
+               "period_s": self.period_s(), "generation": self.generation, "delay_over": self.delay_over,
+               "layer": {"refresh_ms_max": max(self.refresh_ms, default=None), "refreshes": len(self.refresh_ms),
+                         "lag_events": self.lag_events, "worker_error": getattr(self.worker, "error", None)}}
         if self.degrade:
             out.update(hold=self.hold, holds=self.holds, odometry_invalid=self.odo_reason)
         return out
@@ -384,8 +545,10 @@ class ScanPermit:
 
     def record_view(self) -> dict:
         """What each cycle record carries (small): scans used, the newest scan time and the drops so far."""
-        return {"used": self.scans_used, "last_s": self.layer.last_scan_s.get(SENSOR), "breaks": self.breaks,
-                "dropped": sum(self.dropped.values())}
+        lag = None if not self._pending else round((self.now_ns - self._pending[0]) / 1e6, 3)
+        return {"used": self.scans_used, "last_s": self.snap_last_s.get(SENSOR), "breaks": self.breaks,
+                "dropped": sum(self.dropped.values()), "pending_ms": lag,
+                "refresh_ms": self.refresh_ms[-1] if self.refresh_ms else None}
 
 
 def parse_mask(text: str | None) -> list:

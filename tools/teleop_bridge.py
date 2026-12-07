@@ -675,7 +675,7 @@ class Bridge:
             p = self.scan_permit
             if not p.anchor_frozen and not rotation_idle(self):
                 p.anchor_frozen = True  # (c): from the first arm the truck may move, the start anchor stays put
-            self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.layer.snapshot,
+            self.media.offer(teleop_media.Offer(scan=p.shown_scan, snapshot=p.snapshot,
                                                 generation=p.generation, now_ns=now_ns, anchor=p.anchor,
                                                 anchor_restarts=p.anchor_restarts, restarts=p.restarts,
                                                 hold=bool(p.hold), anchor_frozen=p.anchor_frozen))
@@ -1511,6 +1511,9 @@ def _main(argv, stop_asked: dict) -> int:
         st = {"released": True}
 
         def close_scan():
+            permit = None if bridge is None else getattr(bridge, "scan_permit", None)
+            if permit is not None:
+                permit.close()  # the layer worker's thread ends (docs/plans/2026-12-07-teleop-scan-worker.md)
             if scan_sock is not None:
                 scan_sock.close()
 
