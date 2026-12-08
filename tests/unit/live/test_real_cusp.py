@@ -369,3 +369,63 @@ def test_a_wait_found_after_follow_with_no_new_stall_still_restarts_the_windows(
     assert held is None
     m2.withdraw_new_stall()
     assert drive(m2, 3.0, Trk(remaining=0.3), lambda k: 0.3, n=99) is None  # the mid window restarted too
+
+
+# 8.1 (docs/plans/2026-12-08-real-leg-end-creep.md): a hold decided by the leg end's slack is not the obstacle side's.
+# Standing on it (or creeping under 1 cm between such holds) for END_HOLD_S near a cusp or inside the final leg's end
+# window is a stop -- the loop's stand then asks the stop replan or ends, as for any stall (keep_81_f4: 520 s held).
+
+
+def end_hold_ticks(m, trk, t0, n, progress=0.58, step=0.0, hold_every=1, phase="transport"):
+    r = None
+    for k in range(n):
+        m.note_obstacle(False, end_hold=(k % hold_every == 0))
+        r = tick(m, t0 + 0.02 * k, trk, cmd(progress=progress + step * k, speed=0.0), phase=phase)
+        if r.hold:
+            return r, k
+    return r, None
+
+
+def test_standing_on_end_holds_near_a_cusp_for_five_seconds_is_a_stop():
+    from forklift_core.live.real_cusp import END_HOLD_S
+
+    m, trk = RealCuspMonitor(replan_phases=("transport", "return_home")), Trk(remaining=0.002)
+    r, k = end_hold_ticks(m, trk, 1.0, int(END_HOLD_S / 0.02) + 5)
+    assert r.hold and k is not None and 0.02 * k >= END_HOLD_S - 1e-9 and 0.02 * k < END_HOLD_S + 0.05
+    assert m.stop["reason"] == "no_progress" and m.stop["end_hold"] is True
+
+
+def test_holds_between_short_creeps_without_a_centimetre_still_stop():
+    """Codex 8.1 r2 P2-3: a short DRIVE between holds does not restart the watch -- only 1 cm of progress does."""
+    m, trk = RealCuspMonitor(replan_phases=("transport",)), Trk(remaining=0.004)
+    r, k = end_hold_ticks(m, trk, 1.0, 400, step=0.00001, hold_every=8)  # 0.5 mm/s, one hold in eight ticks
+    assert r.hold and m.stop["reason"] == "no_progress"
+
+
+def test_a_centimetre_of_progress_restarts_the_watch():
+    m, trk = RealCuspMonitor(replan_phases=("transport",)), Trk(remaining=0.03)
+    r, k = end_hold_ticks(m, trk, 1.0, 400, step=0.00005)  # 2.5 mm/s: 1 cm every 4 s
+    assert k is None and not r.hold
+
+
+def test_end_holds_in_the_final_legs_end_window_are_an_end_stall():
+    m, trk = RealCuspMonitor(replan_phases=("return_home",)), Trk(remaining=0.003, cusp=False)
+    r, k = end_hold_ticks(m, trk, 1.0, 300, phase="return_home")
+    assert r.hold and m.stop["reason"] == "end_stall" and m.stop["end_hold"] is True
+
+
+def test_an_obstacle_stand_or_no_end_hold_for_five_seconds_drops_the_watch():
+    m, trk = RealCuspMonitor(replan_phases=("transport",)), Trk(remaining=0.002)
+    end_hold_ticks(m, trk, 1.0, 100)  # 2 s of end holds
+    m.note_obstacle(True)
+    for k in range(300):  # 6 s of an obstacle's stand
+        assert not tick(m, 3.0 + 0.02 * k, trk, cmd(progress=0.58, speed=0.0)).hold
+    r, k = end_hold_ticks(m, trk, 9.0, 200)  # a fresh watch: nothing before 5 s
+    assert k is None and not r.hold
+
+
+def test_a_new_leg_drops_the_end_watch():
+    m = RealCuspMonitor(replan_phases=("transport",))
+    end_hold_ticks(m, Trk(remaining=0.002), 1.0, 200)
+    r, k = end_hold_ticks(m, Trk(leg=1, remaining=0.002), 5.0, 100)
+    assert k is None and not r.hold
