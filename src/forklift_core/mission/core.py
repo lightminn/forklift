@@ -1001,8 +1001,12 @@ class MissionCore:
                 self.assist_block = None
             elif evidence_.get("cause") not in ("moving", "pose_changed"):
                 self._assist_block_seen(t, evidence_, self.paths["withdraw"].poses[0], float(g_["length_m"]))
-                if self.assist_block is not None:
-                    g_["since"] = float(t)  # item 7 plan 1.2: a real block's answer restarts the wait
+                newest_ = evidence_.get("recheck_grid_newest_s")
+                if (self.assist_block is not None and newest_ is not None
+                        and (g_.get("block_scan_s") is None or float(newest_) > float(g_["block_scan_s"]))):
+                    # item 7 plan 1.2: a real block on a newer scan restarts the wait (the same scan judged again each
+                    # tick does not -- Codex item 7 impl r1 P2-3)
+                    g_["since"], g_["block_scan_s"] = float(t), float(newest_)
         if plan_.success:
             if g_["held"]:
                 g_["held"] = False
@@ -1083,26 +1087,32 @@ class MissionCore:
         not one: the checker counts both as hits)."""
         hit_ = evidence.get("blocked_samples")
         if (isinstance(hit_, (int, float)) and not isinstance(hit_, bool) and hit_ > 0
-                and self._assist_in_bounds(start, length_m)):
+                and self._assist_props_free(start, length_m)):
             self.assist_block = {"time_s": float(t), "blocked_samples": int(hit_),
                                  "first_blocked_m": evidence.get("first_blocked_m")}
         else:
             self.assist_block = None
 
-    def _assist_in_bounds(self, start, length_m: float) -> bool:
+    def _assist_props_free(self, start, length_m: float) -> bool:
+        """The straight free of the site's bounds and slot props with the check's own clearance (Codex item 7 impl r1
+        P2-2): what is left of a blocked check is the planning grid's collision alone."""
         from forklift_core.planning.pallet_mission import FootprintCollisionChecker
 
-        slam, options, hooks = self.slam, self.options, self.hooks
-        sc_ = options.scenario if slam is None else slam.get("transport_scenario", options.scenario)
-        bounds_ = hooks.grid_world(sc_).bounds
-        checker_ = FootprintCollisionChecker([], self.geometry.unloaded_footprint, bounds_)
         x0, y0, yaw0 = (float(v) for v in start)
+        payload_ = self._withdraw_payload((x0, y0, yaw0), "after_settled", float(length_m))
+        checker_ = FootprintCollisionChecker(payload_["obstacles"], payload_["footprint"], payload_["bounds"])
         count_ = max(1, math.ceil(float(length_m) / 0.04))
         for f_ in np.linspace(0.0, 1.0, count_ + 1):
             pose_ = np.array([x0 - f_ * length_m * math.cos(yaw0), y0 - f_ * length_m * math.sin(yaw0), yaw0])
-            if not checker_.free(pose_, 0.0):
+            if not checker_.free(pose_, float(payload_["clearance_m"])):
                 return False
         return True
+
+    def _assist_standing(self, truth_speed) -> bool:
+        """The measured stand the plan waits read (Codex item 7 impl r1 P1): the stop detector and the speed bound."""
+        speed_ = truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))
+        slam_ = self.slam
+        return speed_ <= 0.05 and (slam_ is None or bool(slam_.get("stop_now")))
 
     def _assist_lift_ok(self) -> bool:
         v_, _rx, _delay, usable_, _lo, _hi = self._lift_read()
@@ -1124,6 +1134,8 @@ class MissionCore:
             return "pose_changed", remaining_
         if not self._assist_lift_ok():
             return "lift_off_floor", remaining_
+        if not self._assist_standing(truth_speed):
+            return "not_standing", remaining_
         g_ = self.withdraw_guard
         if ms.phase == "lower":
             if self.settled_at is None or self.assist_block is None:
@@ -1133,10 +1145,11 @@ class MissionCore:
                 if not (g_["held"] and self.assist_block is not None):
                     return "not_blocked", remaining_
             elif a_ is not None:
-                speed_ = truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))
-                dropped_ = g_ is not None and g_["stage"] == "assist" and g_.get("closed") == "correction"
-                stopped_ = a_.get("stop_since") is not None and t - float(a_["stop_since"]) >= self.ASSIST_STOP_S
-                if not (dropped_ or stopped_) or speed_ > 0.05:
+                # a dropped attempt (a correction change, the pose off before the first reverse) or a zero
+                # permission, each on a stand held ASSIST_STOP_S (Codex item 7 impl r1 P1, P2-1)
+                dropped_ = g_ is not None and g_["stage"] == "assist" and g_.get("closed") is not None
+                stood_ = a_.get("stand_since") is not None and t - float(a_["stand_since"]) >= self.ASSIST_STOP_S
+                if not ((dropped_ or a_.get("permit_zero")) and stood_):
                     return "not_stopped", remaining_
             else:
                 return "not_blocked", remaining_
@@ -1156,6 +1169,10 @@ class MissionCore:
                                    "closed": "correction"}
             if not self._wait_open():
                 self.commands.begin_wait(t)
+        if a_ is not None:
+            standing_ = not paused and self._assist_standing(truth_speed)
+            a_["stand_since"] = (None if not standing_ else float(t) if a_.get("stand_since") is None
+                                 else a_["stand_since"])
         if (paused or self.commands.status != "running" or self.placed_pallet is None
                 or self.ms.phase not in ("lower", "withdraw")):
             self.assist_view, self._assist_open = None, False
@@ -1174,6 +1191,13 @@ class MissionCore:
         view_ = self.assist_view
         if not self.real_transport_core() or view_ is None or not view_["available"] or offer != view_["offer"]:
             return "stale_offer"
+        why_ = self._assist_take(t, offer, view_)
+        if why_ is not None:
+            self._assist_open = False  # a refused press: the button comes back as a new round if it still holds
+            self.assist_view = {**view_, "available": False, "offer": None, "why": why_}
+        return why_
+
+    def _assist_take(self, t: float, offer, view_) -> str | None:
         why_, remaining_ = self._assist_refusal(t, self.safety_speed())
         if why_ is not None:
             return why_
@@ -1219,8 +1243,9 @@ class MissionCore:
         if phase_ == "lower":
             self.transition("withdraw", t)
         layer_.exempt = region_
-        self.assist = {"offer": int(offer), "region": region_, "applied": applied_, "stop_since": None,
-                       "time_s": float(t), "presses": 1 + (0 if a_ is None else int(a_.get("presses", 0)))}
+        self.assist = {"offer": int(offer), "region": region_, "applied": applied_, "permit_zero": False,
+                       "stand_since": None, "time_s": float(t),
+                       "presses": 1 + (0 if a_ is None else int(a_.get("presses", 0)))}
         # held to the first moving DRIVE: the put-down pose, the 1 s motion watch, the lift band (plan 1.3)
         self.withdraw_guard = {"stage": "assist", "phase": "withdraw", "checked_t": None, "since": float(t),
                                "length_m": float(remaining_), "lift_from": float(self.ms.lift_command),
@@ -1260,7 +1285,8 @@ class MissionCore:
             if warn_ is not None:
                 warn_(t, "withdraw_blocked", {"stage": "assist", "cause": "pose_changed", "shift_m": [dx_, dy_],
                                               "turn_rad": dyaw_, "tip_shift_m": tip_}, key="assist:pose")
-        hold_ = g_.get("closed") is not None or speed_ > 0.05 or not self._assist_lift_ok()
+        hold_ = (g_.get("closed") is not None or not self._assist_standing(truth_speed)
+                 or not self._assist_lift_ok())
         if hold_ != g_["held"]:
             g_["held"] = hold_
             if hold_ and not self._wait_open():
@@ -1275,10 +1301,7 @@ class MissionCore:
         a_ = self.assist
         if not self._assist_lift_ok():
             allowed, why = 0.0, "assist_lift"
-        if allowed == 0.0:
-            a_["stop_since"] = float(t) if a_.get("stop_since") is None else a_["stop_since"]
-        else:
-            a_["stop_since"] = None
+        a_["permit_zero"] = allowed == 0.0
         return allowed, why
 
     def _assist_release(self, t: float, why: str) -> None:

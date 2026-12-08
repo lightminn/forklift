@@ -309,3 +309,50 @@ def test_a_late_layer_result_with_the_lift_raised_sends_no_moving_reverse():
     x0 = r.core.hooks.rear()[0]
     r.tick(150)  # 3 s
     assert abs(r.core.hooks.rear()[0] - x0) < 0.005 and not ended(r)
+
+
+def test_no_button_while_the_stand_is_not_measured():
+    """Codex item 7 impl r1 P1: the button, the press and the first reverse need the measured stand."""
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    r.core.slam["stop_now"] = False
+    r.core._assist_watch(t_of(r), 0.0, False)  # noqa: SLF001
+    assert not offered(r) and r.core.assist_view["why"] == "not_standing"
+    assert not offered(r)
+
+
+def test_a_refused_press_comes_back_as_a_new_round():
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    first = r.core.assist_view["offer"]
+    r.core.obstacle["layer"].exempt = (0.0, 0.0, 1.0, 1.0, 0.0)
+    assert press(r) == "exempt_busy"
+    r.core.obstacle["layer"].exempt = None
+    r.tick()
+    assert offered(r) and r.core.assist_view["offer"] == first + 1
+
+
+def test_the_pose_off_before_the_first_reverse_drops_the_attempt_and_the_button_returns_when_it_holds_again():
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    press(r)
+    placed = r.core.placed_pallet
+    rear = list(placed["rear"])
+    placed["rear"] = [rear[0], rear[1] + 0.03, rear[2]]
+    r.tick()
+    assert r.core.obstacle["layer"].exempt is None and r.core.withdraw_guard["closed"] == "pose_changed"
+    placed["rear"] = rear
+    x0 = r.core.hooks.rear()[0]
+    run_until(r, lambda rec: offered(r) or ended(r), limit=200)
+    assert offered(r) and abs(r.core.hooks.rear()[0] - x0) < 0.005
+
+
+def test_a_block_from_the_bounds_or_a_slot_prop_is_not_a_real_block():
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    core = r.core
+    rear = core.hooks.rear()
+    core._assist_block_seen(1.0, {"blocked_samples": 2}, rear, 50.0)  # noqa: SLF001 -- backs out of the site
+    assert core.assist_block is None
+    core._assist_block_seen(1.0, {"blocked_samples": 2}, rear, core.withdraw_length_m)  # noqa: SLF001
+    assert core.assist_block is not None

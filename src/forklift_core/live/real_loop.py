@@ -4857,14 +4857,18 @@ class RealLoop:
         paused_ = cmds.stopped or cmds.status in ("idle", *FINAL)
         defer_ = self.real_layer is not None and cmds.status in ("accepted", "preparing") and (
             layer_stop is not None or (self._ready(now_ns, "drive") or "").startswith("wait:"))
-        if self.assist_pressed is not None:  # item 7 plan 1.3: judged on this tick's control pose
+        plan_wait_ = core.jobs is not None and (defer_ or core.job_hold(t, rear, self.speed, paused_,
+                                                                         adopt=not self._stale_read).hold)
+        if self.assist_pressed is not None:
+            # item 7 plan 1.3: judged on this tick's control pose, after the plan wait's limits and the correction drop
+            # ran (Codex item 7 impl r1 P1, P2-3); a press taken holds this tick (its guard judges from the next)
             pressed_, self.assist_pressed = self.assist_pressed, None
-            why_ = ("stale_mission" if pressed_[0] != cmds.mission_id else "paused" if paused_
+            why_ = ("stale_mission" if pressed_[0] != cmds.mission_id else "paused" if paused_ or defer_
                     else core.assist_withdraw(t, pressed_[1]))
             if why_ is not None:
                 self.last_refusal = {"kind": "assist_withdraw", "reason": why_}
-        plan_wait_ = core.jobs is not None and (defer_ or core.job_hold(t, rear, self.speed, paused_,
-                                                                         adopt=not self._stale_read).hold)
+            else:
+                plan_wait_ = True
         if cmds.status in ("accepted", "preparing"):
             plan_wait_ = True
         if cmds.status in FINAL:

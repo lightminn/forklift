@@ -141,3 +141,7 @@ def test_an_obstacle_behind_the_truck_still_stops_the_assisted_reverse_and_the_b
     # the rear axle never backs the truck's rear (0.17 m behind it) into the box's near face (y = 0.20)
     assert max(float(r["rear"][1]) for r in ticks) < BEHIND[1] - BEHIND[3] - 0.17, story
     assert "withdrawn" not in asked, story
+    # the stop is the obstacle's: an occupied / unknown hold in the withdraw after the press (Codex item 7 impl r1 P3)
+    holds = [r for r in rows if r.get("t") == "motion_hold" and r.get("phase") == "withdraw"
+             and r.get("why") in ("occupied", "unknown")]
+    assert holds, story

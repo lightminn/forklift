@@ -508,6 +508,8 @@ export function runWarningRows(status) {
       : w.kind === "case_a_placement" ? `${w.kind}:${w.pallet_id}` : w.kind;
     rows.push({ key: k, cls: "note", text: f ? f(w, counts[w.kind] ?? 1, status) : `경고: ${w.kind}` });
   });
+  const lr = status.last_refusal;  // item 7 (Codex impl r1 P2-4): a press the core refused at its tick
+  if (lr && lr.kind === "assist_withdraw") rows.push({ key: "assist_refused", cls: "note", text: `포크 빼기 거부: ${lr.reason}` });
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
   const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];
