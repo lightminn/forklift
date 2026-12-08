@@ -229,8 +229,10 @@ def test_a_press_with_the_forks_already_out_goes_to_the_withdrawn_question():
     r.tick()
     assert offered(r)
     transitions = len(r.core.state["transitions"])
-    assert press(r) is None
+    assert press(r) is None  # an obstacle stop's re-press: taken at the next tick's start (Codex item 7 impl r3 P2-3)
+    r.tick(3)
     assert [tr["to"] for tr in r.core.state["transitions"][transitions:]] == ["settle"]
+    assert r.core.obstacle["layer"].exempt is None
 
 
 def test_the_tracking_limit_on_an_assisted_withdraw_is_a_warning():
@@ -388,3 +390,55 @@ def test_a_round_offered_under_another_correction_is_stale():
     assert r.core.assist_withdraw(t_of(r), offer) == "stale_offer"
     r.tick()
     assert not offered(r)  # the block was judged under the old correction
+
+
+def test_a_console_repress_whose_obstacle_cleared_on_its_tick_is_judged_on_that_ticks_permission():
+    """Codex item 7 impl r3 P2-1: the re-press tick still computes the permission (no plan wait for a deferred press),
+    and the take reads that tick's permission -- the obstacle gone before the press keeps the attempt as it is."""
+    r = console_rig()
+    answering_until(r, lambda: offered(r))
+    mid = r.core.commands.mission_id
+    assert ask(r, "assist_withdraw", mission_id=mid, offer=r.core.assist_view["offer"])["t"] == "ack"
+    x0 = r.core.hooks.rear()[0]
+    answering_until(r, lambda: abs(r.core.hooks.rear()[0] - x0) > 0.04 or ended(r))
+    block(r)
+    answering_until(r, lambda: offered(r) or ended(r))
+    path = r.core.paths["withdraw"]
+    block(r, on=False)  # cleared before the press: the press tick's permission is no longer zero
+    assert ask(r, "assist_withdraw", mission_id=mid, offer=r.core.assist_view["offer"])["t"] == "ack"
+    r.tick()
+    assert r.core.paths["withdraw"] is path and len(r.core.state["withdraw_assist"]) == 1
+    assert r.core.state["withdraw_assist_released"][-1]["why"] == "repress_dropped:permit_restored"
+
+
+def test_a_correction_change_between_a_repress_and_its_take_drops_the_repress():
+    """Codex item 7 impl r3 P2-2: the correction change is handled before a re-press waiting for the next tick."""
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    press(r)
+    x0 = r.core.hooks.rear()[0]
+    run_until(r, lambda rec: abs(r.core.hooks.rear()[0] - x0) > 0.04 or ended(r))
+    block(r)
+    run_until(r, lambda rec: offered(r) or ended(r))
+    assert press(r) is None
+    r.core._applied_now = lambda: (0.005, 0.0, 0.0)  # noqa: SLF001
+    r.tick()
+    assert len(r.core.state["withdraw_assist"]) == 1 and r.core.obstacle["layer"].exempt is None
+    assert r.core.state["withdraw_assist_released"][-1]["why"] == "repress_dropped:correction"
+
+
+def test_a_block_judged_under_a_correction_does_not_come_back_with_it():
+    """Codex item 7 impl r3 P2-2: A -> B -> A with no new grid -- the old block of A no longer offers the button."""
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    assert r.core.ms.phase == "lower"
+    real_applied = r.core._applied_now  # noqa: SLF001
+    a_ = real_applied()
+    r.withdraw_blocked = lambda s: False  # no new block is judged (a re-check would be free)
+    r.core._applied_now = lambda: (0.01, 0.0, 0.0)  # noqa: SLF001
+    r.tick()
+    assert not offered(r)
+    r.core._applied_now = lambda: a_  # noqa: SLF001
+    r.tick()
+    assert not offered(r) and r.core.assist_block is None
+    r.core._applied_now = real_applied  # noqa: SLF001

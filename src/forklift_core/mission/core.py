@@ -373,7 +373,8 @@ class MissionCore:
         self.assist_offer = 0  # the button's round, never reused in a session
         self._assist_open = False
         self._assist_offer_applied = None  # the correction the open round was offered under
-        self._assist_deferred = None  # an obstacle stop's re-press, judged at the next tick's start
+        self._assist_deferred = None  # an obstacle stop's re-press (offer, time, correction), judged next tick
+        self._assist_seen_applied = None  # the correction the last watch saw (a change clears what it judged)
         self._moving_carry: float | None = None  # a re-ask inside a grid plan's wait keeps the motion watch's start
         self.grid_since: float | None = None
         self._asking = None  # the grid need being submitted now (its pending plan keeps it for a correction re-ask)
@@ -1170,23 +1171,35 @@ class MissionCore:
         """Each tick's start (``job_hold``): a correction change drops an attempt's path and exemption (plan 1.4), then
         the button's view -- a new round each time it opens."""
         a_ = self.assist
-        deferred_, self._assist_deferred = getattr(self, "_assist_deferred", None), None
-        if deferred_ is not None and a_ is not None and self.ms.phase == "withdraw":
-            # a re-press on an obstacle stop, taken only if the permission of the tick it came in was still zero
-            # (Codex item 7 impl r2 P2-2); cleared meanwhile: the attempt goes on as it is
-            if a_.get("permit_zero") and not paused and self.commands.status == "running":
-                self._assist_take(t, deferred_[0], None)
-            else:
-                self.state.setdefault("withdraw_assist_released", []).append(
-                    {"time_s": float(t), "why": "repress_dropped:permit_restored", "offer": int(deferred_[0])})
+        applied_now_ = self._assist_applied()
+        seen_, self._assist_seen_applied = self._assist_seen_applied, applied_now_
+        if seen_ is not None and seen_ != applied_now_:
+            # Codex item 7 impl r3 P2-2: a correction change first -- the block, the open round and a waiting re-press
+            # were judged under the old one (a later return to it does not bring them back)
+            self.assist_block, self._assist_open = None, False
         if (a_ is not None and a_.get("region") is not None and self.ms.phase == "withdraw"
-                and tuple(float(v) for v in (self._applied_now() or (0.0, 0.0, 0.0))) != a_["applied"]):
+                and applied_now_ != a_["applied"]):
             self._assist_release(t, "correction")
             self.withdraw_guard = {"stage": "assist", "phase": "withdraw", "checked_t": None, "since": float(t),
                                    "length_m": 0.0, "lift_from": float(self.ms.lift_command), "held": True,
                                    "closed": "correction"}
             if not self._wait_open():
                 self.commands.begin_wait(t)
+        deferred_, self._assist_deferred = self._assist_deferred, None
+        if deferred_ is not None and a_ is not None and self.ms.phase == "withdraw":
+            # a re-press on an obstacle stop, taken only on the permission computed on the tick it came in, still
+            # zero, under the same correction (Codex item 7 impl r2 P2-2, r3 P2-1/P2-2); else the attempt goes on
+            offer_, press_t_, press_applied_ = deferred_
+            permit_t_ = a_.get("permit_t")
+            why_ = ("correction" if press_applied_ != applied_now_
+                    else "no_permission" if permit_t_ is None or float(permit_t_) < float(press_t_)
+                    else "permit_restored" if not a_.get("permit_zero")
+                    else "paused" if paused or self.commands.status != "running" else None)
+            if why_ is None:
+                self._assist_take(t, offer_, None)
+            else:
+                self.state.setdefault("withdraw_assist_released", []).append(
+                    {"time_s": float(t), "why": f"repress_dropped:{why_}", "offer": int(offer_)})
         if a_ is not None:
             standing_ = not paused and self._assist_standing(truth_speed)
             a_["stand_since"] = (None if not standing_ else float(t) if a_.get("stand_since") is None
@@ -1208,6 +1221,11 @@ class MissionCore:
         self.assist_view = {"available": why_ is None, "offer": self.assist_offer if why_ is None else None,
                             "remaining_m": remaining_, "why": why_}
 
+    @property
+    def assist_deferred(self) -> bool:
+        """An obstacle stop's re-press waiting for the next tick: the press tick still computes its permission."""
+        return self._assist_deferred is not None
+
     def assist_withdraw(self, t: float, offer) -> str | None:
         """Plan 1.3: the operator's press of round ``offer`` -- None when taken, else the refusal reason."""
         view_ = self.assist_view
@@ -1220,7 +1238,7 @@ class MissionCore:
             # an obstacle stop's re-press: judged at the next tick's start against this tick's permission
             self._assist_open = False
             self.assist_view = {**view_, "available": False, "offer": None}
-            self._assist_deferred = (int(offer), float(t))
+            self._assist_deferred = (int(offer), float(t), self._assist_applied())
             return None
         why_ = self._assist_take(t, offer, view_)
         if why_ is not None:
@@ -1332,7 +1350,7 @@ class MissionCore:
         a_ = self.assist
         if not self._assist_lift_ok():
             allowed, why = 0.0, "assist_lift"
-        a_["permit_zero"] = allowed == 0.0
+        a_["permit_zero"], a_["permit_t"] = allowed == 0.0, float(t)
         return allowed, why
 
     def _assist_release(self, t: float, why: str) -> None:

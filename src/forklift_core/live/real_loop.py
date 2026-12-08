@@ -4868,7 +4868,9 @@ class RealLoop:
             if why_ is not None:
                 self.last_refusal = {"kind": "assist_withdraw", "reason": why_}
             else:
-                plan_wait_ = True
+                # a taken press holds this tick; a deferred re-press does not -- its permission is computed on this
+                # tick and judges it at the next (Codex item 7 impl r3 P2-1)
+                plan_wait_ = plan_wait_ or not core.assist_deferred
                 if (self.last_refusal or {}).get("kind") == "assist_withdraw":
                     self.last_refusal = None  # an older refusal no longer stands (Codex item 7 impl r2 P3)
         if cmds.status in ("accepted", "preparing"):
