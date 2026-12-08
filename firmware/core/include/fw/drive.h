@@ -211,6 +211,12 @@ typedef struct {
     uint32_t adc_full_scale;
     float overcurrent_a[DRIVE_CH_COUNT];
     uint32_t overcurrent_hold_ms;
+    /* The steering pushed into a mechanical end (lead 2026-12-09): a steering PI output of at least steer_stall_duty
+       under which the axis has not moved steer_stall_move_rad the way it pushes for steer_stall_ms is cut to
+       steer_hold_duty (same sign) until the axis moves that way, the output drops below steer_stall_duty or turns
+       round. 0 ms: off. Protects the motor at the ends the teleop's steering map reaches on purpose. */
+    uint32_t steer_stall_ms;
+    float steer_stall_duty, steer_hold_duty, steer_stall_move_rad;
 
     /* v2 build identity: compile-time constants of the board build, never changed by a
        message (design 2026-11-11-mcu-link-v2-firmware-core section 2). */
@@ -334,6 +340,12 @@ typedef struct drive {
        seen in it are reported, not latched. */
     bool degrade;
     bool steer_cut, lift_cut;
+    /* the steering end-stall hold (steer_stall_ms): the watched direction, the position it is measured from, how
+       long it has stood, and whether the hold duty is in force */
+    int8_t steer_stall_sign;
+    float steer_stall_pos;
+    uint32_t steer_stall_us;
+    bool steer_held;
     uint32_t mt_diag; /* DRIVE_FAULT_ENCODER_GAP / _JUMP(w) seen in this arming (and carried in by its ARM) */
     /* COMMISSION (commission builds). */
     uint8_t cm_axis;

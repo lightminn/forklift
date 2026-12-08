@@ -87,6 +87,11 @@ bool drive_config_valid(const drive_config *c)
         c->adc_full_scale == 0) {
         return false;
     }
+    if (c->steer_stall_ms != 0u &&
+        !(c->steer_hold_duty > 0.0f && c->steer_hold_duty < c->steer_stall_duty && c->steer_stall_duty <= 1.0f &&
+          finite_pos(c->steer_stall_move_rad))) {
+        return false;
+    }
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         if ((c->duty_sign[ch] != 1 && c->duty_sign[ch] != -1) ||
             !finite_pos(c->overcurrent_a[ch])) {
@@ -565,6 +570,9 @@ static void reset_control(drive *d)
        a DISARM and ARM in one cycle cannot restart the commissioning clock (Codex round 2). */
     pi_reset(&d->steer_pi);
     pi_reset(&d->lift_pi);
+    d->steer_stall_sign = 0;
+    d->steer_stall_us = 0u;
+    d->steer_held = false;
     d->steer_target = d->steer_ref = d->steer.position;
     d->lift_target = d->lift_ref = d->lift.position;
 }
@@ -2661,6 +2669,34 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
     }
 }
 
+/* The steering end-stall hold (drive_config.steer_stall_ms). Only motion the way the output pushes counts: an axis
+   that relaxes back against it at the hold duty (the steering's ends gave 16-46 counts, 2026-12-08) only moves the
+   reference, so the output does not pulse between full and hold. */
+static float steer_stall_limit(drive *d, float u)
+{
+    const drive_config *c = d->cfg;
+    if (c->steer_stall_ms == 0u) {
+        return u;
+    }
+    int8_t sign = (int8_t)(u > 0.0f ? 1 : (u < 0.0f ? -1 : 0));
+    float moved = (d->steer.position - d->steer_stall_pos) * (float)sign;
+    if (fabsf(u) < c->steer_stall_duty || sign != d->steer_stall_sign || moved > c->steer_stall_move_rad) {
+        d->steer_stall_sign = fabsf(u) >= c->steer_stall_duty ? sign : 0;
+        d->steer_stall_pos = d->steer.position;
+        d->steer_stall_us = 0u;
+        d->steer_held = false;
+        return u;
+    }
+    if (moved < 0.0f) {
+        d->steer_stall_pos = d->steer.position; /* relaxed back: measured from here */
+    }
+    if (!d->steer_held) {
+        d->steer_stall_us += c->period_us;
+        d->steer_held = d->steer_stall_us >= c->steer_stall_ms * 1000u;
+    }
+    return d->steer_held ? (float)sign * c->steer_hold_duty : u;
+}
+
 void drive_finish(drive *d, drive_outputs *out)
 {
     const drive_config *c = d->cfg;
@@ -2691,7 +2727,8 @@ void drive_finish(drive *d, drive_outputs *out)
         d->steer_ref = slew_step(d->steer_ref, d->steer_target, c->steer_rate_max, dt);
         d->lift_ref = slew_step(d->lift_ref, d->lift_target, c->lift_rate_max, dt);
         duty[DRIVE_CH_M] =
-            d->steer_cut ? 0.0f : pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt);
+            d->steer_cut ? 0.0f
+                         : steer_stall_limit(d, pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt));
         duty[DRIVE_CH_H] = d->lift_cut ? 0.0f : pi_step(&c->lift_pi, &d->lift_pi, d->lift_ref, d->lift.position, dt);
         for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
             o.duty[ch] = (float)c->duty_sign[ch] * duty[ch];
