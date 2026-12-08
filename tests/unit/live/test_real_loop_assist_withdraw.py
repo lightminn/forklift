@@ -220,6 +220,26 @@ def test_a_correction_change_drops_the_exemption_and_holds_until_pressed_again()
     r.core._applied_now = real_applied  # noqa: SLF001
 
 
+def test_a_correction_change_drops_an_attempt_without_an_exemption_too():
+    """Codex item 7 impl r4 P2-2: an attempt whose press found no cell to exempt still drops its path when the applied
+    correction changes -- it does not back on along the old one."""
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    r.core._assist_region = lambda applied, rear: None  # noqa: SLF001 -- the hull front already out of the face
+    assert press(r) is None and r.core.assist["region"] is None and r.core.obstacle["layer"].exempt is None
+    x0 = r.core.hooks.rear()[0]
+    run_until(r, lambda rec: abs(r.core.hooks.rear()[0] - x0) > 0.04 or ended(r))
+    real_applied = r.core._applied_now  # noqa: SLF001
+    r.core._applied_now = lambda: (0.005, 0.0, 0.0)  # noqa: SLF001
+    r.tick()
+    g = r.core.withdraw_guard
+    assert g is not None and g["stage"] == "assist" and g.get("closed") == "correction"
+    x1 = r.core.hooks.rear()[0]
+    r.tick(20)
+    assert abs(r.core.hooks.rear()[0] - x1) < 0.02  # it stood (the stop's own run-out only)
+    r.core._applied_now = real_applied  # noqa: SLF001
+
+
 def test_a_press_with_the_forks_already_out_goes_to_the_withdrawn_question():
     r = blocked_rig()
     run_until(r, lambda rec: offered(r))

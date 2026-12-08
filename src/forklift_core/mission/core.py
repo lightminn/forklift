@@ -1191,8 +1191,12 @@ class MissionCore:
             # Codex item 7 impl r3 P2-2: a correction change first -- the block, the open round and a waiting re-press
             # were judged under the old one (a later return to it does not bring them back)
             self.assist_block, self._assist_open = None, False
-        if (a_ is not None and a_.get("region") is not None and self.ms.phase == "withdraw"
-                and applied_now_ != a_["applied"]):
+        g_ = self.withdraw_guard
+        closed_ = g_ is not None and g_["stage"] == "assist" and g_.get("closed") is not None
+        if a_ is not None and not closed_ and self.ms.phase == "withdraw" and applied_now_ != a_["applied"]:
+            # an attempt without an exemption too (Codex item 7 impl r4 P2-2): its path was laid under the old one
+            if a_.get("region") is None:
+                self.state.setdefault("withdraw_assist_released", []).append({"time_s": float(t), "why": "correction"})
             self._assist_release(t, "correction")
             self.withdraw_guard = {"stage": "assist", "phase": "withdraw", "checked_t": None, "since": float(t),
                                    "length_m": 0.0, "lift_from": float(self.ms.lift_command), "held": True,
@@ -1334,18 +1338,22 @@ class MissionCore:
     @staticmethod
     def assist_sweep_region(rear, pallet_xy, pallet_depth_m: float, hull, lateral_margin_m: float,
                             cell_m: float) -> tuple | None:
-        """(cx, cy, length, width, yaw) along the truck's heading at ``rear``: across, the hull's width with the stop
-        arc's lateral margin; along, the pallet's length up to the hull front (the reverse moves no point forward of
-        it); each side out by a cell's diagonal so a cell the sweep overlaps is wholly inside. None: no overlap."""
+        """(cx, cy, length, width, yaw) along the truck's heading at ``rear``: wholly inside it are exactly the grid
+        cells that reach into the put-down pallet's length (up to the hull front: the reverse moves no point forward of
+        it) and into the hull's width with the stop arc's lateral margin -- a cell straddling a pallet face too, none
+        wholly before the near face or past the hull front (Codex item 7 impl r4 P1). Each edge is out by a cell's
+        extent across it, ``cell_m (|cos yaw| + |sin yaw|)`` on the world-aligned grid. None: no cell reaches both
+        (the hull front more than that behind the near face)."""
         x, y, yaw = (float(v) for v in rear)
         c, s = math.cos(yaw), math.sin(yaw)
         u_p = (float(pallet_xy[0]) - x) * c + (float(pallet_xy[1]) - y) * s
-        pad = float(cell_m) * math.sqrt(2.0)
-        near = u_p - float(pallet_depth_m) / 2.0 - pad
-        far = min(u_p + float(pallet_depth_m) / 2.0, float(hull.front_m)) + pad
-        if far <= near + 2.0 * pad:
+        ext = float(cell_m) * (abs(c) + abs(s))
+        eps = 1e-6  # a cell only touching an edge does not reach into it
+        near = u_p - float(pallet_depth_m) / 2.0 - ext + eps
+        far = min(u_p + float(pallet_depth_m) / 2.0, float(hull.front_m)) + ext - eps
+        if far - near < ext:
             return None
-        half_w = float(hull.half_width_m) + float(lateral_margin_m) + pad
+        half_w = float(hull.half_width_m) + float(lateral_margin_m) + ext - eps
         mid = (near + far) / 2.0
         return (x + mid * c, y + mid * s, far - near, 2.0 * half_w, yaw)
 

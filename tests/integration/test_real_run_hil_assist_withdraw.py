@@ -150,3 +150,11 @@ def test_an_obstacle_behind_the_truck_still_stops_the_assisted_reverse_and_the_b
     holds = [r for r in rows if r.get("t") == "motion_hold" and r.get("phase") == "withdraw"
              and r.get("why") in ("occupied", "unknown")]
     assert holds, story
+    # Codex item 7 impl r4 P2-3: the box decided it, not the pallet's side -- the truck backed off the press and the
+    # last hold's deciding cells are all the box's (HIL grid: origin y -3.5 m, 0.05 m; the box from y 0.20 m, its
+    # marks spread a cell or two; the pallet's own cells end near y -1.2 m)
+    assert max(float(r["rear"][1]) for r in ticks) - float(ticks[0]["rear"][1]) > 0.10, story
+    cells = [tuple(c) for q in holds[-1].get("questions") or [] if q.get("allowed") == 0.0
+             for k in ("arc_cells", "path_cells") for c in (q.get("answer") or {}).get(k) or ()]
+    box_j = int((BEHIND[1] - BEHIND[3] - 0.15 + 3.5) / 0.05)
+    assert cells and all(j >= box_j for _i, j in cells), (cells[:20], story)
