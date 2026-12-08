@@ -853,6 +853,8 @@ class Bridge:
         """The parts table's lidar row (plan 2.7): unconfigured with why, unjudgeable with the permit's reason, or ok."""
         if self.lidar_note is not None:
             return {"state": "unconfigured", "reason": self.lidar_note}
+        if self.core.part_off.get("lidar"):
+            return {"state": "off", "reason": "operator"}  # hardware-day review item 20: the scan left unread
         if self.scan_permit is None:
             return ({"state": "unconfigured", "reason": "not_given"} if self.core.floor_permit is no_scan
                     else {"state": "synthetic", "reason": None})  # the rehearsal's model-only permit
