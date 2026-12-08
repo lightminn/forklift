@@ -437,3 +437,54 @@ def test_a_request_of_zero_eases_nothing():
     c.obstacle["layer"] = layer
     c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.0, False, None)
     assert all(not eased for _, eased in layer.arc_only)
+
+
+class _StartLayer(_EndLayer):
+    """The insert path's start just behind the truck: the reverse asked against the path allows 0.0155 m/s (its end
+    slack), under the standing reading's 0.0157 (ws1 26271's numbers); held to its own arc, 0.5."""
+
+    def limit(self, t, *, direction, cap_mps, against_path_arc_only=False, stop_arc_only=False, **kw):
+        out = super().limit(t, direction=direction, cap_mps=cap_mps, against_path_arc_only=against_path_arc_only,
+                            stop_arc_only=stop_arc_only, **kw)
+        if direction < 0 and not (against_path_arc_only or stop_arc_only):
+            return min(cap_mps, 0.0155), "ok"
+        return out
+
+
+def _standing_insert(stop_now=True, command=0.0):
+    """An insert not yet moved, from the raise_pick or approach stand (hil_raised, ws1 26271): the standing reading
+    (both ways at 0.0157 m/s) and the insert path's start behind the truck, the end slack only behind it."""
+    c, _ = permission_core(SafetySpeed(0.0, 0.0157, (1, -1)), phase="insert", act=False)
+    layer = _StartLayer()
+    c.obstacle["layer"] = layer
+    c.slam["stop_now"] = stop_now
+    c.state["command_speed"] = command
+    return c, layer
+
+
+def test_a_standing_insert_start_asks_the_reading_reverse_to_its_arc_not_the_path_start():
+    """Lead 2026-12-08 (hil_raised on main, ws1 26271): an insert starting from a stand held its first move on the
+    standing reading's reverse against the path start's slack (direction_unsure, then pocket_stop after 5 s). Before
+    the insert's first moving command, with no command or output and the stop detector standing, the reverse the
+    reading alone may have is asked held to its own stop arc (an obstacle there still holds)."""
+    c, layer = _standing_insert()
+    out = c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert out.why != "direction_unsure" and not out.obstacle_hold
+    assert (-1, True) in layer.arc_only and (1, False) in layer.arc_only
+
+
+def test_a_standing_insert_start_without_the_stop_detector_keeps_the_hold():
+    c, layer = _standing_insert(stop_now=False)
+    c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert c.state.get("motion_hold") == "direction_unsure" and (-1, True) not in layer.arc_only
+
+
+def test_after_the_inserts_first_moving_command_the_rule_is_as_before():
+    c, layer = _standing_insert()
+    c.state["command_speed"] = 0.02  # the first moving command went out
+    c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    c.state["command_speed"] = 0.0  # standing again inside the same insert
+    c.state.pop("motion_hold", None)
+    layer.arc_only.clear()
+    c.permission(1.1, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert c.state.get("motion_hold") == "direction_unsure" and (-1, True) not in layer.arc_only

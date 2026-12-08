@@ -367,6 +367,7 @@ class MissionCore:
         # PR-b 1 (Codex PR-b round 7): a taken check held to the first DRIVE that moves its stage (``withdraw_guard``)
         self.withdraw_guard: dict | None = None
         self._moving_carry: float | None = None  # a re-ask inside a grid plan's wait keeps the motion watch's start
+        self._insert_moved_key = None  # the insert stage whose first moving command was seen (standing start ends)
         self.grid_since: float | None = None
         self._asking = None  # the grid need being submitted now (its pending plan keeps it for a correction re-ask)
         self.observe_failed_needed: dict | None = None  # a discarded re-observation plan (live) to ask again
@@ -8206,9 +8207,12 @@ class MissionCore:
                 # no layer, no leg or nothing asked (the watch, a zero request): no arc-only answer (Codex round 2)
                 # PR-c1 C1 (Codex PR-c round 5 P1-1): also where the possible motion is asked (``measured_kw``), acting or
                 # not -- a two-direction standing reading's opposite way must not stall the truck short of the end
+                # lead 2026-12-08 (hil_raised, ws1 26271): an insert not yet moved, standing -- the reverse only the
+                # standing reading may have is held to its own arc too, not to the insert path's start slack
                 acting_ = (direction is not None and getattr(self, "obstacle", None) is not None
                            and self.ms.phase in self.trackers
-                           and (measured_kw is not None or bool(self.permission_acting()[0])))
+                           and (measured_kw is not None or bool(self.permission_acting()[0])
+                                or self._standing_insert_start(residual)))
                 asked_v_ = motion.get(direction, 0.0) if direction is not None else 0.0
                 if acting_ and asked_v_ > 0.0:
                     # the asked way's own stop arc covers what the truck may already do that way (Codex round 2 P1:
@@ -8372,6 +8376,27 @@ class MissionCore:
             if float(v_) > 0.0:
                 out[int(d_)] = max(out.get(int(d_), 0.0), float(v_))
         return out
+
+    def _standing_insert_start(self, residual: dict) -> bool:
+        """Lead 2026-12-08 (hil_raised on main, ws1 26271): the real insert before its first moving command, from a
+        stand (raise_pick's or the approach end's) -- no command in effect, no loop output that may still act, and the
+        stop detector standing. A nonzero command seen in this insert stage ends it for the stage (the rule as before
+        from the first moving command on). Recorded once per stage in ``insert_standing_start``."""
+        if not (self._real_vehicle() and self.ms.phase == "insert"):
+            return False
+        cmds = self.commands
+        key_ = (cmds.mission_id, getattr(cmds, "mission_gen", None), float(self.ms.phase_started))
+        if self._commanded_now() != 0.0:
+            self._insert_moved_key = key_
+            return False
+        if getattr(self, "_insert_moved_key", None) == key_ or residual or self._output_motion():
+            return False
+        slam_ = self.slam
+        if slam_ is None or not slam_.get("stop_now"):
+            return False
+        if (self.state.get("insert_standing_start") or {}).get("key") != list(key_):
+            self.state["insert_standing_start"] = {"key": list(key_)}
+        return True
 
     def _motion_covered(self, limit_fn, d_, motion: dict, end_kw: dict | None,
                         reading_arc: bool = False, role_: str | None = None) -> tuple[bool, str]:
