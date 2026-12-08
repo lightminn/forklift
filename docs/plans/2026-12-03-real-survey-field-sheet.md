@@ -12,14 +12,35 @@
 Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아웃**(`~/school/2-2/embedded-design/forklift`)에서 돌린다. 이미지
 타르볼과 덤퍼가 그 체크아웃의 `data/hwday/` 에만 있다(작업 트리에는 없다).
 
-**Jetson 셸마다 첫 줄**: `export SLAM_BUNDLE_ROOT=$HOME/map_bundles && test -d "$SLAM_BUNDLE_ROOT" -a -w "$SLAM_BUNDLE_ROOT" && echo ok`
-— 운영 묶음 뿌리다(2026-12-07 Jetson 에서 확인: 로그인 셸에는 이 변수가 없다). 조사·빌드·등록이 모두 이 뿌리를 쓴다.
+**아침 둘째 줄(노트북, Jetson 상태)**: `HW_DAY=<날짜> bash tools/hwday/jetson_morning.sh` — 읽기만 한다. 마지막 줄이
+`morning ok` 여야 한다. 아니면 그 줄의 이름대로 한다.
 
-**조사 전에 0 절(S2·S8 바퀴 → S7 장착 → 스캔 모드 → 7a-3, 약 45 분)을 먼저 끝낸다.** 아래 13 분은 조사만이다. 조사
+- ssh 가 안 되면(끝 코드 2): `HW_DAY=<날짜> bash tools/hwday/jetson_find.sh` 로 주소를 찾는다. 학교 망에서는 mDNS 가 안 될 수
+  있다. 찾은 주소는 `data/jetson_check/<날짜>/host.txt` 에 남고, 이후의 hwday 스크립트와 0-S8 계산의 복사가 그 주소를 쓴다.
+- `clock_1970:timedatectl`: Jetson 시계가 맞지 않다(pip·cupy 의 TLS 가 실패한다). Jetson 에서 `timedatectl` 로 확인하고 맞춘다.
+- `scan_service_not_installed`: `forklift-scan` 이 없다. S7 근거와 스캔 모드 확인을 못 한다(`deploy/jetson/README.md` 로 설치).
+- `scan_service_inactive`·`scan_service_failed`: `systemctl --user restart forklift-scan` 뒤 다시 본다(0-A 가 그 소켓을 읽는다).
+- `bench_console_holds_the_board`: 벤치 콘솔이 보드를 쥐고 있다. `systemctl --user stop forklift-bench-console`.
+- `board_<종류>_image`(`bench`·`diagnostic`·`normal_locked`·`commission_open`·`hil…`): 보드가 `forklift-mcu normal OPEN` 운용 이미지가
+  아니다(벤치·진단이면 0-S2 의 `valid` 가 `null`, 그 밖은 실차 실행이 거부한다). 총괄에 알리고 운용 이미지를 굽는다.
+- `no_board_device`: 보드 USB 를 꽂는다.
+- 0-C 는 보드 없이 한다. 보드를 아직 붙이지 않았으면 `board_*`·`no_board_device` 만 남은 결과로 0-C 를 하고, 보드를 붙인 뒤 0-S2 앞에서 이 줄을 다시 돌려 `morning ok` 를 받는다.
+
+**아침 셋째 줄(노트북, Jetson 코드)**: `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` — 0-C·0-S2 는 Jetson 의 코드로 돈다(예:
+0-S2 의 고장 확인이 쓰는 `WHEEL_FAULTS` 는 #828 에서 들어왔다). 측정 전이라 `jsync` 가드에 걸리지 않고, 이 동기화가 가드의
+기준 목록도 남긴다. 덤퍼만 없어 `NOT SYNCED: dumper` 면 그대로 진행한다.
+
+**Jetson 셸마다 첫 줄**: `export SLAM_BUNDLE_ROOT=$HOME/map_bundles OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 && test -d "$SLAM_BUNDLE_ROOT" -a -w "$SLAM_BUNDLE_ROOT" && echo ok`
+— 운영 묶음 뿌리다(2026-12-07 Jetson 에서 확인: 로그인 셸에는 이 변수가 없다). 조사·빌드·등록이 모두 이 뿌리를 쓴다. BLAS
+스레드 1 은 손으로 띄우는 다리(0-S2·0-S8·조사)도 콘솔 서비스와 같게 둔다. 서비스는 환경 파일(`~/.config/forklift-teleop/env`)로
+받지만 손으로 띄운 실행은 그 파일을 읽지 않는다. 그러면 OpenBLAS 가 코어를 모두 채워 루프가 밀릴 수 있다([read-frame-speed
+계획](2026-12-07-read-frame-speed.md) 8 절).
+
+**조사 전에 0 절(카메라 장착 → S2·S8 바퀴 → 바닥 kff → S7 장착 → 스캔 모드 → 7a-3, 약 60 분)을 먼저 끝낸다.** 아래 13 분은 조사만이다. 조사
 기록은 `lidar.yaml` 의 해시와 `vehicle.yaml` 의 보정 ID 에 묶인다. 지도는 `lidar.yaml` 의 장착값과 `vehicle.yaml` 의 바퀴
 값으로 그려지고, 빌드와 등록이 조사 때의 해시·보정 ID 를 지금 것과 대조한다(`settings_vehicle_calibration`, 조사 계획 4 절,
 운영 C6). 그래서 0 절이 모두 들어간 뒤의 조사만 등록할 수 있다. 0 절을 건너뛴 조사는 **연습**이다. 조향 지도(`steering_map`)와
-승강 값도 보정 ID 에 들어가므로 조사 뒤에 바뀌면 그 조사도 다시 한다.
+승강 값과 바퀴 피드포워드(`wheel_feedforward`, 바닥 kff)도 보정 ID 에 들어가므로 조사 뒤에 바뀌면 그 조사도 다시 한다.
 
 | 순서 | 할 일 | 분 |
 |---|---|---|
@@ -30,9 +51,16 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 | 4 | 조사 주행 | 7 |
 | | **합계** | **13 (+0–3)** |
 
-## 0. 조사보다 먼저: S2·S8 바퀴, S7 장착, 스캔 모드, 7a-3 LiDAR 시각 상한 (약 45 분)
+## 0. 조사보다 먼저: 카메라 장착, S2·S8 바퀴, 바닥 kff, S7 장착, 스캔 모드, 7a-3 LiDAR 시각 상한 (약 60 분)
 
-계획 [`2026-12-07-7a3-bench-day.md`](2026-12-07-7a3-bench-day.md), 채우는 방법은 [S10 채우기 표](2026-11-27-s10-precondition-fill-order.md) 7·18–20 행. `vehicle.yaml`·`lidar.yaml` 이 바뀌면 거기 묶인 조사 묶음이 무효가 된다. 그래서 순서는 **S2·S8 → S7 장착(+`self_mask_deg`) → 스캔 모드 → 7a-3 기입 → 조사**다(총괄 결정 2026-12-07). 맨 앞의 0-C(카메라 장착)는 보드가 필요 없고 인식 비교 촬영의 선행이라 S2 앞에 둔다(하드웨어 날 모의 점검 4, 2026-12-08). `python` 은 저장소 의존성이 있는 파이썬이다(노트북은 conda base). Jetson 줄은 `cd ~/forklift` 에서 돌린다.
+계획 [`2026-12-07-7a3-bench-day.md`](2026-12-07-7a3-bench-day.md), 채우는 방법은 [S10 채우기 표](2026-11-27-s10-precondition-fill-order.md) 7·18–20 행. `vehicle.yaml`·`lidar.yaml` 이 바뀌면 거기 묶인 조사 묶음이 무효가 된다. 그래서 순서는 **카메라 장착(0-C) → S2·S8 → 바닥 kff → S7 장착(+`self_mask_deg`) → 스캔 모드 → 7a-3 기입 → 조사**다(총괄 결정 2026-12-07, 바닥 kff 는 2026-12-08). 하드웨어 날 순서표([`2026-11-17-hw-day.md`](2026-11-17-hw-day.md))·[7a-3 계획](2026-12-07-7a3-bench-day.md)의 순서와 다르면 이 절이 정본이다. 맨 앞의 0-C(카메라 장착)는 보드가 필요 없고 인식 비교 촬영의 선행이라 S2 앞에 둔다(하드웨어 날 모의 점검 4, 2026-12-08). `python` 은 저장소 의존성이 있는 파이썬이다(노트북은 conda base). Jetson 줄은 `cd ~/forklift` 에서 돌린다.
+
+**측정값을 쓴 단계 뒤에는 그 파일을 저장소에 넣은 다음에 동기화한다.** `jetson_sync.sh`(와 모든 hwday 스크립트의 `jsync`)는
+노트북 체크아웃의 추적 파일로 Jetson 의 `~/forklift` 를 덮는다. Jetson 에서 `config/real` 에 측정값을 쓴 단계(0-C 등)는 그 파일과
+기록을 노트북으로 가져와 커밋·머지한 뒤에 동기화한다. 노트북에서 쓴 값은 `jsync` 가 작업 트리 그대로 보낸다. 다만 `sync_main.sh` 는
+고친 파일이 남은 체크아웃을 갱신하지 않는다(끝 코드 2). 그래서 다음 `sync_main.sh` 앞에 오는 노트북 측정(0-S8)은 그 자리에서
+머지하고, 0-A·0-0·0-5 의 `lidar.yaml` 은 0-6 에서 한 번에 머지한다. `jsync` 는 지난 동기화 뒤 Jetson 에서 바뀌었고 노트북에 없는 `config/real` 파일이 있으면 아무것도 복사하지 않고
+`jsync: refused …` 로 멈춘다(끝 코드 3). 그 파일을 가져와 머지한 뒤 다시 돌린다. 버려도 되는 값이면 `JSYNC_OVERWRITE_CONFIG=1` 을 앞에 붙인다.
 
 **조사 전에 보드 고장 표시가 없어야 한다.** 특히 승강 센서(`LIFT_SENSOR_INVALID`; 2026-12-07 책상 리허설의 STATE 에는 모두
 있었다)와 조향 센서(`STEER_SENSOR_INVALID`; 조향 KTH 점퍼가 간헐적으로 끊긴 적이 있다)가 연결돼 정상이어야 한다. 조사
@@ -47,12 +75,13 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 
 | 단계 | 어디서 | 명령 한 줄 | 통과 기준 |
 |---|---|---|---|
-| 0-C 카메라 장착 (약 10 분, 보드 없이) | Jetson | `systemctl --user stop forklift-teleop-console; PYTHONPATH=src .venv/bin/python tools/real_calibrate.py camera-mount --xy <X> <Y> --yaw-deg <요> --nominal-pitch-deg 5.7 --rides-lift yes --lift-at-bottom; echo "CAMERA_MOUNT_EXIT=$?"; systemctl --user start forklift-teleop-console` — 먼저 콘솔로 승강을 하한 기계 정지까지 내리고 눈으로 확인한다. 차 앞 바닥 약 1.5 m 를 비운다. `X Y` 는 뒤축 중심 바닥점에서 카메라 렌즈까지 줄자로 잰 앞·왼쪽 거리(m), `요` 는 카메라가 차체 앞 방향과 이루는 각(도, 보통 0)이다. 5.7 은 설계상 아래쪽 피치(0.10 rad)로, 측정값이 아니라 바닥 법선을 찾는 ±15° 창의 중심이다. 카메라가 차체에 고정돼 승강을 타지 않으면 `--rides-lift no` 로 하고 `--lift-at-bottom` 을 뺀다. 인식 비교 촬영([현장표](2026-12-07-recognition-compare-field-sheet.md))과 그날 인식의 선행이고 MCU 가 필요 없다 | `CAMERA_MOUNT_EXIT=0` 이고 `.venv/bin/python -c "import yaml; m = yaml.safe_load(open('config/real/depth.yaml'))['mount']; print(m['measured'], m['record'])"` 가 `True {'serial': '<일련번호>', 'sha12': '<12 자리>'}` 를 찍는다. 거부되면 마지막 `refused:` 줄의 이유(바닥 맞춤·승강 위치·카메라 잠금)를 총괄에 보낸다 |
-| 0-C 기입 | 노트북(메인 체크아웃) → 에이전트 | `tar -xf <(bash -c 'source tools/hwday/jetson_lib.sh; jssh "cd ~/forklift && tar -cf - config/real/depth.yaml records/calibration/calib_camera-mount_*"')` 로 Jetson 의 `depth.yaml` 과 camera-mount 기록(JSON·`_raw.npz`)을 가져온다. 에이전트가 이 파일들을 PR 하나로 커밋·머지한다(`depth.yaml` 의 `mount.record.sha12` 가 그 기록을 가리킨다). 원격 `tar` 가 실패해도 이 줄의 끝 상태는 0 일 수 있으니, 머지 전에 `sha256sum records/calibration/calib_camera-mount_*.json` 중 하나가 `sha12` 로 시작하는지와 그 JSON 의 `.json` 을 `_raw.npz` 로 바꾼 파일이 있는지 본다 | **0-S2 기입의 `jetson_sync.sh` 보다 먼저 머지한다.** jsync 는 노트북의 추적 파일로 Jetson 의 `~/forklift` 를 덮어서, 그 전에 돌리면 Jetson 에서 잰 장착값이 출하값(`measured: false`)으로 돌아간다. 머지 뒤의 동기화는 0-S2 기입의 것을 그대로 쓴다 |
-| 0-S2 바퀴 카운트 (약 5 분) | Jetson | `systemctl --user stop forklift-teleop-console; PYTHONPATH=src .venv/bin/python tools/bringup.py cpr --device /dev/forklift-mcu --out ~/s2_cpr_<날짜>_<회차>.jsonl --turns-left 10 --turns-right 10; systemctl --user start forklift-teleop-console` — 구동 바퀴를 받침으로 띄우고, 명령이 도는 60 초 안에 두 바퀴를 각각 **앞으로 구르는 방향**으로 손으로 10 바퀴 돌린다(바퀴에 테이프 표시를 붙여 센다). 다시 할 때는 `<회차>` 를 올린다(같은 이름이면 앞 기록에 이어 써 고장 확인이 섞인다) | 마지막 JSON 이 `"valid": true`. `cpr`(바퀴 한 바퀴당 카운트) 두 값을 적는다. 추정값 327680(4096 × 80)과 크게 다르면 바퀴 수를 다시 세고 한 번 더 한다. 고장 확인: `grep -c '"fault_flags": \["' ~/s2_cpr_<날짜>_<회차>.jsonl` 가 `0` 을 낸다(아니면 `grep -o '"fault_flags": \[[^]]*\]' ~/s2_cpr_<날짜>_<회차>.jsonl` 로 이름을 본다) |
-| 0-S2 기입 | 총괄 → 에이전트, 그다음 노트북 | `cpr` 두 값을 총괄에 보낸다. 에이전트가 PR 하나로 `config/real/vehicle.yaml` 을 고치고 머지한다: `wheel_counts.left/right` 는 형식을 그대로 두고(`motor_counts_per_rev: 4096`, 승강·MT 정지 도구가 모터축 해상도를 읽는다) `gear_ratio` 를 `cpr ÷ 4096`, provenance 를 `{source: s2_hand_turn_<날짜>, measured: true, until: none}` 로, 감속비가 80 이 아니면 그 쪽 `encoder_jump_limit` `rad_s` 를 `21.3 × 80 ÷ 감속비` 로(그 절 주석의 규칙) 고치고, 실제 파일 값을 고정한 시험을 같은 PR 에서 맞춘다. 머지 뒤 노트북: `bash tools/hwday/sync_main.sh` → `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` | 마지막 줄 `synced`. **0-S8 은 이 반영 뒤에** 한다: 0-S8 기록의 머리줄이 이 파일의 해시를 적고 계산이 잰 카운트를 요구한다. 보드는 구워진 CPR(327680)로 바퀴 속도를 제어하고 호스트 동기화로는 바뀌지 않는다. 감속비가 80 과 다르면 조사 주행(폐루프)의 바퀴 속도가 그 비율만큼 어긋난다(0-S8 의 DEGRADE 출력은 개루프라 영향이 없다). **5 % 넘게 다르면 총괄에 알리고, 조사 전에 그 CPR 로 펌웨어를 다시 빌드해 굽는다**(노트북 DFU, 10 분 안쪽; 총괄 결정 2026-12-07). 5 % 이하면 그대로 둔다. 보드의 보정 ID 는 최종 굽기에서 맞춘다(텔레옵·조사는 대조하지 않는다) |
+| 0-C 카메라 장착 (약 10 분, 보드 없이) | Jetson | `systemctl --user stop forklift-teleop-console; PYTHONPATH=src .venv/bin/python tools/real_calibrate.py camera-mount --xy <X> <Y> --yaw-deg <요> --nominal-pitch-deg 5.7 --rides-lift yes --lift-at-bottom; echo "CAMERA_MOUNT_EXIT=$?"; systemctl --user start forklift-teleop-console` — 먼저 승강이 하한 기계 정지에 있는지 눈으로 확인한다(보드가 붙어 있으면 콘솔로 내린다. 보드가 없는데 정지에 있지 않으면 보드를 붙여 콘솔로 내린 뒤 한다). 차 앞 바닥 약 1.5 m 를 비운다. `X Y` 는 뒤축 중심 바닥점에서 카메라 렌즈까지 줄자로 잰 앞·왼쪽 거리(m), `요` 는 카메라가 차체 앞 방향과 이루는 각(도, 보통 0)이다. 5.7 은 설계상 아래쪽 피치(0.10 rad)로, 측정값이 아니라 바닥 법선을 찾는 ±15° 창의 중심이다. 카메라가 차체에 고정돼 승강을 타지 않으면 `--rides-lift no` 로 하고 `--lift-at-bottom` 을 뺀다. 인식 비교 촬영([현장표](2026-12-07-recognition-compare-field-sheet.md))과 그날 인식의 선행이고 MCU 가 필요 없다 | `CAMERA_MOUNT_EXIT=0` 이고 `.venv/bin/python -c "import yaml; m = yaml.safe_load(open('config/real/depth.yaml'))['mount']; print(m['measured'], m['record'])"` 가 `True {'serial': '<일련번호>', 'sha12': '<12 자리>'}` 를 찍는다. 거부되면 마지막 `refused:` 줄의 이유(바닥 맞춤·승강 위치·카메라 잠금)를 총괄에 보낸다 |
+| 0-C 기입 | 노트북(메인 체크아웃) → 에이전트 | `tar -xf <(HW_DAY=<날짜> bash -c 'source tools/hwday/jetson_lib.sh; jssh "cd ~/forklift && tar -cf - config/real/depth.yaml records/calibration/calib_camera-mount_*"')` 로 Jetson 의 `depth.yaml` 과 camera-mount 기록(JSON·`_raw.npz`)을 가져온다. 에이전트가 이 파일들을 PR 하나로 커밋·머지한다(`depth.yaml` 의 `mount.record.sha12` 가 그 기록을 가리킨다). 원격 `tar` 가 실패해도 이 줄의 끝 상태는 0 일 수 있으니, 머지 전에 `sha256sum records/calibration/calib_camera-mount_*.json` 중 하나가 `sha12` 로 시작하는지와 그 JSON 의 `.json` 을 `_raw.npz` 로 바꾼 파일이 있는지 본다 | **0-S2 기입의 `jetson_sync.sh` 보다 먼저 머지한다.** jsync 는 노트북의 추적 파일로 Jetson 의 `~/forklift` 를 덮어서, 그 전에 돌리면 Jetson 에서 잰 장착값이 출하값(`measured: false`)으로 돌아간다. 머지 뒤의 동기화는 0-S2 기입의 것을 그대로 쓴다. 그 전에 메인 체크아웃에 가져온 사본을 치운다: `git checkout -- config/real/depth.yaml` 과 가져온 camera-mount 기록 두 파일(`records/calibration/calib_camera-mount_<그 기록>.json`·`_raw.npz`)을 지운다. 같은 값이 main 에 들어갔고, 남겨 두면 `sync_main.sh` 가 고친 파일 때문에 멈추고(끝 코드 2) 추적되지 않은 사본이 main 으로 옮겨 가는 것을 막는다 |
+| 0-S2 바퀴 카운트 (약 5 분) | Jetson | `systemctl --user stop forklift-teleop-console; PYTHONPATH=src .venv/bin/python tools/bringup.py cpr --device /dev/forklift-mcu --out ~/s2_cpr_<날짜>_<회차>.jsonl --turns-left 10 --turns-right 10; systemctl --user start forklift-teleop-console` — 구동 바퀴를 받침으로 띄우고, 명령이 도는 60 초 안에 두 바퀴를 각각 **앞으로 구르는 방향**으로 손으로 10 바퀴 돌린다(바퀴에 테이프 표시를 붙여 센다). 다시 할 때는 `<회차>` 를 올린다(같은 이름이면 앞 기록에 이어 써 고장 확인이 섞인다) | 마지막 JSON 이 `"valid": true`. `cpr`(바퀴 한 바퀴당 카운트) 두 값을 적는다. 추정값 327680(4096 × 80)과 크게 다르면 바퀴 수를 다시 세고 한 번 더 한다. 고장 확인: `PYTHONPATH=src .venv/bin/python -c "import json,sys; from forklift_core.station.calibration import WHEEL_FAULTS as W; s={f for l in open(sys.argv[1]) for f in (json.loads(l).get('fault_flags') or [])}; print('wheel', sorted(s & W), 'other', sorted(s - W))" ~/s2_cpr_<날짜>_<회차>.jsonl` 가 `wheel []` 을 낸다(바퀴 비트가 있으면 0 절을 멈추고 총괄에 알린다). `other` 에 이름이 있으면 그 KTH·승강을 조사 전에 고쳐야 한다(위 고장 문단). S2·S8 은 그대로 진행한다 |
+| 0-S2 기입 | 총괄 → 에이전트, 그다음 노트북 | `cpr` 두 값을 총괄에 보낸다. 에이전트가 PR 하나로 `config/real/vehicle.yaml` 을 고치고 머지한다: `wheel_counts.left/right` 는 형식을 그대로 두고(`motor_counts_per_rev: 4096`, 승강·MT 정지 도구가 모터축 해상도를 읽는다) `gear_ratio` 를 `cpr ÷ 4096`, provenance 를 `{source: s2_hand_turn_<날짜>, measured: true, until: none}` 로, 감속비가 80 이 아니면 그 쪽 `encoder_jump_limit` `rad_s` 를 `21.3 × 80 ÷ 감속비` 로(그 절 주석의 규칙) 고치고, 실제 파일 값을 고정한 시험을 같은 PR 에서 맞춘다. 머지 뒤 노트북: `bash tools/hwday/sync_main.sh` → `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` | 마지막 줄 `synced`. 덤퍼가 아직 없어 `NOT SYNCED: dumper` 만 나오면 코드는 동기화된 것이니 S2·S8 은 진행한다(덤퍼는 빌드 전에만 필요하다). **0-S8 은 이 반영 뒤에** 한다: 0-S8 기록의 머리줄이 이 파일의 해시를 적고 계산이 잰 카운트를 요구한다. 보드는 구워진 CPR(327680)로 바퀴 속도를 제어하고 호스트 동기화로는 바뀌지 않는다. 감속비가 80 과 다르면 조사 주행(폐루프)의 바퀴 속도가 그 비율만큼 어긋난다(0-S8 의 DEGRADE 출력은 개루프라 영향이 없다). **5 % 넘게 다르면 총괄에 알리고, 조사 전에 그 CPR 로 펌웨어를 다시 빌드해 굽는다**(노트북 DFU, 10 분 안쪽; 총괄 결정 2026-12-07). 5 % 이하면 그대로 둔다. 보드의 보정 ID 는 최종 굽기에서 맞춘다(텔레옵·조사는 대조하지 않는다) |
 | 0-S8 주행 (약 10 분) | Jetson + 바닥 | `systemctl --user stop forklift-teleop-console && PYTHONPATH=src .venv/bin/python tools/teleop_bridge.py --device /dev/forklift-mcu --record ~/s8_<날짜>_<회차>.jsonl --markers` — 바닥에 테이프 두 줄을 줄자로 3 m(2 m 이상) 간격으로 붙이고, 콘솔로 조종한다. 뒷바퀴 접지 중심을 시작 줄에 맞춰 **멈추고 1 초 뒤 Enter**, 조향을 곧게 두고 끝 줄까지 가서 **멈추고 1 초 뒤 Enter**. 세 번 한다(표시 0–1, 2–3, 4–5). Enter 뒤에도 1 초 그대로 둔다. 끝나면 Ctrl-C, `systemctl --user start forklift-teleop-console`. 다시 할 때는 `<회차>` 를 올린다(같은 이름이 있으면 다리가 바로 끝난다) | `{"markers": "on"}` 줄이 나온다(아니면 터미널에서 직접 띄운다). 잰 간격(m)을 적는다 |
-| 0-S8 계산 | 노트북 | `scp jetson:s8_<날짜>_<회차>.jsonl data/hwday/ && R=data/hwday/s8_<날짜>_<회차>.jsonl && PYTHONPATH=src python tools/real_calibrate.py wheel-radius --vehicle-at-record config/real/vehicle.yaml --trial $R 0 1 <간격> --trial $R 2 3 <간격> --trial $R 4 5 <간격>` | `config written` 이고 끝 코드 0. `vehicle.yaml` 의 `wheel_radius` 와 `records/calibration/` 의 기록이 0-6 의 커밋에 함께 들어간다. 거부(`marker_missing`·정지 없음·세 반지름 1 % 밖·`wheel_fault`)면 0-S8 주행을 다시 한다. 좌우 3 % 밖·모델 0.125 m 의 10 % 밖은 `warning:` 줄과 함께 그대로 기입된다(총괄 결정 2026-12-08). 그 줄이 나오면 값과 함께 총괄에 알린다 |
+| 0-S8 계산 | 노트북 | `H=$(head -1 data/jetson_check/<날짜>/host.txt 2>/dev/null); H=${H:-forklift-jetson.local}; SSHPASS="$JETSON_SSH_PASS" sshpass -e scp -o ClearAllForwardings=yes "zetin@${H}:s8_<날짜>_<회차>.jsonl" data/hwday/ && R=data/hwday/s8_<날짜>_<회차>.jsonl && PYTHONPATH=src python tools/real_calibrate.py wheel-radius --vehicle-at-record config/real/vehicle.yaml --trial $R 0 1 <간격> --trial $R 2 3 <간격> --trial $R 4 5 <간격>` | `config written` 이고 끝 코드 0. **곧바로 반영한다**: `git switch -c hwday/s8-<날짜>` → `config/real/vehicle.yaml` 과 `records/calibration/` 의 새 S8 기록을 하나씩 `git add` → 커밋·push·PR·머지 → `bash tools/hwday/sync_main.sh` → `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh`(`sync_main.sh` 는 고친 파일이 남은 체크아웃을 갱신하지 않으므로 0-K 앞에서 머지해 둔다). 거부(`marker_missing`·정지 없음·세 반지름 1 % 밖·`wheel_fault`)면 0-S8 주행을 다시 한다. 좌우 3 % 밖·모델 0.125 m 의 10 % 밖은 `warning:` 줄과 함께 그대로 기입된다(총괄 결정 2026-12-08). 그 줄이 나오면 값과 함께 총괄에 알린다 |
+| 0-K 바닥 kff (약 5 분) | Jetson + 바닥 | 하드웨어 날 순서표 13 행([`2026-11-17-hw-day.md`](2026-11-17-hw-day.md))대로 콘솔(원격조종 DEGRADE, 조향 끔)로 직진하며 duty 상한 0.06·0.08·0.10·없음에서 각 3 s 간다. 0-S8 뒤, 0-A 앞에 한다(총괄 결정 2026-12-08: 조사 뒤에 바꾸면 보정 ID 가 바뀌어 조사 원자료가 결속 거부된다) | 칸마다 출발 여부와 MT rate 를 기록 시각과 함께 적어 총괄에 보낸다. 보드의 `wheel_rate_*` 는 구워진 CPR(327680)로 나눈 값이다. 0-S2 의 CPR 이 다르고 아직 다시 굽지 않았으면 그 rate 에 `327680 ÷ S2 cpr` 을 곱해 보낸다. 사용자가 `wheel_feedforward.duty_per_rad_s`·`start_duty` 를 정하면 에이전트 PR 로 `vehicle.yaml` 에 넣는다. `start_duty` 는 호스트만 읽는다. 순서는 **PR 머지 → `sync_main.sh` → (`duty_per_rad_s` 가 바뀌었거나 0-S2 의 5 % 재굽기가 필요하면) 그 커밋의 메인 체크아웃에서 펌웨어를 빌드해 굽기 → `jetson_sync.sh` → 0-A** 다. 펌웨어 빌드는 `vehicle.yaml` 을 헤더로 굽고 커밋과 바이트가 다른 파일은 거부하므로, 머지 전 파일이나 로컬 수정본으로 굽지 않는다 |
 | 0-A S7 장착 (약 10 분) | 노트북 + Jetson | `config/real/lidar.yaml` 의 `mount.xyz`·`yaw_deg`(뒤축 중심 기준, 줄자)와 `self_mask_deg`(마스트·차체가 가리는 각도 구간)를 쓰고 `measured: true` — 방법은 S10 채우기 표 7 행. `self_mask_deg` 의 근거(Jetson, 차 둘레 1 m 안을 비우고 사람도 1 m 밖): `systemctl --user stop forklift-teleop-console; S=$(.venv/bin/python tools/scan_service.py --print-scan-dir) && .venv/bin/python tools/scan_check.py --socket $S/scan_sdk.sock --seconds 10 --out ~/near_<날짜>.json > /dev/null; systemctl --user start forklift-teleop-console` 가 `near returns within 1 m … sensor deg: [a, b] …` 줄을 낸다. 그 구간(센서 기준 도, 스캔 절반 이상에서 1 m 안 반사)을 보고 손으로 정한다 | `PYTHONPATH=src python -c "from forklift_core.sensors.lidar_cfg import load_lidar_config as l; c=l(); print(c.mount_measured, c.mount, c.mask_rad)"` 가 `True` 와 잰 값을 낸다. 0-6 의 커밋에 이 값도 함께 들어간다 |
 | 0-0 스캔 모드 | 노트북 | `HW_DAY=<날짜> bash tools/hwday/jetson_scan_mode.sh` | `scan mode ok`. 아니면 화면 안내대로 전환하고 다시 확인한다(모드를 바꾸는 것도 `lidar.yaml` 을 바꾸므로 0-1 보다 먼저) |
 | 0-1 캡처 (100 초) | 노트북 | `HW_DAY=<날짜> bash tools/hwday/jetson_7a3.sh` | 차를 긴 벽이 1–3 m 앞이나 옆에 보이게 세운다(뒤는 안 됨). 화면 신호대로 손으로 돌린다: 20 초 정지 → (왼쪽 30° 3 초, 5 초 정지, 오른쪽으로 되돌림 3 초, 5 초 정지) × 4 → 끝까지 정지. 스크립트가 `forklift-scan` 서비스와 켜져 있는 콘솔(텔레옵·벤치: 카메라가 D435i 를 쥔다)을 멈췄다가 끝에 다시 켠다(같은 장치 링크 `station.yaml` 의 `lidar_device` 를 쓴다). 끝에 `... started again: active` 가 나와야 한다 |
@@ -60,7 +89,7 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 | 0-3 결정 | 총괄 | — | 기입할 값(ms)과 `decision_id` |
 | 0-4 근거 문서 | 노트북 | `cp <캡처>/basis_draft.md docs/validation/<날짜>-7a3-a2m12-timing.md` | 문서 끝 Decision 두 줄을 채우고, 원자료 세 파일은 `gdrive:forklift-archive/` 에 올려 보관명을 적는다 |
 | 0-5 기입 | 노트북 | `PYTHONPATH=src python tools/lidar_timing_bench.py write --bound-ms <값> --decision-id <id> --basis-doc docs/validation/<날짜>-7a3-a2m12-timing.md --scans <캡처>/scans.scan.jsonl` | `"verdict": "ok"`(캡처의 모든 프레임이 상한을 받고, 95 % 이상이 상한을 양 끝에 더해도 `scan_period_s` 안). `sha256_after` 를 적어 둔다 |
-| 0-6 반영 | 노트북 | `git switch -c hwday/7a3-<날짜>` → 바뀐 파일(`config/real/lidar.yaml`, `config/real/vehicle.yaml`, `records/calibration/` 의 S8 기록, 0-4 의 근거 문서)을 하나씩 `git add` → 커밋·push·PR·머지 → `bash tools/hwday/sync_main.sh` → `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` | 마지막 줄 `synced`, `lidar.yaml jetson` 값이 0-5 의 `sha256_after` 와 같다 |
+| 0-6 반영 | 노트북 | `git switch -c hwday/7a3-<날짜>` → 바뀐 파일(`config/real/lidar.yaml`, 0-4 의 근거 문서)을 하나씩 `git add` → 커밋·push·PR·머지 → `bash tools/hwday/sync_main.sh` → `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` | 마지막 줄 `synced`, `lidar.yaml jetson` 값이 0-5 의 `sha256_after` 와 같다 |
 
 `<캡처>` 는 0-1 이 마지막 줄에 알려 주는 `data/a2m12_check/7a3_<날짜>_<시각>` 이다. 안 될 때:
 
@@ -69,7 +98,7 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 - `rx` 의 `queue_full_lines`·`no_end_line`: 0-1 을 한 번 더 한다. 또 나오면 총괄에 알린다.
 - `rx` 의 `no_end_line` 은 0-1 이 이미 실패로 끝낸다(드라이버를 SIGINT 로 끝낸 뒤 `E` 줄을 기다린다).
 - `shift` 의 `tau_not_stationary`: 캡처 동안 지연이 2 ms 넘게 움직였다. 0-1 을 한 번 더 한다. 또 나오면 총괄에 알린다.
-- `over_budget`: 기입하지 않고 **조사도 멈춘다.** 총괄이 예산을 실측 스캔 폭으로 다시 정하면(그때 `propose`·`write` 에 `--budget-ms <값>`), 아니면 A·C 를 다시 정한 뒤에 조사한다(7a-3 계획 9). 나중에 기입하면 `lidar.yaml` 해시가 바뀌어 그 조사 묶음을 다시 만들어야 하기 때문이다.
+- `over_budget`: 기입하지 않고 **조사도 멈춘다.** 0-2 의 출력 전체와 `<캡처>` 경로를 **바로 총괄에 보낸다**(실측 스캔 폭은 `<캡처>/scans.scan.jsonl` 에서 읽는다). 총괄이 그날 실측 폭으로 예산을 다시 정한다(예전 문서의 18.4 ms 는 옛 예시라 쓰지 않는다). 값을 받으면 같은 캡처로 다시 판정한다: `PYTHONPATH=src python tools/lidar_timing_bench.py propose --rx <캡처>/rx.json --shift <캡처>/shift.json --latency-timer-ms $(cat <캡처>/latency_timer.txt) --imu-fixed-ms 5 --budget-ms <값> --doc-out <캡처>/basis_draft.md --out <캡처>/propose.json`(`latency_timer.txt` 가 `absent` 면 그 인자를 뺀다). 0-2 의 `bound_ms 11 이하` 는 `<값> 이하` 로 읽고, 0-5 의 `write` 에도 `--budget-ms <값>` 을 준다. 아니면 A·C 를 다시 정한 뒤에 조사한다(7a-3 계획 9). 나중에 기입하면 `lidar.yaml` 해시가 바뀌어 그 조사 묶음을 다시 만들어야 하기 때문이다.
 
 ## 1. 시작 T 와 기준선 (3 분)
 
@@ -126,11 +155,11 @@ nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layo
 - 이미지는 운영 런처와 같은 것(arm64 표의 태그)이 기본이다. 운영에서 `FORKLIFT_SLAM_IMAGE` 를 따로 줬다면 `IMAGE=` 도 같게 준다.
 - 컨테이너는 CPU 2 개 상한(`CPU_LIMIT`, 빈 값이면 없음), 빌드 전체는 `nice 10`. 빌드는 한 번에 하나만 돌린다.
 - 첫 빌드는 차를 세워 둔 채 콘솔을 띄워 놓고 돌려, 틱 지연·남은 RAM·스왑·빌드 시간을 적는다. 콘솔이 밀리면 이후 빌드는 콘솔을 쓰지 않을 때만 돌린다.
-- 빌드가 끝나면 `"$VENV_PY" -c "import json,sys; print(json.load(open(sys.argv[1]))['counts'].get('odom_broken', 0))" <조사 폴더>/b1/first/drive/drive.json` 이 `0` 을 내는지 본다. 0 이 아니면 STATE 지연이 50 ms 를 넘어 스캔이 빠진 것이니 총괄에 알린다([책상 리허설](../validation/2026-12-07-desk-survey-rehearsal.md)).
+- 빌드가 끝나면 `"$VENV_PY" -c "import json,sys; print(json.load(open(sys.argv[1]))['counts'].get('odom_broken', 0))" <build>/first/drive/drive.json` 이 `0` 을 내는지 본다(`<build>` 는 결과 줄의 `build` 경로 `…/b<k>`; 다시 만들면 b2, b3 … 이다). 0 이 아니면 오도메트리가 끊긴 구간(STATE 지연 50 ms 초과 등)의 스캔이 빠진 것이니 총괄에 알린다([책상 리허설](../validation/2026-12-07-desk-survey-rehearsal.md)).
 
 ## 등록 (Jetson, 약 1 분)
 
-빌드 결과가 `registrable: true` 이면, 빌드 번호 `<k>`(결과 줄의 `build`)로:
+빌드 결과가 `registrable: true` 이면, 빌드 번호 `<k>`(결과 줄 `build` 경로의 끝 `b<k>` 의 숫자, 예 `…/b2` 면 `2`)로:
 
 ```bash
 cd ~/forklift && .venv/bin/python tools/real_survey_register.py "$SLAM_BUNDLE_ROOT/<이름>_s<n>" --build <k> --site-layout <현장 배치> --registry "$SLAM_BUNDLE_ROOT/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml; echo "exit $?"

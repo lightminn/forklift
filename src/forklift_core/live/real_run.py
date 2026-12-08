@@ -927,7 +927,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     from forklift_core import kernels
 
     lift = raised_lift(cfg, urdf_src, paths.vehicle, settings)  # 17-a: nothing new is read for a floor job
-    kernel_mode = kernels.prefer_fast()
+    kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
     plan = check_plan(cfg, planner, geometry, occupancy)
     if not plan.success and check_plan_refuses:
@@ -1788,6 +1788,10 @@ def real_preconditions(prep, host, transport) -> list:
     # the corridor end the run will drive is the one prep built from the chassis it loaded, not a second reading
     # (Codex unlock U1 review round 3 P1)
     facts.inserted_offset_m = float(prep.geometry.inserted_offset_m)
+    # C14's kernels: the ones this run took (prepare_run's prefer_fast), not a second reading (review item 19)
+    kern = getattr(prep, "kernels", None)
+    if isinstance(kern, dict) and kern.get("mode"):
+        facts.kernel_mode = str(kern["mode"])
     # C12 compares the record with the calibration the run loaded, not a second reading (Codex U1 round 4 P1)
     if facts.vehicle_calibration_id != prep.vehicle.calibration_id:
         changed_calib = True
@@ -1836,6 +1840,8 @@ def applied_value(prep, file: str, key: str):
                     "curvature_range_inv_m": [float(c) for c in v.steering.curvature_range]}
         if key == "wheel_rate_limit":
             return float(v.wheel_rate_limit_rad_s)
+        if key == "wheel_feedforward":
+            return float(v.wheel_kff_duty_per_rad_s)
         if key == "steering_control":
             return {k: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
                     for k, x in dict(v.steering_control).items()}
@@ -2750,7 +2756,8 @@ def precondition_warning_lines(prep) -> list:
         warns = rp.operating_warnings(facts)
     except Exception:  # noqa: BLE001 -- the assembly judges the same files and refuses what cannot be read
         return []
-    return [f"precondition_warning:{w['precondition']}:{w['file']}:{w['key']}" for w in warns]
+    # the record items' warnings are the assembly's (their binds read the board: Codex item-1 r1 P3-1)
+    return [f"precondition_warning:{w['precondition']}:{w['file']}:{w['key']}" for w in warns if w["file"] != "record"]
 
 
 def run_warning_lines(prep) -> list:

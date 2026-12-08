@@ -213,7 +213,9 @@ class Site:
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},
             "jetson_load": {"stop_files": stop, "scan_image_tag": f.scan_image_tag, "scan_mode": f.scan_mode,
                             "scan_image": mr.FACTS["image_id"], "scan_ranges": rp.expected_ranges(f),
-                            "no_return_policy_sha256": f.no_return_policy_sha256},
+                            "no_return_policy_sha256": f.no_return_policy_sha256,
+                            # the kernels this machine's run computes with (item 19): numba where installed
+                            "kernels": f.kernel_mode},
         }
         items = {name: {**common, "binds": b} for name, b in binds.items()}
         target = float(f.settings["lift_target_m"])
@@ -226,7 +228,10 @@ class Site:
 
     def argv(self, device, out_dir, duration_s, scan_socket, slam_socket, *extra):
         c = self.cfg
-        return ["--run", "--client", "real", "--device", str(device), "--scan-socket", str(scan_socket),
+        # review 18: left out, the operating run opens the D435i owner; these rigs have no camera (a later
+        # --imu-device d435i in *extra wins: argparse keeps the last)
+        return ["--run", "--client", "real", "--imu-device", "none", "--device", str(device), "--scan-socket",
+                str(scan_socket),
                 "--slam-bridge", str(slam_socket), "--site-record", str(self.site_record),
                 "--bundle-root", str(self.bundle_root), "--registry", str(self.registry),
                 "--s10a", str(c / "s10a.yaml"), "--settings", str(c / "autonomy.yaml"),
@@ -1000,7 +1005,7 @@ def test_the_command_line_takes_the_real_preparation_and_refuses_an_unregistered
     args = [sys.executable, str(REPO / "tools/real_autonomy.py"), "--run", "--client", "real", "--device", str(device),
             "--scan-socket", str(tmp_path / "scan.sock"), "--slam-bridge", str(tmp_path / "slam.sock"),
             "--site-record", str(site_record), "--bundle-root", str(tmp_path), "--duration-s", "30",
-            "--out-dir", str(tmp_path / "run")]
+            "--out-dir", str(tmp_path / "run"), "--imu-device", "none"]
     p = subprocess.run(args, capture_output=True, text=True, timeout=120,
                        env={**os.environ, "PYTHONPATH": str(REPO / "src")})
     assert p.returncode == 2, p.stdout + p.stderr
