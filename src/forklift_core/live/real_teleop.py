@@ -147,18 +147,22 @@ class EncoderSpeedParams:
         plus the steering rate over ``span_s`` of the measured ``angles`` -- the wheels may sit anywhere in the play.
         The change: the largest change the steering rate allows over ``span_s`` beyond the measured spread, anywhere
         in that band (premise S1, lead 2026-12-09: the wheel angle moves no faster than steering_rate_rad_s,
-        provisional and valid only while it holds; Codex #869 r4 P1-2: a wheel's speed changes with the curvature as
-        well as with the axle's speed). None: the steering unknown -- the map's largest and its steepest change."""
+        provisional and valid only while it holds, plus the play's width once; Codex #869 r4 P1-2: a wheel's speed
+        changes with the curvature as well as with the axle's speed). None: the steering unknown -- the map's largest
+        and its steepest change over the same width."""
         if self.steering is None:
             return self.kappa_max, 0.0
         move = self.steering_rate_rad_s * max(0.0, float(span_s))
         m = self.backlash_rad + move
         span = None if angles is None else self.steering.curvature_span(angles, m)
         if span is None:
-            return self.kappa_max, min(self.steering.max_curvature_change(2.0 * move), 2.0 * self.kappa_max)
+            return self.kappa_max, min(self.steering.max_curvature_change(self.backlash_rad + 2.0 * move),
+                                       2.0 * self.kappa_max)
+        # the wheel moves through the play unseen by the motor-side KTH (Codex #869 r6 P1-1): up to the play's width
+        # once, plus the rate's move; the measured spread does not widen it (S1 bounds the wheel, not the KTH), so a
+        # reading's change is never above the unknown case's (worst_curvature_change, the command cap)
         qs = [float(a) for a in angles]
-        width = max(qs) - min(qs) + 2.0 * move
-        dk = self.steering.max_curvature_change(width, (min(qs) - m, max(qs) + m))
+        dk = self.steering.max_curvature_change(self.backlash_rad + 2.0 * move, (min(qs) - m, max(qs) + m))
         return min(max(abs(span[0]), abs(span[1])), self.kappa_max), dk
 
     def error(self, wheel: int, dt_s: float, age_s: float, kappa: float | None = None, dkappa: float = 0.0,
@@ -1040,6 +1044,14 @@ class TeleopBridge:
             return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
         # user 2026-12-08: in manual teleop (DEGRADE) the person's judgement comes first -- a judged obstacle is shown
         # (advisory:<why>) but never cuts the operator's cap; the stops above the cap and the MCU's own stops stay
+        if self.obstacle_advisory and why == "ok" and lim < self._cap_axle_mps(direction):
+            # a clear layer's own slow-down is the person's to judge too (lead 2026-12-09: DEGRADE keeps 0.5 m/s);
+            # nothing to show
+            self._latch.pop(direction, None)
+            self._obstacle_zero.pop(direction, None)
+            self._advisories.pop(direction, None)
+            self._permit_last = why
+            return max(self._cap_axle_mps(direction), float(check_speed)), why
         if self.obstacle_advisory and why in OBSTACLE_REASONS and lim < self._cap_axle_mps(direction):
             self._latch.pop(direction, None)
             self._obstacle_zero.pop(direction, None)

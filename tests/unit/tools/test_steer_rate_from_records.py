@@ -64,10 +64,21 @@ def test_breaks_gaps_and_boots_cut_the_pairs(tmp_path, capsys):
     write(tmp_path / "a.jsonl", [0.0, 0.5, 1.0, 1.5], invalid=(1,))  # 25 rad/s across the invalid row: no pair
     write(tmp_path / "b.jsonl", [0.0, 0.3], dt=0.5)  # 0.5 s apart: past max gap
     write(tmp_path / "c.jsonl", [0.0, 0.01], boot=2)
-    out = run(capsys, tmp_path)
+    assert sr.main([str(tmp_path), "--json"]) == 2  # no drive window either
+    out = json.loads(capsys.readouterr().out)
     assert out["pairs"] == 2 and out["step_drive"]["max_rad_s"] <= 25.0 + 1e-9
     assert max(out["step_drive"]["max_rad_s"], out["step_play"]["max_rad_s"]) == pytest.approx(25.0)
     assert not math.isnan(out["window_drive"]["max_rad_s"])
+
+
+def test_no_drive_window_is_no_verdict_and_a_single_fast_step_breaks_the_premise(tmp_path, capsys):
+    write(tmp_path / "a.jsonl", [0.0, 0.05])  # inside the play only
+    assert sr.main([str(tmp_path), "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["premise_holds"] is None
+    qs = [0.2 * i / 10 for i in range(11)] + [0.2 + 0.12] + [0.32] * 10  # a 6 rad/s step after the play
+    write(tmp_path / "a.jsonl", qs)
+    out = run(capsys, tmp_path)
+    assert out["step_drive_net"]["max_rad_s"] > 5.0 and out["premise_holds"] is False
 
 
 def test_no_data_is_exit_2(tmp_path):

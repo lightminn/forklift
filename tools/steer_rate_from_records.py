@@ -14,7 +14,8 @@ each pair of consecutive STATEs of one boot no more than --max-gap-s apart and r
 each split into "play" -- the first --backlash-rad of travel after a reversal, where the KTH (motor side) turns
 through the play with the wheels standing (the 2026-12-08 record: 0.117 rad) -- and "drive", the rest. The premise
 is read on window/drive: above the vehicle file's rate it does not hold, and a follow-up raises the rate. The clock
-of a record is the MCU's (mcu_time_us), so a host clock at 1970 does not matter. Exit 0 always (2 on no data).
+of a record is the MCU's (mcu_time_us), so a host clock at 1970 does not matter. The verdict takes the larger of the
+window and a single drive step less one count; exit 2 (no verdict) without a drive window.
 """
 
 from __future__ import annotations
@@ -53,6 +54,8 @@ class Tally:
     window_drive: Peak = field(default_factory=Peak)
     window_play: Peak = field(default_factory=Peak)
     over: int = 0  # windows on drive above the premise
+    windows_drive: int = 0
+    step_net: Peak = field(default_factory=Peak)  # a drive step less one count of quantisation
 
 
 def record_files(paths) -> list[Path]:
@@ -127,6 +130,8 @@ def tally_file(path: Path, t: Tally, *, max_gap_s: float, window_s: float, backl
             t.pairs += 1
             where = {"file": str(path), "mcu_s": round(t1, 3), "q_rad": round(q1, 4)}
             (t.step_play if play[i] else t.step_drive).offer(abs(q1 - q0) / (t1 - t0), where)
+            if not play[i]:  # a single interval's move: a short burst the 0.1 s window would average away
+                t.step_net.offer(max(0.0, abs(q1 - q0) - COUNT_RAD) / (t1 - t0), where)
         j = 0
         for i in range(len(run)):
             while j < len(run) and run[j][1] - run[i][1] < window_s:
@@ -141,6 +146,7 @@ def tally_file(path: Path, t: Tally, *, max_gap_s: float, window_s: float, backl
                 t.window_play.offer(rate, where)
             else:
                 t.window_drive.offer(rate, where)
+                t.windows_drive += 1
                 t.over += rate > premise
 
 
@@ -165,7 +171,13 @@ def main(argv=None) -> int:
            "window_play": {"max_rad_s": round(t.window_play.rate, 4), "at": t.window_play.where},
            "step_drive": {"max_rad_s": round(t.step_drive.rate, 4), "at": t.step_drive.where},
            "step_play": {"max_rad_s": round(t.step_play.rate, 4), "at": t.step_play.where}}
-    out["premise_holds"] = t.pairs > 0 and t.window_drive.rate <= premise
+    out["windows_drive"] = t.windows_drive
+    out["step_drive_net"] = {"max_rad_s": round(t.step_net.rate, 4), "at": t.step_net.where}
+    # judged only on drive windows (Codex #869 r6 P2-4): none -- no verdict; a single STATE step past the premise
+    # (less one count) breaks it as well as a window does
+    seen = max(t.window_drive.rate, t.step_net.rate)
+    out["premise_holds"] = None if t.windows_drive == 0 else seen <= premise
+    out["largest_rad_s"] = round(seen, 4)
     if a.json:
         print(json.dumps(out, ensure_ascii=False))
     else:
@@ -173,10 +185,11 @@ def main(argv=None) -> int:
         for k in ("window_drive", "window_play", "step_drive", "step_play"):
             print(f"  {k:13s} max {out[k]['max_rad_s']:.4f} rad/s at {out[k]['at']}")
         print(f"  windows on drive over the premise: {t.over}")
-        print("PREMISE S1 HOLDS" if out["premise_holds"] else
-              ("NO DATA" if t.pairs == 0 else f"PREMISE S1 DOES NOT HOLD: raise steering_rate_rad_s to "
-                                               f">= {t.window_drive.rate:.3f}"))
-    return 0 if t.pairs else 2
+        print(f"  step_drive_net max {out['step_drive_net']['max_rad_s']:.4f} rad/s; drive windows {t.windows_drive}")
+        print("NO VERDICT: no drive window (more turning past the play needed)" if out["premise_holds"] is None else
+              "PREMISE S1 HOLDS" if out["premise_holds"] else
+              f"PREMISE S1 DOES NOT HOLD: raise steering_rate_rad_s to >= {seen:.3f}")
+    return 0 if t.windows_drive else 2
 
 
 if __name__ == "__main__":

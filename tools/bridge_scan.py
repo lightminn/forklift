@@ -42,7 +42,10 @@ HISTORY_S = 2.0
 # scan whose speed bound passes it is dropped (moving_fast). An advisory-only permit (DEGRADE, the person's judgement
 # first) keeps the vehicle's limit and places every covered scan: its grid is the display and the advisory
 V_TABLE_MPS = 0.3
-SCAN_CMD_TIME_S = 0.06  # the gate's speed bound over a command: the acceleration over a STATE interval and the tail
+# the gate's speed bound over a steady command (Codex #869 r6 P2-1): the acceleration over the largest gap and the
+# tail (MOTION_GAP_S + state_delay_s) plus one count over a STATE interval -- COUNT_MARGIN_MPS, measured with the
+# synthetic World at a 20 ms STATE
+COUNT_MARGIN_MPS = 0.03
 MOTION_GAP_S = 0.05
 REFUSALS = ("motion_uncovered", "moving_fast", "turning_fast")  # placement refusals: a stop, advisory in DEGRADE  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
 T_COAST_S = PartsConfig().t_coast_s  # DEGRADE: both duties zero this long ends a scan hold (plan 2.6)
@@ -250,7 +253,8 @@ class ScanPermit:
                                         tuple(t["cumulative_yaw_rad"]))
         # the timing uncertainty (memo): a revolution, the start before the stamp, the STATE measurement time
         period = float(b["scan_period_s"])
-        dt = 2 * period + float(b["state_delay_s"])
+        self.state_delay_s = float(b["state_delay_s"])
+        dt = 2 * period + self.state_delay_s
         # the yaw part (lead 2026-12-09): the table assumes a yaw rate of v_max x AUTO's curvature range (the map
         # the layer had before the truck night took it to +-45 deg for the teleop); each scan is placed only when its
         # own bound -- the measured speed x the measured steering widened by the steering rate over dt, the map's
@@ -271,8 +275,11 @@ class ScanPermit:
         self.timing = {"dt_s": dt, "d_e_m": v_tab * dt, "d_psi_rad": v_tab * kappa * dt,
                        "v_max_mps": self.v_max, "v_table_mps": v_tab, "kappa_max_inv_m": kappa,
                        "kappa_map_inv_m": self.kappa_map, "yaw_rate_max_rad_s": v_tab * kappa}
-        self._motion: deque = deque(maxlen=128)  # (measurement s, steering rad or nan, speed bound m/s) per STATE
+        # (measurement s, steering rads (nan: unreadable), speed bound m/s, timed) per proven STATE, with the
+        # untimed ones before it folded in
+        self._motion: deque = deque(maxlen=128)
         self._mprev: tuple | None = None  # (boot, mcu_time_us, counts) of the previous STATE
+        self._untimed: list = []  # (steering, speed bound) of the untimed STATEs since the last proven one
         self.table = AgeErrorTable(self.base_table.ages_s,
                                    tuple(p + self.timing["d_e_m"] for p in self.base_table.position_m),
                                    tuple(y + self.timing["d_psi_rad"] for y in self.base_table.yaw_rad))
@@ -357,6 +364,7 @@ class ScanPermit:
         # (Codex #869 r4 P2)
         self._motion.clear()
         self._mprev = None
+        self._untimed.clear()
         self.restarts += 1
         if not self.anchor_frozen:
             self.anchor = None  # taken again at the next history pose (the truck has not been armed yet)
@@ -447,8 +455,15 @@ class ScanPermit:
         q = float(steer)
         if not math.isfinite(q) or self.vehicle.steering.curvature(q) is None:
             q = math.nan
-        if timed:  # a STATE whose time is not proven never enters the gate's history (Codex #869 r5 P1)
-            self._motion.append((t, q, v, True))
+        if not timed:
+            # its time is not proven, so it never enters the gate's history (Codex #869 r5 P1), but its speed and its
+            # steering do: the next proven STATE carries them (Codex #869 r6 P1-2)
+            self._untimed.append((q, v))
+            return
+        qs = (q, *(u[0] for u in self._untimed))
+        v = max([v, *(u[1] for u in self._untimed)])
+        self._untimed.clear()
+        self._motion.append((t, qs, v, True))
 
     def _yaw_rate_bound(self, t_scan: float, t_recv: float | None = None) -> tuple[float, float] | None:
         """(axle speed bound, yaw rate bound) of the truck within the timing uncertainty dt of a scan at ``t_scan`` (``t_recv``:
@@ -467,11 +482,11 @@ class ScanPermit:
         i1 = next((i for i in range(i0, len(ms)) if ms[i][0] >= hi), len(ms) - 1)
         win = ms[i0:i1 + 1]
         gap = max((b[0] - a[0] for a, b in zip(win, win[1:])), default=0.0)
-        if gap > MOTION_GAP_S or any(math.isnan(m[1]) or not m[3] for m in win):
+        if gap > MOTION_GAP_S or any(any(math.isnan(q) for q in m[1]) or not m[3] for m in win):
             return None  # a gap, a steering that cannot be read or a STATE whose time is not proven
         edge = max(0.0, hi - win[-1][0])  # the tail after the newest STATE
         k = self.vehicle.steering.curvature_bound(
-            [m[1] for m in win], STEERING_BACKLASH_RAD + self.steer_rate * max(gap, edge))
+            [q for m in win for q in m[1]], STEERING_BACKLASH_RAD + self.steer_rate * max(gap, edge))
         k = self.kappa_map if k is None else min(float(k), self.kappa_map)
         # never cut at v_max: a bound (Codex #869 r5 P1)
         return max(m[2] for m in win) + self.accel * edge, (max(m[2] for m in win) + self.accel * edge) * k
@@ -481,7 +496,8 @@ class ScanPermit:
         acceleration allowance (A' 2026-12-09); v_max when only advisory (the commands are the person's)."""
         if self.advisory_only:
             return self.v_max
-        return max(0.0, float(self.timing["v_table_mps"]) - self.accel * SCAN_CMD_TIME_S)
+        return max(0.0, float(self.timing["v_table_mps"]) - self.accel * (MOTION_GAP_S + self.state_delay_s)
+                   - COUNT_MARGIN_MPS)
 
     def _hold_step(self, s) -> str | None:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
