@@ -110,7 +110,7 @@ class Site:
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},
             "jetson_load": {"stop_files": stop, "scan_image_tag": f.scan_image_tag, "scan_mode": f.scan_mode,
                             "scan_image": "img", "scan_ranges": rp.expected_ranges(f),
-                            "no_return_policy_sha256": f.no_return_policy_sha256},
+                            "no_return_policy_sha256": f.no_return_policy_sha256, "kernels": f.kernel_mode},
         }
         items = {name: {**common, "binds": b} for name, b in binds.items()}
         target = float(f.settings["lift_target_m"])
@@ -300,13 +300,68 @@ def test_the_calibration_policy_hash_is_the_one_gather_binds():
 
 
 @pytest.mark.parametrize("key", ["scan_image_tag", "scan_image", "scan_mode", "scan_ranges",
-                                 "no_return_policy_sha256"])
+                                 "no_return_policy_sha256", "kernels"])
 def test_an_approval_without_the_scan_binds_is_refused(site, key):
     """A record written before the binds existed is not read as measured with any scan side."""
     def drop(rec):
         del rec["items"]["jetson_load"]["binds"][key]
     assert f"precondition:C14:jetson_load:binds_missing:{key}" in [
         r for r in site.change_record(drop) if r.startswith("precondition:C14:")]
+
+
+def test_c14_is_matched_against_the_kernels_the_run_computes_with(site, monkeypatch):
+    """Hardware-day review item 19: C14 was measured with the numba kernels; an operating run on others (numba not
+    installed, FORKLIFT_KERNELS set) computes another load -- warned under C14 like its other binds."""
+    assert rp.ITEMS["jetson_load"][1][-1] == "kernels"
+    from forklift_core import kernels
+
+    monkeypatch.setattr(kernels, "run_mode", lambda: "numba")
+
+    def numba(rec):
+        rec["items"]["jetson_load"]["binds"]["kernels"] = "numba"
+    assert not [r for r in site.change_record(numba) if r.startswith("precondition:C14:")]
+    monkeypatch.setattr(kernels, "run_mode", lambda: "numpy")
+    assert "precondition:C14:jetson_load:kernels" in [r for r in site.change_record(numba)
+                                                     if r.startswith("precondition:C14:")]
+
+
+def test_numba_with_the_jit_off_is_not_c14s_kernels(site, monkeypatch):
+    """Codex item 19 r1-r2 P2: numba with its JIT off runs the kernels as plain Python -- recorded as numba-nojit, so
+    C14's numba bind is warned (and a load measured so is not numba)."""
+    from forklift_core import kernels
+
+    monkeypatch.setattr(kernels, "_fastest", lambda: "numba")
+    monkeypatch.setattr(kernels, "_ASKED", "auto")
+    monkeypatch.setattr(kernels, "numba_compiles", lambda: False)
+    assert kernels.run_mode() == kernels.NUMBA_NOJIT and kernels.recorded("numba") == kernels.NUMBA_NOJIT
+    assert kernels.recorded("numpy") == "numpy"
+
+    def numba(rec):
+        rec["items"]["jetson_load"]["binds"]["kernels"] = "numba"
+    assert "precondition:C14:jetson_load:kernels" in [r for r in site.change_record(numba)
+                                                     if r.startswith("precondition:C14:")]
+
+
+@pytest.mark.parametrize("how", ["env", "config_file", "on"])
+def test_numba_compiles_sees_every_way_the_jit_is_off(tmp_path, how):
+    """The check asks a kernel itself in a fresh process: NUMBA_DISABLE_JIT and a .numba_config.yaml in the working
+    directory both turn it off."""
+    pytest.importorskip("numba")
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NUMBA_")}
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO / "src"), env.get("PYTHONPATH", "")])
+    env["NUMBA_CACHE_DIR"] = str(tmp_path / "cache")
+    if how == "env":
+        env["NUMBA_DISABLE_JIT"] = "1"
+    elif how == "config_file":
+        (tmp_path / ".numba_config.yaml").write_text("disable_jit: 1\n")
+    out = subprocess.run([sys.executable, "-c", "from forklift_core import kernels; print(kernels.numba_compiles())"],
+                         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == ("True" if how == "on" else "False")
 
 
 def test_an_unreadable_scan_side_never_matches(site, monkeypatch):

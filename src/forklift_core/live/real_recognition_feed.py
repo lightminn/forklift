@@ -449,6 +449,8 @@ class Feed:
         self.setup, self.adapter = setup, adapter
         self.mount_nominal = False
         self.read_pool = self.parent_gate = None
+        self.recorder = None  # recognition_record.ObservationRecorder when --record-recognition asked for one
+        self.record_error = None  # why it did not start (the recognition stays on)
         self.events = None
         self._last: dict | None = None
         self._lock = threading.Lock()
@@ -487,13 +489,16 @@ def nominal_fork_fit(spec):
 
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
                 check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
-                worker=None, closers: list | None = None, read_workers: int | None = None) -> Feed:
+                worker=None, closers: list | None = None, read_workers: int | None = None,
+                record_dir=None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
     given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's). Its frame reads
     run on ``read_workers`` child processes (``read_pool``; default ``read_pool.WORKERS``, 0 = in the worker's own
     thread), started now in the background and closed ahead of the worker. With a pool, ``Feed.parent_gate``
     (``ParentReadGate``) decides when this process may read a window the pool could not: the run hands it to the
-    loop, which publishes it and holds the ARM on it."""
+    loop, which publishes it and holds the ARM on it. ``record_dir``: the run's ``recognition/`` folder when
+    ``real_autonomy --record-recognition`` asked for it -- every observation's input and result kept there
+    (``recognition_record``; ``Feed.recorder``), closed after the worker."""
     from forklift_core.live import recognition_worker as rw
     from forklift_core.live.real_recognition import Setup
 
@@ -504,7 +509,15 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
                           lift_homed_now=lift_homed_now)
-    pool = gate = None
+    pool = gate = recorder = None
+    record_error = None
+    if worker is None and record_dir is not None:
+        try:  # optional: a recorder that does not start leaves the recognition on (Codex review round 1 P2-1)
+            from forklift_core.live.recognition_record import ObservationRecorder
+
+            recorder = ObservationRecorder(record_dir, mount=mount)
+        except Exception as err:  # noqa: BLE001
+            recorder, record_error = None, f"record_failed:{type(err).__name__}"
     if worker is None:
         from forklift_core.live import read_pool as rp
 
@@ -512,11 +525,23 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None  # start() never raises
         try:
             gate = ParentReadGate() if pool is not None else None
-            worker = rw.Worker(read=make_read(mount, pool, gate))
+            worker = rw.Worker(read=make_read(mount, pool, gate), record=recorder)
         except BaseException:
             if pool is not None:
                 pool.close()
+            if recorder is not None:
+                recorder.close()
             raise
+        if recorder is not None:
+            close_before_record = worker.close
+
+            def close_then_record(*a, **kw):
+                try:
+                    return close_before_record(*a, **kw)
+                finally:
+                    recorder.close()  # the worker's last observation queued first
+
+            worker.close = close_then_record
         if pool is not None:
             worker_close = worker.close
 
@@ -552,6 +577,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool
+        feed.recorder, feed.record_error = recorder, record_error
         feed.parent_gate = gate  # the run gives it to the loop (publish each tick, hold the ARM on it)
         return feed
     except BaseException:

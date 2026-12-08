@@ -441,6 +441,8 @@ const WARN_TEXT = {
     : `승인 경로에 없는 후진 ${Number(w.reverse_m).toFixed(2)} m — 지도에 점선 표시`)).join(" · "),
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
+  // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on
+  start_off_mission: (w) => `${w.case} 출발 자세에서 ${(Number(w.start_m) * 100).toFixed(1)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남 (허용 ${(Number(w.tol_m) * 100).toFixed(0)} cm·${Number(w.tol_deg).toFixed(1)}°) · 계속 진행`,
   not_at_plan_start: () => "계획 뒤 차가 움직임 — 다시 제출",
   precondition_unmeasured: (w) => warnedText(w),
   layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).map((s) => {

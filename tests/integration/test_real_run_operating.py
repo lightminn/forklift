@@ -166,10 +166,12 @@ class Site:
                "survey_report": {"path": "site_bundle/site_survey_report.json", "sha256": _sha(rpath)},
                "encoder_model": REAL_ENCODER_MODEL, "folder": folder.name, "map_id": self.map_id,
                "start_pose": start_base, "start_relocalizable": False, "start_reloc_evidence": None,
-               "s10a_sha256": _sha(cfg / "s10a.yaml")}  # C6: the S10-A the row was registered with (plan 2.7-2)
+               "s10a_sha256": _sha(cfg / "s10a.yaml"),  # C6: the S10-A the row was registered with (plan 2.7-2)
+               "registration_id": "e2e-r1"}
         self.registry = root / "registry.yaml"
         self.registry.write_text(yaml.safe_dump({"bundles": [row]}))
         self.bundle_root = bundles
+        self.write_pointer()  # 2026-12-08 slam launch hook: the run checks the current site before the board
         self.record = cfg / "s10_preconditions.yaml"
         self.write_record(self.full_record())
         if record_over is not None:
@@ -177,6 +179,20 @@ class Site:
             record_over(rec)
             self.write_record(rec)
         self.laser = rr.bridge_laser_xyz_yaw(load_lidar_config(cfg / "lidar.yaml"), self.rear_offset)
+
+    def write_pointer(self, **over):
+        """The current-site pointer and the registry's lock file a registration leaves (site_pointer), naming this
+        site's registration -- ``over`` replaces fields (a stale site)."""
+        from forklift_core.live import site_pointer as sp
+
+        c = self.cfg
+        fields = dict(s10a=(c / "s10a.yaml").resolve(), site_record=self.site_record.resolve(),
+                      registry=self.registry.resolve(), bundle_root=self.bundle_root.resolve(),
+                      journal=(self.root / "journal.json").resolve(), map_id=self.map_id, registration_id="e2e-r1",
+                      s10a_sha256=_sha(c / "s10a.yaml"), site_record_sha256=_sha(self.site_record))
+        fields.update(over)
+        Path(str(self.registry) + ".lock").touch()
+        (self.bundle_root / sp.POINTER).write_bytes(sp.pointer_bytes(**fields))
 
     def paths(self):
         c = self.cfg
@@ -213,7 +229,9 @@ class Site:
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},
             "jetson_load": {"stop_files": stop, "scan_image_tag": f.scan_image_tag, "scan_mode": f.scan_mode,
                             "scan_image": mr.FACTS["image_id"], "scan_ranges": rp.expected_ranges(f),
-                            "no_return_policy_sha256": f.no_return_policy_sha256},
+                            "no_return_policy_sha256": f.no_return_policy_sha256,
+                            # the kernels this machine's run computes with (item 19): numba where installed
+                            "kernels": f.kernel_mode},
         }
         items = {name: {**common, "binds": b} for name, b in binds.items()}
         target = float(f.settings["lift_target_m"])
@@ -226,7 +244,10 @@ class Site:
 
     def argv(self, device, out_dir, duration_s, scan_socket, slam_socket, *extra):
         c = self.cfg
-        return ["--run", "--client", "real", "--device", str(device), "--scan-socket", str(scan_socket),
+        # review 18: left out, the operating run opens the D435i owner; these rigs have no camera (a later
+        # --imu-device d435i in *extra wins: argparse keeps the last)
+        return ["--run", "--client", "real", "--imu-device", "none", "--device", str(device), "--scan-socket",
+                str(scan_socket),
                 "--slam-bridge", str(slam_socket), "--site-record", str(self.site_record),
                 "--bundle-root", str(self.bundle_root), "--registry", str(self.registry),
                 "--s10a", str(c / "s10a.yaml"), "--settings", str(c / "autonomy.yaml"),
@@ -1000,7 +1021,7 @@ def test_the_command_line_takes_the_real_preparation_and_refuses_an_unregistered
     args = [sys.executable, str(REPO / "tools/real_autonomy.py"), "--run", "--client", "real", "--device", str(device),
             "--scan-socket", str(tmp_path / "scan.sock"), "--slam-bridge", str(tmp_path / "slam.sock"),
             "--site-record", str(site_record), "--bundle-root", str(tmp_path), "--duration-s", "30",
-            "--out-dir", str(tmp_path / "run")]
+            "--out-dir", str(tmp_path / "run"), "--imu-device", "none"]
     p = subprocess.run(args, capture_output=True, text=True, timeout=120,
                        env={**os.environ, "PYTHONPATH": str(REPO / "src")})
     assert p.returncode == 2, p.stdout + p.stderr
@@ -1037,6 +1058,33 @@ def _driving(c, run):
     while not _written_moving(run.rows()):
         assert time.monotonic() < end_t, "no moving DRIVE written"
         time.sleep(0.2)
+
+
+def test_a_stale_current_site_is_refused_before_the_board_and_a_current_one_passes_on(tmp_path):
+    """2026-12-08 slam launch hook 1.2: the run checks the current site right before the board. A pointer naming
+    another S10-A refuses with nothing opened and the end row names both values; the site's own pointer lets the run
+    go on to the board (here no device: device_unopenable)."""
+    site = Site(tmp_path / "site")
+    device = tmp_path / "no-device"
+
+    def run(out):
+        argv = site.argv(device, out, 30, tmp_path / f"{out.name}.sock", tmp_path / "slam.sock")
+        p = subprocess.run([sys.executable, str(REPO / "tools/real_autonomy.py"), *argv], capture_output=True,
+                           text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(REPO / "src")})
+        text = p.stdout
+        return p.returncode, json.loads(text[text.rfind('{\n  "run"'):])["end"], p.stderr
+
+    site.write_pointer(s10a_sha256="0" * 64)
+    code, end, err = run(tmp_path / "stale")
+    assert code == 2 and end["refused"] == ["current_site_stale:s10a_sha256"], end
+    assert end["opened"] == [] and not device.exists()
+    assert end["current_site"]["run"]["s10a_sha256"] == _sha(site.cfg / "s10a.yaml")
+    assert end["current_site"]["pointer"]["s10a_sha256"] == "0" * 64
+    assert "current_site_stale:s10a_sha256" in err
+    site.write_pointer()
+    code, end, err = run(tmp_path / "current")
+    assert code == 2 and end["reason"].startswith("device_unopenable"), end
+    assert "current_site" not in end
 
 
 def test_a_signal_while_driving_holds_the_device_until_the_disarm_is_confirmed(mcu_model, tmp_path):

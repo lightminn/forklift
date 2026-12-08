@@ -288,9 +288,12 @@ def test_a_dry_assembly_that_cannot_write_its_record_is_not_a_success(tmp_path, 
 def _real_args(tmp_path, *extra):
     site = tmp_path / "site.yaml"
     site.write_text("x: 1\n")
+    # review 18: left out, the operating run opens the D435i owner; these runs have no camera (an --imu-device in
+    # extra wins: argparse keeps the last)
     return ["--run", "--client", "real", "--device", "/dev/forklift-mcu-none", "--scan-socket",
             str(tmp_path / "scan.sock"), "--slam-bridge", str(tmp_path / "slam.sock"), "--site-record", str(site),
-            "--bundle-root", str(tmp_path), "--duration-s", "30", "--out-dir", str(tmp_path / "run"), *extra]
+            "--bundle-root", str(tmp_path), "--duration-s", "30", "--out-dir", str(tmp_path / "run"),
+            "--imu-device", "none", *extra]
 
 
 def test_the_operating_run_refuses_hil_and_replay_arguments_before_opening(tmp_path, capsys):
@@ -316,9 +319,10 @@ def test_the_operating_run_refuses_missing_arguments_a_pty_and_an_existing_folde
 
     assert tool.main(["--run", "--client", "real"]) == 2
     rec = json.loads(capsys.readouterr().out)
-    for why in ("real_needs_device", "real_needs_scan_socket", "real_needs_slam_bridge", "real_needs_site_record",
+    for why in ("real_needs_device", "real_needs_scan_socket", "real_needs_site_record",
                 "real_needs_bundle_root", "real_needs_out_dir"):
         assert why in rec["refused"]
+    assert "real_needs_slam_bridge" not in rec["refused"]  # 2026-12-08 slam launch hook: omitted launches one
     assert "duration_s" not in rec["refused"]  # PR-c2 C10: omitted is the computed session duration
     for bad in ("0", "3601"):
         assert tool.main(["--run", "--client", "real", "--duration-s", bad]) == 2
@@ -744,6 +748,23 @@ def test_the_imu_device_names_one_device(tmp_path, capsys):
     with pytest.raises(SystemExit):
         tool.main(_real_args(tmp_path, "--imu-device", "d455"))
     capsys.readouterr()
+
+
+@pytest.mark.parametrize("extra, device, off", [((), "d435i", False), (("--imu-device", "d435i"), "d435i", False),
+                                                (("--imu-device", "none"), None, True)])
+def test_the_operating_run_opens_the_camera_unless_told_none(tmp_path, monkeypatch, extra, device, off):
+    """Hardware-day review 18 (Codex N11): the D435i owner also holds the recognition ring, so an operating run without
+    the argument opens it; only --imu-device none runs without the camera (and says so in recognition_feed)."""
+    seen = {}
+    monkeypatch.setattr(tool, "run_real", lambda a: seen.setdefault("args", a) and 0)
+    argv = [x for x in _real_args(tmp_path) if x not in ("--imu-device", "none")]
+    assert tool.main([*argv, *extra]) == 0
+    assert seen["args"].imu_device == device and seen["args"].camera_off is off
+
+
+def test_imu_device_none_is_refused_outside_the_operating_run(tmp_path, capsys):
+    assert tool.main(["--dry-assemble", "--out", str(tmp_path / "out.json"), "--imu-device", "none"]) == 2
+    assert json.loads(capsys.readouterr().out)["refused"] == ["imu_device_only_on_the_operating_run"]
 
 
 # --- transport plan PR-a 1 / PR-c2 C6: the flags parse off; the resolved mode is in test_real_autonomy_mode.py --------

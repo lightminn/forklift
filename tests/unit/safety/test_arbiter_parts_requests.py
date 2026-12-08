@@ -24,6 +24,9 @@ def parts():
 
 def test_the_names():
     assert PARTS_LEASED == ("parts_set", "duty_cap_set")
+    from forklift_core.safety.arbiter import PARTS
+
+    assert PARTS == ("steering", "lift", "mt_left", "mt_right", "lidar")  # lidar: hardware-day review item 20
 
 
 @pytest.mark.parametrize("kind", PARTS_LEASED)
