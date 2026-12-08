@@ -979,8 +979,8 @@ def test_the_start_screen_lines_are_read_before_the_board(site):
     paths = SimpleNamespace(preconditions=pa["record_path"], lidar_config=pa["lidar_path"], imu_config=pa["imu_path"],
                             settings=pa["settings_path"], s10a=pa["s10a_path"], layer=pa["layer_path"],
                             budget=pa["budget_path"], vehicle=pa["vehicle_path"], watch=pa["watch_path"])
-    # (the record items read against the real repository here -- no repo= -- so their evidence warns; not this test's)
-    assert [w for w in rr.precondition_warning_lines(SimpleNamespace(paths=paths)) if ":record:" not in w] == [
+    # the record items' warnings are the assembly's, read with the board (review item 1, Codex r1 P3-1)
+    assert rr.precondition_warning_lines(SimpleNamespace(paths=paths)) == [
         "precondition_warning:C12:vehicle:wheel_counts.left", "precondition_warning:C12:vehicle:wheel_radius"]
     paths.vehicle = site.root / "missing.yaml"
     assert rr.precondition_warning_lines(SimpleNamespace(paths=paths)) == []
@@ -1043,3 +1043,36 @@ def test_the_board_lift_rate_constant_is_the_boards():
     assert rp.BOARD_LIFT_RATE_MAX_MPS == pytest.approx(limit)
     rate = float(yaml.safe_load((REAL / "autonomy.yaml").read_text())["lift_rate_mps"])
     assert 0.0 < rate <= limit + 1e-9, (rate, limit)
+
+
+def test_the_c4_speed_cap_stays_a_refusal(site):
+    """C9's over_approved warns (review item 1); a speed over C4's limited approval is still refused."""
+    rec = site.full_record()
+    rec["items"]["port_review"] = {**rec["items"]["port_review"], "status": "approved_limited",
+                                   "decision_id": "lead-x", "binds": {"approved_max_speed_mps": 0.01,
+                                                                       "approved_cases": ["A"]}}
+    site.write_record(rec)
+    f = site.facts()
+    assert "precondition:C4:port_review:over_approved" in rp.operating_preconditions(f)
+    (w,) = [w for w in rp.operating_warnings(f) if w["key"] == "s10_speed"]
+    assert "precondition:C9:s10_speed:over_approved" in w["reasons"]
+
+
+@pytest.mark.parametrize("value,why", [([], "item_shape"), ({"binds": []}, "binds_shape")])
+def test_a_misshapen_warned_item_warns_and_the_rest_is_judged(site, value, why):
+    """Codex item-1 r1 P2-2: a warned item's wrong shape is that item's warning; the record and its refusals stand."""
+    rec = site.full_record()
+    rec["items"]["s10_speed"] = value
+    rec["items"]["fault_detection"] = None
+    site.write_record(rec)
+    f = site.facts()
+    assert rp.operating_preconditions(f) == ["precondition:C3:fault_detection:unset"]
+    (w,) = [w for w in rp.operating_warnings(f) if w["key"] == "s10_speed"]
+    assert w["reasons"] == [f"precondition:C9:s10_speed:{why}"]
+
+
+def test_a_misshapen_refused_item_still_refuses_the_record(site):
+    rec = site.full_record()
+    rec["items"]["fault_detection"] = []
+    site.write_record(rec)
+    assert rp.operating_preconditions(site.facts()) == ["precondition:record:item_shape:fault_detection"]

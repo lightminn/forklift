@@ -2634,7 +2634,8 @@ def precondition_warning_lines(prep) -> list:
         warns = rp.operating_warnings(facts)
     except Exception:  # noqa: BLE001 -- the assembly judges the same files and refuses what cannot be read
         return []
-    return [f"precondition_warning:{w['precondition']}:{w['file']}:{w['key']}" for w in warns]
+    # the record items' warnings are the assembly's (their binds read the board: Codex item-1 r1 P3-1)
+    return [f"precondition_warning:{w['precondition']}:{w['file']}:{w['key']}" for w in warns if w["file"] != "record"]
 
 
 def run_warning_lines(prep) -> list:

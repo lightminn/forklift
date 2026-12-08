@@ -97,6 +97,7 @@ NOMINAL_WARN = frozenset(("vehicle", k) for k in ("wheel_counts.left", "wheel_co
 # and every C13 value (stop model, latency budget, watches)
 WARN_ITEMS = ("scan_load", "scan_coverage", "s10_speed", "start_taped", "firmware_build", "jetson_load")
 WARN_LIMITS = ("precondition:C9:",)
+SHAPE_WARNINGS = "_warned_shapes"  # load_record's key: a warned item whose shape was wrong (name -> item_shape / binds_shape)
 # the board's lift rate limit when no firmware_build record gives it (firmware/boards/weact_h743/src/board_config.c
 # ``c.lift_rate_max``; a test keeps the two equal): C11's board limit stays a refusal while the build record is a warning
 BOARD_LIFT_RATE_MAX_MPS = 0.02
@@ -240,13 +241,18 @@ def load_record(path=RECORD_YAML) -> tuple:
     items = raw.get("items")
     if not isinstance(items, dict) or set(items) - set(ITEMS):
         return None, "items"
+    shapes = {}
     for name, item in items.items():
         if item is None:
             continue
-        if not isinstance(item, dict):
-            return None, f"item_shape:{name}"
-        if "binds" in item and not isinstance(item["binds"], dict):
-            return None, f"binds_shape:{name}"
+        why = (f"item_shape:{name}" if not isinstance(item, dict)
+               else f"binds_shape:{name}" if "binds" in item and not isinstance(item["binds"], dict) else None)
+        if why is not None and name in WARN_ITEMS:
+            shapes[name] = why.split(":")[0]  # review item 1 (Codex r1 P2-2): that item's warning, not the record's
+        elif why is not None:
+            return None, why
+    if shapes:
+        raw = {**raw, "items": {**items, **{n: None for n in shapes}}, SHAPE_WARNINGS: shapes}
     lift = items.get("lift") or {}
     if "origin" in lift and not isinstance(lift["origin"], dict):
         return None, "origin_shape:lift"
@@ -577,7 +583,11 @@ def _record_reasons(f: Facts) -> dict:
     if f.record is None:
         return {}
     out = {}
+    shapes = f.record.get(SHAPE_WARNINGS) or {}
     for name in WARN_ITEMS:
+        if name in shapes:
+            out[name] = [f"precondition:{ITEMS[name][0]}:{name}:{shapes[name]}"]
+            continue
         try:
             reasons = _item_reasons(f, name)
         except (TypeError, AttributeError, ValueError):
@@ -646,6 +656,10 @@ def _limits(f: Facts) -> list:
         out.append("precondition:C4:port_review:approved_cases")
     if limits and (not _finite(f.s10a.max_speed_mps) or float(f.s10a.max_speed_mps) > min(limits) + 1e-9):
         out.append("precondition:C9:s10_speed:over_approved")
+    # review item 1: C9 is a warning, but the C4 limited approval's speed cap stays a refusal of its own
+    if pr.get("status") == "approved_limited" and _positive(prb.get("approved_max_speed_mps")) and \
+            (not _finite(f.s10a.max_speed_mps) or float(f.s10a.max_speed_mps) > float(prb["approved_max_speed_mps"]) + 1e-9):
+        out.append("precondition:C4:port_review:over_approved")
     fw = items.get("firmware_build") or {}
     recorded = (fw.get("binds") or {}).get("board_lift_rate_max_mps") if fw.get("status") is not None else None
     # the build record is a warning (review item 1), so the board's own limit holds without it; a record naming a

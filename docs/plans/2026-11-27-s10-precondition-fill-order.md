@@ -64,7 +64,7 @@
 | 판정 | 칸 (위 표의 #) |
 |---|---|
 | 경고 | 8 C5 `scan_load`, 9 C5 `scan_coverage`, 14 C9 `s10_speed`(`over_tested`·`over_approved` 포함), 15 C10 `start_taped`, 17 C12 `firmware_build`, 31 C14 `jetson_load`, C12 `wheel_feedforward` 미측정(가정값 0.1 로 진행) |
-| 거부 | 1–3 C1 보드, 4–6 C5 LiDAR 시각, 10–11 C2, 12 C3, 13 C4, 16 C11 `lift`·`lift_rate_over_board`, 24–30 C13 전부, C12 정지 쪽 `encoder_jump_limit.*` |
+| 거부 | 1–3 C1 보드, 4–6 C5 LiDAR 시각, 10–11 C2, 12 C3, 13 C4(제한 승인 속도 상한 초과 `port_review:over_approved` 포함), 16 C11 `lift`·`lift_rate_over_board`, 24–30 C13 전부, C12 정지 쪽 `encoder_jump_limit.*` |
 
 - C11 보드 상한은 `firmware_build` 기록이 없으면 `BOARD_LIFT_RATE_MAX_MPS`(= `firmware/boards/weact_h743/src/board_config.c` 의 `c.lift_rate_max` 0.02, 시험이 둘을 대조)와 비교한다. 기록이 더 낮은 값을 적으면 그 값이다.
 - 무효 사슬은 그대로다. `vehicle.yaml` 을 쓰는 단계(S2·S8·바닥 kff)마다 10 C2 `s5_safety`·24 C13 `stop_model`(거부)과 31 C14(경고)가 무효가 된다. 보정 도구의 무효 안내 줄 끝에 거부·경고가 붙는다. 그래서 그날 거부로 남는 10·24 는 `vehicle.yaml` 을 마지막으로 쓴 뒤에 채운다.
