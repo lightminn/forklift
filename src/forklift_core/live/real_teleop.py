@@ -915,10 +915,11 @@ class TeleopBridge:
         """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit
         that cannot be judged gives the operator's cap -- half of it, and the obstacle's reason kept, when it
         follows a layer zero in that direction while the same drive input is still held."""
-        if self.degrade and self.part_off["lidar"]:
-            lim, why = 0.0, "lidar_off"  # the scan is not read: judged as no scan source (the latch rules hold)
-        else:
-            lim, why = self.floor_permit(curvatures, direction, check_speed)
+        lim, why = self.floor_permit(curvatures, direction, check_speed)
+        if self.degrade and self.part_off["lidar"] and why not in STOPS_ABOVE_CAP:
+            # the scan's judgement is left out: no scan source (the latch rules hold); the stops above the cap stay
+            # (Codex item 20 r1 P2-2)
+            lim, why = 0.0, "lidar_off"
         if not self.degrade:
             return lim, why
         released = self._input_released()

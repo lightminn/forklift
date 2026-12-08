@@ -134,6 +134,18 @@ def test_a_run_without_bench_options_on_the_bench_image_asks_nothing(model, monk
     assert res["bench_set"]["overrides"] is False
 
 
+def test_the_question_left_out_by_the_path_refuses_another_board_at_the_arm(model, monkeypatch):
+    # Codex item 20 r1 P2-1: on the CLI the link has not opened the device at the question -- the node's product
+    # leaves it out; the ARM refuses when the opened board is not the bench image after all
+    monkeypatch.setattr(bringup, "_path_product", lambda _a: BENCH5)
+    monkeypatch.setattr(bringup.sys.stdin, "readline", lambda *_a: pytest.fail("asked"), raising=False)
+    b = model()
+    b.host.usb_product = None
+    res = bringup.execute(args(axis="L", duty=0.1, seconds=0.6, observed="none", yes=False), b)
+    assert res["result"] == "refused" and "not one" in res["why"], res
+    assert not {"ARM", "BENCH_ARM"} & set(kinds_written(b))
+
+
 def test_the_plain_image_still_asks(model, monkeypatch):
     asked = []
     monkeypatch.setattr(bringup.sys.stdin, "readline", lambda *_a: asked.append(1) or "no\n", raising=False)

@@ -114,7 +114,8 @@ from forklift_core.plant.write_log import (
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from real_mcu_link import _BAUDS, BenchTtyLink, ReconnectingLink, TtyLink, open_raw, usb_product_of_fd  # noqa: E402
+from real_mcu_link import (  # noqa: E402
+    _BAUDS, BenchTtyLink, ReconnectingLink, TtyLink, open_raw, usb_product_for_rdev, usb_product_of_fd)
 
 REPO = Path(__file__).resolve().parents[1]
 STEP_MAX_S = 3.0
@@ -814,6 +815,7 @@ class CommissionSession(Session):
         # stop leaves out (--bypass), whether the board must carry lim=lr1, and a scenario (locked boards only)
         self.duty_max, self.ignore, self.large, self.scenario = duty_max, ignore, large, scenario
         self.preflight_product: str | None = None
+        self.question_skipped = False  # item 20: the plain question was left out for a bench-image board
         self.parts_absent: tuple = ()  # --absent (plan 4.6 decision 5: a bench run never drives a declared-absent axis)
         # the bench image (bench console plan A1a): the run's BENCH_SET ask (None: the image's defaults), whether the
         # board is the bench image, the run id the BENCH_SET and BENCH_ARM carry, and what the board took
@@ -873,6 +875,9 @@ class CommissionSession(Session):
         # for every run, bench values on another image too. On it every run sends its BENCH_SET (the defaults when
         # none was asked) and arms with BENCH_ARM, so no run inherits another's overrides
         self.bench_image = bl.bench_image(self.preflight_product)
+        if self.question_skipped and not self.bench_image:
+            raise Refused(f"the run's question was left out for a bench-image board, but {self.preflight_product!r} "
+                          "is not one: run it again (item 20)")
         if self.bench_image:
             self.b.host.cfg = BENCH_HOST_CFG  # bench14: known only from the product; set before any ARM
         if bl.any_bench_image(self.preflight_product) and not self.bench_image:
@@ -2477,6 +2482,15 @@ def _cap() -> float:
     return wheel_rate_cap(cfg.wheel_rate_limit_rad_s, max(cfg.wheel_radius_m))
 
 
+def _path_product(args) -> str | None:
+    """The USB product of the node ``--device`` names now (item 20: read before the link opens it, only to leave a
+    question out; the ARM checks the opened board again)."""
+    try:
+        return usb_product_for_rdev(os.stat(args.device).st_rdev)
+    except (OSError, TypeError, AttributeError):
+        return None
+
+
 def _confirm(args, what: str) -> None:
     if args.yes:
         return
@@ -3564,9 +3578,12 @@ def execute(args, bench: Bench) -> dict:
                         f"{', single-axis image: the other channels stay cut' if getattr(args, 'single_axis', False) else ''}).")
             # the bench path asks nothing before the run (user 2026-11-30) -- a bench-image board is the bench path
             # with or without a bench option (hardware-day review item 20: a plain run there got the old question).
-            # The product the link read on this connection; the ARM's preflight reads it again and a reconnect before
-            # the ARM ends the run, so the answer is the armed board's. Unknown: asked as before.
-            if session.bench is None and not bl.bench_image(bench.host.usb_product):
+            # The link has not opened the device yet on the CLI (Codex item 20 r1 P2-1): the product of the node the
+            # path names now; the ARM's preflight refuses the run if the board it arms is not the bench image after
+            # all. Unknown: asked as before.
+            if session.bench is None and bl.bench_image(bench.host.usb_product or _path_product(args)):
+                session.question_skipped = True
+            if session.bench is None and not session.question_skipped:
                 _confirm(args, what + " Outputs on only after the IPROPI protection is confirmed (user decision); "
                                       "the window inside the mechanical limits.")
             else:
