@@ -13,7 +13,7 @@ import math
 import secrets
 from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -109,6 +109,11 @@ class EncoderSpeedParams:
     max_age_s: float  # the newest STATE older than this (host receipt) is too old for a safety speed
     dt_min_s: float  # the two STATEs differenced are at least this far apart (MCU time) ...
     dt_max_s: float  # ... and at most this
+    # 2026-12-09 (lead; the steering map went to +-45 deg on the truck night): with the map and its rate given, a
+    # reading's turn factor comes from the measured steering over the interval and its age, plus the steering rate
+    # times that time -- the map's largest (kappa_max) only when the steering cannot be read. None: kappa_max always
+    steering: object = field(default=None, compare=False)
+    steering_rate_rad_s: float = 0.0
 
     def __post_init__(self) -> None:
         for name in ("track_m", "axle_accel_mps2", "max_age_s", "dt_min_s", "dt_max_s"):
@@ -132,11 +137,22 @@ class EncoderSpeedParams:
     def wheel_accel_mps2(self) -> float:
         return self.axle_accel_mps2 * self.turn_factor
 
-    def error(self, wheel: int, dt_s: float, age_s: float) -> float:
+    def kappa_over(self, angles, span_s: float) -> float:
+        """The curvature bound for a reading: the measured ``angles`` widened by the steering rate over ``span_s``
+        (never above kappa_max); kappa_max without a map or with an angle that cannot be read."""
+        if self.steering is None:
+            return self.kappa_max
+        k = self.steering.curvature_bound(angles, self.steering_rate_rad_s * max(0.0, float(span_s)))
+        return self.kappa_max if k is None else min(float(k), self.kappa_max)
+
+    def error(self, wheel: int, dt_s: float, age_s: float, kappa: float | None = None) -> float:
         """A wheel's speed error width: the acceleration over half the interval and the age (its receipt age plus
-        its measured delay), plus one count at each end of the interval."""
+        its measured delay), plus one count at each end of the interval. ``kappa``: the reading's curvature bound
+        (``kappa_over``); None is kappa_max."""
         quant = 2.0 * math.pi * self.radius_m[wheel] / (self.counts_per_rev[wheel] * dt_s)
-        return self.wheel_accel_mps2 * (dt_s / 2.0 + age_s) + quant
+        k = self.kappa_max if kappa is None else min(float(kappa), self.kappa_max)
+        accel = self.axle_accel_mps2 * (1.0 + k * self.track_m / 2.0)
+        return accel * (dt_s / 2.0 + age_s) + quant
 
     def worst_error(self) -> float:
         """The largest error width a valid reading can have: the longest interval and age, the shortest interval's
@@ -206,12 +222,15 @@ def encoder_speed(samples: Sequence[Sample], now_ns: int, p: EncoderSpeedParams,
             return _invalid("steering_invalid", age_s=age)
         q, known = 0.0, False  # DEGRADE (plan 2.2): the steering unknown reads as straight, the mean of two wheels
     dt = (s1.mcu_time_us - s0.mcu_time_us) / 1e6
+    # the turn factor over the interval and the age: both ends' measured steering plus the rate over that time; an
+    # unknown steering (DEGRADE) or an end that cannot be read takes the map's largest
+    kappa = p.kappa_over((float(s0.steering_rad), float(s1.steering_rad)), dt + age) if known else p.kappa_max
     v, e = [], []
     for w, (c1, c0) in enumerate(((s1.wheel_count_left, s0.wheel_count_left),
                                   (s1.wheel_count_right, s0.wheel_count_right))):
         dc = wheel_count_delta(c1, c0)
         v.append(2.0 * math.pi * p.radius_m[w] * dc / (p.counts_per_rev[w] * dt))
-        e.append(p.error(w, dt, age))
+        e.append(p.error(w, dt, age, kappa))
     signed = (v[0] + v[1]) / 2.0
     err = max(e)
     bound = max(abs(v[0]) + e[0], abs(v[1]) + e[1])
@@ -614,6 +633,8 @@ def load_bridge_params(path: str | Path, vehicle, *, text: str | None = None) ->
         raise ValueError("encoder_speed.provenance needs source and measured")
     return EncoderSpeedParams(radius_m=tuple(vehicle.wheel_radius_m), counts_per_rev=tuple(vehicle.counts_per_wheel_rev),
                               track_m=vehicle.track_m, kappa_max=max(abs(k) for k in vehicle.steering.curvature_range),
+                              steering=vehicle.steering,
+                              steering_rate_rad_s=float(vehicle.steering_control["steering_rate_rad_s"]),
                               **{k: float(es[k]) for k in keys})
 
 

@@ -2071,10 +2071,12 @@ class RealLoop:
     # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
     B_PREVIEW_SPEED_SLACK_MPS = 0.06  # round 3 P2: a valid standing bound reaches 0.054 m/s (real-parts harness)
 
-    def _b_stop_model(self) -> dict:
+    def _b_stop_model(self, *, mechanical: bool = False) -> dict:
         """The B sweep's stopping model: the link's own latency and the drive deceleration, never shorter than the
-        operating permission's stop (latency, deceleration, margin; Codex 10b-2 impl round 1 P2-2), over the whole
-        mechanical steering range."""
+        operating permission's stop (latency, deceleration, margin; Codex 10b-2 impl round 1 P2-2), over AUTO's
+        command range widened by the nominal steering response -- B is driven in AUTO, whose commands stay inside
+        it (since the 2026-12-08 truck night the map reaches the mechanism ends at +-45 deg for the teleop alone).
+        ``mechanical``: the whole map, for a check that has no measured angle to narrow it (lead 2026-12-09)."""
         latency = float(self.host.cfg.cap_ms) / 1000.0 + float(self.host.cfg.state_max_age_s)
         decel = float(self.core.settings.get("drive_acceleration_mps2", 0.3))
         margin = 0.0
@@ -2083,7 +2085,12 @@ class RealLoop:
             stop_ = perm_.stopping
             latency, decel = max(latency, float(stop_.latency_s)), min(decel, float(stop_.decel_mps2))
             margin = float(stop_.margin_m)
-        kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
+        steering = self.kin.cfg.steering
+        kappa = max(abs(float(k)) for k in steering.curvature_range)
+        if not mechanical:
+            auto = [steering.angle(float(k)) for k in self.kin.cfg.auto_command_curvature_range]
+            k_auto = None if None in auto else steering.curvature_bound(auto, STEER_RESPONSE_NOMINAL_RAD)
+            kappa = kappa if k_auto is None else min(kappa, float(k_auto))
         return {"latency_s": latency, "decel_mps2": decel, "kappa_max_inv_m": kappa, "margin_m": margin}
 
     def _recognition_write_check(self, frame, limit_ns) -> tuple | None:
@@ -3175,7 +3182,7 @@ class RealLoop:
         verified bound -- the lead's to decide) -- inside the mechanical range; without a measured angle, the
         mechanical range's largest. ``stop_m`` adds the permission's margin along (the
         reach)."""
-        model = self._b_stop_model()
+        model = self._b_stop_model(mechanical=True)  # narrowed below by the measured angle when there is one
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
         v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
         travel = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"]))

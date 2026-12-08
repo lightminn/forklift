@@ -216,7 +216,9 @@ def test_the_repository_config_loads_and_gives_a_command_cap():
     p = rt.load_bridge_params(repo / "config" / "real" / "teleop_bridge.yaml", veh)
     assert p.axle_accel_mps2 == 0.8 and p.max_age_s == 0.05 and p.radius_m == veh.wheel_radius_m
     cap = rt.command_cap_mps(veh.teleop_speed_limit_mps, p)
-    assert 0.10 < cap < 0.15  # the provisional cap under the 0.2 bound (plan's table: about 0.14 or less)
+    # under the bound by the error width and the full map's turn factor (0.5 m/s since the 2026-12-08 truck night)
+    assert cap == pytest.approx((veh.teleop_speed_limit_mps - p.worst_error()) / p.turn_factor)
+    assert 0.5 * veh.teleop_speed_limit_mps < cap < veh.teleop_speed_limit_mps
 
 
 def test_the_config_is_strict(tmp_path):

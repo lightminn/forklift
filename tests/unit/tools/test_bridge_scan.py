@@ -249,8 +249,10 @@ def test_the_error_table_carries_the_timing_uncertainty_on_both_sides():
     w = World()
     p = w.permit
     dt = p.timing["dt_s"]
-    kappa = max(abs(k) for k in VEH.steering.curvatures_inv_m)
+    kappa = max(abs(k) for k in VEH.auto_command_curvature_range)  # the table's yaw: AUTO's range (2026-12-09)
     assert p.timing["d_e_m"] == pytest.approx(0.2 * dt) and p.timing["d_psi_rad"] == pytest.approx(0.2 * kappa * dt)
+    assert p.timing["yaw_rate_max_rad_s"] == pytest.approx(0.2 * kappa)
+    assert p.timing["kappa_map_inv_m"] == pytest.approx(max(abs(k) for k in VEH.steering.curvatures_inv_m))
     base = p.base_table
     grid = p.layer.grid
     for age, rho in ((0.1, 1.0), (0.3, 4.0)):
@@ -399,3 +401,48 @@ def test_the_console_anchor_follows_a_restart_until_the_first_arm_and_every_hist
     w.boot = 3
     w.step(1, scans=False)
     assert w.permit.restarts == 2 and w.permit.anchor == retaken and w.permit.anchor_restarts == 1
+
+
+def turning(q, speed, *, steer_ok=True, n=25):
+    """A World whose STATEs carry steering ``q`` while the wheels roll at ``speed`` (straight-line counts: only the
+    speed and the steering matter to the yaw-rate gate)."""
+    w = World()
+    w.step(30)  # past the first STATE's window (it has no earlier STATE: its speed bound is v_max)
+    used = w.permit.status()["scans_used"]
+    for _ in range(n):
+        w.host += 20 * MS
+        w.t_us += 20_000
+        for i in (0, 1):
+            w.counts[i] += speed * 0.02 / VEH.wheel_radius_m[i] * VEH.counts_per_wheel_rev[i] / (2 * math.pi)
+        w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], steer=q if steer_ok else math.nan)),
+                          delay_s=0.03)
+        if (w.host - T0) % (100 * MS) == 0:
+            angles, ranges = cast((0.0, 0.0, 0.0), w.mount, WALLS)
+            w.feed.queue.append(scan(w.k, w.host, ranges, angles))
+            w.k += 1
+        w.permit.poll(w.host)
+    return w, w.permit.status()["scans_used"] - used
+
+
+def test_a_scan_is_placed_unless_the_truck_turns_faster_than_the_table_allows():
+    """Lead 2026-12-09: the timing yaw rests on the measured steering (plus the steering rate over dt) and the
+    measured speed, not on the +-45 deg map's largest curvature -- straight or slow at full lock the scans go in, a
+    hard turn at speed is dropped as turning_fast."""
+    q_end = VEH.steering.angle_range[1]
+    for q, v, placed in ((0.0, 0.15, True), (q_end, 0.03, True), (q_end, 0.15, False), (0.1, 0.10, True), (0.1, 0.18, False)):
+        w, used = turning(q, v)
+        assert (used > 0) == placed, (q, v, used, w.permit.status()["dropped"])
+        assert (w.permit.status()["dropped"].get("turning_fast", 0) > 0) == (not placed), (q, v)
+
+
+def test_a_steering_that_cannot_be_read_takes_the_maps_largest_curvature():
+    """Lead 2026-12-09: no trusted steering -> the map's largest curvature (and v_max with no STATE near the scan)."""
+    p = World().permit
+    p._motion.clear()  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0) == pytest.approx(0.2 * p.kappa_map)  # noqa: SLF001
+    p._motion.extend([(1.0, 0.0, 0.1), (1.02, math.nan, 0.1)])  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0) == pytest.approx(0.1 * p.kappa_map)  # noqa: SLF001
+    p._motion.clear()  # noqa: SLF001
+    p._motion.extend([(1.0, 0.0, 0.1), (1.02, 0.0, 0.1)])  # noqa: SLF001
+    k = VEH.steering.curvature_bound([0.0], p.steer_rate * p.timing["dt_s"])
+    assert p._yaw_rate_bound(1.0) == pytest.approx(0.1 * k) and k < p.kappa_map  # noqa: SLF001

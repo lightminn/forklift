@@ -242,9 +242,18 @@ class ScanPermit:
         # the timing uncertainty (memo): a revolution, the start before the stamp, the STATE measurement time
         period = float(b["scan_period_s"])
         dt = 2 * period + float(b["state_delay_s"])
-        kappa = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
+        # the yaw part (lead 2026-12-09): the table assumes a yaw rate of v_max x AUTO's curvature range (the map
+        # the layer had before the truck night took it to +-45 deg for the teleop); each scan is placed only when its
+        # own bound -- the measured speed x the measured steering widened by the steering rate over dt, the map's
+        # largest when the steering cannot be read -- is within it (``_yaw_rate_bound``, dropped "turning_fast")
+        kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
+        self.kappa_map = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
+        self.steer_rate = float(vehicle.steering_control["steering_rate_rad_s"])
         self.timing = {"dt_s": dt, "d_e_m": self.v_max * dt, "d_psi_rad": self.v_max * kappa * dt,
-                       "v_max_mps": self.v_max, "kappa_max_inv_m": kappa}
+                       "v_max_mps": self.v_max, "kappa_max_inv_m": kappa, "kappa_map_inv_m": self.kappa_map,
+                       "yaw_rate_max_rad_s": self.v_max * kappa}
+        self._motion: deque = deque(maxlen=64)  # (measurement s, steering rad or nan, speed bound m/s) per STATE
+        self._mprev: tuple | None = None  # (boot, mcu_time_us, counts) of the previous STATE
         self.table = AgeErrorTable(self.base_table.ages_s,
                                    tuple(p + self.timing["d_e_m"] for p in self.base_table.position_m),
                                    tuple(y + self.timing["d_psi_rad"] for y in self.base_table.yaw_rad))
@@ -372,6 +381,7 @@ class ScanPermit:
             self._clear_hist()
             self._new_layer()
         t = (int(sample.host_ns) - int(float(delay_s) * 1e9)) / 1e9
+        self._motion_step(s, t, steer)
         new = tuple(float(v) for v in step.pose)
         if self.hist and not step.continuity_broken:
             d = math.hypot(new[0] - self.pose[0], new[1] - self.pose[1])
@@ -393,6 +403,34 @@ class ScanPermit:
             self.anchor, self.anchor_restarts = new, self.restarts
         while self.hist and self.hist[0][0] < t - HISTORY_S:
             self.hist.popleft()
+
+    def _motion_step(self, s, t: float, steer: float) -> None:
+        """This STATE's speed bound (each wheel's speed from the previous STATE of the boot plus one count, the
+        largest; v_max without one) and its steering (nan when it cannot be read) at its measurement time."""
+        counts = (int(s.wheel_count_left), int(s.wheel_count_right))
+        prev, self._mprev = self._mprev, (s.boot_id, int(s.mcu_time_us), counts)
+        v = self.v_max
+        if prev is not None and prev[0] == s.boot_id and int(s.mcu_time_us) > prev[1]:
+            dt = (int(s.mcu_time_us) - prev[1]) / 1e6
+            veh = self.vehicle
+            v = max((abs(wheel_count_delta(counts[w], prev[2][w])) + 1) * 2 * math.pi * veh.wheel_radius_m[w]
+                    / (veh.counts_per_wheel_rev[w] * dt) for w in (0, 1))
+        q = float(steer)
+        if not math.isfinite(q) or self.vehicle.steering.curvature(q) is None:
+            q = math.nan
+        self._motion.append((t, q, v))
+
+    def _yaw_rate_bound(self, t_scan: float) -> float:
+        """The yaw rate the truck may have had within the timing uncertainty of a scan at ``t_scan``: the largest
+        speed bound there times the curvature bound of the steering measured there widened by the steering rate over
+        dt (the map's largest if any of it cannot be read; v_max x the map's largest with no STATE there)."""
+        dt = float(self.timing["dt_s"])
+        near = [m for m in self._motion if t_scan - dt <= m[0] <= t_scan + dt]
+        if not near:
+            return self.v_max * self.kappa_map
+        k = self.vehicle.steering.curvature_bound([m[1] for m in near], self.steer_rate * dt)
+        k = self.kappa_map if k is None else min(float(k), self.kappa_map)
+        return max(m[2] for m in near) * k
 
     def _hold_step(self, s) -> str | None:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
@@ -461,6 +499,11 @@ class ScanPermit:
             pose = _interp_pose(self.hist, t_scan)
             if pose is None:
                 self._drop("after_states")
+                continue
+            if self._yaw_rate_bound(t_scan) > self.timing["yaw_rate_max_rad_s"] + 1e-9:
+                # turning faster than the table's yaw allows (a hard turn at speed): the scan's placement error is
+                # past what the layer assumes, so it is not placed (lead 2026-12-09)
+                self._drop("turning_fast")
                 continue
             angles = np.asarray(scan.angles, dtype=float)
             ranges = np.asarray(scan.ranges, dtype=float)

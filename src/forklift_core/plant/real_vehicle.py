@@ -86,6 +86,17 @@ class SteeringMap:
     def curvature_range(self) -> tuple[float, float]:
         return self.curvatures_inv_m[0], self.curvatures_inv_m[-1]
 
+    def curvature_bound(self, angles, margin_rad: float) -> float | None:
+        """The largest |curvature| the steering can hold within ``margin_rad`` of the measured ``angles`` (the span
+        clipped to the map's ends; the curvature is monotone, so the span's ends bound it). None when an angle is
+        not finite or outside the map: the caller falls back to the map's own largest (2026-12-09, lead)."""
+        qs = [float(a) for a in angles]
+        if not qs or any(self.curvature(q) is None for q in qs):
+            return None
+        low, high = self.angle_range
+        lo, hi = max(min(qs) - float(margin_rad), low), min(max(qs) + float(margin_rad), high)
+        return max(abs(float(self.curvature(lo))), abs(float(self.curvature(hi))))
+
     def curvature(self, angle_rad: float) -> float | None:
         """None outside the map (non-finite or beyond its ends): no extrapolation. An angle that is
         outside only by the float32 rounding of an end (the wire and the firmware header are f32)
