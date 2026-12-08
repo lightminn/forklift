@@ -36,7 +36,15 @@ REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
 ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
 HISTORY_S = 2.0
-MOTION_GAP_S = 0.05  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
+# The speed the timing table is drawn at when the permit judges (lead 2026-12-09, A'): at the 0.5 m/s teleop limit
+# the table's v dt (0.115 m) left an empty floor unknown around the body (0.3 opens it, 0.35 does not, the
+# integration scan run); the table is drawn at 0.3, a judging permit's commands stay under it (command_cap_mps) and a
+# scan whose speed bound passes it is dropped (moving_fast). An advisory-only permit (DEGRADE, the person's judgement
+# first) keeps the vehicle's limit and places every covered scan: its grid is the display and the advisory
+V_TABLE_MPS = 0.3
+SCAN_CMD_TIME_S = 0.06  # the gate's speed bound over a command: the acceleration over a STATE interval and the tail
+MOTION_GAP_S = 0.05
+REFUSALS = ("motion_uncovered", "moving_fast", "turning_fast")  # placement refusals: a stop, advisory in DEGRADE  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
 T_COAST_S = PartsConfig().t_coast_s  # DEGRADE: both duties zero this long ends a scan hold (plan 2.6)
 MAX_GAP_S = 0.1  # an MCU-clock gap past this breaks the odometry (the bridge's STATEs come every 20 ms)
 
@@ -202,7 +210,7 @@ class ScanPermit:
 
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
                  allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S,
-                 worker=None, accel_mps2: float = 0.8) -> None:
+                 worker=None, accel_mps2: float = 0.8, advisory_only: bool = False) -> None:
         import yaml
 
         self.mount = tuple(float(v) for v in mount)
@@ -251,13 +259,19 @@ class ScanPermit:
         self.kappa_map = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
         self.steer_rate = float(vehicle.steering_control["steering_rate_rad_s"])
         self.accel = float(accel_mps2)  # the axle's acceleration bound (teleop_bridge.yaml, premise A1)
-        # (receipt s, reason) of the newest scan received and refused placement (turning_fast / motion_uncovered),
+        # (receipt s, reason) of the newest scan received and refused placement (REFUSALS),
         # None once one is placed: DEGRADE reads a live lidar refused as a stop, never as a stale one (Codex #869 r5)
         self.refused: tuple[float, str] | None = None
-        self.timing = {"dt_s": dt, "d_e_m": self.v_max * dt, "d_psi_rad": self.v_max * kappa * dt,
-                       "v_max_mps": self.v_max, "kappa_max_inv_m": kappa, "kappa_map_inv_m": self.kappa_map,
-                       "yaw_rate_max_rad_s": self.v_max * kappa}
-        self._motion: deque = deque(maxlen=64)  # (measurement s, steering rad or nan, speed bound m/s) per STATE
+        # the speed the table is drawn at: V_TABLE_MPS (lead 2026-12-09, A'). ``advisory_only`` (DEGRADE with the
+        # obstacle advisory: nothing the grid says is obeyed, the person judges): the commands keep the vehicle's
+        # limit and a scan is placed however fast the truck moves or turns -- the grid is the display and the
+        # advisory, drawn at the table's speed (at 0.5 m/s the table's v dt left no FREE cell within 3 m)
+        self.advisory_only = bool(advisory_only) and bool(degrade)
+        v_tab = min(self.v_max, V_TABLE_MPS)
+        self.timing = {"dt_s": dt, "d_e_m": v_tab * dt, "d_psi_rad": v_tab * kappa * dt,
+                       "v_max_mps": self.v_max, "v_table_mps": v_tab, "kappa_max_inv_m": kappa,
+                       "kappa_map_inv_m": self.kappa_map, "yaw_rate_max_rad_s": v_tab * kappa}
+        self._motion: deque = deque(maxlen=128)  # (measurement s, steering rad or nan, speed bound m/s) per STATE
         self._mprev: tuple | None = None  # (boot, mcu_time_us, counts) of the previous STATE
         self.table = AgeErrorTable(self.base_table.ages_s,
                                    tuple(p + self.timing["d_e_m"] for p in self.base_table.position_m),
@@ -408,6 +422,10 @@ class ScanPermit:
             return
         if self.degrade and self.hold:
             return  # plan 2.6: held, no new position goes into the history either (Codex impl review round 13 P2-4)
+        if not timed:
+            # its measurement time is not proven within the budget dt assumed: its pose never goes into the history a
+            # scan is placed by; the scans either side interpolate between proven ones (Codex #869 r5 P1)
+            return
         self.hist.append((t, new))
         if self.anchor is None and not self.anchor_frozen:
             self.anchor, self.anchor_restarts = new, self.restarts
@@ -429,10 +447,11 @@ class ScanPermit:
         q = float(steer)
         if not math.isfinite(q) or self.vehicle.steering.curvature(q) is None:
             q = math.nan
-        self._motion.append((t, q, v, bool(timed)))
+        if timed:  # a STATE whose time is not proven never enters the gate's history (Codex #869 r5 P1)
+            self._motion.append((t, q, v, True))
 
-    def _yaw_rate_bound(self, t_scan: float, t_recv: float | None = None) -> float | None:
-        """The yaw rate the truck may have had within the timing uncertainty dt of a scan at ``t_scan`` (``t_recv``:
+    def _yaw_rate_bound(self, t_scan: float, t_recv: float | None = None) -> tuple[float, float] | None:
+        """(axle speed bound, yaw rate bound) of the truck within the timing uncertainty dt of a scan at ``t_scan`` (``t_recv``:
         its receipt -- no beam is later, so the window ends there when it comes first): the largest axle speed bound
         of the STATEs there times the curvature bound of the steering they measured, widened by the backlash and the
         steering rate over the largest gap between them or the tail after the newest (the speed plus the
@@ -454,7 +473,15 @@ class ScanPermit:
         k = self.vehicle.steering.curvature_bound(
             [m[1] for m in win], STEERING_BACKLASH_RAD + self.steer_rate * max(gap, edge))
         k = self.kappa_map if k is None else min(float(k), self.kappa_map)
-        return (max(m[2] for m in win) + self.accel * edge) * k  # never cut at v_max: a bound (Codex #869 r5 P1)
+        # never cut at v_max: a bound (Codex #869 r5 P1)
+        return max(m[2] for m in win) + self.accel * edge, (max(m[2] for m in win) + self.accel * edge) * k
+
+    def command_cap_mps(self) -> float:
+        """The teleop command cap a judging permit keeps the scans placed under: the table's speed less the gate's
+        acceleration allowance (A' 2026-12-09); v_max when only advisory (the commands are the person's)."""
+        if self.advisory_only:
+            return self.v_max
+        return max(0.0, float(self.timing["v_table_mps"]) - self.accel * SCAN_CMD_TIME_S)
 
     def _hold_step(self, s) -> str | None:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
@@ -525,12 +552,22 @@ class ScanPermit:
                 self._drop("after_states")
                 continue
             t_recv = (int(scan.stamp_mono_ns) + int(scan.stamp_to_recv_ns)) / 1e9
-            rate = self._yaw_rate_bound(t_scan, t_recv)
-            if rate is None or rate > self.timing["yaw_rate_max_rad_s"] + 1e-9:
-                # None: no STATE cover over the scan's timing window (the first scans of a history, a STATE gap, a
-                # time not proven) or a steering that cannot be read -- the yaw rate is unbounded; over the table:
-                # turning faster than its yaw allows (a hard turn at speed, lead 2026-12-09). Not placed either way
-                why = "motion_uncovered" if rate is None else "turning_fast"
+            bound = self._yaw_rate_bound(t_scan, t_recv)
+            if bound is None:
+                why = "motion_uncovered"
+            elif self.advisory_only:
+                why = None  # the display and the advisory only: placed at any speed or turn
+            elif bound[0] > self.timing["v_table_mps"] + 1e-9:
+                why = "moving_fast"
+            elif bound[1] > self.timing["yaw_rate_max_rad_s"] + 1e-9:
+                why = "turning_fast"
+            else:
+                why = None
+            if why is not None:
+                # motion_uncovered: no STATE cover over the scan's timing window (the first scans of a history, a
+                # STATE gap, a time not proven) or a steering that cannot be read -- the motion is unbounded;
+                # moving_fast / turning_fast: faster or turning harder than the table allows (lead 2026-12-09).
+                # Not placed either way
                 self._drop(why)
                 self.refused = (t_recv, why)
                 continue

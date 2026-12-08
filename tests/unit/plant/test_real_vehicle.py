@@ -619,5 +619,7 @@ def test_the_largest_curvature_change_over_a_width_is_at_the_maps_steepest():
         ww = min(w, m.angle_range[1] - m.angle_range[0])
         brute = max(m.curvature(min(q + ww, m.angle_range[1])) - m.curvature(q) for q in qs if q + ww <= m.angle_range[1] + 1e-12)
         assert m.max_curvature_change(w) == pytest.approx(brute, abs=1e-3), w
+    assert m.max_curvature_change(0.1, (0.0, 0.3)) == pytest.approx(m.curvature(0.3) - m.curvature(0.2))
+    assert m.max_curvature_change(0.1, (0.3, 0.3)) == 0.0
     assert m.curvature_span((0.1, -0.05), 0.02) == pytest.approx((m.curvature(-0.07), m.curvature(0.12)))
     assert m.curvature_span((math.nan,), 0.02) is None and m.curvature_bound((0.0,), 0.0) == 0.0

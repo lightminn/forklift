@@ -427,9 +427,11 @@ def test_the_error_width_follows_the_measured_steering_and_its_change():
     m = STEERING_BACKLASH_RAD + p.steering_rate_rad_s * span
     k, dk = p.turn_bound((0.0, 0.02), span)
     lo, hi = veh.steering.curvature_span((0.0, 0.02), m)
-    assert (k, dk) == pytest.approx((max(abs(lo), abs(hi)), hi - lo)) and k < p.kappa_max
+    move = p.steering_rate_rad_s * span  # the change: the rate's move beyond the measured spread, in the play's band
+    want_dk = veh.steering.max_curvature_change(0.02 + 2 * move, (-m, 0.02 + m))
+    assert (k, dk) == pytest.approx((max(abs(lo), abs(hi)), want_dk)) and k < p.kappa_max and dk < hi - lo
     ku, dku = p.turn_bound(None, span)
-    assert ku == p.kappa_max and dku == pytest.approx(veh.steering.max_curvature_change(2 * m)) and dku > dk
+    assert ku == p.kappa_max and dku == pytest.approx(veh.steering.max_curvature_change(2 * move)) and dku > dk
     quant = 2 * math.pi * p.radius_m[0] / (p.counts_per_rev[0] * 0.02)
     e = p.error(0, 0.02, 0.05, k, dk, 0.3)
     assert e == pytest.approx(p.axle_accel_mps2 * (1 + k * p.track_m / 2) * 0.06 + 0.3 * dk * p.track_m / 2 + quant)

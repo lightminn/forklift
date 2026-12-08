@@ -106,13 +106,18 @@ class SteeringMap:
         span = self.curvature_span(angles, margin_rad)
         return None if span is None else max(abs(span[0]), abs(span[1]))
 
-    def max_curvature_change(self, width_rad: float) -> float:
-        """The largest curvature change over any ``width_rad`` of the map (the angle unknown): ``max_x k(x + w) -
-        k(x)``. A table is piecewise linear, so the largest sits where x or x + w is a point; ideal_bicycle's tan is
-        steepest at the ends, taken too."""
+    def max_curvature_change(self, width_rad: float, within: tuple[float, float] | None = None) -> float:
+        """The largest curvature change over any ``width_rad`` of the map, or of the angles ``within`` (lo, hi):
+        ``max_x k(x + w) - k(x)`` with x and x + w inside. A table is piecewise linear, so the largest sits where x or
+        x + w is a point or an end; ideal_bicycle's tan is steepest at the ends, taken too."""
         low, high = self.angle_range
+        if within is not None:
+            low, high = max(low, float(within[0])), min(high, float(within[1]))
+        if high <= low:
+            return 0.0
         w = min(max(0.0, float(width_rad)), high - low)
-        xs = {low, high - w, *(a for a in self.angles_rad if a + w <= high), *(a - w for a in self.angles_rad if a - w >= low)}
+        xs = {low, high - w, *(a for a in self.angles_rad if low <= a <= high - w),
+              *(a - w for a in self.angles_rad if low <= a - w <= high - w)}
         return max(float(self.curvature(min(x + w, high))) - float(self.curvature(x)) for x in xs)
 
     def curvature(self, angle_rad: float) -> float | None:

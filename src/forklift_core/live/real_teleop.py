@@ -56,7 +56,10 @@ STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above
 # its verified distance allows) -- the only zeros a DEGRADE session's obstacle advisory shows instead of obeying; a
 # scan in work (layer_pending), stale evidence, a lost rehearsal check or an unsure direction still hold at 0 (Codex
 # truck-night P2)
-OBSTACLE_REASONS = ("occupied", "edge", "unknown", "limit")
+OBSTACLE_REASONS = ("occupied", "edge", "unknown", "limit",
+                    # a live lidar's scans refused placement (bridge_scan.REFUSALS, lead 2026-12-09): no judged
+                    # evidence, but the lidar works -- advisory as unknown is, obeyed with --obstacle-stop
+                    "motion_uncovered", "moving_fast", "turning_fast")
 # what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
 STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
               "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0",
@@ -140,17 +143,23 @@ class EncoderSpeedParams:
         return self.axle_accel_mps2 * self.turn_factor
 
     def turn_bound(self, angles, span_s: float) -> tuple[float, float]:
-        """(|curvature| bound, curvature change bound) for a reading: the curvatures within the backlash plus the
-        steering rate over ``span_s`` of the measured ``angles`` (None: the steering unknown -- the map's largest and
-        its steepest change over that width either way). Codex #869 r4 P1-2: a wheel's speed changes with the
-        curvature as well as with the axle's speed."""
+        """(|curvature| bound, curvature change bound) for a reading. The bound: the curvatures within the backlash
+        plus the steering rate over ``span_s`` of the measured ``angles`` -- the wheels may sit anywhere in the play.
+        The change: the largest change the steering rate allows over ``span_s`` beyond the measured spread, anywhere
+        in that band (premise S1, lead 2026-12-09: the wheel angle moves no faster than steering_rate_rad_s,
+        provisional and valid only while it holds; Codex #869 r4 P1-2: a wheel's speed changes with the curvature as
+        well as with the axle's speed). None: the steering unknown -- the map's largest and its steepest change."""
         if self.steering is None:
             return self.kappa_max, 0.0
-        m = self.backlash_rad + self.steering_rate_rad_s * max(0.0, float(span_s))
+        move = self.steering_rate_rad_s * max(0.0, float(span_s))
+        m = self.backlash_rad + move
         span = None if angles is None else self.steering.curvature_span(angles, m)
         if span is None:
-            return self.kappa_max, min(self.steering.max_curvature_change(2.0 * m), 2.0 * self.kappa_max)
-        return min(max(abs(span[0]), abs(span[1])), self.kappa_max), span[1] - span[0]
+            return self.kappa_max, min(self.steering.max_curvature_change(2.0 * move), 2.0 * self.kappa_max)
+        qs = [float(a) for a in angles]
+        width = max(qs) - min(qs) + 2.0 * move
+        dk = self.steering.max_curvature_change(width, (min(qs) - m, max(qs) + m))
+        return min(max(abs(span[0]), abs(span[1])), self.kappa_max), dk
 
     def error(self, wheel: int, dt_s: float, age_s: float, kappa: float | None = None, dkappa: float = 0.0,
               v_axle_mps: float = 0.0) -> float:

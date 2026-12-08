@@ -430,7 +430,7 @@ def test_a_scan_is_placed_unless_the_truck_turns_faster_than_the_table_allows():
     straight, or standing at full lock, the scans go in, a hard turn at speed is dropped as turning_fast."""
     q_end = VEH.steering.angle_range[1]
     for q, v, placed in ((0.0, 0.15, True), (q_end, 0.0, True), (q_end, 0.15, False), (0.1, 0.10, True),
-                         (0.1, 0.18, False)):
+                         (0.25, 0.12, False)):
         w, used = turning(q, v)
         assert (used > 0) == placed, (q, v, used, w.permit.status()["dropped"])
         assert (w.permit.status()["dropped"].get("turning_fast", 0) > 0) == (not placed), (q, v)
@@ -451,10 +451,10 @@ def test_the_yaw_rate_is_bounded_only_over_continuous_readable_states():
     tail = max(0.0, 1.0 + dt - t_last)
     k = VEH.steering.curvature_bound([0.0], STEERING_BACKLASH_RAD + p.steer_rate * max(0.02, tail))
     want = (0.1 + p.accel * tail) * k
-    assert p._yaw_rate_bound(1.0) == pytest.approx(want) and want < p.timing["yaw_rate_max_rad_s"]  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0)[1] == pytest.approx(want) and want < p.timing["yaw_rate_max_rad_s"]  # noqa: SLF001
     # the window ends at the receipt: no tail past it
     k_r = VEH.steering.curvature_bound([0.0], STEERING_BACKLASH_RAD + p.steer_rate * 0.02)
-    assert p._yaw_rate_bound(1.0, t_last) == pytest.approx(0.1 * k_r)  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0, t_last) == pytest.approx((0.1, 0.1 * k_r))  # noqa: SLF001
     p._motion.clear()  # noqa: SLF001
     p._motion.extend(covered[3:])  # noqa: SLF001
     assert p._yaw_rate_bound(1.0) is None  # the history starts inside the window  # noqa: SLF001
@@ -469,4 +469,4 @@ def test_the_yaw_rate_is_bounded_only_over_continuous_readable_states():
     assert p._yaw_rate_bound(1.0) is None  # a STATE whose time is not proven (no delay bound)  # noqa: SLF001
     p._motion.clear()  # noqa: SLF001
     p._motion.extend([(t, 0.0, 5.0, True) for t, *_ in covered])  # noqa: SLF001
-    assert p._yaw_rate_bound(1.0) > 5.0 * k_r * 0.99  # never cut at v_max (Codex #869 r5 P1)  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0)[0] >= 5.0  # never cut at v_max (Codex #869 r5 P1)  # noqa: SLF001
