@@ -2610,6 +2610,15 @@ class MissionCore:
         allowed, why, motion_hold_, directions_, unsure_ = self._direction_limits(
             layer_fn_, speed_, direction, max(abs(requested_speed), speed_.bound_mps), end_slack_,
             measured_kw=measured_kw_, diag=diag_)
+        # 8.1 record (docs/plans/2026-12-08-real-leg-end-creep.md): on a hold, the leg end's distance, the reading's
+        # width over half a second and whether the leg end's slack decided it, so a stall tells width, distance and
+        # arrival apart (the motion_hold row already carries the tracker's leg-end values)
+        self._leg_end_note = None
+        if measured_kw_ and direction is not None and bool(speed_.valid):
+            width_ = self._leg_end_width(t, speed_)  # every such tick, held or not
+            if motion_hold_:
+                self._leg_end_note = {"ahead_m": self._diag_value(measured_kw_.get("path_end_ahead_m")),
+                                      "width_mps": width_, "end_hold": self._end_slack_decided()}
         if diag_:
             # 8.1 follow-up 2 D1: this tick's hold values for the loop's motion_hold row (the loop takes the key)
             self._note_motion_hold(t, speed_, measured_kw_, end_slack_)
@@ -8274,6 +8283,28 @@ class MissionCore:
         ask.traced = True
         return ask
 
+    _leg_end_note = None
+    LEG_END_WIDTH_S = 0.5  # the reading's width: the largest over this long (it varies 0.015-0.028 m/s in the HIL)
+
+    def _end_slack_decided(self) -> bool:
+        """This tick's hold was decided by the measured question's leg-end slack answer (the trace's deciding one)."""
+        lt_ = self._limit_trace
+        if lt_ is None or not lt_.get("hold") or (lt_.get("basis") or (None,))[0] != "measured":
+            return False
+        qs_, k_ = lt_.get("questions") or [], lt_.get("decided_by")
+        ans_ = (qs_[k_].get("answer") if k_ is not None and k_ < len(qs_) else None) or {}
+        return ans_.get("branch") == "slack_end"
+
+    def _leg_end_width(self, t: float, speed: SafetySpeed) -> float:
+        """The measured reading's width (its bound less its magnitude), the largest over ``LEG_END_WIDTH_S``."""
+        seen_ = getattr(self, "_leg_end_widths", None)
+        if seen_ is None:
+            seen_ = self._leg_end_widths = []
+        seen_.append((float(t), max(0.0, float(speed.bound_mps) - abs(float(speed.signed_mps)))))
+        while seen_ and float(t) - seen_[0][0] > self.LEG_END_WIDTH_S + 1e-9:
+            seen_.pop(0)
+        return max(w for _, w in seen_)
+
     def _note_motion_hold(self, t: float, speed: SafetySpeed, measured_kw, end_kw) -> None:
         """D1: on a hold of this tick's ``_direction_limits`` (traced), ``state["motion_hold_diag"]`` -- the questions,
         the deciding one, the possible motion and the speed reading; the loop adds the tracker and the cusp monitor."""
@@ -8293,6 +8324,8 @@ class MissionCore:
             "outstanding": self._diag_value(dict((self.state.get("outstanding_motion") or {}))),
             "motion": self._diag_value(lt_["motion"]), "residual": self._diag_value(lt_["residual"]),
             "measured_kw": self._diag_value(measured_kw), "end_kw": self._diag_value(end_kw),
+            # 8.1: the leg end's reading -- its distance, the reading's width over half a second, the slack's hold
+            "leg_end": self._diag_value(self._leg_end_note),
             "tracker_id": None if tracker_ is None else id(tracker_),
             "remaining_to_goal_m": None if tracker_ is None else float(tracker_.remaining_to_goal_m())}
 
