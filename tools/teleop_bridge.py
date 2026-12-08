@@ -76,6 +76,10 @@ from forklift_core.safety.teleop_drive import TeleopLimits  # noqa: E402
 from real_mcu_link import run_all, _BAUDS, ReconnectingLink, open_raw  # noqa: E402
 
 CYCLE_S = 0.02
+# the teleop command's age bound on the real truck (user 2026-12-08: 0.30 s expired on Wi-Fi bunching, COMMAND_TIMEOUT
+# every few seconds; record teleop_19700101_090110_3559): after the link stops, the truck may drive up to this long.
+# The arbiter's own default (design 5.4) stays for the simulated consoles.
+COMMAND_MAX_AGE_S = 1.0
 
 NO_STATE_HINT_S = 2.0  # no STATE this long: tell the operator (no automatic USB reset, lead 2026-11-12)
 NO_STATE_HINT = "MCU STATE 없음 — USB 가 멈췄으면 주 전원을 재투입하세요(자동 리셋 없음)"
@@ -259,7 +263,7 @@ class Bridge:
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
                  survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None,
                  loaded=None, record_min_free_b: int | None = None, record_dir=None, disk_free=None,
-                 disk_period_s: float = 1.0):
+                 disk_period_s: float = 1.0, obstacle_advisory: bool = True):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -346,6 +350,7 @@ class Bridge:
         self._video_off_row_s: float | None = None
         self.video_counts = {"video_disarms": 0, "mcu_expiries": 0, "video_off_refused": 0}
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
+                                                         command_max_age_s=COMMAND_MAX_AGE_S,
                                                          survey_requests=survey is not None,
                                                          speed_unmeasured_ok=self.degrade,
                                                          parts_requests=self.degrade, video_enabled=False,
@@ -379,7 +384,8 @@ class Bridge:
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
                                     if safety_watch else None,
                                     **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
-                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle)}
+                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle),
+                                        "obstacle_advisory": obstacle_advisory}
                                        if self.degrade else {}))
         self._fresh.target = self.core
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)
@@ -1025,9 +1031,16 @@ class Bridge:
                                  fault_flags=0 if st is None else int(st.fault_flags), mode=self.arbiter.mode,
                                  stop=self._why_stop, arm_wait=self._arm_wait, clock_progress=prog,
                                  degrade=self.degrade,
-                                 clear_answer=self._clear_answer(st))
+                                 clear_answer=self._clear_answer(st), advisory=self._advisory())
 
     CLEAR_JUDGE_NS = 100_000_000
+
+    def _advisory(self) -> str | None:
+        """The obstacle the DEGRADE session only shows (``advisory:<why>``), while the truck is armed."""
+        last = getattr(self.core, "_permit_last", None)
+        if self.core.phase == rt.READY and isinstance(last, str) and last.startswith("advisory:"):
+            return last.split(":", 1)[1]
+        return None
 
     def _clear_answer(self, st) -> str | None:
         """What became of this clear, for the top line (Codex r2/r3 P2: a time alone proves no answer):
@@ -1058,6 +1071,8 @@ class Bridge:
             notes.append(f"라이다 미구성 · 장애물 정지 꺼짐 ({LIDAR_NOTES.get(self.lidar_note, self.lidar_note)})")
         elif self.lidar_view()["state"] == "unjudgeable":
             notes.append(f"라이다 판단 불가({self.lidar_view()['reason']}) → 장애물 정지 꺼짐")
+        elif self.core.obstacle_advisory:
+            notes.append("장애물 판정은 표시만 · 멈추지 않음(사람 판단)")
         return notes
 
     def close(self, now_ns: int) -> bool:
@@ -1573,6 +1588,9 @@ def _main(argv, stop_asked: dict) -> int:
     ap.add_argument("--no-degrade", action="store_true",
                     help="the session as before parts could go missing (docs/plans/2026-12-04-teleop-degraded-parts.md:"
                          " every part required; a survey always drives this way)")
+    ap.add_argument("--obstacle-stop", action="store_true",
+                    help="DEGRADE: a judged obstacle stops the truck (plan 2.6, 2.8) instead of only being shown -- the "
+                         "default since 2026-12-08 is the person's judgement first (user)")
     ap.add_argument("--duty-cap", type=float, default=rt.DUTY_CAP_DEFAULT,
                     help=f"DEGRADE: the open-loop duty cap at start ({rt.DUTY_CAP_RANGE[0]}-{rt.DUTY_CAP_RANGE[1]}, "
                          f"default {rt.DUTY_CAP_DEFAULT}; the console changes it)")
@@ -1812,7 +1830,8 @@ def _main(argv, stop_asked: dict) -> int:
                         record_dir=None if not args.record else str(Path(args.record).resolve().parent),
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
-                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded)
+                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded,
+                        obstacle_advisory=not args.obstacle_stop)
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
         knote = kernel_note(kernel_head)

@@ -675,7 +675,8 @@ class TeleopBridge:
     def __init__(self, *, link, host, port, kinematics, params: EncoderSpeedParams, limit_mps: float, floor_permit,
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
-                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0) -> None:
+                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
+                 obstacle_advisory: bool = False) -> None:
         self.link, self.arbiter = link, link.a
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
@@ -737,6 +738,10 @@ class TeleopBridge:
         # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): None = the session as before
         self.parts = parts
         self.degrade = parts is not None
+        # DEGRADE only (user 2026-12-08: in manual teleop the person's judgement first): a judged obstacle below the
+        # cap is shown (advisory:<why>), never cut; off keeps plan 2.6/2.8 (the obstacle stops, a later unjudgeable
+        # permit halves the cap)
+        self.obstacle_advisory = bool(obstacle_advisory) and self.degrade
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
         self.kff = None if kff is None else float(kff)
@@ -979,7 +984,7 @@ class TeleopBridge:
             return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
         # user 2026-12-08: in manual teleop (DEGRADE) the person's judgement comes first -- a judged obstacle is shown
         # (advisory:<why>) but never cuts the operator's cap; the stops above the cap and the MCU's own stops stay
-        if lim < self._cap_axle_mps(direction):
+        if self.obstacle_advisory and lim < self._cap_axle_mps(direction):
             self._latch.pop(direction, None)
             self._obstacle_zero.pop(direction, None)
             self._permit_last = f"advisory:{why}"
