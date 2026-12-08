@@ -442,3 +442,25 @@ def test_a_block_judged_under_a_correction_does_not_come_back_with_it():
     r.tick()
     assert not offered(r) and r.core.assist_block is None
     r.core._applied_now = real_applied  # noqa: SLF001
+
+
+def test_the_status_shows_the_occupied_cells_the_presss_exemption_cleared():
+    """Lead 2026-12-08: the most OCCUPIED cells the current press's exemption cleared, on the status (shown only); a
+    row for another region does not count."""
+    r = console_rig()
+    answering_until(r, lambda: offered(r))
+    shown = r.loop.real_status(r.now)["assist_withdraw"]
+    assert shown["cleared_occupied"] == 0
+    assert ask(r, "assist_withdraw", mission_id=r.core.commands.mission_id, offer=shown["offer"])["t"] == "ack"
+    r.tick()
+    region = [float(v) for v in r.core.assist["region"]]
+    rows = [{"t": "exempt_cells", "region": region, "cells": 40, "occupied": 6},
+            {"t": "exempt_cells", "region": region, "cells": 38, "occupied": 3},
+            {"t": "exempt_cells", "region": [0.0, 0.0, 1.0, 1.0, 0.0], "cells": 9, "occupied": 9}]
+    from types import SimpleNamespace
+
+    r.loop.real_layer = SimpleNamespace(take_sparse_events=lambda: [],  # the rig has no real layer: its events only
+                                        take_exempt_events=lambda: [rows.pop(0)] if rows else [])
+    for _ in range(3):
+        r.loop.scan_sparse_warnings(1.0)
+    assert r.loop.real_status(r.now)["assist_withdraw"]["cleared_occupied"] == 6
