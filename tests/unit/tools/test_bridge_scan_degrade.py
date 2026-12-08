@@ -5,6 +5,10 @@ wheel's counts stand, and the reasons a permit cannot be judged."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
 
 from test_bridge_scan import BOX_AHEAD, CONFIG, CURVS, MOUNT, MS, T0, VEH, WALLS, World, bs, cast, scan
 
@@ -65,9 +69,10 @@ def test_without_degrade_the_reasons_stay_as_they_were():
     assert w.ask() == (0.0, "no_snapshot")
 
 
-def test_an_unknown_steering_or_a_missing_mt_makes_the_odometry_invalid():
+def test_an_unknown_steering_or_both_mts_missing_makes_the_odometry_invalid():
     for parts in ({"steering_unknown": True, "mt_missing": (False, False)},
-                  {"steering_unknown": False, "mt_missing": (False, True)}):
+                  {"steering_unknown": False, "mt_missing": (True, True)},
+                  {"steering_unknown": True, "mt_missing": (False, True)}):
         w = DWorld()
         w.dstep(25)
         w.parts = parts
@@ -273,3 +278,53 @@ def test_the_history_does_not_grow_while_held():
     w.dstep(10, speed=0.1, duty=(400, 400))
     assert w.permit.status()["hold"] is True and len(w.permit.hist) == n
 
+
+
+def drive_single(missing, *, frozen, flags=FaultFlag(0)):
+    """A truck driving straight at 0.1 m/s for 1 s with one MT missing (its counts stand under duty)."""
+    w = DWorld()
+    w.dstep(25)
+    w.parts = {"steering_unknown": False, "mt_missing": missing}
+    w.frozen = set(frozen)
+    x0 = w.permit.shown_pose(w.host / 1e9)["x_m"]
+    w.dstep(50, speed=0.1, duty=(400, 400))
+    return w, x0
+
+
+def test_one_missing_mt_runs_the_odometry_on_the_other_wheel_with_the_steering():
+    """Lead 2026-12-09: the truck's R MT read 0 or noise; the teleop local map keeps going on L and the steering
+    angle -- no odometry_invalid, no scan hold for the missing wheel, the pose advances, the mode is named."""
+    for missing, frozen, mode in (((False, True), {1}, "single_wheel_L"), ((True, False), {0}, "single_wheel_R")):
+        w, x0 = drive_single(missing, frozen=frozen)
+        st = w.permit.status()
+        assert st["odometry"] == mode and st["odometry_invalid"] is None and st["hold"] is False, st
+        assert w.permit.health() is None
+        assert w.permit.shown_pose(w.host / 1e9)["x_m"] - x0 == pytest.approx(0.1, abs=0.005)
+        assert w.permit.record_view()["odometry"] == mode
+
+
+def test_both_wheels_present_keep_the_two_wheel_odometry_and_records_as_they_were():
+    w = DWorld()
+    w.dstep(25, speed=0.1, duty=(400, 400))
+    assert w.permit.status()["odometry"] == "both"
+    assert "odometry" not in w.permit.record_view()
+
+
+def test_a_wheels_own_jump_fault_moves_the_odometry_to_the_other_wheel():
+    w = DWorld()
+    w.dstep(25)
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    st = replace(dstate(w.t_us + 20_000, [round(c) for c in w.counts], (400, 400), boot=w.boot),
+                 fault_flags=FaultFlag.ENCODER_JUMP_R)
+    w.t_us += 20_000
+    w.host += 20 * MS
+    w.permit.on_state(Sample(w.host, st), delay_s=0.03, parts=w.parts)
+    assert w.permit.status()["odometry"] == "single_wheel_L" and w.permit.odo_reason is None
+
+
+def test_the_single_wheel_odometry_is_teleop_only():
+    """Lead 2026-12-09: AUTO never runs on it -- only the teleop bridge's scan permit asks RealOdometry for one wheel."""
+    repo = Path(__file__).resolve().parents[3]
+    users = sorted(str(p.relative_to(repo)) for root in ("src", "tools", "deploy")
+                   for p in (repo / root).rglob("*.py") if "use_wheel=" in p.read_text(encoding="utf-8"))
+    assert users == ["tools/bridge_scan.py"], users

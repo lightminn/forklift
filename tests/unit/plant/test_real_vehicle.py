@@ -610,3 +610,29 @@ def test_kff_is_in_the_id_by_the_float_the_board_holds(cfg):
     far = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": next_float, "start_duty": 0.06,
                                                               "provenance": PROV}), CHASSIS)
     assert far.calibration_id != cfg.calibration_id
+
+
+def test_one_wheels_distance_with_the_steering_gives_the_two_wheel_pose(cfg):
+    """Lead 2026-12-09 (teleop single-wheel odometry): a rear wheel at y = +-track/2 rolls s (1 -+ kappa track/2) of
+    the rear axle's s; one wheel's rotation divided by that gives the same pose as the two wheels' mean."""
+    q = 0.15
+    kappa = cfg.steering.curvature(q)
+    b = cfg.track_m
+    counts = [cfg.counts_per_wheel_rev[w] / (2 * math.pi * cfg.wheel_radius_m[w]) for w in (0, 1)]
+    poses = {}
+    for use in (None, 0, 1):
+        odo = RealOdometry(cfg, max_gap_s=0.1)
+        s = 0.0
+        for k in range(51):
+            cl, cr = round(s * (1 - kappa * b / 2) * counts[0]), round(s * (1 + kappa * b / 2) * counts[1])
+            odo.update(k * 20_000, 1, cl, cr, q, use_wheel=use)
+            s += 0.002
+        poses[use] = odo.pose
+    for use in (0, 1):
+        assert poses[use] == pytest.approx(poses[None], abs=2e-4)
+    assert poses[None][2] == pytest.approx(kappa * 0.1, rel=0.01)
+
+
+def test_use_wheel_must_be_none_zero_or_one(cfg):
+    with pytest.raises(ValueError):
+        RealOdometry(cfg, max_gap_s=0.1).update(0, 1, 0, 0, 0.0, use_wheel=2)
