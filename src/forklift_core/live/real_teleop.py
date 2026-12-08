@@ -977,6 +977,13 @@ class TeleopBridge:
             # below its own speed -- a stand's speed bound above the halved cap would hold the truck at 0 for good
             # (Codex impl review round 2 P1-2)
             return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
+        # user 2026-12-08: in manual teleop (DEGRADE) the person's judgement comes first -- a judged obstacle is shown
+        # (advisory:<why>) but never cuts the operator's cap; the stops above the cap and the MCU's own stops stay
+        if lim < self._cap_axle_mps(direction):
+            self._latch.pop(direction, None)
+            self._obstacle_zero.pop(direction, None)
+            self._permit_last = f"advisory:{why}"
+            return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
         self._latch.pop(direction, None)
         if lim <= 0.0 and not released:
             # an obstacle zero belongs to the input held while it is seen: with the controls let go there is none
