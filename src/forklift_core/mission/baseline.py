@@ -94,7 +94,7 @@ MISSION_KEYS = {
         "frames", "ticks", "events", "corrections", "path_revisions", "stop_events", "frames_overflow",
     ),
     "pocket": (
-        "capture", "history", "planning_pickup", "await_still_frame", "mid_still_done", "zero_since",
+        "capture", "history", "planning_pickup", "await_still_frame", "mid_still_done", "zero_since", "zero_stage",
         "control_stamped", "still_frame_s", "still_frames", "last_reason",
         "frames_read", "frames_bad_time", "frames_without_time", "silenced_frames",
         "first_frame_since",  # a known start's first-frame stand (design 2026-11-19-known-pallet-start 2)
