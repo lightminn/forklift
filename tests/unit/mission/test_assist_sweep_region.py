@@ -54,12 +54,17 @@ def cell_reach(snap, rear, pallet_xy, depth, hull, margin):
     for cell, (lo, hi) in ((U, (face, end)), (V, (-hw, hw)), (X, (bx.min(), bx.max())), (Y, (by.min(), by.max()))):
         reach &= (cell.max(0) > lo + tol) & (cell.min(0) < hi - tol)
         outside |= (cell.max(0) < lo - tol) | (cell.min(0) > hi + tol)
-    # lead 2026-12-08: the cells wholly inside the truck's own outline at the press, before the near face, at most
-    # STRIP_M -- the truck stands there, nothing else can
+    # lead 2026-12-08: the cells sharing area with the truck's own outline at the press (at most one cell past it),
+    # before the near face -- the truck stands there, nothing else can -- but none reaching further than
+    # ASSIST_FACE_SPREAD_M before the face (the cap stays a hard bound)
     lo_ = max(face - MissionCore.ASSIST_FACE_SPREAD_M, -hull.rear_m)
-    strip = np.ones(X.shape[1:], dtype=bool)
-    for cell, (lo, hi) in ((U, (lo_, face)), (V, (-hull.half_width_m, hull.half_width_m))):
-        strip &= (cell.min(0) >= lo - tol) & (cell.max(0) <= hi + tol)
+    hi_ = min(face, hull.front_m)
+    sw = hull.half_width_m
+    su, sv = np.array([lo_, hi_, hi_, lo_]), np.array([-sw, -sw, sw, sw])
+    sx, sy = x + su * c - sv * s, y + su * s + sv * c
+    strip = U.min(0) >= lo_ - tol
+    for cell, (lo, hi) in ((U, (lo_, hi_)), (V, (-sw, sw)), (X, (sx.min(), sx.max())), (Y, (sy.min(), sy.max()))):
+        strip &= (cell.max(0) > lo + tol) & (cell.min(0) < hi - tol)
     return reach | strip, outside & ~strip
 
 
@@ -84,9 +89,10 @@ def test_the_region_frees_exactly_the_cells_reaching_into_the_pallet_length_insi
     assert not (outside & inside).any(), np.argwhere(outside & inside)[:5]
 
 
-def test_the_codex_cell_before_the_near_face_beside_the_hull_is_not_freed():
+def test_the_codex_cell_before_the_near_face_beside_the_hull_is_freed_and_one_cell_out_is_not():
     """Codex item 7 impl r4 P1: the pallet's near face 0.96 m ahead of the rear axle; the cell [0.90, 0.95] m along,
-    [0.35, 0.40] m across (the hull's side at 0.36 m) keeps its stop."""
+    [0.35, 0.40] m across (the hull's side at 0.36 m) kept its stop; the lead's 2026-12-08 decision frees it (the
+    truck stands there), one cell further out keeps it."""
     rear = (0.0, 0.0, 0.0)
 
     class Grid:
@@ -95,8 +101,9 @@ def test_the_codex_cell_before_the_near_face_beside_the_hull_is_not_freed():
     region = MissionCore.assist_sweep_region(rear, (1.26, 0.0), 0.6, HULL, 0.03, 0.05)
     inside = _exempt_inside(Grid(), region)
     i, j = int(round((0.90 + 1.0) / 0.05)), int(round((0.35 + 1.0) / 0.05))
-    assert not inside[i, j] and inside[i + 1, j]  # [0.95, 1.00] straddles the face: freed
-    # (that cell reaches past the hull's side 0.36 m: not wholly inside the truck's outline, so not the strip's either)
+    # lead 2026-12-08: it shares area with the truck's own outline at the press (the hull's side 0.36 m), so it is the
+    # strip's now; one cell further out, [0.40, 0.45] across, is not
+    assert inside[i, j] and inside[i + 1, j] and not inside[i, j + 1]  # [0.95, 1.00] straddles the face: freed
     assert inside[int(round((1.50 + 1.0) / 0.05)), j]  # the pallet's whole length: freed up to its far face 1.56 m
     assert not inside[int(round((1.60 + 1.0) / 0.05)), j]  # past it: not freed
 
@@ -141,3 +148,15 @@ def test_the_hil_rows_before_the_face_and_past_the_hull_front_are_freed_and_no_f
     assert not any(inside[i, 49] for i in range(100, 140))  # y -1.05..-1.00 reaches past 0.15 m before the face
     assert not any(inside[i, 33] for i in range(100, 140))  # y -1.85..-1.80 wholly past the far face
     assert not inside[111, 47] and not inside[128, 47]  # before the face, beside the outline (x 3.55, 4.40): not freed
+
+
+def test_the_hil_b63e83b5_cells_beside_the_outline_are_freed_and_the_cap_still_holds():
+    """HIL 2026-12-08 (ws1 wd_hil_b63e83b5): both stories' reverse first stopped on (112, 47)/(112, 48), x 3.60-3.65,
+    sharing 1.2 cm with the truck's outline at the press (x 3.638); test 1 later stood on row j=49, 0.14-0.19 m before
+    the face. Lead: free the cells touching the outline (at most one cell past it); keep the 0.15 m cap."""
+    rear = (4.000116093672607, -0.23190047760811333, -1.5726057422374267)
+    pallet = (3.997735065592377 - 0.0, -1.491957538112531)  # the region's band centre there (depth 0.6)
+    inside = _exempt_inside(Snap(), MissionCore.assist_sweep_region(rear, pallet, 0.6, HULL, 0.03, 0.05))
+    assert inside[112, 47] and inside[112, 48] and inside[127, 47]
+    assert not inside[111, 47] and not inside[128, 47]
+    assert not any(inside[i, 49] for i in range(100, 140))  # y -1.05..-1.00 reaches past 0.15 m before the face

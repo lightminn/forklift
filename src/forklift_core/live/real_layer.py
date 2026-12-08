@@ -111,10 +111,10 @@ EXEMPT_TOUCH = 1.0  # a sixth region field: the cells sharing area with the rect
 def _exempt_inside(snapshot, region):
     """The cells wholly inside the rectangle (all four corners in); with a sixth field ``EXEMPT_TOUCH`` (the assisted
     withdraw's band, item 7, real truck only) the cells sharing area with it instead -- and with five more (its strip
-    before the pallet's near face inside the truck's own outline) those cells or the ones wholly inside the strip."""
+    before the pallet's near face, the truck's own outline at the press) those cells or the strip's (``_exempt_strip``)."""
     if len(region) in (6, 11) and float(region[5]) == EXEMPT_TOUCH:
         band_ = _exempt_touching(snapshot, region[:5])
-        return band_ | _exempt_inside(snapshot, region[6:11]) if len(region) == 11 else band_
+        return band_ | _exempt_strip(snapshot, region[6:11]) if len(region) == 11 else band_
     cx, cy, length, width, yaw = region
     res = snapshot.resolution_m
     nx, ny = snapshot.state.shape
@@ -146,6 +146,21 @@ def _exempt_touching(snapshot, region):
     ry = length / 2.0 * abs(s) + width / 2.0 * abs(c)
     return ((np.abs(u) < length / 2.0 + reach - eps) & (np.abs(v) < width / 2.0 + reach - eps)
             & (np.abs(xs)[:, None] < rx + h - eps) & (np.abs(ys)[None, :] < ry + h - eps))
+
+
+def _exempt_strip(snapshot, region):
+    """The strip before the near face (lead 2026-12-08): the cells sharing area with the truck's own outline there --
+    at most one cell past its sides and front -- but none reaching behind its rear end, the face spread's cap (a hard
+    bound: the rectangle's length runs forward along ``yaw``)."""
+    cx, cy, length, width, yaw = (float(v) for v in region)
+    res = float(snapshot.resolution_m)
+    nx, ny = snapshot.state.shape
+    c, s = math.cos(yaw), math.sin(yaw)
+    xs = snapshot.origin_x_m + (np.arange(nx) + 0.5) * res - cx
+    ys = snapshot.origin_y_m + (np.arange(ny) + 0.5) * res - cy
+    u = xs[:, None] * c + ys[None, :] * s
+    reach = res / 2.0 * (abs(c) + abs(s))
+    return _exempt_touching(snapshot, region) & (u - reach >= -length / 2.0 - 1e-9)
 
 
 def exempt_changed(snapshot, region) -> tuple:
