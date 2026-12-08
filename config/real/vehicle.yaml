@@ -60,10 +60,11 @@ wheel_feedforward:
 
 wheel_duty_sign:
   # The wheels' duty sign (L, R): the firmware's and the teleop polarity check's one source. 2026-12-08 on the truck
-  # (user, by eye): a positive duty turned the L wheel backwards against R, so L is -1; R as wired.
-  left: -1
-  right: 1
-  provenance: {source: user_observed_2026_12_08_truck_l_reversed, measured: true, until: S2}
+  # (user, by eye): with (+1, +1) the two rear wheels turned against each other; with (-1, +1) both turned but the
+  # truck drove backwards on a forward command, so R is the reversed one: (+1, -1).
+  left: 1
+  right: -1
+  provenance: {source: user_observed_2026_12_08_truck_r_reversed, measured: true, until: S2}
 
 encoder_jump_limit:
   # The firmware's wheel-encoder bounds (rad/s at the wheel), the larger side for both wheels: a tick's MT step
