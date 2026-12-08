@@ -231,6 +231,22 @@ def test_the_board_takes_the_wheel_duty_signs_from_the_header():
     assert "c.duty_sign[DRIVE_CH_R] = FW_WHEEL_DUTY_SIGN_R;" in src
 
 
+def test_header_carries_the_wheel_count_signs():
+    cfg = real_vehicle_from_mapping(mapping(wheel_count_sign={"left": {"value": -1, "provenance": PROV},
+                                                              "right": {"value": 1, "provenance": PROV}}), CHASSIS)
+    text = gen.render_header(cfg)
+    assert define(text, "FW_WHEEL_COUNT_SIGN_L") == "(-1)"
+    assert define(text, "FW_WHEEL_COUNT_SIGN_R") == "1"
+    assert define(gen.render_header(real_vehicle_from_mapping(mapping(), CHASSIS)), "FW_WHEEL_COUNT_SIGN_L") == "1"
+
+
+def test_the_board_and_the_hil_model_take_the_count_signs_from_the_header():
+    for rel in ("firmware/boards/weact_h743/src/board_config.c", "firmware/tools/mcu_model.c"):
+        src = (REPO / rel).read_text()
+        for side in "LR":
+            assert f".sign = FW_WHEEL_COUNT_SIGN_{side}}}" in src, (rel, side)
+
+
 def test_header_carries_the_wheel_feedforward():
     cfg = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": 0.06, "start_duty": 0.06,
                                                                       "provenance": PROV}), CHASSIS)

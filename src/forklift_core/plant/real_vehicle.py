@@ -35,8 +35,9 @@ CURVATURE_EDGE_TOL = 1e-9  # numerical noise at the reachable edge is normalised
 FLOAT32_EDGE_ULPS = 2  # float32 steps at each end -- an edge angle sent or read as an mcu-link f32
 _TOP = {"schema", "chassis_model", "wheel_counts", "wheel_radius", "steering_map", "wheel_rate_limit",
         "steering_control", "teleop_speed_limit", "encoder_jump_limit"}
-_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign", "wheel_feedforward"}  # lift: absent or null is the
-# provisional section (lift multi-turn plan 2.7); wheel_duty_sign: absent is (+1, +1) (teleop degraded parts plan 2.2);
+_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign", "wheel_count_sign", "wheel_feedforward"}  # lift: absent or
+# null is the provisional section (lift multi-turn plan 2.7); wheel_duty_sign: absent is (+1, +1) (teleop degraded parts
+# plan 2.2); wheel_count_sign: absent is (+1, +1), the board's old fixed encoder sign (lead 2026-12-09);
 # wheel_feedforward: absent is the old derived kff, 1 / (wheel_rate_limit x KFF_HEADROOM) (lead 2026-12-07)
 KFF_HEADROOM = 1.25  # the old derivation's margin: what an absent wheel_feedforward still means
 KFF_MAX = 1.0  # duty per wheel rad/s: a full duty at 1 rad/s is far past any wheel this truck has
@@ -197,6 +198,11 @@ class RealVehicleConfig:
     # the open-loop duty that still starts the wheels (wheel_feedforward.start_duty, lead 2026-12-07): DEGRADE's creep
     # never asks less; host only, not in the calibration id (the board does not read it). 0: none given
     wheel_start_duty: float = 0.0
+    # the wheel encoders' count sign (L, R), the board's wheel_enc sign: a raw MT count times it is the vehicle's count
+    # (+ forward). Every host reader sees the counts after it (STATE carries the board's signed count), so the host
+    # polarity check compares the duty in the vehicle's direction (x wheel_duty_sign) with a count in the same one. In
+    # the calibration id only when it is not (+1, +1), as wheel_duty_sign (lead 2026-12-09: L counted forward negative)
+    wheel_count_sign: tuple[int, int] = (1, 1)
 
     @property
     def wheel_kff_duty_per_rad_s(self) -> float:
@@ -249,6 +255,7 @@ class RealVehicleConfig:
                          "curvatures_inv_m": list(self.steering.curvatures_inv_m)},
             "lift": self.lift.section,
             **({} if self.wheel_duty_sign == (1, 1) else {"wheel_duty_sign": list(self.wheel_duty_sign)}),
+            **({} if self.wheel_count_sign == (1, 1) else {"wheel_count_sign": list(self.wheel_count_sign)}),
             **({"wheel_kff_duty_per_rad_s": self.wheel_kff} if self._kff_in_id() else {}),
         }
 
@@ -355,6 +362,20 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
                 raise ValueError(f"wheel_duty_sign.{side} must be 1 or -1")
         duty_sign = (int(ds["left"]), int(ds["right"]))
         prov["wheel_duty_sign"] = _provenance(ds, "wheel_duty_sign")
+    count_sign = (1, 1)
+    if "wheel_count_sign" in data:
+        cs = data["wheel_count_sign"]  # per side with its own provenance: one side may be seen and the other not
+        if not isinstance(cs, dict) or set(cs) != {"left", "right"}:
+            raise ValueError("wheel_count_sign must hold left and right")
+        signs = []
+        for side in ("left", "right"):
+            e = cs[side]
+            if not isinstance(e, dict) or set(e) != {"value", "provenance"} or isinstance(e["value"], bool) \
+                    or e["value"] not in (1, -1):
+                raise ValueError(f"wheel_count_sign.{side} must hold value (1 or -1) and provenance")
+            signs.append(int(e["value"]))
+            prov[f"wheel_count_sign.{side}"] = _provenance(e, f"wheel_count_sign.{side}")
+        count_sign = (signs[0], signs[1])
     kff, start_duty = None, 0.0
     if "wheel_feedforward" in data:
         ff = data["wheel_feedforward"]
@@ -370,12 +391,12 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
                 raise ValueError("wheel_feedforward.start_duty must be below 1")
         prov["wheel_feedforward"] = _provenance(ff, "wheel_feedforward")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
-                                jump, lift, duty_sign, kff, start_duty)
+                                jump, lift, duty_sign, kff, start_duty, count_sign)
     if partial.enc_gap_max_us < 2000:
         raise ValueError("encoder_jump_limit.rad_s: the read-gap limit it gives is under 2 ms")
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
                              _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign, kff,
-                             start_duty)
+                             start_duty, count_sign)
 
 
 def chassis_path_from(path: str | Path, data) -> Path:

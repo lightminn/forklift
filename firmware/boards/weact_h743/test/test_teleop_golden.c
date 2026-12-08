@@ -18,7 +18,10 @@
    frame CRC, and those where the steering moves in the steering fields the larger gain changes.
    Re-recorded 2026-12-08 for the battery tail (docs/plans/2026-12-08-battery-voltage.md 1): all 959 STATE output
    frames grow from 109 to 111 payload bytes by battery_adc 0x0000 (the model has no PC5 input) and a new CRC;
-   every earlier byte, every input and every reply frame is identical. */
+   every earlier byte, every input and every reply frame is identical.
+   Re-recorded 2026-12-09 for wheel_count_sign (-1, +1) (lead: L counted forward negative): 959 output frames differ,
+   every one only in the 4-byte vehicle_calibration and the frame CRC -- the shared vehicle model wires the raw counts
+   by the same sign, so every count, speed and verdict is byte-identical. */
 #include <stdlib.h>
 #include <string.h>
 
