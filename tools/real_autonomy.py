@@ -41,6 +41,7 @@ from forklift_core.live.real_run import map_occupancy, mission_geometry  # noqa:
 from forklift_core.live.real_loop import mission_counts  # noqa: E402 -- the end record's F1/validation counts
 
 EXIT_FAILED = 1
+SLAM_LAUNCH = "launch"  # --slam-bridge launch (or omitted): the operating run starts its own bridge
 
 
 def _sha(path: Path) -> str:
@@ -256,7 +257,7 @@ def real_run_refused(args) -> list:
         out.append("real_needs_device")
     elif _is_pty(args.device):
         out.append("real_device_is_pty")
-    for name in ("scan_socket", "slam_bridge", "site_record", "bundle_root", "out_dir"):
+    for name in ("scan_socket", "site_record", "bundle_root", "out_dir"):  # --slam-bridge omitted: launched
         if getattr(args, name) is None:
             out.append(f"real_needs_{name}")
     if args.duration_s is not None and not 0 < float(args.duration_s) <= 3600:
@@ -375,7 +376,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
             return 2
         end = {"t": "end", "reason": None, "opened": []}
         held = SimpleNamespace(run_id=run_id, tr=None, fd_closed=False, server=None, run=None, sources=None,
-                               scan_path=None, scan_receiver=None, prep=None, trace=None, owner_hold=None,
+                               slam_launch=None, slam_socket=None, scan_path=None, scan_receiver=None, prep=None, trace=None, owner_hold=None,
                                owner_face=None, duration=None, body_code=None, final=None)
         code = EXIT_FAILED
         try:
@@ -508,6 +509,93 @@ def _screen_lines(lines) -> None:
         except OSError:
             return
 
+
+def _launches(args) -> bool:
+    """--slam-bridge omitted or ``launch``: the run starts its own operating bridge (slam launch hook 1.1)."""
+    return getattr(args, "slam_bridge", None) in (None, SLAM_LAUNCH)
+
+
+def _slam_bridge(args, prep, held, end, record, stop, deadline) -> int | None:
+    """Step 3c: ``held.slam_socket`` -- the launched bridge's (``held.slam_launch``, closed by the cleanup) or the given
+    one (a warning row and screen line) -- or the exit code of a refused launch, which opens nothing."""
+    from forklift_core.live import real_slam_launch as rsl
+
+    held.slam_launch = None
+    if not _launches(args):
+        held.slam_socket = str(args.slam_bridge)
+        record.put({"t": "warning", "kind": "slam_bridge_given", "socket": held.slam_socket})
+        _screen_lines([f"slam_bridge_given: the run attaches to {held.slam_socket} (a bridge started by hand)"])
+        return None
+    try:
+        held.slam_launch = rsl.start(prep, out_dir=Path(args.out_dir), timeout_s=max(0.001, _remaining(deadline)),
+                                     stop=stop)
+    except rsl.LaunchRefused as err:
+        end["reason"] = f"refused:{[err.reason]}"
+        end["refused"] = [err.reason]
+        end["slam_launch"] = {"reason": err.reason, "detail": err.detail}
+        _screen_lines([f"{err.reason}: the SLAM bridge did not start" + (f" ({err.detail})" if err.detail else "")])
+        return 2
+    held.slam_socket = held.slam_launch.socket
+    record.put({"t": "slam_launch", "socket": held.slam_socket, "warnings": list(held.slam_launch.warnings),
+                "record": str(getattr(held.slam_launch, "record", ""))})
+    _screen_lines([f"slam_launch_warning: {w}" for w in held.slam_launch.warnings])
+    return None
+
+
+def _site_values(src, *, row=None, hashes=None) -> dict:
+    """The values the current-site check compares: the four paths (resolved) and the registration, from the run
+    (``src`` its RunPaths, with its prepared row and hashes) or from the pointer (``src`` the pointer dict)."""
+    from forklift_core.live import site_pointer as sp
+
+    get = (lambda k: src.get(k)) if isinstance(src, dict) else (lambda k: getattr(src, k, None))
+    out = {k: (os.path.realpath(get(k)) if get(k) is not None else None) for k in sp.PATH_FIELDS}
+    if isinstance(src, dict):
+        out.update({k: src.get(k) for k in ("registration_id", "map_id", "s10a_sha256", "site_record_sha256")})
+    else:
+        out.update(registration_id=(row or {}).get("registration_id"), map_id=(row or {}).get("map_id"),
+                   s10a_sha256=(hashes or {}).get("s10a"), site_record_sha256=(hashes or {}).get("site_record"))
+    return out
+
+
+def _current_site(prep, end, stop=None, deadline=None) -> int | None:
+    """Step 3c's check (``site_pointer.current_site_refusal``): None when the prepared registration is the current
+    one, else exit 2 with the reasons, and the end row's ``current_site`` naming the run's values beside the
+    pointer's -- what has to match (lead 2026-12-08: the reason and the value to match shown). The registry's lock is
+    waited on only to the start deadline and not past a signal (Codex impl round 1 P2-1)."""
+    from forklift_core.live import site_pointer as sp
+
+    site = getattr(prep, "site", None)
+    row = getattr(site, "row", None) or {}
+    hashes = getattr(prep, "hashes", None) or {}
+    stale = sp.current_site_refusal(prep.paths, row=row, s10a_sha256=hashes.get("s10a"),
+                                    site_record_sha256=hashes.get("site_record"),
+                                    wait_s=max(0.001, _remaining(deadline)), stop=stop)
+    if not stale:
+        return None
+    if stop is not None and stop.is_set() or stale == [f"{sp.STALE}:stopped"]:
+        end["reason"] = "signal"
+        return EXIT_FAILED
+    run = _site_values(prep.paths, row=row, hashes=hashes)
+    try:
+        ptr = _site_values(sp.read_pointer(prep.paths.bundle_root))
+    except (ValueError, OSError, TypeError) as err:
+        ptr = {"error": str(err)}
+    end["reason"] = f"refused:{list(stale)}"
+    end["refused"] = list(stale)
+    end["current_site"] = {"run": run, "pointer": ptr}
+    lines = []
+    for why in stale:
+        key = why.split(":")[-1]
+        if key in run:
+            lines.append(f"{why}: this run {run.get(key)} / current site {ptr.get(key, ptr.get('error'))}")
+        elif key == "registry_busy":
+            lines.append(f"{why}: a registration holds the registry until the start deadline; start again once it ends")
+        else:
+            lines.append(f"{why}: register again or give the current site's files ({sp.POINTER} under the bundle root)")
+    _screen_lines(lines)
+    return 2
+
+
 def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory, owner_factory) -> int:
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))  # console.live, as tools/teleop_bridge.py
@@ -547,7 +635,10 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            "duration_s": None if args.duration_s is None
                                                            else float(args.duration_s),
                                                            "transport_mode": resolved_mode(args),
-                                                           "console_lan": bool(args.console_lan)}))
+                                                           "console_lan": bool(args.console_lan),
+                                                           "slam_bridge": "launch" if _launches(args)
+                                                           else "given",
+                                                           "blas": {k: v for k, v in os.environ.items() if k.endswith("_NUM_THREADS")}}))
     _screen_lines(rr.run_warning_lines(prep))  # a warned survey map: one screen line each, the head row keeps figures
     # refusal bundle 2 (plan 2.2 path 2): the nominal-value warnings, one screen line each, before the board opens
     _screen_lines(rr.precondition_warning_lines(prep))
@@ -567,6 +658,18 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         return 2
     if stop is not None and stop.is_set():  # a signal during the claim: the board is never opened (round 2 P2)
         end["reason"] = "signal"
+        return EXIT_FAILED
+    # step 3c (2026-12-08 slam launch hook): the operating SLAM bridge, this run's own unless a socket is given, then
+    # the current site checked right before the board (launcher plan 1.2: the window from the check to the board is
+    # the shortest it can be); either refusal opens nothing
+    code = _slam_bridge(args, prep, held, end, record, stop, deadline)
+    if code is not None:
+        return code
+    code = _current_site(prep, end, stop, deadline)
+    if code is not None:
+        return code
+    if stop is not None and stop.is_set() or _remaining(deadline) <= 0:
+        end["reason"] = "signal" if stop is not None and stop.is_set() else "real_startup_slow:slam_launch"
         return EXIT_FAILED
     # step 4: the board, its lock taken on the opened fd, its identity read from that fd
     code = _open_board(factory, args.device, rlt, held, end)
@@ -609,7 +712,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         return 2
     try:
         owner = None if held.owner_hold is None else held.owner_hold.owner
-        held.sources = sources = rr.make_real_sources(prep, host, tr, scan_sock=sock, slam_socket=args.slam_bridge,
+        held.sources = sources = rr.make_real_sources(prep, host, tr, scan_sock=sock, slam_socket=held.slam_socket,
                                                       imu_device=held.owner_face,
                                                       connect_timeout_s=max(0.001, _remaining(deadline)),
                                                       owner=owner,
@@ -887,7 +990,10 @@ def _real_cleanup(held, record, end) -> bool:
     finally:
         if held.tr is not None:  # the teleop handoff checks this on the run's own end (Codex PR-c2 impl round 3 P1-3)
             end["claim_released"] = bool(held.fd_closed) and not getattr(held, "release_timeout", False)
-        left = _remove_scan_path(held)  # while the socket is still held: no receiver can take the name over first
+        try:
+            left = _remove_scan_path(held)  # while the socket is still held: no receiver can take the name over first
+        except Exception as err:  # noqa: BLE001 -- recorded; the sources and the bridge still close (Codex r1 P2-2)
+            left = f"{type(err).__name__}:{err}"
         if left is not None:
             end["scan_socket_left"] = {"path": held.scan_path, "why": left}
         try:
@@ -905,6 +1011,7 @@ def _real_cleanup(held, record, end) -> bool:
                 if held.prep is not None and held.prep.jobs is not None:
                     held.prep.jobs.close()
         finally:
+            _close_slam_launch(held, end)  # after the sources: their SLAM client closed, the bridge ends by itself
             try:
                 _close_camera(held, end)  # after the sources: the IMU face is detached by their closer first
             finally:
@@ -930,6 +1037,20 @@ def _real_cleanup(held, record, end) -> bool:
                     _write({"run": True, "end": end, "record_complete": ok, "final": getattr(held, "final", None),
                             "server_stopped": stopped}, None)
     return ok
+
+
+def _close_slam_launch(held, end) -> None:
+    """The launched bridge closed (``real_slam_launch.close``: never raises, bounded by its 40 s budget) once the
+    device is released and the sources closed; its result in the end row. Every path after a launch reaches it."""
+    launch = getattr(held, "slam_launch", None)
+    if launch is None:
+        return
+    from forklift_core.live import real_slam_launch as rsl
+
+    try:
+        end["slam_launch_close"] = rsl.close(launch)
+    except Exception as err:  # noqa: BLE001 -- close never raises; anything else is recorded, the cleanup goes on
+        end["slam_launch_close"] = {"ok": False, "reason": f"close_raised:{type(err).__name__}:{err}"}
 
 
 def _publish_final(held) -> None:
@@ -1537,12 +1658,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--precheck", action="store_true",
                     help="--run --client real: judge the preconditions on the board's first STATE, write nothing, exit")
     ap.add_argument("--scan-socket", default=None, help="--client real: the scan container's datagram socket path")
-    ap.add_argument("--slam-bridge", default=None, help="--client real: the real-mode SLAM bridge's Unix socket")
+    ap.add_argument("--slam-bridge", default=None,
+                    help="--client real: omitted or 'launch' starts this run's own operating SLAM bridge; a path "
+                         "attaches to a bridge started by hand (tools/real_slam_bridge.py)")
     ap.add_argument("--record-recognition", action="store_true",
                     help="--run --client real only: keep every recognition observation's input (the window's depth "
-                         "frames, stand pose, correction, range, decision values) and result in <out-dir>/recognition/ "
-                         "for an offline replay of the real gates (lead 2026-12-08). A writer thread; stops by itself "
-                         "below 5 GB free on that disk with one warning row, the run goes on")
+                         "frames, stand pose, correction, range, decision values) and a result summary in "
+                         "<out-dir>/recognition/ for an offline replay of the real gates (lead 2026-12-08). A writer "
+                         "thread; stops by itself below 5 GB free on that disk (recognition/events.jsonl), the run "
+                         "goes on")
     ap.add_argument("--imu-device", choices=("d435i", "none"), default=None,
                     help="--run --client real only: the operating IMU from the D435i owner (5b-2b); C7 qualifies it. "
                          "The owner also holds the recognition feed's ring, so the operating run takes d435i when the "

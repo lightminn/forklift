@@ -319,9 +319,10 @@ def test_the_operating_run_refuses_missing_arguments_a_pty_and_an_existing_folde
 
     assert tool.main(["--run", "--client", "real"]) == 2
     rec = json.loads(capsys.readouterr().out)
-    for why in ("real_needs_device", "real_needs_scan_socket", "real_needs_slam_bridge", "real_needs_site_record",
+    for why in ("real_needs_device", "real_needs_scan_socket", "real_needs_site_record",
                 "real_needs_bundle_root", "real_needs_out_dir"):
         assert why in rec["refused"]
+    assert "real_needs_slam_bridge" not in rec["refused"]  # 2026-12-08 slam launch hook: omitted launches one
     assert "duration_s" not in rec["refused"]  # PR-c2 C10: omitted is the computed session duration
     for bad in ("0", "3601"):
         assert tool.main(["--run", "--client", "real", "--duration-s", bad]) == 2
