@@ -1724,3 +1724,16 @@ def test_no_lowering_while_the_drive_is_held_or_the_wheels_settle():
     r.run(10, teleop=lifting(-1, released=False))  # under a second after the wheels stopped
     assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
     assert r.bridge.lift_view()["lower"]["why"] in ("wheels_settling", "drive_input")
+
+
+def test_the_lowering_frames_left_at_the_release_never_reach_the_board():
+    r = lower_rig()
+    for _ in range(4):
+        r.cycle(teleop=lifting(-1, released=False), transmit=False)  # lowering frames pile up unwritten
+    queued = list(r.bridge._lower_frames)  # noqa: SLF001
+    assert queued
+    r.cycle(teleop=lifting(0, released=True), transmit=False)
+    assert not r.bridge._lower_frames  # noqa: SLF001
+    n = len(r.mcu.lowers)
+    r.run(3, teleop=lifting(0, released=True))
+    assert not any(r.mcu.lowers[n:])

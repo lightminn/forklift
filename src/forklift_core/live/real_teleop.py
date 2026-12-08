@@ -746,6 +746,7 @@ class TeleopBridge:
         # bridge from the link's opening); None: this session never lowers
         self.lift_lower_calibration = lift_lower_calibration
         self.lift_lower_board = False
+        self._lower_frames: list = []  # the lowering DRIVEs queued in this press: dropped when it ends
         self._lower_why: str | None = "unsupported"
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
@@ -1878,6 +1879,13 @@ class TeleopBridge:
             # L2a-2: L1 held on a cut multi-turn lift -- the board lowers open loop while each DRIVE asks (3 s per press
             # at most, stopped on the bottom current or a standing count); the wheels stay at 0
             step = LiftStep(0.0, "lower", True, False, step.ended)
+        elif self._lower_frames:
+            # the press ended (released or no longer allowed): its lowering frames still queued or being written never
+            # reach the board after it, as a jog's do not
+            frames = tuple(self._lower_frames)
+            self.host.drop_frames(("DRIVE",), "lift_stop", keep_arming_zero=True, only=frames)
+            self.host.void_inflight_drive(int(now_ns), "lift_stop", only=frames)
+            self._lower_frames = []
         if step.ended and self.lift_jog.jog_frames:
             frames = tuple(self.lift_jog.jog_frames)
             self.host.drop_frames(("DRIVE",), "lift_stop", keep_arming_zero=True, only=frames)
@@ -1984,6 +1992,9 @@ class TeleopBridge:
         if self.lift_jog is not None:
             if lift is not None:
                 self.lift_jog.frame_queued(self.host.last_queued, self.host.last_queued_seq, lift)
+                if lift.mode == "lower":
+                    self._lower_frames.append(self.host.last_queued)
+                    del self._lower_frames[:-32]
             if speed != 0.0:
                 self.lift_jog.wheels_made(self.host.last_queued_seq)
         st = self.host.state
