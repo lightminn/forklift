@@ -1,24 +1,32 @@
 """The steering's straight-ahead angle, rolling backlash and curvature table from the D435i yaw rate (steering plan
 2026-12-09 section 3, lead-approved).
 
-Inputs are the teleop bridge record (``state`` rows: ``host_ns``, ``steering_rad`` = the KTH mechanism angle q,
-``wheel_count_left``) and an ``imu_record/1`` file (``imu`` rows) taken at the same time on the same Jetson, so both
-carry the host monotonic clock. The IMU's own ``host_ns`` is the callback time (a few ms of USB delay); every value
-here is a mean over seconds, so it needs no device-clock fit.
+Inputs are the teleop console record (``state`` rows: ``host_ns``, ``steering_rad`` = the KTH mechanism angle q,
+``wheel_count_left``, ``boot_id``) and an ``imu_record/1`` file (``imu`` rows) taken at the same time on the same
+Jetson, so both carry the host monotonic clock (their headers' ``host_boot_id`` must match). The IMU's own ``host_ns``
+is the callback time (a few ms of USB delay); every value here is a mean over seconds, so it needs no device-clock
+fit. A record copied while it is written may end in a cut line: that last line alone is dropped.
 
-- Still windows (wheels and steering standing at least ``STILL_MIN_S``): the gyro bias at each (interpolated between
-  them over time) and the body-up axis from gravity (``imu_mount.up_from_gravity``).
-- Steady segments (the left wheel rolling, q within ``Q_BAND_RAD`` for at least ``SEG_MIN_S``): the yaw change
-  ``dpsi`` (bias-free gyro on the up axis) and the left wheel's distance ``ds_L``; the curvature about the rear axle's
-  middle is ``dpsi / (ds_L + track * dpsi / 2)`` (left turn +; the left wheel is the inner one then).
+- Still windows (wheels and steering standing at least ``STILL_MIN_S``, no STATE gap over ``STILL_GAP_S``, the IMU
+  covering it): the gyro bias at each (linear between them) and the body-up axis from gravity
+  (``imu_mount.up_from_gravity``).
+- Steady segments (the left wheel rolling forward, q within ``Q_BAND_RAD``, no STATE gap over ``SEG_GAP_S``, at
+  least ``SEG_MIN_S``): the yaw change ``dpsi`` (bias-free gyro on the up axis) and the left wheel's distance
+  ``ds_L``; the curvature about the rear axle's middle is ``dpsi / (ds_L + track * dpsi / 2)`` (left turn +; the left
+  wheel is the inner one then). A segment is used only with the gyro covering it without a gap over ``SEG_GAP_S`` and
+  a still window on both sides within ``BIAS_REACH_S`` (no bias held flat past the last window); others are listed
+  as skipped with the reason, never dropped silently.
 - Each segment's approach: whether the steering came to it from a larger q ("above") or a smaller one ("below").
   The backlash puts the wheels behind the KTH, so the two approaches give two curves.
-- q0: per approach, the q where the curvature crosses 0 (linear between the nearest points either side, no slope
-  assumed); their mean is q0 and their difference the rolling backlash ``b_roll``.
-- The proposed ``steering_map`` table: the measured points (each angle's two approaches averaged, the straight
-  cluster replaced by (q0, 0)) inside the file's end points, which stay where they are (they make the firmware limits
-  and the calibration id); the ends' curvature continues the last measured slope and is made symmetric (the smaller
-  of the two). Nothing is written: the operator copies it after reading the report.
+- q0: per approach, the repeats at one angle are averaged first (clusters of ``CLUSTER_RAD``), then the q where the
+  curvature crosses 0 is read linearly between the nearest clusters either side. q0 is proposed only when both
+  approaches give one; their difference is the rolling backlash ``b_roll``.
+- The proposed ``steering_map`` table: the measured angles (both approaches averaged, the straight cluster replaced
+  by (q0, 0)) inside the file's end points, which stay where they are (they make the firmware limits and the
+  calibration id); the ends' curvature continues the last measured slope and is made symmetric (the smaller of the
+  two). Nothing is written: the operator copies it after reading the report.
+- ``drives``: each continuous forward roll from standing to standing with its left-wheel distance, for the tape check
+  (3 m straight) -- the tape over that distance is the ``distance_scale``.
 
 Only the left wheel is read (the right MT reads wrongly since 2026-12-08).
 """
@@ -35,13 +43,16 @@ from forklift_core.sensors.imu_mount import up_from_gravity
 
 STILL_MIN_S = 10.0  # a still window: no left count and q within STILL_Q_RAD for this long
 STILL_Q_RAD = 0.003
-Q_BAND_RAD = 0.005  # a steady segment's q stays this close to its mean
+STILL_GAP_S = 0.5  # STATE rows (100 Hz) or IMU samples further apart than this break a still window
+Q_BAND_RAD = 0.005  # a steady segment's q stays this close to its first
 SEG_MIN_S = 3.0
+SEG_GAP_S = 0.1  # STATE rows or gyro samples further apart than this break / refuse a segment
+BIAS_REACH_S = 120.0  # a segment needs a still window ending and one starting this close before and after it
 V_MIN_MPS = 0.05  # the left wheel at least this fast (over SPEED_WINDOW_S) counts as rolling
 SPEED_WINDOW_S = 0.2
-APPROACH_RAD = 0.02  # the approach is read from the last q at least this far from the segment's
+APPROACH_RAD = 0.02  # the approach is read from the last q at least this far (1.1 deg) from the segment's
 APPROACH_LOOKBACK_S = 60.0  # longer than the 20 s standstill before each run
-CLUSTER_RAD = 0.03  # segments whose q are this close form one table point
+CLUSTER_RAD = 0.03  # segments whose q are this close are one angle
 STRAIGHT_RAD = 0.06  # the cluster round q = 0 is the straight one, replaced by (q0, 0)
 
 
@@ -51,6 +62,7 @@ class StateSeries:
     q: np.ndarray
     count_l: np.ndarray
     boot: np.ndarray
+    host_boot: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,43 +71,64 @@ class ImuSeries:
     gyro: np.ndarray  # N x 3 rad/s, SDK axes
     accel_t_ns: np.ndarray
     accel: np.ndarray  # M x 3 m/s^2
+    host_boot: str | None = None
+
+
+def _rows(path):
+    """The record's rows; a cut last line (a copy taken while the file grows) is dropped, a bad line before it is not."""
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.readlines()
+    for k, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError:
+            if k == len(lines) - 1 and not line.endswith("\n"):
+                return
+            raise ValueError(f"{path}: line {k + 1} is not JSON") from None
 
 
 def load_state(path) -> StateSeries:
-    t, q, c, b = [], [], [], []
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            if '"t": "state"' not in line:
-                continue
-            r = json.loads(line)
-            if r.get("t") != "state" or r.get("steering_rad") is None:
-                continue
-            qv = float(r["steering_rad"])
-            if not math.isfinite(qv):
-                continue
-            t.append(int(r["host_ns"]))
-            q.append(qv)
-            c.append(int(r["wheel_count_left"]))
-            b.append(int(r["boot_id"]))
+    t, q, c, b, host_boot = [], [], [], [], None
+    for r in _rows(path):
+        if r.get("t") == "header":
+            host_boot = host_boot or r.get("host_boot_id")
+        if r.get("t") != "state" or r.get("steering_rad") is None:
+            continue
+        qv = float(r["steering_rad"])
+        if not math.isfinite(qv):
+            continue
+        t.append(int(r["host_ns"]))
+        q.append(qv)
+        c.append(int(r["wheel_count_left"]))
+        b.append(int(r["boot_id"]))
     if len(t) < 2:
         raise ValueError(f"{path}: fewer than two state rows with a steering angle")
     o = np.argsort(np.asarray(t), kind="stable")
-    return StateSeries(*(np.asarray(x)[o] for x in (t, q, c, b)))
+    return StateSeries(*(np.asarray(x)[o] for x in (t, q, c, b)), host_boot=host_boot)
 
 
 def load_imu(path) -> ImuSeries:
-    g, a = [], []
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            if '"t": "imu"' not in line:
-                continue
-            r = json.loads(line)
-            row = (int(r["host_ns"]), float(r["x"]), float(r["y"]), float(r["z"]))
-            (g if r.get("s") == "g" else a if r.get("s") == "a" else []).append(row)
+    g, a, host_boot = [], [], None
+    for r in _rows(path):
+        if r.get("t") == "header":
+            host_boot = host_boot or r.get("host_boot_id")
+        if r.get("t") != "imu" or r.get("s") not in ("g", "a"):
+            continue
+        (g if r["s"] == "g" else a).append((int(r["host_ns"]), float(r["x"]), float(r["y"]), float(r["z"])))
     if len(g) < 2 or len(a) < 2:
         raise ValueError(f"{path}: needs gyro and accel samples ({len(g)}, {len(a)})")
     g, a = np.asarray(sorted(g)), np.asarray(sorted(a))
-    return ImuSeries(g[:, 0].astype(np.int64), g[:, 1:], a[:, 0].astype(np.int64), a[:, 1:])
+    return ImuSeries(g[:, 0].astype(np.int64), g[:, 1:], a[:, 0].astype(np.int64), a[:, 1:], host_boot=host_boot)
+
+
+def check_together(st: StateSeries, imu: ImuSeries) -> None:
+    """The two records share one host clock: the same host boot (when both name it) and overlapping times."""
+    if st.host_boot and imu.host_boot and st.host_boot != imu.host_boot:
+        raise ValueError(f"different host boots ({st.host_boot} / {imu.host_boot}): not one clock")
+    if imu.gyro_t_ns[-1] < st.t_ns[0] or imu.gyro_t_ns[0] > st.t_ns[-1]:
+        raise ValueError("the IMU record does not overlap the console record in time")
 
 
 def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -113,17 +146,18 @@ def left_speed(st: StateSeries, metres_per_count: float) -> np.ndarray:
 
 
 def still_windows(st: StateSeries, v: np.ndarray) -> list[tuple[int, int]]:
-    """Host-ns spans where the left count and q stand for at least STILL_MIN_S."""
+    """Host-ns spans where the left count and q stand for at least STILL_MIN_S without a STATE gap."""
     out = []
     for a, b in _runs(np.abs(v) == 0.0):
         i = a
-        while i < b:  # split where q drifts: a steering move inside a standstill is not still
-            j = i
-            while j < b and abs(st.q[j] - st.q[i]) <= STILL_Q_RAD and st.count_l[j] == st.count_l[i]:
+        while i < b:
+            j = i + 1
+            while (j < b and abs(st.q[j] - st.q[i]) <= STILL_Q_RAD and st.count_l[j] == st.count_l[i]
+                   and st.boot[j] == st.boot[i] and st.t_ns[j] - st.t_ns[j - 1] <= STILL_GAP_S * 1e9):
                 j += 1
             if (st.t_ns[j - 1] - st.t_ns[i]) / 1e9 >= STILL_MIN_S:
                 out.append((int(st.t_ns[i]), int(st.t_ns[j - 1])))
-            i = max(j, i + 1)
+            i = j
     return out
 
 
@@ -131,43 +165,66 @@ def _within(t: np.ndarray, span) -> np.ndarray:
     return (t >= span[0]) & (t <= span[1])
 
 
+def _covers(t: np.ndarray, span, gap_s: float) -> bool:
+    """Samples ``t`` (sorted) cover ``span`` with no step over ``gap_s``, ends included."""
+    s = t[_within(t, span)]
+    if len(s) < 2:
+        return False
+    edges = np.concatenate(([span[0]], s, [span[1]]))
+    return bool(np.max(np.diff(edges)) <= gap_s * 1e9)
+
+
 def bias_and_up(imu: ImuSeries, windows) -> tuple[list[dict], np.ndarray]:
-    """Each still window's gyro bias (centre time, vector) and the body-up axis (mean of the windows' gravity axes)."""
+    """Each still window's gyro bias (centre time, vector) and the body-up axis (mean of the windows' gravity axes).
+    A window the IMU does not cover is left out."""
     if not windows:
         raise ValueError(f"no still window (wheels and steering standing {STILL_MIN_S:.0f} s): no bias")
     biases, ups = [], []
     for w in windows:
-        g = imu.gyro[_within(imu.gyro_t_ns, w)]
-        a = imu.accel[_within(imu.accel_t_ns, w)]
-        if len(g) < 10 or len(a) < 10:
+        if not (_covers(imu.gyro_t_ns, w, STILL_GAP_S) and _covers(imu.accel_t_ns, w, STILL_GAP_S)):
             continue
-        ups.append(up_from_gravity(a))
-        biases.append({"t_ns": (w[0] + w[1]) // 2, "bias": g.mean(axis=0), "span_ns": w})
+        ups.append(up_from_gravity(imu.accel[_within(imu.accel_t_ns, w)]))
+        biases.append({"t_ns": (w[0] + w[1]) // 2, "span_ns": w, "bias": imu.gyro[_within(imu.gyro_t_ns, w)].mean(axis=0)})
     if not biases:
-        raise ValueError("no still window has IMU samples: were the two records taken together?")
+        raise ValueError("no still window has IMU samples throughout: were the two records taken together?")
     up = np.mean(ups, axis=0)
     return biases, up / np.linalg.norm(up)
 
 
 def bias_at(biases: list[dict], t_ns: np.ndarray) -> np.ndarray:
-    """The bias at each time, linear between still windows (held flat before the first and after the last)."""
+    """The bias at each time, linear between still windows."""
     tc = np.asarray([b["t_ns"] for b in biases], float)
     bv = np.asarray([b["bias"] for b in biases])
     return np.column_stack([np.interp(np.asarray(t_ns, float), tc, bv[:, k]) for k in range(3)])
 
 
 def steady_segments(st: StateSeries, v: np.ndarray) -> list[tuple[int, int]]:
-    """[start, end) state-index runs: rolling forward, one board, q within Q_BAND_RAD of the run's first, SEG_MIN_S."""
+    """[start, end) state-index runs: rolling forward, one board, q within Q_BAND_RAD of the run's first, no STATE
+    gap over SEG_GAP_S, at least SEG_MIN_S."""
     out = []
     for a, b in _runs(v >= V_MIN_MPS):
         i = a
         while i < b:
             j = i + 1
-            while j < b and st.boot[j] == st.boot[i] and abs(st.q[j] - st.q[i]) <= Q_BAND_RAD:
+            while (j < b and st.boot[j] == st.boot[i] and abs(st.q[j] - st.q[i]) <= Q_BAND_RAD
+                   and st.t_ns[j] - st.t_ns[j - 1] <= SEG_GAP_S * 1e9):
                 j += 1
             if (st.t_ns[j - 1] - st.t_ns[i]) / 1e9 >= SEG_MIN_S:
                 out.append((i, j))
             i = j
+    return out
+
+
+def drives(st: StateSeries, v: np.ndarray, metres_per_count: float) -> list[dict]:
+    """Each forward roll from standing to standing: its left-wheel distance (the tape check's encoder side)."""
+    out = []
+    for a, b in _runs(np.abs(v) > 0.0):
+        i0, i1 = max(a - 1, 0), min(b, len(st.t_ns) - 1)
+        if st.boot[i0] != st.boot[i1]:
+            continue
+        ds = float(st.count_l[i1] - st.count_l[i0]) * metres_per_count
+        out.append({"t0_ns": int(st.t_ns[i0]), "t1_ns": int(st.t_ns[i1]), "ds_left_m": ds,
+                    "q_mean_rad": float(st.q[i0:i1 + 1].mean())})
     return out
 
 
@@ -181,37 +238,46 @@ def approach(st: StateSeries, i0: int, q_seg: float) -> str:
 
 
 def segment_rows(st: StateSeries, imu: ImuSeries, biases, up, *, metres_per_count: float, track_m: float,
-                 distance_scale: float = 1.0) -> list[dict]:
+                 distance_scale: float = 1.0) -> tuple[list[dict], list[dict]]:
+    """(used segments, skipped segments with the reason)."""
     v = left_speed(st, metres_per_count)
-    rows = []
+    ends = [b["span_ns"] for b in biases]
+    reach = int(BIAS_REACH_S * 1e9)
+    rows, skipped = [], []
     for i, j in steady_segments(st, v):
         t0, t1 = int(st.t_ns[i]), int(st.t_ns[j - 1])
-        m = _within(imu.gyro_t_ns, (t0, t1))
-        if m.sum() < 10:
+        q_seg = float(st.q[i:j].mean())
+        base = {"t0_ns": t0, "t1_ns": t1, "q_rad": q_seg}
+        if not _covers(imu.gyro_t_ns, (t0, t1), SEG_GAP_S):
+            skipped.append({**base, "reason": "the gyro does not cover the segment"})
             continue
+        if not (any(t0 - reach <= e <= t0 for _s, e in ends) and any(t1 <= s <= t1 + reach for s, _e in ends)):
+            skipped.append({**base, "reason": f"no still window within {BIAS_REACH_S:.0f} s on both sides (bias)"})
+            continue
+        m = _within(imu.gyro_t_ns, (t0, t1))
         tg = imu.gyro_t_ns[m]
-        rate = ((imu.gyro[m] - bias_at(biases, tg)) @ up)
-        dpsi = float(np.trapezoid(rate, tg / 1e9)) if hasattr(np, "trapezoid") else float(np.trapz(rate, tg / 1e9))
+        rate = (imu.gyro[m] - bias_at(biases, tg)) @ up
+        integrate = getattr(np, "trapezoid", None) or np.trapz
+        dpsi = float(integrate(rate, tg / 1e9))
         ds_l = float(st.count_l[j - 1] - st.count_l[i]) * metres_per_count * distance_scale
         ds_c = ds_l + track_m * dpsi / 2
-        q_seg = float(st.q[i:j].mean())
-        rows.append({"t0_ns": t0, "t1_ns": t1, "duration_s": (t1 - t0) / 1e9, "q_rad": q_seg,
-                     "q_spread_rad": float(np.ptp(st.q[i:j])), "approach": approach(st, i, q_seg),
-                     "ds_left_m": ds_l, "ds_centre_m": ds_c, "dpsi_rad": dpsi,
+        rows.append({**base, "duration_s": (t1 - t0) / 1e9, "q_spread_rad": float(np.ptp(st.q[i:j])),
+                     "approach": approach(st, i, q_seg), "ds_left_m": ds_l, "ds_centre_m": ds_c, "dpsi_rad": dpsi,
                      "speed_mps": ds_c / ((t1 - t0) / 1e9), "kappa_inv_m": dpsi / ds_c if ds_c > 0 else math.nan})
-    return rows
+    return rows, skipped
 
 
 def zero_crossing(points: list[tuple[float, float]]) -> float | None:
-    """The q where kappa crosses 0: linear between the nearest points either side (None without both sides)."""
+    """The q where kappa crosses 0: linear between the nearest points either side, which must be at different q
+    (None otherwise)."""
     neg = [p for p in points if p[1] < 0]
     pos = [p for p in points if p[1] >= 0]
     if not neg or not pos:
         return None
     a = max(neg, key=lambda p: p[1])  # the negative point nearest 0
     b = min(pos, key=lambda p: p[1])
-    if b[1] == a[1]:
-        return (a[0] + b[0]) / 2
+    if abs(b[0] - a[0]) < 1e-9:
+        return None
     return a[0] + (0.0 - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
 
 
@@ -225,39 +291,44 @@ def _clusters(rows: list[dict]) -> list[list[dict]]:
     return out
 
 
+def _cluster_means(rows: list[dict]) -> list[tuple[float, float]]:
+    return [(float(np.mean([r["q_rad"] for r in cl])), float(np.mean([r["kappa_inv_m"] for r in cl])))
+            for cl in _clusters(rows)]
+
+
 def fit(rows: list[dict], *, end_q: tuple[float, float]) -> dict:
-    """q0 per approach and their mean, the rolling backlash, the per-angle half difference of the two approaches and
-    the proposed table (strictly increasing, end points at ``end_q``, symmetric end curvature)."""
+    """q0 per approach (repeats averaged first) and their mean, the rolling backlash, the per-angle half difference of
+    the two approaches and the proposed table (strictly increasing, end points at ``end_q``, symmetric ends)."""
     ok = [r for r in rows if math.isfinite(r["kappa_inv_m"])]
-    q0 = {a: zero_crossing([(r["q_rad"], r["kappa_inv_m"]) for r in ok if r["approach"] == a])
-          for a in ("above", "below")}
-    found = [v for v in q0.values() if v is not None]
+    q0 = {a: zero_crossing(_cluster_means([r for r in ok if r["approach"] == a])) for a in ("above", "below")}
     problems = []
-    if not found:
-        problems.append("no approach has points on both sides of kappa 0: q0 not found")
-    q0_mean = float(np.mean(found)) if found else None
-    b_roll = None if None in q0.values() else q0["below"] - q0["above"]
+    for a, v in q0.items():
+        if v is None:
+            problems.append(f"no q0 from the '{a}' approach (it needs angles on both sides of kappa 0): q0 and the "
+                            "backlash need both approaches")
+    both = None not in q0.values()
+    q0_mean = (q0["above"] + q0["below"]) / 2 if both else None
+    b_roll = q0["below"] - q0["above"] if both else None
     points, residual = [], []
     for cl in _clusters(ok):
         q = float(np.mean([r["q_rad"] for r in cl]))
         by = {a: [r["kappa_inv_m"] for r in cl if r["approach"] == a] for a in ("above", "below")}
-        means = [float(np.mean(v)) for v in by.values() if v]
-        k = float(np.mean(means))
+        means = [float(np.mean(v)) for v in by.values() if v] or [float(np.mean([r["kappa_inv_m"] for r in cl]))]
         if by["above"] and by["below"]:
             residual.append({"q_rad": q, "half_difference_inv_m": abs(np.mean(by["above"]) - np.mean(by["below"])) / 2})
         if abs(q) <= STRAIGHT_RAD and q0_mean is not None:
             continue  # the straight cluster: (q0, 0) instead
-        points.append((q, k))
+        points.append((q, float(np.mean(means))))
     if q0_mean is not None:
         points.append((q0_mean, 0.0))
     points.sort()
-    table = None
     lo, hi = end_q
     beyond = [q for q, _k in points if not lo < q < hi]
     if beyond:
         problems.append(f"measured angles {[round(q, 3) for q in beyond]} lie outside the steering map's ends "
                         f"({lo:.4f}, {hi:.4f}): the table keeps its ends, so these cannot go in")
-    if len(points) >= 2:
+    table = None
+    if q0_mean is not None and len(points) >= 3:
         (qa, ka), (qb, kb) = points[0], points[1]
         k_lo = ka + (lo - qa) * (kb - ka) / (qb - qa)
         (qa, ka), (qb, kb) = points[-2], points[-1]
@@ -267,8 +338,8 @@ def fit(rows: list[dict], *, end_q: tuple[float, float]) -> dict:
         qs, ks = np.asarray(table).T
         if not (np.all(np.diff(qs) > 0) and np.all(np.diff(ks) > 0)):
             problems.append("the proposed table is not strictly increasing in q and kappa: not usable as is")
-    else:
-        problems.append("fewer than two measured points: no table")
+    elif q0_mean is not None:
+        problems.append("fewer than two measured angles besides the straight one: no table")
     return {"q0_rad": q0_mean, "q0_by_approach_rad": q0, "b_roll_rad": b_roll, "kappa_residual": residual,
             "points": points, "table": table, "problems": problems}
 
@@ -277,5 +348,5 @@ def table_yaml(table) -> str:
     return "points: [" + ", ".join(f"[{q:.5f}, {k:.5f}]" for q, k in table) + "]"
 
 
-__all__ = ["ImuSeries", "StateSeries", "bias_and_up", "bias_at", "fit", "left_speed", "load_imu", "load_state",
-           "segment_rows", "still_windows", "table_yaml", "zero_crossing"]
+__all__ = ["ImuSeries", "StateSeries", "bias_and_up", "bias_at", "check_together", "drives", "fit", "left_speed",
+           "load_imu", "load_state", "segment_rows", "still_windows", "table_yaml", "zero_crossing"]

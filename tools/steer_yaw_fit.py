@@ -5,9 +5,10 @@ and a D435i IMU record taken together (steering plan 2026-12-09 section 3; forkl
     steer_yaw_fit.py --teleop teleop.jsonl --imu imu.jsonl [--out fit.json] [--vehicle config/real/vehicle.yaml]
                      [--distance-scale K]
 
-It only proposes: the table goes into config/real/vehicle.yaml by hand after reading the report. ``--distance-scale``
-multiplies the left wheel's distance (tape metres / the report's straight-run ds_left_m) when the tape check says the
-encoder's distance is off. Exit 0 with a usable q0 and table, 1 with the problems listed, 2 for a refused input.
+It only proposes: the table goes into config/real/vehicle.yaml by hand after reading the report. The ``drives`` lines
+give each roll's left-wheel distance from standing to standing; ``--distance-scale`` is the tape's metres over that
+distance for the 3 m straight runs (their mean), when it is off by more than a few per cent. Exit 0 with a usable q0
+and table, 1 with the problems listed, 2 for a refused input (two host boots, no overlap, no still window).
 """
 
 from __future__ import annotations
@@ -39,26 +40,34 @@ def main(argv=None) -> int:
     m_per_count = 2 * math.pi * veh.wheel_radius_m[0] / veh.counts_per_wheel_rev[0]
     try:
         st, imu = sy.load_state(a.teleop), sy.load_imu(a.imu)
+        sy.check_together(st, imu)
         v = sy.left_speed(st, m_per_count)
         windows = sy.still_windows(st, v)
         biases, up = sy.bias_and_up(imu, windows)
     except ValueError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2
-    rows = sy.segment_rows(st, imu, biases, up, metres_per_count=m_per_count, track_m=veh.track_m,
-                           distance_scale=a.distance_scale)
+    rows, skipped = sy.segment_rows(st, imu, biases, up, metres_per_count=m_per_count, track_m=veh.track_m,
+                                    distance_scale=a.distance_scale)
+    rolls = sy.drives(st, v, m_per_count)
     res = sy.fit(rows, end_q=(veh.steering.angles_rad[0], veh.steering.angles_rad[-1]))
     report = {"teleop": str(a.teleop), "imu": str(a.imu), "vehicle": str(a.vehicle),
               "calibration_id": veh.calibration_id, "distance_scale": a.distance_scale,
               "metres_per_count_left": m_per_count, "track_m": veh.track_m, "up_axis": up.tolist(),
               "still_windows": [{"t_ns": b["t_ns"], "bias_rad_s": b["bias"].tolist()} for b in biases],
-              "segments": rows, **{k: v for k, v in res.items()}}
+              "segments": rows, "skipped": skipped, "drives": rolls, **res}
     print(f"still windows {len(biases)}, up axis {[round(x, 3) for x in up]}")
     print(f"{'t0 s':>8} {'dur':>5} {'q':>8} {'from':>7} {'ds_L m':>7} {'v m/s':>6} {'dpsi':>8} {'kappa':>8}")
     t_first = int(st.t_ns[0])
     for r in rows:
         print(f"{(r['t0_ns'] - t_first) / 1e9:8.1f} {r['duration_s']:5.1f} {r['q_rad']:+8.4f} {r['approach']:>7} "
               f"{r['ds_left_m']:7.3f} {r['speed_mps']:6.3f} {r['dpsi_rad']:+8.4f} {r['kappa_inv_m']:+8.4f}")
+    for r in skipped:
+        print(f"skipped {(r['t0_ns'] - t_first) / 1e9:8.1f} q {r['q_rad']:+.4f}: {r['reason']}")
+    print("drives (tape check: tape metres / ds_L is the distance scale):")
+    for r in rolls:
+        print(f"  {(r['t0_ns'] - t_first) / 1e9:8.1f}-{(r['t1_ns'] - t_first) / 1e9:.1f} s  ds_L {r['ds_left_m']:+.3f} m"
+              f"  q {r['q_mean_rad']:+.3f}")
     q0 = res["q0_rad"]
     print(f"q0 {q0 if q0 is None else round(q0, 4)} rad (above {res['q0_by_approach_rad']['above']}, below "
           f"{res['q0_by_approach_rad']['below']}), rolling backlash {res['b_roll_rad']}")

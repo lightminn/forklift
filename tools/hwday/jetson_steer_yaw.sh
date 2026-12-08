@@ -7,8 +7,9 @@
 #                                                         console's newest record folder
 #   bash tools/hwday/jetson_steer_yaw.sh status           running or not, rows so far
 #   bash tools/hwday/jetson_steer_yaw.sh stop             end it early (SIGINT: the recorder writes its footer)
-#   bash tools/hwday/jetson_steer_yaw.sh fetch            copy imu.jsonl and that console record to
-#                                                         data/jetson_check/<day>/steer_yaw/, then run the fit
+#   bash tools/hwday/jetson_steer_yaw.sh fetch [FIT ARGS] copy imu.jsonl and that console record to
+#                                                         data/jetson_check/<day>/steer_yaw/, then run the fit (e.g.
+#                                                         --distance-scale K after the tape check)
 # HW_DAY (YYYY-MM-DD, default today) names the folders: ~/forklift/data/steer_yaw/<day>/ on the Jetson. The video
 # console stays off (the camera is the IMU's). Passwords only from the environment (jetson_lib.sh).
 export HW_DAY="${HW_DAY:-$(date +%F)}"
@@ -18,10 +19,16 @@ REMOTE="data/steer_yaw/$HW_DAY"
 LOCAL="data/jetson_check/$HW_DAY/steer_yaw"
 case "${1:-}" in
   check)
-    # no sync: the Jetson already has tools/imu_record.py and the console runs from that checkout
+    # no sync: the Jetson already has tools/imu_record.py and the console runs from that checkout. The console must run
+    # with --camera off (TELEOP_EXTRA), else it holds the D435i and the record below is refused.
     jssh "cd ~/forklift && mkdir -p $REMOTE && rm -f $REMOTE/check.jsonl && PYTHONPATH=src .venv/bin/python tools/imu_record.py --out $REMOTE/check.jsonl --seconds 5" \
-      || { echo "the 5 s IMU record failed (camera lock held by another process? pyrealsense2?): see above"; exit 1; }
-    jssh "cd ~/forklift && echo imu rows: \$(grep -c '\"t\": \"imu\"' $REMOTE/check.jsonl) && ls -1dt ~/teleop_runs/teleop_* 2>/dev/null | head -1" \
+      || { echo "the 5 s IMU record failed (camera held by the console? start it with TELEOP_EXTRA='--camera off'): see above"; exit 1; }
+    # the console's newest record must be growing now (an old folder, or no record, would be fetched wrongly)
+    jssh "cd ~/forklift && echo imu rows: \$(grep -c '\"t\": \"imu\"' $REMOTE/check.jsonl)
+          d=\$(ls -1dt ~/teleop_runs/teleop_* 2>/dev/null | head -1); f=\$d/teleop.jsonl
+          test -s \$f || { echo \"no console record (\$d)\"; exit 1; }
+          a=\$(stat -c %s \$f); sleep 3; b=\$(stat -c %s \$f)
+          if [ \$b -gt \$a ]; then echo console record \$d growing; else echo \"console record \$d is not growing: is the console running with a record?\"; exit 1; fi" \
       || exit 1
     ;;
   start)
@@ -32,9 +39,10 @@ case "${1:-}" in
     jssh "cd ~/forklift || exit 1; mkdir -p $REMOTE || exit 1
           ls -1dt ~/teleop_runs/teleop_* 2>/dev/null | head -1 > $REMOTE/teleop_dir
           test -s $REMOTE/teleop_dir || { echo 'no console record under ~/teleop_runs: is the console running?'; exit 1; }
-          PYTHONPATH=src setsid nohup .venv/bin/python tools/imu_record.py --out $REMOTE/imu.jsonl --seconds $((10#$secs)) > $REMOTE/imu.log 2>&1 < /dev/null &
-          pid=\$!; echo \$pid > $REMOTE/imu.pid; sleep 5
-          if kill -0 \$pid 2>/dev/null && test -s $REMOTE/imu.jsonl; then echo started pid \$pid, console record \$(cat $REMOTE/teleop_dir); else echo 'FAILED to start:'; cat $REMOTE/imu.log; exit 1; fi" \
+          # setsid -f forks by itself: a shell's '&' would start the recorder with SIGINT ignored, and stop needs it
+          PYTHONPATH=src setsid -f nohup .venv/bin/python tools/imu_record.py --out $REMOTE/imu.jsonl --seconds $((10#$secs)) > $REMOTE/imu.log 2>&1 < /dev/null
+          sleep 5; pid=\$(pgrep -n -f \"imu_record.py --out $REMOTE/imu.jsonl\"); echo \$pid > $REMOTE/imu.pid
+          if [ -n \"\$pid\" ] && kill -0 \$pid 2>/dev/null && test -s $REMOTE/imu.jsonl; then echo started pid \$pid, console record \$(cat $REMOTE/teleop_dir); else echo 'FAILED to start:'; cat $REMOTE/imu.log; exit 1; fi" \
       || exit 1
     echo "IMU record until $(date -d "+$((10#$secs)) sec" +%T). Stand 20 s before and after every run."
     ;;
@@ -48,7 +56,9 @@ case "${1:-}" in
     ;;
   stop)
     jssh "cd ~/forklift/$REMOTE || exit 1; pid=\$(cat imu.pid 2>/dev/null)
-          [ -n \"\$pid\" ] && kill -INT \$pid 2>/dev/null && sleep 3; tail -n 1 imu.jsonl | grep -q '\"t\": \"footer\"' && echo stopped, footer written || echo 'no footer yet: run status'"
+          [ -n \"\$pid\" ] && kill -INT \$pid 2>/dev/null
+          for i in 1 2 3 4 5 6 7 8 9 10; do tail -n 1 imu.jsonl | grep -q '\"t\": \"footer\"' && { echo stopped, footer written; exit 0; }; sleep 1; done
+          echo 'no footer after 10 s: run status'; exit 1"
     ;;
   fetch)
     jssh "cd ~/forklift/$REMOTE && tail -n 1 imu.jsonl | grep -q '\"t\": \"footer\"'" \
@@ -61,9 +71,10 @@ case "${1:-}" in
       r=$(jssh "sha256sum ~/forklift/$REMOTE/$f" | cut -d' ' -f1); l=$(sha256sum "$LOCAL/$f" | cut -d' ' -f1)
       [ "$r" = "$l" ] || { echo "$f: sha256 differs after the copy"; exit 1; }
     done
-    echo "fetched to $LOCAL (console record $tdir; it may still be growing, the fit reads what is there)"
+    echo "fetched to $LOCAL (console record $tdir; copied while it grows: the fit drops a cut last line)"
+    shift
     PYTHONPATH=src /home/light/anaconda3/bin/python tools/steer_yaw_fit.py --teleop "$LOCAL/teleop.jsonl" \
-      --imu "$LOCAL/imu.jsonl" --out "$LOCAL/fit.json"
+      --imu "$LOCAL/imu.jsonl" --out "$LOCAL/fit.json" "$@"
     ;;
   *)
     sed -n '2,13p' "$0"; exit 2 ;;

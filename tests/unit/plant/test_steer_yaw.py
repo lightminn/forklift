@@ -68,7 +68,8 @@ def session(*, runs=RUNS, seed=1, still_s=12.0, drive_s=6.0, v=0.15):
 def run_fit(st, imu):
     v = sy.left_speed(st, MPC)
     biases, up = sy.bias_and_up(imu, sy.still_windows(st, v))
-    rows = sy.segment_rows(st, imu, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
+    rows, skipped = sy.segment_rows(st, imu, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
+    assert skipped == []
     return rows, up, sy.fit(rows, end_q=(-0.7854, 0.7854))
 
 
@@ -102,6 +103,54 @@ def test_one_side_only_gives_no_q0():
     st, imu = session(runs=[(0.15, "above"), (0.30, "below")])
     _rows, _up, res = run_fit(st, imu)
     assert res["q0_rad"] is None and res["problems"]
+
+
+def test_one_approach_alone_proposes_no_q0_nor_table():
+    """Codex yaw review P2-4: the straight runs and arcs from one side give that side's crossing only."""
+    st, imu = session(runs=[(0.0, "above"), (0.15, "above"), (-0.15, "above"), (0.30, "below")])
+    _rows, _up, res = run_fit(st, imu)
+    assert res["q0_by_approach_rad"]["above"] is not None and res["q0_by_approach_rad"]["below"] is None
+    assert res["q0_rad"] is None and res["table"] is None and any("both approaches" in p for p in res["problems"])
+
+
+def test_repeats_at_one_angle_on_both_sides_of_zero_are_not_a_crossing():
+    assert sy.zero_crossing([(0.0, -0.01), (0.0, 0.01)]) is None
+
+
+def test_a_gyro_gap_inside_a_run_skips_it_and_says_why():
+    """Codex yaw review P2-3: a run the gyro covers only partly is not read with the whole wheel distance."""
+    st, imu = session()
+    t_run = 13.0 + 1.0 + 12.0 + 2.0  # inside the first run's drive
+    keep = (imu.gyro_t_ns < t_run * 1e9) | (imu.gyro_t_ns > (t_run + 3.0) * 1e9)
+    cut = sy.ImuSeries(imu.gyro_t_ns[keep], imu.gyro[keep], imu.accel_t_ns, imu.accel)
+    v = sy.left_speed(st, MPC)
+    biases, up = sy.bias_and_up(cut, sy.still_windows(st, v))
+    rows, skipped = sy.segment_rows(st, cut, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
+    assert len(rows) == len(RUNS) - 1 and [s["reason"] for s in skipped] == ["the gyro does not cover the segment"]
+
+
+def test_a_state_gap_breaks_a_still_window():
+    st, imu = session()
+    i = int(np.searchsorted(st.t_ns, int(5e9)))
+    gap = sy.StateSeries(np.concatenate((st.t_ns[:i], st.t_ns[i + 60:])), np.concatenate((st.q[:i], st.q[i + 60:])),
+                         np.concatenate((st.count_l[:i], st.count_l[i + 60:])), np.concatenate((st.boot[:i], st.boot[i + 60:])))
+    windows = sy.still_windows(gap, sy.left_speed(gap, MPC))
+    assert all(not (w[0] < 5e9 < w[1]) for w in windows)
+
+
+def test_two_host_boots_are_refused():
+    st, imu = session(runs=RUNS[:2])
+    st2 = sy.StateSeries(st.t_ns, st.q, st.count_l, st.boot, host_boot="a")
+    imu2 = sy.ImuSeries(imu.gyro_t_ns, imu.gyro, imu.accel_t_ns, imu.accel, host_boot="b")
+    with pytest.raises(ValueError, match="host boots"):
+        sy.check_together(st2, imu2)
+
+
+def test_a_cut_last_line_is_dropped(tmp_path):
+    st, imu = session(runs=RUNS[:2])
+    tele, imu_p = write_records(st, imu, tmp_path)
+    tele.write_text(tele.read_text() + '{"t": "state", "host_n')
+    assert len(sy.load_state(tele).t_ns) == len(st.t_ns)
 
 
 def test_zero_crossing_needs_both_sides():
@@ -148,7 +197,7 @@ def test_the_tool_refuses_records_that_were_not_taken_together(tmp_path):
 
 def test_angles_beyond_the_maps_ends_are_named():
     st, imu = session()
-    rows = sy.segment_rows(st, imu, *sy.bias_and_up(imu, sy.still_windows(st, sy.left_speed(st, MPC))),
-                           metres_per_count=MPC, track_m=VEH.track_m)
+    rows, _skipped = sy.segment_rows(st, imu, *sy.bias_and_up(imu, sy.still_windows(st, sy.left_speed(st, MPC))),
+                                     metres_per_count=MPC, track_m=VEH.track_m)
     res = sy.fit(rows, end_q=(-0.2374, 0.2374))  # the map before 2026-12-08
     assert any("outside the steering map's ends" in p for p in res["problems"])
