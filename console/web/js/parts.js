@@ -8,7 +8,8 @@ const UNCONFIRMED = { still_under_duty: "구동 중 정지", other_moved: "좌�
 const STOPPED = { state_delay_over_budget: "상위 정지: 상태 지연 초과", synthetic_scan: "상위 정지: 모형 스캔",
   stop: "정지: STOP", disarmed: "정지: 무장 해제", blocked: "정지: 진행 방향 허가 0",
   reverse_wait: "정지: 방향 전환 대기" };
-const OFFABLE = ["steering", "lift", "mt_left", "mt_right"];
+// lidar: switched off at once, host side (hardware-day review item 20); only when one is configured
+const OFFABLE = ["steering", "lift", "mt_left", "mt_right", "lidar"];
 
 // ``sign``: the wheel's duty_sign in force (parts.mt.duty_sign); the evidence names the one it was seen under
 // (Codex impl review round 25 P2-2), so a reversal applied since reads as applied and a sign changed after a
@@ -73,6 +74,7 @@ export function partsRows(parts, estimate = null) {
     : parts.lift === "missing" ? "없음 → 포크 꺼짐" : "정상" + liftJogText(parts.lift_jog);
   const l = parts.lidar ?? { state: "ok" };
   const lidar = l.state === "unconfigured" ? `미구성 · 장애물 정지 꺼짐 (${LIDAR_WHY[l.reason] ?? l.reason})`
+    : l.state === "off" ? "끔(운전자) → 장애물 정지 꺼짐 · 운전자 상한"
     : l.state === "unjudgeable" ? `판단 불가(${l.reason}) → 장애물 정지 꺼짐`
     : l.state === "synthetic" ? "모형 허가(리허설)" : "정상";
   const rows = [
@@ -85,7 +87,8 @@ export function partsRows(parts, estimate = null) {
     ["camera", "카메라", "미사용"],
   ];
   return rows.map(([part, label, text]) => ({
-    part, label, text, cls: cls(text), offable: OFFABLE.includes(part), off: Boolean(off[part]),
+    part, label, text, cls: cls(text), off: Boolean(off[part]),
+    offable: OFFABLE.includes(part) && !(part === "lidar" && l.state === "unconfigured"),
   }));
 }
 
@@ -111,6 +114,7 @@ export function capView(parts, released, permit = null) {
 // cannot be switched off.
 export function offRequest(parts, part) {
   if (!parts || !OFFABLE.includes(part)) return null;
+  if (part === "lidar" && parts.lidar?.state === "unconfigured") return null;  // nothing to switch off
   return { part, off: !(parts.off ?? {})[part] };
 }
 

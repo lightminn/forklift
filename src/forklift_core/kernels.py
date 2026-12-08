@@ -65,6 +65,36 @@ def prefer_fast() -> str:
     return _mode
 
 
+# the recorded name of the numba mode when numba runs its kernels as plain Python (its JIT off by NUMBA_DISABLE_JIT or
+# a .numba_config.yaml): not the load C14 measured (Codex item 19 r1-r2 P2)
+NUMBA_NOJIT = "numba-nojit"
+
+
+def numba_compiles() -> bool:
+    """The kernels are numba's compiled dispatchers in this process -- asked of a kernel itself, so every way numba's
+    JIT can be switched off (environment, config file) is seen; with the JIT off ``njit`` returns the Python
+    function."""
+    try:
+        from numba.core.dispatcher import Dispatcher
+
+        from forklift_core.control import permission_numba as pn
+
+        return isinstance(pn.walk, Dispatcher)
+    except Exception:  # noqa: BLE001 -- numba missing or broken: not compiled
+        return False
+
+
+def recorded(name: str) -> str:
+    """The kernels a run records for ``name``: ``numba`` whose kernels are not compiled is :data:`NUMBA_NOJIT`."""
+    return NUMBA_NOJIT if name == "numba" and not numba_compiles() else name
+
+
+def run_mode() -> str:
+    """The mode ``prefer_fast`` takes, without taking it, as a run records it (the operating preconditions compare it
+    with C14's kernels: hardware-day review item 19)."""
+    return recorded(_fastest() if _ASKED == "auto" else _mode)
+
+
 def prefer_compiled() -> str:
     """numba when installed, unless FORKLIFT_KERNELS names one; otherwise the mode stays as it is. The teleop
     bridge's choice (2026-12-07): on its permit path the numpy kernels are no faster than the reference (a bundle

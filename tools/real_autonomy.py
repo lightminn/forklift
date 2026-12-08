@@ -323,6 +323,15 @@ def _operating_factory(rlt, run_id: str):
     return lambda device: rlt.RealTtyTransport.open(device, claim=run_id)
 
 
+def _camera_choice(args) -> None:
+    """Review 18: ``--imu-device none`` is the operating run without the camera (``camera_off``, no IMU device);
+    idempotent, so ``main`` and a direct ``run_real`` caller (the end-to-end child) read it alike."""
+    if getattr(args, "imu_device", None) == "none":
+        args.camera_off, args.imu_device = True, None
+    elif not hasattr(args, "camera_off"):
+        args.camera_off = False
+
+
 def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     """The operating run (plan 6.1 steps 2-12). ``transport_factory(device)`` opens the board -- the real
     ``RealTtyTransport.open`` unless a test hands one in (the end-to-end test's pty; the CLI never does). The judgement
@@ -333,6 +342,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     from forklift_core.live import real_run as rr
     from forklift_core.live.real_assembly import AssemblyRefused
 
+    _camera_choice(args)  # review 18: a direct caller's --imu-device none, as main reads it
     refused = [why] if (why := _resolve_or_refuse(args)) is not None else []
     refused += [f"real_with_{n}" for n, on in (("hil", bool(getattr(args, "hil", False))),
                                                  ("replay", getattr(args, "replay", None) is not None)) if on]
@@ -597,7 +607,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
             record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
         # the recognition feed (2026-12-05 feed plan): on, or off with its reason -- never a refusal of the run
         record.put({"t": "recognition_feed", "on": sources.recognition is not None,
-                    "reason": sources.recognition_reason,
+                    "reason": "imu_device_none" if getattr(args, "camera_off", False) else sources.recognition_reason,
                     "warnings": None if sources.recognition is None or sources.recognition.warnings is None
                     else sources.recognition.warnings()})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
@@ -1510,8 +1520,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run --client real: judge the preconditions on the board's first STATE, write nothing, exit")
     ap.add_argument("--scan-socket", default=None, help="--client real: the scan container's datagram socket path")
     ap.add_argument("--slam-bridge", default=None, help="--client real: the real-mode SLAM bridge's Unix socket")
-    ap.add_argument("--imu-device", choices=("d435i",), default=None,
-                    help="--run --client real only: the operating IMU from the D435i owner (5b-2b); C7 qualifies it")
+    ap.add_argument("--imu-device", choices=("d435i", "none"), default=None,
+                    help="--run --client real only: the operating IMU from the D435i owner (5b-2b); C7 qualifies it. "
+                         "The owner also holds the recognition feed's ring, so the operating run takes d435i when the "
+                         "argument is left out (hardware-day review 18); none runs without the camera on purpose")
     ap.add_argument("--depth-config", type=Path, default=REPO / "config/real/depth.yaml",
                     help="with --imu-device: the owner's depth.yaml (its mount.record ties the level reference)")
     ap.add_argument("--camera-owner-config", type=Path, default=REPO / "config/real/camera_owner.yaml",
@@ -1592,6 +1604,12 @@ def main(argv=None) -> int:
             return 2
         return run_real_precheck(args)
     if args.run and args.client == "real" and not args.precheck:
+        # hardware-day review 18 (Codex N11): the D435i owner is also the recognition feed's ring -- an operating run
+        # without the argument used to run with recognition silently off; now it opens the camera, and only an explicit
+        # --imu-device none runs without it (the record's recognition_feed row names that reason)
+        _camera_choice(args)
+        if not args.camera_off:
+            args.imu_device = "d435i"
         # the operating run's arguments are judged before any other branch, and its refusals are printed only: an
         # --out given to it never cuts a file (Codex U3e-1 round 3 P2-2)
         refused = real_run_refused(args)

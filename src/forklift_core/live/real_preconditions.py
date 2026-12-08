@@ -63,8 +63,10 @@ ITEMS = {
     # with one scan image (its tag, and the ID that ran -- C5's applies_to.image_id: Codex plan r1 P2-1), one A2M12 mode,
     # the range format that run's scan_sdk_info showed (the mode's: nr1, or nan0 for an Ultra answer) and one no-return
     # policy -- an approval taken on nan0 frames (no clearing: less layer work) never stands for nr1 operation
+    # kernels (hardware-day review item 19): the load was measured with the numba kernels; an operating run on others
+    # computes another load
     "jetson_load": ("C14", ("stop_files", "scan_image_tag", "scan_image", "scan_mode", "scan_ranges",
-                            "no_return_policy_sha256")),
+                            "no_return_policy_sha256", "kernels")),
 }
 # the preconditions the assembly judges (plan 3): every one but the run-time C7 (IMU) and C8 (D5), which readiness and
 # the submit judge -- an assembled operating run passed these (the console's summary, plan 2.9)
@@ -85,7 +87,22 @@ NOT_C12_C13_PREFIX = {("vehicle", "lift.")}
 # (``operating_warnings``) instead of a refusal -- the stop-side ones (encoder_jump_limit.*) and every C13 value stay
 # refusals, and a deleted or null provenance stays ``unmeasured`` / ``provenance_missing``
 NOMINAL_WARN = frozenset(("vehicle", k) for k in ("wheel_counts.left", "wheel_counts.right", "wheel_radius",
-                                                  "steering_map", "wheel_rate_limit", "steering_control"))
+                                                  "steering_map", "wheel_rate_limit", "steering_control",
+                                                  # hardware-day review 1 (b), user decision 2026-12-08: the
+                                                  # feed-forward runs on its written assumption until the floor
+                                                  # duty steps (hw-day row 13)
+                                                  "wheel_feedforward"))
+# hardware-day review item 1 (user decision 2026-12-08): the measurement and record items the operating run goes on
+# without, each warned with its reasons (``operating_warnings``) -- C5's load and coverage records, C9's speed approval
+# (and its over_tested / over_approved checks), C10's taped start, C12's firmware build record and C14's Jetson load.
+# The stop-side items stay refusals: C2 (S5 stop test, IWDG), C3, C4, C11 (the lift test and the board's lift rate)
+# and every C13 value (stop model, latency budget, watches)
+WARN_ITEMS = ("scan_load", "scan_coverage", "s10_speed", "start_taped", "firmware_build", "jetson_load")
+WARN_LIMITS = ("precondition:C9:",)
+SHAPE_WARNINGS = "_warned_shapes"  # load_record's key: a warned item whose shape was wrong (name -> item_shape / binds_shape)
+# the board's lift rate limit when no firmware_build record gives it (firmware/boards/weact_h743/src/board_config.c
+# ``c.lift_rate_max``; a test keeps the two equal): C11's board limit stays a refusal while the build record is a warning
+BOARD_LIFT_RATE_MAX_MPS = 0.02
 # entries that must carry a provenance at all (a deleted or null provenance is not a pass)
 REQUIRED_PROVENANCE = {
     "vehicle": ("wheel_counts.left", "wheel_counts.right", "wheel_radius", "steering_map", "wheel_rate_limit",
@@ -129,6 +146,17 @@ class Facts:
     scan_image_tag: str | None = None
     scan_mode: str | None = None
     no_return_policy_sha256: str | None = None
+    # the kernels the operating run computes with (kernels.run_mode; real_run's own prep.kernels when it judges)
+    kernel_mode: str | None = None
+
+
+def _run_kernels() -> str | None:
+    try:
+        from forklift_core import kernels
+
+        return kernels.run_mode()
+    except Exception:  # noqa: BLE001 -- unknown: the C14 bind is then not matched (a warning)
+        return None
 
 
 def machine_arch() -> str | None:
@@ -226,13 +254,18 @@ def load_record(path=RECORD_YAML) -> tuple:
     items = raw.get("items")
     if not isinstance(items, dict) or set(items) - set(ITEMS):
         return None, "items"
+    shapes = {}
     for name, item in items.items():
         if item is None:
             continue
-        if not isinstance(item, dict):
-            return None, f"item_shape:{name}"
-        if "binds" in item and not isinstance(item["binds"], dict):
-            return None, f"binds_shape:{name}"
+        why = (f"item_shape:{name}" if not isinstance(item, dict)
+               else f"binds_shape:{name}" if "binds" in item and not isinstance(item["binds"], dict) else None)
+        if why is not None and name in WARN_ITEMS:
+            shapes[name] = why.split(":")[0]  # review item 1 (Codex r1 P2-2): that item's warning, not the record's
+        elif why is not None:
+            return None, why
+    # the loader's own key, whatever the file holds under that name (Codex item-1 r2 P2)
+    raw = {**raw, "items": {**items, **{n: None for n in shapes}}, SHAPE_WARNINGS: shapes}
     lift = items.get("lift") or {}
     if "origin" in lift and not isinstance(lift["origin"], dict):
         return None, "origin_shape:lift"
@@ -328,7 +361,8 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
                                        else {}),
                  budget=parsed["budget"] if isinstance(parsed["budget"], dict) else {},
                  scan_image_tag=tag if isinstance(tag, str) and tag else None,
-                 scan_mode=mode if isinstance(mode, str) and mode else None, no_return_policy_sha256=policy_sha)
+                 scan_mode=mode if isinstance(mode, str) and mode else None, no_return_policy_sha256=policy_sha,
+                 kernel_mode=_run_kernels())
 
 
 # --- the judgement ---------------------------------------------------------------------------------------------------
@@ -394,6 +428,8 @@ def _bind_bad(f: Facts, k: str, v) -> bool:
         return not v or f.scan_mode is None or v != f.scan_mode
     if k == "scan_ranges":
         return not v or v != expected_ranges(f)
+    if k == "kernels":
+        return not v or f.kernel_mode is None or v != f.kernel_mode
     if k == "no_return_policy_sha256":
         return not _is_hex(v, 64) or f.no_return_policy_sha256 is None or v != f.no_return_policy_sha256
     if k == "lift_target_m":
@@ -554,7 +590,40 @@ def operating_warnings(f: Facts) -> list:
         if _nominal_warned("vehicle", key, prov, exc):
             out.append({"precondition": "C12", "file": "vehicle", "key": key,
                         "line": f"precondition:C12:vehicle:{key}:unmeasured"})
+    return out + record_warnings(f)
+
+
+def _record_reasons(f: Facts) -> dict:
+    """WARN_ITEMS' reasons by item (review item 1): each item's own shape, evidence and binds, then C9's limit checks
+    under s10_speed. An unreadable record gives none here (the refusal says so)."""
+    if f.record is None:
+        return {}
+    out = {}
+    shapes = f.record.get(SHAPE_WARNINGS) or {}
+    for name in WARN_ITEMS:
+        if name in shapes:
+            out[name] = [f"precondition:{ITEMS[name][0]}:{name}:{shapes[name]}"]
+            continue
+        try:
+            reasons = _item_reasons(f, name)
+        except (TypeError, AttributeError, ValueError):
+            reasons = [f"precondition:{ITEMS[name][0]}:{name}:malformed"]
+        if reasons:
+            out[name] = reasons
+    try:
+        limits = [r for r in _limits(f) if r.startswith(WARN_LIMITS)]
+    except (TypeError, AttributeError, ValueError):
+        limits = []
+    if limits:
+        out["s10_speed"] = out.get("s10_speed", []) + limits
     return out
+
+
+def record_warnings(f: Facts) -> list:
+    """The record items the run goes on without (review item 1), one ``{precondition, file: "record", key: item,
+    line, reasons}`` each, in ITEMS' order."""
+    return [{"precondition": ITEMS[name][0], "file": "record", "key": name, "line": reasons[0],
+             "reasons": list(reasons)} for name, reasons in _record_reasons(f).items()]
 
 
 def _provenance_reasons(f: Facts) -> list:
@@ -603,10 +672,17 @@ def _limits(f: Facts) -> list:
         out.append("precondition:C4:port_review:approved_cases")
     if limits and (not _finite(f.s10a.max_speed_mps) or float(f.s10a.max_speed_mps) > min(limits) + 1e-9):
         out.append("precondition:C9:s10_speed:over_approved")
+    # review item 1: C9 is a warning, but the C4 limited approval's speed cap stays a refusal of its own
+    if pr.get("status") == "approved_limited" and _positive(prb.get("approved_max_speed_mps")) and \
+            (not _finite(f.s10a.max_speed_mps) or float(f.s10a.max_speed_mps) > float(prb["approved_max_speed_mps"]) + 1e-9):
+        out.append("precondition:C4:port_review:over_approved")
     fw = items.get("firmware_build") or {}
-    board_max = (fw.get("binds") or {}).get("board_lift_rate_max_mps")
+    recorded = (fw.get("binds") or {}).get("board_lift_rate_max_mps") if fw.get("status") is not None else None
+    # the build record is a warning (review item 1), so the board's own limit holds without it; a record naming a
+    # lower read-back limit holds that one
+    board_max = min(float(recorded), BOARD_LIFT_RATE_MAX_MPS) if _positive(recorded) else BOARD_LIFT_RATE_MAX_MPS
     rate = f.settings.get("lift_rate_mps")
-    if fw.get("status") is not None and _positive(board_max) and (not _positive(rate) or rate > board_max + 1e-9):
+    if not _positive(rate) or rate > board_max + 1e-9:
         out.append("precondition:C11:lift_rate_over_board")
     lift = items.get("lift") or {}
     if lift.get("status") is not None:
@@ -713,12 +789,14 @@ def operating_preconditions(f: Facts) -> list:
         out.append(f"precondition:record:{f.record_error}")
     else:
         for name in ITEMS:
+            if name in WARN_ITEMS:
+                continue  # review item 1: warned (``record_warnings``), not refused
             try:
                 out += _item_reasons(f, name)
             except (TypeError, AttributeError, ValueError):
                 out.append(f"precondition:{ITEMS[name][0]}:{name}:malformed")
         try:
-            out += _limits(f)
+            out += [r for r in _limits(f) if not r.startswith(WARN_LIMITS)]
         except (TypeError, AttributeError, ValueError):
             out.append("precondition:record:limits_malformed")
     out += _provenance_reasons(f)
@@ -729,5 +807,6 @@ def operating_preconditions(f: Facts) -> list:
     return out
 
 
-__all__ = ["Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "NOMINAL_WARN", "image_commit", "RECORD_YAML", "SCHEMA",
+__all__ = ["BOARD_LIFT_RATE_MAX_MPS", "Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "NOMINAL_WARN", "WARN_ITEMS",
+           "image_commit", "record_warnings", "RECORD_YAML", "SCHEMA",
            "STOP_FILES", "gather", "imu_qualified", "load_record", "operating_preconditions", "operating_warnings"]

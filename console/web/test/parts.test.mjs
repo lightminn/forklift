@@ -87,7 +87,22 @@ test("the operator's off: shown as off, the toggle names the next state, MT off 
   assert.match(row(rows, "mt_left").text, /끔\(운전자\)/);
   assert.deepEqual(offRequest(p, "steering"), { part: "steering", off: false });
   assert.deepEqual(offRequest(p, "lift"), { part: "lift", off: true });
-  assert.equal(offRequest(p, "lidar"), null);
+  assert.deepEqual(offRequest(p, "lidar"), { part: "lidar", off: true });
+});
+
+test("the lidar alone can be switched off at once and back on; an unconfigured one cannot (review item 20)", () => {
+  const on = partsRows(parts());
+  assert.equal(row(on, "lidar").offable, true);
+  const p = parts({ off: { steering: false, lift: false, mt_left: false, mt_right: false, lidar: true },
+    lidar: { state: "off", reason: "operator" } });
+  const rows = partsRows(p);
+  assert.match(row(rows, "lidar").text, /^끔\(운전자\) → 장애물 정지 꺼짐/);
+  assert.equal(row(rows, "lidar").cls, "muted");
+  assert.equal(row(rows, "lidar").off, true);
+  assert.deepEqual(offRequest(p, "lidar"), { part: "lidar", off: false });
+  const none = parts({ lidar: { state: "unconfigured", reason: "not_given" } });
+  assert.equal(row(partsRows(none), "lidar").offable, false);
+  assert.equal(offRequest(none, "lidar"), null);
 });
 
 test("the cap shows open loop, the value and the cap in force while halved, and the drive input's state", () => {

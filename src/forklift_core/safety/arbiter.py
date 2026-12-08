@@ -48,7 +48,7 @@ SURVEY_LEASED = ("survey_start", "survey_mark", "survey_end")
 # ArbiterConfig.parts_requests (teleop degraded parts plan 2.4, 2.7; off: not reliable), answered by ``parts_request``:
 # an operator's off per part (steering, lift, the two MTs) and the open-loop duty cap -- no confirmation step
 PARTS_LEASED = ("parts_set", "duty_cap_set")
-PARTS = ("steering", "lift", "mt_left", "mt_right")
+PARTS = ("steering", "lift", "mt_left", "mt_right", "lidar")  # lidar: hardware-day review item 20, host side at once
 # B-P2c (start relocalization plan 1.2 step 4): while the start is unknown nothing may move the truck or replace the
 # session's scene; mode_request is refused for AUTO and TELEOP (its other targets do not move the truck)
 RELOC_REFUSED = ("arm", "mission_submit", "mission_resume", "recovery", "sim_reset")
