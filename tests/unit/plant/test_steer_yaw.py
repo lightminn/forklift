@@ -1,0 +1,154 @@
+"""steer_yaw (steering plan 2026-12-09 section 3): a synthetic session with a known straight-ahead angle, rolling
+backlash, curvature, drifting gyro bias and tilted camera is read back."""
+
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from forklift_core.plant import steer_yaw as sy
+from forklift_core.plant.real_vehicle import load_real_vehicle
+
+ROOT = Path(__file__).resolve().parents[3]
+VEH = load_real_vehicle(ROOT / "config/real/vehicle.yaml")
+MPC = 2 * math.pi * VEH.wheel_radius_m[0] / VEH.counts_per_wheel_rev[0]
+Q0, BACKLASH, L_EFF = 0.02, 0.06, 0.66 / 0.9  # the truck turns 10 % less than the ideal map
+UP = np.array([0.0, -math.cos(0.1), math.sin(0.1)])  # SDK y down, camera pitched 0.1 rad
+G = 9.80665
+RUNS = [(0.0, "above"), (0.0, "below"), (0.0, "above"), (0.0, "below"), (0.15, "above"), (0.15, "below"),
+        (-0.15, "above"), (-0.15, "below"), (0.30, "below"), (-0.30, "above"), (0.45, "below"), (-0.45, "above")]
+
+
+def kappa_true(q, side):
+    """The wheels lag the KTH by half the backlash, behind the way the steering came from."""
+    qw = q + (BACKLASH / 2 if side == "above" else -BACKLASH / 2)
+    return math.tan(qw - Q0) / L_EFF
+
+
+def session(*, runs=RUNS, seed=1, still_s=12.0, drive_s=6.0, v=0.15):
+    """State rows at 100 Hz, gyro at 200 Hz, accel at 100 Hz, on one host clock."""
+    rng = np.random.default_rng(seed)
+    dt = 0.01
+    q_now, s_left, t = 0.0, 0.0, 0.0
+    state, yaw_rate = [], []  # (t, q, count), (t, yaw rate)
+
+    def hold(seconds, q, omega=0.0, speed=0.0, kappa=0.0):
+        nonlocal t, s_left
+        for _ in range(int(round(seconds / dt))):
+            t += dt
+            s_left += speed * (1 - kappa * VEH.track_m / 2) * dt
+            state.append((t, q + rng.normal(0, 0.0003), math.floor(s_left / MPC)))
+            yaw_rate.append((t, omega))
+
+    hold(still_s, q_now)
+    for q, side in runs:
+        q_side = q + (0.1 if side == "above" else -0.1)
+        hold(1.0, q_side)
+        hold(still_s, q)
+        k = kappa_true(q, side)
+        hold(drive_s, q, omega=k * v, speed=v, kappa=k)
+        hold(0.5, q)
+    hold(still_s, q)
+    st = sy.StateSeries(np.array([int(r[0] * 1e9) for r in state]), np.array([r[1] for r in state]),
+                        np.array([r[2] for r in state], dtype=np.int64), np.full(len(state), 7))
+    tg = np.arange(0.0, t, 0.005)
+    om = np.interp(tg, [r[0] for r in yaw_rate], [r[1] for r in yaw_rate])
+    bias = np.column_stack([0.003 + 2e-5 * tg, -0.002 + 1e-5 * tg, 0.001 - 1.5e-5 * tg])
+    gyro = om[:, None] * UP + bias + rng.normal(0, 0.002, (len(tg), 3))
+    ta = np.arange(0.0, t, 0.01)
+    accel = G * UP + rng.normal(0, 0.02, (len(ta), 3))
+    imu = sy.ImuSeries((tg * 1e9).astype(np.int64), gyro, (ta * 1e9).astype(np.int64), accel)
+    return st, imu
+
+
+def run_fit(st, imu):
+    v = sy.left_speed(st, MPC)
+    biases, up = sy.bias_and_up(imu, sy.still_windows(st, v))
+    rows = sy.segment_rows(st, imu, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
+    return rows, up, sy.fit(rows, end_q=(-0.7854, 0.7854))
+
+
+def test_the_session_is_read_back():
+    st, imu = session()
+    rows, up, res = run_fit(st, imu)
+    assert abs(float(up @ UP)) > 0.9999
+    assert len(rows) == len(RUNS)
+    for r, (q, side) in zip(rows, RUNS):
+        assert r["approach"] == side and r["q_rad"] == pytest.approx(q, abs=0.001)
+        assert r["kappa_inv_m"] == pytest.approx(kappa_true(q, side), abs=0.01 + 0.02 * abs(kappa_true(q, side)))
+    assert res["q0_rad"] == pytest.approx(Q0, abs=0.003)
+    assert res["b_roll_rad"] == pytest.approx(BACKLASH, abs=0.006)
+    assert res["problems"] == []
+    qs, ks = np.asarray(res["table"]).T
+    assert qs[0] == -0.7854 and qs[-1] == 0.7854 and ks[0] == -ks[-1]
+    assert np.all(np.diff(qs) > 0) and np.all(np.diff(ks) > 0)
+    assert (res["q0_rad"], 0.0) in res["table"]
+    half = {round(r["q_rad"], 2): r["half_difference_inv_m"] for r in res["kappa_residual"]}
+    assert set(half) == {0.0, 0.15, -0.15}  # the angles measured from both sides
+    assert half[0.15] == pytest.approx(abs(kappa_true(0.15, "above") - kappa_true(0.15, "below")) / 2, rel=0.1)
+
+
+def test_without_a_still_window_there_is_no_bias():
+    st, imu = session(still_s=5.0)
+    with pytest.raises(ValueError, match="no still window"):
+        sy.bias_and_up(imu, sy.still_windows(st, sy.left_speed(st, MPC)))
+
+
+def test_one_side_only_gives_no_q0():
+    st, imu = session(runs=[(0.15, "above"), (0.30, "below")])
+    _rows, _up, res = run_fit(st, imu)
+    assert res["q0_rad"] is None and res["problems"]
+
+
+def test_zero_crossing_needs_both_sides():
+    assert sy.zero_crossing([(0.0, -0.1), (0.1, 0.1)]) == pytest.approx(0.05)
+    assert sy.zero_crossing([(0.0, 0.1), (0.1, 0.2)]) is None
+
+
+def write_records(st, imu, d: Path):
+    tele, imu_p = d / "teleop.jsonl", d / "imu.jsonl"
+    with tele.open("w") as fh:
+        fh.write(json.dumps({"t": "header", "schema": "teleop_bridge_record/1"}) + "\n")
+        for t, q, c, b in zip(st.t_ns, st.q, st.count_l, st.boot):
+            fh.write(json.dumps({"mcu_time_us": 0, "boot_id": int(b), "steering_rad": float(q),
+                                 "wheel_count_left": int(c), "t": "state", "host_ns": int(t)}) + "\n")
+    with imu_p.open("w") as fh:
+        fh.write(json.dumps({"t": "header", "schema": "imu_record/1"}) + "\n")
+        for s, ts, xyz in (("g", imu.gyro_t_ns, imu.gyro), ("a", imu.accel_t_ns, imu.accel)):
+            for t, (x, y, z) in zip(ts, xyz):
+                fh.write(json.dumps({"t": "imu", "s": s, "dev_us": None, "host_ns": int(t), "x": x, "y": y,
+                                     "z": z}) + "\n")
+    return tele, imu_p
+
+
+def test_the_tool_reads_the_two_records(tmp_path):
+    st, imu = session()
+    tele, imu_p = write_records(st, imu, tmp_path)
+    out = tmp_path / "fit.json"
+    p = subprocess.run([sys.executable, str(ROOT / "tools/steer_yaw_fit.py"), "--teleop", str(tele), "--imu",
+                        str(imu_p), "--out", str(out)], capture_output=True, text=True, cwd=ROOT)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "proposed steering_map" in p.stdout
+    rep = json.loads(out.read_text())
+    assert rep["q0_rad"] == pytest.approx(Q0, abs=0.003) and len(rep["segments"]) == len(RUNS)
+
+
+def test_the_tool_refuses_records_that_were_not_taken_together(tmp_path):
+    st, imu = session()
+    shifted = sy.ImuSeries(imu.gyro_t_ns + int(1e12), imu.gyro, imu.accel_t_ns + int(1e12), imu.accel)
+    tele, imu_p = write_records(st, shifted, tmp_path)
+    p = subprocess.run([sys.executable, str(ROOT / "tools/steer_yaw_fit.py"), "--teleop", str(tele), "--imu",
+                        str(imu_p)], capture_output=True, text=True, cwd=ROOT)
+    assert p.returncode == 2 and "REFUSED" in p.stderr
+
+
+def test_angles_beyond_the_maps_ends_are_named():
+    st, imu = session()
+    rows = sy.segment_rows(st, imu, *sy.bias_and_up(imu, sy.still_windows(st, sy.left_speed(st, MPC))),
+                           metres_per_count=MPC, track_m=VEH.track_m)
+    res = sy.fit(rows, end_q=(-0.2374, 0.2374))  # the map before 2026-12-08
+    assert any("outside the steering map's ends" in p for p in res["problems"])
