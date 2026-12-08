@@ -72,3 +72,55 @@ def test_the_page_has_words_for_every_reason():
     block = block[:block.index("};")]
     for why in ts.WHY:
         assert f"  {why}:" in block, why
+
+
+# --- f-2: the live path's pure parts (plan f-2 5-7) --------------------------------------------------------------
+import math  # noqa: E402
+
+from forklift_core.localization.slam_pose import compose  # noqa: E402
+from forklift_core.localization.start_reloc import base_from_rear  # noqa: E402
+
+
+def _close(a, b, tol=1e-9):
+    return all(abs(x - y) <= tol for x, y in zip(a, b))
+
+
+def test_the_hello_pose_is_cs_placement_of_the_newest_permit_pose_as_base_link():
+    place, rear = (2.0, -1.0, 0.3), (0.5, 0.2, -0.1)
+    assert _close(ts.hello_pose(place, rear, 0.24), base_from_rear(compose(place, rear), 0.24))
+
+
+def test_the_slam_place_carries_the_correction_into_the_permit_frame():
+    """compose(place, permit_rear_k) is SLAM's map pose of the same STATE k (plan f-2 6)."""
+    map_from_odom, slam_rear, permit_rear = (1.0, 2.0, 0.7), (3.0, -0.5, 0.2), (-0.4, 1.1, -1.3)
+    place = ts.slam_place(map_from_odom, slam_rear, permit_rear)
+    assert _close(compose(place, permit_rear), compose(map_from_odom, slam_rear))
+    later = (0.1, 0.05, 0.02)  # the same motion after k in both frames lands on the same map pose
+    assert _close(compose(compose(place, permit_rear), later), compose(compose(map_from_odom, slam_rear), later))
+
+
+def test_stillness_needs_one_second_of_continuous_poses_within_the_seed_limits():
+    w = ts.StillWatch(window_s=1.0)
+    for i in range(11):
+        w.add(i * 0.1, (0.0, 0.0, 0.0), True)
+    assert w.still()
+    w.add(1.1, (0.02, 0.0, 0.0), True)  # 2 cm: past SEED_STILL_M
+    assert not w.still()
+    for i in range(1, 11):
+        w.add(1.1 + i * 0.1, (0.02, 0.0, 0.0), True)
+    assert w.still()
+    w.add(2.2, (0.02, 0.0, 0.0), False)  # a break starts it again
+    assert not w.still()
+    w.add(2.3, (0.02, 0.0, math.radians(0.5)), True)
+    assert not w.still()
+
+
+def test_the_inputs_number_every_item_and_a_full_queue_shows_as_a_gap():
+    q = ts.SlamInputs(maxlen=3)
+    for i in range(5):
+        q.put_state(f"s{i}", delay_b=0.01, conn=1, permit_rear=(0, 0, 0), restarts=0)
+    items = q.take()
+    assert [it.seq for it in items] == [2, 3, 4] and ts.SlamInputs.gap(None, items) is True
+    q.put_break("hold")
+    (b,) = q.take()
+    assert b.kind == "break" and b.why == "hold" and ts.SlamInputs.gap(items[-1].seq, [b]) is False

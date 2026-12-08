@@ -83,12 +83,48 @@ class Track:
         return self.ref_ns + int(round(t_s * 1e9))
 
 
+class OdomSteps:
+    """The survey's odometry one STATE at a time -- ``read_track``'s per-STATE step, shared with the teleop console's
+    live SLAM path (f-2, plan 2026-12-07-teleop-console-site-map) so the two never differ.
+
+    ``advance(sample, conn)`` -> ``(step, continuous, event)``: the odometry step; ``continuous`` False after a cut, a
+    re-reference, a new connection or a new boot (``event`` names it, else None). ``entry(state, step, hi_s, delay_b,
+    continuous)`` -> the loop-format history entry (``odom_history.odom_entry``) with the continuity applied."""
+
+    def __init__(self, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_S) -> None:
+        self.odo = RealOdometry(vehicle, max_gap_s=ODOM_MAX_GAP_S)
+        self.params, self.state_delay_s = params, float(state_delay_s)
+        self._prev = self._key = None
+        self._has = False
+
+    def advance(self, sample, conn):
+        k = (conn, int(sample.state.boot_id))
+        step = odometry_step(self.odo, sample.state)
+        # a step that only re-references (after a cut or a steering reading off the map) did not measure the
+        # motion since the STATE before it: not continuous either (Codex C2a re-review 5 P2)
+        continuous = not step.continuity_broken and step.reason != "rereference"
+        event = None
+        if self._key is not None and k != self._key:
+            continuous = False
+            event = "new_connection" if k[0] != self._key[0] else "boot_changed"
+        elif not continuous:
+            event = f"odometry_{step.reason}"
+        self._key = k
+        return step, continuous, event
+
+    def entry(self, state, step, hi_s: float, delay_b, continuous: bool):
+        entry, self._prev = odom_entry(state, step, hi_s=hi_s, delay_b=delay_b, state_delay_s=self.state_delay_s,
+                                       prev=self._prev, has_history=self._has, params=self.params,
+                                       v_scan_mps=math.inf, kappa_max=1.0)
+        self._has = True
+        return entry if continuous else (*entry[:3], False, *entry[4:])
+
+
 def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_S) -> Track:
     """A record's rows (an iterable, read once) -> its ``Track``; ``ValueError`` without one ``survey_start``."""
-    odo = RealOdometry(vehicle, max_gap_s=ODOM_MAX_GAP_S)
+    steps = OdomSteps(vehicle, params, state_delay_s)
     ref = start = end = None
     marks, entries, after, events = [], [], [], []
-    prev = key = None
     for row in rows:
         t = row.get("t")
         if t == "survey_start":
@@ -104,28 +140,15 @@ def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_
             host = int(sample.host_ns)
             if ref is None:
                 ref = host
-            k = (row.get("conn"), int(sample.state.boot_id))
-            step = odometry_step(odo, sample.state)
-            # a step that only re-references (after a cut or a steering reading off the map) did not measure the
-            # motion since the STATE before it: not continuous either (Codex C2a re-review 5 P2)
-            continuous = not step.continuity_broken and step.reason != "rereference"
-            if key is not None and k != key:
-                continuous = False
-                events.append((host, "new_connection" if k[0] != key[0] else "boot_changed"))
-            elif not continuous:
-                events.append((host, f"odometry_{step.reason}"))
-            key = k
+            step, continuous, event = steps.advance(sample, row.get("conn"))
+            if event is not None:
+                events.append((host, event))
             d = row.get("delay_bound_s")
             if row.get("after_end"):
                 measured = end is not None and d is not None and host - float(d) * 1e9 > end
                 after.append(((host - ref) / 1e9, tuple(float(v) for v in step.pose), continuous, measured))
                 continue
-            entry, prev = odom_entry(sample.state, step, hi_s=(host - ref) / 1e9, delay_b=d,
-                                     state_delay_s=state_delay_s, prev=prev, has_history=bool(entries),
-                                     params=params, v_scan_mps=math.inf, kappa_max=1.0)
-            if not continuous:
-                entry = (*entry[:3], False, *entry[4:])
-            entries.append(entry)
+            entries.append(steps.entry(sample.state, step, (host - ref) / 1e9, d, continuous))
     if start is None:
         raise ValueError("the record has no survey_start")
     if ref is None:
@@ -473,6 +496,6 @@ class SurveyInputs:
 
 END_PROBLEMS = ("end_unmeasured", "end_break", "end_not_still", "end_no_scan")  # block a supplement only (2.2-4)
 
-__all__ = ["END_PROBLEMS", "MARK_SEARCH_S", "START_STILL_S", "STARTUP_SCANS", "STILL_MIN_S", "STILL_POS_M",
+__all__ = ["END_PROBLEMS", "OdomSteps", "MARK_SEARCH_S", "START_STILL_S", "STARTUP_SCANS", "STILL_MIN_S", "STILL_POS_M",
            "STILL_YAW_RAD", "Candidate", "RecordPlan", "Send", "Still", "SurveyInputs", "Track", "end_still",
            "mark_still", "read_track", "start_still", "still_runs"]
