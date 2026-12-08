@@ -48,6 +48,18 @@
 순서는 C2 IWDG(시험 이미지, 최종 굽기 **전**) → 최종 이미지 굽기 → C3 → C11 → 초기 S5(C13 값을 정함) → C13 파일 수정 → 최종 S5
 재확인 → 결속 항목 기록이다. 보드 줄은 MCU 가 붙은 Jetson 에서 치고, 장치는 `/dev/forklift-mcu` 다.
 
+### 1.0 L2a 예비 측정 (첫 굽기 이미지, 다회전 이미지 굽기 전)
+
+- 순서: 이 측정 → `vehicle.yaml` `lift` 의 네 항목(`turns_per_m`·`count_sign`·`duty_sign`·`travel_m`)을 `measured: true` 로 고치는
+  PR → L2a 이미지 빌드 → 두 번째 굽기 → C11(`docs/plans/2026-12-08-lift-l2a-multiturn-control.md` 0·2 절).
+- 첫 굽기 이미지(bc0f97f8)는 승강 다회전 카운트를 `STATE lift_count` 로 보낸다(L1a, `lift_m` 에는 안 들어감). 포크를 줄자로 잰 두
+  높이 사이에서 움직이며 `lift_count` 차이를 적어 `turns_per_m`(= 차이 ÷ 4096 ÷ 높이 차), 위로 갈 때 카운트가 느는지(`count_sign`),
+  위로 가게 한 듀티 부호(`duty_sign`), 바닥·위 끝 높이(`travel_m`)를 정한다.
+- **원시 0 근처 저속 통과 확인(총괄 2026-12-08):** 원시 각도(`lift_count` mod 4096)가 0 근처인 높이를 위·아래 양방향으로 천천히
+  몇 번 지나며 `lift_epoch`(상실 횟수)와 `lift_status` 의 상실 원인을 본다. 지날 때 `lift_epoch` 가 늘면(원인 3 = 0x0000 만 간격
+  초과) 측정 PR 을 내지 말고 그 자리에서 총괄에 알린다 — L2a 는 0x0000 유예 없이 L1a 틈 규칙을 그대로 써서, 이 상실이 잦으면
+  다회전을 켤 수 없다(계획 2.2 끝·4 절).
+
 ### 1.1 C2 `iwdg_evidence` (최종 굽기 전, 약 15 분)
 
 - ① 제어 주기 정지 → IWDG 리셋: `fw-stall` 이미지(`build_fw stall -DFW_TEST_IWDG_STALL=5`, `2026-11-12-arrival-day-procedure.md`
