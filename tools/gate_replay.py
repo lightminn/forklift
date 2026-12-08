@@ -506,25 +506,40 @@ def truth_context(face_odom, spec, axle_to_fork_tip_m: float, stand=None) -> dic
 
 
 def odom_breaks(rows: list) -> list:
-    """Where the run's odometry lost motion, as its ``state`` rows show it: a new boot, a same-boot MCU gap past
-    ``ODOM_MAX_GAP_S`` (``RealOdometry`` drops the motion across it), an encoder cut flag. An invalid steering read
-    and a device loss within one boot are not in the rows."""
+    """Where the run's odometry lost motion, as its ``state`` rows show it, one per STATE in ``RealOdometry.update``'s
+    order: a new boot, an encoder cut flag, the steering sensor's invalid flag (the firmware sends NaN steering with
+    it), then a same-boot gap past ``ODOM_MAX_GAP_S`` from the last referenced sample. A steering read outside the
+    steering model without the flag and a same-boot device loss are not in the rows."""
     from forklift_core.live.odom_history import ENCODER_CUT
+    from forklift_core.mcu_link.messages import FaultFlag
 
-    out, last = [], None
+    out, boot0, last_us, ref_us = [], None, None, None
     for r in rows:
         if r.get("t") != "state" or r.get("boot") is None or r.get("mcu_us") is None:
             continue
-        boot, us = int(r["boot"]), int(r["mcu_us"])
-        if last is not None and boot != last[0]:
-            out.append({"why": "reboot", "boot": boot, "mcu_us": us})
-        elif last is not None and us <= last[1]:
-            continue  # a duplicate or older sample: the loop skips it
-        elif last is not None and us - last[1] > ODOM_MAX_GAP_S * 1e6:
-            out.append({"why": "gap", "boot": boot, "mcu_us": us, "gap_s": (us - last[1]) / 1e6})
-        if int(r.get("faults") or 0) & int(ENCODER_CUT):
-            out.append({"why": "encoder_cut", "boot": boot, "mcu_us": us})
-        last = (boot, us)
+        boot, us, faults = int(r["boot"]), int(r["mcu_us"]), int(r.get("faults") or 0)
+        cut, steer_bad = bool(faults & int(ENCODER_CUT)), bool(faults & int(FaultFlag.STEER_SENSOR_INVALID))
+        if boot != boot0:
+            first, boot0, last_us = boot0 is None, boot, us
+            ref_us = None if cut or steer_bad else us
+            if not first:
+                out.append({"why": "reboot", "boot": boot, "mcu_us": us})
+            elif cut or steer_bad:
+                out.append({"why": "encoder_cut" if cut else "steering_invalid", "boot": boot, "mcu_us": us})
+            continue
+        if us <= last_us:
+            continue  # a duplicate or older sample: no step
+        last_us = us
+        if cut or steer_bad:
+            ref_us = None
+            out.append({"why": "encoder_cut" if cut else "steering_invalid", "boot": boot, "mcu_us": us})
+            continue
+        if ref_us is None:
+            ref_us = us  # a re-reference: the motion since the cut is already counted lost there
+            continue
+        gap, ref_us = us - ref_us, us
+        if gap > ODOM_MAX_GAP_S * 1e6:
+            out.append({"why": "gap", "boot": boot, "mcu_us": us, "gap_s": gap / 1e6})
     return out
 
 

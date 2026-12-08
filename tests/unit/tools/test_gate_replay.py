@@ -481,6 +481,14 @@ def test_the_odometry_breaks_come_from_the_state_rows():
     assert [b["why"] for b in gr.odom_breaks(boot)] == ["reboot"]
     cut = st + [{"t": "state", "boot": 9, "mcu_us": 1_350_000, "faults": int(ENCODER_CUT)}]
     assert [b["why"] for b in gr.odom_breaks(cut)] == ["encoder_cut"]
+    # one STATE is one break, in the odometry's order: a cut after a gap is the cut
+    cut_gap = st + [{"t": "state", "boot": 9, "mcu_us": 1_700_000, "faults": int(ENCODER_CUT)}]
+    assert [b["why"] for b in gr.odom_breaks(cut_gap)] == ["encoder_cut"]
+    from forklift_core.mcu_link.messages import FaultFlag
+
+    steer = [{"t": "state", "boot": 9, "mcu_us": us, "faults": f}
+             for us, f in ((1_000_000, 0), (1_100_000, int(FaultFlag.STEER_SENSOR_INVALID)), (1_200_000, 0))]
+    assert [b["why"] for b in gr.odom_breaks(steer)] == ["steering_invalid"]
 
 
 def test_a_retry_stand_counts_for_its_root_registration():
