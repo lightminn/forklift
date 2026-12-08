@@ -130,11 +130,34 @@ static void drv_spi_registers(void)
     CHECK(!p.nfault_low[2] && p.nfault_low[1]);
 }
 
+/* A motor wired reversed (the board's duty_sign -1) turns its wheel against the output: the truck's R since
+   2026-12-08. The board writes duty_sign x control, so the wheel follows the control either way. */
+static void a_reversed_wheel_turns_against_its_output(void)
+{
+    for (int rev = 0; rev < 2; rev++) {
+        drive_config c = config();
+        c.duty_sign[rev] = -1;
+        c.duty_sign[1 - rev] = 1;
+        plant p;
+        plant_init(&p, &c);
+        drive_outputs out;
+        memset(&out, 0, sizeof out);
+        out.duty[0] = 0.5f;
+        out.duty[1] = 0.5f;
+        for (int i = 0; i < 500; i++) {
+            plant_step(&p, &out, 1e-3);
+        }
+        CHECK(p.wheel_rad_s[rev] < 0.0 && p.wheel_counts[rev] < 0.0);
+        CHECK(p.wheel_rad_s[1 - rev] > 0.0 && p.wheel_counts[1 - rev] > 0.0);
+    }
+}
+
 int main(void)
 {
     kth_round_trip();
     starts_in_range();
     wheels_follow_duty();
+    a_reversed_wheel_turns_against_its_output();
     steer_and_lift_integrate();
     drv_spi_registers();
     return FW_TEST_RESULT();

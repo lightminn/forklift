@@ -285,13 +285,16 @@ static void commission_limits(void)
         send(commission(1000));
     }
     tick();
+    /* a positive command on L drives the register forward only on a +1 wiring (vehicle.yaml wheel_duty_sign; the
+       truck's L is -1 since 2026-12-08) */
+    const rm_state l_fwd = cfg.duty_sign[DRIVE_CH_L] < 0 ? RM_REV : RM_FWD;
     rm_channel c = regmodel_channel(DRIVE_CH_L);
-    CHECK(c.state == RM_FWD && fabs(c.duty - 0.10) < 1e-6);
+    CHECK(c.state == l_fwd && fabs(c.duty - 0.10) < 1e-6);
     send(commission(2000)); /* over 0.15: refused, 0.10 kept */
     CHECK_EQ_U(A.d.reject_reason, DRIVE_REJECT_BAD_VALUE);
     tick();
     c = regmodel_channel(DRIVE_CH_L);
-    CHECK(c.state == RM_FWD && fabs(c.duty - 0.10) < 1e-6);
+    CHECK(c.state == l_fwd && fabs(c.duty - 0.10) < 1e-6);
     for (int i = 0; i < (int)cfg.commission_time_ms[DRIVE_CH_L] + 50 && A.d.mode == DRIVE_MODE_ARMED; i++) {
         send(commission(1000));
     }
