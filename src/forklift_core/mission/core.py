@@ -1094,7 +1094,6 @@ class MissionCore:
              "length_m": float(plan.length_m)})
 
     # --- hardware-day item 7: the operator's assisted withdraw (docs/plans/2026-12-08-real-assist-withdraw.md) -------
-    ASSIST_MARGIN_M = 0.05  # the put-down outline's margin in the exemption (lead 2026-12-08: one grid cell)
     ASSIST_DONE_M = 0.01  # a remaining length at or under this: the forks are out already
     ASSIST_STOP_S = 1.0  # an assisted withdraw standing this long on a zero permission offers the button again
     ASSIST_LABEL = "운용자 보조 빼기(원격조종 보조 완주)"
@@ -1301,8 +1300,8 @@ class MissionCore:
             self._assist_row(row_)
             self.transition("settle", t)
             return None
-        region_ = self._assist_region(applied_)
-        row_["region"] = list(region_)
+        region_ = self._assist_region(applied_, rear_)
+        row_["region"] = None if region_ is None else list(region_)
         self._install_withdraw(t, plan_, "assist")
         if phase_ == "lower":
             self.transition("withdraw", t)
@@ -1317,12 +1316,38 @@ class MissionCore:
         self._assist_row(row_)
         return None
 
-    def _assist_region(self, applied) -> tuple:
-        """Plan 1.5: the put-down outline + ASSIST_MARGIN_M in the correction applied at the press."""
-        x_, y_, yaw_ = compose(tuple(applied), tuple(self.placed_pallet["pose_odom"]))
-        m2_ = 2.0 * self.ASSIST_MARGIN_M
-        return (float(x_), float(y_), float(self.geometry.pallet_depth_m) + m2_,
-                float(self.geometry.pallet_width_m) + m2_, float(yaw_))
+    def _assist_region(self, applied, rear) -> tuple | None:
+        """Lead decision 2026-12-08 (나): the area the unloaded hull sweeps backing out from ``rear``, inside the
+        put-down pallet's length (the pallet in the correction applied at the press); None when the hull front no
+        longer reaches the pallet. The lateral margin is the stop arc's own (its envelope and its sample pad), the cell
+        the grid's: every cell the walk can test there is wholly inside."""
+        x_, y_, _yaw = compose(tuple(applied), tuple(self.placed_pallet["pose_odom"]))
+        layer_ = self.obstacle["layer"]
+        pcfg_ = getattr(getattr(layer_, "permission", None), "config", None)
+        margin_ = float(getattr(pcfg_, "envelope_offset_m", 0.0)) + float(getattr(pcfg_, "step_m", 0.0))
+        cell_ = float(getattr(getattr(layer_, "grid_config", None), "resolution_m", self.ASSIST_CELL_M))
+        hull_ = getattr(layer_, "unloaded", None) or self.geometry.unloaded_footprint
+        return self.assist_sweep_region(rear, (x_, y_), float(self.geometry.pallet_depth_m), hull_, margin_, cell_)
+
+    ASSIST_CELL_M = 0.05  # the layer grid's cell where a layer does not name one (the test rigs)
+
+    @staticmethod
+    def assist_sweep_region(rear, pallet_xy, pallet_depth_m: float, hull, lateral_margin_m: float,
+                            cell_m: float) -> tuple | None:
+        """(cx, cy, length, width, yaw) along the truck's heading at ``rear``: across, the hull's width with the stop
+        arc's lateral margin; along, the pallet's length up to the hull front (the reverse moves no point forward of
+        it); each side out by a cell's diagonal so a cell the sweep overlaps is wholly inside. None: no overlap."""
+        x, y, yaw = (float(v) for v in rear)
+        c, s = math.cos(yaw), math.sin(yaw)
+        u_p = (float(pallet_xy[0]) - x) * c + (float(pallet_xy[1]) - y) * s
+        pad = float(cell_m) * math.sqrt(2.0)
+        near = u_p - float(pallet_depth_m) / 2.0 - pad
+        far = min(u_p + float(pallet_depth_m) / 2.0, float(hull.front_m)) + pad
+        if far <= near + 2.0 * pad:
+            return None
+        half_w = float(hull.half_width_m) + float(lateral_margin_m) + pad
+        mid = (near + far) / 2.0
+        return (x + mid * c, y + mid * s, far - near, 2.0 * half_w, yaw)
 
     def _assist_row(self, row: dict) -> None:
         self.state.setdefault("withdraw_assist", []).append(row)

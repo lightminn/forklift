@@ -53,6 +53,12 @@ def drive(c, run, state, until, timeout_s, press_limit=1):
         if run.proc.poll() is not None:
             break
         s = c.status
+        a = None if s is None else s.get("assist_withdraw")
+        v_ = None if a is None else (a.get("available"), a.get("offer"), a.get("cleared_occupied"))
+        if not views or views[-1] != v_:
+            views.append(v_)
+        if a is not None and a.get("available") and a["offer"] not in offered:
+            offered.append(a["offer"])  # before the stop condition: the round that ends the drive is one seen
         if s is not None and until(s, pressed):
             break
         if s is not None and s["permit"]["state"] == "LATCHED":
@@ -65,13 +71,7 @@ def drive(c, run, state, until, timeout_s, press_limit=1):
                 assert r["t"] == "ack", r
                 asked.append(op["kind"])
             continue
-        a = None if s is None else s.get("assist_withdraw")
-        v_ = None if a is None else (a.get("available"), a.get("offer"), a.get("why"))
-        if not views or views[-1] != v_:
-            views.append(v_)
         if a is not None and a.get("available"):
-            if a["offer"] not in offered:
-                offered.append(a["offer"])
             if len(pressed) < press_limit and a["offer"] not in pressed:
                 r = c.ask("assist_withdraw", mission_id=s["mission"]["mission_id"], offer=a["offer"])
                 if r["t"] == "ack":

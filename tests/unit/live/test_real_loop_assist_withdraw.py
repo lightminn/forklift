@@ -124,7 +124,9 @@ def test_the_press_installs_the_straight_exempts_the_outline_and_runs_to_complet
     region = r.core.obstacle["layer"].exempt
     placed = r.core.placed_pallet["pose"]
     g = r.core.geometry
-    assert region == pytest.approx((placed[0], placed[1], g.pallet_depth_m + 0.10, g.pallet_width_m + 0.10, placed[2]))
+    # lead 2026-12-08 (나): the hull's sweep backing out, inside the put-down pallet's length
+    assert region == pytest.approx(r.core.assist_sweep_region(
+        tuple(rear), placed[:2], g.pallet_depth_m, g.unloaded_footprint, 0.0, r.core.ASSIST_CELL_M))
     rows = r.core.state["withdraw_assist"]
     assert len(rows) == 1 and rows[0]["remaining_m"] == pytest.approx(length, abs=0.011)
     run_until(r, lambda rec: r.core.ms.phase != "withdraw" or ended(r))
@@ -210,8 +212,11 @@ def test_a_correction_change_drops_the_exemption_and_holds_until_pressed_again()
     x1 = r.core.hooks.rear()[0]
     run_until(r, lambda rec: offered(r) or ended(r))
     assert abs(r.core.hooks.rear()[0] - x1) < 0.02  # it stood (the stop's own run-out only)
+    rear_at = tuple(float(v) for v in r.core.hooks.rear())
     assert press(r) is None and r.core.obstacle["layer"].exempt is not None  # a new rectangle, new correction
-    assert r.core.obstacle["layer"].exempt[0] == pytest.approx(r.core.placed_pallet["pose_odom"][0] + 0.01)
+    po, g = r.core.placed_pallet["pose_odom"], r.core.geometry
+    assert r.core.obstacle["layer"].exempt == pytest.approx(r.core.assist_sweep_region(
+        rear_at, (po[0] + 0.01, po[1]), g.pallet_depth_m, g.unloaded_footprint, 0.0, r.core.ASSIST_CELL_M))
     r.core._applied_now = real_applied  # noqa: SLF001
 
 
