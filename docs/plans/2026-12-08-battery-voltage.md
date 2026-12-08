@@ -9,8 +9,9 @@ link themselves. The asks:
    specification is not known, so there is **no low-voltage warning**: the value is shown only.
 3. The 1/11 divider and the ADC reference are board constants, with provenance `measured: false`.
 
-Base: `lead/truck-night-clear` 46747aa3d. That is the image burned tonight (steering ±45°, steer_pi 5/1.0,
-overcurrent 10 A, the CLEAR fix), which is not in main yet. The lead burns the new image.
+Base: written on `lead/truck-night-clear` 46747aa3d, the image burned that night (steering ±45°, steer_pi 5/1.0,
+overcurrent 10 A, the CLEAR fix). That branch reached main through #869 (45e6d01df), and this work was merged onto main
+after it. The lead burns the new image.
 
 ## 1. The link: STATE grows a two-byte tail, version stays 4
 
