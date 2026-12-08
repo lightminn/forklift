@@ -68,6 +68,7 @@ case "$cmd" in
   UNIT=*)
     cat > /dev/null
     echo "call console_restart $cmd" >> "$FAKE_DIR/calls.log"
+    [ -n "${FAKE_NTP_LINE:-}" ] && echo "$FAKE_NTP_LINE"
     case "${FAKE_RC_CONSOLE:-0}" in
       0) echo "CONSOLE_UP port 8765 pid 4242 after 21 s" ;;
       3) echo "port 8765 is held with the unit stopped:"; echo "LISTEN 0 5 127.0.0.1:8765 users:((python,pid=99,fd=3))" ;;
@@ -357,3 +358,84 @@ def test_the_held_port_filter_keeps_only_listeners_that_collide(tmp_path):
                        capture_output=True, text=True)
     kept = [x.split()[3].rsplit(":", 1)[0] for x in r.stdout.splitlines()]
     assert kept == ["127.0.0.1", "0.0.0.0", "*", "[::]"], r.stderr
+
+
+# --- step 7 waits for the Jetson clock (lead 2026-12-08): CLOCK_MONOTONIC is slewed up to ~1 % for minutes after
+# systemd-timesyncd's first sync, which is what gave the 12-08 RATE_OUT; the console is (re)started SETTLE_S after it
+
+REMOTE_BIN = {
+    "timedatectl": 'echo "${FAKE_NTP:-yes}"',
+    "journalctl": r"""[ -n "${FAKE_FIRST:-}" ] || exit 0
+echo "[    3.100000] forklift-jetson systemd-timesyncd[457]: Network configuration changed, trying to establish connection."
+echo "[ ${FAKE_FIRST}.527596] forklift-jetson systemd-timesyncd[457]: Initial clock synchronization to Tue 2026-12-08 22:00:32.527596 KST."
+""",
+    "systemctl": r"""echo "systemctl $*" >> "$FAKE_DIR/remote.log"
+case "$*" in *"show -p MainPID"*) echo 4242;; esac""",
+    "ss": r"""grep -q "systemctl --user start" "$FAKE_DIR/remote.log" 2>/dev/null || exit 0
+echo "LISTEN 0 5 127.0.0.1:8765 0.0.0.0:* users:((python,pid=4242,fd=3))"
+""",
+    "sleep": 'echo "sleep $*" >> "$FAKE_DIR/remote.log"',
+}
+
+
+def _remote_console(tmp_path, *, uptime_s, settle=None, **env):
+    text = (REPO / "tools" / "hwday" / "jetson_lead_morning.sh").read_text()
+    body = text.split('UNIT=$UNIT', 1)[1].split("<<'REMOTE'\n", 1)[1].split("\nREMOTE\n", 1)[0]
+    bin_ = tmp_path / "rbin"
+    bin_.mkdir()
+    for name, code in REMOTE_BIN.items():
+        (bin_ / name).write_text("#!/usr/bin/env bash\n" + code + "\n")
+        (bin_ / name).chmod(0o755)
+    (tmp_path / "uptime").write_text(f"{uptime_s}.42 99999.00\n")
+    e = {"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path), "FAKE_DIR": str(tmp_path), "UNIT": "u",
+         "WAIT_S": "3", "PROC_UPTIME": str(tmp_path / "uptime"), **env}
+    if settle is not None:
+        e["SETTLE_S"] = str(settle)
+    r = subprocess.run(["bash", "-c", body], capture_output=True, text=True, timeout=30, env=e)
+    log = (tmp_path / "remote.log").read_text().splitlines() if (tmp_path / "remote.log").exists() else []
+    return r, log
+
+
+def test_a_console_start_within_five_minutes_of_the_first_sync_waits_then_restarts(tmp_path):
+    r, log = _remote_console(tmp_path, uptime_s=250, FAKE_FIRST="100")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "NTP_WAIT 150 s (first sync 150 s ago)" in r.stdout and "CONSOLE_UP" in r.stdout
+    # the wait comes before the console is stopped and started again
+    assert log.index("sleep 150") < log.index("systemctl --user stop u") < log.index("systemctl --user start u")
+
+
+def test_a_settled_clock_starts_at_once(tmp_path):
+    r, log = _remote_console(tmp_path, uptime_s=1000, FAKE_FIRST="100")
+    assert r.returncode == 0 and "NTP_SETTLED first sync 900 s ago" in r.stdout
+    assert not any(x.startswith("sleep") and x != "sleep 1" for x in log)
+
+
+def test_the_settle_time_is_settable(tmp_path):
+    r, log = _remote_console(tmp_path, uptime_s=250, FAKE_FIRST="100", settle=200)
+    assert "NTP_WAIT 50 s" in r.stdout and "sleep 50" in log
+
+
+def test_an_unsynchronized_clock_is_named_and_not_waited_for(tmp_path):
+    r, log = _remote_console(tmp_path, uptime_s=60, FAKE_NTP="no", FAKE_FIRST="100")
+    assert r.returncode == 0 and "NTP_UNSYNCED" in r.stdout
+    assert not any(x.startswith("sleep") and x != "sleep 1" for x in log)
+
+
+def test_a_sync_time_missing_from_the_journal_is_named(tmp_path):
+    r, log = _remote_console(tmp_path, uptime_s=60)
+    assert r.returncode == 0 and "NTP_SYNC_UNREAD" in r.stdout
+
+
+@pytest.mark.parametrize("line, words", [
+    ("NTP_WAIT 150 s (first sync 150 s ago)", "waited for the Jetson clock: 150 s (first sync 150 s ago)"),
+    ("NTP_UNSYNCED", "NTP not synchronized"),
+    ("NTP_SYNC_UNREAD", "first NTP sync time unread"),
+])
+def test_the_console_row_names_the_clock(rig, line, words):
+    r, calls, out, table = run(rig, LEAD_STEPS="7", FAKE_NTP_LINE=line)
+    assert table[7][1] == "PASS" and words in table[7][2]
+
+
+def test_the_settle_time_reaches_the_jetson(rig):
+    r, calls, out, table = run(rig, LEAD_STEPS="7", LEAD_NTP_SETTLE_S="420")
+    assert "SETTLE_S=420 " in next(c for c in calls if "console_restart" in c)

@@ -18,7 +18,12 @@
 #   7 console    the teleop console started again; PASS when, within LEAD_CONSOLE_WAIT_S (default 120 s; numba's first
 #                compile takes about 20 s), the unit's own process listens on its HTTP port (TELEOP_PORT from
 #                ~/.config/forklift-teleop/env on the Jetson, else 8765). A port still held after the unit stopped
-#                (a console started by hand) is FAIL before the start.
+#                (a console started by hand) is FAIL before the start. Before the restart it waits until the Jetson
+#                clock's first NTP sync (timedatectl NTPSynchronized=yes; the journal's "Initial clock synchronization",
+#                CLOCK_MONOTONIC) is LEAD_NTP_SETTLE_S old (default 300): systemd-timesyncd slews CLOCK_MONOTONIC up to
+#                about 1 % for minutes after that sync, which the console's clock rate check reads as RATE_OUT for the
+#                session (2026-12-08). The console unit starts at boot, before the sync, so this restart is the one
+#                that counts. An unsynchronized clock (no network) is not waited for; the row says so.
 # LEAD_STEPS="5 6 7" runs only those steps (the others show SKIP). Every step's output is in its own file under
 # $HW_OUT/lead_morning_<time>/ and the table at the end (also summary.txt there) names it. Every step goes to the one
 # Jetson jetson_lib.sh picked (host.txt, else JETSON_HOST): jetson_gpu.sh is handed that address, and a host.txt that
@@ -35,6 +40,7 @@ mkdir -p "$RUN" || exit 1
 STEPS=" ${LEAD_STEPS:-1 2 3 4 5 6 7} "
 UNIT=forklift-teleop-console
 WAIT_S="${LEAD_CONSOLE_WAIT_S:-120}"
+SETTLE_S="${LEAD_NTP_SETTLE_S:-300}"
 MIN_FREE_GIB="${LEAD_MIN_FREE_GIB:-10}"
 CAP="${EQUAL_CAP:-*rehearsal_20261207_1940/cap}"
 rows=()
@@ -218,7 +224,25 @@ step7() {
   log="$RUN/7_console.txt"
   local rc
   if (( tainted )); then say "not run: the Jetson's tree changed during a copy"; row 7 console FAIL "not run: tree changed during a copy" "$log"; return; fi
-  logged jssh "UNIT=$UNIT WAIT_S=$WAIT_S bash -s" <<'REMOTE'
+  logged jssh "UNIT=$UNIT WAIT_S=$WAIT_S SETTLE_S=$SETTLE_S bash -s" <<'REMOTE'
+# the clock first: CLOCK_MONOTONIC is slewed by systemd-timesyncd for minutes after its first sync (2026-12-08 RATE_OUT),
+# so the console starts SETTLE_S after that sync; the console keeps running while this waits
+SETTLE_S=${SETTLE_S:-300}
+if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then
+  first=$(journalctl -b -u systemd-timesyncd -o short-monotonic --no-pager 2>/dev/null |
+    sed -n 's/^\[ *\([0-9][0-9]*\)\.[0-9]*\].*Initial clock synchronization.*/\1/p' | tail -1)
+  up=$(cut -d. -f1 "${PROC_UPTIME:-/proc/uptime}")
+  if [ -z "$first" ]; then
+    echo "NTP_SYNC_UNREAD"
+  elif [ $((first + SETTLE_S - up)) -gt 0 ]; then
+    echo "NTP_WAIT $((first + SETTLE_S - up)) s (first sync $((up - first)) s ago)"
+    sleep $((first + SETTLE_S - up))
+  else
+    echo "NTP_SETTLED first sync $((up - first)) s ago"
+  fi
+else
+  echo "NTP_UNSYNCED"
+fi
 # the port the unit's start script will use: its env file, else its default
 PORT=$(set -a; . "${XDG_CONFIG_HOME:-$HOME/.config}/forklift-teleop/env" >/dev/null 2>&1; echo "${TELEOP_PORT:-8765}")
 # a listener the console's 127.0.0.1 bind would collide with: that address or a wildcard (not [::1] or a LAN address)
@@ -241,9 +265,17 @@ journalctl --user -u "$UNIT" -n 30 --no-pager
 exit 1
 REMOTE
   rc=$?
-  if (( rc == 0 )); then row 7 console PASS "$(grep '^CONSOLE_UP' "$log" | tail -1)" "$log"
-  elif (( rc == 3 )); then row 7 console FAIL "$(grep '^port .* is held' "$log" | tail -1) (a console started by hand?)" "$log"
-  else row 7 console FAIL "exit $rc; the unit's port not up in $WAIT_S s" "$log"; fi
+  local ntp clock
+  ntp="$(grep -E '^NTP_' "$log" | tail -1)"
+  case "$ntp" in
+    NTP_WAIT*) clock="; waited for the Jetson clock: ${ntp#NTP_WAIT }" ;;
+    NTP_UNSYNCED) clock="; NTP not synchronized: once it syncs, restart the console after 5 min (field sheet)" ;;
+    NTP_SYNC_UNREAD) clock="; first NTP sync time unread: on RATE_OUT restart the console a few minutes later" ;;
+    *) clock="" ;;
+  esac
+  if (( rc == 0 )); then row 7 console PASS "$(grep '^CONSOLE_UP' "$log" | tail -1)$clock" "$log"
+  elif (( rc == 3 )); then row 7 console FAIL "$(grep '^port .* is held' "$log" | tail -1) (a console started by hand?)$clock" "$log"
+  else row 7 console FAIL "exit $rc; the unit's port not up in $WAIT_S s$clock" "$log"; fi
 }
 
 echo "lead morning on $JHOST; results in $RUN"
