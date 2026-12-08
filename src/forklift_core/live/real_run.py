@@ -1729,6 +1729,8 @@ def applied_value(prep, file: str, key: str):
                     "curvature_range_inv_m": [float(c) for c in v.steering.curvature_range]}
         if key == "wheel_rate_limit":
             return float(v.wheel_rate_limit_rad_s)
+        if key == "wheel_feedforward":
+            return float(v.wheel_kff_duty_per_rad_s)
         if key == "steering_control":
             return {k: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
                     for k, x in dict(v.steering_control).items()}
@@ -2637,7 +2639,8 @@ def precondition_warning_lines(prep) -> list:
         warns = rp.operating_warnings(facts)
     except Exception:  # noqa: BLE001 -- the assembly judges the same files and refuses what cannot be read
         return []
-    return [f"precondition_warning:{w['precondition']}:{w['file']}:{w['key']}" for w in warns]
+    # the record items' warnings are the assembly's (their binds read the board: Codex item-1 r1 P3-1)
+    return [f"precondition_warning:{w['precondition']}:{w['file']}:{w['key']}" for w in warns if w["file"] != "record"]
 
 
 def run_warning_lines(prep) -> list:
