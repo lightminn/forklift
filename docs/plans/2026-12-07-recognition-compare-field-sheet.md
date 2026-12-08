@@ -4,7 +4,7 @@
 
 ## 미리 (10 분 밖)
 
-- 행 0 의 `camera-mount` 를 마쳐 Jetson 의 `config/real/depth.yaml` 에 `mount.measured: true` 가 있어야 한다. 아래 명령의 `--mount-from` 이 이 값을 그대로 읽으므로 장착 숫자를 손으로 치지 않는다. 측정 전이면 거부한다. 도구는 `camera-mount` 를 잰 카메라(`mount.record.serial`)만 열고, 그 카메라가 꽂혀 있지 않으면 예열 전에 거부한다. 카메라가 승강을 타면(`rides_lift`) 승강을 `camera-mount` 를 잰 높이(하단 정지)에 둔다. 도구가 시작할 때 이것을 알려 준다.
+- 행 0 의 `camera-mount`(현장표 [0-C](2026-12-03-real-survey-field-sheet.md), 보드 없이 약 10 분)를 마쳐 Jetson 의 `config/real/depth.yaml` 에 `mount.measured: true` 가 있어야 한다. 아래 명령의 `--mount-from` 이 이 값을 그대로 읽으므로 장착 숫자를 손으로 치지 않는다. 측정 전이면 거부한다. 도구는 `camera-mount` 를 잰 카메라(`mount.record.serial`)만 열고, 그 카메라가 꽂혀 있지 않으면 예열 전에 거부한다. 카메라가 승강을 타면(`rides_lift`) 승강을 `camera-mount` 를 잰 높이(하단 정지)에 둔다. 도구가 시작할 때 이것을 알려 준다.
 - 동봉 팔레트를 42 cm 면이 차를 향하게 정면으로 놓는다. 바닥에 테이프를 붙인다.
   - 팔레트 앞면 선.
   - 렌즈–앞면 1.75 m 가 되는 차체 자리(B)와 0.80 m 자리(C). 각 자리에 차체 기준점(base_link 원점의 바닥 점)과 차체 방향을 표시한다.
@@ -15,17 +15,17 @@
 ## 현장 (Jetson, `~/forklift`)
 
 1. 콘솔에서 DISARM 한다. 차는 손으로 민다(행 0 과 같음).
-2. 콘솔을 내리고, 촬영 → 콘솔 다시 올리기를 한 줄로 한다. 촬영이 실패해도 마지막 `start` 는 돈다. 단 `Ctrl+C` 로 끊으면 셸이 줄 전체를 멈추므로 `systemctl --user start forklift-teleop-console` 를 따로 친다.
+2. 콘솔을 내리고, 촬영 → 콘솔 다시 올리기를 한 줄로 한다. 촬영이 실패해도 마지막 `start` 는 돈다. 그래서 줄 전체의 종료 상태는 콘솔 `start` 의 것이고, 촬영 결과는 줄이 찍는 `CAPTURE_EXIT=` 로 본다(0 이 아니면 실패). 단 `Ctrl+C` 로 끊으면 셸이 줄 전체를 멈추므로 `systemctl --user start forklift-teleop-console` 를 따로 친다.
 
    ```bash
-   systemctl --user stop forklift-teleop-console; cd ~/forklift && OUT=~/recog_runs/cmp_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_compare_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --profile 848x480 --fps 15 --frames 30 --warmup-s 60; echo "OUT=$OUT"; systemctl --user start forklift-teleop-console
+   systemctl --user stop forklift-teleop-console; cd ~/forklift && OUT=~/recog_runs/cmp_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_compare_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --profile 848x480 --fps 15 --frames 30 --warmup-s 60; echo "OUT=$OUT CAPTURE_EXIT=$?"; systemctl --user start forklift-teleop-console
    ```
 
 3. 도구가 프로필마다 카메라를 한 번 열고 60 s 예열한 뒤 칸마다 묻는다. 순서는 640 B → 640 C → 848 B → 848 C 다.
    - B 칸: 차를 B 자리에 두고 Enter. 줄자 참 자세를 잰 경우에만 `x y 요`(팔레트 앞면 중심, base_link, m m deg)를 친다. 이 비교는 참 자세 없이도 된다.
    - C 칸: 팔레트는 그대로 두고 차만 C 자리로 민 뒤 Enter. 둘째 질문 'C pose in its B pose' 에는 `0.95 0 0` 을 친다(곧게 민 경우).
    - 640 C 다음에는 차를 B 자리로 되돌린 뒤 848 B 를 찍는다.
-   - 끝나면 `saved` 줄이 프로필마다 하나씩, 모두 네 칸(`toy_1p75m_cmp_B_640`, `toy_0p80m_cmp_C_640`, `_848` 두 개)이 나와야 한다. 마지막에 찍힌 `OUT=` 경로를 적는다.
+   - 끝나면 `CAPTURE_EXIT=0` 이어야 하고, `saved` 줄이 프로필마다 하나씩, 모두 네 칸(`toy_1p75m_cmp_B_640`, `toy_0p80m_cmp_C_640`, `_848` 두 개)이 나와야 한다. 마지막에 찍힌 `OUT=` 경로를 적는다.
 
 시간(2026-12-07 Jetson 리허설, 빈 장면): 촬영 줄 전체 2 분 47 초(예열 60 s × 2 포함). 칸마다 차를 미는 시간을 더해 약 6 분이다. 예열 동안 차를 B 자리에 둔다.
 

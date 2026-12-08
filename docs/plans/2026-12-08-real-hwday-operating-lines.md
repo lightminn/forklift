@@ -1,0 +1,299 @@
+# 실차 하드웨어 날 현장 줄 — 거부 칸 채우기, 등록 → 운영, C14, imu-level (2026-12-08)
+
+[조사 현장 한 장](2026-12-03-real-survey-field-sheet.md)(0 절·조사·빌드·등록)의 다음 장이다. 그날 명령을 이 순서대로 친다. 각
+칸의 판정 기준과 근거는 [S10 선행 조건 채우는 순서](2026-11-27-s10-precondition-fill-order.md)에 있고, 이 장은 그 표를 그날의
+명령 줄로 옮긴 것이다. 하드웨어 날 모의 점검(2026-12-08) 1·2·9·21 번의 후속이다.
+
+- 기준: main `5c87446d`. 사용자 결정(2026-12-08)에 따라 실행 전 점검은 측정·기록 칸(C5 `scan_load`·`scan_coverage`,
+  C9, C10, C12 `wheel_feedforward`, C14, `firmware_build` 기록 쪽)을 **경고**로 연다. 이 변경은 콘솔-실차자율의 항목 1 PR 이
+  넣는다. 거부로 남는 칸은 C2(S5 정지 시험·IWDG)·C3·C13(정지 모델·예산·감시)·C11 보드 상한 넷이다. 1 절이 그 넷을 그날
+  채우는 순서다.
+- Jetson 줄은 `cd ~/forklift` 에서 친다. 셸마다 첫 줄로 `export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` 을 친다. 제어 루프가 있는
+  프로세스는 BLAS 스레드가 1 이어야 하기 때문이다(점검 10 번, `2026-12-07-read-frame-speed.md` 8 절). 서비스 환경 파일
+  (`~/.config/forklift-teleop/env`)은 손으로 띄운 줄에는 적용되지 않는다.
+- `SLAM_BUNDLE_ROOT` 는 조사 현장 한 장의 "Jetson 셸마다 첫 줄"로 정한다.
+- **이 장의 손작업은 텔레옵 서비스를 내린 채로 한다.** 앞 장의 조사가 끝에서 `forklift-teleop-console` 을 다시 켜므로, 시작 전에
+  `systemctl --user stop forklift-teleop-console` 을 치고 이 장이 끝나면 `systemctl --user start forklift-teleop-console` 로 되돌린다.
+  서비스가 MCU 와 카메라를 쥐고 있으면 `bringup`·사전 점검·운영 실행·관측이 장치 잠금에, `imu-level` 이 카메라 잠금에 걸린다.
+  스캔 서비스(`forklift-scan`)는 관측과 운영에 필요하므로 켜 둔다. 예외는 콘솔이 있어야 하는 두 칸이다. 1.4 의 승강 높이
+  맞추기와 1.5 받침대의 콘솔 STOP·게임패드 놓음 시험에서만 콘솔을 켜고, 끝나면 다시 내려 MCU 를 넘긴 뒤 다음 보드 줄을 친다.
+- 보드 줄의 `D` 는 실행마다 새 폴더다: `D=~/hwday/<이름>_$(date +%H%M%S) && mkdir -p $D`.
+
+## 0. 설정 파일을 먼저 확정하고, 결속 항목은 맨 끝에 쓴다
+
+`s5_safety`·`stop_model`·`jetson_load` 는 정지 설정 다섯 파일의 sha256(`stop_files`)에 묶인다. 다섯 파일은
+`obstacle_layer_real.yaml`·`obstacle_layer.yaml`·`obstacle_odometry_age_team_spec.json`·`vehicle.yaml`·`safety_watch.yaml` 이다
+(`real_preconditions.py` 73·315–318). 그래서 아래 **파일 수정이 모두 끝난 뒤에** 세 항목을 기록하고, C14 실행도 그 확정본
+위에서 한다. 하나라도 그 뒤에 바뀌면 세 항목을 다시 쓴다.
+
+| 바꾸는 파일 | 무엇이 바꾸나 |
+|---|---|
+| `vehicle.yaml` | S2·S8 바퀴, 바닥 kff(조사 앞, 총괄 2026-12-08) |
+| `lidar.yaml` | S7 장착, 7a-3 (`stop_model`·`scan_load`·`scan_coverage` 와 조사 결속도 바뀐다) |
+| `safety_watch.yaml` | **imu-level**(4 절), watch `current`(S3)·`wheel`(S8) |
+| `obstacle_layer_real.yaml` | layer `latency_s`·`decel_mps2`(S5) |
+| `obstacle_layer.yaml` | `latency_budget`(S5) |
+
+`station/invalidation.py` 의 무효 경고는 lidar·vehicle·watch·depth 만 본다. 두 층 파일은 경고 없이 결속을 깨므로 직접 챙긴다.
+
+## 1. 거부로 남는 칸 — 그날 채우는 순서
+
+순서는 C2 IWDG(시험 이미지, 최종 굽기 **전**) → 최종 이미지 굽기 → C3 → C11 → 초기 S5(C13 값을 정함) → C13 파일 수정 → 최종 S5
+재확인 → 결속 항목 기록이다. 보드 줄은 MCU 가 붙은 Jetson 에서 치고, 장치는 `/dev/forklift-mcu` 다.
+
+### 1.1 C2 `iwdg_evidence` (최종 굽기 전, 약 15 분)
+
+- ① 제어 주기 정지 → IWDG 리셋: `fw-stall` 이미지(`build_fw stall -DFW_TEST_IWDG_STALL=5`, `2026-11-12-arrival-day-procedure.md`
+  56)를 굽고 친다.
+  ```bash
+  .venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/run.jsonl --seconds 30 --markers
+  # 전원을 넣고 STATE 가 들어오기 시작하면 Enter 한 번(사건 0)
+  .venv/bin/python tools/bringup.py analyze --record $D/run.jsonl --marker 0 --kind iwdg | tee $D/result.json
+  ```
+  표시 뒤 약 5 s 에 STATE 가 끊기고 다음 부팅이 `new_boot_reset_cause == "IWDG"` 이면 된다.
+- ② 외부 리셋 → 출력 차단: `fw-open` 받침대에서 외부 NRST 버튼(U2 9 번–GND 로 뺀 선)으로 한다. 오실로스코프가 필요하다.
+  ```bash
+  .venv/bin/python tools/bringup.py commission --device /dev/forklift-mcu --out $D/run.jsonl --axis L --duty 0.05 \
+    --seconds 1.5 --power-switch-in-hand --markers   # 바퀴가 도는 동안 NRST 를 누르는 순간 Enter
+  .venv/bin/python tools/bringup.py analyze --record $D/run.jsonl --kind iwdg --marker 0 | tee $D/result.json
+  ```
+  도구 결과는 `aborted == "authorization_revoked"` 가 정상이다. 합격은 MTR_SLEEP low·모터 전류 0 을 스코프로 보고 판정한다.
+- 합격은 53.8 ms + 1 ms + ② 실측 ≤ 100 ms 이다(② 실측 ≤ 45.2 ms). 기록의 `binds.commit` 은 **최종 이미지의 커밋**이어야 한다
+  (`real_preconditions.py` 423–427). 그래서 ①② 를 굽기 전에 최종 커밋을 정해 둔다.
+
+### 1.2 최종 이미지 굽기 → C12 `firmware_build`
+
+최종 이미지를 한 번 굽는다. 보드 승강 상한 0.02 m/s 와 `autonomy.yaml` `lift_rate_mps`(0.02 이하로 고치는 일은 콘솔-실차자율의
+항목 1 PR)를 맞춘 뒤에 굽는다. C12 기록은 경고 쪽으로 열리지만, C11 은 `firmware_build.binds.board_lift_rate_max_mps` 를
+읽으므로(`real_preconditions.py` 606–610) 이 값은 쓴다. 이 뒤로 다시 구우면 C1·C2·C3·C11·C12 를 다시 확인한다.
+
+### 1.3 C3 `fault_detection` (약 5 분)
+
+- 엔코더 고장 주입: 차를 띄우고 돌리는 동안 엔코더 커넥터를 뽑는다(또는 A/B 를 바꾼다). 정해진 시간 안에 `FAULT` 가 걸리면
+  된다(`2026-11-12-arrival-day-procedure.md` 323–328).
+  ```bash
+  .venv/bin/python tools/bringup.py step --device /dev/forklift-mcu --out $D/run.jsonl --wheel left --target 0.8
+  ```
+- 시험 뒤 래치를 푼다. DISARM 으로는 `FAULT` 래치가 지워지지 않는다(`drive.c` 2426). 엔코더를 원복한 뒤 해제하고, 다음 기록에서
+  새 `DISARMED` STATE 를 확인해야 C11·S5 의 ARM 으로 넘어갈 수 있다.
+  ```bash
+  .venv/bin/python tools/bringup.py clear-faults --device /dev/forklift-mcu --out $D/clear.jsonl --cause 'C3 encoder unplugged, restored'
+  ```
+- 입력 나이 초과 정지: **실차용 도구와 절차가 없다.** `--hil-inject` 는 HIL 전용이다(`real_autonomy.py` 1473–1475). 3 절의
+  "그날 정할 것"에 올린다.
+- binds 는 `board_serial`·`product` 다.
+
+### 1.4 C11 `lift` (약 10 분, 낙하 방지 블록과 함께)
+
+- 최종 이미지에서 한다(C11 은 그 보드의 일련번호에 묶인다). `bringup.py commission` 은 시운전 이미지에서만 돌고 최종 정상
+  이미지에서는 ARM 전에 거부된다(`bringup.py` 840). 그래서 승강 시운전 축으로 높이를 잡아 보는 것은 최종 굽기 **앞**의 예비
+  시험으로만 한다.
+- 최종 이미지에서 높이를 올리는 수단은 텔레옵 콘솔의 R1(올림)·L1(내림)(사용자 결정 2026-12-08, 콘솔-실차자율이 여는 기능)이나
+  손이다. 시험 팔레트를 포크에 올리고 목표 높이(`lift_target_m` × 100 cm)와 가장 불리한 높이까지 띄운다.
+- 높이마다 순서는 이렇다. ① MCU 가 켜진 채로 그 높이의 줄자 값과 `STATE lift_m` 을 적는다(바닥과 목표 높이). ② 받침을 빼고
+  **주 전원을 끈 뒤** 60 s 뒤의 처짐을 줄자로 cm 단위로 잰다. 전원을 끈 뒤에는 STATE 가 없거나 처진 높이가 찍히므로 ① 이
+  먼저다. `lift_m` 은 콘솔을 내리고 짧은 기록에서 읽는다.
+  ```bash
+  .venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/run.jsonl --seconds 3
+  .venv/bin/python -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; print([x.get('lift_m') for x in r if x.get('t')=='state'][-1])" $D/run.jsonl
+  ```
+- 처짐 한도는 총괄 결정(`sag_limit_decision_id`)이다. 측정 전에 받아 둔다.
+- 형식(`real_preconditions.py` 617–655):
+  ```yaml
+  lift:
+    status: pass
+    evidence: docs/validation/<날짜>-real-c11-lift.md
+    date: 2026-12-..
+    binds: {board_serial: "<USB 일련번호>", lift_target_m: 0.20, lift_rate_mps: <autonomy.yaml 값>,
+            test_pallet: "<S10-A pallet.id>", lift_mechanism: "<기구>", pallet_mass_kg: <kg>}
+    origin: {state_lift_m_at_floor: <|값| ≤ 0.005>, tape_cm_at_target: <cm>, state_lift_m_at_target: <m>}
+    hold:
+      - {raised_cm: <목표>, sag_cm_after_60s: <cm>}
+      - {raised_cm: <가장 불리>, sag_cm_after_60s: <cm>, worst: true, worst_reason: "<이유>"}
+    sag_limit_cm: <cm>
+    sag_limit_decision_id: "<총괄 결정 ID>"
+  ```
+  `test_pallet` 은 운영 실행이 읽는 S10-A(2 절의 등록본)의 `pallet.id` 와 같아야 하므로 등록 뒤에 쓴다.
+
+### 1.5 S5 정지 시험 (최종 이미지, 바닥) — 초기 측정과 최종 재확인
+
+S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고, 1.6 에서 파일을 확정한 뒤 **최종 S5** 에서 그 확정본으로 다시
+확인한다. 확정 뒤에 옛 S5 결과에 새 해시를 붙이면 해시 대조는 통과하지만, 확정본에서 S5 를 확인했다는 근거가 빠진다.
+
+- 받침대에서 다섯 가지(만료·통신 끊김·DISARM·콘솔 STOP·게임패드 놓음)를 한 번씩 한 뒤 바닥으로 간다.
+- 시험마다 두 단계다. `scenario` 로 기록하고, 영상·줄자로 잰 값을 넣어 같은 기록을 `analyze --floor` 로 판정한다.
+  ```bash
+  # ① 기록: 바닥 0.05 m/s 에서 링크 끊김(최대 유효시간 DRIVE 직후). 같은 줄에 --kind disarm 으로 한 번 더.
+  #    0.132 m/s 는 --rate 1.06 으로 두 가지를 한 번씩 더
+  .venv/bin/python tools/bringup.py scenario --device /dev/forklift-mcu --out $D/run.jsonl --kind tx_cut --floor \
+    --power-switch-reachable --rate 0.4
+  # ② 판정: 잰 값을 넣는다(없으면 unavailable)
+  .venv/bin/python tools/bringup.py analyze --record $D/run.jsonl --kind tx_cut --floor \
+    --output-response-ms <X|unavailable> --stop-time-ms <X> --stop-distance-mm <X> | tee $D/result.json
+  ```
+  합격은 `external.<항목>.pass == true` 다. `tx_cut` 은 출력 반응 문턱이 없어(`pass: null`) 바닥 정지 시간 500 ms·거리 100 mm
+  와 `analyze` 출력의 `run_result.worst_case_met == true` 로 본다. `disarm` 은 `--kind disarm` 으로 판정하고 출력 반응 100 ms 도
+  본다(`bringup.py` 129–134·2276·2396).
+- **시험 속도는 `--rate` 가 아니라 사건 직전 STATE 의 바퀴 속도 × S8 실측 반경으로 확인한다.** `scenario` 는 양쪽 바퀴가
+  `--rate` 의 50 % 를 넘으면 시험을 시작하므로(`bringup.py` 728) `--rate 1.06` 이어도 0.075 m/s 에서 시작할 수 있다. 그 확인한
+  속도로 C9 `s10_speed` 의 시험 속도와 C13 `decel_mps2` 를 정한다(`2026-11-18-v1-estop-waiver.md` 59).
+- 초기 S5 의 정지 반응 시간과 바닥 정지 거리에서 C13 layer `latency_s`·`decel_mps2` 를 정한다. C9 의 시험 속도는 최종 S5 를
+  통과한 속도다.
+- `latency_budget` 은 정지 시험 값이 아니다. 스캔부터 장애물 층 결과를 처음 쓰는 틱까지의 한도이고, 실행기가 정지 지연에
+  더한다(`obstacle_layer.yaml` 7, `real_layer.py` 215). 그날 잴 근거가 없으면 총괄이 정하고(5 절), 1.6 에서 그 값은
+  `measured: true` 를 달지 않는다.
+- `s5_safety: pass` 에는 Jetson 강제 재부팅 정지와 최종 이미지 주 전원 차단도 들어가야 하는데, **절차가 없다**. 주 전원 절차는
+  `fw-open` 받침대용이고 Jetson 재부팅은 "미완료"로 남아 있다(`2026-11-12-arrival-day-procedure.md` 377–396). 5 절에 올린다.
+
+### 1.6 C13 파일 수정 → 결속 항목 기록 (날 D)
+
+1. 값을 쓴다. 잰 값은 `provenance.measured: true` 를 단다(판정은 그것만 본다, `real_preconditions.py` 572). 총괄이 정한 값
+   (`latency_budget` 등)은 provenance 의 출처를 그대로 두고 `s10_preconditions.yaml` 의 `config_exceptions` 에
+   `{file: budget, key: latency_budget, decision_id: <총괄 결정 ID>}` 로 올린다(`real_preconditions.py` 531). 둘 다 없으면 C13 이
+   거부된다.
+   - `obstacle_layer_real.yaml` `permission.latency_s`·`decel_mps2` 와 그 `stop_model` provenance
+   - `obstacle_layer.yaml` `latency_budget.seconds` 와 provenance (`tools/real_layer_budget.py` 는 층 계산 시간만 재므로 이
+     값의 근거가 아니다)
+   - `safety_watch.yaml` `current`(S3)·`wheel`(S8)
+2. 0 절의 파일이 모두 확정됐는지 본 뒤 다섯 해시를 낸다.
+   ```bash
+   sha256sum config/real/obstacle_layer_real.yaml config/real/obstacle_layer.yaml \
+     config/obstacle_odometry_age_team_spec.json "$(readlink -f config/real/vehicle.yaml)" config/real/safety_watch.yaml \
+     config/real/lidar.yaml
+   ```
+3. 최종 S5(1.5)와 C14(3 절)를 이 확정본 위에서 돌린다.
+4. 마지막으로 `s10_preconditions.yaml` 에 `s5_safety`(binds `board_serial`·`product`·`stop_files`)·`stop_model`(binds
+   `stop_files`·`lidar_sha256`)·`jetson_load` 를 쓴다. `stop_files` 의 키는 `layer`·`budget`·`odometry_age`·`vehicle`·`watch`다.
+
+## 2. 등록 → 운영 인계와 운영 명령 줄
+
+등록(조사 현장 한 장의 "등록")이 쓰는 것은 다음과 같다(`real_survey_register.py` 135·298·500, `site_pointer.py` 22–37).
+
+- `<조사 폴더>/s10a_b<k>_r<j>.yaml` — 운영 S10-A. 묶음 뿌리 바로 밑이 아니라 조사 폴더 안이다.
+- `<조사 폴더>/site_record.yaml`, `$SLAM_BUNDLE_ROOT/site_registry.yaml`
+- `$SLAM_BUNDLE_ROOT/current_site.json` — 지금 운영 현장. 위 세 경로와 해시가 들어 있다.
+
+운영 실행은 아직 이 포인터를 읽지 않고 SLAM 브리지도 띄우지 않는다. 그래서 그날은 **터미널 둘**로 돌린다. 이 임시 절차는
+자동 기동과 `current_site_refusal` 을 넣는 다음 PR 이 머지되면 바뀐다. 그 PR 뒤에도 띄워 둔 브리지 소켓을 넘기는 길은 남는다.
+
+```bash
+# 포인터에서 경로를 읽는다(운영 실행은 이 경로를 그대로 받아야 한다)
+eval "$(.venv/bin/python -c 'import json,os,shlex; p=json.load(open(os.environ["SLAM_BUNDLE_ROOT"]+"/current_site.json")); [print(f"{k.upper()}={shlex.quote(str(p[k]))}") for k in ("s10a","site_record","registry","bundle_root")]')"
+SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
+
+# 터미널 1: 운영 브리지(현재 현장의 묶음·파라미터·레이저로 뜬다). 준비되면 JSON 한 줄의 "socket" 을 읽는다
+.venv/bin/python tools/real_slam_bridge.py --bundle-root "$SLAM_BUNDLE_ROOT" --out ~/hwday/slam_$(date +%H%M%S)
+
+# 터미널 2: 실행 전 점검(보드는 읽기만 한다) → 운영 실행
+.venv/bin/python tools/real_autonomy.py --run --client real --device /dev/forklift-mcu --precheck --s10a "$S10A"
+.venv/bin/python tools/real_autonomy.py --run --client real --device /dev/forklift-mcu \
+  --scan-socket "$SCAN_DIR/scan_sdk.sock" --slam-bridge <터미널 1 의 socket> \
+  --s10a "$S10A" --site-record "$SITE_RECORD" --registry "$REGISTRY" --bundle-root "$BUNDLE_ROOT" \
+  --imu-device d435i --out-dir ~/hwday/run_$(date +%H%M%S)
+```
+
+- `--registry` 기본값은 시뮬레이션 등록부(`config/slam_map_bundles.yaml`)이고, `--s10a` 기본값은 `config/real/s10a.yaml` 이다
+  (`real_autonomy.py` 226·1516·1524). 둘 다 **반드시 등록본을 준다**.
+- `--out-dir` 은 새 폴더여야 한다. `--duration-s` 는 생략하면 계산된다. 콘솔을 랩톱에서 보려면
+  `--host <Jetson 주소> --console-lan --console-origin-host <Jetson 주소>` 를 더하고 랩톱 브라우저로
+  `http://<Jetson 주소>:<포트>/` 를 연다. origin 은 브라우저 주소창의 호스트라 랩톱 주소가 아니다(`console/live/server.py` 110·317).
+- 브리지는 연결 하나를 받고 그 연결이 닫히면 끝난다. 실행마다 터미널 1 을 다시 띄운다. 등록을 다시 했으면 `eval` 줄부터
+  다시 한다(포인터가 바뀐다).
+- 운영 A–D 는 실행 인자로 고르지 않는다. 브리프의 네 경우는 팔레트·장애물·시작 위치의 배치로 정해지고, 콘솔에서 등록 팔레트로
+  제출하면 A 경로(등록 자세), 인식으로 제출하면 B/C 경로(실차-인식 범위)다. 배치를 바꿀 때마다 등록(`check_pallet_pose`·
+  `destination` 은 `site_layout` 의 첫 팔레트·하역지에서 온다)을 다시 하고 위 줄을 다시 친다.
+- 운영 실행은 S10-A 를 **등록된 경로 그대로** 받는다. 자동 기동 PR 의 `current_site_refusal` 은 경로와 바이트를 둘 다
+  대조하므로, 3 절의 `config/real` 사본을 운영 `--s10a` 에 주면 그 PR 뒤에는 거부된다.
+
+## 3. C14 `jetson_load` — 관측 → 재생 HIL → 판정 (한 덩어리, 약 20 분)
+
+모두 Jetson 에서 한다. 0 절의 파일이 확정되고 등록이 끝난 뒤에 돌린다.
+
+1. **등록 S10-A 의 `config/real` 사본.** 재생은 `config/real/` **바로 아래**가 아닌 설정을 읽으면 기록에 `not_for_judgement`·
+   `synthetic_inputs` 를 단다. 판정은 `Path(path).resolve().parent == config/real` 이므로 하위 폴더와 심볼릭 링크는 안 된다
+   (`replay_assembly.py` 46–65). 그러면 판정 도구가 `undecidable: rehearsal` 로 낸다(`jetson_load_check.py` 265–267).
+   ```bash
+   cp --no-preserve=all "$S10A" config/real/s10a_registered.yaml && cmp "$S10A" config/real/s10a_registered.yaml && echo same
+   ```
+   사본은 재생 HIL 에만 쓴다(2 절 끝). 등록을 다시 하면 사본도 다시 만든다. 기본 `config/real/s10a.yaml` 은 덮어쓰지 않는다.
+2. **관측 실행**(차는 움직이지 않는다. DISARM 만 쓴다). 브리지는 2 절 터미널 1 처럼 새로 띄운다.
+   ```bash
+   .venv/bin/python tools/real_observe.py --device /dev/forklift-mcu --out ~/hwday/obs_$(date +%H%M%S).jsonl --seconds 120 \
+     --scan-socket "$SCAN_DIR/scan_sdk.sock" --imu --owner d435i \
+     --slam <터미널 1 의 socket> --slam-bundle <터미널 1 준비 줄의 bundle> --s10a "$S10A"
+   ```
+   차는 **등록된 시작 T 위에** 세워 둔다(재생 HIL 이 그 시작점에서 재위치를 확인한다). `exit 0` 이고 `<out>.ok` 가 생기면
+   기록은 끝난 것이지만 재생 자격까지 보장하지는 않는다. 재생은 유한 지연 상한이 있는 첫 STATE 부터 40 s 이상과, 시작 구간
+   12.5–19 s 에 같은 세대의 운용 가능 스캔 7 개 이상을 요구한다(`replay_record.py` 475). 120 s 는 이 여유를 둔 길이다.
+3. **재생 HIL**(장치 없음, MCU 모형 `build/rehearsal_mcu_model/mcu_model` 은 `tools/hwday/jetson_setup.sh` 가 만든다).
+   브리지를 다시 새로 띄운다.
+   ```bash
+   .venv/bin/python tools/real_autonomy.py --run --hil --hil-model build/rehearsal_mcu_model/mcu_model \
+     --hil-slam-bridge <새 socket> --replay ~/hwday/obs_<…>.jsonl --duration-s 120 \
+     --s10a config/real/s10a_registered.yaml --out-dir ~/hwday/c14_$(date +%H%M%S)
+   ```
+   재생은 콘솔을 열고 기다린다. **DRIVE 표본은 작업을 제출해야 생긴다.** 콘솔(2 절의 LAN 인자를 같이 주거나 Jetson 에서
+   loopback)에서 조종권 잡기 → 시작 재위치 확인 → 팔레트 등록 → 시작 확인(`operator_start`) → 작업 제출 순서로 한다. 팔레트
+   등록이 없으면 콘솔이 제출을 막고, 시작 확인이 없으면 실행기가 `not_ready:operator_start:unconfirmed` 로 거부한다
+   (`tests/integration/test_real_run_hil_slam.py` 105·224 의 순서). 120 s 안에 정상 DRIVE 후보가 관문에 500 개 이상(50 Hz 로 10 s 이상 주행) 닿아야 한다.
+
+   `imu: required`(`autonomy.yaml`)이면 `imu.yaml` 의 지연 상한이 있어야 재생이 열린다. 총괄 결정(2026-12-08)으로 재생에는
+   **가정 5 ms 를 가정 표시로** 허용한다. 지금 재생 조립은 `timing.measured` 만 보고(`replay_assembly.py` 113–133)
+   `basis: engineering` 승인은 읽지 않는다. 재생 IMU 원천(`replay_sources.py` 261)도 승인 없이
+   `ImuSource(operating=True)` 를 만들어 `imu_source:delay_unmeasured` 로 다시 막힌다(`imu_source.py` 211–221). 그래서 이 줄은
+   그 승인을 조립 검사와 재생 원천 생성 **둘 다**에 넘기는 작은 PR 뒤에 열린다. 그 PR 전에는
+   `replay_needs_bound:…:delay_bound` 로 거부된다.
+4. **판정**(파일만 읽는다).
+   ```bash
+   .venv/bin/python tools/jetson_load_check.py ~/hwday/c14_<…> --lidar config/real/lidar.yaml --json ~/hwday/c14_<…>/c14.json
+   ```
+   `exit 0` 이 통과, 1 실패, 2 판정 불가다. `gate.candidates` 가 500 이상인지 함께 본다. 출력의 `proposed_entry` 는 요약이지
+   기록 형식이 아니다(`jetson_load_check.py` 330). 통과했으면 1.6 의 4 단계에서 아래 형식으로 옮긴다. `evidence` 는 저장소
+   안에 실제로 있는 파일이어야 하므로(`real_preconditions.py` 467–486) 판정 JSON 과 실행 폴더 위치를 적은 검증 문서를 먼저
+   만든다.
+   ```yaml
+   jetson_load:
+     status: pass
+     evidence: docs/validation/<날짜>-real-c14-jetson-load.md
+     date: 2026-12-..
+     binds: <proposed_entry.binds 를 그대로: stop_files·scan_image_tag·scan_image·scan_mode·scan_ranges·no_return_policy_sha256>
+   ```
+
+## 4. D435i 수평 기준 — `imu-level` (약 3 분, MCU 없음)
+
+`safety_watch.yaml` 의 `imu.level_ref` 를 쓴다. ARM 의 `imu_not_level`(기준에서 5° 이내, `safety_watch.yaml` 46)이 이 값을 본다.
+**`safety_watch.yaml` 을 바꾸므로 0 절의 결속 항목보다 먼저** 한다.
+
+```bash
+# 선행: camera-mount 가 끝나 있어야 한다(아니면 mount_not_measured). 차를 시작 테이프 위에 세우고 데크에 수평계를 올린다
+.venv/bin/python tools/real_calibrate.py imu-level --deck-level-deg <수평계 값, ≤ 0.5>
+```
+
+- 5 s 연속 정지 구간을 받는다. `exit 0` 이면 기록됐고 2 면 거부(아무것도 안 씀), 4·5 는 기록 뒤 후처리 실패다
+  (`real_calibrate.py` 640–651·717–719). 출력의 `voids:` 줄을 0 절 표와 대조한다.
+- 다시 장착했으면 `invalidate-mount` → 재장착 → `camera-mount` → `imu-level` 순서다(`real_calibrate.py` 11–12).
+- 기본 구성에서는 `imu-level` 보다 앞에서 `imu:unqualified`(C7: `imu.yaml` 지연 상한)로 먼저 걸린다. 둘 다 세션 `imu` 우회가
+  있다.
+
+## 5. 그날 정할 것 (총괄)
+
+- C2 `s5_safety` 의 Jetson 강제 재부팅 정지와 최종 이미지 주 전원 차단: 도구·절차가 없다. 기존 `fw-open` 받침대 주 전원 결과로
+  대신할지, 그날 손 절차(스위치 + 영상)로 할지.
+- C3 입력 나이 초과 정지: 실차에서 일으킬 수단이 없다. HIL 근거로 `approved_limited`(`decision_id`)를 줄지.
+- C11 처짐 한도(`sag_limit_decision_id`).
+- C13 `latency_budget`: 그날 층 지연(스캔 → 층 결과 첫 사용)을 잴 근거가 없으면 값과 `decision_id`.
+
+## 6. 자체 검토
+
+- 인자·줄 번호는 API 크레딧 조사 두 건(sonnet, 읽기 전용)의 인용을 Claude 가 코드에서 다시 확인했다.
+- Codex 1 회차: P1 0, P2 8. 처리 내용은 다음과 같다. ① 텔레옵 서비스 인계를 머리에 넣었다. ② C3 `step` 의 필수 인자와 `D` 만들기를
+  넣었고, C11 은 최종 이미지에서 콘솔 R1/L1·손으로 높이를 잡고 `record` 로 `lift_m` 을 읽게 바꿨다(`commission` 은 굽기 전
+  예비로만). ③ S5 를 `scenario` 기록 → `analyze --floor` 판정 두 단계로 나눴고 `tx_cut` 의 합격 조건을 고쳤다. ④ 초기 S5 와
+  최종 S5 를 나눴고, `latency_budget` 은 정지 시험 값이 아님을 적었으며, Jetson 재부팅·주 전원 미해결을 `s5_safety` 앞 조건으로
+  올렸다. ⑤ LAN origin 을 Jetson 주소로 고쳤다. ⑥ 재생 중 콘솔 조작(조종권 → 재위치 확인 → 제출)과 `gate.candidates` 확인,
+  관측 위치·재생 자격을 넣었다. ⑦ 가정 IMU 상한은 조립 검사와 재생 원천을 둘 다 바꿔야 함을 적었다. ⑧ `jetson_load` 기록
+  형식과 저장소 안 근거 문서를 적었다. `$B1` 줄의 zsh 단어 분할 결함은 Claude 가 먼저 찾아 셸별 `export` 로 고쳤다.
+- Codex 2 회차: P1 0, P2 5. ① C3 뒤 `clear-faults` 로 래치 해제, ② C11 에서 줄자·STATE 대조를 전원 차단 앞으로, ③ S5 받침대의
+  콘솔 시험 때 서비스 켜고 끄기, ④ `latency_budget` 결정값은 `config_exceptions` 로, ⑤ 재생 HIL 콘솔 순서에 팔레트 등록·시작 확인을
+  넣었다.
+- Codex 3 회차(마지막): P1 0, P2 1 — S5 시험 속도를 사건 직전 STATE 와 S8 반경으로 확인하는 줄을 넣었다. 검토 3 회로 수렴.
