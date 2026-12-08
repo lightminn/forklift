@@ -127,7 +127,7 @@ nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layo
 cd ~/forklift && .venv/bin/python tools/real_survey_register.py "$SLAM_BUNDLE_ROOT/<이름>_s<n>" --build <k> --site-layout <현장 배치> --registry "$SLAM_BUNDLE_ROOT/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml; echo "exit $?"
 ```
 
-`exit 0` 과 마지막 줄 `"ok": true` 면 등록이 끝났고 운영 지도가 이것으로 바뀐다(`current_site.json`). `warnings` 는 등록 행에 남는다. `exit 6` 은 거부다. `reason`·`fix`·`hint` 를 보고 아래 표대로 한다. `exit 7` 은 같은 줄을 한 번 더 돌린다.
+`exit 0` 과 마지막 줄 `"ok": true` 면 등록이 끝났고 운영 지도가 이것으로 바뀐다(`current_site.json`). `warnings` 는 등록 행에 남는다(등록 자신의 `check_plan_failed` 는 결과 줄과 일지에만 남는다). `exit 6` 은 거부다. `reason`·`fix`·`hint` 를 보고 아래 표대로 한다. `exit 7` 은 같은 줄을 한 번 더 돌린다.
 
 ## 결과를 보고 할 일
 
@@ -138,7 +138,7 @@ cd ~/forklift && .venv/bin/python tools/real_survey_register.py "$SLAM_BUNDLE_RO
 | `fit_not_ok`(시작 배치가 0.10 m·5° 를 넘음) | 경고와 함께 등록 | 그대로 써도 된다. 운행 때 재위치·임무 시작 검사에서 멈추면 시작 T 에 다시 세워 4 부터 다시 |
 | `site_check_not_ok`(표시 검사 0.10 m·3°, 또는 출발 검사 하나만 넘음) | 경고와 함께 등록 | 표시 T 가 기준선 위 거리에 있는지, 출발 테이프에 정확히 세웠는지 줄자로 확인한다. 고치려면 4 부터 다시 |
 | `l4_not_passed`(`l4_failed`·`l4_unjudged`) | 경고와 함께 등록 | 첫 조사(`lidar.yaml` 미확정)는 `l4_unjudged` 일 수 있다 |
-| `check_plan_failed`(등록, `fix: move_layout`) | 경고와 함께 등록(총괄 결정 2026-12-08) | 배치 파일의 팔레트·하역 자리로 가는 기준 경로가 없다. 운영 실행은 `check_plan:<status>` 로 거부되므로, 현장 배치의 팔레트·하역 자리를 옮겨 적고 등록을 다시 한다(배치는 해시에 묶이지 않아 재조사 없음) |
+| `check_plan_failed`(등록, `fix: move_layout`) | 경고와 함께 등록(총괄 결정 2026-12-08) | 배치 파일의 팔레트·하역 자리로 가는 기준 경로가 없다. 운영 실행은 `check_plan:<status>` 로 거부되므로, 현장 배치의 팔레트·하역 자리를 옮겨 적고 등록을 다시 한다(같은 지도·빌드, 재조사·재빌드 없음; 다음 `j` 에 새 S10-A). 운영 실행에는 **재등록 결과 줄의 `s10a`** 를 넘긴다(옛 S10-A 는 `s10a_mismatch`). 팔레트 자세가 바뀌었으면 C5 `scan_coverage` 를 새 배치에서 다시 확인해 증빙을 갱신한다 |
 | `fix: rebuild` | 거부 | [다시 만들기](재주행 없음, 약 2 분) |
 | `fix: resurvey`(`no_scans`) | 거부 | 4 부터 다시 |
 | `fix: restore_settings` | 거부 | 조사 때의 lidar·vehicle 설정으로 되돌린 뒤 다시 만들기 |
