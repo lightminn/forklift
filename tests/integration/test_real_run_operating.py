@@ -229,7 +229,9 @@ class Site:
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},
             "jetson_load": {"stop_files": stop, "scan_image_tag": f.scan_image_tag, "scan_mode": f.scan_mode,
                             "scan_image": mr.FACTS["image_id"], "scan_ranges": rp.expected_ranges(f),
-                            "no_return_policy_sha256": f.no_return_policy_sha256},
+                            "no_return_policy_sha256": f.no_return_policy_sha256,
+                            # the kernels this machine's run computes with (item 19): numba where installed
+                            "kernels": f.kernel_mode},
         }
         items = {name: {**common, "binds": b} for name, b in binds.items()}
         target = float(f.settings["lift_target_m"])
