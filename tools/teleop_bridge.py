@@ -319,6 +319,12 @@ class Bridge:
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
         self.degrade = bool(degrade)
+        if scan_permit is not None and hasattr(scan_permit, "command_cap_mps"):
+            # A' (lead 2026-12-09): a judging scan permit keeps the commands under its table's speed, so its scans
+            # stay placed; an advisory-only one (DEGRADE with the advisory) gives the vehicle's limit back
+            self.cap = min(self.cap, float(scan_permit.command_cap_mps()))
+            limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
+            self.limits = limits
         self.lidar_note = lidar_note
         self.start_notes: list[str] = []  # what the start went on past (a configuration changed while starting)
         if parts is not None and tuple(parts.config.duty_sign) != tuple(self.vehicle.wheel_duty_sign):
@@ -421,6 +427,7 @@ class Bridge:
         """What a profile is checked against: the teleop limits this bridge drives under (design 2.1)."""
         lim, v = self.limits, self.vehicle
         return dprof.ProfileLimits(cap_mps=min(lim.direct_forward_mps, lim.direct_reverse_mps),
+                                   ratio_caps_mps=(lim.direct_forward_mps, lim.direct_reverse_mps),
                                    kappa_max=lim.curvature_inv_m, kappa_rate=lim.curvature_rate_inv_m_s,
                                    q_rate=self.kin.steering_rate_rad_s, accel_mps2=lim.accel_mps2,
                                    q_of_kappa=v.steering.angle, kappa_of_q=lambda q: self.kin.held_curvature((q,)))
@@ -1819,7 +1826,9 @@ def _main(argv, stop_asked: dict) -> int:
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
                 vehicle=scan_vehicle, v_max_mps=scan_vehicle.teleop_speed_limit_mps,
-                allow_synthetic=synthetic is not None, degrade=degrade)
+                accel_mps2=float(loaded.params.axle_accel_mps2),
+                allow_synthetic=synthetic is not None, degrade=degrade,
+                advisory_only=bool(degrade) and not args.obstacle_stop)
         link = (ReconnectingLink(args.device, baud=args.baud, clock=time.monotonic_ns, exclusive=True)
                 if synthetic is None
                 else ReconnectingLink(args.device, baud=args.baud, opener=bench_opener(open_raw, synthetic["bench"]),

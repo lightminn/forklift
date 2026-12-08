@@ -524,7 +524,9 @@ class Rig:
         # the arbiter's clock is seconds, the permit's ns (6a-2b design 10.1)
         self.arbiter.rearm_refusal, self.arbiter.on_rearmed = self.permit.arbiter_callbacks()
         params = EncoderSpeedParams(radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev,
-                                    track_m=VEH.track_m, kappa_max=max(abs(k) for k in VEH.steering.curvature_range), axle_accel_mps2=0.5, max_age_s=0.1,
+                                    track_m=VEH.track_m, kappa_max=max(abs(k) for k in VEH.steering.curvature_range),
+                                    steering=VEH.steering,
+                                    steering_rate_rad_s=float(VEH.steering_control["steering_rate_rad_s"]), axle_accel_mps2=0.5, max_age_s=0.1,
                                     dt_min_s=0.02, dt_max_s=0.2)
         def t_of(n):
             return (int(n) - 10_000 * MS) / 1e9

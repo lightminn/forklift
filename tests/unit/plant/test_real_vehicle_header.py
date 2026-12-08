@@ -187,9 +187,10 @@ def test_the_chassis_given_is_the_one_read(tmp_path):
     chassis_path = gen.chassis_model_path(VEHICLE_YAML)
     other = yaml.safe_load(chassis_path.read_text(encoding="utf-8"))
 
-    def halve(node):  # the steering limit wherever the model keeps it, halved
+    def halve(node):  # the track wherever the model keeps it, halved: it enters the calibration id whatever the
+        # steering map is (a measured table no longer reads the chassis steering limit, 2026-12-08)
         if isinstance(node, dict):
-            return {k: (v / 2 if k == "steering_limit_rad" else halve(v)) for k, v in node.items()}
+            return {k: (v / 2 if k == "wheel_track_m" else halve(v)) for k, v in node.items()}
         return node
 
     changed = tmp_path / "other.yaml"

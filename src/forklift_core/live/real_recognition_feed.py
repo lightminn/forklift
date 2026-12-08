@@ -21,6 +21,8 @@ Warnings (quality shortfalls; the observation goes on, the user's 2026-12-05 rul
 
 from __future__ import annotations
 
+import dataclasses
+
 import hashlib
 import json
 import math
@@ -270,6 +272,10 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
 
     def read(frames, spec, stage, params, through):
         kw = {} if params is None else {"params": params}
+        if getattr(params, "ransac_count_gpu", False):
+            # the parent reads on the CPU (the same reads, plan 2026-12-09 GPU RANSAC count 3): no CUDA context in the
+            # loop's process, and a window the pool gave back is not met by a first CUDA start (Codex plan r1 P2-2)
+            kw = {"params": dataclasses.replace(params, ransac_count_gpu=False)}
         warn = {}
         if pool is None or pool.state != "ready":
             # frame by frame, exactly as without a pool (scene, read, scene, read, ...); frames iterated once

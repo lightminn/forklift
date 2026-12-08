@@ -406,3 +406,12 @@ def test_every_row_names_one_segment_so_the_g8_trials_read_a_recorded_trial():
     tr = ma.trials([{"t": "profile", **r} for r in rig.rows])
     assert [t.result for t in tr] == ["done"]
     assert list(tr[0].spans) == ["presteer", "still_pre", "arc", "still_post"]
+
+
+def test_the_speed_ratio_takes_the_cap_of_its_own_direction():
+    """The arbiter scales a forward ratio by the forward cap and a reverse one by the reverse cap: a forward cap above
+    the reverse one (0.268 vs 0.25 at the 0.5 m/s teleop limit) must not make a 0.10 m/s segment drive 0.107."""
+    import dataclasses
+    lim = dataclasses.replace(LIM, cap_mps=0.25, ratio_caps_mps=(0.268, 0.25))
+    assert lim.ratio_cap(0.10) == 0.268 and lim.ratio_cap(-0.10) == 0.25
+    assert dataclasses.replace(LIM, cap_mps=0.25).ratio_cap(0.10) == 0.25
