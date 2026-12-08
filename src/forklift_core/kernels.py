@@ -65,22 +65,28 @@ def prefer_fast() -> str:
     return _mode
 
 
-# the recorded name of the numba mode when numba runs its kernels as plain Python (NUMBA_DISABLE_JIT): not the load C14
-# measured (Codex item 19 r1 P2)
+# the recorded name of the numba mode when numba runs its kernels as plain Python (its JIT off by NUMBA_DISABLE_JIT or
+# a .numba_config.yaml): not the load C14 measured (Codex item 19 r1-r2 P2)
 NUMBA_NOJIT = "numba-nojit"
 
 
-def jit_disabled() -> bool:
-    """NUMBA_DISABLE_JIT as numba reads it (an integer, nonzero: the decorators return the Python functions)."""
+def numba_compiles() -> bool:
+    """The kernels are numba's compiled dispatchers in this process -- asked of a kernel itself, so every way numba's
+    JIT can be switched off (environment, config file) is seen; with the JIT off ``njit`` returns the Python
+    function."""
     try:
-        return int(os.environ.get("NUMBA_DISABLE_JIT", "0") or 0) != 0
-    except ValueError:
-        return False  # numba warns and keeps its default (JIT on)
+        from numba.core.dispatcher import Dispatcher
+
+        from forklift_core.control import permission_numba as pn
+
+        return isinstance(pn.walk, Dispatcher)
+    except Exception:  # noqa: BLE001 -- numba missing or broken: not compiled
+        return False
 
 
 def recorded(name: str) -> str:
-    """The kernels a run records for ``name``: ``numba`` with the JIT off is :data:`NUMBA_NOJIT`."""
-    return NUMBA_NOJIT if name == "numba" and jit_disabled() else name
+    """The kernels a run records for ``name``: ``numba`` whose kernels are not compiled is :data:`NUMBA_NOJIT`."""
+    return NUMBA_NOJIT if name == "numba" and not numba_compiles() else name
 
 
 def run_mode() -> str:
