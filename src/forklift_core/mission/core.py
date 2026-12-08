@@ -372,6 +372,8 @@ class MissionCore:
         self.assist_block: dict | None = None
         self.assist_offer = 0  # the button's round, never reused in a session
         self._assist_open = False
+        self._assist_offer_applied = None  # the correction the open round was offered under
+        self._assist_deferred = None  # an obstacle stop's re-press, judged at the next tick's start
         self._moving_carry: float | None = None  # a re-ask inside a grid plan's wait keeps the motion watch's start
         self.grid_since: float | None = None
         self._asking = None  # the grid need being submitted now (its pending plan keeps it for a correction re-ask)
@@ -1089,7 +1091,8 @@ class MissionCore:
         if (isinstance(hit_, (int, float)) and not isinstance(hit_, bool) and hit_ > 0
                 and self._assist_props_free(start, length_m)):
             self.assist_block = {"time_s": float(t), "blocked_samples": int(hit_),
-                                 "first_blocked_m": evidence.get("first_blocked_m")}
+                                 "first_blocked_m": evidence.get("first_blocked_m"),
+                                 "applied": self._assist_applied()}
         else:
             self.assist_block = None
 
@@ -1107,6 +1110,9 @@ class MissionCore:
             if not checker_.free(pose_, float(payload_["clearance_m"])):
                 return False
         return True
+
+    def _assist_applied(self) -> tuple:
+        return tuple(float(v) for v in (self._applied_now() or (0.0, 0.0, 0.0)))
 
     def _assist_standing(self, truth_speed) -> bool:
         """The measured stand the plan waits read (Codex item 7 impl r1 P1): the stop detector and the speed bound."""
@@ -1138,11 +1144,14 @@ class MissionCore:
             return "not_standing", remaining_
         g_ = self.withdraw_guard
         if ms.phase == "lower":
-            if self.settled_at is None or self.assist_block is None:
+            # the block judged under the correction applied now (Codex item 7 impl r2 P2-1)
+            if (self.settled_at is None or self.assist_block is None
+                    or self.assist_block["applied"] != self._assist_applied()):
                 return "not_blocked", remaining_
         elif ms.phase == "withdraw":
             if g_ is not None and g_["stage"] == "after_settled":
-                if not (g_["held"] and self.assist_block is not None):
+                if not (g_["held"] and self.assist_block is not None
+                        and self.assist_block["applied"] == self._assist_applied()):
                     return "not_blocked", remaining_
             elif a_ is not None:
                 # a dropped attempt (a correction change, the pose off before the first reverse) or a zero
@@ -1161,6 +1170,15 @@ class MissionCore:
         """Each tick's start (``job_hold``): a correction change drops an attempt's path and exemption (plan 1.4), then
         the button's view -- a new round each time it opens."""
         a_ = self.assist
+        deferred_, self._assist_deferred = getattr(self, "_assist_deferred", None), None
+        if deferred_ is not None and a_ is not None and self.ms.phase == "withdraw":
+            # a re-press on an obstacle stop, taken only if the permission of the tick it came in was still zero
+            # (Codex item 7 impl r2 P2-2); cleared meanwhile: the attempt goes on as it is
+            if a_.get("permit_zero") and not paused and self.commands.status == "running":
+                self._assist_take(t, deferred_[0], None)
+            else:
+                self.state.setdefault("withdraw_assist_released", []).append(
+                    {"time_s": float(t), "why": "repress_dropped:permit_restored", "offer": int(deferred_[0])})
         if (a_ is not None and a_.get("region") is not None and self.ms.phase == "withdraw"
                 and tuple(float(v) for v in (self._applied_now() or (0.0, 0.0, 0.0))) != a_["applied"]):
             self._assist_release(t, "correction")
@@ -1178,9 +1196,13 @@ class MissionCore:
             self.assist_view, self._assist_open = None, False
             return
         why_, remaining_ = self._assist_refusal(t, truth_speed)
+        applied_ = self._assist_applied()
+        if why_ is None and self._assist_open and getattr(self, "_assist_offer_applied", None) != applied_:
+            self._assist_open = False  # a round opened under another correction is not this one (impl r2 P2-1)
         if why_ is None and not self._assist_open:
             self.assist_offer += 1
             self._assist_open = True
+            self._assist_offer_applied = applied_
         elif why_ is not None:
             self._assist_open = False
         self.assist_view = {"available": why_ is None, "offer": self.assist_offer if why_ is None else None,
@@ -1189,8 +1211,17 @@ class MissionCore:
     def assist_withdraw(self, t: float, offer) -> str | None:
         """Plan 1.3: the operator's press of round ``offer`` -- None when taken, else the refusal reason."""
         view_ = self.assist_view
-        if not self.real_transport_core() or view_ is None or not view_["available"] or offer != view_["offer"]:
+        if (not self.real_transport_core() or view_ is None or not view_["available"] or offer != view_["offer"]
+                or getattr(self, "_assist_offer_applied", None) != self._assist_applied()):
             return "stale_offer"
+        a_, g_ = self.assist, self.withdraw_guard
+        if (self.ms.phase == "withdraw" and a_ is not None and a_.get("permit_zero")
+                and not (g_ is not None and g_["stage"] == "assist" and g_.get("closed") is not None)):
+            # an obstacle stop's re-press: judged at the next tick's start against this tick's permission
+            self._assist_open = False
+            self.assist_view = {**view_, "available": False, "offer": None}
+            self._assist_deferred = (int(offer), float(t))
+            return None
         why_ = self._assist_take(t, offer, view_)
         if why_ is not None:
             self._assist_open = False  # a refused press: the button comes back as a new round if it still holds
@@ -1221,7 +1252,7 @@ class MissionCore:
             return "pose_changed"
         # taken: the round closes, the automatic wait and guard with it (a late answer is dropped)
         self._assist_open = False
-        self.assist_view = {**view_, "available": False, "offer": None}
+        self.assist_view = {**(view_ or self.assist_view or {}), "available": False, "offer": None}
         if self.pending is not None:
             self._drop(self.pending, t, "assist_withdraw", count=False)
         self.grid_need, self.grid_since, self._moving_carry = None, None, None

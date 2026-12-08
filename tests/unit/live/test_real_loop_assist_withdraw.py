@@ -173,8 +173,9 @@ def test_an_obstacle_stop_of_a_second_reoffers_and_the_second_press_takes_the_re
     assert not ended(r) and r.core.ms.phase == "withdraw"
     out = math.hypot(*(np.asarray(r.core.hooks.rear()[:2]) - np.asarray(r.core.placed_pallet["rear"][:2])))
     assert r.core.assist_view["remaining_m"] == pytest.approx(length - out, abs=0.01)
+    assert press(r) is None  # taken at the next tick's start, the press tick's permission still zero
+    r.tick()
     block(r, on=False)
-    assert press(r) is None
     assert r.core.paths["withdraw"].length_m == pytest.approx(length - out, abs=0.011)
     assert len(r.core.state["withdraw_assist"]) == 2
     run_until(r, lambda rec: ended(r))
@@ -209,8 +210,9 @@ def test_a_correction_change_drops_the_exemption_and_holds_until_pressed_again()
     x1 = r.core.hooks.rear()[0]
     run_until(r, lambda rec: offered(r) or ended(r))
     assert abs(r.core.hooks.rear()[0] - x1) < 0.02  # it stood (the stop's own run-out only)
+    assert press(r) is None and r.core.obstacle["layer"].exempt is not None  # a new rectangle, new correction
+    assert r.core.obstacle["layer"].exempt[0] == pytest.approx(r.core.placed_pallet["pose_odom"][0] + 0.01)
     r.core._applied_now = real_applied  # noqa: SLF001
-    assert press(r) is None and r.core.obstacle["layer"].exempt is not None
 
 
 def test_a_press_with_the_forks_already_out_goes_to_the_withdrawn_question():
@@ -356,3 +358,33 @@ def test_a_block_from_the_bounds_or_a_slot_prop_is_not_a_real_block():
     assert core.assist_block is None
     core._assist_block_seen(1.0, {"blocked_samples": 2}, rear, core.withdraw_length_m)  # noqa: SLF001
     assert core.assist_block is not None
+
+
+def test_a_repress_whose_obstacle_cleared_that_tick_is_dropped_and_the_attempt_goes_on():
+    """Codex item 7 impl r2 P2-2."""
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    press(r)
+    x0 = r.core.hooks.rear()[0]
+    run_until(r, lambda rec: abs(r.core.hooks.rear()[0] - x0) > 0.04 or ended(r))
+    block(r)
+    run_until(r, lambda rec: offered(r) or ended(r))
+    path = r.core.paths["withdraw"]
+    assert press(r) is None
+    r.core.assist["permit_zero"] = False  # the press tick's permission came back positive
+    block(r, on=False)
+    r.tick()
+    assert r.core.paths["withdraw"] is path and len(r.core.state["withdraw_assist"]) == 1
+    run_until(r, lambda rec: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_round_offered_under_another_correction_is_stale():
+    """Codex item 7 impl r2 P2-1."""
+    r = blocked_rig()
+    run_until(r, lambda rec: offered(r))
+    offer = r.core.assist_view["offer"]
+    r.core._applied_now = lambda: (0.01, 0.0, 0.0)  # noqa: SLF001
+    assert r.core.assist_withdraw(t_of(r), offer) == "stale_offer"
+    r.tick()
+    assert not offered(r)  # the block was judged under the old correction

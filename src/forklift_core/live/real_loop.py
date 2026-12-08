@@ -4869,6 +4869,8 @@ class RealLoop:
                 self.last_refusal = {"kind": "assist_withdraw", "reason": why_}
             else:
                 plan_wait_ = True
+                if (self.last_refusal or {}).get("kind") == "assist_withdraw":
+                    self.last_refusal = None  # an older refusal no longer stands (Codex item 7 impl r2 P3)
         if cmds.status in ("accepted", "preparing"):
             plan_wait_ = True
         if cmds.status in FINAL:

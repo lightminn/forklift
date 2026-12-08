@@ -132,7 +132,7 @@ CORE_FIELDS = ("release_replan_needed", "observe_failed_needed", "far_leg_recapt
                # confirmation's time and the pallet's put-down pose
                "endpoint_stop_t", "withdraw_length_m", "settled_at", "placed_pallet", "withdraw_guard",
                "_moving_carry",
-               "assist", "assist_view", "assist_block", "_assist_open",  # hardware-day item 7 (not the round count)
+               "assist", "assist_view", "assist_block", "_assist_open", "_assist_offer_applied", "_assist_deferred",  # hardware-day item 7 (not the round count)
                "mission_kind", "b_plan",  # 10b-2: the adopted mission's kind and B's plan values
                "c_plan",  # 10b-3b: C's frozen region and plan inputs
                "_end_miss")  # refusal bundle 4: the A / C final heading miss latch
