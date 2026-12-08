@@ -2998,12 +2998,21 @@ class MissionCore:
         # 8.1 record (docs/plans/2026-12-08-real-leg-end-creep.md): on a hold, the leg end's distance, the reading's
         # width over half a second and whether the leg end's slack decided it, so a stall tells width, distance and
         # arrival apart (the motion_hold row already carries the tracker's leg-end values)
+        # 8.1 (docs/plans/2026-12-08-real-leg-end-creep.md): a hold decided by the leg end's slack is the loop's to
+        # tell from an obstacle's (``end_hold_t``); without one, the new command near the end is capped under it
+        self.end_hold_t = None
         self._leg_end_note = None
         if measured_kw_ and direction is not None and bool(speed_.valid):
             width_ = self._leg_end_width(t, speed_)  # every such tick, held or not
             if motion_hold_:
+                if self._end_slack_decided():
+                    self.end_hold_t = float(t)
                 self._leg_end_note = {"ahead_m": self._diag_value(measured_kw_.get("path_end_ahead_m")),
-                                      "width_mps": width_, "end_hold": self._end_slack_decided()}
+                                      "width_mps": width_, "end_hold": self.end_hold_t is not None}
+            elif allowed > 0.0:
+                cap_ = self._leg_end_cap(layer_fn_, direction, speed_, measured_kw_, requested_speed, width_)
+                if cap_ is not None and cap_ < allowed:
+                    allowed, why = cap_, "leg_end_cap"
         if diag_:
             # 8.1 follow-up 2 D1: this tick's hold values for the loop's motion_hold row (the loop takes the key)
             self._note_motion_hold(t, speed_, measured_kw_, end_slack_)
@@ -4147,6 +4156,15 @@ class MissionCore:
         # (the synchronous stall replan, the docking retry) takes the stand first
         ms.slam_stall_ticks = ms.slam_stall_ticks + 1 if (stalled and not real_end_) else 0
         stand_since_ = slam.get("still_since") if (real_end_ and stalled) else None
+        if stand_since_ is not None and end_stall_ and mon_stop_.get("end_hold"):
+            # 8.1 (Codex impl round 1 P2-3): the end watch stops a truck that has stood longer than the second -- its
+            # arrival waits a second from the stop, the permission asked on those ticks, not on the stop's own tick
+            stand_since_ = max(float(stand_since_), float(mon_stop_["t"]))
+        refused_ = getattr(self, "_end_refused_t", None)
+        if stand_since_ is not None and end_stall_ and refused_ is not None and refused_ >= float(mon_stop_["t"]):
+            # 8.1 (Codex impl round 2 P2-2): the delivery straight's C1 cap refusing an occupied cell since the stop --
+            # the arrival (and the lowering) stands a second clear of the last refusal
+            stand_since_ = max(float(stand_since_), float(refused_))
         if (real_end_ and stalled and stand_since_ is not None and float(t) - float(stand_since_) >= 1.0 - 1e-9
                 and not tracking.at_cusp and not tracking.off_path and tracking.failure != "cross_track"):
             # transport plan PR-b 1: stood 1 s at the final goal outside its tolerance -- a warning and a record, and
@@ -8671,8 +8689,12 @@ class MissionCore:
         ask.traced = True
         return ask
 
+    end_hold_t = None  # 8.1: the tick a hold was decided by the leg end's slack (the loop's cusp watch counts it)
     _leg_end_note = None
+    LEG_END_REACH_M = 0.15  # the cap is asked only this near the leg end
+    LEG_END_LOOK_S = 0.1  # the end distance one response lag ahead (the measured speed trails a slowing command)
     LEG_END_WIDTH_S = 0.5  # the reading's width: the largest over this long (it varies 0.015-0.028 m/s in the HIL)
+    LEG_END_FLOOR_MPS = 0.01  # never under this: the hold, not the cap, stops a truck the slack cannot cover
 
     def _end_slack_decided(self) -> bool:
         """This tick's hold was decided by the measured question's leg-end slack answer (the trace's deciding one) and
@@ -8690,6 +8712,20 @@ class MissionCore:
         arc_, asked_ = ans_.get("arc_limit"), q_.get("asked_mps")
         return arc_ is not None and asked_ is not None and float(arc_) >= float(asked_)
 
+    def obstacle_evidence(self) -> bool:
+        """8.1 (Codex impl round 1 P2-1): this tick's traced permission met an obstacle -- a blocked stop arc or path
+        (occupied or unknown cells) whose limit refuses the speed asked (a cell at the end of an arc that still lets it
+        through stops nothing, round 2 P2-1), or stale evidence, in any of its questions."""
+        for q_ in (self._limit_trace or {}).get("questions") or ():
+            a_, asked_ = q_.get("answer") or {}, float(q_.get("asked_mps") or 0.0)
+            if a_.get("branch") == "evidence_stale":
+                return True
+            for blocked_, limit_ in (("arc_blocked", "arc_limit"), ("path_blocked", "path_limit")):
+                lim_ = a_.get(limit_)
+                if a_.get(blocked_) and (lim_ is None or float(lim_) < asked_):
+                    return True
+        return False
+
     def _leg_end_width(self, t: float, speed: SafetySpeed) -> float:
         """The measured reading's width (its bound less its magnitude), the largest over ``LEG_END_WIDTH_S``."""
         seen_ = getattr(self, "_leg_end_widths", None)
@@ -8699,6 +8735,22 @@ class MissionCore:
         while seen_ and float(t) - seen_[0][0] > self.LEG_END_WIDTH_S + 1e-9:
             seen_.pop(0)
         return max(w for _, w in seen_)
+
+    def _leg_end_cap(self, limit_fn, d_: int, speed: SafetySpeed, end_kw: dict, requested: float, width_: float):
+        """8.1: the new command's cap near the leg end (None: not near it) -- the slack's limit for the asked way at
+        the end distance one ``LEG_END_LOOK_S`` ahead, less the reading's width ``width_``, at least
+        ``LEG_END_FLOOR_MPS``. Asked untraced: the hold's record keeps its own questions; the cap is noted for the
+        motion_hold row."""
+        ahead_ = end_kw.get("path_end_ahead_m")
+        if ahead_ is None or float(ahead_) > self.LEG_END_REACH_M or requested == 0.0:
+            return None
+        look_ = float(ahead_) - max(abs(float(requested)), abs(float(speed.signed_mps))) * self.LEG_END_LOOK_S
+        a_, _w = limit_fn(d_, abs(float(requested)), path_end_slack_m=float(end_kw["path_end_slack_m"]),
+                          path_end_ahead_m=look_)
+        cap_ = max(float(a_) - width_, self.LEG_END_FLOOR_MPS)
+        self._leg_end_note = {"ahead_m": float(ahead_), "look_m": look_, "slack_mps": float(a_), "width_mps": width_,
+                              "cap_mps": cap_}
+        return cap_
 
     def _note_motion_hold(self, t: float, speed: SafetySpeed, measured_kw, end_kw) -> None:
         """D1: on a hold of this tick's ``_direction_limits`` (traced), ``state["motion_hold_diag"]`` -- the questions,
@@ -11011,7 +11063,16 @@ class MissionCore:
         delivery straight) held at zero for an occupied cell -- the goal's own approach: its second warns
         ``obstacle_at_goal``, no plan is asked."""
         if self.real_transport_core():
+            if held:
+                self.note_end_refusal(t)
             self._blocked_tick(t, rear, held, at_goal=True)
+
+    _end_refused_t = None
+
+    def note_end_refusal(self, t: float) -> None:
+        """8.1 (Codex impl rounds 2-3): the delivery straight's C1 cap refused an obstacle this tick -- an end stall's
+        arrival (and the lowering) stands a second clear of the last such refusal since the stop."""
+        self._end_refused_t = float(t)
 
     def _blocked_refusal(self) -> str | None:
         """Why no blocked need may open now (None: it may): off, another plan or need open, the real cusp monitor

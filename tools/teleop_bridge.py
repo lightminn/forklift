@@ -78,6 +78,10 @@ CYCLE_S = 0.02
 
 NO_STATE_HINT_S = 2.0  # no STATE this long: tell the operator (no automatic USB reset, lead 2026-11-12)
 NO_STATE_HINT = "MCU STATE 없음 — USB 가 멈췄으면 주 전원을 재투입하세요(자동 리셋 없음)"
+# the clock rate check out of range (RATE_OUT): on 2026-12-08 the cause was the Jetson's own CLOCK_MONOTONIC, slewed by
+# systemd-timesyncd for minutes after its first sync, not the MCU's crystal. The verdict is unchanged; only the advice.
+RATE_OUT_NOTE = ("시계 속도 확인이 범위 밖입니다 — Jetson 시계 보정(NTP) 중일 수 있습니다. 몇 분 뒤 콘솔을 재시작하세요"
+                 "(이 세션에서는 무장할 수 없음, 그래도 반복되면 보고)")
 # D5 (docs/design/2026-11-15-d5-link-gap-mcu-time.md): freshness by MCU-time gap, 150 ms host cap = the DRIVE cap
 HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.5, zero_valid_ms=100, outbox_max=16,
                       gap_clock="mcu", host_gap_max_s=0.15)
@@ -858,7 +862,7 @@ class Bridge:
         notes = [NO_STATE_HINT] if now_ns - since >= NO_STATE_HINT_S * 1e9 else []
         rate = self.core.rate
         if rate.verdict == rt.RATE_OUT:
-            notes.append("MCU 시계 속도가 범위 밖입니다 — 이 부팅에서는 무장할 수 없습니다(전원을 다시 켜고 HSE 를 확인)")
+            notes.append(RATE_OUT_NOTE)
         elif rate.verdict != rt.RATE_VERIFIED and self.host.state is not None:
             prog = rate.progress_s()
             notes.append("MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다" if prog is None else
