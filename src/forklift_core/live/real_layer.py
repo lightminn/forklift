@@ -105,8 +105,14 @@ class RealScan:
     recv_s: float | None = None
 
 
+EXEMPT_TOUCH = 1.0  # a sixth region field: the cells sharing area with the rectangle (``MissionCore.ASSIST_EXEMPT_TOUCH``)
+
+
 def _exempt_inside(snapshot, region):
-    """The cells wholly inside the rectangle (all four corners in)."""
+    """The cells wholly inside the rectangle (all four corners in); with a sixth field ``EXEMPT_TOUCH`` (the assisted
+    withdraw's band, item 7, real truck only) the cells sharing area with it instead."""
+    if len(region) == 6 and float(region[5]) == EXEMPT_TOUCH:
+        return _exempt_touching(snapshot, region[:5])
     cx, cy, length, width, yaw = region
     res = snapshot.resolution_m
     nx, ny = snapshot.state.shape
@@ -117,6 +123,27 @@ def _exempt_inside(snapshot, region):
     v = -xs[:, None] * s + ys[None, :] * c
     corner_in = (np.abs(u) <= length / 2 + 1e-9) & (np.abs(v) <= width / 2 + 1e-9)
     return corner_in[:-1, :-1] & corner_in[1:, :-1] & corner_in[:-1, 1:] & corner_in[1:, 1:]
+
+
+def _exempt_touching(snapshot, region):
+    """Cells sharing area with the rectangle: the separating-axis test on its two axes and the grid's two (Codex item 7
+    impl r5 P1: the rectangle's two alone pass a cell off its corner). A zero length is the face line: the cells
+    straddling it."""
+    cx, cy, length, width, yaw = (float(v) for v in region)
+    res = float(snapshot.resolution_m)
+    nx, ny = snapshot.state.shape
+    c, s = math.cos(yaw), math.sin(yaw)
+    h = res / 2.0
+    xs = snapshot.origin_x_m + (np.arange(nx) + 0.5) * res - cx
+    ys = snapshot.origin_y_m + (np.arange(ny) + 0.5) * res - cy
+    u = xs[:, None] * c + ys[None, :] * s
+    v = -xs[:, None] * s + ys[None, :] * c
+    eps = 1e-6  # only touching along an edge shares no area
+    reach = h * (abs(c) + abs(s))  # a cell's half extent along either rectangle axis
+    rx = length / 2.0 * abs(c) + width / 2.0 * abs(s)  # the rectangle's half extents along the grid axes
+    ry = length / 2.0 * abs(s) + width / 2.0 * abs(c)
+    return ((np.abs(u) < length / 2.0 + reach - eps) & (np.abs(v) < width / 2.0 + reach - eps)
+            & (np.abs(xs)[:, None] < rx + h - eps) & (np.abs(ys)[None, :] < ry + h - eps))
 
 
 def exempt_changed(snapshot, region) -> tuple:

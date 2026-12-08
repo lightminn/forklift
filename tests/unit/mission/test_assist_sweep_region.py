@@ -30,37 +30,49 @@ def test_the_cells_that_held_the_hil_reverse_are_wholly_inside_the_sweep_region(
 
 
 def cell_reach(snap, rear, pallet_xy, depth, hull, margin):
-    """Each cell's (reaches the pallet length inside the hull's sweep, wholly outside it) by its corners."""
+    """Each cell's (shares area with the band, wholly apart from it): the band is the pallet's length up to the hull
+    front (at least the near face line) across the hull's width with the margin; the separating-axis test on all four
+    axes (the band's two and the grid's two), by corners -- independent of the code under test."""
     x, y, yaw = rear
     c, s = math.cos(yaw), math.sin(yaw)
     u_p = (pallet_xy[0] - x) * c + (pallet_xy[1] - y) * s
-    face, end = u_p - depth / 2, min(u_p + depth / 2, hull.front_m)
+    face = u_p - depth / 2
+    end = max(min(u_p + depth / 2, hull.front_m), face)
     hw = hull.half_width_m + margin
+    bu, bv = np.array([face, end, end, face]), np.array([-hw, -hw, hw, hw])
+    bx, by = x + bu * c - bv * s, y + bu * s + bv * c
     n, m = snap.state.shape
     gx = snap.origin_x_m + np.arange(n + 1) * snap.resolution_m
     gy = snap.origin_y_m + np.arange(m + 1) * snap.resolution_m
     cx, cy = np.meshgrid(gx, gy, indexing="ij")
-    u, v = (cx - x) * c + (cy - y) * s, -(cx - x) * s + (cy - y) * c
     corners = lambda a: np.stack([a[:-1, :-1], a[1:, :-1], a[:-1, 1:], a[1:, 1:]])  # noqa: E731
-    umin, umax, vmin, vmax = corners(u).min(0), corners(u).max(0), corners(v).min(0), corners(v).max(0)
+    X, Y = corners(cx), corners(cy)
+    U, V = (X - x) * c + (Y - y) * s, -(X - x) * s + (Y - y) * c
     tol = 1e-5
-    reach = (umax > face + tol) & (umin < end - tol) & (vmax > -hw + tol) & (vmin < hw - tol)
-    outside = (umax < face - tol) | (umin > end + tol) | (vmax < -hw - tol) | (vmin > hw + tol)
+    reach = np.ones(X.shape[1:], dtype=bool)
+    outside = np.zeros(X.shape[1:], dtype=bool)
+    for cell, (lo, hi) in ((U, (face, end)), (V, (-hw, hw)), (X, (bx.min(), bx.max())), (Y, (by.min(), by.max()))):
+        reach &= (cell.max(0) > lo + tol) & (cell.min(0) < hi - tol)
+        outside |= (cell.max(0) < lo - tol) | (cell.min(0) > hi + tol)
     return reach, outside
 
 
 @pytest.mark.parametrize("rear", [REAR, (REAR[0] + 0.02, REAR[1] - 0.01, REAR[2] + 0.4),
+                                  (REAR[0] + 0.013, REAR[1] + 0.007, REAR[2] + 0.785398),
                                   (REAR[0], REAR[1] + 0.331, REAR[2])],
-                         ids=["hil_press", "turned_grid", "backed_0331"])
+                         ids=["hil_press", "turned_grid", "diagonal_grid", "backed_0331"])
 def test_the_region_frees_exactly_the_cells_reaching_into_the_pallet_length_inside_the_sweep(rear):
     """Codex item 7 impl r4 P1 / P2-1: a cell reaching into the pallet's length (a face cell straddling it too) inside
     the hull's inflated sweep is freed; one wholly before the near face or past the hull front is not -- an obstacle
     there keeps its stop. Backed 0.331 m the hull front is just out of the face, yet the face cell it still covers
     stays freed (a re-press does not drop it)."""
-    region = MissionCore.assist_sweep_region(rear, PALLET, 0.6, HULL, 0.03, 0.05)
+    c, s = math.cos(rear[2] - REAR[2]), math.sin(rear[2] - REAR[2])  # the pallet turned with the truck
+    dx, dy = PALLET[0] - REAR[0], PALLET[1] - REAR[1]
+    pallet = (rear[0] + dx * c - dy * s, rear[1] + dx * s + dy * c) if rear[2] != REAR[2] else PALLET
+    region = MissionCore.assist_sweep_region(rear, pallet, 0.6, HULL, 0.03, 0.05)
     assert region is not None
     inside = _exempt_inside(Snap(), region)
-    reach, outside = cell_reach(Snap(), rear, PALLET, 0.6, HULL, 0.03)
+    reach, outside = cell_reach(Snap(), rear, pallet, 0.6, HULL, 0.03)
     assert reach.any()
     assert not (reach & ~inside).any(), np.argwhere(reach & ~inside)[:5]
     assert not (outside & inside).any(), np.argwhere(outside & inside)[:5]
@@ -81,6 +93,29 @@ def test_the_codex_cell_before_the_near_face_beside_the_hull_is_not_freed():
     assert not inside[int(round((1.30 + 1.0) / 0.05)), j]  # past the hull front 1.29 m: not freed
 
 
+def test_the_codex_cell_off_the_bands_corner_on_a_turned_grid_is_not_freed():
+    """Codex item 7 impl r5 P1: rear axle (0.005, 0.040, 0.4 rad), near face 0.96 m ahead -- the cell x [1.00, 1.05],
+    y [0.00, 0.05] overlaps the band's own two projections yet lies 4.63 mm off its corner: not freed."""
+    rear = (0.005, 0.040, 0.4)
+
+    class Grid:
+        resolution_m, origin_x_m, origin_y_m = 0.05, -1.0, -1.0
+        state = np.zeros((80, 80), dtype=np.uint8)
+    pallet = (rear[0] + 1.26 * math.cos(0.4), rear[1] + 1.26 * math.sin(0.4))
+    inside = _exempt_inside(Grid(), MissionCore.assist_sweep_region(rear, pallet, 0.6, HULL, 0.03, 0.05))
+    assert not inside[40, 20]
+    reach, outside = cell_reach(Grid(), rear, pallet, 0.6, HULL, 0.03)
+    assert outside[40, 20] and not (reach & ~inside).any() and not (outside & inside).any()
+
+
 def test_forks_already_out_of_the_pallet_need_no_exemption():
     rear = (REAR[0], REAR[1] + 1.0, REAR[2])  # backed 1 m out: the hull front no longer reaches the pallet
     assert MissionCore.assist_sweep_region(rear, PALLET, 0.6, HULL, 0.03, 0.05) is None
+
+
+def test_the_cores_touch_field_is_the_layers():
+    from forklift_core.live.real_layer import EXEMPT_TOUCH
+
+    assert MissionCore.ASSIST_EXEMPT_TOUCH == EXEMPT_TOUCH
+    region = MissionCore.assist_sweep_region(REAR, PALLET, 0.6, HULL, 0.03, 0.05)
+    assert len(region) == 6 and region[5] == EXEMPT_TOUCH

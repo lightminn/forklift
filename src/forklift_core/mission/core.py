@@ -1335,27 +1335,28 @@ class MissionCore:
 
     ASSIST_CELL_M = 0.05  # the layer grid's cell where a layer does not name one (the test rigs)
 
+    ASSIST_EXEMPT_TOUCH = 1.0  # the region's sixth field: the layer frees the cells sharing area (real_layer)
+
     @staticmethod
     def assist_sweep_region(rear, pallet_xy, pallet_depth_m: float, hull, lateral_margin_m: float,
                             cell_m: float) -> tuple | None:
-        """(cx, cy, length, width, yaw) along the truck's heading at ``rear``: wholly inside it are exactly the grid
-        cells that reach into the put-down pallet's length (up to the hull front: the reverse moves no point forward of
-        it) and into the hull's width with the stop arc's lateral margin -- a cell straddling a pallet face too, none
-        wholly before the near face or past the hull front (Codex item 7 impl r4 P1). Each edge is out by a cell's
-        extent across it, ``cell_m (|cos yaw| + |sin yaw|)`` on the world-aligned grid. None: no cell reaches both
-        (the hull front more than that behind the near face)."""
+        """(cx, cy, length, width, yaw, ASSIST_EXEMPT_TOUCH) along the truck's heading at ``rear``: the put-down
+        pallet's length up to the hull front (the reverse moves no point forward of it; at least the near face line)
+        across the hull's width with the stop arc's lateral margin. The layer frees exactly the cells sharing area with
+        it -- a cell straddling a pallet face too, none wholly before the near face, past the hull front or off a corner
+        (Codex item 7 impl r4 P1, r5 P1). None: the hull front more than a cell's extent behind the near face (no cell
+        reaches both)."""
         x, y, yaw = (float(v) for v in rear)
         c, s = math.cos(yaw), math.sin(yaw)
         u_p = (float(pallet_xy[0]) - x) * c + (float(pallet_xy[1]) - y) * s
-        ext = float(cell_m) * (abs(c) + abs(s))
-        eps = 1e-6  # a cell only touching an edge does not reach into it
-        near = u_p - float(pallet_depth_m) / 2.0 - ext + eps
-        far = min(u_p + float(pallet_depth_m) / 2.0, float(hull.front_m)) + ext - eps
-        if far - near < ext:
+        face = u_p - float(pallet_depth_m) / 2.0
+        front = min(u_p + float(pallet_depth_m) / 2.0, float(hull.front_m))
+        if front < face - float(cell_m) * (abs(c) + abs(s)):
             return None
-        half_w = float(hull.half_width_m) + float(lateral_margin_m) + ext - eps
-        mid = (near + far) / 2.0
-        return (x + mid * c, y + mid * s, far - near, 2.0 * half_w, yaw)
+        end = max(front, face)
+        half_w = float(hull.half_width_m) + float(lateral_margin_m)
+        mid = (face + end) / 2.0
+        return (x + mid * c, y + mid * s, end - face, 2.0 * half_w, yaw, MissionCore.ASSIST_EXEMPT_TOUCH)
 
     def _assist_row(self, row: dict) -> None:
         self.state.setdefault("withdraw_assist", []).append(row)
