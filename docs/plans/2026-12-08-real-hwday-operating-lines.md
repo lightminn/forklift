@@ -87,7 +87,7 @@
     decision_id: lead-2026-12-08-c3-hil
     evidence: docs/validation/<날짜>-real-c3-fault-detection.md   # 엔코더 주입 기록 + HIL 입력 나이 정지 시험
     date: 2026-12-..
-    binds: {board_serial: "<USB 일련번호>", product: "<STATE product>"}
+    binds: {board_serial: "<USB 일련번호>", product: "<USB 제품 문자열>"}  # STATE 에는 product 가 없다 (판정은 열린 장치의 USB 값과 대조)
   ```
 
 ### 1.4 C11 `lift` (약 10 분, 낙하 방지 블록과 함께)
@@ -97,9 +97,11 @@
   시험으로만 한다.
 - 최종 이미지에서 높이를 올리는 수단은 텔레옵 콘솔의 R1(올림)·L1(내림)(사용자 결정 2026-12-08, 콘솔-실차자율이 여는 기능)이나
   손이다. 시험 팔레트를 포크에 올리고 목표 높이(`lift_target_m` × 100 cm)와 가장 불리한 높이까지 띄운다.
-- 높이마다 순서는 이렇다. ① MCU 가 켜진 채로 그 높이의 줄자 값과 `STATE lift_m` 을 적는다(바닥과 목표 높이). ② 받침을 빼고
-  **주 전원을 끈 뒤** 60 s 뒤의 처짐을 줄자로 cm 단위로 잰다. 전원을 끈 뒤에는 STATE 가 없거나 처진 높이가 찍히므로 ① 이
-  먼저다. `lift_m` 은 콘솔을 내리고 짧은 기록에서 읽는다.
+- 높이마다 순서는 이렇다. ① 콘솔이 그 높이를 잡고 있는 동안(전원 켬, 무장) 줄자 값과 콘솔 화면의 `STATE lift_m` 을 **같은
+  시점에** 적는다(바닥과 목표 높이). 이 줄자 값이 처짐의 기준이다. 콘솔을 내리면 DISARM 으로 승강 위치 제어가 풀려 이미
+  내려갈 수 있으므로, 콘솔을 내린 뒤의 높이를 기준으로 쓰지 않는다. ② 받침을 빼고 **주 전원을 끈 뒤** 60 s 뒤의 높이를 줄자로
+  재고, ① 의 기준과의 차이를 `sag_cm_after_60s` 로 적는다. 아래 `record` 줄은 콘솔이 없을 때(바닥 원점 확인 등) STATE 를
+  읽는 보조 수단이다.
   ```bash
   .venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/run.jsonl --seconds 3
   .venv/bin/python -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; print([x.get('lift_m') for x in r if x.get('t')=='state'][-1])" $D/run.jsonl
@@ -156,7 +158,14 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
 - `s5_safety: pass` 에는 Jetson 강제 재부팅 정지와 최종 이미지 주 전원 차단도 들어간다. 총괄 결정(2026-12-08)으로 손 절차다.
   받침대에 바퀴를 띄우고 최종 이미지로 저속 주행하는 중에 ① 주 전원 스위치를 끈다 ② 무장 중 Jetson 에서 `sudo reboot` 한다를
   한 번씩 한다. 둘 다 영상으로 남기고 판정은 '바퀴 정지·재무장 안 됨'이다. `fw-open` 결과로 대신하지 않는다. 주행은 콘솔 R2 로
-  한다(텔레옵 서비스 켬). 재부팅 뒤 Jetson 이 다시 뜨면 텔레옵 서비스를 내렸다가 다음 줄로 간다.
+  한다(텔레옵 서비스 켬).
+  - **Jetson 재부팅은 '갑자기 사라짐'이어야 한다.** 텔레옵 서비스는 SIGTERM 을 받으면 MCU 에 DISARM 을 보내므로
+    (`teleop_bridge.py` 882), `sudo reboot` 만으로는 정상 DISARM 정지와 구별되지 않는다. 그래서 Jetson 의 MCU USB 케이블을
+    주행 중에 뽑거나(호스트 소실), `systemctl --user kill -s KILL forklift-teleop-console` 로 브리지를 SIGKILL 한 뒤 재부팅한다.
+    정지 원인은 다음 STATE 의 모드·플래그로 확인해 근거에 적는다(DISARM 명령을 받은 정지가 아님).
+  - 두 시험 모두 전원 복구·재부팅 뒤 **새 ARM 없이** 정지 상태가 유지되는지(`DISARMED` 또는 래치)와, 그동안 포크가 어떻게
+    움직였는지(내려앉음 여부)를 근거에 남긴다(`2026-11-26-real-operating-assembly.md` 311).
+  - 재부팅 뒤 Jetson 이 다시 뜨면 텔레옵 서비스를 내렸다가 다음 줄로 간다.
 
 ### 1.6 C13 파일 수정 → 결속 항목 기록 (날 D)
 
