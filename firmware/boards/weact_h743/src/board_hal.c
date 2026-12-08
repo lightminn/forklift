@@ -120,6 +120,7 @@ const fw_hal *board_hal_init(const drive_config *cfg)
 void board_hal_tick_end(void)
 {
     kth_spi_start_bundle(); /* frames for the next cycle (board design 3.4) */
-    adc_bat_finish(); /* never overlapping ADC1's injected sequence (ES0392 2.9.7) */
-    adc_start();
+    if (adc_bat_finish()) { /* never overlapping ADC1's injected sequence (ES0392 2.9.7) */
+        adc_start();
+    }
 }

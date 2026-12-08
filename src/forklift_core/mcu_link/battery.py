@@ -25,18 +25,22 @@ class BatteryScale:
 
 
 def load_battery_scale(path: Path | str = BATTERY_YAML) -> BatteryScale:
-    """The scale, or ValueError for anything wrong with the file (unreadable YAML, a missing or non-finite number, a
-    malformed provenance): the bridge then shows no volts and starts anyway (Codex r1 P2)."""
+    """The scale, or ValueError for anything wrong with the file's content (OSError when it cannot be read): the bridge
+    then shows no volts and starts anyway (Codex r1-r2 P2). Display only, so every content fault is one error."""
+    text = Path(path).read_text(encoding="utf-8")
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    except yaml.YAMLError as error:
-        raise ValueError(f"{path}: not readable YAML ({error})") from error
+        return _parse(text, path)
+    except ValueError:
+        raise
+    except Exception as error:  # a YAML constructor's KeyError, an int too large for a float, ...
+        raise ValueError(f"{path}: {type(error).__name__}: {error}") from error
+
+
+def _parse(text: str, path) -> BatteryScale:
+    data = yaml.safe_load(text)
     if not isinstance(data, dict) or data.get("schema") != "battery/1":
         raise ValueError(f"{path}: not a battery/1 file")
-    try:
-        ratio, vref, full_f = (float(data[k]) for k in ("divider_ratio", "adc_vref_v", "adc_full_scale"))
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"{path}: divider_ratio, adc_vref_v and adc_full_scale must be numbers ({error!r})") from error
+    ratio, vref, full_f = (float(data[k]) for k in ("divider_ratio", "adc_vref_v", "adc_full_scale"))
     if not all(math.isfinite(x) for x in (ratio, vref, full_f)) or full_f != int(full_f):
         raise ValueError(f"{path}: finite numbers and a whole adc_full_scale are required")
     full = int(full_f)
@@ -53,7 +57,8 @@ def battery_volts(raw: int | None, scale: BatteryScale) -> float | None:
     """Volts at the battery, or None when the board gave no reading (a 109-byte STATE, or 0: no average yet)."""
     if raw is None or raw <= 0:
         return None
-    return raw / scale.adc_full_scale * scale.adc_vref_v * scale.divider_ratio
+    volts = raw / scale.adc_full_scale * scale.adc_vref_v * scale.divider_ratio
+    return volts if math.isfinite(volts) else None  # Codex r2 P2: inf would drop the whole console message
 
 
 def battery_view(raw: int | None, scale: BatteryScale | None) -> dict:

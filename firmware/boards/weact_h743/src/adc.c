@@ -174,20 +174,30 @@ void adc_bat_start(void)
 /* At a tick end, before ADC1's injected sequence starts: a battery conversion still running is waited for (at most
    ADC_BAT_FINISH_US; one conversion is about 26 us at 32 MHz, 52 us at rev V's 16 MHz), so the two never overlap and
    ADC1 starts at most that late, once every ADC_BAT_PERIOD_TICKS ticks. Past the bound it is aborted with ADSTP (set
-   only while ADSTART is set, RM0433 25.4.17) and the reading is lost. */
-void adc_bat_finish(void)
+   only while ADSTART is set, RM0433 25.4.17) and the reading is lost. True when ADC2 is idle and ADC1 may start.
+   Should ADSTART not clear even then, the battery is switched off for good (its value goes back to 0, none) and false
+   is returned: this tick's ADC1 start is skipped, one stale current sample, and from the next tick ADC1 runs alone
+   (Codex r2 P2). */
+bool adc_bat_finish(void)
 {
     if (!g_bat_on || !(ADC2->CR & ADC_CR_ADSTART)) {
-        return;
+        return true;
     }
     uint32_t t0 = timebase_now_us();
     while ((ADC2->CR & ADC_CR_ADSTART) && (uint32_t)(timebase_now_us() - t0) < ADC_BAT_FINISH_US) {
     }
     if (ADC2->CR & ADC_CR_ADSTART) {
         ADC2->CR |= ADC_CR_ADSTP;
-        for (uint32_t n = 0; (ADC2->CR & ADC_CR_ADSTP) && n < 10000u; n++) {
+        t0 = timebase_now_us();
+        while ((ADC2->CR & ADC_CR_ADSTART) && (uint32_t)(timebase_now_us() - t0) < ADC_BAT_FINISH_US) {
         }
     }
+    if (ADC2->CR & ADC_CR_ADSTART) {
+        g_bat_on = false;
+        g_bat.value = 0u;
+        return false;
+    }
+    return true;
 }
 
 /* At a tick head: fold a finished reading into the window (reading DR clears EOC); the held mean, 0 = none. */

@@ -41,6 +41,8 @@ def test_a_bad_file_is_refused(tmp_path, text):
     "schema: battery/1\ndivider_ratio: 11\nadc_vref_v: 3.3\nadc_full_scale: 65535\nprovenance: measured\n",
     "schema: battery/1\ndivider_ratio: eleven\nadc_vref_v: 3.3\nadc_full_scale: 65535\nprovenance: {measured: false}\n",
     "schema: battery/1\nadc_vref_v: 3.3\nadc_full_scale: 65535\nprovenance: {measured: false}\n",
+    "schema: battery/1\ndivider_ratio: !!bool maybe\nadc_vref_v: 3.3\nadc_full_scale: 65535\n",  # Codex r2
+    "schema: battery/1\ndivider_ratio: 11\nadc_vref_v: 3.3\nadc_full_scale: 1" + "0" * 309 + "\n",  # overflow
 ])
 def test_a_bad_file_is_one_value_error_so_the_bridge_still_starts(tmp_path, text):
     """Codex r1 P2: a hand correction gone wrong must only blank the volts, never stop teleop."""
@@ -48,3 +50,11 @@ def test_a_bad_file_is_one_value_error_so_the_bridge_still_starts(tmp_path, text
     f.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError):
         load_battery_scale(f)
+
+
+def test_a_conversion_that_is_not_finite_shows_no_volts():
+    """Codex r2 P2: a huge ratio that passes the finite check must not put inf into the state message (the console
+    encoder drops the whole message)."""
+    scale = BatteryScale(divider_ratio=1.0e308, adc_vref_v=3.3, adc_full_scale=65535, measured=False)
+    assert battery_volts(40000, scale) is None
+    assert battery_view(40000, scale) == {"v": None, "raw": 40000, "measured": False}

@@ -52,7 +52,9 @@ and the answer is recorded in section 6.
   - At the head of every 10th tick, right after ADC1's injected results are taken, `adc_bat_start()` sets `ADSTART`
     if no conversion is running.
   - At the tick end, before ADC1 starts, `adc_bat_finish()` waits for a running battery conversion for at most
-    100 µs, then aborts it with `ADSTP` (ES0392 2.9.7: overlapping conversions on rev Y/W can lose accuracy).
+    100 µs, then aborts it with `ADSTP` (ES0392 2.9.7: overlapping conversions on rev Y/W can lose accuracy). ADC1
+    starts only once ADC2 is confirmed idle. If `ADSTART` does not clear even after the abort, the battery is switched
+    off for good (value 0) and that tick's ADC1 start is skipped: one stale current sample, then ADC1 runs alone.
   - `adc_bat_take()` reads `DR` at the next tick head if `EOC` is set.
   - Sample time is 810.5 cycles: the divider's source impedance is unknown, so a long sample is the safe side. One
     conversion takes about 26 µs at 32 MHz, or 52 µs on rev V's 16 MHz.
@@ -145,5 +147,12 @@ and the answer is recorded in section 6.
   - P2: a malformed `battery.yaml` (bad YAML, `.inf`, a string provenance) raised past the bridge's handler. The loader
     now turns every fault into a `ValueError`, and tests cover each case.
   - P3: the teleop record header now carries `battery`: the file's hash and the scale used.
+  - r2 (new thread, 2eb1f65ab): no P1, three P2, all taken.
+    - The abort timeout path could still start ADC1 with ADC2 running. ADC1 now starts only once ADC2 is confirmed
+      idle, as in section 2.
+    - `!!bool maybe` (a YAML constructor `KeyError`) and an integer too large for a float (`OverflowError`) escaped
+      the loader. Every content fault is now one `ValueError`.
+    - A huge `divider_ratio` passes the finite check and makes the volts `inf`, which drops the whole console
+      message. A conversion that is not finite now shows no volts.
   - P3, not taken: `link_tool` does not round-trip the battery tail. The C and Python sides are each pinned to vector
     `state_0107`.
