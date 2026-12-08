@@ -1626,7 +1626,7 @@ static void degrade_begin(drive *d, uint8_t flags)
     d->degrade = true;
     d->steer_cut = !axis_ok(&d->steer) || (flags & LINK_ARM_STEER_OFF) != 0u;
     d->lift_cut = !axis_ok(&d->lift) || (flags & LINK_ARM_LIFT_OFF) != 0u;
-    d->mt_diag = d->latched & DRIVE_PART_FAULTS;
+    d->mt_diag = d->latched & DRIVE_MT_PART_FAULTS; /* a latched KTH bit is told by its axis's cut, not here */
     d->latched &= ~DRIVE_PART_FAULTS;
 }
 

@@ -5639,6 +5639,51 @@ static void degrade_arm_takes_a_part_fault(void)
     CHECK_EQ_U(s.mode, DRIVE_MODE_ARMED);
 }
 
+/* Hardware-day review item 8 (lead 2026-12-08): a KTH that went invalid in a plain arming latches its bit; the plain
+   ARM stays refused, the DEGRADE ARM takes the FAULT and cuts the axis whose KTH is still invalid -- or keeps it when
+   the KTH came back before the ARM. The bit is told by the cut, never as MT diagnosis. */
+static void degrade_arm_takes_a_latched_kth_fault(void)
+{
+    boot(0);
+    arm_and_zero();
+    in.abs_fresh[0] = false; /* the steering KTH */
+    ticks(3);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.latched & DRIVE_FAULT_STEER_SENSOR_INVALID);
+    CHECK_EQ_U(d.latched & ~DRIVE_PART_FAULTS, 0);
+    send(arm_msg(60, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* the plain ARM as before */
+    send(simple(LINK_CLEAR_FAULTS, 61));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* CLEAR waits for the KTH, as before */
+    send(arm_flags_msg(62, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.steer_cut && !d.lift_cut);
+    CHECK_EQ_U(d.latched & DRIVE_PART_FAULTS, 0);
+    CHECK_EQ_U(d.mt_diag, 0);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID); /* the cut axis */
+    CHECK(!(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID));
+    send(simple(LINK_DISARM, 63));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+
+    /* the KTH back before the DEGRADE ARM: the FAULT is still latched, the axis is not cut */
+    boot(0);
+    arm_and_zero();
+    in.abs_fresh[1] = false; /* the lift KTH */
+    ticks(3);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.latched & DRIVE_FAULT_LIFT_SENSOR_INVALID);
+    in.abs_fresh[1] = true;
+    ticks(3);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    send(arm_msg(70, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
+    send(arm_flags_msg(71, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(!d.steer_cut && !d.lift_cut);
+    CHECK(!(d.fault_flags & (DRIVE_FAULT_STEER_SENSOR_INVALID | DRIVE_FAULT_LIFT_SENSOR_INVALID)));
+}
+
 /* Any other latched bit beside the part faults keeps the FAULT (lead condition (c)): one vector per bit. */
 static void degrade_arm_refuses_other_latches(void)
 {
@@ -5647,8 +5692,8 @@ static void degrade_arm_refuses_other_latches(void)
                                DRIVE_FAULT_OVERCURRENT(0),        DRIVE_FAULT_OVERCURRENT(3),
                                DRIVE_FAULT_DRIVER(1),             DRIVE_FAULT_ESTOP_INPUT,
                                DRIVE_FAULT_CYCLE_OVERRUN,         DRIVE_FAULT_CURRENT_SENSE_INVALID,
-                               DRIVE_FAULT_COMMAND_TIMEOUT,       DRIVE_FAULT_STEER_SENSOR_INVALID,
-                               DRIVE_FAULT_LIFT_SENSOR_INVALID,   DRIVE_FAULT_STEER_OUT_OF_RANGE};
+                               DRIVE_FAULT_COMMAND_TIMEOUT,       DRIVE_FAULT_STEER_OUT_OF_RANGE,
+                               DRIVE_FAULT_LIFT_OUT_OF_RANGE}; /* the KTH invalid bits are part faults (item 8) */
     for (size_t k = 0; k < sizeof others / sizeof others[0]; k++) {
         boot(0);
         in.wheel_hw[1] = (uint16_t)(in.wheel_hw[1] + 3000u);
@@ -5839,6 +5884,7 @@ static void degrade_tests(void)
     degrade_wheels_are_open_loop();
     degrade_slew_and_sign();
     degrade_arm_takes_a_part_fault();
+    degrade_arm_takes_a_latched_kth_fault();
     degrade_arm_refuses_other_latches();
     degrade_arm_waits_for_the_drivers();
     degrade_axis_cut_is_sticky();
