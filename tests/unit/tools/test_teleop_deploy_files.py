@@ -23,6 +23,10 @@ def test_the_unit_restarts_the_script_and_starts_at_boot():
     assert cp["Service"]["ExecStart"] == "%h/.config/forklift-teleop/teleop_console_run.sh"
     assert cp["Service"]["Restart"] == "always" and cp["Install"]["WantedBy"] == "default.target"
     assert "KillSignal" not in cp["Service"]  # SIGTERM: the bridge's own DISARM and record footer
+    # teleop console f-2: SIGTERM to the console alone, which disarms first and then closes its SLAM bridge child
+    # (its container removed, up to 45 s) -- the script execs the console, so the unit's main process is it
+    assert cp["Service"]["KillMode"] == "mixed" and int(cp["Service"]["TimeoutStopSec"]) >= 90
+    assert 'exec "$TELEOP_PY"' in (JETSON / "teleop_console_run.sh").read_text()
 
 
 def test_the_start_script_says_why_without_a_checkout(tmp_path):

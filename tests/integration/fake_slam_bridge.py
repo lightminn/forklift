@@ -1,7 +1,8 @@
 """A real-mode SLAM bridge stand-in for the pty HIL runs (PR 7 7c-1b-2b): the 7c-1a protocol on a Unix socket in a
 thread of the test -- ``hello`` / ``seed`` answered ``seeding`` then ``ready_for_scans`` (a seed's after
 ``seed_delay_s``), every scan answered ``processed`` at once with the correction its start pose implies on the
-instance's first scan's odometry, the seventh start scan followed by the end state (``seed_end`` for seeds),
+instance's first scan's odometry, the seventh start scan followed by the end state (``seed_end`` for seeds,
+``start_end`` for the hello),
 ``cancel`` answered ``void``. ``fault_after`` scans of a localized instance: a ``fault`` state instead of a reply.
 ``reply_delay_s``: each reply held that long (the next scan waits for it, as the bridge's one scan in flight).
 ``hold_end``: ids whose end state waits for ``release(id)``. ``hold_replies()`` / ``release_replies()``: scan
@@ -27,8 +28,9 @@ from forklift_core.localization.slam_pose import compose, invert
 
 class FakeBridge(threading.Thread):
     def __init__(self, path, *, seed_delay_s=0.0, seed_end="ready", fault_after=None, reply_delay_s=0.0,
-                 hold_end=(), map_id=None, laser=None):
+                 hold_end=(), map_id=None, laser=None, start_end="ready"):
         super().__init__(daemon=True)
+        self.start_end = start_end  # a hello's end state (teleop f-2: not_localized)
         self.map_id, self.laser = map_id, None if laser is None else tuple(float(v) for v in laser)
         self.digest = None  # the hello's base_from_laser digest once compared (laser mode)
         self.path, self.seed_delay_s, self.seed_end, self.fault_after = str(path), seed_delay_s, seed_end, fault_after
@@ -150,7 +152,7 @@ class FakeBridge(threading.Thread):
             self.got.append((now, type(f).__name__, ident))
             self.poses[ident] = tuple(f.start_pose)
             self._cur = {"id": ident, "pose": f.start_pose, "n": 0, "corr": None,
-                         "end": "ready" if isinstance(f, rl.Hello) else self.seed_end, "localized": False}
+                         "end": self.start_end if isinstance(f, rl.Hello) else self.seed_end, "localized": False}
             self._state(ident, "seeding")
             delay = 0.0 if isinstance(f, rl.Hello) else self.seed_delay_s
             self._timers.append((now + delay, lambda i=ident: self._state(i, "ready_for_scans")))
