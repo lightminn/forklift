@@ -415,3 +415,19 @@ test("video loss latch: each input held then counts again only once let go (Code
   i.setKeys({ w: true }); // a fresh press counts
   assert.equal(i.read().speedRatio, 1);
 });
+
+test("R1 and L1 together are no lift and not a release; the lift release needs every lift control up (item 6)", () => {
+  const i = createInputs({ onRelease: () => {} });
+  i.setPad(pad());
+  assert.equal(i.read().liftReleased, true);
+  i.setPad(pad({ buttons: { liftUp: true, liftDown: true, stop: false } }));
+  let r = i.read();
+  assert.equal(r.liftDir, 0); assert.equal(r.liftReleased, false);
+  i.setPad(pad({ buttons: { liftUp: true, liftDown: false, stop: false } }));  // L1 let go, R1 still held
+  r = i.read();
+  assert.equal(r.liftDir, 1); assert.equal(r.liftReleased, false);
+  i.setPad(pad());
+  i.setKeys({ r: true, f: true });
+  r = i.read();
+  assert.equal(r.liftDir, 0); assert.equal(r.liftReleased, false);
+});

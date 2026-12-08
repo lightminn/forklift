@@ -1443,3 +1443,107 @@ def test_a_reversal_being_written_when_the_speed_turns_invalid_is_dropped():
     rec = r.bridge.cycle(r.now)
     assert rec.get("speed") is None, rec.get("speed")
     assert r.host.voided(half), "the reversal being written was kept after the speed turned invalid"
+
+
+# ---------------------------------------------------------------- the real truck's R1/L1 lift (hardware-day item 6)
+class LiftMcu(DegradeMcu):
+    """A DEGRADE MCU whose lift follows the DRIVE's lift target at the board's 0.02 m/s (LIFT_HOLD keeps it)."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.lift, self.lift_target, self.lift_targets = 0.10, 0.10, []
+
+    def receive(self, msg, seq):
+        armed_before = self.mode
+        super().receive(msg, seq)
+        if isinstance(msg, Arm) and self.mode == Mode.ARMED and armed_before != Mode.ARMED:
+            self.lift_target = self.lift  # the board's ARM takes the position as its target
+        if isinstance(msg, Drive) and self.mode == Mode.ARMED and msg.arm_gen == self.gen and not msg.lift_hold:
+            self.lift_target = msg.lift_m
+            self.lift_targets.append(msg.lift_m)
+
+    def advance(self, dt_us):
+        super().advance(dt_us)
+        if self.mode == Mode.ARMED:
+            step = 0.02 * dt_us / 1e6
+            self.lift += max(-step, min(step, self.lift_target - self.lift))
+
+    def state(self):
+        return replace(super().state(), lift_m=self.lift)
+
+
+def lift_rig(**kw):
+    r = armed(drig(mcu=LiftMcu(), **kw))
+    r.run(5, teleop=lifting(0, released=True))
+    return r
+
+
+def lifting(d, *, released=None, drive_released=True, speed=0.0):
+    return {"speed_ratio": speed, "curvature_ratio": 0.0, "deadman": True,
+            "extra": {"lift_dir": d, "lift_input_released": released, "drive_input_released": drive_released}}
+
+
+def test_r1_raises_the_fork_after_the_wheels_stood_and_the_release_holds_it():
+    r = lift_rig()
+    r.run(60, teleop=lifting(0, released=True))  # the wheels at 0 for over a second of the board's time
+    h0 = r.mcu.lift
+    n = len(r.sent)
+    r.run(50, teleop=lifting(1, released=False))
+    assert r.mcu.lift > h0 + 0.015  # about 1 s at 0.02 m/s
+    assert not r.nonzero_sent(n)  # the wheels stay at 0 while the lift moves
+    assert r.bridge.lift_view()["state"] == "jog"
+    top = r.mcu.lift
+    r.run(5, teleop=lifting(0, released=True))
+    assert r.bridge.lift_view()["state"] == "hold"
+    assert abs(r.mcu.lift - top) < 0.003  # the release holds near where it was let go
+    assert r.mcu.lift_targets[-1] == pytest.approx(r.recs[-1]["lift"]["target_m"])
+
+
+def test_a_press_with_the_drive_held_does_not_lift():
+    r = lift_rig()
+    r.run(60, teleop=lifting(0, released=True))
+    h0 = r.mcu.lift
+    r.run(30, teleop=lifting(1, released=False, drive_released=False, speed=1.0))
+    assert abs(r.mcu.lift - h0) < 1e-6
+    assert r.bridge.lift_view()["why"] == "drive_input"
+
+
+def test_no_lift_until_the_wheels_have_stood_a_second():
+    r = lift_rig()
+    r.run(40, teleop=FWD)  # driving
+    r.run(10, teleop=lifting(0, released=True))
+    h0 = r.mcu.lift
+    r.run(20, teleop=lifting(1, released=False))  # 0.4 s after the wheels stopped
+    assert abs(r.mcu.lift - h0) < 1e-6 and r.bridge.lift_view()["why"] == "wheels_settling"
+    r.run(10, teleop=lifting(0, released=True))  # the press held through the wait does not start it: press again
+    r.run(60, teleop=lifting(0, released=True))
+    r.run(20, teleop=lifting(1, released=False))
+    assert r.mcu.lift > h0 + 0.005
+
+
+def test_the_operators_lift_off_stops_a_jog_now_and_the_wheels_drive_again():
+    r = lift_rig()
+    r.run(60, teleop=lifting(0, released=True))
+    r.run(20, teleop=lifting(1, released=False))
+    r.bridge.set_part_off("lift", True)
+    r.run(3, teleop=lifting(1, released=False))
+    held = r.mcu.lift
+    assert r.bridge.lift_view()["state"] == "hold" and r.bridge.lift_view()["why"] == "lift_off"
+    r.run(40, teleop=lifting(1, released=False))
+    assert abs(r.mcu.lift - held) < 0.002
+    n = len(r.sent)
+    r.run(60, teleop=FWD)
+    assert r.nonzero_sent(n)  # settled: the drive goes on with the lift off
+
+
+def test_r1_and_l1_never_jog_outside_degrade_or_before_a_release():
+    r = armed(drig(mcu=LiftMcu()))
+    r.run(80, teleop=lifting(1, released=False))  # held since the ARM, never released
+    assert abs(r.mcu.lift - 0.10) < 1e-6
+    plain = Rig(mcu=LiftMcu())
+    plain.to_teleop()
+    plain.arm()
+    plain.run(80, teleop=lifting(1, released=True))
+    plain.run(40, teleop=lifting(1, released=False))
+    assert abs(plain.mcu.lift - 0.10) < 1e-6 and plain.bridge.lift_view() is None
+

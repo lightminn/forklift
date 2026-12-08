@@ -1,0 +1,184 @@
+"""The real truck's teleop lift (hardware-day review item 6, user decision 2026-12-08: R1 raises, L1 lowers).
+
+Pure state, no I/O: the DEGRADE bridge (``real_teleop.RealTeleopCore``) asks it once per cycle for the DRIVE's lift
+command and whether the wheels must stay at 0, and feeds it every accepted STATE.
+
+- **Jog**: while the press is permitted, the target is the travel end in the pressed direction; the board ramps its
+  reference at ``lift_rate_max`` (0.02 m/s, board_config.c) and its PI follows -- the autonomy lift's path. At the
+  end the reference stops there and so does the fork (:data:`LIFT_JOG_LO_M` / :data:`LIFT_JOG_HI_M`).
+- **Hold**: the first cycle without a permitted press after a jog latches the measured height and sends it as the
+  target for the rest of the arming (a back-driven fork is brought back). The firmware takes its reference back to
+  the measurement on such a target (drive.c, the steering's rule), so the old ramp does not keep pushing.
+- **Settle**: from the first hold frame the board acknowledged, the wheels stay at 0 until the H duty and the height
+  have held still for :data:`LIFT_SETTLE_S` of the board's time -- or, never still, :data:`LIFT_SETTLE_GIVE_UP_S`
+  after the hold began (warned, the drive is let go: the real truck tries to the end, user 2026-12-05).
+- **Fresh press**: a press counts only if it began while permitted and after the console reported both lift
+  controls up -- after an ARM, a permit loss or the lift part switched back on.
+- **Wheels first**: no jog until the board has applied no wheel duty for :data:`LIFT_AFTER_WHEELS_S` of its own time
+  in this arming, after the last nonzero wheel DRIVE it acknowledged.
+
+The thresholds are provisional engineering values (no lift axis measurement yet); the hardware day checks the
+residual travel after a release with a tape.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+# the board's lift joint range (firmware/boards/weact_h743/src/board_config.c c.lift min_joint / max_joint; a test
+# reads them there); the jog ends stay inside it so a quantized reading at the end is never an out-of-range fault
+BOARD_LIFT_MIN_M = -0.01
+BOARD_LIFT_MAX_M = 0.25
+LIFT_END_MARGIN_M = 0.005
+LIFT_JOG_LO_M = 0.0  # the forks down (the autonomy's lowered height); not into the bottom stop
+LIFT_JOG_HI_M = BOARD_LIFT_MAX_M - LIFT_END_MARGIN_M
+LIFT_AT_END_M = 0.003  # within this of an end the console says the fork is there
+LIFT_AFTER_WHEELS_S = 1.0  # no wheel duty this long before a jog (the wheels coast; no MT on today's truck)
+LIFT_SETTLE_S = 0.3
+LIFT_SETTLE_DUTY = 0.02  # |H duty| at most this while settling
+LIFT_SETTLE_SPAN_M = 0.002  # height span at most this while settling
+LIFT_SETTLE_GIVE_UP_S = 2.0
+H_CHANNEL = 3  # duty_e4: 0 L, 1 R, 2 M, 3 H
+
+KEEP, JOG, HOLD = "keep", "jog", "hold"
+
+
+def _seq_before(a: int, b: int) -> bool:
+    """16-bit sequence ``a`` is before ``b``."""
+    return ((int(a) - int(b)) & 0xFFFF) >= 0x8000
+
+
+@dataclass(frozen=True)
+class LiftStep:
+    lift_m: float
+    mode: str  # "keep" or "target" (make_command's lift_mode)
+    wheels_zero: bool  # the wheels stay at 0 this cycle (jogging or settling)
+    jog: bool  # this cycle's frame is a jog frame
+    ended: bool  # a jog ended this cycle: its frames still queued or being written must not reach the board
+
+
+class TeleopLiftJog:
+    def __init__(self, lo: float = LIFT_JOG_LO_M, hi: float = LIFT_JOG_HI_M):
+        self.lo, self.hi = float(lo), float(hi)
+        self.arm: tuple | None = None
+        self.events: list[dict] = []
+        self._reset()
+
+    def _reset(self) -> None:
+        self.state, self.dir, self.hold_m = KEEP, 0, None
+        self.need_release = True
+        self.jog_frames: list = []
+        self.hold_seq: int | None = None
+        self.settled = True
+        self._settle_t0 = self._hold_t0 = None
+        self._lo = self._hi = None
+        self.zero_since: int | None = None
+        self._wheels_after: int | None = None
+        self.measured: float | None = None
+
+    # -------------------------------------------------------------- inputs
+    def arming(self, key: tuple | None) -> None:
+        """The arming in force, ``(boot_id, arm_gen)`` of an ARMED board, None otherwise: a new one starts over (the
+        board sets its lift target to the position at ARM)."""
+        if key != self.arm:
+            self.arm = key
+            self._reset()
+
+    def wheels_made(self, seq: int) -> None:
+        """A nonzero wheel DRIVE was queued: the zero time starts again after the board has received it."""
+        self.zero_since, self._wheels_after = None, int(seq) & 0xFFFF
+
+    def part_back_on(self) -> None:
+        self.need_release = True
+
+    def observe(self, st) -> None:
+        """An accepted STATE of this arming: the wheels' zero time and the hold's settling."""
+        if self.arm is None or (st.boot_id, st.arm_gen) != self.arm:
+            return
+        self.measured = float(st.lift_m) if math.isfinite(st.lift_m) else None
+        if self._wheels_after is not None:
+            if _seq_before(st.last_rx_seq, self._wheels_after):
+                return  # the board may still be driving the nonzero DRIVE
+            self._wheels_after = None
+        if st.duty_e4[0] == 0 and st.duty_e4[1] == 0:
+            if self.zero_since is None:
+                self.zero_since = int(st.mcu_time_us)
+        else:
+            self.zero_since = None
+        if self.state != HOLD or self.settled or self.hold_seq is None or _seq_before(st.last_rx_seq, self.hold_seq):
+            return
+        t = int(st.mcu_time_us)
+        if self._hold_t0 is None:
+            self._hold_t0 = t
+        h = self.measured
+        if h is None or abs(st.duty_e4[H_CHANNEL]) / 1e4 > LIFT_SETTLE_DUTY:
+            self._settle_t0 = None
+        elif self._settle_t0 is None or max(self._hi, h) - min(self._lo, h) > LIFT_SETTLE_SPAN_M:
+            self._settle_t0, self._lo, self._hi = t, h, h
+        else:
+            self._lo, self._hi = min(self._lo, h), max(self._hi, h)
+            if t - self._settle_t0 >= LIFT_SETTLE_S * 1e6:
+                self.settled = True
+                return
+        if t - self._hold_t0 >= LIFT_SETTLE_GIVE_UP_S * 1e6:
+            self.settled = True
+            self.events.append({"kind": "lift_settle_timeout", "mcu_time_us": t, "hold_m": self.hold_m,
+                                "lift_m": h})
+
+    def wheels_zero_s(self, st) -> float | None:
+        if self.zero_since is None or st is None:
+            return None
+        return (int(st.mcu_time_us) - self.zero_since) / 1e6
+
+    # -------------------------------------------------------------- the cycle
+    def step(self, *, permit: bool, lift_dir: int, released: bool | None, measured: float | None) -> LiftStep:
+        """``permit``: every condition but the press itself holds this cycle; ``lift_dir``: the live press (0 when the
+        teleop command is not live); ``released``: the console's report of both lift controls up."""
+        if released is True and lift_dir == 0:
+            self.need_release = False
+        if lift_dir != 0 and not permit:
+            self.need_release = True  # a press held while not permitted never starts a jog on its own later
+        ended = False
+        if permit and lift_dir in (1, -1) and not self.need_release and measured is not None:
+            if self.state == JOG and self.dir != lift_dir:
+                ended = True  # a reversal: the old direction's frames go (the firmware starts from the measurement)
+            self.state, self.dir = JOG, int(lift_dir)
+            return LiftStep(self.hi if lift_dir > 0 else self.lo, "target", True, True, ended)
+        if self.state == JOG:
+            ended = True
+            if measured is None:
+                self.state, self.hold_m = KEEP, None  # no height: DEGRADE has the axis cut (KTH invalid)
+            else:
+                self.state, self.hold_m = HOLD, float(measured)
+                self.settled, self.hold_seq = False, None
+                self._settle_t0 = self._hold_t0 = None
+        if self.state == HOLD:
+            return LiftStep(self.hold_m, "target", not self.settled, False, ended)
+        return LiftStep(0.0, "keep", False, False, ended)
+
+    def frame_queued(self, out, seq: int, step: LiftStep) -> None:
+        if step.jog:
+            self.jog_frames.append(out)
+            del self.jog_frames[:-32]  # a frame lives at most 100 ms: the last ones are all that can still go
+        elif self.state == HOLD and self.hold_seq is None:
+            self.hold_seq = int(seq) & 0xFFFF
+
+    def is_jog_frame(self, out) -> bool:
+        return any(out is f for f in self.jog_frames)
+
+    def at_end(self) -> str | None:
+        h = self.measured
+        if h is None:
+            return None
+        return "low" if h <= self.lo + LIFT_AT_END_M else "high" if h >= self.hi - LIFT_AT_END_M else None
+
+    def view(self, why: str | None) -> dict:
+        """The console's lift row: the directions a press may take now (before pressing), why none, the jog and
+        whether the fork stands at an end."""
+        end = self.at_end()
+        dirs = [] if why is not None else [d for d in (-1, 1) if not (d < 0 and end == "low")
+                                           and not (d > 0 and end == "high")]
+        return {"state": self.state, "dir": self.dir if self.state == JOG else 0, "dirs": dirs, "why": why,
+                "at_end": end, "settled": self.settled, "need_release": self.need_release,
+                "range_m": [self.lo, self.hi]}

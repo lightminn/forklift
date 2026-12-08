@@ -1,0 +1,141 @@
+"""The real truck's R1/L1 lift state (hardware-day review item 6, teleop_lift.py): jog to the travel end, hold at the
+measured height on release, the wheels at 0 until the hold settles, fresh presses only."""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from forklift_core.live import teleop_lift as tl
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+@dataclass
+class St:
+    boot_id: int = 1
+    arm_gen: int = 1
+    lift_m: float = 0.10
+    duty_e4: tuple = (0, 0, 0, 0)
+    last_rx_seq: int = 0
+    mcu_time_us: int = 0
+
+
+def ready(t_us=2_000_000, lift=0.10):
+    """An armed jog object whose wheels have stood at 0 since t=0."""
+    j = tl.TeleopLiftJog()
+    j.arming((1, 1))
+    j.observe(St(lift_m=lift, mcu_time_us=0))
+    j.observe(St(lift_m=lift, mcu_time_us=t_us))
+    return j
+
+
+def press(j, d, *, permit=True, released=False, measured=0.10):
+    return j.step(permit=permit, lift_dir=d, released=released, measured=measured)
+
+
+def test_the_board_range_is_the_boards():
+    text = (REPO / "firmware/boards/weact_h743/src/board_config.c").read_text()
+    lift = text[text.index("c.lift = (abs_axis_config)"):]
+    lo = float(re.search(r"\.min_joint = (-?[0-9.]+)f", lift).group(1))
+    hi = float(re.search(r"\.max_joint = (-?[0-9.]+)f", lift).group(1))
+    assert (lo, hi) == (tl.BOARD_LIFT_MIN_M, tl.BOARD_LIFT_MAX_M)
+    assert tl.BOARD_LIFT_MIN_M < tl.LIFT_JOG_LO_M < tl.LIFT_JOG_HI_M < tl.BOARD_LIFT_MAX_M
+
+
+def test_a_fresh_press_jogs_to_the_end_with_the_wheels_at_zero():
+    j = ready()
+    assert press(j, 0, released=True).mode == "keep"  # nothing pressed, nothing jogged: the board keeps its target
+    up = press(j, 1)
+    assert (up.lift_m, up.mode, up.wheels_zero, up.jog) == (tl.LIFT_JOG_HI_M, "target", True, True)
+    down = press(j, -1)
+    assert down.lift_m == tl.LIFT_JOG_LO_M and down.ended  # a reversal ends the old direction's frames
+
+
+def test_no_press_counts_before_a_release_is_reported():
+    j = ready()
+    assert not press(j, 1).jog  # held since the ARM: never reported released
+    assert not press(j, 1, released=None).jog
+    press(j, 0, released=True)
+    assert press(j, 1).jog
+
+
+def test_a_press_held_while_not_permitted_needs_a_new_press():
+    j = ready()
+    press(j, 0, released=True)
+    assert not press(j, 1, permit=False).jog
+    assert not press(j, 1).jog  # the permit came back, the same press does not start the lift
+    press(j, 0, released=True)
+    assert press(j, 1).jog
+
+
+def test_the_release_holds_the_measured_height_and_keeps_the_wheels_until_settled():
+    j = ready()
+    press(j, 0, released=True)
+    press(j, 1)
+    rel = press(j, 0, released=True, measured=0.123)
+    assert rel.ended and (rel.lift_m, rel.mode, rel.wheels_zero, rel.jog) == (0.123, "target", True, False)
+    j.frame_queued(object(), 40, rel)
+    # STATEs before the board took the hold frame do not settle it
+    for t in range(0, 600_000, 20_000):
+        j.observe(St(lift_m=0.123, last_rx_seq=39, mcu_time_us=3_000_000 + t))
+    assert not j.settled
+    t0 = 4_000_000
+    j.observe(St(lift_m=0.123, duty_e4=(0, 0, 0, 500), last_rx_seq=40, mcu_time_us=t0))  # the H still driving
+    j.observe(St(lift_m=0.123, last_rx_seq=40, mcu_time_us=t0 + 20_000))
+    j.observe(St(lift_m=0.1235, last_rx_seq=40, mcu_time_us=t0 + 200_000))
+    assert not j.settled and press(j, 0, released=True, measured=0.1235).wheels_zero
+    j.observe(St(lift_m=0.1236, last_rx_seq=40, mcu_time_us=t0 + 320_000))
+    assert j.settled
+    after = press(j, 0, released=True, measured=0.1236)
+    assert (after.lift_m, after.wheels_zero) == (0.123, False)  # the hold stays for the arming, the wheels go
+
+
+def test_a_hold_that_never_settles_lets_the_wheels_go_with_a_warning():
+    j = ready()
+    press(j, 0, released=True)
+    press(j, 1)
+    rel = press(j, 0, released=True, measured=0.10)
+    j.frame_queued(object(), 7, rel)
+    for i in range(0, 110):
+        j.observe(St(lift_m=0.10 + (0.003 if i % 2 else 0.0), last_rx_seq=7, mcu_time_us=3_000_000 + i * 20_000))
+    assert j.settled and j.events and j.events[0]["kind"] == "lift_settle_timeout"
+
+
+def test_no_measurement_at_release_keeps_the_boards_target():
+    j = ready()
+    press(j, 0, released=True)
+    press(j, 1)
+    rel = j.step(permit=False, lift_dir=0, released=True, measured=None)
+    assert rel.ended and rel.mode == "keep" and not rel.wheels_zero
+
+
+def test_the_wheels_zero_time_restarts_after_a_nonzero_drive_the_board_took():
+    j = ready()
+    j.wheels_made(10)
+    assert j.wheels_zero_s(St(mcu_time_us=3_000_000)) is None
+    j.observe(St(last_rx_seq=9, mcu_time_us=3_000_000))  # before the board took it: not read
+    assert j.zero_since is None
+    j.observe(St(duty_e4=(300, 300, 0, 0), last_rx_seq=10, mcu_time_us=3_100_000))
+    j.observe(St(last_rx_seq=10, mcu_time_us=3_200_000))
+    assert j.wheels_zero_s(St(mcu_time_us=4_200_000)) == pytest.approx(1.0)
+
+
+def test_a_new_arming_starts_over():
+    j = ready()
+    press(j, 0, released=True)
+    press(j, 1)
+    j.arming((1, 2))
+    assert j.state == "keep" and j.need_release and j.zero_since is None
+    j.observe(St(arm_gen=1, mcu_time_us=9_000_000))  # the old arming's STATE says nothing of this one
+    assert j.zero_since is None
+
+
+def test_the_view_shows_the_ends_and_the_directions_left():
+    j = ready(lift=tl.LIFT_JOG_HI_M - 0.001)
+    v = j.view(None)
+    assert v["at_end"] == "high" and v["dirs"] == [-1]
+    j.observe(St(lift_m=0.0005, mcu_time_us=3_000_000))
+    assert j.view(None)["at_end"] == "low" and j.view(None)["dirs"] == [1]
+    assert j.view("drive_input")["dirs"] == []

@@ -41,6 +41,20 @@ function cls(text) {
   return /부호 미반영|방향 재확인 필요/.test(text) ? "warn" : /^정상|^미사용/.test(text) ? "ok" : /^끔/.test(text) ? "muted" : "warn";
 }
 
+// The real truck's R1/L1 lift (hardware-day review item 6): what the fork does now, whether it stands at an end
+// (the board holds it there: no further that way) and why a press would not move it.
+const LIFT_WHY = { drive_input: "전후 입력 중", wheels_settling: "바퀴 정지 1 s 대기", stand_unconfirmed: "정지 미확인",
+  lift_unmeasured: "높이 미측정", lift_off: "꺼짐", policy: "주행 금지 상태", motion_held: "요청 처리 중",
+  not_armed: "무장 전" };
+function liftJogText(j) {
+  if (!j) return "";
+  const end = j.at_end === "low" ? " · 하단 끝 — 더 내려가지 않음" : j.at_end === "high" ? " · 상단 끝 — 더 올라가지 않음" : "";
+  const now = j.state === "jog" ? (j.dir > 0 ? " · 올리는 중" : " · 내리는 중")
+    : j.state === "hold" && j.settled === false ? " · 멈추는 중(바퀴 0)" : "";
+  const why = j.why && j.state !== "jog" && LIFT_WHY[j.why] && j.why !== "not_armed" ? ` · R1/L1 대기: ${LIFT_WHY[j.why]}` : "";
+  return now + end + why + " · 적재·포켓 판정 없음 — 눈으로 확인";
+}
+
 export function partsRows(parts, estimate = null) {
   if (!parts || parts.degrade !== true) return [];
   const off = parts.off ?? {};
@@ -56,7 +70,7 @@ export function partsRows(parts, estimate = null) {
   const lift = parts.lift === "off_next" ? "정상 · 끔 예약(다음 무장부터)"
     : parts.lift === "on_next" ? "끔(운전자) · 켬 예약(다음 무장부터)"
     : parts.lift === "off" || (off.lift && parts.lift !== "missing") ? "끔(운전자) → 포크 꺼짐"
-    : parts.lift === "missing" ? "없음 → 포크 꺼짐" : "정상";
+    : parts.lift === "missing" ? "없음 → 포크 꺼짐" : "정상" + liftJogText(parts.lift_jog);
   const l = parts.lidar ?? { state: "ok" };
   const lidar = l.state === "unconfigured" ? `미구성 · 장애물 정지 꺼짐 (${LIDAR_WHY[l.reason] ?? l.reason})`
     : l.state === "unjudgeable" ? `판단 불가(${l.reason}) → 장애물 정지 꺼짐`
