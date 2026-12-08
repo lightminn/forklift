@@ -1794,3 +1794,57 @@ def test_a_held_l1_never_restarts_a_lowering_without_a_release(interrupt):
     n = len(r.sent)
     r.run(10, teleop=lifting(-1, released=False))
     assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
+def test_one_mt_off_still_needs_the_other_wheel_standing():
+    """Codex L2a-2 r2 P1-1: with one MT off the both-wheel stop is not measured, so the wheel still read has to stand
+    on its own -- switching the other off while L1 is held never starts the lowering on a rolling truck."""
+    r = Rig(mcu=RollingLowerMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+            bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": 0.30, "lift_lower_calibration": CALIB})
+    r.bridge.lift_lower_board = True
+    armed(r)
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(30, teleop=FWD)
+    r.run(120, teleop=lifting(0, released=True))
+    r.mcu.roll = 0.05 / VEH.wheel_radius_m[0]
+    r.run(20, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(5, teleop=lifting(-1, released=False))
+    r.bridge.set_part_off("mt_right", True)
+    r.run(60, teleop=lifting(-1, released=False))
+    assert not r.bridge.mt.measured()
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "stand_unconfirmed"
+    r.mcu.roll = 0.0  # the left wheel stands: a released and pressed L1 lowers with the right MT still off
+    r.run(60, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
+def test_l1_held_while_the_lift_is_off_lowers_only_after_a_release():
+    """Codex L2a-2 r2 P1-2: L1 pressed while the operator's lift off blocks the lowering, then the lift back on with
+    L1 still down: nothing lowers until a release."""
+    r = lower_rig()
+    r.bridge.set_part_off("lift", True)
+    r.run(5, teleop=lifting(-1, released=False))
+    r.bridge.set_part_off("lift", False)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "release_first"
+    r.run(2, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
+def test_a_release_carried_by_one_message_lets_the_next_press_lower():
+    """Codex L2a-2 r2 P2-3: the message that ends the press is itself the release; the next press lowers."""
+    r = lower_rig()
+    r.run(10, teleop=lifting(-1, released=False))
+    assert r.bridge.lift_view()["lower"]["active"]
+    r.cycle(teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])

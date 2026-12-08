@@ -541,6 +541,29 @@ static void lift_lower_refuses_wheel_targets(void)
     CHECK(out.duty[DRIVE_CH_L] == 0.0f && out.duty[DRIVE_CH_R] == 0.0f);
 }
 
+static void lift_lower_starts_with_the_wheels_at_zero(void)
+{
+    /* driving in DEGRADE (open loop, a slow slew), then L1 with zero targets: the slew limits only a rising duty, so
+       the wheels' applied duty is 0 in the tick the lowering starts -- H never runs beside a wheel (Codex L2a-2 r2
+       P1-1; a truck still rolling is the host's stand check) */
+    lower_world(1);
+    cfg.wheel_duty_slew_per_s = 5.0f; /* 0.005 per 1 ms cycle */
+    uint16_t seq = dg_seq;
+    for (int i = 0; i < 200; i++) {
+        if (i % 20 == 0) {
+            send(drive_msg(seq++, 3.0f, 3.0f, 0, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(d.wheel_duty[0] > 0.0f && d.wheel_duty[1] > 0.0f);
+    send(lower_msg(seq++, LOWER));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(h_lowering());
+    CHECK(out.duty[DRIVE_CH_L] == 0.0f && out.duty[DRIVE_CH_R] == 0.0f);
+    dg_seq = seq;
+}
+
 static void lift_lower_never_below_the_bottom(void)
 {
     /* a valid count past the 5 mm margin below travel_m: out of range, cut in DEGRADE -- the lowering stays off */
@@ -609,6 +632,7 @@ int main(void)
     lift_lower_stops_when_the_count_stands();
     lift_lower_refuses_wheel_targets();
     lift_lower_never_below_the_bottom();
+    lift_lower_starts_with_the_wheels_at_zero();
     lift_lower_config_validity();
     return FW_TEST_RESULT();
 }

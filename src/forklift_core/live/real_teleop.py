@@ -28,7 +28,7 @@ from forklift_core.safety.teleop_drive import REVERSE_HOLD_S, TeleopLimits, bund
 from forklift_core.safety.truth_access import SafetySpeed
 
 from forklift_core.live.teleop_lift import LIFT_AFTER_WHEELS_S, LIFT_JOG_HI_M, LIFT_JOG_LO_M, LiftStep, TeleopLiftJog
-from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
+from forklift_core.live.teleop_parts import MISSING, OK, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
 STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
@@ -451,10 +451,11 @@ def clamp_duty_cap(value: float) -> float:
 
 
 def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: float = STILL_WINDOW_S,
-                 tol_counts: int = STILL_COUNTS) -> bool:
+                 tol_counts: int = STILL_COUNTS, wheels: Sequence[int] = (0, 1)) -> bool:
     """A measured stand (design 4): the newest STATEs of one boot, contiguous (no gap over ``dt_max_s``) and fault
     free, cover ``window_s`` of MCU time, and no wheel's count moved more than ``tol_counts`` over them. Not the
-    encoder bound: its acceleration term (premises A1, A2) keeps it above any stand threshold by construction."""
+    encoder bound: its acceleration term (premises A1, A2) keeps it above any stand threshold by construction.
+    ``wheels`` names the counts judged (L 0, R 1): DEGRADE's lowering judges only the MT readings that are ok."""
     if not samples:
         return False
     last = samples[-1].state
@@ -466,9 +467,9 @@ def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: 
         dt = (sb.mcu_time_us - sa.mcu_time_us) / 1e6
         if not 0.0 < dt <= p.dt_max_s:
             return False
-        for c_last, c_a in ((last.wheel_count_left, sa.wheel_count_left),
-                            (last.wheel_count_right, sa.wheel_count_right)):
-            if abs(wheel_count_delta(c_last, c_a)) > tol_counts:
+        for w, c_last, c_a in ((0, last.wheel_count_left, sa.wheel_count_left),
+                               (1, last.wheel_count_right, sa.wheel_count_right)):
+            if w in wheels and abs(wheel_count_delta(c_last, c_a)) > tol_counts:
                 return False
         span += dt
         if span >= window_s:
@@ -1838,6 +1839,9 @@ class TeleopBridge:
             return "wheels_settling"
         if self._speed_valid and self.mt.measured() and not self.arbiter.stop_confirmed:
             return "stand_unconfirmed"  # the jog's measured stop too: a truck rolling at duty 0 (Codex L2a-2 r1 P1-1)
+        ok = [w for w in (0, 1) if self.mt.status(w).state == OK]
+        if not self.mt.measured() and ok and not counts_still(self.samples, self.params, wheels=ok):
+            return "stand_unconfirmed"  # one MT off or lost: the other still has to stand (Codex L2a-2 r2 P1-1)
         if self._lower_need_release:
             return "release_first"
         return None
@@ -1890,6 +1894,11 @@ class TeleopBridge:
             self._lower_need_release = False  # the jog's rule (teleop_lift._after_need)
         lower_why = self._lower_blocker(out, active, held, pressing=True)
         self._lower_why = self._lower_blocker(out, active, held, pressing=False)
+        if lift_dir < 0 and lower_why is not None:
+            # L1 held while lowering may not run (lift off, a jog, settling, ...): it lowers only after a release
+            # (Codex L2a-2 r2 P1-2)
+            self._lower_need_release = True
+            self._lower_need_msg = msg
         if lift_dir < 0 and lower_why is None and not step.jog:
             # L2a-2: L1 held on a cut multi-turn lift -- the board lowers open loop while each DRIVE asks (3 s per press
             # at most, stopped on the bottom current or a standing count); the wheels stay at 0
@@ -1898,8 +1907,11 @@ class TeleopBridge:
         else:
             if self._lower_active:
                 self._lower_active = False
-                self._lower_need_release = True  # ended with or without L1 down: a real release starts the next
-                self._lower_need_msg = None if a.teleop is None else (a.arm_gen, a.teleop_seq)
+                if not (released is True and lift_dir == 0 and msg is not None):
+                    # ended with L1 down or by the press timing out: a later release starts the next; a message
+                    # that is itself the release counts (Codex L2a-2 r2 P2-3)
+                    self._lower_need_release = True
+                    self._lower_need_msg = msg
         if step.mode != "lower" and self._lower_frames:
             # the press ended (released or no longer allowed): its lowering frames still queued or being written never
             # reach the board after it, as a jog's do not
