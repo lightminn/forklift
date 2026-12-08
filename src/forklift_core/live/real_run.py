@@ -845,7 +845,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     # a wall-clock run (real-time plan D2-D3): the fastest obstacle and permission kernels, compiled before the loop
     from forklift_core import kernels
 
-    kernel_mode = kernels.prefer_fast()
+    kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
     plan = check_plan(cfg, planner, geometry, occupancy)
     if not plan.success and check_plan_refuses:
@@ -1692,6 +1692,10 @@ def real_preconditions(prep, host, transport) -> list:
     # the corridor end the run will drive is the one prep built from the chassis it loaded, not a second reading
     # (Codex unlock U1 review round 3 P1)
     facts.inserted_offset_m = float(prep.geometry.inserted_offset_m)
+    # C14's kernels: the ones this run took (prepare_run's prefer_fast), not a second reading (review item 19)
+    kern = getattr(prep, "kernels", None)
+    if isinstance(kern, dict) and kern.get("mode"):
+        facts.kernel_mode = str(kern["mode"])
     # C12 compares the record with the calibration the run loaded, not a second reading (Codex U1 round 4 P1)
     if facts.vehicle_calibration_id != prep.vehicle.calibration_id:
         changed_calib = True

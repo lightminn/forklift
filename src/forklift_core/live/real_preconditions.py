@@ -63,8 +63,10 @@ ITEMS = {
     # with one scan image (its tag, and the ID that ran -- C5's applies_to.image_id: Codex plan r1 P2-1), one A2M12 mode,
     # the range format that run's scan_sdk_info showed (the mode's: nr1, or nan0 for an Ultra answer) and one no-return
     # policy -- an approval taken on nan0 frames (no clearing: less layer work) never stands for nr1 operation
+    # kernels (hardware-day review item 19): the load was measured with the numba kernels; an operating run on others
+    # computes another load
     "jetson_load": ("C14", ("stop_files", "scan_image_tag", "scan_image", "scan_mode", "scan_ranges",
-                            "no_return_policy_sha256")),
+                            "no_return_policy_sha256", "kernels")),
 }
 # the preconditions the assembly judges (plan 3): every one but the run-time C7 (IMU) and C8 (D5), which readiness and
 # the submit judge -- an assembled operating run passed these (the console's summary, plan 2.9)
@@ -144,6 +146,17 @@ class Facts:
     scan_image_tag: str | None = None
     scan_mode: str | None = None
     no_return_policy_sha256: str | None = None
+    # the kernels the operating run computes with (kernels.run_mode; real_run's own prep.kernels when it judges)
+    kernel_mode: str | None = None
+
+
+def _run_kernels() -> str | None:
+    try:
+        from forklift_core import kernels
+
+        return kernels.run_mode()
+    except Exception:  # noqa: BLE001 -- unknown: the C14 bind is then not matched (a warning)
+        return None
 
 
 def machine_arch() -> str | None:
@@ -348,7 +361,8 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
                                        else {}),
                  budget=parsed["budget"] if isinstance(parsed["budget"], dict) else {},
                  scan_image_tag=tag if isinstance(tag, str) and tag else None,
-                 scan_mode=mode if isinstance(mode, str) and mode else None, no_return_policy_sha256=policy_sha)
+                 scan_mode=mode if isinstance(mode, str) and mode else None, no_return_policy_sha256=policy_sha,
+                 kernel_mode=_run_kernels())
 
 
 # --- the judgement ---------------------------------------------------------------------------------------------------
@@ -414,6 +428,8 @@ def _bind_bad(f: Facts, k: str, v) -> bool:
         return not v or f.scan_mode is None or v != f.scan_mode
     if k == "scan_ranges":
         return not v or v != expected_ranges(f)
+    if k == "kernels":
+        return not v or f.kernel_mode is None or v != f.kernel_mode
     if k == "no_return_policy_sha256":
         return not _is_hex(v, 64) or f.no_return_policy_sha256 is None or v != f.no_return_policy_sha256
     if k == "lift_target_m":
