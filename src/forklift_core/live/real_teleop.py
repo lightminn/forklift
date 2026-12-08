@@ -748,6 +748,12 @@ class TeleopBridge:
         self.lift_lower_board = False
         self._lower_frames: list = []  # the lowering DRIVEs queued in this press: dropped when it ends
         self._lower_why: str | None = "unsupported"
+        # a press that ended while L1 stayed down (a stop, a blocker, R1 alongside, lift off -> on) does not start again
+        # until the console reports the lift input released (Codex L2a-2 r1 P1-2): the board restarts on any DRIVE
+        # without the bit, so the host never lets a held L1 resume
+        self._lower_active = False
+        self._lower_need_release = False
+        self._lower_need_msg = None  # the (arm_gen, teleop_seq) when the need was set: only a later release counts
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
         self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
@@ -1830,6 +1836,10 @@ class TeleopBridge:
         zero = self.lift_jog.wheels_zero_s(st)
         if zero is None or zero < LIFT_AFTER_WHEELS_S:
             return "wheels_settling"
+        if self._speed_valid and self.mt.measured() and not self.arbiter.stop_confirmed:
+            return "stand_unconfirmed"  # the jog's measured stop too: a truck rolling at duty 0 (Codex L2a-2 r1 P1-1)
+        if self._lower_need_release:
+            return "release_first"
         return None
 
     def _lift_blocker(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
@@ -1873,13 +1883,24 @@ class TeleopBridge:
         measured = float(st.lift_m) if st is not None and math.isfinite(st.lift_m) else None
         step = self.lift_jog.step(permit=why is None, lift_dir=lift_dir, released=released, measured=measured,
                                   msg=None if a.teleop is None else (a.arm_gen, a.teleop_seq))
+        msg = None if a.teleop is None else (a.arm_gen, a.teleop_seq)
+        if (self._lower_need_release and released is True and lift_dir == 0 and msg is not None
+                and (self._lower_need_msg is None or msg[0] != self._lower_need_msg[0]
+                     or msg[1] > self._lower_need_msg[1])):
+            self._lower_need_release = False  # the jog's rule (teleop_lift._after_need)
         lower_why = self._lower_blocker(out, active, held, pressing=True)
         self._lower_why = self._lower_blocker(out, active, held, pressing=False)
         if lift_dir < 0 and lower_why is None and not step.jog:
             # L2a-2: L1 held on a cut multi-turn lift -- the board lowers open loop while each DRIVE asks (3 s per press
             # at most, stopped on the bottom current or a standing count); the wheels stay at 0
             step = LiftStep(0.0, "lower", True, False, step.ended)
-        elif self._lower_frames:
+            self._lower_active = True
+        else:
+            if self._lower_active:
+                self._lower_active = False
+                self._lower_need_release = True  # ended with or without L1 down: a real release starts the next
+                self._lower_need_msg = None if a.teleop is None else (a.arm_gen, a.teleop_seq)
+        if step.mode != "lower" and self._lower_frames:
             # the press ended (released or no longer allowed): its lowering frames still queued or being written never
             # reach the board after it, as a jog's do not
             frames = tuple(self._lower_frames)

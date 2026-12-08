@@ -522,23 +522,37 @@ static void lift_lower_stops_when_the_count_stands(void)
     in.abs_fresh[1] = true;
 }
 
-static void lift_lower_leaves_the_wheels_alone(void)
+static void lift_lower_refuses_wheel_targets(void)
 {
     lower_world(1);
     uint16_t seq = dg_seq;
     link_msg m = lower_msg(seq++, LOWER);
-    m.u.drive.left_wheel_rad_s = m.u.drive.right_wheel_rad_s = 2.0f;
-    for (int i = 0; i < 200; i++) {
-        if (i % 20 == 0) {
-            m.seq = seq++;
-            m.u.drive.echo_mcu_time_us = echo_now();
-            send(m);
-        } else {
-            tick();
-        }
-    }
+    m.u.drive.left_wheel_rad_s = 2.0f; /* a wheel target with the lowering bit: a bad value, nothing lowers */
+    send(m);
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    ticks(5);
+    CHECK(h_off());
+    m = lower_msg(seq++, LOWER);
+    m.u.drive.right_wheel_rad_s = -0.5f;
+    send(m);
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    lower_run(40, LOWER, &seq, true); /* both at 0: it lowers */
     CHECK(h_lowering());
-    CHECK(out.duty[DRIVE_CH_L] != 0.0f && out.duty[DRIVE_CH_R] != 0.0f);
+    CHECK(out.duty[DRIVE_CH_L] == 0.0f && out.duty[DRIVE_CH_R] == 0.0f);
+}
+
+static void lift_lower_never_below_the_bottom(void)
+{
+    /* a valid count past the 5 mm margin below travel_m: out of range, cut in DEGRADE -- the lowering stays off */
+    mt_boot(2048, 1);
+    mt_move(mt_cnt_of(-0.016));
+    CHECK(d.lift.valid && d.lift.out_of_range);
+    dg_arm(LINK_ARM_DEGRADE);
+    CHECK(d.lift_cut);
+    uint16_t seq = dg_seq;
+    lower_run(200, LOWER, &seq, true);
+    CHECK(h_off());
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
 }
 
 static void lift_lower_config_validity(void)
@@ -593,7 +607,8 @@ int main(void)
     lift_lower_press_is_capped();
     lift_lower_stops_on_the_bottom_current();
     lift_lower_stops_when_the_count_stands();
-    lift_lower_leaves_the_wheels_alone();
+    lift_lower_refuses_wheel_targets();
+    lift_lower_never_below_the_bottom();
     lift_lower_config_validity();
     return FW_TEST_RESULT();
 }

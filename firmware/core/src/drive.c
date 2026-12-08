@@ -843,6 +843,12 @@ static bool lift_lower_step(drive *d, const drive_config *c)
         d->lower_ref_set = false;
         return false;
     }
+    if (d->lift.valid && d->lift.position <= c->lift_axis.min_m) {
+        /* a valid count already at or below the bottom of travel_m (a lift cut out of range): never further down
+           (Codex L2a-2 r1 P1-3) */
+        d->lower_stopped = true;
+        return false;
+    }
     uint64_t t = d->time_us - d->lower_since_us;
     if (t >= (uint64_t)l->press_max_ms * US_PER_MS) {
         d->lower_stopped = true;
@@ -1875,12 +1881,14 @@ static uint8_t drive_check(const drive *d, const link_msg *m, uint32_t window_ms
         return DRIVE_REJECT_WRONG_BUILD;
     }
 #if defined(FW_CORE_LIFT_MULTITURN)
-    /* L2a-2 (plan 3): the lowering bit only where it may lower, and never with lift_hold */
+    /* L2a-2 (plan 3): the lowering bit only where it may lower, never with lift_hold, and only with both wheel targets 0
+       (Codex L2a-2 r1 P1-1) */
     if (!isfinite(c->left_wheel_rad_s) || !isfinite(c->right_wheel_rad_s) ||
         !isfinite(c->steering_rad) || !isfinite(c->lift_m) || c->valid_after_echo_ms == 0 ||
         (c->flags & ~(LINK_DRIVE_FLAG_LIFT_HOLD | LINK_DRIVE_FLAG_LIFT_LOWER)) ||
         ((c->flags & LINK_DRIVE_FLAG_LIFT_LOWER) &&
-         ((c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) || !lift_lower_allowed(d, d->cfg)))) {
+         ((c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) || !lift_lower_allowed(d, d->cfg) ||
+          c->left_wheel_rad_s != 0.0f || c->right_wheel_rad_s != 0.0f))) { /* lowering with the wheels at 0 only */
         return DRIVE_REJECT_BAD_VALUE;
     }
 #else
