@@ -571,7 +571,7 @@ static void reset_control(drive *d)
     pi_reset(&d->steer_pi);
     pi_reset(&d->lift_pi);
     d->steer_stall_sign = 0;
-    d->steer_stall_us = 0u;
+    d->steer_stall_t0_us = d->time_us;
     d->steer_held = false;
     d->steer_target = d->steer_ref = d->steer.position;
     d->lift_target = d->lift_ref = d->lift.position;
@@ -2670,9 +2670,10 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
     }
 }
 
-/* The steering end-stall hold (drive_config.steer_stall_ms). Only motion the way the output pushes counts: an axis
-   that relaxes back against it at the hold duty (the steering's ends gave 16-46 counts, 2026-12-08) only moves the
-   reference, so the output does not pulse between full and hold. */
+/* The steering end-stall hold (drive_config.steer_stall_ms). Only motion the way the output pushes counts, past the
+   furthest point the axis reached that way: an axis that relaxes back against it at the hold duty (the steering's
+   ends gave 16-46 counts, 2026-12-08) and comes part of the way back does not release it, so the output does not
+   pulse between full and hold (Codex stall r1 P2-1). The time is the MCU clock's, not a count of ticks (P2-2). */
 static float steer_stall_limit(drive *d, float u)
 {
     const drive_config *c = d->cfg;
@@ -2684,16 +2685,12 @@ static float steer_stall_limit(drive *d, float u)
     if (fabsf(u) < c->steer_stall_duty || sign != d->steer_stall_sign || moved > c->steer_stall_move_rad) {
         d->steer_stall_sign = fabsf(u) >= c->steer_stall_duty ? sign : 0;
         d->steer_stall_pos = d->steer.position;
-        d->steer_stall_us = 0u;
+        d->steer_stall_t0_us = d->time_us;
         d->steer_held = false;
         return u;
     }
-    if (moved < 0.0f) {
-        d->steer_stall_pos = d->steer.position; /* relaxed back: measured from here */
-    }
     if (!d->steer_held) {
-        d->steer_stall_us += c->period_us;
-        d->steer_held = d->steer_stall_us >= c->steer_stall_ms * 1000u;
+        d->steer_held = d->time_us - d->steer_stall_t0_us >= (uint64_t)c->steer_stall_ms * 1000u;
     }
     return d->steer_held ? (float)sign * c->steer_hold_duty : u;
 }

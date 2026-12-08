@@ -921,8 +921,13 @@ static void steer_end_stall_holds_a_lower_duty(void)
     ticks(20);
     CHECK(d.steer_held);
     CHECK_NEAR(out.duty[DRIVE_CH_M], 0.3, 1e-6);
-    /* moving the way it pushes (the end gave way, or it was friction): full again */
+    /* coming back to the end it relaxed from is no motion past it: still held (Codex stall r1 P2-1) */
     set_steer(0.0);
+    ticks(20);
+    CHECK(d.steer_held);
+    CHECK_NEAR(out.duty[DRIVE_CH_M], 0.3, 1e-6);
+    /* moving the way it pushes past the furthest point (the end gave way, or it was friction): full again */
+    set_steer(0.006);
     tick();
     CHECK(!d.steer_held);
     CHECK(out.duty[DRIVE_CH_M] >= 0.8f);
@@ -949,6 +954,18 @@ static void steer_end_stall_holds_a_lower_duty(void)
         }
     }
     CHECK(!d.steer_held);
+    /* a stall time past the 32-bit microsecond range does not wrap into an early hold (Codex stall r1 P2-2) */
+    cfg.steer_stall_ms = 4294968u;
+    send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));
+    for (int ms = 0; ms < 1000; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(!d.steer_held);
+    cfg.steer_stall_ms = 300u;
     /* the config: hold below the stall duty, stall duty at most 1, a positive move */
     drive_config c = cfg;
     c.steer_hold_duty = 0.8f;
