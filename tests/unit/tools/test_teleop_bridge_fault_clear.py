@@ -29,7 +29,7 @@ class Host:
         return self.blocked
 
 
-class Blocked:
+class Blocked:  # noqa: D101
     def __init__(self, reason):
         self.reason = reason
 
@@ -50,11 +50,43 @@ def test_the_bridge_opens_fault_clear():
     assert b.arbiter.config.fault_clear_requests  # not only in DEGRADE
 
 
-def test_a_fault_is_cleared_and_the_idle_ping_waits():
+def test_a_fault_is_cleared_after_the_cycle_behind_a_stop():
     b, _ = bridge(degrade=True)
     b.host = Host(faulted())
     assert b._fault_clear_request({}, 5.0) == (None, {})  # noqa: SLF001
-    assert b.host.cleared and b.core.last_ping_ns == b.host.cleared[0]
+    assert not b.host.cleared and b._clear_pending  # noqa: SLF001 -- sent after the core's cycle
+    rec = {}
+    b._clear_now(7_000_000_000, rec)  # noqa: SLF001
+    assert b.host.cleared == [7_000_000_000] and b.core.last_ping_ns == 7_000_000_000
+    assert rec["fault_clear"] == "queued" and rec["stop"] == "fault_clear" and b.arbiter.mode == "STOPPED"
+
+
+def test_an_arm_taken_during_the_fault_does_not_run_after_the_clear():
+    """Codex r1 P1: the arbiter accepts an ARM while the board is in FAULT; the core waits in IDLE. The clear's stop
+    boundary ends that arming -- once the board is DISARMED again, nothing arms without a new ARM."""
+    b, _ = bridge(degrade=True)
+    b.host = Host(faulted())
+    b.arbiter.mode, b.arbiter.armed = "TELEOP", True
+    assert b.core._want()  # noqa: SLF001 -- an arming the core would carry out on a DISARMED board
+    b._fault_clear_request({}, 5.0)  # noqa: SLF001
+    b._clear_now(7_000_000_000, {})  # noqa: SLF001
+    assert b.host.cleared and not b.arbiter.armed and not b.core._want()  # noqa: SLF001
+
+
+def test_a_clear_whose_board_left_the_fault_meanwhile_is_dropped():
+    b, _ = bridge(degrade=True)
+    b.host = Host(faulted())
+    b._fault_clear_request({}, 5.0)  # noqa: SLF001
+    b.host = Host(_state(1_000_000))  # DISARMED by the time the cycle ends
+    rec = {}
+    b._clear_now(7_000_000_000, rec)  # noqa: SLF001
+    assert rec == {"fault_clear": "dropped"} and not b.host.cleared and not b._clear_pending  # noqa: SLF001
+
+
+def test_the_boards_refusal_of_the_clear_is_on_the_top_line():
+    w = stop_why.why_view(mcu_mode=Mode.FAULT, fault_flags=int(FaultFlag.OVERCURRENT_L), mode="STOPPED", stop=None,
+                          arm_wait=None, clear_refused="SENSOR_INVALID")
+    assert "보드가 결함 지우기를 거부" in w["text"] and "SENSOR_INVALID" in w["text"] and w["clear"]
 
 
 def test_refusals():
@@ -68,7 +100,10 @@ def test_refusals():
     assert b._fault_clear_request({}, 5.0)[0] == "armed" and not b.host.cleared  # noqa: SLF001
     b.core.phase = rt.HELD
     b.host = Host(faulted(), Blocked("outbox_full"))
-    assert b._fault_clear_request({}, 5.0)[0] == "outbox_full"  # noqa: SLF001
+    b._fault_clear_request({}, 5.0)  # noqa: SLF001
+    rec = {}
+    b._clear_now(7_000_000_000, rec)  # noqa: SLF001
+    assert rec["fault_clear"] == "blocked:outbox_full"
 
 
 def test_the_state_message_carries_why_and_the_guidance_below():

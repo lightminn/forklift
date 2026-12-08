@@ -210,6 +210,7 @@ export function render(m) {
     $("mission-gate").textContent = ""; // an old session's recovery hint (Codex U30 review round 2 P3)
     $("reloc-banner").hidden = true; // B-P2c: an old session's relocalization does not stay either
     $("pose-banner").hidden = true; // nor an old session's unconfirmed position (Codex 2c P3)
+    $("why-banner").hidden = true; // nor an old session's fault line and its clear button (Codex why r1 P3)
     const bench = m.bench?.visible ? m.session.benchState : null;
     if (bench) {
       // the bench console has no vehicle state: its own stream says the mode and the board's
@@ -491,7 +492,7 @@ function renderWhy(st) {
   const banner = $("why-banner");
   const duty = st.parts?.applied_duty;
   const speed = st.rear_axle_speed_mps;
-  const driving = !why && st.armed ? `주행 중 · 속도 ${Number.isFinite(speed) ? speed.toFixed(2) : "—"} m/s` +
+  const driving = !why && st.armed && st.mode === "TELEOP" ? `주행 중 · 속도 ${Number.isFinite(speed) ? speed.toFixed(2) : "—"} m/s` +
     (Array.isArray(duty) ? ` · 출력 L ${(duty[0] ?? 0).toFixed(2)} R ${(duty[1] ?? 0).toFixed(2)}` : "") : "";
   banner.hidden = !why && !driving;
   banner.dataset.tone = why ? why.tone : "ok";

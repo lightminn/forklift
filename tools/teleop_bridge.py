@@ -55,7 +55,7 @@ from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
-from forklift_core.mcu_link.messages import McuState, Mode  # noqa: E402
+from forklift_core.mcu_link.messages import McuState, Mode, RejectReason  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.kinematics import RealKinematics, teleop_limit_overrides  # noqa: E402
 from forklift_core.plant.mcu_host import HostConfig, McuLinkHost  # noqa: E402
@@ -336,6 +336,10 @@ class Bridge:
         self._why_stop: tuple[str, int] | None = None
         self._why_ev = 0
         self._arm_wait: str | None = None
+        # [결함 지우기] (lead 2026-12-08): accepted in the request, queued after the core's cycle (a DISARM the cycle
+        # writes would drop it, Codex r1 P2); sent in this FAULT episode (the board's refusal is shown)
+        self._clear_pending = False
+        self._clear_sent = False
         self._video_off_seen = 0
         self._video_off_row_s: float | None = None
         self.video_counts = {"video_disarms": 0, "mcu_expiries": 0, "video_off_refused": 0}
@@ -531,7 +535,8 @@ class Bridge:
     def _fault_clear_request(self, msg, now_mono):
         """The teleop screen's [결함 지우기] (lead 2026-12-08): the board's CLEAR_FAULTS while it is in FAULT or ESTOP
         and the core is not arming or armed. The board decides (contract 3.2: e-stop released, current sense valid,
-        no axis out of its range); BOOT re-initialises the drivers, then DISARMED -- driving again needs a new ARM."""
+        no axis out of its range); BOOT re-initialises the drivers, then DISARMED. Accepted here, it is sent after
+        this cycle's decision (``_clear_now``) behind a stop boundary: driving again always needs a new ARM."""
         now_ns = self.clock() if self.clock is not None else int(now_mono * 1e9)
         st = self.host.state
         self._fault_clear_row(now_ns, st)
@@ -541,12 +546,24 @@ class Bridge:
             return "not_latched", {}
         if self.core.phase in (rt.ARMING, rt.READY):
             return "armed", {}
-        blocked = self.host.request_clear_faults(now_ns)
-        if blocked is not None:
-            return ("outbox_full" if blocked.reason == "outbox_full" else "no_state"), {}  # stale STATE: no_state
-        # the idle ping's DISARM drops a queued CLEAR_FAULTS (mcu_host.request_disarm): none this half second
-        self.core.last_ping_ns = now_ns
+        self._clear_pending = True
         return None, {}
+
+    def _clear_now(self, now_ns: int, rec: dict) -> None:
+        """After the core's cycle, before the transmit: a stop boundary first -- an ARM the arbiter accepted during the
+        FAULT must not run once the board is DISARMED again (Codex r1 P1) -- then CLEAR_FAULTS, with the idle ping's
+        DISARM (which drops a queued CLEAR_FAULTS) held off for half a second."""
+        self._clear_pending = False
+        st = self.host.state
+        if st is None or st.mode not in (Mode.FAULT, Mode.ESTOP) or self.core.phase in (rt.ARMING, rt.READY):
+            rec["fault_clear"] = "dropped"
+            return
+        self.core._stop(now_ns, "fault_clear", rec)  # noqa: SLF001 -- the core's own stop boundary
+        blocked = self.host.request_clear_faults(now_ns)
+        rec["fault_clear"] = "queued" if blocked is None else f"blocked:{blocked.reason}"
+        if blocked is None:
+            self._clear_sent = True
+            self.core.last_ping_ns = now_ns
 
     def _fault_clear_row(self, now_ns: int, st) -> None:
         if self.record is not None:
@@ -602,6 +619,8 @@ class Bridge:
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
+        if self._clear_pending:
+            self._clear_now(now_ns, rec)
         self._note_why(rec)
         out = rec.pop("_out")
         now = now_ns / 1e9
@@ -974,6 +993,8 @@ class Bridge:
         if rec.get("stop"):
             self._why_stop = (str(rec["stop"]), flags)
         self._arm_wait = rec.get("arm_wait")
+        if st is None or st.mode not in (Mode.FAULT, Mode.ESTOP):
+            self._clear_sent = False  # the FAULT episode is over
 
     def why_view(self) -> dict | None:
         st = self.host.state
@@ -982,7 +1003,9 @@ class Bridge:
         return stop_why.why_view(mcu_mode=None if st is None else st.mode,
                                  fault_flags=0 if st is None else int(st.fault_flags), mode=self.arbiter.mode,
                                  stop=self._why_stop, arm_wait=self._arm_wait, clock_progress=prog,
-                                 degrade=self.degrade)
+                                 degrade=self.degrade,
+                                 clear_refused=None if st is None or not self._clear_sent
+                                 or st.reject_reason == RejectReason.NONE else st.reject_reason.name)
 
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""

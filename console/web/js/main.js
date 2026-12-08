@@ -652,6 +652,9 @@ $("why-clear").addEventListener("pointerdown", (e) => {
   if (e.button !== 0) return;
   req("fault_clear", {});
 });
+$("why-clear").addEventListener("click", (e) => {
+  if (e.detail === 0) req("fault_clear", {}); // the keyboard's activation (a mouse press went on pointerdown)
+});
 const dutyCap = $("duty-cap");
 dutyCap.addEventListener("change", () => {
   const value = Number(dutyCap.value);
