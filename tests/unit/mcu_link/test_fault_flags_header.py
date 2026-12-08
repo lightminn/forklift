@@ -34,12 +34,28 @@ def test_every_fault_bit_matches_the_header():
         assert bits[f.name] == int(f), f.name
 
 
-def test_the_part_faults_match_the_header():
-    text = HEADER.read_text()
-    m = re.search(r"#define\s+DRIVE_PART_FAULTS\s+\(([^)]*\([^)]*\)[^\n]*)\n", text)
-    assert m, "DRIVE_PART_FAULTS missing from drive.h"
-    names = re.findall(r"DRIVE_FAULT_(\w+?)(?:\((\d)\))?(?=[\s|)])", m.group(1))
+def _macro_value(name: str, text: str) -> int:
+    """A DRIVE_* set macro's value: its DRIVE_FAULT_* bits and the DRIVE_* sets it names, expanded."""
+    m = re.search(rf"#define\s+{name}\s+\((.*)\)\s*$", text, re.M)
+    assert m, f"{name} missing from drive.h"
     value = 0
-    for name, w in names:
-        value |= _header_bits()[name if w == "" else f"{name}_{_CH[int(w)]}"]
-    assert value == int(PART_FAULTS)
+    for token in (t.strip() for t in m.group(1).split("|")):
+        f = re.fullmatch(r"DRIVE_FAULT_(\w+?)(?:\((\d)\))?", token)
+        if f:
+            value |= _header_bits()[f.group(1) if f.group(2) is None else f"{f.group(1)}_{_CH[int(f.group(2))]}"]
+        else:
+            value |= _macro_value(token, text)
+    return value
+
+
+def test_the_part_faults_match_the_header():
+    assert _macro_value("DRIVE_PART_FAULTS", HEADER.read_text()) == int(PART_FAULTS)
+
+
+def test_the_mt_part_faults_are_the_encoder_ones():
+    """Hardware-day review item 8: the MT diagnosis set stays the encoder gap and jumps; the KTH bits are part faults
+    but not MT diagnosis, and no range bit is a part fault."""
+    text = HEADER.read_text()
+    assert _macro_value("DRIVE_MT_PART_FAULTS", text) == int(FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L
+                                                              | FaultFlag.ENCODER_JUMP_R)
+    assert not PART_FAULTS & (FaultFlag.STEER_OUT_OF_RANGE | FaultFlag.LIFT_OUT_OF_RANGE)

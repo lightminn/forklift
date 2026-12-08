@@ -584,7 +584,9 @@ def test_a_degrade_arm_timeout_names_the_last_reject_reason():
 
 
 def test_the_part_and_stop_fault_sets():
-    assert PART_FAULTS == FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+    assert PART_FAULTS == (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+                           | FaultFlag.STEER_SENSOR_INVALID | FaultFlag.LIFT_SENSOR_INVALID)
+    assert not PART_FAULTS & (FaultFlag.STEER_OUT_OF_RANGE | FaultFlag.LIFT_OUT_OF_RANGE)
     assert not PART_FAULTS & STOP_FAULTS
     expect = FaultFlag(0)
     for f in STOP_BITS:
