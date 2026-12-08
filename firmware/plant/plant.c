@@ -23,6 +23,9 @@ void plant_init(plant *p, const drive_config *c)
 {
     memset(p, 0, sizeof *p);
     p->wheel_full_rad_s = (double)c->max_wheel_rad_s * 1.25;
+    for (int i = 0; i < 2; i++) {
+        p->wheel_wiring[i] = c->duty_sign[i] < 0 ? -1 : 1;
+    }
     p->counts_per_rev[0] = (double)c->wheel[0].counts_per_rev;
     p->counts_per_rev[1] = (double)c->wheel[1].counts_per_rev;
     p->steer_axis = c->steer;
@@ -44,7 +47,7 @@ static double applied(const drive_outputs *out, int ch)
 void plant_step(plant *p, const drive_outputs *out, double dt)
 {
     for (int i = 0; i < 2; i++) {
-        double target = p->wheel_full_rad_s * applied(out, i);
+        double target = p->wheel_full_rad_s * applied(out, i) * (double)p->wheel_wiring[i];
         p->wheel_rad_s[i] += (target - p->wheel_rad_s[i]) / PLANT_WHEEL_TAU_S * dt;
         p->wheel_counts[i] += p->wheel_rad_s[i] * dt * p->counts_per_rev[i] / TWO_PI;
     }
