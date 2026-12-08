@@ -51,6 +51,7 @@ from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live import stop_why  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
+from forklift_core.mcu_link.battery import battery_view, load_battery_scale  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
@@ -314,6 +315,12 @@ class Bridge:
             self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
         self.cap = rt.command_cap_mps(self.vehicle.teleop_speed_limit_mps, self.params)
         self.kin = RealKinematics(self.vehicle)
+        # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
+        try:
+            self.battery_scale = load_battery_scale(BATTERY_YAML)
+        except (OSError, ValueError) as error:  # the loader turns every content fault into ValueError
+            self.battery_scale = None
+            print(f"teleop_bridge: {BATTERY_YAML.name}: {error} -- the battery shows no volts", file=sys.stderr)
         limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
         self.limits = limits
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
@@ -676,6 +683,8 @@ class Bridge:
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site
+            # battery plan 3: the board's averaged PC5 reading, in volts by the unmeasured scale (display only)
+            msg["battery"] = battery_view(None if st is None else st.battery_adc, getattr(self, "battery_scale", None))
             if self.live_slam is not None:
                 msg["slam_pose"] = dict(self.live_slam.status)  # replaced whole by its thread: one read
             elif self.slam_pose is not None:
@@ -1172,6 +1181,7 @@ BRIDGE_PARAMS_YAML = REPO / "config" / "real" / "teleop_bridge.yaml"
 SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
 LIDAR_YAML = REPO / "config" / "real" / "lidar.yaml"
 TELEOP_PARTS_YAML = REPO / "config" / "real" / "teleop_parts.yaml"
+BATTERY_YAML = REPO / "config" / "real" / "battery.yaml"
 LIDAR_NOTES = {"not_given": "스캔 소켓 없음", "mount_unmeasured": "장착 미측정", "socket_bind_failed": "소켓 바인딩 실패"}
 
 
@@ -1185,6 +1195,19 @@ def _file_identity_path(path) -> dict:
 def _file_identity(path: Path) -> dict:
     data = Path(path).read_bytes()
     return {**_file_identity_path(path), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _battery_head() -> dict:
+    """The record header's battery scale (battery plan 3): the file by hash and the values the screen converted with, or
+    why there were none. Rows keep the raw reading only."""
+    try:
+        head = _file_identity(BATTERY_YAML)
+    except OSError as error:
+        return {**_file_identity_path(BATTERY_YAML), "scale": None, "error": str(error)}
+    try:
+        return {**head, "scale": dataclasses.asdict(load_battery_scale(BATTERY_YAML))}
+    except ValueError as error:
+        return {**head, "scale": None, "error": str(error)}
 
 
 def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
@@ -1758,6 +1781,7 @@ def _main(argv, stop_asked: dict) -> int:
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
+                        "battery": _battery_head(),
                         "teleop": teleop_head, "kernels": kernel_head,
                         # what the start took for granted: nothing stated by the operator (2026-12-07)
                         "start": {"operator_statement": None, "assumed": list(rt.START_GUIDANCE),

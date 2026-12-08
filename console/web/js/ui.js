@@ -411,6 +411,13 @@ export function render(m) {
   $("r-v").textContent = Number.isFinite(st.rear_axle_speed_mps) ? st.rear_axle_speed_mps.toFixed(2) : "—";
   $("r-st").textContent = st.steering_rad ? deg(st.steering_rad[0]) : "—";
   $("r-lift").textContent = Number.isFinite(st.lift_m) ? Math.round(st.lift_m * 1000) : "—";
+  // battery plan 3: shown only where the back end sends it (the real teleop bridge); no threshold, no colour
+  const bat = st.battery;
+  $("ro-bat").hidden = !bat;
+  if (bat) {
+    $("r-bat").textContent = Number.isFinite(bat.v) ? bat.v.toFixed(1) : "—";
+    $("r-bat-note").textContent = bat.measured ? "배터리" : "배터리(추정 환산)";
+  }
   $("r-load").textContent = st.load?.state === "loaded" ? `적재 · ${st.load.pallet_id ?? "팔레트 모름"}` : st.load?.state === "empty" ? "없음" : "측정 안 됨";
   $("r-permit").textContent = permitText(st.permit, st.teleop_forbidden_reason);
   $("r-cmd").textContent = st.command && st.applied ? `${st.command.speed_mps.toFixed(2)} → ${st.applied.speed_mps.toFixed(2)} m/s` : "—";

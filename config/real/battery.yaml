@@ -1,0 +1,12 @@
+# Battery voltage scale (docs/plans/2026-12-08-battery-voltage.md 3). The board sends PC5's averaged 16-bit ADC
+# counts in STATE.battery_adc; volts = raw / adc_full_scale * adc_vref_v * divider_ratio. Kept out of vehicle.yaml
+# and every other bound file: correcting it invalidates no survey bundle, stop evidence or calibration id, and needs
+# no reflash. Display only -- no low-voltage threshold (the battery's specification is not known).
+schema: battery/1
+divider_ratio: 11.0     # schematic V1.0 sheet 3: ADC_BAT = VCC/11 (team-wired to PC5, ADC12_INP8)
+adc_vref_v: 3.3         # VREF+ = VDDA (WeAct R9), the value the firmware uses for IPROPI
+adc_full_scale: 65535   # 16-bit conversion
+provenance:
+  source: schematic_v1_sheet3_and_weact_r9
+  measured: false       # set true with the multimeter reading on the battery terminals (plan 5, step 3)
+  until: multimeter_check
