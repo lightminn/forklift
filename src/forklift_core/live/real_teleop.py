@@ -67,9 +67,12 @@ def unjudgeable(reason: str) -> bool:
     return reason in UNJUDGEABLE or reason.startswith(UNJUDGEABLE_PREFIX)
 
 
-# a steering error above the creep threshold that has not shrunk by STEER_PROGRESS_RAD for STEER_STUCK_S: warned once
+# a steering error above STEER_STUCK_THRESHOLD_RAD that has not shrunk by STEER_PROGRESS_RAD for STEER_STUCK_S: warned once
 # (console and record), the drive goes on at the creep speed (lead 2026-12-07, warn and go on)
 STEER_STUCK_S = 2.0
+# The stuck warning's own threshold (Codex #869 r2 P2): the AUTO creep threshold it used to share. The teleop creep is
+# off since the 2026-12-08 truck night (teleop_creep_threshold_rad 10), which would have turned the warning off too.
+STEER_STUCK_THRESHOLD_RAD = 0.05
 STEER_PROGRESS_RAD = 0.005
 # DEGRADE: the board applying more duty than the host's kff x the largest wheel target it sent in the last
 # DUTY_OVER_S, for DUTY_OVER_S, is warned once per arming -- the board's kff (its flashed header) is not the host's
@@ -1469,9 +1472,9 @@ class TeleopBridge:
                                     "cap": self.duty_cap, "kff": self.kff}
 
     def _steer_watch(self, now_ns: int, error: float | None, rec: dict) -> None:
-        """Lead 2026-12-07: a steering error above the creep threshold that does not shrink for STEER_STUCK_S (a
+        """Lead 2026-12-07: a steering error above STEER_STUCK_THRESHOLD_RAD that does not shrink for STEER_STUCK_S (a
         blocked or unpowered steering motor) is warned once -- the drive goes on at the creep speed."""
-        threshold = self.arbiter.drive.limits.creep_threshold_rad
+        threshold = STEER_STUCK_THRESHOLD_RAD
         if error is None or not math.isfinite(error) or error <= threshold:
             self._steer_best, self._steer_warned = None, False
             return
