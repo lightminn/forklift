@@ -180,7 +180,14 @@ def bias_and_up(imu: ImuSeries, windows) -> tuple[list[dict], np.ndarray]:
     if not windows:
         raise ValueError(f"no still window (wheels and steering standing {STILL_MIN_S:.0f} s): no bias")
     biases, ups = [], []
+    # a window is cut to the span both IMU streams cover first: the console record runs past the IMU record's end
+    # (or starts before it), and the overlap alone may still be long enough (Codex yaw r2 P2-4)
+    lo = max(int(imu.gyro_t_ns[0]), int(imu.accel_t_ns[0]))
+    hi = min(int(imu.gyro_t_ns[-1]), int(imu.accel_t_ns[-1]))
     for w in windows:
+        w = (max(int(w[0]), lo), min(int(w[1]), hi))
+        if (w[1] - w[0]) / 1e9 < STILL_MIN_S:
+            continue
         if not (_covers(imu.gyro_t_ns, w, STILL_GAP_S) and _covers(imu.accel_t_ns, w, STILL_GAP_S)):
             continue
         ups.append(up_from_gravity(imu.accel[_within(imu.accel_t_ns, w)]))
@@ -254,9 +261,16 @@ def segment_rows(st: StateSeries, imu: ImuSeries, biases, up, *, metres_per_coun
         if not (any(t0 - reach <= e <= t0 for _s, e in ends) and any(t1 <= s <= t1 + reach for s, _e in ends)):
             skipped.append({**base, "reason": f"no still window within {BIAS_REACH_S:.0f} s on both sides (bias)"})
             continue
-        m = _within(imu.gyro_t_ns, (t0, t1))
-        tg = imu.gyro_t_ns[m]
-        rate = (imu.gyro[m] - bias_at(biases, tg)) @ up
+        # the yaw over exactly [t0, t1], the wheel distance's own ends: the rate at each end interpolated from the
+        # samples around it (a gyro sample up to SEG_GAP_S inside an end would otherwise drop that end's yaw,
+        # Codex yaw r2 P2-5)
+        pad = int(SEG_GAP_S * 1e9)
+        m = _within(imu.gyro_t_ns, (t0 - pad, t1 + pad))
+        ta = imu.gyro_t_ns[m].astype(float)
+        ra = (imu.gyro[m] - bias_at(biases, ta)) @ up
+        inner = (ta > t0) & (ta < t1)
+        tg = np.concatenate(([t0], ta[inner], [t1]))
+        rate = np.concatenate(([np.interp(t0, ta, ra)], ra[inner], [np.interp(t1, ta, ra)]))
         integrate = getattr(np, "trapezoid", None) or np.trapz
         dpsi = float(integrate(rate, tg / 1e9))
         ds_l = float(st.count_l[j - 1] - st.count_l[i]) * metres_per_count * distance_scale

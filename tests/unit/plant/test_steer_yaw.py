@@ -129,6 +129,37 @@ def test_a_gyro_gap_inside_a_run_skips_it_and_says_why():
     assert len(rows) == len(RUNS) - 1 and [s["reason"] for s in skipped] == ["the gyro does not cover the segment"]
 
 
+def test_a_still_window_running_past_the_imu_record_is_cut_to_it():
+    """Codex yaw r2 P2-4: the console keeps recording after the IMU stops; the last still window's overlap (>= 10 s)
+    still gives the last run its bias."""
+    st, imu = session()
+    end = int(st.t_ns[-1]) - int(1.5e9)  # the IMU stops 1.5 s before the console's last still window ends
+    g, a = imu.gyro_t_ns <= end, imu.accel_t_ns <= end
+    imu = sy.ImuSeries(imu.gyro_t_ns[g], imu.gyro[g], imu.accel_t_ns[a], imu.accel[a])
+    rows, _up, res = run_fit(st, imu)
+    assert len(rows) == len(RUNS) and res["problems"] == []
+
+
+def test_the_gyro_is_integrated_over_the_wheel_distances_own_ends():
+    """Codex yaw r2 P2-5: a gyro whose samples start and end ~95 ms inside a run (allowed by the coverage rule) still
+    gives that run's yaw over the whole run."""
+    st, imu = session()
+    v = sy.left_speed(st, MPC)
+    biases, up = sy.bias_and_up(imu, sy.still_windows(st, v))
+    segs = sy.steady_segments(st, v)
+    keep = np.ones(len(imu.gyro_t_ns), bool)
+    for i, j in segs:
+        t0, t1 = int(st.t_ns[i]), int(st.t_ns[j - 1])
+        keep &= ~(((imu.gyro_t_ns >= t0 - int(0.005e9)) & (imu.gyro_t_ns < t0 + int(0.095e9)))
+                  | ((imu.gyro_t_ns > t1 - int(0.095e9)) & (imu.gyro_t_ns <= t1 + int(0.005e9))))
+    cut = sy.ImuSeries(imu.gyro_t_ns[keep], imu.gyro[keep], imu.accel_t_ns, imu.accel)
+    full, _ = sy.segment_rows(st, imu, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
+    rows, skipped = sy.segment_rows(st, cut, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
+    assert skipped == [] and len(rows) == len(full)
+    for a, b in zip(rows, full):
+        assert a["kappa_inv_m"] == pytest.approx(b["kappa_inv_m"], abs=0.002 + 0.003 * abs(b["kappa_inv_m"]))
+
+
 def test_a_state_gap_breaks_a_still_window():
     st, imu = session()
     i = int(np.searchsorted(st.t_ns, int(5e9)))

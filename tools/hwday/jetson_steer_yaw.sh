@@ -39,10 +39,12 @@ case "${1:-}" in
     jssh "cd ~/forklift || exit 1; mkdir -p $REMOTE || exit 1
           ls -1dt ~/teleop_runs/teleop_* 2>/dev/null | head -1 > $REMOTE/teleop_dir
           test -s $REMOTE/teleop_dir || { echo 'no console record under ~/teleop_runs: is the console running?'; exit 1; }
-          # setsid -f forks by itself: a shell's '&' would start the recorder with SIGINT ignored, and stop needs it
-          PYTHONPATH=src setsid -f nohup .venv/bin/python tools/imu_record.py --out $REMOTE/imu.jsonl --seconds $((10#$secs)) > $REMOTE/imu.log 2>&1 < /dev/null
-          sleep 5; pid=\$(pgrep -n -f \"imu_record.py --out $REMOTE/imu.jsonl\"); echo \$pid > $REMOTE/imu.pid
-          if [ -n \"\$pid\" ] && kill -0 \$pid 2>/dev/null && test -s $REMOTE/imu.jsonl; then echo started pid \$pid, console record \$(cat $REMOTE/teleop_dir); else echo 'FAILED to start:'; cat $REMOTE/imu.log; exit 1; fi" \
+          # setsid -f forks by itself (a shell's '&' would start the recorder with SIGINT ignored, and stop needs it);
+          # the small sh writes its own pid and execs the recorder in place, so the pid file is the recorder's
+          PYTHONPATH=src setsid -f sh -c 'echo \$\$ > $REMOTE/imu.pid; exec nohup .venv/bin/python tools/imu_record.py --out $REMOTE/imu.jsonl --seconds $((10#$secs))' > $REMOTE/imu.log 2>&1 < /dev/null
+          sleep 3; a=\$(grep -c '\"t\": \"imu\"' $REMOTE/imu.jsonl 2>/dev/null); sleep 2; b=\$(grep -c '\"t\": \"imu\"' $REMOTE/imu.jsonl 2>/dev/null)
+          pid=\$(cat $REMOTE/imu.pid 2>/dev/null)
+          if [ -n \"\$pid\" ] && kill -0 \$pid 2>/dev/null && [ \"\${b:-0}\" -gt \"\${a:-0}\" ]; then echo started pid \$pid, imu rows growing, console record \$(cat $REMOTE/teleop_dir); else echo 'FAILED to start (recorder gone or no imu rows growing):'; cat $REMOTE/imu.log; exit 1; fi" \
       || exit 1
     echo "IMU record until $(date -d "+$((10#$secs)) sec" +%T). Stand 20 s before and after every run."
     ;;
