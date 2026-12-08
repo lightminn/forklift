@@ -318,6 +318,15 @@ def _operating_factory(rlt, run_id: str):
     return lambda device: rlt.RealTtyTransport.open(device, claim=run_id)
 
 
+def _camera_choice(args) -> None:
+    """Review 18: ``--imu-device none`` is the operating run without the camera (``camera_off``, no IMU device);
+    idempotent, so ``main`` and a direct ``run_real`` caller (the end-to-end child) read it alike."""
+    if getattr(args, "imu_device", None) == "none":
+        args.camera_off, args.imu_device = True, None
+    elif not hasattr(args, "camera_off"):
+        args.camera_off = False
+
+
 def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     """The operating run (plan 6.1 steps 2-12). ``transport_factory(device)`` opens the board -- the real
     ``RealTtyTransport.open`` unless a test hands one in (the end-to-end test's pty; the CLI never does). The judgement
@@ -328,6 +337,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
     from forklift_core.live import real_run as rr
     from forklift_core.live.real_assembly import AssemblyRefused
 
+    _camera_choice(args)  # review 18: a direct caller's --imu-device none, as main reads it
     refused = [why] if (why := _resolve_or_refuse(args)) is not None else []
     refused += [f"real_with_{n}" for n, on in (("hil", bool(getattr(args, "hil", False))),
                                                  ("replay", getattr(args, "replay", None) is not None)) if on]
@@ -1592,8 +1602,9 @@ def main(argv=None) -> int:
         # hardware-day review 18 (Codex N11): the D435i owner is also the recognition feed's ring -- an operating run
         # without the argument used to run with recognition silently off; now it opens the camera, and only an explicit
         # --imu-device none runs without it (the record's recognition_feed row names that reason)
-        args.camera_off = args.imu_device == "none"
-        args.imu_device = None if args.camera_off else "d435i"
+        _camera_choice(args)
+        if not args.camera_off:
+            args.imu_device = "d435i"
         # the operating run's arguments are judged before any other branch, and its refusals are printed only: an
         # --out given to it never cuts a file (Codex U3e-1 round 3 P2-2)
         refused = real_run_refused(args)
