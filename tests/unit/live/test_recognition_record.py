@@ -70,7 +70,7 @@ def test_low_disk_stops_the_record_once_and_nothing_else(tmp_path, capsys):
     assert st["stopped"] == "disk_low" and st["written"] == 0 and not list(tmp_path.glob("obs_*"))
     stops = [e for e in _events(tmp_path) if e["event"] == "stopped"]
     assert len(stops) == 1 and stops[0]["min_free_bytes"] == rr.MIN_FREE_BYTES
-    assert capsys.readouterr().err.count("disk_low") == 1  # the one warning, on stderr too
+    assert capsys.readouterr().err == ""  # never the shared stderr (Codex round 2 P2: a full pipe holds the exit)
 
 
 def test_the_caller_never_waits_on_the_writer(tmp_path):

@@ -26,8 +26,8 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 - `no_board_device`: 보드 USB 를 꽂는다.
 - **Jetson 디스크**: `bash -c 'source tools/hwday/jetson_lib.sh; jssh "df -h ~"'` 의 `Avail` 이 **10G 이상**이어야 한다. 운영 실행의
   `--record-recognition` 이 인식 창마다 깊이 프레임을 남긴다(B 창 약 6 MB, C 창 약 9 MB, 하루 수백 MB). 10G 아래면 총괄에 알리고
-  운영 실행에서 `--record-recognition` 을 뺀다. 5 GB 아래로 떨어지면 기록은 스스로 멈추고(경고 한 줄 `recognition_record`
-  `stopped disk_low`) 운영은 계속된다.
+  운영 실행에서 `--record-recognition` 을 뺀다. 5 GB 아래로 떨어지면 기록은 스스로 멈추고(그 실행 폴더의
+  `recognition/events.jsonl` 에 `stopped disk_low` 한 줄) 운영은 계속된다.
 - 0-C 는 보드 없이 한다. 보드를 아직 붙이지 않았으면 `board_*`·`no_board_device` 만 남은 결과로 0-C 를 하고, 보드를 붙인 뒤 0-S2 앞에서 이 줄을 다시 돌려 `morning ok` 를 받는다.
 
 **아침 셋째 줄(노트북, Jetson 코드)**: `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` — 0-C·0-S2 는 Jetson 의 코드로 돈다(예:

@@ -12,8 +12,9 @@ the control loop shares while they pickle (Codex review round 1 P2-2).
 
 Nothing waits on the writer: a full queue drops the observation (counted), a failed write is counted, below
 ``min_free_bytes`` free on that disk the recorder stops for the rest of the run, and ``close`` gives up after one
-deadline. Its warnings go to ``events.jsonl`` in its own folder and to stderr -- never into the run record's queue,
-whose overflow would fail the run (round 1 P2-4); the run's end row carries ``status()``.
+deadline. Its warnings go to ``events.jsonl`` in its own folder only -- never into the run record's queue, whose
+overflow would fail the run (round 1 P2-4), nor to the shared stderr, whose full pipe would hold the process's exit
+(round 2 P2); the run's end row carries ``status()``.
 
 The file is pickle protocol 5 with the arrays out of band: a small header pickle, then each buffer written straight
 from its memory (the write releases the GIL). ``load`` reads one back with its ``Frozen`` rebuilt.
@@ -27,7 +28,6 @@ import pickle
 import queue
 import shutil
 import struct
-import sys
 import threading
 import time
 from pathlib import Path
@@ -144,19 +144,17 @@ class ObservationRecorder:
                 self.stopped = "disk_low"
                 self.dropped += 1
                 self._event({"event": "stopped", "why": "disk_low", "free_bytes": free,
-                             "min_free_bytes": self.min_free}, loud=True)
+                             "min_free_bytes": self.min_free})
                 return
             self.bytes += self._write(seq, fz, summary)
             self.written += 1
         except Exception as err:  # noqa: BLE001 -- counted; the run goes on
             self.failed += 1
             if self.failed == 1:
-                self._event({"event": "write_failed", "error": f"{type(err).__name__}: {err}"}, loud=True)
+                self._event({"event": "write_failed", "error": f"{type(err).__name__}: {err}"})
 
-    def _event(self, row: dict, loud: bool = False) -> None:
+    def _event(self, row: dict) -> None:
         row = {"t": "recognition_record", "wall_ns": int(self._clock()), **row}
-        if loud:
-            print(f"recognition record: {json.dumps(row)}", file=sys.stderr, flush=True)
         self._note("events.jsonl", row, mode="a")
 
     def _note(self, name: str, row: dict, mode: str) -> None:
