@@ -211,6 +211,41 @@ static void spi_setup_order(void)
     }
 }
 
+/* Battery plan 2: ADC2 channel 8 registers, the 10-tick cadence and the 16-reading held mean. */
+static void adc_bat_values(void)
+{
+    CHECK_EQ_U(adc_bat_sqr1_value(), 8u << 6);
+    CHECK_EQ_U(adc_bat_sqr1_value() & 0xFu, 0u); /* L = 0: one conversion */
+    CHECK_EQ_U(adc_bat_pcsel_value(), 1u << 8);
+    CHECK_EQ_U(adc_bat_smpr1_value(), 7u << 24);
+    CHECK_EQ_U((adc_bat_cfgr_value() >> 2) & 7u, 0u);  /* RES: 16-bit */
+    CHECK_EQ_U((adc_bat_cfgr_value() >> 10) & 3u, 0u); /* EXTEN: software */
+    CHECK_EQ_U((adc_bat_cfgr_value() >> 13) & 1u, 0u); /* CONT off */
+    CHECK_EQ_U(adc_bat_cfgr_value() & 3u, 0u);         /* DMNGT: DR only */
+    CHECK((adc_bat_cfgr_value() & ADC_CFGR_OVRMOD_BIT) != 0u);
+    CHECK((adc_pcsel_value() & adc_bat_pcsel_value()) == 0u); /* not one of ADC1's IPROPI channels */
+    adc_bat_avg a;
+    adc_bat_avg_init(&a);
+    int due = 0;
+    for (int i = 0; i < 100; i++) {
+        due += adc_bat_due(&a) ? 1 : 0;
+    }
+    CHECK_EQ_I(due, 10);
+    adc_bat_avg_init(&a);
+    for (int i = 0; i < 15; i++) {
+        adc_bat_avg_add(&a, 40000u);
+    }
+    CHECK_EQ_U(a.value, 0u); /* no complete window yet */
+    adc_bat_avg_add(&a, 40016u);
+    CHECK_EQ_U(a.value, 40001u); /* (15 x 40000 + 40016) / 16, rounded */
+    for (int i = 0; i < 15; i++) {
+        adc_bat_avg_add(&a, 65535u);
+    }
+    CHECK_EQ_U(a.value, 40001u); /* held until the next window completes */
+    adc_bat_avg_add(&a, 65535u);
+    CHECK_EQ_U(a.value, 65535u); /* 16 x 65535 fits the sum */
+}
+
 static void adc_values(void)
 {
     CHECK_EQ_I(adc_boost_bits(REV_ID_Y), 1); /* 32 MHz analog clock: BOOST on */
@@ -261,6 +296,7 @@ static void lptim_reads(void)
 int main(void)
 {
     adc_values();
+    adc_bat_values();
     lptim_reads();
     spi_cfg1();
     spi_setup_order();

@@ -2808,7 +2808,10 @@ class RealLoop:
                         "last_rx_seq": int(state.last_rx_seq), "mode": int(state.mode),
                         "faults": int(state.fault_flags), "reject": int(state.reject_reason),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
-                        "max_age_s": float(self.host.cfg.state_max_age_s)})
+                        "max_age_s": float(self.host.cfg.state_max_age_s),
+                        # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
+                        # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
+                        "battery_adc": state.battery_adc})
         step = odometry_step(self.odometry, state)
         before = self.odom_pose
         self.odom_pose = tuple(float(v) for v in step.pose)

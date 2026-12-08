@@ -67,7 +67,7 @@ def test_decoder_joins_a_frame_split_across_feeds():
 
 
 def test_decoder_drops_oversize_frames():
-    body = bytes([1, 2, 0, 0]) + bytes(110)  # 114-byte body + CRC = 116 > BODY_MAX (115, v4)
+    body = bytes([1, 2, 0, 0]) + bytes(112)  # 116-byte body + CRC = 118 > BODY_MAX (117, v4 battery tail)
     crc = crc16_ccitt_false(body)
     wire = cobs_encode(body + crc.to_bytes(2, "little")) + b"\x00"
     decoder = FrameDecoder()

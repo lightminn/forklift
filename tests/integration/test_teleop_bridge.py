@@ -1168,3 +1168,13 @@ def test_a_configuration_changed_while_starting_is_recorded_and_the_drive_goes_o
     finally:
         m.close()
 
+
+
+def test_the_state_carries_the_battery_reading_for_display_only(run):
+    """Battery plan 3: the console state carries the board's battery reading in volts by config/real/battery.yaml's
+    unmeasured scale. The model has no PC5 input, so its 111-byte STATE reads 0, which is no value."""
+    r = run()
+    r.to_ready()
+    r.cycles(10)
+    assert r.b.host.state.battery_adc == 0
+    assert r.c.states[-1]["battery"] == {"v": None, "raw": 0, "measured": False}

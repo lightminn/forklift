@@ -32,6 +32,7 @@ static void hal_read(void *ctx, drive_inputs *in)
     motor_out_report(in);
 #endif
     in->adc_fresh = adc_take(in->adc_raw);
+    in->battery_adc = adc_bat_take(); /* battery plan 2: STATE only */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         in->nfault_low[ch] = gpio_read(GPIOB, nfault_pin[ch]) == 0u;
     }
@@ -117,4 +118,5 @@ void board_hal_tick_end(void)
 {
     kth_spi_start_bundle(); /* frames for the next cycle (board design 3.4) */
     adc_start();
+    adc_bat_start();
 }

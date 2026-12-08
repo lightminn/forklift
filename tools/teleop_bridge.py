@@ -50,6 +50,7 @@ from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
+from forklift_core.mcu_link.battery import battery_view, load_battery_scale  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
@@ -309,6 +310,12 @@ class Bridge:
             self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
         self.cap = rt.command_cap_mps(self.vehicle.teleop_speed_limit_mps, self.params)
         self.kin = RealKinematics(self.vehicle)
+        # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
+        try:
+            self.battery_scale = load_battery_scale(BATTERY_YAML)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.battery_scale = None
+            print(f"teleop_bridge: {BATTERY_YAML.name}: {error} -- the battery shows no volts", file=sys.stderr)
         limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
         self.limits = limits
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
@@ -592,6 +599,8 @@ class Bridge:
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site
+            # battery plan 3: the board's averaged PC5 reading, in volts by the unmeasured scale (display only)
+            msg["battery"] = battery_view(None if st is None else st.battery_adc, getattr(self, "battery_scale", None))
             if self.live_slam is not None:
                 msg["slam_pose"] = dict(self.live_slam.status)  # replaced whole by its thread: one read
             elif self.slam_pose is not None:
@@ -1012,6 +1021,7 @@ BRIDGE_PARAMS_YAML = REPO / "config" / "real" / "teleop_bridge.yaml"
 SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
 LIDAR_YAML = REPO / "config" / "real" / "lidar.yaml"
 TELEOP_PARTS_YAML = REPO / "config" / "real" / "teleop_parts.yaml"
+BATTERY_YAML = REPO / "config" / "real" / "battery.yaml"
 LIDAR_NOTES = {"not_given": "스캔 소켓 없음", "mount_unmeasured": "장착 미측정", "socket_bind_failed": "소켓 바인딩 실패"}
 
 

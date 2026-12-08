@@ -59,6 +59,72 @@ static inline uint32_t adc_pcsel_value(void)
     return v;
 }
 
+/* Battery (docs/plans/2026-12-08-battery-voltage.md 2): PC5 = ADC12_INP8 (schematic V1.0 sheet 3 ADC_BAT = VCC/11,
+   team-wired), read on ADC2 -- ADC1's injected sequence is full (JL = 4) and stays untouched. One regular conversion
+   every ADC_BAT_PERIOD_TICKS ticks, the mean of ADC_BAT_WINDOW readings held until the next window completes (0 until
+   the first one). Reported only: no decision reads it. */
+#define ADC_BAT_CHANNEL 8u
+#define ADC_BAT_PERIOD_TICKS 10u
+#define ADC_BAT_WINDOW 16u
+#define ADC_BAT_SMP 7u /* 810.5 cycles: the divider's source impedance is not known */
+#define ADC_CFGR_OVRMOD_BIT (1u << 12)
+
+/* ADC2_CFGR: 16-bit, single software-started regular conversion (EXTEN 00, CONT 0, DMNGT 00: DR only), an unread
+   result overwritten (OVRMOD), injected queue off as on ADC1. */
+static inline uint32_t adc_bat_cfgr_value(void)
+{
+    return ADC_CFGR_JQDIS_BIT | ADC_CFGR_OVRMOD_BIT;
+}
+
+/* ADC2_SQR1: L = 0 (one conversion), SQ1 = channel 8 at bits 6-10. */
+static inline uint32_t adc_bat_sqr1_value(void)
+{
+    return ADC_BAT_CHANNEL << 6;
+}
+
+static inline uint32_t adc_bat_pcsel_value(void)
+{
+    return 1u << ADC_BAT_CHANNEL;
+}
+
+/* ADC2_SMPR1: channels 0-9, three bits each; channel 8 at bits 24-26. */
+static inline uint32_t adc_bat_smpr1_value(void)
+{
+    return ADC_BAT_SMP << (3u * ADC_BAT_CHANNEL);
+}
+
+typedef struct {
+    uint32_t sum;
+    uint16_t n, value, tick;
+} adc_bat_avg;
+
+static inline void adc_bat_avg_init(adc_bat_avg *a)
+{
+    a->sum = 0u;
+    a->n = a->value = a->tick = 0u;
+}
+
+/* At a tick end: true on the ticks a conversion is started. */
+static inline bool adc_bat_due(adc_bat_avg *a)
+{
+    if (++a->tick < ADC_BAT_PERIOD_TICKS) {
+        return false;
+    }
+    a->tick = 0u;
+    return true;
+}
+
+/* One finished reading in; the held mean changes when a window completes. */
+static inline void adc_bat_avg_add(adc_bat_avg *a, uint16_t raw)
+{
+    a->sum += raw;
+    if (++a->n >= ADC_BAT_WINDOW) {
+        a->value = (uint16_t)((a->sum + ADC_BAT_WINDOW / 2u) / ADC_BAT_WINDOW);
+        a->sum = 0u;
+        a->n = 0u;
+    }
+}
+
 /* LPTIM_CNT must be read twice with the same value (RM0433 43.4). read() returns one raw read;
    up to `tries` reads; false (and *out unchanged) if no two consecutive reads agree. */
 static inline bool lptim_stable_read(uint16_t (*read)(void *), void *ctx, int tries, uint16_t *out)

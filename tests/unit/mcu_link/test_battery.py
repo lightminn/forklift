@@ -1,0 +1,34 @@
+"""Battery volts from STATE.battery_adc (docs/plans/2026-12-08-battery-voltage.md 3)."""
+
+import pytest
+
+from forklift_core.mcu_link.battery import BATTERY_YAML, BatteryScale, battery_view, battery_volts, load_battery_scale
+
+
+def test_the_shipped_scale_is_the_schematic_and_not_measured():
+    s = load_battery_scale(BATTERY_YAML)
+    assert (s.divider_ratio, s.adc_vref_v, s.adc_full_scale, s.measured) == (11.0, 3.3, 65535, False)
+
+
+def test_volts_at_none_zero_mid_and_full_scale():
+    s = BatteryScale(11.0, 3.3, 65535, False)
+    assert battery_volts(None, s) is None and battery_volts(0, s) is None
+    assert battery_volts(65535, s) == pytest.approx(36.3)
+    assert battery_volts(43000, s) == pytest.approx(43000 / 65535 * 36.3)
+
+
+def test_the_console_view_says_not_measured():
+    s = BatteryScale(11.0, 3.3, 65535, False)
+    v = battery_view(40000, s)
+    assert v["raw"] == 40000 and v["measured"] is False and v["v"] == pytest.approx(40000 / 65535 * 36.3)
+    assert battery_view(None, s)["v"] is None and battery_view(5, None)["v"] is None
+
+
+@pytest.mark.parametrize("text", ["schema: battery/2\n", "schema: battery/1\ndivider_ratio: 0.5\nadc_vref_v: 3.3\n"
+                                  "adc_full_scale: 65535\nprovenance: {measured: false}\n",
+                                  "schema: battery/1\ndivider_ratio: 11\nadc_vref_v: 3.3\nadc_full_scale: 65535\n"])
+def test_a_bad_file_is_refused(tmp_path, text):
+    p = tmp_path / "b.yaml"
+    p.write_text(text)
+    with pytest.raises((ValueError, KeyError)):
+        load_battery_scale(p)
