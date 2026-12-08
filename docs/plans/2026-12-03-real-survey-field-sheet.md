@@ -138,6 +138,7 @@ cd ~/forklift && .venv/bin/python tools/real_survey_register.py "$SLAM_BUNDLE_RO
 | `fit_not_ok`(시작 배치가 0.10 m·5° 를 넘음) | 경고와 함께 등록 | 그대로 써도 된다. 운행 때 재위치·임무 시작 검사에서 멈추면 시작 T 에 다시 세워 4 부터 다시 |
 | `site_check_not_ok`(표시 검사 0.10 m·3°, 또는 출발 검사 하나만 넘음) | 경고와 함께 등록 | 표시 T 가 기준선 위 거리에 있는지, 출발 테이프에 정확히 세웠는지 줄자로 확인한다. 고치려면 4 부터 다시 |
 | `l4_not_passed`(`l4_failed`·`l4_unjudged`) | 경고와 함께 등록 | 첫 조사(`lidar.yaml` 미확정)는 `l4_unjudged` 일 수 있다 |
+| `check_plan_failed`(등록, `fix: move_layout`) | 경고와 함께 등록(총괄 결정 2026-12-08) | 배치 파일의 팔레트·하역 자리로 가는 기준 경로가 없다. 운영 실행은 `check_plan:<status>` 로 거부되므로, 현장 배치의 팔레트·하역 자리를 옮겨 적고 등록을 다시 한다(배치는 해시에 묶이지 않아 재조사 없음) |
 | `fix: rebuild` | 거부 | [다시 만들기](재주행 없음, 약 2 분) |
 | `fix: resurvey`(`no_scans`) | 거부 | 4 부터 다시 |
 | `fix: restore_settings` | 거부 | 조사 때의 lidar·vehicle 설정으로 되돌린 뒤 다시 만들기 |
