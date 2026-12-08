@@ -40,3 +40,7 @@ config_exceptions:
   # the user's decision (2026-12-02, via the lead): R is not measured, L's encoder bound applies to both (the same motor
   # and driver); removed when R is measured (docs/validation/2026-12-02-encoder-jump-limit-bench.md)
   - {file: vehicle, key: encoder_jump_limit.right, decision_id: user-2026-12-02-encoder-limit-right-takes-left}
+  # the lead's decision (2026-12-08, docs/validation/2026-12-08-hwday-lead-decisions.md): the scan -> first-use layer
+  # budget stays 0.10 s unmeasured; the hardware day's C14 run must show zero layer deadline violations, else the lead
+  # raises it to 0.15 s and the stop delay is recomputed
+  - {file: budget, key: latency_budget, decision_id: lead-2026-12-08-c13-budget}
