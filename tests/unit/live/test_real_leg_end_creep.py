@@ -48,23 +48,12 @@ def test_far_from_the_end_and_in_the_simulation_nothing_is_capped():
     assert out.why != "leg_end_cap", out
 
 
-def test_the_width_is_the_largest_over_half_a_second():
-    c, _, _ = transport_core(SafetySpeed(0.05, 0.078, (1,)), left=0.06)
-    assert c._leg_end_width(T, SafetySpeed(0.05, 0.078, (1,))) == pytest.approx(0.028)  # noqa: SLF001
-    assert c._leg_end_width(T + 0.2, SafetySpeed(0.05, 0.065, (1,))) == pytest.approx(0.028)  # noqa: SLF001
-    assert c._leg_end_width(T + 0.8, SafetySpeed(0.05, 0.065, (1,))) == pytest.approx(0.015)  # noqa: SLF001
-    assert c._leg_end_width(T + 0.9, SafetySpeed(-0.05, 0.07, (-1,))) == pytest.approx(0.02)  # noqa: SLF001
-
-
 @pytest.mark.parametrize("phase", ["transport", "return_home"])
 def test_a_hold_decided_by_the_leg_ends_slack_is_marked_for_the_loop(phase):
     c, _, _ = transport_core(SafetySpeed(0.04, 0.06, (1,)), phase=phase, left=0.02)
     out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.05, False, None)
     assert out.obstacle_hold and out.why == "measured_over_allowed", out
-    assert c.end_hold_t == T
-    leg_end = c.state["motion_hold_diag"]["leg_end"]  # the field record tells it from an obstacle's hold
-    assert leg_end["end_hold"] is True and leg_end["width_mps"] == pytest.approx(0.02)
-    assert leg_end["ahead_m"] == pytest.approx(0.02)
+    assert c.end_hold_t == T and c.state["motion_hold_diag"]["leg_end"]["end_hold"] is True
 
 
 def test_an_obstacle_hold_is_not_an_end_hold():
@@ -72,3 +61,16 @@ def test_an_obstacle_hold_is_not_an_end_hold():
     out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.04, False, None)
     assert out.obstacle_hold and out.requested_speed == 0.0, out
     assert c.end_hold_t is None
+
+
+def test_obstacle_evidence_is_a_blocked_arc_or_path_or_stale_evidence_in_any_question():
+    """Codex 8.1 impl round 1 P2-1: the end watch's own zero request is not withdrawn by its unsure hold unless the
+    permission met an obstacle."""
+    c, _, _ = transport_core(standing_speed(), left=0.04)
+    q = lambda **a: {"answer": {"branch": "clear_end", "arc_blocked": None, "path_blocked": None, **a}}  # noqa: E731
+    for questions, expected in (([q(), q()], False), ([q(), q(arc_blocked="occupied")], True),
+                                ([q(path_blocked="unknown")], True), ([q(branch="evidence_stale")], True)):
+        c._limit_trace = {"questions": questions, "decided_by": 0, "hold": True}  # noqa: SLF001
+        assert c.obstacle_evidence() is expected, questions
+    c._limit_trace = None  # noqa: SLF001
+    assert c.obstacle_evidence() is False

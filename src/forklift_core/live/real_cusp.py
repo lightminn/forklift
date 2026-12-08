@@ -112,6 +112,12 @@ class RealCuspMonitor:
         if self._replan_key():
             self._progress.clear()
 
+    def new_end_stall(self) -> bool:
+        """8.1 (Codex impl round 1 P2-1): a stop of the end-hold watch decided on this very tick -- its own zero
+        request is not an obstacle's wait that withdraws it."""
+        stop = self.stop
+        return stop is not None and bool(stop.get("end_hold")) and self._stop_tick == self._ticks
+
     # --- the core's contract ----------------------------------------------------------------------------------------
     def holds_observe(self) -> bool:
         return False
@@ -155,6 +161,8 @@ class RealCuspMonitor:
             self._clear_mid()  # a normal arrival passes before any stall (Codex PR-b round 17 P2-3)
             return TickResult(tracking)
         end_reason = self._end_watch(now_s, raw, at_cusp, remaining, replans)
+        if end_reason == "no_progress" and getattr(raw, "cusp_pending", False) and raw.status != "failed":
+            end_reason = None  # the tracker's cusp judgement first: its own stop below (Codex 8.1 impl r1 P2-4)
         if end_reason is not None:
             return self._stop(end_reason, now_s, phase, tracker, remaining, raw, tracking, end_hold=True)
         if replans and not (at_cusp and remaining <= CUSP_NEAR_M):

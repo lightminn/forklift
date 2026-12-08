@@ -41,7 +41,11 @@ The motion-hold record of `2026-12-08-motion-hold-diagnostics.md` is the evidenc
    hold as they treated it before (as the obstacle side's), so only this watch judges it. From the stop on, the
    existing path runs: the loop's 5 s measured stand, the warning (`end_hold` true), then the stop replan in
    `transport` / `return_home` within the mission's budget, else the mission ends as before; `end_stall` is the
-   endpoint branch's warn-and-arrive.
+   endpoint branch's warn-and-arrive, its 1 s stand counted from the stop (a truck held there has stood longer).
+   A hold is the slack's only where the stop arc alone lets the asked speed through (`arc_limit ≥ asked_mps`).
+   The stop's own zero request is asked both ways without the slack (`direction_unsure`); that hold does not withdraw
+   the stop unless the permission met an obstacle (a blocked arc or path, stale evidence) or the layer stopped. A
+   tracker's `cusp_pending` on the watch's last tick is the cusp's own stop, not `no_progress`.
 3. **Record:** each `motion_hold` row gains `leg_end` (end distance, the reading's width over 0.5 s, whether the slack
    decided the hold); the stop's `cusp_stall` row and its warning carry `end_hold`. With the tracker's own leg-end
    values already in the row (`at_endpoint`, `cusp_pending`, `remaining_m`, the errors), a stall on the real truck
@@ -63,7 +67,10 @@ The motion-hold record of `2026-12-08-motion-hold-diagnostics.md` is the evidenc
 - `tests/unit/live/test_real_cusp.py`: the watch's 5 s, holds between short creeps, 1 cm restarts, the final end window,
   an obstacle's stand and a new leg drop it.
 - `tests/unit/live/test_real_loop_stop_replan.py`: a transport held by the slack 3 cm short of a cusp is stopped after
-  the watch, warned with `end_hold`, replanned and completes (without the loop change it holds to the test's limit).
+  the watch, warned with `end_hold`, replanned and completes, its zero request answered `direction_unsure` as the real
+  core does (without the loop change it holds to the test's limit); a return held at its final end stands a second
+  from the watch's stop before the arrival.
+- `tests/unit/live/test_real_leg_end_record.py` (with #857): the record fields, and a hold the arc alone refuses.
 - HIL: the transport story (`test_real_run_hil_transport.py`) with the measured_over_allowed hold count against
   `keep_mh_*`.
 
@@ -74,3 +81,9 @@ The motion-hold record of `2026-12-08-motion-hold-diagnostics.md` is the evidenc
   output only and keep the hold on outputs and the reading; time the end hold apart from the obstacle stand, not
   reset by a short DRIVE; a distance floor or a lengthwise-only arrival was not taken (they widen the stop budget
   past the end or pass a 38 mm-off pose to the next leg).
+- Codex implementation round 1 (2026-12-08), four P2, no P1: (1) the stop's own zero request withdrew it every 5 s --
+  kept unless the permission met an obstacle; (2) the slack's lower limit hid an arc that refused the reading by
+  itself -- the arc's limit is checked (in #857); (3) the final end stall arrived on the stop's own tick -- its 1 s
+  stand now counts from the stop. Codex also asked for the permission before the arrival; where the permission acts a
+  standing truck's zero request asks none, before 8.1 as now, and the arrival moves no wheel, so that part is not
+  taken; (4) `cusp_pending` on the watch's last tick is judged as the cusp's.

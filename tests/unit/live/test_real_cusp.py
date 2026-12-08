@@ -429,3 +429,17 @@ def test_a_new_leg_drops_the_end_watch():
     end_hold_ticks(m, Trk(remaining=0.002), 1.0, 200)
     r, k = end_hold_ticks(m, Trk(leg=1, remaining=0.002), 5.0, 100)
     assert k is None and not r.hold
+
+
+def test_a_cusp_pending_on_the_watchs_last_tick_is_judged_as_one():
+    """Codex 8.1 impl round 1 P2-4: the tracker's cusp judgement (``cusp_pending``) on the tick the end watch expires
+    is the cusp's own stop -- the loop may release it to the next leg -- not a ``no_progress`` that spends a replan."""
+    from forklift_core.live.real_cusp import END_HOLD_S
+
+    m, trk = RealCuspMonitor(replan_phases=("transport", "return_home")), Trk(remaining=0.008)
+    n = int(END_HOLD_S / 0.02)
+    r, k = end_hold_ticks(m, trk, 1.0, n - 1)
+    assert k is None and not r.hold
+    m.note_obstacle(False, end_hold=True)
+    r = tick(m, 1.0 + 0.02 * n, trk, pending(progress=0.581))  # under 1 cm since the watch began
+    assert r.hold and m.stop["reason"] == "cusp_pending", m.stop

@@ -448,10 +448,17 @@ def test_a_truck_held_by_the_leg_ends_slack_short_of_a_cusp_is_stopped_after_the
         trk = r.core.trackers.get("transport")
         if (r.core.ms.phase == "transport" and r.core.stop_replans_used == 0 and r.core.stop_need is None
                 and int(trk.leg_index) == 0 and float(trk.leg_remaining_m()) < 0.03):
-            held.append(t)
+            # as the real core answers (Codex 8.1 impl round 1 P2-1): a request decided by the slack's hold; the zero
+            # request of the watch's own stop is asked both ways without the slack -- direction_unsure, no end hold
             p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, True
-            r.core.state["motion_hold"] = "measured_over_allowed"
-            r.core.end_hold_t = float(t)
+            if float(a[2]) != 0.0:
+                held.append(t)
+                r.core.state["motion_hold"] = "measured_over_allowed"
+                r.core.end_hold_t = float(t)
+            else:
+                p.why = "direction_unsure"
+                r.core.state["motion_hold"] = "direction_unsure"
+                r.core.end_hold_t = None
         return p
     monkeypatch.setattr(r.core, "permission", permission)
     run_until(r, lambda rec: stop_of(r) is not None)
@@ -462,3 +469,31 @@ def test_a_truck_held_by_the_leg_ends_slack_short_of_a_cusp_is_stopped_after_the
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     kinds = [w for w in warnings(r, "cusp_off_tolerance") if w.get("reason") == "no_progress"]
     assert kinds and kinds[0].get("replan_asked") is True and kinds[0].get("end_hold") is True
+
+
+def test_a_final_end_stall_of_the_end_watch_stands_a_second_from_its_stop_before_its_arrival(monkeypatch):
+    """Codex 8.1 impl round 1 P2-3: the end watch stops a truck that has already stood its second -- the arrival is not
+    confirmed on the stop's own tick; it stands a second from the stop, as every final end stall does. (A standing
+    truck's zero request asks no permission where the permission acts, before 8.1 as now: the arrival moves no wheel,
+    the next leg's request asks it.)"""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    orig = r.core.permission
+    asked = []
+
+    def permission(t, *a, **kw):
+        p = orig(t, *a, **kw)
+        if r.core.ms.phase == "return_home":
+            asked.append(float(t))
+            if r.core.trackers["return_home"].remaining_to_goal_m() < 0.03 and float(a[2]) != 0.0:
+                p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, True
+                r.core.state["motion_hold"] = "measured_over_allowed"
+                r.core.end_hold_t = float(t)
+        return p
+    monkeypatch.setattr(r.core, "permission", permission)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    stops = [s for s in r.core.hooks.cusp_monitor().records if s.get("reason") == "end_stall" and s.get("end_hold")]
+    rows = warnings(r, "endpoint_off_tolerance")
+    assert stops and rows and rows[-1]["phase"] == "return_home", (stops, rows)
+    assert rows[-1]["time_s"] - stops[-1]["t"] >= 1.0 - 1e-6, (stops[-1], rows[-1])
+    assert asked and max(asked) < stops[-1]["t"]  # held by the slack up to the watch's stop

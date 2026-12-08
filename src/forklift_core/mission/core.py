@@ -3768,6 +3768,10 @@ class MissionCore:
         # (the synchronous stall replan, the docking retry) takes the stand first
         ms.slam_stall_ticks = ms.slam_stall_ticks + 1 if (stalled and not real_end_) else 0
         stand_since_ = slam.get("still_since") if (real_end_ and stalled) else None
+        if stand_since_ is not None and end_stall_ and mon_stop_.get("end_hold"):
+            # 8.1 (Codex impl round 1 P2-3): the end watch stops a truck that has stood longer than the second -- its
+            # arrival waits a second from the stop, the permission asked on those ticks, not on the stop's own tick
+            stand_since_ = max(float(stand_since_), float(mon_stop_["t"]))
         if (real_end_ and stalled and stand_since_ is not None and float(t) - float(stand_since_) >= 1.0 - 1e-9
                 and not tracking.at_cusp and not tracking.off_path and tracking.failure != "cross_track"):
             # transport plan PR-b 1: stood 1 s at the final goal outside its tolerance -- a warning and a record, and
@@ -8314,6 +8318,15 @@ class MissionCore:
             return False
         arc_, asked_ = ans_.get("arc_limit"), q_.get("asked_mps")
         return arc_ is not None and asked_ is not None and float(arc_) >= float(asked_)
+
+    def obstacle_evidence(self) -> bool:
+        """8.1 (Codex impl round 1 P2-1): this tick's traced permission met an obstacle -- a blocked stop arc or path
+        (occupied or unknown cells) or stale evidence in any of its questions."""
+        for q_ in (self._limit_trace or {}).get("questions") or ():
+            a_ = q_.get("answer") or {}
+            if a_.get("arc_blocked") or a_.get("path_blocked") or a_.get("branch") == "evidence_stale":
+                return True
+        return False
 
     def _leg_end_width(self, t: float, speed: SafetySpeed) -> float:
         """The measured reading's width (its bound less its magnitude), the largest over ``LEG_END_WIDTH_S``."""
