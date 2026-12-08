@@ -168,3 +168,20 @@ def test_an_empty_or_garbled_list_is_exit_1_and_copies_nothing(sides):
         r = jsync(sides)
         assert r.returncode == 1 and "check failed" in r.stderr
         assert jetson(sides, "README.md") == "one\n"
+
+
+def test_an_unreadable_list_is_exit_1_and_copies_nothing(sides):
+    """Codex round 3 P2: a list the check cannot read must not pass as 'nothing changed'."""
+    import os
+    laptop, home = sides
+    assert jsync(sides).returncode == 0
+    (laptop / "README.md").write_text("two\n")
+    listed = home / "forklift" / ".jsync_config.sha256"
+    listed.chmod(0)
+    try:
+        if os.access(listed, os.R_OK):
+            pytest.skip("running as root: the file stays readable")
+        r = jsync(sides)
+        assert r.returncode == 1 and "check failed" in r.stderr and jetson(sides, "README.md") == "one\n"
+    finally:
+        listed.chmod(0o644)

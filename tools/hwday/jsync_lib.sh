@@ -19,14 +19,17 @@ if [ ! -f .jsync_config.sha256 ]; then
   echo "STATE nolist"
   if [ -d config/real ]; then find config/real -type f -exec sha256sum {} + || exit 1; fi
 else
-  [ -s .jsync_config.sha256 ] || exit 1
-  if grep -qv '^[0-9a-f]\{64\}  config/real/' .jsync_config.sha256; then exit 1; fi
+  [ -r .jsync_config.sha256 ] && [ -s .jsync_config.sha256 ] || exit 1
+  # every line a hash line: grep -v finds none (1); a stray line (0) or a read error (2) stops the check
+  grep -qv '^[0-9a-f]\{64\}  config/real/' .jsync_config.sha256; [ $? -eq 1 ] || exit 1
   echo "STATE list"
-  sha256sum -c .jsync_config.sha256 2>/dev/null | sed -n 's/: FAILED.*//p' > .jsync_drift.tmp
+  sha256sum -c .jsync_config.sha256 > .jsync_check.tmp 2>/dev/null; rc=$?
+  [ "$rc" -le 1 ] || exit 1                       # 0 all match, 1 some differ or are gone; more: not checked
+  sed -n 's/: FAILED.*//p' .jsync_check.tmp > .jsync_drift.tmp || exit 1
   while IFS= read -r f; do
     if [ -f "$f" ]; then sha256sum "$f" || exit 1; else echo "missing  $f"; fi
   done < .jsync_drift.tmp
-  rm -f .jsync_drift.tmp
+  rm -f .jsync_drift.tmp .jsync_check.tmp
 fi
 echo END
 REMOTE
