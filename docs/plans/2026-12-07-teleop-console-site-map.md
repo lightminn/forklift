@@ -130,6 +130,61 @@ Conditions from the lead, for both:
      in view, about 2 min). From those the lead's engineering-bound decision writes `first_beam_err_s`, `basis:
      engineering`, `decision_id`, `basis_doc` and `applies_to` in `lidar.yaml`.
 
+## f-2 implementation (2026-12-08, lead order after the hardware-day review; not a hardware-day feature)
+
+The design above stands. f-2 adds what it left open, read against main 670e348a:
+
+1. **The bridge in a child, unchanged.** The SLAM thread runs `tools/real_slam_bridge.py --bundle-root <root> --out
+   <record folder>/slam_bridge --timeout-s 60` as a child process (its own interpreter does `prepare_run`, the
+   parameters and the docker start; BLAS 1 there already). Its first stdout line is read in the thread (a bounded
+   wait); `ok: false` is `off("launch:<reason>")`. Its `map_id` / `registration_id` must equal (c)'s site object, else
+   `off("site_mismatch")` and the child is closed. One addition to the tool: `--plan-check off` passes
+   `check_plan_refuses=False` (#829) -- a site registered with `check_plan_failed` still localizes; the default stays on.
+2. **Scans.** In a session that is not a survey, `--sdk-socket` (default: `scan_service.py --print-scan-dir` +
+   `scan_sdk.sock`, as the survey's) is bound by the SLAM thread with `scan_feed.bind_socket`; `ScanFeed.poll` ->
+   `slam_real_scan.from_feed(scan, lidar)` -> `slam.generation` / `slam.offer`. A bind failure is
+   `off("no_sdk_socket")`.
+3. **Mount.** The bridge's laser and the hello's `base_from_laser` are `lidar.yaml`'s (U2b: a different value is a
+   bridge fault). So f-2 needs a measured mount (`off("mount_unmeasured")`), and a `--lidar-mount` override that
+   differs from `lidar.yaml` is `off("mount_override")` (the display keeps the override). This replaces f.5's note
+   that the override lifts the mount gate: that holds for the display only.
+4. **Odometry of its own.** The cycle appends to a bounded deque (512) `(seq, Sample, delay bound, conn, permit rear
+   pose after this STATE, permit restarts)`; break markers (disconnect, DEGRADE hold entry, DEGRADE restart) go at
+   their edge. The thread builds the loop-format history from it as `survey_build.read_track` does for a record
+   (`RealOdometry` with `ODOM_MAX_GAP_S`, `odometry_step`, `odom_entry` with `RUN_STATE_DELAY_S`, `v_scan_mps=inf`,
+   `kappa_max=1.0`, a new connection or boot not continuous). That per-STATE step moves out of `read_track` into one
+   small incremental class both use (one copy). `odom_gen` rises on any non-continuous entry; `boot` is the newest
+   STATE's.
+5. **The start check.** `RealSlamSource(mode="operating")` is made only when the bridge is up, (c)'s start placement is
+   valid (`view.source == "start_odometry"`) and the truck has been still for 1 s on its own odometry
+   (`SEED_STILL_M` / `SEED_STILL_RAD`). Its `start_pose` (map <- base_link) is (c)'s placement of the newest permit
+   pose: `base_from_rear(compose(place, permit_rear), offset)`. Until then `state.slam_pose = {"state": "starting" |
+   "localizing"}`, and the page asks to keep the truck still while it is `localizing`. A move past those limits on its
+   own odometry before `ready` is `off("moved_during_start")`; `not_localized` is `off("start_not_localized")`. No
+   retry in this step (a seed from the console stays out of scope); the operator restarts the console to try again.
+6. **The view.** For each processed reply handed over, the thread publishes `(place, received_ns)` whole, `place =
+   map_from_odom_slam o slam_rear_k o inverse(permit_rear_k)` for the newest STATE `k` it has both poses for: the two
+   odometries integrate the same STATEs, so this carries the SLAM correction into the permit's frame and the page path
+   of (c) is used as it is (pose, scan, `view.gen`). The worker takes it while fresh (<= 1 s): `("map", "slam")`;
+   the place is replaced whole and `view.gen` rises only when the source changes. Stale, ended or never localized:
+   one warning and (c)'s rule (start placement if valid, else odometry).
+7. **Breaks end it** (f.3): a marker, a `seq` gap or a permit `restarts` change ends SLAM adoption for the session
+   (`off("input_break")`); the permit frame changed, so the place cannot carry over.
+8. **Close.** `stop_media` (after the DISARM) sets the thread's stop: the socket closes (the bridge ends on its one
+   client's close), then the child gets SIGTERM and up to 45 s to close the container; its close line goes to the
+   record. A child still alive then is killed and the record says `slam_close: timeout`.
+9. **What the session sends.** `state.slam_pose` keeps `{state, why}`; the record gets a row at each state change, the
+   child's ready and close lines, and the reply count at the end. Nothing here can stop the truck or the console.
+
+Files: `tools/teleop_slam.py`, `tools/teleop_bridge.py` (queue appends in `_on_state`, `--sdk-socket`, the thread's
+start after the server, `stop_media`), `tools/teleop_media.py` (the `slam` source), `tools/real_slam_bridge.py`
+(`--plan-check`), `src/forklift_core/live/survey_build.py` (the step class), `console/web/js/sitemap.js` (new codes'
+words). Tests: `tests/unit/tools/test_teleop_slam.py` on the integration `FakeBridge` and a stand-in launcher,
+`tests/unit/tools/test_teleop_console_media.py` (the `slam` source), `tests/unit/tools/test_real_survey_build.py` (the step
+class keeps its output), `tests/unit/live/test_real_slam_launch.py` (the tool's `--plan-check off`), `console/web/test`.
+
+The live check waits for the hardware day's S7 mount and 7a-3 bound and a registered office survey (f.5).
+
 ## Demo bundle
 
 - (c) is checked on the Jetson with an existing **sim survey bundle** (`random_m` row, copied from
