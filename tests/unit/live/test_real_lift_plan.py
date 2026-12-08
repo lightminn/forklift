@@ -66,3 +66,13 @@ def test_a_host_lift_rate_above_the_board_is_named_in_the_warning():
     (w,) = plan(0.13, rate=0.06).warnings
     assert "lift_rate_above_board" in w["unproven"]
     assert "lift_rate_above_board" not in plan(0.13).warnings[0]["unproven"]
+
+
+def test_an_unproven_carry_comes_with_what_to_do_about_it():
+    """Lead 2026-12-08: the refusal is shown with its remedy -- a C11 hold row taped at 24.5 cm with its STATE reading,
+    or the pallet registered on the floor. The refusal comes before the console starts, so the hint travels with the
+    precheck record and the run's end row."""
+    (h,) = rlp.refusal_hints(["precondition:C11:lift:missing", "precondition:C11:lift:carry_unproven"])
+    assert h["reason"] == "precondition:C11:lift:carry_unproven"
+    assert "24.5" in h["text"] and "state_lift_m" in h["text"] and "surface_m: 0" in h["text"]
+    assert rlp.refusal_hints([]) == [] and rlp.refusal_hints(["lift_plan:surface_too_high"]) == []
