@@ -450,6 +450,7 @@ class Feed:
         self.mount_nominal = False
         self.read_pool = self.parent_gate = None
         self.recorder = None  # recognition_record.ObservationRecorder when --record-recognition asked for one
+        self.record_error = None  # why it did not start (the recognition stays on)
         self.events = None
         self._last: dict | None = None
         self._lock = threading.Lock()
@@ -509,10 +510,14 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
                           lift_homed_now=lift_homed_now)
     pool = gate = recorder = None
+    record_error = None
     if worker is None and record_dir is not None:
-        from forklift_core.live.recognition_record import ObservationRecorder
+        try:  # optional: a recorder that does not start leaves the recognition on (Codex review round 1 P2-1)
+            from forklift_core.live.recognition_record import ObservationRecorder
 
-        recorder = ObservationRecorder(record_dir, mount=mount)
+            recorder = ObservationRecorder(record_dir, mount=mount)
+        except Exception as err:  # noqa: BLE001
+            recorder, record_error = None, f"record_failed:{type(err).__name__}"
     if worker is None:
         from forklift_core.live import read_pool as rp
 
@@ -572,7 +577,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool
-        feed.recorder = recorder
+        feed.recorder, feed.record_error = recorder, record_error
         feed.parent_gate = gate  # the run gives it to the loop (publish each tick, hold the ARM on it)
         return feed
     except BaseException:

@@ -3,15 +3,20 @@ proposal reduction waits for a tool that replays the live registration and inser
 that tool needs from the hardware day). Off unless ``real_autonomy --record-recognition``.
 
 Each ``recognition_worker.compute`` hands its whole input (``Frozen``: the window's ring frames with their depth,
-the stand pose, the correction, the range, the decision values, ``frames_wanted``), the feed's mount and the result
-to ``ObservationRecorder``, which only queues them; one writer thread writes ``obs_<seq>_<stage>.pkl`` into the
-run's ``recognition/`` folder. Nothing waits on the writer: a full queue drops the observation (counted), a failed
-write is counted, and below ``min_free_bytes`` free on that disk the recorder stops for the rest of the run with one
-``recognition_record`` warning row -- the run goes on either way.
+the stand pose, the correction, the range, the decision values, ``frames_wanted``) and its result to
+``ObservationRecorder``, which only queues them; one writer thread writes ``obs_<seq>_<stage>.pkl`` into the run's
+``recognition/`` folder with the feed's mount. The result is kept as a small summary only (status, counts, the
+candidates' poses): the whole result is recomputed offline from the ``Frozen`` and the mount
+(``real_recognition_feed.make_read(mount)``), and its Python-object parts (the oversize outlines) would hold the GIL
+the control loop shares while they pickle (Codex review round 1 P2-2).
+
+Nothing waits on the writer: a full queue drops the observation (counted), a failed write is counted, below
+``min_free_bytes`` free on that disk the recorder stops for the rest of the run, and ``close`` gives up after one
+deadline. Its warnings go to ``events.jsonl`` in its own folder and to stderr -- never into the run record's queue,
+whose overflow would fail the run (round 1 P2-4); the run's end row carries ``status()``.
 
 The file is pickle protocol 5 with the arrays out of band: a small header pickle, then each buffer written straight
-from its memory (the write releases the GIL; the control loop shares this process), so the pickling itself holds the
-GIL only for the small structure. ``load`` reads one back with its ``Frozen`` rebuilt.
+from its memory (the write releases the GIL). ``load`` reads one back with its ``Frozen`` rebuilt.
 """
 from __future__ import annotations
 
@@ -30,16 +35,8 @@ from pathlib import Path
 SCHEMA = "recognition_obs/1"
 MIN_FREE_BYTES = 5 * 1024 ** 3  # lead 2026-12-08: stop recording below 5 GB free, the run goes on
 QUEUE_MAX = 4
+CLOSE_S = 3.0
 _MAGIC = b"FKRO1\n"
-
-
-def result_fields(res) -> dict | None:
-    """A ``Result`` as plain fields without its ``frozen`` (kept once, beside it)."""
-    if res is None:
-        return None
-    if not dataclasses.is_dataclass(res):
-        return {"value": res}
-    return {f.name: getattr(res, f.name) for f in dataclasses.fields(res) if f.name != "frozen"}
 
 
 def frozen_fields(fz) -> dict:
@@ -49,108 +46,135 @@ def frozen_fields(fz) -> dict:
     return out
 
 
+def _plain(v):
+    return v if isinstance(v, (str, int, float, bool, type(None))) else repr(v)
+
+
+def result_summary(res) -> dict | None:
+    """The result's small part: status, counts, dropped, warnings' names, frames (got, wanted) and each candidate's
+    id, face and votes. The rest is recomputed offline from the inputs."""
+    if res is None:
+        return None
+    cands = []
+    for c in getattr(res, "candidates", ()) or ():
+        cands.append({"candidate_id": _plain(getattr(c, "candidate_id", None)),
+                      "face_odom": [float(v) for v in getattr(c, "face_odom", ()) or ()],
+                      "votes": _plain(getattr(c, "votes", None)), "blocked": _plain(getattr(c, "blocked", None)),
+                      "flags": [_plain(f) for f in getattr(c, "flags", ()) or ()]})
+    return {"status": _plain(getattr(res, "status", None)),
+            "counts": {str(k): _plain(v) for k, v in dict(getattr(res, "counts", {}) or {}).items()},
+            "dropped": {str(k): _plain(v) for k, v in dict(getattr(res, "dropped", {}) or {}).items()},
+            "warnings": sorted(str(k) for k in dict(getattr(res, "warnings", {}) or {})),
+            "frames": [_plain(v) for v in getattr(res, "frames", ()) or ()],
+            "candidates": cands}
+
+
 class ObservationRecorder:
-    """``__call__(fz, res)`` from the worker thread queues one observation; ``close()`` drains, stops the writer and
-    writes ``summary.json``. ``events``: the run log's sink (``Feed.events``), read when a warning is due."""
+    """``__call__(fz, res)`` from the worker thread queues one observation; ``close()`` stops the writer within one
+    deadline (the writer writes ``summary.json`` on its way out)."""
 
     def __init__(self, folder, *, mount=None, min_free_bytes: int = MIN_FREE_BYTES, queue_max: int = QUEUE_MAX,
-                 events=None, disk_free=None, clock=time.time_ns) -> None:
+                 disk_free=None, clock=time.time_ns) -> None:
         self.folder = Path(folder)
         self.mount = mount
         self.min_free = int(min_free_bytes)
-        self.events = events
         self._disk_free = disk_free or (lambda p: shutil.disk_usage(p).free)
         self._clock = clock
         self._q: queue.Queue = queue.Queue(maxsize=int(queue_max))
         self.queued = self.written = self.dropped = self.failed = 0
         self.bytes = 0
         self.stopped: str | None = None
+        self.close_late = False
         self._seq = 0
-        self._closed = False
+        self._closing = threading.Event()
+        self._deadline = None
         self._thread = threading.Thread(target=self._run, name="recognition-record", daemon=True)
         self._thread.start()
 
     # the worker thread's side: never blocks, never raises
     def __call__(self, fz, res) -> None:
-        if self._closed or self.stopped is not None:
+        if self._closing.is_set() or self.stopped is not None:
             return
         self._seq += 1
         try:
-            self._q.put_nowait((self._seq, fz, res))
+            self._q.put_nowait((self._seq, fz, result_summary(res)))
             self.queued += 1
         except queue.Full:
             self.dropped += 1
+        except Exception:  # noqa: BLE001 -- a summary that does not build: counted
+            self.failed += 1
 
     def status(self) -> dict:
         return {"folder": str(self.folder), "queued": self.queued, "written": self.written, "dropped": self.dropped,
-                "failed": self.failed, "bytes": self.bytes, "stopped": self.stopped}
+                "failed": self.failed, "bytes": self.bytes, "stopped": self.stopped, "close_late": self.close_late}
 
-    def close(self, timeout: float = 10.0) -> dict:
-        if not self._closed:
-            self._closed = True
-            self._q.put(None)
-            self._thread.join(timeout=timeout)
-            try:
-                self.folder.mkdir(parents=True, exist_ok=True)
-                (self.folder / "summary.json").write_text(json.dumps(self.status()))
-            except OSError:
-                pass
-            self._event({"t": "recognition_record", "event": "closed", **self.status()})
+    def close(self, timeout: float = CLOSE_S) -> dict:
+        """One deadline for the whole close: what is still queued past it is dropped; a write still under way is
+        left to its daemon thread (``close_late``)."""
+        if not self._closing.is_set():
+            self._deadline = time.monotonic() + float(timeout)
+            self._closing.set()
+            self._thread.join(timeout=max(0.0, float(timeout)))
+            self.close_late = self._thread.is_alive()
         return self.status()
 
     # the writer thread
     def _run(self) -> None:
-        while True:
-            item = self._q.get()
-            if item is None:
-                return
-            if self.stopped is not None:
-                continue
-            seq, fz, res = item
-            try:
-                self.folder.mkdir(parents=True, exist_ok=True)
-                free = int(self._disk_free(self.folder))
-                if free < self.min_free:
-                    self._stop("disk_low", free_bytes=free, min_free_bytes=self.min_free)
-                    continue
-                self.bytes += self._write(seq, fz, res)
-                self.written += 1
-            except Exception as err:  # noqa: BLE001 -- counted; the run goes on
-                self.failed += 1
-                if self.failed == 1:
-                    self._event({"t": "recognition_record", "event": "write_failed",
-                                 "error": f"{type(err).__name__}: {err}"})
-
-    def _stop(self, why: str, **values) -> None:
-        self.stopped = why
-        row = {"t": "recognition_record", "event": "stopped", "why": why, **values}
-        print(f"recognition record stopped: {why} {values}", file=sys.stderr, flush=True)
-        self._event(row)
-
-    def _event(self, row: dict) -> None:
-        sink = self.events
-        if sink is None:
-            return
         try:
-            sink(row)
+            while True:
+                try:
+                    item = self._q.get(timeout=0.05)
+                except queue.Empty:
+                    if self._closing.is_set():
+                        return
+                    continue
+                if self.stopped is not None or (self._deadline is not None and time.monotonic() > self._deadline):
+                    self.dropped += 1
+                    continue
+                self._one(*item)
+        finally:
+            self._note("summary.json", self.status(), mode="w")
+            self._event({"event": "closed", **self.status()})
+
+    def _one(self, seq, fz, summary) -> None:
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            free = int(self._disk_free(self.folder))
+            if free < self.min_free:
+                self.stopped = "disk_low"
+                self.dropped += 1
+                self._event({"event": "stopped", "why": "disk_low", "free_bytes": free,
+                             "min_free_bytes": self.min_free}, loud=True)
+                return
+            self.bytes += self._write(seq, fz, summary)
+            self.written += 1
+        except Exception as err:  # noqa: BLE001 -- counted; the run goes on
+            self.failed += 1
+            if self.failed == 1:
+                self._event({"event": "write_failed", "error": f"{type(err).__name__}: {err}"}, loud=True)
+
+    def _event(self, row: dict, loud: bool = False) -> None:
+        row = {"t": "recognition_record", "wall_ns": int(self._clock()), **row}
+        if loud:
+            print(f"recognition record: {json.dumps(row)}", file=sys.stderr, flush=True)
+        self._note("events.jsonl", row, mode="a")
+
+    def _note(self, name: str, row: dict, mode: str) -> None:
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            with open(self.folder / name, mode) as f:
+                f.write(json.dumps(row) + ("\n" if mode == "a" else ""))
         except Exception:  # noqa: BLE001 -- the record is a convenience
             pass
 
-    def _write(self, seq: int, fz, res) -> int:
+    def _write(self, seq: int, fz, summary) -> int:
         payload = {"schema": SCHEMA, "seq": int(seq), "written_ns": int(self._clock()), "frozen": frozen_fields(fz),
-                   "mount": self.mount, "result": None, "result_error": None}
+                   "mount": self.mount, "result": summary}
         buffers: list = []
-        try:
-            header = pickle.dumps({**payload, "result": result_fields(res)}, protocol=5,
-                                  buffer_callback=buffers.append)
-        except Exception as err:  # noqa: BLE001 -- the inputs matter most: keep them without the result
-            buffers = []
-            payload["result_error"] = f"{type(err).__name__}: {err}"
-            header = pickle.dumps(payload, protocol=5, buffer_callback=buffers.append)
+        header = pickle.dumps(payload, protocol=5, buffer_callback=buffers.append)
         stage = str(getattr(fz, "stage", "x"))
         final = self.folder / f"obs_{seq:04d}_{stage}.pkl"
         tmp = final.with_suffix(".pkl.tmp")
-        total = 0
         with open(tmp, "xb") as f:
             raws = [_raw(b) for b in buffers]
             f.write(_MAGIC)
@@ -190,4 +214,4 @@ def load(path) -> dict:
     return payload
 
 
-__all__ = ["MIN_FREE_BYTES", "ObservationRecorder", "SCHEMA", "frozen_fields", "load", "result_fields"]
+__all__ = ["CLOSE_S", "MIN_FREE_BYTES", "ObservationRecorder", "SCHEMA", "frozen_fields", "load", "result_summary"]

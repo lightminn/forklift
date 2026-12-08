@@ -323,6 +323,18 @@ def _operating_factory(rlt, run_id: str):
     return lambda device: rlt.RealTtyTransport.open(device, claim=run_id)
 
 
+def _record_state(sources) -> str | None:
+    """--record-recognition: the folder kept, the reason it did not start, or None (no recognition feed)."""
+    feed = getattr(sources, "recognition_feed", None)
+    rec = getattr(feed, "recorder", None)
+    return str(rec.folder) if rec is not None else getattr(feed, "record_error", None)
+
+
+def _recorder_status(held) -> dict | None:
+    rec = getattr(getattr(getattr(held, "sources", None), "recognition_feed", None), "recorder", None)
+    return None if rec is None else rec.status()
+
+
 def _camera_choice(args) -> None:
     """Review 18: ``--imu-device none`` is the operating run without the camera (``camera_off``, no IMU device);
     idempotent, so ``main`` and a direct ``run_real`` caller (the end-to-end child) read it alike."""
@@ -612,8 +624,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                     "reason": "imu_device_none" if getattr(args, "camera_off", False) else sources.recognition_reason,
                     "warnings": None if sources.recognition is None or sources.recognition.warnings is None
                     else sources.recognition.warnings(),
-                    "record": None if getattr(sources.recognition_feed, "recorder", None) is None
-                    else str(sources.recognition_feed.recorder.folder)})
+                    **({"record": _record_state(sources)} if getattr(args, "record_recognition", False) else {})})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
         run.loop.run_id = held.run_id  # 10b-2 (Codex round 4 P3): the handoff joins the run record by it
@@ -903,6 +914,9 @@ def _real_cleanup(held, record, end) -> bool:
                         end["device_lost"] = dict(lost)
                     if getattr(held, "release_timeout", False):
                         end["release_timeout"] = True  # the claim could not be released: the fd was kept (P4b-1 1-5)
+                    rec_status = _recorder_status(held)
+                    if rec_status is not None:  # --record-recognition, closed with the sources above
+                        end["recognition_record"] = rec_status
                     ok = record.close(end)
                     held.final = rr.final_verdict(getattr(held, "body_code", EXIT_FAILED), ok, end)
                     _publish_final(held)

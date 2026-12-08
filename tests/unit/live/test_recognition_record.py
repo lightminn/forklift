@@ -29,40 +29,48 @@ def _wait(cond, timeout=10.0):
     assert cond()
 
 
+def _events(folder):
+    p = folder / "events.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
 def test_an_observation_reads_back_whole(tmp_path):
-    rows = []
-    rec = rr.ObservationRecorder(tmp_path / "recognition", mount={"sha12": "abc"}, events=rows.append,
-                                 disk_free=lambda p: 10 ** 12)
+    folder = tmp_path / "recognition"
+    rec = rr.ObservationRecorder(folder, mount={"sha12": "abc"}, disk_free=lambda p: 10 ** 12)
     fz = _frozen()
-    rec(fz, rw.Result(fz, "candidate", (), (), counts={"oversize": 1}, frames=(3, 5)))
+    cand = SimpleNamespace(candidate_id="c1", face_odom=(1.0, 2.0, 0.1), votes=7, blocked=0, flags=("x",))
+    rec(fz, rw.Result(fz, "candidate", (cand,), ((object(),),), counts={"oversize": 1}, frames=(3, 5)))
     st = rec.close()
     assert st["written"] == 1 and st["dropped"] == st["failed"] == 0 and st["stopped"] is None
-    (path,) = sorted((tmp_path / "recognition").glob("obs_*.pkl"))
+    assert st["close_late"] is False
+    (path,) = sorted(folder.glob("obs_*.pkl"))
     assert path.name == "obs_0001_B.pkl"
     got = rr.load(path)
-    assert got["schema"] == rr.SCHEMA and got["mount"] == {"sha12": "abc"} and got["result_error"] is None
+    assert got["schema"] == rr.SCHEMA and got["mount"] == {"sha12": "abc"}
     back = got["frozen"]
     assert isinstance(back, rw.Frozen) and back.odom_rear == fz.odom_rear and back.frames_wanted == 5
     assert dict(back.decision) == {"n_b_frames": 3}
     for a, b in zip(back.frames, fz.frames):
         assert a["frame_number"] == b["frame_number"] and np.array_equal(a["z16"], b["z16"])
-    assert got["result"]["status"] == "candidate" and got["result"]["frames"] == (3, 5)
-    assert "frozen" not in got["result"]  # kept once, beside it
-    assert json.loads((tmp_path / "recognition" / "summary.json").read_text())["written"] == 1
-    assert rows[-1]["t"] == "recognition_record" and rows[-1]["event"] == "closed"
+    # only the result's small part (round 1 P2-2: its Python-object parts are recomputed offline, never pickled)
+    assert got["result"] == {"status": "candidate", "counts": {"oversize": 1}, "dropped": {}, "warnings": [],
+                             "frames": [3, 5], "candidates": [{"candidate_id": "c1", "face_odom": [1.0, 2.0, 0.1],
+                                                               "votes": 7, "blocked": 0, "flags": ["x"]}]}
+    assert json.loads((folder / "summary.json").read_text())["written"] == 1
+    assert [e["event"] for e in _events(folder)] == ["closed"]
 
 
-def test_low_disk_stops_the_record_once_and_nothing_else(tmp_path):
-    rows = []
-    rec = rr.ObservationRecorder(tmp_path, events=rows.append, disk_free=lambda p: rr.MIN_FREE_BYTES - 1)
+def test_low_disk_stops_the_record_once_and_nothing_else(tmp_path, capsys):
+    rec = rr.ObservationRecorder(tmp_path, disk_free=lambda p: rr.MIN_FREE_BYTES - 1)
     for _ in range(3):
         rec(_frozen(), None)
     _wait(lambda: rec.stopped is not None)
     rec(_frozen(), None)  # stopped: not even queued
     st = rec.close()
     assert st["stopped"] == "disk_low" and st["written"] == 0 and not list(tmp_path.glob("obs_*"))
-    stops = [r for r in rows if r.get("event") == "stopped"]
+    stops = [e for e in _events(tmp_path) if e["event"] == "stopped"]
     assert len(stops) == 1 and stops[0]["min_free_bytes"] == rr.MIN_FREE_BYTES
+    assert capsys.readouterr().err.count("disk_low") == 1  # the one warning, on stderr too
 
 
 def test_the_caller_never_waits_on_the_writer(tmp_path):
@@ -78,23 +86,28 @@ def test_the_caller_never_waits_on_the_writer(tmp_path):
     assert st["written"] + st["dropped"] == 6 and st["failed"] == 0
 
 
+def test_close_keeps_one_deadline_with_a_full_queue_and_a_stuck_write(tmp_path):
+    """Codex review round 1 P2-3: a full queue never blocks the close, nor does a write under way."""
+    gate = threading.Event()
+    rec = rr.ObservationRecorder(tmp_path, queue_max=2, disk_free=lambda p: (gate.wait(10), 10 ** 12)[1])
+    for _ in range(4):
+        rec(_frozen(), None)
+    t = time.monotonic()
+    st = rec.close(timeout=0.2)
+    assert time.monotonic() - t < 1.0 and st["close_late"] is True
+    gate.set()
+    _wait(lambda: (tmp_path / "summary.json").exists())  # the writer drops what is left and writes it on its way out
+    _wait(lambda: not rec._thread.is_alive())  # noqa: SLF001
+    assert rec.written == 1 and rec.dropped == 3
+
+
 def test_a_failed_write_is_counted_and_warned_once(tmp_path):
-    rows = []
-    rec = rr.ObservationRecorder(tmp_path, events=rows.append, disk_free=lambda p: 1 / 0)
+    rec = rr.ObservationRecorder(tmp_path, disk_free=lambda p: 1 / 0)
     rec(_frozen(), None)
     rec(_frozen(), None)
     st = rec.close()
     assert st["failed"] == 2 and st["written"] == 0
-    assert [r["event"] for r in rows] == ["write_failed", "closed"]
-
-
-def test_an_unpicklable_result_keeps_the_inputs(tmp_path):
-    rec = rr.ObservationRecorder(tmp_path, disk_free=lambda p: 10 ** 12)
-    fz = _frozen("C")
-    rec(fz, rw.Result(fz, "c_result", (lambda: 0,), ()))
-    assert rec.close()["written"] == 1
-    got = rr.load(next(tmp_path.glob("obs_0001_C.pkl")))
-    assert got["result"] is None and got["result_error"] and got["frozen"].stage == "C"
+    assert [e["event"] for e in _events(tmp_path)] == ["write_failed", "closed"]
 
 
 def test_the_worker_hands_each_result_to_the_record_and_survives_it():
@@ -120,7 +133,7 @@ def test_the_worker_hands_each_result_to_the_record_and_survives_it():
         w.close()
 
 
-def test_build_setup_records_only_when_asked_and_closes_after_the_worker(tmp_path):
+def _feed_kw():
     from test_bundled_layered_front import _spec
     from test_real_loop_recognition import DEC, PID, REAR
     from test_real_recognition_feed import BASE_Z, MOUNT, _ring
@@ -129,9 +142,31 @@ def test_build_setup_records_only_when_asked_and_closes_after_the_worker(tmp_pat
 
     mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
     recognition = {"decision": dict(DEC), "params": None, "b_observe_distance_m": 1.75, "c_stop_distance_m": 0.8}
-    kw = dict(ring=_ring(), mount=mount, spec=_spec(), spec_hash="sh", recognition=recognition, config_hash="ch",
-              pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m", rear_offset_m=REAR, clock=lambda: 0,
-              read_workers=0)
+    return dict(ring=_ring(), mount=mount, spec=_spec(), spec_hash="sh", recognition=recognition, config_hash="ch",
+                pallet_id=PID, check_pallet_pose=(0.0, 0.0, 0.0), map_id="m", rear_offset_m=REAR, clock=lambda: 0,
+                read_workers=0)
+
+
+def test_a_recorder_that_does_not_start_leaves_the_recognition_on(tmp_path, monkeypatch):
+    """Codex review round 1 P2-1."""
+    from forklift_core.live import real_recognition_feed as feed
+
+    def broken(*a, **k):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(rr, "ObservationRecorder", broken)
+    made = feed.build_setup(**_feed_kw(), record_dir=tmp_path / "recognition")
+    try:
+        assert made.recorder is None and made.record_error == "record_failed:RuntimeError"
+        assert made.setup.worker._record is None  # noqa: SLF001
+    finally:
+        made.setup.worker.close()
+
+
+def test_build_setup_records_only_when_asked_and_closes_after_the_worker(tmp_path):
+    from forklift_core.live import real_recognition_feed as feed
+
+    kw = _feed_kw()
     off = feed.build_setup(**kw)
     try:
         assert off.recorder is None and off.setup.worker._record is None  # noqa: SLF001
@@ -139,7 +174,7 @@ def test_build_setup_records_only_when_asked_and_closes_after_the_worker(tmp_pat
         off.setup.worker.close()
     on = feed.build_setup(**kw, record_dir=tmp_path / "recognition")
     assert on.recorder is not None and on.setup.worker._record is on.recorder  # noqa: SLF001
-    assert on.recorder.mount is mount
+    assert on.recorder.mount is kw["mount"] and on.record_error is None
     on.setup.worker.close()
     assert on.recorder.status()["queued"] == 0 and (tmp_path / "recognition" / "summary.json").exists()
 
@@ -166,3 +201,17 @@ def test_the_assembly_passes_the_folder_and_its_closer_closes_the_record(tmp_pat
     assert why is None and made.recorder is not None and made.recorder.folder == tmp_path / "recognition"
     closers[0]()
     assert (tmp_path / "recognition" / "summary.json").exists()
+
+
+def test_the_run_row_names_the_record_only_when_asked():
+    """Round 1 P3: without the flag the recognition_feed row is as before; with it, the folder or the reason."""
+    import real_autonomy as tool
+
+    rec = SimpleNamespace(folder="/x/recognition", status=lambda: {"written": 2})
+    assert tool._record_state(SimpleNamespace(recognition_feed=SimpleNamespace(recorder=rec))) == "/x/recognition"  # noqa: SLF001
+    failed = SimpleNamespace(recorder=None, record_error="record_failed:RuntimeError")
+    assert tool._record_state(SimpleNamespace(recognition_feed=failed)) == "record_failed:RuntimeError"  # noqa: SLF001
+    assert tool._record_state(SimpleNamespace(recognition_feed=None)) is None  # noqa: SLF001
+    held = SimpleNamespace(sources=SimpleNamespace(recognition_feed=SimpleNamespace(recorder=rec)))
+    assert tool._recorder_status(held) == {"written": 2}  # noqa: SLF001
+    assert tool._recorder_status(SimpleNamespace(sources=None)) is None  # noqa: SLF001
