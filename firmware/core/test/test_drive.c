@@ -958,7 +958,15 @@ static void steer_end_stall_holds_a_lower_duty(void)
        the move, 0.012 is (a KTH count is 1.5 mrad; Codex stall r2 P2-1) */
     set_steer(0.0);
     send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
-    ticks(100);
+    for (int ms = 1; ms < 400 && out.duty[DRIVE_CH_M] < 0.8f; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(out.duty[DRIVE_CH_M] >= 0.8f && !d.steer_held); /* watched from 0 (Codex stall r3 P2) */
+    ticks(5);
     set_steer(0.004);
     for (int ms = 0; ms < 400; ms++) {
         if (ms % 100 == 0) {
