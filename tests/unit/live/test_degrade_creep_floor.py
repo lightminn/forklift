@@ -119,7 +119,7 @@ def test_a_steering_that_does_not_move_is_warned_once_and_the_drive_goes_on():
     assert not stuck_recs(r, k)
     r.run(75, teleop=TURN)  # past 2 s
     w = stuck_recs(r, k)
-    assert len(w) == 1 and w[0]["error_rad"] > 0.05 and w[0]["since_s"] > 2.0
+    assert len(w) == 1 and w[0]["error_rad"] > 0.05 and w[0]["since_s"] > 2.0 and w[0]["creep"] is True
     m = len(r.sent)
     r.run(50, teleop=TURN)
     assert r.nonzero_sent(m) and not [rec.get("stop") for rec in r.recs[k:] if rec.get("stop")]
@@ -134,6 +134,7 @@ def test_the_truck_file_with_its_creep_off_still_warns_a_stuck_steering():
     r.run(150, teleop=TURN)
     w = stuck_recs(r, k)
     assert len(w) == 1 and w[0]["error_rad"] > rt.STEER_STUCK_THRESHOLD_RAD
+    assert w[0]["creep"] is False  # the console says the drive goes on at its own speed (Codex #869 r3)
 
 
 def test_a_steering_that_reaches_its_target_is_not_warned():

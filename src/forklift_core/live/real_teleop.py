@@ -1484,7 +1484,9 @@ class TeleopBridge:
         if not self._steer_warned and now_ns - self._steer_best[1] > STEER_STUCK_S * 1e9:
             self._steer_warned = True
             rec["steering_stuck"] = {"error_rad": round(float(error), 4),
-                                     "since_s": round((now_ns - self._steer_best[1]) / 1e9, 2)}
+                                     "since_s": round((now_ns - self._steer_best[1]) / 1e9, 2),
+                                     # whether the drive is crept meanwhile (the teleop creep is off on the truck)
+                                     "creep": bool(error > self.arbiter.drive.limits.creep_threshold_rad)}
 
     def _watch_step(self, now_ns: int, st, rec: dict) -> None:
         """The safety watch on this cycle's newest STATE against the wheels of the DRIVE last queued (judged only

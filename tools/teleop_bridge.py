@@ -737,10 +737,13 @@ class Bridge:
             self.channels.put(None, {"t": "event", "kind": "watch_stop", "reason": trip})
         stuck = rec.get("steering_stuck")
         if stuck is not None:
-            # lead 2026-12-07: warned, not stopped -- the drive goes on at the creep speed
+            # lead 2026-12-07: warned, not stopped -- the drive goes on (crept only where the creep is on; the truck's
+            # teleop creep is off since 2026-12-08, Codex #869 r3)
             self.channels.put(None, {"t": "event", "kind": "steering_stuck",
                                      "reason": f"조향이 목표로 안 감(오차 {stuck['error_rad']:.2f} rad, "
-                                               f"{stuck['since_s']:.1f} s) — 느린 속도로 계속"})
+                                               f"{stuck['since_s']:.1f} s) — "
+                                               + ("느린 속도로 계속" if stuck.get("creep") else
+                                                  "속도 그대로 계속(조향 끝에 닿았으면 정상)")})
         over = rec.get("duty_over_cap")
         if over is not None:
             # Codex kff review P2-1: warned, not stopped -- the board's flashed kff is likely not this host's
