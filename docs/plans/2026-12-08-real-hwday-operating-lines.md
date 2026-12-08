@@ -35,7 +35,7 @@
 
 | 바꾸는 파일 | 무엇이 바꾸나 |
 |---|---|
-| `vehicle.yaml` | S2·S8 바퀴, 바닥 kff(조사 앞, 총괄 2026-12-08) |
+| `vehicle.yaml` | S2·S8 바퀴, 바닥 kff(조사 앞, 총괄 2026-12-08), 승강 예비 측정(1.0, 선택, 조사 앞) |
 | `lidar.yaml` | S7 장착, 7a-3 (`stop_model`·`scan_load`·`scan_coverage` 와 조사 결속도 바뀐다) |
 | `safety_watch.yaml` | **imu-level**(4 절), watch `current`(S3)·`wheel`(S8) |
 | `obstacle_layer_real.yaml` | layer `latency_s`·`decel_mps2`(S5) |
@@ -47,6 +47,33 @@
 
 순서는 C2 IWDG(시험 이미지, 최종 굽기 **전**) → 최종 이미지 굽기 → C3 → C11 → 초기 S5(C13 값을 정함) → C13 파일 수정 → 최종 S5
 재확인 → 결속 항목 기록이다. 보드 줄은 MCU 가 붙은 Jetson 에서 치고, 장치는 `/dev/forklift-mcu` 다.
+
+### 1.0 (선택) 승강 감속비·부호 예비 측정 — S2 뒤, 조사 앞 (약 10 분, 총괄 2026-12-08)
+
+- 왜: 승강 KTH 는 모터축이라 bc0f97f8 의 `STATE lift_m`(한 바퀴 안의 각도)은 감긴다. L2a(`2026-12-08-lift-l2a-multiturn-control.md`)
+  는 `vehicle.yaml` `lift` 의 `turns_per_m`·`count_sign`·`duty_sign`·`travel_m` 이 **모두** `measured: true` 일 때만
+  다회전 `lift_m`·승강 PI 를 켠다. 하나라도 아니면 승강은 bc0f97f8 그대로다. 그래서 이 절은 선택이고, 건너뛰면 1.4 는 지금
+  글대로 한다. L2a 가 머지된 main 으로 굽는 이미지에만 효과가 있다.
+- 언제: 조사 현장 한 장 0 절의 **0-S2 측정 뒤, 조사 전**. `lift` 절은 보정 ID 에 들어가고 조사 지도는 그 ID 에 묶인다
+  (`station/invalidation.py` 58–64). 조사 뒤에 바꾸면 조사를 다시 해야 한다. 값은 0-S2 기입 PR 이나 0-K kff PR 에 같이 싣는다.
+- 재기: bc0f97f8, 텔레옵 콘솔을 켜고 무장한 뒤 R1/L1 로 포크를 0·5·10·15·20·24.5 cm 정도에 차례로 둔다. 높이마다 **1 초 넘게
+  멈춘 채** 줄자 값을 순서대로 적는다. 콘솔 세션 기록(`~/teleop_runs/teleop_<날짜>_<pid>/teleop.jsonl`)에 `lift_count` 가 남는다.
+  R1/L1 이 승강 범위 결함으로 막히면 콘솔을 내리고
+  `.venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/run.jsonl --seconds 180` 을 돌리면서 손으로 올린다.
+  이렇게 손으로 하면 `duty_sign` 은 나오지 않는다.
+- 계산(Jetson): 먼저 `.venv/bin/python tools/hwday/lift_ratio.py <기록>` 로 멈춘 구간 목록(번호·시각·카운트)을 본다. 줄자를 적은
+  순서와 맞는 번호를 골라 `.venv/bin/python tools/hwday/lift_ratio.py <기록> --pick 0,1,2,3,4,5 --tape-cm 0,5,10,15,20,24.5`
+  를 친다. 통과 기준은 끝이 0 이고 JSON 의 `ok` 가 true, `max_residual_cm` ≤ 0.5 인 것이다. 고른 구간 사이에 카운트 상실(`lift_epoch`
+  변화)이 있으면 도구가 `lift_epoch_changed` 로 거부한다. 그때는 다시 잰다. 출력의 `turns_per_m`·`count_sign`·`duty_sign`
+  을 총괄에 보낸다.
+- 기입: 에이전트가 PR 로 `vehicle.yaml` `lift` 를 고친다. `turns_per_m`(소수 넷째 자리)·`count_sign`·`duty_sign` 의 값과
+  provenance 를 `{source: hwday_lift_premeasure_<날짜>, measured: true, until: none}` 로 쓴다. `travel_m` 은 [−0.01, 0.25] 를 두되,
+  0.25 m 까지 기구가 걸림 없이 오른 것을 봤으면 `measured: true` 로 쓴다. 위 끝이 그 아래면 그 높이 − 0.005 m 로 쓴다.
+  `duty_sign` 이 `null`(손으로 했거나 오른 행이 모자람)이면 `duty_sign` 은 `measured: false` 로 남는다. 그러면 L2a 는 켜지지
+  않는다.
+- 그 뒤: 최종 굽기(1.2)가 이 값을 굽는다. L2a 가 켜진 이미지에서는 1.4 의 `lift_m` 이 다회전 높이다. 원점은 MCU 전원을 넣을 때의
+  포크 높이이므로 **포크를 바닥까지 내린 뒤 MCU 전원을 넣는다**. 리셋(IWDG·소프트웨어) 뒤나 카운트 상실 뒤에는 그 부팅 동안
+  승강이 무효다. DEGRADE 원격조종에서 L1 로 눈으로 보며 내린 뒤 MCU 전원을 껐다 켠다(L2a 계획 2.2).
 
 ### 1.1 C2 `iwdg_evidence` (최종 굽기 전, 약 15 분)
 
@@ -151,7 +178,8 @@
   - **값이 한 바퀴 돌아 뛰거나(예: 20 cm 에서 0.2 근처였는데 24.5 cm 에서 0.0x) 비율이 크게 어긋나면(`turns_per_m` 4 인 경우)
     그 자리에서 총괄에 알린다.** 그때는 바닥 운반 높이 0.20 도 같은 문제를 안고 있어, L2(다회전 높이를 STATE 에 싣는 펌웨어)가
     하드웨어 날 뒤 일로 넘어간다.
-  - L1a 의 다회전 누적(`lift_count`)은 `STATE lift_m` 에 들어가지 않는다. 위 판정은 `lift_m` 만 본다.
+  - L1a 의 다회전 누적(`lift_count`)은 `STATE lift_m` 에 들어가지 않는다(1.0 을 넣고 L2a 가 켜진 이미지는 예외: 그때 `lift_m` 은
+    다회전 높이다). 위 판정은 `lift_m` 만 본다.
   - 행이 없거나 모자라 거부되면 점검 줄(`--precheck`) JSON 의 `hints` 와 운영 실행의 끝 행·stderr 에 할 일(이 행 더하기
     또는 바닥으로 다시 등록)이 같이 나온다. 이 거부는 조립 단계라 콘솔이 뜨기 전에 실행이 끝난다.
 
