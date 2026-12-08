@@ -151,12 +151,14 @@ def test_an_obstacle_behind_the_truck_still_stops_the_assisted_reverse_and_the_b
              and r.get("why") in ("occupied", "unknown")]
     assert holds, story
     # Codex item 7 impl r4 P2-3: the box decided it, not the pallet's side -- the truck backed off the press and the
-    # last hold's deciding cells are all the box's (HIL grid: origin y -3.5 m, 0.05 m; the box from y 0.20 m, its
-    # marks spread a cell or two; the pallet's own cells end near y -1.2 m)
+    # last hold's deciding cells are all the box's (HIL grid: origin (-2.0, -3.5) m, 0.05 m cells)
     assert max(float(r["rear"][1]) for r in ticks) - float(ticks[0]["rear"][1]) > 0.10, story
     qs, k = holds[-1].get("questions") or [], holds[-1].get("decided_by")
     decided = (qs[k].get("answer") or {}) if k is not None and 0 <= k < len(qs) else {}
     # the deciding question's own cells (r5 P2: a hold also comes from a positive limit under the possible motion)
     cells = [tuple(c) for c in decided.get("arc_cells" if decided.get("limited_by") == "arc" else "path_cells") or ()]
-    box_j = int((BEHIND[1] - BEHIND[3] - 0.15 + 3.5) / 0.05)
-    assert cells and all(j >= box_j for _i, j in cells), (cells[:20], story)
+    # each cell's centre inside the box (x 4.0 +- 0.40, y 0.30 +- 0.10) grown by two cells of mark spread (Codex r6)
+    centres = [(-2.0 + (i + 0.5) * 0.05, -3.5 + (j + 0.5) * 0.05) for i, j in cells]
+    grow = 0.10
+    assert cells and all(abs(x - BEHIND[0]) <= BEHIND[2] + grow and abs(y - BEHIND[1]) <= BEHIND[3] + grow
+                         for x, y in centres), (centres[:20], story)
