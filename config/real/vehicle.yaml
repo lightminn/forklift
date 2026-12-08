@@ -58,6 +58,13 @@ wheel_feedforward:
   start_duty: 0.06
   provenance: {source: assumption_1_over_wheel_rate_limit_x_1_25, measured: false, until: floor_duty_steps}
 
+wheel_duty_sign:
+  # The wheels' duty sign (L, R): the firmware's and the teleop polarity check's one source. 2026-12-08 on the truck
+  # (user, by eye): a positive duty turned the L wheel backwards against R, so L is -1; R as wired.
+  left: -1
+  right: 1
+  provenance: {source: user_observed_2026_12_08_truck_l_reversed, measured: true, until: S2}
+
 encoder_jump_limit:
   # The firmware's wheel-encoder bounds (rad/s at the wheel), the larger side for both wheels: a tick's MT step
   # implying a faster wheel is dropped as a jump (enc_jump_rad_s), and the same figure is the physical maximum the
