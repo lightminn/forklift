@@ -65,6 +65,8 @@ def _body(tmp_path, monkeypatch, *extra, start=None, stale=(), stop=None):
     def fake_check(paths, *, row, s10a_sha256, site_record_sha256, wait_s, stop):
         order.append(("current_site", row["registration_id"], s10a_sha256, site_record_sha256))
         waits.append((wait_s, stop))
+        if stop is not None and "current_site_stale:stopped" in stale:
+            stop.set()  # the signal arrives while the registry lock is waited on (Codex impl round 2 P3)
         return list(stale)
 
     monkeypatch.setattr(tool, "_claim_scan_socket", lambda path, held: order.append(("claim", str(path))))
@@ -132,10 +134,9 @@ def test_a_signal_while_the_registry_lock_is_waited_on_ends_as_a_signal_with_the
     import threading
 
     stop = threading.Event()
-    stop.set()
     order, code, end, held, rec = _body(tmp_path, monkeypatch, "--slam-bridge", str(tmp_path / "b.sock"),
                                         stale=["current_site_stale:stopped"], stop=stop)
-    assert "open" not in [o[0] for o in order]
+    assert [o[0] for o in order] == ["claim", "current_site"]
     assert end["reason"] == "signal" and "current_site" not in end
 
 

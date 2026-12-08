@@ -73,4 +73,15 @@ PR #830 이 main 에서 먼저 넣었다(`tools/real_autonomy.py`·`tools/real_s
 
 ## 3. 자체 검토
 
-(검토 뒤 채운다)
+- 총괄 승인(2026-12-08)대로 작은 PR 로 냈다. 계획과 구현을 함께 Codex 에 보냈다.
+- Codex 구현 1 회차: P1 0, P2 3.
+  - ① 등록부 잠금을 블로킹으로 기다려 시작 기한과 SIGTERM 을 넘길 수 있었다. → `current_site_refusal(wait_s, stop)` 으로
+    LOCK_NB 를 다시 시도한다. 기한을 넘기면 `registry_busy`, 신호가 오면 `signal` 이다.
+  - ② 스캔 정리 예외가 나면 브리지 닫기를 건너뛰었다. → 예외는 기록하고 정리를 이어 간다.
+  - ③ main 의 #830 BLAS 강제 설정과 이 브랜치의 setdefault 가 충돌했다. → main 것만 남겼다.
+- Codex 2 회차: 새 P1/P2 없음(수렴). P3 로 받은 '대기 중 신호' 회귀시험은 넣었다.
+- runs29: 29/29 `REPLAY_EXIT 0`(스냅숏 `hook_cca3da17`, `SETUP_INPUTS=recorded`). 설정 덮어쓰기는
+  `config/isaac_transport_measured.yaml` 하나뿐이다. 이 PR 은 Isaac 러너·코어를 바꾸지 않는다.
+- HIL: ws1 realtime 단계의 `test_real_run_hil*.py` 가 MCU 모델 HIL 운영 실행이다. HIL 은 `--hil-slam-bridge` 를 쓰므로 새
+  훅을 지나지 않는다. 운영 경로는 `test_real_run_operating.py` 의 새 시험이 본다(어긋난 포인터는 보드 전에 거부, 맞는
+  포인터는 보드로 진행).
