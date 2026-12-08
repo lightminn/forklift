@@ -429,8 +429,26 @@ def read_hil_scene(path) -> list:
     hil = d.get("hil")
     if not isinstance(hil, dict):
         raise AssemblyRefused(["hil_scene_missing"])
+    return read_hil_scene_boxes(hil.get("obstacles") or ())
+
+
+def read_hil_after_placed(path) -> tuple:
+    """Hardware-day item 7's HIL scenes (test-only keys of an S10-A file's ``hil:`` part): whether the put-down pallet
+    reflects (``placed_pallet_returns``, default false) and the boxes cast only once it is put down
+    (``after_placed_obstacles``: someone stepping behind the truck) -- (bool, [boxes])."""
+    import yaml
+
+    hil = (yaml.safe_load(Path(path).read_text()) or {}).get("hil") or {}
+    flag = hil.get("placed_pallet_returns", False)
+    if not isinstance(flag, bool):
+        raise AssemblyRefused(["hil_placed_pallet_returns_not_bool"])
+    late = read_hil_scene_boxes(hil.get("after_placed_obstacles") or ())
+    return flag, late
+
+
+def read_hil_scene_boxes(rows) -> list:
     out = []
-    for box in hil.get("obstacles") or ():
+    for box in rows:
         v = [float(x) for x in box]
         if len(v) == 4:
             v.append(0.0)
@@ -1022,8 +1040,9 @@ class HilPallet:
 
     CARRIED = ("extract", "transport", "lower")
 
-    def __init__(self, box: tuple, *, returns: bool = False) -> None:
-        self.box, self.returns = tuple(box), bool(returns)
+    def __init__(self, box: tuple, *, returns: bool = False, placed_returns: bool = False) -> None:
+        # placed_returns (item 7's HIL scene): the put-down pallet reflects, the carried one does not
+        self.box, self.returns, self.placed_returns = tuple(box), bool(returns), bool(placed_returns)
         self.state: tuple | None = None  # None: at its pose; ("carried", relative pose); ("placed", box)
         self._last = None  # the truck's last pose while carrying
 
@@ -1056,10 +1075,10 @@ class HilPallet:
             return [self.box]
         if self.state[0] == "carried":
             self._last = tuple(pose)
+        if self.state[0] == "placed" and (self.returns or self.placed_returns):
+            return [self.state[1]]
         if not self.returns:
             return []
-        if self.state[0] == "placed":
-            return [self.state[1]]
         px, py, pyaw = self._at(pose, self.state[1])
         return [(px, py, hl, hw, pyaw)]
 
@@ -1082,13 +1101,17 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
         # extract (only after its ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a
         # recovery restore, Codex round 21 P2), carried until the lowering ends and left there (``HilPallet``; no
         # returns once picked unless ``box["pallet"].returns``)
-        box["pallet"] = HilPallet(pallet)
+        placed_returns, late = (read_hil_after_placed(prep.paths.s10a) if getattr(prep.paths, "s10a", None)
+                                else (False, []))
+        box["pallet"] = HilPallet(pallet, placed_returns=placed_returns)
 
         def boxes():
             loop = box.get("loop")
             if loop is None:
                 return fixed + [pallet]
-            return fixed + box["pallet"].boxes(loop.core.ms.phase, loop.odom_pose)
+            out = fixed + box["pallet"].boxes(loop.core.ms.phase, loop.odom_pose)
+            placed_ = box["pallet"].state is not None and box["pallet"].state[0] == "placed"
+            return out + list(late) if placed_ else out
 
         seen: dict = {}
 

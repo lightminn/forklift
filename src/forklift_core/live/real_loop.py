@@ -413,6 +413,7 @@ class RealLoop:
         # and S10-A's approved placement (case A); whether this mission's insert moves now (a resume is the first
         # moving frame after a zero one)
         self.run_deadline_ns: int | None = None
+        self._assist_cleared: tuple = (None, 0)  # item 7: (press offer, most OCCUPIED cells its exemption cleared)
         self.run_stopping = None
         self.mission_time_budget_s = rca.MISSION_TIME_BUDGET_S
         self.insert_time_min_s = rca.INSERT_TIME_MIN_S
@@ -547,6 +548,7 @@ class RealLoop:
         self._bypass_pending: list = []
         self._tick_bypass: frozenset = frozenset()
         self.operator_answers: dict = {}
+        self.assist_pressed = None  # item 7: (mission id, round) of a [포크 빼기] taken, judged at the next tick
         self.last_refusal = None
         self.bypass_events: list = []
         if getattr(link.a.config, "real_requests", False):
@@ -1363,6 +1365,16 @@ class RealLoop:
                 return "already_answered", {}
             self.operator_answers[msg["serial"]] = msg["verdict"]
             return None, {"received": True}
+        if kind == "assist_withdraw":
+            view = core.assist_view
+            if msg["mission_id"] != core.commands.mission_id:
+                return "stale_mission", {}
+            if view is None or not view["available"] or view["offer"] != msg["offer"]:
+                return "stale_offer", {}
+            if self.assist_pressed is not None:
+                return "already_pressed", {}
+            self.assist_pressed = (msg["mission_id"], int(msg["offer"]))
+            return None, {"applies": "next_tick"}
         if kind == "check_bypass":
             check = msg["check"]
             if check in NOT_BYPASSABLE or (self.operating and check in OPERATING_NOT_BYPASSABLE) or (
@@ -1439,6 +1451,12 @@ class RealLoop:
                         # 10b-2 (Codex impl round 2 P3): why the last mission ended, for the real panel
                         "end_reason": getattr(core.commands, "end_reason", None)},
             "operator_request": core.operator_open(),
+            # item 7 plan 1.1: the [포크 빼기] button's round, or None
+            "assist_withdraw": None if getattr(core, "assist_view", None) is None else {
+                **{k_: core.assist_view[k_] for k_ in ("available", "offer", "remaining_m")},
+                # lead 2026-12-08: the OCCUPIED cells the current press's exemption cleared (shown, decides nothing)
+                "cleared_occupied": (self._assist_cleared[1] if getattr(core, "assist", None) is not None
+                                     and self._assist_cleared[0] == core.assist.get("offer") else 0)},
             "field_recovery": None if recovery is None else recovery.get("id"),
             # P4b-2b-3: a close still under way after 1.0 s (not a failure: it may still close)
             "record_close_pending": sorted(c["cid"] for c in self._closes.values()
@@ -4941,6 +4959,20 @@ class RealLoop:
             layer_stop is not None or (self._ready(now_ns, "drive") or "").startswith("wait:"))
         plan_wait_ = core.jobs is not None and (defer_ or core.job_hold(t, rear, self.speed, paused_,
                                                                          adopt=not self._stale_read).hold)
+        if self.assist_pressed is not None:
+            # item 7 plan 1.3: judged on this tick's control pose, after the plan wait's limits and the correction drop
+            # ran (Codex item 7 impl r1 P1, P2-3); a press taken holds this tick (its guard judges from the next)
+            pressed_, self.assist_pressed = self.assist_pressed, None
+            why_ = ("stale_mission" if pressed_[0] != cmds.mission_id else "paused" if paused_ or defer_
+                    else core.assist_withdraw(t, pressed_[1]))
+            if why_ is not None:
+                self.last_refusal = {"kind": "assist_withdraw", "reason": why_}
+            else:
+                # a taken press holds this tick; a deferred re-press does not -- its permission is computed on this
+                # tick and judges it at the next (Codex item 7 impl r3 P2-1)
+                plan_wait_ = plan_wait_ or not core.assist_deferred
+                if (self.last_refusal or {}).get("kind") == "assist_withdraw":
+                    self.last_refusal = None  # an older refusal no longer stands (Codex item 7 impl r2 P3)
         if cmds.status in ("accepted", "preparing"):
             plan_wait_ = True
         if cmds.status in FINAL:
@@ -5727,6 +5759,14 @@ class RealLoop:
             self.warn(t, kind, {"sensor": sensor, "episode": episode, **values}, key=(sensor, episode))
         for row in getattr(lay, "take_inside_free_events", lambda: [])():
             self._emit(row)  # PR-c1 C5: each placed scan's inside-body verdict, kept with the scan in the record
+        for row in getattr(lay, "take_exempt_events", lambda: [])():
+            self._emit(row)  # item 7 plan 1.4: the cells an exemption changed in each installed result
+            a_ = getattr(self.core, "assist", None)
+            if (a_ is not None and a_.get("region") is not None
+                    and [float(v) for v in a_["region"]] == [float(v) for v in row.get("region") or ()]):
+                # lead 2026-12-08: the most OCCUPIED cells this press's exemption cleared, for the console (shown only)
+                seen_ = self._assist_cleared if self._assist_cleared[0] == a_["offer"] else (a_["offer"], 0)
+                self._assist_cleared = (a_["offer"], max(seen_[1], int(row.get("occupied") or 0)))
 
     STALE_WAIT_S = 5.0  # refusal bundle 1 (lead decision 4): the longest wheels-zero wait for a fresh SLAM answer
 

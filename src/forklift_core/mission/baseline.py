@@ -38,6 +38,7 @@ MISSION_KEYS = {
         "async_plans", "async_plan_drops",
         "endpoint_off_tolerance", "withdraw_from_stop",  # transport plan PR-b 1 (Codex PR-b round 3 P3)
         "withdraw_checks", "placed_pallet",  # transport plan PR-b 1: the withdraw's two checks, the put-down pose
+        "withdraw_assist", "withdraw_assist_released", "withdraw_assist_end",  # hardware-day item 7: the presses
         "withdraw_guard",  # PR-b 1 (Codex PR-b round 7): the taken check's holds up to the first moving DRIVE
         "delivery_docking", "insertion_error", "insertion_measured", "insertion_truth_yaw_rad",
         "withdraw_certificate", "withdraw_tracking", "lift_tilt_peak", "slam_error_insert_end", "return_home_error",
@@ -132,6 +133,9 @@ CORE_FIELDS = ("release_replan_needed", "observe_failed_needed", "far_leg_recapt
                # confirmation's time and the pallet's put-down pose
                "endpoint_stop_t", "withdraw_length_m", "settled_at", "placed_pallet", "withdraw_guard",
                "_moving_carry",
+               # hardware-day item 7 (not the round count)
+               "assist", "assist_view", "assist_block", "_assist_open", "_assist_offer_applied", "_assist_deferred",
+               "_assist_seen_applied",
                "mission_kind", "b_plan",  # 10b-2: the adopted mission's kind and B's plan values
                "c_plan",  # 10b-3b: C's frozen region and plan inputs
                "_end_miss")  # refusal bundle 4: the A / C final heading miss latch

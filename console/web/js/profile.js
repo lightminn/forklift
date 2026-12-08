@@ -247,6 +247,10 @@ export const REJECT = {
   "not_ready:": "실차 준비 조건이 맞지 않습니다", // the real truck's submit refusal, its reason after (5c-1b r1 P3)
   // the real truck's console requests (5c-1, real safety wiring design 5)
   already_answered: "이 확인 요청에는 이미 답했습니다",
+  // hardware-day item 7: the [포크 빼기] press checked against the mission and the round shown
+  stale_mission: "다른 임무의 버튼입니다 · 화면을 새로 본 뒤 다시 누르세요",
+  stale_offer: "지난 회차의 버튼입니다 · 지금 뜬 [포크 빼기] 를 다시 누르세요",
+  already_pressed: "앞의 누름이 아직 처리를 기다립니다 · 결과를 보고 다시 누르세요",
   armed: "무장 중에는 바꿀 수 없습니다 · 정지·DISARM 뒤에 하세요",
   commands_outstanding: "아직 처리되지 않은 명령이 남아 있습니다",
   lease_changed: "조종 권한이 바뀌어 우회 변경을 적용하지 않았습니다",
