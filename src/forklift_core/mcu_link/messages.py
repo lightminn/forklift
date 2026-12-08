@@ -54,6 +54,7 @@ TYPE_BENCH_STATE = 0x82  # bench extension: sent by the bench image right after 
 BENCH_TIME_MAX_MS = 0x7FFFFFFF // 1000  # the firmware's validator ceiling for a per-axis time limit
 
 _LIFT_HOLD = 0x01
+_LIFT_LOWER = 0x02  # lift L2a-2 (plan 3): lower open loop while held; a multi-turn lift image in DEGRADE only
 
 
 class LinkError(ValueError):
@@ -301,6 +302,7 @@ class Drive:
     arm_gen: int
     boot_id: int
     echo_mcu_time_us: int
+    lift_lower: bool = False  # flags bit1 (lift L2a-2, plan 3); never with lift_hold
 
     def __post_init__(self) -> None:
         _check_finite(
@@ -309,6 +311,8 @@ class Drive:
             steering_rad=self.steering_rad,
             lift_m=self.lift_m,
         )
+        if self.lift_hold and self.lift_lower:
+            raise ValueError("a DRIVE cannot both hold and lower the lift")
         _check_range("valid_after_echo_ms", self.valid_after_echo_ms, 1, 0xFFFF)
         _check_range("arm_gen", self.arm_gen, 1, 0xFFFF)
         _check_range("boot_id", self.boot_id, 1, U32_MAX)
@@ -636,7 +640,7 @@ def _payload(message: Message) -> tuple[int, bytes]:
             message.steering_rad,
             message.lift_m,
             message.valid_after_echo_ms,
-            _LIFT_HOLD if message.lift_hold else 0,
+            (_LIFT_HOLD if message.lift_hold else 0) | (_LIFT_LOWER if message.lift_lower else 0),
             message.arm_gen,
             message.boot_id,
             message.echo_mcu_time_us,
@@ -798,10 +802,10 @@ def decode(body: bytes) -> tuple[int, Message]:
     fields = layout.unpack(payload)
     try:
         if type_ == TYPE_DRIVE:
-            if fields[5] & ~_LIFT_HOLD:
+            if fields[5] & ~(_LIFT_HOLD | _LIFT_LOWER):
                 raise LinkError("undefined DRIVE flag bit set")
             message: Message = Drive(
-                *fields[:5], bool(fields[5] & _LIFT_HOLD), *fields[6:]
+                *fields[:5], bool(fields[5] & _LIFT_HOLD), *fields[6:], lift_lower=bool(fields[5] & _LIFT_LOWER)
             )
         elif type_ == TYPE_ARM:
             message = Arm(*fields)

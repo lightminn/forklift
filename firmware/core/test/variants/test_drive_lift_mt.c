@@ -343,6 +343,242 @@ static void lift_axis_off_keeps_the_abs_lift(void)
     CHECK_NEAR(d.lift_target, 0.29, 1e-6);
 }
 
+/* ---- L2a-2: DEGRADE L1 open-loop lowering (plan 3) ---- */
+
+#define LOWER LINK_DRIVE_FLAG_LIFT_LOWER
+
+/* a boot whose lift position is lost (a gap loss), armed in DEGRADE: the lift is cut */
+static void lower_world(int dsign)
+{
+    mt_dsign = dsign;
+    mt_boot(2048, 1);
+    mt_dsign = 1;
+    mt_move(3000);
+    in.abs_fresh[1] = false; /* longer than the gap: a loss, the position invalid for the boot */
+    ticks(4);
+    in.abs_fresh[1] = true;
+    ticks(5); /* the count is back on its phase */
+    CHECK(!d.lift.valid && lift_turns_count_valid(&d.lturns));
+    dg_arm(LINK_ARM_DEGRADE);
+    CHECK(d.lift_cut);
+}
+
+static link_msg lower_msg(uint16_t seq, uint8_t flags)
+{
+    link_msg m = drive_msg(seq, 0, 0, 0, 150, echo_now());
+    m.u.drive.flags = flags;
+    return m;
+}
+
+/* n ticks with a fresh DRIVE every 20 carrying flags; the forks move down by the applied duty (1 m/s per unit) */
+static void lower_run(int n, uint8_t flags, uint16_t *seq, bool plant)
+{
+    for (int i = 0; i < n; i++) {
+        if (i % 20 == 0) {
+            send(lower_msg((*seq)++, flags));
+        } else {
+            tick();
+        }
+        if (plant) {
+            mt_acc += (double)(out.duty[DRIVE_CH_H] * (float)cfg.duty_sign[DRIVE_CH_H]) * MT_CPM * 0.001;
+            mt_set((int64_t)llround(mt_acc));
+        }
+    }
+}
+
+static bool h_lowering(void)
+{
+    float want = -cfg.lift_lower.duty * (float)cfg.duty_sign[DRIVE_CH_H];
+    return !out.drvoff[DRIVE_CH_H] && fabsf(out.duty[DRIVE_CH_H] - want) < 1e-6f;
+}
+
+static bool h_off(void)
+{
+    return out.drvoff[DRIVE_CH_H] && out.duty[DRIVE_CH_H] == 0.0f;
+}
+
+static void lift_lower_is_refused_outside_a_cut_degrade_lift(void)
+{
+    /* armed normally with a valid lift */
+    mt_boot(2048, 1);
+    arm_and_zero();
+    send(lower_msg(10, LOWER));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    /* DEGRADE with a valid lift: not cut */
+    mt_boot(2048, 1);
+    dg_arm(LINK_ARM_DEGRADE);
+    CHECK(!d.lift_cut);
+    send(lower_msg(dg_seq++, LOWER));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    /* DEGRADE with the lift switched off by the operator: cut, but not by the sensor */
+    mt_boot(2048, 1);
+    dg_arm(LINK_ARM_DEGRADE | LINK_ARM_LIFT_OFF);
+    CHECK(d.lift_cut);
+    send(lower_msg(dg_seq++, LOWER));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    /* a cut lift, but the bit with lift_hold */
+    lower_world(1);
+    send(lower_msg(dg_seq++, LOWER | LINK_DRIVE_FLAG_LIFT_HOLD));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    /* an undefined bit */
+    send(lower_msg(dg_seq++, 0x04u));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    send(lower_msg(dg_seq++, LOWER));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    /* the multi-turn lift off (an all-zero lift_axis, the host model's default): no lowering */
+    reset_world(0);
+    cfg.lift_axis = (lift_axis_config){0};
+    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us;
+    set_lift(0.1);
+    CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    for (int i = 0; i < 200 && d.mode == DRIVE_MODE_BOOT; i++) {
+        tick();
+    }
+    dg_arm(LINK_ARM_DEGRADE | LINK_ARM_LIFT_OFF);
+    send(lower_msg(dg_seq++, LOWER));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+}
+
+static void lift_lowers_only_while_pressed(void)
+{
+    for (int dsign = 1; dsign >= -1; dsign -= 2) {
+        lower_world(dsign);
+        CHECK(h_off());
+        uint16_t seq = dg_seq;
+        send(lower_msg(seq++, LOWER));
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+        CHECK(h_lowering()); /* the board's output: logical down x duty_sign */
+        lower_run(200, LOWER, &seq, true);
+        CHECK(h_lowering());
+        CHECK(mt_cnt < 3000 - 500); /* the forks went down */
+        send(lower_msg(seq++, 0)); /* released: H 0 in that tick */
+        CHECK(h_off());
+        lower_run(100, 0, &seq, false);
+        CHECK(h_off());
+        lower_run(100, LOWER, &seq, true); /* pressed again */
+        CHECK(h_lowering());
+        /* no fresh DRIVE: the command deadline ends the lowering (STOPPING) */
+        ticks(160);
+        CHECK(h_off());
+        CHECK(d.mode != DRIVE_MODE_ARMED);
+        dg_seq = seq;
+    }
+}
+
+static void lift_lower_press_is_capped(void)
+{
+    lower_world(1);
+    uint16_t seq = dg_seq;
+    lower_run((int)cfg.lift_lower.press_max_ms - 20, LOWER, &seq, true);
+    CHECK(h_lowering());
+    lower_run(40, LOWER, &seq, true);
+    CHECK(h_off()); /* the press's cap */
+    lower_run(500, LOWER, &seq, true);
+    CHECK(h_off()); /* held on: still off */
+    lower_run(20, 0, &seq, false); /* released */
+    lower_run(40, LOWER, &seq, true);
+    CHECK(h_lowering()); /* a new press */
+}
+
+static void lift_lower_stops_on_the_bottom_current(void)
+{
+    lower_world(1);
+    uint16_t seq = dg_seq;
+    lower_run(100, LOWER, &seq, true);
+    in.adc_raw[DRIVE_CH_H] = adc_for(0.25); /* under the bottom current */
+    lower_run(200, LOWER, &seq, true);
+    CHECK(h_lowering());
+    in.adc_raw[DRIVE_CH_H] = adc_for(0.35); /* the forks on the stop */
+    lower_run((int)cfg.lift_lower.bottom_ms - 5, LOWER, &seq, true);
+    CHECK(h_lowering()); /* not yet for the hold time */
+    lower_run(10, LOWER, &seq, true);
+    CHECK(h_off());
+    in.adc_raw[DRIVE_CH_H] = 0;
+    lower_run(100, LOWER, &seq, true);
+    CHECK(h_off()); /* until released */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED); /* a stop of this press, not a fault */
+}
+
+static void lift_lower_stops_when_the_count_stands(void)
+{
+    lower_world(1);
+    uint16_t seq = dg_seq;
+    /* the forks move: no count stop over a second */
+    lower_run(1000, LOWER, &seq, true);
+    CHECK(h_lowering());
+    lower_run(20, 0, &seq, false);
+    /* a new press on the stop: the count stands; nothing before stall_after_ms, then a window of stall_window_ms */
+    lower_run((int)(cfg.lift_lower.stall_after_ms + cfg.lift_lower.stall_window_ms) - 20, LOWER, &seq, false);
+    CHECK(h_lowering());
+    lower_run(40, LOWER, &seq, false);
+    CHECK(h_off());
+    /* the count stands but is not valid (no frame: lost): only the current and the cap stop it */
+    lower_world(1);
+    seq = dg_seq;
+    in.abs_fresh[1] = false;
+    ticks(4);
+    CHECK(!lift_turns_count_valid(&d.lturns));
+    lower_run(1000, LOWER, &seq, false);
+    CHECK(h_lowering());
+    in.abs_fresh[1] = true;
+}
+
+static void lift_lower_leaves_the_wheels_alone(void)
+{
+    lower_world(1);
+    uint16_t seq = dg_seq;
+    link_msg m = lower_msg(seq++, LOWER);
+    m.u.drive.left_wheel_rad_s = m.u.drive.right_wheel_rad_s = 2.0f;
+    for (int i = 0; i < 200; i++) {
+        if (i % 20 == 0) {
+            m.seq = seq++;
+            m.u.drive.echo_mcu_time_us = echo_now();
+            send(m);
+        } else {
+            tick();
+        }
+    }
+    CHECK(h_lowering());
+    CHECK(out.duty[DRIVE_CH_L] != 0.0f && out.duty[DRIVE_CH_R] != 0.0f);
+}
+
+static void lift_lower_config_validity(void)
+{
+    reset_world(0);
+    drive_config good = cfg;
+    CHECK(drive_init(&d, &good, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.duty = 0.0f;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.duty = cfg.lift_pi.out_max * 1.01f; /* over the lift's own duty cap */
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.duty = NAN;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.press_max_ms = 0u;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.press_max_ms = 10001u;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.bottom_a = 0.0f;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.bottom_ms = 0u;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_lower.stall_window_ms = 0u;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_axis = (lift_axis_config){0}; /* off: lift_lower is not read */
+    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us;
+    cfg.lift_lower = (lift_lower_config){0};
+    CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+}
+
 int main(void)
 {
     lift_axis_off_keeps_the_abs_lift();
@@ -354,5 +590,12 @@ int main(void)
     lift_non_power_reset_has_no_origin();
     lift_range_margin();
     lift_axis_config_validity();
+    lift_lower_is_refused_outside_a_cut_degrade_lift();
+    lift_lowers_only_while_pressed();
+    lift_lower_press_is_capped();
+    lift_lower_stops_on_the_bottom_current();
+    lift_lower_stops_when_the_count_stands();
+    lift_lower_leaves_the_wheels_alone();
+    lift_lower_config_validity();
     return FW_TEST_RESULT();
 }

@@ -119,8 +119,17 @@ static drive_config make(void)
     if (!BOARD_COMMISSION) {
         c.duty_sign[DRIVE_CH_H] = FW_LIFT_DUTY_SIGN;
     }
+    /* Lift L2a-2 (plan 3): DEGRADE L1 lowering of a lift its sensor cut -- 0.06 duty (a board constant), one press at
+       most 3 s, stopped on the homing's bottom current (FW_LIFT_HOME_BOTTOM_MA_MIN, provisional) held 100 ms or on a
+       valid count that moves at most 8 over 200 ms from 300 ms into the press */
+    c.lift_lower = (lift_lower_config){.duty = 0.06f, .press_max_ms = 3000u,
+                                       .bottom_a = (float)FW_LIFT_HOME_BOTTOM_MA_MIN / 1000.0f, .bottom_ms = 100u,
+                                       .stall_after_ms = 300u, .stall_window_ms = 200u, .stall_counts = 8u};
     if ((float)FW_LIFT_MAX_DUTY / 10000.0f < c.lift_pi.out_max) {
         c.lift_pi.out_max = (float)FW_LIFT_MAX_DUTY / 10000.0f;
+    }
+    if (c.lift_lower.duty > c.lift_pi.out_max) {
+        c.lift_lower.duty = c.lift_pi.out_max; /* never above the lift's own cap */
     }
 #endif
     /* Build identity (board design 2.2). Outputs locked: IPROPI reaches the ADC pins without

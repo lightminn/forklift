@@ -57,7 +57,7 @@ MCU 는 받은 시각만으로 명령의 나이를 알 수 없다. 전송로에 
 | `steering_rad` | f32 | 조향 목표각(KTH7801 축을 보정해 얻은 조향 기구 각, + = 왼쪽) |
 | `lift_m` | f32 | 승강 목표 위치. `flags.lift_hold` 이면 무시 |
 | `valid_after_echo_ms` | u16 | 2절. 1…65535 |
-| `flags` | u8 | bit0 `lift_hold`(승강은 현재 목표 유지). 나머지 비트는 0 |
+| `flags` | u8 | bit0 `lift_hold`(승강은 현재 목표 유지). bit1 `lift_lower`(승강 L2a-2, `docs/plans/2026-12-08-lift-l2a-multiturn-control.md` 3 절: 다회전 승강 이미지에서 센서 무효로 승강이 끊긴 DEGRADE 무장 중에만, 이 `DRIVE` 의 마감까지 포크를 열린 루프로 내린다 — 누를 때 연속 3 s 상한, 하단 전류·멈춘 카운트에서 정지, 놓을 때까지 다시 안 내림. 그 밖의 상태·이미지, `lift_hold` 와 같이 켬은 `BAD_VALUE`). 나머지 비트는 0 |
 | `arm_gen` | u16 | 지금 무장 세대 |
 | `boot_id` | u32 | 지금 부팅 ID |
 | `echo_mcu_time_us` | u64 | 2절 |
@@ -209,6 +209,8 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   `0e04023512efbeadde04030201050101040710e300`
 - `drive_0007` — `DRIVE`, seq 7, left 1.5, right −2.25, steer 0.125, lift 0.3, valid_after_echo_ms 150, flags 1, arm_gen 0x0203, boot_id 0xDEADBEEF, echo 0x0000000100ABCDEF:
   `04040107010103c03f010310c00101073e9a99993e960b010302efbeaddeefcdab02010101038cab00`
+- `drive_lift_lower_000b` — `DRIVE`, seq 0x000B, 바퀴·조향·승강 0, valid_after_echo_ms 150, flags 2(`lift_lower`), arm_gen 0x0203, boot_id 0xDEADBEEF, echo 0x0000000100ABCDEF:
+  `0404010b0101010101010101010101010101010102960b020302efbeaddeefcdab0201010103c5c100`
 - `clear_0008` — `CLEAR_FAULTS`, seq 8, boot_id 0xDEADBEEF: `0404040807efbeaddebc0600`
 - `disarm_0009` — `DISARM`, seq 9: `0404030903f9ad00`
 - `commission_000a` — `COMMISSION`, seq 0x000A, axis 2, duty_e4 −1500, valid_after_echo_ms 150, arm_gen 0x0203, boot_id 0xDEADBEEF, echo 0x0000000100ABCDEF:

@@ -16,6 +16,11 @@ static const uint8_t DRIVE_0007[] = {
     0x04, 0x04, 0x01, 0x07, 0x01, 0x01, 0x03, 0xc0, 0x3f, 0x01, 0x03, 0x10, 0xc0, 0x01, 0x01, 0x07,
     0x3e, 0x9a, 0x99, 0x99, 0x3e, 0x96, 0x0b, 0x01, 0x03, 0x02, 0xef, 0xbe, 0xad, 0xde, 0xef, 0xcd,
     0xab, 0x02, 0x01, 0x01, 0x01, 0x03, 0x8c, 0xab, 0x00};
+/* lift L2a-2 (plan 3): DRIVE with flags bit1 lift_lower */
+static const uint8_t DRIVE_LIFT_LOWER_000B[] = {
+    0x04, 0x04, 0x01, 0x0b, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x02, 0x96, 0x0b, 0x02, 0x03, 0x02, 0xef, 0xbe, 0xad, 0xde, 0xef, 0xcd,
+    0xab, 0x02, 0x01, 0x01, 0x01, 0x03, 0xc5, 0xc1, 0x00};
 static const uint8_t CLEAR_0008[] = {
     0x04, 0x04, 0x04, 0x08, 0x07, 0xef, 0xbe, 0xad, 0xde, 0xbc, 0x06, 0x00};
 static const uint8_t DISARM_0009[] = {
@@ -79,6 +84,17 @@ static link_msg drive_0007(void)
                              .lift_m = 0.3f,
                              .valid_after_echo_ms = 150,
                              .flags = 1,
+                             .arm_gen = 0x0203,
+                             .boot_id = 0xDEADBEEFu,
+                             .echo_mcu_time_us = 0x0000000100ABCDEFull};
+    return m;
+}
+
+static link_msg drive_lift_lower_000b(void)
+{
+    link_msg m = {.type = LINK_DRIVE, .seq = 0x000B};
+    m.u.drive = (link_drive){.valid_after_echo_ms = 150,
+                             .flags = LINK_DRIVE_FLAG_LIFT_LOWER,
                              .arm_gen = 0x0203,
                              .boot_id = 0xDEADBEEFu,
                              .echo_mcu_time_us = 0x0000000100ABCDEFull};
@@ -220,6 +236,8 @@ static void golden_vectors_encode(void)
     CHECK(encodes_to(&state3, STATE_0103, sizeof STATE_0103));
     CHECK(encodes_to(&arm, ARM_1234, sizeof ARM_1234));
     CHECK(encodes_to(&drive, DRIVE_0007, sizeof DRIVE_0007));
+    link_msg lower = drive_lift_lower_000b();
+    CHECK(encodes_to(&lower, DRIVE_LIFT_LOWER_000B, sizeof DRIVE_LIFT_LOWER_000B));
     CHECK(encodes_to(&clear, CLEAR_0008, sizeof CLEAR_0008));
     CHECK(encodes_to(&disarm, DISARM_0009, sizeof DISARM_0009));
     CHECK(encodes_to(&state, STATE_0102, sizeof STATE_0102));
@@ -230,6 +248,9 @@ static void golden_vectors_decode(void)
     link_rx rx;
     link_rx_init(&rx);
     link_msg m;
+    CHECK_EQ_I(feed_all(&rx, DRIVE_LIFT_LOWER_000B, sizeof DRIVE_LIFT_LOWER_000B, &m), 1);
+    CHECK_EQ_U(m.type, LINK_DRIVE);
+    CHECK_EQ_U(m.u.drive.flags, LINK_DRIVE_FLAG_LIFT_LOWER);
     CHECK_EQ_I(feed_all(&rx, DRIVE_0007, sizeof DRIVE_0007, &m), 1);
     link_msg want = drive_0007();
     CHECK_EQ_U(m.type, LINK_DRIVE);
