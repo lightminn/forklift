@@ -65,6 +65,12 @@ def prefer_fast() -> str:
     return _mode
 
 
+def run_mode() -> str:
+    """The mode ``prefer_fast`` takes, without taking it (the operating preconditions compare it with C14's kernels:
+    hardware-day review item 19)."""
+    return _fastest() if _ASKED == "auto" else _mode
+
+
 def prefer_compiled() -> str:
     """numba when installed, unless FORKLIFT_KERNELS names one; otherwise the mode stays as it is. The teleop
     bridge's choice (2026-12-07): on its permit path the numpy kernels are no faster than the reference (a bundle
