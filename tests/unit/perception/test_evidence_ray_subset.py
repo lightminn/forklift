@@ -213,3 +213,31 @@ def test_read_frame_keeps_the_old_outlines():
     want = tuple(_outline_old(scene, o.centre_xy) for o in found.failures
                  if o.reason == "oversize" and o.centre_xy is not None)
     assert tuple(o.cells for o in r.oversize) == want and want
+
+
+def test_outlines_on_the_proposers_labels_equal_a_labelling_of_their_own(monkeypatch):
+    """The proposer's whole-frame labels and points serve ``_outlines`` (no second labelling), the same cells; with
+    other params than the outlines' own, they are never read."""
+    spec = _spec()
+    for seed, width, x in ((0, 2.6, 1.5), (1, 3.0, 2.0)):
+        scene = _walls_scene(seed, width, x)
+        found = G.propose(scene, bundled=spec, bundled_params=br.BundledParams())
+        centres = [o.centre_xy for o in found.failures if o.reason == "oversize" and o.centre_xy is not None]
+        centres = centres + [(9.0, 9.0), centres[0]]
+        own = bd._outlines(scene, centres)  # noqa: SLF001
+        assert found.labels is not None and found.params == G.GeometricParams()
+        with monkeypatch.context() as m:
+            m.setattr(G, "_components", lambda *a, **k: pytest.fail("labelled again"))
+            assert bd._outlines(scene, centres, found=found) == own  # noqa: SLF001
+        other = dataclasses.replace(found, labels=np.full_like(found.labels, -1),
+                                    params=dataclasses.replace(G.GeometricParams(), min_pixels=7))
+        assert bd._outlines(scene, centres, found=other) == own  # noqa: SLF001
+
+
+def test_the_proposers_labels_leave_its_result_equal():
+    """The labels ride outside the result's equality and repr."""
+    spec = _spec()
+    scene = _walls_scene(0)
+    found = G.propose(scene, bundled=spec, bundled_params=br.BundledParams())
+    bare = dataclasses.replace(found, labels=None, points=None, params=None)
+    assert found == bare and repr(found) == repr(bare)

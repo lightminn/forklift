@@ -47,7 +47,8 @@ function padRatios(pad) {
   return {
     speed,
     steer: Math.abs(steer) > DEADZONE ? steer : 0,
-    lift: pad.buttons.liftUp ? 1 : pad.buttons.liftDown ? -1 : 0,
+    // both lift buttons together cancel out (hardware-day review item 6): no lift, and not released either
+    lift: pad.buttons.liftUp && pad.buttons.liftDown ? 0 : pad.buttons.liftUp ? 1 : pad.buttons.liftDown ? -1 : 0,
     held: r2 > TRIGGER_DEADZONE || l2 > TRIGGER_DEADZONE || Math.abs(steer) > DEADZONE || pad.buttons.liftUp || pad.buttons.liftDown,
   };
 }
@@ -68,7 +69,7 @@ export function createInputs({ onRelease }) {
   let touch = { x: 0, y: 0, lift: 0, stick: false };
   // W / S whose keyup a release may have swallowed (true), or seen physically down by an auto-repeat this page did
   // not see begin ("held"); cleared by the key's next own event
-  const keyUnknown = { w: false, s: false };
+  const keyUnknown = { w: false, s: false, r: false, f: false }; // r / f: the lift's release (item 6)
   let keys = {};
   let pad = null;
   let pageLive = true; // the page is visible and focused (main.js reports it every frame)
@@ -82,7 +83,7 @@ export function createInputs({ onRelease }) {
 
   function latchHeld(reason) {
     latched.touch = latched.touch || touchHeld(touch);
-    for (const c of ["w", "s"]) keyUnknown[c] = keyUnknown[c] || Boolean(keys[c]);
+    for (const c of ["w", "s", "r", "f"]) keyUnknown[c] = keyUnknown[c] || Boolean(keys[c]);
     keys = {};
     // the pad is sampled once a frame, so a trigger pulled since its last sample is unknown here: it must
     // show neutral once after any release (a neutral sample unlatches it at once; Codex no-deadman r5 P2)
@@ -194,7 +195,7 @@ export function createInputs({ onRelease }) {
         held = true;
         speedRatio = (keys.w ? 1 : 0) - (keys.s ? 1 : 0);
         curvatureRatio = (keys.a ? 1 : 0) - (keys.d ? 1 : 0);
-        liftDir = keys.r ? 1 : keys.f ? -1 : 0;
+        liftDir = keys.r && keys.f ? 0 : keys.r ? 1 : keys.f ? -1 : 0;
       } else {
         source = touchHeld(touch) ? "touch" : pad ? "gamepad" : "touch";
         held = touchHeld(touch) && !latched.touch;
@@ -214,8 +215,17 @@ export function createInputs({ onRelease }) {
         curvatureRatio = 0;
         liftDir = 0;
       }
+      // the lift controls' real release (item 6): R1/L1/d-pad, R/F and the touch lift button all up; null while it
+      // cannot be known. A press on the real truck counts only after a release was reported
+      const liftReleased = () => {
+        if (!pageLive) return null;
+        const gp = pad === null ? true : !(pad.buttons?.liftUp || pad.buttons?.liftDown);
+        const kb = keys.r || keys.f || keyUnknown.r === "held" || keyUnknown.f === "held" ? false
+          : keyUnknown.r || keyUnknown.f ? null : true;
+        return combineReleased([kb, gp, touch.lift === 0]);
+      };
       const clamp = (v) => Math.max(-1, Math.min(1, Number.isFinite(v) ? v : 0));
-      return { active: held, driveReleased: driveReleased(), speedRatio: clamp(speedRatio), curvatureRatio: clamp(curvatureRatio), liftDir, source, padId: pad?.id ?? null };
+      return { active: held, driveReleased: driveReleased(), liftReleased: liftReleased(), speedRatio: clamp(speedRatio), curvatureRatio: clamp(curvatureRatio), liftDir, source, padId: pad?.id ?? null };
     },
   };
 }

@@ -200,7 +200,7 @@ def video_switch(display_attached: bool, owner, profile_sha: str | None,
 
 
 def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None,
-            video_off: str | None = VIDEO_OFF_UNMEASURED) -> dict:
+            video_off: str | None = VIDEO_OFF_UNMEASURED, lift: bool = False) -> dict:
     """``scan``: the session has a scan permit, so the console gets the scan and the grid (and the chassis outline
     to draw the truck on them); without it the media stay empty as before. ``camera`` (teleop console (b)): the
     D435i opened for the picture -- ``{"width": <sent width>, "model": <camera_model or None>}``; only then is
@@ -210,7 +210,7 @@ def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None,
     if camera is not None:
         media["camera_rgb"] = {"max_hz": CAMERA_MAX_HZ, "max_width": int(camera["width"])}
     caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": video_off is None,
-            "lift": False,
+            "lift": bool(lift),  # the real truck's R1/L1: DEGRADE sessions only (hardware-day review item 6)
             "recovery_actions": [], "sim_reset": False,
             "feedback": {"rear_axle_speed": True, "steering": True, "lift_height": True, "load_state": False},
             "media": media, "provisional_limits": True}
@@ -580,6 +580,12 @@ class Bridge:
                 # floor permit cannot judge (Codex impl review P2-4, round 3 P2-3)
                 msg["permit"] = self.core.shown_permit(msg.get("permit"))
                 msg["degrade_permit"] = self.core.permit_view()
+                # the real truck's lift (item 6): the buttons follow the bridge's own jog permit, not the arbiter's
+                # stand-based one (no MT stand on today's truck)
+                lv = self.core.lift_view()
+                if lv is not None:
+                    msg["lift_dirs"] = lv["dirs"]
+                    msg["parts"]["lift_jog"] = lv
                 msg["speed_estimate"] = None if reading is None else reading.estimate
                 duty = st.duty_e4 if st is not None else (0, 0)
                 msg["parts"].update(
@@ -594,6 +600,10 @@ class Bridge:
             # a sensor reading NaN anywhere would silence every state (Jetson 2026-12-07, KTH CRC errors) -- each
             # non-finite number goes as null instead
             self.channels.put(None, json_finite(msg))
+        for e in rec.get("lift_events", ()):
+            # the lift's hold never settled: the wheels are let go with a warning (item 6, Codex impl r1 P2-1)
+            self.channels.put(None, {"t": "event", "kind": e["kind"], "reason": "승강 정지 확인 2 s 초과 — 바퀴 풀림",
+                                     "hold_m": e.get("hold_m"), "lift_m": e.get("lift_m")})
         for e in rec.get("escape_events", ()):
             # the console logs vehicle events (standing-direction-rule design 4.3; Codex impl review P2-2)
             kind = "escape_stop" if e["event"] == "end" and e.get("stop") else f"escape_{e['event']}"
@@ -1692,7 +1702,7 @@ def _main(argv, stop_asked: dict) -> int:
                                     camera=None if camera is None else {"width": camera.width,
                                                                         "model": camera.model,
                                                                         "depth": camera.depth is not None},
-                                    video_off=bridge.video_off),
+                                    video_off=bridge.video_off, lift=bridge.degrade),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
         started = True

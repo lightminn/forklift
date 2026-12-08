@@ -1131,7 +1131,7 @@ def make_run_sources(prep: RunPrep, host, transport, *, slam_socket: str | None 
 
 def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket: str, imu_device=None,
                       clock=time.monotonic_ns, connect_timeout_s: float = 5.0, owner=None,
-                      recognition_spec=None) -> RunSources:
+                      recognition_spec=None, record_recognition_dir=None) -> RunSources:
     """The operating REAL run's sources (docs/plans/2026-11-26-real-operating-assembly.md 2.2, unlock U2a). This call
     owns ``scan_sock`` (the scan container's socket, bound by the caller): it is closed on any failure here and by the
     run's closers afterwards.
@@ -1169,7 +1169,8 @@ def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket:
         elif imu_device is not None:
             qualified, imu = _real_imu(prep, imu_device, closers, start_real_imu)
         # the feed inside the closers' scope: whatever it starts is closed with the rest on a failure (round 3 P2-3)
-        feed_made, recognition_reason = _real_recognition(prep, owner, recognition_spec, closers, clock, box)
+        feed_made, recognition_reason = _real_recognition(prep, owner, recognition_spec, closers, clock, box,
+                                                          record_dir=record_recognition_dir)
     except BaseException:
         _run_closers(closers)
         raise
@@ -1201,9 +1202,10 @@ def _lift_homed(box) -> bool | None:
     return None if st is None else bool(getattr(st, "lift_homed", False))
 
 
-def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
+def _real_recognition(prep, owner, spec_pair, closers, clock, box, record_dir=None) -> tuple:
     """(Feed or None, reason or None): the feed on the owner's ring (module text of ``make_real_sources``). Optional:
-    every failure here is a reason, never a refusal of the run."""
+    every failure here is a reason, never a refusal of the run. ``record_dir``: ``--record-recognition``'s folder
+    (``recognition_record``), None = nothing kept."""
     ring = getattr(owner, "ring", None)
     if owner is None or ring is None:
         return None, "no_ring"
@@ -1236,7 +1238,7 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box) -> tuple:
                                 map_id=prep.map_id, rear_offset_m=prep.rear_offset_m, clock=clock,
                                 lift_now=lambda: box["loop"]._measured_lift() if "loop" in box else None,  # noqa: SLF001
                                 lift_homed_now=lambda: _lift_homed(box),
-                                closers=closers)
+                                closers=closers, record_dir=record_dir)
     except feed.FeedRefused as err:
         return None, err.reason
     except Exception as err:  # noqa: BLE001 -- a config that does not parse, a worker thread that did not start

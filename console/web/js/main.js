@@ -1204,6 +1204,7 @@ function frame(now) {
       deadman: r.active, // the contract field: the operator's input is live (no deadman button since 2026-12-04)
       // the real controls, even while this page zeroes them for a disarm; a DEGRADE session's field only
       driveInputReleased: releasedField(st, read.driveReleased),
+      liftInputReleased: releasedField(st, read.liftReleased),
       speedRatio: r.speedRatio,
       curvatureRatio: r.curvatureRatio,
       liftDir: r.liftDir,

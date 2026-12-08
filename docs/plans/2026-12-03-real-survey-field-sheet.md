@@ -1,5 +1,7 @@
 # 실차 조사 현장 한 장 (손작업 약 13 분)
 
+> **2026-12-08 콘솔 쪽 미완(하드웨어 날 뒤)**: #27 D435i `hardware_reset` 한 번 재시도(첫 표본 지연 때, 펌웨어 무관) · 콘솔 통합 계획 · 점검 22 남은 주석 세 건(teleop_bridge docstring, bringup count_sign, bench.js) — 하드웨어 날 동작에는 영향 없음. R1/L1 승강(#847)은 놓은 뒤 더 간 거리를 줄자로 적는다.
+
 계획 [`2026-12-03-real-survey-map.md`](2026-12-03-real-survey-map.md) 2 절 가운데 사람 손이 드는 부분만 모았다. 지도 만들기와 판정은 빌드가 한다. 표시 셋을 **기준선 위 정해진 거리**에 붙이므로 줄자로 재서 적는 값이 없다.
 
 **준비물**: 줄자(5 m 이상), 마스킹 테이프, 틀 `config/real/site/line_site_record.template.yaml`·`site_layout.template.yaml`.
@@ -24,6 +26,10 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 - `board_<종류>_image`(`bench`·`diagnostic`·`normal_locked`·`commission_open`·`hil…`): 보드가 `forklift-mcu normal OPEN` 운용 이미지가
   아니다(벤치·진단이면 0-S2 의 `valid` 가 `null`, 그 밖은 실차 실행이 거부한다). 총괄에 알리고 운용 이미지를 굽는다.
 - `no_board_device`: 보드 USB 를 꽂는다.
+- **Jetson 디스크**: `bash -c 'source tools/hwday/jetson_lib.sh; jssh "df -h ~"'` 의 `Avail` 이 **10G 이상**이어야 한다. 운영 실행의
+  `--record-recognition` 이 인식 창마다 깊이 프레임을 남긴다(B 창 약 6 MB, C 창 약 9 MB, 하루 수백 MB). 10G 아래면 총괄에 알리고
+  운영 실행에서 `--record-recognition` 을 뺀다. 5 GB 아래로 떨어지면 기록은 스스로 멈추고(그 실행 폴더의
+  `recognition/events.jsonl` 에 `stopped disk_low` 한 줄) 운영은 계속된다.
 - 0-C 는 보드 없이 한다. 보드를 아직 붙이지 않았으면 `board_*`·`no_board_device` 만 남은 결과로 0-C 를 하고, 보드를 붙인 뒤 0-S2 앞에서 이 줄을 다시 돌려 `morning ok` 를 받는다.
 
 **아침 셋째 줄(노트북, Jetson 코드)**: `HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` — 0-C·0-S2 는 Jetson 의 코드로 돈다(예:

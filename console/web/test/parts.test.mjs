@@ -168,3 +168,15 @@ test("drive_input_released goes only to a DEGRADE session (Codex impl review P2-
   assert.equal(releasedField({}, true), undefined);
   assert.equal(releasedField(null, true), undefined);
 });
+
+test("the lift row says the fork stands at an end and why a press waits (item 6)", () => {
+  const j = (o) => ({ state: "keep", dir: 0, dirs: [-1, 1], why: null, at_end: null, settled: true, ...o });
+  assert.match(row(partsRows(parts({ lift_jog: j({ at_end: "high", dirs: [-1] }) })), "lift").text,
+    /^정상 · 상단 끝 — 더 올라가지 않음 · 적재·포켓 판정 없음/);
+  assert.match(row(partsRows(parts({ lift_jog: j({ at_end: "low" }) })), "lift").text, /하단 끝 — 더 내려가지 않음/);
+  assert.match(row(partsRows(parts({ lift_jog: j({ state: "jog", dir: 1 }) })), "lift").text, /올리는 중/);
+  assert.match(row(partsRows(parts({ lift_jog: j({ state: "hold", settled: false }) })), "lift").text, /멈추는 중\(바퀴 0\)/);
+  assert.match(row(partsRows(parts({ lift_jog: j({ why: "wheels_settling", dirs: [] }) })), "lift").text,
+    /R1\/L1 대기: 바퀴 정지 1 s 대기/);
+  assert.equal(row(partsRows(parts({ lift_jog: j({ at_end: "high" }) })), "lift").cls, "ok");
+});
