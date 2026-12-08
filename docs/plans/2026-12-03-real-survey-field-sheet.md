@@ -36,6 +36,16 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 0-S2 의 고장 확인이 쓰는 `WHEEL_FAULTS` 는 #828 에서 들어왔다). 측정 전이라 `jsync` 가드에 걸리지 않고, 이 동기화가 가드의
 기준 목록도 남긴다. 덤퍼만 없어 `NOT SYNCED: dumper` 면 그대로 진행한다.
 
+**Jetson(차) 전원을 켤 때마다 — 콘솔 시계(노트북)**: `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` —
+Jetson 이 켜지면 콘솔 서비스가 바로 뜨고, 그 뒤 systemd-timesyncd 가 첫 시계 동기를 한다. 그때부터 몇 분 동안 Jetson 시계
+(CLOCK_MONOTONIC)가 최대 약 1 % 빠르게·느리게 보정되고, 그동안 켜져 있던 콘솔은 시계 속도 확인이 범위 밖(RATE_OUT)으로 걸려
+그 세션 내내 무장을 거부한다(2026-12-08). 이 줄은 첫 동기(`timedatectl` 의 `System clock synchronized: yes`)에서 5 분이 지날
+때까지 기다렸다가 콘솔을 한 번 재시작한다. 표의 7 행이 `PASS` 여야 한다. 그 행에 `NTP not synchronized` 가 붙으면 망이 없어
+동기가 안 된 것이라 기다리지 않는다 — 나중에 망이 붙어 동기가 되면 5 분 뒤 이 줄을 다시 돌린다. `timedatectl set-ntp false` 는
+쓰지 않는다(이 Jetson 은 전원이 꺼지면 시계가 1970 으로 돌아가 기록 시각이 망가진다). 손으로 띄운 다리(0-S8·조사)가 포트를
+쥐고 있으면 7 행이 FAIL 이니 다리를 끝낸 뒤 돌린다. 콘솔에 `Jetson 시계 보정(NTP) 중일 수 있습니다` 가 뜨면 이 줄을 돌리고,
+되풀이되면 총괄에 알린다.
+
 **Jetson 셸마다 첫 줄**: `export SLAM_BUNDLE_ROOT=$HOME/map_bundles OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 && test -d "$SLAM_BUNDLE_ROOT" -a -w "$SLAM_BUNDLE_ROOT" && echo ok`
 — 운영 묶음 뿌리다(2026-12-07 Jetson 에서 확인: 로그인 셸에는 이 변수가 없다). 조사·빌드·등록이 모두 이 뿌리를 쓴다. BLAS
 스레드 1 은 손으로 띄우는 다리(0-S2·0-S8·조사)도 콘솔 서비스와 같게 둔다. 서비스는 환경 파일(`~/.config/forklift-teleop/env`)로
