@@ -1037,10 +1037,7 @@ class Bridge:
 
     def _advisory(self) -> str | None:
         """The obstacle the DEGRADE session only shows (``advisory:<why>``), while the truck is armed."""
-        last = getattr(self.core, "_permit_last", None)
-        if self.core.phase == rt.READY and isinstance(last, str) and last.startswith("advisory:"):
-            return last.split(":", 1)[1]
-        return None
+        return self.core.advisory_now() if self.core.phase == rt.READY else None
 
     def _clear_answer(self, st) -> str | None:
         """What became of this clear, for the top line (Codex r2/r3 P2: a time alone proves no answer):

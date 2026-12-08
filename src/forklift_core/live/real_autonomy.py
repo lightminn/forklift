@@ -520,7 +520,7 @@ def real_option_refusal(options, *, tracker_curvature_inv_m, preview_curvature_i
     if kin is None:
         out.append("kinematics_missing")
     elif all(finite_pos(v) for v in caps.values()):
-        low, high = kin.cfg.command_curvature_range  # the command range: a cap on the map's end latches the MCU
+        low, high = kin.cfg.auto_command_curvature_range  # AUTO's command range (a cap on the map's end latches the MCU)
         cap = min(-float(low), float(high))
         if len({float(v) for v in caps.values()}) != 1:
             out.append("curvature_caps_differ:" + ",".join(f"{k}={float(v):g}" for k, v in sorted(caps.items())))

@@ -32,6 +32,20 @@ def test_the_steering_map_reaches_45_degrees_and_the_teleop_cap_follows_it():
     assert lim["creep_threshold_rad"] == 10.0  # creep off: never below the steering error a turn can make
 
 
+def test_auto_keeps_its_creep_and_its_curvature_cap():
+    """Codex P2: the teleop's settings must not reach AUTO -- its creep stays 0.05 and its planner / tracker cap stays
+    the pre-night command range (0.3616 1/m), far from the mechanism ends the firmware no longer latches at."""
+    from forklift_core.live.real_run import planning_settings
+    k = RealKinematics(VEH)
+    assert k.creep_threshold_rad == 0.05 and k.teleop_creep_threshold_rad == 10.0
+    assert VEH.auto_command_curvature_range == pytest.approx((-0.3616, 0.3616))
+    settings, _planner, cap = planning_settings({"lift_target_m": 0.1, "lift_rate_mps": 0.05,
+                                                 "drive_acceleration_mps2": 0.5, "withdraw_speed_mps": 0.1}, k)
+    assert cap == pytest.approx(0.3616) and settings["tracker_curvature_inv_m"] == pytest.approx(0.3616)
+    q = k.steering_targets(cap)
+    assert q is not None and abs(q[0]) < 0.4769  # inside the measured ends less 3 deg
+
+
 def test_the_teleop_speed_cap_is_half_a_metre_a_second():
     assert VEH.teleop_speed_limit_mps == 0.5
 
@@ -53,10 +67,13 @@ def test_a_degrade_bridge_shows_obstacles_by_default_and_the_switch_turns_the_st
 
 def test_the_top_line_names_an_advisory_obstacle_only_while_armed():
     b = tb.Bridge(NoDevice(), safety_watch=False, degrade=True)
-    b.core._permit_last = "advisory:blocked"  # noqa: SLF001
+    b.core._last_cycle_ns = 5  # noqa: SLF001
+    b.core._advisories[1] = (5, "occupied")  # noqa: SLF001
     assert b._advisory() is None  # noqa: SLF001 -- not armed
     b.core.phase = rt.READY
-    assert b._advisory() == "blocked"  # noqa: SLF001
+    assert b._advisory() == "occupied"  # noqa: SLF001
+    b.core._last_cycle_ns = 6  # noqa: SLF001 -- a later cycle without it
+    assert b._advisory() is None  # noqa: SLF001
     w = stop_why.why_view(mcu_mode=None, fault_flags=0, mode="TELEOP", stop=None, arm_wait=None, advisory="blocked")
     assert w["text"].startswith("장애물 있음(사람 판단)") and w["tone"] == "wait" and not w["clear"]
     # a stop or a fault comes first

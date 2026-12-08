@@ -59,10 +59,12 @@ def test_repository_config_resolves_the_chassis_model_and_the_user_estimate():
     assert c.track_m == pytest.approx(0.53)
     assert c.wheel_radius_m == (0.125, 0.125)
     assert c.wheel_rate_limit_rad_s == 8.0
-    assert c.steering.kind == "ideal_bicycle"
-    # Inner wheel at the model's 15 deg (Codex K6 round 1 recomputation).
-    assert c.steering.curvature_range[1] == pytest.approx(0.366548, abs=1e-6)
-    assert c.steering.angle_range[1] == pytest.approx(0.237361, abs=1e-6)
+    # 2026-12-08 truck (user): a table to +-45 deg so the teleop reaches the mechanism ends, tan(q) / 0.66; AUTO keeps
+    # the old map's command range through steering_control.auto_curvature_inv_m (the inner wheel at the model's 15 deg)
+    assert c.steering.kind == "table"
+    assert c.steering.curvature_range[1] == pytest.approx(1.51515, abs=1e-6)
+    assert c.steering.angle_range[1] == pytest.approx(0.78540, abs=1e-6)
+    assert c.auto_command_curvature_range[1] == pytest.approx(0.3616, abs=1e-6)
     assert c.provenance["wheel_counts.left"]["source"] == "user_estimate_2026_11_11"
     assert c.provenance["wheel_counts.left"]["measured"] is False
 
@@ -338,10 +340,23 @@ def test_unequal_sides_round_trip_through_counts(speed, kappa):
     assert o.pose == pytest.approx(expected, abs=2e-5)
 
 
+def test_the_optional_steering_control_keys():
+    sc = {"steering_rate_rad_s": 1.0, "creep_threshold_rad": 0.05, "presteer_threshold_rad": 0.02,
+          "straight_threshold_rad": 0.01, "command_margin_rad": 0.0031, "provenance": PROV}
+    c = real_vehicle_from_mapping(mapping(steering_control=sc), CHASSIS)
+    assert c.auto_command_curvature_range == c.command_curvature_range  # absent: the map's own
+    c = real_vehicle_from_mapping(mapping(steering_control={**sc, "auto_curvature_inv_m": 0.2,
+                                                            "teleop_creep_threshold_rad": 10.0}), CHASSIS)
+    assert c.auto_command_curvature_range == pytest.approx((-0.2, 0.2))
+    for bad in ({"auto_curvature_inv_m": 0.0}, {"teleop_creep_threshold_rad": -1.0}, {"other": 1.0}):
+        with pytest.raises(ValueError):
+            real_vehicle_from_mapping(mapping(steering_control={**sc, **bad}), CHASSIS)
+
+
 def test_the_teleop_speed_limit_is_read_with_its_provenance():
     """Lead decision 2026-11-11 (truth audit 3a): teleop without SLAM under an encoder-judged cap, provisional to S5."""
     c = load_real_vehicle(VEHICLE_YAML)
-    assert c.teleop_speed_limit_mps == 0.2
+    assert c.teleop_speed_limit_mps == 0.5  # user 2026-12-08 (was 0.2)
     assert c.provenance["teleop_speed_limit"]["until"] == "S5" and c.provenance["teleop_speed_limit"]["measured"] is False
     with pytest.raises(ValueError):
         real_vehicle_from_mapping(mapping(teleop_speed_limit={"mps": 0.0, "provenance": PROV}), CHASSIS)

@@ -14,30 +14,53 @@ def rig(floor, *, advisory, duty_cap=0.10):
 
 
 def test_a_judged_obstacle_keeps_the_operators_cap_in_degrade():
-    r = armed(rig(Floor("blocked", 0.0), advisory=True))
+    r = armed(rig(Floor("occupied", 0.0), advisory=True))
     n = len(r.sent)
     r.run(40, teleop=FWD)
     assert top_wheel(r, n) > 0.5 * 0.10 / KFF + 1e-3  # the full cap, not zero, not halved
     v = r.bridge.permit_view()
-    assert v["reason"] == "advisory:blocked" and v["latched"] == {}
+    assert v["reason"] == "advisory:occupied" and v["latched"] == {}
+    assert r.bridge.advisory_now() == "occupied"
 
 
 def test_an_obstacle_below_the_cap_but_above_zero_is_shown_too():
-    r = armed(rig(Floor("slow_zone", 0.01), advisory=True))
+    r = armed(rig(Floor("limit", 0.01), advisory=True))
     r.run(40, teleop=FWD)
-    assert r.bridge.permit_view()["reason"] == "advisory:slow_zone"
+    assert r.bridge.permit_view()["reason"] == "advisory:limit"
 
 
 def test_with_the_switch_off_the_obstacle_still_stops_in_degrade():
-    r = armed(rig(Floor("blocked", 0.0), advisory=False))
+    r = armed(rig(Floor("occupied", 0.0), advisory=False))
     r.run(10, teleop=FWD)
     n = len(r.sent)
     r.run(30, teleop=FWD)
-    assert not r.nonzero_sent(n) and r.bridge.permit_view()["reason"] == "blocked"
+    assert not r.nonzero_sent(n) and r.bridge.permit_view()["reason"] == "occupied"
+
+
+@pytest.mark.parametrize("why", ["layer_pending", "evidence_stale", "synthetic_permit_lost", "direction_unsure"])
+def test_a_zero_that_is_not_a_judged_obstacle_still_holds(why):
+    """Codex truck-night P2: only the layer's judged obstacles are advisory; a scan in work, stale evidence, a lost
+    rehearsal check or an unsure direction hold at 0 as before."""
+    r = armed(rig(Floor(why, 0.0), advisory=True))
+    r.run(10, teleop=FWD)
+    n = len(r.sent)
+    r.run(30, teleop=FWD)
+    assert not r.nonzero_sent(n) and r.bridge.advisory_now() is None
+
+
+def test_the_advisory_of_one_direction_is_kept_when_the_other_is_checked_too():
+    """Codex truck-night P2: a check of the other direction in the same cycle (slow, both directions possible) ends
+    on its own reason; the obstacle ahead stays on the top line."""
+    r = armed(rig(lambda c, d, v: (0.0, "occupied") if d > 0 else (1.0, "ok"), advisory=True))
+    r.run(5, teleop=FWD)
+    core = r.bridge
+    core._permit([0.0], 1, 0.1)  # noqa: SLF001 -- ahead: an obstacle, shown
+    core._permit([0.0], -1, 0.1)  # noqa: SLF001 -- behind: clear, checked after it
+    assert core.advisory_now() == "occupied" and core.permit_view()["reason"] == "ok"
 
 
 def test_without_degrade_the_obstacle_still_stops():
-    r = Rig(floor=Floor("blocked", 0.0), bridge_kw={"obstacle_advisory": True})
+    r = Rig(floor=Floor("occupied", 0.0), bridge_kw={"obstacle_advisory": True})
     r.to_teleop()
     r.arm()
     r.run(30, teleop=FWD)

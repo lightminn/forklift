@@ -285,7 +285,7 @@ def planning_settings(data: dict, kin) -> tuple:
     by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
     from forklift_core.planning import pallet_mission as pm
 
-    low, high = kin.cfg.command_curvature_range
+    low, high = kin.cfg.auto_command_curvature_range  # AUTO's: the teleop may reach the mechanism ends, AUTO does not
     cap = min(-float(low), float(high))
     settings = {k: data[k] for k in ("lift_target_m", "lift_rate_mps", "drive_acceleration_mps2",
                                      "withdraw_speed_mps")}

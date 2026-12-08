@@ -45,6 +45,10 @@ FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_confi
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
 _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad",
                      "command_margin_rad")
+# optional (2026-12-08 truck night, Codex P2): the teleop's own creep tolerance (absent: creep_threshold_rad) and the
+# AUTO command curvature cap (absent: the steering map's command range) -- the manual steering reaches the mechanism
+# ends while AUTO keeps the planner's and tracker's range
+_STEERING_CONTROL_OPTIONAL = ("teleop_creep_threshold_rad", "auto_curvature_inv_m")
 _PROV_KEYS = {"source", "measured", "until"}
 
 
@@ -184,6 +188,14 @@ class RealVehicleConfig:
         return self.steering.curvature(lo + m), self.steering.curvature(hi - m)
 
     @property
+    def auto_command_curvature_range(self) -> tuple[float, float]:
+        """AUTO's command range: ``command_curvature_range`` within ``steering_control.auto_curvature_inv_m`` when
+        given (the planner, the tracker and the autonomy assembly's check read this; teleop reads the map's own)."""
+        lo, hi = self.command_curvature_range
+        cap = self.steering_control.get("auto_curvature_inv_m")
+        return (lo, hi) if cap is None else (max(lo, -float(cap)), min(hi, float(cap)))
+
+    @property
     def enc_gap_max_us(self) -> int:
         """The longest wheel-read gap the firmware allows: the largest step at the encoder bound inside it stays
         within the fold check's margin (FOLD_MARGIN_COUNTS), in whole ms, at most ENC_GAP_MAX_US_CEIL."""
@@ -258,9 +270,12 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     rate = _positive(rl["rad_s"], "wheel_rate_limit.rad_s")
     prov["wheel_rate_limit"] = _provenance(rl, "wheel_rate_limit")
     sc = data["steering_control"]
-    if not isinstance(sc, dict) or set(sc) != {*_STEERING_CONTROL, "provenance"}:
-        raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance")
-    control = {k: _positive(sc[k], f"steering_control.{k}") for k in _STEERING_CONTROL}
+    if not isinstance(sc, dict) or not {*_STEERING_CONTROL, "provenance"} <= set(sc) \
+            or not set(sc) <= {*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL, "provenance"}:
+        raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance "
+                         f"(optional {list(_STEERING_CONTROL_OPTIONAL)})")
+    control = {k: _positive(sc[k], f"steering_control.{k}") for k in (*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL)
+               if k in sc}
     q_lo, q_hi = steering.angle_range
     q_straight = steering.angle(0.0)  # a table need not put straight ahead at q = 0 (Codex transport round 30 P2)
     margin = control["command_margin_rad"]

@@ -120,6 +120,24 @@ def test_an_obstacle_ahead_right_after_the_degrade_arm_gives_no_forward_duty(run
     assert permit.status()["scans_used"] > 10
 
 
+def test_with_the_advisory_the_same_box_is_shown_and_the_wheels_turn(run):
+    """User 2026-12-08 (the person's judgement first in DEGRADE teleop): the same box through the real scan permit is
+    a judged obstacle shown on the top line, and the forward requests get the operator's cap."""
+    from test_teleop_bridge import CastFeed, bscan_t
+
+    feed = CastFeed([bscan_t.BOX_AHEAD])
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, degrade=True)
+    feed.permit = permit
+    r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(40, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) and r.b.host.state.mode == Mode.ARMED
+    assert r.b.core.permit_view()["reason"].startswith("advisory:"), permit.status()
+    assert r.b.why_view()["text"].startswith("장애물 있음(사람 판단)")
+
+
 FREEZE_MS = 60_000  # the model's time the MT counts stop at, past any to_ready seen (ws1 under load: ~50 s)
 
 

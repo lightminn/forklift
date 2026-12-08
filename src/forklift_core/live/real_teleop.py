@@ -52,6 +52,11 @@ UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_
 UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
 LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
 STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
+# the layer's judged obstacles (drive_permission: a blocked cell, edge or unseen cell on the arc or path, or the speed
+# its verified distance allows) -- the only zeros a DEGRADE session's obstacle advisory shows instead of obeying; a
+# scan in work (layer_pending), stale evidence, a lost rehearsal check or an unsure direction still hold at 0 (Codex
+# truck-night P2)
+OBSTACLE_REASONS = ("occupied", "edge", "unknown", "limit")
 # what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
 STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
               "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0",
@@ -742,6 +747,7 @@ class TeleopBridge:
         # cap is shown (advisory:<why>), never cut; off keeps plan 2.6/2.8 (the obstacle stops, a later unjudgeable
         # permit halves the cap)
         self.obstacle_advisory = bool(obstacle_advisory) and self.degrade
+        self._advisories: dict[int, tuple[int | None, str]] = {}  # direction -> (cycle, reason) shown, not obeyed
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
         self.kff = None if kff is None else float(kff)
@@ -984,11 +990,14 @@ class TeleopBridge:
             return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
         # user 2026-12-08: in manual teleop (DEGRADE) the person's judgement comes first -- a judged obstacle is shown
         # (advisory:<why>) but never cuts the operator's cap; the stops above the cap and the MCU's own stops stay
-        if self.obstacle_advisory and lim < self._cap_axle_mps(direction):
+        if self.obstacle_advisory and why in OBSTACLE_REASONS and lim < self._cap_axle_mps(direction):
             self._latch.pop(direction, None)
             self._obstacle_zero.pop(direction, None)
             self._permit_last = f"advisory:{why}"
+            # per direction and cycle: a check of the other direction this cycle must not hide it (Codex P2)
+            self._advisories[direction] = (self._last_cycle_ns, why)
             return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
+        self._advisories.pop(direction, None)
         self._latch.pop(direction, None)
         if lim <= 0.0 and not released:
             # an obstacle zero belongs to the input held while it is seen: with the controls let go there is none
@@ -998,6 +1007,13 @@ class TeleopBridge:
             self._obstacle_zero.pop(direction, None)
         self._permit_last = why
         return lim, why
+
+    def advisory_now(self) -> str | None:
+        """An obstacle this cycle's permits only showed (any direction checked), or None."""
+        for _d, (cyc, why) in sorted(self._advisories.items()):
+            if cyc == self._last_cycle_ns:
+                return why
+        return None
 
     def permit_view(self) -> dict:
         return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},

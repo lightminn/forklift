@@ -1202,7 +1202,9 @@ def test_a_reversal_with_an_invalid_speed_waits_on_the_board_though_the_mts_are_
     as with no MT."""
     from test_teleop_bridge_cycle import MS, encode
     r = armed(drig(floor=Floor("ok", 1.0)))
-    # 0.2 m/s as before the 0.5 m/s teleop cap of 2026-12-08: faster, the invalid reading outlasts its own stop
+    # 0.2 m/s as before the 0.5 m/s teleop cap of 2026-12-08: from 0.5 m/s the output's slew to 0 takes longer, and
+    # in this harness (STATEs without round trips) the delay bound grows past the 50 ms freshness limit first --
+    # a stale stop (kept: no fresh STATE), not the invalid speed, which a DEGRADE session never stops on
     r.run(30, teleop={"speed_ratio": 0.4, "curvature_ratio": 0.0})
     seen = {"zero_us": None, "rev_us": None}
     recv = r.mcu.receive
