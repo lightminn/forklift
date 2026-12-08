@@ -824,6 +824,59 @@ static void steer_command_margin(void)
     cfg.steer_command_margin = 0.0f;
 }
 
+static link_msg lift_msg(uint16_t seq, float lift_m)
+{
+    link_msg m = drive_msg(seq, 0, 0, 0, 150, echo_now());
+    m.u.drive.flags = 0;
+    m.u.drive.lift_m = lift_m;
+    return m;
+}
+
+static void lift_ref_never_leads_away_from_a_new_target(void)
+{
+    /* The steering's rule for the lift (hardware-day review item 6, the real teleop's R1/L1 jog and hold): a DRIVE
+       whose lift target is not further along the reference's lead takes the reference back toward the measurement
+       at once, so a released (hold at the measurement) or reversed lift does not keep pushing the old way; a target
+       further along keeps the reference and its lift_rate_max slew. LIFT_HOLD frames leave both alone. */
+    boot(0);
+    set_lift(0.1);
+    ticks(3);
+    arm_and_zero();
+    float pos = d.lift.position;
+    float step = cfg.lift_rate_max * 0.001f;
+    CHECK_NEAR(d.lift_ref, pos, 1e-6);
+    send(lift_msg(80, 0.25f)); /* a jog up: the reference starts at the measurement and slews */
+    CHECK_NEAR(d.lift_target, 0.25, 1e-6);
+    CHECK_NEAR(d.lift_ref, pos + step, 1e-6);
+    ticks(100); /* the axis does not move here: the reference runs ahead */
+    CHECK_NEAR(d.lift_ref, pos + 101 * step, 1e-4);
+    float lead = d.lift_ref;
+    send(lift_msg(81, 0.26f)); /* further along: kept, still rate limited */
+    CHECK_NEAR(d.lift_ref, lead + step, 1e-6);
+    send(drive_msg(82, 0, 0, 0, 150, echo_now())); /* LIFT_HOLD: target and reference untouched, slew goes on */
+    CHECK_NEAR(d.lift_target, 0.26, 1e-6);
+    CHECK_NEAR(d.lift_ref, lead + 2 * step, 1e-6);
+    send(lift_msg(83, pos + 0.005f)); /* between the measurement and the reference */
+    CHECK_NEAR(d.lift_ref, pos + 0.005, 1e-6);
+    send(lift_msg(84, pos)); /* the release: hold at the measurement stops the push at once */
+    CHECK_NEAR(d.lift_ref, pos, 1e-6);
+    send(lift_msg(85, pos - 0.02f)); /* a reversal: from the measurement downward, never upward first */
+    CHECK_NEAR(d.lift_ref, pos - step, 1e-6);
+    CHECK(out.duty[DRIVE_CH_H] * (float)cfg.duty_sign[DRIVE_CH_H] < 0.0f);
+    ticks(50);
+    send(lift_msg(86, 0.25f)); /* up again while the reference trails below: restarts at the measurement */
+    CHECK_NEAR(d.lift_ref, pos + step, 1e-6);
+    CHECK(out.duty[DRIVE_CH_H] * (float)cfg.duty_sign[DRIVE_CH_H] > 0.0f);
+    ticks(100);
+    /* a failed read on the accepting tick (axis still valid) uses the last good position */
+    in.abs_fresh[1] = false;
+    tick();
+    CHECK(d.lift.valid && d.lift.bad_streak > 0);
+    send(lift_msg(87, pos - 0.02f));
+    CHECK_NEAR(d.lift_ref, pos - step, 1e-6);
+    in.abs_fresh[1] = true;
+}
+
 static void steer_ref_never_leads_away_from_a_new_target(void)
 {
     /* The steering reference slews to its target at steer_rate_max, so while the axis lags it the reference runs
@@ -5930,6 +5983,7 @@ int main(void)
     control_directions_and_limits();
     steer_command_margin();
     steer_ref_never_leads_away_from_a_new_target();
+    lift_ref_never_leads_away_from_a_new_target();
     state_report();
     kth_counters_in_state();
     lift_turns_in_state();
