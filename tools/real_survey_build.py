@@ -101,7 +101,7 @@ def load_settings(vehicle: Path, lidar: Path) -> Settings:
     """The vehicle settings, their chassis model and URDF, and the lidar file -- each read once, so the hashes
     compared with the record's header and the values the build uses are one version (as the registry reads them)."""
     from forklift_core.live.real_run import bridge_laser_xyz_yaw, chassis_reference
-    from forklift_core.live.real_teleop import EncoderSpeedParams
+    from forklift_core.live.survey_build import odom_params
     from forklift_core.plant.real_vehicle import real_vehicle_from_mapping
     from forklift_core.sensors.lidar_cfg import lidar_config_from
 
@@ -116,9 +116,7 @@ def load_settings(vehicle: Path, lidar: Path) -> Settings:
     _tip, rear_offset, _carriage = chassis_reference(urdf)
     lidar_bytes = Path(lidar).read_bytes()
     lidar_cfg = lidar_config_from(yaml.safe_load(lidar_bytes.decode("utf-8")))
-    params = EncoderSpeedParams(radius_m=tuple(cfg.wheel_radius_m), counts_per_rev=tuple(cfg.counts_per_wheel_rev),
-                                track_m=cfg.track_m, kappa_max=max(abs(k) for k in cfg.steering.curvature_range),
-                                axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)
+    params = odom_params(cfg)
     laser = tuple(float(v) for v in bridge_laser_xyz_yaw(lidar_cfg, float(rear_offset)))
     return Settings(cfg, params, lidar_cfg, float(rear_offset), laser, hashlib.sha256(lidar_bytes).hexdigest(),
                     hashlib.sha256(urdf).hexdigest(), cfg.calibration_id, chassis=chassis)
