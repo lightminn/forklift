@@ -440,7 +440,9 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
                                      .count_sign = FW_LIFT_COUNT_SIGN,
                                      .min_m = FW_LIFT_MIN_M,
                                      .max_m = FW_LIFT_MAX_M};
-    c.duty_sign[DRIVE_CH_H] = FW_LIFT_DUTY_SIGN;
+    if (!commission) {
+        c.duty_sign[DRIVE_CH_H] = FW_LIFT_DUTY_SIGN; /* the board's rule: an operating build only (Codex r2 P2-4) */
+    }
 #endif
     /* mcu-link/2: a normal build with an e-stop input (the model's --estop-at-ms); no slew in
        effect and encoder limits loose enough for the model's own motion. The read-gap limit is

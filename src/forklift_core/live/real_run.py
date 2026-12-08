@@ -1772,6 +1772,7 @@ def board_facts(host, transport) -> dict:
             "state_seen": state is not None, "drive_refusal": refusal,
             "boot_id": None if state is None else int(state.boot_id),
             "vehicle_calibration": None if state is None else int(state.vehicle_calibration),
+            "lift_homed": None if state is None else bool(state.lift_homed),
             "bad_build_seen": bool(getattr(transport, "bad_build_seen", False))}
 
 

@@ -82,9 +82,11 @@ class Site:
                     vehicle_path=cfg / "vehicle.yaml", watch_path=cfg / "safety_watch.yaml", repo=self.root)
 
     def facts(self, board=BOARD):
-        if "vehicle_calibration" not in board:  # the board runs this site's calibration (lift L2a-1, C1)
+        if "vehicle_calibration" not in board or "lift_homed" not in board:
+            # the board runs this site's calibration and lift mode (lift L2a-1, C1)
             f = rp.gather(board=board, **self.paths())
-            board = {**board, "vehicle_calibration": rp._short_calibration(f.vehicle_calibration_id)}
+            board = {"vehicle_calibration": rp._short_calibration(f.vehicle_calibration_id),
+                     "lift_homed": f.lift_multiturn is True, **board}
         return rp.gather(board=board, **self.paths())
 
     def write_record(self, rec):
@@ -954,7 +956,7 @@ def test_the_judgement_reads_the_vehicle_and_its_chassis_files_once_each(site, m
 
     monkeypatch.setattr(P, "read_bytes", read_bytes)
     monkeypatch.setattr(P, "read_text", read_text)
-    site.facts({**BOARD, "vehicle_calibration": 0})  # one judgement (the site's default board reads the facts first)
+    site.facts({**BOARD, "vehicle_calibration": 0, "lift_homed": True})  # one judgement (the site's default board reads the facts first)
     assert counts == {"vehicle.yaml": 1, "parameters.yaml": 1, "forklift.urdf": 1}, counts
 
 
@@ -1203,3 +1205,17 @@ def test_a_multiturn_lift_needs_the_board_on_its_calibration(site):
     _unmeasure_lift_item(site, "count_sign")
     out = judged(site.facts({**BOARD, "vehicle_calibration": 0}))
     assert "precondition:C1:board:vehicle_calibration" not in out
+
+
+def test_c1_matches_the_boards_lift_mode_both_ways(site):
+    # Codex L2a impl r2 P1: a single-turn image built from the measured yaml reports the same calibration id
+    f = site.facts()
+    assert f.lift_multiturn is True and "precondition:C1:board:lift_not_homed" not in judged(f)
+    out = rp.operating_preconditions(site.facts({**BOARD, "lift_homed": False}))
+    assert "precondition:C1:board:lift_not_homed" in out
+    # the host's yaml single-turn, the board multi-turn
+    _unmeasure_lift_item(site, "count_sign")
+    f = site.facts()
+    assert f.lift_multiturn is False and "precondition:C1:board:lift_multiturn_board" not in judged(f)
+    out = judged(site.facts({**BOARD, "lift_homed": True}))
+    assert "precondition:C1:board:lift_multiturn_board" in out

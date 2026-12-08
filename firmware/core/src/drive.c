@@ -571,17 +571,6 @@ void drive_spi_result(drive *d, uint8_t ch, uint16_t sdo, uint32_t tag)
 
 /* ---- life cycle --------------------------------------------------------------------- */
 
-#if defined(FW_CORE_LIFT_MULTITURN)
-/* The lift's hold-here target: the position, inside travel_m with the multi-turn lift on, so an ARM or a stop in the
-   5 mm fault margin never holds the forks outside the travel (Codex L2a impl r1 P2-5) */
-static float lift_here(const drive *d)
-{
-    const drive_config *c = d->cfg;
-    float p = d->lift.position;
-    return LIFT_MT(c) ? fminf(fmaxf(p, c->lift_axis.min_m), c->lift_axis.max_m) : p;
-}
-#endif
-
 static void reset_control(drive *d)
 {
     for (int i = 0; i < 2; i++) {
@@ -596,11 +585,7 @@ static void reset_control(drive *d)
     pi_reset(&d->steer_pi);
     pi_reset(&d->lift_pi);
     d->steer_target = d->steer_ref = d->steer.position;
-#if defined(FW_CORE_LIFT_MULTITURN)
-    d->lift_target = d->lift_ref = lift_here(d);
-#else
     d->lift_target = d->lift_ref = d->lift.position;
-#endif
 }
 
 bool drive_init(drive *d, const drive_config *c, const drive_inputs *first, uint32_t boot_id,
@@ -1178,11 +1163,7 @@ static void enter_stopping(drive *d, uint32_t why)
     d->latched |= why;
     d->wheel_target[0] = d->wheel_target[1] = 0.0f;
     d->steer_target = d->steer_ref = d->steer.position;
-#if defined(FW_CORE_LIFT_MULTITURN)
-    d->lift_target = d->lift_ref = lift_here(d);
-#else
     d->lift_target = d->lift_ref = d->lift.position;
-#endif
     d->cm_duty = 0.0f; /* a commission build stops with every duty 0 at once (design 3) */
     d->stop_until_us = d->time_us + (uint64_t)d->cfg->stop_grace_ms * US_PER_MS;
 }
@@ -2732,6 +2713,17 @@ void drive_finish(drive *d, drive_outputs *out)
         duty[DRIVE_CH_M] =
             d->steer_cut ? 0.0f : pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt);
         duty[DRIVE_CH_H] = d->lift_cut ? 0.0f : pi_step(&c->lift_pi, &d->lift_pi, d->lift_ref, d->lift.position, dt);
+#if defined(FW_CORE_LIFT_MULTITURN)
+        /* lift L2a-1 (plan 2.2): in the 5 mm fault margin outside travel_m the PI holds where the forks are (ARM and
+           a stop hold the position) but never pushes them further out; inward motion starts with a DRIVE target,
+           which is clipped to travel_m (Codex L2a impl r2 P2-2) */
+        if (LIFT_MT(c) && d->lift.valid &&
+            ((d->lift.position > c->lift_axis.max_m && duty[DRIVE_CH_H] > 0.0f) ||
+             (d->lift.position < c->lift_axis.min_m && duty[DRIVE_CH_H] < 0.0f))) {
+            duty[DRIVE_CH_H] = 0.0f;
+            pi_reset(&d->lift_pi);
+        }
+#endif
         for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
             o.duty[ch] = (float)c->duty_sign[ch] * duty[ch];
         }
@@ -2831,6 +2823,13 @@ void drive_fill_state(const drive *d, link_state *s)
                                    (lt->tentative ? LINK_LIFT_COUNT_TENTATIVE : 0u) |
                                    (d->adc_fresh_now ? LINK_LIFT_CURRENT_FRESH : 0u) |
                                    ((uint32_t)(lt->k.cause & 3u) << LINK_LIFT_CAUSE_SHIFT));
+#if defined(FW_CORE_LIFT_MULTITURN)
+        /* lift L2a-1 (plan 2.6): HOMED = this boot's power-on origin is in force, so the host tells a multi-turn board
+           from a single-turn one (C1, Codex L2a impl r2 P1) */
+        if (LIFT_MT(d->cfg) && d->lift.valid) {
+            s->lift_status |= LINK_LIFT_HOMED;
+        }
+#endif
         s->lift_zero_frames = lt->zero_frames;
         s->lift_peak_step = lift_turns_peak_step(lt);
         s->lift_interval_max_us = lift_turns_interval_max_us(lt);

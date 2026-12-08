@@ -554,6 +554,14 @@ def _c1_board(f: Facts) -> list:
         want = _short_calibration(f.vehicle_calibration_id)
         if want is None or b.get("vehicle_calibration") != want:
             out.append("precondition:C1:board:vehicle_calibration")
+    if b.get("state_seen"):
+        # the lift mode both ways (Codex L2a impl r2 P1): a multi-turn board reports HOMED while its power-on origin
+        # holds; a single-turn image never does, so the same calibration id cannot hide the other mode
+        homed = bool(b.get("lift_homed"))
+        if f.lift_multiturn is True and not homed:
+            out.append("precondition:C1:board:lift_not_homed")  # a single-turn image, or no power-on origin
+        elif f.lift_multiturn is False and homed:
+            out.append("precondition:C1:board:lift_multiturn_board")
     return out
 
 

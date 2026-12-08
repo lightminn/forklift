@@ -177,18 +177,56 @@ static void lift_zero_keeps_the_gap_rule(void)
     CHECK(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID);
 }
 
-/* an ARM or a stop with the forks in the 5 mm margin holds them at the travel's end, not outside it (r1 P2-5) */
-static void lift_hold_here_stays_inside_the_travel(void)
+/* In the 5 mm margin above travel_m an ARM and a stop hold where the forks are and never push them further up; a
+   DRIVE target is what brings them inside (Codex L2a impl r2 P2-2) */
+static void lift_margin_holds_without_pushing_out(void)
 {
     mt_boot(2048, 1);
     mt_move(mt_cnt_of(0.254));
     CHECK(d.lift.valid && !d.lift.out_of_range);
+    float here = d.lift.position;
     arm_and_zero(); /* its DRIVE holds the lift (lift_hold) */
-    CHECK_NEAR(d.lift_target, 0.25, 1e-6);
-    CHECK_NEAR(d.lift_ref, 0.25, 1e-6);
+    CHECK_NEAR(d.lift_target, here, 1e-6);
+    CHECK_NEAR(d.lift_ref, here, 1e-6);
+    CHECK(out.duty[DRIVE_CH_H] == 0.0f); /* no move at ARM */
+    mt_move(mt_cnt_of(0.2525)); /* sagged, still outside: the PI would push up -- held at 0 */
+    CHECK(out.duty[DRIVE_CH_H] == 0.0f);
     ticks(160); /* no fresh DRIVE: STOPPING */
     CHECK(d.mode != DRIVE_MODE_ARMED);
-    CHECK(d.lift_target <= 0.25f + 1e-6f);
+    CHECK(out.duty[DRIVE_CH_H] == 0.0f);
+    /* below travel_m: never pushed further down */
+    mt_boot(2048, 1);
+    mt_move(mt_cnt_of(-0.013));
+    CHECK(d.lift.valid && !d.lift.out_of_range);
+    arm_and_zero();
+    mt_move(mt_cnt_of(-0.0115));
+    CHECK(out.duty[DRIVE_CH_H] == 0.0f);
+    /* an explicit DRIVE target is clipped to travel_m and moves the forks inward */
+    mt_boot(2048, 1);
+    mt_move(mt_cnt_of(0.254));
+    arm_and_zero();
+    link_msg m = drive_msg(3, 0, 0, 0, 150, echo_now());
+    m.u.drive.flags = 0;
+    m.u.drive.lift_m = 0.30f;
+    send(m);
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_NEAR(d.lift_target, 0.25, 1e-6);
+    tick();
+    CHECK(out.duty[DRIVE_CH_H] * (float)mt_dsign < 0.0f); /* logical down */
+}
+
+/* HOMED in STATE says the power-on origin is in force: the host's C1 tells a multi-turn board by it (r2 P1) */
+static void lift_homed_marks_the_multiturn_origin(void)
+{
+    link_state s;
+    mt_boot(2048, 1);
+    mt_move(500);
+    drive_fill_state(&d, &s);
+    CHECK(s.lift_status & LINK_LIFT_HOMED);
+    mt_boot_with(2048, 1, DRIVE_RESET_PIN);
+    mt_move(500);
+    drive_fill_state(&d, &s);
+    CHECK(!(s.lift_status & LINK_LIFT_HOMED));
 }
 
 static void lift_loss_invalidates_until_power_reset(void)
@@ -319,7 +357,8 @@ int main(void)
     lift_m_follows_the_multiturn_count();
     lift_pi_drives_across_a_wrap();
     lift_zero_keeps_the_gap_rule();
-    lift_hold_here_stays_inside_the_travel();
+    lift_margin_holds_without_pushing_out();
+    lift_homed_marks_the_multiturn_origin();
     lift_loss_invalidates_until_power_reset();
     lift_non_power_reset_has_no_origin();
     lift_range_margin();
