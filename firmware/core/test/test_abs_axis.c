@@ -166,8 +166,103 @@ static void config_must_avoid_wrap_cut(void)
     CHECK(!abs_axis_config_valid(&c));
 }
 
+/* Raw 0 inside the joint range (2026-12-08): slow crossings both ways and a stop on 0 stay valid; a stuck-low MISO
+   (0x0000 after a far angle, or from boot) turns the axis invalid after invalid_limit frames. */
+static void zero_crossed_slowly_both_ways(void)
+{
+    abs_axis_config c = base_config(); /* zero offset 0: raw 0 is joint 0, inside [-1, 1] */
+    abs_axis a;
+    abs_axis_init(&a);
+    for (int r = 20; r >= -20; r--) { /* down through 0 one count a frame */
+        abs_axis_update(&a, &c, frame((uint16_t)((r + 4096) % 4096)), true);
+        CHECK(a.valid);
+        CHECK_NEAR(a.position, r * TWO_PI / 4096.0, 1e-5);
+    }
+    for (int r = -20; r <= 20; r += 3) { /* and back up, 3 counts a frame */
+        abs_axis_update(&a, &c, frame((uint16_t)((r + 4096) % 4096)), true);
+        CHECK(a.valid);
+    }
+    abs_axis_update(&a, &c, frame(16), true); /* exactly ZERO_NEAR away, then 0 */
+    abs_axis_update(&a, &c, 0x0000, true);
+    CHECK(a.valid && a.bad_streak == 0);
+    CHECK_NEAR(a.position, 0.0, 0.0);
+    abs_axis_update(&a, &c, frame(4080), true); /* -16 */
+    abs_axis_update(&a, &c, 0x0000, true);
+    CHECK(a.valid && a.bad_streak == 0);
+    CHECK_EQ_U(a.zero_rejects, 0);
+    CHECK_EQ_U(a.crc_errors, 0);
+}
+
+static void stops_on_zero_and_stays_valid(void)
+{
+    abs_axis_config c = base_config();
+    abs_axis a;
+    abs_axis_init(&a);
+    abs_axis_update(&a, &c, frame(2), true);
+    for (int i = 0; i < 5000; i++) { /* parked on raw 0 for 5 s of frames */
+        abs_axis_update(&a, &c, 0x0000, true);
+    }
+    CHECK(a.valid && !a.out_of_range);
+    CHECK_NEAR(a.position, 0.0, 0.0);
+    abs_axis_update(&a, &c, frame(4095), true); /* sensor noise either side */
+    abs_axis_update(&a, &c, 0x0000, true);
+    abs_axis_update(&a, &c, frame(1), true);
+    CHECK(a.valid);
+    CHECK_EQ_U(a.zero_rejects, 0);
+}
+
+static void stuck_low_after_a_far_angle_is_invalid(void)
+{
+    abs_axis_config c = base_config();
+    abs_axis a;
+    abs_axis_init(&a);
+    abs_axis_update(&a, &c, frame(300), true);
+    float held = a.position;
+    abs_axis_update(&a, &c, 0x0000, true); /* 300 -> 0 in one frame: not motion */
+    CHECK(a.valid);                        /* one failed sample, position held */
+    CHECK_NEAR(a.position, held, 0.0);
+    abs_axis_update(&a, &c, 0x0000, true);
+    CHECK(a.valid);
+    abs_axis_update(&a, &c, 0x0000, true); /* invalid_limit (3) in a row */
+    CHECK(!a.valid);
+    CHECK_EQ_U(a.zero_rejects, 3);
+    CHECK_EQ_U(a.crc_errors, 0); /* not a CRC failure: the host tells a stuck-low apart by this */
+    for (int i = 0; i < 1000; i++) {
+        abs_axis_update(&a, &c, 0x0000, true);
+    }
+    CHECK(!a.valid); /* stays invalid while it reads 0 */
+    abs_axis_update(&a, &c, frame(300), true); /* the MISO back: valid again */
+    CHECK(a.valid);
+    /* 17 counts away is far: rejected */
+    abs_axis_update(&a, &c, frame(17), true);
+    abs_axis_update(&a, &c, 0x0000, true);
+    CHECK_EQ_U(a.bad_streak, 1);
+    abs_axis_update(&a, &c, frame(4079), true);
+    abs_axis_update(&a, &c, 0x0000, true);
+    CHECK_EQ_U(a.bad_streak, 1);
+}
+
+static void zero_from_boot_is_invalid_until_it_moves(void)
+{
+    abs_axis_config c = base_config();
+    abs_axis a;
+    abs_axis_init(&a);
+    for (int i = 0; i < 10; i++) {
+        abs_axis_update(&a, &c, 0x0000, true); /* stuck low from boot, or parked exactly on raw 0 */
+    }
+    CHECK(!a.valid);
+    abs_axis_update(&a, &c, frame(3), true); /* turned a little by hand */
+    CHECK(a.valid);
+    abs_axis_update(&a, &c, 0x0000, true); /* now 0 is the value 0 */
+    CHECK(a.valid && a.bad_streak == 0);
+}
+
 int main(void)
 {
+    zero_crossed_slowly_both_ways();
+    stops_on_zero_and_stays_valid();
+    stuck_low_after_a_far_angle_is_invalid();
+    zero_from_boot_is_invalid_until_it_moves();
     kth_counters();
     decodes_datasheet_word();
     crc_and_freshness_streaks();
