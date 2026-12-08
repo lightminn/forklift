@@ -8287,13 +8287,20 @@ class MissionCore:
     LEG_END_WIDTH_S = 0.5  # the reading's width: the largest over this long (it varies 0.015-0.028 m/s in the HIL)
 
     def _end_slack_decided(self) -> bool:
-        """This tick's hold was decided by the measured question's leg-end slack answer (the trace's deciding one)."""
+        """This tick's hold was decided by the measured question's leg-end slack answer (the trace's deciding one) and
+        the stop arc alone would have let the asked speed through -- an arc under it refuses it by itself, so the hold
+        is the obstacle side's even where the slack's lower limit is the recorded branch (Codex 8.1 impl round 1
+        P2-2)."""
         lt_ = self._limit_trace
         if lt_ is None or not lt_.get("hold") or (lt_.get("basis") or (None,))[0] != "measured":
             return False
         qs_, k_ = lt_.get("questions") or [], lt_.get("decided_by")
-        ans_ = (qs_[k_].get("answer") if k_ is not None and k_ < len(qs_) else None) or {}
-        return ans_.get("branch") == "slack_end"
+        q_ = qs_[k_] if k_ is not None and k_ < len(qs_) else {}
+        ans_ = q_.get("answer") or {}
+        if ans_.get("branch") != "slack_end":
+            return False
+        arc_, asked_ = ans_.get("arc_limit"), q_.get("asked_mps")
+        return arc_ is not None and asked_ is not None and float(arc_) >= float(asked_)
 
     def _leg_end_width(self, t: float, speed: SafetySpeed) -> float:
         """The measured reading's width (its bound less its magnitude), the largest over ``LEG_END_WIDTH_S``."""

@@ -41,3 +41,21 @@ def test_the_permission_is_unchanged_near_the_end():
     c, _, _ = transport_core(SafetySpeed(0.05, 0.07, (1,)), left=0.06)
     out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.07, False, None)
     assert out.why != "leg_end_cap", out
+
+
+def _trace(arc_limit, asked=0.0195, branch="slack_end"):
+    q = {"role": "measured_reading", "asked_mps": asked,
+         "answer": {"branch": branch, "arc_limit": arc_limit, "path_limit": 0.01586}}
+    return {"hold": True, "basis": ("measured",), "questions": [q], "decided_by": 0}
+
+
+def test_a_hold_the_stop_arc_alone_refuses_is_not_the_slacks():
+    """Codex 8.1 impl round 1 P2-2: an occupied arc (limit 18.57 mm/s) under the reading's bound (19.50) refuses it by
+    itself; the slack's lower 15.86 stays the recorded branch, but the hold is the obstacle side's."""
+    c, _, _ = transport_core(standing_speed(), left=0.04)
+    c._limit_trace = _trace(0.01857)  # noqa: SLF001
+    assert c._end_slack_decided() is False  # noqa: SLF001
+    c._limit_trace = _trace(0.0300)  # noqa: SLF001 -- the arc alone lets the bound through: the slack decided
+    assert c._end_slack_decided() is True  # noqa: SLF001
+    c._limit_trace = _trace(0.0300, branch="stop_arc")  # noqa: SLF001
+    assert c._end_slack_decided() is False  # noqa: SLF001
