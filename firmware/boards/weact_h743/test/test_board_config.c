@@ -137,6 +137,13 @@ int main(void)
             CHECK_NEAR(a.position, want[i] * 6.283185307179586 / 4096.0, 2e-4);
         }
         CHECK_EQ_I(c->duty_sign[DRIVE_CH_M], 1);
+        /* 2026-12-08 on the floor (user): R is the reversed rear motor; the steering PI raised from kp 1.0 / 0.2 */
+        CHECK_EQ_I(c->duty_sign[DRIVE_CH_L], 1);
+        CHECK_EQ_I(c->duty_sign[DRIVE_CH_R], -1);
+        CHECK(c->steer_pi.kp == 5.0f && c->steer_pi.ki == 0.0f && c->steer_pi.out_max == 1.0f); /* lead 75dcb2e6 */
+        for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
+            CHECK(c->overcurrent_a[ch] == 10.0f); /* the 10 A stall figure: 5 A tripped every floor start (2026-12-08) */
+        }
     }
     /* Raw zero inside the steering range is a valid configuration (2026-12-08: the magnet cannot be refitted and the
        steering's raw angle crosses 0; the core tells a stuck-low MISO apart, test_abs_axis). */

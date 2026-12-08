@@ -285,7 +285,7 @@ def planning_settings(data: dict, kin) -> tuple:
     by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
     from forklift_core.planning import pallet_mission as pm
 
-    low, high = kin.cfg.command_curvature_range
+    low, high = kin.cfg.auto_command_curvature_range  # AUTO's: the teleop may reach the mechanism ends, AUTO does not
     cap = min(-float(low), float(high))
     settings = {k: data[k] for k in ("lift_target_m", "lift_rate_mps", "drive_acceleration_mps2",
                                      "withdraw_speed_mps")}
@@ -1992,7 +1992,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         raise AssemblyRefused(["files_changed:odometry_age"])  # the table judged is the table the layer takes
     age = json.loads(data.decode("utf-8"))
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
-    kappa = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
+    # how far the truck may curve between a scan and its placement: AUTO never commands past its own range (the
+    # steering map reaches +-45 deg for the teleop since 2026-12-08; the layer keeps the range it had before, Codex
+    # #869 r3). The encoder bound below stays on the whole map: a measurement, not a command.
+    kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
     # the layer's grid over the S10-A field and a metre round it (the odometry frame is the map frame at the HIL start,
     # 10.5); the teleop bridge's +-hall_half_m square (800 x 800 cells) is far larger than the field it drives in
     x0, x1, y0, y1 = _odom_bounds(cfg)

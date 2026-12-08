@@ -182,6 +182,7 @@ class McuLinkHost:
         self._stale_reported = False
         self._seq = int(initial_seq) & 0xFFFF
         self.last_queued_seq: int | None = None  # the newest queued frame's seq (the port's result names it)
+        self.last_dropped: dict[str, int] = {}  # kind -> seq of the newest frame of that kind dropped before writing
         self.disconnects = 0  # how many times the adapter lost the device (the teleop bridge rechecks its session)
         self.stales = 0  # how many times the link went stale (a gap between two cycles counts: video braking, e)
         # the e-stop waiver (docs/plans/2026-11-18-v1-estop-waiver.md 3): the opened tty's USB product string, read by
@@ -914,6 +915,7 @@ class McuLinkHost:
         for o in self._outbox:
             if which(o):
                 self._log("dropped", None, o.data, {"kind": o.kind, "seq": o.seq, "why": why})
+                self.last_dropped[o.kind] = o.seq
             else:
                 kept.append(o)
         self._outbox = kept

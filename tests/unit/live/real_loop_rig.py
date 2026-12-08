@@ -35,7 +35,7 @@ from test_core_async_plan import FakeJobs  # noqa: E402
 
 EPOCH = 9
 KIN = RealKinematics(VEH)
-CAP = min(-KIN.cfg.command_curvature_range[0], KIN.cfg.command_curvature_range[1])  # the command range (PR-a)
+CAP = min(-KIN.cfg.auto_command_curvature_range[0], KIN.cfg.auto_command_curvature_range[1])  # AUTO's command range (PR-a; capped since the truck night)
 STAGES = ra.S10A_STAGES
 PALLET = (3.0, 0.0, 0.0)
 
@@ -433,7 +433,7 @@ class Rig:
             age_ = __import__("json").loads((ROOT / layer_cfg["odometry_age"]).read_text())  # the real layer's table
             table = AgeErrorTable(tuple(age_["ages_s"]), tuple(age_["cumulative_position_m"]),
                                   tuple(age_["cumulative_yaw_rad"]))
-            kappa_ = max(abs(k) for k in VEH.steering.curvatures_inv_m)
+            kappa_ = max(abs(k) for k in VEH.auto_command_curvature_range)  # real_run's layer: AUTO's range
             hall = SimpleNamespace(x_min_m=-2.0, x_max_m=7.0, y_min_m=-3.0, y_max_m=3.0)
             # scan_period_s: 0.12 is the operating lidar.yaml's (its stop latency 0.52 s, U3e-1b)
             grid_cfg, perm_cfg = real_layer_configs(layer_cfg, error_table=table, budget_s=0.10, scan_period_s=scan_period_s,
@@ -524,7 +524,7 @@ class Rig:
         # the arbiter's clock is seconds, the permit's ns (6a-2b design 10.1)
         self.arbiter.rearm_refusal, self.arbiter.on_rearmed = self.permit.arbiter_callbacks()
         params = EncoderSpeedParams(radius_m=VEH.wheel_radius_m, counts_per_rev=VEH.counts_per_wheel_rev,
-                                    track_m=VEH.track_m, kappa_max=CAP, axle_accel_mps2=0.5, max_age_s=0.1,
+                                    track_m=VEH.track_m, kappa_max=max(abs(k) for k in VEH.steering.curvature_range), axle_accel_mps2=0.5, max_age_s=0.1,
                                     dt_min_s=0.02, dt_max_s=0.2)
         def t_of(n):
             return (int(n) - 10_000 * MS) / 1e9

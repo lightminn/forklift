@@ -49,12 +49,13 @@ from forklift_core.live import drive_profile as dprof  # noqa: E402
 from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
+from forklift_core.live import stop_why  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
-from forklift_core.mcu_link.messages import McuState  # noqa: E402
+from forklift_core.mcu_link.messages import McuState, Mode, RejectReason  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.kinematics import RealKinematics, teleop_limit_overrides  # noqa: E402
 from forklift_core.plant.mcu_host import HostConfig, McuLinkHost  # noqa: E402
@@ -75,6 +76,10 @@ from forklift_core.safety.teleop_drive import TeleopLimits  # noqa: E402
 from real_mcu_link import run_all, _BAUDS, ReconnectingLink, open_raw  # noqa: E402
 
 CYCLE_S = 0.02
+# the teleop command's age bound on the real truck (user 2026-12-08: 0.30 s expired on Wi-Fi bunching, COMMAND_TIMEOUT
+# every few seconds; record teleop_19700101_090110_3559): after the link stops, the truck may drive up to this long.
+# The arbiter's own default (design 5.4) stays for the simulated consoles.
+COMMAND_MAX_AGE_S = 1.0
 
 NO_STATE_HINT_S = 2.0  # no STATE this long: tell the operator (no automatic USB reset, lead 2026-11-12)
 NO_STATE_HINT = "MCU STATE 없음 — USB 가 멈췄으면 주 전원을 재투입하세요(자동 리셋 없음)"
@@ -258,7 +263,7 @@ class Bridge:
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
                  survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None,
                  loaded=None, record_min_free_b: int | None = None, record_dir=None, disk_free=None,
-                 disk_period_s: float = 1.0):
+                 disk_period_s: float = 1.0, obstacle_advisory: bool = True):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -330,18 +335,32 @@ class Bridge:
         # teleop console (e) design 7: the bridge's own index into arbiter.events (the real path only appends), the
         # video_off refusals already recorded and when, and the session's counts -- rows that only record
         self._video_ev = 0
+        # the console's top line (stop_why): the last stop with the board's bits then, this cycle's arm wait, and the
+        # bridge's own index into arbiter.events for the arbiter's own stops (lead 2026-12-08)
+        self._why_stop: tuple[str, int] | None = None
+        self._why_ev = 0
+        self._arm_wait: str | None = None
+        # [결함 지우기] (lead 2026-12-08): accepted in the request, queued after the core's cycle (a DISARM the cycle
+        # writes would drop it, Codex r1 P2); sent in this FAULT episode (the board's refusal is shown)
+        self._clear_pending = False
+        self._clear_sent_ns: int | None = None
+        self._clear_seq: int | None = None
+        self._clear_not_sent_told = False
         self._video_off_seen = 0
         self._video_off_row_s: float | None = None
         self.video_counts = {"video_disarms": 0, "mcu_expiries": 0, "video_off_refused": 0}
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
+                                                         command_max_age_s=COMMAND_MAX_AGE_S,
                                                          survey_requests=survey is not None,
                                                          speed_unmeasured_ok=self.degrade,
-                                                         parts_requests=self.degrade, video_enabled=False),
+                                                         parts_requests=self.degrade, video_enabled=False,
+                                                         fault_clear_requests=True),
                                lambda: secrets.token_hex(16), mission=None)
         if survey is not None:
             self.arbiter.survey_request = self._survey_request
         if self.degrade:
             self.arbiter.parts_request = self._parts_request
+        self.arbiter.fault_clear_request = self._fault_clear_request
         # G6: a drive profile (its file's dict) replaces the joystick's two ratios; None for the hand alone
         self.profile = None if profile is None else dprof.ProfileRunner(
             dprof.parse_profile(profile, self.profile_limits()), self.profile_limits())
@@ -365,7 +384,8 @@ class Bridge:
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
                                     if safety_watch else None,
                                     **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
-                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle)}
+                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle),
+                                        "obstacle_advisory": obstacle_advisory}
                                        if self.degrade else {}))
         self._fresh.target = self.core
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)
@@ -520,6 +540,60 @@ class Bridge:
             self.record.put_row(row)
         return None, {"parts": self.core.parts_view()}
 
+    def _fault_clear_request(self, msg, now_mono):
+        """The teleop screen's [결함 지우기] (lead 2026-12-08): the board's CLEAR_FAULTS while it is in FAULT or ESTOP
+        and the core is not arming or armed. The board decides (contract 3.2: e-stop released, current sense valid,
+        no axis out of its range); BOOT re-initialises the drivers, then DISARMED. Accepted here, it is sent after
+        this cycle's decision (``_clear_now``) behind a stop boundary: driving again always needs a new ARM."""
+        now_ns = self.clock() if self.clock is not None else int(now_mono * 1e9)
+        st = self.host.state
+        self._fault_clear_row(now_ns, st)
+        if st is None:
+            return "no_state", {}
+        if st.mode not in (Mode.FAULT, Mode.ESTOP):
+            return "not_latched", {}
+        if self.core.phase in (rt.ARMING, rt.READY):
+            return "armed", {}
+        if not self.host.health(now_ns).fresh:
+            return "no_state", {}  # what McuHost.request_clear_faults refuses, checked before the answer (r2 P2)
+        if len(self.host._outbox) >= self.host.cfg.outbox_max:  # noqa: SLF001
+            return "outbox_full", {}
+        # the stop boundary now, inside the request -- before this cycle's arm machine, which could otherwise send
+        # an ARM the arbiter took during the FAULT (a DEGRADE part fault arms from FAULT; Codex r2 P1)
+        self.core._stop(now_ns, "fault_clear", {})  # noqa: SLF001
+        self._why_stop = ("fault_clear", int(st.fault_flags))
+        self._clear_pending = True
+        return None, {}
+
+    def _clear_now(self, now_ns: int, rec: dict) -> None:
+        """After the core's cycle, before the transmit: a stop boundary first -- an ARM the arbiter accepted during the
+        FAULT must not run once the board is DISARMED again (Codex r1 P1) -- then CLEAR_FAULTS, with the idle ping's
+        DISARM (which drops a queued CLEAR_FAULTS) held off for half a second."""
+        self._clear_pending = False
+        st = self.host.state
+        if st is None or st.mode not in (Mode.FAULT, Mode.ESTOP) or self.core.phase in (rt.ARMING, rt.READY):
+            rec["fault_clear"] = "dropped"
+            self._clear_failed(rec["fault_clear"])
+            return
+        blocked = self.host.request_clear_faults(now_ns)
+        rec["fault_clear"] = "queued" if blocked is None else f"blocked:{blocked.reason}"
+        if blocked is None:
+            self._clear_sent_ns = now_ns
+            self._clear_seq = getattr(self.host, "last_queued_seq", None)
+            self._clear_not_sent_told = False
+            self.core.last_ping_ns = now_ns
+        else:
+            self._clear_failed(rec["fault_clear"])
+
+    def _clear_failed(self, why: str) -> None:
+        """Answered before it could be sent: the console is told it did not go out (Codex r2 P2)."""
+        self.channels.put(None, {"t": "event", "kind": "fault_clear_not_sent", "reason": why})
+
+    def _fault_clear_row(self, now_ns: int, st) -> None:
+        if self.record is not None:
+            self.record.put_row({"t": "fault_clear", "host_ns": now_ns, "mode": None if st is None else st.mode.name,
+                                 "faults": None if st is None else int(st.fault_flags)})
+
     def mark(self, label: str, host_ns: int) -> None:
         """An operator marker (record design 4): queued like any row."""
         if self.record is not None:
@@ -569,6 +643,9 @@ class Bridge:
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
+        if self._clear_pending:
+            self._clear_now(now_ns, rec)
+        self._note_why(rec)
         out = rec.pop("_out")
         now = now_ns / 1e9
         if self.link.state_due(now):
@@ -624,8 +701,15 @@ class Bridge:
                               "calibration_id": self.vehicle.calibration_id},
                     reverse_wait=bool(self.arbiter.drive.reverse_wait or self.core._board_hold))
             notes = self.notes(now_ns)
+            # the fixed start guidance and the DEGRADE session's switched-off list go below, small (user 2026-12-08:
+            # the top line is for why it stopped); notes() keeps every line for the rest
+            guidance = self.guidance_lines()
+            notes = [n for n in notes if n not in guidance]
             if notes:
                 msg["notes"] = notes
+            if guidance:
+                msg["guidance"] = guidance
+            msg["why"] = self.why_view()
             # the console's wire sends standard JSON only and drops a message with a NaN in it (console/wire.encode):
             # a sensor reading NaN anywhere would silence every state (Jetson 2026-12-07, KTH CRC errors) -- each
             # non-finite number goes as null instead
@@ -653,10 +737,13 @@ class Bridge:
             self.channels.put(None, {"t": "event", "kind": "watch_stop", "reason": trip})
         stuck = rec.get("steering_stuck")
         if stuck is not None:
-            # lead 2026-12-07: warned, not stopped -- the drive goes on at the creep speed
+            # lead 2026-12-07: warned, not stopped -- the drive goes on (crept only where the creep is on; the truck's
+            # teleop creep is off since 2026-12-08, Codex #869 r3)
             self.channels.put(None, {"t": "event", "kind": "steering_stuck",
                                      "reason": f"조향이 목표로 안 감(오차 {stuck['error_rad']:.2f} rad, "
-                                               f"{stuck['since_s']:.1f} s) — 느린 속도로 계속"})
+                                               f"{stuck['since_s']:.1f} s) — "
+                                               + ("느린 속도로 계속" if stuck.get("creep") else
+                                                  "속도 그대로 계속(조향 끝에 닿았으면 정상)")})
         over = rec.get("duty_over_cap")
         if over is not None:
             # Codex kff review P2-1: warned, not stopped -- the board's flashed kff is likely not this host's
@@ -913,6 +1000,70 @@ class Bridge:
         return [f"라이다 없음({why}) — 이 세션(비DEGRADE)에서는 주행 불가 · --no-degrade 없이 다시 시작하면 "
                 "DEGRADE 로 주행 가능"]
 
+    def guidance_lines(self) -> list[str]:
+        """The lines that hold for the whole session: the operator's own look and the DEGRADE session's switched-off
+        list (shown small and folded, below the top line)."""
+        return [rt.START_GUIDANCE_TEXT] + (self.degrade_notes() if self.degrade else [])
+
+    def _note_why(self, rec: dict) -> None:
+        """Keep what the top line needs from this cycle: a stop (the core's own, else the arbiter's) with the board's
+        fault bits at that moment, and the arming's wait."""
+        st = self.host.state
+        flags = 0 if st is None else int(st.fault_flags)
+        ev = self.arbiter.events
+        if len(ev) < self._why_ev:
+            self._why_ev = 0
+        for e in ev[self._why_ev:]:
+            if e.get("event") == "mode" and e.get("to") == "STOPPED":
+                self._why_stop = (str(e.get("reason")), flags)
+        self._why_ev = len(ev)
+        if rec.get("stop"):
+            self._why_stop = (str(rec["stop"]), flags)
+        self._arm_wait = rec.get("arm_wait")
+        if st is None or st.mode not in (Mode.FAULT, Mode.ESTOP):
+            self._clear_sent_ns = None  # the FAULT episode is over
+        elif self._clear_answer(st) == "NOT_SENT" and not self._clear_not_sent_told:
+            self._clear_not_sent_told = True  # queued, then dropped before the write (Codex r3 P2)
+            self._clear_failed("dropped_from_queue")
+
+    def why_view(self) -> dict | None:
+        st = self.host.state
+        rate = self.core.rate
+        prog = rate.progress_s() if rate.verdict != rt.RATE_VERIFIED else None
+        return stop_why.why_view(mcu_mode=None if st is None else st.mode,
+                                 fault_flags=0 if st is None else int(st.fault_flags), mode=self.arbiter.mode,
+                                 stop=self._why_stop, arm_wait=self._arm_wait, clock_progress=prog,
+                                 degrade=self.degrade,
+                                 clear_answer=self._clear_answer(st), advisory=self._advisory())
+
+    CLEAR_JUDGE_NS = 100_000_000
+
+    def _advisory(self) -> str | None:
+        """The obstacle the DEGRADE session only shows (``advisory:<why>``), while the truck is armed."""
+        return self.core.advisory_now() if self.core.phase == rt.READY else None
+
+    def _clear_answer(self, st) -> str | None:
+        """What became of this clear, for the top line (Codex r2/r3 P2: a time alone proves no answer):
+        NOT_SENT -- dropped from the queue before the write (a DISARM drops a queued CLEAR_FAULTS);
+        TAKEN -- the board accepted it (its last_rx_seq reached the clear's seq with no refusal: drive.c sets both) and
+        is in FAULT again, e.g. the driver re-initialisation failed;
+        the refusal's name -- a STATE read at least 100 ms after it shows a refusal and the seq not reached;
+        UNANSWERED -- 100 ms later neither. None: no clear in this FAULT episode, or too early."""
+        if st is None or self._clear_sent_ns is None:
+            return None
+        seq = self._clear_seq
+        if seq is not None and getattr(self.host, "last_dropped", {}).get("CLEAR_FAULTS") == seq:
+            return "NOT_SENT"
+        rx = getattr(self.host, "_state_rx_ns", None)
+        if rx is None or rx < self._clear_sent_ns + self.CLEAR_JUDGE_NS:
+            return None
+        reached = seq is not None and ((int(st.last_rx_seq) - seq) & 0xFFFF) < 0x8000
+        if reached and st.reject_reason == RejectReason.NONE:
+            return "TAKEN"
+        if st.reject_reason != RejectReason.NONE and not reached:
+            return st.reject_reason.name
+        return "UNANSWERED"
+
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""
         notes = [self.core.cap_note() + " · 바퀴 감시·탈출 보조 꺼짐"]
@@ -920,6 +1071,8 @@ class Bridge:
             notes.append(f"라이다 미구성 · 장애물 정지 꺼짐 ({LIDAR_NOTES.get(self.lidar_note, self.lidar_note)})")
         elif self.lidar_view()["state"] == "unjudgeable":
             notes.append(f"라이다 판단 불가({self.lidar_view()['reason']}) → 장애물 정지 꺼짐")
+        elif self.core.obstacle_advisory:
+            notes.append("장애물 판정은 표시만 · 멈추지 않음(사람 판단)")
         return notes
 
     def close(self, now_ns: int) -> bool:
@@ -1435,6 +1588,9 @@ def _main(argv, stop_asked: dict) -> int:
     ap.add_argument("--no-degrade", action="store_true",
                     help="the session as before parts could go missing (docs/plans/2026-12-04-teleop-degraded-parts.md:"
                          " every part required; a survey always drives this way)")
+    ap.add_argument("--obstacle-stop", action="store_true",
+                    help="DEGRADE: a judged obstacle stops the truck (plan 2.6, 2.8) instead of only being shown -- the "
+                         "default since 2026-12-08 is the person's judgement first (user)")
     ap.add_argument("--duty-cap", type=float, default=rt.DUTY_CAP_DEFAULT,
                     help=f"DEGRADE: the open-loop duty cap at start ({rt.DUTY_CAP_RANGE[0]}-{rt.DUTY_CAP_RANGE[1]}, "
                          f"default {rt.DUTY_CAP_DEFAULT}; the console changes it)")
@@ -1674,7 +1830,8 @@ def _main(argv, stop_asked: dict) -> int:
                         record_dir=None if not args.record else str(Path(args.record).resolve().parent),
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
-                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded)
+                        degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded,
+                        obstacle_advisory=not args.obstacle_stop)
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
         knote = kernel_note(kernel_head)

@@ -5746,8 +5746,7 @@ static void degrade_arm_takes_a_latched_kth_fault(void)
     CHECK_EQ_U(d.latched & ~DRIVE_PART_FAULTS, 0);
     send(arm_msg(60, d.boot_id, echo_now()));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* the plain ARM as before */
-    send(simple(LINK_CLEAR_FAULTS, 61));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* CLEAR waits for the KTH, as before */
+    /* (a CLEAR here is accepted since 2026-12-08: clear_takes_a_cut_kth) */
     send(arm_flags_msg(62, LINK_ARM_DEGRADE));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
@@ -5791,6 +5790,109 @@ static void degrade_arm_takes_a_latched_kth_fault(void)
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
     CHECK_EQ_U(d.latched, latched);
+}
+
+/* Lead 2026-12-08 on the truck: DEGRADE with the lift KTH unconnected, an overcurrent on L latched, and CLEAR answered
+   SENSOR_INVALID forever. An invalid KTH no longer keeps a latch (the next ARM decides); a valid KTH out of its range
+   and an invalid current sense still do. */
+static void clear_takes_a_cut_kth(void)
+{
+    boot(0);
+    in.abs_fresh[1] = false; /* the lift KTH is not connected */
+    ticks(3);
+    dg_arm(LINK_ARM_DEGRADE);
+    CHECK(d.lift_cut && !d.steer_cut);
+    in.adc_raw[DRIVE_CH_L] = adc_for(6.0);
+    dg_drive(10.0f, 10.0f, 0.0f, 25);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.latched & DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L));
+    in.adc_raw[DRIVE_CH_L] = 0;
+    ticks(5);
+    CHECK(!d.lift.valid);
+    send(arm_flags_msg(200, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* an overcurrent is not a part fault */
+    send(simple(LINK_CLEAR_FAULTS, 201));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+    CHECK_EQ_U(d.latched, 0);
+    ticks(200);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID); /* still shown as a condition */
+    send(arm_msg(202, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* the plain ARM still refuses the axis */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    send(arm_flags_msg(203, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.lift_cut && !d.steer_cut);
+    send(simple(LINK_DISARM, 204));
+
+    /* a plain arming whose steering KTH went invalid: CLEAR is accepted too, the plain ARM after it is not */
+    boot(0);
+    arm_and_zero();
+    in.abs_fresh[0] = false;
+    ticks(3);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    send(simple(LINK_CLEAR_FAULTS, 210));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    ticks(200);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    send(arm_msg(211, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+
+    /* a valid KTH out of its range still refuses CLEAR, with the other axis invalid or not */
+    boot(0);
+    arm_and_zero();
+    set_steer(0.6);
+    tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    uint32_t latched = d.latched;
+    send(simple(LINK_CLEAR_FAULTS, 220));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.latched, latched);
+    in.abs_fresh[1] = false;
+    ticks(3);
+    send(simple(LINK_CLEAR_FAULTS, 221));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    set_steer(0.01); /* back in range (not raw 0: the zero rule), the lift still invalid: accepted */
+    tick();
+    send(simple(LINK_CLEAR_FAULTS, 222));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+
+    /* a range fault latched, then that same KTH drops (Codex r1 P2): refused until an in-range sample */
+    boot(0);
+    arm_and_zero();
+    set_steer(0.6);
+    tick();
+    CHECK(d.latched & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    in.abs_fresh[0] = false;
+    ticks(3);
+    CHECK(!d.steer.valid);
+    send(simple(LINK_CLEAR_FAULTS, 225));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    send(arm_flags_msg(226, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
+    in.abs_fresh[0] = true;
+    set_steer(0.01);
+    tick();
+    send(simple(LINK_CLEAR_FAULTS, 227));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+
+    /* an invalid current sense still refuses */
+    boot(0);
+    arm_and_zero();
+    in.abs_fresh[1] = false;
+    in.adc_fresh = false;
+    ticks(5);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    send(simple(LINK_CLEAR_FAULTS, 230));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
 }
 
 /* Any other latched bit beside the part faults keeps the FAULT (lead condition (c)): one vector per bit. */
@@ -5990,6 +6092,7 @@ static void degrade_tests(void)
 {
     degrade_arm_flags_are_checked();
     degrade_arms_without_kth();
+    clear_takes_a_cut_kth();
     degrade_wheels_are_open_loop();
     degrade_slew_and_sign();
     degrade_arm_takes_a_part_fault();

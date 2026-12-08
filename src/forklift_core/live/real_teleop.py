@@ -52,6 +52,11 @@ UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_
 UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
 LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
 STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
+# the layer's judged obstacles (drive_permission: a blocked cell, edge or unseen cell on the arc or path, or the speed
+# its verified distance allows) -- the only zeros a DEGRADE session's obstacle advisory shows instead of obeying; a
+# scan in work (layer_pending), stale evidence, a lost rehearsal check or an unsure direction still hold at 0 (Codex
+# truck-night P2)
+OBSTACLE_REASONS = ("occupied", "edge", "unknown", "limit")
 # what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
 STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
               "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0",
@@ -62,9 +67,12 @@ def unjudgeable(reason: str) -> bool:
     return reason in UNJUDGEABLE or reason.startswith(UNJUDGEABLE_PREFIX)
 
 
-# a steering error above the creep threshold that has not shrunk by STEER_PROGRESS_RAD for STEER_STUCK_S: warned once
+# a steering error above STEER_STUCK_THRESHOLD_RAD that has not shrunk by STEER_PROGRESS_RAD for STEER_STUCK_S: warned once
 # (console and record), the drive goes on at the creep speed (lead 2026-12-07, warn and go on)
 STEER_STUCK_S = 2.0
+# The stuck warning's own threshold (Codex #869 r2 P2): the AUTO creep threshold it used to share. The teleop creep is
+# off since the 2026-12-08 truck night (teleop_creep_threshold_rad 10), which would have turned the warning off too.
+STEER_STUCK_THRESHOLD_RAD = 0.05
 STEER_PROGRESS_RAD = 0.005
 # DEGRADE: the board applying more duty than the host's kff x the largest wheel target it sent in the last
 # DUTY_OVER_S, for DUTY_OVER_S, is warned once per arming -- the board's kff (its flashed header) is not the host's
@@ -675,7 +683,8 @@ class TeleopBridge:
     def __init__(self, *, link, host, port, kinematics, params: EncoderSpeedParams, limit_mps: float, floor_permit,
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
-                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0) -> None:
+                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
+                 obstacle_advisory: bool = False) -> None:
         self.link, self.arbiter = link, link.a
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
@@ -737,6 +746,11 @@ class TeleopBridge:
         # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): None = the session as before
         self.parts = parts
         self.degrade = parts is not None
+        # DEGRADE only (user 2026-12-08: in manual teleop the person's judgement first): a judged obstacle below the
+        # cap is shown (advisory:<why>), never cut; off keeps plan 2.6/2.8 (the obstacle stops, a later unjudgeable
+        # permit halves the cap)
+        self.obstacle_advisory = bool(obstacle_advisory) and self.degrade
+        self._advisories: dict[int, tuple[int | None, str]] = {}  # direction -> (cycle, reason) shown, not obeyed
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
         self.kff = None if kff is None else float(kff)
@@ -977,6 +991,16 @@ class TeleopBridge:
             # below its own speed -- a stand's speed bound above the halved cap would hold the truck at 0 for good
             # (Codex impl review round 2 P1-2)
             return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
+        # user 2026-12-08: in manual teleop (DEGRADE) the person's judgement comes first -- a judged obstacle is shown
+        # (advisory:<why>) but never cuts the operator's cap; the stops above the cap and the MCU's own stops stay
+        if self.obstacle_advisory and why in OBSTACLE_REASONS and lim < self._cap_axle_mps(direction):
+            self._latch.pop(direction, None)
+            self._obstacle_zero.pop(direction, None)
+            self._permit_last = f"advisory:{why}"
+            # per direction and cycle: a check of the other direction this cycle must not hide it (Codex P2)
+            self._advisories[direction] = (self._last_cycle_ns, why)
+            return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
+        self._advisories.pop(direction, None)
         self._latch.pop(direction, None)
         if lim <= 0.0 and not released:
             # an obstacle zero belongs to the input held while it is seen: with the controls let go there is none
@@ -986,6 +1010,13 @@ class TeleopBridge:
             self._obstacle_zero.pop(direction, None)
         self._permit_last = why
         return lim, why
+
+    def advisory_now(self) -> str | None:
+        """An obstacle this cycle's permits only showed (any direction checked), or None."""
+        for _d, (cyc, why) in sorted(self._advisories.items()):
+            if cyc == self._last_cycle_ns:
+                return why
+        return None
 
     def permit_view(self) -> dict:
         return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
@@ -1365,6 +1396,10 @@ class TeleopBridge:
         rec["teleop_age_ms"] = None if tele is None or tele.get("rx_mono") is None \
             else round((now - tele["rx_mono"]) * 1e3, 1)
         rec["teleop_client"] = None if tele is None else tele.get("client")
+        # what is left of the teleop command's deadline (its echo's send time + command_max_age_s): the MCU's DRIVE
+        # deadline follows it, so a value near 0 before a gap is a COMMAND_TIMEOUT coming (2026-12-08 floor run)
+        rec["teleop_left_ms"] = None if tele is None or tele.get("deadline") is None \
+            else round((tele["deadline"] - now) * 1e3, 1)
         if self.rate.verdict != self._rate_seen:
             rec["rate_changed"] = self.rate.verdict
             self._rate_seen = self.rate.verdict
@@ -1437,9 +1472,9 @@ class TeleopBridge:
                                     "cap": self.duty_cap, "kff": self.kff}
 
     def _steer_watch(self, now_ns: int, error: float | None, rec: dict) -> None:
-        """Lead 2026-12-07: a steering error above the creep threshold that does not shrink for STEER_STUCK_S (a
+        """Lead 2026-12-07: a steering error above STEER_STUCK_THRESHOLD_RAD that does not shrink for STEER_STUCK_S (a
         blocked or unpowered steering motor) is warned once -- the drive goes on at the creep speed."""
-        threshold = self.arbiter.drive.limits.creep_threshold_rad
+        threshold = STEER_STUCK_THRESHOLD_RAD
         if error is None or not math.isfinite(error) or error <= threshold:
             self._steer_best, self._steer_warned = None, False
             return
@@ -1449,7 +1484,9 @@ class TeleopBridge:
         if not self._steer_warned and now_ns - self._steer_best[1] > STEER_STUCK_S * 1e9:
             self._steer_warned = True
             rec["steering_stuck"] = {"error_rad": round(float(error), 4),
-                                     "since_s": round((now_ns - self._steer_best[1]) / 1e9, 2)}
+                                     "since_s": round((now_ns - self._steer_best[1]) / 1e9, 2),
+                                     # whether the drive is crept meanwhile (the teleop creep is off on the truck)
+                                     "creep": bool(error > self.arbiter.drive.limits.creep_threshold_rad)}
 
     def _watch_step(self, now_ns: int, st, rec: dict) -> None:
         """The safety watch on this cycle's newest STATE against the wheels of the DRIVE last queued (judged only

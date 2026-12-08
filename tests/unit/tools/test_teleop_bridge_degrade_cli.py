@@ -69,7 +69,7 @@ def test_the_state_message_carries_open_loop_the_cap_and_the_parts():
     cycles(10)
     st = c.states[-1]
     assert st["parts"]["degrade"] is True and st["parts"]["duty_cap"] == 0.3
-    assert any("개루프(DEGRADE)" in n and "0.30" in n for n in st.get("notes", ()))
+    assert any("개루프(DEGRADE)" in n and "0.30" in n for n in st.get("guidance", ()))  # below, folded (2026-12-08)
     assert st["escape_offer"] is None
 
 
@@ -128,7 +128,7 @@ def test_an_unmeasured_lidar_mount_leaves_the_lidar_unconfigured_in_degrade(tmp_
 def test_the_lidar_note_is_shown():
     b, c, cycles = rig(degrade=True, lidar_note="mount_unmeasured")
     cycles(10)
-    assert any("라이다 미구성" in n and "장착 미측정" in n for n in c.states[-1].get("notes", ()))
+    assert any("라이다 미구성" in n and "장착 미측정" in n for n in c.states[-1].get("guidance", ()))
 
 
 def test_the_parts_table_has_the_lidar_and_the_unused_sensors():
@@ -144,7 +144,7 @@ def test_the_parts_table_has_the_lidar_and_the_unused_sensors():
     b, c, cycles = rig(degrade=True, scan_permit=permit)  # before any drive asks: the permit's own health
     cycles(3)
     assert c.states[-1]["parts"]["lidar"] == {"state": "unjudgeable", "reason": "no_scan_yet"}
-    assert any("라이다 판단 불가(no_scan_yet)" in n for n in c.states[-1]["notes"])
+    assert any("라이다 판단 불가(no_scan_yet)" in n for n in c.states[-1]["guidance"])
     permit.why = None
     cycles(3)
     assert c.states[-1]["parts"]["lidar"] == {"state": "ok", "reason": None}
@@ -175,13 +175,14 @@ def test_the_record_names_the_board_of_each_opening_once():
     assert b.usb_product == "fw B"
 
 
-def test_the_vehicle_file_has_no_duty_sign_and_the_sign_defaults_to_plus():
+def test_the_vehicle_files_duty_sign_is_the_one_the_session_reads():
     """Codex impl review P1-7: the DEGRADE session leaves config/real/vehicle.yaml (its hash is S10's evidence) as it
-    was; the duty sign absent from it reads +1/+1."""
+    was and reads the duty sign from it -- since 2026-12-08 the user's R -1 (the reversed wheel)."""
     raw = (REPO / "config" / "real" / "vehicle.yaml").read_text()
-    assert "wheel_duty_sign" not in raw
+    before = raw
     b, _c, _cycles = rig(degrade=True)
-    assert tuple(b.vehicle.wheel_duty_sign) == (1, 1)
+    assert tuple(b.vehicle.wheel_duty_sign) == (1, -1)
+    assert (REPO / "config" / "real" / "vehicle.yaml").read_text() == before
 
 
 class EvConsole(Console):
@@ -427,7 +428,8 @@ def test_the_bridge_takes_the_duty_sign_from_its_own_vehicle():
 
     good = tb.load_parts(tb.TELEOP_PARTS_YAML, duty_sign=(-1, -1))
     b = tb.Bridge(NoDevice(), safety_watch=False, degrade=True, parts=good)
-    assert tuple(b.parts.config.duty_sign) == tuple(b.vehicle.wheel_duty_sign) == (1, 1)
+    # the file's sign (R -1 since 2026-12-08), not the parts' (-1, -1)
+    assert tuple(b.parts.config.duty_sign) == tuple(b.vehicle.wheel_duty_sign) == (1, -1)
     assert b.core.parts is b.parts and b.parts.sha256 == good.sha256
     assert replace(good, config=b.parts.config) == b.parts
 
