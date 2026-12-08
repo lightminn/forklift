@@ -1,8 +1,8 @@
 /* Lift L2a-1 (docs/plans/2026-12-08-lift-l2a-multiturn-control.md 2.2-2.3, 2.9): the core as an image built with
    FW_CORE_LIFT_MULTITURN compiles it. The lift's position, validity and range come from the multi-turn count
    (lift_turns) instead of the single-turn abs_axis angle: metres = (reported - origin) x count_sign / counts_per_m,
-   an origin only on a power-on boot, invalid for the rest of the boot after a loss, a 0x0000 hold of zero_hold_us,
-   a 5 mm fault margin around a target clip of [min_m, max_m]. test_drive.c's world, its own tests not run here. */
+   an origin only on a power-on boot, invalid for the rest of the boot after a loss (0x0000 frames keep L1a's gap
+   rule), a 5 mm fault margin around a target clip of [min_m, max_m]. test_drive.c's world, its own tests not run here. */
 #if !defined(FW_CORE_LIFT_MULTITURN)
 #error "this test must be built with FW_CORE_LIFT_MULTITURN"
 #endif
@@ -130,40 +130,65 @@ static void lift_pi_drives_across_a_wrap(void)
     }
 }
 
-static void lift_zero_hold(void)
+static void lift_zero_keeps_the_gap_rule(void)
 {
     mt_boot(100, 1);
     mt_move(-90); /* raw 10 */
     float held = d.lift.position;
-    in.abs_frame[1] = kth_raw(0); /* the sensor's zero for 50 ms: tentative, the count held */
-    ticks(50);
+    in.abs_frame[1] = kth_raw(0); /* a pass through the sensor's zero, inside the gap: tentative, the count held */
+    ticks(2);
     CHECK(d.lift.valid);
     CHECK(d.lturns.tentative);
     CHECK_NEAR(d.lift.position, held, 1e-9);
-    CHECK_EQ_U(d.lturns.k.losses, 0);
     mt_set(-95); /* raw 5: on again */
     tick();
     CHECK(d.lift.valid && !d.lturns.tentative);
     CHECK_NEAR(d.lift.position, mt_m(-95), 1e-6);
-    in.abs_frame[1] = kth_raw(0); /* 101 ms of 0x0000 only: a MISO stuck low */
-    ticks(101);
+    in.abs_frame[1] = kth_raw(0); /* 0x0000 longer than the gap: a MISO stuck low, or a turn unseen (L1a's rule) */
+    ticks(5);
     CHECK_EQ_U(d.lturns.k.losses, 1);
     CHECK(!d.lift.valid);
     link_state s;
     drive_fill_state(&d, &s);
     CHECK(isnan(s.lift_m));
     CHECK_EQ_U(s.lift_status >> LINK_LIFT_CAUSE_SHIFT, KTH_TURNS_CAUSE_ZERO);
-    /* armed: the stuck read faults the lift */
+    /* raw 4095, one 0x0000, then no frame past the gap, then raw 1: lost (Codex L2a impl r1 P1-2) */
+    mt_boot(4095 - 0, 1);
+    tick();
+    in.abs_frame[1] = kth_raw(0);
+    tick();
+    in.abs_fresh[1] = false;
+    ticks(3);
+    in.abs_fresh[1] = true;
+    in.abs_frame[1] = kth_raw(1);
+    tick();
+    CHECK_EQ_U(d.lturns.k.losses, 1);
+    CHECK(!d.lift.valid);
+    /* armed: a stuck read faults the lift */
     mt_boot(100, 1);
     mt_move(-90);
     arm_and_zero();
     in.abs_frame[1] = kth_raw(0);
-    for (int i = 0; i < 101; i++) {
+    for (int i = 0; i < 10; i++) {
         link_msg m = drive_msg((uint16_t)(10 + i), 0, 0, 0, 150, echo_now());
         send(m);
     }
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
     CHECK(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID);
+}
+
+/* an ARM or a stop with the forks in the 5 mm margin holds them at the travel's end, not outside it (r1 P2-5) */
+static void lift_hold_here_stays_inside_the_travel(void)
+{
+    mt_boot(2048, 1);
+    mt_move(mt_cnt_of(0.254));
+    CHECK(d.lift.valid && !d.lift.out_of_range);
+    arm_and_zero(); /* its DRIVE holds the lift (lift_hold) */
+    CHECK_NEAR(d.lift_target, 0.25, 1e-6);
+    CHECK_NEAR(d.lift_ref, 0.25, 1e-6);
+    ticks(160); /* no fresh DRIVE: STOPPING */
+    CHECK(d.mode != DRIVE_MODE_ARMED);
+    CHECK(d.lift_target <= 0.25f + 1e-6f);
 }
 
 static void lift_loss_invalidates_until_power_reset(void)
@@ -263,20 +288,7 @@ static void lift_axis_config_validity(void)
     cfg.lift_axis.counts_per_m = 5e9f; /* 0.25 m reaches 2^30 counts */
     CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
-    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us - 1u; /* shorter than the gap */
-    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
-    cfg = good;
-    cfg.lift_turns.zero_hold_us = 100001u; /* longer than 100 ms */
-    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
-    cfg = good;
-    cfg.lift_rate_max = 0.12f; /* 0.1 s x 2 x 0.12 m/s x 65536 = 1573 > 1536: half a turn in the hold */
-    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
-    cfg.lift_turns.zero_hold_us = 90000u; /* 1416: inside */
-    CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
-    cfg = good;
-    cfg.lift_axis = (lift_axis_config){0};
-    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER)); /* off: the hold must be the gap */
-    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us;
+    cfg.lift_axis = (lift_axis_config){0}; /* off */
     CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg.lift_axis.max_m = 0.25f; /* half a lift_axis: neither off nor valid */
     CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
@@ -289,7 +301,6 @@ static void lift_axis_off_keeps_the_abs_lift(void)
 {
     reset_world(0);
     cfg.lift_axis = (lift_axis_config){0};
-    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us;
     set_lift(0.1);
     CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_IWDG)); /* no power-on origin needed */
     for (int i = 0; i < 200 && d.mode == DRIVE_MODE_BOOT; i++) {
@@ -307,7 +318,8 @@ int main(void)
     lift_axis_off_keeps_the_abs_lift();
     lift_m_follows_the_multiturn_count();
     lift_pi_drives_across_a_wrap();
-    lift_zero_hold();
+    lift_zero_keeps_the_gap_rule();
+    lift_hold_here_stays_inside_the_travel();
     lift_loss_invalidates_until_power_reset();
     lift_non_power_reset_has_no_origin();
     lift_range_margin();

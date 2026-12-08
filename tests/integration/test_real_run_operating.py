@@ -130,6 +130,9 @@ class Site:
             d = _measured(yaml.safe_load((REAL / name).read_text()))
             if name == "vehicle.yaml":
                 d["chassis_model"] = str((REAL / d["chassis_model"]).resolve())
+                # the HIL model is built from the repository's vehicle.yaml (a single-turn lift): the site's lift is
+                # the same kind, or C1 asks the board for this file's calibration (lift L2a-1)
+                d["lift"]["travel_m"]["provenance"]["measured"] = False
             if name == "obstacle_layer_real.yaml" and layer_over is not None:
                 layer_over(d)
             (cfg / name).write_text(yaml.safe_dump(d, sort_keys=False))

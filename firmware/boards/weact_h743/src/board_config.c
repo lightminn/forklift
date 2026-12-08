@@ -109,21 +109,18 @@ static drive_config make(void)
                                       .bundle_max_us = FW_LIFT_BUNDLE_MAX_US};
     c.vehicle_calibration = FW_VEHICLE_CALIBRATION_ID_U32; /* mcu-link v4 STATE */
 #if defined(FW_CORE_LIFT_MULTITURN)
-    /* Lift L2a-1 (plan 2.2-2.3): the measured lift -- metres from the multi-turn count, the measured output sign,
-       the duty cap of vehicle.yaml (at most 0.2), and the 0x0000 hold: 100 ms, shortened so the lift cannot turn half
-       a turn meanwhile at twice lift_rate_max (drive_config_valid's bound), never below the gap */
+    /* Lift L2a-1 (plan 2.2-2.3): the measured lift -- metres from the multi-turn count, the duty cap of vehicle.yaml
+       (at most 0.2), and on an operating (DRIVE) build the measured output sign; a commission build keeps H's raw
+       duty sign, as its tools and records read it (Codex L2a impl r1 P2-4) */
     c.lift_axis = (lift_axis_config){.counts_per_m = FW_LIFT_COUNTS_PER_M,
                                      .count_sign = FW_LIFT_COUNT_SIGN,
                                      .min_m = FW_LIFT_MIN_M,
                                      .max_m = FW_LIFT_MAX_M};
-    c.duty_sign[DRIVE_CH_H] = FW_LIFT_DUTY_SIGN;
+    if (!BOARD_COMMISSION) {
+        c.duty_sign[DRIVE_CH_H] = FW_LIFT_DUTY_SIGN;
+    }
     if ((float)FW_LIFT_MAX_DUTY / 10000.0f < c.lift_pi.out_max) {
         c.lift_pi.out_max = (float)FW_LIFT_MAX_DUTY / 10000.0f;
-    }
-    {
-        float hold_s = 1536.0f / (2.0f * c.lift_rate_max * FW_LIFT_COUNTS_PER_M) * 0.999f;
-        uint32_t hold = hold_s >= 0.1f ? 100000u : (uint32_t)(hold_s * 1e6f);
-        c.lift_turns.zero_hold_us = hold < c.lift_turns.gap_us ? c.lift_turns.gap_us : hold;
     }
 #endif
     /* Build identity (board design 2.2). Outputs locked: IPROPI reaches the ADC pins without

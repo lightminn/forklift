@@ -1771,6 +1771,7 @@ def board_facts(host, transport) -> dict:
     return {"usb_product": getattr(transport, "usb_product", None), "usb_serial": getattr(transport, "usb_serial", None),
             "state_seen": state is not None, "drive_refusal": refusal,
             "boot_id": None if state is None else int(state.boot_id),
+            "vehicle_calibration": None if state is None else int(state.vehicle_calibration),
             "bad_build_seen": bool(getattr(transport, "bad_build_seen", False))}
 
 

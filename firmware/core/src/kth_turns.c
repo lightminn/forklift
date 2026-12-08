@@ -174,17 +174,7 @@ uint8_t kth_turns_tick(kth_turns *k, const kth_turns_config *c, bool fresh, uint
             /* re-anchored from the last trusted sample over the whole acquisition interval */
             int32_t step = shortest(raw, k->trust_raw);
             span dt = between(k->trust_t, k->trust_hi, t_acq, t_hi);
-#if defined(FW_CORE_LIFT_MULTITURN)
-            /* lift L2a-1 (plan 2.2): after counted 0x0000 frames the interval from the trusted sample may reach
-               zero_hold_us; drive_config_valid bounds it so the lift cannot turn half a turn meanwhile */
-            kth_turns_config held = *c;
-            if (k->last_zero) {
-                held.gap_us = c->zero_hold_us;
-            }
-            if (!step_ok(&held, step, dt)) {
-#else
             if (!step_ok(c, step, dt)) {
-#endif
                 /* the detecting frame: the next base */
                 return lose(k, step_cause(c, dt.hi), dt.hi, true, raw, t_acq, t_hi);
             }
@@ -227,11 +217,7 @@ void lift_turns_tick(lift_turns *t, bool fresh, uint16_t frame, kth_crc_variant 
     /* only 0x0000 frames for longer than the gap: lost at this tick, without waiting for a non-zero frame (plan 2.4).
        A timely non-zero frame consumed this tick is judged first -- the core re-anchors it over the whole acquisition
        interval (Codex r17 P2-1); without one the timeout comes before the frame, so a lost count takes no 0x0000 */
-#if defined(FW_CORE_LIFT_MULTITURN)
-    if (!resolving && lift_turns_count_valid(t) && k->last_zero && now - k->trust_t > t->cfg.zero_hold_us) {
-#else
     if (!resolving && lift_turns_count_valid(t) && k->last_zero && now - k->trust_t > t->cfg.gap_us) {
-#endif
         kth_turns_lose(k, KTH_TURNS_CAUSE_ZERO, now - k->trust_t);
     }
     uint8_t bits = kth_turns_tick(k, &t->cfg, fresh, frame, v, t_lo, t_hi, now, false);

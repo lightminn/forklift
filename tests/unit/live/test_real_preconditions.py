@@ -82,6 +82,9 @@ class Site:
                     vehicle_path=cfg / "vehicle.yaml", watch_path=cfg / "safety_watch.yaml", repo=self.root)
 
     def facts(self, board=BOARD):
+        if "vehicle_calibration" not in board:  # the board runs this site's calibration (lift L2a-1, C1)
+            f = rp.gather(board=board, **self.paths())
+            board = {**board, "vehicle_calibration": rp._short_calibration(f.vehicle_calibration_id)}
         return rp.gather(board=board, **self.paths())
 
     def write_record(self, rec):
@@ -951,7 +954,7 @@ def test_the_judgement_reads_the_vehicle_and_its_chassis_files_once_each(site, m
 
     monkeypatch.setattr(P, "read_bytes", read_bytes)
     monkeypatch.setattr(P, "read_text", read_text)
-    site.facts()
+    site.facts({**BOARD, "vehicle_calibration": 0})  # one judgement (the site's default board reads the facts first)
     assert counts == {"vehicle.yaml": 1, "parameters.yaml": 1, "forklift.urdf": 1}, counts
 
 
@@ -1186,3 +1189,17 @@ def test_an_unreadable_vehicle_asks_for_the_calibration_bind(site, monkeypatch):
     f = site.facts()
     assert f.lift_multiturn is None and f.vehicle_calibration_id is None
     assert "precondition:C11:lift:binds_missing:vehicle_calibration_id" in judged(f)
+
+
+def test_a_multiturn_lift_needs_the_board_on_its_calibration(site):
+    # Codex L2a impl r1 P1-3: the board converts the lift's counts itself, so it must run this config's calibration
+    f = site.facts()
+    assert f.lift_multiturn is True and "precondition:C1:board:vehicle_calibration" not in judged(f)
+    want = rp._short_calibration(f.vehicle_calibration_id)
+    for other in (want ^ 1, None):
+        out = rp.operating_preconditions(site.facts({**BOARD, "vehicle_calibration": other}))
+        assert "precondition:C1:board:vehicle_calibration" in out
+    # a single-turn lift (today) does not compare it
+    _unmeasure_lift_item(site, "count_sign")
+    out = judged(site.facts({**BOARD, "vehicle_calibration": 0}))
+    assert "precondition:C1:board:vehicle_calibration" not in out

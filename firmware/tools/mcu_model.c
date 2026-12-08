@@ -778,13 +778,6 @@ int main(int argc, char **argv)
         cfg.lift_axis = (lift_axis_config){0}; /* the bench keeps its abs_axis lift (lift L2a-1) */
         cfg.duty_sign[DRIVE_CH_H] = 1;
     }
-    if (cfg.lift_axis.counts_per_m > 0.0f) { /* the board's rule (board_config.c), on the model's lift_rate_max */
-        double hold_s = 1536.0 / (2.0 * (double)cfg.lift_rate_max * (double)cfg.lift_axis.counts_per_m) * 0.999;
-        uint32_t hold = hold_s >= 0.1 ? 100000u : (uint32_t)(hold_s * 1e6);
-        cfg.lift_turns.zero_hold_us = hold < cfg.lift_turns.gap_us ? cfg.lift_turns.gap_us : hold;
-    } else {
-        cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us; /* the single-turn lift: no hold beyond the gap */
-    }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
     const char *soft = arg_str(argc, argv, "--lift-soft-floor");
     if (soft) {

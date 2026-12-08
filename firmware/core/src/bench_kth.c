@@ -6,12 +6,7 @@
 
 /* the bench passes one time (t_lo = t_hi): no read is ever too long */
 static const kth_turns_config BENCH_KTH_CONFIG = {BENCH_KTH_STEP_PER_MS, BENCH_KTH_GAP_US, BENCH_KTH_ZERO_NEAR,
-                                                  BENCH_KTH_GAP_US, 0xffffffffu
-#if defined(FW_CORE_LIFT_MULTITURN) /* the host model's core: unused by the bench counter (lift_turns only) */
-                                                  ,
-                                                  BENCH_KTH_GAP_US
-#endif
-};
+                                                  BENCH_KTH_GAP_US, 0xffffffffu};
 
 int32_t bench_kth_diff(uint32_t a, uint32_t b)
 {

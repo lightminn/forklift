@@ -35,16 +35,16 @@
 ### 2.2 원점·유효성
 
 - `lift_m = kth_turns_diff(reported, origin) × count_sign ÷ counts_per_m`(위가 +, 상위 계획 2.5).
-- **원점 = 전원 투입 리셋(`DRIVE_RESET_POWER`) 부팅의 첫 신뢰 카운트**(L1a `origin`). 핀·IWDG·소프트웨어·기타 리셋으로 부팅하면 승강은 그 부팅 동안 **무효**(Codex P1-1: 높은 곳 재부팅이 0 m 로 보임). 운영 규칙: 포크를 바닥까지 내린 뒤 MCU 전원을 넣는다. USB 가 꽂혀 있으면 주 전원을 꺼도 MCU 가 꺼지지 않을 수 있다(agy ③ 4, 역전원 미검증) — '전원을 껐다 켠다'는 USB 를 뽑는 것까지다.
+- **원점 = 전원 투입 리셋(`DRIVE_RESET_POWER`) 부팅의 첫 신뢰 카운트**(L1a `origin`). 핀·IWDG·소프트웨어·기타 리셋으로 부팅하면 승강은 그 부팅 동안 **무효**(Codex P1-1: 높은 곳 재부팅이 0 m 로 보임). 다회전 이미지에서는 **브라운아웃 단독(RCC_RSR 의 BORRSTF 만, PORRSTF 없음)도 전원 투입이 아니다** — `reset_cause.c` 가 `DRIVE_RESET_OTHER` 로 보고한다(Codex 구현 r1 P1-1; 꺼진 이미지는 그대로). 운영 규칙: 포크를 바닥까지 내린 뒤 MCU 전원을 넣는다. USB 가 꽂혀 있으면 주 전원을 꺼도 MCU 가 꺼지지 않을 수 있다(agy ③ 4, 역전원 미검증) — '전원을 껐다 켠다'는 USB 를 뽑는 것까지다. ARM·정지에서 잡는 승강 목표·기준은 `travel_m` 안으로 자른다(5 mm 여유 구간에서 바깥으로 다시 밀지 않게, 구현 r1 P2-5).
 - **유효** = 원점 있음(위 조건) ∧ 카운트 유효(`have && !lost`) ∧ 부팅 뒤 상실 0(`lturns.k.losses == 0`, u32; 상실은 첫 신뢰 표본 뒤에만 생긴다, `kth_turns.c` 96·121–131). 상실 뒤 되살아난 카운트는 위상만 맞춘 값이라(`kth_turns.c` 238) 원점과 관계가 없다 → 그 부팅 동안 무효(총괄 승인).
 - 잠정(0x0000) 프레임: 유효 유지, 위치는 `reported` 가 붙든 마지막 값(L1a 그대로), PI 는 그 값으로 계속 돈다.
-- **0x0000 유예 100 ms(총괄 승인, Codex P2-1·agy ③ 1):** 다회전 빌드에서 '0x0000 만 틈보다 오래' 상실(`KTH_TURNS_CAUSE_ZERO`, `kth_turns.c` 220)의 기준을 `gap_us`(3 ms) 대신 `zero_hold_us` = 100,000 으로 한다. 잠정 4 turns/m 에서 최고 기울기 0.02 m/s 는 원시 한 값에 약 3 ms 머물러 정상 통과도 상실이었다. 프레임이 안 오는 틈(3 ms)·걸음 한계는 그대로. 고착(MISO low)은 100 ms 뒤 상실 → 무장 중 `lift_sensor_invalid` 결함. 그 100 ms 동안 PI 는 멈춘 위치로 돈다(0.02 m/s 기준 최대 2 mm). **유예 뒤 비영 프레임의 재고정**은 마지막 신뢰 표본부터의 간격으로 판정되므로(`kth_turns.c` 172–181), 그 간격 한계도 `last_zero` 일 때 `zero_hold_us` 로 넓힌다(구현 중 발견: 넓히지 않으면 3 ms 넘는 0x0000 뒤 첫 비영 프레임이 틈 상실). 그 사이 축이 반 바퀴를 넘으면 랩을 구분할 수 없으므로 `drive_config_valid` 가 `zero_hold_us × 2 × lift_rate_max × counts_per_m ≤ 1536`(기준 속도의 두 배로 유예 동안 움직일 카운트가 한 걸음 한계 안)과 `zero_hold_us ≤ 100 ms` 를 요구한다. 보드는 `zero_hold_us = min(100 ms, 1536 ÷ (2 × lift_rate_max × counts_per_m))`, 최소 `gap_us`.
+- **0x0000 은 L1a 의 틈 규칙 그대로(구현 검토에서 되돌림):** 처음 계획은 다회전 빌드에서 0x0000 만 오는 구간의 상실 기준을 100 ms 로 넓히고 재고정 간격도 같이 넓혔다(총괄 승인). Codex 구현 검토 r1 P1-2 가 이를 깼다. ① 0x0000 뒤 프레임이 틈(3 ms)보다 오래 안 와도 복귀 프레임이 넓힌 간격으로 통과했고, ② 넓힌 간격의 한계(`zero_hold × 2 × lift_rate_max × counts_per_m ≤ 1536`)는 PI 기준 속도에 기댄 것이라, COMMISSION·역구동·PI 포화처럼 기준을 거치지 않는 움직임에서는 반 바퀴를 넘어 랩을 틀릴 수 있다. 검증된 물리 속도 한계는 카운터의 걸음 한계(512/ms)뿐이고, 그 한계로는 3 ms 를 넘는 공백 뒤 재고정을 믿을 수 없다. 그래서 유예를 없애고 bc0f97f8 의 L1a 규칙(0x0000 만 `gap_us` 넘게 → `KTH_TURNS_CAUSE_ZERO` 상실)을 그대로 쓴다. 대가: 원시 0 한 값에 3 ms 넘게 머무는 느린 통과는 상실이다. 기준 0.02 m/s 에서 한 값에 머무는 시간은 약 12.2 ÷ `turns_per_m` ms 라 **`turns_per_m` < 약 5 이면 정상 통과도 상실**할 수 있다(잠정 4 는 경계). 측정값이 그 아래면 이 절을 다시 연다. 원시 0 에 정확히 멈춰 선 경우(드묾)도 상실이며, 그때는 3 절의 DEGRADE 내리기와 전원 재투입으로 돌아온다.
 - `out_of_range` = `lift_m` ∉ [`min_m` − 0.005, `max_m` + 0.005]. `DRIVE` 목표 자르기는 [`min_m`, `max_m`] 그대로 — 끝값을 따라가다 한두 카운트 넘는 것이 결함이 되지 않게(Codex P2-7). ARM·CLEAR 조건, 구동 중 결함, DEGRADE 차단, 기준 되돌림(#839), PI, `STATE.lift_m` NaN 은 지금 규칙에 이 값을 끼운다.
 - `abs_axis` 승강 갱신은 진단(`STATE.kth_frames`·`crc_errors`·`alt_crc_errors`[1])에만 남는다.
 
 ### 2.3 설정
 
-- `drive.h`(다회전 빌드만): `lift_axis_config { float counts_per_m; int8_t count_sign; float min_m, max_m; }` 를 `drive_config.lift_axis`, `kth_turns_config` 에 `zero_hold_us`. `drive_config_valid`: `counts_per_m` 유한·> 0, `count_sign` ±1, `min_m < max_m` 유한, `max(|min_m|,|max_m|) × counts_per_m < 2³⁰`, `zero_hold_us ≥ gap_us`.
+- `drive.h`(다회전 빌드만): `lift_axis_config { float counts_per_m; int8_t count_sign; float min_m, max_m; }` 를 `drive_config.lift_axis`. `drive_config_valid`: 모두 0 이면 꺼짐, 아니면 `counts_per_m` 유한·> 0, `count_sign` ±1, `min_m < max_m` 유한, `max(|min_m|,|max_m|) × counts_per_m < 2³⁰`. `duty_sign[H]` 의 측정값은 운용(DRIVE) 빌드에만 넣고, 시운전 빌드는 H 의 원래 듀티 부호를 지킨다(구현 r1 P2-4).
 - 보드(다회전 빌드만): `lift_axis = {FW_LIFT_COUNTS_PER_M, FW_LIFT_COUNT_SIGN, FW_LIFT_MIN_M, FW_LIFT_MAX_M}`, `duty_sign[H] = FW_LIFT_DUTY_SIGN`, `lift_pi.out_max = min(0.2, FW_LIFT_MAX_DUTY / 10⁴)`.
 - 카운터 한계(바꾸지 않음): 보드 `step_per_ms` 512·틈 3 ms 는 모터 125 rps 에서 왔다. 실제 승강 모터 속도와 취득 간격은 하드웨어 날에 `lift_peak_step`·`lift_epoch` 로 본다 — 목표 기울기(0.02 m/s)가 모터 속도를 막지 않으므로(하강 중력·포화) 환산값만으로 통과를 보장하지 못한다(Codex P2-2, agy ③ 7).
 
@@ -68,7 +68,7 @@
 ### 2.8 호스트
 
 - 4b·내부 FREE 게이트의 높이 환산 `(count − origin) / counts_per_m` 에 `count_sign` 과 32 비트 모듈러 차를 넣는다(`inside_free_shot.py` 141, `inside_free_gate.py`, `tools/hwday/inside_free_4b.py` 119; Codex P2-4).
-- C11 결속(Codex P1-4): 불러온 설정의 승강이 다회전(`FW_LIFT_MULTITURN`)이면 C11 은 `binds.vehicle_calibration_id` 가 그 설정의 보정 ID 와 같아야 한다(`real_preconditions.py`). 아니면 `c11_calibration` 거부. 꺼진 설정은 지금 그대로 — 내일 측정 전 C11 은 형식이 바뀌지 않는다.
+- C11 결속(Codex P1-4): 불러온 설정의 승강이 다회전(`FW_LIFT_MULTITURN`)이면 C11 은 `binds.vehicle_calibration_id` 가 그 설정의 보정 ID 와 같아야 한다(`real_preconditions.py`). 아니면 `precondition:C11:lift:vehicle_calibration_id`(결속 없음은 `binds_missing`). 또 C1 이 연결된 보드의 `STATE.vehicle_calibration` 을 그 ID 의 앞 32 비트와 대조한다(`precondition:C1:board:vehicle_calibration`, 구현 r1 P1-3 — 다른 보정이나 단회전 이미지에 C11 승인이 붙지 않게). 꺼진 설정은 지금 그대로 — 내일 측정 전 C11·C1 은 형식이 바뀌지 않는다.
 - 텔레옵 승강 끝값(`teleop_lift.py` 29–35)을 `vehicle.yaml` `lift.travel_m` 에서 읽는다(agy ③ 5, Codex P2-7). 시험은 그 파일과 대조한다.
 
 ### 2.9 시험 먼저 (L2a-1)
@@ -76,7 +76,7 @@
 코어(`test_drive.c` 를 다회전 정의로 한 번 더 빌드한 `test_drive_lift_mt` 와, 꺼진 정의의 기존 `test_drive`):
 1. `lift_m_follows_the_multiturn_count`: 원시 2048 전원 부팅 → 여러 바퀴(`> 4096` 카운트)를 걸음 한계 안에서 올림 → `lift_m` = Δ × sign ÷ counts_per_m(1e-6), `count_sign` −1 도.
 2. `lift_pi_drives_across_a_wrap`: 원시 4000 부팅, 목표가 원시 0 을 지나는 높이 — H 듀티 부호 유지·도달.
-3. `lift_zero_hold`: 0x0000 50 ms → 유효·위치 그대로·상실 없음, 이어 비영 프레임 → 정상; 0x0000 101 ms → 상실 → `lift_m` NaN·무장 중 결함.
+3. `lift_zero_keeps_the_gap_rule`: 0x0000 2 ms → 유효·위치 그대로, 이어 비영 프레임 → 정상; 0x0000 5 ms → 상실 → `lift_m` NaN; 0x0000 하나 뒤 틈 넘는 공백 → 상실; 무장 중 결함. `lift_hold_here_stays_inside_the_travel`: 여유 구간에서 ARM·정지 → 목표가 `travel_m` 끝.
 4. `lift_loss_invalidates_until_power_reset`: 틈 상실 뒤 프레임 복귀(`COUNT_VALID` 1)에도 무효, ARM `sensor_invalid`(래치 전)·결함 뒤 `latched`, DEGRADE ARM 은 H 차단으로 수락.
 5. `lift_non_power_reset_has_no_origin`: `DRIVE_RESET_IWDG`·`PIN`·`SOFTWARE` 부팅 → 무효.
 6. `lift_range_margin`: `max_m` + 0.004 → 범위 안, + 0.006 → 범위 밖; 목표는 [`min_m`, `max_m`] 로 잘림.
@@ -105,7 +105,7 @@ HIL: 기존 승강 시험(`test_real_run_hil*.py`)이 다회전 모형으로 통
 - 실차 상실 빈도(SPI·틈): 잦으면 매번 내리고 재부팅. 하드웨어 날 L1a 관측(`lift_epoch`)이 보여 준다.
 - P 제어(kp 2, 적분 없음)의 정상 오차와 기구의 비선형(백래시·처짐)은 이 계획 밖이다(agy ③ 7·8). C11 의 줄자 대조가 보여 준다.
 - 원시 정확히 0 에서 켜면 첫 신뢰 표본이 없어 승강 무효(4096 분의 1).
-- 유예 중 랩 오인: 2.2 의 한계는 승강이 기준 속도(`lift_rate_max`)의 두 배 안에서 움직인다는 가정이다. COMMISSION H 듀티처럼 기준을 거치지 않고 빠르게 도는 중에 MISO 가 0 으로 고착됐다가 돌아오면 바퀴 수를 틀릴 수 있다(드묾: 고착과 복귀가 모두 유예 안).
+- 공백 중 랩 오인: 3 ms 넘는 공백은 모두 상실이므로 재고정이 반 바퀴를 넘을 수 있는 경우는 걸음 한계(512/ms) 위의 속도뿐이다(L1a 와 같음). 유예를 없앤 대가는 2.2 끝(느린 통과·원시 0 정지).
 
 ## 5. 완료 조건 — 꺼진 이미지는 바이트가 같다
 
@@ -117,5 +117,6 @@ HIL: 기존 승강 시험(`test_real_run_hil*.py`)이 다회전 모형으로 통
 - ① 원자료 재계산(Claude, 2026-12-08): 125 rps × 4096 ÷ 1000 = 512 카운트/ms(`max_motor_rps`), 512 × 3 = 1,536 < 2,048. 모형 0.1 m/s/듀티 × 0.8 = 0.08 m/s × 16,384 = 1.31 카운트/ms < 4, 4 × 500 = 2,000 < 2,048. 잠정 0.02 m/s × 16,384 = 328 카운트/s → 원시 한 값 약 3.05 ms(agy ③ 1 과 일치). 상실은 `have` 뒤에만(`kth_turns.c` 96·121–131) → u32 `losses == 0` 로 판정(u16 `epoch` 는 랩). 4 turns/m·원시 2048 이면 첫 랩은 0.125 m(Codex P2-6 과 일치, 1판 시험 2 의 0.10 m 는 랩을 안 지남 → 고침). 기록 행에 `lift_count`·`duty_e4`(적용 듀티) 있음(`record_rows.py` 13, `drive.c` 2771).
 - ② Codex 적대적 r1(1판): P1 4·P2 7·P3 1. 처리: P1-1 → 전원 투입 리셋만 원점(2.2). P1-2 → 측정 표시 컴파일 게이트·`out_max` 상한(2.1·2.3), `fw_single` 명시. P1-3 → 벤치는 매크로 없음(2.1·2.5). P1-4 → C11 보정 ID 결속(2.8). P2-1 → 0x0000 유예 100 ms(2.2). P2-2 → 하드웨어 날 관측으로 남김(2.3). P2-3 → 운영 줄 1.0 별도 PR(예비 측정·연속성·두 부호, 조사 앞). P2-4 → 4b 환산·모형 값 결속(2.7·2.8). P2-5 → `plant_init` 에서 부호·환산(2.7). P2-6 → 밀기 분할·시험 고침(2.7·2.9). P2-7 → 결함 여유 5 mm·텔레옵 끝값(2.2·2.8). P3 → 계약 문서(2.6).
 - ③ agy 독립(Gemini 4 Neon High, 1판·적히지 않은 전제): 10 건. 1(0x0000 저속) → 2.2 유예. 2(STM32 hil 이미지) → 2.7. 3(밀기) → 2.7. 4(USB 역전원·주 전원 차단 상실) → 2.2 운영 규칙·4 절, 상실 뒤 3 절로 내림. 5(호스트 해석) → 2.8. 6(`arm_without_kth` 황금 시험) → 꺼진 빌드는 그대로, 다회전 빌드 변형에서는 상실 뒤 무효가 기대값(시험을 그 뜻으로 고침). 7·8(P 제어·기구 선형성) → 4 절 남는 위험. 9(보정 ID 무효 사슬) → 운영 줄 1.0 을 조사 앞으로. 10(죽은 `c.lift` 값) → 2.2 진단 전용 주석·텔레옵 끝값을 `vehicle.yaml` 에서.
-- 구현 중 발견(2026-12-08): 유예 뒤 재고정의 간격 한계(2.2) — 다회전 시험 `lift_zero_hold` 가 먼저 실패해 드러남.
+- 구현 중 발견(2026-12-08): 유예 뒤 재고정의 간격 한계(2.2) — 다회전 시험이 먼저 실패해 드러남(아래 r1 에서 유예 자체를 없앰).
+- Codex 구현 검토 r1(2026-12-08, gpt-6.2-sol·high): P1 3·P2 3. 꺼진 설정의 8 종 적재 바이트가 bc0f97f8 과 같음은 Codex 도 재현. 처리: P1-1 브라운아웃 단독 원점 → 다회전 이미지에서 BOR 단독은 `OTHER`(2.2, `test_weact_h743_reset_cause_mt`). P1-2 0x0000 복귀·랩 오인 → 유예를 없애고 L1a 틈 규칙(2.2; 총괄 승인 사항을 되돌림 — 보고). P1-3 보드의 보정 미대조 → C1 이 다회전 설정에서 `STATE.vehicle_calibration` 을 이 설정 ID 의 앞 32 비트와 대조(`precondition:C1:board:vehicle_calibration`, 2.8). P2-4 `fw_single` H 부호 → 측정 부호는 운용 빌드에만(2.3). P2-5 여유 구간 목표 → ARM·정지 목표를 `travel_m` 안으로(2.2). P2-6 모형 유예 산식 → 유예가 없어져 해당 없음.
 - 총괄 결정(2026-12-08 밤): (가) 승인 — 측정 표시 게이트·바이트 같음 시험, 리셋 뒤 무효, 0x0000 유예 100 ms, 원점 규칙. 바꾼 것: 상실 뒤 '손으로 내리기'만 두지 말고 DEGRADE L1 열린 루프 내리기(3 절).

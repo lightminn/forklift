@@ -30,10 +30,6 @@ typedef struct {
     uint32_t bundle_max_us; /* a read longer than this (t_hi - t_lo) is never counted -- as if no frame came: the
                                step bound's lower interval bound (lo - the previous hi) is the true interval less at
                                most two of these (lift multi-turn plan 2.2, Codex lift r23) */
-#if defined(FW_CORE_LIFT_MULTITURN)
-    uint32_t zero_hold_us; /* lift L2a-1 (plan 2.2): only 0x0000 frames for longer than this loses the lift count
-                              (gap_us without the multi-turn lift): a slow lift rests on raw 0 for ~3 ms a pass */
-#endif
 } kth_turns_config;
 
 /* kth_turns_tick result bits */

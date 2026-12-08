@@ -548,7 +548,21 @@ def _c1_board(f: Facts) -> list:
         out.append("precondition:C1:board:dirty_image")
     if not b.get("usb_serial"):
         out.append("precondition:C1:board:no_usb_serial")
+    if b.get("state_seen") and f.lift_multiturn is not False:
+        # lift L2a-1 (Codex L2a impl r1 P1-3): a multi-turn lift's heights are the board's own conversion -- the
+        # board must run the calibration this config makes (STATE.vehicle_calibration, the id's first 32 bits)
+        want = _short_calibration(f.vehicle_calibration_id)
+        if want is None or b.get("vehicle_calibration") != want:
+            out.append("precondition:C1:board:vehicle_calibration")
     return out
+
+
+def _short_calibration(calib) -> int | None:
+    """FW_VEHICLE_CALIBRATION_ID_U32 of a calibration id (tools/real_vehicle_header.py): its first 8 hex digits."""
+    try:
+        return int(str(calib)[:8], 16) if calib else None
+    except ValueError:
+        return None
 
 
 def _c5_scan(f: Facts) -> list:

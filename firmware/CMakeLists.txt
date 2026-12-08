@@ -78,6 +78,15 @@ target_include_directories(test_weact_h743_reset_cause PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/core/test ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/include)
 target_link_libraries(test_weact_h743_reset_cause PRIVATE fw_core)
 add_test(NAME test_weact_h743_reset_cause COMMAND test_weact_h743_reset_cause)
+# lift L2a-1: the same with the multi-turn lift's gate on (an image whose vehicle.yaml measured the lift)
+add_executable(test_weact_h743_reset_cause_mt
+    ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/test/test_reset_cause.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/src/reset_cause.c)
+target_include_directories(test_weact_h743_reset_cause_mt PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/test ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/include)
+target_compile_definitions(test_weact_h743_reset_cause_mt PRIVATE FW_LIFT_MT_GATE=1)
+target_link_libraries(test_weact_h743_reset_cause_mt PRIVATE fw_core)
+add_test(NAME test_weact_h743_reset_cause_mt COMMAND test_weact_h743_reset_cause_mt)
 
 add_executable(test_weact_h743_board_pure
     ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/test/test_board_pure.c

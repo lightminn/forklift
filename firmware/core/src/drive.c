@@ -18,6 +18,11 @@
 #else
 #define BENCH(c) false
 #endif
+#if defined(FW_CORE_LIFT_MULTITURN)
+#define LIFT_RANGE_MARGIN_M 0.005f
+/* the multi-turn lift is on when the configuration carries a lift_axis (an all-zero one is off) */
+#define LIFT_MT(c) ((c)->lift_axis.counts_per_m > 0.0f)
+#endif
 #define HALF_RANGE_MARGIN 16383.0f /* half of the 16-bit difference's half range */
 
 /* Bits cleared by a successful ARM rather than by CLEAR_FAULTS: the expiry and commissioning
@@ -61,21 +66,14 @@ bool drive_config_valid(const drive_config *c)
     }
 #if defined(FW_CORE_LIFT_MULTITURN)
     {
-        /* lift L2a-1 (plan 2.3): an all-zero lift_axis is off (the abs_axis lift, with the plain zero bound: the hold
-           equals the gap); otherwise a finite scale and range whose counts stay far inside the i32 difference */
+        /* lift L2a-1 (plan 2.3): an all-zero lift_axis is off (the abs_axis lift); otherwise a finite scale and range
+           whose counts stay far inside the i32 difference. 0x0000 frames keep L1a's gap rule (Codex L2a impl r1 P1-2:
+           a longer hold re-anchors over an interval the physical speed bound cannot keep inside half a turn). */
         const lift_axis_config *la = &c->lift_axis;
-        if (la->counts_per_m == 0.0f && la->count_sign == 0 && la->min_m == 0.0f && la->max_m == 0.0f) {
-            if (c->lift_turns.zero_hold_us != c->lift_turns.gap_us) {
-                return false;
-            }
-        } else if (!finite_pos(la->counts_per_m) || (la->count_sign != 1 && la->count_sign != -1) ||
-                   !isfinite(la->min_m) || !isfinite(la->max_m) || !(la->min_m < la->max_m) ||
-                   !(fmaxf(fabsf(la->min_m), fabsf(la->max_m)) * la->counts_per_m < 1073741824.0f) ||
-                   c->lift_turns.zero_hold_us < c->lift_turns.gap_us || c->lift_turns.zero_hold_us > 100000u ||
-                   /* a re-anchor after the hold spans zero_hold_us: at twice the reference's rate the lift stays
-                      inside the 1536 counts a step may hold (plan 2.2-2.3) */
-                   !((float)c->lift_turns.zero_hold_us * 1e-6f * 2.0f * c->lift_rate_max * la->counts_per_m <=
-                     1536.0f)) {
+        bool off = la->counts_per_m == 0.0f && la->count_sign == 0 && la->min_m == 0.0f && la->max_m == 0.0f;
+        if (!off && (!finite_pos(la->counts_per_m) || (la->count_sign != 1 && la->count_sign != -1) ||
+                     !isfinite(la->min_m) || !isfinite(la->max_m) || !(la->min_m < la->max_m) ||
+                     !(fmaxf(fabsf(la->min_m), fabsf(la->max_m)) * la->counts_per_m < 1073741824.0f))) {
             return false;
         }
     }
@@ -573,6 +571,17 @@ void drive_spi_result(drive *d, uint8_t ch, uint16_t sdo, uint32_t tag)
 
 /* ---- life cycle --------------------------------------------------------------------- */
 
+#if defined(FW_CORE_LIFT_MULTITURN)
+/* The lift's hold-here target: the position, inside travel_m with the multi-turn lift on, so an ARM or a stop in the
+   5 mm fault margin never holds the forks outside the travel (Codex L2a impl r1 P2-5) */
+static float lift_here(const drive *d)
+{
+    const drive_config *c = d->cfg;
+    float p = d->lift.position;
+    return LIFT_MT(c) ? fminf(fmaxf(p, c->lift_axis.min_m), c->lift_axis.max_m) : p;
+}
+#endif
+
 static void reset_control(drive *d)
 {
     for (int i = 0; i < 2; i++) {
@@ -587,7 +596,11 @@ static void reset_control(drive *d)
     pi_reset(&d->steer_pi);
     pi_reset(&d->lift_pi);
     d->steer_target = d->steer_ref = d->steer.position;
+#if defined(FW_CORE_LIFT_MULTITURN)
+    d->lift_target = d->lift_ref = lift_here(d);
+#else
     d->lift_target = d->lift_ref = d->lift.position;
+#endif
 }
 
 bool drive_init(drive *d, const drive_config *c, const drive_inputs *first, uint32_t boot_id,
@@ -797,9 +810,6 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
 #endif
 
 #if defined(FW_CORE_LIFT_MULTITURN)
-#define LIFT_RANGE_MARGIN_M 0.005f
-/* the multi-turn lift is on when the configuration carries a lift_axis (an all-zero one is off) */
-#define LIFT_MT(c) ((c)->lift_axis.counts_per_m > 0.0f)
 /* Lift L2a-1 (plan 2.2): the lift's position, validity and range from the multi-turn count, over the abs_axis values
    (which stay for the frame and CRC counters). Valid only with an origin taken on a power-on boot -- any other reset
    may come at any height, and 0 m is where the forks were when the MCU was powered -- and without a loss since the
@@ -1168,7 +1178,11 @@ static void enter_stopping(drive *d, uint32_t why)
     d->latched |= why;
     d->wheel_target[0] = d->wheel_target[1] = 0.0f;
     d->steer_target = d->steer_ref = d->steer.position;
+#if defined(FW_CORE_LIFT_MULTITURN)
+    d->lift_target = d->lift_ref = lift_here(d);
+#else
     d->lift_target = d->lift_ref = d->lift.position;
+#endif
     d->cm_duty = 0.0f; /* a commission build stops with every duty 0 at once (design 3) */
     d->stop_until_us = d->time_us + (uint64_t)d->cfg->stop_grace_ms * US_PER_MS;
 }
