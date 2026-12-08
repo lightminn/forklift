@@ -288,6 +288,11 @@ class Bridge:
         # teleop console (f): the SLAM pose's status (tools/teleop_slam; state.slam_pose), set by the CLI in a session
         # with a scan permit; f-1 sends only why it is off
         self.slam_pose: dict | None = None
+        # f-2: the live path -- the cycle's one append per STATE (teleop_slam.SlamInputs) and the SLAM thread
+        # (teleop_slam.LiveSlam, whose ``status`` is then state.slam_pose); both None when the start says off
+        self.slam_inputs = None
+        self.live_slam = None
+        self._slam_hold = False
         # ``loaded``: the CLI's one read of the vehicle, chassis and bridge parameter files (LoadedConfig) -- the
         # scan permit gets the same vehicle and the record the hashes of those bytes; None reads them here
         if loaded is not None:
@@ -457,10 +462,19 @@ class Bridge:
         # odometry rests on them in the same cycle
         parts = self.core.observe_state(state) if self.degrade else None
         if self.scan_permit is not None:
+            delay_b = self.core.delay_s(state, received_ns)
             if self.degrade:
-                self.scan_permit.on_state(sample, self.core.delay_s(state, received_ns), parts=parts)
+                self.scan_permit.on_state(sample, delay_b, parts=parts)
             else:
-                self.scan_permit.on_state(sample, self.core.delay_s(state, received_ns))
+                self.scan_permit.on_state(sample, delay_b)
+            if self.slam_inputs is not None:
+                # f-2 plan 4: the cycle's share is this append (and a hold's edge); the SLAM thread does the rest
+                p = self.scan_permit
+                if bool(p.hold) and not self._slam_hold:
+                    self.slam_inputs.put_break("hold")
+                self._slam_hold = bool(p.hold)
+                self.slam_inputs.put_state(sample, delay_b=delay_b, conn=getattr(self.dev, "openings", None),
+                                           permit_rear=p.pose, restarts=p.restarts)
         if self.record is not None:
             # every STATE the host took, before the core filters it (record design 3): queued, written by the writer
             self.record.put_state(sample, getattr(self.dev, "last_read_ns", None))
@@ -564,7 +578,9 @@ class Bridge:
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site
-            if self.slam_pose is not None:
+            if self.live_slam is not None:
+                msg["slam_pose"] = dict(self.live_slam.status)  # replaced whole by its thread: one read
+            elif self.slam_pose is not None:
                 msg["slam_pose"] = dict(self.slam_pose)
             # the wall escape (standing-direction-rule design 4.1/4.3): the offer the console's button answers, and
             # the escape running
@@ -1032,6 +1048,37 @@ def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
         return 2
 
 
+def slam_live_setup(args, *, vehicle, media, record, load_lidar=None):
+    """Teleop console f-2: the SLAM thread (``teleop_slam.LiveSlam``, not started -- the CLI starts it after the
+    server) for a session whose start status is ``starting``. Its SDK socket is ``--sdk-socket``, else
+    ``scan_sdk.sock`` beside ``--scan-socket`` (the scan service makes both in one folder, deploy/jetson/README.md);
+    the child bridge's ``--out`` is ``<record folder>/slam_bridge`` and its stderr ``slam_bridge.stderr`` there. The
+    odometry is the survey build's (``survey_build.OdomSteps`` with ``odom_params``) on the vehicle the bridge loaded;
+    the rear offset comes with the site (the loader child), the laser from ``lidar.yaml``'s mount."""
+    import teleop_slam
+
+    from forklift_core.live.survey_build import OdomSteps, odom_params
+
+    if load_lidar is None:
+        from forklift_core.sensors.lidar_cfg import load_lidar_config as load_lidar
+    lid = load_lidar()
+    sdk = args.sdk_socket or str(Path(args.scan_socket).with_name("scan_sdk.sock"))
+    folder = Path(args.record).resolve().parent
+    out_dir, bundle_root = folder / "slam_bridge", args.bundle_root
+
+    def launch(site):
+        return teleop_slam.ChildBridge(
+            teleop_slam.child_argv(bundle_root=bundle_root, out_dir=out_dir, map_id=site.map_id,
+                                   registration_id=site.registration_id),
+            stderr_path=folder / "slam_bridge.stderr")
+
+    return teleop_slam.LiveSlam(inputs=teleop_slam.SlamInputs(), media=media,
+                                steps=OdomSteps(vehicle, odom_params(vehicle)), start_ns=time.monotonic_ns(),
+                                launch=launch, connect=teleop_slam.connect_unix,
+                                feed_open=lambda: teleop_slam.SdkFeed(sdk, lid), lidar_mount=lid.mount,
+                                record=None if record is None else record.put_row)
+
+
 def host_commit() -> str | None:
     """The host's commit (plan 2.8's deployment pair), None outside a git checkout."""
     import subprocess
@@ -1382,6 +1429,9 @@ def _main(argv, stop_asked: dict) -> int:
     ap.add_argument("--scan-socket", help="7b: the scan adapter's Unix socket (bind here); with --lidar-mount the "
                                          "floor permission comes from the real scan")
     ap.add_argument("--lidar-mount", help="7b: x,y,z,yaw_deg of the LiDAR in the rear-axle frame (measured, S7)")
+    ap.add_argument("--sdk-socket", default=None,
+                    help="f-2: the scan service's SDK socket the live SLAM pose binds (default: scan_sdk.sock beside "
+                         "--scan-socket); not in a survey, which binds it as --survey-socket")
     ap.add_argument("--lidar-mask", help="7b: a:b,c:d degree intervals (sensor frame) the truck's body hides")
     ap.add_argument("--survey", metavar="NAME", help="real survey (docs/plans/2026-12-03-real-survey-map.md 2.1): "
                     "record a survey drive into <bundle root>/NAME_s<n>/ (the console's survey start / mark / end); "
@@ -1670,6 +1720,7 @@ def _main(argv, stop_asked: dict) -> int:
             print(json.dumps({"markers": "on" if reader.active else f"off: {reader.reason}"}), flush=True)
         store = MediaStore()
         site_load = None
+        live_slam = None  # f-2: the SLAM thread, made with the start status, started after the server
         if scan_permit is not None:
             import teleop_media
 
@@ -1680,10 +1731,18 @@ def _main(argv, stop_asked: dict) -> int:
             site_load = site_map_loader(args, map_start, surveying, store, media)
             import teleop_slam
 
-            # (f): why the SLAM pose is off at the start (f-1: the live path is f-2); a status, never a stop
-            bridge.slam_pose = teleop_slam.start_status(surveying=surveying, no_site_map=args.no_site_map,
-                                                        check_map=args.map_bundle is not None,
-                                                        bundle_root=args.bundle_root)
+            # (f): why the SLAM pose is off at the start, or the live path (f-2); a status, never a stop
+            bridge.slam_pose = teleop_slam.start_status(
+                surveying=surveying, no_site_map=args.no_site_map, check_map=args.map_bundle is not None,
+                bundle_root=args.bundle_root, record=record is not None and bool(args.record),
+                lidar_mount=None if args.lidar_mount is None else scan_args[0])
+            if bridge.slam_pose["state"] == "starting":
+                try:
+                    live_slam = slam_live_setup(args, vehicle=bridge.vehicle, media=media, record=record)
+                except Exception as exc:  # noqa: BLE001 -- the SLAM pose goes off, the console starts
+                    bridge.slam_pose = {"state": "off", "why": "internal"}
+                    if record is not None:
+                        record.put_row({"t": "slam_error", "error": f"{type(exc).__name__}: {exc}"[:500]})
             if record is not None:
                 record.put_row({"t": "slam_pose", **bridge.slam_pose})
         if args.camera == "auto" and synthetic is None:
@@ -1709,6 +1768,12 @@ def _main(argv, stop_asked: dict) -> int:
         if site_load is not None:
             bridge.site_loader = site_load
             site_load.start()  # teleop console (c): after the server and before the cycle; nothing waits on it
+        if live_slam is not None:
+            # f-2: after the server, before the cycle; its status is state.slam_pose from now on
+            media.slam = live_slam
+            bridge.live_slam = live_slam
+            bridge.slam_inputs = live_slam.inputs
+            live_slam.start()
         print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4),
                           "floor_permit": ("synthetic_permit (rehearsal, model MCU only)" if args.synthetic_permit
                                            else "scan (7b, provisional: the memo's operating conditions)"
@@ -1774,6 +1839,10 @@ def _main(argv, stop_asked: dict) -> int:
                 # after the DISARM (release): a stuck worker's join never delays the stop; one display's failing
                 # stop never skips another's
                 run_all(*[d.stop for d in bridge.displays])
+                if bridge.live_slam is not None:
+                    # f-2 plan 8: its sockets, then the child (the container) -- up to 85 s, inside the unit's 90 s
+                    bridge.slam_inputs = None
+                    out["slam"] = bridge.live_slam.stop()
 
         def close_camera():
             if camera_close is not None:

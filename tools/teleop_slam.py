@@ -187,6 +187,7 @@ import json  # noqa: E402
 import os  # noqa: E402
 import select  # noqa: E402
 import signal  # noqa: E402
+import socket  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
@@ -282,6 +283,19 @@ def child_argv(*, bundle_root, out_dir, map_id, registration_id, python=sys.exec
     return argv
 
 
+def connect_unix(path, timeout_s: float = 5.0):
+    """The bridge's stream socket (``real_run``'s connect: at most ``timeout_s``); ``RealSlamLink`` makes it
+    non-blocking."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(max(0.001, float(timeout_s)))
+        sock.connect(str(path))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
 class SdkFeed:
     """The SDK adapter's socket (``scan_sdk.sock``) bound here: ``poll`` -> the accepted scans as ``SlamScanIn``
     (``slam_real_scan.from_feed`` with ``lidar.yaml``'s timing and mount); ``close`` in a ``finally``."""
@@ -353,7 +367,7 @@ class LiveSlam:
         new = {"state": state, "why": why}
         if new != self.status:
             self.status = new
-            self._row({"t": "slam_pose", **new})
+            self._row({"t": "slam_pose", **new, "host_ns": int(self.clock())})
 
     def _row(self, row: dict) -> None:
         if self.record is not None:
@@ -530,9 +544,11 @@ class LiveSlam:
                 os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)  # this thread only (Linux)
             except (OSError, AttributeError):
                 pass
-            while not self._stop.wait(period_s):
-                self.step(self.clock())
-            self._close()
+            try:
+                while not self._stop.wait(period_s):
+                    self.step(self.clock())
+            finally:
+                self._close()
 
         self._thread = threading.Thread(target=loop, name="teleop-live-slam", daemon=True)
         self._thread.start()
@@ -564,4 +580,4 @@ class LiveSlam:
 
 
 __all__ = ["STATES", "WHY", "ChildBridge", "Item", "LiveSlam", "SdkFeed", "SlamInputs", "StillWatch", "child_argv",
-           "hello_pose", "slam_place", "start_status"]
+           "connect_unix", "hello_pose", "slam_place", "start_status"]
