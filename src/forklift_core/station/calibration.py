@@ -247,9 +247,16 @@ WHEEL_STEER_MAX_DEG = 1.0
 WHEEL_SLIP_MAX = 0.01         # a run's left/right revolution ratio against the runs' median
 WHEEL_LR_MAX = 0.03           # |left - right| / their mean: an engineering bound, no catalogue tolerance for this
                               # tyre -- the same tyre on both sides; more is one-sided slip repeated in every run (the
-                              # median comparison cannot see it) or mismatched tyres
+                              # median comparison cannot see it) or mismatched tyres. A warning, written anyway (lead
+                              # 2026-12-08: a real tyre difference would never pass by driving again)
 WHEEL_NOMINAL_MAX = 0.10      # each radius against the chassis model's measured one: both sides off together beyond
-                              # this is a wrong taped distance or counts-per-rev, not a tyre (engineering bound)
+                              # this is a wrong taped distance or counts-per-rev, not a tyre (engineering bound). A
+                              # warning, written anyway (lead 2026-12-08)
+# The fault bits that make a run's counts or its drive untrustworthy (lead 2026-12-08): the rear wheels' encoders and
+# their drivers. Any other bit (a KTH, the lift, a range, the command timeout ...) is recorded, not refused.
+WHEEL_FAULTS = frozenset({"ENCODER_GAP", "ENCODER_STUCK_L", "ENCODER_STUCK_R", "ENCODER_POLARITY_L",
+                          "ENCODER_POLARITY_R", "ENCODER_JUMP_L", "ENCODER_JUMP_R", "DRIVER_FAULT_L", "DRIVER_FAULT_R",
+                          "OVERCURRENT_L", "OVERCURRENT_R"})
 WHEEL_MCU_GAP_MAX_S = 0.25    # consecutive STATE rows further apart in MCU time: the run is not continuous
 WHEEL_STILL_ROWS = 3          # STATE rows needed on each side of a marker inside WHEEL_STILL_S
 WHEEL_SPREAD_MAX = 0.01
@@ -272,6 +279,8 @@ class WheelRadiusResult:
     spread: tuple[float, float]
     used: int
     excluded: tuple[tuple[str, str], ...]   # (record, reason) of runs left out before the spread
+    warnings: tuple[tuple[str, str], ...] = ()  # (code, detail): written anyway (left/right, nominal, steering unchecked)
+    faults_seen: tuple[str, ...] = ()       # fault bits other than WHEEL_FAULTS seen in the used runs (recorded)
 
 
 def _count_delta(newer: int, older: int) -> int:
@@ -290,7 +299,7 @@ def _stopped_counts(states, t_ns):
 
 
 def _run(trial: WheelTrial, cpr, jump_counts_per_s):
-    """(left revolutions, right revolutions, None) or (.., .., exclusion reason)."""
+    """(left revolutions, right revolutions, None or exclusion reason, other fault bits seen, steering checked)."""
     if not trial.distance_m >= WHEEL_MIN_DISTANCE_M:
         raise CalibrationRefused("too_short", f"{trial.distance_m} m")
     if not trial.end_ns > trial.start_ns:
@@ -301,10 +310,14 @@ def _run(trial: WheelTrial, cpr, jump_counts_per_s):
         raise CalibrationRefused("record_incomplete", trial.record)
     if len({s["boot_id"] for s in seg}) != 1:
         raise CalibrationRefused("boot_changed", trial.record)
-    if any(s.get("fault_flags") for s in seg):
-        raise CalibrationRefused("fault", trial.record)
+    seen = {f for s in seg for f in (s.get("fault_flags") or [])}
+    if seen & WHEEL_FAULTS:
+        raise CalibrationRefused("wheel_fault", f"{trial.record}: {sorted(seen & WHEEL_FAULTS)}")
     inside = [s for s in seg if trial.start_ns <= s["host_ns"] <= trial.end_ns]
-    if any(abs(math.degrees(float(s["steering_rad"]))) > WHEEL_STEER_MAX_DEG for s in inside):
+    # an invalid steering sensor's reading says nothing about the wheels being straight: the check is skipped and
+    # said so (the runs' 1 % spread and the slip check still stand)
+    steering_checked = "STEER_SENSOR_INVALID" not in seen
+    if steering_checked and any(abs(math.degrees(float(s["steering_rad"]))) > WHEEL_STEER_MAX_DEG for s in inside):
         raise CalibrationRefused("steering", trial.record)
     l0, r0 = _stopped_counts(seg, trial.start_ns)
     l1, r1 = _stopped_counts(seg, trial.end_ns)
@@ -324,7 +337,7 @@ def _run(trial: WheelTrial, cpr, jump_counts_per_s):
                 reason = reason or "reverse"
             elif dt > 0 and abs(step) > jump_counts_per_s[w] * dt:
                 reason = reason or "count_jump"
-    return abs(total[0]) / cpr[0], abs(total[1]) / cpr[1], reason
+    return abs(total[0]) / cpr[0], abs(total[1]) / cpr[1], reason, seen - WHEEL_FAULTS, steering_checked
 
 
 def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius_m: float,
@@ -332,12 +345,14 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
     """Each side's rolling radius from straight runs between tape marks: radius = distance / (2 pi revolutions).
     Runs with a reverse count step, a count jump (a step more than twice the most the top speed could turn in that
     MCU interval) or slip (left/right revolution ratio more than 1 % from the runs' median) are left out before the
-    spread; then exactly the needed three must remain and agree within 1 % per side, the two sides' radii within 3 %
-    of their mean (``|l - r| / ((l + r) / 2)``, the same whichever side is larger; a slip repeated on one side in
-    every run moves the median with it), and each within 10 % of ``model_radius_m`` -- the chassis model's measured
-    radius, never a previous calibration, so repeated calibrations cannot walk the band (both sides off together: a
-    wrong distance or counts-per-rev). ``nominal_radius_m`` (the radius in use) sets the jump limit: the larger radius
-    gives the tighter limit, and the factor 2 still covers a radius down to half of it."""
+    spread; then exactly the needed three must remain and agree within 1 % per side. Warned and kept (lead
+    2026-12-08): the two sides' radii more than 3 % from their mean (``|l - r| / ((l + r) / 2)``, the same whichever
+    side is larger; a slip repeated on one side in every run moves the median with it), a radius more than 10 % from
+    ``model_radius_m`` -- the chassis model's measured radius, never a previous calibration, so repeated calibrations
+    cannot walk the band (both sides off together: a wrong distance or counts-per-rev) -- and a run whose steering
+    sensor was invalid (its straightness unchecked). A wheel fault bit refuses the run; other fault bits are recorded.
+    ``nominal_radius_m`` (the radius in use) sets the jump limit: the larger radius gives the tighter limit, and the
+    factor 2 still covers a radius down to half of it."""
     keys = {}
     for t in trials:
         for (rec, a, b) in keys:
@@ -346,15 +361,18 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
         keys[(t.record, t.start_ns, t.end_ns)] = True
     jump = [2.0 * speed_max_mps / (2 * math.pi * nominal_radius_m) * c for c in counts_per_rev]
     runs = [(t, *_run(t, counts_per_rev, jump)) for t in trials]
-    ratios = sorted(rl / rr for _t, rl, rr, _why in runs)
+    ratios = sorted(rl / rr for _t, rl, rr, _why, _seen, _steer in runs)
     median = ratios[len(ratios) // 2] if len(ratios) % 2 else 0.5 * (ratios[len(ratios) // 2 - 1]
                                                                      + ratios[len(ratios) // 2])
-    used, excluded = [], []
-    for t, rl, rr, why in runs:
+    used, excluded, warnings, faults = [], [], [], set()
+    for t, rl, rr, why, seen, steer in runs:
         if why is None and abs((rl / rr) / median - 1.0) > WHEEL_SLIP_MAX:
             why = "slip"
         if why is None:
             used.append((t, rl, rr))
+            faults |= seen
+            if not steer:
+                warnings.append(("steering_unchecked", f"{t.record}: STEER_SENSOR_INVALID in the run"))
         else:
             excluded.append((t.record, why))
     if len(used) < WHEEL_TRIALS:
@@ -366,12 +384,13 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
         raise CalibrationRefused("spread", f"left {spread[0]:.4f}, right {spread[1]:.4f}")
     rl_, rr_ = sum(left) / len(left), sum(right) / len(right)
     if abs(rl_ - rr_) / ((rl_ + rr_) / 2) > WHEEL_LR_MAX:
-        raise CalibrationRefused("left_right_ratio", f"left {rl_:.5f} m, right {rr_:.5f} m")
+        warnings.append(("left_right_ratio", f"left {rl_:.5f} m, right {rr_:.5f} m: more than "
+                                             f"{WHEEL_LR_MAX:.0%} apart"))
     if any(abs(r / model_radius_m - 1.0) > WHEEL_NOMINAL_MAX for r in (rl_, rr_)):
-        raise CalibrationRefused("nominal_mismatch", f"left {rl_:.5f} m, right {rr_:.5f} m against the chassis "
-                                                     f"model's {model_radius_m:.5f} m")
-    return WheelRadiusResult(rl_, rr_, spread, len(used), tuple(excluded))
+        warnings.append(("nominal_mismatch", f"left {rl_:.5f} m, right {rr_:.5f} m against the chassis model's "
+                                             f"{model_radius_m:.5f} m: more than {WHEEL_NOMINAL_MAX:.0%} off"))
+    return WheelRadiusResult(rl_, rr_, spread, len(used), tuple(excluded), tuple(warnings), tuple(sorted(faults)))
 
 
-__all__ = ["CalibrationRefused", "WheelRadiusResult", "WheelTrial", "camera_mount", "level_reference",
+__all__ = ["WHEEL_FAULTS", "CalibrationRefused", "WheelRadiusResult", "WheelTrial", "camera_mount", "level_reference",
            "lidar_mount_yaw", "to_rotation_translation", "wheel_radius"]
