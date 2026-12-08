@@ -105,12 +105,8 @@ class RealScan:
     recv_s: float | None = None
 
 
-def exempt_region(snapshot, region):
-    """Cells wholly inside the rectangle ``(cx, cy, length, width, yaw)`` become FREE at the snapshot time: the depth
-    pocket check, not the grid, answers for them. The Isaac layer's rule (``sim/isaac/obstacle_layer.py``), copied
-    expression for expression: the real truck does not import the simulation."""
-    if region is None:
-        return snapshot
+def _exempt_inside(snapshot, region):
+    """The cells wholly inside the rectangle (all four corners in)."""
     cx, cy, length, width, yaw = region
     res = snapshot.resolution_m
     nx, ny = snapshot.state.shape
@@ -120,7 +116,31 @@ def exempt_region(snapshot, region):
     u = xs[:, None] * c + ys[None, :] * s
     v = -xs[:, None] * s + ys[None, :] * c
     corner_in = (np.abs(u) <= length / 2 + 1e-9) & (np.abs(v) <= width / 2 + 1e-9)
-    inside = corner_in[:-1, :-1] & corner_in[1:, :-1] & corner_in[:-1, 1:] & corner_in[1:, 1:]
+    return corner_in[:-1, :-1] & corner_in[1:, :-1] & corner_in[:-1, 1:] & corner_in[1:, 1:]
+
+
+def exempt_changed(snapshot, region) -> tuple:
+    """Hardware-day item 7 plan 1.4: (count, [x0, y0, x1, y1] or None) of the cells ``exempt_region`` turns FREE --
+    wholly inside the rectangle and not FREE in ``snapshot``."""
+    if region is None:
+        return 0, None
+    changed = _exempt_inside(snapshot, region) & (snapshot.state != FREE)
+    if not changed.any():
+        return 0, None
+    i, j = np.nonzero(changed)
+    res = float(snapshot.resolution_m)
+    box = [float(snapshot.origin_x_m + i.min() * res), float(snapshot.origin_y_m + j.min() * res),
+           float(snapshot.origin_x_m + (i.max() + 1) * res), float(snapshot.origin_y_m + (j.max() + 1) * res)]
+    return int(changed.sum()), [round(v, 9) for v in box]
+
+
+def exempt_region(snapshot, region):
+    """Cells wholly inside the rectangle ``(cx, cy, length, width, yaw)`` become FREE at the snapshot time: the depth
+    pocket check, not the grid, answers for them. The Isaac layer's rule (``sim/isaac/obstacle_layer.py``), copied
+    expression for expression: the real truck does not import the simulation."""
+    if region is None:
+        return snapshot
+    inside = _exempt_inside(snapshot, region)
     if not inside.any():
         return snapshot
     state = snapshot.state.copy()
@@ -355,6 +375,7 @@ class RealLayer:
         # run-wide grid flag) and its verdicts for the record
         self.inside_free_gate = None
         self._inside_free_events: list = []
+        self._exempt_events: list = []  # item 7: each installed result's exempted cells (``exempt_cells`` rows)
         self._request = None  # the newest refresh request (dict)
         self._installed = None  # {"key", "newest_scan_s", "scan_id", "first_used_s", "planning"}
         self._scan_id = 0
@@ -557,6 +578,11 @@ class RealLayer:
         out, self._sparse_events = self._sparse_events, []
         return out
 
+    def take_exempt_events(self) -> list:
+        """Item 7 plan 1.4: the exempted cells of each result installed since the last call (``exempt_cells`` rows)."""
+        out, self._exempt_events = self._exempt_events, []
+        return out
+
     def take_inside_free_events(self) -> list:
         """PR-c1 C5: the placed scans' inside-body verdicts since the last call (``inside_free`` rows)."""
         out, self._inside_free_events = self._inside_free_events, []
@@ -667,6 +693,14 @@ class RealLayer:
                 del self._deadlines[sid]  # held by this result (a dropped one: by this newer result)
             if self._missed_expected is not None and job["scan_id"] > self._missed_expected[2]:
                 self._missed_expected = None  # a result holding a scan received after the missed expectation
+            changed = result.get("exempt_changed")
+            if changed is not None and changed[0] > 0:  # item 7 plan 1.4: installed results only
+                key = job["key"]
+                self._exempt_events.append({"t": "exempt_cells", "scan_id": job["scan_id"],
+                                            "correction_gen": key.correction_gen, "exempt_serial": key.exempt_serial,
+                                            "cells": int(changed[0]), "bbox": changed[1],
+                                            "region": [float(v) for v in job["exempt"]]})
+                del self._exempt_events[:-256]
             self.counts["installs"] += 1
             installed += 1
         self._watch_cache = None  # the next read sees what was just installed
@@ -860,6 +894,7 @@ def _compute(job: dict) -> dict:
     else:
         raw = grid.snapshot(now_s, job["correction"], job["version"])
     snapshot = exempt_region(raw, job["exempt"]) if job["exempt"] is not None else raw
+    changed = exempt_changed(raw, job["exempt"]) if job["exempt"] is not None else None
     planning = None
     pallet = job.get("planning_pallet")
     if pallet is not None:
@@ -874,7 +909,8 @@ def _compute(job: dict) -> dict:
     check = DrivePermission(job["permission_config"]).check_path(
         snapshot, path, job["footprint"], job["own"], current_pose=job["current_pose"], direction=job["direction"])
     c_raw = (raw, placed_scans(grid, now_s, job["correction"])) if job.get("c_raw") else None
-    return {"snapshot": snapshot, "path_ahead": path, "planning": planning, "check": check, "c_raw": c_raw}
+    return {"snapshot": snapshot, "path_ahead": path, "planning": planning, "check": check, "c_raw": c_raw,
+            "exempt_changed": changed}
 
 
 def placed_scans(grid, now_s: float, correction) -> tuple:

@@ -121,6 +121,7 @@ export function statusSig(status) {
     status.bypassed ?? [], status.targets_revision ?? null,
     status.relocalize_generation ?? null,  // 5c-2: a press is bound to the generation drawn (design 6, 9)
     status.register_serial ?? null,  // U3c: a pallet confirmation is bound to the registration drawn
+    status.assist_withdraw?.offer ?? null,  // item 7: a [포크 빼기] press is bound to the round drawn
     status.b_confirm?.key ?? null, status.b_preview?.hash ?? null,  // 10b-2: and to the B geometry drawn
     recognitionSig(status)]);  // 10b-1 (plan 4): the observation, the candidate ids and the recognition registration
 }
@@ -407,6 +408,16 @@ export function confirmWaitText(registered, status, targets = null) {
 // PR-c2 (transport plan PR-c, Ay-7): the transport mode on one line -- the full transport is the default, S10 is the
 // operator's --stop-at-lift. Empty when the status names none.
 const MODE_TEXT = { full: "전체 운반 (내려놓고 출발 자리로 복귀)", s10: "S10 (운반 높이에서 멈춤)" };
+// hardware-day item 7 plan 1.6: the [포크 빼기] button -- shown only while the core offers it, its round sent once
+// (``sentOffer``: the round this console last sent; a new round enables it again).
+export function assistView(status, sentOffer) {
+  const a = status && status.assist_withdraw;
+  if (!a || !a.available || !Number.isInteger(a.offer)) return { show: false };
+  const cm = Math.round(Number(a.remaining_m) * 100);
+  return { show: true, enabled: a.offer !== sentOffer, offer: a.offer, mission_id: status.mission?.mission_id ?? null,
+           label: Number.isFinite(cm) ? `포크 빼기 (남은 ${cm} cm)` : "포크 빼기" };
+}
+
 export function modeLine(status) {
   const m = status && status.transport_mode;
   return MODE_TEXT[m] ? `운반 모드: ${MODE_TEXT[m]}` : "";
@@ -433,7 +444,10 @@ export function requestText(status) {
 const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
-  withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다",
+  // hardware-day item 7 plan 1.6: with the [포크 빼기] button offered the row says so; otherwise as before
+  withdraw_blocked: (_w, _n, st) => (st?.assist_withdraw?.available
+    ? "포크 빼기 경로가 막혔습니다 · [포크 빼기] 로 곧게 뺄 수 있습니다(놓은 팔레트 칸만 허가에서 뺌)"
+    : "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다"),
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
   // refusal bundle 2 (plan 4): the start and placement allowance
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
@@ -492,7 +506,7 @@ export function runWarningRows(status) {
     // a kind can repeat (one row per precondition key, per pallet): the key carries what tells them apart
     const k = w.kind === "precondition_unmeasured" ? `${w.kind}:${w.file}:${w.key}`
       : w.kind === "case_a_placement" ? `${w.kind}:${w.pallet_id}` : w.kind;
-    rows.push({ key: k, cls: "note", text: f ? f(w, counts[w.kind] ?? 1) : `경고: ${w.kind}` });
+    rows.push({ key: k, cls: "note", text: f ? f(w, counts[w.kind] ?? 1, status) : `경고: ${w.kind}` });
   });
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });

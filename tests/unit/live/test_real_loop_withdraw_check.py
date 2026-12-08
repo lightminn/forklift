@@ -199,14 +199,15 @@ def test_check_two_waits_for_a_grid_holding_a_scan_taken_after_the_confirmation(
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
-def test_a_blocked_check_after_the_lower_warns_withdraw_blocked_and_ends_after_the_limit():
+def test_a_blocked_check_after_the_lower_warns_withdraw_blocked_and_waits_on_the_real_block():
+    """Hardware-day item 7 plan 1.2: a planning-grid collision after the put-down restarts the wait at each answer --
+    the run waits for the operator's [포크 빼기] (test_real_loop_assist_withdraw.py) or its own deadline."""
     r = rig()
     r.withdraw_blocked = lambda stage: stage == "after_settled"
     run_until(r, lambda rec: r.core.settled_at is not None)
     t0 = r.now
-    run_until(r, lambda rec: ended(r))
-    assert "grid_wait_timeout:withdraw" in str(r.core.commands.end_reason)
-    assert (r.now - t0) / 1e9 >= MissionCore.GRID_WAIT_S
+    run_until(r, lambda rec: (r.now - t0) / 1e9 > MissionCore.GRID_WAIT_S + 2.0 or ended(r))
+    assert not ended(r), r.core.commands.end_reason
     rows = [w for w in r.loop.warnings if w["kind"] == "withdraw_blocked"]
     assert rows and rows[0]["cause"] == "unattributed" and rows[0]["stage"] == "after_settled"
 

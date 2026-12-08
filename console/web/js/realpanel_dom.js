@@ -2,7 +2,7 @@
 // pallet, confirm the start, submit with the registered revision, answer the operator check bound to what was
 // pressed, finish a field recovery, bypass checks, rearm. The decisions are realpanel.js's; this file draws and sends.
 
-import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
+import { answerKey, answerStillOpen, assistView, bypassButtons, checksKey, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
   panelShown, poseOf, preconditionRows, regionText, scanSparseRows, scanNoReturnRows, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, bStartText, statusIsMine,
   statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine, modeLine, requestText, runWarningRows, scopeText,
   finalText } from "./realpanel.js";
@@ -259,6 +259,14 @@ export function bindRealPanel(m, rejectText, clientId) {
     send("recovery", { recovery_id: drawn, action: "done" }, "현장 복구 완료를 보냈습니다");
   }, "rp-recovery");
   $("rp-rearm").onclick = guard(() => send("rearm", {}, "재무장을 보냈습니다"), "rp-rearm");
+  // hardware-day item 7 plan 1.6: one press sends the round drawn now, once
+  $("rp-assist").onclick = guard(() => {
+    const v = assistView(m.session.realStatus, panel.assistSent);
+    if (!v.show || !v.enabled) return say("포크 빼기 버튼이 바뀌었습니다 · 화면을 다시 보세요");
+    panel.assistSent = v.offer;
+    $("rp-assist").disabled = true;
+    send("assist_withdraw", { mission_id: v.mission_id, offer: v.offer }, "포크 빼기를 보냈습니다");
+  }, "rp-assist");
   // 5c-2 (design 6, 9): the generation sent is the one drawn when the press began -- guard() refuses the click when
   // the status signature (it holds relocalize_generation) changed since, so the drawn and the current one are equal
   const relocalize = (type, okText) => () => {
@@ -481,6 +489,10 @@ export function renderRealPanel(m, clientId) {
   $("rp-recovery").hidden = panel.recoveryId === null;
   $("rp-recovery").disabled = !mine;
   $("rp-recovery").textContent = panel.recoveryId === null ? "" : `현장 복구 #${panel.recoveryId} 완료`;
+  const av = assistView(st, panel.assistSent ?? null);  // item 7 plan 1.6
+  $("rp-assist").hidden = !av.show;
+  $("rp-assist").disabled = !av.show || !av.enabled || !mine;
+  $("rp-assist").textContent = av.show ? av.label : "";
   // 5c-2 (design 6, 9): the relocalization row
   const rv = relocalizeView(st);
   const told = relocalizeResult(panel.relocAck, st);

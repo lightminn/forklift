@@ -39,6 +39,7 @@ PAYLOADS = {
     "relocalize_declare": {"generation": 1},
     "recovery": {"recovery_id": 1, "action": "done"},
     "recognize": {"stage": "B", "pallet_id": "P1"},  # 10b plan 3.1
+    "assist_withdraw": {"mission_id": "m1", "offer": 1},  # hardware-day item 7
 }
 
 

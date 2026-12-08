@@ -59,3 +59,26 @@ def test_a_settled_answer_outside_the_lower_or_before_the_pick_moves_nothing():
     p.boxes("extract", (1.0, 0.0, 0.0))
     p.note("transport", (3.0, 0.0, 0.0), True)  # carried, not lowering
     assert p.boxes("transport", (3.0, 0.0, 0.0)) == [pytest.approx((4.0, 0.0, 0.6, 0.4, 0.0))]
+
+
+def test_placed_returns_reflect_only_once_put_down():
+    """Hardware-day item 7's HIL scene: the carried pallet stays out of the scan, the put-down one reflects."""
+    p = HilPallet(BOX, placed_returns=True)
+    assert p.boxes("extract", (1.0, 0.0, 0.0)) == []
+    assert p.boxes("transport", (2.0, 0.0, 0.0)) == []
+    placed = p.boxes("withdraw", (2.5, 0.0, 0.0))
+    assert len(placed) == 1 and placed[0][0] == pytest.approx(3.0)
+    assert p.boxes("return_home", (0.0, 0.0, 0.0)) == placed
+
+
+def test_the_scene_keys_are_read_and_refused_when_malformed(tmp_path):
+    from forklift_core.live.real_run import AssemblyRefused, read_hil_after_placed
+
+    f = tmp_path / "s.yaml"
+    f.write_text("hil:\n  obstacles: []\n  placed_pallet_returns: true\n  after_placed_obstacles:\n    - [4.0, 0.3, 0.4, 0.1]\n")
+    assert read_hil_after_placed(f) == (True, [(4.0, 0.3, 0.4, 0.1, 0.0)])
+    f.write_text("hil:\n  obstacles: []\n")
+    assert read_hil_after_placed(f) == (False, [])
+    f.write_text("hil:\n  placed_pallet_returns: 'yes'\n")
+    with pytest.raises(AssemblyRefused):
+        read_hil_after_placed(f)

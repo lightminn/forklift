@@ -38,7 +38,8 @@ RELIABLE = LEASED + ("stop", "lease_request", "lease_release", "targets_request"
 # with ArbiterConfig.real_requests (off: not reliable -- no answer, as before), answered by ``real_request``
 REAL_LEASED = ("pallet_register", "operator_start", "operator_answer", "check_bypass",
                "relocalize_confirm", "relocalize_declare",  # the last two: 5c-2 (real safety wiring design 6)
-               "recognize")  # 10b plan 3.1: a still observation; it moves nothing, so no drive-refusal set holds it
+               "recognize",  # 10b plan 3.1: a still observation; it moves nothing, so no drive-refusal set holds it
+               "assist_withdraw")  # hardware-day item 7: the operator's [포크 빼기] on a blocked withdraw
 # docs/plans/2026-11-27-bench-console.md 3.1 (B1): the bench session's requests, leased and reliable only with
 # ArbiterConfig.bench_requests (off: not reliable -- no answer, nothing sent), answered by ``bench_request``
 BENCH_LEASED = ("bench_run", "bench_stop", "bench_disarm", "clear_faults")
@@ -518,6 +519,9 @@ class Arbiter:
 
     def _on_operator_answer(self, client_id, request_id, msg, now_mono):
         return self._real("operator_answer", request_id, msg, now_mono)
+
+    def _on_assist_withdraw(self, client_id, request_id, msg, now_mono):
+        return self._real("assist_withdraw", request_id, msg, now_mono)  # item 7 plan 1.3
 
     def _on_check_bypass(self, client_id, request_id, msg, now_mono):
         return self._real("check_bypass", request_id, msg, now_mono)
@@ -1429,6 +1433,8 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
                 and msg.get("verdict") in ("confirm", "reject"))
     if kind == "check_bypass":
         return isinstance(msg.get("check"), str) and isinstance(msg.get("on"), bool)
+    if kind == "assist_withdraw":  # item 7 plan 1.3: the mission and the button's round it was pressed on
+        return isinstance(msg.get("mission_id"), str) and bool(msg["mission_id"]) and is_int(msg.get("offer"))
     if kind == "recovery":
         return is_int(msg.get("recovery_id")) and msg.get("action") == "done"
     if kind in ("relocalize_confirm", "relocalize_declare"):
