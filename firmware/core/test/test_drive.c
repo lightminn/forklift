@@ -3104,6 +3104,43 @@ static void bench_distance_wrong_way_stops_at_once(void)
     CHECK_EQ_I(n, 13); /* -130: the first trusted sample past -128 */
 }
 
+static void bench_distance_far_stuck_low_is_a_sensor_fault(void)
+{
+    /* a 0x0000 run far from the last trusted angle (raw 100): the absolute axis refuses it, three in a row make it
+       invalid and the arming faults STEER_SENSOR_INVALID -- before the bench's own 4 ms zero-run watch (raw 0
+       crossing rule, Codex raw-0 r1 P2-2) */
+    boot_with(mod_bench);
+    kraw(0, 100);
+    ticks(3);
+    CHECK(kth_arm(66, 2000, 1));
+    cm(0);
+    cm(1000);
+    kraw(0, 0);
+    int n = 0;
+    while (d.mode == DRIVE_MODE_ARMED && n < 20) {
+        tick();
+        n++;
+    }
+    CHECK_EQ_I(n, 3); /* the third refused sample: 3 ms, inside the bench's 4 ms zero-run watch */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID);
+    CHECK_EQ_U(bench_state_now().stop_reason, DRIVE_BENCH_STOP_FAULT);
+    ticks(150);
+    send(simple(LINK_CLEAR_FAULTS, 200)); /* a commission build clears on the ADC alone */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+    ticks(200);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    link_bench_set b = bench_defaults(67, DRIVE_CH_M);
+    b.source = DRIVE_BENCH_SOURCE_KTH;
+    b.stop_counts = 100;
+    send(bench_set_msg(210, b));
+    send(bench_arm_msg(211, 67, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* still zeros far from the last angle */
+    kraw(0, 105);
+    ticks(2);
+    CHECK(kth_arm(68, 100, 1));
+}
+
 static void bench_distance_zero_run_and_its_recovery(void)
 {
     boot_with(mod_bench);
@@ -3249,6 +3286,7 @@ static void bench_bench6_tests(void)
     bench_distance_direction_rules();
     bench_distance_wrong_way_stops_at_once();
     bench_distance_zero_run_and_its_recovery();
+    bench_distance_far_stuck_low_is_a_sensor_fault();
     bench_distance_watch_stops_a_stalled_axis();
     bench_distance_slow_progress_keeps_going();
     bench_measuring_run_flags();
