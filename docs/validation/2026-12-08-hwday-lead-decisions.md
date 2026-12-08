@@ -9,7 +9,8 @@
   1. 주 전원 스위치 차단
   2. 무장 중 Jetson 강제 재부팅(`sudo reboot`)
 - 두 경우 모두 바퀴가 멈추는지 영상으로 기록한다. Jetson 쪽은 정상 DISARM 이 아니라 호스트가 갑자기 사라진 경우여야 하므로,
-  MCU USB 를 뽑거나 브리지를 SIGKILL 한 뒤 재부팅하고, 정지 원인을 STATE 의 모드·플래그로 확인한다. 복구 뒤 새 ARM 없이 정지가
+  MCU USB 를 뽑거나 브리지를 SIGKILL 한 뒤 재부팅하고, 주입 직전 `ARMED` STATE 와 같은 `boot_id`·`arm_gen` 에서 `fault_flags` 에 `COMMAND_TIMEOUT` 이 생겼는지로
+  확인한다(MCU 재부팅이나 STATE 없음은 판정 보류). 복구 뒤 새 ARM 없이 정지가
   유지되는지와 포크 거동도 남긴다(Codex 결정 PR 1 회차 P2-1).
 - 판정은 '바퀴 정지·재무장 안 됨'이다. `fw-open` 받침대 결과로 대신하지 않는다.
 - 결정 ID 는 따로 두지 않는다. C2 는 `pass` 만 받는다(`real_preconditions.py` STATUSES·U3e-2). 이 손 절차의 영상과 기록이

@@ -162,7 +162,10 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
   - **Jetson 재부팅은 '갑자기 사라짐'이어야 한다.** 텔레옵 서비스는 SIGTERM 을 받으면 MCU 에 DISARM 을 보내므로
     (`teleop_bridge.py` 882), `sudo reboot` 만으로는 정상 DISARM 정지와 구별되지 않는다. 그래서 Jetson 의 MCU USB 케이블을
     주행 중에 뽑거나(호스트 소실), `systemctl --user kill -s KILL forklift-teleop-console` 로 브리지를 SIGKILL 한 뒤 재부팅한다.
-    정지 원인은 다음 STATE 의 모드·플래그로 확인해 근거에 적는다(DISARM 명령을 받은 정지가 아님).
+    **합격 조건(STATE)**: 주입 직전의 `ARMED` STATE 와 복구 뒤 첫 STATE 가 **같은 `boot_id`·`arm_gen`** 이고, 그 STATE 의
+    `fault_flags` 에 `COMMAND_TIMEOUT` 이 있어야 한다(`drive.c` 1458·2724). `DISARMED` 만 보이면 명령 만료·정상 DISARM·MCU
+    재부팅을 구별할 수 없다. MCU 가 재부팅됐거나(`boot_id` 바뀜) 그 STATE 를 얻지 못하면 판정 보류로 두고 다시 한다. 텔레옵
+    기록(`--record`)을 켠 채 하면 주입 직전 STATE 가 남는다.
   - 두 시험 모두 전원 복구·재부팅 뒤 **새 ARM 없이** 정지 상태가 유지되는지(`DISARMED` 또는 래치)와, 그동안 포크가 어떻게
     움직였는지(내려앉음 여부)를 근거에 남긴다(`2026-11-26-real-operating-assembly.md` 311).
   - 재부팅 뒤 Jetson 이 다시 뜨면 텔레옵 서비스를 내렸다가 다음 줄로 간다.
