@@ -271,6 +271,26 @@ def test_a_report_the_judgement_refuses_is_refused_before_a_journal_with_its_fix
     assert code == 6 and out["reason"] == "report_not_accepted:no_scans" and out["fix"] == "resurvey"
 
 
+def test_a_failed_check_plan_registers_with_a_warning_and_the_operating_run_is_still_refused(tmp_path, adapter_frames,
+                                                                                            capsys, monkeypatch):
+    """Lead 2026-12-08 (hardware-day mock review 15): the reference plan to the layout's pallet fails -- the survey is
+    registered with ``check_plan_failed`` on the line and the journal; the operating run's own preparation still
+    refuses ``check_plan`` (the layout's pallet or drop slot is moved and the survey registered again)."""
+    from types import SimpleNamespace
+
+    a, p = _setup(tmp_path, adapter_frames)
+    monkeypatch.setattr(rr, "check_plan", lambda *_a, **_k: SimpleNamespace(success=False, status="no_path"))
+    code, out = run(a, capsys)
+    assert code == 0 and out["state"] == "committed", out
+    want = {"what": "check_plan_failed", "source": "register", "status": "no_path", "fix": "move_layout"}
+    assert want in out["warnings"] and want in jread(out["journal"])["warnings"]
+    with pytest.raises(AssemblyRefused) as e:
+        prepared(p)
+    assert e.value.reasons == ["check_plan:no_path"]
+    code, again = run(a, capsys)  # the rerun returns it, warning and all
+    assert code == 0 and again["journal"] == out["journal"] and want in again["warnings"]
+
+
 def test_a_report_with_failed_checks_registers_with_its_warnings(tmp_path, adapter_frames, capsys):
     """Warn-not-refuse plan 2.5: L4 failed and the erase check failed on this build -- registered; the row, the
     journal, the line and the operating run's preparation carry the warnings; a rerun returns them again."""
