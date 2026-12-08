@@ -79,9 +79,16 @@
   ```bash
   .venv/bin/python tools/bringup.py clear-faults --device /dev/forklift-mcu --out $D/clear.jsonl --cause 'C3 encoder unplugged, restored'
   ```
-- 입력 나이 초과 정지: **실차용 도구와 절차가 없다.** `--hil-inject` 는 HIL 전용이다(`real_autonomy.py` 1473–1475). 3 절의
-  "그날 정할 것"에 올린다.
-- binds 는 `board_serial`·`product` 다.
+- 입력 나이 초과 정지: 실차용 도구가 없다(`--hil-inject` 는 HIL 전용, `real_autonomy.py` 1473–1475). 총괄 결정(2026-12-08)으로
+  HIL 근거 `approved_limited` 다. 실차 재확인은 도구가 생기면 한다.
+  ```yaml
+  fault_detection:
+    status: approved_limited
+    decision_id: lead-2026-12-08-c3-hil
+    evidence: docs/validation/<날짜>-real-c3-fault-detection.md   # 엔코더 주입 기록 + HIL 입력 나이 정지 시험
+    date: 2026-12-..
+    binds: {board_serial: "<USB 일련번호>", product: "<STATE product>"}
+  ```
 
 ### 1.4 C11 `lift` (약 10 분, 낙하 방지 블록과 함께)
 
@@ -97,11 +104,14 @@
   .venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/run.jsonl --seconds 3
   .venv/bin/python -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; print([x.get('lift_m') for x in r if x.get('t')=='state'][-1])" $D/run.jsonl
   ```
-- 처짐 한도는 총괄 결정(`sag_limit_decision_id`)이다. 측정 전에 받아 둔다.
+- 처짐 한도(총괄 2026-12-08, 동봉 팔레트 한정): `sag_limit_cm = (3.70 + pallet_mass_kg) × 9.81 / 3838 × 100` 을 0.1 cm
+  단위로 올림한다. `sag_limit_decision_id: lead-2026-12-08-c11-sag-light`, `status: approved_limited`·`decision_id` 같은 값이다.
+  더 무거운 짐은 실측 뒤 다시 정한다.
 - 형식(`real_preconditions.py` 617–655):
   ```yaml
   lift:
-    status: pass
+    status: approved_limited
+    decision_id: lead-2026-12-08-c11-sag-light
     evidence: docs/validation/<날짜>-real-c11-lift.md
     date: 2026-12-..
     binds: {board_serial: "<USB 일련번호>", lift_target_m: 0.20, lift_rate_mps: <autonomy.yaml 값>,
@@ -111,7 +121,7 @@
       - {raised_cm: <목표>, sag_cm_after_60s: <cm>}
       - {raised_cm: <가장 불리>, sag_cm_after_60s: <cm>, worst: true, worst_reason: "<이유>"}
     sag_limit_cm: <cm>
-    sag_limit_decision_id: "<총괄 결정 ID>"
+    sag_limit_decision_id: lead-2026-12-08-c11-sag-light
   ```
   `test_pallet` 은 운영 실행이 읽는 S10-A(2 절의 등록본)의 `pallet.id` 와 같아야 하므로 등록 뒤에 쓴다.
 
@@ -140,17 +150,20 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
 - 초기 S5 의 정지 반응 시간과 바닥 정지 거리에서 C13 layer `latency_s`·`decel_mps2` 를 정한다. C9 의 시험 속도는 최종 S5 를
   통과한 속도다.
 - `latency_budget` 은 정지 시험 값이 아니다. 스캔부터 장애물 층 결과를 처음 쓰는 틱까지의 한도이고, 실행기가 정지 지연에
-  더한다(`obstacle_layer.yaml` 7, `real_layer.py` 215). 그날 잴 근거가 없으면 총괄이 정하고(5 절), 1.6 에서 그 값은
-  `measured: true` 를 달지 않는다.
-- `s5_safety: pass` 에는 Jetson 강제 재부팅 정지와 최종 이미지 주 전원 차단도 들어가야 하는데, **절차가 없다**. 주 전원 절차는
-  `fw-open` 받침대용이고 Jetson 재부팅은 "미완료"로 남아 있다(`2026-11-12-arrival-day-procedure.md` 377–396). 5 절에 올린다.
+  더한다(`obstacle_layer.yaml` 7, `real_layer.py` 215). 총괄 결정(2026-12-08)으로 0.10 s 를 `config_exceptions`
+  (`lead-2026-12-08-c13-budget`)로 승인했다(이 PR 에서 넣음). provenance 는 `measured: false` 그대로 둔다. 3 절 C14 실행에서
+  층 마감 위반이 0 인지 보고, 나오면 0.15 s 로 올리고 정지 지연을 다시 계산해 총괄에 알린다.
+- `s5_safety: pass` 에는 Jetson 강제 재부팅 정지와 최종 이미지 주 전원 차단도 들어간다. 총괄 결정(2026-12-08)으로 손 절차다.
+  받침대에 바퀴를 띄우고 최종 이미지로 저속 주행하는 중에 ① 주 전원 스위치를 끈다 ② 무장 중 Jetson 에서 `sudo reboot` 한다를
+  한 번씩 한다. 둘 다 영상으로 남기고 판정은 '바퀴 정지·재무장 안 됨'이다. `fw-open` 결과로 대신하지 않는다. 주행은 콘솔 R2 로
+  한다(텔레옵 서비스 켬). 재부팅 뒤 Jetson 이 다시 뜨면 텔레옵 서비스를 내렸다가 다음 줄로 간다.
 
 ### 1.6 C13 파일 수정 → 결속 항목 기록 (날 D)
 
 1. 값을 쓴다. 잰 값은 `provenance.measured: true` 를 단다(판정은 그것만 본다, `real_preconditions.py` 572). 총괄이 정한 값
-   (`latency_budget` 등)은 provenance 의 출처를 그대로 두고 `s10_preconditions.yaml` 의 `config_exceptions` 에
-   `{file: budget, key: latency_budget, decision_id: <총괄 결정 ID>}` 로 올린다(`real_preconditions.py` 531). 둘 다 없으면 C13 이
-   거부된다.
+   (`latency_budget` 등)은 provenance 의 출처를 그대로 두고 `s10_preconditions.yaml` 의 `config_exceptions` 에 올린다
+   (`real_preconditions.py` 531). `latency_budget` 은 이미 올라 있다(`lead-2026-12-08-c13-budget`). 값을 0.15 s 로 바꾸면 총괄의
+   새 결정 ID 로 바꾼다.
    - `obstacle_layer_real.yaml` `permission.latency_s`·`decel_mps2` 와 그 `stop_model` provenance
    - `obstacle_layer.yaml` `latency_budget.seconds` 와 provenance (`tools/real_layer_budget.py` 는 층 계산 시간만 재므로 이
      값의 근거가 아니다)
@@ -275,13 +288,13 @@ SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
 - 기본 구성에서는 `imu-level` 보다 앞에서 `imu:unqualified`(C7: `imu.yaml` 지연 상한)로 먼저 걸린다. 둘 다 세션 `imu` 우회가
   있다.
 
-## 5. 그날 정할 것 (총괄)
+## 5. 총괄 결정 (2026-12-08)
 
-- C2 `s5_safety` 의 Jetson 강제 재부팅 정지와 최종 이미지 주 전원 차단: 도구·절차가 없다. 기존 `fw-open` 받침대 주 전원 결과로
-  대신할지, 그날 손 절차(스위치 + 영상)로 할지.
-- C3 입력 나이 초과 정지: 실차에서 일으킬 수단이 없다. HIL 근거로 `approved_limited`(`decision_id`)를 줄지.
-- C11 처짐 한도(`sag_limit_decision_id`).
-- C13 `latency_budget`: 그날 층 지연(스캔 → 층 결과 첫 사용)을 잴 근거가 없으면 값과 `decision_id`.
+[결정 기록](../validation/2026-12-08-hwday-lead-decisions.md). 반영 위치는 다음과 같다.
+- C2: 손 절차 → 1.5
+- C3: `lead-2026-12-08-c3-hil` → 1.3
+- C11: `lead-2026-12-08-c11-sag-light` → 1.4
+- C13: `lead-2026-12-08-c13-budget` → 1.5·1.6, `config_exceptions`
 
 ## 6. 자체 검토
 

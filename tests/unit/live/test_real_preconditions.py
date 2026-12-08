@@ -514,7 +514,8 @@ def test_record_shape(site, text, why):
 DECIDED = {"port_review"}
 DECIDED_EXCEPTIONS = [{"file": "budget", "key": "overdue_end", "decision_id": "lead-2026-11-29-overdue-end-until-s8"},
                       {"file": "vehicle", "key": "encoder_jump_limit.right",
-                       "decision_id": "user-2026-12-02-encoder-limit-right-takes-left"}]
+                       "decision_id": "user-2026-12-02-encoder-limit-right-takes-left"},
+                      {"file": "budget", "key": "latency_budget", "decision_id": "lead-2026-12-08-c13-budget"}]
 
 
 def test_the_shipped_record_is_well_formed_and_unset_but_the_decided():
@@ -524,7 +525,7 @@ def test_the_shipped_record_is_well_formed_and_unset_but_the_decided():
     pr = rec["items"]["port_review"]
     assert pr["status"] == "approved_limited" and pr["decision_id"] == "lead-2026-11-29-c4-port-review-limited"
     assert pr["binds"] == {"approved_max_speed_mps": 0.15, "approved_cases": ["A"]}
-    assert rec["config_exceptions"] == DECIDED_EXCEPTIONS  # latency_budget stays refused
+    assert rec["config_exceptions"] == DECIDED_EXCEPTIONS
 
 
 def _repo_reasons(record_path) -> list:
@@ -541,10 +542,11 @@ def test_the_lift_section_is_not_judged_item_by_item():
     assert not [r for r in _repo_reasons(rp.RECORD_YAML) if ":lift." in r]
 
 
-def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
+def test_the_decisions_remove_exactly_their_reasons(tmp_path):
     """2026-11-29 (lead): the repository's defaults went from 31 reasons to 29 -- exactly C4 port_review unset and C13
     overdue_end unmeasured gone, nothing new (no C4 bind or C9 over_approved reason from the 0.15 m/s cap).
-    2026-12-02 (user): the R encoder bound taking L's value is the third decision (32 -> 29)."""
+    2026-12-02 (user): the R encoder bound taking L's value is the third decision (32 -> 29). 2026-12-08 (lead): the
+    latency budget at 0.10 s by exception is the fourth."""
     rec = yaml.safe_load(rp.RECORD_YAML.read_text())
     before_rec = {**rec, "items": {**rec["items"], "port_review": None}, "config_exceptions": []}
     before_path = tmp_path / "s10_preconditions.yaml"
@@ -552,14 +554,14 @@ def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
     before, after = _repo_reasons(before_path), _repo_reasons(rp.RECORD_YAML)
     assert set(before) - set(after) == {"precondition:C4:port_review:unset",
                                         "precondition:C13:budget:overdue_end:unmeasured",
-                                        "precondition:C12:vehicle:encoder_jump_limit.right:unmeasured"}
-    assert set(after) <= set(before) and len(before) - len(after) == 3 and len(after) == len(set(after))
+                                        "precondition:C12:vehicle:encoder_jump_limit.right:unmeasured",
+                                        "precondition:C13:budget:latency_budget:unmeasured"}
+    assert set(after) <= set(before) and len(before) - len(after) == 4 and len(after) == len(set(after))
     # today's defaults (2026-12-02): 32 -> 29; a later filled item lowers both and updates these two numbers. Refusal
     # bundle 2 (2026-12-07): the mount and the six C12 accuracy keys became warnings, 7 fewer on both sides. The
     # wheel_feedforward field (2026-12-07, kff, unmeasured until the hardware day's floor row) adds one
     assert "precondition:C12:vehicle:wheel_feedforward:unmeasured" in after
-    assert (len(before), len(after)) == (26, 23), (len(before), len(after))
-    assert "precondition:C13:budget:latency_budget:unmeasured" in after  # the budget itself still waits for S5
+    assert (len(before), len(after)) == (26, 22), (len(before), len(after))
 
 
 @pytest.mark.parametrize("change,reason", [
