@@ -339,7 +339,7 @@ class Bridge:
         # [결함 지우기] (lead 2026-12-08): accepted in the request, queued after the core's cycle (a DISARM the cycle
         # writes would drop it, Codex r1 P2); sent in this FAULT episode (the board's refusal is shown)
         self._clear_pending = False
-        self._clear_sent = False
+        self._clear_sent_ns: int | None = None
         self._video_off_seen = 0
         self._video_off_row_s: float | None = None
         self.video_counts = {"video_disarms": 0, "mcu_expiries": 0, "video_off_refused": 0}
@@ -546,6 +546,14 @@ class Bridge:
             return "not_latched", {}
         if self.core.phase in (rt.ARMING, rt.READY):
             return "armed", {}
+        if not self.host.health(now_ns).fresh:
+            return "no_state", {}  # what McuHost.request_clear_faults refuses, checked before the answer (r2 P2)
+        if len(self.host._outbox) >= self.host.cfg.outbox_max:  # noqa: SLF001
+            return "outbox_full", {}
+        # the stop boundary now, inside the request -- before this cycle's arm machine, which could otherwise send
+        # an ARM the arbiter took during the FAULT (a DEGRADE part fault arms from FAULT; Codex r2 P1)
+        self.core._stop(now_ns, "fault_clear", {})  # noqa: SLF001
+        self._why_stop = ("fault_clear", int(st.fault_flags))
         self._clear_pending = True
         return None, {}
 
@@ -557,13 +565,19 @@ class Bridge:
         st = self.host.state
         if st is None or st.mode not in (Mode.FAULT, Mode.ESTOP) or self.core.phase in (rt.ARMING, rt.READY):
             rec["fault_clear"] = "dropped"
+            self._clear_failed(rec["fault_clear"])
             return
-        self.core._stop(now_ns, "fault_clear", rec)  # noqa: SLF001 -- the core's own stop boundary
         blocked = self.host.request_clear_faults(now_ns)
         rec["fault_clear"] = "queued" if blocked is None else f"blocked:{blocked.reason}"
         if blocked is None:
-            self._clear_sent = True
+            self._clear_sent_ns = now_ns
             self.core.last_ping_ns = now_ns
+        else:
+            self._clear_failed(rec["fault_clear"])
+
+    def _clear_failed(self, why: str) -> None:
+        """Answered before it could be sent: the console is told it did not go out (Codex r2 P2)."""
+        self.channels.put(None, {"t": "event", "kind": "fault_clear_not_sent", "reason": why})
 
     def _fault_clear_row(self, now_ns: int, st) -> None:
         if self.record is not None:
@@ -994,7 +1008,7 @@ class Bridge:
             self._why_stop = (str(rec["stop"]), flags)
         self._arm_wait = rec.get("arm_wait")
         if st is None or st.mode not in (Mode.FAULT, Mode.ESTOP):
-            self._clear_sent = False  # the FAULT episode is over
+            self._clear_sent_ns = None  # the FAULT episode is over
 
     def why_view(self) -> dict | None:
         st = self.host.state
@@ -1004,8 +1018,17 @@ class Bridge:
                                  fault_flags=0 if st is None else int(st.fault_flags), mode=self.arbiter.mode,
                                  stop=self._why_stop, arm_wait=self._arm_wait, clock_progress=prog,
                                  degrade=self.degrade,
-                                 clear_refused=None if st is None or not self._clear_sent
-                                 or st.reject_reason == RejectReason.NONE else st.reject_reason.name)
+                                 clear_refused=self._clear_refused(st))
+
+    CLEAR_JUDGE_NS = 100_000_000
+
+    def _clear_refused(self, st) -> str | None:
+        """The board's answer to this clear: only from a STATE read at least 100 ms after it was queued (an earlier
+        one may still show the previous command's refusal, Codex r2 P2); its reason, else UNKNOWN."""
+        rx = getattr(self.host, "_state_rx_ns", None)
+        if st is None or self._clear_sent_ns is None or rx is None or rx < self._clear_sent_ns + self.CLEAR_JUDGE_NS:
+            return None
+        return "UNKNOWN" if st.reject_reason == RejectReason.NONE else st.reject_reason.name
 
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""

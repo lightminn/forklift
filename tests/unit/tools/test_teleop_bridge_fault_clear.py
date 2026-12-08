@@ -21,8 +21,12 @@ from forklift_core.mcu_link.messages import FaultFlag, Mode  # noqa: E402
 class Host:
     """Only what the request handler reads: the STATE, the CLEAR it queues, and its refusal."""
 
-    def __init__(self, state, blocked=None):
-        self.state, self.blocked, self.cleared = state, blocked, []
+    def __init__(self, state, blocked=None, fresh=True, queued=0, rx_ns=None):
+        self.state, self.blocked, self.cleared, self.fresh = state, blocked, [], fresh
+        self._outbox, self.cfg, self._state_rx_ns = [None] * queued, type("C", (), {"outbox_max": 16}), rx_ns
+
+    def health(self, now_ns):
+        return type("H", (), {"fresh": self.fresh})
 
     def request_clear_faults(self, now_ns):
         self.cleared.append(now_ns)
@@ -55,10 +59,11 @@ def test_a_fault_is_cleared_after_the_cycle_behind_a_stop():
     b.host = Host(faulted())
     assert b._fault_clear_request({}, 5.0) == (None, {})  # noqa: SLF001
     assert not b.host.cleared and b._clear_pending  # noqa: SLF001 -- sent after the core's cycle
+    assert b.arbiter.mode == "STOPPED" and b._why_stop[0] == "fault_clear"  # noqa: SLF001 -- the boundary at once
     rec = {}
     b._clear_now(7_000_000_000, rec)  # noqa: SLF001
     assert b.host.cleared == [7_000_000_000] and b.core.last_ping_ns == 7_000_000_000
-    assert rec["fault_clear"] == "queued" and rec["stop"] == "fault_clear" and b.arbiter.mode == "STOPPED"
+    assert rec["fault_clear"] == "queued"
 
 
 def test_an_arm_taken_during_the_fault_does_not_run_after_the_clear():
@@ -69,8 +74,10 @@ def test_an_arm_taken_during_the_fault_does_not_run_after_the_clear():
     b.arbiter.mode, b.arbiter.armed = "TELEOP", True
     assert b.core._want()  # noqa: SLF001 -- an arming the core would carry out on a DISARMED board
     b._fault_clear_request({}, 5.0)  # noqa: SLF001
+    # Codex r2 P1: ended inside the request, before this cycle's arm machine could send the old ARM
+    assert not b.arbiter.armed and not b.core._want()  # noqa: SLF001
     b._clear_now(7_000_000_000, {})  # noqa: SLF001
-    assert b.host.cleared and not b.arbiter.armed and not b.core._want()  # noqa: SLF001
+    assert b.host.cleared and not b.core._want()  # noqa: SLF001
 
 
 def test_a_clear_whose_board_left_the_fault_meanwhile_is_dropped():
@@ -81,6 +88,21 @@ def test_a_clear_whose_board_left_the_fault_meanwhile_is_dropped():
     rec = {}
     b._clear_now(7_000_000_000, rec)  # noqa: SLF001
     assert rec == {"fault_clear": "dropped"} and not b.host.cleared and not b._clear_pending  # noqa: SLF001
+
+
+def test_the_refusal_is_judged_only_on_a_state_read_after_the_clear():
+    """Codex r2 P2: a STATE made before the board took the clear still shows the previous command's refusal."""
+    from forklift_core.mcu_link.messages import RejectReason
+    b, _ = bridge(degrade=True)
+    st = dataclasses.replace(faulted(), reject_reason=RejectReason.LATCHED)
+    b.host = Host(st, rx_ns=7_050_000_000)
+    b._fault_clear_request({}, 5.0)  # noqa: SLF001
+    b._clear_now(7_000_000_000, {})  # noqa: SLF001
+    assert b._clear_refused(st) is None  # noqa: SLF001 -- read 50 ms after: not yet
+    b.host._state_rx_ns = 7_100_000_000
+    assert b._clear_refused(st) == "LATCHED"  # noqa: SLF001
+    st0 = dataclasses.replace(faulted(), reject_reason=RejectReason.NONE)
+    assert b._clear_refused(st0) == "UNKNOWN"  # noqa: SLF001
 
 
 def test_the_boards_refusal_of_the_clear_is_on_the_top_line():
@@ -99,11 +121,16 @@ def test_refusals():
     b.core.phase = rt.READY
     assert b._fault_clear_request({}, 5.0)[0] == "armed" and not b.host.cleared  # noqa: SLF001
     b.core.phase = rt.HELD
-    b.host = Host(faulted(), Blocked("outbox_full"))
+    b.host = Host(faulted(), fresh=False)  # a FAULT STATE kept past its freshness: refused, not answered ack
+    assert b._fault_clear_request({}, 5.0)[0] == "no_state"  # noqa: SLF001
+    b.host = Host(faulted(), queued=16)
+    assert b._fault_clear_request({}, 5.0)[0] == "outbox_full" and not b._clear_pending  # noqa: SLF001
+    b.host = Host(faulted(), Blocked("no_state"))  # refused after all at the send: the console is told
     b._fault_clear_request({}, 5.0)  # noqa: SLF001
     rec = {}
     b._clear_now(7_000_000_000, rec)  # noqa: SLF001
-    assert rec["fault_clear"] == "blocked:outbox_full"
+    assert rec["fault_clear"] == "blocked:no_state"
+    assert any(m.get("kind") == "fault_clear_not_sent" for _c, m in b.channels.take_out())
 
 
 def test_the_state_message_carries_why_and_the_guidance_below():

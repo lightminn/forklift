@@ -74,6 +74,7 @@ CLEAR_REFUSED_TEXT: dict[str, str] = {
     "SENSOR_INVALID": "센서 조건(KTH 범위 밖 또는 전류 측정 무효; f296d7d5d 이전 펌웨어는 KTH 무효도 거부)",
     "ESTOP_ACTIVE": "비상정지 입력이 눌려 있음",
     "BOOT_MISMATCH": "보드가 그사이 재시작됨 — 다시 누르세요",
+    "UNKNOWN": "보드가 아직 고장 상태(이유 모름) — 다시 누르세요",
 }
 
 ARM_WAIT_TEXT: dict[str, str] = {
