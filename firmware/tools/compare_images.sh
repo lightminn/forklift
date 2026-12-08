@@ -14,7 +14,7 @@
 set -euo pipefail
 BASE=$1
 HEAD=$2
-OUT=$3
+OUT=$(realpath -m "$3") # absolute: the worktrees are added with git -C the repository
 TC=${4:-$HOME/opt/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-eabi}
 PY=${FW_PYTHON:-python3}
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
