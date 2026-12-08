@@ -55,6 +55,7 @@ class Offer:
 
 
 ODOM_VIEW = ("odom", "odom", 0, None, None)
+SLAM_FRESH_S = 1.0  # teleop console f-2: a SLAM place older than this is not taken (teleop_slam.FRESH_S)
 
 
 class ConsoleMedia:
@@ -68,6 +69,10 @@ class ConsoleMedia:
         self._place: tuple | None = None
         self._place_restarts: int | None = None
         self._place_ended: str | None = None
+        # f-2: the live SLAM thread (tools/teleop_slam.LiveSlam) or None; read here only through ``.published`` --
+        # ``(map <- permit odometry, handed-over host ns, the permit's restarts)`` or None, replaced whole there
+        self.slam = None
+        self._slam_on = False
         self._dead_gen: int | None = None  # the control thread's own latch: that map view's placement is over
         self.mount = tuple(float(v) for v in mount)
         self.range_max_m = float(range_max_m)
@@ -96,6 +101,20 @@ class ConsoleMedia:
         the old placement while the worker has not seen it yet -- or never will, once its display is off (Codex impl
         r1 P2-2): that view is over for good (latched), and the state says the odom view the worker switches to."""
         frame, source, gen, place, place_restarts = self.view
+        slam = self.slam
+        if source == "slam" and (self.off is not None or slam is None or slam.published is None
+                                 or getattr(getattr(slam, "inputs", None), "broken", False)):
+            # f-2: a SLAM place is kept fresh only by the worker -- with the worker off it is not used any longer, nor
+            # once SLAM ended or a break came in on this cycle (impl review r3 P2-1), before the worker has seen it;
+            # (c)'s start placement, when still valid, before the odom view (plan f-2 6's order)
+            c_place, c_restarts = self._place, self._place_restarts
+            gen += 1
+            if c_place is not None and self._place_ended is None and gen != self._dead_gen:
+                frame, source, place, place_restarts = "map", "start_odometry", c_place, c_restarts
+            else:
+                self._dead_gen = gen  # over for good, as a placement ended below (the same gen it gives then)
+                return (None if pose is None else dict(pose, source="odom")), {"frame": "odom", "source": "odom",
+                                                                                "gen": gen + 1}
         if place is not None and (gen == self._dead_gen or restarts != place_restarts or hold):
             self._dead_gen = gen
             return (None if pose is None else dict(pose, source="odom")), {"frame": "odom", "source": "odom",
@@ -105,6 +124,11 @@ class ConsoleMedia:
             return (None if pose is None else dict(pose, source=source)), view
         x, y, yaw = compose(place, (pose["x_m"], pose["y_m"], pose["yaw_rad"]))
         return dict(pose, x_m=x, y_m=y, yaw_rad=yaw, frame="map", source=source), view
+
+    @property
+    def site(self):
+        """The session's SiteMap once the loader attached it (the SLAM thread launches on it), else None."""
+        return self._site
 
     def site_declaration(self) -> dict | None:
         site = self._site
@@ -164,7 +188,7 @@ class ConsoleMedia:
         self._gen = o.generation
         if self._site is not None and self.site_off is None:
             try:
-                self._update_view(o)
+                self._update_view(o, now_ns)
             except Exception as exc:  # noqa: BLE001 -- only the site map goes off; the scan and grid stay
                 self._site_turn_off(f"{type(exc).__name__}: {exc}")
         sc = o.scan if o.scan is not None and o.scan[4] == o.generation else None
@@ -183,7 +207,7 @@ class ConsoleMedia:
             self._put_grid(o.snapshot, o.generation, now_ns)
 
     # ---------------------------------------------------------------- the survey map placement (c)
-    def _update_view(self, o: Offer) -> None:
+    def _update_view(self, o: Offer, now_ns: int | None = None) -> None:
         site = self._site
         if self._place_ended is None:
             if self._place is None:
@@ -199,13 +223,46 @@ class ConsoleMedia:
                 # stands at the start (the Jetson check 2026-12-07: a restart at the second STATE ended it here)
             elif o.restarts != self._place_restarts or o.hold:
                 self._end_place("hold" if o.hold else "odometry_restart")
+        slam = self._slam_place(o, now_ns)
+        if slam is not None:
+            place, restarts = slam
+            if self.view[:2] != ("map", "slam"):
+                self._switch("map", "slam", place, restarts)
+            elif (place, restarts) != (self.view[3], self.view[4]):
+                # f-2 plan 6: a new place replaces the old whole, the gen stays (same source) and the last scan is
+                # placed again under it, so no scan stays drawn under the previous correction
+                self.view = ("map", "slam", self.view[2], place, restarts)
+                self._scan_t = None
+            return
         want = ("map", "start_odometry") if self._place is not None else ("odom", "odom")
         if want != self.view[:2]:
             self._switch(*want)
 
-    def _switch(self, frame: str, source: str) -> None:
-        place = self._place if frame == "map" else None
-        self.view = (frame, source, self.view[2] + 1, place, self._place_restarts if place is not None else None)
+    def _slam_place(self, o: Offer, now_ns: int | None):
+        """``(place, restarts)`` of the SLAM thread's newest place when it may be taken now -- fresh (``SLAM_FRESH_S``),
+        of this permit history, not under a hold -- else None, with one warning when it stops being taken."""
+        pub = None if self.slam is None else self.slam.published
+        why = None
+        if pub is None:
+            why = "ended"
+        elif now_ns is None or int(now_ns) - int(pub[1]) > SLAM_FRESH_S * 1e9:
+            why = "stale"
+        elif o.hold:
+            why = "hold"
+        elif int(pub[2]) != int(o.restarts):
+            why = "odometry_restart"
+        if why is None:
+            self._slam_on = True
+            return tuple(float(v) for v in pub[0]), int(pub[2])
+        if self._slam_on:
+            self._slam_on = False
+            self._events.put({"t": "site_map_placement", "slam_fallback": why})
+        return None
+
+    def _switch(self, frame: str, source: str, place=None, restarts=None) -> None:
+        if place is None:
+            place, restarts = (self._place, self._place_restarts) if frame == "map" else (None, None)
+        self.view = (frame, source, self.view[2] + 1, place, restarts if place is not None else None)
         self._scan_t = None  # the last scan goes again, placed under the new view
         if frame == "odom":
             self._grid_ns = None  # the local grid comes back at once

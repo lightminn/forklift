@@ -14,6 +14,7 @@ import math
 import sys
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -27,6 +28,7 @@ import teleop_site_map as sm  # noqa: E402
 from console.live.server import LiveServer, MediaStore  # noqa: E402
 from forklift_core.live import site_pointer as sp  # noqa: E402
 from forklift_core.localization import slam_map  # noqa: E402
+from forklift_core.localization.slam_pose import compose  # noqa: E402
 
 MOUNT = (0.40, 0.0, 0.30, 0.0)
 REAR = 0.34
@@ -315,6 +317,128 @@ def test_a_restart_before_the_first_arm_waits_for_the_new_anchor_and_places_on_i
     m.offer(_offer(10.2, anchor=(5.0, 1.0, 0.0), anchor_restarts=1, restarts=2, frozen=True))
     m.step(int(10.2 * S))  # a later restart, once placed, still ends it
     assert m.view[0] == "odom" and m.take_events() == [{"t": "site_map_placement", "ended": "odometry_restart"}]
+
+
+# --- f-2: the live SLAM place (plan f-2 6) --------------------------------------------------------------------
+SLAM_PLACE = (2.5, 0.5, 0.1)
+
+
+def _slam(place=SLAM_PLACE, at_s=10.0, restarts=0):
+    return SimpleNamespace(published=None if place is None else (place, int(at_s * S), restarts))
+
+
+def test_the_site_is_readable_for_the_slam_thread():
+    m, _store = _media()
+    assert m.site is m._site  # noqa: SLF001
+    assert tm.ConsoleMedia(MediaStore(), epoch=1, mount=MOUNT, range_max_m=12.0).site is None
+
+
+def test_a_fresh_slam_place_is_the_map_view_and_the_scan_is_placed_under_it():
+    m, store = _media()
+    m.offer(_offer(pose=(1.0, 0.0, 0.0)))
+    m.step(10 * S)
+    assert m.view[:3] == ("map", "start_odometry", 1)
+    m.slam = _slam()
+    m.offer(_offer(10.1, pose=(1.0, 0.0, 0.0)))
+    m.step(int(10.1 * S))
+    assert m.view == ("map", "slam", 2, SLAM_PLACE, 0)
+    pose, view = m.placed_pose({"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom"})
+    assert view == {"frame": "map", "source": "slam", "gen": 2}
+    assert (pose["x_m"], pose["y_m"], pose["yaw_rad"]) == pytest.approx(compose(SLAM_PLACE, (1.0, 0.0, 0.0)))
+    _seq, item = store.get("scan")
+    assert item["head"]["view_gen"] == 2 and item["head"]["frame"] == "map"
+    laser = compose(compose(SLAM_PLACE, (1.0, 0.0, 0.0)), (MOUNT[0], MOUNT[1], MOUNT[3]))
+    assert (item["head"]["pose"]["x_m"], item["head"]["pose"]["y_m"]) == pytest.approx(laser[:2])
+
+
+def test_a_new_slam_place_replaces_the_place_and_places_the_last_scan_again_without_a_new_gen():
+    m, store = _media()
+    m.slam = _slam()
+    m.offer(_offer())
+    m.step(10 * S)
+    assert m.view[:3] == ("map", "slam", 1)
+    seq0, _ = store.get("scan")
+    m.slam = _slam((2.6, 0.4, 0.12), at_s=10.05)
+    m.offer(_offer())  # the same scan (same stamp)
+    m.step(int(10.1 * S))
+    assert m.view == ("map", "slam", 1, (2.6, 0.4, 0.12), 0)
+    seq1, item = store.get("scan")
+    assert seq1 > seq0 and item["head"]["view_gen"] == 1
+    assert item["head"]["pose"]["x_m"] == pytest.approx(compose((2.6, 0.4, 0.12), (MOUNT[0], MOUNT[1], MOUNT[3]))[0])
+    m.offer(_offer())
+    m.step(int(10.15 * S))  # the same place again: nothing placed again
+    assert store.get("scan")[0] == seq1
+
+
+def test_a_stale_slam_place_falls_back_to_cs_rule_with_one_warning():
+    m, _store = _media()
+    m.slam = _slam(at_s=10.0)
+    m.offer(_offer())
+    m.step(10 * S)
+    assert m.view[1] == "slam"
+    m.offer(_offer(11.2))
+    m.step(int(11.2 * S))  # 1.2 s after the reply was handed over
+    assert m.view[:3] == ("map", "start_odometry", 2)
+    assert m.take_events() == [{"t": "site_map_placement", "slam_fallback": "stale"}]
+    m.offer(_offer(11.3))
+    m.step(int(11.3 * S))
+    assert m.take_events() == [] and m.view[:3] == ("map", "start_odometry", 2)
+    m.slam = _slam(at_s=11.35)  # fresh again: back on it
+    m.offer(_offer(11.4))
+    m.step(int(11.4 * S))
+    assert m.view[:3] == ("map", "slam", 3)
+
+
+@pytest.mark.parametrize("kw, slam_restarts", [({"restarts": 1}, 0), ({"hold": True}, 0), ({}, 1)])
+def test_a_slam_place_of_another_permit_history_or_under_a_hold_is_not_taken(kw, slam_restarts):
+    m, _store = _media()
+    m.slam = _slam(restarts=slam_restarts)
+    m.offer(_offer(**kw))
+    m.step(10 * S)
+    assert m.view[1] != "slam"
+
+
+def test_a_slam_place_is_not_used_once_the_display_worker_is_off():
+    """f-2 impl review r1 P2-2: only the worker keeps a SLAM place fresh; with it off the state leaves the place."""
+    m, _store = _media()
+    m.slam = _slam()
+    m.offer(_offer())
+    m.step(10 * S)
+    assert m.view[1] == "slam"
+    m.off = "store failed"
+    odom = {"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom"}
+    pose, view = m.placed_pose(odom)  # (c)'s start placement still holds: the map view on it (impl r2 P2-2)
+    assert view == {"frame": "map", "source": "start_odometry", "gen": 2} and pose["source"] == "start_odometry"
+    start_rear = tm.rear_from_base(m._site.start_pose, m.rear_offset_m)  # noqa: SLF001
+    assert (pose["x_m"], pose["y_m"], pose["yaw_rad"]) == pytest.approx(compose(start_rear, (1.0, 0.0, 0.0)))
+    pose, view = m.placed_pose(odom, restarts=1)  # a restart ends it too: the odom view, latched
+    assert view == {"frame": "odom", "source": "odom", "gen": 3} and pose["source"] == "odom"
+    assert m.placed_pose(odom)[1] == {"frame": "odom", "source": "odom", "gen": 3}
+
+
+@pytest.mark.parametrize("how", ["break", "ended"])
+def test_a_break_or_an_ended_slam_leaves_the_slam_place_on_the_same_cycle(how):
+    """f-2 impl review r3 P2-1: the state message does not wait for the worker to see a disconnect or SLAM's end."""
+    m, _store = _media()
+    m.slam = SimpleNamespace(published=(SLAM_PLACE, 10 * S, 0), inputs=SimpleNamespace(broken=False))
+    m.offer(_offer())
+    m.step(10 * S)
+    odom = {"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom"}
+    assert m.placed_pose(odom)[1]["source"] == "slam"
+    if how == "break":
+        m.slam.inputs.broken = True
+    else:
+        m.slam.published = None
+    pose, view = m.placed_pose(odom)
+    assert view["source"] == "start_odometry" and pose["source"] == "start_odometry"
+
+
+def test_without_a_slam_place_the_view_is_cs_as_before():
+    m, _store = _media()
+    m.slam = _slam(place=None)
+    m.offer(_offer())
+    m.step(10 * S)
+    assert m.view[:3] == ("map", "start_odometry", 1) and m.take_events() == []
 
 
 def test_the_state_pose_names_its_source():
