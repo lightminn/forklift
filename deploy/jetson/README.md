@@ -11,7 +11,7 @@ scan-a2m12 <LiDAR> <scan_dir>` in the container `forklift-scan`, with one driver
 | socket in `<scan_dir>` | adapter | used by |
 |---|---|---|
 | `scan.sock` | raw (call-start stamps) | the teleop bridge's floor permission (`--scan-socket`) |
-| `scan_sdk.sock` | SDK (arrival stamps and this run's source facts) | survey records (`--survey-socket`) and the operating run (`--scan-socket`) |
+| `scan_sdk.sock` | SDK (arrival stamps and this run's source facts) | survey records (`--survey-socket`), the operating run (`--scan-socket`) and the teleop console's live SLAM pose (`--sdk-socket`, default beside its `--scan-socket`) |
 
 Host arguments are absolute paths (`<scan_dir>/scan.sock`, `<scan_dir>/scan_sdk.sock`). Only one receiver is bound
 on each name at a time; its lock is `<socket>.lock` beside it (`forklift_core.sensors.scan_receiver`: taken before
@@ -93,6 +93,15 @@ second; a `record_paused` row, a journal warning and a console note; the session
 old `teleop_*` folders are cleared by hand. Lingering (`sudo loginctl enable-linger "$USER"`, above) is what starts it at boot.
 `journalctl --user -u forklift-teleop-console -n 30` shows its start line and the bridge's warnings; `systemctl --user
 stop forklift-teleop-console` ends the session the way its own end does (DISARM, the record's footer).
+
+On the registered operating site (`$SLAM_BUNDLE_ROOT`, a measured LiDAR mount and timing, a record) the console also
+shows the truck's live SLAM pose on the survey map (docs/plans/2026-12-07-teleop-console-site-map.md, f-2): it binds
+`scan_sdk.sock` and runs `tools/real_slam_bridge.py` as a child (the bridge container; its output in the session's
+`teleop.slam_bridge/`, its stderr in `teleop.slam_bridge.stderr`). Keep the truck still for a second after the map appears, while
+the SLAM row says it is finding its position. The stop disarms first, then closes the bridge container, so the unit
+waits up to 90 s (`KillMode=mixed`, `TimeoutStopSec=90`): after pulling this change, run `console_mode.sh teleop`
+once to reinstall the unit; the old one signals the bridge child together with the console and kills both 15 s
+later, which can leave the container behind.
 
 ## Power mode and clocks
 

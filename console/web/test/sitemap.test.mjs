@@ -94,7 +94,15 @@ test("the SLAM pose's status is one health row and the detail label, only when t
   assert.equal(slamPoseRow(undefined), null);
   assert.deepEqual(slamPoseRow({ state: "off", why: "lidar_timing_unmeasured" }), ["off", "꺼짐 · 라이다 시각 오차 미측정(7a-3)"]);
   assert.deepEqual(slamPoseRow({ state: "localized" }), ["ok", "위치 확인"]);
-  assert.deepEqual(slamPoseRow({ state: "lost", why: "stale" }), ["warn", "위치 잃음 · stale"]);
+  assert.deepEqual(slamPoseRow({ state: "lost", why: "stale" }), ["warn", "위치 잃음 · 위치 갱신 끊김"]);
+  // f-2: the live path's states and reasons in words
+  assert.deepEqual(slamPoseRow({ state: "starting", why: null }), ["unknown", "시작 중"]);
+  assert.deepEqual(slamPoseRow({ state: "starting", why: "hold_still" }), ["unknown", "시작 중 · 차를 세워 두세요"]);
+  assert.deepEqual(slamPoseRow({ state: "localizing", why: null }), ["unknown", "위치 찾는 중 · 차를 세워 두세요"]);
+  assert.deepEqual(slamPoseRow({ state: "off", why: "moved_during_start" }), ["off", "꺼짐 · 시작 확인 중 차가 움직임"]);
+  assert.deepEqual(slamPoseRow({ state: "off", why: "launch:slam_launch:busy" }),
+    ["off", "꺼짐 · SLAM 브리지 시작 실패(slam_launch:busy)"]);
+  assert.deepEqual(slamPoseRow({ state: "off", why: "something_new" }), ["off", "꺼짐 · something_new"]);
   assert.equal(slamLabel({ slam_pose: { state: "off", why: "check_map" } }).text,
     "SLAM 위치 꺼짐 · 확인용 지도(등록된 현장 아님)");
   assert.equal(slamLabel({}).text, "온라인 작성 또는 모름"); // the Isaac console's field is read as before

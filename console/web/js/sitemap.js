@@ -103,16 +103,36 @@ export const SLAM_POSE_WHY = {
   check_map: "확인용 지도(등록된 현장 아님)",
   no_site: "현장 지도 묶음 경로 없음",
   lidar_unreadable: "라이다 설정을 못 읽음",
+  no_record: "기록 폴더 없음",
   lidar_timing_unmeasured: "라이다 시각 오차 미측정(7a-3)",
-  live_path_pending: "실시간 경로 아직 없음",
+  mount_unmeasured: "라이다 장착 위치 미측정(S7)",
+  mount_override: "라이다 장착 위치를 손으로 바꿈",
+  // f-2: the live path's own
+  site_changed: "현장이 바뀜(콘솔 다시 시작)",
+  no_sdk_socket: "라이다 SDK 소켓 못 엶",
+  bridge_connect: "SLAM 브리지 연결 실패",
+  waiting_for_placement: "출발점 배치 기다림",
+  hold_still: "차를 세워 두세요",
+  start_not_localized: "시작 위치를 지도에서 못 찾음",
+  moved_during_start: "시작 확인 중 차가 움직임",
+  no_state_at_ready: "시작 확인 때 차 상태가 끊김",
+  stale: "위치 갱신 끊김",
+  input_break: "주행 기록이 끊김(콘솔 다시 시작)",
+  source_fatal: "SLAM 응답 오류",
+  internal: "내부 오류",
 };
 const SLAM_POSE_STATE = { starting: "시작 중", localizing: "위치 찾는 중", localized: "위치 확인", lost: "위치 잃음", off: "꺼짐" };
+
+function slamPoseWhy(why) {
+  if (typeof why === "string" && why.startsWith("launch:")) return `SLAM 브리지 시작 실패(${why.slice(7)})`;
+  return SLAM_POSE_WHY[why] ?? why;
+}
 
 // [health level, value] for the health panel's SLAM pose row; null when the vehicle sends no slam_pose.
 export function slamPoseRow(sp) {
   if (!sp || typeof sp !== "object") return null;
   const word = SLAM_POSE_STATE[sp.state] ?? String(sp.state ?? "모름");
-  const why = sp.why ? ` · ${SLAM_POSE_WHY[sp.why] ?? sp.why}` : "";
+  const why = sp.why ? ` · ${slamPoseWhy(sp.why)}` : sp.state === "localizing" ? " · 차를 세워 두세요" : "";
   const level = sp.state === "localized" ? "ok" : sp.state === "lost" ? "warn" : sp.state === "off" ? "off" : "unknown";
   return [level, `${word}${why}`];
 }
