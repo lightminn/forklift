@@ -537,19 +537,24 @@ def _site_values(src, *, row=None, hashes=None) -> dict:
     return out
 
 
-def _current_site(prep, end) -> int | None:
+def _current_site(prep, end, stop=None, deadline=None) -> int | None:
     """Step 3c's check (``site_pointer.current_site_refusal``): None when the prepared registration is the current
     one, else exit 2 with the reasons, and the end row's ``current_site`` naming the run's values beside the
-    pointer's -- what has to match (lead 2026-12-08: the reason and the value to match shown)."""
+    pointer's -- what has to match (lead 2026-12-08: the reason and the value to match shown). The registry's lock is
+    waited on only to the start deadline and not past a signal (Codex impl round 1 P2-1)."""
     from forklift_core.live import site_pointer as sp
 
     site = getattr(prep, "site", None)
     row = getattr(site, "row", None) or {}
     hashes = getattr(prep, "hashes", None) or {}
     stale = sp.current_site_refusal(prep.paths, row=row, s10a_sha256=hashes.get("s10a"),
-                                    site_record_sha256=hashes.get("site_record"))
+                                    site_record_sha256=hashes.get("site_record"),
+                                    wait_s=max(0.001, _remaining(deadline)), stop=stop)
     if not stale:
         return None
+    if stop is not None and stop.is_set() or stale == [f"{sp.STALE}:stopped"]:
+        end["reason"] = "signal"
+        return EXIT_FAILED
     run = _site_values(prep.paths, row=row, hashes=hashes)
     try:
         ptr = _site_values(sp.read_pointer(prep.paths.bundle_root))
@@ -563,6 +568,8 @@ def _current_site(prep, end) -> int | None:
         key = why.split(":")[-1]
         if key in run:
             lines.append(f"{why}: this run {run.get(key)} / current site {ptr.get(key, ptr.get('error'))}")
+        elif key == "registry_busy":
+            lines.append(f"{why}: a registration holds the registry until the start deadline; start again once it ends")
         else:
             lines.append(f"{why}: register again or give the current site's files ({sp.POINTER} under the bundle root)")
     _screen_lines(lines)
@@ -638,7 +645,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     code = _slam_bridge(args, prep, held, end, record, stop, deadline)
     if code is not None:
         return code
-    code = _current_site(prep, end)
+    code = _current_site(prep, end, stop, deadline)
     if code is not None:
         return code
     if stop is not None and stop.is_set() or _remaining(deadline) <= 0:
@@ -960,7 +967,10 @@ def _real_cleanup(held, record, end) -> bool:
     finally:
         if held.tr is not None:  # the teleop handoff checks this on the run's own end (Codex PR-c2 impl round 3 P1-3)
             end["claim_released"] = bool(held.fd_closed) and not getattr(held, "release_timeout", False)
-        left = _remove_scan_path(held)  # while the socket is still held: no receiver can take the name over first
+        try:
+            left = _remove_scan_path(held)  # while the socket is still held: no receiver can take the name over first
+        except Exception as err:  # noqa: BLE001 -- recorded; the sources and the bridge still close (Codex r1 P2-2)
+            left = f"{type(err).__name__}:{err}"
         if left is not None:
             end["scan_socket_left"] = {"path": held.scan_path, "why": left}
         try:

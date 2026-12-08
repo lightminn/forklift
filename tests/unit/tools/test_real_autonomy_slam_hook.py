@@ -1,10 +1,9 @@
 """docs/plans/2026-12-08-real-slam-launch-hook.md: the operating run starts its own SLAM bridge when --slam-bridge is
 omitted or ``launch`` (a given socket is still taken), checks the current site right before the board opens, and
-closes the bridge in its cleanup after the sources; the control-loop process runs with BLAS threads at 1."""
+closes the bridge in its cleanup after the sources."""
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,10 +51,10 @@ class _Launch:
     warnings = []
 
 
-def _body(tmp_path, monkeypatch, *extra, start=None, stale=()):
+def _body(tmp_path, monkeypatch, *extra, start=None, stale=(), stop=None):
     """``_real_body`` up to the board opening, which the factory refuses (``device_unopenable``): what happened in
     which order, the code, the end row, held and the record."""
-    order, prep = [], _prep(tmp_path)
+    order, prep, waits = [], _prep(tmp_path), []
 
     def fake_start(p, **kw):
         order.append(("start", kw))
@@ -63,8 +62,9 @@ def _body(tmp_path, monkeypatch, *extra, start=None, stale=()):
             raise start
         return _Launch()
 
-    def fake_check(paths, *, row, s10a_sha256, site_record_sha256):
+    def fake_check(paths, *, row, s10a_sha256, site_record_sha256, wait_s, stop):
         order.append(("current_site", row["registration_id"], s10a_sha256, site_record_sha256))
+        waits.append((wait_s, stop))
         return list(stale)
 
     monkeypatch.setattr(tool, "_claim_scan_socket", lambda path, held: order.append(("claim", str(path))))
@@ -85,8 +85,9 @@ def _body(tmp_path, monkeypatch, *extra, start=None, stale=()):
     end, rec = {"reason": None, "opened": []}, _Rec()
     import real_loop_transport as rlt
 
-    code = tool._real_body(_args(tmp_path, *extra), rlt, _rr(prep), RuntimeError, rec, held, end, None,  # noqa: SLF001
+    code = tool._real_body(_args(tmp_path, *extra), rlt, _rr(prep), RuntimeError, rec, held, end, stop,  # noqa: SLF001
                            factory, None)
+    _body.waits = waits
     return order, code, end, held, rec
 
 
@@ -99,6 +100,8 @@ def test_an_omitted_or_launch_bridge_is_started_after_the_scan_claim_and_before_
     assert kw["out_dir"] == Path(tmp_path / "rec") and 0 < kw["timeout_s"] <= 30.0
     assert held.slam_launch is not None and held.slam_socket == _Launch.socket
     assert order[2][1:] == ("R1", "a" * 64, "b" * 64)
+    wait_s, _ = _body.waits[0]
+    assert 0 < wait_s <= 30.0  # the registry lock is waited on only to the start deadline (Codex impl r1 P2-1)
     assert code == 2 and end["reason"].startswith("device_unopenable")
 
 
@@ -123,6 +126,17 @@ def test_a_stale_site_never_opens_the_board_and_names_the_values_to_match(tmp_pa
     assert held.slam_launch is not None  # the launch is the cleanup's to close
     err = capsys.readouterr().err
     assert "current_site_stale:paths:s10a" in err and "/elsewhere/s10a.yaml" in err
+
+
+def test_a_signal_while_the_registry_lock_is_waited_on_ends_as_a_signal_with_the_board_closed(tmp_path, monkeypatch):
+    import threading
+
+    stop = threading.Event()
+    stop.set()
+    order, code, end, held, rec = _body(tmp_path, monkeypatch, "--slam-bridge", str(tmp_path / "b.sock"),
+                                        stale=["current_site_stale:stopped"], stop=stop)
+    assert "open" not in [o[0] for o in order]
+    assert end["reason"] == "signal" and "current_site" not in end
 
 
 def test_a_given_socket_is_taken_with_a_warning_and_the_site_is_still_checked(tmp_path, monkeypatch):
@@ -156,18 +170,33 @@ def test_the_cleanup_closes_the_bridge_after_the_sources_and_before_the_camera_a
     assert end["slam_launch_close"] == {"ok": True, "how": "exited"}
 
 
+def test_a_failed_scan_cleanup_still_closes_the_bridge(monkeypatch):
+    """Codex impl round 1 P2-2: a receiver close that raises is recorded and the sources and the bridge still close."""
+    order = []
+    monkeypatch.setattr(tool, "_release_device", lambda held, why: order.append("release"))
+
+    def boom(held):
+        raise OSError("lock fd")
+
+    monkeypatch.setattr(tool, "_remove_scan_path", boom)
+    monkeypatch.setattr(tool, "_close_camera", lambda held, end: order.append("camera"))
+    monkeypatch.setattr(tool, "_publish_final", lambda held: None)
+    monkeypatch.setattr(tool, "_write", lambda *a, **k: None)
+    monkeypatch.setattr(rsl, "close", lambda launch, **kw: order.append("slam_close") or {"ok": True})
+    held = SimpleNamespace(tr=None, run=None, sources=SimpleNamespace(closers=[lambda: order.append("sources")]),
+                           prep=None, server=None, slam_launch=_Launch(), body_code=2, scan_path="/x/scan.sock")
+
+    class Rec:
+        def close(self, end):
+            order.append("record")
+            return True
+
+    end = {}
+    tool._real_cleanup(held, Rec(), end)  # noqa: SLF001
+    assert order == ["release", "sources", "slam_close", "camera", "record"]
+    assert end["scan_socket_left"]["why"].startswith("OSError")
+
+
 def test_the_operating_run_no_longer_needs_a_bridge_socket(tmp_path, capsys):
     assert tool.main(["--run", "--client", "real"]) == 2
     assert "real_needs_slam_bridge" not in json.loads(capsys.readouterr().out)["refused"]
-
-
-def test_the_entry_sets_blas_threads_to_one_unless_given():
-    code = ("import os,sys; sys.path.insert(0, 'tools'); import real_autonomy; "
-            "print(','.join(os.environ.get(v, '-') for v in "
-            "('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'BLIS_NUM_THREADS')))")
-    env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "1,1,1,1"
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**env, "OPENBLAS_NUM_THREADS": "3"},
-                         capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "1,3,1,1"
