@@ -80,6 +80,9 @@ class BundledParams:
     # read-frame speed, not a judgement value (plan 2026-12-08 read-frame exact speedups 2.1): the model's expected
     # returns computed only on the rays that can enter a count -- the same dict either way
     evidence_ray_subset: bool = False
+    # read-frame speed, not a judgement value (plan 2026-12-09 GPU RANSAC count): the proposer's RANSAC inlier counts
+    # on the GPU, the same counts by construction; no GPU in the process = the CPU loop
+    ransac_count_gpu: bool = False
 
 
 @dataclass(frozen=True)
