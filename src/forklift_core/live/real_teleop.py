@@ -1365,6 +1365,10 @@ class TeleopBridge:
         rec["teleop_age_ms"] = None if tele is None or tele.get("rx_mono") is None \
             else round((now - tele["rx_mono"]) * 1e3, 1)
         rec["teleop_client"] = None if tele is None else tele.get("client")
+        # what is left of the teleop command's deadline (its echo's send time + command_max_age_s): the MCU's DRIVE
+        # deadline follows it, so a value near 0 before a gap is a COMMAND_TIMEOUT coming (2026-12-08 floor run)
+        rec["teleop_left_ms"] = None if tele is None or tele.get("deadline") is None \
+            else round((tele["deadline"] - now) * 1e3, 1)
         if self.rate.verdict != self._rate_seen:
             rec["rate_changed"] = self.rate.verdict
             self._rate_seen = self.rate.verdict

@@ -69,7 +69,7 @@ def test_the_state_message_carries_open_loop_the_cap_and_the_parts():
     cycles(10)
     st = c.states[-1]
     assert st["parts"]["degrade"] is True and st["parts"]["duty_cap"] == 0.3
-    assert any("개루프(DEGRADE)" in n and "0.30" in n for n in st.get("notes", ()))
+    assert any("개루프(DEGRADE)" in n and "0.30" in n for n in st.get("guidance", ()))  # below, folded (2026-12-08)
     assert st["escape_offer"] is None
 
 
@@ -128,7 +128,7 @@ def test_an_unmeasured_lidar_mount_leaves_the_lidar_unconfigured_in_degrade(tmp_
 def test_the_lidar_note_is_shown():
     b, c, cycles = rig(degrade=True, lidar_note="mount_unmeasured")
     cycles(10)
-    assert any("라이다 미구성" in n and "장착 미측정" in n for n in c.states[-1].get("notes", ()))
+    assert any("라이다 미구성" in n and "장착 미측정" in n for n in c.states[-1].get("guidance", ()))
 
 
 def test_the_parts_table_has_the_lidar_and_the_unused_sensors():
@@ -144,7 +144,7 @@ def test_the_parts_table_has_the_lidar_and_the_unused_sensors():
     b, c, cycles = rig(degrade=True, scan_permit=permit)  # before any drive asks: the permit's own health
     cycles(3)
     assert c.states[-1]["parts"]["lidar"] == {"state": "unjudgeable", "reason": "no_scan_yet"}
-    assert any("라이다 판단 불가(no_scan_yet)" in n for n in c.states[-1]["notes"])
+    assert any("라이다 판단 불가(no_scan_yet)" in n for n in c.states[-1]["guidance"])
     permit.why = None
     cycles(3)
     assert c.states[-1]["parts"]["lidar"] == {"state": "ok", "reason": None}

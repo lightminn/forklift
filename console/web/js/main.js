@@ -626,8 +626,11 @@ $("lease").onclick = () => {
 $("stop").onclick = $("stop2").onclick = () => pressStop("console");
 $("rearm").onclick = () => req("rearm");
 // the DEGRADE parts (teleop degraded parts plan 2.4, 2.7): the operator's off per part and the duty cap -- applied at
-// once, no confirmation step; the cap's edit hands the keys back to the controls (plan 2.8)
-$("parts-table").addEventListener("click", (e) => {
+// once, no confirmation step; the cap's edit hands the keys back to the controls (plan 2.8). On the press, not on
+// click: renderParts rewrites the table on every STATE, so the button under a mouse down is gone by its mouse up and
+// the browser makes no click (2026-12-08 floor run: no parts_set ever reached the bridge)
+$("parts-table").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return; // the primary button only
   const part = e.target?.dataset?.part;
   const fields = part ? offRequest(m.session.state?.parts ?? null, part) : null;
   if (fields) req("parts_set", fields);
@@ -643,6 +646,11 @@ $("survey-buttons").addEventListener("click", (e) => {
     if (r.kind === "survey_start" && reply?.t === "ack") m.surveyStart = { epoch, at: performance.now() }; // the 5 s wait
   }).finally(() => { m.surveyPending = false; });
   e.target?.blur?.(); // W/S drive again at once
+});
+// lead 2026-12-08: the board's CLEAR_FAULTS from the teleop screen; on the press (the banner is redrawn every STATE)
+$("why-clear").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  req("fault_clear", {});
 });
 const dutyCap = $("duty-cap");
 dutyCap.addEventListener("change", () => {
