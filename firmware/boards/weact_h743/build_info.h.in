@@ -21,8 +21,16 @@
    (" lim=lr1": wheels up to duty 1.0 and the validator time ceiling); empty otherwise. The
    bring-up tool refuses large values on a board without it. */
 #define FW_LIMITS_TAG "@FW_LIMITS_TAG@"
+/* Lift L2a-1: the multi-turn lift image says so (" lift=mt"; the gate is fw's FW_LIFT_MT_GATE), so the host's C1
+   tells the board's lift mode apart from its origin and its calibration id (Codex L2a impl r3 P1); empty otherwise.
+   Before the limits tag, whose tokens the tools read as the string's suffix (lim=lr1, sa1, bench16) */
+#if defined(FW_LIFT_MT_GATE) && FW_LIFT_MT_GATE
+#define FW_LIFT_TAG " lift=mt"
+#else
+#define FW_LIFT_TAG ""
+#endif
 #define FW_TOOLCHAIN "@FW_TOOLCHAIN_VERSION@"
 /* Board design 3.7: the USB product string and the head of the ELF identity. */
-#define FW_IDENTITY "forklift-mcu " FW_BUILD_KIND " @FW_OUTPUTS_WORD@ " FW_GIT_DESCRIBE FW_RECORD_TAG FW_WAIVER_TAG FW_LIMITS_TAG
+#define FW_IDENTITY "forklift-mcu " FW_BUILD_KIND " @FW_OUTPUTS_WORD@ " FW_GIT_DESCRIBE FW_RECORD_TAG FW_WAIVER_TAG FW_LIFT_TAG FW_LIMITS_TAG
 
 #endif

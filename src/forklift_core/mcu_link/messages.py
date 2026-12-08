@@ -133,7 +133,7 @@ STOP_FAULTS = (FaultFlag.OVERCURRENT_L | FaultFlag.OVERCURRENT_R | FaultFlag.OVE
 class LiftStatus(IntFlag):
     """v4: STATE.lift_status bits 0-5 (lift multi-turn plan 2.6); bits 6-7 are :class:`LiftLossCause`."""
 
-    HOMED = 0x01  # an origin is set (L1: always 0; L2a multi-turn build: the boot's power-on origin holds)
+    HOMED = 0x01  # an origin is set (always 0 in L1)
     COUNT_VALID = 0x02  # a trusted count exists and is not lost
     COUNT_TENTATIVE = 0x04  # the last consumed frame was 0x0000
     CURRENT_FRESH = 0x08  # the H current is a new ADC sample this tick

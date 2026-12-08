@@ -191,6 +191,12 @@ static void lift_margin_holds_without_pushing_out(void)
     CHECK(out.duty[DRIVE_CH_H] == 0.0f); /* no move at ARM */
     mt_move(mt_cnt_of(0.2525)); /* sagged, still outside: the PI would push up -- held at 0 */
     CHECK(out.duty[DRIVE_CH_H] == 0.0f);
+    mt_move(mt_cnt_of(0.25)); /* back at the end: the old hold target outside is not chased (r3 P2-2) */
+    CHECK(d.lift_target <= 0.25f + 1e-6f && d.lift_ref <= 0.25f + 1e-6f);
+    CHECK(out.duty[DRIVE_CH_H] * (float)mt_dsign <= 0.0f);
+    mt_move(mt_cnt_of(0.248)); /* inside: held at the end, not at 0.254 */
+    CHECK_NEAR(d.lift_target, 0.25, 1e-6);
+    CHECK(out.duty[DRIVE_CH_H] * (float)mt_dsign >= 0.0f);
     ticks(160); /* no fresh DRIVE: STOPPING */
     CHECK(d.mode != DRIVE_MODE_ARMED);
     CHECK(out.duty[DRIVE_CH_H] == 0.0f);
@@ -213,20 +219,6 @@ static void lift_margin_holds_without_pushing_out(void)
     CHECK_NEAR(d.lift_target, 0.25, 1e-6);
     tick();
     CHECK(out.duty[DRIVE_CH_H] * (float)mt_dsign < 0.0f); /* logical down */
-}
-
-/* HOMED in STATE says the power-on origin is in force: the host's C1 tells a multi-turn board by it (r2 P1) */
-static void lift_homed_marks_the_multiturn_origin(void)
-{
-    link_state s;
-    mt_boot(2048, 1);
-    mt_move(500);
-    drive_fill_state(&d, &s);
-    CHECK(s.lift_status & LINK_LIFT_HOMED);
-    mt_boot_with(2048, 1, DRIVE_RESET_PIN);
-    mt_move(500);
-    drive_fill_state(&d, &s);
-    CHECK(!(s.lift_status & LINK_LIFT_HOMED));
 }
 
 static void lift_loss_invalidates_until_power_reset(void)
@@ -358,7 +350,6 @@ int main(void)
     lift_pi_drives_across_a_wrap();
     lift_zero_keeps_the_gap_rule();
     lift_margin_holds_without_pushing_out();
-    lift_homed_marks_the_multiturn_origin();
     lift_loss_invalidates_until_power_reset();
     lift_non_power_reset_has_no_origin();
     lift_range_margin();

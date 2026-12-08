@@ -781,6 +781,13 @@ int main(int argc, char **argv)
         cfg.duty_sign[DRIVE_CH_H] = 1;
     }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
+#if defined(FW_CORE_LIFT_MULTITURN) && FW_LIFT_MULTITURN
+    if (B.p.lift_mt) {
+        /* the plant's physical polarity is the measured one, whatever sign a commission build commands with (the
+           board applies a COMMISSION duty raw; Codex L2a impl r3 P2-4) */
+        B.p.lift_duty_sign = FW_LIFT_DUTY_SIGN;
+    }
+#endif
     const char *soft = arg_str(argc, argv, "--lift-soft-floor");
     if (soft) {
         double below, sc, stall, creep = 0.0;

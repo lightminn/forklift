@@ -14,7 +14,7 @@ from forklift_core.live import real_preconditions as rp
 REPO = Path(__file__).resolve().parents[3]
 REAL = REPO / "config" / "real"
 SERIAL = "0123456789ABCDEF01234567"
-PRODUCT = "forklift-mcu normal open v1.2-3-gabcdef012345 waiver=0123abcd"
+PRODUCT = "forklift-mcu normal open v1.2-3-gabcdef012345 waiver=0123abcd lift=mt"  # the site's lift is multi-turn
 BOARD = {"usb_product": PRODUCT, "usb_serial": SERIAL, "state_seen": True, "drive_refusal": None, "boot_id": 7}
 
 
@@ -82,11 +82,9 @@ class Site:
                     vehicle_path=cfg / "vehicle.yaml", watch_path=cfg / "safety_watch.yaml", repo=self.root)
 
     def facts(self, board=BOARD):
-        if "vehicle_calibration" not in board or "lift_homed" not in board:
-            # the board runs this site's calibration and lift mode (lift L2a-1, C1)
+        if "vehicle_calibration" not in board:  # the board runs this site's calibration (lift L2a-1, C1)
             f = rp.gather(board=board, **self.paths())
-            board = {"vehicle_calibration": rp._short_calibration(f.vehicle_calibration_id),
-                     "lift_homed": f.lift_multiturn is True, **board}
+            board = {**board, "vehicle_calibration": rp._short_calibration(f.vehicle_calibration_id)}
         return rp.gather(board=board, **self.paths())
 
     def write_record(self, rec):
@@ -956,7 +954,7 @@ def test_the_judgement_reads_the_vehicle_and_its_chassis_files_once_each(site, m
 
     monkeypatch.setattr(P, "read_bytes", read_bytes)
     monkeypatch.setattr(P, "read_text", read_text)
-    site.facts({**BOARD, "vehicle_calibration": 0, "lift_homed": True})  # one judgement (the site's default board reads the facts first)
+    site.facts({**BOARD, "vehicle_calibration": 0})  # one judgement (the site's default board reads the facts first)
     assert counts == {"vehicle.yaml": 1, "parameters.yaml": 1, "forklift.urdf": 1}, counts
 
 
@@ -1176,7 +1174,10 @@ def test_a_single_turn_lift_needs_no_calibration_bind(site, key):
     _unmeasure_lift_item(site, key)
     assert site.facts().lift_multiturn is False
     site.change_record(lambda r: r["items"]["lift"]["binds"].pop("vehicle_calibration_id"))
-    assert rp.operating_preconditions(site.facts()) == []
+    single = PRODUCT.replace(" lift=mt", "")  # a single-turn image (no lift=mt build tag)
+    site.change_record(lambda r: [i["binds"].update(product=single) for i in r["items"].values()
+                                  if i["binds"].get("product") == PRODUCT])
+    assert rp.operating_preconditions(site.facts({**BOARD, "usb_product": single})) == []
 
 
 def test_an_unreadable_vehicle_asks_for_the_calibration_bind(site, monkeypatch):
@@ -1208,14 +1209,15 @@ def test_a_multiturn_lift_needs_the_board_on_its_calibration(site):
 
 
 def test_c1_matches_the_boards_lift_mode_both_ways(site):
-    # Codex L2a impl r2 P1: a single-turn image built from the measured yaml reports the same calibration id
+    # Codex L2a impl r2 P1 / r3 P1: a single-turn image built from the measured yaml reports the same calibration id,
+    # and a multi-turn board's origin may not be there yet -- the product string's build tag says the mode
+    single = PRODUCT.replace(" lift=mt", "")
     f = site.facts()
-    assert f.lift_multiturn is True and "precondition:C1:board:lift_not_homed" not in judged(f)
-    out = rp.operating_preconditions(site.facts({**BOARD, "lift_homed": False}))
-    assert "precondition:C1:board:lift_not_homed" in out
-    # the host's yaml single-turn, the board multi-turn
+    assert f.lift_multiturn is True and "precondition:C1:board:lift_single_turn_board" not in judged(f)
+    out = rp.operating_preconditions(site.facts({**BOARD, "usb_product": single}))
+    assert "precondition:C1:board:lift_single_turn_board" in out
     _unmeasure_lift_item(site, "count_sign")
-    f = site.facts()
-    assert f.lift_multiturn is False and "precondition:C1:board:lift_multiturn_board" not in judged(f)
-    out = judged(site.facts({**BOARD, "lift_homed": True}))
+    out = judged(site.facts({**BOARD, "usb_product": single}))
+    assert "precondition:C1:board:lift_multiturn_board" not in out
+    out = judged(site.facts())
     assert "precondition:C1:board:lift_multiturn_board" in out
