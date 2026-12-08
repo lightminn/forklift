@@ -830,3 +830,92 @@ def test_an_id_printed_before_a_create_timeout_still_binds_the_cleanup(env):
     rec = json.loads((env.out / "slam" / "launch.json").read_text())
     assert rec["container_left"] is None and rec["id_mismatch"]["printed"] == "e" * 64
 
+
+
+# --- teleop console f-2: --plan-check and the expected site ids (plan 2026-12-07 f-2 1) ----------------------------
+
+def _cli_prep(monkeypatch, env, seen):
+    cli = _cli()
+    monkeypatch.setattr(cli.sp, "read_pointer", lambda root: {
+        "s10a": "s", "site_record": "r", "registry": "g", "bundle_root": str(root)})
+
+    def prep(paths, **kw):
+        seen.update(kw)
+        return env.prep
+
+    monkeypatch.setattr(cli, "prepare_run", prep)
+    return cli
+
+
+def test_plan_check_off_passes_check_plan_refuses_false_and_the_default_stays_on(env, monkeypatch, capsys):
+    seen: dict = {}
+    cli = _cli_prep(monkeypatch, env, seen)
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: (_ for _ in ()).throw(rsl.LaunchRefused("busy", "x")))
+    cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "p1")])
+    assert seen["check_plan_refuses"] is True
+    cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "p2"), "--plan-check", "off"])
+    assert seen["check_plan_refuses"] is False
+
+
+@pytest.mark.parametrize("flag, value", [("--expect-map-id", "another_map"),
+                                         ("--expect-registration-id", "another_registration")])
+def test_an_expected_site_id_that_differs_refuses_before_any_docker_start(env, monkeypatch, capsys, flag, value):
+    cli = _cli_prep(monkeypatch, env, {})
+    monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: pytest.fail("the docker start must not be reached"))
+    rc = cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o3"), flag, value])
+    last = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert rc == 2 and last["ok"] is False and last["reason"].startswith("slam_launch:site_changed")
+    assert not (env.tmp / "o3").exists()
+
+
+def test_expected_site_ids_that_match_go_on_to_the_launch(env, monkeypatch, capsys):
+    cli = _cli_prep(monkeypatch, env, {})
+    monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    monkeypatch.setattr(cli.sp, "current_site_refusal", lambda *a, **kw: [])
+    reached = []
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: reached.append(1) or (_ for _ in ()).throw(
+        rsl.LaunchRefused("busy", "x")))
+    cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o4"), "--expect-map-id", env.prep.map_id,
+              "--expect-registration-id", "the_registration"])
+    assert reached == [1]
+
+
+def test_a_pointer_that_moved_while_the_site_was_prepared_refuses_before_any_docker_start(env, monkeypatch, capsys):
+    """A read, B registered, A's row still in the registry: the ids match A, the current pointer does not (f-2 plan
+    review r2 P2-2)."""
+    cli = _cli_prep(monkeypatch, env, {})
+    monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    seen = {}
+
+    def stale(paths, **kw):
+        seen.update(kw)
+        return ["current_site_stale:registration"]
+
+    monkeypatch.setattr(cli.sp, "current_site_refusal", stale)
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: pytest.fail("the docker start must not be reached"))
+    rc = cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o5"), "--expect-map-id",
+                   env.prep.map_id, "--expect-registration-id", "the_registration"])
+    last = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert rc == 2 and last["reason"] == "slam_launch:site_changed"
+    assert last["detail"] == {"current_site": ["current_site_stale:registration"]} and seen["wait_s"] == 5.0
+
+
+def test_a_registration_that_completes_while_the_container_starts_is_refused_and_the_bridge_closed(env, monkeypatch,
+                                                                                                   capsys):
+    """f-2 impl review r1 P2-3: the current site is checked again after the docker start, before the ready line; the
+    refusal comes first, the close line after it."""
+    cli = _cli_prep(monkeypatch, env, {})
+    monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    answers = iter([[], ["current_site_stale:registration"]])
+    monkeypatch.setattr(cli.sp, "current_site_refusal", lambda *a, **kw: next(answers))
+    launch = SimpleNamespace(body={"map_id": env.prep.map_id}, socket="/x.sock", proc=None)
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: launch)
+    closed = []
+    monkeypatch.setattr(cli.rsl, "close", lambda la: closed.append(la) or {"ok": True, "container_left": False})
+    rc = cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o6"), "--expect-map-id",
+                   env.prep.map_id, "--expect-registration-id", "the_registration"])
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert rc == 2 and closed == [launch]
+    assert lines[0]["ok"] is False and lines[0]["reason"] == "slam_launch:site_changed"
+    assert lines[0]["detail"]["after_start"] is True and lines[-1]["close"]["container_left"] is False
