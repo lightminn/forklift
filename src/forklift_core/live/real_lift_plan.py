@@ -111,4 +111,19 @@ def carry_refusal(plan, c11_lift) -> list:
     return []
 
 
-__all__ = ["BOARD_LIFT_RATE_MPS", "RealLift", "RealLiftRefused", "carry_refusal", "plan_for", "proven_height_m", "tips_outside_face_m"]
+HINTS = {
+    # lead 2026-12-08: the refusal comes before the console starts -- the precheck record and the run's end carry this
+    "precondition:C11:lift:carry_unproven":
+        "C11 lift.hold 에 0.245 m 줄자 행을 더한다: {raised_cm: 24.5, sag_cm_after_60s: <cm>, state_lift_m: <m>} "
+        "(줄자와 STATE lift_m 을 같은 시점에, 둘 다 0.24 이상·차 0.01 m 안). 못 하면 site_layout 의 팔레트를 "
+        "surface_m: 0 으로 두고 다시 등록해 바닥 작업으로 돌린다.",
+}
+
+
+def refusal_hints(reasons) -> list:
+    """What to do about a refusal this module makes, one ``{reason, text}`` per known reason (others none)."""
+    return [{"reason": r, "text": HINTS[r]} for r in reasons if r in HINTS]
+
+
+__all__ = ["BOARD_LIFT_RATE_MPS", "HINTS", "RealLift", "RealLiftRefused", "carry_refusal", "plan_for",
+           "proven_height_m", "refusal_hints", "tips_outside_face_m"]

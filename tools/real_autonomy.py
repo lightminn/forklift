@@ -218,6 +218,9 @@ def run_real_precheck(args) -> int:
             record["imu_qualified"] = rp.imu_qualified(facts)
         except rp.GATHER_ERRORS as err:
             record["refused"] = [f"precondition:facts_unreadable:{type(err).__name__}:{err}"]
+        from forklift_core.live import real_lift_plan as rlp
+
+        record["hints"] = rlp.refusal_hints(record["refused"])  # 17-a: what to do (lead 2026-12-08)
         written = _write(record, args.out, exclusive=True)
         return 2 if record["refused"] or not written else 0
     finally:
@@ -739,8 +742,15 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         held.duration = rr.session_duration(prep, recognition_on=sources.recognition is not None,
                                             requested_s=None if args.duration_s is None else float(args.duration_s))
     except AssemblyRefused as err:
+        from forklift_core.live import real_lift_plan as rlp
+
         end["reason"] = f"refused:{err.reasons}"
         end["refused"] = list(err.reasons)
+        hints_ = rlp.refusal_hints(err.reasons)
+        if hints_:  # 17-a: the refusal comes before the console -- its remedy on the end row and stderr
+            end["hints"] = hints_
+            for h_ in hints_:
+                print(f"{h_['reason']}: {h_['text']}", file=sys.stderr, flush=True)
         return 2
     if stop.is_set() or _remaining(deadline) <= 0:
         end["reason"] = "signal" if stop.is_set() else "real_startup_slow:assembly"
