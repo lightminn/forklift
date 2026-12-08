@@ -74,7 +74,7 @@ AUTO_STATUSES = ("accepted", "preparing", "running", "resuming", "cancelling", "
 class ArbiterConfig:
     """Every number is provisional until the H3 bench measurements (design 5.4); none is a constant here."""
 
-    command_max_age_s: float = 0.30
+    command_max_age_s: float = 1.0  # user 2026-12-08: 0.30 expired on Wi-Fi bunching
     lease_timeout_s: float = 1.0
     grace_s: float = 10.0
     video_max_age_s: float = 0.5
