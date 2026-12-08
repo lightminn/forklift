@@ -177,14 +177,14 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
 자동 기동과 `current_site_refusal` 을 넣는 다음 PR 이 머지되면 바뀐다. 그 PR 뒤에도 띄워 둔 브리지 소켓을 넘기는 길은 남는다.
 
 ```bash
-# 포인터에서 경로를 읽는다(운영 실행은 이 경로를 그대로 받아야 한다)
-eval "$(.venv/bin/python -c 'import json,os,shlex; p=json.load(open(os.environ["SLAM_BUNDLE_ROOT"]+"/current_site.json")); [print(f"{k.upper()}={shlex.quote(str(p[k]))}") for k in ("s10a","site_record","registry","bundle_root")]')"
-SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
-
 # 터미널 1: 운영 브리지(현재 현장의 묶음·파라미터·레이저로 뜬다). 준비되면 JSON 한 줄의 "socket" 을 읽는다
 .venv/bin/python tools/real_slam_bridge.py --bundle-root "$SLAM_BUNDLE_ROOT" --out ~/hwday/slam_$(date +%H%M%S)
 
-# 터미널 2: 실행 전 점검(보드는 읽기만 한다) → 운영 실행
+# 터미널 2: 아래 두 준비 줄을 이 터미널에서 친다(eval 과 대입은 친 셸에만 남는다)
+# 포인터에서 경로를 읽는다(운영 실행은 이 경로를 그대로 받아야 한다)
+eval "$(.venv/bin/python -c 'import json,os,shlex; p=json.load(open(os.environ["SLAM_BUNDLE_ROOT"]+"/current_site.json")); [print(f"{k.upper()}={shlex.quote(str(p[k]))}") for k in ("s10a","site_record","registry","bundle_root")]')"
+SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
+# 실행 전 점검(보드는 읽기만 한다) → 운영 실행
 .venv/bin/python tools/real_autonomy.py --run --client real --device /dev/forklift-mcu --precheck --s10a "$S10A"
 .venv/bin/python tools/real_autonomy.py --run --client real --device /dev/forklift-mcu \
   --scan-socket "$SCAN_DIR/scan_sdk.sock" --slam-bridge <터미널 1 의 socket> \
