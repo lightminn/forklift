@@ -480,11 +480,29 @@ def test_a_standing_insert_start_without_the_stop_detector_keeps_the_hold():
 
 
 def test_after_the_inserts_first_moving_command_the_rule_is_as_before():
+    """Codex review r1 P2-2: the first moving DRIVE written in this insert (the real loop's frame_written) closes the
+    standing start for the rest of the stage, whatever the MCU's acknowledged target reads afterwards."""
     c, layer = _standing_insert()
-    c.state["command_speed"] = 0.02  # the first moving command went out
-    c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
-    c.state["command_speed"] = 0.0  # standing again inside the same insert
-    c.state.pop("motion_hold", None)
-    layer.arc_only.clear()
+    c.note_insert_moved()  # the real loop wrote the insert's first moving frame
     c.permission(1.1, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
     assert c.state.get("motion_hold") == "direction_unsure" and (-1, True) not in layer.arc_only
+
+
+def test_an_acknowledged_target_alone_does_not_close_the_standing_start():
+    """Codex review r1 P2-2: the acknowledged target (an approach's last one left over) is not the insert's first move:
+    while it is not zero the start is not eased; once it reads zero, with nothing written in the insert, it is."""
+    c, layer = _standing_insert(command=0.02)
+    c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert (-1, True) not in layer.arc_only
+    c.state["command_speed"] = 0.0
+    c.state.pop("motion_hold", None)
+    out = c.permission(1.1, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert out.why != "direction_unsure" and (-1, True) in layer.arc_only
+
+
+def test_a_new_insert_stage_opens_the_standing_start_again():
+    c, layer = _standing_insert()
+    c.note_insert_moved()
+    c.ms.phase_started = float(c.ms.phase_started) + 5.0  # the insert entered again (a new stage)
+    out = c.permission(1.1, (0.0, 0.0, 0.0), 0.0, 0.02, False, None)
+    assert out.why != "direction_unsure" and (-1, True) in layer.arc_only

@@ -286,3 +286,10 @@ def test_the_full_transport_budget_adds_the_carry_and_return_legs_the_lowering_a
     with pytest.raises(ValueError, match="return_home"):
         rca.full_transport_budget_s(300.0, {k: v for k, v in lengths.items() if k != "return_home"}, speeds,
                                     lift_target_m=0.20, lift_rate_mps=0.06)
+
+
+def test_the_inserts_first_moving_frame_written_ends_its_standing_start():
+    """Codex standing-start review r1 P2-2: the core learns of the insert's first moving DRIVE at its write."""
+    r = _driving()
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.loop._insert_moving, 3000)  # noqa: SLF001
+    assert r.core._insert_moved_key == r.core._insert_stage_key()  # noqa: SLF001

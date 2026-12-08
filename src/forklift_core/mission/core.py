@@ -8377,19 +8377,28 @@ class MissionCore:
                 out[int(d_)] = max(out.get(int(d_), 0.0), float(v_))
         return out
 
+    def _insert_stage_key(self) -> tuple:
+        cmds = self.commands
+        return (cmds.mission_id, getattr(cmds, "mission_gen", None), float(self.ms.phase_started))
+
+    def note_insert_moved(self) -> None:
+        """The real loop wrote a moving DRIVE frame (frame_written): in an insert stage, its standing start ends for
+        the rest of the stage (Codex standing-start review r1 P2-2: the written frame, not the acknowledged target)."""
+        if self._real_vehicle() and self.ms.phase == "insert":
+            self._insert_moved_key = self._insert_stage_key()
+
     def _standing_insert_start(self, residual: dict) -> bool:
         """Lead 2026-12-08 (hil_raised on main, ws1 26271): the real insert before its first moving command, from a
         stand (raise_pick's or the approach end's) -- no command in effect, no loop output that may still act, and the
-        stop detector standing. A nonzero command seen in this insert stage ends it for the stage (the rule as before
-        from the first moving command on). Recorded once per stage in ``insert_standing_start``."""
+        stop detector standing. The first moving DRIVE the real loop writes in this insert stage ends it for the stage
+        (``note_insert_moved``; the rule as before from then on). Recorded once per stage in
+        ``insert_standing_start``."""
         if not (self._real_vehicle() and self.ms.phase == "insert"):
             return False
-        cmds = self.commands
-        key_ = (cmds.mission_id, getattr(cmds, "mission_gen", None), float(self.ms.phase_started))
-        if self._commanded_now() != 0.0:
-            self._insert_moved_key = key_
+        key_ = self._insert_stage_key()
+        if getattr(self, "_insert_moved_key", None) == key_ or self._commanded_now() != 0.0:
             return False
-        if getattr(self, "_insert_moved_key", None) == key_ or residual or self._output_motion():
+        if residual or self._output_motion():
             return False
         slam_ = self.slam
         if slam_ is None or not slam_.get("stop_now"):
