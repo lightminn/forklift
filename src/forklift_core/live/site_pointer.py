@@ -84,10 +84,33 @@ def pointer_refusal(pointer: dict, *, row: dict, live_row: dict | None, s10a_sha
     return out
 
 
-def current_site_refusal(paths, *, row: dict, s10a_sha256, site_record_sha256) -> list:
+def _lock_shared_within(lock, wait_s: float, stop) -> str | None:
+    """The shared lock taken without blocking, retried every 50 ms: None once held, ``stopped`` when ``stop`` is set,
+    ``registry_busy`` past ``wait_s``."""
+    import time
+
+    end = time.monotonic() + max(0.0, wait_s)
+    while True:
+        if stop is not None and stop.is_set():
+            return "stopped"
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None
+        except BlockingIOError:
+            pass
+        left = end - time.monotonic()
+        if left <= 0:
+            return "registry_busy"
+        time.sleep(min(0.05, left))
+
+
+def current_site_refusal(paths, *, row: dict, s10a_sha256, site_record_sha256, wait_s: float | None = None,
+                         stop=None) -> list:
     """Empty when the run's prepared registration is the current one (module docstring); else the
     ``current_site_stale:<what>`` reasons. ``paths``: the run's ``RunPaths`` (``prep.paths``); ``row``,
     ``s10a_sha256``, ``site_record_sha256``: ``prep.site.row``, ``prep.hashes["s10a"]``, ``prep.hashes["site_record"]``.
+    ``wait_s`` (the operating run's start deadline, 2026-12-08 slam launch hook): the registry's lock is waited on at
+    most this long, and not past ``stop`` -- ``registry_busy`` / ``stopped``; None waits as long as the lock is held.
     """
     import yaml
 
@@ -102,7 +125,12 @@ def current_site_refusal(paths, *, row: dict, s10a_sha256, site_record_sha256) -
     except OSError:
         return [f"{STALE}:lock_missing"]  # no registration ever took this registry's lock
     with lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+        if wait_s is None:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
+        else:
+            busy = _lock_shared_within(lock, float(wait_s), stop)
+            if busy is not None:
+                return [f"{STALE}:{busy}"]
         try:
             if os.path.lexists(os.path.join(root, PENDING)):
                 return [f"{STALE}:pending"]

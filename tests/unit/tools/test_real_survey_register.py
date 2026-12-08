@@ -863,3 +863,29 @@ def test_a_relative_link_under_a_linked_directory_is_held_where_the_kernel_resol
     names = rsr._link_chain(tmp_path / "run" / "active.yaml")
     assert str(real / "lidar.yaml") in names and str(real / "store" / "lidar.yaml") in names
     assert str(real / "profiles" / "active.yaml") in names and str(tmp_path / "lidar.yaml") not in names
+
+
+def test_a_busy_registry_lock_is_waited_on_only_to_the_given_bound_or_signal(tmp_path):
+    """2026-12-08 slam launch hook (Codex impl round 1 P2-1): the operating run's check takes the registry's lock
+    without blocking past its start deadline or a signal -- a registration holding it is ``registry_busy``."""
+    import fcntl
+    import threading
+    import time
+
+    paths = rr.RunPaths(s10a=tmp_path / "s.yaml", hil=False, site_record=tmp_path / "r.yaml",
+                        registry=tmp_path / sp.REGISTRY, bundle_root=tmp_path)
+    lock_path = tmp_path / (sp.REGISTRY + ".lock")
+    lock_path.write_text("")
+    kw = dict(row={}, s10a_sha256="a" * 64, site_record_sha256="b" * 64)
+    with open(lock_path, "rb") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        t0 = time.monotonic()
+        assert sp.current_site_refusal(paths, **kw, wait_s=0.2) == ["current_site_stale:registry_busy"]
+        assert 0.15 <= time.monotonic() - t0 < 2.0
+        stop = threading.Event()
+        threading.Timer(0.1, stop.set).start()
+        t0 = time.monotonic()
+        assert sp.current_site_refusal(paths, **kw, wait_s=30.0, stop=stop) == ["current_site_stale:stopped"]
+        assert time.monotonic() - t0 < 2.0
+    # released: the check goes on to the pointer as before
+    assert sp.current_site_refusal(paths, **kw, wait_s=0.2) == ["current_site_stale:pointer_unreadable"]
