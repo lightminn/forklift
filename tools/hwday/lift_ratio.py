@@ -13,8 +13,9 @@ second at each, with a record running -- the teleop console records every sessio
 prints ``turns_per_m`` (|counts a metre| / 4096) and ``count_sign`` (+1 when the count rises as the forks rise),
 fitted over at least three different rests, and ``duty_sign`` (the sign of the board's applied H duty that raises the
 forks; STATE ``duty_e4`` is the applied duty, after the board's sign). ``duty_sign`` comes only from powered rises: a
-run of rows with one constant non-zero H duty sign, judged once, that starts from forks still for ``STILL_BEFORE_S``
-and adds at least ``RISE_MIN_M`` of rise while that sign is applied. A single row's sign says nothing (the PI brakes
+run of rows driven one way (|H duty| above ``IDLE_DUTY_E4``, one sign), judged once, that starts from forks still and
+unpowered for ``STILL_BEFORE_S`` and adds at least ``RISE_MIN_M`` of rise while it drives. It cross-checks the eye
+(lines 1.0: the forks' first move on R1 from rest); it never stands alone. A single row's sign says nothing (the PI brakes
 while the forks still coast up, Codex lift-ratio r1-r2 P1). At least two such rises in the picks' epoch must agree
 and none may disagree, otherwise ``null``; moved by hand, none.
 Only the record's last boot is read, line by line. A rest is at least ``--rest-s`` of STATEs joined by the MCU clock
@@ -41,7 +42,8 @@ JOIN_MAX_US = 60_000  # rows further apart on the MCU clock never join (a 16-bit
 PICKS_MIN = 3  # two points always fit: no check of the tape against the counts (Codex lift-ratio r1 P2-3)
 RISE_MIN_M = 0.003  # a powered rise ends at least this far above its rest
 RISES_MIN = 2
-STILL_BEFORE_S = 0.3  # a powered rise starts from forks this long still
+STILL_BEFORE_S = 0.3  # a powered rise starts from forks this long still and unpowered
+IDLE_DUTY_E4 = 100  # |applied H duty| at most this is unpowered (a holding PI's trickle); a run drives above it
 
 
 @dataclass(frozen=True)
@@ -134,33 +136,43 @@ def find_rests(states: list[St], rest_s: float = REST_S, span: int = REST_SPAN) 
 
 
 def _still_before(states: list[St], k: int) -> bool:
-    """Row k ends at least STILL_BEFORE_S of joined rows whose count spans at most REST_SPAN: the forks were still."""
+    """Row k ends at least STILL_BEFORE_S of joined rows whose count spans at most REST_SPAN and whose H duty stays at
+    most IDLE_DUTY_E4: the forks were still with the output off (a slow powered creep before a reversal is not a
+    rest, Codex lift-ratio r3 P1)."""
+    if abs(states[k].duty_h) > IDLE_DUTY_E4:
+        return False
     lo = hi = states[k].count
     j = k
     while j > 0 and _joined(states[j - 1], states[j]):
         j -= 1
         lo, hi = min(lo, states[j].count), max(hi, states[j].count)
-        if hi - lo > REST_SPAN:
+        if hi - lo > REST_SPAN or abs(states[j].duty_h) > IDLE_DUTY_E4:
             return False
         if states[k].t_us - states[j].t_us >= STILL_BEFORE_S * 1e6:
             return True
     return False
 
 
+def _driving(duty_h: int, sgn: int) -> bool:
+    return duty_h * sgn > IDLE_DUTY_E4
+
+
 def _duty_sign(states: list[St], epoch: int, counts_per_m: float, count_sign: int):
-    """Powered rises: each run of joined rows with one non-zero H duty sign is judged once. It counts only when the
-    forks were still just before it (a braking run while they coast says nothing, Codex lift-ratio r2 P1) and only by
-    the travel added while that sign was applied, from the row before the run to its last row."""
+    """Powered rises: each run of joined rows driven one way (|H duty| above IDLE_DUTY_E4, one sign) is judged once.
+    It counts only when the forks were still and unpowered just before it (a braking run while they coast says
+    nothing, Codex lift-ratio r2-r3 P1) and only by the rise added while it drove, from the row before the run to its
+    last row. A holding trickle between two presses keeps them two runs (r3 P2)."""
     signs = []
     i, n = 1, len(states)
     while i < n:
         s = states[i]
-        if s.duty_h == 0 or s.epoch != epoch or not _joined(states[i - 1], s) or states[i - 1].duty_h * s.duty_h > 0:
+        sgn = 1 if s.duty_h > 0 else -1
+        if not _driving(s.duty_h, sgn) or s.epoch != epoch or not _joined(states[i - 1], s) \
+                or _driving(states[i - 1].duty_h, sgn):
             i += 1
             continue
-        sgn = 1 if s.duty_h > 0 else -1
         j = i
-        while j + 1 < n and _joined(states[j], states[j + 1]) and states[j + 1].duty_h * sgn > 0:
+        while j + 1 < n and _joined(states[j], states[j + 1]) and _driving(states[j + 1].duty_h, sgn):
             j += 1
         rise_m = count_sign * (states[j].count - states[i - 1].count) / counts_per_m
         if rise_m >= RISE_MIN_M and _still_before(states, i - 1):

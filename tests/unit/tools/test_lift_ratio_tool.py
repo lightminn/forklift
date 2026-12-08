@@ -163,6 +163,35 @@ def test_a_rise_started_inside_a_rest_then_braked_keeps_its_sign(tmp_path):
     assert out["ok"] is True and out["duty_sign"] == 1 and out["powered_rises"] == 5
 
 
+def test_a_slow_powered_creep_then_braking_coast_is_not_a_rise(tmp_path):
+    """Codex lift-ratio r3 P1: +2.5 % creeps 24 counts in 0.3 s (inside a rest's span), then -4 % brakes while the
+    forks coast 58 counts up. The braking run does not start from unpowered forks."""
+    rows, cnt, i = [], 1000, 0
+    for _ in range(5):
+        for _ in range(120):
+            rows.append(row(i, cnt)); i += 1
+        for _ in range(30):
+            cnt += 1 if i % 5 else 0
+            rows.append(row(i, cnt, duty_h=250)); i += 1
+        for _ in range(29):
+            cnt += 2
+            rows.append(row(i, cnt, duty_h=-400)); i += 1
+    for _ in range(120):
+        rows.append(row(i, cnt)); i += 1
+    states = tool.load_states(write(tmp_path, rows))
+    assert tool._duty_sign(states, 0, 16384.0, 1) == (None, 0)
+
+
+def test_a_holding_trickle_between_presses_keeps_two_rises(tmp_path):
+    """Codex lift-ratio r3 P2: the console holds the released height, the PI asks +1 % while the forks rest."""
+    rows = track([(0.0, 2.0), (0.05, 1.5), (0.10, 1.5)])
+    for r in rows:
+        if r["duty_e4"][H] == 0:
+            r["duty_e4"] = [0, 0, 0, 100]
+    out = tool.main([str(write(tmp_path, rows)), "--pick", "0,1,2", "--tape-cm", "0,5,10", "--json"])
+    assert out["powered_rises"] == 2 and out["duty_sign"] == 1
+
+
 def test_one_continuous_application_counts_once(tmp_path):
     """Codex lift-ratio r2 P2-1: one raising duty held through a pause is one rise, not two."""
     rows = track([(0.0, 2.0), (0.05, 1.5), (0.10, 1.5)])
