@@ -33,8 +33,11 @@ steering_map:
   # kind "ideal_bicycle": q is the virtual centre-wheel angle, curvature = tan(q) / wheelbase, over
   # the range the chassis model's per-wheel limit allows on the inner wheel. Replace with
   # kind "table" (points: [[q_rad, curvature_inv_m], ...], both strictly increasing) after S2/S8.
-  kind: ideal_bicycle
-  provenance: {source: chassis_model_steering_limit_one_wheel_measured_assigned_to_both, measured: false, until: S2}
+  # 2026-12-08 truck (user, lifted, duty 0.3): mechanism ends +-30.32 deg about the zero; 3 deg margin -> +-0.47686 rad.
+  # Curvature is the ideal-bicycle tan(q) / wheelbase 0.66 (not measured); only the range is.
+  kind: table
+  points: [[-0.47686, -0.78277], [-0.35764, -0.56624], [-0.23843, -0.36826], [-0.11922, -0.18149], [0.00000, 0.00000], [0.11922, 0.18149], [0.23843, 0.36826], [0.35765, 0.56624], [0.47686, 0.78277]]
+  provenance: {source: truck_end_to_end_2026_12_08_range_measured_curvature_ideal_bicycle, measured: false, until: S2}
 
 # Every limit in this file is static: it does not depend on the lift height (승강 높이 무관 정적 한계, 적재 운반
 # 전 재결정 -- lead decision 2026-11-11). Until it is decided again, before the first loaded transport on the real
