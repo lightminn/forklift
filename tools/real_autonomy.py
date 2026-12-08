@@ -1431,6 +1431,10 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         now = time.monotonic_ns()
         run.start_session(now)
         record.put({"t": "session", "ns": now})
+        try:  # 17-a: the raised plan's start warning on the HIL line too, as the operating session (_run_session)
+            run.loop.start_warnings(run.loop._t(now))  # noqa: SLF001
+        except Exception as err:  # noqa: BLE001 -- a warning never stops the session
+            end.setdefault("end_fields_error", f"start_warnings:{type(err).__name__}:{err}")
         if injections:
             inj = Injector(injections, run, record, model_pid=held.pty.proc.pid)
             put = run.loop.events
