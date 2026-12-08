@@ -470,12 +470,34 @@ def test_a_bom_does_not_hide_the_first_line():
     assert list(got) == ["run_143005"] and warn == []
 
 
+def test_the_odometry_breaks_come_from_the_state_rows():
+    from forklift_core.live.odom_history import ENCODER_CUT
+
+    st = [{"t": "state", "boot": 9, "mcu_us": us, "faults": 0} for us in (1_000_000, 1_100_000, 1_100_000, 1_300_000)]
+    assert gr.odom_breaks(st) == []  # 200 ms is not past the gap; the duplicate is skipped
+    gap = st + [{"t": "state", "boot": 9, "mcu_us": 1_500_001, "faults": 0}]
+    assert [b["why"] for b in gr.odom_breaks(gap)] == ["gap"]
+    boot = st + [{"t": "state", "boot": 10, "mcu_us": 5, "faults": 0}]
+    assert [b["why"] for b in gr.odom_breaks(boot)] == ["reboot"]
+    cut = st + [{"t": "state", "boot": 9, "mcu_us": 1_350_000, "faults": int(ENCODER_CUT)}]
+    assert [b["why"] for b in gr.odom_breaks(cut)] == ["encoder_cut"]
+
+
+def test_a_retry_stand_counts_for_its_root_registration():
+    rows = [{"t": "c_mission", "mission_id": "m2", "register_serial": 3},
+            {"t": "c_retry_registered", "register_serial": 3, "root_serial": 2},
+            {"t": "end", "results": [{"mission_id": "m2", "c_mission": {"transition": {"fit": {
+                "along_m": -1.3, "offset_m": 0.007, "yaw_rad": 0.0}}}}]}]
+    assert gr.recorded_stands(rows) == {3: (-1.3, 0.007, 0.0), 2: (-1.3, 0.007, 0.0)}
+
+
 def test_a_reboot_in_the_run_leaves_the_truth_out(run, tmp_path):
-    rows = _rows(run) + [{"t": "state", "boot": 1}, {"t": "state", "boot": 2}]
+    rows = _rows(run) + [{"t": "state", "boot": 1, "mcu_us": 10}, {"t": "state", "boot": 2, "mcu_us": 10}]
     folder = _rewrite(run, tmp_path, rows=rows)
     tape, _ = gr.parse_truth_tape(_tape_for(run, 0.5, name=folder.name))
     out = gr.replay_run(folder, ["base"], short=False, tape=tape, axle_to_fork_tip_m=0.5)
-    assert out["truth"]["why"] == "odom_reboot" and out["excluded"] == {}
+    assert out["truth"]["why"] == "odom_break" and out["truth"]["first"]["why"] == "reboot"
+    assert out["excluded"] == {}
 
 
 def test_a_recorded_c_stand_is_put_on_the_variant_face(run, tmp_path):
@@ -485,7 +507,7 @@ def test_a_recorded_c_stand_is_put_on_the_variant_face(run, tmp_path):
     c_face = run["c"].candidates[0].face_odom
     stand = {"along_m": -axle, "offset_m": 0.30, "yaw_rad": 0.0}
     rows = _rows(run) + [{"t": "c_mission", "mission_id": "m1", "register_serial": 12},
-                         {"t": "record", "results": [{"mission_id": "m1", "c_mission": {"transition": {"fit": stand}}}]}]
+                         {"t": "end", "results": [{"mission_id": "m1", "c_mission": {"transition": {"fit": stand}}}]}]
     assert gr.recorded_stands(rows) == {12: (-axle, 0.30, 0.0)}
     folder = _rewrite(run, tmp_path, rows=rows)
     tape, _ = gr.parse_truth_tape(_tape_for(run, axle, c_face, name=folder.name))

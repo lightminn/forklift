@@ -424,6 +424,7 @@ def face_delta(a: list, b: list):
 
 # --- the truth arm (plan 5.5; the field's truth line, docs/plans/2026-12-08-real-hwday-operating-lines.md #849) ----
 START_REAR_ODOM = (0.0, 0.0, 0.0)  # the operating odometry's start (RealOdometry(initial_pose=(0, 0, 0)))
+ODOM_MAX_GAP_S = 0.2  # real_run's RealOdometry(max_gap_s=0.2): a longer STATE gap drops the motion across it
 TRUTH_KEYS = ("앞", "좌", "각")  # ahead cm, left cm (+ left of the truck's centre line), yaw deg (+ CCW from above)
 _NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)$")
 
@@ -504,11 +505,36 @@ def truth_context(face_odom, spec, axle_to_fork_tip_m: float, stand=None) -> dic
             "stand": None if stand is None else tuple(stand)}
 
 
+def odom_breaks(rows: list) -> list:
+    """Where the run's odometry lost motion, as its ``state`` rows show it: a new boot, a same-boot MCU gap past
+    ``ODOM_MAX_GAP_S`` (``RealOdometry`` drops the motion across it), an encoder cut flag. An invalid steering read
+    and a device loss within one boot are not in the rows."""
+    from forklift_core.live.odom_history import ENCODER_CUT
+
+    out, last = [], None
+    for r in rows:
+        if r.get("t") != "state" or r.get("boot") is None or r.get("mcu_us") is None:
+            continue
+        boot, us = int(r["boot"]), int(r["mcu_us"])
+        if last is not None and boot != last[0]:
+            out.append({"why": "reboot", "boot": boot, "mcu_us": us})
+        elif last is not None and us <= last[1]:
+            continue  # a duplicate or older sample: the loop skips it
+        elif last is not None and us - last[1] > ODOM_MAX_GAP_S * 1e6:
+            out.append({"why": "gap", "boot": boot, "mcu_us": us, "gap_s": (us - last[1]) / 1e6})
+        if int(r.get("faults") or 0) & int(ENCODER_CUT):
+            out.append({"why": "encoder_cut", "boot": boot, "mcu_us": us})
+        last = (boot, us)
+    return out
+
+
 def recorded_stands(rows: list) -> dict:
     """{register_serial: (along, lateral, yaw)}: a C mission's transition stand relative to its registered face
-    (``state["c_mission"]["transition"]["fit"]``, carried on the mission's result), by the ``c_mission`` row's
-    mission ID and serial. The first per serial."""
+    (``state["c_mission"]["transition"]["fit"]``, carried on the mission's result in the ``end`` row), by the
+    ``c_mission`` row's mission ID and serial; a hold retry's serial (``c_retry_registered``, the same candidate
+    registered again) is kept under its root serial too, the latest retry's stand winning. The first per serial."""
     serial_of = {r.get("mission_id"): r.get("register_serial") for r in rows if r.get("t") == "c_mission"}
+    root_of = {r.get("register_serial"): r.get("root_serial") for r in rows if r.get("t") == "c_retry_registered"}
     out: dict = {}
 
     def walk(o):
@@ -528,6 +554,8 @@ def recorded_stands(rows: list) -> dict:
 
     for r in rows:
         walk(r)
+    for serial in sorted((k for k in out if k in root_of), key=lambda k: (k is None, k)):
+        out[root_of[serial]] = out[serial]  # the retry the truck stood at, under the observation's own serial
     return out
 
 
@@ -621,19 +649,19 @@ def replay_run(run_dir: Path, names: list, short: bool, tape: dict | None = None
         claims.update(facts["fits"])
     tape_truth = None if tape is None else tape.get(run_dir.name)
     if tape is not None:
-        boots = sorted({r.get("boot") for r in rows if r.get("t") == "state" and r.get("boot") is not None})
+        breaks = odom_breaks(rows)
         if tape_truth is None:
             out["truth"] = {"why": "no_tape_line"}
-        elif len(boots) > 1:  # a reboot breaks the odometry: the motion across it is not in the odom pose
-            out["truth"] = {"why": "odom_reboot", "line": tape_truth.line, "boots": boots}
+        elif breaks:  # the motion across a break is not in the odom pose: the tape no longer stands in odom
+            out["truth"] = {"why": "odom_break", "line": tape_truth.line, "breaks": len(breaks), "first": breaks[0]}
         else:
             # the tape was taken with the truck parked where the run starts, and the run's odometry starts there at
             # the origin (RealOdometry, never reset): the truth stands in odom while the odometry is continuous
             face = truth_face_odom(tape_truth, START_REAR_ODOM, axle_to_fork_tip_m)
             out["truth"] = {"line": tape_truth.line, "label": tape_truth.label, "start_rear_odom": list(START_REAR_ODOM),
                             "axle_to_fork_tip_m": axle_to_fork_tip_m, "face_odom": list(face),
-                            "assumes": "odometry continuous from the run start (a gap without a reboot is not in "
-                                       "the record)"}
+                            "assumes": "odometry continuous from the run start (state rows show no reboot, gap or "
+                                       "encoder cut; an invalid steering read or a device loss is not in them)"}
     stands = recorded_stands(rows) if out.get("truth", {}).get("face_odom") is not None else {}
     for path in sorted(folder.glob("obs_*.pkl")):
         try:
