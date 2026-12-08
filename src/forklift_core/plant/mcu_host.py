@@ -816,10 +816,12 @@ class McuLinkHost:
 
     # ---------------------------------------------------------------- drive
     def drive(self, cmd: RearDrive, lift_m: float, lift_hold: bool, expires_ns: int, now_ns: int, *,
-              movable: bool | None = None) -> Blocked | None:
+              movable: bool | None = None, lift_lower: bool = False) -> Blocked | None:
         """Queue one DRIVE for a decision that expires at ``expires_ns`` (host monotonic). ``movable``: whether the
         frame may still move an axis (the real autonomy's port counts a zero-wheel lift move and ``keep`` too, control
-        tick contract 2); None: a non-zero wheel target, as before. Its seq is ``last_queued_seq`` once queued."""
+        tick contract 2); None: a non-zero wheel target, as before. ``lift_lower``: the DEGRADE L1 open-loop lowering flag
+        (contract DRIVE flags bit1, lift L2a-2); the firmware refuses it outside a cut multi-turn lift. Its seq is
+        ``last_queued_seq`` once queued."""
         if self.commission_mode:
             return Blocked("commission_host")
         blocked, valid = self._motion_check(expires_ns, now_ns)
@@ -828,7 +830,7 @@ class McuLinkHost:
         s = self._state
         steer = 0.0 if self._steer_zero else cmd.steering_rad  # a DEGRADE arming without steering (plan 2.1)
         msg = Drive(cmd.left_wheel_rad_s, cmd.right_wheel_rad_s, steer, float(lift_m), valid,
-                    bool(lift_hold), s.arm_gen, s.boot_id, s.mcu_time_us)
+                    bool(lift_hold), s.arm_gen, s.boot_id, s.mcu_time_us, lift_lower=bool(lift_lower))
         wheels_ = cmd.left_wheel_rad_s != 0.0 or cmd.right_wheel_rad_s != 0.0
         self._enqueue("DRIVE", msg, now_ns, expires_ns=expires_ns,
                       nonzero=wheels_ if movable is None else bool(movable) or wheels_)

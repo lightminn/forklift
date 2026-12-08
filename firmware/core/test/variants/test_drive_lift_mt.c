@@ -428,7 +428,6 @@ static void lift_lower_is_refused_outside_a_cut_degrade_lift(void)
     /* the multi-turn lift off (an all-zero lift_axis, the host model's default): no lowering */
     reset_world(0);
     cfg.lift_axis = (lift_axis_config){0};
-    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us;
     set_lift(0.1);
     CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     for (int i = 0; i < 200 && d.mode == DRIVE_MODE_BOOT; i++) {
@@ -573,7 +572,6 @@ static void lift_lower_config_validity(void)
     CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
     cfg.lift_axis = (lift_axis_config){0}; /* off: lift_lower is not read */
-    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us;
     cfg.lift_lower = (lift_lower_config){0};
     CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
