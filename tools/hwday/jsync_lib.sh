@@ -3,9 +3,11 @@
 # Guard (lead 2026-12-08, after #831): a calibration step on the Jetson writes its measurement into config/real; a sync
 # before that file is brought back, committed and merged would overwrite it. Each sync leaves the hashes of the
 # config/real files it wrote in ~/forklift/.jsync_config.sha256. The next sync refuses (exit 3, nothing copied) when a
-# Jetson config/real file this checkout tracks differs from this checkout's file and either differs from that list or
-# there is no list yet (an existing install before its first guarded sync; a Jetson without ~/forklift is set up as
-# is). JSYNC_OVERWRITE_CONFIG=1 overwrites anyway. A check or copy that fails is exit 1 (never reported as synced).
+# Jetson config/real file this checkout tracks differs from this checkout's file and either differs from that list or,
+# with no list yet (an existing install before its first guarded sync), matches no committed version of that file in
+# this checkout's history (so an older synced file is not a measurement; a Jetson without ~/forklift is set up as is).
+# JSYNC_OVERWRITE_CONFIG=1 overwrites anyway. A check or copy that fails, or a list that is empty or not hash lines,
+# is exit 1 (never reported as synced); the list is replaced atomically.
 jsync() {
   local here check lost=() line path sum mode="" ended=0 st
   here="$(cd "$HW_REPO" && git ls-files -z -- config/real | xargs -0 -r sha256sum)" \
@@ -17,7 +19,8 @@ if [ ! -f .jsync_config.sha256 ]; then
   echo "STATE nolist"
   if [ -d config/real ]; then find config/real -type f -exec sha256sum {} + || exit 1; fi
 else
-  [ -r .jsync_config.sha256 ] || exit 1
+  [ -s .jsync_config.sha256 ] || exit 1
+  if grep -qv '^[0-9a-f]\{64\}  config/real/' .jsync_config.sha256; then exit 1; fi
   echo "STATE list"
   sha256sum -c .jsync_config.sha256 2>/dev/null | sed -n 's/: FAILED.*//p' > .jsync_drift.tmp
   while IFS= read -r f; do
@@ -36,7 +39,9 @@ REMOTE
     esac
     path="${line#*  }"; sum="${line%%  *}"
     grep -q "  ${path}\$" <<<"$here" || continue      # not tracked here: the copy does not touch it
-    grep -qxF "$sum  $path" <<<"$here" || lost+=("$path")
+    grep -qxF "$sum  $path" <<<"$here" && continue
+    if [[ "$mode" == nolist ]] && _jsync_committed "$path" "$sum"; then continue; fi
+    lost+=("$path")
   done <<<"$check"
   if [[ "$ended" != 1 || -z "$mode" ]]; then
     echo "jsync: the Jetson's config/real check did not finish; nothing was copied" >&2
@@ -55,6 +60,15 @@ REMOTE
     echo "jsync: the copy failed (pack ${st[0]}, ssh/unpack ${st[1]})" >&2
     return 1
   fi
-  printf '%s\n' "$here" | jssh 'cat > ~/forklift/.jsync_config.sha256' \
+  printf '%s\n' "$here" | jssh 'cat > ~/forklift/.jsync_config.sha256.tmp && mv -f ~/forklift/.jsync_config.sha256.tmp ~/forklift/.jsync_config.sha256' \
     || { echo "jsync: copied, but the list of what was synced was not written" >&2; return 1; }
+}
+
+# whether sha256 $2 is a committed version of $1 in this checkout's history (an older sync, not a measurement)
+_jsync_committed() {
+  local c
+  while IFS= read -r c; do
+    [[ "$(cd "$HW_REPO" && git show "$c:$1" 2>/dev/null | sha256sum | cut -d' ' -f1)" == "$2" ]] && return 0
+  done < <(cd "$HW_REPO" && git log --format=%H -- "$1")
+  return 1
 }

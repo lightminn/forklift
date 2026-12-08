@@ -143,3 +143,28 @@ def test_a_failed_copy_is_exit_1_not_synced(sides):
     r = _jsync_with(sides, body)
     assert r.stdout.strip() == "FAIL 1" and "the copy failed" in r.stderr
     assert not (home / "forklift" / ".jsync_config.sha256").exists()
+
+
+# --- Codex round 2 P2s ---------------------------------------------------------------------------------------------
+def test_an_unlisted_install_holding_an_older_committed_file_syncs(sides):
+    """The first guarded sync on an existing Jetson after an S2 merge: its vehicle file is the previous commit's (a
+    past sync, not a measurement), so the laptop's newer file goes over it."""
+    laptop, home = sides
+    (home / "forklift" / "config" / "real").mkdir(parents=True)
+    (home / "forklift" / "config" / "real" / "lidar.yaml").write_text("mount: shipped\n")  # the first commit's
+    (laptop / "config" / "real" / "lidar.yaml").write_text("mount: s2 merged\n")
+    _git(laptop, "commit", "-q", "-am", "s2")
+    r = jsync(sides)
+    assert r.returncode == 0, r.stderr
+    assert jetson(sides, "config/real/lidar.yaml") == "mount: s2 merged\n"
+
+
+def test_an_empty_or_garbled_list_is_exit_1_and_copies_nothing(sides):
+    laptop, home = sides
+    assert jsync(sides).returncode == 0
+    (laptop / "README.md").write_text("two\n")
+    for text in ("", "not a hash line\n"):
+        (home / "forklift" / ".jsync_config.sha256").write_text(text)
+        r = jsync(sides)
+        assert r.returncode == 1 and "check failed" in r.stderr
+        assert jetson(sides, "README.md") == "one\n"
