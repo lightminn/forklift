@@ -47,6 +47,20 @@ foreach(test_source ${FW_TESTS})
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
 
+# Lift L2a-1: the core as an image with a measured lift compiles it (FW_CORE_LIFT_MULTITURN), beside the bench and
+# single-axis parts the host core carries; the MCU model and the plant use it, as the HIL image does.
+add_library(fw_core_mt STATIC ${FW_CORE_SOURCES})
+target_include_directories(fw_core_mt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core/include)
+target_link_libraries(fw_core_mt PUBLIC m)
+target_compile_definitions(fw_core_mt PUBLIC FW_CORE_SINGLE_AXIS=1 FW_CORE_BENCH=1 FW_CORE_LIFT_MULTITURN=1)
+add_library(fw_plant_mt STATIC ${CMAKE_CURRENT_SOURCE_DIR}/plant/plant.c)
+target_include_directories(fw_plant_mt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/plant)
+target_link_libraries(fw_plant_mt PUBLIC fw_core_mt)
+add_executable(test_drive_lift_mt ${CMAKE_CURRENT_SOURCE_DIR}/core/test/variants/test_drive_lift_mt.c)
+target_include_directories(test_drive_lift_mt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/test)
+target_link_libraries(test_drive_lift_mt PRIVATE fw_core_mt)
+add_test(NAME test_drive_lift_mt COMMAND test_drive_lift_mt)
+
 add_executable(test_link_nobench ${CMAKE_CURRENT_SOURCE_DIR}/core/test/variants/test_link_nobench.c)
 target_include_directories(test_link_nobench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/test)
 target_link_libraries(test_link_nobench PRIVATE fw_core_nobench)

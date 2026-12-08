@@ -59,6 +59,21 @@ bool drive_config_valid(const drive_config *c)
         /* bundle_max_us: two reads leave a positive lower bound of a 1 kHz interval and of the gap (Codex lift r23) */
         return false;
     }
+#if defined(FW_CORE_LIFT_MULTITURN)
+    {
+        /* lift L2a-1 (plan 2.3): a finite scale and range whose counts stay far inside the i32 difference */
+        const lift_axis_config *la = &c->lift_axis;
+        if (!finite_pos(la->counts_per_m) || (la->count_sign != 1 && la->count_sign != -1) || !isfinite(la->min_m) ||
+            !isfinite(la->max_m) || !(la->min_m < la->max_m) ||
+            !(fmaxf(fabsf(la->min_m), fabsf(la->max_m)) * la->counts_per_m < 1073741824.0f) ||
+            c->lift_turns.zero_hold_us < c->lift_turns.gap_us || c->lift_turns.zero_hold_us > 100000u ||
+            /* a re-anchor after the hold spans zero_hold_us: at twice the reference's rate the lift stays inside the
+               1536 counts a step may hold (plan 2.2-2.3) */
+            !((float)c->lift_turns.zero_hold_us * 1e-6f * 2.0f * c->lift_rate_max * la->counts_per_m <= 1536.0f)) {
+            return false;
+        }
+    }
+#endif
     {
         /* lift multi-turn plan 2.3: a step the gap allows stays within 1536 counts and within half a turn less the
            zero band (Codex lift r18 P2-3) */
@@ -775,6 +790,30 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
 }
 #endif
 
+#if defined(FW_CORE_LIFT_MULTITURN)
+#define LIFT_RANGE_MARGIN_M 0.005f
+/* Lift L2a-1 (plan 2.2): the lift's position, validity and range from the multi-turn count, over the abs_axis values
+   (which stay for the frame and CRC counters). Valid only with an origin taken on a power-on boot -- any other reset
+   may come at any height, and 0 m is where the forks were when the MCU was powered -- and without a loss since the
+   boot: a recovered count is anchored on the phase alone, the turns lost meanwhile unknown. The range fault leaves
+   5 mm beyond travel_m so a target on the end does not fault a count or two past it (Codex L2a r1 P2-7). */
+static void lift_mt_view(drive *d, const drive_config *c)
+{
+    const lift_turns *t = &d->lturns;
+    const lift_axis_config *a = &c->lift_axis;
+    if (d->reset_cause != DRIVE_RESET_POWER || !lift_turns_count_valid(t) || t->k.losses != 0u) {
+        d->lift.valid = false;
+        d->lift.position = d->lift_mt_m;
+        return;
+    }
+    d->lift_mt_m = (float)kth_turns_diff(t->reported, t->origin) * (float)a->count_sign / a->counts_per_m;
+    d->lift.position = d->lift_mt_m;
+    d->lift.valid = true;
+    d->lift.out_of_range =
+        d->lift_mt_m < a->min_m - LIFT_RANGE_MARGIN_M || d->lift_mt_m > a->max_m + LIFT_RANGE_MARGIN_M;
+}
+#endif
+
 static void read_sensors(drive *d, const drive_inputs *in)
 {
     const drive_config *c = d->cfg;
@@ -838,6 +877,11 @@ static void read_sensors(drive *d, const drive_inputs *in)
         uint64_t t_hi = fresh ? d->time_us - back_hi : d->time_us;
         lift_turns_tick(&d->lturns, fresh, in->abs_frame[1], c->lift.crc, t_lo, t_hi, d->time_us);
     }
+#if defined(FW_CORE_LIFT_MULTITURN)
+    if (!BENCH(c)) {
+        lift_mt_view(d, c); /* the bench keeps its abs_axis lift (plan 2.5) */
+    }
+#endif
     d->adc_fresh_now = in->adc_fresh;
 #if defined(FW_CORE_BENCH)
     bench_note_kth_invalid(d);
@@ -1990,7 +2034,12 @@ static void handle_drive(drive *d, const link_msg *m)
         }
     }
     if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
+#if defined(FW_CORE_LIFT_MULTITURN)
+        d->lift_target = BENCH(cfg) ? clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited)
+                                    : clip(c->lift_m, cfg->lift_axis.min_m, cfg->lift_axis.max_m, &limited);
+#else
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);
+#endif
         /* The steering's rule above, for the lift (hardware-day review item 6, the real teleop's R1/L1): a new target
            that is not further along the reference's lead (a stop at the measurement, a reversal, a nearer target)
            takes the reference back toward the measurement now, so a released or reversed lift does not keep pushing
