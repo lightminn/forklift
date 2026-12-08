@@ -98,3 +98,48 @@ def test_a_config_file_removed_on_the_jetson_is_refused_too(sides):
     (home / "forklift" / "config" / "real" / "depth.yaml").unlink()
     r = jsync(sides)
     assert r.returncode == 3 and "config/real/depth.yaml" in r.stderr
+
+
+# --- Codex round 1 P2-1 / P2-2 ------------------------------------------------------------------------------------
+def test_an_install_without_a_list_and_a_different_config_is_refused(sides):
+    """An existing ~/forklift from before the guard: a config/real file that differs from the checkout may be a
+    measurement (0-C before the first guarded sync), so it is refused until it is merged or overwritten on request."""
+    _laptop, home = sides
+    (home / "forklift" / "config" / "real").mkdir(parents=True)
+    (home / "forklift" / "config" / "real" / "depth.yaml").write_text("measured: true\n")
+    r = jsync(sides)
+    assert r.returncode == 3 and "no list of the last sync" in r.stderr
+    assert jetson(sides, "config/real/depth.yaml") == "measured: true\n"
+    assert jsync(sides, JSYNC_OVERWRITE_CONFIG="1").returncode == 0
+
+
+def test_an_install_without_a_list_but_the_same_config_syncs(sides):
+    _laptop, home = sides
+    (home / "forklift" / "config" / "real").mkdir(parents=True)
+    (home / "forklift" / "config" / "real" / "depth.yaml").write_text("measured: false\n")
+    (home / "forklift" / "config" / "real" / "stray.yaml").write_text("not tracked\n")  # never overwritten: ignored
+    assert jsync(sides).returncode == 0 and jetson(sides, "README.md") == "one\n"
+
+
+def _jsync_with(sides, jssh_body: str, **env) -> subprocess.CompletedProcess:
+    laptop, home = sides
+    script = (f'set -euo pipefail\nHW_REPO="{laptop}"\nn=0\n{jssh_body}\nsource "{LIB}"\n'
+              'if jsync; then echo OK; else echo "FAIL $?"; fi')
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", **env})
+
+
+def test_a_failed_check_is_exit_1_and_copies_nothing_even_where_errexit_is_off(sides):
+    """jetson_prep calls ``run ... jsync`` inside ``if``, where errexit is off: the function itself must stop."""
+    r = _jsync_with(sides, 'jssh() { cat > /dev/null; return 255; }')
+    assert r.stdout.strip() == "FAIL 1" and "check failed" in r.stderr
+    assert not (sides[1] / "forklift").exists()
+
+
+def test_a_failed_copy_is_exit_1_not_synced(sides):
+    _laptop, home = sides
+    calls = home.parent / "calls"  # the check runs in $(...): a counter in a file, not a shell variable
+    body = (f'jssh() {{ echo x >> "{calls}"; if [ "$(wc -l < "{calls}")" = 2 ]; then cat > /dev/null; return 1; fi; '
+            f'HOME="{home}" bash -c "$1"; }}')
+    r = _jsync_with(sides, body)
+    assert r.stdout.strip() == "FAIL 1" and "the copy failed" in r.stderr
+    assert not (home / "forklift" / ".jsync_config.sha256").exists()

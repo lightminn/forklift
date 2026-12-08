@@ -1,27 +1,60 @@
 # 2026-12-08: jsync, sourced by jetson_lib.sh (kept apart so tests can source it with a stand-in jssh and HW_REPO).
-# the repo's tracked files to ~/forklift on the Jetson (uncommitted edits included, like the ws1 pytest wrapper).
+# The repo's tracked files to ~/forklift on the Jetson (uncommitted edits included, like the ws1 pytest wrapper).
 # Guard (lead 2026-12-08, after #831): a calibration step on the Jetson writes its measurement into config/real; a sync
 # before that file is brought back, committed and merged would overwrite it. Each sync leaves the hashes of the
-# config/real files it wrote in ~/forklift/.jsync_config.sha256; the next one refuses (exit 3, nothing copied) when a
-# Jetson file differs from that list and from this checkout's file. JSYNC_OVERWRITE_CONFIG=1 overwrites anyway.
-# Without a list (the first sync since this guard) it syncs and writes one.
+# config/real files it wrote in ~/forklift/.jsync_config.sha256. The next sync refuses (exit 3, nothing copied) when a
+# Jetson config/real file this checkout tracks differs from this checkout's file and either differs from that list or
+# there is no list yet (an existing install before its first guarded sync; a Jetson without ~/forklift is set up as
+# is). JSYNC_OVERWRITE_CONFIG=1 overwrites anyway. A check or copy that fails is exit 1 (never reported as synced).
 jsync() {
-  local here drift lost=() line path sum
-  here="$(cd "$HW_REPO" && git ls-files -z -- config/real | xargs -0 -r sha256sum)"
-  drift="$(jssh 'cd ~/forklift 2>/dev/null || exit 0; test -f .jsync_config.sha256 || exit 0
-    sha256sum --quiet -c .jsync_config.sha256 2>/dev/null | sed -n "s/: FAILED.*//p" | while IFS= read -r f; do
-      if [ -f "$f" ]; then sha256sum "$f"; else echo "missing  $f"; fi; done')"
+  local here check lost=() line path sum mode="" ended=0 st
+  here="$(cd "$HW_REPO" && git ls-files -z -- config/real | xargs -0 -r sha256sum)" \
+    || { echo "jsync: cannot hash this checkout's config/real" >&2; return 1; }
+  # POSIX sh on the Jetson whatever its login shell: STATE fresh|nolist|list, then "sum  path" lines, then END
+  check="$(jssh 'sh -s' <<'REMOTE'
+cd "$HOME/forklift" 2>/dev/null || { echo "STATE fresh"; echo END; exit 0; }
+if [ ! -f .jsync_config.sha256 ]; then
+  echo "STATE nolist"
+  if [ -d config/real ]; then find config/real -type f -exec sha256sum {} + || exit 1; fi
+else
+  [ -r .jsync_config.sha256 ] || exit 1
+  echo "STATE list"
+  sha256sum -c .jsync_config.sha256 2>/dev/null | sed -n 's/: FAILED.*//p' > .jsync_drift.tmp
+  while IFS= read -r f; do
+    if [ -f "$f" ]; then sha256sum "$f" || exit 1; else echo "missing  $f"; fi
+  done < .jsync_drift.tmp
+  rm -f .jsync_drift.tmp
+fi
+echo END
+REMOTE
+)" || { echo "jsync: the Jetson's config/real check failed (ssh or the check itself); nothing was copied" >&2; return 1; }
   while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
+    case "$line" in
+      "STATE "*) mode="${line#STATE }"; continue;;
+      END) ended=1; continue;;
+      "") continue;;
+    esac
     path="${line#*  }"; sum="${line%%  *}"
+    grep -q "  ${path}\$" <<<"$here" || continue      # not tracked here: the copy does not touch it
     grep -qxF "$sum  $path" <<<"$here" || lost+=("$path")
-  done <<<"$drift"
+  done <<<"$check"
+  if [[ "$ended" != 1 || -z "$mode" ]]; then
+    echo "jsync: the Jetson's config/real check did not finish; nothing was copied" >&2
+    return 1
+  fi
   if (( ${#lost[@]} )) && [[ "${JSYNC_OVERWRITE_CONFIG:-}" != 1 ]]; then
-    echo "jsync: refused -- the Jetson changed ${lost[*]} since the last sync and this checkout does not have it" \
-         "(a measurement not committed yet?). Copy it back, commit and merge, then sync; or JSYNC_OVERWRITE_CONFIG=1" \
-         "to overwrite it. Nothing was copied." >&2
+    local why="changed ${lost[*]} since the last sync"
+    [[ "$mode" == nolist ]] && why="has ${lost[*]} different from this checkout and no list of the last sync"
+    echo "jsync: refused -- the Jetson $why (a measurement not committed yet?). Copy it back, commit and merge," \
+         "then sync; or JSYNC_OVERWRITE_CONFIG=1 to overwrite it. Nothing was copied." >&2
     return 3
   fi
   (cd "$HW_REPO" && git ls-files -z | tar --null -T - -cf -) | jssh 'mkdir -p ~/forklift && tar -xf - -C ~/forklift'
-  printf '%s\n' "$here" | jssh 'cat > ~/forklift/.jsync_config.sha256'
+  st=("${PIPESTATUS[@]}")
+  if [[ "${st[0]}" != 0 || "${st[1]}" != 0 ]]; then
+    echo "jsync: the copy failed (pack ${st[0]}, ssh/unpack ${st[1]})" >&2
+    return 1
+  fi
+  printf '%s\n' "$here" | jssh 'cat > ~/forklift/.jsync_config.sha256' \
+    || { echo "jsync: copied, but the list of what was synced was not written" >&2; return 1; }
 }
