@@ -134,8 +134,11 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
   합격은 `external.<항목>.pass == true` 다. `tx_cut` 은 출력 반응 문턱이 없어(`pass: null`) 바닥 정지 시간 500 ms·거리 100 mm
   와 `analyze` 출력의 `run_result.worst_case_met == true` 로 본다. `disarm` 은 `--kind disarm` 으로 판정하고 출력 반응 100 ms 도
   본다(`bringup.py` 129–134·2276·2396).
-- 초기 S5 의 정지 반응 시간과 바닥 정지 거리에서 C13 layer `latency_s`·`decel_mps2` 를 정한다. C9 `s10_speed` 의 시험 속도도 최종 S5
-  를 통과한 속도다.
+- **시험 속도는 `--rate` 가 아니라 사건 직전 STATE 의 바퀴 속도 × S8 실측 반경으로 확인한다.** `scenario` 는 양쪽 바퀴가
+  `--rate` 의 50 % 를 넘으면 시험을 시작하므로(`bringup.py` 728) `--rate 1.06` 이어도 0.075 m/s 에서 시작할 수 있다. 그 확인한
+  속도로 C9 `s10_speed` 의 시험 속도와 C13 `decel_mps2` 를 정한다(`2026-11-18-v1-estop-waiver.md` 59).
+- 초기 S5 의 정지 반응 시간과 바닥 정지 거리에서 C13 layer `latency_s`·`decel_mps2` 를 정한다. C9 의 시험 속도는 최종 S5 를
+  통과한 속도다.
 - `latency_budget` 은 정지 시험 값이 아니다. 스캔부터 장애물 층 결과를 처음 쓰는 틱까지의 한도이고, 실행기가 정지 지연에
   더한다(`obstacle_layer.yaml` 7, `real_layer.py` 215). 그날 잴 근거가 없으면 총괄이 정하고(5 절), 1.6 에서 그 값은
   `measured: true` 를 달지 않는다.
@@ -293,3 +296,4 @@ SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
 - Codex 2 회차: P1 0, P2 5. ① C3 뒤 `clear-faults` 로 래치 해제, ② C11 에서 줄자·STATE 대조를 전원 차단 앞으로, ③ S5 받침대의
   콘솔 시험 때 서비스 켜고 끄기, ④ `latency_budget` 결정값은 `config_exceptions` 로, ⑤ 재생 HIL 콘솔 순서에 팔레트 등록·시작 확인을
   넣었다.
+- Codex 3 회차(마지막): P1 0, P2 1 — S5 시험 속도를 사건 직전 STATE 와 S8 반경으로 확인하는 줄을 넣었다. 검토 3 회로 수렴.
