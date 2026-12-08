@@ -437,3 +437,23 @@ def test_a_request_of_zero_eases_nothing():
     c.obstacle["layer"] = layer
     c.permission(1.0, (0.0, 0.0, 0.0), 0.0, 0.0, False, None)
     assert all(not eased for _, eased in layer.arc_only)
+
+
+def test_the_pocket_stop_timer_does_not_carry_across_the_raise_pick_stand():
+    """ws1 26271 (hil_raised on main, Codex standing-start review r2): the approach's last tick held (zero_since 21.15
+    s), the 8 s raise_pick stand followed, and the insert's first held tick (29.31 s, waiting for its layer) ended the
+    run at once: pocket_stop in insert. On the real truck the 5 s hold belongs to its own stage: the insert's starts at
+    its own first held tick."""
+    failed = []
+    check = SimpleNamespace(limit=lambda *a: (0.5, "ok"), summary=lambda: {})
+    c, _ = permission_core(SafetySpeed(0.0, 0.0, (1,)), phase="insert", pocket_check=check)
+    c.hooks.require = lambda ok, why: failed.append(why) if not ok else None
+    c.pocket["zero_since"] = 21.15  # the approach's last held tick
+    c.ms.phase_started = 29.31  # the insert entered after the raise_pick stand
+    c.pocket["await_still_frame"] = True  # a held insert tick (allowed 0)
+    c.permission(29.31, (0.0, 0.0, 0.0), 0.0, 0.0, False, None)
+    assert not failed and c.pocket["zero_since"] == 29.31
+    c.permission(34.0, (0.0, 0.0, 0.0), 0.0, 0.0, False, None)
+    assert not failed
+    c.permission(34.32, (0.0, 0.0, 0.0), 0.0, 0.0, False, None)  # the insert's own 5 s
+    assert failed and failed[0].startswith("pocket_stop in insert")

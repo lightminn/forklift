@@ -2764,6 +2764,13 @@ class MissionCore:
             # A docking segment does not replan (plan D4): held at 0 for
             # 5 s, the check's reason ends the run.
             if allowed == 0.0:
+                if self._real_vehicle():
+                    # ws1 26271 (hil_raised): the real truck's 5 s belong to the stage held -- an approach's last held
+                    # tick does not run on through the raise_pick stand into the insert's first tick
+                    stage_ = [ms.phase, float(ms.phase_started)]
+                    if pocket.get("zero_stage") != stage_:
+                        pocket.pop("zero_since", None)
+                        pocket["zero_stage"] = stage_
                 pocket.setdefault("zero_since", t)
                 hooks.require(self.commands.work_elapsed(pocket["zero_since"], t) < 5.0, f"pocket_stop in {ms.phase}: {why}")
             else:
