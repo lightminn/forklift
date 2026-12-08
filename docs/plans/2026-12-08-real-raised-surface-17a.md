@@ -30,97 +30,89 @@
 - 승강 한계: 보드 `vehicle.yaml lift.travel_m` = [-0.01, 0.25](잠정, C12 의 보드 상한). 동봉 팔레트는 밑판이 없다. 입구
   높이 6.5 cm(`bundled_pallet_measurements.yaml entry_height_cm`)가 포켓 천장이다.
 
-## 1. 바꾸는 것
+## 1. 바꾸는 것 (Codex 계획 1 회차 뒤 좁힌 범위)
 
-### 1.1 S10-A 두 칸 (필수)
+17-a 는 **높은 면에서 집어 바닥에 놓는 작업**(pick ≥ 0, drop = 0)만 연다. 실차의 들기·하역·빼기는 지금 바닥 실차 절차를
+그대로 쓰고, 운반 높이만 LiftPlan 의 값으로 바꾼다. 높은 면에 놓기(drop > 0)는 17-a2 로 미룬다. 그 경우 준비가
+`lift_plan:raised_drop_real_later` 로 거부하고, 이것이 이 PR 의 한계라고 경고 문구에 적는다.
 
-- `pallet.surface_m`, `destination.surface_m`: 받침 윗면 높이(m, 바닥 = 0, 실측). 유한하고 ≥ 0 이어야 한다.
-- 없거나 형식이 틀리면 `s10a:surface_missing:<which>` / `s10a:surface_invalid:<which>` 로 준비가 거부된다. 입력이 없는 것이므로
-  거부한다(사용자 원칙: 입력이 없거나 어긋날 때만 거부).
-- `config/real/s10a.yaml` 과 시험 S10-A 들에 `0.0` 을 넣는다. 그래서 지금 바닥 작업은 그대로다.
+### 1.1 면 높이 입력: 배치 파일 → 등록 → S10-A
 
-### 1.2 LiftPlan 동결 (새 모듈 `src/forklift_core/live/real_lift_plan.py`)
+- 배치 파일(`site_layout/1`)의 팔레트와 하역 칸에 `surface_m` 을 둔다. 필수이고 유한하며 ≥ 0 이다. 등록은 이 값을 S10-A 의
+  `pallet.surface_m`·`destination.surface_m` 으로 옮긴다. 현장은 등록을 그날 하므로 등록 갱신 순서는 바뀌지 않는다. 이미 만든
+  S10-A 는 칸이 없어 `pallet_surface_m_unset` 으로 거부되므로 다시 등록해야 한다. 현장 줄에 그렇게 적는다.
+- `S10AConfig.pallet_surface_m`·`destination_surface_m`: 없으면 `*_surface_m_unset`, 형식이 틀리면 `*_surface_m_invalid`
+  로 거부한다. 입력이 없는 것이기 때문이다.
 
-`plan_for(s10a, *, chassis_urdf, vehicle, settings, pallet_measurements) -> (LiftPlan, record)`:
-- `LiftGeometry`: 차체 URDF 의 두 `*_fork_collision` 상자 바닥·위(포크대 0 에서)를 쓰고, `stroke_m` 은 보드 상한
-  `vehicle.lift.travel_m[1]`, `end_margin_m` 은 0.01 이다(시뮬과 같은 `e`). URDF 읽기는 `sim/isaac/raised_job.read_lift_geometry`
-  의 같은 규칙을 src 로 옮긴다. src 는 sim 을 import 하지 않는다.
-- `PocketBand`: 밑판이 없으므로 `floor_m = 0`, `ceiling_m = entry_height_cm / 100`.
-- `sag = None`. 실차 승강은 위치 제어라 처짐 0 으로 둔다(승강 계획 2.2 "sag(0) 은 실차 0"). 그래서 `load_kg` 는 결과에 영향이
-  없다. C11 의 `pallet_mass_kg` 를 기록용으로만 넣는다.
-- `base_carry_m = settings["lift_target_m"]`(0.20).
-- `LiftPlanRefused` 가운데 `lift_target_exceeds_stroke`·`surface_too_high` 는 승강 한계를 넘는 것이므로 거부한다
-  (`lift_plan:<reason>` + detail). `surface_invalid` 는 1.1 에서 먼저 걸린다.
-- 결과는 `RunPrep.lift_plan`(동결)과 머리 행 `lift_plan`(입력·목표·출처)에 남긴다. 바닥 작업(0, 0)은 `plan.floor` 라 코어에
-  넘기지 않는다. 넘기지 않으므로 옵션·기록·코어 동작이 지금과 바이트 단위로 같다(runs29 와 기존 HIL 기록의 동등성).
+### 1.2 LiftPlan 동결 (`src/forklift_core/live/real_lift_plan.py`)
+
+- 바닥 작업(0, 0)은 LiftPlan 을 만들지 않고, URDF·팔레트 계측 파일도 새로 읽지 않는다. `options` 와 기록이 지금과 같다.
+- 높은 작업일 때 계산하는 값:
+  - 블레이드 높이: 준비가 이미 해시와 대조해 읽은 URDF 바이트의 `*_fork_collision` 에서 읽는다.
+  - stroke: 보드 상한 `vehicle.lift.travel_m[1]`, `end_margin_m` 은 0.01 이다.
+  - 포켓 띠: 동봉 팔레트 계측 `entry_height_cm` 에서 (0, 0.065) 로 정한다. 파일의 sha256 은 머리 행에 남긴다(C6 결속 밖, 한계로 적음).
+  - `sag = None`, `base_carry_m = lift_target_m` 이다.
+- `plan_lift` 의 거부와 최종 운반 목표가 `stroke − margin` 을 넘는 경우는 `lift_plan:<reason>` 으로 거부한다.
+  확인한 수치: 0.13 → 0 이면 pick 0.13, carry 0.24 이다. 0.20 은 `surface_too_high`(최대 0.1625)로 거부된다.
 
 ### 1.3 면 > 0 은 경고하고 시도
 
-준비가 `raised_surface_real` 경고 하나를 남긴다(머리 행 `warnings`, 콘솔 주황 줄). 경고에는 면 높이 둘과 운반 높이
-(`carry_command_m`), 그리고 증명되지 않은 조건 셋을 적는다.
-1. 실차 D5 가 면 기준이 아니다(17-b).
-2. 높이를 올린 채 운반하는 전복 시험(S9a)이 없다(17-c 현장 줄).
-3. C11 이 이 높이를 붙들어 본 적이 없다. C11 `hold` 행 가운데 가장 높은 `raised_cm` 이 운반 높이보다 낮으면 그 값도 적는다.
+경고 `raised_surface_real` 에는 면 높이, 운반 높이, 그리고 증명되지 않은 조건을 적는다.
+- 실차 D5 가 면 기준이 아니다(17-b). 그래서 D5 우회로만 돈다.
+- 운반 높이 전복 시험(S9a)이 없다.
+- C11 이 그 높이를 붙들어 본 적이 없다(C11 hold 의 최고 높이를 함께 적음).
+- 컨베이어 돌출부의 수직 스윕 여유는 현장 전제다. 시뮬은 이것을 검사하지만 실차는 검사하지 않는다.
+- `lift_rate_mps > 0.02` 이면 그 값도 적는다(총괄 결정, 보드 속도).
 
-C11 판정 자체는 바꾸지 않는다. 목표 높이 행(`lift_target_m`)은 그대로 요구한다. 면별 운반 높이는 위의 경고로만 보인다. 총괄이 말한
-'C11 면별 목표'는 이 경고와 C11 기록에 높이 행을 더 적을 수 있다는 것으로 푼다. 더 높은 행을 적으면 경고의 3 이 빠진다.
+### 1.4 코어: 실차 갈래 (모두 `_real_vehicle()` 아래, 시뮬 경로는 바이트 단위로 같다)
 
-### 1.4 코어: 높은 면 분기의 실차 갈래 (모두 `self._real_vehicle()` 아래, 시뮬 경로는 그대로)
-
-| 자리 | 시뮬(지금) | 실차(이 PR) |
-|---|---|---|
-| 접근 도착 702–706 | baseline 없음·실차 아님 require, `surface_evidence()` require | 실차면 baseline 허용. `surface_evidence()` 는 실차 훅이 기록만 하고 None |
-| `raise_pick_wait` | 러너가 매 틱 부름 | 실차 루프가 `raise_pick` 단계에서 매 틱 부름(1.5) |
-| `_insert_clearance_or_fail` | `insert_sweep_clearance_m` ≥ 2 mm | 실차는 재지 않는다. `insert_clearance` 행에 `unmeasured_real` 을 남기고 `insert_clearance_unmeasured` 경고 후 진행 |
-| `_raised_lift_stage` 들기 | 도착 뒤 `pallet_z − pick > 0.06` | 도착 뒤 `_operator_gate("lifted")`. 확인이면 extract, 거부면 `_raised_fail("pallet_not_lifted")`, timeout 은 바닥과 같은 처리 |
-| `_raised_lift_stage` 내리기 | `pallet_z`·기울기, drop > 0 이면 빼기 허가 상자 검사 | 도착 뒤 `_operator_gate("settled")`. 상자 검사는 하지 않는다(`withdraw_permit` 에 `unmeasured_real`) |
-| `_raised_withdraw_watch` | 매 틱 `fork_pocket_clearance_m` | 실차는 하지 않는다 |
-| `_raised_load` | 포켓 안은 `fork_load_state()` 접촉 | 실차는 화물 관계로 정한다. `cargo.relation` 이 실린 상태(들기 확인 뒤 ~ 내림 확인 전)면 `loaded`, 아니면 `empty` |
-| 높은 내림 뒤 정리(`_raised_settle`) | `stand_sample`·`tips_outside_face_m` | 같은 흐름, 실차 훅 둘(1.5). 빼기 끝 뒤 `withdrawn` 운용자 확인은 바닥과 같이 연다 |
-
-- `_raised_fail` 의 `recovery_required:<cause>` 끝은 그대로다. 실차에서는 현장 복구 절차로 이어진다. 실차는 처짐 0 이라 정지
-  명령은 측정 높이가 된다.
-- 운용자 확인은 기존 `operator_request`(kind `lifted`·`settled`·`withdrawn`)를 그대로 쓴다. 콘솔 단추 한 번이다. 새 확인 절차는
-  없다.
+- **접근 도착**: 실차는 높은 면 블록을 C 확인(`c_transition_check`, 시작 깊이) 뒤로 옮긴다. `surface_evidence()` 는 기록만
+  한다. `pick > 0` 이면 `raise_pick` 으로 간다. C 의 `c_region` 면제는 서서 올림이 끝나고 insert 로 넘어갈 때 연다.
+  두 진입이 같은 헬퍼(`_open_c_exemption`)를 쓴다.
+- **`raise_pick_wait` 실차 갈래**:
+  - 정지 창은 루프의 바퀴 정지 증거 `hooks.raise_stand(t)` 다. 이전 주행 프레임의 효력이 끝났고(outstanding settled,
+    그 MCU 기한 뒤의 STATE), 그 뒤 STATE 들의 바퀴 카운트가 멈췄고, 오도가 연속이며, 바퀴 목표가 0 일 때 참이다.
+    승강 정지 조건은 넣지 않는다(StandWindow 대신).
+  - 창이 열릴 때 tips ≥ 0.05 + 허용치를 본다. 날 끝은 지도 프레임 base 자세, `planning_pickup`, S10-A 깊이, URDF 블레이드로
+    계산한다. 창이 닫히면 실측 높이를 붙든다(처짐 0).
+  - 도착은 시뮬 `_lift_arrived` 대신 실차 기준이다. 명령 램프가 끝났고, 신선한 판독(`_lift_read` usable)이
+    LIFT_REACH_M(5 mm) 안이어야 한다. 바닥 `lifted` 와 같은 기준이다.
+  - 제한 시간은 바닥 실차 들기와 같은 4.5 s + LIFT_REACH_LIMIT_S(10 s)다. 그래서 호스트 속도와 보드 속도 차이에
+    걸리지 않는다(Codex P1-1).
+  - 삽입 스윕 여유(SIM_ONLY)는 재지 않고 `insert_clearance` 에 `unmeasured_real` 을 남긴다.
+- **들기·내리기**: 실차는 `_raised_lift_stage` 를 타지 않는다. 바닥 실차 `lifted`·`settled` 문(4.5 s 뒤 운용자
+  단추)으로 간다. `lifted` 의 목표, 요청 키, 유지 조건과 잔류 모드는 `_carry_target_m()` 을 읽는다. 바닥 작업이면 이 값은
+  `lift_target_m` 이다. 그래서 S10 의 `_s10_end`, `_lift_accept`, `_place_pallet`, `settled_at`, 확인 뒤 새 스캔 빼기 검사,
+  `withdrawn`, `cargo.confirm_out()` 이 모두 그대로 이어진다(Codex P1-4·5, P2-2).
+- **`_raised_load` 실차**: 화물의 load 로 정한다. confirmed 는 loaded, none 은 empty, acquiring·releasing 은 unknown 이다
+  (P2-2). 처짐이 0 이라 붙드는 높이는 실측값이다. 실차의 `_raised_fail` 은 RealRequireFailed 로 루프의 DISARM 경로를 탄다.
+  삽입 전(빈 포크)은 cancelled 로 끝나고, 삽입 뒤는 지금의 현장 복구로 간다(P2-3, 문서로 명시).
+- 재개: 실차는 pause·resume 을 DISARM 으로 끝내므로 높은 면 재개는 없다.
 
 ### 1.5 실차 루프와 훅
 
-- 루프: `ms.phase == "raise_pick"` 이면 `lift_and_timers` 앞에서 `core.raise_pick_wait(t)` 를 부른다. 그 틱은 바퀴 0 으로 서
-  있다. tracker 가 없는 단계라 follow·permission 은 지금도 돌지 않는다. 일시정지·계획 대기·stale 일 때는 부르지 않는다
-  (`stepped_` 와 같은 조건).
-- `RealHooks.stand_sample(t)`: `StandSample(stamp_s=t, speed_mps=루프 측정 속도(signed), yaw_rate_radps=루프 IMU/오도 yaw rate,
-  wheels_zero=마지막으로 쓴 DRIVE 의 바퀴 속도가 0, pose=루프의 rear→base 자세, generation=오도 세대)`.
-- `RealHooks.tips_outside_face_m()`: 차 자세(base)와 팔레트 추정 자세로 `tips_outside_face_m` 을 계산한다. 이 계산은
-  `raised_job.tips_outside_face_m` 을 src 로 옮긴 순수 함수다. 블레이드는 실차 URDF 에서 읽는다.
-  - 집기(`raise_pick`): 팔레트 자세는 `core.pocket["planning_pickup"]`(지도), 깊이는 S10-A `pallet.depth_m` 이다.
-  - 정리(`settle`): 놓은 자세(`core.placed_pallet` 또는 하역 목표)를 쓴다.
-  - 추정이 없으면 NaN 을 돌려준다. 그러면 코어는 `tips_inside_face` 로 실패한다. 입력이 없을 때의 거부다.
-- `RealHooks.surface_evidence()`: 받침 증거를 기록만 한다. 팔레트 추정 z(있으면)와 면 높이, `state: "record_only_real"` 을
-  `state["surface_evidence"]` 에 남기고 None 을 돌려준다(총괄: 그날은 기록만).
-- `hook_contract`: 실차 클래스가 위 셋을 구현한다. SIM_ONLY·HUMAN 훅은 실차 갈래에서 부르지 않는다. 부르면 지금처럼
-  `TruthAccessViolation` 이 난다.
+- 루프는 `raise_pick` 단계에서 `lift_and_timers` 앞에 `core.raise_pick_wait(t)` 를 부르고, 참이면 바퀴 0 으로 선다.
+  readiness·계획 대기·stale·일시정지 틱에는 부르지 않는다. 다음 틱의 바퀴 정지 증거는 처음부터 다시 쌓인다
+  (루프의 `_wheels_stood` 가 매 틱 다시 판정한다).
+- 서브밋: 높은 작업은 D5 우회가 켜져 있어야 한다. 아니면 `d5_pocket:raised_floor_based` 로 거부한다. 지금 실차 D5 는
+  깊이 소스가 없어 우회로만 돌기 때문에 현장 절차는 바뀌지 않는다(P1-2).
+- `RealHooks`: `raise_stand(t)`, `tips_outside_face_m()`, `surface_evidence()`(기록만)를 둔다. `stand_sample` 은 실차
+  갈래가 부르지 않는다.
 
 ### 1.6 시간 예산
 
-`real_case_a.full_transport_budget_s` 의 승강 시간에 LiftPlan 을 반영한다. 높은 작업이면 서서 올림 `pick/rate`, 들기
-`(carry − pick)/rate`, 내림 `(carry − drop)/rate`, 정리 `drop/rate` 를 쓴다. 바닥은 지금 식 그대로다.
+`full_transport_budget_s` 에 서서 올림 시간 `pick / min(rate, 0.02)` 와 들기·내리기 차이를 더한다. 바닥은 그대로다.
 
 ## 2. 시험 (먼저 쓴다)
 
-단위:
-1. `real_lift_plan`: 바닥 (0, 0) 은 `floor`. 컨베이어 0.13 → 0 은 목표가 승강 계획 식과 같다. 보드 상한을 넘는 면은
-   `lift_plan:lift_target_exceeds_stroke`. 칸이 없거나 음수면 `s10a:surface_*`.
-2. 준비: 면 > 0 이면 `raised_surface_real` 경고(조건 셋, 운반 높이, C11 최고 행). 바닥이면 경고 없음, `options` 에 `lift_plan`
-   없음.
-3. 코어 실차 갈래(`real_loop_rig` 또는 코어 단위): 접근 도착 → `raise_pick` → 서서 올림 도착·tips 밖 → insert. 들기 도착 →
-   `lifted` 요청 → 확인 → extract. 내리기 도착 → `settled` 요청 → 확인 → withdraw. 높은 정리 → return_home. 시뮬 전용 훅은
-   한 번도 불리지 않는다(fail-closed 훅으로 감싼 상태에서 통과).
-4. 거부 경로: `lifted` 거부 → `recovery_required:pallet_not_lifted`. tips NaN → `tips_inside_face`.
+1. 배치·등록·S10-A 의 면 칸(필수, 음수·NaN 거부, 복사).
+2. `real_lift_plan`: 0.13 → 0 의 값, 0.20 거부, drop > 0 거부, 바닥이면 None.
+3. 코어 실차 갈래(코어 단위, 실차 훅 가짜): 접근 도착 → raise_pick(정지 증거가 없으면 승강 명령이 그대로) → 도달 →
+   insert. lift → `lifted` 요청(목표 0.24) → 확인 → extract. 시뮬 전용 훅은 한 번도 불리지 않는다(fail-closed).
+   S10 정지(`s10_stop_at_lift`)는 extract 없이 `_s10_end`. tips 가 안이면 `tips_inside_face`.
+4. 루프 HIL: 컨베이어 0.13 → 바닥 한 번. 보드 승강 축 모델이 있으면 그것으로 하고, 영속 기록이 닫히는 것까지 본다.
 
-통합(HIL): MCU 모델에서 컨베이어 0.13 → 바닥 작업 한 번. 승강 다회전 판독이 모델에 있어야 한다. 없으면 이 PR 에서 모델의
-승강 축을 쓰는 HIL 시험 하나로 대신하고 그 범위를 적는다.
-
-검증: 바뀐 파일의 시험(ws1), runs29(코어를 건드림, 시뮬 갈래는 그대로여야 29/29), HIL 운영 1 회.
+검증: 바뀐 파일의 시험(ws1), runs29(시뮬 갈래 29/29), 루프 HIL.
 
 ## 3. 범위 밖 (17-b·17-c)
 
@@ -130,4 +122,14 @@ C11 판정 자체는 바꾸지 않는다. 목표 높이 행(`lift_target_m`)은 
 
 ## 4. 자체 검토
 
-(검토 뒤 채운다)
+- Codex 계획 1 회차: P1 5 건, P2 4 건을 받았다.
+  - P1-1 승강 시간: 실차 제한을 바닥 실차와 같은 4.5 + 10 s 로 했다.
+  - P1-2 D5 가 막음: 높은 작업은 D5 우회에서만 돈다.
+  - P1-3 정지 증거: 루프의 바퀴 정지 증거를 쓴다.
+  - P1-4 하역: drop > 0 은 미루고 바닥 하역 절차를 그대로 쓴다.
+  - P1-5 S10·C: 바닥 실차 문을 재사용하고, C 확인 뒤에 서서 올림을 둔다.
+  - P2-1 판독 분해능: 도달을 5 mm 실차 기준으로 정했다. 판독은 오늘 바닥 들기와 같은 `STATE.lift_m` 이다.
+    다회전 호스트 높이(L3)는 main 에 없다.
+  - P2-2 요청 키와 화물: `_carry_target_m` 과 load 대응으로 처리했다.
+  - P2-3 끝 분류: 문서로 명시했다.
+  - P2-4 바닥 동등성: 바닥 작업은 새 읽기가 없다. 기존 S10-A 는 다시 등록해야 한다.
