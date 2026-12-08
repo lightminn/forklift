@@ -30,7 +30,6 @@ jsudo() {
 }
 # the arm64 scan image's readiness and load (jload_scan_image), shared by jetson_prep.sh and jetson_a2m12.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/jetson_image.sh"
-# the repo's tracked files to ~/forklift on the Jetson (uncommitted edits included, like the ws1 pytest wrapper)
-jsync() {
-  (cd "$HW_REPO" && git ls-files -z | tar --null -T - -cf -) | jssh 'mkdir -p ~/forklift && tar -xf - -C ~/forklift'
-}
+# jsync: the repo's tracked files to ~/forklift on the Jetson, refusing to overwrite a config/real measurement the
+# Jetson has and this checkout does not (jsync_lib.sh)
+source "$(dirname -- "${BASH_SOURCE[0]}")/jsync_lib.sh"

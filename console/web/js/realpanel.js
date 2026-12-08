@@ -176,9 +176,21 @@ export function relocalizeResult(ack, status) {
 const RUNTIME_LABELS = { imu: "IMU", d5_pocket: "D5 포켓", pallet_confirm: "팔레트 확인", scan: "스캔" };
 // refusal bundle 2: the warned precondition keys in the operator's words
 const PRE_ITEM = { "lidar:mount": "LiDAR 장착 위치", "vehicle:wheel_counts.left": "왼쪽 바퀴 카운트",
+  "vehicle:wheel_feedforward": "바퀴 피드포워드",
   "vehicle:wheel_counts.right": "오른쪽 바퀴 카운트", "vehicle:wheel_radius": "바퀴 반지름",
   "vehicle:steering_map": "조향 맵", "vehicle:wheel_rate_limit": "바퀴 속도 상한",
   "vehicle:steering_control": "조향 제어 값" };
+// hardware-day review item 1 (user 2026-12-08): the record items the run goes on without, and why (unset or a bind)
+const REC_ITEM = { scan_load: "스캔 부하", scan_coverage: "스캔 덮음", s10_speed: "S10 속도 승인",
+  start_taped: "시작점 줄자", firmware_build: "펌웨어 빌드 기록", jetson_load: "Jetson 부하" };
+function recordWhy(line) {
+  const tail = String(line ?? "").split(":").slice(3).join(":");
+  return tail === "unset" ? "기록 없음" : tail ? `어긋남: ${tail}` : "";
+}
+function warnedText(w) {
+  if (w.file === "record") return `${REC_ITEM[w.key] ?? w.key} ${recordWhy(w.line)} — 경고 후 진행`;
+  return `${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정 — 공칭값 사용`;
+}
 const BYPASS_NOTE = { imu: " (기울기 감시 꺼짐)" };
 export function preconditionRows(status, rejectText = (r) => r) {
   const pre = status && status.preconditions;
@@ -189,7 +201,8 @@ export function preconditionRows(status, rejectText = (r) => r) {
   // refusal bundle 2 (plan 2.2): an item the run goes on with on nominal values -- one row per key, not passed
   for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
     out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
-      text: `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
+      text: w.file === "record" ? `경고 — ${w.precondition} ${warnedText(w)}`
+        : `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
   }
   for (const r of Array.isArray(pre.runtime) ? pre.runtime : []) {
     const label = `${r.id} ${RUNTIME_LABELS[r.item] ?? r.item}`;
@@ -431,7 +444,7 @@ const WARN_TEXT = {
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on
   start_off_mission: (w) => `${w.case} 출발 자세에서 ${(Number(w.start_m) * 100).toFixed(1)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남 (허용 ${(Number(w.tol_m) * 100).toFixed(0)} cm·${Number(w.tol_deg).toFixed(1)}°) · 계속 진행`,
   not_at_plan_start: () => "계획 뒤 차가 움직임 — 다시 제출",
-  precondition_unmeasured: (w) => `${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정 — 공칭값 사용`,
+  precondition_unmeasured: (w) => warnedText(w),
   layer_inside_free_unconfirmed: (w) => `차체 안 비우기 미승인 (${(w.states ?? []).map((s) => {
     const why = w.reasons?.[s];  // an approval the board of now cannot use names its key (binding:boot_id, ...)
     return why && why !== "no_approval" ? `${s}: ${why}` : s;

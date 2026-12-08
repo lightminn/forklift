@@ -30,7 +30,13 @@ out.warn = P.runWarningRows(st({warnings: [
   {kind: "start_off_mission", case: "C", start_m: 0.032, start_deg: 0.2, tol_m: 0.01, tol_deg: 0.5, where: "arm"},
   {kind: "not_at_plan_start", moved_m: 0.2},
   {kind: "precondition_unmeasured", precondition: "C12", file: "vehicle", key: "wheel_radius"},
-  {kind: "precondition_unmeasured", precondition: "C5", file: "lidar", key: "mount"}]}));
+  {kind: "precondition_unmeasured", precondition: "C5", file: "lidar", key: "mount"},
+  {kind: "precondition_unmeasured", precondition: "C9", file: "record", key: "s10_speed",
+   line: "precondition:C9:s10_speed:unset"},
+  {kind: "precondition_unmeasured", precondition: "C5", file: "record", key: "scan_coverage",
+   line: "precondition:C5:scan_coverage:map_id"}]}));
+out.rec = P.preconditionRows(st({preconditions: {passed: [], runtime: [],
+  warned: [{precondition: "C14", file: "record", key: "jetson_load", line: "precondition:C14:jetson_load:unset"}]}}));
 out.pre = P.preconditionRows(st({preconditions: {passed: ["C1", "C2"], runtime: [],
   warned: [{precondition: "C5", file: "lidar", key: "mount"},
            {precondition: "C12", file: "vehicle", key: "wheel_counts.left"}]}}));
@@ -49,7 +55,8 @@ def test_the_bundle2_texts(tmp_path):
     assert [r["key"] for r in w] == ["case_a_path", "case_a_path", "case_a_placement:P-1", "case_a_placement:P-2",
                                      "start_off_tape", "start_off_mission", "not_at_plan_start",
                                      "precondition_unmeasured:vehicle:wheel_radius",
-                                     "precondition_unmeasured:lidar:mount"]
+                                     "precondition_unmeasured:lidar:mount", "precondition_unmeasured:record:s10_speed",
+                                     "precondition_unmeasured:record:scan_coverage"]
     assert all(not r["text"].startswith("경고: ") for r in w)  # every kind has its own line
     assert "승인 통로 밖" in w[0]["text"] and "23 cm" in w[0]["text"] and "후진" not in w[0]["text"]
     assert "승인 통로 밖" in w[1]["text"] and "후진 0.45 m" in w[1]["text"]  # both reasons, split
@@ -58,6 +65,11 @@ def test_the_bundle2_texts(tmp_path):
     assert w[5]["text"].startswith("C 출발 자세") and "3.2 cm" in w[5]["text"] and "허용 1 cm" in w[5]["text"]
     assert "계속 진행" in w[5]["text"]
     assert "바퀴 반지름" in w[7]["text"] and "공칭값" in w[7]["text"] and "LiDAR 장착" in w[8]["text"]
+    # hardware-day review item 1: a warned record item says which and why, never "nominal value"
+    assert "S10 속도 승인 기록 없음" in w[9]["text"] and "공칭값" not in w[9]["text"]
+    assert "스캔 덮음 어긋남: map_id" in w[10]["text"]
+    (rec,) = out["rec"]
+    assert rec["cls"] == "warn" and "C14 Jetson 부하 기록 없음" in rec["text"] and "공칭값" not in rec["text"]
     pre = out["pre"]
     assert pre[0]["cls"] == "pass" and "C1 · C2" in pre[0]["text"]
     warned = [r for r in pre if r["key"].startswith("warned:")]

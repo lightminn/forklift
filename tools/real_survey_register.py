@@ -88,7 +88,13 @@ def _warnings_of(row: dict, prep) -> list:
     c6 = list(getattr(getattr(prep, "site", None), "warnings", None) or [])
     if any(w.get("what") == "config_changed" for w in c6):
         raise Stop(6, "settings_changed_while_registering", fix="reregister")
-    return rs.merge_warnings(got, c6)
+    got = rs.merge_warnings(got, c6)
+    if getattr(prep, "check_plan_ok", True) is False:
+        # lead 2026-12-08 (hardware-day mock review 15): registered with a warning; an operating run is still refused
+        # until the layout's pallet or drop slot is moved and the survey registered again
+        got = rs.merge_warnings(got, [{"what": "check_plan_failed", "source": "register",
+                                       "status": str(getattr(prep, "check_plan", None)), "fix": "move_layout"}])
+    return got
 
 
 class _NoJobs:
@@ -477,7 +483,7 @@ def register(a, res: dict) -> int:
         prep = None
         try:
             prep = prepare_run(_run_paths(a, s10a=s10a_path, record=record_path, registry=registry, root=root),
-                               jobs_factory=_NoJobs)
+                               jobs_factory=_NoJobs, check_plan_refuses=False)
             outcome = None
         except AssemblyRefused as err:
             outcome = ";".join(err.reasons)
@@ -533,7 +539,7 @@ def register(a, res: dict) -> int:
         try:
             copy.write_bytes(cand)
             prep = prepare_run(_run_paths(a, s10a=s10a_path, record=record_path, registry=copy, root=root),
-                               jobs_factory=_NoJobs)
+                               jobs_factory=_NoJobs, check_plan_refuses=False)
         except AssemblyRefused as err:
             _refuse(jpath, jr, 6, f"prepare_run:{';'.join(err.reasons)}")
         except OSError as err:

@@ -126,8 +126,15 @@ class Site:
         rec = self.full_record()
         fn(rec)
         self.write_record(rec)
-        return rp.operating_preconditions(self.facts())
+        return judged(self.facts())
 
+
+
+def judged(f) -> list:
+    """The refusals and the record items' warned reasons together (hardware-day review item 1, user decision
+    2026-12-08: C5 load/coverage, C9, C10, C12 firmware_build and C14 are warned, not refused): a bind test reads
+    the reason wherever the judgement puts it; ``test_the_record_items_are_warned_not_refused`` pins which side."""
+    return rp.operating_preconditions(f) + [r for w in rp.record_warnings(f) for r in w["reasons"]]
 
 @pytest.fixture
 def site(tmp_path):
@@ -139,7 +146,7 @@ def test_todays_settings_are_refused_with_their_reasons():
                   s10a_path=REAL / "s10a.yaml", layer_path=REAL / "obstacle_layer_real.yaml",
                   budget_path=REAL / "obstacle_layer.yaml", vehicle_path=REAL / "vehicle.yaml",
                   watch_path=REAL / "safety_watch.yaml")
-    out = rp.operating_preconditions(f)
+    out = judged(f)
     assert out and "precondition:unlock_incomplete" not in out  # U3e-2: what refuses is S10's own judgement
     for reason in ("precondition:C1:board:no_state", "precondition:C5:lidar:first_beam_err_s",
                    "precondition:C2:s5_safety:unset", "precondition:C11:lift:unset",
@@ -167,15 +174,15 @@ def test_everything_met_leaves_nothing(site):
     ({**BOARD, "usb_serial": None}, "precondition:C1:board:no_usb_serial"),
 ])
 def test_board_facts(site, board, reason):
-    assert reason in rp.operating_preconditions(site.facts(board))
+    assert reason in judged(site.facts(board))
 
 
 def test_another_board_or_image_voids_the_bound_items(site):
-    other = rp.operating_preconditions(site.facts({**BOARD, "usb_serial": "F" * 24}))
+    other = judged(site.facts({**BOARD, "usb_serial": "F" * 24}))
     for r in ("precondition:C2:s5_safety:board_serial", "precondition:C2:iwdg_evidence:board_serial",
               "precondition:C3:fault_detection:board_serial", "precondition:C11:lift:board_serial"):
         assert r in other
-    image = rp.operating_preconditions(site.facts({**BOARD, "usb_product": PRODUCT.replace("abcdef0", "1234567")}))
+    image = judged(site.facts({**BOARD, "usb_product": PRODUCT.replace("abcdef0", "1234567")}))
     for r in ("precondition:C2:s5_safety:product", "precondition:C12:firmware_build:product"):
         assert r in image
 
@@ -183,7 +190,7 @@ def test_another_board_or_image_voids_the_bound_items(site):
 def test_a_changed_stop_file_voids_the_stop_items(site):
     budget = site.root / "config/real/obstacle_layer.yaml"
     budget.write_text(budget.read_text() + "\n# changed\n")
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     for r in ("precondition:C2:s5_safety:stop_files", "precondition:C13:stop_model:stop_files",
               "precondition:C14:jetson_load:stop_files"):
         assert r in out
@@ -192,12 +199,12 @@ def test_a_changed_stop_file_voids_the_stop_items(site):
 def test_a_changed_lidar_file_voids_the_scan_items(site):
     lidar = site.root / "config/real/lidar.yaml"
     lidar.write_text(lidar.read_text() + "\n# changed\n")
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert "precondition:C5:scan_load:lidar_sha256" in out and "precondition:C5:scan_coverage:lidar_sha256" in out
 
 
 def _c14(site):
-    return [r for r in rp.operating_preconditions(site.facts()) if r.startswith("precondition:C14:")]
+    return [r for r in judged(site.facts()) if r.startswith("precondition:C14:")]
 
 
 def _edit_lidar(site, fn):
@@ -312,7 +319,7 @@ def test_lift_and_pallet_settings_are_bound(site):
     d = yaml.safe_load(auto.read_text())
     d["lift_target_m"] = 0.25
     auto.write_text(yaml.safe_dump(d, sort_keys=False))
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert "precondition:C11:lift:lift_target_m" in out
 
 
@@ -492,7 +499,7 @@ def test_an_unmeasured_value_needs_a_lead_exception(site):
     veh.write_text(yaml.safe_dump(d, sort_keys=False))
     rec = site.full_record()  # the vehicle hash moved: the record rebuilt on the new stop files
     site.write_record(rec)
-    assert "precondition:C12:vehicle:encoder_jump_limit.left:unmeasured" in rp.operating_preconditions(site.facts())
+    assert "precondition:C12:vehicle:encoder_jump_limit.left:unmeasured" in judged(site.facts())
     rec["config_exceptions"] = [{"file": "vehicle", "key": "encoder_jump_limit.left", "decision_id": "D-3"}]
     site.write_record(rec)
     assert rp.operating_preconditions(site.facts()) == []
@@ -506,7 +513,7 @@ def test_an_unmeasured_value_needs_a_lead_exception(site):
 ])
 def test_record_shape(site, text, why):
     site.record_path.write_text(text)
-    assert f"precondition:record:{why}" in rp.operating_preconditions(site.facts())
+    assert f"precondition:record:{why}" in judged(site.facts())
 
 
 # the items the lead filled by decision alone (docs/validation/2026-11-29-s10-decision-records.md); every other item
@@ -514,7 +521,8 @@ def test_record_shape(site, text, why):
 DECIDED = {"port_review"}
 DECIDED_EXCEPTIONS = [{"file": "budget", "key": "overdue_end", "decision_id": "lead-2026-11-29-overdue-end-until-s8"},
                       {"file": "vehicle", "key": "encoder_jump_limit.right",
-                       "decision_id": "user-2026-12-02-encoder-limit-right-takes-left"}]
+                       "decision_id": "user-2026-12-02-encoder-limit-right-takes-left"},
+                      {"file": "budget", "key": "latency_budget", "decision_id": "lead-2026-12-08-c13-budget"}]
 
 
 def test_the_shipped_record_is_well_formed_and_unset_but_the_decided():
@@ -524,15 +532,19 @@ def test_the_shipped_record_is_well_formed_and_unset_but_the_decided():
     pr = rec["items"]["port_review"]
     assert pr["status"] == "approved_limited" and pr["decision_id"] == "lead-2026-11-29-c4-port-review-limited"
     assert pr["binds"] == {"approved_max_speed_mps": 0.15, "approved_cases": ["A"]}
-    assert rec["config_exceptions"] == DECIDED_EXCEPTIONS  # latency_budget stays refused
+    assert rec["config_exceptions"] == DECIDED_EXCEPTIONS
 
 
-def _repo_reasons(record_path) -> list:
-    return rp.operating_preconditions(rp.gather(
+def _repo_facts(record_path):
+    return rp.gather(
         record_path=record_path, lidar_path=REAL / "lidar.yaml", imu_path=REAL / "imu.yaml",
         settings_path=REAL / "autonomy.yaml", s10a_path=REAL / "s10a.yaml",
         layer_path=REAL / "obstacle_layer_real.yaml", budget_path=REAL / "obstacle_layer.yaml",
-        vehicle_path=REAL / "vehicle.yaml", watch_path=REAL / "safety_watch.yaml"))
+        vehicle_path=REAL / "vehicle.yaml", watch_path=REAL / "safety_watch.yaml")
+
+
+def _repo_reasons(record_path) -> list:
+    return rp.operating_preconditions(_repo_facts(record_path))
 
 
 def test_the_lift_section_is_not_judged_item_by_item():
@@ -541,10 +553,11 @@ def test_the_lift_section_is_not_judged_item_by_item():
     assert not [r for r in _repo_reasons(rp.RECORD_YAML) if ":lift." in r]
 
 
-def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
+def test_the_decisions_remove_exactly_their_reasons(tmp_path):
     """2026-11-29 (lead): the repository's defaults went from 31 reasons to 29 -- exactly C4 port_review unset and C13
     overdue_end unmeasured gone, nothing new (no C4 bind or C9 over_approved reason from the 0.15 m/s cap).
-    2026-12-02 (user): the R encoder bound taking L's value is the third decision (32 -> 29)."""
+    2026-12-02 (user): the R encoder bound taking L's value is the third decision (32 -> 29). 2026-12-08 (lead): the
+    latency budget at 0.10 s by exception is the fourth."""
     rec = yaml.safe_load(rp.RECORD_YAML.read_text())
     before_rec = {**rec, "items": {**rec["items"], "port_review": None}, "config_exceptions": []}
     before_path = tmp_path / "s10_preconditions.yaml"
@@ -552,14 +565,18 @@ def test_the_two_decisions_remove_exactly_their_two_reasons(tmp_path):
     before, after = _repo_reasons(before_path), _repo_reasons(rp.RECORD_YAML)
     assert set(before) - set(after) == {"precondition:C4:port_review:unset",
                                         "precondition:C13:budget:overdue_end:unmeasured",
-                                        "precondition:C12:vehicle:encoder_jump_limit.right:unmeasured"}
-    assert set(after) <= set(before) and len(before) - len(after) == 3 and len(after) == len(set(after))
+                                        "precondition:C12:vehicle:encoder_jump_limit.right:unmeasured",
+                                        "precondition:C13:budget:latency_budget:unmeasured"}
+    assert set(after) <= set(before) and len(before) - len(after) == 4 and len(after) == len(set(after))
     # today's defaults (2026-12-02): 32 -> 29; a later filled item lowers both and updates these two numbers. Refusal
     # bundle 2 (2026-12-07): the mount and the six C12 accuracy keys became warnings, 7 fewer on both sides. The
-    # wheel_feedforward field (2026-12-07, kff, unmeasured until the hardware day's floor row) adds one
-    assert "precondition:C12:vehicle:wheel_feedforward:unmeasured" in after
-    assert (len(before), len(after)) == (26, 23), (len(before), len(after))
-    assert "precondition:C13:budget:latency_budget:unmeasured" in after  # the budget itself still waits for S5
+    # wheel_feedforward field (2026-12-07, kff, unmeasured until the hardware day's floor row) added one. Hardware-day
+    # review item 1 (user 2026-12-08): wheel_feedforward and the six record items C5 scan_load / scan_coverage, C9,
+    # C10, C12 firmware_build and C14 became warnings, 7 fewer on both sides
+    warned = {(w["file"], w["key"]) for w in rp.operating_warnings(_repo_facts(rp.RECORD_YAML))}
+    assert ("vehicle", "wheel_feedforward") in warned and not any(":wheel_feedforward:" in r for r in after)
+    assert {k for f, k in warned if f == "record"} == set(rp.WARN_ITEMS)
+    assert (len(before), len(after)) == (19, 15), (len(before), len(after))
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -572,7 +589,7 @@ def test_scan_qualification_is_read_from_lidar_yaml(site, change, reason):
     d = yaml.safe_load(p.read_text())
     change(d)
     p.write_text(yaml.safe_dump(d, sort_keys=False))
-    assert reason in rp.operating_preconditions(site.facts())
+    assert reason in judged(site.facts())
 
 
 def test_imu_qualification_is_apart_from_the_refusals(site):
@@ -584,7 +601,7 @@ def test_imu_qualification_is_apart_from_the_refusals(site):
     assert rp.imu_qualified(f2, opened_profile_fits=None) is False
     f2.provenance["watch"] = [(k, {**v, "measured": False}) if k == "imu" else (k, v) for k, v in f2.provenance["watch"]]
     assert rp.imu_qualified(f2, opened_profile_fits=True) is False  # the level reference unmeasured
-    assert not any(r.startswith("precondition:C7") for r in rp.operating_preconditions(f))
+    assert not any(r.startswith("precondition:C7") for r in judged(f))
 
 
 def test_evidence_through_a_link_out_of_the_repository_is_refused(site, tmp_path_factory):
@@ -602,7 +619,7 @@ def test_a_missing_or_null_provenance_is_not_a_pass(site):
     del d["wheel"]["provenance"]
     watch.write_text(yaml.safe_dump(d, sort_keys=False))
     site.write_record(site.full_record())
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert "precondition:C13:watch:current:unmeasured" in out
     assert "precondition:C13:watch:wheel:provenance_missing" in out
 
@@ -621,7 +638,7 @@ def test_an_invalid_lidar_file_is_refused_by_its_own_loader(site):
     d = yaml.safe_load(p.read_text())
     d["timing"]["first_beam_err_s"] = float("nan")
     p.write_text(yaml.safe_dump(d, sort_keys=False))
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert any(r.startswith("precondition:C5:lidar:invalid:") for r in out)
     assert "precondition:C5:lidar:first_beam_err_s" in out
 
@@ -649,7 +666,7 @@ def test_a_changed_pallet_depth_moves_the_corridor_end_and_voids_coverage(site):
     d["pallet"]["depth_m"] = 0.8
     s10.write_text(yaml.safe_dump(d, sort_keys=False))
     site.write_record(rec)
-    assert "precondition:C5:scan_coverage:inserted_offset_m" in rp.operating_preconditions(site.facts())
+    assert "precondition:C5:scan_coverage:inserted_offset_m" in judged(site.facts())
 
 
 def test_malformed_settings_and_exceptions_are_structured_refusals(site):
@@ -657,12 +674,12 @@ def test_malformed_settings_and_exceptions_are_structured_refusals(site):
     d = yaml.safe_load(p.read_text())
     d["timing"] = "broken"
     p.write_text(yaml.safe_dump(d, sort_keys=False))
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert "precondition:C5:lidar:basis" in out
     rec = site.full_record()
     rec["config_exceptions"] = [{"file": ["watch"], "key": "current", "decision_id": "D"}]
     site.write_record(rec)
-    assert "precondition:record:config_exceptions" in rp.operating_preconditions(site.facts())
+    assert "precondition:record:config_exceptions" in judged(site.facts())
 
 
 def test_a_corrupt_urdf_is_a_structured_reason(site, monkeypatch):
@@ -674,7 +691,7 @@ def test_a_corrupt_urdf_is_a_structured_reason(site, monkeypatch):
         raise ET.ParseError("broken")
 
     monkeypatch.setattr(real_run, "mission_geometry", boom)
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert "precondition:C5:scan_coverage:inserted_offset_m" in out  # no corridor end: the coverage cannot pass
 
 
@@ -689,7 +706,7 @@ def test_an_unreadable_chassis_file_is_a_missing_fact_never_compared_away(site, 
         return real(self)
 
     monkeypatch.setattr(P, "read_bytes", fake)
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert "precondition:facts_missing:chassis_urdf" in out
 
 
@@ -753,7 +770,7 @@ def test_the_repositorys_stop_model_is_provisional_and_refused():
                   s10a_path=REAL / "s10a.yaml", layer_path=REAL / "obstacle_layer_real.yaml",
                   budget_path=REAL / "obstacle_layer.yaml", vehicle_path=REAL / "vehicle.yaml",
                   watch_path=REAL / "safety_watch.yaml")
-    out = rp.operating_preconditions(f)
+    out = judged(f)
     assert f"precondition:C13:layer:{LAT}:unmeasured" in out and f"precondition:C13:layer:{DEC}:unmeasured" in out
 
 
@@ -761,11 +778,11 @@ def test_each_stop_model_value_needs_its_own_measurement_or_exception(site):
     """Codex U3e-1 implementation round 1 P2-5: the latency measured or excepted leaves the deceleration's own state."""
     rec = _layer(site, lambda d: (_prov(d, "latency_s").update(measured=False),
                                   _prov(d, "decel_mps2").update(measured=False)))
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert f"precondition:C13:layer:{LAT}:unmeasured" in out and f"precondition:C13:layer:{DEC}:unmeasured" in out
     rec["config_exceptions"] = [{"file": "layer", "key": LAT, "decision_id": "D-9"}]
     site.write_record(rec)
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert f"precondition:C13:layer:{LAT}:unmeasured" not in out and f"precondition:C13:layer:{DEC}:unmeasured" in out
     rec["config_exceptions"].append({"file": "layer", "key": DEC, "decision_id": "D-10"})
     site.write_record(rec)
@@ -777,12 +794,12 @@ def test_a_blank_decision_is_no_exception(site, decision):
     rec = _layer(site, lambda d: _prov(d, "decel_mps2").update(measured=False))
     rec["config_exceptions"] = [{"file": "layer", "key": DEC, "decision_id": decision}]
     site.write_record(rec)
-    assert f"precondition:C13:layer:{DEC}:unmeasured" in rp.operating_preconditions(site.facts())
+    assert f"precondition:C13:layer:{DEC}:unmeasured" in judged(site.facts())
 
 
 def test_a_missing_stop_model_provenance_is_not_a_pass(site):
     _layer(site, lambda d: d["permission"]["stop_model"].pop("decel_mps2"))
-    assert f"precondition:C13:layer:{DEC}:provenance_missing" in rp.operating_preconditions(site.facts())
+    assert f"precondition:C13:layer:{DEC}:provenance_missing" in judged(site.facts())
 
 
 @pytest.mark.parametrize("key, value", [("latency_s", -0.01), ("latency_s", float("nan")), ("latency_s", True),
@@ -801,7 +818,7 @@ def test_the_stop_models_values_are_checked_whatever_their_provenance(site, key,
     if exception:
         rec["config_exceptions"] = [{"file": "layer", "key": k, "decision_id": "D-9"} for k in (LAT, DEC)]
         site.write_record(rec)
-    out = rp.operating_preconditions(site.facts())
+    out = judged(site.facts())
     assert f"precondition:C13:layer:{key}:invalid" in out
     assert not any(":unmeasured" in r for r in out)
 
@@ -817,7 +834,7 @@ def test_the_stop_model_approval_is_bound_to_the_lidar_file(site):
     d = yaml.safe_load(lid.read_text())
     d["timing"]["scan_period_s"] = float(d["timing"]["scan_period_s"]) * 1.5
     lid.write_text(yaml.safe_dump(d, sort_keys=False))
-    assert "precondition:C13:stop_model:lidar_sha256" in rp.operating_preconditions(site.facts())
+    assert "precondition:C13:stop_model:lidar_sha256" in judged(site.facts())
 
 
 @pytest.mark.parametrize("seconds,ok", [(1.0, True), (1, True), (float("nan"), False), (0.0, False), (-1.0, False),
@@ -931,8 +948,9 @@ def test_a_missing_or_null_accuracy_provenance_stays_refused(site):
     veh.write_text(yaml.safe_dump(d, sort_keys=False))
     site.write_record(site.full_record())
     f = site.facts()
-    assert "precondition:C12:vehicle:wheel_radius:unmeasured" in rp.operating_preconditions(f)
-    assert rp.operating_warnings(f) == []
+    assert "precondition:C12:vehicle:wheel_radius:unmeasured" in judged(f)
+    # the vehicle hash moved under the record: its record items are warned (review item 1), no vehicle key is
+    assert [w for w in rp.operating_warnings(f) if w["file"] != "record"] == []
 
 
 def test_the_mount_unmeasured_is_a_warning(site):
@@ -963,8 +981,109 @@ def test_the_start_screen_lines_are_read_before_the_board(site):
     paths = SimpleNamespace(preconditions=pa["record_path"], lidar_config=pa["lidar_path"], imu_config=pa["imu_path"],
                             settings=pa["settings_path"], s10a=pa["s10a_path"], layer=pa["layer_path"],
                             budget=pa["budget_path"], vehicle=pa["vehicle_path"], watch=pa["watch_path"])
+    # the record items' warnings are the assembly's, read with the board (review item 1, Codex r1 P3-1)
     assert rr.precondition_warning_lines(SimpleNamespace(paths=paths)) == [
         "precondition_warning:C12:vehicle:wheel_counts.left", "precondition_warning:C12:vehicle:wheel_radius"]
     paths.vehicle = site.root / "missing.yaml"
     assert rr.precondition_warning_lines(SimpleNamespace(paths=paths)) == []
     assert rr.precondition_warning_lines(SimpleNamespace(paths=None)) == []
+
+
+def test_the_record_items_are_warned_not_refused(site):
+    """Hardware-day review item 1 (user decision 2026-12-08): with every warned record item unset the run is not
+    refused; each is one warning carrying its reasons. The stop-side items stay refusals."""
+    rec = site.full_record()
+    for name in rp.WARN_ITEMS:
+        rec["items"][name] = None
+    site.write_record(rec)
+    f = site.facts()
+    assert rp.operating_preconditions(f) == []
+    warns = rp.operating_warnings(f)
+    assert [w["key"] for w in warns] == list(rp.WARN_ITEMS)
+    assert all(w["file"] == "record" and w["reasons"] == [w["line"]] and w["line"].endswith(":unset")
+               for w in warns)
+    assert {w["precondition"] for w in warns} == {"C5", "C9", "C10", "C12", "C14"}
+    for name in ("s5_safety", "iwdg_evidence", "fault_detection", "port_review", "lift", "stop_model"):
+        rec = site.full_record()
+        rec["items"][name] = None
+        site.write_record(rec)
+        assert f"precondition:{rp.ITEMS[name][0]}:{name}:unset" in rp.operating_preconditions(site.facts()), name
+
+
+def test_c9s_limit_checks_are_warned_under_s10_speed(site):
+    rec = site.full_record()
+    rec["items"]["s10_speed"]["binds"]["tested_speed_mps"] = 0.01
+    site.write_record(rec)
+    f = site.facts()
+    assert not [r for r in rp.operating_preconditions(f) if r.startswith("precondition:C9:")]
+    (w,) = [w for w in rp.operating_warnings(f) if w["key"] == "s10_speed"]
+    assert "precondition:C9:s10_speed:over_tested" in w["reasons"]
+
+
+@pytest.mark.parametrize("fw", ["unset", "bound"])
+def test_the_board_lift_rate_stays_a_refusal_with_or_without_the_build_record(site, fw):
+    """C11's board limit is a refusal whether or not the (warned) firmware_build record names it: without the record
+    the board's own lift_rate_max (board_config.c) is the limit."""
+    rec = site.full_record()
+    if fw == "unset":
+        rec["items"]["firmware_build"] = None
+    site.write_record(rec)
+    f = site.facts()
+    f.settings["lift_rate_mps"] = rp.BOARD_LIFT_RATE_MAX_MPS * 3  # under the fixture record's 0.10, over the board's
+    assert "precondition:C11:lift_rate_over_board" in rp.operating_preconditions(f)
+    f.settings["lift_rate_mps"] = rp.BOARD_LIFT_RATE_MAX_MPS
+    assert "precondition:C11:lift_rate_over_board" not in rp.operating_preconditions(f)
+
+
+def test_the_board_lift_rate_constant_is_the_boards():
+    """BOARD_LIFT_RATE_MAX_MPS is board_config.c's ``c.lift_rate_max``, and the real autonomy ramp is within it
+    (hardware-day review item 3, lead 2026-12-08)."""
+    import re
+
+    board = (rp.REPO / "firmware/boards/weact_h743/src/board_config.c").read_text()
+    limit = float(re.search(r"c\.lift_rate_max\s*=\s*([0-9.]+)f?;", board).group(1))
+    assert rp.BOARD_LIFT_RATE_MAX_MPS == pytest.approx(limit)
+    rate = float(yaml.safe_load((REAL / "autonomy.yaml").read_text())["lift_rate_mps"])
+    assert 0.0 < rate <= limit + 1e-9, (rate, limit)
+
+
+def test_the_c4_speed_cap_stays_a_refusal(site):
+    """C9's over_approved warns (review item 1); a speed over C4's limited approval is still refused."""
+    rec = site.full_record()
+    rec["items"]["port_review"] = {**rec["items"]["port_review"], "status": "approved_limited",
+                                   "decision_id": "lead-x", "binds": {"approved_max_speed_mps": 0.01,
+                                                                       "approved_cases": ["A"]}}
+    site.write_record(rec)
+    f = site.facts()
+    assert "precondition:C4:port_review:over_approved" in rp.operating_preconditions(f)
+    (w,) = [w for w in rp.operating_warnings(f) if w["key"] == "s10_speed"]
+    assert "precondition:C9:s10_speed:over_approved" in w["reasons"]
+
+
+@pytest.mark.parametrize("value,why", [([], "item_shape"), ({"binds": []}, "binds_shape")])
+def test_a_misshapen_warned_item_warns_and_the_rest_is_judged(site, value, why):
+    """Codex item-1 r1 P2-2: a warned item's wrong shape is that item's warning; the record and its refusals stand."""
+    rec = site.full_record()
+    rec["items"]["s10_speed"] = value
+    rec["items"]["fault_detection"] = None
+    site.write_record(rec)
+    f = site.facts()
+    assert rp.operating_preconditions(f) == ["precondition:C3:fault_detection:unset"]
+    (w,) = [w for w in rp.operating_warnings(f) if w["key"] == "s10_speed"]
+    assert w["reasons"] == [f"precondition:C9:s10_speed:{why}"]
+
+
+def test_a_misshapen_refused_item_still_refuses_the_record(site):
+    rec = site.full_record()
+    rec["items"]["fault_detection"] = []
+    site.write_record(rec)
+    assert rp.operating_preconditions(site.facts()) == ["precondition:record:item_shape:fault_detection"]
+
+
+def test_the_files_own_shape_key_is_ignored(site):
+    """Codex item-1 r2 P2: a top-level key named like the loader's own never reaches the warnings."""
+    rec = site.full_record()
+    rec[rp.SHAPE_WARNINGS] = True
+    site.write_record(rec)
+    f = site.facts()
+    assert rp.operating_preconditions(f) == [] and rp.operating_warnings(f) == []

@@ -7,10 +7,15 @@ The caller passes the hashes of the bytes the write replaced and wrote (``config
 
 from __future__ import annotations
 
-from forklift_core.live.real_preconditions import ITEMS
+from forklift_core.live.real_preconditions import ITEMS, WARN_ITEMS
 
 # file kind -> how the S10 binds name its hash
 _BIND_KEYS = {"lidar": ("lidar_sha256",), "vehicle": ("stop_files", "vehicle"), "watch": ("stop_files", "watch")}
+
+
+def _side(name: str) -> str:
+    """Whether the voided item refuses the operating run or only warns (hardware-day review item 1, user 2026-12-08)."""
+    return " (warning: the run goes on)" if name in WARN_ITEMS else " (refused until then)"
 
 
 def _bound_to(binds: dict, kind: str, sha: str) -> bool:
@@ -37,7 +42,7 @@ def invalidated_by(kind: str, *, old_sha: str, new_sha: str, s10: dict, old_cali
     for name, (cond, _binds) in ITEMS.items():
         item = items.get(name)
         if isinstance(item, dict) and item.get("status") is not None and _bound_to(item.get("binds"), kind, old_sha):
-            lines.append(f"{cond} {name}: bound to the old {kind} file -- measure again")
+            lines.append(f"{cond} {name}: bound to the old {kind} file -- measure again{_side(name)}")
     c14 = items.get("jetson_load")
     if kind == "lidar" and isinstance(c14, dict) and c14.get("status") is not None:
         bound = (c14.get("binds") or {}).get("no_return_policy_sha256") if isinstance(c14.get("binds"), dict) else None
@@ -45,14 +50,16 @@ def invalidated_by(kind: str, *, old_sha: str, new_sha: str, s10: dict, old_cali
             lines.append("C14 jetson_load: the no-return policy before or after this write could not be computed -- "
                          "the next start compares it")
         elif old_policy_sha != new_policy_sha and bound == old_policy_sha:
-            lines.append("C14 jetson_load: bound to the old no-return policy (lidar mount) -- measure again")
+            lines.append("C14 jetson_load: bound to the old no-return policy (lidar mount) -- measure again"
+                         + _side("jetson_load"))
     if kind == "lidar":
         lines.append(f"survey maps whose report names lidar.yaml {old_sha[:12]}: check_site refuses them "
                      "(lidar) -- survey again before operating on them")
     if kind == "vehicle" and old_calibration_id != new_calibration_id:
         fb = items.get("firmware_build")
         if isinstance(fb, dict) and (fb.get("binds") or {}).get("firmware_vehicle_calibration_id") == old_calibration_id:
-            lines.append(f"C12 firmware_build: built for calibration id {old_calibration_id} -- rebuild and flash")
+            lines.append(f"C12 firmware_build: built for calibration id {old_calibration_id} -- rebuild and flash"
+                         + _side("firmware_build"))
         lines.append(f"survey maps whose report names vehicle calibration id {old_calibration_id}: check_site "
                      "refuses them (vehicle_calibration) -- survey again")
     if kind == "depth":

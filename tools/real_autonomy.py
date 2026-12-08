@@ -31,6 +31,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[1]
+# hardware-day review item 10 (2026-12-08; docs/plans/2026-12-07-read-frame-speed.md 8.1): this process runs the real
+# control loop, so its BLAS is single-threaded -- set before numpy is first imported (the forklift_core imports below)
+# whether or not the launcher read the service's environment file
+for _blas in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS"):
+    os.environ[_blas] = "1"
 
 from forklift_core.live.real_run import map_occupancy, mission_geometry  # noqa: E402,F401 -- re-exported (tests)
 from forklift_core.live.real_loop import mission_counts  # noqa: E402 -- the end record's F1/validation counts
