@@ -61,13 +61,19 @@
   멈춘 채** 줄자 값을 순서대로 적는다. 서로 다른 높이 **셋 이상**이 있어야 도구가 값을 낸다.
   - bc0f97f8 의 `lift_m` 은 모터축 한 바퀴 안의 각도라, 쓸 수 있는 범위가 센서 약 0.41 바퀴뿐이다. 그래서 R1/L1 이 줄자 높이에
     못 미쳐 멈추거나 승강 범위 결함이 날 수 있다. 그렇게 멈춘 곳은 위 끝이 아니다.
-  - 막히면 콘솔을 내리고
-    `.venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/lift_<시각>.jsonl --seconds 180`(매번 새 파일)
-    을 돌리면서 손으로 올린다.
+  - **막히면(총괄 2026-12-08): 손으로 돌리지 않는다.** 같은 보드에 벤치 이미지(`FW_BUILD=commission FW_MOTOR_OUTPUT=1
+    FW_BENCH=1`, 빌드·굽기는 `2026-11-27-weekend-bench-handoff.md` 5.1·5.3, 굽기는 총괄)를 굽고 벤치 콘솔
+    (`deploy/jetson/console_mode.sh bench`)에서 H 축 `duty` 펄스(`lift_range` 우회)로 포크를 조금씩 올린다. 펄스마다 실행이
+    끝나 0.5 초 넘게 멈춘 뒤 줄자 값을 적는다. 벤치 이미지도 `STATE.lift_count`(L1a 누적)를 보내고, 벤치 콘솔은 실행마다
+    `<runs-root>/<mode>_H_<시각>/run.jsonl` 에 STATE 행을 남긴다. 계산은 그 파일들을 **실행 순서대로** 준다
+    (`lift_ratio.py <run1> <run2> … --rest-s 0.5 --pick … --tape-cm …`). 실행 사이 MCU 를 껐다 켜면 boot 가 바뀌어 마지막
+    boot 만 읽히므로 한 전원 안에서 잰다. 펄스가 빨라 `lift_epoch` 가 바뀌면 고른 구간이 거부되니 듀티를 낮춰 다시 잰다.
+    `duty_sign` 은 이 경로가 더 깨끗하다: 멈춘 포크에 **양의 펄스**를 줬을 때 오르면 +1, 내려가면 −1(눈, 두 번). 측정이 끝나면
+    다음 굽기(L2a 이미지, 1.2)로 운영 이미지에 돌아간다.
   - `duty_sign`(눈): 포크가 멈춘 상태에서 R1 을 짧게(0.5–1 초) 누를 때 포크가 **처음 움직이는 방향**을 본다. bc0f97f8 은 R1
     에서 양의 듀티를 내므로 처음에 오르면 `duty_sign` +1, 내려가면 −1 이다(한 바퀴 안 각도의 부호가 반대면 그 뒤 계속 밀려
     범위 결함이 날 수 있다 — 처음 방향만 본다). 두 번 보고 적는다. 범위 결함이 나면 승강 각이 범위 안으로 돌아왔을 때만
-    CLEAR·재무장이 된다(범위 밖이면 `SENSOR_INVALID` 로 거부). 계속 범위 밖이면 위 수동 기록 경로로 넘어간다.
+    CLEAR·재무장이 된다(범위 밖이면 `SENSOR_INVALID` 로 거부). 계속 범위 밖이면 위 벤치 이미지 경로로 넘어간다.
 - 계산(Jetson): 먼저 `.venv/bin/python tools/hwday/lift_ratio.py <기록>` 로 멈춘 구간 목록(번호·시각·카운트)을 본다. 줄자를 적은
   순서와 맞는 번호를 골라 `.venv/bin/python tools/hwday/lift_ratio.py <기록> --pick 0,1,2,3,4,5 --tape-cm 0,5,10,15,20,24.5`
   를 친다(서로 다른 구간 셋 이상). 통과 기준은 끝이 0 이고 JSON 의 `ok` 가 true, `max_residual_cm` ≤ 0.5 인 것이다.
@@ -80,7 +86,7 @@
   provenance 를 `{source: hwday_lift_premeasure_<날짜>, measured: true, until: none}` 로 쓴다. `travel_m` 은 [−0.01, 0.25] 를 두되,
   0.25 m 까지 기구가 걸림 없이 오른 것을 **눈으로** 봤으면 `measured: true` 로 쓴다. 기구 위 끝이 그 아래면 그 높이 − 0.005 m
   로 쓴다. R1/L1 이 멈춘 높이는 기구 끝이 아니므로 `travel_m` 에 쓰지 않는다.
-  `duty_sign` 은 눈으로 본 값이 두 번 같고 도구 값이 그와 같거나 `null` 일 때 쓴다. 눈으로 못 봤거나(손으로만 함) 도구와
+  `duty_sign` 은 눈으로 본 값이 두 번 같고 도구 값이 그와 같거나 `null` 일 때 쓴다. 눈으로 못 봤거나 도구와
   다르면 `measured: false` 로 남고, 그러면 L2a 는 켜지지 않는다.
 - 그 뒤: 최종 굽기(1.2)가 이 값을 굽는다. L2a 가 켜진 이미지에서는 1.4 의 `lift_m` 이 다회전 높이다. 원점은 MCU 전원을 넣을 때의
   포크 높이이므로 **포크를 바닥까지 내린 뒤 MCU 전원을 넣는다**. 리셋(IWDG·소프트웨어) 뒤나 카운트 상실 뒤에는 그 부팅 동안

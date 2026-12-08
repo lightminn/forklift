@@ -232,3 +232,14 @@ def test_listing_without_picks_prints_the_rests(tmp_path, capsys):
     tool.main([str(write(tmp_path, track(PLAN)))])
     text = capsys.readouterr().out
     assert text.count("\n") >= len(PLAN) and "count" in text
+
+
+def test_several_bench_run_records_read_in_order(tmp_path):
+    """The bench console writes a run.jsonl per pulse run (lead 2026-12-08): read in order as one boot's record."""
+    rows = track(PLAN)
+    cut = [0] + [k for k in range(1, len(rows)) if rows[k]["duty_e4"][H] != 0 and rows[k - 1]["duty_e4"][H] == 0]
+    cut.append(len(rows))
+    files = [str(write(tmp_path, rows[a:b], f"run{i}.jsonl")) for i, (a, b) in enumerate(zip(cut, cut[1:]))]
+    assert len(files) == len(PLAN)
+    out = tool.main([*files, "--pick", "0,1,2,3,4,5", "--tape-cm", "0,5,10,15,20,24.5", "--json"])
+    assert out["ok"] is True and out["turns_per_m"] == pytest.approx(300.0, rel=1e-4)
