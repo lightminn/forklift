@@ -364,6 +364,7 @@ typedef struct drive {
     bench_kth kth[2];
     uint8_t kth_bits[2];
     bool kth_zs_wait[2];
+    uint32_t kth_zr_seen[2]; /* the absolute axis's zero_rejects already turned into a zero-suspect wait */
     uint64_t bench_last_us; /* the previous tick's time: the driven-time increments */
     /* the run */
     uint32_t run_losses0; /* the axis's loss count at the ARM */
