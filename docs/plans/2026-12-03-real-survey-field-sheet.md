@@ -132,7 +132,7 @@ nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layo
 cd ~/forklift && .venv/bin/python tools/real_survey_register.py "$SLAM_BUNDLE_ROOT/<이름>_s<n>" --build <k> --site-layout <현장 배치> --registry "$SLAM_BUNDLE_ROOT/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml; echo "exit $?"
 ```
 
-`exit 0` 과 마지막 줄 `"ok": true` 면 등록이 끝났고 운영 지도가 이것으로 바뀐다(`current_site.json`). `warnings` 는 등록 행에 남는다(등록 자신의 `check_plan_failed` 는 결과 줄과 일지에만 남는다). `exit 6` 은 거부다. `reason`·`fix`·`hint` 를 보고 아래 표대로 한다. `exit 7` 은 같은 줄을 한 번 더 돌린다.
+`exit 0` 과 마지막 줄 `"ok": true` 면 등록이 끝났고 운영 지도가 이것으로 바뀐다(`current_site.json`). 운영 실행으로 넘어가는 줄과 거부로 남는 선행 조건을 채우는 순서는 [하드웨어 날 현장 줄](2026-12-08-real-hwday-operating-lines.md)에 있다. `warnings` 는 등록 행에 남는다(등록 자신의 `check_plan_failed` 는 결과 줄과 일지에만 남는다). `exit 6` 은 거부다. `reason`·`fix`·`hint` 를 보고 아래 표대로 한다. `exit 7` 은 같은 줄을 한 번 더 돌린다.
 
 ## 결과를 보고 할 일
 
