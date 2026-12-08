@@ -54,7 +54,8 @@ and the answer is recorded in section 6.
   - At the tick end, before ADC1 starts, `adc_bat_finish()` waits for a running battery conversion for at most
     100 µs, then aborts it with `ADSTP` (ES0392 2.9.7: overlapping conversions on rev Y/W can lose accuracy). ADC1
     starts only once ADC2 is confirmed idle. If `ADSTART` does not clear even after the abort, the battery is switched
-    off for good (value 0) and that tick's ADC1 start is skipped: one stale current sample, then ADC1 runs alone.
+    off for good (value 0), and ADC1 is not started. `ADSTART` is read on every tick, with the battery on or off, so
+    ADC1 resumes only on a tick that sees ADC2 idle. A stuck ADC2 leaves the currents stale, which the core judges.
   - `adc_bat_take()` reads `DR` at the next tick head if `EOC` is set.
   - Sample time is 810.5 cycles: the divider's source impedance is unknown, so a long sample is the safe side. One
     conversion takes about 26 µs at 32 MHz, or 52 µs on rev V's 16 MHz.
@@ -154,5 +155,7 @@ and the answer is recorded in section 6.
       the loader. Every content fault is now one `ValueError`.
     - A huge `divider_ratio` passes the finite check and makes the volts `inf`, which drops the whole console
       message. A conversion that is not finite now shows no volts.
+  - r3 (8de08572c): no P1, one P2, taken. After switching the battery off, the next tick skipped the `ADSTART` check
+    and started ADC1. `ADSTART` is now read on every tick, as in section 2.
   - P3, not taken: `link_tool` does not round-trip the battery tail. The C and Python sides are each pinned to vector
     `state_0107`.

@@ -176,12 +176,15 @@ void adc_bat_start(void)
    ADC1 starts at most that late, once every ADC_BAT_PERIOD_TICKS ticks. Past the bound it is aborted with ADSTP (set
    only while ADSTART is set, RM0433 25.4.17) and the reading is lost. True when ADC2 is idle and ADC1 may start.
    Should ADSTART not clear even then, the battery is switched off for good (its value goes back to 0, none) and false
-   is returned: this tick's ADC1 start is skipped, one stale current sample, and from the next tick ADC1 runs alone
-   (Codex r2 P2). */
+   is returned: ADC1 is not started. ADSTART is read on every tick, with the battery on or off, so ADC1 resumes only on
+   a tick that sees ADC2 idle (Codex r2-r3 P2); a stuck ADC2 leaves the currents stale, which the core judges. */
 bool adc_bat_finish(void)
 {
-    if (!g_bat_on || !(ADC2->CR & ADC_CR_ADSTART)) {
-        return true;
+    if (!(ADC2->CR & ADC_CR_ADSTART)) {
+        return true; /* the ADC12 clock is on from adc_init; an ADC2 never enabled reads 0 here */
+    }
+    if (!g_bat_on) {
+        return false; /* already switched off and still not idle: no more waiting, ADC1 stays off */
     }
     uint32_t t0 = timebase_now_us();
     while ((ADC2->CR & ADC_CR_ADSTART) && (uint32_t)(timebase_now_us() - t0) < ADC_BAT_FINISH_US) {
