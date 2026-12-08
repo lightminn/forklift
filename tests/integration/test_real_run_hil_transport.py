@@ -299,8 +299,19 @@ def judge_full(rows, code, state, opened_seen, answered) -> None:
         assert any(q["speed_mps"] != 0.0 for q in by_stage.get(leg, [])), (leg, sorted(by_stage))
     for st in STANDING:
         assert all(q["speed_mps"] == 0.0 for q in by_stage.get(st, [])), st
-    lifts = {st: {round(q["lift_m"], 3) for q in by_stage.get(st, [])} for st in ("lift", "lower")}
-    assert len(lifts["lift"]) >= 1 and len(lifts["lower"]) >= 1 and lifts["lift"] != lifts["lower"], lifts
+    # the lift stage raised and the lower stage lowered, on what was written (the host ramps 1 mm a tick both ways at
+    # lift_rate_mps 0.02, so both legs pass every millimetre between 0 and 0.20 m: comparing their sets of values
+    # failed or passed by the tick each stage ended on, on main too -- hardware-day item 6 firmware PR, ws1 job 26206)
+    up = [q["lift_m"] for q in by_stage.get("lift", [])]
+    down = [q["lift_m"] for q in by_stage.get("lower", [])]
+    assert up and down, (len(up), len(down))
+    assert all(b >= a - 5e-4 for a, b in zip(up, up[1:])) and up[-1] - up[0] >= 0.15, (up[:3], up[-3:])
+    low = min(range(len(down)), key=down.__getitem__)
+    # down to its lowest, then at most the stage end's hold at the measured lift (core: the target set to the
+    # measurement once), within 20 mm of it
+    assert all(b <= a + 5e-4 for a, b in zip(down[:low], down[1:low + 1])) and down[0] - down[low] >= 0.15, \
+        (down[:3], down[low - 2:low + 3])
+    assert all(x <= down[low] + 0.02 for x in down[low:]), down[low:low + 5]
     # the closing's DISARM answered (complete() read closing == confirmed); the withdrawn close asked once
     assert end["closing_disarms"], end
     assert len([e for e in events(rows, "recovery_record") if e.get("event") == "close_asked"
