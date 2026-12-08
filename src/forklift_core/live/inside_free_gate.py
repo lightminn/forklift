@@ -3,13 +3,14 @@
 A cell wholly inside the truck's outline becomes FREE on the beams alone only for a scan whose whole beam span lies in
 one segment of an approved travel phase (``observe``, ``approach``, ``transport``, ``return_home``; no phase or cargo
 change, no pending job) and whose lift's possible physical height over that span lies inside the range row 4b checked
-for that cargo state. The height is the trusted multi-turn count's ``(count - origin) / counts_per_m`` (never the
-single-turn ``lift_m``, which a CRC-passing 0x0000 can move while the count keeps its trusted sample), only with
-``COUNT_VALID`` set, ``TENTATIVE`` clear and the sample age not saturated. Each sample's acquisition interval is
-``[rx - delay bound - age, rx]`` (the age counts from the read start, so the right end is ``rx`` itself); between two
-samples the height may move by the measured two-way axis speed bound, and every reading carries the reading error. The
-approval is bound to the calibration id, boot, count origin, epoch and LiDAR settings it was checked under. Anything
-missing or different -> ``off:<reason>``: the scan's inside cells stay as before (the existing obstacle handling).
+for that cargo state. The height is the trusted multi-turn count's ``(count - origin) / counts_per_m`` (modular and
+signed by ``count_sign``: ``count_height_m``; never the single-turn ``lift_m``, which a CRC-passing 0x0000 can move
+while the count keeps its trusted sample), only with ``COUNT_VALID`` set, ``TENTATIVE`` clear and the sample age not
+saturated. Each sample's acquisition interval is ``[rx - delay bound - age, rx]`` (the age counts from the read start,
+so the right end is ``rx`` itself); between two samples the height may move by the measured two-way axis speed bound,
+and every reading carries the reading error. The approval is bound to the calibration id, boot, count origin, epoch and
+LiDAR settings it was checked under. Anything missing or different -> ``off:<reason>``: the scan's inside cells stay as
+before (the existing obstacle handling).
 """
 
 from __future__ import annotations
@@ -106,6 +107,16 @@ def sample_window(samples, start: float, end: float, max_gap_s: float):
     return window, None
 
 
+def count_height_m(count: int, origin: int, counts_per_m: float) -> float:
+    """The fork height of a STATE lift count: the 32-bit modular difference from the origin (the board's
+    ``kth_turns_diff``; the count wraps) over ``counts_per_m``, which carries ``count_sign`` (``LiftConfig
+    .height_counts_per_m``, lift L2a-1 plan 2.8)."""
+    d = (int(count) - int(origin)) & 0xFFFFFFFF
+    if d >= 0x80000000:
+        d -= 0x100000000
+    return d / float(counts_per_m)
+
+
 def height_bands(window, counts_per_m: float, reading_error_m: float, speed_bound_mps: float) -> list:
     """``[(height, band)]`` per STATE of a ``sample_window``: the count-based height and how far the physical height
     may lie from it -- the reading error plus the speed bound over the reading's acquisition to the next STATE's
@@ -115,7 +126,7 @@ def height_bands(window, counts_per_m: float, reading_error_m: float, speed_boun
     out = []
     for i, s in enumerate(window):
         band = e if i == len(window) - 1 else e + v * (window[i + 1].interval()[1] - s.interval()[0])
-        out.append(((s.count - s.origin) / float(counts_per_m), band))
+        out.append((count_height_m(s.count, s.origin, counts_per_m), band))
     return out
 
 

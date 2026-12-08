@@ -50,6 +50,7 @@ from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
+from forklift_core.live.teleop_lift import teleop_lift_ends  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
@@ -352,7 +353,8 @@ class Bridge:
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
                                     if safety_watch else None,
                                     **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
-                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle)}
+                                        "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle),
+                                        "lift_ends": teleop_lift_ends(self.vehicle.lift)}
                                        if self.degrade else {}))
         self._fresh.target = self.core
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)

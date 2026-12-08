@@ -2013,7 +2013,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     lift_ = getattr(vehicle, "lift", None)
     inside_gate = inside_free_for_run(
         lc, sources.client, lidar_sha256=prep.hashes.get("lidar"),
-        counts_per_m=(float(lift_.counts_per_m) if lift_ is not None and lift_.measured("turns_per_m") else None),
+        counts_per_m=(lift_.height_counts_per_m() if lift_ is not None else None),
         replay=prep.replay is not None, keep_file=bool(getattr(prep.paths, "layer_file_inside_free", False)))
     _emit(events, {"t": "inside_free_config", "grid": bool(grid_cfg.inside_free_observed),
                    "per_scan_gate": inside_gate is not None,

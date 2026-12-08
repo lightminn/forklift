@@ -148,6 +148,9 @@ class Facts:
     no_return_policy_sha256: str | None = None
     # the kernels the operating run computes with (kernels.run_mode; real_run's own prep.kernels when it judges)
     kernel_mode: str | None = None
+    # lift L2a-1: the config's lift is the measured multi-turn one (real_lift.lift_multiturn; None: unreadable). Its
+    # lift_m is metres from the power-on count on those values, so C11 is bound to the calibration they hash into
+    lift_multiturn: bool | None = False
 
 
 def _run_kernels() -> str | None:
@@ -299,6 +302,7 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
 
     # parsed from the very bytes hashed above (U3e-2 Codex round 3 P2-1: a re-read could judge a middle version)
     from forklift_core.live.real_autonomy import s10a_from_mapping
+    from forklift_core.plant.real_lift import lift_multiturn
     from forklift_core.plant.real_vehicle import real_vehicle_from_mapping
     from forklift_core.sensors.lidar_cfg import lidar_config_from
 
@@ -315,9 +319,12 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
         chassis_raw = params.read_bytes()
         hashes["chassis_params"] = hashlib.sha256(chassis_raw).hexdigest()
         chassis = yaml.safe_load(chassis_raw.decode("utf-8"))
-        calib = real_vehicle_from_mapping(parsed["vehicle"], chassis).calibration_id
+        vehicle = real_vehicle_from_mapping(parsed["vehicle"], chassis)
+        calib = vehicle.calibration_id
+        lift_mt = lift_multiturn(vehicle.lift)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
         calib = None  # params None (no chassis named) lands here too
+        lift_mt = None  # unknown: C11 then needs the calibration bind as a multi-turn config would
     try:
         lidar_config_from(parsed["lidar"])
         lidar_error = None
@@ -356,6 +363,7 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
                  imu=parsed["imu"] if isinstance(parsed["imu"], dict) else {},
                  settings=parsed["settings"] if isinstance(parsed["settings"], dict) else {}, s10a=s10a,
                  stop_files=stop, provenance=prov, vehicle_calibration_id=calib, inserted_offset_m=inserted,
+                 lift_multiturn=lift_mt,
                  file_hashes=hashes, changed=changed, board=dict(board or {}),
                  layer_permission=dict((layer.get("permission") or {}) if isinstance(layer.get("permission"), dict)
                                        else {}),
@@ -452,7 +460,7 @@ def _bind_bad(f: Facts, k: str, v) -> bool:
         return not v or v != f.s10a.map_id
     if k == "inserted_offset_m":
         return f.inserted_offset_m is None or not _num_eq(v, f.inserted_offset_m, 0.001)
-    if k == "firmware_vehicle_calibration_id":
+    if k in ("firmware_vehicle_calibration_id", "vehicle_calibration_id"):
         return not v or v != f.vehicle_calibration_id
     if k == "readback_sha256":
         return not _is_hex(v, 64)
@@ -515,6 +523,8 @@ def _item_reasons(f: Facts, name: str) -> list:
         return [f"{tag}:evidence"]
     if not item.get("date"):
         return [f"{tag}:date"]
+    if name == "lift" and f.lift_multiturn is not False:
+        need = (*need, "vehicle_calibration_id")  # lift L2a-1 (plan 2.8, Codex L2a r1 P1-4)
     binds = item.get("binds") or {}
     missing = [k for k in need if k not in binds]
     if missing:

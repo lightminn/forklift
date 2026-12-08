@@ -67,6 +67,7 @@ def test_header_carries_the_lift_section_and_its_flags():
     assert define(text, "FW_LIFT_HOME_PROFILE_COUNT") == "0u"
     assert define(text, "FW_LIFT_PHASE_CHECK") == "0"
     assert "FW_LIFT_FLOOR_PHASE " not in text
+    assert define(text, "FW_LIFT_MULTITURN") == "0"  # lift L2a-1: today builds bc0f97f8's single-turn lift
     assert define(text, "FW_LIFT_MEASURED") == "0"
     assert define(text, "FW_LIFT_OPERATING") == "0"
 
@@ -241,3 +242,33 @@ def test_the_board_and_the_hil_model_take_the_feedforward_from_the_header():
         src = (REPO / rel).read_text()
         assert ".kff = FW_WHEEL_KFF_DUTY_PER_RAD_S," in src, rel
         assert "FW_MAX_WHEEL_RAD_S * 1.25f)" not in src.split(".kff")[1][:60], rel
+
+
+@pytest.mark.parametrize("unmeasured", [None, "turns_per_m", "count_sign", "duty_sign", "travel_m"])
+def test_the_multiturn_flag_needs_its_four_items_measured(tmp_path, unmeasured):
+    # lift L2a-1 (lead decision 2026-12-08): FW_LIFT_MULTITURN is 1 only with all four measured; the board CMake
+    # reads the same rule through --print-lift-multiturn
+    from forklift_core.plant.real_lift import MULTITURN_ITEMS, provisional_section
+
+    sec = provisional_section()
+    for k in MULTITURN_ITEMS:
+        if k != unmeasured:
+            sec[k]["provenance"] = {"source": "rec", "measured": True, "until": "done"}
+    want = "1" if unmeasured is None else "0"
+    text = gen.render_header(real_vehicle_from_mapping(mapping(lift=sec), CHASSIS), tmp_path)
+    assert define(text, "FW_LIFT_MULTITURN") == want
+    import yaml
+
+    cfg = tmp_path / "vehicle.yaml"
+    cfg.write_text(yaml.safe_dump({**mapping(lift=sec)}, sort_keys=False))
+    out = subprocess.run([sys.executable, str(REPO / "tools/real_vehicle_header.py"), "--config", str(cfg),
+                          "--print-lift-multiturn"], capture_output=True, text=True, check=True,
+                         env={"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin"})
+    assert out.stdout.strip() == want
+
+
+def test_the_shipped_yaml_prints_single_turn():
+    out = subprocess.run([sys.executable, str(REPO / "tools/real_vehicle_header.py"), "--config", str(VEHICLE_YAML),
+                          "--print-lift-multiturn"], capture_output=True, text=True, check=True,
+                         env={"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin"})
+    assert out.stdout.strip() == "0"

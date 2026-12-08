@@ -44,6 +44,22 @@ H_CHANNEL = 3  # duty_e4: 0 L, 1 R, 2 M, 3 H
 KEEP, JOG, HOLD = "keep", "jog", "hold"
 
 
+def teleop_lift_ends(lift_cfg) -> tuple[float, float]:
+    """The jog ends for the board this vehicle.yaml ``lift`` section builds (lift L2a-1, plan 2.8): a multi-turn
+    board (``real_lift.lift_multiturn``) clips its lift target to the measured ``travel_m``, so the ends sit
+    :data:`LIFT_END_MARGIN_M` inside it (the low end never below the lowered height 0); any other board keeps
+    bc0f97f8's single-turn range and today's ends."""
+    from forklift_core.plant.real_lift import lift_multiturn
+
+    if not lift_multiturn(lift_cfg):
+        return LIFT_JOG_LO_M, LIFT_JOG_HI_M
+    lo_m, hi_m = (float(v) for v in lift_cfg.value("travel_m"))
+    lo, hi = max(LIFT_JOG_LO_M, lo_m + LIFT_END_MARGIN_M), hi_m - LIFT_END_MARGIN_M
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+        raise ValueError(f"lift.travel_m {lo_m, hi_m} leaves no teleop jog range")
+    return lo, hi
+
+
 def _seq_before(a: int, b: int) -> bool:
     """16-bit sequence ``a`` is before ``b``."""
     return ((int(a) - int(b)) & 0xFFFF) >= 0x8000

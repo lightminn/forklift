@@ -124,7 +124,8 @@
     evidence: docs/validation/<날짜>-real-c11-lift.md
     date: 2026-12-..
     binds: {board_serial: "<USB 일련번호>", lift_target_m: 0.20, lift_rate_mps: <autonomy.yaml 값>,
-            test_pallet: "<S10-A pallet.id>", lift_mechanism: "<기구>", pallet_mass_kg: <kg>}
+            test_pallet: "<S10-A pallet.id>", lift_mechanism: "<기구>", pallet_mass_kg: <kg>,
+            vehicle_calibration_id: "<다회전 승강일 때만: firmware_build 의 firmware_vehicle_calibration_id 와 같은 값>"}
     origin: {state_lift_m_at_floor: <|값| ≤ 0.005>, tape_cm_at_target: <cm>, state_lift_m_at_target: <m>}
     hold:
       - {raised_cm: <목표>, sag_cm_after_60s: <cm>}

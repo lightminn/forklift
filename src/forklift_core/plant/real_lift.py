@@ -137,6 +137,14 @@ class LiftConfig:
     def counts_per_m(self) -> float:
         return KTH_COUNTS * self.value("turns_per_m")
 
+    def height_counts_per_m(self) -> float | None:
+        """Lift L2a-1 (plan 2.8): STATE counts per metre of fork rise, signed by ``count_sign`` -- what the 4b and
+        inside-FREE gates divide a modular count difference by (``inside_free_gate.count_height_m``); None while
+        ``turns_per_m`` is unmeasured (the gates then refuse, as before)."""
+        if not self.measured("turns_per_m"):
+            return None
+        return float(self.counts_per_m) * (1.0 if int(self.value("count_sign")) >= 0 else -1.0)
+
     @property
     def fingerprint(self) -> str:
         """lift_fingerprint (plan 2.7): the normalised section without operating_exception, full SHA-256."""

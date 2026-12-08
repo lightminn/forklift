@@ -27,7 +27,7 @@ from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
 from forklift_core.safety.teleop_drive import REVERSE_HOLD_S, TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
 
-from forklift_core.live.teleop_lift import LIFT_AFTER_WHEELS_S, LiftStep, TeleopLiftJog
+from forklift_core.live.teleop_lift import LIFT_AFTER_WHEELS_S, LIFT_JOG_HI_M, LIFT_JOG_LO_M, LiftStep, TeleopLiftJog
 from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
@@ -660,7 +660,8 @@ class TeleopBridge:
     def __init__(self, *, link, host, port, kinematics, params: EncoderSpeedParams, limit_mps: float, floor_permit,
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
-                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0) -> None:
+                 kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
+                 lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M)) -> None:
         self.link, self.arbiter = link, link.a
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
@@ -736,7 +737,7 @@ class TeleopBridge:
         self.mt = MtTracker(parts.config) if self.degrade else None
         self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False, "lidar": False}
         # hardware-day review item 6: R1/L1 lift on the real truck, DEGRADE sessions only (teleop_lift.py)
-        self.lift_jog = TeleopLiftJog() if self.degrade else None
+        self.lift_jog = TeleopLiftJog(*lift_ends) if self.degrade else None
         self._lift_why: str | None = "not_armed"  # this cycle's reason no press may jog (None: a press may)
         self._lift_step: LiftStep | None = None
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
