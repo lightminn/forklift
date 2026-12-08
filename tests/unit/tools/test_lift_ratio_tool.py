@@ -140,6 +140,38 @@ def test_one_powered_rise_or_disagreeing_rises_leave_the_sign_open(tmp_path):
     assert out["ok"] is True and out["duty_sign"] is None
 
 
+def test_a_rise_started_inside_a_rest_then_braked_keeps_its_sign(tmp_path):
+    """Codex lift-ratio r2 P1: the raising duty starts while the count is still inside the rest's span, the release
+    brakes with the other sign while the forks coast up -- the braking run starts moving and never counts."""
+    rows = []
+    cnt, i = 1000, 0
+    for _ in range(5):
+        for _ in range(120):  # still
+            rows.append(row(i, cnt)); i += 1
+        for k in range(60):  # +2.5 %: first 10 rows creep inside the span, then rise
+            cnt += 2 if k < 10 else 400
+            rows.append(row(i, cnt, duty_h=250)); i += 1
+        for _ in range(8):  # -4 % braking while still rising
+            cnt += 150
+            rows.append(row(i, cnt, duty_h=-400)); i += 1
+    for _ in range(120):
+        rows.append(row(i, cnt)); i += 1
+    rec = write(tmp_path, rows)
+    rests = tool.find_rests(tool.load_states(rec))
+    assert len(rests) == 6
+    out = tool.main([str(rec), "--pick", "0,2,5", "--tape-cm", "0,4.0,10", "--json"])
+    assert out["ok"] is True and out["duty_sign"] == 1 and out["powered_rises"] == 5
+
+
+def test_one_continuous_application_counts_once(tmp_path):
+    """Codex lift-ratio r2 P2-1: one raising duty held through a pause is one rise, not two."""
+    rows = track([(0.0, 2.0), (0.05, 1.5), (0.10, 1.5)])
+    for r in rows[200:]:
+        r["duty_e4"] = [0, 0, 0, 2000]  # held on through the middle rest
+    out = tool.main([str(write(tmp_path, rows)), "--pick", "0,1,2", "--tape-cm", "0,5,10", "--json"])
+    assert out["powered_rises"] == 1 and out["duty_sign"] is None
+
+
 def test_a_dropped_row_and_a_wobble_keep_a_rest_but_a_clock_gap_splits_it(tmp_path):
     rows = track([(0.0, 1.2)])
     del rows[60]  # one STATE lost on the link

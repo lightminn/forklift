@@ -13,9 +13,10 @@ second at each, with a record running -- the teleop console records every sessio
 prints ``turns_per_m`` (|counts a metre| / 4096) and ``count_sign`` (+1 when the count rises as the forks rise),
 fitted over at least three different rests, and ``duty_sign`` (the sign of the board's applied H duty that raises the
 forks; STATE ``duty_e4`` is the applied duty, after the board's sign). ``duty_sign`` comes only from powered rises: a
-run of rows that leaves a rest with one constant non-zero H duty sign and ends at least ``RISE_MIN_M`` higher than the
-rest. A single row's sign says nothing (the PI brakes while the forks still coast up, Codex lift-ratio r1 P1). At
-least two such rises must agree and none may disagree, otherwise ``null``; moved by hand, none.
+run of rows with one constant non-zero H duty sign, judged once, that starts from forks still for ``STILL_BEFORE_S``
+and adds at least ``RISE_MIN_M`` of rise while that sign is applied. A single row's sign says nothing (the PI brakes
+while the forks still coast up, Codex lift-ratio r1-r2 P1). At least two such rises in the picks' epoch must agree
+and none may disagree, otherwise ``null``; moved by hand, none.
 Only the record's last boot is read, line by line. A rest is at least ``--rest-s`` of STATEs joined by the MCU clock
 (at most ``JOIN_MAX_US`` apart, a dropped row or two allowed), one ``lift_epoch``, a trusted count and no tentative
 0x0000, whose count spans at most ``--rest-span`` counts. The picks must share one ``lift_epoch``: an epoch change is a
@@ -40,6 +41,7 @@ JOIN_MAX_US = 60_000  # rows further apart on the MCU clock never join (a 16-bit
 PICKS_MIN = 3  # two points always fit: no check of the tape against the counts (Codex lift-ratio r1 P2-3)
 RISE_MIN_M = 0.003  # a powered rise ends at least this far above its rest
 RISES_MIN = 2
+STILL_BEFORE_S = 0.3  # a powered rise starts from forks this long still
 
 
 @dataclass(frozen=True)
@@ -131,22 +133,39 @@ def find_rests(states: list[St], rest_s: float = REST_S, span: int = REST_SPAN) 
     return rests
 
 
-def _duty_sign(states: list[St], rests: list[Rest], counts_per_m: float, count_sign: int):
-    """Powered rises: from the end of each rest, the joined rows whose applied H duty keeps one non-zero sign; a run
-    that ends RISE_MIN_M or more above the rest says that sign raises the forks. Falls say nothing (gravity lowers
-    the forks against a weak raising duty)."""
+def _still_before(states: list[St], k: int) -> bool:
+    """Row k ends at least STILL_BEFORE_S of joined rows whose count spans at most REST_SPAN: the forks were still."""
+    lo = hi = states[k].count
+    j = k
+    while j > 0 and _joined(states[j - 1], states[j]):
+        j -= 1
+        lo, hi = min(lo, states[j].count), max(hi, states[j].count)
+        if hi - lo > REST_SPAN:
+            return False
+        if states[k].t_us - states[j].t_us >= STILL_BEFORE_S * 1e6:
+            return True
+    return False
+
+
+def _duty_sign(states: list[St], epoch: int, counts_per_m: float, count_sign: int):
+    """Powered rises: each run of joined rows with one non-zero H duty sign is judged once. It counts only when the
+    forks were still just before it (a braking run while they coast says nothing, Codex lift-ratio r2 P1) and only by
+    the travel added while that sign was applied, from the row before the run to its last row."""
     signs = []
-    for r in rests:
-        i = r.last + 1
-        if i >= len(states) or states[i].duty_h == 0 or not _joined(states[r.last], states[i]):
+    i, n = 1, len(states)
+    while i < n:
+        s = states[i]
+        if s.duty_h == 0 or s.epoch != epoch or not _joined(states[i - 1], s) or states[i - 1].duty_h * s.duty_h > 0:
+            i += 1
             continue
-        sgn = 1 if states[i].duty_h > 0 else -1
+        sgn = 1 if s.duty_h > 0 else -1
         j = i
-        while j + 1 < len(states) and _joined(states[j], states[j + 1]) and states[j + 1].duty_h * sgn > 0:
+        while j + 1 < n and _joined(states[j], states[j + 1]) and states[j + 1].duty_h * sgn > 0:
             j += 1
-        rise_m = count_sign * (states[j].count - r.count) / counts_per_m
-        if rise_m >= RISE_MIN_M:
+        rise_m = count_sign * (states[j].count - states[i - 1].count) / counts_per_m
+        if rise_m >= RISE_MIN_M and _still_before(states, i - 1):
             signs.append(sgn)
+        i = j + 1
     if len(signs) >= RISES_MIN and len(set(signs)) == 1:
         return signs[0], len(signs)
     return None, len(signs)
@@ -177,7 +196,7 @@ def judge(states, rests, picks, tapes_cm) -> dict:
     icpt = my - slope * mx
     resid_cm = [(y - (icpt + slope * x)) / abs(slope) * 100.0 for x, y in zip(xs, ys)]
     count_sign = 1 if slope > 0 else -1
-    duty_sign, rises = _duty_sign(states, [r for r in rests if r.epoch == chosen[0].epoch], abs(slope), count_sign)
+    duty_sign, rises = _duty_sign(states, chosen[0].epoch, abs(slope), count_sign)
     warnings = []
     return {"ok": True, "turns_per_m": abs(slope) / COUNTS_PER_TURN, "count_sign": count_sign,
             "duty_sign": duty_sign, "powered_rises": rises, "counts_per_m": abs(slope),

@@ -65,11 +65,14 @@
     `.venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/lift_<시각>.jsonl --seconds 180`(매번 새 파일)
     을 돌리면서 손으로 올린다.
   - `duty_sign`: 포크가 멈춘 상태에서 R1 을 짧게(0.5–1 초) 눌러 3 mm 넘게 오르는 것을 **두 번 이상** 남긴다. R1 로 포크가
-    내려가면 L1 로 같은 것을 한다. 범위 결함이 나면 CLEAR 하고 이어 간다. 손으로만 했으면 `duty_sign` 은 나오지 않는다.
+    내려가면 L1 로 같은 것을 한다. 누르기 전 포크가 0.3 초 넘게 멈춰 있어야 센다. 범위 결함이 나면 승강 각이 범위 안으로
+    돌아왔을 때만 CLEAR·재무장이 된다(범위 밖이면 `SENSOR_INVALID` 로 거부). 계속 범위 밖이면 위 수동 기록 경로로 넘어간다.
+    손으로만 했으면 `duty_sign` 은 나오지 않는다.
 - 계산(Jetson): 먼저 `.venv/bin/python tools/hwday/lift_ratio.py <기록>` 로 멈춘 구간 목록(번호·시각·카운트)을 본다. 줄자를 적은
   순서와 맞는 번호를 골라 `.venv/bin/python tools/hwday/lift_ratio.py <기록> --pick 0,1,2,3,4,5 --tape-cm 0,5,10,15,20,24.5`
   를 친다(서로 다른 구간 셋 이상). 통과 기준은 끝이 0 이고 JSON 의 `ok` 가 true, `max_residual_cm` ≤ 0.5 인 것이다.
-  `duty_sign` 은 멈춘 구간에서 한 부호의 듀티로 3 mm 넘게 오른 것이 둘 이상이고 서로 같을 때만 나온다(`powered_rises`). 고른 구간 사이에 카운트 상실(`lift_epoch`
+  `duty_sign` 은 멈춘 포크에서 한 부호의 듀티가 걸린 동안 3 mm 넘게 오른 것이 둘 이상이고 모두 같을 때만 나온다
+  (`powered_rises`, 같은 기록·같은 `lift_epoch`). 반대 부호로 오른 것이 하나라도 섞이면 `null` 이다. 고른 구간 사이에 카운트 상실(`lift_epoch`
   변화)이 있으면 도구가 `lift_epoch_changed` 로 거부한다. 그때는 다시 잰다. 출력의 `turns_per_m`·`count_sign`·`duty_sign`
   을 총괄에 보낸다.
 - 기입: 에이전트가 PR 로 `vehicle.yaml` `lift` 를 고친다. `turns_per_m`(소수 넷째 자리)·`count_sign`·`duty_sign` 의 값과
