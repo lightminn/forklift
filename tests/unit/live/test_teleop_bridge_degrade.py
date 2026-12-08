@@ -1547,3 +1547,40 @@ def test_r1_and_l1_never_jog_outside_degrade_or_before_a_release():
     plain.run(40, teleop=lifting(1, released=False))
     assert abs(plain.mcu.lift - 0.10) < 1e-6 and plain.bridge.lift_view() is None
 
+
+
+def test_a_jog_frame_never_goes_after_the_host_revoked_its_arming():
+    """Codex impl r1 P1-2: a bridge close's direct DISARM revokes the arming between cycles -- a jog frame the send
+    gate is asked about again (a partial write) is refused."""
+    r = lift_rig()
+    r.run(60, teleop=lifting(0, released=True))
+    r.run(5, teleop=lifting(1, released=False))
+    core = r.bridge
+    jog = core.lift_jog.jog_frames[-1]
+    assert core._drive_gate(jog) is None
+    r.host.request_disarm(r.now)
+    assert core._drive_gate(jog) == "lift_jog"
+
+
+def test_a_lift_off_waiting_behind_the_cycle_stops_the_jog_now():
+    r = lift_rig()
+    r.run(60, teleop=lifting(0, released=True))
+    r.run(5, teleop=lifting(1, released=False))
+    orig = r.bridge.link.begin
+
+    def begin(*a, **k):
+        out = orig(*a, **k)
+        r.bridge.link.lift_off_held = True
+        return out
+    r.bridge.link.begin = begin
+    r.cycle(teleop=lifting(1, released=False))
+    assert r.bridge.lift_view()["state"] == "hold" and r.recs[-1]["lift"]["why"] == "lift_off"
+
+
+def test_a_settle_timeout_is_recorded_for_the_console():
+    r = lift_rig()
+    r.run(60, teleop=lifting(0, released=True))
+    r.run(10, teleop=lifting(1, released=False))
+    r.bridge.lift_jog.events.append({"kind": "lift_settle_timeout", "hold_m": 0.1, "lift_m": 0.1})
+    rec = r.cycle(teleop=lifting(0, released=True))
+    assert rec["lift_events"][0]["kind"] == "lift_settle_timeout"

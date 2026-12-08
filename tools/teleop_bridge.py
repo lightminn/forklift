@@ -600,6 +600,10 @@ class Bridge:
             # a sensor reading NaN anywhere would silence every state (Jetson 2026-12-07, KTH CRC errors) -- each
             # non-finite number goes as null instead
             self.channels.put(None, json_finite(msg))
+        for e in rec.get("lift_events", ()):
+            # the lift's hold never settled: the wheels are let go with a warning (item 6, Codex impl r1 P2-1)
+            self.channels.put(None, {"t": "event", "kind": e["kind"], "reason": "승강 정지 확인 2 s 초과 — 바퀴 풀림",
+                                     "hold_m": e.get("hold_m"), "lift_m": e.get("lift_m")})
         for e in rec.get("escape_events", ()):
             # the console logs vehicle events (standing-direction-rule design 4.3; Codex impl review P2-2)
             kind = "escape_stop" if e["event"] == "end" and e.get("stop") else f"escape_{e['event']}"

@@ -152,6 +152,7 @@ class Link:
         self.conn_of: dict[str, str] = {}  # client_id -> current conn_id, for the mission replies
         self._first_handled = False  # handle_first ran in this cycle (begin then takes no picked request)
         self.motion_held = False  # this cycle left a request that takes motion away for the next one
+        self.lift_off_held = False
         self._kept: list = []
         self.pick = None  # CT-2 D5: a PickService answers pick_request after the arbiter's ack (None: unsupported)
 
@@ -227,6 +228,7 @@ class Link:
         before."""
         handled_first, self._first_handled = self._first_handled, False
         self.motion_held, self._kept = False, []
+        self.lift_off_held = False
         if first is None:
             self.a.observe(now, feedback)
             conns, stops, ordered, latest = self.ch.take_cycle()
@@ -261,6 +263,11 @@ class Link:
             self.motion_held = lease is not None and any(
                 takes_away(x[3]) and x[2] == lease.client_id and self.a.request_problem(x[2], x[3], x[1]) is None
                 for x in self._kept)
+            # the lift switched off by a request waiting here: the lift's jog stops this cycle (hardware-day review
+            # item 6, Codex impl r1 P1-3); the wheels are not held for it
+            self.lift_off_held = lease is not None and any(
+                x[3].get("t") == "parts_set" and x[3].get("part") == "lift" and x[3].get("off") is True
+                and x[2] == lease.client_id and self.a.request_problem(x[2], x[3], x[1]) is None for x in self._kept)
             for _, conn_id, client_id, msg in early:
                 self._handle(conn_id, client_id, msg, now, "cycle")
             self.a.observe(now, feedback())

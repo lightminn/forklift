@@ -137,10 +137,13 @@ class TeleopLiftJog:
         teleop command is not live); ``released``: the console's report of both lift controls up."""
         if released is True and lift_dir == 0:
             self.need_release = False
-        if lift_dir != 0 and not permit:
-            self.need_release = True  # a press held while not permitted never starts a jog on its own later
+        if not permit and (lift_dir != 0 or released is False):
+            # a press held while not permitted never starts a jog on its own later -- R1+L1 together too (they cancel
+            # to no direction but are held; Codex impl r1 P1-4)
+            self.need_release = True
         ended = False
-        if permit and lift_dir in (1, -1) and not self.need_release and measured is not None:
+        if permit and lift_dir in (1, -1) and not self.need_release and measured is not None \
+                and self.may_go(lift_dir, measured):
             if self.state == JOG and self.dir != lift_dir:
                 ended = True  # a reversal: the old direction's frames go (the firmware starts from the measurement)
             self.state, self.dir = JOG, int(lift_dir)
@@ -156,6 +159,13 @@ class TeleopLiftJog:
         if self.state == HOLD:
             return LiftStep(self.hold_m, "target", not self.settled, False, ended)
         return LiftStep(0.0, "keep", False, False, ended)
+
+    def may_go(self, d: int, measured: float | None) -> bool:
+        """A press in direction ``d`` moves toward its end from here: never at or past it (a fork above the upper jog
+        end with R1, or below the lower with L1, would otherwise be moved the other way -- Codex impl r1 P1-1)."""
+        if measured is None:
+            return False
+        return measured < self.hi - LIFT_AT_END_M if d > 0 else measured > self.lo + LIFT_AT_END_M
 
     def frame_queued(self, out, seq: int, step: LiftStep) -> None:
         if step.jog:
@@ -177,8 +187,8 @@ class TeleopLiftJog:
         """The console's lift row: the directions a press may take now (before pressing), why none, the jog and
         whether the fork stands at an end."""
         end = self.at_end()
-        dirs = [] if why is not None else [d for d in (-1, 1) if not (d < 0 and end == "low")
-                                           and not (d > 0 and end == "high")]
+        # the same gates as a jog (Codex impl r1 P2-2): no button before the release a press needs, none past an end
+        dirs = [] if why is not None or self.need_release else [d for d in (-1, 1) if self.may_go(d, self.measured)]
         return {"state": self.state, "dir": self.dir if self.state == JOG else 0, "dirs": dirs, "why": why,
                 "at_end": end, "settled": self.settled, "need_release": self.need_release,
                 "range_m": [self.lo, self.hi]}

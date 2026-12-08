@@ -134,8 +134,38 @@ def test_a_new_arming_starts_over():
 
 def test_the_view_shows_the_ends_and_the_directions_left():
     j = ready(lift=tl.LIFT_JOG_HI_M - 0.001)
+    press(j, 0, released=True, measured=tl.LIFT_JOG_HI_M - 0.001)
     v = j.view(None)
     assert v["at_end"] == "high" and v["dirs"] == [-1]
     j.observe(St(lift_m=0.0005, mcu_time_us=3_000_000))
     assert j.view(None)["at_end"] == "low" and j.view(None)["dirs"] == [1]
     assert j.view("drive_input")["dirs"] == []
+
+
+@pytest.mark.parametrize("measured,d", [(0.249, 1), (tl.LIFT_JOG_HI_M, 1), (-0.005, -1), (0.0, -1)])
+def test_a_press_past_its_end_never_moves_the_fork_the_other_way(measured, d):
+    """Codex impl r1 P1-1: at or past the jog end in the pressed direction nothing jogs (R1 at 249 mm would command
+    245 mm, down); the other direction still goes."""
+    j = ready(lift=measured)
+    press(j, 0, released=True, measured=measured)
+    assert not press(j, d, measured=measured).jog
+    assert press(j, -d, measured=measured).jog
+    assert j.view(None)["dirs"] == [-d]
+
+
+def test_r1_and_l1_held_together_while_waiting_need_a_new_press():
+    """Codex impl r1 P1-4: both lift buttons held (no direction, not released) while not permitted -- letting one go
+    after the wait does not start the lift."""
+    j = ready()
+    press(j, 0, released=True)
+    j.step(permit=False, lift_dir=0, released=False, measured=0.10)
+    assert not press(j, 1, released=False).jog
+    press(j, 0, released=True)
+    assert press(j, 1).jog
+
+
+def test_no_button_before_the_release_a_press_needs():
+    j = ready()
+    assert j.view(None)["dirs"] == []  # the ARM's need for a release
+    press(j, 0, released=True)
+    assert j.view(None)["dirs"] == [-1, 1]

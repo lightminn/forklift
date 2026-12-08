@@ -1794,7 +1794,7 @@ class TeleopBridge:
         if st is None or st.mode != Mode.ARMED or not math.isfinite(st.lift_m) \
                 or st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID:
             return "lift_unmeasured"
-        if self.part_off["lift"] or self.parts_view()["lift"] != "ok":
+        if self.part_off["lift"] or self.parts_view()["lift"] != "ok" or getattr(self.link, "lift_off_held", False):
             return "lift_off"  # the operator's off stops the jog now; the next ARM cuts the axis
         if not self._input_released():
             return "drive_input"  # R2/L2 or the stick held: the drive, not the lift
@@ -1829,8 +1829,12 @@ class TeleopBridge:
         return step
 
     def _jog_now(self) -> bool:
+        """A jog frame may still go: this cycle's step jogs under a permit, and the host still holds the arming it
+        was made under (a bridge close's direct DISARM revokes it between cycles -- Codex impl r1 P1-2)."""
         s = self._lift_step
-        return s is not None and s.jog and self._lift_why is None and self.lift_jog.state == "jog"
+        return (s is not None and s.jog and self._lift_why is None and self.lift_jog.state == "jog"
+                and self.host.ready and self.host.state is not None and self.lift_jog.arm is not None
+                and self.lift_jog.arm == (self.host.state.boot_id, self.host.state.arm_gen))
 
     def lift_view(self) -> dict | None:
         return None if self.lift_jog is None else self.lift_jog.view(self._lift_why)
