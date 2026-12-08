@@ -325,6 +325,25 @@ def test_c14_is_matched_against_the_kernels_the_run_computes_with(site, monkeypa
                                                      if r.startswith("precondition:C14:")]
 
 
+def test_numba_with_the_jit_off_is_not_c14s_kernels(site, monkeypatch):
+    """Codex item 19 r1 P2: NUMBA_DISABLE_JIT runs the numba kernels as plain Python -- recorded as numba-nojit, so
+    C14's numba bind is warned (and a load measured so is not numba)."""
+    from forklift_core import kernels
+
+    monkeypatch.setattr(kernels, "_fastest", lambda: "numba")
+    monkeypatch.setattr(kernels, "_ASKED", "auto")
+    monkeypatch.setenv("NUMBA_DISABLE_JIT", "1")
+    assert kernels.run_mode() == kernels.NUMBA_NOJIT and kernels.recorded("numba") == kernels.NUMBA_NOJIT
+
+    def numba(rec):
+        rec["items"]["jetson_load"]["binds"]["kernels"] = "numba"
+    assert "precondition:C14:jetson_load:kernels" in [r for r in site.change_record(numba)
+                                                     if r.startswith("precondition:C14:")]
+    for v in ("0", "", "x"):
+        monkeypatch.setenv("NUMBA_DISABLE_JIT", v)
+        assert kernels.run_mode() == "numba"
+
+
 def test_an_unreadable_scan_side_never_matches(site, monkeypatch):
     monkeypatch.setattr(rp, "machine_arch", lambda: None)  # no image for this machine
     assert "precondition:C14:jetson_load:scan_image_tag" in _c14(site)

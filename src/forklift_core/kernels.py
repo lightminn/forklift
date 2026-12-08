@@ -65,10 +65,28 @@ def prefer_fast() -> str:
     return _mode
 
 
+# the recorded name of the numba mode when numba runs its kernels as plain Python (NUMBA_DISABLE_JIT): not the load C14
+# measured (Codex item 19 r1 P2)
+NUMBA_NOJIT = "numba-nojit"
+
+
+def jit_disabled() -> bool:
+    """NUMBA_DISABLE_JIT as numba reads it (an integer, nonzero: the decorators return the Python functions)."""
+    try:
+        return int(os.environ.get("NUMBA_DISABLE_JIT", "0") or 0) != 0
+    except ValueError:
+        return False  # numba warns and keeps its default (JIT on)
+
+
+def recorded(name: str) -> str:
+    """The kernels a run records for ``name``: ``numba`` with the JIT off is :data:`NUMBA_NOJIT`."""
+    return NUMBA_NOJIT if name == "numba" and jit_disabled() else name
+
+
 def run_mode() -> str:
-    """The mode ``prefer_fast`` takes, without taking it (the operating preconditions compare it with C14's kernels:
-    hardware-day review item 19)."""
-    return _fastest() if _ASKED == "auto" else _mode
+    """The mode ``prefer_fast`` takes, without taking it, as a run records it (the operating preconditions compare it
+    with C14's kernels: hardware-day review item 19)."""
+    return recorded(_fastest() if _ASKED == "auto" else _mode)
 
 
 def prefer_compiled() -> str:
