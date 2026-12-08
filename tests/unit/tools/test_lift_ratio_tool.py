@@ -85,7 +85,7 @@ def test_an_epoch_change_between_picks_is_refused(tmp_path):
     rows = track(PLAN)
     for r in rows[len(rows) // 2:]:
         r["lift_epoch"] = 1  # a loss in the middle: the turns lost meanwhile are unknown
-    out = tool.main([str(write(tmp_path, rows)), "--pick", "0,5", "--tape-cm", "0,24.5", "--json"])
+    out = tool.main([str(write(tmp_path, rows)), "--pick", "0,1,5", "--tape-cm", "0,5,24.5", "--json"])
     assert out["ok"] is False and out["why"] == "lift_epoch_changed"
 
 
@@ -103,9 +103,55 @@ def test_only_the_last_boot_is_read(tmp_path):
     assert [r.boot for r in rests] == [8, 8]
 
 
-def test_two_picks_give_no_residual_check_and_say_so(tmp_path):
-    out = tool.main([str(write(tmp_path, track(PLAN))), "--pick", "0,5", "--tape-cm", "0,24.5", "--json"])
-    assert out["ok"] is True and out["warnings"] == ["two_points_no_check"]
+def test_two_or_repeated_picks_are_refused(tmp_path):
+    """Two points always fit, and a repeated rest or tape adds no check (Codex lift-ratio r1 P2-3)."""
+    rec = str(write(tmp_path, track(PLAN)))
+    for picks, tapes in (("0,5", "0,24.5"), ("0,5,5", "0,24.5,24.5"), ("0,4,5", "0,24.5,24.5")):
+        out = tool.main([rec, "--pick", picks, "--tape-cm", tapes, "--json"])
+        assert out["ok"] is False and out["why"] == "need_three_different_rests"
+
+
+def test_braking_rows_while_coasting_up_never_decide_the_sign(tmp_path):
+    """Codex lift-ratio r1 P1: each rise driven by a small raising duty that ends with braking rows of the other sign
+    while the forks still coast up. Only the run that leaves the rest with one sign counts."""
+    rows = track(PLAN, duty_sign=1)
+    for k, r in enumerate(rows):
+        if r["duty_e4"][H] > 0:
+            r["duty_e4"] = [0, 0, 0, 250]  # +2.5 %: drives the rise
+    # the last four rising rows of each move: the PI brakes with -4 % while the count still rises
+    for k in range(1, len(rows)):
+        nxt = rows[k + 1] if k + 1 < len(rows) else None
+        if rows[k]["duty_e4"][H] == 250 and (nxt is None or nxt["duty_e4"][H] != 250):
+            for b in range(4):
+                rows[k - b]["duty_e4"] = [0, 0, 0, -400]
+    out = tool.main([str(write(tmp_path, rows)), "--pick", "0,1,2,3,4,5", "--tape-cm", "0,5,10,15,20,24.5",
+                     "--json"])
+    assert out["ok"] is True and out["duty_sign"] == 1 and out["powered_rises"] == 5
+
+
+def test_one_powered_rise_or_disagreeing_rises_leave_the_sign_open(tmp_path):
+    rows = track([(0.0, 2.0), (0.05, 1.5), (0.10, 1.5)])
+    out = tool.main([str(write(tmp_path, rows, "a.jsonl")), "--pick", "0,1,2", "--tape-cm", "0,5,10", "--json"])
+    assert out["duty_sign"] == 1 and out["powered_rises"] == 2
+    first_move = [r for r in rows if r["duty_e4"][H] != 0][:100]
+    for r in first_move:
+        r["duty_e4"] = [0, 0, 0, -2000]  # the first rise with the other sign: they disagree
+    out = tool.main([str(write(tmp_path, rows, "b.jsonl")), "--pick", "0,1,2", "--tape-cm", "0,5,10", "--json"])
+    assert out["ok"] is True and out["duty_sign"] is None
+
+
+def test_a_dropped_row_and_a_wobble_keep_a_rest_but_a_clock_gap_splits_it(tmp_path):
+    rows = track([(0.0, 1.2)])
+    del rows[60]  # one STATE lost on the link
+    for k, r in enumerate(rows):
+        r["lift_count"] += (5, -5, 0)[k % 3]  # a resting KTH wobbling a few counts
+    assert len(tool.find_rests(tool.load_states(write(tmp_path, rows, "a.jsonl")))) == 1
+    rows = track([(0.0, 0.6)])
+    later = track([(0.0, 0.6)], start=1000)
+    for k, r in enumerate(later):  # 655.36 s later: the 16-bit slot reads as the next one
+        r["mcu_time_us"] += 655_360_000 + 6_000_000
+        r["state_slot"] = (len(rows) + k) & 0xFFFF
+    assert tool.find_rests(tool.load_states(write(tmp_path, rows + later, "b.jsonl"))) == []
 
 
 def test_pick_and_tape_counts_must_match(tmp_path):
@@ -117,7 +163,7 @@ def test_no_rise_leaves_duty_sign_undetermined(tmp_path):
     rows = track(PLAN)
     for r in rows:
         r["duty_e4"] = [0, 0, 0, 0]  # moved by hand: no H duty
-    out = tool.main([str(write(tmp_path, rows)), "--pick", "0,5", "--tape-cm", "0,24.5", "--json"])
+    out = tool.main([str(write(tmp_path, rows)), "--pick", "0,2,5", "--tape-cm", "0,10,24.5", "--json"])
     assert out["ok"] is True and out["duty_sign"] is None
 
 

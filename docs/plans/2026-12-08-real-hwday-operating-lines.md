@@ -56,19 +56,26 @@
   글대로 한다. L2a 가 머지된 main 으로 굽는 이미지에만 효과가 있다.
 - 언제: 조사 현장 한 장 0 절의 **0-S2 측정 뒤, 조사 전**. `lift` 절은 보정 ID 에 들어가고 조사 지도는 그 ID 에 묶인다
   (`station/invalidation.py` 58–64). 조사 뒤에 바꾸면 조사를 다시 해야 한다. 값은 0-S2 기입 PR 이나 0-K kff PR 에 같이 싣는다.
-- 재기: bc0f97f8, 텔레옵 콘솔을 켜고 무장한 뒤 R1/L1 로 포크를 0·5·10·15·20·24.5 cm 정도에 차례로 둔다. 높이마다 **1 초 넘게
-  멈춘 채** 줄자 값을 순서대로 적는다. 콘솔 세션 기록(`~/teleop_runs/teleop_<날짜>_<pid>/teleop.jsonl`)에 `lift_count` 가 남는다.
-  R1/L1 이 승강 범위 결함으로 막히면 콘솔을 내리고
-  `.venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/run.jsonl --seconds 180` 을 돌리면서 손으로 올린다.
-  이렇게 손으로 하면 `duty_sign` 은 나오지 않는다.
+- 재기: bc0f97f8, 0-S2 뒤 텔레옵 콘솔 서비스를 다시 켜서 새 세션 기록(`~/teleop_runs/teleop_<날짜>_<pid>/teleop.jsonl`,
+  `lift_count` 가 남는다)을 쓴다. 무장한 뒤 R1/L1 로 포크를 0·5·10·15·20·24.5 cm 정도에 차례로 둔다. 높이마다 **1 초 넘게
+  멈춘 채** 줄자 값을 순서대로 적는다. 서로 다른 높이 **셋 이상**이 있어야 도구가 값을 낸다.
+  - bc0f97f8 의 `lift_m` 은 모터축 한 바퀴 안의 각도라, 쓸 수 있는 범위가 센서 약 0.41 바퀴뿐이다. 그래서 R1/L1 이 줄자 높이에
+    못 미쳐 멈추거나 승강 범위 결함이 날 수 있다. 그렇게 멈춘 곳은 위 끝이 아니다.
+  - 막히면 콘솔을 내리고
+    `.venv/bin/python tools/bringup.py record --device /dev/forklift-mcu --out $D/lift_<시각>.jsonl --seconds 180`(매번 새 파일)
+    을 돌리면서 손으로 올린다.
+  - `duty_sign`: 포크가 멈춘 상태에서 R1 을 짧게(0.5–1 초) 눌러 3 mm 넘게 오르는 것을 **두 번 이상** 남긴다. R1 로 포크가
+    내려가면 L1 로 같은 것을 한다. 범위 결함이 나면 CLEAR 하고 이어 간다. 손으로만 했으면 `duty_sign` 은 나오지 않는다.
 - 계산(Jetson): 먼저 `.venv/bin/python tools/hwday/lift_ratio.py <기록>` 로 멈춘 구간 목록(번호·시각·카운트)을 본다. 줄자를 적은
   순서와 맞는 번호를 골라 `.venv/bin/python tools/hwday/lift_ratio.py <기록> --pick 0,1,2,3,4,5 --tape-cm 0,5,10,15,20,24.5`
-  를 친다. 통과 기준은 끝이 0 이고 JSON 의 `ok` 가 true, `max_residual_cm` ≤ 0.5 인 것이다. 고른 구간 사이에 카운트 상실(`lift_epoch`
+  를 친다(서로 다른 구간 셋 이상). 통과 기준은 끝이 0 이고 JSON 의 `ok` 가 true, `max_residual_cm` ≤ 0.5 인 것이다.
+  `duty_sign` 은 멈춘 구간에서 한 부호의 듀티로 3 mm 넘게 오른 것이 둘 이상이고 서로 같을 때만 나온다(`powered_rises`). 고른 구간 사이에 카운트 상실(`lift_epoch`
   변화)이 있으면 도구가 `lift_epoch_changed` 로 거부한다. 그때는 다시 잰다. 출력의 `turns_per_m`·`count_sign`·`duty_sign`
   을 총괄에 보낸다.
 - 기입: 에이전트가 PR 로 `vehicle.yaml` `lift` 를 고친다. `turns_per_m`(소수 넷째 자리)·`count_sign`·`duty_sign` 의 값과
   provenance 를 `{source: hwday_lift_premeasure_<날짜>, measured: true, until: none}` 로 쓴다. `travel_m` 은 [−0.01, 0.25] 를 두되,
-  0.25 m 까지 기구가 걸림 없이 오른 것을 봤으면 `measured: true` 로 쓴다. 위 끝이 그 아래면 그 높이 − 0.005 m 로 쓴다.
+  0.25 m 까지 기구가 걸림 없이 오른 것을 **눈으로** 봤으면 `measured: true` 로 쓴다. 기구 위 끝이 그 아래면 그 높이 − 0.005 m
+  로 쓴다. R1/L1 이 멈춘 높이는 기구 끝이 아니므로 `travel_m` 에 쓰지 않는다.
   `duty_sign` 이 `null`(손으로 했거나 오른 행이 모자람)이면 `duty_sign` 은 `measured: false` 로 남는다. 그러면 L2a 는 켜지지
   않는다.
 - 그 뒤: 최종 굽기(1.2)가 이 값을 굽는다. L2a 가 켜진 이미지에서는 1.4 의 `lift_m` 이 다회전 높이다. 원점은 MCU 전원을 넣을 때의

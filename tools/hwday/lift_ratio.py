@@ -10,13 +10,16 @@ second at each, with a record running -- the teleop console records every sessio
   python tools/hwday/lift_ratio.py <record>                                   # the rests, numbered
   python tools/hwday/lift_ratio.py <record> --pick 0,2,3,5 --tape-cm 0,10,15,24.5
 
-prints ``turns_per_m`` (|counts a metre| / 4096), ``count_sign`` (+1 when the count rises as the forks rise) and, from
-the rows between the first and the last pick that rose with an H duty, ``duty_sign`` (the sign of the board's applied
-H duty that raises the forks: STATE ``duty_e4`` is the applied duty, after the board's sign; moved by hand: none).
-Only the record's last boot is read. A rest is at least ``--rest-s`` of consecutive STATEs (slot + 1, same epoch, a
-trusted count and no tentative 0x0000) whose count spans at most ``--rest-span`` counts. The picks must share one
-``lift_epoch``: an epoch change is a count loss, after which the turns lost are unknown. Exit 0 with a result, 2
-refused (``why``)."""
+prints ``turns_per_m`` (|counts a metre| / 4096) and ``count_sign`` (+1 when the count rises as the forks rise),
+fitted over at least three different rests, and ``duty_sign`` (the sign of the board's applied H duty that raises the
+forks; STATE ``duty_e4`` is the applied duty, after the board's sign). ``duty_sign`` comes only from powered rises: a
+run of rows that leaves a rest with one constant non-zero H duty sign and ends at least ``RISE_MIN_M`` higher than the
+rest. A single row's sign says nothing (the PI brakes while the forks still coast up, Codex lift-ratio r1 P1). At
+least two such rises must agree and none may disagree, otherwise ``null``; moved by hand, none.
+Only the record's last boot is read, line by line. A rest is at least ``--rest-s`` of STATEs joined by the MCU clock
+(at most ``JOIN_MAX_US`` apart, a dropped row or two allowed), one ``lift_epoch``, a trusted count and no tentative
+0x0000, whose count spans at most ``--rest-span`` counts. The picks must share one ``lift_epoch``: an epoch change is a
+count loss, after which the turns lost are unknown. Exit 0 with a result, 2 refused (``why``)."""
 
 from __future__ import annotations
 
@@ -32,10 +35,11 @@ COUNT_TENTATIVE = 0x04
 H = 3
 COUNTS_PER_TURN = 4096
 REST_S = 0.8
-REST_SPAN = 8
-RISE_DUTY_E4 = 300  # |applied H duty| at least this for a rising row to say the duty's sign
-RISE_ROWS_MIN = 20
-RISE_AGREE = 0.9
+REST_SPAN = 24  # counts: a resting KTH wobbles a few counts (Codex lift-ratio r1 P2-2)
+JOIN_MAX_US = 60_000  # rows further apart on the MCU clock never join (a 16-bit slot wraps in 655 s)
+PICKS_MIN = 3  # two points always fit: no check of the tape against the counts (Codex lift-ratio r1 P2-3)
+RISE_MIN_M = 0.003  # a powered rise ends at least this far above its rest
+RISES_MIN = 2
 
 
 @dataclass(frozen=True)
@@ -66,36 +70,39 @@ def _wrap32(d: int) -> int:
 
 
 def load_states(path) -> list[St]:
-    rows = []
-    for line in Path(path).read_text().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            r = json.loads(line)
-        except json.JSONDecodeError:
-            continue  # a torn last line
-        if isinstance(r, dict) and r.get("t") == "state" and "lift_count" in r:
-            rows.append(r)
-    if not rows:
-        return []
-    boot = rows[-1]["boot_id"]
-    rows = [r for r in rows if r["boot_id"] == boot]
-    out, acc, prev = [], 0, None
-    for r in rows:
-        c = int(r["lift_count"])
-        acc = c if prev is None else acc + _wrap32(c - prev)
-        prev = c
-        st = int(r["lift_status"])
-        duty = r.get("duty_e4") or [0, 0, 0, 0]
-        out.append(St(boot=int(boot), t_us=int(r["mcu_time_us"]), slot=int(r.get("state_slot", 0)), count=acc,
-                      epoch=int(r["lift_epoch"]), usable=bool(st & COUNT_VALID) and not (st & COUNT_TENTATIVE),
-                      duty_h=int(duty[H])))
+    """The last boot's STATE rows, read line by line; only the fields used are kept (a long service record stays
+    small, Codex lift-ratio r1 P2-4)."""
+    out: list[St] = []
+    boot = None
+    acc = prev = None
+    with Path(path).open() as f:
+        for line in f:
+            line = line.strip()
+            if not line or '"state"' not in line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # a torn last line
+            if not isinstance(r, dict) or r.get("t") != "state" or "lift_count" not in r:
+                continue
+            if r["boot_id"] != boot:  # a new boot: only the last one is read
+                boot, out, acc, prev = r["boot_id"], [], None, None
+            c = int(r["lift_count"])
+            acc = c if prev is None else acc + _wrap32(c - prev)
+            prev = c
+            st = int(r["lift_status"])
+            duty = r.get("duty_e4") or [0, 0, 0, 0]
+            out.append(St(boot=int(boot), t_us=int(r["mcu_time_us"]), slot=int(r.get("state_slot", 0)), count=acc,
+                          epoch=int(r["lift_epoch"]), usable=bool(st & COUNT_VALID) and not (st & COUNT_TENTATIVE),
+                          duty_h=int(duty[H])))
     return out
 
 
 def _joined(a: St, b: St) -> bool:
-    return b.usable and a.usable and (b.slot - a.slot) & 0xFFFF == 1 and b.epoch == a.epoch
+    dt = b.t_us - a.t_us
+    return b.usable and a.usable and 0 < dt <= JOIN_MAX_US and 1 <= (b.slot - a.slot) & 0xFFFF <= 3 \
+        and b.epoch == a.epoch
 
 
 def find_rests(states: list[St], rest_s: float = REST_S, span: int = REST_SPAN) -> list[Rest]:
@@ -124,26 +131,32 @@ def find_rests(states: list[St], rest_s: float = REST_S, span: int = REST_SPAN) 
     return rests
 
 
-def _duty_sign(states: list[St], lo: int, hi: int, count_sign: int):
-    ups = []
-    for a, b in zip(states[lo:hi], states[lo + 1:hi + 1]):
-        if _joined(a, b) and count_sign * (b.count - a.count) > 0 and abs(b.duty_h) >= RISE_DUTY_E4:
-            ups.append(1 if b.duty_h > 0 else -1)
-    if len(ups) < RISE_ROWS_MIN:
-        return None, len(ups)
-    pos = sum(1 for u in ups if u > 0) / len(ups)
-    if pos >= RISE_AGREE:
-        return 1, len(ups)
-    if 1 - pos >= RISE_AGREE:
-        return -1, len(ups)
-    return None, len(ups)
+def _duty_sign(states: list[St], rests: list[Rest], counts_per_m: float, count_sign: int):
+    """Powered rises: from the end of each rest, the joined rows whose applied H duty keeps one non-zero sign; a run
+    that ends RISE_MIN_M or more above the rest says that sign raises the forks. Falls say nothing (gravity lowers
+    the forks against a weak raising duty)."""
+    signs = []
+    for r in rests:
+        i = r.last + 1
+        if i >= len(states) or states[i].duty_h == 0 or not _joined(states[r.last], states[i]):
+            continue
+        sgn = 1 if states[i].duty_h > 0 else -1
+        j = i
+        while j + 1 < len(states) and _joined(states[j], states[j + 1]) and states[j + 1].duty_h * sgn > 0:
+            j += 1
+        rise_m = count_sign * (states[j].count - r.count) / counts_per_m
+        if rise_m >= RISE_MIN_M:
+            signs.append(sgn)
+    if len(signs) >= RISES_MIN and len(set(signs)) == 1:
+        return signs[0], len(signs)
+    return None, len(signs)
 
 
 def judge(states, rests, picks, tapes_cm) -> dict:
     if len(picks) != len(tapes_cm):
         return {"ok": False, "why": "pick_tape_mismatch"}
-    if len(picks) < 2:
-        return {"ok": False, "why": "need_two_picks"}
+    if len(picks) < PICKS_MIN or len(set(picks)) != len(picks) or len(set(tapes_cm)) != len(tapes_cm):
+        return {"ok": False, "why": "need_three_different_rests"}
     if any(p < 0 or p >= len(rests) for p in picks):
         return {"ok": False, "why": "no_such_rest"}
     chosen = [rests[p] for p in picks]
@@ -164,10 +177,10 @@ def judge(states, rests, picks, tapes_cm) -> dict:
     icpt = my - slope * mx
     resid_cm = [(y - (icpt + slope * x)) / abs(slope) * 100.0 for x, y in zip(xs, ys)]
     count_sign = 1 if slope > 0 else -1
-    duty_sign, rise_rows = _duty_sign(states, lo, hi, count_sign)
-    warnings = ["two_points_no_check"] if len(picks) == 2 else []
+    duty_sign, rises = _duty_sign(states, [r for r in rests if r.epoch == chosen[0].epoch], abs(slope), count_sign)
+    warnings = []
     return {"ok": True, "turns_per_m": abs(slope) / COUNTS_PER_TURN, "count_sign": count_sign,
-            "duty_sign": duty_sign, "rise_rows": rise_rows, "counts_per_m": abs(slope),
+            "duty_sign": duty_sign, "powered_rises": rises, "counts_per_m": abs(slope),
             "residual_cm": [round(r, 3) for r in resid_cm], "max_residual_cm": max(abs(r) for r in resid_cm),
             "boot_id": chosen[0].boot, "lift_epoch": chosen[0].epoch,
             "picks": [{"rest": r.index, "tape_cm": t, "count": r.count, "t_s": round(r.t_s, 2)}
