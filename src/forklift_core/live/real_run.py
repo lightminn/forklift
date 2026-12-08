@@ -1724,6 +1724,8 @@ def applied_value(prep, file: str, key: str):
                     "curvature_range_inv_m": [float(c) for c in v.steering.curvature_range]}
         if key == "wheel_rate_limit":
             return float(v.wheel_rate_limit_rad_s)
+        if key == "wheel_feedforward":
+            return float(v.wheel_kff_duty_per_rad_s)
         if key == "steering_control":
             return {k: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
                     for k, x in dict(v.steering_control).items()}

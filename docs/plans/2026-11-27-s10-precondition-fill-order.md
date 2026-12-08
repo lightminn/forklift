@@ -25,7 +25,7 @@
 | 13 | C4 `port_review` | 결정 | **채움(2026-11-29)**: `approved_limited`·`lead-2026-11-29-c4-port-review-limited`·0.15 m/s·`[A]`([기록](../validation/2026-11-29-s10-decision-records.md)). 0.15 는 지금 설정을 허용하는 최저 상한이지 위험이 작다는 근거가 아니다. 실측 해결은 S8 이고, 남은 항목은 S10 전에 다시 판단한다 | 없음 |
 | 14 | C9 `s10_speed` | 측정 + 결정 | 시험 속도는 **S5 바닥 정지 시험을 통과한 속도**를 사건 직전 STATE 로 확인한 값이다. 텔레옵 속도는 근거가 아니다. 판정식은 `s10a.max_speed_mps ≤ 승인 ≤ 시험`이고, C4 제한 승인이 있으면 `s10a.max_speed_mps` 도 그 상한 이하. `[A]` 필수 | S5(최종 이미지) |
 | 15 | C10 `start_taped` | 측정 | 바닥 시작점을 줄자로 재 `start_rear` 와 맞춘다(PR 7 벤치 7). 팔레트 치수(날 C 5 분)·`check_pallet_pose` 는 S10-A 설정에 따로 쓴다 | 장소 결정 |
-| 16 | C11 `lift` | 측정 + 결정 | 날 C 10 분. 시험 팔레트를 받침 없이 들고 주 전원 차단 60 s 뒤 처짐을 줄자로 잰다(가장 불리한 높이·목표 높이). 바닥·목표 높이에서 줄자 대 STATE 를 잰다. 처짐 한도는 총괄이 정한다(`sag_limit_decision_id`). 목표 높이 `hold` 행은 늘 필요하다. 가장 불리한 높이는 그 행에 `worst: true`·`worst_reason` 을 쓰거나, 저장소 안의 전 구간 자잠김 근거를 `self_locking_evidence` 로 지정한다. binds: 보드·목표 높이·승강률·팔레트 ID·질량·기구(바뀌면 다시 잼) | **결정 항목(실 하드웨어 재개 때)**: 기본값이 이미 어긋난다 — `autonomy.yaml` `lift_rate_mps` 0.06 m/s > 보드 `lift_rate_max` 0.02 m/s. 둘 중 하나를 최종 굽기 전에 정한다. 승강 측정 안(3.5 A/B). 승강 시운전 이미지를 쓰면 최종 굽기 전 |
+| 16 | C11 `lift` | 측정 + 결정 | 날 C 10 분. 시험 팔레트를 받침 없이 들고 주 전원 차단 60 s 뒤 처짐을 줄자로 잰다(가장 불리한 높이·목표 높이). 바닥·목표 높이에서 줄자 대 STATE 를 잰다. 처짐 한도는 총괄이 정한다(`sag_limit_decision_id`). 목표 높이 `hold` 행은 늘 필요하다. 가장 불리한 높이는 그 행에 `worst: true`·`worst_reason` 을 쓰거나, 저장소 안의 전 구간 자잠김 근거를 `self_locking_evidence` 로 지정한다. binds: 보드·목표 높이·승강률·팔레트 ID·질량·기구(바뀌면 다시 잼) | **결정됨(총괄 2026-12-08)**: `autonomy.yaml` `lift_rate_mps` 를 보드 `lift_rate_max` 0.02 m/s 이하(0.02)로 낮췄다. 승강 측정 안(3.5 A/B). 승강 시운전 이미지를 쓰면 최종 굽기 전 |
 | 17 | C12 `firmware_build` | 설정 | 최종 이미지를 판독해 sha256 을 사람이 대조한다(날 A 5 분). `product`·보정 식별자·`readback_sha256`·`board_lift_rate_max_mps` 를 쓴다 | 1–3 |
 | 18–19 | C12 `wheel_counts.left/right` | 측정 | S2: ABZ 해상도를 먼저 확인한다. 손으로 N(≥ 10) 바퀴 돌려 카운트 ÷ (CPR × N) = 감속비 | L·R MT6701 장착(지금 미장착) |
 | 20 | C12 `wheel_radius` | 측정 | S8: 바닥 직진 거리 줄자 대 카운트 | 18–19, S6 |
@@ -57,6 +57,19 @@
 - L·R MT6701: 장착돼 있지 않다.
 - Jetson arm64 스캔 이미지: 반입됐는지 확인하지 못했다.
 
+## 경고로 연 칸 (사용자 결정 2026-12-08, 하드웨어 날 모의 점검 항목 1)
+
+측정·기록 칸은 비거나 binds 가 어긋나도 운영 실행을 막지 않는다. 시작 화면에 `precondition_warning:<C>:record:<항목>` 한 줄, 기록의 `precondition_warnings` 행에 사유 전체를 남기고 진행한다(`real_preconditions.WARN_ITEMS`·`record_warnings`). 정지 쪽 칸은 그대로 거부다.
+
+| 판정 | 칸 (위 표의 #) |
+|---|---|
+| 경고 | 8 C5 `scan_load`, 9 C5 `scan_coverage`, 14 C9 `s10_speed`(`over_tested`·`over_approved` 포함), 15 C10 `start_taped`, 17 C12 `firmware_build`, 31 C14 `jetson_load`, C12 `wheel_feedforward` 미측정(가정값 0.1 로 진행) |
+| 거부 | 1–3 C1 보드, 4–6 C5 LiDAR 시각, 10–11 C2, 12 C3, 13 C4, 16 C11 `lift`·`lift_rate_over_board`, 24–30 C13 전부, C12 정지 쪽 `encoder_jump_limit.*` |
+
+- C11 보드 상한은 `firmware_build` 기록이 없으면 `BOARD_LIFT_RATE_MAX_MPS`(= `firmware/boards/weact_h743/src/board_config.c` 의 `c.lift_rate_max` 0.02, 시험이 둘을 대조)와 비교한다. 기록이 더 낮은 값을 적으면 그 값이다.
+- 무효 사슬은 그대로다. `vehicle.yaml` 을 쓰는 단계(S2·S8·바닥 kff)마다 10 C2 `s5_safety`·24 C13 `stop_model`(거부)과 31 C14(경고)가 무효가 된다. 보정 도구의 무효 안내 줄 끝에 거부·경고가 붙는다. 그래서 그날 거부로 남는 10·24 는 `vehicle.yaml` 을 마지막으로 쓴 뒤에 채운다.
+- 이 변경 뒤 config/real 기본 파일의 거부는 16 건(보드 3·LiDAR 시각 3·C2 2·C3·C11·C13 6), 경고는 LiDAR 장착 1 건·C12 정확도 키 7 건(kff 포함)·기록 6 건이다.
+
 ## 실 하드웨어 재개 때 결정할 것
 
-- C11 승강 속도: `autonomy.yaml` `lift_rate_mps` 0.06 m/s 와 보드 `lift_rate_max` 0.02 m/s(`firmware/boards/weact_h743/src/board_config.c`) 중 어느 쪽을 바꿀지. 최종 굽기 전에 정한다(총괄 2026-11-27).
+- C11 승강 속도: 결정됨(총괄 2026-12-08). `autonomy.yaml` `lift_rate_mps` 를 보드 `lift_rate_max`(`firmware/boards/weact_h743/src/board_config.c`, 0.02 m/s) 이하인 0.02 로 낮췄고, `tests/unit/live/test_real_preconditions.py::test_the_board_lift_rate_constant_is_the_boards` 가 둘을 대조한다.
