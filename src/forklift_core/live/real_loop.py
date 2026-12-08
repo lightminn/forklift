@@ -565,7 +565,6 @@ class RealLoop:
         self._wheel_mcu_until: int | None = None
         self._raise_from_us: int | None = None
         self._raise_reset = True
-        self._raised_insert_moved = False  # 17-a: a moving insert frame written since the stand-and-lift
         self._watch_trip: str | None = None  # the safety watch's trip on a STATE of this tick
         self._binding: dict = {}  # seq -> (lease id, arbiter control generation) a loop frame was decided under
         # 6a (design 2): the clock value the last judgement compared (passed to the write), each position-holding
@@ -5096,13 +5095,12 @@ class RealLoop:
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
         if (ms.phase == "insert" and stepped_ and not self._insert_moving and self._raised_insert_lift_off()
                 and permit.state in (ra.READY, ra.DRIVING) and not self._stale_read):
-            # 17-a (Codex impl r1 P2-1): the forks left the pick height before the insert's next moving frame -- before
-            # any moved: stand and lift again; a resume with the forks gone in: the raised failure (no lift inside)
-            core.raise_pick_again(t, inside=self._raised_insert_moved)
+            # 17-a (Codex impl r1 P2-1, r2): the forks left the pick height before the insert's next moving frame (its
+            # first or a resume) -- the raised failure, holding where they stand; this tick's request never goes out
+            core.raised_insert_lift_lost(t)
         if ms.phase != "raise_pick" or not stepped_:
             self._raise_reset = True  # 17-a: a skipped tick (or another phase) starts the wheel stand again
         elif permit.state in (ra.READY, ra.DRIVING) and not self._stale_read:
-            self._raised_insert_moved = False
             core.raise_pick_wait(t)  # 17-a (plan 1.5): stands (no tracker: wheels 0) and lifts on the wheel stand
         else:
             self._raise_reset = True
@@ -6630,8 +6628,6 @@ class RealLoop:
                 if fb_ is not None and fb_.kind == "drive":
                     # U3b-1: the insert moves from its first moving frame written whole until a zero one is
                     self._insert_moving = self.core.ms.phase == "insert" and float(fb_.speed_mps) != 0.0
-                    if self._insert_moving:
-                        self._raised_insert_moved = True  # 17-a: the forks went toward the pocket in this insert
                 elif fb_ is not None and fb_.kind in HOLDING_KINDS:
                     self._insert_moving = False  # a position hold written: the next moving frame is a resume
                 if fb_ is not None and (fb_.kind in HOLDING_KINDS

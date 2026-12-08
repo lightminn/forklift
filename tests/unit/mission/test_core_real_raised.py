@@ -203,19 +203,11 @@ def test_the_spent_plan_outlives_the_missions_state():
     assert core._raised_plan() is None and core._carry_target_m() == pytest.approx(0.20)  # noqa: SLF001
 
 
-def test_the_insert_goes_back_to_the_stand_and_lift_until_it_moved():
-    """Codex 17-a impl r1 P2-1: the forks left the pick height before the insert moved -- stand and lift again (at
-    most twice); once they went in, the raised failure."""
+def test_the_forks_off_the_pick_height_before_the_insert_moves_end_it_holding():
+    """Codex 17-a impl r1 P2-1, r2: no stand-and-lift again from the insert -- the raised failure, holding the
+    measured height."""
     core, ms, base, moved, _ = make("insert", conveyor())
     base.lift = 0.12
-    core.raise_pick_again(40.0, inside=False)
-    assert moved == ["raise_pick"] and core.state["raise_again"][0]["measured_lift_m"] == pytest.approx(0.12)
-    ms.phase = "insert"
-    core.raise_pick_again(41.0, inside=False)
-    ms.phase = "insert"
     with pytest.raises(RuntimeError, match="recovery_required:insert_lift_lost"):
-        core.raise_pick_again(42.0, inside=False)  # a third time
-    core, ms, base, moved, _ = make("insert", conveyor())
-    with pytest.raises(RuntimeError, match="recovery_required:insert_lift_lost"):
-        core.raise_pick_again(40.0, inside=True)
-    assert moved == []
+        core.raised_insert_lift_lost(40.0)
+    assert moved == [] and core.state["raised_end"]["measured_lift_m"] == pytest.approx(0.12)

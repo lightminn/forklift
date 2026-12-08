@@ -74,7 +74,7 @@ MISSION_KEYS = {
         # are rebuilt from these: a missing entry starts a new window)
         "raise_pick", "lift_surface", "raised_end", "raised_settle", "raised_pause", "withdraw_permit",
         "insert_clearance",
-        "surface_evidence", "lift_plan_spent", "raise_again",  # 17-a: the real raised pick's record-only evidence, the plan spent
+        "surface_evidence", "lift_plan_spent",  # 17-a: the real raised pick's record-only evidence, the plan spent
     ),
     "obstacle": (
         "pickup_estimate", "pallet_rel", "delivered_pending", "withdraw_line",

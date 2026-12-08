@@ -1383,24 +1383,12 @@ class MissionCore:
         return True
 
     REAL_LIFT_RAMP_S = 4.5  # the real lift and lower gates open this far into the stage (lift_and_timers)
-    RAISE_AGAIN_MAX = 2  # 17-a: how often the insert may go back to the stand-and-lift before it moved
-
-    def raise_pick_again(self, t: float, inside: bool) -> None:
-        """17-a (Codex impl r1 P2-1), the real loop's call: the forks left the pick height before the insert's next
-        moving frame. Before any moved (the tips still outside the face, as the stand judged): the stand-and-lift
-        again, at most ``RAISE_AGAIN_MAX`` times; with the forks gone in (a resume), or past that count: the raised
-        failure -- no lift inside the pocket."""
-        if self.ms.phase != "insert" or self._raised_plan() is None:
-            return
-        measured_ = float(self.hooks.lift_position())
-        rows_ = self.state.setdefault("raise_again", [])
-        if inside or len(rows_) >= self.RAISE_AGAIN_MAX:
-            self._raised_fail(t, "insert_lift_lost", measured_)
-        rows_.append({"time_s": float(t), "measured_lift_m": measured_})
-        warn_ = getattr(self.hooks, "warn", None)
-        if warn_ is not None:
-            warn_(t, "raise_again", {"measured_lift_m": measured_, "count": len(rows_)}, key=len(rows_))
-        self.transition("raise_pick", t)
+    def raised_insert_lift_lost(self, t: float) -> None:
+        """17-a (Codex impl r1 P2-1, r2), the real loop's call: a fresh reading off the pick height before the
+        insert's next moving frame. No stand-and-lift again (the insert stage already holds its D5 and cargo state):
+        the raised failure, holding the measured height -- recovery_required:insert_lift_lost."""
+        if self.ms.phase == "insert" and self._raised_plan() is not None:
+            self._raised_fail(t, "insert_lift_lost", float(self.hooks.lift_position()))
 
     def _raised_moving_phase(self) -> bool:
         """A raised job's stage in which the lift moves: the stand-and-lift, the lift, the lowering, and the raised
