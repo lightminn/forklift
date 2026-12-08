@@ -830,3 +830,51 @@ def test_an_id_printed_before_a_create_timeout_still_binds_the_cleanup(env):
     rec = json.loads((env.out / "slam" / "launch.json").read_text())
     assert rec["container_left"] is None and rec["id_mismatch"]["printed"] == "e" * 64
 
+
+
+# --- teleop console f-2: --plan-check and the expected site ids (plan 2026-12-07 f-2 1) ----------------------------
+
+def _cli_prep(monkeypatch, env, seen):
+    cli = _cli()
+    monkeypatch.setattr(cli.sp, "read_pointer", lambda root: {
+        "s10a": "s", "site_record": "r", "registry": "g", "bundle_root": str(root)})
+
+    def prep(paths, **kw):
+        seen.update(kw)
+        return env.prep
+
+    monkeypatch.setattr(cli, "prepare_run", prep)
+    return cli
+
+
+def test_plan_check_off_passes_check_plan_refuses_false_and_the_default_stays_on(env, monkeypatch, capsys):
+    seen: dict = {}
+    cli = _cli_prep(monkeypatch, env, seen)
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: (_ for _ in ()).throw(rsl.LaunchRefused("busy", "x")))
+    cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "p1")])
+    assert seen["check_plan_refuses"] is True
+    cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "p2"), "--plan-check", "off"])
+    assert seen["check_plan_refuses"] is False
+
+
+@pytest.mark.parametrize("flag, value", [("--expect-map-id", "another_map"),
+                                         ("--expect-registration-id", "another_registration")])
+def test_an_expected_site_id_that_differs_refuses_before_any_docker_start(env, monkeypatch, capsys, flag, value):
+    cli = _cli_prep(monkeypatch, env, {})
+    monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: pytest.fail("the docker start must not be reached"))
+    rc = cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o3"), flag, value])
+    last = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert rc == 2 and last["ok"] is False and last["reason"].startswith("slam_launch:site_changed")
+    assert not (env.tmp / "o3").exists()
+
+
+def test_expected_site_ids_that_match_go_on_to_the_launch(env, monkeypatch, capsys):
+    cli = _cli_prep(monkeypatch, env, {})
+    monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    reached = []
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: reached.append(1) or (_ for _ in ()).throw(
+        rsl.LaunchRefused("busy", "x")))
+    cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o4"), "--expect-map-id", env.prep.map_id,
+              "--expect-registration-id", "the_registration"])
+    assert reached == [1]

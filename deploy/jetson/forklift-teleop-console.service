@@ -14,8 +14,12 @@ Type=simple
 ExecStart=%h/.config/forklift-teleop/teleop_console_run.sh
 Restart=always
 RestartSec=3
-# SIGTERM: the bridge disarms the board and closes its record with the footer; give it time before SIGKILL
-TimeoutStopSec=15
+# SIGTERM to the console alone (KillMode=mixed): it disarms the board first, then closes its children -- the live
+# SLAM pose's bridge child (teleop console f-2) removes its container, up to 45 s -- and its record with the footer;
+# SIGKILL to whatever is left only at the timeout. control-group (the default) would stop the child at the same
+# moment as the DISARM and kill it before its container is removed (f-2 plan review r1 P2-4)
+KillMode=mixed
+TimeoutStopSec=60
 Environment=PYTHONUNBUFFERED=1
 
 [Install]
