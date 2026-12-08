@@ -427,6 +427,7 @@ class Bridge:
         """What a profile is checked against: the teleop limits this bridge drives under (design 2.1)."""
         lim, v = self.limits, self.vehicle
         return dprof.ProfileLimits(cap_mps=min(lim.direct_forward_mps, lim.direct_reverse_mps),
+                                   ratio_caps_mps=(lim.direct_forward_mps, lim.direct_reverse_mps),
                                    kappa_max=lim.curvature_inv_m, kappa_rate=lim.curvature_rate_inv_m_s,
                                    q_rate=self.kin.steering_rate_rad_s, accel_mps2=lim.accel_mps2,
                                    q_of_kappa=v.steering.angle, kappa_of_q=lambda q: self.kin.held_curvature((q,)))
