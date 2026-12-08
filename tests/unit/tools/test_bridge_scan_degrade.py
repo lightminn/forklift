@@ -295,3 +295,17 @@ def test_scans_dropped_for_turning_fast_are_a_stop_not_a_stale_lidar():
         w.permit.poll(w.host)
     assert w.permit.status()["dropped"].get("turning_fast", 0) >= 5
     assert w.ask() == (0.0, "turning_fast")
+
+
+def test_a_refusal_reads_as_a_stop_only_while_the_lidar_keeps_delivering():
+    """Codex #869 r5 P2: before any scan is placed a refused one is a stop (not no_snapshot's operator cap), and once
+    the lidar falls silent past the sensor timeout a stale lidar reads as scan_stale again, whatever was refused."""
+    w = DWorld()
+    w.dstep(15)  # the first scans: no STATE at the start of their timing window yet
+    assert w.permit.status()["scans_used"] == 0
+    assert w.ask() == (0.0, "motion_uncovered")
+    w.dstep(30)
+    assert w.permit.status()["scans_used"] > 0 and w.ask()[1] != "motion_uncovered"
+    w.permit.refused = (w.host / 1e9, "turning_fast")  # a refused scan, then silence
+    w.dstep(int(w.permit.layer.permission.config.sensor_timeout_s / 0.02) + 10, scans=False)
+    assert w.ask() == (0.0, "scan_stale")

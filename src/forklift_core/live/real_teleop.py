@@ -163,6 +163,11 @@ class EncoderSpeedParams:
         return (self.axle_accel_mps2 * (1.0 + k * self.track_m / 2.0) * t
                 + abs(float(v_axle_mps)) * max(0.0, float(dkappa)) * self.track_m / 2.0 + quant)
 
+    def worst_curvature_change(self) -> float:
+        """The largest curvature spread a valid reading's error width can take (``turn_bound`` with the steering
+        unknown, the longest interval and age); 0 without a map."""
+        return self.turn_bound(None, self.dt_max_s + self.max_age_s)[1]
+
     def worst_error(self) -> float:
         """The largest error width a valid reading can have: the longest interval and age, the shortest interval's
         quantization."""
@@ -514,8 +519,12 @@ def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: 
 # ------------------------------------------------------------------------------------------------ the cap (design 3)
 def command_cap_mps(limit_mps: float, p: EncoderSpeedParams) -> float:
     """The teleop command cap that keeps a normal command's encoder bound at or under ``limit_mps`` at the largest
-    curvature, the oldest reading and the longest interval: ``(V - M) / (1 + kappa_max track / 2)``."""
-    cap = (float(limit_mps) - p.worst_error()) / p.turn_factor
+    curvature, the oldest reading and the longest interval: ``(V - M - A T dk b/2) / (1 + kappa_max b/2 + dk b/2)``
+    -- the outer wheel at the command plus the error width, whose curvature-change term grows with the axle speed
+    (command + A T; dk the worst spread, Codex #869 r5 P2)."""
+    dk_b2 = p.worst_curvature_change() * p.track_m / 2.0
+    t = p.dt_max_s / 2.0 + p.max_age_s
+    cap = (float(limit_mps) - p.worst_error() - p.axle_accel_mps2 * t * dk_b2) / (p.turn_factor + dk_b2)
     if not cap > 0.0:
         raise ValueError(f"no command cap fits under {limit_mps} m/s with an error width of {p.worst_error():.4f}")
     return cap

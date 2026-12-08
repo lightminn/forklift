@@ -217,7 +217,12 @@ def test_the_repository_config_loads_and_gives_a_command_cap():
     assert p.axle_accel_mps2 == 0.8 and p.max_age_s == 0.05 and p.radius_m == veh.wheel_radius_m
     cap = rt.command_cap_mps(veh.teleop_speed_limit_mps, p)
     # under the bound by the error width and the full map's turn factor (0.5 m/s since the 2026-12-08 truck night)
-    assert cap == pytest.approx((veh.teleop_speed_limit_mps - p.worst_error()) / p.turn_factor)
+    # the outer wheel at the cap plus the worst error width, whose curvature-change term rides on the axle speed
+    # (Codex #869 r5 P2), sits on the limit
+    dk_b2 = p.worst_curvature_change() * p.track_m / 2
+    t = p.dt_max_s / 2 + p.max_age_s
+    assert cap * p.turn_factor + p.worst_error() + (cap + p.axle_accel_mps2 * t) * dk_b2 == pytest.approx(
+        veh.teleop_speed_limit_mps)
     assert 0.5 * veh.teleop_speed_limit_mps < cap < veh.teleop_speed_limit_mps
 
 

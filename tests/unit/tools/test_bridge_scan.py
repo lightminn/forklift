@@ -445,7 +445,7 @@ def test_the_yaw_rate_is_bounded_only_over_continuous_readable_states():
     p = World().permit
     dt = p.timing["dt_s"]
     p._motion.clear()  # noqa: SLF001
-    covered = [(1.0 - dt + 0.02 * i, 0.0, 0.1) for i in range(int(2 * dt / 0.02) + 1)]
+    covered = [(1.0 - dt + 0.02 * i, 0.0, 0.1, True) for i in range(int(2 * dt / 0.02) + 1)]
     p._motion.extend(covered)  # noqa: SLF001
     t_last = covered[-1][0]
     tail = max(0.0, 1.0 + dt - t_last)
@@ -462,5 +462,11 @@ def test_the_yaw_rate_is_bounded_only_over_continuous_readable_states():
     p._motion.extend(covered[:5] + covered[9:])  # noqa: SLF001
     assert p._yaw_rate_bound(1.0) is None  # a 0.1 s gap  # noqa: SLF001
     p._motion.clear()  # noqa: SLF001
-    p._motion.extend(covered[:5] + [(covered[5][0], math.nan, 0.1)] + covered[6:])  # noqa: SLF001
+    p._motion.extend(covered[:5] + [(covered[5][0], math.nan, 0.1, True)] + covered[6:])  # noqa: SLF001
     assert p._yaw_rate_bound(1.0) is None  # a steering that cannot be read  # noqa: SLF001
+    p._motion.clear()  # noqa: SLF001
+    p._motion.extend(covered[:5] + [(covered[5][0], 0.0, 0.1, False)] + covered[6:])  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0) is None  # a STATE whose time is not proven (no delay bound)  # noqa: SLF001
+    p._motion.clear()  # noqa: SLF001
+    p._motion.extend([(t, 0.0, 5.0, True) for t, *_ in covered])  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0) > 5.0 * k_r * 0.99  # never cut at v_max (Codex #869 r5 P1)  # noqa: SLF001
