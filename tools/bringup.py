@@ -3562,7 +3562,11 @@ def execute(args, bench: Bench) -> dict:
                         f"{'' if profile is None else f', triangle {list(args.profile_tri)}'}"
                         f"{'' if not names else f', checks off: {list(names)}'}"
                         f"{', single-axis image: the other channels stay cut' if getattr(args, 'single_axis', False) else ''}).")
-            if session.bench is None:  # the bench path asks nothing before the run (user 2026-11-30)
+            # the bench path asks nothing before the run (user 2026-11-30) -- a bench-image board is the bench path
+            # with or without a bench option (hardware-day review item 20: a plain run there got the old question).
+            # The product the link read on this connection; the ARM's preflight reads it again and a reconnect before
+            # the ARM ends the run, so the answer is the armed board's. Unknown: asked as before.
+            if session.bench is None and not bl.bench_image(bench.host.usb_product):
                 _confirm(args, what + " Outputs on only after the IPROPI protection is confirmed (user decision); "
                                       "the window inside the mechanical limits.")
             else:

@@ -278,6 +278,27 @@ def test_no_scan_source_drives_under_the_operators_cap():
     assert r.bridge.permit_view()["reason"] == "unjudgeable:no_scan"
 
 
+def test_the_operators_lidar_off_drives_under_the_cap_at_once_and_on_again_reads_the_scan():
+    """Hardware-day review item 20: the parts table's LiDAR off reads the floor permit as no scan at once (host side,
+    no ARM needed) -- the operator's cap instead of the layer's zero -- and switched back on the layer judges again."""
+    floor = Floor("blocked", 0.0)
+    r = armed(drig(floor=floor, duty_cap=0.10))
+    r.run(20, teleop=FWD)
+    assert not r.nonzero_sent()
+    r.bridge.set_part_off("lidar", True)
+    n = len(r.sent)
+    r.run(40, teleop={"speed_ratio": 1.0, "curvature_ratio": 0.0, "extra": {"drive_input_released": True}})
+    r.run(40, teleop=FWD)
+    assert 0.0 < top_wheel(r, n) <= 0.10 / KFF + 1e-6
+    assert r.bridge.permit_view()["reason"] == "unjudgeable:lidar_off"
+    assert r.bridge.parts_view()["off"]["lidar"] is True
+    r.bridge.set_part_off("lidar", False)
+    r.run(10, teleop=FWD)
+    n = len(r.sent)
+    r.run(20, teleop=FWD)
+    assert not r.nonzero_sent(n) and r.bridge.permit_view()["reason"] == "blocked"
+
+
 def test_without_degrade_no_scan_still_moves_nothing():
     r = Rig(floor=Floor("no_scan", 0.0))
     r.to_teleop()

@@ -120,6 +120,28 @@ def test_a_bench_run_drives_with_no_prompt_and_no_confirmation_flag(model, monke
     assert res.get("power_switch_in_hand") is False
 
 
+def test_a_run_without_bench_options_on_the_bench_image_asks_nothing(model, monkeypatch):
+    # hardware-day review item 20: a bench-image board is the bench path with or without a bench option -- the plain
+    # commissioning question is not asked there (the board's defaults go in its BENCH_SET)
+    def no_terminal(*_a, **_k):
+        raise AssertionError("the bench image read the terminal")
+
+    monkeypatch.setattr(bringup.sys.stdin, "readline", no_terminal, raising=False)
+    monkeypatch.setattr(bringup, "_tty_line", no_terminal)
+    b = model("--bench", "1")
+    res = bringup.execute(args(axis="L", duty=0.1, seconds=0.6, observed="none", yes=False), b)
+    assert res["result"] == "ok" and res["cleanup_confirmed"], res
+    assert res["bench_set"]["overrides"] is False
+
+
+def test_the_plain_image_still_asks(model, monkeypatch):
+    asked = []
+    monkeypatch.setattr(bringup.sys.stdin, "readline", lambda *_a: asked.append(1) or "no\n", raising=False)
+    b = model()
+    res = bringup.execute(args(axis="L", duty=0.1, seconds=0.6, observed="none", yes=False), b)
+    assert asked and res["result"] == "refused" and "did not confirm" in res["why"], res
+
+
 def test_a_plain_arm_is_never_sent_to_the_bench_image(model):
     """The host itself refuses a plain ARM on the bench image (the board would answer wrong_build)."""
     b = model("--bench", "1")

@@ -45,8 +45,9 @@ UNMEASURED = "unmeasured"
 # odometry under it invalid): a DEGRADE session takes the operator's cap on them instead of 0
 # layer_worker_dead: the scan permit's layer worker ended (docs/plans/2026-12-07-teleop-scan-worker.md) -- the LiDAR
 # function lost, as no_scan; layer_pending and layer_lag are not here: a result is due within the budget, held at 0
+# lidar_off: the operator switched the LiDAR off in the parts table (hardware-day review item 20) -- as no_scan
 UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_snapshot", "scan_period",
-               "layer_worker_dead")
+               "layer_worker_dead", "lidar_off")
 UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
 LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
 STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
@@ -732,7 +733,7 @@ class TeleopBridge:
         self._duty_over_warned: tuple | None = None  # the arming (boot-free arm_gen) already warned
         self._sent_tops: list[tuple[int, float]] = []  # (host ns, largest |wheel target|) of the DRIVEs sent
         self.mt = MtTracker(parts.config) if self.degrade else None
-        self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False}
+        self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False, "lidar": False}
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
         self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
@@ -846,7 +847,8 @@ class TeleopBridge:
 
     def set_part_off(self, part: str, off: bool) -> None:
         """The operator's off per part (plan 2.7): steering and lift go out with the next ARM, an MT at once (host
-        side only: a DEGRADE arming does not control with them)."""
+        side only: a DEGRADE arming does not control with them), the LiDAR at once (host side: the floor permit reads
+        as no scan, the operator's cap -- hardware-day review item 20)."""
         if part not in self.part_off:
             raise ValueError(f"unknown part {part!r}")
         self.part_off[part] = bool(off)
@@ -913,7 +915,10 @@ class TeleopBridge:
         """The floor permit as the session reads it: unchanged without DEGRADE; in DEGRADE (plan 2.6, 2.8) a permit
         that cannot be judged gives the operator's cap -- half of it, and the obstacle's reason kept, when it
         follows a layer zero in that direction while the same drive input is still held."""
-        lim, why = self.floor_permit(curvatures, direction, check_speed)
+        if self.degrade and self.part_off["lidar"]:
+            lim, why = 0.0, "lidar_off"  # the scan is not read: judged as no scan source (the latch rules hold)
+        else:
+            lim, why = self.floor_permit(curvatures, direction, check_speed)
         if not self.degrade:
             return lim, why
         released = self._input_released()
