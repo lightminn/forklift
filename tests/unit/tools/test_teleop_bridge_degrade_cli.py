@@ -177,11 +177,11 @@ def test_the_record_names_the_board_of_each_opening_once():
 
 def test_the_vehicle_files_duty_sign_is_the_one_the_session_reads():
     """Codex impl review P1-7: the DEGRADE session leaves config/real/vehicle.yaml (its hash is S10's evidence) as it
-    was and reads the duty sign from it -- since 2026-12-08 the user's L -1 (a positive duty turned L backwards)."""
+    was and reads the duty sign from it -- since 2026-12-08 the user's R -1 (the reversed wheel)."""
     raw = (REPO / "config" / "real" / "vehicle.yaml").read_text()
     before = raw
     b, _c, _cycles = rig(degrade=True)
-    assert tuple(b.vehicle.wheel_duty_sign) == (-1, 1)
+    assert tuple(b.vehicle.wheel_duty_sign) == (1, -1)
     assert (REPO / "config" / "real" / "vehicle.yaml").read_text() == before
 
 
@@ -428,8 +428,8 @@ def test_the_bridge_takes_the_duty_sign_from_its_own_vehicle():
 
     good = tb.load_parts(tb.TELEOP_PARTS_YAML, duty_sign=(-1, -1))
     b = tb.Bridge(NoDevice(), safety_watch=False, degrade=True, parts=good)
-    # the file's sign (L -1 since 2026-12-08), not the parts' (-1, -1)
-    assert tuple(b.parts.config.duty_sign) == tuple(b.vehicle.wheel_duty_sign) == (-1, 1)
+    # the file's sign (R -1 since 2026-12-08), not the parts' (-1, -1)
+    assert tuple(b.parts.config.duty_sign) == tuple(b.vehicle.wheel_duty_sign) == (1, -1)
     assert b.core.parts is b.parts and b.parts.sha256 == good.sha256
     assert replace(good, config=b.parts.config) == b.parts
 
