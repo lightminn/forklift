@@ -120,13 +120,12 @@ int main(void)
            c->commission_duty_max_e4[1], c->commission_duty_max_e4[2], c->commission_duty_max_e4[3],
            (unsigned long)c->commission_time_ms[0], (unsigned long)c->commission_time_ms[1],
            (unsigned long)c->commission_time_ms[2], (unsigned long)c->commission_time_ms[3]);
-    CHECK(kth_raw_zero_outside_range(&c->steer));
-    CHECK(kth_raw_zero_outside_range(&c->lift));
-    /* Raw zero inside the steering range is refused by the board rules (not by the core). */
-    drive_config bad = *c;
-    bad.steer.zero_offset_rad = 0.0f;
-    CHECK(drive_config_valid(&bad));
-    CHECK(!board_config_valid(&bad));
+    /* Raw zero inside the steering range is a valid configuration (2026-12-08: the magnet cannot be refitted and the
+       steering's raw angle crosses 0; the core tells a stuck-low MISO apart, test_abs_axis). */
+    drive_config zero_inside = *c;
+    zero_inside.steer.zero_offset_rad = 0.0f;
+    CHECK(drive_config_valid(&zero_inside));
+    CHECK(board_config_valid(&zero_inside));
     /* Outputs open only in a commissioning configuration (motor output design 2) or a normal one
        with the user's e-stop waiver (plan 2026-11-18). */
     drive_config open = *c;

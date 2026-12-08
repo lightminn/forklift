@@ -1639,3 +1639,33 @@ def test_a_neutral_queued_before_the_lift_came_back_on_is_not_the_release():
     r.run(2, teleop=lifting(0, released=True))
     r.run(30, teleop=lifting(1, released=False))
     assert r.mcu.lift > h0 + 0.005
+
+
+class RawZeroMcu(DegradeMcu):
+    """The steering KTH frames arrive and pass the CRC, the axis stays invalid (a raw 0 since boot): the frame counter
+    rises every STATE, the CRC error counter does not (``crc`` adds errors instead)."""
+
+    frames = 0
+    crc = False
+
+    def state(self):
+        self.frames = (self.frames + 20) & 0xFFFF
+        errs = self.frames if self.crc else 0
+        return replace(super().state(), kth_frames=(self.frames, 0), kth_crc_errors=(errs, 0))
+
+
+@pytest.mark.parametrize("crc", [False, True])
+def test_the_steering_row_names_a_raw_zero_sensor_and_not_a_crc_failure(crc):
+    """2026-12-08: the board reads raw 0 since boot as a stuck-low MISO (firmware abs_axis.h); the console says a small
+    turn by hand clears it -- only when the frames pass the CRC (a CRC failure is another fault)."""
+    mcu = RawZeroMcu()
+    mcu.crc = crc
+    mcu.faults = FaultFlag.STEER_SENSOR_INVALID
+    r = drig(mcu=mcu)
+    armed(r)
+    r.run(5, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
+    view = r.bridge.parts_view()
+    assert view["raw_zero"] == {"steering": not crc, "lift": False}
+    mcu.faults = FaultFlag(0)
+    r.run(2, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
+    assert r.bridge.parts_view()["raw_zero"]["steering"] is False

@@ -231,16 +231,23 @@ def test_a_pushed_hold_comes_back(mrig):
 
 
 def test_a_refused_first_hold_is_written_once_and_closed_with_a_zero(mrig):
-    """The axis pushed to raw 0 before the first HOLD: the board refuses it (sensor_invalid); exactly one HOLD is
-    written, then the stop rule's zero, never another HOLD."""
+    """The axis pushed to raw 0 before the first HOLD: the board refuses the run (sensor_invalid) and never writes a
+    second HOLD. Since the raw-0 rule (#865) a 0x0000 far from the last angle is a refused sample that also sets the
+    bench zero-suspect wait, so the refusal usually comes at the BENCH_ARM, before any HOLD; when the ARM was already
+    accepted, the one HOLD written is refused and closed with the stop rule's zero."""
     c, b, run_until, m = mrig("--kth-start-raw", "256,256", "--axis-push-steer-rad", "-0.3926990817")
     b.send("bench_run", **hold())
     assert run_until(lambda: c.run is not None and c.run.phase in ("arm", "prep"), 6.0)
     m.proc.send_signal(signal.SIGUSR1)
     assert run_until(lambda: b.results, 8.0), b.replies
     res = b.results[-1]
-    assert res["start"] == "refused:sensor_invalid" and not res["verdict"]["run_cleanup"]["ok"], res
-    assert len(holds_written(c)) == 1
+    assert not res["verdict"]["run_cleanup"]["ok"], res
+    if res["aborted"] == "arm_refused":
+        assert "faults:STEER_SENSOR_INVALID" in res["verdict"]["run_cleanup"]["why"], res
+        assert len(holds_written(c)) == 0
+    else:
+        assert res["start"] == "refused:sensor_invalid", res
+        assert len(holds_written(c)) == 1
 
 
 def test_a_reversed_sign_distance_stops_without_progress(rig):  # noqa: F811

@@ -47,8 +47,8 @@ static drive_config make(void)
     c.steer_pi = (pi_config){.kp = 1.0f, .out_max = 0.2f};
     c.lift_pi = (pi_config){.kp = 2.0f, .out_max = 0.2f};
     /* KTH7801 axes: the CRC bit order is chosen on first hardware (S2), so is each axis's zero.
-       Joint zero is placed half a turn from sensor 0 so that a stuck-low MISO (frame 0x0000,
-       which passes the CRC) reads out of range (board design 3.7). S2 실측 대기. */
+       Joint zero half a turn from sensor 0 is only the placeholder until S2; raw 0 may lie inside the range (the
+       core rejects a 0x0000 that is not next to 0, abs_axis.h). S2 실측 대기. */
     c.steer = (abs_axis_config){.crc = KTH_CRC_G704_BYTES,
                                 .zero_offset_rad = PI_F,
                                 .sign = 1,

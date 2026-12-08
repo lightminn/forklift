@@ -378,11 +378,17 @@ def test_a_refused_first_non_zero_is_written_once_and_closed_with_a_written_zero
         monkeypatch.setattr(bringup.CommissionSession, "confirm_bench_arm", confirm_then_push)
         res = bringup.execute(args(axis="M", duty=0.2, seconds=2.0, bench_bypass="steer_range", bench_duty_max=0.25,
                                    bench_time_max=5.0, stop_kth_turns=0.5, observed="none"), b)
-        assert res.get("start") == "refused" and res["aborted"] == "bench_start_refused_sensor_invalid", res
         coms = [w for w in b.writes if w.kind == "COMMISSION"]
         nz = [i for i, w in enumerate(coms) if w.duty_e4]
-        assert len(nz) == 1, coms
-        assert any(w.duty_e4 == 0 for w in coms[nz[0] + 1:])  # the closing zero went out
+        if res.get("aborted") == "authorization_revoked":
+            # raw-0 rule (fix/kth-raw-zero-crossing): a raw 0 far from the axis's 0 latches STEER_SENSOR_INVALID at
+            # once, so the board faults before the first non-zero; nothing non-zero is written and the run is closed
+            assert "STEER_SENSOR_INVALID" in str(res) and not nz, (res, coms)
+            assert b.writes[-1].kind == "DISARM", b.writes
+        else:
+            assert res.get("start") == "refused" and res["aborted"] == "bench_start_refused_sensor_invalid", res
+            assert len(nz) == 1, coms
+            assert any(w.duty_e4 == 0 for w in coms[nz[0] + 1:])  # the closing zero went out
     finally:
         m.close()
 
@@ -610,11 +616,16 @@ def test_a_refused_first_hold_is_written_once_and_closed_with_a_written_zero(mcu
 
         monkeypatch.setattr(bringup.CommissionSession, "confirm_bench_arm", confirm_then_push)
         res = bringup.execute(hargs(hold="here", seconds=2.0), b)
-        assert res["hold"]["start"] == "refused" and res["aborted"] == "bench_start_refused_sensor_invalid", res
         holds = [w for w in b.writes if w.kind == "BENCH_HOLD"]
-        assert len(holds) == 1, holds
-        later = [w for w in b.writes if w.order > holds[0].order and w.kind == "COMMISSION"]
-        assert later and later[0].duty_e4 == 0 and later[0].axis == 2, later
+        if res.get("aborted") == "authorization_revoked":
+            # raw-0 rule: the board faults STEER_SENSOR_INVALID before the first HOLD; none is written, the run closed
+            assert "faults:STEER_SENSOR_INVALID" in res["hold"]["verdict1"]["why"] and not holds, (res, holds)
+            assert b.writes[-1].kind == "DISARM", b.writes
+        else:
+            assert res["hold"]["start"] == "refused" and res["aborted"] == "bench_start_refused_sensor_invalid", res
+            assert len(holds) == 1, holds
+            later = [w for w in b.writes if w.order > holds[0].order and w.kind == "COMMISSION"]
+            assert later and later[0].duty_e4 == 0 and later[0].axis == 2, later
     finally:
         m.close()
 
