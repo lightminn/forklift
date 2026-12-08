@@ -93,3 +93,15 @@ def test_a_lidar_write_that_changes_the_no_return_policy_voids_c14():
     empty = invalidated_by("lidar", old_sha=OLD, new_sha=NEW, s10=_record(), old_policy_sha=pol_old,
                            new_policy_sha=pol_new)
     assert not any("C14" in line for line in empty)  # no approval yet: nothing to void
+
+
+def test_each_voided_item_says_whether_it_refuses_or_warns():
+    """Hardware-day review item 1 (user 2026-12-08): a vehicle.yaml write voids C2 s5_safety and C13 stop_model
+    (refusals until measured again) and C14 jetson_load (a warning) -- the stop_files chain the day's order follows."""
+    rec = {"items": {n: {"status": "pass", "binds": {"stop_files": {"vehicle": OLD}}}
+                     for n in ("s5_safety", "stop_model", "jetson_load")}}
+    lines = invalidated_by("vehicle", old_sha=OLD, new_sha="b" * 64, s10=rec)
+    by = {line.split(":")[0]: line for line in lines if line.startswith("C")}
+    assert by["C2 s5_safety"].endswith("(refused until then)")
+    assert by["C13 stop_model"].endswith("(refused until then)")
+    assert by["C14 jetson_load"].endswith("(warning: the run goes on)")

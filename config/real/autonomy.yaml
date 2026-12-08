@@ -2,7 +2,7 @@
 # config/isaac_transport_measured.yaml (the measured chassis' Isaac settings) unless noted; the steering rate and
 # every curvature cap come from config/real/vehicle.yaml at assembly, not from here.
 lift_target_m: 0.20          # the carry height S10 lifts to and stops at (isaac_transport_measured)
-lift_rate_mps: 0.06
+lift_rate_mps: 0.02          # within the board's lift_rate_max 0.02 (board_config.c; lead 2026-12-08, C11 board limit)
 drive_acceleration_mps2: 0.30
 withdraw_speed_mps: 0.06     # within s10a.yaml max_speed_mps
 speeds:                      # rear-axle m/s per phase, all within s10a.yaml max_speed_mps (provisional)
