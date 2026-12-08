@@ -79,8 +79,11 @@ def load_states(path) -> list[St]:
     out: list[St] = []
     boot = None
     acc = prev = None
-    with Path(path).open() as f:
-        for line in f:
+    paths = [path] if isinstance(path, (str, Path)) else list(path)
+    for path in paths:  # several records in order: the bench console writes a run.jsonl per run (lead 2026-12-08)
+        with Path(path).open() as f:
+            lines = f.read().splitlines()
+        for line in lines:
             line = line.strip()
             if not line or '"state"' not in line:
                 continue
@@ -228,7 +231,7 @@ def _floats(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("record")
+    ap.add_argument("record", nargs="+", help="one record, or several read in order (bench run.jsonl files)")
     ap.add_argument("--pick", type=_ints)
     ap.add_argument("--tape-cm", type=_floats)
     ap.add_argument("--rest-s", type=float, default=REST_S)
