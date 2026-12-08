@@ -57,7 +57,7 @@ def test_the_permit_opens_only_on_a_published_snapshot_and_the_cycle_never_refre
 def test_scans_handed_over_while_the_worker_is_busy_all_go_into_the_next_refresh():
     held = Held()
     w = tb.World(worker=held)
-    w.step(25)  # several scans, several jobs
+    w.step(35)  # several scans, several jobs  # the yaw-rate gate needs STATEs over a scan's whole timing window first (about 0.35 s; Codex #869 r4 P2)
     jobs = list(held.jobs)
     assert len(jobs) >= 3
     held.run()
@@ -81,7 +81,7 @@ def test_a_stuck_worker_closes_the_permit_once_the_snapshot_is_past_its_age_limi
     layer_budget_s; behind the budget the lag is counted, and past the limit with a scan in work it is 0."""
     held = Held()
     w = tb.World(worker=held)
-    w.step(25)
+    w.step(35)  # the yaw-rate gate's warm-up (Codex #869 r4 P2)
     held.run()
     w.step(1, scans=False)
     assert w.ask()[0] > 0.0
@@ -350,7 +350,7 @@ def test_jetson_timing_keeps_an_open_floor_open_between_results(monkeypatch, del
     """The 3e29279a flicker: between results the permit went to layer_pending / layer_lag. With the age limit at
     sensor_timeout_s + layer_budget_s it stays open on every cycle, at the Jetson's p50 and at its maximum delay."""
     w, step = _jetson_world(monkeypatch, delay_ms=delay_ms)
-    step(30)
+    step(40)  # the yaw-rate gate needs STATEs over a scan's whole timing window first (about 0.35 s; Codex #869 r4 P2)
     assert w.permit.snapshot is not None
     for _ in range(250):  # 5 s
         step()

@@ -1,7 +1,7 @@
 """8.1 record (docs/plans/2026-12-08-real-leg-end-creep.md): each motion_hold row of the real transport core carries
 ``leg_end`` -- the leg end's distance, the measured reading's width (its bound less its magnitude, the largest over
 half a second) and whether the leg end's slack decided the hold -- so a stall on the real truck tells width, distance
-and arrival apart. Record only: the permission is unchanged."""
+and arrival apart. (The cap near the leg end is test_real_leg_end_creep's.)"""
 
 from __future__ import annotations
 
@@ -35,12 +35,6 @@ def test_an_obstacle_hold_is_not_recorded_as_the_slacks():
     assert out.obstacle_hold and out.requested_speed == 0.0, out
     leg_end = (c.state.get("motion_hold_diag") or {}).get("leg_end")
     assert leg_end is None or leg_end["end_hold"] is False
-
-
-def test_the_permission_is_unchanged_near_the_end():
-    c, _, _ = transport_core(SafetySpeed(0.05, 0.07, (1,)), left=0.06)
-    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.07, False, None)
-    assert out.why != "leg_end_cap", out
 
 
 def _trace(arc_limit, asked=0.0195, branch="slack_end"):

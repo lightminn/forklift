@@ -496,13 +496,13 @@ def test_the_operators_steering_off_waits_for_the_next_arm():
 
 
 def test_the_latched_cap_is_half_the_effective_cap_when_the_teleop_cap_is_lower():
-    """P1-5: with the default duty cap 0.30 the straight teleop cap is the lower one; latched, the wheels get half of
-    that, not half of 0.30."""
+    """P1-5: when the straight teleop cap is the lower one, latched, the wheels get half of that, not half of the duty
+    cap (duty cap 0.60: with the teleop cap at 0.5 m/s since 2026-12-08 the default 0.30 no longer makes this case)."""
     floor = Floor("blocked", 0.0)
-    r = armed(drig(floor=floor, duty_cap=0.30))
+    r = armed(drig(floor=floor, duty_cap=0.60))
     teleop_top = r.kin.command(r.bridge._teleop_cap_mps(1), 0.0)  # noqa: SLF001
-    eff = min(0.30 / KFF, max(abs(float(w)) for w in teleop_top.wheel_rates_rad_s))
-    assert eff < 0.5 * 0.30 / KFF  # the case: the half duty cap alone would not halve anything
+    eff = min(0.60 / KFF, max(abs(float(w)) for w in teleop_top.wheel_rates_rad_s))
+    assert eff < 0.5 * 0.60 / KFF  # the case: the half duty cap alone would not halve anything
     r.run(20, teleop=held(False))
     floor.reason = "scan_stale"
     n = len(r.sent)
@@ -1202,7 +1202,10 @@ def test_a_reversal_with_an_invalid_speed_waits_on_the_board_though_the_mts_are_
     as with no MT."""
     from test_teleop_bridge_cycle import MS, encode
     r = armed(drig(floor=Floor("ok", 1.0)))
-    r.run(30, teleop=FWD)
+    # 0.2 m/s as before the 0.5 m/s teleop cap of 2026-12-08: from 0.5 m/s the output's slew to 0 takes longer, and
+    # in this harness (STATEs without round trips) the delay bound grows past the 50 ms freshness limit first --
+    # a stale stop (kept: no fresh STATE), not the invalid speed, which a DEGRADE session never stops on
+    r.run(30, teleop={"speed_ratio": 0.4, "curvature_ratio": 0.0})
     seen = {"zero_us": None, "rev_us": None}
     recv = r.mcu.receive
 

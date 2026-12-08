@@ -116,7 +116,8 @@ class RealKinematics:
         self.cfg = cfg
         sc = cfg.steering_control
         self.steering_rate_rad_s = sc["steering_rate_rad_s"]
-        self.creep_threshold_rad = sc["creep_threshold_rad"]
+        self.creep_threshold_rad = sc["creep_threshold_rad"]  # AUTO (mission core)
+        self.teleop_creep_threshold_rad = sc.get("teleop_creep_threshold_rad", sc["creep_threshold_rad"])
         self.presteer_threshold_rad = sc["presteer_threshold_rad"]
         self.straight_threshold_rad = sc["straight_threshold_rad"]
 
@@ -178,7 +179,7 @@ def teleop_limit_overrides(kinematics) -> dict:
     """The TeleopLimits fields a kinematics sets (design D2): the simulation's keeps every default; the real
     truck's gives its creep and straight-ahead tolerances on q. ``TeleopLimits(**teleop_limit_overrides(k), ...)``."""
     if isinstance(kinematics, RealKinematics):
-        return {"creep_threshold_rad": kinematics.creep_threshold_rad,
+        return {"creep_threshold_rad": kinematics.teleop_creep_threshold_rad,
                 "recovery_steer_tol_rad": kinematics.straight_threshold_rad,
                 # the teleop curvature cap follows the steering map's own range (user 2026-12-08)
                 "curvature_inv_m": max(abs(k) for k in kinematics.cfg.steering.curvature_range)}

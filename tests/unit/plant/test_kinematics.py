@@ -128,6 +128,8 @@ def test_teleop_limits_take_the_real_kinematics_tolerances(ack):
     k = RealKinematics(real_vehicle_from_mapping(mapping(steering_control=sc), CHASSIS))
     lim = TeleopLimits(**teleop_limit_overrides(k))
     assert (lim.creep_threshold_rad, lim.recovery_steer_tol_rad) == (0.2, 0.03)
+    # the teleop curvature cap is the steering map's own range (user 2026-12-08), not the generic default
+    assert lim.curvature_inv_m == max(abs(c) for c in k.cfg.steering.curvature_range)
     assert TeleopLimits(**teleop_limit_overrides(ack)) == TeleopLimits()
     assert creep(0.4, 0.1, lim.creep_threshold_rad) == 0.4 and creep(0.4, 0.1) == 0.1  # AUTO uses the same rule
 

@@ -42,9 +42,17 @@ KFF_HEADROOM = 1.25  # the old derivation's margin: what an absent wheel_feedfor
 KFF_MAX = 1.0  # duty per wheel rad/s: a full duty at 1 rad/s is far past any wheel this truck has
 KFF_MIN = 1e-3  # a full duty at 1000 rad/s; below it a C float header value may round to 0 (Codex kff P2-5)
 FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
+# The steering's backlash between the KTH (motor side) and the wheels: on the 2026-12-08 truck night the KTH turned 76
+# counts (0.117 rad) at 0.15-0.2 duty with the wheels standing (lead; docs/plans/2026-12-09-steering-backlash-and-yaw.md).
+# A wheel angle may sit this far from the measured q either way; a provisional bound until the backlash is measured
+STEERING_BACKLASH_RAD = 0.117
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
 _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad",
                      "command_margin_rad")
+# optional (2026-12-08 truck night, Codex P2): the teleop's own creep tolerance (absent: creep_threshold_rad) and the
+# AUTO command curvature cap (absent: the steering map's command range) -- the manual steering reaches the mechanism
+# ends while AUTO keeps the planner's and tracker's range
+_STEERING_CONTROL_OPTIONAL = ("teleop_creep_threshold_rad", "auto_curvature_inv_m")
 _PROV_KEYS = {"source", "measured", "until"}
 
 
@@ -81,6 +89,36 @@ class SteeringMap:
     @property
     def curvature_range(self) -> tuple[float, float]:
         return self.curvatures_inv_m[0], self.curvatures_inv_m[-1]
+
+    def curvature_span(self, angles, margin_rad: float) -> tuple[float, float] | None:
+        """(lowest, highest) curvature the steering can hold within ``margin_rad`` of the measured ``angles`` (the
+        span clipped to the map's ends; the curvature is monotone, so the span's ends bound it). None when an angle
+        is not finite or outside the map: the caller falls back to the whole map (2026-12-09, lead)."""
+        qs = [float(a) for a in angles]
+        if not qs or any(self.curvature(q) is None for q in qs):
+            return None
+        low, high = self.angle_range
+        lo, hi = max(min(qs) - float(margin_rad), low), min(max(qs) + float(margin_rad), high)
+        return float(self.curvature(lo)), float(self.curvature(hi))
+
+    def curvature_bound(self, angles, margin_rad: float) -> float | None:
+        """The largest |curvature| of ``curvature_span``; None as it is."""
+        span = self.curvature_span(angles, margin_rad)
+        return None if span is None else max(abs(span[0]), abs(span[1]))
+
+    def max_curvature_change(self, width_rad: float, within: tuple[float, float] | None = None) -> float:
+        """The largest curvature change over any ``width_rad`` of the map, or of the angles ``within`` (lo, hi):
+        ``max_x k(x + w) - k(x)`` with x and x + w inside. A table is piecewise linear, so the largest sits where x or
+        x + w is a point or an end; ideal_bicycle's tan is steepest at the ends, taken too."""
+        low, high = self.angle_range
+        if within is not None:
+            low, high = max(low, float(within[0])), min(high, float(within[1]))
+        if high <= low:
+            return 0.0
+        w = min(max(0.0, float(width_rad)), high - low)
+        xs = {low, high - w, *(a for a in self.angles_rad if low <= a <= high - w),
+              *(a - w for a in self.angles_rad if low <= a - w <= high - w)}
+        return max(float(self.curvature(min(x + w, high))) - float(self.curvature(x)) for x in xs)
 
     def curvature(self, angle_rad: float) -> float | None:
         """None outside the map (non-finite or beyond its ends): no extrapolation. An angle that is
@@ -184,6 +222,14 @@ class RealVehicleConfig:
         return self.steering.curvature(lo + m), self.steering.curvature(hi - m)
 
     @property
+    def auto_command_curvature_range(self) -> tuple[float, float]:
+        """AUTO's command range: ``command_curvature_range`` within ``steering_control.auto_curvature_inv_m`` when
+        given (the planner, the tracker and the autonomy assembly's check read this; teleop reads the map's own)."""
+        lo, hi = self.command_curvature_range
+        cap = self.steering_control.get("auto_curvature_inv_m")
+        return (lo, hi) if cap is None else (max(lo, -float(cap)), min(hi, float(cap)))
+
+    @property
     def enc_gap_max_us(self) -> int:
         """The longest wheel-read gap the firmware allows: the largest step at the encoder bound inside it stays
         within the fold check's margin (FOLD_MARGIN_COUNTS), in whole ms, at most ENC_GAP_MAX_US_CEIL."""
@@ -258,9 +304,12 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     rate = _positive(rl["rad_s"], "wheel_rate_limit.rad_s")
     prov["wheel_rate_limit"] = _provenance(rl, "wheel_rate_limit")
     sc = data["steering_control"]
-    if not isinstance(sc, dict) or set(sc) != {*_STEERING_CONTROL, "provenance"}:
-        raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance")
-    control = {k: _positive(sc[k], f"steering_control.{k}") for k in _STEERING_CONTROL}
+    if not isinstance(sc, dict) or not {*_STEERING_CONTROL, "provenance"} <= set(sc) \
+            or not set(sc) <= {*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL, "provenance"}:
+        raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance "
+                         f"(optional {list(_STEERING_CONTROL_OPTIONAL)})")
+    control = {k: _positive(sc[k], f"steering_control.{k}") for k in (*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL)
+               if k in sc}
     q_lo, q_hi = steering.angle_range
     q_straight = steering.angle(0.0)  # a table need not put straight ahead at q = 0 (Codex transport round 30 P2)
     margin = control["command_margin_rad"]

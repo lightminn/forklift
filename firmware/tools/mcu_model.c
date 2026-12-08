@@ -423,6 +423,10 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
         c.duty_sign[ch] = 1;
         c.overcurrent_a[ch] = 5.0f;
     }
+    /* the wheels as the board has them (vehicle.yaml wheel_duty_sign, the host's polarity check reads the same):
+       with (+1, +1) here the host read a sound R as reversed (Codex truck-night P2) */
+    c.duty_sign[DRIVE_CH_L] = FW_WHEEL_DUTY_SIGN_L;
+    c.duty_sign[DRIVE_CH_R] = FW_WHEEL_DUTY_SIGN_R;
     c.drv_config3 = 0x40;
     c.drv_config4 = 0x04;
     c.ipropi_ohm = 1000.0f;

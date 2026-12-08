@@ -868,3 +868,32 @@ def test_the_confirmation_sizes_bs_reach_by_bs_own_cap():
                           **loop._b_stop_model())  # noqa: SLF001
     assert loop._b_preview_reach() == pytest.approx(want)  # noqa: SLF001
     assert loop._b_hull_reach() == pytest.approx(want)  # noqa: SLF001
+
+
+def test_the_b_stop_model_turns_from_the_measured_steering():
+    """Codex #869 r4 P1-1: B's stop model covers the measured steering to AUTO's command ends with the response and
+    the backlash -- a q left at 30 deg by a manual drive is turned from -- and the whole map without a trusted q."""
+    import dataclasses
+
+    from forklift_core.live.real_loop import STEER_RESPONSE_NOMINAL_RAD
+    from forklift_core.mcu_link.messages import FaultFlag
+    from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
+
+    loop = b_rig().loop
+    steering = loop.kin.cfg.steering
+    auto = [steering.angle(k) for k in loop.kin.cfg.auto_command_curvature_range]
+    full = max(abs(k) for k in steering.curvature_range)
+    base = loop.host._state  # noqa: SLF001
+    assert base is not None
+    margin = STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD
+    for q, want in ((0.0, steering.curvature_bound(auto, margin)), (0.53, steering.curvature_bound([0.53], margin))):
+        loop.host._state = dataclasses.replace(base, steering_rad=q)  # noqa: SLF001
+        got = loop._b_stop_model()["kappa_max_inv_m"]  # noqa: SLF001
+        assert got == pytest.approx(want) and got < full, (q, got)
+    loop.host._state = dataclasses.replace(base, steering_rad=0.0,  # noqa: SLF001
+                                           fault_flags=FaultFlag(int(base.fault_flags) | FaultFlag.STEER_SENSOR_INVALID))
+    assert loop._b_stop_model()["kappa_max_inv_m"] == pytest.approx(full)  # noqa: SLF001
+    loop.host._state = None  # noqa: SLF001
+    assert loop._b_stop_model()["kappa_max_inv_m"] == pytest.approx(full)  # noqa: SLF001
+    loop.host._state = base  # noqa: SLF001
+    assert loop._b_stop_model(mechanical=True)["kappa_max_inv_m"] == pytest.approx(full)  # noqa: SLF001

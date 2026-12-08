@@ -890,3 +890,46 @@ def test_a_feed_with_a_pool_carries_its_gate():
     finally:
         off.setup.worker.close()
     _ = time
+
+
+class _RecordingPool:
+    state, reason = "ready", None
+
+    def __init__(self):
+        self.params = []
+
+    def read(self, scenes, spec, stage, params, through):
+        self.params.append(params)
+        return [bd_read(s, spec, stage=stage, b_openings_through=through, params=params) for s in scenes]
+
+
+def bd_read(*a, **k):
+    return feed.bd.read_frame(*a, **k)
+
+
+@pytest.mark.parametrize("pool", [None, "starting", "ready"])
+def test_with_the_gpu_count_on_the_parent_reads_on_the_cpu_and_the_children_get_it_on(monkeypatch, pool):
+    """Plan docs/plans/2026-12-09-gpu-ransac-count.md 3 (Codex plan round 1 P2-2): no CUDA context in the loop's
+    process; the pool's children are handed the site's params as they are."""
+    import dataclasses
+
+    from forklift_core.perception import bundled_recognition as br
+
+    on = dataclasses.replace(br.BundledParams(), ransac_count_gpu=True)
+    seen = []
+    real = feed.bd.read_frame
+
+    def spy(*a, **k):
+        seen.append(k.get("params"))
+        return real(*a, **k)
+
+    monkeypatch.setattr(feed.bd, "read_frame", spy)
+    spec, mount, w = _pool_window(2)
+    if pool == "ready":
+        p = _RecordingPool()
+        feed.make_read(mount, p)(w.frames, spec, "B", on, None)
+        assert p.params == [on] and all(x is on for x in seen)  # the children's reads (in this fake, here)
+    else:
+        p = None if pool is None else _FakePool(None, state="starting")
+        feed.make_read(mount, p)(w.frames, spec, "B", on, None)
+        assert len(seen) == 2 and all(x == dataclasses.replace(on, ransac_count_gpu=False) for x in seen)
