@@ -25,6 +25,7 @@ void plant_init(plant *p, const drive_config *c)
     p->wheel_full_rad_s = (double)c->max_wheel_rad_s * 1.25;
     for (int i = 0; i < 2; i++) {
         p->wheel_wiring[i] = c->duty_sign[i] < 0 ? -1 : 1;
+        p->enc_wiring[i] = c->wheel[i].sign < 0 ? -1 : 1; /* the raw counts the board's sign brings back forward */
     }
     p->counts_per_rev[0] = (double)c->wheel[0].counts_per_rev;
     p->counts_per_rev[1] = (double)c->wheel[1].counts_per_rev;
@@ -70,7 +71,7 @@ uint16_t plant_kth_frame(double joint, const abs_axis_config *axis)
 void plant_inputs(const plant *p, drive_inputs *in)
 {
     for (int i = 0; i < 2; i++) {
-        double c = p->enc_flip == i ? -p->wheel_counts[i] : p->wheel_counts[i];
+        double c = (double)p->enc_wiring[i] * (p->enc_flip == i ? -p->wheel_counts[i] : p->wheel_counts[i]);
         if (p->enc_frozen == i) {
             c = 0.0; /* no encoder on this wheel: the counts stay put while it turns */
         }
