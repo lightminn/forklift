@@ -626,7 +626,7 @@ static bool axis_ok(const abs_axis *a)
     return a->valid && !a->out_of_range;
 }
 
-/* What ARM and CLEAR_FAULTS require. A commission build needs only the current sense: the
+/* What a normal ARM requires. A commission build needs only the current sense: the
    steering and lift sensors matter only for the axis a COMMISSION picks (design 3.1). */
 static bool sensors_valid(const drive *d)
 {
@@ -634,6 +634,20 @@ static bool sensors_valid(const drive *d)
         return d->adc_valid;
     }
     return axis_ok(&d->steer) && axis_ok(&d->lift) && d->adc_valid;
+}
+
+/* What CLEAR_FAULTS requires (contract 3.2 as amended 2026-12-08). An invalid steering or lift KTH does not keep a
+   latch: it is the axis a DEGRADE ARM cuts (DRIVE_PART_FAULTS), so after a FAULT in DEGRADE (overcurrent with the lift
+   KTH absent) the operator could otherwise never clear. The next ARM still decides: a normal ARM refuses the invalid
+   axis, a DEGRADE ARM cuts it. A valid axis outside its range still refuses, as does an invalid current sense. */
+static bool clear_sensors_ok(const drive *d)
+{
+    if (d->cfg->commission_build) {
+        return d->adc_valid;
+    }
+    bool steer_out = d->steer.valid && d->steer.out_of_range;
+    bool lift_out = d->lift.valid && d->lift.out_of_range;
+    return d->adc_valid && !steer_out && !lift_out;
 }
 
 /* The outputs really act on the wheels: not a locked non-HIL build (design 5). */
@@ -2031,7 +2045,7 @@ static void handle_clear(drive *d, const link_msg *m)
         d->reject_reason = DRIVE_REJECT_ESTOP_ACTIVE;
         return;
     }
-    if (!sensors_valid(d)) {
+    if (!clear_sensors_ok(d)) {
         d->reject_reason = DRIVE_REJECT_SENSOR_INVALID;
         return;
     }
