@@ -427,3 +427,21 @@ def test_a_held_back_request_keeps_its_place_in_a_full_queue():
     assert early == rest == []
     rep = ch.message("A", "op", {"t": "parts_set", "request_id": "r9", "session_epoch": EPOCH})
     assert rep is not None and rep["reason"] == "busy"
+
+
+def test_a_held_lift_off_is_said_for_this_cycle():
+    """Hardware-day review item 6 (Codex impl r1 P1-3): a parts_set switching the lift off that waits after the
+    cycle's handle_first stops the lift's jog this cycle (lift_off_held); the wheels are not held for it."""
+    from forklift_core.safety.arbiter import Lease
+
+    ch, link, order, feedback = order_rig()
+    link.a.lease = Lease("op", "L1", 0.0)
+    first = lambda msg: msg.get("t") == "parts_set"  # noqa: E731
+    link.handle_first(0.01, first)
+    ch.message("A", "op", {"t": "parts_set", "request_id": "r1", "session_epoch": EPOCH, "lease_id": "L1",
+                           "part": "lift", "off": True})
+    link.begin(0.01, feedback, first=first)
+    assert link.lift_off_held is True and link.motion_held is False
+    link.handle_first(0.02, first)
+    link.begin(0.02, feedback, first=first)
+    assert link.lift_off_held is False

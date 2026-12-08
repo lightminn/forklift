@@ -581,13 +581,13 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
                           float(along), blocked=registration_blocked(c.evidence, params), evidence_only=not f.ok,
                           blockage=opening_blockage(c.evidence)))
     big = [o for o in found.failures if o.reason == "oversize" and o.centre_xy is not None]
-    outlines = _outlines(scene, [o.centre_xy for o in big]) if big else ()
+    outlines = _outlines(scene, [o.centre_xy for o in big], found=found) if big else ()
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m), cells)
                  for o, cells in zip(big, outlines))
     return FrameRead(tuple(ents), over, counts)
 
 
-def _outlines(scene, centres) -> tuple:
+def _outlines(scene, centres, found=None) -> tuple:
     """Each oversize component's observed cells: the proposer's components labelled again the same way (its private
     labelling, read only -- the proposer itself is not changed), and for each centre the first component, in label
     order, of at least ``min_pixels`` whose median is that centre; () when none is.
@@ -595,18 +595,25 @@ def _outlines(scene, centres) -> tuple:
     One labelling serves every oversize of the frame, and the components are grouped by one stable sort of their
     labels instead of a full-image mask per label: each group holds its pixels in the same row-major order as
     ``points[labels == lab]``, so its median and cells are the same (plan 2026-12-08 read-frame exact speedups 2.2;
-    the per-oversize form took about 0.5 s of a 1.6 s offline read)."""
+    the per-oversize form took about 0.5 s of a 1.6 s offline read).
+
+    ``found``: the proposer's ``GeometricResult`` on this scene. When it was labelled with these same params, its
+    whole-frame labels and points are those this labelling would make (the same points, keep and rule; neither is
+    changed after), so they are read instead of labelled again; the label order and the first-match rule stay."""
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.instance_fit import camera_xyz, pixel_rays
 
     gp = G.GeometricParams()
-    depth = np.asarray(scene.depth_m, dtype=float)
-    valid = np.isfinite(depth) & (depth > 0)
-    cam = camera_xyz(scene)
-    points = cam + np.where(valid, depth, 0.0)[..., None] * pixel_rays(scene)
-    r = np.hypot(points[..., 0] - cam[0], points[..., 1] - cam[1])
-    keep = valid & (r <= gp.range_max_m) & (points[..., 2] > gp.floor_a_m + gp.floor_b_per_m * r * r)
-    labels = G._components(keep, depth, gp).ravel()  # noqa: SLF001
+    if found is not None and found.labels is not None and found.points is not None and found.params == gp:
+        labels, points = np.asarray(found.labels).ravel(), found.points
+    else:
+        depth = np.asarray(scene.depth_m, dtype=float)
+        valid = np.isfinite(depth) & (depth > 0)
+        cam = camera_xyz(scene)
+        points = cam + np.where(valid, depth, 0.0)[..., None] * pixel_rays(scene)
+        r = np.hypot(points[..., 0] - cam[0], points[..., 1] - cam[1])
+        keep = valid & (r <= gp.range_max_m) & (points[..., 2] > gp.floor_a_m + gp.floor_b_per_m * r * r)
+        labels = G._components(keep, depth, gp).ravel()  # noqa: SLF001
     pix = np.flatnonzero(labels >= 0)
     order = np.argsort(labels[pix], kind="stable")
     pix, labs = pix[order], labels[pix][order]

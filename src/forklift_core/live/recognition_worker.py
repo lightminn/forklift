@@ -445,10 +445,13 @@ class CandidateTable:
 
 
 class Worker:
-    """One daemon thread running ``compute`` on submitted ``Frozen`` inputs; results come back in order."""
+    """One daemon thread running ``compute`` on submitted ``Frozen`` inputs; results come back in order.
+    ``record``: ``recognition_record.ObservationRecorder`` (or None), handed each input and its result after the
+    compute -- it only queues them."""
 
-    def __init__(self, *, read=_default_read):
+    def __init__(self, *, read=_default_read, record=None):
         self._read = read
+        self._record = record
         self._in: queue.Queue = queue.Queue()
         self._out: queue.Queue = queue.Queue()
         self._thread = threading.Thread(target=self._run, name="recognition-worker", daemon=True)
@@ -460,9 +463,15 @@ class Worker:
             if fz is None:
                 return
             try:
-                self._out.put(compute(fz, read=self._read))
+                res = compute(fz, read=self._read)
             except Exception as exc:  # noqa: BLE001 -- the loop shows it; the worker stays up
-                self._out.put(Result(fz, f"error:{type(exc).__name__}", (), ()))
+                res = Result(fz, f"error:{type(exc).__name__}", (), ())
+            self._out.put(res)
+            if self._record is not None:
+                try:
+                    self._record(fz, res)  # queued only, after the result is out (lead 2026-12-08)
+                except Exception:  # noqa: BLE001 -- the record never stops the worker
+                    pass
 
     def submit(self, fz: Frozen) -> None:
         self._in.put(fz)

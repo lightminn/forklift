@@ -347,3 +347,11 @@ def test_a_camera_past_its_deadline_is_closed_by_the_session_cleanup():
     assert got is None and closed == []
     close()
     assert closed == [1]
+
+
+def test_the_welcome_opens_the_lift_only_for_a_degrade_session():
+    # hardware-day review item 6: the real truck's R1/L1 lift, DEGRADE sessions only (the bridge passes its degrade)
+    import teleop_bridge as tb
+
+    assert tb.welcome(1)["capabilities"]["lift"] is False
+    assert tb.welcome(1, lift=True)["capabilities"]["lift"] is True

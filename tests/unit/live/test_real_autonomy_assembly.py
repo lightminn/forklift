@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from forklift_core.live import real_autonomy as ra
 from forklift_core.plant.kinematics import RealKinematics
@@ -91,11 +92,23 @@ def test_speeds_are_finite_and_within_the_s10_cap():
 def test_the_repository_s10a_template_loads_and_refuses_until_its_field_values_are_set():
     cfg = ra.load_s10a(ROOT / "config/real/s10a.yaml")
     why = ra.s10a_refusal(cfg, loaded_map_id=None)
-    assert {"map_id_unset", "pallet_depth_m_unset", "pallet_width_m_unset"} <= set(why)
-    good = replace(cfg, map_id="hall-1", pallet_depth_m=0.6, pallet_width_m=0.4)
+    assert {"map_id_unset", "pallet_depth_m_unset", "pallet_width_m_unset", "pallet_surface_m_unset",
+            "destination_surface_m_unset"} <= set(why)
+    good = replace(cfg, map_id="hall-1", pallet_depth_m=0.6, pallet_width_m=0.4, pallet_surface_m=0.0,
+                   destination_surface_m=0.0)
     assert ra.s10a_refusal(good, loaded_map_id="hall-1") == []
     assert ra.s10a_refusal(good, loaded_map_id="hall-2") == ["map_id_mismatch:hall-2"]
     assert "start_rear_outside_bounds" in ra.s10a_refusal(replace(good, start_rear=(50.0, 0.0, 0.0)), "hall-1")
+
+
+@pytest.mark.parametrize("value", [-0.01, float("nan"), float("inf"), "floor", True])
+def test_a_surface_height_must_be_a_finite_height_at_or_above_the_floor(value):
+    """17-a: the support heights are measured inputs (m above the floor, 0 = the floor); a wrong one is refused."""
+    d = yaml.safe_load((ROOT / "config/real/s10a_hil.yaml").read_text())
+    assert ra.s10a_from_mapping(d).pallet_surface_m == 0.0 and ra.s10a_from_mapping(d).destination_surface_m == 0.0
+    for which in ("pallet", "destination"):
+        bad = {**d, which: {**d[which], "surface_m": value}}
+        assert f"{which}_surface_m_invalid" in ra.s10a_refusal(ra.s10a_from_mapping(bad), None)
 
 
 NOW = 10 * 10**9

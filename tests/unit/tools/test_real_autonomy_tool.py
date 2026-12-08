@@ -41,7 +41,8 @@ def bundle(tmp_path, wall=False):
 def filled(tmp_path, map_id):
     d = yaml.safe_load((ROOT / "config/real/s10a.yaml").read_text())
     d.update(map_id=map_id, check_pallet_pose=[3.0, 0.0, 0.0])
-    d["pallet"].update(depth_m=0.6, width_m=0.4)
+    d["pallet"].update(depth_m=0.6, width_m=0.4, surface_m=0.0)
+    d["destination"].update(surface_m=0.0)
     path = tmp_path / f"s10a_{map_id[:6]}.yaml"
     path.write_text(yaml.safe_dump(d))
     return path

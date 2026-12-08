@@ -208,6 +208,10 @@ def run_real_precheck(args) -> int:
                               layer_path=args.layer, budget_path=args.budget, vehicle_path=args.vehicle,
                               watch_path=args.watch, board=board)
             record["refused"] = rp.operating_preconditions(facts)
+            # 17-a (Codex impl r1 P2-4): a raised pick's plan and C11 carry proof, as the operating run judges them
+            record["refused"] += rr.precheck_lift_refusal(
+                args.s10a or REPO / "config/real/s10a.yaml", args.settings, args.vehicle,
+                ((facts.record or {}).get("items") or {}).get("lift"))
             # refusal bundle 2 (plan 1.5 #11): what an operating run would go on with on nominal values; the exit
             # code is the refusals' alone
             record["warnings"] = rp.operating_warnings(facts)
@@ -322,6 +326,18 @@ def _operating_factory(rlt, run_id: str):
     transport's ``ownership`` is None and the loop's recovery tick, insert record and record close stay inert. The
     record lives in the vehicle's one state directory (``recovery_record.default_paths``)."""
     return lambda device: rlt.RealTtyTransport.open(device, claim=run_id)
+
+
+def _record_state(sources) -> str | None:
+    """--record-recognition: the folder kept, the reason it did not start, or None (no recognition feed)."""
+    feed = getattr(sources, "recognition_feed", None)
+    rec = getattr(feed, "recorder", None)
+    return str(rec.folder) if rec is not None else getattr(feed, "record_error", None)
+
+
+def _recorder_status(held) -> dict | None:
+    rec = getattr(getattr(getattr(held, "sources", None), "recognition_feed", None), "recorder", None)
+    return None if rec is None else rec.status()
 
 
 def _camera_choice(args) -> None:
@@ -705,14 +721,17 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                       connect_timeout_s=max(0.001, _remaining(deadline)),
                                                       owner=owner,
                                                       recognition_spec=None if getattr(owner, "ring", None) is None
-                                                      else _bundled_spec())
+                                                      else _bundled_spec(),
+                                                      record_recognition_dir=Path(args.out_dir) / "recognition"
+                                                      if getattr(args, "record_recognition", False) else None)
         if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
             record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
         # the recognition feed (2026-12-05 feed plan): on, or off with its reason -- never a refusal of the run
         record.put({"t": "recognition_feed", "on": sources.recognition is not None,
                     "reason": "imu_device_none" if getattr(args, "camera_off", False) else sources.recognition_reason,
                     "warnings": None if sources.recognition is None or sources.recognition.warnings is None
-                    else sources.recognition.warnings()})
+                    else sources.recognition.warnings(),
+                    **({"record": _record_state(sources)} if getattr(args, "record_recognition", False) else {})})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
         run.loop.run_id = held.run_id  # 10b-2 (Codex round 4 P3): the handoff joins the run record by it
@@ -1006,6 +1025,9 @@ def _real_cleanup(held, record, end) -> bool:
                         end["device_lost"] = dict(lost)
                     if getattr(held, "release_timeout", False):
                         end["release_timeout"] = True  # the claim could not be released: the fd was kept (P4b-1 1-5)
+                    rec_status = _recorder_status(held)
+                    if rec_status is not None:  # --record-recognition, closed with the sources above
+                        end["recognition_record"] = rec_status
                     ok = record.close(end)
                     held.final = rr.final_verdict(getattr(held, "body_code", EXIT_FAILED), ok, end)
                     _publish_final(held)
@@ -1427,6 +1449,10 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         now = time.monotonic_ns()
         run.start_session(now)
         record.put({"t": "session", "ns": now})
+        try:  # 17-a: the raised plan's start warning on the HIL line too, as the operating session (_run_session)
+            run.loop.start_warnings(run.loop._t(now))  # noqa: SLF001
+        except Exception as err:  # noqa: BLE001 -- a warning never stops the session
+            end.setdefault("end_fields_error", f"start_warnings:{type(err).__name__}:{err}")
         if injections:
             inj = Injector(injections, run, record, model_pid=held.pty.proc.pid)
             put = run.loop.events
@@ -1643,6 +1669,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--slam-bridge", default=None,
                     help="--client real: omitted or 'launch' starts this run's own operating SLAM bridge; a path "
                          "attaches to a bridge started by hand (tools/real_slam_bridge.py)")
+    ap.add_argument("--record-recognition", action="store_true",
+                    help="--run --client real only: keep every recognition observation's input (the window's depth "
+                         "frames, stand pose, correction, range, decision values) and a result summary in "
+                         "<out-dir>/recognition/ for an offline replay of the real gates (lead 2026-12-08). A writer "
+                         "thread; stops by itself below 5 GB free on that disk (recognition/events.jsonl), the run "
+                         "goes on")
     ap.add_argument("--imu-device", choices=("d435i", "none"), default=None,
                     help="--run --client real only: the operating IMU from the D435i owner (5b-2b); C7 qualifies it. "
                          "The owner also holds the recognition feed's ring, so the operating run takes d435i when the "
@@ -1716,6 +1748,10 @@ def main(argv=None) -> int:
         return 2
     if args.recovery_state is not None and not (args.run and args.hil and args.client != "real"):
         _write({"run": False, "refused": ["recovery_state_hil_only"], "opened": []}, None)
+        return 2
+    if getattr(args, "record_recognition", False) and not (args.run and args.client == "real" and not args.precheck
+                                                            and not args.hil and args.replay is None):
+        _write({"run": False, "refused": ["record_recognition_only_on_the_operating_run"], "opened": []}, None)
         return 2
     if args.imu_device is not None and not (args.run and args.client == "real" and not args.precheck):
         # printed only, before any branch can write --out or open a device (5b-2 plan step 4)

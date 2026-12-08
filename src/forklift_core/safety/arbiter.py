@@ -860,7 +860,11 @@ class Arbiter:
                        # teleop degraded parts (plan 2.8): the console's own report of its drive input -- every key or
                        # stick back at rest (True), still held (False), unknown (None); the bridge's latch reads it
                        "drive_input_released": msg.get("drive_input_released")
-                       if isinstance(msg.get("drive_input_released"), bool) else None}
+                       if isinstance(msg.get("drive_input_released"), bool) else None,
+                       # the real truck's R1/L1 lift (hardware-day review item 6): both lift controls up (True), one
+                       # held (False), unknown (None); a press counts only after a True
+                       "lift_input_released": msg.get("lift_input_released")
+                       if isinstance(msg.get("lift_input_released"), bool) else None}
         return None
 
     def _check_deadline(self, now_mono: float) -> None:

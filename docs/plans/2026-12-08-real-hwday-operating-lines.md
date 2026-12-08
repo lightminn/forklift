@@ -126,6 +126,25 @@
     sag_limit_decision_id: lead-2026-12-08-c11-sag-light
   ```
   `test_pallet` 은 운영 실행이 읽는 S10-A(2 절의 등록본)의 `pallet.id` 와 같아야 하므로 등록 뒤에 쓴다.
+- **0.245 m 행(17-a 받침 집기, 총괄 결정 2026-12-08).** 받침(컨베이어 0.13 m)에서 집는 작업은 운반 높이를 0.24 m 로 올린다.
+  `STATE lift_m` 은 다회전 누적이 아니라 한 바퀴 안의 각도(`lift.position`)라, 아직 재지 않은 감속비에서는 높이에 따라 값이
+  한 바퀴 돌아(감김) 엉뚱하게 읽힐 수 있다. 그래서 운영 판정은 줄자와 `lift_m` 이 같이 맞은 `hold` 행 가운데 가장 높은 행까지만
+  운반 높이를 연다(`precondition:C11:lift:carry_unproven`, `real_lift_plan.carry_refusal`: 행의 `|state_lift_m − raised_cm/100|`
+  ≤ 0.01 m 이고, 그 행이 여는 높이는 줄자 값과 `state_lift_m` 가운데 낮은 쪽까지).
+  - 0 에서 0.245 m 까지 5 cm 마다(0·5·10·15·20·24.5 cm) 줄자 cm 와 `lift_m` 을 **같이** 적는다(위 `record` 두 줄). 값이 줄자를
+    따라 고르게 늘어야 한다.
+  - 24.5 cm 에서는 위의 ①·② 를 그대로 해서 `hold` 에 한 행을 더 쓴다. 이 행만 `state_lift_m` 을 같이 적는다(모든 `hold` 행은
+    처짐 값이 있어야 하고, 처짐 한도도 이 행에 똑같이 걸린다):
+    ```yaml
+      - {raised_cm: 24.5, sag_cm_after_60s: <cm>, state_lift_m: <m>}
+    ```
+    이 행이 감김 없이 맞고 줄자·`lift_m` 둘 다 0.24 m 이상이면 0.24 가 열린다. 없거나 어긋나면 받침 집기는 운영 판정에서
+    거부된다. 그때는 `site_layout` 의 팔레트를 바닥(`surface_m: 0`)에 두고 다시 등록해 바닥 작업으로 돌린다. 받침 집기는
+    등록 팔레트로 제출하는 A 경로만 되고, 인식(B/C) 제출은 제출에서 거부된다.
+  - **값이 한 바퀴 돌아 뛰거나(예: 20 cm 에서 0.2 근처였는데 24.5 cm 에서 0.0x) 비율이 크게 어긋나면(`turns_per_m` 4 인 경우)
+    그 자리에서 총괄에 알린다.** 그때는 바닥 운반 높이 0.20 도 같은 문제를 안고 있어, L2(다회전 높이를 STATE 에 싣는 펌웨어)가
+    하드웨어 날 뒤 일로 넘어간다.
+  - L1a 의 다회전 누적(`lift_count`)은 `STATE lift_m` 에 들어가지 않는다. 위 판정은 `lift_m` 만 본다.
 
 ### 1.5 S5 정지 시험 (최종 이미지, 바닥) — 초기 측정과 최종 재확인
 
@@ -214,11 +233,16 @@ SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
 .venv/bin/python tools/real_autonomy.py --run --client real --device /dev/forklift-mcu \
   --scan-socket "$SCAN_DIR/scan_sdk.sock" --slam-bridge <터미널 1 의 socket> \
   --s10a "$S10A" --site-record "$SITE_RECORD" --registry "$REGISTRY" --bundle-root "$BUNDLE_ROOT" \
-  --imu-device d435i --out-dir ~/hwday/run_$(date +%H%M%S)
+  --imu-device d435i --record-recognition --out-dir ~/hwday/run_$(date +%H%M%S)
 ```
 
 - `--registry` 기본값은 시뮬레이션 등록부(`config/slam_map_bundles.yaml`)이고, `--s10a` 기본값은 `config/real/s10a.yaml` 이다
   (`real_autonomy.py` 226·1516·1524). 둘 다 **반드시 등록본을 준다**.
+- `--record-recognition` 은 인식 관측마다 그 입력 전체(창의 깊이 프레임·정지 자세·보정·범위·결정값·`frames_wanted`)와
+  결과를 `<out-dir>/recognition/obs_<순번>_<B|C>.pkl` 로 남긴다. 실차 관문을 오프라인으로 재현하는 평가 도구의 원자료다
+  (총괄 2026-12-08). 쓰기는 별도 스레드이고 제어 루프를 기다리게 하지 않는다. 그 디스크의 여유가 5 GB 아래로 떨어지면 기록만
+  멈추고 운영은 계속된다. 그 경고·실패는 `recognition/events.jsonl` 에, 기록 상태(`written`·`dropped`·`stopped`)는
+  `run.jsonl` 끝 행의 `recognition_record` 에 남는다. 아침 점검의 Jetson 디스크가 10G 아래면 이 인자를 뺀다.
 - `--out-dir` 은 새 폴더여야 한다. `--duration-s` 는 생략하면 계산된다. 콘솔을 랩톱에서 보려면
   `--host <Jetson 주소> --console-lan --console-origin-host <Jetson 주소>` 를 더하고 랩톱 브라우저로
   `http://<Jetson 주소>:<포트>/` 를 연다. origin 은 브라우저 주소창의 호스트라 랩톱 주소가 아니다(`console/live/server.py` 110·317).
@@ -227,6 +251,15 @@ SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
 - 운영 A–D 는 실행 인자로 고르지 않는다. 브리프의 네 경우는 팔레트·장애물·시작 위치의 배치로 정해지고, 콘솔에서 등록 팔레트로
   제출하면 A 경로(등록 자세), 인식으로 제출하면 B/C 경로(실차-인식 범위)다. 배치를 바꿀 때마다 등록(`check_pallet_pose`·
   `destination` 은 `site_layout` 의 첫 팔레트·하역지에서 온다)을 다시 하고 위 줄을 다시 친다.
+- **받침 높이(17-a).** `site_layout` 의 팔레트와 하역 자리에는 `surface_m`(받침 높이 m, 바닥이면 0)이 꼭 있어야 하고(없으면
+  등록이 `SiteFileRefused` 로 멈춘다) 등록이 S10-A 의 `pallet.surface_m`·`destination.surface_m` 으로 옮긴다. 받침에서 집어
+  바닥에 놓는 것(예: 0.13 → 0)만 된다. 받침에 놓기(`destination.surface_m` > 0)는 거부된다. 받침 집기는 D5 포켓 확인이 바닥
+  기준이라 `d5_pocket` 우회로만 돈다. **이 PR 전에 등록한 S10-A 는 `surface_m` 이 없어 거부되므로 다시 등록한다.**
+- **(선택) 인식 참값 한 줄.** 인식으로 제출하는 B–C 장면 한두 개에서만 한다. 운영 실행을 치기 전, 차가 출발 자리에
+  멈춰 있을 때 줄자로 한 번 잰다. 두 포크 끝의 가운데에서 팔레트 앞면 중앙까지 앞뒤 거리(cm), 좌우 거리(cm, 팔레트가
+  차 중심선보다 왼쪽이면 +), 팔레트 앞면이 차와 정면에서 틀어진 각도(도, 위에서 보아 반시계면 +, 각도기나 휴대폰 각도
+  앱)를 잰다. 실행을 친 뒤 `~/hwday/truth_tape.txt` 에 한 줄로 적는다. 예: `run_143005 앞 182 좌 +3 각 -2 toy`.
+  인식 관측 시점의 참값은 이 값과 기록된 주행 자세로 평가 도구가 계산한다(총괄 2026-12-08). 여러 번 재지 않는다.
 - 운영 실행은 S10-A 를 **등록된 경로 그대로** 받는다. 자동 기동 PR 의 `current_site_refusal` 은 경로와 바이트를 둘 다
   대조하므로, 3 절의 `config/real` 사본을 운영 `--s10a` 에 주면 그 PR 뒤에는 거부된다.
 

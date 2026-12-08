@@ -1991,6 +1991,15 @@ static void handle_drive(drive *d, const link_msg *m)
     }
     if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);
+        /* The steering's rule above, for the lift (hardware-day review item 6, the real teleop's R1/L1): a new target
+           that is not further along the reference's lead (a stop at the measurement, a reversal, a nearer target)
+           takes the reference back toward the measurement now, so a released or reversed lift does not keep pushing
+           the old way while the reference slews back at lift_rate_max; a target further along keeps the reference
+           and its rate limit. The last good position while the axis is valid. */
+        if (d->lift.valid) {
+            float p = d->lift.position;
+            d->lift_ref = fminf(fmaxf(d->lift_target, fminf(p, d->lift_ref)), fmaxf(p, d->lift_ref));
+        }
     }
     d->limited = limited;
     d->has_deadline = true;

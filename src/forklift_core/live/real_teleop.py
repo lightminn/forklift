@@ -27,6 +27,7 @@ from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
 from forklift_core.safety.teleop_drive import REVERSE_HOLD_S, TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
 
+from forklift_core.live.teleop_lift import LIFT_AFTER_WHEELS_S, LiftStep, TeleopLiftJog
 from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
@@ -734,6 +735,10 @@ class TeleopBridge:
         self._sent_tops: list[tuple[int, float]] = []  # (host ns, largest |wheel target|) of the DRIVEs sent
         self.mt = MtTracker(parts.config) if self.degrade else None
         self.part_off = {"steering": False, "lift": False, "mt_left": False, "mt_right": False, "lidar": False}
+        # hardware-day review item 6: R1/L1 lift on the real truck, DEGRADE sessions only (teleop_lift.py)
+        self.lift_jog = TeleopLiftJog() if self.degrade else None
+        self._lift_why: str | None = "not_armed"  # this cycle's reason no press may jog (None: a press may)
+        self._lift_step: LiftStep | None = None
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
         self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
@@ -801,6 +806,9 @@ class TeleopBridge:
             self.mt.on_state(st)  # before its counts reach any odometry (plan 2.6's order)
             if st.mode == Mode.ARMED and st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID:
                 self._lift_cut = (st.boot_id, st.arm_gen)  # the firmware keeps the axis cut for this arming (1.3)
+        if self.lift_jog is not None:
+            self.lift_jog.arming((st.boot_id, st.arm_gen) if st.mode == Mode.ARMED else None)
+            self.lift_jog.observe(st)
 
     # ------------------------------------------------------------------ the host's freshness source (D5 3.3a)
     def delay_s(self, state, rx_ns: int) -> float | None:
@@ -851,6 +859,14 @@ class TeleopBridge:
         as no scan, the operator's cap -- hardware-day review item 20)."""
         if part not in self.part_off:
             raise ValueError(f"unknown part {part!r}")
+        if part == "lift" and self.part_off[part] and not off and self.lift_jog is not None:
+            # a held R1/L1 does not start the lift the moment it comes back; a teleop message already waiting in the
+            # link (queued before this request) is not the release either (Codex impl r3). Set before the part goes
+            # on, so a failure here leaves the lift off
+            a = self.arbiter
+            pending = [(m.get("arm_gen"), m.get("seq")) for m in self.link.pending_latest("teleop")
+                       if m.get("arm_gen") == a.arm_gen and isinstance(m.get("seq"), int)]
+            self.lift_jog.part_back_on(max(pending) if pending else None)
         self.part_off[part] = bool(off)
         if self.mt is not None:
             self.mt.set_off((self.part_off["mt_left"], self.part_off["mt_right"]))
@@ -1113,6 +1129,8 @@ class TeleopBridge:
         a = self.arbiter
         if made != (a.control_gen, a.arm_gen, a.armed):
             return "generation"
+        if self.lift_jog is not None and self.lift_jog.is_jog_frame(o) and not self._jog_now():
+            return "lift_jog"  # a jog frame goes only while the jog it was made for still runs (item 6)
         if not o.nonzero:
             return None
         stopped = self._stopped_above()
@@ -1715,6 +1733,9 @@ class TeleopBridge:
                 return 0.0
             self.q_cmd = q_meas
         speed = float(out.speed_mps) if follow else 0.0
+        lift_step = self._lift_cycle(now_ns, out, active, held, rec)
+        if lift_step is not None and lift_step.wheels_zero:
+            speed = 0.0  # the lift first: jogging or settling, the wheels stay at 0 (item 6)
         q_cmd = [self.q_cmd]
         if self.degrade and not reading.steering_known:
             self.q_cmd, q_cmd = 0.0, [0.0]  # plan 2.2: no steering reading -- the command is straight
@@ -1760,13 +1781,78 @@ class TeleopBridge:
                                            requested=requested)
         else:
             self._drop_offer()
-        applied = self._submit(now_ns, speed, q_cmd, q_meas, follow, rec)
+        applied = self._submit(now_ns, speed, q_cmd, q_meas, follow, rec, lift=lift_step)
         if held and rec.get("port") == "queued":
             self._held_zeros.append(self.host.last_queued)  # this held cycle's own zero goes on
         return applied
 
+    # ------------------------------------------------------------------ the teleop lift (hardware-day review item 6)
+    def _lift_blocker(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
+        """Why a press may not jog the lift this cycle (None: it may). ``pressing`` False leaves out the live-input
+        conditions: the console's buttons show the permit before a press."""
+        a, st = self.arbiter, self.host.state
+        if a.mode != "TELEOP" or not a.armed or a.preempt_latch is not None:
+            return "not_armed"
+        if out.source != "teleop" or not out.policy.drive_allowed:
+            return "policy"  # the real truck's refusals (loaded, in a pocket, recovery) keep the lift too
+        if pressing and not (active and a.teleop is not None and bool(a.teleop.get("deadman"))):
+            return "no_input"
+        if held:
+            return "motion_held"
+        stopped = self._stopped_above()
+        if stopped is not None:
+            return stopped
+        if st is None or st.mode != Mode.ARMED or not math.isfinite(st.lift_m) \
+                or st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID:
+            return "lift_unmeasured"
+        if self.part_off["lift"] or self.parts_view()["lift"] != "ok" or getattr(self.link, "lift_off_held", False):
+            return "lift_off"  # the operator's off stops the jog now; the next ARM cuts the axis
+        if not self._input_released():
+            return "drive_input"  # R2/L2 or the stick held: the drive, not the lift
+        zero = self.lift_jog.wheels_zero_s(st)
+        if zero is None or zero < LIFT_AFTER_WHEELS_S:
+            return "wheels_settling"
+        if self._speed_valid and self.mt.measured() and not a.stop_confirmed:
+            return "stand_unconfirmed"
+        return None
+
+    def _lift_cycle(self, now_ns: int, out, active: bool, held: bool, rec: dict) -> LiftStep | None:
+        if self.lift_jog is None:
+            return None
+        a, st = self.arbiter, self.host.state
+        why = self._lift_blocker(out, active, held, pressing=True)
+        self._lift_why = self._lift_blocker(out, active, held, pressing=False)
+        tele = a.teleop if active else None
+        lift_dir = 0 if tele is None else int(tele.get("lift_dir") or 0)
+        released = None if a.teleop is None else a.teleop.get("lift_input_released")
+        measured = float(st.lift_m) if st is not None and math.isfinite(st.lift_m) else None
+        step = self.lift_jog.step(permit=why is None, lift_dir=lift_dir, released=released, measured=measured,
+                                  msg=None if a.teleop is None else (a.arm_gen, a.teleop_seq))
+        if step.ended and self.lift_jog.jog_frames:
+            frames = tuple(self.lift_jog.jog_frames)
+            self.host.drop_frames(("DRIVE",), "lift_stop", keep_arming_zero=True, only=frames)
+            self.host.void_inflight_drive(int(now_ns), "lift_stop", only=frames)
+            self.lift_jog.jog_frames = []  # gone: a reversal's own frames are made after this
+        self._lift_step = step
+        rec["lift"] = {"state": self.lift_jog.state, "dir": lift_dir, "why": why, "target_m": step.lift_m,
+                       "mode": step.mode, "wheels_zero": step.wheels_zero}
+        if self.lift_jog.events:
+            rec["lift_events"], self.lift_jog.events = self.lift_jog.events, []
+        return step
+
+    def _jog_now(self) -> bool:
+        """A jog frame may still go: this cycle's step jogs under a permit, and the host still holds the arming it
+        was made under (a bridge close's direct DISARM revokes it between cycles -- Codex impl r1 P1-2)."""
+        s = self._lift_step
+        return (s is not None and s.jog and self._lift_why is None and self.lift_jog.state == "jog"
+                and self.host.ready and self.host.state is not None and self.lift_jog.arm is not None
+                and self.lift_jog.arm == (self.host.state.boot_id, self.host.state.arm_gen))
+
+    def lift_view(self) -> dict | None:
+        return None if self.lift_jog is None else self.lift_jog.view(self._lift_why)
+
     def _submit(self, now_ns: int, speed: float, q_cmd: list, q_meas, follow: bool, rec: dict,
-                deadline_ns: int | None = None) -> float:
+                deadline_ns: int | None = None, lift: LiftStep | None = None) -> float:
         if speed == 0.0:
             if self.degrade and self._out_moving:
                 # the open-loop output turns to 0 (a permit zero, a stop above the cap, the keys let go): the nonzero
@@ -1829,7 +1915,8 @@ class TeleopBridge:
             expires = now_ns + OUT_LIFE_NS if self.arbiter.lease is None else self._deadline_ns(now_ns, False)
             if expires <= now_ns:
                 return 0.0  # no lease life left: no frame at all (the MCU's own expiry stops it)
-        cmd = self.port.make_command(now_ns, expires, drive, q_cmd, 0.0, "keep")
+        lift_m, lift_mode = (0.0, "keep") if lift is None else (lift.lift_m, lift.mode)
+        cmd = self.port.make_command(now_ns, expires, drive, q_cmd, lift_m, lift_mode)
         res = self.port.command(cmd, now_ns)
         rec["port"] = res.kind if res.reason is None else f"{res.kind}:{res.reason}"
         if res.kind != "queued":
@@ -1837,6 +1924,11 @@ class TeleopBridge:
             self._disarm(now_ns, "port_not_queued", rec)
             return 0.0
         self._wheel_target = (tuple(float(w) for w in drive.wheel_rates_rad_s), expires)
+        if self.lift_jog is not None:
+            if lift is not None:
+                self.lift_jog.frame_queued(self.host.last_queued, self.host.last_queued_seq, lift)
+            if speed != 0.0:
+                self.lift_jog.wheels_made(self.host.last_queued_seq)
         st = self.host.state
         if video_cut and st is not None and self.host.last_queued_seq is not None:
             self._video_cut[int(self.host.last_queued_seq) & 0xFFFF] = (st.boot_id, st.arm_gen, int(expires))

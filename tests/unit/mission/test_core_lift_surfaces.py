@@ -666,11 +666,14 @@ def test_the_raised_latches_are_the_missions_and_a_new_mission_starts_a_new_stan
 
 
 @pytest.mark.parametrize("live, real, reason", [(True, False, "surface_unsupported:live"),
-                                                (False, True, "surface_unsupported:real")])
+                                                (False, True, "surface_unsupported:real_recognised")])
 def test_a_raised_job_reaching_a_live_or_real_mission_stops_before_any_lift(live, real, reason):
+    """A live (console simulation) raised job stops; on the real truck (17-a) only a recognised pallet's (B, C) does --
+    an operator-registered one (A) is test_core_real_raised's."""
     core, ms, _, _, _ = make("approach", plan=raised())
     core.baseline = object() if live else None
     core.options.real_vehicle = real
+    core.mission_kind = "C" if real else core.mission_kind
     with pytest.raises(RuntimeError, match=reason):
         core.arrive(20.0, track())
     assert ms.phase == "approach" and ms.lift_command == 0.0
