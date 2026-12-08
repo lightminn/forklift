@@ -234,6 +234,26 @@ def test_any_break_after_the_start_ends_slam_for_the_session(rig, how):
     assert r.slam.status == {"state": "off", "why": "input_break"} and r.slam.published is None
 
 
+def test_a_break_while_the_replies_are_read_publishes_no_place(rig):
+    """f-2 impl review r2 P2-1: a disconnect between the queue's drain and the replies: no new place goes out."""
+    r = rig()
+    assert r.until(lambda: r.slam.status["state"] == "localized"), r.slam.status
+    src = r.slam.source
+    real = src.replies
+    hit = []
+
+    def replies(now):
+        got = real(now)
+        if any(it[0].status == "processed" for it in got) and not hit:
+            hit.append(r.slam.published)
+            r.inputs.put_break("disconnect")  # the cycle thread, while this pass reads the replies
+        return got
+
+    src.replies = replies
+    assert r.until(lambda: hit, s=5)
+    assert r.slam.status == {"state": "off", "why": "input_break"} and r.slam.published is None
+
+
 def test_scans_that_stop_coming_turn_the_view_lost_and_a_fresh_reply_brings_it_back(rig):
     """No scan, no reply: stale after 1 s (a reply held past 1 s is the source's own fatal, REPLY_WAIT_S)."""
     r = rig()

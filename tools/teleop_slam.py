@@ -450,6 +450,10 @@ class LiveSlam:
                     return self.off("moved_during_start")
                 self._snap = None  # the start is judged: from here a break ends the session (f.3)
         processed = [it[0] for it in handed if it[0].status == "processed"]
+        if processed:
+            self._take_inputs()  # a break that came in while the replies were read ends it before any place goes out
+            if self.status["state"] == "off":
+                return
         if processed and self.newest is not None:
             r = processed[-1]
             _, slam_rear, permit_rear, restarts = self.newest

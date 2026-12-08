@@ -101,9 +101,18 @@ class ConsoleMedia:
         the old placement while the worker has not seen it yet -- or never will, once its display is off (Codex impl
         r1 P2-2): that view is over for good (latched), and the state says the odom view the worker switches to."""
         frame, source, gen, place, place_restarts = self.view
-        # f-2: a SLAM place is kept fresh only by the worker -- with the worker off it is not used any longer
-        if place is not None and (gen == self._dead_gen or restarts != place_restarts or hold
-                                  or (source == "slam" and self.off is not None)):
+        if source == "slam" and self.off is not None:
+            # f-2: a SLAM place is kept fresh only by the worker -- with the worker off it is not used any longer;
+            # (c)'s start placement, when still valid, before the odom view (plan f-2 6's order)
+            c_place, c_restarts = self._place, self._place_restarts
+            gen += 1
+            if c_place is not None and self._place_ended is None and gen != self._dead_gen:
+                frame, source, place, place_restarts = "map", "start_odometry", c_place, c_restarts
+            else:
+                self._dead_gen = gen  # over for good, as a placement ended below (the same gen it gives then)
+                return (None if pose is None else dict(pose, source="odom")), {"frame": "odom", "source": "odom",
+                                                                                "gen": gen + 1}
+        if place is not None and (gen == self._dead_gen or restarts != place_restarts or hold):
             self._dead_gen = gen
             return (None if pose is None else dict(pose, source="odom")), {"frame": "odom", "source": "odom",
                                                                             "gen": gen + 1}

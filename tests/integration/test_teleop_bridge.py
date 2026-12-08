@@ -524,8 +524,8 @@ class _TimedInputs:
 def test_the_live_slam_pose_puts_the_armed_truck_on_the_map_and_the_cycle_only_appends(run, tmp_path):
     """Teleop console f-2: with the SLAM thread running (a stand-in child, the fake bridge on a real socket, the
     survey build's odometry on the model MCU's STATEs) the standing truck localizes on (c)'s placement, the armed
-    truck drives on with the state's view ``slam``, and the cycle's share -- the append and the media offer -- stays
-    under 5 ms on every armed cycle."""
+    truck drives on with the state's view ``slam``, and the cycle's share -- its appends and the media offer, summed
+    per cycle -- stays under 5 ms on every armed cycle."""
     import teleop_media
     import teleop_site_map
     import teleop_slam
@@ -560,11 +560,15 @@ def test_the_live_slam_pose_puts_the_armed_truck_on_the_map_and_the_cycle_only_a
     media.slam, r.b.live_slam, r.b.slam_inputs = live, live, timed_inputs
     spent = []
     step = r.b._media_step
+    seen = [0]
 
     def timed(now_ns):
+        # one cycle's share: its STATEs' appends (one read may take several) and the media step (impl r2 P2-5)
+        appends = sum(timed_inputs.spent[seen[0]:])
+        seen[0] = len(timed_inputs.spent)
         t0 = time.perf_counter()
         step(now_ns)
-        spent.append(time.perf_counter() - t0)
+        spent.append(time.perf_counter() - t0 + appends)
 
     media.start(period_s=0.02)
     live.start()
@@ -574,11 +578,13 @@ def test_the_live_slam_pose_puts_the_armed_truck_on_the_map_and_the_cycle_only_a
         assert live.status["state"] == "localized", (live.status, live.replies, flips, live.source.counts)
         assert ("lost", "stale") not in flips, (flips, live.source.counts)
         assert r.c.states[-1]["slam_pose"] == {"state": "localized", "why": None}
-        timed_inputs.spent.clear()
+        seen[0] = len(timed_inputs.spent)
         r.b._media_step = timed
-        first = len(r.c.states)
+        sent, first, replies0, drive_ns = len(r.dev.sent), len(r.c.states), live.replies, time.monotonic_ns()
         r.cycles(60, teleop={"speed_ratio": 1.0})
-        assert r.nonzero(), (r.recs[-1].get("scan"), permit.status())
+        assert r.nonzero(since=sent), (r.recs[-1].get("scan"), permit.status())
+        replies_driving = live.replies - replies0
+        place_ns = None if live.published is None else live.published[1]
         driving = r.c.states[first:]
         r.cycles(5)
     finally:
@@ -587,15 +593,20 @@ def test_the_live_slam_pose_puts_the_armed_truck_on_the_map_and_the_cycle_only_a
         live.stop()
         fake.stop()
         media.stop()
-    # while it drove (f-2 impl review r1 P2-4): the states of the armed drive itself carry the slam view (the model
-    # MCU's wheels barely turn -- under 1 mm here -- so a distance on the map is not this harness's to show)
-    on_slam = [st for st in driving if st.get("view", {}).get("source") == "slam" and st.get("pose")]
-    assert len(on_slam) >= len(driving) // 2, [st.get("view", {}).get("source") for st in driving]
-    assert all(st["pose"]["frame"] == "map" and st["pose"]["source"] == "slam" for st in on_slam)
+    # while it drove (f-2 impl review r1 P2-4, r2 P2-4): SLAM went on answering during the armed drive, the place
+    # shown at its end came from a reply taken while driving (not one from the stand kept fresh for a second), and the
+    # drive's states carry the slam view from its second half on. (This harness's own stalls -- cycle gaps over
+    # 100 ms with SLAM off too -- stop the model MCU within about 100 armed cycles, so the drive stays at 60; the
+    # model's wheels barely turn, under 1 mm, so a distance on the map is not this harness's to show.)
+    assert replies_driving >= 3 and place_ns is not None and place_ns >= drive_ns, (replies_driving, place_ns, drive_ns)
+    tail = driving[len(driving) // 2:]
+    assert tail and all(st.get("view", {}).get("source") == "slam" for st in tail), \
+        [st.get("view", {}).get("source") for st in driving]
+    assert all(st["pose"]["frame"] == "map" and st["pose"]["source"] == "slam" for st in tail if st.get("pose"))
     assert live.closed["child"]["close"]["container_left"] is False and rows[-1]["t"] == "slam_close"
     assert fake.error is None
     assert len(spent) >= 50 and len(timed_inputs.spent) >= 50
-    assert max(spent) + max(timed_inputs.spent) < 5e-3, (sorted(spent)[-3:], sorted(timed_inputs.spent)[-3:])
+    assert max(spent) < 5e-3, sorted(spent)[-3:]
 
 
 def test_a_disconnect_is_a_slam_break_at_its_edge():

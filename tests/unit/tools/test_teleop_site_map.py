@@ -406,8 +406,14 @@ def test_a_slam_place_is_not_used_once_the_display_worker_is_off():
     m.step(10 * S)
     assert m.view[1] == "slam"
     m.off = "store failed"
-    pose, view = m.placed_pose({"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom"})
-    assert view["frame"] == "odom" and pose["source"] == "odom"
+    odom = {"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom"}
+    pose, view = m.placed_pose(odom)  # (c)'s start placement still holds: the map view on it (impl r2 P2-2)
+    assert view == {"frame": "map", "source": "start_odometry", "gen": 2} and pose["source"] == "start_odometry"
+    start_rear = tm.rear_from_base(m._site.start_pose, m.rear_offset_m)  # noqa: SLF001
+    assert (pose["x_m"], pose["y_m"], pose["yaw_rad"]) == pytest.approx(compose(start_rear, (1.0, 0.0, 0.0)))
+    pose, view = m.placed_pose(odom, restarts=1)  # a restart ends it too: the odom view, latched
+    assert view == {"frame": "odom", "source": "odom", "gen": 3} and pose["source"] == "odom"
+    assert m.placed_pose(odom)[1] == {"frame": "odom", "source": "odom", "gen": 3}
 
 
 def test_without_a_slam_place_the_view_is_cs_as_before():

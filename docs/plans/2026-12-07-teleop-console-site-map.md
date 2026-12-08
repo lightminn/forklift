@@ -135,7 +135,7 @@ Conditions from the lead, for both:
 The design above stands. f-2 adds what it left open, read against main 670e348a:
 
 1. **The bridge in a child.** The SLAM thread runs `tools/real_slam_bridge.py --bundle-root <root> --out <record
-   folder>/slam_bridge --timeout-s 60 --plan-check off --expect-map-id <c's map_id> --expect-registration-id <c's
+   stem>.slam_bridge --timeout-s 60 --plan-check off --expect-map-id <c's map_id> --expect-registration-id <c's
    registration_id>` as a child process (its own interpreter does `prepare_run`, the parameters and the docker start;
    BLAS 1 there already). The child's stdout is read without blocking (`select`) in the thread's own loop, which keeps
    draining the cycle's queue and building the odometry the whole time (plan review r1 P2-1: a 60 s start would
@@ -145,8 +145,12 @@ The design above stands. f-2 adds what it left open, read against main 670e348a:
      (`prepare_run` on the pointer); (c).1 / (f).2 said one verified site per session. The two expected ids make the
      child refuse **before** the docker start when the pointer has moved since (c) loaded (`site_changed`, exit 2);
      right before the docker start it also runs `site_pointer.current_site_refusal` on the prepared row (A read, B
-     registered, A's row still in the registry passes the ids but not this -- plan review r2 P2-2),
-     so no other site's container comes up; the console then says `off("site_changed")` and keeps (c)'s map. A
+     registered, A's row still in the registry passes the ids but not this -- plan review r2 P2-2), and once more
+     after the start, before its ready line (impl review r1 P2-3): a registration that completes during the docker
+     start itself (image check, create; seconds) brings up A's container, which is closed before any client attaches
+     -- refusing that one strictly before the start would need the registry lock held across the docker start, which
+     this display does not justify (impl review r2 P2-3: accepted, no truck behaviour, no client, closed); the
+     console then says `off("site_changed")` and keeps (c)'s map. A
      re-registration during a teleop session is the only way there, and it now ends SLAM for that session instead
      of handing the child (c)'s frozen inputs (which `prepare_run` does not take apart from the pointer).
    - `--plan-check off` passes `check_plan_refuses=False` (#829): a site registered with `check_plan_failed` still
@@ -274,6 +278,17 @@ Criterion: P1/P2 only for truck behaviour, test verdicts or a user/lead decision
 | f-2 r2 P2-1 | STATEs that stop arriving after the seventh start scan latch nothing, so a late `ready` passes. | A 0.2 s gap bound in the stillness; the queue drained again at `ready` and the newest STATE at most 0.2 s old (f-2 5). |
 | f-2 r2 P2-2 | A pointer moved while the child prepared A can pass both ids. | `current_site_refusal` on the prepared row right before the docker start (f-2 1). |
 | f-2 r2 P2-3 | A child stopped while it starts needs up to 60 s. | 75 s while starting, 45 s once up; `TimeoutStopSec=90` (f-2 8). |
+| f-2 impl r1 P2-1 | A disconnect put no break in the SLAM queue until the next connection's STATE. | `LateFreshness.on_lost` -> `put_break("disconnect")` at the host's disconnect. |
+| f-2 impl r1 P2-2 | With the display worker off the state kept composing a stale SLAM place. | `placed_pose` leaves a `slam` view once the worker is off (r2: onto (c)'s valid placement first). |
+| f-2 impl r1 P2-3 | A registration between the last check and the docker start. | The site checked again after the start, before the ready line (f-2 1). |
+| f-2 impl r1 P2-4 | The integration test read the slam view outside the drive. | Read from the drive's own states. |
+| f-2 impl r1 P2-5 | A second record in the same folder reused `slam_bridge/`. | `<record stem>.slam_bridge` beside the record. |
+| f-2 impl r1 P3 | The (c) placement-end note on a SLAM fallback; a test leftover. | No note for `slam_fallback`; removed. |
+| f-2 impl r2 P2-1 | A disconnect while the replies were read still published that pass's place. | The queue drained again before a place goes out. |
+| f-2 impl r2 P2-2 | With the worker off, a valid (c) placement was dropped for the odom view. | (c)'s placement first, odom only when it is over (latched). |
+| f-2 impl r2 P2-3 | A registration completing during the docker start still starts A's container. | Accepted and written in f-2 1: closed before any client, `site_changed`; holding the registry lock across the docker start is not taken. |
+| f-2 impl r2 P2-4 | The drive check passed on a stand place kept fresh for a second. | Replies during the drive, the end place from one of them, the drive's second half all `slam`. |
+| f-2 impl r2 P2-5 | The 5 ms check took the largest single append, not a cycle's sum. | Each cycle's appends and media step summed. |
 
 Plan reviews ended at round 3 (the 1–3 target).
 
