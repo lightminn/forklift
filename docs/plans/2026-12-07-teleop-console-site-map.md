@@ -289,6 +289,8 @@ Criterion: P1/P2 only for truck behaviour, test verdicts or a user/lead decision
 | f-2 impl r2 P2-3 | A registration completing during the docker start still starts A's container. | Accepted and written in f-2 1: closed before any client, `site_changed`; holding the registry lock across the docker start is not taken. |
 | f-2 impl r2 P2-4 | The drive check passed on a stand place kept fresh for a second. | Replies during the drive, the end place from one of them, the drive's second half all `slam`. |
 | f-2 impl r2 P2-5 | The 5 ms check took the largest single append, not a cycle's sum. | Each cycle's appends and media step summed. |
+| f-2 impl r3 P2-1 | On a disconnect's cycle the state still composed the SLAM place until the worker saw it. | `put_break` raises `SlamInputs.broken` in the cycle's thread; `placed_pose` leaves a `slam` view on it or on SLAM's end (cleared when the start is judged). Not re-reviewed: round cap. |
+| f-2 impl r3 P2-2 | The drive check passed with no pose in the states. | Every second-half state must carry its `slam` pose. Not re-reviewed: round cap. |
 
 Plan reviews ended at round 3 (the 1–3 target).
 
