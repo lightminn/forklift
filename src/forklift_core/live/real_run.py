@@ -478,6 +478,9 @@ class RunPrep:
     precondition_warnings: list = field(default_factory=list)
     # 5b-2b: the owner's files as prep read them once (``read_owner_files``), None without ``paths.imu_owner``
     owner_files: dict | None = None
+    # whether the reference plan (``check_plan``) succeeded; False only when the caller let it through
+    # (``prepare_run(check_plan_refuses=False)``: the survey registration warns, lead 2026-12-08)
+    check_plan_ok: bool = True
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
     # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
     base_z_m: float | None = None
@@ -650,9 +653,11 @@ def owner_config_changed(paths, hashes: dict) -> list:
 
 
 def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Event | None = None,
-                jobs_factory=None, epoch: int | None = None) -> RunPrep:
+                jobs_factory=None, epoch: int | None = None, check_plan_refuses: bool = True) -> RunPrep:
     """Everything before the model starts (10.3 ②). ``AssemblyRefused`` with the structural reasons, ``RunCancelled``
-    once ``stop`` is set (the plan worker closed by whichever side knows last)."""
+    once ``stop`` is set (the plan worker closed by whichever side knows last). ``check_plan_refuses=False`` (the
+    survey registration only, lead 2026-12-08) lets a failed reference plan through as ``RunPrep.check_plan_ok`` False;
+    every run keeps the default and is refused."""
     import yaml
 
     from forklift_core.plant.real_vehicle import chassis_model_path
@@ -843,7 +848,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     kernel_mode = kernels.prefer_fast()
     kernel_warm_s = kernels.warm_up()
     plan = check_plan(cfg, planner, geometry, occupancy)
-    if not plan.success:
+    if not plan.success and check_plan_refuses:
         raise AssemblyRefused([f"check_plan:{plan.status}"])
     hashes = {name: _sha_or_none(p) for name, p in _hashed_files(paths)}
     odo = layer_cfg.get("odometry_age") if isinstance(layer_cfg, dict) else None
@@ -871,7 +876,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
-                   lidar=real_lidar, site=site, owner_files=owner_files)
+                   lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=bool(plan.success))
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
 
