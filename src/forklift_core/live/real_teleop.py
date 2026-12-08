@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from forklift_core.mcu_link.messages import (
-    ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, FaultFlag, Mode, wheel_count_delta,
+    ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, FaultFlag, Mode, kth_counter_delta, wheel_count_delta,
 )
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.real_vehicle import DriveRefusal
@@ -647,6 +647,21 @@ def escape_stop_reach_m(travel_m: float, reading: EncoderReading, p: EncoderSpee
     return travel_m + v * t + 0.5 * a * t * t + (v + a * t) ** 2 / (2.0 * ESCAPE_BRAKE_MIN_MPS2)
 
 
+def kth_raw_zero(samples, axis: int) -> bool:
+    """The absolute axis ``axis`` (0 steering, 1 lift) is invalid on frames that arrive and pass the CRC: the board
+    takes a 0x0000 as a stuck-low MISO unless the last trusted angle was next to raw 0 (firmware abs_axis.h), so this is
+    a sensor reading raw 0 since boot (or stuck low) -- turning the axis a little by hand clears it. Two adjacent
+    STATEs of one boot: the frame counter rose, the CRC error counter did not, the sensor-invalid flag is up."""
+    if len(samples) < 2:
+        return False
+    a, b = samples[-2].state, samples[-1].state
+    flag = FaultFlag.STEER_SENSOR_INVALID if axis == 0 else FaultFlag.LIFT_SENSOR_INVALID
+    if a.boot_id != b.boot_id or not b.fault_flags & flag:
+        return False
+    return kth_counter_delta(b.kth_frames[axis], a.kth_frames[axis]) > 0 \
+        and kth_counter_delta(b.kth_crc_errors[axis], a.kth_crc_errors[axis]) == 0
+
+
 class TeleopBridge:
     """One cycle of the S6 bridge (design 5, step 2): read the encoder speed, run the arbiter through ``link``, keep
     the MCU authorization paired with the arbiter's ``arm_gen`` and put this cycle's DRIVE (or none) on the port.
@@ -1206,7 +1221,8 @@ class TeleopBridge:
         lift = off("lift", ARM_LIFT_OFF) or ("missing" if cut else "ok")
         return {"degrade": True, "duty_cap": self.duty_cap, "mt": self.mt.view(), "steering": steer, "lift": lift,
                 "off": dict(self.part_off), "parts_sha256": self.parts.sha256,
-                "direction_evidence": list(self.parts.direction_evidence)}
+                "direction_evidence": list(self.parts.direction_evidence),
+                "raw_zero": {"steering": kth_raw_zero(self.samples, 0), "lift": kth_raw_zero(self.samples, 1)}}
 
     def _deadline_ns(self, now_ns: int, teleop_cut: bool) -> int:
         """Design 6: decision + 100 ms, the teleop command's deadline (nonzero) and the lease's."""

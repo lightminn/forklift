@@ -108,9 +108,10 @@ typedef struct {
 static board B;
 static const double K = 10.0, TAU = 0.05;
 
+/* one count off raw 0: a 0x0000 from boot is a stuck-low MISO to the absolute axis (abs_axis.h) */
 static uint16_t kth_zero(void)
 {
-    return (uint16_t)(0 | crc4_kth7801(0, KTH_CRC_G704_BYTES));
+    return (uint16_t)((1u << 4) | crc4_kth7801(1u, KTH_CRC_G704_BYTES));
 }
 
 static uint32_t hal_now(void *ctx)

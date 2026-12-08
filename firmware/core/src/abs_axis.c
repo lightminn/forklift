@@ -37,6 +37,9 @@ void abs_axis_init(abs_axis *a)
     a->frames = 0;
     a->crc_errors = 0;
     a->alt_crc_errors = 0;
+    a->last_angle = 0;
+    a->have_angle = false;
+    a->zero_rejects = 0;
 }
 
 /* Into (-pi, pi] in bounded time (no subtract loop that a large input could stall). */
@@ -66,6 +69,11 @@ void abs_axis_update(abs_axis *a, const abs_axis_config *c, uint16_t frame, bool
             a->alt_crc_errors++;
         }
     }
+    if (good && angle == 0u &&
+        !(a->have_angle && (a->last_angle <= ABS_AXIS_ZERO_NEAR || a->last_angle >= 4096u - ABS_AXIS_ZERO_NEAR))) {
+        good = false; /* a 0x0000 not next to 0: a MISO stuck low, not the value 0 (header) */
+        a->zero_rejects++;
+    }
     if (!good) {
         if (a->bad_streak < UINT16_MAX) {
             a->bad_streak++;
@@ -76,6 +84,8 @@ void abs_axis_update(abs_axis *a, const abs_axis_config *c, uint16_t frame, bool
         return;
     }
     a->bad_streak = 0;
+    a->last_angle = angle;
+    a->have_angle = true;
     float sensor = wrap_pi((float)angle * TWO_PI_F / 4096.0f - c->zero_offset_rad);
     a->position = (float)c->sign * sensor / c->sensor_per_joint;
     a->valid = true;

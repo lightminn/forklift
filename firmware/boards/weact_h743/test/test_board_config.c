@@ -120,13 +120,30 @@ int main(void)
            c->commission_duty_max_e4[1], c->commission_duty_max_e4[2], c->commission_duty_max_e4[3],
            (unsigned long)c->commission_time_ms[0], (unsigned long)c->commission_time_ms[1],
            (unsigned long)c->commission_time_ms[2], (unsigned long)c->commission_time_ms[3]);
-    CHECK(kth_raw_zero_outside_range(&c->steer));
-    CHECK(kth_raw_zero_outside_range(&c->lift));
-    /* Raw zero inside the steering range is refused by the board rules (not by the core). */
-    drive_config bad = *c;
-    bad.steer.zero_offset_rad = 0.0f;
-    CHECK(drive_config_valid(&bad));
-    CHECK(!board_config_valid(&bad));
+    /* The steering's measured ends (2026-12-08): raw 187 (left) and 3593 (right) read +-345 counts of joint, the
+       middle 3938 reads 0, a positive duty raises q (left); raw 0 is 158 counts left of zero, outside the map's range */
+    {
+        const uint16_t raws[4] = {187u, 3593u, 3938u, 0u};
+        const double want[4] = {345.0, -345.0, 0.0, 158.0};
+        for (int i = 0; i < 4; i++) {
+            abs_axis a;
+            abs_axis_init(&a);
+            uint16_t r = raws[i] == 0u ? 1u : raws[i]; /* raw 0 next to a trusted 1 */
+            abs_axis_update(&a, &c->steer, (uint16_t)((r << 4) | crc4_kth7801(r, c->steer.crc)), true);
+            if (raws[i] == 0u) {
+                abs_axis_update(&a, &c->steer, 0x0000u, true);
+            }
+            CHECK(a.valid);
+            CHECK_NEAR(a.position, want[i] * 6.283185307179586 / 4096.0, 2e-4);
+        }
+        CHECK_EQ_I(c->duty_sign[DRIVE_CH_M], 1);
+    }
+    /* Raw zero inside the steering range is a valid configuration (2026-12-08: the magnet cannot be refitted and the
+       steering's raw angle crosses 0; the core tells a stuck-low MISO apart, test_abs_axis). */
+    drive_config zero_inside = *c;
+    zero_inside.steer.zero_offset_rad = 0.0f;
+    CHECK(drive_config_valid(&zero_inside));
+    CHECK(board_config_valid(&zero_inside));
     /* Outputs open only in a commissioning configuration (motor output design 2) or a normal one
        with the user's e-stop waiver (plan 2026-11-18). */
     drive_config open = *c;
