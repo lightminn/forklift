@@ -149,6 +149,9 @@ class SlamInputs:
 
     def __init__(self, maxlen: int = 512) -> None:
         self._q: collections.deque = collections.deque(maxlen=int(maxlen))
+        # raised by ``put_break`` in the cycle's own thread, at once: the state message leaves a SLAM place on that
+        # same cycle, before this thread has read the break (f-2 impl review r3 P2-1); cleared when the start is judged
+        self.broken = False
         self._seq = 0
 
     def _put(self, **kw) -> None:
@@ -161,6 +164,7 @@ class SlamInputs:
                   restarts=int(restarts))
 
     def put_break(self, why: str) -> None:
+        self.broken = True
         self._put(kind="break", why=str(why))
 
     def take(self) -> list:
@@ -449,6 +453,7 @@ class LiveSlam:
                 if self._moved:
                     return self.off("moved_during_start")
                 self._snap = None  # the start is judged: from here a break ends the session (f.3)
+                self.inputs.broken = False  # every break before it is drained and judged (the queue read at ready)
         processed = [it[0] for it in handed if it[0].status == "processed"]
         if processed:
             self._take_inputs()  # a break that came in while the replies were read ends it before any place goes out

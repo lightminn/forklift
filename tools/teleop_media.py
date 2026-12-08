@@ -101,8 +101,11 @@ class ConsoleMedia:
         the old placement while the worker has not seen it yet -- or never will, once its display is off (Codex impl
         r1 P2-2): that view is over for good (latched), and the state says the odom view the worker switches to."""
         frame, source, gen, place, place_restarts = self.view
-        if source == "slam" and self.off is not None:
-            # f-2: a SLAM place is kept fresh only by the worker -- with the worker off it is not used any longer;
+        slam = self.slam
+        if source == "slam" and (self.off is not None or slam is None or slam.published is None
+                                 or getattr(getattr(slam, "inputs", None), "broken", False)):
+            # f-2: a SLAM place is kept fresh only by the worker -- with the worker off it is not used any longer, nor
+            # once SLAM ended or a break came in on this cycle (impl review r3 P2-1), before the worker has seen it;
             # (c)'s start placement, when still valid, before the odom view (plan f-2 6's order)
             c_place, c_restarts = self._place, self._place_restarts
             gen += 1

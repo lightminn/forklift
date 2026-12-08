@@ -602,7 +602,8 @@ def test_the_live_slam_pose_puts_the_armed_truck_on_the_map_and_the_cycle_only_a
     tail = driving[len(driving) // 2:]
     assert tail and all(st.get("view", {}).get("source") == "slam" for st in tail), \
         [st.get("view", {}).get("source") for st in driving]
-    assert all(st["pose"]["frame"] == "map" and st["pose"]["source"] == "slam" for st in tail if st.get("pose"))
+    assert all(st.get("pose") and st["pose"]["frame"] == "map" and st["pose"]["source"] == "slam" for st in tail), \
+        [st.get("pose") for st in tail][:3]  # every one of them carries the pose (impl review r3 P2-2)
     assert live.closed["child"]["close"]["container_left"] is False and rows[-1]["t"] == "slam_close"
     assert fake.error is None
     assert len(spent) >= 50 and len(timed_inputs.spent) >= 50
@@ -620,6 +621,7 @@ def test_a_disconnect_is_a_slam_break_at_its_edge():
     fresh.on_disconnect()
     items = inputs.take()
     assert [(it.kind, it.why) for it in items] == [("break", "disconnect")]
+    assert inputs.broken  # the state message leaves a SLAM place on this same cycle (impl review r3 P2-1)
     holder.slam_inputs = None  # SLAM off: nothing to tell
     fresh.on_disconnect()
 

@@ -163,6 +163,14 @@ def test_the_rear_offset_and_the_laser_come_from_the_loaded_site_at_the_launch(r
     assert r.slam.base_from_laser == pytest.approx(base_from_laser(mount, OFFSET))
 
 
+def test_a_break_before_the_start_is_judged_does_not_keep_the_live_view_broken(rig):
+    r = rig()
+    r.inputs.put_break("hold")  # before the start: the stillness starts again, the flag is cleared once judged
+    assert r.inputs.broken
+    assert r.until(lambda: r.slam.status["state"] == "localized"), r.slam.status
+    assert r.inputs.broken is False
+
+
 def test_more_than_the_queue_holds_before_the_child_is_ready_is_no_break(rig):
     """The thread drains the queue while the child starts (plan review r1 P2-1)."""
     r = rig(child=None)

@@ -416,6 +416,23 @@ def test_a_slam_place_is_not_used_once_the_display_worker_is_off():
     assert m.placed_pose(odom)[1] == {"frame": "odom", "source": "odom", "gen": 3}
 
 
+@pytest.mark.parametrize("how", ["break", "ended"])
+def test_a_break_or_an_ended_slam_leaves_the_slam_place_on_the_same_cycle(how):
+    """f-2 impl review r3 P2-1: the state message does not wait for the worker to see a disconnect or SLAM's end."""
+    m, _store = _media()
+    m.slam = SimpleNamespace(published=(SLAM_PLACE, 10 * S, 0), inputs=SimpleNamespace(broken=False))
+    m.offer(_offer())
+    m.step(10 * S)
+    odom = {"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom"}
+    assert m.placed_pose(odom)[1]["source"] == "slam"
+    if how == "break":
+        m.slam.inputs.broken = True
+    else:
+        m.slam.published = None
+    pose, view = m.placed_pose(odom)
+    assert view["source"] == "start_odometry" and pose["source"] == "start_odometry"
+
+
 def test_without_a_slam_place_the_view_is_cs_as_before():
     m, _store = _media()
     m.slam = _slam(place=None)
