@@ -378,3 +378,86 @@ def test_the_read_cache_keeps_reads_of_different_specs_apart(run):
     wide = dataclasses.replace(spec, deck_width_m=spec.deck_width_m * 2)
     cached(frames, wide, "B", None, None)
     assert cached.reads == 6 and cached.hits == 0
+
+
+# --- the truth arm (plan 5.5, the field's truth line #849) --------------------------------------------------------
+def test_the_truth_tape_reads_the_field_line_and_skips_what_it_cannot_read():
+    text = "\n".join([
+        "run_143005 앞 182 좌 +3 각 -2 toy",
+        "# a comment",
+        "",
+        "run_150000 앞 95.5 좌 -1.5 각 0",
+        "run_150100 앞 120 좌 2",               # no 각
+        "run_150200 앞 abc 좌 2 각 1",          # not a number
+        "run_150300 앞 120 좌 2 각 1 toy extra",  # a token too many
+        "run_143005 앞 150 좌 0 각 0",          # measured once: the second line is skipped
+        "앞 120 좌 2 각 1",                     # no run name
+        "run_150400 앞 0 좌 2 각 1",            # not ahead of the tips
+        "run_150500 각 3 좌 -2 앞 140",         # any order
+    ])
+    got, warn = gr.parse_truth_tape(text)
+    assert sorted(got) == ["run_143005", "run_150000", "run_150500"]
+    t = got["run_143005"]
+    assert (t.ahead_m, t.left_m, t.yaw_rad, t.label, t.line) == (1.82, 0.03, math.radians(-2.0), "toy", 1)
+    assert got["run_150000"].label is None and got["run_150000"].ahead_m == pytest.approx(0.955)
+    assert len(warn) == 6 and all(w.startswith("line ") and "skipped" in w for w in warn)
+    assert "run_143005 already on line 1" in warn[3]
+
+
+def test_the_tape_face_is_ahead_of_the_fork_tips_from_where_the_truck_stood():
+    t = gr.TapeTruth("r", 1.0, 0.1, math.radians(10.0), None, 1)
+    face = gr.truth_face_odom(t, (2.0, 1.0, math.pi / 2), 0.5)  # truck at (2, 1) facing +y
+    assert face == pytest.approx((2.0 - 0.1, 1.0 + 0.5 + 1.0, math.pi / 2 + math.radians(10.0)))
+
+
+def _tape_for(run, axle, face=None):
+    """A tape line that puts the truth on the B baseline's face (or ``face``), from where B observed."""
+    b = run["b"]
+    face = b.candidates[0].face_odom if face is None else face
+    tip = rw.compose(b.frozen.odom_rear, (axle, 0.0, 0.0))
+    ahead, left, yaw = rw.compose(rw.inverse(tip), tuple(face))
+    return f"{run['dir'].name} 앞 {ahead * 100!r} 좌 {left * 100!r} 각 {math.degrees(yaw)!r} toy\n"
+
+
+def test_the_truth_arm_measures_each_variant_against_the_tape(run, monkeypatch):
+    axle = 0.5
+    tape, warn = gr.parse_truth_tape(_tape_for(run, axle))
+    assert warn == []
+    real_variant = gr.variant
+    monkeypatch.setattr(gr, "variant", lambda n: _nudge if n == "nudge" else real_variant(n))
+    out = gr.replay_run(run["dir"], ["base", "nudge"], short=False, tape=tape, axle_to_fork_tip_m=axle)
+    assert out["truth"]["start_rear_odom"] == list(run["b"].frozen.odom_rear) and out["truth"]["line"] == 1
+    b = [o for o in out["observations"] if o["stage"] == "B"][0]
+    (w,) = b["windows"]
+    base, nudge = w["variants"]["base"]["truth"], w["variants"]["nudge"]["truth"]
+    assert max(base["error"]) < 1e-9 and base["fit_why"] is None and base["margin_m"] > 0
+    assert nudge["error"][0] == pytest.approx(0.001, abs=2e-4) and nudge["error"][1] < 2e-4
+    s = gr.truth_summary([out], ["base", "nudge"])
+    assert s["base"]["rows"] == 2 and s["base"]["max"][0] >= 0 and set(s) == {"base", "nudge"}
+
+
+def test_a_tape_line_too_far_sideways_fails_the_truth_arm(run):
+    axle = 0.5
+    face = run["b"].candidates[0].face_odom
+    off = rw.compose(tuple(face), (0.0, 0.30, 0.0))  # the true face 30 cm to the left of what was recognised
+    tape, _ = gr.parse_truth_tape(_tape_for(run, axle, off))
+    out = gr.replay_run(run["dir"], ["base"], short=False, tape=tape, axle_to_fork_tip_m=axle)
+    b = [o for o in out["observations"] if o["stage"] == "B"][0]
+    tr = b["windows"][0]["variants"]["base"]["truth"]
+    assert tr["error"][1] == pytest.approx(0.30, abs=1e-9) and tr["fit_why"] == "lateral" and tr["margin_m"] < 0
+
+
+def test_a_run_without_a_tape_line_says_so_and_replays_as_before(run):
+    out = gr.replay_run(run["dir"], ["base"], short=False, tape={}, axle_to_fork_tip_m=0.5)
+    assert out["truth"] == {"why": "no_tape_line"} and out["excluded"] == {}
+    assert "truth" not in out["observations"][0]["windows"][0]["variants"]["base"]
+
+
+def test_the_report_carries_the_tape_and_its_warnings(run, tmp_path):
+    tape = tmp_path / "truth_tape.txt"
+    tape.write_text(_tape_for(run, 1.29) + "run_x 앞 1\n", encoding="utf-8")
+    out = tmp_path / "r.json"
+    assert gr.main([str(run["dir"]), "--variants", "stride1", "--truth-tape", str(tape), "--json", str(out)]) == 0
+    rep = json.loads(out.read_text())
+    assert rep["truth_tape"]["runs"] == [run["dir"].name] and len(rep["truth_tape"]["warnings"]) == 1
+    assert rep["truth"]["base"]["rows"] == 2

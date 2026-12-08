@@ -14,6 +14,7 @@ C warnings) of both sides as a diagnostic; it is never counted as unchanged.
 
   python tools/gate_replay.py RUN_DIR [RUN_DIR ...] --variants stride2,stride4 --short --json OUT
   python tools/gate_replay.py --captures CAP_DIR --variants stride4 --json OUT   # dev data: B-C pairs (plan 5.6)
+  python tools/gate_replay.py RUN_DIR ... --truth-tape ~/hwday/truth_tape.txt --json OUT     # + the truth arm (5.5)
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import dataclasses
 import hashlib
 import json
 import math
+import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -371,9 +373,10 @@ def compute(fz, read):
         return rw.Result(fz, f"error:{type(exc).__name__}", (), ())
 
 
-def replay_obs(fz, reads: dict, names: list, short: bool, corrections: dict) -> list:
+def replay_obs(fz, reads: dict, names: list, short: bool, corrections: dict, truth: dict | None = None) -> list:
     """Every window of ``fz`` under every variant: rows with the gate-input digest, unchanged against ``base``, and
-    the recognition-layer gates under each recovered correction."""
+    the recognition-layer gates under each recovered correction. ``truth`` (``truth_context``): every variant's
+    faces against the tape's face too (the truth arm, plan 5.5)."""
     rows = []
     for label, wfz in windows(fz, short):
         per = {}
@@ -391,6 +394,8 @@ def replay_obs(fz, reads: dict, names: list, short: bool, corrections: dict) -> 
             same = p["gate_digest"] == base["gate_digest"]
             v = {"status": p["status"], "unchanged": same,
                  "record_only_same": p["record_digest"] == base["record_digest"]}
+            if truth is not None:
+                v["truth"] = truth_row(p["faces"], truth)
             if not same or name == "base":
                 v["gates"] = p["gates"]
                 v["faces"] = p["faces"]
@@ -417,7 +422,152 @@ def face_delta(a: list, b: list):
     return out
 
 
-def replay_run(run_dir: Path, names: list, short: bool) -> dict:
+# --- the truth arm (plan 5.5; the field's truth line, docs/plans/2026-12-08-real-hwday-operating-lines.md #849) ----
+TRUTH_KEYS = ("앞", "좌", "각")  # ahead cm, left cm (+ left of the truck's centre line), yaw deg (+ CCW from above)
+_NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)$")
+
+
+@dataclasses.dataclass(frozen=True)
+class TapeTruth:
+    """One ``truth_tape.txt`` line: the pallet's face centre from the middle of the two fork tips, with the truck
+    parked where the run starts (before it moves), and the face's turn from square."""
+    run: str
+    ahead_m: float
+    left_m: float
+    yaw_rad: float
+    label: str | None
+    line: int
+
+
+def parse_truth_tape(text: str) -> tuple:
+    """({run: TapeTruth}, warnings). One line per run: ``run_143005 앞 182 좌 +3 각 -2 toy`` (the label optional,
+    last). A line it cannot read is skipped with a warning, never a refusal (lead 2026-12-08); ``#`` starts a
+    comment; a run's second line is skipped (the field does not measure twice)."""
+    out: dict = {}
+    warnings: list = []
+    for no, raw in enumerate(text.splitlines(), start=1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        tok = line.split()
+        run, vals, label, why = tok[0], {}, None, None
+        if run in TRUTH_KEYS or _NUMBER.match(run):
+            why = "no run name first"
+        i = 1
+        while why is None and i < len(tok):
+            t = tok[i]
+            if t in TRUTH_KEYS:
+                if t in vals:
+                    why = f"{t} twice"
+                elif i + 1 >= len(tok) or not _NUMBER.match(tok[i + 1]):
+                    why = f"{t} without a number"
+                else:
+                    vals[t] = float(tok[i + 1])
+                    i += 2
+                    continue
+            elif i == len(tok) - 1 and len(vals) == len(TRUTH_KEYS):
+                label = t
+                i += 1
+                continue
+            else:
+                why = f"unexpected {t!r}"
+        if why is None and len(vals) != len(TRUTH_KEYS):
+            why = "missing " + " ".join(k for k in TRUTH_KEYS if k not in vals)
+        if why is None and not vals["앞"] > 0:
+            why = "앞 must be ahead of the fork tips (> 0)"
+        if why is None and not abs(vals["각"]) < 90:
+            why = "각 must be within +-90"
+        if why is None and run in out:
+            why = f"{run} already on line {out[run].line}"
+        if why is not None:
+            warnings.append(f"line {no} skipped ({why}): {raw.strip()}")
+            continue
+        out[run] = TapeTruth(run, vals["앞"] / 100.0, vals["좌"] / 100.0, math.radians(vals["각"]), label, no)
+    return out, warnings
+
+
+def truth_face_odom(truth: TapeTruth, start_rear_odom, axle_to_fork_tip_m: float) -> tuple:
+    """The tape's face in odom: from the rear axle where the truck stood to the middle of the fork tips, then the
+    tape's ahead / left / turn. Its yaw points into the pallet (the faces' convention)."""
+    from forklift_core.live import recognition_worker as rw
+
+    tip = rw.compose(tuple(start_rear_odom), (float(axle_to_fork_tip_m), 0.0, 0.0))
+    return tuple(float(v) for v in rw.compose(tip, (truth.ahead_m, truth.left_m, truth.yaw_rad)))
+
+
+def truth_context(face_odom, spec, axle_to_fork_tip_m: float) -> dict:
+    from forklift_core.live.real_recognition_feed import nominal_fork_fit
+
+    fit, _ = nominal_fork_fit(spec)  # the fit the operating C judges with while no fork trial is taken
+    return {"face": tuple(face_odom), "fit": fit, "axle_to_fork_tip_m": float(axle_to_fork_tip_m)}
+
+
+def truth_row(faces: list, truth: dict) -> dict:
+    """The face nearest the tape's (|d along|, |d lateral| in the tape face's axes, |d yaw|), and the truth arm: the
+    truck stood square on that face, fork tips at its plane, judged by ``c_region.fit_check`` against the tape's
+    face with no recognition or envelope term (the recognition's own error is what this asks about). The stand is
+    the ideal one on the face, not the recorded tracker's (not replayed)."""
+    from forklift_core.live import c_region as cr
+    from forklift_core.live import recognition_worker as rw
+
+    t = truth["face"]
+    best = None
+    for k, f in enumerate(faces):
+        d = face_delta([list(t)], [f])[0]
+        if best is None or math.hypot(d[0], d[1]) < math.hypot(best[1][0], best[1][1]):
+            best = (k, d)
+    if best is None:
+        return {"face": None}
+    k, d = best
+    rear = rw.compose(tuple(faces[k]), (-truth["axle_to_fork_tip_m"], 0.0, 0.0))
+    fit = truth["fit"]
+    chk = cr.fit_check(fit, rear=rear, face=t, recog=(0.0, 0.0, 0.0))
+    margin = None
+    if fit is not None and fit.m_eff_m is not None and "offset_at_face_m" in chk:
+        margin = float(fit.m_eff_m - (abs(chk["offset_at_face_m"]) + math.tan(abs(chk["yaw_rad"])) * fit.depth_line_m))
+    return {"face": k, "error": d, "fit_why": chk["why"], "offset_at_face_m": chk.get("offset_at_face_m"),
+            "yaw_rad": float(chk["yaw_rad"]), "margin_m": margin}
+
+
+def truth_summary(sources: list, names: list) -> dict:
+    """Per variant (the baseline too), over the full windows with a tape line: the face error's max and p95 (along,
+    lateral, yaw) and the truth arm's fit verdicts (plan 7.1 "참값 오차")."""
+    out = {}
+    for name in names:
+        errs, verdicts, margins, none = [], Counter(), [], 0
+        for src in sources:
+            for ob in src["observations"]:
+                for w in ob.get("windows", []):
+                    tr = w["variants"].get(name, {}).get("truth")
+                    if w["window"]["kind"] != "full" or tr is None:
+                        continue
+                    if tr["face"] is None:
+                        none += 1
+                        continue
+                    errs.append(tr["error"])
+                    verdicts[tr["fit_why"] or "fits"] += 1
+                    if tr["margin_m"] is not None:
+                        margins.append(tr["margin_m"])
+        if not errs and not none:
+            continue
+        e = np.asarray(errs, dtype=float).reshape(-1, 3)
+        out[name] = {"rows": len(errs), "no_face": none,
+                     "max": None if not len(e) else [float(v) for v in e.max(axis=0)],
+                     "p95": None if not len(e) else [float(v) for v in np.percentile(e, 95, axis=0)],
+                     "arm": dict(verdicts), "margin_min_m": min(margins) if margins else None}
+    return out
+
+
+def default_axle_to_fork_tip_m(vehicle: Path) -> float:
+    """The operating run's: the chassis model ``vehicle.yaml`` names, its URDF beside it (``real_run``)."""
+    from forklift_core.live.real_run import chassis_reference
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    return chassis_reference(chassis_model_path(vehicle).parent / "forklift.urdf")[0]
+
+
+def replay_run(run_dir: Path, names: list, short: bool, tape: dict | None = None,
+               axle_to_fork_tip_m: float | None = None) -> dict:
     from forklift_core.live import recognition_record as rec
 
     folder = run_dir / "recognition"
@@ -425,7 +575,7 @@ def replay_run(run_dir: Path, names: list, short: bool) -> dict:
     out = {"run": str(run_dir), "observations": [], "excluded": Counter()}
     cache: dict = {}
     # first pass: every observation's fitting rows, so a row two observations fit links neither (plan 5.1)
-    fit_of, claims = {}, Counter()
+    fit_of, claims, first_b = {}, Counter(), None
     for path in sorted(folder.glob("obs_*.pkl")):
         try:  # only records the second pass reads take part (Codex PR-1 round 3)
             payload = rec.load(path)
@@ -437,6 +587,20 @@ def replay_run(run_dir: Path, names: list, short: bool) -> dict:
             continue
         fit_of[path.name] = facts["fits"]
         claims.update(facts["fits"])
+        if payload["frozen"].stage == "B" and (first_b is None or payload.get("seq", 0) < first_b[0]):
+            first_b = (payload.get("seq", 0), tuple(float(v) for v in payload["frozen"].odom_rear), path.name)
+    tape_truth = None if tape is None else tape.get(run_dir.name)
+    if tape is not None:
+        if tape_truth is None:
+            out["truth"] = {"why": "no_tape_line"}
+        elif first_b is None:
+            out["truth"] = {"why": "no_b_observation", "line": tape_truth.line}
+        else:
+            # the tape was taken with the truck parked where it starts; the run's first B observes from there
+            face = truth_face_odom(tape_truth, first_b[1], axle_to_fork_tip_m)
+            out["truth"] = {"line": tape_truth.line, "label": tape_truth.label, "start_rear_odom": list(first_b[1]),
+                            "start_from": first_b[2], "axle_to_fork_tip_m": axle_to_fork_tip_m,
+                            "face_odom": list(face)}
     for path in sorted(folder.glob("obs_*.pkl")):
         try:
             payload = rec.load(path)
@@ -477,7 +641,10 @@ def replay_run(run_dir: Path, names: list, short: bool) -> dict:
         entry["correction_mismatch"] = check_corrections(base_res, facts)
         for k in entry["correction_mismatch"]:
             corrections[k] = None  # no diagnostic under a correction the recorded verdict refutes
-        entry["windows"] = replay_obs(fz, reads, names, short, corrections)
+        truth = None
+        if (out.get("truth") or {}).get("face_odom") is not None:
+            truth = truth_context(out["truth"]["face_odom"], fz.spec, axle_to_fork_tip_m)
+        entry["windows"] = replay_obs(fz, reads, names, short, corrections, truth)
         out["observations"].append(entry)
     out["excluded"] = dict(out["excluded"])
     out["reads"] = {n: {"computed": r.reads, "reused": r.hits} for n, r in
@@ -621,20 +788,38 @@ def main(argv=None) -> int:
     ap.add_argument("--captures", type=Path, action="append", default=[], help="capture folders (dev data)")
     ap.add_argument("--variants", default="stride2,stride4", help="comma list (base is always run)")
     ap.add_argument("--short", action="store_true", help="also every shorter run of frames inside each window")
+    ap.add_argument("--truth-tape", type=Path, help="the field's truth lines (~/hwday/truth_tape.txt, #849)")
+    ap.add_argument("--vehicle", type=Path, default=Path(__file__).resolve().parents[1] / "config/real/vehicle.yaml",
+                    help="vehicle.yaml whose chassis model gives the rear axle to fork tip distance")
     ap.add_argument("--json", type=Path, required=True)
     a = ap.parse_args(argv)
     names = ["base"] + [v for v in a.variants.split(",") if v and v != "base"]
     for n in names:
         variant(n)
-    sources = [replay_run(r, names, a.short) for r in a.runs]
+    tape, tape_info = None, None
+    if a.truth_tape is not None:
+        try:
+            tape, warns = parse_truth_tape(a.truth_tape.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:  # a tape it cannot read: the replay goes on without truth
+            tape, warns = None, [f"not read: {type(exc).__name__}: {exc}"]
+        tape_info = {"path": str(a.truth_tape), "runs": sorted(tape or {}), "warnings": warns}
+        for w in warns:
+            print(f"truth tape: {w}", file=sys.stderr)
+    axle = default_axle_to_fork_tip_m(a.vehicle) if tape else None
+    sources = [replay_run(r, names, a.short, tape, axle) for r in a.runs]
     sources += [replay_captures(c, names, a.short) for c in a.captures]
     report = {"schema": SCHEMA, "tree": tree_rev(), "variants": names, "short": a.short,
               "claim": "gate inputs identical under the same request and apply events; operating timing unchecked",
               "summary": summarise(sources, names), "sources": sources}
+    if tape_info is not None:
+        report["truth_tape"] = tape_info
+        report["truth"] = truth_summary(sources, names)
     a.json.write_text(json.dumps(_strip(report), indent=1))
     for name, s in report["summary"].items():
         print(f"{name}: {s['verdict']} scenes {s['scenes']['unchanged']}/{s['scenes']['total']} "
               f"windows {json.dumps(s['windows'])}")
+    for name, t in (report.get("truth") or {}).items():
+        print(f"truth {name}: rows {t['rows']} max along/lateral/yaw {t['max']} arm {t['arm']}")
     for src in sources:
         if src["excluded"]:
             print(f"excluded {src.get('run') or src.get('captures')}: {src['excluded']}")
