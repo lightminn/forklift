@@ -268,3 +268,19 @@ def test_the_jog_ends_follow_the_board_the_vehicle_yaml_builds():
         tl.teleop_lift_ends(_lift_cfg(True, (0.0, 0.008)))
     j = tl.TeleopLiftJog(*tl.teleop_lift_ends(_lift_cfg(True, (-0.01, 0.40))))
     assert j.hi == pytest.approx(0.395)
+
+
+def test_the_lowering_needs_a_multiturn_config_and_a_multiturn_board():
+    from types import SimpleNamespace
+
+    from forklift_core.live.real_preconditions import _short_calibration
+    from forklift_core.live.teleop_lift import multiturn_board, teleop_lift_lower_calibration
+
+    calib = "b5ae16fc" + "0" * 56
+    on = SimpleNamespace(lift=_lift_cfg(True), calibration_id=calib)
+    off = SimpleNamespace(lift=_lift_cfg(False), calibration_id=calib)
+    assert teleop_lift_lower_calibration(on) == _short_calibration(calib) == 0xB5AE16FC
+    assert teleop_lift_lower_calibration(off) is None
+    assert multiturn_board("forklift-mcu normal OPEN abc rec=1f4207f4 lift=mt")
+    assert multiturn_board("forklift-mcu commission OPEN abc rec=1f4207f4 lift=mt lim=lr1 sa1")
+    assert not multiturn_board("forklift-mcu normal OPEN abc rec=1f4207f4") and not multiturn_board(None)

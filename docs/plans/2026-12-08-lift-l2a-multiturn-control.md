@@ -91,13 +91,13 @@ HIL: 기존 승강 시험(`test_real_run_hil*.py`)이 다회전 모형으로 통
 사용자 원칙 '부품 하나 없다고 전체 멈춤 금지'. 승강 위치가 무효일 때(2.2) 운용자가 눈으로 보며 포크를 내리는 기능이다.
 
 - **조건(보드):** 다회전 빌드, DEGRADE 무장, H 가 센서 무효로 차단된 상태(`LINK_ARM_LIFT_OFF` 로 끈 것은 제외). 그 밖에서 이 비트가 오면 `bad_value`.
-- **메시지:** `DRIVE` flags bit1 `LINK_DRIVE_FLAG_LIFT_LOWER`(0x02). `lift_hold` 와 같이 켜면 `bad_value`. 옛 이미지는 bit1 을 `bad_value` 로 거부하므로(`drive.c` 1760), 호스트는 (a) 불러온 설정이 다회전이고 (b) `STATE.vehicle_calibration` 이 그 설정의 보정 ID 앞 32 비트와 같을 때만 보낸다.
+- **메시지:** `DRIVE` flags bit1 `LINK_DRIVE_FLAG_LIFT_LOWER`(0x02). `lift_hold` 와 같이 켜면 `bad_value`. 옛 이미지는 bit1 을 `bad_value` 로 거부하므로(`drive.c` 1760), 호스트는 (a) 불러온 설정이 다회전이고 (b) `STATE.vehicle_calibration` 이 그 설정의 보정 ID 앞 32 비트와 같고 (c) 보드의 USB 제품 문자열에 `lift=mt`(2.6)가 있을 때만 보낸다.
 - **누르는 동안만:** 그 `DRIVE` 의 명령 마감(≤ 150 ms) 동안만 내린다. 비트 없는 `DRIVE`(놓음)·만료·STOP 이면 그 틱에 H 0.
-- **출력:** 논리 아래 × `FW_LIFT_LOWER_DUTY`(0.06, 보드 상수) × `duty_sign[H]`. 올리는 비트는 없다(R1 은 막힘 — 호스트는 R1 을 보내지 않고, 보드에는 올리는 길이 없다).
+- **출력:** 논리 아래 × `drive_config.lift_lower.duty`(0.06, `board_config.c` 에서 `lift_pi.out_max` 이하로 자름) × `duty_sign[H]`. 내리는 동안 H 드라이버는 켠다(`drvoff[H] = lift_cut && !lowering`), 여유 구간의 바깥쪽 출력 막기(2.2)는 위치가 무효라 해당 없다. 올리는 비트는 없다(R1 은 막힘 — 호스트는 R1 을 보내지 않고, 보드에는 올리는 길이 없다).
 - **한 번 누를 때 상한:** 연속 3 s. 넘으면 비트 없는 `DRIVE` 를 받을 때까지 H 0.
 - **하단 정지:** 내리는 중 H 전류가 `FW_LIFT_HOME_BOTTOM_MA_MIN`(300 mA, 잠정) 이상으로 100 ms 계속되거나, 카운트가 유효할 때 기동 300 ms 뒤 200 ms 동안 |Δ카운트| ≤ 8 이면 정지 — 놓을 때까지 H 0.
-- **호스트(텔레옵):** DEGRADE·승강 무효·위 (a)(b) 이면 L1 을 누르는 동안 매 `DRIVE` 에 비트를 싣는다. 화면에 '눈으로 보고 내림 — 위치 모름' 표시. 내린 뒤 원점을 다시 잡으려면 MCU 전원을 껐다 켠다(USB 포함).
-- **시험 먼저:** 코어 — 조건 밖 거부, 누르는 동안만·놓으면 그 틱 0, 3 s 상한과 놓은 뒤 재개, 전류 정지, 카운트 정지, `lift_hold` 와 같이 켬 거부, 바퀴는 영향 없음; 호스트 — (a)(b) 아니면 비트 없음, R1 무시, 표시. 계약 벡터 `drive_lift_lower`.
+- **호스트(텔레옵):** `RealTeleopCore(lift_lower_calibration=…)`(브리지가 `teleop_lift_lower_calibration(vehicle)` 로 줌, 단회전 설정이면 None)와 `lift_lower_board`(브리지가 연결 때 제품 문자열로 정함). 무장한 TELEOP·정책 허가·라이브 입력·위 정지 없음(조그와 같은 공통 조건) 위에, 보드 보정 ID 일치·부품표의 승강이 `missing`(센서로 끊김; 운전자 끔·`lift_off_held` 는 제외)·전후 입력 놓음·바퀴 1 s 정지이면 L1 을 누르는 사이클의 `LiftStep` 이 `mode="lower"`(바퀴 0) 가 되고, 포트가 `Drive(lift_lower=True)` 를 만든다(`lift_hold` 없음). 포트가 의도에서 다시 짜는 프레임(바퀴 0·높이 유지)은 내리기를 `keep` 으로 바꿔 내리지 않는다. 콘솔 `lift_dirs` 에 −1 을 더하고, 부품표 승강 줄에 'L1 로 내릴 수 있음 / L1 내리는 중 — 눈으로 보고 내림 · 위치 모름' 을 붙인다. R1 은 아무것도 보내지 않는다. 내린 뒤 원점을 다시 잡으려면 MCU 전원을 껐다 켠다(USB 포함).
+- **시험 먼저:** 코어 — 조건 밖 거부, 누르는 동안만·놓으면 그 틱 0, 3 s 상한과 놓은 뒤 재개, 전류 정지, 카운트 정지, `lift_hold` 와 같이 켬 거부, 바퀴는 영향 없음; 호스트 — (a)(b)(c) 아니면 비트 없음(이유 `unsupported`·`board_single_turn`·`board_calibration`·`not_cut`), R1·운전자 끔 무시, 주행 입력·바퀴 정지 대기, 짠 프레임은 내리지 않음, 표시. 계약 벡터 `drive_lift_lower_000b`.
 
 ## 4. 남는 위험
 

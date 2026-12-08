@@ -72,6 +72,19 @@ def test_lift_keep_sets_the_firmware_hold_flag():
     assert b.drain()[0].lift_hold
 
 
+def test_lift_lower_sets_the_lowering_flag_and_a_composed_frame_never_lowers():
+    """Lift L2a-2: the lower mode is the DRIVE's flags bit1 without the hold; zeroing the wheels from that intent
+    composes a keep frame, never another lowering."""
+    b = Bench()
+    b.arm()
+    b.port.command(b.cmd(speed=0.0, kappa=0.0, lift_mode="lower"), b.now)
+    (msg,) = b.drain()
+    assert msg.lift_lower and not msg.lift_hold
+    assert b.port.zero_wheels(b.now, b.now + 50 * MS).kind == "queued"
+    (msg,) = b.drain()
+    assert not msg.lift_lower and msg.lift_hold
+
+
 def test_refusal_and_blocked_are_told_apart():
     b = Bench()
     b.arm()
