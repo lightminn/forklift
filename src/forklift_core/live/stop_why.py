@@ -1,0 +1,168 @@
+"""Why the truck is stopped, faulted or not arming, in words for the teleop console's top line (lead 2026-12-08: the
+user had to ask every time; the fixed start guidance took the top line instead).
+
+``why_view`` is display only: it decides nothing. Codes it does not know are shown as they are.
+"""
+
+from __future__ import annotations
+
+from forklift_core.mcu_link.messages import PART_FAULTS, FaultFlag, Mode
+
+CLEAR = "결함 지우기"
+RESET = "보드 리셋(전원 껐다 켜기)"
+REARM = "다시 무장"
+
+# bit -> (Korean name, what to do)
+FAULT_TEXT: dict[str, tuple[str, str]] = {
+    "ESTOP_INPUT": ("비상정지 눌림", f"비상정지를 풀고 {CLEAR}"),
+    "COMMAND_TIMEOUT": ("보드 명령 시간 초과(조종 명령이 늦게 옴)", f"{REARM} · 잦으면 Wi-Fi 확인"),
+    "DRIVER_FAULT_L": ("왼쪽 바퀴 드라이버 결함", CLEAR),
+    "DRIVER_FAULT_R": ("오른쪽 바퀴 드라이버 결함", CLEAR),
+    "DRIVER_FAULT_M": ("조향 드라이버 결함", CLEAR),
+    "DRIVER_FAULT_H": ("승강 드라이버 결함", CLEAR),
+    "STEER_SENSOR_INVALID": ("조향 센서(KTH) 무효", "DEGRADE 면 조향을 끊고 계속 · 배선 확인"),
+    "LIFT_SENSOR_INVALID": ("승강 센서(KTH) 무효", "DEGRADE 면 승강을 끊고 계속 · 배선 확인"),
+    "OVERCURRENT_L": ("왼쪽 바퀴 모터 과전류", CLEAR),
+    "OVERCURRENT_R": ("오른쪽 바퀴 모터 과전류", CLEAR),
+    "OVERCURRENT_M": ("조향 모터 과전류", CLEAR),
+    "OVERCURRENT_H": ("승강 모터 과전류", CLEAR),
+    "DRIVER_NOT_READY": ("드라이버 준비 안 됨(모터 전원?)", f"배터리·주전원 확인 뒤 {CLEAR}"),
+    "STEER_OUT_OF_RANGE": ("조향 범위 밖", f"바퀴를 가운데 쪽으로 돌린 뒤 {CLEAR}"),
+    "LIFT_OUT_OF_RANGE": ("승강 범위 밖", f"포크를 범위 안으로 옮긴 뒤 {CLEAR}"),
+    "CYCLE_OVERRUN": ("보드 제어 주기 초과", f"{CLEAR} · 반복되면 {RESET}"),
+    "CURRENT_SENSE_INVALID": ("전류 측정 무효", RESET),
+    "ENCODER_GAP": ("바퀴 엔코더 읽기 끊김", f"{CLEAR} · 배선 확인"),
+    "ENCODER_STUCK_L": ("왼쪽 바퀴 엔코더 멈춤", f"{CLEAR} · 배선 확인"),
+    "ENCODER_STUCK_R": ("오른쪽 바퀴 엔코더 멈춤", f"{CLEAR} · 배선 확인"),
+    "ENCODER_POLARITY_L": ("왼쪽 바퀴 엔코더 방향 반대", f"{CLEAR} · 배선·부호 확인"),
+    "ENCODER_POLARITY_R": ("오른쪽 바퀴 엔코더 방향 반대", f"{CLEAR} · 배선·부호 확인"),
+    "ENCODER_JUMP_L": ("왼쪽 바퀴 엔코더 값 튐", f"{CLEAR} · 배선 확인"),
+    "ENCODER_JUMP_R": ("오른쪽 바퀴 엔코더 값 튐", f"{CLEAR} · 배선 확인"),
+    "COMMISSION_TIME_LIMIT": ("시운전 시간 상한", REARM),
+}
+
+# the bridge's and the arbiter's stop reasons (prefix before ':' when there is one)
+STOP_TEXT: dict[str, str] = {
+    "mcu_stopping": "보드가 스스로 멈춤",
+    "mcu_fault": "보드 고장",
+    "mcu_estop": "비상정지",
+    "mcu_boot": "보드 재시작·드라이버 준비 중",
+    "mcu_disarmed": "보드가 무장 해제됨",
+    "mcu_link": "보드 연결 끊김",
+    "mcu_arm_refused": "보드가 무장을 거부",
+    "steering_invalid": "조향 측정 무효",
+    "speed_invalid": "속도 측정 무효",
+    "overspeed": "속도 초과",
+    "loop_slow": "브리지 주기가 느림",
+    "clock_rate": "보드 시계 비율이 벗어남",
+    "port_refused": "명령 변환 거부",
+    "port_dropped": "명령을 보내지 못함",
+    "video_brake_stale_video": "영상이 늦어 정지",
+    "escape": "벽 앞 탈출 보조 정지",
+    "stop": "STOP 버튼",
+    "expired": "조종 명령 만료(통신 지연)",
+    "stale_video": "영상이 늦음",
+    "lease_lost": "조종 권한을 잃음",
+    "lease_expired": "조종 권한 만료",
+    "no_feedback": "차량 상태가 끊김",
+    "not_stopped": "멈춤 확인 실패",
+    "fault_clear": "결함 지우기 — 보드 재시작 뒤 새로 무장",
+}
+
+# what became of a CLEAR_FAULTS: the bridge's own outcomes, then the board's refusals (contract 3.2)
+CLEAR_OUTCOME_TEXT: dict[str, str] = {
+    "NOT_SENT": "결함 지우기가 보드로 나가지 못함 — 다시 누르세요",
+    "TAKEN": "보드가 결함 지우기를 받았지만 다시 고장(드라이버 재초기화 실패 등) — 위 결함부터 확인",
+    "UNANSWERED": "결함 지우기에 보드 응답이 확인되지 않음 — 다시 누르세요",
+}
+CLEAR_REFUSED_TEXT: dict[str, str] = {
+    "SENSOR_INVALID": "센서 조건(KTH 범위 밖 또는 전류 측정 무효; f296d7d5d 이전 펌웨어는 KTH 무효도 거부)",
+    "ESTOP_ACTIVE": "비상정지 입력이 눌려 있음",
+    "BOOT_MISMATCH": "보드가 그사이 재시작됨 — 다시 누르세요",
+}
+
+ARM_WAIT_TEXT: dict[str, str] = {
+    "no_state": "보드 상태가 오지 않음 — USB·전원 확인",
+    "clock_rate": f"보드 시계 비율이 벗어남 — {RESET}",
+    "clock_rate_unverified": "보드 시계 확인 중",
+    "mcu_fault": f"보드 고장 — {CLEAR}",
+    "mcu_estop": "비상정지 — 풀고 결함 지우기",
+    "mcu_boot": "보드 드라이버 준비 중",
+    "mcu_stopping": "보드가 멈추는 중",
+    "mcu_armed": "이전 무장이 아직 끝나지 않음",
+    "older_drive_may_act": "이전 명령이 끝나기를 기다림",
+    "not_standing": "차가 멈추기를 기다림",
+    "state_unknown": "보드 상태 모름",
+}
+
+
+def fault_names(flags: int, degrade: bool = False) -> list[str]:
+    """The set bits, the stopping ones first. In DEGRADE a KTH the arming cut is left out when anything else is set
+    (it is on for the whole session)."""
+    names = [f.name for f in FaultFlag if flags & f]
+    if degrade:
+        rest = [n for n in names if not FaultFlag[n] & PART_FAULTS]
+        if rest:
+            names = rest
+    return names
+
+
+def fault_line(names: list[str]) -> str:
+    return " · ".join(f"{FAULT_TEXT.get(n, (n, ''))[0]}({n})" for n in names)
+
+
+def _actions(names: list[str]) -> list[str]:
+    out: list[str] = []
+    for n in names:
+        a = FAULT_TEXT.get(n, (n, ""))[1]
+        if a and a not in out:
+            out.append(a)
+    return out
+
+
+def stop_text(reason: str) -> str:
+    if reason in STOP_TEXT:
+        return STOP_TEXT[reason]
+    head = reason.split(":", 1)[0]
+    if head in STOP_TEXT:
+        return f"{STOP_TEXT[head]}({reason.split(':', 1)[1]})"
+    return reason
+
+
+def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[str, int] | None,
+             arm_wait: str | None, clock_progress: tuple[float, float] | None = None,
+             degrade: bool = False, clear_answer: str | None = None) -> dict | None:
+    """The top line: ``{"tone": "bad" | "wait", "text": str, "faults": [bit names], "clear": bool}`` or None.
+
+    Order: the board faulted or in e-stop (CLEAR offered), then the console stopped (with the board's bits at the
+    stop when the board stopped itself), then what keeps the arming waiting."""
+    if mcu_mode in (Mode.FAULT, Mode.ESTOP):
+        names = fault_names(fault_flags, degrade)
+        head = "비상정지" if mcu_mode == Mode.ESTOP else "고장"
+        acts = _actions(names) or [CLEAR]
+        text = f"{head}: {fault_line(names) or '결함 비트 없음'} — {' · '.join(acts)}"
+        if clear_answer in CLEAR_OUTCOME_TEXT:
+            text += f" · {CLEAR_OUTCOME_TEXT[clear_answer]}"
+        elif clear_answer is not None:
+            text += f" · 보드가 결함 지우기를 거부: {CLEAR_REFUSED_TEXT.get(clear_answer, clear_answer)}({clear_answer})"
+        return {"tone": "bad", "text": text, "faults": names, "clear": True}
+    if mode == "STOPPED" and stop is not None:
+        reason, flags = stop
+        text = f"정지: {stop_text(reason)}"
+        names: list[str] = []
+        if reason.startswith("mcu_"):
+            names = fault_names(flags, degrade)
+            if names:
+                text += f" — {fault_line(names)}"
+        acts = _actions(names)
+        text += f" — {' · '.join(acts) if acts else REARM}"
+        return {"tone": "bad", "text": text, "faults": names, "clear": False}
+    if arm_wait is not None:
+        w = ARM_WAIT_TEXT.get(arm_wait, arm_wait)
+        if arm_wait == "clock_rate_unverified" and clock_progress is not None:
+            w += f" {clock_progress[0]:.0f}/{max(clock_progress[1], clock_progress[0]):.0f} s"
+        return {"tone": "wait", "text": f"무장 대기: {w}", "faults": [], "clear": False}
+    return None
+
+
+__all__ = ["ARM_WAIT_TEXT", "CLEAR_OUTCOME_TEXT", "CLEAR_REFUSED_TEXT", "FAULT_TEXT", "STOP_TEXT", "fault_line", "fault_names", "stop_text", "why_view"]
