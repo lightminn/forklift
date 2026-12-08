@@ -481,6 +481,25 @@ export function render(m) {
   const notes = [...(st.notes ?? []), ...(m.frameNote ? [m.frameNote] : [])];
   $("notes").hidden = notes.length === 0;
   $("notes").textContent = notes.join(" · ");
+  renderWhy(st);
+}
+
+// lead 2026-12-08: the bridge's why (stop_why.py) on top; with nothing wrong, the speed and the applied output while
+// armed, else nothing. The fixed guidance goes folded and small below.
+function renderWhy(st) {
+  const why = st.why ?? null;
+  const banner = $("why-banner");
+  const duty = st.parts?.applied_duty;
+  const speed = st.rear_axle_speed_mps;
+  const driving = !why && st.armed ? `주행 중 · 속도 ${Number.isFinite(speed) ? speed.toFixed(2) : "—"} m/s` +
+    (Array.isArray(duty) ? ` · 출력 L ${(duty[0] ?? 0).toFixed(2)} R ${(duty[1] ?? 0).toFixed(2)}` : "") : "";
+  banner.hidden = !why && !driving;
+  banner.dataset.tone = why ? why.tone : "ok";
+  $("why-text").textContent = why ? why.text : driving;
+  $("why-clear").hidden = !(why && why.clear);
+  const g = Array.isArray(st.guidance) ? st.guidance : [];
+  $("guidance").hidden = g.length === 0;
+  $("guidance-text").textContent = g.join(" · ");
 }
 
 const OUTCOME = { done: ["ok", "완료"], failed: ["crit", "실패"], cancelled: ["warn", "취소"], recovery_required: ["crit", "복구 필요"] };

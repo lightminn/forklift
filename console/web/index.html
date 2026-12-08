@@ -72,6 +72,9 @@
       </div>
     </header>
 
+    <!-- lead 2026-12-08: why it stopped / why it does not arm, first and large; the board's CLEAR beside a fault -->
+    <div class="why-banner" id="why-banner" hidden><b id="why-text"></b><button class="btn" id="why-clear" type="button" hidden>결함 지우기</button></div>
+
     <div class="subbar">
       <span class="legend-mode" data-m="AUTO"><i></i>자동 주행</span>
       <span class="legend-mode" data-m="TELEOP"><i></i>수동 조종</span>
@@ -82,6 +85,7 @@
       <span class="session-note" id="session-note" hidden></span>
       <span class="draft" id="draft"><strong>가짜 차량</strong> console/1 계약을 흉내 낸 개발용 차량입니다. 수치 상한은 잠정값이고, 물리 비상정지는 이 화면과 독립된 하드웨어 경로입니다.</span>
       <span class="notes" id="notes" hidden></span>
+      <details class="guidance" id="guidance" hidden><summary>출발 전 확인 · 꺼진 기능</summary><span id="guidance-text"></span></details>
       <span class="gens" id="gens">epoch — · control — · arm —</span>
     </div>
 

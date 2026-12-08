@@ -647,6 +647,11 @@ $("survey-buttons").addEventListener("click", (e) => {
   }).finally(() => { m.surveyPending = false; });
   e.target?.blur?.(); // W/S drive again at once
 });
+// lead 2026-12-08: the board's CLEAR_FAULTS from the teleop screen; on the press (the banner is redrawn every STATE)
+$("why-clear").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  req("fault_clear", {});
+});
 const dutyCap = $("duty-cap");
 dutyCap.addEventListener("change", () => {
   const value = Number(dutyCap.value);

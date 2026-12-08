@@ -49,12 +49,13 @@ from forklift_core.live import drive_profile as dprof  # noqa: E402
 from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
+from forklift_core.live import stop_why  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
-from forklift_core.mcu_link.messages import McuState  # noqa: E402
+from forklift_core.mcu_link.messages import McuState, Mode  # noqa: E402
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.kinematics import RealKinematics, teleop_limit_overrides  # noqa: E402
 from forklift_core.plant.mcu_host import HostConfig, McuLinkHost  # noqa: E402
@@ -330,18 +331,25 @@ class Bridge:
         # teleop console (e) design 7: the bridge's own index into arbiter.events (the real path only appends), the
         # video_off refusals already recorded and when, and the session's counts -- rows that only record
         self._video_ev = 0
+        # the console's top line (stop_why): the last stop with the board's bits then, this cycle's arm wait, and the
+        # bridge's own index into arbiter.events for the arbiter's own stops (lead 2026-12-08)
+        self._why_stop: tuple[str, int] | None = None
+        self._why_ev = 0
+        self._arm_wait: str | None = None
         self._video_off_seen = 0
         self._video_off_row_s: float | None = None
         self.video_counts = {"video_disarms": 0, "mcu_expiries": 0, "video_off_refused": 0}
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(tick_s=CYCLE_S, teleop_limits=limits, request_tokens=True,
                                                          survey_requests=survey is not None,
                                                          speed_unmeasured_ok=self.degrade,
-                                                         parts_requests=self.degrade, video_enabled=False),
+                                                         parts_requests=self.degrade, video_enabled=False,
+                                                         fault_clear_requests=True),
                                lambda: secrets.token_hex(16), mission=None)
         if survey is not None:
             self.arbiter.survey_request = self._survey_request
         if self.degrade:
             self.arbiter.parts_request = self._parts_request
+        self.arbiter.fault_clear_request = self._fault_clear_request
         # G6: a drive profile (its file's dict) replaces the joystick's two ratios; None for the hand alone
         self.profile = None if profile is None else dprof.ProfileRunner(
             dprof.parse_profile(profile, self.profile_limits()), self.profile_limits())
@@ -520,6 +528,31 @@ class Bridge:
             self.record.put_row(row)
         return None, {"parts": self.core.parts_view()}
 
+    def _fault_clear_request(self, msg, now_mono):
+        """The teleop screen's [결함 지우기] (lead 2026-12-08): the board's CLEAR_FAULTS while it is in FAULT or ESTOP
+        and the core is not arming or armed. The board decides (contract 3.2: e-stop released, current sense valid,
+        no axis out of its range); BOOT re-initialises the drivers, then DISARMED -- driving again needs a new ARM."""
+        now_ns = self.clock() if self.clock is not None else int(now_mono * 1e9)
+        st = self.host.state
+        self._fault_clear_row(now_ns, st)
+        if st is None:
+            return "no_state", {}
+        if st.mode not in (Mode.FAULT, Mode.ESTOP):
+            return "not_latched", {}
+        if self.core.phase in (rt.ARMING, rt.READY):
+            return "armed", {}
+        blocked = self.host.request_clear_faults(now_ns)
+        if blocked is not None:
+            return ("outbox_full" if blocked.reason == "outbox_full" else "no_state"), {}  # stale STATE: no_state
+        # the idle ping's DISARM drops a queued CLEAR_FAULTS (mcu_host.request_disarm): none this half second
+        self.core.last_ping_ns = now_ns
+        return None, {}
+
+    def _fault_clear_row(self, now_ns: int, st) -> None:
+        if self.record is not None:
+            self.record.put_row({"t": "fault_clear", "host_ns": now_ns, "mode": None if st is None else st.mode.name,
+                                 "faults": None if st is None else int(st.fault_flags)})
+
     def mark(self, label: str, host_ns: int) -> None:
         """An operator marker (record design 4): queued like any row."""
         if self.record is not None:
@@ -569,6 +602,7 @@ class Bridge:
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
+        self._note_why(rec)
         out = rec.pop("_out")
         now = now_ns / 1e9
         if self.link.state_due(now):
@@ -624,8 +658,15 @@ class Bridge:
                               "calibration_id": self.vehicle.calibration_id},
                     reverse_wait=bool(self.arbiter.drive.reverse_wait or self.core._board_hold))
             notes = self.notes(now_ns)
+            # the fixed start guidance and the DEGRADE session's switched-off list go below, small (user 2026-12-08:
+            # the top line is for why it stopped); notes() keeps every line for the rest
+            guidance = self.guidance_lines()
+            notes = [n for n in notes if n not in guidance]
             if notes:
                 msg["notes"] = notes
+            if guidance:
+                msg["guidance"] = guidance
+            msg["why"] = self.why_view()
             # the console's wire sends standard JSON only and drops a message with a NaN in it (console/wire.encode):
             # a sensor reading NaN anywhere would silence every state (Jetson 2026-12-07, KTH CRC errors) -- each
             # non-finite number goes as null instead
@@ -912,6 +953,36 @@ class Bridge:
             return [f"라이다 없음({why}) — 조사·일정표 세션은 라이다 없이 주행 불가 · 라이다를 고친 뒤 다시 시작"]
         return [f"라이다 없음({why}) — 이 세션(비DEGRADE)에서는 주행 불가 · --no-degrade 없이 다시 시작하면 "
                 "DEGRADE 로 주행 가능"]
+
+    def guidance_lines(self) -> list[str]:
+        """The lines that hold for the whole session: the operator's own look and the DEGRADE session's switched-off
+        list (shown small and folded, below the top line)."""
+        return [rt.START_GUIDANCE_TEXT] + (self.degrade_notes() if self.degrade else [])
+
+    def _note_why(self, rec: dict) -> None:
+        """Keep what the top line needs from this cycle: a stop (the core's own, else the arbiter's) with the board's
+        fault bits at that moment, and the arming's wait."""
+        st = self.host.state
+        flags = 0 if st is None else int(st.fault_flags)
+        ev = self.arbiter.events
+        if len(ev) < self._why_ev:
+            self._why_ev = 0
+        for e in ev[self._why_ev:]:
+            if e.get("event") == "mode" and e.get("to") == "STOPPED":
+                self._why_stop = (str(e.get("reason")), flags)
+        self._why_ev = len(ev)
+        if rec.get("stop"):
+            self._why_stop = (str(rec["stop"]), flags)
+        self._arm_wait = rec.get("arm_wait")
+
+    def why_view(self) -> dict | None:
+        st = self.host.state
+        rate = self.core.rate
+        prog = rate.progress_s() if rate.verdict != rt.RATE_VERIFIED else None
+        return stop_why.why_view(mcu_mode=None if st is None else st.mode,
+                                 fault_flags=0 if st is None else int(st.fault_flags), mode=self.arbiter.mode,
+                                 stop=self._why_stop, arm_wait=self._arm_wait, clock_progress=prog,
+                                 degrade=self.degrade)
 
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""

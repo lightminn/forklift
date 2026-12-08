@@ -1,0 +1,133 @@
+"""The teleop screen's top line and [결함 지우기] (lead 2026-12-08, user on the floor: the reason for a stop was never on
+screen, and a FAULT could only be cleared by taking the bridge down)."""
+
+from __future__ import annotations
+
+import dataclasses
+import sys
+from pathlib import Path
+
+from test_teleop_bridge_survey import Console, NoDevice, _state
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools"))
+import teleop_bridge as tb  # noqa: E402
+
+from forklift_core.live import real_teleop as rt  # noqa: E402
+from forklift_core.live import stop_why  # noqa: E402
+from forklift_core.mcu_link.messages import FaultFlag, Mode  # noqa: E402
+
+
+class Host:
+    """Only what the request handler reads: the STATE, the CLEAR it queues, and its refusal."""
+
+    def __init__(self, state, blocked=None):
+        self.state, self.blocked, self.cleared = state, blocked, []
+
+    def request_clear_faults(self, now_ns):
+        self.cleared.append(now_ns)
+        return self.blocked
+
+
+class Blocked:
+    def __init__(self, reason):
+        self.reason = reason
+
+
+def bridge(**kw):
+    b = tb.Bridge(NoDevice(), safety_watch=False, **kw)
+    return b, Console(b)
+
+
+def faulted(flags=FaultFlag.OVERCURRENT_L | FaultFlag.LIFT_SENSOR_INVALID, mode=Mode.FAULT):
+    return dataclasses.replace(_state(1_000_000), mode=mode, fault_flags=FaultFlag(flags))
+
+
+def test_the_bridge_opens_fault_clear():
+    b, _ = bridge(degrade=True)
+    assert b.arbiter.config.fault_clear_requests and b.arbiter.fault_clear_request is not None
+    b, _ = bridge()
+    assert b.arbiter.config.fault_clear_requests  # not only in DEGRADE
+
+
+def test_a_fault_is_cleared_and_the_idle_ping_waits():
+    b, _ = bridge(degrade=True)
+    b.host = Host(faulted())
+    assert b._fault_clear_request({}, 5.0) == (None, {})  # noqa: SLF001
+    assert b.host.cleared and b.core.last_ping_ns == b.host.cleared[0]
+
+
+def test_refusals():
+    b, _ = bridge(degrade=True)
+    b.host = Host(None)
+    assert b._fault_clear_request({}, 5.0)[0] == "no_state"  # noqa: SLF001
+    b.host = Host(_state(1_000_000))  # DISARMED: nothing latched
+    assert b._fault_clear_request({}, 5.0)[0] == "not_latched"  # noqa: SLF001
+    b.host = Host(faulted())
+    b.core.phase = rt.READY
+    assert b._fault_clear_request({}, 5.0)[0] == "armed" and not b.host.cleared  # noqa: SLF001
+    b.core.phase = rt.HELD
+    b.host = Host(faulted(), Blocked("outbox_full"))
+    assert b._fault_clear_request({}, 5.0)[0] == "outbox_full"  # noqa: SLF001
+
+
+def test_the_state_message_carries_why_and_the_guidance_below():
+    b, c = bridge(degrade=True, duty_cap=0.3)
+    now = 1_000_000_000
+    for _ in range(10):
+        c.pump()
+        b.cycle(now)
+        now += 20_000_000
+    c.pump()
+    st = c.states[-1]
+    assert "why" in st
+    assert rt.START_GUIDANCE_TEXT in st["guidance"] and any("개루프(DEGRADE)" in g for g in st["guidance"])
+    assert not any(n in st["guidance"] for n in st.get("notes", ()))  # each line in one place only
+
+
+def test_why_names_the_board_bits_and_offers_clear_only_on_a_fault():
+    F = FaultFlag
+    w = stop_why.why_view(mcu_mode=Mode.FAULT, fault_flags=int(F.OVERCURRENT_L | F.LIFT_SENSOR_INVALID),
+                          mode="STOPPED", stop=None, arm_wait=None, degrade=True)
+    assert w["clear"] and w["faults"] == ["OVERCURRENT_L"] and "왼쪽 바퀴 모터 과전류" in w["text"]
+    assert "결함 지우기" in w["text"]
+    w = stop_why.why_view(mcu_mode=Mode.DISARMED, fault_flags=int(F.COMMAND_TIMEOUT), mode="STOPPED",
+                          stop=("mcu_stopping", int(F.COMMAND_TIMEOUT | F.LIFT_SENSOR_INVALID)), arm_wait=None,
+                          degrade=True)
+    assert not w["clear"] and w["faults"] == ["COMMAND_TIMEOUT"]
+    assert w["text"].startswith("정지: 보드가 스스로 멈춤") and "COMMAND_TIMEOUT" in w["text"]
+    w = stop_why.why_view(mcu_mode=Mode.DISARMED, fault_flags=0, mode="STOPPED", stop=("stop:console", 0),
+                          arm_wait=None)
+    assert w["text"].startswith("정지: STOP 버튼") and w["faults"] == []
+    w = stop_why.why_view(mcu_mode=Mode.DISARMED, fault_flags=0, mode="TELEOP", stop=None,
+                          arm_wait="clock_rate_unverified", clock_progress=(12.0, 20.0))
+    assert w == {"tone": "wait", "text": "무장 대기: 보드 시계 확인 중 12/20 s", "faults": [], "clear": False}
+    assert stop_why.why_view(mcu_mode=Mode.ARMED, fault_flags=0, mode="TELEOP", stop=None, arm_wait=None) is None
+    # outside DEGRADE a KTH bit is shown as it is
+    w = stop_why.why_view(mcu_mode=Mode.FAULT, fault_flags=int(F.STEER_SENSOR_INVALID), mode="STOPPED", stop=None,
+                          arm_wait=None)
+    assert w["faults"] == ["STEER_SENSOR_INVALID"]
+
+
+def test_every_fault_bit_has_a_text():
+    assert set(stop_why.FAULT_TEXT) == {f.name for f in FaultFlag}
+
+
+def test_the_console_request_reaches_the_bridge_through_the_ledger():
+    b, c = bridge()
+    now = [1_000_000_000]
+
+    def cycles(n):
+        for _ in range(n):
+            c.pump()
+            b.cycle(now[0])
+            now[0] += 20_000_000
+        c.pump()
+    cycles(2)
+    c.request("lease_request")
+    cycles(2)
+    assert c.lease
+    c.request("fault_clear")
+    cycles(1)
+    r = c.replies[-1]
+    assert r["t"] == "reject" and r["reason"] == "no_state"  # no device: no STATE, refused by the bridge itself
