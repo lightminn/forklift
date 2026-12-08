@@ -70,6 +70,12 @@ class GeometricResult:
     failures: list                   # FitFailure(reason "oversize")
     dropped: int = 0                 # components past max_proposals
     warnings: dict = field(default_factory=dict)  # proposal_id -> [warning]
+    # the whole frame's component labels (before any band growth or interior attachment, never changed after) and
+    # the points they were labelled on, with the params: ``bundled_decision._outlines`` reads them instead of
+    # labelling the frame again (plan 2026-12-08 read-frame exact speedups; Codex 2x2 round 3 P2-5)
+    labels: object = field(default=None, repr=False, compare=False)
+    points: object = field(default=None, repr=False, compare=False)
+    params: object = field(default=None, repr=False, compare=False)
 
 
 def _components(keep, depth, params):
@@ -274,7 +280,7 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
         pid = f"g{k}"
         proposals.append(InstanceProposal(pid, mask, min(1.0, n / 5000.0), "geometric"))
         warnings[pid] = [WARNING, BUNDLED_WARNING] if layered else [WARNING]
-    return GeometricResult(proposals, failures, dropped, warnings)
+    return GeometricResult(proposals, failures, dropped, warnings, labels=labels, points=points, params=params)
 
 
 __all__ = ["BUNDLED_WARNING", "GeometricParams", "GeometricResult", "ProposalCrop", "WARNING", "propose"]

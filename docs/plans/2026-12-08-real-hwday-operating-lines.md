@@ -214,11 +214,16 @@ SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
 .venv/bin/python tools/real_autonomy.py --run --client real --device /dev/forklift-mcu \
   --scan-socket "$SCAN_DIR/scan_sdk.sock" --slam-bridge <터미널 1 의 socket> \
   --s10a "$S10A" --site-record "$SITE_RECORD" --registry "$REGISTRY" --bundle-root "$BUNDLE_ROOT" \
-  --imu-device d435i --out-dir ~/hwday/run_$(date +%H%M%S)
+  --imu-device d435i --record-recognition --out-dir ~/hwday/run_$(date +%H%M%S)
 ```
 
 - `--registry` 기본값은 시뮬레이션 등록부(`config/slam_map_bundles.yaml`)이고, `--s10a` 기본값은 `config/real/s10a.yaml` 이다
   (`real_autonomy.py` 226·1516·1524). 둘 다 **반드시 등록본을 준다**.
+- `--record-recognition` 은 인식 관측마다 그 입력 전체(창의 깊이 프레임·정지 자세·보정·범위·결정값·`frames_wanted`)와
+  결과를 `<out-dir>/recognition/obs_<순번>_<B|C>.pkl` 로 남긴다. 실차 관문을 오프라인으로 재현하는 평가 도구의 원자료다
+  (총괄 2026-12-08). 쓰기는 별도 스레드이고 제어 루프를 기다리게 하지 않는다. 그 디스크의 여유가 5 GB 아래로 떨어지면 기록만
+  멈추고 운영은 계속된다. 그 경고·실패는 `recognition/events.jsonl` 에, 기록 상태(`written`·`dropped`·`stopped`)는
+  `run.jsonl` 끝 행의 `recognition_record` 에 남는다. 아침 점검의 Jetson 디스크가 10G 아래면 이 인자를 뺀다.
 - `--out-dir` 은 새 폴더여야 한다. `--duration-s` 는 생략하면 계산된다. 콘솔을 랩톱에서 보려면
   `--host <Jetson 주소> --console-lan --console-origin-host <Jetson 주소>` 를 더하고 랩톱 브라우저로
   `http://<Jetson 주소>:<포트>/` 를 연다. origin 은 브라우저 주소창의 호스트라 랩톱 주소가 아니다(`console/live/server.py` 110·317).
