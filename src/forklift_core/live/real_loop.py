@@ -413,6 +413,7 @@ class RealLoop:
         # and S10-A's approved placement (case A); whether this mission's insert moves now (a resume is the first
         # moving frame after a zero one)
         self.run_deadline_ns: int | None = None
+        self._assist_cleared: tuple = (None, 0)  # item 7: (press offer, most OCCUPIED cells its exemption cleared)
         self.run_stopping = None
         self.mission_time_budget_s = rca.MISSION_TIME_BUDGET_S
         self.insert_time_min_s = rca.INSERT_TIME_MIN_S
@@ -1452,7 +1453,10 @@ class RealLoop:
             "operator_request": core.operator_open(),
             # item 7 plan 1.1: the [포크 빼기] button's round, or None
             "assist_withdraw": None if getattr(core, "assist_view", None) is None else {
-                k_: core.assist_view[k_] for k_ in ("available", "offer", "remaining_m")},
+                **{k_: core.assist_view[k_] for k_ in ("available", "offer", "remaining_m")},
+                # lead 2026-12-08: the OCCUPIED cells the current press's exemption cleared (shown, decides nothing)
+                "cleared_occupied": (self._assist_cleared[1] if getattr(core, "assist", None) is not None
+                                     and self._assist_cleared[0] == core.assist.get("offer") else 0)},
             "field_recovery": None if recovery is None else recovery.get("id"),
             # P4b-2b-3: a close still under way after 1.0 s (not a failure: it may still close)
             "record_close_pending": sorted(c["cid"] for c in self._closes.values()
@@ -5730,6 +5734,12 @@ class RealLoop:
             self._emit(row)  # PR-c1 C5: each placed scan's inside-body verdict, kept with the scan in the record
         for row in getattr(lay, "take_exempt_events", lambda: [])():
             self._emit(row)  # item 7 plan 1.4: the cells an exemption changed in each installed result
+            a_ = getattr(self.core, "assist", None)
+            if (a_ is not None and a_.get("region") is not None
+                    and [float(v) for v in a_["region"]] == [float(v) for v in row.get("region") or ()]):
+                # lead 2026-12-08: the most OCCUPIED cells this press's exemption cleared, for the console (shown only)
+                seen_ = self._assist_cleared if self._assist_cleared[0] == a_["offer"] else (a_["offer"], 0)
+                self._assist_cleared = (a_["offer"], max(seen_[1], int(row.get("occupied") or 0)))
 
     STALE_WAIT_S = 5.0  # refusal bundle 1 (lead decision 4): the longest wheels-zero wait for a fresh SLAM answer
 

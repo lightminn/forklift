@@ -45,3 +45,18 @@ def test_a_cell_the_rectangle_only_overlaps_is_neither_exempt_nor_counted():
 def test_nothing_to_change_counts_zero():
     assert exempt_changed(grid(), (0.5, 0.5, 0.3, 0.3, 0.0)) == (0, None)
     assert exempt_changed(grid(), None) == (0, None)
+
+
+def test_the_occupied_cells_an_exemption_clears_are_counted_apart():
+    """Lead 2026-12-08: the operator sees how many exempted cells were OCCUPIED (something besides the pallet may have
+    been cleared) -- shown and recorded only; the verdict is the exemption's as before."""
+    from forklift_core.live.real_layer import exempt_occupied
+
+    s = grid()
+    s.state[10, 10] = OCCUPIED
+    s.state[11, 10] = OCCUPIED
+    s.state[12, 11] = UNKNOWN
+    s.state[14, 10] = OCCUPIED  # only overlapped by the rectangle: not exempt, not counted
+    region = (0.575, 0.55, 0.25, 0.20, 0.0)
+    assert exempt_occupied(s, region) == 2
+    assert exempt_occupied(s, None) == 0

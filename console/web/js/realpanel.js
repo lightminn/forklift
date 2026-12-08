@@ -518,6 +518,9 @@ export function runWarningRows(status) {
       : w.kind === "case_a_placement" ? `${w.kind}:${w.pallet_id}` : w.kind;
     rows.push({ key: k, cls: "note", text: f ? f(w, counts[w.kind] ?? 1, status) : `경고: ${w.kind}` });
   });
+  const cl = Number(status.assist_withdraw?.cleared_occupied ?? 0);  // lead 2026-12-08: shown only, decides nothing
+  if (cl > 0) rows.push({ key: "assist_cleared", cls: "note",
+    text: `포크 빼기 면제가 막혀 있던 칸 ${cl}개를 지웠습니다 · 팔레트 말고 다른 물체가 있는지 눈으로 보세요` });
   const lr = status.last_refusal;  // item 7 (Codex impl r1 P2-4): a press the core refused at its tick
   if (lr && lr.kind === "assist_withdraw") rows.push({ key: "assist_refused", cls: "note", text: `포크 빼기 거부: ${lr.reason}` });
   const c = status.cap_zero;

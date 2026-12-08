@@ -134,6 +134,14 @@ def exempt_changed(snapshot, region) -> tuple:
     return int(changed.sum()), [round(v, 9) for v in box]
 
 
+def exempt_occupied(snapshot, region) -> int:
+    """Lead 2026-12-08 (item 7): how many of the cells ``exempt_region`` clears were OCCUPIED in ``snapshot`` -- shown
+    and recorded so the operator can tell something besides the pallet was cleared; it decides nothing."""
+    if region is None:
+        return 0
+    return int((_exempt_inside(snapshot, region) & (snapshot.state == OCCUPIED)).sum())
+
+
 def exempt_region(snapshot, region):
     """Cells wholly inside the rectangle ``(cx, cy, length, width, yaw)`` become FREE at the snapshot time: the depth
     pocket check, not the grid, answers for them. The Isaac layer's rule (``sim/isaac/obstacle_layer.py``), copied
@@ -699,6 +707,7 @@ class RealLayer:
                 self._exempt_events.append({"t": "exempt_cells", "scan_id": job["scan_id"],
                                             "correction_gen": key.correction_gen, "exempt_serial": key.exempt_serial,
                                             "cells": int(changed[0]), "bbox": changed[1],
+                                            "occupied": int(result.get("exempt_occupied") or 0),
                                             "region": [float(v) for v in job["exempt"]]})
                 del self._exempt_events[:-256]
             self.counts["installs"] += 1
@@ -895,6 +904,7 @@ def _compute(job: dict) -> dict:
         raw = grid.snapshot(now_s, job["correction"], job["version"])
     snapshot = exempt_region(raw, job["exempt"]) if job["exempt"] is not None else raw
     changed = exempt_changed(raw, job["exempt"]) if job["exempt"] is not None else None
+    occupied_ = exempt_occupied(raw, job["exempt"]) if job["exempt"] is not None else 0
     planning = None
     pallet = job.get("planning_pallet")
     if pallet is not None:
@@ -910,7 +920,7 @@ def _compute(job: dict) -> dict:
         snapshot, path, job["footprint"], job["own"], current_pose=job["current_pose"], direction=job["direction"])
     c_raw = (raw, placed_scans(grid, now_s, job["correction"])) if job.get("c_raw") else None
     return {"snapshot": snapshot, "path_ahead": path, "planning": planning, "check": check, "c_raw": c_raw,
-            "exempt_changed": changed}
+            "exempt_changed": changed, "exempt_occupied": occupied_}
 
 
 def placed_scans(grid, now_s: float, correction) -> tuple:

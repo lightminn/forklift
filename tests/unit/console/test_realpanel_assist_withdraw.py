@@ -28,6 +28,10 @@ out.views = [P.assistView(st({assist_withdraw: on}), null), P.assistView(st({ass
 out.rows = [P.runWarningRows(st({assist_withdraw: on, warnings: [{kind: "withdraw_blocked", stage: "after_settled"}]})),
             P.runWarningRows(st({warnings: [{kind: "withdraw_blocked", stage: "before_lower"}]}))]
   .map((rs) => rs.map((r) => r.text));
+out.cleared = [P.runWarningRows(st({assist_withdraw: {available: false, offer: null, remaining_m: 0.3,
+                                                      cleared_occupied: 7}})).map((r) => r.text),
+               P.runWarningRows(st({assist_withdraw: {available: false, offer: null, remaining_m: 0.3,
+                                                      cleared_occupied: 0}})).map((r) => r.text)];
 console.log(JSON.stringify(out));
 """
 
@@ -45,3 +49,14 @@ def test_the_button_and_its_row(tmp_path):
     (with_button,), (without,) = out["rows"]
     assert "[포크 빼기]" in with_button and "놓은 팔레트" in with_button
     assert without == "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다"
+
+
+def test_the_occupied_cells_the_assisted_withdraw_cleared_are_shown(tmp_path):
+    """Lead 2026-12-08: a count of exempted cells that were OCCUPIED, so the operator can tell something besides the
+    pallet was cleared; none shown at 0."""
+    script = tmp_path / "d.mjs"
+    script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
+    out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    shown, quiet = out["cleared"]
+    assert len(shown) == 1 and "7" in shown[0] and "팔레트" in shown[0]
+    assert quiet == []
