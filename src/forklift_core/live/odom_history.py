@@ -43,12 +43,16 @@ def odom_entry(state, step, *, hi_s: float, delay_b, state_delay_s: float, prev,
             speed_ok = yaw_ok = False
         else:
             p = params
-            v, e = [], []
+            v = []
             for w in (0, 1):
                 dc = wheel_count_delta(counts[w], prev[2][w])
                 v.append(2.0 * math.pi * p.radius_m[w] * dc / (p.counts_per_rev[w] * dt))
-                # the interval's own curvature bound (the STATE's steering plus the rate over it; 2026-12-09)
-                e.append(p.error(w, dt, 0.0, p.kappa_over((float(state.steering_rad),), dt)))
+            # the interval's own curvatures (the STATE's steering, the backlash and the rate over it; none readable:
+            # the whole map) and their change at this interval's axle speed (2026-12-09, Codex #869 r4 P1-2)
+            q = getattr(state, "steering_rad", None)
+            kappa, dkappa = p.turn_bound(None if q is None else (float(q),), dt)
+            v_axle = (abs(v[0]) + abs(v[1])) / 2.0 + p.axle_accel_mps2 * dt / 2.0
+            e = [p.error(w, dt, 0.0, kappa, dkappa, v_axle) for w in (0, 1)]
             if max(abs((v[0] + v[1]) / 2.0) + max(e), 0.0) > v_scan_mps + 1e-9:
                 speed_ok = False
             if (abs(v[1] - v[0]) + e[0] + e[1]) / p.track_m > v_scan_mps * max(kappa_max, 1e-9) + 1e-9:

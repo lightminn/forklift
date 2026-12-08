@@ -122,7 +122,7 @@ class World:
 def test_open_floor_gives_a_nonzero_permit_and_takes_each_scans_own_angles():
     w = World()
     assert w.ask()[0] == 0.0  # nothing seen yet
-    w.step(25)
+    w.step(35)  # the yaw-rate gate needs STATEs over a scan's whole timing window first (about 0.35 s; Codex #869 r4 P2)
     lim, why = w.ask()
     assert lim > 0.0, why
     assert w.permit.status()["scans_used"] >= 4
@@ -425,24 +425,42 @@ def turning(q, speed, *, steer_ok=True, n=25):
 
 
 def test_a_scan_is_placed_unless_the_truck_turns_faster_than_the_table_allows():
-    """Lead 2026-12-09: the timing yaw rests on the measured steering (plus the steering rate over dt) and the
-    measured speed, not on the +-45 deg map's largest curvature -- straight or slow at full lock the scans go in, a
-    hard turn at speed is dropped as turning_fast."""
+    """Lead 2026-12-09: the timing yaw rests on the measured steering (widened by the backlash and the steering rate
+    over the tail after the newest STATE) and the measured speed, not on the +-45 deg map's largest curvature --
+    straight, or standing at full lock, the scans go in, a hard turn at speed is dropped as turning_fast."""
     q_end = VEH.steering.angle_range[1]
-    for q, v, placed in ((0.0, 0.15, True), (q_end, 0.03, True), (q_end, 0.15, False), (0.1, 0.10, True), (0.1, 0.18, False)):
+    for q, v, placed in ((0.0, 0.15, True), (q_end, 0.0, True), (q_end, 0.15, False), (0.1, 0.10, True),
+                         (0.1, 0.18, False)):
         w, used = turning(q, v)
         assert (used > 0) == placed, (q, v, used, w.permit.status()["dropped"])
         assert (w.permit.status()["dropped"].get("turning_fast", 0) > 0) == (not placed), (q, v)
 
 
-def test_a_steering_that_cannot_be_read_takes_the_maps_largest_curvature():
-    """Lead 2026-12-09: no trusted steering -> the map's largest curvature (and v_max with no STATE near the scan)."""
+def test_the_yaw_rate_is_bounded_only_over_continuous_readable_states():
+    """Codex #869 r4 P2: no STATE at or before the window's start, a gap or a steering that cannot be read leaves
+    the rate unbounded (the scan dropped as motion_uncovered); a covered window takes the backlash and the rate over
+    the tail after the newest STATE, the speed plus the acceleration over it."""
+    from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
+
     p = World().permit
+    dt = p.timing["dt_s"]
     p._motion.clear()  # noqa: SLF001
-    assert p._yaw_rate_bound(1.0) == pytest.approx(0.2 * p.kappa_map)  # noqa: SLF001
-    p._motion.extend([(1.0, 0.0, 0.1), (1.02, math.nan, 0.1)])  # noqa: SLF001
-    assert p._yaw_rate_bound(1.0) == pytest.approx(0.1 * p.kappa_map)  # noqa: SLF001
+    covered = [(1.0 - dt + 0.02 * i, 0.0, 0.1) for i in range(int(2 * dt / 0.02) + 1)]
+    p._motion.extend(covered)  # noqa: SLF001
+    t_last = covered[-1][0]
+    tail = max(0.0, 1.0 + dt - t_last)
+    k = VEH.steering.curvature_bound([0.0], STEERING_BACKLASH_RAD + p.steer_rate * max(0.02, tail))
+    want = (0.1 + p.accel * tail) * k
+    assert p._yaw_rate_bound(1.0) == pytest.approx(want) and want < p.timing["yaw_rate_max_rad_s"]  # noqa: SLF001
+    # the window ends at the receipt: no tail past it
+    k_r = VEH.steering.curvature_bound([0.0], STEERING_BACKLASH_RAD + p.steer_rate * 0.02)
+    assert p._yaw_rate_bound(1.0, t_last) == pytest.approx(0.1 * k_r)  # noqa: SLF001
     p._motion.clear()  # noqa: SLF001
-    p._motion.extend([(1.0, 0.0, 0.1), (1.02, 0.0, 0.1)])  # noqa: SLF001
-    k = VEH.steering.curvature_bound([0.0], p.steer_rate * p.timing["dt_s"])
-    assert p._yaw_rate_bound(1.0) == pytest.approx(0.1 * k) and k < p.kappa_map  # noqa: SLF001
+    p._motion.extend(covered[3:])  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0) is None  # the history starts inside the window  # noqa: SLF001
+    p._motion.clear()  # noqa: SLF001
+    p._motion.extend(covered[:5] + covered[9:])  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0) is None  # a 0.1 s gap  # noqa: SLF001
+    p._motion.clear()  # noqa: SLF001
+    p._motion.extend(covered[:5] + [(covered[5][0], math.nan, 0.1)] + covered[6:])  # noqa: SLF001
+    assert p._yaw_rate_bound(1.0) is None  # a steering that cannot be read  # noqa: SLF001

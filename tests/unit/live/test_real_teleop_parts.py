@@ -405,3 +405,27 @@ def test_a_colliding_start_seq_never_passes_the_session_check():
         db.add(_with(st(100 + 10 * k, 0, 0), host_ns=NOW + k * 10_000_000, last_rx_seq=seq))
     assert not db.verified
     assert db.delay_s(_with(st(140, 0, 0), host_ns=NOW + 40_000_000, last_rx_seq=40000)) is None
+
+
+def test_the_error_width_follows_the_measured_steering_and_its_change():
+    """Lead 2026-12-09 / Codex #869 r4 P1-2: with the map, a reading's error width rests on the curvatures within the
+    backlash and the steering rate over its time of the measured q -- the axle's acceleration at the largest of them
+    plus the axle speed times their spread (a wheel's speed changes with the curvature) -- and on the whole map's
+    largest and steepest change when q is unknown."""
+    from pathlib import Path
+
+    from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, load_real_vehicle
+
+    veh = load_real_vehicle(Path(__file__).resolve().parents[3] / "config" / "real" / "vehicle.yaml")
+    p = rt.load_bridge_params(Path(__file__).resolve().parents[3] / "config" / "real" / "teleop_bridge.yaml", veh)
+    span = 0.06
+    m = STEERING_BACKLASH_RAD + p.steering_rate_rad_s * span
+    k, dk = p.turn_bound((0.0, 0.02), span)
+    lo, hi = veh.steering.curvature_span((0.0, 0.02), m)
+    assert (k, dk) == pytest.approx((max(abs(lo), abs(hi)), hi - lo)) and k < p.kappa_max
+    ku, dku = p.turn_bound(None, span)
+    assert ku == p.kappa_max and dku == pytest.approx(veh.steering.max_curvature_change(2 * m)) and dku > dk
+    quant = 2 * math.pi * p.radius_m[0] / (p.counts_per_rev[0] * 0.02)
+    e = p.error(0, 0.02, 0.05, k, dk, 0.3)
+    assert e == pytest.approx(p.axle_accel_mps2 * (1 + k * p.track_m / 2) * 0.06 + 0.3 * dk * p.track_m / 2 + quant)
+    assert p.error(0, 0.02, 0.05) == pytest.approx(p.wheel_accel_mps2 * 0.06 + quant)  # no map given: as before

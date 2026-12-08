@@ -610,3 +610,14 @@ def test_kff_is_in_the_id_by_the_float_the_board_holds(cfg):
     far = real_vehicle_from_mapping(mapping(wheel_feedforward={"duty_per_rad_s": next_float, "start_duty": 0.06,
                                                               "provenance": PROV}), CHASSIS)
     assert far.calibration_id != cfg.calibration_id
+
+
+def test_the_largest_curvature_change_over_a_width_is_at_the_maps_steepest():
+    m = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml").steering
+    qs = np.linspace(m.angle_range[0], m.angle_range[1], 4001)
+    for w in (0.0, 0.05, 0.2, 0.47, 10.0):
+        ww = min(w, m.angle_range[1] - m.angle_range[0])
+        brute = max(m.curvature(min(q + ww, m.angle_range[1])) - m.curvature(q) for q in qs if q + ww <= m.angle_range[1] + 1e-12)
+        assert m.max_curvature_change(w) == pytest.approx(brute, abs=1e-3), w
+    assert m.curvature_span((0.1, -0.05), 0.02) == pytest.approx((m.curvature(-0.07), m.curvature(0.12)))
+    assert m.curvature_span((math.nan,), 0.02) is None and m.curvature_bound((0.0,), 0.0) == 0.0

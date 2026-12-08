@@ -28,7 +28,7 @@ from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, wheel_count_delta
 from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
 from forklift_core.planning.geometry import Footprint
-from forklift_core.plant.real_vehicle import RealOdometry
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
 from forklift_core.safety.teleop_drive import BundlePermit
 from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 
@@ -36,6 +36,7 @@ REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
 ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
 HISTORY_S = 2.0
+MOTION_GAP_S = 0.05  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
 T_COAST_S = PartsConfig().t_coast_s  # DEGRADE: both duties zero this long ends a scan hold (plan 2.6)
 MAX_GAP_S = 0.1  # an MCU-clock gap past this breaks the odometry (the bridge's STATEs come every 20 ms)
 
@@ -201,7 +202,7 @@ class ScanPermit:
 
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
                  allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S,
-                 worker=None) -> None:
+                 worker=None, accel_mps2: float = 0.8) -> None:
         import yaml
 
         self.mount = tuple(float(v) for v in mount)
@@ -249,6 +250,8 @@ class ScanPermit:
         kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
         self.kappa_map = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
         self.steer_rate = float(vehicle.steering_control["steering_rate_rad_s"])
+        self.accel = float(accel_mps2)  # the axle's acceleration bound (teleop_bridge.yaml, premise A1)
+        self.turning_fast_s: float | None = None  # the newest scan dropped as turning_fast (DEGRADE: a stop, not stale)
         self.timing = {"dt_s": dt, "d_e_m": self.v_max * dt, "d_psi_rad": self.v_max * kappa * dt,
                        "v_max_mps": self.v_max, "kappa_max_inv_m": kappa, "kappa_map_inv_m": self.kappa_map,
                        "yaw_rate_max_rad_s": self.v_max * kappa}
@@ -334,6 +337,10 @@ class ScanPermit:
 
     def _clear_hist(self) -> None:
         self.hist.clear()
+        # the yaw-rate gate's history goes with it: a cut, a restart or a hold leaves no motion to bound a scan by
+        # (Codex #869 r4 P2)
+        self._motion.clear()
+        self._mprev = None
         self.restarts += 1
         if not self.anchor_frozen:
             self.anchor = None  # taken again at the next history pose (the truck has not been armed yet)
@@ -405,32 +412,46 @@ class ScanPermit:
             self.hist.popleft()
 
     def _motion_step(self, s, t: float, steer: float) -> None:
-        """This STATE's speed bound (each wheel's speed from the previous STATE of the boot plus one count, the
-        largest; v_max without one) and its steering (nan when it cannot be read) at its measurement time."""
+        """This STATE's axle speed bound over the interval since the previous STATE of the boot (the mean of the two
+        wheels' count speeds, one count each, plus the acceleration over the interval -- a mean of the interval is not
+        its largest; v_max without one) and its steering (nan when it cannot be read) at its measurement time."""
         counts = (int(s.wheel_count_left), int(s.wheel_count_right))
         prev, self._mprev = self._mprev, (s.boot_id, int(s.mcu_time_us), counts)
         v = self.v_max
         if prev is not None and prev[0] == s.boot_id and int(s.mcu_time_us) > prev[1]:
             dt = (int(s.mcu_time_us) - prev[1]) / 1e6
             veh = self.vehicle
-            v = max((abs(wheel_count_delta(counts[w], prev[2][w])) + 1) * 2 * math.pi * veh.wheel_radius_m[w]
-                    / (veh.counts_per_wheel_rev[w] * dt) for w in (0, 1))
+            v = sum((abs(wheel_count_delta(counts[w], prev[2][w])) + 1) * 2 * math.pi * veh.wheel_radius_m[w]
+                    / (veh.counts_per_wheel_rev[w] * dt) for w in (0, 1)) / 2.0 + self.accel * dt
         q = float(steer)
         if not math.isfinite(q) or self.vehicle.steering.curvature(q) is None:
             q = math.nan
         self._motion.append((t, q, v))
 
-    def _yaw_rate_bound(self, t_scan: float) -> float:
-        """The yaw rate the truck may have had within the timing uncertainty of a scan at ``t_scan``: the largest
-        speed bound there times the curvature bound of the steering measured there widened by the steering rate over
-        dt (the map's largest if any of it cannot be read; v_max x the map's largest with no STATE there)."""
+    def _yaw_rate_bound(self, t_scan: float, t_recv: float | None = None) -> float | None:
+        """The yaw rate the truck may have had within the timing uncertainty dt of a scan at ``t_scan`` (``t_recv``:
+        its receipt -- no beam is later, so the window ends there when it comes first): the largest axle speed bound
+        of the STATEs there times the curvature bound of the steering they measured, widened by the backlash and the
+        steering rate over the largest gap between them or the tail after the newest (the speed plus the
+        acceleration over the tail). None -- the rate unbounded below v_max x the map's largest, past the table's --
+        with no STATE at or before the window's start, a gap over MOTION_GAP_S or a steering that cannot be read (Codex #869 r4 P2:
+        narrowed only over continuous valid STATEs; the history goes with a cut, a restart or a hold)."""
         dt = float(self.timing["dt_s"])
-        near = [m for m in self._motion if t_scan - dt <= m[0] <= t_scan + dt]
-        if not near:
-            return self.v_max * self.kappa_map
-        k = self.vehicle.steering.curvature_bound([m[1] for m in near], self.steer_rate * dt)
+        lo, hi = t_scan - dt, t_scan + dt if t_recv is None else min(t_scan + dt, float(t_recv))
+        ms = list(self._motion)
+        i0 = max((i for i, m in enumerate(ms) if m[0] <= lo), default=None)
+        if i0 is None:
+            return None  # the history starts inside the window (its first scans, after a cut, a restart or a hold)
+        i1 = next((i for i in range(i0, len(ms)) if ms[i][0] >= hi), len(ms) - 1)
+        win = ms[i0:i1 + 1]
+        gap = max((b[0] - a[0] for a, b in zip(win, win[1:])), default=0.0)
+        if gap > MOTION_GAP_S or any(math.isnan(m[1]) for m in win):
+            return None
+        edge = max(0.0, hi - win[-1][0])  # the tail after the newest STATE
+        k = self.vehicle.steering.curvature_bound(
+            [m[1] for m in win], STEERING_BACKLASH_RAD + self.steer_rate * max(gap, edge))
         k = self.kappa_map if k is None else min(float(k), self.kappa_map)
-        return max(m[2] for m in near) * k
+        return min(max(m[2] for m in win) + self.accel * edge, self.v_max) * k
 
     def _hold_step(self, s) -> str | None:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
@@ -500,10 +521,18 @@ class ScanPermit:
             if pose is None:
                 self._drop("after_states")
                 continue
-            if self._yaw_rate_bound(t_scan) > self.timing["yaw_rate_max_rad_s"] + 1e-9:
+            t_recv = (int(scan.stamp_mono_ns) + int(scan.stamp_to_recv_ns)) / 1e9
+            rate = self._yaw_rate_bound(t_scan, t_recv)
+            if rate is None:
+                # no STATE cover over the scan's timing window (the first scans of a history, a STATE gap) or a
+                # steering that cannot be read: the yaw rate is unbounded, the scan is not placed
+                self._drop("motion_uncovered")
+                continue
+            if rate > self.timing["yaw_rate_max_rad_s"] + 1e-9:
                 # turning faster than the table's yaw allows (a hard turn at speed): the scan's placement error is
                 # past what the layer assumes, so it is not placed (lead 2026-12-09)
                 self._drop("turning_fast")
+                self.turning_fast_s = t_scan
                 continue
             angles = np.asarray(scan.angles, dtype=float)
             ranges = np.asarray(scan.ranges, dtype=float)
@@ -589,6 +618,10 @@ class ScanPermit:
             if last is None and self.scans_seen == 0:
                 return "no_scan_yet"
             if last is not None and self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s:
+                # scans arriving but dropped for turning too fast are not a silent lidar: a stop, never the DEGRADE
+                # operator cap a stale scan gets (Codex #869 r4 P2)
+                if self.turning_fast_s is not None and self.turning_fast_s > last:
+                    return "turning_fast"
                 return "scan_stale"
         if self.snapshot is None:
             # a scan handed over and being computed: held at 0 until its result (never the DEGRADE cap of

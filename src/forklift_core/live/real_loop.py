@@ -41,6 +41,7 @@ from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
 from forklift_core.safety.arbiter import DEFERRED, Feedback
 from forklift_core.safety.truth_access import SafetySpeed
 
@@ -2088,8 +2089,14 @@ class RealLoop:
         steering = self.kin.cfg.steering
         kappa = max(abs(float(k)) for k in steering.curvature_range)
         if not mechanical:
+            # from the measured steering to AUTO's command ends, widened by the response and the backlash (Codex #869
+            # r4 P1-1: a q left at 30 deg by a manual drive is turned from); no measured q: the whole map
+            st = self.host.state
+            q = None if st is None or int(st.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID) \
+                else float(st.steering_rad)
             auto = [steering.angle(float(k)) for k in self.kin.cfg.auto_command_curvature_range]
-            k_auto = None if None in auto else steering.curvature_bound(auto, STEER_RESPONSE_NOMINAL_RAD)
+            k_auto = None if q is None or None in auto else steering.curvature_bound(
+                [float(q), *auto], STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD)
             kappa = kappa if k_auto is None else min(kappa, float(k_auto))
         return {"latency_s": latency, "decel_mps2": decel, "kappa_max_inv_m": kappa, "margin_m": margin}
 
@@ -3197,8 +3204,8 @@ class RealLoop:
                 if f is not None and f.steering and int(f.expires_ns) > now_ns:
                     targets.append(float(f.steering[0]))
             lo_, hi_ = self.kin.cfg.steering.angle_range
-            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD, float(lo_))
-            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD, float(hi_))
+            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD - STEERING_BACKLASH_RAD, float(lo_))  # Codex #869 r4
+            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD, float(hi_))
             ks = [self.kin.held_curvature((q,)) for q in (lo, hi)]
             if all(k is not None for k in ks):
                 kappa, basis, q_span = min(kappa, max(abs(float(k)) for k in ks)), "steer_bound", [lo, hi]

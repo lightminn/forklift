@@ -42,6 +42,10 @@ KFF_HEADROOM = 1.25  # the old derivation's margin: what an absent wheel_feedfor
 KFF_MAX = 1.0  # duty per wheel rad/s: a full duty at 1 rad/s is far past any wheel this truck has
 KFF_MIN = 1e-3  # a full duty at 1000 rad/s; below it a C float header value may round to 0 (Codex kff P2-5)
 FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
+# The steering's backlash between the KTH (motor side) and the wheels: on the 2026-12-08 truck night the KTH turned 76
+# counts (0.117 rad) at 0.15-0.2 duty with the wheels standing (lead; docs/plans/2026-12-09-steering-backlash-and-yaw.md).
+# A wheel angle may sit this far from the measured q either way; a provisional bound until the backlash is measured
+STEERING_BACKLASH_RAD = 0.117
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
 _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad",
                      "command_margin_rad")
@@ -86,16 +90,30 @@ class SteeringMap:
     def curvature_range(self) -> tuple[float, float]:
         return self.curvatures_inv_m[0], self.curvatures_inv_m[-1]
 
-    def curvature_bound(self, angles, margin_rad: float) -> float | None:
-        """The largest |curvature| the steering can hold within ``margin_rad`` of the measured ``angles`` (the span
-        clipped to the map's ends; the curvature is monotone, so the span's ends bound it). None when an angle is
-        not finite or outside the map: the caller falls back to the map's own largest (2026-12-09, lead)."""
+    def curvature_span(self, angles, margin_rad: float) -> tuple[float, float] | None:
+        """(lowest, highest) curvature the steering can hold within ``margin_rad`` of the measured ``angles`` (the
+        span clipped to the map's ends; the curvature is monotone, so the span's ends bound it). None when an angle
+        is not finite or outside the map: the caller falls back to the whole map (2026-12-09, lead)."""
         qs = [float(a) for a in angles]
         if not qs or any(self.curvature(q) is None for q in qs):
             return None
         low, high = self.angle_range
         lo, hi = max(min(qs) - float(margin_rad), low), min(max(qs) + float(margin_rad), high)
-        return max(abs(float(self.curvature(lo))), abs(float(self.curvature(hi))))
+        return float(self.curvature(lo)), float(self.curvature(hi))
+
+    def curvature_bound(self, angles, margin_rad: float) -> float | None:
+        """The largest |curvature| of ``curvature_span``; None as it is."""
+        span = self.curvature_span(angles, margin_rad)
+        return None if span is None else max(abs(span[0]), abs(span[1]))
+
+    def max_curvature_change(self, width_rad: float) -> float:
+        """The largest curvature change over any ``width_rad`` of the map (the angle unknown): ``max_x k(x + w) -
+        k(x)``. A table is piecewise linear, so the largest sits where x or x + w is a point; ideal_bicycle's tan is
+        steepest at the ends, taken too."""
+        low, high = self.angle_range
+        w = min(max(0.0, float(width_rad)), high - low)
+        xs = {low, high - w, *(a for a in self.angles_rad if a + w <= high), *(a - w for a in self.angles_rad if a - w >= low)}
+        return max(float(self.curvature(min(x + w, high))) - float(self.curvature(x)) for x in xs)
 
     def curvature(self, angle_rad: float) -> float | None:
         """None outside the map (non-finite or beyond its ends): no extrapolation. An angle that is
