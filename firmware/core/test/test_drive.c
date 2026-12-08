@@ -954,6 +954,45 @@ static void steer_end_stall_holds_a_lower_duty(void)
         }
     }
     CHECK(!d.steer_held);
+    /* the furthest point is tracked while waiting: crept 0.004 before the hold, a return to 0.006 is not past it by
+       the move, 0.012 is (a KTH count is 1.5 mrad; Codex stall r2 P2-1) */
+    set_steer(0.0);
+    send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+    ticks(100);
+    set_steer(0.004);
+    for (int ms = 0; ms < 400; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(d.steer_held);
+    set_steer(-0.01);
+    ticks(5);
+    set_steer(0.006);
+    ticks(5);
+    CHECK(d.steer_held);
+    set_steer(0.012);
+    tick();
+    CHECK(!d.steer_held);
+    /* before the hold, motion the way it pushes after a relax starts the time again (r2 P2-2): relaxed 0.02, back
+       0.01 at 250 ms, still full at 400 ms */
+    for (int ms = 0; ms < 400; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+        if (ms == 100) {
+            set_steer(-0.0105);
+        }
+        if (ms == 250) {
+            set_steer(-0.0005);
+        }
+    }
+    CHECK(!d.steer_held);
+    CHECK(out.duty[DRIVE_CH_M] >= 0.8f);
     /* a stall time past the 32-bit microsecond range does not wrap into an early hold (Codex stall r1 P2-2) */
     cfg.steer_stall_ms = 4294968u;
     send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));

@@ -342,10 +342,11 @@ typedef struct drive {
        seen in it are reported, not latched. */
     bool degrade;
     bool steer_cut, lift_cut;
-    /* the steering end-stall hold (steer_stall_ms): the watched direction, the furthest position it reached that
-       way (motion past it releases the hold), the MCU time the watch began, and whether the hold duty is in force */
+    /* the steering end-stall hold (steer_stall_ms): the watched direction, the position the stall time is measured
+       from, the furthest position reached that way (motion past it releases the hold), the MCU time the stall time
+       began, and whether the hold duty is in force */
     int8_t steer_stall_sign;
-    float steer_stall_pos;
+    float steer_stall_pos, steer_stall_peak;
     uint64_t steer_stall_t0_us;
     bool steer_held;
     uint32_t mt_diag; /* DRIVE_FAULT_ENCODER_GAP / _JUMP(w) seen in this arming (and carried in by its ARM) */

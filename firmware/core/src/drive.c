@@ -571,6 +571,7 @@ static void reset_control(drive *d)
     pi_reset(&d->steer_pi);
     pi_reset(&d->lift_pi);
     d->steer_stall_sign = 0;
+    d->steer_stall_pos = d->steer_stall_peak = d->steer.position;
     d->steer_stall_t0_us = d->time_us;
     d->steer_held = false;
     d->steer_target = d->steer_ref = d->steer.position;
@@ -2670,10 +2671,20 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
     }
 }
 
-/* The steering end-stall hold (drive_config.steer_stall_ms). Only motion the way the output pushes counts, past the
-   furthest point the axis reached that way: an axis that relaxes back against it at the hold duty (the steering's
-   ends gave 16-46 counts, 2026-12-08) and comes part of the way back does not release it, so the output does not
-   pulse between full and hold (Codex stall r1 P2-1). The time is the MCU clock's, not a count of ticks (P2-2). */
+/* The steering end-stall hold (drive_config.steer_stall_ms). Entering: the axis has not moved steer_stall_move_rad
+   the way the output pushes for steer_stall_ms, measured from where it last relaxed back to, so motion after a relax
+   restarts the time (Codex stall r2 P2-2). Releasing: only motion past the furthest point the axis reached that way
+   since the watch began, so a relax at the hold duty (the steering's ends gave 16-46 counts, 2026-12-08) and a
+   return part or all of the way does not pulse the output back to full (r1 P2-1, r2 P2-1). The time is the MCU
+   clock's, not a count of ticks (r1 P2-2). */
+static void steer_stall_watch(drive *d, int8_t sign)
+{
+    d->steer_stall_sign = sign;
+    d->steer_stall_pos = d->steer_stall_peak = d->steer.position;
+    d->steer_stall_t0_us = d->time_us;
+    d->steer_held = false;
+}
+
 static float steer_stall_limit(drive *d, float u)
 {
     const drive_config *c = d->cfg;
@@ -2681,18 +2692,30 @@ static float steer_stall_limit(drive *d, float u)
         return u;
     }
     int8_t sign = (int8_t)(u > 0.0f ? 1 : (u < 0.0f ? -1 : 0));
-    float moved = (d->steer.position - d->steer_stall_pos) * (float)sign;
-    if (fabsf(u) < c->steer_stall_duty || sign != d->steer_stall_sign || moved > c->steer_stall_move_rad) {
-        d->steer_stall_sign = fabsf(u) >= c->steer_stall_duty ? sign : 0;
-        d->steer_stall_pos = d->steer.position;
-        d->steer_stall_t0_us = d->time_us;
-        d->steer_held = false;
+    if (fabsf(u) < c->steer_stall_duty || sign != d->steer_stall_sign) {
+        steer_stall_watch(d, fabsf(u) >= c->steer_stall_duty ? sign : 0);
         return u;
     }
-    if (!d->steer_held) {
-        d->steer_held = d->time_us - d->steer_stall_t0_us >= (uint64_t)c->steer_stall_ms * 1000u;
+    float pos = d->steer.position, s = (float)sign;
+    if (d->steer_held) {
+        if ((pos - d->steer_stall_peak) * s > c->steer_stall_move_rad) {
+            steer_stall_watch(d, sign); /* moved on past the end it stood at */
+            return u;
+        }
+        return s * c->steer_hold_duty;
     }
-    return d->steer_held ? (float)sign * c->steer_hold_duty : u;
+    float moved = (pos - d->steer_stall_pos) * s;
+    if (moved > c->steer_stall_move_rad) {
+        d->steer_stall_pos = pos; /* moving the way it pushes: the time starts again */
+        d->steer_stall_t0_us = d->time_us;
+    } else if (moved < 0.0f) {
+        d->steer_stall_pos = pos; /* relaxed back: measured from here */
+    }
+    if ((pos - d->steer_stall_peak) * s > 0.0f) {
+        d->steer_stall_peak = pos;
+    }
+    d->steer_held = d->time_us - d->steer_stall_t0_us >= (uint64_t)c->steer_stall_ms * 1000u;
+    return d->steer_held ? s * c->steer_hold_duty : u;
 }
 
 void drive_finish(drive *d, drive_outputs *out)
