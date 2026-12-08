@@ -7,6 +7,7 @@ known)."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,13 +25,25 @@ class BatteryScale:
 
 
 def load_battery_scale(path: Path | str = BATTERY_YAML) -> BatteryScale:
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    """The scale, or ValueError for anything wrong with the file (unreadable YAML, a missing or non-finite number, a
+    malformed provenance): the bridge then shows no volts and starts anyway (Codex r1 P2)."""
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise ValueError(f"{path}: not readable YAML ({error})") from error
     if not isinstance(data, dict) or data.get("schema") != "battery/1":
         raise ValueError(f"{path}: not a battery/1 file")
-    ratio, vref, full = float(data["divider_ratio"]), float(data["adc_vref_v"]), int(data["adc_full_scale"])
+    try:
+        ratio, vref, full_f = (float(data[k]) for k in ("divider_ratio", "adc_vref_v", "adc_full_scale"))
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{path}: divider_ratio, adc_vref_v and adc_full_scale must be numbers ({error!r})") from error
+    if not all(math.isfinite(x) for x in (ratio, vref, full_f)) or full_f != int(full_f):
+        raise ValueError(f"{path}: finite numbers and a whole adc_full_scale are required")
+    full = int(full_f)
     if not (ratio >= 1.0 and vref > 0.0 and full > 0):
         raise ValueError(f"{path}: divider_ratio >= 1, adc_vref_v > 0 and adc_full_scale > 0 are required")
-    measured = (data.get("provenance") or {}).get("measured")
+    provenance = data.get("provenance")
+    measured = provenance.get("measured") if isinstance(provenance, dict) else None
     if not isinstance(measured, bool):
         raise ValueError(f"{path}: provenance.measured must be true or false")
     return BatteryScale(ratio, vref, full, measured)

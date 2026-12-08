@@ -33,6 +33,9 @@ static void hal_read(void *ctx, drive_inputs *in)
 #endif
     in->adc_fresh = adc_take(in->adc_raw);
     in->battery_adc = adc_bat_take(); /* battery plan 2: STATE only */
+    if (in->adc_fresh) {
+        adc_bat_start(); /* ADC1 has finished: PC5 converts while it is idle (ES0392 2.9.7) */
+    }
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         in->nfault_low[ch] = gpio_read(GPIOB, nfault_pin[ch]) == 0u;
     }
@@ -117,6 +120,6 @@ const fw_hal *board_hal_init(const drive_config *cfg)
 void board_hal_tick_end(void)
 {
     kth_spi_start_bundle(); /* frames for the next cycle (board design 3.4) */
+    adc_bat_finish(); /* never overlapping ADC1's injected sequence (ES0392 2.9.7) */
     adc_start();
-    adc_bat_start();
 }

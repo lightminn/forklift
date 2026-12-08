@@ -969,6 +969,10 @@ def test_the_cli_runs_against_the_model_records_and_disarms_at_the_end(mcu_model
         assert tel["degrade"] is True and tel["duty_cap"] == rt.DUTY_CAP_DEFAULT and tel["lidar"] == "not_given"
         assert tel["parts"]["sha256"] == hashlib.sha256(tb.TELEOP_PARTS_YAML.read_bytes()).hexdigest()
         assert tel["host_commit"] is None or len(tel["host_commit"]) == 40
+        # battery plan 3 (Codex r1 P3): the scale the screen used, so a later correction leaves the old volts recoverable
+        bat = rows[0]["battery"]
+        assert bat["sha256"] == hashlib.sha256(tb.BATTERY_YAML.read_bytes()).hexdigest()
+        assert bat["scale"] == {"divider_ratio": 11.0, "adc_vref_v": 3.3, "adc_full_scale": 65535, "measured": False}
         assert rows[-1]["t"] == "footer" and rows[-1]["dropped"] == 0 and rows[-1]["write_errors"] == 0
         states = [i for i, r in enumerate(rows) if r.get("t") == "state"]
         cycles = [i for i, r in enumerate(rows) if "t" not in r]

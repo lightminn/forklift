@@ -67,6 +67,7 @@ static inline uint32_t adc_pcsel_value(void)
 #define ADC_BAT_PERIOD_TICKS 10u
 #define ADC_BAT_WINDOW 16u
 #define ADC_BAT_SMP 7u /* 810.5 cycles: the divider's source impedance is not known */
+#define ADC_BAT_FINISH_US 100u /* tick-end wait for a running battery conversion (ES0392 2.9.7) */
 #define ADC_CFGR_OVRMOD_BIT (1u << 12)
 
 /* ADC2_CFGR: 16-bit, single software-started regular conversion (EXTEN 00, CONT 0, DMNGT 00: DR only), an unread

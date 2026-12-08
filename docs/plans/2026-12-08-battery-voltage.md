@@ -48,10 +48,14 @@ and the answer is recorded in section 6.
   and the injected sequence is already at its maximum length of 4. PC5 is `ADC12_INP8`, so ADC2 channel 8 reads it
   without touching ADC1's sequence, timing or calibration. ADC2 shares ADC12's clock and `ADC12_COMMON` (already set to
   independent mode by ADC1's start; `DUAL` = 0).
-- **One regular conversion every 10 ticks.** At a tick end on every 10th tick, `adc_bat_start()` sets `ADSTART` if no
-  conversion is running. At the head of the next tick, `adc_bat_take()` reads `DR` if `EOC` is set. Sample time is
-  810.5 cycles: the divider's source impedance is unknown, so a long sample is the safe side. The conversion still
-  ends within about 50 µs.
+- **One regular conversion every 10 ticks, never overlapping ADC1.**
+  - At the head of every 10th tick, right after ADC1's injected results are taken, `adc_bat_start()` sets `ADSTART`
+    if no conversion is running.
+  - At the tick end, before ADC1 starts, `adc_bat_finish()` waits for a running battery conversion for at most
+    100 µs, then aborts it with `ADSTP` (ES0392 2.9.7: overlapping conversions on rev Y/W can lose accuracy).
+  - `adc_bat_take()` reads `DR` at the next tick head if `EOC` is set.
+  - Sample time is 810.5 cycles: the divider's source impedance is unknown, so a long sample is the safe side. One
+    conversion takes about 26 µs at 32 MHz, or 52 µs on rev V's 16 MHz.
 - **Average:** the mean of 16 consecutive readings, so a new value roughly every 160 ms, held until the next window
   completes. The average is board code. The core only copies the latest value into STATE.
 - **Failure:** if ADC2 does not calibrate or enable within the same timeouts as ADC1, the battery value stays 0, and
@@ -110,11 +114,17 @@ and the answer is recorded in section 6.
 
 ## 5. Order on the day
 
-1. Merge, then `sync_main` and `jetson_sync`. The host then reads tonight's board, with the battery shown as "—".
-2. The lead burns the new image. The battery value appears.
-3. Check it once against a multimeter on the battery terminals. A difference beyond about 3 % means correcting
+1. Merge, then `sync_main` and `jetson_sync`, with the truck stopped.
+2. **Restart the teleop bridge.** A running bridge keeps its old decoder and drops every 111-byte STATE. Then
+   check that the bridge receives tonight's board (109-byte STATEs, battery shown as "—").
+3. The lead burns the new image. The battery value appears.
+4. Check it once against a multimeter on the battery terminals. A difference beyond about 3 % means correcting
    `divider_ratio` or `adc_vref_v` in `battery.yaml` and setting `measured: true` with the reading. No reflash is
-   needed.
+   needed, but the bridge needs a restart to load the new values.
+   - `battery.yaml` is a tracked `config/real` file, so it is inside the `jsync` hash. A correction made on the Jetson
+     goes back through a commit and a merge before the next sync, otherwise the overwrite guard stops that sync.
+   - A malformed file only blanks the volts: the loader turns every fault into one error, and the bridge starts
+     without the scale.
 
 ## 6. Decisions and review
 
@@ -125,4 +135,15 @@ and the answer is recorded in section 6.
      assumes 109 bytes, and fixed in the same PR.
 
   The order on the day is host first, then burn.
-- Codex plan review: pending.
+- Codex review r1 (on the implementation, 074e40876): no P1, three P2, two P3.
+  - P2: ES0392 2.9.7 says that on rev Y/W, conversions overlapping on several ADCs can lose accuracy even in independent
+    mode. The battery conversion now starts at the tick head, right after ADC1's results are taken. At the tick end,
+    before ADC1 starts, a battery conversion still running is waited for (at most 100 µs) and then aborted, so the two
+    never overlap. ADC1's start moves at most about 52 µs later, once every 10 ticks. Section 2 is written that way
+    now.
+  - P2: the day's order lacked a bridge restart between the sync and the burn. Added in section 5.
+  - P2: a malformed `battery.yaml` (bad YAML, `.inf`, a string provenance) raised past the bridge's handler. The loader
+    now turns every fault into a `ValueError`, and tests cover each case.
+  - P3: the teleop record header now carries `battery`: the file's hash and the scale used.
+  - P3, not taken: `link_tool` does not round-trip the battery tail. The C and Python sides are each pinned to vector
+    `state_0107`.

@@ -313,7 +313,7 @@ class Bridge:
         # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
         try:
             self.battery_scale = load_battery_scale(BATTERY_YAML)
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError) as error:  # the loader turns every content fault into ValueError
             self.battery_scale = None
             print(f"teleop_bridge: {BATTERY_YAML.name}: {error} -- the battery shows no volts", file=sys.stderr)
         limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
@@ -1037,6 +1037,19 @@ def _file_identity(path: Path) -> dict:
     return {**_file_identity_path(path), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def _battery_head() -> dict:
+    """The record header's battery scale (battery plan 3): the file by hash and the values the screen converted with, or
+    why there were none. Rows keep the raw reading only."""
+    try:
+        head = _file_identity(BATTERY_YAML)
+    except OSError as error:
+        return {**_file_identity_path(BATTERY_YAML), "scale": None, "error": str(error)}
+    try:
+        return {**head, "scale": dataclasses.asdict(load_battery_scale(BATTERY_YAML))}
+    except ValueError as error:
+        return {**head, "scale": None, "error": str(error)}
+
+
 def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
     """The lidar's mount and mask for the scan permit: ``(scan_args, note)`` -- ``scan_args`` None for no lidar, with
     ``note`` saying why when the session goes on without one -- or 2 when the start is refused. A mount config/real/
@@ -1605,6 +1618,7 @@ def _main(argv, stop_asked: dict) -> int:
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
+                        "battery": _battery_head(),
                         "teleop": teleop_head, "kernels": kernel_head,
                         # what the start took for granted: nothing stated by the operator (2026-12-07)
                         "start": {"operator_statement": None, "assumed": list(rt.START_GUIDANCE),

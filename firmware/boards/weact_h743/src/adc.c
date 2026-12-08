@@ -160,12 +160,33 @@ bool adc_take(uint32_t raw[4])
     return true;
 }
 
-/* Battery plan 2: at a tick end, every ADC_BAT_PERIOD_TICKS-th tick, start one regular conversion of PC5 unless one is
-   running. */
+/* Battery plan 2: at a tick head, right after ADC1's injected results were taken, every ADC_BAT_PERIOD_TICKS-th tick,
+   start one regular conversion of PC5 unless one is running. ES0392 2.9.7: on rev Y/W, conversions overlapping on
+   several ADCs can lose accuracy even in independent mode, so ADC2 converts only while ADC1 is idle (the injected
+   sequence starts at the tick end, after adc_bat_stop). */
 void adc_bat_start(void)
 {
     if (g_bat_on && adc_bat_due(&g_bat) && !(ADC2->CR & ADC_CR_ADSTART)) {
         ADC2->CR |= ADC_CR_ADSTART;
+    }
+}
+
+/* At a tick end, before ADC1's injected sequence starts: a battery conversion still running is waited for (at most
+   ADC_BAT_FINISH_US; one conversion is about 26 us at 32 MHz, 52 us at rev V's 16 MHz), so the two never overlap and
+   ADC1 starts at most that late, once every ADC_BAT_PERIOD_TICKS ticks. Past the bound it is aborted with ADSTP (set
+   only while ADSTART is set, RM0433 25.4.17) and the reading is lost. */
+void adc_bat_finish(void)
+{
+    if (!g_bat_on || !(ADC2->CR & ADC_CR_ADSTART)) {
+        return;
+    }
+    uint32_t t0 = timebase_now_us();
+    while ((ADC2->CR & ADC_CR_ADSTART) && (uint32_t)(timebase_now_us() - t0) < ADC_BAT_FINISH_US) {
+    }
+    if (ADC2->CR & ADC_CR_ADSTART) {
+        ADC2->CR |= ADC_CR_ADSTP;
+        for (uint32_t n = 0; (ADC2->CR & ADC_CR_ADSTP) && n < 10000u; n++) {
+        }
     }
 }
 

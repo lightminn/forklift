@@ -32,3 +32,19 @@ def test_a_bad_file_is_refused(tmp_path, text):
     p.write_text(text)
     with pytest.raises((ValueError, KeyError)):
         load_battery_scale(p)
+
+
+@pytest.mark.parametrize("text", [
+    "schema: battery/1\ndivider_ratio: [11\n",  # unclosed list: a YAML parser error
+    "schema: battery/1\ndivider_ratio: 11\nadc_vref_v: 3.3\nadc_full_scale: .inf\nprovenance: {measured: false}\n",
+    "schema: battery/1\ndivider_ratio: .nan\nadc_vref_v: 3.3\nadc_full_scale: 65535\nprovenance: {measured: false}\n",
+    "schema: battery/1\ndivider_ratio: 11\nadc_vref_v: 3.3\nadc_full_scale: 65535\nprovenance: measured\n",
+    "schema: battery/1\ndivider_ratio: eleven\nadc_vref_v: 3.3\nadc_full_scale: 65535\nprovenance: {measured: false}\n",
+    "schema: battery/1\nadc_vref_v: 3.3\nadc_full_scale: 65535\nprovenance: {measured: false}\n",
+])
+def test_a_bad_file_is_one_value_error_so_the_bridge_still_starts(tmp_path, text):
+    """Codex r1 P2: a hand correction gone wrong must only blank the volts, never stop teleop."""
+    f = tmp_path / "battery.yaml"
+    f.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_battery_scale(f)
