@@ -120,7 +120,10 @@ class FaultFlag(IntFlag):
 # Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 1.2): the latched bits a DEGRADE ARM may take
 # a FAULT with (drive.h DRIVE_PART_FAULTS, checked by the contract test), and the stop class -- any of them latched and
 # the host sends no DEGRADE ARM (overcurrent, nFAULT, e-stop, cycle overrun, current sense, command expiry).
-PART_FAULTS = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+# hardware-day review item 8 (lead 2026-12-08): a steering or lift KTH latched invalid is a part fault too (the DEGRADE
+# ARM cuts that axis while its KTH stays invalid); the range bits are not
+PART_FAULTS = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+               | FaultFlag.STEER_SENSOR_INVALID | FaultFlag.LIFT_SENSOR_INVALID)
 STOP_FAULTS = (FaultFlag.OVERCURRENT_L | FaultFlag.OVERCURRENT_R | FaultFlag.OVERCURRENT_M | FaultFlag.OVERCURRENT_H
                | FaultFlag.DRIVER_FAULT_L | FaultFlag.DRIVER_FAULT_R | FaultFlag.DRIVER_FAULT_M
                | FaultFlag.DRIVER_FAULT_H | FaultFlag.ESTOP_INPUT | FaultFlag.CYCLE_OVERRUN

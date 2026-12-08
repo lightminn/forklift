@@ -1586,7 +1586,11 @@ static uint8_t arm_check(const drive *d, const link_arm *a, bool degrade)
     case DRIVE_MODE_ARMED:
         return DRIVE_REJECT_NOT_DISARMED;
     case DRIVE_MODE_FAULT:
-        if (degrade && (d->latched & ~DRIVE_PART_FAULTS) == 0u && d->drivers_ready) {
+        if (degrade && (d->latched & ~DRIVE_PART_FAULTS) == 0u && d->drivers_ready &&
+            !((d->latched & (DRIVE_FAULT_STEER_SENSOR_INVALID | DRIVE_FAULT_LIFT_SENSOR_INVALID)) &&
+              (sensor_bits(d) & (DRIVE_FAULT_STEER_OUT_OF_RANGE | DRIVE_FAULT_LIFT_OUT_OF_RANGE)))) {
+            /* a KTH latched invalid that came back out of its range is a range fault, not a part fault (item 8,
+               Codex r1 P2): refused as a latched range bit would be */
             break;
         }
         return DRIVE_REJECT_LATCHED;
@@ -1626,7 +1630,7 @@ static void degrade_begin(drive *d, uint8_t flags)
     d->degrade = true;
     d->steer_cut = !axis_ok(&d->steer) || (flags & LINK_ARM_STEER_OFF) != 0u;
     d->lift_cut = !axis_ok(&d->lift) || (flags & LINK_ARM_LIFT_OFF) != 0u;
-    d->mt_diag = d->latched & DRIVE_PART_FAULTS;
+    d->mt_diag = d->latched & DRIVE_MT_PART_FAULTS; /* a latched KTH bit is told by its axis's cut, not here */
     d->latched &= ~DRIVE_PART_FAULTS;
 }
 
