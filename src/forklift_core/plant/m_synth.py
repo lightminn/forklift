@@ -72,6 +72,7 @@ def profile_limits(cfg) -> dprof.ProfileLimits:
     cap = rt.command_cap_mps(cfg.teleop_speed_limit_mps, params)
     lim = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(kin)), cap)
     return dprof.ProfileLimits(cap_mps=min(lim.direct_forward_mps, lim.direct_reverse_mps),
+                               ratio_caps_mps=(lim.direct_forward_mps, lim.direct_reverse_mps),
                                kappa_max=lim.curvature_inv_m, kappa_rate=lim.curvature_rate_inv_m_s,
                                q_rate=kin.steering_rate_rad_s, accel_mps2=lim.accel_mps2,
                                q_of_kappa=cfg.steering.angle, kappa_of_q=lambda q: kin.held_curvature((q,)))

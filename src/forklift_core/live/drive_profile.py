@@ -41,6 +41,15 @@ class ProfileLimits:
     q_of_kappa: Callable[[float], float]
     kappa_of_q: Callable[[float], float]
     max_total_s: float = 600.0
+    # (forward, reverse) caps the arbiter scales a speed ratio by; None: cap_mps both ways. A profile's speed is
+    # checked against cap_mps (the smaller), its ratio is taken against the cap of its own direction -- the forward
+    # cap above the reverse one (0.268 vs 0.25 at the 0.5 m/s limit) made a 0.10 m/s segment drive 0.107
+    ratio_caps_mps: tuple[float, float] | None = None
+
+    def ratio_cap(self, v: float) -> float:
+        if self.ratio_caps_mps is None:
+            return self.cap_mps
+        return float(self.ratio_caps_mps[0] if v >= 0 else self.ratio_caps_mps[1])
 
 
 @dataclass(frozen=True)
@@ -281,7 +290,7 @@ class ProfileRunner:
                                                or (msg.get("curvature_ratio") == 0 and not msg.get("lift_dir")))
         if self.state == "zeroing":
             return {**msg, "deadman": hold, "speed_ratio": 0.0, "curvature_ratio": 0.0}
-        return {**msg, "deadman": hold, "speed_ratio": self.req_mps / self.limits.cap_mps,
+        return {**msg, "deadman": hold, "speed_ratio": self.req_mps / self.limits.ratio_cap(self.req_mps),
                 "curvature_ratio": self.req_kappa / self.limits.kappa_max}
 
     def _presteer_check(self, q: float | None, target: float) -> bool:

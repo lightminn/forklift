@@ -131,11 +131,13 @@ def stop_text(reason: str) -> str:
 
 def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[str, int] | None,
              arm_wait: str | None, clock_progress: tuple[float, float] | None = None,
-             degrade: bool = False, clear_answer: str | None = None) -> dict | None:
+             degrade: bool = False, clear_answer: str | None = None,
+             advisory: str | None = None) -> dict | None:
     """The top line: ``{"tone": "bad" | "wait", "text": str, "faults": [bit names], "clear": bool}`` or None.
 
     Order: the board faulted or in e-stop (CLEAR offered), then the console stopped (with the board's bits at the
-    stop when the board stopped itself), then what keeps the arming waiting."""
+    stop when the board stopped itself), then what keeps the arming waiting, then an obstacle the DEGRADE session only
+    shows (``advisory``: the truck is not stopped for it, user 2026-12-08)."""
     if mcu_mode in (Mode.FAULT, Mode.ESTOP):
         names = fault_names(fault_flags, degrade)
         head = "비상정지" if mcu_mode == Mode.ESTOP else "고장"
@@ -162,6 +164,8 @@ def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[
         if arm_wait == "clock_rate_unverified" and clock_progress is not None:
             w += f" {clock_progress[0]:.0f}/{max(clock_progress[1], clock_progress[0]):.0f} s"
         return {"tone": "wait", "text": f"무장 대기: {w}", "faults": [], "clear": False}
+    if advisory is not None:
+        return {"tone": "wait", "text": f"장애물 있음(사람 판단) — {stop_text(advisory)}", "faults": [], "clear": False}
     return None
 
 

@@ -732,7 +732,9 @@ def _slam_parts(args, lidar) -> dict:
     _tip, rear_offset, _carriage = named(urdf, lambda: chassis_reference(urdf))
     kappa = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
     params = EncoderSpeedParams(radius_m=vehicle.wheel_radius_m, counts_per_rev=vehicle.counts_per_wheel_rev,
-                                track_m=vehicle.track_m, kappa_max=kappa, axle_accel_mps2=0.5, max_age_s=0.1,
+                                track_m=vehicle.track_m, kappa_max=kappa, steering=vehicle.steering,
+                                steering_rate_rad_s=float(vehicle.steering_control["steering_rate_rad_s"]),
+                                axle_accel_mps2=0.5, max_age_s=0.1,
                                 dt_min_s=0.02, dt_max_s=0.2)
     start = tuple(float(v) for v in cfg.start_rear)
     if len(start) != 3 or not all(math.isfinite(v) for v in start) or not math.isfinite(float(cfg.max_speed_mps)):

@@ -120,6 +120,24 @@ def test_an_obstacle_ahead_right_after_the_degrade_arm_gives_no_forward_duty(run
     assert permit.status()["scans_used"] > 10
 
 
+def test_with_the_advisory_the_same_box_is_shown_and_the_wheels_turn(run):
+    """User 2026-12-08 (the person's judgement first in DEGRADE teleop): the same box through the real scan permit is
+    a judged obstacle shown on the top line, and the forward requests get the operator's cap."""
+    from test_teleop_bridge import CastFeed, bscan_t
+
+    feed = CastFeed([bscan_t.BOX_AHEAD])
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, degrade=True)
+    feed.permit = permit
+    r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(40, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) and r.b.host.state.mode == Mode.ARMED
+    assert r.b.core.permit_view()["reason"].startswith("advisory:"), permit.status()
+    assert r.b.why_view()["text"].startswith("장애물 있음(사람 판단)")
+
+
 FREEZE_MS = 60_000  # the model's time the MT counts stop at, past any to_ready seen (ws1 under load: ~50 s)
 
 
@@ -219,3 +237,30 @@ def test_a_parts_file_changed_while_starting_is_recorded_and_the_drive_goes_on(m
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_degrade_keeps_the_vehicles_speed_limit_and_unknown_only_shown(run):
+    """Lead 2026-12-09 (user: 0.5 m/s, the person's judgement first): an advisory-only DEGRADE scan permit keeps
+    the command cap the vehicle's and places every covered scan; its table is drawn at 0.3 so the display shows the
+    free floor, and whatever it leaves unknown is advisory -- the wheels turn on an empty floor. A judging permit
+    (A') draws it at 0.3 too and caps the commands under it."""
+    from test_teleop_bridge import CastFeed, bscan_t
+
+    feed = CastFeed([])
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, degrade=True, advisory_only=True)
+    feed.permit = permit
+    assert permit.timing["v_table_mps"] == 0.3 and bscan_t.VEH.teleop_speed_limit_mps == 0.5
+    assert permit.command_cap_mps() == 0.5
+    r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
+    assert r.b.cap == pytest.approx(rt.command_cap_mps(0.5, r.b.params))
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(60, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) and r.b.host.state.mode == Mode.ARMED
+    why = r.b.core.permit_view()["reason"]
+    assert why is None or why.startswith("advisory:"), (why, permit.status())
+    assert permit.snapshot is not None and int((permit.snapshot.state == 1).sum()) > 0  # FREE cells to show
+    judging = bscan_t.bs.ScanPermit(CastFeed([]), mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG,
+                                    vehicle=bscan_t.VEH, v_max_mps=0.5)
+    assert judging.timing["v_table_mps"] == 0.3 and judging.command_cap_mps() < 0.3

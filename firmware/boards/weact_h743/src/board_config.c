@@ -44,7 +44,7 @@ static drive_config make(void)
     /* Gains: deliberately low starting values (core design 7); S4 실측 대기. */
     c.wheel_pi = (pi_config){
         .kp = 0.02f, .ki = 0.1f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 0.3f};
-    c.steer_pi = (pi_config){.kp = 1.0f, .out_max = 0.2f};
+    c.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* 2026-12-08 truck on the floor: 0.2 barely turned the wheels (user) */
     c.lift_pi = (pi_config){.kp = 2.0f, .out_max = 0.2f};
     /* KTH7801 axes: the CRC bit order is chosen on first hardware (S2). Raw 0 may lie inside a range (the core rejects
        a 0x0000 that is not next to 0, abs_axis.h).
@@ -75,7 +75,7 @@ static drive_config make(void)
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;        /* H: S3 실측 대기; M measured below; L, R below */
         c.safe_brake[ch] = false;   /* idle = cut; S4/S5 decide per axis */
-        c.overcurrent_a[ch] = 5.0f; /* below the 10 A stall figure; S3 실측 대기 */
+        c.overcurrent_a[ch] = 10.0f; /* the 10 A stall figure (user 2026-12-08: 5 A tripped every floor start); S3 실측 대기 */
     }
     c.duty_sign[DRIVE_CH_M] = 1; /* measured 2026-12-08: a positive duty steers left, raising q */
     /* the wheels' duty_sign from vehicle.yaml (the host's teleop polarity check reads the same values) */
