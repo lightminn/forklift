@@ -90,6 +90,9 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     # A2b (docs/plans/2026-12-04-lift-height-a2b-perception.md 2.3): the chassis roll/pitch window of a raised slam
     # job's near capture -- the truck's own IMU reading (an Isaac pose in simulation); raised jobs never run live
     "raised_tilt_window": (_C, False),
+    # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real loop's wheel stand for the stand-and-lift and
+    # its run-time check before the insert (absent: no check)
+    "raise_stand": (_C, False), "raise_insert_wait": (_C, True),
     "truth_speed": (_F, True), "truth_velocity": (_F, False), "truth_yaw_rate": (_F, False),
     "test_recovery_blocked": (_T, True), "test_return_correction_drops": (_T, True),
     "stage": (_S, False), "export_scene": (_S, False),

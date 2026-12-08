@@ -696,15 +696,20 @@ class MissionCore:
                     and self.pocket.get("check") is None):
                 hooks.require(False, "pocket_check_missing_at_insert")  # no hook call on any other arrival
             raised_ = self._raised_plan()
-            if raised_ is not None:
+            if raised_ is not None and self._real_vehicle():
+                # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.4): the real truck runs a raised pick of an
+                # operator-registered pallet (A) put on the floor; the support evidence is recorded only (17-b)
+                hooks.require(self.mission_kind not in ("B", "C"), "surface_unsupported:real_recognised")
+                self._real_surface_evidence(t, raised_)
+            elif raised_ is not None:
                 # Lift height plan 2.5 / 0: stage 1 runs raised jobs in batch on the simulator only (the runner refuses
-                # them before Isaac; this is the core's own stop should one reach a live or real mission)
+                # them before Isaac; this is the core's own stop should one reach a live mission)
                 hooks.require(self.baseline is None, "surface_unsupported:live")
-                hooks.require(not self._real_vehicle(), "surface_unsupported:real")
                 # Lift height plan 3.3: any mission with a surface above the floor proves, at this common entry to
                 # the insertion, that the adopted pallet sits on the expected support (no new call on a floor job).
                 why_ = hooks.surface_evidence()
                 hooks.require(why_ is None, f"surface:{why_}")
+            if raised_ is not None:
                 if raised_.pick_m > 0.0:
                     transition("raise_pick", t)  # plan 2.3: stand at the approach end and lift to the pick surface
                     return SimpleNamespace(stop=False, rear=rear)
@@ -1005,6 +1010,12 @@ class MissionCore:
             rel_ = (float(self.geometry.inserted_offset_m), 0.0, 0.0)
         return compose(tuple(float(v) for v in rear), tuple(float(v) for v in rel_)), source_
 
+    def _spend_lift_plan(self, t: float) -> None:
+        """17-a (Codex plan r2 P2-2): the operator confirmed the pallet on the floor -- a raised plan is spent for the
+        rest of the run (the pallet's next pick, registered again, is a floor one)."""
+        if self._raised_plan() is not None:
+            self.state["lift_plan_spent"] = {"time_s": float(t), "mission_id": self.commands.mission_id}
+
     def _place_pallet(self, t: float) -> None:
         """Transport plan PR-b 1: where the pallet was put down (``_pallet_at`` the truck's pose), kept in odometry
         with the correction applied then (Codex PR-b round 4 P2-4: a pose found under a hold, re-expressed by each
@@ -1134,7 +1145,28 @@ class MissionCore:
     def _raised_plan(self):
         """The job's lift plan when a surface is above the floor; None for a floor job or no plan (today's branch)."""
         plan_ = getattr(self.options, "lift_plan", None)
+        if self.state.get("lift_plan_spent") is not None:
+            return None  # 17-a (Codex plan r2 P2-2): the pallet was put on the floor; a later job of this run is a floor one
         return None if plan_ is None or plan_.floor else plan_
+
+    def _carry_target_m(self) -> float:
+        """The carry height the lift goes to (17-a): the raised plan's, else autonomy.yaml's ``lift_target_m``."""
+        plan_ = self._raised_plan()
+        return float(self.settings["lift_target_m"]) if plan_ is None else float(plan_.carry_command_m)
+
+    def _real_surface_evidence(self, t: float, plan_) -> None:
+        """17-a: the real support evidence, recorded and never judged (17-b judges it)."""
+        got_ = self.hooks.surface_evidence()
+        self.state["surface_evidence"] = {"time_s": float(t), "state": "record_only_real", "pick_m": float(plan_.pick_m),
+                                          "hook": got_}
+
+    def _real_lift_at(self, target: float) -> bool:
+        """17-a: the real arrival -- the command ramp at its final target and a fresh reading within LIFT_REACH_M (the
+        floor's lifted rule; the simulator's 2 mm / 2 mm/s rule needs a finer reading than the STATE's)."""
+        if abs(float(self.ms.lift_command) - float(target)) > 1e-9:
+            return False
+        v, _rx, _delay, usable, _lo, _hi = self._lift_read()
+        return bool(usable) and abs(v - float(target)) <= self.LIFT_REACH_M
 
     # --- A2b: a raised slam job's perception evidence (docs/plans/2026-12-04-lift-height-a2b-perception.md) ---
     def _raised_perception(self):
@@ -1240,6 +1272,9 @@ class MissionCore:
             return "empty"
         if phase_ not in ("insert", "lift", "lower", "extract", "transport", "withdraw"):
             return "unknown"
+        if self._real_vehicle():
+            # 17-a: the real truck has no contact reading -- the cargo's load by phase and operator confirmation
+            return {"none": "empty", "confirmed": "loaded"}.get(self.cargo.load, "unknown")
         state_ = self.hooks.fork_load_state()
         return state_ if state_ in ("empty", "loaded") else "unknown"
 
@@ -1294,19 +1329,34 @@ class MissionCore:
         if plan_ is None or ms.phase != "raise_pick":
             return False
         key_ = float(ms.phase_started)
+        real_ = self._real_vehicle()
         st_ = self.state.get("raise_pick")
         if st_ is None or st_.get("phase_started") != key_:
             st_ = self.state["raise_pick"] = {"phase_started": key_, "open": False, "moved_out": 0}
-            self._raise_window = StandWindow()
-        win_ = self._raise_window
+            if not real_:
+                self._raise_window = StandWindow()
         was_open_ = bool(st_["open"])
-        st_["open"] = bool(win_.update(hooks.stand_sample(t), now_s=t))
-        st_["moved_out"] = int(win_.moved_out)
+        if real_:
+            # 17-a: the loop's wheel stand (the movable frames' effect over, the wheel counts still since, the
+            # odometry continuous), rebuilt by the loop on any tick that skipped this call
+            st_["open"] = bool(hooks.raise_stand(t))
+        else:
+            win_ = self._raise_window
+            st_["open"] = bool(win_.update(hooks.stand_sample(t), now_s=t))
+            st_["moved_out"] = int(win_.moved_out)
         measured_ = float(hooks.lift_position())
         if not math.isfinite(measured_):
             self._raised_fail(t, "lift_reading_invalid", measured_)  # before the window may move the lift
         self._stand_window_edges(t, plan_, st_, was_open_, measured_)
-        arrived_ = self._lift_arrived(t, measured_, plan_.pick_m, plan_.pick_command_m)
+        if real_:
+            arrived_ = self._real_lift_at(plan_.pick_command_m)
+        else:
+            arrived_ = self._lift_arrived(t, measured_, plan_.pick_m, plan_.pick_command_m)
+        if arrived_ and st_["open"] and real_ and getattr(hooks, "raise_insert_wait", None) is not None:
+            wait_ = hooks.raise_insert_wait(t)  # 17-a (Codex plan r2 P2-3): the loop's run-time check for the insert
+            st_["insert_wait"] = wait_
+            if wait_ is not None:
+                return True
         if arrived_ and st_["open"]:
             tips_ = float(hooks.tips_outside_face_m())
             st_["end"] = {"time_s": float(t), "measured_lift_m": measured_, "tips_outside_face_m": tips_}
@@ -1317,10 +1367,18 @@ class MissionCore:
                 self.adoption_check("insert", self.pocket["planning_pickup"])
             self.transition("insert", t)
             return False
-        limit_ = LIFT_PLAN.stage_timing(plan_.pick_command_m, float(self.settings["lift_rate_mps"])).motion_limit_s
+        if real_:
+            # 17-a (Codex plan r1 P1-1): the floor's real lift limit -- its timed ramp, then the reach limit -- so a host
+            # rate above the board's does not end a raise the board is still making
+            limit_ = self.REAL_LIFT_RAMP_S + self.LIFT_REACH_LIMIT_S
+        else:
+            limit_ = LIFT_PLAN.stage_timing(plan_.pick_command_m,
+                                            float(self.settings["lift_rate_mps"])).motion_limit_s
         if self.commands.work_elapsed(ms.phase_started, t) > limit_:
             self._raised_fail(t, "raise_timeout", measured_)
         return True
+
+    REAL_LIFT_RAMP_S = 4.5  # the real lift and lower gates open this far into the stage (lift_and_timers)
 
     def _raised_moving_phase(self) -> bool:
         """A raised job's stage in which the lift moves: the stand-and-lift, the lift, the lowering, and the raised
@@ -1457,6 +1515,14 @@ class MissionCore:
     def _insert_clearance_or_fail(self, t: float, measured: float) -> None:
         """Plan 2.1: before a raised mission's insertion, the blades' sweep along the insertion at this height clears
         the pocket band (at the pallet's 3D pose) by 2 mm."""
+        if self._real_vehicle():
+            # 17-a: the sweep is simulation geometry; the real truck records it unmeasured and goes on (plan 1.4)
+            self.state["insert_clearance"] = {"time_s": float(t), "clearance_m": "unmeasured_real",
+                                              "measured_lift_m": float(measured)}
+            warn_ = getattr(self.hooks, "warn", None)
+            if warn_ is not None:
+                warn_(t, "insert_clearance_unmeasured", {"measured_lift_m": float(measured)}, key=("raised", "insert"))
+            return
         clear_ = float(self.hooks.insert_sweep_clearance_m())
         self.state["insert_clearance"] = {"time_s": float(t), "clearance_m": clear_, "measured_lift_m": float(measured)}
         if not clear_ >= self.POCKET_CLEAR_M:  # NaN fails
@@ -1565,14 +1631,14 @@ class MissionCore:
                     settings["lift_rate_mps"] * dt,
                 )
             )
-        if raised_ is not None and ms.phase in ("lift", "lower"):
+        if raised_ is not None and ms.phase in ("lift", "lower") and not self._real_vehicle():
             return self._raised_lift_stage(raised_, t, stage_measured_)
         if raised_ is not None and ms.phase == "withdraw" and raised_.drop_m > 0.0:
             self._raised_withdraw_watch(raised_, t)
         if (ms.phase == "lift" and getattr(self.options, "s10_stop_at_lift", False)
                 and self.commands.status != "running"):
             return False  # S10 ended (or no mission runs): no new confirmation request (Codex 4a P3)
-        if ms.phase == "lift" and self.commands.work_elapsed(ms.phase_started, t) > 4.5:
+        if ms.phase == "lift" and self.commands.work_elapsed(ms.phase_started, t) > self.REAL_LIFT_RAMP_S:
             if self._real_vehicle():
                 # 4d-2b-1: the lift at its target, then the operator says the pallet came up (no truth height);
                 # refusal bundle 4 item 3: or standing still off the floor band away from it (the residual mode)
@@ -1606,10 +1672,12 @@ class MissionCore:
                 elif verdict_ == "confirm" and real_core_:
                     # transport plan PR-b 1: where the pallet now stands, then (2) the withdraw checked again on a
                     # grid holding a scan taken after this confirmation
+                    self._spend_lift_plan(t)
                     self._place_pallet(t)
                     self.settled_at = float(t)
                     self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
                 elif verdict_ == "confirm":
+                    self._spend_lift_plan(t)
                     transition("withdraw", t)
             else:
                 hooks.require(
@@ -7733,7 +7801,10 @@ class MissionCore:
         if memo is not None and memo[0] == float(t):
             return memo[1]
         v, rx, delay, usable, lo, hi = self._lift_read()
-        target = float(self.settings["lift_target_m"])
+        target = self._carry_target_m()  # 17-a: a raised plan's carry, else lift_target_m
+        plan_ = self._raised_plan()
+        # 17-a (Codex plan r2 P1-2): above the pick height's band -- forks left at a raised pick's height are no stand
+        band_ = self.LIFT_FLOOR_BAND_M + (0.0 if plan_ is None else float(plan_.pick_command_m))
         key = (cmds.mission_id, cmds.mission_gen, ms.phase, float(ms.phase_started))
         st = op.get("lift_stand")
         if st is None or st["key"] != key:
@@ -7756,7 +7827,7 @@ class MissionCore:
                     s_[:] = [s_[-1]] if s_[-1][2] - s_[-1][1] <= self.LIFT_RESIDUAL_STILL_M else []
                 while len(s_) >= 2 and s_[-1][3] - s_[1][0] >= self.LIFT_RESIDUAL_STILL_S - 1e-9:
                     s_.pop(0)
-            if (mode is None and s_ and min(x[1] for x in s_) > self.LIFT_FLOOR_BAND_M  # the whole stand (r6 P3)
+            if (mode is None and s_ and min(x[1] for x in s_) > band_  # the whole stand (r6 P3)
                     and s_[-1][3] - s_[0][0] >= self.LIFT_RESIDUAL_STILL_S - 1e-9):
                 acc = st["accepted"]
                 if acc is None or abs(v - acc) > self.LIFT_REACH_M:
@@ -7771,7 +7842,7 @@ class MissionCore:
         if mode[1] in st["noted"]:
             return
         st["noted"].add(mode[1])
-        target = float(self.settings["lift_target_m"])
+        target = self._carry_target_m()
         acc = float(st["accepted"])
         row = {"measured_m": acc, "target_m": target, "residual_m": acc - target,
                "note": "an accepted height more than 10 mm from the carry height turns the inside-free gate off"}
@@ -7787,7 +7858,7 @@ class MissionCore:
             self.cargo.lift_accepted = None
             return
         acc = float(self._operator["lift_stand"]["accepted"])
-        row = {"time_s": float(t), "measured_m": acc, "target_m": float(self.settings["lift_target_m"]),
+        row = {"time_s": float(t), "measured_m": acc, "target_m": self._carry_target_m(),
                "mission_id": self.commands.mission_id, "pallet_id": self.cargo.pallet_id}
         self.cargo.lift_accepted = dict(row)  # the load's, handed to a loaded restart (Codex r4 P2-3)
         self.state["lift_accepted"] = row
@@ -7802,7 +7873,7 @@ class MissionCore:
             return self._lift_mode(t) is not None  # bundle 4 item 3: the target or a residual stand, fresh
         lift_ = float(self.hooks.lift_position())
         if kind == "lifted":
-            return abs(lift_ - float(self.settings["lift_target_m"])) <= self.LIFT_REACH_M
+            return abs(lift_ - self._carry_target_m()) <= self.LIFT_REACH_M
         if kind == "settled":
             return lift_ < 0.012
         if kind == "withdrawn":
@@ -7860,6 +7931,9 @@ class MissionCore:
         op["serial"] += 1
         op["request"] = {"serial": op["serial"], "key": key, "kind": key[0], "mission_id": key[1],
                          "mission_gen": key[2], "phase": key[3], "phase_started": key[4], "issued_s": float(t)}
+        plan_ = self._raised_plan()
+        if plan_ is not None and key[0] == "lifted":
+            op["request"]["pick_surface_m"] = float(plan_.pick_m)  # 17-a: the console asks about the support
         op["answer"] = None
         self._operator_record(t, op["request"], "requested")
 
@@ -7867,7 +7941,12 @@ class MissionCore:
         """The open operator check, read only (real safety wiring 5c-1: the console's answer is matched to it):
         ``{"kind", "serial", "phase"}``, or None."""
         req = self._operator["request"]
-        return None if req is None else {"kind": req["kind"], "serial": req["serial"], "phase": req["phase"]}
+        if req is None:
+            return None
+        out = {"kind": req["kind"], "serial": req["serial"], "phase": req["phase"]}
+        if "pick_surface_m" in req:
+            out["pick_surface_m"] = req["pick_surface_m"]  # 17-a: a raised pick's lifted check
+        return out
 
     def operator_request_again(self, t: float) -> bool:
         """The operator asks again (4d-2b-1): the open request gets a new serial and no answer -- a wrong reject is

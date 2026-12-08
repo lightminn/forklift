@@ -28,8 +28,8 @@ from forklift_core.live.real_site import REAL_ENCODER_MODEL
 VEHICLE = REPO / "config/real/vehicle.yaml"
 LAYOUT = {"kind": "site_layout/1", "site": "hall-a",
           "pallets": [{"id": "P1", "type": "s10_pallet", "xy": [3.0, 0.0], "yaw_deg": 0.0, "depth_m": 0.6,
-                       "width_m": 0.4}],
-          "drop_slots": [{"id": "D1", "xy": [4.0, -1.5], "yaw_deg": -90.0}],
+                       "width_m": 0.4, "surface_m": 0.13}],
+          "drop_slots": [{"id": "D1", "xy": [4.0, -1.5], "yaw_deg": -90.0, "surface_m": 0.0}],
           "fixed_objects": [{"id": "F1", "xy": [2.5, -2.0], "size_m": 0.3}], "photos": []}
 
 
@@ -151,9 +151,10 @@ def test_a_registration_writes_the_s10a_the_row_the_pointer_and_its_journal(tmp_
     d = yaml.safe_load(s10a.read_text())
     # the plan's fields from the layout, the record and the report (layout yaw degrees -> radians)
     assert d["map_id"] == p["map_id"] and d["bounds"] == p["zone"] and d["start_rear"] == d["wait_pose"] == [0, 0, 0]
-    assert d["pallet"] == {"id": "P1", "kind": "s10_pallet", "depth_m": 0.6, "width_m": 0.4}
+    assert d["pallet"] == {"id": "P1", "kind": "s10_pallet", "depth_m": 0.6, "width_m": 0.4, "surface_m": 0.13}
     assert d["check_pallet_pose"] == [3.0, 0.0, 0.0]
     assert d["destination"]["id"] == "D1" and d["destination"]["pose"] == pytest.approx([4.0, -1.5, -math.pi / 2])
+    assert d["destination"]["surface_m"] == 0.0  # 17-a: both support heights copied from the layout
     book = yaml.safe_load(p["registry"].read_text())
     assert book["operating"] is True
     row = live_row(p)

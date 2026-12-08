@@ -65,12 +65,14 @@ class Pallet:
     pose: tuple
     depth_m: float
     width_m: float
+    surface_m: float = 0.0  # 17-a: the support's top (m above the floor, 0 = on the floor), measured
 
 
 @dataclass(frozen=True)
 class DropSlot:
     id: str
     pose: tuple
+    surface_m: float = 0.0  # 17-a: the support's top the pallet is put on (0 = the floor), measured
 
 
 @dataclass(frozen=True)
@@ -214,18 +216,19 @@ def load_site_layout(path, data: bytes | None = None) -> SiteLayout:
     pallets = []
     for p in b["pallets"]:
         new_id(p, "pallet")
-        if set(p) != {"id", "type", "xy", "yaw_deg", "depth_m", "width_m"} or not _name(p.get("type")):
+        if set(p) != {"id", "type", "xy", "yaw_deg", "depth_m", "width_m", "surface_m"} or not _name(p.get("type")):
             raise SiteFileRefused("pallet", p["id"])
-        depth, width = _num(p["depth_m"]), _num(p["width_m"])
-        if depth is None or width is None or depth <= 0 or width <= 0:
+        depth, width, surface = _num(p["depth_m"]), _num(p["width_m"]), _num(p["surface_m"])
+        if depth is None or width is None or surface is None or depth <= 0 or width <= 0 or surface < 0:
             raise SiteFileRefused("pallet", p["id"])
-        pallets.append(Pallet(p["id"], p["type"], _pose(p, "pallet"), depth, width))
+        pallets.append(Pallet(p["id"], p["type"], _pose(p, "pallet"), depth, width, surface))
     slots = []
     for d in b["drop_slots"]:
         new_id(d, "drop_slot")
-        if set(d) != {"id", "xy", "yaw_deg"}:
+        surface = _num(d.get("surface_m"))
+        if set(d) != {"id", "xy", "yaw_deg", "surface_m"} or surface is None or surface < 0:
             raise SiteFileRefused("drop_slot", d["id"])
-        slots.append(DropSlot(d["id"], _pose(d, "drop_slot")))
+        slots.append(DropSlot(d["id"], _pose(d, "drop_slot"), surface))
     fixed = []
     for f in b["fixed_objects"]:
         new_id(f, "fixed_object")

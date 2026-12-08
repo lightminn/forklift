@@ -10,6 +10,7 @@ moves STOPPED -> PAUSED on a rearm the real conditions passed.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from forklift_core.mcu_link.messages import FaultFlag, Mode, RejectReason, StateFlag
@@ -558,6 +559,10 @@ class S10AConfig:
     wait_pose: tuple
     max_speed_mps: float
     check_pallet_pose: tuple | None  # a reference pallet pose the dry assembly plans once to
+    # 17-a: the top of what the pallet stands on and of what it is put on (m above the floor, 0 = the floor), as the
+    # file gives them (None: absent; anything not a finite number >= 0 is refused by s10a_refusal)
+    pallet_surface_m: object = None
+    destination_surface_m: object = None
 
 
 def load_s10a(path) -> S10AConfig:
@@ -576,7 +581,16 @@ def s10a_from_mapping(d) -> S10AConfig:
                       pallet_depth_m=d["pallet"].get("depth_m"), pallet_width_m=d["pallet"].get("width_m"),
                       destination_id=str(d["destination"]["id"]), destination=tuple(d["destination"]["pose"]),
                       wait_pose=tuple(d["wait_pose"]), max_speed_mps=float(d["max_speed_mps"]),
-                      check_pallet_pose=None if d.get("check_pallet_pose") is None else tuple(d["check_pallet_pose"]))
+                      check_pallet_pose=None if d.get("check_pallet_pose") is None else tuple(d["check_pallet_pose"]),
+                      pallet_surface_m=d["pallet"].get("surface_m"),
+                      destination_surface_m=d["destination"].get("surface_m"))
+
+
+def surface_value(v) -> float | None:
+    """17-a: a support height as a float, or None when it is not a finite number at or above the floor."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or float(v) < 0.0:
+        return None
+    return float(v)
 
 
 def s10a_refusal(cfg: S10AConfig, loaded_map_id: str | None) -> list[str]:
@@ -589,6 +603,12 @@ def s10a_refusal(cfg: S10AConfig, loaded_map_id: str | None) -> list[str]:
     for name in ("pallet_depth_m", "pallet_width_m"):
         if getattr(cfg, name) is None:
             out.append(f"{name}_unset")
+    for name in ("pallet_surface_m", "destination_surface_m"):  # 17-a: measured inputs, no default
+        v = getattr(cfg, name)
+        if v is None:
+            out.append(f"{name}_unset")
+        elif surface_value(v) is None:
+            out.append(f"{name}_invalid")
     x0, x1, y0, y1 = (float(v) for v in cfg.bounds)
     if not (x0 < x1 and y0 < y1):
         out.append("bounds_invalid")

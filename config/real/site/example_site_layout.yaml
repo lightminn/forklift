@@ -3,9 +3,9 @@
 kind: site_layout/1
 site: hall-a                 # the site record's name
 pallets:                     # the pallet's centre and the direction its fork pockets face; measured size
-  - {id: P1, type: s10_pallet, xy: [4.5, 1.0], yaw_deg: 180.0, depth_m: 0.4, width_m: 0.3}
+  - {id: P1, type: s10_pallet, xy: [4.5, 1.0], yaw_deg: 180.0, depth_m: 0.4, width_m: 0.3, surface_m: 0.0}
 drop_slots:
-  - {id: D1, xy: [4.0, -1.5], yaw_deg: -90.0}
+  - {id: D1, xy: [4.0, -1.5], yaw_deg: -90.0, surface_m: 0.0}
 fixed_objects:               # boxes and posts inside the zone that stay (a person-sized one is not a person)
   - {id: F1, xy: [2.5, -2.0], size_m: 0.3}
 photos: [photos/start.jpg]   # relative to this file's folder

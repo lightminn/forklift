@@ -9,9 +9,11 @@ pallet:
   kind: s10_pallet
   depth_m: 0.6            # an assumed test pallet (HIL value)
   width_m: 0.4
+  surface_m: 0.0         # 17-a: on the floor (HIL)
 destination:
   id: D-S10
   pose: [4.0, -1.5, -1.5708]       # for planning only: S10 stops at the lift
+  surface_m: 0.0         # 17-a: the support top the pallet is put on (0 = the floor)
 wait_pose: [0.0, 0.0, 0.0]
 max_speed_mps: 0.15
 check_pallet_pose: [2.6, 0.0, 0.0]  # the registered pallet (the LiDAR casts it too); the docking hold (approach to

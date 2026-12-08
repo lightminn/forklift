@@ -326,6 +326,59 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
             "initial_time": 0.0, "dwell_d_end_m": 0.0, "observe_arrival_m": 0.10, "observe_arrival_yaw_rad": 0.10}
 
 
+BUNDLED_MEASUREMENTS = REPO / "config/real/bundled_pallet_measurements.yaml"
+
+
+def fork_blade_heights_m(urdf) -> tuple:
+    """(bottom, top) of the two level fork blades at lift 0 from the chassis URDF's ``*_fork_collision`` boxes (the
+    simulator's ``raised_job.read_lift_geometry`` rule, base_link on the floor)."""
+    import xml.etree.ElementTree as ET
+
+    ig = _insertion_geometry()
+    src = _urdf_source(urdf)
+    truck = ET.parse(src).getroot()
+    carriage = ig._base_position_m(truck, "fork_lift")
+    link = truck.find("link[@name='fork_carriage']")
+    if link is None:
+        raise ValueError("the chassis URDF has no fork_carriage link")
+    blades = {(round(float(carriage[2] + c[2] - h[2]), 9), round(float(carriage[2] + c[2] + h[2]), 9))
+              for name, c, h in ig._boxes(link) if name.endswith("_fork_collision")}
+    if len(blades) != 1:
+        raise ValueError(f"expected two level fork blades, got {sorted(blades)}")
+    return next(iter(blades))
+
+
+def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BUNDLED_MEASUREMENTS):
+    """17-a (plan 1.2): the job's frozen lift plan from the S10-A surfaces. A floor job reads nothing new and has no
+    plan; a raised one reads the blades, the board's lift limit (vehicle.yaml ``lift.travel_m``) and the bundled
+    pallet's entry height. ``AssemblyRefused`` on a target the lift cannot reach or a raised drop."""
+    import yaml
+
+    from forklift_core.live import real_lift_plan as rlp
+
+    pick, drop = ra.surface_value(cfg.pallet_surface_m), ra.surface_value(cfg.destination_surface_m)
+    if pick is None or drop is None:
+        raise AssemblyRefused(["s10a:surface_invalid"])  # s10a_refusal names which one first
+    if pick == 0.0 and drop == 0.0:
+        return rlp.RealLift()
+    try:
+        veh = yaml.safe_load(Path(vehicle_path).read_bytes().decode("utf-8"))
+        travel = float(veh["lift"]["travel_m"]["value"][1])
+        meas_bytes = Path(measurements).read_bytes()
+        entry = float(yaml.safe_load(meas_bytes.decode("utf-8"))["entry_height_cm"]["value"]) / 100.0
+        blades = fork_blade_heights_m(urdf)
+    except Exception as err:  # noqa: BLE001 -- a missing or malformed input is structural
+        raise AssemblyRefused([f"lift_plan:inputs_unreadable:{type(err).__name__}:{err}"]) from err
+    try:
+        out = rlp.plan_for(pick_m=pick, drop_m=drop, blades=blades, travel_max_m=travel, entry_height_m=entry,
+                           base_carry_m=float(settings["lift_target_m"]), load_kg=load_kg,
+                           lift_rate_mps=settings.get("lift_rate_mps"))
+    except rlp.RealLiftRefused as err:
+        raise AssemblyRefused(err.reasons) from err
+    out.record["measurements_sha256"] = hashlib.sha256(meas_bytes).hexdigest()  # not C6-bound (plan 1.2, a limit)
+    return out
+
+
 def check_plan(cfg, planner, geometry, occupancy):
     """The reference plan to ``check_pallet_pose``; the pallet itself is the pickup obstacle, never occupancy (10.6)."""
     from forklift_core.planning import Pose2D
@@ -481,6 +534,8 @@ class RunPrep:
     # whether the reference plan (``check_plan``) succeeded; False only when the caller let it through
     # (``prepare_run(check_plan_refuses=False)``: the survey registration warns, lead 2026-12-08)
     check_plan_ok: bool = True
+    # 17-a (plan 1.2): the frozen lift plan (real_lift_plan.RealLift; no plan for a floor job)
+    lift: object = None
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
     # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
     base_z_m: float | None = None
@@ -845,6 +900,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     # a wall-clock run (real-time plan D2-D3): the fastest obstacle and permission kernels, compiled before the loop
     from forklift_core import kernels
 
+    lift = raised_lift(cfg, urdf_src, paths.vehicle, settings)  # 17-a: nothing new is read for a floor job
     kernel_mode = kernels.prefer_fast()
     kernel_warm_s = kernels.warm_up()
     plan = check_plan(cfg, planner, geometry, occupancy)
@@ -876,7 +932,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
-                   lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=bool(plan.success))
+                   lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=bool(plan.success),
+                   lift=lift)
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
 

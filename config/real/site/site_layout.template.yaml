@@ -4,8 +4,10 @@
 kind: site_layout/1
 site: FILL                   # the site record's name
 pallets:                     # the pallet's centre and the direction its fork pockets face; measured size
-  - {id: FILL, type: FILL, xy: [FILL, FILL], yaw_deg: FILL, depth_m: FILL, width_m: FILL}
+  - {id: FILL, type: FILL, xy: [FILL, FILL], yaw_deg: FILL, depth_m: FILL, width_m: FILL, surface_m: FILL}
+# surface_m (both): the top of what the pallet stands on / is put on, m above the floor (0 = the floor), taped;
+# above 0 the run warns and tries (17-a), above what the lift reaches it refuses
 drop_slots:
-  - {id: FILL, xy: [FILL, FILL], yaw_deg: FILL}
+  - {id: FILL, xy: [FILL, FILL], yaw_deg: FILL, surface_m: FILL}
 fixed_objects: []            # boxes and posts inside the zone that stay: {id, xy: [x, y], size_m}
 photos: []                   # relative to this file's folder
