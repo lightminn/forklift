@@ -73,19 +73,21 @@ def _scan(i, stamp_ns):
 
 
 class Rig:
-    def __init__(self, tmp_path, *, child=None, bridge_kw=None, view=None):
+    def __init__(self, tmp_path, *, child=None, bridge_kw=None, view=None, slam_kw=None):
         self.path = str(tmp_path / "slam.sock")
         self.bridge = FakeBridge(self.path, **(bridge_kw or {}))
         self.bridge.start()
         self.child = child or Child({"ok": True, "socket": self.path, "map_id": SITE.map_id})
         self.feed = Feed()
-        self.media = SimpleNamespace(site=SITE, view=view or ("map", "start_odometry", 1, PLACE, 0))
+        self.media = SimpleNamespace(site=SITE, view=view or ("map", "start_odometry", 1, PLACE, 0),
+                                     rear_offset_m=OFFSET)
         self.inputs = ts.SlamInputs()
         self.rows = []
         self.t0 = time.monotonic_ns()
-        self.slam = ts.LiveSlam(inputs=self.inputs, media=self.media, steps=Steps(), rear_offset_m=OFFSET,
-                                start_ns=self.t0, launch=lambda site: self.child, connect=self._connect,
-                                feed_open=lambda: self.feed, record=self.rows.append)
+        kw = {"rear_offset_m": OFFSET, **(slam_kw or {})}
+        self.slam = ts.LiveSlam(inputs=self.inputs, media=self.media, steps=Steps(), start_ns=self.t0,
+                                launch=lambda site: self.child, connect=self._connect, feed_open=lambda: self.feed,
+                                record=self.rows.append, **kw)
         self.pose = (0.4, -0.2, 0.1)
         self.cont = True
         self.n = 0
@@ -142,6 +144,23 @@ def test_the_truck_standing_at_cs_placement_localizes_and_the_view_carries_slams
     assert r.bridge.error is None
     kinds = [row["t"] for row in r.rows]
     assert kinds.index("slam_bridge_ready") < kinds.index("slam_hello")
+
+
+def test_the_rear_offset_and_the_laser_come_from_the_loaded_site_at_the_launch(rig):
+    """The console's start path never reads the chassis (Codex (c) impl r1 P2-1): the loader child's rear offset."""
+    from forklift_core.localization.slam_real_scan import base_from_laser
+
+    mount = (0.12, -0.01, 0.25, 0.05)
+    r = rig(slam_kw={"rear_offset_m": None, "lidar_mount": mount},
+            bridge_kw={"map_id": SITE.map_id, "laser": base_from_laser(mount, OFFSET)})  # the bridge compares it
+    r.media.rear_offset_m = None
+    r.media.site = None
+    r.tick()
+    assert r.slam.rear_offset_m is None
+    r.media.rear_offset_m, r.media.site = OFFSET, SITE  # the loader attaches the offset, then the map
+    assert r.until(lambda: r.slam.status["state"] == "localized"), r.slam.status
+    assert r.slam.rear_offset_m == OFFSET
+    assert r.slam.base_from_laser == pytest.approx(base_from_laser(mount, OFFSET))
 
 
 def test_more_than_the_queue_holds_before_the_child_is_ready_is_no_break(rig):

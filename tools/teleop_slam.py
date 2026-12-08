@@ -315,10 +315,15 @@ class LiveSlam:
     ``published`` (``(place, received_ns, restarts)``: map <- permit odometry) are replaced whole, never mutated, so the
     control cycle and the media worker read them without a lock. Nothing here raises into the console."""
 
-    def __init__(self, *, inputs: SlamInputs, media, steps, rear_offset_m: float, start_ns: int, launch, connect,
-                 feed_open, base_from_laser=None, record=None, clock=time.monotonic_ns, still_s: float = 1.0) -> None:
+    def __init__(self, *, inputs: SlamInputs, media, steps, start_ns: int, launch, connect, feed_open,
+                 rear_offset_m: float | None = None, lidar_mount=None, base_from_laser=None, record=None,
+                 clock=time.monotonic_ns, still_s: float = 1.0) -> None:
+        """``rear_offset_m`` None: the loaded site's (``media.rear_offset_m``, the loader child's chassis read -- never
+        on the console's start path), taken at the launch; ``lidar_mount`` (``lidar.yaml``'s, rear-axle frame) gives
+        the hello's ``base_from_laser`` with it there unless one is given."""
         self.inputs, self.media, self.steps = inputs, media, steps
-        self.rear_offset_m, self.start_ns = float(rear_offset_m), int(start_ns)
+        self.rear_offset_m = None if rear_offset_m is None else float(rear_offset_m)
+        self.lidar_mount, self.start_ns = lidar_mount, int(start_ns)
         self._launch, self._connect, self._feed_open = launch, connect, feed_open
         self.base_from_laser, self.record, self.clock = base_from_laser, record, clock
         self.status: dict = {"state": "starting", "why": None}
@@ -379,6 +384,15 @@ class LiveSlam:
             site = getattr(self.media, "site", None)
             if site is None:
                 return  # (c)'s map not loaded yet
+            if self.rear_offset_m is None:
+                offset = float(self.media.rear_offset_m)
+                if not math.isfinite(offset):
+                    raise ValueError(f"the site's rear offset {offset!r} is not finite")
+                self.rear_offset_m = offset
+            if self.base_from_laser is None and self.lidar_mount is not None:
+                from forklift_core.localization.slam_real_scan import base_from_laser
+
+                self.base_from_laser = base_from_laser(self.lidar_mount, self.rear_offset_m)
             self._child = self._launch(site)
             self._set("starting")
         if self._sock is None:

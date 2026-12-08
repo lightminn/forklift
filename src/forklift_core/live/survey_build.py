@@ -83,6 +83,17 @@ class Track:
         return self.ref_ns + int(round(t_s * 1e9))
 
 
+def odom_params(vehicle):
+    """The odometry's ``EncoderSpeedParams`` from the vehicle settings (``RealVehicleConfig``) -- the survey build's
+    and the teleop console's live SLAM path's one rule (the build ignores the speed bounds)."""
+    from forklift_core.live.real_teleop import EncoderSpeedParams
+
+    return EncoderSpeedParams(radius_m=tuple(vehicle.wheel_radius_m), counts_per_rev=tuple(vehicle.counts_per_wheel_rev),
+                              track_m=vehicle.track_m,
+                              kappa_max=max(abs(k) for k in vehicle.steering.curvature_range),
+                              axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)
+
+
 class OdomSteps:
     """The survey's odometry one STATE at a time -- ``read_track``'s per-STATE step, shared with the teleop console's
     live SLAM path (f-2, plan 2026-12-07-teleop-console-site-map) so the two never differ.
@@ -498,4 +509,4 @@ END_PROBLEMS = ("end_unmeasured", "end_break", "end_not_still", "end_no_scan")  
 
 __all__ = ["END_PROBLEMS", "OdomSteps", "MARK_SEARCH_S", "START_STILL_S", "STARTUP_SCANS", "STILL_MIN_S", "STILL_POS_M",
            "STILL_YAW_RAD", "Candidate", "RecordPlan", "Send", "Still", "SurveyInputs", "Track", "end_still",
-           "mark_still", "read_track", "start_still", "still_runs"]
+           "mark_still", "odom_params", "read_track", "start_still", "still_runs"]
