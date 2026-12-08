@@ -98,7 +98,7 @@ steering_control:
   # latches STEER_OUT_OF_RANGE beyond: 2 KTH7801 counts (12 bit, 1.534 mrad each; HIL full transport 2026-12-05
   # latched on one count past the limit). Covers quantisation only; overshoot, zero error and noise come from S4.
   steering_rate_rad_s: 1.0
-  creep_threshold_rad: 0.05
+  creep_threshold_rad: 0.3
   presteer_threshold_rad: 0.02
   straight_threshold_rad: 0.01
   command_margin_rad: 0.0031
