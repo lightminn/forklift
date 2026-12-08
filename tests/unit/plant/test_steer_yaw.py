@@ -141,7 +141,7 @@ def test_a_still_window_running_past_the_imu_record_is_cut_to_it():
 
 
 def test_the_gyro_is_integrated_over_the_wheel_distances_own_ends():
-    """Codex yaw r2 P2-5: a gyro whose samples start and end ~95 ms inside a run (allowed by the coverage rule) still
+    """Codex yaw r2 P2-5: a gyro whose samples start and end ~90 ms inside a run (allowed by the coverage rule) still
     gives that run's yaw over the whole run."""
     st, imu = session()
     v = sy.left_speed(st, MPC)
@@ -150,8 +150,9 @@ def test_the_gyro_is_integrated_over_the_wheel_distances_own_ends():
     keep = np.ones(len(imu.gyro_t_ns), bool)
     for i, j in segs:
         t0, t1 = int(st.t_ns[i]), int(st.t_ns[j - 1])
-        keep &= ~(((imu.gyro_t_ns >= t0 - int(0.005e9)) & (imu.gyro_t_ns < t0 + int(0.095e9)))
-                  | ((imu.gyro_t_ns > t1 - int(0.095e9)) & (imu.gyro_t_ns <= t1 + int(0.005e9))))
+        # the samples inside each end dropped for 90 ms: the step across each end stays under 0.1 s (allowed)
+        keep &= ~(((imu.gyro_t_ns > t0) & (imu.gyro_t_ns < t0 + int(0.090e9)))
+                  | ((imu.gyro_t_ns > t1 - int(0.090e9)) & (imu.gyro_t_ns < t1)))
     cut = sy.ImuSeries(imu.gyro_t_ns[keep], imu.gyro[keep], imu.accel_t_ns, imu.accel)
     full, _ = sy.segment_rows(st, imu, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
     rows, skipped = sy.segment_rows(st, cut, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
