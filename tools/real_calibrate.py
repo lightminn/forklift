@@ -93,6 +93,7 @@ class Outcome(NamedTuple):
     status: str                  # config_patch's: written | written_durability_unknown
     invalidated: list
     report_error: str | None = None  # the write landed but what it voids could not be worked out
+    warnings: tuple = ()             # (code, detail) the result was written with (wheel-radius, lead 2026-12-08)
 
 
 class CheckOutcome(NamedTuple):
@@ -504,7 +505,9 @@ def run_wheel_radius(paths: Paths, *, trials, vehicle_at_record: Path) -> Outcom
             return _on_temp(paths.vehicle, data, load_real_vehicle).calibration_id
         return {"old_calibration_id": cid(pt.before), "new_calibration_id": cid(pt.after)}
 
-    return _outcome(paths, "vehicle", sha12, rec, patch, ids)
+    out = _outcome(paths, "vehicle", sha12, rec, patch, ids)
+    faults = (("faults_recorded", ", ".join(res.faults_seen)),) if res.faults_seen else ()
+    return out._replace(warnings=tuple(res.warnings) + faults)
 
 
 # --- check ----------------------------------------------------------------------------------------------------------
@@ -639,6 +642,8 @@ def _scans_from(path: Path, count: int = 3) -> list:
 
 def _print_outcome(out: Outcome) -> int:
     print(f"record {out.record} (sha12 {out.sha12}); config {out.status}")
+    for code, detail in out.warnings:
+        print(f"  warning: {code}: {detail} (written; see the record)")
     for line in out.invalidated:
         print(f"  voids: {line}")
     if out.status != "written":
