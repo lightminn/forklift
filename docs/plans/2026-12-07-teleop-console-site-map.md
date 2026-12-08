@@ -134,12 +134,21 @@ Conditions from the lead, for both:
 
 The design above stands. f-2 adds what it left open, read against main 670e348a:
 
-1. **The bridge in a child, unchanged.** The SLAM thread runs `tools/real_slam_bridge.py --bundle-root <root> --out
-   <record folder>/slam_bridge --timeout-s 60` as a child process (its own interpreter does `prepare_run`, the
-   parameters and the docker start; BLAS 1 there already). Its first stdout line is read in the thread (a bounded
-   wait); `ok: false` is `off("launch:<reason>")`. Its `map_id` / `registration_id` must equal (c)'s site object, else
-   `off("site_mismatch")` and the child is closed. One addition to the tool: `--plan-check off` passes
-   `check_plan_refuses=False` (#829) -- a site registered with `check_plan_failed` still localizes; the default stays on.
+1. **The bridge in a child.** The SLAM thread runs `tools/real_slam_bridge.py --bundle-root <root> --out <record
+   folder>/slam_bridge --timeout-s 60 --plan-check off --expect-map-id <c's map_id> --expect-registration-id <c's
+   registration_id>` as a child process (its own interpreter does `prepare_run`, the parameters and the docker start;
+   BLAS 1 there already). The child's stdout is read without blocking (`select`) in the thread's own loop, which keeps
+   draining the cycle's queue and building the odometry the whole time (plan review r1 P2-1: a 60 s start would
+   otherwise fill the 512-item queue in about 10 s). `ok: false` is `off("launch:<reason>")`. A session without a
+   record folder (the launcher's free-space floor) is `off("no_record")`: the child's `--out` lives in it.
+   - **The site (a decision change, plan review r1 P2-3).** The child resolves the current site again
+     (`prepare_run` on the pointer); (c).1 / (f).2 said one verified site per session. The two expected ids make the
+     child refuse **before** the docker start when the pointer has moved since (c) loaded (`site_changed`, exit 2),
+     so no other site's container comes up; the console then says `off("site_changed")` and keeps (c)'s map. A
+     re-registration during a teleop session is the only way there, and it now ends SLAM for that session instead
+     of handing the child (c)'s frozen inputs (which `prepare_run` does not take apart from the pointer).
+   - `--plan-check off` passes `check_plan_refuses=False` (#829): a site registered with `check_plan_failed` still
+     localizes for the display. The tool's default stays on, and `real_autonomy` never passes it.
 2. **Scans.** In a session that is not a survey, `--sdk-socket` (default: `scan_service.py --print-scan-dir` +
    `scan_sdk.sock`, as the survey's) is bound by the SLAM thread with `scan_feed.bind_socket`; `ScanFeed.poll` ->
    `slam_real_scan.from_feed(scan, lidar)` -> `slam.generation` / `slam.offer`. A bind failure is
@@ -157,28 +166,51 @@ The design above stands. f-2 adds what it left open, read against main 670e348a:
    STATE's.
 5. **The start check.** `RealSlamSource(mode="operating")` is made only when the bridge is up, (c)'s start placement is
    valid (`view.source == "start_odometry"`) and the truck has been still for 1 s on its own odometry
-   (`SEED_STILL_M` / `SEED_STILL_RAD`). Its `start_pose` (map <- base_link) is (c)'s placement of the newest permit
-   pose: `base_from_rear(compose(place, permit_rear), offset)`. Until then `state.slam_pose = {"state": "starting" |
-   "localizing"}`, and the page asks to keep the truck still while it is `localizing`. A move past those limits on its
-   own odometry before `ready` is `off("moved_during_start")`; `not_localized` is `off("start_not_localized")`. No
-   retry in this step (a seed from the console stays out of scope); the operator restarts the console to try again.
+   (`SEED_STILL_M` / `SEED_STILL_RAD`, every entry continuous, the newest STATE at most 0.2 s old). Its `start_pose`
+   (map <- base_link) is (c)'s placement of the newest permit pose: `base_from_rear(compose(place, permit_rear),
+   offset)`. Until then `state.slam_pose = {"state": "starting" | "localizing"}`, and the page asks to keep the truck
+   still while it is `localizing`.
+   - **f-2 judges the start itself (plan review r1 P2-2).** `RealSlamSource` checks motion, boot and `odom_gen` for a
+     seed only; a hello's `ready` is taken without them. So the thread fixes, with the hello, the snapshot STATE's
+     boot, its own odometry generation and pose, and from then on latches any STATE that is not continuous, has
+     another boot, or lies past the limits from the snapshot -- a move that comes back to the start is still a move.
+     The latch is read before the `ready` is adopted: set, it is `off("moved_during_start")`; `not_localized` is
+     `off("start_not_localized")`. No retry in this step (a seed from the console stays out of scope); the operator
+     restarts the console to try again.
 6. **The view.** For each processed reply handed over, the thread publishes `(place, received_ns)` whole, `place =
    map_from_odom_slam o slam_rear_k o inverse(permit_rear_k)` for the newest STATE `k` it has both poses for: the two
    odometries integrate the same STATEs, so this carries the SLAM correction into the permit's frame and the page path
    of (c) is used as it is (pose, scan, `view.gen`). The worker takes it while fresh (<= 1 s): `("map", "slam")`;
-   the place is replaced whole and `view.gen` rises only when the source changes. Stale, ended or never localized:
+   the place is replaced whole and `view.gen` rises only when the source changes; a new place re-places the last
+   scan (as a source change does), so no scan stays drawn under the previous correction (r1 P3). Stale, ended or
+   never localized:
    one warning and (c)'s rule (start placement if valid, else odometry).
 7. **Breaks end it** (f.3): a marker, a `seq` gap or a permit `restarts` change ends SLAM adoption for the session
    (`off("input_break")`); the permit frame changed, so the place cannot carry over.
-8. **Close.** `stop_media` (after the DISARM) sets the thread's stop: the socket closes (the bridge ends on its one
-   client's close), then the child gets SIGTERM and up to 45 s to close the container; its close line goes to the
-   record. A child still alive then is killed and the record says `slam_close: timeout`.
-9. **What the session sends.** `state.slam_pose` keeps `{state, why}`; the record gets a row at each state change, the
+8. **Close.** `stop_media` (after the DISARM) sets the thread's stop: the bridge socket and the SDK socket close in a
+   `finally` (the bridge ends on its one client's close), then the child gets SIGTERM and up to 45 s to close the
+   container; its close line (`container_left`) goes to the record before the footer. A child still alive then is
+   killed and the record says `slam_close: timeout`.
+   - **The service (plan review r1 P2-4).** `forklift-teleop-console.service` sends SIGTERM to the whole cgroup
+     (`KillMode=control-group`) and gives 15 s: the child would close at the same moment as the DISARM, and be
+     killed before its container is removed. The unit gets `KillMode=mixed` (SIGTERM to the console alone, which
+     disarms first and then closes the child; SIGKILL to what is left only at the timeout) and `TimeoutStopSec=60`.
+     The unit is installed by hand (`deploy/jetson/README.md`), so the change takes effect only after that
+     reinstall; the note goes with it.
+9. **The 20 ms cycle (plan review r1 P2-5).** The cycle's share is one append per STATE; the thread (SDK
+   receive, `from_feed`, odometry, the source) runs at `nice 10` on its own native thread id
+   (`os.setpriority(PRIO_PROCESS, threading.get_native_id(), 10)`), and the docker start is in the child. The
+   integration test runs the armed truck with SLAM on (fake launcher and fake bridge) and off on the same inputs and
+   holds the cycle's own share under 5 ms as (c) did. On the Jetson, the live check records `cycle_gap` p99, maximum
+   and the count of 1 s windows with three gaps over 40 ms (`loop_slow`'s rule) separately for the child's start and
+   for steady SLAM, against SLAM off on the same drive (the teleop scan-worker plan's Jetson criterion).
+10. **What the session sends.** `state.slam_pose` keeps `{state, why}`; the record gets a row at each state change, the
    child's ready and close lines, and the reply count at the end. Nothing here can stop the truck or the console.
 
 Files: `tools/teleop_slam.py`, `tools/teleop_bridge.py` (queue appends in `_on_state`, `--sdk-socket`, the thread's
 start after the server, `stop_media`), `tools/teleop_media.py` (the `slam` source), `tools/real_slam_bridge.py`
-(`--plan-check`), `src/forklift_core/live/survey_build.py` (the step class), `console/web/js/sitemap.js` (new codes'
+(`--plan-check`, `--expect-*`), `deploy/jetson/forklift-teleop-console.service` (`KillMode`, `TimeoutStopSec`),
+`tests/integration/fake_slam_bridge.py` (a hello's end state chosen by the test), `src/forklift_core/live/survey_build.py` (the step class), `console/web/js/sitemap.js` (new codes'
 words). Tests: `tests/unit/tools/test_teleop_slam.py` on the integration `FakeBridge` and a stand-in launcher,
 `tests/unit/tools/test_teleop_console_media.py` (the `slam` source), `tests/unit/tools/test_real_survey_build.py` (the step
 class keeps its output), `tests/unit/live/test_real_slam_launch.py` (the tool's `--plan-check off`), `console/web/test`.
@@ -226,6 +258,12 @@ Criterion: P1/P2 only for truck behaviour, test verdicts or a user/lead decision
 | r3 P2-1 | The cell cap came after the bundle was read and the array expanded. | File sizes and the npz array header checked before any read or allocation (c.1). |
 | r3 P2-2 | A break during the map's loading could be taken as the placement's baseline. | `anchor_restarts` fixed with the anchor; placement refused unless equal (c.3). |
 | r3 P3 | Integration row still named the store. | Now the state declaration and the HTTP route. |
+| f-2 plan r1 P2-1 | The thread waiting for the child's ready line lets the 512-item queue overflow. | The child read without blocking; the queue drained and the odometry built throughout; a test with more than 512 STATEs before ready (f-2 1). |
+| f-2 r1 P2-2 | A hello's `ready` is adopted without the seed's motion / boot / generation checks. | f-2 fixes the snapshot and latches every later STATE; the latch is read before `ready` (f-2 5). |
+| f-2 r1 P2-3 | The child resolves the site again; (c)/(f) said one site per session. | Stated as a decision change; the expected ids refuse before the docker start (f-2 1). |
+| f-2 r1 P2-4 | The service's cgroup SIGTERM and 15 s cut the child's close. | `KillMode=mixed`, `TimeoutStopSec=60` (f-2 8). |
+| f-2 r1 P2-5 | No check of the 20 ms cycle with SLAM on. | Thread at nice 10; the integration share test on/off; the Jetson `cycle_gap` record (f-2 9). |
+| f-2 r1 P3 | Re-place the scan on a new correction; close the SDK socket; a session without a record. | f-2 6, 8, 1. |
 
 Plan reviews ended at round 3 (the 1–3 target).
 
