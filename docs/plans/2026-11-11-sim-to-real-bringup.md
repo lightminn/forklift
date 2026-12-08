@@ -192,6 +192,7 @@ K2(확정): **센서는 ROS 컨테이너 안의 어댑터가 Unix 소켓으로 �
 - **빠른 경로는 LL·레지스터다.** LPTIM 카운터 두 번 읽기, SPI 는 인터럽트 거래와 태그, ADC 는 주입 변환, 링크는 송신 링 버퍼로 한다. DMA 는 쓰지 않는다.
 - **빌드**: CMake + Arm GNU Toolchain **13.3.rel1** 공식 tarball(버전을 CMake 가 검사)로 한다. 코어는 그대로 링크한다(호스트 시험과 같은 소스).
 - **플래시는 USB-C ROM DFU 만 쓴다**(사용자 결정 2026-11-12). BOOT0 + 하드웨어 리셋으로 들어가고, WeAct 를 메인보드에서 뺀 상태에서 한다. ST-LINK(SWD)는 쓰지 않는다. 보유 NUCLEO 의 ST-LINK 를 개조해 쓰는 경로는 보드 설계 8.1 의 보류된 선택지로 남긴다.
+  > 2026-12-08 사용자 결정으로 바뀜: 조립 상태 그대로 Jetson 에서 `dfu-util` 로 굽는다(보드 설계 문서 8절, PB10·PA6 핀 충돌은 남은 위험).
 - 명령(적기만):
   ```bash
   cmake -S firmware -B build/mcu -DFW_BOARD=weact_h743 -DARM_GNU_TOOLCHAIN_DIR=<설치 경로> \
