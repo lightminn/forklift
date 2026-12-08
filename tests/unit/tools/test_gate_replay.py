@@ -410,13 +410,14 @@ def test_the_tape_face_is_ahead_of_the_fork_tips_from_where_the_truck_stood():
     assert face == pytest.approx((2.0 - 0.1, 1.0 + 0.5 + 1.0, math.pi / 2 + math.radians(10.0)))
 
 
-def _tape_for(run, axle, face=None):
-    """A tape line that puts the truth on the B baseline's face (or ``face``), from where B observed."""
+def _tape_for(run, axle, face=None, name=None):
+    """A tape line that puts the truth on the B baseline's face (or ``face``), from where the run started (the odom
+    origin)."""
     b = run["b"]
     face = b.candidates[0].face_odom if face is None else face
-    tip = rw.compose(b.frozen.odom_rear, (axle, 0.0, 0.0))
+    tip = rw.compose(gr.START_REAR_ODOM, (axle, 0.0, 0.0))
     ahead, left, yaw = rw.compose(rw.inverse(tip), tuple(face))
-    return f"{run['dir'].name} 앞 {ahead * 100!r} 좌 {left * 100!r} 각 {math.degrees(yaw)!r} toy\n"
+    return f"{name or run['dir'].name} 앞 {ahead * 100!r} 좌 {left * 100!r} 각 {math.degrees(yaw)!r} toy\n"
 
 
 def test_the_truth_arm_measures_each_variant_against_the_tape(run, monkeypatch):
@@ -426,11 +427,12 @@ def test_the_truth_arm_measures_each_variant_against_the_tape(run, monkeypatch):
     real_variant = gr.variant
     monkeypatch.setattr(gr, "variant", lambda n: _nudge if n == "nudge" else real_variant(n))
     out = gr.replay_run(run["dir"], ["base", "nudge"], short=False, tape=tape, axle_to_fork_tip_m=axle)
-    assert out["truth"]["start_rear_odom"] == list(run["b"].frozen.odom_rear) and out["truth"]["line"] == 1
+    assert out["truth"]["start_rear_odom"] == [0.0, 0.0, 0.0] and out["truth"]["line"] == 1
     b = [o for o in out["observations"] if o["stage"] == "B"][0]
     (w,) = b["windows"]
     base, nudge = w["variants"]["base"]["truth"], w["variants"]["nudge"]["truth"]
     assert max(base["error"]) < 1e-9 and base["fit_why"] is None and base["margin_m"] > 0
+    assert base["stand"] == "square"
     assert nudge["error"][0] == pytest.approx(0.001, abs=2e-4) and nudge["error"][1] < 2e-4
     s = gr.truth_summary([out], ["base", "nudge"])
     assert s["base"]["rows"] == 2 and s["base"]["max"][0] >= 0 and set(s) == {"base", "nudge"}
@@ -461,3 +463,34 @@ def test_the_report_carries_the_tape_and_its_warnings(run, tmp_path):
     rep = json.loads(out.read_text())
     assert rep["truth_tape"]["runs"] == [run["dir"].name] and len(rep["truth_tape"]["warnings"]) == 1
     assert rep["truth"]["base"]["rows"] == 2
+
+
+def test_a_bom_does_not_hide_the_first_line():
+    got, warn = gr.parse_truth_tape("\ufeffrun_143005 앞 182 좌 +3 각 -2 toy\n")
+    assert list(got) == ["run_143005"] and warn == []
+
+
+def test_a_reboot_in_the_run_leaves_the_truth_out(run, tmp_path):
+    rows = _rows(run) + [{"t": "state", "boot": 1}, {"t": "state", "boot": 2}]
+    folder = _rewrite(run, tmp_path, rows=rows)
+    tape, _ = gr.parse_truth_tape(_tape_for(run, 0.5, name=folder.name))
+    out = gr.replay_run(folder, ["base"], short=False, tape=tape, axle_to_fork_tip_m=0.5)
+    assert out["truth"]["why"] == "odom_reboot" and out["excluded"] == {}
+
+
+def test_a_recorded_c_stand_is_put_on_the_variant_face(run, tmp_path):
+    """C registered as serial 12; its mission's transition stood 0.30 m left of the registered face: on the tape's
+    (= the C baseline's) face that stand does not fit, where the square stand would."""
+    axle = 0.5
+    c_face = run["c"].candidates[0].face_odom
+    stand = {"along_m": -axle, "offset_m": 0.30, "yaw_rad": 0.0}
+    rows = _rows(run) + [{"t": "c_mission", "mission_id": "m1", "register_serial": 12},
+                         {"t": "record", "results": [{"mission_id": "m1", "c_mission": {"transition": {"fit": stand}}}]}]
+    assert gr.recorded_stands(rows) == {12: (-axle, 0.30, 0.0)}
+    folder = _rewrite(run, tmp_path, rows=rows)
+    tape, _ = gr.parse_truth_tape(_tape_for(run, axle, c_face, name=folder.name))
+    out = gr.replay_run(folder, ["base"], short=False, tape=tape, axle_to_fork_tip_m=axle)
+    c = [o for o in out["observations"] if o["stage"] == "C"][0]
+    tr = c["windows"][0]["variants"]["base"]["truth"]
+    assert max(tr["error"]) < 1e-9 and tr["stand"] == "recorded" and tr["fit_why"] == "lateral"
+    assert tr["offset_at_face_m"] == pytest.approx(0.30, abs=1e-9)

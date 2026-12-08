@@ -423,6 +423,7 @@ def face_delta(a: list, b: list):
 
 
 # --- the truth arm (plan 5.5; the field's truth line, docs/plans/2026-12-08-real-hwday-operating-lines.md #849) ----
+START_REAR_ODOM = (0.0, 0.0, 0.0)  # the operating odometry's start (RealOdometry(initial_pose=(0, 0, 0)))
 TRUTH_KEYS = ("앞", "좌", "각")  # ahead cm, left cm (+ left of the truck's centre line), yaw deg (+ CCW from above)
 _NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)$")
 
@@ -445,7 +446,7 @@ def parse_truth_tape(text: str) -> tuple:
     comment; a run's second line is skipped (the field does not measure twice)."""
     out: dict = {}
     warnings: list = []
-    for no, raw in enumerate(text.splitlines(), start=1):
+    for no, raw in enumerate(text.lstrip("\ufeff").splitlines(), start=1):  # a BOM is not the first run's name
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
@@ -495,18 +496,47 @@ def truth_face_odom(truth: TapeTruth, start_rear_odom, axle_to_fork_tip_m: float
     return tuple(float(v) for v in rw.compose(tip, (truth.ahead_m, truth.left_m, truth.yaw_rad)))
 
 
-def truth_context(face_odom, spec, axle_to_fork_tip_m: float) -> dict:
+def truth_context(face_odom, spec, axle_to_fork_tip_m: float, stand=None) -> dict:
     from forklift_core.live.real_recognition_feed import nominal_fork_fit
 
     fit, _ = nominal_fork_fit(spec)  # the fit the operating C judges with while no fork trial is taken
-    return {"face": tuple(face_odom), "fit": fit, "axle_to_fork_tip_m": float(axle_to_fork_tip_m)}
+    return {"face": tuple(face_odom), "fit": fit, "axle_to_fork_tip_m": float(axle_to_fork_tip_m),
+            "stand": None if stand is None else tuple(stand)}
+
+
+def recorded_stands(rows: list) -> dict:
+    """{register_serial: (along, lateral, yaw)}: a C mission's transition stand relative to its registered face
+    (``state["c_mission"]["transition"]["fit"]``, carried on the mission's result), by the ``c_mission`` row's
+    mission ID and serial. The first per serial."""
+    serial_of = {r.get("mission_id"): r.get("register_serial") for r in rows if r.get("t") == "c_mission"}
+    out: dict = {}
+
+    def walk(o):
+        if isinstance(o, dict):
+            cm = o.get("c_mission")
+            if isinstance(cm, dict) and "mission_id" in o:
+                fit = (cm.get("transition") or {}).get("fit")
+                serial = serial_of.get(o["mission_id"])
+                if isinstance(fit, dict) and serial is not None \
+                        and all(isinstance(fit.get(k), (int, float)) for k in ("along_m", "offset_m", "yaw_rad")):
+                    out.setdefault(serial, tuple(float(fit[k]) for k in ("along_m", "offset_m", "yaw_rad")))
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    for r in rows:
+        walk(r)
+    return out
 
 
 def truth_row(faces: list, truth: dict) -> dict:
     """The face nearest the tape's (|d along|, |d lateral| in the tape face's axes, |d yaw|), and the truth arm: the
-    truck stood square on that face, fork tips at its plane, judged by ``c_region.fit_check`` against the tape's
-    face with no recognition or envelope term (the recognition's own error is what this asks about). The stand is
-    the ideal one on the face, not the recorded tracker's (not replayed)."""
+    truck stood on that face as it stood on the baseline's (``truth["stand"]``: the recorded C transition's rear
+    relative to its registered face, ``c_region.relative_pose``; without one, square on the face with the fork tips
+    at its plane), judged by ``c_region.fit_check`` against the tape's face with no recognition or envelope term
+    (plan 5.5)."""
     from forklift_core.live import c_region as cr
     from forklift_core.live import recognition_worker as rw
 
@@ -519,14 +549,16 @@ def truth_row(faces: list, truth: dict) -> dict:
     if best is None:
         return {"face": None}
     k, d = best
-    rear = rw.compose(tuple(faces[k]), (-truth["axle_to_fork_tip_m"], 0.0, 0.0))
+    stand = truth.get("stand") or (-truth["axle_to_fork_tip_m"], 0.0, 0.0)
+    rear = rw.compose(tuple(faces[k]), tuple(stand))
     fit = truth["fit"]
     chk = cr.fit_check(fit, rear=rear, face=t, recog=(0.0, 0.0, 0.0))
     margin = None
     if fit is not None and fit.m_eff_m is not None and "offset_at_face_m" in chk:
         margin = float(fit.m_eff_m - (abs(chk["offset_at_face_m"]) + math.tan(abs(chk["yaw_rad"])) * fit.depth_line_m))
-    return {"face": k, "error": d, "fit_why": chk["why"], "offset_at_face_m": chk.get("offset_at_face_m"),
-            "yaw_rad": float(chk["yaw_rad"]), "margin_m": margin}
+    return {"face": k, "error": d, "stand": "recorded" if truth.get("stand") else "square",
+            "fit_why": chk["why"], "offset_at_face_m": chk.get("offset_at_face_m"), "yaw_rad": float(chk["yaw_rad"]),
+            "margin_m": margin}
 
 
 def truth_summary(sources: list, names: list) -> dict:
@@ -575,7 +607,7 @@ def replay_run(run_dir: Path, names: list, short: bool, tape: dict | None = None
     out = {"run": str(run_dir), "observations": [], "excluded": Counter()}
     cache: dict = {}
     # first pass: every observation's fitting rows, so a row two observations fit links neither (plan 5.1)
-    fit_of, claims, first_b = {}, Counter(), None
+    fit_of, claims = {}, Counter()
     for path in sorted(folder.glob("obs_*.pkl")):
         try:  # only records the second pass reads take part (Codex PR-1 round 3)
             payload = rec.load(path)
@@ -587,20 +619,22 @@ def replay_run(run_dir: Path, names: list, short: bool, tape: dict | None = None
             continue
         fit_of[path.name] = facts["fits"]
         claims.update(facts["fits"])
-        if payload["frozen"].stage == "B" and (first_b is None or payload.get("seq", 0) < first_b[0]):
-            first_b = (payload.get("seq", 0), tuple(float(v) for v in payload["frozen"].odom_rear), path.name)
     tape_truth = None if tape is None else tape.get(run_dir.name)
     if tape is not None:
+        boots = sorted({r.get("boot") for r in rows if r.get("t") == "state" and r.get("boot") is not None})
         if tape_truth is None:
             out["truth"] = {"why": "no_tape_line"}
-        elif first_b is None:
-            out["truth"] = {"why": "no_b_observation", "line": tape_truth.line}
+        elif len(boots) > 1:  # a reboot breaks the odometry: the motion across it is not in the odom pose
+            out["truth"] = {"why": "odom_reboot", "line": tape_truth.line, "boots": boots}
         else:
-            # the tape was taken with the truck parked where it starts; the run's first B observes from there
-            face = truth_face_odom(tape_truth, first_b[1], axle_to_fork_tip_m)
-            out["truth"] = {"line": tape_truth.line, "label": tape_truth.label, "start_rear_odom": list(first_b[1]),
-                            "start_from": first_b[2], "axle_to_fork_tip_m": axle_to_fork_tip_m,
-                            "face_odom": list(face)}
+            # the tape was taken with the truck parked where the run starts, and the run's odometry starts there at
+            # the origin (RealOdometry, never reset): the truth stands in odom while the odometry is continuous
+            face = truth_face_odom(tape_truth, START_REAR_ODOM, axle_to_fork_tip_m)
+            out["truth"] = {"line": tape_truth.line, "label": tape_truth.label, "start_rear_odom": list(START_REAR_ODOM),
+                            "axle_to_fork_tip_m": axle_to_fork_tip_m, "face_odom": list(face),
+                            "assumes": "odometry continuous from the run start (a gap without a reboot is not in "
+                                       "the record)"}
+    stands = recorded_stands(rows) if out.get("truth", {}).get("face_odom") is not None else {}
     for path in sorted(folder.glob("obs_*.pkl")):
         try:
             payload = rec.load(path)
@@ -643,7 +677,9 @@ def replay_run(run_dir: Path, names: list, short: bool, tape: dict | None = None
             corrections[k] = None  # no diagnostic under a correction the recorded verdict refutes
         truth = None
         if (out.get("truth") or {}).get("face_odom") is not None:
-            truth = truth_context(out["truth"]["face_odom"], fz.spec, axle_to_fork_tip_m)
+            serials = [r["register_serial"] for r in facts["registered"]] if fz.stage == "C" else []
+            stand = next((stands[k] for k in serials if k in stands), None)
+            truth = truth_context(out["truth"]["face_odom"], fz.spec, axle_to_fork_tip_m, stand)
         entry["windows"] = replay_obs(fz, reads, names, short, corrections, truth)
         out["observations"].append(entry)
     out["excluded"] = dict(out["excluded"])
@@ -799,7 +835,7 @@ def main(argv=None) -> int:
     tape, tape_info = None, None
     if a.truth_tape is not None:
         try:
-            tape, warns = parse_truth_tape(a.truth_tape.read_text(encoding="utf-8"))
+            tape, warns = parse_truth_tape(a.truth_tape.read_text(encoding="utf-8-sig"))
         except (OSError, UnicodeDecodeError) as exc:  # a tape it cannot read: the replay goes on without truth
             tape, warns = None, [f"not read: {type(exc).__name__}: {exc}"]
         tape_info = {"path": str(a.truth_tape), "runs": sorted(tape or {}), "warnings": warns}
