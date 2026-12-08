@@ -423,6 +423,7 @@ class RealLoop:
         # refusal bundle 2 (plan 2.2): the assembly's warnings ({precondition, file, key, line, applied}), shown on the
         # preconditions panel as ``warned`` and warned once at the run's start
         self.precondition_warnings: list = []
+        self.raised_lift = None  # 17-a: the run's frozen real_lift_plan.RealLift (None or no plan: a floor job)
         self.operator_load: dict | None = None
         self._insert_moving = False
         self._zero_judged = False
@@ -559,6 +560,11 @@ class RealLoop:
         self._written_all: list = []
         self._in_transmit = False
         self._motion_mcu_until: int | None = None  # the latest MCU time a movable frame may act to (its boot's clock)
+        # 17-a (Codex plan r2 P1-1): the latest MCU time a frame moving the wheels may act to -- the stand-and-lift's
+        # wheel stand counts STATEs after it (a lift step is no wheel motion); and where the stand restarts
+        self._wheel_mcu_until: int | None = None
+        self._raise_from_us: int | None = None
+        self._raise_reset = True
         self._watch_trip: str | None = None  # the safety watch's trip on a STATE of this tick
         self._binding: dict = {}  # seq -> (lease id, arbiter control generation) a loop frame was decided under
         # 6a (design 2): the clock value the last judgement compared (passed to the write), each position-holding
@@ -1517,6 +1523,10 @@ class RealLoop:
         now -- none written, or one bound to another boot, origin, epoch, calibration or LiDAR file, or its terms
         unmeasured (``InsideFreeGate.start_issues``, Codex PR-c2 impl round 2 P2) -- goes on with the existing obstacle
         handling over the body: one ``layer_inside_free_unconfirmed`` warning naming those states and why."""
+        lift_ = self.raised_lift
+        for w in ([] if lift_ is None else lift_.warnings):
+            # 17-a (plan 1.3): a raised pick goes on with what is not proven named
+            self.warn(t, w["kind"], {k: v for k, v in w.items() if k != "kind"}, key=("lift", "plan"))
         for w in self.precondition_warnings:
             # refusal bundle 2 (plan 2.2): the assembly's nominal-value warnings, ahead of the transport-mode check
             self.warn(t, "precondition_unmeasured", {"precondition": w["precondition"], "file": w["file"],
@@ -2757,6 +2767,8 @@ class RealLoop:
             self._rebooted = True
             self.odom_gen += 1
             self._motion_mcu_until = None  # another clock; a rebooted MCU acts on no earlier frame
+            self._wheel_mcu_until = None
+            self._raise_reset = True
         self._last_seen = (state.boot_id, state.mcu_time_us)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
@@ -3382,6 +3394,53 @@ class RealLoop:
                               wheel_rates_rad_s=(st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
                               skip=self._tick_bypass & {"watch_current", "watch_wheel"})
         return res.trip
+
+    # --- 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real raised pick ------------------------
+    def raise_stand(self, t: float) -> bool:
+        """The stand-and-lift's wheel stand: STATEs after every wheel-moving frame's MCU deadline and after this stand
+        began (a skipped tick starts it again), contiguous over the still window with the wheel counts still, the speed
+        reading valid and the odometry continuous. The lift's own motion does not close it."""
+        newest = self.samples[-1].state.mcu_time_us if self.samples else None
+        if self._raise_reset:
+            self._raise_from_us, self._raise_reset = newest, False
+        if newest is None or not self.speed.valid or not self.odom_continuous:
+            self._raise_reset = True
+            return False
+        floor = max(v for v in (self._wheel_mcu_until, self._raise_from_us, -1) if v is not None)
+        after = [x for x in self.samples if x.state.mcu_time_us > floor]
+        return bool(after) and counts_still(after, self.params)
+
+    def raise_tips(self) -> float:
+        """Both blade tips' distance outside the registered pallet's entry face (m; NaN without an estimate): this
+        tick's control pose (base = rear + offset forward), the plan's blades and the adopted pickup on the map."""
+        from forklift_core.live import real_lift_plan as rlp
+
+        lift, rear = self.raised_lift, self._rear_now
+        pick = self.core.pocket.get("planning_pickup") if isinstance(self.core.pocket, dict) else None
+        if lift is None or not lift.blades_xy or rear is None or pick is None:
+            return float("nan")
+        off = abs(float(self.core.options.rear_axle_offset_m))
+        yaw = float(rear[2])
+        base = (float(rear[0]) + off * math.cos(yaw), float(rear[1]) + off * math.sin(yaw))
+        return rlp.tips_outside_face_m(base, yaw, lift.blades_xy, (float(pick[0]), float(pick[1])), float(pick[2]),
+                                       float(self.core.geometry.pallet_depth_m))
+
+    def raise_insert_wait(self, t: float):
+        """The insert's run-time margin, judged where the stand-and-lift would enter it (Codex plan r2 P2-3)."""
+        if self.operating and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s:
+            return "run_time_short:insert"
+        return None
+
+    def _raised_insert_lift_refusal(self):
+        """A raised pick's first moving insert frame (and a resume's) waits unless a fresh reading is within the
+        core's reach of the pick height (Codex plan r2 P1-4)."""
+        plan = self.core._raised_plan()  # noqa: SLF001 -- the core's own plan accessor
+        if plan is None or plan.pick_m <= 0.0:
+            return None
+        v, _rx, _delay, fresh, _lo, _hi = self.lift_sample()
+        if not fresh or not math.isfinite(v) or abs(v - float(plan.pick_command_m)) > self.core.LIFT_REACH_M:
+            return "raised_insert_lift"
+        return None
 
     def _measured_lift(self):
         s = self.host.state
@@ -4247,6 +4306,9 @@ class RealLoop:
         why = rca.placement_refusal(pose, self.check_pallet_pose)
         if why == "case_a:placement_unset":
             return why
+        if self.core._raised_plan() is not None and "d5_pocket" not in self._tick_bypass:  # noqa: SLF001
+            # 17-a (Codex plan r1 P1-2): the real D5 check is floor-based (17-b); a raised pick runs under its bypass
+            return "d5_pocket:raised_floor_based"
         # refusal bundle 2 (plan 1.3 #6): a placement outside the tolerance is warned after the apply
         # (``_submit_warnings``) and never skips the D5 checks below
         if not self._d5_confirm_required():
@@ -5005,6 +5067,12 @@ class RealLoop:
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
+        if ms.phase != "raise_pick" or not stepped_:
+            self._raise_reset = True  # 17-a: a skipped tick (or another phase) starts the wheel stand again
+        elif permit.state in (ra.READY, ra.DRIVING) and not self._stale_read:
+            core.raise_pick_wait(t)  # 17-a (plan 1.5): stands (no tracker: wheels 0) and lifts on the wheel stand
+        else:
+            self._raise_reset = True
         if not stepped_:
             core.operator_watch(t)  # an open check whose precondition broke goes now, not when the step resumes
         elif core.lift_and_timers(t, TICK_S):
@@ -6068,6 +6136,8 @@ class RealLoop:
             # its MCU deadline is at most the echo (this STATE's MCU time) plus the host's validity cap
             until = int(s.mcu_time_us) + int(self.host.cfg.cap_ms) * 1000
             self._motion_mcu_until = until if self._motion_mcu_until is None else max(self._motion_mcu_until, until)
+            if float(speed) != 0.0:
+                self._wheel_mcu_until = until if self._wheel_mcu_until is None else max(self._wheel_mcu_until, until)
         for old in [k for k in self._binding if k not in {f.seq for f in self.book.frames} and k != seq]:
             self._binding.pop(old, None)
             self._steer_of.pop(old, None)
@@ -6297,6 +6367,11 @@ class RealLoop:
                 # U3b-1 (plan 2.2): a resume inside the insert -- the first moving frame after a zero one, judged until
                 # one is written whole (a zero DRIVE between does not end the wait) -- needs the margin left
                 return "run_time_short:resume", "wait"
+            if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
+                    and self.core.ms.phase == "insert" and not self._insert_moving):
+                why_l = self._raised_insert_lift_refusal()  # 17-a (Codex plan r2 P1-4): the height before it moves
+                if why_l is not None:
+                    return why_l, "wait"
             if booked is not None and booked.kind == "drive":
                 # a normal DRIVE (moving or a small lift step alike, round 6 P1-3): a wait reason that came up since the
                 # decision, or 30 ms spent (round 4 P1-4)

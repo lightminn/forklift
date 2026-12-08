@@ -129,7 +129,11 @@ class RealHooks:
                  pocket_frame=None, pocket_check=None, operator=None, tick=None, layer=None,
                  confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None, grid_ready=None,
                  c_insert_end=None,
-                 warn=None, grid_newest=None, lift_sample=None) -> None:
+                 warn=None, grid_newest=None, lift_sample=None, raise_stand=None, raise_insert_wait=None,
+                 raise_tips=None) -> None:
+        # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the loop's wheel stand, its insert run-time check
+        # and the tips' distance outside the registered pallet's face
+        self._raise_stand, self._raise_insert_wait, self._raise_tips = raise_stand, raise_insert_wait, raise_tips
         self._lift_sample = lift_sample  # () -> the loop's lift_sample() 6-tuple: refusal bundle 4 item 3
         self._warn = warn  # (t, kind, values, key) -> the real loop's warning row (PR-b 1)
         self._grid_ready = grid_ready  # ([newer_than_s]) -> the applied correction's planning grid is installed (PR-b 3)
@@ -253,6 +257,21 @@ class RealHooks:
             return v, None, None, v == v, v, v
         v, rx, delay, fresh, lo, hi = self._lift_sample()
         return float(v), rx, delay, bool(fresh), float(lo), float(hi)
+
+    def raise_stand(self, t):
+        if self._raise_stand is None:
+            raise RealRequireFailed("tick_source_missing:raise_stand")
+        return bool(self._raise_stand(t))
+
+    def raise_insert_wait(self, t):
+        return None if self._raise_insert_wait is None else self._raise_insert_wait(t)
+
+    def tips_outside_face_m(self):
+        return float("nan") if self._raise_tips is None else float(self._raise_tips())
+
+    def surface_evidence(self):
+        """17-a: the real support evidence is recorded by the core and never judged (17-b); nothing to add here."""
+        return None
 
     def slam_odom_base(self):
         return self._odom_base()

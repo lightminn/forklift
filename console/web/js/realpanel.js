@@ -269,7 +269,10 @@ export function palletConfirmTexts(status, registered = null) {
     "포켓 둘이 비어 있음",
     // 10b-1 (plan 5.3): the third line by the registration's stage (B, C; A as before)
     thirdLine(registered ? registered.stage : "A", registered ? registered.pallet : ""),
-    `승강 목표 ${num(load.lift_target_m)} m + 팔레트 높이까지 위 공간 비어 있음`,
+    // 17-a: a raised pick names its carry height (above lift_target_m) and the surface the pallet stands on
+    Number.isFinite(load.carry_m) && Number(load.pick_surface_m) > 0
+      ? `받침 ${num(load.pick_surface_m)} m 위 팔레트 · 운반 높이 ${num(load.carry_m)} m + 팔레트 높이까지 위 공간 비어 있음`
+      : `승강 목표 ${num(load.lift_target_m)} m + 팔레트 높이까지 위 공간 비어 있음`,
     "빈 포크·승강 내림",
     `C11 에서 승인한 시험 팔레트 ${load.test_pallet ? String(load.test_pallet) : "—"}, 질량 ${num(load.pallet_mass_kg)} kg 이하`,
   ];
@@ -412,7 +415,9 @@ export function requestText(status) {
   if (!text) return String(req.kind);
   if (req.kind !== "lifted") return text;
   const m = MODE_TEXT[status.transport_mode];
-  return m ? `${text} · ${m}` : text;
+  // 17-a: a pick from a raised surface asks whether the pallet left the support (conveyor), not the floor
+  const t = Number(req.pick_surface_m) > 0 ? "팔레트가 포크 위에 올라 받침(컨베이어)에서 떨어졌는지 확인" : text;
+  return m ? `${t} · ${m}` : t;
 }
 
 // PR-c2 (Cx-P2-4): the run's live warnings, the zero cap holding now and a record close under way -- orange rows
@@ -422,6 +427,9 @@ const WARN_TEXT = {
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
   withdraw_blocked: () => "포크 빼기 경로가 막혔습니다 · 포크가 물린 채라 현장 복구 절차로 마칩니다",
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
+  // 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md): a raised pick is tried with what is not yet proven named
+  raised_surface_real: (w) => `받침 ${Number(w.pick_m).toFixed(2)} m 위 팔레트 · 운반 높이 ${Number(w.carry_command_m).toFixed(2)} m · 미검증: ${(w.unproven ?? []).map((u) => RAISED_UNPROVEN[u] ?? u).join(", ")}`,
+  insert_clearance_unmeasured: () => "받침 위 포켓 여유는 측정하지 않고 넣습니다 (기록됨)",
   // refusal bundle 2 (plan 4): the start and placement allowance
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
@@ -452,6 +460,8 @@ const WARN_TEXT = {
   relocalize_moved: () => "정지 확인이 끊겨 선언 무효 · 차가 테이프 출발점 위에 서 있는지 확인하고 다시 선언",
 };
 const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
+const RAISED_UNPROVEN = { d5_floor_based: "D5 포켓 추적은 바닥 기준", no_s9a_tip_test: "S9a 끝단 시험 없음",
+  conveyor_sweep_assumed: "받침 아래 빈 공간 가정", lift_rate_above_board: "승강 속도가 보드 한도 초과" };
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
   dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김" };
 // D5: what the run's end offers while the truck stands on the hold -- a return reaching the run's deadline is judged

@@ -33,6 +33,22 @@ class RealLift:
     plan: object = None  # LP.LiftPlan, None for a floor job
     record: dict | None = None  # the header row's lift_plan
     warnings: list = field(default_factory=list)
+    blades_xy: tuple = ()  # base-frame (x0, x1, y0, y1) of each blade (insertion_geometry.read_fork_blades_m)
+
+
+def tips_outside_face_m(base_xy, base_yaw: float, blades, pallet_xy, pallet_yaw: float, pallet_depth_m: float) -> float:
+    """How far both blade tips are outside the pallet's entry face (the face on the truck's side), the nearer tip's
+    distance: positive outside, negative inside (the simulator's ``raised_job.tips_outside_face_m``)."""
+    c, s = math.cos(base_yaw), math.sin(base_yaw)
+    pc, ps = math.cos(pallet_yaw), math.sin(pallet_yaw)
+
+    def along(p):
+        return (p[0] - pallet_xy[0]) * pc + (p[1] - pallet_xy[1]) * ps
+
+    side = 1.0 if along(base_xy) >= 0.0 else -1.0
+    out = [side * along((base_xy[0] + c * x1 - s * y, base_xy[1] + s * x1 + c * y)) - pallet_depth_m / 2
+           for _x0, x1, y0, y1 in blades for y in (y0, y1)]
+    return float(min(out)) if out else float("nan")
 
 
 def proven_height_m(c11_lift) -> float | None:
@@ -95,4 +111,4 @@ def carry_refusal(plan, c11_lift) -> list:
     return []
 
 
-__all__ = ["BOARD_LIFT_RATE_MPS", "RealLift", "RealLiftRefused", "carry_refusal", "plan_for", "proven_height_m"]
+__all__ = ["BOARD_LIFT_RATE_MPS", "RealLift", "RealLiftRefused", "carry_refusal", "plan_for", "proven_height_m", "tips_outside_face_m"]

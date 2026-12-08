@@ -114,6 +114,23 @@
     sag_limit_decision_id: "<총괄 결정 ID>"
   ```
   `test_pallet` 은 운영 실행이 읽는 S10-A(2 절의 등록본)의 `pallet.id` 와 같아야 하므로 등록 뒤에 쓴다.
+- **0.245 m 행(17-a 받침 집기, 총괄 결정 2026-12-08).** 받침(컨베이어 0.13 m)에서 집는 작업은 운반 높이를 0.24 m 로 올린다.
+  `STATE lift_m` 은 다회전 누적이 아니라 한 바퀴 안의 각도(`lift.position`)라, 아직 재지 않은 감속비에서는 높이에 따라 값이
+  한 바퀴 돌아(감김) 엉뚱하게 읽힐 수 있다. 그래서 운영 판정은 줄자와 `lift_m` 이 같이 맞은 `hold` 행 가운데 가장 높은 행까지만
+  운반 높이를 연다(`precondition:C11:lift:carry_unproven`, `real_lift_plan.carry_refusal`: 행의 `|state_lift_m − raised_cm/100|`
+  ≤ 0.01 m, 그 행 높이 + 0.5 cm 까지).
+  - 0 에서 0.245 m 까지 5 cm 마다(0·5·10·15·20·24.5 cm) 줄자 cm 와 `lift_m` 을 **같이** 적는다(위 `record` 두 줄). 값이 줄자를
+    따라 고르게 늘어야 한다.
+  - 24.5 cm 에서는 위의 ①·② 를 그대로 해서 `hold` 에 한 행을 더 쓴다. 이 행만 `state_lift_m` 을 같이 적는다(모든 `hold` 행은
+    처짐 값이 있어야 하고, 처짐 한도도 이 행에 똑같이 걸린다):
+    ```yaml
+      - {raised_cm: 24.5, sag_cm_after_60s: <cm>, state_lift_m: <m>}
+    ```
+    이 행이 감김 없이 맞으면 0.24 가 열린다. 없거나 어긋나면 받침 집기는 운영 판정에서 거부되고 바닥 작업만 한다.
+  - **값이 한 바퀴 돌아 뛰거나(예: 20 cm 에서 0.2 근처였는데 24.5 cm 에서 0.0x) 비율이 크게 어긋나면(`turns_per_m` 4 인 경우)
+    그 자리에서 총괄에 알린다.** 그때는 바닥 운반 높이 0.20 도 같은 문제를 안고 있어, L2(다회전 높이를 STATE 에 싣는 펌웨어)가
+    하드웨어 날 뒤 일로 넘어간다.
+  - L1a 의 다회전 누적(`lift_count`)은 `STATE lift_m` 에 들어가지 않는다. 위 판정은 `lift_m` 만 본다.
 
 ### 1.5 S5 정지 시험 (최종 이미지, 바닥) — 초기 측정과 최종 재확인
 
@@ -202,6 +219,10 @@ SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
 - 운영 A–D 는 실행 인자로 고르지 않는다. 브리프의 네 경우는 팔레트·장애물·시작 위치의 배치로 정해지고, 콘솔에서 등록 팔레트로
   제출하면 A 경로(등록 자세), 인식으로 제출하면 B/C 경로(실차-인식 범위)다. 배치를 바꿀 때마다 등록(`check_pallet_pose`·
   `destination` 은 `site_layout` 의 첫 팔레트·하역지에서 온다)을 다시 하고 위 줄을 다시 친다.
+- **받침 높이(17-a).** `site_layout` 의 팔레트와 하역 자리에는 `surface_m`(받침 높이 m, 바닥이면 0)이 꼭 있어야 하고(없으면
+  등록이 `SiteFileRefused` 로 멈춘다) 등록이 S10-A 의 `pallet.surface_m`·`destination.surface_m` 으로 옮긴다. 받침에서 집어
+  바닥에 놓는 것(예: 0.13 → 0)만 된다. 받침에 놓기(`destination.surface_m` > 0)는 거부된다. 받침 집기는 D5 포켓 확인이 바닥
+  기준이라 `d5_pocket` 우회로만 돈다. **이 PR 전에 등록한 S10-A 는 `surface_m` 이 없어 거부되므로 다시 등록한다.**
 - 운영 실행은 S10-A 를 **등록된 경로 그대로** 받는다. 자동 기동 PR 의 `current_site_refusal` 은 경로와 바이트를 둘 다
   대조하므로, 3 절의 `config/real` 사본을 운영 `--s10a` 에 주면 그 PR 뒤에는 거부된다.
 
