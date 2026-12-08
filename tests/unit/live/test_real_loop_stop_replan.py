@@ -6,6 +6,7 @@ from the first need, at most ``GRID_WAIT_S``; the work clock stands still from t
 whole time. A stall inside the final leg's end window is the endpoint branch's: warned and taken as the arrival."""
 
 import numpy as np
+import pytest
 from real_loop_rig import CuspPath, Rig
 
 from forklift_core.mcu_link.messages import Drive
@@ -499,8 +500,9 @@ def test_a_final_end_stall_of_the_end_watch_stands_a_second_from_its_stop_before
     assert asked and max(asked) < stops[-1]["t"]  # held by the slack up to the watch's stop
 
 
+@pytest.mark.parametrize("why", ["occupied", "direction_unsure"])
 def test_a_final_transport_end_stall_does_not_arrive_while_the_delivery_straights_cap_refuses_an_occupied_cell(
-        monkeypatch):
+        monkeypatch, why):
     """Codex 8.1 impl round 2 P2-2: the end watch stops the transport at its final end; while the loop's C1 cap still
     refuses an occupied cell ahead, the stand to the arrival (and the lowering) starts over -- it arrives a second
     after the last refusal."""
@@ -512,8 +514,13 @@ def test_a_final_transport_end_stall_does_not_arrive_while_the_delivery_straight
         p = orig(t, *a, **kw)
         if r.core.ms.phase == "transport" and r.core.trackers["transport"].remaining_to_goal_m() < 0.03:
             stop_ = stop_of(r)
-            if stop_ is not None and stop_.get("reason") == "end_stall" and float(t) < stop_["t"] + 0.6:
-                p.requested_speed, p.allowed, p.obstacle_hold, p.why = 0.0, 0.0, True, "occupied"
+            if stop_ is not None and stop_.get("reason") == "end_stall" and stop_["t"] < float(t) < stop_["t"] + 0.6:
+                p.requested_speed, p.allowed, p.obstacle_hold, p.why = 0.0, 0.0, True, why
+                # Codex 8.1 impl round 3 P2-1: the occupied arc refusing one way, the other way's unsure answer the
+                # final reason -- the refusal is the traced evidence, not the reason's string
+                r.core._limit_trace = {"hold": True, "decided_by": 0, "questions": [  # noqa: SLF001
+                    {"asked_mps": 0.02085, "answer": {"branch": "stop_arc", "arc_blocked": "occupied",
+                                                      "arc_limit": 0.01857}}]}
                 refused.append(float(t))
             elif stop_ is None and float(a[2]) != 0.0:
                 p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, True

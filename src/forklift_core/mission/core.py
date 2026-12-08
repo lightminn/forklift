@@ -10676,8 +10676,15 @@ class MissionCore:
         ``obstacle_at_goal``, no plan is asked."""
         if self.real_transport_core():
             if held:
-                self._end_refused_t = float(t)  # 8.1 (Codex impl round 2 P2-2): an end stall's arrival stands clear of it
+                self.note_end_refusal(t)
             self._blocked_tick(t, rear, held, at_goal=True)
+
+    _end_refused_t = None
+
+    def note_end_refusal(self, t: float) -> None:
+        """8.1 (Codex impl rounds 2-3): the delivery straight's C1 cap refused an obstacle this tick -- an end stall's
+        arrival (and the lowering) stands a second clear of the last such refusal since the stop."""
+        self._end_refused_t = float(t)
 
     def _blocked_refusal(self) -> str | None:
         """Why no blocked need may open now (None: it may): off, another plan or need open, the real cusp monitor

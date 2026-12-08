@@ -92,3 +92,9 @@ The motion-hold record of `2026-12-08-motion-hold-diagnostics.md` is the evidenc
   needs the blocked limit under the speed asked; (2) a final transport end stall arrived (and lowered) a second after
   the stop while the delivery straight's C1 cap kept refusing an occupied cell -- the arrival's stand restarts at each
   such refusal since the stop. `return_home` keeps its zero request unasked (Codex found no case for it).
+- Codex implementation round 3 (2026-12-08, the last), two P2, no P1: (1) an occupied refusal one way under the other
+  way's `direction_unsure` reason did not restart the arrival's stand -- the loop now marks a C1 zero cap by the traced
+  evidence, not the reason's string; (2) not taken, a limit: an obstacle arriving on exactly the tick the stand's second
+  ends is not asked before that tick's arrival (the loop decides arrivals before the tick's permission, as for every
+  arrival before 8.1); the lowering that follows moves no wheel and the next drive asks the permission. Review closed
+  at three rounds (lead's rule).
