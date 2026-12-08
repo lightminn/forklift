@@ -1815,7 +1815,8 @@ class TeleopBridge:
         lift_dir = 0 if tele is None else int(tele.get("lift_dir") or 0)
         released = None if a.teleop is None else a.teleop.get("lift_input_released")
         measured = float(st.lift_m) if st is not None and math.isfinite(st.lift_m) else None
-        step = self.lift_jog.step(permit=why is None, lift_dir=lift_dir, released=released, measured=measured)
+        step = self.lift_jog.step(permit=why is None, lift_dir=lift_dir, released=released, measured=measured,
+                                  msg=None if a.teleop is None else a.teleop.get("rx_mono"))
         if step.ended and self.lift_jog.jog_frames:
             frames = tuple(self.lift_jog.jog_frames)
             self.host.drop_frames(("DRIVE",), "lift_stop", keep_arming_zero=True, only=frames)

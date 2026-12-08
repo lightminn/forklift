@@ -1,6 +1,7 @@
 """The real truck's R1/L1 lift state (hardware-day review item 6, teleop_lift.py): jog to the travel end, hold at the
 measured height on release, the wheels at 0 until the hold settles, fresh presses only."""
 
+import itertools
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,8 +32,13 @@ def ready(t_us=2_000_000, lift=0.10):
     return j
 
 
-def press(j, d, *, permit=True, released=False, measured=0.10):
-    return j.step(permit=permit, lift_dir=d, released=released, measured=measured)
+_MSG = itertools.count(1)
+
+
+def press(j, d, *, permit=True, released=False, measured=0.10, msg=None):
+    """One cycle on a new teleop message (``msg`` repeats an earlier one, as a cached message does)."""
+    return j.step(permit=permit, lift_dir=d, released=released, measured=measured,
+                  msg=next(_MSG) if msg is None else msg)
 
 
 def test_the_board_range_is_the_boards():
@@ -107,7 +113,7 @@ def test_no_measurement_at_release_keeps_the_boards_target():
     j = ready()
     press(j, 0, released=True)
     press(j, 1)
-    rel = j.step(permit=False, lift_dir=0, released=True, measured=None)
+    rel = press(j, 0, permit=False, released=True, measured=None)
     assert rel.ended and rel.mode == "keep" and not rel.wheels_zero
 
 
@@ -149,8 +155,9 @@ def test_a_press_past_its_end_never_moves_the_fork_the_other_way(measured, d):
     j = ready(lift=measured)
     press(j, 0, released=True, measured=measured)
     assert not press(j, d, measured=measured).jog
-    assert press(j, -d, measured=measured).jog
+    press(j, 0, released=True, measured=measured)  # the press that did not go needs a release (r2 P1-1)
     assert j.view(None)["dirs"] == [-d]
+    assert press(j, -d, measured=measured).jog
 
 
 def test_r1_and_l1_held_together_while_waiting_need_a_new_press():
@@ -158,7 +165,7 @@ def test_r1_and_l1_held_together_while_waiting_need_a_new_press():
     after the wait does not start the lift."""
     j = ready()
     press(j, 0, released=True)
-    j.step(permit=False, lift_dir=0, released=False, measured=0.10)
+    press(j, 0, permit=False, released=False)
     assert not press(j, 1, released=False).jog
     press(j, 0, released=True)
     assert press(j, 1).jog
@@ -169,3 +176,55 @@ def test_no_button_before_the_release_a_press_needs():
     assert j.view(None)["dirs"] == []  # the ARM's need for a release
     press(j, 0, released=True)
     assert j.view(None)["dirs"] == [-1, 1]
+
+
+def test_a_press_held_at_its_end_does_not_jog_again_when_the_fork_sags():
+    """Codex impl r2 P1-1: R1 held at the upper end, the fork sagging back below it -- the same press does not jog."""
+    top = tl.LIFT_JOG_HI_M - 0.002
+    j = ready(lift=top)
+    press(j, 0, released=True, measured=top)
+    assert not press(j, 1, measured=top).jog
+    assert not press(j, 1, measured=top - 0.004).jog
+    press(j, 0, released=True, measured=top - 0.004)
+    assert press(j, 1, measured=top - 0.004).jog
+
+
+def test_r1_and_l1_held_together_while_permitted_need_a_new_press():
+    """Codex impl r2 P1-1: both held while every other condition holds (they cancel to no direction), then L1 let go
+    -- R1 alone does not start the lift."""
+    j = ready()
+    press(j, 0, released=True)
+    press(j, 0, released=False)
+    assert not press(j, 1, released=False).jog
+    press(j, 0, released=True)
+    assert press(j, 1).jog
+
+
+def test_a_release_seen_before_the_lift_came_back_on_does_not_count():
+    """Codex impl r2 P1-2: the cached neutral message from before the part came back on is not the release a new
+    press needs; a message received after it is."""
+    j = ready()
+    press(j, 0, released=True, msg=1000)
+    j.part_back_on()
+    assert press(j, 0, released=True, msg=1000).mode == "keep" and j.need_release
+    assert not press(j, 1, msg=1000).jog
+    press(j, 0, released=True, msg=1001)
+    assert not j.need_release and press(j, 1).jog
+
+
+def test_a_release_seen_before_the_arming_does_not_count():
+    j = tl.TeleopLiftJog()
+    j.step(permit=False, lift_dir=0, released=True, measured=0.10, msg=7)
+    j.arming((1, 1))
+    j.observe(St(mcu_time_us=0))
+    j.observe(St(mcu_time_us=2_000_000))
+    press(j, 0, released=True, msg=7)
+    assert j.need_release
+    press(j, 0, released=True, msg=8)
+    assert not j.need_release
+
+
+def test_no_message_identity_never_counts_as_a_release():
+    j = ready()
+    j.step(permit=True, lift_dir=0, released=True, measured=0.10, msg=None)
+    assert j.need_release

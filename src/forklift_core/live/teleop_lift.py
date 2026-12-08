@@ -68,6 +68,9 @@ class TeleopLiftJog:
     def _reset(self) -> None:
         self.state, self.dir, self.hold_m = KEEP, 0, None
         self.need_release = True
+        # the teleop message (its receive time) last seen when a release became needed: only a later one's release
+        # counts (Codex impl r2 P1-2: a neutral cached from before the lift came back on)
+        self._fresh_after = getattr(self, "last_msg", None)
         self.jog_frames: list = []
         self.hold_seq: int | None = None
         self.settled = True
@@ -76,6 +79,7 @@ class TeleopLiftJog:
         self.zero_since: int | None = None
         self._wheels_after: int | None = None
         self.measured: float | None = None
+        self.last_msg = getattr(self, "last_msg", None)
 
     # -------------------------------------------------------------- inputs
     def arming(self, key: tuple | None) -> None:
@@ -90,7 +94,10 @@ class TeleopLiftJog:
         self.zero_since, self._wheels_after = None, int(seq) & 0xFFFF
 
     def part_back_on(self) -> None:
-        self.need_release = True
+        self._need(self.last_msg)
+
+    def _need(self, msg) -> None:
+        self.need_release, self._fresh_after = True, msg
 
     def observe(self, st) -> None:
         """An accepted STATE of this arming: the wheels' zero time and the hold's settling."""
@@ -132,18 +139,23 @@ class TeleopLiftJog:
         return (int(st.mcu_time_us) - self.zero_since) / 1e6
 
     # -------------------------------------------------------------- the cycle
-    def step(self, *, permit: bool, lift_dir: int, released: bool | None, measured: float | None) -> LiftStep:
+    def step(self, *, permit: bool, lift_dir: int, released: bool | None, measured: float | None,
+             msg=None) -> LiftStep:
         """``permit``: every condition but the press itself holds this cycle; ``lift_dir``: the live press (0 when the
-        teleop command is not live); ``released``: the console's report of both lift controls up."""
-        if released is True and lift_dir == 0:
+        teleop command is not live); ``released``: the console's report of both lift controls up; ``msg``: that
+        teleop message's identity (its receive time), so a release counts only from a message after the need."""
+        self.last_msg = msg
+        if released is True and lift_dir == 0 and self.need_release and msg is not None and msg != self._fresh_after:
             self.need_release = False
-        if not permit and (lift_dir != 0 or released is False):
-            # a press held while not permitted never starts a jog on its own later -- R1+L1 together too (they cancel
-            # to no direction but are held; Codex impl r1 P1-4)
-            self.need_release = True
         ended = False
-        if permit and lift_dir in (1, -1) and not self.need_release and measured is not None \
-                and self.may_go(lift_dir, measured):
+        go = (permit and lift_dir in (1, -1) and not self.need_release and measured is not None
+              and self.may_go(lift_dir, measured))
+        if not go and (lift_dir != 0 or released is False):
+            # a press held in a cycle it did not jog never starts or restarts a jog on its own later: a permit lost, an
+            # end reached (and the fork sagging back), R1+L1 held together (they cancel to no direction) -- Codex impl
+            # r1 P1-4, r2 P1-1
+            self._need(msg)
+        if go:
             if self.state == JOG and self.dir != lift_dir:
                 ended = True  # a reversal: the old direction's frames go (the firmware starts from the measurement)
             self.state, self.dir = JOG, int(lift_dir)
