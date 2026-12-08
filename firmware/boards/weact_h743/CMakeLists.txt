@@ -147,6 +147,33 @@ endif()
 if(FW_BENCH) # the bench image only: every other image keeps the bench types unknown
     target_compile_definitions(fw_core_arm PUBLIC FW_CORE_BENCH=1)
 endif()
+# Lift L2a-1 (lead decision 2026-12-08): the multi-turn lift position and PI are compiled in only when vehicle.yaml
+# lift has turns_per_m, count_sign, duty_sign and travel_m all measured (FW_LIFT_MULTITURN), and never into the bench
+# image; every other build keeps the single-turn lift byte for byte. The same rule as the generated header's, read at
+# configure; board_config.c refuses a header that disagrees (FW_LIFT_MT_GATE).
+set(FW_LIFT_MT 0)
+if(NOT FW_BENCH)
+    if(FW_VEHICLE_HEADER)
+        file(STRINGS ${FW_VEHICLE_HEADER} _fw_lift_mt REGEX "^#define FW_LIFT_MULTITURN 1$")
+        if(_fw_lift_mt)
+            set(FW_LIFT_MT 1)
+        endif()
+    elseif(FW_PYTHON)
+        get_filename_component(_fw_repo ${CMAKE_CURRENT_SOURCE_DIR}/../../.. ABSOLUTE)
+        execute_process(
+            COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${_fw_repo}/src ${FW_PYTHON}
+                    ${_fw_repo}/tools/real_vehicle_header.py --config ${_fw_repo}/config/real/vehicle.yaml
+                    --print-lift-multiturn
+            OUTPUT_VARIABLE _fw_lift_mt OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _fw_rc)
+        if(NOT _fw_rc EQUAL 0 OR NOT _fw_lift_mt MATCHES "^[01]$")
+            message(FATAL_ERROR "could not read the lift's multi-turn flag from config/real/vehicle.yaml")
+        endif()
+        set(FW_LIFT_MT ${_fw_lift_mt})
+    endif()
+endif()
+if(FW_LIFT_MT)
+    target_compile_definitions(fw_core_arm PUBLIC FW_CORE_LIFT_MULTITURN=1)
+endif()
 
 set(BOARD_SOURCES
     ${BOARD_DIR}/startup_stm32h743.S
@@ -244,6 +271,7 @@ target_include_directories(fw PRIVATE ${BOARD_DIR}/include ${CMAKE_CURRENT_BINAR
 target_include_directories(fw SYSTEM PRIVATE ${TP}/cmsis_core/CMSIS/Core/Include
                                                ${TP}/cmsis_device_h7/Include)
 target_compile_definitions(fw PRIVATE STM32H743xx FW_BUILD_${FW_BUILD}=1 FW_LINK_${FW_LINK_UPPER}=1)
+target_compile_definitions(fw PRIVATE FW_LIFT_MT_GATE=${FW_LIFT_MT}) # lift L2a-1: board_config.c checks the header
 if(FW_TEST_IWDG_STALL)
     target_compile_definitions(fw PRIVATE FW_TEST_IWDG_STALL_S=${FW_TEST_IWDG_STALL})
 endif()

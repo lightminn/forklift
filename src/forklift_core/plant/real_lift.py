@@ -25,6 +25,9 @@ HOME_CAP_MAX_E4 = 800  # home_cap_max 0.08 (plan 3.3)
 HOME_ILIM_MAX_MA = 1500  # home_ilim_max_ma (plan 3.3)
 # the items FW_LIFT_MEASURED needs measured (plan 2.7)
 MEASURED_ITEMS = ("turns_per_m", "count_sign", "duty_sign", "travel_m", "max_motor_rps", "home_current_separation")
+# the items the multi-turn lift position and PI need measured (lift L2a-1, lead decision 2026-12-08): the firmware
+# compiles it in only then (FW_LIFT_MULTITURN), every other image keeps the single-turn lift byte for byte
+MULTITURN_ITEMS = ("turns_per_m", "count_sign", "duty_sign", "travel_m")
 EXCEPTION_DECISION = "skip_floor_phase_check"
 _EXCEPTION_KEYS = {"decision", "lift_fingerprint", "residual_risk_accepted", "approved_by"}
 
@@ -311,3 +314,10 @@ def lift_build_flags(cfg: LiftConfig, repo_root: Path) -> LiftBuildFlags:
     checked = phase_ok(cfg)
     excepted = phase_exception(cfg, repo_root)
     return LiftBuildFlags(measured, measured and (checked or excepted), checked)
+
+
+def lift_multiturn(cfg: LiftConfig) -> bool:
+    """Lift L2a-1: FW_LIFT_MULTITURN -- turns_per_m, count_sign, duty_sign and travel_m all measured. The board build
+    compiles the multi-turn lift in only then; the host reads the same rule (C11's calibration binding, the teleop's
+    DEGRADE lowering)."""
+    return all(cfg.measured(k) for k in MULTITURN_ITEMS)

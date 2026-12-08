@@ -29,6 +29,16 @@ void plant_init(plant *p, const drive_config *c)
     p->lift_axis = c->lift;
     p->steer_rad = start_in(&c->steer);
     p->lift_m = start_in(&c->lift);
+#if defined(FW_CORE_LIFT_MULTITURN)
+    if (c->lift_axis.counts_per_m > 0.0f) {
+        p->lift_mt = true;
+        p->lift_cpm = (double)c->lift_axis.counts_per_m;
+        p->lift_count_sign = c->lift_axis.count_sign;
+        p->lift_duty_sign = c->duty_sign[DRIVE_CH_H];
+        p->lift_m = 0.0; /* the power-on height is the multi-turn lift's 0 m */
+        p->lift_m0 = 0.0;
+    }
+#endif
     p->enc_flip = -1;
     p->enc_frozen = -1;
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
@@ -49,6 +59,12 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
         p->wheel_counts[i] += p->wheel_rad_s[i] * dt * p->counts_per_rev[i] / TWO_PI;
     }
     p->steer_rad += applied(out, DRIVE_CH_M) * PLANT_STEER_RAD_S_PER_DUTY * dt;
+#if defined(FW_CORE_LIFT_MULTITURN)
+    if (p->lift_mt) { /* physical up = the applied duty x the measured sign that raises */
+        p->lift_m += applied(out, DRIVE_CH_H) * (double)p->lift_duty_sign * PLANT_LIFT_M_S_PER_DUTY * dt;
+        return;
+    }
+#endif
     p->lift_m += applied(out, DRIVE_CH_H) * PLANT_LIFT_M_S_PER_DUTY * dt;
 }
 
@@ -75,6 +91,14 @@ void plant_inputs(const plant *p, drive_inputs *in)
     }
     in->abs_frame[0] = plant_kth_frame(p->steer_rad, &p->steer_axis);
     in->abs_frame[1] = plant_kth_frame(p->lift_m, &p->lift_axis);
+#if defined(FW_CORE_LIFT_MULTITURN)
+    if (p->lift_mt) {
+        int64_t raw = (PLANT_LIFT_RAW0 + (int64_t)llround((double)p->lift_count_sign * (p->lift_m - p->lift_m0) *
+                                                          p->lift_cpm)) % 4096;
+        uint16_t a = (uint16_t)(raw < 0 ? raw + 4096 : raw);
+        in->abs_frame[1] = (uint16_t)((a << 4) | crc4_kth7801(a, p->lift_axis.crc));
+    }
+#endif
     in->abs_fresh[0] = in->abs_fresh[1] = true;
     in->abs_time_us[0] = in->abs_time_us[1] = in->now_us; /* acquired in this tick */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {

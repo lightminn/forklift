@@ -15,7 +15,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from forklift_core.plant.real_lift import lift_build_flags
+from forklift_core.plant.real_lift import lift_build_flags, lift_multiturn
 from forklift_core.plant.real_vehicle import (
     RealVehicleConfig,
     chassis_model_path,
@@ -75,6 +75,9 @@ def _lift_lines(cfg: RealVehicleConfig, repo_root: Path) -> list[str]:
     if flags.phase_check:
         lines.append(f"#define FW_LIFT_FLOOR_PHASE {lift.value('floor_phase')}u")
         lines.append(f"#define FW_LIFT_FLOOR_PHASE_TOL {lift.value('floor_phase_tol')}u")
+    # lift L2a-1: the four values the multi-turn lift needs, all measured; the board CMake reads the same rule at
+    # configure (--print-lift-multiturn) and board_config.c refuses a mismatch
+    lines.append(f"#define FW_LIFT_MULTITURN {int(lift_multiturn(lift))}")
     lines.append(f"#define FW_LIFT_MEASURED {int(flags.measured)}")
     lines.append(f"#define FW_LIFT_OPERATING {int(flags.operating)}")
     return lines
@@ -134,6 +137,9 @@ def main(argv=None) -> int:
     ap.add_argument("--print-lift-record", action="store_true",
                     help="print the repository path of the config's lift.operating_exception record (empty when "
                          "none; a build dependency) and exit")
+    ap.add_argument("--print-lift-multiturn", action="store_true",
+                    help="print 1 when the config's lift has turns_per_m, count_sign, duty_sign and travel_m all "
+                         "measured (the board compiles the multi-turn lift in, lift L2a-1), else 0, and exit")
     ap.add_argument("--print-chassis", action="store_true",
                     help="print the chassis model file the config names (a build dependency) and exit")
     ap.add_argument("--print-chassis-as-written", action="store_true",
@@ -142,6 +148,19 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.print_chassis:
         print(chassis_model_path(args.config))
+        return 0
+    if args.print_lift_multiturn:
+        import yaml
+
+        from forklift_core.plant.real_lift import lift_from_mapping
+
+        data = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+        try:
+            lift = lift_from_mapping(data.get("lift") if isinstance(data, dict) else None)
+        except ValueError as exc:
+            print(f"real_vehicle_header: {exc}", file=sys.stderr)
+            return 2
+        print(int(lift_multiturn(lift)))
         return 0
     if args.print_lift_record:
         import yaml

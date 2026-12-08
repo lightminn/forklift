@@ -61,15 +61,21 @@ bool drive_config_valid(const drive_config *c)
     }
 #if defined(FW_CORE_LIFT_MULTITURN)
     {
-        /* lift L2a-1 (plan 2.3): a finite scale and range whose counts stay far inside the i32 difference */
+        /* lift L2a-1 (plan 2.3): an all-zero lift_axis is off (the abs_axis lift, with the plain zero bound: the hold
+           equals the gap); otherwise a finite scale and range whose counts stay far inside the i32 difference */
         const lift_axis_config *la = &c->lift_axis;
-        if (!finite_pos(la->counts_per_m) || (la->count_sign != 1 && la->count_sign != -1) || !isfinite(la->min_m) ||
-            !isfinite(la->max_m) || !(la->min_m < la->max_m) ||
-            !(fmaxf(fabsf(la->min_m), fabsf(la->max_m)) * la->counts_per_m < 1073741824.0f) ||
-            c->lift_turns.zero_hold_us < c->lift_turns.gap_us || c->lift_turns.zero_hold_us > 100000u ||
-            /* a re-anchor after the hold spans zero_hold_us: at twice the reference's rate the lift stays inside the
-               1536 counts a step may hold (plan 2.2-2.3) */
-            !((float)c->lift_turns.zero_hold_us * 1e-6f * 2.0f * c->lift_rate_max * la->counts_per_m <= 1536.0f)) {
+        if (la->counts_per_m == 0.0f && la->count_sign == 0 && la->min_m == 0.0f && la->max_m == 0.0f) {
+            if (c->lift_turns.zero_hold_us != c->lift_turns.gap_us) {
+                return false;
+            }
+        } else if (!finite_pos(la->counts_per_m) || (la->count_sign != 1 && la->count_sign != -1) ||
+                   !isfinite(la->min_m) || !isfinite(la->max_m) || !(la->min_m < la->max_m) ||
+                   !(fmaxf(fabsf(la->min_m), fabsf(la->max_m)) * la->counts_per_m < 1073741824.0f) ||
+                   c->lift_turns.zero_hold_us < c->lift_turns.gap_us || c->lift_turns.zero_hold_us > 100000u ||
+                   /* a re-anchor after the hold spans zero_hold_us: at twice the reference's rate the lift stays
+                      inside the 1536 counts a step may hold (plan 2.2-2.3) */
+                   !((float)c->lift_turns.zero_hold_us * 1e-6f * 2.0f * c->lift_rate_max * la->counts_per_m <=
+                     1536.0f)) {
             return false;
         }
     }
@@ -792,6 +798,8 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
 
 #if defined(FW_CORE_LIFT_MULTITURN)
 #define LIFT_RANGE_MARGIN_M 0.005f
+/* the multi-turn lift is on when the configuration carries a lift_axis (an all-zero one is off) */
+#define LIFT_MT(c) ((c)->lift_axis.counts_per_m > 0.0f)
 /* Lift L2a-1 (plan 2.2): the lift's position, validity and range from the multi-turn count, over the abs_axis values
    (which stay for the frame and CRC counters). Valid only with an origin taken on a power-on boot -- any other reset
    may come at any height, and 0 m is where the forks were when the MCU was powered -- and without a loss since the
@@ -878,8 +886,8 @@ static void read_sensors(drive *d, const drive_inputs *in)
         lift_turns_tick(&d->lturns, fresh, in->abs_frame[1], c->lift.crc, t_lo, t_hi, d->time_us);
     }
 #if defined(FW_CORE_LIFT_MULTITURN)
-    if (!BENCH(c)) {
-        lift_mt_view(d, c); /* the bench keeps its abs_axis lift (plan 2.5) */
+    if (LIFT_MT(c)) {
+        lift_mt_view(d, c); /* a configuration without lift_axis (the bench, the host model's default) keeps abs_axis */
     }
 #endif
     d->adc_fresh_now = in->adc_fresh;
@@ -2035,8 +2043,8 @@ static void handle_drive(drive *d, const link_msg *m)
     }
     if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
 #if defined(FW_CORE_LIFT_MULTITURN)
-        d->lift_target = BENCH(cfg) ? clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited)
-                                    : clip(c->lift_m, cfg->lift_axis.min_m, cfg->lift_axis.max_m, &limited);
+        d->lift_target = LIFT_MT(cfg) ? clip(c->lift_m, cfg->lift_axis.min_m, cfg->lift_axis.max_m, &limited)
+                                      : clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);
 #else
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);
 #endif

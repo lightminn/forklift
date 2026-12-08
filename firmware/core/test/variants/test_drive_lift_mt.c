@@ -274,10 +274,37 @@ static void lift_axis_config_validity(void)
     cfg.lift_turns.zero_hold_us = 90000u; /* 1416: inside */
     CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
+    cfg.lift_axis = (lift_axis_config){0};
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER)); /* off: the hold must be the gap */
+    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us;
+    CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg.lift_axis.max_m = 0.25f; /* half a lift_axis: neither off nor valid */
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+}
+
+/* an all-zero lift_axis: the abs_axis lift as an image without the multi-turn lift has it (the host model's
+   default, the bench) */
+static void lift_axis_off_keeps_the_abs_lift(void)
+{
+    reset_world(0);
+    cfg.lift_axis = (lift_axis_config){0};
+    cfg.lift_turns.zero_hold_us = cfg.lift_turns.gap_us;
+    set_lift(0.1);
+    CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_IWDG)); /* no power-on origin needed */
+    for (int i = 0; i < 200 && d.mode == DRIVE_MODE_BOOT; i++) {
+        tick();
+    }
+    CHECK(d.lift.valid);
+    CHECK_NEAR(d.lift.position, 0.1, 1e-3);
+    arm_and_zero();
+    send(lift_msg(10, 0.29f)); /* the abs_axis range (0.3) */
+    CHECK_NEAR(d.lift_target, 0.29, 1e-6);
 }
 
 int main(void)
 {
+    lift_axis_off_keeps_the_abs_lift();
     lift_m_follows_the_multiturn_count();
     lift_pi_drives_across_a_wrap();
     lift_zero_hold();
