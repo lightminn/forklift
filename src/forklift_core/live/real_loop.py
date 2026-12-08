@@ -4666,6 +4666,8 @@ class RealLoop:
             kind_ = {"off_path": "cross_track_off", "stalled": "mid_leg_stall"}.get(stop["reason"], "cusp_off_tolerance")
             values_ = {k: stop[k] for k in (
                 "phase", "leg", "reason", "failure", "remaining_m", "position_error_m", "yaw_error_rad")}
+            if stop.get("end_hold"):
+                values_["end_hold"] = True  # 8.1: the leg end's slack held it, not an obstacle
             stop_replan_ = getattr(self.core, "stop_replan", None)
             if stop_replan_ is not None and stop_replan_(t, stop["reason"], stop):
                 w["replanning"] = True
@@ -5206,11 +5208,19 @@ class RealLoop:
             self._cap_zero_last = None
         note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
             else None
+        # 8.1 (docs/plans/2026-12-08-real-leg-end-creep.md): a hold the leg end's slack decided is not the obstacle
+        # side's -- the cusp watch times it (END_HOLD_S) and its stop is not withdrawn on that hold's wait
+        end_hold_ = getattr(core, "end_hold_t", None) == t and layer_stop is None
+        self._end_hold_now = end_hold_
         if note_ is not None:
             # the next tick's cusp watch: a stand the obstacle side holds is the layer's (Codex PR-a ind. round 1 P2-2;
             # after the permission's branches, round 3 P2-1)
-            note_(bool(obstacle_hold or obstacle_zero_ or layer_stop is not None))
-        if obstacle_hold or obstacle_zero_ or layer_stop is not None:
+            owned_ = bool(obstacle_hold or obstacle_zero_ or layer_stop is not None) and not end_hold_
+            if end_hold_:
+                note_(owned_, end_hold=True)
+            else:
+                note_(owned_)
+        if (obstacle_hold or obstacle_zero_ or layer_stop is not None) and not end_hold_:
             # PR-b 4+0 (Codex PR-b round 22 P2): this tick's stand is the obstacle side's (its zero limit with or
             # without a hold, or a layer stop) -- a stall the monitor decided in this tick's follow is withdrawn
             self._withdraw_stall_this_tick()
@@ -6081,7 +6091,9 @@ class RealLoop:
             self._cusp_withhold(now_ns)  # a readiness wait holds the truck: no cusp release on it
             return why
         if hold is not None:
-            self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 19 P2-3): the obstacle side's zero
+            end_ = getattr(self, "_end_hold_now", False) and getattr(self.core, "end_hold_t", None) is not None
+            if not end_:  # 8.1: an end hold's wait keeps the end watch's stop
+                self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 19 P2-3): the obstacle side's zero
             return f"hold:{hold}"  # an unconfirmed output beyond what is allowed: wheels 0 now, its queue dropped
         return getattr(self, "_wait_reason", None)
 

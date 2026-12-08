@@ -430,3 +430,35 @@ def test_a_cusp_no_progress_decided_on_a_tick_the_permission_holds_is_withdrawn(
     assert m.stop is None and m.records[-1].get("withdrawn") is True
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and r.stop_asked == []
+
+
+def test_a_truck_held_by_the_leg_ends_slack_short_of_a_cusp_is_stopped_after_the_end_watch_and_replanned(monkeypatch):
+    """8.1 (docs/plans/2026-12-08-real-leg-end-creep.md; keep_81_f4 held 520 s): the possible-motion hold decided by
+    the leg end's slack is not the obstacle side's -- 3 cm short of the cusp (outside the 8 mm arrival) it holds the
+    truck; after END_HOLD_S the watch stops it (``end_hold``), the loop stands, warns and replans; the new path
+    completes."""
+    from forklift_core.live.real_cusp import END_HOLD_S
+
+    r = transport_cusp(yaw_c=0.0)
+    orig = r.core.permission
+    held = []
+
+    def permission(t, *a, **kw):
+        p = orig(t, *a, **kw)
+        trk = r.core.trackers.get("transport")
+        if (r.core.ms.phase == "transport" and r.core.stop_replans_used == 0 and r.core.stop_need is None
+                and int(trk.leg_index) == 0 and float(trk.leg_remaining_m()) < 0.03):
+            held.append(t)
+            p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, True
+            r.core.state["motion_hold"] = "measured_over_allowed"
+            r.core.end_hold_t = float(t)
+        return p
+    monkeypatch.setattr(r.core, "permission", permission)
+    run_until(r, lambda rec: stop_of(r) is not None)
+    stop = stop_of(r)
+    assert stop["reason"] == "no_progress" and stop["end_hold"] is True, stop
+    assert stop["t"] - held[0] >= END_HOLD_S - 0.05
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    kinds = [w for w in warnings(r, "cusp_off_tolerance") if w.get("reason") == "no_progress"]
+    assert kinds and kinds[0].get("replan_asked") is True and kinds[0].get("end_hold") is True
