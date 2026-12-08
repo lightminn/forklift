@@ -67,9 +67,15 @@ def test_obstacle_evidence_is_a_blocked_arc_or_path_or_stale_evidence_in_any_que
     """Codex 8.1 impl round 1 P2-1: the end watch's own zero request is not withdrawn by its unsure hold unless the
     permission met an obstacle."""
     c, _, _ = transport_core(standing_speed(), left=0.04)
-    q = lambda **a: {"answer": {"branch": "clear_end", "arc_blocked": None, "path_blocked": None, **a}}  # noqa: E731
+    def q(asked=0.0209, **a):
+        return {"asked_mps": asked, "answer": {"branch": "clear_end", "arc_blocked": None, "path_blocked": None,
+                                               "arc_limit": 0.0, "path_limit": 0.0, **a}}
     for questions, expected in (([q(), q()], False), ([q(), q(arc_blocked="occupied")], True),
-                                ([q(path_blocked="unknown")], True), ([q(branch="evidence_stale")], True)):
+                                ([q(path_blocked="unknown")], True), ([q(branch="evidence_stale")], True),
+                                # Codex 8.1 impl round 2 P2-1: an occupied cell at the end of a stop arc that still lets
+                                # the asked speed through (52.41 > 20.85 mm/s) stops nothing
+                                ([q(arc_blocked="occupied", arc_limit=0.05241)], False),
+                                ([q(path_blocked="occupied", path_limit=0.05)], False)):
         c._limit_trace = {"questions": questions, "decided_by": 0, "hold": True}  # noqa: SLF001
         assert c.obstacle_evidence() is expected, questions
     c._limit_trace = None  # noqa: SLF001

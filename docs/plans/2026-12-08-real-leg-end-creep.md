@@ -87,3 +87,8 @@ The motion-hold record of `2026-12-08-motion-hold-diagnostics.md` is the evidenc
   stand now counts from the stop. Codex also asked for the permission before the arrival; where the permission acts a
   standing truck's zero request asks none, before 8.1 as now, and the arrival moves no wheel, so that part is not
   taken; (4) `cusp_pending` on the watch's last tick is judged as the cusp's.
+- Codex implementation round 2 (2026-12-08), two P2, no P1: (1) an occupied cell at the end of an arc (or path) that
+  still lets the asked speed through counted as obstacle evidence and withdrew the end watch's stop -- evidence now
+  needs the blocked limit under the speed asked; (2) a final transport end stall arrived (and lowered) a second after
+  the stop while the delivery straight's C1 cap kept refusing an occupied cell -- the arrival's stand restarts at each
+  such refusal since the stop. `return_home` keeps its zero request unasked (Codex found no case for it).

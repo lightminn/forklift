@@ -497,3 +497,32 @@ def test_a_final_end_stall_of_the_end_watch_stands_a_second_from_its_stop_before
     assert stops and rows and rows[-1]["phase"] == "return_home", (stops, rows)
     assert rows[-1]["time_s"] - stops[-1]["t"] >= 1.0 - 1e-6, (stops[-1], rows[-1])
     assert asked and max(asked) < stops[-1]["t"]  # held by the slack up to the watch's stop
+
+
+def test_a_final_transport_end_stall_does_not_arrive_while_the_delivery_straights_cap_refuses_an_occupied_cell(
+        monkeypatch):
+    """Codex 8.1 impl round 2 P2-2: the end watch stops the transport at its final end; while the loop's C1 cap still
+    refuses an occupied cell ahead, the stand to the arrival (and the lowering) starts over -- it arrives a second
+    after the last refusal."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    orig = r.core.permission
+    refused = []
+
+    def permission(t, *a, **kw):
+        p = orig(t, *a, **kw)
+        if r.core.ms.phase == "transport" and r.core.trackers["transport"].remaining_to_goal_m() < 0.03:
+            stop_ = stop_of(r)
+            if stop_ is not None and stop_.get("reason") == "end_stall" and float(t) < stop_["t"] + 0.6:
+                p.requested_speed, p.allowed, p.obstacle_hold, p.why = 0.0, 0.0, True, "occupied"
+                refused.append(float(t))
+            elif stop_ is None and float(a[2]) != 0.0:
+                p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, True
+                r.core.state["motion_hold"] = "measured_over_allowed"
+                r.core.end_hold_t = float(t)
+        return p
+    monkeypatch.setattr(r.core, "permission", permission)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    rows = [w for w in warnings(r, "endpoint_off_tolerance") if w.get("phase") == "transport"]
+    assert refused and rows, (refused[:3], rows)
+    assert rows[0]["time_s"] - max(refused) >= 1.0 - 1e-6, (max(refused), rows[0])

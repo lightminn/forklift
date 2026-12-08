@@ -3772,6 +3772,11 @@ class MissionCore:
             # 8.1 (Codex impl round 1 P2-3): the end watch stops a truck that has stood longer than the second -- its
             # arrival waits a second from the stop, the permission asked on those ticks, not on the stop's own tick
             stand_since_ = max(float(stand_since_), float(mon_stop_["t"]))
+        refused_ = getattr(self, "_end_refused_t", None)
+        if stand_since_ is not None and end_stall_ and refused_ is not None and refused_ >= float(mon_stop_["t"]):
+            # 8.1 (Codex impl round 2 P2-2): the delivery straight's C1 cap refusing an occupied cell since the stop --
+            # the arrival (and the lowering) stands a second clear of the last refusal
+            stand_since_ = max(float(stand_since_), float(refused_))
         if (real_end_ and stalled and stand_since_ is not None and float(t) - float(stand_since_) >= 1.0 - 1e-9
                 and not tracking.at_cusp and not tracking.off_path and tracking.failure != "cross_track"):
             # transport plan PR-b 1: stood 1 s at the final goal outside its tolerance -- a warning and a record, and
@@ -8321,11 +8326,16 @@ class MissionCore:
 
     def obstacle_evidence(self) -> bool:
         """8.1 (Codex impl round 1 P2-1): this tick's traced permission met an obstacle -- a blocked stop arc or path
-        (occupied or unknown cells) or stale evidence in any of its questions."""
+        (occupied or unknown cells) whose limit refuses the speed asked (a cell at the end of an arc that still lets it
+        through stops nothing, round 2 P2-1), or stale evidence, in any of its questions."""
         for q_ in (self._limit_trace or {}).get("questions") or ():
-            a_ = q_.get("answer") or {}
-            if a_.get("arc_blocked") or a_.get("path_blocked") or a_.get("branch") == "evidence_stale":
+            a_, asked_ = q_.get("answer") or {}, float(q_.get("asked_mps") or 0.0)
+            if a_.get("branch") == "evidence_stale":
                 return True
+            for blocked_, limit_ in (("arc_blocked", "arc_limit"), ("path_blocked", "path_limit")):
+                lim_ = a_.get(limit_)
+                if a_.get(blocked_) and (lim_ is None or float(lim_) < asked_):
+                    return True
         return False
 
     def _leg_end_width(self, t: float, speed: SafetySpeed) -> float:
@@ -10665,6 +10675,8 @@ class MissionCore:
         delivery straight) held at zero for an occupied cell -- the goal's own approach: its second warns
         ``obstacle_at_goal``, no plan is asked."""
         if self.real_transport_core():
+            if held:
+                self._end_refused_t = float(t)  # 8.1 (Codex impl round 2 P2-2): an end stall's arrival stands clear of it
             self._blocked_tick(t, rear, held, at_goal=True)
 
     def _blocked_refusal(self) -> str | None:
