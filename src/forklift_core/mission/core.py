@@ -1340,26 +1340,33 @@ class MissionCore:
     @staticmethod
     def assist_sweep_region(rear, pallet_xy, pallet_depth_m: float, hull, lateral_margin_m: float,
                             cell_m: float) -> tuple | None:
-        """(cx, cy, length, width, yaw, ASSIST_EXEMPT_TOUCH) along the truck's heading at ``rear``: the put-down
-        pallet's length up to the hull front with the stop arc's margin (the reverse moves no point forward of it, the
-        possible forward creep's arc reaches the margin; at least the near face line) across the hull's width with the
-        same margin. The layer frees exactly the cells sharing area with
-        it -- a cell straddling a pallet face too, none wholly before the near face, past the hull front or off a corner
-        (Codex item 7 impl r4 P1, r5 P1). None: the hull front more than a cell's extent behind the near face (no cell
-        reaches both)."""
+        """(cx, cy, length, width, yaw, ASSIST_EXEMPT_TOUCH[, strip cx, cy, length, width, yaw]) along the truck's
+        heading at ``rear``. The band: the put-down pallet's whole length (the possible forward creep's stop arc reads
+        past the hull front inside it, HIL 2026-12-08; never past the far face) across the hull's width with the stop
+        arc's lateral margin -- the layer frees the cells sharing area with it (a face cell straddling too; none off a
+        corner, Codex item 7 impl r5 P1). The strip (lead 2026-12-08): before the near face, the cells wholly inside the
+        truck's own outline (forks included) at the press, at most ``ASSIST_FACE_SPREAD_M`` -- the truck stands there,
+        nothing else can, so the pallet's marks spread toward it are freed (this undoes Codex r4 P1's "none before the
+        near face" for those cells only; HIL marks 4-9 cm before the face held the reverse). None: the hull front more
+        than a cell's extent behind the near face (no cell reaches both)."""
         x, y, yaw = (float(v) for v in rear)
         c, s = math.cos(yaw), math.sin(yaw)
         u_p = (float(pallet_xy[0]) - x) * c + (float(pallet_xy[1]) - y) * s
         face = u_p - float(pallet_depth_m) / 2.0
-        # the front end carries the stop arc's margin as the sides do: the possible forward creep's arc reads past the
-        # hull front inside the pallet (HIL 2026-12-08, ws1 wd_hil_51db79fd); never past the far face
-        front = min(u_p + float(pallet_depth_m) / 2.0, float(hull.front_m) + float(lateral_margin_m))
-        if front < face - float(cell_m) * (abs(c) + abs(s)):
+        if float(hull.front_m) < face - float(cell_m) * (abs(c) + abs(s)):
             return None
-        end = max(front, face)
+        end = max(u_p + float(pallet_depth_m) / 2.0, face)
         half_w = float(hull.half_width_m) + float(lateral_margin_m)
         mid = (face + end) / 2.0
-        return (x + mid * c, y + mid * s, end - face, 2.0 * half_w, yaw, MissionCore.ASSIST_EXEMPT_TOUCH)
+        band = (x + mid * c, y + mid * s, end - face, 2.0 * half_w, yaw, MissionCore.ASSIST_EXEMPT_TOUCH)
+        lo = max(face - MissionCore.ASSIST_FACE_SPREAD_M, -float(hull.rear_m))
+        hi = min(face, float(hull.front_m))
+        if hi <= lo:
+            return band
+        smid = (lo + hi) / 2.0
+        return band + (x + smid * c, y + smid * s, hi - lo, 2.0 * float(hull.half_width_m), yaw)
+
+    ASSIST_FACE_SPREAD_M = 0.15  # the strip's bound before the near face: the HIL's mark spread (to check on the truck)
 
     def _assist_row(self, row: dict) -> None:
         self.state.setdefault("withdraw_assist", []).append(row)

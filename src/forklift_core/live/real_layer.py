@@ -110,9 +110,11 @@ EXEMPT_TOUCH = 1.0  # a sixth region field: the cells sharing area with the rect
 
 def _exempt_inside(snapshot, region):
     """The cells wholly inside the rectangle (all four corners in); with a sixth field ``EXEMPT_TOUCH`` (the assisted
-    withdraw's band, item 7, real truck only) the cells sharing area with it instead."""
-    if len(region) == 6 and float(region[5]) == EXEMPT_TOUCH:
-        return _exempt_touching(snapshot, region[:5])
+    withdraw's band, item 7, real truck only) the cells sharing area with it instead -- and with five more (its strip
+    before the pallet's near face inside the truck's own outline) those cells or the ones wholly inside the strip."""
+    if len(region) in (6, 11) and float(region[5]) == EXEMPT_TOUCH:
+        band_ = _exempt_touching(snapshot, region[:5])
+        return band_ | _exempt_inside(snapshot, region[6:11]) if len(region) == 11 else band_
     cx, cy, length, width, yaw = region
     res = snapshot.resolution_m
     nx, ny = snapshot.state.shape
