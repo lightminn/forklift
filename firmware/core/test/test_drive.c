@@ -5682,6 +5682,22 @@ static void degrade_arm_takes_a_latched_kth_fault(void)
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK(!d.steer_cut && !d.lift_cut);
     CHECK(!(d.fault_flags & (DRIVE_FAULT_STEER_SENSOR_INVALID | DRIVE_FAULT_LIFT_SENSOR_INVALID)));
+
+    /* the KTH back but out of its range (Codex r1 P2): refused, nothing cleared */
+    boot(0);
+    arm_and_zero();
+    in.abs_fresh[0] = false;
+    ticks(3);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    in.abs_fresh[0] = true;
+    set_steer(0.6);
+    ticks(3);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    uint32_t latched = d.latched;
+    send(arm_flags_msg(80, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.latched, latched);
 }
 
 /* Any other latched bit beside the part faults keeps the FAULT (lead condition (c)): one vector per bit. */
