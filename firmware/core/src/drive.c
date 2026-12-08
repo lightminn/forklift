@@ -862,6 +862,7 @@ static void read_sensors(drive *d, const drive_inputs *in)
         lift_turns_tick(&d->lturns, fresh, in->abs_frame[1], c->lift.crc, t_lo, t_hi, d->time_us);
     }
     d->adc_fresh_now = in->adc_fresh;
+    d->battery_adc = in->battery_adc;
 #if defined(FW_CORE_BENCH)
     bench_note_kth_invalid(d);
 #endif
@@ -2798,6 +2799,8 @@ void drive_fill_state(const drive *d, link_state *s)
         s->vehicle_calibration = d->cfg->vehicle_calibration;
         s->lift_count_age_us = lift_turns_count_age_us(lt, d->time_us);
     }
+    s->battery_present = true; /* battery plan 1: every image sends the 111-byte STATE (0 = no reading) */
+    s->battery_adc = d->battery_adc;
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         s->current_ma[ch] = sat16(d->current_a[ch] * 1000.0f);
         s->duty_e4[ch] = sat16(d->out.duty[ch] * 10000.0f);
