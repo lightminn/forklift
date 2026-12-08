@@ -20,7 +20,7 @@
 #                ~/.config/forklift-teleop/env on the Jetson, else 8765). A port still held after the unit stopped
 #                (a console started by hand) is FAIL before the start. Before the restart it waits until the Jetson
 #                clock's first NTP sync (timedatectl NTPSynchronized=yes; the journal's "Initial clock synchronization",
-#                CLOCK_MONOTONIC) is LEAD_NTP_SETTLE_S old (default 300): systemd-timesyncd slews CLOCK_MONOTONIC up to
+#                CLOCK_MONOTONIC; unread after 10 s of retries, the whole wait) is LEAD_NTP_SETTLE_S old (default 300): systemd-timesyncd slews CLOCK_MONOTONIC up to
 #                about 1 % for minutes after that sync, which the console's clock rate check reads as RATE_OUT for the
 #                session (2026-12-08). The console unit starts at boot, before the sync, so this restart is the one
 #                that counts. An unsynchronized clock (no network) is not waited for; the row says so.
@@ -229,11 +229,18 @@ step7() {
 # so the console starts SETTLE_S after that sync; the console keeps running while this waits
 SETTLE_S=${SETTLE_S:-300}
 if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then
-  first=$(journalctl -b -u systemd-timesyncd -o short-monotonic --no-pager 2>/dev/null |
-    sed -n 's/^\[ *\([0-9][0-9]*\)\.[0-9]*\].*Initial clock synchronization.*/\1/p' | tail -1)
+  # timesyncd marks the kernel synchronized before it logs the first sync: read the journal again briefly
+  n=0
+  while :; do
+    first=$(journalctl -b -u systemd-timesyncd -o short-monotonic --no-pager 2>/dev/null |
+      sed -n 's/^\[ *\([0-9][0-9]*\)\.[0-9]*\].*Initial clock synchronization.*/\1/p' | tail -1)
+    [ -n "$first" ] || [ "$n" -ge 5 ] && break
+    n=$((n + 1)); sleep 2
+  done
   up=$(cut -d. -f1 "${PROC_UPTIME:-/proc/uptime}")
   if [ -z "$first" ]; then
-    echo "NTP_SYNC_UNREAD"
+    echo "NTP_SYNC_UNREAD waiting the whole $SETTLE_S s"
+    sleep "$SETTLE_S"
   elif [ $((first + SETTLE_S - up)) -gt 0 ]; then
     echo "NTP_WAIT $((first + SETTLE_S - up)) s (first sync $((up - first)) s ago)"
     sleep $((first + SETTLE_S - up))
@@ -270,7 +277,7 @@ REMOTE
   case "$ntp" in
     NTP_WAIT*) clock="; waited for the Jetson clock: ${ntp#NTP_WAIT }" ;;
     NTP_UNSYNCED) clock="; NTP not synchronized: once it syncs, restart the console after 5 min (field sheet)" ;;
-    NTP_SYNC_UNREAD) clock="; first NTP sync time unread: on RATE_OUT restart the console a few minutes later" ;;
+    NTP_SYNC_UNREAD*) clock="; first NTP sync time unread: waited the whole settle time" ;;
     *) clock="" ;;
   esac
   if (( rc == 0 )); then row 7 console PASS "$(grep '^CONSOLE_UP' "$log" | tail -1)$clock" "$log"

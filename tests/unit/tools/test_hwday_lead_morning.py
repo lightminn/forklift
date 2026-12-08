@@ -364,8 +364,12 @@ def test_the_held_port_filter_keeps_only_listeners_that_collide(tmp_path):
 # systemd-timesyncd's first sync, which is what gave the 12-08 RATE_OUT; the console is (re)started SETTLE_S after it
 
 REMOTE_BIN = {
-    "timedatectl": 'echo "${FAKE_NTP:-yes}"',
-    "journalctl": r"""[ -n "${FAKE_FIRST:-}" ] || exit 0
+    "timedatectl": r"""[ "$*" = "show -p NTPSynchronized --value" ] || { echo "timedatectl $*" >&2; exit 9; }
+echo "${FAKE_NTP:-yes}"
+""",
+    "journalctl": r"""echo "journalctl $*" >> "$FAKE_DIR/remote.log"
+[ "$*" = "-b -u systemd-timesyncd -o short-monotonic --no-pager" ] || exit 9
+[ -n "${FAKE_FIRST:-}" ] || exit 0
 echo "[    3.100000] forklift-jetson systemd-timesyncd[457]: Network configuration changed, trying to establish connection."
 echo "[ ${FAKE_FIRST}.527596] forklift-jetson systemd-timesyncd[457]: Initial clock synchronization to Tue 2026-12-08 22:00:32.527596 KST."
 """,
@@ -421,15 +425,18 @@ def test_an_unsynchronized_clock_is_named_and_not_waited_for(tmp_path):
     assert not any(x.startswith("sleep") and x != "sleep 1" for x in log)
 
 
-def test_a_sync_time_missing_from_the_journal_is_named(tmp_path):
+def test_a_sync_time_missing_from_the_journal_is_read_again_then_waited_for_in_full(tmp_path):
+    # timesyncd marks the kernel synchronized before it logs the first sync (Codex PR review P2)
     r, log = _remote_console(tmp_path, uptime_s=60)
-    assert r.returncode == 0 and "NTP_SYNC_UNREAD" in r.stdout
+    assert r.returncode == 0 and "NTP_SYNC_UNREAD waiting the whole 300 s" in r.stdout
+    assert sum(x.startswith("journalctl") for x in log) == 6 and log.count("sleep 2") == 5
+    assert log.index("sleep 300") < log.index("systemctl --user stop u")
 
 
 @pytest.mark.parametrize("line, words", [
     ("NTP_WAIT 150 s (first sync 150 s ago)", "waited for the Jetson clock: 150 s (first sync 150 s ago)"),
     ("NTP_UNSYNCED", "NTP not synchronized"),
-    ("NTP_SYNC_UNREAD", "first NTP sync time unread"),
+    ("NTP_SYNC_UNREAD waiting the whole 300 s", "first NTP sync time unread: waited the whole settle time"),
 ])
 def test_the_console_row_names_the_clock(rig, line, words):
     r, calls, out, table = run(rig, LEAD_STEPS="7", FAKE_NTP_LINE=line)
