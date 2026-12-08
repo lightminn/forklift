@@ -238,6 +238,11 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
     labels = _components(keep, depth, params)
     inside = None if crop is None else _crop_box(points, r, crop)
     found, failures = [], []
+    counter = None
+    if bundled_params is not None and getattr(bundled_params, "ransac_count_gpu", False):
+        from forklift_core.perception import ransac_gpu
+
+        counter = ransac_gpu.counter()  # None without a usable GPU: the CPU loop, the same faces
     all_labels, sizes = np.unique(labels[labels >= 0], return_counts=True)
     small = [lab for lab, n in zip(all_labels, sizes) if n < params.min_pixels]
     small_px = None  # built on the first component that needs it
@@ -255,7 +260,7 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
         extent = float(np.max(np.linalg.norm(xy - centre, axis=1)))
         bearing = np.arctan2(xy[:, 1] - cam[1], xy[:, 0] - cam[0])
         width = float(np.median(np.hypot(xy[:, 0] - cam[0], xy[:, 1] - cam[1])) * (bearing.max() - bearing.min()))
-        faces = fit_faces(pts, cam, FitParams(), np.random.default_rng(0))
+        faces = fit_faces(pts, cam, FitParams(), np.random.default_rng(0), counter=counter)
         layered = False
         if not faces and bundled is not None:
             faces, layered = _bundled_face(pts, points[valid], cam, bundled, bundled_params), True

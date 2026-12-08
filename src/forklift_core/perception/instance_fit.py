@@ -202,7 +202,35 @@ def _margin(params, reach) -> float:
     return max(params.ray_margin_m, params.ray_margin_k * reach * reach)
 
 
-def fit_faces(points, camera, params: FitParams, rng) -> list[FacePlane]:
+def _draws(sub, iters: int, rng):
+    """fit_faces's RANSAC draws in its loop's order: per iteration the line's point, unit normal and whether it is
+    long enough to count (the loop's ``continue``)."""
+    cen = np.zeros((iters, 2), dtype=sub.dtype)  # the loop's sub[i] and n keep sub's float type
+    nor = np.zeros((iters, 2), dtype=sub.dtype)
+    valid = np.zeros(iters, dtype=bool)
+    for k in range(iters):
+        i, j = rng.choice(len(sub), 2, replace=False)
+        d = sub[j] - sub[i]
+        length = float(np.hypot(*d))
+        if length < 0.05:
+            continue
+        cen[k] = sub[i]
+        nor[k] = np.array([-d[1], d[0]]) / length
+        valid[k] = True
+    return cen, nor, valid
+
+
+def _counted_best(sub, counted, iters: int, rng, tol, counter):
+    """The loop's ``best`` from counts made together; its inlier mask (unused after the loop) is None."""
+    cen, nor, valid = _draws(sub, iters, rng)
+    if not valid.any():
+        return None
+    counts = np.asarray(counter(counted, cen, nor, valid, tol))
+    k = int(np.argmax(np.where(valid, counts, -1)))  # the first largest among the drawn lines, as the loop's '>'
+    return (int(counts[k]), None, cen[k], nor[k])
+
+
+def fit_faces(points, camera, params: FitParams, rng, *, counter=None) -> list[FacePlane]:
     """Up to max_faces exterior vertical planes, largest first.
 
     RANSAC on two-point vertical lines and a Huber refit, both on the points below the
@@ -213,6 +241,11 @@ def fit_faces(points, camera, params: FitParams, rng) -> list[FacePlane]:
     side of it is an interior plane (block sides seen through a lane); a second plane that
     does not meet the first at a right angle is neither of a box's two visible faces. All
     three are dropped.
+
+    ``counter``: ``ransac_gpu.counter()``'s function, or None (the loop below, as before). With one, the
+    candidates are drawn first in the loop's order (the rng is only drawn from there) and counted together;
+    its counts are the loop's (plan docs/plans/2026-12-09-gpu-ransac-count.md 2), and the first largest
+    wins as in the loop.
     """
     faces = []
     if len(points) < params.min_points:
@@ -235,17 +268,20 @@ def fit_faces(points, camera, params: FitParams, rng) -> list[FacePlane]:
         stride = int(params.ransac_count_stride)
         counted = sub if stride == 1 else sub[::stride]
         best = None
-        for _ in range(params.ransac_iters):
-            i, j = rng.choice(len(sub), 2, replace=False)
-            d = sub[j] - sub[i]
-            length = float(np.hypot(*d))
-            if length < 0.05:
-                continue
-            n = np.array([-d[1], d[0]]) / length
-            inliers = np.abs((counted - sub[i]) @ n) < tol
-            count = int(inliers.sum())
-            if best is None or count > best[0]:
-                best = (count, inliers, sub[i], n)
+        if counter is not None:
+            best = _counted_best(sub, counted, params.ransac_iters, rng, tol, counter)
+        else:
+            for _ in range(params.ransac_iters):
+                i, j = rng.choice(len(sub), 2, replace=False)
+                d = sub[j] - sub[i]
+                length = float(np.hypot(*d))
+                if length < 0.05:
+                    continue
+                n = np.array([-d[1], d[0]]) / length
+                inliers = np.abs((counted - sub[i]) @ n) < tol
+                count = int(inliers.sum())
+                if best is None or count > best[0]:
+                    best = (count, inliers, sub[i], n)
         if best is not None and stride != 1:
             full = np.abs((sub - best[2]) @ best[3]) < tol
             best = (int(full.sum()), full, best[2], best[3])
