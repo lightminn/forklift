@@ -66,9 +66,9 @@
 
 ### 1.4 코어: 실차 갈래 (모두 `_real_vehicle()` 아래, 시뮬 경로는 바이트 단위로 같다)
 
-- **접근 도착**: 실차는 높은 면 블록을 C 확인(`c_transition_check`, 시작 깊이) 뒤로 옮긴다. `surface_evidence()` 는 기록만
-  한다. `pick > 0` 이면 `raise_pick` 으로 간다. C 의 `c_region` 면제는 서서 올림이 끝나고 insert 로 넘어갈 때 연다.
-  두 진입이 같은 헬퍼(`_open_c_exemption`)를 쓴다.
+- **접근 도착**: 17-a 는 A(등록 팔레트)만이다. 인식(B/C) 제출은 루프의 제출 판정이 `surface_unsupported:real_recognised` 로
+  거부하고(움직이기 전), 코어의 접근 끝에도 같은 거부가 남는다. `surface_evidence()` 는 기록만 한다. `pick > 0` 이면
+  `raise_pick` 으로 간다. (C 의 서서 올림은 17-b.)
 - **`raise_pick_wait` 실차 갈래**:
   - 정지 창은 루프의 바퀴 정지 증거 `hooks.raise_stand(t)` 다. 이전 주행 프레임의 효력이 끝났고(outstanding settled,
     그 MCU 기한 뒤의 STATE), 그 뒤 STATE 들의 바퀴 카운트가 멈췄고, 오도가 연속이며, 바퀴 목표가 0 일 때 참이다.
@@ -133,3 +133,16 @@
   - P2-2 요청 키와 화물: `_carry_target_m` 과 load 대응으로 처리했다.
   - P2-3 끝 분류: 문서로 명시했다.
   - P2-4 바닥 동등성: 바닥 작업은 새 읽기가 없다. 기존 S10-A 는 다시 등록해야 한다.
+- Codex 구현 1 회차: P1 2 건, P2 5 건, P3 2 건.
+  - P1-1 `raise_tips` 가 `Pose2D` 를 첨자로 읽음: `x_m`·`y_m`·`yaw_rad` 로 읽고 실제 `Pose2D` 회귀를 넣었다.
+  - P1-2 C11 행이 증명하는 높이: 줄자와 `state_lift_m` 가운데 낮은 쪽까지로 바꾸고 0.5 cm 덧셈을 뺐다(현장표도).
+  - P2-1 삽입 직전 높이가 빠진 대기가 풀리지 않음: 그 틱에 새 읽기가 집기 높이 ± 5 mm 밖이면, 삽입이 아직 움직이지 않았으면
+    `raise_pick` 으로 돌아가 다시 서서 올리고(최대 2 회), 이미 들어간 뒤의 재출발이면 `recovery_required:insert_lift_lost`.
+  - P2-2 송신 단계 대기에서 바퀴 정지 창이 남음: `_wait_frame` 이 `raise_pick` 이면 정지 창을 다시 시작한다. 진입 틱의 바퀴
+    목표는 이미 0 이다(`raise_pick` 은 트래커가 없어 요청 속도 0). 감속 중의 움직이는 프레임은 `_wheel_mcu_until` 을 밀어
+    정지 창이 그 뒤에 열린다.
+  - P2-3 `lift_plan_spent` 가 미션 끝에 지워짐: 세션 속성으로 옮기고(기록 사본은 남김) 콘솔의 load 도 같은 유효 계획을 읽는다.
+  - P2-4 실차 `--precheck` 가 운반 높이를 안 봄: `precheck_lift_refusal` 로 같은 계획·C11 판정을 낸다. `autonomy.yaml`
+    `lift_rate_mps` 0.06 은 기존 C11 거부(보드 0.02)로 현장 동기화 대상이며 이 PR 범위 밖이다.
+  - P2-5 높은 C 가 움직인 뒤에 거부됨: 제출에서 B/C 를 거부한다.
+  - P3: HIL 시험은 송신 순서로 읽고, 계획 1.4·현장표의 A 전용·바닥 재등록 절차를 적었다.

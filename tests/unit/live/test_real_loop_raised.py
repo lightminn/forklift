@@ -7,6 +7,8 @@ from __future__ import annotations
 import math
 from types import SimpleNamespace
 
+import pytest
+
 from forklift_core.live.real_loop import RealLoop
 
 P = SimpleNamespace(dt_max_s=0.05)
@@ -75,3 +77,23 @@ def test_the_insert_margin_is_judged_where_the_stand_and_lift_enters_it():
     assert RealLoop.raise_insert_wait(lp(20.0), 1.0) == "run_time_short:insert"
     assert RealLoop.raise_insert_wait(lp(40.0), 1.0) is None
     assert RealLoop.raise_insert_wait(lp(20.0, operating=False), 1.0) is None
+
+
+def test_the_tips_are_read_from_the_real_cores_pose2d_pickup():
+    """Codex 17-a impl r1 P1-1: the real core keeps a Pose2D as planning_pickup."""
+    from forklift_core.live import real_lift_plan as rlp
+    from forklift_core.planning.geometry import Pose2D
+
+    lift = rlp.RealLift(plan=object(), blades_xy=((0.0, 0.5, 0.05, 0.1), (0.0, 0.5, -0.1, -0.05)))
+    core = SimpleNamespace(pocket={"planning_pickup": Pose2D(3.0, 0.0, 0.0)}, options=SimpleNamespace(rear_axle_offset_m=-0.3),
+                           geometry=SimpleNamespace(pallet_depth_m=0.6))
+    lp = SimpleNamespace(raised_lift=lift, _rear_now=(1.0, 0.0, 0.0), core=core)
+    # base 1.3, tips at 1.8; the face at 3.0 - 0.3 = 2.7 (the pallet's yaw 0: the truck's side is behind it)
+    assert RealLoop.raise_tips(lp) == pytest.approx(0.9)
+
+
+def test_a_fresh_reading_off_the_pick_height_sends_the_insert_back():
+    assert RealLoop._raised_insert_lift_off(lifted_loop(0.12)) is True
+    assert RealLoop._raised_insert_lift_off(lifted_loop(0.128)) is False
+    assert RealLoop._raised_insert_lift_off(lifted_loop(0.12, fresh=False)) is False  # the gate's wait, not this
+    assert RealLoop._raised_insert_lift_off(lifted_loop(0.0, pick=0.0)) is False

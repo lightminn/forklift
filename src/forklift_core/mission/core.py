@@ -363,6 +363,7 @@ class MissionCore:
         self.withdraw_length_m = None  # PR-b 1: the planned withdraw's length (the checks keep it)
         self.settled_at = None  # PR-b 1: the operator's settled confirmation, its check (2) asked from it
         self.placed_pallet = None  # PR-b 1: where the pallet was put down (pose, correction, time)
+        self.lift_plan_spent = None  # 17-a: the raised plan used once, for the rest of the session
         # PR-b 1 (Codex PR-b round 7): a taken check held to the first DRIVE that moves its stage (``withdraw_guard``)
         self.withdraw_guard: dict | None = None
         self._moving_carry: float | None = None  # a re-ask inside a grid plan's wait keeps the motion watch's start
@@ -1014,7 +1015,10 @@ class MissionCore:
         """17-a (Codex plan r2 P2-2): the operator confirmed the pallet on the floor -- a raised plan is spent for the
         rest of the run (the pallet's next pick, registered again, is a floor one)."""
         if self._raised_plan() is not None:
-            self.state["lift_plan_spent"] = {"time_s": float(t), "mission_id": self.commands.mission_id}
+            spent_ = {"time_s": float(t), "mission_id": self.commands.mission_id}
+            # the session keeps it (Codex 17-a impl r1 P2-3: the mission's state is cleared at its end); the mission's
+            # record keeps its own copy
+            self.lift_plan_spent, self.state["lift_plan_spent"] = spent_, dict(spent_)
 
     def _place_pallet(self, t: float) -> None:
         """Transport plan PR-b 1: where the pallet was put down (``_pallet_at`` the truck's pose), kept in odometry
@@ -1145,7 +1149,7 @@ class MissionCore:
     def _raised_plan(self):
         """The job's lift plan when a surface is above the floor; None for a floor job or no plan (today's branch)."""
         plan_ = getattr(self.options, "lift_plan", None)
-        if self.state.get("lift_plan_spent") is not None:
+        if getattr(self, "lift_plan_spent", None) is not None:
             return None  # 17-a (Codex plan r2 P2-2): the pallet was put on the floor; a later job of this run is a floor one
         return None if plan_ is None or plan_.floor else plan_
 
@@ -1379,6 +1383,24 @@ class MissionCore:
         return True
 
     REAL_LIFT_RAMP_S = 4.5  # the real lift and lower gates open this far into the stage (lift_and_timers)
+    RAISE_AGAIN_MAX = 2  # 17-a: how often the insert may go back to the stand-and-lift before it moved
+
+    def raise_pick_again(self, t: float, inside: bool) -> None:
+        """17-a (Codex impl r1 P2-1), the real loop's call: the forks left the pick height before the insert's next
+        moving frame. Before any moved (the tips still outside the face, as the stand judged): the stand-and-lift
+        again, at most ``RAISE_AGAIN_MAX`` times; with the forks gone in (a resume), or past that count: the raised
+        failure -- no lift inside the pocket."""
+        if self.ms.phase != "insert" or self._raised_plan() is None:
+            return
+        measured_ = float(self.hooks.lift_position())
+        rows_ = self.state.setdefault("raise_again", [])
+        if inside or len(rows_) >= self.RAISE_AGAIN_MAX:
+            self._raised_fail(t, "insert_lift_lost", measured_)
+        rows_.append({"time_s": float(t), "measured_lift_m": measured_})
+        warn_ = getattr(self.hooks, "warn", None)
+        if warn_ is not None:
+            warn_(t, "raise_again", {"measured_lift_m": measured_, "count": len(rows_)}, key=len(rows_))
+        self.transition("raise_pick", t)
 
     def _raised_moving_phase(self) -> bool:
         """A raised job's stage in which the lift moves: the stand-and-lift, the lift, the lowering, and the raised

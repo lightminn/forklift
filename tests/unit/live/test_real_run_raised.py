@@ -57,3 +57,24 @@ def test_the_budget_adds_the_raised_lift_time_at_the_board_rate():
     assert rr.raised_extra_s(prep) == pytest.approx((0.13 + 2 * 0.04) / rlp.BOARD_LIFT_RATE_MPS)
     assert rr.raised_extra_s(SimpleNamespace(lift=rlp.RealLift(), data={})) == 0.0
     assert rr.raised_extra_s(SimpleNamespace(lift=None, data={})) == 0.0
+
+
+def test_the_precheck_judges_a_raised_pick_as_the_operating_run_does(tmp_path):
+    """Codex 17-a impl r1 P2-4: the real --precheck names the raised plan's refusals and its C11 carry proof."""
+    import yaml
+
+    base = yaml.safe_load((rr.REPO / "config/real/s10a_hil.yaml").read_text())
+    settings = tmp_path / "autonomy.yaml"
+    settings.write_text(yaml.safe_dump({"lift_target_m": 0.20, "lift_rate_mps": 0.02}))
+
+    def s10a(pick, drop=0.0):
+        d = dict(base, pallet=dict(base["pallet"], surface_m=pick), destination=dict(base["destination"], surface_m=drop))
+        p = tmp_path / f"s10a_{pick}_{drop}.yaml"
+        p.write_text(yaml.safe_dump(d))
+        return p
+
+    good = {"hold": [{"raised_cm": 24.5, "state_lift_m": 0.245}]}
+    assert rr.precheck_lift_refusal(s10a(0.0), settings, VEHICLE, None) == []
+    assert rr.precheck_lift_refusal(s10a(0.13), settings, VEHICLE, None) == ["precondition:C11:lift:carry_unproven"]
+    assert rr.precheck_lift_refusal(s10a(0.13), settings, VEHICLE, good) == []
+    assert rr.precheck_lift_refusal(s10a(0.13, 0.13), settings, VEHICLE, good) == ["lift_plan:raised_drop_real_later"]

@@ -18,7 +18,6 @@ from forklift_core.mission import lift_plan as LP
 
 END_MARGIN_M = 0.01  # an automatic target keeps this far off the stroke's end (the simulator's e, raised_job)
 READING_MATCH_M = 0.01  # a C11 row's STATE reading within this of its tape height: the reading followed the tape
-ROW_SPAN_M = 0.005  # a row this far below the carry still covers it (the C11 target row's own +-0.5 cm)
 BOARD_LIFT_RATE_MPS = 0.02  # the board's lift_rate_max (board_config.c; the lead's lift_rate <= 0.02 decision)
 
 
@@ -52,7 +51,8 @@ def tips_outside_face_m(base_xy, base_yaw: float, blades, pallet_xy, pallet_yaw:
 
 
 def proven_height_m(c11_lift) -> float | None:
-    """The highest C11 hold height whose STATE reading followed the tape (m), or None."""
+    """The highest height a C11 hold row proves (m), or None: a row whose STATE reading followed the tape proves the
+    lower of the two (Codex 17-a impl r1 P1-2: the target must lie under both the tape and the reading seen)."""
     rows = (c11_lift or {}).get("hold") if isinstance(c11_lift, dict) else None
     best = None
     for r in rows if isinstance(rows, list) else ():
@@ -62,7 +62,7 @@ def proven_height_m(c11_lift) -> float | None:
         if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (tape, read)):
             continue
         if abs(float(read) - float(tape) / 100.0) <= READING_MATCH_M:
-            best = max(best or 0.0, float(tape) / 100.0)
+            best = max(best or 0.0, min(float(tape) / 100.0, float(read)))
     return best
 
 
@@ -106,7 +106,7 @@ def carry_refusal(plan, c11_lift) -> list:
     if plan is None:
         return []
     proven = proven_height_m(c11_lift)
-    if proven is None or plan.carry_command_m > proven + ROW_SPAN_M:
+    if proven is None or plan.carry_command_m > proven + 1e-9:
         return ["precondition:C11:lift:carry_unproven"]
     return []
 

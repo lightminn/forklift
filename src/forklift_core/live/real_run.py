@@ -384,6 +384,27 @@ def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BU
                                          for b in _insertion_geometry().read_fork_blades_m(_urdf_source(urdf))))
 
 
+def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> list:
+    """17-a (Codex impl r1 P2-4): the real ``--precheck``'s view of a raised pick -- the plan from the S10-A surfaces
+    and its C11 carry proof, as the operating judgement makes them; [] for a floor job."""
+    import yaml
+
+    from forklift_core.live import real_lift_plan as rlp
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    try:
+        cfg = ra.s10a_from_mapping(yaml.safe_load(Path(s10a_path).read_bytes().decode("utf-8")))
+        data = yaml.safe_load(Path(settings_path).read_bytes().decode("utf-8"))
+        settings = {"lift_target_m": float(data["lift_target_m"]), "lift_rate_mps": data.get("lift_rate_mps")}
+        urdf = chassis_model_path(vehicle_path).parent / "forklift.urdf"
+        lift = raised_lift(cfg, urdf, vehicle_path, settings)
+    except AssemblyRefused as err:
+        return list(err.reasons)
+    except Exception as err:  # noqa: BLE001 -- what the operating run would refuse at its preparation
+        return [f"lift_plan:inputs_unreadable:{type(err).__name__}:{err}"]
+    return rlp.carry_refusal(lift.plan, c11_lift)
+
+
 def check_plan(cfg, planner, geometry, occupancy):
     """The reference plan to ``check_pallet_pose``; the pallet itself is the pickup obstacle, never occupancy (10.6)."""
     from forklift_core.planning import Pose2D

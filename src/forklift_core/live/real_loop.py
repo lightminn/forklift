@@ -565,6 +565,7 @@ class RealLoop:
         self._wheel_mcu_until: int | None = None
         self._raise_from_us: int | None = None
         self._raise_reset = True
+        self._raised_insert_moved = False  # 17-a: a moving insert frame written since the stand-and-lift
         self._watch_trip: str | None = None  # the safety watch's trip on a STATE of this tick
         self._binding: dict = {}  # seq -> (lease id, arbiter control generation) a loop frame was decided under
         # 6a (design 2): the clock value the last judgement compared (passed to the write), each position-holding
@@ -1594,7 +1595,7 @@ class RealLoop:
         warned = [dict(w) for w in self.precondition_warnings]
         warned_ids = {w["precondition"] for w in warned}
         return {"passed": [c for c in self.preconditions_passed if c not in warned_ids], "warned": warned,
-                "load": None if self.operator_load is None else dict(self.operator_load), "runtime": rows}
+                "load": self._operator_load_now(), "runtime": rows}
 
     def _scan_refusal_now(self):
         try:
@@ -3419,10 +3420,12 @@ class RealLoop:
         pick = self.core.pocket.get("planning_pickup") if isinstance(self.core.pocket, dict) else None
         if lift is None or not lift.blades_xy or rear is None or pick is None:
             return float("nan")
+        # the real core keeps a Pose2D there (Codex impl r1 P1-1); a tuple (x, y, yaw) is read alike
+        px, py, pyaw = ((pick.x_m, pick.y_m, pick.yaw_rad) if hasattr(pick, "x_m") else (pick[0], pick[1], pick[2]))
         off = abs(float(self.core.options.rear_axle_offset_m))
         yaw = float(rear[2])
         base = (float(rear[0]) + off * math.cos(yaw), float(rear[1]) + off * math.sin(yaw))
-        return rlp.tips_outside_face_m(base, yaw, lift.blades_xy, (float(pick[0]), float(pick[1])), float(pick[2]),
+        return rlp.tips_outside_face_m(base, yaw, lift.blades_xy, (float(px), float(py)), float(pyaw),
                                        float(self.core.geometry.pallet_depth_m))
 
     def raise_insert_wait(self, t: float):
@@ -3430,6 +3433,15 @@ class RealLoop:
         if self.operating and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s:
             return "run_time_short:insert"
         return None
+
+    def _raised_insert_lift_off(self) -> bool:
+        """A raised pick's fresh, finite lift reading outside the core's reach of the pick height (Codex 17-a impl r1
+        P2-1); a stale or missing one is the gate's wait, not this."""
+        plan = self.core._raised_plan()  # noqa: SLF001
+        if plan is None or plan.pick_m <= 0.0:
+            return False
+        v, _rx, _delay, fresh, _lo, _hi = self.lift_sample()
+        return bool(fresh) and math.isfinite(v) and abs(v - float(plan.pick_command_m)) > self.core.LIFT_REACH_M
 
     def _raised_insert_lift_refusal(self):
         """A raised pick's first moving insert frame (and a resume's) waits unless a fresh reading is within the
@@ -3441,6 +3453,17 @@ class RealLoop:
         if not fresh or not math.isfinite(v) or abs(v - float(plan.pick_command_m)) > self.core.LIFT_REACH_M:
             return "raised_insert_lift"
         return None
+
+    def _operator_load_now(self):
+        """The pallet confirmation's load; a raised plan's carry and support once the plan is spent are dropped (the
+        next pick is a floor one; Codex 17-a impl r1 P2-3)."""
+        if self.operator_load is None:
+            return None
+        load = dict(self.operator_load)
+        if self.core._raised_plan() is None:  # noqa: SLF001
+            load.pop("carry_m", None)
+            load.pop("pick_surface_m", None)
+        return load
 
     def _measured_lift(self):
         s = self.host.state
@@ -4265,6 +4288,10 @@ class RealLoop:
         except Exception:  # noqa: BLE001 -- no pose now: no submit
             rear = None
         subs_ = [c for c in queued if getattr(c, "kind", None) == "submit"]
+        if (self.core._raised_plan() is not None and self.recognition is not None and subs_  # noqa: SLF001
+                and self.recognition.kind_of(subs_[0]) in ("B", "C")):
+            # 17-a (Codex impl r1 P2-5): a raised pick is A's alone -- refused here, before any motion
+            return "surface_unsupported:real_recognised"
         if self.recognition is not None and subs_ and self.recognition.kind_of(subs_[0]) == "B":
             # 10b-2 (plan 1.12): B at the range's b_observe_rear; placement_refusal and D5 are A's
             ref = self.recognition.b_start_rear(subs_[0].pallet_id)
@@ -5067,9 +5094,15 @@ class RealLoop:
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
+        if (ms.phase == "insert" and stepped_ and not self._insert_moving and self._raised_insert_lift_off()
+                and permit.state in (ra.READY, ra.DRIVING) and not self._stale_read):
+            # 17-a (Codex impl r1 P2-1): the forks left the pick height before the insert's next moving frame -- before
+            # any moved: stand and lift again; a resume with the forks gone in: the raised failure (no lift inside)
+            core.raise_pick_again(t, inside=self._raised_insert_moved)
         if ms.phase != "raise_pick" or not stepped_:
             self._raise_reset = True  # 17-a: a skipped tick (or another phase) starts the wheel stand again
         elif permit.state in (ra.READY, ra.DRIVING) and not self._stale_read:
+            self._raised_insert_moved = False
             core.raise_pick_wait(t)  # 17-a (plan 1.5): stands (no tracker: wheels 0) and lifts on the wheel stand
         else:
             self._raise_reset = True
@@ -6034,6 +6067,8 @@ class RealLoop:
 
     def _wait_frame(self, now_ns: int, rec: TickRecord | None) -> None:
         self._mark_stop()  # 5d (7.1 6)
+        if self.core.ms.phase == "raise_pick":
+            self._raise_reset = True  # 17-a (Codex impl r1 P2-2): a wait at the send restarts the wheel stand
         port = self.port
         if self._lift_before is not None:
             # the output holds: this tick's lift ramp step is undone, whichever stage chose the wait (round 7 P2-2)
@@ -6595,6 +6630,8 @@ class RealLoop:
                 if fb_ is not None and fb_.kind == "drive":
                     # U3b-1: the insert moves from its first moving frame written whole until a zero one is
                     self._insert_moving = self.core.ms.phase == "insert" and float(fb_.speed_mps) != 0.0
+                    if self._insert_moving:
+                        self._raised_insert_moved = True  # 17-a: the forks went toward the pocket in this insert
                 elif fb_ is not None and fb_.kind in HOLDING_KINDS:
                     self._insert_moving = False  # a position hold written: the next moving frame is a resume
                 if fb_ is not None and (fb_.kind in HOLDING_KINDS

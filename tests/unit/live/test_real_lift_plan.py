@@ -54,7 +54,11 @@ def test_the_carry_height_needs_a_c11_row_whose_reading_followed_the_tape_that_h
     assert rlp.carry_refusal(p, c11({"raised_cm": 24.5})) == bad  # no reading written down
     assert rlp.carry_refusal(p, None) == bad
     assert rlp.carry_refusal(p, c11({"raised_cm": 20.0, "state_lift_m": 0.2},
-                                    {"raised_cm": 23.6, "state_lift_m": 0.237})) == []  # within the row's 0.5 cm
+                                    {"raised_cm": 23.6, "state_lift_m": 0.237})) == bad  # 0.236 m proven, under 0.24
+    # Codex impl r1 P1-2: a row is good to the lower of tape and reading -- 23.6 cm read as 0.227 proves no 0.24
+    assert rlp.carry_refusal(p, c11({"raised_cm": 23.6, "state_lift_m": 0.227})) == bad
+    assert rlp.carry_refusal(p, c11({"raised_cm": 24.5, "state_lift_m": 0.239})) == bad  # read under the carry
+    assert rlp.carry_refusal(p, c11({"raised_cm": 24.5, "state_lift_m": 0.241})) == []
     assert rlp.carry_refusal(None, None) == []  # a floor job: nothing to prove
 
 
