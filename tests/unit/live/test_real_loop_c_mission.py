@@ -571,13 +571,29 @@ def test_a_short_support_before_the_lift_warns_and_the_lift_goes_on(c_open):
 
 # --- 10b-3b-2: the operating run's start guards ----------------------------------------------------------------------
 def test_on_the_operating_run_a_c_submit_is_judged_at_the_handoff_stand_not_the_tape_start(c_open):
-    """Plan "Start guards": C's submit is taken at the B end's handoff within D5_STILL (the tape start and the
-    placement are A's); 3 cm off that stand refuses ``c:not_at_start``."""
+    """Plan "Start guards": C's submit is judged at the B end's handoff against D5_STILL (the tape start and the
+    placement are A's). Hardware-day review 18 (lead 2026-12-08): 3 cm off that stand is accepted with one
+    ``start_off_mission`` warning (case C, where submit) instead of ``c:not_at_start``."""
     r = c_rig(operating=True)
     ref = r.loop._c_start_rear
     r.loop._c_start_rear = lambda: None if ref() is None else (ref()[0] + 0.03, ref()[1], ref()[2])
     _, sub = c_submit(r)
-    assert (sub["t"], sub.get("reason")) == ("reject", "c:not_at_start"), sub
+    assert sub["t"] == "ack", sub
+    w = [x for x in r.loop.warnings if x["kind"] == "start_off_mission"]
+    assert len(w) == 1 and w[0]["case"] == "C" and w[0]["where"] == "submit", w
+    assert w[0]["start_m"] == pytest.approx(0.03, abs=1e-6) and w[0]["tol_m"] == 0.01
+    # the preparation, the ARM write and the first moving DRIVE go on with the residual (each was not_at_start)
+    answered_until(r, lambda: r.core.ms.phase in ("insert", "lift") or ended(r), limit=8000)
+    assert r.core.ms.phase in ("insert", "lift"), r.core.commands.end_reason
+    assert len([x for x in r.loop.warnings if x["kind"] == "start_off_mission"]) == 1  # once per mission
+
+
+def test_on_the_operating_run_a_c_submit_without_the_handoff_stand_is_refused(c_open):
+    """Review 18: no stand to measure from still refuses (``c:start_unknown``)."""
+    r = c_rig(operating=True)
+    r.loop._c_start_rear = lambda: None
+    _, sub = c_submit(r)
+    assert (sub["t"], sub.get("reason")) == ("reject", "c:start_unknown"), sub
 
 
 def answered_until(r, cond, limit=30000):

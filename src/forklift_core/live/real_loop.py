@@ -639,7 +639,8 @@ class RealLoop:
         # 10b-1 (plan 2-4): the still-observation path, None when the run has recognition off (nothing of it runs).
         # Bundle 3 (plan docs/plans/2026-12-05-recognition-attempt.md 1): a run given a recognition Setup registers B
         # -- an operating one too, its feed on (#758) -- with the warning evidence_pending (10b-4's evidence not yet
-        # in); the B/C missions stay refused until 10b-2/3 and recognition_cases_approved() stays False
+        # in); the B/C missions run since 10b-2/3 (real_recognition.C_MISSION_OPEN) and recognition_cases_approved()
+        # stays False
         self.recognition = None
         # the read pool's fallback in this process (real_recognition_feed.ParentReadGate; None: no pool): published
         # each tick, and the ARM held while a frame is read here (2026-12-07 Jetson, Codex GIL rounds 1-2 P2)
@@ -2591,19 +2592,28 @@ class RealLoop:
         ct, hd = ba.path_deviation(np.asarray(path.poses, float), tuple(float(v) for v in rear))
         return ct > float(bounds["cross_track_max_m"]) or hd > math.radians(float(bounds["heading_max_deg"]))
 
-    def _off_mission_start(self, rear) -> bool:
-        """The start check of the mission's own reference: A's tape start as ``_off_start``; B's b_observe_rear
-        whatever the start_pose bypass (a missing reference or pose is off)."""
+    def _mission_start_unknown(self, rear) -> bool:
+        """B / C: the mission's own start reference or the pose missing -- the one start refusal left to them (hardware
+        day review 18, lead 2026-12-08: a residual past the tolerance is warned, ``_mission_start_figs``). A ("A" /
+        "stale") is never unknown here: its tape start is warned and a stale one ends at the preparation."""
         kind, ref = self._mission_start()
-        if kind in ("A", "stale"):  # a stale one ends at the preparation; until then the tape start
-            return self._off_start(rear)
-        if ref is None or rear is None:
-            return True
+        return kind not in ("A", "stale") and (ref is None or rear is None)
+
+    def _mission_start_figs(self, rear, where: str) -> dict | None:
+        """B / C: the residual from the mission's own start reference past its tolerance -- B's b_observe_rear within
+        START_TOL whatever the start_pose bypass, C's handoff (or retry) stand within D5_STILL (10b-3b) -- as the
+        ``start_off_mission`` warning's values (review 18: warned, recorded, the mission goes on); None within the
+        tolerance, for A, or without a reference or pose (``_mission_start_unknown`` refuses those)."""
+        kind, ref = self._mission_start()
+        if kind in ("A", "stale") or ref is None or rear is None:
+            return None
         d = math.hypot(float(rear[0]) - ref[0], float(rear[1]) - ref[1])
         yaw = abs(math.atan2(math.sin(float(rear[2]) - ref[2]), math.cos(float(rear[2]) - ref[2])))
-        if kind == "C":  # 10b-3b: C starts where the handoff stands (its still tolerances, not B's START_TOL)
-            return d > D5_STILL_M or yaw > D5_STILL_RAD
-        return d > START_TOL_M or yaw > START_TOL_RAD
+        tol_m, tol_rad = (D5_STILL_M, D5_STILL_RAD) if kind == "C" else (START_TOL_M, START_TOL_RAD)
+        if d <= tol_m and yaw <= tol_rad:
+            return None
+        return {"case": str(kind), "start_m": float(d), "start_deg": float(math.degrees(yaw)), "tol_m": float(tol_m),
+                "tol_deg": float(math.degrees(tol_rad)), "where": where}
 
     def _off_start(self, rear) -> bool:
         # the operating run checks the start whatever the start_pose bypass says (plan 2.4, U3b-1)
@@ -4211,20 +4221,17 @@ class RealLoop:
             ref = self.recognition.b_start_rear(subs_[0].pallet_id)
             if ref is None or rear is None:
                 return "b:start_unknown"
-            d = math.hypot(rear[0] - ref[0], rear[1] - ref[1])
-            yaw = abs(math.atan2(math.sin(rear[2] - ref[2]), math.cos(rear[2] - ref[2])))
-            return "b:not_at_start" if d > START_TOL_M or yaw > START_TOL_RAD else None
+            # review 18 (lead 2026-12-08): the residual is warned after the apply (``_submit_warnings``)
+            self._submit_rear = rear
+            return None
         if self.recognition is not None and subs_ and self.recognition.kind_of(subs_[0]) == "C":
             # 10b-3b-2 (plan "Start guards"): C at the B end's handoff stand within D5_STILL; the tape start, the
             # placement and the D5 depth source are A's (C's own confirmation binds its region)
-            from forklift_core.live.recognition_worker import D5_STILL_M, D5_STILL_RAD
-
             ref = self._c_start_rear()
             if ref is None or rear is None:
                 return "c:start_unknown"
-            d = math.hypot(rear[0] - ref[0], rear[1] - ref[1])
-            yaw = abs(math.atan2(math.sin(rear[2] - ref[2]), math.cos(rear[2] - ref[2])))
-            return "c:not_at_start" if d > D5_STILL_M or yaw > D5_STILL_RAD else None
+            self._submit_rear = rear  # review 18: warned after the apply, as B
+            return None
         if self.start_rear is None or rear is None:
             return "case_a:start_unknown"
         # refusal bundle 2 (plan 1.1 #3): a residual from the tape start is warned after the apply, on the mission it
@@ -4269,9 +4276,15 @@ class RealLoop:
         if rear is None:
             return
         acc = next((r for r in (self._cmd_records or ()) if r.get("command") == "submit" and r.get("accepted")), None)
-        if acc is None or self._mission_start()[0] != "A":
+        kind_ = self._mission_start()[0]
+        if acc is None or kind_ not in ("A", "B", "C"):
             return
         extra = {} if acc.get("request_id") is None else {"request_id": acc["request_id"]}
+        if kind_ in ("B", "C"):  # review 18: the residual from the mission's own start reference, nothing else
+            figs = self._mission_start_figs(rear, "submit")
+            if figs is not None:
+                self.warn(t, "start_off_mission", {**figs, **extra})
+            return
         if self._off_start(rear):
             self._warn_start(t, rear, "submit", **extra)
         pid = getattr(self.core.commands.mission, "pallet_id", None)
@@ -4295,10 +4308,14 @@ class RealLoop:
         """Inside the write gate (plan 1.1 #4, #5): an A residual is noted for this frame only; the warning goes out
         once the frame is written whole (``_transmit``), never from inside the judgement."""
         rear = self._rear_now
-        if rear is not None and self._off_start(rear):
+        key = (self.core.commands.mission_id, int(frame.seq) & 0xFFFF)
+        if self._mission_start()[0] not in ("A", "stale"):
+            figs = self._mission_start_figs(rear, where)  # review 18: B / C's residual, warned the same way
+            if figs is not None:
+                self._start_figs[key] = ("start_off_mission", figs)
+        elif rear is not None and self._off_start(rear):
             # the figures as judged now: the frame's warning tells what its own judgement saw
-            self._start_figs[(self.core.commands.mission_id, int(frame.seq) & 0xFFFF)] = (
-                rear, where, self._start_gap(rear))
+            self._start_figs[key] = ("start_off_tape", (rear, where, self._start_gap(rear)))
 
     def _plan_start_refusal(self) -> tuple | None:
         """Plan 1.2: the operating A mission's first moving DRIVE against the adopted approach's first pose -- the
@@ -4707,9 +4724,13 @@ class RealLoop:
         if self._before_arm() and kind_ in ("A", "stale"):
             if self._off_start(rear):
                 self._warn_start(t, rear, "prepare")  # refusal bundle 2 (plan 1.1 #2): A's residual is a warning
-        elif self._before_arm() and self._off_mission_start(rear):
-            cmds.terminate("cancelled", t, "not_at_start")  # 5c-2 (6, 6): the start held until the first move
+        elif self._before_arm() and self._mission_start_unknown(rear):
+            cmds.terminate("cancelled", t, "not_at_start")  # 5c-2 (6, 6): no reference or pose until the first move
             return
+        elif self._before_arm():
+            figs_ = self._mission_start_figs(rear, "prepare")  # review 18: B / C's residual is a warning
+            if figs_ is not None:
+                self.warn(t, "start_off_mission", figs_)
         # the preparation (design 2.2 5)
         if cmds.status == "accepted" and self.frozen is None:
             b_in_ = c_in_ = None
@@ -6194,8 +6215,10 @@ class RealLoop:
                     return "not_at_start", "alarm"
                 if frame.kind == "ARM" and self._mission_start()[0] in ("A", "stale"):
                     self._note_start(frame, "arm")  # refusal bundle 2 (plan 1.1 #4): A's residual is a warning
-                elif frame.kind == "ARM" and self._off_mission_start(self._rear_now):
+                elif frame.kind == "ARM" and self._mission_start_unknown(self._rear_now):
                     return "not_at_start", "alarm"
+                elif frame.kind == "ARM":
+                    self._note_start(frame, "arm")  # review 18: B / C's residual is a warning
                 if frame.kind == "ARM" and self._d5_confirm_required() and self._d5_disturbed():
                     return "operator_start_moved", "alarm"  # U3b-2: at every ARM written, until the first one
             if frame.kind == "ARM" and why is not None and not ra.latches(why):
@@ -6282,8 +6305,10 @@ class RealLoop:
                         # DRIVE's first byte -- a status that failed to go out holds it (publish order only: the
                         # console's arrival is not waited for)
                         return "case_a_view_unsent", "wait"
-                elif self._off_mission_start(self._rear_now):
+                elif self._mission_start_unknown(self._rear_now):
                     return "not_at_start", "alarm"
+                else:
+                    self._note_start(frame, "first_drive")  # review 18: B / C's residual is a warning
             if self.operating and booked is not None and (
                     booked.kind in HOLDING_KINDS or (booked.kind == "drive" and float(booked.speed_mps) == 0.0)):
                 # Codex U3b-1 round 1 P2-1: a zero or a hold going out (its continuation included) ends the insert's
@@ -6480,7 +6505,7 @@ class RealLoop:
             self._written_all.append((str(kind), int(seq) & 0xFFFF))  # every frame written whole (C2a / C2b)
             sf_ = self._start_figs.pop((self.core.commands.mission_id, int(seq) & 0xFFFF), None)
             if sf_ is not None:
-                after.append(("start_off_tape", sf_))  # refusal bundle 2 (plan 1.1): the frame went out whole
+                after.append(sf_)  # refusal bundle 2 (plan 1.1), review 18: the frame went out whole
             if kind == "DRIVE":
                 self._written_now.append(int(seq) & 0xFFFF)  # the record's DRIVEs (a DISARM is not one)
                 cw_ = self._cusp_wait

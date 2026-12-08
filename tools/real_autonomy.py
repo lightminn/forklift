@@ -592,7 +592,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
             record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
         # the recognition feed (2026-12-05 feed plan): on, or off with its reason -- never a refusal of the run
         record.put({"t": "recognition_feed", "on": sources.recognition is not None,
-                    "reason": sources.recognition_reason,
+                    "reason": "imu_device_none" if getattr(args, "camera_off", False) else sources.recognition_reason,
                     "warnings": None if sources.recognition is None or sources.recognition.warnings is None
                     else sources.recognition.warnings()})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
@@ -1505,8 +1505,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run --client real: judge the preconditions on the board's first STATE, write nothing, exit")
     ap.add_argument("--scan-socket", default=None, help="--client real: the scan container's datagram socket path")
     ap.add_argument("--slam-bridge", default=None, help="--client real: the real-mode SLAM bridge's Unix socket")
-    ap.add_argument("--imu-device", choices=("d435i",), default=None,
-                    help="--run --client real only: the operating IMU from the D435i owner (5b-2b); C7 qualifies it")
+    ap.add_argument("--imu-device", choices=("d435i", "none"), default=None,
+                    help="--run --client real only: the operating IMU from the D435i owner (5b-2b); C7 qualifies it. "
+                         "The owner also holds the recognition feed's ring, so the operating run takes d435i when the "
+                         "argument is left out (hardware-day review 18); none runs without the camera on purpose")
     ap.add_argument("--depth-config", type=Path, default=REPO / "config/real/depth.yaml",
                     help="with --imu-device: the owner's depth.yaml (its mount.record ties the level reference)")
     ap.add_argument("--camera-owner-config", type=Path, default=REPO / "config/real/camera_owner.yaml",
@@ -1587,6 +1589,11 @@ def main(argv=None) -> int:
             return 2
         return run_real_precheck(args)
     if args.run and args.client == "real" and not args.precheck:
+        # hardware-day review 18 (Codex N11): the D435i owner is also the recognition feed's ring -- an operating run
+        # without the argument used to run with recognition silently off; now it opens the camera, and only an explicit
+        # --imu-device none runs without it (the record's recognition_feed row names that reason)
+        args.camera_off = args.imu_device == "none"
+        args.imu_device = None if args.camera_off else "d435i"
         # the operating run's arguments are judged before any other branch, and its refusals are printed only: an
         # --out given to it never cuts a file (Codex U3e-1 round 3 P2-2)
         refused = real_run_refused(args)

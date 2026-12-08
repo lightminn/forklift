@@ -27,6 +27,7 @@ out.warn = P.runWarningRows(st({warnings: [
   {kind: "case_a_placement", d_m: 0.12, yaw_deg: 1.25, pallet_id: "P-1"},
   {kind: "case_a_placement", d_m: 0.13, yaw_deg: 0.5, pallet_id: "P-2"},
   {kind: "start_off_tape", start_m: 0.153, start_deg: 2.0, where: "submit"},
+  {kind: "start_off_mission", case: "C", start_m: 0.032, start_deg: 0.2, tol_m: 0.01, tol_deg: 0.5, where: "arm"},
   {kind: "not_at_plan_start", moved_m: 0.2},
   {kind: "precondition_unmeasured", precondition: "C12", file: "vehicle", key: "wheel_radius"},
   {kind: "precondition_unmeasured", precondition: "C5", file: "lidar", key: "mount"}]}));
@@ -46,14 +47,17 @@ def test_the_bundle2_texts(tmp_path):
     out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
     w = out["warn"]
     assert [r["key"] for r in w] == ["case_a_path", "case_a_path", "case_a_placement:P-1", "case_a_placement:P-2",
-                                     "start_off_tape", "not_at_plan_start", "precondition_unmeasured:vehicle:wheel_radius",
+                                     "start_off_tape", "start_off_mission", "not_at_plan_start",
+                                     "precondition_unmeasured:vehicle:wheel_radius",
                                      "precondition_unmeasured:lidar:mount"]
     assert all(not r["text"].startswith("경고: ") for r in w)  # every kind has its own line
     assert "승인 통로 밖" in w[0]["text"] and "23 cm" in w[0]["text"] and "후진" not in w[0]["text"]
     assert "승인 통로 밖" in w[1]["text"] and "후진 0.45 m" in w[1]["text"]  # both reasons, split
     assert "12 cm" in w[2]["text"] and "1.3°" in w[2]["text"]
-    assert "15 cm" in w[4]["text"] and "다시 제출" in w[5]["text"]
-    assert "바퀴 반지름" in w[6]["text"] and "공칭값" in w[6]["text"] and "LiDAR 장착" in w[7]["text"]
+    assert "15 cm" in w[4]["text"] and "다시 제출" in w[6]["text"]
+    assert w[5]["text"].startswith("C 출발 자세") and "3.2 cm" in w[5]["text"] and "허용 1 cm" in w[5]["text"]
+    assert "계속 진행" in w[5]["text"]
+    assert "바퀴 반지름" in w[7]["text"] and "공칭값" in w[7]["text"] and "LiDAR 장착" in w[8]["text"]
     pre = out["pre"]
     assert pre[0]["cls"] == "pass" and "C1 · C2" in pre[0]["text"]
     warned = [r for r in pre if r["key"].startswith("warned:")]

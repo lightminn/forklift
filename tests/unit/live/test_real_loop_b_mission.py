@@ -168,15 +168,31 @@ def test_a_re_registration_needs_a_new_confirmation():
     assert say_submit(r, reg2) == "not_ready:operator_start:unconfirmed"  # the old one was for serial 1
 
 
-def test_b_is_refused_off_its_own_start_and_accepted_at_it():
-    """B's reference is the range's b_observe_rear (the rig: the stand pose), not the tape start."""
+def test_b_off_its_own_start_is_warned_and_goes_on():
+    """B's reference is the range's b_observe_rear (the rig: the stand pose), not the tape start. Hardware-day review 18
+    (lead 2026-12-08): 0.11 m off it is one ``start_off_mission`` warning (case B, the residual and the tolerance) and
+    the mission goes on."""
     r = b_rig()
     reg = b_registered(r)
     confirm(r, reg)
-    row = r.ranges.rows[PID]
-    off = (row[2][0] - 0.11, row[2][1], row[2][2])
-    r.ranges.rows[PID] = (row[0], row[1], off)
+    rec, ref = r.loop.recognition, r.loop.recognition.b_start_rear
+    # the start reference alone moved (moving the range row would change B's geometry: b_geometry_changed)
+    rec.b_start_rear = lambda pid: None if ref(pid) is None else (ref(pid)[0] - 0.11, ref(pid)[1], ref(pid)[2])
+    assert say_submit(r, reg) is None
+    assert r.core.commands.status in ("accepted", "preparing", "running"), r.core.commands.end_reason
+    w = [x for x in r.loop.warnings if x["kind"] == "start_off_mission"]
+    assert len(w) == 1, w
+    assert w[0]["case"] == "B" and w[0]["start_m"] == pytest.approx(0.11, abs=1e-6) and w[0]["tol_m"] == 0.10
+
+
+def test_b_without_its_start_reference_is_refused():
+    """Review 18: a missing reference (or pose) still refuses -- nothing to measure the residual from."""
+    r = b_rig()
+    reg = b_registered(r)
+    confirm(r, reg)
+    r.loop.recognition.b_start_rear = lambda pid: None
     assert say_submit(r, reg) == "not_at_start"
+    assert not [x for x in r.loop.warnings if x["kind"] == "start_off_mission"]
 
 
 def test_a_c_registration_submit_stays_closed_with_the_switch_shut(monkeypatch):
