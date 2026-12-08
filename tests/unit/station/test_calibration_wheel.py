@@ -208,3 +208,25 @@ def test_an_invalid_steering_sensor_skips_the_steering_check_and_says_so():
     res = cal.wheel_radius(runs, **KW)
     assert [w[0] for w in res.warnings] == ["steering_unchecked"] * 3
     assert res.faults_seen == ("STEER_SENSOR_INVALID",)
+
+
+def test_one_invalid_steering_row_does_not_wave_the_valid_rows_through():
+    """Codex S8 round 1 P2: valid rows 2 degrees off between the marks and one STEER_SENSOR_INVALID row after the end
+    mark -- the valid rows are still held to 1 degree and the run is refused."""
+    runs = []
+    for i in range(3):
+        t = _trial(record=f"r{i}", steer=math.radians(2.0))
+        states = [dict(st) for st in t.states]
+        states[-1]["fault_flags"] = ["STEER_SENSOR_INVALID"]
+        runs.append(cal.WheelTrial(record=t.record, states=states, start_ns=t.start_ns, end_ns=t.end_ns,
+                                   distance_m=t.distance_m))
+    with pytest.raises(CalibrationRefused) as e:
+        cal.wheel_radius(runs, **KW)
+    assert e.value.code == "steering"
+
+
+def test_a_slip_excluded_runs_other_fault_bits_are_still_recorded():
+    """Codex S8 round 1 P3: four runs, one left out as slip; its lift bit is recorded with the used runs'."""
+    slipped = _with_faults(_trial(record="r3", radii=(0.0635, 0.0640 * 1.05)), ["LIFT_OUT_OF_RANGE"])
+    res = cal.wheel_radius([_trial(record=f"r{i}") for i in range(3)] + [slipped], **KW)
+    assert res.excluded == (("r3", "slip"),) and res.faults_seen == ("LIFT_OUT_OF_RANGE",)

@@ -38,7 +38,7 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 있었다)와 조향 센서(`STEER_SENSOR_INVALID`; 조향 KTH 점퍼가 간헐적으로 끊긴 적이 있다)가 연결돼 정상이어야 한다. 조사
 다리(비DEGRADE)는 둘 중 하나만 있어도 ARM 이 `SENSOR_INVALID` 로 거부된다. 0-S8 계산은 바퀴 비트(엔코더·좌우 드라이버·좌우
 과전류)만 `wheel_fault` 로 거부하고, 그 밖의 비트는 기록에 남기고 `warning: faults_recorded` 로 알린다(총괄 결정 2026-12-08).
-조향 센서가 무효인 주행은 조향 확인을 건너뛰고 `warning: steering_unchecked` 를 낸다. 그래도 조사 앞에서 KTH 는 고쳐야 한다.
+조향 센서가 무효인 STATE 는 조향 확인에서 빠지고 `warning: steering_unchecked` 가 나온다(조향을 곧게 두는 것은 손으로 지킨다). 그래도 조사 앞에서 KTH 는 고쳐야 한다.
 0-S2 의 확인에서 걸리면 0 절을 멈추고 총괄에 알린다.
 
 | 단계 | 어디서 | 명령 한 줄 | 통과 기준 |

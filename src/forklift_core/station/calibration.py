@@ -280,7 +280,7 @@ class WheelRadiusResult:
     used: int
     excluded: tuple[tuple[str, str], ...]   # (record, reason) of runs left out before the spread
     warnings: tuple[tuple[str, str], ...] = ()  # (code, detail): written anyway (left/right, nominal, steering unchecked)
-    faults_seen: tuple[str, ...] = ()       # fault bits other than WHEEL_FAULTS seen in the used runs (recorded)
+    faults_seen: tuple[str, ...] = ()       # fault bits other than WHEEL_FAULTS seen in any run (recorded)
 
 
 def _count_delta(newer: int, older: int) -> int:
@@ -314,10 +314,12 @@ def _run(trial: WheelTrial, cpr, jump_counts_per_s):
     if seen & WHEEL_FAULTS:
         raise CalibrationRefused("wheel_fault", f"{trial.record}: {sorted(seen & WHEEL_FAULTS)}")
     inside = [s for s in seg if trial.start_ns <= s["host_ns"] <= trial.end_ns]
-    # an invalid steering sensor's reading says nothing about the wheels being straight: the check is skipped and
-    # said so (the runs' 1 % spread and the slip check still stand)
-    steering_checked = "STEER_SENSOR_INVALID" not in seen
-    if steering_checked and any(abs(math.degrees(float(s["steering_rad"]))) > WHEEL_STEER_MAX_DEG for s in inside):
+    # a row whose steering sensor is invalid says nothing about the wheels being straight: that row is skipped and the
+    # run said so; every valid row is still held to the bound (Codex S8 round 1 P2: one invalid row must not wave the
+    # valid ones through; the runs' 1 % spread and the slip check still stand)
+    valid = [s for s in inside if "STEER_SENSOR_INVALID" not in (s.get("fault_flags") or [])]
+    steering_checked = len(valid) == len(inside)
+    if any(abs(math.degrees(float(s["steering_rad"]))) > WHEEL_STEER_MAX_DEG for s in valid):
         raise CalibrationRefused("steering", trial.record)
     l0, r0 = _stopped_counts(seg, trial.start_ns)
     l1, r1 = _stopped_counts(seg, trial.end_ns)
@@ -368,11 +370,12 @@ def wheel_radius(trials, *, counts_per_rev, speed_max_mps: float, nominal_radius
     for t, rl, rr, why, seen, steer in runs:
         if why is None and abs((rl / rr) / median - 1.0) > WHEEL_SLIP_MAX:
             why = "slip"
+        faults |= seen  # an excluded run's bits too (Codex S8 round 1 P3)
         if why is None:
             used.append((t, rl, rr))
-            faults |= seen
             if not steer:
-                warnings.append(("steering_unchecked", f"{t.record}: STEER_SENSOR_INVALID in the run"))
+                warnings.append(("steering_unchecked", f"{t.record}: rows with STEER_SENSOR_INVALID between the "
+                                                       "marks were not checked"))
         else:
             excluded.append((t.record, why))
     if len(used) < WHEEL_TRIALS:
