@@ -1341,8 +1341,9 @@ class MissionCore:
     def assist_sweep_region(rear, pallet_xy, pallet_depth_m: float, hull, lateral_margin_m: float,
                             cell_m: float) -> tuple | None:
         """(cx, cy, length, width, yaw, ASSIST_EXEMPT_TOUCH) along the truck's heading at ``rear``: the put-down
-        pallet's length up to the hull front (the reverse moves no point forward of it; at least the near face line)
-        across the hull's width with the stop arc's lateral margin. The layer frees exactly the cells sharing area with
+        pallet's length up to the hull front with the stop arc's margin (the reverse moves no point forward of it, the
+        possible forward creep's arc reaches the margin; at least the near face line) across the hull's width with the
+        same margin. The layer frees exactly the cells sharing area with
         it -- a cell straddling a pallet face too, none wholly before the near face, past the hull front or off a corner
         (Codex item 7 impl r4 P1, r5 P1). None: the hull front more than a cell's extent behind the near face (no cell
         reaches both)."""
@@ -1350,7 +1351,9 @@ class MissionCore:
         c, s = math.cos(yaw), math.sin(yaw)
         u_p = (float(pallet_xy[0]) - x) * c + (float(pallet_xy[1]) - y) * s
         face = u_p - float(pallet_depth_m) / 2.0
-        front = min(u_p + float(pallet_depth_m) / 2.0, float(hull.front_m))
+        # the front end carries the stop arc's margin as the sides do: the possible forward creep's arc reads past the
+        # hull front inside the pallet (HIL 2026-12-08, ws1 wd_hil_51db79fd); never past the far face
+        front = min(u_p + float(pallet_depth_m) / 2.0, float(hull.front_m) + float(lateral_margin_m))
         if front < face - float(cell_m) * (abs(c) + abs(s)):
             return None
         end = max(front, face)

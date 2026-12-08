@@ -32,7 +32,10 @@ from test_real_run_hil_transport import (  # noqa: E402
 
 from forklift_core.live import recovery_record as rec  # noqa: E402
 
-BEHIND = [4.0, 0.30, 0.40, 0.10]  # the truck puts the pallet down facing -y with its rear axle near (4.0, -0.23)
+# the truck puts the pallet down facing -y with its rear axle near (4.0, -0.23); the box's marks spread up to 0.20 m
+# toward the truck (HIL 2026-12-08, ws1 wd_hil_51db79fd: a box at y 0.20-0.40 marked y 0.00-0.05, already inside the
+# start's stop arc), so it stands 0.40 m back -- the reverse backs about 0.2 m before it stops
+BEHIND = [4.0, 0.50, 0.40, 0.10]
 
 
 def scene(tmp: Path, **hil) -> Path:
@@ -143,7 +146,7 @@ def test_an_obstacle_behind_the_truck_still_stops_the_assisted_reverse_and_the_b
     assert len(pressed) == 1 and len(offered) >= 2 and offered[-1] > pressed[0], story
     ticks = [r for r in rows if r.get("t") == "tick" and r.get("phase") == "withdraw"]
     assert ticks, story
-    # the rear axle never backs the truck's rear (0.17 m behind it) into the box's near face (y = 0.20)
+    # the rear axle never backs the truck's rear (0.17 m behind it) into the box's near face (y = 0.40)
     assert max(float(r["rear"][1]) for r in ticks) < BEHIND[1] - BEHIND[3] - 0.17, story
     assert "withdrawn" not in asked, story
     # the stop is the obstacle's: an occupied / unknown hold in the withdraw after the press (Codex item 7 impl r1 P3)
@@ -157,8 +160,9 @@ def test_an_obstacle_behind_the_truck_still_stops_the_assisted_reverse_and_the_b
     decided = (qs[k].get("answer") or {}) if k is not None and 0 <= k < len(qs) else {}
     # the deciding question's own cells (r5 P2: a hold also comes from a positive limit under the possible motion)
     cells = [tuple(c) for c in decided.get("arc_cells" if decided.get("limited_by") == "arc" else "path_cells") or ()]
-    # each cell's centre inside the box (x 4.0 +- 0.40, y 0.30 +- 0.10) grown by two cells of mark spread (Codex r6)
+    # each cell's centre inside the box (x 4.0 +- 0.40, y 0.50 +- 0.10) grown by the marks' spread seen in this HIL
+    # (0.20 m toward the truck; Codex r6)
     centres = [(-2.0 + (i + 0.5) * 0.05, -3.5 + (j + 0.5) * 0.05) for i, j in cells]
-    grow = 0.10
+    grow = 0.20
     assert cells and all(abs(x - BEHIND[0]) <= BEHIND[2] + grow and abs(y - BEHIND[1]) <= BEHIND[3] + grow
                          for x, y in centres), (centres[:20], story)

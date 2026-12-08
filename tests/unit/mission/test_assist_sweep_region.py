@@ -31,13 +31,13 @@ def test_the_cells_that_held_the_hil_reverse_are_wholly_inside_the_sweep_region(
 
 def cell_reach(snap, rear, pallet_xy, depth, hull, margin):
     """Each cell's (shares area with the band, wholly apart from it): the band is the pallet's length up to the hull
-    front (at least the near face line) across the hull's width with the margin; the separating-axis test on all four
+    front with the margin (at least the near face line) across the hull's width with the margin; the separating-axis test on all four
     axes (the band's two and the grid's two), by corners -- independent of the code under test."""
     x, y, yaw = rear
     c, s = math.cos(yaw), math.sin(yaw)
     u_p = (pallet_xy[0] - x) * c + (pallet_xy[1] - y) * s
     face = u_p - depth / 2
-    end = max(min(u_p + depth / 2, hull.front_m), face)
+    end = max(min(u_p + depth / 2, hull.front_m + margin), face)
     hw = hull.half_width_m + margin
     bu, bv = np.array([face, end, end, face]), np.array([-hw, -hw, hw, hw])
     bx, by = x + bu * c - bv * s, y + bu * s + bv * c
@@ -90,7 +90,8 @@ def test_the_codex_cell_before_the_near_face_beside_the_hull_is_not_freed():
     inside = _exempt_inside(Grid(), region)
     i, j = int(round((0.90 + 1.0) / 0.05)), int(round((0.35 + 1.0) / 0.05))
     assert not inside[i, j] and inside[i + 1, j]  # [0.95, 1.00] straddles the face: freed
-    assert not inside[int(round((1.30 + 1.0) / 0.05)), j]  # past the hull front 1.29 m: not freed
+    assert inside[int(round((1.30 + 1.0) / 0.05)), j]  # [1.30, 1.35] reaches the hull front 1.29 m + 0.03: freed
+    assert not inside[int(round((1.35 + 1.0) / 0.05)), j]  # past it: not freed
 
 
 def test_the_codex_cell_off_the_bands_corner_on_a_turned_grid_is_not_freed():
@@ -119,3 +120,17 @@ def test_the_cores_touch_field_is_the_layers():
     assert MissionCore.ASSIST_EXEMPT_TOUCH == EXEMPT_TOUCH
     region = MissionCore.assist_sweep_region(REAR, PALLET, 0.6, HULL, 0.03, 0.05)
     assert len(region) == 6 and region[5] == EXEMPT_TOUCH
+
+
+def test_the_row_past_the_hull_front_that_held_the_possible_forward_creep_is_freed():
+    """HIL 2026-12-08 (ws1 wd_hil_51db79fd, both scenes): the reverse's own questions passed; the possible forward
+    creep's stop arc (``opposite_single``) read the row y [-1.60, -1.55] just past the hull front inside the pallet
+    (unknown) -- the band's front end carries the stop arc's margin as its sides do, never past the far face."""
+    rear = (3.9997461668027183, -0.2318742978857714, -1.5687486527130177)
+    c, s = math.cos(rear[2]), math.sin(rear[2])
+    pallet = (rear[0] + 1.26 * c, rear[1] + 1.26 * s)  # the near face 0.96 m ahead (the recorded region)
+    inside = _exempt_inside(Snap(), MissionCore.assist_sweep_region(rear, pallet, 0.6, HULL, 0.03, 0.05))
+    assert all(inside[i, 38] for i in range(112, 128)), [i for i in range(112, 128) if not inside[i, 38]]
+    assert not any(inside[i, 37] for i in range(100, 140))  # a row further on stays
+    deep = MissionCore.assist_sweep_region(rear, (rear[0] + 1.02 * c, rear[1] + 1.02 * s), 0.6, HULL, 0.03, 0.05)
+    assert deep[2] == pytest.approx(0.6)  # the far face 1.32 m bounds it (inside the hull front + margin)
