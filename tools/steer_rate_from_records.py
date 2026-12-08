@@ -130,7 +130,9 @@ def tally_file(path: Path, t: Tally, *, max_gap_s: float, window_s: float, backl
             t.pairs += 1
             where = {"file": str(path), "mcu_s": round(t1, 3), "q_rad": round(q1, 4)}
             (t.step_play if play[i] else t.step_drive).offer(abs(q1 - q0) / (t1 - t0), where)
-            if not play[i]:  # a single interval's move: a short burst the 0.1 s window would average away
+            # a single interval's move: a short burst the 0.1 s window would average away; both ends past the play,
+            # or the KTH's travel through it would count (Codex #869 r7 P2)
+            if not play[i - 1] and not play[i]:
                 t.step_net.offer(max(0.0, abs(q1 - q0) - COUNT_RAD) / (t1 - t0), where)
         j = 0
         for i in range(len(run)):

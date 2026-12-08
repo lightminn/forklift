@@ -81,6 +81,15 @@ def test_no_drive_window_is_no_verdict_and_a_single_fast_step_breaks_the_premise
     assert out["step_drive_net"]["max_rad_s"] > 5.0 and out["premise_holds"] is False
 
 
+def test_the_step_that_leaves_the_play_is_not_judged(tmp_path, capsys):
+    """Codex #869 r7 P2: the KTH crosses the play fast, then the wheel turns at 0.8 rad/s; the step ending just past
+    the play is not a drive step."""
+    qs = [0.0, 0.03, 0.06, 0.09, 0.12] + [0.12 + 0.8 * 0.01 * i for i in range(1, 40)]
+    write(tmp_path / "a.jsonl", qs, dt=0.01)
+    out = run(capsys, tmp_path)
+    assert out["step_drive_net"]["max_rad_s"] < 1.0 and out["premise_holds"] is True
+
+
 def test_no_data_is_exit_2(tmp_path):
     (tmp_path / "x.jsonl").write_text(json.dumps({"t": "header"}) + "\n")
     assert sr.main([str(tmp_path)]) == 2
