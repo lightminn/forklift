@@ -89,6 +89,7 @@ class LateFreshness:
 
     def __init__(self) -> None:
         self.target = None
+        self.on_lost = None  # f-2: told at the host's disconnect, before the next connection's first STATE
 
     def delay_s(self, state, rx_ns):
         return None if self.target is None else self.target.delay_s(state, rx_ns)
@@ -105,6 +106,8 @@ class LateFreshness:
     def on_disconnect(self):
         if self.target is not None:
             self.target.on_disconnect()
+        if self.on_lost is not None:
+            self.on_lost()
 
 
 def no_scan(curvatures, direction, check_speed):
@@ -345,6 +348,7 @@ class Bridge:
         # a random first seq per session: a STATE an earlier session left in flight is never taken for this one's
         # acknowledgement (the delay bound's causality, design 2)
         self._fresh = LateFreshness()
+        self._fresh.on_lost = self._slam_link_lost
         self.host = McuLinkHost(HOST_CFG, client=Client.REAL, on_state=self._on_state, log=self._log,
                                 initial_seq=secrets.randbelow(0x10000), freshness=self._fresh)
         self.port = RealPlantPort(self.host, self.kin)
@@ -453,6 +457,12 @@ class Bridge:
         if what == "refused" and info is not None and self.record is not None:
             self.record.put_row({"t": "tx_refused", "host_ns": now_ns, "kind": info.get("kind"), "seq": info.get("seq"),
                                  "why": info.get("why")})
+
+    def _slam_link_lost(self) -> None:
+        """f-2 (f.3): a disconnect is a break at its edge -- no SLAM place is adopted past it, even before the next
+        connection's first STATE shows the new connection."""
+        if self.slam_inputs is not None:
+            self.slam_inputs.put_break("disconnect")
 
     def _on_state(self, state: McuState, received_ns: int) -> None:
         """Only the STATEs the host accepted reach the safety speed (Codex impl P2-7)."""
@@ -826,7 +836,8 @@ class Bridge:
         for d in sources:
             for ev in d.take_events():
                 if ev.get("t") == "site_map_placement":
-                    self.site_note = "출발점 기준 위치 끊김 — 국소 지도로 표시"
+                    if "slam_fallback" not in ev:  # f-2: the SLAM row says it; the map stays on (c)'s placement
+                        self.site_note = "출발점 기준 위치 끊김 — 국소 지도로 표시"
                 elif ev.get("t") == "site_map":
                     if not ev.get("loaded"):
                         self.site_note = f"현장 지도 없음({ev.get('why') or '?'}) — 국소 지도로 표시, 조종은 그대로"
@@ -1052,7 +1063,8 @@ def slam_live_setup(args, *, vehicle, media, record, load_lidar=None):
     """Teleop console f-2: the SLAM thread (``teleop_slam.LiveSlam``, not started -- the CLI starts it after the
     server) for a session whose start status is ``starting``. Its SDK socket is ``--sdk-socket``, else
     ``scan_sdk.sock`` beside ``--scan-socket`` (the scan service makes both in one folder, deploy/jetson/README.md);
-    the child bridge's ``--out`` is ``<record folder>/slam_bridge`` and its stderr ``slam_bridge.stderr`` there. The
+    the child bridge's ``--out`` is ``<record stem>.slam_bridge`` beside the record, its stderr
+    ``<record stem>.slam_bridge.stderr``. The
     odometry is the survey build's (``survey_build.OdomSteps`` with ``odom_params``) on the vehicle the bridge loaded;
     the rear offset comes with the site (the loader child), the laser from ``lidar.yaml``'s mount."""
     import teleop_slam
@@ -1063,14 +1075,15 @@ def slam_live_setup(args, *, vehicle, media, record, load_lidar=None):
         from forklift_core.sensors.lidar_cfg import load_lidar_config as load_lidar
     lid = load_lidar()
     sdk = args.sdk_socket or str(Path(args.scan_socket).with_name("scan_sdk.sock"))
-    folder = Path(args.record).resolve().parent
-    out_dir, bundle_root = folder / "slam_bridge", args.bundle_root
+    rec = Path(args.record).resolve()
+    folder, stem = rec.parent, rec.stem  # named after the record: another record in the same folder is another one
+    out_dir, bundle_root = folder / f"{stem}.slam_bridge", args.bundle_root
 
     def launch(site):
         return teleop_slam.ChildBridge(
             teleop_slam.child_argv(bundle_root=bundle_root, out_dir=out_dir, map_id=site.map_id,
                                    registration_id=site.registration_id),
-            stderr_path=folder / "slam_bridge.stderr")
+            stderr_path=folder / f"{stem}.slam_bridge.stderr")
 
     return teleop_slam.LiveSlam(inputs=teleop_slam.SlamInputs(), media=media,
                                 steps=OdomSteps(vehicle, odom_params(vehicle)), start_ns=time.monotonic_ns(),

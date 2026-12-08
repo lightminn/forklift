@@ -572,12 +572,14 @@ def test_the_live_slam_pose_puts_the_armed_truck_on_the_map_and_the_cycle_only_a
         r.to_ready()  # the truck stands for the rate check: the start check runs meanwhile
         flips = [(x["state"], x["why"]) for x in rows if x["t"] == "slam_pose"]
         assert live.status["state"] == "localized", (live.status, live.replies, flips, live.source.counts)
-        assert ("lost", "stale") not in flips, (_dbg, live.source.counts)
+        assert ("lost", "stale") not in flips, (flips, live.source.counts)
         assert r.c.states[-1]["slam_pose"] == {"state": "localized", "why": None}
         timed_inputs.spent.clear()
         r.b._media_step = timed
+        first = len(r.c.states)
         r.cycles(60, teleop={"speed_ratio": 1.0})
         assert r.nonzero(), (r.recs[-1].get("scan"), permit.status())
+        driving = r.c.states[first:]
         r.cycles(5)
     finally:
         r.b.slam_inputs = None
@@ -585,14 +587,30 @@ def test_the_live_slam_pose_puts_the_armed_truck_on_the_map_and_the_cycle_only_a
         live.stop()
         fake.stop()
         media.stop()
-    views = [st.get("view", {}).get("source") for st in r.c.states[-60:]]
-    assert "slam" in views, views
-    st = next(x for x in reversed(r.c.states) if x.get("view", {}).get("source") == "slam")
-    assert st["pose"]["frame"] == "map" and st["pose"]["source"] == "slam"
+    # while it drove (f-2 impl review r1 P2-4): the states of the armed drive itself carry the slam view (the model
+    # MCU's wheels barely turn -- under 1 mm here -- so a distance on the map is not this harness's to show)
+    on_slam = [st for st in driving if st.get("view", {}).get("source") == "slam" and st.get("pose")]
+    assert len(on_slam) >= len(driving) // 2, [st.get("view", {}).get("source") for st in driving]
+    assert all(st["pose"]["frame"] == "map" and st["pose"]["source"] == "slam" for st in on_slam)
     assert live.closed["child"]["close"]["container_left"] is False and rows[-1]["t"] == "slam_close"
     assert fake.error is None
     assert len(spent) >= 50 and len(timed_inputs.spent) >= 50
     assert max(spent) + max(timed_inputs.spent) < 5e-3, (sorted(spent)[-3:], sorted(timed_inputs.spent)[-3:])
+
+
+def test_a_disconnect_is_a_slam_break_at_its_edge():
+    """f-2 impl review r1 P2-1: the host's disconnect reaches the SLAM queue before the next connection's STATE."""
+    import teleop_slam
+
+    fresh = tb.LateFreshness()
+    inputs = teleop_slam.SlamInputs()
+    holder = SimpleNamespace(slam_inputs=inputs)
+    fresh.on_lost = lambda: tb.Bridge._slam_link_lost(holder)
+    fresh.on_disconnect()
+    items = inputs.take()
+    assert [(it.kind, it.why) for it in items] == [("break", "disconnect")]
+    holder.slam_inputs = None  # SLAM off: nothing to tell
+    fresh.on_disconnect()
 
 
 def test_the_live_slam_setup_takes_the_sdk_socket_beside_the_scan_socket_and_the_record_folder(tmp_path):
@@ -627,10 +645,11 @@ def test_the_live_slam_setup_takes_the_sdk_socket_beside_the_scan_socket_and_the
         teleop_slam.SdkFeed, teleop_slam.ChildBridge = orig
     assert made["path"] == "/run/scan/scan_sdk.sock" and made["cfg"] is lid
     argv = made["argv"]
-    assert argv[argv.index("--out") + 1] == str(tmp_path / "slam_bridge") and not (tmp_path / "slam_bridge").exists()
+    out = tmp_path / "teleop.slam_bridge"  # named after the record (f-2 impl review r1 P2-5)
+    assert argv[argv.index("--out") + 1] == str(out) and not out.exists()
     assert argv[argv.index("--bundle-root") + 1] == "/bundles" and argv[argv.index("--plan-check") + 1] == "off"
     assert argv[argv.index("--expect-map-id") + 1] == "m1" and argv[argv.index("--expect-registration-id") + 1] == "r1"
-    assert made["stderr"] == tmp_path / "slam_bridge.stderr"
+    assert made["stderr"] == tmp_path / "teleop.slam_bridge.stderr"
     args.sdk_socket = "/elsewhere/sdk.sock"
     live = tb.slam_live_setup(args, vehicle=bscan_t.VEH, media=SimpleNamespace(), record=None, load_lidar=lambda: lid)
     teleop_slam.SdkFeed = Feed

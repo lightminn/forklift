@@ -398,6 +398,18 @@ def test_a_slam_place_of_another_permit_history_or_under_a_hold_is_not_taken(kw,
     assert m.view[1] != "slam"
 
 
+def test_a_slam_place_is_not_used_once_the_display_worker_is_off():
+    """f-2 impl review r1 P2-2: only the worker keeps a SLAM place fresh; with it off the state leaves the place."""
+    m, _store = _media()
+    m.slam = _slam()
+    m.offer(_offer())
+    m.step(10 * S)
+    assert m.view[1] == "slam"
+    m.off = "store failed"
+    pose, view = m.placed_pose({"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0, "frame": "odom"})
+    assert view["frame"] == "odom" and pose["source"] == "odom"
+
+
 def test_without_a_slam_place_the_view_is_cs_as_before():
     m, _store = _media()
     m.slam = _slam(place=None)

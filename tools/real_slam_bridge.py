@@ -132,17 +132,21 @@ def main(argv=None) -> int:
     if differ:  # the pointer moved since the caller read its site: no container of another site comes up
         say({"ok": False, "reason": f"{rsl.PREFIX}:site_changed", "detail": differ})
         return 2
-    if a.expect_map_id is not None or a.expect_registration_id is not None:
+    expecting = a.expect_map_id is not None or a.expect_registration_id is not None
+
+    def stale_site() -> list:
         # the pointer may have moved while prepare_run read the site it named (A read, B registered, A's row still in
         # the registry): the prepared registration must still be the current one (f-2 plan review r2 P2-2)
         hashes = getattr(prep, "hashes", None) or {}
-        stale = sp.current_site_refusal(getattr(prep, "paths", None),
-                                        row=(getattr(getattr(prep, "site", None), "row", None) or {}),
-                                        s10a_sha256=hashes.get("s10a"), site_record_sha256=hashes.get("site_record"),
-                                        wait_s=5.0)
-        if stale:
-            say({"ok": False, "reason": f"{rsl.PREFIX}:site_changed", "detail": {"current_site": list(stale)}})
-            return 2
+        return list(sp.current_site_refusal(getattr(prep, "paths", None),
+                                            row=(getattr(getattr(prep, "site", None), "row", None) or {}),
+                                            s10a_sha256=hashes.get("s10a"),
+                                            site_record_sha256=hashes.get("site_record"), wait_s=5.0))
+
+    stale = stale_site() if expecting else []
+    if stale:
+        say({"ok": False, "reason": f"{rsl.PREFIX}:site_changed", "detail": {"current_site": stale}})
+        return 2
     try:
         a.out.mkdir(parents=True, exist_ok=False)
     except OSError as err:
@@ -160,18 +164,27 @@ def main(argv=None) -> int:
     except rsl.LaunchRefused as err:
         say({"ok": False, "reason": err.reason, "detail": err.detail})
         return exit_code(err.reason)
-    told = False
+    told, stale = False, []
     try:  # from here on the bridge is closed whatever happens, the ready line included (Codex launcher round 2 P2-5)
-        body = launch.body
-        told = say({"ok": True, "socket": launch.socket, "map_id": body.get("map_id"),
-                    "registration_id": body.get("registration_id"), "bundle": body.get("bundle"),
-                    "params_sha256": body["params"]["sha256"], "image_id": body.get("image_id"),
-                    "container": launch.container, "warnings": launch.warnings, "record": str(launch.record)})
-        while told and launch.proc.poll() is None and not stop.wait(0.2):  # nobody to attach: close at once
-            pass
+        # once more after the start: a registration that completed while the container came up (f-2 impl review r1
+        # P2-3) -- no ready line for another site's bridge
+        stale = stale_site() if expecting else []
+        if stale:  # the refusal first (the caller's ready line), then the close line below
+            say({"ok": False, "reason": f"{rsl.PREFIX}:site_changed", "detail": {"current_site": stale,
+                                                                               "after_start": True}})
+        else:
+            body = launch.body
+            told = say({"ok": True, "socket": launch.socket, "map_id": body.get("map_id"),
+                        "registration_id": body.get("registration_id"), "bundle": body.get("bundle"),
+                        "params_sha256": body["params"]["sha256"], "image_id": body.get("image_id"),
+                        "container": launch.container, "warnings": launch.warnings, "record": str(launch.record)})
+            while told and launch.proc.poll() is None and not stop.wait(0.2):  # nobody to attach: close at once
+                pass
     finally:
         res = rsl.close(launch)
     say({"close": res})
+    if stale:
+        return 2
     return 0 if res.get("ok") and told else 5
 
 

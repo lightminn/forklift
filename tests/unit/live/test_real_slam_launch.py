@@ -899,3 +899,23 @@ def test_a_pointer_that_moved_while_the_site_was_prepared_refuses_before_any_doc
     last = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert rc == 2 and last["reason"] == "slam_launch:site_changed"
     assert last["detail"] == {"current_site": ["current_site_stale:registration"]} and seen["wait_s"] == 5.0
+
+
+def test_a_registration_that_completes_while_the_container_starts_is_refused_and_the_bridge_closed(env, monkeypatch,
+                                                                                                   capsys):
+    """f-2 impl review r1 P2-3: the current site is checked again after the docker start, before the ready line; the
+    refusal comes first, the close line after it."""
+    cli = _cli_prep(monkeypatch, env, {})
+    monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    answers = iter([[], ["current_site_stale:registration"]])
+    monkeypatch.setattr(cli.sp, "current_site_refusal", lambda *a, **kw: next(answers))
+    launch = SimpleNamespace(body={"map_id": env.prep.map_id}, socket="/x.sock", proc=None)
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: launch)
+    closed = []
+    monkeypatch.setattr(cli.rsl, "close", lambda la: closed.append(la) or {"ok": True, "container_left": False})
+    rc = cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o6"), "--expect-map-id",
+                   env.prep.map_id, "--expect-registration-id", "the_registration"])
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert rc == 2 and closed == [launch]
+    assert lines[0]["ok"] is False and lines[0]["reason"] == "slam_launch:site_changed"
+    assert lines[0]["detail"]["after_start"] is True and lines[-1]["close"]["container_left"] is False
