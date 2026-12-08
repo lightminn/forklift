@@ -1639,3 +1639,88 @@ def test_a_neutral_queued_before_the_lift_came_back_on_is_not_the_release():
     r.run(2, teleop=lifting(0, released=True))
     r.run(30, teleop=lifting(1, released=False))
     assert r.mcu.lift > h0 + 0.005
+
+
+# ---------------------------------------------------------------- lift L2a-2: L1 lowers a cut multi-turn lift
+CALIB = 0xB5AE16FC
+
+
+class LowerMcu(LiftMcu):
+    """A LiftMcu on a multi-turn image: it reports ``calib`` and records every DRIVE's lowering flag."""
+
+    def __init__(self, calib=CALIB, **kw):
+        super().__init__(**kw)
+        self.calib, self.lowers = calib, []
+
+    def receive(self, msg, seq):
+        super().receive(msg, seq)
+        if isinstance(msg, Drive):
+            self.lowers.append(msg.lift_lower)
+
+    def state(self):
+        return replace(super().state(), vehicle_calibration=self.calib)
+
+
+def lower_rig(*, calibration=CALIB, board=True, mcu_calib=CALIB, cut=True):
+    r = Rig(mcu=LowerMcu(calib=mcu_calib), arbiter_kw={"speed_unmeasured_ok": True},
+            bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": 0.30, "lift_lower_calibration": calibration})
+    r.bridge.lift_lower_board = board
+    armed(r)
+    if cut:
+        r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(60, teleop=lifting(0, released=True))  # the wheels stood for over a second
+    return r
+
+
+def test_l1_lowers_a_cut_multiturn_lift_with_the_wheels_at_zero():
+    r = lower_rig()
+    assert r.recs[-1]["parts"]["lift"] == "missing"
+    assert r.bridge.lift_view()["lower"] == {"available": True, "why": None, "active": False}
+    n, k = len(r.sent), len(r.mcu.lowers)
+    r.run(20, teleop=lifting(-1, released=False))
+    lowers = [m for _t, m in r.sent[n:] if isinstance(m, Drive) and m.lift_lower]
+    assert lowers and all(not m.lift_hold for m in lowers)
+    assert any(r.mcu.lowers[k:])
+    assert not r.nonzero_sent(n)  # the wheels stay at 0 while lowering
+    assert r.bridge.lift_view()["lower"]["active"] and r.recs[-1]["lift"]["mode"] == "lower"
+    n = len(r.sent)
+    r.run(5, teleop=lifting(0, released=True))  # let go: the next DRIVEs no longer ask
+    later = [m for _t, m in r.sent[n:] if isinstance(m, Drive)]
+    assert later and not any(m.lift_lower for m in later[1:])
+    assert not r.bridge.lift_view()["lower"]["active"]
+
+
+@pytest.mark.parametrize(("kw", "why"), [
+    ({"calibration": None}, "unsupported"),
+    ({"board": False}, "board_single_turn"),
+    ({"mcu_calib": CALIB ^ 1}, "board_calibration"),
+    ({"cut": False}, "not_cut"),
+])
+def test_l1_never_asks_to_lower_where_the_board_would_refuse(kw, why):
+    r = lower_rig(**kw)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == why
+
+
+def test_the_operators_lift_off_and_r1_never_lower():
+    r = lower_rig()
+    n = len(r.sent)
+    r.run(20, teleop=lifting(1, released=False))  # R1 on a cut lift: nothing
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    r.bridge.set_part_off("lift", True)
+    r.run(1)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "not_cut"
+
+
+def test_no_lowering_while_the_drive_is_held_or_the_wheels_settle():
+    r = lower_rig()
+    r.run(30, teleop=FWD)
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))  # under a second after the wheels stopped
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] in ("wheels_settling", "drive_input")

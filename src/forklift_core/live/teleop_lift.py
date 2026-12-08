@@ -60,6 +60,23 @@ def teleop_lift_ends(lift_cfg) -> tuple[float, float]:
     return lo, hi
 
 
+def teleop_lift_lower_calibration(vehicle) -> int | None:
+    """The ``STATE.vehicle_calibration`` a board must report before the DEGRADE L1 lowering may be sent (lift L2a-2,
+    docs/plans/2026-12-08-lift-l2a-multiturn-control.md 3): this vehicle.yaml's short calibration id when its lift is
+    multi-turn, None when the session never lowers (a single-turn image refuses the DRIVE flag as a bad value)."""
+    from forklift_core.live.real_preconditions import _short_calibration
+    from forklift_core.plant.real_lift import lift_multiturn
+
+    return _short_calibration(vehicle.calibration_id) if lift_multiturn(vehicle.lift) is True else None
+
+
+def multiturn_board(usb_product) -> bool:
+    """Whether a USB product string names a multi-turn lift image (its ``lift=mt`` build tag, lift L2a-1)."""
+    from forklift_core.live.real_preconditions import LIFT_MT_TAG
+
+    return LIFT_MT_TAG in str(usb_product or "").split()
+
+
 def _seq_before(a: int, b: int) -> bool:
     """16-bit sequence ``a`` is before ``b``."""
     return ((int(a) - int(b)) & 0xFFFF) >= 0x8000
@@ -75,7 +92,7 @@ def _newest(a, b):
 @dataclass(frozen=True)
 class LiftStep:
     lift_m: float
-    mode: str  # "keep" or "target" (make_command's lift_mode)
+    mode: str  # "keep", "target" or "lower" (make_command's lift_mode; lower: the L2a-2 open-loop lowering)
     wheels_zero: bool  # the wheels stay at 0 this cycle (jogging or settling)
     jog: bool  # this cycle's frame is a jog frame
     ended: bool  # a jog ended this cycle: its frames still queued or being written must not reach the board

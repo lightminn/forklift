@@ -50,7 +50,7 @@ from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
-from forklift_core.live.teleop_lift import teleop_lift_ends  # noqa: E402
+from forklift_core.live.teleop_lift import multiturn_board, teleop_lift_ends, teleop_lift_lower_calibration  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
@@ -354,7 +354,8 @@ class Bridge:
                                     if safety_watch else None,
                                     **({"parts": self.parts, "kff": rt.open_loop_kff(self.vehicle),
                                         "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle),
-                                        "lift_ends": teleop_lift_ends(self.vehicle.lift)}
+                                        "lift_ends": teleop_lift_ends(self.vehicle.lift),
+                                        "lift_lower_calibration": teleop_lift_lower_calibration(self.vehicle)}
                                        if self.degrade else {}))
         self._fresh.target = self.core
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)
@@ -586,7 +587,8 @@ class Bridge:
                 # stand-based one (no MT stand on today's truck)
                 lv = self.core.lift_view()
                 if lv is not None:
-                    msg["lift_dirs"] = lv["dirs"]
+                    # L2a-2: a cut multi-turn lift still offers L1 (lowering open loop, by eye)
+                    msg["lift_dirs"] = sorted(set(lv["dirs"]) | ({-1} if lv["lower"]["available"] else set()))
                     msg["parts"]["lift_jog"] = lv
                 msg["speed_estimate"] = None if reading is None else reading.estimate
                 duty = st.duty_e4 if st is not None else (0, 0)
@@ -647,6 +649,8 @@ class Bridge:
             if e.kind == "connected" and e.detail.get("product") != self.usb_product:
                 # the board this session drives (plan 2.8's deployment pair): its USB product string, once per change
                 self.usb_product = e.detail.get("product")
+                if hasattr(self.core, "lift_lower_board"):
+                    self.core.lift_lower_board = multiturn_board(self.usb_product)  # lift L2a-2: L1 lowering's board
                 if self.record is not None:
                     self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product})
             # an arming whose zero was never seen: the host's own timeout, or the board's expiry first (STOPPING

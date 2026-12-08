@@ -661,7 +661,8 @@ class TeleopBridge:
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
                  kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
-                 lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M)) -> None:
+                 lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M),
+                 lift_lower_calibration: int | None = None) -> None:
         self.link, self.arbiter = link, link.a
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
@@ -740,6 +741,12 @@ class TeleopBridge:
         self.lift_jog = TeleopLiftJog(*lift_ends) if self.degrade else None
         self._lift_why: str | None = "not_armed"  # this cycle's reason no press may jog (None: a press may)
         self._lift_step: LiftStep | None = None
+        # lift L2a-2 (plan 3): L1 lowers a multi-turn lift its sensor cut, open loop, only on a board that reports this
+        # short calibration id and whose product string names a multi-turn image (``lift_lower_board``, set by the
+        # bridge from the link's opening); None: this session never lowers
+        self.lift_lower_calibration = lift_lower_calibration
+        self.lift_lower_board = False
+        self._lower_why: str | None = "unsupported"
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
         self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
@@ -1788,6 +1795,42 @@ class TeleopBridge:
         return applied
 
     # ------------------------------------------------------------------ the teleop lift (hardware-day review item 6)
+    def _lift_common(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
+        """The conditions a jog and a lowering share: armed teleop, the policy, the live press, no hold above."""
+        a = self.arbiter
+        if a.mode != "TELEOP" or not a.armed or a.preempt_latch is not None:
+            return "not_armed"
+        if out.source != "teleop" or not out.policy.drive_allowed:
+            return "policy"
+        if pressing and not (active and a.teleop is not None and bool(a.teleop.get("deadman"))):
+            return "no_input"
+        if held:
+            return "motion_held"
+        return self._stopped_above()
+
+    def _lower_blocker(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
+        """Why L1 may not lower the lift open loop this cycle (None: it may) -- lift L2a-2 (plan 3): the firmware takes
+        the DRIVE flag only on a multi-turn image, in DEGRADE, with the lift cut by its sensor (not switched off); any
+        other DRIVE with it is a bad value, so the host checks each of those first."""
+        if self.lift_lower_calibration is None:
+            return "unsupported"
+        if not self.lift_lower_board:
+            return "board_single_turn"
+        why = self._lift_common(out, active, held, pressing=pressing)
+        if why is not None:
+            return why
+        st = self.host.state
+        if st is None or st.mode != Mode.ARMED or int(st.vehicle_calibration) != self.lift_lower_calibration:
+            return "board_calibration"
+        if self.part_off["lift"] or getattr(self.link, "lift_off_held", False) or self.parts_view()["lift"] != "missing":
+            return "not_cut"  # a lift that works jogs; one switched off stays off
+        if not self._input_released():
+            return "drive_input"
+        zero = self.lift_jog.wheels_zero_s(st)
+        if zero is None or zero < LIFT_AFTER_WHEELS_S:
+            return "wheels_settling"
+        return None
+
     def _lift_blocker(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
         """Why a press may not jog the lift this cycle (None: it may). ``pressing`` False leaves out the live-input
         conditions: the console's buttons show the permit before a press."""
@@ -1829,6 +1872,12 @@ class TeleopBridge:
         measured = float(st.lift_m) if st is not None and math.isfinite(st.lift_m) else None
         step = self.lift_jog.step(permit=why is None, lift_dir=lift_dir, released=released, measured=measured,
                                   msg=None if a.teleop is None else (a.arm_gen, a.teleop_seq))
+        lower_why = self._lower_blocker(out, active, held, pressing=True)
+        self._lower_why = self._lower_blocker(out, active, held, pressing=False)
+        if lift_dir < 0 and lower_why is None and not step.jog:
+            # L2a-2: L1 held on a cut multi-turn lift -- the board lowers open loop while each DRIVE asks (3 s per press
+            # at most, stopped on the bottom current or a standing count); the wheels stay at 0
+            step = LiftStep(0.0, "lower", True, False, step.ended)
         if step.ended and self.lift_jog.jog_frames:
             frames = tuple(self.lift_jog.jog_frames)
             self.host.drop_frames(("DRIVE",), "lift_stop", keep_arming_zero=True, only=frames)
@@ -1836,7 +1885,7 @@ class TeleopBridge:
             self.lift_jog.jog_frames = []  # gone: a reversal's own frames are made after this
         self._lift_step = step
         rec["lift"] = {"state": self.lift_jog.state, "dir": lift_dir, "why": why, "target_m": step.lift_m,
-                       "mode": step.mode, "wheels_zero": step.wheels_zero}
+                       "mode": step.mode, "wheels_zero": step.wheels_zero, "lower_why": lower_why}
         if self.lift_jog.events:
             rec["lift_events"], self.lift_jog.events = self.lift_jog.events, []
         return step
@@ -1850,7 +1899,14 @@ class TeleopBridge:
                 and self.lift_jog.arm == (self.host.state.boot_id, self.host.state.arm_gen))
 
     def lift_view(self) -> dict | None:
-        return None if self.lift_jog is None else self.lift_jog.view(self._lift_why)
+        if self.lift_jog is None:
+            return None
+        v = self.lift_jog.view(self._lift_why)
+        s = self._lift_step
+        # lift L2a-2: whether L1 may lower the cut lift open loop now, why not, and whether this cycle lowers
+        v["lower"] = {"available": self._lower_why is None, "why": self._lower_why,
+                      "active": s is not None and s.mode == "lower"}
+        return v
 
     def _submit(self, now_ns: int, speed: float, q_cmd: list, q_meas, follow: bool, rec: dict,
                 deadline_ns: int | None = None, lift: LiftStep | None = None) -> float:

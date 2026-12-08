@@ -56,6 +56,15 @@ function liftJogText(j) {
   return now + end + why + " · 적재·포켓 판정 없음 — 눈으로 확인";
 }
 
+// Lift L2a-2: a multi-turn lift its sensor cut may still be lowered with L1, open loop -- the height is unknown, so
+// the operator watches the forks (the board stops on the bottom current, a standing count or 3 s per press).
+export function liftLowerText(j) {
+  const l = j?.lower;
+  if (!l) return "";
+  if (l.active) return " · L1 내리는 중 — 눈으로 보고 내림 · 위치 모름";
+  return l.available ? " · L1 로 내릴 수 있음 — 눈으로 보고 내림 · 위치 모름" : "";
+}
+
 export function partsRows(parts, estimate = null) {
   if (!parts || parts.degrade !== true) return [];
   const off = parts.off ?? {};
@@ -71,7 +80,7 @@ export function partsRows(parts, estimate = null) {
   const lift = parts.lift === "off_next" ? "정상 · 끔 예약(다음 무장부터)"
     : parts.lift === "on_next" ? "끔(운전자) · 켬 예약(다음 무장부터)"
     : parts.lift === "off" || (off.lift && parts.lift !== "missing") ? "끔(운전자) → 포크 꺼짐"
-    : parts.lift === "missing" ? "없음 → 포크 꺼짐" : "정상" + liftJogText(parts.lift_jog);
+    : parts.lift === "missing" ? "없음 → 포크 꺼짐" + liftLowerText(parts.lift_jog) : "정상" + liftJogText(parts.lift_jog);
   const l = parts.lidar ?? { state: "ok" };
   const lidar = l.state === "unconfigured" ? `미구성 · 장애물 정지 꺼짐 (${LIDAR_WHY[l.reason] ?? l.reason})`
     : l.state === "off" ? "끔(운전자) → 장애물 정지 꺼짐 · 운전자 상한"
