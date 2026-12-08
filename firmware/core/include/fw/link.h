@@ -9,8 +9,8 @@
 #include "fw/crc.h"
 
 #define LINK_VERSION 4u
-#define LINK_BODY_MAX 115u /* v4: the 109-byte STATE payload + 6 */
-#define LINK_WIRE_MAX 118u /* COBS(LINK_BODY_MAX) + delimiter, with room for one more code */
+#define LINK_BODY_MAX 117u /* v4: the 111-byte STATE payload (battery tail, battery plan 1) + 6 */
+#define LINK_WIRE_MAX 120u /* COBS(LINK_BODY_MAX) + delimiter, with room for one more code */
 
 #define LINK_DRIVE 0x01u
 #define LINK_ARM 0x02u
@@ -90,6 +90,11 @@ typedef struct {
     uint32_t vehicle_calibration;
     uint16_t state_slot, lift_interval_max_us;
     uint16_t lift_count_age_us; /* the reported count's acquisition age at mcu_time_us, saturated (0xFFFF: none) */
+    /* version 4 battery tail (docs/plans/2026-12-08-battery-voltage.md 1): PC5's averaged 16-bit ADC counts, 0 = no
+       reading. battery_present selects the 111-byte form; the core always sets it, a zeroed message is the
+       109-byte form (no tail) -- as the 13-byte ARM's flags_present. */
+    bool battery_present;
+    uint16_t battery_adc;
 } link_state;
 
 /* v4 STATE.lift_status */

@@ -218,11 +218,13 @@ def test_the_console_is_told_to_cycle_the_power_when_states_stop():
         b.cycle(now)
         for _conn, msg in b.channels.take_out():
             if msg.get("t") == "state":
-                seen.append((now - t0, msg.get("notes")))
-    early = [n for t, n in seen if t < 1.9e9]
-    late = [n for t, n in seen if t >= 2.0e9]
-    # the start guidance is always on the row (2026-12-07); the hint comes before it only after 2 s
-    assert all(n == [rt.START_GUIDANCE_TEXT] for n in early) and late and all(n == [tb.NO_STATE_HINT, rt.START_GUIDANCE_TEXT] for n in late)
+                seen.append((now - t0, msg.get("notes"), msg.get("guidance")))
+    early = [n for t, n, _g in seen if t < 1.9e9]
+    late = [n for t, n, _g in seen if t >= 2.0e9]
+    # the start guidance is always there, below in its own small list (2026-12-07; user 2026-12-08: the top line is
+    # for why it stopped); the hint is a note only after 2 s
+    assert seen and all(g == [rt.START_GUIDANCE_TEXT] for _t, _n, g in seen)
+    assert all(n is None for n in early) and late and all(n == [tb.NO_STATE_HINT] for n in late)
     assert "주 전원" in tb.NO_STATE_HINT
 
 

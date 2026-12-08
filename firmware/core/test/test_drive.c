@@ -1058,6 +1058,32 @@ static void state_report(void)
     CHECK_EQ_I(s.current_ma[DRIVE_CH_L], 32767); /* saturates */
 }
 
+/* Battery plan 2: the board's PC5 average goes to STATE as is, always in the 111-byte form; 0 is no reading; it
+   changes no mode, fault or ARM decision. */
+static void battery_in_state(void)
+{
+    boot(0);
+    ticks(3);
+    link_state s;
+    memset(&s, 0xA5, sizeof s);
+    drive_fill_state(&d, &s);
+    CHECK(s.battery_present);
+    CHECK_EQ_U(s.battery_adc, 0); /* no average yet */
+    uint32_t faults = s.fault_flags;
+    uint8_t mode = s.mode;
+    in.battery_adc = 43210u;
+    tick();
+    drive_fill_state(&d, &s);
+    CHECK(s.battery_present);
+    CHECK_EQ_U(s.battery_adc, 43210u);
+    CHECK_EQ_U(s.fault_flags, faults);
+    CHECK_EQ_U(s.mode, mode);
+    in.battery_adc = 0u;
+    tick();
+    drive_fill_state(&d, &s);
+    CHECK_EQ_U(s.battery_adc, 0);
+}
+
 static uint16_t kth_raw(uint16_t raw)
 {
     return (uint16_t)((raw << 4) | crc4_kth7801(raw, KTH_CRC_G704_BYTES));
@@ -6216,6 +6242,7 @@ int main(void)
     steer_end_stall_holds_a_lower_duty();
     lift_ref_never_leads_away_from_a_new_target();
     state_report();
+    battery_in_state();
     kth_counters_in_state();
     lift_turns_in_state();
     lift_interval_to_the_completion();

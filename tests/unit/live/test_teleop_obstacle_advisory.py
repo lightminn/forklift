@@ -74,3 +74,32 @@ def test_the_stops_above_the_cap_stay(above):
     n = len(r.sent)
     r.run(30, teleop=FWD)
     assert not r.nonzero_sent(n) and r.bridge.permit_view()["reason"] == above
+
+
+@pytest.mark.parametrize("why", ["motion_uncovered", "moving_fast", "turning_fast"])
+def test_a_live_lidars_refused_scans_are_advisory_in_degrade_and_stop_with_the_switch_off(why):
+    """Lead 2026-12-09: scans a live lidar delivers but the permit refuses to place (bridge_scan.REFUSALS) are shown,
+    not obeyed, in DEGRADE as unknown is; with --obstacle-stop they hold the truck."""
+    r = armed(rig(Floor(why, 0.0), advisory=True))
+    n = len(r.sent)
+    r.run(40, teleop=FWD)
+    assert top_wheel(r, n) > 0.5 * 0.10 / KFF + 1e-3 and r.bridge.permit_view()["reason"] == f"advisory:{why}"
+    r = armed(rig(Floor(why, 0.0), advisory=False))
+    r.run(10, teleop=FWD)
+    n = len(r.sent)
+    r.run(30, teleop=FWD)
+    assert not r.nonzero_sent(n) and r.bridge.permit_view()["reason"] == why
+
+
+def test_a_clear_layers_slow_down_keeps_the_operators_cap_in_degrade_and_shows_nothing():
+    """Lead 2026-12-09 (DEGRADE keeps 0.5 m/s, Codex #869 r6 P2-2): an "ok" whose limit is under the cap does not
+    slow the operator; there is no obstacle to show. Outside the advisory it slows as before."""
+    r = armed(rig(Floor("ok", 0.01), advisory=True))
+    n = len(r.sent)
+    r.run(40, teleop=FWD)
+    assert top_wheel(r, n) > 0.5 * 0.10 / KFF + 1e-3
+    assert r.bridge.permit_view()["reason"] == "ok" and r.bridge.advisory_now() is None
+    r = armed(rig(Floor("ok", 0.01), advisory=False))
+    n = len(r.sent)
+    r.run(40, teleop=FWD)
+    assert top_wheel(r, n) < 0.5 * 0.10 / KFF

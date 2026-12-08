@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import binascii
 
-BODY_MAX = 115  # version .. crc, bytes (v4: the STATE with its lift multi-turn tail)
+BODY_MAX = 117  # version .. crc, bytes (v4: the STATE with its lift multi-turn tail and battery tail)
 _ENCODED_MAX = BODY_MAX + 1  # COBS adds one byte per started 254-byte block
 
 

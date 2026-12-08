@@ -1992,7 +1992,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         raise AssemblyRefused(["files_changed:odometry_age"])  # the table judged is the table the layer takes
     age = json.loads(data.decode("utf-8"))
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
-    kappa = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
+    # how far the truck may curve between a scan and its placement: AUTO never commands past its own range (the
+    # steering map reaches +-45 deg for the teleop since 2026-12-08; the layer keeps the range it had before, Codex
+    # #869 r3). The encoder bound below stays on the whole map: a measurement, not a command.
+    kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
     # the layer's grid over the S10-A field and a metre round it (the odometry frame is the map frame at the HIL start,
     # 10.5); the teleop bridge's +-hall_half_m square (800 x 800 cells) is far larger than the field it drives in
     x0, x1, y0, y1 = _odom_bounds(cfg)
@@ -2085,6 +2088,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         params = EncoderSpeedParams(radius_m=vehicle.wheel_radius_m, counts_per_rev=vehicle.counts_per_wheel_rev,
                                     track_m=vehicle.track_m,  # the physical range: a measurement, not a command
                                     kappa_max=max(abs(k) for k in vehicle.steering.curvature_range),
+                                    steering=vehicle.steering,  # each reading's own bound (2026-12-09, lead)
+                                    steering_rate_rad_s=float(vehicle.steering_control["steering_rate_rad_s"]),
                                     axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)
 
         def t_of(n):

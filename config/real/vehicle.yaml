@@ -69,6 +69,14 @@ wheel_duty_sign:
   right: -1
   provenance: {source: user_observed_2026_12_08_truck_r_reversed, measured: true, until: S2}
 
+wheel_count_sign:
+  # The wheel encoders' count sign (L, R): the board's wheel_enc sign, a raw MT count times it is the vehicle's count
+  # (+ forward); the host and the polarity checks read the counts after it. 2026-12-08 on the truck (lead): L counted
+  # negative going forward, also rolled forward by hand, and DEGRADE dropped it for polarity. R stayed at 0 or noise
+  # (sensor or wiring, a hardware check), so its sign is not seen and stays +1.
+  left: {value: -1, provenance: {source: lead_observed_2026_12_08_truck_l_counts_negative_forward, measured: true, until: S2}}
+  right: {value: 1, provenance: {source: unchecked_2026_12_08_r_mt_zero_or_noise, measured: false, until: S2}}
+
 encoder_jump_limit:
   # The firmware's wheel-encoder bounds (rad/s at the wheel), the larger side for both wheels: a tick's MT step
   # implying a faster wheel is dropped as a jump (enc_jump_rad_s), and the same figure is the physical maximum the
@@ -101,6 +109,11 @@ steering_control:
   # the mechanism ends with no creep (teleop_creep_threshold_rad 10 = off: the /4 creep slowed every turn), while AUTO
   # keeps its creep and the planner / tracker cap it had before the steering map went to +-45 deg (auto_curvature_inv_m
   # = the old map's command range, 0.3616 1/m): no AUTO target reaches the ends the firmware no longer latches at.
+  # steering_rate_rad_s is also premise S1 (lead 2026-12-09, #869): the wheel angle moves no faster than this, so a
+  # reading's curvature bound is the measured q widened by the backlash (0.117 rad, real_vehicle.STEERING_BACKLASH_RAD)
+  # plus this rate over its time. Provisional, measured: false, and valid only while the bound holds: the firmware
+  # slews its target at this rate but its PI may catch up faster; tools/steer_rate_from_records.py reads the largest
+  # |dq/dt| from the teleop records, and a value above this raises it in a follow-up PR.
   steering_rate_rad_s: 1.0
   creep_threshold_rad: 0.05
   teleop_creep_threshold_rad: 10.0

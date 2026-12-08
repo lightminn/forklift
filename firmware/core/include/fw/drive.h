@@ -270,6 +270,7 @@ typedef struct {
     uint32_t abs_time_us[2]; /* HAL clock when each fresh frame was acquired (SPI completion), never after now_us */
     uint32_t adc_raw[DRIVE_CH_COUNT];
     bool adc_fresh;
+    uint16_t battery_adc; /* battery plan 2: the board's PC5 average in 16-bit counts, 0 = none (STATE only) */
     bool nfault_low[DRIVE_CH_COUNT];
     bool estop_active;
     bool cycle_overrun; /* this cycle started late (set by the app) */
@@ -322,6 +323,7 @@ typedef struct drive {
     abs_axis steer, lift;
     lift_turns lturns; /* v4: observation only in L1; control stays on abs_axis (plan 2.5) */
     bool adc_fresh_now; /* this tick's ADC sample was fresh (STATE lift_status current_fresh) */
+    uint16_t battery_adc; /* battery plan 2: the last board average, reported only -- no decision reads it */
     uint16_t adc_bad_streak;
     bool adc_valid;
     bool over_active[DRIVE_CH_COUNT];

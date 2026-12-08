@@ -41,6 +41,7 @@ from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
 from forklift_core.safety.arbiter import DEFERRED, Feedback
 from forklift_core.safety.truth_access import SafetySpeed
 
@@ -2071,10 +2072,12 @@ class RealLoop:
     # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
     B_PREVIEW_SPEED_SLACK_MPS = 0.06  # round 3 P2: a valid standing bound reaches 0.054 m/s (real-parts harness)
 
-    def _b_stop_model(self) -> dict:
+    def _b_stop_model(self, *, mechanical: bool = False) -> dict:
         """The B sweep's stopping model: the link's own latency and the drive deceleration, never shorter than the
-        operating permission's stop (latency, deceleration, margin; Codex 10b-2 impl round 1 P2-2), over the whole
-        mechanical steering range."""
+        operating permission's stop (latency, deceleration, margin; Codex 10b-2 impl round 1 P2-2), over AUTO's
+        command range widened by the nominal steering response -- B is driven in AUTO, whose commands stay inside
+        it (since the 2026-12-08 truck night the map reaches the mechanism ends at +-45 deg for the teleop alone).
+        ``mechanical``: the whole map, for a check that has no measured angle to narrow it (lead 2026-12-09)."""
         latency = float(self.host.cfg.cap_ms) / 1000.0 + float(self.host.cfg.state_max_age_s)
         decel = float(self.core.settings.get("drive_acceleration_mps2", 0.3))
         margin = 0.0
@@ -2083,7 +2086,18 @@ class RealLoop:
             stop_ = perm_.stopping
             latency, decel = max(latency, float(stop_.latency_s)), min(decel, float(stop_.decel_mps2))
             margin = float(stop_.margin_m)
-        kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
+        steering = self.kin.cfg.steering
+        kappa = max(abs(float(k)) for k in steering.curvature_range)
+        if not mechanical:
+            # from the measured steering to AUTO's command ends, widened by the response and the backlash (Codex #869
+            # r4 P1-1: a q left at 30 deg by a manual drive is turned from); no measured q: the whole map
+            st = self.host.state
+            q = None if st is None or int(st.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID) \
+                else float(st.steering_rad)
+            auto = [steering.angle(float(k)) for k in self.kin.cfg.auto_command_curvature_range]
+            k_auto = None if q is None or None in auto else steering.curvature_bound(
+                [float(q), *auto], STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD)
+            kappa = kappa if k_auto is None else min(kappa, float(k_auto))
         return {"latency_s": latency, "decel_mps2": decel, "kappa_max_inv_m": kappa, "margin_m": margin}
 
     def _recognition_write_check(self, frame, limit_ns) -> tuple | None:
@@ -2808,7 +2822,10 @@ class RealLoop:
                         "last_rx_seq": int(state.last_rx_seq), "mode": int(state.mode),
                         "faults": int(state.fault_flags), "reject": int(state.reject_reason),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
-                        "max_age_s": float(self.host.cfg.state_max_age_s)})
+                        "max_age_s": float(self.host.cfg.state_max_age_s),
+                        # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
+                        # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
+                        "battery_adc": state.battery_adc})
         step = odometry_step(self.odometry, state)
         before = self.odom_pose
         self.odom_pose = tuple(float(v) for v in step.pose)
@@ -3175,7 +3192,7 @@ class RealLoop:
         verified bound -- the lead's to decide) -- inside the mechanical range; without a measured angle, the
         mechanical range's largest. ``stop_m`` adds the permission's margin along (the
         reach)."""
-        model = self._b_stop_model()
+        model = self._b_stop_model(mechanical=True)  # narrowed below by the measured angle when there is one
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
         v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
         travel = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"]))
@@ -3190,8 +3207,8 @@ class RealLoop:
                 if f is not None and f.steering and int(f.expires_ns) > now_ns:
                     targets.append(float(f.steering[0]))
             lo_, hi_ = self.kin.cfg.steering.angle_range
-            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD, float(lo_))
-            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD, float(hi_))
+            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD - STEERING_BACKLASH_RAD, float(lo_))  # Codex #869 r4
+            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD, float(hi_))
             ks = [self.kin.held_curvature((q,)) for q in (lo, hi)]
             if all(k is not None for k in ks):
                 kappa, basis, q_span = min(kappa, max(abs(float(k)) for k in ks)), "steer_bound", [lo, hi]
