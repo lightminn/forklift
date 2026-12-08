@@ -143,7 +143,9 @@ The design above stands. f-2 adds what it left open, read against main 670e348a:
    record folder (the launcher's free-space floor) is `off("no_record")`: the child's `--out` lives in it.
    - **The site (a decision change, plan review r1 P2-3).** The child resolves the current site again
      (`prepare_run` on the pointer); (c).1 / (f).2 said one verified site per session. The two expected ids make the
-     child refuse **before** the docker start when the pointer has moved since (c) loaded (`site_changed`, exit 2),
+     child refuse **before** the docker start when the pointer has moved since (c) loaded (`site_changed`, exit 2);
+     right before the docker start it also runs `site_pointer.current_site_refusal` on the prepared row (A read, B
+     registered, A's row still in the registry passes the ids but not this -- plan review r2 P2-2),
      so no other site's container comes up; the console then says `off("site_changed")` and keeps (c)'s map. A
      re-registration during a teleop session is the only way there, and it now ends SLAM for that session instead
      of handing the child (c)'s frozen inputs (which `prepare_run` does not take apart from the pointer).
@@ -174,6 +176,9 @@ The design above stands. f-2 adds what it left open, read against main 670e348a:
      seed only; a hello's `ready` is taken without them. So the thread fixes, with the hello, the snapshot STATE's
      boot, its own odometry generation and pose, and from then on latches any STATE that is not continuous, has
      another boot, or lies past the limits from the snapshot -- a move that comes back to the start is still a move.
+     The stillness that starts the check also needs every STATE within 0.2 s of the one before (a receipt gap is
+     unmeasured time). When `ready` comes, the queue is drained once more, and the newest STATE must be at most 0.2 s
+     old (`off("no_state_at_ready")` -- STATEs that stopped arriving latch nothing; plan review r2 P2-1).
      The latch is read before the `ready` is adopted: set, it is `off("moved_during_start")`; `not_localized` is
      `off("start_not_localized")`. No retry in this step (a seed from the console stays out of scope); the operator
      restarts the console to try again.
@@ -189,21 +194,23 @@ The design above stands. f-2 adds what it left open, read against main 670e348a:
    (`off("input_break")`); the permit frame changed, so the place cannot carry over.
 8. **Close.** `stop_media` (after the DISARM) sets the thread's stop: the bridge socket and the SDK socket close in a
    `finally` (the bridge ends on its one client's close), then the child gets SIGTERM and up to 45 s to close the
-   container; its close line (`container_left`) goes to the record before the footer. A child still alive then is
+   container once it is up, 75 s while it is still starting (a docker create / start in progress and the failed
+   start's cleanup, up to 30 s each -- plan review r2 P2-3); its close line (`container_left`) goes to the record before the footer. A child still alive then is
    killed and the record says `slam_close: timeout`.
    - **The service (plan review r1 P2-4).** `forklift-teleop-console.service` sends SIGTERM to the whole cgroup
      (`KillMode=control-group`) and gives 15 s: the child would close at the same moment as the DISARM, and be
      killed before its container is removed. The unit gets `KillMode=mixed` (SIGTERM to the console alone, which
-     disarms first and then closes the child; SIGKILL to what is left only at the timeout) and `TimeoutStopSec=60`.
+     disarms first and then closes the child; SIGKILL to what is left only at the timeout) and `TimeoutStopSec=90`.
      The unit is installed by hand (`deploy/jetson/README.md`), so the change takes effect only after that
      reinstall; the note goes with it.
 9. **The 20 ms cycle (plan review r1 P2-5).** The cycle's share is one append per STATE; the thread (SDK
    receive, `from_feed`, odometry, the source) runs at `nice 10` on its own native thread id
    (`os.setpriority(PRIO_PROCESS, threading.get_native_id(), 10)`), and the docker start is in the child. The
    integration test runs the armed truck with SLAM on (fake launcher and fake bridge) and off on the same inputs and
-   holds the cycle's own share under 5 ms as (c) did. On the Jetson, the live check records `cycle_gap` p99, maximum
+   holds the cycle's own share -- `_on_state`'s append included, not only `_media_step` -- under 5 ms as (c) did. On the Jetson, the live check records `cycle_gap` p99, maximum
    and the count of 1 s windows with three gaps over 40 ms (`loop_slow`'s rule) separately for the child's start and
-   for steady SLAM, against SLAM off on the same drive (the teleop scan-worker plan's Jetson criterion).
+   for steady SLAM, against SLAM off on the same drive: p99 ≤ 25 ms in each, and at most two gaps over 40 ms in any
+   moving 1 s window (the teleop scan-worker plan's Jetson criterion).
 10. **What the session sends.** `state.slam_pose` keeps `{state, why}`; the record gets a row at each state change, the
    child's ready and close lines, and the reply count at the end. Nothing here can stop the truck or the console.
 
@@ -264,6 +271,9 @@ Criterion: P1/P2 only for truck behaviour, test verdicts or a user/lead decision
 | f-2 r1 P2-4 | The service's cgroup SIGTERM and 15 s cut the child's close. | `KillMode=mixed`, `TimeoutStopSec=60` (f-2 8). |
 | f-2 r1 P2-5 | No check of the 20 ms cycle with SLAM on. | Thread at nice 10; the integration share test on/off; the Jetson `cycle_gap` record (f-2 9). |
 | f-2 r1 P3 | Re-place the scan on a new correction; close the SDK socket; a session without a record. | f-2 6, 8, 1. |
+| f-2 r2 P2-1 | STATEs that stop arriving after the seventh start scan latch nothing, so a late `ready` passes. | A 0.2 s gap bound in the stillness; the queue drained again at `ready` and the newest STATE at most 0.2 s old (f-2 5). |
+| f-2 r2 P2-2 | A pointer moved while the child prepared A can pass both ids. | `current_site_refusal` on the prepared row right before the docker start (f-2 1). |
+| f-2 r2 P2-3 | A child stopped while it starts needs up to 60 s. | 75 s while starting, 45 s once up; `TimeoutStopSec=90` (f-2 8). |
 
 Plan reviews ended at round 3 (the 1–3 target).
 

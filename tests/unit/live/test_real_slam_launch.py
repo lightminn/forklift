@@ -872,9 +872,30 @@ def test_an_expected_site_id_that_differs_refuses_before_any_docker_start(env, m
 def test_expected_site_ids_that_match_go_on_to_the_launch(env, monkeypatch, capsys):
     cli = _cli_prep(monkeypatch, env, {})
     monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    monkeypatch.setattr(cli.sp, "current_site_refusal", lambda *a, **kw: [])
     reached = []
     monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: reached.append(1) or (_ for _ in ()).throw(
         rsl.LaunchRefused("busy", "x")))
     cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o4"), "--expect-map-id", env.prep.map_id,
               "--expect-registration-id", "the_registration"])
     assert reached == [1]
+
+
+def test_a_pointer_that_moved_while_the_site_was_prepared_refuses_before_any_docker_start(env, monkeypatch, capsys):
+    """A read, B registered, A's row still in the registry: the ids match A, the current pointer does not (f-2 plan
+    review r2 P2-2)."""
+    cli = _cli_prep(monkeypatch, env, {})
+    monkeypatch.setattr(cli, "registration_id", lambda prep: "the_registration")
+    seen = {}
+
+    def stale(paths, **kw):
+        seen.update(kw)
+        return ["current_site_stale:registration"]
+
+    monkeypatch.setattr(cli.sp, "current_site_refusal", stale)
+    monkeypatch.setattr(cli.rsl, "start", lambda prep, **kw: pytest.fail("the docker start must not be reached"))
+    rc = cli.main(["--bundle-root", str(env.tmp / "b"), "--out", str(env.tmp / "o5"), "--expect-map-id",
+                   env.prep.map_id, "--expect-registration-id", "the_registration"])
+    last = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert rc == 2 and last["reason"] == "slam_launch:site_changed"
+    assert last["detail"] == {"current_site": ["current_site_stale:registration"]} and seen["wait_s"] == 5.0

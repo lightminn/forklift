@@ -132,6 +132,17 @@ def main(argv=None) -> int:
     if differ:  # the pointer moved since the caller read its site: no container of another site comes up
         say({"ok": False, "reason": f"{rsl.PREFIX}:site_changed", "detail": differ})
         return 2
+    if a.expect_map_id is not None or a.expect_registration_id is not None:
+        # the pointer may have moved while prepare_run read the site it named (A read, B registered, A's row still in
+        # the registry): the prepared registration must still be the current one (f-2 plan review r2 P2-2)
+        hashes = getattr(prep, "hashes", None) or {}
+        stale = sp.current_site_refusal(getattr(prep, "paths", None),
+                                        row=(getattr(getattr(prep, "site", None), "row", None) or {}),
+                                        s10a_sha256=hashes.get("s10a"), site_record_sha256=hashes.get("site_record"),
+                                        wait_s=5.0)
+        if stale:
+            say({"ok": False, "reason": f"{rsl.PREFIX}:site_changed", "detail": {"current_site": list(stale)}})
+            return 2
     try:
         a.out.mkdir(parents=True, exist_ok=False)
     except OSError as err:
