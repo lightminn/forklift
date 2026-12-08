@@ -340,6 +340,8 @@ class Bridge:
         # writes would drop it, Codex r1 P2); sent in this FAULT episode (the board's refusal is shown)
         self._clear_pending = False
         self._clear_sent_ns: int | None = None
+        self._clear_seq: int | None = None
+        self._clear_not_sent_told = False
         self._video_off_seen = 0
         self._video_off_row_s: float | None = None
         self.video_counts = {"video_disarms": 0, "mcu_expiries": 0, "video_off_refused": 0}
@@ -571,6 +573,8 @@ class Bridge:
         rec["fault_clear"] = "queued" if blocked is None else f"blocked:{blocked.reason}"
         if blocked is None:
             self._clear_sent_ns = now_ns
+            self._clear_seq = getattr(self.host, "last_queued_seq", None)
+            self._clear_not_sent_told = False
             self.core.last_ping_ns = now_ns
         else:
             self._clear_failed(rec["fault_clear"])
@@ -1009,6 +1013,9 @@ class Bridge:
         self._arm_wait = rec.get("arm_wait")
         if st is None or st.mode not in (Mode.FAULT, Mode.ESTOP):
             self._clear_sent_ns = None  # the FAULT episode is over
+        elif self._clear_answer(st) == "NOT_SENT" and not self._clear_not_sent_told:
+            self._clear_not_sent_told = True  # queued, then dropped before the write (Codex r3 P2)
+            self._clear_failed("dropped_from_queue")
 
     def why_view(self) -> dict | None:
         st = self.host.state
@@ -1018,17 +1025,31 @@ class Bridge:
                                  fault_flags=0 if st is None else int(st.fault_flags), mode=self.arbiter.mode,
                                  stop=self._why_stop, arm_wait=self._arm_wait, clock_progress=prog,
                                  degrade=self.degrade,
-                                 clear_refused=self._clear_refused(st))
+                                 clear_answer=self._clear_answer(st))
 
     CLEAR_JUDGE_NS = 100_000_000
 
-    def _clear_refused(self, st) -> str | None:
-        """The board's answer to this clear: only from a STATE read at least 100 ms after it was queued (an earlier
-        one may still show the previous command's refusal, Codex r2 P2); its reason, else UNKNOWN."""
-        rx = getattr(self.host, "_state_rx_ns", None)
-        if st is None or self._clear_sent_ns is None or rx is None or rx < self._clear_sent_ns + self.CLEAR_JUDGE_NS:
+    def _clear_answer(self, st) -> str | None:
+        """What became of this clear, for the top line (Codex r2/r3 P2: a time alone proves no answer):
+        NOT_SENT -- dropped from the queue before the write (a DISARM drops a queued CLEAR_FAULTS);
+        TAKEN -- the board accepted it (its last_rx_seq reached the clear's seq with no refusal: drive.c sets both) and
+        is in FAULT again, e.g. the driver re-initialisation failed;
+        the refusal's name -- a STATE read at least 100 ms after it shows a refusal and the seq not reached;
+        UNANSWERED -- 100 ms later neither. None: no clear in this FAULT episode, or too early."""
+        if st is None or self._clear_sent_ns is None:
             return None
-        return "UNKNOWN" if st.reject_reason == RejectReason.NONE else st.reject_reason.name
+        seq = self._clear_seq
+        if seq is not None and getattr(self.host, "last_dropped", {}).get("CLEAR_FAULTS") == seq:
+            return "NOT_SENT"
+        rx = getattr(self.host, "_state_rx_ns", None)
+        if rx is None or rx < self._clear_sent_ns + self.CLEAR_JUDGE_NS:
+            return None
+        reached = seq is not None and ((int(st.last_rx_seq) - seq) & 0xFFFF) < 0x8000
+        if reached and st.reject_reason == RejectReason.NONE:
+            return "TAKEN"
+        if st.reject_reason != RejectReason.NONE and not reached:
+            return st.reject_reason.name
+        return "UNANSWERED"
 
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""

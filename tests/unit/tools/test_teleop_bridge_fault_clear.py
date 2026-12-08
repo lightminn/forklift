@@ -24,12 +24,15 @@ class Host:
     def __init__(self, state, blocked=None, fresh=True, queued=0, rx_ns=None):
         self.state, self.blocked, self.cleared, self.fresh = state, blocked, [], fresh
         self._outbox, self.cfg, self._state_rx_ns = [None] * queued, type("C", (), {"outbox_max": 16}), rx_ns
+        self.last_queued_seq, self.last_dropped = None, {}
 
     def health(self, now_ns):
         return type("H", (), {"fresh": self.fresh})
 
     def request_clear_faults(self, now_ns):
         self.cleared.append(now_ns)
+        if self.blocked is None:
+            self.last_queued_seq = 40
         return self.blocked
 
 
@@ -90,24 +93,68 @@ def test_a_clear_whose_board_left_the_fault_meanwhile_is_dropped():
     assert rec == {"fault_clear": "dropped"} and not b.host.cleared and not b._clear_pending  # noqa: SLF001
 
 
-def test_the_refusal_is_judged_only_on_a_state_read_after_the_clear():
-    """Codex r2 P2: a STATE made before the board took the clear still shows the previous command's refusal."""
+def _sent_clear(rx_ns):
     from forklift_core.mcu_link.messages import RejectReason
     b, _ = bridge(degrade=True)
-    st = dataclasses.replace(faulted(), reject_reason=RejectReason.LATCHED)
-    b.host = Host(st, rx_ns=7_050_000_000)
+    st = dataclasses.replace(faulted(), reject_reason=RejectReason.LATCHED, last_rx_seq=39)
+    b.host = Host(st, rx_ns=rx_ns)
     b._fault_clear_request({}, 5.0)  # noqa: SLF001
-    b._clear_now(7_000_000_000, {})  # noqa: SLF001
-    assert b._clear_refused(st) is None  # noqa: SLF001 -- read 50 ms after: not yet
+    b._clear_now(7_000_000_000, {})  # noqa: SLF001 -- CLEAR_FAULTS seq 40
+    return b, st
+
+
+def test_the_answer_is_judged_only_on_a_state_read_after_the_clear():
+    """Codex r2 P2: a STATE made before the board took the clear still shows the previous command's refusal."""
+    from forklift_core.mcu_link.messages import RejectReason
+    b, st = _sent_clear(7_050_000_000)
+    assert b._clear_answer(st) is None  # noqa: SLF001 -- read 50 ms after: not yet
     b.host._state_rx_ns = 7_100_000_000
-    assert b._clear_refused(st) == "LATCHED"  # noqa: SLF001
-    st0 = dataclasses.replace(faulted(), reject_reason=RejectReason.NONE)
-    assert b._clear_refused(st0) == "UNKNOWN"  # noqa: SLF001
+    assert b._clear_answer(st) == "LATCHED"  # noqa: SLF001 -- refused, seq 40 not reached
+    st0 = dataclasses.replace(st, reject_reason=RejectReason.NONE)
+    assert b._clear_answer(st0) == "UNANSWERED"  # noqa: SLF001 -- neither a refusal nor seq 40
+
+
+def test_a_clear_the_board_took_and_faulted_again_is_not_shown_as_refused():
+    """Codex r3 P2: accepted (last_rx_seq 40, no refusal: drive.c sets both), then DRIVER_NOT_READY at the
+    re-initialisation -- the line says the board took it and faulted again, not that it refused."""
+    from forklift_core.mcu_link.messages import RejectReason
+    b, st = _sent_clear(7_100_000_000)
+    again = dataclasses.replace(st, reject_reason=RejectReason.NONE, last_rx_seq=40,
+                                fault_flags=FaultFlag.DRIVER_NOT_READY)
+    assert b._clear_answer(again) == "TAKEN"  # noqa: SLF001
+    b.host.state = again
+    w = b.why_view()
+    assert "받았지만 다시 고장" in w["text"] and "거부" not in w["text"]
+
+
+def test_a_clear_dropped_from_the_queue_is_told_and_shown():
+    """Codex r3 P2: queued, then a DISARM dropped it before the write (a write stalled on USB): the console gets
+    fault_clear_not_sent once and the line says it did not go out -- not the previous refusal."""
+    b, st = _sent_clear(7_000_000_000)
+    b.host.last_dropped["CLEAR_FAULTS"] = 40
+    b.channels.take_out()
+    assert b._clear_answer(st) == "NOT_SENT"  # noqa: SLF001 -- at once, before the 100 ms
+    b._note_why({})  # noqa: SLF001
+    b._note_why({})  # noqa: SLF001
+    told = [m for _c, m in b.channels.take_out() if m.get("kind") == "fault_clear_not_sent"]
+    assert len(told) == 1 and told[0]["reason"] == "dropped_from_queue"
+    assert "나가지 못함" in b.why_view()["text"]
+
+
+def test_the_host_records_a_dropped_clear():
+    from forklift_core.mcu_link.messages import ClearFaults
+    from forklift_core.plant.mcu_host import HostConfig, McuLinkHost
+    h = McuLinkHost(HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=8))
+    h._enqueue("CLEAR_FAULTS", ClearFaults(1), 0)  # noqa: SLF001
+    seq = h.last_queued_seq
+    h.request_disarm(0)  # drops the queued CLEAR_FAULTS
+    assert h.last_dropped == {"CLEAR_FAULTS": seq}
+    assert [o.kind for o in h._outbox] == ["DISARM"]  # noqa: SLF001
 
 
 def test_the_boards_refusal_of_the_clear_is_on_the_top_line():
     w = stop_why.why_view(mcu_mode=Mode.FAULT, fault_flags=int(FaultFlag.OVERCURRENT_L), mode="STOPPED", stop=None,
-                          arm_wait=None, clear_refused="SENSOR_INVALID")
+                          arm_wait=None, clear_answer="SENSOR_INVALID")
     assert "보드가 결함 지우기를 거부" in w["text"] and "SENSOR_INVALID" in w["text"] and w["clear"]
 
 

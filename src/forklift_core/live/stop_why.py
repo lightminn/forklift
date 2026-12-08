@@ -69,12 +69,16 @@ STOP_TEXT: dict[str, str] = {
     "fault_clear": "결함 지우기 — 보드 재시작 뒤 새로 무장",
 }
 
-# the board's refusal of a CLEAR_FAULTS (contract 3.2)
+# what became of a CLEAR_FAULTS: the bridge's own outcomes, then the board's refusals (contract 3.2)
+CLEAR_OUTCOME_TEXT: dict[str, str] = {
+    "NOT_SENT": "결함 지우기가 보드로 나가지 못함 — 다시 누르세요",
+    "TAKEN": "보드가 결함 지우기를 받았지만 다시 고장(드라이버 재초기화 실패 등) — 위 결함부터 확인",
+    "UNANSWERED": "결함 지우기에 보드 응답이 확인되지 않음 — 다시 누르세요",
+}
 CLEAR_REFUSED_TEXT: dict[str, str] = {
     "SENSOR_INVALID": "센서 조건(KTH 범위 밖 또는 전류 측정 무효; f296d7d5d 이전 펌웨어는 KTH 무효도 거부)",
     "ESTOP_ACTIVE": "비상정지 입력이 눌려 있음",
     "BOOT_MISMATCH": "보드가 그사이 재시작됨 — 다시 누르세요",
-    "UNKNOWN": "보드가 아직 고장 상태(이유 모름) — 다시 누르세요",
 }
 
 ARM_WAIT_TEXT: dict[str, str] = {
@@ -127,7 +131,7 @@ def stop_text(reason: str) -> str:
 
 def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[str, int] | None,
              arm_wait: str | None, clock_progress: tuple[float, float] | None = None,
-             degrade: bool = False, clear_refused: str | None = None) -> dict | None:
+             degrade: bool = False, clear_answer: str | None = None) -> dict | None:
     """The top line: ``{"tone": "bad" | "wait", "text": str, "faults": [bit names], "clear": bool}`` or None.
 
     Order: the board faulted or in e-stop (CLEAR offered), then the console stopped (with the board's bits at the
@@ -137,8 +141,10 @@ def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[
         head = "비상정지" if mcu_mode == Mode.ESTOP else "고장"
         acts = _actions(names) or [CLEAR]
         text = f"{head}: {fault_line(names) or '결함 비트 없음'} — {' · '.join(acts)}"
-        if clear_refused is not None:
-            text += f" · 보드가 결함 지우기를 거부: {CLEAR_REFUSED_TEXT.get(clear_refused, clear_refused)}({clear_refused})"
+        if clear_answer in CLEAR_OUTCOME_TEXT:
+            text += f" · {CLEAR_OUTCOME_TEXT[clear_answer]}"
+        elif clear_answer is not None:
+            text += f" · 보드가 결함 지우기를 거부: {CLEAR_REFUSED_TEXT.get(clear_answer, clear_answer)}({clear_answer})"
         return {"tone": "bad", "text": text, "faults": names, "clear": True}
     if mode == "STOPPED" and stop is not None:
         reason, flags = stop
@@ -159,4 +165,4 @@ def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[
     return None
 
 
-__all__ = ["ARM_WAIT_TEXT", "CLEAR_REFUSED_TEXT", "FAULT_TEXT", "STOP_TEXT", "fault_line", "fault_names", "stop_text", "why_view"]
+__all__ = ["ARM_WAIT_TEXT", "CLEAR_OUTCOME_TEXT", "CLEAR_REFUSED_TEXT", "FAULT_TEXT", "STOP_TEXT", "fault_line", "fault_names", "stop_text", "why_view"]
