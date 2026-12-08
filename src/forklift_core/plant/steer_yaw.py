@@ -255,7 +255,13 @@ def segment_rows(st: StateSeries, imu: ImuSeries, biases, up, *, metres_per_coun
         t0, t1 = int(st.t_ns[i]), int(st.t_ns[j - 1])
         q_seg = float(st.q[i:j].mean())
         base = {"t0_ns": t0, "t1_ns": t1, "q_rad": q_seg}
-        if not _covers(imu.gyro_t_ns, (t0, t1), SEG_GAP_S):
+        pad = int(SEG_GAP_S * 1e9)
+        m = _within(imu.gyro_t_ns, (t0 - pad, t1 + pad))
+        ta = imu.gyro_t_ns[m]
+        # covered: a sample at or before t0 and at or after t1 and no step over SEG_GAP_S between them -- the end
+        # rates are interpolated only across such a step (Codex yaw r3 P2-2)
+        a, b = np.searchsorted(ta, t0, "right") - 1, np.searchsorted(ta, t1, "left")
+        if a < 0 or b >= len(ta) or np.max(np.diff(ta[a:b + 1])) > pad:
             skipped.append({**base, "reason": "the gyro does not cover the segment"})
             continue
         if not (any(t0 - reach <= e <= t0 for _s, e in ends) and any(t1 <= s <= t1 + reach for s, _e in ends)):
@@ -264,9 +270,7 @@ def segment_rows(st: StateSeries, imu: ImuSeries, biases, up, *, metres_per_coun
         # the yaw over exactly [t0, t1], the wheel distance's own ends: the rate at each end interpolated from the
         # samples around it (a gyro sample up to SEG_GAP_S inside an end would otherwise drop that end's yaw,
         # Codex yaw r2 P2-5)
-        pad = int(SEG_GAP_S * 1e9)
-        m = _within(imu.gyro_t_ns, (t0 - pad, t1 + pad))
-        ta = imu.gyro_t_ns[m].astype(float)
+        ta = ta.astype(float)
         ra = (imu.gyro[m] - bias_at(biases, ta)) @ up
         inner = (ta > t0) & (ta < t1)
         tg = np.concatenate(([t0], ta[inner], [t1]))

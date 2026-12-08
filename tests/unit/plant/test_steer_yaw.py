@@ -160,6 +160,19 @@ def test_the_gyro_is_integrated_over_the_wheel_distances_own_ends():
         assert a["kappa_inv_m"] == pytest.approx(b["kappa_inv_m"], abs=0.002 + 0.003 * abs(b["kappa_inv_m"]))
 
 
+def test_a_gyro_gap_across_a_runs_end_skips_it():
+    """Codex yaw r3 P2-2: a 195 ms gap straddling a run's start is not bridged by the end interpolation."""
+    st, imu = session()
+    v = sy.left_speed(st, MPC)
+    biases, up = sy.bias_and_up(imu, sy.still_windows(st, v))
+    i, _j = sy.steady_segments(st, v)[4]
+    t0 = int(st.t_ns[i])
+    keep = ~((imu.gyro_t_ns > t0 - int(0.1e9)) & (imu.gyro_t_ns < t0 + int(0.095e9)))
+    cut = sy.ImuSeries(imu.gyro_t_ns[keep], imu.gyro[keep], imu.accel_t_ns, imu.accel)
+    rows, skipped = sy.segment_rows(st, cut, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
+    assert len(rows) == len(RUNS) - 1 and len(skipped) == 1 and "gyro" in skipped[0]["reason"]
+
+
 def test_a_state_gap_breaks_a_still_window():
     st, imu = session()
     i = int(np.searchsorted(st.t_ns, int(5e9)))
