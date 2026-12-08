@@ -81,7 +81,7 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "pallet_z": (_H, False),
     # lift-height surfaces (docs/plans/2026-12-03-lift-height-surfaces.md): read only on a raised job, which phase 1
     # refuses on any live mission before any of these -- the real truck's always has a baseline, so it stops at
-    # surface_unsupported:live first (surface_unsupported:real is the core's second guard); the stand sample and the
+    # surface_unsupported:live first (surface_unsupported:real_recognised is the core's second guard); the stand sample and the
     # tips and surface evidence are the truck's own measurements, the clearances and the contacts are simulation
     # geometry, the delivered tilt a judgement from truth like pallet_z
     "stand_sample": (_C, False), "tips_outside_face_m": (_C, False), "surface_evidence": (_C, False),
