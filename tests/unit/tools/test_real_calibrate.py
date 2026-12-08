@@ -176,6 +176,30 @@ def test_wheel_radius_from_record_files(cfg, tmp_path, form):
     assert any(old_id in line for line in out.invalidated)  # the calibration id moved: C12 and maps named
 
 
+def test_wheel_radius_writes_with_warnings_and_records_other_faults(cfg, tmp_path, capsys):
+    """Lead 2026-12-08: the left/right 3 % rule warns and the radius is written; a lift KTH's fault bits are recorded,
+    not refused; both are printed and kept in the record."""
+    _measure_cpr(cfg.vehicle, "product")
+    vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()
+    radii = (0.125, 0.125 * 1.05)
+    recs = []
+    for i in range(3):
+        t = _trial(radii=radii)
+        states = [{**s, "fault_flags": ["LIFT_SENSOR_INVALID"]} for s in t.states]
+        t = type(t)(record=t.record, states=states, start_ns=t.start_ns, end_ns=t.end_ns, distance_m=t.distance_m)
+        recs.append(_write_record(tmp_path / f"r{i}.jsonl", t, vehicle_sha=vsha, tag=i))
+    out = rc.run_wheel_radius(cfg, trials=[rc.TrialArg(str(r), 1, 2, 2.0) for r in recs],
+                              vehicle_at_record=cfg.vehicle)
+    assert _load(cfg.vehicle)["wheel_radius"]["right"] == pytest.approx(radii[1], rel=1e-3)
+    assert [w[0] for w in out.warnings] == ["left_right_ratio", "faults_recorded"]
+    result = json.loads(out.record.read_text())["result"]
+    assert [w[0] for w in result["warnings"]] == ["left_right_ratio"]
+    assert result["faults_seen"] == ["LIFT_SENSOR_INVALID"]
+    assert rc._print_outcome(out) == 0
+    printed = capsys.readouterr().out
+    assert "warning: left_right_ratio" in printed and "warning: faults_recorded: LIFT_SENSOR_INVALID" in printed
+
+
 def test_wheel_radius_needs_measured_counts(cfg, tmp_path):
     vsha = hashlib.sha256(cfg.vehicle.read_bytes()).hexdigest()  # shipped: counts estimated (until S2)
     recs = [_write_record(tmp_path / f"r{i}.jsonl", _trial(radii=RADII), vehicle_sha=vsha, tag=i) for i in range(3)]
