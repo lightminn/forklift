@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# WARNING: jsync overwrites the Jetson's ~/forklift with this main tree -- if the Jetson holds hand edits not yet on main
+# (real-truck values edited there), get them merged into main first, or they are lost.
 # 2026-12-09 (plan docs/plans/2026-12-09-gpu-ransac-count.md 5): the GPU RANSAC count's hash table and times on the
 # truck's Jetson, from the laptop, after `jetson_gpu.sh check`, `install` and `smoke` passed.
 #   HW_DAY=<day> bash tools/hwday/jetson_gpu_count.sh
