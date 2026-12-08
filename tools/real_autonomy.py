@@ -37,13 +37,6 @@ REPO = Path(__file__).resolve().parents[1]
 for _blas in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS"):
     os.environ[_blas] = "1"
 
-# BLAS threads at 1 in the control-loop process, set before numpy loads (hardware-day review 10; read-frame-speed
-# 2026-12-07 8, measure 1): a multi-threaded lstsq or matrix product in this process can fill the Jetson's cores at the
-# tick it runs. A value already in the environment is kept; the header row records what the run had.
-BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS")
-for _v in BLAS_VARS:
-    os.environ.setdefault(_v, "1")
-
 from forklift_core.live.real_run import map_occupancy, mission_geometry  # noqa: E402,F401 -- re-exported (tests)
 from forklift_core.live.real_loop import mission_counts  # noqa: E402 -- the end record's F1/validation counts
 
@@ -623,7 +616,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                            "console_lan": bool(args.console_lan),
                                                            "slam_bridge": "launch" if _launches(args)
                                                            else "given",
-                                                           "blas": {v: os.environ.get(v) for v in BLAS_VARS}}))
+                                                           "blas": {k: v for k, v in os.environ.items() if k.endswith("_NUM_THREADS")}}))
     _screen_lines(rr.run_warning_lines(prep))  # a warned survey map: one screen line each, the head row keeps figures
     # refusal bundle 2 (plan 2.2 path 2): the nominal-value warnings, one screen line each, before the board opens
     _screen_lines(rr.precondition_warning_lines(prep))

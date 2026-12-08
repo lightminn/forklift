@@ -47,12 +47,10 @@ stop=stop)`** → **`current_site_refusal`** → 종료 신호·기한 재확인
 
 ### 1.4 BLAS 1
 
-- `tools/real_autonomy.py` 맨 위, `forklift_core`(numpy) import 앞에서 `OMP_NUM_THREADS`·`OPENBLAS_NUM_THREADS`·`MKL_NUM_THREADS`·
-  `BLIS_NUM_THREADS` 를 **설정되어 있지 않을 때만** 1 로 둔다(`read_pool.BLAS_VARS` 와 같은 넷). 이미 준 값은 존중한다. 머리 행에
-  `blas` 칸으로 실제 값을 남긴다. HIL·사전 점검도 같은 프로세스 진입점이라 같이 적용된다.
-- 브리지 컨테이너에는 넣지 않는다. 컨테이너는 이미 `--cpus 2`(또는 `--cpuset-cpus`)로 묶여 있어 제어 프로세스의 코어를 다 차지할
-  수 없다. 그리고 slam_toolbox 의 OpenMP 동작을 L4 에서 확인된 것과 다르게 바꾸게 된다. 단독 CLI `tools/real_slam_bridge.py`
-  는 제어 루프가 없다(`prepare_run` 한 번).
+PR #830 이 main 에서 먼저 넣었다(`tools/real_autonomy.py`·`tools/real_slam_bridge.py` 맨 위에서 네 변수를 1 로 강제,
+`tests/unit/tools/test_real_entry_blas.py`). 이 PR 은 그것을 따르고, 머리 행에 `blas` 칸으로 실제 값만 남긴다. 브리지
+컨테이너에는 넣지 않는다. 컨테이너는 이미 `--cpus 2`(또는 `--cpuset-cpus`)로 묶여 있어 제어 프로세스의 코어를 다 차지할 수
+없다. 넣으면 slam_toolbox 의 OpenMP 동작이 L4 에서 확인된 것과 달라진다.
 
 ## 2. 시험 (먼저 쓴다)
 
@@ -64,7 +62,7 @@ stop=stop)`** → **`current_site_refusal`** → 종료 신호·기한 재확인
 4. 경로를 준 경우 → `rsl.start` 를 부르지 않고 `slam_bridge_given` 경고 행을 남기며, 현재 현장 검사는 한다.
 5. 닫기 순서: `_real_cleanup` 에서 `_release_device` → 소스 closers → `rsl.close` → 카메라 → `record.close`.
 6. `real_run_refused` 에 `real_needs_slam_bridge` 가 더는 없다. `launch` 값도 받는다.
-7. BLAS: 새 프로세스에서 `import real_autonomy` 뒤 네 변수가 1 이다(미리 준 값은 그대로).
+7. BLAS 는 main 의 `test_real_entry_blas.py` 가 본다.
 
 통합(`tests/integration/test_real_run_operating.py`): 현장 픽스처가 `current_site.json`·등록부 잠금 파일·행 `registration_id` 를 쓰게
 고친다(지금은 포인터가 없어 검사를 넣으면 모두 거부된다). 그리고 포인터의 S10-A 해시가 다른 경우 시작에서 거부되고 장치는
