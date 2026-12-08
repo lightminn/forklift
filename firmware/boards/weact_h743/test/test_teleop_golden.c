@@ -12,7 +12,10 @@
    Re-recorded 2026-12-08 for the measured steering zero (raw 3938 in place of the 2048 placeholder): 326 STATE
    frames differ, in two fields only -- the steering KTH alt_crc_errors counter (raw 3938's frames fail the other CRC
    variant, 2048's did not) and the lowest byte of steering_rad (float rounding from another raw base); every other
-   field and every reply frame is byte-identical. */
+   field and every reply frame is byte-identical.
+   Re-recorded 2026-12-08 for wheel_duty_sign L -1 (vehicle.yaml; the plant turns a -1 wheel against its output):
+   959 output frames differ, each only in the 4-byte vehicle_calibration (a new calibration id), the frame CRC and
+   (most of them) one 2-byte field at encoded offset 59-60. */
 #include <stdlib.h>
 #include <string.h>
 
