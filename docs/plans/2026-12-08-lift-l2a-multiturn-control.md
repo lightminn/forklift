@@ -28,7 +28,7 @@
 
 ### 2.1 켜는 방식 — 컴파일 시점
 
-- 생성기(`real_vehicle_header.py`, 판정은 `plant/real_lift.py` 의 같은 함수 계열)에 `FW_LIFT_MULTITURN` = 네 항목 모두 `measured` 를 더한다. CMake 는 configure 때 이 값을 읽어(기존 `--print-lift-record` 처럼 `--print-lift-multiturn`) 운용 계열 빌드(normal·normal_open·commission_locked·fw_open·fw_single·uart7·stall)에 `FW_CORE_LIFT_MULTITURN` 을 정의한다. **`hil` 이미지와 호스트 `mcu_model` 은 늘 정의**(모형 시험), **벤치 이미지는 절대 정의하지 않는다**(Codex P1-3: 벤치의 H 부호·좌표 보존).
+- 생성기(`real_vehicle_header.py`, 판정은 `plant/real_lift.py` 의 같은 함수 계열)에 `FW_LIFT_MULTITURN` = 네 항목 모두 `measured` 를 더한다. CMake 는 configure 때 이 값을 읽어(기존 `--print-lift-record` 처럼 `--print-lift-multiturn`) 벤치가 아닌 보드 빌드 8 종(normal·normal_open·commission_locked·fw_open·fw_single·hil·uart7·stall)에 `FW_CORE_LIFT_MULTITURN` 을 정의한다. **호스트 `mcu_model` 은 늘 다회전 코어(`fw_core_mt`)를 링크**하고 `lift_axis` 가 모두 0 이면 실행 중에도 꺼진다(측정 설정일 때만 켬), **벤치 이미지는 절대 정의하지 않는다**(Codex P1-3: 벤치의 H 부호·좌표 보존). (구현 때 바꿈: `hil` 이미지도 게이트를 따른다 — 측정 전 오늘 밤 이미지가 모두 bc0f97f8 과 같게.)
 - 새 코드(설정 필드 포함)는 모두 `#if defined(FW_CORE_LIFT_MULTITURN)` 안에 둔다 → 꺼진 이미지는 main 과 같은 바이트.
 - `fw_single` 의 H 는 KTH 없이 듀티로만 도는 시운전 경로라 이 변경의 영향을 받지 않는다(승강 위치를 읽지 않음).
 
@@ -109,7 +109,7 @@ HIL: 기존 승강 시험(`test_real_run_hil*.py`)이 다회전 모형으로 통
 
 ## 5. 완료 조건 — 꺼진 이미지는 바이트가 같다
 
-- 머지 요청에 비벤치 8 종 표: 지금 `vehicle.yaml`(측정 표시 없음)로 main 과 브랜치를 빌드해 `hil` 을 뺀 7 종의 `objdump -d` 차 0·`size -A` 같음(설명 문자열 제외), `hil` 은 다른 것이 정상. 그리고 네 항목을 `measured: true` 로 바꾼 임시 설정으로 빌드한 7 종(다회전 켜짐)의 크기 표, 벤치 기호 0.
+- 머지 요청에 비벤치 8 종 표: 지금 `vehicle.yaml`(측정 표시 없음)로 bc0f97f8 과 브랜치를 빌드해 8 종 모두 적재 바이트가 같음(이미지에 박히는 빌드 커밋 문자열만 같은 값으로 맞춰 비교, `firmware/tools/compare_images.sh`)·`size -A` 의 적재 섹션 같음. 그리고 네 항목을 `measured: true` 로 바꾼 임시 설정으로 빌드한 7 종(다회전 켜짐)의 크기 표, 벤치 기호 0.
 - 같은 비교를 시험으로 남긴다: `firmware/tools/` 의 비교 스크립트(두 커밋 빌드 → objdump 차)를 PR 에 넣고 결과를 `docs/validation/` 기록에 남긴다.
 
 ## 6. 자체 검토
