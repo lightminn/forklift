@@ -1584,3 +1584,25 @@ def test_a_settle_timeout_is_recorded_for_the_console():
     r.bridge.lift_jog.events.append({"kind": "lift_settle_timeout", "hold_m": 0.1, "lift_m": 0.1})
     rec = r.cycle(teleop=lifting(0, released=True))
     assert rec["lift_events"][0]["kind"] == "lift_settle_timeout"
+
+
+def test_a_neutral_queued_before_the_lift_came_back_on_is_not_the_release():
+    """Codex impl r3: the console's neutral put in before its parts_set ON, both handled in the same cycle (the parts
+    request first) -- the following R1 does not lift; a neutral sent after the ON does let a new press go."""
+    r = drig(mcu=LiftMcu(), arbiter_kw_extra={"parts_requests": True})
+    tok = tokened(r)
+    armed(r)
+    r.run(5, teleop=lifting(0, released=True))
+    r.cycle(teleop=lifting(0, released=True), before=lambda rr: rr.say(
+        "parts_set", part="lift", off=True, request_token=tok, request_seq=1))
+    r.run(60, teleop=lifting(0, released=True))
+    assert r.bridge.part_off["lift"]
+    r.cycle(teleop=lifting(0, released=True), before=lambda rr: rr.say(
+        "parts_set", part="lift", off=False, request_token=tok, request_seq=2))
+    assert not r.bridge.part_off["lift"]
+    h0 = r.mcu.lift
+    r.run(30, teleop=lifting(1, released=False))
+    assert abs(r.mcu.lift - h0) < 1e-6 and r.bridge.lift_jog.need_release
+    r.run(2, teleop=lifting(0, released=True))
+    r.run(30, teleop=lifting(1, released=False))
+    assert r.mcu.lift > h0 + 0.005

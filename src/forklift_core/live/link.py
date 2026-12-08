@@ -83,6 +83,11 @@ class Channels:
             self._ordered.append(("request", conn_id, client_id, msg))
             return None
 
+    def pending_latest(self, kind: str) -> list[dict]:
+        """The messages of ``kind`` (one of LATEST) put in and not yet handled -- one per connection."""
+        with self._lock:
+            return [m for (_, k), (_, m) in self._latest.items() if k == kind]
+
     def has_out(self) -> bool:
         """Something put out that the server has not taken yet (P4b-2b-3b: the end path's send chance)."""
         with self._lock:
@@ -155,6 +160,10 @@ class Link:
         self.lift_off_held = False
         self._kept: list = []
         self.pick = None  # CT-2 D5: a PickService answers pick_request after the arbiter's ack (None: unsupported)
+
+    def pending_latest(self, kind: str) -> list[dict]:
+        """The channels' messages of ``kind`` put in and not yet handled (hardware-day item 6: the lift's ON boundary)."""
+        return self.ch.pending_latest(kind) + [m for _, _, m in getattr(self, "_latest_taken", ()) if m.get("t") == kind]
 
     def _handle(self, conn_id, client_id, msg, now, where):
         try:
@@ -232,6 +241,7 @@ class Link:
         if first is None:
             self.a.observe(now, feedback)
             conns, stops, ordered, latest = self.ch.take_cycle()
+            self._latest_taken = latest
         else:
             def split(ordered):
                 # a picked request goes first only when nothing its connection sent before it stays behind -- a
@@ -251,6 +261,7 @@ class Link:
                 return (early, rest), kept
 
             conns, stops, (early, ordered), latest = self.ch.take_cycle(split)
+            self._latest_taken = latest  # taken, handled after this cycle's parts requests
             for kind, conn_id, client_id, extra in conns:
                 self._conn_event(kind, conn_id, client_id, extra, now, "cycle")
             conns = []
@@ -277,6 +288,7 @@ class Link:
             self._handle(conn_id, client_id, msg, now, "cycle")
         for _, conn_id, client_id, msg in ordered:
             self._handle(conn_id, client_id, msg, now, "cycle")
+        self._latest_taken = []
         for conn_id, client_id, msg in latest:
             self._handle(conn_id, client_id, msg, now, "cycle")
         return self.a.mission_context(now)

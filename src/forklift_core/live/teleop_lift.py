@@ -49,6 +49,13 @@ def _seq_before(a: int, b: int) -> bool:
     return ((int(a) - int(b)) & 0xFFFF) >= 0x8000
 
 
+def _newest(a, b):
+    """The later of two teleop message identities ``(arm_gen, seq)`` (None: none)."""
+    if a is None or b is None:
+        return b if a is None else a
+    return max(a, b)
+
+
 @dataclass(frozen=True)
 class LiftStep:
     lift_m: float
@@ -68,7 +75,7 @@ class TeleopLiftJog:
     def _reset(self) -> None:
         self.state, self.dir, self.hold_m = KEEP, 0, None
         self.need_release = True
-        # the teleop message (its receive time) last seen when a release became needed: only a later one's release
+        # the teleop message ((arm_gen, seq)) last seen when a release became needed: only a later one's release
         # counts (Codex impl r2 P1-2: a neutral cached from before the lift came back on)
         self._fresh_after = getattr(self, "last_msg", None)
         self.jog_frames: list = []
@@ -93,11 +100,22 @@ class TeleopLiftJog:
         """A nonzero wheel DRIVE was queued: the zero time starts again after the board has received it."""
         self.zero_since, self._wheels_after = None, int(seq) & 0xFFFF
 
-    def part_back_on(self) -> None:
-        self._need(self.last_msg)
+    def part_back_on(self, pending=None) -> None:
+        """The lift switched back on: a release counts only from a teleop message after the newest one already seen
+        or already waiting (``pending``, its identity) -- Codex impl r3: a neutral queued before the ON request is
+        handled in the cycle after it."""
+        self._need(_newest(self.last_msg, pending))
 
     def _need(self, msg) -> None:
         self.need_release, self._fresh_after = True, msg
+
+    def _after_need(self, msg) -> bool:
+        b = self._fresh_after
+        if msg is None:
+            return False
+        if b is None:
+            return True
+        return msg[0] != b[0] or msg[1] > b[1]
 
     def observe(self, st) -> None:
         """An accepted STATE of this arming: the wheels' zero time and the hold's settling."""
@@ -143,9 +161,10 @@ class TeleopLiftJog:
              msg=None) -> LiftStep:
         """``permit``: every condition but the press itself holds this cycle; ``lift_dir``: the live press (0 when the
         teleop command is not live); ``released``: the console's report of both lift controls up; ``msg``: that
-        teleop message's identity (its receive time), so a release counts only from a message after the need."""
+        teleop message's identity ``(arm_gen, seq)`` -- the arbiter accepts seqs only increasing within an arming --
+        so a release counts only from a message after the need."""
         self.last_msg = msg
-        if released is True and lift_dir == 0 and self.need_release and msg is not None and msg != self._fresh_after:
+        if released is True and lift_dir == 0 and self.need_release and self._after_need(msg):
             self.need_release = False
         ended = False
         go = (permit and lift_dir in (1, -1) and not self.need_release and measured is not None

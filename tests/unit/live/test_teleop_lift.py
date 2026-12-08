@@ -38,7 +38,7 @@ _MSG = itertools.count(1)
 def press(j, d, *, permit=True, released=False, measured=0.10, msg=None):
     """One cycle on a new teleop message (``msg`` repeats an earlier one, as a cached message does)."""
     return j.step(permit=permit, lift_dir=d, released=released, measured=measured,
-                  msg=next(_MSG) if msg is None else msg)
+                  msg=(1, next(_MSG)) if msg is None else msg)
 
 
 def test_the_board_range_is_the_boards():
@@ -204,23 +204,35 @@ def test_a_release_seen_before_the_lift_came_back_on_does_not_count():
     """Codex impl r2 P1-2: the cached neutral message from before the part came back on is not the release a new
     press needs; a message received after it is."""
     j = ready()
-    press(j, 0, released=True, msg=1000)
+    press(j, 0, released=True, msg=(1, 10_000))
     j.part_back_on()
-    assert press(j, 0, released=True, msg=1000).mode == "keep" and j.need_release
-    assert not press(j, 1, msg=1000).jog
-    press(j, 0, released=True, msg=1001)
-    assert not j.need_release and press(j, 1).jog
+    assert press(j, 0, released=True, msg=(1, 10_000)).mode == "keep" and j.need_release
+    assert not press(j, 1, msg=(1, 10_000)).jog
+    press(j, 0, released=True, msg=(1, 10_001))
+    assert not j.need_release and press(j, 1, msg=(1, 10_002)).jog
+
+
+def test_a_release_queued_before_the_lift_came_back_on_does_not_count():
+    """Codex impl r3: a neutral put in the link before the ON request, handled in the cycle after it, is not the
+    release -- the identity of what was waiting at ON is the boundary."""
+    j = ready()
+    press(j, 0, released=True, msg=(1, 20_000))
+    j.part_back_on(pending=(1, 20_001))
+    press(j, 0, released=True, msg=(1, 20_001))
+    assert j.need_release and not press(j, 1, msg=(1, 20_001)).jog
+    press(j, 0, released=True, msg=(1, 20_002))
+    assert not j.need_release
 
 
 def test_a_release_seen_before_the_arming_does_not_count():
     j = tl.TeleopLiftJog()
-    j.step(permit=False, lift_dir=0, released=True, measured=0.10, msg=7)
+    j.step(permit=False, lift_dir=0, released=True, measured=0.10, msg=(1, 7))
     j.arming((1, 1))
     j.observe(St(mcu_time_us=0))
     j.observe(St(mcu_time_us=2_000_000))
-    press(j, 0, released=True, msg=7)
+    press(j, 0, released=True, msg=(1, 7))
     assert j.need_release
-    press(j, 0, released=True, msg=8)
+    press(j, 0, released=True, msg=(2, 0))  # the arbiter's seqs start again with the new arming
     assert not j.need_release
 
 

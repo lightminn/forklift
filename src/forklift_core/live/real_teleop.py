@@ -857,10 +857,15 @@ class TeleopBridge:
         side only: a DEGRADE arming does not control with them)."""
         if part not in self.part_off:
             raise ValueError(f"unknown part {part!r}")
-        was = self.part_off[part]
+        if part == "lift" and self.part_off[part] and not off and self.lift_jog is not None:
+            # a held R1/L1 does not start the lift the moment it comes back; a teleop message already waiting in the
+            # link (queued before this request) is not the release either (Codex impl r3). Set before the part goes
+            # on, so a failure here leaves the lift off
+            a = self.arbiter
+            pending = [(m.get("arm_gen"), m.get("seq")) for m in self.link.pending_latest("teleop")
+                       if m.get("arm_gen") == a.arm_gen and isinstance(m.get("seq"), int)]
+            self.lift_jog.part_back_on(max(pending) if pending else None)
         self.part_off[part] = bool(off)
-        if part == "lift" and was and not off and self.lift_jog is not None:
-            self.lift_jog.part_back_on()  # a held R1/L1 does not start the lift the moment it comes back
         if self.mt is not None:
             self.mt.set_off((self.part_off["mt_left"], self.part_off["mt_right"]))
 
@@ -1816,7 +1821,7 @@ class TeleopBridge:
         released = None if a.teleop is None else a.teleop.get("lift_input_released")
         measured = float(st.lift_m) if st is not None and math.isfinite(st.lift_m) else None
         step = self.lift_jog.step(permit=why is None, lift_dir=lift_dir, released=released, measured=measured,
-                                  msg=None if a.teleop is None else a.teleop.get("rx_mono"))
+                                  msg=None if a.teleop is None else (a.arm_gen, a.teleop_seq))
         if step.ended and self.lift_jog.jog_frames:
             frames = tuple(self.lift_jog.jog_frames)
             self.host.drop_frames(("DRIVE",), "lift_stop", keep_arming_zero=True, only=frames)
