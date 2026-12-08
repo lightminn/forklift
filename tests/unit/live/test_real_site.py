@@ -72,7 +72,8 @@ def make_site(tmp_path, *, report_over=None, row_over=None, rows=None):
     folder, map_id = _bundle(root)
     d = yaml.safe_load((REPO / "config/real/s10a.yaml").read_text())
     d.update(map_id=map_id, check_pallet_pose=[3.0, 0.0, 0.0])
-    d["pallet"].update(depth_m=0.6, width_m=0.4)
+    d["pallet"].update(depth_m=0.6, width_m=0.4, surface_m=0.0)
+    d["destination"].update(surface_m=0.0)
     s10a = tmp_path / "s10a.yaml"
     s10a.write_text(yaml.safe_dump(d))
     record = tmp_path / "site_record.yaml"

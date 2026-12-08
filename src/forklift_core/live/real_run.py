@@ -296,7 +296,7 @@ def planning_settings(data: dict, kin) -> tuple:
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
 
 
-def core_options(settings: dict, rear_offset_m: float) -> dict:
+def core_options(settings: dict, rear_offset_m: float, lift_plan=None) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -323,7 +323,86 @@ def core_options(settings: dict, rear_offset_m: float) -> dict:
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
             "observe_replans_per_leg": 0, "drive_geometry": None, "rear_axle_offset_m": float(rear_offset_m),
-            "initial_time": 0.0, "dwell_d_end_m": 0.0, "observe_arrival_m": 0.10, "observe_arrival_yaw_rad": 0.10}
+            "initial_time": 0.0, "dwell_d_end_m": 0.0, "observe_arrival_m": 0.10, "observe_arrival_yaw_rad": 0.10,
+            # 17-a: a raised job's frozen plan only (a floor job's options carry no lift_plan key, as before)
+            **({} if lift_plan is None else {"lift_plan": lift_plan})}
+
+
+BUNDLED_MEASUREMENTS = REPO / "config/real/bundled_pallet_measurements.yaml"
+
+
+def fork_blade_heights_m(urdf) -> tuple:
+    """(bottom, top) of the two level fork blades at lift 0 from the chassis URDF's ``*_fork_collision`` boxes (the
+    simulator's ``raised_job.read_lift_geometry`` rule, base_link on the floor)."""
+    import xml.etree.ElementTree as ET
+
+    ig = _insertion_geometry()
+    src = _urdf_source(urdf)
+    truck = ET.parse(src).getroot()
+    carriage = ig._base_position_m(truck, "fork_lift")
+    link = truck.find("link[@name='fork_carriage']")
+    if link is None:
+        raise ValueError("the chassis URDF has no fork_carriage link")
+    blades = {(round(float(carriage[2] + c[2] - h[2]), 9), round(float(carriage[2] + c[2] + h[2]), 9))
+              for name, c, h in ig._boxes(link) if name.endswith("_fork_collision")}
+    if len(blades) != 1:
+        raise ValueError(f"expected two level fork blades, got {sorted(blades)}")
+    return next(iter(blades))
+
+
+def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BUNDLED_MEASUREMENTS):
+    """17-a (plan 1.2): the job's frozen lift plan from the S10-A surfaces. A floor job reads nothing new and has no
+    plan; a raised one reads the blades, the board's lift limit (vehicle.yaml ``lift.travel_m``) and the bundled
+    pallet's entry height. ``AssemblyRefused`` on a target the lift cannot reach or a raised drop."""
+    import yaml
+
+    from forklift_core.live import real_lift_plan as rlp
+
+    pick, drop = ra.surface_value(cfg.pallet_surface_m), ra.surface_value(cfg.destination_surface_m)
+    if pick is None or drop is None:
+        raise AssemblyRefused(["s10a:surface_invalid"])  # s10a_refusal names which one first
+    if pick == 0.0 and drop == 0.0:
+        return rlp.RealLift()
+    try:
+        veh = yaml.safe_load(Path(vehicle_path).read_bytes().decode("utf-8"))
+        travel = float(veh["lift"]["travel_m"]["value"][1])
+        meas_bytes = Path(measurements).read_bytes()
+        entry = float(yaml.safe_load(meas_bytes.decode("utf-8"))["entry_height_cm"]["value"]) / 100.0
+        blades = fork_blade_heights_m(urdf)
+    except Exception as err:  # noqa: BLE001 -- a missing or malformed input is structural
+        raise AssemblyRefused([f"lift_plan:inputs_unreadable:{type(err).__name__}:{err}"]) from err
+    try:
+        out = rlp.plan_for(pick_m=pick, drop_m=drop, blades=blades, travel_max_m=travel, entry_height_m=entry,
+                           base_carry_m=float(settings["lift_target_m"]), load_kg=load_kg,
+                           lift_rate_mps=settings.get("lift_rate_mps"))
+    except rlp.RealLiftRefused as err:
+        raise AssemblyRefused(err.reasons) from err
+    out.record["measurements_sha256"] = hashlib.sha256(meas_bytes).hexdigest()  # not C6-bound (plan 1.2, a limit)
+    from dataclasses import replace as _replace
+
+    return _replace(out, blades_xy=tuple(tuple(float(v) for v in b)
+                                         for b in _insertion_geometry().read_fork_blades_m(_urdf_source(urdf))))
+
+
+def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> list:
+    """17-a (Codex impl r1 P2-4): the real ``--precheck``'s view of a raised pick -- the plan from the S10-A surfaces
+    and its C11 carry proof, as the operating judgement makes them; [] for a floor job."""
+    import yaml
+
+    from forklift_core.live import real_lift_plan as rlp
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    try:
+        cfg = ra.s10a_from_mapping(yaml.safe_load(Path(s10a_path).read_bytes().decode("utf-8")))
+        data = yaml.safe_load(Path(settings_path).read_bytes().decode("utf-8"))
+        settings = {"lift_target_m": float(data["lift_target_m"]), "lift_rate_mps": data.get("lift_rate_mps")}
+        urdf = chassis_model_path(vehicle_path).parent / "forklift.urdf"
+        lift = raised_lift(cfg, urdf, vehicle_path, settings)
+    except AssemblyRefused as err:
+        return list(err.reasons)
+    except Exception as err:  # noqa: BLE001 -- what the operating run would refuse at its preparation
+        return [f"lift_plan:inputs_unreadable:{type(err).__name__}:{err}"]
+    return rlp.carry_refusal(lift.plan, c11_lift)
 
 
 def check_plan(cfg, planner, geometry, occupancy):
@@ -481,6 +560,8 @@ class RunPrep:
     # whether the reference plan (``check_plan``) succeeded; False only when the caller let it through
     # (``prepare_run(check_plan_refuses=False)``: the survey registration warns, lead 2026-12-08)
     check_plan_ok: bool = True
+    # 17-a (plan 1.2): the frozen lift plan (real_lift_plan.RealLift; no plan for a floor job)
+    lift: object = None
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
     # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
     base_z_m: float | None = None
@@ -845,6 +926,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     # a wall-clock run (real-time plan D2-D3): the fastest obstacle and permission kernels, compiled before the loop
     from forklift_core import kernels
 
+    lift = raised_lift(cfg, urdf_src, paths.vehicle, settings)  # 17-a: nothing new is read for a floor job
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
     plan = check_plan(cfg, planner, geometry, occupancy)
@@ -876,7 +958,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
-                   lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=bool(plan.success))
+                   lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=bool(plan.success),
+                   lift=lift)
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
 
@@ -1580,6 +1663,7 @@ def run_time_budget_s(prep) -> float:
     from forklift_core.live import real_case_a as rca
 
     base = run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S)
+    base += raised_extra_s(prep)  # 17-a (Codex plan r2 P2-3): S10 and the full transport alike
     if not prep.paths.full_transport:
         return base
     from forklift_core.live.real_loop import DECLARED_SPEED_MPS
@@ -1594,6 +1678,20 @@ def run_time_budget_s(prep) -> float:
                                            lift_rate_mps=run_time_setting(d, "lift_rate_mps", 0.0))
     except ValueError as err:
         raise AssemblyRefused([str(err)]) from err
+
+
+def raised_extra_s(prep) -> float:
+    """17-a: a raised pick's lift time beyond the floor job's -- the stand-and-lift to the pick height and the carry
+    above lift_target_m, up and down -- at the slower of the host rate and the board's."""
+    from forklift_core.live import real_lift_plan as rlp
+
+    plan = None if getattr(prep, "lift", None) is None else prep.lift.plan
+    if plan is None:
+        return 0.0
+    d = prep.data
+    rate = min(run_time_setting(d, "lift_rate_mps", rlp.BOARD_LIFT_RATE_MPS), rlp.BOARD_LIFT_RATE_MPS)
+    above = max(0.0, float(plan.carry_command_m) - run_time_setting(d, "lift_target_m", float(plan.carry_command_m)))
+    return (float(plan.pick_command_m) + 2.0 * above) / rate
 
 
 def run_time_setting(data: dict, key: str, default: float) -> float:
@@ -1703,7 +1801,16 @@ def real_preconditions(prep, host, transport) -> list:
         changed_calib = False
     facts.vehicle_calibration_id = prep.vehicle.calibration_id
     out = rp.operating_preconditions(facts)
+    if prep.lift is not None and prep.lift.plan is not None:
+        # 17-a (lead 2026-12-08): the raised carry height covered by a C11 row whose reading followed the tape
+        from forklift_core.live import real_lift_plan as rlp
+
+        out += rlp.carry_refusal(prep.lift.plan, ((facts.record or {}).get("items") or {}).get("lift"))
     prep.operator_load = rp.operator_load(facts)  # the same record bytes as the judgement (plan 2.9)
+    if prep.operator_load is not None and prep.lift is not None and prep.lift.plan is not None:
+        # 17-a (Codex plan r2 P1-3): the pallet confirmation's head-room line names this job's carry height
+        prep.operator_load = {**prep.operator_load, "carry_m": float(prep.lift.plan.carry_command_m),
+                              "pick_surface_m": float(prep.lift.plan.pick_m)}
     prep.precondition_warnings = [{**w, "applied": applied_value(prep, w["file"], w["key"])}
                                   for w in rp.operating_warnings(facts)]
     if changed_calib:
@@ -1950,6 +2057,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                               c_grids=lambda c: box["loop"].c_planning_grids(c),  # 10b-3b
                               c_transition=lambda t: box["loop"].c_transition_check(t),  # 10b-3b-2
                               c_insert_end=lambda t: box["loop"].c_insert_end_check(t),  # refusal bundle 4
+                              raise_stand=lambda t: box["loop"].raise_stand(t),  # 17-a
+                              raise_insert_wait=lambda t: box["loop"].raise_insert_wait(t),
+                              raise_tips=lambda: box["loop"].raise_tips(),
                               # 10b-3b (R9): a C mission's confirmed region on the operating client, any depth source
                               c_confirmed_region=(lambda: box["loop"].c_confirmed_region())
                               if sources.client is Client.REAL else None)
@@ -1958,7 +2068,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             settings=prep.settings, planner_config=prep.planner, travel_config=prep.planner,
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
-            jobs=prep.jobs, hooks=hooks, extra_options=core_options(prep.settings, prep.rear_offset_m),
+            jobs=prep.jobs, hooks=hooks,
+            extra_options=core_options(prep.settings, prep.rear_offset_m,
+                                       None if prep.lift is None else prep.lift.plan),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
@@ -2075,6 +2187,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
         loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
                                            "lidar_sha256": prep.hashes.get("lidar")})
+        loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
         if operating:
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)
             loop.check_pallet_pose = None if cfg.check_pallet_pose is None else tuple(cfg.check_pallet_pose)

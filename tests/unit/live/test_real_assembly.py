@@ -43,7 +43,8 @@ class Recording(asm.RealHooks):
 
 def cfg():
     base = ra.load_s10a(ROOT / "config/real/s10a.yaml")
-    return replace(base, map_id="hall-1", pallet_depth_m=0.6, pallet_width_m=0.4, check_pallet_pose=(3.0, 0.0, 0.0))
+    return replace(base, map_id="hall-1", pallet_depth_m=0.6, pallet_width_m=0.4, check_pallet_pose=(3.0, 0.0, 0.0),
+                   pallet_surface_m=0.0, destination_surface_m=0.0)
 
 
 GEOM = SyntheticMissionGeometry()

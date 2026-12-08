@@ -81,7 +81,7 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "pallet_z": (_H, False),
     # lift-height surfaces (docs/plans/2026-12-03-lift-height-surfaces.md): read only on a raised job, which phase 1
     # refuses on any live mission before any of these -- the real truck's always has a baseline, so it stops at
-    # surface_unsupported:live first (surface_unsupported:real is the core's second guard); the stand sample and the
+    # surface_unsupported:live first (surface_unsupported:real_recognised is the core's second guard); the stand sample and the
     # tips and surface evidence are the truck's own measurements, the clearances and the contacts are simulation
     # geometry, the delivered tilt a judgement from truth like pallet_z
     "stand_sample": (_C, False), "tips_outside_face_m": (_C, False), "surface_evidence": (_C, False),
@@ -90,6 +90,9 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     # A2b (docs/plans/2026-12-04-lift-height-a2b-perception.md 2.3): the chassis roll/pitch window of a raised slam
     # job's near capture -- the truck's own IMU reading (an Isaac pose in simulation); raised jobs never run live
     "raised_tilt_window": (_C, False),
+    # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real loop's wheel stand for the stand-and-lift and
+    # its run-time check before the insert (absent: no check)
+    "raise_stand": (_C, False), "raise_insert_wait": (_C, True),
     "truth_speed": (_F, True), "truth_velocity": (_F, False), "truth_yaw_rate": (_F, False),
     "test_recovery_blocked": (_T, True), "test_return_correction_drops": (_T, True),
     "stage": (_S, False), "export_scene": (_S, False),

@@ -208,6 +208,10 @@ def run_real_precheck(args) -> int:
                               layer_path=args.layer, budget_path=args.budget, vehicle_path=args.vehicle,
                               watch_path=args.watch, board=board)
             record["refused"] = rp.operating_preconditions(facts)
+            # 17-a (Codex impl r1 P2-4): a raised pick's plan and C11 carry proof, as the operating run judges them
+            record["refused"] += rr.precheck_lift_refusal(
+                args.s10a or REPO / "config/real/s10a.yaml", args.settings, args.vehicle,
+                ((facts.record or {}).get("items") or {}).get("lift"))
             # refusal bundle 2 (plan 1.5 #11): what an operating run would go on with on nominal values; the exit
             # code is the refusals' alone
             record["warnings"] = rp.operating_warnings(facts)
@@ -1445,6 +1449,10 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         now = time.monotonic_ns()
         run.start_session(now)
         record.put({"t": "session", "ns": now})
+        try:  # 17-a: the raised plan's start warning on the HIL line too, as the operating session (_run_session)
+            run.loop.start_warnings(run.loop._t(now))  # noqa: SLF001
+        except Exception as err:  # noqa: BLE001 -- a warning never stops the session
+            end.setdefault("end_fields_error", f"start_warnings:{type(err).__name__}:{err}")
         if injections:
             inj = Injector(injections, run, record, model_pid=held.pty.proc.pid)
             put = run.loop.events

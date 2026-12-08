@@ -146,7 +146,8 @@ class Site:
         folder, self.map_id = _bundle(bundles)
         s10a = yaml.safe_load((REAL / "s10a.yaml").read_text())
         s10a.update(map_id=self.map_id, check_pallet_pose=PALLET, start_rear=[0.0, 0.0, 0.0])
-        s10a["pallet"].update(depth_m=0.6, width_m=0.4)
+        s10a["pallet"].update(depth_m=0.6, width_m=0.4, surface_m=0.0)
+        s10a["destination"].update(surface_m=0.0)
         (cfg / "s10a.yaml").write_text(yaml.safe_dump(s10a, sort_keys=False))
         self.site_record = root / "site_record.yaml"
         self.site_record.write_text("site: e2e hall\n")

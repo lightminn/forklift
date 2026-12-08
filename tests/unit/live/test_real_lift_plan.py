@@ -1,0 +1,68 @@
+"""17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.2-1.3): the real run's lift plan for a job whose pallet
+stands on a raised surface and is put on the floor."""
+import pytest
+
+from forklift_core.live import real_lift_plan as rlp
+
+BLADES = (0.0275, 0.0525)  # dls08_measured fork_collision bottom / top at lift 0
+
+
+def c11(*rows):
+    return {"hold": [dict(r) for r in rows]}
+
+
+def plan(pick, drop=0.0, *, travel=0.25, rate=0.02):
+    return rlp.plan_for(pick_m=pick, drop_m=drop, blades=BLADES, travel_max_m=travel, entry_height_m=0.065,
+                        base_carry_m=0.20, load_kg=1.0, lift_rate_mps=rate)
+
+
+def test_a_floor_job_has_no_plan_and_no_warning():
+    p = plan(0.0)
+    assert p.plan is None and p.warnings == [] and p.record is None
+
+
+def test_a_conveyor_pick_freezes_its_targets_and_warns_what_is_unproven():
+    p = plan(0.13)
+    assert (p.plan.pick_command_m, p.plan.drop_command_m) == (0.13, 0.0)
+    assert p.plan.carry_command_m == pytest.approx(0.24)
+    assert p.record["pick_m"] == 0.13 and p.record["carry_command_m"] == pytest.approx(0.24)
+    (w,) = p.warnings
+    assert w["kind"] == "raised_surface_real" and w["carry_command_m"] == pytest.approx(0.24)
+    assert {"d5_floor_based", "no_s9a_tip_test", "conveyor_sweep_assumed"} <= set(w["unproven"])
+
+
+def test_a_surface_above_what_the_lift_reaches_is_refused():
+    with pytest.raises(rlp.RealLiftRefused) as e:
+        plan(0.20)
+    assert e.value.reasons == ["lift_plan:surface_too_high"]
+
+
+def test_putting_on_a_raised_surface_is_left_for_later():
+    with pytest.raises(rlp.RealLiftRefused) as e:
+        plan(0.13, 0.13)
+    assert e.value.reasons == ["lift_plan:raised_drop_real_later"]
+
+
+def test_the_carry_height_needs_a_c11_row_whose_reading_followed_the_tape_that_high():
+    """Lead 2026-12-08: STATE.lift_m is a single-turn reading of an unmeasured gearing; a carry above the highest C11
+    row whose reading matched the tape (no wrap) is refused by the operating judgement."""
+    p = plan(0.13).plan
+    bad = ["precondition:C11:lift:carry_unproven"]
+    assert rlp.carry_refusal(p, c11({"raised_cm": 24.5, "state_lift_m": 0.246})) == []
+    assert rlp.carry_refusal(p, c11({"raised_cm": 20.0, "state_lift_m": 0.201})) == bad
+    assert rlp.carry_refusal(p, c11({"raised_cm": 24.5, "state_lift_m": 0.09})) == bad  # wrapped: left the tape
+    assert rlp.carry_refusal(p, c11({"raised_cm": 24.5})) == bad  # no reading written down
+    assert rlp.carry_refusal(p, None) == bad
+    assert rlp.carry_refusal(p, c11({"raised_cm": 20.0, "state_lift_m": 0.2},
+                                    {"raised_cm": 23.6, "state_lift_m": 0.237})) == bad  # 0.236 m proven, under 0.24
+    # Codex impl r1 P1-2: a row is good to the lower of tape and reading -- 23.6 cm read as 0.227 proves no 0.24
+    assert rlp.carry_refusal(p, c11({"raised_cm": 23.6, "state_lift_m": 0.227})) == bad
+    assert rlp.carry_refusal(p, c11({"raised_cm": 24.5, "state_lift_m": 0.239})) == bad  # read under the carry
+    assert rlp.carry_refusal(p, c11({"raised_cm": 24.5, "state_lift_m": 0.241})) == []
+    assert rlp.carry_refusal(None, None) == []  # a floor job: nothing to prove
+
+
+def test_a_host_lift_rate_above_the_board_is_named_in_the_warning():
+    (w,) = plan(0.13, rate=0.06).warnings
+    assert "lift_rate_above_board" in w["unproven"]
+    assert "lift_rate_above_board" not in plan(0.13).warnings[0]["unproven"]

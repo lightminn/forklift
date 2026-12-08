@@ -75,6 +75,10 @@ Jetson 에 갈 코드를 정한다. 노트북 줄은 모두 **메인 체크아�
 조향 센서가 무효인 STATE 는 조향 확인에서 빠지고 `warning: steering_unchecked` 가 나온다(조향을 곧게 두는 것은 손으로 지킨다). 그래도 조사 앞에서 KTH 는 고쳐야 한다.
 0-S2 의 확인에서 걸리면 0 절을 멈추고 총괄에 알린다.
 
+승강 감속비 메모(총괄 2026-12-08): 펌웨어의 승강 각도 환산 `sensor_per_joint` 10(`board_config.c`)과 `vehicle.yaml`
+`lift.turns_per_m` 4.0(잠정, S3 에서 잼)은 서로 맞지 않는다. 0-S2 는 바퀴만 재고 승강 감속비는 바꾸지 않는다. 어느 쪽이
+맞는지는 하드웨어 날 C11 의 0–24.5 cm 줄자·`lift_m` 대조([운영 줄 1.4](2026-12-08-real-hwday-operating-lines.md))가 보여 준다.
+
 | 단계 | 어디서 | 명령 한 줄 | 통과 기준 |
 |---|---|---|---|
 | 0-C 카메라 장착 (약 10 분, 보드 없이) | Jetson | `systemctl --user stop forklift-teleop-console; PYTHONPATH=src .venv/bin/python tools/real_calibrate.py camera-mount --xy <X> <Y> --yaw-deg <요> --nominal-pitch-deg 5.7 --rides-lift yes --lift-at-bottom; echo "CAMERA_MOUNT_EXIT=$?"; systemctl --user start forklift-teleop-console` — 먼저 승강이 하한 기계 정지에 있는지 눈으로 확인한다(보드가 붙어 있으면 콘솔로 내린다. 보드가 없는데 정지에 있지 않으면 보드를 붙여 콘솔로 내린 뒤 한다). 차 앞 바닥 약 1.5 m 를 비운다. `X Y` 는 뒤축 중심 바닥점에서 카메라 렌즈까지 줄자로 잰 앞·왼쪽 거리(m), `요` 는 카메라가 차체 앞 방향과 이루는 각(도, 보통 0)이다. 5.7 은 설계상 아래쪽 피치(0.10 rad)로, 측정값이 아니라 바닥 법선을 찾는 ±15° 창의 중심이다. 카메라가 차체에 고정돼 승강을 타지 않으면 `--rides-lift no` 로 하고 `--lift-at-bottom` 을 뺀다. 인식 비교 촬영([현장표](2026-12-07-recognition-compare-field-sheet.md))과 그날 인식의 선행이고 MCU 가 필요 없다 | `CAMERA_MOUNT_EXIT=0` 이고 `.venv/bin/python -c "import yaml; m = yaml.safe_load(open('config/real/depth.yaml'))['mount']; print(m['measured'], m['record'])"` 가 `True {'serial': '<일련번호>', 'sha12': '<12 자리>'}` 를 찍는다. 거부되면 마지막 `refused:` 줄의 이유(바닥 맞춤·승강 위치·카메라 잠금)를 총괄에 보낸다 |

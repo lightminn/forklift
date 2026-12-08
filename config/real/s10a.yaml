@@ -10,9 +10,11 @@ pallet:
   kind: s10_pallet
   depth_m: null           # measured by the team (the bundled toy pallet's or the test pallet's); no estimate here
   width_m: null
+  surface_m: null         # 17-a: the support top under the pallet (m above the floor, 0 = the floor), taped; the registration copies it from the layout
 destination:
   id: D-S10
   pose: [4.0, -1.5, -1.5708]       # for planning only: the planner needs the whole mission; S10 stops at the lift
+  surface_m: null         # 17-a: the support top the pallet is put on (0 = the floor)
 wait_pose: [0.0, 0.0, 0.0]
 max_speed_mps: 0.15       # the approved low-speed rear-axle cap; provisional until the lead approves the S10 speed
 check_pallet_pose: null   # a reference pallet pose the dry assembly plans once to (set with the field)

@@ -338,6 +338,9 @@ export const REJECT = {
   pallet_not_registered: "등록된 팔레트 자세가 없습니다",
   registration_changed: "화면의 등록이 지금 등록과 다릅니다 · 새로 고친 뒤 다시 제출하세요",
   "d5_pocket:no_depth_source": "깊이 카메라가 없어 D5 포켓 우회를 켜야 제출할 수 있습니다",
+  // 17-a: a raised pick on the real truck is A's alone and runs under the D5 bypass (the real D5 check is floor-based)
+  "d5_pocket:raised_floor_based": "높은 면 집기는 D5 포켓 우회를 켜야 제출할 수 있습니다 (실차 D5 확인은 바닥 기준)",
+  "surface_unsupported:real_recognised": "높은 면 집기는 등록된 팔레트(A)만 합니다 · 인식 출발(B·C)은 받지 않습니다",
   "operator_start:unconfirmed": "이 팔레트·등록 번호의 시작 확인이 없습니다 · 화면을 보고 다시 확인하세요",
   "not_ready:operator_start:unconfirmed": "시작 확인이 없습니다 · 화면을 보고 확인한 뒤 제출하세요",
   // U3c (operating plan 2.7, 2.9): the precondition row of an IMU that did not qualify

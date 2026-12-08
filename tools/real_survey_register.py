@@ -160,8 +160,9 @@ def s10a_bytes(*, record, layout, map_id: str) -> bytes:
     start = [float(v) for v in record.start_rear]
     d.update(map_id=map_id, start_rear=start, bounds=[float(v) for v in record.zone], wait_pose=list(start),
              check_pallet_pose=[float(v) for v in pal.pose])  # layout poses: yaw already in radians
-    d["pallet"] = {"id": pal.id, "kind": pal.type, "depth_m": float(pal.depth_m), "width_m": float(pal.width_m)}
-    d["destination"] = {"id": slot.id, "pose": [float(v) for v in slot.pose]}
+    d["pallet"] = {"id": pal.id, "kind": pal.type, "depth_m": float(pal.depth_m), "width_m": float(pal.width_m),
+                   "surface_m": float(pal.surface_m)}  # 17-a: the support heights travel with the poses
+    d["destination"] = {"id": slot.id, "pose": [float(v) for v in slot.pose], "surface_m": float(slot.surface_m)}
     return yaml.safe_dump(d, sort_keys=False).encode("utf-8")
 
 

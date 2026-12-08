@@ -31,8 +31,9 @@ RECORD = {
 LAYOUT = {
     "kind": "site_layout/1",
     "site": "hall-a",
-    "pallets": [{"id": "P1", "type": "s10_pallet", "xy": [4.5, 1.0], "yaw_deg": 180.0, "depth_m": 0.4, "width_m": 0.3}],
-    "drop_slots": [{"id": "D1", "xy": [4.0, -1.5], "yaw_deg": -90.0}],
+    "pallets": [{"id": "P1", "type": "s10_pallet", "xy": [4.5, 1.0], "yaw_deg": 180.0, "depth_m": 0.4, "width_m": 0.3,
+                 "surface_m": 0.13}],
+    "drop_slots": [{"id": "D1", "xy": [4.0, -1.5], "yaw_deg": -90.0, "surface_m": 0.0}],
     "fixed_objects": [{"id": "F1", "xy": [2.5, -2.0], "size_m": 0.3}],
     "photos": ["photos/start.jpg"],
 }
@@ -111,6 +112,7 @@ def test_a_well_formed_layout_reads_and_names_its_site(tmp_path):
     assert lay.pallets[0].id == "P1" and lay.pallets[0].pose == pytest.approx((4.5, 1.0, math.pi))
     assert (lay.pallets[0].depth_m, lay.pallets[0].width_m) == (0.4, 0.3)
     assert lay.drop_slots[0].pose == pytest.approx((4.0, -1.5, -math.pi / 2))
+    assert (lay.pallets[0].surface_m, lay.drop_slots[0].surface_m) == (0.13, 0.0)  # 17-a
     assert lay.fixed_objects[0].xy == (2.5, -2.0) and lay.fixed_objects[0].size_m == 0.3
     assert lay.photos == ("photos/start.jpg",)
 
@@ -126,8 +128,14 @@ def test_an_empty_layout_is_allowed(tmp_path):
     ({"pallets": [{**LAYOUT["pallets"][0], "width_m": None}]}, "pallet"),
     ({"pallets": [{**LAYOUT["pallets"][0], "type": ""}]}, "pallet"),
     ({"pallets": [LAYOUT["pallets"][0], LAYOUT["pallets"][0]]}, "duplicate_id"),
-    ({"drop_slots": [{"id": "P1", "xy": [1.0, 1.0], "yaw_deg": 0.0}]}, "duplicate_id"),  # one name space
-    ({"drop_slots": [{"id": "D1", "xy": [1.0], "yaw_deg": 0.0}]}, "drop_slot"),
+    ({"drop_slots": [{"id": "P1", "xy": [1.0, 1.0], "yaw_deg": 0.0, "surface_m": 0.0}]}, "duplicate_id"),  # one name space
+    ({"drop_slots": [{"id": "D1", "xy": [1.0], "yaw_deg": 0.0, "surface_m": 0.0}]}, "drop_slot"),
+    # 17-a: the support's top height (m, 0 = floor) is required on both, finite and not below the floor
+    ({"pallets": [{k: v for k, v in LAYOUT["pallets"][0].items() if k != "surface_m"}]}, "pallet"),
+    ({"pallets": [{**LAYOUT["pallets"][0], "surface_m": -0.01}]}, "pallet"),
+    ({"pallets": [{**LAYOUT["pallets"][0], "surface_m": float("nan")}]}, "pallet"),
+    ({"drop_slots": [{"id": "D1", "xy": [4.0, -1.5], "yaw_deg": -90.0}]}, "drop_slot"),
+    ({"drop_slots": [{**LAYOUT["drop_slots"][0], "surface_m": "floor"}]}, "drop_slot"),
     ({"fixed_objects": [{"id": "F1", "xy": [1.0, 1.0], "size_m": 0}]}, "fixed_object"),
     ({"fixed_objects": [{"id": "D1", "xy": [1.0, 1.0], "size_m": 0.2}]}, "duplicate_id"),
     ({"photos": ["/abs/p.jpg"]}, "photo"),
@@ -146,7 +154,7 @@ def test_a_layout_of_another_site_is_refused_against_its_record(tmp_path):
     with pytest.raises(sr.SiteFileRefused) as e:
         sr.check_pair(rec, lay)
     assert e.value.what == "site_mismatch"
-    outside = sr.load_site_layout(_layout(tmp_path, drop_slots=[{"id": "D1", "xy": [9.0, 0.0], "yaw_deg": 0.0}]))
+    outside = sr.load_site_layout(_layout(tmp_path, drop_slots=[{"id": "D1", "xy": [9.0, 0.0], "yaw_deg": 0.0, "surface_m": 0.0}]))
     with pytest.raises(sr.SiteFileRefused) as e:
         sr.check_pair(rec, outside)
     assert e.value.what == "outside_zone"

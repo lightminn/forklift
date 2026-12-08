@@ -47,7 +47,8 @@ class Site:
         s10a = yaml.safe_load((REAL / "s10a.yaml").read_text())
         s10a["check_pallet_pose"] = [3.0, 0.0, 0.0]
         s10a["map_id"] = "site-map-1"
-        s10a["pallet"].update(depth_m=0.6, width_m=0.8)
+        s10a["pallet"].update(depth_m=0.6, width_m=0.8, surface_m=0.0)
+        s10a["destination"].update(surface_m=0.0)
         (cfg / "s10a.yaml").write_text(yaml.safe_dump(s10a, sort_keys=False))
         layer = yaml.safe_load((REAL / "obstacle_layer_real.yaml").read_text())
         odo = REPO / layer["odometry_age"]
@@ -794,7 +795,7 @@ def test_the_run_keeps_the_load_of_the_record_it_judged(site, monkeypatch):
                                                  watch=None),
                            geometry=SimpleNamespace(inserted_offset_m=f.inserted_offset_m),
                            vehicle=SimpleNamespace(calibration_id=f.vehicle_calibration_id), hashes={},
-                           operator_load=None)
+                           operator_load=None, lift=None)
     real_run.real_preconditions(prep, None, None)
     assert prep.operator_load == rp.operator_load(f) and prep.operator_load["pallet_mass_kg"] == 4.5
 

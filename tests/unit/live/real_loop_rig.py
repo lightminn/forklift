@@ -484,7 +484,8 @@ class Rig:
                               # 10b-3b (R9): as real_run -- the operating client's C confirmed region, any depth source
                               c_confirmed_region=(lambda: loop_box["loop"].c_confirmed_region()) if operating else None)
         base_cfg = cfg or replace(ra.load_s10a(ROOT / "config/real/s10a.yaml"), map_id="hall-1", pallet_depth_m=0.6,
-                                  pallet_width_m=0.4, check_pallet_pose=PALLET)
+                                  pallet_width_m=0.4, check_pallet_pose=PALLET,
+                                  pallet_surface_m=0.0, destination_surface_m=0.0)
         settings = {"drive_acceleration_mps2": 0.3, "lift_rate_mps": 0.05, "lift_target_m": 0.08,
                     "steering_command_rate_rad_s": 1.0, "withdraw_speed_mps": 0.05, "tracker_curvature_inv_m": CAP}
         from forklift_core.planning import pallet_mission as pm
