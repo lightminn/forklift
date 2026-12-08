@@ -640,14 +640,23 @@ static bool sensors_valid(const drive *d)
    latch: it is the axis a DEGRADE ARM cuts (DRIVE_PART_FAULTS), so after a FAULT in DEGRADE (overcurrent with the lift
    KTH absent) the operator could otherwise never clear. The next ARM still decides: a normal ARM refuses the invalid
    axis, a DEGRADE ARM cuts it. A valid axis outside its range still refuses, as does an invalid current sense. */
+static bool clear_range_blocks(const abs_axis *a, uint32_t latched, uint32_t range_bit)
+{
+    if (a->valid) {
+        return a->out_of_range;
+    }
+    /* out_of_range is stale while invalid; a range fault latched before the KTH dropped waits for an in-range sample
+       (Codex r1 P2: else CLEAR would drop it and a DEGRADE ARM would drive the wheels with the axis at its end) */
+    return (latched & range_bit) != 0u;
+}
+
 static bool clear_sensors_ok(const drive *d)
 {
     if (d->cfg->commission_build) {
         return d->adc_valid;
     }
-    bool steer_out = d->steer.valid && d->steer.out_of_range;
-    bool lift_out = d->lift.valid && d->lift.out_of_range;
-    return d->adc_valid && !steer_out && !lift_out;
+    return d->adc_valid && !clear_range_blocks(&d->steer, d->latched, DRIVE_FAULT_STEER_OUT_OF_RANGE) &&
+           !clear_range_blocks(&d->lift, d->latched, DRIVE_FAULT_LIFT_OUT_OF_RANGE);
 }
 
 /* The outputs really act on the wheels: not a locked non-HIL build (design 5). */

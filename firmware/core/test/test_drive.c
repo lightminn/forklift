@@ -5862,6 +5862,27 @@ static void clear_takes_a_cut_kth(void)
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
 
+    /* a range fault latched, then that same KTH drops (Codex r1 P2): refused until an in-range sample */
+    boot(0);
+    arm_and_zero();
+    set_steer(0.6);
+    tick();
+    CHECK(d.latched & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    in.abs_fresh[0] = false;
+    ticks(3);
+    CHECK(!d.steer.valid);
+    send(simple(LINK_CLEAR_FAULTS, 225));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    send(arm_flags_msg(226, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
+    in.abs_fresh[0] = true;
+    set_steer(0.01);
+    tick();
+    send(simple(LINK_CLEAR_FAULTS, 227));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+
     /* an invalid current sense still refuses */
     boot(0);
     arm_and_zero();
