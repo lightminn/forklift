@@ -47,6 +47,7 @@ def drive(c, run, state, until, timeout_s, press_limit=1):
     """Every operator request confirmed, the [포크 빼기] round pressed (up to ``press_limit`` times) until ``until(s,
     pressed)`` holds; (asked kinds, pressed rounds, the statuses seen with the button)."""
     asked, seen, pressed, offered = [], set(), [], []
+    views = []  # the button's view each time it changed (the story's last reason the button was not offered)
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
         if run.proc.poll() is not None:
@@ -65,6 +66,9 @@ def drive(c, run, state, until, timeout_s, press_limit=1):
                 asked.append(op["kind"])
             continue
         a = None if s is None else s.get("assist_withdraw")
+        v_ = None if a is None else (a.get("available"), a.get("offer"), a.get("why"))
+        if not views or views[-1] != v_:
+            views.append(v_)
         if a is not None and a.get("available"):
             if a["offer"] not in offered:
                 offered.append(a["offer"])
@@ -73,6 +77,7 @@ def drive(c, run, state, until, timeout_s, press_limit=1):
                 if r["t"] == "ack":
                     pressed.append(a["offer"])
         time.sleep(0.05)
+    run.views = views[-8:]
     return asked, pressed, offered
 
 
@@ -102,7 +107,7 @@ def test_the_put_down_pallets_own_returns_block_the_withdraw_and_one_press_takes
         asked, pressed, offered = drive(c, run, state, closed_again, FULL_DURATION_S + 60)
         code, forced = stop(run)  # the delivery is closed: the return is the floor job's (plan 8.1 stays its own)
     rows = run.rows()
-    story = f"{transport_story(rows)}; runner exit {code}; asked {asked}; pressed {pressed}"
+    story = f"{transport_story(rows)}; runner exit {code}; asked {asked}; pressed {pressed}; views {run.views}"
     assert not forced, story
     blocked = [w for w in events(rows, "warning") if w.get("kind") == "withdraw_blocked"]
     assert blocked and blocked[0].get("stage") == "after_settled", story
@@ -133,7 +138,7 @@ def test_an_obstacle_behind_the_truck_still_stops_the_assisted_reverse_and_the_b
         box["status"] = c.status
         code, forced = stop(run)
     rows = run.rows()
-    story = f"{transport_story(rows)}; runner exit {code}; asked {asked}; pressed {pressed}; offered {offered}"
+    story = f"{transport_story(rows)}; runner exit {code}; asked {asked}; pressed {pressed}; offered {offered}; views {run.views}"
     assert not forced, story
     assert len(pressed) == 1 and len(offered) >= 2 and offered[-1] > pressed[0], story
     ticks = [r for r in rows if r.get("t") == "tick" and r.get("phase") == "withdraw"]
