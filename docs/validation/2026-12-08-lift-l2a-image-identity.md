@@ -17,7 +17,7 @@ FW_PYTHON=/home/light/anaconda3/bin/python bash firmware/tools/compare_images.sh
   읽어 커밋 문자열 외의 차이가 없음을 확인했다(아래).
 - `allocated sections` 는 `size -A` 의 적재 섹션 이름·크기(디버그 섹션은 줄 번호가 들어가 제외).
 
-## 결과 1 — 오늘 설정(측정 표시 없음): bc0f97f8 → 브랜치 77ac0b443 (Codex 구현 r2 반영 뒤; 2b3640b9c·61f30555e 에서도 같은 표)
+## 결과 1 — 오늘 설정(측정 표시 없음): bc0f97f8 → 브랜치 bb0e3b353 (Codex 구현 r3 반영 뒤; 2b3640b9c·61f30555e·77ac0b443 에서도 같은 표)
 
 | image | bytes (commit text normalised) | objdump -d | allocated sections | bench symbols (base/head) | text (base -> head) |
 |---|---|---|---|---|---|
@@ -50,6 +50,8 @@ FW_PYTHON=/home/light/anaconda3/bin/python bash firmware/tools/compare_images.sh
 | stall | 37056 -> 37660 | 152 -> 152 | 5336 -> 5352 | 0/0 |
 
 text 는 약 0.6 KB(`hil` 은 모형의 다회전 프레임까지 약 0.8 KB) 늘고, 벤치 기호는 0 이다.
+
+r3 뒤(bb0e3b353) 같은 임시 설정으로 다시 빌드한 `normal`·`fw_single` 의 제품 문자열: `forklift-mcu normal locked <describe> lift=mt`, `forklift-mcu commission OPEN <describe> rec=1f4207f4 lift=mt lim=lr1 sa1` — 다회전 표지가 들어가고 도구가 접미사로 읽는 `lim=lr1 sa1` 은 끝에 남는다. `fw_single` FLASH 39624 B.
 
 ## 읽는 법
 
