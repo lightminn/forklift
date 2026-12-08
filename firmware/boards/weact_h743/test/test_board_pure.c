@@ -60,12 +60,21 @@ static abs_axis_config axis(float zero, float spj, float lo, float hi)
 
 static void raw_zero(void)
 {
-    /* Joint zero at sensor angle 0: a stuck-low MISO reads as joint 0, inside -> refused. */
+    /* Raw 0 inside a steering range (joint zero at sensor 0, 2026-12-08): a stuck-low MISO after a far angle turns
+       the axis invalid in the core (abs_axis.h), whatever the range; the value 0 next to 0 stays valid. */
     abs_axis_config inside = axis(0.0f, 1.0f, -0.24f, 0.24f);
-    CHECK(!kth_raw_zero_outside_range(&inside));
-    /* Joint zero at half a turn: raw 0 maps to +-pi, far outside. */
-    abs_axis_config outside = axis(3.14159265f, 1.0f, -0.24f, 0.24f);
-    CHECK(kth_raw_zero_outside_range(&outside));
+    abs_axis a;
+    abs_axis_init(&a);
+    abs_axis_update(&a, &inside, (uint16_t)((100u << 4) | crc4_kth7801(100u, KTH_CRC_G704_BYTES)), true);
+    CHECK(a.valid && !a.out_of_range);
+    for (int i = 0; i < 3; i++) {
+        abs_axis_update(&a, &inside, 0x0000u, true);
+    }
+    CHECK(!a.valid);
+    abs_axis_init(&a);
+    abs_axis_update(&a, &inside, (uint16_t)((4u << 4) | crc4_kth7801(4u, KTH_CRC_G704_BYTES)), true);
+    abs_axis_update(&a, &inside, 0x0000u, true);
+    CHECK(a.valid && !a.out_of_range);
 }
 
 /* Codex B2a review: a consumer that missed one completion must not see the next frame as fresh

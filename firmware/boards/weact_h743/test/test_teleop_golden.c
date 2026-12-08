@@ -8,7 +8,11 @@
    the script along with the firmware.
    Re-recorded 2026-12-06 for the steering reference rule (a DRIVE target not further along the reference's lead
    takes the reference back toward the measurement): only arm_drive_disarm's frames from the turn back to straight
-   (tick 4040) to its end changed; every other script is byte-identical. */
+   (tick 4040) to its end changed; every other script is byte-identical.
+   Re-recorded 2026-12-08 for the measured steering zero (raw 3938 in place of the 2048 placeholder): 326 STATE
+   frames differ, in two fields only -- the steering KTH alt_crc_errors counter (raw 3938's frames fail the other CRC
+   variant, 2048's did not) and the lowest byte of steering_rad (float rounding from another raw base); every other
+   field and every reply frame is byte-identical. */
 #include <stdlib.h>
 #include <string.h>
 

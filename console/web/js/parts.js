@@ -56,6 +56,12 @@ function liftJogText(j) {
   return now + end + why + " · 적재·포켓 판정 없음 — 눈으로 확인";
 }
 
+// The board reads the steering sensor's raw 0 since boot as a stuck-low line (firmware abs_axis.h): a small turn by
+// hand clears it (2026-12-08)
+export function steerRawZeroText(parts) {
+  return parts?.raw_zero?.steering ? " · 조향 센서가 원시 0 — 손으로 조금 돌리면 풀림" : "";
+}
+
 export function partsRows(parts, estimate = null) {
   if (!parts || parts.degrade !== true) return [];
   const off = parts.off ?? {};
@@ -67,7 +73,7 @@ export function partsRows(parts, estimate = null) {
   const steer = parts.steering === "off_next" ? "정상 · 끔 예약(다음 무장부터)"
     : parts.steering === "on_next" ? "끔(운전자) · 켬 예약(다음 무장부터)"
     : parts.steering === "off" || (off.steering && parts.steering !== "unknown") ? "끔(운전자) → 직진만 · 진행 방향 미측정"
-    : parts.steering === "unknown" ? "없음 → 조향 꺼짐 · 진행 방향 미측정" : "정상";
+    : parts.steering === "unknown" ? "없음 → 조향 꺼짐 · 진행 방향 미측정" + steerRawZeroText(parts) : "정상";
   const lift = parts.lift === "off_next" ? "정상 · 끔 예약(다음 무장부터)"
     : parts.lift === "on_next" ? "끔(운전자) · 켬 예약(다음 무장부터)"
     : parts.lift === "off" || (off.lift && parts.lift !== "missing") ? "끔(운전자) → 포크 꺼짐"

@@ -1151,6 +1151,15 @@ static void bench_kth_update(drive *d, const drive_inputs *in)
         uint32_t lo_back = in->now_us - (in->pwm_report ? in->abs_start_us[i] : in->abs_time_us[i]);
         d->kth_lo_known[i] = fresh && known && lo_back <= 0x7fffffffu && (uint64_t)lo_back <= d->time_us;
         d->kth_lo[i] = d->kth_lo_known[i] ? d->time_us - lo_back : 0u;
+        /* a 0x0000 the absolute axis refused (far from its last angle: raw-0 rule) is a zero suspicion too -- its
+           fault ends the run before the 4 ms zero-run watch, and the next ARM waits for a non-zero frame as after
+           that watch (Codex raw-0 r1 P2-2). Before the clear below: a refusal seen a tick late never outlives the
+           non-zero frame after it. */
+        uint32_t zr = i == 0 ? d->steer.zero_rejects : d->lift.zero_rejects;
+        if (zr > d->kth_zr_seen[i]) {
+            d->kth_zs_wait[i] = true;
+        }
+        d->kth_zr_seen[i] = zr;
         if (d->kth_bits[i] & BENCH_KTH_TRUSTED) {
             d->kth_zs_wait[i] = false; /* a non-zero frame counted after the zero suspicion */
         }
