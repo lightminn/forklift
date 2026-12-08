@@ -75,7 +75,7 @@ static drive_config make(void)
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;        /* H: S3 실측 대기; M measured below; L, R below */
         c.safe_brake[ch] = false;   /* idle = cut; S4/S5 decide per axis */
-        c.overcurrent_a[ch] = 5.0f; /* below the 10 A stall figure; S3 실측 대기 */
+        c.overcurrent_a[ch] = 10.0f; /* the 10 A stall figure (user 2026-12-08: 5 A tripped every floor start); S3 실측 대기 */
     }
     c.duty_sign[DRIVE_CH_M] = 1; /* measured 2026-12-08: a positive duty steers left, raising q */
     /* the wheels' duty_sign from vehicle.yaml (the host's teleop polarity check reads the same values) */
