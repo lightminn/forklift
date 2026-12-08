@@ -253,6 +253,22 @@ def test_the_close_shuts_the_sockets_then_the_child_and_writes_one_row(rig):
     assert r.rows[-1]["t"] == "slam_close"
 
 
+@pytest.mark.parametrize("which, why", [("connect", "bridge_connect"), ("feed", "no_sdk_socket")])
+def test_a_socket_that_cannot_be_reached_or_bound_turns_only_slam_off(rig, which, why):
+    r = rig()
+
+    def refuse(*_):
+        raise OSError("address in use")
+
+    if which == "connect":
+        r.slam._connect = refuse
+    else:
+        r.slam._feed_open = refuse
+    assert r.until(lambda: r.slam.status["state"] == "off", s=3)
+    assert r.slam.status == {"state": "off", "why": why}
+    assert any(row["t"] == "slam_error" for row in r.rows)
+
+
 def test_a_session_whose_map_never_loads_never_launches(rig):
     r = rig()
     r.media.site = None

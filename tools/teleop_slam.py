@@ -15,7 +15,16 @@ The start's reasons, first match wins:
 - ``lidar_unreadable``: ``config/real/lidar.yaml`` could not be read;
 - ``lidar_timing_unmeasured``: its first-beam time bound is not usable (``LidarConfig.bound_usable``: 7a-3's bench
   measures ``first_beam_err_s``; until then operating mode sends no scan, so no SLAM pose can come out -- plan f.5);
-- ``live_path_pending``: everything above holds, but the live path (f-2) is not in this build.
+- ``no_record``: the session has no record folder (the child bridge's ``--out`` lives in it);
+- ``mount_unmeasured``: ``lidar.yaml``'s mount is not measured (S7) -- the bridge's laser and the hello's
+  ``base_from_laser`` are ``lidar.yaml``'s (f-2 plan 3);
+- ``mount_override``: ``--lidar-mount`` differs from ``lidar.yaml``'s mount (the display keeps the override).
+
+With none of them the live path (f-2, ``LiveSlam``) starts: ``{"state": "starting"}``. Its own reasons, set on the way
+(``WHY``'s rest): the child bridge's refusal (``site_changed``, or ``launch:<its reason>``), ``no_sdk_socket`` /
+``bridge_connect`` (a socket that cannot be bound / reached), ``waiting_for_placement`` / ``hold_still`` while starting,
+``start_not_localized`` / ``moved_during_start`` / ``no_state_at_ready`` at the start check, ``stale`` (lost: no fresh
+processed reply for ``FRESH_S``), ``input_break``, ``source_fatal`` and ``internal``.
 
 A SLAM pose that is off never stops the truck or the console: it is a row in the health panel and one record row.
 """
@@ -23,13 +32,20 @@ A SLAM pose that is off never stops the truck or the console: it is a row in the
 from __future__ import annotations
 
 STATES = ("starting", "localizing", "localized", "lost", "off")
-WHY = ("surveying", "no_site_map", "check_map", "no_site", "lidar_unreadable", "lidar_timing_unmeasured",
-       "live_path_pending")
+WHY = ("surveying", "no_site_map", "check_map", "no_site", "no_record", "lidar_unreadable", "lidar_timing_unmeasured",
+       "mount_unmeasured", "mount_override",
+       # the live path's own (f-2)
+       "site_changed", "no_sdk_socket", "bridge_connect", "waiting_for_placement", "hold_still", "start_not_localized",
+       "moved_during_start", "no_state_at_ready", "stale", "input_break", "source_fatal", "internal")
+MOUNT_TOL = 1e-9  # an override equal to lidar.yaml's mount (parsed from the same numbers) is no override
 
 
-def start_status(*, surveying: bool, no_site_map: bool, check_map: bool, bundle_root, load_lidar=None) -> dict:
-    """``{"state": "off", "why": <code>}`` for the session's start (the module text's order). ``load_lidar``: the
-    LiDAR config's reader (default ``lidar_cfg.load_lidar_config``); read only when the earlier reasons do not hold."""
+def start_status(*, surveying: bool, no_site_map: bool, check_map: bool, bundle_root, record: bool = True,
+                 lidar_mount=None, load_lidar=None) -> dict:
+    """``{"state": "off", "why": <code>}`` for the session's start (the module text's order), or ``{"state":
+    "starting", "why": None}`` when the live path may start. ``record``: the session has a record folder;
+    ``lidar_mount``: the parsed ``--lidar-mount`` (x, y, z, yaw rad) or None. ``load_lidar``: the LiDAR config's reader
+    (default ``lidar_cfg.load_lidar_config``); read only when the earlier reasons do not hold."""
     def off(why: str) -> dict:
         return {"state": "off", "why": why}
 
@@ -41,6 +57,8 @@ def start_status(*, surveying: bool, no_site_map: bool, check_map: bool, bundle_
         return off("check_map")
     if not bundle_root:
         return off("no_site")
+    if not record:
+        return off("no_record")
     if load_lidar is None:
         from forklift_core.sensors.lidar_cfg import load_lidar_config as load_lidar
     try:
@@ -49,7 +67,12 @@ def start_status(*, surveying: bool, no_site_map: bool, check_map: bool, bundle_
         return off("lidar_unreadable")
     if not lidar.bound_usable:
         return off("lidar_timing_unmeasured")
-    return off("live_path_pending")
+    if not lidar.mount_measured:
+        return off("mount_unmeasured")
+    if lidar_mount is not None and any(abs(float(a) - float(b)) > MOUNT_TOL
+                                       for a, b in zip(lidar_mount, lidar.mount, strict=True)):
+        return off("mount_override")
+    return {"state": "starting", "why": None}
 
 
 
@@ -367,8 +390,16 @@ class LiveSlam:
             if not ready.get("ok"):
                 reason = str(ready.get("reason") or "")
                 return self.off("site_changed" if reason.endswith(":site_changed") else f"launch:{reason}")
-            self._sock = self._connect(ready["socket"])
-            self._feed = self._feed_open()
+            try:
+                self._sock = self._connect(ready["socket"])
+            except OSError as exc:
+                self._row({"t": "slam_error", "error": f"connect: {exc}"[:500]})
+                return self.off("bridge_connect")
+            try:
+                self._feed = self._feed_open()
+            except OSError as exc:
+                self._row({"t": "slam_error", "error": f"sdk socket: {exc}"[:500]})
+                return self.off("no_sdk_socket")
         if self.source is None:
             self._maybe_start(now)
             if self.source is None:

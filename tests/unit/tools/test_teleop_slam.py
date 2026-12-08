@@ -14,12 +14,16 @@ sys.path.insert(0, str(REPO / "tools"))
 import teleop_slam as ts  # noqa: E402
 
 
-def _lidar(usable: bool):
-    return lambda: SimpleNamespace(bound_usable=usable)
+MOUNT = (0.1, 0.0, 0.25, 0.0)
+
+
+def _lidar(usable: bool, measured: bool = True, mount=MOUNT):
+    return lambda: SimpleNamespace(bound_usable=usable, mount_measured=measured, mount=mount)
 
 
 def _status(**kw):
-    base = {"surveying": False, "no_site_map": False, "check_map": False, "bundle_root": "/root", "load_lidar": _lidar(True)}
+    base = {"surveying": False, "no_site_map": False, "check_map": False, "bundle_root": "/root", "record": True,
+            "lidar_mount": None, "load_lidar": _lidar(True)}
     return ts.start_status(**{**base, **kw})
 
 
@@ -27,14 +31,22 @@ def _status(**kw):
     ({"surveying": True, "no_site_map": True, "check_map": True, "bundle_root": None}, "surveying"),
     ({"no_site_map": True, "check_map": True, "bundle_root": None}, "no_site_map"),
     ({"check_map": True, "bundle_root": None}, "check_map"),
-    ({"bundle_root": None}, "no_site"),
+    ({"bundle_root": None, "record": False}, "no_site"),
     ({"bundle_root": ""}, "no_site"),
-    ({"load_lidar": _lidar(False)}, "lidar_timing_unmeasured"),
-    ({}, "live_path_pending"),
+    ({"record": False, "load_lidar": _lidar(False)}, "no_record"),
+    ({"load_lidar": _lidar(False, measured=False)}, "lidar_timing_unmeasured"),
+    ({"load_lidar": _lidar(True, measured=False), "lidar_mount": MOUNT}, "mount_unmeasured"),
+    ({"lidar_mount": (0.1, 0.0, 0.25, 0.01)}, "mount_override"),
 ])
 def test_the_start_names_the_first_reason_the_slam_pose_is_off(kw, why):
     assert _status(**kw) == {"state": "off", "why": why}
     assert why in ts.WHY
+
+
+@pytest.mark.parametrize("mount", [None, MOUNT, (0.1, 0.0, 0.25, 1e-12)])
+def test_with_every_gate_clear_the_live_path_starts(mount):
+    """f-2 plan 3: an override equal to lidar.yaml's mount is no reason (the bridge's laser is lidar.yaml's)."""
+    assert _status(lidar_mount=mount) == {"state": "starting", "why": None}
 
 
 def test_an_unreadable_lidar_file_is_a_reason_not_a_stop():
@@ -59,11 +71,15 @@ def test_the_lidar_file_is_read_only_when_the_earlier_reasons_do_not_hold():
 
 
 def test_the_default_reader_is_the_repository_lidar_file():
-    """With no reader given the repository's lidar.yaml decides (first_beam_err_s null until 7a-3's bench)."""
+    """With no reader given the repository's lidar.yaml decides (first_beam_err_s null until 7a-3's bench, the mount
+    until S7)."""
     from forklift_core.sensors.lidar_cfg import load_lidar_config
 
-    want = "live_path_pending" if load_lidar_config().bound_usable else "lidar_timing_unmeasured"
-    assert _status(load_lidar=None) == {"state": "off", "why": want}
+    lid = load_lidar_config()
+    want = ("lidar_timing_unmeasured" if not lid.bound_usable else "mount_unmeasured" if not lid.mount_measured
+            else None)
+    got = _status(load_lidar=None)
+    assert got == ({"state": "starting", "why": None} if want is None else {"state": "off", "why": want})
 
 
 def test_the_page_has_words_for_every_reason():
@@ -72,6 +88,18 @@ def test_the_page_has_words_for_every_reason():
     block = block[:block.index("};")]
     for why in ts.WHY:
         assert f"  {why}:" in block, why
+    assert "live_path_pending" not in ts.WHY  # f-2 is the live path
+
+
+def test_every_reason_the_live_path_sets_is_named():
+    """Each literal status code in teleop_slam is in WHY (the page has words for it); ``launch:<reason>`` is the
+    child's own refusal, shown with its code."""
+    import re
+
+    text = (REPO / "tools/teleop_slam.py").read_text(encoding="utf-8")
+    calls = re.findall(r'\b(?:off|_set)\(([^\n]*)\)', text)
+    codes = {c for call in calls for c in re.findall(r'"([a-z_]+)"', call)} - set(ts.STATES) - {"why"}
+    assert codes and codes <= set(ts.WHY), codes - set(ts.WHY)
 
 
 # --- f-2: the live path's pure parts (plan f-2 5-7) --------------------------------------------------------------
