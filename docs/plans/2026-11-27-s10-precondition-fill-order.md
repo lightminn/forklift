@@ -2,6 +2,7 @@
 
 - 상태: 참고표. 총괄 요청으로 만들었고, Codex 적대적 검토 4 회차에서 '새 P1/P2 없음'. 판정 코드는 `src/forklift_core/live/real_preconditions.py`, 계획은 [운영 REAL 조립 해제](2026-11-26-real-operating-assembly.md) 3·4 절.
 - 실 하드웨어 작업은 사용자 지시로 보류 중이다. 이 표는 재개 때의 순서이고, 측정값이 아니다.
+- 그날 칠 명령 줄은 [하드웨어 날 현장 줄](2026-12-08-real-hwday-operating-lines.md)(2026-12-08)에 있다.
 
 기준: `feat/bench-a1a2 c3d6ea5d`. S10 판정 코드와 기본 설정은 origin/main 68bee19f 와 같다. `operating_preconditions` 를 config/real 기본 파일로 실행하면 31 건이 나온다.
 

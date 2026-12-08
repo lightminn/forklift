@@ -62,8 +62,12 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_FAULT_ENCODER_JUMP(w) (1u << (22 + (w)))     /* v2 */
 #define DRIVE_FAULT_COMMISSION_TIME_LIMIT (1u << 24)       /* v2 */
 /* Teleop degraded parts (plan 2026-12-04-teleop-degraded-parts 1.2, lead condition (c)): the latched bits a DEGRADE
-   ARM may take a FAULT with -- the MT gap (both wheels) and jumps, nothing else (mcu_link PART_FAULTS). */
-#define DRIVE_PART_FAULTS (DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_JUMP(0) | DRIVE_FAULT_ENCODER_JUMP(1))
+   ARM may take a FAULT with (mcu_link PART_FAULTS) -- the MT gap (both wheels) and jumps, and (hardware-day review item
+   8, lead 2026-12-08) a steering or lift KTH that went invalid while armed: the DEGRADE ARM cuts an axis whose KTH is
+   still invalid (degrade_begin), as a KTH lost in a DEGRADE arming does. The range bits stay refusals, and a plain ARM
+   still takes no FAULT at all. DRIVE_MT_PART_FAULTS: the MT ones, which become the arming's diagnosis. */
+#define DRIVE_MT_PART_FAULTS (DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_JUMP(0) | DRIVE_FAULT_ENCODER_JUMP(1))
+#define DRIVE_PART_FAULTS (DRIVE_MT_PART_FAULTS | DRIVE_FAULT_STEER_SENSOR_INVALID | DRIVE_FAULT_LIFT_SENSOR_INVALID)
 
 /* Bench extension (contract section 8, bench console plan A1): the checks a BENCH_SET may turn off for one
    run. The stopping side (overcurrent, current sense, driver SPI faults, STOP/DISARM, command expiry, IWDG,
