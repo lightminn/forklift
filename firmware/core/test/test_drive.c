@@ -879,6 +879,157 @@ static void lift_ref_never_leads_away_from_a_new_target(void)
     in.abs_fresh[1] = true;
 }
 
+static void steer_end_stall_holds_a_lower_duty(void)
+{
+    /* Lead 2026-12-09: the teleop's steering map reaches past the mechanical ends, so the PI pushes an axis that
+       cannot move. At >= 0.8 duty with under 0.005 rad of motion the way it pushes for 300 ms, the output is cut to
+       0.3 (same sign); motion that way, a lower output or a turn-round restores it. A relax back against the push
+       (the ends gave 16-46 counts on 2026-12-08) does not. Off (0 ms) by default. */
+    reset_world(0); /* boot() would rebuild cfg */
+    cfg.steer_pi = (pi_config){.kp = 5.0f, .ki = 0.0f, .kff = 0.0f, .out_max = 1.0f};
+    cfg.steer_stall_ms = 300u;
+    cfg.steer_stall_duty = 0.8f;
+    cfg.steer_hold_duty = 0.3f;
+    cfg.steer_stall_move_rad = 0.005f;
+    CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    for (int i = 0; i < 200 && d.mode == DRIVE_MODE_BOOT; i++) {
+        tick();
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    arm_and_zero();
+    set_steer(0.0);
+    tick();
+    uint16_t seq = 200;
+    /* the axis held at 0 (an end): the reference slews toward 0.45 at 1 rad/s, kp 5 reaches 0.8 at 0.16 rad */
+    int full_ms = 0;
+    for (int ms = 0; ms < 700; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+        if (out.duty[DRIVE_CH_M] >= 0.8f) {
+            full_ms++;
+        }
+    }
+    CHECK(full_ms >= 295 && full_ms <= 305); /* full for the 300 ms only */
+    CHECK(d.steer_held);
+    CHECK_NEAR(out.duty[DRIVE_CH_M], 0.3, 1e-6);
+    /* relaxing back against the push keeps the hold */
+    set_steer(-0.01);
+    send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+    ticks(20);
+    CHECK(d.steer_held);
+    CHECK_NEAR(out.duty[DRIVE_CH_M], 0.3, 1e-6);
+    /* coming back to the end it relaxed from is no motion past it: still held (Codex stall r1 P2-1) */
+    set_steer(0.0);
+    ticks(20);
+    CHECK(d.steer_held);
+    CHECK_NEAR(out.duty[DRIVE_CH_M], 0.3, 1e-6);
+    /* moving the way it pushes past the furthest point (the end gave way, or it was friction): full again */
+    set_steer(0.006);
+    tick();
+    CHECK(!d.steer_held);
+    CHECK(out.duty[DRIVE_CH_M] >= 0.8f);
+    /* stalled again, then turned round: the other way starts at full */
+    for (int ms = 0; ms < 400; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(d.steer_held);
+    send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));
+    ticks(5);
+    CHECK(!d.steer_held);
+    CHECK(out.duty[DRIVE_CH_M] < 0.0f);
+    /* a small output never holds, however long the axis stands */
+    send(drive_msg(seq++, 0, 0, 0.05f, 150, echo_now()));
+    for (int ms = 0; ms < 600; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.05f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(!d.steer_held);
+    /* the furthest point is tracked while waiting: crept 0.004 before the hold, a return to 0.006 is not past it by
+       the move, 0.012 is (a KTH count is 1.5 mrad; Codex stall r2 P2-1) */
+    set_steer(0.0);
+    send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+    for (int ms = 1; ms < 400 && out.duty[DRIVE_CH_M] < 0.8f; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(out.duty[DRIVE_CH_M] >= 0.8f && !d.steer_held); /* watched from 0 (Codex stall r3 P2) */
+    ticks(5);
+    set_steer(0.004);
+    for (int ms = 0; ms < 400; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(d.steer_held);
+    set_steer(-0.01);
+    ticks(5);
+    set_steer(0.006);
+    ticks(5);
+    CHECK(d.steer_held);
+    set_steer(0.012);
+    tick();
+    CHECK(!d.steer_held);
+    /* before the hold, motion the way it pushes after a relax starts the time again (r2 P2-2): relaxed 0.02, back
+       0.01 at 250 ms, still full at 400 ms */
+    for (int ms = 0; ms < 400; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+        if (ms == 100) {
+            set_steer(-0.0105);
+        }
+        if (ms == 250) {
+            set_steer(-0.0005);
+        }
+    }
+    CHECK(!d.steer_held);
+    CHECK(out.duty[DRIVE_CH_M] >= 0.8f);
+    /* a stall time past the 32-bit microsecond range does not wrap into an early hold (Codex stall r1 P2-2) */
+    cfg.steer_stall_ms = 4294968u;
+    send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));
+    for (int ms = 0; ms < 1000; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(!d.steer_held);
+    cfg.steer_stall_ms = 300u;
+    /* the config: hold below the stall duty, stall duty at most 1, a positive move */
+    drive_config c = cfg;
+    c.steer_hold_duty = 0.8f;
+    CHECK(!drive_config_valid(&c));
+    c = cfg;
+    c.steer_stall_duty = 1.1f;
+    CHECK(!drive_config_valid(&c));
+    c = cfg;
+    c.steer_stall_move_rad = 0.0f;
+    CHECK(!drive_config_valid(&c));
+    c = cfg;
+    c.steer_stall_ms = 0u;
+    c.steer_hold_duty = 0.0f; /* off: the rest is not judged */
+    CHECK(drive_config_valid(&c));
+    cfg = make_config();
+}
+
 static void steer_ref_never_leads_away_from_a_new_target(void)
 {
     /* The steering reference slews to its target at steer_rate_max, so while the axis lags it the reference runs
@@ -6152,6 +6303,7 @@ int main(void)
     control_directions_and_limits();
     steer_command_margin();
     steer_ref_never_leads_away_from_a_new_target();
+    steer_end_stall_holds_a_lower_duty();
     lift_ref_never_leads_away_from_a_new_target();
     state_report();
     battery_in_state();
