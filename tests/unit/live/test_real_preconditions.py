@@ -1076,3 +1076,12 @@ def test_a_misshapen_refused_item_still_refuses_the_record(site):
     rec["items"]["fault_detection"] = []
     site.write_record(rec)
     assert rp.operating_preconditions(site.facts()) == ["precondition:record:item_shape:fault_detection"]
+
+
+def test_the_files_own_shape_key_is_ignored(site):
+    """Codex item-1 r2 P2: a top-level key named like the loader's own never reaches the warnings."""
+    rec = site.full_record()
+    rec[rp.SHAPE_WARNINGS] = True
+    site.write_record(rec)
+    f = site.facts()
+    assert rp.operating_preconditions(f) == [] and rp.operating_warnings(f) == []

@@ -251,8 +251,8 @@ def load_record(path=RECORD_YAML) -> tuple:
             shapes[name] = why.split(":")[0]  # review item 1 (Codex r1 P2-2): that item's warning, not the record's
         elif why is not None:
             return None, why
-    if shapes:
-        raw = {**raw, "items": {**items, **{n: None for n in shapes}}, SHAPE_WARNINGS: shapes}
+    # the loader's own key, whatever the file holds under that name (Codex item-1 r2 P2)
+    raw = {**raw, "items": {**items, **{n: None for n in shapes}}, SHAPE_WARNINGS: shapes}
     lift = items.get("lift") or {}
     if "origin" in lift and not isinstance(lift["origin"], dict):
         return None, "origin_shape:lift"
