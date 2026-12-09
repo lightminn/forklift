@@ -35,6 +35,7 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
 ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+_WHEEL_JUMP = (FaultFlag.ENCODER_JUMP_L, FaultFlag.ENCODER_JUMP_R)  # each wheel's own count-jump bit
 HISTORY_S = 2.0
 # The speed the timing table is drawn at when the permit judges (lead 2026-12-09, A'): at the 0.5 m/s teleop limit
 # the table's v dt (0.115 m) left an empty floor unknown around the body (0.3 opens it, 0.35 does not, the
@@ -313,6 +314,11 @@ class ScanPermit:
         self._hold_counted: set[int] = set()  # of those, the ones that counted again since they last stood
         self.last_used_s: float | None = None  # the newest scan taken into any layer (kept across layer restarts)
         self.odo_reason: str | None = None  # the odometry's last invalid step (DEGRADE: the unjudgeable reason)
+        # DEGRADE: what the last valid step rested on -- "both", "single_wheel_L" / "_R" (one MT missing: that wheel
+        # and the steering, lead 2026-12-09), None while invalid
+        self.odo_mode: str | None = "both"
+        self.used_wheels: tuple[int, ...] = (0, 1)
+        self._ok_prev: tuple[int, set] | None = None  # (boot, the wheels trusted at the previous STATE)
         self.scans_seen = 0  # every scan polled, used or not
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
         self._zero_since_us: int | None = None
@@ -388,17 +394,43 @@ class ScanPermit:
         s = sample.state
         cut = bool(int(s.fault_flags) & int(ENCODER_CUT))
         steer = s.steering_rad
+        use = None  # both wheels
+        ref_only = False
+        wheels = (0, 1)  # the wheels trusted at both ends of this interval: the scan hold reads only these
         if self.degrade and parts is not None:
             if parts.get("steering_unknown"):
                 steer = math.nan
-            cut = cut or any(parts.get("mt_missing") or ())
+            # one MT missing (or its own jump bit): the odometry runs on the other wheel and the steering (lead
+            # 2026-12-09, teleop only -- display and the local map); both missing, or the shared gap bit: invalid
+            flags = int(s.fault_flags)
+            missing = tuple(parts.get("mt_missing") or (False, False))
+            bad = [bool(missing[w]) or bool(flags & int(_WHEEL_JUMP[w])) for w in (0, 1)]
+            gap = bool(flags & int(FaultFlag.ENCODER_GAP))
+            ok = set() if gap else {w for w in (0, 1) if not bad[w]}
+            # an interval rests on the wheels trusted at both its ends: a wheel coming back counts from the next
+            # interval on, not with the increment it gathered while missing (Codex odo r1 P2-1)
+            prev_ok, self._ok_prev = self._ok_prev, (s.boot_id, ok)
+            same_boot = prev_ok is not None and prev_ok[0] == s.boot_id
+            both_ends = ok & prev_ok[1] if same_boot else ok
+            wheels = tuple(sorted(both_ends))
+            if not both_ends and ok and same_boot and not prev_ok[1]:
+                # a wheel back after none was trusted: the previous STATE already broke the odometry; this one is the
+                # reference the next interval integrates from (Codex odo r2 P2-2)
+                cut, ref_only, use = False, True, min(ok)
+            elif not both_ends:
+                cut = True
+            elif len(both_ends) == 1:
+                cut, use = False, next(iter(both_ends))
+        self.used_wheels = () if ref_only else wheels if use is None else (use,)
         step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
-                               encoder_cut=cut)
+                               encoder_cut=cut, use_wheel=use, reference_only=ref_only)
         if step.reason == "time_not_increasing":
             return
         if self.degrade:
             self.odo_reason = step.reason if step.continuity_broken or step.reason in (
                 "steering_invalid", "encoder_continuity") else None
+            self.odo_mode = None if self.odo_reason is not None else (
+                "both" if use is None else f"single_wheel_{'LR'[use]}")
             restart = self._hold_step(s)
         else:
             restart = False
@@ -450,8 +482,20 @@ class ScanPermit:
         if prev is not None and prev[0] == s.boot_id and int(s.mcu_time_us) > prev[1]:
             dt = (int(s.mcu_time_us) - prev[1]) / 1e6
             veh = self.vehicle
-            v = sum((abs(wheel_count_delta(counts[w], prev[2][w])) + 1) * 2 * math.pi * veh.wheel_radius_m[w]
-                    / (veh.counts_per_wheel_rev[w] * dt) for w in (0, 1)) / 2.0 + self.accel * dt
+            wheel = [(abs(wheel_count_delta(counts[w], prev[2][w])) + 1) * 2 * math.pi * veh.wheel_radius_m[w]
+                     / (veh.counts_per_wheel_rev[w] * dt) for w in (0, 1)]
+            if len(self.used_wheels) == 2:
+                v = sum(wheel) / 2.0 + self.accel * dt
+            else:
+                # one wheel (the other MT missing or jumped): a standing count is no speed, and the wheel in use rolls
+                # (1 -+ kappa track/2) of the axle -- bounded as the inner wheel at the curvature the measured steering
+                # allows over the backlash and the interval (the gate's own width); an unread steering takes the map's
+                # largest (merge with #869: the mean with a frozen count read half the speed)
+                k = veh.steering.curvature_bound([float(steer)], STEERING_BACKLASH_RAD + self.steer_rate * dt) \
+                    if math.isfinite(float(steer)) else None
+                if k is None:
+                    k = max(abs(c) for c in veh.steering.curvature_range)
+                v = wheel[self.used_wheels[0]] / max(1.0 - k * veh.track_m / 2.0, 1e-3) + self.accel * dt
         q = float(steer)
         if not math.isfinite(q) or self.vehicle.steering.curvature(q) is None:
             q = math.nan
@@ -516,17 +560,30 @@ class ScanPermit:
         if prev is None or prev[0] != s.boot_id:
             return None
         dc = [wheel_count_delta(counts[w], prev[2][w]) for w in (0, 1)]
-        stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in (0, 1))
-        standing = {w for w in (0, 1) if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
+        # a missing MT's counts standing under duty are no evidence (the odometry does not rest on it, lead
+        # 2026-12-09): only the wheels in use hold the scans
+        used = self.used_wheels
+        if not used:
+            # no wheel trusted at both ends of this interval: its counts neither hold nor release (Codex odo r2
+            # P2-1); only the duties' coast still ends a hold
+            if self.hold and self._zero_since_us is not None \
+                    and int(s.mcu_time_us) - self._zero_since_us >= self.t_coast_s * 1e6 - 1:
+                self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
+                return "coast"
+            return None
+        stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in used)
+        standing = {w for w in used if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
                 self._hold_counted = set()
             return None
-        self._hold_wheels |= standing
+        # a wheel no longer in use (its MT now missing) neither keeps the hold nor releases it (Codex odo r1 P2-2):
+        # with none of the held wheels left the hold ends as "moved", the history starting again
+        self._hold_wheels = (self._hold_wheels & set(used)) | standing
         # a wheel that stood is back once it counts again, in any interval since (L and R may come back in turn,
         # Codex impl review round 2 P2-2); standing under duty again takes it back out
-        self._hold_counted = (self._hold_counted | {w for w in (0, 1) if dc[w] != 0}) - standing
+        self._hold_counted = ((self._hold_counted | {w for w in used if dc[w] != 0}) & set(used)) - standing
         if not stood and self._hold_wheels <= self._hold_counted:
             # every wheel that stood counts again -- not the other wheel's coasting alone (Codex impl review P2-1)
             self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
@@ -702,7 +759,7 @@ class ScanPermit:
                "layer": {"refresh_ms_max": max(self.refresh_ms, default=None), "refreshes": len(self.refresh_ms),
                          "lag_events": self.lag_events, "worker_error": getattr(self.worker, "error", None)}}
         if self.degrade:
-            out.update(hold=self.hold, holds=self.holds, odometry_invalid=self.odo_reason)
+            out.update(hold=self.hold, holds=self.holds, odometry_invalid=self.odo_reason, odometry=self.odo_mode)
         return out
 
     def shown_pose(self, now_s: float) -> dict | None:
@@ -718,7 +775,13 @@ class ScanPermit:
         lag = None if not self._pending else round((self.now_ns - self._pending[0]) / 1e6, 3)
         return {"used": self.scans_used, "last_s": self.snap_last_s.get(SENSOR), "breaks": self.breaks,
                 "dropped": sum(self.dropped.values()), "pending_ms": lag,
-                "refresh_ms": self.refresh_ms[-1] if self.refresh_ms else None}
+                "refresh_ms": self.refresh_ms[-1] if self.refresh_ms else None,
+                **({"odometry": self.odo_mode} if self.single_wheel() else {})}
+
+    def single_wheel(self) -> str | None:
+        """DEGRADE: "L" or "R" while the odometry runs on that wheel alone, else None (the console's line)."""
+        m = self.odo_mode if self.degrade else None
+        return m[-1] if m is not None and m.startswith("single_wheel_") else None
 
 
 def parse_mask(text: str | None) -> list:
