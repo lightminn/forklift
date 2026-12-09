@@ -14,7 +14,7 @@ from forklift_core.live.teleop_parts import TeleopParts, PartsConfig
 from forklift_core.mcu_link.messages import (
     ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, Arm, Drive, FaultFlag, Mode,
 )
-from test_teleop_bridge_cycle import VEH, FakeMcu, Rig
+from test_teleop_bridge_cycle import PARAMS, VEH, FakeMcu, Rig
 
 REPO = Path(__file__).resolve().parents[3]
 KFF = rt.open_loop_kff(VEH)
@@ -186,6 +186,70 @@ def test_a_real_overspeed_on_two_valid_encoders_still_stops():
     r.mcu.extra_rate = 6.0
     r.run(10, teleop=FWD)
     assert "overspeed" in stops(r)
+
+
+def test_teleop_speed_caps_raise_the_bound_in_degrade_only():
+    """User 2026-12-09: DEGRADE commands the limit with the bound raised by the error width; judging teleop keeps the
+    limit as its bound with the cap under it; a judging scan permit's lower cap keeps the bound at the limit in DEGRADE
+    too; an advisory permit (the limit back) changes nothing."""
+    v = VEH.teleop_speed_limit_mps
+    plain = rt.command_cap_mps(v, PARAMS)
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=False) == (pytest.approx(plain), v)
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=False, permit_cap_mps=0.206) == (pytest.approx(0.206), v)
+    cap, bound = rt.teleop_speed_caps(v, PARAMS, degrade=True)
+    assert cap == v and bound == pytest.approx(rt.overspeed_bound_mps(v, PARAMS)) and 0.75 < bound < 0.95
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=True, permit_cap_mps=v) == (cap, pytest.approx(bound))
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=True, permit_cap_mps=0.206) == (pytest.approx(0.206), v)
+    # the inverse: the judging cap at the raised bound is the limit again
+    assert rt.command_cap_mps(bound, PARAMS) == pytest.approx(v)
+    # no teleop speed cap (user 2026-12-09): DEGRADE's cap is the vehicle's maximum, the bound rises with it, a
+    # judging permit's lower cap still keeps the bound at the limit; judging teleop ignores it
+    vmax = rt.vehicle_max_axle_mps(VEH)
+    assert vmax == pytest.approx(VEH.wheel_rate_limit_rad_s * min(VEH.wheel_radius_m))
+    cap, bound = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax)
+    # the wheel rate limit already bounds the outer wheel's command: the limit plus the curvature change, the error
+    # width and the acceleration term, under the turned-round formula (Codex no-cap r1)
+    dk_b2 = PARAMS.worst_curvature_change() * PARAMS.track_m / 2
+    t = PARAMS.dt_max_s / 2 + PARAMS.max_age_s
+    assert cap == vmax and bound == pytest.approx(vmax * (1 + dk_b2) + PARAMS.worst_error()
+                                                  + PARAMS.axle_accel_mps2 * t * dk_b2)
+    assert vmax < bound < rt.overspeed_bound_mps(vmax, PARAMS)
+    # unequal radii: the wheel side takes the larger wheel's rim speed (Codex no-cap r2)
+    _c, wide = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax, degrade_wheel_mps=vmax * 1.12)
+    assert wide == pytest.approx(min(bound + vmax * 0.12, rt.overspeed_bound_mps(vmax, PARAMS)))
+    assert rt.vehicle_max_wheel_mps(VEH) == pytest.approx(VEH.wheel_rate_limit_rad_s * max(VEH.wheel_radius_m))
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax, permit_cap_mps=0.206) == (
+        pytest.approx(0.206), v)
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=False, degrade_max_mps=vmax) == (pytest.approx(plain), v)
+
+
+def test_uncapped_teleop_limits_raise_every_speed_limit():
+    from forklift_core.safety.teleop_drive import TeleopLimits
+
+    lim = rt.uncapped_teleop_limits(TeleopLimits(), 1.0)
+    assert (lim.direct_forward_mps, lim.direct_reverse_mps, lim.video_forward_mps, lim.video_reverse_mps,
+            lim.loaded_mps, lim.recovery_reverse_mps) == (1.0,) * 6
+    assert lim.accel_mps2 == TeleopLimits().accel_mps2
+
+
+def test_degrade_commands_the_vehicle_limit_and_stops_only_past_the_raised_bound():
+    """User 2026-12-09 (a real 0.5 m/s in manual teleop): DEGRADE commands up to the vehicle limit and its overspeed
+    bound is the limit plus the encoder error width (overspeed_bound_mps). 0.69 m/s, past the old 0.5 bound, drives
+    on; past the raised bound it stops."""
+    bound = rt.overspeed_bound_mps(VEH.teleop_speed_limit_mps, PARAMS)
+    assert bound > 0.75 and rt.command_cap_mps(bound, PARAMS) == pytest.approx(VEH.teleop_speed_limit_mps)
+    r = armed(drig(cap=VEH.teleop_speed_limit_mps, limit_mps=bound, duty_cap=1.0))
+    r.run(40, teleop=FWD)
+    assert r.recs[-1]["target_mps"] == pytest.approx(VEH.teleop_speed_limit_mps)
+    r.mcu.extra_rate = 1.5  # about 0.69 m/s at the wheels
+    r.run(20, teleop=FWD)
+    assert "overspeed" not in stops(r) and r.bridge.phase == rt.READY
+    assert r.recs[-1]["speed"]["bound"] > VEH.teleop_speed_limit_mps
+    assert r.recs[-1]["speed"]["overspeed_at"] == pytest.approx(bound)  # the session's bound, in every record
+    r.mcu.extra_rate = 4.0  # past the raised bound
+    r.run(20, teleop=FWD)
+    over = [x for x in r.recs if x.get("speed") and x["speed"]["bound"] > bound]
+    assert "overspeed" in stops(r) and over
 
 
 # --- the steering ------------------------------------------------------------------------------------------------
@@ -496,13 +560,13 @@ def test_the_operators_steering_off_waits_for_the_next_arm():
 
 
 def test_the_latched_cap_is_half_the_effective_cap_when_the_teleop_cap_is_lower():
-    """P1-5: with the default duty cap 0.30 the straight teleop cap is the lower one; latched, the wheels get half of
-    that, not half of 0.30."""
+    """P1-5: when the straight teleop cap is the lower one, latched, the wheels get half of that, not half of the duty
+    cap (duty cap 0.60: with the teleop cap at 0.5 m/s since 2026-12-08 the default 0.30 no longer makes this case)."""
     floor = Floor("blocked", 0.0)
-    r = armed(drig(floor=floor, duty_cap=0.30))
+    r = armed(drig(floor=floor, duty_cap=0.60))
     teleop_top = r.kin.command(r.bridge._teleop_cap_mps(1), 0.0)  # noqa: SLF001
-    eff = min(0.30 / KFF, max(abs(float(w)) for w in teleop_top.wheel_rates_rad_s))
-    assert eff < 0.5 * 0.30 / KFF  # the case: the half duty cap alone would not halve anything
+    eff = min(0.60 / KFF, max(abs(float(w)) for w in teleop_top.wheel_rates_rad_s))
+    assert eff < 0.5 * 0.60 / KFF  # the case: the half duty cap alone would not halve anything
     r.run(20, teleop=held(False))
     floor.reason = "scan_stale"
     n = len(r.sent)
@@ -1202,7 +1266,10 @@ def test_a_reversal_with_an_invalid_speed_waits_on_the_board_though_the_mts_are_
     as with no MT."""
     from test_teleop_bridge_cycle import MS, encode
     r = armed(drig(floor=Floor("ok", 1.0)))
-    r.run(30, teleop=FWD)
+    # 0.2 m/s as before the 0.5 m/s teleop cap of 2026-12-08: from 0.5 m/s the output's slew to 0 takes longer, and
+    # in this harness (STATEs without round trips) the delay bound grows past the 50 ms freshness limit first --
+    # a stale stop (kept: no fresh STATE), not the invalid speed, which a DEGRADE session never stops on
+    r.run(30, teleop={"speed_ratio": 0.4, "curvature_ratio": 0.0})
     seen = {"zero_us": None, "rev_us": None}
     recv = r.mcu.receive
 
@@ -1639,3 +1706,33 @@ def test_a_neutral_queued_before_the_lift_came_back_on_is_not_the_release():
     r.run(2, teleop=lifting(0, released=True))
     r.run(30, teleop=lifting(1, released=False))
     assert r.mcu.lift > h0 + 0.005
+
+
+class RawZeroMcu(DegradeMcu):
+    """The steering KTH frames arrive and pass the CRC, the axis stays invalid (a raw 0 since boot): the frame counter
+    rises every STATE, the CRC error counter does not (``crc`` adds errors instead)."""
+
+    frames = 0
+    crc = False
+
+    def state(self):
+        self.frames = (self.frames + 20) & 0xFFFF
+        errs = self.frames if self.crc else 0
+        return replace(super().state(), kth_frames=(self.frames, 0), kth_crc_errors=(errs, 0))
+
+
+@pytest.mark.parametrize("crc", [False, True])
+def test_the_steering_row_names_a_raw_zero_sensor_and_not_a_crc_failure(crc):
+    """2026-12-08: the board reads raw 0 since boot as a stuck-low MISO (firmware abs_axis.h); the console says a small
+    turn by hand clears it -- only when the frames pass the CRC (a CRC failure is another fault)."""
+    mcu = RawZeroMcu()
+    mcu.crc = crc
+    mcu.faults = FaultFlag.STEER_SENSOR_INVALID
+    r = drig(mcu=mcu)
+    armed(r)
+    r.run(5, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
+    view = r.bridge.parts_view()
+    assert view["raw_zero"] == {"steering": not crc, "lift": False}
+    mcu.faults = FaultFlag(0)
+    r.run(2, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
+    assert r.bridge.parts_view()["raw_zero"]["steering"] is False

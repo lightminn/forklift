@@ -165,6 +165,7 @@ def test_the_scan_permit_and_the_bridge_take_the_one_parse_of_the_files(tmp_path
     """Codex r1/r2 P1: the vehicle, chassis and bridge parameter files are read once; the scan permit and the bridge
     get that same vehicle (one speed limit), and the bridge those parameters."""
     import bridge_scan
+    from forklift_core.live import real_teleop as rt
 
     got = []
     real = tb.load_config_once
@@ -180,7 +181,8 @@ def test_the_scan_permit_and_the_bridge_take_the_one_parse_of_the_files(tmp_path
     made = _capture(monkeypatch)
     code, _rows = _run(tmp_path, "--scan-socket", str(tmp_path / "s.sock"), "--lidar-mount", "0.9,0,1.05,0")
     assert code == 0 and len(got) == 1
-    assert seen["vehicle"] is got[0].vehicle and seen["v_max_mps"] == got[0].vehicle.teleop_speed_limit_mps
+    # DEGRADE by default: the permit's v_max is the vehicle's own maximum (no teleop speed cap, user 2026-12-09)
+    assert seen["vehicle"] is got[0].vehicle and seen["v_max_mps"] == rt.vehicle_max_axle_mps(got[0].vehicle)
     assert made[0].vehicle is got[0].vehicle and made[0].params is got[0].params
 
 

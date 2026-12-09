@@ -15,6 +15,8 @@
 typedef struct {
     /* Parameters (plant_init, from the drive configuration). */
     double wheel_full_rad_s; /* wheel speed a full duty settles at */
+    int wheel_wiring[2];     /* L, R: the board's duty_sign -- a reversed motor turns the wheel against its output */
+    int enc_wiring[2];       /* L, R: the board's encoder sign -- a reversed encoder counts down going forward */
     double counts_per_rev[2];
     abs_axis_config steer_axis, lift_axis;
 #if defined(FW_CORE_LIFT_MULTITURN)

@@ -60,12 +60,21 @@ static abs_axis_config axis(float zero, float spj, float lo, float hi)
 
 static void raw_zero(void)
 {
-    /* Joint zero at sensor angle 0: a stuck-low MISO reads as joint 0, inside -> refused. */
+    /* Raw 0 inside a steering range (joint zero at sensor 0, 2026-12-08): a stuck-low MISO after a far angle turns
+       the axis invalid in the core (abs_axis.h), whatever the range; the value 0 next to 0 stays valid. */
     abs_axis_config inside = axis(0.0f, 1.0f, -0.24f, 0.24f);
-    CHECK(!kth_raw_zero_outside_range(&inside));
-    /* Joint zero at half a turn: raw 0 maps to +-pi, far outside. */
-    abs_axis_config outside = axis(3.14159265f, 1.0f, -0.24f, 0.24f);
-    CHECK(kth_raw_zero_outside_range(&outside));
+    abs_axis a;
+    abs_axis_init(&a);
+    abs_axis_update(&a, &inside, (uint16_t)((100u << 4) | crc4_kth7801(100u, KTH_CRC_G704_BYTES)), true);
+    CHECK(a.valid && !a.out_of_range);
+    for (int i = 0; i < 3; i++) {
+        abs_axis_update(&a, &inside, 0x0000u, true);
+    }
+    CHECK(!a.valid);
+    abs_axis_init(&a);
+    abs_axis_update(&a, &inside, (uint16_t)((4u << 4) | crc4_kth7801(4u, KTH_CRC_G704_BYTES)), true);
+    abs_axis_update(&a, &inside, 0x0000u, true);
+    CHECK(a.valid && !a.out_of_range);
 }
 
 /* Codex B2a review: a consumer that missed one completion must not see the next frame as fresh
@@ -202,6 +211,41 @@ static void spi_setup_order(void)
     }
 }
 
+/* Battery plan 2: ADC2 channel 8 registers, the 10-tick cadence and the 16-reading held mean. */
+static void adc_bat_values(void)
+{
+    CHECK_EQ_U(adc_bat_sqr1_value(), 8u << 6);
+    CHECK_EQ_U(adc_bat_sqr1_value() & 0xFu, 0u); /* L = 0: one conversion */
+    CHECK_EQ_U(adc_bat_pcsel_value(), 1u << 8);
+    CHECK_EQ_U(adc_bat_smpr1_value(), 7u << 24);
+    CHECK_EQ_U((adc_bat_cfgr_value() >> 2) & 7u, 0u);  /* RES: 16-bit */
+    CHECK_EQ_U((adc_bat_cfgr_value() >> 10) & 3u, 0u); /* EXTEN: software */
+    CHECK_EQ_U((adc_bat_cfgr_value() >> 13) & 1u, 0u); /* CONT off */
+    CHECK_EQ_U(adc_bat_cfgr_value() & 3u, 0u);         /* DMNGT: DR only */
+    CHECK((adc_bat_cfgr_value() & ADC_CFGR_OVRMOD_BIT) != 0u);
+    CHECK((adc_pcsel_value() & adc_bat_pcsel_value()) == 0u); /* not one of ADC1's IPROPI channels */
+    adc_bat_avg a;
+    adc_bat_avg_init(&a);
+    int due = 0;
+    for (int i = 0; i < 100; i++) {
+        due += adc_bat_due(&a) ? 1 : 0;
+    }
+    CHECK_EQ_I(due, 10);
+    adc_bat_avg_init(&a);
+    for (int i = 0; i < 15; i++) {
+        adc_bat_avg_add(&a, 40000u);
+    }
+    CHECK_EQ_U(a.value, 0u); /* no complete window yet */
+    adc_bat_avg_add(&a, 40016u);
+    CHECK_EQ_U(a.value, 40001u); /* (15 x 40000 + 40016) / 16, rounded */
+    for (int i = 0; i < 15; i++) {
+        adc_bat_avg_add(&a, 65535u);
+    }
+    CHECK_EQ_U(a.value, 40001u); /* held until the next window completes */
+    adc_bat_avg_add(&a, 65535u);
+    CHECK_EQ_U(a.value, 65535u); /* 16 x 65535 fits the sum */
+}
+
 static void adc_values(void)
 {
     CHECK_EQ_I(adc_boost_bits(REV_ID_Y), 1); /* 32 MHz analog clock: BOOST on */
@@ -252,6 +296,7 @@ static void lptim_reads(void)
 int main(void)
 {
     adc_values();
+    adc_bat_values();
     lptim_reads();
     spi_cfg1();
     spi_setup_order();

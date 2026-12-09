@@ -5,6 +5,10 @@ wheel's counts stand, and the reasons a permit cannot be judged."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
 
 from test_bridge_scan import BOX_AHEAD, CONFIG, CURVS, MOUNT, MS, T0, VEH, WALLS, World, bs, cast, scan
 
@@ -65,11 +69,12 @@ def test_without_degrade_the_reasons_stay_as_they_were():
     assert w.ask() == (0.0, "no_snapshot")
 
 
-def test_an_unknown_steering_or_a_missing_mt_makes_the_odometry_invalid():
+def test_an_unknown_steering_or_both_mts_missing_makes_the_odometry_invalid():
     for parts in ({"steering_unknown": True, "mt_missing": (False, False)},
-                  {"steering_unknown": False, "mt_missing": (False, True)}):
+                  {"steering_unknown": False, "mt_missing": (True, True)},
+                  {"steering_unknown": True, "mt_missing": (False, True)}):
         w = DWorld()
-        w.dstep(25)
+        w.dstep(30)  # the yaw-rate gate needs STATEs over a scan's whole timing window first (about 0.35 s; Codex #869 r4 P2)
         w.parts = parts
         w.dstep(10)
         lim, why = w.ask()
@@ -127,7 +132,7 @@ def test_counts_moving_again_release_the_hold_keep_the_layer_and_restart_the_his
     dropped = s["dropped"].get("before_states", 0) + s["dropped"].get("hold", 0)
     assert dropped >= 1
     w.dstep(1, speed=0.01, duty=(0, 0))  # the wheels coast through the interval the duty goes to 0
-    w.dstep(10, duty=(0, 0))
+    w.dstep(20, duty=(0, 0))  # the yaw-rate gate needs STATEs over a scan's whole timing window first (about 0.35 s; Codex #869 r4 P2)
     assert w.permit.status()["hold"] is False
     assert w.permit.status()["scans_used"] > used and w.ask(1)[0] == 0.0
 
@@ -273,3 +278,170 @@ def test_the_history_does_not_grow_while_held():
     w.dstep(10, speed=0.1, duty=(400, 400))
     assert w.permit.status()["hold"] is True and len(w.permit.hist) == n
 
+
+
+def drive_single(missing, *, frozen, flags=FaultFlag(0)):
+    """A truck driving straight at 0.1 m/s for 1 s with one MT missing (its counts stand under duty)."""
+    w = DWorld()
+    w.dstep(25)
+    w.parts = {"steering_unknown": False, "mt_missing": missing}
+    w.frozen = set(frozen)
+    x0 = w.permit.shown_pose(w.host / 1e9)["x_m"]
+    w.dstep(50, speed=0.1, duty=(400, 400))
+    return w, x0
+
+
+def test_one_missing_mt_runs_the_odometry_on_the_other_wheel_with_the_steering():
+    """Lead 2026-12-09: the truck's R MT read 0 or noise; the teleop local map keeps going on L and the steering
+    angle -- no odometry_invalid, no scan hold for the missing wheel, the pose advances, the mode is named."""
+    for missing, frozen, mode in (((False, True), {1}, "single_wheel_L"), ((True, False), {0}, "single_wheel_R")):
+        w, x0 = drive_single(missing, frozen=frozen)
+        st = w.permit.status()
+        assert st["odometry"] == mode and st["odometry_invalid"] is None and st["hold"] is False, st
+        assert w.permit.health() is None
+        assert w.permit.shown_pose(w.host / 1e9)["x_m"] - x0 == pytest.approx(0.1, abs=0.005)
+        assert w.permit.record_view()["odometry"] == mode
+
+
+def test_both_wheels_present_keep_the_two_wheel_odometry_and_records_as_they_were():
+    w = DWorld()
+    w.dstep(25, speed=0.1, duty=(400, 400))
+    assert w.permit.status()["odometry"] == "both"
+    assert "odometry" not in w.permit.record_view()
+
+
+def test_a_wheels_own_jump_fault_moves_the_odometry_to_the_other_wheel():
+    w = DWorld()
+    w.dstep(25)
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    st = replace(dstate(w.t_us + 20_000, [round(c) for c in w.counts], (400, 400), boot=w.boot),
+                 fault_flags=FaultFlag.ENCODER_JUMP_R)
+    w.t_us += 20_000
+    w.host += 20 * MS
+    w.permit.on_state(Sample(w.host, st), delay_s=0.03, parts=w.parts)
+    assert w.permit.status()["odometry"] == "single_wheel_L" and w.permit.odo_reason is None
+
+
+def test_the_single_wheel_odometry_is_teleop_only():
+    """Lead 2026-12-09: AUTO never runs on it -- only the teleop bridge's scan permit asks RealOdometry for one wheel."""
+    repo = Path(__file__).resolve().parents[3]
+    users = sorted(str(p.relative_to(repo)) for root in ("src", "tools", "deploy")
+                   for p in (repo / root).rglob("*.py") if "use_wheel=" in p.read_text(encoding="utf-8"))
+    assert users == ["tools/bridge_scan.py"], users
+
+
+def test_scans_dropped_for_turning_fast_are_a_stop_not_a_stale_lidar():
+    """Codex #869 r4 P2: in DEGRADE, scans that keep arriving but are dropped as turning_fast never read as
+    scan_stale (whose operator cap would let an --obstacle-stop session drive on): the permit holds at 0."""
+    w = DWorld()
+    w.dstep(30)
+    q_end = VEH.steering.angle_range[1]
+    for _ in range(40):  # a hard turn at speed for 0.8 s
+        w.host += 20 * MS
+        w.t_us += 20_000
+        for i in (0, 1):
+            w.counts[i] += 0.15 * 0.02 / VEH.wheel_radius_m[i] * VEH.counts_per_wheel_rev[i] / (2 * math.pi)
+        st = dstate(w.t_us, [round(c) for c in w.counts], (400, 400), boot=w.boot, steer=q_end)
+        w.permit.on_state(Sample(w.host, st), delay_s=0.03, parts=w.parts)
+        if (w.host - T0) % (100 * MS) == 0:
+            angles, ranges = cast((w.pose_x, 0.0, 0.0), w.mount, WALLS)
+            w.feed.queue.append(scan(w.k, w.host, ranges, angles))
+            w.k += 1
+        w.permit.poll(w.host)
+    assert w.permit.status()["dropped"].get("turning_fast", 0) >= 5
+    assert w.ask() == (0.0, "turning_fast")
+
+
+def test_a_refusal_reads_as_a_stop_only_while_the_lidar_keeps_delivering():
+    """Codex #869 r5 P2: before any scan is placed a refused one is a stop (not no_snapshot's operator cap), and once
+    the lidar falls silent past the sensor timeout a stale lidar reads as scan_stale again, whatever was refused."""
+    w = DWorld()
+    w.dstep(15)  # the first scans: no STATE at the start of their timing window yet
+    assert w.permit.status()["scans_used"] == 0
+    assert w.ask() == (0.0, "motion_uncovered")
+    w.dstep(30)
+    assert w.permit.status()["scans_used"] > 0 and w.ask()[1] != "motion_uncovered"
+    w.permit.refused = (w.host / 1e9, "turning_fast")  # a refused scan, then silence
+    w.dstep(int(w.permit.layer.permission.config.sensor_timeout_s / 0.02) + 10, scans=False)
+    assert w.ask() == (0.0, "scan_stale")
+
+
+def test_one_wheels_scan_motion_speed_is_not_halved_by_the_missing_count():
+    """The scan gate's speed (#869) with one MT missing: the frozen count is no speed -- the wheel in use, bounded at
+    the largest curvature as the inner wheel, never under the true 0.1 m/s."""
+    w, _ = drive_single((False, True), frozen={1})
+    k_b2 = VEH.steering.curvature_bound([0.0], 0.117 + w.permit.steer_rate * 0.02) * VEH.track_m / 2.0
+    v = w.permit._motion[-1][2]
+    both = DWorld()
+    both.dstep(25)
+    both.dstep(50, speed=0.1, duty=(400, 400))
+    assert v >= 0.1 and v == pytest.approx(both.permit._motion[-1][2] / (1 - k_b2), rel=0.1), v
+
+
+def test_a_wheel_coming_back_counts_from_its_next_interval_not_with_what_it_gathered():
+    """Codex odo r1 P2-1: R missing (frozen) then back with a jump of counts in one STATE -- that interval stays on L,
+    the pose does not take R's catch-up, and both wheels are used from the interval after."""
+    w, x0 = drive_single((False, True), frozen={1})
+    w.counts[1] = w.counts[0]  # R catches up all at once
+    w.parts = {"steering_unknown": False, "mt_missing": (False, False)}
+    w.frozen = set()
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    assert w.permit.used_wheels == (0,)
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    assert w.permit.used_wheels == (0, 1)
+    assert w.permit.shown_pose(w.host / 1e9)["x_m"] - x0 == pytest.approx(0.104, abs=0.006)
+
+
+def test_a_wheel_going_missing_neither_keeps_nor_releases_the_hold():
+    """Codex odo r1 P2-2: R stood under duty and held the scans; once R is marked missing the hold ends ("moved",
+    the history starting again) as L drives on, and noise on the missing R does not release a hold L keeps."""
+    w = DWorld()
+    w.dstep(25)
+    w.frozen = {1}
+    w.dstep(3, speed=0.1, duty=(400, 400))
+    assert w.permit.hold
+    w.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w.dstep(2, speed=0.1, duty=(400, 400))
+    assert not w.permit.hold
+    w2 = DWorld()
+    w2.dstep(25)
+    w2.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w2.frozen = {0, 1}
+    w2.dstep(3, speed=0.1, duty=(400, 400))
+    assert w2.permit.hold
+    w2.counts[1] += 1  # noise on the missing wheel
+    w2.dstep(1, duty=(400, 400))
+    assert w2.permit.hold
+
+
+def test_an_interval_with_no_wheel_trusted_at_both_ends_neither_holds_nor_releases():
+    """Codex odo r2 P2-1: on R (L missing), R stands under duty and holds; then L is trusted and R missing in one
+    STATE (no wheel trusted at both ends of that interval) -- the hold stays, and no count of that interval starts or
+    ends one."""
+    w = DWorld()
+    w.dstep(25)
+    w.parts = {"steering_unknown": False, "mt_missing": (True, False)}
+    w.frozen = {1}
+    w.dstep(3, speed=0.1, duty=(400, 400))
+    assert w.permit.hold and w.permit.used_wheels == (1,)
+    w.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w.frozen = set()
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    assert w.permit.used_wheels == () and w.permit.hold
+
+
+def test_a_wheel_back_after_both_were_missing_references_and_integrates_the_next_interval():
+    """Codex odo r2 P2-2: both MTs missing (odometry cut), then L back: that STATE is the reference, the next
+    interval integrates (no second cut, no lost interval)."""
+    w = DWorld()
+    w.dstep(25)
+    w.parts = {"steering_unknown": False, "mt_missing": (True, True)}
+    w.dstep(5, speed=0.1, duty=(400, 400))
+    breaks = w.permit.breaks
+    w.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w.frozen = {1}
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    x0 = w.permit.pose[0]
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    assert w.permit.breaks == breaks and w.permit.odo_reason is None
+    assert w.permit.pose[0] - x0 == pytest.approx(0.002, abs=0.0015)

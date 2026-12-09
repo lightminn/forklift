@@ -41,6 +41,7 @@ from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
 from forklift_core.safety.arbiter import DEFERRED, Feedback
 from forklift_core.safety.truth_access import SafetySpeed
 
@@ -2071,10 +2072,12 @@ class RealLoop:
     # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
     B_PREVIEW_SPEED_SLACK_MPS = 0.06  # round 3 P2: a valid standing bound reaches 0.054 m/s (real-parts harness)
 
-    def _b_stop_model(self) -> dict:
+    def _b_stop_model(self, *, mechanical: bool = False) -> dict:
         """The B sweep's stopping model: the link's own latency and the drive deceleration, never shorter than the
-        operating permission's stop (latency, deceleration, margin; Codex 10b-2 impl round 1 P2-2), over the whole
-        mechanical steering range."""
+        operating permission's stop (latency, deceleration, margin; Codex 10b-2 impl round 1 P2-2), over AUTO's
+        command range widened by the nominal steering response -- B is driven in AUTO, whose commands stay inside
+        it (since the 2026-12-08 truck night the map reaches the mechanism ends at +-45 deg for the teleop alone).
+        ``mechanical``: the whole map, for a check that has no measured angle to narrow it (lead 2026-12-09)."""
         latency = float(self.host.cfg.cap_ms) / 1000.0 + float(self.host.cfg.state_max_age_s)
         decel = float(self.core.settings.get("drive_acceleration_mps2", 0.3))
         margin = 0.0
@@ -2083,7 +2086,18 @@ class RealLoop:
             stop_ = perm_.stopping
             latency, decel = max(latency, float(stop_.latency_s)), min(decel, float(stop_.decel_mps2))
             margin = float(stop_.margin_m)
-        kappa = max(abs(float(k)) for k in self.kin.cfg.steering.curvature_range)
+        steering = self.kin.cfg.steering
+        kappa = max(abs(float(k)) for k in steering.curvature_range)
+        if not mechanical:
+            # from the measured steering to AUTO's command ends, widened by the response and the backlash (Codex #869
+            # r4 P1-1: a q left at 30 deg by a manual drive is turned from); no measured q: the whole map
+            st = self.host.state
+            q = None if st is None or int(st.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID) \
+                else float(st.steering_rad)
+            auto = [steering.angle(float(k)) for k in self.kin.cfg.auto_command_curvature_range]
+            k_auto = None if q is None or None in auto else steering.curvature_bound(
+                [float(q), *auto], STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD)
+            kappa = kappa if k_auto is None else min(kappa, float(k_auto))
         return {"latency_s": latency, "decel_mps2": decel, "kappa_max_inv_m": kappa, "margin_m": margin}
 
     def _recognition_write_check(self, frame, limit_ns) -> tuple | None:
@@ -2808,7 +2822,10 @@ class RealLoop:
                         "last_rx_seq": int(state.last_rx_seq), "mode": int(state.mode),
                         "faults": int(state.fault_flags), "reject": int(state.reject_reason),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
-                        "max_age_s": float(self.host.cfg.state_max_age_s)})
+                        "max_age_s": float(self.host.cfg.state_max_age_s),
+                        # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
+                        # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
+                        "battery_adc": state.battery_adc})
         step = odometry_step(self.odometry, state)
         before = self.odom_pose
         self.odom_pose = tuple(float(v) for v in step.pose)
@@ -3175,7 +3192,7 @@ class RealLoop:
         verified bound -- the lead's to decide) -- inside the mechanical range; without a measured angle, the
         mechanical range's largest. ``stop_m`` adds the permission's margin along (the
         reach)."""
-        model = self._b_stop_model()
+        model = self._b_stop_model(mechanical=True)  # narrowed below by the measured angle when there is one
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
         v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
         travel = v * float(model["latency_s"]) + v * v / (2.0 * float(model["decel_mps2"]))
@@ -3190,8 +3207,8 @@ class RealLoop:
                 if f is not None and f.steering and int(f.expires_ns) > now_ns:
                     targets.append(float(f.steering[0]))
             lo_, hi_ = self.kin.cfg.steering.angle_range
-            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD, float(lo_))
-            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD, float(hi_))
+            lo = max(min(targets) - STEER_RESPONSE_NOMINAL_RAD - STEERING_BACKLASH_RAD, float(lo_))  # Codex #869 r4
+            hi = min(max(targets) + STEER_RESPONSE_NOMINAL_RAD + STEERING_BACKLASH_RAD, float(hi_))
             ks = [self.kin.held_curvature((q,)) for q in (lo, hi)]
             if all(k is not None for k in ks):
                 kappa, basis, q_span = min(kappa, max(abs(float(k)) for k in ks)), "steer_bound", [lo, hi]
@@ -4666,6 +4683,8 @@ class RealLoop:
             kind_ = {"off_path": "cross_track_off", "stalled": "mid_leg_stall"}.get(stop["reason"], "cusp_off_tolerance")
             values_ = {k: stop[k] for k in (
                 "phase", "leg", "reason", "failure", "remaining_m", "position_error_m", "yaw_error_rad")}
+            if stop.get("end_hold"):
+                values_["end_hold"] = True  # 8.1: the leg end's slack held it, not an obstacle
             stop_replan_ = getattr(self.core, "stop_replan", None)
             if stop_replan_ is not None and stop_replan_(t, stop["reason"], stop):
                 w["replanning"] = True
@@ -4713,6 +4732,12 @@ class RealLoop:
             self.core.real_cusp_ready = None
             if w is not None:
                 w["asked"], w["since_ns"] = False, None
+
+    def _end_stall_new(self) -> bool:
+        """8.1: the cusp monitor's end-hold watch stopped the truck in this very tick's follow."""
+        mon_ = self.core.hooks.cusp_monitor() if hasattr(self.core.hooks, "cusp_monitor") else None
+        return (mon_ is not None and hasattr(mon_, "new_end_stall") and self._followed_ns is not None
+                and self._followed_ns == getattr(self, "_tick_ns", None) and bool(mon_.new_end_stall()))
 
     def _withdraw_stall_this_tick(self) -> None:
         """PR-b 4+0 (Codex PR-b rounds 18-19): this tick's output turned into a wait found after ``follow`` (readiness,
@@ -5202,15 +5227,34 @@ class RealLoop:
                 # 8.1 follow-up D1 scope (Codex plan r3 P2): a zero cap for an occupied cell on the delivery straight is
                 # the goal's own approach -- its second is warned obstacle_at_goal, no plan asked
                 core.blocked_cap_tick(t, rear, cap_ == 0.0 and str(perm_.why) == "occupied")
+                if cap_ == 0.0 and core.obstacle_evidence():
+                    # 8.1 (Codex impl round 3 P2-1): a refusal the traced evidence shows, whatever the final reason
+                    # (an occupied arc one way under the other way's direction_unsure) -- an end stall's arrival
+                    # stands clear of it
+                    core.note_end_refusal(t)
         else:
             self._cap_zero_last = None
         note_ = getattr(core.hooks.cusp_monitor(), "note_obstacle", None) if hasattr(core.hooks, "cusp_monitor") \
             else None
+        # 8.1 (docs/plans/2026-12-08-real-leg-end-creep.md): a hold the leg end's slack decided is not the obstacle
+        # side's -- the cusp watch times it (END_HOLD_S) and its stop is not withdrawn on that hold's wait
+        end_hold_ = getattr(core, "end_hold_t", None) == t and layer_stop is None
+        self._end_hold_now = end_hold_
         if note_ is not None:
             # the next tick's cusp watch: a stand the obstacle side holds is the layer's (Codex PR-a ind. round 1 P2-2;
             # after the permission's branches, round 3 P2-1)
-            note_(bool(obstacle_hold or obstacle_zero_ or layer_stop is not None))
-        if obstacle_hold or obstacle_zero_ or layer_stop is not None:
+            owned_ = bool(obstacle_hold or obstacle_zero_ or layer_stop is not None) and not end_hold_
+            if end_hold_:
+                note_(owned_, end_hold=True)
+            else:
+                note_(owned_)
+        # 8.1 (Codex impl round 1 P2-1): the end watch's stop decided this tick makes its own zero request, which the
+        # permission asks both ways without the slack (direction_unsure) -- not an obstacle's wait unless the
+        # permission met one (a blocked arc or path, stale evidence) or the layer stopped
+        self._end_stall_kept = (perm_ is not None and layer_stop is None and not core.obstacle_evidence()
+                                and self._end_stall_new())
+        if ((obstacle_hold or obstacle_zero_ or layer_stop is not None) and not end_hold_
+                and not self._end_stall_kept):
             # PR-b 4+0 (Codex PR-b round 22 P2): this tick's stand is the obstacle side's (its zero limit with or
             # without a hold, or a layer stop) -- a stall the monitor decided in this tick's follow is withdrawn
             self._withdraw_stall_this_tick()
@@ -6081,7 +6125,10 @@ class RealLoop:
             self._cusp_withhold(now_ns)  # a readiness wait holds the truck: no cusp release on it
             return why
         if hold is not None:
-            self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 19 P2-3): the obstacle side's zero
+            end_ = ((getattr(self, "_end_hold_now", False) and getattr(self.core, "end_hold_t", None) is not None)
+                    or (getattr(self, "_end_stall_kept", False) and self._end_stall_new()))
+            if not end_:  # 8.1: an end hold's wait (or the end watch's own stop) keeps the end watch's stop
+                self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 19 P2-3): the obstacle side's zero
             return f"hold:{hold}"  # an unconfirmed output beyond what is allowed: wheels 0 now, its queue dropped
         return getattr(self, "_wait_reason", None)
 

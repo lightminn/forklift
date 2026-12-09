@@ -24,6 +24,9 @@ _ARM = struct.Struct("<IQ")
 _ARM13 = struct.Struct("<IQB")  # teleop degraded-parts plan 1.1: the ARM with its teleop_flags byte
 _CLEAR = struct.Struct("<I")
 _STATE = struct.Struct("<QIHHBBIiiffff4h4h4BHHBB6HiiHBHHIHHH")  # v3: the KTH counters; v4: the lift multi-turn tail
+# version 4 battery tail (docs/plans/2026-12-08-battery-voltage.md 1): the same 109 bytes, then battery_adc u16. A
+# receiver takes either length; a 109-byte STATE has no battery reading (None, never 0).
+_STATE_BATTERY = struct.Struct(_STATE.format + "H")
 _COMMISSION = struct.Struct("<BhHHIQ")
 # Bench extension (contract section 8, wire generation bench7): the bench image only; the operating v3 messages above
 # are unchanged. BENCH_SET: boot_id, echo, run_id, mode, axis, source, count_sign, bypass, duty_max_e4[4], time_ms[4],
@@ -415,8 +418,13 @@ class McuState:
     state_slot: int = 0
     lift_interval_max_us: int = 0
     lift_count_age_us: int = 0xFFFF
+    # version 4 battery tail (battery plan 1): PC5's averaged 16-bit ADC counts (0: no average yet, no ADC2, or a model
+    # without the input); None: a 109-byte STATE (a board without the tail). Volts: forklift_core.mcu_link.battery.
+    battery_adc: int | None = None
 
     def __post_init__(self) -> None:
+        if self.battery_adc is not None:
+            _check_range("battery_adc", self.battery_adc, 0, 0xFFFF)
         _check_range("lift_count", self.lift_count, -(2**31), 2**31 - 1)
         _check_range("lift_origin_count", self.lift_origin_count, -(2**31), 2**31 - 1)
         _check_range("lift_status", self.lift_status, 0, 0xFF)
@@ -675,40 +683,46 @@ def _payload(message: Message) -> tuple[int, bytes]:
     if isinstance(message, ClearFaults):
         return TYPE_CLEAR_FAULTS, _CLEAR.pack(message.boot_id)
     if isinstance(message, McuState):
-        return TYPE_STATE, _STATE.pack(
-            message.mcu_time_us,
-            message.boot_id,
-            message.arm_gen,
-            message.last_rx_seq,
-            int(message.mode),
-            int(message.reject_reason),
-            int(message.fault_flags),
-            message.wheel_count_left,
-            message.wheel_count_right,
-            message.wheel_rate_left_rad_s,
-            message.wheel_rate_right_rad_s,
-            message.steering_rad,
-            message.lift_m,
-            *message.current_ma,
-            *message.duty_e4,
-            *message.driver_status,
-            message.rx_errors,
-            message.cycle_overruns,
-            int(message.flags),
-            int(message.reset_cause),
-            *_kth(message),
-            message.lift_count,
-            message.lift_origin_count,
-            message.lift_epoch,
-            message.lift_status,
-            message.lift_zero_frames,
-            message.lift_peak_step,
-            message.vehicle_calibration,
-            message.state_slot,
-            message.lift_interval_max_us,
-            message.lift_count_age_us,
-        )
+        if message.battery_adc is not None:
+            return TYPE_STATE, _STATE_BATTERY.pack(*_state_fields(message), message.battery_adc)
+        return TYPE_STATE, _STATE.pack(*_state_fields(message))
     raise TypeError(f"not an mcu-link message: {message!r}")
+
+
+def _state_fields(message: McuState) -> tuple:
+    return (
+        message.mcu_time_us,
+        message.boot_id,
+        message.arm_gen,
+        message.last_rx_seq,
+        int(message.mode),
+        int(message.reject_reason),
+        int(message.fault_flags),
+        message.wheel_count_left,
+        message.wheel_count_right,
+        message.wheel_rate_left_rad_s,
+        message.wheel_rate_right_rad_s,
+        message.steering_rad,
+        message.lift_m,
+        *message.current_ma,
+        *message.duty_e4,
+        *message.driver_status,
+        message.rx_errors,
+        message.cycle_overruns,
+        int(message.flags),
+        int(message.reset_cause),
+        *_kth(message),
+        message.lift_count,
+        message.lift_origin_count,
+        message.lift_epoch,
+        message.lift_status,
+        message.lift_zero_frames,
+        message.lift_peak_step,
+        message.vehicle_calibration,
+        message.state_slot,
+        message.lift_interval_max_us,
+        message.lift_count_age_us,
+    )
 
 
 def encode(message: Message, seq: int) -> bytes:
@@ -722,7 +736,7 @@ def encode(message: Message, seq: int) -> bytes:
     return cobs_encode(body) + b"\x00"
 
 
-def _state(fields: tuple) -> McuState:
+def _state(fields: tuple, battery: int | None = None) -> McuState:
     mode, reject, faults, flags, cause = fields[4], fields[5], fields[6], fields[27], fields[28]
     if mode > max(Mode) or reject > max(RejectReason) or cause > max(ResetCause):
         raise LinkError("mode, reject reason or reset cause out of range")
@@ -762,6 +776,7 @@ def _state(fields: tuple) -> McuState:
         state_slot=fields[42],
         lift_interval_max_us=fields[43],
         lift_count_age_us=fields[44],
+        battery_adc=battery,
     )
 
 
@@ -793,6 +808,10 @@ def decode(body: bytes) -> tuple[int, Message]:
         raise LinkError(f"unknown message type 0x{type_:02x}")
     if type_ == TYPE_ARM and len(payload) == _ARM13.size:
         return seq, Arm(*_ARM13.unpack(payload))
+    battery = None
+    if type_ == TYPE_STATE and len(payload) == _STATE_BATTERY.size:
+        battery = _STATE_BATTERY.unpack(payload)[-1]
+        payload = payload[: _STATE.size]
     if len(payload) != layout.size:
         raise LinkError(f"type 0x{type_:02x} needs {layout.size} payload bytes")
     fields = layout.unpack(payload)
@@ -818,7 +837,7 @@ def decode(body: bytes) -> tuple[int, Message]:
         elif type_ == TYPE_BENCH_STATE:
             message = BenchState(*fields)
         else:
-            message = _state(fields)
+            message = _state(fields, battery)
     except LinkError:
         raise
     except ValueError as error:

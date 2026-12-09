@@ -16,6 +16,13 @@ typedef struct {
     uint16_t invalid_limit; /* consecutive failed samples before the axis is invalid (>= 1) */
 } abs_axis_config;
 
+/* A KTH7801 frame 0x0000 (angle 0) passes the CRC under both variants, and it is also what a MISO stuck low reads. The
+   raw angle may cross 0 inside the joint range (the magnet cannot be refitted, 2026-12-08), so 0 is told apart by the
+   last trusted angle: a 0x0000 right after an angle within this many counts of 0 is the value 0; after any other angle,
+   or as the first frame of a boot, it is a failed sample like a CRC error (a jump from far to exactly 0 in one 1 ms
+   period is not motion), and invalid_limit of them in a row make the axis invalid. */
+#define ABS_AXIS_ZERO_NEAR 16u
+
 typedef struct {
     float position; /* joint units; held through failed samples */
     bool valid;
@@ -26,6 +33,9 @@ typedef struct {
     uint32_t frames;
     uint32_t crc_errors;
     uint32_t alt_crc_errors;
+    uint16_t last_angle; /* the last trusted raw angle (valid when have_angle) */
+    bool have_angle;
+    uint32_t zero_rejects; /* 0x0000 frames taken as failed samples (diagnostic, not on the wire) */
 } abs_axis;
 
 /* 16-bit SPI word = angle (bits 15..4) | CRC-4 (bits 3..0). */

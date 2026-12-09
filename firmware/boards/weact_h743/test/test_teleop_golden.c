@@ -8,7 +8,20 @@
    the script along with the firmware.
    Re-recorded 2026-12-06 for the steering reference rule (a DRIVE target not further along the reference's lead
    takes the reference back toward the measurement): only arm_drive_disarm's frames from the turn back to straight
-   (tick 4040) to its end changed; every other script is byte-identical. */
+   (tick 4040) to its end changed; every other script is byte-identical.
+   Re-recorded 2026-12-08 for the measured steering zero (raw 3938 in place of the 2048 placeholder): 326 STATE
+   frames differ, in two fields only -- the steering KTH alt_crc_errors counter (raw 3938's frames fail the other CRC
+   variant, 2048's did not) and the lowest byte of steering_rad (float rounding from another raw base); every other
+   field and every reply frame is byte-identical.
+   Re-recorded 2026-12-08 for wheel_duty_sign (+1, -1) and the steering PI kp 2.0 / out_max 0.5 (user, on the
+   floor): 959 output frames differ -- every one in the 4-byte vehicle_calibration (a new calibration id) and the
+   frame CRC, and those where the steering moves in the steering fields the larger gain changes.
+   Re-recorded 2026-12-08 for the battery tail (docs/plans/2026-12-08-battery-voltage.md 1): all 959 STATE output
+   frames grow from 109 to 111 payload bytes by battery_adc 0x0000 (the model has no PC5 input) and a new CRC;
+   every earlier byte, every input and every reply frame is identical.
+   Re-recorded 2026-12-09 for wheel_count_sign (-1, +1) (lead: L counted forward negative): 959 output frames differ,
+   every one only in the 4-byte vehicle_calibration and the frame CRC -- the shared vehicle model wires the raw counts
+   by the same sign, so every count, speed and verdict is byte-identical. */
 #include <stdlib.h>
 #include <string.h>
 

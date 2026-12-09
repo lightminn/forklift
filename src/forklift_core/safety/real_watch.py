@@ -49,9 +49,12 @@ def load_watch_config(path) -> WatchConfig:
         if not isinstance(raw.get(part), dict) or "provenance" not in raw[part]:
             raise ValueError(f"{path}: {part} needs a provenance")
     c, w, t = raw["current"], raw["wheel"], raw["tilt"]
-    limits = tuple(float(v) for v in c["limit_a"])
-    if len(limits) != 4 or any(not (v > 0 and math.isfinite(v)) for v in limits):
-        raise ValueError(f"{path}: current.limit_a needs four positive values (L, R, M, H)")
+    # null: that channel is not watched here (its firmware OVERCURRENT FAULT stays) -- the steering M since
+    # 2026-12-08, driven into its mechanical ends on purpose
+    raw_limits = list(c["limit_a"])
+    if len(raw_limits) != 4 or any(v is not None and not (float(v) > 0 and math.isfinite(float(v))) for v in raw_limits):
+        raise ValueError(f"{path}: current.limit_a needs four positive values or null (L, R, M, H)")
+    limits = tuple(math.inf if v is None else float(v) for v in raw_limits)
     cfg = WatchConfig(limits, float(c["hold_s"]), float(w["tol_mps"]), float(w["floor_mps"]), float(w["hold_s"]),
                       float(t["limit_deg"]), float(t["hold_s"]), float(t["max_age_s"]))
     for name in ("current_hold_s", "wheel_tol_mps", "wheel_floor_mps", "wheel_hold_s", "tilt_limit_deg",

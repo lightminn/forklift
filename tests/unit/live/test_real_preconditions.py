@@ -632,11 +632,14 @@ def test_the_decisions_remove_exactly_their_reasons(tmp_path):
     # bundle 2 (2026-12-07): the mount and the six C12 accuracy keys became warnings, 7 fewer on both sides. The
     # wheel_feedforward field (2026-12-07, kff, unmeasured until the hardware day's floor row) added one. Hardware-day
     # review item 1 (user 2026-12-08): wheel_feedforward and the six record items C5 scan_load / scan_coverage, C9,
-    # C10, C12 firmware_build and C14 became warnings, 7 fewer on both sides
+    # C10, C12 firmware_build and C14 became warnings, 7 fewer on both sides. wheel_count_sign (lead 2026-12-09): R
+    # stays +1 unmeasured, one more C12 refusal on both sides until it is measured or the lead takes an exception
+    assert "precondition:C12:vehicle:wheel_count_sign.right:unmeasured" in after
+    assert not any(":wheel_count_sign.left:" in r for r in after)
     warned = {(w["file"], w["key"]) for w in rp.operating_warnings(_repo_facts(rp.RECORD_YAML))}
     assert ("vehicle", "wheel_feedforward") in warned and not any(":wheel_feedforward:" in r for r in after)
     assert {k for f, k in warned if f == "record"} == set(rp.WARN_ITEMS)
-    assert (len(before), len(after)) == (19, 15), (len(before), len(after))
+    assert (len(before), len(after)) == (20, 16), (len(before), len(after))
 
 
 @pytest.mark.parametrize("change,reason", [

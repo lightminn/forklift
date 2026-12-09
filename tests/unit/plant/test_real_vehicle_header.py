@@ -188,9 +188,10 @@ def test_the_chassis_given_is_the_one_read(tmp_path):
     chassis_path = gen.chassis_model_path(VEHICLE_YAML)
     other = yaml.safe_load(chassis_path.read_text(encoding="utf-8"))
 
-    def halve(node):  # the steering limit wherever the model keeps it, halved
+    def halve(node):  # the track wherever the model keeps it, halved: it enters the calibration id whatever the
+        # steering map is (a measured table no longer reads the chassis steering limit, 2026-12-08)
         if isinstance(node, dict):
-            return {k: (v / 2 if k == "steering_limit_rad" else halve(v)) for k, v in node.items()}
+            return {k: (v / 2 if k == "wheel_track_m" else halve(v)) for k, v in node.items()}
         return node
 
     changed = tmp_path / "other.yaml"
@@ -229,6 +230,22 @@ def test_the_board_takes_the_wheel_duty_signs_from_the_header():
     src = (REPO / "firmware" / "boards" / "weact_h743" / "src" / "board_config.c").read_text()
     assert "c.duty_sign[DRIVE_CH_L] = FW_WHEEL_DUTY_SIGN_L;" in src
     assert "c.duty_sign[DRIVE_CH_R] = FW_WHEEL_DUTY_SIGN_R;" in src
+
+
+def test_header_carries_the_wheel_count_signs():
+    cfg = real_vehicle_from_mapping(mapping(wheel_count_sign={"left": {"value": -1, "provenance": PROV},
+                                                              "right": {"value": 1, "provenance": PROV}}), CHASSIS)
+    text = gen.render_header(cfg)
+    assert define(text, "FW_WHEEL_COUNT_SIGN_L") == "(-1)"
+    assert define(text, "FW_WHEEL_COUNT_SIGN_R") == "1"
+    assert define(gen.render_header(real_vehicle_from_mapping(mapping(), CHASSIS)), "FW_WHEEL_COUNT_SIGN_L") == "1"
+
+
+def test_the_board_and_the_hil_model_take_the_count_signs_from_the_header():
+    for rel in ("firmware/boards/weact_h743/src/board_config.c", "firmware/tools/mcu_model.c"):
+        src = (REPO / rel).read_text()
+        for side in "LR":
+            assert f".sign = FW_WHEEL_COUNT_SIGN_{side}}}" in src, (rel, side)
 
 
 def test_header_carries_the_wheel_feedforward():

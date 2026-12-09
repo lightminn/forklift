@@ -50,19 +50,29 @@ static drive_config make(void)
     c.overrun_limit = 5;        /* board choice */
     c.adc_invalid_limit = 5;    /* board choice */
     c.wheel[0] =
-        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_L, .window = 5, .sign = 1};
+        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_L, .window = 5, .sign = FW_WHEEL_COUNT_SIGN_L};
     c.wheel[1] =
-        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = 1};
+        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = FW_WHEEL_COUNT_SIGN_R};
     /* Gains: deliberately low starting values (core design 7); S4 실측 대기. */
     c.wheel_pi = (pi_config){
         .kp = 0.02f, .ki = 0.1f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 0.3f};
-    c.steer_pi = (pi_config){.kp = 1.0f, .out_max = 0.2f};
+    c.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* 2026-12-08 truck on the floor: 0.2 barely turned the wheels (user) */
+    /* the end-stall hold (lead 2026-12-09): >= 0.8 duty and under 0.005 rad (~3 KTH counts) the way it pushes for
+       0.3 s -> 0.3 duty; the teleop's steering map reaches past the mechanical ends on purpose */
+    c.steer_stall_ms = 300u;
+    c.steer_stall_duty = 0.8f;
+    c.steer_hold_duty = 0.3f;
+    c.steer_stall_move_rad = 0.005f;
     c.lift_pi = (pi_config){.kp = 2.0f, .out_max = 0.2f};
-    /* KTH7801 axes: the CRC bit order is chosen on first hardware (S2), so is each axis's zero.
-       Joint zero is placed half a turn from sensor 0 so that a stuck-low MISO (frame 0x0000,
-       which passes the CRC) reads out of range (board design 3.7). S2 실측 대기. */
+    /* KTH7801 axes: the CRC bit order is chosen on first hardware (S2). Raw 0 may lie inside a range (the core rejects
+       a 0x0000 that is not next to 0, abs_axis.h).
+       Steering (measured 2026-12-08, docs/validation/2026-12-08-steering-zero-range.md): the mechanism's ends read raw
+       187 (left, +duty) and 3593 (right) at 690 counts apart, so joint zero is their middle, raw 3938, and the raw
+       count rises to the left (+q = left = positive curvature). The joint range stays the steering map's (vehicle.yaml),
+       inside the measured 345 counts each side less 3 degrees. */
     c.steer = (abs_axis_config){.crc = KTH_CRC_G704_BYTES,
-                                .zero_offset_rad = PI_F,
+                                .zero_offset_rad = 3938.0f * 6.28318530717958647692f / 4096.0f, /* raw 3938, 6.040816 rad, in
+                                                     abs_axis.c's own float expression: raw 3938 reads exactly 0 */
                                 .sign = 1,
                                 .sensor_per_joint = 1.0f,
                                 .min_joint = FW_STEER_MIN_RAD,
@@ -81,10 +91,11 @@ static drive_config make(void)
     c.max_wheel_rad_s = FW_MAX_WHEEL_RAD_S;
     c.steer_command_margin = FW_STEER_COMMAND_MARGIN_RAD; /* the host's command clip (vehicle.yaml) */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
-        c.duty_sign[ch] = 1;        /* M, H: S3 실측 대기; L, R below */
+        c.duty_sign[ch] = 1;        /* H: S3 실측 대기; M measured below; L, R below */
         c.safe_brake[ch] = false;   /* idle = cut; S4/S5 decide per axis */
-        c.overcurrent_a[ch] = 5.0f; /* below the 10 A stall figure; S3 실측 대기 */
+        c.overcurrent_a[ch] = 10.0f; /* the 10 A stall figure (user 2026-12-08: 5 A tripped every floor start); S3 실측 대기 */
     }
+    c.duty_sign[DRIVE_CH_M] = 1; /* measured 2026-12-08: a positive duty steers left, raising q */
     /* the wheels' duty_sign from vehicle.yaml (the host's teleop polarity check reads the same values) */
     c.duty_sign[DRIVE_CH_L] = FW_WHEEL_DUTY_SIGN_L;
     c.duty_sign[DRIVE_CH_R] = FW_WHEEL_DUTY_SIGN_R;

@@ -15,7 +15,7 @@ body  = version:u8  type:u8  seq:u16  payload:N  crc:u16
 - `version` = 4. 다른 값은 버린다(version 1–3 프레임 포함).
 - `crc` = CRC-16/CCITT-FALSE(다항식 0x1021, 초기값 0xFFFF, 반사 없음, 최종 XOR 0) 를 `version` 부터 `payload` 끝까지 계산. 검사값: ASCII `123456789` → `0x29B1`.
 - COBS(Consistent Overhead Byte Stuffing)로 0x00 을 없앤 뒤 구분자 0x00 하나를 붙인다. 받는 쪽은 0x00 까지 모아 디코드하고, 깨진 프레임은 버리고 다음 0x00 부터 다시 맞춘다. 빈 프레임(연속 0x00)은 오류가 아니다.
-- `body` 최대 **115 바이트**(v4, `STATE`). 넘으면 버린다. COBS 를 거친 프레임은 최대 116 바이트, 구분자 포함 117 바이트다(구현의 송수신 버퍼 상한 `LINK_WIRE_MAX` 는 여유 1 바이트를 둔 118).
+- `body` 최대 **117 바이트**(v4, 배터리 꼬리가 붙은 `STATE`). 넘으면 버린다. COBS 를 거친 프레임은 최대 118 바이트, 구분자 포함 119 바이트다(구현의 송수신 버퍼 상한 `LINK_WIRE_MAX` 는 여유 1 바이트를 둔 120).
 - `seq` 는 보낸 쪽이 메시지마다 1 씩 올린다(0xFFFF 다음 0). 양방향이 각자 센다.
 - 버린 프레임(COBS·CRC·버전·형식·길이·크기 오류)은 받는 쪽의 `rx_errors` 에 센다.
 - 보내는 쪽은 **프레임을 통째로만** 송신 버퍼에 넣는다. 자리가 모자라면 그 프레임 전체를 버린다(앞부분만 보내면 뒤 프레임까지 깨진다).
@@ -44,7 +44,7 @@ MCU 는 받은 시각만으로 명령의 나이를 알 수 없다. 전송로에 
 | 0x03 | `DISARM` | 호스트 → MCU | 없음(언제나 받아들인다 — 멈추는 쪽이라 신선도 검사를 하지 않는다) |
 | 0x04 | `CLEAR_FAULTS` | 호스트 → MCU | 4 바이트 `<I`: `boot_id` |
 | 0x05 | `COMMISSION` | 호스트 → MCU | 19 바이트 `<BhHHIQ` (3.4, `FW_COMMISSION` 빌드만) |
-| 0x81 | `STATE` | MCU → 호스트 | 109 바이트 `<QIHHBBIiiffff4h4h4BHHBB6HiiHBHHIHHH` |
+| 0x81 | `STATE` | MCU → 호스트 | 109 바이트 `<QIHHBBIiiffff4h4h4BHHBB6HiiHBHHIHHH`, 또는 111 바이트 `<…IHHHH`: 그 뒤에 `battery_adc`(3.3). 받는 쪽은 둘 다 받는다. 109 바이트는 배터리 값이 **없음**(호스트 `None`, 0 과 다르다) — 배터리 계획 `docs/plans/2026-12-08-battery-voltage.md` 1 |
 
 길이가 표와 다른 메시지와 모르는 `type` 은 버린다(`rx_errors`).
 
@@ -72,7 +72,7 @@ MCU 는 받은 시각만으로 명령의 나이를 알 수 없다. 전송로에 
 
 - `ARM`: 위 검사를 모두 통과하면 `arm_gen` 을 올리고, 바퀴 목표 0, **조향·승강 목표 = 지금 측정값**, 적분 초기화, 마감 = `echo + command_timeout_ms`(뒤따르는 `DRIVE` 가 없으면 `STOPPING` 을 거쳐 `DISARMED`)로 `ARMED` 가 된다. 그 뒤 **두 바퀴 목표가 모두 0 인 `DRIVE` 를 먼저 받아야** 0 이 아닌 바퀴 목표를 받아들인다(`zero_first`).
 - `DISARM`: `ARMED`·`STOPPING` 이면 바로 `DISARMED`(출력은 채널별 정지 상태). 다른 모드에서는 아무 것도 바꾸지 않는다(`FAULT`·`ESTOP` 래치는 그대로 남는다).
-- `CLEAR_FAULTS`: `FAULT`·`ESTOP` 에서, `boot_id` 가 같고 비상정지 입력이 풀려 있고 조향·승강·전류 측정이 유효하면(v2: 시운전 빌드는 `ARM` 과 같이 **전류 측정 유효만** 요구한다) 래치를 지우고 `BOOT` 로 가 드라이버를 다시 초기화한다. **과전류와 드라이버 결함은 해제 조건에 넣지 않는다** — 드라이버 결함은 `CLR_FLT` 전까지 nFAULT 가 low 로 남고, 고압측 과전류 뒤에는 출력이 꺼져도 IPROPI 가 클램프 전압에 붙어 있어 "지금 전류"가 높게 읽히기 때문이다(SLVSG24C 8.3.4.1). 다시 초기화는 모든 DRVOFF 를 세운 다음에 `CLR_FLT` 를 보낸다(`CLR_FLT` 가 출력을 다시 켜기 때문). 초기화가 끝나고 nFAULT 가 정상이면 `DISARMED`, 아니면 `FAULT`(`driver_not_ready`). 주행 재개에는 그 뒤 `ARM` 이 또 필요하다.
+- `CLEAR_FAULTS`: `FAULT`·`ESTOP` 에서, `boot_id` 가 같고 비상정지 입력이 풀려 있고 전류 측정이 유효하며 유효한 조향·승강 값이 범위 안이면(v2: 시운전 빌드는 `ARM` 과 같이 **전류 측정 유효만** 요구한다) 래치를 지우고 `BOOT` 로 가 드라이버를 다시 초기화한다. **과전류와 드라이버 결함은 해제 조건에 넣지 않는다** — 드라이버 결함은 `CLR_FLT` 전까지 nFAULT 가 low 로 남고, 고압측 과전류 뒤에는 출력이 꺼져도 IPROPI 가 클램프 전압에 붙어 있어 "지금 전류"가 높게 읽히기 때문이다(SLVSG24C 8.3.4.1). 다시 초기화는 모든 DRVOFF 를 세운 다음에 `CLR_FLT` 를 보낸다(`CLR_FLT` 가 출력을 다시 켜기 때문). 초기화가 끝나고 nFAULT 가 정상이면 `DISARMED`, 아니면 `FAULT`(`driver_not_ready`). 주행 재개에는 그 뒤 `ARM` 이 또 필요하다. 조향·승강 KTH 가 **무효**인 것은 해제를 막지 않는다(2026-12-08, 총괄): DEGRADE 무장이 끊는 축(부품 결함)이라, 승강 KTH 를 연결하지 않은 DEGRADE 에서 과전류가 래치되면 해제할 길이 없었다. 그 축은 해제 뒤 다음 `ARM` 이 판정한다 — 일반 `ARM` 은 `sensor_invalid` 로 거부하고 DEGRADE `ARM` 은 그 축을 끊는다. 유효한 값이 범위 밖이면 전과 같이 `sensor_invalid` 로 거부하고, 범위 결함(`steer_out_of_range`·`lift_out_of_range`)이 래치된 축은 KTH 가 끊겨도 범위 안 값을 다시 보일 때까지 거부한다.
 
 ### 3.4 `COMMISSION` (version 2)
 
@@ -155,6 +155,7 @@ S3 축별 개루프 시운전 전용이다(계획 `docs/plans/2026-11-11-sim-to-
 | `state_slot` | u16 | v4: 이 보고의 **예정 주기 번호** = ⌊`mcu_time_us` ÷ 보고 주기⌋ mod 2¹⁶. 송신은 부팅 기준 절대 격자를 따르고 한 주기에 한 번만 시도한다. 큐 실패·틱 정체로 빠진 주기만큼 번호가 뛴다 |
 | `lift_interval_max_us` | u16 | v4: 최대 취득 간격(µs, 포화) — 센 간격, 상실을 일으킨 간격, 간격 초과 상실 때의 경과, 늦은 프레임 포함. 간격은 앞 표본의 묶음 시작부터 이 프레임의 SPI 완료까지(래치 간격의 상한). 진단 전용 |
 | `lift_count_age_us` | u16 | v4: 보고한 `lift_count` 가 기대는 신뢰 표본의 취득 시각부터 이 `STATE` 의 `mcu_time_us` 까지(µs, 0xFFFF 포화). 신뢰 표본 전 0xFFFF. 취득 시각은 그 프레임이 든 **SPI 묶음의 시작 시각**(첫 CS 하강 전 — 각 래치의 하한)이라 이 값은 나이의 상한이다. 만료 뒤 관측은 읽기가 만료 뒤에 시작된 표본뿐이다. 0xFFFF 는 정확한 취득 시각으로 복원하지 않는다 |
+| `battery_adc` | u16 | v4 배터리 꼬리(111 바이트 `STATE` 에만): PC5(`ADC12_INP8`, 회로도 V1.0 3쪽 `ADC_BAT = VCC/11`)를 ADC2 로 10 ms 마다 한 번 읽어 16 개를 평균한 16 비트 원시값(0–65535). 0 은 아직 평균이 없거나 ADC2 가 켜지지 않았거나 입력이 없는 모형(HIL·plant)이다. 볼트 환산은 호스트 설정(`config/real/battery.yaml`, 분압비·기준 전압, `measured: false`)으로 한다. 무장·해제·결함 판정에 쓰지 않는다 |
 
 `fault_flags` 비트: 0 `estop_input`, 1 `command_timeout`, 2 `driver_fault_l`, 3 `driver_fault_r`, 4 `driver_fault_m`, 5 `driver_fault_h`, 6 `steer_sensor_invalid`, 7 `lift_sensor_invalid`, 8 `overcurrent_l`, 9 `overcurrent_r`, 10 `overcurrent_m`, 11 `overcurrent_h`, 12 `driver_not_ready`, 13 `steer_out_of_range`, 14 `lift_out_of_range`, 15 `cycle_overrun`, 16 `current_sense_invalid`, 17 `encoder_gap`(v2, 두 바퀴 공통: 같은 주기에 읽는다), 18 `encoder_stuck_l`, 19 `encoder_stuck_r`, 20 `encoder_polarity_l`, 21 `encoder_polarity_r`, 22 `encoder_jump_l`, 23 `encoder_jump_r`, 24 `commission_time_limit`(v2, 3.4). 엔코더 비트 18–23 은 뒤 바퀴 L·R 에만 적용하고, 조향·승강(KTH 절대각)은 6·7·13·14 를 쓴다. 나머지(25–31)는 0 이어야 하며, 켜진 미정의 비트는 받는 쪽이 오류로 처리한다.
 
@@ -197,7 +198,7 @@ S3 축별 개루프 시운전 전용이다(계획 `docs/plans/2026-11-11-sim-to-
 
 ## 5. 전송량
 
-`STATE` 는 body 115 바이트, COBS·구분자 포함 최대 117 바이트다(v4). 10 ms 마다 보내면 11.7 kB/s(UART 8N1 기준 117 kbit/s)라 115,200 bps 를 넘고, 460,800 bps 에서는 링크의 약 25 % 를 쓴다. UART 라면 460,800 bps 이상이나 USB CDC 를 쓰고, 그러지 못하면 `state_period_ms` 를 늘린다. MCU 는 송신을 막고 기다리지 않는다 — 보낼 자리가 없으면 그 `STATE` 를 통째로 버린다. `STATE` 를 못 받으면 호스트의 echo 가 오래돼 명령이 거부되는데, 그것은 정상적인 정지 동작이다.
+`STATE` 는 body 117 바이트, COBS·구분자 포함 최대 119 바이트다(v4 배터리 꼬리). 10 ms 마다 보내면 11.9 kB/s(UART 8N1 기준 119 kbit/s)라 115,200 bps 를 넘고, 460,800 bps 에서는 링크의 약 25 % 를 쓴다. UART 라면 460,800 bps 이상이나 USB CDC 를 쓰고, 그러지 못하면 `state_period_ms` 를 늘린다. MCU 는 송신을 막고 기다리지 않는다 — 보낼 자리가 없으면 그 `STATE` 를 통째로 버린다. `STATE` 를 못 받으면 호스트의 echo 가 오래돼 명령이 거부되는데, 그것은 정상적인 정지 동작이다.
 
 ## 6. 고정 시험 벡터
 
@@ -223,9 +224,12 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
   `0a04810501443322110201010eefbeadde03020201020701800108c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e002110202020b063412ffff0301010103010705ffffffff01010114ffffc6ffffffffd4c3b2a10501ffffffff061300`
 - `state_0106` — `STATE`, seq 0x0106, `state_0104` 와 같되 `state_slot` 0x0001(건너뛰고 랩한 번호):
   `0a04810601443322110201010eefbeadde03020201020701800108c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e002110202020b063412ffff030101010301070a23f1ff7ffbffffff01028a01089001d4c3b2a10104e803fa03bd0500`
+- `state_0107` — `STATE`(111 바이트, 배터리 꼬리), seq 0x0107, `state_0104` 와 같되 `state_slot` 0x0107, 그 뒤 `battery_adc` 0x5A5A:
+  `0a04810701443322110201010eefbeadde03020201020701800108c01dfefff1fb09010103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e002110202020b063412ffff030101010301070a23f1ff7ffbffffff01028a010c9001d4c3b2a10701e803fa055a5aa5e800`
 
 ## 7. 버전 관리
 
+- **version 4 배터리 꼬리 (2026-12-08, 배터리 계획 1, 계약 주인 콘솔-실차자율 동의, 총괄 배정)**: `STATE` 끝에 `battery_adc` u16 을 붙인 111 바이트 형식을 더했다. `version` 은 4 그대로이고 받는 쪽은 109·111 바이트를 둘 다 받는다(`ARM` 12/13 바이트와 같은 방식). 보드는 늘 111 바이트를 보낸다. body 상한 115 → 117, `LINK_WIRE_MAX` 118 → 120. 옛 호스트는 111 바이트 `STATE` 를 길이 오류로 모두 버리므로 **호스트를 먼저 동기화한 뒤 보드를 굽는다**. 고정 벡터 `state_0107` 을 더했다. 벤치 짝은 2 바이트 늘고 세대 토큰은 그대로다.
 - **version 4 (2026-12-04, 승강 다회전 계획 2.6, 계약 주인 콘솔, 총괄 배정)**:
   - `STATE` 끝에 승강 꼬리(`lift_count`, `lift_origin_count`, `lift_epoch`, `lift_status`, `lift_zero_frames`, `lift_peak_step`, `vehicle_calibration`, `state_slot`, `lift_interval_max_us`, `lift_count_age_us`)를 붙였다(3.3).
   - `STATE` payload 84 → 109 바이트, body 상한 90 → 115 바이트.
@@ -264,7 +268,7 @@ C·Python 시험은 아래 바이트와 같아야 한다(형식 시험용 값이
 
 ## 8. 벤치 확장 (wire 세대 `bench16`)
 
-벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version`(지금 4)은 운영과 같다 — version 4 에서 운영 `STATE` 가 109 바이트가 되어 벤치 짝(`STATE` + `BENCH_STATE`)은 wire 176 바이트다. 세대 토큰은 그대로 `bench16` 이고, 옛 `version` 3 이미지는 버전 검사가 먼저 거부한다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench16` 으로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)·`bench9`(진행 감시 우회 없음)·`bench10`(드라이버 고장 보고만 없음)·`bench11`(`BENCH_HOLD` 48 바이트)·`bench12`(드라이버 슬루율 1.2 V/µs)·`bench13`(`BENCH_SET` 52 바이트, `drv_cfg` 없음)·`bench14`(바퀴 점프 비트 없음)·`bench15`(`BENCH_SET` 53 바이트, 실행 전류 제한 없음)는 `bench16` 호스트가 거부한다. `bench13` 은 바이트 배치가 `bench12` 와 같다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
+벤치 이미지 전용 메시지다(계획 `docs/plans/2026-11-27-bench-console.md` 1 절). 운영 메시지·필드·고정 벡터(3–6 절)는 바꾸지 않는다. 프레임(1 절)과 `version`(지금 4)은 운영과 같다 — version 4 에서 운영 `STATE` 가 109 바이트가 되어 벤치 짝(`STATE` + `BENCH_STATE`)은 wire 176 바이트였고, 배터리 꼬리(111 바이트, 2026-12-08)로 178 바이트다. 세대 토큰은 그대로 `bench16` 이고, 옛 `version` 3 이미지는 버전 검사가 먼저 거부한다. 벤치 확장의 세대는 USB 제품 문자열 끝 토큰 `bench16` 으로 정한다. 이전 세대 `bench5`(A1a)·`bench6`(A1b-1, hold 없음)·`bench7`(A1b-2, MT 원천 없음)·`bench8`(A1c, KTH 무효 우회 없음)·`bench9`(진행 감시 우회 없음)·`bench10`(드라이버 고장 보고만 없음)·`bench11`(`BENCH_HOLD` 48 바이트)·`bench12`(드라이버 슬루율 1.2 V/µs)·`bench13`(`BENCH_SET` 52 바이트, `drv_cfg` 없음)·`bench14`(바퀴 점프 비트 없음)·`bench15`(`BENCH_SET` 53 바이트, 실행 전류 제한 없음)는 `bench16` 호스트가 거부한다. `bench13` 은 바이트 배치가 `bench12` 와 같다. 세대 토큰은 payload 에 없다. `bench7` 은 `BENCH_STATE` 길이를 바꿨으므로 그 이전 세대와 바이트가 다르다. `bench8` 은 바이트 배치가 `bench7` 과 같고 뜻(MT 원천, 아래 8.8)이 늘었다 — 기능 판별을 위해 세대를 올렸다(`bench7` 보드는 `source` 2 를 `bad_value` 로 거부한다). MCU 모형(`mcu_model --bench 1`)은 자기 제품 문자열을 첫 stdout 줄(`product: …`)로 말하고, 호스트는 그것을 2 s 마감 안에 읽어 게이트에 넣는다.
 
 - **벤치 이미지**: `FW_BUILD=commission`, `FW_MOTOR_OUTPUT=1`, `FW_LINK=usb`, `FW_BENCH=1` 이고 fw-single 이 아니다. 제품 문자열은 `… lim=lr1 bench16` 으로 끝난다. 다른 조합은 configure 가 거부한다.
 - **다른 이미지**: 0x06·0x07·0x08·0x82 를 모르는 `type` 으로 버린다(`rx_errors`). 코어를 `FW_CORE_BENCH` 없이 컴파일하기 때문이다. 받아 들이지도, 보내지도 않는다.

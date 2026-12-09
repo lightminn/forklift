@@ -48,6 +48,9 @@ SURVEY_LEASED = ("survey_start", "survey_mark", "survey_end")
 # ArbiterConfig.parts_requests (teleop degraded parts plan 2.4, 2.7; off: not reliable), answered by ``parts_request``:
 # an operator's off per part (steering, lift, the two MTs) and the open-loop duty cap -- no confirmation step
 PARTS_LEASED = ("parts_set", "duty_cap_set")
+# ArbiterConfig.fault_clear_requests (the teleop bridge, lead 2026-12-08; off: not reliable), answered by
+# ``fault_clear_request``: the board's CLEAR_FAULTS from the teleop screen, without taking the bridge down
+FAULT_CLEAR_LEASED = ("fault_clear",)
 PARTS = ("steering", "lift", "mt_left", "mt_right", "lidar")  # lidar: hardware-day review item 20, host side at once
 # B-P2c (start relocalization plan 1.2 step 4): while the start is unknown nothing may move the truck or replace the
 # session's scene; mode_request is refused for AUTO and TELEOP (its other targets do not move the truck)
@@ -105,6 +108,8 @@ class ArbiterConfig:
     # the teleop bridge's DEGRADE session (teleop degraded parts plan 2.7): parts_set / duty_cap_set go to
     # ``parts_request``; off: as before
     parts_requests: bool = False
+    # the teleop bridge (lead 2026-12-08): fault_clear goes to ``fault_clear_request``; off: as before
+    fault_clear_requests: bool = False
     # Teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md 2.3; the bridge's DEGRADE only): a fresh
     # feedback whose speed is not measured is feedback -- never a confirmed stand, no no_feedback preempt, no
     # not_stopped fault -- and the entry and the rearm take the ``speed_unmeasured`` waiver. Off: as before.
@@ -215,6 +220,7 @@ class Arbiter:
         # the real survey (plan 2026-12-03 2.1): (kind, msg, now) -> (refusal reason or None, reply fields)
         self.survey_request = None
         self.parts_request = None
+        self.fault_clear_request = None
         # 10b-1 (Codex round 1 P1-1): (msg) -> refusal reason or None, a submit judged at receipt (recognition on)
         self.submit_admit = None
         self.on_rearmed = None
@@ -380,6 +386,8 @@ class Arbiter:
             return self._reply(kind, request_id, "token_required")  # one mark per request: the ledger only
         if self.config.parts_requests and kind in PARTS_LEASED and "request_token" not in msg:
             return self._reply(kind, request_id, "token_required")
+        if self.config.fault_clear_requests and kind in FAULT_CLEAR_LEASED and "request_token" not in msg:
+            return self._reply(kind, request_id, "token_required")
         if self.config.request_tokens or "request_token" in msg:
             return self._handle_ledger(client_id, kind, msg, now_mono, conn_id)
         # 1. Handled before: its original answer, without running it again or checking generations.
@@ -421,13 +429,15 @@ class Arbiter:
         return (RELIABLE + (REAL_LEASED if self.config.real_requests else ())
                 + (BENCH_LEASED if self.config.bench_requests else ())
                 + (SURVEY_LEASED if self.config.survey_requests else ())
-                + (PARTS_LEASED if self.config.parts_requests else ()))
+                + (PARTS_LEASED if self.config.parts_requests else ())
+                + (FAULT_CLEAR_LEASED if self.config.fault_clear_requests else ()))
 
     def _leased(self) -> tuple:
         return (LEASED + (REAL_LEASED if self.config.real_requests else ())
                 + (BENCH_LEASED if self.config.bench_requests else ())
                 + (SURVEY_LEASED if self.config.survey_requests else ())
-                + (PARTS_LEASED if self.config.parts_requests else ()))
+                + (PARTS_LEASED if self.config.parts_requests else ())
+                + (FAULT_CLEAR_LEASED if self.config.fault_clear_requests else ()))
 
     def _real(self, kind, request_id, msg, now_mono, client_id=None):
         """5c-1: the payload checked here (real_requests only -- the shared validate is unchanged), then the loop."""
@@ -485,6 +495,15 @@ class Arbiter:
 
     def _on_duty_cap_set(self, client_id, request_id, msg, now_mono):
         return self._parts("duty_cap_set", request_id, msg, now_mono)
+
+    def _on_fault_clear(self, client_id, request_id, msg, now_mono):
+        """The board's CLEAR_FAULTS from the teleop screen (lead 2026-12-08): the bridge decides and queues it."""
+        if self.fault_clear_request is None:
+            return self._reply("fault_clear", request_id, "unsupported")
+        reason, fields = self.fault_clear_request(msg, now_mono)
+        reply = self._reply("fault_clear", request_id, reason)
+        reply.update(fields or {})
+        return reply
 
     def _on_survey_start(self, client_id, request_id, msg, now_mono):
         return self._survey("survey_start", request_id, msg, now_mono)
