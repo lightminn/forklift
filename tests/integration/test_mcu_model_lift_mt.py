@@ -21,7 +21,10 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 from test_mcu_host_pty import Bench, arm  # noqa: E402
 
-TURNS_PER_M = 40.0  # one sensor turn = 25 mm, so 0.20 m is eight turns
+TURNS_PER_M = 20.0  # one sensor turn = 50 mm, so 0.20 m is four turns
+# the host's stalls under load (the other HIL tests' --lift-turns allowance): 12 counts/ms covers the model's lift rate
+# (0.1 m/s x 20 turns/m x 4096 = 8.2 counts/ms) and 12 x 120 ms stays within the core's 1536-count step bound
+LIFT_TURNS_ARGS = ("--lift-turns", "12:120000")
 
 
 def _measured_yaml(tmp: Path) -> Path:
@@ -54,13 +57,15 @@ def mcu_model(tmp_path_factory):
     return build / "mcu_model", load_real_vehicle(cfg)
 
 
-def test_a_lift_target_eight_sensor_turns_up_is_followed_continuously(mcu_model):
+def test_a_lift_target_four_sensor_turns_up_is_followed_continuously(mcu_model):
     exe, veh = mcu_model
-    b = Bench(exe)
+    b = Bench(exe, *LIFT_TURNS_ARGS)
     try:
+        # HOMED stays 0 on L2a (r3: the camera's backoff reads it); a valid (finite) lift_m is the power-on origin,
+        # and the ARM needs it
+        assert b.run_until(lambda: b.state() is not None and math.isfinite(float(b.state().lift_m)), timeout_s=3.0), \
+            "no valid lift_m"
         arm(b)
-        # HOMED stays 0 on L2a (r3: the camera's backoff reads it); a valid (finite) lift_m is the power-on origin
-        assert b.run_until(lambda: math.isfinite(float(b.state().lift_m)), timeout_s=2.0), "no valid lift_m"
         assert b.state().vehicle_calibration == int(veh.calibration_id[:8], 16)
         stand = rear_drive_command(0.0, 0.0, veh)
         target = 0.20
@@ -81,9 +86,9 @@ def test_a_lift_target_eight_sensor_turns_up_is_followed_continuously(mcu_model)
         assert all(math.isfinite(z) for z in lifts)
         assert abs(lifts[-1] - target) < 0.003, lifts[-5:]
         # continuous across every sensor turn: no step past a few millimetres between adjacent STATEs (0.1 m/s at
-        # the model's lift rate is well under 2 mm per STATE; a lost or doubled turn would be 25 mm)
+        # the model's lift rate is well under 2 mm per STATE; a lost or doubled turn would be 50 mm)
         steps = [abs(b2 - a) for a, b2 in zip(lifts, lifts[1:])]
         assert max(steps) < 0.005, max(steps)
-        assert max(lifts) > 6 / TURNS_PER_M  # past six sensor turns, not inside one
+        assert max(lifts) > 3 / TURNS_PER_M  # past three sensor turns, not inside one
     finally:
         b.close()
