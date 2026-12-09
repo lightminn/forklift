@@ -215,3 +215,24 @@ def test_behind_at_the_grid_edge():
     states = ex.map.states()
     edge = np.array([[ex.map.nx - 1, j] for j in range(5, 15)])
     assert ex._behind(states, edge) >= 0
+
+
+def test_records_cleared_when_a_leg_is_taken(monkeypatch):
+    room, start = ROOMS["l_shape"]
+    ex = _looked(room, start, ExploreConfig(path_budget_m=10.0))
+    ex.budget_limited.add((99, 99))
+    ex.tried_goals[(99, 99)] = {(0.0, 0.0, 0.0)}
+    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid: _fake_plan(2.0))
+    assert ex.decide(start, 0.0, 0.0).kind == "goto"
+    assert not ex.budget_limited and not ex.tried_goals
+
+
+def test_coverage_counts_a_narrow_corridor_start():
+    # a 0.96 m wide corridor: the start fits, the lattice points around it may not (Codex code round 3)
+    room = Room(-1.0, 8.0, -0.48, 0.48)
+    ex = factory()((-1.0, 8.0, -0.48, 0.48), (0.5, 0.0, 0.0))
+    ex.bounds = type(ex.bounds)(-1.0, 8.0, -0.48, 0.48)
+    for _ in range(3):
+        lidar, r, a0, da = room.scan((0.5, 0.0, 0.0))
+        ex.observe(lidar, r, a0, da, (0.5, 0.0, 0.0))
+    assert coverage(room, ex) > 0.5

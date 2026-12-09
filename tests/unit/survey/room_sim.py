@@ -125,7 +125,7 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
     return ex, path, legs
 
 
-def coverage(room, ex, view_m=6.0, sample_m=0.5, headings=8, mast_deg=0.0):
+def coverage(room, ex, view_m=6.0, sample_m=0.25, headings=8, mast_deg=0.0):
     """Known-free share of the cells a reachable sensor pose sees (plan 6.6's denominator, computed from truth).
 
     Reachable: rear-axle positions on a ``sample_m`` lattice inside the planner's bounds where the footprint fits the
@@ -143,10 +143,11 @@ def coverage(room, ex, view_m=6.0, sample_m=0.5, headings=8, mast_deg=0.0):
         for j, y in enumerate(ys):
             fit_yaws[i, j] = [w for w in yaws if ck.free((x, y, w), clr)]
             fits[i, j] = bool(fit_yaws[i, j])
-    si = int(np.argmin(np.abs(xs - ex.start[0])))
-    sj = int(np.argmin(np.abs(ys - ex.start[1])))
+    # seeds: every fitting lattice position within 0.5 m of the real start (which may fall between lattice points)
+    gi, gj = np.meshgrid(np.arange(xs.size), np.arange(ys.size), indexing="ij")
+    near = np.hypot(xs[gi] - ex.start[0], ys[gj] - ex.start[1]) <= 0.5
     reach = np.zeros_like(fits)
-    stack = [(si, sj)]
+    stack = list(zip(*np.nonzero(near & fits), strict=True))
     while stack:
         i, j = stack.pop()
         if 0 <= i < xs.size and 0 <= j < ys.size and fits[i, j] and not reach[i, j]:
@@ -157,10 +158,10 @@ def coverage(room, ex, view_m=6.0, sample_m=0.5, headings=8, mast_deg=0.0):
     t = np.arange(1, int(view_m / 0.02)) * 0.02
     a = np.linspace(-math.pi, math.pi, 360, endpoint=False)
     rays = a[np.abs(a) >= math.radians(mast_deg)] if mast_deg > 0 else a  # the test LiDAR's own blind band
-    for i, j in zip(*np.nonzero(reach), strict=True):
-        for w in fit_yaws[i, j]:  # from the LiDAR of each pose that fits, as Room.scan casts
-            lx, ly = xs[i] + LIDAR_X_M * math.cos(w), ys[j] + LIDAR_X_M * math.sin(w)
-            _see(room, m, seen, lx, ly, w + rays, t)
+    poses = [(xs[i], ys[j], w) for i, j in zip(*np.nonzero(reach), strict=True) for w in fit_yaws[i, j]]
+    poses.append(tuple(ex.start))  # the real start pose itself
+    for x, y, w in poses:  # from the LiDAR of each pose that fits, as Room.scan casts
+        _see(room, m, seen, x + LIDAR_X_M * math.cos(w), y + LIDAR_X_M * math.sin(w), w + rays, t)
     truth_free = ~room.blocked(m.cx, m.cy)
     denom = seen & truth_free & m.in_zone
     known = ex.map.states() == 1

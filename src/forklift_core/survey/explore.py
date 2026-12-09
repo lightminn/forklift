@@ -24,7 +24,8 @@ floor pallets, which the field procedure clears from the zone (plan 6.5).
   the current heading, its reverse and the heading facing the centroid (the LiDAR sees all round: the heading is
   chosen for the turning radius alone; a heading change costs ``turn_cost_m`` x |change| / pi). Clusters are tried
   in their best candidate's order, at most ``max_plans_per_cluster`` each and ``max_plans`` in all; a candidate
-  planned without a leg is remembered, so the next decision goes on with the next ones. A plan shorter than
+  planned without a leg is remembered while the truck stands (cleared when a leg is taken), so the next decision
+  goes on with the next ones. A plan shorter than
   ``min_leg_m`` is no leg, one longer than the path budget left is not taken (every candidate tried and only such
   legs found -> "partial"). Score = unknown cells a
   ray cast from the pose sees (stopped at occupied, ``view_range_m``) / (straight distance + 1 m); candidates seeing
@@ -416,7 +417,10 @@ class Explorer:
                 tried.setdefault(key, []).append(plan.status)
                 if plan.success:
                     self.no_plan_streak = 0
-                    self.tried_goals.pop(key, None)
+                    # the truck leaves this pose: what was planned from it (failures, legs past the budget) is no
+                    # longer known from the next one (Codex code round 3)
+                    self.tried_goals.clear()
+                    self.budget_limited.clear()
                     self.pending = {"cluster": key, "unknown_before": self.unknown_in_zone(states), "kind": "goto"}
                     self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score,
                                 length_m=float(plan.length_m), budget_left_m=float(budget_left_m))
