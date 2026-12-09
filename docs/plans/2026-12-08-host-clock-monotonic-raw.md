@@ -157,7 +157,10 @@ the console's ages: all stay on MONOTONIC, with no conversion and no cross-proce
     stall-hold condition.
   - The escape's time end checks the board's earliest run-out on a DRIVE cut at the deadline (newest STATE's receipt
     less its delay bound, plus `mono_floor_ns` of the validity it would get). If that run-out comes before the next
-    decision plus 5 ms, the escape ends now. The end's zero then reaches the board while the last nonzero DRIVE still
+    decision plus 5 ms, the escape ends now. "Next decision" means the later of the last real gap and a D5 stall of
+    80 ms, so one late decision near the end still finds the board holding. The escape ends about 0.1 s before its
+    4 s. The operator's command deadline and the lease cut every teleop DRIVE the same way and are renewed each cycle,
+    so their lapse stopping the board is the general teleop rule; it is not specific to the escape (Codex round 5). The end's zero then reaches the board while the last nonzero DRIVE still
     holds, rather than the board's own STOPPING stopping the session. This was already possible before this change:
     the board counts validity from the echo's acquisition, not the receipt.
 - **Kept as a follow-up, not this PR** (Codex implementation round 1 P1, pre-existing): autonomy and observe have no

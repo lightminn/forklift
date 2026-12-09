@@ -802,6 +802,7 @@ ESCAPE_WHEEL_MARGIN_MPS = 0.02  # a wheel over ESCAPE_MPS + this is a STOP
 ESCAPE_DISTANCE_M = 0.20  # the operating budget: per wheel cumulative absolute travel, to the stand
 ESCAPE_TIME_S = 4.0
 ESCAPE_END_ALLOWANCE_NS = 5_000_000  # the end's zero from its decision to the board (queue, write, USB)
+ESCAPE_END_STALL_S = 0.08  # D5 10: a bridge stall up to 80 ms keeps the arm -- the escape's end allows one too
 ESCAPE_BRAKE_MIN_MPS2 = 0.3  # b_min: provisional, set by S5's stop measurement (plan's provisional table)
 ESCAPE_REVERSE_COUNTS = 3  # back from a wheel's best progress; re-set only from S6's count jitter (with a mm cap)
 ESCAPE_YAW_RAD_S = 0.02
@@ -2460,12 +2461,15 @@ class TeleopBridge:
                 self._disarm(now_ns, f"escape_{reason}", rec)
 
     def _escape_runs_out(self, now_ns: int, deadline_ns: int) -> bool:
-        """Whether a DRIVE cut at the escape's deadline, sent now, could leave the board without a command before the
-        next decision's zero reaches it (Codex host-clock impl r4 P2-1): the board counts the cut validity in MCU ms
-        from the echo's acquisition (``valid_after_echo_ms`` on the newest STATE's receipt), so its earliest run-out on
-        MONOTONIC is that acquisition's lower end plus the MCU length's lower bound. Then the time end comes now: its
-        zero goes out while the last nonzero DRIVE still holds, instead of the board's own STOPPING stopping the
-        session."""
+        """Whether the escape's next DRIVE, cut at the escape's deadline, could leave the board without a command
+        before a zero decided at the next decision reaches it (Codex host-clock impl r4 P2-1, r5 P2-2): the board
+        counts the cut validity in MCU ms from the echo's acquisition (``valid_after_echo_ms`` on the newest STATE's
+        receipt), so its earliest run-out on MONOTONIC is that acquisition's lower end plus the MCU length's lower
+        bound; the next decision may come as late as a D5 stall (``ESCAPE_END_STALL_S``) or the last real gap. Then
+        the time end comes now: its zero goes out while the last nonzero DRIVE still holds, instead of the board's own
+        STOPPING stopping the session. The operator's command deadline and the lease cut every teleop DRIVE the same
+        way, renewed each cycle (the general rule: a command not renewed lets the board stop); the video deadline is
+        the video braking's own end."""
         if not self.samples:
             return True
         smp = self.samples[-1]
@@ -2475,7 +2479,8 @@ class TeleopBridge:
             return True
         valid = min(int(self.host.cfg.cap_ms), mcu_span_ms(span))
         runout = int(smp.host_ns) - int(math.ceil(d * 1e9)) + mono_floor_ns(valid)
-        return runout < now_ns + int(self._decision_gap_s() * 1e9) + ESCAPE_END_ALLOWANCE_NS
+        wait_ns = int(max(self._decision_gap_s(), ESCAPE_END_STALL_S) * 1e9) + ESCAPE_END_ALLOWANCE_NS
+        return runout < now_ns + wait_ns
 
     def _escape_lost(self, now_ns: int, rec: dict) -> bool:
         """Design 4.3: an operator STOP, a lease loss, a disarm, a generation change or a reconnect ends it at once."""

@@ -654,3 +654,26 @@ def test_a_slow_request_ends_on_time_whatever_the_deadlines_phase(phase_ms):
     end = r.bridge.escape_log[-1]
     assert end["reason"] == "time" and not end["stop"], end
     assert r.arbiter.mode == "TELEOP"
+
+
+@pytest.mark.parametrize("left_ms", range(40, 201, 10))
+def test_one_late_decision_near_the_end_still_ends_on_time(left_ms):
+    """Codex host-clock impl r5 P2-2: one decision 60 ms late (STATEs keep arriving; a D5 stall is up to 80 ms)
+    near the escape's end -- the last nonzero DRIVE already allowed for it, so the board still holds when the zero
+    comes (or the escape already ended before the stall would have begun)."""
+    from test_teleop_bridge_cycle import encode
+    r = wall_rig()
+    escaping(r, speed_ratio=0.04)
+    deadline = r.bridge.escape["deadline_ns"]
+    stalled = False
+    while r.bridge.escape is not None:
+        if not stalled and deadline - r.now <= left_ms * MS:
+            stalled = True
+            for _ in range(4):  # 40 ms of STATEs with no decision; the next cycle adds 20 ms: a 60 ms gap
+                r.now += 10 * MS
+                r.mcu.advance(10_000)
+                r.host.on_bytes(encode(r.mcu.state(), 1), r.now)
+                r.host.tick(r.now)
+        r.cycle(teleop={"speed_ratio": 0.04})
+    end = r.bridge.escape_log[-1]
+    assert end["reason"] == "time" and not end["stop"], (stalled, end)
