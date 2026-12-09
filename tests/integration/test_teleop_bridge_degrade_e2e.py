@@ -213,7 +213,7 @@ def test_a_parts_file_changed_while_starting_is_recorded_and_the_drive_goes_on(m
     m = Model(mcu_model)
     try:
         dev = PtyDevice(m.master)
-        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, clock=None, **kw: dev.use_clock(clock))
         real = tb.teleop_identity
 
         def stale(*a, **kw):

@@ -1441,7 +1441,7 @@ class BenchConsole:
         self._emit(r, {"t": "bench_set", **r.bench_taken})
         # the run axis's own zero, taken before any non-zero (plan 3.1): a steering or lift axis whose KTH is invalid
         # refuses even a zero (contract 3.4), and the run then closes without driving
-        blocked = self.host.commission(r.ask.axis, 0, now + self.host.cfg.cap_ms * 1_000_000, now)
+        blocked = self.host.commission(r.ask.axis, 0, now + mono_ceil_ns(self.host.cfg.cap_ms), now)
         if blocked is not None:
             self._enter_stop(r, f"prep_zero_not_queued:{blocked.reason}", now)
             return
@@ -1485,7 +1485,7 @@ class BenchConsole:
         if a.kind == "home":
             self._emit(r, {"t": "home_settings", "run_id": r.run_id, **a.home.record()})
         echo_rx = self.host.state_rx_ns
-        expires = min(now + self.host.cfg.cap_ms * 1_000_000, r.drive_end_ns)
+        expires = min(now + mono_ceil_ns(self.host.cfg.cap_ms), r.drive_end_ns)
         if a.kind == "hold":
             blocked = self.host.request_bench_hold(r.run_id, a.axis, a.bench.hold, a.bench.count_sign, expires, now)
             kind = "BENCH_HOLD"
@@ -1624,7 +1624,7 @@ class BenchConsole:
             self._end(r, now)
             return
         if now - r.last_send_ns >= SEND_EVERY_S * 1e9:
-            expires = min(now + self.host.cfg.cap_ms * 1_000_000, r.drive_end_ns)
+            expires = min(now + mono_ceil_ns(self.host.cfg.cap_ms), r.drive_end_ns)
             if a.kind == "hold":
                 queued = self.host.request_bench_hold(r.run_id, a.axis, a.bench.hold, a.bench.count_sign, expires,
                                                       now)
@@ -1875,7 +1875,7 @@ class BenchConsole:
                 pass  # one stop zero on its way at a time (round 3 P2-1)
             elif self.host.ready:
                 st = self.host.state
-                if self.host.commission(r.ask.axis, 0, now + self.host.cfg.cap_ms * 1_000_000, now) is None:
+                if self.host.commission(r.ask.axis, 0, now + mono_ceil_ns(self.host.cfg.cap_ms), now) is None:
                     seq = self.host.last_queued_seq & 0xFFFF
                     self.cleanup_seqs.add(seq)
                     r.zero_sent_ns = now

@@ -163,6 +163,10 @@ the console's ages: all stay on MONOTONIC, with no conversion and no cross-proce
     so their lapse stopping the board is the general teleop rule; it is not specific to the escape (Codex round 5).
     The check applies only when the escape's cut is shorter than the decision's own life. When the life binds, the
     board holds the DRIVE as it holds any teleop DRIVE (Codex round 6).
+  - The bench console and bring-up give a frame a life of their cap in MCU time, `mono_ceil_ns(cap)` on the host,
+    the same rule as the teleop DRIVE. Without it, bring-up's tx_cut worst case (validity = cap on a fresh STATE)
+    could not be met, because the board held 133 of its 150 ms (ws1 job 26642). The cap is the board's own limit.
+    The board still never outlives the host's expiry.
   - Known trade-off of honouring the operator's deadline (Codex round 6). Suppose a command has only a few ms left
     because the console went about 1 s without a refresh (the command age limit is 1 s). A refresh that lands in the
     last ~12 % of that remainder can arrive after the board already stopped, because the board's validity is

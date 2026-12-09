@@ -566,7 +566,7 @@ class Session:
             if abs(v) > self.cap + 1e-12:
                 raise Refused(f"wheel target {v} over the bring-up cap {self.cap:.3f} rad/s")
         now = time.monotonic_ns()
-        expires = min(self.test_end_ns, now + HOST_CFG.cap_ms * 1_000_000)
+        expires = min(self.test_end_ns, now + mono_ceil_ns(HOST_CFG.cap_ms))
         if end_ns is not None:
             expires = min(expires, end_ns)
         self.b.last_queued = None
@@ -1112,7 +1112,7 @@ class CommissionSession(Session):
             return False
         b.host.drop_frames(("COMMISSION",), "prep_zero_last", keep_arming_zero=True)
         conn0 = b.conn
-        deadline = time.monotonic_ns() + (b.host.cfg.cap_ms + 50) * 1_000_000
+        deadline = time.monotonic_ns() + mono_ceil_ns(b.host.cfg.cap_ms) + 50_000_000
 
         def left() -> float:
             return max(0.0, (deadline - time.monotonic_ns()) / 1e9)
@@ -1185,7 +1185,7 @@ class CommissionSession(Session):
         if abs(duty_e4) > round(self.duty_max * 10000):
             raise Refused(f"duty {duty_e4 / 1e4} over the run's limit {self.duty_max}")
         now = time.monotonic_ns()
-        expires = min(self.test_end_ns, now + self.b.host.cfg.cap_ms * 1_000_000)
+        expires = min(self.test_end_ns, now + mono_ceil_ns(self.b.host.cfg.cap_ms))
         if end_ns is not None:
             expires = min(expires, end_ns)
         self.b.last_queued = None
@@ -1253,7 +1253,7 @@ class CommissionSession(Session):
         """One BENCH_HOLD (bench7): the run's settings, valid at most the cap and never past ``end_ns``."""
         ask = self.bench
         now = time.monotonic_ns()
-        expires = min(self.test_end_ns, now + self.b.host.cfg.cap_ms * 1_000_000)
+        expires = min(self.test_end_ns, now + mono_ceil_ns(self.b.host.cfg.cap_ms))
         if end_ns is not None:
             expires = min(expires, end_ns)
         self.b.last_queued = None
