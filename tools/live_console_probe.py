@@ -1886,40 +1886,51 @@ async def explore_scenario(p: Probe, args):
             await asyncio.sleep(0.05)
         return False
 
+    used_ids = set()  # a scan feeds the map once in the session
+
     async def look():
-        # standing 0.5 s, then up to three scans with distinct ids that arrived after it, at most 3 s (plan 6.2)
-        still_since = None
+        # plan 6.2 (Codex PR-2a round 1 P2-1): standing confirmed for 0.5 s (none within 10 s: no scans), then up to
+        # three scans not used before, each acquired at this standing pose (its odometry origin within 2 cm / 0.01 rad
+        # of the standing pose's scan origin -- a scan taken while moving or delivered late does not match), at most
+        # 3 s; a truck that moves meanwhile ends the look
+        still_since, stand = None, None
         stop_by = time.monotonic() + 10.0
         while time.monotonic() < stop_by and p.closed_code is None:
             await p.teleop(0.0, 0.0, True)
-            if p.state and p.standing(p.state):
+            if p.state and p.standing(p.state) and odom_of(p.state) is not None:
                 still_since = still_since or time.monotonic()
                 if time.monotonic() - still_since >= 0.5:
+                    stand = odom_of(p.state)
                     break
             else:
                 still_since = None
             await asyncio.sleep(0.05)
-        after, seen, used = time.monotonic(), set(), []
-        while time.monotonic() < after + 3.0 and len(used) < 3 and p.closed_code is None:
-            await p.teleop(0.0, 0.0, True)
-            for mono, head, body in list(p.scans):
-                sid = head.get("scan_id")
-                if mono < after or sid is None or sid in seen or head.get("odom_pose") is None:
-                    continue
-                seen.add(sid)
-                o = odom_of(p.state)
-                if o is None:
-                    continue
-                ranges = np.frombuffer(body, dtype="<f4").astype(float)
-                lp = head["odom_pose"]
-                lidar = to_site((float(lp["x_m"]), float(lp["y_m"]), float(lp["yaw_rad"])), start_t)
-                info = ex.observe(lidar, ranges, float(head["angle_min_rad"]), float(head["angle_increment_rad"]),
-                                  to_site(o, start_t))
-                used.append({"scan_id": sid, **info})
-                if len(used) >= 3:
+        used = []
+        if stand is not None:
+            ahead = ex.cfg.lidar_ahead_m
+            origin = (stand[0] + ahead * math.cos(stand[2]), stand[1] + ahead * math.sin(stand[2]), stand[2])
+            after = time.monotonic()
+            while time.monotonic() < after + 3.0 and len(used) < 3 and p.closed_code is None:
+                await p.teleop(0.0, 0.0, True)
+                if not (p.state and p.standing(p.state)):
                     break
-            await asyncio.sleep(0.05)
-        rep["looks"].append({"wall": time.monotonic(), "scans": used})
+                for mono, head, body in list(p.scans):
+                    sid, lp = head.get("scan_id"), head.get("odom_pose")
+                    if mono < after or sid is None or sid in used_ids or lp is None:
+                        continue
+                    so = (float(lp["x_m"]), float(lp["y_m"]), float(lp["yaw_rad"]))
+                    if (math.hypot(so[0] - origin[0], so[1] - origin[1]) > 0.02
+                            or abs(math.remainder(so[2] - origin[2], 2 * math.pi)) > 0.01):
+                        continue
+                    used_ids.add(sid)
+                    ranges = np.frombuffer(body, dtype="<f4").astype(float)
+                    info = ex.observe(to_site(so, start_t), ranges, float(head["angle_min_rad"]),
+                                      float(head["angle_increment_rad"]), to_site(stand, start_t))
+                    used.append({"scan_id": sid, **info})
+                    if len(used) >= 3:
+                        break
+                await asyncio.sleep(0.05)
+        rep["looks"].append({"wall": time.monotonic(), "standing": stand is not None, "scans": used})
         return len(used)
 
     async def decide(rear, elapsed, driven):
@@ -1933,10 +1944,15 @@ async def explore_scenario(p: Probe, args):
         t0, driven, blind_since = time.monotonic(), 0.0, None
         while p.closed_code is None:
             n = await look()
-            blind_since = None if n else (blind_since or time.monotonic())
-            if blind_since is not None and time.monotonic() - blind_since > 10.0 and ex.map.scans < 2:
-                end = "no_scans"
-                break
+            # no new standing scan, no decision (Codex PR-2a round 1 P2-2): the truck stays at zero; 10 s of that ends
+            # the survey where it stands (the operator takes over)
+            if not n:
+                blind_since = blind_since or time.monotonic()
+                if time.monotonic() - blind_since > 10.0:
+                    end = "no_scans"
+                    break
+                continue
+            blind_since = None
             rear = to_site(odom_of(p.state), start_t) if odom_of(p.state) is not None else None
             if rear is None:
                 end = "no_odometry_pose"
@@ -1957,12 +1973,20 @@ async def explore_scenario(p: Probe, args):
                                 stall_s=args.tour_stall_s, pacing_wait_s=args.tour_pacing_wait_s, waypoints=[])
             driver.start(time.monotonic())
             leg_end, command = None, None
+            seen_seq, seen_at = (p.state or {}).get("state_seq"), time.monotonic()
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
                 new, leg_end = driver.step(time.monotonic(), site_state(p.state))
                 command = new if new is not None else command
                 if leg_end is None and driver.replan_request is not None:
                     leg_end = "replan"  # the driver stood after a tracker failure or short of the end: the explorer replans
+                if leg_end is not None:
+                    break  # nothing more is sent from this leg; the stand below sends zero
+                seq = (p.state or {}).get("state_seq")
+                if seq != seen_seq:
+                    seen_seq, seen_at = seq, time.monotonic()
+                elif time.monotonic() - seen_at > 0.5:
+                    command = (0.0, 0.0)  # no new state for 0.5 s: zero until one comes (Codex PR-2a round 1 P2-2)
                 if driver.rearm_request:
                     arm = await p.request("arm")
                     if arm is not None and arm.get("t") == "ack":
@@ -1988,16 +2012,20 @@ async def explore_scenario(p: Probe, args):
             goal = d.plan.poses[-1]
             off = (math.hypot(here["pose"]["x_m"] - goal[0], here["pose"]["y_m"] - goal[1])
                    if here and (here.get("pose") or {}).get("x_m") is not None else math.inf)
+            # a leg stopped before it moved 0.3 m (a permit or a stall holding it) is a failure of that cluster, so the
+            # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
             outcome = ("arrived" if leg_end == "arrived" or (gave_up and off <= 0.3)
-                       else "interrupted" if gave_up else str(leg_end))
+                       else "interrupted" if gave_up and float(driver.best) >= 0.3
+                       else "stalled" if gave_up else str(leg_end))
             rep["legs"][-1]["goal_off_m"] = off
             rep["legs"][-1]["outcome"] = outcome
             ex.report(outcome)
         rep["summary"] = ex.summary()
     rep["end"] = end or ex.end
     await hold_until_standing(15.0)
-    await p.request("mode_request", to="PAUSED")
+    if p.closed_code is None:
+        await p.request("mode_request", to="PAUSED")
     if args.end_session and p.closed_code is None:
         await p.until(p.standing, 30, label="standing_before_end")
         p.report["session_end"] = await p.request_until_standing("session_end")
