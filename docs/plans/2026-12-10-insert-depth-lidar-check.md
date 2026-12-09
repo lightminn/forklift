@@ -177,12 +177,24 @@ split it (the bridge reads the sent pose, the controller, the C forward limit an
   pose o odom_from_base^-1` from it, so the correction reaches every reader through the existing path, hold / release
   included) and `prior_from_base` = raw + the guard's accumulated along-axis offset, which the bridge publishes as the
   `odom -> base_link` TF slam_toolbox searches around. Without a guard flag the two are equal (today's behaviour);
-- a false flag only re-centres the search: slam_toolbox still matches the scan against the whole map within +-0.25 m
-  of the prior, so the guard cannot put an offset into the truck's pose on its own. This is also the answer to the
-  two-faces-moving-together case (review 4 P1: a door or an object moved 80 mm with both faces, every leave-one-out
-  match agreed): the guard's word is a prior, SLAM's map match decides;
-- the check runs on the scans actually sent to SLAM (the keyframe gate's, reference = the previous sent scan), so a
-  flag acts before that scan's SLAM input (review 4 P2: a 0.3 m cadence of its own did not stop the 0.447 m keyframe);
+- the split itself fits slam_toolbox's reply contract (review 5 P3: it looks the TF up at the scan's stamp and
+  publishes `/pose` at that stamp; the bridge composes it with the raw pose's inverse). But slam_toolbox does **not**
+  filter a wrong prior: it matches sequentially against recent scans and puts the result into the graph without a
+  response gate, in mapping and in localization (review 5 P1, Mapper.cpp 2.8.5). So a false flag does reach the pose;
+  the guard's own acceptance must keep it out. Leave-one-out therefore drops whole objects, not faces: the scan is
+  cut into connected segments (a gap over 0.3 m between neighbouring returns starts a new one), each segment is left
+  out in turn and the match redone; a door or a box moved with both faces is one segment, so the fixed structure
+  alone has to give the same shortfall (review 4 P1: both faces moved 80 mm survived face-by-face leave-one-out).
+  Isaac step 5 compares, on the same input, the published pose and the graph with the raw and with the shifted prior
+  in a weakly supported and in a repeated-structure stretch;
+- reference and cadence: the reference scan is held until the raw rear-axle travel since it reaches 0.3 m (or
+  0.5 rad with a net travel that fixes a direction); the check then runs on the next scan sent to SLAM, so a flag acts
+  before that scan's SLAM input (review 4 P2), and the sending cadence is untouched. Pairs of consecutive sent scans
+  would not do on the truck: the real bridge takes a scan about every 98 ms, and a 0.46 m spin over 1.6 s puts only
+  about 26 mm into one pair (review 5 P2);
+- capture: the match is run from two guesses, the odometry step and zero travel along the axis, and the accepted one
+  with the lower residual is taken -- the matcher pairs points only within 0.3 m (`scan_match` correspondence
+  limit), so from a 0.46 m odometry guess alone a scene with only a front wall returns `no_overlap` (review 5 P2);
   `over = odometry rear-axle travel - matched rear-axle travel` along the odometry's direction, the LiDAR mount applied;
   `over > 0.05 m` adds the shortfall to the offset;
 - held (no offset change, no flag) when the pair cannot fix a direction: net rear-axle travel under 0.1 m, forward and
@@ -207,7 +219,14 @@ under the threshold.
 
 **Real truck (lead condition 1).** The guard sits where both live and replayed scans become bridge scans --
 `RealSlamSource._prepare` (live `ScanFeed` and the replay run both pass there; review 4 P2: a guard on `ScanFeed`
-alone is bypassed by the replay) -- and runs off the control tick as a deadline-bound task. `slam_real_scan` carries
+alone is bypassed by the replay) -- and runs off the control tick as a deadline-bound task. Its result is a candidate
+bound to the scan id and committed (reference moved, offset changed) only when that scan is actually written to the
+bridge; a scan replaced in the waiting slot or withdrawn on a link generation change commits nothing (review 5 P2).
+The task's deadline sits inside the 250 ms freshness from first beam to reply: late, the scan goes with the current
+prior and the late result is dropped. Start and reseed: the seven start scans go with the prior equal to the raw pose
+(L4 scores scans 5-7's `/pose`); after `ready` the offset starts at 0 with a fresh reference and from then on every
+scan carries the accumulated offset, flag or not -- never set back to equal, which would jump the prior backwards
+(review 5 P2). A new instance (seed) starts the same way. `slam_real_scan` carries
 `prior_from_base`; `real_bridge_core` / `real_slam_bridge.publish` publish it as the TF and keep computing the
 correction from `odom_from_base`. Validation needs encoders that over-count on the same time axis as the scans: the
 HIL model gets the spin defect `plant/sim_defects` already has for Isaac (review 4 P2: `--replay` takes its `STATE`
@@ -235,7 +254,9 @@ between keyframes.
 5. Spin guard: tests first (synthetic spin: identical scans, odometry 0.46 m on -> offset 0.43 and prior moved,
    raw odometry untouched; lateral-only error -> no flag; the held cases -- under 0.1 m, mixed direction, turning --
    no offset change; too few points -> warning); the offline replay redone on the original scan times with the final
-   rules (the sent-scan pairs, the held cases, rear-axle travel) on the same eight runs plus a synthetic moved door;
+   rules (the 0.3 m reference, the two guesses, leave-one-segment-out, the held cases, rear-axle travel) on the same
+   eight runs plus a synthetic door moved with both faces; a capture test with a real travel of 30 mm under a 0.46 m
+   odometry guess, and a scene where neither guess captures (warning, no flag);
    the core class; the Isaac link sends the prior as the TF; runner option `--spin-guard off|on` (default off,
    near-field contract entry); Isaac: learner b117all with spin on (26806's settings) with the guard, and one
    defect-free survey with it on (no flag expected).
@@ -254,6 +275,10 @@ between keyframes.
   keyframe changes the graph, the next keyframe and release jumps; P2 the real truck already gets fresh replies (0b);
   P2 warn-and-lift only for missing evidence; P3 the S3 loss to be integrated. All taken into 3-4 (stage A first,
   off the graph; stage B rules).
+- Codex plan review 5 (168cfc910, the spin guard's second round): P1 slam_toolbox takes a wrong prior into the graph
+  (-> leave-one-segment-out, Isaac raw vs shifted prior comparison); P2 consecutive real scans too close (-> 0.3 m
+  reference); P2 commit at the actual send, 250 ms deadline; P2 start scans raw, offset kept after `ready`; P2 capture
+  from 0.46 m (-> two guesses). Taken into 3b and step 5.
 - Codex plan review 4 (9c49e9fd7, the spin guard's first round): P1 correcting the sent odometry splits it from the
   controller / C limit / obstacle placement, P1 correcting the shared odometry doubles SLAM's correction, P1 two faces
   moving together survive leave-one-out (-> the guard only moves SLAM's prior; the correction stays raw-based); P2 a
