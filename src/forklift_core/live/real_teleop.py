@@ -28,13 +28,15 @@ from forklift_core.safety.teleop_drive import REVERSE_HOLD_S, TeleopLimits, bund
 from forklift_core.safety.truth_access import SafetySpeed
 
 from forklift_core.live.teleop_lift import LIFT_AFTER_WHEELS_S, LIFT_JOG_HI_M, LIFT_JOG_LO_M, LiftStep, TeleopLiftJog
-from forklift_core.live.teleop_parts import MISSING, MtTracker, TeleopParts
+from forklift_core.live.teleop_parts import MISSING, OK, MtTracker, TeleopParts
 
 SCHEMA = "teleop_bridge/1"
 STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
 _SPEED_BITS = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
                | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R
                | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_POLARITY_R)
+_WHEEL_SPEED_BITS = (FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L,
+                     FaultFlag.ENCODER_JUMP_R | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_R)
 # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward (vehicle.yaml
 # wheel_feedforward, the header's FW_WHEEL_KFF_DUTY_PER_RAD_S) is the open-loop duty per wheel rad/s a DEGRADE arming
 # applies; the operator's duty cap (2.4) and its range
@@ -504,24 +506,30 @@ def clamp_duty_cap(value: float) -> float:
 
 
 def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: float = STILL_WINDOW_S,
-                 tol_counts: int = STILL_COUNTS) -> bool:
+                 tol_counts: int = STILL_COUNTS, wheels: Sequence[int] = (0, 1)) -> bool:
     """A measured stand (design 4): the newest STATEs of one boot, contiguous (no gap over ``dt_max_s``) and fault
     free, cover ``window_s`` of MCU time, and no wheel's count moved more than ``tol_counts`` over them. Not the
-    encoder bound: its acceleration term (premises A1, A2) keeps it above any stand threshold by construction."""
+    encoder bound: its acceleration term (premises A1, A2) keeps it above any stand threshold by construction.
+    ``wheels`` names the counts judged (L 0, R 1): DEGRADE's lowering judges only the MT readings that are ok."""
     if not samples:
         return False
     last = samples[-1].state
+    # the judged wheels' own diagnostic bits and the shared gap: a fault on a wheel not judged does not block the
+    # other's stand (Codex L2a-2 r3 P2-3); both wheels give _SPEED_BITS
+    bits = FaultFlag.ENCODER_GAP
+    for w in wheels:
+        bits |= _WHEEL_SPEED_BITS[w]
     span = 0.0
     for a, b in zip(reversed(samples[:-1]), reversed(samples[1:])):
         sa, sb = a.state, b.state
-        if sa.boot_id != last.boot_id or (sa.fault_flags | sb.fault_flags) & _SPEED_BITS:
+        if sa.boot_id != last.boot_id or (sa.fault_flags | sb.fault_flags) & bits:
             return False
         dt = (sb.mcu_time_us - sa.mcu_time_us) / 1e6
         if not 0.0 < dt <= p.dt_max_s:
             return False
-        for c_last, c_a in ((last.wheel_count_left, sa.wheel_count_left),
-                            (last.wheel_count_right, sa.wheel_count_right)):
-            if abs(wheel_count_delta(c_last, c_a)) > tol_counts:
+        for w, c_last, c_a in ((0, last.wheel_count_left, sa.wheel_count_left),
+                               (1, last.wheel_count_right, sa.wheel_count_right)):
+            if w in wheels and abs(wheel_count_delta(c_last, c_a)) > tol_counts:
                 return False
         span += dt
         if span >= window_s:
@@ -800,7 +808,8 @@ class TeleopBridge:
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
                  kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
                  obstacle_advisory: bool = False,
-                 lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M)) -> None:
+                 lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M),
+                 lift_lower_calibration: int | None = None) -> None:
         self.link, self.arbiter = link, link.a
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
@@ -884,6 +893,19 @@ class TeleopBridge:
         self.lift_jog = TeleopLiftJog(*lift_ends) if self.degrade else None
         self._lift_why: str | None = "not_armed"  # this cycle's reason no press may jog (None: a press may)
         self._lift_step: LiftStep | None = None
+        # lift L2a-2 (plan 3): L1 lowers a multi-turn lift its sensor cut, open loop, only on a board that reports this
+        # short calibration id and whose product string names a multi-turn image (``lift_lower_board``, set by the
+        # bridge from the link's opening); None: this session never lowers
+        self.lift_lower_calibration = lift_lower_calibration
+        self.lift_lower_board = False
+        self._lower_frames: list = []  # the lowering DRIVEs queued in this press: dropped when it ends
+        self._lower_why: str | None = "unsupported"
+        # a press that ended while L1 stayed down (a stop, a blocker, R1 alongside, lift off -> on) does not start again
+        # until the console reports the lift input released (Codex L2a-2 r1 P1-2): the board restarts on any DRIVE
+        # without the bit, so the host never lets a held L1 resume
+        self._lower_active = False
+        self._lower_need_release = False
+        self._lower_need_msg = None  # the (arm_gen, teleop_seq) when the need was set: only a later release counts
         self.duty_cap = clamp_duty_cap(duty_cap)  # the start's cap: nothing made yet to cut
         self._obstacle_zero: dict[int, str] = {}  # per direction, the layer's last zero reason (plan 2.8)
         self._latch: dict[int, str] = {}  # per direction, the obstacle zero an unjudgeable permit followed
@@ -1964,6 +1986,52 @@ class TeleopBridge:
         return applied
 
     # ------------------------------------------------------------------ the teleop lift (hardware-day review item 6)
+    def _lift_common(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
+        """The conditions a jog and a lowering share: armed teleop, the policy, the live press, no hold above."""
+        a = self.arbiter
+        if a.mode != "TELEOP" or not a.armed or a.preempt_latch is not None:
+            return "not_armed"
+        if out.source != "teleop" or not out.policy.drive_allowed:
+            return "policy"
+        if pressing and not (active and a.teleop is not None and bool(a.teleop.get("deadman"))):
+            return "no_input"
+        if held:
+            return "motion_held"
+        return self._stopped_above()
+
+    def _lower_blocker(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
+        """Why L1 may not lower the lift open loop this cycle (None: it may) -- lift L2a-2 (plan 3): the firmware takes
+        the DRIVE flag only on a multi-turn image, in DEGRADE, with the lift cut by its sensor (not switched off); any
+        other DRIVE with it is a bad value, so the host checks each of those first."""
+        if self.lift_lower_calibration is None:
+            return "unsupported"
+        if not self.lift_lower_board:
+            return "board_single_turn"
+        why = self._lift_common(out, active, held, pressing=pressing)
+        if why is not None:
+            return why
+        st = self.host.state
+        if st is None or st.mode != Mode.ARMED or int(st.vehicle_calibration) != self.lift_lower_calibration:
+            return "board_calibration"
+        if self.part_off["lift"] or getattr(self.link, "lift_off_held", False) or self.parts_view()["lift"] != "missing":
+            return "not_cut"  # a lift that works jogs; one switched off stays off
+        if not self._input_released():
+            return "drive_input"
+        zero = self.lift_jog.wheels_zero_s(st)
+        if zero is None or zero < LIFT_AFTER_WHEELS_S:
+            return "wheels_settling"
+        ok = [w for w in (0, 1) if self.mt.status(w).state == OK]
+        if self.mt.measured():
+            # both MTs read: the measured stop, from a valid speed -- a STATE gap that voids the speed is no stand
+            # (Codex L2a-2 r1 P1-1, r3 P1-1)
+            if not (self._speed_valid and self.arbiter.stop_confirmed):
+                return "stand_unconfirmed"
+        elif ok and not counts_still(self.samples, self.params, wheels=ok):
+            return "stand_unconfirmed"  # one MT off or lost: the other still has to stand (Codex L2a-2 r2 P1-1)
+        if self._lower_need_release:
+            return "release_first"
+        return None
+
     def _lift_blocker(self, out, active: bool, held: bool, *, pressing: bool) -> str | None:
         """Why a press may not jog the lift this cycle (None: it may). ``pressing`` False leaves out the live-input
         conditions: the console's buttons show the permit before a press."""
@@ -2005,6 +2073,38 @@ class TeleopBridge:
         measured = float(st.lift_m) if st is not None and math.isfinite(st.lift_m) else None
         step = self.lift_jog.step(permit=why is None, lift_dir=lift_dir, released=released, measured=measured,
                                   msg=None if a.teleop is None else (a.arm_gen, a.teleop_seq))
+        msg = None if a.teleop is None else (a.arm_gen, a.teleop_seq)
+        if (self._lower_need_release and released is True and lift_dir == 0 and msg is not None
+                and (self._lower_need_msg is None or msg[0] != self._lower_need_msg[0]
+                     or msg[1] > self._lower_need_msg[1])):
+            self._lower_need_release = False  # the jog's rule (teleop_lift._after_need)
+        lower_why = self._lower_blocker(out, active, held, pressing=True)
+        self._lower_why = self._lower_blocker(out, active, held, pressing=False)
+        if lower_why is not None and (lift_dir < 0 or released is False):
+            # L1 held while lowering may not run (lift off, a jog, settling, ...), or a lift button held without a
+            # release (L1 with R1 sends 0, not released): it lowers only after a release (Codex L2a-2 r2 P1-2, r3 P1-2)
+            self._lower_need_release = True
+            self._lower_need_msg = msg
+        if lift_dir < 0 and lower_why is None and not step.jog:
+            # L2a-2: L1 held on a cut multi-turn lift -- the board lowers open loop while each DRIVE asks (3 s per press
+            # at most, stopped on the bottom current or a standing count); the wheels stay at 0
+            step = LiftStep(0.0, "lower", True, False, step.ended)
+            self._lower_active = True
+        else:
+            if self._lower_active:
+                self._lower_active = False
+                if not (released is True and lift_dir == 0 and msg is not None):
+                    # ended with L1 down or by the press timing out: a later release starts the next; a message
+                    # that is itself the release counts (Codex L2a-2 r2 P2-3)
+                    self._lower_need_release = True
+                    self._lower_need_msg = msg
+        if step.mode != "lower" and self._lower_frames:
+            # the press ended (released or no longer allowed): its lowering frames still queued or being written never
+            # reach the board after it, as a jog's do not
+            frames = tuple(self._lower_frames)
+            self.host.drop_frames(("DRIVE",), "lift_stop", keep_arming_zero=True, only=frames)
+            self.host.void_inflight_drive(int(now_ns), "lift_stop", only=frames)
+            self._lower_frames = []
         if step.ended and self.lift_jog.jog_frames:
             frames = tuple(self.lift_jog.jog_frames)
             self.host.drop_frames(("DRIVE",), "lift_stop", keep_arming_zero=True, only=frames)
@@ -2012,7 +2112,7 @@ class TeleopBridge:
             self.lift_jog.jog_frames = []  # gone: a reversal's own frames are made after this
         self._lift_step = step
         rec["lift"] = {"state": self.lift_jog.state, "dir": lift_dir, "why": why, "target_m": step.lift_m,
-                       "mode": step.mode, "wheels_zero": step.wheels_zero}
+                       "mode": step.mode, "wheels_zero": step.wheels_zero, "lower_why": lower_why}
         if self.lift_jog.events:
             rec["lift_events"], self.lift_jog.events = self.lift_jog.events, []
         return step
@@ -2026,7 +2126,14 @@ class TeleopBridge:
                 and self.lift_jog.arm == (self.host.state.boot_id, self.host.state.arm_gen))
 
     def lift_view(self) -> dict | None:
-        return None if self.lift_jog is None else self.lift_jog.view(self._lift_why)
+        if self.lift_jog is None:
+            return None
+        v = self.lift_jog.view(self._lift_why)
+        s = self._lift_step
+        # lift L2a-2: whether L1 may lower the cut lift open loop now, why not, and whether this cycle lowers
+        v["lower"] = {"available": self._lower_why is None, "why": self._lower_why,
+                      "active": s is not None and s.mode == "lower"}
+        return v
 
     def _submit(self, now_ns: int, speed: float, q_cmd: list, q_meas, follow: bool, rec: dict,
                 deadline_ns: int | None = None, lift: LiftStep | None = None) -> float:
@@ -2107,6 +2214,9 @@ class TeleopBridge:
         if self.lift_jog is not None:
             if lift is not None:
                 self.lift_jog.frame_queued(self.host.last_queued, self.host.last_queued_seq, lift)
+                if lift.mode == "lower":
+                    self._lower_frames.append(self.host.last_queued)
+                    del self._lower_frames[:-32]
             if speed != 0.0:
                 self.lift_jog.wheels_made(self.host.last_queued_seq)
         st = self.host.state

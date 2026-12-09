@@ -451,6 +451,12 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     if (!commission) {
         c.duty_sign[DRIVE_CH_H] = FW_LIFT_DUTY_SIGN; /* the board's rule: an operating build only (Codex r2 P2-4) */
     }
+    /* Lift L2a-2 (plan 3): DEGRADE L1 lowering of a lift its sensor cut -- 0.06 duty (board_config.c), one press at
+       most 3 s, stopped on the homing's bottom current (FW_LIFT_HOME_BOTTOM_MA_MIN, provisional) held 100 ms or on a
+       valid count that moves at most 8 over 200 ms from 300 ms into the press */
+    c.lift_lower = (lift_lower_config){.duty = 0.06f, .press_max_ms = 3000u,
+                                       .bottom_a = (float)FW_LIFT_HOME_BOTTOM_MA_MIN / 1000.0f, .bottom_ms = 100u,
+                                       .stall_after_ms = 300u, .stall_window_ms = 200u, .stall_counts = 8u};
 #endif
     /* mcu-link/2: a normal build with an e-stop input (the model's --estop-at-ms); no slew in
        effect and encoder limits loose enough for the model's own motion. The read-gap limit is

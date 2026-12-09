@@ -17,7 +17,7 @@ FW_PYTHON=/home/light/anaconda3/bin/python bash firmware/tools/compare_images.sh
   읽어 커밋 문자열 외의 차이가 없음을 확인했다(아래).
 - `allocated sections` 는 `size -A` 의 적재 섹션 이름·크기(디버그 섹션은 줄 번호가 들어가 제외).
 
-## 결과 1 — 오늘 설정(측정 표시 없음): bc0f97f8 → 브랜치 bb0e3b353 (Codex 구현 r3 반영 뒤; 2b3640b9c·61f30555e·77ac0b443 에서도 같은 표)
+## 결과 1 — 오늘 설정(측정 표시 없음): bc0f97f8 → 브랜치 bb0e3b353 (Codex 구현 r3 반영 뒤; 2b3640b9c·61f30555e·77ac0b443 에서도 같은 표). L2a-2 를 합치고 main 을 병합한 a5aaafcfb(L2a-2 Codex r1 반영 뒤)에서도 같은 표, 종료 0
 
 | image | bytes (commit text normalised) | objdump -d | allocated sections | bench symbols (base/head) | text (base -> head) |
 |---|---|---|---|---|---|
