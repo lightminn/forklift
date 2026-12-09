@@ -124,7 +124,7 @@ def test_a_slip_off_straight_teaches_nothing_and_near_straight_little():
     assert max(p.half_up, p.half_down) <= 0.015  # about 0.3 x the near-straight bound
 
 
-@pytest.mark.parametrize("kw", [{"wheelbase_m": 0.0}, {"gain_per_m": -1.0}, {"max_half_rad": float("nan")},
+@pytest.mark.parametrize("kw", [{"wheelbase_m": 0.0}, {"gain_per_m": -1.0}, {"slow_gain_per_m": -1.0}, {"max_half_rad": float("nan")},
                                 {"window_m": 0.0}, {"settle_m": -0.1}])
 def test_bad_settings_are_refused(kw):
     args = {"wheelbase_m": L, "max_half_rad": CAP, **kw}
@@ -154,3 +154,26 @@ def test_following_without_commanding_keeps_the_wheel_model_and_breaks_the_readi
     run(a, ta, weave(8))
     run(b, tb, weave(8), follow_first=True)
     assert (b.half_up, b.half_down) == (a.half_up, a.half_down)
+
+
+def test_a_wheel_spin_on_a_slight_curve_teaches_no_play():
+    """Codex fix round 4 P1: no play, 0.03 1/m; for 1.5 s at 0.5 m/s the encoders count with the truck standing (no
+    turn) -- the wheel reads 0, the motor leads it by the target; that window must not run the play up."""
+    p, t = SteeringPlayLearner(L, CAP), Truck(0.0)
+    d = math.atan(L * 0.03)
+    run(p, t, [d] * 600)  # 3 m
+    for _ in range(int(1.5 * 120)):
+        p.target([d, d], [t.motor, t.motor])
+        t.command(p.target([d, d], [t.motor, t.motor]))
+        p.observe(0.5 / 120, 0.0)
+    run(p, t, [d] * 200)
+    assert max(p.half_up, p.half_down) <= 0.01
+    assert np.allclose(p.target([d, d], [t.motor, t.motor]), d, atol=0.01)
+
+
+def test_a_reversal_inside_the_settle_restarts_it():
+    """Codex fix round 4 P2: 0.19 m forward, then back -- the settle starts again at the reversal."""
+    p, t = SteeringPlayLearner(L, CAP), Truck(0.117)
+    run(p, t, [0.04] * 38)  # 0.19 m, inside the settle: nothing in the window
+    run(p, t, [-0.04] * 55, direction=-1.0)  # 0.275 m back: under settle + window
+    assert p.half_up == p.half_down == 0.0

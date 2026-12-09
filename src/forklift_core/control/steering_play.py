@@ -10,7 +10,10 @@ that sees the wheels (a gyro), never the measured steering; the distance from th
 Learned near straight only (``|wheel| <= near_straight_rad``): a distance scale error (a slip, the radius) scales the
 measured curvature, which near straight is a small angle (1.3 x near 0.05 rad: about 0.015 rad); and capped at
 ``max_half_rad`` (the configured provisional half-play, a bound only: a larger true play is under-compensated, the
-safe side).
+safe side). Each side learns fast (``gain_per_m``) over its first ``fast_m`` of readings, then slowly
+(``slow_gain_per_m``: the play drifts over weeks, not metres): a wheel spin (the encoders counting, the truck not
+turning) reads the wheel at 0 and the motor's whole lead as play and feeds back through the lead (Codex fix round 4
+P1); at the slow gain a 0.75 m spin moves it by about ``slow_gain * target * 0.75`` (0.007 rad at 0.02 rad).
 """
 
 from __future__ import annotations
@@ -25,8 +28,10 @@ STILL_M = 1e-4  # a step under this: the truck stands
 
 class SteeringPlayLearner:
     def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 10.0, window_m: float = 0.1,
-                 settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = 1e-4) -> None:
+                 settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = 1e-4,
+                 fast_m: float = 1.0, slow_gain_per_m: float = 0.5) -> None:
         for name, v in (("wheelbase_m", wheelbase_m), ("max_half_rad", max_half_rad), ("gain_per_m", gain_per_m),
+                        ("slow_gain_per_m", slow_gain_per_m), ("fast_m", fast_m),
                         ("window_m", window_m), ("near_straight_rad", near_straight_rad)):
             if not (math.isfinite(v) and v > 0.0):
                 raise ValueError(f"{name} must be a finite value > 0")
@@ -35,6 +40,7 @@ class SteeringPlayLearner:
                 raise ValueError(f"{name} must be a finite value >= 0")
         self.wheelbase_m, self.max_half_rad, self.gain_per_m = float(wheelbase_m), float(max_half_rad), float(gain_per_m)
         self.window_m, self.settle_m = float(window_m), float(settle_m)
+        self.fast_m, self.slow_gain_per_m = float(fast_m), float(slow_gain_per_m)
         self.near_straight_rad, self.side_eps_rad = float(near_straight_rad), float(side_eps_rad)
         self.reset()
 
@@ -80,13 +86,11 @@ class SteeringPlayLearner:
         if abs(ds) < STILL_M:
             self._restart()  # standing: the next start settles again (a start spin counts what is not driven)
             return
-        if self._steps and (ds > 0.0) != (self._steps[-1][0] > 0.0):
-            self._restart()  # a direction change: no reading across the cusp
+        if self._direction is not None and (ds > 0.0) != self._direction:
+            self._restart()  # a direction change (inside the settle too, Codex fix round 4 P2): none across the cusp
+        self._direction = ds > 0.0
         if self._motor is None:
-            # a step it did not command: no settle, no reading -- only its direction kept (a marker of side 0, which
-            # the next commanded step's side check clears)
-            self._clear_window()
-            self._steps.append((ds, 0.0, 0.0, 0))
+            self._clear_window()  # a step it did not command: no settle, no reading
             return
         before = self._travel
         self._travel += abs(ds)
@@ -118,11 +122,12 @@ class SteeringPlayLearner:
         # the whole window pushed from one side: the wheel trails the motor by that side's play (none: the motor at or
         # behind the wheel, read as no play -- what brings a value learned too high back down)
         gap = min(max(0.0, (motor - wheel) * self.side), self.max_half_rad)
+        gain = self.gain_per_m if self._learned_m[self.side] < self.fast_m else self.slow_gain_per_m
+        self._learned_m[self.side] += abs(ds)
         if self.side > 0:
-            self.half_up = min(self.max_half_rad, max(0.0, self.half_up + self.gain_per_m * (gap - self.half_up) * abs(ds)))
+            self.half_up = min(self.max_half_rad, max(0.0, self.half_up + gain * (gap - self.half_up) * abs(ds)))
         else:
-            self.half_down = min(self.max_half_rad,
-                                 max(0.0, self.half_down + self.gain_per_m * (gap - self.half_down) * abs(ds)))
+            self.half_down = min(self.max_half_rad, max(0.0, self.half_down + gain * (gap - self.half_down) * abs(ds)))
 
     def _clear_window(self) -> None:
         self._steps = deque()
@@ -136,13 +141,16 @@ class SteeringPlayLearner:
         """A new run: nothing learned."""
         self.half_up = self.half_down = 0.0
         self.side = 0
+        self._learned_m = {1: 0.0, -1: 0.0}
+        self._direction = None
         self._motor = self._wheel = None
         self._saturated = False
         self._restart()
 
     def record(self) -> dict:
         return {"half_up_rad": self.half_up, "half_down_rad": self.half_down, "wheelbase_m": self.wheelbase_m,
-                "max_half_rad": self.max_half_rad, "gain_per_m": self.gain_per_m, "window_m": self.window_m,
+                "max_half_rad": self.max_half_rad, "gain_per_m": self.gain_per_m, "fast_m": self.fast_m,
+                "slow_gain_per_m": self.slow_gain_per_m, "learned_m_up": self._learned_m[1], "learned_m_down": self._learned_m[-1], "window_m": self.window_m,
                 "settle_m": self.settle_m, "near_straight_rad": self.near_straight_rad}
 
 

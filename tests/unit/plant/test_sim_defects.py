@@ -138,9 +138,23 @@ def test_a_wheel_spin_starts_at_a_start_or_while_moving_and_holds_its_length_and
     assert all(math.isclose(e["t1_s"] - e["t0_s"], SPIN_S) for e in spin.events)
     assert sum(active) * dt == pytest.approx(len(spin.events) * SPIN_S, abs=2 * dt * len(spin.events))
     standing = WheelSpin(seed=4)
-    assert not standing.step(1.0, speed_mps=0.0, command_mps=0.0)  # standing, nothing asked: nothing to spin
-    assert standing.step(1.0 + SPIN_SPACING_S, speed_mps=0.0, command_mps=0.2)  # a start
-    assert standing.record()["events"][0]["kind"] == "start"
+    assert not any(standing.step(1.0 + k, speed_mps=0.0, command_mps=0.0) for k in range(100))  # nothing asked
+    starts = WheelSpin(seed=4)
+    assert any(starts.step(1.0 + 0.1 * k, speed_mps=0.0, command_mps=0.2) for k in range(400))  # a start, in time
+    assert starts.record()["events"][0]["kind"] == "start"
+
+
+def test_the_seed_moves_the_spin_schedule():
+    """Codex fix round 4 P2: the kind has one candidate at a time, so the seed must move the times."""
+    from forklift_core.plant.sim_defects import WheelSpin
+
+    def times(seed):
+        spin = WheelSpin(seed=seed)
+        for k in range(int(300 * 120)):
+            spin.step(k / 120, speed_mps=0.3, command_mps=0.3)
+        return [round(e["t0_s"], 2) for e in spin.events]
+
+    assert len({tuple(times(s)) for s in (1, 98, 180)}) == 3
 
 
 def test_during_a_spin_the_encoders_count_the_commanded_rotation():

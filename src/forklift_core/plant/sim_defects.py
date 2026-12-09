@@ -126,36 +126,39 @@ class CountedWheels:
 
 SPIN_S = 1.5  # a wheel spin's length (an estimate: a wet patch or a lifted drive wheel, not a measured value)
 SPIN_SPACING_S = 40.0
+SPIN_JITTER_S = 20.0  # each wait past the spacing is drawn U(0, this) from the seed (the times move with it)
 
 
 class WheelSpin:
     """When the wheels spin with the truck standing still (plan 3.3): an event of ``SPIN_S`` starts at a start from
-    standing (``start``) or while moving (``moving``), at most one per ``SPIN_SPACING_S``, the kind drawn from
-    ``seed`` when both hold. ``step`` says whether one is on now."""
+    standing (``start``) or while moving (``moving``), at most one per ``SPIN_SPACING_S`` and each wait drawn longer
+    by U(0, ``SPIN_JITTER_S``) from ``seed`` (the first wait too). ``step`` says whether one is on now."""
 
     def __init__(self, seed: int) -> None:
         self.seed = int(seed)
         self._rng = np.random.default_rng([self.seed, 31])
         self.events: list[dict] = []
         self._until = -math.inf
-        self._last_end = -math.inf
+        self._next = float(self._rng.uniform(0.0, SPIN_JITTER_S))
 
     def step(self, t_s: float, *, speed_mps: float, command_mps: float) -> bool:
         t, v, c = float(t_s), abs(float(speed_mps)), float(command_mps)
         if t < self._until:
             return True
-        if t < self._last_end + SPIN_SPACING_S:
+        if t < self._next:
             return False
         kinds = (["start"] if v < STILL_MPS and c != 0.0 else []) + (["moving"] if v > MOVING_MPS else [])
         if not kinds:
             return False
-        kind = kinds[int(self._rng.integers(len(kinds)))]
-        self._until = self._last_end = t + SPIN_S
+        kind = kinds[0]  # one candidate at a time (still below STILL_MPS, moving above MOVING_MPS)
+        self._until = t + SPIN_S
+        self._next = self._until + SPIN_SPACING_S + float(self._rng.uniform(0.0, SPIN_JITTER_S))
         self.events.append({"kind": kind, "t0_s": t, "t1_s": t + SPIN_S})
         return True
 
     def record(self) -> dict:
-        return {"seed": self.seed, "length_s": SPIN_S, "spacing_s": SPIN_SPACING_S, "events": list(self.events)}
+        return {"seed": self.seed, "length_s": SPIN_S, "spacing_s": SPIN_SPACING_S, "jitter_s": SPIN_JITTER_S,
+                "events": list(self.events)}
 
 
-__all__ = ["BRAKING_MPS", "CountedWheels", "SLIP_PLAN", "SPIN_S", "SPIN_SPACING_S", "SteeringPlay", "WheelSpin"]
+__all__ = ["BRAKING_MPS", "CountedWheels", "SLIP_PLAN", "SPIN_JITTER_S", "SPIN_S", "SPIN_SPACING_S", "SteeringPlay", "WheelSpin"]

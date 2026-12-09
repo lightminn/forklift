@@ -8830,7 +8830,11 @@ def drive(S, isaac) -> None:
                     command_now_mps_ = float((state.get("applied_command") or (0.0, []))[0])
                     spin_box["on"] = wheel_spin is not None and wheel_spin.step(
                         stamp_now, speed_mps=speed_now_mps_, command_mps=command_now_mps_)
-                    spin_rates_ = spin_box["rear_cmd"] if spin_box["on"] and spin_box["rear_cmd"] is not None else None
+                    spin_rates_ = None
+                    if spin_box["on"] and spin_box["rear_cmd"] is not None:
+                        # the rotation last commanded -- none once the applied command is zero (a preempt, a stop
+                        # since: Codex fix round 4 P2)
+                        spin_rates_ = spin_box["rear_cmd"] if command_now_mps_ != 0.0 else np.zeros(2)
                     rear_counted_ = list(counted_wheels.counted(
                         stamp_now, wheel_angles[2:4], speed_mps=speed_now_mps_, command_mps=command_now_mps_,
                         spin_rates=spin_rates_))

@@ -94,7 +94,9 @@ tour failed at its first cusp with it).
   wheel up, the wheel trailing below it) and `half_down`, both 0 to start and capped at the configured provisional
   half-play (`real_vehicle.STEERING_BACKLASH_RAD / 2` = 0.0585 rad; a bound only: a larger true play is
   under-compensated, the safe side). Per side because the real steering table is an unmeasured ideal-bicycle one: a
-  zero offset shows as unequal sides and is absorbed (Codex fix round 3 P2). The modelled wheel side is `w = clip(w,
+  zero offset shows as unequal sides and is absorbed while each side's need stays under the cap (Codex fix round 4
+  P2: at B 0.117 a +0.01 rad offset needs 0.0685 on one side, cut at 0.0585 -- under-compensated, the safe side;
+  the steering-table measurement S4 stays the fix). The modelled wheel side is `w = clip(w,
   m - half_up, m + half_down)` from the measured motor side `m` (the mean of the two joints; one offset for both).
 - Command: for the steering target `d` (the Ackermann target, mean of the two) the side becomes up when `d > w`,
   down when `d < w` (unchanged inside 1e-4 rad), and the motor target is `d + half_up` or `d - half_down` per joint;
@@ -105,14 +107,21 @@ tour failed at its first cusp with it).
 - Learning: over the last 0.1 m of travel in one direction with every sample pushed from the same side and inside the
   limit (the window cleared otherwise), the wheel side read as `atan(wheelbase * sum dyaw / sum ds)`, the gap `max(0,
   (m_avg - wheel) * side)` (0 when the motor is not ahead: what brings a value learned too high back down), `half +=
-  10 /m * (gap - half) * |ds|`. Only near straight (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
+  g * (gap - half) * |ds|` with g = 10 /m over a side's first 1 m of readings and 0.5 /m after (the play drifts over
+  weeks; a wheel spin reads the wheel at 0 and the motor's whole lead as play, feeding back through the lead -- Codex
+  fix round 4 P1: at 10 /m a 0.75 m spin on 0.03 1/m ran it to the cap, at 0.5 /m it moves about 0.007 rad). Only
+  near straight (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
   curvature, a small angle near straight (Codex fix round 3 P1: no play, 1.3 x travel on a 0.28 1/m curve taught
   0.030 rad; gated, nothing, and about 0.014 rad at most near straight). Nothing learns in the first 0.2 m after a
-  standstill or a direction change (a start spin counts up to 0.15 m it does not drive), the window cleared there.
-  Kept across missions (the truck's own play), reset with the run.
-- Applied: AUTO path-following ticks (`assemble_command`) and the simulation's TELEOP branch (the survey tour); not
-  while the near tracker runs, not in insert / lift / extract / lower / withdraw, not on a scene escape's capped
-  curvature (Codex round 2 P2), not on `reverse_straight`. A hold keeps the steering command as it is now.
+  standstill or a direction change (inside the settle too, Codex fix round 4 P2), the window cleared there. A tick
+  the inverse does not command (a hold, the pocket phases, the near tracker) moves the wheel model with the motor and
+  breaks the window; the tick's last call counts (the assembly, then a TELEOP target: commanded). Kept across
+  missions (the truck's own play), reset with the run.
+- Applied: AUTO ticks of observe / approach / transport / return_home (`assemble_command`) and the simulation's TELEOP
+  branch (the survey tour, `core.steer_play_target`); not while the near tracker runs, not in insert / lift / extract
+  / lower / withdraw, not while a scene escape runs (Codex round 2 P2). A hold keeps the steering command as it is.
+  Runner: `--steer-play-learn on` (needs `--odometry-heading gyro`) feeds the odometry pose step before each tick and
+  records the learned play (meta `steer_play`); the real truck's `FEATURES_OFF` keeps it off.
 - Permit: the play already puts the wheel side anywhere within the half-play of the motor side, which the permit (it
   reads the motor-side steering and the nominal curvature) does not see today. The inverse moves the wheel side to
   the nominal target (within `true - h`), so the path it checks is driven more closely; it does not widen what the
@@ -120,9 +129,10 @@ tour failed at its first cusp with it).
 - CPU check (`simulate_tour`'s chain with the play, the 0.262 rad steering limit, the gyro heading with per-tick
   noise and bias, the encoder distance 1.01 x with 1.3 x for 2 s in every 20 s; the D435i's measured noise density
   0.0118 deg/s/rtHz is about 0.0016 rad/s per 120 Hz tick): with noise 0.005 rad/s and bias 0.001 rad/s, seeds 0-2,
-  B 0 / 0.08 / 0.117 / 0.13 all arrive at 330 m, learned (up, down) about (0.005, 0) / (0.04, 0.04) / (0.054, 0.055)
-  / (0.058, 0.058) against true 0 / 0.04 / 0.0585 / 0.065 (capped 0.0585). At a 12x noise (0.02, bias 0.002) B 0 to
-  0.117 arrive on all three seeds, 0.13 fails on two. Without the inverse B 0.08 fails at 24.5 m, 0.117 and above at
+  B 0 / 0.08 / 0.117 / 0.13 all arrive at 330 m (the two-rate learner), learned (up, down) about (0.001, 0.001) /
+  (0.039, 0.039) / (0.055, 0.056) / (0.053, 0.055) against true 0 / 0.04 / 0.0585 / 0.065 (capped 0.0585). At a 12x
+  noise (0.02, bias 0.002) B 0 to 0.117 arrive on all three seeds, 0.13 fails on two. A median of window readings
+  (tried for the spin) was slower to learn the second side and failed B 0.117 at the first cusp. Without the inverse B 0.08 fails at 24.5 m, 0.117 and above at
   the first cusp. The CPU model is an illustration (no joint dynamics, no front/rear wheel speed mismatch): Isaac
   decides.
 
@@ -148,6 +158,15 @@ only, with the same exclusions.
 
 Out of scope, recorded: a play of 0.15 rad fails even with the inverse -- its worst-side reach (0.29 1/m) is under
 the planner's 0.36 limit; the planner's curvature limit would have to come down (lead 2026-12-10: record only).
+
+### 3.3 Traction loss on the plant side (`--wheel-spin-seed`, lead 2026-12-10)
+
+The slip of 1 only changes what the encoders count; the real truck can also spin its wheels without going. With a
+seed, an event of 1.5 s (an estimate) at a start or while moving, at most one per 40 s plus U(0, 20) s from the seed:
+every wheel target is zero for its length (the truck does not go) and the encoders count the rear rotation last
+commanded (zero once the applied command is zero). Default off, a team-spec encoder only. Read in S3 with the
+speed control, the follower and the stall verdicts, and the hold-release jumps (insert / lift / extract odometry
+alone) next to the same seed without defects.
 
 ### 3.2 Runs
 
