@@ -376,3 +376,39 @@ def test_one_wheels_scan_motion_speed_is_not_halved_by_the_missing_count():
     both.dstep(25)
     both.dstep(50, speed=0.1, duty=(400, 400))
     assert v >= 0.1 and v == pytest.approx(both.permit._motion[-1][2] / (1 - k_b2), rel=0.1), v
+
+
+def test_a_wheel_coming_back_counts_from_its_next_interval_not_with_what_it_gathered():
+    """Codex odo r1 P2-1: R missing (frozen) then back with a jump of counts in one STATE -- that interval stays on L,
+    the pose does not take R's catch-up, and both wheels are used from the interval after."""
+    w, x0 = drive_single((False, True), frozen={1})
+    w.counts[1] = w.counts[0]  # R catches up all at once
+    w.parts = {"steering_unknown": False, "mt_missing": (False, False)}
+    w.frozen = set()
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    assert w.permit.used_wheels == (0,)
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    assert w.permit.used_wheels == (0, 1)
+    assert w.permit.shown_pose(w.host / 1e9)["x_m"] - x0 == pytest.approx(0.104, abs=0.006)
+
+
+def test_a_wheel_going_missing_neither_keeps_nor_releases_the_hold():
+    """Codex odo r1 P2-2: R stood under duty and held the scans; once R is marked missing the hold ends ("moved",
+    the history starting again) as L drives on, and noise on the missing R does not release a hold L keeps."""
+    w = DWorld()
+    w.dstep(25)
+    w.frozen = {1}
+    w.dstep(3, speed=0.1, duty=(400, 400))
+    assert w.permit.hold
+    w.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w.dstep(2, speed=0.1, duty=(400, 400))
+    assert not w.permit.hold
+    w2 = DWorld()
+    w2.dstep(25)
+    w2.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w2.frozen = {0, 1}
+    w2.dstep(3, speed=0.1, duty=(400, 400))
+    assert w2.permit.hold
+    w2.counts[1] += 1  # noise on the missing wheel
+    w2.dstep(1, duty=(400, 400))
+    assert w2.permit.hold

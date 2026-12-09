@@ -318,6 +318,7 @@ class ScanPermit:
         # and the steering, lead 2026-12-09), None while invalid
         self.odo_mode: str | None = "both"
         self.used_wheels: tuple[int, ...] = (0, 1)
+        self._ok_prev: tuple[int, set] | None = None  # (boot, the wheels trusted at the previous STATE)
         self.scans_seen = 0  # every scan polled, used or not
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
         self._zero_since_us: int | None = None
@@ -403,10 +404,15 @@ class ScanPermit:
             missing = tuple(parts.get("mt_missing") or (False, False))
             bad = [bool(missing[w]) or bool(flags & int(_WHEEL_JUMP[w])) for w in (0, 1)]
             gap = bool(flags & int(FaultFlag.ENCODER_GAP))
-            if gap or all(bad):
+            ok = set() if gap else {w for w in (0, 1) if not bad[w]}
+            # an interval rests on the wheels trusted at both its ends: a wheel coming back counts from the next
+            # interval on, not with the increment it gathered while missing (Codex odo r1 P2-1)
+            prev_ok, self._ok_prev = self._ok_prev, (s.boot_id, ok)
+            both_ends = ok & prev_ok[1] if prev_ok is not None and prev_ok[0] == s.boot_id else ok
+            if not both_ends:
                 cut = True
-            elif any(bad):
-                cut, use = False, bad.index(False)
+            elif len(both_ends) == 1:
+                cut, use = False, next(iter(both_ends))
         self.used_wheels = (0, 1) if use is None else (use,)
         step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
                                encoder_cut=cut, use_wheel=use)
@@ -556,10 +562,12 @@ class ScanPermit:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
                 self._hold_counted = set()
             return None
-        self._hold_wheels |= standing
+        # a wheel no longer in use (its MT now missing) neither keeps the hold nor releases it (Codex odo r1 P2-2):
+        # with none of the held wheels left the hold ends as "moved", the history starting again
+        self._hold_wheels = (self._hold_wheels & set(used)) | standing
         # a wheel that stood is back once it counts again, in any interval since (L and R may come back in turn,
         # Codex impl review round 2 P2-2); standing under duty again takes it back out
-        self._hold_counted = (self._hold_counted | {w for w in (0, 1) if dc[w] != 0}) - standing
+        self._hold_counted = ((self._hold_counted | {w for w in used if dc[w] != 0}) & set(used)) - standing
         if not stood and self._hold_wheels <= self._hold_counted:
             # every wheel that stood counts again -- not the other wheel's coasting alone (Codex impl review P2-1)
             self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
