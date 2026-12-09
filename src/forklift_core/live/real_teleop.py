@@ -1449,7 +1449,7 @@ class TeleopBridge:
                    target_kappa=out.curvature_inv_m, policy=out.policy.reason,
                    speed=None if not reading.speed.valid else
                    {"signed": reading.speed.signed_mps, "bound": reading.speed.bound_mps,
-                    "dirs": list(reading.speed.directions)},
+                    "dirs": list(reading.speed.directions), "overspeed_at": self.limit_mps},
                    speed_invalid=reading.reason)
         if self.degrade:
             rec["speed_estimate"] = reading.estimate

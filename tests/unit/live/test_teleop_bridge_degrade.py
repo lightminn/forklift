@@ -217,6 +217,7 @@ def test_degrade_commands_the_vehicle_limit_and_stops_only_past_the_raised_bound
     r.run(20, teleop=FWD)
     assert "overspeed" not in stops(r) and r.bridge.phase == rt.READY
     assert r.recs[-1]["speed"]["bound"] > VEH.teleop_speed_limit_mps
+    assert r.recs[-1]["speed"]["overspeed_at"] == pytest.approx(bound)  # the session's bound, in every record
     r.mcu.extra_rate = 4.0  # past the raised bound
     r.run(20, teleop=FWD)
     over = [x for x in r.recs if x.get("speed") and x["speed"]["bound"] > bound]

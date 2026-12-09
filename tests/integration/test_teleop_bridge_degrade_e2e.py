@@ -253,7 +253,8 @@ def test_degrade_keeps_the_vehicles_speed_limit_and_unknown_only_shown(run):
     assert permit.timing["v_table_mps"] == 0.3 and bscan_t.VEH.teleop_speed_limit_mps == 0.5
     assert permit.command_cap_mps() == 0.5
     r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
-    assert r.b.cap == pytest.approx(rt.command_cap_mps(0.5, r.b.params))
+    # the vehicle limit itself, the overspeed bound raised (user 2026-12-09, teleop_speed_caps)
+    assert r.b.cap == 0.5 and r.b.overspeed_mps == pytest.approx(rt.overspeed_bound_mps(0.5, r.b.params))
     r.to_ready()
     n = len(r.dev.sent)
     r.cycles(60, teleop={"speed_ratio": 1.0})

@@ -1983,7 +1983,8 @@ def _main(argv, stop_asked: dict) -> int:
             bridge.live_slam = live_slam
             bridge.slam_inputs = live_slam.inputs
             live_slam.start()
-        print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4), "overspeed_mps": round(bridge.overspeed_mps, 4),
+        print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4),
+                          "overspeed_mps": round(bridge.overspeed_mps, 4),
                           "floor_permit": ("synthetic_permit (rehearsal, model MCU only)" if args.synthetic_permit
                                            else "scan (7b, provisional: the memo's operating conditions)"
                                            if scan_permit is not None else "no_scan (bring-up 7 adds the scan)"),
