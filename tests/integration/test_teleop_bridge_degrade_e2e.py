@@ -255,7 +255,8 @@ def test_degrade_keeps_the_vehicles_speed_limit_and_unknown_only_shown(run):
     assert permit.command_cap_mps() == vmax
     r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
     # the vehicle's own maximum, the overspeed bound raised with it (user 2026-12-09, teleop_speed_caps)
-    assert r.b.cap == vmax and r.b.overspeed_mps == pytest.approx(rt.overspeed_bound_mps(vmax, r.b.params))
+    assert (r.b.cap, r.b.overspeed_mps) == pytest.approx(
+        rt.teleop_speed_caps(0.5, r.b.params, degrade=True, degrade_max_mps=vmax))
     r.to_ready()
     n = len(r.dev.sent)
     r.cycles(60, teleop={"speed_ratio": 1.0})
@@ -277,9 +278,9 @@ def test_degrade_has_no_teleop_speed_cap_and_judging_teleop_keeps_its_own(run):
     veh = load_real_vehicle(tb.REPO / "config" / "real" / "vehicle.yaml")
     r = run(floor=tb.no_scan, degrade=True)
     vmax = rt.vehicle_max_axle_mps(veh)
-    bound = rt.overspeed_bound_mps(vmax, r.b.params)
+    _cap, bound = rt.teleop_speed_caps(veh.teleop_speed_limit_mps, r.b.params, degrade=True, degrade_max_mps=vmax)
     assert r.b.cap == vmax == 1.0 and r.b.limits.direct_forward_mps == r.b.limits.direct_reverse_mps == vmax
-    assert r.b.core.limit_mps == pytest.approx(bound) and bound > 1.5
+    assert r.b.core.limit_mps == pytest.approx(bound) and 1.2 < bound < 1.3
     # the operator's open-loop duty cap is the speed's limit: at its top (0.8 / kff 0.1 x radius = 1.0 m/s) the
     # command reaches the vehicle's maximum
     assert r.b.core.set_duty_cap(0.8) == 0.8
@@ -294,3 +295,18 @@ def test_degrade_has_no_teleop_speed_cap_and_judging_teleop_keeps_its_own(run):
     plain = run(floor=tb.no_scan)
     assert plain.b.cap == pytest.approx(rt.command_cap_mps(0.5, plain.b.params)) and plain.b.cap < 0.3
     assert plain.b.core.limit_mps == 0.5
+
+
+def test_degrade_a_hard_turn_at_a_high_duty_cap_keeps_every_drive(run):
+    """Codex no-cap r1 P2: the wheel rate limit lowers the speed in a turn first; the duty cap's cut must scale that
+    speed, not the asked one, or the wheel target lands a hair over the cap and the send gate drops every DRIVE until
+    the board stops (mcu_stopping)."""
+    r = run(floor=tb.no_scan, degrade=True)
+    assert r.b.core.set_duty_cap(0.79) == 0.79
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(100, teleop={"speed_ratio": 1.0, "curvature_ratio": 1.0})
+    assert not stops(r) and r.b.host.state.mode == Mode.ARMED, stops(r)
+    drives = [m for m in r.nonzero(n) if isinstance(m, Drive)]
+    top = max(max(abs(m.left_wheel_rad_s), abs(m.right_wheel_rad_s)) for m in drives)
+    assert top * KFF <= 0.79 + 1e-6 and len(drives) > 60

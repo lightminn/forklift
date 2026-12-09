@@ -207,7 +207,13 @@ def test_teleop_speed_caps_raise_the_bound_in_degrade_only():
     vmax = rt.vehicle_max_axle_mps(VEH)
     assert vmax == pytest.approx(VEH.wheel_rate_limit_rad_s * min(VEH.wheel_radius_m))
     cap, bound = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax)
-    assert cap == vmax and bound == pytest.approx(rt.overspeed_bound_mps(vmax, PARAMS))
+    # the wheel rate limit already bounds the outer wheel's command: the limit plus the curvature change, the error
+    # width and the acceleration term, under the turned-round formula (Codex no-cap r1)
+    dk_b2 = PARAMS.worst_curvature_change() * PARAMS.track_m / 2
+    t = PARAMS.dt_max_s / 2 + PARAMS.max_age_s
+    assert cap == vmax and bound == pytest.approx(vmax * (1 + dk_b2) + PARAMS.worst_error()
+                                                  + PARAMS.axle_accel_mps2 * t * dk_b2)
+    assert vmax < bound < rt.overspeed_bound_mps(vmax, PARAMS)
     assert rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax, permit_cap_mps=0.206) == (
         pytest.approx(0.206), v)
     assert rt.teleop_speed_caps(v, PARAMS, degrade=False, degrade_max_mps=vmax) == (pytest.approx(plain), v)

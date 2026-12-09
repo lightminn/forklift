@@ -585,8 +585,18 @@ def teleop_speed_caps(limit_mps: float, p: EncoderSpeedParams, *, degrade: bool,
         cap = command_cap_mps(limit, p)
     if permit_cap_mps is not None:
         cap = min(cap, float(permit_cap_mps))
-    bound = max(limit, overspeed_bound_mps(cap, p)) if degrade else limit
-    return cap, bound
+    if not degrade:
+        return cap, limit
+    bound = overspeed_bound_mps(cap, p)
+    if degrade_max_mps is not None:
+        # the commands never ask a wheel past the wheel rate limit (rear_drive_command), so the outer wheel's
+        # commanded speed is at most that (degrade_max_mps, straight-ahead equal) and the turn factor is not applied
+        # twice: the limit plus the curvature change over the window at this cap, the error width and the
+        # acceleration term (1.249 m/s at 1.0; Codex no-cap r1)
+        dk_b2 = p.worst_curvature_change() * p.track_m / 2.0
+        t = p.dt_max_s / 2.0 + p.max_age_s
+        bound = min(bound, float(degrade_max_mps) + cap * dk_b2 + p.worst_error() + p.axle_accel_mps2 * t * dk_b2)
+    return cap, max(limit, bound)
 
 
 def real_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
@@ -2045,7 +2055,10 @@ class TeleopBridge:
                 lim = self._wheel_cap(1 if speed > 0 else -1, kappa)
                 top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
                 if top > lim:
-                    speed *= lim / top
+                    # from the speed the wheel rate limit already left (rear_drive_command lowers it in a turn), not
+                    # the one asked: scaling the asked speed lands a hair over the cap and the send gate drops every
+                    # DRIVE (Codex no-cap r1 P2)
+                    speed = float(raw.speed_mps) * lim / top
                     raw = self.kin.command(speed, kappa)
                     rec["duty_cap_cut"] = self.duty_cap
             if isinstance(raw, DriveRefusal):
