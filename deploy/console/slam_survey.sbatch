@@ -25,6 +25,8 @@
 #   plans no mission, and the runner exports its stage when a mission plans; its stage provenance must match),
 #   MAP_PARAMS (repository path of the mapping params; ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml),
 #   SCENE_FILE (a tools/riibotics_isaac_scenes.py scene, as isaac_live.sbatch takes it; unset: the factory hall),
+#   EXPLORE (off; on: the autonomous survey's explorer drives instead of a TOUR or CYCLE, plan 2026-10-27 A-v6) with
+#   EXPLORE_ZONE ("-1.0 7.0 -2.5 2.5": x_min x_max y_min y_max in the site frame), EXPLORE_TIME_S (2400), EXPLORE_PATH_M (150),
 #   GYRO (off; measured: the gyro heading, gyro plan v5 A5) with GYRO_MODEL / GYRO_LAYER (repository paths: the model
 #   and the obstacle layer with its age table; unset, the 10-23 pair) -- env.sh records them and their SHA-256
 #
@@ -54,6 +56,8 @@ fi
 # reported on request (its own baselines; never mixed with the default's), nothing else (no other age table).
 ENCODER_MODEL=${ENCODER_MODEL:-team_spec_quantized}
 case "$ENCODER_MODEL" in reported|team_spec_quantized) ;; *) echo "ENCODER_MODEL must be reported or team_spec_quantized"; exit 2;; esac
+case "${EXPLORE:-off}" in off) ;; on) [ -n "${TOUR:-}" ] && { echo "EXPLORE=on drives without a TOUR"; exit 2; } ;;
+  *) echo "EXPLORE must be off or on"; exit 2;; esac
 GYRO=${GYRO:-off}
 # gyro plan v5 A5: GYRO_MODEL / GYRO_LAYER name the model and the obstacle layer carrying the age table made for it
 # (repository paths); unset, T2's 10-23 pair. They need GYRO=measured.
@@ -120,6 +124,9 @@ fi
   printf 'GYRO=%q\nGYRO_MODEL=%q\nGYRO_LAYER=%q\n' "$GYRO" "$GYRO_MODEL" "$GYRO_LAYER"  # gyro plan v5 A5
   [ -z "$GYRO_REC" ] || printf '%s\n' "$GYRO_REC" | grep -v -e '^GYRO_MODEL=' -e '^GYRO_LAYER='  # + the hashes
   printf 'D7_HOLD=%q\n' "$D7_HOLD"
+  # the explorer's run (plan 2026-10-27 A-v6): recorded, read by the probe line below only
+  printf 'EXPLORE=%q\nEXPLORE_ZONE=%q\nEXPLORE_TIME_S=%q\nEXPLORE_PATH_M=%q\n' "${EXPLORE:-off}" \
+    "${EXPLORE_ZONE:--1.0 7.0 -2.5 2.5}" "${EXPLORE_TIME_S:-2400}" "${EXPLORE_PATH_M:-150}"
   printf 'FAR_EXPECTED=%q\n' "$FAR_EXPECTED"
   # the G3 scan-step switches stay off in a survey (real-time plan 5.26-5.27): its maps are compared across runs
   printf 'FORKLIFT_GRID_CLEAR_KERNEL=0\nFORKLIFT_SHADOW_KERNEL=0\nLIDAR_CAST=loop\n'
@@ -242,7 +249,13 @@ term_relay_arm
 term_relay_hold sup
 SUP=$!
 term_relay_add "$SUP"
-if [ -n "${TOUR:-}" ]; then
+if [ "${EXPLORE:-off}" = on ]; then
+  # the autonomous survey's explorer (plan 2026-10-27 A-v6, PR-2a): no tour, no mission; EXPLORE_ZONE is the zone in
+  # the site frame (the start's rear axle the origin, its heading +x), EXPLORE_TIME_S / EXPLORE_PATH_M its budgets
+  read -r -a EZ <<< "${EXPLORE_ZONE:--1.0 7.0 -2.5 2.5}"
+  PROBE_SCENARIO=(--scenario explore --explore-zone "${EZ[@]}" --explore-time-s "${EXPLORE_TIME_S:-2400}"
+                  --explore-path-m "${EXPLORE_PATH_M:-150}")
+elif [ -n "${TOUR:-}" ]; then
   PROBE_SCENARIO=(--scenario tour --tour-path "$TOUR")
 else
   PROBE_SCENARIO=(--scenario cycle --cycle "${CYCLE:-P-1:D-1,P-1:D-0}")

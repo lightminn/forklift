@@ -1,0 +1,173 @@
+"""The probe's explore scenario (plan 2026-10-27 A-v6 6.2, PR-2a) against a fake vehicle in a CPU room: the truck
+drives the probe's teleop commands as an ideal rear-axle bicycle, standing scans of the room come as scan media with
+their own ids and odometry origin, the state carries the odometry rear axle beside a map pose that is far off (the
+explorer must read odometry, moved into the site frame by the start's standing pose). The probe explores the room,
+returns to the start and ends the session; the truth path never touches a wall."""
+
+import asyncio
+import math
+import struct
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests" / "unit" / "survey"))
+
+import explore_scenes  # noqa: E402
+import live_console_probe as lcp  # noqa: E402
+from room_sim import LIDAR_X_M, Room  # noqa: E402
+
+ODOM_AT_START = (5.0, -2.0, 0.7)  # the start's odometry pose: the odometry frame is not the site frame
+MAP_OFFSET = (100.0, 100.0)  # the map pose the state also carries, never the explorer's
+
+
+def compose(a, b):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], a[2] + b[2])
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self):
+        return self.t
+
+
+class FakeVehicle:
+    def __init__(self, room, clock):
+        self.room, self.clock = room, clock
+        self.true = (0.0, 0.0, 0.0)  # the site frame is the world frame here (the start at its origin)
+        self.v = self.k = 0.0
+        self.mode, self.armed, self.arm_gen = "PAUSED", False, 0
+        self.command = (0.0, 0.0)
+        self.report, self.closed_code, self.lease_id, self.epoch = {}, None, None, 1
+        self.state, self.seq, self.scan_id, self.scans = None, 0, 0, None
+        self.next_state = self.next_scan = 0.0
+        self.path, self._cache = [self.true], {}
+        self._publish()
+
+    def _odom(self, pose):
+        return compose(ODOM_AT_START, pose)
+
+    def _publish(self):
+        self.seq += 1
+        x, y, yaw = self.true
+        o = self._odom(self.true)
+        self.state = {"state_seq": self.seq, "mode": self.mode, "armed": self.armed, "arm_gen": self.arm_gen,
+                      "rear_axle_speed_mps": self.v, "applied": {"speed_mps": self.v, "curvature_inv_m": self.k},
+                      "steering_rad": [math.atan(self.k * 0.66)] * 2, "stopped_confirmed": abs(self.v) < 0.01,
+                      "feedback_ok": True, "stop_latch": None, "pacing": {"target_factor": 1.0, "ok": True},
+                      "pose": {"frame": "map", "x_m": x + MAP_OFFSET[0], "y_m": y + MAP_OFFSET[1], "yaw_rad": yaw,
+                               "odom": {"x_m": o[0], "y_m": o[1], "yaw_rad": o[2]}}}
+
+    def _scan(self):
+        key = tuple(round(v, 6) for v in self.true)
+        if key not in self._cache:
+            self._cache = {key: self.room.scan(self.true)}
+        _, r, a0, da = self._cache[key]
+        self.scan_id += 1
+        lidar = self._odom((self.true[0] + LIDAR_X_M * math.cos(self.true[2]),
+                            self.true[1] + LIDAR_X_M * math.sin(self.true[2]), 0.0))
+        lidar = (lidar[0], lidar[1], self._odom(self.true)[2])
+        head = {"t": "scan", "scan_id": self.scan_id, "angle_min_rad": a0, "angle_increment_rad": da,
+                "odom_pose": {"x_m": lidar[0], "y_m": lidar[1], "yaw_rad": lidar[2]}}
+        body = struct.pack(f"<{r.size}f", *[float(v) for v in r])
+        self.scans.append((self.clock.t, head, body))
+
+    def advance(self, dt):
+        n = max(1, int(round(dt * 60)))
+        h = dt / n
+        for _ in range(n):
+            cap = 0.5 if self.command[0] >= 0 else 0.25
+            tv, tk = self.command[0] * cap, self.command[1] * 0.36
+            if not (self.armed and self.mode == "TELEOP"):
+                tv, tk = 0.0, self.k
+            self.k += max(-0.5 * h, min(0.5 * h, tk - self.k))
+            self.v += max(-0.8 * h, min(0.8 * h, tv - self.v))
+            x, y, yaw = self.true
+            self.true = (x + self.v * math.cos(yaw) * h, y + self.v * math.sin(yaw) * h, yaw + self.v * self.k * h)
+            if abs(self.v) > 1e-6:
+                self.path.append(self.true)
+            self.clock.t += h
+            if self.clock.t >= self.next_state:
+                self._publish()
+                self.next_state += 0.1
+            if self.scans is not None and abs(self.v) < 0.01 and self.clock.t >= self.next_scan:
+                self._scan()
+                self.next_scan = self.clock.t + 0.1
+
+    # --- the probe's interface ---
+    async def open(self):
+        pass
+
+    async def open_media(self):
+        pass
+
+    async def until(self, pred, timeout, hz=20, label=""):
+        for _ in range(int(timeout * 20)):
+            if pred(self.state):
+                return True
+            self.advance(0.05)
+            await asyncio.sleep(0)
+        return False
+
+    async def request(self, kind, timeout=5.0, **fields):
+        if kind == "lease_request":
+            self.lease_id = "L"
+            return {"t": "ack", "lease_id": "L"}
+        if kind == "mode_request":
+            self.mode = fields["to"]
+            self.armed = False
+            return {"t": "ack"}
+        if kind == "arm":
+            self.armed, self.arm_gen = True, self.arm_gen + 1
+            return {"t": "ack", "arm_gen": self.arm_gen}
+        return {"t": "ack"}
+
+    async def request_until_standing(self, kind, tries=20, **fields):
+        self.closed_code = 1000
+        return {"t": "ack"}
+
+    async def teleop(self, speed, curvature, deadman=True, mode="direct", lift_dir=0):
+        self.command = (float(speed), float(curvature)) if deadman else (0.0, 0.0)
+
+    def standing(self, s):
+        return abs(s.get("rear_axle_speed_mps") or 0.0) < 0.01
+
+
+@pytest.mark.parametrize("scene", sorted(explore_scenes.BLOCKS_SITE))
+def test_explore_scenario_maps_the_room_and_returns(monkeypatch, scene):
+    room = Room(*explore_scenes.ROOM_SITE, boxes=explore_scenes.BLOCKS_SITE[scene])
+    clock = Clock()
+    v = FakeVehicle(room, clock)
+    monkeypatch.setattr(lcp, "time", SimpleNamespace(monotonic=clock.monotonic))
+    orig = asyncio.sleep
+
+    async def sleep(s):
+        v.advance(s)
+        await orig(0.0005)  # a planner thread gets the CPU between the probe's polls
+
+    monkeypatch.setattr(lcp.asyncio, "sleep", sleep)
+    args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
+                           explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=150.0, tour_cruise_mps=0.30,
+                           tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True)
+    try:
+        asyncio.run(lcp.explore_scenario(v, args))
+    finally:
+        monkeypatch.setattr(lcp.asyncio, "sleep", orig)
+    rep = v.report["explore"]
+    assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
+    assert np.allclose(rep["start_t_odom"], ODOM_AT_START, atol=1e-6)
+    explored = [leg for leg in rep["legs"] if leg["kind"] == "goto" and leg["outcome"] == "arrived"]
+    assert len(explored) >= 1 and rep["legs"][-1] == {**rep["legs"][-1], "kind": "return", "end": "arrived"}
+    assert all(len(look["scans"]) == 3 for look in rep["looks"])  # three distinct standing scans per stop
+    assert not room.overlaps(v.path)
+    x, y, yaw = v.true
+    assert math.hypot(x, y) <= 0.4 and abs(math.remainder(yaw, 2 * math.pi)) <= 0.25
+    assert v.report["session_end"]["t"] == "ack" and v.closed_code == 1000

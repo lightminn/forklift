@@ -10,7 +10,9 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 
+import explore_scenes  # noqa: E402
 from room_sim import FOOTPRINT, Room, coverage, run  # noqa: E402
 
 from forklift_core.planning.hybrid_astar import PlannerConfig, PlanResult  # noqa: E402
@@ -153,7 +155,7 @@ def test_zero_length_plan_is_no_leg(monkeypatch):
     room, start = ROOMS["l_shape"]
     ex = _looked(room, start)
     answers = iter([_fake_plan(0), _fake_plan(2.0)])
-    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid: next(answers))
+    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid, deadline_s=None: next(answers))
     d = ex.decide(start, 0.0, 0.0)
     assert d.kind == "goto" and d.plan.length_m == 2.0
 
@@ -177,7 +179,7 @@ def test_cluster_left_untried_by_the_cap_is_not_failed(monkeypatch):
                 if ex._behind(states, m) >= ex.cfg.min_gain_cells]
     fail = PlanResult(False, "no_path", np.zeros((0, 3)), np.zeros(0, np.int8), np.zeros(0), 0.0, 0)
     calls = []
-    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid: calls.append(goal) or fail)
+    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid, deadline_s=None: calls.append(goal) or fail)
     d = ex.decide(start, 0.0, 0.0)
     # one candidate planned: the cluster still has candidates, so nothing is failed and the next decision goes on
     assert d.kind == "wait" and d.note["untried_left"]
@@ -222,7 +224,7 @@ def test_records_cleared_when_a_leg_is_taken(monkeypatch):
     ex = _looked(room, start, ExploreConfig(path_budget_m=10.0))
     ex.budget_limited.add((99, 99))
     ex.tried_goals[(99, 99)] = {(0.0, 0.0, 0.0)}
-    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid: _fake_plan(2.0))
+    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid, deadline_s=None: _fake_plan(2.0))
     assert ex.decide(start, 0.0, 0.0).kind == "goto"
     assert not ex.budget_limited and not ex.tried_goals
 
@@ -236,3 +238,64 @@ def test_coverage_counts_a_narrow_corridor_start():
         lidar, r, a0, da = room.scan((0.5, 0.0, 0.0))
         ex.observe(lidar, r, a0, da, (0.5, 0.0, 0.0))
     assert coverage(room, ex) > 0.5
+
+
+@pytest.mark.parametrize("scene", sorted(explore_scenes.BLOCKS_SITE))
+def test_isaac_scene_rooms_complete(scene):
+    # the PR-2a Isaac scenes' rooms (tools/explore_scenes.py) on the CPU: complete, covered, home, no wall touched
+    room = Room(*explore_scenes.ROOM_SITE, boxes=explore_scenes.BLOCKS_SITE[scene])
+    ex, path, legs = run(room, explore_scenes.ZONE_SITE, (0.0, 0.0, 0.0), factory())
+    assert ex.end == "complete", ex.events[-5:]
+    assert legs >= 2
+    assert coverage(room, ex) >= 0.90
+    assert not room.overlaps(path)
+    x, y, yaw = path[-1]
+    assert math.hypot(x, y) <= 0.3
+
+
+def test_return_plans_with_its_own_deadline(monkeypatch):
+    room, start = ROOMS["rectangle"]
+    ex = Explorer(zone_of(room), start, FOOTPRINT, PLANNER, ExploreConfig(plan_deadline_s=0.5, return_deadline_s=7.0))
+    deadlines = []
+    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid, deadline_s=None: deadlines.append(deadline_s)
+                        or _fake_plan(2.0))
+    ex.mode, ex.result = "return", "complete"
+    d = ex._return(ex.map.states(), (3.0, 1.0, 0.0))
+    assert d.kind == "return" and deadlines == [7.0]
+
+
+def test_gain_is_scored_at_the_lidar_origin():
+    # a wall face in line with the rear axle: the LiDAR 0.22 m behind it (heading away) sees past nothing new, ahead
+    # of it (heading towards) sees the unknown strip beyond
+    cfg = ExploreConfig()
+    ex = Explorer((0.0, 6.0, -2.0, 2.0), (0.5, 0.0, 0.0), FOOTPRINT, PLANNER, cfg)
+    states = np.full((ex.map.nx, ex.map.ny), FREE, np.int8)
+    wx = ex.map.cell(np.array([3.0]), np.array([0.0]))[0][0]
+    wy0 = ex.map.cell(np.array([3.0]), np.array([0.2]))[1][0]
+    states[wx, wy0:] = OCCUPIED  # a wall along x = 3.0 from y 0.2 north
+    states[wx + 1:wx + 4, wy0 + 2:] = UNKNOWN  # the strip just east of its face, unseen
+    behind = ex._gain(states, 3.0 - cfg.lidar_ahead_m, -0.5)
+    ahead = ex._gain(states, 3.0 + cfg.lidar_ahead_m, -0.5)
+    assert ahead > behind
+
+
+def test_an_interrupted_leg_is_no_cluster_failure():
+    room, start = ROOMS["rectangle"]
+    ex = Explorer(zone_of(room), start, FOOTPRINT, PLANNER, ExploreConfig())
+    ex.pending = {"kind": "goto", "cluster": (3, 2), "unknown_before": 100}
+    ex.report("interrupted")
+    assert ex.failures == {} and ex.pending is None
+    ex.pending = {"kind": "goto", "cluster": (3, 2), "unknown_before": 100}
+    ex.report("stalled")
+    assert ex.failures == {(3, 2): 1}
+
+
+def test_search_bounds_hold_the_truck_but_never_leave_the_zone():
+    zone = (-1.0, 7.0, -2.5, 2.5)
+    ex = Explorer(zone, (0.0, 0.0, 0.0), FOOTPRINT, PLANNER, ExploreConfig())
+    assert ex.search_bounds((3.0, 0.0, 0.0)) == ex.bounds  # well inside: the inset bounds
+    b = ex.search_bounds((2.6, -1.82, 2.96))  # a leg ended beside the inset's south edge
+    assert b.y_min_m < ex.bounds.y_min_m and b.y_min_m >= zone[2]
+    assert (b.x_min_m, b.x_max_m, b.y_max_m) == (ex.bounds.x_min_m, ex.bounds.x_max_m, ex.bounds.y_max_m)
+    b = ex.search_bounds((6.9, 2.4, 0.0))  # past the zone itself: clipped to it
+    assert b.x_max_m == zone[1] and b.y_max_m == zone[3]

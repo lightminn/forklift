@@ -9041,6 +9041,10 @@ def drive(S, isaac) -> None:
                         "origin_m": (float(snap_.origin_x_m), float(snap_.origin_y_m)), "frame": "map",
                         "correction_version": int(obstacle["version"])}
 
+            def live_odom_pose(rear_now):
+                odom_ = slam["odom_rear"] if slam is not None else rear_now
+                return {"x_m": float(odom_[0]), "y_m": float(odom_[1]), "yaw_rad": float(odom_[2])}
+
             def live_scan():
                 if slam_log is None or not slam_log["scan_ranges_m"]:
                     return None
@@ -9052,10 +9056,20 @@ def drive(S, isaac) -> None:
                 pose_ = {"x_m": float(rear_[0]) + c_ * ahead_ - s_ * float(laser_mount.xyz_m[1]),
                          "y_m": float(rear_[1]) + s_ * ahead_ + c_ * float(laser_mount.xyz_m[1]),
                          "yaw_rad": float(rear_[2]) + float(laser_mount.yaw_rad)}
+                # the autonomous survey's explorer (plan 2026-10-27 A-v6 6.2) tells scans apart by their number and
+                # maps in odometry: the odometry rear axle now moved to the scan origin -- the explorer reads only
+                # scans taken standing, when it is the pose at the scan (display fields otherwise, as before)
+                odom_ = slam["odom_rear"] if slam is not None else rear_
+                oc_, os_ = math.cos(float(odom_[2])), math.sin(float(odom_[2]))
+                odom_pose_ = {"x_m": float(odom_[0]) + oc_ * ahead_ - os_ * float(laser_mount.xyz_m[1]),
+                              "y_m": float(odom_[1]) + os_ * ahead_ + oc_ * float(laser_mount.xyz_m[1]),
+                              "yaw_rad": float(odom_[2]) + float(laser_mount.yaw_rad)}
                 return {"ranges": slam_log["scan_ranges_m"][-1].tolist(), "angle_min_rad": scan_pattern.angle_min_rad,
                         "angle_increment_rad": scan_pattern.angle_increment_rad,
                         "range_max_m": scan_pattern.range_max_m, "pose": pose_, "frame": "map",
-                        "age_s": float(world.current_time - initial_time) - float(slam_log["scan_stamps_s"][-1])}
+                        "age_s": float(world.current_time - initial_time) - float(slam_log["scan_stamps_s"][-1]),
+                        "scan_id": len(slam_log["scan_stamps_s"]), "stamp_s": float(slam_log["scan_stamps_s"][-1]),
+                        "odom_pose": odom_pose_}
 
             freeze_ = None
             if args.live_test_camera_freeze:
@@ -11762,7 +11776,9 @@ def drive(S, isaac) -> None:
                         t, out_, live_safety_,
                         pose={"frame": "map", "x_m": float(rear[0]), "y_m": float(rear[1]), "yaw_rad": float(rear[2]),
                               "correction_version": None if obstacle is None else int(obstacle["version"]),
-                              "source": "slam" if slam is not None else "odom"},
+                              "source": "slam" if slam is not None else "odom",
+                              # the same tick's odometry rear axle (the explorer's frame, plan A-v6 6.2)
+                              "odom": live_odom_pose(rear)},
                         freshness=None,
                         applied={"speed_mps": float(drive.speed_mps), "curvature_inv_m": float(drive.curvature_inv_m),
                                  "steering_rad": [float(v) for v in steering_command]},

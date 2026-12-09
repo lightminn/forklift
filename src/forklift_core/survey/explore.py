@@ -77,6 +77,10 @@ class ExploreConfig:
     home_tol_m: float = 0.3
     home_tol_rad: float = 0.17
     view_range_m: float = 6.0
+    # the scan origin ahead of the rear axle along the heading: a candidate's gain is what the LiDAR would see from
+    # there (the sim's mount 0.34 - 0.12 m, the real one's provisional 0.22 m; PR-2a: a standoff scored at the rear
+    # axle, the LiDAR 0.22 m behind a wall's face line, saw nothing new twice and parked its cluster)
+    lidar_ahead_m: float = 0.22
     view_rays: int = 180
     min_gain_cells: int = 20
     max_plans: int = 12
@@ -85,6 +89,9 @@ class ExploreConfig:
     min_used_beams: int = 20
     min_sectors: int = 9  # of twelve 30-degree sectors holding a usable beam
     plan_deadline_s: float = 2.0
+    # the way home is one plan the survey cannot do without (the truck holds still while it runs): a longer deadline
+    # than a candidate's (PR-2a CPU check: a return across the room took 3.9 s of planning and timed out at 2.0 s)
+    return_deadline_s: float = 10.0
     fail_limit: int = 2
     revive_free_cells: int = 200
     time_budget_s: float = 900.0
@@ -380,15 +387,14 @@ class Explorer:
                 phi = 2 * math.pi * k / cfg.bearings
                 for d in cfg.standoff_m:
                     gx, gy = c[0] - d * math.cos(phi), c[1] - d * math.sin(phi)
-                    gain = None
-                    # the LiDAR sees all round: the heading is chosen for the turning radius alone (6.4)
+                    # the LiDAR sees all round, from its own origin ahead of the rear axle (6.4)
                     for yaw in (rear[2], rear[2] + math.pi, phi):
                         if not checker.free((gx, gy, yaw), self.planner.clearance_m):
                             continue
-                        if gain is None:
-                            gain = self._gain(states, gx, gy)
+                        gain = self._gain(states, gx + cfg.lidar_ahead_m * math.cos(yaw),
+                                          gy + cfg.lidar_ahead_m * math.sin(yaw))
                         if gain < cfg.min_gain_cells:
-                            break
+                            continue
                         turn = abs(math.remainder(yaw - rear[2], 2 * math.pi)) / math.pi
                         cost = math.hypot(gx - rear[0], gy - rear[1]) + 1.0 + cfg.turn_cost_m * turn
                         cands.append((gain / cost, key, (gx, gy, yaw), gain))
@@ -468,12 +474,12 @@ class Explorer:
             return Decision("done", end=self.end)
         self.return_tries += 1
         for goal in ((h[0], h[1], h[2]),):
-            plan = self._plan(rear, goal, grid)
+            plan = self._plan(rear, goal, grid, self.cfg.return_deadline_s)
             if plan.success:
                 self.pending = {"kind": "return"}
                 self._event("return", length_m=float(plan.length_m), try_=self.return_tries)
                 return Decision("return", plan=plan)
-        self._event("return_plan_failed", try_=self.return_tries)
+        self._event("return_plan_failed", try_=self.return_tries, status=plan.status)
         return Decision("wait", note={"return_try": self.return_tries})
 
     def report(self, outcome: str) -> None:
@@ -482,6 +488,11 @@ class Explorer:
         if p is None or p["kind"] != "goto":
             return
         free_now = self.free_cells()
+        if outcome == "interrupted":
+            # the drive stopped short (a tracker failure or replan request away from the goal): not this cluster's
+            # failure -- the next decision plans again from where the truck stands (the budgets still bound it)
+            self._event("interrupted", cluster=list(p["cluster"]))
+            return
         if outcome != "arrived":
             self._fail(p["cluster"], f"drive:{outcome}", free_now)
             return
@@ -490,11 +501,21 @@ class Explorer:
             self._fail(p["cluster"], f"little_gain:{uncovered}", free_now)
 
     # -- helpers --------------------------------------------------------------------------------------------------
-    def _plan(self, rear: tuple, goal: tuple, grid: OccupancyGrid) -> PlanResult:
+    def search_bounds(self, rear: tuple) -> Bounds:
+        """The planning bounds grown to hold the truck where it stands, never past the zone: a leg that ended a little
+        outside the inset (tracking error) must not leave every plan an invalid start -- nor a start whose first steps
+        all fail, the planner sweeping each step with the clearance plus half a step (one step's length of room)."""
+        out = _outline(rear, self.footprint, self.planner.clearance_m + self.planner.primitive_length_m)
+        b, z = self.bounds, self.map.zone
+        return Bounds(max(z[0], min(b.x_min_m, float(out[:, 0].min()))), min(z[1], max(b.x_max_m, float(out[:, 0].max()))),
+                      max(z[2], min(b.y_min_m, float(out[:, 1].min()))), min(z[3], max(b.y_max_m, float(out[:, 1].max()))))
+
+    def _plan(self, rear: tuple, goal: tuple, grid: OccupancyGrid, deadline_s: float | None = None) -> PlanResult:
         import time
 
-        return plan_hybrid_astar(Pose2D(*rear), Pose2D(*goal), (), self.footprint, self.bounds, self.planner,
-                                 occupancy=grid, deadline=time.monotonic() + self.cfg.plan_deadline_s)
+        limit = self.cfg.plan_deadline_s if deadline_s is None else deadline_s
+        return plan_hybrid_astar(Pose2D(*rear), Pose2D(*goal), (), self.footprint, self.search_bounds(rear),
+                                 self.planner, occupancy=grid, deadline=time.monotonic() + limit)
 
     def _goal_key(self, goal: tuple) -> tuple:
         return (round(goal[0], 2), round(goal[1], 2), round(math.remainder(goal[2], 2 * math.pi), 2))

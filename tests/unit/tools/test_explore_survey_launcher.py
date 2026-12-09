@@ -1,0 +1,102 @@
+"""Plan 2026-10-27 A-v6 PR-2a: the survey launcher's EXPLORE=on runs the console probe's explore scenario with the zone
+and budgets it records in env.sh; EXPLORE with a TOUR, or a value other than off / on, is refused before anything runs.
+Also the explore scenes (tools/explore_scenes.py): sessions the runner loads, the room in the south hall, the zone
+0.5 m inside its walls, no pallet in the room."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+SURVEY = ROOT / "deploy/console/slam_survey.sbatch"
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "sim/isaac"))
+
+import explore_scenes  # noqa: E402
+
+
+@pytest.fixture
+def short_tmp():
+    """A short root under /tmp (the launcher refuses an OUT whose SLAM socket path passes 107 bytes)."""
+    root = Path(tempfile.mkdtemp(dir="/tmp", prefix="ex"))
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def _env(tmp):
+    bin_ = tmp / "bin"
+    bin_.mkdir(exist_ok=True)
+    docker = bin_ / "docker"
+    docker.write_text("#!/bin/bash\nexit 0\n")
+    docker.chmod(0o755)
+    fake = tmp / "fakepy"
+    # every call's arguments, one call per block (the supervisor, probe and bundle tools only answer)
+    fake.write_text(f"#!/bin/bash\nif [ \"$1\" = -c ]; then exec {sys.executable} \"$@\"; fi\n"
+                    f"{{ printf '%s\\n' \"$@\"; echo ---; }} >> {tmp / 'calls'}\n")
+    fake.chmod(0o755)
+    return {"PATH": f"{bin_}:{os.environ['PATH']}", "BASE_SCENE": "scene.usda",
+            "FORKLIFT_URDF": str(ROOT / "sim/models/dls08_measured/forklift.urdf"), "VENV_PY": str(fake),
+            "PYTHONPATH": str(ROOT / "src")}
+
+
+def _calls(tmp):
+    return [block.strip().splitlines() for block in (tmp / "calls").read_text().split("---\n") if block.strip()]
+
+
+def test_explore_on_runs_the_explore_scenario_with_its_zone_and_budgets(short_tmp):
+    out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT,
+                         env={**_env(short_tmp), "EXPLORE": "on", "EXPLORE_ZONE": "-1.0 6.0 -2.0 2.0",
+                              "EXPLORE_PATH_M": "80"}, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    probe = next(c for c in _calls(short_tmp) if any(a.endswith("live_console_probe.py") for a in c))
+    i = probe.index("--scenario")
+    assert probe[i:i + 11] == ["--scenario", "explore", "--explore-zone", "-1.0", "6.0", "-2.0", "2.0",
+                               "--explore-time-s", "2400", "--explore-path-m", "80"]
+    assert "--end-session" in probe
+    env = (short_tmp / "out/env.sh").read_text().splitlines()
+    assert "EXPLORE=on" in env and "EXPLORE_PATH_M=80" in env
+
+
+def test_without_explore_the_survey_probe_is_unchanged(short_tmp):
+    out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT, env=_env(short_tmp),
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    probe = next(c for c in _calls(short_tmp) if any(a.endswith("live_console_probe.py") for a in c))
+    assert probe[probe.index("--scenario") + 1] == "cycle"
+
+
+@pytest.mark.parametrize("env", [{"EXPLORE": "on", "TOUR": "tour.npz"}, {"EXPLORE": "yes"}])
+def test_explore_with_a_tour_or_an_unknown_value_is_refused(short_tmp, env):
+    out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT, env={**_env(short_tmp), **env},
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 2 and "EXPLORE" in out.stdout + out.stderr
+    assert not (short_tmp / "calls").exists() or not any(
+        any(a.endswith("live_console_probe.py") for a in c) for c in _calls(short_tmp))
+
+
+@pytest.mark.parametrize("name", sorted(explore_scenes.BLOCKS_SITE))
+def test_explore_scenes_load_and_keep_the_room_clear(tmp_path, name):
+    from scene_file import load_session, session_as_scene
+
+    explore_scenes.main(["--output", str(tmp_path)])
+    session = load_session(tmp_path / f"{name}.json")
+    scene = session_as_scene(session)
+    b = session.bounds
+    assert -25.6 <= b.x_min_m and b.x_max_m <= 4.7 and -22.9 <= b.y_min_m and b.y_max_m <= 8.3  # the south hall
+    assert session.static_props == ()  # no prior map: the explorer maps from its scans
+    sx, sy = session.start_rear.x_m, session.start_rear.y_m
+    rx0, rx1, ry0, ry1 = explore_scenes.ROOM_SITE
+    zx0, zx1, zy0, zy1 = explore_scenes.ZONE_SITE
+    assert (zx0 - rx0, rx1 - zx1, zy0 - ry0, ry1 - zy1) == pytest.approx((0.5, 0.5, 0.5, 0.5))
+    for v in scene.visuals:  # every wall and block stands within the hall box and above the LiDAR plane
+        r = v.rectangle
+        assert v.kind == "wall" and v.height_m > 1.05
+        assert b.x_min_m <= r.x_m - r.length_m / 2 and r.x_m + r.length_m / 2 <= b.x_max_m
+    for p in session.pallets:  # the session's pallet stands outside the room (behind a wall)
+        x, y = p.truth.x_m - sx, p.truth.y_m - sy
+        assert not (rx0 <= x <= rx1 and ry0 <= y <= ry1)
