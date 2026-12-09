@@ -99,7 +99,9 @@ tour failed at its first cusp with it).
   the steering-table measurement S4 stays the fix). The modelled wheel side is `w = clip(w,
   m - half_up, m + half_down)` from the measured motor side `m` (the mean of the two joints; one offset for both).
 - Command: for the steering target `d` (the Ackermann target, mean of the two) the side becomes up when `d > w`,
-  down when `d < w` (unchanged inside 1e-4 rad), and the motor target is `d + half_up` or `d - half_down` per joint;
+  down when `d < w` (unchanged inside 0.005 rad: with a value above the true play the wheel model is off, and a
+  narrower band flipped the side every few ticks as the value came down, each flip clearing the window -- Codex fix
+  round 6 P1), and the motor target is `d + half_up` or `d - half_down` per joint;
   the slew and the creep act on that target. A target cut at the steering limit is marked and not learned from.
 - Learning input, source-agnostic: per step the signed travel `ds` (the rear encoders') and the heading change `dyaw`
   over the same interval from a source that sees the wheels, never the measured steering. Simulation: the odometry
@@ -110,7 +112,10 @@ tour failed at its first cusp with it).
   0.5 /m * (gap - half) * |ds|` (the play drifts over weeks; a wheel spin reads the wheel at 0 and the motor's whole
   lead as play, feeding back through the lead -- Codex fix rounds 4-5 P1: at 10 /m a 0.75 m spin on 0.03 1/m ran it
   to the cap, also inside a side's first metre when only that metre was fast; at 0.5 /m it moves at most about
-  0.007 rad wherever it falls). Only near straight (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
+  0.007 rad wherever it falls). Only near straight -- the window's asked angle `|d_avg| <= 0.05 rad`, the read wheel
+  within 0.05 rad plus the bound (from the provisional start a play-free wheel is overdriven by up to the bound and
+  must still be read, or the value never comes down under a constant TELEOP request -- Codex fix round 6 P1;
+  converged, the wheel is near the asked angle and the scale-error bound below is as before) (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
   curvature, a small angle near straight (Codex fix round 3 P1: no play, 1.3 x travel on a 0.28 1/m curve taught
   0.030 rad; gated, nothing, and about 0.014 rad at most near straight). Nothing learns in the first 0.2 m after a
   standstill or a direction change (inside the settle too, Codex fix round 4 P2), the window cleared there. A tick
@@ -122,7 +127,9 @@ tour failed at its first cusp with it).
   / lower / withdraw, not while a scene escape or a scene replan (its standing presteer settles on the nominal angle)
   runs, not on a TELEOP straight reverse (it checks the measured steering against 0) -- Codex rounds 2 and 5. A hold
   keeps the steering command as it is. The TELEOP creep reads its steering error against the target the inverse sends
-  (a preview). Refused with `--record-boundary` (the replay does not run the physics step the learner is fed in).
+  (a preview; like the nominal target it uses the drive's curvature from the tick before -- a one-tick lag the nominal
+  path already has, not closed here). Refused with `--record-boundary`, as are the plant defects of 1 and 3.3 (the
+  replay does not run the physics step their state and the learner move in).
   Runner: `--steer-play-learn on` (needs `--odometry-heading gyro`) feeds the odometry pose step before each tick and
   records the learned play (meta `steer_play`); the real truck's `FEATURES_OFF` keeps it off.
 - Permit: the play already puts the wheel side anywhere within the half-play of the motor side, which the permit (it
@@ -134,7 +141,7 @@ tour failed at its first cusp with it).
   0.0118 deg/s/rtHz is about 0.0016 rad/s per 120 Hz tick): with noise 0.005 rad/s and bias 0.001 rad/s, seeds 0-1,
   B 0 / 0.08 / 0.117 / 0.13 all arrive at 330 m, learned (up, down) about (0.001, 0.002) / (0.039, 0.039) / (0.055,
   0.056) / (0.053, 0.055) against true 0 / 0.04 / 0.0585 / 0.065 (capped 0.0585); at a 12x noise (0.02, bias 0.002),
-  seeds 0-2, all four arrive too. From 0 with a fast start (10 /m) the 12x noise failed B 0.13 on two seeds; a median
+  seeds 0-2, all four arrive too (rerun after the round-6 gate and band: the same, learned values within 0.006). From 0 with a fast start (10 /m) the 12x noise failed B 0.13 on two seeds; a median
   of window readings failed B 0.117 at the first cusp (the second side learned too late). Open loop the provisional
   start overdrives a play-free wheel past the near-straight gate; in the tour the follower steers it back and the
   value comes down. Without the inverse B 0.08 fails at 24.5 m, 0.117 and above at

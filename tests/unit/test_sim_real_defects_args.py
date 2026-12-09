@@ -82,3 +82,12 @@ def test_the_teleop_tick_leaves_a_straight_reverse_alone_and_creeps_on_the_corre
     source = Path(run_transport.__file__).read_text()
     assert 'out_.policy.drive_mode != "reverse_straight"' in source  # Codex fix round 5 P1
     assert "core.steer_play_preview(" in source  # the creep's steering error (round 5 P2)
+
+
+@pytest.mark.parametrize("extra", [("--steer-backlash-rad", "0.117"), ("--wheel-spin-seed", "3"),
+                                   ("--wheel-slip-seed", "3"), ("--wheel-radius-error", "0.01")])
+def test_the_plant_defects_are_refused_with_a_boundary_record(extra, capsys):
+    """Codex fix round 6 P2: the defects' state moves in the physics step the replay does not run."""
+    with pytest.raises(SystemExit):
+        _args("--encoder-model", "team_spec_quantized", "--record-boundary", *extra)
+    assert "not replayable with --record-boundary" in capsys.readouterr().err

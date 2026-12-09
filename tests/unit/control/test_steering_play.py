@@ -195,3 +195,13 @@ def test_a_reversal_inside_the_settle_restarts_it():
     run(p, t, [0.04] * 38)  # 0.19 m, inside the settle: nothing in the window
     run(p, t, [-0.04] * 55, direction=-1.0)  # 0.275 m back: under settle + window
     assert p.half_up == p.half_down == CAP
+
+
+def test_from_the_provisional_start_a_play_free_truck_comes_down_under_a_constant_request():
+    """Codex fix round 6 P1: no play, a constant 0.03 1/m (TELEOP, no follower to steer the wheel back) -- the
+    start's overdrive must not keep it out of learning."""
+    p, t = SteeringPlayLearner(L, CAP), Truck(0.0)
+    d = math.atan(L * 0.03)
+    run(p, t, [d] * 1000)  # 5 m
+    assert p.record()["learned_m_up"] > 4.0
+    assert p.half_up < 0.01 and abs(t.curvature() - 0.03) < 0.01

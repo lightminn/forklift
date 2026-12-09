@@ -2079,6 +2079,13 @@ def arguments() -> argparse.Namespace:
                           ("--wheel-spin-seed", args.wheel_spin_seed)):
         if value_ is not None and args.encoder_model == "reported":
             parser.error(f"{name_} changes what the encoders count; it needs a team-spec --encoder-model")
+    defects_ = [n_ for n_, v_ in (("--steer-backlash-rad", args.steer_backlash_rad),
+                                  ("--wheel-slip-seed", args.wheel_slip_seed),
+                                  ("--wheel-radius-error", args.wheel_radius_error),
+                                  ("--wheel-spin-seed", args.wheel_spin_seed)) if v_ is not None]
+    if defects_ and args.record_boundary:
+        parser.error(f"{', '.join(defects_)} not replayable with --record-boundary: the defects' state moves in the "
+                     "physics step the replay does not run (Codex fix round 6 P2)")
     if args.steer_play_learn == "on" and args.record_boundary:
         parser.error("--steer-play-learn on is not replayable: the replay does not run the physics step the learner "
                      "is fed in (Codex fix round 5 P2)")

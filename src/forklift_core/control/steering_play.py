@@ -29,7 +29,7 @@ STILL_M = 1e-4  # a step under this: the truck stands
 
 class SteeringPlayLearner:
     def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 0.5, window_m: float = 0.1,
-                 settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = 1e-4,
+                 settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = 0.005,
                  start_half_rad: float | None = None) -> None:
         start = max_half_rad if start_half_rad is None else start_half_rad
         if not (math.isfinite(start) and 0.0 <= start <= max_half_rad):
@@ -57,6 +57,7 @@ class SteeringPlayLearner:
         m = float(np.mean(np.asarray(motor_measured_rad, dtype=float)))
         self._wheel, self.side, out, self._saturated = self._command(steering_target_rad, m, limit_rad)
         self._motor = m
+        self._target = float(np.mean(np.asarray(steering_target_rad, dtype=float)))
         return out
 
     def preview(self, steering_target_rad, motor_measured_rad, limit_rad: float | None = None) -> np.ndarray:
@@ -114,13 +115,15 @@ class SteeringPlayLearner:
             self._clear_window()  # only samples pushed from one side, inside the limit
             if self._saturated or self.side == 0:
                 return
-        self._steps.append((ds, dyaw, self._motor, self.side))
+        self._steps.append((ds, dyaw, self._motor, self.side, self._target))
         self._arc += abs(ds)
         self._ds += ds
         self._dyaw += dyaw
         self._m_arc += self._motor * abs(ds)
+        self._t_arc += self._target * abs(ds)
         while self._steps and self._arc - abs(self._steps[0][0]) >= self.window_m:
-            s, y, m, _ = self._steps.popleft()
+            s, y, m, _, d = self._steps.popleft()
+            self._t_arc -= d * abs(s)
             self._arc -= abs(s)
             self._ds -= s
             self._dyaw -= y
@@ -129,8 +132,11 @@ class SteeringPlayLearner:
             return
         wheel = math.atan(self.wheelbase_m * self._dyaw / self._ds)
         motor = self._m_arc / self._arc
-        if abs(wheel) > self.near_straight_rad:
-            return  # off straight: a distance scale error grows with the angle
+        if abs(self._t_arc / self._arc) > self.near_straight_rad or abs(wheel) > self.near_straight_rad + self.max_half_rad:
+            # off straight: a distance scale error grows with the angle. Gated on the asked angle, the wheel allowed the
+            # bound's overdrive on top -- from the provisional start a play-free wheel sits there until the value comes
+            # down (Codex fix round 6 P1); converged, the wheel is near the asked angle and the bound is as before
+            return
         # the whole window pushed from one side: the wheel trails the motor by that side's play (none: the motor at or
         # behind the wheel, read as no play -- what brings a value learned too high back down)
         gap = min(max(0.0, (motor - wheel) * self.side), self.max_half_rad)
@@ -143,7 +149,7 @@ class SteeringPlayLearner:
 
     def _clear_window(self) -> None:
         self._steps = deque()
-        self._arc = self._ds = self._dyaw = self._m_arc = 0.0
+        self._arc = self._ds = self._dyaw = self._m_arc = self._t_arc = 0.0
 
     def _restart(self) -> None:
         self._clear_window()
