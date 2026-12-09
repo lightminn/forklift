@@ -1248,15 +1248,13 @@ def test_a_late_zero_does_not_shorten_the_boards_reversal_wait():
     for _ in range(80):
         r.cycle(teleop=back, transmit=False)
         watch()
-        if r.recs[-1]["applied"]["speed_mps"] == 0.0 and held < 3:
-            # the zero (and the next cycles' frames) wait 60 ms in the host -- within the board's validity of the
-            # last DRIVE it has (100 ms of host time, 88 MCU ms since hostclock v3; it was 80 ms against 100 MCU ms)
-            held += 1
+        if r.recs[-1]["applied"]["speed_mps"] == 0.0 and held < 4:
+            held += 1  # the zero (and the next cycles' frames) wait 80 ms in the host
             continue
         pump()
         # round 32: while the gate holds the reversal the board keeps getting zeros -- its command never expires
         assert r.mcu.mode == Mode.ARMED and not r.recs[-1].get("stop"), (r.mcu.mode, r.recs[-1].get("stop"))
-    assert held == 3
+    assert held == 4
     first = next(t for t, m in r.sent[n:] if isinstance(m, Drive) and m.left_wheel_rad_s < 0)
     z = seen["last"]
     assert z is not None and first - z >= (rt.REVERSE_HOLD_S - 0.010) * 1e9, (first - z) / 1e9
@@ -1298,12 +1296,12 @@ def test_a_reversal_with_an_invalid_speed_waits_on_the_board_though_the_mts_are_
         rec = r.bridge.cycle(r.now)
         r.recs.append(rec)
         invalid += rec.get("speed") is None
-        if rec["applied"]["speed_mps"] == 0.0 and held < 1:
-            held += 1  # the zero waits 30 ms in the host
+        if rec["applied"]["speed_mps"] == 0.0 and held < 2:
+            held += 1  # the zero waits 60 ms in the host
             continue
         while (f := r.host.next_frame(r.now)) is not None:
             _deliver(r, f)
-    assert invalid > 10 and held == 1
+    assert invalid > 10 and held == 2
     assert seen["zero_us"] is not None and seen["rev_us"] is not None, seen
     assert seen["rev_us"] - seen["zero_us"] >= rt.REVERSE_HOLD_S * 1e6, (seen["rev_us"] - seen["zero_us"]) / 1e6
 

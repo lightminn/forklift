@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from forklift_core.hostclock import ELAPSED_SCALE, RATE_RHO_MAX, mono_span_ns
+from forklift_core.hostclock import ELAPSED_SCALE, RATE_RHO_MAX, mcu_span_ms, mono_ceil_ns, mono_floor_ns, mono_span_ns
 from forklift_core.mcu_link.messages import (
     ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, FaultFlag, Mode, kth_counter_delta, wheel_count_delta,
 )
@@ -781,7 +781,13 @@ def load_bridge_params(path: str | Path, vehicle, *, text: str | None = None) ->
 STEP_MIN = 1024  # the session check's step: an earlier session's ACKs only step this far after 20 s of missed frames
 STEP_RETRY_NS = 1_000_000_000  # a session check not passed within this is started again
 MIN_LIFE_NS = 1_000_000  # a command with less life left than the link's 1 ms validity step is not followed
-OUT_LIFE_NS = 100_000_000  # a DRIVE's life from its decision, before the console's own deadlines cut it
+# A DRIVE's life from its decision, before the console's own deadlines cut it: the board holds it 100 MCU ms (D5 10:
+# a 30-80 ms bridge stall keeps the arm), so the host's MONOTONIC life is the longest MONOTONIC length of those 100 MCU
+# ms (hostclock v3: ~112.7 ms) -- ``valid_after_echo_ms`` turns it back into 100 MCU ms. The operator's command
+# deadline and the lease stay host-clock contracts and are converted the safe way (the board never outlives them).
+BOARD_LIFE_MS = 100
+OUT_LIFE_NS = mono_ceil_ns(BOARD_LIFE_MS)
+OUT_LIFE_REAL_S = BOARD_LIFE_MS / 1e3 / (1.0 - RATE_RHO_MAX)  # the most real time the board acts on one DRIVE
 STOPPING_WAIT_NS = 1_000_000_000  # an MCU-originated STOPPING runs out before the DISARM, for at most this
 IDLE, ARMING, READY, DISARMING, HELD = "idle", "arming", "ready", "disarming", "held"
 LOOP_SLOW_GAP_S = 0.040  # D5 3.12 (provisional, lead 2026-11-15): a cycle gap over this counts as slow ...
@@ -795,6 +801,7 @@ ESCAPE_MPS = 0.05  # the escape's command cap (the physical speed is watched per
 ESCAPE_WHEEL_MARGIN_MPS = 0.02  # a wheel over ESCAPE_MPS + this is a STOP
 ESCAPE_DISTANCE_M = 0.20  # the operating budget: per wheel cumulative absolute travel, to the stand
 ESCAPE_TIME_S = 4.0
+ESCAPE_END_ALLOWANCE_NS = 5_000_000  # the end's zero from its decision to the board (queue, write, USB)
 ESCAPE_BRAKE_MIN_MPS2 = 0.3  # b_min: provisional, set by S5's stop measurement (plan's provisional table)
 ESCAPE_REVERSE_COUNTS = 3  # back from a wheel's best progress; re-set only from S6's count jitter (with a mm cap)
 ESCAPE_YAW_RAD_S = 0.02
@@ -811,7 +818,7 @@ def escape_stop_reach_m(travel_m: float, reading: EncoderReading, p: EncoderSpee
     else:
         v = reading.speed.bound_mps
     a = p.wheel_accel_mps2
-    t = (reading.age_s or 0.0) + cycle_s + OUT_LIFE_NS / 1e9
+    t = (reading.age_s or 0.0) + cycle_s + OUT_LIFE_REAL_S
     return travel_m + v * t + 0.5 * a * t * t + (v + a * t) ** 2 / (2.0 * ESCAPE_BRAKE_MIN_MPS2)
 
 
@@ -2452,6 +2459,24 @@ class TeleopBridge:
             if self.phase in (ARMING, READY):
                 self._disarm(now_ns, f"escape_{reason}", rec)
 
+    def _escape_runs_out(self, now_ns: int, deadline_ns: int) -> bool:
+        """Whether a DRIVE cut at the escape's deadline, sent now, could leave the board without a command before the
+        next decision's zero reaches it (Codex host-clock impl r4 P2-1): the board counts the cut validity in MCU ms
+        from the echo's acquisition (``valid_after_echo_ms`` on the newest STATE's receipt), so its earliest run-out on
+        MONOTONIC is that acquisition's lower end plus the MCU length's lower bound. Then the time end comes now: its
+        zero goes out while the last nonzero DRIVE still holds, instead of the board's own STOPPING stopping the
+        session."""
+        if not self.samples:
+            return True
+        smp = self.samples[-1]
+        d = self.delays.delay_s(smp)
+        span = int(deadline_ns) - int(smp.host_ns)
+        if d is None or span <= 0:
+            return True
+        valid = min(int(self.host.cfg.cap_ms), mcu_span_ms(span))
+        runout = int(smp.host_ns) - int(math.ceil(d * 1e9)) + mono_floor_ns(valid)
+        return runout < now_ns + int(self._decision_gap_s() * 1e9) + ESCAPE_END_ALLOWANCE_NS
+
     def _escape_lost(self, now_ns: int, rec: dict) -> bool:
         """Design 4.3: an operator STOP, a lease loss, a disarm, a generation change or a reconnect ends it at once."""
         a, e = self.arbiter, self.escape
@@ -2507,11 +2532,7 @@ class TeleopBridge:
         reach = escape_stop_reach_m(max(e["travel"]), reading, self.params, cycle_s=self._decision_gap_s())
         rec["escape"].update(travel_m=list(e["travel"]), reach_m=reach)
         end = None
-        # one decision gap early: the escape's DRIVEs are cut at its deadline, and the board counts that validity in
-        # MCU ms from the echo's acquisition (hostclock v3), so it runs out a few ms before the host's deadline; the
-        # end's zero has to reach it while the last nonzero one still holds, or the board's own STOPPING stops the
-        # session
-        if now_ns + int(self._decision_gap_s() * 1e9) >= e["deadline_ns"]:
+        if now_ns >= e["deadline_ns"] or self._escape_runs_out(now_ns, e["deadline_ns"]):
             end = "time"
         elif reach >= ESCAPE_DISTANCE_M:
             end = "distance"

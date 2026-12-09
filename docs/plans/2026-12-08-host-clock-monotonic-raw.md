@@ -147,6 +147,19 @@ the console's ages: all stay on MONOTONIC, with no conversion and no cross-proce
   - The `--bench` / HIL model paths, whose MCU clock follows MONOTONIC (`mcu_model.c`), take MONOTONIC as the twin
     (`PairClock(raw=mono_ns)`): the strict path is unchanged and a slewing host does not latch the rate guard.
   - `mono_budget_s` rounds like `delay_s`.
+- **DRIVE lives** (Codex implementation rounds 3-4, ws1 run 1):
+  - The teleop decision life is stated on the board's clock: 100 MCU ms, as before this change. D5 section 10
+    requires that a 30-80 ms bridge stall keeps the arm. The host's life is `mono_ceil_ns(100)` ≈ 112.7 ms, which
+    `valid_after_echo_ms` turns back into 100 MCU ms. The stop-reach envelope takes the board's real-time bound
+    (`OUT_LIFE_REAL_S` = 100 ms / 0.999).
+  - The operator's command deadline and the lease stay host-clock contracts and shrink the safe way.
+  - Autonomy's `DRIVE_LIFE_S` stays 100 ms of host time (88 MCU ms on the board). Its loop runs at 20 ms and has no
+    stall-hold condition.
+  - The escape's time end checks the board's earliest run-out on a DRIVE cut at the deadline (newest STATE's receipt
+    less its delay bound, plus `mono_floor_ns` of the validity it would get). If that run-out comes before the next
+    decision plus 5 ms, the escape ends now. The end's zero then reaches the board while the last nonzero DRIVE still
+    holds, rather than the board's own STOPPING stopping the session. This was already possible before this change:
+    the board counts validity from the echo's acquisition, not the receipt.
 - **Kept as a follow-up, not this PR** (Codex implementation round 1 P1, pre-existing): autonomy and observe have no
   rate guard. An MCU on its HSI fallback (the firmware does not report it) breaks any fixed drift allowance. Before
   this change they assumed 100 ppm unchecked; now they assume 1000 ppm, which is wider but still unchecked. The fix is
