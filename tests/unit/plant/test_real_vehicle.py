@@ -543,6 +543,47 @@ def test_wheel_duty_sign_must_be_plus_or_minus_one_with_provenance(bad):
         real_vehicle_from_mapping(mapping(wheel_duty_sign=bad), CHASSIS)
 
 
+def test_wheel_count_sign_is_per_side_with_its_own_provenance(cfg):
+    """Lead 2026-12-09: the wheel encoders' count sign (the board's wheel_enc sign) lives in vehicle.yaml, one value and
+    provenance per side (L seen on the truck, R not). Absent or (+1, +1) leaves the calibration id as it was; a flipped
+    side enters it (the board's counts change)."""
+    assert cfg.wheel_count_sign == (1, 1)
+    meas = {"source": "seen", "measured": True, "until": "S2"}
+    same = real_vehicle_from_mapping(mapping(wheel_count_sign={"left": {"value": 1, "provenance": meas},
+                                                               "right": {"value": 1, "provenance": PROV}}), CHASSIS)
+    assert same.wheel_count_sign == (1, 1) and same.calibration_id == cfg.calibration_id
+    flipped = real_vehicle_from_mapping(mapping(wheel_count_sign={"left": {"value": -1, "provenance": meas},
+                                                                  "right": {"value": 1, "provenance": PROV}}), CHASSIS)
+    assert flipped.wheel_count_sign == (-1, 1) and flipped.calibration_id != cfg.calibration_id
+    assert flipped.provenance["wheel_count_sign.left"] == meas
+    assert flipped.provenance["wheel_count_sign.right"] == PROV
+    both = real_vehicle_from_mapping(mapping(wheel_duty_sign={"left": 1, "right": -1, "provenance": PROV}), CHASSIS)
+    assert both.calibration_id != real_vehicle_from_mapping(
+        mapping(wheel_duty_sign={"left": 1, "right": -1, "provenance": PROV},
+                wheel_count_sign={"left": {"value": -1, "provenance": meas},
+                                  "right": {"value": 1, "provenance": PROV}}), CHASSIS).calibration_id
+
+
+def test_the_truck_file_flips_only_the_left_count_sign():
+    """Lead 2026-12-09: L counted forward negative (by hand too); R was 0 or noise, so it stays +1, unmeasured."""
+    veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
+    assert veh.wheel_count_sign == (-1, 1)
+    assert veh.provenance["wheel_count_sign.left"]["measured"] is True
+    assert veh.provenance["wheel_count_sign.right"]["measured"] is False
+
+
+@pytest.mark.parametrize("bad", [
+    {"left": {"value": 0, "provenance": PROV}, "right": {"value": 1, "provenance": PROV}},
+    {"left": {"value": True, "provenance": PROV}, "right": {"value": 1, "provenance": PROV}},
+    {"left": {"value": -1}, "right": {"value": 1, "provenance": PROV}},
+    {"left": -1, "right": 1, "provenance": PROV},
+    {"left": {"value": -1, "provenance": PROV}},
+])
+def test_wheel_count_sign_must_be_plus_or_minus_one_per_side_with_provenance(bad):
+    with pytest.raises(ValueError):
+        real_vehicle_from_mapping(mapping(wheel_count_sign=bad), CHASSIS)
+
+
 def test_wheel_feedforward_is_its_own_value_apart_from_the_rate_limit(cfg):
     """kff (lead 2026-12-07): the wheel feed-forward (duty per wheel rad/s) is its own vehicle.yaml value, no longer
     1 / (wheel_rate_limit x 1.25). Absent is that old derived value and leaves the calibration id as it was; the same
@@ -636,3 +677,16 @@ def test_one_wheels_distance_with_the_steering_gives_the_two_wheel_pose(cfg):
 def test_use_wheel_must_be_none_zero_or_one(cfg):
     with pytest.raises(ValueError):
         RealOdometry(cfg, max_gap_s=0.1).update(0, 1, 0, 0, 0.0, use_wheel=2)
+
+
+def test_the_largest_curvature_change_over_a_width_is_at_the_maps_steepest():
+    m = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml").steering
+    qs = np.linspace(m.angle_range[0], m.angle_range[1], 4001)
+    for w in (0.0, 0.05, 0.2, 0.47, 10.0):
+        ww = min(w, m.angle_range[1] - m.angle_range[0])
+        brute = max(m.curvature(min(q + ww, m.angle_range[1])) - m.curvature(q) for q in qs if q + ww <= m.angle_range[1] + 1e-12)
+        assert m.max_curvature_change(w) == pytest.approx(brute, abs=1e-3), w
+    assert m.max_curvature_change(0.1, (0.0, 0.3)) == pytest.approx(m.curvature(0.3) - m.curvature(0.2))
+    assert m.max_curvature_change(0.1, (0.3, 0.3)) == 0.0
+    assert m.curvature_span((0.1, -0.05), 0.02) == pytest.approx((m.curvature(-0.07), m.curvature(0.12)))
+    assert m.curvature_span((math.nan,), 0.02) is None and m.curvature_bound((0.0,), 0.0) == 0.0

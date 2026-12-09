@@ -38,13 +38,19 @@ static drive_config make(void)
     c.overrun_limit = 5;        /* board choice */
     c.adc_invalid_limit = 5;    /* board choice */
     c.wheel[0] =
-        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_L, .window = 5, .sign = 1};
+        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_L, .window = 5, .sign = FW_WHEEL_COUNT_SIGN_L};
     c.wheel[1] =
-        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = 1};
+        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = FW_WHEEL_COUNT_SIGN_R};
     /* Gains: deliberately low starting values (core design 7); S4 실측 대기. */
     c.wheel_pi = (pi_config){
         .kp = 0.02f, .ki = 0.1f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 0.3f};
     c.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* 2026-12-08 truck on the floor: 0.2 barely turned the wheels (user) */
+    /* the end-stall hold (lead 2026-12-09): >= 0.8 duty and under 0.005 rad (~3 KTH counts) the way it pushes for
+       0.3 s -> 0.3 duty; the teleop's steering map reaches past the mechanical ends on purpose */
+    c.steer_stall_ms = 300u;
+    c.steer_stall_duty = 0.8f;
+    c.steer_hold_duty = 0.3f;
+    c.steer_stall_move_rad = 0.005f;
     c.lift_pi = (pi_config){.kp = 2.0f, .out_max = 0.2f};
     /* KTH7801 axes: the CRC bit order is chosen on first hardware (S2). Raw 0 may lie inside a range (the core rejects
        a 0x0000 that is not next to 0, abs_axis.h).

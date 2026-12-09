@@ -30,5 +30,10 @@ void encoder_read_report(uint16_t hw[2], bool ok[2], uint32_t start_us[2]); /* b
 void adc_init(void);
 void adc_start(void);
 bool adc_take(uint32_t raw[4]);
+/* Battery plan 2: PC5 on ADC2 -- started every 10th tick end, taken at a tick head; the held 16-reading mean
+   in 16-bit counts, 0 = none (no complete window yet, or ADC2 off). */
+void adc_bat_start(void);
+bool adc_bat_finish(void);
+uint16_t adc_bat_take(void);
 
 #endif

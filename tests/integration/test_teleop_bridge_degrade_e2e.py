@@ -237,3 +237,58 @@ def test_a_parts_file_changed_while_starting_is_recorded_and_the_drive_goes_on(m
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_degrade_keeps_the_vehicles_speed_limit_and_unknown_only_shown(run):
+    """Lead 2026-12-09 (user: 0.5 m/s, the person's judgement first): an advisory-only DEGRADE scan permit keeps
+    the command cap the vehicle's and places every covered scan; its table is drawn at 0.3 so the display shows the
+    free floor, and whatever it leaves unknown is advisory -- the wheels turn on an empty floor. A judging permit
+    (A') draws it at 0.3 too and caps the commands under it."""
+    from test_teleop_bridge import CastFeed, bscan_t
+
+    feed = CastFeed([])
+    permit = bscan_t.bs.ScanPermit(feed, mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG, vehicle=bscan_t.VEH,
+                                   v_max_mps=bscan_t.VEH.teleop_speed_limit_mps, degrade=True, advisory_only=True)
+    feed.permit = permit
+    assert permit.timing["v_table_mps"] == 0.3 and bscan_t.VEH.teleop_speed_limit_mps == 0.5
+    assert permit.command_cap_mps() == 0.5
+    r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
+    # the vehicle limit itself, the overspeed bound raised (user 2026-12-09, teleop_speed_caps)
+    assert r.b.cap == 0.5 and r.b.overspeed_mps == pytest.approx(rt.overspeed_bound_mps(0.5, r.b.params))
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(60, teleop={"speed_ratio": 1.0})
+    assert r.nonzero(n) and r.b.host.state.mode == Mode.ARMED
+    why = r.b.core.permit_view()["reason"]
+    assert why is None or why.startswith("advisory:"), (why, permit.status())
+    assert permit.snapshot is not None and int((permit.snapshot.state == 1).sum()) > 0  # FREE cells to show
+    judging = bscan_t.bs.ScanPermit(CastFeed([]), mount=bscan_t.MOUNT, config_path=bscan_t.CONFIG,
+                                    vehicle=bscan_t.VEH, v_max_mps=0.5)
+    assert judging.timing["v_table_mps"] == 0.3 and judging.command_cap_mps() < 0.3
+
+
+def test_degrade_drives_the_vehicle_limit_with_the_overspeed_bound_raised_and_judging_teleop_does_not(run):
+    """User 2026-12-09: a real 0.5 m/s in DEGRADE manual teleop. The bridge's command cap is the vehicle limit and
+    the core's overspeed bound is the limit plus the encoder error width; the board's DRIVE carries 0.5 m/s. Without
+    DEGRADE the cap stays under the limit by that width and the bound is the limit itself."""
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    veh = load_real_vehicle(tb.REPO / "config" / "real" / "vehicle.yaml")
+    r = run(floor=tb.no_scan, degrade=True)
+    bound = rt.overspeed_bound_mps(veh.teleop_speed_limit_mps, r.b.params)
+    assert r.b.cap == veh.teleop_speed_limit_mps == 0.5
+    assert r.b.core.limit_mps == pytest.approx(bound) and bound > 0.75
+    # the operator's open-loop duty cap (default 0.30 / kff 0.1 x radius ~ 0.39 m/s) is a limit of its own; raised
+    # on the console it no longer binds and the command cap does
+    assert r.b.core.set_duty_cap(0.8) == 0.8
+    r.to_ready()
+    n = len(r.dev.sent)
+    r.cycles(60, teleop={"speed_ratio": 1.0})
+    assert not stops(r) and r.b.host.state.mode == Mode.ARMED
+    assert max(rec["target_mps"] for rec in r.recs[-20:]) == pytest.approx(0.5)
+    drives = [m for m in r.nonzero(n) if isinstance(m, Drive)]
+    wheel = max(abs(m.left_wheel_rad_s) for m in drives)
+    assert wheel * min(veh.wheel_radius_m) == pytest.approx(0.5, rel=0.02)  # the DRIVE asks 0.5 m/s straight
+    plain = run(floor=tb.no_scan)
+    assert plain.b.cap == pytest.approx(rt.command_cap_mps(0.5, plain.b.params)) and plain.b.cap < 0.3
+    assert plain.b.core.limit_mps == 0.5

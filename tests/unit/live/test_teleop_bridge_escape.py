@@ -277,11 +277,13 @@ def test_the_normal_end_drops_queued_drives_sends_a_zero_and_returns_to_the_gene
 
 
 def test_a_slow_request_ends_on_time():
+    # 0.04 x the 0.5 m/s teleop limit (truck night 2026-12-08; was 0.1 x 0.2): 0.02 m/s, 0.08 m in the 4 s, short
+    # of the 0.20 m budget, so the time ends it
     r = wall_rig()
-    escaping(r, speed_ratio=0.1)
+    escaping(r, speed_ratio=0.04)
     t0 = r.now
     while r.bridge.escape is not None:
-        r.cycle(teleop={"speed_ratio": 0.1})
+        r.cycle(teleop={"speed_ratio": 0.04})
         assert r.now - t0 < 5_000 * MS
     assert r.bridge.escape_log[-1]["reason"] == "time"
     assert r.now - t0 <= rt.ESCAPE_TIME_S * 1e9 + 40 * MS

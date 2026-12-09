@@ -14,6 +14,7 @@
 #define CLEAR_LEN 4u
 #define COMMISSION_LEN 19u
 #define STATE_LEN 109u /* v4: + the lift multi-turn tail */
+#define STATE_BATTERY_LEN 111u /* v4 battery tail (battery plan 1): + battery_adc */
 #define BENCH_SET_LEN 55u   /* contract 8; bench14: drv_cfg appended (52); bench16: current_limit_ma (53) */
 #define BENCH_ARM_LEN 16u
 #define BENCH_HOLD_LEN 52u  /* bench15: current_limit_ma appended (bench12: 50 with slew_e4_per_s; bench7: 48) */
@@ -202,6 +203,9 @@ static void put_payload(wr *w, const link_msg *m)
         put_u16(w, s->state_slot);
         put_u16(w, s->lift_interval_max_us);
         put_u16(w, s->lift_count_age_us);
+        if (s->battery_present) {
+            put_u16(w, s->battery_adc);
+        }
         break;
     }
 #if defined(FW_CORE_BENCH)
@@ -374,6 +378,8 @@ static void get_payload(rd *r, link_msg *m)
         s->state_slot = get_u16(r);
         s->lift_interval_max_us = get_u16(r);
         s->lift_count_age_us = get_u16(r);
+        s->battery_present = false; /* the 109-byte STATE: no battery tail */
+        s->battery_adc = 0;
         break;
     }
 #if defined(FW_CORE_BENCH)
@@ -473,6 +479,9 @@ size_t link_encode(const link_msg *msg, uint8_t *wire, size_t cap)
     if (msg->type == LINK_ARM && msg->u.arm.flags_present) {
         plen = ARM_FLAGS_LEN;
     }
+    if (msg->type == LINK_STATE && msg->u.state.battery_present) {
+        plen = STATE_BATTERY_LEN;
+    }
     uint8_t body[LINK_BODY_MAX];
     wr w = {body};
     put_u8(&w, LINK_VERSION);
@@ -513,7 +522,8 @@ link_status link_decode_body(const uint8_t *body, size_t len, link_msg *out)
         return LINK_BAD_TYPE;
     }
     bool arm_flags = body[1] == LINK_ARM && len == HEADER_LEN + ARM_FLAGS_LEN + CRC_LEN;
-    if (len != HEADER_LEN + plen + CRC_LEN && !arm_flags) {
+    bool state_battery = body[1] == LINK_STATE && len == HEADER_LEN + STATE_BATTERY_LEN + CRC_LEN;
+    if (len != HEADER_LEN + plen + CRC_LEN && !arm_flags && !state_battery) {
         return LINK_BAD_LENGTH;
     }
     rd r = {body + 1}; /* past the version byte */
@@ -523,6 +533,10 @@ link_status link_decode_body(const uint8_t *body, size_t len, link_msg *out)
     if (arm_flags) {
         out->u.arm.teleop_flags = get_u8(&r);
         out->u.arm.flags_present = true;
+    }
+    if (state_battery) {
+        out->u.state.battery_adc = get_u16(&r);
+        out->u.state.battery_present = true;
     }
     return LINK_OK;
 }

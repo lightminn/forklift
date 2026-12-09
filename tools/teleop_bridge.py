@@ -51,6 +51,7 @@ from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live import stop_why  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
+from forklift_core.mcu_link.battery import battery_view, load_battery_scale  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
 from forklift_core.live.link import Channels, Link  # noqa: E402
@@ -313,8 +314,22 @@ class Bridge:
         else:
             self.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
             self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
-        self.cap = rt.command_cap_mps(self.vehicle.teleop_speed_limit_mps, self.params)
+        permit_cap = (float(scan_permit.command_cap_mps())
+                      if scan_permit is not None and hasattr(scan_permit, "command_cap_mps") else None)
+        # the command cap and the overspeed bound the core stops on (rt.teleop_speed_caps): judging teleop keeps the
+        # bound at the vehicle limit and the cap under it; DEGRADE (user 2026-12-09) commands up to the limit and
+        # raises the bound by the encoder error width (~0.86 m/s at 0.5) -- the truck may run up to it before the
+        # stop. A judging scan permit (A', lead 2026-12-09) keeps the commands under its table's speed so its scans
+        # stay placed; an advisory-only one gives the limit back
+        self.cap, self.overspeed_mps = rt.teleop_speed_caps(self.vehicle.teleop_speed_limit_mps, self.params,
+                                                            degrade=bool(degrade), permit_cap_mps=permit_cap)
         self.kin = RealKinematics(self.vehicle)
+        # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
+        try:
+            self.battery_scale = load_battery_scale(BATTERY_YAML)
+        except (OSError, ValueError) as error:  # the loader turns every content fault into ValueError
+            self.battery_scale = None
+            print(f"teleop_bridge: {BATTERY_YAML.name}: {error} -- the battery shows no volts", file=sys.stderr)
         limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
         self.limits = limits
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
@@ -378,7 +393,7 @@ class Bridge:
         self.port = RealPlantPort(self.host, self.kin)
         self.safety = rt.bench_safety()  # no operator statement (2026-12-07)
         self.core = rt.TeleopBridge(link=self.link, host=self.host, port=self.port, kinematics=self.kin,
-                                    params=self.params, limit_mps=self.vehicle.teleop_speed_limit_mps,
+                                    params=self.params, limit_mps=self.overspeed_mps,
                                     floor_permit=floor_permit, safety_provider=lambda now: self.safety,
                                     cycle_s=CYCLE_S, rate_rho=rate_rho,
                                     safety_watch=SafetyWatch(load_watch_config(SAFETY_WATCH_YAML),
@@ -422,6 +437,7 @@ class Bridge:
         """What a profile is checked against: the teleop limits this bridge drives under (design 2.1)."""
         lim, v = self.limits, self.vehicle
         return dprof.ProfileLimits(cap_mps=min(lim.direct_forward_mps, lim.direct_reverse_mps),
+                                   ratio_caps_mps=(lim.direct_forward_mps, lim.direct_reverse_mps),
                                    kappa_max=lim.curvature_inv_m, kappa_rate=lim.curvature_rate_inv_m_s,
                                    q_rate=self.kin.steering_rate_rad_s, accel_mps2=lim.accel_mps2,
                                    q_of_kappa=v.steering.angle, kappa_of_q=lambda q: self.kin.held_curvature((q,)))
@@ -678,6 +694,8 @@ class Bridge:
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site
+            # battery plan 3: the board's averaged PC5 reading, in volts by the unmeasured scale (display only)
+            msg["battery"] = battery_view(None if st is None else st.battery_adc, getattr(self, "battery_scale", None))
             if self.live_slam is not None:
                 msg["slam_pose"] = dict(self.live_slam.status)  # replaced whole by its thread: one read
             elif self.slam_pose is not None:
@@ -1178,6 +1196,7 @@ BRIDGE_PARAMS_YAML = REPO / "config" / "real" / "teleop_bridge.yaml"
 SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
 LIDAR_YAML = REPO / "config" / "real" / "lidar.yaml"
 TELEOP_PARTS_YAML = REPO / "config" / "real" / "teleop_parts.yaml"
+BATTERY_YAML = REPO / "config" / "real" / "battery.yaml"
 LIDAR_NOTES = {"not_given": "스캔 소켓 없음", "mount_unmeasured": "장착 미측정", "socket_bind_failed": "소켓 바인딩 실패"}
 
 
@@ -1191,6 +1210,19 @@ def _file_identity_path(path) -> dict:
 def _file_identity(path: Path) -> dict:
     data = Path(path).read_bytes()
     return {**_file_identity_path(path), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _battery_head() -> dict:
+    """The record header's battery scale (battery plan 3): the file by hash and the values the screen converted with, or
+    why there were none. Rows keep the raw reading only."""
+    try:
+        head = _file_identity(BATTERY_YAML)
+    except OSError as error:
+        return {**_file_identity_path(BATTERY_YAML), "scale": None, "error": str(error)}
+    try:
+        return {**head, "scale": dataclasses.asdict(load_battery_scale(BATTERY_YAML))}
+    except ValueError as error:
+        return {**head, "scale": None, "error": str(error)}
 
 
 def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
@@ -1764,6 +1796,7 @@ def _main(argv, stop_asked: dict) -> int:
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
+                        "battery": _battery_head(),
                         "teleop": teleop_head, "kernels": kernel_head,
                         # what the start took for granted: nothing stated by the operator (2026-12-07)
                         "start": {"operator_statement": None, "assumed": list(rt.START_GUIDANCE),
@@ -1832,7 +1865,9 @@ def _main(argv, stop_asked: dict) -> int:
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
                 vehicle=scan_vehicle, v_max_mps=scan_vehicle.teleop_speed_limit_mps,
-                allow_synthetic=synthetic is not None, degrade=degrade)
+                accel_mps2=float(loaded.params.axle_accel_mps2),
+                allow_synthetic=synthetic is not None, degrade=degrade,
+                advisory_only=bool(degrade) and not args.obstacle_stop)
         link = (ReconnectingLink(args.device, baud=args.baud, clock=time.monotonic_ns, exclusive=True)
                 if synthetic is None
                 else ReconnectingLink(args.device, baud=args.baud, opener=bench_opener(open_raw, synthetic["bench"]),
@@ -1962,6 +1997,7 @@ def _main(argv, stop_asked: dict) -> int:
             bridge.slam_inputs = live_slam.inputs
             live_slam.start()
         print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4),
+                          "overspeed_mps": round(bridge.overspeed_mps, 4),
                           "floor_permit": ("synthetic_permit (rehearsal, model MCU only)" if args.synthetic_permit
                                            else "scan (7b, provisional: the memo's operating conditions)"
                                            if scan_permit is not None else "no_scan (bring-up 7 adds the scan)"),

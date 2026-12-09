@@ -392,9 +392,9 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.overrun_limit = 50; /* a loaded host must not fault the model on scheduling jitter */
     c.adc_invalid_limit = 5;
     c.wheel[0] =
-        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_L, .window = 5, .sign = 1};
+        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_L, .window = 5, .sign = FW_WHEEL_COUNT_SIGN_L};
     c.wheel[1] =
-        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = 1};
+        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = FW_WHEEL_COUNT_SIGN_R};
     c.wheel_pi = (pi_config){
         .kp = 0.05f, .ki = 0.5f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 1.0f};
     c.steer_pi = (pi_config){.kp = 4.0f, .out_max = 0.8f};
