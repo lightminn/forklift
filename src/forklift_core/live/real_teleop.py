@@ -543,6 +543,32 @@ def command_cap_mps(limit_mps: float, p: EncoderSpeedParams) -> float:
     return cap
 
 
+def overspeed_bound_mps(cap_mps: float, p: EncoderSpeedParams) -> float:
+    """The overspeed bound a command cap needs -- ``command_cap_mps`` turned round: the encoder bound a command at
+    ``cap_mps`` may read at the largest curvature, the oldest reading and the longest interval. DEGRADE manual teleop
+    (user 2026-12-09: a real 0.5 m/s) commands up to the vehicle limit and stops on a bound above this, so the truck
+    may run up to this bound before the overspeed stop."""
+    dk_b2 = p.worst_curvature_change() * p.track_m / 2.0
+    t = p.dt_max_s / 2.0 + p.max_age_s
+    return float(cap_mps) * (p.turn_factor + dk_b2) + p.worst_error() + p.axle_accel_mps2 * t * dk_b2
+
+
+def teleop_speed_caps(limit_mps: float, p: EncoderSpeedParams, *, degrade: bool,
+                      permit_cap_mps: float | None = None) -> tuple[float, float]:
+    """(command cap, overspeed bound) for a teleop session. Judging teleop: the bound is the vehicle limit and the
+    command cap sits under it by the encoder error width (``command_cap_mps``). DEGRADE manual teleop (user
+    2026-12-09: a real 0.5 m/s, the person's judgement first): the cap is the limit itself and the bound is what that
+    cap needs (``overspeed_bound_mps``), never below the limit -- the truck may run up to the bound before the
+    overspeed stop. A scan permit's cap (``permit_cap_mps``; an advisory-only permit gives the limit back) lowers the
+    command cap in both, and in DEGRADE the bound follows the lower cap."""
+    limit = float(limit_mps)
+    cap = limit if degrade else command_cap_mps(limit, p)
+    if permit_cap_mps is not None:
+        cap = min(cap, float(permit_cap_mps))
+    bound = max(limit, overspeed_bound_mps(cap, p)) if degrade else limit
+    return cap, bound
+
+
 def real_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
     """Every teleop speed limit cut to ``cap_mps`` (never raised)."""
     names = ("video_forward_mps", "video_reverse_mps", "direct_forward_mps", "direct_reverse_mps", "loaded_mps",
@@ -1423,7 +1449,7 @@ class TeleopBridge:
                    target_kappa=out.curvature_inv_m, policy=out.policy.reason,
                    speed=None if not reading.speed.valid else
                    {"signed": reading.speed.signed_mps, "bound": reading.speed.bound_mps,
-                    "dirs": list(reading.speed.directions)},
+                    "dirs": list(reading.speed.directions), "overspeed_at": self.limit_mps},
                    speed_invalid=reading.reason)
         if self.degrade:
             rec["speed_estimate"] = reading.estimate
