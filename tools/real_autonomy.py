@@ -37,6 +37,7 @@ REPO = Path(__file__).resolve().parents[1]
 for _blas in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS"):
     os.environ[_blas] = "1"
 
+from forklift_core.hostclock import PairClock, mono_ns  # noqa: E402
 from forklift_core.live.real_run import map_occupancy, mission_geometry  # noqa: E402,F401 -- re-exported (tests)
 from forklift_core.live.real_loop import mission_counts  # noqa: E402 -- the end record's F1/validation counts
 
@@ -1404,7 +1405,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         print(line, file=sys.stderr, flush=True)
     # ④ the host and the transport: the first STATE of a verified HIL board
     host = real_host(rr.RUN_HOST_CFG, client=Client.HIL)
-    transport = rlt.LoopTtyTransport(held.pty.slave)
+    # the HIL model's MCU clock follows MONOTONIC (mcu_model.c): its twin is MONOTONIC too (Codex impl r1 P2)
+    transport = rlt.LoopTtyTransport(held.pty.slave, clock=PairClock(raw=mono_ns))
     transport.on_event = record.put
     if getattr(args, "recovery_state", None):
         # transport plan PR-a 6: the opt-in recovery claim on the pty, in this run's own state directory

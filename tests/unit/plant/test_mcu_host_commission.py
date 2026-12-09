@@ -107,7 +107,7 @@ def test_commission_carries_the_echo_and_a_validity_never_past_the_expiry():
     assert r.host.commission(2, -1500, rx + 120 * MS, r.now) is None
     (c,) = r.sent()
     assert (c.axis, c.duty_e4, c.echo_mcu_time_us, c.arm_gen) == (2, -1500, echo, 1)
-    assert c.valid_after_echo_ms == 120  # from the echoed STATE's receipt to the expiry
+    assert c.valid_after_echo_ms == 106  # from the echoed STATE's receipt to the expiry, as MCU ms (hostclock v3)
     assert r.host.commission(0, 1000, rx + 900 * MS, r.now) is None
     (c,) = r.sent()
     assert c.valid_after_echo_ms == CFG.cap_ms

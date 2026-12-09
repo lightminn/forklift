@@ -448,7 +448,7 @@ def test_the_end_formula_speed_is_the_max_over_wheels_of_abs_v_plus_e(v, e):
     p = rt.load_bridge_params(VEH and __import__("pathlib").Path(__file__).resolve().parents[3]
                               / "config" / "real" / "teleop_bridge.yaml", VEH)
     want_v = max(abs(v[0]) + e[0], abs(v[1]) + e[1])
-    T = 0.03 + 0.02 + rt.OUT_LIFE_NS / 1e9
+    T = 0.03 + 0.02 + rt.OUT_LIFE_REAL_S  # the board acts on one DRIVE at most 100 MCU ms of real time
     A = p.wheel_accel_mps2
     b = rt.ESCAPE_BRAKE_MIN_MPS2
     want = 0.1 + want_v * T + 0.5 * A * T * T + (want_v + A * T) ** 2 / (2 * b)
@@ -638,3 +638,42 @@ def test_the_bridge_puts_the_offer_and_the_escape_on_the_state_message():
         states += [m for _c, m in b.channels.take_out() if m.get("t") == "state"]
     assert states and all("escape_offer" in s and "escape" in s for s in states)
     assert states[-1]["escape_offer"] is None and states[-1]["escape"] is None
+
+
+@pytest.mark.parametrize("phase_ms", [1, 7, 13, 19])
+def test_a_slow_request_ends_on_time_whatever_the_deadlines_phase(phase_ms):
+    """Codex host-clock impl r4 P2-1: with the deadline off the decision grid, a DRIVE cut at it 21 ms ahead holds the
+    board only ~18 MCU ms -- the time end comes while the last nonzero DRIVE still holds, never the board's own
+    STOPPING (a session stop)."""
+    r = wall_rig()
+    escaping(r, speed_ratio=0.04)
+    r.now += phase_ms * MS  # the following cycles off the escape deadline's 20 ms grid
+    r.mcu.advance(phase_ms * 1000)
+    while r.bridge.escape is not None:
+        r.cycle(teleop={"speed_ratio": 0.04})
+    end = r.bridge.escape_log[-1]
+    assert end["reason"] == "time" and not end["stop"], end
+    assert r.arbiter.mode == "TELEOP"
+
+
+@pytest.mark.parametrize("left_ms", range(40, 201, 10))
+def test_one_late_decision_near_the_end_still_ends_on_time(left_ms):
+    """Codex host-clock impl r5 P2-2: one decision 60 ms late (STATEs keep arriving; a D5 stall is up to 80 ms)
+    near the escape's end -- the last nonzero DRIVE already allowed for it, so the board still holds when the zero
+    comes (or the escape already ended before the stall would have begun)."""
+    from test_teleop_bridge_cycle import encode
+    r = wall_rig()
+    escaping(r, speed_ratio=0.04)
+    deadline = r.bridge.escape["deadline_ns"]
+    stalled = False
+    while r.bridge.escape is not None:
+        if not stalled and deadline - r.now <= left_ms * MS:
+            stalled = True
+            for _ in range(4):  # 40 ms of STATEs with no decision; the next cycle adds 20 ms: a 60 ms gap
+                r.now += 10 * MS
+                r.mcu.advance(10_000)
+                r.host.on_bytes(encode(r.mcu.state(), 1), r.now)
+                r.host.tick(r.now)
+        r.cycle(teleop={"speed_ratio": 0.04})
+    end = r.bridge.escape_log[-1]
+    assert end["reason"] == "time" and not end["stop"], (stalled, end)

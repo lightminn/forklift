@@ -49,6 +49,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from real_mcu_link import _BAUDS, ObserveTtyLink, ReconnectingLink, open_raw  # noqa: E402
 
+from forklift_core.hostclock import NAME as LINK_CLOCK, PairClock, mono_budget_s, mono_ns  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 # the record's schema and completeness proof, shared with the replay run (7r)
 from forklift_core.live.observe_record import SCHEMA, record_complete  # noqa: E402,F401
@@ -163,7 +164,8 @@ class Observer:
         # a random first seq: a STATE an earlier session left naming seq 0 never answers this one (Codex 7a-1 P2-1)
         self.host = McuLinkHost(HOST_CFG, client=Client.BRINGUP, log=self._log, on_state=self._on_state,
                                 initial_seq=self.rng.randint(1, 0xFFFF))
-        self.delay = DelayBound()
+        # the link's PairClock (hostclock, v3): the delay bound's anchors on its stamps' RAW twins
+        self.delay = DelayBound(raw_of=getattr(getattr(link, "clock", None), "raw_of", None))
         self.scan_sock, self.lidar = scan_sock, lidar
         self.feed = ScanFeed() if scan_sock is not None else None
         self.imu = imu  # an ImuSource with record=True (7b), fed by the device's callback
@@ -741,7 +743,7 @@ def _slam_parts(args, lidar) -> dict:
         raise ValueError("s10a: start_rear and max_speed_mps must be finite")
     return {"bundle": bundle, "vehicle": vehicle, "params": params, "rear_offset_m": rear_offset, "kappa": kappa,
             "start_pose": base_from_rear(tuple(float(v) for v in cfg.start_rear), rear_offset),
-            "base_laser": base_from_laser(lidar.mount, rear_offset), "state_delay_s": RUN_STATE_DELAY_S,
+            "base_laser": base_from_laser(lidar.mount, rear_offset), "state_delay_s": mono_budget_s(RUN_STATE_DELAY_S),  # bounds converted from RAW (hostclock, v3)
             "v_scan_mps": 1.5 * float(cfg.max_speed_mps)}
 
 
@@ -870,7 +872,9 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
             return 2
     opener = open_raw if synthetic is None else bench_opener(open_raw, synthetic["bench"])
     openings = Openings()
-    link = ReconnectingLink(args.device, baud=args.baud, opener=opener, clock=time.monotonic_ns, exclusive=True,
+    # a --bench model's MCU clock follows MONOTONIC (mcu_model.c): its twin is MONOTONIC too (Codex impl r1 P2)
+    link = ReconnectingLink(args.device, baud=args.baud, opener=opener,
+                            clock=PairClock() if synthetic is None else PairClock(raw=mono_ns), exclusive=True,
                             link_factory=openings)
     scan_sock = bind_socket(args.scan_socket) if args.scan_socket else None
     try:
@@ -886,6 +890,7 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
             open(args.out, "x", encoding="utf-8") as f:
         rec = Record(f)
         rec.put({"t": "header", "schema": SCHEMA, "tool": "real_observe.py", "device": args.device,
+                 "link_clock": LINK_CLOCK,  # delay_bound_s converted from the RAW clock (hostclock, v3)
                  "device_id": device_identity(args.device), "synthetic": synthetic, "start_wall": time.time(),
                  "start_mono_ns": time.monotonic_ns(), "seconds": args.seconds, "scan_socket": args.scan_socket,
                  "lidar": {"path": str(args.lidar_config), "sha256": lidar_sha256, "mount_measured": lidar.mount_measured,

@@ -34,6 +34,7 @@ import termios
 import time
 from pathlib import Path
 
+from forklift_core.hostclock import PairClock
 from forklift_core.mcu_link.framing import cobs_decode, crc16_ccitt_false
 from forklift_core.mcu_link.messages import LinkDecoder, McuState, StateFlag
 
@@ -87,7 +88,9 @@ def _bench_frame(f) -> bool:
 class LoopTtyTransport:
     fake_mcu = False  # the device block's own flag: never the internal fake MCU
 
-    def __init__(self, fd: int, *, clock=time.monotonic_ns, writer=os.write, reader=os.read) -> None:
+    def __init__(self, fd: int, *, clock=None, writer=os.write, reader=os.read) -> None:
+        # the default clock keeps each stamp's RAW twin for the run's delay bound (hostclock.PairClock, v3)
+        clock = PairClock() if clock is None else clock
         self.fd = int(fd)
         self.clock, self._write, self._read = clock, writer, reader
         self._poison_at: int | None = 0  # the poison's next byte (None: done); every opening starts with it
