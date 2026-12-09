@@ -180,6 +180,25 @@ def bias_and_up(imu: ImuSeries, windows) -> tuple[list[dict], np.ndarray]:
                                 min_s=STILL_MIN_S, gap_s=STILL_GAP_S)
 
 
+TURN_MIN_RAD = 1.5 * math.pi  # a yaw between two still windows past this is reported as a turn (the circle check)
+
+
+def turns(imu: ImuSeries, biases, up) -> list[dict]:
+    """The yaw over the whole span between each two neighbouring still windows (wheels moving or not, every speed),
+    where it passes TURN_MIN_RAD: the field sheet's circle check compares it with 2 pi for the gyro's scale -- the
+    segments' dpsi leave out the start and the stop (Codex yaw r5 P2-3). A span with a gyro gap over SEG_GAP_S is left
+    out."""
+    out = []
+    for a, b in zip(biases, biases[1:]):
+        t0, t1 = int(a["span_ns"][1]), int(b["span_ns"][0])
+        if t1 <= t0:
+            continue
+        dpsi = gyro_yaw.yaw_change(imu.gyro_t_ns, imu.gyro, biases, up, t0, t1, gap_s=SEG_GAP_S)
+        if dpsi is not None and abs(dpsi) >= TURN_MIN_RAD:
+            out.append({"t0_ns": t0, "t1_ns": t1, "dpsi_rad": dpsi, "dpsi_deg": math.degrees(dpsi)})
+    return out
+
+
 def steady_segments(st: StateSeries, v: np.ndarray) -> list[tuple[int, int]]:
     """[start, end) state-index runs: rolling forward, one board, q within Q_BAND_RAD of the run's first, no STATE
     gap over SEG_GAP_S, at least SEG_MIN_S."""
@@ -205,8 +224,11 @@ def drives(st: StateSeries, v: np.ndarray, metres_per_count: float) -> list[dict
         if st.boot[i0] != st.boot[i1]:
             continue
         ds = float(st.count_l[i1] - st.count_l[i0]) * metres_per_count
+        # a roll over a state row with a dropped left increment reads short: kept for the record, flagged so the tape
+        # check leaves it out of the distance scale (Codex yaw r5 P2-1)
+        lost = st.enc_bad is not None and bool(st.enc_bad[i0:i1 + 1].any())
         out.append({"t0_ns": int(st.t_ns[i0]), "t1_ns": int(st.t_ns[i1]), "ds_left_m": ds,
-                    "q_mean_rad": float(st.q[i0:i1 + 1].mean())})
+                    "q_mean_rad": float(st.q[i0:i1 + 1].mean()), "left_counts_lost": lost})
     return out
 
 
@@ -257,10 +279,16 @@ def zero_crossing(points: list[tuple[float, float]]) -> float | None:
     r4 P2-3: not the two points nearest kappa 0, which need not be neighbours). None without exactly one such pair
     (none, or the curve crossing more than once -- no q0 is proposed) or with the pair at one q."""
     pts = sorted(points)
-    pairs = [(a, b) for a, b in zip(pts, pts[1:]) if (a[1] < 0) != (b[1] < 0)]
+    nz = [k for k, p in enumerate(pts) if p[1] != 0.0]
+    # a point at exactly 0 is a touch unless the nonzero neighbours either side differ in sign (Codex yaw r5 P2-2)
+    pairs = [(i, j) for i, j in zip(nz, nz[1:]) if (pts[i][1] < 0) != (pts[j][1] < 0)]
     if len(pairs) != 1:
         return None
-    a, b = pairs[0]
+    i, j = pairs[0]
+    a, b = pts[i], pts[j]
+    zeros = [p[0] for p in pts[i + 1:j]]  # all exactly 0 between them
+    if zeros:
+        return float(np.mean(zeros))
     if abs(b[0] - a[0]) < 1e-9:
         return None
     return a[0] + (0.0 - a[1]) * (b[0] - a[0]) / (b[1] - a[1])

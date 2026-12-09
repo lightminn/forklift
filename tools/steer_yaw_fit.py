@@ -50,12 +50,13 @@ def main(argv=None) -> int:
     rows, skipped = sy.segment_rows(st, imu, biases, up, metres_per_count=m_per_count, track_m=veh.track_m,
                                     distance_scale=a.distance_scale)
     rolls = sy.drives(st, v, m_per_count)
+    spins = sy.turns(imu, biases, up)
     res = sy.fit(rows, end_q=(veh.steering.angles_rad[0], veh.steering.angles_rad[-1]))
     report = {"teleop": str(a.teleop), "imu": str(a.imu), "vehicle": str(a.vehicle),
               "calibration_id": veh.calibration_id, "distance_scale": a.distance_scale,
               "metres_per_count_left": m_per_count, "track_m": veh.track_m, "up_axis": up.tolist(),
               "still_windows": [{"t_ns": b["t_ns"], "bias_rad_s": b["bias"].tolist()} for b in biases],
-              "segments": rows, "skipped": skipped, "drives": rolls, **res}
+              "segments": rows, "skipped": skipped, "drives": rolls, "turns": spins, **res}
     print(f"still windows {len(biases)}, up axis {[round(x, 3) for x in up]}")
     print(f"{'t0 s':>8} {'dur':>5} {'q':>8} {'from':>7} {'ds_L m':>7} {'v m/s':>6} {'dpsi':>8} {'kappa':>8}")
     t_first = int(st.t_ns[0])
@@ -67,7 +68,11 @@ def main(argv=None) -> int:
     print("drives (tape check: tape metres / ds_L is the distance scale):")
     for r in rolls:
         print(f"  {(r['t0_ns'] - t_first) / 1e9:8.1f}-{(r['t1_ns'] - t_first) / 1e9:.1f} s  ds_L {r['ds_left_m']:+.3f} m"
-              f"  q {r['q_mean_rad']:+.3f}")
+              f"  q {r['q_mean_rad']:+.3f}" + ("  LEFT COUNTS LOST: leave out of the scale" if r["left_counts_lost"]
+                                                else ""))
+    print("turns between still windows (circle check: the gyro's scale is 360 / |dpsi_deg|):")
+    for r in spins:
+        print(f"  {(r['t0_ns'] - t_first) / 1e9:8.1f}-{(r['t1_ns'] - t_first) / 1e9:.1f} s  dpsi {r['dpsi_deg']:+.2f} deg")
     q0 = res["q0_rad"]
     print(f"q0 {q0 if q0 is None else round(q0, 4)} rad (above {res['q0_by_approach_rad']['above']}, below "
           f"{res['q0_by_approach_rad']['below']}), rolling backlash {res['b_roll_rad']}")

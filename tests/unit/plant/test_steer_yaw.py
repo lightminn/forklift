@@ -267,6 +267,9 @@ def test_a_run_over_a_left_encoder_jump_is_skipped_and_says_why():
     rows, skipped = sy.segment_rows(st2, imu, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
     assert len(skipped) == 1 and "ENCODER_JUMP_L" in skipped[0]["reason"]
     assert skipped[0]["t0_ns"] == st.t_ns[seg[0]] and len(rows) == len(sy.steady_segments(st, v)) - 1
+    # the tape check's drives flag that roll (Codex yaw r5 P2-1)
+    flagged = [d for d in sy.drives(st2, v, MPC) if d["left_counts_lost"]]
+    assert len(flagged) == 1 and flagged[0]["t0_ns"] <= st.t_ns[seg[0]] <= flagged[0]["t1_ns"]
 
 
 def test_the_state_rows_fault_flags_mark_a_lost_left_count(tmp_path):
@@ -275,3 +278,26 @@ def test_the_state_rows_fault_flags_mark_a_lost_left_count(tmp_path):
              "fault_flags": ["ENCODER_JUMP_L"] if k == 3 else ["ENCODER_JUMP_R"] if k == 4 else []} for k in range(6)]
     p.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert sy.load_state(p).enc_bad.tolist() == [False, False, False, True, False, False]
+
+
+def test_an_exact_zero_is_a_touch_unless_the_signs_either_side_differ():
+    """Codex yaw r5 P2-2."""
+    assert sy.zero_crossing([(-0.3, -0.2), (-0.2, 0.0), (-0.1, -0.1), (0.0, 0.1)]) == pytest.approx(-0.05)
+    assert sy.zero_crossing([(-0.1, -0.1), (0.0, 0.0), (0.1, 0.1)]) == pytest.approx(0.0)
+
+
+def test_a_full_turn_between_still_windows_is_reported_whole():
+    """Codex yaw r5 P2-3: the circle check reads the yaw between the stills, start and stop included."""
+    st, imu = session()
+    t_end = int(imu.gyro_t_ns[-1])
+    tg = np.arange(t_end + 5_000_000, t_end + 100_000_000_000, 5_000_000)
+    rate = np.where((tg > t_end + 20e9) & (tg < t_end + 80e9), 2 * math.pi / 60e9 * 1e9, 0.0)
+    gyro = np.vstack((imu.gyro, rate[:, None] * UP + imu.gyro[-1] * 0))
+    accel_t = np.concatenate((imu.accel_t_ns, tg[::2]))
+    accel = np.vstack((imu.accel, np.outer(np.ones(len(tg[::2])), G * UP)))
+    imu2 = sy.ImuSeries(np.concatenate((imu.gyro_t_ns, tg)), gyro, accel_t, accel)
+    biases, up = sy.bias_and_up(imu2, [(int(imu.gyro_t_ns[0]), int(imu.gyro_t_ns[0] + 11e9)),
+                                       (t_end + 1_000_000_000, t_end + 19_000_000_000),
+                                       (t_end + 81_000_000_000, t_end + 99_000_000_000)])
+    spins = sy.turns(imu2, biases, up)
+    assert len(spins) == 1 and spins[0]["dpsi_deg"] == pytest.approx(360.0, abs=1.0)
