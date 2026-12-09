@@ -181,10 +181,14 @@ split it (the bridge reads the sent pose, the controller, the C forward limit an
   publishes `/pose` at that stamp; the bridge composes it with the raw pose's inverse). But slam_toolbox does **not**
   filter a wrong prior: it matches sequentially against recent scans and puts the result into the graph without a
   response gate, in mapping and in localization (review 5 P1, Mapper.cpp 2.8.5). So a false flag does reach the pose;
-  the guard's own acceptance must keep it out. Leave-one-out therefore drops whole objects, not faces: the scan is
-  cut into connected segments (a gap over 0.3 m between neighbouring returns starts a new one), each segment is left
-  out in turn and the match redone; a door or a box moved with both faces is one segment, so the fixed structure
-  alone has to give the same shortfall (review 4 P1: both faces moved 80 mm survived face-by-face leave-one-out).
+  the guard's own acceptance must keep it out. Leave-one-out therefore drops whole structures, not faces: the scan is
+  cut into segments only at gaps of 1 m or more between neighbouring returns (an object whose returns are cut by an
+  occlusion of 0.5 m stays one segment -- review 6 P1: split at 0.3 m, such an object moved 80 mm counted as two
+  independent pieces of evidence), each segment is left out in turn and the match redone, and the travel-axis
+  information must come from at least two segments, each giving at least a quarter of it. A single moving structure
+  that alone carries the travel axis is then never enough (review 4 P1: both faces moved 80 mm survived face-by-face
+  leave-one-out). What stays: where one structure is all the scan has along the axis, the guard says `unmeasured`;
+  no LiDAR rule can tell a spin from that structure moving, only another sensor could.
   Isaac step 5 compares, on the same input, the published pose and the graph with the raw and with the shifted prior
   in a weakly supported and in a repeated-structure stretch;
 - reference and cadence: the reference scan is held until the raw rear-axle travel since it reaches 0.3 m (or
@@ -192,8 +196,11 @@ split it (the bridge reads the sent pose, the controller, the C forward limit an
   before that scan's SLAM input (review 4 P2), and the sending cadence is untouched. Pairs of consecutive sent scans
   would not do on the truck: the real bridge takes a scan about every 98 ms, and a 0.46 m spin over 1.6 s puts only
   about 26 mm into one pair (review 5 P2);
-- capture: the match is run from two guesses, the odometry step and zero travel along the axis, and the accepted one
-  with the lower residual is taken -- the matcher pairs points only within 0.3 m (`scan_match` correspondence
+- capture: the match is run from two guesses, the odometry step and zero travel along the axis; when both are
+  accepted and their travel along the axis differs by more than 0.02 m the pair is `unmeasured` and the prior is not
+  changed (review 6 P1: a fixed structure repeating every 0.46 m gave 469 mm from the odometry and 0 mm from zero,
+  both accepted, and the lower residual would have taken 0.46 m off a normal drive); when only one is accepted it is
+  used -- the matcher pairs points only within 0.3 m (`scan_match` correspondence
   limit), so from a 0.46 m odometry guess alone a scene with only a front wall returns `no_overlap` (review 5 P2);
   `over = odometry rear-axle travel - matched rear-axle travel` along the odometry's direction, the LiDAR mount applied;
   `over > 0.05 m` adds the shortfall to the offset;
@@ -256,7 +263,10 @@ between keyframes.
    no offset change; too few points -> warning); the offline replay redone on the original scan times with the final
    rules (the 0.3 m reference, the two guesses, leave-one-segment-out, the held cases, rear-axle travel) on the same
    eight runs plus a synthetic door moved with both faces; a capture test with a real travel of 30 mm under a 0.46 m
-   odometry guess, and a scene where neither guess captures (warning, no flag);
+   odometry guess, and a scene where neither guess captures (warning, no flag); a fixed structure repeating at the
+   odometry step's length with a normal drive (the two guesses disagree -> `unmeasured`, prior unchanged); an object
+   whose returns are cut by a 0.5 m occlusion moved 80 mm while the truck drives normally (one segment, under two
+   segments of axis information -> no flag);
    the core class; the Isaac link sends the prior as the TF; runner option `--spin-guard off|on` (default off,
    near-field contract entry); Isaac: learner b117all with spin on (26806's settings) with the guard, and one
    defect-free survey with it on (no flag expected).
@@ -275,6 +285,10 @@ between keyframes.
   keyframe changes the graph, the next keyframe and release jumps; P2 the real truck already gets fresh replies (0b);
   P2 warn-and-lift only for missing evidence; P3 the S3 loss to be integrated. All taken into 3-4 (stage A first,
   off the graph; stage B rules).
+- Codex plan review 6 (dea17d843, the spin guard's third and last round): P1 0.3 m segments are not objects (an
+  occluded object counted twice) -> segments at 1 m gaps and the axis information from at least two segments; P1 the
+  lower residual of two disagreeing guesses turns a repeated structure into a spin -> disagreement is `unmeasured`.
+  Both behaviour changes, taken; the plan review ends here (lead: 1-3 rounds), the Isaac comparison of step 5 decides.
 - Codex plan review 5 (168cfc910, the spin guard's second round): P1 slam_toolbox takes a wrong prior into the graph
   (-> leave-one-segment-out, Isaac raw vs shifted prior comparison); P2 consecutive real scans too close (-> 0.3 m
   reference); P2 commit at the actual send, 250 ms deadline; P2 start scans raw, offset kept after `ready`; P2 capture
