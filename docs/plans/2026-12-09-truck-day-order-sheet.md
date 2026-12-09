@@ -1,0 +1,49 @@
+# 다음 실차 날 순서표 (한 장, 2026-12-09)
+
+흩어진 절차를 그날 치는 순서대로 모았다. 줄마다 명령 한 줄과 합격 기준만 쓴다. 자세한 근거는 끝의 링크에 있다. 이 장은
+[조사 현장 한 장](2026-12-03-real-survey-field-sheet.md)·[운영 현장 줄](2026-12-08-real-hwday-operating-lines.md)을 대신하지
+않는다 — 조사·등록·운영 판정 칸은 그 두 장대로 한다.
+
+- **노트북** 줄은 메인 체크아웃(`data/hwday/` 가 있는 곳)에서, **Jetson** 줄은 `cd ~/forklift` 뒤에 친다.
+- `<날짜>` 는 `YYYY-MM-DD`. Jetson 셸의 첫 줄은 `export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` 이다.
+- 텔레옵 기록은 Jetson 의 최신 세션이다: `R=$(ls -t ~/teleop_runs/*/teleop.jsonl | head -1)`.
+- 아래 Python 한 줄에서 `S` 는 그 기록의 STATE 행이다:
+  `P='import json,sys; S=[r for r in map(json.loads, open(sys.argv[1])) if r.get("t")=="state"]'`.
+
+| # | 할 일 | 명령 (한 줄) | 합격 |
+|---|---|---|---|
+| ① | main 맞추기 → Jetson 동기 → 콘솔 재시작 | 노트북: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh; HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` | `jetson_sync` 가 `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 는 진행), 표 7 행 `PASS` |
+| ② | main 펌웨어 굽기(조립 상태) → 보정 ID 확인 | Jetson(전원 넣을 때 BOOT0): `sudo dfu-util -a 0 -s 0x08000000 -D $BIN && sudo dfu-util -a 0 -s 0x08000000:$(stat -c %s $BIN) -U rb.bin && cmp $BIN rb.bin && echo VERIFY_OK && sudo dfu-util -a 0 -s 0x08000000:4:leave -U lv.bin` → 콘솔 무장 한 번 뒤 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `VERIFY_OK`(leave 종료 74 는 정상), **`0xbb39fbea`** |
+| ③ | 배터리 전압 멀티미터 대조 | 배터리 단자에 멀티미터, 콘솔의 배터리 V 와 같은 순간에 읽는다 | 차이 ≤ 3 %. 넘으면 `config/real/battery.yaml` 의 `divider_ratio` × (멀티미터 ÷ 콘솔), `measured: true` 를 PR 로(재굽기 없음, 동기 뒤 콘솔 재시작) |
+| ④ | 조향 유격 바닥 측정(약 20 분) | DEGRADE 콘솔, 속도 0. 기동 듀티 좌·우 3 번, 30 cm 자로 유격 3 번, ±0.4 꺾고 STOP 뒤 2 s 되돌아옴 좌·우 3 번 | 9 묶음의 값과 시각을 종이에 적었다(판정은 뒤에 기록으로) |
+| ⑤ | 조향 끝 유지 0.3 확인 | 스틱 끝까지 3 s(좌·우 한 번씩) → `.venv/bin/python -c "$P; [print(r['mcu_time_us']//1000, r['duty_e4'][2]/1e4, r['current_ma'][2]) for r in S[-1500:] if abs(r['duty_e4'][2])>2000]" $R` | 끝마다 \|듀티\| ≥ 0.8 이 약 0.3 s 뒤 **0.30** 으로 내려가 유지, 전류도 준다 |
+| ⑥ | 조향 yaw 현장표 | 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_steer_yaw.sh check` → [현장표](2026-12-09-steering-yaw-field-sheet.md) 대로 직진 6·호 10·원 1, 헛돎 3 은 `HW_PART=spin` 따로 | `fetch` 가 종료 0(q₀·표 제안, `PROBLEM` 없음), 원의 `turns` 가 360° ± 3°(약 1 %, 이 장의 눈대중) 안 — 벗어나면 값을 총괄에 |
+| ⑦ | 조향 최대 속도 기록 추출 | Jetson: `.venv/bin/python tools/steer_rate_from_records.py ~/teleop_runs/teleop_<날짜 YYYYMMDD>_*` | `PREMISE S1 HOLDS`. `DOES NOT HOLD` 면 출력 값을 총괄에(`steering_rate_rad_s` 올리는 PR), `NO VERDICT` 면 끝까지 꺾는 주행을 더 한다 |
+| ⑧ | R MT 수리 뒤 부호 확인 | DISARM 에서 차를 손으로 1 m 앞으로 민 뒤 `.venv/bin/python -c "$P; print(S[-1]['wheel_count_left']-S[0]['wheel_count_left'], S[-1]['wheel_count_right']-S[0]['wheel_count_right'])" $R` (밀기 직전 콘솔 재시작으로 새 기록) | 두 값 모두 **양수**, 크기 비슷. R 이 음수면 `vehicle.yaml` `wheel_count_sign.right: -1`(`measured: true`) PR → 재굽기 → ② 를 새 ID 로 다시. R 이 0·잡음이면 수리 미완 |
+| ⑨ | Jetson GPU 측정 | 노트북: `HW_DAY=<날짜> LEAD_STEPS=4 bash tools/hwday/jetson_lead_morning.sh && HW_DAY=<날짜> bash tools/hwday/jetson_gpu_count.sh` | 표 4 행 `PASS`, `jetson_gpu_count` 종료 0(끝에 콘솔을 스스로 다시 켠다) |
+
+## 줄마다 짧은 주의
+
+- ① `jetson_sync` 는 Jetson 의 `~/forklift` 를 덮는다. Jetson 에서 손으로 고친 값이 있으면 main 에 먼저 머지한다. Jetson 전원을 다시
+  넣을 때마다 `LEAD_STEPS=7` 줄을 다시 친다. 이 줄이 첫 NTP 동기 뒤 5 분을 기다려 RATE_OUT 을 피한다. `timedatectl set-ntp false` 는
+  쓰지 않는다(시계가 1970 으로 돌아간다). timesyncd 를 멈추는 길은 문서·검증이 없어 쓰지 않는다.
+- ② `$BIN` 은 총괄이 main 에서 만든 bin(`arm-none-eabi-objcopy -O binary`)이다. `0xbb39fbea` 는 main `1b2564359` 의 `vehicle.yaml`
+  보정 ID(`bb39fbeab1747893`) 앞 32 비트다. `vehicle.yaml` 이 바뀌면 값도 바뀐다 — 노트북에서
+  `PYTHONPATH=src python -c "from pathlib import Path; from forklift_core.plant.real_vehicle import load_real_vehicle as L; print(L(Path('config/real/vehicle.yaml')).calibration_id[:8])"`.
+- ④·⑤·⑥ 은 같은 콘솔 세션에서 해도 된다. ⑥ 은 카메라를 IMU 에 쓰므로 영상 콘솔은 끈다(현장표 0 단계). ⑦ 은 ④–⑥ 이 끝난 뒤
+  그날 기록 전체로 한 번 친다.
+- ⑤ 끝 유지 값(0.8 넘게 0.3 s → 0.3, 5 mrad 움직이면 풀림)은 운영 이미지에만 있다. 시운전 이미지에서는 나오지 않는다.
+- ⑧ 은 R MT 가 고쳐진 뒤에만 한다. 부호를 바꾸면 보정 ID 가 바뀌어 조사 지도 묶음도 다시 만들어야 한다. 그래서 가능하면 조사보다
+  먼저 한다.
+
+## 근거
+
+- ① [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절, `tools/hwday/jetson_lead_morning.sh` 7 단계(#861)
+- ② [주말 벤치 인계](2026-11-27-weekend-bench-handoff.md) 5.3, 조립 상태 굽기(사용자 2026-12-08)
+- ③ [배터리 전압](2026-12-08-battery-voltage.md) 5 절
+- ④ [조향 유격·yaw 계획](2026-12-09-steering-backlash-and-yaw.md) ①
+- ⑤ #874(끝 정지 유지), 같은 계획 0 절
+- ⑥ [조향 yaw 현장표](2026-12-09-steering-yaw-field-sheet.md), #880
+- ⑦ `tools/steer_rate_from_records.py`(#869, 전제 S1)
+- ⑧ `config/real/vehicle.yaml` `wheel_count_sign`(#873)
+- ⑨ [GPU RANSAC 세기](2026-12-09-gpu-ransac-count.md) 5 절, `tools/hwday/jetson_gpu.sh`
