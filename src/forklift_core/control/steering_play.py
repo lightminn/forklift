@@ -25,6 +25,7 @@ from collections import deque
 import numpy as np
 
 STILL_M = 1e-4  # a step under this: the truck stands
+OFF_STRAIGHT_BAND_RAD = 0.006  # off straight a reading lowers the value only below value - this, and only to reading + this
 
 
 class SteeringPlayLearner:
@@ -58,6 +59,7 @@ class SteeringPlayLearner:
         self._wheel, self.side, out, self._saturated = self._command(steering_target_rad, m, limit_rad)
         self._motor = m
         self._target = float(np.mean(np.asarray(steering_target_rad, dtype=float)))
+        self._out = float(np.mean(out))
         return out
 
     def preview(self, steering_target_rad, motor_measured_rad, limit_rad: float | None = None) -> np.ndarray:
@@ -115,15 +117,17 @@ class SteeringPlayLearner:
             self._clear_window()  # only samples pushed from one side, inside the limit
             if self._saturated or self.side == 0:
                 return
-        self._steps.append((ds, dyaw, self._motor, self.side, self._target))
+        self._steps.append((ds, dyaw, self._motor, self.side, self._target, abs(self._motor - self._out)))
         self._arc += abs(ds)
         self._ds += ds
         self._dyaw += dyaw
         self._m_arc += self._motor * abs(ds)
         self._t_arc += self._target * abs(ds)
+        self._lag_arc += abs(self._motor - self._out) * abs(ds)
         while self._steps and self._arc - abs(self._steps[0][0]) >= self.window_m:
-            s, y, m, _, d = self._steps.popleft()
+            s, y, m, _, d, lag = self._steps.popleft()
             self._t_arc -= d * abs(s)
+            self._lag_arc -= lag * abs(s)
             self._arc -= abs(s)
             self._ds -= s
             self._dyaw -= y
@@ -132,14 +136,24 @@ class SteeringPlayLearner:
             return
         wheel = math.atan(self.wheelbase_m * self._dyaw / self._ds)
         motor = self._m_arc / self._arc
-        if abs(self._t_arc / self._arc) > self.near_straight_rad or abs(wheel) > self.near_straight_rad + self.max_half_rad:
-            # off straight: a distance scale error grows with the angle. Gated on the asked angle, the wheel allowed the
-            # bound's overdrive on top -- from the provisional start a play-free wheel sits there until the value comes
-            # down (Codex fix round 6 P1); converged, the wheel is near the asked angle and the bound is as before
-            return
+        near_ = (abs(self._t_arc / self._arc) <= self.near_straight_rad
+                 and abs(wheel) <= self.near_straight_rad + self.max_half_rad)
         # the whole window pushed from one side: the wheel trails the motor by that side's play (none: the motor at or
         # behind the wheel, read as no play -- what brings a value learned too high back down)
         gap = min(max(0.0, (motor - wheel) * self.side), self.max_half_rad)
+        half_ = self.half_up if self.side > 0 else self.half_down
+        steady_ = self._lag_arc / self._arc <= 0.005  # the motor at its commanded target, not slewing behind it
+        if not near_ and (gap >= half_ - OFF_STRAIGHT_BAND_RAD or not steady_):
+            # off straight a distance scale error grows with the angle -- but a slip or a spin counts more travel than
+            # driven, which reads the wheel short and the gap long: off straight a reading may lower the value (the wheel
+            # driven past the asked angle: too much lead, Codex fix round 7 P1), never raise it. Near straight: the
+            # window's asked angle, the read wheel allowed the bound's overdrive (Codex fix round 6 P1). Off straight only
+            # a steady window: a motor still slewing behind its target reads the gap short. And a band: off straight
+            # the value comes down only to the reading plus the band, so a one-sided filter does not drag a right value
+            # down on the readings' noise
+            return
+        if not near_:
+            gap = gap + OFF_STRAIGHT_BAND_RAD
         gain = self.gain_per_m
         self._learned_m[self.side] += abs(ds)
         if self.side > 0:
@@ -149,7 +163,7 @@ class SteeringPlayLearner:
 
     def _clear_window(self) -> None:
         self._steps = deque()
-        self._arc = self._ds = self._dyaw = self._m_arc = self._t_arc = 0.0
+        self._arc = self._ds = self._dyaw = self._m_arc = self._t_arc = self._lag_arc = 0.0
 
     def _restart(self) -> None:
         self._clear_window()

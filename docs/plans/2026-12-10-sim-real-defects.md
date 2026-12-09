@@ -115,7 +115,13 @@ tour failed at its first cusp with it).
   0.007 rad wherever it falls). Only near straight -- the window's asked angle `|d_avg| <= 0.05 rad`, the read wheel
   within 0.05 rad plus the bound (from the provisional start a play-free wheel is overdriven by up to the bound and
   must still be read, or the value never comes down under a constant TELEOP request -- Codex fix round 6 P1;
-  converged, the wheel is near the asked angle and the scale-error bound below is as before) (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
+  converged, the wheel is near the asked angle and the scale-error bound below is as before). Off straight a steady
+  window (the motor within 0.005 rad of its commanded target) may lower the value, never raise it: a slip or a spin
+  counts more travel than driven, reading the wheel short and the gap long, so it cannot fake a lower reading; the
+  wheel driven past the asked angle is too much lead at any angle (Codex fix round 7 P1: a play-free truck asked a
+  constant 0.08 1/m stayed at 0.169). Only below the value less 0.006 rad and only down to the reading plus 0.006
+  (a one-sided filter would drag a right value down on the readings' noise); the values still come in low, B 0.117
+  learning about 0.042-0.048 against 0.0585 -- under-compensated, the safe side) (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
   curvature, a small angle near straight (Codex fix round 3 P1: no play, 1.3 x travel on a 0.28 1/m curve taught
   0.030 rad; gated, nothing, and about 0.014 rad at most near straight). Nothing learns in the first 0.2 m after a
   standstill or a direction change (inside the settle too, Codex fix round 4 P2), the window cleared there. A tick
@@ -141,7 +147,9 @@ tour failed at its first cusp with it).
   0.0118 deg/s/rtHz is about 0.0016 rad/s per 120 Hz tick): with noise 0.005 rad/s and bias 0.001 rad/s, seeds 0-1,
   B 0 / 0.08 / 0.117 / 0.13 all arrive at 330 m, learned (up, down) about (0.001, 0.002) / (0.039, 0.039) / (0.055,
   0.056) / (0.053, 0.055) against true 0 / 0.04 / 0.0585 / 0.065 (capped 0.0585); at a 12x noise (0.02, bias 0.002),
-  seeds 0-2, all four arrive too (rerun after the round-6 gate and band: the same, learned values within 0.006). From 0 with a fast start (10 /m) the 12x noise failed B 0.13 on two seeds; a median
+  seeds 0-2, all four arrive too (rerun after the round-6 gate and band: the same, learned values within 0.006;
+  after round 7's off-straight lowering, seeds 0-1 at both noises: all arrive, B 0.08 / 0.117 / 0.13 learning about
+  0.027 / 0.044 / 0.049). From 0 with a fast start (10 /m) the 12x noise failed B 0.13 on two seeds; a median
   of window readings failed B 0.117 at the first cusp (the second side learned too late). Open loop the provisional
   start overdrives a play-free wheel past the near-straight gate; in the tour the follower steers it back and the
   value comes down. Without the inverse B 0.08 fails at 24.5 m, 0.117 and above at

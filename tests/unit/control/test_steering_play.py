@@ -127,9 +127,9 @@ def test_a_zero_offset_is_learned_as_unequal_sides():
 
 def test_a_slip_off_straight_teaches_nothing_and_near_straight_little():
     """Codex fix round 3 P1: no play, the encoders reading 1.3 x the travel on a 0.28 1/m curve."""
-    p, t = SteeringPlayLearner(L, CAP), Truck(0.0)
+    p, t = SteeringPlayLearner(L, CAP, start_half_rad=0.0), Truck(0.0)
     run(p, t, [math.atan(L * 0.28)] * 2000, scale=1.3)
-    assert p.half_up == p.half_down == CAP  # off straight: never read
+    assert p.half_up == p.half_down == 0.0  # off straight: never raised
     p, t = SteeringPlayLearner(L, CAP, start_half_rad=0.0), Truck(0.0)
     run(p, t, weave(16, amp=0.045), scale=1.3)
     assert max(p.half_up, p.half_down) <= 0.015  # about 0.3 x the near-straight bound
@@ -205,3 +205,17 @@ def test_from_the_provisional_start_a_play_free_truck_comes_down_under_a_constan
     run(p, t, [d] * 1000)  # 5 m
     assert p.record()["learned_m_up"] > 4.0
     assert p.half_up < 0.01 and abs(t.curvature() - 0.03) < 0.01
+
+
+def test_off_straight_the_value_may_come_down_but_never_up():
+    """Codex fix round 7 P1: no play, a constant 0.08 1/m (past the near-straight gate) -- the provisional start's
+    overdrive must still come down; a spin off straight (the wheel read at 0) must still not raise it."""
+    p, t = SteeringPlayLearner(L, CAP), Truck(0.0)
+    d = math.atan(L * 0.08)
+    run(p, t, [d] * 1000)  # 5 m
+    assert p.half_up < 0.015 and abs(t.curvature() - 0.08) < 0.025  # down to the off-straight band (0.006) and noise
+    q, tq = SteeringPlayLearner(L, CAP, start_half_rad=0.02), Truck(0.04)
+    for _ in range(int(1.5 * 120) * 4):
+        tq.command(q.target([d, d], [tq.motor, tq.motor]))
+        q.observe(0.5 / 120, 0.0)  # a spin: the encoders count, no turn
+    assert q.half_up <= 0.02
