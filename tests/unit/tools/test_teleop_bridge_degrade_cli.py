@@ -433,3 +433,34 @@ def test_the_bridge_takes_the_duty_sign_from_its_own_vehicle():
     assert b.core.parts is b.parts and b.parts.sha256 == good.sha256
     assert replace(good, config=b.parts.config) == b.parts
 
+
+
+class OneWheelPermit(StubPermit):
+    """A permit whose odometry runs on L after the first STATE (R's MT missing)."""
+
+    def __init__(self):
+        super().__init__()
+        self.odo_mode = "both"
+
+    def on_state(self, sample, delay_s, parts=None):
+        super().on_state(sample, delay_s, parts)
+        if len(self.calls) >= 2:
+            self.odo_mode = "single_wheel_L"
+
+    def single_wheel(self):
+        return "L" if self.odo_mode == "single_wheel_L" else None
+
+
+def test_one_wheel_odometry_is_a_console_line_and_a_record_row():
+    """Lead 2026-12-09: '한쪽 바퀴 오도메트리(정확도 낮음)' on the console while the scan permit runs on one wheel,
+    and 'odometry: single_wheel_L' in the record when it starts."""
+    permit = OneWheelPermit()
+    b, _c, _cycles = rig(degrade=True, scan_permit=permit)
+    rows = []
+    b.record = type("R", (), {"put_row": lambda self, r: rows.append(r), "put_state": lambda self, *a: None})()
+    b._on_state(_state(1_000_000), 1_000_000_000)  # noqa: SLF001
+    assert not any("한쪽 바퀴" in n for n in b.degrade_notes()) and rows == []
+    b._on_state(_state(1_020_000), 1_020_000_000)  # noqa: SLF001
+    assert any(n.startswith("한쪽 바퀴 오도메트리(정확도 낮음) — L 바퀴") for n in b.degrade_notes())
+    assert [r for r in rows if r.get("t") == "odometry_mode"] == [
+        {"t": "odometry_mode", "odometry": "single_wheel_L", "was": "both", "host_ns": 1_020_000_000}]

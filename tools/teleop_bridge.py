@@ -306,6 +306,7 @@ class Bridge:
         self.slam_inputs = None
         self.live_slam = None
         self._slam_hold = False
+        self._odo_mode: str | None = None  # the scan permit's last odometry mode recorded (DEGRADE, lead 2026-12-09)
         # ``loaded``: the CLI's one read of the vehicle, chassis and bridge parameter files (LoadedConfig) -- the
         # scan permit gets the same vehicle and the record the hashes of those bytes; None reads them here
         if loaded is not None:
@@ -521,6 +522,14 @@ class Bridge:
             delay_b = self.core.delay_s(state, received_ns)
             if self.degrade:
                 self.scan_permit.on_state(sample, delay_b, parts=parts)
+                # lead 2026-12-09: the odometry running on one wheel (the other MT missing) is a record row when it
+                # starts and ends, and a console line while it lasts (single_wheel_notes)
+                mode = getattr(self.scan_permit, "odo_mode", None)
+                if mode is not None and mode != self._odo_mode:
+                    if self.record is not None and (self._odo_mode is not None or mode != "both"):
+                        self.record.put_row({"t": "odometry_mode", "odometry": mode, "was": self._odo_mode,
+                                             "host_ns": received_ns})
+                    self._odo_mode = mode
             else:
                 self.scan_permit.on_state(sample, delay_b)
             if self.slam_inputs is not None:
@@ -1091,6 +1100,10 @@ class Bridge:
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""
         notes = [self.core.cap_note() + " · 바퀴 감시·탈출 보조 꺼짐"]
+        one = self.scan_permit.single_wheel() if self.scan_permit is not None and hasattr(
+            self.scan_permit, "single_wheel") else None
+        if one is not None:
+            notes.append(f"한쪽 바퀴 오도메트리(정확도 낮음) — {one} 바퀴와 조향각으로 위치 계산, 국소 지도·표시용")
         if self.lidar_note is not None:
             notes.append(f"라이다 미구성 · 장애물 정지 꺼짐 ({LIDAR_NOTES.get(self.lidar_note, self.lidar_note)})")
         elif self.lidar_view()["state"] == "unjudgeable":
