@@ -430,3 +430,42 @@ def test_a_kept_subscription_stores_later_maps_and_leaves_the_adopted_map_alone(
         bridge.map_store.save()
         maps = np.load(tmp_path / str(keep) / "maps.npz")
         assert len([k for k in maps.files if k.startswith("map_")]) == stored, (keep, maps.files)
+
+
+def test_the_tf_slam_toolbox_searches_around_is_the_spin_guards_prior_when_sent():
+    """Plan 2026-12-10-insert-depth-lidar-check 3b: odom -> base_link (and /odom) from the prior; without one, from the
+    raw odometry as before. The reply's correction is computed from the raw odometry in serve(), untouched here."""
+    import dataclasses
+
+    import numpy as np
+
+    module = _rules()
+
+    class Bag:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            value = Bag()
+            setattr(self, name, value)
+            return value
+
+    sent = []
+
+    class Pub:
+        def publish(self, msg):
+            sent.append(msg)
+
+    module.TransformStamped, module.Odometry, module.LaserScan = Bag, Bag, Bag
+    module.TFMessage = lambda transforms: transforms
+    module.Clock = lambda clock: clock
+    module.ros_time = lambda stamp_s: stamp_s
+    node = Bag(clock_pub=Pub(), tf_pub=Pub(), odom_pub=Pub(), scan_pub=Pub())
+    scan = module.slam_link.Scan(3, 1.0, (1.0, 0.0, 0.0), np.ones(4, np.float32), 0.0, 0.1, 0.2, 12.0)
+    for s, x in ((scan, 1.0), (dataclasses.replace(scan, prior_from_base=(0.57, 0.0, 0.0)), 0.57)):
+        sent.clear()
+        module.IsaacSlamBridge.publish_scan(node, s, send_scan=False)
+        tf, odom = sent[1][0], sent[2]
+        assert tf.transform.translation.x == x and odom.pose.pose.position.x == x

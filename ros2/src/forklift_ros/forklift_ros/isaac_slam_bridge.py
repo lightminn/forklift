@@ -441,7 +441,9 @@ class IsaacSlamBridge(Node):
     def publish_scan(self, scan: slam_link.Scan, *, send_scan: bool = True) -> None:
         stamp = ros_time(scan.stamp_s)
         self.clock_pub.publish(Clock(clock=stamp))
-        x, y, yaw = scan.odom_from_base
+        # the spin guard's prior when the runner sent one (plan 2026-12-10-insert-depth-lidar-check 3b): slam_toolbox
+        # searches around it; the reply's map_from_odom stays computed from the raw odom_from_base
+        x, y, yaw = scan.prior_from_base if scan.prior_from_base is not None else scan.odom_from_base
         qx, qy, qz, qw = yaw_quaternion(yaw)
         t = TransformStamped()
         t.header.stamp, t.header.frame_id, t.child_frame_id = stamp, "odom", "base_link"
