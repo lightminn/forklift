@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from forklift_core.hostclock import ELAPSED_SCALE, mono_per_mcu
 from forklift_core.live.loaded_stop import LoadedStopWatch, sent_of
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
@@ -3877,7 +3878,10 @@ class RealLoop:
         self.book.publish(core.state, core.slam, now_ns, (0.0 if q is None else q,))
         # 6a (design 2): a STATE read after the tick's start counts as received at it for this evaluation
         samples_ = [smp if smp.host_ns <= now_ns else Sample(int(now_ns), smp.state) for smp in self.samples]
-        reading = encoder_speed(samples_, now_ns, self.params, self.steering_ok, self._speed_delay_s())
+        reading = encoder_speed(samples_, now_ns, self.params, self.steering_ok, self._speed_delay_s(),
+                                # the transport's PairClock: the receipt age as real time (hostclock, v3)
+                                elapsed_scale=ELAPSED_SCALE if getattr(self.delay_bound, "raw_of", None) is not None
+                                else 1.0)
         self.speed = reading.speed
         self._speed_now = True
         still = self._still(now_ns)
@@ -5391,7 +5395,9 @@ class RealLoop:
             vehicle_calibration=int(state.vehicle_calibration), count=int(state.lift_count),
             origin=int(state.lift_origin_count), epoch=int(state.lift_epoch), status=int(state.lift_status),
             age_us=int(state.lift_count_age_us), mcu_time_us=int(state.mcu_time_us),
-            slot=int(getattr(state, "state_slot", 0))))
+            slot=int(getattr(state, "state_slot", 0)),
+            # the transport's PairClock: the MCU age as a MONOTONIC duration (hostclock, v3)
+            age_scale=mono_per_mcu() if getattr(self.delay_bound, "raw_of", None) is not None else 1.0))
 
     LS_TRIGGER_REASONS = ("cap_zero", "hold:", "layer:")  # C2b: the wait frames that are a stop to record
 
@@ -6688,8 +6694,13 @@ class RealLoop:
             if self.delay_bound is not None:
                 # the round trip's write is the first byte's (6a-2a impl round 1 P1-3): a write that returned late does
                 # not shrink the bound of a STATE measured after the bytes went out
-                first_ = getattr(self.transport, "first_byte_ns", {}).get(int(seq) & 0xFFFF, written_ns)
-                self.delay_bound.written(seq, first_)
+                first_ = getattr(self.transport, "first_byte_ns", {}).get(int(seq) & 0xFFFF)
+                if first_ is None and getattr(self.delay_bound, "raw_of", None) is None:
+                    first_ = written_ns  # a transport without first-byte stamps (tests' fakes), as before
+                if first_ is not None:
+                    # on the RAW clock (v3, Codex host-clock v2 P2) the write completion is no round-trip start: it
+                    # comes after the first byte and would shorten the bound
+                    self.delay_bound.written(seq, first_)
                 pair = permit.session_pair()  # after the permit took the write: the second DISARM's seq is known
                 if pair is not None:
                     self.delay_bound.expect_step(*pair)

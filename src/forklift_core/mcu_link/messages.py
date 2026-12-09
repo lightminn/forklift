@@ -12,6 +12,8 @@ import struct
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 
+from forklift_core.hostclock import mcu_span_ms
+
 from .framing import BODY_MAX, FrameDecoder, cobs_encode, crc16_ccitt_false
 
 VERSION = 4
@@ -851,7 +853,8 @@ def decode(body: bytes) -> tuple[int, Message]:
 
 @dataclass(frozen=True)
 class Received:
-    """A decoded message and the host ``time.monotonic_ns()`` its bytes were read at."""
+    """A decoded message and the host ``time.monotonic_ns()`` its bytes were read at (the link's clock: a
+    ``hostclock.PairClock`` in live use, which also keeps the stamp's RAW twin)."""
 
     seq: int
     message: Message
@@ -889,10 +892,12 @@ def valid_after_echo_ms(expires_ns: int, state_received_ns: int) -> int:
     """DRIVE validity counted from the echoed STATE (contract section 2).
 
     Both times are host ``time.monotonic_ns()``; ``state_received_ns`` is when the
-    STATE whose ``mcu_time_us`` is echoed was read. Rounds down and clamps to the
-    field; raises ``ValueError`` when less than 1 ms is left.
+    STATE whose ``mcu_time_us`` is echoed was read. The MONOTONIC span is turned into
+    the MCU milliseconds it surely covers (``hostclock.mcu_span_ms``: a slewed host
+    clock and a fast MCU clock, so the board never runs past the host's expiry).
+    Rounds down and clamps to the field; raises ``ValueError`` when less than 1 ms is left.
     """
-    remaining_ms = (expires_ns - state_received_ns) // 1_000_000
+    remaining_ms = mcu_span_ms(expires_ns - state_received_ns)
     if remaining_ms < 1:
         raise ValueError("the command has less than 1 ms left")
     return min(remaining_ms, 0xFFFF)

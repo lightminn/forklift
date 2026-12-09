@@ -89,10 +89,10 @@ def state(t_us, counts=(0, 0), *, boot=1, steer=0.0, faults=None):
 class World:
     """The permit, a synthetic feed and a synthetic MCU: STATE every 20 ms, a scan every 100 ms."""
 
-    def __init__(self, boxes=(), *, mount=MOUNT, mask=None, config=CONFIG, worker=None):
+    def __init__(self, boxes=(), *, mount=MOUNT, mask=None, config=CONFIG, worker=None, **kw):
         self.feed = Feed()
         self.permit = bs.ScanPermit(self.feed, mount=mount, config_path=config, vehicle=VEH, v_max_mps=0.2,
-                                    mask_deg=mask, worker=bs.InlineLayer() if worker is None else worker)
+                                    mask_deg=mask, worker=bs.InlineLayer() if worker is None else worker, **kw)
         self.boxes, self.mount = list(boxes), mount
         self.host, self.t_us, self.k, self.counts, self.boot, self.pose_x = T0, 1_000_000, 0, [0.0, 0.0], 1, 0.0
         self.override = None  # ranges to send instead of the cast
@@ -323,6 +323,23 @@ def test_a_state_delay_over_the_budget_or_unknown_closes():
     assert w.ask() == (0.0, "state_delay_over_budget")
     w.step(1)  # the next STATE back inside the budget
     assert w.ask()[0] > 0.0
+
+
+def test_on_the_raw_clock_the_budget_judges_the_raw_bound():
+    """hostclock v3: the teleop CLI's bounds are RAW bounds x (1 + SLEW_MAX); the file's 0.03 s still judges the RAW
+    bound, so a converted 0.03 x 1.1255 s passes and the timing width takes the same length."""
+    from forklift_core.hostclock import SLEW_MAX
+    w = World(delay_scale=1.0 + SLEW_MAX)
+    assert w.permit.state_delay_s == pytest.approx(0.03 * (1.0 + SLEW_MAX))
+    w.step(25)
+    w.host += 20 * MS
+    w.t_us += 20_000
+    w.permit.on_state(Sample(w.host, state(w.t_us)), delay_s=0.03 * (1.0 + SLEW_MAX) - 1e-9)
+    assert w.ask()[0] > 0.0
+    w.host += 20 * MS
+    w.t_us += 20_000
+    w.permit.on_state(Sample(w.host, state(w.t_us)), delay_s=0.03 * (1.0 + SLEW_MAX) + 1e-6)
+    assert w.ask() == (0.0, "state_delay_over_budget")
 
 
 def test_synthetic_scan_frames_never_open_a_real_bridge():

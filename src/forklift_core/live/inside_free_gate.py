@@ -54,9 +54,12 @@ class LiftSample:
     age_us: int
     mcu_time_us: int | None = None  # the de-duplication key with the boot (None: the receipt time)
     slot: int | None = None  # the firmware's report slot (16-bit, one a STATE period; None: not known)
+    # the most host-clock time per MCU time over the count's age: ``hostclock.mono_per_mcu()`` on the link's
+    # PairClock, where the host clock may be slewed fast and the MCU clock slow; 1 for records taken as they are
+    age_scale: float = 1.0
 
     def interval(self) -> tuple[float, float]:
-        return self.rx_s - float(self.delay_s) - self.age_us * 1e-6, self.rx_s
+        return self.rx_s - float(self.delay_s) - self.age_us * 1e-6 * self.age_scale, self.rx_s
 
     def usable(self) -> bool:
         return (self.delay_s is not None and self.age_us != AGE_SATURATED and bool(self.status & COUNT_VALID)

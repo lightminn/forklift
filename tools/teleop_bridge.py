@@ -45,6 +45,7 @@ sys.path.insert(0, str(REPO))  # console/
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from console.live.server import LiveServer, MediaStore  # noqa: E402
+from forklift_core.hostclock import SLEW_MAX, PairClock
 from forklift_core.live import drive_profile as dprof  # noqa: E402
 from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
@@ -402,6 +403,7 @@ class Bridge:
         self.safety = rt.bench_safety()  # no operator statement (2026-12-07)
         self.core = rt.TeleopBridge(link=self.link, host=self.host, port=self.port, kinematics=self.kin,
                                     params=self.params, limit_mps=self.overspeed_mps,
+                                    raw_of=getattr(self.clock, "raw_of", None),
                                     floor_permit=floor_permit, safety_provider=lambda now: self.safety,
                                     cycle_s=CYCLE_S, rate_rho=rate_rho,
                                     safety_watch=SafetyWatch(load_watch_config(SAFETY_WATCH_YAML),
@@ -503,7 +505,9 @@ class Bridge:
     def _log(self, what, now_ns, data, info) -> None:
         """Every frame written (or abandoned part-way, counted as possibly delivered): a round-trip anchor's start. A
         frame the link refused before its first byte (the recovery guard, P4b-1 1-4) is kept in the record."""
-        if what in ("written", "abandoned") and info is not None and now_ns is not None:
+        if what == "written" and info is not None and now_ns is not None:
+            # an abandoned frame is not a round-trip start (Codex host-clock v2 P2): its stamp is the abandonment,
+            # after the first byte, so it would shorten the bound of a STATE that acknowledged it
             self.core.frame_written(info["seq"], now_ns)
         if what == "refused" and info is not None and self.record is not None:
             self.record.put_row({"t": "tx_refused", "host_ns": now_ns, "kind": info.get("kind"), "seq": info.get("seq"),
@@ -1876,6 +1880,7 @@ def _main(argv, stop_asked: dict) -> int:
             scan_vehicle = loaded.vehicle  # the bridge's own vehicle parse (Codex warn r1/r2 P1)
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
+                delay_scale=1.0 + SLEW_MAX,  # the link's PairClock: bounds converted from RAW (hostclock, v3)
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
                 vehicle=scan_vehicle,
                 # an advisory-only permit gives this back as the command cap: DEGRADE's is the vehicle's maximum
@@ -1884,11 +1889,14 @@ def _main(argv, stop_asked: dict) -> int:
                 accel_mps2=float(loaded.params.axle_accel_mps2),
                 allow_synthetic=synthetic is not None, degrade=degrade,
                 advisory_only=bool(degrade) and not args.obstacle_stop)
-        link = (ReconnectingLink(args.device, baud=args.baud, clock=time.monotonic_ns, exclusive=True)
+        # the link's clock (hostclock, v3): MONOTONIC stamps that keep their RAW twins for the delay bound and the rate
+        # guard -- the link and the Bridge share the one instance, so every receipt and write stamp has its twin
+        pclock = PairClock()
+        link = (ReconnectingLink(args.device, baud=args.baud, clock=pclock, exclusive=True)
                 if synthetic is None
                 else ReconnectingLink(args.device, baud=args.baud, opener=bench_opener(open_raw, synthetic["bench"]),
-                                      clock=time.monotonic_ns, exclusive=True))
-        bridge = Bridge(link, record=record, clock=time.monotonic_ns,
+                                      clock=pclock, exclusive=True))
+        bridge = Bridge(link, record=record, clock=pclock,
                         record_min_free_b=(None if args.record_min_free_gb is None or record is None
                                            else int(args.record_min_free_gb * 2**30)),
                         record_dir=None if not args.record else str(Path(args.record).resolve().parent),

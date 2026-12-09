@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from forklift_core.hostclock import ELAPSED_SCALE, RATE_RHO_MAX, mono_span_ns
 from forklift_core.mcu_link.messages import (
     ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, FaultFlag, Mode, kth_counter_delta, wheel_count_delta,
 )
@@ -213,10 +214,14 @@ def _invalid(reason: str, *, age_s=None) -> EncoderReading:
 
 def encoder_speed(samples: Sequence[Sample], now_ns: int, p: EncoderSpeedParams,
                   steering_ok: Callable[[float], bool], delay_s: float | None = 0.0, *,
-                  steering_unknown_zero: bool = False) -> EncoderReading:
+                  steering_unknown_zero: bool = False, elapsed_scale: float = 1.0) -> EncoderReading:
     """The safety speed from the newest STATE and the latest earlier STATE of the same boot at least ``dt_min_s``
     before it (MCU time), at most ``dt_max_s``: per wheel ``v = 2 pi r dc / (CPR dt)``, the mean, the yaw rate from
-    the wheel difference, the bound on the outer wheel, the directions from ``signed +- e`` (design 2)."""
+    the wheel difference, the bound on the outer wheel, the directions from ``signed +- e`` (design 2).
+
+    ``elapsed_scale``: the most real time per host-clock time over the receipt age (``hostclock.ELAPSED_SCALE`` on
+    the link's PairClock, where the host clock may be slewed slow; 1 otherwise) -- the age feeds the acceleration and
+    steering envelopes, so it is an upper bound on the physical time since the measurement."""
     if not samples:
         return _invalid("no_state")
     cur = samples[-1]
@@ -225,7 +230,8 @@ def encoder_speed(samples: Sequence[Sample], now_ns: int, p: EncoderSpeedParams,
     # none known: no safety speed
     if delay_s is None:
         return _invalid("no_delay_bound")
-    age = (now_ns - cur.host_ns) / 1e9 + max(0.0, float(delay_s))
+    rx_age = (now_ns - cur.host_ns) / 1e9
+    age = (rx_age * float(elapsed_scale) if rx_age > 0 else rx_age) + max(0.0, float(delay_s))
     if age > p.max_age_s or age < -1e-3:
         return _invalid("stale", age_s=age)
     age = max(age, 0.0)
@@ -320,9 +326,16 @@ class DelayBound:
     such a STATE is accepted no earlier one can follow it: everything after it is this session's. A write is forgotten after ``anchor_max_age_s``, long before a 16-bit seq comes
     round (22 min at 50 Hz)."""
 
-    def __init__(self, *, anchor_max_age_s: float = 2.0, drift_max: float = 100e-6, anchors_max: int = 32) -> None:
+    def __init__(self, *, anchor_max_age_s: float = 2.0, drift_max: float | None = None, anchors_max: int = 32,
+                 raw_of=None) -> None:
+        # raw_of (docs/plans/2026-12-08-host-clock-monotonic-raw.md, v3): the link's PairClock lookup. Given, every
+        # receipt and write stamp is replaced by its CLOCK_MONOTONIC_RAW twin for the anchor arithmetic (a stamp without
+        # one is not used), the drift allowance before the rate guard narrows it is the guard's own bound (RAW carries
+        # the Jetson crystal's error as well as the MCU's), and ``delay_s`` hands the RAW bound out as a MONOTONIC
+        # duration (``hostclock.mono_span_ns``). Not given (records, tests): the stamps as they are, as before.
+        self.raw_of = raw_of
         self.anchor_max_age_ns = int(anchor_max_age_s * 1e9)
-        self.drift_max = float(drift_max)
+        self.drift_max = float((RATE_RHO_MAX if raw_of is not None else 100e-6) if drift_max is None else drift_max)
         self.anchors_max = int(anchors_max)
         self._writes: dict[int, int] = {}  # seq -> write host ns (this session's frames)
         self._anchors: list[tuple[int, int, int, int, int]] = []  # (offset_ns, receipt_ns, mcu_ns, bound_ns, boot)
@@ -333,7 +346,14 @@ class DelayBound:
         self.last_anchor: tuple[int, int, int, int, int] | None = None  # the newest anchor taken (the rate guard's)
         self.base_drift = self.drift_max
 
+    def _rx(self, stamp_ns: int) -> int | None:
+        """The stamp the anchor arithmetic runs on: its RAW twin (strict), or the stamp itself."""
+        return int(stamp_ns) if self.raw_of is None else self.raw_of(int(stamp_ns))
+
     def written(self, seq: int, write_ns: int) -> None:
+        write_ns = self._rx(write_ns)
+        if write_ns is None:
+            return  # no RAW twin: this frame is no round-trip start (its acknowledgement gives no anchor)
         self._writes[int(seq) & 0xFFFF] = int(write_ns)
         if len(self._writes) > 4 * self.anchors_max:
             cut = write_ns - self.anchor_max_age_ns
@@ -355,7 +375,7 @@ class DelayBound:
         st = sample.state
         seq = int(st.last_rx_seq) & 0xFFFF
         mcu_ns = st.mcu_time_us * 1000
-        rx = sample.host_ns
+        rx = self._rx(sample.host_ns)
         prev, self._prev = self._prev, (st.boot_id, seq)
         if prev is None or prev[0] != st.boot_id:
             self._anchors = [a for a in self._anchors if a[4] == st.boot_id]
@@ -368,6 +388,9 @@ class DelayBound:
                 self.verified_boot = st.boot_id  # this STATE and every later one are this session's
             else:
                 return
+        if rx is None:
+            self._pending = None  # no RAW twin: neither an anchor nor the next one's acknowledgement
+            return
         # a STATE after an acknowledging one: measured after the acknowledged frame's handling -> an anchor
         p = self._pending
         if p is not None and p[2] == st.boot_id and mcu_ns > p[1] and rx >= p[0] \
@@ -383,31 +406,43 @@ class DelayBound:
                 self._pending = (w, mcu_ns, st.boot_id)
 
     def delay_s(self, sample: Sample) -> float | None:
+        """The STATE was measured within ``[receipt - delay_s, receipt]`` on the clock of ``sample.host_ns``. Strict:
+        the bound is computed on RAW and widened to a MONOTONIC duration (``mono_span_ns``); the receipt itself needs
+        no conversion, it is one stamp read on both clocks."""
+        rx = self._rx(sample.host_ns)
+        if rx is None:
+            return None
         mcu_ns = sample.state.mcu_time_us * 1000
-        off = sample.host_ns - mcu_ns
+        off = rx - mcu_ns
         k = self.drift_max / (1.0 - self.drift_max)
         best = None
         for a_off, a_rx, a_mcu, a_b, boot in self._anchors:
-            if boot != sample.state.boot_id or abs(sample.host_ns - a_rx) > self.anchor_max_age_ns:
+            if boot != sample.state.boot_id or abs(rx - a_rx) > self.anchor_max_age_ns:
                 continue
             b = a_b + (off - a_off) + k * abs(mcu_ns - a_mcu)
             best = b if best is None else min(best, b)
-        return None if best is None else max(0.0, best / 1e9)
+        if best is None:
+            return None
+        best = max(0.0, best)
+        return (mono_span_ns(best) if self.raw_of is not None else best) / 1e9
 
     def terms(self, sample: Sample) -> dict | None:
         """What made ``delay_s(sample)``: the winning anchor's own bound, the offset difference to it, the drift
         share, its age and how many anchors were in reach (diagnostics for the record; the bound is unchanged). The
         three shares sum to the bound before ``delay_s`` clamps it at 0, so a negative sum reads as a bound of 0, and
         the rounding to the microsecond leaves up to 1.5 us between the sum and the bound (Codex review P3-note)."""
+        rx = self._rx(sample.host_ns)
+        if rx is None:
+            return None
         mcu_ns = sample.state.mcu_time_us * 1000
-        off = sample.host_ns - mcu_ns
+        off = rx - mcu_ns
         k = self.drift_max / (1.0 - self.drift_max)
         best, n = None, 0
         for a_off, a_rx, a_mcu, a_b, boot in self._anchors:
-            if boot != sample.state.boot_id or abs(sample.host_ns - a_rx) > self.anchor_max_age_ns:
+            if boot != sample.state.boot_id or abs(rx - a_rx) > self.anchor_max_age_ns:
                 continue
             n += 1
-            parts = (a_b, off - a_off, k * abs(mcu_ns - a_mcu), sample.host_ns - a_rx)
+            parts = (a_b, off - a_off, k * abs(mcu_ns - a_mcu), rx - a_rx)
             if best is None or sum(parts[:3]) < sum(best[:3]):
                 best = parts
         if best is None:
@@ -415,11 +450,13 @@ class DelayBound:
         # rounded to the microsecond: the record carries this every cycle (50 Hz)
         return {"anchor_bound_ms": round(best[0] / 1e6, 3), "offset_diff_ms": round(best[1] / 1e6, 3),
                 "drift_ms": round(best[2] / 1e6, 3), "anchor_age_ms": round(best[3] / 1e6, 3), "anchors": n,
-                "drift_k": float(f"{self.drift_max:.4g}")}
+                "drift_k": float(f"{self.drift_max:.4g}"), "clock": "raw" if self.raw_of is not None else "host"}
 
 
-RATE_RHO_MAX = 0.001  # D5 3.11: the MCU clock rate verified within 1 +- this (10 x premise A3; HSI is +-0.4 %)
+# D5 3.11: the MCU clock rate verified within 1 +- this (10 x premise A3; HSI is +-0.4 %), against the host's RAW clock
+# since the v3 clock change (hostclock)
 RATE_UNVERIFIED, RATE_VERIFIED, RATE_OUT = "unverified", "verified", "out_of_range"
+DRIFT_PREMISE = 100e-6  # premise A3: the delay bound's drift allowance floor once the rate is verified
 
 
 class RateGuard:
@@ -809,7 +846,7 @@ class TeleopBridge:
                  kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
                  obstacle_advisory: bool = False,
                  lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M),
-                 lift_lower_calibration: int | None = None) -> None:
+                 lift_lower_calibration: int | None = None, raw_of=None) -> None:
         self.link, self.arbiter = link, link.a
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
@@ -818,7 +855,7 @@ class TeleopBridge:
         self.samples: list[Sample] = []
         self.samples_max = int(samples_max)
         self.rx_count = 0  # every STATE taken into ``samples``, numbered: the escape's cursor (one read shares a time)
-        self.delays = DelayBound()
+        self.delays = DelayBound(raw_of=raw_of)  # raw_of: the link's PairClock lookup (hostclock, v3)
         self.rate = RateGuard(rate_rho)
         self._rate_seen = RATE_UNVERIFIED
         self._last_anchor = None
@@ -965,7 +1002,10 @@ class TeleopBridge:
         if self.delays.last_anchor is not self._last_anchor:
             self._last_anchor = self.delays.last_anchor
             self.rate.add(self._last_anchor)
-            self.delays.drift_max = self.rate.drift_allowance(self.delays.base_drift)
+            # verified: the measured range's deviation, at least premise A3 (as before the RAW clock); unverified: the
+            # base, which on RAW is the guard's own bound (the arm is blocked then)
+            self.delays.drift_max = (self.rate.drift_allowance(DRIFT_PREMISE) if self.rate.verdict == RATE_VERIFIED
+                                     else self.delays.base_drift)
         self.samples.append(sample)
         self.rx_count += 1
         if self.mt is not None:
@@ -991,6 +1031,10 @@ class TeleopBridge:
 
     def rate_bound(self) -> float:
         return self.rate.rho_max
+
+    def _elapsed_scale(self) -> float:
+        """The receipt age's real-time factor: the link's PairClock stamps may come from a slewed MONOTONIC clock."""
+        return ELAPSED_SCALE if self.delays.raw_of is not None else 1.0
 
     def on_disconnect(self) -> None:
         """The host lost the device: no anchor or rate verdict of the old link survives into the new one (D5 3.10:
@@ -1422,9 +1466,11 @@ class TeleopBridge:
             unknown = self._steering_unknown()
             ok = (lambda q: False) if unknown else self._steering_ok
             reading = self._degrade_reading(encoder_speed(self.samples, now_ns, self.params, ok, delay,
-                                                          steering_unknown_zero=True))
+                                                          steering_unknown_zero=True,
+                                                          elapsed_scale=self._elapsed_scale()))
         else:
-            reading = encoder_speed(self.samples, now_ns, self.params, self._steering_ok, delay)
+            reading = encoder_speed(self.samples, now_ns, self.params, self._steering_ok, delay,
+                                    elapsed_scale=self._elapsed_scale())
         self.reading = reading
         if reading.speed.valid:
             return Feedback(self.samples[-1].host_ns / 1e9, reading.speed.signed_mps, reading.yaw_rate or 0.0,

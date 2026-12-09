@@ -214,7 +214,11 @@ class ScanPermit:
 
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
                  allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S,
-                 worker=None, accel_mps2: float = 0.8, advisory_only: bool = False) -> None:
+                 worker=None, accel_mps2: float = 0.8, advisory_only: bool = False,
+                 delay_scale: float = 1.0) -> None:
+        """``delay_scale``: the STATE delay budget's factor -- ``1 + hostclock.SLEW_MAX`` when the delay bounds come
+        converted from the RAW clock (the teleop CLI), so the file's budget still judges the RAW bound and the timing
+        width covers every bound the gate passes; 1 for bounds taken as they are."""
         import yaml
 
         self.mount = tuple(float(v) for v in mount)
@@ -254,7 +258,7 @@ class ScanPermit:
                                         tuple(t["cumulative_yaw_rad"]))
         # the timing uncertainty (memo): a revolution, the start before the stamp, the STATE measurement time
         period = float(b["scan_period_s"])
-        self.state_delay_s = float(b["state_delay_s"])
+        self.state_delay_s = float(b["state_delay_s"]) * float(delay_scale)
         dt = 2 * period + self.state_delay_s
         # the yaw part (lead 2026-12-09): the table assumes a yaw rate of v_max x AUTO's curvature range (the map
         # the layer had before the truck night took it to +-45 deg for the teleop); each scan is placed only when its
@@ -436,10 +440,10 @@ class ScanPermit:
             restart = False
         # the STATE's measurement time is known within the delay bound only while it stays inside the budget the
         # timing uncertainty dt assumed (or there is no bound at all): otherwise the permit closes until it is back
-        self.delay_over = delay_s is None or float(delay_s) > float(self.bcfg["state_delay_s"])
+        self.delay_over = delay_s is None or float(delay_s) > self.state_delay_s
         timed = not self.delay_over  # its measurement time is proven within the budget (Codex #869 r5 P1)
         if delay_s is None:
-            delay_s = float(self.bcfg["state_delay_s"])
+            delay_s = self.state_delay_s
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
