@@ -1,0 +1,328 @@
+# Insertion depth check by one LiDAR scan before the lift (2026-12-10)
+
+Lead decision 2026-12-10 (option (a) of the 실차-전체-파이프라인 report, after the real-defects split runs of
+`docs/plans/2026-12-10-sim-real-defects.md`). Status: plan, Codex review 1 taken in; stage A (observe only) first -- first result: scan-to-scan ICP, not the map.
+
+## 1. Why
+
+- S3 of the real-defects split runs (ws1 job 26764, riib `line_2_m` seed 39, wheel slip + 1 % radius + plant wheel
+  spin, no steering play) ended `Excessive body tilt in lift` on the first pallet; the defect-free run of the same
+  scene and seed (`gyro_v5_c_prelim/cb/cb_line_2_s39_gyro`) completed.
+- A wheel spin (125.0-126.5 s, kind `moving`) fell inside `insert`: the body slowed from 0.057 to 0.012 m/s and stood
+  at x 0.81 m while the encoders went on counting the commanded rotation. The insertion ended on odometry, short of
+  its target, and the lift tipped the pallet (the same side as the 2026-10-08 tilt at 292 mm).
+- Neither the speed control nor the stall checks reacted: they read the encoders, which were turning. A traction
+  loss on the plant side is not visible to an encoder-only check.
+- The real truck has the same exposure on a slippery floor.
+
+## 2. What was ruled out (checked 2026-12-10)
+
+- **The camera.** `config/isaac_perception_camera.yaml` mounts it 0.75 m ahead of `base_link`, 0.27 m up (the real
+  D435i also sits on the mast above the forks). At S3's insertion end the camera is at x 1.56 m, past the pallet
+  front face at x 1.51 m and above the pallet, so the face is out of view. Real-truck near recognition is also
+  unproven: the offline D435i check found the pallet 0/60 within 1 m (#594, the face-scale cap), and #817-#846 were
+  speed, recording and evaluation work, not a fix of that cap.
+- **SLAM as it runs now during the hold.** In S3's 8 s of insertion SLAM processed one scan (119.2 s); every other
+  scan was answered `skipped`, so through the spin the SLAM and held estimates stayed 0.015 m apart. The cause is not
+  the hold: `slam_link.KeyframeGate` sends a scan to slam_toolbox only after 0.5 s and 0.447 m (or 0.5 rad) of
+  odometry travel since the last processed one, and an insertion is about 0.36 m. That gate exists for a reason:
+  processing every 10 Hz scan ruined the map (job 754: 0.146 against 0.062 m).
+- **Comparing continuously during the insertion** (the lead's optional extension): in mapping mode every scan sent
+  becomes a graph node, so one every 0.1 m brings job 754's damage back. Not done in mapping mode; to be looked at
+  again for localization mode (4, step 0b), where a scan adds no node.
+- **Slowing the last stretch.** The simulated spin does not depend on speed, so it shows nothing there; it may help on
+  a real floor, but it is not a check.
+
+## 3. Design (revised after Codex plan review 1)
+
+The premise is not shown yet: that one scan at the insertion end measures the along-entry-axis travel to 0.03 m. The
+Isaac scan plane is 1.05 m up (`config/isaac_slam_lidar.yaml`; the real 1.05 m in `config/real/lidar.yaml` is an
+unmeasured setting), above a floor EPAL 6 (0.144 m), so the pallet itself is not in the scan; what constrains the
+entry axis is whatever wall, rack or marker faces it, and racks or tall loads can bias a match. S3's 0.015 m
+held-vs-SLAM offset is a correction kept through skipped scans, not an error bound (Codex review 1 P2). So the plan
+runs in two stages and nothing moves the truck before stage A has numbers.
+
+### Stage A -- observe only (no change to the truck's motion, no change to the SLAM graph)
+
+- At every insertion end (and, for the error distribution, along the whole insertion), match the current scan against
+  the map the run already holds (the latest `/map` grid the runner received) around the held pose, off the SLAM
+  graph: a small correlative search (along-axis +-0.15 m, lateral +-0.05 m, yaw +-0.03 rad), not a slam_toolbox
+  node -- a forced keyframe would change the graph, the next keyframe and the release jumps (Codex review 1 P2).
+- Report per check: the along-axis estimate, its information (the match score's curvature along the entry axis; a
+  scene where only walls parallel to the axis are seen has none), the signed error against the truth, and both forks'
+  actual depth.
+- First offline, on runs already recorded (S3 `s3b_line_2_s39` and the defect-free `cb_line_2_s39_gyro` family keep
+  `slam_log.npz` scans and the bridge's maps): no new Isaac time. Then, if it holds up, as a runner record option.
+- Real truck: stage A's result makes the SLAM replies unnecessary for this check -- the real loop already takes raw
+  scans through `ScanFeed`, and stage B matches two of them (review 2 P3). The localization replies stay as they are.
+- Pass for stage A: in the recorded scenes, at insertion ends, an along-axis signed error whose spread is well under
+  the 0.03-0.04 m to be caught, with the information measure telling the scenes where it is not.
+
+### Stage A, first result (S3 only, 2026-12-10)
+
+Run offline on S3's own records (ws1 `test_runs/sim_defects_1210/s3b_line_2_s39`: `run/slam_log.npz` scans and truth
+laser poses, `run/slam_records.json`, `bridge/maps.npz`), reference = the scan at insert start (118.41 s). The actual
+odometry loss over the spin, from the truth: **0.047 m** (not 0.0855).
+
+| Method | error vs truth, normal insertion | error at the end (after the spin) | caught of 0.047 m |
+|---|---|---|---|
+| held estimate (odometry) | +0.000 → +0.004 m | +0.047 m | -- |
+| local match against SLAM's map (0.05 m grid, off the graph) | +0.000 → +0.014 m, steps of 0.005 | +0.017 m | 0.030 m |
+| scan-to-scan ICP (`scan_match.match_scans`), insert-start scan → current, odometry as the guess | ≤ 0.0001 m | 0.0000 m | 0.047 m |
+| the same with Gaussian range noise σ 0.01 / 0.03 m added to both scans | ≤ 0.0012 / ≤ 0.0030 m | 0.0002 / 0.0019 m | ≈ 0.047 m |
+
+ICP accepted every scan (information 68-84, median residual ≤ 0.014 m with σ 0.03). The along-axis width of the map
+match at 97 % of its best score was 0.075 m in every scan -- the map, not the scan, limits it.
+
+So the check should not use the map: **match the scan at the insertion end to the scan taken at the insertion start**
+(both raw LiDAR, no SLAM graph, no forced keyframe; the same on the real truck), and compare that travel with the
+odometry's. It measures the travel since the insertion start, where the near tracker / capture already placed the
+truck; the capture's pallet-position limit above still holds.
+
+Widened the same day to five recorded defect-free insertions on ws1 (`a2b2_isaac_1da815c0/normal_aisle_rack_level_s0-2`,
+`a2b2_isaac_1da815c0/normal_conveyor_raised_s0`, `a2bctl_feac5fee/floor_conveyor_s0`; one insertion each, 0.413-0.415 m),
+range noise σ 0.03 m added, insertion start → end:
+
+| Scene | held − truth | ICP − truth | ICP accepted | ICP − truth along the insertion | with the guess +0.05 / +0.085 / +0.12 m |
+|---|---|---|---|---|---|
+| aisle rack ×3 | ≤ 0.0003 m | −0.0016 … −0.0033 m | yes (information 159-167) | ≤ 0.0051 m | −0.0021 … −0.0037 m, accepted |
+| conveyor ×2 | ≤ 0.0004 m | −0.0003 m | **no, `degenerate`** (information 43-47 < 50) | -- | −0.0003 … −0.0014 m, still `degenerate` |
+
+So no false shortfall in racks (all within 0.005 m, against a 0.03 m tolerance), and the match comes back to the
+truth from a guess up to 0.12 m too deep -- the case of a spin that over-counts. In the conveyor scenes the general
+check (smallest eigenvalue of the normal matrix) refuses the match although its along-axis value is right: some other
+direction is weakly seen there. Stage B should judge the information along the entry axis (the normal matrix's
+forward component), not the smallest eigenvalue, or the conveyor insertions all end `unmeasured`.
+
+Limits of this result: one scene (line_2, a hall), one insertion, simulated scans (no multipath, no moving people,
+noise added as independent Gaussian). Still open: the real truck's recorded scans when a hardware day gives an insertion
+(real A2M12 noise, reflections, people), and the along-axis information measure for the conveyor case.
+
+### Stage B -- correct (rewritten after stage A and Codex plan review 2)
+
+- **Scans and their times (review 2 P2, review 3 P2).** `P0` is a scan whose whole beam-time window (first to last
+  beam, with the real truck's stamp uncertainty, `sensors/lidar_cfg.py`) lies inside the standstill right before the
+  insertion's first forward command, and the depth at `P0` is computed from that scan's own pose -- not the
+  transition's (a scan from the approach's motion would count the approach twice); the end scan is the first whose acquisition started after the stop is confirmed (real C already
+  confirms the stop before its transition; the plain path-end latch does not, so the loop waits for it). Each is
+  paired with the odometry at its acquisition time. If `P0` was missed, the check is `unmeasured` for that insertion
+  -- never re-taken mid-drive (a spin before it would drop out).
+- **Static support, judged after the match, plus a leave-one-face-out test (review 2 P1, review 3 P1 and P2).** The
+  match runs on the unmasked scans (masking the end scan by odometry first can delete the very face the error is in:
+  with the guess 120 mm deep the front wall's 181 points all fell out). At the matched pose the endpoints near the map's
+  occupied cells are counted as static support (map: Isaac the run's latest `/map`; real truck the survey bundle grid
+  the executor already loads, `live/real_run.py` -- the real bridge's `/map` subscription ends after start). Map
+  proximity alone does not clear a moved face: on a 0.05 m grid dilated one cell a face moved 40 mm keeps all its
+  points and gave a 40 mm false shortfall at 100 % inliers, zero residual and axis information 181 -- past the
+  carriage limit at the nominal 330 mm. So the scan's line faces (the matcher's own line fits) are each left out in
+  turn and the match redone: if the shortfall disappears, or the entry-axis information falls below the threshold,
+  with any single face out, the verdict is `unmeasured` (no re-drive).
+- **Measurement.** `scan_match.match_scans(P0_static, end_static, initial = odometry travel)`; its own acceptance
+  (inliers, residual, cycle) must pass, except that a `degenerate` refusal alone is re-judged below.
+- **Information along the pallet entry axis, other directions freed (review 2 P1, review 3 P2).** From the matcher's
+  Jacobian in the pallet entry frame: project the entry-axis column off the span of the lateral and yaw columns (by
+  SVD, so a rank-deficient lateral / yaw part -- one wall square to the axis, which measures the axis exactly but not
+  lateral motion -- still works) and take the remaining squared norm. A Schur complement `H_aa - H_ao H_oo^-1 H_oa`
+  needs `H_oo` invertible, which that wall is not. The forward component alone gave 100.5 on a diagonal wall whose
+  axis information was 0 once lateral motion was freed. The threshold is set from stage A's recorded insertions
+  (rack and conveyor) before coding; a new small function beside `match_scans`, its acceptance unchanged for its other
+  users.
+- **Remaining depth (review 2 P1).** `remaining = target depth - (depth at P0 + matched travel)`, the depth at `P0`
+  signed (the default path starts the fork tips 100 mm before the face; real C already records the insertion-start
+  depth in `mission/cargo.py`). Example: target 330 mm, matched travel 383 mm, depth at `P0` -100 mm → 283 mm in,
+  47 mm left. Never the previous `short`.
+- **Candidates.** Only an insertion that ended at its path end; a stop by the near tracker's carriage-edge clearance or
+  any pocket or obstacle protection is not re-driven (review 1 P1).
+- **Re-drive.** `remaining > 0.02 m` (a trigger value; stage A's matched travel was within 0.005 m in every recorded
+  insertion -- six insertions do not settle a false-alarm rate, so the value is provisional and recorded): a new short
+  insert segment of `remaining` less a stopping allowance, capped by the insertion rule and the carriage limit,
+  installed through the existing insert path and its protections (pocket, obstacle, real C forward limit) -- not a
+  re-call of the latched tracker. Before installing it, the segment is checked against the same forward limit the
+  real C protection applies (computed there from the held odometry plus stopping distance and yaw allowance): if that
+  limit leaves no drivable segment, no re-drive is installed and the verdict is `short` (a re-drive the protection
+  would stop turns today's lift into a `past_forward_limit` alarm -- review 3 P2). Then the same check again from `P0`. At most two re-drives.
+- **Verdicts (review 2 P2, review 3 P2).** `ok`: the final remaining depth's upper bound (remaining + its
+  uncertainty) at most 0.02 m, after zero, one or two re-drives -- a confirmed depth after a second re-drive is a
+  success. `short`: a shortfall confirmed after two re-drives, the cap reached, or no drivable segment under the
+  forward limit: warning + record, then lift, the mission not counted a success. `unmeasured` (no `P0`, no end scan, the
+  match refused, too little axis information): warning + record, lift as today (lead rule 2026-12-05), not counted a
+  success. A bridge or link failure keeps its current path; existing refusals stay; the body tilt check stays the
+  stopping protection.
+- **Where (review 2 P2).** The mission core holds the decision and the state change (both loops call `core.arrive()`);
+  the loops supply the scans and run the match. The real loop takes the scan from its existing `ScanFeed` intake and
+  runs the match as a deadline-bound task while the truck stands -- not inside the control tick (synthetic 400-point
+  matches took 25-41 ms; the real tick waits from 30 ms and goes to the emergency path past 60 ms). Option
+  `insert_depth_check`, default `off`; runner `--insert-depth-check off|on`, registered in the near-field contract.
+- **Record.** Per insertion: `P0` and end scan stamps and their odometry, depth at `P0`, matched travel, static point
+  counts, `I_axis`, remaining depth, each re-drive, the verdict.
+
+**Limit to keep in view (lead 2026-12-10):** the reference for depth is the pallet front face as located in the map
+frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects
+the truck's travel since the capture, not the capture.
+
+## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
+
+**Why.** Learner run b117all3 (ws1 26806): a start spin counted 0.46 m on the encoders while the truck moved 0.03 m
+(t 1.4-3.0 s). slam_toolbox searches only `correlation_search_space_dimension: 0.5` (+-0.25 m) around the odometry
+prior and `distance_variance_penalty: 0.5` pulls toward it, so it took back about 0.25 m and left 0.19 m; the whole map
+then stayed shifted by about 0.18 m, the world-defined tour passed that much closer to pallet P-1, the permit held it
+and the replan found its start invalid at 13 m. The area ahead was not degenerate: the insert-start scan matched every
+later scan within 1 mm of the truth, forward information 370-390 with lateral and yaw freed.
+
+**Design (revised after Codex review 4: the guard moves SLAM's search, never the odometry).** Correcting the odometry
+split it (the bridge reads the sent pose, the controller, the C forward limit and the obstacle placement read
+`RealLoop.odom_pose` / `odom_history`) or, applied to the shared state, doubled the SLAM correction already in force
+(review 4 P1 x2). So the encoders' odometry stays as it is everywhere; the guard only gives slam_toolbox a better prior:
+- each scan sent to SLAM carries two poses: `odom_from_base` (raw, as today: the bridge computes `map_from_odom =
+  pose o odom_from_base^-1` from it, so the correction reaches every reader through the existing path, hold / release
+  included) and `prior_from_base` = raw + the guard's accumulated along-axis offset, which the bridge publishes as the
+  `odom -> base_link` TF slam_toolbox searches around. Without a guard flag the two are equal (today's behaviour);
+- the split itself fits slam_toolbox's reply contract (review 5 P3: it looks the TF up at the scan's stamp and
+  publishes `/pose` at that stamp; the bridge composes it with the raw pose's inverse). But slam_toolbox does **not**
+  filter a wrong prior: it matches sequentially against recent scans and puts the result into the graph without a
+  response gate, in mapping and in localization (review 5 P1, Mapper.cpp 2.8.5). So a false flag does reach the pose;
+  the guard's own acceptance must keep it out. Leave-one-out therefore drops whole bearing sectors, not faces: the scan is cut
+  into four 90-degree sectors about the travel axis (ahead, left, behind, right); one object -- a door, a box, a face
+  cut by an occlusion -- sits in one sector. The travel-axis information must come from at least two sectors, each
+  giving at least a quarter of it, and the match redone with each sector left out must give the same travel within
+  0.02 m. (Implementation note: segments cut at 1 m gaps, as first written after review 6, made a closed room one
+  segment, so a normal drive could never pass; a sector holds one object either way.) A single moving structure that
+  alone carries the travel axis is then never enough (review 4 P1, review 6 P1: the occluded box moved 80 mm with the
+  truck, matched 0.22 m with axis information 112 -- `one_structure`). What stays: where one structure is all the
+  scan has along the axis, the guard says `unmeasured`; no LiDAR rule can tell a spin from that structure moving,
+  only another sensor could.
+  Isaac step 5 compares, on the same input, the published pose and the graph with the raw and with the shifted prior
+  in a weakly supported and in a repeated-structure stretch;
+- reference and cadence: the reference scan is held until the raw rear-axle travel since it reaches 0.3 m (or
+  0.5 rad with a net travel that fixes a direction); the check then runs on the next scan sent to SLAM, so a flag acts
+  before that scan's SLAM input (review 4 P2), and the sending cadence is untouched. Pairs of consecutive sent scans
+  would not do on the truck: the real bridge takes a scan about every 98 ms, and a 0.46 m spin over 1.6 s puts only
+  about 26 mm into one pair (review 5 P2);
+- capture: the match is run from two guesses, the odometry step and zero travel along the axis; when both are
+  accepted and their travel along the axis differs by more than 0.02 m the pair is `unmeasured` and the prior is not
+  changed (review 6 P1: a fixed structure repeating every 0.46 m gave 469 mm from the odometry and 0 mm from zero,
+  both accepted, and the lower residual would have taken 0.46 m off a normal drive); when only one is accepted it is
+  used -- the matcher pairs points only within 0.3 m (`scan_match` correspondence
+  limit), so from a 0.46 m odometry guess alone a scene with only a front wall returns `no_overlap` (review 5 P2);
+  `over = odometry rear-axle travel - matched rear-axle travel` along the odometry's direction, the LiDAR mount applied;
+  `over > 0.05 m` adds the shortfall to the offset;
+- a reversal (the odometry going back against the reference's direction) makes that scan the new reference, so the
+  next pair is one direction: in b117all3 the spins came as the truck began to reverse, and holding the straddling pair
+  threw three of them away (0.10, 0.37, 0.10 m) at the real cadence;
+- held (no offset change, no flag) when the pair cannot fix a direction: net rear-axle travel under 0.1 m or a turn
+  above 0.2 rad/s during either scan's beam window (a 98 ms real
+  revolution deforms a 5 m return by about 0.1 m at 0.2 rad/s, review 4 P2); not measurable (too few points,
+  refused, too little travel-axis information): no offset change, warning + record. Never a stop;
+- acceptance as in 3 (a lone `degenerate` re-judged on the travel-axis information, lateral and yaw freed).
+**Offline check with the final rules (2026-12-10, `SpinGuard` over each run's scans in their original order, laser
+frame; mode kf = only the scans SLAM processed are sent, as in Isaac; mode all = every scan, the real cadence; truth
+only grades: an `over` is real when the odometry over-counted the pair by more than 0.025 m).** Script
+`idc_a/replay.py` (session scratch; the record that cites this table will carry the script and its output).
+
+| Run | Defects | Checks kf / all | Flags real / false, kf / all | Offset error after a flag (max) | Not measured kf / all | Over-counts > 0.05 not flagged |
+|---|---|---|---|---|---|---|
+| learner b117all3 (26806) | play, slip, radius, spin, A2 | 48 / 79 | 5/0, 8/0 | 9 mm | 0 / 0 | none |
+| S3b (26764) | slip, radius, spin, A2 | 63 / 101 | 4/0, 5/0 | 1 mm | 36 / 54 | kf 5, all 5 (start 0.30-0.45 `too_few_points`; 0.07-0.17 `one_structure`) |
+| aisle_rack s0 / s1 / s2 | none | 97-111 / 157-169 | 0/0 | -- | 35-40 / 46-57 | -- |
+| conveyor raised s0, floor conveyor s0 | none | 51, 77 / 76, 114 | 0/0 | -- | 49, 63 / 70, 95 | -- |
+| survey_1209a (whole) | none | 209 / 320 | 0/0 | -- | 16 / 26 | -- |
+
+No false flag in either mode; on defect-free runs the largest over-count left is 9 mm. The final rules cost
+coverage, not correctness: S3b's hall gives one structure along the travel in a third of its checks, and there the
+guard says `unmeasured` (warning) and the spin goes to SLAM as today. The conveyor scenes are mostly not measurable
+(too few points within 8 m, single-structure views); defect-free there, so nothing missed. Changes the replay forced,
+each with its unit test: the quarter-share-per-sector rule refused real spins in plain halls (shares 66/22/13 %, all
+leave-outs agreeing) and was dropped -- leave-one-sector-out alone carries the rule, at half the axis bar (25), started
+from the accepted match; and the reversal re-reference above.
+
+**Real truck (lead condition 1).** The guard sits where both live and replayed scans become bridge scans --
+`RealSlamSource._prepare` (live `ScanFeed` and the replay run both pass there; review 4 P2: a guard on `ScanFeed`
+alone is bypassed by the replay) -- and runs off the control tick as a deadline-bound task. Its result is a candidate
+bound to the scan id and committed (reference moved, offset changed) only when that scan is actually written to the
+bridge; a scan replaced in the waiting slot or withdrawn on a link generation change commits nothing (review 5 P2).
+The task's deadline sits inside the 250 ms freshness from first beam to reply: late, the scan goes with the current
+prior and the late result is dropped. Start and reseed: the seven start scans go with the prior equal to the raw pose
+(L4 scores scans 5-7's `/pose`); after `ready` the offset starts at 0 with a fresh reference and from then on every
+scan carries the accumulated offset, flag or not -- never set back to equal, which would jump the prior backwards
+(review 5 P2). A new instance (seed) starts the same way. `slam_real_scan` carries
+`prior_from_base`; `real_bridge_core` / `real_slam_bridge.publish` publish it as the TF and keep computing the
+correction from `odom_from_base`. Validation needs encoders that over-count on the same time axis as the scans: the
+HIL model gets the spin defect `plant/sim_defects` already has for Isaac (review 4 P2: `--replay` takes its `STATE`
+from the HIL model, so a recorded spin cannot be replayed from scans alone), and the HIL comparison with the guard on
+and off reads the sent prior, the correction, the control pose, the C forward limit and the hold release.
+
+**Alternative kept as such.** Widening `correlation_search_space_dimension` to 1.0 m is one line, but slam_toolbox's
+search grows about four times and a spin over 0.5 m is still left; it would also not correct the executor's pose
+between keyframes.
+
+## 4. Steps
+
+1. Stage A offline: a tool reading a run's `slam_log.npz` scans, the bridge's kept maps and the truth, giving the
+   along-axis estimate, information and signed error per insertion end and along insertions; run on S3 and the
+   defect-free family. The actual loss in S3 is the integral of the speed shortfall over the spin, not
+   0.057 x 1.5 = 0.0855 m (Codex review 1 P3) -- recompute it from the truth.
+2. Report the numbers to the lead; decide stage B on them.
+3. Stage B (lead approved the rewrite 2026-12-10): tests first (forward-axis information on synthetic scans --
+   a corridor along the axis has none, a single wall square to the axis has it with lateral unobserved; a face moved
+   40 mm caught by leave-one-face-out; the remaining-depth arithmetic with the depth at `P0`; the candidate rule; the
+   verdicts `ok` / `short` / `unmeasured` and the one lift rule for `short` and `unmeasured`; no re-drive when the
+   forward limit leaves no segment), the core option and runner argument default `off`, near-field contract entry; Isaac S3 again
+   (seed 39, the same defects) and one defect-free `aisle_rack` run with it on. Success includes the actual fork depth,
+   carriage clearance and forbidden contacts, not only a finished lift.
+5. Spin guard (core and offline replay done at the commit that carries this line): tests first (synthetic spin: identical scans, odometry 0.46 m on -> offset 0.43 and prior moved,
+   raw odometry untouched; lateral-only error -> no flag; the held cases -- under 0.1 m, mixed direction, turning --
+   no offset change; too few points -> warning); the offline replay redone on the original scan times with the final
+   rules (the 0.3 m reference, the two guesses, leave-one-segment-out, the held cases, rear-axle travel) on the same
+   eight runs plus a synthetic door moved with both faces; a capture test with a real travel of 30 mm under a 0.46 m
+   odometry guess, and a scene where neither guess captures (warning, no flag); a fixed structure repeating at the
+   odometry step's length with a normal drive (the two guesses disagree -> `unmeasured`, prior unchanged); an object
+   whose returns are cut by a 0.5 m occlusion moved 80 mm while the truck drives normally (one segment, under two
+   segments of axis information -> no flag);
+   the core class; the Isaac link sends the prior as the TF; runner option `--spin-guard off|on` (default off,
+   near-field contract entry); Isaac: learner b117all with spin on (26806's settings) with the guard, and one
+   defect-free survey with it on (no flag expected).
+6. Spin guard on the real truck: `prior_from_base` through `RealSlamSource._prepare` -> `slam_real_scan` ->
+   `real_bridge_core` / `real_slam_bridge` (TF from the prior, correction from the raw); the HIL model's spin defect;
+   HIL with the guard on and off (sent prior, correction, control pose, C limit, hold release); default off until that
+   HIL comparison and a teleop check on the truck (order sheet row ⑩'s recording gives the first real scans).
+7. Real truck: the order sheet row ⑩ (`2026-12-09-truck-day-order-sheet.md`) records an insertion's LiDAR with two
+   tape readings; the matched travel against the tape is stage A's real value.
+4. Default on is a separate PR under the replay-gate rule (runs29, HIL).
+
+## 5. Self-review
+
+- Codex adversarial review 1 (5d4e697ca): P1 re-driving by `short` over-inserts; P1 a carriage-protection stop must
+  not be re-driven; P2 one-scan along-axis information unproven (scan plane above the pallet, racks); P2 a forced
+  keyframe changes the graph, the next keyframe and release jumps; P2 the real truck already gets fresh replies (0b);
+  P2 warn-and-lift only for missing evidence; P3 the S3 loss to be integrated. All taken into 3-4 (stage A first,
+  off the graph; stage B rules).
+- Codex plan review 6 (dea17d843, the spin guard's third and last round): P1 0.3 m segments are not objects (an
+  occluded object counted twice) -> segments at 1 m gaps and the axis information from at least two segments; P1 the
+  lower residual of two disagreeing guesses turns a repeated structure into a spin -> disagreement is `unmeasured`.
+  Both behaviour changes, taken; the plan review ends here (lead: 1-3 rounds), the Isaac comparison of step 5 decides.
+- Codex plan review 5 (168cfc910, the spin guard's second round): P1 slam_toolbox takes a wrong prior into the graph
+  (-> leave-one-segment-out, Isaac raw vs shifted prior comparison); P2 consecutive real scans too close (-> 0.3 m
+  reference); P2 commit at the actual send, 250 ms deadline; P2 start scans raw, offset kept after `ready`; P2 capture
+  from 0.46 m (-> two guesses). Taken into 3b and step 5.
+- Codex plan review 4 (9c49e9fd7, the spin guard's first round): P1 correcting the sent odometry splits it from the
+  controller / C limit / obstacle placement, P1 correcting the shared odometry doubles SLAM's correction, P1 two faces
+  moving together survive leave-one-out (-> the guard only moves SLAM's prior; the correction stays raw-based); P2 a
+  separate 0.3 m cadence does not precede the keyframe (-> checked on the sent scans), P2 motion during a scan and
+  undetermined direction (-> held cases, rear-axle travel), P2 the replay bypasses `ScanFeed` and cannot over-count
+  (-> `RealSlamSource._prepare`, HIL spin defect). Taken into 3b and steps 5-6; the offline table is to be redone
+  with the final rules (step 5).
+- Codex plan review 3 (88538d700, the last planned round): P1 a face moved 40 mm passes a one-cell map mask (→ static
+  support judged after the match plus leave-one-face-out, else `unmeasured`); P2 masking by odometry first deletes
+  the face the error is in (→ match unmasked; real mask from the survey bundle grid); P2 Schur complement needs an
+  invertible lateral / yaw block (→ SVD projection); P2 `0.02 + uncertainty` widened success (→ upper bound ≤ 0.02),
+  `short` lift made one rule; P2 `P0` inside the standstill, its own pose; P2 the real C forward limit checked before
+  installing a re-drive. Taken into 3. Before coding stage B: stage A redone with stage B's own rules (S3 and the
+  guesses 50 / 85 / 120 mm, the leave-one-face-out test, the synthetic moved-face and single-wall cases as unit
+  tests), and the independent review (agy).
+- Codex plan review 2 (f30523d71): P1 remaining depth missed the depth at `P0`; P1 forward-component information is
+  fooled by a diagonal wall and a moved face (Schur complement on the entry axis, static points only); P2 20 mm is a
+  trigger, verdicts defined apart; P2 `P0` / end scan timing; P2 core decides, loops supply scans and run the match
+  off the tick, re-drive as a new segment; P2 row 10 needs `mkdir` and a check of both stops' scans; P3 wording. All
+  taken into 3 and the order sheet.
+- Recomputation from S3's raw data: done in stage A (the 0.047 m loss from the truth). Independent review (agy) for
+  unstated premises: before coding stage B.

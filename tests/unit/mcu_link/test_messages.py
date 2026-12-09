@@ -275,10 +275,12 @@ def test_link_decoder_counts_message_level_errors():
 
 
 def test_valid_after_echo_ms():
-    assert valid_after_echo_ms(1_150_000_000, 1_000_000_000) == 150
-    assert valid_after_echo_ms(1_150_999_999, 1_000_000_000) == 150  # rounds down
+    # the MCU milliseconds a MONOTONIC span surely covers: x (1 - 0.001) / (1 + 0.1255), rounded down (hostclock v3)
+    assert valid_after_echo_ms(1_150_000_000, 1_000_000_000) == 133
+    assert valid_after_echo_ms(1_150_999_999, 1_000_000_000) == 134  # 134.4, rounded down
+    assert valid_after_echo_ms(1_002_000_000, 1_000_000_000) == 1
     assert valid_after_echo_ms(10**12, 0) == 65535  # clamped to the field
-    for expires in (1_000_000_000, 1_000_999_999, 999_000_000):  # nothing left to send
+    for expires in (1_000_000_000, 1_000_999_999, 1_001_100_000, 999_000_000):  # nothing left to send
         with pytest.raises(ValueError):
             valid_after_echo_ms(expires, 1_000_000_000)
 

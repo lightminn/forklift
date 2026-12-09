@@ -51,6 +51,13 @@ class PtyDevice:
         self.last_read_ns = None
         self.dec = LinkDecoder()
         self.sent = []
+        self.clock = None  # the CLI's link clock (PairClock), as ReconnectingLink(clock=...) stamps with it
+
+    def use_clock(self, clock):
+        """``ReconnectingLink(path, clock=...)``'s stand-in: receipt and write stamps from the CLI's PairClock, so the
+        strict delay bound finds their RAW twins (hostclock, v3) as it does on the real link."""
+        self.clock = clock
+        return self
 
     def watch(self, host):
         """Every frame the host reports written, decoded (the host's log, chained)."""
@@ -70,13 +77,14 @@ class PtyDevice:
         events = []
         data = self.tty.read_available()
         if data:
-            self.last_read_ns = time.monotonic_ns()  # as ReconnectingLink: the read time the record keeps
-            events += host.on_bytes(data, now_ns)
-        return events + host.tick(now_ns)
+            # as ReconnectingLink: the read time the record keeps, from the link clock when it has one
+            self.last_read_ns = time.monotonic_ns() if self.clock is None else self.clock()
+            events += host.on_bytes(data, now_ns if self.clock is None else self.last_read_ns)
+        return events + host.tick(now_ns if self.clock is None else self.clock())
 
     def transmit(self, host, now_ns):
         if self.tx_enabled:
-            self.tty.pump_writes(host, now_ns)
+            self.tty.pump_writes(host, now_ns, self.clock)
         return []
 
 
@@ -836,7 +844,7 @@ def test_the_cli_starts_on_the_model_with_an_open_recovery_record_warns_and_reco
 
     try:
         dev = PtyDevice(m.master)
-        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, clock=None, **kw: dev.use_clock(clock))
         monkeypatch.setattr(tb.Bridge, "__init__", init)
         rec = tmp_path / "run.jsonl"
         code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0"])
@@ -908,7 +916,7 @@ def test_the_cli_exits_armed_and_leaves_the_mcu_disarmed(mcu_model, tmp_path, mo
 
     try:
         dev = PtyDevice(m.master)
-        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, clock=None, **kw: dev.use_clock(clock))
         monkeypatch.setattr(tb, "run", run_armed)
 
         class NoServer:  # the stand-in console reads the channels itself (a real server would drain them)
@@ -945,7 +953,7 @@ def test_the_cli_runs_against_the_model_records_and_disarms_at_the_end(mcu_model
 
     try:
         dev = PtyDevice(m.master)
-        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, clock=None, **kw: dev.use_clock(clock))
         monkeypatch.setattr(tb.Bridge, "__init__", init)
         rec = tmp_path / "run.jsonl"
         code = tb.main(["--device", "pty", "--port", "0", "--record", str(rec), "--duration-s", "1.0"])
@@ -1022,7 +1030,7 @@ def test_a_failed_start_or_ctrl_c_still_closes_the_record_with_its_footer(mcu_mo
     m = Model(mcu_model)
     try:
         dev = PtyDevice(m.master)
-        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, clock=None, **kw: dev.use_clock(clock))
 
         class BadServer:
             def __init__(self, *a, **k):
@@ -1154,7 +1162,7 @@ def test_a_configuration_changed_while_starting_is_recorded_and_the_drive_goes_o
     m = Model(mcu_model)
     try:
         dev = PtyDevice(m.master)
-        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, **kw: dev)
+        monkeypatch.setattr(tb, "ReconnectingLink", lambda path, baud=None, clock=None, **kw: dev.use_clock(clock))
         real = tb.config_identity
 
         def stale(*a, **kw):

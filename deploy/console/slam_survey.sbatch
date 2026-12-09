@@ -26,6 +26,8 @@
 #   plans no mission, and the runner exports its stage when a mission plans; its stage provenance must match),
 #   MAP_PARAMS (repository path of the mapping params; ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml),
 #   SCENE_FILE (a tools/riibotics_isaac_scenes.py scene, as isaac_live.sbatch takes it; unset: the factory hall),
+#   EXPLORE (off; on: the autonomous survey's explorer drives instead of a TOUR or CYCLE, plan 2026-10-27 A-v6) with
+#   EXPLORE_ZONE ("-1.0 7.0 -2.5 2.5": x_min x_max y_min y_max in the site frame), EXPLORE_TIME_S (2400), EXPLORE_PATH_M (150),
 #   GYRO (off; measured: the gyro heading, gyro plan v5 A5) with GYRO_MODEL / GYRO_LAYER (repository paths: the model
 #   and the obstacle layer with its age table; unset, the 10-23 pair) -- env.sh records them and their SHA-256
 #
@@ -55,6 +57,8 @@ fi
 # reported on request (its own baselines; never mixed with the default's), nothing else (no other age table).
 ENCODER_MODEL=${ENCODER_MODEL:-team_spec_quantized}
 case "$ENCODER_MODEL" in reported|team_spec_quantized) ;; *) echo "ENCODER_MODEL must be reported or team_spec_quantized"; exit 2;; esac
+case "${EXPLORE:-off}" in off) ;; on) [ -n "${TOUR:-}" ] && { echo "EXPLORE=on drives without a TOUR"; exit 2; } ;;
+  *) echo "EXPLORE must be off or on"; exit 2;; esac
 GYRO=${GYRO:-off}
 # gyro plan v5 A5: GYRO_MODEL / GYRO_LAYER name the model and the obstacle layer carrying the age table made for it
 # (repository paths); unset, T2's 10-23 pair. They need GYRO=measured.
@@ -96,6 +100,16 @@ JOB=${SLURM_JOB_ID:-local$$}
 # the survey's mapping params, relative to the repository (the bridge container sees it under /workspace)
 MAP_PARAMS=${MAP_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml}
 [ -f "$ROOT/$MAP_PARAMS" ] || { echo "no mapping params $MAP_PARAMS"; exit 2; }
+# a session scene file (the explore rooms, tools/explore_scenes.py) needs the near re-draw on, as the runner requires
+# of every session (run_transport.py; riib passes it too); added to EXTRA_ARGS so the shared runner.sh stays as it is
+if [ -n "${SCENE_FILE:-}" ]; then
+  SCENE_FORMAT=$(PYTHONPATH=$ROOT/src "$VENV_PY" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("format", ""))' \
+    "$SCENE_FILE") || { echo "SCENE_FILE $SCENE_FILE does not read"; exit 2; }
+  if [ "$SCENE_FORMAT" = riibotics_isaac_session_v1 ]; then
+    case " ${EXTRA_ARGS:-} " in *" --near-capture-redraw "*) ;;
+      *) EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }--near-capture-redraw always";; esac
+  fi
+fi
 mkdir -p "$OUT"
 export OMNI_KIT_ACCEPT_EULA=YES OMP_NUM_THREADS=2 PYTHONPATH=$ROOT/src
 CPU0=$(taskset -cp $$ | awk -F': ' '{print $2}' | cut -d, -f1 | cut -d- -f1)
@@ -121,6 +135,9 @@ fi
   printf 'GYRO=%q\nGYRO_MODEL=%q\nGYRO_LAYER=%q\n' "$GYRO" "$GYRO_MODEL" "$GYRO_LAYER"  # gyro plan v5 A5
   [ -z "$GYRO_REC" ] || printf '%s\n' "$GYRO_REC" | grep -v -e '^GYRO_MODEL=' -e '^GYRO_LAYER='  # + the hashes
   printf 'D7_HOLD=%q\n' "$D7_HOLD"
+  # the explorer's run (plan 2026-10-27 A-v6): recorded, read by the probe line below only
+  printf 'EXPLORE=%q\nEXPLORE_ZONE=%q\nEXPLORE_TIME_S=%q\nEXPLORE_PATH_M=%q\n' "${EXPLORE:-off}" \
+    "${EXPLORE_ZONE:--1.0 7.0 -2.5 2.5}" "${EXPLORE_TIME_S:-2400}" "${EXPLORE_PATH_M:-150}"
   printf 'FAR_EXPECTED=%q\n' "$FAR_EXPECTED"
   # the G3 scan-step switches stay off in a survey (real-time plan 5.26-5.27): its maps are compared across runs
   printf 'FORKLIFT_GRID_CLEAR_KERNEL=0\nFORKLIFT_SHADOW_KERNEL=0\nLIDAR_CAST=loop\n'
@@ -243,7 +260,13 @@ term_relay_arm
 term_relay_hold sup
 SUP=$!
 term_relay_add "$SUP"
-if [ -n "${TOUR:-}" ]; then
+if [ "${EXPLORE:-off}" = on ]; then
+  # the autonomous survey's explorer (plan 2026-10-27 A-v6, PR-2a): no tour, no mission; EXPLORE_ZONE is the zone in
+  # the site frame (the start's rear axle the origin, its heading +x), EXPLORE_TIME_S / EXPLORE_PATH_M its budgets
+  read -r -a EZ <<< "${EXPLORE_ZONE:--1.0 7.0 -2.5 2.5}"
+  PROBE_SCENARIO=(--scenario explore --explore-zone "${EZ[@]}" --explore-time-s "${EXPLORE_TIME_S:-2400}"
+                  --explore-path-m "${EXPLORE_PATH_M:-150}")
+elif [ -n "${TOUR:-}" ]; then
   PROBE_SCENARIO=(--scenario tour --tour-path "$TOUR" --tour-play-warmup-m "${PLAY_WARMUP_M:-0}")
 else
   PROBE_SCENARIO=(--scenario cycle --cycle "${CYCLE:-P-1:D-1,P-1:D-0}")
@@ -255,7 +278,17 @@ PROBE=$!
 term_relay_add "$PROBE"
 term_relay_wait "$PROBE"
 echo "probe exit $TERM_RELAY_RC $(date -Is)"
+WD=""
+if [ "${EXPLORE:-off}" = on ]; then
+  # the explorer's probe ended the session, or could not (a refused or unanswered session_end, a closed socket): the
+  # supervisor gets 600 s to finish the epoch, then its own TERM cleanup -- never the job's time limit (Codex PR-2a P2-4)
+  ( exec >> "$OUT/explore_watchdog.log" 2>&1 < /dev/null
+    sleep 600
+    kill -0 "$SUP" 2>/dev/null && { echo "supervisor up 600 s after the probe: TERM $(date -Is)"; kill -TERM "$SUP"; } ) &
+  WD=$!
+fi
 term_relay_wait "$SUP"
+[ -n "$WD" ] && { pkill -P "$WD" 2>/dev/null; kill "$WD" 2>/dev/null; }
 rc=$TERM_RELAY_RC
 echo "supervisor exit $rc $(date -Is)"
 

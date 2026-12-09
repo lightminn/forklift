@@ -109,7 +109,7 @@ def test_drive_validity_counts_from_the_echoed_state_receipt_and_never_passes_th
     r.now += 30 * MS  # sent 30 ms after the STATE arrived: still counted from its receipt
     assert r.host.drive(drive_cmd(), 0.0, True, expires, r.now) is None
     (d,) = r.sent()
-    assert d.echo_mcu_time_us == echo and d.valid_after_echo_ms == 120
+    assert d.echo_mcu_time_us == echo and d.valid_after_echo_ms == 106  # 120 ms of MONOTONIC as MCU ms (hostclock v3)
     assert rx + d.valid_after_echo_ms * MS <= expires
     # The cap bounds it even when the decision lives longer.
     assert r.host.drive(drive_cmd(), 0.0, True, rx + 900 * MS, r.now) is None

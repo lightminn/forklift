@@ -47,6 +47,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+from forklift_core.hostclock import mono_ceil_ns  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy
 from forklift_core.live.synthetic import (
     OUTPUT_MARKS,
@@ -565,7 +566,7 @@ class Session:
             if abs(v) > self.cap + 1e-12:
                 raise Refused(f"wheel target {v} over the bring-up cap {self.cap:.3f} rad/s")
         now = time.monotonic_ns()
-        expires = min(self.test_end_ns, now + HOST_CFG.cap_ms * 1_000_000)
+        expires = min(self.test_end_ns, now + mono_ceil_ns(HOST_CFG.cap_ms))
         if end_ns is not None:
             expires = min(expires, end_ns)
         self.b.last_queued = None
@@ -1111,7 +1112,7 @@ class CommissionSession(Session):
             return False
         b.host.drop_frames(("COMMISSION",), "prep_zero_last", keep_arming_zero=True)
         conn0 = b.conn
-        deadline = time.monotonic_ns() + (b.host.cfg.cap_ms + 50) * 1_000_000
+        deadline = time.monotonic_ns() + mono_ceil_ns(b.host.cfg.cap_ms) + 50_000_000
 
         def left() -> float:
             return max(0.0, (deadline - time.monotonic_ns()) / 1e9)
@@ -1184,7 +1185,7 @@ class CommissionSession(Session):
         if abs(duty_e4) > round(self.duty_max * 10000):
             raise Refused(f"duty {duty_e4 / 1e4} over the run's limit {self.duty_max}")
         now = time.monotonic_ns()
-        expires = min(self.test_end_ns, now + self.b.host.cfg.cap_ms * 1_000_000)
+        expires = min(self.test_end_ns, now + mono_ceil_ns(self.b.host.cfg.cap_ms))
         if end_ns is not None:
             expires = min(expires, end_ns)
         self.b.last_queued = None
@@ -1252,7 +1253,7 @@ class CommissionSession(Session):
         """One BENCH_HOLD (bench7): the run's settings, valid at most the cap and never past ``end_ns``."""
         ask = self.bench
         now = time.monotonic_ns()
-        expires = min(self.test_end_ns, now + self.b.host.cfg.cap_ms * 1_000_000)
+        expires = min(self.test_end_ns, now + mono_ceil_ns(self.b.host.cfg.cap_ms))
         if end_ns is not None:
             expires = min(expires, end_ns)
         self.b.last_queued = None
@@ -1356,7 +1357,8 @@ class CommissionSession(Session):
             q_valid_ms = min(b.host.cfg.cap_ms, valid_after_echo_ms(self.last_expires_ns, echo_rx_ns))
         except (TypeError, ValueError):
             q_valid_ms = b.host.cfg.cap_ms
-        host_deadline_ns = (echo_rx_ns or time.monotonic_ns()) + q_valid_ms * 1_000_000 + 50_000_000
+        # the board's window in MCU ms, as the longest MONOTONIC length it may take (hostclock v3, Codex impl r1 P2)
+        host_deadline_ns = (echo_rx_ns or time.monotonic_ns()) + mono_ceil_ns(q_valid_ms) + 50_000_000
         b.emit({"t": "first_frame", "kind": kind, "seq": seq16, "conn": conn0, "echo_rx_ns": echo_rx_ns,
                 "host_deadline_ns": host_deadline_ns})  # fixed now: a replay needs it even if no byte goes out
 
