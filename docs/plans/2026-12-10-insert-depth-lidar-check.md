@@ -101,23 +101,36 @@ Limits of this result: one scene (line_2, a hall), one insertion, simulated scan
 noise added as independent Gaussian). Still open: the real truck's recorded scans when a hardware day gives an insertion
 (real A2M12 noise, reflections, people), and the along-axis information measure for the conveyor case.
 
-### Stage B -- correct (only after stage A, and its design reviewed again)
+### Stage B -- correct (rewritten after stage A; Codex review 2 pending)
 
-- Only an insertion that ended at its path end (`arrived` on the path) is a candidate. One ended by the carriage-edge
-  clearance of the near tracker, or by any pocket or obstacle protection, is not re-driven (Codex review 1 P1).
-- Each check recomputes the **remaining depth** at the scan's stamp: target fork-tip depth minus the fork-tip depth
-  from the matched pose, after subtracting the held-vs-matched offset already present at the accepted capture (what
-  the check corrects is the travel since the capture). A re-drive is the remaining depth less the stopping distance
-  and the measurement's uncertainty, capped by the insertion rule and the carriage limit, never the previous `short`
-  again (Codex review 1 P1: reusing it over-inserts).
-- Every re-drive command goes through the existing insert protections (pocket, obstacle, the real truck's C forward
-  limit); after the re-stop the existing pre-lift checks run again.
-- Warn and lift applies only to missing evidence of this optional check (no fresh match, no information along the
-  axis). A bridge or link failure keeps its current path (Isaac closes the bridge; real `fatal_source`), and the
-  existing refusals stay. A mission whose remaining depth was not confirmed, or that used both re-drives, is not
-  counted a success in evaluation (Codex review 1 P2).
-- The body tilt check stays as the stopping protection. Note: Isaac judges the pallet's own tilt each physics step,
-  the real truck's IMU watches the body (`config/real/safety_watch.yaml`).
+- **Measurement.** At the first tick of `insert` the runner keeps the raw LiDAR scan (`P0`) and the odometry pose. At
+  the insertion's stop it takes the current scan and matches it to `P0` with `scan_match.match_scans`, odometry's
+  travel as the initial guess. No SLAM graph, no forced keyframe, no map; the same two scans on the real truck. The
+  same matcher already runs elsewhere, so no new matching code.
+- **Information along the entry axis, not the smallest eigenvalue.** The match is used when its normal matrix's
+  information along the laser's forward axis is enough (to be set from stage A: rack 159-167, conveyor 43-47 overall;
+  the forward component itself is to be read out first) and its inlier fraction and median residual pass the
+  existing limits. A small new function next to `match_scans` gives the forward-axis information from the same
+  normal matrix; `match_scans`' own acceptance is unchanged for its other users.
+- **Shortfall.** `short = odometry travel - matched travel` along the forward axis, both since `P0`. The capture's
+  pallet position is not touched: this corrects only the travel since the insertion start.
+- **Candidates.** Only an insertion that ended at its path end. One stopped by the near tracker's carriage-edge
+  clearance, or by any pocket or obstacle protection, is not re-driven (Codex review 1 P1).
+- **Re-drive.** `short > 0.02 m` (stage A: the matched travel was within 0.005 m in every recorded insertion, so
+  0.02 m is four times that and under the 0.047 m S3 lost): the target depth is recomputed from the matched travel
+  (remaining = insertion target - matched travel since `P0`, never the previous `short` again -- Codex review 1 P1),
+  less a stopping allowance, capped by the insertion rule and the carriage limit. The re-drive goes through the
+  existing insert path and its protections (pocket, obstacle, the real truck's C forward limit); then the same match
+  once more from `P0`. At most two re-drives.
+- **Missing evidence.** No scan, a match not accepted, or too little forward-axis information: warning + record, then
+  lift as today (lead rule 2026-12-05). A bridge or link failure keeps its current path; existing refusals stay.
+  Evaluation counts a mission whose depth was not confirmed, or that used both re-drives, as not a success (Codex
+  review 1 P2). The body tilt check stays the stopping protection.
+- **Record.** Per insertion: `P0` and end scan stamps, odometry and matched travel, the forward-axis information,
+  `short`, each re-drive, the outcome (`ok` / `corrected` / `unmeasured` / `capped` / `not_candidate`).
+- **Where.** In the mission core next to the insert completion (both the Isaac runner and the real loop call it), the
+  scan handed in by each loop: Isaac's simulated LiDAR scan, the real `ScanFeed`. Option `insert_depth_check`, default
+  `off`; runner `--insert-depth-check off|on`, registered in the near-field contract.
 
 **Limit to keep in view (lead 2026-12-10):** the reference for depth is the pallet front face as located in the map
 frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects
@@ -130,9 +143,13 @@ the truck's travel since the capture, not the capture.
    defect-free family. The actual loss in S3 is the integral of the speed shortfall over the spin, not
    0.057 x 1.5 = 0.0855 m (Codex review 1 P3) -- recompute it from the truth.
 2. Report the numbers to the lead; decide stage B on them.
-3. Stage B (if decided): tests first (remaining-depth arithmetic, the candidate rule, warn-and-lift only on missing
-   evidence), runner option default `off`, near-field contract entry, Isaac S3 again plus the defect-free settings;
-   success there includes the actual fork depth, carriage clearance and forbidden contacts, not only a finished lift.
+3. Stage B (lead approved the rewrite 2026-12-10): tests first (forward-axis information on synthetic scans --
+   a corridor along the axis has none; the remaining-depth arithmetic; the candidate rule; warn-and-lift only on
+   missing evidence), the core option and runner argument default `off`, near-field contract entry; Isaac S3 again
+   (seed 39, the same defects) and one defect-free `aisle_rack` run with it on. Success includes the actual fork depth,
+   carriage clearance and forbidden contacts, not only a finished lift.
+5. Real truck: the order sheet row ⑩ (`2026-12-09-truck-day-order-sheet.md`) records an insertion's LiDAR with two
+   tape readings; the matched travel against the tape is stage A's real value.
 4. Default on is a separate PR under the replay-gate rule (runs29, HIL).
 
 ## 5. Self-review

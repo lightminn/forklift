@@ -23,6 +23,7 @@
 | ⑦ | 조향 최대 속도 기록 추출 | Jetson: `.venv/bin/python tools/steer_rate_from_records.py ~/teleop_runs/teleop_<날짜 YYYYMMDD>_*` | `PREMISE S1 HOLDS`. `DOES NOT HOLD` 면 출력 값을 총괄에(`steering_rate_rad_s` 올리는 PR), `NO VERDICT` 면 끝까지 꺾는 주행을 더 한다 |
 | ⑧ | R MT 수리 뒤 부호 확인 | DISARM 에서 차를 손으로 1 m 앞으로 민 뒤 `.venv/bin/python -c "$P; print(S[-1]['wheel_count_left']-S[0]['wheel_count_left'], S[-1]['wheel_count_right']-S[0]['wheel_count_right'])" $R` (밀기 직전 콘솔 재시작으로 새 기록) | 두 값 모두 **양수**, 크기 비슷. R 이 음수면 `vehicle.yaml` `wheel_count_sign.right: -1`(`measured: true`) PR → 재굽기 → ② 를 새 ID 로 다시. R 이 0·잡음이면 수리 미완 |
 | ⑨ | Jetson GPU 측정 | 노트북: `HW_DAY=<날짜> LEAD_STEPS=4 bash tools/hwday/jetson_lead_morning.sh && HW_DAY=<날짜> bash tools/hwday/jetson_gpu_count.sh` | 표 4 행 `PASS`, `jetson_gpu_count` 종료 0(끝에 콘솔을 스스로 다시 켠다) |
+| ⑩ | 삽입 깊이 LiDAR 기록(약 5 분, 조사가 끝난 뒤) | Jetson: 조사 줄(현장 한 장 4-1)과 같은 다리를 버릴 뿌리로 띄운다 — `S=$(.venv/bin/python tools/scan_service.py --print-scan-dir) && systemctl --user stop forklift-teleop-console && PYTHONPATH=src .venv/bin/python tools/teleop_bridge.py --device /dev/forklift-mcu --bundle-root ~/insert_check --survey ins_<날짜> --site-record <조사의 현장 기록> --survey-socket $S/scan_sdk.sock --scan-socket $S/scan.sock` → [조사 시작] → 바닥 팔레트 앞 약 1 m 에서 포크를 맞추고 천천히 가 포크 끝이 앞면 직전에서 멈춘다(2 초) → 줄자로 **포크 끝–앞면** → 천천히 끝까지 넣고 멈춘다(2 초) → 줄자로 **넣은 깊이** → [조사 끝] → Ctrl-C, `systemctl --user start forklift-teleop-console` | `~/insert_check/ins_<날짜>_s1/survey.jsonl` 과 `.ok` 가 있고, 줄자 두 값과 두 멈춤의 시각을 적었다(판정은 뒤에 기록으로) |
 
 ## 줄마다 짧은 주의
 
@@ -50,6 +51,9 @@
 - ⑤ 끝 유지 값(0.8 넘게 0.3 s → 0.3, 5 mrad 움직이면 풀림)은 운영 이미지에만 있다. 시운전 이미지에서는 나오지 않는다.
 - ⑧ 은 R MT 가 고쳐진 뒤에만 한다. 부호를 바꾸면 보정 ID 가 바뀌어 조사 지도 묶음도 다시 만들어야 한다. 그래서 가능하면 조사보다
   먼저 한다.
+- ⑩ 은 조사(현장 한 장 4)를 등록할 묶음 뿌리가 아닌 `~/insert_check` 에 쓴다 — 운영 묶음에 섞이지 않는다. 표시 단추(M1–M3)는
+  누르지 않는다(빌드하지 않는 기록이다). 두 멈춤 사이의 LiDAR 스캔 둘을 맞춘 이동이 줄자의 합(포크 끝–앞면 + 넣은 깊이)과 몇 mm 차이인지가
+  [삽입 깊이 확인 계획](2026-12-10-insert-depth-lidar-check.md) A 단계의 실차 값이다(시뮬에서는 3 mm 이내).
 
 ## 근거
 
@@ -63,3 +67,4 @@
 - ⑦ `tools/steer_rate_from_records.py`(#869, 전제 S1)
 - ⑧ `config/real/vehicle.yaml` `wheel_count_sign`(#873)
 - ⑨ [GPU RANSAC 세기](2026-12-09-gpu-ransac-count.md) 5 절, `tools/hwday/jetson_gpu.sh`
+- ⑩ [삽입 깊이 확인 계획](2026-12-10-insert-depth-lidar-check.md) A 단계, 조사 다리(현장 한 장 4)
