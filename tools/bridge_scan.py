@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from forklift_core.hostclock import mono_budget_s
 from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, wheel_count_delta
 from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
@@ -214,7 +215,11 @@ class ScanPermit:
 
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
                  allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S,
-                 worker=None, accel_mps2: float = 0.8, advisory_only: bool = False) -> None:
+                 worker=None, accel_mps2: float = 0.8, advisory_only: bool = False,
+                 raw_link: bool = False) -> None:
+        """``raw_link``: the delay bounds come converted from the RAW clock (the teleop CLI's PairClock), so the
+        file's STATE delay budget is used as ``hostclock.mono_budget_s`` -- it still judges the RAW bound, and the
+        timing width covers every bound the gate passes; False for bounds taken as they are."""
         import yaml
 
         self.mount = tuple(float(v) for v in mount)
@@ -254,7 +259,7 @@ class ScanPermit:
                                         tuple(t["cumulative_yaw_rad"]))
         # the timing uncertainty (memo): a revolution, the start before the stamp, the STATE measurement time
         period = float(b["scan_period_s"])
-        self.state_delay_s = float(b["state_delay_s"])
+        self.state_delay_s = mono_budget_s(b["state_delay_s"]) if raw_link else float(b["state_delay_s"])
         dt = 2 * period + self.state_delay_s
         # the yaw part (lead 2026-12-09): the table assumes a yaw rate of v_max x AUTO's curvature range (the map
         # the layer had before the truck night took it to +-45 deg for the teleop); each scan is placed only when its
@@ -436,10 +441,10 @@ class ScanPermit:
             restart = False
         # the STATE's measurement time is known within the delay bound only while it stays inside the budget the
         # timing uncertainty dt assumed (or there is no bound at all): otherwise the permit closes until it is back
-        self.delay_over = delay_s is None or float(delay_s) > float(self.bcfg["state_delay_s"])
+        self.delay_over = delay_s is None or float(delay_s) > self.state_delay_s
         timed = not self.delay_over  # its measurement time is proven within the budget (Codex #869 r5 P1)
         if delay_s is None:
-            delay_s = float(self.bcfg["state_delay_s"])
+            delay_s = self.state_delay_s
         if step.continuity_broken or restart == "coast":
             self.breaks += 1
             self._clear_hist()
