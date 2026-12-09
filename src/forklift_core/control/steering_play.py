@@ -10,10 +10,11 @@ that sees the wheels (a gyro), never the measured steering; the distance from th
 Learned near straight only (``|wheel| <= near_straight_rad``): a distance scale error (a slip, the radius) scales the
 measured curvature, which near straight is a small angle (1.3 x near 0.05 rad: about 0.015 rad); and capped at
 ``max_half_rad`` (the configured provisional half-play, a bound only: a larger true play is under-compensated, the
-safe side). Each side learns fast (``gain_per_m``) over its first ``fast_m`` of readings, then slowly
-(``slow_gain_per_m``: the play drifts over weeks, not metres): a wheel spin (the encoders counting, the truck not
-turning) reads the wheel at 0 and the motor's whole lead as play and feeds back through the lead (Codex fix round 4
-P1); at the slow gain a 0.75 m spin moves it by about ``slow_gain * target * 0.75`` (0.007 rad at 0.02 rad).
+safe side). Each side starts at the configured value (the team's provisional half-play, the inverse a fixed one
+until the turn says otherwise) and moves slowly (``gain_per_m``: the play drifts with wear, over weeks): a wheel spin
+(the encoders counting, the truck not turning) reads the wheel at 0 and the motor's whole lead as play and feeds back
+through the lead (Codex fix rounds 4-5 P1); at 0.5 /m a 0.75 m spin moves it by about ``0.5 * target * 0.75``
+(0.007 rad at 0.02 rad), wherever it falls.
 """
 
 from __future__ import annotations
@@ -27,11 +28,13 @@ STILL_M = 1e-4  # a step under this: the truck stands
 
 
 class SteeringPlayLearner:
-    def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 10.0, window_m: float = 0.1,
+    def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 0.5, window_m: float = 0.1,
                  settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = 1e-4,
-                 fast_m: float = 1.0, slow_gain_per_m: float = 0.5) -> None:
+                 start_half_rad: float | None = None) -> None:
+        start = max_half_rad if start_half_rad is None else start_half_rad
+        if not (math.isfinite(start) and 0.0 <= start <= max_half_rad):
+            raise ValueError("start_half_rad must be within [0, max_half_rad]")
         for name, v in (("wheelbase_m", wheelbase_m), ("max_half_rad", max_half_rad), ("gain_per_m", gain_per_m),
-                        ("slow_gain_per_m", slow_gain_per_m), ("fast_m", fast_m),
                         ("window_m", window_m), ("near_straight_rad", near_straight_rad)):
             if not (math.isfinite(v) and v > 0.0):
                 raise ValueError(f"{name} must be a finite value > 0")
@@ -40,7 +43,7 @@ class SteeringPlayLearner:
                 raise ValueError(f"{name} must be a finite value >= 0")
         self.wheelbase_m, self.max_half_rad, self.gain_per_m = float(wheelbase_m), float(max_half_rad), float(gain_per_m)
         self.window_m, self.settle_m = float(window_m), float(settle_m)
-        self.fast_m, self.slow_gain_per_m = float(fast_m), float(slow_gain_per_m)
+        self.start_half_rad = float(start)
         self.near_straight_rad, self.side_eps_rad = float(near_straight_rad), float(side_eps_rad)
         self.reset()
 
@@ -51,23 +54,32 @@ class SteeringPlayLearner:
     def target(self, steering_target_rad, motor_measured_rad, limit_rad: float | None = None) -> np.ndarray:
         """The motor targets for the steering targets (one per joint, Ackermann) given the measured motor side; with
         ``limit_rad`` cut at the steering limit (a cut tick is not learned from)."""
-        d = np.asarray(steering_target_rad, dtype=float)
         m = float(np.mean(np.asarray(motor_measured_rad, dtype=float)))
+        self._wheel, self.side, out, self._saturated = self._command(steering_target_rad, m, limit_rad)
         self._motor = m
+        return out
+
+    def preview(self, steering_target_rad, motor_measured_rad, limit_rad: float | None = None) -> np.ndarray:
+        """What ``target`` would command, nothing changed (a creep check ahead of the tick's command)."""
+        return self._command(steering_target_rad, float(np.mean(np.asarray(motor_measured_rad, dtype=float))),
+                             limit_rad)[2]
+
+    def _command(self, steering_target_rad, m: float, limit_rad):
+        d = np.asarray(steering_target_rad, dtype=float)
         w = m if self._wheel is None else self._wheel
-        self._wheel = min(max(w, m - self.half_up), m + self.half_down)  # pushed up, the wheel trails half_up below
-        dm = float(np.mean(d))
-        if dm > self._wheel + self.side_eps_rad:
-            self.side = 1
-        elif dm < self._wheel - self.side_eps_rad:
-            self.side = -1
-        out = d + self.side * self.half(self.side)
-        self._saturated = False
+        wheel = min(max(w, m - self.half_up), m + self.half_down)  # pushed up, the wheel trails half_up below
+        dm, side = float(np.mean(d)), self.side
+        if dm > wheel + self.side_eps_rad:
+            side = 1
+        elif dm < wheel - self.side_eps_rad:
+            side = -1
+        out = d + side * self.half(side)
+        saturated = False
         if limit_rad is not None:
             cut = np.clip(out, -float(limit_rad), float(limit_rad))
-            self._saturated = bool(np.any(cut != out))
+            saturated = bool(np.any(cut != out))
             out = cut
-        return out
+        return wheel, side, out, saturated
 
     def follow(self, motor_measured_rad) -> None:
         """A tick the inverse does not command (another controller, a hold): the wheel model follows the motor side,
@@ -122,7 +134,7 @@ class SteeringPlayLearner:
         # the whole window pushed from one side: the wheel trails the motor by that side's play (none: the motor at or
         # behind the wheel, read as no play -- what brings a value learned too high back down)
         gap = min(max(0.0, (motor - wheel) * self.side), self.max_half_rad)
-        gain = self.gain_per_m if self._learned_m[self.side] < self.fast_m else self.slow_gain_per_m
+        gain = self.gain_per_m
         self._learned_m[self.side] += abs(ds)
         if self.side > 0:
             self.half_up = min(self.max_half_rad, max(0.0, self.half_up + gain * (gap - self.half_up) * abs(ds)))
@@ -139,7 +151,7 @@ class SteeringPlayLearner:
 
     def reset(self) -> None:
         """A new run: nothing learned."""
-        self.half_up = self.half_down = 0.0
+        self.half_up = self.half_down = self.start_half_rad
         self.side = 0
         self._learned_m = {1: 0.0, -1: 0.0}
         self._direction = None
@@ -149,8 +161,8 @@ class SteeringPlayLearner:
 
     def record(self) -> dict:
         return {"half_up_rad": self.half_up, "half_down_rad": self.half_down, "wheelbase_m": self.wheelbase_m,
-                "max_half_rad": self.max_half_rad, "gain_per_m": self.gain_per_m, "fast_m": self.fast_m,
-                "slow_gain_per_m": self.slow_gain_per_m, "learned_m_up": self._learned_m[1], "learned_m_down": self._learned_m[-1], "window_m": self.window_m,
+                "max_half_rad": self.max_half_rad, "gain_per_m": self.gain_per_m,
+                "start_half_rad": self.start_half_rad, "learned_m_up": self._learned_m[1], "learned_m_down": self._learned_m[-1], "window_m": self.window_m,
                 "settle_m": self.settle_m, "near_straight_rad": self.near_straight_rad}
 
 

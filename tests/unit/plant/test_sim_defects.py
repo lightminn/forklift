@@ -162,3 +162,17 @@ def test_during_a_spin_the_encoders_count_the_commanded_rotation():
     wheels.counted(0.0, np.zeros(2), speed_mps=0.0, command_mps=0.0)
     out = wheels.counted(0.1, np.zeros(2), speed_mps=0.0, command_mps=0.3, spin_rates=np.array([2.4, 2.4]))
     assert np.allclose(out, 2.4 * 0.1 * 1.01)  # the truck stood, the wheels turned as commanded
+
+
+def test_a_zeroed_spin_count_is_not_topped_up_by_a_start_spin():
+    """Codex fix round 5 P2: both spin options -- the runner's zero for a stopped command stays zero."""
+    wheels = CountedWheels(slip_seed=1, radius_error=0.0)
+    true, t = np.zeros(2), 0.0
+    for _ in range(40 * 120):  # until a start_spin event is on
+        t += 1 / 120
+        wheels.counted(t, true, speed_mps=0.0, command_mps=0.2)
+        if wheels.events and wheels.events[-1].kind == "start_spin" and t < wheels.events[-1].t1_s:
+            break
+    before = wheels.counted(t, true, speed_mps=0.0, command_mps=0.2)
+    after = wheels.counted(t + 1 / 120, true, speed_mps=0.0, command_mps=0.0, spin_rates=np.zeros(2))
+    assert np.allclose(after, before)

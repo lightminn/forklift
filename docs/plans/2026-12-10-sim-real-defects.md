@@ -91,8 +91,8 @@ on; a trim kept through a steering reversal doubled the wheel error, +0.18 again
 tour failed at its first cusp with it).
 
 - Model (`forklift_core/control/steering_play.py`, pure): a learned play per side, `half_up` (the motor pushing the
-  wheel up, the wheel trailing below it) and `half_down`, both 0 to start and capped at the configured provisional
-  half-play (`real_vehicle.STEERING_BACKLASH_RAD / 2` = 0.0585 rad; a bound only: a larger true play is
+  wheel up, the wheel trailing below it) and `half_down`, both starting at the configured provisional half-play (a
+  fixed inverse until the turn says otherwise) and bounded by it (`real_vehicle.STEERING_BACKLASH_RAD / 2` = 0.0585 rad; a bound only: a larger true play is
   under-compensated, the safe side). Per side because the real steering table is an unmeasured ideal-bicycle one: a
   zero offset shows as unequal sides and is absorbed while each side's need stays under the cap (Codex fix round 4
   P2: at B 0.117 a +0.01 rad offset needs 0.0685 on one side, cut at 0.0585 -- under-compensated, the safe side;
@@ -107,10 +107,10 @@ tour failed at its first cusp with it).
 - Learning: over the last 0.1 m of travel in one direction with every sample pushed from the same side and inside the
   limit (the window cleared otherwise), the wheel side read as `atan(wheelbase * sum dyaw / sum ds)`, the gap `max(0,
   (m_avg - wheel) * side)` (0 when the motor is not ahead: what brings a value learned too high back down), `half +=
-  g * (gap - half) * |ds|` with g = 10 /m over a side's first 1 m of readings and 0.5 /m after (the play drifts over
-  weeks; a wheel spin reads the wheel at 0 and the motor's whole lead as play, feeding back through the lead -- Codex
-  fix round 4 P1: at 10 /m a 0.75 m spin on 0.03 1/m ran it to the cap, at 0.5 /m it moves about 0.007 rad). Only
-  near straight (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
+  0.5 /m * (gap - half) * |ds|` (the play drifts over weeks; a wheel spin reads the wheel at 0 and the motor's whole
+  lead as play, feeding back through the lead -- Codex fix rounds 4-5 P1: at 10 /m a 0.75 m spin on 0.03 1/m ran it
+  to the cap, also inside a side's first metre when only that metre was fast; at 0.5 /m it moves at most about
+  0.007 rad wherever it falls). Only near straight (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
   curvature, a small angle near straight (Codex fix round 3 P1: no play, 1.3 x travel on a 0.28 1/m curve taught
   0.030 rad; gated, nothing, and about 0.014 rad at most near straight). Nothing learns in the first 0.2 m after a
   standstill or a direction change (inside the settle too, Codex fix round 4 P2), the window cleared there. A tick
@@ -119,7 +119,10 @@ tour failed at its first cusp with it).
   missions (the truck's own play), reset with the run.
 - Applied: AUTO ticks of observe / approach / transport / return_home (`assemble_command`) and the simulation's TELEOP
   branch (the survey tour, `core.steer_play_target`); not while the near tracker runs, not in insert / lift / extract
-  / lower / withdraw, not while a scene escape runs (Codex round 2 P2). A hold keeps the steering command as it is.
+  / lower / withdraw, not while a scene escape or a scene replan (its standing presteer settles on the nominal angle)
+  runs, not on a TELEOP straight reverse (it checks the measured steering against 0) -- Codex rounds 2 and 5. A hold
+  keeps the steering command as it is. The TELEOP creep reads its steering error against the target the inverse sends
+  (a preview). Refused with `--record-boundary` (the replay does not run the physics step the learner is fed in).
   Runner: `--steer-play-learn on` (needs `--odometry-heading gyro`) feeds the odometry pose step before each tick and
   records the learned play (meta `steer_play`); the real truck's `FEATURES_OFF` keeps it off.
 - Permit: the play already puts the wheel side anywhere within the half-play of the motor side, which the permit (it
@@ -128,11 +131,13 @@ tour failed at its first cusp with it).
   permit misses. Widening the permit by the learned play is a follow-up if Isaac shows a stop-distance case.
 - CPU check (`simulate_tour`'s chain with the play, the 0.262 rad steering limit, the gyro heading with per-tick
   noise and bias, the encoder distance 1.01 x with 1.3 x for 2 s in every 20 s; the D435i's measured noise density
-  0.0118 deg/s/rtHz is about 0.0016 rad/s per 120 Hz tick): with noise 0.005 rad/s and bias 0.001 rad/s, seeds 0-2,
-  B 0 / 0.08 / 0.117 / 0.13 all arrive at 330 m (the two-rate learner), learned (up, down) about (0.001, 0.001) /
-  (0.039, 0.039) / (0.055, 0.056) / (0.053, 0.055) against true 0 / 0.04 / 0.0585 / 0.065 (capped 0.0585). At a 12x
-  noise (0.02, bias 0.002) B 0 to 0.117 arrive on all three seeds, 0.13 fails on two. A median of window readings
-  (tried for the spin) was slower to learn the second side and failed B 0.117 at the first cusp. Without the inverse B 0.08 fails at 24.5 m, 0.117 and above at
+  0.0118 deg/s/rtHz is about 0.0016 rad/s per 120 Hz tick): with noise 0.005 rad/s and bias 0.001 rad/s, seeds 0-1,
+  B 0 / 0.08 / 0.117 / 0.13 all arrive at 330 m, learned (up, down) about (0.001, 0.002) / (0.039, 0.039) / (0.055,
+  0.056) / (0.053, 0.055) against true 0 / 0.04 / 0.0585 / 0.065 (capped 0.0585); at a 12x noise (0.02, bias 0.002),
+  seeds 0-2, all four arrive too. From 0 with a fast start (10 /m) the 12x noise failed B 0.13 on two seeds; a median
+  of window readings failed B 0.117 at the first cusp (the second side learned too late). Open loop the provisional
+  start overdrives a play-free wheel past the near-straight gate; in the tour the follower steers it back and the
+  value comes down. Without the inverse B 0.08 fails at 24.5 m, 0.117 and above at
   the first cusp. The CPU model is an illustration (no joint dynamics, no front/rear wheel speed mismatch): Isaac
   decides.
 

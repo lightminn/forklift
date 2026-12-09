@@ -65,5 +65,20 @@ def test_the_play_inverse_reaches_the_core_and_its_record():
     assert 'steer_play_learn=getattr(args, "steer_play_learn", "off")' in source
     feed = source.index("core.steer_play_observe(")
     assert feed < source.index("command_ = core.assemble_command(")  # the step before the tick's command
-    assert "core.steer_play_target(np.asarray(drive.steering_rad), actual_steering)" in source  # the TELEOP tick
+    assert "core.steer_play_target(teleop_target_, actual_steering)" in source  # the TELEOP tick
     assert 'state["steer_play"] = core.steer_play_record()' in source
+
+
+def test_the_play_inverse_is_refused_with_a_boundary_record(capsys):
+    """Codex fix round 5 P2: the replay does not run the physics step the learner is fed in."""
+    with pytest.raises(SystemExit):
+        _args("--steer-play-learn", "on", "--record-boundary")
+    assert "--steer-play-learn on is not replayable" in capsys.readouterr().err
+
+
+def test_the_teleop_tick_leaves_a_straight_reverse_alone_and_creeps_on_the_corrected_target():
+    import run_transport
+
+    source = Path(run_transport.__file__).read_text()
+    assert 'out_.policy.drive_mode != "reverse_straight"' in source  # Codex fix round 5 P1
+    assert "core.steer_play_preview(" in source  # the creep's steering error (round 5 P2)

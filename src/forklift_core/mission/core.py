@@ -7809,11 +7809,20 @@ class MissionCore:
             return np.asarray(steering_target, dtype=float)
         return self.steer_play.target(steering_target, motor_measured, self.options.drive_geometry.max_steering_rad)
 
+    def steer_play_preview(self, steering_target, motor_measured):
+        """What ``steer_play_target`` would command, nothing changed (the TELEOP creep's steering error)."""
+        if self.steer_play is None:
+            return np.asarray(steering_target, dtype=float)
+        return self.steer_play.preview(steering_target, motor_measured, self.options.drive_geometry.max_steering_rad)
+
     def _steer_play_applies(self) -> bool:
         near = self.near
+        replan = getattr(self, "scene_replan", None)
         return (self.ms.phase in self.STEER_PLAY_PHASES
                 and not (near is not None and near.get("tracker") is not None)
-                and getattr(self, "scene_escape", None) is None)
+                and getattr(self, "scene_escape", None) is None
+                # a scene replan's standing presteer settles on the nominal angle (Codex fix round 5 P2)
+                and not (replan is not None and replan.active()))
 
     def steer_play_record(self) -> dict | None:
         return None if self.steer_play is None else self.steer_play.record()

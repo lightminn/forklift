@@ -99,7 +99,7 @@ class CountedWheels:
         if spin_rates is not None:
             inc = np.asarray(spin_rates, dtype=float) * dt  # a wheel spin: the commanded rotation, not the true one
         e = self._active
-        if e is not None and t <= e.t1_s + 1e-12:
+        if e is not None and t <= e.t1_s + 1e-12 and spin_rates is None:  # a plant spin's count is the whole count
             for w in e.wheels:
                 inc[w] = e.ratio * inc[w] + e.extra_rad_s * dt
         self._counted = self._counted + inc * (1.0 + self.radius_error)

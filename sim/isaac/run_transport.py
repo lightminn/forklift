@@ -2079,6 +2079,9 @@ def arguments() -> argparse.Namespace:
                           ("--wheel-spin-seed", args.wheel_spin_seed)):
         if value_ is not None and args.encoder_model == "reported":
             parser.error(f"{name_} changes what the encoders count; it needs a team-spec --encoder-model")
+    if args.steer_play_learn == "on" and args.record_boundary:
+        parser.error("--steer-play-learn on is not replayable: the replay does not run the physics step the learner "
+                     "is fed in (Codex fix round 5 P2)")
     if args.steer_play_learn == "on" and args.odometry_heading != "gyro":
         parser.error("--steer-play-learn on needs --odometry-heading gyro (a turn read from the steering would teach "
                      "the play from the sensor it compensates)")
@@ -11772,6 +11775,10 @@ def drive(S, isaac) -> None:
                                 live_pallet_full.advance(driven_)  # plan D14: the manual clear's end check too
                     live_state["odom_prev"] = odom_now_
                     target_steer_ = np.asarray(core.kinematics.command(1.0, live.arbiter.drive.kappa).steering_rad)  # 4a'
+                    if live_state.get("teleop_play"):
+                        # plan 2026-12-10-sim-real-defects 3.1: the creep sees the target the inverse will send
+                        # (Codex fix round 5 P2), only after a TELEOP tick that applied it
+                        target_steer_ = core.steer_play_preview(target_steer_, actual_steering)
                     core.cargo.observe(ms.phase, rear)  # plan D4: the insert's anchors and trace, at the tick's end
                     # plan D4b: the recent odometry trajectory a back-out retraces (odometry, never the control pose)
                     core.observe_motion(slam["odom_rear"] if slam is not None else rear)
@@ -11826,6 +11833,7 @@ def drive(S, isaac) -> None:
                             open_=pose_open(out_))  # plan 2026-11-06 1.3: the tick's final output
                         if audit_on_:
                             pose_box["rt"].audit.after("note_tick", t)
+                    live_state["teleop_play"] = False  # set again below on a TELEOP tick that applies the inverse
                     if out_.source == "teleop":
                         if args.live_test_permit_compare:
                             # The bundle's inputs each teleop cycle, for the offline coverage check (teleop bundle margin
@@ -11836,8 +11844,17 @@ def drive(S, isaac) -> None:
                         # Sim-to-real 4a': the core's kinematics (the simulation's: the same Ackermann and slew)
                         drive = core.kinematics.command(out_.speed_mps, out_.curvature_inv_m)
                         slewed_ = steer_before_.copy()
-                        core.kinematics.slew_steering(
-                            slewed_, core.steer_play_target(np.asarray(drive.steering_rad), actual_steering), dt)
+                        teleop_target_ = np.asarray(drive.steering_rad)
+                        if core.steer_play is not None:
+                            if out_.policy.drive_mode != "reverse_straight":
+                                teleop_target_ = core.steer_play_target(teleop_target_, actual_steering)
+                            else:
+                                # the straight reverse checks the measured steering against 0: no lead (Codex fix
+                                # round 5 P1)
+                                core.steer_play.follow(actual_steering)
+                        live_state["teleop_play"] = (core.steer_play is not None
+                                                     and out_.policy.drive_mode != "reverse_straight")
+                        core.kinematics.slew_steering(slewed_, teleop_target_, dt)
                         steering_command[:] = slewed_
                         requested_speed = float(drive.speed_mps)
                         tick_vars.sync(requested_speed=requested_speed)  # 4e-1a

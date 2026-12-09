@@ -70,3 +70,20 @@ def test_a_teleop_target_goes_through_the_same_inverse():
     assert np.allclose(core.steer_play_target(d, np.zeros(2)), d + 0.05)
     off, _ = make()
     assert np.allclose(off.steer_play_target(d, np.zeros(2)), d)
+
+
+def test_a_scene_replan_presteer_is_left_alone():
+    """Codex fix round 5 P2: the replan's standing presteer settles on the nominal angle before an escape exists."""
+    core = make_on()
+    core.scene_replan.active = lambda: True
+    out = assemble(core, np.zeros(2), dt=1.0)
+    assert np.allclose(out.steering_command, ackermann_command(0.4, 0.2, GEOMETRY).steering_rad)
+
+
+def test_a_preview_is_the_target_and_changes_nothing():
+    core = make_on()
+    d = np.array([0.1, 0.12])
+    side = core.steer_play.side
+    assert np.allclose(core.steer_play_preview(d, np.zeros(2)), d + 0.05) and core.steer_play.side == side
+    off, _ = make()
+    assert np.allclose(off.steer_play_preview(d, np.zeros(2)), d)
