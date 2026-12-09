@@ -206,25 +206,34 @@ split it (the bridge reads the sent pose, the controller, the C forward limit an
   limit), so from a 0.46 m odometry guess alone a scene with only a front wall returns `no_overlap` (review 5 P2);
   `over = odometry rear-axle travel - matched rear-axle travel` along the odometry's direction, the LiDAR mount applied;
   `over > 0.05 m` adds the shortfall to the offset;
-- held (no offset change, no flag) when the pair cannot fix a direction: net rear-axle travel under 0.1 m, forward and
-  reverse mixed between the two scans, or a turn above 0.2 rad/s during either scan's beam window (a 98 ms real
+- a reversal (the odometry going back against the reference's direction) makes that scan the new reference, so the
+  next pair is one direction: in b117all3 the spins came as the truck began to reverse, and holding the straddling pair
+  threw three of them away (0.10, 0.37, 0.10 m) at the real cadence;
+- held (no offset change, no flag) when the pair cannot fix a direction: net rear-axle travel under 0.1 m or a turn
+  above 0.2 rad/s during either scan's beam window (a 98 ms real
   revolution deforms a 5 m return by about 0.1 m at 0.2 rad/s, review 4 P2); not measurable (too few points,
   refused, too little travel-axis information): no offset change, warning + record. Never a stop;
 - acceptance as in 3 (a lone `degenerate` re-judged on the travel-axis information, lateral and yaw freed).
-**Offline check (2026-12-10, keyframe pairs of the records, threshold 0.05 m, `degenerate` re-judged at 50).**
+**Offline check with the final rules (2026-12-10, `SpinGuard` over each run's scans in their original order, laser
+frame; mode kf = only the scans SLAM processed are sent, as in Isaac; mode all = every scan, the real cadence; truth
+only grades: an `over` is real when the odometry over-counted the pair by more than 0.025 m).** Script
+`idc_a/replay.py` (session scratch; the record that cites this table will carry the script and its output).
 
-| Run | Defects | Pairs | Refused | Flags (real / false) | Largest unflagged over-count | Along-travel match error max |
+| Run | Defects | Checks kf / all | Flags real / false, kf / all | Offset error after a flag (max) | Not measured kf / all | Over-counts > 0.05 not flagged |
 |---|---|---|---|---|---|---|
-| learner b117all3 (26806) | play, slip, radius, spin, A2 | 60 | 0 | 5 / 0 (start spin 0.435, slips 0.06-0.33) | 0.045 | 0.010 |
-| S3b (26764) | slip, radius, spin, A2 | 74 | 17 | 8 / 0 | 0.011 | 0.006 |
-| aisle_rack s0 / s1 / s2 | none | 126 / 122 / 127 | 25 / 16 / 15 | 0 / 0 | 0.008 / 0.011 / 0.007 | 0.014 / 0.011 / 0.007 |
-| conveyor raised s0, floor conveyor s0 | none | 58 / 85 | 40 / 67 | 0 / 0 | 0.014 / 0.014 | 0.013 / 0.013 |
-| survey_1209a, first 30 % | none | 232 | 7 | 0 / 0 | 0.017 | 0.017 |
+| learner b117all3 (26806) | play, slip, radius, spin, A2 | 48 / 79 | 5/0, 8/0 | 9 mm | 0 / 0 | none |
+| S3b (26764) | slip, radius, spin, A2 | 63 / 101 | 4/0, 5/0 | 1 mm | 36 / 54 | kf 5, all 5 (start 0.30-0.45 `too_few_points`; 0.07-0.17 `one_structure`) |
+| aisle_rack s0 / s1 / s2 | none | 97-111 / 157-169 | 0/0 | -- | 35-40 / 46-57 | -- |
+| conveyor raised s0, floor conveyor s0 | none | 51, 77 / 76, 114 | 0/0 | -- | 49, 63 / 70, 95 | -- |
+| survey_1209a (whole) | none | 209 / 320 | 0/0 | -- | 16 / 26 | -- |
 
-Defect-free normal driving gave no flag; its largest over-count is a third of the threshold. Missed: S3b's start spin
-(0.45 m at t 1.9 s) was refused `too_few_points` -- the start scan there sees little within the match range; the guard
-cannot help where the scan has nothing to match, and says so. The 0.045 m unflagged in b117all3 is a real slip just
-under the threshold.
+No false flag in either mode; on defect-free runs the largest over-count left is 9 mm. The final rules cost
+coverage, not correctness: S3b's hall gives one structure along the travel in a third of its checks, and there the
+guard says `unmeasured` (warning) and the spin goes to SLAM as today. The conveyor scenes are mostly not measurable
+(too few points within 8 m, single-structure views); defect-free there, so nothing missed. Changes the replay forced,
+each with its unit test: the quarter-share-per-sector rule refused real spins in plain halls (shares 66/22/13 %, all
+leave-outs agreeing) and was dropped -- leave-one-sector-out alone carries the rule, at half the axis bar (25), started
+from the accepted match; and the reversal re-reference above.
 
 **Real truck (lead condition 1).** The guard sits where both live and replayed scans become bridge scans --
 `RealSlamSource._prepare` (live `ScanFeed` and the replay run both pass there; review 4 P2: a guard on `ScanFeed`
@@ -260,7 +269,7 @@ between keyframes.
    forward limit leaves no segment), the core option and runner argument default `off`, near-field contract entry; Isaac S3 again
    (seed 39, the same defects) and one defect-free `aisle_rack` run with it on. Success includes the actual fork depth,
    carriage clearance and forbidden contacts, not only a finished lift.
-5. Spin guard: tests first (synthetic spin: identical scans, odometry 0.46 m on -> offset 0.43 and prior moved,
+5. Spin guard (core and offline replay done at the commit that carries this line): tests first (synthetic spin: identical scans, odometry 0.46 m on -> offset 0.43 and prior moved,
    raw odometry untouched; lateral-only error -> no flag; the held cases -- under 0.1 m, mixed direction, turning --
    no offset change; too few points -> warning); the offline replay redone on the original scan times with the final
    rules (the 0.3 m reference, the two guesses, leave-one-segment-out, the held cases, rear-axle travel) on the same

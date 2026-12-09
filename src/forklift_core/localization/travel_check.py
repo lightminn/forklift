@@ -9,7 +9,7 @@ odometry's own direction only (a match may be loose sideways where the scene doe
 - ``held``: the pair cannot fix a direction (net travel under ``min_net_m``, forward and reverse mixed, turning faster
   than ``max_turn_rate`` during a scan);
 - ``unmeasured``: no accepted match, the two guesses disagree, too little information along the travel, that
-  information not carried by at least two bearing sectors, or the shortfall depending on a single sector.
+  the match unmeasurable or different with any one bearing sector left out.
 
 ``SpinGuard`` keeps the reference (held until ``ref_travel_m`` of raw travel), turns each sent scan's raw odometry
 into the prior slam_toolbox searches around, and commits a candidate only when its scan is actually sent. The raw
@@ -80,7 +80,7 @@ def _axis_rows(reference, normals, live, pose, axis, inlier_m):
 
 def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05, min_net_m: float = 0.1,
                  max_turn_rate: float = 0.2, mixed: bool = False, turn_rate: float = 0.0, agree_m: float = 0.02,
-                 axis_min: float = 50.0, sector_share: float = 0.25,
+                 axis_min: float = 50.0, leave_out_min: float = 25.0,
                  inlier_m: float = 0.05) -> TravelVerdict:
     """``reference`` / ``live``: laser-frame points in beam order; ``odom_step``: the odometry's rear-axle step
     (x, y, yaw) in the reference rear-axle frame; ``mount``: the laser in the rear-axle frame."""
@@ -102,46 +102,41 @@ def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05
         return TravelVerdict("unmeasured", "too_few_points", travel, None, 0.0, None)
     normals = _normals(reference)
 
-    def solve(ref, ref_normals, pts, guess):
+    def solve(ref, ref_normals, pts, guess, bar=axis_min):
         m = match_scans(ref, pts, initial=guess, inlier_m=inlier_m)
         if not m.accepted and m.reason != "degenerate":
-            return None, m.reason, None
+            return None, m.reason, None, None
         rows, _ = _axis_rows(ref, ref_normals, pts, m.pose, axis_l, inlier_m)
         info = float(rows.sum())
-        if not m.accepted and info < axis_min:
-            return None, "degenerate", info
+        if not m.accepted and info < bar:
+            return None, "degenerate", info, None
         rear = to_rear(m.pose)
-        return float(rear[0] * u[0] + rear[1] * u[1]), m.reason, info
+        return float(rear[0] * u[0] + rear[1] * u[1]), m.reason, info, m.pose
 
     found = []
     reasons = []
     for g in guesses:
-        along, why, info = solve(reference, normals, live, g)
+        along, why, info, pose = solve(reference, normals, live, g)
         reasons.append(why)
         if along is not None:
-            found.append((along, info, g))
+            found.append((along, info, pose))
     if not found:
         return TravelVerdict("unmeasured", reasons[0] or "refused", travel, None, 0.0, None)
     if len(found) == 2 and abs(found[0][0] - found[1][0]) > agree_m:
         return TravelVerdict("unmeasured", "guesses_disagree", travel, None, 0.0, None)
-    along, info, guess = found[0]
+    along, info, pose = found[0]
     if info < axis_min:
         return TravelVerdict("unmeasured", "axis_information", travel, along, 0.0, info)
-    # the travel-axis information must come from at least two bearing sectors, each a share of it
-    m = match_scans(reference, live, initial=guess, inlier_m=inlier_m)
-    rows, inl = _axis_rows(reference, normals, live, m.pose, axis_l, inlier_m)
+    # no single bearing sector may carry the answer: with each left out the match must still be measurable (half the
+    # travel-axis bar: corroboration within agree_m, not a measurement of its own) and give the same travel; started
+    # from the accepted match (from the odometry guess a sector-less match may not capture a 0.4 m error)
     all_labels = sectors(live, axis_l)
-    labels = all_labels[inl]
-    shares = [float(rows[labels == k].sum()) / max(float(rows.sum()), 1e-12) for k in range(4)]
-    if sum(1 for s in shares if s >= sector_share) < 2:
-        return TravelVerdict("unmeasured", "one_structure", travel, along, 0.0, info)
-    # and the shortfall must not hang on any single sector
     for k in np.unique(all_labels):
         rest = live[all_labels != k]
-        if len(rest) < 30:
+        again = solve(reference, normals, rest, pose, leave_out_min)[0] if len(rest) >= 30 else None
+        if again is None:
             return TravelVerdict("unmeasured", "one_structure", travel, along, 0.0, info)
-        again, _, _ = solve(reference, normals, rest, guess)
-        if again is None or abs(again - along) > agree_m:
+        if abs(again - along) > agree_m:
             return TravelVerdict("unmeasured", "structure_dependent", travel, along, 0.0, info)
     over = travel - along
     return TravelVerdict("over" if over > threshold_m else "ok", "ok", travel, along, over, info)
@@ -171,11 +166,14 @@ class SpinGuard:
         return (float(raw[0]) + offset[0], float(raw[1]) + offset[1], float(raw[2]))
 
     def prior(self, scan_id, points, raw_pose, *, mixed: bool = False, turn_rate: float = 0.0) -> tuple:
-        """The pose to publish as slam_toolbox's odometry TF for this scan; a candidate kept until ``commit``."""
+        """The pose to publish as slam_toolbox's odometry TF for this scan; a candidate kept until ``commit``.
+        ``mixed``: the odometry reversed direction since the reference (this scan is then the new reference)."""
         raw = tuple(float(v) for v in raw_pose)
         if not self._active:
             return raw
-        if self._ref is None:
+        if self._ref is None or mixed:
+            # no reference yet, or the direction reversed since it: this scan becomes the reference, so the next pair is
+            # one direction (b117all3: the spins came as the truck began to reverse; a held pair threw them away)
             self._pending[scan_id] = ("ref", points, raw, self._offset, None)
             return self._with(raw, self._offset)
         step = relative(self._ref[1], raw)
@@ -200,11 +198,12 @@ class SpinGuard:
         if entry is None:
             return
         kind, points, raw, offset, v = entry
+        ref_id = self._ref[2] if self._ref is not None else None
         if kind in ("ref", "check"):
-            self._ref = (points, raw)
+            self._ref = (points, raw, scan_id)
         self._offset = offset
         if v is not None:
-            self.events.append({"scan_id": scan_id, "verdict": v.verdict, "reason": v.reason, "odom_m": v.odom_m,
+            self.events.append({"scan_id": scan_id, "ref_id": ref_id, "verdict": v.verdict, "reason": v.reason, "odom_m": v.odom_m,
                                 "matched_m": v.matched_m, "over_m": v.over_m, "offset_m": offset})
 
     def record(self) -> dict:

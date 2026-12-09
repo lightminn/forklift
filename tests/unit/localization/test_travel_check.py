@@ -112,3 +112,20 @@ def test_the_guard_moves_only_the_prior_and_commits_at_the_send():
     assert p6[0] == pytest.approx(0.10, abs=0.015)  # the offset is carried, flag or not
     g.ready()  # a new instance: start again from the raw pose
     assert g.prior(7, scan(ROOM, (0.10, 0, 0)), (0.53, 0.0, 0.0)) == (0.53, 0.0, 0.0)
+
+
+def test_a_reversal_moves_the_reference_so_the_spin_after_it_is_caught():
+    """Learner run b117all3 at the real cadence: the spins came as the truck began to reverse; holding the pair that
+    straddled the reversal threw them away. The reversal scan becomes the reference instead."""
+    g = SpinGuard(mount=MOUNT)
+    g.ready()
+    g.prior(1, scan(ROOM, (0.0, 0, 0)), (0.0, 0.0, 0.0))
+    g.commit(1)
+    g.prior(2, scan(ROOM, (0.25, 0, 0)), (0.25, 0.0, 0.0))
+    g.commit(2)
+    g.prior(3, scan(ROOM, (0.24, 0, 0)), (0.24, 0.0, 0.0), mixed=True)  # the first scan going back
+    g.commit(3)
+    p4 = g.prior(4, scan(ROOM, (0.21, 0, 0)), (-0.22, 0.0, 0.0))  # 0.46 counted backwards, 0.03 driven
+    g.commit(4)
+    assert g.record()["events"][-1]["verdict"] == "over"
+    assert p4[0] == pytest.approx(0.21, abs=0.01)
