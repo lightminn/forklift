@@ -169,21 +169,27 @@ then stayed shifted by about 0.18 m, the world-defined tour passed that much clo
 and the replan found its start invalid at 13 m. The area ahead was not degenerate: the insert-start scan matched every
 later scan within 1 mm of the truth, forward information 370-390 with lateral and yaw freed.
 
-**Design.** One small core class (beside `scan_match`, no ROS) used by both loops:
-- a reference scan and its odometry pose; at each new scan, when the odometry has gone 0.3 m or 0.5 rad from the
-  reference (or the truck has stopped after moving), match the reference to the current scan, the odometry step as the
-  guess, with stage B's acceptance (a lone `degenerate` re-judged by the information along the odometry's own direction
-  of travel, lateral and yaw freed; static support and leave-one-face-out as in 3);
-- compare along that direction only: `over = odometry travel - matched travel along it`. The conveyor runs showed why
-  -- accepted matches off 0.12-0.14 m sideways (the unobserved direction) were within 0.013 m along the travel;
-- `over > 0.05 m`: the step is replaced by the matched one along the travel axis (lateral and yaw left to odometry and
-  the gyro), the difference kept as an odometry offset from then on, so the scan sent to SLAM, the executor's own pose
-  and the planner all see the corrected odometry; warning + record (`spin_guard` event: odometry, matched, over);
-- not measurable (too few points, refused, too little information): odometry as today, warning + record. Never a
-  stop: only the existing stopping protections stop (lead rule 2026-12-05);
-- the reference moves to the current scan after each check.
-The insertion check of 3 is the same class with the reference held at `P0`; one implementation, two callers.
-
+**Design (revised after Codex review 4: the guard moves SLAM's search, never the odometry).** Correcting the odometry
+split it (the bridge reads the sent pose, the controller, the C forward limit and the obstacle placement read
+`RealLoop.odom_pose` / `odom_history`) or, applied to the shared state, doubled the SLAM correction already in force
+(review 4 P1 x2). So the encoders' odometry stays as it is everywhere; the guard only gives slam_toolbox a better prior:
+- each scan sent to SLAM carries two poses: `odom_from_base` (raw, as today: the bridge computes `map_from_odom =
+  pose o odom_from_base^-1` from it, so the correction reaches every reader through the existing path, hold / release
+  included) and `prior_from_base` = raw + the guard's accumulated along-axis offset, which the bridge publishes as the
+  `odom -> base_link` TF slam_toolbox searches around. Without a guard flag the two are equal (today's behaviour);
+- a false flag only re-centres the search: slam_toolbox still matches the scan against the whole map within +-0.25 m
+  of the prior, so the guard cannot put an offset into the truck's pose on its own. This is also the answer to the
+  two-faces-moving-together case (review 4 P1: a door or an object moved 80 mm with both faces, every leave-one-out
+  match agreed): the guard's word is a prior, SLAM's map match decides;
+- the check runs on the scans actually sent to SLAM (the keyframe gate's, reference = the previous sent scan), so a
+  flag acts before that scan's SLAM input (review 4 P2: a 0.3 m cadence of its own did not stop the 0.447 m keyframe);
+  `over = odometry rear-axle travel - matched rear-axle travel` along the odometry's direction, the LiDAR mount applied;
+  `over > 0.05 m` adds the shortfall to the offset;
+- held (no offset change, no flag) when the pair cannot fix a direction: net rear-axle travel under 0.1 m, forward and
+  reverse mixed between the two scans, or a turn above 0.2 rad/s during either scan's beam window (a 98 ms real
+  revolution deforms a 5 m return by about 0.1 m at 0.2 rad/s, review 4 P2); not measurable (too few points,
+  refused, too little travel-axis information): no offset change, warning + record. Never a stop;
+- acceptance as in 3 (a lone `degenerate` re-judged on the travel-axis information, lateral and yaw freed).
 **Offline check (2026-12-10, keyframe pairs of the records, threshold 0.05 m, `degenerate` re-judged at 50).**
 
 | Run | Defects | Pairs | Refused | Flags (real / false) | Largest unflagged over-count | Along-travel match error max |
@@ -199,12 +205,14 @@ Defect-free normal driving gave no flag; its largest over-count is a third of th
 cannot help where the scan has nothing to match, and says so. The 0.045 m unflagged in b117all3 is a real slip just
 under the threshold.
 
-**Real truck (lead condition 1).** The real executor attaches its encoder odometry to every scan it sends
-(`slam_real_scan.to_bridge_scan(..., odom_from_base)`), and `real_bridge_core` publishes that odometry with the scan and
-derives its correction from it. The guard therefore sits on the executor's side, before `to_bridge_scan`: the real loop
-runs it on the raw scan it already takes from `ScanFeed`, off the control tick as a deadline-bound task (3, Where), and
-the corrected odometry is what goes to the bridge. The bridge core is unchanged except for recording the guard's
-events with its replies. Its own step (6) in the steps below, with HIL replay of a recorded spin.
+**Real truck (lead condition 1).** The guard sits where both live and replayed scans become bridge scans --
+`RealSlamSource._prepare` (live `ScanFeed` and the replay run both pass there; review 4 P2: a guard on `ScanFeed`
+alone is bypassed by the replay) -- and runs off the control tick as a deadline-bound task. `slam_real_scan` carries
+`prior_from_base`; `real_bridge_core` / `real_slam_bridge.publish` publish it as the TF and keep computing the
+correction from `odom_from_base`. Validation needs encoders that over-count on the same time axis as the scans: the
+HIL model gets the spin defect `plant/sim_defects` already has for Isaac (review 4 P2: `--replay` takes its `STATE`
+from the HIL model, so a recorded spin cannot be replayed from scans alone), and the HIL comparison with the guard on
+and off reads the sent prior, the correction, the control pose, the C forward limit and the hold release.
 
 **Alternative kept as such.** Widening `correlation_search_space_dimension` to 1.0 m is one line, but slam_toolbox's
 search grows about four times and a spin over 0.5 m is still left; it would also not correct the executor's pose
@@ -224,13 +232,17 @@ between keyframes.
    forward limit leaves no segment), the core option and runner argument default `off`, near-field contract entry; Isaac S3 again
    (seed 39, the same defects) and one defect-free `aisle_rack` run with it on. Success includes the actual fork depth,
    carriage clearance and forbidden contacts, not only a finished lift.
-5. Spin guard: tests first (synthetic spin: reference and current scan identical, odometry 0.46 m on -> corrected;
-   lateral-only error -> no flag; too few points -> odometry kept with a warning), the core class, the Isaac runner
-   option `--spin-guard off|on` (default off, near-field contract entry), Isaac: learner b117all with spin on (the
-   26806 settings) with the guard, and one defect-free survey with it on (no flag expected).
-6. Spin guard on the real truck: wire it before `to_bridge_scan` in the real loop (off the tick), the bridge records
-   its events, HIL replay of a recorded spin (the real loop's replay run) with the guard on and off; option default off
-   until the HIL replay and a teleop check on the truck (order sheet row ⑩'s recording serves as the first real scans).
+5. Spin guard: tests first (synthetic spin: identical scans, odometry 0.46 m on -> offset 0.43 and prior moved,
+   raw odometry untouched; lateral-only error -> no flag; the held cases -- under 0.1 m, mixed direction, turning --
+   no offset change; too few points -> warning); the offline replay redone on the original scan times with the final
+   rules (the sent-scan pairs, the held cases, rear-axle travel) on the same eight runs plus a synthetic moved door;
+   the core class; the Isaac link sends the prior as the TF; runner option `--spin-guard off|on` (default off,
+   near-field contract entry); Isaac: learner b117all with spin on (26806's settings) with the guard, and one
+   defect-free survey with it on (no flag expected).
+6. Spin guard on the real truck: `prior_from_base` through `RealSlamSource._prepare` -> `slam_real_scan` ->
+   `real_bridge_core` / `real_slam_bridge` (TF from the prior, correction from the raw); the HIL model's spin defect;
+   HIL with the guard on and off (sent prior, correction, control pose, C limit, hold release); default off until that
+   HIL comparison and a teleop check on the truck (order sheet row ⑩'s recording gives the first real scans).
 7. Real truck: the order sheet row ⑩ (`2026-12-09-truck-day-order-sheet.md`) records an insertion's LiDAR with two
    tape readings; the matched travel against the tape is stage A's real value.
 4. Default on is a separate PR under the replay-gate rule (runs29, HIL).
@@ -242,6 +254,13 @@ between keyframes.
   keyframe changes the graph, the next keyframe and release jumps; P2 the real truck already gets fresh replies (0b);
   P2 warn-and-lift only for missing evidence; P3 the S3 loss to be integrated. All taken into 3-4 (stage A first,
   off the graph; stage B rules).
+- Codex plan review 4 (9c49e9fd7, the spin guard's first round): P1 correcting the sent odometry splits it from the
+  controller / C limit / obstacle placement, P1 correcting the shared odometry doubles SLAM's correction, P1 two faces
+  moving together survive leave-one-out (-> the guard only moves SLAM's prior; the correction stays raw-based); P2 a
+  separate 0.3 m cadence does not precede the keyframe (-> checked on the sent scans), P2 motion during a scan and
+  undetermined direction (-> held cases, rear-axle travel), P2 the replay bypasses `ScanFeed` and cannot over-count
+  (-> `RealSlamSource._prepare`, HIL spin defect). Taken into 3b and steps 5-6; the offline table is to be redone
+  with the final rules (step 5).
 - Codex plan review 3 (88538d700, the last planned round): P1 a face moved 40 mm passes a one-cell map mask (→ static
   support judged after the match plus leave-one-face-out, else `unmeasured`); P2 masking by odometry first deletes
   the face the error is in (→ match unmasked; real mask from the survey bundle grid); P2 Schur complement needs an
