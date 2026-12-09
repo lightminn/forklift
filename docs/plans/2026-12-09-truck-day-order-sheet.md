@@ -26,7 +26,12 @@
 
 - ① `jetson_sync` 는 Jetson 의 `~/forklift` 를 덮는다. Jetson 에서 손으로 고친 값이 있으면 main 에 먼저 머지한다. Jetson 전원을 다시
   넣을 때마다 `LEAD_STEPS=7` 줄을 다시 친다. 이 줄이 첫 NTP 동기 뒤 5 분을 기다려 RATE_OUT 을 피한다. `timedatectl set-ntp false` 는
-  쓰지 않는다(시계가 1970 으로 돌아간다). timesyncd 를 멈추는 길은 문서·검증이 없어 쓰지 않는다.
+  쓰지 않는다(시계가 1970 으로 돌아간다).
+- ① **그래도 RATE_OUT 이 뜨면(대체 줄):** Jetson 에서 `sudo systemctl stop systemd-timesyncd` → 노트북에서 다시
+  `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh`. 시계는 이미 맞춰진 상태이고 그날만 멈춘다(재부팅하면
+  원래대로 돌아온다). 12-08 밤에는 5 분을 기다리고 켰는데도 약 10 분 뒤 다음 NTP poll 의 slew 로 RATE_OUT 이 다시 났다(무장 대기
+  `clock_rate`). 사용자 승인으로 이렇게 멈춘 뒤로는 다시 나지 않았다. 근본 수정(링크 시각을 CLOCK_MONOTONIC_RAW 로,
+  [계획](2026-12-08-host-clock-monotonic-raw.md))은 하드웨어 날 뒤 일이다.
 - ② `$BIN` 은 총괄이 main 에서 만든 bin(`arm-none-eabi-objcopy -O binary`)이다. `0xbb39fbea` 는 main `1b2564359` 의 `vehicle.yaml`
   보정 ID(`bb39fbeab1747893`) 앞 32 비트다. `vehicle.yaml` 이 바뀌면 값도 바뀐다 — 노트북에서
   `PYTHONPATH=src python -c "from pathlib import Path; from forklift_core.plant.real_vehicle import load_real_vehicle as L; print(L(Path('config/real/vehicle.yaml')).calibration_id[:8])"`.
