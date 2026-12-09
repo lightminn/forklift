@@ -181,14 +181,16 @@ split it (the bridge reads the sent pose, the controller, the C forward limit an
   publishes `/pose` at that stamp; the bridge composes it with the raw pose's inverse). But slam_toolbox does **not**
   filter a wrong prior: it matches sequentially against recent scans and puts the result into the graph without a
   response gate, in mapping and in localization (review 5 P1, Mapper.cpp 2.8.5). So a false flag does reach the pose;
-  the guard's own acceptance must keep it out. Leave-one-out therefore drops whole structures, not faces: the scan is
-  cut into segments only at gaps of 1 m or more between neighbouring returns (an object whose returns are cut by an
-  occlusion of 0.5 m stays one segment -- review 6 P1: split at 0.3 m, such an object moved 80 mm counted as two
-  independent pieces of evidence), each segment is left out in turn and the match redone, and the travel-axis
-  information must come from at least two segments, each giving at least a quarter of it. A single moving structure
-  that alone carries the travel axis is then never enough (review 4 P1: both faces moved 80 mm survived face-by-face
-  leave-one-out). What stays: where one structure is all the scan has along the axis, the guard says `unmeasured`;
-  no LiDAR rule can tell a spin from that structure moving, only another sensor could.
+  the guard's own acceptance must keep it out. Leave-one-out therefore drops whole bearing sectors, not faces: the scan is cut
+  into four 90-degree sectors about the travel axis (ahead, left, behind, right); one object -- a door, a box, a face
+  cut by an occlusion -- sits in one sector. The travel-axis information must come from at least two sectors, each
+  giving at least a quarter of it, and the match redone with each sector left out must give the same travel within
+  0.02 m. (Implementation note: segments cut at 1 m gaps, as first written after review 6, made a closed room one
+  segment, so a normal drive could never pass; a sector holds one object either way.) A single moving structure that
+  alone carries the travel axis is then never enough (review 4 P1, review 6 P1: the occluded box moved 80 mm with the
+  truck, matched 0.22 m with axis information 112 -- `one_structure`). What stays: where one structure is all the
+  scan has along the axis, the guard says `unmeasured`; no LiDAR rule can tell a spin from that structure moving,
+  only another sensor could.
   Isaac step 5 compares, on the same input, the published pose and the graph with the raw and with the shifted prior
   in a weakly supported and in a repeated-structure stretch;
 - reference and cadence: the reference scan is held until the raw rear-axle travel since it reaches 0.3 m (or
