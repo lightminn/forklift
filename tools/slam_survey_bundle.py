@@ -40,6 +40,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from forklift_core.live.spool import load_list, load_slam_log  # noqa: E402
+from forklift_core.safety.pallet_permit import obb_overlap  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import survey_tour  # noqa: E402
@@ -182,10 +183,11 @@ def known_fraction(cells: np.ndarray, grid: dict | None) -> float | None:
 
 
 def _rects(scene: dict) -> list:
-    """The scene's visuals (walls, blocks) as (cx, cy, half length, half width, yaw) in the world frame: the truth the
-    truck must not touch and the LiDAR cannot see through."""
+    """The scene's walls (walls, partitions, blocks: kind wall, the solid boxes Isaac makes; a floor patch is drawn only)
+    as (cx, cy, half length, half width, yaw) in the world frame: the truth the truck must not touch and the LiDAR
+    cannot see through."""
     return [(float(v["x_m"]), float(v["y_m"]), float(v["length_m"]) / 2, float(v["width_m"]) / 2, float(v["yaw_rad"]))
-            for v in scene.get("visuals") or []]
+            for v in scene.get("visuals") or [] if v.get("kind") == "wall"]
 
 
 def _in_rects(x: np.ndarray, y: np.ndarray, rects: list) -> np.ndarray:
@@ -230,20 +232,18 @@ def reachable_cells(zone_site, start, rects, cell_m: float = EXPLORE_CELL_M) -> 
     return np.column_stack((wx[reach], wy[reach]))
 
 
-def footprint_samples(rear: np.ndarray, footprint, step_m: float = EXPLORE_CELL_M) -> tuple:
-    """Points covering the truck's footprint (ahead, behind, half width from the rear axle) at each rear-axle pose,
-    and its corners, world frame: (samples x, samples y, corners x, corners y), each shaped (poses, points)."""
+def footprint_corners(rear: np.ndarray, footprint) -> tuple:
+    """The truck footprint's corners (ahead, behind, half width from the rear axle) at each rear-axle pose, world
+    frame: (x, y), each shaped (poses, 4)."""
     ahead, behind, half = footprint
-    us, vs = np.arange(-behind, ahead + 1e-9, step_m), np.arange(-half, half + 1e-9, step_m)
-    gu, gv = (a.ravel() for a in np.meshgrid(np.append(us, ahead), np.append(vs, half), indexing="ij"))
     cu, cv = np.array([ahead, ahead, -behind, -behind]), np.array([half, -half, half, -half])
     c, s = np.cos(rear[:, 2:3]), np.sin(rear[:, 2:3])
-    return (rear[:, 0:1] + c * gu - s * gv, rear[:, 1:2] + s * gu + c * gv,
-            rear[:, 0:1] + c * cu - s * cv, rear[:, 1:2] + s * cu + c * cv)
+    return rear[:, 0:1] + c * cu - s * cv, rear[:, 1:2] + s * cu + c * cv
 
 
 def explore_check(probe: dict, scene: dict, zone_site, footprint, base_pose_world: np.ndarray, rear_axle_x_in_base_m: float,
-                  grid: dict | None, world: dict | None, sample_every: int = 10) -> dict:
+                  grid: dict | None, world: dict | None, start_check_: dict | None = None, scene_sha256: str | None = None,
+                  run_scene_sha256: str | None = None, sample_every: int = 10) -> dict:
     """The autonomous survey's verdict (plan 6.6): the explorer's end complete or partial and home, V2' (the world
     check), no truth overlap of the truck with the scene's walls and blocks, the truth footprint inside the zone, at
     least one automatic leg, and the final bundle grid observing >= 80 % of the truth's reachable free cells."""
@@ -254,14 +254,24 @@ def explore_check(probe: dict, scene: dict, zone_site, footprint, base_pose_worl
     rects = _rects(scene)
     out: dict = {"end": ex.get("end"), "home": bool(events) and events[-1].get("event") == "home",
                  "auto_legs": sum(1 for leg in legs if leg.get("kind") == "goto"),
-                 "world_ok": bool(world and world.get("ok"))}
+                 "world_ok": bool(world and world.get("ok")),
+                 # the grid is read in world coordinates: map <- world must be the identity (start_check)
+                 "start_ok": bool(start_check_ and start_check_.get("ok")),
+                 # the truth walls must be the scene the runner ran (its recorded SHA-256)
+                 "scene_sha256": scene_sha256, "run_scene_sha256": run_scene_sha256,
+                 "scene_matches_run": bool(scene_sha256) and scene_sha256 == run_scene_sha256}
     base = np.asarray(base_pose_world, float)[::sample_every]
     if len(base):
         yaw = yaw_of(base[:, 3:7])
         rear = np.column_stack((base[:, 0] + rear_axle_x_in_base_m * np.cos(yaw),
                                 base[:, 1] + rear_axle_x_in_base_m * np.sin(yaw), yaw))
-        px, py, cx, cy = footprint_samples(rear, footprint)
-        touching = _in_rects(px, py, rects).any(axis=1)
+        cx, cy = footprint_corners(rear, footprint)
+        ahead, behind, half = footprint
+        mid = (ahead - behind) / 2  # the footprint's centre ahead of the rear axle
+        centres = np.column_stack((rear[:, 0] + mid * np.cos(rear[:, 2]), rear[:, 1] + mid * np.sin(rear[:, 2])))
+        touching = np.zeros(len(rear), bool)
+        for wx, wy, hl, hw, wyaw in rects:  # the two boxes by their separating axes (closed), not sample points
+            touching |= obb_overlap(centres, ((ahead + behind) / 2, half), rear[:, 2], (wx, wy), (hl, hw), wyaw)
         z = zone_world(zone_site, start)
         c, s = math.cos(start[2]), math.sin(start[2])
         u = c * (cx - start[0]) + s * (cy - start[1])
@@ -277,7 +287,8 @@ def explore_check(probe: dict, scene: dict, zone_site, footprint, base_pose_worl
     out["reachable_cells"] = int(len(cells))
     out["observed"] = known_fraction(cells, grid)
     out["limits"] = {"observed_min": EXPLORE_OBSERVED_MIN, "ends": list(EXPLORE_ENDS), "auto_legs_min": 1}
-    out["ok"] = bool(out["end"] in EXPLORE_ENDS and out["home"] and out["world_ok"] and out["poses"]
+    out["ok"] = bool(out["end"] in EXPLORE_ENDS and out["home"] and out["world_ok"] and out["start_ok"]
+                     and out["scene_matches_run"] and out["poses"]
                      and out["overlap_poses"] == 0 and out["zone_exit_poses"] == 0 and out["auto_legs"] >= 1
                      and out["observed"] is not None and out["observed"] >= EXPLORE_OBSERVED_MIN)
     return out
@@ -597,11 +608,13 @@ def main(argv=None) -> int:
     if args.explore_probe is not None:
         try:
             probe = json.loads(args.explore_probe.read_text())
-            scene = json.loads(args.scene_file.read_text())
+            raw = args.scene_file.read_bytes()
+            scene = json.loads(raw)
             log = load_slam_log(run)
             report["explore_check"] = explore_check(
                 probe, scene, tuple(args.explore_zone), tuple(args.explore_footprint), np.asarray(log["base_pose_world"], float),
-                float(arguments["rear_axle_offset_m"]), grid if written else None, report.get("world"))
+                float(arguments["rear_axle_offset_m"]), grid if written else None, report.get("world"), report.get("start"),
+                hashlib.sha256(raw).hexdigest(), (result.get("scene_layout") or {}).get("sha256"))
         except (OSError, ValueError, KeyError) as exc:
             report["explore_check"] = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
     report["ok"] = bool(written and all(report[k]["ok"] for k in ("world", "start", "coverage", "cost", "moving"))

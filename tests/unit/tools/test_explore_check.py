@@ -44,9 +44,12 @@ PROBE = {"explore": {"end": "complete", "legs": [{"kind": "goto"}, {"kind": "ret
 PATH = [(0.0, 0.0, 0.0), (1.5, -1.5, 0.0), (4.5, -1.5, 0.0), (1.5, -1.5, 0.0), (0.0, 0.0, 0.0)]
 
 
-def _check(probe=PROBE, path=PATH, grid=None, world=True, scene="explore_wall"):
-    return sb.explore_check(probe, explore_scenes.scene_record(scene), ZONE, FOOT, _base(path), OFFSET,
-                            _grid() if grid is None else grid, {"ok": world}, sample_every=1)
+def _check(probe=PROBE, path=PATH, grid=None, world=True, scene="explore_wall", start=True, record=None,
+           run_sha="same"):
+    record = explore_scenes.scene_record(scene) if record is None else record
+    sha = "a" * 64
+    return sb.explore_check(probe, record, ZONE, FOOT, _base(path), OFFSET, _grid() if grid is None else grid,
+                            {"ok": world}, {"ok": start}, sha, sha if run_sha == "same" else run_sha, sample_every=1)
 
 
 def test_a_clean_survey_passes():
@@ -102,3 +105,36 @@ def test_v2_prime_failing_fails():
 
 def test_a_partial_end_at_home_passes():
     assert _check(probe={"explore": {**PROBE["explore"], "end": "partial"}})["ok"]
+
+
+def test_a_corner_into_the_partition_between_sample_points_fails():
+    # Codex PR-2b round 1 P2-1: the partition's corner 5 mm inside the truck's nose at 45 degrees, no 5 cm sample point
+    # in it -- the boxes are tested by their separating axes
+    sx, sy, _ = explore_scenes.START
+    rear = (-0.533381 - sx, -1.283883 - sy, math.pi / 4)
+    out = _check(path=[(0.0, 0.0, 0.0), rear])
+    assert out["overlap_poses"] == 1 and not out["ok"]
+
+
+def test_a_failed_start_check_fails():
+    # Codex PR-2b round 1 P2-2: the grid is read in world coordinates only when map <- world is the identity
+    out = _check(start=False)
+    assert not out["start_ok"] and not out["ok"]
+
+
+def test_a_scene_other_than_the_runs_fails():
+    # Codex PR-2b round 1 P2-3: the truth walls must be the scene the runner recorded
+    out = _check(run_sha="b" * 64)
+    assert not out["scene_matches_run"] and not out["ok"]
+    assert not _check(run_sha=None)["ok"]
+
+
+def test_a_floor_patch_is_no_wall():
+    # Codex PR-2b round 1 P2-4: a floor patch is drawn only (Isaac makes no collider): not an obstacle, not hidden
+    record = explore_scenes.scene_record("explore_wall")
+    sx, sy, _ = explore_scenes.START
+    record["visuals"].append({"kind": "floor", "x_m": sx + 0.5, "y_m": sy, "length_m": 2.0, "width_m": 2.0,
+                              "yaw_rad": 0.0, "height_m": 0.002, "colour": [1, 1, 0]})
+    clean = _check()
+    out = _check(record=record)
+    assert out["ok"] and out["overlap_poses"] == 0 and out["reachable_cells"] == clean["reachable_cells"]
