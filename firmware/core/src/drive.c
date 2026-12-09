@@ -68,11 +68,13 @@ bool drive_config_valid(const drive_config *c)
     {
         /* lift L2a-1 (plan 2.3): an all-zero lift_axis is off (the abs_axis lift); otherwise a finite scale and range
            whose counts stay far inside the i32 difference. 0x0000 frames keep L1a's gap rule (Codex L2a impl r1 P1-2:
-           a longer hold re-anchors over an interval the physical speed bound cannot keep inside half a turn). */
+           a longer hold re-anchors over an interval the physical speed bound cannot keep inside half a turn). The
+           range holds 0 m: the origin is the forks at power-on, the floor, so a range above it would fault the first
+           trusted count (Codex L2a impl r4 P2-1). */
         const lift_axis_config *la = &c->lift_axis;
         bool off = la->counts_per_m == 0.0f && la->count_sign == 0 && la->min_m == 0.0f && la->max_m == 0.0f;
         if (!off && (!finite_pos(la->counts_per_m) || (la->count_sign != 1 && la->count_sign != -1) ||
-                     !isfinite(la->min_m) || !isfinite(la->max_m) || !(la->min_m < la->max_m) ||
+                     !isfinite(la->min_m) || !isfinite(la->max_m) || !(la->min_m <= 0.0f && la->max_m > 0.0f) ||
                      !(fmaxf(fabsf(la->min_m), fabsf(la->max_m)) * la->counts_per_m < 1073741824.0f))) {
             return false;
         }
