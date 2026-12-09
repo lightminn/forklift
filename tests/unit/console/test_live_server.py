@@ -238,3 +238,16 @@ def test_a_server_bound_after_its_caller_gave_up_closes_itself():
     assert port
     with socket.socket() as s:
         assert s.connect_ex(("127.0.0.1", port)) != 0  # nobody listens there
+
+
+def test_scan_item_carries_the_explorer_fields_only_when_given():
+    # plan 2026-10-27 A-v6 PR-2a: scan id, acquisition time and the odometry origin are optional head fields
+    from console.live.server import scan_item
+
+    plain = scan_item([1.0, 2.0], -1.0, 0.1, 8.0, {"x_m": 0.0}, 3, "map", age_s=0.2)
+    assert not {"scan_id", "stamp_s", "odom_pose"} & set(plain["head"])
+    odom = {"x_m": 1.0, "y_m": 2.0, "yaw_rad": 0.5}
+    full = scan_item([1.0, 2.0], -1.0, 0.1, 8.0, {"x_m": 0.0}, 3, "map", age_s=0.2, scan_id=41, stamp_s=12.5,
+                     odom_pose=odom)
+    assert full["head"] == {**plain["head"], "scan_id": 41, "stamp_s": 12.5, "odom_pose": odom}
+    assert full["body"] == plain["body"]
