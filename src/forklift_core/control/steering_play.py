@@ -30,12 +30,16 @@ STILL_M = 1e-4  # a step under this: the truck stands
 # (the real KTH's count is 0.117 rad / 76 = 1.5 mrad; Isaac's steering joint moves under load). At 1e-4 every reading's
 # jitter reversed the side, swung the motor across the play and cleared the window (Isaac run b117all, 2026-12-10).
 SIDE_EPS_RAD = 0.005
+# A side learns for this many metres of accepted windows, then holds (at 1.0 /m, 1 - e^-4 = 98 % of the way): a spin
+# or an encoder over-count reads the wheel straighter than it turned, and mid-tour at 1.0 /m one drove a play-free
+# truck's value to 28.7 mrad (Codex round 10 P1). The warm-up (12 m, about 5 m a side) or the real teleop gives them.
+LEARN_M = 4.0
 
 
 class SteeringPlayLearner:
     def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 1.0, window_m: float = 0.1,
                  settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = SIDE_EPS_RAD,
-                 start_half_rad: float | None = None) -> None:
+                 start_half_rad: float | None = None, learn_m: float = LEARN_M) -> None:
         start = 0.0 if start_half_rad is None else start_half_rad
         if not (math.isfinite(start) and 0.0 <= start <= max_half_rad):
             raise ValueError("start_half_rad must be within [0, max_half_rad]")
@@ -43,13 +47,14 @@ class SteeringPlayLearner:
                         ("window_m", window_m), ("near_straight_rad", near_straight_rad)):
             if not (math.isfinite(v) and v > 0.0):
                 raise ValueError(f"{name} must be a finite value > 0")
-        for name, v in (("settle_m", settle_m), ("side_eps_rad", side_eps_rad)):
+        for name, v in (("settle_m", settle_m), ("side_eps_rad", side_eps_rad), ("learn_m", learn_m)):
             if not (math.isfinite(v) and v >= 0.0):
                 raise ValueError(f"{name} must be a finite value >= 0")
         self.wheelbase_m, self.max_half_rad, self.gain_per_m = float(wheelbase_m), float(max_half_rad), float(gain_per_m)
         self.window_m, self.settle_m = float(window_m), float(settle_m)
         self.start_half_rad = float(start)
         self.near_straight_rad, self.side_eps_rad = float(near_straight_rad), float(side_eps_rad)
+        self.learn_m = float(learn_m)
         self.reset()
 
     def half(self, side: int) -> float:
@@ -75,9 +80,10 @@ class SteeringPlayLearner:
         w = m if self._wheel is None else self._wheel
         wheel = min(max(w, m - self.half_up), m + self.half_down)  # pushed up, the wheel trails half_up below
         dm, side = float(np.mean(d)), self.side
-        if dm > wheel + self.side_eps_rad:
+        band = self.side_eps_rad if side != 0 else 0.0  # the band guards a reversal, not the first side (round 10 P2)
+        if dm > wheel + band:
             side = 1
-        elif dm < wheel - self.side_eps_rad:
+        elif dm < wheel - band:
             side = -1
         out = d + side * self.half(side)
         saturated = False
@@ -144,6 +150,8 @@ class SteeringPlayLearner:
             return
         # the whole window pushed from one side: the wheel trails the motor by that side's play (none: the motor at or
         # behind the wheel, read as no play -- what brings a value learned too high back down)
+        if self._learned_m[self.side] >= self.learn_m:
+            return  # this side has its metres (the warm-up's): a later spin or slip moves nothing (round 10 P1)
         gap = min(max(0.0, (motor - wheel) * self.side), self.max_half_rad)
         gain = self.gain_per_m
         self._learned_m[self.side] += abs(ds)
@@ -174,7 +182,7 @@ class SteeringPlayLearner:
         return {"half_up_rad": self.half_up, "half_down_rad": self.half_down, "wheelbase_m": self.wheelbase_m,
                 "max_half_rad": self.max_half_rad, "gain_per_m": self.gain_per_m,
                 "start_half_rad": self.start_half_rad, "learned_m_up": self._learned_m[1], "learned_m_down": self._learned_m[-1], "window_m": self.window_m,
-                "settle_m": self.settle_m, "near_straight_rad": self.near_straight_rad}
+                "settle_m": self.settle_m, "near_straight_rad": self.near_straight_rad, "learn_m": self.learn_m}
 
 
 __all__ = ["SteeringPlayLearner"]

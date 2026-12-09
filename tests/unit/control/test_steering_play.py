@@ -245,3 +245,33 @@ def test_a_noisy_reading_never_reverses_the_motor_while_the_target_holds():
             p.observe(step, step * truck.curvature() + rng.normal(0.0, sigma))
     assert reversals == 0
     assert p.half_up == pytest.approx(0.0585, abs=0.006) and p.half_down == pytest.approx(0.0585, abs=0.006)
+
+
+def test_a_side_learned_for_its_metres_holds_through_a_spin():
+    """Codex round 10 P1: a spin counts distance the heading does not turn, so its window reads the wheel straight and
+    the gap as the whole motor angle; mid-tour that drove a play-free truck's value to 28.7 mrad. A side stops learning
+    once it has its metres (the warm-up's), so a later spin moves nothing."""
+    p, truck = SteeringPlayLearner(L, CAP), Truck(play=0.0)
+    run(p, truck, weave(12, metres=1.0, amp=0.045))  # 12 m of weave, as the warm-up: each side past its metres
+    before = (p.half_up, p.half_down)
+    assert p.record()["learned_m_up"] >= p.learn_m and p.record()["learned_m_down"] >= p.learn_m
+    for _ in range(300):  # a 1.5 m spin at a held 0.045: encoders count, the heading does not turn
+        motor = p.target(np.array([0.045, 0.045]), np.array([truck.motor, truck.motor]))
+        truck.command(motor)
+        p.observe(0.005, 0.0)
+    assert (p.half_up, p.half_down) == before
+
+
+def test_the_first_side_is_taken_from_a_slow_ramp():
+    """Codex round 10 P2: from 0 the wheel model follows the motor, and a TELEOP ramp (2.75 mrad a tick) never passed
+    it by the 5 mrad band, so no side was taken and nothing was learned. The band only guards a reversal."""
+    p, truck = SteeringPlayLearner(L, CAP), Truck(play=0.117)
+    targets = []
+    for leg in range(12):
+        goal = 0.045 if leg % 2 == 0 else -0.045
+        d = targets[-1] if targets else 0.0
+        for _ in range(200):  # 1 m legs
+            d = d + max(-0.00275, min(0.00275, goal - d))
+            targets.append(d)
+    run(p, truck, targets)
+    assert p.record()["learned_m_up"] > 1.0 and p.record()["learned_m_down"] > 1.0

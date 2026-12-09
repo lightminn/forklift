@@ -171,6 +171,14 @@ tour failed at its first cusp with it).
   at least 240 s). CPU with a KTH-counted noisy motor reading and the heading's noise, 5 seeds, 12 m warm-up: B 0 /
   0.08 / 0.117 / 0.15 learn at most 0.0017 / 0.0375-0.0405 / 0.0549-0.0568 / 0.0574 (cap 0.0585); at gain 0.5 the
   same 12 m reached about 85 %, and the band 1e-4 left the value near 0 (the test that pins it).
+- Codex round 10 (06f56679d): P1 at 1.0 /m a spin or a 1.3 x over-count mid-tour reads the wheel straight and the gap
+  as the whole motor angle (a play-free truck to 28.7 mrad, past the 0.36 1/m curvature) -- each side now learns for
+  `LEARN_M = 4` m of accepted windows (98 % at 1.0 /m) and then holds; P2 the 5 mrad band kept the first side from
+  being taken off a TELEOP ramp (2.75 mrad a tick) and nothing was learned -- the band now guards only a reversal.
+  CPU (ramped target, KTH counts, heading noise, 5 seeds, 12 m warm-up, then a 1.5 s spin at 0.5 m/s): B 0 / 0.08 /
+  0.117 / 0.15 learn at most 0.0017 / 0.0383-0.0405 / 0.0558-0.0566 / 0.0573 and the spin moves nothing. Left open:
+  a side short of its 4 m after the warm-up (B 0's down side 2.6-3.6 m) keeps learning in the tour, where a spin can
+  still pull it by at most what its remaining metres allow.
 
 ### 3.1b The real truck's learning input (next PR)
 
