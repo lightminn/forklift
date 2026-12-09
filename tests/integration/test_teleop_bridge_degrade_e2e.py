@@ -256,7 +256,8 @@ def test_degrade_keeps_the_vehicles_speed_limit_and_unknown_only_shown(run):
     r = run(scan_permit=permit, degrade=True, obstacle_advisory=True)
     # the vehicle's own maximum, the overspeed bound raised with it (user 2026-12-09, teleop_speed_caps)
     assert (r.b.cap, r.b.overspeed_mps) == pytest.approx(
-        rt.teleop_speed_caps(0.5, r.b.params, degrade=True, degrade_max_mps=vmax))
+        rt.teleop_speed_caps(0.5, r.b.params, degrade=True, degrade_max_mps=vmax,
+                             degrade_wheel_mps=rt.vehicle_max_wheel_mps(bscan_t.VEH)))
     r.to_ready()
     n = len(r.dev.sent)
     r.cycles(60, teleop={"speed_ratio": 1.0})
@@ -278,7 +279,8 @@ def test_degrade_has_no_teleop_speed_cap_and_judging_teleop_keeps_its_own(run):
     veh = load_real_vehicle(tb.REPO / "config" / "real" / "vehicle.yaml")
     r = run(floor=tb.no_scan, degrade=True)
     vmax = rt.vehicle_max_axle_mps(veh)
-    _cap, bound = rt.teleop_speed_caps(veh.teleop_speed_limit_mps, r.b.params, degrade=True, degrade_max_mps=vmax)
+    _cap, bound = rt.teleop_speed_caps(veh.teleop_speed_limit_mps, r.b.params, degrade=True, degrade_max_mps=vmax,
+                                       degrade_wheel_mps=rt.vehicle_max_wheel_mps(veh))
     assert r.b.cap == vmax == 1.0 and r.b.limits.direct_forward_mps == r.b.limits.direct_reverse_mps == vmax
     assert r.b.core.limit_mps == pytest.approx(bound) and 1.2 < bound < 1.3
     # the operator's open-loop duty cap is the speed's limit: at its top (0.8 / kff 0.1 x radius = 1.0 m/s) the

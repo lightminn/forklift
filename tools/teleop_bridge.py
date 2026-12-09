@@ -327,7 +327,8 @@ class Bridge:
         # commands can ask (the assumed kff 0.1 is slower than the wheels read unloaded)
         self.cap, self.overspeed_mps = rt.teleop_speed_caps(
             self.vehicle.teleop_speed_limit_mps, self.params, degrade=bool(degrade), permit_cap_mps=permit_cap,
-            degrade_max_mps=rt.vehicle_max_axle_mps(self.vehicle))
+            degrade_max_mps=rt.vehicle_max_axle_mps(self.vehicle),
+            degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle))
         self.kin = RealKinematics(self.vehicle)
         # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
         try:

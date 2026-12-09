@@ -559,6 +559,12 @@ def vehicle_max_axle_mps(vehicle) -> float:
     return float(vehicle.wheel_rate_limit_rad_s) * min(float(r) for r in vehicle.wheel_radius_m)
 
 
+def vehicle_max_wheel_mps(vehicle) -> float:
+    """The fastest a wheel's rim can be asked to move: the wheel rate limit on the larger wheel (the overspeed bound's
+    wheel side; Codex no-cap r2 -- the radii are read per wheel)."""
+    return float(vehicle.wheel_rate_limit_rad_s) * max(float(r) for r in vehicle.wheel_radius_m)
+
+
 def uncapped_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
     """DEGRADE manual teleop (user 2026-12-09, "no teleop speed cap"): every teleop speed limit set to ``cap_mps``,
     the vehicle's own maximum -- raised as well as lowered; the person's duty cap and stick set the speed."""
@@ -569,7 +575,8 @@ def uncapped_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
 
 def teleop_speed_caps(limit_mps: float, p: EncoderSpeedParams, *, degrade: bool,
                       permit_cap_mps: float | None = None,
-                      degrade_max_mps: float | None = None) -> tuple[float, float]:
+                      degrade_max_mps: float | None = None,
+                      degrade_wheel_mps: float | None = None) -> tuple[float, float]:
     """(command cap, overspeed bound) for a teleop session. Judging teleop: the bound is the vehicle limit and the
     command cap sits under it by the encoder error width (``command_cap_mps``). DEGRADE manual teleop (user
     2026-12-09: a real 0.5 m/s, the person's judgement first): the cap is the limit itself and the bound is what that
@@ -590,12 +597,13 @@ def teleop_speed_caps(limit_mps: float, p: EncoderSpeedParams, *, degrade: bool,
     bound = overspeed_bound_mps(cap, p)
     if degrade_max_mps is not None:
         # the commands never ask a wheel past the wheel rate limit (rear_drive_command), so the outer wheel's
-        # commanded speed is at most that (degrade_max_mps, straight-ahead equal) and the turn factor is not applied
+        # commanded rim speed is at most that (degrade_wheel_mps, the larger wheel) and the turn factor is not applied
         # twice: the limit plus the curvature change over the window at this cap, the error width and the
         # acceleration term (1.249 m/s at 1.0; Codex no-cap r1)
         dk_b2 = p.worst_curvature_change() * p.track_m / 2.0
         t = p.dt_max_s / 2.0 + p.max_age_s
-        bound = min(bound, float(degrade_max_mps) + cap * dk_b2 + p.worst_error() + p.axle_accel_mps2 * t * dk_b2)
+        wheel = float(degrade_max_mps if degrade_wheel_mps is None else degrade_wheel_mps)
+        bound = min(bound, wheel + cap * dk_b2 + p.worst_error() + p.axle_accel_mps2 * t * dk_b2)
     return cap, max(limit, bound)
 
 
