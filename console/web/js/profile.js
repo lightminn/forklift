@@ -344,6 +344,9 @@ export const REJECT = {
   "surface_unsupported:real_recognised": "높은 면 집기는 등록된 팔레트(A)만 합니다 · 인식 출발(B·C)은 받지 않습니다",
   "operator_start:unconfirmed": "이 팔레트·등록 번호의 시작 확인이 없습니다 · 화면을 보고 다시 확인하세요",
   "not_ready:operator_start:unconfirmed": "시작 확인이 없습니다 · 화면을 보고 확인한 뒤 제출하세요",
+  // MCU clock-rate guard (plan 2026-12-10-rate-guard-autonomy-observe D4)
+  "not_ready:link:clock_rate_unverified": "MCU 시계 속도를 확인하는 중입니다 · 30 초쯤 뒤 다시 제출하세요",
+  "not_ready:link:clock_rate": "MCU 시계 속도가 범위를 벗어났습니다 · 실행기를 다시 켜고, 또 나면 보드 클록(HSE)을 점검하세요",
   // U3c (operating plan 2.7, 2.9): the precondition row of an IMU that did not qualify
   // U3c (Codex round 1 P3-2): the scan source's refusals the precondition row tells (real_sources.py), reason after
   "feed:": "스캔 수신을 거부했습니다",

@@ -110,7 +110,9 @@ def shots(tmp_path, monkeypatch, capsys, state="unloaded", counts=(0.090, 0.110)
                  "mcu_time_us": s.mcu_time_us, "state_slot": s.slot} for s in states(9.8, 10.4)]
         folder = tmp_path / end
         folder.mkdir(parents=True)
-        rec = record(folder, rows=rows)
+        # a whole observe record on a verified MCU clock rate, sealed by its .ok (plan 2026-12-10 D5b)
+        rec, _, _ = _sealed(folder, [{"t": "rate", "verdict": "verified"}, *rows,
+                                     {"t": "end", "complete": True, "rate": {"verdict": "verified"}}])
         dest = folder / f"{state}_{end}.json"
         assert tool.main(["shot", "--record", str(rec), "--state", state, "--end", end, "--out", str(dest)]) == 0
         capsys.readouterr()
@@ -515,3 +517,47 @@ def test_the_near_stretch_is_read_back_from_both_panels(tmp_path):
     assert len(drawn["near_lines"]) == 2  # one per panel
     for (x0, y0), (x1, y1) in drawn["near_lines"]:
         assert (x0, y0) == (0.22, 0.0) and math.isclose(x1, 0.22 + rmin) and math.isclose(y1, 0.0, abs_tol=1e-9)
+
+
+def _sealed(tmp_path, rows):
+    """An observe record of ``rows`` after the header, sealed as the run seals it (its .ok names its bytes)."""
+    p = record(tmp_path, rows=rows)
+    raw = p.read_bytes()
+    Path(str(p) + ".ok").write_text(hashlib.sha256(raw).hexdigest() + "\n", encoding="ascii")
+    return p, [json.loads(x) for x in raw.decode().splitlines()], raw
+
+
+def test_record_trust_needs_a_whole_record_with_a_verified_rate(tmp_path):
+    """plan 2026-12-10-rate-guard-autonomy-observe D5b: the 4b pairing and height error rest on observe's delay
+    bounds, which hold only on a verified MCU clock rate; a cut record could hide a later out_of_range."""
+    verified = {"t": "rate", "verdict": "verified"}
+    end_ok = {"t": "end", "complete": True, "rate": {"verdict": "verified"}}
+    p, rows, raw = _sealed(tmp_path, [verified, end_ok])
+    assert tool.record_trust(rows, raw, p) is None
+    p, rows, raw = _sealed(tmp_path, [verified, {"t": "rate", "verdict": "out_of_range"},
+                                      {"t": "end", "complete": True, "rate": {"verdict": "out_of_range"}}])
+    assert tool.record_trust(rows, raw, p) == "rate_out_of_range"
+    p, rows, raw = _sealed(tmp_path, [{"t": "end", "complete": True, "rate": {"verdict": "unverified"}}])
+    assert tool.record_trust(rows, raw, p) == "rate_unverified"
+    p, rows, raw = _sealed(tmp_path, [verified])  # no end row: the run did not finish its record
+    assert tool.record_trust(rows, raw, p) == "observe_record_incomplete"
+    p, rows, raw = _sealed(tmp_path, [verified, end_ok])
+    Path(str(p) + ".ok").write_text("0" * 64, encoding="ascii")  # the .ok names other bytes
+    assert tool.record_trust(rows, raw, p) == "observe_record_incomplete"
+
+
+def test_a_shot_from_an_unverified_rate_record_approves_nothing(tmp_path, monkeypatch, capsys):
+    """The same scans and STATEs as a usable shot, on a record whose rate never verified: written, not usable."""
+    from test_inside_free_shot import good, states
+
+    monkeypatch.setattr(tool, "shot_scans", lambda rows, cfg: [good()])
+    monkeypatch.setattr(tool, "_vehicle", lambda path: (CPM, 77))
+    rows = [{"t": "state", "host_ns": int(round(s.rx_s * 1e9)), "delay_bound_s": s.delay_s, "boot_id": s.boot_id,
+             "vehicle_calibration": s.vehicle_calibration, "lift_count": int(0.09 * CPM), "lift_origin_count": 0,
+             "lift_epoch": s.epoch, "lift_status": s.status, "lift_count_age_us": s.age_us,
+             "mcu_time_us": s.mcu_time_us, "state_slot": s.slot} for s in states(9.8, 10.4)]
+    rec, _, _ = _sealed(tmp_path, [*rows, {"t": "end", "complete": True, "rate": {"verdict": "unverified"}}])
+    dest = tmp_path / "unloaded_low.json"
+    assert tool.main(["shot", "--record", str(rec), "--state", "unloaded", "--end", "low", "--out", str(dest)]) == 2
+    shot = json.loads(dest.read_text())
+    assert shot["usable"] is False and shot["reason"] == "rate_unverified"

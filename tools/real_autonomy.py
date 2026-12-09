@@ -231,7 +231,22 @@ def run_real_precheck(args) -> int:
 # --- the operating REAL run (unlock U3e-1, docs/plans/2026-11-26-real-operating-assembly.md 6.1) ---------------------
 # HIL / replay arguments that have no meaning on the operating run (refused, not ignored)
 REAL_FORBIDDEN = (("hil", False), ("hil_model", None), ("hil_model_arg", None), ("hil_inject", None),
-                  ("hil_slam_bridge", None), ("replay", None), ("allow_synthetic", False), ("map_bundle", None))
+                  ("hil_slam_bridge", None), ("replay", None), ("allow_synthetic", False), ("map_bundle", None),
+                  ("hil_rate_rho", None))
+# the HIL run's MCU clock-rate bound (plan 2026-12-10-rate-guard-autonomy-observe): the pty model's clock follows the
+# host's MONOTONIC, and the operating 0.001 needs about 30 s of baseline on the HIL round trips (the teleop HIL tests'
+# 0.05 verifies in about a second)
+HIL_RATE_RHO = 0.05
+
+
+def _hil_rate_rho(args) -> float:
+    """The HIL run's rate bound: ``--hil-rate-rho``, else 0.05 -- but a replay (7r, a judgement run) keeps the
+    operating 0.001 unless told otherwise (Codex plan r2 P2-2)."""
+    from forklift_core.live import real_run as rr
+
+    if args.hil_rate_rho is not None:
+        return float(args.hil_rate_rho)
+    return rr.RUN_RATE_RHO if getattr(args, "replay", None) is not None else HIL_RATE_RHO
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -1427,7 +1442,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     # ⑤ the sources ⑥ the assembly (the same host and transport)
     try:
         held.sources = sources = rr.make_run_sources(prep, host, transport, slam_socket=args.hil_slam_bridge)
-        held.run = run = rr.assemble_run(prep, sources, events=record.put)
+        held.run = run = rr.assemble_run(prep, sources, events=record.put,
+                                         rate_rho=_hil_rate_rho(args))
     except (AssemblyRefused, SyntheticRefused) as err:
         end["reason"] = f"refused:{getattr(err, 'reasons', err)}"
         return 2
@@ -1647,6 +1663,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--hil-inject", action="append", default=None,
                     help="tests only: name:ms after the first moving DRIVE written "
                          "(scan|scan_lost|slam|tx|tx_keep|tx_partial|tx_release|axis_push)")
+    ap.add_argument("--hil-rate-rho", type=float, default=None,
+                    help=f"--hil: the MCU clock-rate guard's bound (default {HIL_RATE_RHO}; the operating run's is "
+                         "0.001 and refuses this argument)")
     ap.add_argument("--hil-slam-bridge", default=None,
                     help="--hil: the real SLAM source on a real-mode bridge's Unix socket (PR 7 7c-1b-2b) instead of "
                          "the synthetic SLAM")

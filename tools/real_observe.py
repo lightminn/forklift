@@ -49,7 +49,8 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from real_mcu_link import _BAUDS, ObserveTtyLink, ReconnectingLink, open_raw  # noqa: E402
 
-from forklift_core.hostclock import NAME as LINK_CLOCK, PairClock, mono_budget_s, mono_ns  # noqa: E402
+from forklift_core.hostclock import NAME as LINK_CLOCK, RATE_RHO_MAX, PairClock, mono_budget_s, mono_ns  # noqa: E402
+from forklift_core.live.link_rate import LinkRate  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 # the record's schema and completeness proof, shared with the replay run (7r)
 from forklift_core.live.observe_record import SCHEMA, record_complete  # noqa: E402,F401
@@ -166,6 +167,10 @@ class Observer:
                                 initial_seq=self.rng.randint(1, 0xFFFF))
         # the link's PairClock (hostclock, v3): the delay bound's anchors on its stamps' RAW twins
         self.delay = DelayBound(raw_of=getattr(getattr(link, "clock", None), "raw_of", None))
+        # the MCU clock-rate guard on its anchors (plan 2026-12-10-rate-guard-autonomy-observe D5): recorded and
+        # warned, never a refusal -- observe drives nothing; the 4b approval reads the record's rows (D5b)
+        self.rate = LinkRate(self.delay, RATE_RHO_MAX)
+        self._rate_seen = self.rate.guard.verdict
         self.scan_sock, self.lidar = scan_sock, lidar
         self.feed = ScanFeed() if scan_sock is not None else None
         self.imu = imu  # an ImuSource with record=True (7b), fed by the device's callback
@@ -209,6 +214,12 @@ class Observer:
         self._prev = (conn, boot, seq)
         sample = Sample(int(received_ns), state)
         self.delay.add(sample)
+        if self.rate.on_sample():
+            print("real_observe: WARNING the MCU clock rate is out of range (the board on HSI?) -- the record's delay "
+                  "bounds do not hold; observation goes on, the 4b approval refuses this record", file=sys.stderr)
+        if self.rate.guard.verdict != self._rate_seen:
+            self._rate_seen = self.rate.guard.verdict
+            self.rec.put({"t": "rate", "host_ns": int(received_ns), "boot_id": boot, "conn": conn, **self.rate.view()})
         d = self.delay.delay_s(sample)
         if d is not None and d == d:
             # the depth budget's STATE term (7e-1): only STATEs with a delay bound can carry a depth interval, so the
@@ -249,6 +260,7 @@ class Observer:
     # --- the session pair ------------------------------------------------------------------------------------
     def _restart_session(self, why: str) -> None:
         self.delay.restart_check()
+        self.rate.reset()  # a new boot or connection, as the teleop core's on_disconnect (a retry keeps it)
         self._session, self.session_ready = None, False
         self.rec.put({"t": "session_restart", "why": why, "host_ns": int(self.clock()), "conn": self._conn()})
 
@@ -1073,6 +1085,7 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
                      and not depth_lost_raw and result != "refused",
                      "record_errors": errors_before,
                      "counts": obs.counts,
+                     "rate": obs.rate.view(),  # plan D5: the verdict the run ended with
                      "feed": None if obs.feed is None else {"accepted": obs.feed.accepted,
                                                             "refused": dict(obs.feed.refused),
                                                             "id_gaps": obs.feed.id_gaps,

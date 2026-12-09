@@ -115,6 +115,28 @@ def lift_samples(rows) -> list:
             for r in rows if r.get("t") == "state"]
 
 
+def record_trust(rows, raw: bytes, record_path) -> str | None:
+    """Why these record bytes may not size a height error, or None (plan 2026-12-10-rate-guard-autonomy-observe D5b).
+    The pairing and the height's error come from observe's ``delay_bound_s``, which holds only when the MCU clock
+    rate is within the guard's bound. So the record must be the observe run's whole record (its ``.ok`` names these
+    bytes and its last row is a complete end; Codex plan r2 P1 -- a cut record could hide a later ``out_of_range``),
+    its rate must have reached ``verified`` and never ``out_of_range``, and it must end ``verified``."""
+    ok = Path(str(record_path) + ".ok")
+    try:
+        sealed = ok.read_text(encoding="ascii").strip() == hashlib.sha256(raw).hexdigest()
+    except OSError:
+        sealed = False
+    end = rows[-1] if rows else {}
+    if not sealed or end.get("t") != "end" or end.get("complete") is not True:
+        return "observe_record_incomplete"
+    verdicts = [r.get("verdict") for r in rows if r.get("t") == "rate"]
+    if "out_of_range" in verdicts or (end.get("rate") or {}).get("verdict") == "out_of_range":
+        return "rate_out_of_range"
+    if "verified" not in verdicts or (end.get("rate") or {}).get("verdict") != "verified":
+        return "rate_unverified"
+    return None
+
+
 def _vehicle(vehicle_path):
     """``(counts_per_m or None, the short calibration id STATE carries for this file)``."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
@@ -171,6 +193,9 @@ def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_
     evidence = layer_evidence(layer)
     rec = shot_record(scans, lift_samples(rows), state=state, end=end, counts_per_m=cpm, lidar_sha256=lidar_sha,
                       mount=list(cfg.mount), body=_body(layer), board_calibration=board, evidence=evidence)
+    trust = record_trust(rows, raw, record_path)
+    if trust is not None and rec.get("usable"):
+        rec.update(usable=False, reason=trust)  # approve nothing on bounds nobody checked (plan 2026-12-10 D5b)
     g = layer.get("grid") or {}
     rec.update(observe_record={"path": str(Path(record_path).resolve()), "sha256": hashlib.sha256(raw).hexdigest()},
                lidar_sha256=lidar_sha, lidar_path=str(lidar_path),
@@ -471,7 +496,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--state", required=True, choices=STATES)
     c.add_argument("--end", required=True, choices=ENDS)
     c.add_argument("--dir", required=True, help="the 4b folder: <state>_<end>.jsonl / .json and the picture <state>_<end>.<hash>.png (printed)")
-    c.add_argument("--seconds", type=float, default=10.0)
+    # 40 s: the observe run's rate guard verifies in about b / rho (10-20 s on the real link) and the shot needs it
+    c.add_argument("--seconds", type=float, default=40.0)
     c.add_argument("--lidar-config", default=str(LIDAR))
     c.add_argument("--vehicle", default=str(VEHICLE))
     c.add_argument("--layer-config", default=str(LAYER))

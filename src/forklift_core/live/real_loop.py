@@ -22,11 +22,12 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from forklift_core.hostclock import ELAPSED_SCALE, mcu_span_ms, mono_floor_ns
+from forklift_core.hostclock import ELAPSED_SCALE, RATE_RHO_MAX, mcu_span_ms, mono_floor_ns
 from forklift_core.live.loaded_stop import LoadedStopWatch, sent_of
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
 from forklift_core.live import real_slam_end
+from forklift_core.live.link_rate import LinkRate
 from forklift_core.live.real_hold import HoldAllowance
 from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_step
 from forklift_core.live.output_book import Frame, OutputBook
@@ -393,7 +394,8 @@ class RealLoop:
                  kappa_max_inv_m: float = 0.0, pallet_size=None, imu_source=None, start_rear=None,
                  rear_offset_m: float | None = None, declared_speed_mps: float = DECLARED_SPEED_MPS,
                  scan_feed=None, events=None, operating: bool = False, scan_events=None,
-                 imu_unqualified: bool = False, d5_region=None, recognition=None, recovery_writer=None) -> None:
+                 imu_unqualified: bool = False, d5_region=None, recognition=None, recovery_writer=None,
+                 rate_rho: float = RATE_RHO_MAX) -> None:
         self.core, self.session, self.permit, self.port, self.host = core, session, permit, port, host
         # P4b-2 (design 2026-12-04-p4b-executor-wiring §2 items 8, 9, 11): the durable record's wiring, inert
         # without a claim (``transport.ownership``); made at the first claim when not given
@@ -500,6 +502,11 @@ class RealLoop:
         if real_layer is not None:
             real_layer.defer_submit = True  # placements at the tick head, the computation after this tick's track()
         self.delay_bound = delay_bound
+        # the MCU clock-rate guard on the delay bound's anchors (plan 2026-12-10-rate-guard-autonomy-observe D1): the
+        # readiness's link reason and, on a strict bound, the drift allowance; none without a bound (the CPU rigs)
+        self.rate = None if delay_bound is None else LinkRate(delay_bound, rate_rho)
+        self._rate_out_edge = False  # an out-of-range verdict found in this tick's receive: latched before permit.tick
+        self._rate_seen = None if self.rate is None else self.rate.guard.verdict
         self.state_delay_s = float(state_delay_s)
         self.v_scan_mps = (1.5 * float(max_speed_mps)) if v_scan_mps is None else float(v_scan_mps)
         self.kappa_max = float(kappa_max_inv_m)
@@ -1502,6 +1509,8 @@ class RealLoop:
             # refusal and evidence boundaries (plan 2.5)
             "operating": self.operating,
             "imu_unqualified": self.imu_unqualified,
+            # plan D4: the MCU clock-rate verdict (None without a delay bound)
+            "rate": None if self.rate is None else self.rate.view(),
             "scan": {"last_refusal": self._scan_refusal_now(), "boundaries": self.scan_boundaries,
                      # bundle 5a: each sensor's open sparse or empty episode, for the console's warning line
                      "sparse": self._scan_sparse_view(),
@@ -2791,6 +2800,9 @@ class RealLoop:
             # evidence of anything now
             self.samples.clear()
             self._rebooted = True
+            if self.rate is not None:
+                self.rate.reset()  # the old boot's rate and narrowed allowance go now (Codex plan r1); the guard
+                # would reset at the first new anchor, but the bound must not keep the narrowed allowance till then
             self.odom_gen += 1
             self._motion_mcu_until = None  # another clock; a rebooted MCU acts on no earlier frame
             self._wheel_mcu_until = None
@@ -2801,6 +2813,12 @@ class RealLoop:
         if self.delay_bound is not None:
             # every STATE's delay bound, kept by (boot, MCU time) -- a read's STATEs share one receipt time (6a design 2)
             self.delay_bound.add(sample_)
+            if self.rate is not None:
+                if self.rate.on_sample():
+                    self._rate_out_edge = True  # plan D3: the permit is latched after this receive, before its tick
+                if self.rate.guard.verdict != self._rate_seen:
+                    self._rate_seen = self.rate.guard.verdict
+                    self._emit({"t": "rate", "ns": int(rx_ns), "boot": int(state.boot_id), **self.rate.view()})
             self._sample_delay[(int(state.boot_id), int(state.mcu_time_us))] = (int(rx_ns),
                                                                                 self.delay_bound.delay_s(sample_))
             if self.on_first_bounded_state is not None and self.anchor_rx_ns is None:
@@ -3810,6 +3828,18 @@ class RealLoop:
             self._emergency(now_ns, rec.reason)
             return
         self._hil_watch()  # 7r plan 3: the round follows every loss and boot change as the receive shows it
+        if self._rate_out_edge:
+            # plan D3 (Codex plan r1 P2-2): a rate found out of range takes the authorization away now -- in STOP_PENDING
+            # there may be no new frame for the readiness to judge before the stop's own confirmation
+            self._rate_out_edge = False
+            if permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING):
+                self._emit({"t": "cause", "ns": int(now_ns), "why": "link:clock_rate", "where": "rate"})
+                self._cause = (int(now_ns), "link:clock_rate")
+                self._bind_permit(now_ns)
+                try:
+                    permit.latch(now_ns, "link:clock_rate")
+                except Exception:  # noqa: BLE001 -- its DISARM is queued before anything that can fail
+                    pass
         if host.disconnects != self._disconnects:
             # a device loss (a same-boot reconnect included): the queue, the samples and the stand go with it
             self._disconnects = host.disconnects
@@ -4095,6 +4125,8 @@ class RealLoop:
                 and getattr(self.permit, "_disarm_first_ns", None) is None:
             self._resession = False
             self.delay_bound.restart_check()
+            if self.rate is not None:
+                self.rate.reset()
             self.permit.restart_session(now_ns)
 
     def _d5_confirm_required(self) -> bool:
