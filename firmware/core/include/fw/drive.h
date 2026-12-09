@@ -240,6 +240,12 @@ typedef struct {
     uint32_t adc_full_scale;
     float overcurrent_a[DRIVE_CH_COUNT];
     uint32_t overcurrent_hold_ms;
+    /* The steering pushed into a mechanical end (lead 2026-12-09): a steering PI output of at least steer_stall_duty
+       under which the axis has not moved steer_stall_move_rad the way it pushes for steer_stall_ms is cut to
+       steer_hold_duty (same sign) until the axis moves that way, the output drops below steer_stall_duty or turns
+       round. 0 ms: off. Protects the motor at the ends the teleop's steering map reaches on purpose. */
+    uint32_t steer_stall_ms;
+    float steer_stall_duty, steer_hold_duty, steer_stall_move_rad;
 
     /* v2 build identity: compile-time constants of the board build, never changed by a
        message (design 2026-11-11-mcu-link-v2-firmware-core section 2). */
@@ -293,6 +299,7 @@ typedef struct {
     uint32_t abs_time_us[2]; /* HAL clock when each fresh frame was acquired (SPI completion), never after now_us */
     uint32_t adc_raw[DRIVE_CH_COUNT];
     bool adc_fresh;
+    uint16_t battery_adc; /* battery plan 2: the board's PC5 average in 16-bit counts, 0 = none (STATE only) */
     bool nfault_low[DRIVE_CH_COUNT];
     bool estop_active;
     bool cycle_overrun; /* this cycle started late (set by the app) */
@@ -359,6 +366,7 @@ typedef struct drive {
     uint64_t lower_ref_us;
 #endif
     bool adc_fresh_now; /* this tick's ADC sample was fresh (STATE lift_status current_fresh) */
+    uint16_t battery_adc; /* battery plan 2: the last board average, reported only -- no decision reads it */
     uint16_t adc_bad_streak;
     bool adc_valid;
     bool over_active[DRIVE_CH_COUNT];
@@ -377,6 +385,13 @@ typedef struct drive {
        seen in it are reported, not latched. */
     bool degrade;
     bool steer_cut, lift_cut;
+    /* the steering end-stall hold (steer_stall_ms): the watched direction, the position the stall time is measured
+       from, the furthest position reached that way (motion past it releases the hold), the MCU time the stall time
+       began, and whether the hold duty is in force */
+    int8_t steer_stall_sign;
+    float steer_stall_pos, steer_stall_peak;
+    uint64_t steer_stall_t0_us;
+    bool steer_held;
     uint32_t mt_diag; /* DRIVE_FAULT_ENCODER_GAP / _JUMP(w) seen in this arming (and carried in by its ARM) */
     /* COMMISSION (commission builds). */
     uint8_t cm_axis;
@@ -407,6 +422,7 @@ typedef struct drive {
     bench_kth kth[2];
     uint8_t kth_bits[2];
     bool kth_zs_wait[2];
+    uint32_t kth_zr_seen[2]; /* the absolute axis's zero_rejects already turned into a zero-suspect wait */
     uint64_t bench_last_us; /* the previous tick's time: the driven-time increments */
     /* the run */
     uint32_t run_losses0; /* the axis's loss count at the ARM */

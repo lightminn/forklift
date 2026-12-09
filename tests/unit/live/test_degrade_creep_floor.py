@@ -14,7 +14,9 @@ from test_teleop_bridge_cycle import VEH, Rig
 from test_teleop_bridge_degrade import KFF, DegradeMcu, armed, parts
 
 START = rt.open_loop_start_duty(VEH)
-TURN = {"speed_ratio": 1.0, "curvature_ratio": 1.0}
+# 0.6 of the stick: with the 0.5 m/s teleop cap (2026-12-08) a quarter of the full stick is already above the start
+# duty, so the floor would have nothing to lift (Codex #869 r2 P2); a quarter of 0.6 is below it
+TURN = {"speed_ratio": 0.6, "curvature_ratio": 1.0}
 
 
 class StuckSteerMcu(DegradeMcu):
@@ -30,8 +32,13 @@ class StuckSteerMcu(DegradeMcu):
             self.q = self.hold_q
 
 
-def drig(*, mcu=None, duty_cap=0.30, start_duty=START):
-    return Rig(mcu=mcu or DegradeMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+# The teleop creep is off on the truck since 2026-12-08 (teleop_creep_threshold_rad 10); the floor is still the
+# creep's when a vehicle file turns it on, so these tests turn it on at the AUTO threshold.
+CREEP_VEH = replace(VEH, steering_control={**VEH.steering_control, "teleop_creep_threshold_rad": 0.05})
+
+
+def drig(*, mcu=None, duty_cap=0.30, start_duty=START, veh=CREEP_VEH):
+    return Rig(mcu=mcu or DegradeMcu(), arbiter_kw={"speed_unmeasured_ok": True}, veh=veh,
                bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": duty_cap, "start_duty": start_duty})
 
 
@@ -112,11 +119,22 @@ def test_a_steering_that_does_not_move_is_warned_once_and_the_drive_goes_on():
     assert not stuck_recs(r, k)
     r.run(75, teleop=TURN)  # past 2 s
     w = stuck_recs(r, k)
-    assert len(w) == 1 and w[0]["error_rad"] > 0.05 and w[0]["since_s"] > 2.0
+    assert len(w) == 1 and w[0]["error_rad"] > 0.05 and w[0]["since_s"] > 2.0 and w[0]["creep"] is True
     m = len(r.sent)
     r.run(50, teleop=TURN)
     assert r.nonzero_sent(m) and not [rec.get("stop") for rec in r.recs[k:] if rec.get("stop")]
     assert r.bridge.phase == rt.READY and r.nonzero_sent(n)
+
+
+def test_the_truck_file_with_its_creep_off_still_warns_a_stuck_steering():
+    """Codex #869 r2 P2: the warning has its own threshold, so the teleop creep's 10 rad does not turn it off."""
+    assert VEH.steering_control["teleop_creep_threshold_rad"] > 1.0
+    r = armed(drig(mcu=StuckSteerMcu(), start_duty=START, veh=VEH))
+    k = len(r.recs)
+    r.run(150, teleop=TURN)
+    w = stuck_recs(r, k)
+    assert len(w) == 1 and w[0]["error_rad"] > rt.STEER_STUCK_THRESHOLD_RAD
+    assert w[0]["creep"] is False  # the console says the drive goes on at its own speed (Codex #869 r3)
 
 
 def test_a_steering_that_reaches_its_target_is_not_warned():

@@ -231,8 +231,10 @@ static void reset_world(uint32_t t0)
     in.now_us = t0;
     in.abs_fresh[0] = in.abs_fresh[1] = true;
     in.adc_fresh = true;
-    set_steer(0.0);
-    set_lift(0.0);
+    /* one count off raw 0 at boot: a 0x0000 is the value 0 only next to a trusted angle (abs_axis.h), so a world
+       that later sets 0 reads it as 0 */
+    set_steer(TWO_PI / 4096.0);
+    set_lift(TWO_PI / 4096.0 / 10.0);
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         in.nfault_low[ch] = true; /* nFAULT is low after wake until CLR_FLT */
     }
@@ -376,7 +378,7 @@ static void arming_needs_valid_sensors(void)
     tick();
     send(arm_msg(2, d.boot_id, echo_now()));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    set_steer(0.0);
+    set_steer(0.01); /* back in range (not raw 0: from 0.7 rad a 0x0000 is a stuck-low frame, abs_axis.h) */
     in.adc_fresh = false;
     ticks(5);
     send(arm_msg(3, d.boot_id, echo_now()));
@@ -882,6 +884,157 @@ static void lift_ref_never_leads_away_from_a_new_target(void)
     in.abs_fresh[1] = true;
 }
 
+static void steer_end_stall_holds_a_lower_duty(void)
+{
+    /* Lead 2026-12-09: the teleop's steering map reaches past the mechanical ends, so the PI pushes an axis that
+       cannot move. At >= 0.8 duty with under 0.005 rad of motion the way it pushes for 300 ms, the output is cut to
+       0.3 (same sign); motion that way, a lower output or a turn-round restores it. A relax back against the push
+       (the ends gave 16-46 counts on 2026-12-08) does not. Off (0 ms) by default. */
+    reset_world(0); /* boot() would rebuild cfg */
+    cfg.steer_pi = (pi_config){.kp = 5.0f, .ki = 0.0f, .kff = 0.0f, .out_max = 1.0f};
+    cfg.steer_stall_ms = 300u;
+    cfg.steer_stall_duty = 0.8f;
+    cfg.steer_hold_duty = 0.3f;
+    cfg.steer_stall_move_rad = 0.005f;
+    CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    for (int i = 0; i < 200 && d.mode == DRIVE_MODE_BOOT; i++) {
+        tick();
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    arm_and_zero();
+    set_steer(0.0);
+    tick();
+    uint16_t seq = 200;
+    /* the axis held at 0 (an end): the reference slews toward 0.45 at 1 rad/s, kp 5 reaches 0.8 at 0.16 rad */
+    int full_ms = 0;
+    for (int ms = 0; ms < 700; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+        if (out.duty[DRIVE_CH_M] >= 0.8f) {
+            full_ms++;
+        }
+    }
+    CHECK(full_ms >= 295 && full_ms <= 305); /* full for the 300 ms only */
+    CHECK(d.steer_held);
+    CHECK_NEAR(out.duty[DRIVE_CH_M], 0.3, 1e-6);
+    /* relaxing back against the push keeps the hold */
+    set_steer(-0.01);
+    send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+    ticks(20);
+    CHECK(d.steer_held);
+    CHECK_NEAR(out.duty[DRIVE_CH_M], 0.3, 1e-6);
+    /* coming back to the end it relaxed from is no motion past it: still held (Codex stall r1 P2-1) */
+    set_steer(0.0);
+    ticks(20);
+    CHECK(d.steer_held);
+    CHECK_NEAR(out.duty[DRIVE_CH_M], 0.3, 1e-6);
+    /* moving the way it pushes past the furthest point (the end gave way, or it was friction): full again */
+    set_steer(0.006);
+    tick();
+    CHECK(!d.steer_held);
+    CHECK(out.duty[DRIVE_CH_M] >= 0.8f);
+    /* stalled again, then turned round: the other way starts at full */
+    for (int ms = 0; ms < 400; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(d.steer_held);
+    send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));
+    ticks(5);
+    CHECK(!d.steer_held);
+    CHECK(out.duty[DRIVE_CH_M] < 0.0f);
+    /* a small output never holds, however long the axis stands */
+    send(drive_msg(seq++, 0, 0, 0.05f, 150, echo_now()));
+    for (int ms = 0; ms < 600; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.05f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(!d.steer_held);
+    /* the furthest point is tracked while waiting: crept 0.004 before the hold, a return to 0.006 is not past it by
+       the move, 0.012 is (a KTH count is 1.5 mrad; Codex stall r2 P2-1) */
+    set_steer(0.0);
+    send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+    for (int ms = 1; ms < 400 && out.duty[DRIVE_CH_M] < 0.8f; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(out.duty[DRIVE_CH_M] >= 0.8f && !d.steer_held); /* watched from 0 (Codex stall r3 P2) */
+    ticks(5);
+    set_steer(0.004);
+    for (int ms = 0; ms < 400; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(d.steer_held);
+    set_steer(-0.01);
+    ticks(5);
+    set_steer(0.006);
+    ticks(5);
+    CHECK(d.steer_held);
+    set_steer(0.012);
+    tick();
+    CHECK(!d.steer_held);
+    /* before the hold, motion the way it pushes after a relax starts the time again (r2 P2-2): relaxed 0.02, back
+       0.01 at 250 ms, still full at 400 ms */
+    for (int ms = 0; ms < 400; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, 0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+        if (ms == 100) {
+            set_steer(-0.0105);
+        }
+        if (ms == 250) {
+            set_steer(-0.0005);
+        }
+    }
+    CHECK(!d.steer_held);
+    CHECK(out.duty[DRIVE_CH_M] >= 0.8f);
+    /* a stall time past the 32-bit microsecond range does not wrap into an early hold (Codex stall r1 P2-2) */
+    cfg.steer_stall_ms = 4294968u;
+    send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));
+    for (int ms = 0; ms < 1000; ms++) {
+        if (ms % 100 == 0) {
+            send(drive_msg(seq++, 0, 0, -0.45f, 150, echo_now()));
+        } else {
+            tick();
+        }
+    }
+    CHECK(!d.steer_held);
+    cfg.steer_stall_ms = 300u;
+    /* the config: hold below the stall duty, stall duty at most 1, a positive move */
+    drive_config c = cfg;
+    c.steer_hold_duty = 0.8f;
+    CHECK(!drive_config_valid(&c));
+    c = cfg;
+    c.steer_stall_duty = 1.1f;
+    CHECK(!drive_config_valid(&c));
+    c = cfg;
+    c.steer_stall_move_rad = 0.0f;
+    CHECK(!drive_config_valid(&c));
+    c = cfg;
+    c.steer_stall_ms = 0u;
+    c.steer_hold_duty = 0.0f; /* off: the rest is not judged */
+    CHECK(drive_config_valid(&c));
+    cfg = make_config();
+}
+
 static void steer_ref_never_leads_away_from_a_new_target(void)
 {
     /* The steering reference slews to its target at steer_rate_max, so while the axis lags it the reference runs
@@ -972,6 +1125,32 @@ static void state_report(void)
     tick();
     drive_fill_state(&d, &s);
     CHECK_EQ_I(s.current_ma[DRIVE_CH_L], 32767); /* saturates */
+}
+
+/* Battery plan 2: the board's PC5 average goes to STATE as is, always in the 111-byte form; 0 is no reading; it
+   changes no mode, fault or ARM decision. */
+static void battery_in_state(void)
+{
+    boot(0);
+    ticks(3);
+    link_state s;
+    memset(&s, 0xA5, sizeof s);
+    drive_fill_state(&d, &s);
+    CHECK(s.battery_present);
+    CHECK_EQ_U(s.battery_adc, 0); /* no average yet */
+    uint32_t faults = s.fault_flags;
+    uint8_t mode = s.mode;
+    in.battery_adc = 43210u;
+    tick();
+    drive_fill_state(&d, &s);
+    CHECK(s.battery_present);
+    CHECK_EQ_U(s.battery_adc, 43210u);
+    CHECK_EQ_U(s.fault_flags, faults);
+    CHECK_EQ_U(s.mode, mode);
+    in.battery_adc = 0u;
+    tick();
+    drive_fill_state(&d, &s);
+    CHECK_EQ_U(s.battery_adc, 0);
 }
 
 static uint16_t kth_raw(uint16_t raw)
@@ -1069,8 +1248,8 @@ static void lift_turns_in_state(void)
     link_state s1;
     drive_fill_state(&d, &s1);
     CHECK(!(s1.lift_status & LINK_LIFT_CURRENT_FRESH));
-    CHECK_EQ_I((int32_t)((uint32_t)s1.lift_count - (uint32_t)origin), 30 * 300);
-    CHECK_EQ_U((uint32_t)origin & 4095u, 65u); /* boot read raw 0 only: the first trusted sample is 65 */
+    CHECK_EQ_I((int32_t)((uint32_t)s1.lift_count - (uint32_t)origin), 64 + 30 * 300);
+    CHECK_EQ_U((uint32_t)origin & 4095u, 1u); /* the world boots one count off raw 0 (reset_world) */
     CHECK_EQ_U((uint32_t)s1.lift_count & 4095u, raw);
     CHECK_EQ_U(s1.lift_peak_step, 300);
     CHECK_EQ_U(s1.lift_interval_max_us, 2700); /* the skipped tick above: 0.3 ms to 3.0 ms */
@@ -3107,10 +3286,47 @@ static void bench_distance_wrong_way_stops_at_once(void)
     CHECK_EQ_I(n, 13); /* -130: the first trusted sample past -128 */
 }
 
+static void bench_distance_far_stuck_low_is_a_sensor_fault(void)
+{
+    /* a 0x0000 run far from the last trusted angle (raw 100): the absolute axis refuses it, three in a row make it
+       invalid and the arming faults STEER_SENSOR_INVALID -- before the bench's own 4 ms zero-run watch (raw 0
+       crossing rule, Codex raw-0 r1 P2-2) */
+    boot_with(mod_bench);
+    kraw(0, 100);
+    ticks(3);
+    CHECK(kth_arm(66, 2000, 1));
+    cm(0);
+    cm(1000);
+    kraw(0, 0);
+    int n = 0;
+    while (d.mode == DRIVE_MODE_ARMED && n < 20) {
+        tick();
+        n++;
+    }
+    CHECK_EQ_I(n, 3); /* the third refused sample: 3 ms, inside the bench's 4 ms zero-run watch */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID);
+    CHECK_EQ_U(bench_state_now().stop_reason, DRIVE_BENCH_STOP_FAULT);
+    ticks(150);
+    send(simple(LINK_CLEAR_FAULTS, 200)); /* a commission build clears on the ADC alone */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+    ticks(200);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    link_bench_set b = bench_defaults(67, DRIVE_CH_M);
+    b.source = DRIVE_BENCH_SOURCE_KTH;
+    b.stop_counts = 100;
+    send(bench_set_msg(210, b));
+    send(bench_arm_msg(211, 67, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* still zeros far from the last angle */
+    kraw(0, 105);
+    ticks(2);
+    CHECK(kth_arm(68, 100, 1));
+}
+
 static void bench_distance_zero_run_and_its_recovery(void)
 {
     boot_with(mod_bench);
-    kraw(0, 100);
+    kraw(0, 10); /* inside ABS_AXIS_ZERO_NEAR: the absolute axis takes a 0x0000 next as the value 0 */
     ticks(3);
     CHECK(kth_arm(66, 2000, 1));
     cm(0);
@@ -3252,6 +3468,7 @@ static void bench_bench6_tests(void)
     bench_distance_direction_rules();
     bench_distance_wrong_way_stops_at_once();
     bench_distance_zero_run_and_its_recovery();
+    bench_distance_far_stuck_low_is_a_sensor_fault();
     bench_distance_watch_stops_a_stalled_axis();
     bench_distance_slow_progress_keeps_going();
     bench_measuring_run_flags();
@@ -5711,8 +5928,7 @@ static void degrade_arm_takes_a_latched_kth_fault(void)
     CHECK_EQ_U(d.latched & ~DRIVE_PART_FAULTS, 0);
     send(arm_msg(60, d.boot_id, echo_now()));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* the plain ARM as before */
-    send(simple(LINK_CLEAR_FAULTS, 61));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* CLEAR waits for the KTH, as before */
+    /* (a CLEAR here is accepted since 2026-12-08: clear_takes_a_cut_kth) */
     send(arm_flags_msg(62, LINK_ARM_DEGRADE));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
@@ -5756,6 +5972,109 @@ static void degrade_arm_takes_a_latched_kth_fault(void)
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
     CHECK_EQ_U(d.latched, latched);
+}
+
+/* Lead 2026-12-08 on the truck: DEGRADE with the lift KTH unconnected, an overcurrent on L latched, and CLEAR answered
+   SENSOR_INVALID forever. An invalid KTH no longer keeps a latch (the next ARM decides); a valid KTH out of its range
+   and an invalid current sense still do. */
+static void clear_takes_a_cut_kth(void)
+{
+    boot(0);
+    in.abs_fresh[1] = false; /* the lift KTH is not connected */
+    ticks(3);
+    dg_arm(LINK_ARM_DEGRADE);
+    CHECK(d.lift_cut && !d.steer_cut);
+    in.adc_raw[DRIVE_CH_L] = adc_for(6.0);
+    dg_drive(10.0f, 10.0f, 0.0f, 25);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.latched & DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L));
+    in.adc_raw[DRIVE_CH_L] = 0;
+    ticks(5);
+    CHECK(!d.lift.valid);
+    send(arm_flags_msg(200, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* an overcurrent is not a part fault */
+    send(simple(LINK_CLEAR_FAULTS, 201));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+    CHECK_EQ_U(d.latched, 0);
+    ticks(200);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID); /* still shown as a condition */
+    send(arm_msg(202, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* the plain ARM still refuses the axis */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    send(arm_flags_msg(203, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.lift_cut && !d.steer_cut);
+    send(simple(LINK_DISARM, 204));
+
+    /* a plain arming whose steering KTH went invalid: CLEAR is accepted too, the plain ARM after it is not */
+    boot(0);
+    arm_and_zero();
+    in.abs_fresh[0] = false;
+    ticks(3);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    send(simple(LINK_CLEAR_FAULTS, 210));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    ticks(200);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    send(arm_msg(211, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+
+    /* a valid KTH out of its range still refuses CLEAR, with the other axis invalid or not */
+    boot(0);
+    arm_and_zero();
+    set_steer(0.6);
+    tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    uint32_t latched = d.latched;
+    send(simple(LINK_CLEAR_FAULTS, 220));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.latched, latched);
+    in.abs_fresh[1] = false;
+    ticks(3);
+    send(simple(LINK_CLEAR_FAULTS, 221));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    set_steer(0.01); /* back in range (not raw 0: the zero rule), the lift still invalid: accepted */
+    tick();
+    send(simple(LINK_CLEAR_FAULTS, 222));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+
+    /* a range fault latched, then that same KTH drops (Codex r1 P2): refused until an in-range sample */
+    boot(0);
+    arm_and_zero();
+    set_steer(0.6);
+    tick();
+    CHECK(d.latched & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    in.abs_fresh[0] = false;
+    ticks(3);
+    CHECK(!d.steer.valid);
+    send(simple(LINK_CLEAR_FAULTS, 225));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    send(arm_flags_msg(226, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
+    in.abs_fresh[0] = true;
+    set_steer(0.01);
+    tick();
+    send(simple(LINK_CLEAR_FAULTS, 227));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+
+    /* an invalid current sense still refuses */
+    boot(0);
+    arm_and_zero();
+    in.abs_fresh[1] = false;
+    in.adc_fresh = false;
+    ticks(5);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    send(simple(LINK_CLEAR_FAULTS, 230));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
 }
 
 /* Any other latched bit beside the part faults keeps the FAULT (lead condition (c)): one vector per bit. */
@@ -5955,6 +6274,7 @@ static void degrade_tests(void)
 {
     degrade_arm_flags_are_checked();
     degrade_arms_without_kth();
+    clear_takes_a_cut_kth();
     degrade_wheels_are_open_loop();
     degrade_slew_and_sign();
     degrade_arm_takes_a_part_fault();
@@ -5989,8 +6309,10 @@ int main(void)
     control_directions_and_limits();
     steer_command_margin();
     steer_ref_never_leads_away_from_a_new_target();
+    steer_end_stall_holds_a_lower_duty();
     lift_ref_never_leads_away_from_a_new_target();
     state_report();
+    battery_in_state();
     kth_counters_in_state();
     lift_turns_in_state();
     lift_interval_to_the_completion();

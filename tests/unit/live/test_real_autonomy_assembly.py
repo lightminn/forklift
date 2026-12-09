@@ -14,7 +14,7 @@ from test_teleop_bridge_cycle import VEH
 
 ROOT = Path(__file__).resolve().parents[3]
 KIN = RealKinematics(VEH)
-LOW, HIGH = KIN.cfg.command_curvature_range  # the caps' bound: the map's ends drawn in by the command margin
+LOW, HIGH = KIN.cfg.auto_command_curvature_range  # the caps' bound: AUTO's command range (the map's ends drawn in, capped)
 CAP = min(-LOW, HIGH)
 
 

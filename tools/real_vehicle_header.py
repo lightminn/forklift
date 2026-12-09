@@ -109,6 +109,10 @@ def render_header(cfg: RealVehicleConfig, repo_root: Path = REPO_ROOT) -> str:
     lines.append("   same values (teleop degraded parts plan 2.2) */")
     for side, sign in zip(("L", "R"), cfg.wheel_duty_sign, strict=True):
         lines.append(f"#define FW_WHEEL_DUTY_SIGN_{side} {sign if sign > 0 else f'({sign})'}")
+    lines.append("/* The wheel encoders' count sign (+1: a raw MT count up is the wheel forward), the board's wheel_enc sign")
+    lines.append("   (vehicle.yaml wheel_count_sign) */")
+    for side, sign in zip(("L", "R"), cfg.wheel_count_sign, strict=True):
+        lines.append(f"#define FW_WHEEL_COUNT_SIGN_{side} {sign if sign > 0 else f'({sign})'}")
     lines.append("/* The wheel-encoder bound (jump and physical maximum) and the read-gap limit derived from it */")
     lines.append(f"#define FW_ENC_JUMP_RAD_S {_float(cfg.enc_jump_rad_s)}")
     lines.append(f"#define FW_ENC_GAP_MAX_US {cfg.enc_gap_max_us}u")

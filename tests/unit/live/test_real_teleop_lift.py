@@ -262,8 +262,14 @@ def test_the_jog_ends_follow_the_board_the_vehicle_yaml_builds():
     # measured: the multi-turn board clips its target to travel_m, so the ends sit the margin inside it
     lo, hi = tl.teleop_lift_ends(_lift_cfg(True, (-0.01, 0.40)))
     assert (lo, hi) == (0.0, pytest.approx(0.40 - tl.LIFT_END_MARGIN_M))
-    lo, hi = tl.teleop_lift_ends(_lift_cfg(True, (0.02, 0.30)))
-    assert (lo, hi) == (pytest.approx(0.02 + tl.LIFT_END_MARGIN_M), pytest.approx(0.30 - tl.LIFT_END_MARGIN_M))
+    lo, hi = tl.teleop_lift_ends(_lift_cfg(True, (-0.002, 0.30)))
+    assert (lo, hi) == (pytest.approx(-0.002 + tl.LIFT_END_MARGIN_M), pytest.approx(0.30 - tl.LIFT_END_MARGIN_M))
+    # 0 m (the power-on origin, the floor) has to be inside a multi-turn range (Codex L2a impl r4 P2-1); a
+    # single-turn lift is not bound by it
+    for bad in ((0.02, 0.30), (-0.30, -0.01), (-0.30, 0.0)):
+        with pytest.raises(ValueError, match="hold 0 m"):
+            _lift_cfg(True, bad)
+    _lift_cfg(False, (0.02, 0.30))
     with pytest.raises(ValueError):
         tl.teleop_lift_ends(_lift_cfg(True, (0.0, 0.008)))
     j = tl.TeleopLiftJog(*tl.teleop_lift_ends(_lift_cfg(True, (-0.01, 0.40))))

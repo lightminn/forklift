@@ -146,7 +146,7 @@ class Console:
 
 class Run:
     def __init__(self, exe, *extra, floor=lambda c, d, v: (1.0, "ok"), profile=None, scan_permit=None,
-                 degrade=False):
+                 degrade=False, obstacle_advisory=False):
         self.model = Model(exe, *extra)
         self.dev = PtyDevice(self.model.master)
         # the operating rate guard (D5 3.11, rho 0.001): the model MCU runs on the host's monotonic clock, so its rate
@@ -154,7 +154,9 @@ class Run:
         # and that deviation is the delay bound's drift coefficient: ws1 showed age stales of 51-53 ms made of anchor
         # 20.8 + offset 6.7 + drift 23.8 ms at k 0.046 (job 19326) -- a harness artifact, not the operating bound
         self.b = tb.Bridge(self.dev, floor_permit=floor, profile=profile,
-                           rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade)
+                           rate_rho=rt.RATE_RHO_MAX, scan_permit=scan_permit, degrade=degrade,
+                           # the harness keeps plan 2.6's obstacle stop unless a test asks for the 2026-12-08 advisory
+                           obstacle_advisory=obstacle_advisory)
         # this harness is not real time: on a loaded CI node its own cycles can run late three times in a second and
         # stop the armed truck as loop_slow (D5 3.12) -- a test artefact; loop_slow has its own unit tests
         self.b.core.loop_slow_count = HARNESS_LOOP_SLOW_OFF
@@ -969,6 +971,10 @@ def test_the_cli_runs_against_the_model_records_and_disarms_at_the_end(mcu_model
         assert tel["degrade"] is True and tel["duty_cap"] == rt.DUTY_CAP_DEFAULT and tel["lidar"] == "not_given"
         assert tel["parts"]["sha256"] == hashlib.sha256(tb.TELEOP_PARTS_YAML.read_bytes()).hexdigest()
         assert tel["host_commit"] is None or len(tel["host_commit"]) == 40
+        # battery plan 3 (Codex r1 P3): the scale the screen used, so a later correction leaves the old volts recoverable
+        bat = rows[0]["battery"]
+        assert bat["sha256"] == hashlib.sha256(tb.BATTERY_YAML.read_bytes()).hexdigest()
+        assert bat["scale"] == {"divider_ratio": 11.0, "adc_vref_v": 3.3, "adc_full_scale": 65535, "measured": False}
         assert rows[-1]["t"] == "footer" and rows[-1]["dropped"] == 0 and rows[-1]["write_errors"] == 0
         states = [i for i, r in enumerate(rows) if r.get("t") == "state"]
         cycles = [i for i, r in enumerate(rows) if "t" not in r]
@@ -1168,3 +1174,13 @@ def test_a_configuration_changed_while_starting_is_recorded_and_the_drive_goes_o
     finally:
         m.close()
 
+
+
+def test_the_state_carries_the_battery_reading_for_display_only(run):
+    """Battery plan 3: the console state carries the board's battery reading in volts by config/real/battery.yaml's
+    unmeasured scale. The model has no PC5 input, so its 111-byte STATE reads 0, which is no value."""
+    r = run()
+    r.to_ready()
+    r.cycles(10)
+    assert r.b.host.state.battery_adc == 0
+    assert r.c.states[-1]["battery"] == {"v": None, "raw": 0, "measured": False}

@@ -28,14 +28,27 @@ from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, wheel_count_delta
 from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
 from forklift_core.planning.geometry import Footprint
-from forklift_core.plant.real_vehicle import RealOdometry
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
 from forklift_core.safety.teleop_drive import BundlePermit
 from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 
 REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
 ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+_WHEEL_JUMP = (FaultFlag.ENCODER_JUMP_L, FaultFlag.ENCODER_JUMP_R)  # each wheel's own count-jump bit
 HISTORY_S = 2.0
+# The speed the timing table is drawn at when the permit judges (lead 2026-12-09, A'): at the 0.5 m/s teleop limit
+# the table's v dt (0.115 m) left an empty floor unknown around the body (0.3 opens it, 0.35 does not, the
+# integration scan run); the table is drawn at 0.3, a judging permit's commands stay under it (command_cap_mps) and a
+# scan whose speed bound passes it is dropped (moving_fast). An advisory-only permit (DEGRADE, the person's judgement
+# first) keeps the vehicle's limit and places every covered scan: its grid is the display and the advisory
+V_TABLE_MPS = 0.3
+# the gate's speed bound over a steady command (Codex #869 r6 P2-1): the acceleration over the largest gap and the
+# tail (MOTION_GAP_S + state_delay_s) plus one count over a STATE interval -- COUNT_MARGIN_MPS, measured with the
+# synthetic World at a 20 ms STATE
+COUNT_MARGIN_MPS = 0.03
+MOTION_GAP_S = 0.05
+REFUSALS = ("motion_uncovered", "moving_fast", "turning_fast")  # placement refusals: a stop, advisory in DEGRADE  # the yaw-rate gate narrows only over STATEs this close (20 ms nominal; Codex #869 r4 P2)
 T_COAST_S = PartsConfig().t_coast_s  # DEGRADE: both duties zero this long ends a scan hold (plan 2.6)
 MAX_GAP_S = 0.1  # an MCU-clock gap past this breaks the odometry (the bridge's STATEs come every 20 ms)
 
@@ -201,7 +214,7 @@ class ScanPermit:
 
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
                  allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S,
-                 worker=None) -> None:
+                 worker=None, accel_mps2: float = 0.8, advisory_only: bool = False) -> None:
         import yaml
 
         self.mount = tuple(float(v) for v in mount)
@@ -241,10 +254,33 @@ class ScanPermit:
                                         tuple(t["cumulative_yaw_rad"]))
         # the timing uncertainty (memo): a revolution, the start before the stamp, the STATE measurement time
         period = float(b["scan_period_s"])
-        dt = 2 * period + float(b["state_delay_s"])
-        kappa = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
-        self.timing = {"dt_s": dt, "d_e_m": self.v_max * dt, "d_psi_rad": self.v_max * kappa * dt,
-                       "v_max_mps": self.v_max, "kappa_max_inv_m": kappa}
+        self.state_delay_s = float(b["state_delay_s"])
+        dt = 2 * period + self.state_delay_s
+        # the yaw part (lead 2026-12-09): the table assumes a yaw rate of v_max x AUTO's curvature range (the map
+        # the layer had before the truck night took it to +-45 deg for the teleop); each scan is placed only when its
+        # own bound -- the measured speed x the measured steering widened by the steering rate over dt, the map's
+        # largest when the steering cannot be read -- is within it (``_yaw_rate_bound``, dropped "turning_fast")
+        kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
+        self.kappa_map = max(abs(k) for k in vehicle.steering.curvatures_inv_m)
+        self.steer_rate = float(vehicle.steering_control["steering_rate_rad_s"])
+        self.accel = float(accel_mps2)  # the axle's acceleration bound (teleop_bridge.yaml, premise A1)
+        # (receipt s, reason) of the newest scan received and refused placement (REFUSALS),
+        # None once one is placed: DEGRADE reads a live lidar refused as a stop, never as a stale one (Codex #869 r5)
+        self.refused: tuple[float, str] | None = None
+        # the speed the table is drawn at: V_TABLE_MPS (lead 2026-12-09, A'). ``advisory_only`` (DEGRADE with the
+        # obstacle advisory: nothing the grid says is obeyed, the person judges): the commands keep the vehicle's
+        # limit and a scan is placed however fast the truck moves or turns -- the grid is the display and the
+        # advisory, drawn at the table's speed (at 0.5 m/s the table's v dt left no FREE cell within 3 m)
+        self.advisory_only = bool(advisory_only) and bool(degrade)
+        v_tab = min(self.v_max, V_TABLE_MPS)
+        self.timing = {"dt_s": dt, "d_e_m": v_tab * dt, "d_psi_rad": v_tab * kappa * dt,
+                       "v_max_mps": self.v_max, "v_table_mps": v_tab, "kappa_max_inv_m": kappa,
+                       "kappa_map_inv_m": self.kappa_map, "yaw_rate_max_rad_s": v_tab * kappa}
+        # (measurement s, steering rads (nan: unreadable), speed bound m/s, timed) per proven STATE, with the
+        # untimed ones before it folded in
+        self._motion: deque = deque(maxlen=128)
+        self._mprev: tuple | None = None  # (boot, mcu_time_us, counts) of the previous STATE
+        self._untimed: list = []  # (steering, speed bound) of the untimed STATEs since the last proven one
         self.table = AgeErrorTable(self.base_table.ages_s,
                                    tuple(p + self.timing["d_e_m"] for p in self.base_table.position_m),
                                    tuple(y + self.timing["d_psi_rad"] for y in self.base_table.yaw_rad))
@@ -278,6 +314,11 @@ class ScanPermit:
         self._hold_counted: set[int] = set()  # of those, the ones that counted again since they last stood
         self.last_used_s: float | None = None  # the newest scan taken into any layer (kept across layer restarts)
         self.odo_reason: str | None = None  # the odometry's last invalid step (DEGRADE: the unjudgeable reason)
+        # DEGRADE: what the last valid step rested on -- "both", "single_wheel_L" / "_R" (one MT missing: that wheel
+        # and the steering, lead 2026-12-09), None while invalid
+        self.odo_mode: str | None = "both"
+        self.used_wheels: tuple[int, ...] = (0, 1)
+        self._ok_prev: tuple[int, set] | None = None  # (boot, the wheels trusted at the previous STATE)
         self.scans_seen = 0  # every scan polled, used or not
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
         self._zero_since_us: int | None = None
@@ -325,6 +366,11 @@ class ScanPermit:
 
     def _clear_hist(self) -> None:
         self.hist.clear()
+        # the yaw-rate gate's history goes with it: a cut, a restart or a hold leaves no motion to bound a scan by
+        # (Codex #869 r4 P2)
+        self._motion.clear()
+        self._mprev = None
+        self._untimed.clear()
         self.restarts += 1
         if not self.anchor_frozen:
             self.anchor = None  # taken again at the next history pose (the truck has not been armed yet)
@@ -348,23 +394,50 @@ class ScanPermit:
         s = sample.state
         cut = bool(int(s.fault_flags) & int(ENCODER_CUT))
         steer = s.steering_rad
+        use = None  # both wheels
+        ref_only = False
+        wheels = (0, 1)  # the wheels trusted at both ends of this interval: the scan hold reads only these
         if self.degrade and parts is not None:
             if parts.get("steering_unknown"):
                 steer = math.nan
-            cut = cut or any(parts.get("mt_missing") or ())
+            # one MT missing (or its own jump bit): the odometry runs on the other wheel and the steering (lead
+            # 2026-12-09, teleop only -- display and the local map); both missing, or the shared gap bit: invalid
+            flags = int(s.fault_flags)
+            missing = tuple(parts.get("mt_missing") or (False, False))
+            bad = [bool(missing[w]) or bool(flags & int(_WHEEL_JUMP[w])) for w in (0, 1)]
+            gap = bool(flags & int(FaultFlag.ENCODER_GAP))
+            ok = set() if gap else {w for w in (0, 1) if not bad[w]}
+            # an interval rests on the wheels trusted at both its ends: a wheel coming back counts from the next
+            # interval on, not with the increment it gathered while missing (Codex odo r1 P2-1)
+            prev_ok, self._ok_prev = self._ok_prev, (s.boot_id, ok)
+            same_boot = prev_ok is not None and prev_ok[0] == s.boot_id
+            both_ends = ok & prev_ok[1] if same_boot else ok
+            wheels = tuple(sorted(both_ends))
+            if not both_ends and ok and same_boot and not prev_ok[1]:
+                # a wheel back after none was trusted: the previous STATE already broke the odometry; this one is the
+                # reference the next interval integrates from (Codex odo r2 P2-2)
+                cut, ref_only, use = False, True, min(ok)
+            elif not both_ends:
+                cut = True
+            elif len(both_ends) == 1:
+                cut, use = False, next(iter(both_ends))
+        self.used_wheels = () if ref_only else wheels if use is None else (use,)
         step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
-                               encoder_cut=cut)
+                               encoder_cut=cut, use_wheel=use, reference_only=ref_only)
         if step.reason == "time_not_increasing":
             return
         if self.degrade:
             self.odo_reason = step.reason if step.continuity_broken or step.reason in (
                 "steering_invalid", "encoder_continuity") else None
+            self.odo_mode = None if self.odo_reason is not None else (
+                "both" if use is None else f"single_wheel_{'LR'[use]}")
             restart = self._hold_step(s)
         else:
             restart = False
         # the STATE's measurement time is known within the delay bound only while it stays inside the budget the
         # timing uncertainty dt assumed (or there is no bound at all): otherwise the permit closes until it is back
         self.delay_over = delay_s is None or float(delay_s) > float(self.bcfg["state_delay_s"])
+        timed = not self.delay_over  # its measurement time is proven within the budget (Codex #869 r5 P1)
         if delay_s is None:
             delay_s = float(self.bcfg["state_delay_s"])
         if step.continuity_broken or restart == "coast":
@@ -372,6 +445,7 @@ class ScanPermit:
             self._clear_hist()
             self._new_layer()
         t = (int(sample.host_ns) - int(float(delay_s) * 1e9)) / 1e9
+        self._motion_step(s, t, steer, timed)
         new = tuple(float(v) for v in step.pose)
         if self.hist and not step.continuity_broken:
             d = math.hypot(new[0] - self.pose[0], new[1] - self.pose[1])
@@ -388,11 +462,86 @@ class ScanPermit:
             return
         if self.degrade and self.hold:
             return  # plan 2.6: held, no new position goes into the history either (Codex impl review round 13 P2-4)
+        if not timed:
+            # its measurement time is not proven within the budget dt assumed: its pose never goes into the history a
+            # scan is placed by; the scans either side interpolate between proven ones (Codex #869 r5 P1)
+            return
         self.hist.append((t, new))
         if self.anchor is None and not self.anchor_frozen:
             self.anchor, self.anchor_restarts = new, self.restarts
         while self.hist and self.hist[0][0] < t - HISTORY_S:
             self.hist.popleft()
+
+    def _motion_step(self, s, t: float, steer: float, timed: bool = True) -> None:
+        """This STATE's axle speed bound over the interval since the previous STATE of the boot (the mean of the two
+        wheels' count speeds, one count each, plus the acceleration over the interval -- a mean of the interval is not
+        its largest; v_max without one) and its steering (nan when it cannot be read) at its measurement time."""
+        counts = (int(s.wheel_count_left), int(s.wheel_count_right))
+        prev, self._mprev = self._mprev, (s.boot_id, int(s.mcu_time_us), counts)
+        v = self.v_max
+        if prev is not None and prev[0] == s.boot_id and int(s.mcu_time_us) > prev[1]:
+            dt = (int(s.mcu_time_us) - prev[1]) / 1e6
+            veh = self.vehicle
+            wheel = [(abs(wheel_count_delta(counts[w], prev[2][w])) + 1) * 2 * math.pi * veh.wheel_radius_m[w]
+                     / (veh.counts_per_wheel_rev[w] * dt) for w in (0, 1)]
+            if len(self.used_wheels) == 2:
+                v = sum(wheel) / 2.0 + self.accel * dt
+            else:
+                # one wheel (the other MT missing or jumped): a standing count is no speed, and the wheel in use rolls
+                # (1 -+ kappa track/2) of the axle -- bounded as the inner wheel at the curvature the measured steering
+                # allows over the backlash and the interval (the gate's own width); an unread steering takes the map's
+                # largest (merge with #869: the mean with a frozen count read half the speed)
+                k = veh.steering.curvature_bound([float(steer)], STEERING_BACKLASH_RAD + self.steer_rate * dt) \
+                    if math.isfinite(float(steer)) else None
+                if k is None:
+                    k = max(abs(c) for c in veh.steering.curvature_range)
+                v = wheel[self.used_wheels[0]] / max(1.0 - k * veh.track_m / 2.0, 1e-3) + self.accel * dt
+        q = float(steer)
+        if not math.isfinite(q) or self.vehicle.steering.curvature(q) is None:
+            q = math.nan
+        if not timed:
+            # its time is not proven, so it never enters the gate's history (Codex #869 r5 P1), but its speed and its
+            # steering do: the next proven STATE carries them (Codex #869 r6 P1-2)
+            self._untimed.append((q, v))
+            return
+        qs = (q, *(u[0] for u in self._untimed))
+        v = max([v, *(u[1] for u in self._untimed)])
+        self._untimed.clear()
+        self._motion.append((t, qs, v, True))
+
+    def _yaw_rate_bound(self, t_scan: float, t_recv: float | None = None) -> tuple[float, float] | None:
+        """(axle speed bound, yaw rate bound) of the truck within the timing uncertainty dt of a scan at ``t_scan`` (``t_recv``:
+        its receipt -- no beam is later, so the window ends there when it comes first): the largest axle speed bound
+        of the STATEs there times the curvature bound of the steering they measured, widened by the backlash and the
+        steering rate over the largest gap between them or the tail after the newest (the speed plus the
+        acceleration over the tail). None -- the rate unbounded below v_max x the map's largest, past the table's --
+        with no STATE at or before the window's start, a gap over MOTION_GAP_S or a steering that cannot be read (Codex #869 r4 P2:
+        narrowed only over continuous valid STATEs; the history goes with a cut, a restart or a hold)."""
+        dt = float(self.timing["dt_s"])
+        lo, hi = t_scan - dt, t_scan + dt if t_recv is None else min(t_scan + dt, float(t_recv))
+        ms = list(self._motion)
+        i0 = max((i for i, m in enumerate(ms) if m[0] <= lo), default=None)
+        if i0 is None:
+            return None  # the history starts inside the window (its first scans, after a cut, a restart or a hold)
+        i1 = next((i for i in range(i0, len(ms)) if ms[i][0] >= hi), len(ms) - 1)
+        win = ms[i0:i1 + 1]
+        gap = max((b[0] - a[0] for a, b in zip(win, win[1:])), default=0.0)
+        if gap > MOTION_GAP_S or any(any(math.isnan(q) for q in m[1]) or not m[3] for m in win):
+            return None  # a gap, a steering that cannot be read or a STATE whose time is not proven
+        edge = max(0.0, hi - win[-1][0])  # the tail after the newest STATE
+        k = self.vehicle.steering.curvature_bound(
+            [q for m in win for q in m[1]], STEERING_BACKLASH_RAD + self.steer_rate * max(gap, edge))
+        k = self.kappa_map if k is None else min(float(k), self.kappa_map)
+        # never cut at v_max: a bound (Codex #869 r5 P1)
+        return max(m[2] for m in win) + self.accel * edge, (max(m[2] for m in win) + self.accel * edge) * k
+
+    def command_cap_mps(self) -> float:
+        """The teleop command cap a judging permit keeps the scans placed under: the table's speed less the gate's
+        acceleration allowance (A' 2026-12-09); v_max when only advisory (the commands are the person's)."""
+        if self.advisory_only:
+            return self.v_max
+        return max(0.0, float(self.timing["v_table_mps"]) - self.accel * (MOTION_GAP_S + self.state_delay_s)
+                   - COUNT_MARGIN_MPS)
 
     def _hold_step(self, s) -> str | None:
         """Plan 2.6's scan hold, judged on every STATE interval: a wheel with a nonzero applied duty and no count
@@ -411,17 +560,30 @@ class ScanPermit:
         if prev is None or prev[0] != s.boot_id:
             return None
         dc = [wheel_count_delta(counts[w], prev[2][w]) for w in (0, 1)]
-        stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in (0, 1))
-        standing = {w for w in (0, 1) if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
+        # a missing MT's counts standing under duty are no evidence (the odometry does not rest on it, lead
+        # 2026-12-09): only the wheels in use hold the scans
+        used = self.used_wheels
+        if not used:
+            # no wheel trusted at both ends of this interval: its counts neither hold nor release (Codex odo r2
+            # P2-1); only the duties' coast still ends a hold
+            if self.hold and self._zero_since_us is not None \
+                    and int(s.mcu_time_us) - self._zero_since_us >= self.t_coast_s * 1e6 - 1:
+                self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
+                return "coast"
+            return None
+        stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in used)
+        standing = {w for w in used if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
         if not self.hold:
             if stood:
                 self.hold, self.holds, self._hold_wheels = True, self.holds + 1, set(standing)
                 self._hold_counted = set()
             return None
-        self._hold_wheels |= standing
+        # a wheel no longer in use (its MT now missing) neither keeps the hold nor releases it (Codex odo r1 P2-2):
+        # with none of the held wheels left the hold ends as "moved", the history starting again
+        self._hold_wheels = (self._hold_wheels & set(used)) | standing
         # a wheel that stood is back once it counts again, in any interval since (L and R may come back in turn,
         # Codex impl review round 2 P2-2); standing under duty again takes it back out
-        self._hold_counted = (self._hold_counted | {w for w in (0, 1) if dc[w] != 0}) - standing
+        self._hold_counted = ((self._hold_counted | {w for w in used if dc[w] != 0}) & set(used)) - standing
         if not stood and self._hold_wheels <= self._hold_counted:
             # every wheel that stood counts again -- not the other wheel's coasting alone (Codex impl review P2-1)
             self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
@@ -462,6 +624,26 @@ class ScanPermit:
             if pose is None:
                 self._drop("after_states")
                 continue
+            t_recv = (int(scan.stamp_mono_ns) + int(scan.stamp_to_recv_ns)) / 1e9
+            bound = self._yaw_rate_bound(t_scan, t_recv)
+            if bound is None:
+                why = "motion_uncovered"
+            elif self.advisory_only:
+                why = None  # the display and the advisory only: placed at any speed or turn
+            elif bound[0] > self.timing["v_table_mps"] + 1e-9:
+                why = "moving_fast"
+            elif bound[1] > self.timing["yaw_rate_max_rad_s"] + 1e-9:
+                why = "turning_fast"
+            else:
+                why = None
+            if why is not None:
+                # motion_uncovered: no STATE cover over the scan's timing window (the first scans of a history, a
+                # STATE gap, a time not proven) or a steering that cannot be read -- the motion is unbounded;
+                # moving_fast / turning_fast: faster or turning harder than the table allows (lead 2026-12-09).
+                # Not placed either way
+                self._drop(why)
+                self.refused = (t_recv, why)
+                continue
             angles = np.asarray(scan.angles, dtype=float)
             ranges = np.asarray(scan.ranges, dtype=float)
             if angles.shape != ranges.shape or angles.ndim != 1 or not np.isfinite(angles).all():
@@ -477,6 +659,7 @@ class ScanPermit:
             # references the permit already holds, for the console display only (never read back by the permit)
             self.shown_scan = (t_scan, pose, angles, ranges, self.generation)
             self.scans_used += 1
+            self.refused = None
         if batch and self.worker.alive:  # a dead worker gets nothing more (layer_worker_dead closes the permit)
             # the layer is the worker's from here: the scans and one refresh there, the cycle goes on
             self._pending.append(self.now_ns)
@@ -543,9 +726,16 @@ class ScanPermit:
             # with a scan of this layer in work, layer_pending / layer_lag below come first: a scan_stale here would
             # be the DEGRADE cap while a result that may close it is being computed (Codex r2 P2-1)
             last = self.last_used_s  # across layer restarts: a stale lidar stays scan_stale (Codex P2-2)
+            timeout = self.layer.permission.config.sensor_timeout_s
+            now_s = self.now_ns / 1e9
+            if last is None or now_s - last > timeout:
+                # no placed scan judges: a lidar still delivering scans that are refused placement is a stop under
+                # its reason, never the DEGRADE operator cap of a silent one (Codex #869 r4-r5 P2)
+                if self.refused is not None and now_s - self.refused[0] <= timeout:
+                    return self.refused[1]
             if last is None and self.scans_seen == 0:
                 return "no_scan_yet"
-            if last is not None and self.now_ns / 1e9 - last > self.layer.permission.config.sensor_timeout_s:
+            if last is not None and now_s - last > timeout:
                 return "scan_stale"
         if self.snapshot is None:
             # a scan handed over and being computed: held at 0 until its result (never the DEGRADE cap of
@@ -569,7 +759,7 @@ class ScanPermit:
                "layer": {"refresh_ms_max": max(self.refresh_ms, default=None), "refreshes": len(self.refresh_ms),
                          "lag_events": self.lag_events, "worker_error": getattr(self.worker, "error", None)}}
         if self.degrade:
-            out.update(hold=self.hold, holds=self.holds, odometry_invalid=self.odo_reason)
+            out.update(hold=self.hold, holds=self.holds, odometry_invalid=self.odo_reason, odometry=self.odo_mode)
         return out
 
     def shown_pose(self, now_s: float) -> dict | None:
@@ -585,7 +775,13 @@ class ScanPermit:
         lag = None if not self._pending else round((self.now_ns - self._pending[0]) / 1e6, 3)
         return {"used": self.scans_used, "last_s": self.snap_last_s.get(SENSOR), "breaks": self.breaks,
                 "dropped": sum(self.dropped.values()), "pending_ms": lag,
-                "refresh_ms": self.refresh_ms[-1] if self.refresh_ms else None}
+                "refresh_ms": self.refresh_ms[-1] if self.refresh_ms else None,
+                **({"odometry": self.odo_mode} if self.single_wheel() else {})}
+
+    def single_wheel(self) -> str | None:
+        """DEGRADE: "L" or "R" while the odometry runs on that wheel alone, else None (the console's line)."""
+        m = self.odo_mode if self.degrade else None
+        return m[-1] if m is not None and m.startswith("single_wheel_") else None
 
 
 def parse_mask(text: str | None) -> list:

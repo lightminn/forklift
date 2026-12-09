@@ -216,7 +216,14 @@ def test_the_repository_config_loads_and_gives_a_command_cap():
     p = rt.load_bridge_params(repo / "config" / "real" / "teleop_bridge.yaml", veh)
     assert p.axle_accel_mps2 == 0.8 and p.max_age_s == 0.05 and p.radius_m == veh.wheel_radius_m
     cap = rt.command_cap_mps(veh.teleop_speed_limit_mps, p)
-    assert 0.10 < cap < 0.15  # the provisional cap under the 0.2 bound (plan's table: about 0.14 or less)
+    # under the bound by the error width and the full map's turn factor (0.5 m/s since the 2026-12-08 truck night)
+    # the outer wheel at the cap plus the worst error width, whose curvature-change term rides on the axle speed
+    # (Codex #869 r5 P2), sits on the limit
+    dk_b2 = p.worst_curvature_change() * p.track_m / 2
+    t = p.dt_max_s / 2 + p.max_age_s
+    assert cap * p.turn_factor + p.worst_error() + (cap + p.axle_accel_mps2 * t) * dk_b2 == pytest.approx(
+        veh.teleop_speed_limit_mps)
+    assert 0.5 * veh.teleop_speed_limit_mps < cap < veh.teleop_speed_limit_mps
 
 
 def test_the_config_is_strict(tmp_path):
@@ -403,3 +410,32 @@ def test_a_colliding_start_seq_never_passes_the_session_check():
         db.add(_with(st(100 + 10 * k, 0, 0), host_ns=NOW + k * 10_000_000, last_rx_seq=seq))
     assert not db.verified
     assert db.delay_s(_with(st(140, 0, 0), host_ns=NOW + 40_000_000, last_rx_seq=40000)) is None
+
+
+def test_the_error_width_follows_the_measured_steering_and_its_change():
+    """Lead 2026-12-09 / Codex #869 r4 P1-2: with the map, a reading's error width rests on the curvatures within the
+    backlash and the steering rate over its time of the measured q -- the axle's acceleration at the largest of them
+    plus the axle speed times their spread (a wheel's speed changes with the curvature) -- and on the whole map's
+    largest and steepest change when q is unknown."""
+    from pathlib import Path
+
+    from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, load_real_vehicle
+
+    veh = load_real_vehicle(Path(__file__).resolve().parents[3] / "config" / "real" / "vehicle.yaml")
+    p = rt.load_bridge_params(Path(__file__).resolve().parents[3] / "config" / "real" / "teleop_bridge.yaml", veh)
+    span = 0.06
+    m = STEERING_BACKLASH_RAD + p.steering_rate_rad_s * span
+    k, dk = p.turn_bound((0.0, 0.02), span)
+    lo, hi = veh.steering.curvature_span((0.0, 0.02), m)
+    move = p.steering_rate_rad_s * span  # the change: the play once plus the rate's move, in the play's band
+    width = STEERING_BACKLASH_RAD + 2 * move
+    want_dk = veh.steering.max_curvature_change(width, (-m, 0.02 + m))
+    assert (k, dk) == pytest.approx((max(abs(lo), abs(hi)), want_dk)) and k < p.kappa_max and dk < hi - lo
+    ku, dku = p.turn_bound(None, span)
+    # the unknown case covers every reading's (the command cap's worst, Codex #869 r6 P2-1)
+    assert ku == p.kappa_max and dku == pytest.approx(veh.steering.max_curvature_change(width)) and dku >= dk
+    assert p.worst_curvature_change() >= dku  # the longest interval and age
+    quant = 2 * math.pi * p.radius_m[0] / (p.counts_per_rev[0] * 0.02)
+    e = p.error(0, 0.02, 0.05, k, dk, 0.3)
+    assert e == pytest.approx(p.axle_accel_mps2 * (1 + k * p.track_m / 2) * 0.06 + 0.3 * dk * p.track_m / 2 + quant)
+    assert p.error(0, 0.02, 0.05) == pytest.approx(p.wheel_accel_mps2 * 0.06 + quant)  # no map given: as before

@@ -68,11 +68,13 @@ bool drive_config_valid(const drive_config *c)
     {
         /* lift L2a-1 (plan 2.3): an all-zero lift_axis is off (the abs_axis lift); otherwise a finite scale and range
            whose counts stay far inside the i32 difference. 0x0000 frames keep L1a's gap rule (Codex L2a impl r1 P1-2:
-           a longer hold re-anchors over an interval the physical speed bound cannot keep inside half a turn). */
+           a longer hold re-anchors over an interval the physical speed bound cannot keep inside half a turn). The
+           range holds 0 m: the origin is the forks at power-on, the floor, so a range above it would fault the first
+           trusted count (Codex L2a impl r4 P2-1). */
         const lift_axis_config *la = &c->lift_axis;
         bool off = la->counts_per_m == 0.0f && la->count_sign == 0 && la->min_m == 0.0f && la->max_m == 0.0f;
         if (!off && (!finite_pos(la->counts_per_m) || (la->count_sign != 1 && la->count_sign != -1) ||
-                     !isfinite(la->min_m) || !isfinite(la->max_m) || !(la->min_m < la->max_m) ||
+                     !isfinite(la->min_m) || !isfinite(la->max_m) || !(la->min_m <= 0.0f && la->max_m > 0.0f) ||
                      !(fmaxf(fabsf(la->min_m), fabsf(la->max_m)) * la->counts_per_m < 1073741824.0f))) {
             return false;
         }
@@ -113,6 +115,11 @@ bool drive_config_valid(const drive_config *c)
         !(c->steer.min_joint + c->steer_command_margin < c->steer.max_joint - c->steer_command_margin) ||
         !finite_pos(c->ipropi_ohm) || !finite_pos(c->ipropi_gain) || !finite_pos(c->adc_vref_v) ||
         c->adc_full_scale == 0) {
+        return false;
+    }
+    if (c->steer_stall_ms != 0u &&
+        !(c->steer_hold_duty > 0.0f && c->steer_hold_duty < c->steer_stall_duty && c->steer_stall_duty <= 1.0f &&
+          finite_pos(c->steer_stall_move_rad))) {
         return false;
     }
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
@@ -593,6 +600,10 @@ static void reset_control(drive *d)
        a DISARM and ARM in one cycle cannot restart the commissioning clock (Codex round 2). */
     pi_reset(&d->steer_pi);
     pi_reset(&d->lift_pi);
+    d->steer_stall_sign = 0;
+    d->steer_stall_pos = d->steer_stall_peak = d->steer.position;
+    d->steer_stall_t0_us = d->time_us;
+    d->steer_held = false;
     d->steer_target = d->steer_ref = d->steer.position;
     d->lift_target = d->lift_ref = d->lift.position;
 }
@@ -654,7 +665,7 @@ static bool axis_ok(const abs_axis *a)
     return a->valid && !a->out_of_range;
 }
 
-/* What ARM and CLEAR_FAULTS require. A commission build needs only the current sense: the
+/* What a normal ARM requires. A commission build needs only the current sense: the
    steering and lift sensors matter only for the axis a COMMISSION picks (design 3.1). */
 static bool sensors_valid(const drive *d)
 {
@@ -662,6 +673,29 @@ static bool sensors_valid(const drive *d)
         return d->adc_valid;
     }
     return axis_ok(&d->steer) && axis_ok(&d->lift) && d->adc_valid;
+}
+
+/* What CLEAR_FAULTS requires (contract 3.2 as amended 2026-12-08). An invalid steering or lift KTH does not keep a
+   latch: it is the axis a DEGRADE ARM cuts (DRIVE_PART_FAULTS), so after a FAULT in DEGRADE (overcurrent with the lift
+   KTH absent) the operator could otherwise never clear. The next ARM still decides: a normal ARM refuses the invalid
+   axis, a DEGRADE ARM cuts it. A valid axis outside its range still refuses, as does an invalid current sense. */
+static bool clear_range_blocks(const abs_axis *a, uint32_t latched, uint32_t range_bit)
+{
+    if (a->valid) {
+        return a->out_of_range;
+    }
+    /* out_of_range is stale while invalid; a range fault latched before the KTH dropped waits for an in-range sample
+       (Codex r1 P2: else CLEAR would drop it and a DEGRADE ARM would drive the wheels with the axis at its end) */
+    return (latched & range_bit) != 0u;
+}
+
+static bool clear_sensors_ok(const drive *d)
+{
+    if (d->cfg->commission_build) {
+        return d->adc_valid;
+    }
+    return d->adc_valid && !clear_range_blocks(&d->steer, d->latched, DRIVE_FAULT_STEER_OUT_OF_RANGE) &&
+           !clear_range_blocks(&d->lift, d->latched, DRIVE_FAULT_LIFT_OUT_OF_RANGE);
 }
 
 /* The outputs really act on the wheels: not a locked non-HIL build (design 5). */
@@ -957,6 +991,7 @@ static void read_sensors(drive *d, const drive_inputs *in)
     }
 #endif
     d->adc_fresh_now = in->adc_fresh;
+    d->battery_adc = in->battery_adc;
 #if defined(FW_CORE_BENCH)
     bench_note_kth_invalid(d);
 #endif
@@ -1272,6 +1307,15 @@ static void bench_kth_update(drive *d, const drive_inputs *in)
         uint32_t lo_back = in->now_us - (in->pwm_report ? in->abs_start_us[i] : in->abs_time_us[i]);
         d->kth_lo_known[i] = fresh && known && lo_back <= 0x7fffffffu && (uint64_t)lo_back <= d->time_us;
         d->kth_lo[i] = d->kth_lo_known[i] ? d->time_us - lo_back : 0u;
+        /* a 0x0000 the absolute axis refused (far from its last angle: raw-0 rule) is a zero suspicion too -- its
+           fault ends the run before the 4 ms zero-run watch, and the next ARM waits for a non-zero frame as after
+           that watch (Codex raw-0 r1 P2-2). Before the clear below: a refusal seen a tick late never outlives the
+           non-zero frame after it. */
+        uint32_t zr = i == 0 ? d->steer.zero_rejects : d->lift.zero_rejects;
+        if (zr > d->kth_zr_seen[i]) {
+            d->kth_zs_wait[i] = true;
+        }
+        d->kth_zr_seen[i] = zr;
         if (d->kth_bits[i] & BENCH_KTH_TRUSTED) {
             d->kth_zs_wait[i] = false; /* a non-zero frame counted after the zero suspicion */
         }
@@ -2178,7 +2222,7 @@ static void handle_clear(drive *d, const link_msg *m)
         d->reject_reason = DRIVE_REJECT_ESTOP_ACTIVE;
         return;
     }
-    if (!sensors_valid(d)) {
+    if (!clear_sensors_ok(d)) {
         d->reject_reason = DRIVE_REJECT_SENSOR_INVALID;
         return;
     }
@@ -2785,6 +2829,53 @@ static void commission_outputs(drive *d, drive_outputs *o, float dt)
     }
 }
 
+/* The steering end-stall hold (drive_config.steer_stall_ms). Entering: the axis has not moved steer_stall_move_rad
+   the way the output pushes for steer_stall_ms, measured from where it last relaxed back to, so motion after a relax
+   restarts the time (Codex stall r2 P2-2). Releasing: only motion past the furthest point the axis reached that way
+   since the watch began, so a relax at the hold duty (the steering's ends gave 16-46 counts, 2026-12-08) and a
+   return part or all of the way does not pulse the output back to full (r1 P2-1, r2 P2-1). The time is the MCU
+   clock's, not a count of ticks (r1 P2-2). */
+static void steer_stall_watch(drive *d, int8_t sign)
+{
+    d->steer_stall_sign = sign;
+    d->steer_stall_pos = d->steer_stall_peak = d->steer.position;
+    d->steer_stall_t0_us = d->time_us;
+    d->steer_held = false;
+}
+
+static float steer_stall_limit(drive *d, float u)
+{
+    const drive_config *c = d->cfg;
+    if (c->steer_stall_ms == 0u) {
+        return u;
+    }
+    int8_t sign = (int8_t)(u > 0.0f ? 1 : (u < 0.0f ? -1 : 0));
+    if (fabsf(u) < c->steer_stall_duty || sign != d->steer_stall_sign) {
+        steer_stall_watch(d, fabsf(u) >= c->steer_stall_duty ? sign : 0);
+        return u;
+    }
+    float pos = d->steer.position, s = (float)sign;
+    if (d->steer_held) {
+        if ((pos - d->steer_stall_peak) * s > c->steer_stall_move_rad) {
+            steer_stall_watch(d, sign); /* moved on past the end it stood at */
+            return u;
+        }
+        return s * c->steer_hold_duty;
+    }
+    float moved = (pos - d->steer_stall_pos) * s;
+    if (moved > c->steer_stall_move_rad) {
+        d->steer_stall_pos = pos; /* moving the way it pushes: the time starts again */
+        d->steer_stall_t0_us = d->time_us;
+    } else if (moved < 0.0f) {
+        d->steer_stall_pos = pos; /* relaxed back: measured from here */
+    }
+    if ((pos - d->steer_stall_peak) * s > 0.0f) {
+        d->steer_stall_peak = pos;
+    }
+    d->steer_held = d->time_us - d->steer_stall_t0_us >= (uint64_t)c->steer_stall_ms * 1000u;
+    return d->steer_held ? s * c->steer_hold_duty : u;
+}
+
 void drive_finish(drive *d, drive_outputs *out)
 {
     const drive_config *c = d->cfg;
@@ -2823,7 +2914,8 @@ void drive_finish(drive *d, drive_outputs *out)
 #endif
         d->lift_ref = slew_step(d->lift_ref, d->lift_target, c->lift_rate_max, dt);
         duty[DRIVE_CH_M] =
-            d->steer_cut ? 0.0f : pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt);
+            d->steer_cut ? 0.0f
+                         : steer_stall_limit(d, pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt));
         duty[DRIVE_CH_H] = d->lift_cut ? 0.0f : pi_step(&c->lift_pi, &d->lift_pi, d->lift_ref, d->lift.position, dt);
 #if defined(FW_CORE_LIFT_MULTITURN)
         /* lift L2a-1 (plan 2.2): at or past a travel_m end (the 5 mm fault margin) the PI holds where the forks are
@@ -2949,6 +3041,8 @@ void drive_fill_state(const drive *d, link_state *s)
         s->vehicle_calibration = d->cfg->vehicle_calibration;
         s->lift_count_age_us = lift_turns_count_age_us(lt, d->time_us);
     }
+    s->battery_present = true; /* battery plan 1: every image sends the 111-byte STATE (0 = no reading) */
+    s->battery_adc = d->battery_adc;
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         s->current_ma[ch] = sat16(d->current_a[ch] * 1000.0f);
         s->duty_e4[ch] = sat16(d->out.duty[ch] * 10000.0f);

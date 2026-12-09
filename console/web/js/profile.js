@@ -410,6 +410,9 @@ export const REJECT = {
   stopped: "정지 확인을 기다리는 중입니다 · 보드가 멈춘 것이 확인되면 다시 보내세요",
   record_unavailable: "실행 기록을 만들 수 없습니다(디스크·경로 확인) · 기록 없이는 실행하지 않습니다",
   not_latched: "고장·비상정지 잠금 상태가 아닙니다 · 해제할 것이 없습니다",
+  // the teleop screen's [결함 지우기] (lead 2026-12-08)
+  no_state: "보드 상태가 오지 않습니다 · USB·전원을 확인하세요",
+  outbox_full: "보낼 명령이 밀려 있습니다 · 잠시 뒤 다시 누르세요",
   // the wall escape (standing-direction-rule design 4.2)
   escape_no_offer: "탈출 제안이 바뀌었습니다 · 지금 보이는 버튼을 다시 누르세요",
   escape_stale: "탈출 제안이 이전 세대입니다 · 다시 확인하세요",

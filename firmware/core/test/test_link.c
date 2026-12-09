@@ -74,6 +74,16 @@ static const uint8_t STATE_0106[] = {
     0xff, 0x03, 0x01, 0x01, 0x01, 0x03, 0x01, 0x07, 0x0a, 0x23, 0xf1, 0xff, 0x7f, 0xfb, 0xff, 0xff,
     0xff, 0x01, 0x02, 0x8a, 0x01, 0x08, 0x90, 0x01, 0xd4, 0xc3, 0xb2, 0xa1, 0x01, 0x04, 0xe8, 0x03,
     0xfa, 0x03, 0xbd, 0x05, 0x00};
+/* v4 battery tail (battery plan 1): state_0104 with state_slot 0x0107 and battery_adc 0x5A5A, 111 bytes */
+static const uint8_t STATE_0107[] = {
+    0x0a, 0x04, 0x81, 0x07, 0x01, 0x44, 0x33, 0x22, 0x11, 0x02, 0x01, 0x01, 0x0e, 0xef, 0xbe, 0xad,
+    0xde, 0x03, 0x02, 0x02, 0x01, 0x02, 0x07, 0x01, 0x80, 0x01, 0x08, 0xc0, 0x1d, 0xfe, 0xff, 0xf1,
+    0xfb, 0x09, 0x01, 0x01, 0x03, 0xa0, 0x3f, 0x01, 0x01, 0x02, 0xbf, 0x01, 0x03, 0x80, 0x3d, 0x01,
+    0x08, 0x40, 0x3f, 0xdc, 0x05, 0x38, 0xff, 0x1e, 0x09, 0xa0, 0x0f, 0x88, 0x13, 0xf0, 0xd8, 0xc4,
+    0x09, 0x01, 0x04, 0xc0, 0xc4, 0xe0, 0x02, 0x11, 0x02, 0x02, 0x02, 0x0b, 0x06, 0x34, 0x12, 0xff,
+    0xff, 0x03, 0x01, 0x01, 0x01, 0x03, 0x01, 0x07, 0x0a, 0x23, 0xf1, 0xff, 0x7f, 0xfb, 0xff, 0xff,
+    0xff, 0x01, 0x02, 0x8a, 0x01, 0x0c, 0x90, 0x01, 0xd4, 0xc3, 0xb2, 0xa1, 0x07, 0x01, 0xe8, 0x03,
+    0xfa, 0x05, 0x5a, 0x5a, 0xa5, 0xe8, 0x00};
 
 static link_msg drive_0007(void)
 {
@@ -187,6 +197,16 @@ static link_msg state_0106(void)
     link_msg m = state_0104();
     m.seq = 0x0106;
     m.u.state.state_slot = 0x0001;
+    return m;
+}
+
+static link_msg state_0107(void)
+{
+    link_msg m = state_0104();
+    m.seq = 0x0107;
+    m.u.state.state_slot = 0x0107;
+    m.u.state.battery_present = true;
+    m.u.state.battery_adc = 0x5A5A;
     return m;
 }
 
@@ -420,7 +440,7 @@ static void decode_rejects(void)
     n = body_with_crc(body, 4 + 19);
     CHECK_EQ_U(link_decode_body(body, n, &m), LINK_OK);
     body[1] = LINK_STATE;
-    n = body_with_crc(body, 114); /* 116-byte body */
+    n = body_with_crc(body, 116); /* 118-byte body: past the battery tail's 117 */
     CHECK_EQ_U(link_decode_body(body, n, &m), LINK_OVERSIZE);
 }
 
@@ -459,6 +479,36 @@ static void lift_tail_vectors(void)
     }
 }
 
+/* Battery plan 1: the 111-byte STATE encodes to state_0107 and decodes with the tail; a 109-byte STATE decodes
+   with no tail (present false, 0); 110 and 112 bytes are length errors; the 111-byte body is the largest. */
+static void battery_tail_vector(void)
+{
+    link_msg want = state_0107();
+    CHECK(encodes_to(&want, STATE_0107, sizeof STATE_0107));
+    CHECK(sizeof STATE_0107 <= LINK_WIRE_MAX);
+    link_rx rx;
+    link_rx_init(&rx);
+    link_msg got;
+    CHECK_EQ_I(feed_all(&rx, STATE_0107, sizeof STATE_0107, &got), 1);
+    CHECK(got.u.state.battery_present);
+    CHECK_EQ_U(got.u.state.battery_adc, 0x5A5A);
+    CHECK(same_lift_tail(&got.u.state, &want.u.state));
+    CHECK_EQ_I(feed_all(&rx, STATE_0104, sizeof STATE_0104, &got), 1);
+    CHECK(!got.u.state.battery_present);
+    CHECK_EQ_U(got.u.state.battery_adc, 0);
+    uint8_t body[LINK_BODY_MAX + 2];
+    memset(body, 0, sizeof body);
+    body[0] = 4;
+    body[1] = LINK_STATE;
+    size_t n = body_with_crc(body, 4 + 110);
+    CHECK_EQ_U(link_decode_body(body, n, &got), LINK_BAD_LENGTH);
+    n = body_with_crc(body, 4 + 111);
+    CHECK_EQ_U(n, LINK_BODY_MAX);
+    CHECK_EQ_U(link_decode_body(body, n, &got), LINK_OK);
+    n = body_with_crc(body, 4 + 112);
+    CHECK_EQ_U(link_decode_body(body, n, &got), LINK_OVERSIZE);
+}
+
 /* 12 B decodes with no flags (present false, flags 0); 13 B carries the byte as sent and encodes back to the
    vector; only a flags-present ARM is 13 B on the wire (plan 1.1). */
 static void arm_teleop_flags(void)
@@ -491,6 +541,7 @@ int main(void)
     arm_teleop_flags();
     golden_vectors_decode();
     lift_tail_vectors();
+    battery_tail_vector();
     stream_resynchronises();
     decode_rejects();
     seq_order();

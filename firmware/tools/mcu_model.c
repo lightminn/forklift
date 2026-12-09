@@ -36,7 +36,7 @@
   epoch to hold (a row 4b approval is bound to it) gives a gap longer than any stall, with a speed bound low enough
   for the core's check (step x gap within 1536 counts) and above the plant's lift (0.1 m/s a unit duty, about 0.65
   counts a ms at 10 rad/m). The late bound is unchanged; fw_app_init refuses a pair the core would.
-  --kth-start-raw M,H: the KTH raw angles (0..4095) of M and H at their joint zero (each axis's zero offset), so a
+  --kth-start-raw M,H: the KTH raw angles (0..4095) of M and H at their joint zero (each axis's zero offset; default 2048), so a
   distance run can start on a non-zero frame (bench console plan 4.2 A1b-1b). --kth-zero-at-ms AXIS:MS (AXIS M or
   H): from MS on, that axis's reported KTH frame is 0x0000 (a MISO stuck low) while the plant goes on moving; the
   real position is in --axis-log.
@@ -393,20 +393,24 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.overrun_limit = 50; /* a loaded host must not fault the model on scheduling jitter */
     c.adc_invalid_limit = 5;
     c.wheel[0] =
-        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_L, .window = 5, .sign = 1};
+        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_L, .window = 5, .sign = FW_WHEEL_COUNT_SIGN_L};
     c.wheel[1] =
-        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = 1};
+        (wheel_enc_config){.counts_per_rev = FW_WHEEL_COUNTS_PER_REV_R, .window = 5, .sign = FW_WHEEL_COUNT_SIGN_R};
     c.wheel_pi = (pi_config){
         .kp = 0.05f, .ki = 0.5f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 1.0f};
     c.steer_pi = (pi_config){.kp = 4.0f, .out_max = 0.8f};
     c.lift_pi = (pi_config){.kp = 20.0f, .out_max = 0.8f};
+    /* the joint zeros at raw 2048 unless --kth-start-raw names others: a 0x0000 at rest would read as a stuck-low
+       line on a fresh boot (raw-0 rule, Codex raw-0 r1 P2-1) */
     c.steer = (abs_axis_config){.crc = KTH_CRC_G704_BYTES,
+                                .zero_offset_rad = 3.14159265358979323846f,
                                 .sign = 1,
                                 .sensor_per_joint = 1.0f,
                                 .min_joint = FW_STEER_MIN_RAD,
                                 .max_joint = FW_STEER_MAX_RAD,
                                 .invalid_limit = 3};
     c.lift = (abs_axis_config){.crc = KTH_CRC_G704_BYTES,
+                               .zero_offset_rad = 3.14159265358979323846f,
                                .sign = 1,
                                .sensor_per_joint = 10.0f,
                                .min_joint = -0.01f,
@@ -420,6 +424,10 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
         c.duty_sign[ch] = 1;
         c.overcurrent_a[ch] = 5.0f;
     }
+    /* the wheels as the board has them (vehicle.yaml wheel_duty_sign, the host's polarity check reads the same):
+       with (+1, +1) here the host read a sound R as reversed (Codex truck-night P2) */
+    c.duty_sign[DRIVE_CH_L] = FW_WHEEL_DUTY_SIGN_L;
+    c.duty_sign[DRIVE_CH_R] = FW_WHEEL_DUTY_SIGN_R;
     c.drv_config3 = 0x40;
     c.drv_config4 = 0x04;
     c.ipropi_ohm = 1000.0f;

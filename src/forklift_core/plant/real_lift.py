@@ -205,6 +205,13 @@ def lift_from_mapping(data) -> LiftConfig:
     sec["operating_exception"] = ex
     cfg = LiftConfig(sec)
     _check_bounds(cfg)
+    if lift_multiturn(cfg):
+        lo, hi = cfg.value("travel_m")
+        if not (lo <= 0.0 < hi):
+            # the multi-turn lift's 0 m is the forks at power-on, the floor: a range not holding it faults the first
+            # trusted count on the board (drive_config_valid refuses it too; Codex L2a impl r4 P2-1)
+            raise ValueError("lift.travel_m must hold 0 m (min <= 0 < max) on a multi-turn lift: 0 m is the forks "
+                             "at power-on")
     return cfg
 
 

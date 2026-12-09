@@ -70,6 +70,13 @@ STATE_0106 = (
     "02110202020b063412ffff030101010301070a23f1ff7ffbffffff01028a01089001d4"
     "c3b2a10104e803fa03bd0500"
 )
+# version 4 battery tail (battery plan 1): state_0104 with state_slot 0x0107 and battery_adc 0x5A5A, 111 bytes
+STATE_0107 = (
+    "0a04810701443322110201010eefbeadde03020201020701800108c01dfefff1fb0901"
+    "0103a03f010102bf0103803d0108403fdc0538ff1e09a00f8813f0d8c4090104c0c4e0"
+    "02110202020b063412ffff030101010301070a23f1ff7ffbffffff01028a010c9001d4"
+    "c3b2a10701e803fa055a5aa5e800"
+)
 
 DRIVE = Drive(
     left_wheel_rad_s=1.5,
@@ -345,7 +352,7 @@ def test_the_kth_counter_delta_is_unsigned_modular():
 
 def test_a_v4_state_fills_the_largest_body():
 
-    assert len(body_of(STATE_0102)) + 2 == BODY_MAX == 115  # body_of drops the CRC
+    assert len(body_of(STATE_0102)) + 2 == 115  # body_of drops the CRC; the battery tail adds 2 (BODY_MAX 117)
     assert max(len(bytes.fromhex(w)) for w in (STATE_0102, STATE_0104, STATE_0105, STATE_0106)) == 117  # wire
 
 
@@ -396,3 +403,60 @@ def test_the_twelve_byte_arm_has_no_teleop_flags_and_the_thirteen_byte_one_carri
     assert decode(body)[1].teleop_flags == 0xF8
     with pytest.raises(LinkError):
         decode(_body(0x02, struct.pack("<IQH", 1, 0, 0)))  # 14 bytes
+
+
+# --- version 4 battery tail (docs/plans/2026-12-08-battery-voltage.md 1) ------------------------------------------
+
+STATE_V4_BATTERY = McuState(**{**STATE_V4_VALID.__dict__, "battery_adc": 0x5A5A, "state_slot": 0x0107})
+
+
+def _battery_wire(state_hex_0104_fields_seq: int) -> bytes:
+    """The 111-byte STATE built field by field, independently of the codec: state_0104's payload, its state_slot
+    0x0107, then battery_adc 0x5A5A (u16 little endian)."""
+    import binascii
+
+    raw = cobs_decode(bytes.fromhex(STATE_0104)[:-1])[:-2]
+    head, payload = bytearray(raw[:4]), bytearray(raw[4:])
+    head[2:4] = state_hex_0104_fields_seq.to_bytes(2, "little")
+    payload[103:105] = (0x0107).to_bytes(2, "little")  # state_slot: after the 103 bytes before it
+    body = bytes(head) + bytes(payload) + (0x5A5A).to_bytes(2, "little")
+    body += binascii.crc_hqx(body, 0xFFFF).to_bytes(2, "little")
+    return cobs_encode(body) + b"\x00"
+
+
+def test_the_battery_state_is_111_bytes_and_matches_the_vector():
+    assert len(body_of(STATE_0107)) == 4 + 111
+    assert bytes.fromhex(STATE_0107) == _battery_wire(0x0107)
+    assert encode(STATE_V4_BATTERY, 0x0107) == bytes.fromhex(STATE_0107)
+    seq, back = decode(body_of(STATE_0107))
+    assert seq == 0x0107 and back == STATE_V4_BATTERY and back.battery_adc == 0x5A5A
+
+
+def test_a_109_byte_state_reads_battery_none_not_zero():
+    _seq, back = decode(body_of(STATE_0104))
+    assert back.battery_adc is None
+    assert encode(STATE_V4_VALID, 0x0104) == bytes.fromhex(STATE_0104)  # None encodes the 109-byte form
+
+
+def test_a_battery_of_zero_is_sent_as_zero():
+    st = McuState(**{**STATE.__dict__, "battery_adc": 0})
+    _seq, back = decode(body_of(encode(st, 1).hex()))
+    assert back.battery_adc == 0 and len(body_of(encode(st, 1).hex())) == 4 + 111
+
+
+@pytest.mark.parametrize("extra", [1, 3, 4])
+def test_other_state_lengths_are_refused(extra):
+    body = body_of(STATE_0104) + b"\x00" * extra
+    with pytest.raises(LinkError, match="payload bytes"):
+        decode(body)
+
+
+@pytest.mark.parametrize("bad", [-1, 0x10000])
+def test_a_battery_reading_out_of_range_is_refused(bad):
+    with pytest.raises(ValueError):
+        McuState(**{**STATE.__dict__, "battery_adc": bad})
+
+
+def test_the_battery_state_fills_the_largest_body_and_frames():
+    assert len(body_of(STATE_0107)) + 2 == BODY_MAX == 117
+    assert len(LinkDecoder().feed(bytes.fromhex(STATE_0107), received_ns=0)) == 1

@@ -13,16 +13,16 @@ import math
 import secrets
 from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 from forklift_core.mcu_link.messages import (
-    ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, FaultFlag, Mode, wheel_count_delta,
+    ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, FaultFlag, Mode, kth_counter_delta, wheel_count_delta,
 )
 from forklift_core.plant.bringup import Sample
-from forklift_core.plant.real_vehicle import DriveRefusal
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
 from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
 from forklift_core.safety.teleop_drive import REVERSE_HOLD_S, TeleopLimits, bundle
 from forklift_core.safety.truth_access import SafetySpeed
@@ -52,6 +52,14 @@ UNJUDGEABLE = ("no_scan", "scan_unconfigured", "no_scan_yet", "scan_stale", "no_
 UNJUDGEABLE_PREFIX = ("odometry_invalid", "sensor_silent:")
 LATCH_CAP_FACTOR = 0.5  # plan 2.8: after a layer zero turns unjudgeable under the same input, half the cap
 STOPS_ABOVE_CAP = ("synthetic_scan", "state_delay_over_budget")  # permits above the DEGRADE cap in priority
+# the layer's judged obstacles (drive_permission: a blocked cell, edge or unseen cell on the arc or path, or the speed
+# its verified distance allows) -- the only zeros a DEGRADE session's obstacle advisory shows instead of obeying; a
+# scan in work (layer_pending), stale evidence, a lost rehearsal check or an unsure direction still hold at 0 (Codex
+# truck-night P2)
+OBSTACLE_REASONS = ("occupied", "edge", "unknown", "limit",
+                    # a live lidar's scans refused placement (bridge_scan.REFUSALS, lead 2026-12-09): no judged
+                    # evidence, but the lidar works -- advisory as unknown is, obeyed with --obstacle-stop
+                    "motion_uncovered", "moving_fast", "turning_fast")
 # what holds a DEGRADE output at 0 as the notes say it (console/web/js/parts.js STOPPED says the same)
 STOP_NOTES = {"state_delay_over_budget": "상위 정지: 상태 지연 초과", "synthetic_scan": "상위 정지: 모형 스캔",
               "stop": "정지: STOP", "disarmed": "정지: 무장 해제", "blocked": "정지: 진행 방향 허가 0",
@@ -62,9 +70,12 @@ def unjudgeable(reason: str) -> bool:
     return reason in UNJUDGEABLE or reason.startswith(UNJUDGEABLE_PREFIX)
 
 
-# a steering error above the creep threshold that has not shrunk by STEER_PROGRESS_RAD for STEER_STUCK_S: warned once
+# a steering error above STEER_STUCK_THRESHOLD_RAD that has not shrunk by STEER_PROGRESS_RAD for STEER_STUCK_S: warned once
 # (console and record), the drive goes on at the creep speed (lead 2026-12-07, warn and go on)
 STEER_STUCK_S = 2.0
+# The stuck warning's own threshold (Codex #869 r2 P2): the AUTO creep threshold it used to share. The teleop creep is
+# off since the 2026-12-08 truck night (teleop_creep_threshold_rad 10), which would have turned the warning off too.
+STEER_STUCK_THRESHOLD_RAD = 0.05
 STEER_PROGRESS_RAD = 0.005
 # DEGRADE: the board applying more duty than the host's kff x the largest wheel target it sent in the last
 # DUTY_OVER_S, for DUTY_OVER_S, is warned once per arming -- the board's kff (its flashed header) is not the host's
@@ -101,6 +112,13 @@ class EncoderSpeedParams:
     max_age_s: float  # the newest STATE older than this (host receipt) is too old for a safety speed
     dt_min_s: float  # the two STATEs differenced are at least this far apart (MCU time) ...
     dt_max_s: float  # ... and at most this
+    # 2026-12-09 (lead; the steering map went to +-45 deg on the truck night): with the map given, a reading's error
+    # width rests on the curvatures the steering can reach from the measured q -- the backlash plus the steering
+    # rate over the interval and the age either way -- not on the map's largest; with no q, the map's largest and its
+    # steepest change. None (test fixtures only; every operating construction passes the map): kappa_max, no change
+    steering: object = field(default=None, compare=False)
+    steering_rate_rad_s: float = 0.0
+    backlash_rad: float = STEERING_BACKLASH_RAD
 
     def __post_init__(self) -> None:
         for name in ("track_m", "axle_accel_mps2", "max_age_s", "dt_min_s", "dt_max_s"):
@@ -124,11 +142,44 @@ class EncoderSpeedParams:
     def wheel_accel_mps2(self) -> float:
         return self.axle_accel_mps2 * self.turn_factor
 
-    def error(self, wheel: int, dt_s: float, age_s: float) -> float:
-        """A wheel's speed error width: the acceleration over half the interval and the age (its receipt age plus
-        its measured delay), plus one count at each end of the interval."""
+    def turn_bound(self, angles, span_s: float) -> tuple[float, float]:
+        """(|curvature| bound, curvature change bound) for a reading. The bound: the curvatures within the backlash
+        plus the steering rate over ``span_s`` of the measured ``angles`` -- the wheels may sit anywhere in the play.
+        The change: the largest change the steering rate allows over ``span_s`` beyond the measured spread, anywhere
+        in that band (premise S1, lead 2026-12-09: the wheel angle moves no faster than steering_rate_rad_s,
+        provisional and valid only while it holds, plus the play's width once; Codex #869 r4 P1-2: a wheel's speed
+        changes with the curvature as well as with the axle's speed). None: the steering unknown -- the map's largest
+        and its steepest change over the same width."""
+        if self.steering is None:
+            return self.kappa_max, 0.0
+        move = self.steering_rate_rad_s * max(0.0, float(span_s))
+        m = self.backlash_rad + move
+        span = None if angles is None else self.steering.curvature_span(angles, m)
+        if span is None:
+            return self.kappa_max, min(self.steering.max_curvature_change(self.backlash_rad + 2.0 * move),
+                                       2.0 * self.kappa_max)
+        # the wheel moves through the play unseen by the motor-side KTH (Codex #869 r6 P1-1): up to the play's width
+        # once, plus the rate's move; the measured spread does not widen it (S1 bounds the wheel, not the KTH), so a
+        # reading's change is never above the unknown case's (worst_curvature_change, the command cap)
+        qs = [float(a) for a in angles]
+        dk = self.steering.max_curvature_change(self.backlash_rad + 2.0 * move, (min(qs) - m, max(qs) + m))
+        return min(max(abs(span[0]), abs(span[1])), self.kappa_max), dk
+
+    def error(self, wheel: int, dt_s: float, age_s: float, kappa: float | None = None, dkappa: float = 0.0,
+              v_axle_mps: float = 0.0) -> float:
+        """A wheel's speed error width over half the interval and the age (its receipt age plus its measured delay):
+        the axle's acceleration at the curvature bound ``kappa`` (None: kappa_max), the curvature change ``dkappa``
+        at the axle speed bound ``v_axle_mps`` (``v dk track / 2``), plus one count at each end of the interval."""
         quant = 2.0 * math.pi * self.radius_m[wheel] / (self.counts_per_rev[wheel] * dt_s)
-        return self.wheel_accel_mps2 * (dt_s / 2.0 + age_s) + quant
+        k = self.kappa_max if kappa is None else min(float(kappa), self.kappa_max)
+        t = dt_s / 2.0 + age_s
+        return (self.axle_accel_mps2 * (1.0 + k * self.track_m / 2.0) * t
+                + abs(float(v_axle_mps)) * max(0.0, float(dkappa)) * self.track_m / 2.0 + quant)
+
+    def worst_curvature_change(self) -> float:
+        """The largest curvature spread a valid reading's error width can take (``turn_bound`` with the steering
+        unknown, the longest interval and age); 0 without a map."""
+        return self.turn_bound(None, self.dt_max_s + self.max_age_s)[1]
 
     def worst_error(self) -> float:
         """The largest error width a valid reading can have: the longest interval and age, the shortest interval's
@@ -198,12 +249,14 @@ def encoder_speed(samples: Sequence[Sample], now_ns: int, p: EncoderSpeedParams,
             return _invalid("steering_invalid", age_s=age)
         q, known = 0.0, False  # DEGRADE (plan 2.2): the steering unknown reads as straight, the mean of two wheels
     dt = (s1.mcu_time_us - s0.mcu_time_us) / 1e6
-    v, e = [], []
-    for w, (c1, c0) in enumerate(((s1.wheel_count_left, s0.wheel_count_left),
-                                  (s1.wheel_count_right, s0.wheel_count_right))):
-        dc = wheel_count_delta(c1, c0)
-        v.append(2.0 * math.pi * p.radius_m[w] * dc / (p.counts_per_rev[w] * dt))
-        e.append(p.error(w, dt, age))
+    # the curvatures over the interval and the age: both ends' measured steering, the backlash and the rate over that
+    # time; an unknown steering (DEGRADE) or an end that cannot be read takes the whole map
+    kappa, dkappa = p.turn_bound((float(s0.steering_rad), float(s1.steering_rad)) if known else None, dt + age)
+    v = []
+    for c1, c0 in ((s1.wheel_count_left, s0.wheel_count_left), (s1.wheel_count_right, s0.wheel_count_right)):
+        v.append(2.0 * math.pi * p.radius_m[len(v)] * wheel_count_delta(c1, c0) / (p.counts_per_rev[len(v)] * dt))
+    v_axle = (abs(v[0]) + abs(v[1])) / 2.0 + p.axle_accel_mps2 * (dt / 2.0 + age)
+    e = [p.error(w, dt, age, kappa, dkappa, v_axle) for w in (0, 1)]
     signed = (v[0] + v[1]) / 2.0
     err = max(e)
     bound = max(abs(v[0]) + e[0], abs(v[1]) + e[1])
@@ -480,11 +533,79 @@ def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: 
 # ------------------------------------------------------------------------------------------------ the cap (design 3)
 def command_cap_mps(limit_mps: float, p: EncoderSpeedParams) -> float:
     """The teleop command cap that keeps a normal command's encoder bound at or under ``limit_mps`` at the largest
-    curvature, the oldest reading and the longest interval: ``(V - M) / (1 + kappa_max track / 2)``."""
-    cap = (float(limit_mps) - p.worst_error()) / p.turn_factor
+    curvature, the oldest reading and the longest interval: ``(V - M - A T dk b/2) / (1 + kappa_max b/2 + dk b/2)``
+    -- the outer wheel at the command plus the error width, whose curvature-change term grows with the axle speed
+    (command + A T; dk the worst spread, Codex #869 r5 P2)."""
+    dk_b2 = p.worst_curvature_change() * p.track_m / 2.0
+    t = p.dt_max_s / 2.0 + p.max_age_s
+    cap = (float(limit_mps) - p.worst_error() - p.axle_accel_mps2 * t * dk_b2) / (p.turn_factor + dk_b2)
     if not cap > 0.0:
         raise ValueError(f"no command cap fits under {limit_mps} m/s with an error width of {p.worst_error():.4f}")
     return cap
+
+
+def overspeed_bound_mps(cap_mps: float, p: EncoderSpeedParams) -> float:
+    """The overspeed bound a command cap needs -- ``command_cap_mps`` turned round: the encoder bound a command at
+    ``cap_mps`` may read at the largest curvature, the oldest reading and the longest interval. DEGRADE manual teleop
+    (user 2026-12-09: a real 0.5 m/s) commands up to the vehicle limit and stops on a bound above this, so the truck
+    may run up to this bound before the overspeed stop."""
+    dk_b2 = p.worst_curvature_change() * p.track_m / 2.0
+    t = p.dt_max_s / 2.0 + p.max_age_s
+    return float(cap_mps) * (p.turn_factor + dk_b2) + p.worst_error() + p.axle_accel_mps2 * t * dk_b2
+
+
+def vehicle_max_axle_mps(vehicle) -> float:
+    """The fastest rear-axle speed the commands can ask: the wheel rate limit (the firmware's max_wheel_rad_s) on the
+    smaller wheel, straight ahead. In a turn ``rear_drive_command`` lowers it so the outer wheel stays at the limit."""
+    return float(vehicle.wheel_rate_limit_rad_s) * min(float(r) for r in vehicle.wheel_radius_m)
+
+
+def vehicle_max_wheel_mps(vehicle) -> float:
+    """The fastest a wheel's rim can be asked to move: the wheel rate limit on the larger wheel (the overspeed bound's
+    wheel side; Codex no-cap r2 -- the radii are read per wheel)."""
+    return float(vehicle.wheel_rate_limit_rad_s) * max(float(r) for r in vehicle.wheel_radius_m)
+
+
+def uncapped_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
+    """DEGRADE manual teleop (user 2026-12-09, "no teleop speed cap"): every teleop speed limit set to ``cap_mps``,
+    the vehicle's own maximum -- raised as well as lowered; the person's duty cap and stick set the speed."""
+    names = ("video_forward_mps", "video_reverse_mps", "direct_forward_mps", "direct_reverse_mps", "loaded_mps",
+             "recovery_reverse_mps")
+    return replace(base, **{n: float(cap_mps) for n in names})
+
+
+def teleop_speed_caps(limit_mps: float, p: EncoderSpeedParams, *, degrade: bool,
+                      permit_cap_mps: float | None = None,
+                      degrade_max_mps: float | None = None,
+                      degrade_wheel_mps: float | None = None) -> tuple[float, float]:
+    """(command cap, overspeed bound) for a teleop session. Judging teleop: the bound is the vehicle limit and the
+    command cap sits under it by the encoder error width (``command_cap_mps``). DEGRADE manual teleop (user
+    2026-12-09: a real 0.5 m/s, the person's judgement first): the cap is the limit itself and the bound is what that
+    cap needs (``overspeed_bound_mps``), never below the limit -- the truck may run up to the bound before the
+    overspeed stop. A scan permit's cap (``permit_cap_mps``; an advisory-only permit gives the limit back) lowers the
+    command cap in both, and in DEGRADE the bound follows the lower cap. ``degrade_max_mps`` (user 2026-12-09, "no
+    teleop speed cap"): DEGRADE's cap is that instead of the limit -- the vehicle's own maximum
+    (``vehicle_max_axle_mps``) -- and the bound rises with it; the limit stays the bound's floor."""
+    limit = float(limit_mps)
+    if degrade:
+        cap = limit if degrade_max_mps is None else float(degrade_max_mps)
+    else:
+        cap = command_cap_mps(limit, p)
+    if permit_cap_mps is not None:
+        cap = min(cap, float(permit_cap_mps))
+    if not degrade:
+        return cap, limit
+    bound = overspeed_bound_mps(cap, p)
+    if degrade_max_mps is not None:
+        # the commands never ask a wheel past the wheel rate limit (rear_drive_command), so the outer wheel's
+        # commanded rim speed is at most that (degrade_wheel_mps, the larger wheel) and the turn factor is not applied
+        # twice: the limit plus the curvature change over the window at this cap, the error width and the
+        # acceleration term (1.249 m/s at 1.0; Codex no-cap r1)
+        dk_b2 = p.worst_curvature_change() * p.track_m / 2.0
+        t = p.dt_max_s / 2.0 + p.max_age_s
+        wheel = float(degrade_max_mps if degrade_wheel_mps is None else degrade_wheel_mps)
+        bound = min(bound, wheel + cap * dk_b2 + p.worst_error() + p.axle_accel_mps2 * t * dk_b2)
+    return cap, max(limit, bound)
 
 
 def real_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
@@ -607,6 +728,8 @@ def load_bridge_params(path: str | Path, vehicle, *, text: str | None = None) ->
         raise ValueError("encoder_speed.provenance needs source and measured")
     return EncoderSpeedParams(radius_m=tuple(vehicle.wheel_radius_m), counts_per_rev=tuple(vehicle.counts_per_wheel_rev),
                               track_m=vehicle.track_m, kappa_max=max(abs(k) for k in vehicle.steering.curvature_range),
+                              steering=vehicle.steering,
+                              steering_rate_rad_s=float(vehicle.steering_control["steering_rate_rad_s"]),
                               **{k: float(es[k]) for k in keys})
 
 
@@ -648,6 +771,21 @@ def escape_stop_reach_m(travel_m: float, reading: EncoderReading, p: EncoderSpee
     return travel_m + v * t + 0.5 * a * t * t + (v + a * t) ** 2 / (2.0 * ESCAPE_BRAKE_MIN_MPS2)
 
 
+def kth_raw_zero(samples, axis: int) -> bool:
+    """The absolute axis ``axis`` (0 steering, 1 lift) is invalid on frames that arrive and pass the CRC: the board
+    takes a 0x0000 as a stuck-low MISO unless the last trusted angle was next to raw 0 (firmware abs_axis.h), so this is
+    a sensor reading raw 0 since boot (or stuck low) -- turning the axis a little by hand clears it. Two adjacent
+    STATEs of one boot: the frame counter rose, the CRC error counter did not, the sensor-invalid flag is up."""
+    if len(samples) < 2:
+        return False
+    a, b = samples[-2].state, samples[-1].state
+    flag = FaultFlag.STEER_SENSOR_INVALID if axis == 0 else FaultFlag.LIFT_SENSOR_INVALID
+    if a.boot_id != b.boot_id or not b.fault_flags & flag:
+        return False
+    return kth_counter_delta(b.kth_frames[axis], a.kth_frames[axis]) > 0 \
+        and kth_counter_delta(b.kth_crc_errors[axis], a.kth_crc_errors[axis]) == 0
+
+
 class TeleopBridge:
     """One cycle of the S6 bridge (design 5, step 2): read the encoder speed, run the arbiter through ``link``, keep
     the MCU authorization paired with the arbiter's ``arm_gen`` and put this cycle's DRIVE (or none) on the port.
@@ -662,6 +800,7 @@ class TeleopBridge:
                  safety_provider, cycle_s: float = 0.02, samples_max: int = 64,
                  rate_rho: float = RATE_RHO_MAX, safety_watch=None, parts: TeleopParts | None = None,
                  kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
+                 obstacle_advisory: bool = False,
                  lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M),
                  lift_lower_calibration: int | None = None) -> None:
         self.link, self.arbiter = link, link.a
@@ -725,6 +864,11 @@ class TeleopBridge:
         # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): None = the session as before
         self.parts = parts
         self.degrade = parts is not None
+        # DEGRADE only (user 2026-12-08: in manual teleop the person's judgement first): a judged obstacle below the
+        # cap is shown (advisory:<why>), never cut; off keeps plan 2.6/2.8 (the obstacle stops, a later unjudgeable
+        # permit halves the cap)
+        self.obstacle_advisory = bool(obstacle_advisory) and self.degrade
+        self._advisories: dict[int, tuple[int | None, str]] = {}  # direction -> (cycle, reason) shown, not obeyed
         if self.degrade and not (isinstance(kff, (int, float)) and math.isfinite(kff) and kff > 0):
             raise ValueError("a DEGRADE session needs the board's kff")
         self.kff = None if kff is None else float(kff)
@@ -978,6 +1122,24 @@ class TeleopBridge:
             # below its own speed -- a stand's speed bound above the halved cap would hold the truck at 0 for good
             # (Codex impl review round 2 P1-2)
             return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
+        # user 2026-12-08: in manual teleop (DEGRADE) the person's judgement comes first -- a judged obstacle is shown
+        # (advisory:<why>) but never cuts the operator's cap; the stops above the cap and the MCU's own stops stay
+        if self.obstacle_advisory and why == "ok" and lim < self._cap_axle_mps(direction):
+            # a clear layer's own slow-down is the person's to judge too (lead 2026-12-09: DEGRADE keeps 0.5 m/s);
+            # nothing to show
+            self._latch.pop(direction, None)
+            self._obstacle_zero.pop(direction, None)
+            self._advisories.pop(direction, None)
+            self._permit_last = why
+            return max(self._cap_axle_mps(direction), float(check_speed)), why
+        if self.obstacle_advisory and why in OBSTACLE_REASONS and lim < self._cap_axle_mps(direction):
+            self._latch.pop(direction, None)
+            self._obstacle_zero.pop(direction, None)
+            self._permit_last = f"advisory:{why}"
+            # per direction and cycle: a check of the other direction this cycle must not hide it (Codex P2)
+            self._advisories[direction] = (self._last_cycle_ns, why)
+            return max(self._cap_axle_mps(direction), float(check_speed)), self._permit_last
+        self._advisories.pop(direction, None)
         self._latch.pop(direction, None)
         if lim <= 0.0 and not released:
             # an obstacle zero belongs to the input held while it is seen: with the controls let go there is none
@@ -987,6 +1149,13 @@ class TeleopBridge:
             self._obstacle_zero.pop(direction, None)
         self._permit_last = why
         return lim, why
+
+    def advisory_now(self) -> str | None:
+        """An obstacle this cycle's permits only showed (any direction checked), or None."""
+        for _d, (cyc, why) in sorted(self._advisories.items()):
+            if cyc == self._last_cycle_ns:
+                return why
+        return None
 
     def permit_view(self) -> dict:
         return {"reason": self._permit_last, "latched": {str(d): r for d, r in self._latch.items()},
@@ -1222,7 +1391,8 @@ class TeleopBridge:
         lift = off("lift", ARM_LIFT_OFF) or ("missing" if cut else "ok")
         return {"degrade": True, "duty_cap": self.duty_cap, "mt": self.mt.view(), "steering": steer, "lift": lift,
                 "off": dict(self.part_off), "parts_sha256": self.parts.sha256,
-                "direction_evidence": list(self.parts.direction_evidence)}
+                "direction_evidence": list(self.parts.direction_evidence),
+                "raw_zero": {"steering": kth_raw_zero(self.samples, 0), "lift": kth_raw_zero(self.samples, 1)}}
 
     def _deadline_ns(self, now_ns: int, teleop_cut: bool) -> int:
         """Design 6: decision + 100 ms, the teleop command's deadline (nonzero) and the lease's."""
@@ -1333,7 +1503,7 @@ class TeleopBridge:
                    target_kappa=out.curvature_inv_m, policy=out.policy.reason,
                    speed=None if not reading.speed.valid else
                    {"signed": reading.speed.signed_mps, "bound": reading.speed.bound_mps,
-                    "dirs": list(reading.speed.directions)},
+                    "dirs": list(reading.speed.directions), "overspeed_at": self.limit_mps},
                    speed_invalid=reading.reason)
         if self.degrade:
             rec["speed_estimate"] = reading.estimate
@@ -1365,6 +1535,10 @@ class TeleopBridge:
         rec["teleop_age_ms"] = None if tele is None or tele.get("rx_mono") is None \
             else round((now - tele["rx_mono"]) * 1e3, 1)
         rec["teleop_client"] = None if tele is None else tele.get("client")
+        # what is left of the teleop command's deadline (its echo's send time + command_max_age_s): the MCU's DRIVE
+        # deadline follows it, so a value near 0 before a gap is a COMMAND_TIMEOUT coming (2026-12-08 floor run)
+        rec["teleop_left_ms"] = None if tele is None or tele.get("deadline") is None \
+            else round((tele["deadline"] - now) * 1e3, 1)
         if self.rate.verdict != self._rate_seen:
             rec["rate_changed"] = self.rate.verdict
             self._rate_seen = self.rate.verdict
@@ -1437,9 +1611,9 @@ class TeleopBridge:
                                     "cap": self.duty_cap, "kff": self.kff}
 
     def _steer_watch(self, now_ns: int, error: float | None, rec: dict) -> None:
-        """Lead 2026-12-07: a steering error above the creep threshold that does not shrink for STEER_STUCK_S (a
+        """Lead 2026-12-07: a steering error above STEER_STUCK_THRESHOLD_RAD that does not shrink for STEER_STUCK_S (a
         blocked or unpowered steering motor) is warned once -- the drive goes on at the creep speed."""
-        threshold = self.arbiter.drive.limits.creep_threshold_rad
+        threshold = STEER_STUCK_THRESHOLD_RAD
         if error is None or not math.isfinite(error) or error <= threshold:
             self._steer_best, self._steer_warned = None, False
             return
@@ -1449,7 +1623,9 @@ class TeleopBridge:
         if not self._steer_warned and now_ns - self._steer_best[1] > STEER_STUCK_S * 1e9:
             self._steer_warned = True
             rec["steering_stuck"] = {"error_rad": round(float(error), 4),
-                                     "since_s": round((now_ns - self._steer_best[1]) / 1e9, 2)}
+                                     "since_s": round((now_ns - self._steer_best[1]) / 1e9, 2),
+                                     # whether the drive is crept meanwhile (the teleop creep is off on the truck)
+                                     "creep": bool(error > self.arbiter.drive.limits.creep_threshold_rad)}
 
     def _watch_step(self, now_ns: int, st, rec: dict) -> None:
         """The safety watch on this cycle's newest STATE against the wheels of the DRIVE last queued (judged only
@@ -1985,7 +2161,10 @@ class TeleopBridge:
                 lim = self._wheel_cap(1 if speed > 0 else -1, kappa)
                 top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
                 if top > lim:
-                    speed *= lim / top
+                    # from the speed the wheel rate limit already left (rear_drive_command lowers it in a turn), not
+                    # the one asked: scaling the asked speed lands a hair over the cap and the send gate drops every
+                    # DRIVE (Codex no-cap r1 P2)
+                    speed = float(raw.speed_mps) * lim / top
                     raw = self.kin.command(speed, kappa)
                     rec["duty_cap_cut"] = self.duty_cap
             if isinstance(raw, DriveRefusal):

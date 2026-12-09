@@ -123,10 +123,13 @@ def open_floor(curvatures, direction, check):
 
 class Rig:
     def __init__(self, *, safety=None, floor=open_floor, mcu_flags=StateFlag.DRIVERS_READY,
-                 rate_rho=None, watch=None, mcu=None, bridge_kw=None, arbiter_kw=None):
+                 rate_rho=None, watch=None, mcu=None, bridge_kw=None, arbiter_kw=None, veh=None, cap=None,
+                 limit_mps=None):
         self.now = 50_000 * MS
         tokens = itertools.count(1)
-        limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(RealKinematics(VEH))), CAP)
+        veh = VEH if veh is None else veh
+        limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(RealKinematics(veh))),
+                                       CAP if cap is None else cap)
         self.arbiter = Arbiter(EPOCH, ArbiterConfig(tick_s=0.02, teleop_limits=limits, **(arbiter_kw or {})),
                                lambda: f"t{next(tokens)}")
         self.channels = Channels()
@@ -137,11 +140,12 @@ class Rig:
                                            outbox_max=16), client=Client.REAL,
                                 on_state=lambda s, ns: self.bridge.add_sample(Sample(ns, s)),
                                 log=self._log)
-        self.kin = RealKinematics(VEH)
+        self.kin = RealKinematics(veh)
         self.port = RealPlantPort(self.host, self.kin)
         provider = (lambda now: safety) if safety is not None else (lambda now: rt.bench_safety())
         self.bridge = rt.TeleopBridge(link=self.link, host=self.host, port=self.port, kinematics=self.kin,
-                                      params=PARAMS, limit_mps=VEH.teleop_speed_limit_mps, floor_permit=floor,
+                                      params=PARAMS, limit_mps=veh.teleop_speed_limit_mps if limit_mps is None else limit_mps,
+                                      floor_permit=floor,
                                       safety_provider=provider,
                                       rate_rho=TEST_RATE_RHO if rate_rho is None else rate_rho,
                                       safety_watch=watch, **(bridge_kw or {}))
@@ -343,8 +347,8 @@ def test_an_operator_stop_disarms_at_once_and_no_older_drive_goes_out_after_it()
 
 def test_an_overspeed_bound_stops_and_disarms():
     r = armed_rig()
-    r.mcu.extra_rate = 1.0  # +0.125 m/s on top of what was asked
-    for _ in range(40):
+    r.mcu.extra_rate = 2.0  # +0.25 m/s on top of what was asked (past the 0.5 m/s limit of 2026-12-08)
+    for _ in range(100):  # the 0.5 m/s teleop cap (2026-12-08) takes longer to reach
         rec = r.cycle(teleop={"speed_ratio": 1.0})
         if rec.get("stop"):
             break
@@ -605,8 +609,8 @@ def test_a_teleop_command_steers_only_before_its_deadline(offset_ns, case):
 
 def test_the_final_output_after_a_stop_is_a_preempt_zero():
     r = armed_rig()
-    r.mcu.extra_rate = 1.0
-    for _ in range(40):
+    r.mcu.extra_rate = 2.0  # past the 0.5 m/s limit
+    for _ in range(100):  # the 0.5 m/s teleop cap (2026-12-08) takes longer to reach
         rec = r.cycle(teleop={"speed_ratio": 1.0})
         if rec.get("stop") == "overspeed":
             break
@@ -889,7 +893,7 @@ def test_the_watch_never_trips_in_normal_teleop_with_turns_and_reversal():
 def test_a_held_overcurrent_stops_disarms_and_is_counted():
     r = armed_rig(watch=_watch())
     r.run(10, teleop={"speed_ratio": 1.0})
-    r.mcu.current_ma = (3500, 500, 200, 0)
+    r.mcu.current_ma = (4000, 500, 200, 0)
     short = r.run(20, teleop={"speed_ratio": 1.0})  # 0.4 s: under the hold
     assert short.get("stop") is None and "watch_current" in short["watch"]["pending"]
     for _ in range(10):
@@ -928,7 +932,7 @@ def test_a_stuck_wheel_with_a_held_overcurrent_still_stops_on_the_current_watch(
     r = armed_rig(watch=_watch())
     r.mcu.stuck = 0
     r.run(10, teleop={"speed_ratio": 1.0})
-    r.mcu.current_ma = (3500, 500, 200, 0)
+    r.mcu.current_ma = (4000, 500, 200, 0)
     for _ in range(60):
         rec = r.cycle(teleop={"speed_ratio": 1.0})
         if rec.get("stop"):

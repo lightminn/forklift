@@ -312,6 +312,16 @@ static void lift_axis_config_validity(void)
     cfg.lift_axis.min_m = 0.25f; /* min >= max */
     CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
+    cfg.lift_axis.min_m = 0.02f; /* 0 m (the power-on origin) outside the range (Codex L2a impl r4 P2-1) */
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_axis.min_m = -0.30f;
+    cfg.lift_axis.max_m = -0.01f;
+    CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
+    cfg.lift_axis.min_m = 0.0f; /* the floor itself is the lower end: allowed */
+    CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
+    cfg = good;
     cfg.lift_axis.max_m = NAN;
     CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;

@@ -646,7 +646,7 @@ FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds 
 # gap_us) loses the multi-turn count and raises the epoch, which voids a row 4b approval bound to the epoch -- a
 # loaded test host, not the MCU's 1 kHz tick. The operating e2e gives the model a 0.5 s test gap (and a speed
 # bound the core accepts with it, still 3x the plant's lift).
-LIFT_COUNTED = ("--kth-start-raw", "0,1000")
+LIFT_COUNTED = ("--kth-start-raw", "2048,1000")  # M off raw 0: a 0x0000 at rest is a stuck-low line
 LIFT_STALL_PROOF = ("--lift-turns", "2:500000")  # 2 counts/ms x 0.5 s: the core's 1536-count bound
 
 

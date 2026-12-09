@@ -35,16 +35,25 @@ CURVATURE_EDGE_TOL = 1e-9  # numerical noise at the reachable edge is normalised
 FLOAT32_EDGE_ULPS = 2  # float32 steps at each end -- an edge angle sent or read as an mcu-link f32
 _TOP = {"schema", "chassis_model", "wheel_counts", "wheel_radius", "steering_map", "wheel_rate_limit",
         "steering_control", "teleop_speed_limit", "encoder_jump_limit"}
-_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign", "wheel_feedforward"}  # lift: absent or null is the
-# provisional section (lift multi-turn plan 2.7); wheel_duty_sign: absent is (+1, +1) (teleop degraded parts plan 2.2);
+_OPTIONAL = {"chassis_model", "lift", "wheel_duty_sign", "wheel_count_sign", "wheel_feedforward"}  # lift: absent or
+# null is the provisional section (lift multi-turn plan 2.7); wheel_duty_sign: absent is (+1, +1) (teleop degraded parts
+# plan 2.2); wheel_count_sign: absent is (+1, +1), the board's old fixed encoder sign (lead 2026-12-09);
 # wheel_feedforward: absent is the old derived kff, 1 / (wheel_rate_limit x KFF_HEADROOM) (lead 2026-12-07)
 KFF_HEADROOM = 1.25  # the old derivation's margin: what an absent wheel_feedforward still means
 KFF_MAX = 1.0  # duty per wheel rad/s: a full duty at 1 rad/s is far past any wheel this truck has
 KFF_MIN = 1e-3  # a full duty at 1000 rad/s; below it a C float header value may round to 0 (Codex kff P2-5)
 FOLD_MARGIN_COUNTS = 16000  # the firmware's fold check takes 16383 (drive_config_valid); the gap is set under it
+# The steering's backlash between the KTH (motor side) and the wheels: on the 2026-12-08 truck night the KTH turned 76
+# counts (0.117 rad) at 0.15-0.2 duty with the wheels standing (lead; docs/plans/2026-12-09-steering-backlash-and-yaw.md).
+# A wheel angle may sit this far from the measured q either way; a provisional bound until the backlash is measured
+STEERING_BACKLASH_RAD = 0.117
 ENC_GAP_MAX_US_CEIL = 20000  # the read-gap limit before the measured bound (plan 3.3), never raised by the derivation
 _STEERING_CONTROL = ("steering_rate_rad_s", "creep_threshold_rad", "presteer_threshold_rad", "straight_threshold_rad",
                      "command_margin_rad")
+# optional (2026-12-08 truck night, Codex P2): the teleop's own creep tolerance (absent: creep_threshold_rad) and the
+# AUTO command curvature cap (absent: the steering map's command range) -- the manual steering reaches the mechanism
+# ends while AUTO keeps the planner's and tracker's range
+_STEERING_CONTROL_OPTIONAL = ("teleop_creep_threshold_rad", "auto_curvature_inv_m")
 _PROV_KEYS = {"source", "measured", "until"}
 
 
@@ -81,6 +90,36 @@ class SteeringMap:
     @property
     def curvature_range(self) -> tuple[float, float]:
         return self.curvatures_inv_m[0], self.curvatures_inv_m[-1]
+
+    def curvature_span(self, angles, margin_rad: float) -> tuple[float, float] | None:
+        """(lowest, highest) curvature the steering can hold within ``margin_rad`` of the measured ``angles`` (the
+        span clipped to the map's ends; the curvature is monotone, so the span's ends bound it). None when an angle
+        is not finite or outside the map: the caller falls back to the whole map (2026-12-09, lead)."""
+        qs = [float(a) for a in angles]
+        if not qs or any(self.curvature(q) is None for q in qs):
+            return None
+        low, high = self.angle_range
+        lo, hi = max(min(qs) - float(margin_rad), low), min(max(qs) + float(margin_rad), high)
+        return float(self.curvature(lo)), float(self.curvature(hi))
+
+    def curvature_bound(self, angles, margin_rad: float) -> float | None:
+        """The largest |curvature| of ``curvature_span``; None as it is."""
+        span = self.curvature_span(angles, margin_rad)
+        return None if span is None else max(abs(span[0]), abs(span[1]))
+
+    def max_curvature_change(self, width_rad: float, within: tuple[float, float] | None = None) -> float:
+        """The largest curvature change over any ``width_rad`` of the map, or of the angles ``within`` (lo, hi):
+        ``max_x k(x + w) - k(x)`` with x and x + w inside. A table is piecewise linear, so the largest sits where x or
+        x + w is a point or an end; ideal_bicycle's tan is steepest at the ends, taken too."""
+        low, high = self.angle_range
+        if within is not None:
+            low, high = max(low, float(within[0])), min(high, float(within[1]))
+        if high <= low:
+            return 0.0
+        w = min(max(0.0, float(width_rad)), high - low)
+        xs = {low, high - w, *(a for a in self.angles_rad if low <= a <= high - w),
+              *(a - w for a in self.angles_rad if low <= a - w <= high - w)}
+        return max(float(self.curvature(min(x + w, high))) - float(self.curvature(x)) for x in xs)
 
     def curvature(self, angle_rad: float) -> float | None:
         """None outside the map (non-finite or beyond its ends): no extrapolation. An angle that is
@@ -159,6 +198,11 @@ class RealVehicleConfig:
     # the open-loop duty that still starts the wheels (wheel_feedforward.start_duty, lead 2026-12-07): DEGRADE's creep
     # never asks less; host only, not in the calibration id (the board does not read it). 0: none given
     wheel_start_duty: float = 0.0
+    # the wheel encoders' count sign (L, R), the board's wheel_enc sign: a raw MT count times it is the vehicle's count
+    # (+ forward). Every host reader sees the counts after it (STATE carries the board's signed count), so the host
+    # polarity check compares the duty in the vehicle's direction (x wheel_duty_sign) with a count in the same one. In
+    # the calibration id only when it is not (+1, +1), as wheel_duty_sign (lead 2026-12-09: L counted forward negative)
+    wheel_count_sign: tuple[int, int] = (1, 1)
 
     @property
     def wheel_kff_duty_per_rad_s(self) -> float:
@@ -184,6 +228,14 @@ class RealVehicleConfig:
         return self.steering.curvature(lo + m), self.steering.curvature(hi - m)
 
     @property
+    def auto_command_curvature_range(self) -> tuple[float, float]:
+        """AUTO's command range: ``command_curvature_range`` within ``steering_control.auto_curvature_inv_m`` when
+        given (the planner, the tracker and the autonomy assembly's check read this; teleop reads the map's own)."""
+        lo, hi = self.command_curvature_range
+        cap = self.steering_control.get("auto_curvature_inv_m")
+        return (lo, hi) if cap is None else (max(lo, -float(cap)), min(hi, float(cap)))
+
+    @property
     def enc_gap_max_us(self) -> int:
         """The longest wheel-read gap the firmware allows: the largest step at the encoder bound inside it stays
         within the fold check's margin (FOLD_MARGIN_COUNTS), in whole ms, at most ENC_GAP_MAX_US_CEIL."""
@@ -203,6 +255,7 @@ class RealVehicleConfig:
                          "curvatures_inv_m": list(self.steering.curvatures_inv_m)},
             "lift": self.lift.section,
             **({} if self.wheel_duty_sign == (1, 1) else {"wheel_duty_sign": list(self.wheel_duty_sign)}),
+            **({} if self.wheel_count_sign == (1, 1) else {"wheel_count_sign": list(self.wheel_count_sign)}),
             **({"wheel_kff_duty_per_rad_s": self.wheel_kff} if self._kff_in_id() else {}),
         }
 
@@ -258,9 +311,12 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     rate = _positive(rl["rad_s"], "wheel_rate_limit.rad_s")
     prov["wheel_rate_limit"] = _provenance(rl, "wheel_rate_limit")
     sc = data["steering_control"]
-    if not isinstance(sc, dict) or set(sc) != {*_STEERING_CONTROL, "provenance"}:
-        raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance")
-    control = {k: _positive(sc[k], f"steering_control.{k}") for k in _STEERING_CONTROL}
+    if not isinstance(sc, dict) or not {*_STEERING_CONTROL, "provenance"} <= set(sc) \
+            or not set(sc) <= {*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL, "provenance"}:
+        raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance "
+                         f"(optional {list(_STEERING_CONTROL_OPTIONAL)})")
+    control = {k: _positive(sc[k], f"steering_control.{k}") for k in (*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL)
+               if k in sc}
     q_lo, q_hi = steering.angle_range
     q_straight = steering.angle(0.0)  # a table need not put straight ahead at q = 0 (Codex transport round 30 P2)
     margin = control["command_margin_rad"]
@@ -306,6 +362,20 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
                 raise ValueError(f"wheel_duty_sign.{side} must be 1 or -1")
         duty_sign = (int(ds["left"]), int(ds["right"]))
         prov["wheel_duty_sign"] = _provenance(ds, "wheel_duty_sign")
+    count_sign = (1, 1)
+    if "wheel_count_sign" in data:
+        cs = data["wheel_count_sign"]  # per side with its own provenance: one side may be seen and the other not
+        if not isinstance(cs, dict) or set(cs) != {"left", "right"}:
+            raise ValueError("wheel_count_sign must hold left and right")
+        signs = []
+        for side in ("left", "right"):
+            e = cs[side]
+            if not isinstance(e, dict) or set(e) != {"value", "provenance"} or isinstance(e["value"], bool) \
+                    or e["value"] not in (1, -1):
+                raise ValueError(f"wheel_count_sign.{side} must hold value (1 or -1) and provenance")
+            signs.append(int(e["value"]))
+            prov[f"wheel_count_sign.{side}"] = _provenance(e, f"wheel_count_sign.{side}")
+        count_sign = (signs[0], signs[1])
     kff, start_duty = None, 0.0
     if "wheel_feedforward" in data:
         ff = data["wheel_feedforward"]
@@ -321,12 +391,12 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
                 raise ValueError("wheel_feedforward.start_duty must be below 1")
         prov["wheel_feedforward"] = _provenance(ff, "wheel_feedforward")
     partial = RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov, "", control, teleop,
-                                jump, lift, duty_sign, kff, start_duty)
+                                jump, lift, duty_sign, kff, start_duty, count_sign)
     if partial.enc_gap_max_us < 2000:
         raise ValueError("encoder_jump_limit.rad_s: the read-gap limit it gives is under 2 ms")
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
                              _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign, kff,
-                             start_duty)
+                             start_duty, count_sign)
 
 
 def chassis_path_from(path: str | Path, data) -> Path:
@@ -434,10 +504,22 @@ class RealOdometry:
         return OdometryStep(self.pose, integrated, broken, reason)
 
     def update(self, mcu_time_us: int, boot_id: int, count_left: int, count_right: int,
-               steering_rad: float, *, encoder_cut: bool = False) -> OdometryStep:
+               steering_rad: float, *, encoder_cut: bool = False, use_wheel: int | None = None,
+               reference_only: bool = False) -> OdometryStep:
         """``encoder_cut``: the STATE reports a wheel's count continuity broken (mcu-link/2 fault bits 17, 22, 23,
         contract 3.3 host reading) -- the reference is dropped and nothing is integrated across it; the next sample
-        without it re-references (Codex PR review P2)."""
+        without it re-references (Codex PR review P2).
+
+        ``use_wheel`` (0 = L, 1 = R; teleop only, lead 2026-12-09): the distance from that wheel alone with the
+        steering's curvature -- a rear wheel at y = +-track/2 rolls (1 -+ kappa track/2) of the rear axle's distance.
+        The teleop bridge's scan permit asks for it when the other MT is missing; AUTO never does (its odometry stays
+        the two wheels' mean).
+
+        ``reference_only`` (teleop only): this sample is trusted but the interval before it is not (a wheel back after
+        both were missing) -- nothing is integrated, the sample becomes the reference, as the first sample after a
+        cut does (Codex odo r2 P2-2)."""
+        if use_wheel not in (None, 0, 1):
+            raise ValueError("use_wheel must be None, 0 (L) or 1 (R)")
         if boot_id != self._boot:
             first = self._boot is None
             self._boot, self._last_time_us, self._ref = boot_id, None, None
@@ -462,15 +544,21 @@ class RealOdometry:
             return self._step(False, True, "steering_invalid")
         sample = (int(mcu_time_us), int(count_left), int(count_right), kappa)
         ref, self._ref = self._ref, sample
-        if ref is None:
+        if ref is None or reference_only:
             return self._step(False, False, "rereference")
         if sample[0] - ref[0] > self.max_gap_us:
             return self._step(False, True, "gap")
         c = self.cfg
         rot_l = wheel_count_delta(sample[1], ref[1]) * 2 * math.pi / c.counts_per_wheel_rev[0]
         rot_r = wheel_count_delta(sample[2], ref[2]) * 2 * math.pi / c.counts_per_wheel_rev[1]
-        distance = (rot_l * c.wheel_radius_m[0] + rot_r * c.wheel_radius_m[1]) / 2
-        self.pose = advance_arc(*self.pose, distance, (ref[3] + kappa) / 2)
+        k_mid = (ref[3] + kappa) / 2
+        if use_wheel is None:
+            distance = (rot_l * c.wheel_radius_m[0] + rot_r * c.wheel_radius_m[1]) / 2
+        else:
+            side = 1.0 if use_wheel == 0 else -1.0  # L at y = +track/2
+            rot = rot_l if use_wheel == 0 else rot_r
+            distance = rot * c.wheel_radius_m[use_wheel] / (1.0 - side * k_mid * c.track_m / 2)
+        self.pose = advance_arc(*self.pose, distance, k_mid)
         return self._step(True, False, None)
 
 
