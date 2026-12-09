@@ -202,6 +202,24 @@ def test_teleop_speed_caps_raise_the_bound_in_degrade_only():
     assert rt.teleop_speed_caps(v, PARAMS, degrade=True, permit_cap_mps=0.206) == (pytest.approx(0.206), v)
     # the inverse: the judging cap at the raised bound is the limit again
     assert rt.command_cap_mps(bound, PARAMS) == pytest.approx(v)
+    # no teleop speed cap (user 2026-12-09): DEGRADE's cap is the vehicle's maximum, the bound rises with it, a
+    # judging permit's lower cap still keeps the bound at the limit; judging teleop ignores it
+    vmax = rt.vehicle_max_axle_mps(VEH)
+    assert vmax == pytest.approx(VEH.wheel_rate_limit_rad_s * min(VEH.wheel_radius_m))
+    cap, bound = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax)
+    assert cap == vmax and bound == pytest.approx(rt.overspeed_bound_mps(vmax, PARAMS))
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax, permit_cap_mps=0.206) == (
+        pytest.approx(0.206), v)
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=False, degrade_max_mps=vmax) == (pytest.approx(plain), v)
+
+
+def test_uncapped_teleop_limits_raise_every_speed_limit():
+    from forklift_core.safety.teleop_drive import TeleopLimits
+
+    lim = rt.uncapped_teleop_limits(TeleopLimits(), 1.0)
+    assert (lim.direct_forward_mps, lim.direct_reverse_mps, lim.video_forward_mps, lim.video_reverse_mps,
+            lim.loaded_mps, lim.recovery_reverse_mps) == (1.0,) * 6
+    assert lim.accel_mps2 == TeleopLimits().accel_mps2
 
 
 def test_degrade_commands_the_vehicle_limit_and_stops_only_past_the_raised_bound():

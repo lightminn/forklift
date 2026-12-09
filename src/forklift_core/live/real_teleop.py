@@ -553,16 +553,36 @@ def overspeed_bound_mps(cap_mps: float, p: EncoderSpeedParams) -> float:
     return float(cap_mps) * (p.turn_factor + dk_b2) + p.worst_error() + p.axle_accel_mps2 * t * dk_b2
 
 
+def vehicle_max_axle_mps(vehicle) -> float:
+    """The fastest rear-axle speed the commands can ask: the wheel rate limit (the firmware's max_wheel_rad_s) on the
+    smaller wheel, straight ahead. In a turn ``rear_drive_command`` lowers it so the outer wheel stays at the limit."""
+    return float(vehicle.wheel_rate_limit_rad_s) * min(float(r) for r in vehicle.wheel_radius_m)
+
+
+def uncapped_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
+    """DEGRADE manual teleop (user 2026-12-09, "no teleop speed cap"): every teleop speed limit set to ``cap_mps``,
+    the vehicle's own maximum -- raised as well as lowered; the person's duty cap and stick set the speed."""
+    names = ("video_forward_mps", "video_reverse_mps", "direct_forward_mps", "direct_reverse_mps", "loaded_mps",
+             "recovery_reverse_mps")
+    return replace(base, **{n: float(cap_mps) for n in names})
+
+
 def teleop_speed_caps(limit_mps: float, p: EncoderSpeedParams, *, degrade: bool,
-                      permit_cap_mps: float | None = None) -> tuple[float, float]:
+                      permit_cap_mps: float | None = None,
+                      degrade_max_mps: float | None = None) -> tuple[float, float]:
     """(command cap, overspeed bound) for a teleop session. Judging teleop: the bound is the vehicle limit and the
     command cap sits under it by the encoder error width (``command_cap_mps``). DEGRADE manual teleop (user
     2026-12-09: a real 0.5 m/s, the person's judgement first): the cap is the limit itself and the bound is what that
     cap needs (``overspeed_bound_mps``), never below the limit -- the truck may run up to the bound before the
     overspeed stop. A scan permit's cap (``permit_cap_mps``; an advisory-only permit gives the limit back) lowers the
-    command cap in both, and in DEGRADE the bound follows the lower cap."""
+    command cap in both, and in DEGRADE the bound follows the lower cap. ``degrade_max_mps`` (user 2026-12-09, "no
+    teleop speed cap"): DEGRADE's cap is that instead of the limit -- the vehicle's own maximum
+    (``vehicle_max_axle_mps``) -- and the bound rises with it; the limit stays the bound's floor."""
     limit = float(limit_mps)
-    cap = limit if degrade else command_cap_mps(limit, p)
+    if degrade:
+        cap = limit if degrade_max_mps is None else float(degrade_max_mps)
+    else:
+        cap = command_cap_mps(limit, p)
     if permit_cap_mps is not None:
         cap = min(cap, float(permit_cap_mps))
     bound = max(limit, overspeed_bound_mps(cap, p)) if degrade else limit

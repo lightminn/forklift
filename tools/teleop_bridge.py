@@ -320,8 +320,13 @@ class Bridge:
         # raises the bound by the encoder error width (~0.86 m/s at 0.5) -- the truck may run up to it before the
         # stop. A judging scan permit (A', lead 2026-12-09) keeps the commands under its table's speed so its scans
         # stay placed; an advisory-only one gives the limit back
-        self.cap, self.overspeed_mps = rt.teleop_speed_caps(self.vehicle.teleop_speed_limit_mps, self.params,
-                                                            degrade=bool(degrade), permit_cap_mps=permit_cap)
+        # DEGRADE (user 2026-12-09, "no teleop speed cap"): the cap is the vehicle's own maximum (the wheel rate
+        # limit, rt.vehicle_max_axle_mps) and the speed is the person's duty cap and stick; the overspeed bound rises
+        # with it rather than going off -- in open loop it is the one encoder check left on a runaway past what the
+        # commands can ask (the assumed kff 0.1 is slower than the wheels read unloaded)
+        self.cap, self.overspeed_mps = rt.teleop_speed_caps(
+            self.vehicle.teleop_speed_limit_mps, self.params, degrade=bool(degrade), permit_cap_mps=permit_cap,
+            degrade_max_mps=rt.vehicle_max_axle_mps(self.vehicle))
         self.kin = RealKinematics(self.vehicle)
         # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
         try:
@@ -329,7 +334,8 @@ class Bridge:
         except (OSError, ValueError) as error:  # the loader turns every content fault into ValueError
             self.battery_scale = None
             print(f"teleop_bridge: {BATTERY_YAML.name}: {error} -- the battery shows no volts", file=sys.stderr)
-        limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
+        limits = (rt.uncapped_teleop_limits if degrade else rt.real_teleop_limits)(
+            TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
         self.limits = limits
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
@@ -1851,7 +1857,10 @@ def _main(argv, stop_asked: dict) -> int:
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
-                vehicle=scan_vehicle, v_max_mps=scan_vehicle.teleop_speed_limit_mps,
+                vehicle=scan_vehicle,
+                # an advisory-only permit gives this back as the command cap: DEGRADE's is the vehicle's maximum
+                v_max_mps=(rt.vehicle_max_axle_mps(scan_vehicle) if degrade
+                           else scan_vehicle.teleop_speed_limit_mps),
                 accel_mps2=float(loaded.params.axle_accel_mps2),
                 allow_synthetic=synthetic is not None, degrade=degrade,
                 advisory_only=bool(degrade) and not args.obstacle_stop)
