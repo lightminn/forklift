@@ -56,3 +56,13 @@ def test_far_from_the_start_is_not_returned():
     assert not w.returned({"pose": {"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0}})
     assert not w.returned({"pose": {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.5}})
     assert not w.returned({})
+
+
+def test_the_warm_up_wall_limit_scales_with_its_length():
+    """A 12 m warm-up takes about 205 s at 0.4 real time (6 m took 102 s): the limit grows with the length unless
+    given."""
+    from tools import live_console_probe as lcp
+
+    assert lcp.warmup_wall_limit_s(6.0, None) == 240.0
+    assert lcp.warmup_wall_limit_s(12.0, None) == 480.0
+    assert lcp.warmup_wall_limit_s(12.0, 300.0) == 300.0

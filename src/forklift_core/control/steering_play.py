@@ -26,11 +26,15 @@ from collections import deque
 import numpy as np
 
 STILL_M = 1e-4  # a step under this: the truck stands
+# The side changes only when the target passes the wheel model by more than this: above the measured motor side's noise
+# (the real KTH's count is 0.117 rad / 76 = 1.5 mrad; Isaac's steering joint moves under load). At 1e-4 every reading's
+# jitter reversed the side, swung the motor across the play and cleared the window (Isaac run b117all, 2026-12-10).
+SIDE_EPS_RAD = 0.005
 
 
 class SteeringPlayLearner:
-    def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 0.5, window_m: float = 0.1,
-                 settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = 1e-4,
+    def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 1.0, window_m: float = 0.1,
+                 settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = SIDE_EPS_RAD,
                  start_half_rad: float | None = None) -> None:
         start = 0.0 if start_half_rad is None else start_half_rad
         if not (math.isfinite(start) and 0.0 <= start <= max_half_rad):

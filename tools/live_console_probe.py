@@ -27,6 +27,12 @@ from websockets.asyncio.client import connect
 API = "console/1"
 
 
+def warmup_wall_limit_s(metres: float, given_s: float | None) -> float:
+    """The warm-up's wall limit: the one given, else 40 s a metre (a 6 m warm-up took 102 s at 0.4 real time), at
+    least 240 s."""
+    return float(given_s) if given_s is not None else max(240.0, 40.0 * float(metres))
+
+
 def clock_identity() -> dict:
     """This process's boot id and time namespace (rv4 registration 1.1): read here, in-process, so the probe and the
     runtime compare their own; a failed read is recorded as None (a mismatch for the verdict, never a value)."""
@@ -1708,12 +1714,14 @@ async def tour_scenario(p: Probe, args):
     else:
         arm = await p.request("arm")
         p.arm_gen = (arm or {}).get("arm_gen", 0)
-        if args.tour_play_warmup_m > 0:
+        warm_m = float(getattr(args, "tour_play_warmup_m", 0.0) or 0.0)  # absent (older callers): no warm-up
+        if warm_m > 0:
             # the steering play learner's warm-up (sim real defects plan 3.1): near-straight passes, then standing
-            warm = PlayWarmup(args.tour_play_warmup_m, kappa=float(limits.get("curvature_inv_m", 0.36)))
+            warm = PlayWarmup(warm_m, kappa=float(limits.get("curvature_inv_m", 0.36)))
             tour["play_warmup"] = warm.record()
             t_warm = time.monotonic()
-            while p.closed_code is None and time.monotonic() - t_warm < args.tour_play_warmup_s:
+            while p.closed_code is None and time.monotonic() - t_warm < warmup_wall_limit_s(
+                    warm_m, getattr(args, "tour_play_warmup_s", None)):
                 c = warm.step(time.monotonic(), p.state)
                 if c is None:
                     break
@@ -2669,7 +2677,8 @@ def main():
     ap.add_argument("--tour-play-warmup-m", type=float, default=0.0,
                     help="before the tour: forward / back near-straight passes of this many metres in all, so the "
                          "steering play learner has a value (sim real defects plan 3.1); 0 = none")
-    ap.add_argument("--tour-play-warmup-s", type=float, default=240.0, help="wall limit of the warm-up")
+    ap.add_argument("--tour-play-warmup-s", type=float, default=None,
+                    help="wall limit of the warm-up (default: 40 s a metre, at least 240 s)")
     ap.add_argument("--tour-stall-s", type=float, default=60.0, help="tour scenario: no progress this long (wall s)")
     ap.add_argument("--tour-pacing-wait-s", type=float, default=900.0,
                     help="tour scenario: no progress this long while teleop is forbidden for pacing (wall s)")

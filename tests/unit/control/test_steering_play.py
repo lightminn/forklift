@@ -217,3 +217,31 @@ def test_a_spin_off_straight_never_raises_the_value():
         tq.command(q.target([d, d], [tq.motor, tq.motor]))
         q.observe(0.5 / 120, 0.0)  # a spin: the encoders count, no turn
     assert q.half_up == q.half_down == 0.02
+
+
+def test_a_noisy_reading_never_reverses_the_motor_while_the_target_holds():
+    """Isaac learner run b117all (2026-12-10): the measured motor side moved by the steering joint's error under load
+    (the real KTH: 0.117 rad / 76 counts, 1.5 mrad a count) more than the 1e-4 side band, the wheel model clamped to it
+    went past an unchanged target and the motor swung across the whole play mid-leg (cmd -0.056 -> -0.023 at a held
+    target -0.040). A target that holds keeps its side through a reading's noise and its count."""
+    rng = np.random.default_rng(3)
+    COUNT = 0.117 / 76
+    p, truck = SteeringPlayLearner(L, CAP), Truck(play=0.117)
+    step, per = 0.005, 100  # 0.5 m legs, as the warm-up's flips
+    sigma = 0.003 * 0.1 / L / math.sqrt(0.1 / step)  # a wheel reading of +-0.003 rad over the 0.1 m window
+    reversals = 0
+    for leg in range(40):
+        d = 0.045 if leg % 2 == 0 else -0.045
+        start = None
+        for i in range(per):
+            read = round((truck.motor + rng.normal(0.0, 0.0005)) / COUNT) * COUNT  # the KTH's count
+            motor = float(np.mean(p.target(np.array([d, d]), np.array([read, read]))))
+            if i >= 5:  # past the leg's own reversal
+                start = motor if start is None else start
+                if (motor - start) * np.sign(d) < -0.01:
+                    reversals += 1
+                    start = motor
+            truck.command([motor, motor])
+            p.observe(step, step * truck.curvature() + rng.normal(0.0, sigma))
+    assert reversals == 0
+    assert p.half_up == pytest.approx(0.0585, abs=0.006) and p.half_down == pytest.approx(0.0585, abs=0.006)

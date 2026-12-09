@@ -127,7 +127,7 @@ tour failed at its first cusp with it).
   an over-counted distance reads the gap short on the down-pushing side too (Codex round 8 P2: B 0.117, 0.0585 cut to
   0.0506 in 2 s). The first metres without a value are covered by a warm-up, not by a start value: the survey tour
   begins with `--tour-play-warmup-m` (`PLAY_WARMUP_M` on `slam_survey.sbatch`; `tools/survey_tour.py` `PlayWarmup`):
-  forward / back passes of 1.5 m at a 0.06 1/m curvature flipped every 0.5 m, in whole round trips; the tour
+  forward / back passes of 1.5 m at a 0.06 1/m curvature flipped every 0.5 m, in whole round trips (12 m for the survey, below); the tour
   starts only once the passes are driven, the truck stands and is back within 0.4 m / 0.2 rad of the start, else the
   probe ends `play_warmup_failed` and the survey fails (Codex fix round 9 P2); on the truck the
   operator's teleop to M1-M3 does the same (learning there, 3.1b). CPU tour (`--warm` 6 or 12 m, start 0, seeds 0-1):
@@ -160,6 +160,17 @@ tour failed at its first cusp with it).
   value comes down. Without the inverse B 0.08 fails at 24.5 m, 0.117 and above at
   the first cusp. The CPU model is an illustration (no joint dynamics, no front/rear wheel speed mismatch): Isaac
   decides.
+- Isaac b117all (ws1 26783, 2026-12-10, 6 m warm-up, gain 0.5, side band 1e-4): `replan_failed` at 56 m, learned
+  0.030 / 0.027 against 0.0585 from only 2.1 / 3.4 m of learning. The measured motor side moves with the steering
+  joint's error under load (the real KTH counts 1.5 mrad), far over the 1e-4 band: the wheel model clamped to it passed
+  an unchanged target, the side reversed mid-leg (the motor swung across the play: -0.056 to -0.023 at a held -0.040)
+  and every reversal cleared the window. The tour itself is mostly curved (12 % of the first 400 s near straight even
+  without defects, 61 % saturated with this play), so the warm-up has to deliver the value. Fixed: side band
+  `SIDE_EPS_RAD = 0.005` (above the reading's noise and a few counts; a held target's wheel may sit that far before the
+  motor reverses), gain 1.0 /m, the survey warm-up 12 m (`PLAY_WARMUP_M=12`; the probe's wall limit now 40 s a metre,
+  at least 240 s). CPU with a KTH-counted noisy motor reading and the heading's noise, 5 seeds, 12 m warm-up: B 0 /
+  0.08 / 0.117 / 0.15 learn at most 0.0017 / 0.0375-0.0405 / 0.0549-0.0568 / 0.0574 (cap 0.0585); at gain 0.5 the
+  same 12 m reached about 85 %, and the band 1e-4 left the value near 0 (the test that pins it).
 
 ### 3.1b The real truck's learning input (next PR)
 
