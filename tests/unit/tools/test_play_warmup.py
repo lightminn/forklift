@@ -39,3 +39,20 @@ def test_zero_length_is_done_at_once():
 def test_no_pose_holds_still():
     w = st.PlayWarmup(total_m=6.0)
     assert w.step(0.0, {}) == (0.0, 0.0)
+
+
+def test_an_odd_length_is_rounded_up_to_whole_round_trips_and_ends_at_the_start():
+    """Codex fix round 9 P2: 4.5 m ended an odd pass 1.5 m from the start."""
+    w = st.PlayWarmup(total_m=4.5, pass_m=1.5)
+    cmds, end = drive(w)
+    assert w.record()["passes"] % 2 == 0 and w.record()["passes"] == 4
+    assert math.hypot(end[0], end[1]) < 0.3
+    assert w.returned({"pose": {"x_m": end[0], "y_m": end[1], "yaw_rad": end[2]}})
+
+
+def test_far_from_the_start_is_not_returned():
+    w = st.PlayWarmup(total_m=3.0)
+    w.step(0.0, {"pose": {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0}})
+    assert not w.returned({"pose": {"x_m": 1.0, "y_m": 0.0, "yaw_rad": 0.0}})
+    assert not w.returned({"pose": {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.5}})
+    assert not w.returned({})

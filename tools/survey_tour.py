@@ -913,17 +913,21 @@ class PlayWarmup:
     +``curvature_inv_m`` and its negative every ``flip_m`` -- near straight both ways, where the steering play learner
     reads (sim real defects plan 3.1, lead 2026-12-10: the learner starts at 0, so a short drive gives it a value before
     the tour, as the operator's teleop to M1-M3 does on the truck). A reverse pass repeats the forward pattern, which
-    undoes its heading, so the truck ends near where it started. ``step`` gives (speed ratio, curvature ratio), or None
-    once ``total_m`` is driven; zero while there is no pose."""
+    undoes its heading, so the truck ends near where it started: ``total_m`` is rounded up to whole round trips (Codex
+    fix round 9 P2: 4.5 m ended an odd pass 1.5 m away), and ``returned`` checks the pose against the start (within
+    ``return_m`` and ``return_rad``) -- the caller goes on to the tour only then. ``step`` gives (speed ratio,
+    curvature ratio), or None once the passes are driven; zero while there is no pose."""
 
     def __init__(self, total_m: float, pass_m: float = 1.5, flip_m: float = 0.5, curvature_inv_m: float = 0.06,
-                 kappa: float = 0.36, speed_ratio: float = 0.5):
+                 kappa: float = 0.36, speed_ratio: float = 0.5, return_m: float = 0.4, return_rad: float = 0.2):
         self.total_m, self.pass_m, self.flip_m = float(total_m), float(pass_m), float(flip_m)
+        self.n_passes = 2 * math.ceil(self.total_m / (2 * self.pass_m) - 1e-9) if self.total_m > 0 else 0
+        self.return_m, self.return_rad, self._start = float(return_m), float(return_rad), None
         self.ratio, self.speed = float(curvature_inv_m) / float(kappa), float(speed_ratio)
         self.done_m, self._pass, self._from, self.passes = 0.0, 0, None, 0
 
     def step(self, now: float, s: dict | None):
-        if self.done_m >= self.total_m - 1e-9:
+        if self.passes >= self.n_passes:
             return None
         pose = (s or {}).get("pose") or {}
         if pose.get("x_m") is None:
@@ -931,17 +935,27 @@ class PlayWarmup:
         xy = (float(pose["x_m"]), float(pose["y_m"]))
         if self._from is None:
             self._from = xy
+            self._start = (xy[0], xy[1], float(pose.get("yaw_rad") or 0.0))
         d = math.hypot(xy[0] - self._from[0], xy[1] - self._from[1])
         if d >= self.pass_m:
             self.done_m += d
             self._pass, self._from, self.passes = self._pass + 1, xy, self.passes + 1
-            if self.done_m >= self.total_m - 1e-9:
+            if self.passes >= self.n_passes:
                 return None
             d = 0.0
         sign = 1.0 if self._pass % 2 == 0 else -1.0
         flip = 1.0 if int(d / self.flip_m) % 2 == 0 else -1.0
         return (sign * self.speed, flip * self.ratio)
 
+    def returned(self, s: dict | None) -> bool:
+        pose = (s or {}).get("pose") or {}
+        if self._start is None or pose.get("x_m") is None:
+            return False
+        dyaw = math.atan2(math.sin(float(pose.get("yaw_rad") or 0.0) - self._start[2]),
+                          math.cos(float(pose.get("yaw_rad") or 0.0) - self._start[2]))
+        return (math.hypot(float(pose["x_m"]) - self._start[0], float(pose["y_m"]) - self._start[1]) <= self.return_m
+                and abs(dyaw) <= self.return_rad)
+
     def record(self) -> dict:
-        return {"total_m": self.total_m, "pass_m": self.pass_m, "flip_m": self.flip_m, "curvature_ratio": self.ratio,
+        return {"total_m": self.total_m, "n_passes": self.n_passes, "pass_m": self.pass_m, "flip_m": self.flip_m, "curvature_ratio": self.ratio,
                 "speed_ratio": self.speed, "driven_m": round(self.done_m, 3), "passes": self.passes}

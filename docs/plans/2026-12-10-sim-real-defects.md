@@ -127,7 +127,9 @@ tour failed at its first cusp with it).
   an over-counted distance reads the gap short on the down-pushing side too (Codex round 8 P2: B 0.117, 0.0585 cut to
   0.0506 in 2 s). The first metres without a value are covered by a warm-up, not by a start value: the survey tour
   begins with `--tour-play-warmup-m` (`PLAY_WARMUP_M` on `slam_survey.sbatch`; `tools/survey_tour.py` `PlayWarmup`):
-  forward / back passes of 1.5 m at a 0.06 1/m curvature flipped every 0.5 m, ending near the start; on the truck the
+  forward / back passes of 1.5 m at a 0.06 1/m curvature flipped every 0.5 m, in whole round trips; the tour
+  starts only once the passes are driven, the truck stands and is back within 0.4 m / 0.2 rad of the start, else the
+  probe ends `play_warmup_failed` and the survey fails (Codex fix round 9 P2); on the truck the
   operator's teleop to M1-M3 does the same (learning there, 3.1b). CPU tour (`--warm` 6 or 12 m, start 0, seeds 0-1):
   B 0 / 0.08 / 0.117 / 0.13 all arrive, B 0.117 learning 0.0555-0.0562 against 0.0585; without the warm-up B 0.117 and
   0.13 fail 4.2 m in.

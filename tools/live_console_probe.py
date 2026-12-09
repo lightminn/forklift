@@ -1719,14 +1719,25 @@ async def tour_scenario(p: Probe, args):
                     break
                 await p.teleop(*c, True)
                 await asyncio.sleep(0.05)
+            stood = False
             for _ in range(200):
                 await p.teleop(0.0, 0.0, True)
                 await asyncio.sleep(0.05)
                 if p.standing(p.state or {}):
+                    stood = True
                     break
-            tour["play_warmup"] = dict(warm.record(), finished=warm.step(time.monotonic(), p.state) is None,
+            finished = warm.step(time.monotonic(), p.state) is None
+            returned = warm.returned(p.state)
+            tour["play_warmup"] = dict(warm.record(), finished=finished, stood=stood, returned=returned,
                                        wall_s=round(time.monotonic() - t_warm, 1))
-        driver.start(time.monotonic())  # a state from before this instant is not a departure (Codex v2.5 P2-4)
+            if p.closed_code is not None:
+                end = "closed"
+            elif not (finished and stood and returned):
+                # a warm-up asked for and not completed (driven, standing, back at the start) is no survey: the
+                # tour does not start (Codex fix round 9 P2)
+                end = "play_warmup_failed"
+        if end is None:
+            driver.start(time.monotonic())  # a state from before this instant is not a departure (Codex v2.5 P2-4)
         command = None
 
         async def rearm_if_asked():

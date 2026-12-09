@@ -435,7 +435,8 @@ def main(argv=None) -> int:
         probe = json.loads(args.probe.read_text()) if args.probe and args.probe.exists() else {}
         tour = probe.get("tour") or {}
         report["tour"] = {"ok": tour.get("end") == "arrived", "end": tour.get("end"), "progress_m": tour.get("progress_m"),
-                          "events": [e for e in tour.get("events") or [] if e.get("event") != "departed"][-20:]}
+                          "events": [e for e in tour.get("events") or [] if e.get("event") != "departed"][-20:],
+                          "play_warmup": tour.get("play_warmup")}
     rigid = json.loads(args.rigid_bodies.read_text()) if args.rigid_bodies and args.rigid_bodies.exists() else None
     report["moving"] = moving_check(rigid, arguments)
     report["moving"]["provenance"] = rigid_provenance(rigid, run, result, args.rigid_reference_run)
