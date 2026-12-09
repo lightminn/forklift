@@ -1065,3 +1065,18 @@ def test_a_closed_stderr_drops_the_start_lines_without_stopping(monkeypatch):
 
     monkeypatch.setattr(sys, "stderr", Gone())
     tool._screen_lines(["precondition_warning:C12:vehicle:wheel_radius", "second"])  # no exception
+
+
+def test_the_hil_rate_bound_and_a_relaxed_replay_is_marked_not_for_judgement():
+    """plan 2026-12-10-rate-guard-autonomy-observe: the HIL bound is 0.05 (a quick verdict), a replay keeps the operating
+    0.001; a replay told another bound is marked not_for_judgement in its head (Codex impl r1 P2-4)."""
+    from forklift_core.live import real_run as rr
+
+    a = lambda rho, replay: SimpleNamespace(hil_rate_rho=rho, replay=replay)  # noqa: E731
+    p = lambda replay: SimpleNamespace(replay=replay)  # noqa: E731
+    assert tool._hil_rate_rho(a(None, None)) == tool.HIL_RATE_RHO == 0.05  # noqa: SLF001
+    assert tool._hil_rate_rho(a(None, "rec")) == rr.RUN_RATE_RHO == 1e-3  # noqa: SLF001
+    assert tool._rate_marks(a(None, "rec"), p(object())) == {"rate_rho": 1e-3}  # noqa: SLF001
+    assert tool._rate_marks(a(None, None), p(None)) == {"rate_rho": 0.05}  # noqa: SLF001 -- a plain HIL run: no judgement
+    m = tool._rate_marks(a(0.05, "rec"), p(object()))  # noqa: SLF001
+    assert m["not_for_judgement"] is True and m["rate_rho_relaxed"] is True and m["rate_rho"] == 0.05

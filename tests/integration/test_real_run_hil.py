@@ -140,15 +140,9 @@ class Console:
         except Exception:  # noqa: BLE001 -- the runner closed the connection
             pass
 
-    # a submit waits for the MCU clock rate's verdict first (plan 2026-12-10-rate-guard-autonomy-observe): the run
-    # refuses it as not_ready:link:clock_rate_unverified until then; a test of that refusal sets this False
-    wait_rate = True
-
     def ask(self, kind, /, timeout=10.0, **fields):
         from forklift_core.safety.arbiter import REAL_LEASED
 
-        if kind == "mission_submit" and self.wait_rate:
-            self.wait(lambda s: (s.get("rate") or {}).get("verdict") == "verified", 30)
         self._rid += 1
         rid = f"h{self._rid}"
         msg = {"t": kind, "request_id": rid, "session_epoch": self.epoch, **fields}
@@ -844,14 +838,14 @@ def test_a_model_killed_mid_run_ends_the_run_as_a_device_loss(mcu_model, tmp_pat
     assert end["model_exit"] == -9 and "model_exit=-9" in end.get("device_lost", "model_exit=-9")
 
 
-def test_a_submit_before_the_clock_rate_is_verified_is_refused_and_the_operating_bound_verifies(mcu_model, tmp_path):
-    """plan 2026-12-10-rate-guard-autonomy-observe D3: on the operating bound (0.001, the HIL default being 0.05) the
-    rate needs tens of seconds of baseline -- a submit before is refused as not_ready:link:clock_rate_unverified, the
-    verdict then reaches verified within a minute (the real link's round trips are no longer than the pty's), and the
-    same submit is taken; the verdict and its change are in real_status and the run record."""
+def test_a_submit_before_the_clock_rate_is_verified_waits_and_arms_by_itself_on_the_operating_bound(mcu_model,
+                                                                                                    tmp_path):
+    """plan 2026-12-10-rate-guard-autonomy-observe D3 (lead 2026-12-10): on the operating bound (0.001; the HIL default
+    is 0.05) the rate needs tens of seconds of baseline. A submit before is taken, real_status shows the ARM waiting,
+    and the ARM goes by itself once the verdict is verified -- within a minute (the real link's round trips are no
+    longer than the pty's). The verdict and its change are in the run record."""
     run = Runner(mcu_model, tmp_path, duration_s=120, extra_args=("--hil-rate-rho", "0.001"))
     c = Console(run.port)
-    c.wait_rate = False
     try:
         c.wait(lambda s: s["permit"]["state"] == "OFF" and s.get("standing"), 10)
         assert c.status["rate"]["verdict"] == "unverified" and c.status["rate"]["rho_max"] == 0.001
@@ -864,17 +858,20 @@ def test_a_submit_before_the_clock_rate_is_verified_is_refused_and_the_operating
         assert c.ask("operator_start")["t"] == "ack"
         r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
                   targets_revision=rev if rev is not None else c.status["targets_revision"])
-        assert r["t"] == "reject" and r["reason"] == "not_ready:link:clock_rate_unverified", r
+        assert r["t"] == "ack", r
+        s = c.wait(lambda s: (s["rate"] or {}).get("holding_arm_s") is not None, 10)
+        assert s["rate"]["verdict"] == "unverified" and s["permit"]["state"] == "OFF"
         t0 = time.monotonic()
         c.wait(lambda s: s["rate"]["verdict"] == "verified", 60)
         took = time.monotonic() - t0
-        assert c.ask("operator_start")["t"] == "ack"
-        r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
-                  targets_revision=c.status["targets_revision"])
-        assert r["t"] == "ack", r
+        c.wait(lambda s: s["permit"]["state"] != "OFF", 10)
     finally:
         c.close()
         run.finish(signal.SIGTERM)
-    rates = events(run.rows(), "rate")
+    rows = run.rows()
+    rates = events(rows, "rate")
     assert [x["verdict"] for x in rates][-1] == "verified" and "out_of_range" not in [x["verdict"] for x in rates]
+    verified_ns = next(x["ns"] for x in rates if x["verdict"] == "verified")
+    armed = [p for p in events(rows, "permit") if p["event"] == "arm_requested"]
+    assert armed and armed[0]["ns"] >= verified_ns, (armed[:1], verified_ns)
     print(f"RATE_VERIFY_S {took:.1f}")

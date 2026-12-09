@@ -115,12 +115,15 @@ def lift_samples(rows) -> list:
             for r in rows if r.get("t") == "state"]
 
 
-def record_trust(rows, raw: bytes, record_path) -> str | None:
+def record_trust(rows, raw: bytes, record_path, shot: dict | None = None) -> str | None:
     """Why these record bytes may not size a height error, or None (plan 2026-12-10-rate-guard-autonomy-observe D5b).
     The pairing and the height's error come from observe's ``delay_bound_s``, which holds only when the MCU clock
     rate is within the guard's bound. So the record must be the observe run's whole record (its ``.ok`` names these
     bytes and its last row is a complete end; Codex plan r2 P1 -- a cut record could hide a later ``out_of_range``),
-    its rate must have reached ``verified`` and never ``out_of_range``, and it must end ``verified``."""
+    its rate must never have been ``out_of_range``, and the verdict standing at every STATE of the chosen shot must be
+    ``verified`` on that STATE's boot (Codex impl r1 P1: a later boot's verdict says nothing of an earlier boot's
+    shot; a reset on a new connection or boot writes an ``unverified`` row, so the latest row before a STATE is the
+    verdict it was received under)."""
     ok = Path(str(record_path) + ".ok")
     try:
         sealed = ok.read_text(encoding="ascii").strip() == hashlib.sha256(raw).hexdigest()
@@ -132,8 +135,14 @@ def record_trust(rows, raw: bytes, record_path) -> str | None:
     verdicts = [r.get("verdict") for r in rows if r.get("t") == "rate"]
     if "out_of_range" in verdicts or (end.get("rate") or {}).get("verdict") == "out_of_range":
         return "rate_out_of_range"
-    if "verified" not in verdicts or (end.get("rate") or {}).get("verdict") != "verified":
+    if "verified" not in verdicts:
         return "rate_unverified"
+    if shot is not None and shot.get("usable"):
+        rate_rows = [r for r in rows if r.get("t") == "rate"]
+        for s in shot.get("states") or ():
+            before = [r for r in rate_rows if int(r["host_ns"]) / 1e9 <= float(s["rx_s"])]
+            if not before or before[-1].get("verdict") != "verified" or int(before[-1]["boot_id"]) != int(s["boot_id"]):
+                return "rate_unverified"
     return None
 
 
@@ -193,7 +202,7 @@ def endpoint(record_path, state: str, end: str, lidar_path, vehicle_path, layer_
     evidence = layer_evidence(layer)
     rec = shot_record(scans, lift_samples(rows), state=state, end=end, counts_per_m=cpm, lidar_sha256=lidar_sha,
                       mount=list(cfg.mount), body=_body(layer), board_calibration=board, evidence=evidence)
-    trust = record_trust(rows, raw, record_path)
+    trust = record_trust(rows, raw, record_path, rec)
     if trust is not None and rec.get("usable"):
         rec.update(usable=False, reason=trust)  # approve nothing on bounds nobody checked (plan 2026-12-10 D5b)
     g = layer.get("grid") or {}

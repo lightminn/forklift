@@ -52,9 +52,9 @@ def strict():
 def test_a_true_rate_verifies_and_narrows_the_strict_drift_allowance():
     db = strict()
     lr = LinkRate(db, RATE_RHO_MAX)
-    assert lr.reason() == "clock_rate_unverified" and db.drift_max == RATE_RHO_MAX
+    assert lr.reason() is None and lr.waiting() and db.drift_max == RATE_RHO_MAX  # unverified: the ARM waits
     feed(lr, db, seconds=60)  # round trips up to ~25 ms: about b / rho of baseline
-    assert lr.guard.verdict == RATE_VERIFIED and lr.reason() is None
+    assert lr.guard.verdict == RATE_VERIFIED and lr.reason() is None and not lr.waiting()
     assert DRIFT_PREMISE <= db.drift_max < RATE_RHO_MAX
 
 
@@ -62,7 +62,7 @@ def test_a_one_percent_fast_mcu_is_out_of_range_once():
     db = strict()
     lr = LinkRate(db, RATE_RHO_MAX)
     hits = feed(lr, db, seconds=10, mcu_rate=1.01)
-    assert lr.guard.verdict == RATE_OUT and lr.reason() == "clock_rate"
+    assert lr.guard.verdict == RATE_OUT and lr.reason() == "clock_rate" and not lr.waiting()
     assert len(hits) == 1  # the edge: the loop latches once, at the STATE that showed it
     assert db.drift_max == RATE_RHO_MAX  # never narrowed on a rate that did not verify
 
@@ -85,7 +85,7 @@ def test_a_new_boot_starts_over():
     db.restart_check()  # the loop's resession on the new boot
     lr.reset()
     assert lr.guard.verdict == RATE_UNVERIFIED and db.drift_max == db.base_drift
-    assert lr.reason() == "clock_rate_unverified"
+    assert lr.reason() is None and lr.waiting()
 
 
 def test_a_non_strict_bound_keeps_its_premise_and_gives_no_reason():
@@ -93,7 +93,7 @@ def test_a_non_strict_bound_keeps_its_premise_and_gives_no_reason():
     db = DelayBound()
     lr = LinkRate(db, RATE_RHO_MAX)
     hits = feed(lr, db, seconds=10, mcu_rate=1.01)
-    assert lr.reason() is None and hits == []
+    assert lr.reason() is None and not lr.waiting() and hits == []
     assert db.drift_max == DRIFT_PREMISE
 
 
@@ -109,3 +109,17 @@ def test_the_view_crosses_the_wire():
     assert v["range"] == [0.4, None]
     assert encode({"t": "real_status", "rate": v}) is not None
     json.dumps(v, allow_nan=False)
+
+
+def test_a_reconnect_on_the_same_boot_does_not_reuse_the_old_connections_anchor():
+    """Codex impl r1 P2-2: restart_check keeps the bound's last anchor; the reset marks it used, so the new connection
+    builds its own baseline -- one fresh anchor 70 s later (past b / rho) does not verify the rate at once."""
+    db = strict()
+    lr = LinkRate(db, RATE_RHO_MAX)
+    feed(lr, db, seconds=60)
+    assert lr.guard.verdict == RATE_VERIFIED
+    db.restart_check()
+    lr.reset()
+    assert lr.guard.verdict == RATE_UNVERIFIED and db.drift_max == db.base_drift
+    feed(lr, db, seconds=0.5, t0=130 * S, seq0=20000)  # a 70 s outage, then a short new session on the same boot
+    assert lr.guard.verdict == RATE_UNVERIFIED and lr.waiting()

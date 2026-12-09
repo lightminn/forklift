@@ -247,6 +247,17 @@ def _hil_rate_rho(args) -> float:
     if args.hil_rate_rho is not None:
         return float(args.hil_rate_rho)
     return rr.RUN_RATE_RHO if getattr(args, "replay", None) is not None else HIL_RATE_RHO
+def _rate_marks(args, prep) -> dict:
+    """The run head's rate bound; a replay on any other bound than the operating one is no evidence (Codex impl r1
+    P2-4: a relaxed bound verifies sooner and narrows nothing, so C14 and every judgement must not read it)."""
+    from forklift_core.live import real_run as rr
+    from forklift_core.live.synthetic import OUTPUT_MARKS
+
+    rho = _hil_rate_rho(args)
+    relaxed = prep.replay is not None and rho != rr.RUN_RATE_RHO
+    return {"rate_rho": rho, **(dict(OUTPUT_MARKS, rate_rho_relaxed=True) if relaxed else {})}
+
+
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -1415,7 +1426,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                                     "duration_s": float(args.duration_s), "injections": injections,
                                     "transport_mode": resolved_mode(args),
                                     # 7r plan 4: what was replayed and the output marks
-                                    **({} if prep.replay is None else prep.replay.head())}))
+                                    **({} if prep.replay is None else prep.replay.head()),
+                                    **_rate_marks(args, prep)}))
     for line in rr.run_warning_lines(prep):
         print(line, file=sys.stderr, flush=True)
     # ④ the host and the transport: the first STATE of a verified HIL board

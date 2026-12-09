@@ -42,20 +42,23 @@ class LinkRate:
     def reset(self) -> None:
         """With the delay bound's ``restart_check`` (a new boot's session): nothing of the old boot's rate survives."""
         self.guard.reset()
-        self._last_anchor = None
+        # the bound keeps its last anchor across restart_check: that anchor belongs to the old connection and must not
+        # start the new baseline (Codex impl r1 P2-2 -- one fresh anchor would otherwise verify at once)
+        self._last_anchor = self.bound.last_anchor
         self._was_out = False
         if self.strict:
             self.bound.drift_max = self.bound.base_drift
 
     def reason(self) -> str | None:
-        """The link readiness reason (``Evidence.link_reason``), strict bounds only."""
-        if not self.strict:
-            return None
-        if self.guard.verdict == RATE_OUT:
+        """The link readiness reason (``Evidence.link_reason``), strict bounds only: out of range latches. An unverified
+        rate is no reason -- a submit is taken and its ARM waits (``waiting``, lead 2026-12-10)."""
+        if self.strict and self.guard.verdict == RATE_OUT:
             return "clock_rate"
-        if self.guard.verdict != RATE_VERIFIED:
-            return "clock_rate_unverified"
         return None
+
+    def waiting(self) -> bool:
+        """A strict link's rate not yet verified (and not out of range): the ARM waits for it."""
+        return self.strict and self.guard.verdict not in (RATE_VERIFIED, RATE_OUT)
 
     def view(self) -> dict:
         """For real_status and the record: JSON-safe (an unbounded end is null; the wire drops inf)."""

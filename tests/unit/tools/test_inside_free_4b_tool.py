@@ -111,7 +111,8 @@ def shots(tmp_path, monkeypatch, capsys, state="unloaded", counts=(0.090, 0.110)
         folder = tmp_path / end
         folder.mkdir(parents=True)
         # a whole observe record on a verified MCU clock rate, sealed by its .ok (plan 2026-12-10 D5b)
-        rec, _, _ = _sealed(folder, [{"t": "rate", "verdict": "verified"}, *rows,
+        rec, _, _ = _sealed(folder, [{"t": "rate", "verdict": "verified", "host_ns": 0, "boot_id": rows[0]["boot_id"]},
+                                     *rows,
                                      {"t": "end", "complete": True, "rate": {"verdict": "verified"}}])
         dest = folder / f"{state}_{end}.json"
         assert tool.main(["shot", "--record", str(rec), "--state", state, "--end", end, "--out", str(dest)]) == 0
@@ -561,3 +562,37 @@ def test_a_shot_from_an_unverified_rate_record_approves_nothing(tmp_path, monkey
     assert tool.main(["shot", "--record", str(rec), "--state", "unloaded", "--end", "low", "--out", str(dest)]) == 2
     shot = json.loads(dest.read_text())
     assert shot["usable"] is False and shot["reason"] == "rate_unverified"
+
+
+def test_a_shot_needs_the_verified_verdict_of_its_own_boot(tmp_path, monkeypatch, capsys):
+    """Codex impl r1 P1: a record whose rate verified only after a reboot (or a new connection) approves no shot taken
+    on the earlier boot -- the verdict standing at each STATE of the shot must be verified on that STATE's boot."""
+    from test_inside_free_shot import good, states
+
+    monkeypatch.setattr(tool, "shot_scans", lambda rows, cfg: [good()])
+    monkeypatch.setattr(tool, "_vehicle", lambda path: (CPM, 77))
+    st = states(9.8, 10.4)
+    boot = st[0].boot_id
+    rows = [{"t": "state", "host_ns": int(round(s.rx_s * 1e9)), "delay_bound_s": s.delay_s, "boot_id": s.boot_id,
+             "vehicle_calibration": s.vehicle_calibration, "lift_count": int(0.09 * CPM), "lift_origin_count": 0,
+             "lift_epoch": s.epoch, "lift_status": s.status, "lift_count_age_us": s.age_us,
+             "mcu_time_us": s.mcu_time_us, "state_slot": s.slot} for s in st]
+    end = {"t": "end", "complete": True, "rate": {"verdict": "verified"}}
+    cases = {"later": [*rows, {"t": "rate", "verdict": "verified", "host_ns": int(11e9), "boot_id": boot + 1}],
+             "other_boot": [{"t": "rate", "verdict": "verified", "host_ns": 0, "boot_id": boot + 1}, *rows],
+             "reset_before": [{"t": "rate", "verdict": "verified", "host_ns": 0, "boot_id": boot},
+                              {"t": "rate", "verdict": "unverified", "host_ns": int(9e9), "boot_id": boot}, *rows],
+             "good": [{"t": "rate", "verdict": "verified", "host_ns": 0, "boot_id": boot}, *rows]}
+    got = {}
+    for name, body in cases.items():
+        folder = tmp_path / name
+        folder.mkdir()
+        rec, _, _ = _sealed(folder, [*body, end])
+        dest = folder / "unloaded_low.json"
+        code = tool.main(["shot", "--record", str(rec), "--state", "unloaded", "--end", "low", "--out", str(dest)])
+        capsys.readouterr()
+        shot = json.loads(dest.read_text())
+        got[name] = (shot["usable"], shot["reason"])
+        assert code == (0 if shot["usable"] else 2)
+    assert got == {"later": (False, "rate_unverified"), "other_boot": (False, "rate_unverified"),
+                   "reset_before": (False, "rate_unverified"), "good": (True, None)}

@@ -32,11 +32,14 @@ D2. **The drift allowance follows the guard only on a strict (RAW) link.**
 
 D3. **Readiness reads the verdict through `Evidence.link_reason`.** Its comment already lists "clock rate" among the
   common MCU checks.
-  - `assemble_run`'s `link_reason` returns `clock_rate` when the verdict is out of range and `clock_rate_unverified`
-    while it is unverified, after `stale` and `build:*`.
-  - The reasons surface as `link:clock_rate` / `link:clock_rate_unverified`:
-    - submit: refused, `not_ready:link:...`, so the operator submits again later;
-    - drive: latches, as every `link:` reason does.
+  - `assemble_run`'s `link_reason` returns `clock_rate` when the verdict is out of range, after `stale` and
+    `build:*`. It surfaces as `link:clock_rate`: a submit is refused (`not_ready:link:clock_rate`), a drive latches.
+  - **An unverified rate is not a refusal (lead 2026-12-10, user policy 2026-12-05 "try to the end"; the 12-08
+    remark on making the operator press again).** The submit is taken; the mission's ARM waits while
+    `LinkRate.waiting()` (a strict link, verdict neither verified nor out of range), and goes by itself once
+    verified. `real_status["rate"]` carries `holding_arm_s` and `hold_limit_s`; the console shows "보드 시계 확인 중 ·
+    n s" at the top of the real panel. Past `RATE_HOLD_S` = 90 s (b/ρ is 10–40 s on the real link) the mission ends
+    `cancelled` / `clock_rate_unverified`. An out-of-range verdict is still a latch, never a wait.
   - A verdict only goes back to unverified on a new boot, which already latches. So in practice the drive-stage latch
     is `out_of_range` found mid-run, the D5 3.11 "authorization taken away".
   - A rig's own `link_reason` lambda is untouched.
@@ -55,10 +58,9 @@ D4. **Status and console.**
   - `real_status` gains `"rate": {"verdict", "range", "progress_s"}`. `range` is `[lo, hi]` with an unbounded `hi`
     sent as `null`: `console.wire.encode()` drops a message holding `inf` (Codex plan r1 P2-5). Tested through
     `console/live`'s WebSocket, not the monitor gateway.
-  - `console/web/js/profile.js` gets two refusal lines:
-    - `not_ready:link:clock_rate_unverified`: the MCU clock rate is still being checked; submit again shortly.
-    - `not_ready:link:clock_rate`: the MCU clock rate is out of range; restart the executor. If it repeats, the board is
-      on HSI.
+  - `console/web/js/profile.js` gets one refusal line, `not_ready:link:clock_rate` (out of range; restart the executor,
+    and if it repeats check the board clock). `realpanel.js clockRateNotice` puts the check (with the held ARM's
+    seconds) or the out-of-range stop at the top of the real panel (`#rp-clock`).
   - The run record gets one row per verdict change (`{"t": "rate", "verdict", "range"}`).
 
 D5. **Observe records and warns; it never refuses.** observe drives nothing: it sends DISARM only.
@@ -75,7 +77,9 @@ D5b. **The 4b approval reads the verdict (Codex plan r1 P1).** `tools/hwday/insi
   that do not cover the scan. So:
   - The shot is unusable when its record is not whole: the `.ok` must name these bytes and the last row must be a
     complete end (Codex plan r2 P1: a cut record could hide a later `out_of_range`). It is also unusable when the rate
-    never reached `verified`, reached `out_of_range`, or did not end `verified`. The reasons are
+    ever reached `out_of_range`, or when the verdict standing at any STATE of the chosen shot (the latest rate row
+    received before it) is not `verified` on that STATE's boot (Codex impl r1 P1: a later boot's or connection's
+    verdict says nothing of the shot). The reasons are
     `observe_record_incomplete`, `rate_out_of_range` and `rate_unverified` (`record_trust` in the tool). `approve`
     judges the shot again from the same bytes, so it refuses as `shot_not_usable`.
   - `capture --seconds` default 10 → 40 s, so an ordinary capture verifies. The real link's bound is about 10–20 ms;
@@ -90,7 +94,9 @@ D6. **Truck-day check.** Order sheet ①a (#891) covers teleop only. After this 
 - RealLoop (unit, a strict `DelayBound` on a fake STATE feed):
   - an MCU at rate 1 verifies after the baseline;
   - a 1 % fast MCU goes out of range and the drive-stage readiness latches `link:clock_rate`;
-  - unverified refuses a submit with `not_ready:link:clock_rate_unverified`;
+  - unverified takes the submit and holds its ARM until verified, then arms by itself; a verdict that never comes ends
+    the mission `clock_rate_unverified` (rig, `RATE_HOLD_S` patched);
+  - an out-of-range edge found in a receive that then raises still latches `link:clock_rate` first (impl r1 P2-3);
   - a new boot resets;
   - on a non-strict bound `drift_max` stays 100 ppm.
 - `assemble_run` evidence: `link_reason` order (stale → build → clock rate).
@@ -129,3 +135,8 @@ D6. **Truck-day check.** Order sheet ①a (#891) covers teleop only. After this 
 - Codex plan round 2: 1 P1 (4b must check the record is whole) and 2 P2 (the quick HIL ρ widened the drift allowance
   past the budget, so it is now capped at base and replay keeps 0.001; the STOP_PENDING test must inject the
   transition at that tick). All were taken.
+- Lead 2026-12-10: an unverified rate holds the submitted mission's ARM instead of refusing the submit (D3, D4).
+- Codex implementation round 1: 1 P1 and 3 P2, all taken. P1: the 4b trust binds the shot's STATEs to the verdict
+  standing on their boot. P2-2: `LinkRate.reset` marks the bound's kept anchor used, so a same-boot reconnect builds a
+  new baseline. P2-3: the failed-receive path latches the out-of-range edge before `permit.tick`. P2-4: a replay on
+  any bound other than 0.001 is marked `not_for_judgement` (`rate_rho_relaxed`) in its head.
