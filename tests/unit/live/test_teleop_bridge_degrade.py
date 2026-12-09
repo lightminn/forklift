@@ -14,7 +14,7 @@ from forklift_core.live.teleop_parts import TeleopParts, PartsConfig
 from forklift_core.mcu_link.messages import (
     ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, Arm, Drive, FaultFlag, Mode,
 )
-from test_teleop_bridge_cycle import VEH, FakeMcu, Rig
+from test_teleop_bridge_cycle import PARAMS, VEH, FakeMcu, Rig
 
 REPO = Path(__file__).resolve().parents[3]
 KFF = rt.open_loop_kff(VEH)
@@ -186,6 +186,41 @@ def test_a_real_overspeed_on_two_valid_encoders_still_stops():
     r.mcu.extra_rate = 6.0
     r.run(10, teleop=FWD)
     assert "overspeed" in stops(r)
+
+
+def test_teleop_speed_caps_raise_the_bound_in_degrade_only():
+    """User 2026-12-09: DEGRADE commands the limit with the bound raised by the error width; judging teleop keeps the
+    limit as its bound with the cap under it; a judging scan permit's lower cap keeps the bound at the limit in DEGRADE
+    too; an advisory permit (the limit back) changes nothing."""
+    v = VEH.teleop_speed_limit_mps
+    plain = rt.command_cap_mps(v, PARAMS)
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=False) == (pytest.approx(plain), v)
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=False, permit_cap_mps=0.206) == (pytest.approx(0.206), v)
+    cap, bound = rt.teleop_speed_caps(v, PARAMS, degrade=True)
+    assert cap == v and bound == pytest.approx(rt.overspeed_bound_mps(v, PARAMS)) and 0.75 < bound < 0.95
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=True, permit_cap_mps=v) == (cap, pytest.approx(bound))
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=True, permit_cap_mps=0.206) == (pytest.approx(0.206), v)
+    # the inverse: the judging cap at the raised bound is the limit again
+    assert rt.command_cap_mps(bound, PARAMS) == pytest.approx(v)
+
+
+def test_degrade_commands_the_vehicle_limit_and_stops_only_past_the_raised_bound():
+    """User 2026-12-09 (a real 0.5 m/s in manual teleop): DEGRADE commands up to the vehicle limit and its overspeed
+    bound is the limit plus the encoder error width (overspeed_bound_mps). 0.69 m/s, past the old 0.5 bound, drives
+    on; past the raised bound it stops."""
+    bound = rt.overspeed_bound_mps(VEH.teleop_speed_limit_mps, PARAMS)
+    assert bound > 0.75 and rt.command_cap_mps(bound, PARAMS) == pytest.approx(VEH.teleop_speed_limit_mps)
+    r = armed(drig(cap=VEH.teleop_speed_limit_mps, limit_mps=bound, duty_cap=1.0))
+    r.run(40, teleop=FWD)
+    assert r.recs[-1]["target_mps"] == pytest.approx(VEH.teleop_speed_limit_mps)
+    r.mcu.extra_rate = 1.5  # about 0.69 m/s at the wheels
+    r.run(20, teleop=FWD)
+    assert "overspeed" not in stops(r) and r.bridge.phase == rt.READY
+    assert r.recs[-1]["speed"]["bound"] > VEH.teleop_speed_limit_mps
+    r.mcu.extra_rate = 4.0  # past the raised bound
+    r.run(20, teleop=FWD)
+    over = [x for x in r.recs if x.get("speed") and x["speed"]["bound"] > bound]
+    assert "overspeed" in stops(r) and over
 
 
 # --- the steering ------------------------------------------------------------------------------------------------

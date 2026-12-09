@@ -123,11 +123,13 @@ def open_floor(curvatures, direction, check):
 
 class Rig:
     def __init__(self, *, safety=None, floor=open_floor, mcu_flags=StateFlag.DRIVERS_READY,
-                 rate_rho=None, watch=None, mcu=None, bridge_kw=None, arbiter_kw=None, veh=None):
+                 rate_rho=None, watch=None, mcu=None, bridge_kw=None, arbiter_kw=None, veh=None, cap=None,
+                 limit_mps=None):
         self.now = 50_000 * MS
         tokens = itertools.count(1)
         veh = VEH if veh is None else veh
-        limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(RealKinematics(veh))), CAP)
+        limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(RealKinematics(veh))),
+                                       CAP if cap is None else cap)
         self.arbiter = Arbiter(EPOCH, ArbiterConfig(tick_s=0.02, teleop_limits=limits, **(arbiter_kw or {})),
                                lambda: f"t{next(tokens)}")
         self.channels = Channels()
@@ -142,7 +144,8 @@ class Rig:
         self.port = RealPlantPort(self.host, self.kin)
         provider = (lambda now: safety) if safety is not None else (lambda now: rt.bench_safety())
         self.bridge = rt.TeleopBridge(link=self.link, host=self.host, port=self.port, kinematics=self.kin,
-                                      params=PARAMS, limit_mps=veh.teleop_speed_limit_mps, floor_permit=floor,
+                                      params=PARAMS, limit_mps=veh.teleop_speed_limit_mps if limit_mps is None else limit_mps,
+                                      floor_permit=floor,
                                       safety_provider=provider,
                                       rate_rho=TEST_RATE_RHO if rate_rho is None else rate_rho,
                                       safety_watch=watch, **(bridge_kw or {}))

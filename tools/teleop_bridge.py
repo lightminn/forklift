@@ -313,7 +313,15 @@ class Bridge:
         else:
             self.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
             self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
-        self.cap = rt.command_cap_mps(self.vehicle.teleop_speed_limit_mps, self.params)
+        permit_cap = (float(scan_permit.command_cap_mps())
+                      if scan_permit is not None and hasattr(scan_permit, "command_cap_mps") else None)
+        # the command cap and the overspeed bound the core stops on (rt.teleop_speed_caps): judging teleop keeps the
+        # bound at the vehicle limit and the cap under it; DEGRADE (user 2026-12-09) commands up to the limit and
+        # raises the bound by the encoder error width (~0.86 m/s at 0.5) -- the truck may run up to it before the
+        # stop. A judging scan permit (A', lead 2026-12-09) keeps the commands under its table's speed so its scans
+        # stay placed; an advisory-only one gives the limit back
+        self.cap, self.overspeed_mps = rt.teleop_speed_caps(self.vehicle.teleop_speed_limit_mps, self.params,
+                                                            degrade=bool(degrade), permit_cap_mps=permit_cap)
         self.kin = RealKinematics(self.vehicle)
         # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
         try:
@@ -326,12 +334,6 @@ class Bridge:
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
         self.degrade = bool(degrade)
-        if scan_permit is not None and hasattr(scan_permit, "command_cap_mps"):
-            # A' (lead 2026-12-09): a judging scan permit keeps the commands under its table's speed, so its scans
-            # stay placed; an advisory-only one (DEGRADE with the advisory) gives the vehicle's limit back
-            self.cap = min(self.cap, float(scan_permit.command_cap_mps()))
-            limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
-            self.limits = limits
         self.lidar_note = lidar_note
         self.start_notes: list[str] = []  # what the start went on past (a configuration changed while starting)
         if parts is not None and tuple(parts.config.duty_sign) != tuple(self.vehicle.wheel_duty_sign):
@@ -390,7 +392,7 @@ class Bridge:
         self.port = RealPlantPort(self.host, self.kin)
         self.safety = rt.bench_safety()  # no operator statement (2026-12-07)
         self.core = rt.TeleopBridge(link=self.link, host=self.host, port=self.port, kinematics=self.kin,
-                                    params=self.params, limit_mps=self.vehicle.teleop_speed_limit_mps,
+                                    params=self.params, limit_mps=self.overspeed_mps,
                                     floor_permit=floor_permit, safety_provider=lambda now: self.safety,
                                     cycle_s=CYCLE_S, rate_rho=rate_rho,
                                     safety_watch=SafetyWatch(load_watch_config(SAFETY_WATCH_YAML),
@@ -1981,7 +1983,7 @@ def _main(argv, stop_asked: dict) -> int:
             bridge.live_slam = live_slam
             bridge.slam_inputs = live_slam.inputs
             live_slam.start()
-        print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4),
+        print(json.dumps({"console": f"http://{args.host}:{server.port}/", "command_cap_mps": round(bridge.cap, 4), "overspeed_mps": round(bridge.overspeed_mps, 4),
                           "floor_permit": ("synthetic_permit (rehearsal, model MCU only)" if args.synthetic_permit
                                            else "scan (7b, provisional: the memo's operating conditions)"
                                            if scan_permit is not None else "no_scan (bring-up 7 adds the scan)"),
