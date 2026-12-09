@@ -1,7 +1,7 @@
 # Insertion depth check by one LiDAR scan before the lift (2026-12-10)
 
 Lead decision 2026-12-10 (option (a) of the 실차-전체-파이프라인 report, after the real-defects split runs of
-`docs/plans/2026-12-10-sim-real-defects.md`). Status: plan, Codex review 1 taken in; stage A (observe only) first.
+`docs/plans/2026-12-10-sim-real-defects.md`). Status: plan, Codex review 1 taken in; stage A (observe only) first -- first result: scan-to-scan ICP, not the map.
 
 ## 1. Why
 
@@ -60,6 +60,32 @@ runs in two stages and nothing moves the truck before stage A has numbers.
   information question.
 - Pass for stage A: in the recorded scenes, at insertion ends, an along-axis signed error whose spread is well under
   the 0.03-0.04 m to be caught, with the information measure telling the scenes where it is not.
+
+### Stage A, first result (S3 only, 2026-12-10)
+
+Run offline on S3's own records (ws1 `test_runs/sim_defects_1210/s3b_line_2_s39`: `run/slam_log.npz` scans and truth
+laser poses, `run/slam_records.json`, `bridge/maps.npz`), reference = the scan at insert start (118.41 s). The actual
+odometry loss over the spin, from the truth: **0.047 m** (not 0.0855).
+
+| Method | error vs truth, normal insertion | error at the end (after the spin) | caught of 0.047 m |
+|---|---|---|---|
+| held estimate (odometry) | +0.000 → +0.004 m | +0.047 m | -- |
+| local match against SLAM's map (0.05 m grid, off the graph) | +0.000 → +0.014 m, steps of 0.005 | +0.017 m | 0.030 m |
+| scan-to-scan ICP (`scan_match.match_scans`), insert-start scan → current, odometry as the guess | ≤ 0.0001 m | 0.0000 m | 0.047 m |
+| the same with Gaussian range noise σ 0.01 / 0.03 m added to both scans | ≤ 0.0012 / ≤ 0.0030 m | 0.0002 / 0.0019 m | ≈ 0.047 m |
+
+ICP accepted every scan (information 68-84, median residual ≤ 0.014 m with σ 0.03). The along-axis width of the map
+match at 97 % of its best score was 0.075 m in every scan -- the map, not the scan, limits it.
+
+So the check should not use the map: **match the scan at the insertion end to the scan taken at the insertion start**
+(both raw LiDAR, no SLAM graph, no forced keyframe; the same on the real truck), and compare that travel with the
+odometry's. It measures the travel since the insertion start, where the near tracker / capture already placed the
+truck; the capture's pallet-position limit above still holds.
+
+Limits of this result: one scene (line_2, a hall), one insertion, simulated scans (no multipath, no moving people,
+noise added as independent Gaussian). Stage A continues on more insertions before stage B is coded: the runs that keep
+`slam_log.npz` (riib runs record it), insertion ends in a rack aisle (`aisle_rack`), and the real truck's recorded
+scans when a hardware day gives an insertion.
 
 ### Stage B -- correct (only after stage A, and its design reviewed again)
 
