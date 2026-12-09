@@ -160,6 +160,56 @@ noise added as independent Gaussian). Still open: the real truck's recorded scan
 frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects
 the truck's travel since the capture, not the capture.
 
+## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
+
+**Why.** Learner run b117all3 (ws1 26806): a start spin counted 0.46 m on the encoders while the truck moved 0.03 m
+(t 1.4-3.0 s). slam_toolbox searches only `correlation_search_space_dimension: 0.5` (+-0.25 m) around the odometry
+prior and `distance_variance_penalty: 0.5` pulls toward it, so it took back about 0.25 m and left 0.19 m; the whole map
+then stayed shifted by about 0.18 m, the world-defined tour passed that much closer to pallet P-1, the permit held it
+and the replan found its start invalid at 13 m. The area ahead was not degenerate: the insert-start scan matched every
+later scan within 1 mm of the truth, forward information 370-390 with lateral and yaw freed.
+
+**Design.** One small core class (beside `scan_match`, no ROS) used by both loops:
+- a reference scan and its odometry pose; at each new scan, when the odometry has gone 0.3 m or 0.5 rad from the
+  reference (or the truck has stopped after moving), match the reference to the current scan, the odometry step as the
+  guess, with stage B's acceptance (a lone `degenerate` re-judged by the information along the odometry's own direction
+  of travel, lateral and yaw freed; static support and leave-one-face-out as in 3);
+- compare along that direction only: `over = odometry travel - matched travel along it`. The conveyor runs showed why
+  -- accepted matches off 0.12-0.14 m sideways (the unobserved direction) were within 0.013 m along the travel;
+- `over > 0.05 m`: the step is replaced by the matched one along the travel axis (lateral and yaw left to odometry and
+  the gyro), the difference kept as an odometry offset from then on, so the scan sent to SLAM, the executor's own pose
+  and the planner all see the corrected odometry; warning + record (`spin_guard` event: odometry, matched, over);
+- not measurable (too few points, refused, too little information): odometry as today, warning + record. Never a
+  stop: only the existing stopping protections stop (lead rule 2026-12-05);
+- the reference moves to the current scan after each check.
+The insertion check of 3 is the same class with the reference held at `P0`; one implementation, two callers.
+
+**Offline check (2026-12-10, keyframe pairs of the records, threshold 0.05 m, `degenerate` re-judged at 50).**
+
+| Run | Defects | Pairs | Refused | Flags (real / false) | Largest unflagged over-count | Along-travel match error max |
+|---|---|---|---|---|---|---|
+| learner b117all3 (26806) | play, slip, radius, spin, A2 | 60 | 0 | 5 / 0 (start spin 0.435, slips 0.06-0.33) | 0.045 | 0.010 |
+| S3b (26764) | slip, radius, spin, A2 | 74 | 17 | 8 / 0 | 0.011 | 0.006 |
+| aisle_rack s0 / s1 / s2 | none | 126 / 122 / 127 | 25 / 16 / 15 | 0 / 0 | 0.008 / 0.011 / 0.007 | 0.014 / 0.011 / 0.007 |
+| conveyor raised s0, floor conveyor s0 | none | 58 / 85 | 40 / 67 | 0 / 0 | 0.014 / 0.014 | 0.013 / 0.013 |
+| survey_1209a, first 30 % | none | 232 | 7 | 0 / 0 | 0.017 | 0.017 |
+
+Defect-free normal driving gave no flag; its largest over-count is a third of the threshold. Missed: S3b's start spin
+(0.45 m at t 1.9 s) was refused `too_few_points` -- the start scan there sees little within the match range; the guard
+cannot help where the scan has nothing to match, and says so. The 0.045 m unflagged in b117all3 is a real slip just
+under the threshold.
+
+**Real truck (lead condition 1).** The real executor attaches its encoder odometry to every scan it sends
+(`slam_real_scan.to_bridge_scan(..., odom_from_base)`), and `real_bridge_core` publishes that odometry with the scan and
+derives its correction from it. The guard therefore sits on the executor's side, before `to_bridge_scan`: the real loop
+runs it on the raw scan it already takes from `ScanFeed`, off the control tick as a deadline-bound task (3, Where), and
+the corrected odometry is what goes to the bridge. The bridge core is unchanged except for recording the guard's
+events with its replies. Its own step (6) in the steps below, with HIL replay of a recorded spin.
+
+**Alternative kept as such.** Widening `correlation_search_space_dimension` to 1.0 m is one line, but slam_toolbox's
+search grows about four times and a spin over 0.5 m is still left; it would also not correct the executor's pose
+between keyframes.
+
 ## 4. Steps
 
 1. Stage A offline: a tool reading a run's `slam_log.npz` scans, the bridge's kept maps and the truth, giving the
@@ -174,7 +224,14 @@ the truck's travel since the capture, not the capture.
    forward limit leaves no segment), the core option and runner argument default `off`, near-field contract entry; Isaac S3 again
    (seed 39, the same defects) and one defect-free `aisle_rack` run with it on. Success includes the actual fork depth,
    carriage clearance and forbidden contacts, not only a finished lift.
-5. Real truck: the order sheet row ⑩ (`2026-12-09-truck-day-order-sheet.md`) records an insertion's LiDAR with two
+5. Spin guard: tests first (synthetic spin: reference and current scan identical, odometry 0.46 m on -> corrected;
+   lateral-only error -> no flag; too few points -> odometry kept with a warning), the core class, the Isaac runner
+   option `--spin-guard off|on` (default off, near-field contract entry), Isaac: learner b117all with spin on (the
+   26806 settings) with the guard, and one defect-free survey with it on (no flag expected).
+6. Spin guard on the real truck: wire it before `to_bridge_scan` in the real loop (off the tick), the bridge records
+   its events, HIL replay of a recorded spin (the real loop's replay run) with the guard on and off; option default off
+   until the HIL replay and a teleop check on the truck (order sheet row ⑩'s recording serves as the first real scans).
+7. Real truck: the order sheet row ⑩ (`2026-12-09-truck-day-order-sheet.md`) records an insertion's LiDAR with two
    tape readings; the matched travel against the tape is stage A's real value.
 4. Default on is a separate PR under the replay-gate rule (runs29, HIL).
 
