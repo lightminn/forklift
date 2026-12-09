@@ -28,6 +28,7 @@ import numpy as np
 from forklift_core.live.inside_free_gate import (
     BINDING_KEYS,
     LiftSample,
+    count_height_m,
     height_bands,
     sample_window,
     span_margin,
@@ -138,7 +139,7 @@ def shot_record(scans, samples, *, state: str, end: str, counts_per_m: float | N
             refused[why] += 1
             first_reason = first_reason or why
             continue
-        heights = [(s.count - s.origin) / float(counts_per_m) for s in window]
+        heights = [count_height_m(s.count, s.origin, counts_per_m) for s in window]
         w0 = window[0]
         rec.update(usable=True, scan={"recv_ns": sc.recv_ns, "scan_id": sc.scan_id, "frame_sha256": sc.frame_sha256,
                                       "first_s": float(sc.scan.first_s), "last_s": float(sc.scan.last_s),

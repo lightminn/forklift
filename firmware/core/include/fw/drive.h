@@ -183,6 +183,17 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_RESET_OTHER 4u
 
 /* Every hardware value is required; there are no defaults (CONTRIBUTING 6). */
+#if defined(FW_CORE_LIFT_MULTITURN)
+/* Lift L2a-1 (docs/plans/2026-12-08-lift-l2a-multiturn-control.md 2.2-2.3), compiled only into an image whose
+   vehicle.yaml lift has turns_per_m, count_sign, duty_sign and travel_m measured, the HIL image and the host model:
+   the lift's metres = (reported - origin) x count_sign / counts_per_m on a power-on boot without a loss. */
+typedef struct {
+    float counts_per_m; /* 4096 x turns_per_m */
+    int8_t count_sign;  /* +1: the count rises as the forks rise */
+    float min_m, max_m; /* travel_m: DRIVE targets are clipped to it; the range fault is 5 mm outside */
+} lift_axis_config;
+#endif
+
 typedef struct {
     uint32_t period_us;          /* control period */
     uint32_t command_timeout_ms; /* upper bound on any command's validity, <= 65535 */
@@ -197,6 +208,9 @@ typedef struct {
     pi_config wheel_pi, steer_pi, lift_pi;
     abs_axis_config steer, lift; /* steering in rad, lift in m */
     kth_turns_config lift_turns;  /* v4: the lift's multi-turn counter (lift multi-turn plan 2.1, FW_LIFT_*) */
+#if defined(FW_CORE_LIFT_MULTITURN)
+    lift_axis_config lift_axis; /* lift L2a-1: the lift's position from the multi-turn count (FW_LIFT_*) */
+#endif
     uint32_t vehicle_calibration; /* v4: the short calibration id STATE carries (FW_VEHICLE_CALIBRATION_ID_U32) */
     float steer_rate_max;        /* rad/s */
     float lift_rate_max;         /* m/s */
@@ -321,7 +335,11 @@ typedef struct drive {
     bool estop_now;
     wheel_enc wheel[2];
     abs_axis steer, lift;
-    lift_turns lturns; /* v4: observation only in L1; control stays on abs_axis (plan 2.5) */
+    lift_turns lturns; /* v4: observation only in L1; control on abs_axis (plan 2.5) -- or, with
+                          FW_CORE_LIFT_MULTITURN, the lift's position, validity and range (L2a-1) */
+#if defined(FW_CORE_LIFT_MULTITURN)
+    float lift_mt_m; /* the last valid multi-turn position, held in lift.position while invalid */
+#endif
     bool adc_fresh_now; /* this tick's ADC sample was fresh (STATE lift_status current_fresh) */
     uint16_t battery_adc; /* battery plan 2: the last board average, reported only -- no decision reads it */
     uint16_t adc_bad_streak;

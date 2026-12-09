@@ -14,7 +14,7 @@ from forklift_core.live import real_preconditions as rp
 REPO = Path(__file__).resolve().parents[3]
 REAL = REPO / "config" / "real"
 SERIAL = "0123456789ABCDEF01234567"
-PRODUCT = "forklift-mcu normal open v1.2-3-gabcdef012345 waiver=0123abcd"
+PRODUCT = "forklift-mcu normal open v1.2-3-gabcdef012345 waiver=0123abcd lift=mt"  # the site's lift is multi-turn
 BOARD = {"usb_product": PRODUCT, "usb_serial": SERIAL, "state_seen": True, "drive_refusal": None, "boot_id": 7}
 
 
@@ -82,6 +82,9 @@ class Site:
                     vehicle_path=cfg / "vehicle.yaml", watch_path=cfg / "safety_watch.yaml", repo=self.root)
 
     def facts(self, board=BOARD):
+        if "vehicle_calibration" not in board:  # the board runs this site's calibration (lift L2a-1, C1)
+            f = rp.gather(board=board, **self.paths())
+            board = {**board, "vehicle_calibration": rp._short_calibration(f.vehicle_calibration_id)}
         return rp.gather(board=board, **self.paths())
 
     def write_record(self, rec):
@@ -105,7 +108,8 @@ class Site:
             "start_taped": {"start_rear": list(f.s10a.start_rear)},
             "lift": {"board_serial": SERIAL, "lift_target_m": f.settings["lift_target_m"],
                      "lift_rate_mps": f.settings["lift_rate_mps"], "test_pallet": f.s10a.pallet_id,
-                     "lift_mechanism": "lead screw, docs/evidence.md", "pallet_mass_kg": 4.5},
+                     "lift_mechanism": "lead screw, docs/evidence.md", "pallet_mass_kg": 4.5,
+                     "vehicle_calibration_id": f.vehicle_calibration_id},
             "firmware_build": {"product": PRODUCT, "firmware_vehicle_calibration_id": f.vehicle_calibration_id,
                                "readback_sha256": "0" * 64, "board_lift_rate_max_mps": 0.10},
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},
@@ -953,7 +957,7 @@ def test_the_judgement_reads_the_vehicle_and_its_chassis_files_once_each(site, m
 
     monkeypatch.setattr(P, "read_bytes", read_bytes)
     monkeypatch.setattr(P, "read_text", read_text)
-    site.facts()
+    site.facts({**BOARD, "vehicle_calibration": 0})  # one judgement (the site's default board reads the facts first)
     assert counts == {"vehicle.yaml": 1, "parameters.yaml": 1, "forklift.urdf": 1}, counts
 
 
@@ -1146,3 +1150,77 @@ def test_the_files_own_shape_key_is_ignored(site):
     site.write_record(rec)
     f = site.facts()
     assert rp.operating_preconditions(f) == [] and rp.operating_warnings(f) == []
+
+
+
+def _unmeasure_lift_item(site, key):
+    path = site.root / "config/real/vehicle.yaml"
+    d = yaml.safe_load(path.read_text())
+    d["lift"][key]["provenance"]["measured"] = False
+    path.write_text(yaml.safe_dump(d, sort_keys=False))
+
+
+def test_a_multiturn_lift_binds_c11_to_the_vehicle_calibration(site):
+    # lift L2a-1 (plan 2.8): the multi-turn lift's position comes from the measured ratio, so C11's lift
+    # measurement holds for the calibration it was taken with (the site's vehicle.yaml is measured: multi-turn)
+    f = site.facts()
+    assert f.lift_multiturn is True and f.vehicle_calibration_id
+    assert "precondition:C11:lift:binds_missing:vehicle_calibration_id" in site.change_record(
+        lambda r: r["items"]["lift"]["binds"].pop("vehicle_calibration_id"))
+    assert "precondition:C11:lift:vehicle_calibration_id" in site.change_record(
+        lambda r: r["items"]["lift"]["binds"].update(vehicle_calibration_id="0" * 12))
+
+
+@pytest.mark.parametrize("key", ["turns_per_m", "count_sign", "duty_sign", "travel_m"])
+def test_a_single_turn_lift_needs_no_calibration_bind(site, key):
+    # any of the four unmeasured: the board keeps bc0f97f8's single-turn lift, and C11 reads as before L2a
+    _unmeasure_lift_item(site, key)
+    assert site.facts().lift_multiturn is False
+    site.change_record(lambda r: r["items"]["lift"]["binds"].pop("vehicle_calibration_id"))
+    single = PRODUCT.replace(" lift=mt", "")  # a single-turn image (no lift=mt build tag)
+    site.change_record(lambda r: [i["binds"].update(product=single) for i in r["items"].values()
+                                  if i["binds"].get("product") == PRODUCT])
+    assert rp.operating_preconditions(site.facts({**BOARD, "usb_product": single})) == []
+
+
+def test_an_unreadable_vehicle_asks_for_the_calibration_bind(site, monkeypatch):
+    from forklift_core.plant import real_vehicle
+
+    site.change_record(lambda r: r["items"]["lift"]["binds"].pop("vehicle_calibration_id"))
+
+    def broken(*_a, **_k):
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(real_vehicle, "real_vehicle_from_mapping", broken)
+    f = site.facts()
+    assert f.lift_multiturn is None and f.vehicle_calibration_id is None
+    assert "precondition:C11:lift:binds_missing:vehicle_calibration_id" in judged(f)
+
+
+def test_a_multiturn_lift_needs_the_board_on_its_calibration(site):
+    # Codex L2a impl r1 P1-3: the board converts the lift's counts itself, so it must run this config's calibration
+    f = site.facts()
+    assert f.lift_multiturn is True and "precondition:C1:board:vehicle_calibration" not in judged(f)
+    want = rp._short_calibration(f.vehicle_calibration_id)
+    for other in (want ^ 1, None):
+        out = rp.operating_preconditions(site.facts({**BOARD, "vehicle_calibration": other}))
+        assert "precondition:C1:board:vehicle_calibration" in out
+    # a single-turn lift (today) does not compare it
+    _unmeasure_lift_item(site, "count_sign")
+    out = judged(site.facts({**BOARD, "vehicle_calibration": 0}))
+    assert "precondition:C1:board:vehicle_calibration" not in out
+
+
+def test_c1_matches_the_boards_lift_mode_both_ways(site):
+    # Codex L2a impl r2 P1 / r3 P1: a single-turn image built from the measured yaml reports the same calibration id,
+    # and a multi-turn board's origin may not be there yet -- the product string's build tag says the mode
+    single = PRODUCT.replace(" lift=mt", "")
+    f = site.facts()
+    assert f.lift_multiturn is True and "precondition:C1:board:lift_single_turn_board" not in judged(f)
+    out = rp.operating_preconditions(site.facts({**BOARD, "usb_product": single}))
+    assert "precondition:C1:board:lift_single_turn_board" in out
+    _unmeasure_lift_item(site, "count_sign")
+    out = judged(site.facts({**BOARD, "usb_product": single}))
+    assert "precondition:C1:board:lift_multiturn_board" not in out
+    out = judged(site.facts())
+    assert "precondition:C1:board:lift_multiturn_board" in out

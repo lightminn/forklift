@@ -9,7 +9,13 @@ int main(void)
 {
     /* Power-on sets POR, BOR and the pin flag together. */
     CHECK_EQ_U(reset_cause_from_rsr(RSR_PORRSTF | RSR_BORRSTF | RSR_PINRSTF), DRIVE_RESET_POWER);
+#if defined(FW_LIFT_MT_GATE) && FW_LIFT_MT_GATE
+    /* lift L2a-1: a brownout alone is no power-on for the multi-turn lift's origin */
+    CHECK_EQ_U(reset_cause_from_rsr(RSR_BORRSTF | RSR_PINRSTF), DRIVE_RESET_OTHER);
+    CHECK_EQ_U(reset_cause_from_rsr(RSR_BORRSTF), DRIVE_RESET_OTHER);
+#else
     CHECK_EQ_U(reset_cause_from_rsr(RSR_BORRSTF | RSR_PINRSTF), DRIVE_RESET_POWER);
+#endif
     /* The pin flag accompanies the IWDG and software resets: they win. */
     CHECK_EQ_U(reset_cause_from_rsr(RSR_IWDG1RSTF | RSR_PINRSTF), DRIVE_RESET_IWDG);
     CHECK_EQ_U(reset_cause_from_rsr(RSR_SFTRSTF | RSR_PINRSTF), DRIVE_RESET_SOFTWARE);

@@ -25,6 +25,9 @@ HOME_CAP_MAX_E4 = 800  # home_cap_max 0.08 (plan 3.3)
 HOME_ILIM_MAX_MA = 1500  # home_ilim_max_ma (plan 3.3)
 # the items FW_LIFT_MEASURED needs measured (plan 2.7)
 MEASURED_ITEMS = ("turns_per_m", "count_sign", "duty_sign", "travel_m", "max_motor_rps", "home_current_separation")
+# the items the multi-turn lift position and PI need measured (lift L2a-1, lead decision 2026-12-08): the firmware
+# compiles it in only then (FW_LIFT_MULTITURN), every other image keeps the single-turn lift byte for byte
+MULTITURN_ITEMS = ("turns_per_m", "count_sign", "duty_sign", "travel_m")
 EXCEPTION_DECISION = "skip_floor_phase_check"
 _EXCEPTION_KEYS = {"decision", "lift_fingerprint", "residual_risk_accepted", "approved_by"}
 
@@ -134,6 +137,14 @@ class LiftConfig:
     def counts_per_m(self) -> float:
         return KTH_COUNTS * self.value("turns_per_m")
 
+    def height_counts_per_m(self) -> float | None:
+        """Lift L2a-1 (plan 2.8): STATE counts per metre of fork rise, signed by ``count_sign`` -- what the 4b and
+        inside-FREE gates divide a modular count difference by (``inside_free_gate.count_height_m``); None while
+        ``turns_per_m`` is unmeasured (the gates then refuse, as before)."""
+        if not self.measured("turns_per_m"):
+            return None
+        return float(self.counts_per_m) * (1.0 if int(self.value("count_sign")) >= 0 else -1.0)
+
     @property
     def fingerprint(self) -> str:
         """lift_fingerprint (plan 2.7): the normalised section without operating_exception, full SHA-256."""
@@ -194,6 +205,13 @@ def lift_from_mapping(data) -> LiftConfig:
     sec["operating_exception"] = ex
     cfg = LiftConfig(sec)
     _check_bounds(cfg)
+    if lift_multiturn(cfg):
+        lo, hi = cfg.value("travel_m")
+        if not (lo <= 0.0 < hi):
+            # the multi-turn lift's 0 m is the forks at power-on, the floor: a range not holding it faults the first
+            # trusted count on the board (drive_config_valid refuses it too; Codex L2a impl r4 P2-1)
+            raise ValueError("lift.travel_m must hold 0 m (min <= 0 < max) on a multi-turn lift: 0 m is the forks "
+                             "at power-on")
     return cfg
 
 
@@ -311,3 +329,10 @@ def lift_build_flags(cfg: LiftConfig, repo_root: Path) -> LiftBuildFlags:
     checked = phase_ok(cfg)
     excepted = phase_exception(cfg, repo_root)
     return LiftBuildFlags(measured, measured and (checked or excepted), checked)
+
+
+def lift_multiturn(cfg: LiftConfig) -> bool:
+    """Lift L2a-1: FW_LIFT_MULTITURN -- turns_per_m, count_sign, duty_sign and travel_m all measured. The board build
+    compiles the multi-turn lift in only then; the host reads the same rule (C11's calibration binding, the teleop's
+    DEGRADE lowering)."""
+    return all(cfg.measured(k) for k in MULTITURN_ITEMS)

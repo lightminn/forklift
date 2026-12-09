@@ -11,6 +11,13 @@ uint8_t reset_cause_from_rsr(uint32_t rsr)
         return DRIVE_RESET_SOFTWARE;
     }
     if (rsr & (RSR_PORRSTF | RSR_BORRSTF)) {
+#if defined(FW_LIFT_MT_GATE) && FW_LIFT_MT_GATE
+        /* lift L2a-1: the multi-turn lift takes its origin on a power-on reset only. A brownout alone (BOR without
+           POR, RM0433 RCC_RSR) restarts the MCU at whatever height the forks stand (Codex L2a impl r1 P1-1). */
+        if (!(rsr & RSR_PORRSTF)) {
+            return DRIVE_RESET_OTHER;
+        }
+#endif
         return DRIVE_RESET_POWER;
     }
     if (rsr & RSR_PINRSTF) {

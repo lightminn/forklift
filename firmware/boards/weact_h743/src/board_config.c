@@ -24,6 +24,18 @@
 
 #define PI_F 3.14159265358979323846f
 
+/* Lift L2a-1: the board build's configure-time gate and the generated header read the same rule (FW_LIFT_MULTITURN:
+   turns_per_m, count_sign, duty_sign and travel_m all measured); the bench image never takes the multi-turn lift. */
+#if defined(FW_LIFT_MT_GATE)
+#if defined(FW_BENCH_IMAGE)
+#if FW_LIFT_MT_GATE
+#error "the bench image never compiles the multi-turn lift in"
+#endif
+#elif FW_LIFT_MT_GATE != FW_LIFT_MULTITURN
+#error "the configure-time lift gate and the vehicle header disagree on FW_LIFT_MULTITURN: reconfigure"
+#endif
+#endif
+
 static drive_config make(void)
 {
     drive_config c;
@@ -107,6 +119,21 @@ static drive_config make(void)
                                       .zero_near = FW_LIFT_ZERO_NEAR, .late_us = 3000u,
                                       .bundle_max_us = FW_LIFT_BUNDLE_MAX_US};
     c.vehicle_calibration = FW_VEHICLE_CALIBRATION_ID_U32; /* mcu-link v4 STATE */
+#if defined(FW_CORE_LIFT_MULTITURN)
+    /* Lift L2a-1 (plan 2.2-2.3): the measured lift -- metres from the multi-turn count, the duty cap of vehicle.yaml
+       (at most 0.2), and on an operating (DRIVE) build the measured output sign; a commission build keeps H's raw
+       duty sign, as its tools and records read it (Codex L2a impl r1 P2-4) */
+    c.lift_axis = (lift_axis_config){.counts_per_m = FW_LIFT_COUNTS_PER_M,
+                                     .count_sign = FW_LIFT_COUNT_SIGN,
+                                     .min_m = FW_LIFT_MIN_M,
+                                     .max_m = FW_LIFT_MAX_M};
+    if (!BOARD_COMMISSION) {
+        c.duty_sign[DRIVE_CH_H] = FW_LIFT_DUTY_SIGN;
+    }
+    if ((float)FW_LIFT_MAX_DUTY / 10000.0f < c.lift_pi.out_max) {
+        c.lift_pi.out_max = (float)FW_LIFT_MAX_DUTY / 10000.0f;
+    }
+#endif
     /* Build identity (board design 2.2). Outputs locked: IPROPI reaches the ADC pins without
        protection on schematic V1.0 (plan 5 precondition); opening them is the user's decision. */
     c.commission_build = BOARD_COMMISSION;
