@@ -121,3 +121,30 @@ def test_the_least_used_eligible_kind_is_drawn_so_a_long_drive_alternates_the_mo
     assert len(kinds) >= 6
     for a, b in zip(kinds[0::2], kinds[1::2]):
         assert {a, b} == {"sustained", "one_wheel"}
+
+
+def test_a_wheel_spin_starts_at_a_start_or_while_moving_and_holds_its_length_and_spacing():
+    """Plan 3.3: the wheels turn, the truck does not go -- events of SPIN_S, one per SPIN_SPACING_S at most."""
+    from forklift_core.plant.sim_defects import SPIN_S, SPIN_SPACING_S, WheelSpin
+
+    spin = WheelSpin(seed=4)
+    dt, t, active = 1 / 120, 0.0, []
+    for i in range(int(200 / dt)):
+        t += dt
+        active.append(spin.step(t, speed_mps=0.3, command_mps=0.3))
+    assert len(spin.events) >= 4
+    for a, b in zip(spin.events, spin.events[1:]):
+        assert b["t0_s"] - a["t1_s"] >= SPIN_SPACING_S - 1e-9
+    assert all(math.isclose(e["t1_s"] - e["t0_s"], SPIN_S) for e in spin.events)
+    assert sum(active) * dt == pytest.approx(len(spin.events) * SPIN_S, abs=2 * dt * len(spin.events))
+    standing = WheelSpin(seed=4)
+    assert not standing.step(1.0, speed_mps=0.0, command_mps=0.0)  # standing, nothing asked: nothing to spin
+    assert standing.step(1.0 + SPIN_SPACING_S, speed_mps=0.0, command_mps=0.2)  # a start
+    assert standing.record()["events"][0]["kind"] == "start"
+
+
+def test_during_a_spin_the_encoders_count_the_commanded_rotation():
+    wheels = CountedWheels(slip_seed=None, radius_error=0.01)
+    wheels.counted(0.0, np.zeros(2), speed_mps=0.0, command_mps=0.0)
+    out = wheels.counted(0.1, np.zeros(2), speed_mps=0.0, command_mps=0.3, spin_rates=np.array([2.4, 2.4]))
+    assert np.allclose(out, 2.4 * 0.1 * 1.01)  # the truck stood, the wheels turned as commanded

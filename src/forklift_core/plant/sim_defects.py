@@ -3,6 +3,8 @@
 - ``SteeringPlay``: the plant-side steering play. The command is the motor side (the MCU closes its loop on the KTH);
   each steering joint's target, the wheel side, follows it only once the play is taken up. The sensors read the motor
   side: the joint angle plus ``offset()``.
+- ``WheelSpin``: the wheels turn while the truck does not go (plan 3.3): during an event the runner zeroes the plant's
+  wheel targets and the encoders count the commanded rotation.
 - ``CountedWheels``: what the rear wheel encoders count from the true rotation -- PR-1's slip event kinds, lengths and
   ratios (``odom_faults``) started causally as the drive allows them, and a wheel radius error. The plant and the
   truth are untouched.
@@ -84,7 +86,8 @@ class CountedWheels:
             kinds.append("lock")
         return kinds
 
-    def counted(self, t_s: float, true_angles_rad, *, speed_mps: float, command_mps: float) -> np.ndarray:
+    def counted(self, t_s: float, true_angles_rad, *, speed_mps: float, command_mps: float,
+                spin_rates=None) -> np.ndarray:
         """The counted rear wheel angles (left, right) after the true ones ``true_angles_rad`` at ``t_s``: each
         interval's true increment times the active event's ratio (plus its extra rotation) times (1 + radius
         error). ``speed_mps`` is the true rear speed and ``command_mps`` the applied command, for the conditions."""
@@ -93,6 +96,8 @@ class CountedWheels:
             self._t, self._true, self._counted = t, a.copy(), a.copy()
             return self._counted.copy()
         inc, dt = a - self._true, t - self._t
+        if spin_rates is not None:
+            inc = np.asarray(spin_rates, dtype=float) * dt  # a wheel spin: the commanded rotation, not the true one
         e = self._active
         if e is not None and t <= e.t1_s + 1e-12:
             for w in e.wheels:
@@ -119,4 +124,38 @@ class CountedWheels:
                 "events": [asdict(e) for e in self.events]}
 
 
-__all__ = ["BRAKING_MPS", "CountedWheels", "SLIP_PLAN", "SteeringPlay"]
+SPIN_S = 1.5  # a wheel spin's length (an estimate: a wet patch or a lifted drive wheel, not a measured value)
+SPIN_SPACING_S = 40.0
+
+
+class WheelSpin:
+    """When the wheels spin with the truck standing still (plan 3.3): an event of ``SPIN_S`` starts at a start from
+    standing (``start``) or while moving (``moving``), at most one per ``SPIN_SPACING_S``, the kind drawn from
+    ``seed`` when both hold. ``step`` says whether one is on now."""
+
+    def __init__(self, seed: int) -> None:
+        self.seed = int(seed)
+        self._rng = np.random.default_rng([self.seed, 31])
+        self.events: list[dict] = []
+        self._until = -math.inf
+        self._last_end = -math.inf
+
+    def step(self, t_s: float, *, speed_mps: float, command_mps: float) -> bool:
+        t, v, c = float(t_s), abs(float(speed_mps)), float(command_mps)
+        if t < self._until:
+            return True
+        if t < self._last_end + SPIN_SPACING_S:
+            return False
+        kinds = (["start"] if v < STILL_MPS and c != 0.0 else []) + (["moving"] if v > MOVING_MPS else [])
+        if not kinds:
+            return False
+        kind = kinds[int(self._rng.integers(len(kinds)))]
+        self._until = self._last_end = t + SPIN_S
+        self.events.append({"kind": kind, "t0_s": t, "t1_s": t + SPIN_S})
+        return True
+
+    def record(self) -> dict:
+        return {"seed": self.seed, "length_s": SPIN_S, "spacing_s": SPIN_SPACING_S, "events": list(self.events)}
+
+
+__all__ = ["BRAKING_MPS", "CountedWheels", "SLIP_PLAN", "SPIN_S", "SPIN_SPACING_S", "SteeringPlay", "WheelSpin"]

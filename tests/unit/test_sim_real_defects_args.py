@@ -27,6 +27,7 @@ def _args(*extra):
 def test_every_defect_is_off_by_default():
     a = _args()
     assert a.steer_backlash_rad is None and a.wheel_slip_seed is None and a.wheel_radius_error is None
+    assert a.wheel_spin_seed is None
 
 
 def test_the_defects_parse_with_a_team_spec_encoder():
@@ -39,6 +40,7 @@ def test_the_defects_parse_with_a_team_spec_encoder():
 @pytest.mark.parametrize("extra, message", [
     (("--wheel-slip-seed", "1"), "--wheel-slip-seed changes what the encoders count"),
     (("--wheel-radius-error", "0.01"), "--wheel-radius-error changes what the encoders count"),
+    (("--wheel-spin-seed", "3"), "--wheel-spin-seed changes what the encoders count"),
     (("--encoder-model", "team_spec_quantized", "--wheel-radius-error", "0.2"), "within +-0.1"),
     (("--steer-backlash-rad", "-0.1"), "--steer-backlash-rad must be in [0, 0.5]"),
     (("--steer-backlash-rad", "nan"), "--steer-backlash-rad must be in [0, 0.5]"),

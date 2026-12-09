@@ -1502,6 +1502,14 @@ def arguments() -> argparse.Namespace:
         help="The rear wheel encoders count this fraction more rotation than the truck rolls (0.01: the odometry "
         "reads 1 %% too far -- a rolling radius 1 %% under the model's). Needs a team-spec --encoder-model.",
     )
+    parser.add_argument(
+        "--wheel-spin-seed",
+        type=int,
+        default=None,
+        help="Wheel spin with no travel (plan 2026-12-10-sim-real-defects 3.3): events of 1.5 s, at most one per 40 s, "
+        "at a start or while moving, drawn from this seed; during one every wheel target is zero (the truck does not "
+        "go) and the encoders count the commanded rear rotation. Needs a team-spec --encoder-model.",
+    )
     parser.add_argument("--slam-reply-timeout", type=float, default=90.0)
     parser.add_argument(
         "--perception-mount",
@@ -2059,7 +2067,8 @@ def arguments() -> argparse.Namespace:
     if args.steer_backlash_rad is not None and not (math.isfinite(args.steer_backlash_rad)
                                                      and 0.0 <= args.steer_backlash_rad <= 0.5):
         parser.error("--steer-backlash-rad must be in [0, 0.5] rad")
-    for name_, value_ in (("--wheel-slip-seed", args.wheel_slip_seed), ("--wheel-radius-error", args.wheel_radius_error)):
+    for name_, value_ in (("--wheel-slip-seed", args.wheel_slip_seed), ("--wheel-radius-error", args.wheel_radius_error),
+                          ("--wheel-spin-seed", args.wheel_spin_seed)):
         if value_ is not None and args.encoder_model == "reported":
             parser.error(f"{name_} changes what the encoders count; it needs a team-spec --encoder-model")
     if args.wheel_radius_error is not None and not (math.isfinite(args.wheel_radius_error)
@@ -6750,13 +6759,17 @@ def drive(S, isaac) -> None:
     # real-vehicle port is fixed in step 4a'. Made after the phase line, where drive()'s own body begins.
     # docs/plans/2026-12-10-sim-real-defects.md: the plant-side steering play and the counted wheel defects (getattr:
     # a replayed setup's args predate them); both None unless asked for
-    from forklift_core.plant.sim_defects import CountedWheels, SteeringPlay
+    from forklift_core.plant.sim_defects import CountedWheels, SteeringPlay, WheelSpin
 
     steer_play = (SteeringPlay(args.steer_backlash_rad) if getattr(args, "steer_backlash_rad", None) is not None
                   else None)
     counted_wheels = None
-    if getattr(args, "wheel_slip_seed", None) is not None or getattr(args, "wheel_radius_error", None) is not None:
-        counted_wheels = CountedWheels(args.wheel_slip_seed, args.wheel_radius_error or 0.0)
+    wheel_spin = WheelSpin(args.wheel_spin_seed) if getattr(args, "wheel_spin_seed", None) is not None else None
+    spin_box = {"on": False, "rear_cmd": None}  # the spin now, the rear rates last commanded (what a spin counts)
+    if (getattr(args, "wheel_slip_seed", None) is not None or getattr(args, "wheel_radius_error", None) is not None
+            or wheel_spin is not None):
+        counted_wheels = CountedWheels(getattr(args, "wheel_slip_seed", None),
+                                       getattr(args, "wheel_radius_error", None) or 0.0)
     plant = IsaacPlant(robot, isaac.action, wheels, steers, lift_index, play=steer_play)
     # docs/plans/2026-11-01-standstill-wheel-hold.md S1/S0: made here, after the binding prologue, from the arguments (not setup values), so a
     # setup recorded before them and an off run bind nothing new; off keeps the dwell lock path below as is
@@ -8799,10 +8812,14 @@ def drive(S, isaac) -> None:
                 if counted_wheels is not None:
                     # plan 2026-12-10-sim-real-defects: what the wheels count (slip events, radius error), the true
                     # rear speed and the applied command deciding when an event may start
+                    speed_now_mps_ = float(np.mean(rates_true[2:4])) * float(args.drive_geometry.wheel_radius_m)
+                    command_now_mps_ = float((state.get("applied_command") or (0.0, []))[0])
+                    spin_box["on"] = wheel_spin is not None and wheel_spin.step(
+                        stamp_now, speed_mps=speed_now_mps_, command_mps=command_now_mps_)
+                    spin_rates_ = spin_box["rear_cmd"] if spin_box["on"] and spin_box["rear_cmd"] is not None else None
                     rear_counted_ = list(counted_wheels.counted(
-                        stamp_now, wheel_angles[2:4],
-                        speed_mps=float(np.mean(rates_true[2:4])) * float(args.drive_geometry.wheel_radius_m),
-                        command_mps=float((state.get("applied_command") or (0.0, []))[0])))
+                        stamp_now, wheel_angles[2:4], speed_mps=speed_now_mps_, command_mps=command_now_mps_,
+                        spin_rates=spin_rates_))
                 increments_, steering_measured_, counts_ = encoder_model.read(
                     rear_counted_, steer_true + plant.steering_offset())  # the KTH reads the motor side of a play
                 slam_log["wheel_counts"].append(counts_)
@@ -11899,7 +11916,13 @@ def drive(S, isaac) -> None:
                         "effort": None if efforts_ is None else [float(v) for v in np.asarray(efforts_())[wheels]],
                         "base": [float(base[0]), float(base[1]), float(yaw)],
                         "pallet": [float(ppos[0]), float(ppos[1]), float(pallet_yaw)]}) + "\n")
-                plant.drive_wheels(np.asarray(drive.wheel_rates_rad_s), wheel_lock["q"])
+                if wheel_spin is not None:
+                    spin_box["rear_cmd"] = np.asarray(drive.wheel_rates_rad_s, dtype=float)[2:4].copy()
+                if spin_box["on"]:
+                    # plan 2026-12-10-sim-real-defects 3.3: the wheels spin, the truck does not go
+                    plant.drive_wheels(np.zeros(len(wheels)), wheel_lock["q"])
+                else:
+                    plant.drive_wheels(np.asarray(drive.wheel_rates_rad_s), wheel_lock["q"])
                 if raised_plan_ is not None:  # lift-height plan 2.3: the stand window's "wheel output sent zero"
                     raised_io_["wheels_zero"] = bool(np.all(np.asarray(drive.wheel_rates_rad_s, dtype=float) == 0.0))
                 if slam is not None:
@@ -12400,12 +12423,13 @@ def drive(S, isaac) -> None:
                     )
                     + "\n"
                 )
-            if steer_play is not None or counted_wheels is not None:
+            if steer_play is not None or counted_wheels is not None or wheel_spin is not None:
                 # plan 2026-12-10-sim-real-defects: what was injected (meta.json plant_defects), the slip events included
                 state["plant_defects"] = {
                     "plan": "docs/plans/2026-12-10-sim-real-defects.md", "estimates": True,
                     "steering_play": None if steer_play is None else steer_play.record(),
-                    "counted_wheels": None if counted_wheels is None else counted_wheels.record()}
+                    "counted_wheels": None if counted_wheels is None else counted_wheels.record(),
+                    "wheel_spin": None if wheel_spin is None else wheel_spin.record()}
             if slam_log is not None and "slam_log.joint" in spooled_:
                 write_slam_record(args, state, replace(scenario, destination=truth_destination), factory, slam_log,
                                   lidar_config, spool={"joint": "slam_log.joint", "scan": "slam_log.scan",

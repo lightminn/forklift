@@ -68,6 +68,93 @@ lead before any fix.
 Fix what breaks (follower, replanning, SLAM settings) so the defect run succeeds. Those change operating behaviour:
 runs29 and the HIL rules apply, and the defect survey is rerun on the final tree.
 
+### 3.0 What broke (26686, 2026-12-10)
+
+All four defects on, the baseline's tour (SEED 98, tour_s98): replan_failed `leg0:invalid_start` at 47 m after 8
+tracker failures (7 cross_track, 1 endpoint_heading; baseline 378 m, 2). The SLAM held (nodes against the truth at most
+5.2 cm and 0.37 deg, the baseline 6.7 cm and 0.36 deg), the pacing too (real-time factor 0.383 against 0.379, tick gap
+p99 37 against 39 ms, while another user's Isaac training shared GPU 0). Cusps were released 0.35-0.45 m and 0.17-0.43
+rad off (baseline 0.14 m, 0.01 rad): the follower cannot hold the path.
+
+A CPU check (simulate_tour's bicycle, the wheel side clipped to within B/2 of the motor side, the turn from the wheel
+side, the steering reported from the motor side) reproduces it: B 0 arrives (330 m), 0.08 fails at 24.5 m, 0.117 and
+0.15 at the first cusp (4.2 m). Half the play (0.0585 rad) is 22 % of the 0.262 rad steering range; through the 0.66 m
+wheelbase it is a curvature error up to 0.09 1/m against the 0.36 limit. Two Isaac split runs (play alone; slip,
+radius and A2 alone) confirm which defect breaks it before the fix is judged.
+
+### 3.1 Fix: a steering play inverse with the play learned from the measured turn (core option `steer_play_learn`)
+
+Off by default. The target is the real truck; this PR builds the learner and its simulation wiring, the next PR its
+real input (3.1b) -- not after the gyro odometry (실차-지도 PR-2b, on hold). Not a fixed backlash inverse (the play is provisional and drifts with wear, lead 2026-12-10), and not an
+integrated curvature trim (Codex fix round 2 P1: one integrated value cannot follow which side the play is taken up
+on; a trim kept through a steering reversal doubled the wheel error, +0.18 against +0.09 1/m untrimmed, and the CPU
+tour failed at its first cusp with it).
+
+- Model (`forklift_core/control/steering_play.py`, pure): a learned play per side, `half_up` (the motor pushing the
+  wheel up, the wheel trailing below it) and `half_down`, both 0 to start and capped at the configured provisional
+  half-play (`real_vehicle.STEERING_BACKLASH_RAD / 2` = 0.0585 rad; a bound only: a larger true play is
+  under-compensated, the safe side). Per side because the real steering table is an unmeasured ideal-bicycle one: a
+  zero offset shows as unequal sides and is absorbed (Codex fix round 3 P2). The modelled wheel side is `w = clip(w,
+  m - half_up, m + half_down)` from the measured motor side `m` (the mean of the two joints; one offset for both).
+- Command: for the steering target `d` (the Ackermann target, mean of the two) the side becomes up when `d > w`,
+  down when `d < w` (unchanged inside 1e-4 rad), and the motor target is `d + half_up` or `d - half_down` per joint;
+  the slew and the creep act on that target. A target cut at the steering limit is marked and not learned from.
+- Learning input, source-agnostic: per step the signed travel `ds` (the rear encoders') and the heading change `dyaw`
+  over the same interval from a source that sees the wheels, never the measured steering. Simulation: the odometry
+  pose with `--odometry-heading gyro` (its heading the gyro's once the bias is found), refused without it.
+- Learning: over the last 0.1 m of travel in one direction with every sample pushed from the same side and inside the
+  limit (the window cleared otherwise), the wheel side read as `atan(wheelbase * sum dyaw / sum ds)`, the gap `max(0,
+  (m_avg - wheel) * side)` (0 when the motor is not ahead: what brings a value learned too high back down), `half +=
+  10 /m * (gap - half) * |ds|`. Only near straight (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
+  curvature, a small angle near straight (Codex fix round 3 P1: no play, 1.3 x travel on a 0.28 1/m curve taught
+  0.030 rad; gated, nothing, and about 0.014 rad at most near straight). Nothing learns in the first 0.2 m after a
+  standstill or a direction change (a start spin counts up to 0.15 m it does not drive), the window cleared there.
+  Kept across missions (the truck's own play), reset with the run.
+- Applied: AUTO path-following ticks (`assemble_command`) and the simulation's TELEOP branch (the survey tour); not
+  while the near tracker runs, not in insert / lift / extract / lower / withdraw, not on a scene escape's capped
+  curvature (Codex round 2 P2), not on `reverse_straight`. A hold keeps the steering command as it is now.
+- Permit: the play already puts the wheel side anywhere within the half-play of the motor side, which the permit (it
+  reads the motor-side steering and the nominal curvature) does not see today. The inverse moves the wheel side to
+  the nominal target (within `true - h`), so the path it checks is driven more closely; it does not widen what the
+  permit misses. Widening the permit by the learned play is a follow-up if Isaac shows a stop-distance case.
+- CPU check (`simulate_tour`'s chain with the play, the 0.262 rad steering limit, the gyro heading with per-tick
+  noise and bias, the encoder distance 1.01 x with 1.3 x for 2 s in every 20 s; the D435i's measured noise density
+  0.0118 deg/s/rtHz is about 0.0016 rad/s per 120 Hz tick): with noise 0.005 rad/s and bias 0.001 rad/s, seeds 0-2,
+  B 0 / 0.08 / 0.117 / 0.13 all arrive at 330 m, learned (up, down) about (0.005, 0) / (0.04, 0.04) / (0.054, 0.055)
+  / (0.058, 0.058) against true 0 / 0.04 / 0.0585 / 0.065 (capped 0.0585). At a 12x noise (0.02, bias 0.002) B 0 to
+  0.117 arrive on all three seeds, 0.13 fails on two. Without the inverse B 0.08 fails at 24.5 m, 0.117 and above at
+  the first cusp. The CPU model is an illustration (no joint dynamics, no front/rear wheel speed mismatch): Isaac
+  decides.
+
+### 3.1b The real truck's learning input (next PR)
+
+The real odometry pose (`real_vehicle`) integrates the measured motor-side steering, so it cannot teach the learner.
+What the truck has today:
+
+- (a) The D435i gyro. The owner process already opens the gyro stream at 200 Hz with the accelerometer
+  (`tools/d435i_owner.py`, `tools/depth_device.py`), and `ImuSource.push` counts and drops its samples (only the
+  accelerometer feeds the tilt watch). Keep the yaw-rate samples and integrate them with `RealGyroYaw`
+  (`forklift_core/localization/real_gyro_yaw.py`: the axis, the standstill bias, the integration over the encoders'
+  own acquisition intervals, the window cleared on a broken axis or sample gap) into `dyaw` -- a learning input only,
+  not mixed into the odometry (Codex fix round 3 P2).
+- (b) The SLAM map heading, one pose per scan: a curvature bound cannot drop its small correction jumps (0.5 deg over
+  0.2 m reads 0.044 1/m); not an automatic input until a scan-time match check is validated (Codex fix round 3 P2).
+
+(a) only; with the IMU unqualified the inverse stays off (it learns nothing and adds nothing). The real steering
+table is the unmeasured ideal-bicycle one: per-side learning absorbs a zero offset, a link-ratio error is small near
+straight where it learns; the steering-table measurement (S4) stays the real fix. The real
+loop feeds the learner in the same place as the simulation (before the command assembly), AUTO path-following ticks
+only, with the same exclusions.
+
+Out of scope, recorded: a play of 0.15 rad fails even with the inverse -- its worst-side reach (0.29 1/m) is under
+the planner's 0.36 limit; the planner's curvature limit would have to come down (lead 2026-12-10: record only).
+
+### 3.2 Runs
+
+Isaac, few: the defect survey with the inverse on at B 0.117 (all four defects), then B 0.08 and 0.15 once each; the
+baseline (no defects) with the trim on once, to show it changes nothing when there is nothing to trim. If all pass,
+a later PR turns it on in the operating launchers (runs29, HIL).
+
 ## 4. Self-review
 
 - Codex plan review round 1 (2026-12-10), five P2, no P1: (1) the live console's `steering_rad` sent the wheel side
