@@ -39,7 +39,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.sensors.imu_mount import up_from_gravity
+from forklift_core.sensors import gyro_yaw
 
 STILL_MIN_S = 10.0  # a still window: no left count and q within STILL_Q_RAD for this long
 STILL_Q_RAD = 0.003
@@ -161,48 +161,18 @@ def still_windows(st: StateSeries, v: np.ndarray) -> list[tuple[int, int]]:
     return out
 
 
-def _within(t: np.ndarray, span) -> np.ndarray:
-    return (t >= span[0]) & (t <= span[1])
-
-
-def _covers(t: np.ndarray, span, gap_s: float) -> bool:
-    """Samples ``t`` (sorted) cover ``span`` with no step over ``gap_s``, ends included."""
-    s = t[_within(t, span)]
-    if len(s) < 2:
-        return False
-    edges = np.concatenate(([span[0]], s, [span[1]]))
-    return bool(np.max(np.diff(edges)) <= gap_s * 1e9)
+_within = gyro_yaw.within
+_covers = gyro_yaw.covers
+bias_at = gyro_yaw.bias_at
 
 
 def bias_and_up(imu: ImuSeries, windows) -> tuple[list[dict], np.ndarray]:
     """Each still window's gyro bias (centre time, vector) and the body-up axis (mean of the windows' gravity axes).
-    A window the IMU does not cover is left out."""
-    if not windows:
-        raise ValueError(f"no still window (wheels and steering standing {STILL_MIN_S:.0f} s): no bias")
-    biases, ups = [], []
-    # a window is cut to the span both IMU streams cover first: the console record runs past the IMU record's end
-    # (or starts before it), and the overlap alone may still be long enough (Codex yaw r2 P2-4)
-    lo = max(int(imu.gyro_t_ns[0]), int(imu.accel_t_ns[0]))
-    hi = min(int(imu.gyro_t_ns[-1]), int(imu.accel_t_ns[-1]))
-    for w in windows:
-        w = (max(int(w[0]), lo), min(int(w[1]), hi))
-        if (w[1] - w[0]) / 1e9 < STILL_MIN_S:
-            continue
-        if not (_covers(imu.gyro_t_ns, w, STILL_GAP_S) and _covers(imu.accel_t_ns, w, STILL_GAP_S)):
-            continue
-        ups.append(up_from_gravity(imu.accel[_within(imu.accel_t_ns, w)]))
-        biases.append({"t_ns": (w[0] + w[1]) // 2, "span_ns": w, "bias": imu.gyro[_within(imu.gyro_t_ns, w)].mean(axis=0)})
-    if not biases:
-        raise ValueError("no still window has IMU samples throughout: were the two records taken together?")
-    up = np.mean(ups, axis=0)
-    return biases, up / np.linalg.norm(up)
-
-
-def bias_at(biases: list[dict], t_ns: np.ndarray) -> np.ndarray:
-    """The bias at each time, linear between still windows."""
-    tc = np.asarray([b["t_ns"] for b in biases], float)
-    bv = np.asarray([b["bias"] for b in biases])
-    return np.column_stack([np.interp(np.asarray(t_ns, float), tc, bv[:, k]) for k in range(3)])
+    A window the IMU does not cover is left out; each is cut to the span both IMU streams cover first (the console
+    record runs past the IMU record's end or starts before it, Codex yaw r2 P2-4). The calculation is
+    ``forklift_core.sensors.gyro_yaw``, shared with the real odometry."""
+    return gyro_yaw.bias_and_up(imu.gyro_t_ns, imu.gyro, imu.accel_t_ns, imu.accel, windows,
+                                min_s=STILL_MIN_S, gap_s=STILL_GAP_S)
 
 
 def steady_segments(st: StateSeries, v: np.ndarray) -> list[tuple[int, int]]:
@@ -255,28 +225,17 @@ def segment_rows(st: StateSeries, imu: ImuSeries, biases, up, *, metres_per_coun
         t0, t1 = int(st.t_ns[i]), int(st.t_ns[j - 1])
         q_seg = float(st.q[i:j].mean())
         base = {"t0_ns": t0, "t1_ns": t1, "q_rad": q_seg}
-        pad = int(SEG_GAP_S * 1e9)
-        m = _within(imu.gyro_t_ns, (t0 - pad, t1 + pad))
-        ta = imu.gyro_t_ns[m]
         # covered: a sample at or before t0 and at or after t1 and no step over SEG_GAP_S between them -- the end
-        # rates are interpolated only across such a step (Codex yaw r3 P2-2)
-        a, b = np.searchsorted(ta, t0, "right") - 1, np.searchsorted(ta, t1, "left")
-        if a < 0 or b >= len(ta) or np.max(np.diff(ta[a:b + 1])) > pad:
+        # rates are interpolated only across such a step (Codex yaw r3 P2-2); the yaw over exactly [t0, t1], the
+        # wheel distance's own ends (Codex yaw r2 P2-5)
+        bias_ok = any(t0 - reach <= e <= t0 for _s, e in ends) and any(t1 <= s <= t1 + reach for s, _e in ends)
+        dpsi = gyro_yaw.yaw_change(imu.gyro_t_ns, imu.gyro, biases, up, t0, t1, gap_s=SEG_GAP_S)
+        if dpsi is None:
             skipped.append({**base, "reason": "the gyro does not cover the segment"})
             continue
-        if not (any(t0 - reach <= e <= t0 for _s, e in ends) and any(t1 <= s <= t1 + reach for s, _e in ends)):
+        if not bias_ok:
             skipped.append({**base, "reason": f"no still window within {BIAS_REACH_S:.0f} s on both sides (bias)"})
             continue
-        # the yaw over exactly [t0, t1], the wheel distance's own ends: the rate at each end interpolated from the
-        # samples around it (a gyro sample up to SEG_GAP_S inside an end would otherwise drop that end's yaw,
-        # Codex yaw r2 P2-5)
-        ta = ta.astype(float)
-        ra = (imu.gyro[m] - bias_at(biases, ta)) @ up
-        inner = (ta > t0) & (ta < t1)
-        tg = np.concatenate(([t0], ta[inner], [t1]))
-        rate = np.concatenate(([np.interp(t0, ta, ra)], ra[inner], [np.interp(t1, ta, ra)]))
-        integrate = getattr(np, "trapezoid", None) or np.trapz
-        dpsi = float(integrate(rate, tg / 1e9))
         ds_l = float(st.count_l[j - 1] - st.count_l[i]) * metres_per_count * distance_scale
         ds_c = ds_l + track_m * dpsi / 2
         rows.append({**base, "duration_s": (t1 - t0) / 1e9, "q_spread_rad": float(np.ptp(st.q[i:j])),
