@@ -12,6 +12,7 @@
 
 | # | 할 일 | 명령 (한 줄) | 합격 |
 |---|---|---|---|
+| ⓪ | 자이로 편향 데움 곡선(차를 세워 30 분, 하루 첫 일) | 카메라 USB 를 뽑아 1 시간 넘게 식힌 상태(밤새 뽑아 두면 됨)에서 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_gyro_g4.sh prep` → 카메라 USB 를 꽂고 30 초 안에 `HW_DAY=<날짜> bash tools/hwday/jetson_gyro_g4.sh static 1830` → 끝나면 `... status`(`footer written`) → `... fetch` | `started pid`, 5 분쯤 뒤 `status` 의 `temperature rows` > 0, 끝에 `fetch` 가 `data/jetson_check/<날짜>/gyro_g4/static.jsonl` 저장 |
 | ① | main 맞추기 → Jetson 동기 → 콘솔 재시작 | 노트북: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh; HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` | `jetson_sync` 가 `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 는 진행), 표 7 행 `PASS` |
 | ② | main 펌웨어 굽기(조립 상태) → 보정 ID 확인 | Jetson(전원 넣을 때 BOOT0): `sudo dfu-util -a 0 -s 0x08000000 -D $BIN && sudo dfu-util -a 0 -s 0x08000000:$(stat -c %s $BIN) -U rb.bin && cmp $BIN rb.bin && echo VERIFY_OK && sudo dfu-util -a 0 -s 0x08000000:4:leave -U lv.bin` → 콘솔 무장 한 번 뒤 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `VERIFY_OK`(leave 종료 74 는 정상), **`0xbb39fbea`** |
 | ③ | 배터리 전압 멀티미터 대조 | 배터리 단자에 멀티미터, 콘솔의 배터리 V 와 같은 순간에 읽는다 | 차이 ≤ 3 %. 넘으면 `config/real/battery.yaml` 의 `divider_ratio` × (멀티미터 ÷ 콘솔), `measured: true` 를 PR 로(재굽기 없음, 동기 뒤 콘솔 재시작) |
@@ -24,6 +25,10 @@
 
 ## 줄마다 짧은 주의
 
+- ⓪ 은 ① 보다 먼저 한다. ① 이 켜는 콘솔이 D435i 를 잡으면 `imu_record` 가 카메라를 열지 못한다. 30 분 동안 차·포크·카메라를 건드리지 않고
+  차에 기대지도 않는다(노트북 쪽 일만 한다). 데움 모양이 측정 대상이라 차가운 카메라로 시작한다. 꽂은 시각을 적어 둔다. 오도메트리 재생의 데움
+  모형(책상 기록 y 축 A = +0.0318 °/s, τ = 451 s, 온도 없음)을 차에 단 카메라의 실측으로 바꾸는 근거다. 10 분(약 1.3τ)으로는 A·τ 맞춤이 약하고 도구의
+  최소가 30 분(약 4τ)이라 30 분으로 잡았다. 시간이 남으면 60 분(`static`)이 낫다.
 - ① `jetson_sync` 는 Jetson 의 `~/forklift` 를 덮는다. Jetson 에서 손으로 고친 값이 있으면 main 에 먼저 머지한다. Jetson 전원을 다시
   넣을 때마다 `LEAD_STEPS=7` 줄을 다시 친다. 이 줄이 첫 NTP 동기 뒤 5 분을 기다려 RATE_OUT 을 피한다. `timedatectl set-ntp false` 는
   쓰지 않는다(시계가 1970 으로 돌아간다).
@@ -43,6 +48,7 @@
 
 ## 근거
 
+- ⓪ [자이로 G4 측정](2026-12-02-gyro-g4-measurement.md) 1–5 절, [오도메트리 계획](2026-12-09-real-odometry-imu-lidar.md)(재생의 데움 모형)
 - ① [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md) 0 절, `tools/hwday/jetson_lead_morning.sh` 7 단계(#861)
 - ② [주말 벤치 인계](2026-11-27-weekend-bench-handoff.md) 5.3, 조립 상태 굽기(사용자 2026-12-08)
 - ③ [배터리 전압](2026-12-08-battery-voltage.md) 5 절
