@@ -168,7 +168,10 @@ the console's ages: all stay on MONOTONIC, with no conversion and no cross-proce
     last ~12 % of that remainder can arrive after the board already stopped, because the board's validity is
     shortened by × 0.999 / 1.1255 so that it never outlives the deadline. The alternative is a board that may run past
     the operator's deadline under a slewed host clock, which is the round-2 P1 this change fixes. Before this change
-    the echo age (5-10 ms) produced the same case. At the console's 50 Hz the window is never reached. The end's zero then reaches the board while the last nonzero DRIVE still
+    the echo age (5-10 ms) produced the same case. At the console's 50 Hz the window is never reached. Codex round 7
+    accepted this as a trade-off. A possible later refinement: while the lease has life left, send a zero instead of a
+    nonzero DRIVE that only a few ms of command remain for. The board then stays armed without driving past the old
+    deadline. The end's zero then reaches the board while the last nonzero DRIVE still
     holds, rather than the board's own STOPPING stopping the session. This was already possible before this change:
     the board counts validity from the echo's acquisition, not the receipt.
 - **Kept as a follow-up, not this PR** (Codex implementation round 1 P1, pre-existing): autonomy and observe have no
