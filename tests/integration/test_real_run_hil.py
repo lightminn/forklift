@@ -871,7 +871,9 @@ def test_a_submit_before_the_clock_rate_is_verified_waits_and_arms_by_itself_on_
     rows = run.rows()
     rates = events(rows, "rate")
     assert [x["verdict"] for x in rates][-1] == "verified" and "out_of_range" not in [x["verdict"] for x in rates]
-    verified_ns = next(x["ns"] for x in rates if x["verdict"] == "verified")
-    armed = [p for p in events(rows, "permit") if p["event"] == "arm_requested"]
-    assert armed and armed[0]["ns"] >= verified_ns, (armed[:1], verified_ns)
+    # the record's order (a rate row is stamped with its STATE's receipt, the permit's with the tick's start: the
+    # same tick's ARM can carry an earlier stamp)
+    verified_at = next(k for k, x in enumerate(rows) if x.get("t") == "rate" and x["verdict"] == "verified")
+    armed_at = [k for k, x in enumerate(rows) if x.get("t") == "permit" and x["event"] == "arm_requested"]
+    assert armed_at and armed_at[0] > verified_at, (armed_at[:1], verified_at)
     print(f"RATE_VERIFY_S {took:.1f}")
