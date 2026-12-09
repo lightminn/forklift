@@ -45,7 +45,7 @@ sys.path.insert(0, str(REPO))  # console/
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from console.live.server import LiveServer, MediaStore  # noqa: E402
-from forklift_core.hostclock import NAME as LINK_CLOCK, SLEW_MAX, PairClock, mono_budget_s, mono_ns
+from forklift_core.hostclock import NAME as LINK_CLOCK, PairClock, mono_budget_s, mono_ns
 from forklift_core.live import drive_profile as dprof  # noqa: E402
 from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
@@ -1883,7 +1883,7 @@ def _main(argv, stop_asked: dict) -> int:
             scan_vehicle = loaded.vehicle  # the bridge's own vehicle parse (Codex warn r1/r2 P1)
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
-                delay_scale=1.0 + SLEW_MAX,  # the link's PairClock: bounds converted from RAW (hostclock, v3)
+                raw_link=True,  # the link's PairClock: bounds converted from RAW (hostclock, v3)
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
                 vehicle=scan_vehicle,
                 # an advisory-only permit gives this back as the command cap: DEGRADE's is the vehicle's maximum

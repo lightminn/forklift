@@ -326,19 +326,16 @@ def test_a_state_delay_over_the_budget_or_unknown_closes():
 
 
 def test_on_the_raw_clock_the_budget_judges_the_raw_bound():
-    """hostclock v3: the teleop CLI's bounds are RAW bounds x (1 + SLEW_MAX); the file's 0.03 s still judges the RAW
-    bound, so a converted 0.03 x 1.1255 s passes and the timing width takes the same length."""
-    from forklift_core.hostclock import SLEW_MAX
-    w = World(delay_scale=1.0 + SLEW_MAX)
-    assert w.permit.state_delay_s == pytest.approx(0.03 * (1.0 + SLEW_MAX))
+    """hostclock v3: the teleop CLI's bounds are RAW bounds converted by ``mono_span_ns``; the file's 0.03 s still
+    judges the RAW bound, so a RAW bound of exactly 30 ms passes and one a microsecond over does not."""
+    from forklift_core.hostclock import mono_span_ns
+    w = World(raw_link=True)
     w.step(25)
-    w.host += 20 * MS
-    w.t_us += 20_000
-    w.permit.on_state(Sample(w.host, state(w.t_us)), delay_s=0.03 * (1.0 + SLEW_MAX) - 1e-9)
-    assert w.ask()[0] > 0.0
-    w.host += 20 * MS
-    w.t_us += 20_000
-    w.permit.on_state(Sample(w.host, state(w.t_us)), delay_s=0.03 * (1.0 + SLEW_MAX) + 1e-6)
+    for raw_ns, open_ in ((30_000_000, True), (30_001_000, False)):
+        w.host += 20 * MS
+        w.t_us += 20_000
+        w.permit.on_state(Sample(w.host, state(w.t_us)), delay_s=mono_span_ns(raw_ns) / 1e9)
+        assert (w.ask()[0] > 0.0) is open_, raw_ns
     assert w.ask() == (0.0, "state_delay_over_budget")
 
 

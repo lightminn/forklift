@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from forklift_core.hostclock import mono_budget_s
 from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, wheel_count_delta
 from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
@@ -215,10 +216,10 @@ class ScanPermit:
     def __init__(self, feed, *, mount, config_path, vehicle, v_max_mps: float, mask_deg=None,
                  allow_synthetic: bool = False, degrade: bool = False, t_coast_s: float = T_COAST_S,
                  worker=None, accel_mps2: float = 0.8, advisory_only: bool = False,
-                 delay_scale: float = 1.0) -> None:
-        """``delay_scale``: the STATE delay budget's factor -- ``1 + hostclock.SLEW_MAX`` when the delay bounds come
-        converted from the RAW clock (the teleop CLI), so the file's budget still judges the RAW bound and the timing
-        width covers every bound the gate passes; 1 for bounds taken as they are."""
+                 raw_link: bool = False) -> None:
+        """``raw_link``: the delay bounds come converted from the RAW clock (the teleop CLI's PairClock), so the
+        file's STATE delay budget is used as ``hostclock.mono_budget_s`` -- it still judges the RAW bound, and the
+        timing width covers every bound the gate passes; False for bounds taken as they are."""
         import yaml
 
         self.mount = tuple(float(v) for v in mount)
@@ -258,7 +259,7 @@ class ScanPermit:
                                         tuple(t["cumulative_yaw_rad"]))
         # the timing uncertainty (memo): a revolution, the start before the stamp, the STATE measurement time
         period = float(b["scan_period_s"])
-        self.state_delay_s = float(b["state_delay_s"]) * float(delay_scale)
+        self.state_delay_s = mono_budget_s(b["state_delay_s"]) if raw_link else float(b["state_delay_s"])
         dt = 2 * period + self.state_delay_s
         # the yaw part (lead 2026-12-09): the table assumes a yaw rate of v_max x AUTO's curvature range (the map
         # the layer had before the truck night took it to +-45 deg for the teleop); each scan is placed only when its
