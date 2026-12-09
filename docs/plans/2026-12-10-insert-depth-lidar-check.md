@@ -82,10 +82,24 @@ So the check should not use the map: **match the scan at the insertion end to th
 odometry's. It measures the travel since the insertion start, where the near tracker / capture already placed the
 truck; the capture's pallet-position limit above still holds.
 
+Widened the same day to five recorded defect-free insertions on ws1 (`a2b2_isaac_1da815c0/normal_aisle_rack_level_s0-2`,
+`a2b2_isaac_1da815c0/normal_conveyor_raised_s0`, `a2bctl_feac5fee/floor_conveyor_s0`; one insertion each, 0.413-0.415 m),
+range noise σ 0.03 m added, insertion start → end:
+
+| Scene | held − truth | ICP − truth | ICP accepted | ICP − truth along the insertion | with the guess +0.05 / +0.085 / +0.12 m |
+|---|---|---|---|---|---|
+| aisle rack ×3 | ≤ 0.0003 m | −0.0016 … −0.0033 m | yes (information 159-167) | ≤ 0.0051 m | −0.0021 … −0.0037 m, accepted |
+| conveyor ×2 | ≤ 0.0004 m | −0.0003 m | **no, `degenerate`** (information 43-47 < 50) | -- | −0.0003 … −0.0014 m, still `degenerate` |
+
+So no false shortfall in racks (all within 0.005 m, against a 0.03 m tolerance), and the match comes back to the
+truth from a guess up to 0.12 m too deep -- the case of a spin that over-counts. In the conveyor scenes the general
+check (smallest eigenvalue of the normal matrix) refuses the match although its along-axis value is right: some other
+direction is weakly seen there. Stage B should judge the information along the entry axis (the normal matrix's
+forward component), not the smallest eigenvalue, or the conveyor insertions all end `unmeasured`.
+
 Limits of this result: one scene (line_2, a hall), one insertion, simulated scans (no multipath, no moving people,
-noise added as independent Gaussian). Stage A continues on more insertions before stage B is coded: the runs that keep
-`slam_log.npz` (riib runs record it), insertion ends in a rack aisle (`aisle_rack`), and the real truck's recorded
-scans when a hardware day gives an insertion.
+noise added as independent Gaussian). Still open: the real truck's recorded scans when a hardware day gives an insertion
+(real A2M12 noise, reflections, people), and the along-axis information measure for the conveyor case.
 
 ### Stage B -- correct (only after stage A, and its design reviewed again)
 
