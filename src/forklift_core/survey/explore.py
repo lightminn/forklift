@@ -1,0 +1,520 @@
+"""The autonomous survey's frontier explorer (docs/plans/2026-10-27-autonomous-survey-and-relocalization.md A-v6).
+
+The explorer is an automatic operator: a console client feeds it the scans it took while standing and the truck's pose,
+and it answers with the next path to drive (forward/reverse Hybrid A*), a return to the start area, or the end. It
+never drives itself and never bypasses the drive permission; the runner, the mission core and the real loop are not
+touched. The operating assumption (user decision 2026-12-09) is that nothing stands below the LiDAR plane except
+floor pallets, which the field procedure clears from the zone (plan 6.5).
+
+- **Map** (6.4): a grid over the zone plus a margin. Each standing scan's beams count passes (cells crossed) and hits
+  (the end cell). Occupied = hits >= ``hit_min`` and hits >= passes x ``hit_ratio``; free = passes >= ``pass_min``
+  and not occupied; else unknown. NaN, inf and beams inside ``range_min_m`` neither clear nor mark (a glass or black
+  face must not turn into free space); a finite return beyond ``max_mark_m`` clears to there and marks nothing. A hit
+  inside the truck's own outline (plus ``body_margin_m``) at that scan is dropped: the console's ranges carry no
+  self mask.
+- **Planning grid**: blocked = occupied or unknown; the start area (the outline at the start pose -- the
+  handover pose -- plus ``start_margin_m``) is free unless occupied: it is under the truck and never seen. The
+  planner's bounds are the zone inset by ``zone_inset_m`` (tracking and position error, braking sweep: the real
+  permission does not know the zone). Coordinates are the site frame (``to_site``: odom moved once by the start T's
+  odom pose), so the zone stays axis-aligned whatever the start T's heading. Only known free cells are driven, so a LiDAR blind sector never leads the truck into an unseen cell.
+- **Frontier**: free cells inside the zone touching an unknown cell, 8-connected clusters of at least
+  ``frontier_min_m`` (cells x resolution) with at least ``min_gain_cells`` in-zone unknown cells within 1 m (less
+  is seen out, not a goal).
+- **Goal**: per cluster, rear-axle positions ``standoff_m`` from its centroid on ``bearings`` bearings, each at
+  the current heading, its reverse and the heading facing the centroid (the LiDAR sees all round: the heading is
+  chosen for the turning radius alone; a heading change costs ``turn_cost_m`` x |change| / pi). Clusters are tried
+  in their best candidate's order, at most ``max_plans_per_cluster`` each and ``max_plans`` in all; a candidate
+  planned without a leg is remembered while the truck stands (cleared when a leg is taken), so the next decision
+  goes on with the next ones. A plan shorter than
+  ``min_leg_m`` is no leg, one longer than the path budget left is not taken (every candidate tried and only such
+  legs found -> "partial"). Score = unknown cells a
+  ray cast from the pose sees (stopped at occupied, ``view_range_m``) / (straight distance + 1 m); candidates seeing
+  fewer than ``min_gain_cells`` are dropped. At most ``max_plans`` candidates are planned per decision, best first.
+- **Failure and parking**: a cluster whose every candidate has been planned without a leg, whose drive stalled, or whose arrival
+  uncovered fewer than ``min_gain_cells`` unknown cells counts one failure; ``fail_limit`` failures park it. A parked
+  cluster comes back only after the map gained ``revive_free_cells`` free cells since it was parked.
+- **Start**: no decision before ``min_scans`` standing scans with at least ``min_used_beams`` usable beams each,
+  spread over ``min_sectors`` of twelve 30-degree sectors (one scan cannot make a frontier). The start area is
+  under the truck at the handover pose and at the home pose (the start T, the return goal: the supplement drive
+  needs the last stop there).
+- **End**: no cluster left -> "complete"; clusters left but all parked, or the time or path budget spent ->
+  "partial". Both return to the start area
+  (``return_attempts`` plans, else "return_failed"). ``abort_after`` decisions in a row with no plan -> "aborted".
+"""
+
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ..planning.geometry import Bounds, Footprint, Pose2D
+from ..planning.grid_collision import OccupancyGrid, make_checker
+from ..planning.hybrid_astar import PlannerConfig, PlanResult, plan_hybrid_astar
+
+UNKNOWN, FREE, OCCUPIED = 0, 1, 2
+
+
+@dataclass(frozen=True)
+class ExploreConfig:
+    resolution_m: float = 0.10
+    margin_m: float = 1.0
+    pass_min: int = 2
+    hit_min: int = 2
+    hit_ratio: float = 1.0 / 3.0
+    range_min_m: float = 0.15
+    max_mark_m: float = 8.0
+    body_margin_m: float = 0.10
+    start_margin_m: float = 1.0
+    zone_inset_m: float = 0.3
+    frontier_min_m: float = 0.6
+    standoff_m: tuple = (1.0, 1.5, 2.0, 2.5, 3.0)
+    bearings: int = 8
+    turn_cost_m: float = 2.0
+    min_scans: int = 2
+    home_tol_m: float = 0.3
+    home_tol_rad: float = 0.17
+    view_range_m: float = 6.0
+    view_rays: int = 180
+    min_gain_cells: int = 20
+    max_plans: int = 12
+    max_plans_per_cluster: int = 4
+    min_leg_m: float = 0.2
+    min_used_beams: int = 20
+    min_sectors: int = 9  # of twelve 30-degree sectors holding a usable beam
+    plan_deadline_s: float = 2.0
+    fail_limit: int = 2
+    revive_free_cells: int = 200
+    time_budget_s: float = 900.0
+    path_budget_m: float = 150.0
+    return_attempts: int = 3
+    abort_after: int = 5
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What the operator does next: ``goto`` / ``return`` drive ``plan``; ``done`` ends with ``end``."""
+
+    kind: str
+    plan: PlanResult | None = None
+    cluster: tuple | None = None
+    end: str | None = None
+    note: dict = field(default_factory=dict)
+
+
+def _outline(rear: tuple, fp: Footprint, grow: float) -> np.ndarray:
+    """The footprint's corners at ``rear`` (x, y, yaw), grown by ``grow`` on every side."""
+    x, y, yaw = rear
+    c, s = math.cos(yaw), math.sin(yaw)
+    pts = []
+    for lx, ly in ((fp.front_m + grow, fp.half_width_m + grow), (fp.front_m + grow, -fp.half_width_m - grow),
+                   (-fp.rear_m - grow, -fp.half_width_m - grow), (-fp.rear_m - grow, fp.half_width_m + grow)):
+        pts.append((x + c * lx - s * ly, y + s * lx + c * ly))
+    return np.asarray(pts)
+
+
+def _inside_outline(px: np.ndarray, py: np.ndarray, rear: tuple, fp: Footprint, grow: float) -> np.ndarray:
+    x, y, yaw = rear
+    c, s = math.cos(yaw), math.sin(yaw)
+    lx = c * (px - x) + s * (py - y)
+    ly = -s * (px - x) + c * (py - y)
+    return (lx <= fp.front_m + grow) & (lx >= -fp.rear_m - grow) & (np.abs(ly) <= fp.half_width_m + grow)
+
+
+def to_site(pose: tuple, start_t_odom: tuple) -> tuple:
+    """An odom pose (x, y, yaw) in the site frame: the start T's rear axle the origin, its heading +x (plan 6.3).
+
+    The explorer runs in this frame so the site record's zone is axis-aligned whatever the start T's odom heading."""
+    ox, oy, oyaw = start_t_odom
+    c, s = math.cos(oyaw), math.sin(oyaw)
+    dx, dy = pose[0] - ox, pose[1] - oy
+    return (c * dx + s * dy, -s * dx + c * dy, math.remainder(pose[2] - oyaw, 2 * math.pi))
+
+
+def from_site(pose: tuple, start_t_odom: tuple) -> tuple:
+    """The inverse of :func:`to_site`."""
+    ox, oy, oyaw = start_t_odom
+    c, s = math.cos(oyaw), math.sin(oyaw)
+    return (ox + c * pose[0] - s * pose[1], oy + s * pose[0] + c * pose[1],
+            math.remainder(pose[2] + oyaw, 2 * math.pi))
+
+
+class ExploreMap:
+    """Pass and hit counts on a grid over ``zone`` (x_min, x_max, y_min, y_max) plus the margin."""
+
+    def __init__(self, zone: tuple, config: ExploreConfig):
+        self.cfg = config
+        self.zone = tuple(float(v) for v in zone)
+        r = config.resolution_m
+        self.x0 = self.zone[0] - config.margin_m
+        self.y0 = self.zone[2] - config.margin_m
+        self.nx = int(math.ceil((self.zone[1] - self.zone[0] + 2 * config.margin_m) / r))
+        self.ny = int(math.ceil((self.zone[3] - self.zone[2] + 2 * config.margin_m) / r))
+        self.passes = np.zeros((self.nx, self.ny), np.int32)
+        self.hits = np.zeros((self.nx, self.ny), np.int32)
+        cx = self.x0 + (np.arange(self.nx) + 0.5) * r
+        cy = self.y0 + (np.arange(self.ny) + 0.5) * r
+        self.cx, self.cy = np.meshgrid(cx, cy, indexing="ij")
+        self.in_zone = ((self.cx >= self.zone[0]) & (self.cx <= self.zone[1])
+                        & (self.cy >= self.zone[2]) & (self.cy <= self.zone[3]))
+        self.scans = 0
+
+    def cell(self, x, y):
+        r = self.cfg.resolution_m
+        return (np.floor((np.asarray(x) - self.x0) / r).astype(np.int64),
+                np.floor((np.asarray(y) - self.y0) / r).astype(np.int64))
+
+    def add_scan(self, lidar: tuple, ranges, angle_min_rad: float, angle_increment_rad: float, rear: tuple,
+                 footprint: Footprint) -> dict:
+        """One standing scan: ``lidar`` (x, y, yaw) is the scan origin, ``rear`` the rear axle at the scan."""
+        cfg = self.cfg
+        rng = np.asarray(ranges, dtype=float)
+        ang = lidar[2] + angle_min_rad + angle_increment_rad * np.arange(rng.size)
+        ok = np.isfinite(rng) & (rng >= cfg.range_min_m)
+        mark = ok & (rng <= cfg.max_mark_m)
+        reach = np.where(ok, np.minimum(rng, cfg.max_mark_m), 0.0)
+        ex = lidar[0] + reach * np.cos(ang)
+        ey = lidar[1] + reach * np.sin(ang)
+        body = mark & _inside_outline(ex, ey, rear, footprint, cfg.body_margin_m)
+        ok &= ~body
+        mark &= ~body
+        idx = np.flatnonzero(ok)
+        step = cfg.resolution_m / 2.0
+        keys = []
+        for i in idx:
+            n = int(reach[i] / step)
+            if n <= 0:
+                continue
+            t = np.arange(n) * step
+            ix, iy = self.cell(lidar[0] + t * math.cos(ang[i]), lidar[1] + t * math.sin(ang[i]))
+            if mark[i]:
+                hx, hy = self.cell(ex[i], ey[i])
+                keep = (ix != hx) | (iy != hy)
+                ix, iy = ix[keep], iy[keep]
+            inside = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+            keys.append(ix[inside] * self.ny + iy[inside])
+        if keys:
+            np.add.at(self.passes.reshape(-1), np.unique(np.concatenate(keys)), 1)
+        hx, hy = self.cell(ex[mark], ey[mark])
+        inside = (hx >= 0) & (hx < self.nx) & (hy >= 0) & (hy < self.ny)
+        np.add.at(self.hits.reshape(-1), np.unique(hx[inside] * self.ny + hy[inside]), 1)
+        sectors = np.unique(np.floor(np.mod(ang[ok], 2 * math.pi) / (2 * math.pi / 12)).astype(int)).size
+        if int(ok.sum()) >= cfg.min_used_beams and sectors >= cfg.min_sectors:
+            # only a scan with evidence all round counts toward min_scans: a narrow one cannot tell an exhausted
+            # survey from a blind one
+            self.scans += 1
+        return {"beams": int(rng.size), "used": int(ok.sum()), "marked": int(mark.sum()), "body": int(body.sum())}
+
+    def states(self) -> np.ndarray:
+        cfg = self.cfg
+        occ = (self.hits >= cfg.hit_min) & (self.hits >= cfg.hit_ratio * self.passes)
+        free = (self.passes >= cfg.pass_min) & ~occ
+        out = np.full((self.nx, self.ny), UNKNOWN, np.int8)
+        out[free] = FREE
+        out[occ] = OCCUPIED
+        return out
+
+
+def frontier_clusters(states: np.ndarray, in_zone: np.ndarray, min_cells: int) -> list[np.ndarray]:
+    """8-connected clusters of free in-zone cells with a 4-neighbour unknown cell; each an (n, 2) index array."""
+    unk = states == UNKNOWN
+    near_unknown = np.zeros_like(unk)
+    near_unknown[1:, :] |= unk[:-1, :]
+    near_unknown[:-1, :] |= unk[1:, :]
+    near_unknown[:, 1:] |= unk[:, :-1]
+    near_unknown[:, :-1] |= unk[:, 1:]
+    front = (states == FREE) & in_zone & near_unknown
+    seen = np.zeros_like(front)
+    nx, ny = front.shape
+    out = []
+    for i, j in zip(*np.nonzero(front), strict=True):
+        if seen[i, j]:
+            continue
+        seen[i, j] = True
+        q, members = deque([(i, j)]), []
+        while q:
+            a, b = q.popleft()
+            members.append((a, b))
+            for da in (-1, 0, 1):
+                for db in (-1, 0, 1):
+                    u, v = a + da, b + db
+                    if 0 <= u < nx and 0 <= v < ny and front[u, v] and not seen[u, v]:
+                        seen[u, v] = True
+                        q.append((u, v))
+        if len(members) >= min_cells:
+            out.append(np.asarray(members))
+    return out
+
+
+class Explorer:
+    """The decision core. ``observe`` takes standing scans; ``decide`` answers; ``report`` closes the last drive."""
+
+    def __init__(self, zone: tuple, start_rear: tuple, footprint: Footprint, planner: PlannerConfig,
+                 config: ExploreConfig | None = None, home_rear: tuple | None = None):
+        self.cfg = config or ExploreConfig()
+        self.map = ExploreMap(zone, self.cfg)
+        self.start = tuple(float(v) for v in start_rear)  # the handover pose (M3 on the real truck)
+        self.home = self.start if home_rear is None else tuple(float(v) for v in home_rear)  # the start T
+        self.footprint = footprint
+        self.planner = planner
+        z, k = self.map.zone, self.cfg.zone_inset_m
+        self.bounds = Bounds(z[0] + k, z[1] - k, z[2] + k, z[3] - k)
+        self.failures: dict = {}
+        self.parked: dict = {}  # cluster key -> free cells when parked
+        self.mode = "explore"
+        self.end: str | None = None
+        self.result: str | None = None
+        self.no_plan_streak = 0
+        self.budget_limited: set = set()  # clusters with a leg found only past the path budget
+        self.tried_goals: dict = {}  # cluster key -> candidate goals already planned without a leg
+        self.return_tries = 0
+        self.pending: dict | None = None
+        self.events: list = []
+
+    # -- inputs ---------------------------------------------------------------------------------------------------
+    def observe(self, lidar: tuple, ranges, angle_min_rad: float, angle_increment_rad: float, rear: tuple) -> dict:
+        return self.map.add_scan(lidar, ranges, angle_min_rad, angle_increment_rad, rear, self.footprint)
+
+    # -- grids ----------------------------------------------------------------------------------------------------
+    def planning_grid(self, states: np.ndarray | None = None) -> OccupancyGrid:
+        states = self.map.states() if states is None else states
+        blocked = states != FREE
+        under = np.zeros_like(blocked)
+        for pose in {self.start, self.home}:  # under the truck at the handover and at the start T: never seen
+            under |= _inside_outline(self.map.cx, self.map.cy, pose, self.footprint, self.cfg.start_margin_m)
+        blocked &= ~(under & (states != OCCUPIED))
+        return OccupancyGrid(self.map.x0, self.map.y0, self.cfg.resolution_m, blocked)
+
+    def free_cells(self, states: np.ndarray | None = None) -> int:
+        states = self.map.states() if states is None else states
+        return int((states == FREE).sum())
+
+    def unknown_in_zone(self, states: np.ndarray | None = None) -> int:
+        states = self.map.states() if states is None else states
+        return int(((states == UNKNOWN) & self.map.in_zone).sum())
+
+    def _key(self, members: np.ndarray) -> tuple:
+        # a cluster's identity across map updates: its centroid on a 1 m lattice
+        c = members.mean(axis=0) * self.cfg.resolution_m
+        return (int(round(c[0])), int(round(c[1])))
+
+    def _behind(self, states: np.ndarray, members: np.ndarray) -> int:
+        # the in-zone unknown cells within 1 m of a cluster: a frontier with less behind it is seen out, not a goal
+        r = int(round(1.0 / self.cfg.resolution_m))
+        i0, j0 = np.maximum(members.min(axis=0) - r, 0)
+        i1 = min(int(members[:, 0].max()) + r + 1, self.map.nx)
+        j1 = min(int(members[:, 1].max()) + r + 1, self.map.ny)
+        near = np.zeros((i1 - i0, j1 - j0), bool)
+        near[members[:, 0] - i0, members[:, 1] - j0] = True
+        oi, oj = np.mgrid[-r:r + 1, -r:r + 1]
+        disc = (oi ** 2 + oj ** 2) <= r * r
+        grown = np.zeros_like(near)
+        for di, dj in zip(oi[disc], oj[disc], strict=True):  # within 1 m of a member, not of its bounding box
+            src = near[max(0, -di):near.shape[0] - max(0, di), max(0, -dj):near.shape[1] - max(0, dj)]
+            grown[max(0, di):max(0, di) + src.shape[0], max(0, dj):max(0, dj) + src.shape[1]] |= src
+        win = (states[i0:i1, j0:j1] == UNKNOWN) & self.map.in_zone[i0:i1, j0:j1] & grown
+        return int(win.sum())
+
+    def _gain(self, states: np.ndarray, x: float, y: float) -> int:
+        cfg = self.cfg
+        t = np.arange(1, int(cfg.view_range_m / (cfg.resolution_m / 2))) * (cfg.resolution_m / 2)
+        a = np.linspace(-math.pi, math.pi, cfg.view_rays, endpoint=False)
+        px = x + np.cos(a)[:, None] * t[None, :]
+        py = y + np.sin(a)[:, None] * t[None, :]
+        ix, iy = self.map.cell(px, py)
+        valid = (ix >= 0) & (ix < self.map.nx) & (iy >= 0) & (iy < self.map.ny)
+        ixc, iyc = np.clip(ix, 0, self.map.nx - 1), np.clip(iy, 0, self.map.ny - 1)
+        st = np.where(valid, states[ixc, iyc], OCCUPIED)
+        blocked = np.cumsum(st == OCCUPIED, axis=1) > 0
+        seen = (st == UNKNOWN) & ~blocked & self.map.in_zone[ixc, iyc]
+        return int(np.unique((ixc * self.map.ny + iyc)[seen]).size)
+
+    # -- decisions ------------------------------------------------------------------------------------------------
+    def decide(self, rear: tuple, now_s: float, driven_m: float) -> Decision:
+        if self.end is not None:
+            return Decision("done", end=self.end)
+        if self.map.scans < self.cfg.min_scans:
+            # one scan gives every cell at most one vote: no free cell, no frontier -- never a false 'complete';
+            # no evidence by the time budget is an abort, not an exhausted survey
+            if now_s >= self.cfg.time_budget_s:
+                self.end = "aborted"
+                self._event("no_scans", scans=self.map.scans)
+                return Decision("done", end=self.end)
+            return Decision("wait", note={"scans": self.map.scans})
+        states = self.map.states()
+        if self.mode == "explore" and (now_s >= self.cfg.time_budget_s or driven_m >= self.cfg.path_budget_m):
+            self._event("budget", now_s=now_s, driven_m=driven_m)
+            self.mode, self.result = "return", "partial"
+        if self.mode == "explore":
+            d = self._explore(states, rear, self.cfg.path_budget_m - driven_m)
+            if d is not None:
+                return d
+        return self._return(states, rear)
+
+    def _explore(self, states: np.ndarray, rear: tuple, budget_left_m: float) -> Decision | None:
+        cfg = self.cfg
+        free_now = self.free_cells(states)
+        for key, at in list(self.parked.items()):
+            if free_now - at >= cfg.revive_free_cells:
+                del self.parked[key]
+                self.failures[key] = 0
+                self._event("revived", cluster=list(key))
+        clusters = [m for m in frontier_clusters(states, self.map.in_zone,
+                                                 max(1, int(round(cfg.frontier_min_m / cfg.resolution_m))))
+                    if self._key(m) not in self.parked and self._behind(states, m) >= cfg.min_gain_cells]
+        if not clusters:
+            # nothing left to see is complete; clusters left but all parked is partial (plan A-v6 6.4)
+            self._event("no_frontier", parked=[list(k) for k in self.parked])
+            self.mode, self.result = "return", ("partial" if self.parked else "complete")
+            return None
+        grid = self.planning_grid(states)
+        checker = make_checker((), self.footprint, self.bounds, grid)
+        cands = []
+        for m in clusters:
+            key = self._key(m)
+            c = (self.map.x0 + (m[:, 0].mean() + 0.5) * cfg.resolution_m,
+                 self.map.y0 + (m[:, 1].mean() + 0.5) * cfg.resolution_m)
+            for k in range(cfg.bearings):
+                phi = 2 * math.pi * k / cfg.bearings
+                for d in cfg.standoff_m:
+                    gx, gy = c[0] - d * math.cos(phi), c[1] - d * math.sin(phi)
+                    gain = None
+                    # the LiDAR sees all round: the heading is chosen for the turning radius alone (6.4)
+                    for yaw in (rear[2], rear[2] + math.pi, phi):
+                        if not checker.free((gx, gy, yaw), self.planner.clearance_m):
+                            continue
+                        if gain is None:
+                            gain = self._gain(states, gx, gy)
+                        if gain < cfg.min_gain_cells:
+                            break
+                        turn = abs(math.remainder(yaw - rear[2], 2 * math.pi)) / math.pi
+                        cost = math.hypot(gx - rear[0], gy - rear[1]) + 1.0 + cfg.turn_cost_m * turn
+                        cands.append((gain / cost, key, (gx, gy, yaw), gain))
+        cands.sort(key=lambda r: -r[0])
+        offered = {key for _, key, _, _ in cands}
+        tried: dict = {}
+        plans = 0
+        untried_left = False
+        exhausted: list = []  # clusters whose every candidate has now been planned without a leg
+        for key in dict.fromkeys(k for _, k, _, _ in cands):  # clusters in their best candidate's order
+            done = self.tried_goals.setdefault(key, set())
+            mine = [c for c in cands if c[1] == key and self._goal_key(c[2]) not in done]
+            for score, _, goal, gain in mine[:cfg.max_plans_per_cluster]:
+                if plans >= cfg.max_plans:
+                    break
+                plans += 1
+                done.add(self._goal_key(goal))  # the next decision goes on with the candidates after it (P2-1)
+                plan = self._plan(rear, goal, grid)
+                if plan.success and (plan.length_m < cfg.min_leg_m or len(plan.poses) < 2):
+                    tried.setdefault(key, []).append("zero_length")  # a stand-in-place answer is no leg
+                    continue
+                if plan.success and plan.length_m > budget_left_m:
+                    tried.setdefault(key, []).append("over_budget")
+                    self.budget_limited.add(key)
+                    continue
+                tried.setdefault(key, []).append(plan.status)
+                if plan.success:
+                    self.no_plan_streak = 0
+                    # the truck leaves this pose: what was planned from it (failures, legs past the budget) is no
+                    # longer known from the next one (Codex code round 3)
+                    self.tried_goals.clear()
+                    self.budget_limited.clear()
+                    self.pending = {"cluster": key, "unknown_before": self.unknown_in_zone(states), "kind": "goto"}
+                    self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score,
+                                length_m=float(plan.length_m), budget_left_m=float(budget_left_m))
+                    return Decision("goto", plan=plan, cluster=key, note={"gain": gain})
+            if any(self._goal_key(c[2]) not in done for c in mine):
+                untried_left = True
+            else:
+                exhausted.append(key)
+        # nothing planned this time. A cluster with no candidate, or whose every candidate has now been planned
+        # without a leg, counts one failure (and starts its candidates over); one with candidates left does not.
+        for m in clusters:
+            key = self._key(m)
+            if key not in offered:
+                self._fail(key, "no_candidate", free_now)
+            elif key in exhausted and key not in self.budget_limited:
+                self.tried_goals.pop(key, None)
+                self._fail(key, "plan_failed", free_now)
+        limited = self.budget_limited & {self._key(m) for m in clusters}
+        if limited and not untried_left:
+            # every candidate tried, and the only legs found went past the budget: the budget ends the exploring
+            self._event("budget", left_m=float(budget_left_m), clusters=[list(k) for k in limited])
+            self.mode, self.result = "return", "partial"
+            return None
+        self._event("no_plan", tried={str(k): v for k, v in tried.items()}, untried_left=untried_left,
+                    streak=self.no_plan_streak)
+        if not untried_left:
+            self.no_plan_streak += 1
+            if self.no_plan_streak >= cfg.abort_after:
+                self.end = "aborted"
+                return Decision("done", end=self.end)
+        return Decision("wait", note={"tried": len(tried), "untried_left": untried_left})
+
+    def _return(self, states: np.ndarray, rear: tuple) -> Decision:
+        grid = self.planning_grid(states)
+        h = self.home
+        if (math.hypot(rear[0] - h[0], rear[1] - h[1]) <= self.cfg.home_tol_m
+                and abs(math.remainder(rear[2] - h[2], 2 * math.pi)) <= self.cfg.home_tol_rad):
+            # at the start T within the tolerance: the operator aligns on the T and presses survey_end (6.3)
+            self.end = self.result
+            self._event("home", end=self.end)
+            return Decision("done", end=self.end)
+        if self.return_tries >= self.cfg.return_attempts:
+            self.end = "return_failed"
+            self._event("return_failed", result=self.result)
+            return Decision("done", end=self.end)
+        self.return_tries += 1
+        for goal in ((h[0], h[1], h[2]),):
+            plan = self._plan(rear, goal, grid)
+            if plan.success:
+                self.pending = {"kind": "return"}
+                self._event("return", length_m=float(plan.length_m), try_=self.return_tries)
+                return Decision("return", plan=plan)
+        self._event("return_plan_failed", try_=self.return_tries)
+        return Decision("wait", note={"return_try": self.return_tries})
+
+    def report(self, outcome: str) -> None:
+        """Close the last drive: ``arrived`` or a stall/permit stop reason (standing scans already observed)."""
+        p, self.pending = self.pending, None
+        if p is None or p["kind"] != "goto":
+            return
+        free_now = self.free_cells()
+        if outcome != "arrived":
+            self._fail(p["cluster"], f"drive:{outcome}", free_now)
+            return
+        uncovered = p["unknown_before"] - self.unknown_in_zone()
+        if uncovered < self.cfg.min_gain_cells:
+            self._fail(p["cluster"], f"little_gain:{uncovered}", free_now)
+
+    # -- helpers --------------------------------------------------------------------------------------------------
+    def _plan(self, rear: tuple, goal: tuple, grid: OccupancyGrid) -> PlanResult:
+        import time
+
+        return plan_hybrid_astar(Pose2D(*rear), Pose2D(*goal), (), self.footprint, self.bounds, self.planner,
+                                 occupancy=grid, deadline=time.monotonic() + self.cfg.plan_deadline_s)
+
+    def _goal_key(self, goal: tuple) -> tuple:
+        return (round(goal[0], 2), round(goal[1], 2), round(math.remainder(goal[2], 2 * math.pi), 2))
+
+    def _fail(self, key: tuple, why: str, free_now: int) -> None:
+        self.failures[key] = self.failures.get(key, 0) + 1
+        self._event("cluster_failed", cluster=list(key), why=why, count=self.failures[key])
+        if self.failures[key] >= self.cfg.fail_limit:
+            self.parked[key] = free_now
+            self._event("parked", cluster=list(key))
+
+    def _event(self, name: str, **kw) -> None:
+        self.events.append({"event": name, **kw})
+
+    def summary(self) -> dict:
+        states = self.map.states()
+        zone = self.map.in_zone
+        return {"end": self.end, "scans": self.map.scans, "zone_cells": int(zone.sum()),
+                "zone_known": int(((states != UNKNOWN) & zone).sum()),
+                "parked": [list(k) for k in self.parked], "events": len(self.events)}
+
+
+__all__ = ["from_site", "to_site", "Decision", "ExploreConfig", "ExploreMap", "Explorer", "FREE", "OCCUPIED", "UNKNOWN", "frontier_clusters"]
