@@ -306,6 +306,7 @@ class Bridge:
         self.slam_inputs = None
         self.live_slam = None
         self._slam_hold = False
+        self._odo_mode: str | None = None  # the scan permit's last odometry mode recorded (DEGRADE, lead 2026-12-09)
         # ``loaded``: the CLI's one read of the vehicle, chassis and bridge parameter files (LoadedConfig) -- the
         # scan permit gets the same vehicle and the record the hashes of those bytes; None reads them here
         if loaded is not None:
@@ -320,8 +321,14 @@ class Bridge:
         # raises the bound by the encoder error width (~0.86 m/s at 0.5) -- the truck may run up to it before the
         # stop. A judging scan permit (A', lead 2026-12-09) keeps the commands under its table's speed so its scans
         # stay placed; an advisory-only one gives the limit back
-        self.cap, self.overspeed_mps = rt.teleop_speed_caps(self.vehicle.teleop_speed_limit_mps, self.params,
-                                                            degrade=bool(degrade), permit_cap_mps=permit_cap)
+        # DEGRADE (user 2026-12-09, "no teleop speed cap"): the cap is the vehicle's own maximum (the wheel rate
+        # limit, rt.vehicle_max_axle_mps) and the speed is the person's duty cap and stick; the overspeed bound rises
+        # with it rather than going off -- in open loop it is the one encoder check left on a runaway past what the
+        # commands can ask (the assumed kff 0.1 is slower than the wheels read unloaded)
+        self.cap, self.overspeed_mps = rt.teleop_speed_caps(
+            self.vehicle.teleop_speed_limit_mps, self.params, degrade=bool(degrade), permit_cap_mps=permit_cap,
+            degrade_max_mps=rt.vehicle_max_axle_mps(self.vehicle),
+            degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle))
         self.kin = RealKinematics(self.vehicle)
         # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
         try:
@@ -329,7 +336,8 @@ class Bridge:
         except (OSError, ValueError) as error:  # the loader turns every content fault into ValueError
             self.battery_scale = None
             print(f"teleop_bridge: {BATTERY_YAML.name}: {error} -- the battery shows no volts", file=sys.stderr)
-        limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
+        limits = (rt.uncapped_teleop_limits if degrade else rt.real_teleop_limits)(
+            TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
         self.limits = limits
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
@@ -515,6 +523,14 @@ class Bridge:
             delay_b = self.core.delay_s(state, received_ns)
             if self.degrade:
                 self.scan_permit.on_state(sample, delay_b, parts=parts)
+                # lead 2026-12-09: the odometry running on one wheel (the other MT missing) is a record row when it
+                # starts and ends, and a console line while it lasts (single_wheel_notes)
+                mode = getattr(self.scan_permit, "odo_mode", None)
+                if mode is not None and mode != self._odo_mode:
+                    if self.record is not None and (self._odo_mode is not None or mode != "both"):
+                        self.record.put_row({"t": "odometry_mode", "odometry": mode, "was": self._odo_mode,
+                                             "host_ns": received_ns})
+                    self._odo_mode = mode
             else:
                 self.scan_permit.on_state(sample, delay_b)
             if self.slam_inputs is not None:
@@ -1085,6 +1101,10 @@ class Bridge:
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""
         notes = [self.core.cap_note() + " · 바퀴 감시·탈출 보조 꺼짐"]
+        one = self.scan_permit.single_wheel() if self.scan_permit is not None and hasattr(
+            self.scan_permit, "single_wheel") else None
+        if one is not None:
+            notes.append(f"한쪽 바퀴 오도메트리(정확도 낮음) — {one} 바퀴와 조향각으로 위치 계산, 국소 지도·표시용")
         if self.lidar_note is not None:
             notes.append(f"라이다 미구성 · 장애물 정지 꺼짐 ({LIDAR_NOTES.get(self.lidar_note, self.lidar_note)})")
         elif self.lidar_view()["state"] == "unjudgeable":
@@ -1851,7 +1871,10 @@ def _main(argv, stop_asked: dict) -> int:
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
-                vehicle=scan_vehicle, v_max_mps=scan_vehicle.teleop_speed_limit_mps,
+                vehicle=scan_vehicle,
+                # an advisory-only permit gives this back as the command cap: DEGRADE's is the vehicle's maximum
+                v_max_mps=(rt.vehicle_max_axle_mps(scan_vehicle) if degrade
+                           else scan_vehicle.teleop_speed_limit_mps),
                 accel_mps2=float(loaded.params.axle_accel_mps2),
                 allow_synthetic=synthetic is not None, degrade=degrade,
                 advisory_only=bool(degrade) and not args.obstacle_stop)

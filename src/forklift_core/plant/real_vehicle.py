@@ -504,10 +504,22 @@ class RealOdometry:
         return OdometryStep(self.pose, integrated, broken, reason)
 
     def update(self, mcu_time_us: int, boot_id: int, count_left: int, count_right: int,
-               steering_rad: float, *, encoder_cut: bool = False) -> OdometryStep:
+               steering_rad: float, *, encoder_cut: bool = False, use_wheel: int | None = None,
+               reference_only: bool = False) -> OdometryStep:
         """``encoder_cut``: the STATE reports a wheel's count continuity broken (mcu-link/2 fault bits 17, 22, 23,
         contract 3.3 host reading) -- the reference is dropped and nothing is integrated across it; the next sample
-        without it re-references (Codex PR review P2)."""
+        without it re-references (Codex PR review P2).
+
+        ``use_wheel`` (0 = L, 1 = R; teleop only, lead 2026-12-09): the distance from that wheel alone with the
+        steering's curvature -- a rear wheel at y = +-track/2 rolls (1 -+ kappa track/2) of the rear axle's distance.
+        The teleop bridge's scan permit asks for it when the other MT is missing; AUTO never does (its odometry stays
+        the two wheels' mean).
+
+        ``reference_only`` (teleop only): this sample is trusted but the interval before it is not (a wheel back after
+        both were missing) -- nothing is integrated, the sample becomes the reference, as the first sample after a
+        cut does (Codex odo r2 P2-2)."""
+        if use_wheel not in (None, 0, 1):
+            raise ValueError("use_wheel must be None, 0 (L) or 1 (R)")
         if boot_id != self._boot:
             first = self._boot is None
             self._boot, self._last_time_us, self._ref = boot_id, None, None
@@ -532,15 +544,21 @@ class RealOdometry:
             return self._step(False, True, "steering_invalid")
         sample = (int(mcu_time_us), int(count_left), int(count_right), kappa)
         ref, self._ref = self._ref, sample
-        if ref is None:
+        if ref is None or reference_only:
             return self._step(False, False, "rereference")
         if sample[0] - ref[0] > self.max_gap_us:
             return self._step(False, True, "gap")
         c = self.cfg
         rot_l = wheel_count_delta(sample[1], ref[1]) * 2 * math.pi / c.counts_per_wheel_rev[0]
         rot_r = wheel_count_delta(sample[2], ref[2]) * 2 * math.pi / c.counts_per_wheel_rev[1]
-        distance = (rot_l * c.wheel_radius_m[0] + rot_r * c.wheel_radius_m[1]) / 2
-        self.pose = advance_arc(*self.pose, distance, (ref[3] + kappa) / 2)
+        k_mid = (ref[3] + kappa) / 2
+        if use_wheel is None:
+            distance = (rot_l * c.wheel_radius_m[0] + rot_r * c.wheel_radius_m[1]) / 2
+        else:
+            side = 1.0 if use_wheel == 0 else -1.0  # L at y = +track/2
+            rot = rot_l if use_wheel == 0 else rot_r
+            distance = rot * c.wheel_radius_m[use_wheel] / (1.0 - side * k_mid * c.track_m / 2)
+        self.pose = advance_arc(*self.pose, distance, k_mid)
         return self._step(True, False, None)
 
 
