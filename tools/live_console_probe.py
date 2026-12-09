@@ -1669,7 +1669,7 @@ async def tour_scenario(p: Probe, args):
     import numpy as np
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from survey_tour import TourDriver, replan_tour_bounded
+    from survey_tour import PlayWarmup, TourDriver, replan_tour_bounded
 
     data = np.load(args.tour_path)
     plan_input = json.loads(str(data["plan_input"])) if "plan_input" in data.files else None
@@ -1708,6 +1708,24 @@ async def tour_scenario(p: Probe, args):
     else:
         arm = await p.request("arm")
         p.arm_gen = (arm or {}).get("arm_gen", 0)
+        if args.tour_play_warmup_m > 0:
+            # the steering play learner's warm-up (sim real defects plan 3.1): near-straight passes, then standing
+            warm = PlayWarmup(args.tour_play_warmup_m, kappa=float(limits.get("curvature_inv_m", 0.36)))
+            tour["play_warmup"] = warm.record()
+            t_warm = time.monotonic()
+            while p.closed_code is None and time.monotonic() - t_warm < args.tour_play_warmup_s:
+                c = warm.step(time.monotonic(), p.state)
+                if c is None:
+                    break
+                await p.teleop(*c, True)
+                await asyncio.sleep(0.05)
+            for _ in range(200):
+                await p.teleop(0.0, 0.0, True)
+                await asyncio.sleep(0.05)
+                if p.standing(p.state or {}):
+                    break
+            tour["play_warmup"] = dict(warm.record(), finished=warm.step(time.monotonic(), p.state) is None,
+                                       wall_s=round(time.monotonic() - t_warm, 1))
         driver.start(time.monotonic())  # a state from before this instant is not a departure (Codex v2.5 P2-4)
         command = None
 
@@ -2637,6 +2655,10 @@ def main():
                     help="place scenario: how long to act as the operator (wall s; the operator budget ends it too)")
     ap.add_argument("--tour-path", type=Path, default=None, help="tour scenario: tools/survey_tour.py's path (.npz)")
     ap.add_argument("--tour-cruise-mps", type=float, default=0.30)
+    ap.add_argument("--tour-play-warmup-m", type=float, default=0.0,
+                    help="before the tour: forward / back near-straight passes of this many metres in all, so the "
+                         "steering play learner has a value (sim real defects plan 3.1); 0 = none")
+    ap.add_argument("--tour-play-warmup-s", type=float, default=240.0, help="wall limit of the warm-up")
     ap.add_argument("--tour-stall-s", type=float, default=60.0, help="tour scenario: no progress this long (wall s)")
     ap.add_argument("--tour-pacing-wait-s", type=float, default=900.0,
                     help="tour scenario: no progress this long while teleop is forbidden for pacing (wall s)")

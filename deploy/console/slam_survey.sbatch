@@ -19,7 +19,8 @@
 #   LAYER_BUDGET (config/layer_latency_budget.yaml, as isaac_live.sbatch; off: none): a survey made with it still
 #   matches the bundles made before it (the budget is no shared input); compare surveys only at the same value
 #   optional: PORT (8799), FACTOR (0.4), SEED (0), EXTRA_ARGS (split on spaces), TOUR (a tour .npz), TOUR_CONFIG
-#   (config/slam_survey_tour.yaml: the judged region's aisles), CYCLE (P-1:D-1,P-1:D-0, without TOUR: the missions,
+#   (config/slam_survey_tour.yaml: the judged region's aisles), PLAY_WARMUP_M (0: metres of near-straight passes before
+#   the tour for the steering play learner, sim real defects plan 3.1), CYCLE (P-1:D-1,P-1:D-0, without TOUR: the missions,
 #   pallet:destination), REFERENCE_RUN (a run of operational missions: its observation poses, its path recorded),
 #   RIGID_RUN (a run of this scene whose scene.usda the moving check lists when the epoch exported none -- a tour
 #   plans no mission, and the runner exports its stage when a mission plans; its stage provenance must match),
@@ -243,7 +244,7 @@ term_relay_hold sup
 SUP=$!
 term_relay_add "$SUP"
 if [ -n "${TOUR:-}" ]; then
-  PROBE_SCENARIO=(--scenario tour --tour-path "$TOUR")
+  PROBE_SCENARIO=(--scenario tour --tour-path "$TOUR" --tour-play-warmup-m "${PLAY_WARMUP_M:-0}")
 else
   PROBE_SCENARIO=(--scenario cycle --cycle "${CYCLE:-P-1:D-1,P-1:D-0}")
 fi

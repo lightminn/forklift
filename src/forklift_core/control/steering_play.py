@@ -10,11 +10,12 @@ that sees the wheels (a gyro), never the measured steering; the distance from th
 Learned near straight only (``|wheel| <= near_straight_rad``): a distance scale error (a slip, the radius) scales the
 measured curvature, which near straight is a small angle (1.3 x near 0.05 rad: about 0.015 rad); and capped at
 ``max_half_rad`` (the configured provisional half-play, a bound only: a larger true play is under-compensated, the
-safe side). Each side starts at the configured value (the team's provisional half-play, the inverse a fixed one
-until the turn says otherwise) and moves slowly (``gain_per_m``: the play drifts with wear, over weeks): a wheel spin
-(the encoders counting, the truck not turning) reads the wheel at 0 and the motor's whole lead as play and feeds back
-through the lead (Codex fix rounds 4-5 P1); at 0.5 /m a 0.75 m spin moves it by about ``0.5 * target * 0.75``
-(0.007 rad at 0.02 rad), wherever it falls.
+safe side). Each side starts at 0, or at ``start_half_rad`` when that is a value verified before (one learned on
+an earlier run or session -- never the provisional configured play: a truck with less play would be overdriven, and
+at a saturated target never learned down, Codex fix round 8 P1), and moves slowly (``gain_per_m``: the play drifts
+with wear, over weeks): a wheel spin (the encoders counting, the truck not turning) reads the wheel at 0 and the
+motor's whole lead as play and feeds back through the lead (Codex fix rounds 4-5 P1); at 0.5 /m a 0.75 m spin moves
+it by about ``0.5 * target * 0.75`` (0.007 rad at 0.02 rad), wherever it falls.
 """
 
 from __future__ import annotations
@@ -25,14 +26,13 @@ from collections import deque
 import numpy as np
 
 STILL_M = 1e-4  # a step under this: the truck stands
-OFF_STRAIGHT_BAND_RAD = 0.006  # off straight a reading lowers the value only below value - this, and only to reading + this
 
 
 class SteeringPlayLearner:
     def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 0.5, window_m: float = 0.1,
-                 settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = 0.005,
+                 settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = 1e-4,
                  start_half_rad: float | None = None) -> None:
-        start = max_half_rad if start_half_rad is None else start_half_rad
+        start = 0.0 if start_half_rad is None else start_half_rad
         if not (math.isfinite(start) and 0.0 <= start <= max_half_rad):
             raise ValueError("start_half_rad must be within [0, max_half_rad]")
         for name, v in (("wheelbase_m", wheelbase_m), ("max_half_rad", max_half_rad), ("gain_per_m", gain_per_m),
@@ -59,7 +59,6 @@ class SteeringPlayLearner:
         self._wheel, self.side, out, self._saturated = self._command(steering_target_rad, m, limit_rad)
         self._motor = m
         self._target = float(np.mean(np.asarray(steering_target_rad, dtype=float)))
-        self._out = float(np.mean(out))
         return out
 
     def preview(self, steering_target_rad, motor_measured_rad, limit_rad: float | None = None) -> np.ndarray:
@@ -117,17 +116,15 @@ class SteeringPlayLearner:
             self._clear_window()  # only samples pushed from one side, inside the limit
             if self._saturated or self.side == 0:
                 return
-        self._steps.append((ds, dyaw, self._motor, self.side, self._target, abs(self._motor - self._out)))
+        self._steps.append((ds, dyaw, self._motor, self.side, self._target))
         self._arc += abs(ds)
         self._ds += ds
         self._dyaw += dyaw
         self._m_arc += self._motor * abs(ds)
         self._t_arc += self._target * abs(ds)
-        self._lag_arc += abs(self._motor - self._out) * abs(ds)
         while self._steps and self._arc - abs(self._steps[0][0]) >= self.window_m:
-            s, y, m, _, d, lag = self._steps.popleft()
+            s, y, m, _, d = self._steps.popleft()
             self._t_arc -= d * abs(s)
-            self._lag_arc -= lag * abs(s)
             self._arc -= abs(s)
             self._ds -= s
             self._dyaw -= y
@@ -136,24 +133,14 @@ class SteeringPlayLearner:
             return
         wheel = math.atan(self.wheelbase_m * self._dyaw / self._ds)
         motor = self._m_arc / self._arc
-        near_ = (abs(self._t_arc / self._arc) <= self.near_straight_rad
-                 and abs(wheel) <= self.near_straight_rad + self.max_half_rad)
+        if abs(self._t_arc / self._arc) > self.near_straight_rad or abs(wheel) > self.near_straight_rad + self.max_half_rad:
+            # off straight: a distance scale error grows with the angle (read on the window's asked angle, the wheel
+            # allowed the bound's lead on top -- a verified start may lead a wheel past the asked angle until it is
+            # learned down, Codex fix round 6 P1)
+            return
         # the whole window pushed from one side: the wheel trails the motor by that side's play (none: the motor at or
         # behind the wheel, read as no play -- what brings a value learned too high back down)
         gap = min(max(0.0, (motor - wheel) * self.side), self.max_half_rad)
-        half_ = self.half_up if self.side > 0 else self.half_down
-        steady_ = self._lag_arc / self._arc <= 0.005  # the motor at its commanded target, not slewing behind it
-        if not near_ and (gap >= half_ - OFF_STRAIGHT_BAND_RAD or not steady_):
-            # off straight a distance scale error grows with the angle -- but a slip or a spin counts more travel than
-            # driven, which reads the wheel short and the gap long: off straight a reading may lower the value (the wheel
-            # driven past the asked angle: too much lead, Codex fix round 7 P1), never raise it. Near straight: the
-            # window's asked angle, the read wheel allowed the bound's overdrive (Codex fix round 6 P1). Off straight only
-            # a steady window: a motor still slewing behind its target reads the gap short. And a band: off straight
-            # the value comes down only to the reading plus the band, so a one-sided filter does not drag a right value
-            # down on the readings' noise
-            return
-        if not near_:
-            gap = gap + OFF_STRAIGHT_BAND_RAD
         gain = self.gain_per_m
         self._learned_m[self.side] += abs(ds)
         if self.side > 0:
@@ -163,7 +150,7 @@ class SteeringPlayLearner:
 
     def _clear_window(self) -> None:
         self._steps = deque()
-        self._arc = self._ds = self._dyaw = self._m_arc = self._t_arc = self._lag_arc = 0.0
+        self._arc = self._ds = self._dyaw = self._m_arc = self._t_arc = 0.0
 
     def _restart(self) -> None:
         self._clear_window()

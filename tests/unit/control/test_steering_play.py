@@ -48,9 +48,11 @@ def weave(n_legs, metres=2.0, amp=0.04, step=0.005):
     return [amp if (i // per) % 2 == 0 else -amp for i in range(n_legs * per)]
 
 
-def test_it_starts_at_the_provisional_value():
+def test_it_starts_at_zero_or_at_a_verified_value():
     p = SteeringPlayLearner(L, CAP)
-    assert p.half_up == p.half_down == CAP and p.record()["start_half_rad"] == CAP
+    assert p.half_up == p.half_down == 0.0 and p.record()["start_half_rad"] == 0.0
+    q = SteeringPlayLearner(L, CAP, start_half_rad=0.04)  # learned on an earlier run
+    assert q.half_up == q.half_down == 0.04
 
 
 def test_no_play_learns_none_and_steers_as_asked():
@@ -80,7 +82,7 @@ def test_the_offset_follows_the_side_the_motor_pushes_from():
     assert np.allclose(down, -0.15)
     p2 = SteeringPlayLearner(L, CAP, start_half_rad=0.0)
     assert np.allclose(p2.target(np.array([0.1, 0.12]), np.array([0.0, 0.0])), [0.1, 0.12])  # no play: as asked
-    p3 = SteeringPlayLearner(L, CAP)
+    p3 = SteeringPlayLearner(L, CAP, start_half_rad=CAP)
     assert np.allclose(p3.preview(np.array([0.1, 0.12]), np.array([0.0, 0.0])), [0.1 + CAP, 0.12 + CAP])
     assert p3.side == 0  # a preview changes nothing
 
@@ -88,10 +90,10 @@ def test_the_offset_follows_the_side_the_motor_pushes_from():
 def test_nothing_is_learned_while_settling_standing_or_at_the_steering_limit():
     p, t = SteeringPlayLearner(L, CAP, settle_m=0.2, window_m=0.1), Truck(0.117)
     run(p, t, [0.04] * 55)  # 0.275 m: the settle (0.2) and a fresh window (0.1) not yet both behind
-    assert p.half_up == p.half_down == CAP
+    assert p.half_up == p.half_down == 0.0
     p, t = SteeringPlayLearner(L, CAP), Truck(0.117)
     run(p, t, weave(8), limit=0.01)  # every target cut at the limit
-    assert p.half_up == p.half_down == CAP
+    assert p.half_up == p.half_down == 0.0
     p, t = SteeringPlayLearner(L, CAP), Truck(0.117)
     run(p, t, weave(8))
     kept = (p.half_up, p.half_down)
@@ -115,7 +117,7 @@ def test_reset_returns_to_the_start():
     assert p.half_up > 0.0
     p.reset()
     assert p.half_up == p.half_down == 0.0 and p.record()["half_up_rad"] == 0.0
-    assert SteeringPlayLearner(L, CAP).record()["half_up_rad"] == CAP
+    assert SteeringPlayLearner(L, CAP).record()["half_up_rad"] == 0.0
 
 
 def test_a_zero_offset_is_learned_as_unequal_sides():
@@ -194,7 +196,7 @@ def test_a_reversal_inside_the_settle_restarts_it():
     p, t = SteeringPlayLearner(L, CAP), Truck(0.117)
     run(p, t, [0.04] * 38)  # 0.19 m, inside the settle: nothing in the window
     run(p, t, [-0.04] * 55, direction=-1.0)  # 0.275 m back: under settle + window
-    assert p.half_up == p.half_down == CAP
+    assert p.half_up == p.half_down == 0.0
 
 
 def test_from_the_provisional_start_a_play_free_truck_comes_down_under_a_constant_request():
@@ -207,15 +209,11 @@ def test_from_the_provisional_start_a_play_free_truck_comes_down_under_a_constan
     assert p.half_up < 0.01 and abs(t.curvature() - 0.03) < 0.01
 
 
-def test_off_straight_the_value_may_come_down_but_never_up():
-    """Codex fix round 7 P1: no play, a constant 0.08 1/m (past the near-straight gate) -- the provisional start's
-    overdrive must still come down; a spin off straight (the wheel read at 0) must still not raise it."""
-    p, t = SteeringPlayLearner(L, CAP), Truck(0.0)
-    d = math.atan(L * 0.08)
-    run(p, t, [d] * 1000)  # 5 m
-    assert p.half_up < 0.015 and abs(t.curvature() - 0.08) < 0.025  # down to the off-straight band (0.006) and noise
+def test_a_spin_off_straight_never_raises_the_value():
+    """Codex fix rounds 3-8: off straight nothing is read (a slip or a spin reads the gap long)."""
     q, tq = SteeringPlayLearner(L, CAP, start_half_rad=0.02), Truck(0.04)
+    d = math.atan(L * 0.08)
     for _ in range(int(1.5 * 120) * 4):
         tq.command(q.target([d, d], [tq.motor, tq.motor]))
         q.observe(0.5 / 120, 0.0)  # a spin: the encoders count, no turn
-    assert q.half_up <= 0.02
+    assert q.half_up == q.half_down == 0.02

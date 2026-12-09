@@ -906,3 +906,42 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+class PlayWarmup:
+    """Before the tour: forward / back passes of ``pass_m`` on the state's pose, the curvature flipped between
+    +``curvature_inv_m`` and its negative every ``flip_m`` -- near straight both ways, where the steering play learner
+    reads (sim real defects plan 3.1, lead 2026-12-10: the learner starts at 0, so a short drive gives it a value before
+    the tour, as the operator's teleop to M1-M3 does on the truck). A reverse pass repeats the forward pattern, which
+    undoes its heading, so the truck ends near where it started. ``step`` gives (speed ratio, curvature ratio), or None
+    once ``total_m`` is driven; zero while there is no pose."""
+
+    def __init__(self, total_m: float, pass_m: float = 1.5, flip_m: float = 0.5, curvature_inv_m: float = 0.06,
+                 kappa: float = 0.36, speed_ratio: float = 0.5):
+        self.total_m, self.pass_m, self.flip_m = float(total_m), float(pass_m), float(flip_m)
+        self.ratio, self.speed = float(curvature_inv_m) / float(kappa), float(speed_ratio)
+        self.done_m, self._pass, self._from, self.passes = 0.0, 0, None, 0
+
+    def step(self, now: float, s: dict | None):
+        if self.done_m >= self.total_m - 1e-9:
+            return None
+        pose = (s or {}).get("pose") or {}
+        if pose.get("x_m") is None:
+            return (0.0, 0.0)
+        xy = (float(pose["x_m"]), float(pose["y_m"]))
+        if self._from is None:
+            self._from = xy
+        d = math.hypot(xy[0] - self._from[0], xy[1] - self._from[1])
+        if d >= self.pass_m:
+            self.done_m += d
+            self._pass, self._from, self.passes = self._pass + 1, xy, self.passes + 1
+            if self.done_m >= self.total_m - 1e-9:
+                return None
+            d = 0.0
+        sign = 1.0 if self._pass % 2 == 0 else -1.0
+        flip = 1.0 if int(d / self.flip_m) % 2 == 0 else -1.0
+        return (sign * self.speed, flip * self.ratio)
+
+    def record(self) -> dict:
+        return {"total_m": self.total_m, "pass_m": self.pass_m, "flip_m": self.flip_m, "curvature_ratio": self.ratio,
+                "speed_ratio": self.speed, "driven_m": round(self.done_m, 3), "passes": self.passes}

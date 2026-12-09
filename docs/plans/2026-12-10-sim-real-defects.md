@@ -99,9 +99,7 @@ tour failed at its first cusp with it).
   the steering-table measurement S4 stays the fix). The modelled wheel side is `w = clip(w,
   m - half_up, m + half_down)` from the measured motor side `m` (the mean of the two joints; one offset for both).
 - Command: for the steering target `d` (the Ackermann target, mean of the two) the side becomes up when `d > w`,
-  down when `d < w` (unchanged inside 0.005 rad: with a value above the true play the wheel model is off, and a
-  narrower band flipped the side every few ticks as the value came down, each flip clearing the window -- Codex fix
-  round 6 P1), and the motor target is `d + half_up` or `d - half_down` per joint;
+  down when `d < w` (unchanged inside 1e-4 rad, and the motor target is `d + half_up` or `d - half_down` per joint;
   the slew and the creep act on that target. A target cut at the steering limit is marked and not learned from.
 - Learning input, source-agnostic: per step the signed travel `ds` (the rear encoders') and the heading change `dyaw`
   over the same interval from a source that sees the wheels, never the measured steering. Simulation: the odometry
@@ -113,21 +111,26 @@ tour failed at its first cusp with it).
   lead as play, feeding back through the lead -- Codex fix rounds 4-5 P1: at 10 /m a 0.75 m spin on 0.03 1/m ran it
   to the cap, also inside a side's first metre when only that metre was fast; at 0.5 /m it moves at most about
   0.007 rad wherever it falls). Only near straight -- the window's asked angle `|d_avg| <= 0.05 rad`, the read wheel
-  within 0.05 rad plus the bound (from the provisional start a play-free wheel is overdriven by up to the bound and
-  must still be read, or the value never comes down under a constant TELEOP request -- Codex fix round 6 P1;
-  converged, the wheel is near the asked angle and the scale-error bound below is as before). Off straight a steady
-  window (the motor within 0.005 rad of its commanded target) may lower the value, never raise it: a slip or a spin
-  counts more travel than driven, reading the wheel short and the gap long, so it cannot fake a lower reading; the
-  wheel driven past the asked angle is too much lead at any angle (Codex fix round 7 P1: a play-free truck asked a
-  constant 0.08 1/m stayed at 0.169). Only below the value less 0.006 rad and only down to the reading plus 0.006
-  (a one-sided filter would drag a right value down on the readings' noise); the values still come in low, B 0.117
-  learning about 0.042-0.048 against 0.0585 -- under-compensated, the safe side) (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
+  within 0.05 rad plus the bound (a verified start may lead the wheel past the asked angle until it is learned down,
+  Codex fix round 6 P1) (`|wheel| <= 0.05 rad`): a distance scale error scales the measured
   curvature, a small angle near straight (Codex fix round 3 P1: no play, 1.3 x travel on a 0.28 1/m curve taught
   0.030 rad; gated, nothing, and about 0.014 rad at most near straight). Nothing learns in the first 0.2 m after a
   standstill or a direction change (inside the settle too, Codex fix round 4 P2), the window cleared there. A tick
   the inverse does not command (a hold, the pocket phases, the near tracker) moves the wheel model with the motor and
   breaks the window; the tick's last call counts (the assembly, then a TELEOP target: commanded). Kept across
   missions (the truck's own play), reset with the run.
+- Start (Codex fix round 8 P1, lead agreed 2026-12-10): each side starts at **0**, or at a value verified before
+  (learned on an earlier run or session, `start_half_rad`, its source recorded) -- never the provisional configured
+  play. Started there a truck with less play is overdriven, and at a saturated target (0.3 1/m asked on a play-free
+  truck: 0.389 1/m after 5 m) never learns it down; started at 0 the value only rises from near-straight readings, and
+  under-compensating is the safe side. Rounds 6-7 lowered the value off straight on steady windows instead; dropped:
+  an over-counted distance reads the gap short on the down-pushing side too (Codex round 8 P2: B 0.117, 0.0585 cut to
+  0.0506 in 2 s). The first metres without a value are covered by a warm-up, not by a start value: the survey tour
+  begins with `--tour-play-warmup-m` (`PLAY_WARMUP_M` on `slam_survey.sbatch`; `tools/survey_tour.py` `PlayWarmup`):
+  forward / back passes of 1.5 m at a 0.06 1/m curvature flipped every 0.5 m, ending near the start; on the truck the
+  operator's teleop to M1-M3 does the same (learning there, 3.1b). CPU tour (`--warm` 6 or 12 m, start 0, seeds 0-1):
+  B 0 / 0.08 / 0.117 / 0.13 all arrive, B 0.117 learning 0.0555-0.0562 against 0.0585; without the warm-up B 0.117 and
+  0.13 fail 4.2 m in.
 - Applied: AUTO ticks of observe / approach / transport / return_home (`assemble_command`) and the simulation's TELEOP
   branch (the survey tour, `core.steer_play_target`); not while the near tracker runs, not in insert / lift / extract
   / lower / withdraw, not while a scene escape or a scene replan (its standing presteer settles on the nominal angle)
