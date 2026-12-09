@@ -160,7 +160,15 @@ the console's ages: all stay on MONOTONIC, with no conversion and no cross-proce
     decision plus 5 ms, the escape ends now. "Next decision" means the later of the last real gap and a D5 stall of
     80 ms, so one late decision near the end still finds the board holding. The escape ends about 0.1 s before its
     4 s. The operator's command deadline and the lease cut every teleop DRIVE the same way and are renewed each cycle,
-    so their lapse stopping the board is the general teleop rule; it is not specific to the escape (Codex round 5). The end's zero then reaches the board while the last nonzero DRIVE still
+    so their lapse stopping the board is the general teleop rule; it is not specific to the escape (Codex round 5).
+    The check applies only when the escape's cut is shorter than the decision's own life. When the life binds, the
+    board holds the DRIVE as it holds any teleop DRIVE (Codex round 6).
+  - Known trade-off of honouring the operator's deadline (Codex round 6). Suppose a command has only a few ms left
+    because the console went about 1 s without a refresh (the command age limit is 1 s). A refresh that lands in the
+    last ~12 % of that remainder can arrive after the board already stopped, because the board's validity is
+    shortened by × 0.999 / 1.1255 so that it never outlives the deadline. The alternative is a board that may run past
+    the operator's deadline under a slewed host clock, which is the round-2 P1 this change fixes. Before this change
+    the echo age (5-10 ms) produced the same case. At the console's 50 Hz the window is never reached. The end's zero then reaches the board while the last nonzero DRIVE still
     holds, rather than the board's own STOPPING stopping the session. This was already possible before this change:
     the board counts validity from the echo's acquisition, not the receipt.
 - **Kept as a follow-up, not this PR** (Codex implementation round 1 P1, pre-existing): autonomy and observe have no

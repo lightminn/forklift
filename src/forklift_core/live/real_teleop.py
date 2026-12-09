@@ -2477,7 +2477,12 @@ class TeleopBridge:
         span = int(deadline_ns) - int(smp.host_ns)
         if d is None or span <= 0:
             return True
-        valid = min(int(self.host.cfg.cap_ms), mcu_span_ms(span))
+        cap = int(self.host.cfg.cap_ms)
+        valid = min(cap, mcu_span_ms(span))
+        if valid >= min(cap, mcu_span_ms(int(now_ns) + OUT_LIFE_NS - int(smp.host_ns))):
+            # the decision's own life binds, not the escape's cut: the board holds this DRIVE as any teleop DRIVE
+            # (Codex host-clock impl r6 P2-1) -- the escape's end is not what would run it out
+            return False
         runout = int(smp.host_ns) - int(math.ceil(d * 1e9)) + mono_floor_ns(valid)
         wait_ns = int(max(self._decision_gap_s(), ESCAPE_END_STALL_S) * 1e9) + ESCAPE_END_ALLOWANCE_NS
         return runout < now_ns + wait_ns
