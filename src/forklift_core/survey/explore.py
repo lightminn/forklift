@@ -23,14 +23,17 @@ floor pallets, which the field procedure clears from the zone (plan 6.5).
 - **Goal**: per cluster, rear-axle positions ``standoff_m`` from its centroid on ``bearings`` bearings, each at
   the current heading, its reverse and the heading facing the centroid (the LiDAR sees all round: the heading is
   chosen for the turning radius alone; a heading change costs ``turn_cost_m`` x |change| / pi). Clusters are tried
-  in their best candidate's order, at most ``max_plans_per_cluster`` each and ``max_plans`` in all; a plan shorter
-  than ``min_leg_m`` is no leg, one longer than the path budget left is not taken (no leg fits -> "partial"). Score = unknown cells a
+  in their best candidate's order, at most ``max_plans_per_cluster`` each and ``max_plans`` in all; a candidate
+  planned without a leg is remembered, so the next decision goes on with the next ones. A plan shorter than
+  ``min_leg_m`` is no leg, one longer than the path budget left is not taken (every candidate tried and only such
+  legs found -> "partial"). Score = unknown cells a
   ray cast from the pose sees (stopped at occupied, ``view_range_m``) / (straight distance + 1 m); candidates seeing
   fewer than ``min_gain_cells`` are dropped. At most ``max_plans`` candidates are planned per decision, best first.
-- **Failure and parking**: a cluster whose candidates all fail to plan, whose drive stalled, or whose arrival
+- **Failure and parking**: a cluster whose every candidate has been planned without a leg, whose drive stalled, or whose arrival
   uncovered fewer than ``min_gain_cells`` unknown cells counts one failure; ``fail_limit`` failures park it. A parked
   cluster comes back only after the map gained ``revive_free_cells`` free cells since it was parked.
-- **Start**: no decision before ``min_scans`` standing scans with at least ``min_used_beams`` usable beams each (one scan cannot make a frontier). The start area is
+- **Start**: no decision before ``min_scans`` standing scans with at least ``min_used_beams`` usable beams each,
+  spread over ``min_sectors`` of twelve 30-degree sectors (one scan cannot make a frontier). The start area is
   under the truck at the handover pose and at the home pose (the start T, the return goal: the supplement drive
   needs the last stop there).
 - **End**: no cluster left -> "complete"; clusters left but all parked, or the time or path budget spent ->
@@ -79,6 +82,7 @@ class ExploreConfig:
     max_plans_per_cluster: int = 4
     min_leg_m: float = 0.2
     min_used_beams: int = 20
+    min_sectors: int = 9  # of twelve 30-degree sectors holding a usable beam
     plan_deadline_s: float = 2.0
     fail_limit: int = 2
     revive_free_cells: int = 200
@@ -195,8 +199,11 @@ class ExploreMap:
         hx, hy = self.cell(ex[mark], ey[mark])
         inside = (hx >= 0) & (hx < self.nx) & (hy >= 0) & (hy < self.ny)
         np.add.at(self.hits.reshape(-1), np.unique(hx[inside] * self.ny + hy[inside]), 1)
-        if int(ok.sum()) >= cfg.min_used_beams:
-            self.scans += 1  # only a scan with evidence counts toward min_scans
+        sectors = np.unique(np.floor(np.mod(ang[ok], 2 * math.pi) / (2 * math.pi / 12)).astype(int)).size
+        if int(ok.sum()) >= cfg.min_used_beams and sectors >= cfg.min_sectors:
+            # only a scan with evidence all round counts toward min_scans: a narrow one cannot tell an exhausted
+            # survey from a blind one
+            self.scans += 1
         return {"beams": int(rng.size), "used": int(ok.sum()), "marked": int(mark.sum()), "body": int(body.sum())}
 
     def states(self) -> np.ndarray:
@@ -259,6 +266,8 @@ class Explorer:
         self.end: str | None = None
         self.result: str | None = None
         self.no_plan_streak = 0
+        self.budget_limited: set = set()  # clusters with a leg found only past the path budget
+        self.tried_goals: dict = {}  # cluster key -> candidate goals already planned without a leg
         self.return_tries = 0
         self.pending: dict | None = None
         self.events: list = []
@@ -294,7 +303,8 @@ class Explorer:
         # the in-zone unknown cells within 1 m of a cluster: a frontier with less behind it is seen out, not a goal
         r = int(round(1.0 / self.cfg.resolution_m))
         i0, j0 = np.maximum(members.min(axis=0) - r, 0)
-        i1, j1 = members.max(axis=0) + r + 1
+        i1 = min(int(members[:, 0].max()) + r + 1, self.map.nx)
+        j1 = min(int(members[:, 1].max()) + r + 1, self.map.ny)
         near = np.zeros((i1 - i0, j1 - j0), bool)
         near[members[:, 0] - i0, members[:, 1] - j0] = True
         oi, oj = np.mgrid[-r:r + 1, -r:r + 1]
@@ -384,54 +394,60 @@ class Explorer:
         cands.sort(key=lambda r: -r[0])
         offered = {key for _, key, _, _ in cands}
         tried: dict = {}
-        exhausted: set = set()  # clusters whose every candidate was planned and failed
-        over_budget = 0
         plans = 0
+        untried_left = False
+        exhausted: list = []  # clusters whose every candidate has now been planned without a leg
         for key in dict.fromkeys(k for _, k, _, _ in cands):  # clusters in their best candidate's order
-            mine = [c for c in cands if c[1] == key]
+            done = self.tried_goals.setdefault(key, set())
+            mine = [c for c in cands if c[1] == key and self._goal_key(c[2]) not in done]
             for score, _, goal, gain in mine[:cfg.max_plans_per_cluster]:
                 if plans >= cfg.max_plans:
                     break
                 plans += 1
+                done.add(self._goal_key(goal))  # the next decision goes on with the candidates after it (P2-1)
                 plan = self._plan(rear, goal, grid)
                 if plan.success and (plan.length_m < cfg.min_leg_m or len(plan.poses) < 2):
-                    tried.setdefault(key, []).append("zero_length")  # a stand-in-place answer is no leg (P2-1)
+                    tried.setdefault(key, []).append("zero_length")  # a stand-in-place answer is no leg
                     continue
                 if plan.success and plan.length_m > budget_left_m:
                     tried.setdefault(key, []).append("over_budget")
-                    over_budget += 1
+                    self.budget_limited.add(key)
                     continue
                 tried.setdefault(key, []).append(plan.status)
                 if plan.success:
                     self.no_plan_streak = 0
+                    self.tried_goals.pop(key, None)
                     self.pending = {"cluster": key, "unknown_before": self.unknown_in_zone(states), "kind": "goto"}
                     self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score,
                                 length_m=float(plan.length_m), budget_left_m=float(budget_left_m))
                     return Decision("goto", plan=plan, cluster=key, note={"gain": gain})
+            if any(self._goal_key(c[2]) not in done for c in mine):
+                untried_left = True
             else:
-                if len(tried.get(key, ())) >= min(len(mine), cfg.max_plans_per_cluster):
-                    exhausted.add(key)
-            if plans >= cfg.max_plans:
-                break
-        if over_budget and not any(s == "success" for v in tried.values() for s in v):
-            # a leg that fits was found nowhere, but some leg would have gone past the budget: the budget ends it
-            self._event("budget", left_m=float(budget_left_m), over_budget=over_budget)
-            self.mode, self.result = "return", "partial"
-            return None
-        # nothing planned: a cluster with no candidate or with all its tried candidates failed counts one failure;
-        # one the plan cap left untried does not (it is tried next time)
+                exhausted.append(key)
+        # nothing planned this time. A cluster with no candidate, or whose every candidate has now been planned
+        # without a leg, counts one failure (and starts its candidates over); one with candidates left does not.
         for m in clusters:
             key = self._key(m)
             if key not in offered:
                 self._fail(key, "no_candidate", free_now)
-            elif key in exhausted:
+            elif key in exhausted and key not in self.budget_limited:
+                self.tried_goals.pop(key, None)
                 self._fail(key, "plan_failed", free_now)
-        self.no_plan_streak += 1
-        self._event("no_plan", tried={str(k): v for k, v in tried.items()}, streak=self.no_plan_streak)
-        if self.no_plan_streak >= cfg.abort_after:
-            self.end = "aborted"
-            return Decision("done", end=self.end)
-        return Decision("wait", note={"tried": len(tried)})
+        limited = self.budget_limited & {self._key(m) for m in clusters}
+        if limited and not untried_left:
+            # every candidate tried, and the only legs found went past the budget: the budget ends the exploring
+            self._event("budget", left_m=float(budget_left_m), clusters=[list(k) for k in limited])
+            self.mode, self.result = "return", "partial"
+            return None
+        self._event("no_plan", tried={str(k): v for k, v in tried.items()}, untried_left=untried_left,
+                    streak=self.no_plan_streak)
+        if not untried_left:
+            self.no_plan_streak += 1
+            if self.no_plan_streak >= cfg.abort_after:
+                self.end = "aborted"
+                return Decision("done", end=self.end)
+        return Decision("wait", note={"tried": len(tried), "untried_left": untried_left})
 
     def _return(self, states: np.ndarray, rear: tuple) -> Decision:
         grid = self.planning_grid(states)
@@ -475,6 +491,9 @@ class Explorer:
 
         return plan_hybrid_astar(Pose2D(*rear), Pose2D(*goal), (), self.footprint, self.bounds, self.planner,
                                  occupancy=grid, deadline=time.monotonic() + self.cfg.plan_deadline_s)
+
+    def _goal_key(self, goal: tuple) -> tuple:
+        return (round(goal[0], 2), round(goal[1], 2), round(math.remainder(goal[2], 2 * math.pi), 2))
 
     def _fail(self, key: tuple, why: str, free_now: int) -> None:
         self.failures[key] = self.failures.get(key, 0) + 1

@@ -52,25 +52,28 @@ class Room:
         r[::nan_every] = np.nan
         return (lx, ly, yaw), r, -math.pi, 2 * math.pi / beams
 
-    def checker(self, fp=FOOTPRINT):
-        """The planner's exact rectangle-against-cells test on the truth cells (no sampling gaps)."""
-        if getattr(self, "_checker", None) is None:
+    def checker(self, bounds=None, fp=FOOTPRINT):
+        """The planner's exact rectangle-against-cells test on the truth cells; ``bounds`` default: the room + 5 m."""
+        if bounds is None:
             nx, ny = self.occ.shape
             bounds = Bounds(self.x0 - 5.0, self.x0 + nx * self.res + 5.0, self.y0 - 5.0, self.y0 + ny * self.res + 5.0)
-            self._checker = make_checker((), fp, bounds, OccupancyGrid(self.x0, self.y0, self.res, self.occ))
-        return self._checker
+        return make_checker((), fp, bounds, OccupancyGrid(self.x0, self.y0, self.res, self.occ))
 
     def overlaps(self, poses, step_m=0.02):
-        """Whether the footprint touches a truth wall anywhere along the poses (densified between samples)."""
+        """Whether the footprint touches a truth wall anywhere along the poses: every densified sample is checked
+        with a margin of the largest footprint-point displacement to its neighbour, so nothing between two samples
+        is missed (a point between them lies within that distance of one of them)."""
         ck = self.checker()
+        reach = math.hypot(max(FOOTPRINT.front_m, FOOTPRINT.rear_m), FOOTPRINT.half_width_m)
         poses = np.asarray(poses, float)
         for p0, p1 in zip(poses[:-1], poses[1:], strict=True):
             n = max(1, int(math.ceil(math.hypot(*(p1[:2] - p0[:2])) / step_m)),
                     int(math.ceil(abs(math.remainder(p1[2] - p0[2], 2 * math.pi)) / 0.01)))
             dyaw = math.remainder(p1[2] - p0[2], 2 * math.pi)
+            margin = (math.hypot(*(p1[:2] - p0[:2])) + abs(dyaw) * reach) / n
             for k in range(n + 1):
                 f = k / n
-                if not ck.free((p0[0] + f * (p1[0] - p0[0]), p0[1] + f * (p1[1] - p0[1]), p0[2] + f * dyaw), 0.0):
+                if not ck.free((p0[0] + f * (p1[0] - p0[0]), p0[1] + f * (p1[1] - p0[1]), p0[2] + f * dyaw), margin):
                     return True
         return len(poses) == 1 and not ck.free(tuple(poses[0]), 0.0)
 
@@ -122,21 +125,24 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
     return ex, path, legs
 
 
-def coverage(room, ex, view_m=6.0, sample_m=0.5, headings=8):
+def coverage(room, ex, view_m=6.0, sample_m=0.5, headings=8, mast_deg=0.0):
     """Known-free share of the cells a reachable sensor pose sees (plan 6.6's denominator, computed from truth).
 
     Reachable: rear-axle positions on a ``sample_m`` lattice inside the planner's bounds where the footprint fits the
     truth at one of ``headings`` headings (planner clearance), 8-connected to the start. Seen: truth-free in-zone
     explorer cells a ray cast from such a pose's LiDAR reaches within ``view_m`` before a truth wall."""
-    ck = room.checker()
+    ck = room.checker(bounds=ex.bounds)  # the whole footprint inside the planner's bounds, as a plan needs
     clr = ex.planner.clearance_m
     b = ex.bounds
     xs = np.arange(b.x_min_m, b.x_max_m + 1e-9, sample_m)
     ys = np.arange(b.y_min_m, b.y_max_m + 1e-9, sample_m)
+    yaws = [2 * math.pi * k / headings for k in range(headings)]
+    fit_yaws = {}
     fits = np.zeros((xs.size, ys.size), bool)
     for i, x in enumerate(xs):
         for j, y in enumerate(ys):
-            fits[i, j] = any(ck.free((x, y, 2 * math.pi * k / headings), clr) for k in range(headings))
+            fit_yaws[i, j] = [w for w in yaws if ck.free((x, y, w), clr)]
+            fits[i, j] = bool(fit_yaws[i, j])
     si = int(np.argmin(np.abs(xs - ex.start[0])))
     sj = int(np.argmin(np.abs(ys - ex.start[1])))
     reach = np.zeros_like(fits)
@@ -150,14 +156,22 @@ def coverage(room, ex, view_m=6.0, sample_m=0.5, headings=8):
     seen = np.zeros((m.nx, m.ny), bool)
     t = np.arange(1, int(view_m / 0.02)) * 0.02
     a = np.linspace(-math.pi, math.pi, 360, endpoint=False)
+    rays = a[np.abs(a) >= math.radians(mast_deg)] if mast_deg > 0 else a  # the test LiDAR's own blind band
     for i, j in zip(*np.nonzero(reach), strict=True):
-        px = xs[i] + np.cos(a)[:, None] * t[None, :]
-        py = ys[j] + np.sin(a)[:, None] * t[None, :]
-        clear = np.cumsum(room.blocked(px, py), axis=1) == 0
-        ix, iy = m.cell(px[clear], py[clear])
-        ok = (ix >= 0) & (ix < m.nx) & (iy >= 0) & (iy < m.ny)
-        seen[ix[ok], iy[ok]] = True
+        for w in fit_yaws[i, j]:  # from the LiDAR of each pose that fits, as Room.scan casts
+            lx, ly = xs[i] + LIDAR_X_M * math.cos(w), ys[j] + LIDAR_X_M * math.sin(w)
+            _see(room, m, seen, lx, ly, w + rays, t)
     truth_free = ~room.blocked(m.cx, m.cy)
     denom = seen & truth_free & m.in_zone
     known = ex.map.states() == 1
     return float((known & denom).sum() / max(1, denom.sum()))
+
+
+def _see(room, m, seen, lx, ly, angles, t):
+    """Mark the explorer cells the rays from (lx, ly) reach before a truth wall."""
+    px = lx + np.cos(angles)[:, None] * t[None, :]
+    py = ly + np.sin(angles)[:, None] * t[None, :]
+    clear = np.cumsum(room.blocked(px, py), axis=1) == 0
+    ix, iy = m.cell(px[clear], py[clear])
+    ok = (ix >= 0) & (ix < m.nx) & (iy >= 0) & (iy < m.ny)
+    seen[ix[ok], iy[ok]] = True

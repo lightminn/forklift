@@ -73,7 +73,7 @@ def test_real_zone_handover_at_m3_returns_to_start_t(mast_deg):
     assert not room.overlaps(path)
     x, y, yaw = path[-1]
     assert math.hypot(x - home[0], y - home[1]) <= 0.3 and abs(math.remainder(yaw - home[2], 2 * math.pi)) <= 0.17
-    assert coverage(room, ex) >= 0.90
+    assert coverage(room, ex, mast_deg=mast_deg) >= 0.90
 
 
 def test_heading_bias_keeps_clear_of_walls():
@@ -97,7 +97,7 @@ def test_unreachable_frontier_parks_and_ends_partial():
 
 def test_budget_ends_partial_and_returns():
     room, start = ROOMS["dead_end"]
-    ex, path, legs = run(room, zone_of(room), start, factory(ExploreConfig(path_budget_m=6.0)))
+    ex, path, legs = run(room, zone_of(room), start, factory(ExploreConfig(path_budget_m=6.0, plan_deadline_s=0.5)))
     assert ex.end == "partial"
     assert any(e["event"] == "budget" for e in ex.events)
     gotos = [e for e in ex.events if e["event"] == "goto"]
@@ -176,12 +176,17 @@ def test_cluster_left_untried_by_the_cap_is_not_failed(monkeypatch):
     clusters = [m for m in frontier_clusters(states, ex.map.in_zone, 6)
                 if ex._behind(states, m) >= ex.cfg.min_gain_cells]
     fail = PlanResult(False, "no_path", np.zeros((0, 3)), np.zeros(0, np.int8), np.zeros(0), 0.0, 0)
-    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid: fail)
-    ex.decide(start, 0.0, 0.0)
-    planned = [e for e in ex.events if e.get("why") == "plan_failed"]
-    assert len(planned) == 1  # only the one cluster the cap let plan counts a failure
-    if len(clusters) >= 2:
-        assert len(ex.failures) < len(clusters) or any(e.get("why") == "no_candidate" for e in ex.events)
+    calls = []
+    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid: calls.append(goal) or fail)
+    d = ex.decide(start, 0.0, 0.0)
+    # one candidate planned: the cluster still has candidates, so nothing is failed and the next decision goes on
+    assert d.kind == "wait" and d.note["untried_left"]
+    assert not ex.failures
+    while not ex.failures and len(calls) < 500:
+        ex.decide(start, 0.0, 0.0)
+    # the first failure comes only once every candidate of that cluster has been planned, each exactly once
+    assert ex.failures and len(calls) > 1 and len(set(calls)) == len(calls)
+    assert clusters
 
 
 def test_site_frame_round_trip_with_a_rotated_start():
@@ -190,3 +195,23 @@ def test_site_frame_round_trip_with_a_rotated_start():
     back = from_site(to_site(pose, start_t), start_t)
     assert np.allclose(back[:2], pose[:2]) and abs(math.remainder(back[2] - pose[2], 2 * math.pi)) < 1e-12
     assert np.allclose(to_site(start_t, start_t), (0.0, 0.0, 0.0))
+
+
+def test_narrow_scans_do_not_count():
+    # usable beams in one direction only: a blind survey, not an exhausted one (Codex code round 2)
+    room, start = ROOMS["rectangle"]
+    ex = factory()(zone_of(room), start)
+    lidar, r, a0, da = room.scan(start)
+    narrow = np.full_like(r, np.nan)
+    narrow[:21] = r[:21]
+    for _ in range(3):
+        ex.observe(lidar, narrow, a0, da, start)
+    assert ex.decide(start, 0.0, 0.0).kind == "wait"
+
+
+def test_behind_at_the_grid_edge():
+    room, start = ROOMS["rectangle"]
+    ex = Explorer(zone_of(room), start, FOOTPRINT, PLANNER, ExploreConfig(margin_m=0.3))
+    states = ex.map.states()
+    edge = np.array([[ex.map.nx - 1, j] for j in range(5, 15)])
+    assert ex._behind(states, edge) >= 0
