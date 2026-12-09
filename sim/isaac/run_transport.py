@@ -9046,8 +9046,11 @@ def drive(S, isaac) -> None:
                         "correction_version": int(obstacle["version"])}
 
             def live_odom_pose(rear_now):
+                # stamp_s: the tick's sim time, the clock of the scan media's stamp_s (the explorer takes only scans
+                # acquired once the truck stood, Codex PR-2a round 2 P2-1)
                 odom_ = slam["odom_rear"] if slam is not None else rear_now
-                return {"x_m": float(odom_[0]), "y_m": float(odom_[1]), "yaw_rad": float(odom_[2])}
+                return {"x_m": float(odom_[0]), "y_m": float(odom_[1]), "yaw_rad": float(odom_[2]),
+                        "stamp_s": float(world.current_time - initial_time)}
 
             def live_scan():
                 if slam_log is None or not slam_log["scan_ranges_m"]:

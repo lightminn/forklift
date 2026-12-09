@@ -51,10 +51,12 @@ class Clock:
 
 
 class FakeVehicle:
-    def __init__(self, room, clock, scan_moving=False, scan_delay_s=0.0, scans_stop_on_move=False):
+    def __init__(self, room, clock, scan_moving=False, scan_delay_s=0.0, scans_stop_on_move=False,
+                 blank_on_move=False):
         """``scan_moving``: scans while driving too (each placed at its acquisition pose); ``scan_delay_s``: each scan
-        arrives this long after it was taken; ``scans_stop_on_move``: no scan once the truck has moved."""
-        self.room, self.clock = room, clock
+        arrives this long after it was taken; ``scans_stop_on_move``: no scan once the truck has moved;
+        ``blank_on_move``: scans keep coming once it has moved, every beam NaN."""
+        self.room, self.clock, self.blank_on_move = room, clock, blank_on_move
         self.scan_moving, self.scan_delay_s, self.scans_stop_on_move = scan_moving, scan_delay_s, scans_stop_on_move
         self.in_flight, self.commands, self.moving_ids = [], [], set()
         self.true = (0.0, 0.0, 0.0)  # the site frame is the world frame here (the start at its origin)
@@ -79,7 +81,7 @@ class FakeVehicle:
                       "steering_rad": [math.atan(self.k * 0.66)] * 2, "stopped_confirmed": abs(self.v) < 0.01,
                       "feedback_ok": True, "stop_latch": None, "pacing": {"target_factor": 1.0, "ok": True},
                       "pose": {"frame": "map", "x_m": x + MAP_OFFSET[0], "y_m": y + MAP_OFFSET[1], "yaw_rad": yaw,
-                               "odom": {"x_m": o[0], "y_m": o[1], "yaw_rad": o[2]}}}
+                               "odom": {"x_m": o[0], "y_m": o[1], "yaw_rad": o[2], "stamp_s": self.clock.t}}}
 
     def _scan(self):
         self.scan_id += 1
@@ -87,6 +89,8 @@ class FakeVehicle:
             # taken while moving: a phantom ring 0.5 m round the LiDAR (cheap, and walls in the map if it were used)
             r, a0, da = np.full(400, 0.5), -math.pi, 2 * math.pi / 400
             self.moving_ids.add(self.scan_id)
+        elif self.blank_on_move and len(self.path) > 1:
+            r, a0, da = np.full(400, np.nan), -math.pi, 2 * math.pi / 400
         else:
             key = tuple(round(v, 6) for v in self.true)
             if key not in self._cache:
@@ -201,6 +205,12 @@ def test_explore_scenario_maps_the_room_and_returns(monkeypatch, scene):
     assert len(explored) >= 1 and rep["legs"][-1] == {**rep["legs"][-1], "kind": "return", "end": "arrived"}
     assert all(len(look["scans"]) == 3 for look in rep["looks"])  # three distinct standing scans per stop
     assert not room.overlaps(v.path)
+    zx0, zx1, zy0, zy1 = explore_scenes.ZONE_SITE  # the truth footprint stays in the zone (walls are 0.5 m beyond)
+    for x, y, yaw in v.path[::5] + [v.path[-1]]:
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        for lx, ly in ((1.29, 0.36), (1.29, -0.36), (-0.17, 0.36), (-0.17, -0.36)):
+            px, py = x + c * lx - s_ * ly, y + s_ * lx + c * ly
+            assert zx0 - 0.02 <= px <= zx1 + 0.02 and zy0 - 0.02 <= py <= zy1 + 0.02, (px, py)
     x, y, yaw = v.true
     assert math.hypot(x, y) <= 0.4 and abs(math.remainder(yaw, 2 * math.pi)) <= 0.25
     assert v.report["session_end"]["t"] == "ack" and v.closed_code == 1000
@@ -226,3 +236,12 @@ def test_no_new_scans_no_drive(monkeypatch):
     last_moving = max(i for i, (n, cmd) in enumerate(v.commands) if cmd != (0.0, 0.0))
     assert all(cmd == (0.0, 0.0) for _, cmd in v.commands[last_moving + 1:])
     assert all(n <= moved_until for n, _ in v.commands)
+
+
+def test_frames_without_usable_beams_do_not_drive(monkeypatch):
+    # once the truck has moved, every scan's beams are NaN: no usable scan, no second leg -- zero until no_scans
+    room, v = _explore(monkeypatch, "explore_wall", blank_on_move=True)
+    rep = v.report["explore"]
+    assert rep["end"] == "no_scans" and len(rep["legs"]) == 1
+    last_moving = max(i for i, (n, cmd) in enumerate(v.commands) if cmd != (0.0, 0.0))
+    assert all(cmd == (0.0, 0.0) for _, cmd in v.commands[last_moving + 1:])

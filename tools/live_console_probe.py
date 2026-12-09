@@ -1889,49 +1889,63 @@ async def explore_scenario(p: Probe, args):
     used_ids = set()  # a scan feeds the map once in the session
 
     async def look():
-        # plan 6.2 (Codex PR-2a round 1 P2-1): standing confirmed for 0.5 s (none within 10 s: no scans), then up to
-        # three scans not used before, each acquired at this standing pose (its odometry origin within 2 cm / 0.01 rad
-        # of the standing pose's scan origin -- a scan taken while moving or delivered late does not match), at most
-        # 3 s; a truck that moves meanwhile ends the look
-        still_since, stand = None, None
+        # plan 6.2 (Codex PR-2a rounds 1-2): standing confirmed for 0.5 s (none within 10 s: no scans), then up to three
+        # scans not used before, each acquired since the stand began (its stamp_s against the state's odometry stamp,
+        # one sim clock) at this standing pose (its odometry origin within 2 cm / 0.01 rad of the standing pose's scan
+        # origin), at most 3 s; they feed the map only if the truck still stands when the look ends, and the look
+        # counts the scans the explorer took as usable (beams all round), not the frames
+        still_since, stand, stand_stamp = None, None, None
         stop_by = time.monotonic() + 10.0
         while time.monotonic() < stop_by and p.closed_code is None:
             await p.teleop(0.0, 0.0, True)
             if p.state and p.standing(p.state) and odom_of(p.state) is not None:
-                still_since = still_since or time.monotonic()
+                if still_since is None:
+                    still_since = time.monotonic()
+                    stand_stamp = ((p.state.get("pose") or {}).get("odom") or {}).get("stamp_s")
                 if time.monotonic() - still_since >= 0.5:
                     stand = odom_of(p.state)
                     break
             else:
                 still_since = None
             await asyncio.sleep(0.05)
-        used = []
+        picked, still = [], stand is not None
         if stand is not None:
             ahead = ex.cfg.lidar_ahead_m
             origin = (stand[0] + ahead * math.cos(stand[2]), stand[1] + ahead * math.sin(stand[2]), stand[2])
             after = time.monotonic()
-            while time.monotonic() < after + 3.0 and len(used) < 3 and p.closed_code is None:
+            while time.monotonic() < after + 3.0 and len(picked) < 3 and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
                 if not (p.state and p.standing(p.state)):
+                    still = False
                     break
                 for mono, head, body in list(p.scans):
                     sid, lp = head.get("scan_id"), head.get("odom_pose")
-                    if mono < after or sid is None or sid in used_ids or lp is None:
+                    if (mono < after or sid is None or sid in used_ids or lp is None
+                            or any(sid == q[0] for q in picked)):
+                        continue
+                    if stand_stamp is not None and (head.get("stamp_s") is None
+                                                    or float(head["stamp_s"]) < float(stand_stamp)):
                         continue
                     so = (float(lp["x_m"]), float(lp["y_m"]), float(lp["yaw_rad"]))
                     if (math.hypot(so[0] - origin[0], so[1] - origin[1]) > 0.02
                             or abs(math.remainder(so[2] - origin[2], 2 * math.pi)) > 0.01):
                         continue
-                    used_ids.add(sid)
-                    ranges = np.frombuffer(body, dtype="<f4").astype(float)
-                    info = ex.observe(to_site(so, start_t), ranges, float(head["angle_min_rad"]),
-                                      float(head["angle_increment_rad"]), to_site(stand, start_t))
-                    used.append({"scan_id": sid, **info})
-                    if len(used) >= 3:
+                    picked.append((sid, so, head, body))
+                    if len(picked) >= 3:
                         break
                 await asyncio.sleep(0.05)
-        rep["looks"].append({"wall": time.monotonic(), "standing": stand is not None, "scans": used})
-        return len(used)
+            still = still and bool(p.state and p.standing(p.state))
+        used, counted = [], ex.map.scans
+        if still:
+            for sid, so, head, body in picked:
+                used_ids.add(sid)
+                ranges = np.frombuffer(body, dtype="<f4").astype(float)
+                info = ex.observe(to_site(so, start_t), ranges, float(head["angle_min_rad"]),
+                                  float(head["angle_increment_rad"]), to_site(stand, start_t))
+                used.append({"scan_id": sid, **info})
+        counted = ex.map.scans - counted
+        rep["looks"].append({"wall": time.monotonic(), "standing": still, "scans": used, "counted": counted})
+        return counted
 
     async def decide(rear, elapsed, driven):
         job = asyncio.get_running_loop().run_in_executor(None, lambda: ex.decide(rear, elapsed, driven))
