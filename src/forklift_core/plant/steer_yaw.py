@@ -41,6 +41,7 @@ import numpy as np
 
 from forklift_core.sensors import gyro_yaw
 
+_LEFT_COUNT_LOST = {"ENCODER_JUMP_L", "ENCODER_GAP"}  # fault_flags names in the console record's state rows
 STILL_MIN_S = 10.0  # a still window: no left count and q within STILL_Q_RAD for this long
 STILL_Q_RAD = 0.003
 STILL_GAP_S = 0.5  # STATE rows (100 Hz) or IMU samples further apart than this break a still window
@@ -63,6 +64,9 @@ class StateSeries:
     count_l: np.ndarray
     boot: np.ndarray
     host_boot: str | None = None
+    # the STATE carries the left encoder's jump bit or the shared gap bit: the firmware dropped an increment there
+    # (DEGRADE drives on), so a segment over it has a short distance (Codex yaw r4 P2-2); None: not recorded
+    enc_bad: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -90,7 +94,7 @@ def _rows(path):
 
 
 def load_state(path) -> StateSeries:
-    t, q, c, b, host_boot = [], [], [], [], None
+    t, q, c, b, bad, host_boot = [], [], [], [], [], None
     for r in _rows(path):
         if r.get("t") == "header":
             host_boot = host_boot or r.get("host_boot_id")
@@ -103,10 +107,11 @@ def load_state(path) -> StateSeries:
         q.append(qv)
         c.append(int(r["wheel_count_left"]))
         b.append(int(r["boot_id"]))
+        bad.append(bool(set(r.get("fault_flags") or ()) & _LEFT_COUNT_LOST))
     if len(t) < 2:
         raise ValueError(f"{path}: fewer than two state rows with a steering angle")
     o = np.argsort(np.asarray(t), kind="stable")
-    return StateSeries(*(np.asarray(x)[o] for x in (t, q, c, b)), host_boot=host_boot)
+    return StateSeries(*(np.asarray(x)[o] for x in (t, q, c, b)), host_boot=host_boot, enc_bad=np.asarray(bad)[o])
 
 
 def load_imu(path) -> ImuSeries:
@@ -228,6 +233,9 @@ def segment_rows(st: StateSeries, imu: ImuSeries, biases, up, *, metres_per_coun
         # covered: a sample at or before t0 and at or after t1 and no step over SEG_GAP_S between them -- the end
         # rates are interpolated only across such a step (Codex yaw r3 P2-2); the yaw over exactly [t0, t1], the
         # wheel distance's own ends (Codex yaw r2 P2-5)
+        if st.enc_bad is not None and bool(st.enc_bad[i:j].any()):
+            skipped.append({**base, "reason": "the left encoder dropped counts in the segment (ENCODER_JUMP_L/GAP)"})
+            continue
         bias_ok = any(t0 - reach <= e <= t0 for _s, e in ends) and any(t1 <= s <= t1 + reach for s, _e in ends)
         dpsi = gyro_yaw.yaw_change(imu.gyro_t_ns, imu.gyro, biases, up, t0, t1, gap_s=SEG_GAP_S)
         if dpsi is None:
@@ -245,14 +253,14 @@ def segment_rows(st: StateSeries, imu: ImuSeries, biases, up, *, metres_per_coun
 
 
 def zero_crossing(points: list[tuple[float, float]]) -> float | None:
-    """The q where kappa crosses 0: linear between the nearest points either side, which must be at different q
-    (None otherwise)."""
-    neg = [p for p in points if p[1] < 0]
-    pos = [p for p in points if p[1] >= 0]
-    if not neg or not pos:
+    """The q where kappa crosses 0: linear between the two neighbours in q order whose kappa changes sign (Codex yaw
+    r4 P2-3: not the two points nearest kappa 0, which need not be neighbours). None without exactly one such pair
+    (none, or the curve crossing more than once -- no q0 is proposed) or with the pair at one q."""
+    pts = sorted(points)
+    pairs = [(a, b) for a, b in zip(pts, pts[1:]) if (a[1] < 0) != (b[1] < 0)]
+    if len(pairs) != 1:
         return None
-    a = max(neg, key=lambda p: p[1])  # the negative point nearest 0
-    b = min(pos, key=lambda p: p[1])
+    a, b = pairs[0]
     if abs(b[0] - a[0]) < 1e-9:
         return None
     return a[0] + (0.0 - a[1]) * (b[0] - a[0]) / (b[1] - a[1])

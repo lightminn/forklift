@@ -246,3 +246,32 @@ def test_angles_beyond_the_maps_ends_are_named():
                                      metres_per_count=MPC, track_m=VEH.track_m)
     res = sy.fit(rows, end_q=(-0.2374, 0.2374))  # the map before 2026-12-08
     assert any("outside the steering map's ends" in p for p in res["problems"])
+
+
+def test_zero_crossing_reads_the_sign_changing_neighbours_in_q_order():
+    """Codex yaw r4 P2-3: (-0.15, -0.18) and (0, +0.08) are the neighbours that change sign, not (-0.30, -0.06)."""
+    assert sy.zero_crossing([(-0.30, -0.06), (-0.15, -0.18), (0.0, 0.08)]) == pytest.approx(-0.15 + 0.15 * 0.18 / 0.26)
+    assert sy.zero_crossing([(-0.2, -0.1), (-0.1, 0.05), (0.0, -0.02), (0.1, 0.1)]) is None  # crosses three times
+
+
+def test_a_run_over_a_left_encoder_jump_is_skipped_and_says_why():
+    """Codex yaw r4 P2-2: the firmware drops a jumped increment and DEGRADE drives on -- that run's distance is short,
+    so it is skipped (the state row's fault_flags)."""
+    st, imu = session()
+    v = sy.left_speed(st, MPC)
+    seg = sy.steady_segments(st, v)[2]
+    bad = np.zeros(len(st.t_ns), bool)
+    bad[(seg[0] + seg[1]) // 2] = True
+    st2 = sy.StateSeries(st.t_ns, st.q, st.count_l, st.boot, enc_bad=bad)
+    biases, up = sy.bias_and_up(imu, sy.still_windows(st2, v))
+    rows, skipped = sy.segment_rows(st2, imu, biases, up, metres_per_count=MPC, track_m=VEH.track_m)
+    assert len(skipped) == 1 and "ENCODER_JUMP_L" in skipped[0]["reason"]
+    assert skipped[0]["t0_ns"] == st.t_ns[seg[0]] and len(rows) == len(sy.steady_segments(st, v)) - 1
+
+
+def test_the_state_rows_fault_flags_mark_a_lost_left_count(tmp_path):
+    p = tmp_path / "rec.jsonl"
+    rows = [{"t": "state", "host_ns": k * 10_000_000, "steering_rad": 0.0, "wheel_count_left": k, "boot_id": 1,
+             "fault_flags": ["ENCODER_JUMP_L"] if k == 3 else ["ENCODER_JUMP_R"] if k == 4 else []} for k in range(6)]
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert sy.load_state(p).enc_bad.tolist() == [False, False, False, True, False, False]
