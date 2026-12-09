@@ -92,3 +92,21 @@ def test_the_lists_are_fixed_and_disjoint():
     assert len(R.DEV_RUNS) == 6 and len(R.VERDICT_RUNS) == 12
     assert not set(R.DEV_RUNS) & set(R.VERDICT_RUNS)
     assert R.VARIANTS == ("none", "backlash", "slip", "bias")
+
+
+def test_a_short_truth_or_a_slip_run_without_events_is_refused():
+    # Codex PR-1 P2-1 / P2-2: numpy would broadcast a one-row truth; a slip row with no event is not a slip pair
+    t, wheels, steering, base = synthetic()
+    with pytest.raises(ValueError, match="base_pose"):
+        R.replay_arrays(t, wheels, steering, base[:1], GEOM, "none", 0)
+    moving = np.column_stack((3.0 * t, 3.0 * t))  # never stops, never brakes: still has sustained / one wheel
+    assert R.replay_arrays(t, moving, steering, base, GEOM, "slip", 0)["slip_kinds"]
+    short = t[:120]
+    with pytest.raises(ValueError, match="no event"):
+        R.replay_arrays(short, moving[:120], steering[:120], base[:120], GEOM, "slip", 0)
+
+
+def test_the_verdict_list_takes_only_its_fixed_seed(tmp_path):
+    # Codex PR-1 P2-4: the verdict's pairs are fixed (plan 6)
+    with pytest.raises(SystemExit):
+        R.main(["batch", "--root", str(tmp_path), "--list", "verdict", "--seeds", "0,1", "--out", str(tmp_path / "o.json")])

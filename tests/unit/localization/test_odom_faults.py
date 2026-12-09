@@ -28,9 +28,9 @@ def test_the_motor_side_leads_by_half_the_play_and_crosses_it_at_the_steering_ra
     assert kth[-1] == pytest.approx(q[-1] - 0.0585)
 
 
-def test_the_sample_level_reversal_moves_the_reading_while_the_wheel_stands():
-    # plan 5.1: the wheel stands while the motor side crosses (the real event), then moves again -- the play mark
-    # is on exactly while the reading crosses
+def test_the_replay_reversal_crosses_only_after_the_wheel_comes_back():
+    # the replay derives the reading from the wheel, so the crossing follows the wheel's reversal (the real truck's
+    # "KTH moves while the wheel stands" is the PR-2 play detector's sample-level test, plan 5.1)
     t = np.arange(0, 1, DT)
     q = np.zeros_like(t)
     q[:30] = np.linspace(0, 0.05, 30)  # left
@@ -105,9 +105,10 @@ def test_gyro_readings_carry_scale_bias_step_and_a_late_ordered_stamp():
     t = np.arange(0, 10, DT)
     w = np.full_like(t, 0.2)
     f = GyroFaults(scale_error=0.02, delay_s=0.03, jitter_s=0.05, bias_step_rad_s=0.005, bias_step_at_s=5.0)
-    stamps, rates = gyro_readings(t, w, f, bias_rad_s=0.001, seed=1)
-    assert np.all(np.diff(stamps) >= 0)
-    assert np.all(stamps - t >= 0.03 - 1e-12)
+    acquired, arrival, rates = gyro_readings(t, w, f, bias_rad_s=0.001, seed=1)
+    np.testing.assert_array_equal(acquired, t)  # integration stamps stay distinct (Codex PR-1 P2-3)
+    assert np.all(np.diff(arrival) >= 0)
+    assert np.all(arrival - t >= 0.03 - 1e-12)
     assert rates[100] == pytest.approx(0.204 + 0.001)
     assert rates[-1] == pytest.approx(0.204 + 0.001 + 0.005)
 
@@ -116,3 +117,13 @@ def test_bicycle_angle_inverts_the_ideal_map():
     k = np.array([-0.5, 0.0, 0.3])
     assert bicycle_angle(k, 0.6) == pytest.approx(np.arctan(k * 0.6))
     assert math.tan(bicycle_angle(np.array([0.3]), 0.6)[0]) / 0.6 == pytest.approx(0.3)
+
+
+def test_a_reverse_start_spins_backwards():
+    # Codex PR-1 P2-2: the start pulse turns the wheels the way the truck then goes
+    t = np.arange(0, 60, DT)
+    v = np.where(t < 5, 0.0, -0.3)
+    angles = np.cumsum(np.column_stack((v, v)) * DT / 0.1, axis=0)
+    spins = [e for e in slip_events(t, angles, 0.1, seed=0) if e.kind == "start_spin"]
+    assert spins and spins[0].extra_rad_s < 0
+    assert 4.0 <= spins[0].t0_s < 5.0

@@ -45,10 +45,11 @@ from forklift_core.localization.odom_faults import (PLAY_RAD, STEER_RATE_RAD_S, 
 from forklift_core.plant.real_vehicle import RealOdometry, SteeringMap, load_real_vehicle
 
 FORMAT = "odom_fault_replay/1"
+VERDICT_SEED = 0  # the verdict's injection seed, fixed (plan 6): one pair per record and variant
 VARIANTS = ("none", "backlash", "slip", "bias")
 ARMS = ("baseline",)
 REAR_AXLE_OFFSET_M = 0.34  # the provisional chassis of the 2026-10-21 surveys (tools/gyro_heading_offline.py)
-MAX_GAP_S = 0.5  # the replay's STATE gap: a longer joint gap breaks continuity, as on the truck, and is counted
+MAX_GAP_S = 0.2  # the operating loop's RealOdometry gap (real_run.py): a longer joint gap breaks continuity, counted
 EVENT_SETTLE_S = 2.0  # the slip score reads the error this long after an event's end
 VEHICLE = Path(__file__).resolve().parents[1] / "config" / "real" / "vehicle.yaml"
 DEV_RUNS = tuple(f"test_runs/live/{r}/epoch_1/run" for r in (
@@ -147,18 +148,32 @@ def score(t: np.ndarray, poses: np.ndarray, truth: np.ndarray, events, clean_err
     return out
 
 
+def check_record(t: np.ndarray, wheel_angles, steering_lr, base_pose) -> None:
+    """Refuse a record the score would misread: unequal lengths (numpy would broadcast a one-row truth over the run),
+    wrong shapes, non-finite values or stamps that do not increase."""
+    if t.ndim != 1 or len(t) < 2 or not np.all(np.isfinite(t)) or np.any(np.diff(t) <= 0):
+        raise ValueError("joint stamps must be finite and strictly increasing")
+    for name, arr, cols in (("wheel_angles", wheel_angles, 2), ("steering", steering_lr, 2), ("base_pose", base_pose, 7)):
+        a = np.asarray(arr, float)
+        if a.shape != (len(t), cols) or not np.all(np.isfinite(a)):
+            raise ValueError(f"{name} must be finite with shape ({len(t)}, {cols}), got {a.shape}")
+
+
 def replay_arrays(t, wheel_angles, steering_lr, base_pose, geometry: dict, variant: str, seed: int) -> dict:
     t = np.asarray(t, float)
-    if t.ndim != 1 or len(t) < 2 or np.any(np.diff(t) <= 0):
-        raise ValueError("joint stamps must be strictly increasing")
+    check_record(t, wheel_angles, steering_lr, base_pose)
     r = readings(t, wheel_angles, steering_lr, geometry, variant, seed)
+    if variant == "slip" and not r["events"]:
+        raise ValueError("the slip variant placed no event in this record")
     truth = truth_rear(base_pose)
     cfg = replay_config(geometry, float(np.abs(r["q"]).max()) + 0.05)
     poses, reasons = baseline_poses(t, r["counted"], r["q"], cfg, truth[0])
     clean = None
     if r["events"]:
         clean = position_error(baseline_poses(t, np.asarray(wheel_angles, float), r["q"], cfg, truth[0])[0], truth)
-    return {"variant": variant, "seed": int(seed), "in_play_s": float(np.sum(np.diff(t)[r["in_play"][1:]])),
+    gaps = int(np.sum(np.diff(t) > MAX_GAP_S))
+    return {"variant": variant, "seed": int(seed), "joint_gaps": gaps,
+            "slip_kinds": sorted({e.kind for e in r["events"]}), "in_play_s": float(np.sum(np.diff(t)[r["in_play"][1:]])),
             "arms": {"baseline": {**score(t, poses, truth, r["events"], clean), "step_reasons": reasons}}}
 
 
@@ -185,7 +200,7 @@ def main(argv=None) -> int:
     many = sub.add_parser("batch")
     many.add_argument("--root", type=Path, required=True, help="the folder holding test_runs/live/...")
     many.add_argument("--list", choices=("dev", "verdict"), required=True)
-    many.add_argument("--seeds", default="0", help="comma-separated slip seeds")
+    many.add_argument("--seeds", default=str(VERDICT_SEED), help="comma-separated slip seeds (dev only; the verdict uses its fixed seed)")
     many.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
     if a.cmd == "run":
@@ -193,6 +208,8 @@ def main(argv=None) -> int:
     else:
         runs = DEV_RUNS if a.list == "dev" else VERDICT_RUNS
         seeds = [int(s) for s in a.seeds.split(",")]
+        if a.list == "verdict" and seeds != [VERDICT_SEED]:
+            ap.error(f"the verdict list takes only its fixed seed {VERDICT_SEED} (plan 6)")
         rows = []
         for rel in runs:
             for variant in VARIANTS:

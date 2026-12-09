@@ -44,7 +44,7 @@ class SlipEvent:
     t1_s: float
     wheels: tuple[int, ...]  # 0 = left, 1 = right
     ratio: float  # counted rotation = ratio x the wheel's true rotation inside the window
-    extra_rad_s: float = 0.0  # plus this rotation rate (a spin while the truck has not moved yet)
+    extra_rad_s: float = 0.0  # plus this signed rotation rate (a spin while the truck has not moved yet; - backwards)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -107,7 +107,15 @@ def slip_events(stamps_s: np.ndarray, wheel_angles: np.ndarray, radius_m: float,
         j = np.searchsorted(t, t[i] + length_s)
         return j < len(t) and bool(test(v[i:j]))
 
-    starts = [i for i in range(1, len(t)) if abs(v[i - 1]) < STILL_MPS and window_ok(i, 1.0, lambda w: np.abs(w).max() > MOVING_MPS)]
+    # a start: standing, then moving within 1 s; the spin pulse is placed just before the motion and turns the wheels
+    # the way the truck then goes (a reverse start spins backwards)
+    starts = [i for i in range(1, len(t)) if abs(v[i - 1]) < STILL_MPS and abs(v[i]) < STILL_MPS
+              and window_ok(i, 1.0, lambda w: np.abs(w).max() > MOVING_MPS)]
+    start_sign = {}
+    for i in starts:
+        j = np.searchsorted(t, t[i] + 1.0)
+        k = i + int(np.argmax(np.abs(v[i:j]) > MOVING_MPS))
+        start_sign[i] = 1.0 if v[k] > 0 else -1.0
     moving = [i for i in range(len(t)) if window_ok(i, 2.0, lambda w: np.abs(w).min() > MOVING_MPS)]
     braking = [i for i in range(len(t)) if window_ok(i, 0.8, lambda w: np.abs(w[0]) > 2 * MOVING_MPS and np.abs(w[-1]) < np.abs(w[0]) / 2)]
     plan = (("start_spin", starts, 0.4, (0, 1), 1.0, 3.0), ("sustained", moving, 2.0, (0, 1), 1.3, 0.0),
@@ -118,15 +126,16 @@ def slip_events(stamps_s: np.ndarray, wheel_angles: np.ndarray, radius_m: float,
             t0 = float(t[candidates[k]])
             t1 = t0 + length
             if free(t0, t1):
-                events.append(SlipEvent(kind, t0, t1, wheels, ratio, extra))
+                signed = extra * start_sign[candidates[k]] if kind == "start_spin" else extra
+                events.append(SlipEvent(kind, t0, t1, wheels, ratio, signed))
                 break
     return sorted(events, key=lambda e: e.t0_s)
 
 
 def apply_slip(stamps_s: np.ndarray, wheel_angles: np.ndarray, events: list[SlipEvent]) -> np.ndarray:
     """The counted wheel angles (N, 2): inside an event's window a listed wheel counts ``ratio`` x its true increment
-    plus ``extra_rad_s`` x the interval (in the direction of travel, forward when standing). Outside, the increments
-    are the true ones, so the counted angle keeps the offset the event left (the counts do not come back)."""
+    plus ``extra_rad_s`` x the interval (signed: the event carries the direction). Outside, the increments are the true
+    ones, so the counted angle keeps the offset the event left (the counts do not come back)."""
     t = np.asarray(stamps_s, float)
     angles = np.asarray(wheel_angles, float)
     inc = np.diff(angles, axis=0)
@@ -138,8 +147,7 @@ def apply_slip(stamps_s: np.ndarray, wheel_angles: np.ndarray, events: list[Slip
             raise ValueError(f"unknown slip kind {e.kind!r}")
         inside = (mid >= e.t0_s) & (mid < e.t1_s)
         for w in e.wheels:
-            direction = np.where(inc[:, w] < 0, -1.0, 1.0)
-            counted[inside, w] = e.ratio * inc[inside, w] + direction[inside] * e.extra_rad_s * dt[inside]
+            counted[inside, w] = e.ratio * inc[inside, w] + e.extra_rad_s * dt[inside]
     return np.vstack((angles[:1], angles[:1] + np.cumsum(counted, axis=0)))
 
 
@@ -153,10 +161,12 @@ class GyroFaults:
 
 
 def gyro_readings(stamps_s: np.ndarray, true_rate_rad_s: np.ndarray, faults: GyroFaults, *, bias_rad_s: float = 0.0,
-                  noise_rad_s_rthz: float = 0.0, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """(stamps, up-axis rates) of the gyro readings, one per true-rate sample: the true rate x (1 + scale error) + the
-    constant bias + the bias step from its time on + white noise; stamped ``delay`` + jitter late, never out of
-    order."""
+                  noise_rad_s_rthz: float = 0.0, seed: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(acquisition stamps, arrival stamps, up-axis rates), one per true-rate sample: the true rate x (1 + scale
+    error) + the constant bias + the bias step from its acquisition on + white noise. The acquisition stamp is the true
+    sample time; the arrival is ``delay`` + jitter later, never before an earlier sample's arrival (a batch can share
+    one arrival, as a host read does). A consumer integrates on the acquisition stamps and may use a sample only once
+    it has arrived."""
     t = np.asarray(stamps_s, float)
     w = np.asarray(true_rate_rad_s, float)
     if t.shape != w.shape or t.ndim != 1:
@@ -167,8 +177,8 @@ def gyro_readings(stamps_s: np.ndarray, true_rate_rad_s: np.ndarray, faults: Gyr
     step = np.zeros(len(t)) if faults.bias_step_at_s is None else np.where(t >= faults.bias_step_at_s,
                                                                             faults.bias_step_rad_s, 0.0)
     rates = (1.0 + faults.scale_error) * w + bias_rad_s + step + noise
-    stamps = t + faults.delay_s + rng.uniform(0.0, faults.jitter_s, len(t))
-    return np.maximum.accumulate(stamps), rates
+    arrival = t + faults.delay_s + rng.uniform(0.0, faults.jitter_s, len(t))
+    return t.copy(), np.maximum.accumulate(arrival), rates
 
 
 __all__ = ["GyroFaults", "PLAY_RAD", "REVERSAL_RAD", "SLIP_KINDS", "STEER_RATE_RAD_S", "SlipEvent", "ZERO_ERROR_RAD", "apply_slip",
