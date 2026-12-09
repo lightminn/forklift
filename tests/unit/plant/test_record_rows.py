@@ -40,3 +40,13 @@ def test_the_bring_up_tool_still_offers_the_same_functions():
     import bringup
 
     assert bringup.state_row is state_row and bringup.sample_from_row is sample_from_row
+
+
+def test_the_battery_reading_is_recorded_and_an_old_row_reads_none():
+    """Battery plan 3: the row carries battery_adc (raw counts); a row recorded before the battery tail has no key and
+    reads back as None (no reading), never 0."""
+    s = Sample(5, state(battery_adc=43_210))
+    row = json.loads(json.dumps(state_row(s)))
+    assert row["battery_adc"] == 43_210 and sample_from_row(row) == s
+    old = {k: v for k, v in row.items() if k != "battery_adc"}
+    assert sample_from_row(old).state.battery_adc is None

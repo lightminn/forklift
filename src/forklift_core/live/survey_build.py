@@ -91,6 +91,8 @@ def odom_params(vehicle):
     return EncoderSpeedParams(radius_m=tuple(vehicle.wheel_radius_m), counts_per_rev=tuple(vehicle.counts_per_wheel_rev),
                               track_m=vehicle.track_m,
                               kappa_max=max(abs(k) for k in vehicle.steering.curvature_range),
+                              steering=vehicle.steering,
+                              steering_rate_rad_s=float(vehicle.steering_control["steering_rate_rad_s"]),
                               axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)
 
 

@@ -69,7 +69,7 @@ def test_an_unknown_steering_or_a_missing_mt_makes_the_odometry_invalid():
     for parts in ({"steering_unknown": True, "mt_missing": (False, False)},
                   {"steering_unknown": False, "mt_missing": (False, True)}):
         w = DWorld()
-        w.dstep(25)
+        w.dstep(30)  # the yaw-rate gate needs STATEs over a scan's whole timing window first (about 0.35 s; Codex #869 r4 P2)
         w.parts = parts
         w.dstep(10)
         lim, why = w.ask()
@@ -127,7 +127,7 @@ def test_counts_moving_again_release_the_hold_keep_the_layer_and_restart_the_his
     dropped = s["dropped"].get("before_states", 0) + s["dropped"].get("hold", 0)
     assert dropped >= 1
     w.dstep(1, speed=0.01, duty=(0, 0))  # the wheels coast through the interval the duty goes to 0
-    w.dstep(10, duty=(0, 0))
+    w.dstep(20, duty=(0, 0))  # the yaw-rate gate needs STATEs over a scan's whole timing window first (about 0.35 s; Codex #869 r4 P2)
     assert w.permit.status()["hold"] is False
     assert w.permit.status()["scans_used"] > used and w.ask(1)[0] == 0.0
 
@@ -273,3 +273,39 @@ def test_the_history_does_not_grow_while_held():
     w.dstep(10, speed=0.1, duty=(400, 400))
     assert w.permit.status()["hold"] is True and len(w.permit.hist) == n
 
+
+
+def test_scans_dropped_for_turning_fast_are_a_stop_not_a_stale_lidar():
+    """Codex #869 r4 P2: in DEGRADE, scans that keep arriving but are dropped as turning_fast never read as
+    scan_stale (whose operator cap would let an --obstacle-stop session drive on): the permit holds at 0."""
+    w = DWorld()
+    w.dstep(30)
+    q_end = VEH.steering.angle_range[1]
+    for _ in range(40):  # a hard turn at speed for 0.8 s
+        w.host += 20 * MS
+        w.t_us += 20_000
+        for i in (0, 1):
+            w.counts[i] += 0.15 * 0.02 / VEH.wheel_radius_m[i] * VEH.counts_per_wheel_rev[i] / (2 * math.pi)
+        st = dstate(w.t_us, [round(c) for c in w.counts], (400, 400), boot=w.boot, steer=q_end)
+        w.permit.on_state(Sample(w.host, st), delay_s=0.03, parts=w.parts)
+        if (w.host - T0) % (100 * MS) == 0:
+            angles, ranges = cast((w.pose_x, 0.0, 0.0), w.mount, WALLS)
+            w.feed.queue.append(scan(w.k, w.host, ranges, angles))
+            w.k += 1
+        w.permit.poll(w.host)
+    assert w.permit.status()["dropped"].get("turning_fast", 0) >= 5
+    assert w.ask() == (0.0, "turning_fast")
+
+
+def test_a_refusal_reads_as_a_stop_only_while_the_lidar_keeps_delivering():
+    """Codex #869 r5 P2: before any scan is placed a refused one is a stop (not no_snapshot's operator cap), and once
+    the lidar falls silent past the sensor timeout a stale lidar reads as scan_stale again, whatever was refused."""
+    w = DWorld()
+    w.dstep(15)  # the first scans: no STATE at the start of their timing window yet
+    assert w.permit.status()["scans_used"] == 0
+    assert w.ask() == (0.0, "motion_uncovered")
+    w.dstep(30)
+    assert w.permit.status()["scans_used"] > 0 and w.ask()[1] != "motion_uncovered"
+    w.permit.refused = (w.host / 1e9, "turning_fast")  # a refused scan, then silence
+    w.dstep(int(w.permit.layer.permission.config.sensor_timeout_s / 0.02) + 10, scans=False)
+    assert w.ask() == (0.0, "scan_stale")

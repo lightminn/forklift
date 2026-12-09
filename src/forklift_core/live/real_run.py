@@ -2088,6 +2088,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         params = EncoderSpeedParams(radius_m=vehicle.wheel_radius_m, counts_per_rev=vehicle.counts_per_wheel_rev,
                                     track_m=vehicle.track_m,  # the physical range: a measurement, not a command
                                     kappa_max=max(abs(k) for k in vehicle.steering.curvature_range),
+                                    steering=vehicle.steering,  # each reading's own bound (2026-12-09, lead)
+                                    steering_rate_rad_s=float(vehicle.steering_control["steering_rate_rad_s"]),
                                     axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)
 
         def t_of(n):
