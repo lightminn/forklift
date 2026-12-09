@@ -395,6 +395,8 @@ class ScanPermit:
         cut = bool(int(s.fault_flags) & int(ENCODER_CUT))
         steer = s.steering_rad
         use = None  # both wheels
+        ref_only = False
+        wheels = (0, 1)  # the wheels trusted at both ends of this interval: the scan hold reads only these
         if self.degrade and parts is not None:
             if parts.get("steering_unknown"):
                 steer = math.nan
@@ -408,14 +410,20 @@ class ScanPermit:
             # an interval rests on the wheels trusted at both its ends: a wheel coming back counts from the next
             # interval on, not with the increment it gathered while missing (Codex odo r1 P2-1)
             prev_ok, self._ok_prev = self._ok_prev, (s.boot_id, ok)
-            both_ends = ok & prev_ok[1] if prev_ok is not None and prev_ok[0] == s.boot_id else ok
-            if not both_ends:
+            same_boot = prev_ok is not None and prev_ok[0] == s.boot_id
+            both_ends = ok & prev_ok[1] if same_boot else ok
+            wheels = tuple(sorted(both_ends))
+            if not both_ends and ok and same_boot and not prev_ok[1]:
+                # a wheel back after none was trusted: the previous STATE already broke the odometry; this one is the
+                # reference the next interval integrates from (Codex odo r2 P2-2)
+                cut, ref_only, use = False, True, min(ok)
+            elif not both_ends:
                 cut = True
             elif len(both_ends) == 1:
                 cut, use = False, next(iter(both_ends))
-        self.used_wheels = (0, 1) if use is None else (use,)
+        self.used_wheels = () if ref_only else wheels if use is None else (use,)
         step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
-                               encoder_cut=cut, use_wheel=use)
+                               encoder_cut=cut, use_wheel=use, reference_only=ref_only)
         if step.reason == "time_not_increasing":
             return
         if self.degrade:
@@ -555,6 +563,14 @@ class ScanPermit:
         # a missing MT's counts standing under duty are no evidence (the odometry does not rest on it, lead
         # 2026-12-09): only the wheels in use hold the scans
         used = self.used_wheels
+        if not used:
+            # no wheel trusted at both ends of this interval: its counts neither hold nor release (Codex odo r2
+            # P2-1); only the duties' coast still ends a hold
+            if self.hold and self._zero_since_us is not None \
+                    and int(s.mcu_time_us) - self._zero_since_us >= self.t_coast_s * 1e6 - 1:
+                self.hold, self._hold_wheels, self._hold_counted = False, set(), set()
+                return "coast"
+            return None
         stood = any((duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0 for w in used)
         standing = {w for w in used if (duty[w] != 0 or prev[3][w] != 0) and dc[w] == 0}
         if not self.hold:

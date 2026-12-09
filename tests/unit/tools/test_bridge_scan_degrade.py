@@ -412,3 +412,36 @@ def test_a_wheel_going_missing_neither_keeps_nor_releases_the_hold():
     w2.counts[1] += 1  # noise on the missing wheel
     w2.dstep(1, duty=(400, 400))
     assert w2.permit.hold
+
+
+def test_an_interval_with_no_wheel_trusted_at_both_ends_neither_holds_nor_releases():
+    """Codex odo r2 P2-1: on R (L missing), R stands under duty and holds; then L is trusted and R missing in one
+    STATE (no wheel trusted at both ends of that interval) -- the hold stays, and no count of that interval starts or
+    ends one."""
+    w = DWorld()
+    w.dstep(25)
+    w.parts = {"steering_unknown": False, "mt_missing": (True, False)}
+    w.frozen = {1}
+    w.dstep(3, speed=0.1, duty=(400, 400))
+    assert w.permit.hold and w.permit.used_wheels == (1,)
+    w.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w.frozen = set()
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    assert w.permit.used_wheels == () and w.permit.hold
+
+
+def test_a_wheel_back_after_both_were_missing_references_and_integrates_the_next_interval():
+    """Codex odo r2 P2-2: both MTs missing (odometry cut), then L back: that STATE is the reference, the next
+    interval integrates (no second cut, no lost interval)."""
+    w = DWorld()
+    w.dstep(25)
+    w.parts = {"steering_unknown": False, "mt_missing": (True, True)}
+    w.dstep(5, speed=0.1, duty=(400, 400))
+    breaks = w.permit.breaks
+    w.parts = {"steering_unknown": False, "mt_missing": (False, True)}
+    w.frozen = {1}
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    x0 = w.permit.pose[0]
+    w.dstep(1, speed=0.1, duty=(400, 400))
+    assert w.permit.breaks == breaks and w.permit.odo_reason is None
+    assert w.permit.pose[0] - x0 == pytest.approx(0.002, abs=0.0015)
