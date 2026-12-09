@@ -492,20 +492,36 @@ class RealOdometry:
     re-references. The pose itself is never reset here.
     """
 
-    def __init__(self, cfg: RealVehicleConfig, *, max_gap_s: float, initial_pose=(0.0, 0.0, 0.0)) -> None:
+    def __init__(self, cfg: RealVehicleConfig, *, max_gap_s: float, initial_pose=(0.0, 0.0, 0.0), corrected=None) -> None:
+        """``corrected``: a ``CorrectedTurn`` (real odometry plan 2026-12-09 3.0; off by default). Given, each
+        integrated interval is also queued there and ``corrected_pose`` turns with the gyro; ``pose`` -- the one every
+        travel judgement reads -- is computed exactly as without it."""
         self.cfg = cfg
         self.max_gap_us = _positive(max_gap_s, "max_gap_s") * 1e6
         self.pose = tuple(float(v) for v in initial_pose)
         self._boot: int | None = None
         self._ref: tuple[int, int, int, float] | None = None  # time_us, left, right, curvature
         self._last_time_us: int | None = None
+        self.corrected = corrected
+        if corrected is not None:
+            corrected.curvature = cfg.steering.curvature
+        self._ref_q: float | None = None  # the reference's steering angle, for the corrected turn only
+        self._ref_q_prev: float | None = None
+        self._queued_before = 0
+        self._last_distance, self._last_kappa = None, None
+
+    @property
+    def corrected_pose(self) -> tuple[float, float, float]:
+        """The position estimate: the gyro-turned pose with a ``CorrectedTurn``, else ``pose`` itself."""
+        return self.pose if self.corrected is None else self.corrected.pose()
 
     def _step(self, integrated: bool, broken: bool, reason: str | None) -> OdometryStep:
         return OdometryStep(self.pose, integrated, broken, reason)
 
     def update(self, mcu_time_us: int, boot_id: int, count_left: int, count_right: int,
                steering_rad: float, *, encoder_cut: bool = False, use_wheel: int | None = None,
-               reference_only: bool = False) -> OdometryStep:
+               reference_only: bool = False, rx_ns: int | None = None, drive_zero: bool = False,
+               lift_moving: bool = False) -> OdometryStep:
         """``encoder_cut``: the STATE reports a wheel's count continuity broken (mcu-link/2 fault bits 17, 22, 23,
         contract 3.3 host reading) -- the reference is dropped and nothing is integrated across it; the next sample
         without it re-references (Codex PR review P2).
@@ -517,9 +533,51 @@ class RealOdometry:
 
         ``reference_only`` (teleop only): this sample is trusted but the interval before it is not (a wheel back after
         both were missing) -- nothing is integrated, the sample becomes the reference, as the first sample after a
-        cut does (Codex odo r2 P2-2)."""
+        cut does (Codex odo r2 P2-2).
+
+        ``rx_ns`` (host monotonic receipt), ``drive_zero`` (the drive command is zero) and ``lift_moving`` feed the
+        corrected turn only; ``rx_ns`` is required when there is one."""
         if use_wheel not in (None, 0, 1):
             raise ValueError("use_wheel must be None, 0 (L) or 1 (R)")
+        if self.corrected is not None and rx_ns is None:
+            raise ValueError("the corrected turn needs each STATE's receipt time (rx_ns)")
+        step = self._update(mcu_time_us, boot_id, count_left, count_right, steering_rad, encoder_cut, use_wheel,
+                            reference_only)
+        if self.corrected is not None:
+            try:
+                self._feed_corrected(step, mcu_time_us, steering_rad, use_wheel, rx_ns, drive_zero, lift_moving)
+            except Exception as exc:  # the corrected pose never changes what the legacy update returns
+                queued = self.corrected.queued_total
+                try:
+                    self.corrected.fault(exc, self._last_distance if step.integrated and queued == self._queued_before
+                                         else None, self._last_kappa)
+                except Exception:  # noqa: BLE001 -- even the fallback failing leaves the legacy step as it was
+                    self.corrected.errors += 1
+        return step
+
+    def _feed_corrected(self, step, mcu_time_us, steering_rad, use_wheel, rx_ns, drive_zero, lift_moving) -> None:
+        c = self.corrected
+        self._queued_before = c.queued_total
+        if step.reason == "boot_changed":
+            c.note_break(True)
+        c.observe(mcu_time_us, int(rx_ns))
+        if step.integrated:
+            dl, dr = self._last_wheels
+            c.interval(mcu_t0_us=self._last_ref_time_us, mcu_t1_us=self._last_time_us, rx_ns=int(rx_ns),
+                       distance=self._last_distance, kappa_mid=self._last_kappa, q0_end=self._ref_q_prev,
+                       q1_end=float(steering_rad), wheel_l_m=dl if use_wheel is None else None,
+                       wheel_r_m=dr if use_wheel is None else None, track_m=self.cfg.track_m, drive_zero=drive_zero,
+                       lift_moving=lift_moving)
+        else:
+            if step.continuity_broken and step.reason != "boot_changed":
+                c.note_break(False)
+            valid = step.reason not in ("steering_invalid", "time_not_increasing") \
+                and self.cfg.steering.curvature(steering_rad) is not None
+            c.note_other(float(steering_rad) if valid else None, lift_moving)
+        c.finalize(int(rx_ns))
+
+    def _update(self, mcu_time_us, boot_id, count_left, count_right, steering_rad, encoder_cut, use_wheel,
+                reference_only) -> OdometryStep:
         if boot_id != self._boot:
             first = self._boot is None
             self._boot, self._last_time_us, self._ref = boot_id, None, None
@@ -527,6 +585,7 @@ class RealOdometry:
             self._last_time_us = int(mcu_time_us)
             if kappa is not None and not encoder_cut:
                 self._ref = (int(mcu_time_us), int(count_left), int(count_right), kappa)
+                self._ref_q = float(steering_rad)
             if first:
                 # a cut on the boot's first sample is no reference either (Codex C2a review P2)
                 why = "encoder_continuity" if encoder_cut else None if kappa is not None else "steering_invalid"
@@ -544,6 +603,7 @@ class RealOdometry:
             return self._step(False, True, "steering_invalid")
         sample = (int(mcu_time_us), int(count_left), int(count_right), kappa)
         ref, self._ref = self._ref, sample
+        self._ref_q_prev, self._ref_q = self._ref_q, float(steering_rad)
         if ref is None or reference_only:
             return self._step(False, False, "rereference")
         if sample[0] - ref[0] > self.max_gap_us:
@@ -558,6 +618,9 @@ class RealOdometry:
             side = 1.0 if use_wheel == 0 else -1.0  # L at y = +track/2
             rot = rot_l if use_wheel == 0 else rot_r
             distance = rot * c.wheel_radius_m[use_wheel] / (1.0 - side * k_mid * c.track_m / 2)
+        if self.corrected is not None:
+            self._last_wheels = (rot_l * c.wheel_radius_m[0], rot_r * c.wheel_radius_m[1])
+            self._last_ref_time_us, self._last_distance, self._last_kappa = ref[0], distance, k_mid
         self.pose = advance_arc(*self.pose, distance, k_mid)
         return self._step(True, False, None)
 
