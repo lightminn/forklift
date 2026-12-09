@@ -53,11 +53,8 @@ runs in two stages and nothing moves the truck before stage A has numbers.
   actual depth.
 - First offline, on runs already recorded (S3 `s3b_line_2_s39` and the defect-free `cb_line_2_s39_gyro` family keep
   `slam_log.npz` scans and the bridge's maps): no new Isaac time. Then, if it holds up, as a runner record option.
-- Real truck (step 0b, answered by the review): in localization on the survey bundle the bridge answers every scan
-  the executor sends with a `/pose`, insertion included (`real_bridge_core`, `real_slam_source` scan selection, a
-  reply older than 250 ms dropped). So the truck needs no forced scan: the check reads the fresh replies it already
-  gets after the stop. What is open is how often a fresh reply arrives after the stop, and the same along-axis
-  information question.
+- Real truck: stage A's result makes the SLAM replies unnecessary for this check -- the real loop already takes raw
+  scans through `ScanFeed`, and stage B matches two of them (review 2 P3). The localization replies stay as they are.
 - Pass for stage A: in the recorded scenes, at insertion ends, an along-axis signed error whose spread is well under
   the 0.03-0.04 m to be caught, with the information measure telling the scenes where it is not.
 
@@ -101,36 +98,48 @@ Limits of this result: one scene (line_2, a hall), one insertion, simulated scan
 noise added as independent Gaussian). Still open: the real truck's recorded scans when a hardware day gives an insertion
 (real A2M12 noise, reflections, people), and the along-axis information measure for the conveyor case.
 
-### Stage B -- correct (rewritten after stage A; Codex review 2 pending)
+### Stage B -- correct (rewritten after stage A and Codex plan review 2)
 
-- **Measurement.** At the first tick of `insert` the runner keeps the raw LiDAR scan (`P0`) and the odometry pose. At
-  the insertion's stop it takes the current scan and matches it to `P0` with `scan_match.match_scans`, odometry's
-  travel as the initial guess. No SLAM graph, no forced keyframe, no map; the same two scans on the real truck. The
-  same matcher already runs elsewhere, so no new matching code.
-- **Information along the entry axis, not the smallest eigenvalue.** The match is used when its normal matrix's
-  information along the laser's forward axis is enough (to be set from stage A: rack 159-167, conveyor 43-47 overall;
-  the forward component itself is to be read out first) and its inlier fraction and median residual pass the
-  existing limits. A small new function next to `match_scans` gives the forward-axis information from the same
-  normal matrix; `match_scans`' own acceptance is unchanged for its other users.
-- **Shortfall.** `short = odometry travel - matched travel` along the forward axis, both since `P0`. The capture's
-  pallet position is not touched: this corrects only the travel since the insertion start.
-- **Candidates.** Only an insertion that ended at its path end. One stopped by the near tracker's carriage-edge
-  clearance, or by any pocket or obstacle protection, is not re-driven (Codex review 1 P1).
-- **Re-drive.** `short > 0.02 m` (stage A: the matched travel was within 0.005 m in every recorded insertion, so
-  0.02 m is four times that and under the 0.047 m S3 lost): the target depth is recomputed from the matched travel
-  (remaining = insertion target - matched travel since `P0`, never the previous `short` again -- Codex review 1 P1),
-  less a stopping allowance, capped by the insertion rule and the carriage limit. The re-drive goes through the
-  existing insert path and its protections (pocket, obstacle, the real truck's C forward limit); then the same match
-  once more from `P0`. At most two re-drives.
-- **Missing evidence.** No scan, a match not accepted, or too little forward-axis information: warning + record, then
-  lift as today (lead rule 2026-12-05). A bridge or link failure keeps its current path; existing refusals stay.
-  Evaluation counts a mission whose depth was not confirmed, or that used both re-drives, as not a success (Codex
-  review 1 P2). The body tilt check stays the stopping protection.
-- **Record.** Per insertion: `P0` and end scan stamps, odometry and matched travel, the forward-axis information,
-  `short`, each re-drive, the outcome (`ok` / `corrected` / `unmeasured` / `capped` / `not_candidate`).
-- **Where.** In the mission core next to the insert completion (both the Isaac runner and the real loop call it), the
-  scan handed in by each loop: Isaac's simulated LiDAR scan, the real `ScanFeed`. Option `insert_depth_check`, default
-  `off`; runner `--insert-depth-check off|on`, registered in the near-field contract.
+- **Scans and their times (review 2 P2).** `P0` is the last scan whose acquisition ended before the insertion's first
+  forward command; the end scan is the first whose acquisition started after the stop is confirmed (real C already
+  confirms the stop before its transition; the plain path-end latch does not, so the loop waits for it). Each is
+  paired with the odometry at its acquisition time. If `P0` was missed, the check is `unmeasured` for that insertion
+  -- never re-taken mid-drive (a spin before it would drop out).
+- **Static points only (review 2 P1).** Before matching, scan points are kept only where the run's map has an occupied
+  cell nearby (the latest received `/map`, dilated by one cell): a person or a moved object is not in the map and does
+  not pull the match. A synthetic face moved 40 mm otherwise gave a 40 mm false shortfall at zero residual.
+- **Measurement.** `scan_match.match_scans(P0_static, end_static, initial = odometry travel)`; its own acceptance
+  (inliers, residual, cycle) must pass, except that a `degenerate` refusal alone is re-judged below.
+- **Information along the pallet entry axis, other directions freed (review 2 P1).** From the same normal matrix `H`
+  in the pallet entry frame: `I_axis = H_aa - H_a,o H_o,o^-1 H_o,a` (the Schur complement: what is left of the
+  axis's information once lateral and yaw are free). The forward component alone gave 100.5 on a diagonal wall whose
+  axis information was 0 once lateral motion was freed. The threshold is set from stage A's recorded insertions
+  (rack and conveyor) before coding; a new small function beside `match_scans`, its acceptance unchanged for its other
+  users.
+- **Remaining depth (review 2 P1).** `remaining = target depth - (depth at P0 + matched travel)`, the depth at `P0`
+  signed (the default path starts the fork tips 100 mm before the face; real C already records the insertion-start
+  depth in `mission/cargo.py`). Example: target 330 mm, matched travel 383 mm, depth at `P0` -100 mm → 283 mm in,
+  47 mm left. Never the previous `short`.
+- **Candidates.** Only an insertion that ended at its path end; a stop by the near tracker's carriage-edge clearance or
+  any pocket or obstacle protection is not re-driven (review 1 P1).
+- **Re-drive.** `remaining > 0.02 m` (a trigger value; stage A's matched travel was within 0.005 m in every recorded
+  insertion -- six insertions do not settle a false-alarm rate, so the value is provisional and recorded): a new short
+  insert segment of `remaining` less a stopping allowance, capped by the insertion rule and the carriage limit,
+  installed through the existing insert path and its protections (pocket, obstacle, real C forward limit) -- not a
+  re-call of the latched tracker. Then the same check again from `P0`. At most two re-drives.
+- **Verdicts (review 2 P2).** `ok`: the final remaining depth within `0.02 m + its uncertainty`, after zero, one or
+  two re-drives -- a confirmed depth after a second re-drive is a success. `short`: still short after two re-drives,
+  or the cap reached: lift with a warning, the mission not counted a success. `unmeasured` (no `P0`, no end scan, the
+  match refused, too little axis information): warning + record, lift as today (lead rule 2026-12-05), not counted a
+  success. A bridge or link failure keeps its current path; existing refusals stay; the body tilt check stays the
+  stopping protection.
+- **Where (review 2 P2).** The mission core holds the decision and the state change (both loops call `core.arrive()`);
+  the loops supply the scans and run the match. The real loop takes the scan from its existing `ScanFeed` intake and
+  runs the match as a deadline-bound task while the truck stands -- not inside the control tick (synthetic 400-point
+  matches took 25-41 ms; the real tick waits from 30 ms and goes to the emergency path past 60 ms). Option
+  `insert_depth_check`, default `off`; runner `--insert-depth-check off|on`, registered in the near-field contract.
+- **Record.** Per insertion: `P0` and end scan stamps and their odometry, depth at `P0`, matched travel, static point
+  counts, `I_axis`, remaining depth, each re-drive, the verdict.
 
 **Limit to keep in view (lead 2026-12-10):** the reference for depth is the pallet front face as located in the map
 frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects
@@ -159,5 +168,10 @@ the truck's travel since the capture, not the capture.
   keyframe changes the graph, the next keyframe and release jumps; P2 the real truck already gets fresh replies (0b);
   P2 warn-and-lift only for missing evidence; P3 the S3 loss to be integrated. All taken into 3-4 (stage A first,
   off the graph; stage B rules).
-- Still to do before stage B: recomputation from S3's raw data (stage A step 1 does it), and an independent review
-  (agy) for unstated premises.
+- Codex plan review 2 (f30523d71): P1 remaining depth missed the depth at `P0`; P1 forward-component information is
+  fooled by a diagonal wall and a moved face (Schur complement on the entry axis, static points only); P2 20 mm is a
+  trigger, verdicts defined apart; P2 `P0` / end scan timing; P2 core decides, loops supply scans and run the match
+  off the tick, re-drive as a new segment; P2 row 10 needs `mkdir` and a check of both stops' scans; P3 wording. All
+  taken into 3 and the order sheet.
+- Recomputation from S3's raw data: done in stage A (the 0.047 m loss from the truth). Independent review (agy) for
+  unstated premises: before coding stage B.
