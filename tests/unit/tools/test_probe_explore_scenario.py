@@ -52,10 +52,12 @@ class Clock:
 
 class FakeVehicle:
     def __init__(self, room, clock, scan_moving=False, scan_delay_s=0.0, scans_stop_on_move=False,
-                 blank_on_move=False):
+                 blank_on_move=False, valid_every=1, stamps=True):
         """``scan_moving``: scans while driving too (each placed at its acquisition pose); ``scan_delay_s``: each scan
         arrives this long after it was taken; ``scans_stop_on_move``: no scan once the truck has moved;
-        ``blank_on_move``: scans keep coming once it has moved, every beam NaN."""
+        ``blank_on_move``: scans keep coming once it has moved, every beam NaN; ``valid_every``: only every n-th scan
+        has beams (the rest NaN); ``stamps``: False sends neither the state's nor the scans' sim stamps."""
+        self.valid_every, self.stamps = valid_every, stamps
         self.room, self.clock, self.blank_on_move = room, clock, blank_on_move
         self.scan_moving, self.scan_delay_s, self.scans_stop_on_move = scan_moving, scan_delay_s, scans_stop_on_move
         self.in_flight, self.commands, self.moving_ids = [], [], set()
@@ -81,7 +83,8 @@ class FakeVehicle:
                       "steering_rad": [math.atan(self.k * 0.66)] * 2, "stopped_confirmed": abs(self.v) < 0.01,
                       "feedback_ok": True, "stop_latch": None, "pacing": {"target_factor": 1.0, "ok": True},
                       "pose": {"frame": "map", "x_m": x + MAP_OFFSET[0], "y_m": y + MAP_OFFSET[1], "yaw_rad": yaw,
-                               "odom": {"x_m": o[0], "y_m": o[1], "yaw_rad": o[2], "stamp_s": self.clock.t}}}
+                               "odom": {"x_m": o[0], "y_m": o[1], "yaw_rad": o[2],
+                                        **({"stamp_s": self.clock.t} if self.stamps else {})}}}
 
     def _scan(self):
         self.scan_id += 1
@@ -89,7 +92,7 @@ class FakeVehicle:
             # taken while moving: a phantom ring 0.5 m round the LiDAR (cheap, and walls in the map if it were used)
             r, a0, da = np.full(400, 0.5), -math.pi, 2 * math.pi / 400
             self.moving_ids.add(self.scan_id)
-        elif self.blank_on_move and len(self.path) > 1:
+        elif (self.blank_on_move and len(self.path) > 1) or self.scan_id % self.valid_every:
             r, a0, da = np.full(400, np.nan), -math.pi, 2 * math.pi / 400
         else:
             key = tuple(round(v, 6) for v in self.true)
@@ -101,6 +104,8 @@ class FakeVehicle:
         lidar = (lidar[0], lidar[1], self._odom(self.true)[2])
         head = {"t": "scan", "scan_id": self.scan_id, "angle_min_rad": a0, "angle_increment_rad": da,
                 "stamp_s": self.clock.t, "odom_pose": {"x_m": lidar[0], "y_m": lidar[1], "yaw_rad": lidar[2]}}
+        if not self.stamps:
+            del head["stamp_s"]
         body = struct.pack(f"<{r.size}f", *[float(v) for v in r])
         self.in_flight.append((self.clock.t + self.scan_delay_s, head, body))
 
@@ -245,3 +250,19 @@ def test_frames_without_usable_beams_do_not_drive(monkeypatch):
     assert rep["end"] == "no_scans" and len(rep["legs"]) == 1
     last_moving = max(i for i, (n, cmd) in enumerate(v.commands) if cmd != (0.0, 0.0))
     assert all(cmd == (0.0, 0.0) for _, cmd in v.commands[last_moving + 1:])
+
+
+def test_sparse_usable_scans_still_count(monkeypatch):
+    # one scan in five has beams: the look skips the empty ones and still takes the usable ones (it is not ended by
+    # three frames that could not count)
+    room, v = _explore(monkeypatch, "explore_wall", valid_every=5)
+    rep = v.report["explore"]
+    assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
+    assert not room.overlaps(v.path)
+
+
+def test_no_sim_stamps_no_map_no_drive(monkeypatch):
+    # without the sim stamps no scan can be placed after the stand began: nothing is mapped, nothing moves
+    room, v = _explore(monkeypatch, "explore_wall", stamps=False)
+    assert v.report["explore"]["end"] == "no_scans"
+    assert all(cmd == (0.0, 0.0) for _, cmd in v.commands) and v.path == [(0.0, 0.0, 0.0)]

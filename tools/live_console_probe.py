@@ -1894,21 +1894,24 @@ async def explore_scenario(p: Probe, args):
         # one sim clock) at this standing pose (its odometry origin within 2 cm / 0.01 rad of the standing pose's scan
         # origin), at most 3 s; they feed the map only if the truck still stands when the look ends, and the look
         # counts the scans the explorer took as usable (beams all round), not the frames
-        still_since, stand, stand_stamp = None, None, None
+        # the stand needs fresh states (Codex PR-2a round 3 P2-1): at least two new state_seq standing within the
+        # 0.5 s, and the sim stamp of the first; without a stamp no scan can be placed in time and none is taken
+        still_since, stand, stand_stamp, seqs = None, None, None, set()
         stop_by = time.monotonic() + 10.0
         while time.monotonic() < stop_by and p.closed_code is None:
             await p.teleop(0.0, 0.0, True)
             if p.state and p.standing(p.state) and odom_of(p.state) is not None:
                 if still_since is None:
-                    still_since = time.monotonic()
+                    still_since, seqs = time.monotonic(), set()
                     stand_stamp = ((p.state.get("pose") or {}).get("odom") or {}).get("stamp_s")
-                if time.monotonic() - still_since >= 0.5:
+                seqs.add(p.state.get("state_seq"))
+                if time.monotonic() - still_since >= 0.5 and len(seqs) >= 3 and stand_stamp is not None:
                     stand = odom_of(p.state)
                     break
             else:
                 still_since = None
             await asyncio.sleep(0.05)
-        picked, still = [], stand is not None
+        picked, still, looked = [], stand is not None, set()
         if stand is not None:
             ahead = ex.cfg.lidar_ahead_m
             origin = (stand[0] + ahead * math.cos(stand[2]), stand[1] + ahead * math.sin(stand[2]), stand[2])
@@ -1920,16 +1923,18 @@ async def explore_scenario(p: Probe, args):
                     break
                 for mono, head, body in list(p.scans):
                     sid, lp = head.get("scan_id"), head.get("odom_pose")
-                    if (mono < after or sid is None or sid in used_ids or lp is None
-                            or any(sid == q[0] for q in picked)):
+                    if mono < after or sid is None or sid in used_ids or sid in looked or lp is None:
                         continue
-                    if stand_stamp is not None and (head.get("stamp_s") is None
-                                                    or float(head["stamp_s"]) < float(stand_stamp)):
+                    looked.add(sid)
+                    if head.get("stamp_s") is None or float(head["stamp_s"]) < float(stand_stamp):
                         continue
                     so = (float(lp["x_m"]), float(lp["y_m"]), float(lp["yaw_rad"]))
                     if (math.hypot(so[0] - origin[0], so[1] - origin[1]) > 0.02
                             or abs(math.remainder(so[2] - origin[2], 2 * math.pi)) > 0.01):
                         continue
+                    ranges_ = np.frombuffer(body, dtype="<f4").astype(float)
+                    if not ex.map.usable(ranges_, float(head["angle_min_rad"]), float(head["angle_increment_rad"])):
+                        continue  # a frame that cannot count does not end the look (Codex PR-2a round 3 P2-2)
                     picked.append((sid, so, head, body))
                     if len(picked) >= 3:
                         break

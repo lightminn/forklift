@@ -214,6 +214,16 @@ class ExploreMap:
             self.scans += 1
         return {"beams": int(rng.size), "used": int(ok.sum()), "marked": int(mark.sum()), "body": int(body.sum())}
 
+    def usable(self, ranges, angle_min_rad: float, angle_increment_rad: float) -> bool:
+        """Whether a scan has the evidence ``add_scan`` counts toward ``min_scans`` (usable beams all round), before the
+        body mask: a caller picking which scans to feed skips frames that could not count."""
+        cfg = self.cfg
+        rng = np.asarray(ranges, dtype=float)
+        ok = np.isfinite(rng) & (rng >= cfg.range_min_m)
+        ang = angle_min_rad + angle_increment_rad * np.arange(rng.size)
+        sectors = np.unique(np.floor(np.mod(ang[ok], 2 * math.pi) / (2 * math.pi / 12)).astype(int)).size
+        return int(ok.sum()) >= cfg.min_used_beams and sectors >= cfg.min_sectors
+
     def states(self) -> np.ndarray:
         cfg = self.cfg
         occ = (self.hits >= cfg.hit_min) & (self.hits >= cfg.hit_ratio * self.passes)
