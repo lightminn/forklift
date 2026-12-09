@@ -34,12 +34,17 @@ SIDE_EPS_RAD = 0.005
 # or an encoder over-count reads the wheel straighter than it turned, and mid-tour at 1.0 /m one drove a play-free
 # truck's value to 28.7 mrad (Codex round 10 P1). The warm-up (12 m, about 5 m a side) or the real teleop gives them.
 LEARN_M = 4.0
+# Learning ends after this much counted travel since the run's start (the 12 m warm-up and its return; on the truck the
+# M1-M3 teleop's first metres): a side still short of its metres then keeps what it has, so a spin in the tour cannot
+# fill them (Codex round 11 P1: a play-free side held 18.3 mrad, 0.376 1/m for 0.35 asked).
+LEARN_TRAVEL_M = 13.0
 
 
 class SteeringPlayLearner:
     def __init__(self, wheelbase_m: float, max_half_rad: float, gain_per_m: float = 1.0, window_m: float = 0.1,
                  settle_m: float = 0.2, near_straight_rad: float = 0.05, side_eps_rad: float = SIDE_EPS_RAD,
-                 start_half_rad: float | None = None, learn_m: float = LEARN_M) -> None:
+                 start_half_rad: float | None = None, learn_m: float = LEARN_M,
+                 learn_travel_m: float = LEARN_TRAVEL_M) -> None:
         start = 0.0 if start_half_rad is None else start_half_rad
         if not (math.isfinite(start) and 0.0 <= start <= max_half_rad):
             raise ValueError("start_half_rad must be within [0, max_half_rad]")
@@ -47,14 +52,15 @@ class SteeringPlayLearner:
                         ("window_m", window_m), ("near_straight_rad", near_straight_rad)):
             if not (math.isfinite(v) and v > 0.0):
                 raise ValueError(f"{name} must be a finite value > 0")
-        for name, v in (("settle_m", settle_m), ("side_eps_rad", side_eps_rad), ("learn_m", learn_m)):
+        for name, v in (("settle_m", settle_m), ("side_eps_rad", side_eps_rad), ("learn_m", learn_m),
+                        ("learn_travel_m", learn_travel_m)):
             if not (math.isfinite(v) and v >= 0.0):
                 raise ValueError(f"{name} must be a finite value >= 0")
         self.wheelbase_m, self.max_half_rad, self.gain_per_m = float(wheelbase_m), float(max_half_rad), float(gain_per_m)
         self.window_m, self.settle_m = float(window_m), float(settle_m)
         self.start_half_rad = float(start)
         self.near_straight_rad, self.side_eps_rad = float(near_straight_rad), float(side_eps_rad)
-        self.learn_m = float(learn_m)
+        self.learn_m, self.learn_travel_m = float(learn_m), float(learn_travel_m)
         self.reset()
 
     def half(self, side: int) -> float:
@@ -107,6 +113,7 @@ class SteeringPlayLearner:
         """One step of signed travel (the encoders') and the heading change over the same interval (a source that
         sees the wheels), after this tick's ``target``."""
         ds, dyaw = float(ds_m), float(dyaw_rad)
+        self._driven_m += abs(ds)
         if abs(ds) < STILL_M:
             self._restart()  # standing: the next start settles again (a start spin counts what is not driven)
             return
@@ -150,7 +157,7 @@ class SteeringPlayLearner:
             return
         # the whole window pushed from one side: the wheel trails the motor by that side's play (none: the motor at or
         # behind the wheel, read as no play -- what brings a value learned too high back down)
-        if self._learned_m[self.side] >= self.learn_m:
+        if self._learned_m[self.side] >= self.learn_m or self._driven_m > self.learn_travel_m:
             return  # this side has its metres (the warm-up's): a later spin or slip moves nothing (round 10 P1)
         gap = min(max(0.0, (motor - wheel) * self.side), self.max_half_rad)
         gain = self.gain_per_m
@@ -173,6 +180,7 @@ class SteeringPlayLearner:
         self.half_up = self.half_down = self.start_half_rad
         self.side = 0
         self._learned_m = {1: 0.0, -1: 0.0}
+        self._driven_m = 0.0
         self._direction = None
         self._motor = self._wheel = None
         self._saturated = False
@@ -182,7 +190,8 @@ class SteeringPlayLearner:
         return {"half_up_rad": self.half_up, "half_down_rad": self.half_down, "wheelbase_m": self.wheelbase_m,
                 "max_half_rad": self.max_half_rad, "gain_per_m": self.gain_per_m,
                 "start_half_rad": self.start_half_rad, "learned_m_up": self._learned_m[1], "learned_m_down": self._learned_m[-1], "window_m": self.window_m,
-                "settle_m": self.settle_m, "near_straight_rad": self.near_straight_rad, "learn_m": self.learn_m}
+                "settle_m": self.settle_m, "near_straight_rad": self.near_straight_rad, "learn_m": self.learn_m,
+                "learn_travel_m": self.learn_travel_m, "driven_m": self._driven_m}
 
 
 __all__ = ["SteeringPlayLearner"]

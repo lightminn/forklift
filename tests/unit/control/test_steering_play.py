@@ -275,3 +275,18 @@ def test_the_first_side_is_taken_from_a_slow_ramp():
             targets.append(d)
     run(p, truck, targets)
     assert p.record()["learned_m_up"] > 1.0 and p.record()["learned_m_down"] > 1.0
+
+
+def test_nothing_is_learned_past_the_warm_up_travel():
+    """Codex round 11 P1: a side short of its metres after the warm-up (a play-free truck's down side, 3.56 m) learned
+    on in the tour, a 1.5 s spin filled its remaining metres and held 18.3 mrad (0.376 1/m for 0.35 asked). Learning
+    ends with the warm-up's travel; the tour uses what it learned."""
+    p, truck = SteeringPlayLearner(L, CAP, learn_travel_m=6.0), Truck(play=0.0)
+    run(p, truck, weave(6, metres=1.0, amp=0.045))  # 6 m: the travel is used up, a side may be short of its metres
+    before = (p.half_up, p.half_down)
+    for d in (0.045, -0.045):
+        for _ in range(300):  # a 1.5 m spin each way at a held target
+            motor = p.target(np.array([d, d]), np.array([truck.motor, truck.motor]))
+            truck.command(motor)
+            p.observe(0.005, 0.0)
+    assert (p.half_up, p.half_down) == before and p.record()["learn_travel_m"] == 6.0

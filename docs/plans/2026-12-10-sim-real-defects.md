@@ -179,6 +179,11 @@ tour failed at its first cusp with it).
   0.117 / 0.15 learn at most 0.0017 / 0.0383-0.0405 / 0.0558-0.0566 / 0.0573 and the spin moves nothing. Left open:
   a side short of its 4 m after the warm-up (B 0's down side 2.6-3.6 m) keeps learning in the tour, where a spin can
   still pull it by at most what its remaining metres allow.
+- Codex round 11 (f5e28a74a, the PR's last review round, lead 2026-12-10): P1 that open side -- a 1.5 s spin filled a
+  play-free down side's last 0.44 m and held 18.3 mrad (0.376 1/m for 0.35 asked). Learning now ends after
+  `LEARN_TRAVEL_M = 13` m of counted travel (the 12 m warm-up and its return; on the truck the teleop's first metres):
+  a short side keeps what it has, nothing is learned in the tour. A spin inside the warm-up is still read; later
+  warm-up windows pull it back at 1.0 /m. From here the Isaac results decide (lead).
 
 ### 3.1b The real truck's learning input (next PR)
 
