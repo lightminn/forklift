@@ -271,11 +271,13 @@ WD=""
 if [ "${EXPLORE:-off}" = on ]; then
   # the explorer's probe ended the session, or could not (a refused or unanswered session_end, a closed socket): the
   # supervisor gets 600 s to finish the epoch, then its own TERM cleanup -- never the job's time limit (Codex PR-2a P2-4)
-  ( sleep 600; kill -0 "$SUP" 2>/dev/null && { echo "supervisor up 600 s after the probe: TERM $(date -Is)"; kill -TERM "$SUP"; } ) &
+  ( exec >> "$OUT/explore_watchdog.log" 2>&1 < /dev/null
+    sleep 600
+    kill -0 "$SUP" 2>/dev/null && { echo "supervisor up 600 s after the probe: TERM $(date -Is)"; kill -TERM "$SUP"; } ) &
   WD=$!
 fi
 term_relay_wait "$SUP"
-[ -n "$WD" ] && kill "$WD" 2>/dev/null
+[ -n "$WD" ] && { pkill -P "$WD" 2>/dev/null; kill "$WD" 2>/dev/null; }
 rc=$TERM_RELAY_RC
 echo "supervisor exit $rc $(date -Is)"
 
