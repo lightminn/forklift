@@ -19,6 +19,7 @@ import itertools
 from collections import deque
 from dataclasses import dataclass
 
+from forklift_core.hostclock import ELAPSED_SCALE, mono_per_mcu
 from forklift_core.mcu_link.messages import LiftStatus
 
 COUNT_VALID = int(LiftStatus.COUNT_VALID)  # the protocol's own bits (link.h LINK_LIFT_COUNT_*), never copied
@@ -54,12 +55,14 @@ class LiftSample:
     age_us: int
     mcu_time_us: int | None = None  # the de-duplication key with the boot (None: the receipt time)
     slot: int | None = None  # the firmware's report slot (16-bit, one a STATE period; None: not known)
-    # the most host-clock time per MCU time over the count's age: ``hostclock.mono_per_mcu()`` on the link's
-    # PairClock, where the host clock may be slewed fast and the MCU clock slow; 1 for records taken as they are
-    age_scale: float = 1.0
+    # taken on the link's PairClock (hostclock, v3): the host clock may be slewed, so the MCU-measured count age is
+    # widened to a MONOTONIC length (``mono_per_mcu``) and a MONOTONIC span to real time for the lift's travel
+    # (``ELAPSED_SCALE``, ``height_bands``); False for records taken before (as they were)
+    raw_link: bool = False
 
     def interval(self) -> tuple[float, float]:
-        return self.rx_s - float(self.delay_s) - self.age_us * 1e-6 * self.age_scale, self.rx_s
+        age_s = self.age_us * 1e-6 * (mono_per_mcu() if self.raw_link else 1.0)
+        return self.rx_s - float(self.delay_s) - age_s, self.rx_s
 
     def usable(self) -> bool:
         return (self.delay_s is not None and self.age_us != AGE_SATURATED and bool(self.status & COUNT_VALID)
@@ -128,7 +131,8 @@ def height_bands(window, counts_per_m: float, reading_error_m: float, speed_boun
     e, v = float(reading_error_m), float(speed_bound_mps)
     out = []
     for i, s in enumerate(window):
-        band = e if i == len(window) - 1 else e + v * (window[i + 1].interval()[1] - s.interval()[0])
+        span = 0.0 if i == len(window) - 1 else window[i + 1].interval()[1] - s.interval()[0]
+        band = e + v * span * (ELAPSED_SCALE if s.raw_link else 1.0)  # the travel over real time
         out.append((count_height_m(s.count, s.origin, counts_per_m), band))
     return out
 

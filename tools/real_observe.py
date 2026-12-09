@@ -49,7 +49,7 @@ sys.path.insert(0, str(REPO / "tools"))
 
 from real_mcu_link import _BAUDS, ObserveTtyLink, ReconnectingLink, open_raw  # noqa: E402
 
-from forklift_core.hostclock import NAME as LINK_CLOCK, PairClock, mono_budget_s  # noqa: E402
+from forklift_core.hostclock import NAME as LINK_CLOCK, PairClock, mono_budget_s, mono_ns  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 # the record's schema and completeness proof, shared with the replay run (7r)
 from forklift_core.live.observe_record import SCHEMA, record_complete  # noqa: E402,F401
@@ -872,7 +872,9 @@ def main(argv=None, *, imu_factory=_realsense, device_factory=_realsense_depth, 
             return 2
     opener = open_raw if synthetic is None else bench_opener(open_raw, synthetic["bench"])
     openings = Openings()
-    link = ReconnectingLink(args.device, baud=args.baud, opener=opener, clock=PairClock(), exclusive=True,
+    # a --bench model's MCU clock follows MONOTONIC (mcu_model.c): its twin is MONOTONIC too (Codex impl r1 P2)
+    link = ReconnectingLink(args.device, baud=args.baud, opener=opener,
+                            clock=PairClock() if synthetic is None else PairClock(raw=mono_ns), exclusive=True,
                             link_factory=openings)
     scan_sock = bind_socket(args.scan_socket) if args.scan_socket else None
     try:

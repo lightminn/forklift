@@ -74,7 +74,7 @@ def _sample_row(s) -> dict:
     return {"rx_s": s.rx_s, "delay_s": s.delay_s, "boot_id": s.boot_id, "vehicle_calibration": s.vehicle_calibration,
             "count": s.count, "origin": s.origin, "epoch": s.epoch, "status": s.status, "age_us": s.age_us,
             "mcu_time_us": s.mcu_time_us, "slot": s.slot,
-            **({"age_scale": s.age_scale} if s.age_scale != 1.0 else {})}
+            **({"raw_link": True} if s.raw_link else {})}
 
 
 def layer_evidence(layer_cfg: dict) -> tuple:
@@ -161,7 +161,7 @@ def _window(rec: dict) -> list:
                        boot_id=int(s["boot_id"]), vehicle_calibration=int(s["vehicle_calibration"]),
                        count=int(s["count"]), origin=int(s["origin"]), epoch=int(s["epoch"]), status=int(s["status"]),
                        age_us=int(s["age_us"]), mcu_time_us=s["mcu_time_us"], slot=s["slot"],
-                       age_scale=float(s.get("age_scale", 1.0))) for s in rec["states"]]
+                       raw_link=bool(s.get("raw_link", False))) for s in rec["states"]]
 
 
 def approve(state: str, low: dict, high: dict, *, seen_clean: bool, travel_height_m: float,

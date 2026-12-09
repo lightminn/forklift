@@ -2,6 +2,7 @@
 the 2026-12-08 failure (timesyncd slewing CLOCK_MONOTONIC about 1 % after a cold boot latched RATE_OUT) reproduced
 on synthetic clocks, and fixed when the delay bound reads each stamp's RAW twin."""
 
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -159,14 +160,18 @@ def test_drive_validity_leaves_room_for_a_slewed_host_clock_and_a_fast_mcu():
         valid_after_echo_ms(10 * S + MS, 10 * S)  # under 1 MCU ms once converted
 
 
-def test_a_lift_sample_widens_its_mcu_age_on_the_raw_clock():
-    from forklift_core.hostclock import mono_per_mcu
-    from forklift_core.live.inside_free_gate import LiftSample
-    kw = dict(rx_s=10.0, delay_s=0.02, boot_id=1, vehicle_calibration=1, count=0, origin=0, epoch=1, status=0,
-              age_us=100_000)
-    assert LiftSample(**kw).interval() == pytest.approx((10.0 - 0.12, 10.0))
-    lo, _ = LiftSample(**kw, age_scale=mono_per_mcu()).interval()
-    assert lo == pytest.approx(10.0 - 0.02 - 0.1 * 1.1255 / 0.999)
+def test_a_lift_sample_widens_its_mcu_age_and_travel_on_the_raw_clock():
+    from forklift_core.hostclock import ELAPSED_SCALE, mono_per_mcu
+    from forklift_core.live.inside_free_gate import LiftSample, height_bands
+    kw = dict(delay_s=0.02, boot_id=1, vehicle_calibration=1, count=0, origin=0, epoch=1, status=0, age_us=100_000)
+    assert LiftSample(rx_s=10.0, **kw).interval() == pytest.approx((10.0 - 0.12, 10.0))
+    lo, _ = LiftSample(rx_s=10.0, **kw, raw_link=True).interval()
+    assert lo == pytest.approx(10.0 - 0.02 - 0.1 * mono_per_mcu())
+    for raw in (False, True):
+        a, b = LiftSample(rx_s=10.0, **kw, raw_link=raw), LiftSample(rx_s=10.1, **kw, raw_link=raw)
+        span = b.interval()[1] - a.interval()[0]
+        (_h, band), _ = height_bands([a, b], 1000.0, 0.001, 0.1)
+        assert band == pytest.approx(0.001 + 0.1 * span * (ELAPSED_SCALE if raw else 1.0))
 
 
 def test_the_encoder_reading_age_is_real_time_on_a_slewed_clock():
@@ -203,3 +208,29 @@ def test_a_survey_record_from_the_raw_link_judges_its_bounds_on_the_widened_budg
             assert seen[-1].state_delay_s == pytest.approx(want)
     finally:
         sb.OdomSteps = orig
+
+
+def test_a_bound_at_exactly_the_budget_passes_the_widened_gate():
+    from forklift_core.hostclock import mono_budget_s
+    for b in (0.03, 0.05):
+        assert mono_span_ns(round(b * 1e9)) / 1e9 <= mono_budget_s(b)
+
+
+def test_board_windows_convert_to_monotonic_bounds_both_ways():
+    from forklift_core.hostclock import mono_ceil_ns, mono_floor_ns
+    assert mono_floor_ns(88) == math.floor(88e6 * (1 - SLEW_MAX) / 1.001)
+    assert mono_ceil_ns(124) == pytest.approx(124 * 1e6 * 1.1255 / 0.999, abs=1)
+    assert mono_floor_ns(100) < 100 * MS < mono_ceil_ns(100)
+
+
+def test_the_4b_approval_reads_a_raw_observe_record_as_the_run_does():
+    import sys
+    from pathlib import Path
+    from forklift_core.hostclock import NAME
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "hwday"))
+    import inside_free_4b as t4b
+    row = {"t": "state", "host_ns": 10 * S, "delay_bound_s": 0.02, "boot_id": 1, "vehicle_calibration": 1,
+           "lift_count": 0, "lift_origin_count": 0, "lift_epoch": 1, "lift_status": 0, "lift_count_age_us": 1000,
+           "mcu_time_us": 5}
+    assert t4b.lift_samples([{"t": "header", "link_clock": NAME}, row])[0].raw_link is True
+    assert t4b.lift_samples([{"t": "header"}, row])[0].raw_link is False

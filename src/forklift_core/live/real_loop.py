@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from forklift_core.hostclock import ELAPSED_SCALE, mono_per_mcu
+from forklift_core.hostclock import ELAPSED_SCALE, mcu_span_ms, mono_floor_ns
 from forklift_core.live.loaded_stop import LoadedStopWatch, sent_of
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
@@ -5397,7 +5397,7 @@ class RealLoop:
             age_us=int(state.lift_count_age_us), mcu_time_us=int(state.mcu_time_us),
             slot=int(getattr(state, "state_slot", 0)),
             # the transport's PairClock: the MCU age as a MONOTONIC duration (hostclock, v3)
-            age_scale=mono_per_mcu() if getattr(self.delay_bound, "raw_of", None) is not None else 1.0))
+            raw_link=getattr(self.delay_bound, "raw_of", None) is not None))
 
     LS_TRIGGER_REASONS = ("cap_zero", "hold:", "layer:")  # C2b: the wait frames that are a stop to record
 
@@ -6411,7 +6411,17 @@ class RealLoop:
                     rx_b = None
                 window_ms = int(self.host.cfg.cap_ms) if frame.kind == "ARM" else min(
                     int(self.host.cfg.zero_valid_ms), int(self.host.cfg.cap_ms))
-                if rx_b is not None and ns > int(rx_b[0]) - int(round(rx_b[1] * 1e9)) + window_ms * 1_000_000 \
+                if getattr(self.delay_bound, "raw_of", None) is not None:
+                    # hostclock v3 (Codex impl round 1 P2): the board counts the window in MCU ms -- the zero's
+                    # actual validity (the MONOTONIC zero_valid_ms converted) -- so its end on MONOTONIC is the
+                    # lower bound of that MCU length
+                    if frame.kind != "ARM":
+                        window_ms = min(mcu_span_ms(int(self.host.cfg.zero_valid_ms) * 1_000_000),
+                                        int(self.host.cfg.cap_ms))
+                    window_ns = mono_floor_ns(window_ms)
+                else:
+                    window_ns = window_ms * 1_000_000
+                if rx_b is not None and ns > int(rx_b[0]) - int(round(rx_b[1] * 1e9)) + window_ns \
                         - int(WRITE_ALLOWANCE_S * 1e9):
                     return "arm_echo_expired", "cancel"
             # every alarm first: an old frame's expiry never hides one (round 7 P2-1)

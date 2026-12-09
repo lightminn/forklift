@@ -47,6 +47,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+from forklift_core.hostclock import mono_ceil_ns  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy
 from forklift_core.live.synthetic import (
     OUTPUT_MARKS,
@@ -1356,7 +1357,8 @@ class CommissionSession(Session):
             q_valid_ms = min(b.host.cfg.cap_ms, valid_after_echo_ms(self.last_expires_ns, echo_rx_ns))
         except (TypeError, ValueError):
             q_valid_ms = b.host.cfg.cap_ms
-        host_deadline_ns = (echo_rx_ns or time.monotonic_ns()) + q_valid_ms * 1_000_000 + 50_000_000
+        # the board's window in MCU ms, as the longest MONOTONIC length it may take (hostclock v3, Codex impl r1 P2)
+        host_deadline_ns = (echo_rx_ns or time.monotonic_ns()) + mono_ceil_ns(q_valid_ms) + 50_000_000
         b.emit({"t": "first_frame", "kind": kind, "seq": seq16, "conn": conn0, "echo_rx_ns": echo_rx_ns,
                 "host_deadline_ns": host_deadline_ns})  # fixed now: a replay needs it even if no byte goes out
 

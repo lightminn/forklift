@@ -53,7 +53,7 @@ def mono_budget_s(budget_s: float) -> float:
     with and the timing width is built from: ``delay_s <= mono_budget_s(b)`` holds exactly when the RAW bound is
     within ``b`` (``delay_s = raw bound x (1 + SLEW_MAX)``), and a width of ``mono_budget_s(b)`` covers every
     ``delay_s`` the gate lets through."""
-    return float(budget_s) * (1.0 + SLEW_MAX)
+    return mono_span_ns(round(float(budget_s) * 1e9)) / 1e9  # the same integer rounding as ``delay_s``
 
 
 def mcu_span_ms(mono_span_ns_: int) -> int:
@@ -61,6 +61,20 @@ def mcu_span_ms(mono_span_ns_: int) -> int:
     interval is at least ``span / (1 + SLEW_MAX)`` of real time and the MCU clock runs at least ``1 - RATE_RHO_MAX``
     (rounded down)."""
     return int(math.floor(int(mono_span_ns_) * (1.0 - RATE_RHO_MAX) / (1.0 + SLEW_MAX) / 1e6))
+
+
+def mono_floor_ns(mcu_ms: int) -> int:
+    """A lower bound on the CLOCK_MONOTONIC length of an MCU-time interval (rounded down): the MCU clock at most
+    ``1 + RATE_RHO_MAX`` per real time, MONOTONIC at least ``1 - SLEW_MAX`` -- the latest MONOTONIC instant a window
+    the board counts on its own clock surely still holds."""
+    return int(math.floor(int(mcu_ms) * 1e6 * (1.0 - SLEW_MAX) / (1.0 + RATE_RHO_MAX)))
+
+
+def mono_ceil_ns(mcu_ms: int) -> int:
+    """An upper bound on the CLOCK_MONOTONIC length of an MCU-time interval (rounded up): the MCU clock at least
+    ``1 - RATE_RHO_MAX`` per real time, MONOTONIC at most ``1 + SLEW_MAX`` -- by when a window the board counts on
+    its own clock is surely over."""
+    return int(math.ceil(int(mcu_ms) * 1e6 * mono_per_mcu()))
 
 
 class PairClock:

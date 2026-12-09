@@ -36,6 +36,7 @@ sys.path.insert(0, str(REPO))  # console/
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import bringup  # noqa: E402
+from forklift_core.hostclock import mono_ceil_ns  # noqa: E402
 from forklift_core.live.bench_link import BenchChannels, BenchLink  # noqa: E402
 from forklift_core.live.real_channels import send_boundary  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
@@ -1500,7 +1501,8 @@ class BenchConsole:
             valid = min(self.host.cfg.cap_ms, valid_after_echo_ms(expires, echo_rx))
         except (TypeError, ValueError):
             valid = self.host.cfg.cap_ms
-        r.first_host_deadline_ns = (echo_rx or now) + valid * 1_000_000 + 50_000_000
+        # the board's window in MCU ms, as the longest MONOTONIC length it may take (hostclock v3, Codex impl r1 P2)
+        r.first_host_deadline_ns = (echo_rx or now) + mono_ceil_ns(valid) + 50_000_000
         r.evidence = []
         r.last_send_ns = now
         self._emit(r, {"t": "first_frame", "kind": kind, "seq": r.first_seq, "conn": self.rx_conn,

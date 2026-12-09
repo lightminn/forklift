@@ -137,6 +137,21 @@ the console's ages: all stay on MONOTONIC, with no conversion and no cross-proce
   acceleration and steering envelopes is an upper bound on real time under a slow-slewed clock (round 2 P1).
   `LiftSample.age_scale = (1 + S) / (1 - RATE_RHO_MAX)` turns the MCU's `lift_count_age_us` into a MONOTONIC length for
   the inside-free interval; shot records keep the factor (round 2 P2).
+- **Implementation review round 1** (Codex):
+  - The 4b approval tool reads the observe header's `link_clock`, as the run does (`LiftSample.raw_link`). The shared
+    `height_bands` turns the MONOTONIC span into real time for the lift's travel.
+  - The teleop survey and record headers name `link_clock`. Teleop live SLAM's `OdomSteps` takes the widened budget.
+  - The autonomy ARM / arming-zero echo gate ends the board's window at the MONOTONIC lower bound of its MCU length
+    (`mono_floor_ns`, with the zero's converted validity).
+  - Bench console and bringup end their first-response wait at the upper bound (`mono_ceil_ns`).
+  - The `--bench` / HIL model paths, whose MCU clock follows MONOTONIC (`mcu_model.c`), take MONOTONIC as the twin
+    (`PairClock(raw=mono_ns)`): the strict path is unchanged and a slewing host does not latch the rate guard.
+  - `mono_budget_s` rounds like `delay_s`.
+- **Kept as a follow-up, not this PR** (Codex implementation round 1 P1, pre-existing): autonomy and observe have no
+  rate guard. An MCU on its HSI fallback (the firmware does not report it) breaks any fixed drift allowance. Before
+  this change they assumed 100 ppm unchecked; now they assume 1000 ppm, which is wider but still unchecked. The fix is
+  a `RateGuard` in the autonomy loop and observe, gating as teleop does. It changes the arm sequence, so it gets its
+  own PR.
 - **Not changed** (round 2 P3): the offline clock maps (`bringup clock`, `m_entry`) stay on MONOTONIC and slew-sensitive;
   timesyncd's Frequency is the kernel trim and does not establish the relative rate.
 
