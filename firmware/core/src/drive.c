@@ -18,6 +18,11 @@
 #else
 #define BENCH(c) false
 #endif
+#if defined(FW_CORE_LIFT_MULTITURN)
+#define LIFT_RANGE_MARGIN_M 0.005f
+/* the multi-turn lift is on when the configuration carries a lift_axis (an all-zero one is off) */
+#define LIFT_MT(c) ((c)->lift_axis.counts_per_m > 0.0f)
+#endif
 #define HALF_RANGE_MARGIN 16383.0f /* half of the 16-bit difference's half range */
 
 /* Bits cleared by a successful ARM rather than by CLEAR_FAULTS: the expiry and commissioning
@@ -59,6 +64,31 @@ bool drive_config_valid(const drive_config *c)
         /* bundle_max_us: two reads leave a positive lower bound of a 1 kHz interval and of the gap (Codex lift r23) */
         return false;
     }
+#if defined(FW_CORE_LIFT_MULTITURN)
+    {
+        /* lift L2a-1 (plan 2.3): an all-zero lift_axis is off (the abs_axis lift); otherwise a finite scale and range
+           whose counts stay far inside the i32 difference. 0x0000 frames keep L1a's gap rule (Codex L2a impl r1 P1-2:
+           a longer hold re-anchors over an interval the physical speed bound cannot keep inside half a turn). The
+           range holds 0 m: the origin is the forks at power-on, the floor, so a range above it would fault the first
+           trusted count (Codex L2a impl r4 P2-1). */
+        const lift_axis_config *la = &c->lift_axis;
+        bool off = la->counts_per_m == 0.0f && la->count_sign == 0 && la->min_m == 0.0f && la->max_m == 0.0f;
+        if (!off && (!finite_pos(la->counts_per_m) || (la->count_sign != 1 && la->count_sign != -1) ||
+                     !isfinite(la->min_m) || !isfinite(la->max_m) || !(la->min_m <= 0.0f && la->max_m > 0.0f) ||
+                     !(fmaxf(fabsf(la->min_m), fabsf(la->max_m)) * la->counts_per_m < 1073741824.0f))) {
+            return false;
+        }
+        /* L2a-2 (plan 3): the lowering's values, read only with the multi-turn lift on */
+        const lift_lower_config *lw = &c->lift_lower;
+        if (la->counts_per_m > 0.0f &&
+            (!finite_pos(lw->duty) || !(lw->duty <= c->lift_pi.out_max) || lw->press_max_ms == 0u ||
+             lw->press_max_ms > 10000u || !finite_pos(lw->bottom_a) || lw->bottom_ms == 0u ||
+             lw->bottom_ms > lw->press_max_ms || lw->stall_window_ms == 0u ||
+             lw->stall_after_ms + lw->stall_window_ms > lw->press_max_ms)) {
+            return false;
+        }
+    }
+#endif
     {
         /* lift multi-turn plan 2.3: a step the gap allows stays within 1536 counts and within half a turn less the
            zero band (Codex lift r18 P2-3) */
@@ -807,6 +837,91 @@ static void bench_read_wheels(drive *d, const drive_inputs *in)
 }
 #endif
 
+#if defined(FW_CORE_LIFT_MULTITURN)
+/* Lift L2a-1 (plan 2.2): the lift's position, validity and range from the multi-turn count, over the abs_axis values
+   (which stay for the frame and CRC counters). Valid only with an origin taken on a power-on boot -- any other reset
+   may come at any height, and 0 m is where the forks were when the MCU was powered -- and without a loss since the
+   boot: a recovered count is anchored on the phase alone, the turns lost meanwhile unknown. The range fault leaves
+   5 mm beyond travel_m so a target on the end does not fault a count or two past it (Codex L2a r1 P2-7). */
+static void lift_mt_view(drive *d, const drive_config *c)
+{
+    const lift_turns *t = &d->lturns;
+    const lift_axis_config *a = &c->lift_axis;
+    if (d->reset_cause != DRIVE_RESET_POWER || !lift_turns_count_valid(t) || t->k.losses != 0u) {
+        d->lift.valid = false;
+        d->lift.position = d->lift_mt_m;
+        return;
+    }
+    d->lift_mt_m = (float)kth_turns_diff(t->reported, t->origin) * (float)a->count_sign / a->counts_per_m;
+    d->lift.position = d->lift_mt_m;
+    d->lift.valid = true;
+    d->lift.out_of_range =
+        d->lift_mt_m < a->min_m - LIFT_RANGE_MARGIN_M || d->lift_mt_m > a->max_m + LIFT_RANGE_MARGIN_M;
+}
+
+/* Lift L2a-2 (plan 3): the lowering a DEGRADE arming may run now -- the multi-turn lift on, the lift cut by its sensor
+   (not switched off), ARMED inside the last DRIVE's deadline, and that DRIVE asking to lower. */
+static bool lift_lower_allowed(const drive *d, const drive_config *c)
+{
+    return LIFT_MT(c) && d->degrade && d->lift_cut && !d->lift_off_asked;
+}
+
+/* One tick of a press: true while the forks are to be lowered. The press ends (lower_stopped, until a DRIVE without
+   the bit) at its cap, on the bottom current held bottom_ms, or on a valid count that stands over a window. */
+static bool lift_lower_step(drive *d, const drive_config *c)
+{
+    const lift_lower_config *l = &c->lift_lower;
+    if (!d->lower_on || d->lower_stopped || !lift_lower_allowed(d, c) || d->mode != DRIVE_MODE_ARMED ||
+        !d->has_deadline || d->time_us > d->deadline_us) {
+        d->lower_i_on = false;
+        d->lower_ref_set = false;
+        return false;
+    }
+    if (d->lift.valid && d->lift.position <= c->lift_axis.min_m) {
+        /* a valid count already at or below the bottom of travel_m (a lift cut out of range): never further down
+           (Codex L2a-2 r1 P1-3) */
+        d->lower_stopped = true;
+        return false;
+    }
+    uint64_t t = d->time_us - d->lower_since_us;
+    if (t >= (uint64_t)l->press_max_ms * US_PER_MS) {
+        d->lower_stopped = true;
+        return false;
+    }
+    if (d->adc_valid && fabsf(d->current_a[DRIVE_CH_H]) >= l->bottom_a) {
+        if (!d->lower_i_on) {
+            d->lower_i_on = true;
+            d->lower_i_since_us = d->time_us;
+        }
+        if (d->time_us - d->lower_i_since_us >= (uint64_t)l->bottom_ms * US_PER_MS) {
+            d->lower_stopped = true;
+            return false;
+        }
+    } else {
+        d->lower_i_on = false;
+    }
+    if (t >= (uint64_t)l->stall_after_ms * US_PER_MS && lift_turns_count_valid(&d->lturns)) {
+        uint32_t now = d->lturns.reported;
+        if (!d->lower_ref_set) {
+            d->lower_ref_set = true;
+            d->lower_ref_cnt = now;
+            d->lower_ref_us = d->time_us;
+        } else if (d->time_us - d->lower_ref_us >= (uint64_t)l->stall_window_ms * US_PER_MS) {
+            int32_t moved = kth_turns_diff(now, d->lower_ref_cnt);
+            if ((uint32_t)(moved < 0 ? -moved : moved) <= l->stall_counts) {
+                d->lower_stopped = true;
+                return false;
+            }
+            d->lower_ref_cnt = now;
+            d->lower_ref_us = d->time_us;
+        }
+    } else {
+        d->lower_ref_set = false; /* an invalid count restarts the window when it is back */
+    }
+    return true;
+}
+#endif
+
 static void read_sensors(drive *d, const drive_inputs *in)
 {
     const drive_config *c = d->cfg;
@@ -870,6 +985,11 @@ static void read_sensors(drive *d, const drive_inputs *in)
         uint64_t t_hi = fresh ? d->time_us - back_hi : d->time_us;
         lift_turns_tick(&d->lturns, fresh, in->abs_frame[1], c->lift.crc, t_lo, t_hi, d->time_us);
     }
+#if defined(FW_CORE_LIFT_MULTITURN)
+    if (LIFT_MT(c)) {
+        lift_mt_view(d, c); /* a configuration without lift_axis (the bench, the host model's default) keeps abs_axis */
+    }
+#endif
     d->adc_fresh_now = in->adc_fresh;
     d->battery_adc = in->battery_adc;
 #if defined(FW_CORE_BENCH)
@@ -1092,6 +1212,9 @@ static void degrade_end_if_left(drive *d)
         d->degrade = false;
         d->steer_cut = d->lift_cut = false;
         d->mt_diag = 0;
+#if defined(FW_CORE_LIFT_MULTITURN)
+        d->lift_off_asked = d->lower_on = d->lower_stopped = false;
+#endif
     }
 }
 
@@ -1672,6 +1795,10 @@ static void degrade_begin(drive *d, uint8_t flags)
     d->degrade = true;
     d->steer_cut = !axis_ok(&d->steer) || (flags & LINK_ARM_STEER_OFF) != 0u;
     d->lift_cut = !axis_ok(&d->lift) || (flags & LINK_ARM_LIFT_OFF) != 0u;
+#if defined(FW_CORE_LIFT_MULTITURN)
+    d->lift_off_asked = (flags & LINK_ARM_LIFT_OFF) != 0u;
+    d->lower_on = d->lower_stopped = false;
+#endif
     d->mt_diag = d->latched & DRIVE_MT_PART_FAULTS; /* a latched KTH bit is told by its axis's cut, not here */
     d->latched &= ~DRIVE_PART_FAULTS;
 }
@@ -1797,11 +1924,24 @@ static uint8_t drive_check(const drive *d, const link_msg *m, uint32_t window_ms
     if (d->cfg->commission_build) {
         return DRIVE_REJECT_WRONG_BUILD;
     }
+#if defined(FW_CORE_LIFT_MULTITURN)
+    /* L2a-2 (plan 3): the lowering bit only where it may lower, never with lift_hold, and only with both wheel targets 0
+       (Codex L2a-2 r1 P1-1) */
+    if (!isfinite(c->left_wheel_rad_s) || !isfinite(c->right_wheel_rad_s) ||
+        !isfinite(c->steering_rad) || !isfinite(c->lift_m) || c->valid_after_echo_ms == 0 ||
+        (c->flags & ~(LINK_DRIVE_FLAG_LIFT_HOLD | LINK_DRIVE_FLAG_LIFT_LOWER)) ||
+        ((c->flags & LINK_DRIVE_FLAG_LIFT_LOWER) &&
+         ((c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) || !lift_lower_allowed(d, d->cfg) ||
+          c->left_wheel_rad_s != 0.0f || c->right_wheel_rad_s != 0.0f))) { /* lowering with the wheels at 0 only */
+        return DRIVE_REJECT_BAD_VALUE;
+    }
+#else
     if (!isfinite(c->left_wheel_rad_s) || !isfinite(c->right_wheel_rad_s) ||
         !isfinite(c->steering_rad) || !isfinite(c->lift_m) || c->valid_after_echo_ms == 0 ||
         (c->flags & ~LINK_DRIVE_FLAG_LIFT_HOLD)) {
         return DRIVE_REJECT_BAD_VALUE;
     }
+#endif
     return command_check(d, m->seq, c->boot_id, c->arm_gen, c->echo_mcu_time_us, window_ms,
                          c->left_wheel_rad_s != 0.0f || c->right_wheel_rad_s != 0.0f);
 }
@@ -2001,6 +2141,19 @@ static void handle_drive(drive *d, const link_msg *m)
     }
     bool limited = false;
     d->zero_seen = true;
+#if defined(FW_CORE_LIFT_MULTITURN)
+    {
+        bool lower = (c->flags & LINK_DRIVE_FLAG_LIFT_LOWER) != 0u;
+        if (lower && !d->lower_on) { /* a new press */
+            d->lower_since_us = d->time_us;
+            d->lower_i_on = d->lower_ref_set = false;
+        }
+        if (!lower) {
+            d->lower_stopped = false; /* released: the next press may lower again */
+        }
+        d->lower_on = lower;
+    }
+#endif
     float w = cfg->max_wheel_rad_s;
     d->wheel_target[0] = clip(c->left_wheel_rad_s, -w, w, &limited);
     d->wheel_target[1] = clip(c->right_wheel_rad_s, -w, w, &limited);
@@ -2032,7 +2185,12 @@ static void handle_drive(drive *d, const link_msg *m)
         }
     }
     if (!(c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) && !d->lift_cut) {
+#if defined(FW_CORE_LIFT_MULTITURN)
+        d->lift_target = LIFT_MT(cfg) ? clip(c->lift_m, cfg->lift_axis.min_m, cfg->lift_axis.max_m, &limited)
+                                      : clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);
+#else
         d->lift_target = clip(c->lift_m, cfg->lift.min_joint, cfg->lift.max_joint, &limited);
+#endif
         /* The steering's rule above, for the lift (hardware-day review item 6, the real teleop's R1/L1): a new target
            that is not further along the reference's lead (a stop at the measurement, a reversal, a nearer target)
            takes the reference back toward the measurement now, so a released or reversed lift does not keep pushing
@@ -2746,16 +2904,43 @@ void drive_finish(drive *d, drive_outputs *out)
             d->wheel_duty[i] = duty[i];
         }
         d->steer_ref = slew_step(d->steer_ref, d->steer_target, c->steer_rate_max, dt);
+#if defined(FW_CORE_LIFT_MULTITURN)
+        if (LIFT_MT(c) && d->lift.valid && d->lift.position >= c->lift_axis.min_m &&
+            d->lift.position <= c->lift_axis.max_m) {
+            /* back inside travel_m: a hold target left in the margin comes to the end (Codex L2a impl r3 P2-2) */
+            d->lift_target = fminf(fmaxf(d->lift_target, c->lift_axis.min_m), c->lift_axis.max_m);
+            d->lift_ref = fminf(fmaxf(d->lift_ref, c->lift_axis.min_m), c->lift_axis.max_m);
+        }
+#endif
         d->lift_ref = slew_step(d->lift_ref, d->lift_target, c->lift_rate_max, dt);
         duty[DRIVE_CH_M] =
             d->steer_cut ? 0.0f
                          : steer_stall_limit(d, pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt));
         duty[DRIVE_CH_H] = d->lift_cut ? 0.0f : pi_step(&c->lift_pi, &d->lift_pi, d->lift_ref, d->lift.position, dt);
+#if defined(FW_CORE_LIFT_MULTITURN)
+        /* lift L2a-1 (plan 2.2): at or past a travel_m end (the 5 mm fault margin) the PI holds where the forks are
+           (ARM and a stop hold the position) but never pushes them further out; inward motion starts with a DRIVE
+           target, which is clipped to travel_m (Codex L2a impl r2 P2-2, r3 P2-2) */
+        if (LIFT_MT(c) && d->lift.valid &&
+            ((d->lift.position >= c->lift_axis.max_m && duty[DRIVE_CH_H] > 0.0f) ||
+             (d->lift.position <= c->lift_axis.min_m && duty[DRIVE_CH_H] < 0.0f))) {
+            duty[DRIVE_CH_H] = 0.0f;
+            pi_reset(&d->lift_pi);
+        }
+        bool lowering = lift_lower_step(d, c); /* L2a-2: a cut lift lowered open loop while L1 is held */
+        if (lowering) {
+            duty[DRIVE_CH_H] = -c->lift_lower.duty;
+        }
+#endif
         for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
             o.duty[ch] = (float)c->duty_sign[ch] * duty[ch];
         }
         o.drvoff[DRIVE_CH_M] = d->steer_cut; /* a cut axis's driver is off (plan 1.3) */
+#if defined(FW_CORE_LIFT_MULTITURN)
+        o.drvoff[DRIVE_CH_H] = d->lift_cut && !lowering;
+#else
         o.drvoff[DRIVE_CH_H] = d->lift_cut;
+#endif
     } else if (driving(d)) {
 #if defined(FW_CORE_BENCH)
         if (BENCH(c) && d->run_active && d->run_mode == DRIVE_BENCH_MODE_HOLD && d->mode == DRIVE_MODE_ARMED &&

@@ -19,6 +19,13 @@ typedef struct {
     int enc_wiring[2];       /* L, R: the board's encoder sign -- a reversed encoder counts down going forward */
     double counts_per_rev[2];
     abs_axis_config steer_axis, lift_axis;
+#if defined(FW_CORE_LIFT_MULTITURN)
+    /* lift L2a-1: with a lift_axis the lift frame is the multi-turn count -- raw = PLANT_LIFT_RAW0 + count_sign x
+       counts_per_m x (lift_m - the start) -- and the lift moves at the applied duty x duty_sign[H] */
+    bool lift_mt;
+    double lift_cpm, lift_m0;
+    int lift_count_sign, lift_duty_sign;
+#endif
     /* State. */
     double wheel_rad_s[2], wheel_counts[2];
     double steer_rad, lift_m;
@@ -36,6 +43,7 @@ typedef struct {
 #define PLANT_WHEEL_TAU_S 0.05
 #define PLANT_STEER_RAD_S_PER_DUTY 1.0
 #define PLANT_LIFT_M_S_PER_DUTY 0.1
+#define PLANT_LIFT_RAW0 2048 /* lift L2a-1: the multi-turn lift's raw angle at the start (clear of 0x0000) */
 
 /* Wheels at rest, steering and lift at zero held 1 % inside their configured ranges, every driver
    with a latched fault until CLR_FLT (as DRV8244 wakes). */

@@ -148,6 +148,9 @@ class Facts:
     no_return_policy_sha256: str | None = None
     # the kernels the operating run computes with (kernels.run_mode; real_run's own prep.kernels when it judges)
     kernel_mode: str | None = None
+    # lift L2a-1: the config's lift is the measured multi-turn one (real_lift.lift_multiturn; None: unreadable). Its
+    # lift_m is metres from the power-on count on those values, so C11 is bound to the calibration they hash into
+    lift_multiturn: bool | None = False
 
 
 def _run_kernels() -> str | None:
@@ -299,6 +302,7 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
 
     # parsed from the very bytes hashed above (U3e-2 Codex round 3 P2-1: a re-read could judge a middle version)
     from forklift_core.live.real_autonomy import s10a_from_mapping
+    from forklift_core.plant.real_lift import lift_multiturn
     from forklift_core.plant.real_vehicle import real_vehicle_from_mapping
     from forklift_core.sensors.lidar_cfg import lidar_config_from
 
@@ -315,9 +319,12 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
         chassis_raw = params.read_bytes()
         hashes["chassis_params"] = hashlib.sha256(chassis_raw).hexdigest()
         chassis = yaml.safe_load(chassis_raw.decode("utf-8"))
-        calib = real_vehicle_from_mapping(parsed["vehicle"], chassis).calibration_id
+        vehicle = real_vehicle_from_mapping(parsed["vehicle"], chassis)
+        calib = vehicle.calibration_id
+        lift_mt = lift_multiturn(vehicle.lift)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
         calib = None  # params None (no chassis named) lands here too
+        lift_mt = None  # unknown: C11 then needs the calibration bind as a multi-turn config would
     try:
         lidar_config_from(parsed["lidar"])
         lidar_error = None
@@ -356,6 +363,7 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
                  imu=parsed["imu"] if isinstance(parsed["imu"], dict) else {},
                  settings=parsed["settings"] if isinstance(parsed["settings"], dict) else {}, s10a=s10a,
                  stop_files=stop, provenance=prov, vehicle_calibration_id=calib, inserted_offset_m=inserted,
+                 lift_multiturn=lift_mt,
                  file_hashes=hashes, changed=changed, board=dict(board or {}),
                  layer_permission=dict((layer.get("permission") or {}) if isinstance(layer.get("permission"), dict)
                                        else {}),
@@ -452,7 +460,7 @@ def _bind_bad(f: Facts, k: str, v) -> bool:
         return not v or v != f.s10a.map_id
     if k == "inserted_offset_m":
         return f.inserted_offset_m is None or not _num_eq(v, f.inserted_offset_m, 0.001)
-    if k == "firmware_vehicle_calibration_id":
+    if k in ("firmware_vehicle_calibration_id", "vehicle_calibration_id"):
         return not v or v != f.vehicle_calibration_id
     if k == "readback_sha256":
         return not _is_hex(v, 64)
@@ -515,6 +523,8 @@ def _item_reasons(f: Facts, name: str) -> list:
         return [f"{tag}:evidence"]
     if not item.get("date"):
         return [f"{tag}:date"]
+    if name == "lift" and f.lift_multiturn is not False:
+        need = (*need, "vehicle_calibration_id")  # lift L2a-1 (plan 2.8, Codex L2a r1 P1-4)
     binds = item.get("binds") or {}
     missing = [k for k in need if k not in binds]
     if missing:
@@ -538,7 +548,33 @@ def _c1_board(f: Facts) -> list:
         out.append("precondition:C1:board:dirty_image")
     if not b.get("usb_serial"):
         out.append("precondition:C1:board:no_usb_serial")
+    if b.get("state_seen") and f.lift_multiturn is not False:
+        # lift L2a-1 (Codex L2a impl r1 P1-3): a multi-turn lift's heights are the board's own conversion -- the
+        # board must run the calibration this config makes (STATE.vehicle_calibration, the id's first 32 bits)
+        want = _short_calibration(f.vehicle_calibration_id)
+        if want is None or b.get("vehicle_calibration") != want:
+            out.append("precondition:C1:board:vehicle_calibration")
+    if product:
+        # the lift mode both ways (Codex L2a impl r2 P1, r3 P1): a multi-turn image's product string carries
+        # " lift=mt" from its build, whatever its origin; a single-turn image built from the same yaml has the same
+        # calibration id, so the id alone cannot tell them apart
+        mt_board = LIFT_MT_TAG in str(product).split()
+        if f.lift_multiturn is True and not mt_board:
+            out.append("precondition:C1:board:lift_single_turn_board")
+        elif f.lift_multiturn is False and mt_board:
+            out.append("precondition:C1:board:lift_multiturn_board")
     return out
+
+
+LIFT_MT_TAG = "lift=mt"  # firmware/boards/weact_h743/build_info.h.in FW_LIFT_TAG (lift L2a-1)
+
+
+def _short_calibration(calib) -> int | None:
+    """FW_VEHICLE_CALIBRATION_ID_U32 of a calibration id (tools/real_vehicle_header.py): its first 8 hex digits."""
+    try:
+        return int(str(calib)[:8], 16) if calib else None
+    except ValueError:
+        return None
 
 
 def _c5_scan(f: Facts) -> list:

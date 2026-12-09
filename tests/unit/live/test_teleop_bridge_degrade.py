@@ -1708,6 +1708,215 @@ def test_a_neutral_queued_before_the_lift_came_back_on_is_not_the_release():
     assert r.mcu.lift > h0 + 0.005
 
 
+# ---------------------------------------------------------------- lift L2a-2: L1 lowers a cut multi-turn lift
+CALIB = 0xB5AE16FC
+
+
+class LowerMcu(LiftMcu):
+    """A LiftMcu on a multi-turn image: it reports ``calib`` and records every DRIVE's lowering flag."""
+
+    def __init__(self, calib=CALIB, **kw):
+        super().__init__(**kw)
+        self.calib, self.lowers = calib, []
+
+    def receive(self, msg, seq):
+        super().receive(msg, seq)
+        if isinstance(msg, Drive):
+            self.lowers.append(msg.lift_lower)
+
+    def state(self):
+        return replace(super().state(), vehicle_calibration=self.calib)
+
+
+def lower_rig(*, calibration=CALIB, board=True, mcu_calib=CALIB, cut=True):
+    r = Rig(mcu=LowerMcu(calib=mcu_calib), arbiter_kw={"speed_unmeasured_ok": True},
+            bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": 0.30, "lift_lower_calibration": calibration})
+    r.bridge.lift_lower_board = board
+    armed(r)
+    if cut:
+        r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(60, teleop=lifting(0, released=True))  # the wheels stood for over a second
+    return r
+
+
+def test_l1_lowers_a_cut_multiturn_lift_with_the_wheels_at_zero():
+    r = lower_rig()
+    assert r.recs[-1]["parts"]["lift"] == "missing"
+    assert r.bridge.lift_view()["lower"] == {"available": True, "why": None, "active": False}
+    n, k = len(r.sent), len(r.mcu.lowers)
+    r.run(20, teleop=lifting(-1, released=False))
+    lowers = [m for _t, m in r.sent[n:] if isinstance(m, Drive) and m.lift_lower]
+    assert lowers and all(not m.lift_hold for m in lowers)
+    assert any(r.mcu.lowers[k:])
+    assert not r.nonzero_sent(n)  # the wheels stay at 0 while lowering
+    assert r.bridge.lift_view()["lower"]["active"] and r.recs[-1]["lift"]["mode"] == "lower"
+    n = len(r.sent)
+    r.run(5, teleop=lifting(0, released=True))  # let go: the next DRIVEs no longer ask
+    later = [m for _t, m in r.sent[n:] if isinstance(m, Drive)]
+    assert later and not any(m.lift_lower for m in later[1:])
+    assert not r.bridge.lift_view()["lower"]["active"]
+
+
+@pytest.mark.parametrize(("kw", "why"), [
+    ({"calibration": None}, "unsupported"),
+    ({"board": False}, "board_single_turn"),
+    ({"mcu_calib": CALIB ^ 1}, "board_calibration"),
+    ({"cut": False}, "not_cut"),
+])
+def test_l1_never_asks_to_lower_where_the_board_would_refuse(kw, why):
+    r = lower_rig(**kw)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == why
+
+
+def test_the_operators_lift_off_and_r1_never_lower():
+    r = lower_rig()
+    n = len(r.sent)
+    r.run(20, teleop=lifting(1, released=False))  # R1 on a cut lift: nothing
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    r.bridge.set_part_off("lift", True)
+    r.run(1)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "not_cut"
+
+
+def test_no_lowering_while_the_drive_is_held_or_the_wheels_settle():
+    r = lower_rig()
+    r.run(30, teleop=FWD)
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))  # under a second after the wheels stopped
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] in ("wheels_settling", "drive_input")
+
+
+def test_the_lowering_frames_left_at_the_release_never_reach_the_board():
+    """One unwritten cycle only (Codex L2a-2 r1 P2-5): the arming stays inside its deadline, so without the drop the
+    first DRIVE written after the release would still lower."""
+    r = lower_rig()
+    r.run(3, teleop=lifting(-1, released=False))
+    r.cycle(teleop=lifting(-1, released=False), transmit=False)  # this cycle's lowering frame stays unwritten
+    assert r.bridge._lower_frames  # noqa: SLF001
+    r.cycle(teleop=lifting(0, released=True), transmit=False)
+    assert not r.bridge._lower_frames  # noqa: SLF001
+    n = len(r.mcu.lowers)
+    r.run(3, teleop=lifting(0, released=True))
+    assert r.mcu.mode == Mode.ARMED  # still armed: what reaches the board is decided by the drop alone
+    assert r.mcu.lowers[n:] and not any(r.mcu.lowers[n:])
+
+
+class RollingLowerMcu(LowerMcu):
+    """A LowerMcu whose wheels roll at ``roll`` rad/s with the duty at 0 (pushed, or coasting on a slope)."""
+
+    roll = 0.0
+
+    def advance(self, dt_us):
+        super().advance(dt_us)
+        for i in (0, 1):
+            self.rate[i] += self.roll
+            self.counts[i] += self.roll * dt_us / 1e6 * VEH.counts_per_wheel_rev[i] / (2 * math.pi)
+
+
+def test_no_lowering_while_the_truck_rolls_at_zero_duty():
+    """Codex L2a-2 r1 P1-1: the jog's measured stop holds the lowering too -- wheels at duty 0 that still roll."""
+    r = Rig(mcu=RollingLowerMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+            bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": 0.30, "lift_lower_calibration": CALIB})
+    r.bridge.lift_lower_board = True
+    armed(r)
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(30, teleop=FWD)
+    r.run(120, teleop=lifting(0, released=True))
+    assert r.arbiter.stop_confirmed  # measured, standing
+    r.mcu.roll = 0.05 / VEH.wheel_radius_m[0]  # about 0.05 m/s with the duty at 0
+    r.run(20, teleop=lifting(0, released=True))
+    assert not r.arbiter.stop_confirmed
+    n = len(r.sent)
+    r.run(60, teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "stand_unconfirmed"
+
+
+@pytest.mark.parametrize("interrupt", ["r1_alongside", "lift_off_on"])
+def test_a_held_l1_never_restarts_a_lowering_without_a_release(interrupt):
+    """Codex L2a-2 r1 P1-2: a press that ended (R1 pressed alongside for a cycle, lift off -> on) does not resume while
+    L1 stays down -- the board would take the DRIVE without the bit as a release and lower again; a real release
+    (the console's lift_input_released, after the end) starts the next press."""
+    r = lower_rig()
+    r.run(10, teleop=lifting(-1, released=False))
+    assert r.bridge.lift_view()["lower"]["active"]
+    if interrupt == "r1_alongside":
+        r.cycle(teleop=lifting(0, released=False))  # both buttons: the console sends 0, not released
+    else:
+        r.bridge.set_part_off("lift", True)
+        r.run(2, teleop=lifting(-1, released=False))
+        r.bridge.set_part_off("lift", False)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "release_first"
+    r.run(2, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
+def test_one_mt_off_still_needs_the_other_wheel_standing():
+    """Codex L2a-2 r2 P1-1: with one MT off the both-wheel stop is not measured, so the wheel still read has to stand
+    on its own -- switching the other off while L1 is held never starts the lowering on a rolling truck."""
+    r = Rig(mcu=RollingLowerMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+            bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": 0.30, "lift_lower_calibration": CALIB})
+    r.bridge.lift_lower_board = True
+    armed(r)
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(30, teleop=FWD)
+    r.run(120, teleop=lifting(0, released=True))
+    r.mcu.roll = 0.05 / VEH.wheel_radius_m[0]
+    r.run(20, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(5, teleop=lifting(-1, released=False))
+    r.bridge.set_part_off("mt_right", True)
+    r.run(60, teleop=lifting(-1, released=False))
+    assert not r.bridge.mt.measured()
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "stand_unconfirmed"
+    r.mcu.roll = 0.0  # the left wheel stands: a released and pressed L1 lowers with the right MT still off
+    r.run(60, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
+def test_l1_held_while_the_lift_is_off_lowers_only_after_a_release():
+    """Codex L2a-2 r2 P1-2: L1 pressed while the operator's lift off blocks the lowering, then the lift back on with
+    L1 still down: nothing lowers until a release."""
+    r = lower_rig()
+    r.bridge.set_part_off("lift", True)
+    r.run(5, teleop=lifting(-1, released=False))
+    r.bridge.set_part_off("lift", False)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "release_first"
+    r.run(2, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
+def test_a_release_carried_by_one_message_lets_the_next_press_lower():
+    """Codex L2a-2 r2 P2-3: the message that ends the press is itself the release; the next press lowers."""
+    r = lower_rig()
+    r.run(10, teleop=lifting(-1, released=False))
+    assert r.bridge.lift_view()["lower"]["active"]
+    r.cycle(teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
 class RawZeroMcu(DegradeMcu):
     """The steering KTH frames arrive and pass the CRC, the axis stays invalid (a raw 0 since boot): the frame counter
     rises every STATE, the CRC error counter does not (``crc`` adds errors instead)."""
@@ -1736,3 +1945,76 @@ def test_the_steering_row_names_a_raw_zero_sensor_and_not_a_crc_failure(crc):
     mcu.faults = FaultFlag(0)
     r.run(2, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
     assert r.bridge.parts_view()["raw_zero"]["steering"] is False
+
+
+def _gap_cycle(r, gap_ms, teleop):
+    """One cycle whose only STATE comes ``gap_ms`` after the last (past the speed's dt_max: the speed is void)."""
+    from forklift_core.mcu_link.messages import encode
+
+    r.now += gap_ms * 1_000_000
+    r.mcu.advance(gap_ms * 1000)
+    r.host.on_bytes(encode(r.mcu.state(), 1), r.now)
+    r.host.tick(r.now)
+    r._pump()  # noqa: SLF001
+    r.echo()
+    r.teleop(**teleop)
+    r.recs.append(r.bridge.cycle(r.now))
+    while (f := r.host.next_frame(r.now)) is not None:
+        r.host.frame_written(f, r.now)
+        for x in r.dec.feed(f.data, r.now):
+            r.sent.append((r.now, x.message))
+            r.mcu.receive(x.message, f.seq)
+
+
+def test_a_state_gap_on_a_rolling_truck_never_lowers_with_both_mts_ok():
+    """Codex L2a-2 r3 P1-1: both MTs ok but the speed void after a STATE gap -- no measured stand, no lowering."""
+    r = Rig(mcu=RollingLowerMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+            bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": 0.30, "lift_lower_calibration": CALIB})
+    r.bridge.lift_lower_board = True
+    armed(r)
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(30, teleop=FWD)
+    r.run(120, teleop=lifting(0, released=True))
+    r.mcu.roll = 0.05 / VEH.wheel_radius_m[0]
+    r.run(20, teleop=lifting(0, released=True))
+    assert r.bridge.mt.measured() and not r.arbiter.stop_confirmed
+    n = len(r.sent)
+    for _ in range(5):
+        _gap_cycle(r, 30, lifting(-1, released=False))
+        r.cycle(teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] in ("stand_unconfirmed", "release_first")
+
+
+def test_l1_and_r1_held_while_the_lift_is_off_never_lower_when_r1_alone_lets_go():
+    """Codex L2a-2 r3 P1-2: L1 with R1 sends 0 not released; held while the lift is off, then the lift on and R1 let
+    go with L1 still down: nothing lowers until a real release."""
+    r = lower_rig()
+    r.bridge.set_part_off("lift", True)
+    r.run(5, teleop=lifting(0, released=False))  # both buttons
+    r.bridge.set_part_off("lift", False)
+    r.run(2, teleop=lifting(0, released=False))
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))  # R1 let go, L1 still held
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "release_first"
+    r.run(2, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
+def test_a_fault_bit_on_the_wheel_not_read_does_not_block_the_others_stand():
+    """Codex L2a-2 r3 P2-3: ENCODER_JUMP_R with the right MT out; the left MT ok and standing lets L1 lower."""
+    r = lower_rig()
+    r.run(30, teleop=FWD)  # the MTs are seen to count
+    r.run(120, teleop=lifting(0, released=True))
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID | FaultFlag.ENCODER_JUMP_R
+    r.run(60, teleop=lifting(0, released=True))
+    assert [w for w in (0, 1) if r.bridge.mt.status(w).state == rt.OK] == [0]
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:]), r.bridge.lift_view()["lower"]
+    # the stand judged on the left alone; both wheels judged still see the right's bit
+    assert rt.counts_still(r.bridge.samples, PARAMS, wheels=(0,))
+    assert not rt.counts_still(r.bridge.samples, PARAMS, wheels=(0, 1))

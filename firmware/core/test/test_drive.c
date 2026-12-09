@@ -59,6 +59,11 @@ static drive_config make_config(void)
     c.adc_full_scale = 65535;
     c.overcurrent_hold_ms = 20;
     c.lift_turns = (kth_turns_config){.step_per_ms = 512u, .gap_us = 3000u, .zero_near = 512u, .late_us = 3000u, .bundle_max_us = 200u}; /* v4 */
+#if defined(FW_CORE_LIFT_MULTITURN) /* lift L2a: the multi-turn variant (variants/test_drive_lift_mt.c) */
+    c.lift_axis = (lift_axis_config){.counts_per_m = 65536.0f, .count_sign = 1, .min_m = -0.01f, .max_m = 0.25f};
+    c.lift_lower = (lift_lower_config){.duty = 0.06f, .press_max_ms = 3000u, .bottom_a = 0.3f, .bottom_ms = 100u,
+                                       .stall_after_ms = 300u, .stall_window_ms = 200u, .stall_counts = 8u};
+#endif
     c.vehicle_calibration = 0xA1B2C3D4u;
     /* v2: a normal build with an e-stop pin; slew and encoder limits far from these tests'
        motions unless a test tightens them (synthetic values). */
@@ -6281,6 +6286,7 @@ static void degrade_tests(void)
     degrade_stop_paths();
 }
 
+#if !defined(FW_TEST_DRIVE_NO_MAIN) /* the multi-turn variant includes this file for its world */
 int main(void)
 {
     boot_and_retry();
@@ -6367,3 +6373,4 @@ int main(void)
     degrade_tests();
     return FW_TEST_RESULT();
 }
+#endif

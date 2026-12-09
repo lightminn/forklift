@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import yaml
 
 from forklift_core.live import teleop_lift as tl
+from forklift_core.plant.real_vehicle import load_real_vehicle
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -240,3 +242,51 @@ def test_no_message_identity_never_counts_as_a_release():
     j = ready()
     j.step(permit=True, lift_dir=0, released=True, measured=0.10, msg=None)
     assert j.need_release
+
+
+def _lift_cfg(measured: bool, travel=(-0.01, 0.25)):
+    from forklift_core.plant.real_lift import lift_from_mapping
+
+    sec = yaml.safe_load((REPO / "config/real/vehicle.yaml").read_text())["lift"]
+    for k in ("turns_per_m", "count_sign", "duty_sign", "travel_m"):
+        sec[k]["provenance"] = {"source": "test", "measured": measured, "until": "none" if measured else "S3"}
+    sec["travel_m"]["value"] = list(travel)
+    return lift_from_mapping(sec)
+
+
+def test_the_jog_ends_follow_the_board_the_vehicle_yaml_builds():
+    # lift L2a-1 (plan 2.8): today's yaml (the four items unmeasured) builds bc0f97f8's single-turn board
+    today = load_real_vehicle(REPO / "config/real/vehicle.yaml").lift
+    assert tl.teleop_lift_ends(today) == (tl.LIFT_JOG_LO_M, tl.LIFT_JOG_HI_M)
+    assert tl.teleop_lift_ends(_lift_cfg(False, (-0.01, 0.40))) == (tl.LIFT_JOG_LO_M, tl.LIFT_JOG_HI_M)
+    # measured: the multi-turn board clips its target to travel_m, so the ends sit the margin inside it
+    lo, hi = tl.teleop_lift_ends(_lift_cfg(True, (-0.01, 0.40)))
+    assert (lo, hi) == (0.0, pytest.approx(0.40 - tl.LIFT_END_MARGIN_M))
+    lo, hi = tl.teleop_lift_ends(_lift_cfg(True, (-0.002, 0.30)))
+    assert (lo, hi) == (pytest.approx(-0.002 + tl.LIFT_END_MARGIN_M), pytest.approx(0.30 - tl.LIFT_END_MARGIN_M))
+    # 0 m (the power-on origin, the floor) has to be inside a multi-turn range (Codex L2a impl r4 P2-1); a
+    # single-turn lift is not bound by it
+    for bad in ((0.02, 0.30), (-0.30, -0.01), (-0.30, 0.0)):
+        with pytest.raises(ValueError, match="hold 0 m"):
+            _lift_cfg(True, bad)
+    _lift_cfg(False, (0.02, 0.30))
+    with pytest.raises(ValueError):
+        tl.teleop_lift_ends(_lift_cfg(True, (0.0, 0.008)))
+    j = tl.TeleopLiftJog(*tl.teleop_lift_ends(_lift_cfg(True, (-0.01, 0.40))))
+    assert j.hi == pytest.approx(0.395)
+
+
+def test_the_lowering_needs_a_multiturn_config_and_a_multiturn_board():
+    from types import SimpleNamespace
+
+    from forklift_core.live.real_preconditions import _short_calibration
+    from forklift_core.live.teleop_lift import multiturn_board, teleop_lift_lower_calibration
+
+    calib = "b5ae16fc" + "0" * 56
+    on = SimpleNamespace(lift=_lift_cfg(True), calibration_id=calib)
+    off = SimpleNamespace(lift=_lift_cfg(False), calibration_id=calib)
+    assert teleop_lift_lower_calibration(on) == _short_calibration(calib) == 0xB5AE16FC
+    assert teleop_lift_lower_calibration(off) is None
+    assert multiturn_board("forklift-mcu normal OPEN abc rec=1f4207f4 lift=mt")
+    assert multiturn_board("forklift-mcu commission OPEN abc rec=1f4207f4 lift=mt lim=lr1 sa1")
+    assert not multiturn_board("forklift-mcu normal OPEN abc rec=1f4207f4") and not multiturn_board(None)

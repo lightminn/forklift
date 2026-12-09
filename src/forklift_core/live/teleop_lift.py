@@ -44,6 +44,39 @@ H_CHANNEL = 3  # duty_e4: 0 L, 1 R, 2 M, 3 H
 KEEP, JOG, HOLD = "keep", "jog", "hold"
 
 
+def teleop_lift_ends(lift_cfg) -> tuple[float, float]:
+    """The jog ends for the board this vehicle.yaml ``lift`` section builds (lift L2a-1, plan 2.8): a multi-turn
+    board (``real_lift.lift_multiturn``) clips its lift target to the measured ``travel_m``, so the ends sit
+    :data:`LIFT_END_MARGIN_M` inside it (the low end never below the lowered height 0); any other board keeps
+    bc0f97f8's single-turn range and today's ends."""
+    from forklift_core.plant.real_lift import lift_multiturn
+
+    if not lift_multiturn(lift_cfg):
+        return LIFT_JOG_LO_M, LIFT_JOG_HI_M
+    lo_m, hi_m = (float(v) for v in lift_cfg.value("travel_m"))
+    lo, hi = max(LIFT_JOG_LO_M, lo_m + LIFT_END_MARGIN_M), hi_m - LIFT_END_MARGIN_M
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+        raise ValueError(f"lift.travel_m {lo_m, hi_m} leaves no teleop jog range")
+    return lo, hi
+
+
+def teleop_lift_lower_calibration(vehicle) -> int | None:
+    """The ``STATE.vehicle_calibration`` a board must report before the DEGRADE L1 lowering may be sent (lift L2a-2,
+    docs/plans/2026-12-08-lift-l2a-multiturn-control.md 3): this vehicle.yaml's short calibration id when its lift is
+    multi-turn, None when the session never lowers (a single-turn image refuses the DRIVE flag as a bad value)."""
+    from forklift_core.live.real_preconditions import _short_calibration
+    from forklift_core.plant.real_lift import lift_multiturn
+
+    return _short_calibration(vehicle.calibration_id) if lift_multiturn(vehicle.lift) is True else None
+
+
+def multiturn_board(usb_product) -> bool:
+    """Whether a USB product string names a multi-turn lift image (its ``lift=mt`` build tag, lift L2a-1)."""
+    from forklift_core.live.real_preconditions import LIFT_MT_TAG
+
+    return LIFT_MT_TAG in str(usb_product or "").split()
+
+
 def _seq_before(a: int, b: int) -> bool:
     """16-bit sequence ``a`` is before ``b``."""
     return ((int(a) - int(b)) & 0xFFFF) >= 0x8000
@@ -59,7 +92,7 @@ def _newest(a, b):
 @dataclass(frozen=True)
 class LiftStep:
     lift_m: float
-    mode: str  # "keep" or "target" (make_command's lift_mode)
+    mode: str  # "keep", "target" or "lower" (make_command's lift_mode; lower: the L2a-2 open-loop lowering)
     wheels_zero: bool  # the wheels stay at 0 this cycle (jogging or settling)
     jog: bool  # this cycle's frame is a jog frame
     ended: bool  # a jog ended this cycle: its frames still queued or being written must not reach the board

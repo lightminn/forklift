@@ -116,7 +116,7 @@ def _vehicle(vehicle_path):
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     v = load_real_vehicle(vehicle_path)
-    cpm = float(v.lift.counts_per_m) if v.lift.measured("turns_per_m") else None
+    cpm = v.lift.height_counts_per_m()  # signed by count_sign (lift L2a-1 plan 2.8)
     return cpm, int(v.calibration_id[:8], 16)  # FW_VEHICLE_CALIBRATION_ID_U32 (tools/real_vehicle_header.py)
 
 

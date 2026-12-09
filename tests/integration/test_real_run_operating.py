@@ -130,6 +130,9 @@ class Site:
             d = _measured(yaml.safe_load((REAL / name).read_text()))
             if name == "vehicle.yaml":
                 d["chassis_model"] = str((REAL / d["chassis_model"]).resolve())
+                # the HIL model is built from the repository's vehicle.yaml (a single-turn lift): the site's lift is
+                # the same kind, or C1 asks the board for this file's calibration (lift L2a-1)
+                d["lift"]["travel_m"]["provenance"]["measured"] = False
             if name == "obstacle_layer_real.yaml" and layer_over is not None:
                 layer_over(d)
             (cfg / name).write_text(yaml.safe_dump(d, sort_keys=False))
@@ -224,7 +227,8 @@ class Site:
             "start_taped": {"start_rear": list(f.s10a.start_rear)},
             "lift": {"board_serial": SERIAL, "lift_target_m": f.settings["lift_target_m"],
                      "lift_rate_mps": f.settings["lift_rate_mps"], "test_pallet": f.s10a.pallet_id,
-                     "lift_mechanism": f"test only, {EVIDENCE}", "pallet_mass_kg": 4.5},
+                     "lift_mechanism": f"test only, {EVIDENCE}", "pallet_mass_kg": 4.5,
+                     "vehicle_calibration_id": f.vehicle_calibration_id},
             "firmware_build": {"product": PRODUCT, "firmware_vehicle_calibration_id": f.vehicle_calibration_id,
                                "readback_sha256": "0" * 64, "board_lift_rate_max_mps": 0.10},
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},

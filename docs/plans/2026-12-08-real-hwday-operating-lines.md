@@ -88,6 +88,10 @@
   로 쓴다. R1/L1 이 멈춘 높이는 기구 끝이 아니므로 `travel_m` 에 쓰지 않는다.
   `duty_sign` 은 눈으로 본 값이 두 번 같고 도구 값이 그와 같거나 `null` 일 때 쓴다. 눈으로 못 봤거나 도구와
   다르면 `measured: false` 로 남고, 그러면 L2a 는 켜지지 않는다.
+- **원시 0 근처 저속 통과 확인(총괄 2026-12-08, 기입 전에 한 번):** 같은 기록에서 원시 각도(`lift_count` mod 4096)가 0 근처인
+  높이를 위·아래 양방향으로 천천히 몇 번 지나며 `lift_epoch` 와 `lift_status` 의 상실 원인을 본다. 지날 때 `lift_epoch` 가 늘면
+  (원인 3 = 0x0000 만 간격 초과) 기입 PR 을 내지 말고 총괄에 알린다 — L2a 는 0x0000 유예 없이 L1a 틈 규칙을 그대로 써서, 이
+  상실이 잦으면 다회전을 켤 수 없다(L2a 계획 2.2 끝·4 절).
 - 그 뒤: 최종 굽기(1.2)가 이 값을 굽는다. L2a 가 켜진 이미지에서는 1.4 의 `lift_m` 이 다회전 높이다. 원점은 MCU 전원을 넣을 때의
   포크 높이이므로 **포크를 바닥까지 내린 뒤 MCU 전원을 넣는다**. 리셋(IWDG·소프트웨어) 뒤나 카운트 상실 뒤에는 그 부팅 동안
   승강이 무효다. DEGRADE 원격조종에서 L1 로 눈으로 보며 내린 뒤 MCU 전원을 껐다 켠다(L2a 계획 2.2).
@@ -168,7 +172,8 @@
     evidence: docs/validation/<날짜>-real-c11-lift.md
     date: 2026-12-..
     binds: {board_serial: "<USB 일련번호>", lift_target_m: 0.20, lift_rate_mps: <autonomy.yaml 값>,
-            test_pallet: "<S10-A pallet.id>", lift_mechanism: "<기구>", pallet_mass_kg: <kg>}
+            test_pallet: "<S10-A pallet.id>", lift_mechanism: "<기구>", pallet_mass_kg: <kg>,
+            vehicle_calibration_id: "<다회전 승강일 때만: firmware_build 의 firmware_vehicle_calibration_id 와 같은 값>"}
     origin: {state_lift_m_at_floor: <|값| ≤ 0.005>, tape_cm_at_target: <cm>, state_lift_m_at_target: <m>}
     hold:
       - {raised_cm: <목표>, sag_cm_after_60s: <cm>}

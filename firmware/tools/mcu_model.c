@@ -143,6 +143,7 @@ static board B;
 static volatile sig_atomic_t stop_requested;
 static volatile sig_atomic_t push_requested; /* 6a-2b: SIGUSR1 -- push the plant's axes once (a test injection) */
 static double push_lift_m, push_steer_rad;   /* --axis-push-lift-m / --axis-push-steer-rad */
+static double push_lift_left; /* lift L2a-1: the multi-turn lift's push still to apply */
 
 static void on_term(int sig)
 {
@@ -440,6 +441,23 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
                                       .zero_near = FW_LIFT_ZERO_NEAR, .late_us = 3000u,
                                       .bundle_max_us = FW_LIFT_BUNDLE_MAX_US};
     c.vehicle_calibration = FW_VEHICLE_CALIBRATION_ID_U32; /* mcu-link v4 STATE */
+#if FW_LIFT_MULTITURN
+    /* lift L2a-1: the measured lift as the operating image has it (board_config.c): metres from the multi-turn
+       count, the measured output sign; the 0x0000 hold is set once the counter's bounds are final (main) */
+    c.lift_axis = (lift_axis_config){.counts_per_m = FW_LIFT_COUNTS_PER_M,
+                                     .count_sign = FW_LIFT_COUNT_SIGN,
+                                     .min_m = FW_LIFT_MIN_M,
+                                     .max_m = FW_LIFT_MAX_M};
+    if (!commission) {
+        c.duty_sign[DRIVE_CH_H] = FW_LIFT_DUTY_SIGN; /* the board's rule: an operating build only (Codex r2 P2-4) */
+    }
+    /* Lift L2a-2 (plan 3): DEGRADE L1 lowering of a lift its sensor cut -- 0.06 duty (board_config.c), one press at
+       most 3 s, stopped on the homing's bottom current (FW_LIFT_HOME_BOTTOM_MA_MIN, provisional) held 100 ms or on a
+       valid count that moves at most 8 over 200 ms from 300 ms into the press */
+    c.lift_lower = (lift_lower_config){.duty = 0.06f, .press_max_ms = 3000u,
+                                       .bottom_a = (float)FW_LIFT_HOME_BOTTOM_MA_MIN / 1000.0f, .bottom_ms = 100u,
+                                       .stall_after_ms = 300u, .stall_window_ms = 200u, .stall_counts = 8u};
+#endif
     /* mcu-link/2: a normal build with an e-stop input (the model's --estop-at-ms); no slew in
        effect and encoder limits loose enough for the model's own motion. The read-gap limit is
        the longest the 16-bit step stays unambiguous at the model's top speed (design 5). */
@@ -772,7 +790,18 @@ int main(int argc, char **argv)
         B.kth_zero_axis = ax == 'M' ? 0 : 1;
         B.kth_zero_at_ms = at;
     }
+    if (cfg.bench_build) {
+        cfg.lift_axis = (lift_axis_config){0}; /* the bench keeps its abs_axis lift (lift L2a-1) */
+        cfg.duty_sign[DRIVE_CH_H] = 1;
+    }
     plant_init(&B.p, &cfg); /* drivers wake with a fault latched until CLR_FLT */
+#if defined(FW_CORE_LIFT_MULTITURN) && FW_LIFT_MULTITURN
+    if (B.p.lift_mt) {
+        /* the plant's physical polarity is the measured one, whatever sign a commission build commands with (the
+           board applies a COMMISSION duty raw; Codex L2a impl r3 P2-4) */
+        B.p.lift_duty_sign = FW_LIFT_DUTY_SIGN;
+    }
+#endif
     const char *soft = arg_str(argc, argv, "--lift-soft-floor");
     if (soft) {
         double below, sc, stall, creep = 0.0;
@@ -789,6 +818,18 @@ int main(int argc, char **argv)
         B.soft_floor_m = B.p.lift_m - below / B.lift_cpm;
         B.soft_m = sc / B.lift_cpm;
         B.soft_stall = stall;
+    }
+    if (B.p.lift_mt) {
+        /* the lift's raw angle at the start: --kth-start-raw's H, else PLANT_LIFT_RAW0; the power-on height is 0 m */
+        double h0 = kth_start ? (double)(((unsigned)lroundf(cfg.lift.zero_offset_rad * 4096.0f / (float)TWO_PI)) & 4095u)
+                              : (double)PLANT_LIFT_RAW0;
+        B.p.lift_m0 = B.p.lift_m - (h0 - (double)PLANT_LIFT_RAW0) / ((double)B.p.lift_count_sign * B.p.lift_cpm);
+        if (B.soft_on) {
+            B.lift_cpm = B.p.lift_cpm;
+            double below = (0.1 - B.soft_floor_m) * ((double)cfg.lift.sensor_per_joint * 4096.0 / TWO_PI);
+            B.soft_floor_m = B.p.lift_m - below / B.lift_cpm;
+            B.soft_m = B.soft_m * ((double)cfg.lift.sensor_per_joint * 4096.0 / TWO_PI) / B.lift_cpm;
+        }
     }
     bench_pwm_model_init(&B.pwm);
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
@@ -826,9 +867,22 @@ int main(int argc, char **argv)
             /* 6a-2b (design 2 (가)): an external push of the plant's axes, as a hand or a load would -- the core sees
                it only through its sensors, the next STATE */
             push_requested = 0;
-            B.p.lift_m += push_lift_m;
+            if (B.p.lift_mt) {
+                push_lift_left += push_lift_m; /* lift L2a-1: spread over ticks (below) -- one tick's jump of a few
+                                                  mm would exceed the multi-turn counter's step bound */
+            } else {
+                B.p.lift_m += push_lift_m;
+            }
             B.p.steer_rad += push_steer_rad;
             pushed_now = true; /* the axis log marks the tick it was applied in (round 5) */
+        }
+        if (push_lift_left != 0.0) { /* 0.2 mm a tick, inside the step bound at any measured ratio up to 600 turns/m */
+            double step = fmax(-0.0002, fmin(0.0002, push_lift_left));
+            B.p.lift_m += step;
+            push_lift_left -= step;
+            if (fabs(push_lift_left) < 1e-12) {
+                push_lift_left = 0.0;
+            }
         }
         fw_app_tick(&app);
         if (B.axis_log != NULL) {

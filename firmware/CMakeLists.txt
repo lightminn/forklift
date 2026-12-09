@@ -47,6 +47,24 @@ foreach(test_source ${FW_TESTS})
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
 
+# Lift L2a-1: the core as an image with a measured lift compiles it (FW_CORE_LIFT_MULTITURN), beside the bench and
+# single-axis parts the host core carries; the MCU model and the plant use it, as the HIL image does.
+add_library(fw_core_mt STATIC ${FW_CORE_SOURCES})
+target_include_directories(fw_core_mt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core/include)
+target_link_libraries(fw_core_mt PUBLIC m)
+target_compile_definitions(fw_core_mt PUBLIC FW_CORE_SINGLE_AXIS=1 FW_CORE_BENCH=1 FW_CORE_LIFT_MULTITURN=1)
+add_library(fw_plant_mt STATIC ${CMAKE_CURRENT_SOURCE_DIR}/plant/plant.c)
+target_include_directories(fw_plant_mt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/plant)
+target_link_libraries(fw_plant_mt PUBLIC fw_core_mt)
+add_executable(test_drive_lift_mt ${CMAKE_CURRENT_SOURCE_DIR}/core/test/variants/test_drive_lift_mt.c)
+target_include_directories(test_drive_lift_mt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/test)
+target_link_libraries(test_drive_lift_mt PRIVATE fw_core_mt)
+add_test(NAME test_drive_lift_mt COMMAND test_drive_lift_mt)
+add_executable(test_plant_lift_mt ${CMAKE_CURRENT_SOURCE_DIR}/plant/test_plant_lift_mt.c)
+target_include_directories(test_plant_lift_mt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/test)
+target_link_libraries(test_plant_lift_mt PRIVATE fw_plant_mt)
+add_test(NAME test_plant_lift_mt COMMAND test_plant_lift_mt)
+
 add_executable(test_link_nobench ${CMAKE_CURRENT_SOURCE_DIR}/core/test/variants/test_link_nobench.c)
 target_include_directories(test_link_nobench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core/test)
 target_link_libraries(test_link_nobench PRIVATE fw_core_nobench)
@@ -60,6 +78,15 @@ target_include_directories(test_weact_h743_reset_cause PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/core/test ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/include)
 target_link_libraries(test_weact_h743_reset_cause PRIVATE fw_core)
 add_test(NAME test_weact_h743_reset_cause COMMAND test_weact_h743_reset_cause)
+# lift L2a-1: the same with the multi-turn lift's gate on (an image whose vehicle.yaml measured the lift)
+add_executable(test_weact_h743_reset_cause_mt
+    ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/test/test_reset_cause.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/src/reset_cause.c)
+target_include_directories(test_weact_h743_reset_cause_mt PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/test ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/include)
+target_compile_definitions(test_weact_h743_reset_cause_mt PRIVATE FW_LIFT_MT_GATE=1)
+target_link_libraries(test_weact_h743_reset_cause_mt PRIVATE fw_core)
+add_test(NAME test_weact_h743_reset_cause_mt COMMAND test_weact_h743_reset_cause_mt)
 
 add_executable(test_weact_h743_board_pure
     ${CMAKE_CURRENT_SOURCE_DIR}/boards/weact_h743/test/test_board_pure.c
@@ -213,5 +240,6 @@ if(FW_MCU_MODEL)
         COMMENT "Generating vehicle_config.h from ${FW_VEHICLE_YAML}")
     add_executable(mcu_model ${CMAKE_CURRENT_SOURCE_DIR}/tools/mcu_model.c ${FW_VEHICLE_HEADER})
     target_include_directories(mcu_model PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-    target_link_libraries(mcu_model PRIVATE fw_plant fw_core)
+    # lift L2a-1: the multi-turn core, on only with a measured lift in the header (an all-zero lift_axis is off)
+    target_link_libraries(mcu_model PRIVATE fw_plant_mt fw_core_mt)
 endif()

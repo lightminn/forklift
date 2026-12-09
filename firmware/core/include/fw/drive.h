@@ -183,6 +183,31 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_RESET_OTHER 4u
 
 /* Every hardware value is required; there are no defaults (CONTRIBUTING 6). */
+#if defined(FW_CORE_LIFT_MULTITURN)
+/* Lift L2a-1 (docs/plans/2026-12-08-lift-l2a-multiturn-control.md 2.2-2.3), compiled only into an image whose
+   vehicle.yaml lift has turns_per_m, count_sign, duty_sign and travel_m measured, the HIL image and the host model:
+   the lift's metres = (reported - origin) x count_sign / counts_per_m on a power-on boot without a loss. */
+typedef struct {
+    float counts_per_m; /* 4096 x turns_per_m */
+    int8_t count_sign;  /* +1: the count rises as the forks rise */
+    float min_m, max_m; /* travel_m: DRIVE targets are clipped to it; the range fault is 5 mm outside */
+} lift_axis_config;
+
+/* Lift L2a-2 (plan 3): a DEGRADE arming whose lift the sensor cut lowers the forks open loop while the operator holds
+   L1 (DRIVE flags LINK_DRIVE_FLAG_LIFT_LOWER), one press at most press_max_ms, stopped at the bottom by the H current
+   (>= bottom_a for bottom_ms) or, while the count is valid, by a count that stands (|change| <= stall_counts over
+   stall_window_ms, judged from stall_after_ms into the press). Read only with the multi-turn lift on. */
+typedef struct {
+    float duty;               /* the logical down duty's size (before duty_sign); <= lift_pi.out_max */
+    uint32_t press_max_ms;    /* one press's cap, <= 10 s */
+    float bottom_a;           /* the H current that says the forks sit on the stop */
+    uint32_t bottom_ms;       /* ... held this long */
+    uint32_t stall_after_ms;  /* the count's judgement starts this far into a press (the motor's start) */
+    uint32_t stall_window_ms; /* the count must move more than stall_counts over each such window */
+    uint32_t stall_counts;
+} lift_lower_config;
+#endif
+
 typedef struct {
     uint32_t period_us;          /* control period */
     uint32_t command_timeout_ms; /* upper bound on any command's validity, <= 65535 */
@@ -197,6 +222,10 @@ typedef struct {
     pi_config wheel_pi, steer_pi, lift_pi;
     abs_axis_config steer, lift; /* steering in rad, lift in m */
     kth_turns_config lift_turns;  /* v4: the lift's multi-turn counter (lift multi-turn plan 2.1, FW_LIFT_*) */
+#if defined(FW_CORE_LIFT_MULTITURN)
+    lift_axis_config lift_axis; /* lift L2a-1: the lift's position from the multi-turn count (FW_LIFT_*) */
+    lift_lower_config lift_lower; /* lift L2a-2: DEGRADE L1 open-loop lowering */
+#endif
     uint32_t vehicle_calibration; /* v4: the short calibration id STATE carries (FW_VEHICLE_CALIBRATION_ID_U32) */
     float steer_rate_max;        /* rad/s */
     float lift_rate_max;         /* m/s */
@@ -321,7 +350,21 @@ typedef struct drive {
     bool estop_now;
     wheel_enc wheel[2];
     abs_axis steer, lift;
-    lift_turns lturns; /* v4: observation only in L1; control stays on abs_axis (plan 2.5) */
+    lift_turns lturns; /* v4: observation only in L1; control on abs_axis (plan 2.5) -- or, with
+                          FW_CORE_LIFT_MULTITURN, the lift's position, validity and range (L2a-1) */
+#if defined(FW_CORE_LIFT_MULTITURN)
+    float lift_mt_m; /* the last valid multi-turn position, held in lift.position while invalid */
+    /* L2a-2: the DEGRADE L1 lowering (plan 3) */
+    bool lift_off_asked;      /* this DEGRADE ARM switched the lift off (LINK_ARM_LIFT_OFF): no lowering */
+    bool lower_on;            /* the last accepted DRIVE asked to lower */
+    bool lower_stopped;       /* this press ended (cap, bottom): H off until a DRIVE without the bit */
+    uint64_t lower_since_us;  /* this press's first DRIVE */
+    bool lower_i_on;          /* the H current is at the bottom level, since lower_i_since_us */
+    uint64_t lower_i_since_us;
+    bool lower_ref_set;       /* the count's reference for the stall window */
+    uint32_t lower_ref_cnt;
+    uint64_t lower_ref_us;
+#endif
     bool adc_fresh_now; /* this tick's ADC sample was fresh (STATE lift_status current_fresh) */
     uint16_t battery_adc; /* battery plan 2: the last board average, reported only -- no decision reads it */
     uint16_t adc_bad_streak;

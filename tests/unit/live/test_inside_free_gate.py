@@ -5,6 +5,10 @@ each sample's acquisition interval [rx - delay bound - age, rx], widened by the 
 axis speed bound; the approval bound to the calibration, boot, count origin, epoch and LiDAR settings it was checked
 under. Anything missing -> off (the existing obstacle handling)."""
 
+from pathlib import Path
+
+import pytest
+
 from forklift_core.live.inside_free_gate import (
     COUNT_TENTATIVE,
     COUNT_VALID,
@@ -242,3 +246,28 @@ def test_at_the_start_every_cargo_state_the_gate_cannot_use_now_is_named_with_it
     assert only.start_issues(_state()) == {"unloaded": "no_approval"}
     assert gate(reading_error_m=None).start_issues(_state()) == {"loaded": "unmeasured", "unloaded": "unmeasured"}
     assert gate().start_issues(None) == {"loaded": "no_state", "unloaded": "no_state"}
+
+
+def test_count_height_is_modular_and_signed():
+    # lift L2a-1 (plan 2.8): the STATE count wraps at 32 bits and count_sign may be -1
+    from forklift_core.live.inside_free_gate import count_height_m
+
+    assert count_height_m(2048 + 6400, 2048, 64000.0) == pytest.approx(0.1)
+    assert count_height_m(2048 - 6400, 2048, -64000.0) == pytest.approx(0.1)
+    assert count_height_m(0x00000010, 0xFFFFFFF0, 32.0) == pytest.approx(1.0)  # across the wrap
+    assert count_height_m(0xFFFFFFF0, 0x00000010, 32.0) == pytest.approx(-1.0)
+    assert count_height_m(0xFFFFFFF0, 0x00000010, -32.0) == pytest.approx(1.0)
+
+
+def test_the_height_counts_per_m_carry_count_sign():
+    import yaml
+
+    from forklift_core.plant.real_lift import lift_from_mapping
+
+    sec = yaml.safe_load((Path(__file__).resolve().parents[3] / "config/real/vehicle.yaml").read_text())["lift"]
+    assert lift_from_mapping(sec).height_counts_per_m() is None  # today: turns_per_m unmeasured
+    sec["turns_per_m"]["provenance"]["measured"] = True
+    sec["turns_per_m"]["value"] = 40.0
+    assert lift_from_mapping(sec).height_counts_per_m() == pytest.approx(40.0 * 4096)
+    sec["count_sign"]["value"] = -1
+    assert lift_from_mapping(sec).height_counts_per_m() == pytest.approx(-40.0 * 4096)
