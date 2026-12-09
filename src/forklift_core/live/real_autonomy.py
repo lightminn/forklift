@@ -453,7 +453,7 @@ FEATURES_OFF = {
     "far_capture_expected": "off", "inject_round1_degenerate": False, "exit_prefix_exempt": "off",
     "escape_presteer": "off", "docking_degenerate_continue": False, "d7_reapproach_hold": "off",
     "d7_docking": None, "dwells": None, "safety_stops": None, "near_inject": None, "repeat_captures": 0,
-    "repeat_at_attempt": None, "extra_views": False, "goal_creep_band": "off",
+    "repeat_at_attempt": None, "extra_views": False, "goal_creep_band": "off", "steer_play_learn": "off",
     # the full transport mission (transport plan PR-a 2): read directly by the core past the lift -- no return
     # turnaround; the return stall budget is the core's own STALL_REPLANS (2), an int as its comparison needs
     "return_turnaround": False,

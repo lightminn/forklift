@@ -29,10 +29,12 @@ class Truck:
         return math.tan(self.wheel) / L
 
 
-def run(learner, truck, targets, *, step=0.005, direction=1.0, limit=None, scale=1.0):
+def run(learner, truck, targets, *, step=0.005, direction=1.0, limit=None, scale=1.0, follow_first=False):
     """Each target (a steering angle, both joints alike) for one ``step`` of travel; returns the wheel errors."""
     errors = []
     for d in targets:
+        if follow_first:
+            learner.follow([truck.motor, truck.motor])  # the assembly's tick, then the TELEOP target below
         motor = learner.target(np.array([d, d]), np.array([truck.motor, truck.motor]), limit_rad=limit)
         truck.command(motor)
         ds = direction * step
@@ -128,3 +130,27 @@ def test_bad_settings_are_refused(kw):
     args = {"wheelbase_m": L, "max_half_rad": CAP, **kw}
     with pytest.raises(ValueError):
         SteeringPlayLearner(**args)
+
+
+def test_following_without_commanding_keeps_the_wheel_model_and_breaks_the_reading():
+    """Ticks the inverse does not command (an insert, a hold): the wheel model still follows the motor, and no reading
+    spans a step that ended on one; a tick that follows and then commands (the assembly, then a TELEOP target) counts
+    as commanded."""
+    p = SteeringPlayLearner(L, CAP)
+    p.half_up = p.half_down = 0.05
+    p.target([0.1, 0.1], [0.0, 0.0])
+    p.follow([0.2, 0.2])
+    p.follow([0.0, 0.0])  # the wheel left at 0.05: pulled down by the motor's return
+    assert np.allclose(p.target([0.03, 0.03], [0.0, 0.0]), -0.02)  # below the wheel: pushed from the down side
+    q, t = SteeringPlayLearner(L, CAP), Truck(0.117)
+    run(q, t, weave(8))
+    kept = (q.half_up, q.half_down)
+    q.follow([t.motor, t.motor])
+    q.observe(0.005, 0.005 * t.curvature())  # a step that ended uncommanded
+    run(q, t, [0.04] * 15)  # 0.075 m: under one window after the break
+    assert (q.half_up, q.half_down) == kept
+    a, ta = SteeringPlayLearner(L, CAP), Truck(0.117)
+    b, tb = SteeringPlayLearner(L, CAP), Truck(0.117)
+    run(a, ta, weave(8))
+    run(b, tb, weave(8), follow_first=True)
+    assert (b.half_up, b.half_down) == (a.half_up, a.half_down)

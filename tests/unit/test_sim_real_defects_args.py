@@ -49,3 +49,21 @@ def test_out_of_range_or_unbound_defects_are_refused(extra, message, capsys):
     with pytest.raises(SystemExit):
         _args(*extra)
     assert message in capsys.readouterr().err
+
+
+def test_the_play_inverse_is_off_by_default_and_needs_the_gyro_heading(capsys):
+    assert _args().steer_play_learn == "off"
+    with pytest.raises(SystemExit):
+        _args("--steer-play-learn", "on")
+    assert "--steer-play-learn on needs --odometry-heading gyro" in capsys.readouterr().err
+
+
+def test_the_play_inverse_reaches_the_core_and_its_record():
+    import run_transport
+
+    source = Path(run_transport.__file__).read_text()
+    assert 'steer_play_learn=getattr(args, "steer_play_learn", "off")' in source
+    feed = source.index("core.steer_play_observe(")
+    assert feed < source.index("command_ = core.assemble_command(")  # the step before the tick's command
+    assert "core.steer_play_target(np.asarray(drive.steering_rad), actual_steering)" in source  # the TELEOP tick
+    assert 'state["steer_play"] = core.steer_play_record()' in source

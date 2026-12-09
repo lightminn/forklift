@@ -63,6 +63,15 @@ class SteeringPlayLearner:
             out = cut
         return out
 
+    def follow(self, motor_measured_rad) -> None:
+        """A tick the inverse does not command (another controller, a hold): the wheel model follows the motor side,
+        and the step that ends on it breaks the reading (``observe``). The tick's last call counts: a ``target`` after
+        it (a TELEOP target after the assembly) makes the tick commanded again."""
+        m = float(np.mean(np.asarray(motor_measured_rad, dtype=float)))
+        w = m if self._wheel is None else self._wheel
+        self._wheel = min(max(w, m - self.half_up), m + self.half_down)
+        self._motor = None
+
     # --- learning --------------------------------------------------------------------------------------------------
     def observe(self, ds_m: float, dyaw_rad: float) -> None:
         """One step of signed travel (the encoders') and the heading change over the same interval (a source that
@@ -73,11 +82,17 @@ class SteeringPlayLearner:
             return
         if self._steps and (ds > 0.0) != (self._steps[-1][0] > 0.0):
             self._restart()  # a direction change: no reading across the cusp
+        if self._motor is None:
+            # a step it did not command: no settle, no reading -- only its direction kept (a marker of side 0, which
+            # the next commanded step's side check clears)
+            self._clear_window()
+            self._steps.append((ds, 0.0, 0.0, 0))
+            return
         before = self._travel
         self._travel += abs(ds)
         if before < self.settle_m <= self._travel:
             self._clear_window()  # the settle's samples never in a reading
-        if self._travel < self.settle_m or self._motor is None:
+        if self._travel < self.settle_m:
             return
         if self._saturated or self.side == 0 or (self._steps and self._steps[-1][3] != self.side):
             self._clear_window()  # only samples pushed from one side, inside the limit

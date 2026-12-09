@@ -1510,6 +1510,14 @@ def arguments() -> argparse.Namespace:
         "at a start or while moving, drawn from this seed; during one every wheel target is zero (the truck does not "
         "go) and the encoders count the commanded rear rotation. Needs a team-spec --encoder-model.",
     )
+    parser.add_argument(
+        "--steer-play-learn",
+        choices=("off", "on"),
+        default="off",
+        help="The steering play inverse (plan 2026-12-10-sim-real-defects 3.1): on path-following and TELEOP ticks the "
+        "motor target leads by the play learned per side from the gyro-heading odometry's turn (near straight, "
+        "capped at the provisional half-play). Needs --odometry-heading gyro.",
+    )
     parser.add_argument("--slam-reply-timeout", type=float, default=90.0)
     parser.add_argument(
         "--perception-mount",
@@ -2071,6 +2079,9 @@ def arguments() -> argparse.Namespace:
                           ("--wheel-spin-seed", args.wheel_spin_seed)):
         if value_ is not None and args.encoder_model == "reported":
             parser.error(f"{name_} changes what the encoders count; it needs a team-spec --encoder-model")
+    if args.steer_play_learn == "on" and args.odometry_heading != "gyro":
+        parser.error("--steer-play-learn on needs --odometry-heading gyro (a turn read from the steering would teach "
+                     "the play from the sensor it compensates)")
     if args.wheel_radius_error is not None and not (math.isfinite(args.wheel_radius_error)
                                                      and abs(args.wheel_radius_error) <= 0.1):
         parser.error("--wheel-radius-error must be a fraction within +-0.1")
@@ -2930,6 +2941,7 @@ def write_slam_record(args, state, scenario, factory, log, lidar_config, spool: 
         "steering_order": ["front_left", "front_right"],
         "encoder_model": state.get("encoder_model") or {"name": "reported"},
         **({"plant_defects": state["plant_defects"]} if state.get("plant_defects") else {}),
+        **({"steer_play": state["steer_play"]} if state.get("steer_play") else {}),
         # M-a0: a boundary-recorded run's slam log is never measurement evidence (P0a reads this file).
         "record_boundary": bool(args.record_boundary),
         "odometry_geometry": {
@@ -7956,6 +7968,8 @@ def drive(S, isaac) -> None:
                                 observe_start_backoff=getattr(args, "observe_start_backoff", "off"),
                                 # docs/plans/2026-11-17-goal-band-and-cusp-retry.md A and B: off in a record from before them
                                 goal_creep_band=getattr(args, "goal_creep_band", "off"),
+                                # plan 2026-12-10-sim-real-defects 3.1: off in a record from before it
+                                steer_play_learn=getattr(args, "steer_play_learn", "off"),
                                 cusp_replan_retry=getattr(args, "cusp_replan_retry", "off"),
                                 # docs/plans/2026-11-02-near-leg-end-stand-c2.md: off in a record from before the option
                                 near_end_stand=getattr(args, "near_end_stand", "off"),
@@ -8832,6 +8846,7 @@ def drive(S, isaac) -> None:
                     slam_log["drive_command_zero"].append(command_zero_)
             if slam is not None and encoder_model is not None:
                 previous_yaw = slam["odom_rear"][2]
+                previous_odom_ = tuple(float(v) for v in slam["odom_rear"])
                 dyaw_ = None
                 if slam.get("gyro") is not None:
                     # Gyro-heading plan G2 (A) D2: the sample, the standstill bias, the heading increment (None
@@ -8879,10 +8894,19 @@ def drive(S, isaac) -> None:
                 rates = slam["noise"].wheel_rates(rates_true[2:4])
                 angles = slam["noise"].steering(steer_true + plant.steering_offset())
                 previous_yaw = slam["odom_rear"][2]
+                previous_odom_ = tuple(float(v) for v in slam["odom_rear"])
                 slam["odom_rear"] = slam["odometry"].update(stamp_now, rates, angles)
                 slam["odom_speed"] = float(np.mean(rates)) * odometry_wheel_radius(args)
             if slam is not None:
                 slam["odom_yaw_rate"] = (slam["odom_rear"][2] - previous_yaw) * 120.0
+                if getattr(args, "steer_play_learn", "off") == "on":
+                    # plan 2026-12-10-sim-real-defects 3.1: the step's signed travel and turn from the gyro-heading
+                    # odometry (never the steering), before this tick's command
+                    pdx_ = float(slam["odom_rear"][0]) - previous_odom_[0]
+                    pdy_ = float(slam["odom_rear"][1]) - previous_odom_[1]
+                    core.steer_play_observe(
+                        pdx_ * math.cos(previous_odom_[2]) + pdy_ * math.sin(previous_odom_[2]),
+                        math.remainder(float(slam["odom_rear"][2]) - previous_odom_[2], math.tau))
                 if getattr(args, "live", False):
                     # M-c (plan C2): the vehicle time the odometry sample was made, before the SLAM exchange below
                     # waits (live only: a batch run's clock reads are recorded and replayed).
@@ -11808,7 +11832,8 @@ def drive(S, isaac) -> None:
                         # Sim-to-real 4a': the core's kinematics (the simulation's: the same Ackermann and slew)
                         drive = core.kinematics.command(out_.speed_mps, out_.curvature_inv_m)
                         slewed_ = steer_before_.copy()
-                        core.kinematics.slew_steering(slewed_, np.asarray(drive.steering_rad), dt)
+                        core.kinematics.slew_steering(
+                            slewed_, core.steer_play_target(np.asarray(drive.steering_rad), actual_steering), dt)
                         steering_command[:] = slewed_
                         requested_speed = float(drive.speed_mps)
                         tick_vars.sync(requested_speed=requested_speed)  # 4e-1a
@@ -12423,6 +12448,8 @@ def drive(S, isaac) -> None:
                     )
                     + "\n"
                 )
+            if getattr(args, "steer_play_learn", "off") == "on" and "core" in locals():
+                state["steer_play"] = core.steer_play_record()  # the learned play at the end (plan 3.1)
             if steer_play is not None or counted_wheels is not None or wheel_spin is not None:
                 # plan 2026-12-10-sim-real-defects: what was injected (meta.json plant_defects), the slip events included
                 state["plant_defects"] = {
