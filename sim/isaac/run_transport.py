@@ -1477,6 +1477,31 @@ def arguments() -> argparse.Namespace:
         "row (1 / 2 / 2.5 %% of range) and MT6701 1.5 deg for steering -- read as one sigma "
         "('max') or as three sigma ('3sigma'); wheel rates keep 0.2 rad/s (no datasheet value).",
     )
+    # docs/plans/2026-12-10-sim-real-defects.md: real-truck defects, off by default (estimates, not truck values)
+    parser.add_argument(
+        "--steer-backlash-rad",
+        type=float,
+        default=None,
+        help="Plant-side steering play: each front steering joint (the wheel side) follows the command (the motor "
+        "side, where the KTH sits) only past half this play either way; the plant's steering measurement and the "
+        "encoder model read the motor side. Unset: no play, as every earlier run. 0.117 is the truck's provisional "
+        "play (real_vehicle.STEERING_BACKLASH_RAD).",
+    )
+    parser.add_argument(
+        "--wheel-slip-seed",
+        type=int,
+        default=None,
+        help="Counted rear wheel spin: PR-1's slip events (odom_faults: start spin, sustained, one wheel, lock) "
+        "started as the drive allows them, at most one per 20 s, drawn from this seed; only the encoders count "
+        "them (the truck moves as before). Needs a team-spec --encoder-model.",
+    )
+    parser.add_argument(
+        "--wheel-radius-error",
+        type=float,
+        default=None,
+        help="The rear wheel encoders count this fraction more rotation than the truck rolls (0.01: the odometry "
+        "reads 1 %% too far -- a rolling radius 1 %% under the model's). Needs a team-spec --encoder-model.",
+    )
     parser.add_argument("--slam-reply-timeout", type=float, default=90.0)
     parser.add_argument(
         "--perception-mount",
@@ -2031,6 +2056,15 @@ def arguments() -> argparse.Namespace:
         parser.error("--pocket-check is not defined for a team-spec --encoder-model yet (no speed bound / replay rule)")
     if args.encoder_model != "reported" and not args.record_slam:
         parser.error("--encoder-model reads the encoders into the SLAM record and odometry; it needs --record-slam")
+    if args.steer_backlash_rad is not None and not (math.isfinite(args.steer_backlash_rad)
+                                                     and 0.0 <= args.steer_backlash_rad <= 0.5):
+        parser.error("--steer-backlash-rad must be in [0, 0.5] rad")
+    for name_, value_ in (("--wheel-slip-seed", args.wheel_slip_seed), ("--wheel-radius-error", args.wheel_radius_error)):
+        if value_ is not None and args.encoder_model == "reported":
+            parser.error(f"{name_} changes what the encoders count; it needs a team-spec --encoder-model")
+    if args.wheel_radius_error is not None and not (math.isfinite(args.wheel_radius_error)
+                                                     and abs(args.wheel_radius_error) <= 0.1):
+        parser.error("--wheel-radius-error must be a fraction within +-0.1")
     if args.odometry_wheel_radius_m is not None:
         if not args.record_slam:
             parser.error("--odometry-wheel-radius-m is the SLAM odometry's radius; it needs --record-slam")
@@ -2886,6 +2920,7 @@ def write_slam_record(args, state, scenario, factory, log, lidar_config, spool: 
         "wheel_rate_sign": "positive rolls the truck forward (drive command sign)",
         "steering_order": ["front_left", "front_right"],
         "encoder_model": state.get("encoder_model") or {"name": "reported"},
+        **({"plant_defects": state["plant_defects"]} if state.get("plant_defects") else {}),
         # M-a0: a boundary-recorded run's slam log is never measurement evidence (P0a reads this file).
         "record_boundary": bool(args.record_boundary),
         "odometry_geometry": {
@@ -6713,7 +6748,16 @@ def drive(S, isaac) -> None:
     # Sim-to-real P0-4 4a: the actuation calls go through one object made from the robot as wrapped above (the
     # record sees the same Vehicle/Controller calls). Its signature is temporary; the contract shared with the
     # real-vehicle port is fixed in step 4a'. Made after the phase line, where drive()'s own body begins.
-    plant = IsaacPlant(robot, isaac.action, wheels, steers, lift_index)
+    # docs/plans/2026-12-10-sim-real-defects.md: the plant-side steering play and the counted wheel defects (getattr:
+    # a replayed setup's args predate them); both None unless asked for
+    from forklift_core.plant.sim_defects import CountedWheels, SteeringPlay
+
+    steer_play = (SteeringPlay(args.steer_backlash_rad) if getattr(args, "steer_backlash_rad", None) is not None
+                  else None)
+    counted_wheels = None
+    if getattr(args, "wheel_slip_seed", None) is not None or getattr(args, "wheel_radius_error", None) is not None:
+        counted_wheels = CountedWheels(args.wheel_slip_seed, args.wheel_radius_error or 0.0)
+    plant = IsaacPlant(robot, isaac.action, wheels, steers, lift_index, play=steer_play)
     # docs/plans/2026-11-01-standstill-wheel-hold.md S1/S0: made here, after the binding prologue, from the arguments (not setup values), so a
     # setup recorded before them and an off run bind nothing new; off keeps the dwell lock path below as is
     stand_hold = None
@@ -8751,7 +8795,16 @@ def drive(S, isaac) -> None:
             slam_log["wheel_angles_rad"].append(wheel_angles)
             if encoder_model is not None:
                 # The team's encoders, read from the joint angles this tick (row = the interval ending now).
-                increments_, steering_measured_, counts_ = encoder_model.read(wheel_angles[2:4], steer_true)
+                rear_counted_ = wheel_angles[2:4]
+                if counted_wheels is not None:
+                    # plan 2026-12-10-sim-real-defects: what the wheels count (slip events, radius error), the true
+                    # rear speed and the applied command deciding when an event may start
+                    rear_counted_ = list(counted_wheels.counted(
+                        stamp_now, wheel_angles[2:4],
+                        speed_mps=float(np.mean(rates_true[2:4])) * float(args.drive_geometry.wheel_radius_m),
+                        command_mps=float((state.get("applied_command") or (0.0, []))[0])))
+                increments_, steering_measured_, counts_ = encoder_model.read(
+                    rear_counted_, steer_true + plant.steering_offset())  # the KTH reads the motor side of a play
                 slam_log["wheel_counts"].append(counts_)
                 slam_log["wheel_increments_rad"].append(increments_)
                 slam_log["steering_measured_rad"].append(steering_measured_)
@@ -8807,7 +8860,7 @@ def drive(S, isaac) -> None:
                 slam["odom_speed"] = slam["odometry"].interval_speed
             elif slam is not None:
                 rates = slam["noise"].wheel_rates(rates_true[2:4])
-                angles = slam["noise"].steering(steer_true)
+                angles = slam["noise"].steering(steer_true + plant.steering_offset())
                 previous_yaw = slam["odom_rear"][2]
                 slam["odom_rear"] = slam["odometry"].update(stamp_now, rates, angles)
                 slam["odom_speed"] = float(np.mean(rates)) * odometry_wheel_radius(args)
@@ -11767,8 +11820,9 @@ def drive(S, isaac) -> None:
                         applied={"speed_mps": float(drive.speed_mps), "curvature_inv_m": float(drive.curvature_inv_m),
                                  "steering_rad": [float(v) for v in steering_command]},
                         speed_mps=float(speed_now_),
-                        # measured, not commanded: the joints as they stand (contract 6)
-                        steering_rad=[float(v) for v in robot.get_joint_positions()[steers]],
+                        # measured, not commanded: the joints as they stand (contract 6); with a steering play the
+                        # motor side the KTH reads (plan 2026-12-10-sim-real-defects: the tour driver judges by it)
+                        steering_rad=[float(v) for v in robot.get_joint_positions()[steers] + plant.steering_offset()],
                         lift_m=float(robot.get_joint_positions()[lift_index[0]]),
                         # the path being followed, for the page's map (display only): none without a running mission
                         plan_key=live_plan_key_, plan_poses=live_plan_poses_)
@@ -12346,6 +12400,12 @@ def drive(S, isaac) -> None:
                     )
                     + "\n"
                 )
+            if steer_play is not None or counted_wheels is not None:
+                # plan 2026-12-10-sim-real-defects: what was injected (meta.json plant_defects), the slip events included
+                state["plant_defects"] = {
+                    "plan": "docs/plans/2026-12-10-sim-real-defects.md", "estimates": True,
+                    "steering_play": None if steer_play is None else steer_play.record(),
+                    "counted_wheels": None if counted_wheels is None else counted_wheels.record()}
             if slam_log is not None and "slam_log.joint" in spooled_:
                 write_slam_record(args, state, replace(scenario, destination=truth_destination), factory, slam_log,
                                   lidar_config, spool={"joint": "slam_log.joint", "scan": "slam_log.scan",

@@ -133,3 +133,31 @@ def test_a_sample_is_one_joint_read_with_todays_indexing():
     assert s.lift_m == q[LIFT[0]] and type(s.lift_m) is type(q[LIFT[0]])
     assert s.raw_joints is q and s.sample_time_s == 1.5 and s.wheel_counts is None
     assert np.array_equal(p.joint_velocities(), np.ones(8)) and r.calls[-1] == ("get_joint_velocities", None)
+
+
+def test_a_steering_play_moves_the_joints_only_past_it_and_the_sample_reads_the_motor_side():
+    """docs/plans/2026-12-10-sim-real-defects.md: the command is the motor side, the joint target the wheel side."""
+    from forklift_core.plant.sim_defects import SteeringPlay
+
+    class Joints(Robot):
+        def __init__(self):
+            super().__init__()
+            self.q = np.zeros(8)
+
+        def apply_action(self, a):
+            super().apply_action(a)
+            if getattr(a, "joint_indices", None) == STEERS:
+                self.q[STEERS] = a.joint_positions  # the joints reach their targets
+
+        def get_joint_positions(self):
+            return self.q.copy()
+
+    r = Joints()
+    p = IsaacPlant(r, action, WHEELS, STEERS, LIFT, play=SteeringPlay(0.1))
+    p.steer(np.array([0.0, 0.0]))
+    p.steer(np.array([0.04, 0.04]))
+    assert np.allclose(r.q[STEERS], 0.0)  # inside the play: the wheels stand
+    assert np.allclose(p.sample().steering, 0.04) and np.allclose(p.steering_offset(), 0.04)
+    p.steer(np.array([0.2, 0.2]))
+    assert np.allclose(r.q[STEERS], 0.15) and np.allclose(p.sample().steering, 0.2)
+    assert np.allclose(IsaacPlant(r, action, WHEELS, STEERS, LIFT).steering_offset(), 0.0)  # no play: nothing added
