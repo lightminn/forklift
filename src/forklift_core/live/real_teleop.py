@@ -553,20 +553,58 @@ def overspeed_bound_mps(cap_mps: float, p: EncoderSpeedParams) -> float:
     return float(cap_mps) * (p.turn_factor + dk_b2) + p.worst_error() + p.axle_accel_mps2 * t * dk_b2
 
 
+def vehicle_max_axle_mps(vehicle) -> float:
+    """The fastest rear-axle speed the commands can ask: the wheel rate limit (the firmware's max_wheel_rad_s) on the
+    smaller wheel, straight ahead. In a turn ``rear_drive_command`` lowers it so the outer wheel stays at the limit."""
+    return float(vehicle.wheel_rate_limit_rad_s) * min(float(r) for r in vehicle.wheel_radius_m)
+
+
+def vehicle_max_wheel_mps(vehicle) -> float:
+    """The fastest a wheel's rim can be asked to move: the wheel rate limit on the larger wheel (the overspeed bound's
+    wheel side; Codex no-cap r2 -- the radii are read per wheel)."""
+    return float(vehicle.wheel_rate_limit_rad_s) * max(float(r) for r in vehicle.wheel_radius_m)
+
+
+def uncapped_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
+    """DEGRADE manual teleop (user 2026-12-09, "no teleop speed cap"): every teleop speed limit set to ``cap_mps``,
+    the vehicle's own maximum -- raised as well as lowered; the person's duty cap and stick set the speed."""
+    names = ("video_forward_mps", "video_reverse_mps", "direct_forward_mps", "direct_reverse_mps", "loaded_mps",
+             "recovery_reverse_mps")
+    return replace(base, **{n: float(cap_mps) for n in names})
+
+
 def teleop_speed_caps(limit_mps: float, p: EncoderSpeedParams, *, degrade: bool,
-                      permit_cap_mps: float | None = None) -> tuple[float, float]:
+                      permit_cap_mps: float | None = None,
+                      degrade_max_mps: float | None = None,
+                      degrade_wheel_mps: float | None = None) -> tuple[float, float]:
     """(command cap, overspeed bound) for a teleop session. Judging teleop: the bound is the vehicle limit and the
     command cap sits under it by the encoder error width (``command_cap_mps``). DEGRADE manual teleop (user
     2026-12-09: a real 0.5 m/s, the person's judgement first): the cap is the limit itself and the bound is what that
     cap needs (``overspeed_bound_mps``), never below the limit -- the truck may run up to the bound before the
     overspeed stop. A scan permit's cap (``permit_cap_mps``; an advisory-only permit gives the limit back) lowers the
-    command cap in both, and in DEGRADE the bound follows the lower cap."""
+    command cap in both, and in DEGRADE the bound follows the lower cap. ``degrade_max_mps`` (user 2026-12-09, "no
+    teleop speed cap"): DEGRADE's cap is that instead of the limit -- the vehicle's own maximum
+    (``vehicle_max_axle_mps``) -- and the bound rises with it; the limit stays the bound's floor."""
     limit = float(limit_mps)
-    cap = limit if degrade else command_cap_mps(limit, p)
+    if degrade:
+        cap = limit if degrade_max_mps is None else float(degrade_max_mps)
+    else:
+        cap = command_cap_mps(limit, p)
     if permit_cap_mps is not None:
         cap = min(cap, float(permit_cap_mps))
-    bound = max(limit, overspeed_bound_mps(cap, p)) if degrade else limit
-    return cap, bound
+    if not degrade:
+        return cap, limit
+    bound = overspeed_bound_mps(cap, p)
+    if degrade_max_mps is not None:
+        # the commands never ask a wheel past the wheel rate limit (rear_drive_command), so the outer wheel's
+        # commanded rim speed is at most that (degrade_wheel_mps, the larger wheel) and the turn factor is not applied
+        # twice: the limit plus the curvature change over the window at this cap, the error width and the
+        # acceleration term (1.249 m/s at 1.0; Codex no-cap r1)
+        dk_b2 = p.worst_curvature_change() * p.track_m / 2.0
+        t = p.dt_max_s / 2.0 + p.max_age_s
+        wheel = float(degrade_max_mps if degrade_wheel_mps is None else degrade_wheel_mps)
+        bound = min(bound, wheel + cap * dk_b2 + p.worst_error() + p.axle_accel_mps2 * t * dk_b2)
+    return cap, max(limit, bound)
 
 
 def real_teleop_limits(base: TeleopLimits, cap_mps: float) -> TeleopLimits:
@@ -2025,7 +2063,10 @@ class TeleopBridge:
                 lim = self._wheel_cap(1 if speed > 0 else -1, kappa)
                 top = max(abs(float(w)) for w in raw.wheel_rates_rad_s)
                 if top > lim:
-                    speed *= lim / top
+                    # from the speed the wheel rate limit already left (rear_drive_command lowers it in a turn), not
+                    # the one asked: scaling the asked speed lands a hair over the cap and the send gate drops every
+                    # DRIVE (Codex no-cap r1 P2)
+                    speed = float(raw.speed_mps) * lim / top
                     raw = self.kin.command(speed, kappa)
                     rec["duty_cap_cut"] = self.duty_cap
             if isinstance(raw, DriveRefusal):
