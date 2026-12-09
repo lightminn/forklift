@@ -100,19 +100,30 @@ noise added as independent Gaussian). Still open: the real truck's recorded scan
 
 ### Stage B -- correct (rewritten after stage A and Codex plan review 2)
 
-- **Scans and their times (review 2 P2).** `P0` is the last scan whose acquisition ended before the insertion's first
-  forward command; the end scan is the first whose acquisition started after the stop is confirmed (real C already
+- **Scans and their times (review 2 P2, review 3 P2).** `P0` is a scan whose whole beam-time window (first to last
+  beam, with the real truck's stamp uncertainty, `sensors/lidar_cfg.py`) lies inside the standstill right before the
+  insertion's first forward command, and the depth at `P0` is computed from that scan's own pose -- not the
+  transition's (a scan from the approach's motion would count the approach twice); the end scan is the first whose acquisition started after the stop is confirmed (real C already
   confirms the stop before its transition; the plain path-end latch does not, so the loop waits for it). Each is
   paired with the odometry at its acquisition time. If `P0` was missed, the check is `unmeasured` for that insertion
   -- never re-taken mid-drive (a spin before it would drop out).
-- **Static points only (review 2 P1).** Before matching, scan points are kept only where the run's map has an occupied
-  cell nearby (the latest received `/map`, dilated by one cell): a person or a moved object is not in the map and does
-  not pull the match. A synthetic face moved 40 mm otherwise gave a 40 mm false shortfall at zero residual.
+- **Static support, judged after the match, plus a leave-one-face-out test (review 2 P1, review 3 P1 and P2).** The
+  match runs on the unmasked scans (masking the end scan by odometry first can delete the very face the error is in:
+  with the guess 120 mm deep the front wall's 181 points all fell out). At the matched pose the endpoints near the map's
+  occupied cells are counted as static support (map: Isaac the run's latest `/map`; real truck the survey bundle grid
+  the executor already loads, `live/real_run.py` -- the real bridge's `/map` subscription ends after start). Map
+  proximity alone does not clear a moved face: on a 0.05 m grid dilated one cell a face moved 40 mm keeps all its
+  points and gave a 40 mm false shortfall at 100 % inliers, zero residual and axis information 181 -- past the
+  carriage limit at the nominal 330 mm. So the scan's line faces (the matcher's own line fits) are each left out in
+  turn and the match redone: if the shortfall disappears, or the entry-axis information falls below the threshold,
+  with any single face out, the verdict is `unmeasured` (no re-drive).
 - **Measurement.** `scan_match.match_scans(P0_static, end_static, initial = odometry travel)`; its own acceptance
   (inliers, residual, cycle) must pass, except that a `degenerate` refusal alone is re-judged below.
-- **Information along the pallet entry axis, other directions freed (review 2 P1).** From the same normal matrix `H`
-  in the pallet entry frame: `I_axis = H_aa - H_a,o H_o,o^-1 H_o,a` (the Schur complement: what is left of the
-  axis's information once lateral and yaw are free). The forward component alone gave 100.5 on a diagonal wall whose
+- **Information along the pallet entry axis, other directions freed (review 2 P1, review 3 P2).** From the matcher's
+  Jacobian in the pallet entry frame: project the entry-axis column off the span of the lateral and yaw columns (by
+  SVD, so a rank-deficient lateral / yaw part -- one wall square to the axis, which measures the axis exactly but not
+  lateral motion -- still works) and take the remaining squared norm. A Schur complement `H_aa - H_ao H_oo^-1 H_oa`
+  needs `H_oo` invertible, which that wall is not. The forward component alone gave 100.5 on a diagonal wall whose
   axis information was 0 once lateral motion was freed. The threshold is set from stage A's recorded insertions
   (rack and conveyor) before coding; a new small function beside `match_scans`, its acceptance unchanged for its other
   users.
@@ -126,10 +137,14 @@ noise added as independent Gaussian). Still open: the real truck's recorded scan
   insertion -- six insertions do not settle a false-alarm rate, so the value is provisional and recorded): a new short
   insert segment of `remaining` less a stopping allowance, capped by the insertion rule and the carriage limit,
   installed through the existing insert path and its protections (pocket, obstacle, real C forward limit) -- not a
-  re-call of the latched tracker. Then the same check again from `P0`. At most two re-drives.
-- **Verdicts (review 2 P2).** `ok`: the final remaining depth within `0.02 m + its uncertainty`, after zero, one or
-  two re-drives -- a confirmed depth after a second re-drive is a success. `short`: still short after two re-drives,
-  or the cap reached: lift with a warning, the mission not counted a success. `unmeasured` (no `P0`, no end scan, the
+  re-call of the latched tracker. Before installing it, the segment is checked against the same forward limit the
+  real C protection applies (computed there from the held odometry plus stopping distance and yaw allowance): if that
+  limit leaves no drivable segment, no re-drive is installed and the verdict is `short` (a re-drive the protection
+  would stop turns today's lift into a `past_forward_limit` alarm -- review 3 P2). Then the same check again from `P0`. At most two re-drives.
+- **Verdicts (review 2 P2, review 3 P2).** `ok`: the final remaining depth's upper bound (remaining + its
+  uncertainty) at most 0.02 m, after zero, one or two re-drives -- a confirmed depth after a second re-drive is a
+  success. `short`: a shortfall confirmed after two re-drives, the cap reached, or no drivable segment under the
+  forward limit: warning + record, then lift, the mission not counted a success. `unmeasured` (no `P0`, no end scan, the
   match refused, too little axis information): warning + record, lift as today (lead rule 2026-12-05), not counted a
   success. A bridge or link failure keeps its current path; existing refusals stay; the body tilt check stays the
   stopping protection.
@@ -153,8 +168,10 @@ the truck's travel since the capture, not the capture.
    0.057 x 1.5 = 0.0855 m (Codex review 1 P3) -- recompute it from the truth.
 2. Report the numbers to the lead; decide stage B on them.
 3. Stage B (lead approved the rewrite 2026-12-10): tests first (forward-axis information on synthetic scans --
-   a corridor along the axis has none; the remaining-depth arithmetic; the candidate rule; warn-and-lift only on
-   missing evidence), the core option and runner argument default `off`, near-field contract entry; Isaac S3 again
+   a corridor along the axis has none, a single wall square to the axis has it with lateral unobserved; a face moved
+   40 mm caught by leave-one-face-out; the remaining-depth arithmetic with the depth at `P0`; the candidate rule; the
+   verdicts `ok` / `short` / `unmeasured` and the one lift rule for `short` and `unmeasured`; no re-drive when the
+   forward limit leaves no segment), the core option and runner argument default `off`, near-field contract entry; Isaac S3 again
    (seed 39, the same defects) and one defect-free `aisle_rack` run with it on. Success includes the actual fork depth,
    carriage clearance and forbidden contacts, not only a finished lift.
 5. Real truck: the order sheet row ⑩ (`2026-12-09-truck-day-order-sheet.md`) records an insertion's LiDAR with two
@@ -168,6 +185,14 @@ the truck's travel since the capture, not the capture.
   keyframe changes the graph, the next keyframe and release jumps; P2 the real truck already gets fresh replies (0b);
   P2 warn-and-lift only for missing evidence; P3 the S3 loss to be integrated. All taken into 3-4 (stage A first,
   off the graph; stage B rules).
+- Codex plan review 3 (88538d700, the last planned round): P1 a face moved 40 mm passes a one-cell map mask (→ static
+  support judged after the match plus leave-one-face-out, else `unmeasured`); P2 masking by odometry first deletes
+  the face the error is in (→ match unmasked; real mask from the survey bundle grid); P2 Schur complement needs an
+  invertible lateral / yaw block (→ SVD projection); P2 `0.02 + uncertainty` widened success (→ upper bound ≤ 0.02),
+  `short` lift made one rule; P2 `P0` inside the standstill, its own pose; P2 the real C forward limit checked before
+  installing a re-drive. Taken into 3. Before coding stage B: stage A redone with stage B's own rules (S3 and the
+  guesses 50 / 85 / 120 mm, the leave-one-face-out test, the synthetic moved-face and single-wall cases as unit
+  tests), and the independent review (agy).
 - Codex plan review 2 (f30523d71): P1 remaining depth missed the depth at `P0`; P1 forward-component information is
   fooled by a diagonal wall and a moved face (Schur complement on the entry axis, static points only); P2 20 mm is a
   trigger, verdicts defined apart; P2 `P0` / end scan timing; P2 core decides, loops supply scans and run the match
