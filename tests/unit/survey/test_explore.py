@@ -266,7 +266,8 @@ def test_return_plans_with_its_own_deadline(monkeypatch):
 
 def test_gain_is_scored_at_the_lidar_origin():
     # a wall face in line with the rear axle: the LiDAR 0.22 m behind it (heading away) sees past nothing new, ahead
-    # of it (heading towards) sees the unknown strip beyond
+    # of it (heading towards) sees the unknown strip beyond (a candidate scores the smaller of this and the rear axle's
+    # view; the PR-1 rooms, dead_end above all, fail if it scores the LiDAR's alone)
     cfg = ExploreConfig()
     ex = Explorer((0.0, 6.0, -2.0, 2.0), (0.5, 0.0, 0.0), FOOTPRINT, PLANNER, cfg)
     states = np.full((ex.map.nx, ex.map.ny), FREE, np.int8)

@@ -397,12 +397,19 @@ class Explorer:
                 phi = 2 * math.pi * k / cfg.bearings
                 for d in cfg.standoff_m:
                     gx, gy = c[0] - d * math.cos(phi), c[1] - d * math.sin(phi)
-                    # the LiDAR sees all round, from its own origin ahead of the rear axle (6.4)
+                    # the LiDAR sees all round, from its own origin ahead of the rear axle (6.4): the gain is the
+                    # smaller of the views from the rear axle and from that origin (a heading that puts the LiDAR
+                    # behind a wall's face line sees little; one that puts it further in is not scored higher, which
+                    # drew goals deep into dead ends the way home could not leave -- PR-2a ws1 check)
+                    gain_rear = None
                     for yaw in (rear[2], rear[2] + math.pi, phi):
                         if not checker.free((gx, gy, yaw), self.planner.clearance_m):
                             continue
-                        gain = self._gain(states, gx + cfg.lidar_ahead_m * math.cos(yaw),
-                                          gy + cfg.lidar_ahead_m * math.sin(yaw))
+                        if gain_rear is None:
+                            gain_rear = self._gain(states, gx, gy)
+                        gain = gain_rear if gain_rear < cfg.min_gain_cells or cfg.lidar_ahead_m == 0 else min(
+                            gain_rear, self._gain(states, gx + cfg.lidar_ahead_m * math.cos(yaw),
+                                                  gy + cfg.lidar_ahead_m * math.sin(yaw)))
                         if gain < cfg.min_gain_cells:
                             continue
                         turn = abs(math.remainder(yaw - rear[2], 2 * math.pi)) / math.pi
