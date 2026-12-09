@@ -60,6 +60,8 @@ def test_out_of_range_with_the_permit_off_latches_nothing():
 class _Waiting:
     """A strict link's rate guard, its verdict pending until the test says so."""
 
+    strict = True
+
     def __init__(self):
         self.pending = True
 
@@ -102,3 +104,77 @@ def test_a_verdict_that_never_comes_ends_the_mission_with_its_reason(monkeypatch
     run_until(r, lambda rec: r.loop.core.commands.end_reason is not None, limit=500)
     assert r.permit.state == ra.OFF and r.loop.core.commands.status == "cancelled"
     assert r.loop.core.commands.end_reason == "clock_rate_unverified"
+
+
+def _held(r, seconds):
+    for _ in range(int(seconds * 50)):
+        r.tick()
+
+
+def test_the_hold_is_no_work_time_and_the_mission_drives_after_a_hold_past_its_tracking_limit():
+    """Codex impl r2 P2-1: the approach's tracking clock started at the plan's adoption; the hold (and the ARM's
+    exchange after it) is one work-clock wait, so a verdict after the tracking limit still drives."""
+    r = Rig(frames=True)
+    r.start()
+    r.loop.rate = _Waiting()
+    r.loop.core.tracking_limit = lambda t: 2.0
+    r.submit()
+    _held(r, 3.0)
+    assert r.permit.state == ra.OFF and r.loop.core.commands.status == "running"
+    r.loop.rate.pending = False
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING and r.loop.book.confirmed is not None
+              and r.loop.book.confirmed.speed_mps != 0.0, limit=400)
+    assert r.loop.core.commands.status == "running" and r.permit.state == ra.DRIVING
+
+
+def test_the_host_lift_ramp_does_not_step_while_the_arm_is_held():
+    """Codex impl r2 P2-2: a held ARM keeps the mission's lift command where it is (the firmware's own limit and the
+    safety watches are not this ramp)."""
+    r = Rig(frames=True)
+    r.start()
+    r.loop.rate = _Waiting()
+    r.submit()
+    _held(r, 0.2)
+    r.loop.core.ms.lift_command = 0.04
+    _held(r, 1.2)
+    assert r.loop.core.ms.lift_command == 0.04
+
+
+def test_a_brief_other_wait_does_not_restart_the_hold_deadline(monkeypatch):
+    """Codex impl r2 P2-3: the deadline is bound to the mission from the hold's first tick."""
+    from forklift_core.live import real_loop as rl
+
+    monkeypatch.setattr(rl, "RATE_HOLD_S", 0.5)
+    r = Rig(frames=True)
+    r.start()
+    r.loop.rate = _Waiting()
+    r.submit()
+    ready = r.loop._ready  # noqa: SLF001
+    n = {"k": 0}
+
+    def flicker(now_ns, stage, *a, **kw):
+        if stage == "drive":
+            n["k"] += 1
+            if n["k"] % 5 == 0:
+                return "wait:snapshot_installing"
+        return ready(now_ns, stage, *a, **kw)
+
+    r.loop._ready = flicker  # noqa: SLF001
+    run_until(r, lambda rec: r.loop.core.commands.end_reason is not None, limit=60)
+    assert r.loop.core.commands.end_reason == "clock_rate_unverified"
+
+
+def test_a_verdict_on_the_first_tick_past_the_deadline_still_ends_the_mission(monkeypatch):
+    from forklift_core.live import real_loop as rl
+
+    monkeypatch.setattr(rl, "RATE_HOLD_S", 0.5)
+    r = Rig(frames=True)
+    r.start()
+    r.loop.rate = _Waiting()
+    r.submit()
+    run_until(r, lambda rec: r.loop._rate_hold is not None, limit=200)  # noqa: SLF001
+    mid, since, _ = r.loop._rate_hold  # noqa: SLF001
+    r.loop._rate_hold = (mid, since - int(0.6e9), False)  # noqa: SLF001 -- the deadline has just passed
+    r.loop.rate.pending = False  # and this tick's receive verified the rate
+    r.tick()
+    assert r.loop.core.commands.end_reason == "clock_rate_unverified" and r.permit.state == ra.OFF

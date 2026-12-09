@@ -40,6 +40,10 @@ D3. **Readiness reads the verdict through `Evidence.link_reason`.** Its comment 
     verified. `real_status["rate"]` carries `holding_arm_s` and `hold_limit_s`; the console shows "보드 시계 확인 중 ·
     n s" at the top of the real panel. Past `RATE_HOLD_S` = 90 s (b/ρ is 10–40 s on the real link) the mission ends
     `cancelled` / `clock_rate_unverified`. An out-of-range verdict is still a latch, never a wait.
+  - The hold is bound to the mission from its first tick until its ARM is asked; another brief wait does not restart
+    it, and the deadline is judged before a verdict may release it (Codex impl r2 P2-3). While it holds, the work
+    clocks stand still through one wait that the ARM's exchange then continues (r2 P2-1: the approach's tracking
+    limit started at the plan's adoption), and the host's lift ramp does not step (r2 P2-2).
   - A verdict only goes back to unverified on a new boot, which already latches. So in practice the drive-stage latch
     is `out_of_range` found mid-run, the D5 3.11 "authorization taken away".
   - A rig's own `link_reason` lambda is untouched.
@@ -140,3 +144,5 @@ D6. **Truck-day check.** Order sheet ①a (#891) covers teleop only. After this 
   standing on their boot. P2-2: `LinkRate.reset` marks the bound's kept anchor used, so a same-boot reconnect builds a
   new baseline. P2-3: the failed-receive path latches the out-of-range edge before `permit.tick`. P2-4: a replay on
   any bound other than 0.001 is marked `not_for_judgement` (`rate_rho_relaxed`) in its head.
+- Codex implementation round 2: 3 P2, all taken (the hold was work time; the lift ramp stepped under it; its deadline
+  could restart or be skipped).
