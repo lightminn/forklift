@@ -2507,7 +2507,11 @@ class TeleopBridge:
         reach = escape_stop_reach_m(max(e["travel"]), reading, self.params, cycle_s=self._decision_gap_s())
         rec["escape"].update(travel_m=list(e["travel"]), reach_m=reach)
         end = None
-        if now_ns >= e["deadline_ns"]:
+        # one decision gap early: the escape's DRIVEs are cut at its deadline, and the board counts that validity in
+        # MCU ms from the echo's acquisition (hostclock v3), so it runs out a few ms before the host's deadline; the
+        # end's zero has to reach it while the last nonzero one still holds, or the board's own STOPPING stops the
+        # session
+        if now_ns + int(self._decision_gap_s() * 1e9) >= e["deadline_ns"]:
             end = "time"
         elif reach >= ESCAPE_DISTANCE_M:
             end = "distance"
