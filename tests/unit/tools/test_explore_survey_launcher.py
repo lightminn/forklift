@@ -100,3 +100,28 @@ def test_explore_scenes_load_and_keep_the_room_clear(tmp_path, name):
     for p in session.pallets:  # the session's pallet stands outside the room (behind a wall)
         x, y = p.truth.x_m - sx, p.truth.y_m - sy
         assert not (rx0 <= x <= rx1 and ry0 <= y <= ry1)
+
+
+def test_explore_on_a_session_room_passes_the_runners_own_checks(short_tmp):
+    """Isaac smoke 26729: the explore rooms are sessions and the runner refused them without --near-capture-redraw
+    always. The launcher adds it for a session SCENE_FILE; its runner.sh then passes the runner's --check-args (the
+    real runner, Isaac made unimportable)."""
+    explore_scenes.main(["--output", str(short_tmp / "scenes")])
+    scene = short_tmp / "scenes/explore_wall.json"
+    out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT,
+                         env={**_env(short_tmp), "EXPLORE": "on", "SCENE_FILE": str(scene)},
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "EXTRA_ARGS=--near-capture-redraw\\ always" in (short_tmp / "out/env.sh").read_text()
+    real = short_tmp / "realpy"
+    real.write_text(f"#!/bin/bash\nif [ \"$1\" = -c ]; then exec {sys.executable} \"$@\"; fi\n"
+                    f"exec {sys.executable} -c \"import runpy, sys; sys.modules['isaacsim'] = None; "
+                    f"sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')\" \"$@\"\n")
+    real.chmod(0o755)
+    env_sh = short_tmp / "out/env.sh"
+    env_sh.write_text(env_sh.read_text().replace(f"VENV_PY={short_tmp / 'fakepy'}", f"VENV_PY={real}"))
+    (short_tmp / "again").mkdir()
+    run = subprocess.run(["bash", str(short_tmp / "out/runner.sh"), "1", str(short_tmp / "again/run"),
+                          str(short_tmp / "again/port.json"), "", ""], cwd=ROOT,
+                         env={**_env(short_tmp), "RUNNER_CHECK": "1"}, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0 and run.stdout.strip().splitlines()[-1] == "ARGS_OK", run.stdout[-800:] + run.stderr[-1500:]

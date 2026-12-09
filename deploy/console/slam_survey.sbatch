@@ -99,6 +99,16 @@ JOB=${SLURM_JOB_ID:-local$$}
 # the survey's mapping params, relative to the repository (the bridge container sees it under /workspace)
 MAP_PARAMS=${MAP_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml}
 [ -f "$ROOT/$MAP_PARAMS" ] || { echo "no mapping params $MAP_PARAMS"; exit 2; }
+# a session scene file (the explore rooms, tools/explore_scenes.py) needs the near re-draw on, as the runner requires
+# of every session (run_transport.py; riib passes it too); added to EXTRA_ARGS so the shared runner.sh stays as it is
+if [ -n "${SCENE_FILE:-}" ]; then
+  SCENE_FORMAT=$(PYTHONPATH=$ROOT/src "$VENV_PY" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("format", ""))' \
+    "$SCENE_FILE") || { echo "SCENE_FILE $SCENE_FILE does not read"; exit 2; }
+  if [ "$SCENE_FORMAT" = riibotics_isaac_session_v1 ]; then
+    case " ${EXTRA_ARGS:-} " in *" --near-capture-redraw "*) ;;
+      *) EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }--near-capture-redraw always";; esac
+  fi
+fi
 mkdir -p "$OUT"
 export OMNI_KIT_ACCEPT_EULA=YES OMP_NUM_THREADS=2 PYTHONPATH=$ROOT/src
 CPU0=$(taskset -cp $$ | awk -F': ' '{print $2}' | cut -d, -f1 | cut -d- -f1)
