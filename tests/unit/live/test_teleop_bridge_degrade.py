@@ -1945,3 +1945,76 @@ def test_the_steering_row_names_a_raw_zero_sensor_and_not_a_crc_failure(crc):
     mcu.faults = FaultFlag(0)
     r.run(2, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
     assert r.bridge.parts_view()["raw_zero"]["steering"] is False
+
+
+def _gap_cycle(r, gap_ms, teleop):
+    """One cycle whose only STATE comes ``gap_ms`` after the last (past the speed's dt_max: the speed is void)."""
+    from forklift_core.mcu_link.messages import encode
+
+    r.now += gap_ms * 1_000_000
+    r.mcu.advance(gap_ms * 1000)
+    r.host.on_bytes(encode(r.mcu.state(), 1), r.now)
+    r.host.tick(r.now)
+    r._pump()  # noqa: SLF001
+    r.echo()
+    r.teleop(**teleop)
+    r.recs.append(r.bridge.cycle(r.now))
+    while (f := r.host.next_frame(r.now)) is not None:
+        r.host.frame_written(f, r.now)
+        for x in r.dec.feed(f.data, r.now):
+            r.sent.append((r.now, x.message))
+            r.mcu.receive(x.message, f.seq)
+
+
+def test_a_state_gap_on_a_rolling_truck_never_lowers_with_both_mts_ok():
+    """Codex L2a-2 r3 P1-1: both MTs ok but the speed void after a STATE gap -- no measured stand, no lowering."""
+    r = Rig(mcu=RollingLowerMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+            bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": 0.30, "lift_lower_calibration": CALIB})
+    r.bridge.lift_lower_board = True
+    armed(r)
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(30, teleop=FWD)
+    r.run(120, teleop=lifting(0, released=True))
+    r.mcu.roll = 0.05 / VEH.wheel_radius_m[0]
+    r.run(20, teleop=lifting(0, released=True))
+    assert r.bridge.mt.measured() and not r.arbiter.stop_confirmed
+    n = len(r.sent)
+    for _ in range(5):
+        _gap_cycle(r, 30, lifting(-1, released=False))
+        r.cycle(teleop=lifting(-1, released=False))
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] in ("stand_unconfirmed", "release_first")
+
+
+def test_l1_and_r1_held_while_the_lift_is_off_never_lower_when_r1_alone_lets_go():
+    """Codex L2a-2 r3 P1-2: L1 with R1 sends 0 not released; held while the lift is off, then the lift on and R1 let
+    go with L1 still down: nothing lowers until a real release."""
+    r = lower_rig()
+    r.bridge.set_part_off("lift", True)
+    r.run(5, teleop=lifting(0, released=False))  # both buttons
+    r.bridge.set_part_off("lift", False)
+    r.run(2, teleop=lifting(0, released=False))
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))  # R1 let go, L1 still held
+    assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["why"] == "release_first"
+    r.run(2, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+
+
+def test_a_fault_bit_on_the_wheel_not_read_does_not_block_the_others_stand():
+    """Codex L2a-2 r3 P2-3: ENCODER_JUMP_R with the right MT out; the left MT ok and standing lets L1 lower."""
+    r = lower_rig()
+    r.run(30, teleop=FWD)  # the MTs are seen to count
+    r.run(120, teleop=lifting(0, released=True))
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID | FaultFlag.ENCODER_JUMP_R
+    r.run(60, teleop=lifting(0, released=True))
+    assert [w for w in (0, 1) if r.bridge.mt.status(w).state == rt.OK] == [0]
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:]), r.bridge.lift_view()["lower"]
+    # the stand judged on the left alone; both wheels judged still see the right's bit
+    assert rt.counts_still(r.bridge.samples, PARAMS, wheels=(0,))
+    assert not rt.counts_still(r.bridge.samples, PARAMS, wheels=(0, 1))

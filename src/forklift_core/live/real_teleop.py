@@ -35,6 +35,8 @@ STANDING_MPS = 0.01  # the stop confirmation's speed (MissionCore.STANDING_MPS)
 _SPEED_BITS = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
                | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R
                | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_POLARITY_R)
+_WHEEL_SPEED_BITS = (FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L,
+                     FaultFlag.ENCODER_JUMP_R | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_R)
 # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): the board's feed-forward (vehicle.yaml
 # wheel_feedforward, the header's FW_WHEEL_KFF_DUTY_PER_RAD_S) is the open-loop duty per wheel rad/s a DEGRADE arming
 # applies; the operator's duty cap (2.4) and its range
@@ -512,10 +514,15 @@ def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: 
     if not samples:
         return False
     last = samples[-1].state
+    # the judged wheels' own diagnostic bits and the shared gap: a fault on a wheel not judged does not block the
+    # other's stand (Codex L2a-2 r3 P2-3); both wheels give _SPEED_BITS
+    bits = FaultFlag.ENCODER_GAP
+    for w in wheels:
+        bits |= _WHEEL_SPEED_BITS[w]
     span = 0.0
     for a, b in zip(reversed(samples[:-1]), reversed(samples[1:])):
         sa, sb = a.state, b.state
-        if sa.boot_id != last.boot_id or (sa.fault_flags | sb.fault_flags) & _SPEED_BITS:
+        if sa.boot_id != last.boot_id or (sa.fault_flags | sb.fault_flags) & bits:
             return False
         dt = (sb.mcu_time_us - sa.mcu_time_us) / 1e6
         if not 0.0 < dt <= p.dt_max_s:
@@ -2013,10 +2020,13 @@ class TeleopBridge:
         zero = self.lift_jog.wheels_zero_s(st)
         if zero is None or zero < LIFT_AFTER_WHEELS_S:
             return "wheels_settling"
-        if self._speed_valid and self.mt.measured() and not self.arbiter.stop_confirmed:
-            return "stand_unconfirmed"  # the jog's measured stop too: a truck rolling at duty 0 (Codex L2a-2 r1 P1-1)
         ok = [w for w in (0, 1) if self.mt.status(w).state == OK]
-        if not self.mt.measured() and ok and not counts_still(self.samples, self.params, wheels=ok):
+        if self.mt.measured():
+            # both MTs read: the measured stop, from a valid speed -- a STATE gap that voids the speed is no stand
+            # (Codex L2a-2 r1 P1-1, r3 P1-1)
+            if not (self._speed_valid and self.arbiter.stop_confirmed):
+                return "stand_unconfirmed"
+        elif ok and not counts_still(self.samples, self.params, wheels=ok):
             return "stand_unconfirmed"  # one MT off or lost: the other still has to stand (Codex L2a-2 r2 P1-1)
         if self._lower_need_release:
             return "release_first"
@@ -2070,9 +2080,9 @@ class TeleopBridge:
             self._lower_need_release = False  # the jog's rule (teleop_lift._after_need)
         lower_why = self._lower_blocker(out, active, held, pressing=True)
         self._lower_why = self._lower_blocker(out, active, held, pressing=False)
-        if lift_dir < 0 and lower_why is not None:
-            # L1 held while lowering may not run (lift off, a jog, settling, ...): it lowers only after a release
-            # (Codex L2a-2 r2 P1-2)
+        if lower_why is not None and (lift_dir < 0 or released is False):
+            # L1 held while lowering may not run (lift off, a jog, settling, ...), or a lift button held without a
+            # release (L1 with R1 sends 0, not released): it lowers only after a release (Codex L2a-2 r2 P1-2, r3 P1-2)
             self._lower_need_release = True
             self._lower_need_msg = msg
         if lift_dir < 0 and lower_why is None and not step.jog:
