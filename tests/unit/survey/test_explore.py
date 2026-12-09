@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from room_sim import FOOTPRINT, Room, coverage, run  # noqa: E402
 
-from forklift_core.planning.hybrid_astar import PlannerConfig  # noqa: E402
+from forklift_core.planning.hybrid_astar import PlannerConfig, PlanResult  # noqa: E402
 from forklift_core.survey.explore import (  # noqa: E402
     FREE,
     OCCUPIED,
@@ -21,6 +21,9 @@ from forklift_core.survey.explore import (  # noqa: E402
     ExploreConfig,
     ExploreMap,
     Explorer,
+    from_site,
+    frontier_clusters,
+    to_site,
 )
 
 PLANNER = PlannerConfig(curvature_limit_inv_m=0.36, clearance_m=0.10, max_expansions=20000, primitive_length_m=0.3,
@@ -65,7 +68,7 @@ def test_real_zone_handover_at_m3_returns_to_start_t(mast_deg):
     room = Room(-1.0, 7.0, -2.5, 2.5, boxes=[(5.0, 5.4, 1.5, 2.5), (1.5, 2.5, -2.5, -1.7)])
     home = (0.0, 0.0, 0.0)
     ex, path, legs = run(room, (-1.0, 7.0, -2.5, 2.5), (4.0, 0.0, 0.0), factory(), home=home, mast_deg=mast_deg)
-    assert ex.end in ("complete", "partial"), ex.events[-5:]
+    assert ex.end == "complete", ex.events[-5:]
     assert legs >= 2  # at least one exploring leg besides the return
     assert not room.overlaps(path)
     x, y, yaw = path[-1]
@@ -75,8 +78,11 @@ def test_real_zone_handover_at_m3_returns_to_start_t(mast_deg):
 
 def test_heading_bias_keeps_clear_of_walls():
     room, start = ROOMS["pillars"]
+    # plan 6.6: the run goes to its end (a failed return is handed to the operator, plan 6.3) and never touches a
+    # truth wall; the odometry drift makes the map inconsistent, so the return may fail
     ex, path, legs = run(room, zone_of(room), start, factory(), heading_bias_per_m=math.radians(0.5))
     assert ex.end in ("complete", "partial", "return_failed")
+    assert legs >= 2
     assert not room.overlaps(path)
 
 
@@ -91,9 +97,11 @@ def test_unreachable_frontier_parks_and_ends_partial():
 
 def test_budget_ends_partial_and_returns():
     room, start = ROOMS["dead_end"]
-    ex, path, legs = run(room, zone_of(room), start, factory(ExploreConfig(path_budget_m=1.0)))
+    ex, path, legs = run(room, zone_of(room), start, factory(ExploreConfig(path_budget_m=6.0)))
     assert ex.end == "partial"
     assert any(e["event"] == "budget" for e in ex.events)
+    gotos = [e for e in ex.events if e["event"] == "goto"]
+    assert all(e["length_m"] <= e["budget_left_m"] for e in gotos)  # no leg leaves past the budget
 
 
 def test_map_ignores_invalid_beams_and_own_body():
@@ -126,3 +134,59 @@ def test_one_scan_never_decides():
     assert ex.decide(start, 0.0, 0.0).kind == "wait"
     ex.observe(lidar, r, a0, da, start)
     assert ex.decide(start, 0.0, 0.0).kind != "wait" or ex.map.scans >= 2
+
+
+def _fake_plan(length):
+    poses = np.array([[0.0, 0.0, 0.0]]) if length == 0 else np.array([[0.0, 0.0, 0.0], [length, 0.0, 0.0]])
+    return PlanResult(True, "success", poses, np.ones(len(poses), np.int8), np.zeros(len(poses)), float(length), 1)
+
+
+def _looked(room, start, config=None):
+    ex = factory(config)(zone_of(room), start)
+    for _ in range(3):
+        lidar, r, a0, da = room.scan(start)
+        ex.observe(lidar, r, a0, da, start)
+    return ex
+
+
+def test_zero_length_plan_is_no_leg(monkeypatch):
+    room, start = ROOMS["l_shape"]
+    ex = _looked(room, start)
+    answers = iter([_fake_plan(0), _fake_plan(2.0)])
+    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid: next(answers))
+    d = ex.decide(start, 0.0, 0.0)
+    assert d.kind == "goto" and d.plan.length_m == 2.0
+
+
+def test_scans_without_usable_beams_do_not_count():
+    room, start = ROOMS["rectangle"]
+    ex = factory()(zone_of(room), start)
+    lidar, r, a0, da = room.scan(start)
+    for _ in range(3):
+        ex.observe(lidar, np.full_like(r, np.nan), a0, da, start)
+    assert ex.decide(start, 0.0, 0.0).kind == "wait"
+    assert ex.decide(start, 1e4, 0.0).end == "aborted"  # no evidence by the time budget is no 'complete'
+
+
+def test_cluster_left_untried_by_the_cap_is_not_failed(monkeypatch):
+    room = Room(-1.0, 9.0, -3.0, 6.0, boxes=[(2.0, 2.6, -3.0, 0.8), (2.0, 2.6, 1.6, 6.0)])  # a wall with one door
+    start = (0.3, 1.2, 0.0)
+    ex = _looked(room, start, ExploreConfig(max_plans=1, max_plans_per_cluster=1))
+    states = ex.map.states()
+    clusters = [m for m in frontier_clusters(states, ex.map.in_zone, 6)
+                if ex._behind(states, m) >= ex.cfg.min_gain_cells]
+    fail = PlanResult(False, "no_path", np.zeros((0, 3)), np.zeros(0, np.int8), np.zeros(0), 0.0, 0)
+    monkeypatch.setattr(ex, "_plan", lambda rear, goal, grid: fail)
+    ex.decide(start, 0.0, 0.0)
+    planned = [e for e in ex.events if e.get("why") == "plan_failed"]
+    assert len(planned) == 1  # only the one cluster the cap let plan counts a failure
+    if len(clusters) >= 2:
+        assert len(ex.failures) < len(clusters) or any(e.get("why") == "no_candidate" for e in ex.events)
+
+
+def test_site_frame_round_trip_with_a_rotated_start():
+    start_t = (3.0, -1.0, 0.7)
+    pose = (4.2, 0.5, 1.9)
+    back = from_site(to_site(pose, start_t), start_t)
+    assert np.allclose(back[:2], pose[:2]) and abs(math.remainder(back[2] - pose[2], 2 * math.pi)) < 1e-12
+    assert np.allclose(to_site(start_t, start_t), (0.0, 0.0, 0.0))

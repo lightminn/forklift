@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from forklift_core.planning.geometry import Footprint
+from forklift_core.planning.geometry import Bounds, Footprint
+from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
 
 FOOTPRINT = Footprint(1.29, 0.17, 0.36)  # pallet_mission's unloaded footprint (forks included)
 LIDAR_X_M = 0.22  # the scan origin ahead of the rear axle (config/real/lidar.yaml mount, provisional)
@@ -51,16 +52,27 @@ class Room:
         r[::nan_every] = np.nan
         return (lx, ly, yaw), r, -math.pi, 2 * math.pi / beams
 
-    def overlaps(self, poses, fp=FOOTPRINT):
-        """Whether any sampled footprint along the poses touches a truth wall."""
-        lx = np.linspace(-fp.rear_m, fp.front_m, 15)
-        ly = np.linspace(-fp.half_width_m, fp.half_width_m, 7)
-        gx, gy = np.meshgrid(lx, ly)
-        for x, y, yaw in poses:
-            c, s = math.cos(yaw), math.sin(yaw)
-            if self.blocked(x + c * gx - s * gy, y + s * gx + c * gy).any():
-                return True
-        return False
+    def checker(self, fp=FOOTPRINT):
+        """The planner's exact rectangle-against-cells test on the truth cells (no sampling gaps)."""
+        if getattr(self, "_checker", None) is None:
+            nx, ny = self.occ.shape
+            bounds = Bounds(self.x0 - 5.0, self.x0 + nx * self.res + 5.0, self.y0 - 5.0, self.y0 + ny * self.res + 5.0)
+            self._checker = make_checker((), fp, bounds, OccupancyGrid(self.x0, self.y0, self.res, self.occ))
+        return self._checker
+
+    def overlaps(self, poses, step_m=0.02):
+        """Whether the footprint touches a truth wall anywhere along the poses (densified between samples)."""
+        ck = self.checker()
+        poses = np.asarray(poses, float)
+        for p0, p1 in zip(poses[:-1], poses[1:], strict=True):
+            n = max(1, int(math.ceil(math.hypot(*(p1[:2] - p0[:2])) / step_m)),
+                    int(math.ceil(abs(math.remainder(p1[2] - p0[2], 2 * math.pi)) / 0.01)))
+            dyaw = math.remainder(p1[2] - p0[2], 2 * math.pi)
+            for k in range(n + 1):
+                f = k / n
+                if not ck.free((p0[0] + f * (p1[0] - p0[0]), p0[1] + f * (p1[1] - p0[1]), p0[2] + f * dyaw), 0.0):
+                    return True
+        return len(poses) == 1 and not ck.free(tuple(poses[0]), 0.0)
 
 
 def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bias_per_m=0.0, mast_deg=0.0):
@@ -87,42 +99,65 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
             look()
             continue
         poses = np.asarray(d.plan.poses)
-        seg = np.hypot(np.diff(poses[:, 0]), np.diff(poses[:, 1])).sum()
-        # the truck drives the plan in its believed frame; a heading bias turns the true path by bias x length
-        bias = heading_bias_per_m * seg
-        if bias:
-            ox, oy = believed[0], believed[1]
-            c, s = math.cos(bias), math.sin(bias)
-            rel = poses[:, :2] - [ox, oy]
-            tp = np.column_stack([true[0] + c * rel[:, 0] - s * rel[:, 1], true[1] + s * rel[:, 0] + c * rel[:, 1],
-                                  poses[:, 2] + (true[2] - believed[2]) + bias])
-        else:
-            tp = poses + (np.asarray(true) - np.asarray(believed))
-        path.extend(map(tuple, tp))
-        driven += float(seg)
+        # the truck drives the plan's increments in its own body frame; a heading bias adds bias x |ds| to the true
+        # heading at every increment, so the error accumulates over legs (the believed pose follows the plan)
+        tp = [true]
+        for q0, q1 in zip(poses[:-1], poses[1:], strict=True):
+            c0, s0 = math.cos(q0[2]), math.sin(q0[2])
+            bx = c0 * (q1[0] - q0[0]) + s0 * (q1[1] - q0[1])
+            by = -s0 * (q1[0] - q0[0]) + c0 * (q1[1] - q0[1])
+            dyaw = math.remainder(q1[2] - q0[2], 2 * math.pi)
+            x, y, yaw = tp[-1]
+            c, s_ = math.cos(yaw), math.sin(yaw)
+            ds = math.hypot(bx, by)
+            tp.append((x + c * bx - s_ * by, y + s_ * bx + c * by, yaw + dyaw + heading_bias_per_m * ds))
+        seg = float(np.hypot(np.diff(poses[:, 0]), np.diff(poses[:, 1])).sum())
+        path.extend(tp[1:])
+        driven += seg
         believed = tuple(poses[-1])
-        true = tuple(tp[-1])
+        true = tp[-1]
         look()
-        legs += 1
+        legs += 1 if seg > 0 else 0
         ex.report("arrived")
     return ex, path, legs
 
 
-def coverage(room, ex, wall_gap_m=0.15):
-    """Known-free share of the truth-free zone cells connected to the start (the reachable denominator, 6.6)."""
-    m = ex.map
-    free_truth = ~room.blocked(m.cx, m.cy)
-    for dx in (-wall_gap_m, 0.0, wall_gap_m):
-        for dy in (-wall_gap_m, 0.0, wall_gap_m):
-            free_truth &= ~room.blocked(m.cx + dx, m.cy + dy)
-    free_truth &= m.in_zone
-    si, sj = (int(v) for v in m.cell(ex.start[0], ex.start[1]))
-    reach = np.zeros_like(free_truth)
+def coverage(room, ex, view_m=6.0, sample_m=0.5, headings=8):
+    """Known-free share of the cells a reachable sensor pose sees (plan 6.6's denominator, computed from truth).
+
+    Reachable: rear-axle positions on a ``sample_m`` lattice inside the planner's bounds where the footprint fits the
+    truth at one of ``headings`` headings (planner clearance), 8-connected to the start. Seen: truth-free in-zone
+    explorer cells a ray cast from such a pose's LiDAR reaches within ``view_m`` before a truth wall."""
+    ck = room.checker()
+    clr = ex.planner.clearance_m
+    b = ex.bounds
+    xs = np.arange(b.x_min_m, b.x_max_m + 1e-9, sample_m)
+    ys = np.arange(b.y_min_m, b.y_max_m + 1e-9, sample_m)
+    fits = np.zeros((xs.size, ys.size), bool)
+    for i, x in enumerate(xs):
+        for j, y in enumerate(ys):
+            fits[i, j] = any(ck.free((x, y, 2 * math.pi * k / headings), clr) for k in range(headings))
+    si = int(np.argmin(np.abs(xs - ex.start[0])))
+    sj = int(np.argmin(np.abs(ys - ex.start[1])))
+    reach = np.zeros_like(fits)
     stack = [(si, sj)]
     while stack:
         i, j = stack.pop()
-        if 0 <= i < reach.shape[0] and 0 <= j < reach.shape[1] and free_truth[i, j] and not reach[i, j]:
+        if 0 <= i < xs.size and 0 <= j < ys.size and fits[i, j] and not reach[i, j]:
             reach[i, j] = True
-            stack += [(i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)]
+            stack += [(i + di, j + dj) for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj]
+    m = ex.map
+    seen = np.zeros((m.nx, m.ny), bool)
+    t = np.arange(1, int(view_m / 0.02)) * 0.02
+    a = np.linspace(-math.pi, math.pi, 360, endpoint=False)
+    for i, j in zip(*np.nonzero(reach), strict=True):
+        px = xs[i] + np.cos(a)[:, None] * t[None, :]
+        py = ys[j] + np.sin(a)[:, None] * t[None, :]
+        clear = np.cumsum(room.blocked(px, py), axis=1) == 0
+        ix, iy = m.cell(px[clear], py[clear])
+        ok = (ix >= 0) & (ix < m.nx) & (iy >= 0) & (iy < m.ny)
+        seen[ix[ok], iy[ok]] = True
+    truth_free = ~room.blocked(m.cx, m.cy)
+    denom = seen & truth_free & m.in_zone
     known = ex.map.states() == 1
-    return float((known & reach).sum() / max(1, reach.sum()))
+    return float((known & denom).sum() / max(1, denom.sum()))
