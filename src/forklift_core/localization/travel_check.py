@@ -143,68 +143,105 @@ def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05
 
 
 class SpinGuard:
-    """The prior for each scan sent to SLAM; inactive (prior = raw) until ``ready``."""
+    """The prior for each scan sent to SLAM (``prior``: raw + the offset; raw until ``ready``) and the checks on the
+    scans that reached the bridge (``sent``). The reference is the last scan a check ran to (or the first after
+    ``ready``, or the first going back after a reversal); a check runs when the raw travel since it reaches
+    ``ref_travel_m`` (or the turn ``ref_turn_rad``), inline or on ``executor`` (off the tick: the offset moves when
+    the check lands, one check at a time). The raw odometry is never changed (plan 3b, Codex review 4)."""
 
-    def __init__(self, *, mount, ref_travel_m: float = 0.3, ref_turn_rad: float = 0.5, **check_kw) -> None:
+    def __init__(self, *, mount, ref_travel_m: float = 0.3, ref_turn_rad: float = 0.5, executor=None,
+                 reverse_m: float = 0.01, **check_kw) -> None:
+        import threading
+
         self.mount = tuple(float(v) for v in mount)
-        self.ref_travel_m, self.ref_turn_rad = float(ref_travel_m), float(ref_turn_rad)
+        self.ref_travel_m, self.ref_turn_rad, self.reverse_m = float(ref_travel_m), float(ref_turn_rad), float(reverse_m)
+        self.executor = executor
         self.check_kw = check_kw
+        self._lock = threading.Lock()
         self._active = False
-        self._ref = None
+        self._epoch = 0
+        self._ref = None  # (scan_id, points, raw)
         self._offset = (0.0, 0.0)
-        self._pending: dict = {}
+        self._running = False
+        self._last = None  # (raw, stamp_s) of the last sent scan
+        self._path: list = []  # raw poses sent since the reference
         self.events: list = []
 
     def ready(self) -> None:
-        """The SLAM instance is ready (after its start scans, which go raw): offset 0, a fresh reference."""
-        self._active = True
-        self._ref = None
-        self._offset = (0.0, 0.0)
-        self._pending = {}
+        """The SLAM instance is ready (its start scans went raw): offset 0, no reference; a check still running from
+        before is dropped when it lands."""
+        with self._lock:
+            self._active = True
+            self._epoch += 1
+            self._ref, self._offset, self._running, self._last, self._path = None, (0.0, 0.0), False, None, []
 
-    def _with(self, raw, offset):
-        return (float(raw[0]) + offset[0], float(raw[1]) + offset[1], float(raw[2]))
+    def prior(self, raw_pose) -> tuple:
+        """The pose to publish as slam_toolbox's odometry TF for a scan with this raw odometry."""
+        with self._lock:
+            off = self._offset if self._active else (0.0, 0.0)
+        return (float(raw_pose[0]) + off[0], float(raw_pose[1]) + off[1], float(raw_pose[2]))
 
-    def prior(self, scan_id, points, raw_pose, *, mixed: bool = False, turn_rate: float = 0.0) -> tuple:
-        """The pose to publish as slam_toolbox's odometry TF for this scan; a candidate kept until ``commit``.
-        ``mixed``: the odometry reversed direction since the reference (this scan is then the new reference)."""
+    def sent(self, scan_id, points, raw_pose, stamp_s: float) -> None:
+        """A scan reached the bridge: maybe the reference, maybe checked against it."""
         raw = tuple(float(v) for v in raw_pose)
-        if not self._active:
-            return raw
-        if self._ref is None or mixed:
-            # no reference yet, or the direction reversed since it: this scan becomes the reference, so the next pair is
-            # one direction (b117all3: the spins came as the truck began to reverse; a held pair threw them away)
-            self._pending[scan_id] = ("ref", points, raw, self._offset, None)
-            return self._with(raw, self._offset)
-        step = relative(self._ref[1], raw)
-        if math.hypot(step[0], step[1]) < self.ref_travel_m and abs(step[2]) < self.ref_turn_rad:
-            self._pending[scan_id] = ("none", None, raw, self._offset, None)
-            return self._with(raw, self._offset)
-        v = check_travel(self._ref[0], points, step, mount=self.mount, mixed=mixed, turn_rate=turn_rate,
-                         **self.check_kw)
-        offset = self._offset
-        if v.verdict == "over":
-            yaw = self._ref[1][2]
-            ux, uy = step[0] / v.odom_m, step[1] / v.odom_m
-            wx, wy = math.cos(yaw) * ux - math.sin(yaw) * uy, math.sin(yaw) * ux + math.cos(yaw) * uy
-            offset = (offset[0] - v.over_m * wx, offset[1] - v.over_m * wy)
-        self._pending[scan_id] = ("check", points, raw, offset, v)
-        return self._with(raw, offset)
+        with self._lock:
+            if not self._active:
+                return
+            turn_rate = 0.0
+            if self._last is not None and stamp_s > self._last[1]:
+                turn_rate = abs(math.remainder(raw[2] - self._last[0][2], math.tau)) / (stamp_s - self._last[1])
+            self._last = (raw, float(stamp_s))
+            if self._ref is None:
+                self._set_ref(scan_id, points, raw)
+                return
+            step = relative(self._ref[2], raw)
+            if self._reversed(raw):
+                self._set_ref(scan_id, points, raw)
+                return
+            self._path.append(raw)
+            if self._running or (math.hypot(step[0], step[1]) < self.ref_travel_m and abs(step[2]) < self.ref_turn_rad):
+                return
+            self._running = True
+            job = (self._epoch, self._ref, scan_id, points, raw, step, turn_rate)
+        if self.executor is None:
+            self._check(*job)
+        else:
+            self.executor.submit(self._check, *job)
 
-    def commit(self, scan_id) -> None:
-        """The scan was written to the bridge: its candidate counts; every other waiting one is dropped."""
-        entry = self._pending.pop(scan_id, None)
-        self._pending = {}
-        if entry is None:
-            return
-        kind, points, raw, offset, v = entry
-        ref_id = self._ref[2] if self._ref is not None else None
-        if kind in ("ref", "check"):
-            self._ref = (points, raw, scan_id)
-        self._offset = offset
-        if v is not None:
-            self.events.append({"scan_id": scan_id, "ref_id": ref_id, "verdict": v.verdict, "reason": v.reason, "odom_m": v.odom_m,
-                                "matched_m": v.matched_m, "over_m": v.over_m, "offset_m": offset})
+    def _set_ref(self, scan_id, points, raw) -> None:
+        self._ref, self._path = (scan_id, points, raw), [raw]
+
+    def _reversed(self, raw) -> bool:
+        """The odometry went back against the reference's direction of travel (by more than ``reverse_m``)."""
+        ref = self._ref[2]
+        pts = self._path + [raw]
+        end = relative(ref, pts[-2]) if len(pts) >= 2 else (0.0, 0.0, 0.0)
+        if math.hypot(end[0], end[1]) < self.reverse_m:
+            return False
+        u = (end[0] / math.hypot(end[0], end[1]), end[1] / math.hypot(end[0], end[1]))
+        along = [relative(ref, q)[0] * u[0] + relative(ref, q)[1] * u[1] for q in pts]
+        return along[-1] < max(along) - self.reverse_m
+
+    def _check(self, epoch, ref, scan_id, points, raw, step, turn_rate) -> None:
+        try:
+            v = check_travel(ref[1], points, step, mount=self.mount, turn_rate=turn_rate, **self.check_kw)
+        except Exception as exc:  # noqa: BLE001 -- a failed check is a warning, never a stop
+            v = TravelVerdict("unmeasured", f"error: {exc}", math.hypot(step[0], step[1]), None, 0.0, None)
+        with self._lock:
+            self._running = False
+            if epoch != self._epoch:
+                return
+            offset = self._offset
+            if v.verdict == "over":
+                yaw = ref[2][2]
+                ux, uy = step[0] / v.odom_m, step[1] / v.odom_m
+                wx, wy = math.cos(yaw) * ux - math.sin(yaw) * uy, math.sin(yaw) * ux + math.cos(yaw) * uy
+                offset = (offset[0] - v.over_m * wx, offset[1] - v.over_m * wy)
+                self._offset = offset
+            self._set_ref(scan_id, points, raw)
+            self.events.append({"scan_id": scan_id, "ref_id": ref[0], "verdict": v.verdict, "reason": v.reason,
+                                "odom_m": v.odom_m, "matched_m": v.matched_m, "over_m": v.over_m, "offset_m": offset})
 
     def record(self) -> dict:
-        return {"offset_m": self._offset, "events": list(self.events), "active": self._active}
+        with self._lock:
+            return {"offset_m": self._offset, "events": list(self.events), "active": self._active}

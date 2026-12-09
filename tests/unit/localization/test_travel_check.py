@@ -89,43 +89,70 @@ def test_one_structure_alone_on_the_travel_axis_is_not_enough():
     assert v.matched_m == pytest.approx(0.22, abs=0.01)  # the match itself was fooled
 
 
-def test_the_guard_moves_only_the_prior_and_commits_at_the_send():
-    """The reference is held until 0.3 m of raw travel; a candidate counts only once its scan is sent; the raw pose is
-    never changed; after a flag every later prior carries the offset."""
+def test_the_guard_moves_only_the_prior_and_acts_on_scans_that_reached_the_bridge():
+    """The reference is held until 0.3 m of raw travel; only a scan that reached the bridge (``sent``) is checked or
+    becomes the reference; the raw pose is never changed; after a flag every later prior carries the offset."""
     g = SpinGuard(mount=MOUNT)
     g.ready()
-    assert g.prior(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)
-    g.commit(1)
-    p2 = g.prior(2, scan(ROOM, (0.01, 0, 0)), (0.20, 0.0, 0.0))  # under 0.3 m of raw travel: no check yet
-    assert p2 == (0.20, 0.0, 0.0)
-    g.commit(2)
-    p3 = g.prior(3, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0))
-    assert p3[0] == pytest.approx(0.03, abs=0.01)  # the prior for this scan already carries the shortfall
-    g.prior(4, scan(ROOM, (0.04, 0, 0)), (0.47, 0.0, 0.0))  # 3 not sent: replaced in the waiting slot
-    p5 = g.prior(5, scan(ROOM, (0.04, 0, 0)), (0.47, 0.0, 0.0))
-    assert p5[0] == pytest.approx(0.04, abs=0.01)  # its own candidate
-    assert g.record()["offset_m"] == (0.0, 0.0)  # nothing committed: neither 3 nor 4 was sent
-    g.commit(5)
+    assert g.prior((0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)
+    g.sent(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
+    g.sent(2, scan(ROOM, (0.01, 0, 0)), (0.20, 0.0, 0.0), 0.5)  # under 0.3 m of raw travel: no check
+    assert g.record()["events"] == [] and g.prior((0.20, 0.0, 0.0)) == (0.20, 0.0, 0.0)
+    g.prior((0.46, 0.0, 0.0))  # a prior for a scan that never reached the bridge changes nothing
+    assert g.record()["offset_m"] == (0.0, 0.0)
+    g.sent(3, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0)
+    ev = g.record()["events"][-1]
+    assert ev["verdict"] == "over" and ev["ref_id"] == 1
     assert g.record()["offset_m"][0] == pytest.approx(-0.43, abs=0.01)
-    assert g.record()["events"] and g.record()["events"][-1]["verdict"] == "over"
-    p6 = g.prior(6, scan(ROOM, (0.10, 0, 0)), (0.53, 0.0, 0.0))
-    assert p6[0] == pytest.approx(0.10, abs=0.015)  # the offset is carried, flag or not
+    assert g.prior((0.53, 0.0, 0.0))[0] == pytest.approx(0.10, abs=0.015)  # carried, flag or not
+    g.sent(4, scan(ROOM, (0.10, 0, 0)), (0.53, 0.0, 0.0), 1.5)  # the flagged scan is the new reference
+    assert len(g.record()["events"]) == 1
     g.ready()  # a new instance: start again from the raw pose
-    assert g.prior(7, scan(ROOM, (0.10, 0, 0)), (0.53, 0.0, 0.0)) == (0.53, 0.0, 0.0)
+    assert g.prior((0.53, 0.0, 0.0)) == (0.53, 0.0, 0.0)
+
+
+def test_before_ready_the_prior_is_the_raw_pose_and_nothing_is_checked():
+    g = SpinGuard(mount=MOUNT)
+    g.sent(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
+    g.sent(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0)
+    assert g.prior((0.46, 0.0, 0.0)) == (0.46, 0.0, 0.0) and g.record()["events"] == []
 
 
 def test_a_reversal_moves_the_reference_so_the_spin_after_it_is_caught():
     """Learner run b117all3 at the real cadence: the spins came as the truck began to reverse; holding the pair that
-    straddled the reversal threw them away. The reversal scan becomes the reference instead."""
+    straddled the reversal threw them away. The first scan going back becomes the reference instead."""
     g = SpinGuard(mount=MOUNT)
     g.ready()
-    g.prior(1, scan(ROOM, (0.0, 0, 0)), (0.0, 0.0, 0.0))
-    g.commit(1)
-    g.prior(2, scan(ROOM, (0.25, 0, 0)), (0.25, 0.0, 0.0))
-    g.commit(2)
-    g.prior(3, scan(ROOM, (0.24, 0, 0)), (0.24, 0.0, 0.0), mixed=True)  # the first scan going back
-    g.commit(3)
-    p4 = g.prior(4, scan(ROOM, (0.21, 0, 0)), (-0.22, 0.0, 0.0))  # 0.46 counted backwards, 0.03 driven
-    g.commit(4)
-    assert g.record()["events"][-1]["verdict"] == "over"
-    assert p4[0] == pytest.approx(0.21, abs=0.01)
+    g.sent(1, scan(ROOM, (0.0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
+    g.sent(2, scan(ROOM, (0.25, 0, 0)), (0.25, 0.0, 0.0), 1.0)
+    g.sent(3, scan(ROOM, (0.23, 0, 0)), (0.23, 0.0, 0.0), 1.2)  # the first scan going back (2 cm)
+    g.sent(4, scan(ROOM, (0.20, 0, 0)), (-0.23, 0.0, 0.0), 2.0)  # 0.46 counted backwards, 0.03 driven
+    assert g.record()["events"][-1]["verdict"] == "over" and g.record()["events"][-1]["ref_id"] == 3
+    assert g.prior((-0.23, 0.0, 0.0))[0] == pytest.approx(0.20, abs=0.01)
+
+
+def test_a_fast_turn_during_the_check_holds_it():
+    g = SpinGuard(mount=MOUNT)
+    g.ready()
+    g.sent(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
+    g.sent(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.06), 0.1)  # 0.6 rad/s since the last scan
+    assert g.record()["events"][-1]["verdict"] == "held" and g.record()["offset_m"] == (0.0, 0.0)
+
+
+def test_a_check_run_by_an_executor_moves_the_offset_when_it_lands():
+    """Off the tick: the check runs on the executor; until it lands the prior keeps the old offset."""
+    jobs = []
+
+    class Later:
+        def submit(self, fn, *a, **k):
+            jobs.append((fn, a, k))
+
+    g = SpinGuard(mount=MOUNT, executor=Later())
+    g.ready()
+    g.sent(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
+    g.sent(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0)
+    g.sent(3, scan(ROOM, (0.04, 0, 0)), (0.47, 0.0, 0.0), 1.1)  # a check is running: no second one
+    assert len(jobs) == 1 and g.prior((0.47, 0.0, 0.0)) == (0.47, 0.0, 0.0)
+    fn, a, k = jobs.pop()
+    fn(*a, **k)
+    assert g.prior((0.47, 0.0, 0.0))[0] == pytest.approx(0.04, abs=0.01)
