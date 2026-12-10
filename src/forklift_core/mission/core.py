@@ -550,6 +550,9 @@ class MissionCore:
             # Lift height plan 2.3: a re-observation after the stand-and-lift would first lower to 0 standing; stage 1
             # has no path there (near tracking and the second near capture are refused before Isaac), so it ends
             self._raised_fail(t, f"reobserve_from_{ms.phase}", float(hooks.lift_position()))
+        if (next_phase == "insert" and ms.phase != "insert"
+                and getattr(self.options, "insert_depth_check", "off") != "off"):
+            self._insert_depth_p0(t)  # stage B2a: the scan before the insert's first forward command
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
@@ -768,6 +771,8 @@ class MissionCore:
             )
             if slam is not None:
                 state["slam_error_insert_end"] = hooks.slam_error()
+            if getattr(self.options, "insert_depth_check", "off") != "off":
+                self._insert_depth_end(t)  # stage B2a: observe only -- recorded and warned, the lift as today
             transition("lift", t)
         elif ms.phase == "extract":
             transition("transport", t)
@@ -793,6 +798,62 @@ class MissionCore:
         elif ms.phase == "return_home":
             transition("home_settle", t)
         return SimpleNamespace(stop=False, rear=rear)
+
+    def _insert_depth_scan(self, t: float):
+        """Stage B2a: the runner's last scan if it was acquired within one scan period at or before ``t``, else None;
+        and the hook's snapshot (odometry now, the laser mount, the period)."""
+        snap = self.hooks.insert_depth_last_scan()
+        scan = snap.get("scan")
+        if scan is None or not (0.0 <= float(t) - float(scan["stamp_s"]) <= float(snap["period_s"]) + 1e-6):
+            return None, snap
+        return scan, snap
+
+    def _insert_depth_p0(self, t: float) -> None:
+        """Stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): at the transition into the insert, ``P0`` --
+        the last scan within one scan period -- and the rear axle at its acquisition in the map (the control rear now
+        less the odometry's motion since that scan)."""
+        scan, snap = self._insert_depth_scan(t)
+        if scan is None:
+            self._insert_depth = {"p0": None, "reason": "no_p0"}
+            return
+        from forklift_core.localization.insert_depth import _compose, _inverse
+
+        rear_now = tuple(float(v) for v in self.hooks.rear())
+        back = _compose(_inverse(tuple(snap["odom_now"])), tuple(scan["odom_rear"]))
+        self._insert_depth = {"p0": scan, "p0_map_rear": _compose(rear_now, back), "mount": tuple(snap["mount"]),
+                              "transition_s": float(t)}
+
+    def _insert_depth_end(self, t: float) -> None:
+        """Stage B2a: at the insert arrival, the end scan (the last within one scan period, before the lift's ramp),
+        the observe-only verdict, its record and warning. Nothing else changes."""
+        from forklift_core.localization.insert_depth import is_candidate, observe_insertion
+
+        held, self._insert_depth = getattr(self, "_insert_depth", None) or {"p0": None, "reason": "no_p0"}, None
+        near_arrival = (self.near.get("arrival") or {}) if self.near is not None else {}
+        reason = str(near_arrival.get("reason", "path"))
+        row = {"time_s": float(t), "arrival_reason": reason,
+               "insertion_measured": self.state.get("insertion_measured")}
+        scan, snap = self._insert_depth_scan(t)
+        if held["p0"] is None or scan is None:
+            row.update(verdict="unmeasured", reason=held.get("reason") if held["p0"] is None else "no_end_scan")
+        else:
+            p0 = held["p0"]
+            goal = tuple(float(v) for v in self.paths["insert"].poses[-1])
+            row.update(observe_insertion(
+                p0["points"], scan["points"], p0_odom=tuple(p0["odom_rear"]), end_odom=tuple(scan["odom_rear"]),
+                arrival_odom=tuple(snap["odom_now"]), p0_map_rear=held["p0_map_rear"], goal=goal,
+                mount=held["mount"], p0_tilt=tuple(p0["tilt"]), end_tilt=tuple(scan["tilt"]),
+                candidate=is_candidate("path_end" if reason == "path" else reason),
+                truth={"p0_rear": p0.get("truth_rear"), "end_rear": scan.get("truth_rear")}))
+            row.update(p0_stamp_s=float(p0["stamp_s"]), end_stamp_s=float(scan["stamp_s"]),
+                       p0_scan_id=p0.get("scan_id"), end_scan_id=scan.get("scan_id"),
+                       p0_map_rear=list(held["p0_map_rear"]), goal=list(goal))
+        self.state.setdefault("insert_depth", []).append(row)
+        self.hooks.echo("INSERT_DEPTH " + self.hooks.record_json(row))
+        warn_ = getattr(self.hooks, "warn", None)
+        if warn_ is not None and row["verdict"] in ("would_redrive", "unmeasured"):
+            warn_(t, f"insert_depth_{row['verdict']}", {k: row.get(k) for k in (
+                "reason", "remaining_m", "remaining_least_m", "segment_m", "arrival_reason")}, key="insert_depth")
 
     def _withdraw_ask(self, t: float, rear, stage: str, newer_than=None) -> None:
         """Transport plan PR-b 1: the withdraw straight from where the truck stands -- back along its own heading, the

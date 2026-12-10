@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import math
 import time
 
 import numpy as np
@@ -61,6 +62,7 @@ class InsertMeasure:
     axis_information: float
     pose: tuple | None  # the end scan in P0's laser frame
     highest_m: float | None = None  # the highest of the same matches (``decide`` judges both ends)
+    trial_poses: tuple = ()  # every match's pose, the full one first (stage B2a: each turned into rear-axle travel)
 
 
 def _solve(p0, end, guess, axis, inlier_m, axis_min):
@@ -172,6 +174,7 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     owner = _nearest(p0, transform_points(end, m.pose))[0]
     trials = [(p0, end[~out]) for out in end_faces] + [(p0[~out], end[~out[owner]]) for out in p0_faces]
     lowest = highest = m.matched_m
+    poses = [tuple(m.pose)]
     for ref, live in trials:
         if time.monotonic() - start >= time_limit_s:
             return late
@@ -183,10 +186,11 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
         if pose is None or abs(_along(pose, u) - m.matched_m) > agree_m:
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
         lowest, highest = min(lowest, _along(pose, u)), max(highest, _along(pose, u))
+        poses.append(tuple(pose))
     # the depth reached is the lowest of the matches (Codex B1 review 2 P2: a moved face left out read 9 mm less,
     # inside the agreement bound, and the full match's value turned a 22 mm shortfall into ok); at worst a re-drive of
     # up to ``agree_m`` more, under the same caps
-    return InsertMeasure("measured", "ok", lowest, m.axis_information, m.pose, highest)
+    return InsertMeasure("measured", "ok", lowest, m.axis_information, m.pose, highest, tuple(poses))
 
 
 def remaining_depth(target_m: float, depth_at_p0_m: float, matched_m: float) -> float:
@@ -240,3 +244,64 @@ def decide(remaining_m: float | None, *, redrives: int, drivable_m: float, trigg
     if segment <= 0.0:
         return Decision("done", "short", 0.0)
     return Decision("redrive", None, float(segment))
+
+
+TILT_MAX_RAD = math.radians(0.15)  # stage B2a: 0.15 deg at the 1.05 m sensor moves its origin 2.7 mm
+
+
+def _compose(a, b):
+    c, s_ = math.cos(a[2]), math.sin(a[2])
+    return (a[0] + c * b[0] - s_ * b[1], a[1] + s_ * b[0] + c * b[1], a[2] + b[2])
+
+
+def _inverse(a):
+    c, s_ = math.cos(a[2]), math.sin(a[2])
+    return (-c * a[0] - s_ * a[1], s_ * a[0] - c * a[1], -a[2])
+
+
+def _axial(a, b, heading):
+    """The signed distance from ``a`` to ``b`` along ``heading``."""
+    return (b[0] - a[0]) * math.cos(heading) + (b[1] - a[1]) * math.sin(heading)
+
+
+def observe_insertion(p0_points, end_points, *, p0_odom, end_odom, arrival_odom, p0_map_rear, goal, mount,
+                      p0_tilt, end_tilt, candidate: bool, truth=None, tilt_max_rad: float = TILT_MAX_RAD) -> dict:
+    """Stage B2a's observe-only verdict for one insertion. ``p0_odom`` / ``end_odom``: the odometry rear axle at each
+    scan's acquisition, ``arrival_odom`` at the arrival tick (the end scan is the last one at or before it);
+    ``p0_map_rear``: the rear axle at ``P0`` in the map; ``goal``: the planned insert goal (map); ``mount``: the laser
+    in the rear axle's frame; tilts (roll, pitch). The remaining depth is the signed distance along the goal heading
+    from ``P0`` to the goal less the matched rear-axle travel and the odometry's motion after the end scan (Codex B2
+    design review P1-1). ``truth`` (simulation): the truth rear axle at both scans, recorded only."""
+    out = {"candidate": bool(candidate)}
+    if truth is not None and truth.get("p0_rear") is not None and truth.get("end_rear") is not None:
+        out["truth_travel_m"] = _axial(truth["p0_rear"], truth["end_rear"], goal[2])
+    tilt = max(abs(float(end_tilt[0]) - float(p0_tilt[0])), abs(float(end_tilt[1]) - float(p0_tilt[1])))
+    out["tilt_change_rad"] = tilt
+    if tilt > tilt_max_rad:
+        return {**out, "verdict": "unmeasured", "reason": "tilt"}
+    laser_p0 = _compose(p0_odom, mount)
+    rel = _compose(_inverse(laser_p0), _compose(end_odom, mount))  # the odometry's laser motion in P0's laser frame
+    yaw_l = float(p0_map_rear[2]) + float(mount[2])
+    axis = (math.cos(goal[2] - yaw_l), math.sin(goal[2] - yaw_l))
+    out["odom_travel_m"] = rel[0] * axis[0] + rel[1] * axis[1]
+    started = time.process_time()
+    m = measure_insertion(p0_points, end_points, out["odom_travel_m"], axis=axis)
+    out.update(cpu_s=time.process_time() - started, axis_information=m.axis_information, reason=m.reason)
+    if m.verdict != "measured":
+        return {**out, "verdict": "unmeasured"}
+    rear_in_laser = _inverse(mount)
+    travels = []
+    for pose in m.trial_poses:  # each match turned into the rear axle's motion along the axis (Codex B2a review P2-3)
+        moved = _compose(pose, rear_in_laser)
+        travels.append((moved[0] - rear_in_laser[0]) * axis[0] + (moved[1] - rear_in_laser[1]) * axis[1])
+    odom_heading = float(goal[2]) - (float(p0_map_rear[2]) - float(p0_odom[2]))  # the goal heading in odometry
+    after = _axial(end_odom, arrival_odom, odom_heading)
+    to_goal = _axial(p0_map_rear, goal, goal[2])
+    remaining, least = to_goal - (min(travels) + after), to_goal - (max(travels) + after)
+    out.update(rear_travel_m=travels[0], rear_travel_lowest_m=min(travels), rear_travel_highest_m=max(travels),
+               after_end_scan_m=after, to_goal_m=to_goal, remaining_m=remaining, remaining_least_m=least)
+    if not candidate:
+        return {**out, "verdict": "not_candidate"}
+    d = decide(remaining, remaining_least_m=least, redrives=0, drivable_m=math.inf)
+    verdict = "would_redrive" if d.action == "redrive" else d.verdict
+    return {**out, "verdict": verdict, "segment_m": d.segment_m}

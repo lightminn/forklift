@@ -496,6 +496,14 @@ def arguments() -> argparse.Namespace:
         "without it the mission runs on with S4a-2's protection.",
     )
     parser.add_argument(
+        "--insert-depth-check",
+        choices=("off", "observe"),
+        default="off",
+        help="Stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): at each insertion's end, measure the "
+        "depth reached from two LiDAR scans and record / warn the verdict; the motion is unchanged. Needs "
+        "--slam-feedback; batch runs only.",
+    )
+    parser.add_argument(
         "--near-inject",
         choices=("correction", "mismatch"),
         default=None,
@@ -1924,6 +1932,9 @@ def arguments() -> argparse.Namespace:
             parser.error("--slam-feedback forbids --planning-target oracle_nominal")
     if args.slam_noise_seed is not None and args.slam_feedback is None:
         parser.error("--slam-noise-seed requires --slam-feedback")
+    if getattr(args, "insert_depth_check", "off") != "off" and (args.slam_feedback is None or args.live):
+        # stage B2a: the noisy scans the SLAM link is sent; the match runs at the arrival tick, so not in a live loop
+        parser.error("--insert-depth-check observe needs --slam-feedback and a batch run (not --live)")
     if args.slam_map_bundle is not None and (args.slam_feedback is None or not args.expected_map_id):
         parser.error("--slam-map-bundle requires --slam-feedback and --expected-map-id")
     if args.expected_map_id is not None and args.slam_map_bundle is None:
@@ -7065,6 +7076,8 @@ def drive(S, isaac) -> None:
     # the odometry rear axle at the last scan's acquisition (plan 2026-10-27 A-v6 PR-2a: the live scan media's
     # odom_pose; read by the live display path only, never saved)
     scan_odom_at = [None]
+    # stage B2a: the last scan sent to the SLAM link with its odometry, truth pose and tilt (None: the check is off)
+    insert_depth_box = {"scan": None} if getattr(args, "insert_depth_check", "off") != "off" else None
     slam = None
     shared_scan = False  # plan v10: set with --record-slam when the layer shares the SLAM LiDAR
     # step_world replaces this before the main loop; captures call through it.
@@ -8071,8 +8084,16 @@ def drive(S, isaac) -> None:
                                 depth_quantize_mm=args.depth_quantize_mm, drive_geometry=drive_geometry,
                                 command_accel_mps2=COMMAND_ACCEL_MPS2, dt=dt, pickup_zone=pickup_zone,
                                 tracker_profile=args.tracker_profile, DOCKING_RETRY=DOCKING_RETRY,
-                                ROUND2_KEEP_M=ROUND2_KEEP_M, **bottom_deck_options()),
+                                ROUND2_KEEP_M=ROUND2_KEEP_M, **bottom_deck_options(),
+                                **({} if insert_depth_box is None else {"insert_depth_check": args.insert_depth_check})),
     )
+    if insert_depth_box is not None:
+        # stage B2a: the core's view of the last scan (read at the insert's start and end only)
+        core.hooks.insert_depth_last_scan = lambda: {
+            "scan": insert_depth_box["scan"], "odom_now": tuple(float(v) for v in slam["odom_rear"]),
+            "period_s": 1.0 / int(lidar_config["rate_hz"]),
+            "mount": (abs(args.rear_axle_offset_m) + float(laser_mount.xyz_m[0]), float(laser_mount.xyz_m[1]),
+                      float(laser_mount.yaw_rad))}
     # M-a3 (docs/plans/2026-10-16-m-a3-mission-commands.md E1): the batch run submits its scenario's mission itself,
     # outside the loop -- the default path is a run with this one submit and no command in any tick.
     # The schedule of a --mission-commands run (plan E2); None without one, and then nothing below applies a command.
@@ -9032,6 +9053,20 @@ def drive(S, isaac) -> None:
                     range_max_m=scan_pattern.range_max_m,
                 )
             slam["last_sent_ranges"] = sent  # the noisy scan, as docking sees it
+            if insert_depth_box is not None:
+                from scan_capture import yaw_roll_pitch
+
+                yaw_t_, roll_t_, pitch_t_ = yaw_roll_pitch(now_q)
+                off_t_ = abs(args.rear_axle_offset_m)
+                sent_ = np.asarray(sent, dtype=float)
+                angles_ = scan_pattern.angle_min_rad + scan_pattern.angle_increment_rad * np.arange(len(sent_))
+                keep_ = np.isfinite(sent_) & (sent_ >= scan_pattern.range_min_m) & (sent_ < scan_pattern.range_max_m - 1e-6)
+                insert_depth_box["scan"] = {
+                    "stamp_s": float(stamp_now), "scan_id": int(slam["scan_id"]),
+                    "points": np.column_stack((sent_[keep_] * np.cos(angles_[keep_]), sent_[keep_] * np.sin(angles_[keep_]))),
+                    "odom_rear": tuple(float(v) for v in slam["odom_rear"]), "tilt": (float(roll_t_), float(pitch_t_)),
+                    "truth_rear": (float(now_base[0]) - off_t_ * math.cos(yaw_t_),
+                                   float(now_base[1]) - off_t_ * math.sin(yaw_t_), float(yaw_t_))}
             if pose_box["rt"] is not None:  # plan 3.3: the scans the SLAM link was sent, for the check's scan sets
                 pose_box["rt"].on_scan(float(stamp_now), sent, slam_odom_base(), bool(slam.get("stop_now")))
             if slam["tracker"].applied is not None:

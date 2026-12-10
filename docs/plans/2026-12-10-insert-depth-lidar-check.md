@@ -233,6 +233,58 @@ first, with B3.
 frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects
 the truck's travel since the capture, not the capture.
 
+### Stage B2a -- observe only in Isaac (lead 2026-12-10, after Codex B2 design review 1)
+
+The first B2 design (re-drive in Isaac at once) drew two P1 and five P2 from Codex: the remaining depth measured from
+the insert path's length reads a normal insertion short when the approach stopped up to 30 mm past its goal, and the
+re-drive then passes the 346 mm carriage limit; a re-drive installed mid-phase has no obstacle limit during the
+insert (D5 only) nor the raised 3D sweep; `P0` could follow the first forward command; laser motion is not rear-axle
+motion (mount yaw, a 1 deg pitch moves a 1.05 m sensor ~18 mm); the hold meets the phase timeout and the near hold;
+the near-field contract refuses a non-default value and S4 refuses a changed path revision; `slam_log` holds the
+ranges before noise. Lead decision: observe first, few runs, then B2b (the re-drive) straight after on what they show.
+
+- **Option.** `--insert-depth-check off|observe` (default `off`), core `options.insert_depth_check`. `observe` does not
+  change the motion, the path, the timers or the verdicts: instrumentation, so `RUN_SPECIFIC_ARGUMENTS` in the
+  near-field contract. Every new call is behind `getattr(args, "insert_depth_check", "off") != "off"` (replay gate).
+  Needs the SLAM feedback (`--slam-feedback`, the noisy scan): refused at start without it, and refused in a live
+  session (the match runs synchronously at the arrival tick, 0.5-2.9 s on ws1; a live loop must not stop serving STOP
+  and SLAM replies for that -- Codex B2a review P2-5; batch only, the real loop's B3 runs it off the control tick).
+- **Scans.** The runner hands the core each scan the SLAM link is sent (`sent`, the noisy ranges, as docking and the
+  stage A records used), at that point in the scan capture, with its stamp, the odometry rear at its acquisition and
+  the truth pose and pitch (Isaac's simulated IMU; recorded, and the real truck's gyro pitch is B3's).
+- **P0.** At the transition into `insert`: the last scan acquired at or before that tick, if within one scan period
+  (the configured scan rate's) of it, else `unmeasured` (`no_p0`). Its own odometry rear is `rear_P0` in odometry; in the map frame the
+  control rear at the transition less the odometry's motion from the scan to the transition.
+- **End scan (Codex B2a review P2-1).** The last scan acquired at or before the insert arrival tick, within one scan
+  period -- before the lift's ramp starts on that tick (a later standing scan already sees forks and pallet move). An
+  Isaac scan is cast at one pose, so the truck need not stand: the odometry's motion from the end scan to the arrival
+  tick is added to the matched travel (one scan period of odometry). The forks' measured depth
+  (`state["insertion_measured"]`) is taken at the same tick. Nothing waits.
+- **Axis and motion.** The entry axis is the planned insert goal's heading, expressed in `P0`'s laser frame (the
+  rear's yaw at `P0` plus the mount yaw). The matched laser travel is turned into rear-axle travel with the matched
+  yaw (the laser sits ahead of the rear axle) -- for every match, not only the full one: B1's `InsertMeasure` gains
+  the poses of the full match and of each leave-out (`trial_poses`), each turned into rear travel along the axis, and
+  their lowest and highest are the two ends `decide` judges (Codex B2a review P2-3). The truth's rear travel is
+  projected on the same axis. A pitch or roll change between the two scans over 0.15 deg: `unmeasured`
+  (`tilt`) -- at 1.05 m, 0.15 deg moves the laser origin 2.7 mm, inside the 5 mm match uncertainty; 0.5 deg (9 mm)
+  could turn a 20 mm shortfall into `ok` (Codex B2a review P2-2). The rate of such refusals is a result of the runs.
+- **Remaining depth (Codex P1-1).** `remaining = signed distance along the goal heading from rear_P0 to the planned
+  insert goal - matched rear travel` -- not the path length; an approach that stopped past its goal starts nearer.
+  The plan's earlier `L` form is withdrawn.
+- **Verdict (observe).** `decide(remaining, remaining_least, redrives=0, drivable_m=inf)`: `ok`, `would_redrive`
+  (with the segment it would drive), `unmeasured`. The arrival's reason is recorded and `is_candidate` decides: a
+  protection's stop (near carriage-edge clearance `insert_end`, any pocket or obstacle stop) records its depth with
+  `not_candidate`, never `would_redrive` (Codex B2a review P2-4). A warning for `would_redrive` and `unmeasured`
+  (`insert_depth_would_redrive` / `insert_depth_unmeasured`). Nothing else changes.
+- **Record.** `state["insert_depth"]` per insertion: both scans' stamps, numbers, odometry, truth poses and pitch,
+  `rear_P0` in the map, the goal, `matched_m`, `highest_m`, axis information, reason, CPU time, remaining depth and
+  least remaining, the verdict -- and the truth: the truth rear travel P0 -> end and the forks' measured depth
+  (`state["insertion_measured"]`), so each run gives the measurement error and the true shortfall.
+- **Runs (few).** Without defects: three Riibotics scenes (false alarms); with the spin on: the S3 setting, one or two
+  seeds (does it see the real shortfall). Then B2b: the trigger and the goal-distance rule set from them; the
+  re-drive kept inside the planned insert segment (never past its goal, lateral offset within the insert tolerance)
+  so the first insert's checks cover it -- re-reviewed by Codex then. B3 (real loop) also starts with observe.
+
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
 **Why.** Learner run b117all3 (ws1 26806): a start spin counted 0.46 m on the encoders while the truck moved 0.03 m
