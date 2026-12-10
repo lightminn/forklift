@@ -305,6 +305,14 @@ ranges before noise. Lead decision: observe first, few runs, then B2b (the re-dr
   (remaining about 25 mm: `would_redrive` at the 20 mm trigger); before the fix 2 of 6. CPU 8-10 s a check on the laptop
   (45-47 leave-outs under noise) -- within the 15 s limit here, over it on a Jetson 3-4x slower: B3's concern, timed
   on the hardware day.
+- **Reruns with the settled rule (snapshot 2d94e8c6c, ws1 27168-27170, the S3 setting).** Seed 42: the encoders
+  counted 0.410 m, the truck drove 0.324 m, the forks went 136 mm in and the pallet slipped at the lift; the check read
+  `would_redrive`, 91 mm remaining, rear travel within 2.3 mm of the truth -- the shortfall B is for, now seen. Seed
+  40: `ok` at 13 mm to the planned goal, yet the forks stopped 0.39 m before the pallet face: at P0 the SLAM estimate
+  was 0.6 m ahead of the truth along the approach (rear axle x 0.11 m estimated, -0.50 m true; seed 42's agree), the
+  start spin's over-count the online slam_toolbox did not take back (its +-0.25 m search window: the SLAM window plan's
+  PR-2). A wrong goal in the world is outside this check, which measures the travel to the planned goal. Seed 41:
+  tracking failed in observe, before any insertion (as seed 39). CPU 7.6-8.2 s a check on ws1.
 - **For B2b.** The clean runs stop 7-11 mm before the planned goal (least 5-8 mm); the real shortfall leaves about 25
   mm. The trigger stays as it is: `decide` takes `ok` when the remaining depth plus the 5 mm match uncertainty is
   within `TRIGGER_M` 20 mm, i.e. a raw remaining depth of 15 mm (Codex B2a impl review P3: an earlier draft here lowered
