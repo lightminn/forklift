@@ -61,7 +61,7 @@ done
 NAME=slam_cost_${JOB}
 trap 'docker rm -f "$NAME" >/dev/null 2>&1' EXIT
 {
-  echo "job=$JOB run=$RUN sets=[$SETS] args=[$*] cpus=$CPUS slam_cpu=$CPU0 driver_cpu=$DRV_CPU"
+  echo "job=$JOB run=$RUN sets=[$SETS] sparse_min_returns=${SPARSE_MIN_RETURNS:-} args=[$*] cpus=$CPUS slam_cpu=$CPU0 driver_cpu=$DRV_CPU"
   echo "slam_cpu_siblings=$(cat /sys/devices/system/cpu/cpu$CPU0/topology/thread_siblings_list 2>/dev/null)"
   echo "load_start=$(cut -d' ' -f1-3 /proc/loadavg) start=$(date -Is)"
 } > "$OUT/env.txt"
@@ -76,6 +76,8 @@ fi
 PATCH_DOCKER=()
 [ -n "${SLAM_IMAGE_KIND:-}" ] && PATCH_DOCKER+=(-e SLAM_IMAGE_KIND="$SLAM_IMAGE_KIND")
 for kv in ${SLAM_PATCH_ENV:-}; do PATCH_DOCKER+=(-e "$kv"); done
+# SPARSE_MIN_RETURNS (environment): the bridge's sparse-scan gate (unset: its default; jetson-compute-cost plan 2)
+[ -n "${SPARSE_MIN_RETURNS:-}" ] && PATCH_DOCKER+=(-e SLAM_SPARSE_MIN_RETURNS="$SPARSE_MIN_RETURNS")
 docker run -d --name "$NAME" --network none --cpuset-cpus "$CPU0" --memory 4g --group-add 2000 "${LOC_DOCKER[@]}" \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:/workspace:ro" -v "$YAML:/params.yaml:ro" -v "$OUT/bridge:/out" \
   -v "$OUT/sock:/run/slam" "${PATCH_DOCKER[@]}" "${SLAM_IMAGE:-forklift/ros2-dev:jazzy}" bash /workspace/tools/slam_cost_container.sh /run/slam/slam.sock /out /params.yaml \

@@ -1,0 +1,80 @@
+{
+ "replays": [
+  {
+   "dir": "r1_w0.5",
+   "window": "0.5",
+   "yaml_window": "0.5",
+   "settings_ok": true,
+   "sparse_min_returns": "150",
+   "keyframes": 148,
+   "mean_s": 0.034062403556261514,
+   "max_s": 0.0842246301472187,
+   "tail_mean_s": 0.039252087606915405,
+   "processed_sha256": "a678f804b260b24dde82e537d10fe866be529de1cf0603e1f788637c90ec1558"
+  },
+  {
+   "dir": "r2_w0.8",
+   "window": "0.8",
+   "yaml_window": "0.8",
+   "settings_ok": true,
+   "sparse_min_returns": "150",
+   "keyframes": 148,
+   "mean_s": 0.06648092845618422,
+   "max_s": 0.1535262200050056,
+   "tail_mean_s": 0.07286988468175488,
+   "processed_sha256": "a678f804b260b24dde82e537d10fe866be529de1cf0603e1f788637c90ec1558"
+  },
+  {
+   "dir": "r3_w0.8",
+   "window": "0.8",
+   "yaml_window": "0.8",
+   "settings_ok": true,
+   "sparse_min_returns": "150",
+   "keyframes": 148,
+   "mean_s": 0.06601287198970346,
+   "max_s": 0.15217952942475677,
+   "tail_mean_s": 0.0725474617710071,
+   "processed_sha256": "a678f804b260b24dde82e537d10fe866be529de1cf0603e1f788637c90ec1558"
+  },
+  {
+   "dir": "r4_w0.5",
+   "window": "0.5",
+   "yaml_window": "0.5",
+   "settings_ok": true,
+   "sparse_min_returns": "150",
+   "keyframes": 148,
+   "mean_s": 0.03480964154634323,
+   "max_s": 0.09610253991559148,
+   "tail_mean_s": 0.040480258741549084,
+   "processed_sha256": "a678f804b260b24dde82e537d10fe866be529de1cf0603e1f788637c90ec1558"
+  }
+ ],
+ "by_window": {
+  "0.5": {
+   "mean_s": 0.034436022551302375,
+   "max_s": 0.09016358503140509,
+   "tail_mean_s": 0.039866173174232244,
+   "replays": 2
+  },
+  "0.8": {
+   "mean_s": 0.06624690022294384,
+   "max_s": 0.15285287471488118,
+   "tail_mean_s": 0.072708673226381,
+   "replays": 2
+  }
+ },
+ "same_scans": true,
+ "processed_sha256": "a678f804b260b24dde82e537d10fe866be529de1cf0603e1f788637c90ec1558",
+ "settings_ok": true,
+ "sparse_min_returns": "150",
+ "ratio_08_over_05": {
+  "mean": 1.9237674770438427,
+  "max": 1.6952839071521018
+ },
+ "inputs_sha256": {
+  "slam_records.json": "efd841ea40bb3aef307428705cefa21c58bfcae644737a8a1e093d1328e84b1c",
+  "slam_log.npz": "883a5edf3aaaa5f470adfb1cb7584da2dbccda2a56a79a5ffb3ce3ea31ab96d6"
+ },
+ "machine": "ws1 AMD Ryzen 9 7900X",
+ "base_yaml_sha256": "701566e91be4ddbe919d62365c870cccc72bb43dd5a7d7dded25a0d2e6386bd6"
+}

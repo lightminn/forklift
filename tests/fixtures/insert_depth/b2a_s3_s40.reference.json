@@ -1,0 +1,44 @@
+{
+ "made_on": {
+  "machine": "x86_64",
+  "python": "3.11.7",
+  "numpy": "2.4.6",
+  "scipy": {
+   "version": "1.17.1",
+   "error": null
+  },
+  "search": "tree"
+ },
+ "draws": [
+  {
+   "seed": 0,
+   "verdict": "measured",
+   "reason": "ok",
+   "matched_m": 0.39187486123736404
+  },
+  {
+   "seed": 1,
+   "verdict": "measured",
+   "reason": "ok",
+   "matched_m": 0.3921748039478645
+  },
+  {
+   "seed": 2,
+   "verdict": "measured",
+   "reason": "ok",
+   "matched_m": 0.3923342685525381
+  },
+  {
+   "seed": 3,
+   "verdict": "measured",
+   "reason": "ok",
+   "matched_m": 0.3930621385982197
+  },
+  {
+   "seed": 4,
+   "verdict": "measured",
+   "reason": "ok",
+   "matched_m": 0.39168862166882706
+  }
+ ]
+}
