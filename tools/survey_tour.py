@@ -218,7 +218,25 @@ def permit_pickup_zone(result: dict) -> Rectangle:
                      zone.x_max_m - zone.x_min_m + 2 * grow, zone.y_max_m - zone.y_min_m + 2 * grow, 0.0)
 
 
-PLAN_KEYS = ("scenario", "geometry", "travel_planner_config")  # what a replan needs of the result, kept in the tour file
+PLAN_KEYS = ("scenario", "geometry", "travel_planner_config")
+
+
+def with_half_play(result: dict, half_play_rad: float):
+    """``result`` with its travel planner's curvature limit scaled for the truck's known half steering play (sim real
+    defects plan 3.4: the share of the limit's curvature the wheels reach short of it, from the result's own chassis
+    geometry), and the record; ``result`` itself and None at 0. A result whose run already scaled it is refused."""
+    if not half_play_rad:
+        return result, None
+    if result.get("curvature_play"):
+        raise ValueError("the result's run already scaled its curvature for a half play")
+    from forklift_core.control.steering_play import play_curvature_scale
+
+    g = result["chassis_model"]["drive_geometry"]
+    scale = play_curvature_scale(g["wheelbase_m"], g["track_m"], g["max_steering_rad"], half_play_rad)
+    config = {**result["travel_planner_config"]}
+    config["curvature_limit_inv_m"] = config["curvature_limit_inv_m"] * scale
+    record = {"half_play_rad": float(half_play_rad), "scale": scale, "planner_inv_m": config["curvature_limit_inv_m"]}
+    return {**result, "travel_planner_config": config}, record  # what a replan needs of the result, kept in the tour file
 
 
 SURVEY_CLEARANCE_M = 0.30  # the tour's driving clearance, initial plan and every replan (plan L2 v2.5, r6 below)
@@ -851,9 +869,13 @@ def main(argv=None) -> int:
                    help="plan the coverage this much inside the cell radius (gyro plan 4.5 F2): refine aims at it, the "
                    "report adds judged_margin, the tour file carries the judged cells and this radius for the probe's "
                    "coverage-keeping replans (F3), and a tour that misses it exits 1")
+    p.add_argument("--steer-half-play-rad", type=float, default=0.0,
+                   help="plan for a truck with this known half steering play (sim real defects plan 3.4): the curvature "
+                   "limit keeps its share of the wheels' reach short of it; the tour file's plan input carries it, so "
+                   "the probe's replans do too. Drive the tour with the runner's same --steer-half-play-rad")
     args = ap.parse_args(argv)
     radius = CELL_RADIUS_M - args.margin_m
-    result = json.loads(args.result.read_text())
+    result, curvature_play = with_half_play(json.loads(args.result.read_text()), args.steer_half_play_rad)
     config = yaml.safe_load(args.tour.read_text())
     tour = [list(map(float, p)) for p in config["tour"]]
     aisles = [tuple(map(tuple, a)) for a in config["aisles"]]
@@ -876,7 +898,7 @@ def main(argv=None) -> int:
         plan = plan_tour(result, tour)
     report = {"status": plan.status, "length_m": float(plan.length_m) if plan.success else None,
               "waypoints": len(tour), "samples": int(len(plan.poses)), "scenario_sha256": scenario_sha256(result),
-              "result": str(args.result)}
+              "result": str(args.result), **({"curvature_play": curvature_play} if curvature_play else {})}
     if plan.success:
         directions = np.asarray(plan.directions)
         report["cusps"] = int((np.diff(directions) != 0).sum())

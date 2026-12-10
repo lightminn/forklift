@@ -208,6 +208,57 @@ only, with the same exclusions.
 Out of scope, recorded: a play of 0.15 rad fails even with the inverse -- its worst-side reach (0.29 1/m) is under
 the planner's 0.36 limit; the planner's curvature limit would have to come down (lead 2026-12-10: record only).
 
+### 3.4 The curvature limit leaves the steering play's reach (lead 2026-12-10)
+
+What 26811 showed (learner on, B 0.117 with slip and radius, 38.1 m): SLAM stayed within 5 cm of the truth, yet the
+truck left the tour by 1.5-2.5 m at three cross-track failures -- the steering was saturated. Windows with the
+command on its limit (0.262 rad) for 0.5 s or more at over 0.15 m/s, the curvature the truck actually drove
+(dyaw / ds) against the tracker's 0.36:
+
+| Run | Moving time on the limit | Driven curvature p10 / p50 / p90 |
+|---|---|---|
+| clean4 (no defects) | 17 % | 0.309 / 0.321 / 0.343 |
+| s2 (slip, radius) | 40 % | 0.283 / 0.316 / 0.371 |
+| s1 (play only, no learner) | 83 % | 0.207 / 0.243 / 0.324 |
+| 1210a (play, slip, radius, no learner) | 75 % | 0.204 / 0.239 / 0.311 |
+| 26811 (the same, learner on) | 54 % | 0.236 / 0.268 / 0.333 |
+
+A play-free truck drives 0.32 at the limit, over the planner's 0.29; with the play it drives 0.24-0.27, under it, so
+every tour curve is on the limit with nothing left to correct. The inverse works only inside the limit; it moved the
+median from 0.243 to 0.268. The reach agrees with the limit minus half the play: kappa(0.262 - 0.0585) = 0.2885 on the
+model, times the play-free truck's 0.321 / 0.3665 = 0.876 gives 0.253 (s1: 0.243).
+
+Rule: the planner's and tracker's curvature are scaled by `s = kappa(delta_max - h) / kappa(delta_max)`, with
+`kappa(d) = tan d / (L + tan d * T / 2)` (`chassis_contract.kinematic_curvature_limit_inv_m`'s form), `delta_max`, `L`,
+`T` the chassis model's drive geometry (not a constant), and `h` the vehicle's known half play. The planner keeps its
+79 % and the tracker its 98 % of what the wheels reach. `h = 0` leaves both untouched (no scaling at all). For the
+measured chassis, h 0.0585 gives s 0.787: planner 0.228, tracker 0.283.
+
+- Core: `forklift_core.control.steering_play.play_curvature_scale(wheelbase_m, track_m, max_steering_rad,
+  half_play_rad) -> float` (1.0 at h 0; refuses h < 0 or h >= delta_max).
+- Runner: `--steer-half-play-rad` (default 0, the planner's assumed half play -- a vehicle setting, apart from the
+  injected `--steer-backlash-rad`, so it can be set wrong on purpose). Applied where the settings are read, before
+  any planner config is made; `result["curvature_play"] = {half_play_rad, scale, planner_inv_m, tracker_inv_m}`.
+  The travel planner config in the result follows, so a tour planned from that result follows too. Registered in
+  the near-field contract's run-specific arguments.
+- `tools/survey_tour.py --steer-half-play-rad` scales the result's `travel_planner_config.curvature_limit_inv_m` with
+  the result's `chassis_model.drive_geometry` (for a tour from a run made without the argument; a result already
+  scaled is refused, never scaled twice); the tour report records it and the tour file's plan input carries the
+  scaled limit, so the probe's replans keep it. A tour made with h is driven with the same h (`EXTRA_ARGS`).
+- The real truck is unchanged here. Its numbers (config/real/vehicle.yaml, 2026-12-08): steering map +-45 deg (an
+  unmeasured ideal-bicycle table), mechanism ends measured +-30.32 deg (0.529 rad), AUTO capped at
+  `auto_curvature_inv_m` 0.3616 (q 0.234 rad), backlash `STEERING_BACKLASH_RAD` 0.117 (provisional, h 0.0585). The
+  binding limit there is the software AUTO cap, not the mechanism: q 0.234 + h 0.0585 = 0.293 is still well inside
+  0.529. So the real form is a separate decision with 3.1b (keep the cap and let the inverse command past it up to
+  the ends minus the margin, or cap at q minus h); when it changes the operating curvature it goes through the runs29
+  replay gate and HIL (lead condition 2). This PR's runner change is default off; the runs29 gate is run anyway.
+
+CPU first (planned paths only, at planner 0.228 against 0.29): `tools/chassis_ad_cases.py --kappa` (A-D),
+`tools/riibotics_scenario_paths.py` (aisle, trailer; a `--kappa` argument added), `tools/bay_planning_sweep.py
+--curvature` (factory, seeds 0-24), and the survey tour regenerated for the b117 scene. A case that plans at 0.29 and
+not at 0.228 is listed; the lead decides whether the rule goes on with it. Isaac: the b117nospin settings on the new
+tour with h 0.0585, learner off and on, once each (after the map session's PR-2b); the learner PR merges with this.
+
 ### 3.3 Traction loss on the plant side (`--wheel-spin-seed`, lead 2026-12-10)
 
 The slip of 1 only changes what the encoders count; the real truck can also spin its wheels without going. With a

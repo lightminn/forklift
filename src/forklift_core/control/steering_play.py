@@ -195,3 +195,21 @@ class SteeringPlayLearner:
 
 
 __all__ = ["SteeringPlayLearner"]
+
+
+def play_curvature_scale(wheelbase_m: float, track_m: float, max_steering_rad: float, half_play_rad: float) -> float:
+    """The share of the steering limit's curvature the wheels still reach when half the play is lost at the limit
+    (plan 2026-12-10-sim-real-defects 3.4): ``kappa(limit - h) / kappa(limit)`` with ``kappa(d) = tan d / (L + tan d *
+    T / 2)``, the inner wheel on the limit (``chassis_contract.kinematic_curvature_limit_inv_m``'s form). Exactly 1.0
+    at ``h`` 0; ``h`` must be in [0, limit)."""
+    h = float(half_play_rad)
+    if not (math.isfinite(h) and 0.0 <= h < float(max_steering_rad)):
+        raise ValueError(f"half play {half_play_rad} rad is outside [0, {max_steering_rad})")
+    if h == 0.0:
+        return 1.0
+
+    def kappa(d: float) -> float:
+        t = math.tan(d)
+        return t / (float(wheelbase_m) + t * float(track_m) / 2)
+
+    return kappa(float(max_steering_rad) - h) / kappa(float(max_steering_rad))

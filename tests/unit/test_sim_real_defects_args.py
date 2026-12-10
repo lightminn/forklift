@@ -91,3 +91,36 @@ def test_the_plant_defects_are_refused_with_a_boundary_record(extra, capsys):
     with pytest.raises(SystemExit):
         _args("--encoder-model", "team_spec_quantized", "--record-boundary", *extra)
     assert "not replayable with --record-boundary" in capsys.readouterr().err
+
+
+def test_the_curvature_limits_leave_the_known_half_play_out_of_the_steering_reach():
+    """Plan 3.4 (lead 2026-12-10): with the vehicle's known half play the planner and tracker keep their shares of the
+    curvature the wheels reach at the steering limit minus it; the limit and the geometry come from the chassis model,
+    and no half play leaves the settings exactly as they were."""
+    import run_transport
+
+    plain = run_transport.validate_before_isaac(_args())
+    assert (plain["planner_curvature_inv_m"], plain["tracker_curvature_inv_m"]) == (0.29, 0.36)
+    a = _args("--steer-half-play-rad", "0.0585")
+    s = run_transport.validate_before_isaac(a)
+    assert s["planner_curvature_inv_m"] == pytest.approx(0.29 * 0.7872, abs=5e-4)
+    assert s["tracker_curvature_inv_m"] == pytest.approx(0.36 * 0.7872, abs=5e-4)
+    assert a.curvature_play["half_play_rad"] == 0.0585 and a.curvature_play["scale"] == pytest.approx(0.7872, abs=5e-4)
+    assert _args().steer_half_play_rad == 0.0
+
+
+@pytest.mark.parametrize("value", ["-0.01", "nan", "0.3"])
+def test_a_half_play_outside_the_steering_range_is_refused(value):
+    import run_transport
+
+    with pytest.raises(RuntimeError, match="--steer-half-play-rad"):
+        run_transport.validate_before_isaac(_args("--steer-half-play-rad", value))
+
+
+def test_the_half_play_is_recorded_and_its_absence_reads_as_zero_in_older_runs():
+    import run_transport
+
+    source = Path(run_transport.__file__).read_text()
+    assert '**({"curvature_play": args.curvature_play} if getattr(args, "curvature_play", None) else {})' in source
+    near = (ROOT / "sim/isaac/near_tracking.py").read_text()
+    assert '"steer_half_play_rad": 0.0}' in near  # a measurement condition, compared, never run-specific

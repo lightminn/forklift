@@ -1511,6 +1511,14 @@ def arguments() -> argparse.Namespace:
         "go) and the encoders count the commanded rear rotation. Needs a team-spec --encoder-model.",
     )
     parser.add_argument(
+        "--steer-half-play-rad",
+        type=float,
+        default=0.0,
+        help="The vehicle's known half steering play (plan 2026-12-10-sim-real-defects 3.4; apart from the injected "
+        "--steer-backlash-rad): the planner's and tracker's curvature keep their shares of what the wheels reach at the "
+        "chassis model's steering limit minus it. 0 (default) leaves the settings as they are.",
+    )
+    parser.add_argument(
         "--steer-play-learn",
         choices=("off", "on"),
         default="off",
@@ -2952,6 +2960,7 @@ def write_slam_record(args, state, scenario, factory, log, lidar_config, spool: 
         "encoder_model": state.get("encoder_model") or {"name": "reported"},
         **({"plant_defects": state["plant_defects"]} if state.get("plant_defects") else {}),
         **({"steer_play": state["steer_play"]} if state.get("steer_play") else {}),
+        **({"curvature_play": args.curvature_play} if getattr(args, "curvature_play", None) else {}),  # plan 3.4
         # M-a0: a boundary-recorded run's slam log is never measurement evidence (P0a reads this file).
         "record_boundary": bool(args.record_boundary),
         "odometry_geometry": {
@@ -12751,6 +12760,23 @@ def validate_before_isaac(args: argparse.Namespace) -> dict:
     )
     args.carriage_limit_m = read_carriage_limit_m(args.forklift_urdf)
     require_curvature_within_model(settings, args.drive_geometry)
+    half_play_ = float(getattr(args, "steer_half_play_rad", 0.0) or 0.0)
+    args.curvature_play = None
+    if half_play_ != 0.0 or not math.isfinite(half_play_):
+        # plan 2026-12-10-sim-real-defects 3.4 (lead 2026-12-10): saturated, a played wheel drives the limit minus half
+        # the play (26811: 0.24-0.27 against the tracker's 0.36), so both curvatures keep their shares of that reach
+        from forklift_core.control.steering_play import play_curvature_scale
+
+        g_ = args.drive_geometry
+        try:
+            scale_ = play_curvature_scale(g_.wheelbase_m, g_.track_m, g_.max_steering_rad, half_play_)
+        except ValueError as exc:
+            require(False, f"--steer-half-play-rad: {exc}")
+        settings = {**settings, "planner_curvature_inv_m": settings["planner_curvature_inv_m"] * scale_,
+                    "tracker_curvature_inv_m": settings["tracker_curvature_inv_m"] * scale_}
+        args.curvature_play = {"half_play_rad": half_play_, "scale": scale_,
+                               "planner_inv_m": settings["planner_curvature_inv_m"],
+                               "tracker_inv_m": settings["tracker_curvature_inv_m"]}
     if getattr(args, "loaded_curvature_rule", None) is not None:
         # the loaded curvature rule: refused before Isaac when the tracker or the model cannot command it
         from chassis_contract import kinematic_curvature_limit_inv_m

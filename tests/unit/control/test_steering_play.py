@@ -290,3 +290,16 @@ def test_nothing_is_learned_past_the_warm_up_travel():
             truck.command(motor)
             p.observe(0.005, 0.0)
     assert (p.half_up, p.half_down) == before and p.record()["learn_travel_m"] == 6.0
+
+
+def test_the_curvature_scale_is_what_the_wheels_reach_short_of_the_half_play():
+    """Plan 3.4: kappa(d) = tan d / (L + tan d * T / 2); the scale kappa(limit - h) / kappa(limit), exactly 1 at h 0."""
+    from forklift_core.control.steering_play import play_curvature_scale
+
+    assert play_curvature_scale(0.66, 0.53, 0.2617993878, 0.0) == 1.0
+    k = lambda d: math.tan(d) / (0.66 + math.tan(d) * 0.53 / 2)  # noqa: E731
+    assert play_curvature_scale(0.66, 0.53, 0.2617993878, 0.0585) == pytest.approx(k(0.2617993878 - 0.0585) / k(0.2617993878))
+    assert play_curvature_scale(0.66, 0.53, 0.2617993878, 0.0585) == pytest.approx(0.7872, abs=5e-4)
+    for bad in (-0.01, 0.2617993878, 0.3, float("nan")):
+        with pytest.raises(ValueError):
+            play_curvature_scale(0.66, 0.53, 0.2617993878, bad)
