@@ -268,7 +268,7 @@ i=0
 while [ "$i" -lt "$WAIT_S" ]; do
   pid=$(systemctl --user show -p MainPID --value "$UNIT")
   # the backend port's listener is the hub's own child (its start script execs the console), not another process
-  cpid=$(ss -Hltnp "sport = :$CPORT" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+  cpid=$(ss -Hltnp "sport = :$CPORT" 2>/dev/null | awk '$4 ~ /^127\.0\.0\.1:/' | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
   if [ "${pid:-0}" != 0 ] && listener | grep -q "pid=$pid," && [ -n "$cpid" ] \
       && [ "$(ps -o ppid= -p "$cpid" | tr -d ' ')" = "$pid" ]; then
     echo "CONSOLE_UP port $PORT pid $pid, backend on $CPORT after ${i} s"; exit 0

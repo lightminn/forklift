@@ -308,3 +308,14 @@ The HIL through the hub (`tests/integration/test_console_hub_hil.py`): the real 
 - A page sends hello, takes the lease, enters TELEOP and arms, all through the proxy.
 - A switch is refused from another page, and from the holder's client id without its lease id.
 - The holder's switch stops the armed bridge with a confirmed verdict, and the record ends with its footer.
+
+**Codex PR-1b round 2** (no P1; all P2 taken):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A stop during the port wait, or during the boot switch (the signal only set an event), still started a child | The signal handler calls `request_close()` at once. The port wait is followed by the same closing check |
+| P2-2 | A manual switch could start a console while an exited child's group was still being ended | The self-exit handling runs under the switch lock. While the group ends, the status shows step `reaping`, a switch is `switching`, and `shutdown` waits |
+| P2-3 | The holder stayed cached after the last page left (the backend takes the lease back; the hub hears nothing more) | When the last control relay closes, the holder is cleared |
+| P2-4 | The holder and the lease id were updated apart (a window, and a late ack overwriting the holder's id) | Lease ids are kept per page, keyed by the client id of the hello on that relay. An ack makes its page the holder only while nobody holds the lease |
+| P2-5 | Morning row 7 read the first listener of any address. Another HTTP server on 8770 could pass the hub's start probe | Row 7 reads the 127.0.0.1 listener. The hub accepts a listener only when its socket belongs to the child's process group (`/proc/net/tcp` inodes against the group's fds) |
+| P2-6 | `close_code` / `close_reason` on the connection exist only from websockets 14.1 | The close code and reason are read from `up.protocol` |

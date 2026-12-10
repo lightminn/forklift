@@ -22,6 +22,7 @@ sys.path.insert(0, str(REPO / "tools"))
 import console_hub as ch  # noqa: E402
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_hub_child.py"))]
+HELLO_A = json.dumps({"t": "hello", "client_id": "tab-a"})
 
 
 def free_port() -> int:
@@ -195,6 +196,7 @@ def test_the_switch_rules_epoch_lease_and_unconfigured_mode(tmp_path):
             assert (await r.hub.switch("teleop"))[0]
             assert await r.hub.switch("operating") == (False, "mode_not_configured:operating")
             async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
+                await ws.send(HELLO_A)
                 await ws.recv()  # the lease the child tells every page
                 await ws.recv()  # and the ack with the lease id it gives the holder's connection
                 assert r.hub.lease_holder == "tab-a" and r.hub.lease_id == "L-tab-a"
@@ -218,12 +220,13 @@ def test_the_switch_rules_epoch_lease_and_unconfigured_mode(tmp_path):
             assert r.hub.mode == "bench"
             # with no child the lease is nobody's: a switch from any page goes (a stale holder would refuse every page
             # but the gone one)
-            r.hub.lease_holder, r.hub.lease_id = "tab-a", "L-tab-a"
+            r.hub.lease_holder, r.hub.lease_ids = "tab-a", {"tab-a": "L-tab-a"}
             assert (await r.hub.switch("off", client_id="tab-a", lease_id="L-tab-a"))[0]
             assert r.hub.lease_holder is None and r.hub.lease_id is None
             assert (await r.hub.switch("teleop", client_id="tab-b"))[0]
             # a lease given up (bench: lease null) is nobody's either (Codex r1 P2-5)
             async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
+                await ws.send(HELLO_A)
                 await ws.recv()
                 await ws.recv()
                 assert r.hub.lease_holder == "tab-a"
@@ -325,6 +328,7 @@ def test_a_child_that_ends_by_itself_leaves_no_lease_holder(tmp_path):
         async with Rig(tmp_path, modes=("operating",), env={"FAKE_CHILD": "lease=tab-a"}) as r:
             assert (await r.hub.switch("operating"))[0]
             async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
+                await ws.send(HELLO_A)
                 await ws.recv()
                 await ws.recv()
                 assert r.hub.lease_holder == "tab-a"
@@ -349,3 +353,87 @@ def test_the_hub_passes_its_gate_and_fd_arguments_to_the_child(tmp_path):
                 await asyncio.sleep(0.05)
             assert "'--handover-gate'" in line and "'--hub-fd'" in line
     run(go())
+
+
+def test_the_lease_ids_are_per_page_and_an_ack_counts_before_its_state():
+    """Codex PR-1b r2 P2-4: an ack (to the asking page only) makes that page the holder before the next state; an older
+    page's ack arriving late never takes the holder's lease id."""
+    hub = ch.Hub({}, device="/nonexistent", child_port=1, web_root=None, origins=frozenset())
+    ack = lambda lid: json.dumps({"t": "ack", "of": "lease_request", "request_id": "r", "lease_id": lid})  # noqa: E731
+    hub._snoop_lease(ack("L-a"), "tab-a")
+    assert hub.lease_holder == "tab-a" and hub.lease_id == "L-a"
+    hub._snoop_lease(json.dumps({"t": "state", "lease": {"holder": "tab-b"}}), None)
+    hub._snoop_lease(ack("L-b"), "tab-b")
+    hub._snoop_lease(ack("L-a2"), "tab-a")  # late, from the page that held it before
+    assert hub.lease_holder == "tab-b" and hub.lease_id == "L-b"
+    hub._snoop_lease(ack("L-x"), None)  # a connection whose hello was not seen names nobody
+    assert hub.lease_id == "L-b"
+
+
+def test_the_last_page_leaving_leaves_no_lease_holder(tmp_path):
+    """Codex PR-1b r2 P2-3: the backend takes the lease back when its last page goes; the hub hears nothing after."""
+    async def go():
+        async with Rig(tmp_path, env={"FAKE_CHILD": "lease=tab-a"}) as r:
+            assert (await r.hub.switch("teleop"))[0]
+            async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
+                await ws.send(HELLO_A)
+                await ws.recv()
+                await ws.recv()
+                assert r.hub.lease_holder == "tab-a"
+            for _ in range(40):
+                if r.hub.lease_holder is None:
+                    break
+                await asyncio.sleep(0.05)
+            assert r.hub.lease_holder is None and (await r.hub.switch("bench", client_id="tab-b"))[0]
+    run(go())
+
+
+def test_a_switch_waits_while_an_exited_childs_group_is_ended(tmp_path):
+    """Codex PR-1b r2 P2-2: no console starts beside what the exited child's group still holds."""
+    async def go():
+        async with Rig(tmp_path, modes=("operating", "teleop"), env={"FAKE_CHILD": "group_stays"},
+                       stop_limits={m: 3.0 for m in ch.MODES}) as r:
+            assert (await r.hub.switch("operating"))[0]
+            pgid = r.hub.child.pid
+            r.hub.child.proc.terminate()
+            for _ in range(100):
+                if (r.hub.switching or {}).get("step") == "reaping" or not ch.group_alive(pgid):
+                    break
+                await asyncio.sleep(0.02)
+            if ch.group_alive(pgid):
+                assert await r.hub.switch("teleop") == (False, "switching")
+            for _ in range(100):
+                if r.hub.switching is None and not ch.group_alive(pgid):
+                    break
+                await asyncio.sleep(0.05)
+            assert not ch.group_alive(pgid) and (await r.hub.switch("teleop"))[0]
+    run(go())
+
+
+def test_a_service_stop_asked_before_the_switch_starts_its_child_starts_nothing(tmp_path):
+    """Codex PR-1b r2 P2-1: the signal handler's request_close is seen by a switch waiting for the board or the port."""
+    async def go():
+        async with Rig(tmp_path, lock_wait_s=2.0) as r:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", r.child_port))
+                s.listen()
+                sw = asyncio.create_task(r.hub.switch("teleop"))
+                await asyncio.sleep(0.3)
+                r.hub.request_close()
+            ok, _why = await sw
+            assert not ok
+            assert r.hub.child is None
+    run(go())
+
+
+def test_a_listener_is_told_apart_by_its_process_group():
+    """Codex PR-1b r2 P2-5: an HTTP answer on the backend port from another process is not the child."""
+    import os
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        assert ch.listener_in_group(port, os.getpgid(0)) is True
+        assert ch.listener_in_group(port, 999999999) is False
+    assert ch.listener_in_group(port, os.getpgid(0)) is False  # closed: nobody listens

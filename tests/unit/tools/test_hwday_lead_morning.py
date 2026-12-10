@@ -378,7 +378,8 @@ echo "[ ${FAKE_FIRST}.527596] forklift-jetson systemd-timesyncd[457]: Initial cl
 case "$*" in *"show -p MainPID"*) echo 4242;; esac""",
     "ss": r"""grep -q "systemctl --user start" "$FAKE_DIR/remote.log" 2>/dev/null || exit 0
 case "$*" in
-  *":8770"*) echo "LISTEN 0 5 127.0.0.1:8770 0.0.0.0:* users:((python,pid=4343,fd=7))" ;;
+  *":8770"*) [ -n "${FAKE_V6:-}" ] && echo "LISTEN 0 5 [::1]:8770 [::]:* users:((other,pid=999,fd=3))"
+             echo "LISTEN 0 5 127.0.0.1:8770 0.0.0.0:* users:((python,pid=4343,fd=7))" ;;
   *) echo "LISTEN 0 5 127.0.0.1:8765 0.0.0.0:* users:((python,pid=4242,fd=3))" ;;
 esac
 """,
@@ -420,6 +421,12 @@ def test_a_backend_port_held_by_another_process_is_not_the_console_up(tmp_path):
     """Codex PR-1b r1 P2-4: the hub's own port up is not enough; the backend port's listener must be the hub's child."""
     r, _log = _remote_console(tmp_path, uptime_s=1000, FAKE_FIRST="100", FAKE_CPPID="777")
     assert r.returncode == 1 and "CONSOLE_UP" not in r.stdout
+
+
+def test_a_backend_port_listener_elsewhere_beside_the_childs_does_not_fail_it(tmp_path):
+    """Codex PR-1b r2 P2-5: only the 127.0.0.1 listener (the backend's bind) is checked."""
+    r, _log = _remote_console(tmp_path, uptime_s=1000, FAKE_FIRST="100", FAKE_V6="1")
+    assert r.returncode == 0 and "CONSOLE_UP" in r.stdout, r.stdout + r.stderr
 
 
 def test_a_settled_clock_starts_at_once(tmp_path):
