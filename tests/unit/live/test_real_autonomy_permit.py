@@ -470,6 +470,8 @@ def test_a_reject_in_a_batch_is_kept_even_when_a_later_state_of_the_batch_confir
 class _Gate:
     """The console hub's hand-over gate as the permit reads it (plan 2026-12-10-console-hub 3)."""
 
+    opened = False
+
     def __init__(self, hold):
         self.hold = hold
 
@@ -497,3 +499,18 @@ def test_a_held_session_disarm_never_starts_once_the_run_is_closing():
     b.permit.handover.hold = None
     b.cycle(5)
     assert not any(isinstance(m, Disarm) for m in b.sent) and not b.permit.session_started
+
+
+def test_a_latch_before_the_handover_opened_queues_no_disarm_while_the_board_brakes_and_retries_after():
+    """Codex PR-1a r1 P1-2: a closing or an emergency latch of a run that never armed must not cut the closed
+    console's brake; the latch's retry sends the DISARM once the board left STOPPING."""
+    b = Bench(start=False)
+    b.permit.handover = _Gate("handover:board_stopping")
+    b.permit.latch(b.now, "closing")
+    b.cycle(3)
+    assert not any(isinstance(m, Disarm) for m in b.sent)
+    assert "disarm_held_handover" in [e.event for e in b.permit.events]
+    b.permit.handover.hold = None
+    for _ in range(int(ra.DISARM_RETRY_S / 0.02) + 3):
+        b.cycle()
+    assert any(isinstance(m, Disarm) for m in b.sent)

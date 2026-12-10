@@ -106,7 +106,7 @@ class AutoPermit:
             return
         self._session_held = False
         self.port.new_control_generation()
-        self.host.request_disarm(now_ns)
+        self._host_disarm(now_ns)
         self._asked_disarm(now_ns)
         self._session = {"stage": "first", "first": None, "boot": None}
         self._try(self._transmit)
@@ -173,7 +173,7 @@ class AutoPermit:
             if sess["stage"] == "first":
                 sess.update(stage="second", first=self._disarm_seq, boot=s.boot_id)
                 host.skip_seq(self._rng.randint(1024, 64512))
-                host.request_disarm(now_ns)
+                self._host_disarm(now_ns)
                 self._asked_disarm(now_ns)
                 self._try(self._transmit)
             elif sess["stage"] == "second" and s.boot_id == sess["boot"] \
@@ -267,7 +267,7 @@ class AutoPermit:
         if last is not None and now_ns - last < int(self.ANCHOR_DISARM_S * 1e9):
             return False
         self._anchor_ns = int(now_ns)
-        self.host.request_disarm(now_ns)
+        self._host_disarm(now_ns)
         return True
 
     def link_reset(self, now_ns: int) -> None:
@@ -276,7 +276,7 @@ class AutoPermit:
         if self._disarm_first_ns is not None and self._disarm_written_ns is None \
                 and not self._disarmed_after_write(now_ns):
             # only a DISARM that never got out whole: one already written keeps its seq awaited (round 5 P2)
-            self.host.request_disarm(now_ns)
+            self._host_disarm(now_ns)
             self._asked_disarm(now_ns)
             self._note(now_ns, "disarm_relink")
 
@@ -299,7 +299,7 @@ class AutoPermit:
         if first is None or self._disarmed_after_write(now_ns):
             return
         if now_ns - self._disarm_asked_ns >= int(DISARM_RETRY_S * 1e9):
-            self.host.request_disarm(now_ns)
+            self._host_disarm(now_ns)
             self._asked_disarm(now_ns)
             self._note(now_ns, "disarm_retry")
         if not self.disarm_unconfirmed and now_ns - first >= int(DISARM_DEADLINE_S * 1e9):
@@ -308,6 +308,20 @@ class AutoPermit:
             self._try(self._arbiter_stop, "disarm_unconfirmed")
 
     # --- stops ------------------------------------------------------------------------------------------------------
+    def _host_disarm(self, now_ns: int) -> None:
+        """Every DISARM this permit asks goes through here. Hub-started (plan 2026-12-10-console-hub 3, Codex PR-1a r1
+        P1-2): until the hand-over gate opened -- before this run could arm -- no DISARM is queued while the board
+        still says ARMED or STOPPING (the closed console's brake runs to its end); the episode's retry asks again."""
+        gate = self.handover
+        if gate is not None and not gate.opened:
+            hold = gate.disarm_hold(now_ns)
+            if hold is not None:
+                if getattr(self, "_disarm_hold_noted", None) != hold:
+                    self._disarm_hold_noted = hold
+                    self._note(now_ns, "disarm_held_handover", hold)
+                return
+        self.host.request_disarm(now_ns)
+
     @staticmethod
     def _try(fn, *args):
         if fn is None:
@@ -331,7 +345,7 @@ class AutoPermit:
         self.state = LATCHED
         self._stop = None
         self._note(now_ns, "latched", reason, first=first)
-        errors = [self._try(self.port.new_control_generation), self._try(self.host.request_disarm, now_ns)]
+        errors = [self._try(self.port.new_control_generation), self._try(self._host_disarm, now_ns)]
         self._asked_disarm(now_ns, reason)
         errors.append(self._try(self._transmit))
         if first:
@@ -399,7 +413,7 @@ class AutoPermit:
         self.state = DISARMING
         self._stop = None
         self.port.new_control_generation()
-        self.host.request_disarm(now_ns)
+        self._host_disarm(now_ns)
         self._asked_disarm(now_ns, reason)
         self._note(now_ns, "disarm", reason)
         self._try(self._transmit)

@@ -85,7 +85,7 @@ def test_a_count_jitter_inside_the_tolerance_is_a_stand():
 
 
 def test_a_gap_a_reboot_or_a_mode_change_restarts_the_window():
-    for spoil in ({"gap": True}, {"boot": 10}, {"mode": Mode.STOPPING}):
+    for spoil in ({"gap": True}, {"boot": 10}, {"mode": Mode.STOPPING}, {"mode": Mode.ARMED}):
         g = HandoverGate()
         feed(g, 0, 400)
         if spoil.get("gap"):
@@ -105,13 +105,32 @@ def test_a_link_loss_restarts_the_window():
     assert not g.opened
 
 
-def test_a_wheel_encoder_fault_takes_the_longer_disarmed_window_and_says_so():
+def test_no_readable_wheel_takes_the_longer_outputs_off_window_and_says_so():
     g = HandoverGate()
-    now = feed(g, 0, 1000, faults=FaultFlag.ENCODER_STUCK_L)
+    now = feed(g, 0, 1000, faults=FaultFlag.ENCODER_GAP)  # the shared gap: neither wheel can be read
     assert not g.opened
     assert g.motion_hold(now).startswith("handover:no_wheel_measurement")
-    feed(g, 1020, NO_WHEEL_STAND_S * 1000 + 20, faults=FaultFlag.ENCODER_STUCK_L)
-    assert g.opened and g.evidence["kind"] == "disarmed_only" and "ENCODER_STUCK_L" in g.evidence["wheel_faults"]
+    feed(g, 1020, NO_WHEEL_STAND_S * 1000 + 20, faults=FaultFlag.ENCODER_GAP)
+    assert g.opened and g.evidence["kind"] == "outputs_off_only" and "ENCODER_GAP" in g.evidence["wheel_faults"]
+
+
+def test_one_faulted_wheel_leaves_the_other_one_checked():
+    """Codex PR-1a r1 P1-1: a left-wheel fault must not hide the right wheel rolling."""
+    g = HandoverGate()
+    t, right = 0, 200
+    while t <= 4000:
+        g.on_state(S + t * MS, st(t, right=right, faults=FaultFlag.ENCODER_STUCK_L))
+        t, right = t + 20, right + 3  # rolling: past the tolerance every step
+    assert not g.opened and g.last_restart == "wheels_moved"
+    feed(g, 4020, 4560, right=right, faults=FaultFlag.ENCODER_STUCK_L)
+    assert g.opened and g.evidence["kind"] == "one_wheel_still" and g.evidence["wheels_read"] == [None, "right"]
+
+
+def test_a_part_fault_latched_in_fault_mode_still_shows_the_stand():
+    """Codex PR-1a r1 P2-1: a DISARM does not clear a part fault's FAULT, and a DEGRADE teleop may arm from it."""
+    g = HandoverGate()
+    feed(g, 0, 540, mode=Mode.FAULT, faults=FaultFlag.ENCODER_JUMP_L)
+    assert g.opened and g.evidence["kind"] == "one_wheel_still"
 
 
 def test_a_fault_appearing_mid_window_keeps_the_window_but_needs_the_longer_span():

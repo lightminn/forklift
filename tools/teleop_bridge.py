@@ -1152,7 +1152,13 @@ class Bridge:
                 pass
         release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
         try:
-            if getattr(self.dev, "ever_connected", True) is not False:
+            gate = self.core.handover
+            held = None if gate is None or gate.opened else gate.disarm_hold(now_ns)
+            if held is not None:
+                # hub-started and never armed (the gate still shut): the closed console's brake is left to run out --
+                # a DISARM now could cut it short (Codex PR-1a r1 P1-2); the hub's next child gates again
+                self.close_stop = held
+            elif getattr(self.dev, "ever_connected", True) is not False:
                 # (never opened, or refused at its first opening: nothing to disarm, and no opening now -- 8.1)
                 self.host.request_disarm(now_ns)
                 disarm_seq = self.host.queued_disarm_seq()

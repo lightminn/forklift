@@ -174,9 +174,11 @@ PR-1 is split. PR-1a puts the parts every backend needs into the three backends,
 - `view(now)` is the console's progress.
 - Once open, the gate stays open.
 
-**The stand window.** The window is a run of STATEs of one boot, each DISARMED, at most `SAMPLE_GAP_S` = 0.1 s apart in MCU time.
-- With wheel readings: both wheel counts stay within `COUNT_TOL` = 2 of the window's first STATE for `STAND_S` = 0.5 s.
-- Without them: if any STATE in the window carries a wheel encoder fault bit (gap / stuck / polarity / jump), the window needs `NO_WHEEL_STAND_S` = 3.0 s of DISARMED instead.
+**The stand window.** The window is a run of STATEs of one boot, each with the outputs off (DISARMED, FAULT or ESTOP), at most `SAMPLE_GAP_S` = 0.1 s apart in MCU time.
+- FAULT counts because a part fault latches FAULT, a DISARM does not clear it, and a DEGRADE teleop may arm from it (Codex PR-1a r1 P2-1).
+- With wheel readings: every readable wheel's count stays within `COUNT_TOL` = 2 of the window's first STATE for `STAND_S` = 0.5 s.
+- One wheel with its own fault bit (stuck / polarity / jump) is left out from then on; the other wheel is still checked (r1 P1-1). The evidence `kind` is `one_wheel_still`.
+- Without any readable wheel (both wheels' bits, or the shared `ENCODER_GAP`), the window needs `NO_WHEEL_STAND_S` = 3.0 s of outputs off instead (`outputs_off_only`).
 - Any of these restarts the window: a reboot, a gap, another mode, wheel motion, or a disconnect (`lost()`).
 
 **Change against Codex plan round 3 ("both wheel measurements valid").** A broken encoder must not lock teleop DEGRADE out after a hub switch (user 2026-12-04: a missing part only cuts that part). So a STATE without both wheel readings does not block the window; it lengthens it.
@@ -188,19 +190,24 @@ PR-1 is split. PR-1a puts the parts every backend needs into the three backends,
 
 **The DISARM hold.** No automatic DISARM goes while the newest fresh STATE (0.2 s) is ARMED or STOPPING, or when there is no fresh STATE. FAULT / ESTOP / BOOT have their outputs off, so the DISARM that clears the latch may go. The operator's STOP keeps its own path in every backend.
 
+Until the gate opens (the new child never armed), the hold covers every DISARM the new child would send by itself (Codex PR-1a r1 P1-2):
+- **operating:** every `AutoPermit` DISARM (session, latch, retry, `link_reset`, anchor) goes through `_host_disarm`. A held one is noted `disarm_held_handover`, and the episode's retry sends it once the board left STOPPING. So a closing or a `loop_slow` emergency before the first ARM does not cut the closed console's brake.
+- **teleop:** `Bridge.close` sends no DISARM then, and reports the hold as its `close_stop`.
+- **bench:** sends no DISARM of its own outside a run.
+
 **Hooks**
 
 | Backend | Gate fed in | DISARM held | Motion held | Shown |
 |---|---|---|---|---|
 | teleop (`real_teleop.TeleopBridge`) | `add_sample` | `_ping` | `_arm_blocker`, before the DEGRADE part-fault exception | stop-reason row via `stop_why` (`handover:*` texts + `n/need s`) |
-| bench (`tools/bench_console.py`) | `_on_state`; `lost` on a reopening | no automatic DISARM exists | `_recover` waits, its `phase_ns` reset so the wait is not the 3 s start failure; `frame_allowed` refuses `BENCH_ARM` as a backstop | `handover_wait` / `handover_open` rows; `bench_state.handover` (drawn in PR-2) |
+| bench (`tools/bench_console.py`) | `_on_state`; `lost` on a reopening | no automatic DISARM exists | `_recover` waits; its `phase_ns` is reset only while STATEs stay fresh, so the wait is not the 3 s start failure but a quiet link still fails after it (r1 P2-2); `frame_allowed` refuses `BENCH_ARM` as a backstop | `handover_wait` / `handover_open` rows; `bench_state.handover` (drawn in PR-2) |
 | operating (`RealLoop.set_handover`) | `_on_state` (record row `handover_open`) | `AutoPermit.start_session` waits; `tick` starts it when the hold ends; `cancel_session` drops a held start | the clock-rate ARM hold (`_arm_hold_reason`: the rate first, then `handover_unconfirmed`), same 90 s limit and work-clock rules | `real_status.handover` |
 
 The gate never closes again, so the ARM needs no second check right before it is sent.
 
 **Closing verdict (`--hub-fd N`).** `write_close_verdict` writes one JSON line on N: `{"t":"hub_close","mode","stop":"confirmed"|"unconfirmed","reason","detail"}`.
 - **teleop:** `Bridge.close` keeps its five DISARM cycles. When hub-started it waits up to 1 s more for `disarm_answered`: the DISARM's seq acknowledged in `last_rx_seq`, the STATE fresh, and the mode DISARMED / FAULT / ESTOP (not STOPPING). A session with no control cycle reports `no_cycle`.
-- **bench:** `hub_close_stop()` reports unconfirmed if the exit closed a run or clear unconfirmed. Otherwise it reads the newest fresh STATE, which must be DISARMED / FAULT / ESTOP.
+- **bench:** `hub_close_stop()` reports unconfirmed if the exit closed a run or clear unconfirmed, including a clear that timed out inside the shutdown loop (r1 P3-2). Otherwise it reads the newest fresh STATE, which must be DISARMED / FAULT / ESTOP.
 - **operating:** confirmed only when `run.close` returns `confirmed`, on both the operating and the HIL path.
 
 **Tests**
@@ -209,3 +216,5 @@ The gate never closes again, so the ARM needs no second check right before it is
 - the permit and loop hold cases in `test_real_autonomy_permit.py` and `test_real_loop_rate.py`
 - HIL: `test_bench_console_hil.py::test_a_hub_started_console_starts_a_run_only_after_the_handover_stand`
 - HIL: `test_real_run_hil.py::test_a_hub_started_run_arms_only_after_the_handover_stand_and_reports_its_closing_on_the_hub_fd`
+
+**Code review, Codex round 1.** 2 P1 and 2 P2, all taken as written above (P1-1, P1-2, P2-1, P2-2). Of the two P3s, P3-2 is taken. P3-1 (teleop's verdict pairs the DISARM's seq without checking that the frame was written) is left: the next child gates anyway, so only the hub's warning is affected.

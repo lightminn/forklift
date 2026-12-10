@@ -73,14 +73,14 @@ def test_a_degrade_arm_from_a_part_fault_waits_for_the_stand_first():
     b, _ = gated(degrade=True)
     b.host = Host(None)
     b.core.host = b.host
-    now = feed(b, Mode.FAULT, 0, 100, FaultFlag.ENCODER_GAP)
+    now = feed(b, Mode.STOPPING, 0, 100, FaultFlag.ENCODER_GAP)
     assert b.core._arm_blocker(now, None) == "handover:waiting_disarmed"  # noqa: SLF001
-    now = feed(b, Mode.DISARMED, 120, 400, FaultFlag.ENCODER_GAP)
+    now = feed(b, Mode.FAULT, 120, 400, FaultFlag.ENCODER_GAP)  # a part fault's FAULT: outputs off, a stand counts
     assert b.core._arm_blocker(now, None) == "handover:no_wheel_measurement"  # noqa: SLF001
     view = stop_why.why_view(mcu_mode=Mode.DISARMED, fault_flags=0, mode="IDLE", stop=None,
                              arm_wait="handover:no_wheel_measurement", handover=b.core.handover.view(now))
     assert "이전 모드 정지 확인 중" in view["text"] and "/3.0 s" in view["text"] and "ENCODER_GAP" in view["text"]
-    now = feed(b, Mode.DISARMED, 420, 3200, FaultFlag.ENCODER_GAP)
+    now = feed(b, Mode.FAULT, 420, 3200, FaultFlag.ENCODER_GAP)
     assert b.core.handover.opened
     assert not str(b.core._arm_blocker(now, None)).startswith("handover:")  # noqa: SLF001 -- the bridge's own checks
 
@@ -116,3 +116,36 @@ def test_the_cli_takes_the_hub_arguments():
     else:
         args = ap.parse_args(["--device", "/dev/null", "--hub-fd", "5", "--handover-gate"])
         assert args.hub_fd == 5 and args.handover_gate
+
+
+class CloseDev:
+    ever_connected = True
+
+    def __init__(self):
+        self.released = []
+
+    def receive(self, host, now_ns):
+        return []
+
+    def transmit(self, host, now_ns):
+        return []
+
+    def close(self, why):
+        self.released.append(why)
+        return True
+
+
+def test_a_never_armed_hub_session_closes_without_a_disarm_while_the_board_still_brakes():
+    """Codex PR-1a r1 P1-2: the close's DISARM would cut the closed console's brake short."""
+    b, _ = gated()
+    b.host = Host(None)
+    b.core.host = b.host
+    b.dev = CloseDev()
+    import time as _t
+
+    now = _t.monotonic_ns()
+    st = dataclasses.replace(_state(1000), mode=Mode.STOPPING)
+    b.core.handover.on_state(now, st)
+    b.host.state = st
+    assert b.close(now) is True
+    assert b.host.disarms == [] and b.close_stop == "handover:board_stopping" and b.dev.released == ["exit"]

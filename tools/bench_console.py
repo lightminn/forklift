@@ -751,6 +751,7 @@ class BenchConsole:
         # its own connection saw the truck stand; ``exit_unconfirmed``: the exit closed a run or clear unconfirmed
         self.handover = handover
         self.exit_unconfirmed: str | None = None
+        self.shutting_down = False
         self.runs_root = Path(runs_root).expanduser()
         self.epoch = epoch if epoch is not None else secrets.randbits(48)
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(bench_requests=True, request_tokens=True),
@@ -1352,10 +1353,15 @@ class BenchConsole:
             return
         hold = None if self.handover is None else self.handover.motion_hold(now)
         if hold is not None:
-            # the hand-over wait is not the start failure: the run's own limits count from its end (plan 3)
+            # the hand-over wait is not the start failure: the run's own limits count from its end (plan 3) -- but only
+            # while the board keeps reporting; a link gone quiet keeps its limit (Codex PR-1a r1 P2-2)
             if r.handover_wait is None:
                 self._emit(r, {"t": "handover_wait", "host_ns": now, "reason": hold})
-            r.handover_wait, r.phase_ns = hold, now
+            r.handover_wait = hold
+            if self.host.health(now).fresh:
+                r.phase_ns = now
+            elif self._over(r, now, READY_WAIT_S):
+                self._refuse(r, f"board_not_ready:no_fresh_state_during_{hold}", now)
             return
         if r.handover_wait is not None:
             self._emit(r, {"t": "handover_open", "host_ns": now, "evidence": self.handover.evidence})
@@ -2187,6 +2193,8 @@ class BenchConsole:
                 and st.boot_id == c.binding.boot_id)
 
     def _clear_done(self, c: Clear, result: str, now: int, why: str | None = None) -> None:
+        if self.shutting_down and result in ("unconfirmed", "no_echo") and self.exit_unconfirmed is None:
+            self.exit_unconfirmed = f"clear_{result}_at_exit"  # the hub's verdict (Codex PR-1a r1 P3-2)
         st = self.host.state
         last = c.clear_seq if c.clear_seq is not None and c.clear_seq in self.written else c.disarm_seq
         sent = last is not None and last in self.written
@@ -2490,6 +2498,7 @@ def shutdown(console: "BenchConsole", *, wait_s: float = STOP_WAIT_S + 1.0, slee
     """The tool's exit: a run is cancelled and stopped by the stop rule, a clear whose CLEAR never went out is closed as
     cancelled; both are given ``wait_s`` to end, and whatever is still open then is closed with a record --
     ``unconfirmed`` / ``unconfirmed_at_exit`` -- never left without one (Codex C round 4 P2-4, round 5 P2-1)."""
+    console.shutting_down = True
     if console.run is not None and console.run.cancel is None:
         console.run.cancel = "tool_exit"
     c = console.clear

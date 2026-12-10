@@ -3,11 +3,14 @@
 When the hub switches modes, the closing child's stop is not proof that the truck stands, so every hub-started child
 (teleop, bench, operating) holds its motion permissions until its own connection has seen a stand:
 
-- a continuous window of STATEs of one MCU boot, each ``DISARMED``, no more than ``SAMPLE_GAP_S`` apart (MCU time);
-- the wheels still: both counts within ``COUNT_TOL`` of the window's first STATE, ``STAND_S`` long;
-- a STATE with a wheel encoder fault bit (``_SPEED_BITS``) cannot show the wheels, so a window holding one needs
-  ``NO_WHEEL_STAND_S`` of ``DISARMED`` instead (outputs off that long; a broken encoder must not lock a DEGRADE
-  teleop out -- plan 3, PR-1a change to Codex plan round 3).
+- a continuous window of STATEs of one MCU boot, each with the outputs off (``DISARMED``, ``FAULT``, ``ESTOP`` --
+  a part fault latches ``FAULT`` and a DISARM does not clear it, while a DEGRADE teleop may arm from it: Codex
+  PR-1a r1 P2-1), no more than ``SAMPLE_GAP_S`` apart (MCU time);
+- every wheel that can be read still: its count within ``COUNT_TOL`` of the window's first STATE, ``STAND_S`` long;
+  a wheel with its own fault bit (stuck / polarity / jump) is left out, the other one is still checked (r1 P1-1);
+- with no wheel readable (both wheels' bits, or the shared ``ENCODER_GAP``) the window needs ``NO_WHEEL_STAND_S`` of
+  outputs off instead -- the same waiver a DEGRADE teleop already takes for its own unmeasured arming (plan 3,
+  PR-1a change to Codex plan round 3).
 
 A link loss, reboot, gap, other mode or wheel motion restarts the window. Once open the gate stays open: what the
 child does afterwards is its own normal start sequence.
@@ -37,10 +40,17 @@ COUNT_TOL = 2  # quadrature jitter at a stand
 _SPEED_BITS = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
                | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R
                | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_POLARITY_R)
+_WHEEL_BITS = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L,
+               FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_R | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_R)
+OUTPUTS_OFF = (Mode.DISARMED, Mode.FAULT, Mode.ESTOP)
 
 
 def _wheel_faults(st) -> FaultFlag:
     return FaultFlag(int(st.fault_flags) & int(_SPEED_BITS))
+
+
+def _readable(st) -> tuple[bool, bool]:
+    return tuple(not (int(st.fault_flags) & int(b)) for b in _WHEEL_BITS)
 
 
 def _count_diff(a: int, b: int) -> int:
@@ -81,26 +91,33 @@ class HandoverGate:
                 self._restart("reboot")
             elif (st.mcu_time_us - p.mcu_time_us) / 1e6 > SAMPLE_GAP_S:
                 self._restart("gap")
-        if st.mode != Mode.DISARMED:
+        if st.mode not in OUTPUTS_OFF:
             self._restart(f"mode_{Mode(st.mode).name.lower()}")
             return
         faults = _wheel_faults(st)
+        ok = _readable(st)
         w = self._win
-        if w is not None and not faults and w["wheels"] and (
-                abs(_count_diff(st.wheel_count_left, w["left"])) > COUNT_TOL
-                or abs(_count_diff(st.wheel_count_right, w["right"])) > COUNT_TOL):
-            self._restart("wheels_moved")
-            w = None
+        if w is not None:
+            # a wheel read in this STATE and since the window began must not have moved; one that lost its reading is
+            # left out from then on (its count may be held or re-based), the other one keeps being checked (r1 P1-1)
+            w["ok"] = (w["ok"][0] and ok[0], w["ok"][1] and ok[1])
+            moved = any(w["ok"][i] and abs(_count_diff(c, w["counts"][i])) > COUNT_TOL
+                        for i, c in enumerate((st.wheel_count_left, st.wheel_count_right)))
+            if moved:
+                self._restart("wheels_moved")
+                w = None
         if w is None:
-            w = self._win = {"mcu_us": int(st.mcu_time_us), "host_ns": int(host_ns), "left": int(st.wheel_count_left),
-                             "right": int(st.wheel_count_right), "wheels": not faults, "faults": FaultFlag(0)}
-        if faults:
-            w["wheels"] = False
-            w["faults"] |= faults
+            w = self._win = {"mcu_us": int(st.mcu_time_us), "host_ns": int(host_ns),
+                             "counts": (int(st.wheel_count_left), int(st.wheel_count_right)), "ok": ok,
+                             "faults": FaultFlag(0)}
+        w["faults"] |= faults
+        w["wheels"] = w["ok"][0] or w["ok"][1]
         span = (st.mcu_time_us - w["mcu_us"]) / 1e6
         if span >= (STAND_S if w["wheels"] else NO_WHEEL_STAND_S):
             self.opened = True
-            self.evidence = {"kind": "wheels_still" if w["wheels"] else "disarmed_only", "stand_s": round(span, 3),
+            self.evidence = {"kind": ("wheels_still" if all(w["ok"]) else "one_wheel_still") if w["wheels"]
+                             else "outputs_off_only", "stand_s": round(span, 3),
+                             "wheels_read": ["left" if w["ok"][0] else None, "right" if w["ok"][1] else None],
                              "boot": int(st.boot_id), "since_host_ns": w["host_ns"], "until_host_ns": int(host_ns),
                              "wheel_faults": [f.name for f in FaultFlag if f & w["faults"]],
                              "restarts": self.restarts}

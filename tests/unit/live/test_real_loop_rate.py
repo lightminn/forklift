@@ -183,8 +183,14 @@ def test_a_verdict_on_the_first_tick_past_the_deadline_still_ends_the_mission(mo
 class _Gate:
     """The console hub's hand-over gate as the loop reads it (plan 2026-12-10-console-hub 3)."""
 
+    evidence = {"kind": "wheels_still"}
+
     def __init__(self):
         self.why = "handover:standing"
+
+    @property
+    def opened(self):
+        return self.why is None
 
     def motion_hold(self, now_ns):
         return self.why
