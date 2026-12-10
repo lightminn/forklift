@@ -110,9 +110,10 @@ if [ -n "${TOUR:-}" ]; then
   # sim real defects 3.4 (Codex curvature review 1 P2): a tour planned for one half play is never driven with another
   "$VENV_PY" -c 'import sys
 sys.path.insert(0, sys.argv[1] + "/tools")
-import numpy as np, survey_tour
-words = sys.argv[3].split()
-run = float(words[words.index("--steer-half-play-rad") + 1]) if "--steer-half-play-rad" in words else 0.0
+import argparse, numpy as np, survey_tour
+p = argparse.ArgumentParser(add_help=False)  # read as the runner reads it: = form, the last one wins
+p.add_argument("--steer-half-play-rad", type=float, default=0.0)
+run = p.parse_known_args(sys.argv[3].split())[0].steer_half_play_rad
 with np.load(sys.argv[2]) as t:
     tour = float(t["steer_half_play_rad"]) if "steer_half_play_rad" in t.files else 0.0
 m = survey_tour.half_play_match(tour, {"steer_half_play_rad": run})

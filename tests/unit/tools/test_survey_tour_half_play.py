@@ -72,3 +72,44 @@ def test_the_survey_verdict_fails_a_tour_whose_half_play_is_not_the_runs():
     src = (Path(__file__).resolve().parents[3] / "tools/slam_survey_bundle.py").read_text()
     assert 'report["tour"]["half_play"] = survey_tour.half_play_match(tour_h_, arguments)' in src
     assert 'report["tour"]["ok"] = bool(report["tour"]["ok"] and report["tour"]["half_play"]["ok"])' in src
+
+
+def test_a_tour_from_a_scaled_result_records_that_results_half_play():
+    """Codex curvature review 2 P2: planned from a run made with h, without the option, the tour kept the scaled limit
+    but recorded h 0."""
+    scaled = {**RESULT, "arguments": {"steer_half_play_rad": 0.0585, "curvature_play": {"scale": 0.7872}}}
+    assert st.tour_half_play(scaled, 0.0) == (0.0585, 0.7872)
+    assert st.tour_half_play(RESULT, 0.0585)[0] == 0.0585
+    assert st.tour_half_play(RESULT, 0.0) == (0.0, 1.0)
+
+
+def test_the_probe_drives_a_tour_only_on_a_session_with_its_curvature_cap():
+    """Codex curvature review 2 P2: run directly, the probe drove an h tour on an h-0 session; the session's
+    published teleop cap must be 0.36 times the tour's scale."""
+    assert st.teleop_cap_matches(1.0, 0.36) and st.teleop_cap_matches(0.7872, 0.36 * 0.7872)
+    assert not st.teleop_cap_matches(0.7872, 0.36) and not st.teleop_cap_matches(1.0, 0.36 * 0.7872)
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[3] / "tools/live_console_probe.py").read_text()
+    assert "teleop_cap_matches(" in src and '"half_play_mismatch"' in src
+
+
+def test_the_launcher_reads_the_half_play_as_the_runner_does(tmp_path):
+    """Codex curvature review 2 P2: --steer-half-play-rad=0.0585 and repeated options (the last wins)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import numpy as np
+
+    root = Path(__file__).resolve().parents[3]
+    text = (root / "deploy/console/slam_survey.sbatch").read_text()
+    start = text.index("if [ -n \"${TOUR:-}\" ]; then\n  # sim real defects 3.4")
+    block = text[start:text.index("\nfi\n", start) + 4]
+    played = tmp_path / "played.npz"
+    np.savez(played, steer_half_play_rad=np.asarray(0.0585))
+    env = {"VENV_PY": sys.executable, "ROOT": str(root), "TOUR": str(played), "PATH": "/usr/bin:/bin",
+           "PYTHONPATH": str(root / "src")}
+    for extra, rc in (("--steer-half-play-rad=0.0585", 0), ("--steer-half-play-rad 0.0585 --steer-half-play-rad 0", 2),
+                      ("--steer-half-play-rad 0 --steer-half-play-rad=0.0585", 0)):
+        assert subprocess.run(["bash", "-c", block], env={**env, "EXTRA_ARGS": extra}, capture_output=True).returncode == rc, extra

@@ -1691,6 +1691,13 @@ async def tour_scenario(p: Probe, args):
     p.report["session"] = {"session_epoch": p.epoch, "lease_id": p.lease_id}
     await p.until(p.standing, 30, label="standing_at_start")
     limits = (p.state or {}).get("limits") or {}
+    from survey_tour import teleop_cap_matches
+
+    scale_ = float(data["curvature_scale"]) if "curvature_scale" in data.files else 1.0
+    if not teleop_cap_matches(scale_, float(limits.get("curvature_inv_m", 0.36))):
+        # sim real defects 3.4 (Codex curvature review 2 P2): a tour for another half play is never driven
+        tour.update(end="half_play_mismatch", curvature_scale=scale_, session_cap_inv_m=limits.get("curvature_inv_m"))
+        return
     driver = TourDriver(data["poses"], data["directions"], data["curvatures_inv_m"],
                         forward_mps=float(limits.get("forward_mps", 0.5)),
                         reverse_mps=float(limits.get("reverse_mps", 0.25)),

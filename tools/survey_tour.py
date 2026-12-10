@@ -239,6 +239,28 @@ def with_half_play(result: dict, half_play_rad: float):
     return {**result, "travel_planner_config": config}, record
 
 
+def tour_half_play(result: dict, half_play_rad: float) -> tuple:
+    """(half play, curvature scale) the tour is planned for: the option's, else the one its result's run already
+    scaled with (Codex curvature review 2 P2: such a tour keeps the scaled limit, so it must say so)."""
+    if half_play_rad:
+        g = result["chassis_model"]["drive_geometry"]
+        from forklift_core.control.steering_play import play_curvature_scale
+
+        return float(half_play_rad), play_curvature_scale(g["wheelbase_m"], g["track_m"], g["max_steering_rad"],
+                                                          half_play_rad)
+    arguments = result.get("arguments") or {}
+    h = float(arguments.get("steer_half_play_rad") or 0.0)
+    return (h, float((arguments.get("curvature_play") or {}).get("scale", 1.0))) if h else (0.0, 1.0)
+
+
+def teleop_cap_matches(tour_scale: float, published_cap_inv_m: float) -> bool:
+    """The session's published teleop curvature cap is the default's times the tour's scale (Codex curvature review
+    2 P2: the probe drives a tour through that cap, so a tour for another half play is not driven)."""
+    from forklift_core.safety.teleop_drive import TeleopLimits
+
+    return abs(float(published_cap_inv_m) - TeleopLimits().curvature_inv_m * float(tour_scale)) < 1e-6
+
+
 def half_play_match(tour_half_play_rad: float, arguments: dict) -> dict:
     """A tour planned for one half play and a run driven with another do not go together (sim real defects plan 3.4,
     Codex curvature review 1 P2): the tour's (absent: 0) against the run's ``steer_half_play_rad`` (absent: 0)."""
@@ -883,7 +905,9 @@ def main(argv=None) -> int:
                    "the probe's replans do too. Drive the tour with the runner's same --steer-half-play-rad")
     args = ap.parse_args(argv)
     radius = CELL_RADIUS_M - args.margin_m
-    result, curvature_play = with_half_play(json.loads(args.result.read_text()), args.steer_half_play_rad)
+    loaded_ = json.loads(args.result.read_text())
+    tour_h, tour_scale = tour_half_play(loaded_, args.steer_half_play_rad)
+    result, curvature_play = with_half_play(loaded_, args.steer_half_play_rad)
     config = yaml.safe_load(args.tour.read_text())
     tour = [list(map(float, p)) for p in config["tour"]]
     aisles = [tuple(map(tuple, a)) for a in config["aisles"]]
@@ -928,7 +952,7 @@ def main(argv=None) -> int:
         np.savez(args.out, poses=plan.poses, directions=plan.directions, curvatures_inv_m=plan.curvatures_inv_m,
                  tour=np.asarray(tour, float), scenario_sha256=np.asarray(scenario_sha256(result)),
                  plan_input=np.asarray(json.dumps({k: result[k] for k in PLAN_KEYS})),
-                 steer_half_play_rad=np.asarray(float(args.steer_half_play_rad)), **extra)
+                 steer_half_play_rad=np.asarray(tour_h), curvature_scale=np.asarray(tour_scale), **extra)
     print(json.dumps(report))
     (args.out.with_suffix(".json")).write_text(json.dumps(report, indent=1))
     ready = plan.success and (not args.margin_m or report["judged_margin"]["ok"])

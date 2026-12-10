@@ -267,6 +267,11 @@ tour check fails on it; (3) the runner records the half play in its arguments, s
 scaled twice -- refused; (4) the loaded curvature rule was measured without the play's loss -- the two are refused
 together. P3 not taken: the CPU sweep rounds its scaled curvature to four places (names and inputs alike).
 
+Codex curvature review 2 (the last round), three P2 taken in without a further round: a tour planned from a result
+whose run already had h, without the option, records that h and its scale (it keeps the scaled limit); the launcher
+reads `--steer-half-play-rad` as the runner does (the `=` form, the last one wins); the probe run directly drives a
+tour only when the session's published teleop cap is 0.36 times the tour's scale (else `half_play_mismatch`).
+
 CPU result (UBAI job 1130930, run 20261210T004014Z, planner 0.29 against 0.2283):
 
 | Set | 0.29 | 0.2283 | What changes |
