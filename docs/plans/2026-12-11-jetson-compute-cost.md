@@ -1,70 +1,102 @@
 # Jetson compute cost: SLAM window 0.5 / 0.8 and the insert-depth check (2026-12-11)
 
 - Asked by: the lead, 2026-12-11 (real-truck preparation, item 1: "one tool, with its order-sheet row").
-- Why: two later decisions need Jetson numbers, not ws1 numbers scaled by a guess.
-  - The SLAM window plan's PR-3 (`docs/plans/2026-12-10-slam-window-08.md` 5) needs slam_toolbox's keyframe cost at
-    0.8 against 0.5 on the truck's computer. The report's x3-4 figure was an estimate.
-  - The insert-depth check (`docs/plans/2026-12-10-insert-depth-lidar-check.md`, B2c) costs 0.14-0.19 s a check on the
-    laptop with scipy's tree, 8-11 s with the brute force. The check refuses past 15 s, and scipy is not a declared
-    dependency, so the Jetson may fall back to the brute force.
-- What it is: a measurement only. No default, limit or operating path changes; the numbers go to the lead.
+- What it measures, on the truck's Jetson against ws1 on identical input:
+  - slam_toolbox's **mapping** cost per keyframe at `correlation_search_space_dimension` 0.5 and 0.8, on a recorded
+    Isaac run -- the correlation search's cost ratio and its absolute time on that computer;
+  - the insert-depth check's time (`docs/plans/2026-12-10-insert-depth-lidar-check.md`, B2c: 0.14-0.19 s a check on
+    the laptop with scipy's tree, 8-11 s with the brute force, refused past 15 s of wall time; scipy is not a declared
+    dependency, so the Jetson may run the brute force).
+- What it does **not** decide (Codex plan review 1 P1): whether the real truck can localize at 0.8 (the SLAM window
+  plan's PR-3). The real truck localizes on a survey bundle through `real_slam_bridge` with its own params, and the
+  A2M12 in Standard mode gives about 397 independent samples a turn at 10 Hz against the replay's 1600 beams; mapping
+  time on Isaac scans is not a bound on that. PR-3 measures localization on the same survey bundle with recorded A2M12
+  scans at both windows, once a real survey bundle exists.
+- A measurement only: no default, limit or operating path changes; the numbers go to the lead.
 
 ## 1. Tool
 
 `tools/hwday/jetson_compute_cost.sh` (laptop), in the frame of `tools/hwday/jetson_gpu_count.sh`:
 
-- a clean origin/main checkout, the Jetson's hostname, the console hub stopped for the measurement and started again
-  on every exit (a console started by hand stops the run);
+- `prep` (with ws1 reachable, any day before): copies the one replay record into the laptop's
+  `$HW_OUT/cost_inputs/` with its sha256 list (the ws1 path is fixed in the script);
+- `run`: a clean origin/main checkout, the Jetson's hostname, then **before anything is stopped** the preflight on the
+  Jetson -- docker answers, the arm64 image's ID is `deploy/ros2/scan_image_base.txt`'s, `.venv/bin/python` imports
+  `forklift_core` from the synced tree, the inputs match the sha256 list after the copy, two online CPUs to pin; then
+  the console hub (`forklift-console`) is stopped for the measurement and started again on every exit
+  (`LEAD_STEPS=7 jetson_lead_morning.sh`, its port check). A teleop or bench console started by hand, or
+  `forklift-bench-console` active, stops the run before anything is stopped. The A2M12 scan service is left running
+  (it is the truck's normal load) and its state recorded;
 - `jsync`, then the Jetson's copies of the sources the steps import hashed against `git show HEAD:<path>`;
-- results copied back to `$HW_OUT/compute_cost_<time>/`; exit 0 only when every step ran and wrote its numbers.
+- results copied back to `$HW_OUT/compute_cost_<time>/`; exit 0 when every step ran and wrote its numbers (a check
+  that ran past its time limit is a result, not a failure).
 
-`prep` (laptop, before the day, with ws1 reachable) copies the replay inputs into the laptop's `$HW_OUT/cost_inputs/`
-with a sha256 list; `run` checks them against that list and ships them to the Jetson.
+It needs the Jetson powered and the truck idle, not the truck driving: the row can run at the end of the day.
 
 ## 2. Steps on the Jetson
 
+Each step records beside its numbers: `nvpmodel -q`, the thermal zones' temperatures, each core's current frequency
+and the load average, before and after.
+
 1. **Insert-depth check.** `tools/insert_depth_bench.py tests/fixtures/insert_depth/b2a_s3_s40.npz --draws 5` in the
-   Jetson's `.venv`. The fixture is the P0 and end scans (1600 beams each) and the odometry travel of B2a's S3 seed 40,
-   the B2c profile's input (14 kB). Per draw (the run's range noise, N(0, 0.02 m), seeds 0-4): `measure_insertion`'s
-   process and wall time, its verdict and least remaining; the first call's import time apart; which neighbour search
-   ran (scipy's tree or the brute force). The draws must give the same verdicts as on ws1 (recorded in the fixture's
-   header), else the step fails.
-2. **SLAM replay, 0.5 and 0.8.** `deploy/slurm/slam_cost_replay.sbatch` run with bash (no Slurm: no wall budget),
-   once per record and window, one at a time:
-   - records: two Isaac riib runs from `test_runs/slam_window_pr2/` at 0.5 -- clean `line_2` s39 and S3 s41 (the start
-     spin) -- their `slam_records.json` and `slam_log.npz` (11 MB a run);
+   Jetson's `.venv`, in a fresh process. The fixture is the P0 and end scans (1600 beams each) and the odometry travel
+   of B2a's S3 seed 40, the B2c profile's input (14 kB). Out: the neighbour search that ran (scipy's tree or the brute
+   force) and scipy's version or its import error; the first call's wall time including the import; per draw (the
+   run's range noise, N(0, 0.02 m), seeds 0-4) `measure_insertion`'s wall and process time, its status, reason and
+   matched travel; whether the 15 s limit was reached. The fixture's header holds the same draws' results on ws1; a
+   draw that differs is flagged in the output (not a step failure).
+2. **SLAM mapping replay, 0.5 and 0.8.** `deploy/slurm/slam_cost_replay.sbatch` run with bash (no Slurm, so no wall
+   budget), under `taskset -c <two cpus>` (slam_toolbox and the bridge on the first, the driver on the second, as on
+   ws1), on one record, in the order 0.5, 0.8, 0.8, 0.5:
+   - the record: the Isaac riib run `test_runs/slam_window_pr2/clean_line2_s39_w0.5/run` (`slam_records.json`, 2363
+     scans over 236 s, and `slam_log.npz`), lockstep (`slam_remap_drive.py --noise-seed 39`);
    - params: the online YAML as is (0.5) and with `correlation_search_space_dimension=0.8` through the script's own
-     `SETS` (the same file PR-2's `slam_toolbox_isaac_online_mapping.yaml` is, by its unit test);
-   - `SLAM_IMAGE` = the Jetson's arm64 tag (`deploy/ros2/scan_image_base.txt`'s arm64 base, as
-     `real_slam_launch.default_image` reads it), `VENV_PY` = the Jetson's `.venv`,
-     slam_toolbox and the driver each on one core (`taskset` around the script picks the two), lockstep
-     (`slam_remap_drive.py --noise-seed <the run's seed>`), then `tools/slam_cost_summary.py`.
-   The numbers: `slam_cost_summary.py`'s keyframe `slam_wall_s` (mean, maximum, tail mean) and the keyframe count,
-   against the live link's 1.0 s reply deadline (`slam_link.AsyncSlamLink` `deadline_s`). The same two records and
-   two windows are replayed on ws1 with the same script (`sbatch`, 2 CPUs, before the PR) as the reference, so the
-   day's numbers read as a ratio against ws1 on identical input, not against a guess.
+     `SETS` (the same values as PR-2's `slam_toolbox_isaac_online_mapping.yaml`, by its unit test);
+   - the sparse-scan gate at 150 in both, as in PR-2's runs (Codex review 1 P2): `slam_cost_replay.sbatch` passes
+     `SPARSE_MIN_RETURNS` to the container and `slam_cost_container.sh` gives it to the bridge as
+     `sparse_min_returns` (unset: the bridge's own default, every other caller unchanged);
+   - `SLAM_IMAGE` the arm64 tag, `VENV_PY` the Jetson's `.venv/bin/python`, a short output path (the socket).
+   The numbers: `slam_cost_summary.py`'s keyframe `slam_wall_s` (mean, maximum, tail mean), the keyframe count, and
+   the processed scan ids compared across the four replays and with ws1's (the same ids, else the cost compares
+   different work). `slam_wall_s` is the bridge's own time from the decoded scan to the reply (Codex review 1 P2): a
+   cost, not the live latency. The real link's limits are a reply older than 0.25 s from the scan's first beam
+   (`real_slam_source`) and 1.0 s for the reply; this replay does not measure that delay.
+
+The ws1 reference: the same four replays (`sbatch`, 2 CPUs, the same CPU split) and the same bench, before the PR,
+their numbers in section 5. The day reads its numbers as ratios against ws1 on the same input.
 
 ## 3. Order-sheet row
 
-`docs/plans/2026-12-09-truck-day-order-sheet.md`, after ⑨: **⑨b** Jetson compute cost -- laptop
-`HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh run` (after `prep` the day before) -- pass: exit 0 and the
-summary copied back (numbers to the lead; no performance pass or fail on the day).
+`docs/plans/2026-12-09-truck-day-order-sheet.md`, after ⑨a: **⑨b** Jetson compute cost (truck idle, end of the day
+is fine) -- laptop, the day before `HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep`, on the day
+`HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh run` -- pass: exit 0 and the results copied back (numbers to
+the lead; no performance pass or fail).
 
 ## 4. Tests
 
-- `insert_depth_bench.py`: the fixture loads; the output's keys; with scipy blocked it reports the brute force; a
-  verdict differing from the fixture's header fails.
+- `insert_depth_bench.py`: the fixture loads and its header's draws are reproduced (laptop, the tree); with scipy's
+  import blocked it reports the brute force; a time-limited draw is a result; the output's keys.
+- The container: `SLAM_SPARSE_MIN_RETURNS` / `SPARSE_MIN_RETURNS` reach the bridge's argument line, unset adds
+  nothing.
 - The shell: `bash -n`; `prep` / `run` argument refusals; the SETS line sets the window and nothing else (the YAML
   written by the script against the mapping YAML, key by key).
 
-## 5. Not in this PR
+## 5. Results
 
-- Localization at 0.8 (PR-3's real question): it needs a map bundle matching the record's scene on the Jetson. The
-  scan matcher's correlation search is the same code in both modes, so the mapping numbers bound it; a localization arm
-  is PR-3's.
-- Real A2M12 scans: no recorded real insertion exists yet. The real survey record's scans could replace the Isaac
-  records once one exists on the Jetson.
+(ws1 reference to follow.)
 
 ## 6. Self-review
 
-(Codex plan review to follow.)
+- Codex plan review 1 (2026-12-11), one P1, four P2:
+  - P1: mapping time does not bound the real localization cost (survey bundle, real bridge, A2M12 Standard ~397
+    samples). Taken: the tool's claim narrowed above; PR-3 measures localization on a real bundle with A2M12 scans.
+  - P2: the replay ran without PR-2's sparse gate. Taken: passed through at 150; the processed scan ids compared.
+  - P2: `slam_wall_s` is the bridge's internal time, not the live delay, and the cited deadline was Isaac's. Taken:
+    stated as a cost; the real link's 0.25 s and 1.0 s named; the delay is not claimed.
+  - P2: the insert-depth bench must keep the search path, the wall time with the import and a time-limited draw as a
+    result. Taken.
+  - P2: pinning alone does not remove CPU contention. Taken: the A-B-B-A order, power mode, temperatures, clocks and
+    load recorded, the scan service's state recorded; ws1 run the same way. One record instead of two keeps the
+    Jetson part near half an hour (estimate until ws1's times are in).
+  - P3: explicit CPUs, `VENV_PY` the interpreter, the preflight before the hub is stopped, a short socket path,
+    hashed inputs, the bench console checked and the hub's restart checked. Taken.
