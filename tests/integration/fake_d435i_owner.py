@@ -87,9 +87,15 @@ class FakeOwner:
         self.lost = None
         self._halt = threading.Event()
         self._thread = None
+        self.first_missing: list = []  # #27: see wait_first
 
     def imu_face(self):
         return FakeFace(self)
+
+    def wait_first(self, timeout_s, **_kw):
+        """#27: the streams this owner reports silent at the start (the config's ``first_missing``, one list per
+        owner made, in order; none = every stream came)."""
+        return list(self.first_missing)
 
     def loss_probe(self):
         return self.lost
@@ -234,7 +240,14 @@ def factory(cfg: dict):
         device_lock.RUN_USER_ROOT = cfg["lock_root"]
         device_lock.in_container = lambda: False
 
-    def make(cfgs):
+    def make(cfgs, keep=None):
+        if keep is not None:  # #27: rebuilt after a reset on the same serial, under the lock held across it
+            log.put("locked", keep=True, serial=keep[0])
+            owner = FakeOwner(cfg, log)
+            plan = cfg.get("first_missing") or []
+            owner.first_missing = plan[made["n"]] if made["n"] < len(plan) else []
+            made["n"] += 1
+            return FakeHold(owner, log, keep[1], close_fails=bool(cfg.get("close_fails")))
         if cfg.get("busy"):
             from forklift_core.sensors.device_lock import CameraBusy
 
@@ -252,6 +265,22 @@ def factory(cfg: dict):
         if cfg.get("mutate_on_lock"):
             with open(cfg["mutate_on_lock"], "a", encoding="utf-8") as f:
                 f.write("\n# changed while the run held the camera\n")
-        return FakeHold(FakeOwner(cfg, log), log, lock, close_fails=bool(cfg.get("close_fails")))
+        owner = FakeOwner(cfg, log)
+        plan = cfg.get("first_missing") or []
+        owner.first_missing = plan[made["n"]] if made["n"] < len(plan) else []
+        made["n"] += 1
+        return FakeHold(owner, log, lock, close_fails=bool(cfg.get("close_fails")))
 
+    made = {"n": 0}
+
+    def reset_device(serial):
+        """#27: the hardware reset, logged (``reset_fails``: refused as the real one when the device does not return)."""
+        log.put("reset", serial=serial)
+        if cfg.get("reset_fails"):
+            from d435i_owner import CameraResetFailed
+
+            raise CameraResetFailed(f"camera_reset_failed: {serial} not back within 15 s")
+        return {"gone_s": 0.5, "back_s": 3.0}
+
+    make.reset_device = reset_device
     return make

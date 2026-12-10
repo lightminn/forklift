@@ -67,7 +67,8 @@ import numpy as np
 from forklift_core import determinism
 from forklift_core.control import RearAxlePathTracker, TrackerConfig
 from forklift_core.plant.kinematics import AckermannKinematics
-from forklift_core.plant.real_vehicle import DriveRefusal
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
+from forklift_core.control.steering_play import SteeringPlayLearner
 from forklift_core.safety.truth_access import SafetySpeed, TruthAccessViolation
 from forklift_core.control import cusp_stall as CUSP_STALL
 from forklift_core.mission.baseline import start_digest
@@ -549,6 +550,9 @@ class MissionCore:
             # Lift height plan 2.3: a re-observation after the stand-and-lift would first lower to 0 standing; stage 1
             # has no path there (near tracking and the second near capture are refused before Isaac), so it ends
             self._raised_fail(t, f"reobserve_from_{ms.phase}", float(hooks.lift_position()))
+        if (next_phase == "insert" and ms.phase != "insert"
+                and getattr(self.options, "insert_depth_check", "off") != "off"):
+            self._insert_depth_p0(t)  # stage B2a: the scan before the insert's first forward command
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
@@ -767,6 +771,8 @@ class MissionCore:
             )
             if slam is not None:
                 state["slam_error_insert_end"] = hooks.slam_error()
+            if getattr(self.options, "insert_depth_check", "off") != "off":
+                self._insert_depth_end(t)  # stage B2a: observe only -- recorded and warned, the lift as today
             transition("lift", t)
         elif ms.phase == "extract":
             transition("transport", t)
@@ -792,6 +798,81 @@ class MissionCore:
         elif ms.phase == "return_home":
             transition("home_settle", t)
         return SimpleNamespace(stop=False, rear=rear)
+
+    def _insert_depth_scan(self, t: float):
+        """Stage B2a: the runner's last scan if it was acquired within one scan period at or before ``t``, else None;
+        and the hook's snapshot (odometry now, the laser mount, the period)."""
+        snap = self.hooks.insert_depth_last_scan()
+        scan = snap.get("scan")
+        if scan is None or not (0.0 <= float(t) - float(scan["stamp_s"]) <= float(snap["period_s"]) + 1e-6):
+            return None, snap
+        return scan, snap
+
+    def _insert_depth_p0(self, t: float) -> None:
+        """Stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): at the transition into the insert, ``P0`` --
+        the last scan within one scan period -- and the rear axle at its acquisition in the map (the control rear now
+        less the odometry's motion since that scan)."""
+        # an error here is the check's, never the insertion's (Codex B2a review P2): unmeasured, the insert as today
+        try:
+            scan, snap = self._insert_depth_scan(t)
+            if scan is None:
+                self._insert_depth = {"p0": None, "reason": "no_p0"}
+                return
+            from forklift_core.localization.insert_depth import _compose, _inverse
+
+            rear_now = tuple(float(v) for v in self.hooks.rear())
+            back = _compose(_inverse(tuple(snap["odom_now"])), tuple(scan["odom_rear"]))
+            self._insert_depth = {"p0": scan, "p0_map_rear": _compose(rear_now, back), "mount": tuple(snap["mount"]),
+                                  "transition_s": float(t)}
+        except Exception as exc:  # noqa: BLE001 -- any failure of the observation
+            self._insert_depth = {"p0": None, "reason": f"error: {type(exc).__name__}"}
+
+    def _insert_depth_end(self, t: float) -> None:
+        """Stage B2a: at the insert arrival, the end scan (the last within one scan period, before the lift's ramp),
+        the observe-only verdict, its record and warning. Nothing else changes: any error in it -- the import, the
+        match, the record line -- is the check's, and the lift goes on (Codex B2a impl review 2 P2)."""
+        rows = self.state.get("insert_depth") or []
+        before = len(rows)
+        try:
+            self._insert_depth_observe_end(t)
+        except Exception as exc:  # noqa: BLE001 -- any failure of the observation
+            self._insert_depth = None
+            if len(self.state.get("insert_depth") or []) == before:
+                self.state.setdefault("insert_depth", []).append(
+                    {"time_s": float(t), "verdict": "unmeasured", "reason": f"error: {type(exc).__name__}"})
+
+    def _insert_depth_observe_end(self, t: float) -> None:
+        from forklift_core.localization.insert_depth import is_candidate, observe_insertion
+
+        held, self._insert_depth = getattr(self, "_insert_depth", None) or {"p0": None, "reason": "no_p0"}, None
+        near_arrival = (self.near.get("arrival") or {}) if self.near is not None else {}
+        reason = str(near_arrival.get("reason", "path"))
+        row = {"time_s": float(t), "arrival_reason": reason,
+               "insertion_measured": self.state.get("insertion_measured")}
+        try:  # as at P0: an error is the check's, the lift as today (Codex B2a review P2)
+            scan, snap = self._insert_depth_scan(t)
+            if held["p0"] is None or scan is None:
+                row.update(verdict="unmeasured", reason=held.get("reason") if held["p0"] is None else "no_end_scan")
+            else:
+                p0 = held["p0"]
+                goal = tuple(float(v) for v in self.paths["insert"].poses[-1])
+                row.update(observe_insertion(
+                    p0["points"], scan["points"], p0_odom=tuple(p0["odom_rear"]), end_odom=tuple(scan["odom_rear"]),
+                    arrival_odom=tuple(snap["odom_now"]), p0_map_rear=held["p0_map_rear"], goal=goal,
+                    mount=held["mount"], p0_tilt=tuple(p0["tilt"]), end_tilt=tuple(scan["tilt"]),
+                    candidate=is_candidate("path_end" if reason == "path" else reason),
+                    truth={"p0_rear": p0.get("truth_rear"), "end_rear": scan.get("truth_rear")}))
+                row.update(p0_stamp_s=float(p0["stamp_s"]), end_stamp_s=float(scan["stamp_s"]),
+                           p0_scan_id=p0.get("scan_id"), end_scan_id=scan.get("scan_id"),
+                           p0_map_rear=list(held["p0_map_rear"]), goal=list(goal))
+        except Exception as exc:  # noqa: BLE001 -- any failure of the observation
+            row.update(verdict="unmeasured", reason=f"error: {type(exc).__name__}")
+        self.state.setdefault("insert_depth", []).append(row)
+        self.hooks.echo("INSERT_DEPTH " + self.hooks.record_json(row))
+        warn_ = getattr(self.hooks, "warn", None)
+        if warn_ is not None and row["verdict"] in ("would_redrive", "unmeasured"):
+            warn_(t, f"insert_depth_{row['verdict']}", {k: row.get(k) for k in (
+                "reason", "remaining_m", "remaining_least_m", "segment_m", "arrival_reason")}, key="insert_depth")
 
     def _withdraw_ask(self, t: float, rear, stage: str, newer_than=None) -> None:
         """Transport plan PR-b 1: the withdraw straight from where the truck stands -- back along its own heading, the
@@ -7782,6 +7863,50 @@ class MissionCore:
                 self.options.drive_geometry, lambda: self.settings["steering_command_rate_rad_s"])
         return self._kinematics
 
+    # --- plan 2026-12-10-sim-real-defects 3.1: the steering play inverse (option steer_play_learn) ----------------
+    STEER_PLAY_PHASES = ("observe", "approach", "transport", "return_home")  # path following; never the pocket phases
+
+    @property
+    def steer_play(self) -> SteeringPlayLearner | None:
+        """The learner when ``options.steer_play_learn`` is on (made on first use), else None. Kept for the run: the
+        truck's own play."""
+        if getattr(self.options, "steer_play_learn", "off") != "on":
+            return None
+        if getattr(self, "_steer_play", None) is None:
+            self._steer_play = SteeringPlayLearner(float(self.options.drive_geometry.wheelbase_m),
+                                                   STEERING_BACKLASH_RAD / 2.0)
+        return self._steer_play
+
+    def steer_play_observe(self, ds_m: float, dyaw_rad: float) -> None:
+        """The step since the last tick: signed encoder travel and the heading change from a source that sees the
+        wheels (the runner's gyro heading), before this tick's assembly."""
+        if self.steer_play is not None:
+            self.steer_play.observe(ds_m, dyaw_rad)
+
+    def steer_play_target(self, steering_target, motor_measured):
+        """The motor target for a steering target (a TELEOP tick's): unchanged when off."""
+        if self.steer_play is None:
+            return np.asarray(steering_target, dtype=float)
+        return self.steer_play.target(steering_target, motor_measured, self.options.drive_geometry.max_steering_rad)
+
+    def steer_play_preview(self, steering_target, motor_measured):
+        """What ``steer_play_target`` would command, nothing changed (the TELEOP creep's steering error)."""
+        if self.steer_play is None:
+            return np.asarray(steering_target, dtype=float)
+        return self.steer_play.preview(steering_target, motor_measured, self.options.drive_geometry.max_steering_rad)
+
+    def _steer_play_applies(self) -> bool:
+        near = self.near
+        replan = getattr(self, "scene_replan", None)
+        return (self.ms.phase in self.STEER_PLAY_PHASES
+                and not (near is not None and near.get("tracker") is not None)
+                and getattr(self, "scene_escape", None) is None
+                # a scene replan's standing presteer settles on the nominal angle (Codex fix round 5 P2)
+                and not (replan is not None and replan.active()))
+
+    def steer_play_record(self) -> dict | None:
+        return None if self.steer_play is None else self.steer_play.record()
+
     def _real_vehicle(self) -> bool:
         return bool(getattr(self.options, "real_vehicle", False))
 
@@ -8646,10 +8771,13 @@ class MissionCore:
             requested_speed = 0.0
             wheel_curvature = kin.held_curvature(steering_command)
             drive = kin.stopped(steering_command) if wheel_curvature is None else kin.command(0.0, wheel_curvature)
-        target_steering = (
-            steering_command.copy() if (estop_holding or obstacle_hold or dwell_hold or cusp_hold or refused)
-            else np.asarray(drive.steering_rad)
-        )
+        held_ = estop_holding or obstacle_hold or dwell_hold or cusp_hold or refused
+        target_steering = steering_command.copy() if held_ else np.asarray(drive.steering_rad)
+        if self.steer_play is not None:
+            if not held_ and self._steer_play_applies():
+                target_steering = self.steer_play_target(target_steering, actual_steering)
+            else:
+                self.steer_play.follow(actual_steering)  # another controller or a hold: the model follows
         # Creep while steering catches up; log the measured physical response.
         steering_error = kin.steering_error(target_steering, actual_steering)
         wheel_speed = creep(requested_speed, steering_error, kin.creep_threshold_rad)

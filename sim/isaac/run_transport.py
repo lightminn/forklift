@@ -496,6 +496,14 @@ def arguments() -> argparse.Namespace:
         "without it the mission runs on with S4a-2's protection.",
     )
     parser.add_argument(
+        "--insert-depth-check",
+        choices=("off", "observe"),
+        default="off",
+        help="Stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): at each insertion's end, measure the "
+        "depth reached from two LiDAR scans and record / warn the verdict; the motion is unchanged. Needs "
+        "--slam-feedback; batch runs only.",
+    )
+    parser.add_argument(
         "--near-inject",
         choices=("correction", "mismatch"),
         default=None,
@@ -1477,6 +1485,55 @@ def arguments() -> argparse.Namespace:
         "row (1 / 2 / 2.5 %% of range) and MT6701 1.5 deg for steering -- read as one sigma "
         "('max') or as three sigma ('3sigma'); wheel rates keep 0.2 rad/s (no datasheet value).",
     )
+    # docs/plans/2026-12-10-sim-real-defects.md: real-truck defects, off by default (estimates, not truck values)
+    parser.add_argument(
+        "--steer-backlash-rad",
+        type=float,
+        default=None,
+        help="Plant-side steering play: each front steering joint (the wheel side) follows the command (the motor "
+        "side, where the KTH sits) only past half this play either way; the plant's steering measurement and the "
+        "encoder model read the motor side. Unset: no play, as every earlier run. 0.117 is the truck's provisional "
+        "play (real_vehicle.STEERING_BACKLASH_RAD).",
+    )
+    parser.add_argument(
+        "--wheel-slip-seed",
+        type=int,
+        default=None,
+        help="Counted rear wheel spin: PR-1's slip events (odom_faults: start spin, sustained, one wheel, lock) "
+        "started as the drive allows them, at most one per 20 s, drawn from this seed; only the encoders count "
+        "them (the truck moves as before). Needs a team-spec --encoder-model.",
+    )
+    parser.add_argument(
+        "--wheel-radius-error",
+        type=float,
+        default=None,
+        help="The rear wheel encoders count this fraction more rotation than the truck rolls (0.01: the odometry "
+        "reads 1 %% too far -- a rolling radius 1 %% under the model's). Needs a team-spec --encoder-model.",
+    )
+    parser.add_argument(
+        "--wheel-spin-seed",
+        type=int,
+        default=None,
+        help="Wheel spin with no travel (plan 2026-12-10-sim-real-defects 3.3): events of 1.5 s, at most one per 40 s, "
+        "at a start or while moving, drawn from this seed; during one every wheel target is zero (the truck does not "
+        "go) and the encoders count the commanded rear rotation. Needs a team-spec --encoder-model.",
+    )
+    parser.add_argument(
+        "--steer-half-play-rad",
+        type=float,
+        default=0.0,
+        help="The vehicle's known half steering play (plan 2026-12-10-sim-real-defects 3.4; apart from the injected "
+        "--steer-backlash-rad): the planner's and tracker's curvature keep their shares of what the wheels reach at the "
+        "chassis model's steering limit minus it. 0 (default) leaves the settings as they are.",
+    )
+    parser.add_argument(
+        "--steer-play-learn",
+        choices=("off", "on"),
+        default="off",
+        help="The steering play inverse (plan 2026-12-10-sim-real-defects 3.1): on path-following and TELEOP ticks the "
+        "motor target leads by the play learned per side from the gyro-heading odometry's turn (near straight, "
+        "capped at the provisional half-play). Needs --odometry-heading gyro.",
+    )
     parser.add_argument("--slam-reply-timeout", type=float, default=90.0)
     parser.add_argument(
         "--perception-mount",
@@ -1875,6 +1932,12 @@ def arguments() -> argparse.Namespace:
             parser.error("--slam-feedback forbids --planning-target oracle_nominal")
     if args.slam_noise_seed is not None and args.slam_feedback is None:
         parser.error("--slam-noise-seed requires --slam-feedback")
+    if getattr(args, "insert_depth_check", "off") != "off" and (args.slam_feedback is None or args.live):
+        # stage B2a: the noisy scans the SLAM link is sent; the match runs at the arrival tick, so not in a live loop
+        parser.error("--insert-depth-check observe needs --slam-feedback and a batch run (not --live)")
+    if getattr(args, "insert_depth_check", "off") != "off" and args.record_boundary:
+        # Codex B2a review P2: the replay restores only the watched state, not the scan store the physics step fills
+        parser.error("--insert-depth-check observe does not go with --record-boundary")
     if args.slam_map_bundle is not None and (args.slam_feedback is None or not args.expected_map_id):
         parser.error("--slam-map-bundle requires --slam-feedback and --expected-map-id")
     if args.expected_map_id is not None and args.slam_map_bundle is None:
@@ -2031,6 +2094,29 @@ def arguments() -> argparse.Namespace:
         parser.error("--pocket-check is not defined for a team-spec --encoder-model yet (no speed bound / replay rule)")
     if args.encoder_model != "reported" and not args.record_slam:
         parser.error("--encoder-model reads the encoders into the SLAM record and odometry; it needs --record-slam")
+    if args.steer_backlash_rad is not None and not (math.isfinite(args.steer_backlash_rad)
+                                                     and 0.0 <= args.steer_backlash_rad <= 0.5):
+        parser.error("--steer-backlash-rad must be in [0, 0.5] rad")
+    for name_, value_ in (("--wheel-slip-seed", args.wheel_slip_seed), ("--wheel-radius-error", args.wheel_radius_error),
+                          ("--wheel-spin-seed", args.wheel_spin_seed)):
+        if value_ is not None and args.encoder_model == "reported":
+            parser.error(f"{name_} changes what the encoders count; it needs a team-spec --encoder-model")
+    defects_ = [n_ for n_, v_ in (("--steer-backlash-rad", args.steer_backlash_rad),
+                                  ("--wheel-slip-seed", args.wheel_slip_seed),
+                                  ("--wheel-radius-error", args.wheel_radius_error),
+                                  ("--wheel-spin-seed", args.wheel_spin_seed)) if v_ is not None]
+    if defects_ and args.record_boundary:
+        parser.error(f"{', '.join(defects_)} not replayable with --record-boundary: the defects' state moves in the "
+                     "physics step the replay does not run (Codex fix round 6 P2)")
+    if args.steer_play_learn == "on" and args.record_boundary:
+        parser.error("--steer-play-learn on is not replayable: the replay does not run the physics step the learner "
+                     "is fed in (Codex fix round 5 P2)")
+    if args.steer_play_learn == "on" and args.odometry_heading != "gyro":
+        parser.error("--steer-play-learn on needs --odometry-heading gyro (a turn read from the steering would teach "
+                     "the play from the sensor it compensates)")
+    if args.wheel_radius_error is not None and not (math.isfinite(args.wheel_radius_error)
+                                                     and abs(args.wheel_radius_error) <= 0.1):
+        parser.error("--wheel-radius-error must be a fraction within +-0.1")
     if args.odometry_wheel_radius_m is not None:
         if not args.record_slam:
             parser.error("--odometry-wheel-radius-m is the SLAM odometry's radius; it needs --record-slam")
@@ -2886,6 +2972,9 @@ def write_slam_record(args, state, scenario, factory, log, lidar_config, spool: 
         "wheel_rate_sign": "positive rolls the truck forward (drive command sign)",
         "steering_order": ["front_left", "front_right"],
         "encoder_model": state.get("encoder_model") or {"name": "reported"},
+        **({"plant_defects": state["plant_defects"]} if state.get("plant_defects") else {}),
+        **({"steer_play": state["steer_play"]} if state.get("steer_play") else {}),
+        **({"curvature_play": args.curvature_play} if getattr(args, "curvature_play", None) else {}),  # plan 3.4
         # M-a0: a boundary-recorded run's slam log is never measurement evidence (P0a reads this file).
         "record_boundary": bool(args.record_boundary),
         "odometry_geometry": {
@@ -3661,8 +3750,14 @@ def operator_deadline(args, started: float | None = None) -> float:
 def live_arbiter_config(args, *, lift_limit_m: float, catchup_steps: int):
     """The live arbiter's configuration (the live runtime's and the early console's: B-P2c adopts one arbiter)."""
     from forklift_core.safety.arbiter import ArbiterConfig
+    from forklift_core.safety.teleop_drive import TeleopLimits
 
-    return ArbiterConfig(tick_s=1 / 120, lift_limit_m=lift_limit_m,
+    play_ = getattr(args, "curvature_play", None)
+    # sim real defects 3.4 (Codex curvature review 1 P2): a tour is driven through TELEOP, whose curvature cap the
+    # probe's TourDriver scales its commands by -- with a half play the cap keeps its share of the wheels' reach too
+    teleop_ = {} if not play_ else {"teleop_limits": TeleopLimits(
+        curvature_inv_m=TeleopLimits().curvature_inv_m * float(play_["scale"]))}
+    return ArbiterConfig(tick_s=1 / 120, lift_limit_m=lift_limit_m, **teleop_,
                          command_max_age_s=(0.30 - catchup_steps / 120) / args.live_factor,
                          video_max_age_s=(0.50 - catchup_steps / 120) / args.live_factor,
                          frame_window_s=max(5.0, 2 * 0.50 / args.live_factor),
@@ -6713,7 +6808,20 @@ def drive(S, isaac) -> None:
     # Sim-to-real P0-4 4a: the actuation calls go through one object made from the robot as wrapped above (the
     # record sees the same Vehicle/Controller calls). Its signature is temporary; the contract shared with the
     # real-vehicle port is fixed in step 4a'. Made after the phase line, where drive()'s own body begins.
-    plant = IsaacPlant(robot, isaac.action, wheels, steers, lift_index)
+    # docs/plans/2026-12-10-sim-real-defects.md: the plant-side steering play and the counted wheel defects (getattr:
+    # a replayed setup's args predate them); both None unless asked for
+    from forklift_core.plant.sim_defects import CountedWheels, SteeringPlay, WheelSpin
+
+    steer_play = (SteeringPlay(args.steer_backlash_rad) if getattr(args, "steer_backlash_rad", None) is not None
+                  else None)
+    counted_wheels = None
+    wheel_spin = WheelSpin(args.wheel_spin_seed) if getattr(args, "wheel_spin_seed", None) is not None else None
+    spin_box = {"on": False, "rear_cmd": None}  # the spin now, the rear rates last commanded (what a spin counts)
+    if (getattr(args, "wheel_slip_seed", None) is not None or getattr(args, "wheel_radius_error", None) is not None
+            or wheel_spin is not None):
+        counted_wheels = CountedWheels(getattr(args, "wheel_slip_seed", None),
+                                       getattr(args, "wheel_radius_error", None) or 0.0)
+    plant = IsaacPlant(robot, isaac.action, wheels, steers, lift_index, play=steer_play)
     # docs/plans/2026-11-01-standstill-wheel-hold.md S1/S0: made here, after the binding prologue, from the arguments (not setup values), so a
     # setup recorded before them and an off run bind nothing new; off keeps the dwell lock path below as is
     stand_hold = None
@@ -6971,6 +7079,8 @@ def drive(S, isaac) -> None:
     # the odometry rear axle at the last scan's acquisition (plan 2026-10-27 A-v6 PR-2a: the live scan media's
     # odom_pose; read by the live display path only, never saved)
     scan_odom_at = [None]
+    # stage B2a: the last scan sent to the SLAM link with its odometry, truth pose and tilt (None: the check is off)
+    insert_depth_box = {"scan": None} if getattr(args, "insert_depth_check", "off") != "off" else None
     slam = None
     shared_scan = False  # plan v10: set with --record-slam when the layer shares the SLAM LiDAR
     # step_world replaces this before the main loop; captures call through it.
@@ -7902,6 +8012,8 @@ def drive(S, isaac) -> None:
                                 observe_start_backoff=getattr(args, "observe_start_backoff", "off"),
                                 # docs/plans/2026-11-17-goal-band-and-cusp-retry.md A and B: off in a record from before them
                                 goal_creep_band=getattr(args, "goal_creep_band", "off"),
+                                # plan 2026-12-10-sim-real-defects 3.1: off in a record from before it
+                                steer_play_learn=getattr(args, "steer_play_learn", "off"),
                                 cusp_replan_retry=getattr(args, "cusp_replan_retry", "off"),
                                 # docs/plans/2026-11-02-near-leg-end-stand-c2.md: off in a record from before the option
                                 near_end_stand=getattr(args, "near_end_stand", "off"),
@@ -7975,8 +8087,16 @@ def drive(S, isaac) -> None:
                                 depth_quantize_mm=args.depth_quantize_mm, drive_geometry=drive_geometry,
                                 command_accel_mps2=COMMAND_ACCEL_MPS2, dt=dt, pickup_zone=pickup_zone,
                                 tracker_profile=args.tracker_profile, DOCKING_RETRY=DOCKING_RETRY,
-                                ROUND2_KEEP_M=ROUND2_KEEP_M, **bottom_deck_options()),
+                                ROUND2_KEEP_M=ROUND2_KEEP_M, **bottom_deck_options(),
+                                **({} if insert_depth_box is None else {"insert_depth_check": args.insert_depth_check})),
     )
+    if insert_depth_box is not None:
+        # stage B2a: the core's view of the last scan (read at the insert's start and end only)
+        core.hooks.insert_depth_last_scan = lambda: {
+            "scan": insert_depth_box["scan"], "odom_now": tuple(float(v) for v in slam["odom_rear"]),
+            "period_s": 1.0 / int(lidar_config["rate_hz"]),
+            "mount": (abs(args.rear_axle_offset_m) + float(laser_mount.xyz_m[0]), float(laser_mount.xyz_m[1]),
+                      float(laser_mount.yaw_rad))}
     # M-a3 (docs/plans/2026-10-16-m-a3-mission-commands.md E1): the batch run submits its scenario's mission itself,
     # outside the loop -- the default path is a run with this one submit and no command in any tick.
     # The schedule of a --mission-commands run (plan E2); None without one, and then nothing below applies a command.
@@ -8754,7 +8874,24 @@ def drive(S, isaac) -> None:
             slam_log["wheel_angles_rad"].append(wheel_angles)
             if encoder_model is not None:
                 # The team's encoders, read from the joint angles this tick (row = the interval ending now).
-                increments_, steering_measured_, counts_ = encoder_model.read(wheel_angles[2:4], steer_true)
+                rear_counted_ = wheel_angles[2:4]
+                if counted_wheels is not None:
+                    # plan 2026-12-10-sim-real-defects: what the wheels count (slip events, radius error), the true
+                    # rear speed and the applied command deciding when an event may start
+                    speed_now_mps_ = float(np.mean(rates_true[2:4])) * float(args.drive_geometry.wheel_radius_m)
+                    command_now_mps_ = float((state.get("applied_command") or (0.0, []))[0])
+                    spin_box["on"] = wheel_spin is not None and wheel_spin.step(
+                        stamp_now, speed_mps=speed_now_mps_, command_mps=command_now_mps_)
+                    spin_rates_ = None
+                    if spin_box["on"] and spin_box["rear_cmd"] is not None:
+                        # the rotation last commanded -- none once the applied command is zero (a preempt, a stop
+                        # since: Codex fix round 4 P2)
+                        spin_rates_ = spin_box["rear_cmd"] if command_now_mps_ != 0.0 else np.zeros(2)
+                    rear_counted_ = list(counted_wheels.counted(
+                        stamp_now, wheel_angles[2:4], speed_mps=speed_now_mps_, command_mps=command_now_mps_,
+                        spin_rates=spin_rates_))
+                increments_, steering_measured_, counts_ = encoder_model.read(
+                    rear_counted_, steer_true + plant.steering_offset())  # the KTH reads the motor side of a play
                 slam_log["wheel_counts"].append(counts_)
                 slam_log["wheel_increments_rad"].append(increments_)
                 slam_log["steering_measured_rad"].append(steering_measured_)
@@ -8765,6 +8902,7 @@ def drive(S, isaac) -> None:
                     slam_log["drive_command_zero"].append(command_zero_)
             if slam is not None and encoder_model is not None:
                 previous_yaw = slam["odom_rear"][2]
+                previous_odom_ = tuple(float(v) for v in slam["odom_rear"])
                 dyaw_ = None
                 if slam.get("gyro") is not None:
                     # Gyro-heading plan G2 (A) D2: the sample, the standstill bias, the heading increment (None
@@ -8810,12 +8948,21 @@ def drive(S, isaac) -> None:
                 slam["odom_speed"] = slam["odometry"].interval_speed
             elif slam is not None:
                 rates = slam["noise"].wheel_rates(rates_true[2:4])
-                angles = slam["noise"].steering(steer_true)
+                angles = slam["noise"].steering(steer_true + plant.steering_offset())
                 previous_yaw = slam["odom_rear"][2]
+                previous_odom_ = tuple(float(v) for v in slam["odom_rear"])
                 slam["odom_rear"] = slam["odometry"].update(stamp_now, rates, angles)
                 slam["odom_speed"] = float(np.mean(rates)) * odometry_wheel_radius(args)
             if slam is not None:
                 slam["odom_yaw_rate"] = (slam["odom_rear"][2] - previous_yaw) * 120.0
+                if getattr(args, "steer_play_learn", "off") == "on":
+                    # plan 2026-12-10-sim-real-defects 3.1: the step's signed travel and turn from the gyro-heading
+                    # odometry (never the steering), before this tick's command
+                    pdx_ = float(slam["odom_rear"][0]) - previous_odom_[0]
+                    pdy_ = float(slam["odom_rear"][1]) - previous_odom_[1]
+                    core.steer_play_observe(
+                        pdx_ * math.cos(previous_odom_[2]) + pdy_ * math.sin(previous_odom_[2]),
+                        math.remainder(float(slam["odom_rear"][2]) - previous_odom_[2], math.tau))
                 if getattr(args, "live", False):
                     # M-c (plan C2): the vehicle time the odometry sample was made, before the SLAM exchange below
                     # waits (live only: a batch run's clock reads are recorded and replayed).
@@ -8909,6 +9056,26 @@ def drive(S, isaac) -> None:
                     range_max_m=scan_pattern.range_max_m,
                 )
             slam["last_sent_ranges"] = sent  # the noisy scan, as docking sees it
+            if insert_depth_box is not None:
+                try:  # the check's own failure leaves no scan (unmeasured), never the run's (Codex B2a review P2)
+                    from scan_capture import yaw_roll_pitch
+
+                    yaw_t_, roll_t_, pitch_t_ = yaw_roll_pitch(now_q)
+                    off_t_ = abs(args.rear_axle_offset_m)
+                    sent_ = np.asarray(sent, dtype=float)
+                    angles_ = scan_pattern.angle_min_rad + scan_pattern.angle_increment_rad * np.arange(len(sent_))
+                    keep_ = (np.isfinite(sent_) & (sent_ >= scan_pattern.range_min_m)
+                             & (sent_ < scan_pattern.range_max_m - 1e-6))
+                    insert_depth_box["scan"] = {
+                        "stamp_s": float(stamp_now), "scan_id": int(slam["scan_id"]),
+                        "points": np.column_stack((sent_[keep_] * np.cos(angles_[keep_]),
+                                                   sent_[keep_] * np.sin(angles_[keep_]))),
+                        "odom_rear": tuple(float(v) for v in slam["odom_rear"]),
+                        "tilt": (float(roll_t_), float(pitch_t_)),
+                        "truth_rear": (float(now_base[0]) - off_t_ * math.cos(yaw_t_),
+                                       float(now_base[1]) - off_t_ * math.sin(yaw_t_), float(yaw_t_))}
+                except Exception:  # noqa: BLE001 -- any failure of the observation's scan
+                    insert_depth_box["scan"] = None
             if pose_box["rt"] is not None:  # plan 3.3: the scans the SLAM link was sent, for the check's scan sets
                 pose_box["rt"].on_scan(float(stamp_now), sent, slam_odom_base(), bool(slam.get("stop_now")))
             if slam["tracker"].applied is not None:
@@ -11694,6 +11861,10 @@ def drive(S, isaac) -> None:
                                 live_pallet_full.advance(driven_)  # plan D14: the manual clear's end check too
                     live_state["odom_prev"] = odom_now_
                     target_steer_ = np.asarray(core.kinematics.command(1.0, live.arbiter.drive.kappa).steering_rad)  # 4a'
+                    if live_state.get("teleop_play"):
+                        # plan 2026-12-10-sim-real-defects 3.1: the creep sees the target the inverse will send
+                        # (Codex fix round 5 P2), only after a TELEOP tick that applied it
+                        target_steer_ = core.steer_play_preview(target_steer_, actual_steering)
                     core.cargo.observe(ms.phase, rear)  # plan D4: the insert's anchors and trace, at the tick's end
                     # plan D4b: the recent odometry trajectory a back-out retraces (odometry, never the control pose)
                     core.observe_motion(slam["odom_rear"] if slam is not None else rear)
@@ -11748,6 +11919,7 @@ def drive(S, isaac) -> None:
                             open_=pose_open(out_))  # plan 2026-11-06 1.3: the tick's final output
                         if audit_on_:
                             pose_box["rt"].audit.after("note_tick", t)
+                    live_state["teleop_play"] = False  # set again below on a TELEOP tick that applies the inverse
                     if out_.source == "teleop":
                         if args.live_test_permit_compare:
                             # The bundle's inputs each teleop cycle, for the offline coverage check (teleop bundle margin
@@ -11758,7 +11930,17 @@ def drive(S, isaac) -> None:
                         # Sim-to-real 4a': the core's kinematics (the simulation's: the same Ackermann and slew)
                         drive = core.kinematics.command(out_.speed_mps, out_.curvature_inv_m)
                         slewed_ = steer_before_.copy()
-                        core.kinematics.slew_steering(slewed_, np.asarray(drive.steering_rad), dt)
+                        teleop_target_ = np.asarray(drive.steering_rad)
+                        if core.steer_play is not None:
+                            if out_.policy.drive_mode != "reverse_straight":
+                                teleop_target_ = core.steer_play_target(teleop_target_, actual_steering)
+                            else:
+                                # the straight reverse checks the measured steering against 0: no lead (Codex fix
+                                # round 5 P1)
+                                core.steer_play.follow(actual_steering)
+                        live_state["teleop_play"] = (core.steer_play is not None
+                                                     and out_.policy.drive_mode != "reverse_straight")
+                        core.kinematics.slew_steering(slewed_, teleop_target_, dt)
                         steering_command[:] = slewed_
                         requested_speed = float(drive.speed_mps)
                         tick_vars.sync(requested_speed=requested_speed)  # 4e-1a
@@ -11789,8 +11971,9 @@ def drive(S, isaac) -> None:
                         applied={"speed_mps": float(drive.speed_mps), "curvature_inv_m": float(drive.curvature_inv_m),
                                  "steering_rad": [float(v) for v in steering_command]},
                         speed_mps=float(speed_now_),
-                        # measured, not commanded: the joints as they stand (contract 6)
-                        steering_rad=[float(v) for v in robot.get_joint_positions()[steers]],
+                        # measured, not commanded: the joints as they stand (contract 6); with a steering play the
+                        # motor side the KTH reads (plan 2026-12-10-sim-real-defects: the tour driver judges by it)
+                        steering_rad=[float(v) for v in robot.get_joint_positions()[steers] + plant.steering_offset()],
                         lift_m=float(robot.get_joint_positions()[lift_index[0]]),
                         # the path being followed, for the page's map (display only): none without a running mission
                         plan_key=live_plan_key_, plan_poses=live_plan_poses_)
@@ -11867,7 +12050,13 @@ def drive(S, isaac) -> None:
                         "effort": None if efforts_ is None else [float(v) for v in np.asarray(efforts_())[wheels]],
                         "base": [float(base[0]), float(base[1]), float(yaw)],
                         "pallet": [float(ppos[0]), float(ppos[1]), float(pallet_yaw)]}) + "\n")
-                plant.drive_wheels(np.asarray(drive.wheel_rates_rad_s), wheel_lock["q"])
+                if wheel_spin is not None:
+                    spin_box["rear_cmd"] = np.asarray(drive.wheel_rates_rad_s, dtype=float)[2:4].copy()
+                if spin_box["on"]:
+                    # plan 2026-12-10-sim-real-defects 3.3: the wheels spin, the truck does not go
+                    plant.drive_wheels(np.zeros(len(wheels)), wheel_lock["q"])
+                else:
+                    plant.drive_wheels(np.asarray(drive.wheel_rates_rad_s), wheel_lock["q"])
                 if raised_plan_ is not None:  # lift-height plan 2.3: the stand window's "wheel output sent zero"
                     raised_io_["wheels_zero"] = bool(np.all(np.asarray(drive.wheel_rates_rad_s, dtype=float) == 0.0))
                 if slam is not None:
@@ -12368,6 +12557,15 @@ def drive(S, isaac) -> None:
                     )
                     + "\n"
                 )
+            if getattr(args, "steer_play_learn", "off") == "on" and "core" in locals():
+                state["steer_play"] = core.steer_play_record()  # the learned play at the end (plan 3.1)
+            if steer_play is not None or counted_wheels is not None or wheel_spin is not None:
+                # plan 2026-12-10-sim-real-defects: what was injected (meta.json plant_defects), the slip events included
+                state["plant_defects"] = {
+                    "plan": "docs/plans/2026-12-10-sim-real-defects.md", "estimates": True,
+                    "steering_play": None if steer_play is None else steer_play.record(),
+                    "counted_wheels": None if counted_wheels is None else counted_wheels.record(),
+                    "wheel_spin": None if wheel_spin is None else wheel_spin.record()}
             if slam_log is not None and "slam_log.joint" in spooled_:
                 write_slam_record(args, state, replace(scenario, destination=truth_destination), factory, slam_log,
                                   lidar_config, spool={"joint": "slam_log.joint", "scan": "slam_log.scan",
@@ -12634,6 +12832,26 @@ def validate_before_isaac(args: argparse.Namespace) -> dict:
     )
     args.carriage_limit_m = read_carriage_limit_m(args.forklift_urdf)
     require_curvature_within_model(settings, args.drive_geometry)
+    half_play_ = float(getattr(args, "steer_half_play_rad", 0.0) or 0.0)
+    args.curvature_play = None
+    if half_play_ != 0.0 or not math.isfinite(half_play_):
+        # plan 2026-12-10-sim-real-defects 3.4 (lead 2026-12-10): saturated, a played wheel drives the limit minus half
+        # the play (26811: 0.24-0.27 against the tracker's 0.36), so both curvatures keep their shares of that reach
+        from forklift_core.control.steering_play import play_curvature_scale
+
+        g_ = args.drive_geometry
+        # the loaded rule's curvature was measured without the play's loss (Codex curvature review 1 P2)
+        require(getattr(args, "loaded_curvature_rule", None) is None,
+                "--steer-half-play-rad: not with --loaded-curvature-rule (its curvature was measured without the play)")
+        try:
+            scale_ = play_curvature_scale(g_.wheelbase_m, g_.track_m, g_.max_steering_rad, half_play_)
+        except ValueError as exc:
+            require(False, f"--steer-half-play-rad: {exc}")
+        settings = {**settings, "planner_curvature_inv_m": settings["planner_curvature_inv_m"] * scale_,
+                    "tracker_curvature_inv_m": settings["tracker_curvature_inv_m"] * scale_}
+        args.curvature_play = {"half_play_rad": half_play_, "scale": scale_,
+                               "planner_inv_m": settings["planner_curvature_inv_m"],
+                               "tracker_inv_m": settings["tracker_curvature_inv_m"]}
     if getattr(args, "loaded_curvature_rule", None) is not None:
         # the loaded curvature rule: refused before Isaac when the tracker or the model cannot command it
         from chassis_contract import kinematic_curvature_limit_inv_m

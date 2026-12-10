@@ -200,6 +200,7 @@ class CameraDisplay:
 
 # ==================================================================== opening the camera (once, at start)
 OPEN_DEADLINE_S = 8.0   # the start waits this long for the camera, then goes on without it (Codex plan review P2)
+RESET_EXTRA_S = 30.0    # #27: once the opening thread began a hardware reset, the start waits this much longer
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "real"
 
 
@@ -247,18 +248,34 @@ class OpenedCamera:
     model_why: str | None
     depth: object | None = None   # teleop console (d): the depth display (not started), None when not made
     depth_why: str | None = None
+    reset: dict | None = None     # #27: the one hardware reset made at the open (missing, still_missing, timings)
 
 
 def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None,
-                deadline_s: float = OPEN_DEADLINE_S) -> OpenedCamera:
+                deadline_s: float = OPEN_DEADLINE_S, reset=None, first_s: float | None = None,
+                reset_extra_s: float = RESET_EXTRA_S, clock=time.monotonic) -> OpenedCamera:
     """Lock and start the D435i owner with colour in a thread of its own, the display tapped onto its colour callback
     before the start; wait ``deadline_s`` for it. Past the deadline the start goes on without the picture: that thread
     makes no further SDK call after the one it is in (no start once abandoned), lets a hold never started go, and keeps
     a started one in the error's ``late`` for the session's end. ``model_of(owner)`` -> camera_model; its failure
-    leaves the picture on without the overlay. Raises ``CameraUnavailable`` with the reason."""
+    leaves the picture on without the overlay. Raises ``CameraUnavailable`` with the reason.
+
+    #27 (lead 2026-12-07): a started owner whose streams have not all delivered within ``first_s`` (and no loss
+    reported -- a loss stays the loss path's) has its owner closed with the serial's lock kept, its device
+    hardware-reset once (``reset``, ``d435i_owner.reset_device``) and a fresh owner built on that serial
+    (``hold_factory(keep=(serial, lock))``), tapped again (``depth_of`` makes a fresh depth display) and started. The
+    reset starts only before the deadline -- that check and the reset's mark are one step under the lock -- and while
+    the reset call runs the start waits for it (it never overlaps the console's start; capped at twice
+    ``reset_extra_s``), then ``reset_extra_s`` more for the fresh owner. What stays silent after it is said in
+    ``reset`` (``still_missing``); the pictures that do come are kept (Codex #27 r1 P2-6)."""
+    import d435i_owner as d4
+
+    reset = d4.reset_device if reset is None else reset
+    first_s = d4.FIRST_SAMPLE_S if first_s is None else float(first_s)
     done = threading.Event()
     lock = threading.Lock()
-    box: dict = {"abandoned": False}
+    box: dict = {"abandoned": False, "resetting": False}
+    t_end = clock() + float(deadline_s)
     late = LateOpen()
 
     def abandoned() -> bool:
@@ -274,36 +291,83 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
             close_quietly(hold)
 
     def work() -> None:
-        hold, out = None, None
+        hold, out, reset_info, missing = None, None, None, []
         try:
             hold = hold_factory()
-            if abandoned():
-                settle(hold)
-                return
-            owner = hold.owner
-            display = CameraDisplay(store, epoch=epoch, loss_probe=owner.loss_probe)
-            owner.color_tap = display.tap
-            depth, depth_why = None, None
-            if depth_of is not None:
-                try:  # teleop console (d): its failure is the depth picture's only (Codex plan review P2)
-                    depth = depth_of(owner)
-                    owner.depth_tap = depth.tap
-                except Exception as exc:  # noqa: BLE001
-                    owner.depth_tap, depth, depth_why = None, None, f"{type(exc).__name__}: {exc}"
-            if abandoned():  # past the deadline while being tapped (Codex depth r1 P2): no start once abandoned
-                settle(hold)
-                return
-            hold.start()
+            for attempt in (0, 1):
+                if abandoned():
+                    settle(hold)
+                    return
+                owner = hold.owner
+                display = CameraDisplay(store, epoch=epoch, loss_probe=owner.loss_probe)
+                owner.color_tap = display.tap
+                depth, depth_why = None, None
+                if depth_of is not None:
+                    try:  # teleop console (d): its failure is the depth picture's only (Codex plan review P2)
+                        depth = depth_of(owner)
+                        owner.depth_tap = depth.tap
+                    except Exception as exc:  # noqa: BLE001
+                        owner.depth_tap, depth, depth_why = None, None, f"{type(exc).__name__}: {exc}"
+                if abandoned():  # past the deadline while being tapped (Codex depth r1 P2): no start once abandoned
+                    settle(hold)
+                    return
+                hold.start()
+                missing = owner.wait_first(first_s)
+                if owner.loss_probe() is not None:
+                    missing = []  # a reported loss: the loss path's (the display turns itself off), never a reset
+                if not missing or attempt == 1:
+                    break
+                if abandoned() or clock() >= t_end:  # past the deadline: no close for a reset either
+                    settle(hold)
+                    return
+
+                def go(owner):
+                    # after the close, one step under the lock (Codex #27 r2 P2-2/P2-4): a deadline passed or a loss
+                    # reported meanwhile -> no reset; else the reset is marked before it is issued
+                    with lock:
+                        if box["abandoned"] or clock() >= t_end:
+                            return "past_deadline"
+                        if owner.loss_probe() is not None:
+                            return f"lost:{owner.loss_probe()}"
+                        box["resetting"] = True
+                        return None
+
+                def issue_ok():
+                    # right before the command goes out (Codex #27 r3 P2-1): a start that gave up sends no reset
+                    with lock:
+                        if box["abandoned"]:
+                            return False
+                        box["issued_at"] = clock()
+                        return True
+
+                def reset_done():
+                    with lock:
+                        box["resetting"], box["reset_end"] = False, clock()
+
+                old = hold
+                try:
+                    hold, info = d4.reset_and_rehold(old, lambda serial, lk: hold_factory(keep=(serial, lk)),
+                                                     reset=reset, go=go, reset_done=reset_done, issue_ok=issue_ok)
+                except Exception as exc:  # noqa: BLE001 -- the camera stays off, its reason said
+                    hold = None
+                    if getattr(old, "started", False) and getattr(old, "lock", None) is not None:
+                        late.keep(old)  # its close raised: still streaming, closed (and released) at the end
+                    if isinstance(exc, d4.ResetSkipped) and str(exc) == "past_deadline":
+                        return  # the start went on without the picture; the old owner closed, its lock released
+                    raise CameraUnavailable(f"camera_reset:{type(exc).__name__}: {exc}", late=late) from exc
+                reset_info = {"missing": list(missing), **info}
             intr = getattr(owner.src, "color_intr", None)
             if not intr:
                 raise CameraUnavailable("colour_not_opened")
+            if reset_info is not None:
+                reset_info["still_missing"] = list(missing)
             model, model_why = None, None
             if model_of is not None:
                 try:
                     model = model_of(owner)
                 except Exception as exc:  # noqa: BLE001 -- the overlay only: the picture stays on
                     model_why = f"{type(exc).__name__}: {exc}"
-            out = OpenedCamera(display, hold, int(intr["width"]), model, model_why, depth, depth_why)
+            out = OpenedCamera(display, hold, int(intr["width"]), model, model_why, depth, depth_why, reset_info)
         except BaseException as exc:  # noqa: BLE001 -- every failure is a reason; the console starts without it
             if abandoned():
                 settle(hold)
@@ -324,9 +388,32 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
         raise CameraUnavailable(f"{type(exc).__name__}: {exc}") from exc
     done.wait(deadline_s)
     with lock:
-        if "out" not in box:
+        extend = "out" not in box and (box["resetting"] or "reset_end" in box)
+        if "out" not in box and not extend:
             box["abandoned"] = True
             raise CameraUnavailable(f"open_timeout: {deadline_s:g} s", late=late)
+    if extend:
+        # #27 (Codex r2 P2-2, r3 P2-1/P2-2), by phase: before the command goes out the reset may be given up (past
+        # reset_extra_s; issue_ok then refuses it); once issued it is waited for -- never overlapping the console's
+        # start -- up to the reset's own bound (beyond it the SDK hangs); after it the fresh owner gets reset_extra_s
+        # from the reset's end, no other cap
+        t_ext = clock()
+        while True:
+            done.wait(0.05)
+            with lock:
+                if "out" in box:
+                    break
+                now = clock()
+                if box["resetting"] and "issued_at" not in box:
+                    late_now = now >= t_ext + reset_extra_s
+                elif box["resetting"]:
+                    late_now = now >= box["issued_at"] + d4.RESET_GONE_S + d4.RESET_BACK_S + reset_extra_s
+                else:
+                    late_now = now >= box.get("reset_end", t_ext) + reset_extra_s
+                if late_now:
+                    box["abandoned"] = True
+                    raise CameraUnavailable(f"open_timeout: {deadline_s:g} s + {reset_extra_s:g} s after a reset",
+                                            late=late)
     out = box["out"]
     if isinstance(out, CameraUnavailable):
         raise out
@@ -342,8 +429,9 @@ def close_quietly(hold) -> None:
         pass
 
 
-def hold_from_files(config: Path = CONFIG):
-    """The owner as the operating entry points build it (the same four files), colour on for the picture."""
+def hold_from_files(config: Path = CONFIG, keep=None):
+    """The owner as the operating entry points build it (the same four files), colour on for the picture. ``keep``:
+    ``(serial, lock)`` after a #27 reset (``hold_d435i``'s)."""
     import yaml
 
     from d435i_owner import hold_d435i
@@ -360,7 +448,7 @@ def hold_from_files(config: Path = CONFIG):
     imu = imu_source_config_from(load("imu.yaml"))
     return hold_d435i(depth_config_from(load("depth.yaml")), camera_owner_from(load("camera_owner.yaml")),
                       accel_hz=imu.accel_hz, gyro_hz=imu.gyro_hz,
-                      accel_gap_s=float(imu_config_from(load("safety_watch.yaml")).gap_max_s), colour=True)
+                      accel_gap_s=float(imu_config_from(load("safety_watch.yaml")).gap_max_s), colour=True, keep=keep)
 
 
 # ==================================================================== the page's camera_model (overlay, display only)

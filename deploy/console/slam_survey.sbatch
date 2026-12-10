@@ -19,7 +19,8 @@
 #   LAYER_BUDGET (config/layer_latency_budget.yaml, as isaac_live.sbatch; off: none): a survey made with it still
 #   matches the bundles made before it (the budget is no shared input); compare surveys only at the same value
 #   optional: PORT (8799), FACTOR (0.4), SEED (0), EXTRA_ARGS (split on spaces), TOUR (a tour .npz), TOUR_CONFIG
-#   (config/slam_survey_tour.yaml: the judged region's aisles), CYCLE (P-1:D-1,P-1:D-0, without TOUR: the missions,
+#   (config/slam_survey_tour.yaml: the judged region's aisles), PLAY_WARMUP_M (0: metres of near-straight passes before
+#   the tour for the steering play learner, sim real defects plan 3.1), CYCLE (P-1:D-1,P-1:D-0, without TOUR: the missions,
 #   pallet:destination), REFERENCE_RUN (a run of operational missions: its observation poses, its path recorded),
 #   RIGID_RUN (a run of this scene whose scene.usda the moving check lists when the epoch exported none -- a tour
 #   plans no mission, and the runner exports its stage when a mission plans; its stage provenance must match),
@@ -100,6 +101,14 @@ JOB=${SLURM_JOB_ID:-local$$}
 # the survey's mapping params, relative to the repository (the bridge container sees it under /workspace)
 MAP_PARAMS=${MAP_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml}
 [ -f "$ROOT/$MAP_PARAMS" ] || { echo "no mapping params $MAP_PARAMS"; exit 2; }
+# SLAM window plan PR-1 (docs/plans/2026-12-10-slam-window-08.md): the survey params' 0.8 m search window broke both
+# conveyor maps without the sparse-scan gate (11.5 m, 2.3 m), so a survey always passes the gate to its bridge -- 150
+# unless given (outside the conveyors no recorded scan had fewer than 586 returns, so it never acts there); under 150
+# refused (the conveyor's breaking keyframes had 8-29 returns)
+SPARSE_MIN_RETURNS=${SPARSE_MIN_RETURNS:-150}
+{ [[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$SPARSE_MIN_RETURNS))" -ge 150 ]; } \
+  || { echo "SPARSE_MIN_RETURNS must be a count of returns of at least 150 (the survey's 0.8 m window needs the gate)"; exit 2; }
+SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
 # a session scene file (the explore rooms, tools/explore_scenes.py) needs the near re-draw on, as the runner requires
 # of every session (run_transport.py; riib passes it too); added to EXTRA_ARGS so the shared runner.sh stays as it is
 if [ -n "${SCENE_FILE:-}" ]; then
@@ -120,11 +129,26 @@ from forklift_core.localization.gyro import launcher_record
 for k, v in launcher_record(*sys.argv[1:]).items(): print(f"{k}={shlex.quote(v)}")' "$ROOT" "$GYRO_MODEL" "$GYRO_LAYER") \
     || { echo "GYRO: the model or its layer's age table does not read"; exit 2; }
 fi
+if [ -n "${TOUR:-}" ]; then
+  # sim real defects 3.4 (Codex curvature review 1 P2): a tour planned for one half play is never driven with another
+  "$VENV_PY" -c 'import sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+import argparse, numpy as np, survey_tour
+p = argparse.ArgumentParser(add_help=False)  # read as the runner reads it: = form, the last one wins
+p.add_argument("--steer-half-play-rad", type=float, default=0.0)
+run = p.parse_known_args(sys.argv[3].split())[0].steer_half_play_rad
+with np.load(sys.argv[2]) as t:
+    tour = float(t["steer_half_play_rad"]) if "steer_half_play_rad" in t.files else 0.0
+m = survey_tour.half_play_match(tour, {"steer_half_play_rad": run})
+sys.exit(0 if m["ok"] else "TOUR planned for half play %s rad, EXTRA_ARGS drive %s rad" % (m["tour_rad"], m["run_rad"]))' \
+    "$ROOT" "$TOUR" "${EXTRA_ARGS:-}" || exit 2
+fi
 {
   printf 'ROOT=%q\nBASE_SCENE=%q\nFORKLIFT_URDF=%q\nVENV_PY=%q\nJOB=%q\nCPU0=%q\n' \
     "$ROOT" "$BASE_SCENE" "$FORKLIFT_URDF" "$VENV_PY" "$JOB" "$CPU0"
   printf 'PORT=%q\nFACTOR=%q\nSEED=%q\nEXTRA_ARGS=%q\n' "${PORT:-8799}" "${FACTOR:-0.4}" "${SEED:-0}" "${EXTRA_ARGS:-}"
   printf 'MAP_PARAMS=%q\n' "$MAP_PARAMS"
+  printf 'SPARSE_MIN_RETURNS=%q\n' "$SPARSE_MIN_RETURNS"  # the bridge's sparse-scan gate (SLAM window plan PR-1)
   # a survey maps: the runner's localization arguments stay off whatever the submitting shell exported (console P3)
   printf 'MAP_BUNDLE=\nMAP_START_POSE=\n'
   printf 'START_POSE=\n'  # nor does it relocalize: it starts at the scene's start (B-P2)
@@ -153,6 +177,7 @@ cat > "$OUT/bridge.sh" <<'EOT'
 mkdir -p "$2/bridge" "$2/sock"
 docker run -d --name "slam_survey_${JOB}_e$1" --network none --cpuset-cpus "$CPU0" --memory 4g --group-add 2000 \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e SLAM_SERIALIZE=/out/bundle/map -e SLAM_PARAMS="/workspace/$MAP_PARAMS" \
+  -e SLAM_SPARSE_MIN_RETURNS="$SPARSE_MIN_RETURNS" \
   -v "$ROOT:/workspace:ro" -v "$2/bridge:/out" -v "$2/sock:/run/slam" \
   forklift/ros2-dev:jazzy bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "-0.12,0.0,1.05,0.0" persistent >/dev/null
 EOT
@@ -267,7 +292,7 @@ if [ "${EXPLORE:-off}" = on ]; then
   PROBE_SCENARIO=(--scenario explore --explore-zone "${EZ[@]}" --explore-time-s "${EXPLORE_TIME_S:-2400}"
                   --explore-path-m "${EXPLORE_PATH_M:-150}")
 elif [ -n "${TOUR:-}" ]; then
-  PROBE_SCENARIO=(--scenario tour --tour-path "$TOUR")
+  PROBE_SCENARIO=(--scenario tour --tour-path "$TOUR" --tour-play-warmup-m "${PLAY_WARMUP_M:-0}")
 else
   PROBE_SCENARIO=(--scenario cycle --cycle "${CYCLE:-P-1:D-1,P-1:D-0}")
 fi

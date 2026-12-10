@@ -1028,6 +1028,8 @@ def input_files_skipping(
 # stops) and the near-tracking options themselves.
 RUN_SPECIFIC_ARGUMENTS = (
     "output",
+    # stage B2a (2026-12-10): observe-only instrumentation at the insert's end; the motion is unchanged
+    "insert_depth_check",
     # plan 2026-11-30-slam-localization-accuracy 6.2: accepts a changed scene's map mismatch, recorded only when given;
     # the scene file itself is still compared by content
     "slam_map_scene_change",
@@ -1252,7 +1254,12 @@ POST_MEASUREMENT_ARGUMENTS = {
                               "pose_diag_capture": False,
                               # 2026-11-08 the vehicle-side F1 block (plan 2026-11-08-f1-vehicle-block 2.5): no earlier
                               # run had it (none placed a start and ran a mission)
-                              "operator_placed_auto": "allow"}
+                              "operator_placed_auto": "allow",
+                              # 2026-12-10 the real-truck defects (plan 2026-12-10-sim-real-defects): none before
+                              "steer_backlash_rad": None, "wheel_slip_seed": None, "wheel_radius_error": None,
+                              "wheel_spin_seed": None, "steer_play_learn": "off",
+                              # plan 2026-12-10-sim-real-defects 3.4: no earlier run scaled its curvature
+                              "steer_half_play_rad": 0.0}
 # Arguments that only add records to a run (M-a0 boundary record, docs/plans/2026-10-15-m-a05-boundary.md
 # section 5): any value matches the measurement condition. The recorder only reads (values are copied before
 # a call runs), so what it can change is wall-clock timing, to which runs are already sensitive (render

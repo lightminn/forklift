@@ -22,11 +22,12 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from forklift_core.hostclock import ELAPSED_SCALE, mcu_span_ms, mono_floor_ns
+from forklift_core.hostclock import ELAPSED_SCALE, RATE_RHO_MAX, mcu_span_ms, mono_floor_ns
 from forklift_core.live.loaded_stop import LoadedStopWatch, sent_of
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_case_a as rca
 from forklift_core.live import real_slam_end
+from forklift_core.live.link_rate import LinkRate
 from forklift_core.live.real_hold import HoldAllowance
 from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_step
 from forklift_core.live.output_book import Frame, OutputBook
@@ -182,6 +183,10 @@ def motion_allowed(transport) -> bool:
 # The ARM's longest wait on a frame the read pool's fallback reads in this process (one Jetson frame took up to
 # about 8 s on 2026-12-07); past it the mission ends as cancelled "parent_read_hold" (Codex GIL round 3 P2-2)
 PARENT_READ_HOLD_S = 30.0
+# plan 2026-12-10-rate-guard-autonomy-observe D3 (lead 2026-12-10): a mission submitted before the MCU clock rate is
+# verified waits at its ARM for the verdict; past this the mission ends with the reason (about b / rho of baseline:
+# 10-40 s on the real link)
+RATE_HOLD_S = 90.0
 
 
 @dataclass
@@ -393,7 +398,8 @@ class RealLoop:
                  kappa_max_inv_m: float = 0.0, pallet_size=None, imu_source=None, start_rear=None,
                  rear_offset_m: float | None = None, declared_speed_mps: float = DECLARED_SPEED_MPS,
                  scan_feed=None, events=None, operating: bool = False, scan_events=None,
-                 imu_unqualified: bool = False, d5_region=None, recognition=None, recovery_writer=None) -> None:
+                 imu_unqualified: bool = False, d5_region=None, recognition=None, recovery_writer=None,
+                 rate_rho: float = RATE_RHO_MAX) -> None:
         self.core, self.session, self.permit, self.port, self.host = core, session, permit, port, host
         # P4b-2 (design 2026-12-04-p4b-executor-wiring §2 items 8, 9, 11): the durable record's wiring, inert
         # without a claim (``transport.ownership``); made at the first claim when not given
@@ -425,6 +431,9 @@ class RealLoop:
         # refusal bundle 2 (plan 2.2): the assembly's warnings ({precondition, file, key, line, applied}), shown on the
         # preconditions panel as ``warned`` and warned once at the run's start
         self.precondition_warnings: list = []
+        # #27: the start's D435i reset, what stayed silent and what that turned off (camera, IMU face, recognition)
+        # -- set by the operating CLI before the session; shown first among the preconditions, never a block
+        self.camera_notice: dict | None = None
         self.raised_lift = None  # 17-a: the run's frozen real_lift_plan.RealLift (None or no plan: a floor job)
         self.operator_load: dict | None = None
         self._insert_moving = False
@@ -500,6 +509,16 @@ class RealLoop:
         if real_layer is not None:
             real_layer.defer_submit = True  # placements at the tick head, the computation after this tick's track()
         self.delay_bound = delay_bound
+        # the MCU clock-rate guard on the delay bound's anchors (plan 2026-12-10-rate-guard-autonomy-observe D1): the
+        # readiness's link reason and, on a strict bound, the drift allowance; none without a bound (the CPU rigs)
+        self.rate = None if delay_bound is None else LinkRate(delay_bound, rate_rho)
+        self._rate_out_edge = False  # an out-of-range verdict found in this tick's receive: latched before permit.tick
+        self._rate_hold: tuple | None = None  # (mission_id, since ns): a submitted mission's ARM waiting for the verdict
+        self._rate_wait = None  # the work-clock wait the hold opened (the commands' list entry), None when none
+        self._rate_seen = None if self.rate is None else self.rate.guard.verdict
+        # the console hub's hand-over gate (plan 2026-12-10-console-hub 3; ``set_handover``): a hub-started run holds
+        # its session DISARM and its ARM until this connection saw the truck stand -- the ARM through the same hold
+        self.handover = None
         self.state_delay_s = float(state_delay_s)
         self.v_scan_mps = (1.5 * float(max_speed_mps)) if v_scan_mps is None else float(v_scan_mps)
         self.kappa_max = float(kappa_max_inv_m)
@@ -1502,6 +1521,14 @@ class RealLoop:
             # refusal and evidence boundaries (plan 2.5)
             "operating": self.operating,
             "imu_unqualified": self.imu_unqualified,
+            # plan D4: the MCU clock-rate verdict (None without a delay bound)
+            "rate": None if self.rate is None else {**self.rate.view(),
+                                                     "holding_arm_s": None if self._rate_hold is None
+                                                     or not self.rate.waiting()
+                                                     else round((int(self.clock()) - self._rate_hold[1]) / 1e9, 1),
+                                                     "hold_limit_s": RATE_HOLD_S},
+            # the console hub's hand-over (plan 2026-12-10-console-hub 3): None when not hub-started
+            "handover": None if self.handover is None else self.handover.view(int(self.clock())),
             "scan": {"last_refusal": self._scan_refusal_now(), "boundaries": self.scan_boundaries,
                      # bundle 5a: each sensor's open sparse or empty episode, for the console's warning line
                      "sparse": self._scan_sparse_view(),
@@ -1598,7 +1625,8 @@ class RealLoop:
         warned = [dict(w) for w in self.precondition_warnings]
         warned_ids = {w["precondition"] for w in warned}
         return {"passed": [c for c in self.preconditions_passed if c not in warned_ids], "warned": warned,
-                "load": self._operator_load_now(), "runtime": rows}
+                "load": self._operator_load_now(), "runtime": rows,
+                "camera": None if self.camera_notice is None else dict(self.camera_notice)}
 
     def _scan_refusal_now(self):
         try:
@@ -2782,15 +2810,28 @@ class RealLoop:
         self._console_disarm = True  # taken inside the console cycle; the emergency branch runs right after it
 
     # --- the head -------------------------------------------------------------------------------------------------
+    def set_handover(self, gate) -> None:
+        """A hub-started run (plan 2026-12-10-console-hub 3): ``gate`` (``handover_gate.HandoverGate``) takes every
+        STATE; the permit holds its session DISARM, and the ARM waits in the clock-rate hold, until it opens."""
+        self.handover = gate
+        self.permit.handover = gate
+
     def _on_state(self, state, rx_ns: int) -> None:
         last = self._last_seen  # (boot, MCU time) of the newest STATE taken -- kept across sample clears
         if last is not None and state.boot_id == last[0] and state.mcu_time_us <= last[1]:
             return  # a duplicate (or older) sample of this boot: no second count
+        if self.handover is not None and not self.handover.opened:
+            self.handover.on_state(int(rx_ns), state)
+            if self.handover.opened:  # the record's evidence of the hand-over stand, before any ARM it allowed
+                self._emit({"t": "handover_open", "ns": int(rx_ns), **(self.handover.evidence or {})})
         if last is not None and state.boot_id != last[0]:
             # a new boot (also after a device loss and empty ticks, round 3 P1-3): the old boot's samples are no
             # evidence of anything now
             self.samples.clear()
             self._rebooted = True
+            if self.rate is not None:
+                self.rate.reset()  # the old boot's rate and narrowed allowance go now (Codex plan r1); the guard
+                # would reset at the first new anchor, but the bound must not keep the narrowed allowance till then
             self.odom_gen += 1
             self._motion_mcu_until = None  # another clock; a rebooted MCU acts on no earlier frame
             self._wheel_mcu_until = None
@@ -2801,6 +2842,12 @@ class RealLoop:
         if self.delay_bound is not None:
             # every STATE's delay bound, kept by (boot, MCU time) -- a read's STATEs share one receipt time (6a design 2)
             self.delay_bound.add(sample_)
+            if self.rate is not None:
+                if self.rate.on_sample():
+                    self._rate_out_edge = True  # plan D3: the permit is latched after this receive, before its tick
+                if self.rate.guard.verdict != self._rate_seen:
+                    self._rate_seen = self.rate.guard.verdict
+                    self._emit({"t": "rate", "ns": int(rx_ns), "boot": int(state.boot_id), **self.rate.view()})
             self._sample_delay[(int(state.boot_id), int(state.mcu_time_us))] = (int(rx_ns),
                                                                                 self.delay_bound.delay_s(sample_))
             if self.on_first_bounded_state is not None and self.anchor_rx_ns is None:
@@ -3792,6 +3839,70 @@ class RealLoop:
                 pass
         return rec
 
+    def _rate_hold_step(self, now_ns: int, t: float, ms) -> bool:
+        """D3 (lead 2026-12-10): whether this tick's ARM is held for the clock-rate verdict. The hold is bound to the
+        mission from its first tick until its ARM is asked (a tick where another wait keeps the ARM back does not
+        restart it) and its deadline is judged before a verdict may release it (impl r2 P2-3). While it holds, the work
+        clocks stand still (impl r2 P2-1) and the host's lift ramp does not step (``ramp_hold``, impl r2 P2-2)."""
+        cmds, permit = self.core.commands, self.permit
+        pending = (((self.rate is not None and self.rate.strict) or self.handover is not None)
+                   and cmds.status == "running"
+                   and cmds.adopted_id == cmds.mission_id and ms.phase == "approach"
+                   and self.adopted_for != cmds.mission_id and permit.state == ra.OFF)
+        hold = self._rate_hold
+        if hold is not None and (not pending or hold[0] != cmds.mission_id):
+            self._rate_hold = hold = None
+            w = self._rate_wait
+            if w is not None and w[1] is None and cmds.waits and cmds.waits[-1] is w:
+                cmds.end_wait(t)  # a hold that ends without its ARM gives the clocks back
+            self._rate_wait = None
+        if hold is None and pending and self._arm_hold_reason(now_ns) is not None:
+            self._rate_hold = hold = (cmds.mission_id, int(now_ns), False)
+        if hold is None:
+            return False
+        if not hold[2] and now_ns - hold[1] > RATE_HOLD_S * 1e9:
+            self._rate_hold = None
+            # closes the hold's wait too; the reason is the hold's own (the clock rate first, then the hand-over)
+            cmds.terminate("cancelled", t, self._arm_hold_reason(now_ns) or "clock_rate_unverified")
+            self._rate_wait = None
+            return True
+        if self._arm_hold_reason(now_ns) is None:
+            # verified (or out of range: the ARM's readiness latches it) within the deadline: released, the deadline no
+            # longer counts while another wait keeps the ARM back
+            self._rate_hold = (hold[0], hold[1], True)
+            return False
+        if hold[2]:
+            self._rate_hold = hold = (hold[0], hold[1], False)  # a boot change took the verdict back: waiting again
+        if not (cmds.waits and cmds.waits[-1][1] is None):
+            cmds.begin_wait(t)
+            self._rate_wait = cmds.waits[-1]
+        return True
+
+    def _arm_hold_reason(self, now_ns: int) -> str | None:
+        """What holds a submitted mission's ARM: the clock-rate verdict (D3), then the hub's hand-over stand."""
+        if self.rate is not None and self.rate.strict and self.rate.waiting():
+            return "clock_rate_unverified"
+        if self.handover is not None and self.handover.motion_hold(int(now_ns)) is not None:
+            return "handover_unconfirmed"
+        return None
+
+    def _rate_latch(self, now_ns: int) -> None:
+        """plan D3 (Codex plan r1 P2-2): a rate found out of range in this tick's receive takes the authorization away
+        before the permit's tick -- in STOP_PENDING there may be no new frame for the readiness to judge before the
+        stop's own confirmation. Called on both the receive's normal and failed paths (impl r1 P2-3)."""
+        if not self._rate_out_edge:
+            return
+        self._rate_out_edge = False
+        permit = self.permit
+        if permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING):
+            self._emit({"t": "cause", "ns": int(now_ns), "why": "link:clock_rate", "where": "rate"})
+            self._cause = (int(now_ns), "link:clock_rate")
+            self._bind_permit(now_ns)
+            try:
+                permit.latch(now_ns, "link:clock_rate")
+            except Exception:  # noqa: BLE001 -- its DISARM is queued before anything that can fail
+                pass
+
     def _head(self, now_ns: int, t: float, interval, rec: TickRecord) -> None:
         core, permit, host = self.core, self.permit, self.host
         if core.slam is not None:
@@ -3803,6 +3914,7 @@ class RealLoop:
             self.transport.receive(host, now_ns, limit=MAX_STATES_PER_TICK)
         except Exception as exc:  # noqa: BLE001 -- RX failing: the permit still retries its DISARM and judges its deadline
             self._odometry_head(now_ns, t)  # the STATEs taken before the failure count (a break among them locks)
+            self._rate_latch(now_ns)  # a rate found out of range before the failure still comes first (impl r1 P2-3)
             host.tick(now_ns)
             self._bind_permit(now_ns)
             permit.tick(now_ns)
@@ -3810,6 +3922,7 @@ class RealLoop:
             self._emergency(now_ns, rec.reason)
             return
         self._hil_watch()  # 7r plan 3: the round follows every loss and boot change as the receive shows it
+        self._rate_latch(now_ns)
         if host.disconnects != self._disconnects:
             # a device loss (a same-boot reconnect included): the queue, the samples and the stand go with it
             self._disconnects = host.disconnects
@@ -4095,6 +4208,8 @@ class RealLoop:
                 and getattr(self.permit, "_disarm_first_ns", None) is None:
             self._resession = False
             self.delay_bound.restart_check()
+            if self.rate is not None:
+                self.rate.reset()
             self.permit.restart_session(now_ns)
 
     def _d5_confirm_required(self) -> bool:
@@ -4546,6 +4661,14 @@ class RealLoop:
         self.waiting = None
         self._mark_stop()  # 5d (7.1 6)
         if self.permit.state == ra.LATCHED:
+            if reason in ra.OPERATOR_DISARMS:
+                # the operator's DISARM after an automatic latch: a latch while latched retries the DISARM only, now
+                # explicit -- never held by the hub's hand-over (Codex PR-1a r3 P1)
+                self._bind_permit(now_ns)
+                try:
+                    self.permit.latch(now_ns, reason)
+                except Exception:  # noqa: BLE001 -- as below
+                    pass
             return  # latched already: its DISARM is retried every 100 ms, not renewed each tick (round 2 P2-2)
         # a mission the permit does not collect yet (before its ARM) ends with any latch, whatever the cause (5a,
         # Codex impl round 6 P2-2): read before the latch moves the permit off OFF
@@ -5006,6 +5129,9 @@ class RealLoop:
                    and not (ready_wait or "").startswith("wait:"))  # no ARM while a wait holds (Codex 4c impl P2-3)
         # a frame read in this process holds the ARM to the next tick; none -> the gate shuts in the same step. A hold
         # past PARENT_READ_HOLD_S ends the mission (Codex GIL round 3 P2-2); the read itself is left to finish
+        # D3 (lead 2026-12-10): the submit was taken; its ARM waits for a verified clock rate, then goes by itself (an
+        # out-of-range verdict is a latch reason, never a wait)
+        rate_held = self._rate_hold_step(now_ns, t, ms)
         held = arm_due and self.parent_read_gate is not None and self.parent_read_gate.hold_arm()
         if not held:
             self._parent_hold_since_ns = None
@@ -5015,7 +5141,7 @@ class RealLoop:
             if now_ns - self._parent_hold_since_ns > PARENT_READ_HOLD_S * 1e9:
                 self._parent_hold_since_ns = None
                 cmds.terminate("cancelled", t, "parent_read_hold")
-        if arm_due and not held:
+        if arm_due and not held and not rate_held:
             why = self._pre_arm_refusal(now_ns)  # the existing refusals first (round 3 P2-2)
             gate_imu = ("ok", None)
             if self.imu_watch is not None and not self._bypassed("imu") and why in (None, "not_still"):
@@ -5026,8 +5152,13 @@ class RealLoop:
                 self.adopted_for = cmds.mission_id
                 if self.imu_watch is not None and why is None and gate_imu[1] is not None:
                     self.imu_watch.arm(gate_imu[1])  # frozen before the ARM is asked (design 4)
-                cmds.begin_wait(t)
-                self._arm_wait = cmds.waits[-1]  # the ARM's own wait: the one the ready permit closes (PR-a 12)
+                if not (self._rate_wait is not None and cmds.waits and cmds.waits[-1] is self._rate_wait
+                        and self._rate_wait[1] is None):
+                    cmds.begin_wait(t)
+                # the ARM's own wait: the one the ready permit closes (PR-a 12); after a clock-rate hold, the hold's
+                # wait goes on as the ARM's (impl r2 P2-1: the hold is no work time)
+                self._arm_wait = cmds.waits[-1]
+                self._rate_wait = None
                 a_ = self.link.a
                 # 6a (premise review round 2 P1-3): the authority the ARM and its zero are written under
                 self._arm_binding = (None if a_.lease is None else a_.lease.lease_id, a_.control_gen)
@@ -5140,7 +5271,7 @@ class RealLoop:
         if core.jobs is not None and not plan_wait_ and core.job_pending():
             plan_wait_ = True
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte
-        ramp_hold = layer_stop is not None or self._stale_read or (
+        ramp_hold = layer_stop is not None or self._stale_read or self._rate_hold is not None or (
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
@@ -6549,6 +6680,14 @@ class RealLoop:
         def gate(frame, write) -> bool:
             gate.keep = False
             if frame.kind == "DISARM":
+                hg = self.handover
+                if hg is not None and not hg.opened and not getattr(self.permit, "explicit_disarm", False):
+                    # hub-started, never armed: a DISARM queued before the board's STOPPING arrived waits at the queue
+                    # head while the board brakes (Codex PR-1a r2 P1-2) -- judged at the write, not at the queueing; a
+                    # half-written one is abandoned (the transport's poison), its episode's retry asks again (r3 P1)
+                    if hg.disarm_hold(int(self.clock())) is not None:
+                        gate.keep = True
+                        return False
                 write()
                 return True
             continuing = frame is getattr(self.transport, "partial_frame", None)

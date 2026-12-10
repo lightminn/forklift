@@ -40,6 +40,7 @@ for _blas in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLI
 from forklift_core.hostclock import PairClock, mono_ns  # noqa: E402
 from forklift_core.live.real_run import map_occupancy, mission_geometry  # noqa: E402,F401 -- re-exported (tests)
 from forklift_core.live.real_loop import mission_counts  # noqa: E402 -- the end record's F1/validation counts
+from forklift_core.live.handover_gate import HandoverGate, write_close_verdict  # noqa: E402
 
 EXIT_FAILED = 1
 SLAM_LAUNCH = "launch"  # --slam-bridge launch (or omitted): the operating run starts its own bridge
@@ -231,7 +232,33 @@ def run_real_precheck(args) -> int:
 # --- the operating REAL run (unlock U3e-1, docs/plans/2026-11-26-real-operating-assembly.md 6.1) ---------------------
 # HIL / replay arguments that have no meaning on the operating run (refused, not ignored)
 REAL_FORBIDDEN = (("hil", False), ("hil_model", None), ("hil_model_arg", None), ("hil_inject", None),
-                  ("hil_slam_bridge", None), ("replay", None), ("allow_synthetic", False), ("map_bundle", None))
+                  ("hil_slam_bridge", None), ("replay", None), ("allow_synthetic", False), ("map_bundle", None),
+                  ("hil_rate_rho", None))
+# the HIL run's MCU clock-rate bound (plan 2026-12-10-rate-guard-autonomy-observe): the pty model's clock follows the
+# host's MONOTONIC, and the operating 0.001 needs about 30 s of baseline on the HIL round trips (the teleop HIL tests'
+# 0.05 verifies in about a second)
+HIL_RATE_RHO = 0.05
+
+
+def _hil_rate_rho(args) -> float:
+    """The HIL run's rate bound: ``--hil-rate-rho``, else 0.05 -- but a replay (7r, a judgement run) keeps the
+    operating 0.001 unless told otherwise (Codex plan r2 P2-2)."""
+    from forklift_core.live import real_run as rr
+
+    if args.hil_rate_rho is not None:
+        return float(args.hil_rate_rho)
+    return rr.RUN_RATE_RHO if getattr(args, "replay", None) is not None else HIL_RATE_RHO
+def _rate_marks(args, prep) -> dict:
+    """The run head's rate bound; a replay on any other bound than the operating one is no evidence (Codex impl r1
+    P2-4: a relaxed bound verifies sooner and narrows nothing, so C14 and every judgement must not read it)."""
+    from forklift_core.live import real_run as rr
+    from forklift_core.live.synthetic import OUTPUT_MARKS
+
+    rho = _hil_rate_rho(args)
+    relaxed = prep.replay is not None and rho != rr.RUN_RATE_RHO
+    return {"rate_rho": rho, **(dict(OUTPUT_MARKS, rate_rho_relaxed=True) if relaxed else {})}
+
+
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -455,13 +482,13 @@ def _bundled_spec():
         return None
 
 
-def _hold_d435i_owner(cfgs):
+def _hold_d435i_owner(cfgs, keep=None):
     """The D435i owner from the configs prep kept (5b-2b): its serial locked, the owner built with that lock; nothing
-    written to the device until the holder starts it."""
+    written to the device until the holder starts it. ``keep``: ``(serial, lock)`` after a #27 reset."""
     from d435i_owner import hold_d435i
 
     return hold_d435i(cfgs.depth, cfgs.camera, accel_hz=cfgs.imu.accel_hz, gyro_hz=cfgs.imu.gyro_hz,
-                      accel_gap_s=cfgs.gap_max_s, provisional_ring=True)
+                      accel_gap_s=cfgs.gap_max_s, provisional_ring=True, keep=keep)
 
 
 def _hold_camera(rr, prep, held, end, owner_factory) -> int | None:
@@ -488,6 +515,54 @@ def _hold_camera(rr, prep, held, end, owner_factory) -> int | None:
         return refuse(changed)
     try:
         hold.start()
+    except (RuntimeError, OSError, ValueError) as err:
+        return refuse([f"camera_start_failed:{type(err).__name__}:{err}"])
+    import d435i_owner as d4  # the factory already imported it (the SDK is imported by hold_d435i, not here)
+
+    missing = hold.owner.wait_first(d4.FIRST_SAMPLE_S)
+    if missing and hold.owner.loss_probe() is None:  # a reported loss is the loss path's, never a reset (r1 P2-2)
+        # #27 (lead 2026-12-07): a stream that never started -- the owner closed with its serial's lock kept, the
+        # device hardware-reset once, a fresh owner on that serial started again; before the sources and the console,
+        # never while driving. What stays wrong is a warning, not a refusal (Codex #27 r1 P2-3): the run goes on and
+        # C7 judges the accelerometer as always (imu:unqualified keeps the autonomy off)
+        t0 = time.monotonic()
+        reset = getattr(owner_factory, "reset_device", None) or d4.reset_device  # a test factory brings its own
+        still, why = list(missing), None
+        try:
+            new, info = d4.reset_and_rehold(
+                hold, lambda serial, lock: owner_factory(cfgs, keep=(serial, lock)), reset=reset,
+                # a loss reported while the owner closed is the loss path's: no reset (Codex #27 r2 P2-4)
+                go=lambda owner: None if owner.loss_probe() is None else f"lost:{owner.loss_probe()}")
+        except Exception as err:  # noqa: BLE001 -- a close, reset or rebuild that failed: the camera is off
+            info, why = {}, f"{type(err).__name__}: {err}"
+            if hold.lock is None:  # the old owner closed and its lock handed on (released by the failure)
+                held.owner_hold = None
+        else:
+            held.owner_hold = hold = new
+            changed = rr.owner_config_changed(prep.paths, prep.hashes)
+            if changed:
+                return refuse(changed)
+            try:
+                hold.start()
+            except Exception as err:  # noqa: BLE001 -- the fresh owner did not start: the camera is off
+                why = f"camera_start_failed:{type(err).__name__}:{err}"
+            else:
+                still = hold.owner.wait_first(d4.FIRST_SAMPLE_S)
+                if hold.owner.loss_probe() is not None:
+                    still = []  # lost meanwhile: the loss path's
+        held.camera_reset = {"missing": list(missing), "still_missing": list(still), "why": why, **info,
+                             "spent_s": time.monotonic() - t0}
+        end["camera_reset"] = dict(held.camera_reset)
+        if why is not None:
+            held.camera_off_reason = f"camera_reset:{why}"  # no owner face, no recognition; the run goes on
+            return None
+        # what stays silent takes away only what rests on it (Codex #27 r2 P2-5): no accel -> no IMU face (C7 reads it
+        # as unqualified at once, not only at the arming gate); no depth -> no recognition feed
+        if "a" in still:
+            held.imu_off_reason = "camera_reset:accel_silent"
+        if "depth" in still:
+            held.recognition_off_reason = "camera_reset:depth_silent"
+    try:
         held.owner_face = hold.owner.imu_face()
     except (RuntimeError, OSError, ValueError) as err:
         return refuse([f"camera_start_failed:{type(err).__name__}:{err}"])
@@ -709,9 +784,15 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         code = _hold_camera(rr, prep, held, end, owner_factory)
         if code is not None:
             return code
-        if stop.is_set() or _remaining(deadline) <= 0:
-            end["reason"] = "signal" if stop.is_set() else "real_startup_slow:camera"
-            return EXIT_FAILED
+        reset = getattr(held, "camera_reset", None)
+        if reset is not None:
+            # #27: the reset's own time is the start's, not a slow step's; what stayed wrong is a warning
+            deadline += float(reset["spent_s"])
+            record.put({"t": "warning", "kind": "camera_reset", **reset})
+            tail = (f"; the camera is off ({reset['why']}): no recognition, C7 keeps the autonomy off" if reset["why"]
+                    else f"; still silent: {','.join(reset['still_missing'])}" if reset["still_missing"] else "")
+            _screen_lines([f"camera_reset: {','.join(reset['missing'])} did not start; the D435i was reset once"
+                           + tail])
     # step 6: the sources, on a copy of the receiver claimed in step 3b
     try:
         sock = _scan_copy(held)
@@ -719,9 +800,12 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
         return 2
     try:
-        owner = None if held.owner_hold is None else held.owner_hold.owner
+        camera_off = getattr(held, "camera_off_reason", None)
+        imu_off = camera_off or getattr(held, "imu_off_reason", None)
+        recognition_off = camera_off or getattr(held, "recognition_off_reason", None)
+        owner = None if held.owner_hold is None or recognition_off else held.owner_hold.owner
         held.sources = sources = rr.make_real_sources(prep, host, tr, scan_sock=sock, slam_socket=held.slam_socket,
-                                                      imu_device=held.owner_face,
+                                                      imu_device=None if imu_off else held.owner_face,
                                                       connect_timeout_s=max(0.001, _remaining(deadline)),
                                                       owner=owner,
                                                       recognition_spec=None if getattr(owner, "ring", None) is None
@@ -729,16 +813,23 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                       record_recognition_dir=Path(args.out_dir) / "recognition"
                                                       if getattr(args, "record_recognition", False) else None)
         if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
-            record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
+            record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified),
+                        "reason": imu_off or sources.imu_reason})
         # the recognition feed (2026-12-05 feed plan): on, or off with its reason -- never a refusal of the run
         record.put({"t": "recognition_feed", "on": sources.recognition is not None,
-                    "reason": "imu_device_none" if getattr(args, "camera_off", False) else sources.recognition_reason,
+                    "reason": "imu_device_none" if getattr(args, "camera_off", False)
+                    else recognition_off or sources.recognition_reason,
                     "warnings": None if sources.recognition is None or sources.recognition.warnings is None
                     else sources.recognition.warnings(),
                     **({"record": _record_state(sources)} if getattr(args, "record_recognition", False) else {})})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
         run.loop.run_id = held.run_id  # 10b-2 (Codex round 4 P3): the handoff joins the run record by it
+        reset = getattr(held, "camera_reset", None)
+        if reset is not None:  # #27: the console's preconditions show it first (user 2026-12-08: the reason on top)
+            run.loop.camera_notice = {"missing": list(reset["missing"]), "still_missing": list(reset["still_missing"]),
+                                      "why": reset["why"], "camera_off": bool(camera_off),
+                                      "imu_off": bool(imu_off), "recognition_off": bool(recognition_off)}
         # PR-c2 D3 / C10: the session's duration, fixed once the sources (the recognition feed) are known
         held.duration = rr.session_duration(prep, recognition_on=sources.recognition is not None,
                                             requested_s=None if args.duration_s is None else float(args.duration_s))
@@ -793,10 +884,12 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     print(json.dumps(started), flush=True)
     # step 10: the session and the run; from the session's first act every exit goes through the closing
     end["duration"] = held.duration
+    _hub_gate(args, run)
     reason, closing = _run_session(run, sources, held.duration["applied_s"], stop, record, held, end,
                                    duration=held.duration)
     # step 11: the permission revoked and the fd released at once (the lock with it), the blocking cleanup after
     _release_device(held, "closing")
+    _hub_verdict(args, closing, reason)
     # PR-c2 exit contract: the body's verdict -- the end cause kept, the verdict beside it; the full transport needs
     # mission_done with this claim's insert record closed (after the close wait above)
     try:
@@ -813,6 +906,21 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         end.setdefault("end_fields_error", f"verdict:{type(err).__name__}:{err}")
         end["verdict"] = "end_fields_error"
         return EXIT_FAILED
+
+
+def _hub_gate(args, run) -> None:
+    """A hub-started run (plan 2026-12-10-console-hub 3): the hand-over gate before the session's first act."""
+    if getattr(args, "handover_gate", False):
+        run.loop.set_handover(HandoverGate())
+
+
+def _hub_verdict(args, closing, reason) -> None:
+    """The closing's verdict for the console hub's ``--hub-fd`` (confirmed only on a confirmed closing DISARM)."""
+    if getattr(args, "hub_fd", None) is None:
+        return
+    ok = closing == "confirmed"
+    write_close_verdict(args.hub_fd, mode="operating", stop="confirmed" if ok else "unconfirmed",
+                        reason=None if ok else str(closing), detail={"end_reason": reason})
 
 
 def _run_session(run, sources, duration_s, stop, record, held, end, duration=None):
@@ -1400,7 +1508,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                                     "duration_s": float(args.duration_s), "injections": injections,
                                     "transport_mode": resolved_mode(args),
                                     # 7r plan 4: what was replayed and the output marks
-                                    **({} if prep.replay is None else prep.replay.head())}))
+                                    **({} if prep.replay is None else prep.replay.head()),
+                                    **_rate_marks(args, prep)}))
     for line in rr.run_warning_lines(prep):
         print(line, file=sys.stderr, flush=True)
     # ④ the host and the transport: the first STATE of a verified HIL board
@@ -1427,7 +1536,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     # ⑤ the sources ⑥ the assembly (the same host and transport)
     try:
         held.sources = sources = rr.make_run_sources(prep, host, transport, slam_socket=args.hil_slam_bridge)
-        held.run = run = rr.assemble_run(prep, sources, events=record.put)
+        held.run = run = rr.assemble_run(prep, sources, events=record.put,
+                                         rate_rho=_hil_rate_rho(args))
     except (AssemblyRefused, SyntheticRefused) as err:
         end["reason"] = f"refused:{getattr(err, 'reasons', err)}"
         return 2
@@ -1457,6 +1567,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     # ⑧ the session (its first DISARM at once) ⑨ the run -- from the session's first act on, every exit goes through
     # the closing below (round 2 P3)
     inj = None
+    _hub_gate(args, run)
     try:
         now = time.monotonic_ns()
         run.start_session(now)
@@ -1491,6 +1602,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     except Exception as err:  # noqa: BLE001
         closing = f"closing_exception:{type(err).__name__}:{err}"
     reason = _settle_closes(run, end, reason, held)
+    _hub_verdict(args, closing, reason)
     loop = run.loop
     end.update(closing=closing, closing_started_ns=loop.closing_started_ns, closing_confirmed_ns=loop.closing_confirmed_ns,
                closing_disarms=[list(d) for d in loop.closing_disarms],
@@ -1647,6 +1759,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--hil-inject", action="append", default=None,
                     help="tests only: name:ms after the first moving DRIVE written "
                          "(scan|scan_lost|slam|tx|tx_keep|tx_partial|tx_release|axis_push)")
+    ap.add_argument("--hil-rate-rho", type=float, default=None,
+                    help=f"--hil: the MCU clock-rate guard's bound (default {HIL_RATE_RHO}; the operating run's is "
+                         "0.001 and refuses this argument)")
+    ap.add_argument("--hub-fd", type=int, default=None,
+                    help="the console hub's pipe (plan 2026-12-10-console-hub 3): the closing's verdict as one line")
+    ap.add_argument("--handover-gate", action="store_true",
+                    help="hub-started: no session DISARM while the board brakes, no ARM before this connection saw a "
+                         "stand")
     ap.add_argument("--hil-slam-bridge", default=None,
                     help="--hil: the real SLAM source on a real-mode bridge's Unix socket (PR 7 7c-1b-2b) instead of "
                          "the synthetic SLAM")

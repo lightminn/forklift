@@ -348,3 +348,218 @@ def test_a_window_with_too_few_samples_for_the_opened_rate_is_refused(tmp_path):
     finally:
         owner.close()
     assert e.value.code == "too_few_samples"
+
+
+# --- #27: the start's wait for every stream, and the one hardware reset ----------------------------------------------
+class GyroAccelFrame(MotionFrame):
+    """Gyro and accel by turns, as the real motion module sends both."""
+
+    def get_profile(self):
+        return Profile("stream.gyro" if self.n % 2 else "stream.accel", "format.motion_xyz32f", fps=200)
+
+
+def test_every_stream_s_first_arrival_is_waited_for(tmp_path):
+    owner, _ = make_owner(tmp_path, motion_frame=GyroAccelFrame)
+    assert owner.missing_first() == ["g", "a", "depth"]  # nothing before the start
+    owner.start()
+    try:
+        assert owner.wait_first(2.0) == []
+    finally:
+        owner.close()
+
+
+def test_a_stream_that_never_starts_is_named_after_the_wait(tmp_path):
+    owner, _ = make_owner(tmp_path)  # the plain fake sends accel only: the gyro never comes
+    owner.start()
+    try:
+        t0 = time.monotonic()
+        assert owner.wait_first(0.5) == ["g"]
+        assert time.monotonic() - t0 >= 0.5
+    finally:
+        owner.close()
+
+
+class _Dev:
+    def __init__(self, bus, serial):
+        self.bus, self.serial = bus, serial
+
+    def get_info(self, key):
+        return self.serial
+
+    def hardware_reset(self):
+        self.bus.reset_at = self.bus.clock()
+        if self.bus.notify and self.bus.cb is not None:  # the SDK's devices-changed callback: this device removed
+            self.bus.cb(type("info", (), {"was_removed": lambda _s, d: d.serial == self.serial})())
+
+
+class _Bus:
+    """A device list in time: after a reset the serial is gone from ``gone`` s to ``back`` s (None: never back;
+    ``gone`` None: never leaves); ``notify`` sends the removal by the devices-changed callback at the reset."""
+
+    def __init__(self, serial="SN1", gone=0.6, back=2.0, notify=False):
+        self.serial, self.gone, self.back, self.notify = serial, gone, back, notify
+        self.t, self.reset_at, self.cb, self.contexts = 0.0, None, None, 0
+        bus = self
+
+        def context():
+            bus.contexts += 1
+            return bus
+
+        self.rs = type("rs", (), {"camera_info": type("ci", (), {"serial_number": "sn"}),
+                                  "context": staticmethod(context)})
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def set_devices_changed_callback(self, cb):
+        self.cb = cb
+
+    def query_devices(self):
+        if self.reset_at is not None and self.gone is not None:
+            dt = self.t - self.reset_at
+            if dt >= self.gone and (self.back is None or dt < self.back):
+                return []
+        return [_Dev(self, self.serial)]
+
+
+def test_reset_device_waits_for_the_device_to_leave_and_come_back_on_one_context():
+    bus = _Bus()
+    info = own.reset_device("SN1", rs=bus.rs, clock=bus.clock, sleep=bus.sleep, poll_s=0.1)
+    assert bus.reset_at == 0.0 and info["gone_s"] == pytest.approx(0.6) and info["back_s"] == pytest.approx(2.0)
+    assert bus.contexts == 1  # one context for the list, the callback and every poll (Codex #27 r1 P2-4)
+
+
+def test_a_removal_the_poll_misses_is_seen_by_the_callback():
+    bus = _Bus(gone=None, notify=True)  # back before any poll could see it gone
+    info = own.reset_device("SN1", rs=bus.rs, clock=bus.clock, sleep=bus.sleep, poll_s=0.1)
+    assert info["gone_s"] == 0.0
+
+
+def test_a_device_never_seen_leaving_is_no_reset():
+    bus = _Bus(gone=None)
+    with pytest.raises(own.CameraResetFailed, match="never seen leaving"):
+        own.reset_device("SN1", rs=bus.rs, clock=bus.clock, sleep=bus.sleep, poll_s=0.1, gone_s=1.0)
+
+
+def test_reset_device_refuses_a_device_that_does_not_come_back_or_is_not_listed():
+    bus = _Bus(back=None)
+    with pytest.raises(own.CameraResetFailed, match="not back within"):
+        own.reset_device("SN1", rs=bus.rs, clock=bus.clock, sleep=bus.sleep, poll_s=0.1, back_s=3.0)
+    with pytest.raises(own.CameraResetFailed, match="not listed"):
+        own.reset_device("OTHER", rs=_Bus().rs)
+
+
+def test_an_sdk_error_during_the_reset_is_the_reset_s():
+    bus = _Bus()
+
+    def boom():
+        raise RuntimeError("usb")
+
+    bus.query_devices = boom
+    with pytest.raises(own.CameraResetFailed, match="query_devices RuntimeError: usb"):
+        own.reset_device("SN1", rs=bus.rs)
+
+
+class _L:
+    def __init__(self, log):
+        self.log = log
+
+    def release(self):
+        self.log.append("release")
+
+
+def _old(log, close_fails=False):
+    def close():
+        log.append("owner_close")
+        if close_fails:
+            raise OSError("stuck")
+
+    h = own.OwnerHold(type("O", (), {"serial": "SN1", "close": staticmethod(close)})(), _L(log))
+    h.started = True
+    return h
+
+
+def test_reset_and_rehold_keeps_the_lock_across_the_reset_and_hands_it_on():
+    log = []
+    old = _old(log)
+    lock = old.lock
+    new, info = own.reset_and_rehold(old, lambda serial, lk: log.append(("build", serial, lk is lock)) or "fresh",
+                                     reset=lambda serial: log.append(("reset", serial)) or {"back_s": 1})
+    assert log == ["owner_close", ("reset", "SN1"), ("build", "SN1", True)] and new == "fresh"
+    assert old.lock is None and not old.started
+    old.close()  # the old hold releases nothing more
+    assert "release" not in log
+
+
+def test_a_failed_reset_releases_the_lock_and_a_failed_close_resets_nothing():
+    log = []
+    with pytest.raises(own.CameraResetFailed):
+        own.reset_and_rehold(_old(log), lambda s, lk: None,
+                             reset=lambda s: (_ for _ in ()).throw(own.CameraResetFailed("camera_reset_failed: x")))
+    assert log == ["owner_close", "release"]
+    log2 = []
+    stuck = _old(log2, close_fails=True)
+    with pytest.raises(OSError):
+        own.reset_and_rehold(stuck, lambda s, lk: None, reset=lambda s: log2.append("reset"))
+    assert log2 == ["owner_close"] and stuck.lock is not None and stuck.started
+
+
+def test_a_rehold_opens_the_same_serial_and_releases_the_kept_lock_when_it_is_gone():
+    log = []
+    with pytest.raises(RuntimeError, match="OTHER not listed after the reset"):
+        own.hold_d435i(None, None, accel_hz=200, gyro_hz=200, accel_gap_s=0.05, rs=_Bus().rs,
+                       keep=("OTHER", _L(log)))
+    assert log == ["release"]
+
+
+def test_a_rehold_builds_the_owner_on_the_kept_serial_under_the_kept_lock(tmp_path):
+    lock = DeviceLock("SN1").acquire()
+    owner, rs = make_owner(tmp_path)  # its fake_rs lists SN1
+    try:
+        hold = own.hold_d435i(owner.depth_cfg, None, accel_hz=200, gyro_hz=200, accel_gap_s=0.05, rs=rs,
+                              keep=("SN1", lock))
+        assert hold.lock is lock and hold.owner.serial == "SN1"
+        hold.close()  # never started: releases the kept lock
+        assert not _busy()
+    finally:
+        if lock.held:
+            lock.release()
+
+
+def test_go_after_the_close_can_stop_the_reset_and_releases_the_lock():
+    log = []
+    with pytest.raises(own.ResetSkipped, match="lost:device_removed"):
+        own.reset_and_rehold(_old(log), lambda s, lk: None, reset=lambda s: log.append("reset"),
+                             go=lambda owner: "lost:device_removed")
+    assert log == ["owner_close", "release"]
+
+
+def test_a_rebuild_that_fails_releases_the_kept_lock_and_reset_done_runs_once():
+    log = []
+
+    def rehold(serial, lk):
+        raise TypeError("unexpected keyword argument 'keep'")
+
+    with pytest.raises(TypeError):
+        own.reset_and_rehold(_old(log), rehold, reset=lambda s: log.append("reset") or {},
+                             reset_done=lambda: log.append("reset_done"))
+    assert log == ["owner_close", "reset", "reset_done", "release"]
+
+
+def test_an_empty_device_list_on_the_rehold_releases_the_kept_lock():
+    log = []
+    bus = _Bus()
+    bus.query_devices = lambda: []
+    with pytest.raises(RuntimeError, match="no RealSense device"):
+        own.hold_d435i(None, None, accel_hz=200, gyro_hz=200, accel_gap_s=0.05, rs=bus.rs, keep=("SN1", _L(log)))
+    assert log == ["release"]
+
+
+def test_issue_ok_is_asked_right_before_the_command_and_can_stop_it():
+    bus = _Bus()
+    with pytest.raises(own.ResetSkipped, match="past_deadline"):
+        own.reset_device("SN1", rs=bus.rs, clock=bus.clock, sleep=bus.sleep, issue_ok=lambda: False)
+    assert bus.reset_at is None  # nothing sent

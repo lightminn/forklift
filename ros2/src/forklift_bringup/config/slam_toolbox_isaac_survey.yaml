@@ -66,7 +66,7 @@ slam_toolbox:
     loop_match_minimum_response_coarse: 0.35
     loop_match_minimum_response_fine: 0.45
 
-    correlation_search_space_dimension: 0.5
+    correlation_search_space_dimension: 0.8   # CHANGED from 0.5: SLAM window plan PR-1 (2026-12-10) -- a start spin's 0.2-0.25 m odometry error fell outside +-0.25 m; the survey launcher always passes the sparse-scan gate with it
     correlation_search_space_resolution: 0.01
     correlation_search_space_smear_deviation: 0.1
 

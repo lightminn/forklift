@@ -88,6 +88,18 @@ def _nearest(reference: np.ndarray, query: np.ndarray, chunk: int = 512):
     return index, distance
 
 
+def _query(reference: np.ndarray, nearest=None):
+    """``moved -> (indices, distances)``: a caller's precomputed query (``(distances, indices)`` as cKDTree's) or the
+    brute-force search."""
+    if nearest is None:
+        return lambda moved: _nearest(reference, moved)
+
+    def query(moved):
+        d, j = nearest(moved)
+        return np.asarray(j, dtype=int), np.asarray(d, dtype=float)
+    return query
+
+
 def _normals(reference: np.ndarray, k: int = 6) -> np.ndarray:
     normals = np.empty_like(reference)
     for start in range(0, len(reference), 512):
@@ -114,6 +126,8 @@ def match_scans(
     min_information: float = 50.0,
     max_cycle_half_m: float = 1e-3,
     max_cycle_half_rad: float = 1e-4,
+    normals=None,
+    nearest=None,
 ) -> MatchResult:
     """Pose of the live scan's frame in the reference frame.
 
@@ -122,6 +136,9 @@ def match_scans(
     radian at the point's lever arm): below it some direction is unobserved.
     max_cycle_half_m / max_cycle_half_rad bound a settled period-two cycle (module
     docstring): half the distance and half the turn between its two states.
+    normals / nearest: the reference's normals and a nearest-neighbour query (``query(points) -> (distances,
+    indices)``, as ``scipy.spatial.cKDTree.query``) computed once by a caller matching one reference many times (the
+    insert-depth check); unset, both are computed here as before.
     """
     if max_iterations < 1:
         raise ValueError("max_iterations must be at least 1")
@@ -131,14 +148,15 @@ def match_scans(
     if len(reference) < 10 or len(live) < 10:
         # Nothing to match against (Codex v3.8 impl P2): refuse, do not crash.
         return MatchResult(False, "too_few_points", tuple(pose), 0.0, float("inf"), 0.0, 0)
-    normals = _normals(reference)
+    normals = _normals(reference) if normals is None else np.asarray(normals, dtype=float)
+    near = _query(reference, nearest)
     used = 0
     converged = False
     cycle = None
     poses, pairs = [], []
     for used in range(1, max_iterations + 1):
         moved = transform_points(live, pose)
-        j, d = _nearest(reference, moved)
+        j, d = near(moved)
         keep = d < max_correspondence_m
         if keep.sum() < 10:
             return MatchResult(False, "no_overlap", tuple(pose), 0.0, float("inf"), 0.0, used)
@@ -162,7 +180,7 @@ def match_scans(
                 converged = True
             break
     moved = transform_points(live, pose)
-    j, d = _nearest(reference, moved)
+    j, d = near(moved)
     inliers = d < inlier_m
     fraction = float(inliers.mean())
     point_line = np.abs(((moved - reference[j]) * normals[j]).sum(1))
@@ -221,9 +239,9 @@ class PrecisionCheck:
     record: dict
 
 
-def _information_rows(reference, normals, live, pose, inlier_m):
+def _information_rows(reference, normals, live, pose, inlier_m, nearest=None):
     moved = transform_points(live, pose)
-    j, d = _nearest(reference, moved)
+    j, d = _query(reference, nearest)(moved)
     inl = d < inlier_m
     n, p = normals[j[inl]], moved[inl]
     residual = ((p - reference[j[inl]]) * n).sum(1)

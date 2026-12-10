@@ -2,7 +2,7 @@
 // pallet, confirm the start, submit with the registered revision, answer the operator check bound to what was
 // pressed, finish a field recovery, bypass checks, rearm. The decisions are realpanel.js's; this file draws and sends.
 
-import { answerKey, answerStillOpen, bypassButtons, checksKey, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
+import { answerKey, answerStillOpen, bypassButtons, checksKey, clockRateNotice, confirmRegion, confirmWaitText, manualOnlyNotice, palletConfirmTexts,
   panelShown, poseOf, preconditionRows, regionText, scanSparseRows, scanNoReturnRows, relocalizeClosedWhy, relocalizeResult, relocalizeView, startFields, startStateText, bStartText, statusIsMine,
   statusSig, submitClosedWhy, submitRevision, toggleShown, missionLine, modeLine, requestText, runWarningRows, scopeText,
   finalText } from "./realpanel.js";
@@ -490,6 +490,10 @@ export function renderRealPanel(m, clientId) {
     ? ` · ${STATE[told.state] ?? told.state}${told.reason ? ` (${told.reason})` : ""}` : "") + (rv.gap ? ` · 시작과 ${rv.gap}` : "")
     : (told ? `재위치 ${STATE[told.state] ?? told.state}` : "");
   $("rp-standing").textContent = rv.standing ? "정지 ✓" : "정지 아님";
+  const clock = clockRateNotice(st);
+  $("rp-clock").hidden = clock === null;
+  $("rp-clock").textContent = clock ? clock.text : "";
+  $("rp-clock").classList.toggle("warn", Boolean(clock && clock.warn));
   const manual = manualOnlyNotice(st);
   $("rp-manual-only").hidden = manual === "";
   $("rp-manual-only").textContent = manual;

@@ -49,6 +49,9 @@ TICK_NS = 20_000_000
 # the STATE delay a measurement interval may have and still place scans (design 10.10): its own value, not the host's
 # freshness (which ages a STATE from its receipt, not its measurement)
 RUN_STATE_DELAY_S = 0.05
+# the MCU clock-rate guard's bound (plan 2026-12-10-rate-guard-autonomy-observe D1): the teleop bridge's D5 3.11 value;
+# the HIL CLI passes its own quicker one (``--hil-rate-rho``), the operating run always this
+RUN_RATE_RHO = 1e-3
 HALL_MARGIN_M = 1.0
 CLOSING_CONFIRM_S = 1.0  # the closing DISARM's confirmation (design 10.3)
 # each source's work per call (design 10.5): scans and SLAM replies beyond these are dropped oldest first (counted)
@@ -1924,7 +1927,7 @@ def measurement_view(host):
 
 
 def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.monotonic_ns,
-                 layer_worker=None) -> "RealRun":
+                 layer_worker=None, rate_rho: float | None = None) -> "RealRun":
     """The loop on the given sources (design 10.1), or ``AssemblyRefused``. ``layer_worker``: the layer's worker
     (default a ``ThreadWorker``; the fake-clock tests pass a synchronous one -- the only thing they replace)."""
     from forklift_core.live.real_layer import RealLayer, ThreadWorker, real_layer_configs
@@ -2009,6 +2012,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     # the transport's PairClock (hostclock, v3): the delay bounds come converted from RAW, so the budget (stated for
     # the RAW bound) is compared and the timing width built on its MONOTONIC length
     raw_of = getattr(getattr(sources.transport, "clock", None), "raw_of", None)
+    if raw_of is None and sources.client is Client.REAL:
+        # plan D3: the rate guard reads RAW twins; every operating transport has them since #890 (LoopTtyTransport's
+        # PairClock), so a link without them is a wiring error, never a run without the clock check
+        raise AssemblyRefused(["link_clock_not_raw"])
     scan_period_s = float(b["scan_period_s"])
     state_delay_s = RUN_STATE_DELAY_S if raw_of is None else mono_budget_s(RUN_STATE_DELAY_S)
     grid_cfg, perm_cfg = real_layer_configs(lc, error_table=table, budget_s=prep.budget_s,
@@ -2119,7 +2126,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             if not host.health(n).fresh:
                 return "stale"
             why = host.build_refusal()
-            return None if why is None else f"build:{why}"
+            if why is not None:
+                return f"build:{why}"
+            rate = box["loop"].rate  # plan D3: clock_rate / clock_rate_unverified on a strict bound, else None
+            return None if rate is None else rate.reason()
 
         operating = sources.client is Client.REAL  # the operating REAL run (make_real_sources), never HIL or replay
         # C7 (plan 2.7): qualified only with its source started on a measured config and a fitting profile, and the
@@ -2183,6 +2193,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                         clock=clock, real_layer=layer,
                         # the transport's PairClock (hostclock, v3): the delay bound's anchors on its stamps' RAW twins
                         delay_bound=DelayBound(raw_of=raw_of),
+                        rate_rho=RUN_RATE_RHO if rate_rho is None else float(rate_rho),
                         state_delay_s=state_delay_s,
                         pallet_size=(float(cfg.pallet_depth_m), float(cfg.pallet_width_m)), kappa_max_inv_m=kappa,
                         operator_start=asm.OperatorStart(prep.epoch), start_rear=tuple(cfg.start_rear),

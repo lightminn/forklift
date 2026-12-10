@@ -2,12 +2,15 @@
 """S6 console teleop bridge (docs/design/2026-11-12-teleop-bridge.md): the operator console -> the arbiter -> the
 encoder speed cap -> McuLinkHost, on a real MCU over a serial link, outside the Isaac live runtime.
 
-The floor permission has no scan source yet (bring-up 7 adds the A2M12): it is always 0, so the wheels do not turn
--- the lease, STOP, re-arm, the MCU ARM/DISARM and the zero DRIVEs close now (design 8). The operator states nothing
-at start (lead assignment 2026-12-07; design 7 as changed): the bridge takes empty forks out of any pocket with the lift
-low, shows that on the console as what to look at before driving and writes it into the record header as assumed; it
-reads the recovery record itself and warns, shows and records an open or unreadable one without refusing. The old
-statement flags (``--empty-forks --forks-clear --lift-low --no-open-recovery``) are still taken and change nothing.
+The floor permission is the A2M12 scan permit (bring-up 7b, ``--scan-socket``;
+docs/design/2026-11-16-bridge-scan-permit.md). Without a scan source it is 0 (``no_scan``): a ``--no-degrade`` session
+does not turn the wheels and the console says why, while DEGRADE (below) gives the operator's duty cap instead
+(``--synthetic-permit``: the rehearsal's model-only permission). The lease, STOP, re-arm, the MCU ARM/DISARM and the
+zero DRIVEs hold either way. The operator states nothing at start (lead assignment 2026-12-07; design 7 as changed):
+the bridge takes empty forks out of any pocket with the lift low, shows that on the console as what to look at before
+driving and writes it into the record header as assumed; it reads the recovery record itself and warns, shows and
+records an open or unreadable one without refusing. The old statement flags (``--empty-forks --forks-clear
+--lift-low --no-open-recovery``) are still taken and change nothing.
 
 usage: teleop_bridge.py --device D [--baud B] [--port 8765] [--host 127.0.0.1] [--web-root console/web]
                         [--record run.jsonl [--markers]] [--duration-s S] [--no-degrade] [--duty-cap C]
@@ -51,6 +54,7 @@ from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
 from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live import stop_why  # noqa: E402
+from forklift_core.live.handover_gate import HandoverGate, disarm_answered, write_close_verdict  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
 from forklift_core.live.teleop_lift import multiturn_board, teleop_lift_ends, teleop_lift_lower_calibration  # noqa: E402
 from forklift_core.mcu_link.battery import battery_view, load_battery_scale  # noqa: E402
@@ -222,7 +226,7 @@ def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None,
     camera_rgb declared (and the camera_model, display only, when the mount was read). ``video_off`` (teleop console
     (e) design 2): why video teleop is off, None when it is on -- the page and the arbiter read the same switch."""
     media = dict(SCAN_MEDIA) if scan else {}
-    if camera is not None:
+    if camera is not None and camera.get("rgb", True):  # #27: not when the colour stayed silent after a reset
         media["camera_rgb"] = {"max_hz": CAMERA_MAX_HZ, "max_width": int(camera["width"])}
     caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": video_off is None,
             "lift": bool(lift),  # the real truck's R1/L1: DEGRADE sessions only (hardware-day review item 6)
@@ -266,7 +270,7 @@ class Bridge:
                  profile=None, rate_rho=rt.RATE_RHO_MAX, clock=None, scan_permit=None, safety_watch=True,
                  survey=None, degrade=False, duty_cap=rt.DUTY_CAP_DEFAULT, lidar_note=None, parts=None,
                  loaded=None, record_min_free_b: int | None = None, record_dir=None, disk_free=None,
-                 disk_period_s: float = 1.0, obstacle_advisory: bool = True):
+                 disk_period_s: float = 1.0, obstacle_advisory: bool = True, handover=None, hub_wait: bool = False):
         """``rate_rho``: the MCU clock rate bound the arm waits for (D5 3.11; tests widen it to verify quickly).
         ``clock``: the CLI's monotonic clock -- the decision time is taken after the receive (the D5 read time is
         later than the cycle start) and each cycle's stage times and GC pauses are recorded; None keeps the cycle
@@ -405,7 +409,7 @@ class Bridge:
                                     params=self.params, limit_mps=self.overspeed_mps,
                                     raw_of=getattr(self.clock, "raw_of", None),
                                     floor_permit=floor_permit, safety_provider=lambda now: self.safety,
-                                    cycle_s=CYCLE_S, rate_rho=rate_rho,
+                                    cycle_s=CYCLE_S, rate_rho=rate_rho, handover=handover,
                                     safety_watch=SafetyWatch(load_watch_config(SAFETY_WATCH_YAML),
                                                              wheel_radius_m=self.vehicle.wheel_radius_m)
                                     if safety_watch else None,
@@ -416,6 +420,10 @@ class Bridge:
                                         "lift_lower_calibration": teleop_lift_lower_calibration(self.vehicle)}
                                        if self.degrade else {}))
         self._fresh.target = self.core
+        # the console hub (plan 2026-12-10-console-hub 3): the close waits up to HUB_CLOSE_WAIT_S for the board to
+        # answer its DISARM and keeps the verdict for the hub's --hub-fd line
+        self.hub_wait = bool(hub_wait)
+        self.close_stop: str | None = "no_close"
         self._gc_ms = 0.0  # GC pause time since the last cycle record (D5 (나) instrumentation)
         self._gc_t0: int | None = None
         if self.clock is not None:
@@ -518,6 +526,9 @@ class Bridge:
         connection's first STATE shows the new connection."""
         if self.slam_inputs is not None:
             self.slam_inputs.put_break("disconnect")
+        gate = getattr(getattr(self, "core", None), "handover", None)
+        if gate is not None:
+            gate.lost("disconnect")  # the hand-over stand window starts again on the next connection
 
     def _on_state(self, state: McuState, received_ns: int) -> None:
         """Only the STATEs the host accepted reach the safety speed (Codex impl P2-7)."""
@@ -799,6 +810,11 @@ class Bridge:
                 self.channels.put(None, {"t": "event", "kind": why, "reason": why})
         if self.clock is not None:
             t_dec = self.clock()
+        gate = self.core.handover
+        if gate is not None and not gate.opened and gate.disarm_hold(now_ns) is not None:
+            # hub-started, never armed: a keep-alive DISARM queued before the board's STOPPING arrived (or handed back
+            # by EAGAIN) is dropped, not written while the closed console's brake runs (Codex PR-1a r3 P1)
+            self.host.drop_frames(("DISARM",), "handover_hold")
         events += self.dev.transmit(self.host, now_ns)
         for e in events:
             if e.kind == "connected" and e.detail.get("product") != self.usb_product:
@@ -1078,7 +1094,9 @@ class Bridge:
                                  fault_flags=0 if st is None else int(st.fault_flags), mode=self.arbiter.mode,
                                  stop=self._why_stop, arm_wait=self._arm_wait, clock_progress=prog,
                                  degrade=self.degrade,
-                                 clear_answer=self._clear_answer(st), advisory=self._advisory())
+                                 clear_answer=self._clear_answer(st), advisory=self._advisory(),
+                                 handover=None if self.core.handover is None
+                                 else self.core.handover.view(time.monotonic_ns()))
 
     CLEAR_JUDGE_NS = 100_000_000
 
@@ -1139,18 +1157,38 @@ class Bridge:
                 pass
         release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
         try:
-            if getattr(self.dev, "ever_connected", True) is not False:
+            gate = getattr(getattr(self, "core", None), "handover", None)  # absent on a close-only bridge (tests)
+            held = None if gate is None or gate.opened else gate.disarm_hold(now_ns)
+            if held is not None:
+                # hub-started and never armed (the gate still shut): the closed console's brake is left to run out --
+                # a DISARM now could cut it short (Codex PR-1a r1 P1-2); the hub's next child gates again
+                self.close_stop = held
+            elif getattr(self.dev, "ever_connected", True) is not False:
                 # (never opened, or refused at its first opening: nothing to disarm, and no opening now -- 8.1)
                 self.host.request_disarm(now_ns)
-                for _ in range(5):
+                disarm_seq = self.host.queued_disarm_seq()
+                until = now_ns + int(HUB_CLOSE_WAIT_S * 1e9)
+                k = 0
+                while True:
                     now_ns = time.monotonic_ns()
                     self.dev.receive(self.host, now_ns)
                     self.dev.transmit(self.host, now_ns)
                     time.sleep(CYCLE_S)
+                    k += 1
+                    self.close_stop = disarm_answered(self.host.state, disarm_seq, self.host.health(now_ns).fresh)
+                    if k >= 5 and (not self.hub_wait or self.close_stop is None or now_ns >= until):
+                        break  # five cycles as before; a hub-started close waits on for the answer
+            else:
+                self.close_stop = "never_connected"
+        except Exception as exc:  # noqa: BLE001 -- recorded for the hub, raised on as before
+            self.close_stop = f"close_error:{type(exc).__name__}"
+            raise
         finally:
             released = True if release is None else release("exit")  # even when the DISARM cycles failed (r3 P2-2)
         return released
 
+
+HUB_CLOSE_WAIT_S = 1.0  # a hub-started close: how long the DISARM's answer is waited for (the hub's limit is 90 s)
 
 RECORD_SCHEMA = "teleop_bridge_record/1"
 
@@ -1520,16 +1558,26 @@ def start_camera(bridge, store, record, *, opener=None):
     except teleop_camera.CameraUnavailable as why:
         off(why)
         return None, None if why.late is None else why.late.close
-    if callable(getattr(camera.display, "tick", None)):
-        camera.display.gated = True  # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
-    try:
-        camera.display.start()
-    except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
-        camera.display.stop()
-        teleop_camera.close_quietly(camera.hold)
-        off(f"{type(exc).__name__}: {exc}")
-        return None, None
-    bridge.attach_display(camera.display)
+    reset = getattr(camera, "reset", None)
+    rgb = "color" not in ((reset or {}).get("still_missing") or [])
+    if not rgb:
+        # #27 (Codex r3 P2-3): the colour stayed silent after the open's reset -- its display is neither started nor
+        # attached and its tap removed, so a late colour frame is never published; the depth picture goes on
+        owner = getattr(camera.hold, "owner", None)
+        if owner is not None:
+            owner.color_tap = None
+    else:
+        if callable(getattr(camera.display, "tick", None)):
+            # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
+            camera.display.gated = True
+        try:
+            camera.display.start()
+        except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts
+            camera.display.stop()
+            teleop_camera.close_quietly(camera.hold)
+            off(f"{type(exc).__name__}: {exc}")
+            return None, None
+        bridge.attach_display(camera.display)
     depth_why = camera.depth_why
     if camera.depth is not None:
         try:  # teleop console (d): its own worker; a failure here is the depth picture's only (Codex plan P2)
@@ -1546,10 +1594,14 @@ def start_camera(bridge, store, record, *, opener=None):
         bridge.start_notes.append(f"깊이 화면 없음({depth_why or 'not_made'}) — 조종은 그대로")
     if camera.model is None:
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
+    if reset is not None:  # #27: the open's one hardware reset
+        still = list(reset.get("still_missing") or [])
+        bridge.start_notes.append(f"카메라 재설정 1회(첫 표본 없음: {','.join(reset['missing'])})"
+                                  + (f" — 아직 없음: {','.join(still)}" if still else " — 정상"))
     if record is not None:
         record.put_row({"t": "camera", "on": True, "width": camera.width, "model": camera.model,
                         "model_why": camera.model_why, "depth": camera.depth is not None, "depth_why": depth_why,
-                        "host_ns": time.monotonic_ns()})
+                        "reset": reset, "host_ns": time.monotonic_ns()})
     return camera, camera.hold.close
 
 
@@ -1568,9 +1620,14 @@ def _depth_binder(store, epoch):
             raise made
         return depth_of
 
+    spare = [display]
+
     def depth_of(owner):
-        display.loss_probe = owner.loss_probe
-        return display
+        # the one made here for the first owner; a fresh one for an owner opened again after a #27 reset (its frame
+        # numbers start over -- Codex #27 r1 P2-6)
+        d = spare.pop() if spare else teleop_depth.DepthDisplay(store, epoch=epoch)
+        d.loss_probe = owner.loss_probe
+        return d
     return depth_of
 
 
@@ -1644,6 +1701,10 @@ def _main(argv, stop_asked: dict) -> int:
                     help="turn the real truck's safety watch off (config/real/safety_watch.yaml; on by default)")
     ap.add_argument("--profile", help="drive profile YAML (G6): Enter on this terminal starts a trial; needs --record")
     ap.add_argument("--duration-s", type=float)
+    ap.add_argument("--hub-fd", type=int, default=None,
+                    help="the console hub's pipe (plan 2026-12-10-console-hub 3): the close's stop verdict as one line")
+    ap.add_argument("--handover-gate", action="store_true",
+                    help="hub-started: no ARM and no automatic DISARM until this connection saw the truck stand")
     ap.add_argument("--record-min-free-gb", type=float,
                     help="pause the record (the session goes on) once the free space under it falls below this")
     ap.add_argument("--rotate-s", type=float,
@@ -1908,7 +1969,8 @@ def _main(argv, stop_asked: dict) -> int:
                         safety_watch=not args.no_safety_watch,
                         profile=profile, floor_permit=floor, scan_permit=scan_permit, survey=survey,
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded,
-                        obstacle_advisory=not args.obstacle_stop)
+                        obstacle_advisory=not args.obstacle_stop,
+                        handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None)
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
         knote = kernel_note(kernel_head)
@@ -1998,9 +2060,11 @@ def _main(argv, stop_asked: dict) -> int:
                 record.put_row({"t": "slam_pose", **bridge.slam_pose})
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
+        # #27 (Codex r2 P2-6): colour still silent after the open's reset -- no colour picture declared, no video
+        rgb = camera is not None and "color" not in ((getattr(camera, "reset", None) or {}).get("still_missing") or [])
         # teleop console (e) design 2: the video switch, once, from the opened camera and its profile
         video_bound, video_why = video_switch(
-            camera is not None, None if camera is None else camera.hold.owner.camera,
+            rgb, None if camera is None else camera.hold.owner.camera,
             None if camera is None else camera.hold.owner.profile_sha256, bridge.arbiter.config.video_max_age_s,
             approvable=camera is not None and bool(getattr(camera.hold.owner, "approvable", False)))
         bridge.set_video(video_bound, video_why)
@@ -2011,7 +2075,8 @@ def _main(argv, stop_asked: dict) -> int:
                             welcome(bridge.epoch, scan=scan_permit is not None,
                                     camera=None if camera is None else {"width": camera.width,
                                                                         "model": camera.model,
-                                                                        "depth": camera.depth is not None},
+                                                                        "depth": camera.depth is not None,
+                                                                        "rgb": rgb},
                                     video_off=bridge.video_off, lift=bridge.degrade),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
@@ -2108,6 +2173,15 @@ def _main(argv, stop_asked: dict) -> int:
             if survey is not None:
                 out["survey"] = survey.close(time.monotonic_ns())  # an unfinished survey ends without its end row
 
+        def hub_verdict():
+            # after the release: the stop the close saw, for the console hub (plan 2026-12-10-console-hub 3)
+            if args.hub_fd is None:
+                return
+            why = "no_bridge" if bridge is None else (
+                bridge.close_stop if getattr(bridge, "looped", False) else "no_cycle")
+            write_close_verdict(args.hub_fd, mode="teleop", stop="confirmed" if why is None else "unconfirmed",
+                                reason=why, detail={"released": st.get("released")})
+
         def close_record():
             if record is not None:
                 out["record"] = record.close({"overruns": out.get("overruns"),
@@ -2117,7 +2191,8 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             # every step runs whatever an earlier one raised (Codex P4b-1 round 4 P2-3)
-            run_all(close_scan, release, stop_media, close_camera, link_rows, stop_server, close_survey, close_record,
+            run_all(close_scan, release, stop_media, close_camera, link_rows, hub_verdict, stop_server, close_survey,
+                    close_record,
                     lambda: print(json.dumps(out), flush=True))
         finally:
             if out.get("link_ended") is not None or out.get("release_timeout"):

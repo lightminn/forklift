@@ -31,6 +31,11 @@ class PermitEvent:
     detail: dict = field(default_factory=dict)
 
 
+# the operator's own DISARM requests (the console's disarm): never held by the hub's hand-over gate (plan 2026-12-10
+# console-hub 3, Codex PR-1a r2 P1)
+OPERATOR_DISARMS = frozenset({"console_disarm"})
+
+
 class AutoPermit:
     """One AUTO permit for the real truck (design 7). ``host``: the ``McuLinkHost``; ``port``: the ``RealPlantPort``.
 
@@ -63,6 +68,11 @@ class AutoPermit:
 
         self._rng = rng or random.SystemRandom()
         self._session: dict | None = None  # the session check: the two DISARMs' seqs and the boot
+        # the console hub's hand-over gate (plan 2026-12-10-console-hub 3; RealLoop.set_handover): the session's first
+        # DISARM waits while the board still says ARMED or STOPPING -- a DISARM then could cut the last brake short
+        self.handover = None
+        self._session_held = False
+        self.explicit_disarm = False  # an operator DISARM episode under way: the hand-over hold never applies to it
 
     def bind(self, *, transmit, arbiter_stop, collect) -> None:
         self._transmit, self._arbiter_stop, self._collect = transmit, arbiter_stop, collect
@@ -92,9 +102,17 @@ class AutoPermit:
         """The executor's first act: a DISARM, whatever the last executor left. ``session_started`` only after the
         session check (Codex 4b round 5, the teleop bridge's): a fresh DISARMED naming exactly the first DISARM's
         seq, then a second DISARM written a random distance of 1024 to 64512 seqs on, answered exactly on the same
-        boot -- an earlier executor's late STATEs cannot match both (about 2^-32)."""
+        boot -- an earlier executor's late STATEs cannot match both (about 2^-32). Hub-started: held while the
+        hand-over gate holds the DISARM (``tick`` starts it then)."""
+        hold = None if self.handover is None else self.handover.disarm_hold(now_ns)
+        if hold is not None:
+            if not self._session_held:
+                self._note(now_ns, "session_disarm_held", hold)
+            self._session_held = True
+            return
+        self._session_held = False
         self.port.new_control_generation()
-        self.host.request_disarm(now_ns)
+        self._host_disarm(now_ns)
         self._asked_disarm(now_ns)
         self._session = {"stage": "first", "first": None, "boot": None}
         self._try(self._transmit)
@@ -148,10 +166,13 @@ class AutoPermit:
     def tick(self, now_ns: int) -> None:
         """Each loop cycle after the host's STATEs and ``host.tick``."""
         host = self.host
+        if self._session_held and self.handover.disarm_hold(now_ns) is None:
+            self.start_session(now_ns)  # the hand-over's hold ended: the session check starts now
         s, rx = host.state, host.state_rx_ns
         sess = self._session
         if self._disarm_first_ns is not None and self._disarmed_after_write(now_ns):
             self._disarm_first_ns = None  # answered (the episode ends; a later DISARM starts its own)
+            self.explicit_disarm = False
             if self.disarm_unconfirmed:
                 self.disarm_unconfirmed = False  # a late answer clears the mark (4c design 8)
                 self._note(now_ns, "disarm_confirmed_late")
@@ -159,7 +180,7 @@ class AutoPermit:
             if sess["stage"] == "first":
                 sess.update(stage="second", first=self._disarm_seq, boot=s.boot_id)
                 host.skip_seq(self._rng.randint(1024, 64512))
-                host.request_disarm(now_ns)
+                self._host_disarm(now_ns)
                 self._asked_disarm(now_ns)
                 self._try(self._transmit)
             elif sess["stage"] == "second" and s.boot_id == sess["boot"] \
@@ -253,7 +274,7 @@ class AutoPermit:
         if last is not None and now_ns - last < int(self.ANCHOR_DISARM_S * 1e9):
             return False
         self._anchor_ns = int(now_ns)
-        self.host.request_disarm(now_ns)
+        self._host_disarm(now_ns)
         return True
 
     def link_reset(self, now_ns: int) -> None:
@@ -262,7 +283,7 @@ class AutoPermit:
         if self._disarm_first_ns is not None and self._disarm_written_ns is None \
                 and not self._disarmed_after_write(now_ns):
             # only a DISARM that never got out whole: one already written keeps its seq awaited (round 5 P2)
-            self.host.request_disarm(now_ns)
+            self._host_disarm(now_ns)
             self._asked_disarm(now_ns)
             self._note(now_ns, "disarm_relink")
 
@@ -285,7 +306,7 @@ class AutoPermit:
         if first is None or self._disarmed_after_write(now_ns):
             return
         if now_ns - self._disarm_asked_ns >= int(DISARM_RETRY_S * 1e9):
-            self.host.request_disarm(now_ns)
+            self._host_disarm(now_ns)
             self._asked_disarm(now_ns)
             self._note(now_ns, "disarm_retry")
         if not self.disarm_unconfirmed and now_ns - first >= int(DISARM_DEADLINE_S * 1e9):
@@ -294,6 +315,24 @@ class AutoPermit:
             self._try(self._arbiter_stop, "disarm_unconfirmed")
 
     # --- stops ------------------------------------------------------------------------------------------------------
+    def _host_disarm(self, now_ns: int, explicit: bool = False) -> None:
+        """Every DISARM this permit asks goes through here. Hub-started (plan 2026-12-10-console-hub 3, Codex PR-1a r1
+        P1-2): until the hand-over gate opened -- before this run could arm -- no DISARM is queued while the board
+        still says ARMED or STOPPING (the closed console's brake runs to its end); the episode's retry asks again.
+        ``explicit``: the operator's own DISARM (``OPERATOR_DISARMS``) is never held -- nor its episode's retries, nor
+        its frame at the send gate (Codex PR-1a r2 P1)."""
+        if explicit:
+            self.explicit_disarm = True
+        gate = self.handover
+        if gate is not None and not gate.opened and not self.explicit_disarm:
+            hold = gate.disarm_hold(now_ns)
+            if hold is not None:
+                if getattr(self, "_disarm_hold_noted", None) != hold:
+                    self._disarm_hold_noted = hold
+                    self._note(now_ns, "disarm_held_handover", hold)
+                return
+        self.host.request_disarm(now_ns)
+
     @staticmethod
     def _try(fn, *args):
         if fn is None:
@@ -317,7 +356,8 @@ class AutoPermit:
         self.state = LATCHED
         self._stop = None
         self._note(now_ns, "latched", reason, first=first)
-        errors = [self._try(self.port.new_control_generation), self._try(self.host.request_disarm, now_ns)]
+        errors = [self._try(self.port.new_control_generation),
+                  self._try(self._host_disarm, now_ns, reason in OPERATOR_DISARMS)]
         self._asked_disarm(now_ns, reason)
         errors.append(self._try(self._transmit))
         if first:
@@ -385,7 +425,7 @@ class AutoPermit:
         self.state = DISARMING
         self._stop = None
         self.port.new_control_generation()
-        self.host.request_disarm(now_ns)
+        self._host_disarm(now_ns)
         self._asked_disarm(now_ns, reason)
         self._note(now_ns, "disarm", reason)
         self._try(self._transmit)
@@ -420,8 +460,10 @@ class AutoPermit:
         return None
 
     def cancel_session(self) -> None:
-        """The run is closing (6a-2b design 10.6): a session check under way sends no second DISARM."""
+        """The run is closing (6a-2b design 10.6): a session check under way sends no second DISARM, and one the
+        hand-over still held never starts (the closing's own latch DISARMs)."""
         self._session = None
+        self._session_held = False
 
     def arbiter_callbacks(self):
         """The arbiter's ``rearm_refusal`` and ``on_rearmed`` for this permit: the arbiter passes monotonic **seconds**,
@@ -453,7 +495,7 @@ FEATURES_OFF = {
     "far_capture_expected": "off", "inject_round1_degenerate": False, "exit_prefix_exempt": "off",
     "escape_presteer": "off", "docking_degenerate_continue": False, "d7_reapproach_hold": "off",
     "d7_docking": None, "dwells": None, "safety_stops": None, "near_inject": None, "repeat_captures": 0,
-    "repeat_at_attempt": None, "extra_views": False, "goal_creep_band": "off",
+    "repeat_at_attempt": None, "extra_views": False, "goal_creep_band": "off", "steer_play_learn": "off",
     # the full transport mission (transport plan PR-a 2): read directly by the core past the lift -- no return
     # turnaround; the return stall budget is the core's own STALL_REPLANS (2), an int as its comparison needs
     "return_turnaround": False,

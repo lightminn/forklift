@@ -1,0 +1,236 @@
+# One console with mode selection: the console hub (2026-12-10)
+
+User request 2026-12-07 (relayed by the lead 2026-12-10). It has three parts:
+1. Merge the three consoles into one, chosen by mode.
+2. Run bench duty with protections on in the normal firmware.
+3. Enter DFU by software so the STM is not pulled out on truck days, and flash remotely from the Jetson.
+
+The lead asked for ① first, with its scale, a screen sketch and the PR split. ② and ③ touch firmware, so here they get an order only. Rules that stay:
+- no new confirmation steps on the bench path;
+- the console top shows the stop reason first.
+
+## What exists (read from main, 2026-12-10)
+
+**Web page.** There is already one page, `console/web` (`main.js`). It adapts from the backend's `welcome`:
+- `bench.js` / `bench_dom.js` draw the bench screen only on a bench welcome;
+- `realpanel*.js` draw the real autonomy panel;
+- teleop is the normal page.
+
+**Backends.** Three separate processes. Each opens `/dev/forklift-mcu` exclusively (executor lock), serves `console/web` on one port (default 8765), and closes with a DISARM on SIGTERM:
+- `tools/teleop_bridge.py` (2129 lines) — the teleop console; systemd user unit `forklift-teleop-console.service`.
+- `tools/bench_console.py` (2597 lines) — the bench console; unit `forklift-bench-console.service`.
+- `tools/real_autonomy.py --run --client real` (1843 lines) — the operating autonomy console. No unit: started by hand with its config paths.
+
+**Switching today.** `deploy/jetson/console_mode.sh teleop|bench` runs on the Jetson over ssh. It disables one unit and enables the other; the browser then reconnects.
+
+## Proposal (①)
+
+**A "console hub" process** (`tools/console_hub.py`) owns port 8765 and the mode. It is the only systemd unit, `forklift-console.service`.
+- It serves `console/web` and reverse-proxies the page's WebSocket (control and media, binary frames, any path) to the active backend child on a loopback port (8770+). The Origin header passes through unchanged; the children keep their own origin checks.
+- Mode change:
+  - the hub sends SIGTERM to the active child (its own close DISARMs and releases the board) and waits for it to exit, up to 10 s, then SIGKILL;
+  - it then waits until the device's executor lock is free;
+  - it starts the new child.
+  - The page sees a disconnect and the new backend's welcome, which it already handles.
+- Mode values: `teleop` | `bench` | `operating` | `off`.
+  - The default at boot comes from `~/.config/forklift-console/env` (`CONSOLE_MODE`), so a power-up keeps today's behaviour. `console_mode.sh` becomes a one-line setter of that default.
+  - Each mode's arguments come from that env file. The current per-unit env files are merged into it: `forklift-teleop/env` and `forklift-bench/env`.
+- A child that exits on its own is not restarted in a loop. The hub keeps its last stderr lines and exit code, and the page shows them as the stop reason at the top.
+  - Exceptions: `teleop` and `bench` restart after 5 s as the units do today. `operating` never restarts by itself (an operating run's end is a result).
+  - An `operating` start refused at assembly (its precondition list) is shown in that list's words.
+- The hub's own small status is served at `/hub/status` (JSON: mode, child pid/state, last exit, switching) and set by `POST /hub/mode`. It is local and same-origin only, with the same origin-host rule as the children.
+
+**Screen** (top of the page; the stop reason stays above everything):
+
+```
+┌───────────────────────────────────────────────────────────────────────┐
+│ [정지 이유 / 고장 이유 줄 — 지금처럼 맨 위]                             │
+├───────────────────────────────────────────────────────────────────────┤
+│ 모드  ( 운용 )  [원격조종]  ( 벤치 )   · 원격조종 실행 중 12:03 부터    │
+│        바꾸면 지금 모드는 차를 세우고(DISARM) 닫힌 뒤 새 모드가 켜집니다 │
+├───────────────────────────────────────────────────────────────────────┤
+│ … the existing page for the active backend (teleop / bench / real) …  │
+└───────────────────────────────────────────────────────────────────────┘
+while switching:  모드 바꾸는 중 · 원격조종 닫는 중(DISARM 확인) → 벤치 켜는 중
+child ended:      벤치 콘솔이 종료됨 (exit 2): <last stderr line> · [다시 켜기]
+```
+
+- One press switches; there is no dialog (bench rule). The switch is itself a stop: the closing child DISARMs.
+- **A failed switch (lead 2026-12-10).** If the old child does not release the board (its exit or the lock wait times out) or the new child fails to start (exits before it serves a welcome, or does not listen within its start limit):
+  - the reason goes straight into the stop-reason row: the step that failed, the child's last stderr line and its exit code;
+  - one button, "이전 모드로 되돌리기", starts the previous mode's child again through the same hand-over;
+  - nobody has to ssh into the Jetson. If the board lock is still held by a process the hub did not start, the row names that pid and command.
+- The mode bar is drawn only when `/hub/status` answers, so the page without a hub (mock vehicle, Isaac live, gateway) is unchanged.
+
+**PR split:**
+- PR-1, hub core + unit:
+  - `console_hub.py`: proxy, child lifecycle, lock wait, status/mode API;
+  - `deploy/jetson/forklift-console.service` + `console_run.sh`;
+  - `console_mode.sh` turns into a default setter;
+  - tests: proxy round trip with a fake child; a switch waits for exit and the lock; SIGKILL after the timeout; no restart loop for operating; origin refusal. ~600–800 lines with tests.
+- PR-2, web mode bar:
+  - `hub.js` + `hub_dom.js`, the `#hub-bar` under the stop-reason row;
+  - switching / ended rows;
+  - node tests. ~250 lines.
+- PR-3, `operating` mode profile:
+  - the env keys for `real_autonomy --run --client real` (config paths, device, imu, slam bridge);
+  - the precondition refusal shown through the hub row;
+  - an HIL-model check that the hub starts the operating child against the pty model and a switch DISARMs.
+- Each PR passes HIL (`test_teleop_bridge`, `test_bench_console`, `test_real_run_operating*`) through the hub as well as directly.
+
+## Codex round 1 (2 P1, 5 P2) — taken as follows
+
+- **P1-1. An empty lock is no proof the truck stopped.** The hand-over waits for the closing child's own stop verdict, not just its exit:
+  - teleop: the DISARM it asked was answered by a STATE;
+  - bench: the brake/stop confirmation of `bench_session`;
+  - operating: `real_final` closing `confirmed`.
+  - Each child writes that verdict as one JSON line on a pipe the hub passes in (`--hub-fd N`); there is no extra tty open, because a probe open would toggle DTR.
+  - Without a confirmed verdict, the top row says so ("이전 모드의 정지 확인 없음: <reason>"). The next child still starts, but only through its own start-from-stopped gate: DISARM first, then STATE `DISARMED`, before any motion is possible. That gate is the evidence.
+  - Auto-restart and "이전 모드로 되돌리기" go through the same gate.
+  - This follows the 12-05 rule (warn and go on, keep the stopping protections). The alternative, refusing to start until someone power-cycles, is noted for the lead.
+- **Codex round 2 P1: one handover gate, the same in all three backends.** The backends' own start sequences differ:
+  - teleop's DEGRADE arms from a non-stopping FAULT, and may skip the stop observation when the speed is unknown;
+  - bench sends no start DISARM;
+  - operating's immediate start DISARM would cut a firmware `STOPPING` brake short.
+  - So their own starts are not the evidence. After a hand-over whose stop was not confirmed, the hub starts the next child with `--handover-unconfirmed`, and a shared helper (`forklift_core.live.handover_gate`) holds every motion permission until that connection has seen its own stop evidence:
+    - STATE `DISARMED` (not `STOPPING`; while `STOPPING` no start DISARM is sent, so the brake runs to its end);
+    - and wheel rates under the stand threshold for 0.5 s.
+  - Until then teleop's DEGRADE exception, bench's `BENCH_ARM` and operating's ARM are all held. The screen opens at once; the stop-reason row says "이전 모드 정지 확인 대기 중 · n s".
+  - This holds motion and never refuses the start (lead decision 2026-12-10 (1)). Auto-restart and "이전 모드로 되돌리기" use the same flag.
+  - Teleop's closing JSON line is new: today `close()` reports the device release, not the closing DISARM's answer. PR-1 adds the answer check before the line is written.
+- **Codex round 3 (1 P1, 2 P2): the gate's evidence and hooks.**
+  - The gate runs on **every hub-started child**, confirmed hand-over or not: a `DISARMED` answer is not a stand, and teleop's closing evidence is only that answer. Its evidence is a continuous stand window of 0.5 s on the new connection:
+    - the same MCU boot;
+    - fresh `DISARMED` samples;
+    - both wheel measurements valid: no encoder fault, re-baseline or stale-read flag; the firmware writes 0 on a re-baseline and the bench image can hold the last rate on a read failure, so the rate fields alone cannot be read as a stand;
+    - wheel rates under the stand threshold.
+  - A link loss, reboot, sample gap, sensor fault or motion restarts the window.
+  - **No automatic start DISARM (or its retry) is sent until the new connection has a fresh `DISARMED` STATE.** The firmware rejects DRIVE in `STOPPING`/`DISARMED` and checks expiry before frames, so the old child's last DRIVE cannot act once `STOPPING` began; a DISARM sent off a stale `ARMED` reading could cut that brake. The operator's STOP keeps its existing path.
+  - Hooks:
+    - teleop: `TeleopBridge._arm_blocker()` before the DEGRADE exception; `_ping()` holds the automatic DISARM until the first `DISARMED`, then the existing DISARM exchange runs (its clock check needs it).
+    - bench: `BenchConsole._on_state()` gathers samples while idle; checks before `_recover()`'s `BENCH_SET` and at `frame_allowed()`'s `BENCH_ARM`; the wait is not the 3 s start failure.
+    - operating: `RealLoop.start_session()` and `AutoPermit`'s start/retry hold the automatic DISARM; the ARM waits in the `arm_due` branch (like the clock-rate hold, not in `_pre_arm_refusal()`, which `adopted()` would latch) and is re-checked right before it is sent.
+- **P2-1. Origin.** The hub checks the browser's Origin against its own host/port list, and sends the loopback backend's own origin upstream (backends allow only their bound port). Proxied paths: `/api/v1/control`, `/api/v1/media` (the depth view opens a second media socket), `/api/v1/site_map/<id>.png`, and static files.
+- **P2-2. Media under load.** Every client connection gets its own upstream connection. A media relay to a slow browser keeps a bounded buffer and drops older frames (the `wire.py` latest-only rule continued past the hop). A PR-1 HIL check compares the command arrival age and expiry, proxied against direct, with media flowing.
+- **P2-3. Cleanup budgets.**
+  - Per-mode stop limits, not 10 s: teleop 90 s (SLAM child + container, as its unit), operating 40 s+ (its SLAM budget), bench 15 s.
+  - The hub waits for the child's whole process group and its containers to end, not only for the MCU lock (which can free first).
+  - The scan service stays up. The SDK socket and the D435i belong to one child at a time.
+- **P2-4. Who may switch.**
+  - Only the session holding the lease may switch, or anyone when no lease is held.
+  - Switches are serialized; a request carrying an older session epoch is refused.
+  - Entering bench from the mode bar takes the free lease the way the bench panel does today; another tab's lease is shown, not taken.
+  - None of this adds a dialog.
+- **P2-5. Deployment and the operating profile.**
+  - PR-1's install stops and disables both old units. The restart policy copies the units: 3 s, at most 10 per 120 s.
+  - Before ②, a firmware image that does not suit the chosen mode (bench needs the bench image) is a switch failure with that reason.
+  - PR-3 adds the operating profile: S10-A, site record, registry, bundle root, SDK socket, and a new `--out-dir` per run. Refusals and the final verdict are read from its stdout JSON / `real_final`, not stderr. The real CLI refuses a pty, so the hand-over is tested with the HIL injection children, and the real CLI's arguments are checked separately. The three-mode acceptance test belongs in PR-3.
+- **P1-2. Order of ② and ③.** See the next section.
+
+## Order for ② and ③ (firmware; not designed here)
+
+- ② **Bench duty in the normal firmware with protections on.** Today bench duty needs the bench (diag) image. This needs a firmware mode or flag and the matching bench_console path. It comes after ①: it removes the reflash between bench and truck use, and the hub's bench mode then talks to the same image.
+- ③ **Software DFU entry + Jetson remote flash.**
+  - Conflict with an existing decision: the firmware design (`docs/design/2026-11-12-weact-h743-board-firmware.md` §8, lead 2026-12-08) says "소프트웨어 DFU 진입 명령은 만들지 않는다". The user's 12-08 decision is to flash assembled with `dfu-util` from the Jetson, entering ROM DFU by holding BOOT0 at power-on.
+  - The residual risk is recorded as unproven: the ROM reconfigures PB10 against the AM26LV32 output and PA6 against IPROPI. A software entry adds the warm-reset path that did not enumerate on 12-08, cause unknown.
+  - So ③ is split:
+    - ③a: remote flash from the hub with BOOT0-at-power-on, which needs no firmware change and is already decided. Codex round 2 adds:
+      - A maintenance state:
+        - entered before the power-on: the child is stopped;
+        - switch, auto-restart and revert are blocked until write → readback compare → `:leave` → the app's tty re-enumerating;
+        - it is kept in a state file across a hub restart or a failed flash, shown in the stop-reason row with its reason.
+      - Flash authority apart from the console lease. The write is bound to:
+        - the one identified DFU device: exactly one `0483:df11`, and on the USB path set for this site (`dfu-util -p`). Two boards reported the same ROM serial on 11-24, so the serial is not identity;
+        - and the approved image (its sha256 against the synced build-info).
+      - Before maintenance ends, the app that comes back must show the board UID the site expects (its `/dev/forklift-mcu` name) and the flashed image's build identity.
+      - Without the rule the hub and mode switching work as usual; only the flash button is disabled with the reason "DFU udev 규칙 미설치" (lead 2026-12-10).
+      - The rule's install (`deploy/udev/` script + a check command) becomes one truck-day order-sheet row in the ③a PR, when the script exists. That day the lead runs it under the remote-sudo rule, or the user types it.
+      - Device access by a udev rule for `0483:df11` instead of `sudo`. Installing that rule needs sudo once on the Jetson, as a deploy step.
+    - ③b: software entry. It needs the lead/user to lift the 12-08 rule, after the warm-reset non-enumeration is reproduced and explained and the assembled pin conflict is checked.
+  - Order: ① → ② → ③a → (decision) ③b.
+
+## Open points for the reviewer
+
+- Proxy vs a single in-process console with mode objects. My view: the proxy keeps three tested 2000-line programs as they are, while a rewrite into one process is weeks of work.
+- Whether a mode switch while the truck moves should need the truck stopped first, or whether "the switch is a stop" is enough. The bench rule forbids confirmations; the lead's stop-reason rule asks the top line to say why it stopped.
+- Media sockets: the children open more than one WebSocket. The proxy must forward every path and binary frames with the "latest only" media rule intact, and must not add buffering that breaks the teleop send-gap watch.
+
+## Review record
+
+- Plan review closed after Codex rounds 1–3 (lead 2026-12-10). Round 1: 2 P1, 5 P2. Round 2: 2 P1, 1 P2. Round 3: 1 P1, 2 P2. All taken.
+- PR-1's code review is separate, 1–3 rounds.
+- Lead decisions 2026-12-10:
+  - an unconfirmed stop warns and starts the next mode, behind the handover gate, never refused;
+  - ③b is not done now and is re-decided after order-sheet ②a (#894);
+  - the order is ① → ② → ③a.
+
+## 3. PR-1a: the hand-over gate and the closing verdict (implemented)
+
+PR-1 is split. PR-1a puts the parts every backend needs into the three backends, behind flags the hub will pass. Without the flags nothing changes. PR-1b adds `tools/console_hub.py`, the unit and the migration.
+
+**`forklift_core.live.handover_gate.HandoverGate`**
+- `on_state(host_ns, state)` takes every STATE.
+- `disarm_hold(now)` holds an automatic DISARM; `motion_hold(now)` holds any ARM. Each returns None or the reason.
+- `view(now)` is the console's progress.
+- Once open, the gate stays open.
+
+**The stand window.** The window is a run of STATEs of one boot, each with the outputs off (DISARMED, FAULT or ESTOP), at most `SAMPLE_GAP_S` = 0.1 s apart in MCU time.
+- FAULT counts because a part fault latches FAULT, a DISARM does not clear it, and a DEGRADE teleop may arm from it (Codex PR-1a r1 P2-1).
+- With wheel readings: every readable wheel's count stays within `COUNT_TOL` = 2 of the window's first STATE for `STAND_S` = 0.5 s.
+- One wheel with its own fault bit (stuck / polarity / jump) is left out from then on; the other wheel is still checked (r1 P1-1). The evidence `kind` is `one_wheel_still`.
+- Without any readable wheel (both wheels' bits, or the shared `ENCODER_GAP`), the window needs `NO_WHEEL_STAND_S` = 3.0 s of outputs off instead (`outputs_off_only`).
+- Any of these restarts the window: a reboot, a gap, another mode, wheel motion, or a disconnect (`lost()`).
+
+**Change against Codex plan round 3 ("both wheel measurements valid").** A broken encoder must not lock teleop DEGRADE out after a hub switch (user 2026-12-04: a missing part only cuts that part). So a STATE without both wheel readings does not block the window; it lengthens it.
+- The firmware's STOPPING turns itself DISARMED once the brake ends.
+- 3 s with the outputs off shows that the previous console's command no longer acts. It does not show that the truck is still: with no wheel readable, a roll (a slope) is not seen. No path checks that today either, and the gate never lets a child arm where it could not without the hub (Codex r3 dropped this to P3).
+- The stop-reason row shows the fallback, and the evidence's `kind` (`wheels_still` / `one_wheel_still` / `outputs_off_only`) goes into the record.
+
+**Rate fields are not read; counts are.** A re-baseline writes a zero rate and the bench image can hold the last rate on a read failure. A read failure that holds the counts is a latched `ENCODER_GAP` (the fault flags are latched | live), which takes the longer window.
+
+**The DISARM hold.** No automatic DISARM goes while the newest fresh STATE (0.2 s) is ARMED or STOPPING, or when there is no fresh STATE. FAULT / ESTOP / BOOT have their outputs off, so the DISARM that clears the latch may go. The operator's STOP keeps its own path in every backend.
+
+Until the gate opens (the new child never armed), the hold covers every DISARM the new child would send by itself (Codex PR-1a r1 P1-2):
+- **operating:** every `AutoPermit` DISARM (session, latch, retry, `link_reset`, anchor) goes through `_host_disarm`. A held one is noted `disarm_held_handover`, and the episode's retry sends it once the board left STOPPING. So a closing or a `loop_slow` emergency before the first ARM does not cut the closed console's brake.
+  - A DISARM already queued is judged again at its write: `RealLoop`'s send gate keeps it at the queue head while the hold lasts (r2 P1-2).
+  - The operator's own DISARM (`OPERATOR_DISARMS` = `console_disarm`) is never held, nor its episode's retries, nor its frame at the send gate (r2 P1).
+- **teleop:** `Bridge.close` sends no DISARM then, and reports the hold as its `close_stop`.
+- **bench:** sends no DISARM of its own outside a run.
+
+**Hooks**
+
+| Backend | Gate fed in | DISARM held | Motion held | Shown |
+|---|---|---|---|---|
+| teleop (`real_teleop.TeleopBridge`) | `add_sample` | `_ping` | `_arm_blocker`, before the DEGRADE part-fault exception | stop-reason row via `stop_why` (`handover:*` texts + `n/need s`) |
+| bench (`tools/bench_console.py`) | `_on_state`; `lost` on a reopening | no automatic DISARM exists | `_recover` waits; its `phase_ns` is reset only while STATEs stay fresh, so the wait is not the 3 s start failure but a quiet link still fails after it (r1 P2-2); the wait is bounded at `NO_WHEEL_STAND_S` + `READY_WAIT_S` from its own start, refused `board_not_ready:<hold>` (r2 P2-2); `frame_allowed` refuses `BENCH_ARM` as a backstop | `handover_wait` / `handover_open` rows; `bench_state.handover` (drawn in PR-2) |
+| operating (`RealLoop.set_handover`) | `_on_state` (record row `handover_open`) | `AutoPermit.start_session` waits; `tick` starts it when the hold ends; `cancel_session` drops a held start | the clock-rate ARM hold (`_arm_hold_reason`: the rate first, then `handover_unconfirmed`), same 90 s limit and work-clock rules | `real_status.handover` |
+
+The gate never closes again, so the ARM needs no second check right before it is sent.
+
+**Closing verdict (`--hub-fd N`).** `write_close_verdict` writes one JSON line on N: `{"t":"hub_close","mode","stop":"confirmed"|"unconfirmed","reason","detail"}`.
+- **teleop:** `Bridge.close` keeps its five DISARM cycles. When hub-started it waits up to 1 s more for `disarm_answered`: the DISARM's seq acknowledged in `last_rx_seq`, the STATE fresh, and the mode DISARMED / FAULT / ESTOP (not STOPPING). A session with no control cycle reports `no_cycle`.
+- **bench:** `hub_close_stop()` reports unconfirmed if the exit closed a run or clear unconfirmed, including a clear that timed out inside the shutdown loop (r1 P3-2). Otherwise it reads the newest fresh STATE, which must be DISARMED / FAULT / ESTOP.
+- **operating:** confirmed only when `run.close` returns `confirmed`, on both the operating and the HIL path.
+
+**Tests**
+- `tests/unit/live/test_handover_gate.py`
+- `tests/unit/tools/test_teleop_bridge_handover.py`
+- the permit and loop hold cases in `test_real_autonomy_permit.py` and `test_real_loop_rate.py`
+- HIL: `test_bench_console_hil.py::test_a_hub_started_console_starts_a_run_only_after_the_handover_stand`
+- HIL: `test_real_run_hil.py::test_a_hub_started_run_arms_only_after_the_handover_stand_and_reports_its_closing_on_the_hub_fd`
+
+**Code review, Codex round 1.** 2 P1 and 2 P2, all taken as written above (P1-1, P1-2, P2-1, P2-2). Of the two P3s, P3-2 is taken. P3-1 (teleop's verdict pairs the DISARM's seq without checking that the frame was written) is left: the next child gates anyway, so only the hub's warning is affected.
+
+**Code review, Codex round 2.** Round 1's P2-1 and P3-2 judged fixed. Taken:
+- P1 (new): the operator's console DISARM was held like an automatic one. It now bypasses the hold.
+- P1-2 rest: a DISARM queued before the STOPPING arrived went out at its write. The send gate now judges it again.
+- P2-2 rest: a link that keeps STATE but loses BENCH_STATE (or spaces STATEs past the gate's 0.1 s) held the bench wait open. The wait now has an upper bound.
+- P2 (new): `Bridge.close` read `self.core` before the never-connected check; a close-only bridge has no core. Fixed with `getattr`.
+
+Disputed: P1-1 for the both-wheels-unreadable case (3 s outputs off opens the gate while the wheels might roll on a slope). See round 3.
+
+**Code review, Codex round 3** (the last). The both-wheels case was dropped to P3; the wording above is fixed. Two P1 remained and both are taken:
+- The operator's DISARM after an automatic latch (`loop_slow`) was still held. `_emergency` in a latched permit now re-latches with an operator reason, which retries the DISARM as explicit.
+- A half-written DISARM was let through the send gate. It is now refused too; the transport abandons it (poison), and the episode's retry asks again once the hold clears. Teleop dropped nothing it had queued: `Bridge.cycle` now drops queued DISARMs while the hold lasts and the gate is shut.
+
+These last fixes are unit-tested (each test fails with its fix disabled) but not reviewed again; the round budget is spent.
