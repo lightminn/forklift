@@ -67,6 +67,9 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "operator_check": (_C, False),  # the operator's answer to a confirmation request (4d-2b-1; the console in 4e-2)
     # records and displays
     "path_record": (_R, False), "write_paths": (_R, False), "record_json": (_R, False), "save_npz": (_R, False),
+    # stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): the last scan, its odometry and (simulation)
+    # truth pose -- a mixed record, the real implementation fills truth with None (B3); read only with the check on
+    "insert_depth_last_scan": (_C, True),
     "warn": (_R, True),  # transport plan PR-b: an accuracy shortfall shown and recorded (the real loop's warning)
     "save_capture": (_R, False), "dump_tracking": (_R, False), "path_stats": (_R, False), "echo": (_R, False),
     "show_path": (_R, False), "add_path_display": (_R, False), "set_inset": (_R, False),

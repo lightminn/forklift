@@ -1028,6 +1028,8 @@ def input_files_skipping(
 # stops) and the near-tracking options themselves.
 RUN_SPECIFIC_ARGUMENTS = (
     "output",
+    # stage B2a (2026-12-10): observe-only instrumentation at the insert's end; the motion is unchanged
+    "insert_depth_check",
     # plan 2026-11-30-slam-localization-accuracy 6.2: accepts a changed scene's map mismatch, recorded only when given;
     # the scene file itself is still compared by content
     "slam_map_scene_change",

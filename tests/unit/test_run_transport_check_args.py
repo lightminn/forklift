@@ -306,3 +306,23 @@ def test_the_raised_injection_is_recorded_when_given_and_run_specific_in_the_nea
     run_transport.validate_before_isaac(args)
     assert run_transport.recorded_arguments(args)["raised_inject"] == "loaded_core"
     assert "raised_inject" in near_tracking.RUN_SPECIFIC_ARGUMENTS
+
+
+def test_the_insert_depth_observe_needs_the_slam_feedback_and_a_batch_run(tmp_path):
+    """Stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): the noisy scans the SLAM link is sent; the
+    match runs at the arrival tick, so never in a live loop. Run-specific in the near contract (instrumentation)."""
+    slam = ["--slam-feedback", str(tmp_path / "s.sock")]
+    ok = _check(*_base(tmp_path / "a"), *slam, "--insert-depth-check", "observe")
+    assert ok.returncode == 0, ok.stderr
+    p = _check(*_base(tmp_path / "b"), "--insert-depth-check", "observe")
+    assert p.returncode == 2 and "--insert-depth-check observe needs --slam-feedback" in p.stderr
+    near = (ROOT / "sim/isaac/near_tracking.py").read_text()
+    assert '    "insert_depth_check",\n' in near[near.index("RUN_SPECIFIC_ARGUMENTS = ("):]
+
+
+def test_the_insert_depth_observe_does_not_go_with_the_boundary_record(tmp_path):
+    """Codex B2a review P2: the replay does not restore the scan store the physics step fills, so a recorded P0 became
+    no_p0 on replay and the branch record differed."""
+    slam = ["--slam-feedback", str(tmp_path / "s.sock")]
+    p = _check(*_base(tmp_path / "a"), *slam, "--insert-depth-check", "observe", "--record-boundary")
+    assert p.returncode == 2 and "--insert-depth-check observe does not go with --record-boundary" in p.stderr
