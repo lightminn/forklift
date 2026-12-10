@@ -211,10 +211,23 @@ function warnedText(w) {
   return `${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정 — 공칭값 사용`;
 }
 const BYPASS_NOTE = { imu: " (기울기 감시 꺼짐)" };
+// #27: the start's D435i reset -- what it found silent, what stayed silent and what that turned off; first of the rows
+const CAMERA_STREAM = { g: "자이로", a: "가속도계", depth: "깊이", color: "컬러" };
+function cameraNotice(c) {
+  const names = (xs) => (xs ?? []).map((x) => CAMERA_STREAM[x] ?? x).join("·");
+  if (c.camera_off) {
+    return { cls: "blocked", text: `카메라 꺼짐 — 첫 표본 없음(${names(c.missing)}) · 재설정 1회 실패: ${c.why ?? "—"} · 인식 꺼짐 · IMU 없음(C7 막힘 — 우회하면 기울기 감시 없이)` };
+  }
+  const off = [c.imu_off ? "IMU 없음(C7 막힘 — 우회하면 기울기 감시 없이)" : null, c.recognition_off ? "인식 꺼짐" : null].filter(Boolean);
+  const still = (c.still_missing ?? []).length ? ` — 아직 없음: ${names(c.still_missing)}` : " — 정상";
+  return { cls: off.length ? "blocked" : "warn",
+    text: `카메라 재설정 1회(첫 표본 없음: ${names(c.missing)})${still}${off.length ? ` · ${off.join(" · ")}` : ""}` };
+}
 export function preconditionRows(status, rejectText = (r) => r) {
   const pre = status && status.preconditions;
   if (!pre || typeof pre !== "object") return [];
   const out = [];
+  if (pre.camera && typeof pre.camera === "object") out.push({ key: "camera", ...cameraNotice(pre.camera) });
   const passed = Array.isArray(pre.passed) ? pre.passed : [];
   if (passed.length) out.push({ key: "passed", cls: "pass", text: `조립 통과: ${passed.join(" · ")}` });
   // refusal bundle 2 (plan 2.2): an item the run goes on with on nominal values -- one row per key, not passed

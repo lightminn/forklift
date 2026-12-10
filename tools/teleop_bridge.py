@@ -2,12 +2,15 @@
 """S6 console teleop bridge (docs/design/2026-11-12-teleop-bridge.md): the operator console -> the arbiter -> the
 encoder speed cap -> McuLinkHost, on a real MCU over a serial link, outside the Isaac live runtime.
 
-The floor permission has no scan source yet (bring-up 7 adds the A2M12): it is always 0, so the wheels do not turn
--- the lease, STOP, re-arm, the MCU ARM/DISARM and the zero DRIVEs close now (design 8). The operator states nothing
-at start (lead assignment 2026-12-07; design 7 as changed): the bridge takes empty forks out of any pocket with the lift
-low, shows that on the console as what to look at before driving and writes it into the record header as assumed; it
-reads the recovery record itself and warns, shows and records an open or unreadable one without refusing. The old
-statement flags (``--empty-forks --forks-clear --lift-low --no-open-recovery``) are still taken and change nothing.
+The floor permission is the A2M12 scan permit (bring-up 7b, ``--scan-socket``;
+docs/design/2026-11-16-bridge-scan-permit.md). Without a scan source it is 0 (``no_scan``): a ``--no-degrade`` session
+does not turn the wheels and the console says why, while DEGRADE (below) gives the operator's duty cap instead
+(``--synthetic-permit``: the rehearsal's model-only permission). The lease, STOP, re-arm, the MCU ARM/DISARM and the
+zero DRIVEs hold either way. The operator states nothing at start (lead assignment 2026-12-07; design 7 as changed):
+the bridge takes empty forks out of any pocket with the lift low, shows that on the console as what to look at before
+driving and writes it into the record header as assumed; it reads the recovery record itself and warns, shows and
+records an open or unreadable one without refusing. The old statement flags (``--empty-forks --forks-clear
+--lift-low --no-open-recovery``) are still taken and change nothing.
 
 usage: teleop_bridge.py --device D [--baud B] [--port 8765] [--host 127.0.0.1] [--web-root console/web]
                         [--record run.jsonl [--markers]] [--duration-s S] [--no-degrade] [--duty-cap C]
@@ -222,7 +225,7 @@ def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None,
     camera_rgb declared (and the camera_model, display only, when the mount was read). ``video_off`` (teleop console
     (e) design 2): why video teleop is off, None when it is on -- the page and the arbiter read the same switch."""
     media = dict(SCAN_MEDIA) if scan else {}
-    if camera is not None:
+    if camera is not None and camera.get("rgb", True):  # #27: not when the colour stayed silent after a reset
         media["camera_rgb"] = {"max_hz": CAMERA_MAX_HZ, "max_width": int(camera["width"])}
     caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": video_off is None,
             "lift": bool(lift),  # the real truck's R1/L1: DEGRADE sessions only (hardware-day review item 6)
@@ -1520,16 +1523,26 @@ def start_camera(bridge, store, record, *, opener=None):
     except teleop_camera.CameraUnavailable as why:
         off(why)
         return None, None if why.late is None else why.late.close
-    if callable(getattr(camera.display, "tick", None)):
-        camera.display.gated = True  # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
-    try:
-        camera.display.start()
-    except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
-        camera.display.stop()
-        teleop_camera.close_quietly(camera.hold)
-        off(f"{type(exc).__name__}: {exc}")
-        return None, None
-    bridge.attach_display(camera.display)
+    reset = getattr(camera, "reset", None)
+    rgb = "color" not in ((reset or {}).get("still_missing") or [])
+    if not rgb:
+        # #27 (Codex r3 P2-3): the colour stayed silent after the open's reset -- its display is neither started nor
+        # attached and its tap removed, so a late colour frame is never published; the depth picture goes on
+        owner = getattr(camera.hold, "owner", None)
+        if owner is not None:
+            owner.color_tap = None
+    else:
+        if callable(getattr(camera.display, "tick", None)):
+            # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
+            camera.display.gated = True
+        try:
+            camera.display.start()
+        except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts
+            camera.display.stop()
+            teleop_camera.close_quietly(camera.hold)
+            off(f"{type(exc).__name__}: {exc}")
+            return None, None
+        bridge.attach_display(camera.display)
     depth_why = camera.depth_why
     if camera.depth is not None:
         try:  # teleop console (d): its own worker; a failure here is the depth picture's only (Codex plan P2)
@@ -1546,10 +1559,14 @@ def start_camera(bridge, store, record, *, opener=None):
         bridge.start_notes.append(f"깊이 화면 없음({depth_why or 'not_made'}) — 조종은 그대로")
     if camera.model is None:
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
+    if reset is not None:  # #27: the open's one hardware reset
+        still = list(reset.get("still_missing") or [])
+        bridge.start_notes.append(f"카메라 재설정 1회(첫 표본 없음: {','.join(reset['missing'])})"
+                                  + (f" — 아직 없음: {','.join(still)}" if still else " — 정상"))
     if record is not None:
         record.put_row({"t": "camera", "on": True, "width": camera.width, "model": camera.model,
                         "model_why": camera.model_why, "depth": camera.depth is not None, "depth_why": depth_why,
-                        "host_ns": time.monotonic_ns()})
+                        "reset": reset, "host_ns": time.monotonic_ns()})
     return camera, camera.hold.close
 
 
@@ -1568,9 +1585,14 @@ def _depth_binder(store, epoch):
             raise made
         return depth_of
 
+    spare = [display]
+
     def depth_of(owner):
-        display.loss_probe = owner.loss_probe
-        return display
+        # the one made here for the first owner; a fresh one for an owner opened again after a #27 reset (its frame
+        # numbers start over -- Codex #27 r1 P2-6)
+        d = spare.pop() if spare else teleop_depth.DepthDisplay(store, epoch=epoch)
+        d.loss_probe = owner.loss_probe
+        return d
     return depth_of
 
 
@@ -1998,9 +2020,11 @@ def _main(argv, stop_asked: dict) -> int:
                 record.put_row({"t": "slam_pose", **bridge.slam_pose})
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
+        # #27 (Codex r2 P2-6): colour still silent after the open's reset -- no colour picture declared, no video
+        rgb = camera is not None and "color" not in ((getattr(camera, "reset", None) or {}).get("still_missing") or [])
         # teleop console (e) design 2: the video switch, once, from the opened camera and its profile
         video_bound, video_why = video_switch(
-            camera is not None, None if camera is None else camera.hold.owner.camera,
+            rgb, None if camera is None else camera.hold.owner.camera,
             None if camera is None else camera.hold.owner.profile_sha256, bridge.arbiter.config.video_max_age_s,
             approvable=camera is not None and bool(getattr(camera.hold.owner, "approvable", False)))
         bridge.set_video(video_bound, video_why)
@@ -2011,7 +2035,8 @@ def _main(argv, stop_asked: dict) -> int:
                             welcome(bridge.epoch, scan=scan_permit is not None,
                                     camera=None if camera is None else {"width": camera.width,
                                                                         "model": camera.model,
-                                                                        "depth": camera.depth is not None},
+                                                                        "depth": camera.depth is not None,
+                                                                        "rgb": rgb},
                                     video_off=bridge.video_off, lift=bridge.degrade),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()

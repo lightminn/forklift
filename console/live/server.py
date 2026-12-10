@@ -385,12 +385,23 @@ def camera_item(frame_id: int, rgb, acquired_mono: float, stamp_sim_s: float, se
 
 
 def scan_item(ranges, angle_min_rad: float, angle_increment_rad: float, range_max_m: float, pose: dict,
-              session_epoch: int, frame: str, age_s: float = 0.0) -> dict:
+              session_epoch: int, frame: str, age_s: float = 0.0, scan_id: int | None = None,
+              stamp_s: float | None = None, odom_pose: dict | None = None) -> dict:
+    """``scan_id`` / ``stamp_s`` (the scan's own number and acquisition time) and ``odom_pose`` (the scan origin in
+    the continuous odometry frame) are optional: a client that tells scans apart or maps in odometry reads them
+    (the autonomous survey's explorer, plan 2026-10-27 A-v6 6.2); absent, the head is as before."""
     body = struct.pack(f"<{len(ranges)}f", *[float(r) for r in ranges])
-    return {"head": {"t": "scan", "session_epoch": session_epoch, "frame": frame, "pose": pose,
-                     "pose_at": "scan_stamp", "angle_min_rad": angle_min_rad,
-                     "angle_increment_rad": angle_increment_rad, "range_max_m": range_max_m, "dtype": "float32le",
-                     "count": len(ranges), "age_s": age_s}, "body": body}
+    head = {"t": "scan", "session_epoch": session_epoch, "frame": frame, "pose": pose,
+            "pose_at": "scan_stamp", "angle_min_rad": angle_min_rad,
+            "angle_increment_rad": angle_increment_rad, "range_max_m": range_max_m, "dtype": "float32le",
+            "count": len(ranges), "age_s": age_s}
+    if scan_id is not None:
+        head["scan_id"] = int(scan_id)
+    if stamp_s is not None:
+        head["stamp_s"] = float(stamp_s)
+    if odom_pose is not None:
+        head["odom_pose"] = odom_pose
+    return {"head": head, "body": body}
 
 
 def grid_item(cells: bytes, width: int, height: int, resolution_m: float, origin_m, session_epoch: int,
