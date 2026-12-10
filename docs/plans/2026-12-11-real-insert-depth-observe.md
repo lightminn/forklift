@@ -3,7 +3,7 @@
 Lead 2026-12-11 (item 3 of the hardware-day preparation order): the real loop runs stage B's check with the truck's own
 A2M12 scans and records it; nothing about the motion changes. Stage B and its Isaac results:
 `docs/plans/2026-12-10-insert-depth-lidar-check.md` (B1 core, B2a observe, B2c cost, B2b re-drive). Status: plan,
-Codex plan reviews 1-2 taken in (section 6).
+Codex plan reviews 1-3 taken in (section 6).
 
 ## 1. What it is for
 
@@ -25,7 +25,7 @@ measurement of the forks' depth. Whether to re-drive on the truck (B3b) is decid
 - **An end scan taken during the lift as the verdict's input** (Codex plan review 1 P2-1). At the insert end the core
   lifts on the tick its still span is confirmed and the lift ramp can start in that tick; the forks and the load move
   and occlude, and an IMU mean over the scan cannot rule that out. The verdict uses only a scan wholly before the lift;
-  a standing scan during the lift is kept and matched as a diagnostic pair, never the verdict.
+  a standing scan during the lift is kept for an offline diagnostic match, never the verdict.
 - **Holding the lift for a scan.** Observe must not change timing; the pre-lift scan is often absent, and that is
   recorded (`no_end_scan_before_lift`).
 
@@ -39,8 +39,10 @@ from the loop is inside a `try`; nothing raises into the tick.
   (already widened by the stamp uncertainty: the earliest first beam and the latest last beam), angles, ranges,
   `valid`, `self_hit`, `limit_m`, and the layer's `range_min`;
 - every STATE's odometry history entry (the loop's own `odom_entry`: `(lo_s, hi_s, pose, continuous, included,
-  speed_ok, yaw_ok)`) with that STATE's `lift_m` and the loop's `odom_gen`, from `_odom_entry` (one call beside the
-  existing `odom_listeners`, which keep their one-argument form);
+  speed_ok, yaw_ok)`) with that STATE's `lift_m`, the loop's `odom_gen` and its `settled` flag -- the STATE was
+  measured on the MCU's clock after `_motion_mcu_until` (every movable frame's MCU deadline) while the port had no
+  movable command outstanding (`port.outstanding(now)` settled), the evidence `_still()` builds its stand on -- from
+  `_odom_entry` (one call beside the existing `odom_listeners`, which keep their one-argument form);
 - the scan source's boundary counter (the operating `scan_events` count raised before a scan is handed on; a replay
   passes its source generation with the scan, which 7r today hands only to SLAM -- B3-2 adds it) and the IMU's
   generation;
@@ -54,11 +56,12 @@ from the loop is inside a `try`; nothing raises into the tick.
 
 **Still over a scan** (Codex P2-2: a tick's pose is the last STATE read, not the whole beam window; review 2 P2-1: a
 constant rear axle does not hold the forks). A scan is standing when the history holds an entry ending at or before its
-`first_s` and one starting at or after its `last_s`, and every entry from the one to the other is continuous and
-included, every one has a finite `lift_m` within `LIFT_STILL_M` (2 mm, the STATE's lift resolution and its noise) of
+`first_s` and one starting at or after its `last_s`, and every entry from the one to the other is **settled** (review 3
+P2: the commands' effect over before anything else -- a 0.8 mm creep or the last 2 mm of a lift ramp passes the
+tolerances alone), continuous and included, every one has a finite `lift_m` within `LIFT_STILL_M` (2 mm, the STATE's lift resolution and its noise) of
 the first one's, every pose is within 1 mm and 1 mrad of the first one's, and `odom_gen`, the scan's boundary counter
-and the IMU generation did not change between them. All three are required: a slow approach's small displacement alone
-or a held body while the lift moves is not a stand. **Its odometry** (review 2 P2-3) is the pose interpolated at the
+and the IMU generation did not change between them. The tolerances are checks on top of the settled
+evidence, never a replacement for it; A without a settled stand before the insert is `no_p0`. **Its odometry** (review 2 P2-3) is the pose interpolated at the
 scan's middle `(first_s + last_s) / 2` from the two entries around it (by their interval midpoints, as `place_scan`
 does at the first beam), not a reference pose; so `end_odom`, `arrival_odom` and `p0_map_rear` carry the real sub-mm
 differences.
@@ -82,11 +85,12 @@ after the start of the stand that runs to the transition and whose `last_s` is a
 decided `COLLECT_S` after the transition. None: `no_end_scan_before_lift` (the verdict is `unmeasured`). The end scan's
 pose and the transition's pose are passed apart (`end_odom`, `arrival_odom`).
 
-**End scan (diagnostic).** Also the first scan after the transition that is standing against the same reference
-(during the lift, wheels still; the lift is allowed to move here), with its own deadline of 3 s after the transition;
-it is matched in the same job only if it is in by the time the verdict's pair is decided, else in a second job after
-the first when the worker is free, and never holds the verdict's submission. Its match is recorded as `during_lift`
-with the STATE lift range and the IMU tilt change over it. It never sets the verdict or a warning.
+**End scan (diagnostic).** Also the first scan wholly after the transition whose window is covered by continuous,
+included entries within 1 mm and 1 mrad of the transition's pose with the generations unchanged (during the lift:
+neither `settled` nor the lift's tolerance applies, since the lift is moving), with its own deadline of 3 s.
+It is **never matched online** (review 3 P2: a stalled diagnostic match in the verdict's job would turn the verdict into
+`wall_time`): its raw scan, the STATE lift range and the IMU tilt change over it go into the insertion's npz, and
+`tools/insert_depth_rerun.py --during-lift` matches it offline. It never sets the verdict or a warning.
 
 **Tilt.** The mean accel over each scan's span (at least 10 samples, the IMU generation unchanged from `P0` to the end
 scan); the angle between the two directions goes to `observe_insertion` as `(0, angle)` against `(0, 0)`; over
@@ -130,7 +134,7 @@ generation are still current, else the row alone. Each insertion ends with exact
 `p0_map_rear`, the settings and the code's git revision -- to `insert_depth/<run>_<serial>.npz` in the run folder (off
 the tick, any size), and returns the summary that goes into the loop's record as one `insert_depth_real` row (well under
 the record's 8 KiB): ids, stamps, reasons, verdict, `matched_m`, `highest_m`, `remaining_m`, `remaining_least_m`,
-`axis_information`, `cpu_s`, wall time, tilt, lift range, the diagnostic pair's numbers, the npz's name and hash.
+`axis_information`, `cpu_s`, wall time, tilt, lift range, whether a during-lift scan was kept, the npz's name and hash.
 `tools/insert_depth_rerun.py NPZ` runs `observe_insertion` again from the file.
 
 **Option.** `config/real/autonomy.yaml` `insert_depth_check: off | observe`, the operating file's value **`off`**
@@ -175,6 +179,12 @@ Isaac). Raising the default to `observe` (C14 with the mode on).
 
 ## 6. Self-review
 
+- Codex plan review 3 (2026-12-11, the plan's last): no P1, one P2 still open and one new, both taken:
+  - P2 (open from 2-1): the tolerances pass a 0.8 mm creep or the last 2 mm of a lift ramp. Taken: every STATE over
+    the window must be `settled` (measured after every movable frame's MCU deadline, no movable command outstanding --
+    `_still()`'s own evidence), the tolerances on top.
+  - P2: the diagnostic match in the verdict's job could make the verdict `wall_time`. Taken: the during-lift scan is
+    never matched online, only kept and matched by the rerun tool.
 - Codex plan review 2 (2026-12-11): no P1, five P2, all taken:
   - P2-1: a constant rear axle does not prove the forks still (raised A: `raise_pick -> insert`). Taken: the stand needs
     each STATE's lift within 2 mm too, with the pose and the generations; displacement alone is never enough.
