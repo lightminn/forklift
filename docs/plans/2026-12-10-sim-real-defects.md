@@ -187,6 +187,8 @@ tour failed at its first cusp with it).
 
 ### 3.1b The real truck's learning input (next PR)
 
+As built (2026-12-11): record only, offline over the teleop and IMU records -- `docs/plans/2026-12-11-play-learner-record-only.md` (the live wiring below waits for the day's values to agree).
+
 The real odometry pose (`real_vehicle`) integrates the measured motor-side steering, so it cannot teach the learner.
 What the truck has today:
 

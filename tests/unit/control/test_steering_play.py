@@ -303,3 +303,25 @@ def test_the_curvature_scale_is_what_the_wheels_reach_short_of_the_half_play():
     for bad in (-0.01, 0.2617993878, 0.3, float("nan")):
         with pytest.raises(ValueError):
             play_curvature_scale(0.66, 0.53, 0.2617993878, bad)
+
+
+def test_last_reading_keeps_the_gap_before_the_cap_and_changes_nothing():
+    # record-only (docs/plans/2026-12-11-play-learner-record-only.md 2): a play past the cap is read at its own size
+    # in ``last_reading`` while the learned value stays under the cap, exactly as without the attribute
+    a, b = SteeringPlayLearner(L, CAP), SteeringPlayLearner(L, CAP)
+    gaps = []
+    t1, t2 = Truck(0.2), Truck(0.2)
+    legs = ([-0.15] * 100 + [0.0] * 300 + [0.15] * 100 + [0.0] * 300) * 3  # each leg from past the play
+    for d in legs:
+        m1 = a.target(np.array([d, d]), np.array([t1.motor, t1.motor]))
+        t1.command(m1)
+        a.observe(0.005, 0.005 * t1.curvature())
+        if a.last_reading is not None:
+            gaps.append(a.last_reading)
+        m2 = b.target(np.array([d, d]), np.array([t2.motor, t2.motor]))
+        t2.command(m2)
+        b.observe(0.005, 0.005 * t2.curvature())
+    assert a.record() == b.record()
+    assert max(g for _s, g in gaps) > CAP and {s for s, _g in gaps} == {1, -1}
+    a.observe(0.0, 0.0)
+    assert a.last_reading is None  # standing: no reading this step
