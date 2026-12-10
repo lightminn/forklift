@@ -431,6 +431,34 @@ pickup bounds and runtime-added boxes are not that). P3 noted: the second check'
 axis component, as the first check's does. Review 2 (P1, applied): a failing INSERT_DEPTH line or warning after a
 re-drive was installed dropped it and lifted on the old extract; the record no longer changes the decision, and an
 error after a driven re-drive still re-makes the extract.
+Review 3: no new P1/P2.
+
+**Isaac results (ws1, 2026-12-11; snapshots `idb2b_aad5c8104` for the clean runs, `idb2b_8e1f8b027` for S3 -- the later
+commit differs only when the record line fails).** `--insert-depth-check redrive`, riib `line_2_m` with the S3 defects
+(wheel spin, slip, radius 1 %) unless clean.
+
+| Run | outcome | checks (verdict, remaining mm) | forks in, truth (mm) | carriage gap (mm) |
+|---|---|---|---|---|
+| clean line_2 seed 39 | complete | ok 8 | 320 | 26 |
+| clean aisle_rack seed 0 | complete | ok 10 | 320 | -- |
+| clean conveyor seed 0 | complete | ok 9 | 320 | -- |
+| S3 seed 42 | tilt in lift | redrive 52 (segment 47) -> ok 13 | 264 (36 short of centre) | 81 |
+| S3 seed 43 | tilt in lift | redrive 23 (segment 17) -> ok 14 | 292 (8 short) | 53 |
+| S3 seeds 40, 44 | tracking failed in observe (before any insertion) | | | |
+| S3 seed 41 | near capture: perception found no pallet | | | |
+| S3 seed 45 | bottom deck refused | | | |
+
+- Clean runs: no re-drive, unchanged from the check off (the check costs 0.08 s per check after B2c).
+- Both re-drives did what B2b is for: the truck closed the gap to the planned goal (truth travel 0.367 -> 0.406 m in
+  seed 42, 0.393 -> 0.402 m in seed 43) and the second check read 13-14 mm, as the clean runs' 8-10 mm.
+- Both still tipped the pallet at the lift (pallet tilt 0.150 rad), because the **planned goal itself was short in the
+  world**: the forks reached 264 and 292 mm against the clean runs' 320 mm while the check read the goal reached.
+  The SLAM error at the insert's end was small (along 0.2 and 31 mm): the pallet's pose went into the map while the
+  estimate was off (the start spin, the SLAM window plan's case), and the goal stays where it was put. The check
+  measures travel from P0 to the planned goal, so a goal wrong in the world is outside it; the SLAM window plan's PR-2
+  is the fix being tested for it (S3 seeds 40-45 at 0.8 with redrive).
+- Noted for later, not done here: the two scans also see the pallet's entry face, so the remaining depth could be read
+  against the face rather than against the planned goal. That is a new rule with its own check, not part of B2b.
 
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
