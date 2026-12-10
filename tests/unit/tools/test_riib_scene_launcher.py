@@ -145,14 +145,15 @@ def test_the_exit_prefix_exemption_in_truth_is_an_aisle_rack_allow_list(tmp_path
 
 
 @pytest.mark.parametrize("scene, env, value", [
-    ("conveyor", {}, "150"), ("conveyor_raised", {}, "150"), ("line_2", {}, "150"), ("aisle_rack", {}, "150"),
-    ("trailer", {}, "150"), ("aisle_rack_level", {"KEEPOUT": "0.15"}, "150"),
-    ("conveyor", {"SPARSE_MIN_RETURNS": "200"}, "200"), ("line_2", {"SLAM_WINDOW": "0.5", "SPARSE_MIN_RETURNS": "0"}, "0"),
+    ("conveyor", {}, "150"), ("conveyor_raised", {}, "150"), ("line_2", {}, "0"), ("aisle_rack", {}, "0"),
+    ("trailer", {}, "0"), ("aisle_rack_level", {"KEEPOUT": "0.15"}, "0"), ("conveyor", {"SPARSE_MIN_RETURNS": "0"}, "0"),
+    ("conveyor", {"SPARSE_MIN_RETURNS": "200"}, "200"), ("line_2", {"SPARSE_MIN_RETURNS": "100"}, "100"),
+    ("line_2", {"SLAM_WINDOW": "0.8"}, "150"), ("aisle_rack", {"SLAM_WINDOW": "0.8"}, "150"),
     ("conveyor", {"MODE": "truth"}, "0"), ("conveyor_raised", {"MODE": "truth"}, "0")])
-def test_the_sparse_scan_gate_is_on_in_every_slam_scene(tmp_path, scene, env, value):
-    # SLAM window plan PR-2 (docs/plans/2026-12-10-slam-window-08.md 5): online mapping at 0.8 needs the gate (ungated
-    # conveyors jumped 2-11 m at 0.8); outside the conveyors no recorded scan went below 586 returns, so 150 never acts
-    # there. MODE=truth (no bridge) keeps 0; the runner's arguments do not change
+def test_the_sparse_scan_gate_is_a_conveyor_allow_list_unless_the_window_is_08(tmp_path, scene, env, value):
+    # lead decision 2026-12-05: the conveyors at 150, every other scene 0; SLAM window plan PR-2: an opt-in 0.8 takes
+    # 150 in every scene (ungated conveyors jumped 2-11 m at 0.8). MODE=truth (no bridge) keeps 0; the runner's
+    # arguments do not change
     out = dry_run(tmp_path, scene=scene, **env)
     assert out.returncode == 0, out.stdout + out.stderr
     assert "--sparse-min-returns" not in " ".join(args_of(out))
@@ -162,11 +163,11 @@ def test_the_sparse_scan_gate_is_on_in_every_slam_scene(tmp_path, scene, env, va
 @pytest.mark.parametrize("gate", ["0", "1", "149"])
 def test_the_08_window_refuses_a_gate_under_150(tmp_path, gate):
     # Codex PR-2 plan review 1 P2: a gate of 1 lets the conveyor's 8-29-return keyframes through
-    out = dry_run(tmp_path, scene="line_2", SPARSE_MIN_RETURNS=gate)
+    out = dry_run(tmp_path, scene="line_2", SLAM_WINDOW="0.8", SPARSE_MIN_RETURNS=gate)
     assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr
 
 
-@pytest.mark.parametrize("env, window", [({}, "0.8"), ({"SLAM_WINDOW": "0.5"}, "0.5"), ({"SLAM_WINDOW": "0.8"}, "0.8")])
+@pytest.mark.parametrize("env, window", [({}, "0.5"), ({"SLAM_WINDOW": "0.5"}, "0.5"), ({"SLAM_WINDOW": "0.8"}, "0.8")])
 def test_the_slam_window_is_recorded(tmp_path, env, window):
     out = dry_run(tmp_path, scene="line_2", **env)
     assert out.returncode == 0, out.stdout + out.stderr
@@ -1040,15 +1041,24 @@ def test_the_08_window_needs_its_params_in_the_snapshot(tmp_path):
     for f in keep.iterdir():
         if f.name != "slam_toolbox_isaac_online_mapping.yaml":
             (snap / f.relative_to(ROOT)).symlink_to(f)
-    out = dry_run(tmp_path, scene="line_2", SNAP=str(snap))
+    out = dry_run(tmp_path, scene="line_2", SNAP=str(snap), SLAM_WINDOW="0.8")
     assert out.returncode == 2 and "slam_toolbox_isaac_online_mapping.yaml" in out.stdout + out.stderr
 
 
 def test_the_selected_slam_params_are_recorded(tmp_path):
-    out = dry_run(tmp_path, scene="line_2")
+    out = dry_run(tmp_path, scene="line_2", SLAM_WINDOW="0.8")
     assert out.returncode == 0, out.stdout + out.stderr
     assert ("SLAM_PARAMS=ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml\n"
             in (tmp_path / "out/riib_defaults.txt").read_text())
     out = dry_run(tmp_path, scene="line_2", out=tmp_path / "o5", SLAM_WINDOW="0.5")
     assert "SLAM_PARAMS=ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml\n" in (
         tmp_path / "o5/riib_defaults.txt").read_text()
+
+
+def test_the_default_window_passes_no_mapping_params(tmp_path):
+    # Codex PR-2 results review: 0.8 is selectable, the default stays 0.5 with the container's online YAML
+    out = dry_run(tmp_path, scene="line_2")
+    assert out.returncode == 0, out.stdout + out.stderr
+    text = (tmp_path / "out/riib_defaults.txt").read_text()
+    assert "SLAM_WINDOW=0.5\n" in text and "SPARSE_MIN_RETURNS=0\n" in text
+    assert "SLAM_PARAMS=ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml\n" in text

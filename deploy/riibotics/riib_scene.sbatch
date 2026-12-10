@@ -138,15 +138,15 @@
 #                  L,P; an explicit --short-cusp-arc in EXTRA_ARGS wins (the launcher then adds none of its own) and
 #                  riib_defaults.txt records the value applied. Earlier riib aisle_rack batches ran off: name both arms'
 #                  value in every comparison and never pool off results with on results.
-#   SLAM_WINDOW=0.8 for MODE=slam (0.5|0.8; MODE=truth refuses it): the online mapping's correlation window -- 0.8 passes
+#   SLAM_WINDOW=0.5 for MODE=slam (0.5|0.8, 0.8 opt-in; MODE=truth refuses it): the online mapping's correlation window -- 0.8 passes
 #                  ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml as the bridge's SLAM_PARAMS
 #                  (a start spin's 0.42-0.46 m odometry over-count fell outside 0.5's +-0.25 m and put the estimate 0.6 m
 #                  off at the insert: docs/plans/2026-12-10-slam-window-08.md 5); 0.5 passes nothing (the container's
-#                  online YAML, today's runs). riib_defaults.txt records it; never pool 0.5 results with 0.8 ones.
-#   SPARSE_MIN_RETURNS=150 for MODE=slam, every scene (SLAM window plan PR-2; before it an allow list of conveyor /
-#                  conveyor_raised: no scan outside them went below 586 returns, so 150 never acts there); with
-#                  SLAM_WINDOW=0.8 under 150 is refused (ungated conveyors jumped 2-11 m at 0.8), with 0.5 0 = off is
-#                  taken; MODE=truth has no bridge and refuses a count: the SLAM bridge's
+#                  online YAML). One Isaac pair per scene (plan 5) found no regression and did not fix the S3 setting:
+#                  0.8 is selectable, not the default. riib_defaults.txt records it; never pool 0.5 results with 0.8.
+#   SPARSE_MIN_RETURNS=150 only for MODE=slam with the final scene NAME conveyor / conveyor_raised (an allow list; 0 =
+#                  off for every other scene), and 150 in every scene with SLAM_WINDOW=0.8, where under 150 is refused
+#                  (ungated conveyors jumped 2-11 m at 0.8); MODE=truth has no bridge and refuses a count: the SLAM bridge's
 #                  sparse_min_returns -- a keyframe whose scan holds fewer finite in-range beams stays local and the
 #                  previous correction holds (the conveyor delivery approach saw 8-29 of 1600 on one far wall and jumped
 #                  0.30-0.52 m; offline replays of the five conveyor records: docs/validation/2026-12-05-conveyor-sparse-
@@ -524,16 +524,15 @@ fi
 case "$GOAL_CREEP_BAND" in on|off) ;; *) echo "GOAL_CREEP_BAND (or EXTRA_ARGS --goal-creep-band) must be on or off"; exit 2;; esac
 [ "$GOAL_CREEP_BAND" = off ] || [ "$EXTRA_NEAR_TRACKING" = 0 ] \
   || { echo "--near-tracking needs GOAL_CREEP_BAND=off (its contract was measured off)"; exit 2; }
-# the SLAM window and the sparse-scan gate (docs/plans/2026-12-10-slam-window-08.md 5): 0.8 with the gate 150 in every
-# slam scene; --near-tracking keeps the set-up its contract was measured with (0.5, the gate only on the conveyors: the
-# contract compares slam_mode / map_id alone; Codex PR-2 implementation review 1)
+# the SLAM window and the sparse-scan gate (docs/plans/2026-12-10-slam-window-08.md 5): 0.5 and the conveyor-only
+# gate by default (one Isaac pair per scene makes 0.8 selectable, not a default: Codex PR-2 results review); 0.8 is
+# opt-in and takes the gate 150 in every scene; --near-tracking keeps the set-up its contract was measured with (0.5,
+# the conveyor-only gate: the contract compares slam_mode / map_id alone; Codex PR-2 implementation review 1)
 MAPPING_PARAMS=ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml
-if [ "$MODE" != slam ]; then SMR_DEFAULT=0; SW_DEFAULT=
-elif [ "$EXTRA_NEAR_TRACKING" = 1 ]; then
-  SW_DEFAULT=0.5
-  case "$BASE_NAME" in conveyor|conveyor_raised) SMR_DEFAULT=150 ;; *) SMR_DEFAULT=0 ;; esac
-else SMR_DEFAULT=150; SW_DEFAULT=0.8; fi
+if [ "$MODE" = slam ]; then SW_DEFAULT=0.5; else SW_DEFAULT=; fi
 SLAM_WINDOW=${SLAM_WINDOW:-$SW_DEFAULT}
+case "$MODE:$BASE_NAME" in slam:conveyor|slam:conveyor_raised) SMR_MEASURED=150 ;; *) SMR_MEASURED=0 ;; esac
+if [ "$MODE" = slam ] && [ "$SLAM_WINDOW" = 0.8 ]; then SMR_DEFAULT=150; else SMR_DEFAULT=$SMR_MEASURED; fi
 case "$MODE:$SLAM_WINDOW" in slam:0.5|slam:0.8|truth:) ;; *)
   echo "SLAM_WINDOW must be 0.5 or 0.8 with MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2;; esac
 [ "$SLAM_WINDOW" != 0.8 ] || [ "$EXTRA_NEAR_TRACKING" = 0 ] \
@@ -554,8 +553,8 @@ SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
   || { echo "SPARSE_MIN_RETURNS needs MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2; }
 [ "$SLAM_WINDOW" != 0.8 ] || [ "$SPARSE_MIN_RETURNS" -ge 150 ] \
   || { echo "SPARSE_MIN_RETURNS must be at least 150 with SLAM_WINDOW=0.8 (a sparse keyframe jumps 2-11 m at 0.8)"; exit 2; }
-[ "$EXTRA_NEAR_TRACKING" = 0 ] || [ "$SPARSE_MIN_RETURNS" = "$SMR_DEFAULT" ] \
-  || { echo "--near-tracking needs SPARSE_MIN_RETURNS=$SMR_DEFAULT on $BASE_NAME (its contract was measured so)"; exit 2; }
+[ "$EXTRA_NEAR_TRACKING" = 0 ] || [ "$SPARSE_MIN_RETURNS" = "$SMR_MEASURED" ] \
+  || { echo "--near-tracking needs SPARSE_MIN_RETURNS=$SMR_MEASURED on $BASE_NAME (its contract was measured so)"; exit 2; }
 if [ "$BASE_NAME" = trailer ] && [ -z "$EXIT_CLEARANCE" ] && [ "$EXTRA_SETS_EXIT" = 0 ] \
     && awk -v k="$KEEPOUT" 'BEGIN { exit !(k + 0 == 0) }'; then
   EXIT_CLEARANCE=0.30
