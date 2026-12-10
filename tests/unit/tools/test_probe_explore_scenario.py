@@ -216,7 +216,8 @@ def _explore(monkeypatch, scene, explore_pose="map", **fake):
     monkeypatch.setattr(lcp.asyncio, "sleep", sleep)
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
                            explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=150.0, tour_cruise_mps=0.30,
-                           tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True, explore_pose=explore_pose)
+                           tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True, explore_pose=explore_pose,
+                           explore_curvature_inv_m=0.29)
     try:
         asyncio.run(run())
     finally:
@@ -230,6 +231,7 @@ def test_explore_scenario_maps_the_room_and_returns(monkeypatch, scene):
     rep = v.report["explore"]
     assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
     assert rep["start_t"]["frame"] == "map" and np.allclose(rep["start_t"]["pose"], (*MAP_OFFSET, 0.0), atol=1e-6)
+    assert rep["planner_curvature_inv_m"] == 0.29  # below the console's 0.36: the tracker keeps room
     explored = [leg for leg in rep["legs"] if leg["kind"] == "goto" and leg["outcome"] == "arrived"]
     assert len(explored) >= 1 and rep["legs"][-1] == {**rep["legs"][-1], "kind": "return", "end": "arrived"}
     assert all(len(look["scans"]) == 3 for look in rep["looks"])  # three distinct standing scans per stop

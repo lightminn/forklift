@@ -1873,7 +1873,13 @@ async def explore_scenario(p: Probe, args):
     else:
         start_t = tuple(float(v) for v in np.median(np.asarray(odoms), axis=0))
         rep["start_t"] = {"frame": args.explore_pose, "pose": list(start_t)}
-        planner = PlannerConfig(curvature_limit_inv_m=float(limits.get("curvature_inv_m", 0.36)),
+        # the explorer plans below the tracker's limit, as the runner does (planner 0.29 against tracker 0.36 1/m in
+        # config/isaac_transport_measured_tyre.yaml): a leg planned at the limit leaves the tracker no room and its
+        # turns sweep the permit's arc ahead at full curvature (PR-2b Isaac verdict, explore_crate: both legs
+        # 'occupied' 0.5-1.1 m into a full-lock turn round the crate)
+        kappa_plan = min(float(args.explore_curvature_inv_m), float(limits.get("curvature_inv_m", 0.36)))
+        rep["planner_curvature_inv_m"] = kappa_plan
+        planner = PlannerConfig(curvature_limit_inv_m=kappa_plan,
                                 clearance_m=args.explore_clearance_m, max_expansions=20000, primitive_length_m=0.3,
                                 obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp")
         ex = Explorer(tuple(args.explore_zone), (0.0, 0.0, 0.0), Footprint(*args.explore_footprint), planner,
@@ -2971,6 +2977,8 @@ def main():
     ap.add_argument("--explore-footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36),
                     metavar=("FRONT", "REAR", "HALF_WIDTH"), help="explore scenario: the unloaded footprint (m)")
     ap.add_argument("--explore-clearance-m", type=float, default=0.10)
+    ap.add_argument("--explore-curvature-inv-m", type=float, default=0.29,
+                    help="the explorer's planning curvature, capped by the console's limit (the runner plans at 0.29)")
     ap.add_argument("--explore-pose", choices=("map", "odom"), default="map",
                     help="the pose the explorer works in: the console's SLAM map pose (default) or the raw odometry")
     ap.add_argument("--explore-time-s", type=float, default=2400.0, help="explore scenario: wall-time budget")
