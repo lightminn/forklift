@@ -319,3 +319,14 @@ The HIL through the hub (`tests/integration/test_console_hub_hil.py`): the real 
 | P2-4 | The holder and the lease id were updated apart (a window, and a late ack overwriting the holder's id) | Lease ids are kept per page, keyed by the client id of the hello on that relay. An ack makes its page the holder only while nobody holds the lease |
 | P2-5 | Morning row 7 read the first listener of any address. Another HTTP server on 8770 could pass the hub's start probe | Row 7 reads the 127.0.0.1 listener. The hub accepts a listener only when its socket belongs to the child's process group (`/proc/net/tcp` inodes against the group's fds) |
 | P2-6 | `close_code` / `close_reason` on the connection exist only from websockets 14.1 | The close code and reason are read from `up.protocol` |
+
+**Codex PR-1b round 3** (no P1; four P2, all taken; the third round is the last per the 2026-12-07 rule, so these are checked by tests, not a fourth review):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A state made before a grant, arriving late on another page's relay, cleared the fresh holder | While the holder's page is connected, only states on its own relay change the holder (that relay is in order after its ack) |
+| P2-2 | Stopping a child already dead sent SIGTERM only to it, so its group (the SLAM bridge) got no SIGTERM before the SIGKILL | A child already exited gets SIGTERM to its group |
+| P2-3 | Without `/proc/net/tcp6` the ownership check gave up and passed any listener | Each table is read on its own; the check gives up only when neither can be read |
+| P2-4 | Morning row 7 refused a backend bound to every address (`--host 0.0.0.0`) | Row 7 takes the same addresses as the console port check (127.0.0.1 or a wildcard) |
+
+Also: the hub closes the pipes of every child it started when it stops (an exited child's transport no longer leaks into `-W error` runs).

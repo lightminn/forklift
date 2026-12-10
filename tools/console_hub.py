@@ -119,20 +119,30 @@ async def exited(proc, timeout_s: float | None = None) -> bool:
     return True
 
 
+async def finish(proc) -> None:
+    """Once the group is gone its pipes close: let asyncio finish the process (its transport closed, no leak)."""
+    with contextlib.suppress(asyncio.TimeoutError, ProcessLookupError):
+        await asyncio.wait_for(proc.wait(), 2.0)
+
+
 def listener_in_group(port: int, pgid: int) -> bool | None:
     """Whether a process of the group ``pgid`` holds the listening TCP socket on ``port`` (/proc/net/tcp{,6} inodes
     against the group's fds); None when /proc cannot be read. Another process that took the port while the child
     waited for the board must not pass for the child (Codex PR-1b r2 P2-5)."""
     inodes = set()
-    try:
-        for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+    read = 0
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):  # tcp6 is absent on a kernel without IPv6 (Codex r3 P2-3)
+        try:
             with open(name, encoding="ascii") as f:
                 next(f, None)
                 for line in f:
                     parts = line.split()
                     if len(parts) > 9 and parts[3] == "0A" and int(parts[1].rsplit(":", 1)[1], 16) == port:
                         inodes.add(parts[9])
-    except (OSError, ValueError):
+            read += 1
+        except (OSError, ValueError):
+            continue
+    if not read:
         return None
     if not inodes:
         return False
@@ -184,6 +194,8 @@ class Hub:
         # each page's lease id, from the backend's ack on that page's own connection (keyed by its hello's client id)
         self.lease_ids: dict[str, str] = {}
         self._controls: set = set()  # the open control relays
+        self._started: list = []  # every child process, for the pipes closed at shutdown
+        self._open_pages: collections.Counter = collections.Counter()  # client id -> its open control relays
         self.restarts: collections.deque[float] = collections.deque()
         self._lock = asyncio.Lock()
         self._api: set = set()
@@ -231,6 +243,7 @@ class Hub:
         finally:
             os.close(w)
         c = Child(mode, proc, r, self.child_port)
+        self._started.append(proc)  # a few per switch or restart over a session
         self.lease_holder = None
         self.lease_ids.clear()
         log(f"{mode} started, pid {c.pid}, port {c.port}")
@@ -336,6 +349,7 @@ class Hub:
                 await self._reap_group(c)
                 self.switching = None
             self.changed()
+        await finish(c.proc)
         if c.mode in RESTARTS:
             now = time.monotonic()
             while self.restarts and now - self.restarts[0] > RESTART_WINDOW_S:
@@ -358,8 +372,11 @@ class Hub:
         limit = self.stop_limits.get(c.mode, 15.0)
         end = time.monotonic() + limit
         killed = False
-        with contextlib.suppress(ProcessLookupError):
-            c.proc.send_signal(signal.SIGTERM)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if c.proc.returncode is None:
+                c.proc.send_signal(signal.SIGTERM)  # the child alone: its own close ends its children in order
+            else:
+                os.killpg(c.pid, signal.SIGTERM)  # already gone: what it left (the SLAM bridge) gets its own stop
         await exited(c.proc, max(0.0, end - time.monotonic()))
         while group_alive(c.pid) and time.monotonic() < end:
             await asyncio.sleep(0.1)
@@ -370,6 +387,7 @@ class Hub:
             await exited(c.proc, 5.0)
         verdict = c.read_verdict()
         c.close_fd()
+        await finish(c.proc)
         stop = {"mode": c.mode, "code": c.proc.returncode, "killed": killed, "verdict": verdict,
                 "confirmed": bool(verdict and verdict.get("stop") == "confirmed" and not killed)}
         if not stop["confirmed"]:
@@ -509,6 +527,12 @@ class Hub:
             if c is not None:
                 self.last_stop = await self._stop_child(c)
                 self.child = None
+        for proc in self._started:  # the pipes of every child the hub started, closed with it
+            if proc.returncode is not None:
+                await finish(proc)
+                transport = getattr(proc, "_transport", None)
+                if transport is not None:
+                    transport.close()
 
     # --- proxy -------------------------------------------------------------------------------------------------------
     def _close_relays(self, code: int, reason: str) -> None:
@@ -622,6 +646,10 @@ class Hub:
             await self._pump_pair(ws, up, media=media, control=control, info=info)
         finally:
             self._relays.discard(pair)
+            if info["client"] is not None:
+                self._open_pages[info["client"]] -= 1
+                if self._open_pages[info["client"]] <= 0:
+                    del self._open_pages[info["client"]]
             if control:
                 self._controls.discard(pair)
                 if not self._controls and self.child is c and self.lease_holder is not None:
@@ -641,6 +669,7 @@ class Hub:
                         hello = json.loads(m)
                         if hello.get("t") == "hello" and isinstance(hello.get("client_id"), str):
                             info["client"] = hello["client_id"]
+                            self._open_pages[info["client"]] += 1
                 await up.send(m)
 
         async def up_to_down():
@@ -699,6 +728,10 @@ class Hub:
                 self.changed()
             return
         if msg.get("t") not in ("state", "bench_state", "real_status") or "lease" not in msg:
+            return
+        if self.lease_holder is not None and self._open_pages.get(self.lease_holder) and client != self.lease_holder:
+            # while the holder's page is connected, only its own connection (in order after its ack) changes the
+            # holder: another page's relay may deliver a state made before the grant late (Codex PR-1b r3 P2-1)
             return
         lease = msg["lease"]  # null: nobody holds it (bench, a closed tab or an expired lease; Codex r1 P2-5)
         holder = lease.get("holder", lease.get("client_id")) if isinstance(lease, dict) else None

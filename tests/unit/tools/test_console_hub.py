@@ -437,3 +437,31 @@ def test_a_listener_is_told_apart_by_its_process_group():
         assert ch.listener_in_group(port, os.getpgid(0)) is True
         assert ch.listener_in_group(port, 999999999) is False
     assert ch.listener_in_group(port, os.getpgid(0)) is False  # closed: nobody listens
+
+
+def test_a_state_from_another_page_never_undoes_the_holders_fresh_lease():
+    """Codex PR-1b r3 P2-1: a state made before the grant, delivered late on another page's relay, is not taken while
+    the holder's page is connected; its own connection's states are."""
+    hub = ch.Hub({}, device="/nonexistent", child_port=1, web_root=None, origins=frozenset())
+    hub._open_pages.update({"tab-a": 1, "tab-b": 1})
+    hub._snoop_lease(json.dumps({"t": "ack", "of": "lease_request", "request_id": "r", "lease_id": "L-a"}), "tab-a")
+    hub._snoop_lease(json.dumps({"t": "state", "lease": {"holder": None}}), "tab-b")
+    assert hub.lease_holder == "tab-a"
+    hub._snoop_lease(json.dumps({"t": "state", "lease": {"holder": None}}), "tab-a")
+    assert hub.lease_holder is None
+
+
+def test_a_switch_away_from_a_child_already_gone_terms_its_group(tmp_path):
+    """Codex PR-1b r3 P2-2: what a dead child left gets SIGTERM (its own stop), not only the SIGKILL at the limit."""
+    async def go():
+        async with Rig(tmp_path, modes=("teleop", "bench"), env={"FAKE_CHILD": "group_stays"},
+                       stop_limits={m: 10.0 for m in ch.MODES}) as r:
+            assert (await r.hub.switch("teleop"))[0]
+            c = r.hub.child
+            c.stopping = True  # the switch below is what sees the exit, not the hub's watch
+            c.proc.terminate()
+            await ch.exited(c.proc, 5.0)
+            t0 = time.monotonic()
+            stop = await r.hub._stop_child(c)
+            assert time.monotonic() - t0 < 5.0 and not stop["killed"] and not ch.group_alive(c.pid)
+    run(go())
