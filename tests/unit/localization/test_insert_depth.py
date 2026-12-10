@@ -261,3 +261,101 @@ def test_a_match_still_moving_on_its_second_run_is_not_taken(monkeypatch):
     _matcher_that_never_meets_its_step_rule(monkeypatch, 0.005)
     m = measure_insertion(p0, end, 0.40)
     assert m.verdict == "unmeasured"
+
+
+def test_a_given_reference_index_and_normals_give_the_default_match():
+    """Insert depth cost (lead 2026-12-11, ws1 about 2 s): match_scans and the information rows take the reference's
+    normals and a nearest-neighbour query precomputed; given the defaults' own values they match the same."""
+    from scipy.spatial import cKDTree
+
+    from forklift_core.localization.scan_match import _information_rows, _nearest, _normals, match_scans
+
+    p0, end = scan(RACK, (0, 0, 0)), scan(RACK, (0.37, 0.02, 0.01))
+    tree = cKDTree(p0)
+    a = match_scans(p0, end, initial=(0.4, 0.0, 0.0))
+    b = match_scans(p0, end, initial=(0.4, 0.0, 0.0), normals=_normals(p0), nearest=tree.query)
+    assert a.reason == b.reason and np.allclose(a.pose, b.pose, atol=1e-9)
+    ja = _information_rows(p0, _normals(p0), end, a.pose, 0.05)[0]
+    jb = _information_rows(p0, _normals(p0), end, a.pose, 0.05, nearest=tree.query)[0]
+    assert np.allclose(ja, jb)
+    assert np.array_equal(_nearest(p0, end)[0], tree.query(end)[1])
+
+
+def test_each_reference_has_its_own_normals_as_the_brute_force_gives():
+    """Codex B2c review P2: a P0 leave-out kept the full scan's normals at its remaining points -- a moved face's
+    neighbours kept its pull and a synthetic case's least remaining crossed 15 mm. Each reference's normals are its
+    own, from the tree's neighbours, equal to the brute force's up to sign."""
+    from forklift_core.localization.insert_depth import _reference
+    from forklift_core.localization.scan_match import _normals
+
+    p0 = scan(RACK, (0, 0, 0))
+    keep = np.ones(len(p0), bool)
+    keep[::7] = False
+    for points in (p0, p0[keep]):
+        mine, brute = _reference(points)[1], _normals(points)
+        assert np.allclose(np.abs((mine * brute).sum(1)), 1.0, atol=1e-6)
+
+
+def test_without_scipy_the_check_falls_back_to_the_brute_force(monkeypatch):
+    """Codex B2c review P2: scipy is not a declared dependency (the Jetson's extras); without it the check measured
+    nothing (error -> unmeasured). It falls back to the brute-force search, slower but the same."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_scipy(name, *a, **k):
+        if name.startswith("scipy"):
+            raise ModuleNotFoundError(name)
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_scipy)
+    m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0)), 0.40)
+    assert m.verdict == "measured" and m.matched_m == pytest.approx(0.40, abs=0.005)
+
+
+def test_the_check_computes_no_brute_force_normals(monkeypatch):
+    """The profile of seed 40's check (9 s): the brute-force normals of the reference were recomputed in every match
+    and every information row (97 calls, 3.6 s). Now each reference's once, from its tree."""
+    from forklift_core.localization import insert_depth, scan_match
+
+    calls = {"n": 0}
+    real = scan_match._normals
+
+    def counted(points, *a, **k):
+        calls["n"] += 1
+        return real(points, *a, **k)
+
+    monkeypatch.setattr(scan_match, "_normals", counted)
+    monkeypatch.setattr(insert_depth, "_normals", counted)
+    m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0)), 0.40)
+    assert m.verdict == "measured" and calls["n"] == 0
+
+
+def test_an_end_leave_out_still_needs_30_reference_points(monkeypatch):
+    """Codex B2c review 2 P2: with the full P0 as a shared reference the 30-point floor was checked on the live side
+    only; a 29-point P0 passed where it was one_face before."""
+    from forklift_core.localization import insert_depth
+
+    p0, end = scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0))
+    full = insert_depth._reference(p0)
+    monkeypatch.setattr(insert_depth, "_reference", lambda pts: (full[0][:29], full[1][:29], full[2])
+                        if len(np.asarray(pts).reshape(-1, 2)) == len(p0) else full)
+    monkeypatch.setattr(insert_depth, "match_insertion", lambda *a, **k: insert_depth.InsertMeasure(
+        "measured", "ok", 0.40, 500.0, (0.40, 0.0, 0.0)))
+    assert measure_insertion(p0, end, 0.40).reason == "one_face"
+
+
+def test_a_sixth_neighbour_tie_takes_the_brute_force_neighbours():
+    """Codex B2c review 2-3 P2: under the A2M12 driver's 0.25 mm range quantisation a row's sixth and seventh
+    neighbours can be at exactly the same distance; the tree and the full sort then picked different ones and a least
+    remaining crossed 15 mm. A tied row takes the full sort's neighbours: the normals equal the brute force's."""
+    from forklift_core.localization.insert_depth import _reference
+    from forklift_core.localization.scan_match import _normals
+
+    rng = np.random.default_rng(0)
+    for _ in range(48):  # scan-like rings on 720 slots on the 0.25 mm grid; draws 36 and 47 have a changed tie
+        angle = np.arange(720) * 2 * math.pi / 720
+        r = np.round((2 + 0.5 * np.sin(3 * angle) + rng.normal(0, 0.01, 720)) / 0.00025) * 0.00025
+        points = np.round(np.column_stack((r * np.cos(angle), r * np.sin(angle))) / 0.00025) * 0.00025
+        mine, brute = _reference(points)[1], _normals(points)
+        assert np.allclose(np.abs((mine * brute).sum(1)), 1.0, atol=1e-9)

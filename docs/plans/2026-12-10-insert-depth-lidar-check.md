@@ -326,6 +326,25 @@ ranges before noise. Lead decision: observe first, few runs, then B2b (the re-dr
   the scan store the physics step fills). P3 noted: in Isaac no `warn` hook is wired, so the warning is the
   `INSERT_DEPTH` line only; the row holds the matched numbers and stamps, not each scan's odometry, truth pose and tilt.
 
+### Stage B2c -- the check's cost (lead 2026-12-11: about 2 s on ws1)
+
+The B2a runs took 2.4-8.2 s of CPU a check on ws1; a Jetson 3-4x slower would pass the 15 s limit and leave the real
+check unmeasured most of the time. The profile of seed 40's check (9.0 s on the laptop, 48 matches): the brute-force
+nearest-neighbour search 5.2 s, the reference normals recomputed in every match and information row 3.6 s. Change,
+the check's own matches only: `match_scans` and `_information_rows` take the reference's normals and a
+nearest-neighbour query precomputed (unset, both as before, so every other caller is unchanged); the check builds each
+reference once -- P0, and each P0 leave-out, with a `scipy.spatial.cKDTree` query and its own normals from the tree's
+k = 6 nearest (the brute force's covariance and eigenvector; Codex B2c review 1 P2: reusing the full scan's normals at
+a leave-out's remaining points kept a moved face's pull and moved a synthetic least remaining across 15 mm). Without
+scipy (not a declared dependency; the Jetson's extras do not name it), the brute force as before (Codex review 1 P2).
+Nothing checked changes (no fewer leave-outs, no fewer points). On seed 40's scans with the run's noise, five draws:
+the same verdicts and the same lowest and highest match to 0.01 mm; 0.14-0.19 s a check against 8.1-10.9 s. The first
+check in a process also pays scipy's import (about 2 s on the laptop, once). Codex review 2-3: the 30-point floor is checked on
+both sides again (P2, applied); a row whose sixth and seventh neighbours tie exactly -- the A2M12 driver quantises
+ranges to 0.25 mm, and Codex's quantised scan flipped a verdict at the 15 mm boundary -- takes the full sort's six, so
+its normal is the brute force's (P2, applied: the tree asks for seven and only tied rows are re-sorted; 48 quantised
+720-slot rings in the test, two with a tie the tree resolved differently).
+
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
 **Why.** Learner run b117all3 (ws1 26806): a start spin counted 0.46 m on the encoders while the truck moved 0.03 m
