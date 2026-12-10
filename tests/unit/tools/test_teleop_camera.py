@@ -570,9 +570,9 @@ def test_an_owner_that_will_not_close_is_not_reset_and_is_kept_for_the_end():
     f = _rfactory(log, [["g"]], close_fails=True)
     with pytest.raises(tc.CameraUnavailable, match="camera_reset:OSError") as err:
         tc.open_camera(MediaStore(), epoch=1, hold_factory=f, reset=_reset(log))
-    assert ("reset", "123") not in log and err.value.late is None
-    # the hold was handed to the session's late close: its lock is still on it
-    assert f.made[0].lock is not None and f.made[0].started
+    assert ("reset", "123") not in log
+    # handed to the session's late close with its lock (Codex #27 r2 P2-3): the bridge closes it at the end
+    assert err.value.late is not None and err.value.late.hold is f.made[0] and f.made[0].lock is not None
 
 
 def test_past_the_deadline_no_reset_is_made_and_the_started_hold_is_kept_for_the_end():
@@ -602,3 +602,39 @@ def test_a_reset_under_way_holds_the_start_even_past_the_soft_extension():
     f = _rfactory(log, [["g"], []])
     got = tc.open_camera(MediaStore(), epoch=1, hold_factory=f, deadline_s=0.05, reset_extra_s=0.3, reset=slow_reset)
     assert got.hold is f.made[1] and got.reset["missing"] == ["g"]
+
+
+def test_a_loss_reported_while_the_owner_closes_is_not_reset():
+    """Codex #27 r2 P2-4: the loss callback can run during the close; checked again before the reset is issued."""
+    log = []
+    f = _rfactory(log, [["g"]])
+
+    def make(**kw):
+        h = f(**kw)
+        real = h.owner.close
+
+        def close():
+            real()
+            h.owner.lost = "device_removed"  # reported during the stop
+        h.owner.close = close
+        return h
+
+    with pytest.raises(tc.CameraUnavailable, match="ResetSkipped: lost:device_removed"):
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=make, reset=_reset(log))
+    assert ("reset", "123") not in log and log[-1] == "release"
+
+
+def test_the_fresh_owner_gets_the_extension_after_a_reset_that_ended_before_the_deadline():
+    """Codex #27 r2 P2-2: a quick reset, then a slow fresh start past the first deadline -- still waited for."""
+    log = []
+    f = _rfactory(log, [["g"], []])
+
+    def make(**kw):
+        h = f(**kw)
+        if kw.get("keep") is not None:
+            h.owner.first_wait = 0.3  # the fresh owner's first frames come late
+        return h
+
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=make, deadline_s=0.1, reset_extra_s=2.0,
+                         reset=_reset(log))
+    assert got.hold is f.made[1]

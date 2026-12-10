@@ -133,3 +133,43 @@ def test_the_files_are_judged_again_under_the_kept_lock():
     prep = SimpleNamespace(owner_files=None, paths=None, hashes=None)
     code = tool._hold_camera(rr, prep, held, end, _factory(log, [["g"], []]))  # noqa: SLF001
     assert code == 2 and end["refused"] == ["config_changed_since_prep:depth"] and calls["n"] == 2
+
+
+def test_an_accel_still_silent_takes_the_imu_face_away_and_a_depth_still_silent_the_recognition():
+    code, log, held, end = _run([["a"], ["a"]])
+    assert code is None and held.imu_off_reason == "camera_reset:accel_silent"
+    assert getattr(held, "recognition_off_reason", None) is None
+    code, log, held, end = _run([["depth"], ["depth"]])
+    assert code is None and held.recognition_off_reason == "camera_reset:depth_silent"
+    assert getattr(held, "imu_off_reason", None) is None
+
+
+def test_a_loss_reported_while_the_owner_closes_is_not_reset():
+    log = []
+    plan = iter([["g"]])
+
+    def make(cfgs, keep=None):
+        log.append("lock")
+        owner = _Owner(log, next(plan))
+        real = owner.close
+
+        def close():
+            real()
+            owner.lost = "device_removed"
+        owner.close = close
+        return _Hold(log, owner, _Lock(log))
+
+    make.reset_device = lambda serial: log.append("reset") or {}
+    rr = SimpleNamespace(owner_configs=lambda files: "cfgs", owner_config_changed=lambda p, h: [])
+    held, end = SimpleNamespace(owner_hold=None, owner_face=None), {}
+    prep = SimpleNamespace(owner_files=None, paths=None, hashes=None)
+    assert tool._hold_camera(rr, prep, held, end, make) is None  # noqa: SLF001
+    assert "reset" not in log and held.camera_off_reason == "camera_reset:ResetSkipped: lost:device_removed"
+
+
+def test_the_default_owner_factory_takes_the_kept_lock(monkeypatch):
+    """Codex #27 r2 P2-1: run_real's own factory rebuilds on the kept serial and lock."""
+    seen = {}
+    monkeypatch.setattr(d4, "hold_d435i", lambda *a, **k: seen.update(k) or "hold")
+    cfgs = SimpleNamespace(depth="d", camera="c", imu=SimpleNamespace(accel_hz=200, gyro_hz=200), gap_max_s=0.1)
+    assert tool._hold_d435i_owner(cfgs, keep=("SN1", "lock")) == "hold" and seen["keep"] == ("SN1", "lock")  # noqa: SLF001

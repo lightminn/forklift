@@ -483,9 +483,14 @@ def hold_d435i(depth_cfg, camera, *, accel_hz: int, gyro_hz: int, accel_gap_s: f
     listed), under the lock already held across the reset."""
     if rs is None:
         import pyrealsense2 as rs
-    devices = rs.context().query_devices()
-    if len(devices) == 0:
-        raise RuntimeError("camera_open_failed: no RealSense device found")
+    try:
+        devices = rs.context().query_devices()
+        if len(devices) == 0:
+            raise RuntimeError("camera_open_failed: no RealSense device found")
+    except BaseException:
+        if keep is not None and keep[1] is not None:
+            keep[1].release()  # the lock held across a #27 reset goes with the failure (Codex #27 r2 P2-3)
+        raise
     if keep is None:
         dev = devices[0]  # this device object is locked and opened: the list is not read again (Codex review 1 P2)
         lock = DeviceLock(str(dev.get_info(rs.camera_info.serial_number))).acquire()
@@ -581,24 +586,38 @@ def reset_device(serial: str, *, rs=None, gone_s: float = RESET_GONE_S, back_s: 
     raise CameraResetFailed(f"camera_reset_failed: {serial} not back within {back_s:g} s")
 
 
-def reset_and_rehold(hold: OwnerHold, rehold, *, reset=reset_device) -> tuple[OwnerHold, dict]:
+class ResetSkipped(RuntimeError):
+    """The owner was closed for a reset that did not go ahead (``go`` gave a reason): its lock released."""
+
+
+def reset_and_rehold(hold: OwnerHold, rehold, *, reset=reset_device, go=None, reset_done=None) -> tuple[OwnerHold, dict]:
     """#27 (lead 2026-12-07): the started ``hold`` whose streams did not all start has its owner closed -- the serial's
     lock kept across the reset, so no other camera tool takes the device in between (Codex #27 r1 P2-5); a close that
-    raises is raised, nothing reset -- then its device hardware-reset and waited for, and a fresh hold built by
-    ``rehold(serial, lock)`` on the device of that same serial (a new owner; not started). A failed reset or rebuild
-    releases the lock and raises. Session start only: never on a running session's loss (that path's, final)."""
+    raises is raised, nothing reset, the lock left on ``hold`` -- then ``go(owner)`` is asked, after the close (a loss
+    reported during it, a deadline passed meanwhile: Codex #27 r2 P2-2/P2-4): None resets, a reason raises
+    ``ResetSkipped`` with the lock released. The device is then hardware-reset and waited for (``reset_done()`` once
+    that call returned, whatever it did) and a fresh hold built by ``rehold(serial, lock)`` on that same serial (a new
+    owner; not started). Any failure after the close releases the lock (idempotent: a rebuild that released it already
+    is fine) and raises. Session start only: never on a running session's loss (that path's, final)."""
     serial, lock = str(hold.owner.serial), hold.lock  # read before the close
     if hold.started:
         hold.owner.close()
     hold.started = False
     hold.lock = None  # the lock goes on with the new hold; the old one releases nothing more
     try:
-        info = reset(serial)
+        why = None if go is None else go(hold.owner)
+        if why is not None:
+            raise ResetSkipped(str(why))
+        try:
+            info = reset(serial)
+        finally:
+            if reset_done is not None:
+                reset_done()
+        return rehold(serial, lock), info
     except BaseException:
         if lock is not None:
             lock.release()
         raise
-    return rehold(serial, lock), info  # hold_d435i(keep=...) releases the lock itself when it cannot build
 
 
 def _machine_id() -> str | None:
@@ -632,4 +651,4 @@ def _known(value: str) -> str | None:
 
 
 __all__ = ["CameraLockRefused", "CameraResetFailed", "D435iOwner", "FIRST_SAMPLE_S", "STREAMS", "StationaryRefused",
-           "reset_and_rehold", "reset_device"]
+           "ResetSkipped", "reset_and_rehold", "reset_device"]

@@ -317,25 +317,36 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
                     missing = []  # a reported loss: the loss path's (the display turns itself off), never a reset
                 if not missing or attempt == 1:
                     break
-                with lock:  # the deadline's check and the reset's mark are one step (Codex #27 r1 P2-1)
-                    go = not box["abandoned"] and clock() < t_end
-                    if go:
-                        box["resetting"] = True
-                if not go:  # past the deadline: no reset (an SDK call); a started hold kept for the end
+                if abandoned() or clock() >= t_end:  # past the deadline: no close for a reset either
                     settle(hold)
                     return
+
+                def go(owner):
+                    # after the close, one step under the lock (Codex #27 r2 P2-2/P2-4): a deadline passed or a loss
+                    # reported meanwhile -> no reset; else the reset is marked before it is issued
+                    with lock:
+                        if box["abandoned"] or clock() >= t_end:
+                            return "past_deadline"
+                        if owner.loss_probe() is not None:
+                            return f"lost:{owner.loss_probe()}"
+                        box["resetting"] = True
+                        return None
+
+                def reset_done():
+                    with lock:
+                        box["resetting"], box["reset_end"] = False, clock()
+
                 old = hold
                 try:
                     hold, info = d4.reset_and_rehold(old, lambda serial, lk: hold_factory(keep=(serial, lk)),
-                                                     reset=reset)
+                                                     reset=reset, go=go, reset_done=reset_done)
                 except Exception as exc:  # noqa: BLE001 -- the camera stays off, its reason said
                     hold = None
                     if getattr(old, "started", False) and getattr(old, "lock", None) is not None:
                         late.keep(old)  # its close raised: still streaming, closed (and released) at the end
-                    raise CameraUnavailable(f"camera_reset:{type(exc).__name__}: {exc}") from exc
-                finally:
-                    with lock:
-                        box["resetting"] = False
+                    if isinstance(exc, d4.ResetSkipped) and str(exc) == "past_deadline":
+                        return  # the start went on without the picture; the old owner closed, its lock released
+                    raise CameraUnavailable(f"camera_reset:{type(exc).__name__}: {exc}", late=late) from exc
                 reset_info = {"missing": list(missing), **info}
             intr = getattr(owner.src, "color_intr", None)
             if not intr:
@@ -369,21 +380,24 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
         raise CameraUnavailable(f"{type(exc).__name__}: {exc}") from exc
     done.wait(deadline_s)
     with lock:
-        extend = "out" not in box and box["resetting"]
+        extend = "out" not in box and (box["resetting"] or "reset_end" in box)
         if "out" not in box and not extend:
             box["abandoned"] = True
             raise CameraUnavailable(f"open_timeout: {deadline_s:g} s", late=late)
-    if extend:  # #27: a reset under way -- its own time, not a slow open
-        soft, hard = clock() + reset_extra_s, clock() + 2 * reset_extra_s
+    if extend:
+        # #27 (Codex r2 P2-2): an issued reset is waited for while it runs (never overlapping the console's start;
+        # a hard cap only for an SDK call that hangs), then the fresh owner gets reset_extra_s from the reset's end
+        hard = clock() + 2 * reset_extra_s
         while True:
             done.wait(0.05)
             with lock:
                 if "out" in box:
                     break
                 now = clock()
-                if (now >= soft and not box["resetting"]) or now >= hard:
+                soft = box["reset_end"] + reset_extra_s if "reset_end" in box else math.inf
+                if (not box["resetting"] and now >= soft) or now >= hard:
                     box["abandoned"] = True
-                    raise CameraUnavailable(f"open_timeout: {deadline_s + reset_extra_s:g} s (after a reset)",
+                    raise CameraUnavailable(f"open_timeout: {deadline_s:g} s + {reset_extra_s:g} s after a reset",
                                             late=late)
     out = box["out"]
     if isinstance(out, CameraUnavailable):

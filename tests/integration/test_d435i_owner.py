@@ -527,3 +527,32 @@ def test_a_rehold_builds_the_owner_on_the_kept_serial_under_the_kept_lock(tmp_pa
     finally:
         if lock.held:
             lock.release()
+
+
+def test_go_after_the_close_can_stop_the_reset_and_releases_the_lock():
+    log = []
+    with pytest.raises(own.ResetSkipped, match="lost:device_removed"):
+        own.reset_and_rehold(_old(log), lambda s, lk: None, reset=lambda s: log.append("reset"),
+                             go=lambda owner: "lost:device_removed")
+    assert log == ["owner_close", "release"]
+
+
+def test_a_rebuild_that_fails_releases_the_kept_lock_and_reset_done_runs_once():
+    log = []
+
+    def rehold(serial, lk):
+        raise TypeError("unexpected keyword argument 'keep'")
+
+    with pytest.raises(TypeError):
+        own.reset_and_rehold(_old(log), rehold, reset=lambda s: log.append("reset") or {},
+                             reset_done=lambda: log.append("reset_done"))
+    assert log == ["owner_close", "reset", "reset_done", "release"]
+
+
+def test_an_empty_device_list_on_the_rehold_releases_the_kept_lock():
+    log = []
+    bus = _Bus()
+    bus.query_devices = lambda: []
+    with pytest.raises(RuntimeError, match="no RealSense device"):
+        own.hold_d435i(None, None, accel_hz=200, gyro_hz=200, accel_gap_s=0.05, rs=bus.rs, keep=("SN1", _L(log)))
+    assert log == ["release"]

@@ -355,3 +355,12 @@ def test_the_welcome_opens_the_lift_only_for_a_degrade_session():
 
     assert tb.welcome(1)["capabilities"]["lift"] is False
     assert tb.welcome(1, lift=True)["capabilities"]["lift"] is True
+
+
+def test_colour_silent_after_a_reset_declares_no_colour_picture_but_keeps_the_depth():
+    """#27 (Codex r2 P2-6): the colour stayed silent after the open's reset -- no camera_rgb, the depth picture stays."""
+    import teleop_bridge as tb
+
+    caps = tb.welcome(3, camera={"width": 640, "model": None, "depth": True, "rgb": False})["capabilities"]
+    assert "camera_rgb" not in caps["media"] and "camera_depth" in caps["media"]
+    assert tb.video_switch(False, None, None, 1.0)[0] is None  # no colour: no video teleop

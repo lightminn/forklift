@@ -225,7 +225,7 @@ def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None,
     camera_rgb declared (and the camera_model, display only, when the mount was read). ``video_off`` (teleop console
     (e) design 2): why video teleop is off, None when it is on -- the page and the arbiter read the same switch."""
     media = dict(SCAN_MEDIA) if scan else {}
-    if camera is not None:
+    if camera is not None and camera.get("rgb", True):  # #27: not when the colour stayed silent after a reset
         media["camera_rgb"] = {"max_hz": CAMERA_MAX_HZ, "max_width": int(camera["width"])}
     caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": video_off is None,
             "lift": bool(lift),  # the real truck's R1/L1: DEGRADE sessions only (hardware-day review item 6)
@@ -2011,9 +2011,11 @@ def _main(argv, stop_asked: dict) -> int:
                 record.put_row({"t": "slam_pose", **bridge.slam_pose})
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
+        # #27 (Codex r2 P2-6): colour still silent after the open's reset -- no colour picture declared, no video
+        rgb = camera is not None and "color" not in ((getattr(camera, "reset", None) or {}).get("still_missing") or [])
         # teleop console (e) design 2: the video switch, once, from the opened camera and its profile
         video_bound, video_why = video_switch(
-            camera is not None, None if camera is None else camera.hold.owner.camera,
+            rgb, None if camera is None else camera.hold.owner.camera,
             None if camera is None else camera.hold.owner.profile_sha256, bridge.arbiter.config.video_max_age_s,
             approvable=camera is not None and bool(getattr(camera.hold.owner, "approvable", False)))
         bridge.set_video(video_bound, video_why)
@@ -2024,7 +2026,8 @@ def _main(argv, stop_asked: dict) -> int:
                             welcome(bridge.epoch, scan=scan_permit is not None,
                                     camera=None if camera is None else {"width": camera.width,
                                                                         "model": camera.model,
-                                                                        "depth": camera.depth is not None},
+                                                                        "depth": camera.depth is not None,
+                                                                        "rgb": rgb},
                                     video_off=bridge.video_off, lift=bridge.degrade),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()
