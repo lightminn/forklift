@@ -90,8 +90,14 @@ def _reference(points):
     except ImportError:
         return points, _normals(points), None
     tree = cKDTree(points)
-    if len(points) >= 6:
-        q = points[tree.query(points, k=6)[1]]
+    if len(points) >= 7:
+        dist, ids = tree.query(points, k=7)
+        ids = ids[:, :6]
+        # a tie between the sixth and seventh neighbours (the A2M12 driver quantises ranges to 0.25 mm): that row's
+        # six as the full sort picks them, so its normal is the brute force's (Codex B2c review 2-3 P2)
+        for row in np.flatnonzero(dist[:, 5] == dist[:, 6]):
+            ids[row] = np.argsort(((points[row] - points) ** 2).sum(-1))[:6]
+        q = points[ids]
         q = q - q.mean(1, keepdims=True)
         normals = np.linalg.eigh(np.einsum("nki,nkj->nij", q, q))[1][:, :, 0]
     else:

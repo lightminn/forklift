@@ -343,3 +343,19 @@ def test_an_end_leave_out_still_needs_30_reference_points(monkeypatch):
     monkeypatch.setattr(insert_depth, "match_insertion", lambda *a, **k: insert_depth.InsertMeasure(
         "measured", "ok", 0.40, 500.0, (0.40, 0.0, 0.0)))
     assert measure_insertion(p0, end, 0.40).reason == "one_face"
+
+
+def test_a_sixth_neighbour_tie_takes_the_brute_force_neighbours():
+    """Codex B2c review 2-3 P2: under the A2M12 driver's 0.25 mm range quantisation a row's sixth and seventh
+    neighbours can be at exactly the same distance; the tree and the full sort then picked different ones and a least
+    remaining crossed 15 mm. A tied row takes the full sort's neighbours: the normals equal the brute force's."""
+    from forklift_core.localization.insert_depth import _reference
+    from forklift_core.localization.scan_match import _normals
+
+    rng = np.random.default_rng(0)
+    for _ in range(48):  # scan-like rings on 720 slots on the 0.25 mm grid; draws 36 and 47 have a changed tie
+        angle = np.arange(720) * 2 * math.pi / 720
+        r = np.round((2 + 0.5 * np.sin(3 * angle) + rng.normal(0, 0.01, 720)) / 0.00025) * 0.00025
+        points = np.round(np.column_stack((r * np.cos(angle), r * np.sin(angle))) / 0.00025) * 0.00025
+        mine, brute = _reference(points)[1], _normals(points)
+        assert np.allclose(np.abs((mine * brute).sum(1)), 1.0, atol=1e-9)
