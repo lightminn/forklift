@@ -58,7 +58,8 @@ class Runner:
     """The runner as a child (its own process group, so a test's SIGINT to the group reaches it and not pytest);
     the console address read from its first line."""
 
-    def __init__(self, model, out: Path, duration_s=60, model_args=(), inject=(), extra_args=(), mode="s10"):
+    def __init__(self, model, out: Path, duration_s=60, model_args=(), inject=(), extra_args=(), mode="s10",
+                 pass_fds=()):
         """``mode`` (PR-c2 C6): ``"s10"`` passes ``--stop-at-lift`` (these tests are S10's), ``"default"`` passes no
         mode flag (the full transport is the default)."""
         self.out = out
@@ -70,7 +71,8 @@ class Runner:
         if mode == "s10":
             args.append("--stop-at-lift")
         self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                     env={**os.environ, "PYTHONPATH": str(REPO / "src")}, start_new_session=True)
+                                     env={**os.environ, "PYTHONPATH": str(REPO / "src")}, start_new_session=True,
+                                     pass_fds=tuple(pass_fds))
         self.port = None
         end = time.monotonic() + 60
         for line in self.proc.stdout:
@@ -877,3 +879,43 @@ def test_a_submit_before_the_clock_rate_is_verified_waits_and_arms_by_itself_on_
     armed_at = [k for k, x in enumerate(rows) if x.get("t") == "permit" and x["event"] == "arm_requested"]
     assert armed_at and armed_at[0] > verified_at, (armed_at[:1], verified_at)
     print(f"RATE_VERIFY_S {took:.1f}")
+
+
+def test_a_hub_started_run_arms_only_after_the_handover_stand_and_reports_its_closing_on_the_hub_fd(mcu_model,
+                                                                                                    tmp_path):
+    """Console hub plan 2026-12-10 3: with ``--handover-gate`` the run's ARM follows the record's ``handover_open``
+    (a stand window on this connection), and ``--hub-fd`` carries the closing verdict as one line."""
+    from forklift_core.live.handover_gate import read_close_verdict
+
+    r_fd, w_fd = os.pipe()
+    run = Runner(mcu_model, tmp_path, duration_s=60, extra_args=("--handover-gate", "--hub-fd", str(w_fd)),
+                 pass_fds=(w_fd,))
+    os.close(w_fd)
+    c = Console(run.port)
+    try:
+        c.wait(lambda s: s["permit"]["state"] == "OFF" and s.get("standing"), 10)
+        s = c.wait(lambda s: (s.get("handover") or {}).get("opened"), 10)
+        assert s["handover"]["evidence"]["kind"] == "wheels_still"
+        lease = c.ask("lease_request")
+        c.lease = lease["lease_id"]
+        assert c.ask("check_bypass", check="d5_pocket", on=True)["t"] == "ack"
+        r = c.ask("pallet_register", pallet_id="P-S10", pose=[2.6, 0.0, 0.0])
+        rev = r.get("targets_revision")
+        time.sleep(0.8)
+        assert c.ask("operator_start")["t"] == "ack"
+        r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
+                  targets_revision=rev if rev is not None else c.status["targets_revision"])
+        assert r["t"] == "ack", r
+        c.wait(lambda s: s["permit"]["state"] != "OFF", 30)
+    finally:
+        c.close()
+        run.finish(signal.SIGTERM)
+    with os.fdopen(r_fd) as f:
+        verdict = read_close_verdict(f.read())
+    assert verdict is not None and verdict["mode"] == "operating" and verdict["stop"] == "confirmed", verdict
+    rows = run.rows()
+    opened_at = next(k for k, x in enumerate(rows) if x.get("t") == "handover_open")
+    armed_at = [k for k, x in enumerate(rows) if x.get("t") == "permit" and x["event"] == "arm_requested"]
+    session_at = [k for k, x in enumerate(rows) if x.get("t") == "permit" and x["event"] == "session_disarm"]
+    assert armed_at and armed_at[0] > opened_at, (armed_at[:1], opened_at)
+    assert session_at, "the resting model is DISARMED: the session DISARM is not held"

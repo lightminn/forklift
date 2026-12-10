@@ -40,6 +40,7 @@ for _blas in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLI
 from forklift_core.hostclock import PairClock, mono_ns  # noqa: E402
 from forklift_core.live.real_run import map_occupancy, mission_geometry  # noqa: E402,F401 -- re-exported (tests)
 from forklift_core.live.real_loop import mission_counts  # noqa: E402 -- the end record's F1/validation counts
+from forklift_core.live.handover_gate import HandoverGate, write_close_verdict  # noqa: E402
 
 EXIT_FAILED = 1
 SLAM_LAUNCH = "launch"  # --slam-bridge launch (or omitted): the operating run starts its own bridge
@@ -883,10 +884,12 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     print(json.dumps(started), flush=True)
     # step 10: the session and the run; from the session's first act every exit goes through the closing
     end["duration"] = held.duration
+    _hub_gate(args, run)
     reason, closing = _run_session(run, sources, held.duration["applied_s"], stop, record, held, end,
                                    duration=held.duration)
     # step 11: the permission revoked and the fd released at once (the lock with it), the blocking cleanup after
     _release_device(held, "closing")
+    _hub_verdict(args, closing, reason)
     # PR-c2 exit contract: the body's verdict -- the end cause kept, the verdict beside it; the full transport needs
     # mission_done with this claim's insert record closed (after the close wait above)
     try:
@@ -903,6 +906,21 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         end.setdefault("end_fields_error", f"verdict:{type(err).__name__}:{err}")
         end["verdict"] = "end_fields_error"
         return EXIT_FAILED
+
+
+def _hub_gate(args, run) -> None:
+    """A hub-started run (plan 2026-12-10-console-hub 3): the hand-over gate before the session's first act."""
+    if getattr(args, "handover_gate", False):
+        run.loop.set_handover(HandoverGate())
+
+
+def _hub_verdict(args, closing, reason) -> None:
+    """The closing's verdict for the console hub's ``--hub-fd`` (confirmed only on a confirmed closing DISARM)."""
+    if getattr(args, "hub_fd", None) is None:
+        return
+    ok = closing == "confirmed"
+    write_close_verdict(args.hub_fd, mode="operating", stop="confirmed" if ok else "unconfirmed",
+                        reason=None if ok else str(closing), detail={"end_reason": reason})
 
 
 def _run_session(run, sources, duration_s, stop, record, held, end, duration=None):
@@ -1549,6 +1567,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     # ⑧ the session (its first DISARM at once) ⑨ the run -- from the session's first act on, every exit goes through
     # the closing below (round 2 P3)
     inj = None
+    _hub_gate(args, run)
     try:
         now = time.monotonic_ns()
         run.start_session(now)
@@ -1583,6 +1602,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     except Exception as err:  # noqa: BLE001
         closing = f"closing_exception:{type(err).__name__}:{err}"
     reason = _settle_closes(run, end, reason, held)
+    _hub_verdict(args, closing, reason)
     loop = run.loop
     end.update(closing=closing, closing_started_ns=loop.closing_started_ns, closing_confirmed_ns=loop.closing_confirmed_ns,
                closing_disarms=[list(d) for d in loop.closing_disarms],
@@ -1742,6 +1762,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--hil-rate-rho", type=float, default=None,
                     help=f"--hil: the MCU clock-rate guard's bound (default {HIL_RATE_RHO}; the operating run's is "
                          "0.001 and refuses this argument)")
+    ap.add_argument("--hub-fd", type=int, default=None,
+                    help="the console hub's pipe (plan 2026-12-10-console-hub 3): the closing's verdict as one line")
+    ap.add_argument("--handover-gate", action="store_true",
+                    help="hub-started: no session DISARM while the board brakes, no ARM before this connection saw a "
+                         "stand")
     ap.add_argument("--hil-slam-bridge", default=None,
                     help="--hil: the real SLAM source on a real-mode bridge's Unix socket (PR 7 7c-1b-2b) instead of "
                          "the synthetic SLAM")

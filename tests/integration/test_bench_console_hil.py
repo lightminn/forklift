@@ -138,11 +138,11 @@ class Browser:
 def rig(mcu_model, tmp_path):  # noqa: F811
     made = []
 
-    def make(*extra, product=None):
+    def make(*extra, product=None, handover=None):
         m = Model(mcu_model, *extra)
         made.append(m)
         dev = PtyDevice(m.master, m.product if product is None else product)  # the model's own, unless a test overrides
-        c = bench_console.BenchConsole(dev, runs_root=tmp_path / "runs")
+        c = bench_console.BenchConsole(dev, runs_root=tmp_path / "runs", handover=handover)
         dev.attach(c)
         b = Browser(c)
 
@@ -1239,3 +1239,29 @@ def test_the_rests_last_pairs_late_on_the_link_give_no_origin(rig, monkeypatch):
     h = b.results[-1]["home"]
     assert held and h["host_finished"] and h["continuity_lost"], (len(held), h)
     assert h["origin_count"] is None, h
+
+
+def test_a_hub_started_console_starts_a_run_only_after_the_handover_stand(rig):
+    """Console hub plan 2026-12-10 3: the run waits in recover until the gate's stand window closes -- not as the 3 s
+    start failure -- then runs as before; the exit's verdict is confirmed on the resting model."""
+    from forklift_core.live.handover_gate import HandoverGate, STAND_S
+
+    gate = HandoverGate()
+    c, b, run_until = rig(handover=gate)
+    assert run_until(lambda: gate.opened, 3.0)  # the resting model: a stand within its window
+    gate.opened = False  # as if the window had just begun (a fresh hub-started session)
+    gate.lost("test")
+    t0 = time.monotonic()
+    rid = b.send("bench_run", **RUN)
+    assert run_until(lambda: c.run is not None and c.run.handover_wait is not None, 1.0)
+    assert c.state_message(int(c.clock()))["handover"]["reason"] == "handover:standing"
+    assert run_until(lambda: b.results, 8.0), b.replies
+    res = b.results[-1]
+    assert b.replies[rid]["t"] == "ack" and res["closed"] == "ended", res
+    rows = record_rows(res)
+    wait = next(r for r in rows if r.get("t") == "handover_wait")
+    opened = next(r for r in rows if r.get("t") == "handover_open")
+    assert (opened["host_ns"] - wait["host_ns"]) / 1e9 >= STAND_S - 0.05
+    assert opened["evidence"]["kind"] == "wheels_still"
+    assert time.monotonic() - t0 >= STAND_S
+    assert c.hub_close_stop(int(c.clock())) is None

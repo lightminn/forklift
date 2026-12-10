@@ -854,8 +854,11 @@ class TeleopBridge:
                  kff: float | None = None, duty_cap: float = DUTY_CAP_DEFAULT, start_duty: float = 0.0,
                  obstacle_advisory: bool = False,
                  lift_ends: tuple[float, float] = (LIFT_JOG_LO_M, LIFT_JOG_HI_M),
-                 lift_lower_calibration: int | None = None, raw_of=None) -> None:
+                 lift_lower_calibration: int | None = None, raw_of=None, handover=None) -> None:
         self.link, self.arbiter = link, link.a
+        # the console hub's hand-over gate (handover_gate; plan 2026-12-10-console-hub 3): a hub-started session holds
+        # every ARM -- the DEGRADE exception included -- and its automatic DISARM until its own connection saw a stand
+        self.handover = handover
         self.host, self.port, self.kin, self.params = host, port, kinematics, params
         self.limit_mps = float(limit_mps)
         self.floor_permit, self.safety_provider = floor_permit, safety_provider
@@ -1006,6 +1009,8 @@ class TeleopBridge:
             self.dropped_old += 1
             return
         self._newest_mcu[st.boot_id] = st.mcu_time_us
+        if self.handover is not None:
+            self.handover.on_state(int(sample.host_ns), st)
         self.delays.add(sample)
         if self.delays.last_anchor is not self._last_anchor:
             self._last_anchor = self.delays.last_anchor
@@ -1896,6 +1901,8 @@ class TeleopBridge:
             return
         if st is None or st.mode == Mode.STOPPING:
             return
+        if self.handover is not None and self.handover.disarm_hold(now_ns) is not None:
+            return  # hand-over: the board may still be braking the closed console's last arming (no DISARM cuts it)
         # faster while there is no delay bound at all (start, a new boot): the first acknowledgement needs a seq that
         # moves, and seq 0 cannot be told from the MCU's initial value
         every = self.PING_NS if self.samples and self.delays.delay_s(self.samples[-1]) is not None \
@@ -1923,6 +1930,10 @@ class TeleopBridge:
         st = self.host.state
         if st is None or not self.host.health(now_ns).fresh:
             return "no_state"
+        if self.handover is not None:
+            why = self.handover.motion_hold(now_ns)
+            if why is not None:
+                return why  # before the DEGRADE part-fault exception: a hub-started session proves the stand first
         if self.rate.verdict == RATE_OUT:
             return "clock_rate"  # D5 3.11: this boot's clock is outside 1 +- rho_max
         if self.rate.verdict != RATE_VERIFIED:

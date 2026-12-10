@@ -178,3 +178,73 @@ def test_a_verdict_on_the_first_tick_past_the_deadline_still_ends_the_mission(mo
     r.loop.rate.pending = False  # and this tick's receive verified the rate
     r.tick()
     assert r.loop.core.commands.end_reason == "clock_rate_unverified" and r.permit.state == ra.OFF
+
+
+class _Gate:
+    """The console hub's hand-over gate as the loop reads it (plan 2026-12-10-console-hub 3)."""
+
+    evidence = {"kind": "wheels_still"}
+
+    def __init__(self):
+        self.why = "handover:standing"
+
+    @property
+    def opened(self):
+        return self.why is None
+
+    def motion_hold(self, now_ns):
+        return self.why
+
+    def disarm_hold(self, now_ns):
+        return None
+
+    def on_state(self, rx_ns, st):
+        pass
+
+    def view(self, now_ns):
+        return {"opened": self.why is None, "reason": self.why}
+
+
+def test_a_hub_started_submit_holds_its_arm_until_the_handover_stand_then_arms_by_itself():
+    r = Rig(frames=True)
+    r.start()
+    r.loop.handover = _Gate()  # the permit's session already started: only the ARM's hold is under test
+    r.submit()
+    for _ in range(50):
+        r.tick()
+    assert r.permit.state == ra.OFF and r.loop.core.commands.status == "running"
+    assert r.loop.real_status(r.now)["handover"]["reason"] == "handover:standing"
+    r.loop.handover.why = None
+    run_until(r, lambda rec: r.permit.state != ra.OFF, limit=200)
+    assert r.permit.state in (ra.ARMING, ra.READY, ra.DRIVING)
+
+
+def test_a_handover_stand_that_never_comes_ends_the_mission_with_its_own_reason(monkeypatch):
+    from forklift_core.live import real_loop as rl
+
+    monkeypatch.setattr(rl, "RATE_HOLD_S", 0.5)
+    r = Rig(frames=True)
+    r.start()
+    r.loop.handover = _Gate()
+    r.submit()
+    run_until(r, lambda rec: r.loop.core.commands.end_reason is not None, limit=500)
+    assert r.permit.state == ra.OFF and r.loop.core.commands.end_reason == "handover_unconfirmed"
+
+
+def test_a_queued_disarm_waits_at_the_send_gate_while_the_board_brakes_before_the_handover_opened():
+    """Codex PR-1a r2 P1-2: a DISARM queued before the board's STOPPING arrived is judged again at its write."""
+    r = Rig(frames=True)
+    r.start()
+    g = _Gate()
+    held = {"why": "handover:board_stopping"}
+    g.disarm_hold = lambda now_ns: held["why"]
+    r.loop.handover = g
+    r.permit.host.request_disarm(r.now)  # queued as if just before the STOPPING came in
+    k = len(r.transport.sent)
+    for _ in range(5):
+        r.tick()
+    assert not any(isinstance(m, Disarm) for _, _, _, m in r.transport.sent[k:])
+    held["why"] = None
+    for _ in range(5):
+        r.tick()
+    assert any(isinstance(m, Disarm) for _, _, _, m in r.transport.sent[k:])

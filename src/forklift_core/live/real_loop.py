@@ -516,6 +516,9 @@ class RealLoop:
         self._rate_hold: tuple | None = None  # (mission_id, since ns): a submitted mission's ARM waiting for the verdict
         self._rate_wait = None  # the work-clock wait the hold opened (the commands' list entry), None when none
         self._rate_seen = None if self.rate is None else self.rate.guard.verdict
+        # the console hub's hand-over gate (plan 2026-12-10-console-hub 3; ``set_handover``): a hub-started run holds
+        # its session DISARM and its ARM until this connection saw the truck stand -- the ARM through the same hold
+        self.handover = None
         self.state_delay_s = float(state_delay_s)
         self.v_scan_mps = (1.5 * float(max_speed_mps)) if v_scan_mps is None else float(v_scan_mps)
         self.kappa_max = float(kappa_max_inv_m)
@@ -1524,6 +1527,8 @@ class RealLoop:
                                                      or not self.rate.waiting()
                                                      else round((int(self.clock()) - self._rate_hold[1]) / 1e9, 1),
                                                      "hold_limit_s": RATE_HOLD_S},
+            # the console hub's hand-over (plan 2026-12-10-console-hub 3): None when not hub-started
+            "handover": None if self.handover is None else self.handover.view(int(self.clock())),
             "scan": {"last_refusal": self._scan_refusal_now(), "boundaries": self.scan_boundaries,
                      # bundle 5a: each sensor's open sparse or empty episode, for the console's warning line
                      "sparse": self._scan_sparse_view(),
@@ -2805,10 +2810,20 @@ class RealLoop:
         self._console_disarm = True  # taken inside the console cycle; the emergency branch runs right after it
 
     # --- the head -------------------------------------------------------------------------------------------------
+    def set_handover(self, gate) -> None:
+        """A hub-started run (plan 2026-12-10-console-hub 3): ``gate`` (``handover_gate.HandoverGate``) takes every
+        STATE; the permit holds its session DISARM, and the ARM waits in the clock-rate hold, until it opens."""
+        self.handover = gate
+        self.permit.handover = gate
+
     def _on_state(self, state, rx_ns: int) -> None:
         last = self._last_seen  # (boot, MCU time) of the newest STATE taken -- kept across sample clears
         if last is not None and state.boot_id == last[0] and state.mcu_time_us <= last[1]:
             return  # a duplicate (or older) sample of this boot: no second count
+        if self.handover is not None and not self.handover.opened:
+            self.handover.on_state(int(rx_ns), state)
+            if self.handover.opened:  # the record's evidence of the hand-over stand, before any ARM it allowed
+                self._emit({"t": "handover_open", "ns": int(rx_ns), **(self.handover.evidence or {})})
         if last is not None and state.boot_id != last[0]:
             # a new boot (also after a device loss and empty ticks, round 3 P1-3): the old boot's samples are no
             # evidence of anything now
@@ -3830,7 +3845,8 @@ class RealLoop:
         restart it) and its deadline is judged before a verdict may release it (impl r2 P2-3). While it holds, the work
         clocks stand still (impl r2 P2-1) and the host's lift ramp does not step (``ramp_hold``, impl r2 P2-2)."""
         cmds, permit = self.core.commands, self.permit
-        pending = (self.rate is not None and self.rate.strict and cmds.status == "running"
+        pending = (((self.rate is not None and self.rate.strict) or self.handover is not None)
+                   and cmds.status == "running"
                    and cmds.adopted_id == cmds.mission_id and ms.phase == "approach"
                    and self.adopted_for != cmds.mission_id and permit.state == ra.OFF)
         hold = self._rate_hold
@@ -3840,16 +3856,17 @@ class RealLoop:
             if w is not None and w[1] is None and cmds.waits and cmds.waits[-1] is w:
                 cmds.end_wait(t)  # a hold that ends without its ARM gives the clocks back
             self._rate_wait = None
-        if hold is None and pending and self.rate.waiting():
+        if hold is None and pending and self._arm_hold_reason(now_ns) is not None:
             self._rate_hold = hold = (cmds.mission_id, int(now_ns), False)
         if hold is None:
             return False
         if not hold[2] and now_ns - hold[1] > RATE_HOLD_S * 1e9:
             self._rate_hold = None
-            cmds.terminate("cancelled", t, "clock_rate_unverified")  # closes the hold's wait too
+            # closes the hold's wait too; the reason is the hold's own (the clock rate first, then the hand-over)
+            cmds.terminate("cancelled", t, self._arm_hold_reason(now_ns) or "clock_rate_unverified")
             self._rate_wait = None
             return True
-        if not self.rate.waiting():
+        if self._arm_hold_reason(now_ns) is None:
             # verified (or out of range: the ARM's readiness latches it) within the deadline: released, the deadline no
             # longer counts while another wait keeps the ARM back
             self._rate_hold = (hold[0], hold[1], True)
@@ -3860,6 +3877,14 @@ class RealLoop:
             cmds.begin_wait(t)
             self._rate_wait = cmds.waits[-1]
         return True
+
+    def _arm_hold_reason(self, now_ns: int) -> str | None:
+        """What holds a submitted mission's ARM: the clock-rate verdict (D3), then the hub's hand-over stand."""
+        if self.rate is not None and self.rate.strict and self.rate.waiting():
+            return "clock_rate_unverified"
+        if self.handover is not None and self.handover.motion_hold(int(now_ns)) is not None:
+            return "handover_unconfirmed"
+        return None
 
     def _rate_latch(self, now_ns: int) -> None:
         """plan D3 (Codex plan r1 P2-2): a rate found out of range in this tick's receive takes the authorization away
@@ -4636,6 +4661,14 @@ class RealLoop:
         self.waiting = None
         self._mark_stop()  # 5d (7.1 6)
         if self.permit.state == ra.LATCHED:
+            if reason in ra.OPERATOR_DISARMS:
+                # the operator's DISARM after an automatic latch: a latch while latched retries the DISARM only, now
+                # explicit -- never held by the hub's hand-over (Codex PR-1a r3 P1)
+                self._bind_permit(now_ns)
+                try:
+                    self.permit.latch(now_ns, reason)
+                except Exception:  # noqa: BLE001 -- as below
+                    pass
             return  # latched already: its DISARM is retried every 100 ms, not renewed each tick (round 2 P2-2)
         # a mission the permit does not collect yet (before its ARM) ends with any latch, whatever the cause (5a,
         # Codex impl round 6 P2-2): read before the latch moves the permit off OFF
@@ -6647,6 +6680,14 @@ class RealLoop:
         def gate(frame, write) -> bool:
             gate.keep = False
             if frame.kind == "DISARM":
+                hg = self.handover
+                if hg is not None and not hg.opened and not getattr(self.permit, "explicit_disarm", False):
+                    # hub-started, never armed: a DISARM queued before the board's STOPPING arrived waits at the queue
+                    # head while the board brakes (Codex PR-1a r2 P1-2) -- judged at the write, not at the queueing; a
+                    # half-written one is abandoned (the transport's poison), its episode's retry asks again (r3 P1)
+                    if hg.disarm_hold(int(self.clock())) is not None:
+                        gate.keep = True
+                        return False
                 write()
                 return True
             continuing = frame is getattr(self.transport, "partial_frame", None)
