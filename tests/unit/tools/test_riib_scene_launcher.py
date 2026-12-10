@@ -145,18 +145,47 @@ def test_the_exit_prefix_exemption_in_truth_is_an_aisle_rack_allow_list(tmp_path
 
 
 @pytest.mark.parametrize("scene, env, value", [
-    ("conveyor", {}, "150"), ("conveyor_raised", {}, "150"), ("line_2", {}, "0"), ("aisle_rack", {}, "0"),
-    ("trailer", {}, "0"), ("aisle_rack_level", {"KEEPOUT": "0.15"}, "0"), ("conveyor", {"SPARSE_MIN_RETURNS": "0"}, "0"),
-    ("conveyor", {"SPARSE_MIN_RETURNS": "200"}, "200"), ("line_2", {"SPARSE_MIN_RETURNS": "100"}, "100"),
+    ("conveyor", {}, "150"), ("conveyor_raised", {}, "150"), ("line_2", {}, "150"), ("aisle_rack", {}, "150"),
+    ("trailer", {}, "150"), ("aisle_rack_level", {"KEEPOUT": "0.15"}, "150"),
+    ("conveyor", {"SPARSE_MIN_RETURNS": "200"}, "200"), ("line_2", {"SLAM_WINDOW": "0.5", "SPARSE_MIN_RETURNS": "0"}, "0"),
     ("conveyor", {"MODE": "truth"}, "0"), ("conveyor_raised", {"MODE": "truth"}, "0")])
-def test_the_sparse_scan_gate_is_a_conveyor_allow_list_in_the_slam_mode(tmp_path, scene, env, value):
-    # lead decision 2026-12-05 (conveyor delivery approach, 8-29 valid returns of 1600): MODE=slam with the final NAME
-    # conveyor / conveyor_raised turns the bridge's sparse_min_returns to 150; every other scene and MODE=truth (no
-    # bridge) keep 0; the runner's arguments do not change
+def test_the_sparse_scan_gate_is_on_in_every_slam_scene(tmp_path, scene, env, value):
+    # SLAM window plan PR-2 (docs/plans/2026-12-10-slam-window-08.md 5): online mapping at 0.8 needs the gate (ungated
+    # conveyors jumped 2-11 m at 0.8); outside the conveyors no recorded scan went below 586 returns, so 150 never acts
+    # there. MODE=truth (no bridge) keeps 0; the runner's arguments do not change
     out = dry_run(tmp_path, scene=scene, **env)
     assert out.returncode == 0, out.stdout + out.stderr
     assert "--sparse-min-returns" not in " ".join(args_of(out))
     assert f"SPARSE_MIN_RETURNS={value}\n" in (tmp_path / "out/riib_defaults.txt").read_text()
+
+
+@pytest.mark.parametrize("gate", ["0", "1", "149"])
+def test_the_08_window_refuses_a_gate_under_150(tmp_path, gate):
+    # Codex PR-2 plan review 1 P2: a gate of 1 lets the conveyor's 8-29-return keyframes through
+    out = dry_run(tmp_path, scene="line_2", SPARSE_MIN_RETURNS=gate)
+    assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("env, window", [({}, "0.8"), ({"SLAM_WINDOW": "0.5"}, "0.5"), ({"SLAM_WINDOW": "0.8"}, "0.8")])
+def test_the_slam_window_is_recorded(tmp_path, env, window):
+    out = dry_run(tmp_path, scene="line_2", **env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert f"SLAM_WINDOW={window}\n" in (tmp_path / "out/riib_defaults.txt").read_text()
+
+
+@pytest.mark.parametrize("env", [{"SLAM_WINDOW": "1.0"}, {"SLAM_WINDOW": "0.8", "MODE": "truth"}])
+def test_the_slam_window_is_05_or_08_in_the_slam_mode(tmp_path, env):
+    out = dry_run(tmp_path, scene="line_2", **env)
+    assert out.returncode == 2 and "SLAM_WINDOW" in out.stdout + out.stderr
+
+
+def test_the_08_mapping_params_reach_the_bridge_container():
+    # 0.8: the Isaac mapping file as SLAM_PARAMS; 0.5: nothing passed (the container's online YAML)
+    launcher = LAUNCHER.read_text()
+    run = launcher[launcher.index("docker run -d --name \"$NAME_B\""):launcher.index("slam_bridge_container.sh /run/slam")]
+    assert '"${SLAM_PARAMS_ARGS[@]}"' in run
+    assert ("SLAM_PARAMS_ARGS=(-e SLAM_PARAMS=/workspace/ros2/src/forklift_bringup/config/"
+            "slam_toolbox_isaac_online_mapping.yaml)") in launcher
 
 
 @pytest.mark.parametrize("env", [{"SPARSE_MIN_RETURNS": "-1"}, {"SPARSE_MIN_RETURNS": "1.5"},

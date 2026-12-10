@@ -138,8 +138,15 @@
 #                  L,P; an explicit --short-cusp-arc in EXTRA_ARGS wins (the launcher then adds none of its own) and
 #                  riib_defaults.txt records the value applied. Earlier riib aisle_rack batches ran off: name both arms'
 #                  value in every comparison and never pool off results with on results.
-#   SPARSE_MIN_RETURNS=150 only for MODE=slam with the final scene NAME conveyor / conveyor_raised (an allow list; 0 =
-#                  off for every other scene; MODE=truth has no bridge and refuses a count): the SLAM bridge's
+#   SLAM_WINDOW=0.8 for MODE=slam (0.5|0.8; MODE=truth refuses it): the online mapping's correlation window -- 0.8 passes
+#                  ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml as the bridge's SLAM_PARAMS
+#                  (a start spin's 0.42-0.46 m odometry over-count fell outside 0.5's +-0.25 m and put the estimate 0.6 m
+#                  off at the insert: docs/plans/2026-12-10-slam-window-08.md 5); 0.5 passes nothing (the container's
+#                  online YAML, today's runs). riib_defaults.txt records it; never pool 0.5 results with 0.8 ones.
+#   SPARSE_MIN_RETURNS=150 for MODE=slam, every scene (SLAM window plan PR-2; before it an allow list of conveyor /
+#                  conveyor_raised: no scan outside them went below 586 returns, so 150 never acts there); with
+#                  SLAM_WINDOW=0.8 under 150 is refused (ungated conveyors jumped 2-11 m at 0.8), with 0.5 0 = off is
+#                  taken; MODE=truth has no bridge and refuses a count: the SLAM bridge's
 #                  sparse_min_returns -- a keyframe whose scan holds fewer finite in-range beams stays local and the
 #                  previous correction holds (the conveyor delivery approach saw 8-29 of 1600 on one far wall and jumped
 #                  0.30-0.52 m; offline replays of the five conveyor records: docs/validation/2026-12-05-conveyor-sparse-
@@ -171,7 +178,7 @@
 # Usage (paths of this machine come from the caller, nothing host-specific is kept here):
 #   SNAP=<code checkout> SCENE_DIR=<scene files> SCENE=<name> BASE_SCENE=<scene.usda> FORKLIFT_URDF=<urdf> \
 #   VENV_PY=<python> [ONNX=<proposal weights> LEARNED_PY=<python with onnxruntime> BRIDGE_IMAGE=<ros2 image>] \
-#   [MODE=slam|truth] [NEAR=on|off] [NEAR_REDRAW_LATERAL=0.10] [VIDEO=on|off] [VIEWS=quarter,chase|none|...] [MARKERS=on|off] [RACK=on|off] [KEEPOUT=0] [NOISE=const|a2] [START_BAND=off|on] [START_BAND_M=0.03] [ESCAPE_PRESTEER=off|on] [ESCAPE_START=off|on] [D7_HOLD=on|off] [EXIT_EXEMPT=on|off] [RETURN_START=on|boxed|off] [NEAR_END_STAND=on|shadow|off] [NEAR_OBSERVE_ARRIVAL=0.05,0.05|off] [RETURN_CUSP_REPLANS=2] [DOCKING_DEGENERATE_CONTINUE=on|off] [SHORT_CUSP_ARC=0.6,1.0|off] [SPARSE_MIN_RETURNS=150|0] [TYRE_CONTACT=f2|off] [GOAL_CREEP_BAND=on|off] [GYRO=off|measured] [GYRO_MODEL=<repo yaml>] [GYRO_LAYER=<repo yaml>] [SEED=0] [MAX_SIM=1500] [EXTRA_ARGS=...] \
+#   [MODE=slam|truth] [NEAR=on|off] [NEAR_REDRAW_LATERAL=0.10] [VIDEO=on|off] [VIEWS=quarter,chase|none|...] [MARKERS=on|off] [RACK=on|off] [KEEPOUT=0] [NOISE=const|a2] [START_BAND=off|on] [START_BAND_M=0.03] [ESCAPE_PRESTEER=off|on] [ESCAPE_START=off|on] [D7_HOLD=on|off] [EXIT_EXEMPT=on|off] [RETURN_START=on|boxed|off] [NEAR_END_STAND=on|shadow|off] [NEAR_OBSERVE_ARRIVAL=0.05,0.05|off] [RETURN_CUSP_REPLANS=2] [DOCKING_DEGENERATE_CONTINUE=on|off] [SHORT_CUSP_ARC=0.6,1.0|off] [SLAM_WINDOW=0.8|0.5] [SPARSE_MIN_RETURNS=150|0] [TYRE_CONTACT=f2|off] [GOAL_CREEP_BAND=on|off] [GYRO=off|measured] [GYRO_MODEL=<repo yaml>] [GYRO_LAYER=<repo yaml>] [SEED=0] [MAX_SIM=1500] [EXTRA_ARGS=...] \
 #   sbatch --output=<dir>/riib-%j.log deploy/riibotics/riib_scene.sbatch OUT
 set -u
 # A2b-2: the file sourcing this launcher, resolved before any cd (empty when it runs as itself)
@@ -300,13 +307,21 @@ SHORT_CUSP_ARC=${SHORT_CUSP_ARC:-$SCA_DEFAULT}
 SHORT_CUSP_ARC_FROM=launcher  # or EXTRA_ARGS (the runner takes the last --short-cusp-arc)
 # the sparse-scan gate allow list (docs/validation/2026-12-05-conveyor-sparse-scan-gate.md): the final NAME conveyor /
 # conveyor_raised, slam only (the bridge's parameter; the runner's arguments do not change)
-case "$MODE:$BASE_NAME" in slam:conveyor|slam:conveyor_raised) SMR_DEFAULT=150 ;; *) SMR_DEFAULT=0 ;; esac
+if [ "$MODE" = slam ]; then SMR_DEFAULT=150; SW_DEFAULT=0.8; else SMR_DEFAULT=0; SW_DEFAULT=; fi
+SLAM_WINDOW=${SLAM_WINDOW:-$SW_DEFAULT}
+case "$MODE:$SLAM_WINDOW" in slam:0.5|slam:0.8|truth:) ;; *)
+  echo "SLAM_WINDOW must be 0.5 or 0.8 with MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2;; esac
+SLAM_PARAMS_ARGS=()
+[ "$SLAM_WINDOW" = 0.8 ] \
+  && SLAM_PARAMS_ARGS=(-e SLAM_PARAMS=/workspace/ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml)
 SPARSE_MIN_RETURNS=${SPARSE_MIN_RETURNS:-$SMR_DEFAULT}
 # at most five digits (a scan has 1600 beams): a longer number would wrap in the shell arithmetic below
 [[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] || { echo "SPARSE_MIN_RETURNS must be 0 (off) or a count of returns"; exit 2; }
 SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
 [ "$MODE" = slam ] || [ "$SPARSE_MIN_RETURNS" = 0 ] \
   || { echo "SPARSE_MIN_RETURNS needs MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2; }
+[ "$SLAM_WINDOW" != 0.8 ] || [ "$SPARSE_MIN_RETURNS" -ge 150 ] \
+  || { echo "SPARSE_MIN_RETURNS must be at least 150 with SLAM_WINDOW=0.8 (a sparse keyframe jumps 2-11 m at 0.8)"; exit 2; }
 # the goal creep band (docs/validation/2026-11-17-goal-band-cusp-retry.md): on in the slam mode, every scene
 if [ "$MODE" = slam ]; then GCB_DEFAULT=on; else GCB_DEFAULT=off; fi
 GOAL_CREEP_BAND=${GOAL_CREEP_BAND:-$GCB_DEFAULT}
@@ -559,6 +574,7 @@ printf 'DOCKING_DEGENERATE_CONTINUE=%s DOCKING_DEGENERATE_CONTINUE_FROM=%s\n' "$
   "$DOCKING_DEGENERATE_CONTINUE_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SHORT_CUSP_ARC=%s SHORT_CUSP_ARC_FROM=%s\n' "$SHORT_CUSP_ARC" "$SHORT_CUSP_ARC_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SPARSE_MIN_RETURNS=%s\n' "$SPARSE_MIN_RETURNS" >> "$OUT/riib_defaults.txt"
+printf 'SLAM_WINDOW=%s\n' "$SLAM_WINDOW" >> "$OUT/riib_defaults.txt"
 printf 'TYRE_CONTACT=%s TYRE_CONTACT_FROM=%s\n' "$TYRE_CONTACT" "$TYRE_CONTACT_FROM" >> "$OUT/riib_defaults.txt"
 printf 'GOAL_CREEP_BAND=%s GOAL_CREEP_BAND_FROM=%s\n' "$GOAL_CREEP_BAND" "$GOAL_CREEP_BAND_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SIDE=%s\n' "$SIDE" >> "$OUT/riib_defaults.txt"
@@ -683,7 +699,7 @@ if [ "$MODE" != truth ]; then
   NAME_B=slam_bridge_${SESSION_ID:-${SLURM_JOB_ID:-$$}}_riib
   CPU0=${BRIDGE_CPU:-$(taskset -cp $$ | awk -F': ' '{print $2}' | cut -d, -f1 | cut -d- -f1)}
   docker run -d --name "$NAME_B" --network none --cpuset-cpus "$CPU0" --memory 4g --group-add 2000 -u "$(id -u):$(id -g)" \
-    -e HOME=/tmp -e SLAM_SPARSE_MIN_RETURNS="$SPARSE_MIN_RETURNS" -v "$SNAP":/workspace:ro -v "$OUT/bridge":/out -v "$OUT/sock":/run/slam \
+    -e HOME=/tmp -e SLAM_SPARSE_MIN_RETURNS="$SPARSE_MIN_RETURNS" "${SLAM_PARAMS_ARGS[@]}" -v "$SNAP":/workspace:ro -v "$OUT/bridge":/out -v "$OUT/sock":/run/slam \
     "${BRIDGE_IMAGE:-forklift/ros2-dev:jazzy}" bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "-0.12,0.0,1.05,0.0" >/dev/null \
     || { echo "bridge container did not start"; exit 1; }
   # The bridge saves its records after the runner disconnects: stop it with time to do so before removing it.
