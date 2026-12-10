@@ -96,6 +96,8 @@ class FakeVehicle:
                       "rear_axle_speed_mps": self.v, "applied": {"speed_mps": self.v, "curvature_inv_m": self.k},
                       "steering_rad": [math.atan(self.k * 0.66)] * 2, "stopped_confirmed": abs(self.v) < 0.01,
                       "feedback_ok": True, "stop_latch": None, "pacing": {"target_factor": 1.0, "ok": True},
+                      "limits": {"forward_mps": 0.5, "reverse_mps": 0.25, "curvature_inv_m": 0.36,
+                                 "planner_curvature_inv_m": 0.29},
                       "pose": {"frame": "map", "x_m": x + MAP_OFFSET[0], "y_m": y + MAP_OFFSET[1], "yaw_rad": yaw,
                                "odom": {"x_m": o[0], "y_m": o[1], "yaw_rad": o[2],
                                         **({"stamp_s": self.clock.t} if self.stamps else {})}}}
@@ -198,7 +200,7 @@ class FakeVehicle:
         return abs(s.get("rear_axle_speed_mps") or 0.0) < 0.01
 
 
-def _explore(monkeypatch, scene, explore_pose="map", **fake):
+def _explore(monkeypatch, scene, explore_pose="map", curvature=None, **fake):
     room = Room(*explore_scenes.ROOM_SITE, boxes=explore_scenes.BLOCKS_SITE[scene])
     clock = Clock()
     v = FakeVehicle(room, clock, **fake)
@@ -217,7 +219,7 @@ def _explore(monkeypatch, scene, explore_pose="map", **fake):
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
                            explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=150.0, tour_cruise_mps=0.30,
                            tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True, explore_pose=explore_pose,
-                           explore_curvature_inv_m=0.29)
+                           explore_curvature_inv_m=curvature, explore_plan_deadline_s=5.0)
     try:
         asyncio.run(run())
     finally:
@@ -231,7 +233,7 @@ def test_explore_scenario_maps_the_room_and_returns(monkeypatch, scene):
     rep = v.report["explore"]
     assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
     assert rep["start_t"]["frame"] == "map" and np.allclose(rep["start_t"]["pose"], (*MAP_OFFSET, 0.0), atol=1e-6)
-    assert rep["planner_curvature_inv_m"] == 0.29  # below the console's 0.36: the tracker keeps room
+    assert rep["planner_curvature_inv_m"] == 0.29  # the runner's, from the state's limits (the tracker keeps 0.36)
     explored = [leg for leg in rep["legs"] if leg["kind"] == "goto" and leg["outcome"] == "arrived"]
     assert len(explored) >= 1 and rep["legs"][-1] == {**rep["legs"][-1], "kind": "return", "end": "arrived"}
     assert all(len(look["scans"]) == 3 for look in rep["looks"])  # three distinct standing scans per stop
@@ -325,9 +327,9 @@ def test_the_odometry_pose_remains_selectable(monkeypatch):
 
 
 def test_a_correction_mid_leg_ends_the_leg_and_the_truck_looks_again(monkeypatch):
-    # Codex PR-2b round 3 P2-1: the leg drives on the odometry under the correction it started with; a 0.15 m SLAM
+    # Codex PR-2b round 3 P2-1: the leg drives on the odometry under the correction it took; a 0.06 m SLAM
     # correction mid-leg ends it (interrupted, no cluster failure) and the explorer looks and replans
-    room, v = _explore(monkeypatch, "explore_crate", map_jumps=[("moving", 30, 0.0, 0.15)])
+    room, v = _explore(monkeypatch, "explore_crate", map_jumps=[("moving", 30, 0.0, 0.06)])
     rep = v.report["explore"]
     assert any(leg["end"] == "correction" and leg["outcome"] == "interrupted" for leg in rep["legs"]), rep["legs"]
     assert rep["end"] in ("complete", "partial") and rep["legs"][-1]["end"] == "arrived" and not room.overlaps(v.path)
@@ -352,3 +354,8 @@ def test_a_correction_during_a_look_retakes_it(monkeypatch):
     room, v = _explore(monkeypatch, "explore_wall", map_jumps=[("time", look_end - 0.3, 0.03, 0.0)])
     rep = v.report["explore"]
     assert rep.get("look_corrections", 0) >= 1 and rep["end"] == "complete"
+
+
+def test_the_operator_may_set_the_planning_curvature(monkeypatch):
+    room, v = _explore(monkeypatch, "explore_wall", curvature=0.36)
+    assert v.report["explore"]["planner_curvature_inv_m"] == 0.36 and v.report["explore"]["end"] == "complete"

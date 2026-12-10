@@ -1917,17 +1917,22 @@ async def explore_scenario(p: Probe, args):
     else:
         start_t = tuple(float(v) for v in np.median(np.asarray(odoms), axis=0))
         rep["start_t"] = {"frame": args.explore_pose, "pose": list(start_t)}
-        # the explorer plans below the tracker's limit, as the runner does (planner 0.29 against tracker 0.36 1/m in
-        # config/isaac_transport_measured_tyre.yaml): a leg planned at the limit leaves the tracker no room and its
-        # turns sweep the permit's arc ahead at full curvature (PR-2b Isaac verdict, explore_crate: both legs
+        # the explorer plans with the runner's own planning curvature (the state's limits; a half steering play
+        # already taken out), not at the tracker's limit: a leg planned at the limit leaves the tracker no room and
+        # its turns sweep the permit's arc ahead at full curvature (PR-2b Isaac verdict, explore_crate: both legs
         # 'occupied' 0.5-1.1 m into a full-lock turn round the crate)
-        kappa_plan = min(float(args.explore_curvature_inv_m), float(limits.get("curvature_inv_m", 0.36)))
+        # (an explicit --explore-curvature-inv-m first; an older console without the field: its teleop limit)
+        kappa_plan = float(next(v for v in (args.explore_curvature_inv_m, limits.get("planner_curvature_inv_m"),
+                                            limits.get("curvature_inv_m"), 0.36) if v is not None))
         rep["planner_curvature_inv_m"] = kappa_plan
+        # 0.5 m primitives, as the runner's planner: at 0.29 1/m a 0.3 m primitive turns 0.087 rad, half the 10 degree
+        # heading bin, and the search could not turn round (CPU explore_crate after a correction: no path home)
         planner = PlannerConfig(curvature_limit_inv_m=kappa_plan,
-                                clearance_m=args.explore_clearance_m, max_expansions=20000, primitive_length_m=0.3,
+                                clearance_m=args.explore_clearance_m, max_expansions=20000, primitive_length_m=0.5,
                                 obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp")
         ex = Explorer(tuple(args.explore_zone), (0.0, 0.0, 0.0), Footprint(*args.explore_footprint), planner,
-                      ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m),
+                      ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
+                                    plan_deadline_s=args.explore_plan_deadline_s),
                       home_rear=(0.0, 0.0, 0.0))
         rep["events"] = ex.events
 
@@ -3026,8 +3031,10 @@ def main():
     ap.add_argument("--explore-footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36),
                     metavar=("FRONT", "REAR", "HALF_WIDTH"), help="explore scenario: the unloaded footprint (m)")
     ap.add_argument("--explore-clearance-m", type=float, default=0.10)
-    ap.add_argument("--explore-curvature-inv-m", type=float, default=0.29,
-                    help="the explorer's planning curvature, capped by the console's limit (the runner plans at 0.29)")
+    ap.add_argument("--explore-plan-deadline-s", type=float, default=5.0,
+                    help="a candidate plan's wall deadline (the truck stands while it plans)")
+    ap.add_argument("--explore-curvature-inv-m", type=float, default=None,
+                    help="the explorer's planning curvature (default: the runner's, from the state's limits)")
     ap.add_argument("--explore-pose", choices=("map", "odom"), default="map",
                     help="the pose the explorer works in: the console's SLAM map pose (default) or the raw odometry")
     ap.add_argument("--explore-time-s", type=float, default=2400.0, help="explore scenario: wall-time budget")

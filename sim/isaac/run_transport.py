@@ -9402,6 +9402,9 @@ def drive(S, isaac) -> None:
                     _bound["perception_calibration"], _bound["perception_mount"],
                     rear_axle_offset_m=args.rear_axle_offset_m, sent_width=640,
                     rides_lift=args.perception_mount != "legacy"))  # legacy hangs off base_link
+            # the runner's planning curvature (a half steering play already taken out) in the state's limits: the
+            # autonomous survey's explorer plans with it (plan A-v6 6.2, lead 2026-12-11)
+            live.planner_curvature_inv_m = float(settings["planner_curvature_inv_m"])
             if reloc_console is not None:
                 _EARLY["adopted"] = True  # the runtime closes its server from here on
             from forklift_core import kernels as live_kernels
