@@ -14,7 +14,9 @@
 |---|---|---|---|
 | ⓪ | 자이로 편향 데움 곡선(차를 세워 30 분, 하루 첫 일) | 카메라 USB 를 뽑아 1 시간 넘게 식힌 상태(밤새 뽑아 두면 됨)에서 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_gyro_g4.sh prep` → 카메라 USB 를 꽂고 30 초 안에 `HW_DAY=<날짜> bash tools/hwday/jetson_gyro_g4.sh static 1830` → 끝나면 `... status`(`footer written`) → `... fetch` | `started pid`, 5 분쯤 뒤 `status` 의 `temperature rows` > 0, 끝에 `fetch` 가 `data/jetson_check/<날짜>/gyro_g4/static.jsonl` 저장 |
 | ① | main 맞추기 → Jetson 동기 → 콘솔 재시작 | 노트북: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh; HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` | `jetson_sync` 가 `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 는 진행), 표 7 행 `PASS` |
+| ①a | 시계 확인(#890 뒤 첫 실차 날 한 번): timesyncd 켠 채 원격조종 5 분 | Jetson 전원을 넣은 직후, 5 분 대기 없이 노트북: `HW_DAY=<날짜> LEAD_NTP_SETTLE_S=0 LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` → 콘솔로 5 분 넘게 원격조종(무장·정지 반복) → Jetson: `.venv/bin/python -c 'import json,sys; C=[r for r in map(json.loads, open(sys.argv[1])) if "t" not in r and "rate" in r]; print([r["rate_changed"] for r in C if "rate_changed" in r], round((C[-1]["now_ns"]-C[0]["now_ns"])/6e10, 1))' $R` | 목록에 `out_of_range` 가 없고 `verified` 가 있다, 뒤 숫자(분) ≥ 5. 통과하면 총괄에 알린다 — ① 의 5 분 대기와 아래 대체 줄을 빼는 PR 은 그 뒤 |
 | ② | main 펌웨어 굽기(조립 상태) → 보정 ID 확인 | Jetson(전원 넣을 때 BOOT0): `sudo dfu-util -a 0 -s 0x08000000 -D $BIN && sudo dfu-util -a 0 -s 0x08000000:$(stat -c %s $BIN) -U rb.bin && cmp $BIN rb.bin && echo VERIFY_OK && sudo dfu-util -a 0 -s 0x08000000:4:leave -U lv.bin` → 콘솔 무장 한 번 뒤 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `VERIFY_OK`(leave 종료 74 는 정상), **`0xbb39fbea`** |
+| ②a | DFU 웜 리셋 무코드 시험(③b 소프트웨어 DFU 진입을 다시 정할 근거, 총괄 2026-12-10) | Jetson: `sudo dmesg -w | grep -iE 'usb|0483|dfu'` 를 띄운 채 ⓐ 보드 전원이 켜진 상태에서 BOOT0 누른 채 RESET → 떼기, 10 s 뒤 `lsusb | grep -i 0483` ⓑ 같은 누름을 USB-C 를 노트북에 꽂고 한 번(노트북 `lsusb`) ⓒ ② 의 전원 투입 BOOT0 로 DFU 에 들어간 동안 멀티미터로 PB10·PA6 전압과 전원 공급기 전류를 읽는다(ROM 이 이 핀을 다시 잡는 상태) ⓓ ST-LINK 를 이을 수 있으면 `STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r16 0x1FF1E7FE 1 -r32 0x5C001000 1`(ROM ID·REV_ID) | ⓐⓑ 의 dmesg·lsusb 줄(`0483:df11` 이 나오는지)과 ⓒ 의 두 전압·전류, ⓓ 의 두 값을 종이에 적어 총괄에 보낸다 — 판정은 뒤에(합격·불합격 없음) |
 | ③ | 배터리 전압 멀티미터 대조 | 배터리 단자에 멀티미터, 콘솔의 배터리 V 와 같은 순간에 읽는다 | 차이 ≤ 3 %. 넘으면 `config/real/battery.yaml` 의 `divider_ratio` × (멀티미터 ÷ 콘솔), `measured: true` 를 PR 로(재굽기 없음, 동기 뒤 콘솔 재시작) |
 | ④ | 조향 유격 바닥 측정(약 20 분) | DEGRADE 콘솔, 속도 0. 기동 듀티 좌·우 3 번, 30 cm 자로 유격 3 번, ±0.4 꺾고 STOP 뒤 2 s 되돌아옴 좌·우 3 번 | 9 묶음의 값과 시각을 종이에 적었다(판정은 뒤에 기록으로) |
 | ⑤ | 조향 끝 유지 0.3 확인 | 스틱 끝까지 3 s(좌·우 한 번씩) → `.venv/bin/python -c "$P; [print(r['mcu_time_us']//1000, r['duty_e4'][2]/1e4, r['current_ma'][2]) for r in S[-1500:] if abs(r['duty_e4'][2])>2000]" $R` | 끝마다 \|듀티\| ≥ 0.8 이 약 0.3 s 뒤 **0.30** 으로 내려가 유지, 전류도 준다 |
@@ -32,11 +34,15 @@
 - ① `jetson_sync` 는 Jetson 의 `~/forklift` 를 덮는다. Jetson 에서 손으로 고친 값이 있으면 main 에 먼저 머지한다. Jetson 전원을 다시
   넣을 때마다 `LEAD_STEPS=7` 줄을 다시 친다. 이 줄이 첫 NTP 동기 뒤 5 분을 기다려 RATE_OUT 을 피한다. `timedatectl set-ntp false` 는
   쓰지 않는다(시계가 1970 으로 돌아간다).
+- ①a #890(2026-12-10)부터 원격조종 링크는 지연·속도를 CLOCK_MONOTONIC_RAW 로 잰다. 그래서 NTP slew 로는 RATE_OUT 이 나지 않아야
+  한다. 다만 실차에서는 아직 확인하지 않았다. 확인 전까지 ① 의 5 분 대기와 아래 대체 줄은 예비로 남긴다. ①a 는 slew 가 실제로 일어나는 첫 동기 직후에
+  돌려야 의미가 있다. `LEAD_NTP_SETTLE_S=0` 이 그 대기를 끈다. ①a 에서 RATE_OUT 이 나면 아래 대체 줄대로 하고 기록 `$R` 을 총괄에
+  보낸다. 자율 주행 경로는 아직 MCU 시계 속도를 따로 검사하지 않는다(후속 PR). 이 확인은 원격조종 콘솔에만 해당한다.
 - ① **그래도 RATE_OUT 이 뜨면(대체 줄):** Jetson 에서 `sudo systemctl stop systemd-timesyncd` → 노트북에서 다시
   `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh`. 시계는 이미 맞춰진 상태이고 그날만 멈춘다(재부팅하면
   원래대로 돌아온다). 12-08 밤에는 5 분을 기다리고 켰는데도 약 10 분 뒤 다음 NTP poll 의 slew 로 RATE_OUT 이 다시 났다(무장 대기
   `clock_rate`). 사용자 승인으로 이렇게 멈춘 뒤로는 다시 나지 않았다. 근본 수정(링크 시각을 CLOCK_MONOTONIC_RAW 로,
-  [계획](2026-12-08-host-clock-monotonic-raw.md))은 하드웨어 날 뒤 일이다.
+  [계획](2026-12-08-host-clock-monotonic-raw.md))은 #890 으로 main 에 들어갔다. 실차 확인은 ①a.
 - ② `$BIN` 은 총괄이 main 에서 만든 bin(`arm-none-eabi-objcopy -O binary`)이다. `0xbb39fbea` 는 main `1b2564359` 의 `vehicle.yaml`
   보정 ID(`bb39fbeab1747893`) 앞 32 비트다. `vehicle.yaml` 이 바뀌면 값도 바뀐다 — 노트북에서
   `PYTHONPATH=src python -c "from pathlib import Path; from forklift_core.plant.real_vehicle import load_real_vehicle as L; print(L(Path('config/real/vehicle.yaml')).calibration_id[:8])"`.

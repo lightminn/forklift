@@ -297,8 +297,8 @@ export function runFields(form) {
   const fields = { axis, source: fs.source, mode: ["hold", "speed", "home"].includes(kind) ? kind : "duty", seconds,
     checks_on: (form.checks_on ?? []).filter((n) => fs.bypassOpen[n]) };
   if (duty !== null) fields.duty = duty;
-  // the units this page derived its wheel turn and one-count check from: the back end refuses a run whose own read
-  // differs (Codex A1c-3 r1 P2-2)
+  // the units this page derived its wheel turn and one-count check from: the back end compares them with its own read
+  // and, when they differ, records and shows it -- the run goes on (user 2026-11-30; Codex A1c-3 r1 P2-2)
   if (kind !== "duty" && fs.mt && units(form)) fields.units_seen = units(form);
   if (kind !== "duty") {
     // the sensor's sign: +1 unless -1 is picked (user 2026-11-30; the bench measured S = +1)

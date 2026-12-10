@@ -270,6 +270,20 @@ def test_an_operator_arm_arms_the_mcu_once_and_reaches_ready():
     assert r.mcu.arms == 1  # never again by itself
 
 
+def test_on_the_raw_clock_the_bridge_arms_and_drives_with_the_strict_bound():
+    """hostclock v3: with the link's RAW lookup (identity here: no slew) the delay bound is strict -- its drift
+    allowance the rate guard's bound until verified, its bounds widened to MONOTONIC lengths -- and the bridge still
+    arms, verifies the rate and drives under the cap."""
+    r = armed_rig(bridge_kw={"raw_of": lambda ns: ns})
+    assert r.bridge.delays.raw_of is not None and r.bridge._elapsed_scale() > 1.0
+    for _ in range(40):
+        r.cycle(teleop={"speed_ratio": 1.0})
+    drives = r.nonzero_sent()
+    assert drives, r.recs[-1]
+    assert max(abs(m.left_wheel_rad_s) for m in drives) * VEH.wheel_radius_m[0] <= CAP + 1e-6
+    assert r.bridge.delays.terms(r.bridge.samples[-1])["clock"] == "raw"
+
+
 def test_slam_off_teleop_drives_under_the_cap_and_the_bound():
     """Lead decision: without SLAM the teleop opens (autonomy stays closed); the bench picture has slam False."""
     r = armed_rig()

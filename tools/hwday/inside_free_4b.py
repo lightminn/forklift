@@ -41,6 +41,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 
+from forklift_core.hostclock import NAME as LINK_CLOCK  # noqa: E402
 from forklift_core.live.inside_free_gate import LiftSample  # noqa: E402
 from forklift_core.live.inside_free_shot import (  # noqa: E402
     ENDS,
@@ -103,11 +104,14 @@ def lift_samples(rows) -> list:
     def delay(v):  # as the run: no bound, or not a finite one, is none (real_loop._inside_free_sample)
         return None if v is None or not math.isfinite(float(v)) else float(v)
 
+    rows = list(rows)
+    # an observe record from the RAW link (hostclock, v3): the same widening as the run-time gate
+    raw = any(r.get("t") == "header" and r.get("link_clock") == LINK_CLOCK for r in rows)
     return [LiftSample(rx_s=int(r["host_ns"]) / 1e9, delay_s=delay(r.get("delay_bound_s")), boot_id=int(r["boot_id"]),
                        vehicle_calibration=int(r["vehicle_calibration"]), count=int(r["lift_count"]),
                        origin=int(r["lift_origin_count"]), epoch=int(r["lift_epoch"]), status=int(r["lift_status"]),
                        age_us=int(r["lift_count_age_us"]), mcu_time_us=int(r["mcu_time_us"]),
-                       slot=int(r.get("state_slot", 0)))
+                       slot=int(r.get("state_slot", 0)), raw_link=raw)
             for r in rows if r.get("t") == "state"]
 
 

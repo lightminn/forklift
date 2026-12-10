@@ -2,12 +2,15 @@
 """S6 console teleop bridge (docs/design/2026-11-12-teleop-bridge.md): the operator console -> the arbiter -> the
 encoder speed cap -> McuLinkHost, on a real MCU over a serial link, outside the Isaac live runtime.
 
-The floor permission has no scan source yet (bring-up 7 adds the A2M12): it is always 0, so the wheels do not turn
--- the lease, STOP, re-arm, the MCU ARM/DISARM and the zero DRIVEs close now (design 8). The operator states nothing
-at start (lead assignment 2026-12-07; design 7 as changed): the bridge takes empty forks out of any pocket with the lift
-low, shows that on the console as what to look at before driving and writes it into the record header as assumed; it
-reads the recovery record itself and warns, shows and records an open or unreadable one without refusing. The old
-statement flags (``--empty-forks --forks-clear --lift-low --no-open-recovery``) are still taken and change nothing.
+The floor permission is the A2M12 scan permit (bring-up 7b, ``--scan-socket``;
+docs/design/2026-11-16-bridge-scan-permit.md). Without a scan source it is 0 (``no_scan``): a ``--no-degrade`` session
+does not turn the wheels and the console says why, while DEGRADE (below) gives the operator's duty cap instead
+(``--synthetic-permit``: the rehearsal's model-only permission). The lease, STOP, re-arm, the MCU ARM/DISARM and the
+zero DRIVEs hold either way. The operator states nothing at start (lead assignment 2026-12-07; design 7 as changed):
+the bridge takes empty forks out of any pocket with the lift low, shows that on the console as what to look at before
+driving and writes it into the record header as assumed; it reads the recovery record itself and warns, shows and
+records an open or unreadable one without refusing. The old statement flags (``--empty-forks --forks-clear
+--lift-low --no-open-recovery``) are still taken and change nothing.
 
 usage: teleop_bridge.py --device D [--baud B] [--port 8765] [--host 127.0.0.1] [--web-root console/web]
                         [--record run.jsonl [--markers]] [--duration-s S] [--no-degrade] [--duty-cap C]
@@ -45,6 +48,7 @@ sys.path.insert(0, str(REPO))  # console/
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from console.live.server import LiveServer, MediaStore  # noqa: E402
+from forklift_core.hostclock import NAME as LINK_CLOCK, PairClock, mono_budget_s, mono_ns
 from forklift_core.live import drive_profile as dprof  # noqa: E402
 from forklift_core.live import model_peer  # noqa: E402
 from forklift_core.live import real_teleop as rt  # noqa: E402
@@ -221,7 +225,7 @@ def welcome(epoch: int, *, scan: bool = False, camera: dict | None = None,
     camera_rgb declared (and the camera_model, display only, when the mount was read). ``video_off`` (teleop console
     (e) design 2): why video teleop is off, None when it is on -- the page and the arbiter read the same switch."""
     media = dict(SCAN_MEDIA) if scan else {}
-    if camera is not None:
+    if camera is not None and camera.get("rgb", True):  # #27: not when the colour stayed silent after a reset
         media["camera_rgb"] = {"max_hz": CAMERA_MAX_HZ, "max_width": int(camera["width"])}
     caps = {"control": True, "mission": False, "teleop_direct": True, "teleop_video": video_off is None,
             "lift": bool(lift),  # the real truck's R1/L1: DEGRADE sessions only (hardware-day review item 6)
@@ -402,6 +406,7 @@ class Bridge:
         self.safety = rt.bench_safety()  # no operator statement (2026-12-07)
         self.core = rt.TeleopBridge(link=self.link, host=self.host, port=self.port, kinematics=self.kin,
                                     params=self.params, limit_mps=self.overspeed_mps,
+                                    raw_of=getattr(self.clock, "raw_of", None),
                                     floor_permit=floor_permit, safety_provider=lambda now: self.safety,
                                     cycle_s=CYCLE_S, rate_rho=rate_rho,
                                     safety_watch=SafetyWatch(load_watch_config(SAFETY_WATCH_YAML),
@@ -503,7 +508,9 @@ class Bridge:
     def _log(self, what, now_ns, data, info) -> None:
         """Every frame written (or abandoned part-way, counted as possibly delivered): a round-trip anchor's start. A
         frame the link refused before its first byte (the recovery guard, P4b-1 1-4) is kept in the record."""
-        if what in ("written", "abandoned") and info is not None and now_ns is not None:
+        if what == "written" and info is not None and now_ns is not None:
+            # an abandoned frame is not a round-trip start (Codex host-clock v2 P2): its stamp is the abandonment,
+            # after the first byte, so it would shorten the bound of a STATE that acknowledged it
             self.core.frame_written(info["seq"], now_ns)
         if what == "refused" and info is not None and self.record is not None:
             self.record.put_row({"t": "tx_refused", "host_ns": now_ns, "kind": info.get("kind"), "seq": info.get("seq"),
@@ -1284,7 +1291,7 @@ def slam_live_setup(args, *, vehicle, media, record, load_lidar=None):
     the rear offset comes with the site (the loader child), the laser from ``lidar.yaml``'s mount."""
     import teleop_slam
 
-    from forklift_core.live.survey_build import OdomSteps, odom_params
+    from forklift_core.live.survey_build import RUN_STATE_DELAY_S, OdomSteps, odom_params
 
     if load_lidar is None:
         from forklift_core.sensors.lidar_cfg import load_lidar_config as load_lidar
@@ -1301,7 +1308,9 @@ def slam_live_setup(args, *, vehicle, media, record, load_lidar=None):
             stderr_path=folder / f"{stem}.slam_bridge.stderr")
 
     return teleop_slam.LiveSlam(inputs=teleop_slam.SlamInputs(), media=media,
-                                steps=OdomSteps(vehicle, odom_params(vehicle)), start_ns=time.monotonic_ns(),
+                                # the link's bounds come converted from RAW (hostclock, v3): the budget on their length
+                                steps=OdomSteps(vehicle, odom_params(vehicle), mono_budget_s(RUN_STATE_DELAY_S)),
+                                start_ns=time.monotonic_ns(),
                                 launch=launch, connect=teleop_slam.connect_unix,
                                 feed_open=lambda: teleop_slam.SdkFeed(sdk, lid), lidar_mount=lid.mount,
                                 record=None if record is None else record.put_row)
@@ -1514,16 +1523,26 @@ def start_camera(bridge, store, record, *, opener=None):
     except teleop_camera.CameraUnavailable as why:
         off(why)
         return None, None if why.late is None else why.late.close
-    if callable(getattr(camera.display, "tick", None)):
-        camera.display.gated = True  # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
-    try:
-        camera.display.start()
-    except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
-        camera.display.stop()
-        teleop_camera.close_quietly(camera.hold)
-        off(f"{type(exc).__name__}: {exc}")
-        return None, None
-    bridge.attach_display(camera.display)
+    reset = getattr(camera, "reset", None)
+    rgb = "color" not in ((reset or {}).get("still_missing") or [])
+    if not rgb:
+        # #27 (Codex r3 P2-3): the colour stayed silent after the open's reset -- its display is neither started nor
+        # attached and its tap removed, so a late colour frame is never published; the depth picture goes on
+        owner = getattr(camera.hold, "owner", None)
+        if owner is not None:
+            owner.color_tap = None
+    else:
+        if callable(getattr(camera.display, "tick", None)):
+            # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
+            camera.display.gated = True
+        try:
+            camera.display.start()
+        except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts
+            camera.display.stop()
+            teleop_camera.close_quietly(camera.hold)
+            off(f"{type(exc).__name__}: {exc}")
+            return None, None
+        bridge.attach_display(camera.display)
     depth_why = camera.depth_why
     if camera.depth is not None:
         try:  # teleop console (d): its own worker; a failure here is the depth picture's only (Codex plan P2)
@@ -1540,10 +1559,14 @@ def start_camera(bridge, store, record, *, opener=None):
         bridge.start_notes.append(f"깊이 화면 없음({depth_why or 'not_made'}) — 조종은 그대로")
     if camera.model is None:
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
+    if reset is not None:  # #27: the open's one hardware reset
+        still = list(reset.get("still_missing") or [])
+        bridge.start_notes.append(f"카메라 재설정 1회(첫 표본 없음: {','.join(reset['missing'])})"
+                                  + (f" — 아직 없음: {','.join(still)}" if still else " — 정상"))
     if record is not None:
         record.put_row({"t": "camera", "on": True, "width": camera.width, "model": camera.model,
                         "model_why": camera.model_why, "depth": camera.depth is not None, "depth_why": depth_why,
-                        "host_ns": time.monotonic_ns()})
+                        "reset": reset, "host_ns": time.monotonic_ns()})
     return camera, camera.hold.close
 
 
@@ -1562,9 +1585,14 @@ def _depth_binder(store, epoch):
             raise made
         return depth_of
 
+    spare = [display]
+
     def depth_of(owner):
-        display.loss_probe = owner.loss_probe
-        return display
+        # the one made here for the first owner; a fresh one for an owner opened again after a #27 reset (its frame
+        # numbers start over -- Codex #27 r1 P2-6)
+        d = spare.pop() if spare else teleop_depth.DepthDisplay(store, epoch=epoch)
+        d.loss_probe = owner.loss_probe
+        return d
     return depth_of
 
 
@@ -1805,7 +1833,7 @@ def _main(argv, stop_asked: dict) -> int:
             # Enter marks events (--markers) or starts the trial (--profile): whether it can, in the record (R2-1)
             active, why = marker_input_state()
             marks = {"requested": "profile_start" if args.profile else "markers", "active": active, "why": why}
-        record.put_row({"t": "header", "schema": RECORD_SCHEMA, "tool": "teleop_bridge.py", "device": args.device,
+        record.put_row({"t": "header", "schema": RECORD_SCHEMA, "tool": "teleop_bridge.py", "device": args.device, "link_clock": LINK_CLOCK,
                         "device_id": device_identity(args.device), "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
@@ -1820,6 +1848,7 @@ def _main(argv, stop_asked: dict) -> int:
         from forklift_core.live.survey_record import SurveyRecorder
 
         head = {"tool": "teleop_bridge.py", "device": args.device, "device_id": device_identity(args.device),
+                "link_clock": LINK_CLOCK,  # delay_bound_s converted from the RAW clock (hostclock, v3)
                 "synthetic": synthetic, "host_boot_id": host_boot_id(), "start_wall": time.time(),
                 "start_mono_ns": time.monotonic_ns(), "config": identity, "lidar": _file_identity(LIDAR_YAML),
                 # the chassis geometry the survey drove with (rear axle offset): registration compares it with the
@@ -1876,6 +1905,7 @@ def _main(argv, stop_asked: dict) -> int:
             scan_vehicle = loaded.vehicle  # the bridge's own vehicle parse (Codex warn r1/r2 P1)
             scan_permit = bridge_scan.ScanPermit(
                 ScanFeed(sock=scan_sock), mount=scan_args[0], mask_deg=scan_args[1],
+                raw_link=True,  # the link's PairClock: bounds converted from RAW (hostclock, v3)
                 config_path=REPO / "config" / "real" / "obstacle_layer_real.yaml",
                 vehicle=scan_vehicle,
                 # an advisory-only permit gives this back as the command cap: DEGRADE's is the vehicle's maximum
@@ -1884,11 +1914,16 @@ def _main(argv, stop_asked: dict) -> int:
                 accel_mps2=float(loaded.params.axle_accel_mps2),
                 allow_synthetic=synthetic is not None, degrade=degrade,
                 advisory_only=bool(degrade) and not args.obstacle_stop)
-        link = (ReconnectingLink(args.device, baud=args.baud, clock=time.monotonic_ns, exclusive=True)
+        # the link's clock (hostclock, v3): MONOTONIC stamps that keep their RAW twins for the delay bound and the rate
+        # guard -- the link and the Bridge share the one instance, so every receipt and write stamp has its twin
+        # A --bench model's MCU clock follows this host's MONOTONIC (mcu_model.c), so there the "RAW" twin is MONOTONIC
+        # too: the strict path runs unchanged and a slewing host does not latch the rate guard (Codex impl r1 P2)
+        pclock = PairClock() if synthetic is None else PairClock(raw=mono_ns)
+        link = (ReconnectingLink(args.device, baud=args.baud, clock=pclock, exclusive=True)
                 if synthetic is None
                 else ReconnectingLink(args.device, baud=args.baud, opener=bench_opener(open_raw, synthetic["bench"]),
-                                      clock=time.monotonic_ns, exclusive=True))
-        bridge = Bridge(link, record=record, clock=time.monotonic_ns,
+                                      clock=pclock, exclusive=True))
+        bridge = Bridge(link, record=record, clock=pclock,
                         record_min_free_b=(None if args.record_min_free_gb is None or record is None
                                            else int(args.record_min_free_gb * 2**30)),
                         record_dir=None if not args.record else str(Path(args.record).resolve().parent),
@@ -1985,9 +2020,11 @@ def _main(argv, stop_asked: dict) -> int:
                 record.put_row({"t": "slam_pose", **bridge.slam_pose})
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
+        # #27 (Codex r2 P2-6): colour still silent after the open's reset -- no colour picture declared, no video
+        rgb = camera is not None and "color" not in ((getattr(camera, "reset", None) or {}).get("still_missing") or [])
         # teleop console (e) design 2: the video switch, once, from the opened camera and its profile
         video_bound, video_why = video_switch(
-            camera is not None, None if camera is None else camera.hold.owner.camera,
+            rgb, None if camera is None else camera.hold.owner.camera,
             None if camera is None else camera.hold.owner.profile_sha256, bridge.arbiter.config.video_max_age_s,
             approvable=camera is not None and bool(getattr(camera.hold.owner, "approvable", False)))
         bridge.set_video(video_bound, video_why)
@@ -1998,7 +2035,8 @@ def _main(argv, stop_asked: dict) -> int:
                             welcome(bridge.epoch, scan=scan_permit is not None,
                                     camera=None if camera is None else {"width": camera.width,
                                                                         "model": camera.model,
-                                                                        "depth": camera.depth is not None},
+                                                                        "depth": camera.depth is not None,
+                                                                        "rgb": rgb},
                                     video_off=bridge.video_off, lift=bridge.degrade),
                             host=args.host, port=args.port, web_root=Path(args.web_root))
         server.start()

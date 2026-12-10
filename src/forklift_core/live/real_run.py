@@ -1929,6 +1929,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     (default a ``ThreadWorker``; the fake-clock tests pass a synchronous one -- the only thing they replace)."""
     from forklift_core.live.real_layer import RealLayer, ThreadWorker, real_layer_configs
     from forklift_core.planning import Pose2D
+    from forklift_core.hostclock import mono_budget_s
     from forklift_core.live.real_teleop import DelayBound, EncoderSpeedParams, real_auto_refusal
     from forklift_core.localization.slam_pose import SlamPoseTracker
     from forklift_core.localization.start_reloc import base_from_rear
@@ -2005,7 +2006,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     # the STATE delay a measurement interval may have and still place scans (design 10.10): the layer file's 0.03 s is
     # the teleop bridge's measured bound; the 50 Hz loop reads once per 20 ms over a 10 ms STATE period, so its
     # round-trip bound reaches 30-40 ms and 0.03 s would leave every other STATE out and no scan placed
-    scan_period_s, state_delay_s = float(b["scan_period_s"]), RUN_STATE_DELAY_S
+    # the transport's PairClock (hostclock, v3): the delay bounds come converted from RAW, so the budget (stated for
+    # the RAW bound) is compared and the timing width built on its MONOTONIC length
+    raw_of = getattr(getattr(sources.transport, "clock", None), "raw_of", None)
+    scan_period_s = float(b["scan_period_s"])
+    state_delay_s = RUN_STATE_DELAY_S if raw_of is None else mono_budget_s(RUN_STATE_DELAY_S)
     grid_cfg, perm_cfg = real_layer_configs(lc, error_table=table, budget_s=prep.budget_s,
                                             scan_period_s=scan_period_s, state_delay_s=state_delay_s,
                                             v_scan_mps=1.5 * float(cfg.max_speed_mps), kappa_max_inv_m=kappa,
@@ -2175,7 +2180,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                         # whole mission, as the dry assembly's reference plan)
                         base_scenario=core.options.scenario, wait_pose=Pose2D(*(float(v) for v in cfg.wait_pose)),
                         depth_source=None if sources.depth is None else _DepthGuard(sources.depth, mark),
-                        clock=clock, real_layer=layer, delay_bound=DelayBound(), state_delay_s=state_delay_s,
+                        clock=clock, real_layer=layer,
+                        # the transport's PairClock (hostclock, v3): the delay bound's anchors on its stamps' RAW twins
+                        delay_bound=DelayBound(raw_of=raw_of),
+                        state_delay_s=state_delay_s,
                         pallet_size=(float(cfg.pallet_depth_m), float(cfg.pallet_width_m)), kappa_max_inv_m=kappa,
                         operator_start=asm.OperatorStart(prep.epoch), start_rear=tuple(cfg.start_rear),
                         rear_offset_m=prep.rear_offset_m, watches=prep.watches,

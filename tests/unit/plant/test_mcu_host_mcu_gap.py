@@ -255,7 +255,7 @@ def test_drive_validity_still_counts_from_the_receipt_after_a_stall():
     rx, echo = r.now, r.t_us
     assert r.host.drive(drive_cmd(), 0.0, True, rx + 100 * MS, r.now) is None
     (d,) = r.sent()
-    assert d.echo_mcu_time_us == echo and d.valid_after_echo_ms == 100
+    assert d.echo_mcu_time_us == echo and d.valid_after_echo_ms == 88
 
 
 def test_a_stale_event_names_the_other_clocks_gap():

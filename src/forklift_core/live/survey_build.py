@@ -42,6 +42,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from forklift_core.live.odom_history import odom_entry, odometry_step
+from forklift_core.hostclock import NAME as LINK_CLOCK, mono_budget_s
 from forklift_core.live.real_run import RUN_STATE_DELAY_S
 from forklift_core.localization.slam_link import KeyframeGate
 from forklift_core.localization.slam_pose import compose, invert
@@ -140,7 +141,10 @@ def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_
     marks, entries, after, events = [], [], [], []
     for row in rows:
         t = row.get("t")
-        if t == "survey_start":
+        if t == "header" and row.get("link_clock") == LINK_CLOCK:
+            # delay_bound_s converted from the RAW clock (hostclock, v3): the budget is stated for the RAW bound
+            steps.state_delay_s = mono_budget_s(state_delay_s)
+        elif t == "survey_start":
             if start is not None:
                 raise ValueError("the record has two survey_start rows")
             start = int(row["host_ns"])

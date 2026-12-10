@@ -62,7 +62,7 @@ def test_a_queued_command_is_the_drive_frame_mcu_link_expects():
     assert isinstance(msg, Drive)
     assert (msg.left_wheel_rad_s, msg.right_wheel_rad_s) == pytest.approx(c.drive.wheel_rates_rad_s, rel=1e-6)
     assert msg.steering_rad == pytest.approx(c.drive.steering_rad[0], rel=1e-6)
-    assert msg.lift_m == pytest.approx(0.05) and not msg.lift_hold and msg.valid_after_echo_ms == 100
+    assert msg.lift_m == pytest.approx(0.05) and not msg.lift_hold and msg.valid_after_echo_ms == 88
 
 
 def test_lift_keep_sets_the_firmware_hold_flag():
