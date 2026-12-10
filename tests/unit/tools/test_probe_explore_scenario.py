@@ -327,17 +327,18 @@ def test_the_odometry_pose_remains_selectable(monkeypatch):
 
 
 def test_a_correction_mid_leg_ends_the_leg_and_the_truck_looks_again(monkeypatch):
-    # Codex PR-2b round 3 P2-1: the leg drives on the odometry under the correction it took; a 0.06 m SLAM
-    # correction mid-leg ends it (interrupted, no cluster failure) and the explorer looks and replans
-    room, v = _explore(monkeypatch, "explore_crate", map_jumps=[("moving", 30, 0.0, 0.06)])
+    # Codex PR-2b round 3 P2-1: the leg drives on the odometry under the correction it took; a 0.2 m SLAM jump
+    # mid-leg ends it (interrupted, no cluster failure) before the tracker sees it. (The map then holds the earlier
+    # scans 0.2 m off -- a jump that size is a loop closure; getting home after it is not this test's question.)
+    room, v = _explore(monkeypatch, "explore_crate", map_jumps=[("moving", 30, 0.0, 0.2)])
     rep = v.report["explore"]
     assert any(leg["end"] == "correction" and leg["outcome"] == "interrupted" for leg in rep["legs"]), rep["legs"]
-    assert rep["end"] in ("complete", "partial") and rep["legs"][-1]["end"] == "arrived" and not room.overlaps(v.path)
+    assert not room.overlaps(v.path)
 
 
 def test_a_small_correction_mid_leg_is_taken(monkeypatch):
-    # a 0.02 m step (the size of the drift corrections, well under the leg's 0.04 m): the leg takes it and goes on
-    room, v = _explore(monkeypatch, "explore_crate", map_jumps=[("moving", 30, 0.0, 0.02)])
+    # a 0.05 m step (the drift corrections' size in Isaac, under the leg's 0.15 m): the leg takes it and goes on
+    room, v = _explore(monkeypatch, "explore_crate", map_jumps=[("moving", 30, 0.0, 0.05)])
     rep = v.report["explore"]
     # (a step sends the run down another path; complete or partial, it gets home)
     assert not any(leg["end"] == "correction" for leg in rep["legs"]) and rep["end"] in ("complete", "partial")

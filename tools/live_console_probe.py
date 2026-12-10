@@ -2099,15 +2099,18 @@ async def explore_scenario(p: Probe, args):
                 return {**s, "pose": {**(s.get("pose") or {}), "x_m": x, "y_m": y, "yaw_rad": yaw}}
 
             def jumped(s, held=held):
-                # the live pose against the leg's pose under the correction held: a step past 4 cm or 1 degree ends
-                # the leg and the truck looks again; a smaller one is taken
+                # the live pose against the leg's pose under the correction held: a step past 0.15 m or 5 degrees (a
+                # loop closure, a relocalization) ends the leg and the truck looks again; a smaller one is taken --
+                # SLAM corrects the odometry's drift in steps of up to 5.6 cm and 1.6 degrees (five Isaac surveys,
+                # explore_crate / explore_wall, a few dozen replies each), and a 4 cm / 1 degree threshold cut most
+                # legs short
                 o, m = odom_of(s), pose_of(s)
                 if o is None or m is None:
                     return False
                 if held[0] is not None:
                     f = compose_(held[0], o)
-                    if (math.hypot(m[0] - f[0], m[1] - f[1]) > 0.04
-                            or abs(math.remainder(m[2] - f[2], 2 * math.pi)) > math.radians(1.0)):
+                    if (math.hypot(m[0] - f[0], m[1] - f[1]) > 0.15
+                            or abs(math.remainder(m[2] - f[2], 2 * math.pi)) > math.radians(5.0)):
                         return True
                 held[0] = correction(s)
                 return False
