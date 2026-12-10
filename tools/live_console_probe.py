@@ -1878,9 +1878,36 @@ async def explore_scenario(p: Probe, args):
         o = ((s or {}).get("pose") or {}).get("odom")
         return None if o is None else (float(o["x_m"]), float(o["y_m"]), float(o["yaw_rad"]))
 
+    def map_of(s):
+        o = (s or {}).get("pose") or {}
+        if o.get("frame") != "map" or o.get("x_m") is None:
+            return None
+        return float(o["x_m"]), float(o["y_m"]), float(o["yaw_rad"])
+
+    # the pose the explorer works in (PR-2b, Isaac verdict on explore_crate: odometry drifted 0.6 m over a 23 m survey
+    # and the truth footprint left the zone by 0.25 m while the explorer believed it inside): the console's map pose
+    # (the SLAM-corrected rear axle the runner's own tracker drives on) by default; the odometry still decides
+    # whether a scan was taken at this stand (its acquisition origin against the standing odometry pose)
+    pose_of = map_of if args.explore_pose == "map" else odom_of
+
+    def compose_(a, b):
+        c, s_ = math.cos(a[2]), math.sin(a[2])
+        return (a[0] + c * b[0] - s_ * b[1], a[1] + s_ * b[0] + c * b[1], a[2] + b[2])
+
+    def correction(s):
+        """map <- odom now (the identity working in odometry). A leg drives on the odometry under the last correction
+        it took: a small step (the odometry's drift corrected reply by reply) is taken, a jump ends the leg before the
+        steering or the arrival sees it (Codex PR-2b round 3 P2-1)."""
+        o, m = odom_of(s), pose_of(s)
+        if o is None or m is None:
+            return None
+        c, s_ = math.cos(o[2]), math.sin(o[2])
+        inv = (-c * o[0] - s_ * o[1], s_ * o[0] - c * o[1], -o[2])
+        return compose_(m, inv)
+
     odoms, until = [], time.monotonic() + 2.0
     while time.monotonic() < until:
-        o = odom_of(p.state)
+        o = pose_of(p.state) if odom_of(p.state) is not None else None
         if o is not None and p.standing(p.state):
             odoms.append(o)
         await asyncio.sleep(0.1)
@@ -1889,17 +1916,28 @@ async def explore_scenario(p: Probe, args):
         end = "no_odometry_pose"
     else:
         start_t = tuple(float(v) for v in np.median(np.asarray(odoms), axis=0))
-        rep["start_t_odom"] = list(start_t)
-        planner = PlannerConfig(curvature_limit_inv_m=float(limits.get("curvature_inv_m", 0.36)),
-                                clearance_m=args.explore_clearance_m, max_expansions=20000, primitive_length_m=0.3,
+        rep["start_t"] = {"frame": args.explore_pose, "pose": list(start_t)}
+        # the explorer plans with the runner's own planning curvature (the state's limits; a half steering play
+        # already taken out), not at the tracker's limit: a leg planned at the limit leaves the tracker no room and
+        # its turns sweep the permit's arc ahead at full curvature (PR-2b Isaac verdict, explore_crate: both legs
+        # 'occupied' 0.5-1.1 m into a full-lock turn round the crate)
+        # (an explicit --explore-curvature-inv-m first; an older console without the field: its teleop limit)
+        kappa_plan = float(next(v for v in (args.explore_curvature_inv_m, limits.get("planner_curvature_inv_m"),
+                                            limits.get("curvature_inv_m"), 0.36) if v is not None))
+        rep["planner_curvature_inv_m"] = kappa_plan
+        # 0.5 m primitives, as the runner's planner: at 0.29 1/m a 0.3 m primitive turns 0.087 rad, half the 10 degree
+        # heading bin, and the search could not turn round (CPU explore_crate after a correction: no path home)
+        planner = PlannerConfig(curvature_limit_inv_m=kappa_plan,
+                                clearance_m=args.explore_clearance_m, max_expansions=20000, primitive_length_m=0.5,
                                 obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp")
         ex = Explorer(tuple(args.explore_zone), (0.0, 0.0, 0.0), Footprint(*args.explore_footprint), planner,
-                      ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m),
+                      ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
+                                    plan_deadline_s=args.explore_plan_deadline_s),
                       home_rear=(0.0, 0.0, 0.0))
         rep["events"] = ex.events
 
         def site_state(s):
-            o = odom_of(s)
+            o = pose_of(s)
             if s is None or o is None:
                 return s
             x, y, yaw = to_site(o, start_t)
@@ -1940,17 +1978,17 @@ async def explore_scenario(p: Probe, args):
         # counts the scans the explorer took as usable (beams all round), not the frames
         # the stand needs fresh states (Codex PR-2a round 3 P2-1): at least two new state_seq standing within the
         # 0.5 s, and the sim stamp of the first; without a stamp no scan can be placed in time and none is taken
-        still_since, stand, stand_stamp, seqs = None, None, None, set()
+        still_since, stand, stand_pose, stand_stamp, seqs = None, None, None, None, set()
         stop_by = time.monotonic() + 10.0
         while time.monotonic() < stop_by and p.closed_code is None:
             await p.teleop(0.0, 0.0, True)
-            if p.state and p.standing(p.state) and odom_of(p.state) is not None:
+            if p.state and p.standing(p.state) and odom_of(p.state) is not None and pose_of(p.state) is not None:
                 if still_since is None:
                     still_since, seqs = time.monotonic(), set()
                     stand_stamp = ((p.state.get("pose") or {}).get("odom") or {}).get("stamp_s")
                 seqs.add(p.state.get("state_seq"))
                 if time.monotonic() - still_since >= 0.5 and len(seqs) >= 3 and stand_stamp is not None:
-                    stand = odom_of(p.state)
+                    stand, stand_pose = odom_of(p.state), pose_of(p.state)
                     break
             else:
                 still_since = None
@@ -1984,13 +2022,28 @@ async def explore_scenario(p: Probe, args):
                         break
                 await asyncio.sleep(0.05)
             still = still and bool(p.state and p.standing(p.state))
+            # one correction for the whole look and the plan after it (Codex PR-2b round 3 P2-2): the pose the
+            # explorer works in must not have moved while the truck stood -- a correction meanwhile, and the look
+            # is taken again
+            now_pose = pose_of(p.state) if still else None
+            if now_pose is None or (math.hypot(now_pose[0] - stand_pose[0], now_pose[1] - stand_pose[1]) > 0.02
+                                    or abs(math.remainder(now_pose[2] - stand_pose[2], 2 * math.pi)) > 0.01):
+                if still:
+                    rep.setdefault("look_corrections", 0)
+                    rep["look_corrections"] += 1
+                still = False
         used, counted = [], ex.map.scans
         if still:
-            for sid, so, head, body in picked:
+            for sid, _so, head, body in picked:
                 used_ids.add(sid)
                 ranges = np.frombuffer(body, dtype="<f4").astype(float)
-                info = ex.observe(to_site(so, start_t), ranges, float(head["angle_min_rad"]),
-                                  float(head["angle_increment_rad"]), to_site(stand, start_t))
+                # placed at the stand in the explorer's pose (one standing pose, the scan origin ahead of it)
+                site_rear = to_site(stand_pose, start_t)
+                ahead = ex.cfg.lidar_ahead_m
+                origin = (site_rear[0] + ahead * math.cos(site_rear[2]), site_rear[1] + ahead * math.sin(site_rear[2]),
+                          site_rear[2])
+                info = ex.observe(origin, ranges, float(head["angle_min_rad"]), float(head["angle_increment_rad"]),
+                                  site_rear)
                 used.append({"scan_id": sid, **info})
         counted = ex.map.scans - counted
         rep["looks"].append({"wall": time.monotonic(), "standing": still, "scans": used, "counted": counted})
@@ -2016,7 +2069,7 @@ async def explore_scenario(p: Probe, args):
                     break
                 continue
             blind_since = None
-            rear = to_site(odom_of(p.state), start_t) if odom_of(p.state) is not None else None
+            rear = to_site(pose_of(p.state), start_t) if pose_of(p.state) is not None else None
             if rear is None:
                 end = "no_odometry_pose"
                 break
@@ -2036,10 +2089,39 @@ async def explore_scenario(p: Probe, args):
                                 stall_s=args.tour_stall_s, pacing_wait_s=args.tour_pacing_wait_s, waypoints=[])
             driver.start(time.monotonic())
             leg_end, command = None, None
+            held = [correction(p.state)]
+
+            def leg_state(s, held=held):
+                o = odom_of(s)
+                if s is None or o is None or held[0] is None:
+                    return site_state(s)
+                x, y, yaw = to_site(compose_(held[0], o), start_t)
+                return {**s, "pose": {**(s.get("pose") or {}), "x_m": x, "y_m": y, "yaw_rad": yaw}}
+
+            def jumped(s, held=held):
+                # the live pose against the leg's pose under the correction held: a step past 0.15 m or 5 degrees (a
+                # loop closure, a relocalization) ends the leg and the truck looks again; a smaller one is taken --
+                # SLAM corrects the odometry's drift in steps of up to 5.6 cm and 1.6 degrees (five Isaac surveys,
+                # explore_crate / explore_wall, a few dozen replies each), and a 4 cm / 1 degree threshold cut most
+                # legs short
+                o, m = odom_of(s), pose_of(s)
+                if o is None or m is None:
+                    return False
+                if held[0] is not None:
+                    f = compose_(held[0], o)
+                    if (math.hypot(m[0] - f[0], m[1] - f[1]) > 0.15
+                            or abs(math.remainder(m[2] - f[2], 2 * math.pi)) > math.radians(5.0)):
+                        return True
+                held[0] = correction(s)
+                return False
+
             seen_seq, seen_at = (p.state or {}).get("state_seq"), time.monotonic()
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
-                new, leg_end = driver.step(time.monotonic(), site_state(p.state))
+                if jumped(p.state):
+                    leg_end = "correction"
+                    break
+                new, leg_end = driver.step(time.monotonic(), leg_state(p.state))
                 command = new if new is not None else command
                 if leg_end is None and driver.replan_request is not None:
                     leg_end = "replan"  # the driver stood after a tracker failure or short of the end: the explorer replans
@@ -2079,6 +2161,7 @@ async def explore_scenario(p: Probe, args):
             # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
             outcome = ("arrived" if leg_end == "arrived" or (gave_up and off <= 0.3)
+                       else "interrupted" if leg_end == "correction"  # the map moved under the leg: no cluster failure
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
                        else "stalled" if gave_up else str(leg_end))
             rep["legs"][-1]["goal_off_m"] = off
@@ -2951,6 +3034,12 @@ def main():
     ap.add_argument("--explore-footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36),
                     metavar=("FRONT", "REAR", "HALF_WIDTH"), help="explore scenario: the unloaded footprint (m)")
     ap.add_argument("--explore-clearance-m", type=float, default=0.10)
+    ap.add_argument("--explore-plan-deadline-s", type=float, default=5.0,
+                    help="a candidate plan's wall deadline (the truck stands while it plans)")
+    ap.add_argument("--explore-curvature-inv-m", type=float, default=None,
+                    help="the explorer's planning curvature (default: the runner's, from the state's limits)")
+    ap.add_argument("--explore-pose", choices=("map", "odom"), default="map",
+                    help="the pose the explorer works in: the console's SLAM map pose (default) or the raw odometry")
     ap.add_argument("--explore-time-s", type=float, default=2400.0, help="explore scenario: wall-time budget")
     ap.add_argument("--explore-path-m", type=float, default=150.0, help="explore scenario: path budget")
     ap.add_argument("--tour-stall-s", type=float, default=60.0, help="tour scenario: no progress this long (wall s)")
