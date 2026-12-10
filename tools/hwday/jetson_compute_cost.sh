@@ -7,12 +7,17 @@
 # does not decide localization at 0.8 on the real truck (the plan's first section).
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep   (laptop, ws1 reachable, any day before)
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh run    (laptop, the Jetson on and the truck idle)
+#   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh collect <stamp>   (the results of a run whose wait ended)
 # prep copies the record from ws1 to $HW_OUT/cost_inputs/ with its sha256 list. run: from the main checkout at
 # origin/main without tracked edits (tools/hwday/sync_main.sh first); the preflight (docker, the arm64 image's ID, the
-# .venv's imports, the two CPUs) runs before anything is stopped; the console hub is stopped for the measurement and
-# started again on every exit (LEAD_STEPS=7 jetson_lead_morning.sh); a teleop or bench console started by hand, or the
-# bench console unit active, stops the run first. The A2M12 scan service keeps running (the truck's normal load; its
-# state is recorded). Results to $HW_OUT/compute_cost_<time>/. Exit 0 when every step ran and wrote its numbers.
+# .venv's imports, two different CPUs both in the affinity) runs before anything is stopped. The measurement runs on the
+# Jetson as its own transient user unit (forklift-ccost): it stops the console hub and starts it again when it ends,
+# whatever happens to this laptop's ssh (Codex impl review 1 P1); the laptop waits on its status file, then copies the
+# results back and checks the hub (LEAD_STEPS=7 jetson_lead_morning.sh only if it is not back in its earlier mode). Not
+# run: a teleop or bench console started by hand, the bench console unit active, the hub in a mode other than its
+# start mode (a restart would change it -- review 1 P2), or a hub state that cannot be read. The A2M12 scan service
+# keeps running (the truck's normal load; its state is recorded). Results to $HW_OUT/compute_cost_<stamp>/. Exit 0
+# when every step ran, the copy back worked and both result files parse.
 # COST_CPUS (default 4,5): the two Jetson CPUs -- slam_toolbox and its bridge on the first, the driver on the second.
 # No sudo; ssh through jetson_lib.sh (sshpass -e).
 set -u
@@ -23,7 +28,10 @@ WS1_RUN=/home/projects/forklift/test_runs/slam_window_pr2/clean_line2_s39_w0.5/r
 FILES=(slam_records.json slam_log.npz)
 IN="$HW_OUT/cost_inputs/clean_line2_s39"
 CPUS="${COST_CPUS:-4,5}"
-[[ "$CPUS" =~ ^[0-9]+,[0-9]+$ ]] || { echo "COST_CPUS must be two CPU numbers like 4,5, got '$CPUS'"; exit 2; }
+[[ "$CPUS" =~ ^([0-9]+),([0-9]+)$ && "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ]] \
+  || { echo "COST_CPUS must be two different CPU numbers like 4,5, got '$CPUS'"; exit 2; }
+CCUNIT=forklift-ccost
+WAIT_MIN="${COST_WAIT_MIN:-60}"
 SOURCES=(tools/insert_depth_bench.py tools/slam_cost_table.py tools/slam_remap_drive.py tools/slam_cost_summary.py
          tools/slam_cost_container.sh deploy/slurm/slam_cost_replay.sbatch
          src/forklift_core/localization/insert_depth.py src/forklift_core/localization/slam_link.py
@@ -43,13 +51,48 @@ case "${1:-}" in
     done
     (cd "$IN" && sha256sum "${FILES[@]}" > SHA256SUMS)
     echo "prepared $IN"; cat "$IN/SHA256SUMS"; exit 0 ;;
-  run) ;;
-  *) echo "usage: HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep|run"; exit 2 ;;
+  run|collect) ;;
+  *) echo "usage: HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep|run|collect <stamp>"; exit 2 ;;
 esac
+
+# the hub's state as one word -- manual, bench, active, inactive, failed -- or nothing when it cannot be read
+hub_state() {
+  jssh "hub=\$(systemctl --user show -p MainPID --value $UNIT 2>/dev/null); for p in \$(pgrep -u \"\$(id -u)\" -f 'tools/[t]eleop_bridge.py|tools/[b]ench_console.py'); do [ \"\$(ps -o ppid= -p \$p | tr -d ' ')\" = \"\$hub\" ] || { echo manual; exit 0; }; done; [ \"\$(systemctl --user is-active forklift-bench-console 2>/dev/null)\" = active ] && { echo bench; exit 0; }; systemctl --user is-active $UNIT" 2>/dev/null | tail -1
+}
+# the running hub's mode and start mode (GET /hub/status on its port), "mode default" or nothing
+hub_mode() {
+  jssh "PORT=\$(set -a; . \"\${XDG_CONFIG_HOME:-\$HOME/.config}/forklift-console/env\" >/dev/null 2>&1; echo \"\${CONSOLE_PORT:-8765}\"); ~/forklift/.venv/bin/python -c 'import json,sys,urllib.request; s=json.load(urllib.request.urlopen(\"http://127.0.0.1:%s/hub/status\" % sys.argv[1], timeout=5)); print(s[\"mode\"], s[\"default_mode\"], bool(s[\"switching\"]))' \$PORT" 2>/dev/null | tail -1
+}
+# the results of job $1 into $RUN: the copy must succeed and both JSON files parse (Codex impl review 1 P2)
+collect() {
+  local stamp="$1" st rc
+  st="$(jssh "cat ~/ccost/$stamp/status" 2>/dev/null)" || { echo "no status for $stamp on the Jetson" | tee -a "$log"; return 1; }
+  echo "$st" | tee -a "$log"
+  set -o pipefail
+  if ! jssh "tar -C ~/ccost/$stamp -cf - ." | tar -xf - -C "$RUN"; then
+    set +o pipefail; echo "COPY BACK of $stamp failed" | tee -a "$log"; return 1
+  fi
+  set +o pipefail
+  for f in bench.json table.json; do
+    /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/$f" 2>/dev/null \
+      || { echo "RESULT $f missing or broken" | tee -a "$log"; return 1; }
+  done
+  [[ -s "$RUN/table.txt" ]] && tee -a "$log" < "$RUN/table.txt"
+  rc="$(echo "$st" | sed -n 's/^JOB_EXIT \([0-9]*\)$/\1/p' | tail -1)"
+  [[ "$rc" == 0 ]] || { echo "the job ended ${rc:-without JOB_EXIT} (its log: $RUN/job.log)" | tee -a "$log"; return 1; }
+}
+
+if [[ "$1" == collect ]]; then
+  [[ "${2:-}" =~ ^[0-9]{8}_[0-9]{6}$ ]] || { echo "collect needs the run's stamp (YYYYmmdd_HHMMSS)"; exit 2; }
+  RUN="$HW_OUT/compute_cost_$2"; mkdir -p "$RUN"; log="$RUN/log.txt"
+  collect "$2" && { echo "DONE results in $RUN (numbers to the lead)" | tee -a "$log"; exit 0; }
+  echo "FAIL; log $log"; exit 1
+fi
 
 [[ -s "$IN/SHA256SUMS" ]] && (cd "$IN" && sha256sum -c --quiet SHA256SUMS) \
   || { echo "no checked inputs in $IN: run prep first"; exit 2; }
-RUN="$HW_OUT/compute_cost_$(date +%Y%m%d_%H%M%S)"
+STAMP="$(date +%Y%m%d_%H%M%S)"
+RUN="$HW_OUT/compute_cost_$STAMP"
 mkdir -p "$RUN"
 log="$RUN/log.txt"
 git -C "$HW_REPO" fetch -q origin 2>/dev/null || echo "git fetch failed: comparing with the local origin/main"
@@ -65,10 +108,22 @@ IMG="$(awk '$1 == "arm64" {print $2}' "$HW_REPO/deploy/ros2/scan_image_base.txt"
 IMG_ID="$(awk '$1 == "arm64" {print $3}' "$HW_REPO/deploy/ros2/scan_image_base.txt")"
 echo "target $JHOST ($got), tree $head_rev, image $IMG, cpus $CPUS, results $RUN" | tee "$log"
 
-state="$(jssh "hub=\$(systemctl --user show -p MainPID --value $UNIT 2>/dev/null); for p in \$(pgrep -u \"\$(id -u)\" -f 'tools/[t]eleop_bridge.py|tools/[b]ench_console.py'); do [ \"\$(ps -o ppid= -p \$p | tr -d ' ')\" = \"\$hub\" ] || { echo manual; exit 0; }; done; [ \"\$(systemctl --user is-active forklift-bench-console 2>/dev/null)\" = active ] && { echo bench; exit 0; }; systemctl --user is-active $UNIT" 2>/dev/null | tail -1 || true)"
-echo "console before: $state" | tee -a "$log"
-[[ "$state" != manual && "$state" != bench ]] \
-  || { echo "not run: a console started by hand or the bench console is running ($state)" | tee -a "$log"; exit 2; }
+state="$(hub_state || true)"
+echo "console before: ${state:-unreadable}" | tee -a "$log"
+case "$state" in
+  active|inactive|failed) ;;
+  manual|bench) echo "not run: a console started by hand or the bench console is running ($state)" | tee -a "$log"; exit 2 ;;
+  *) echo "not run: the console hub's state could not be read" | tee -a "$log"; exit 2 ;;
+esac
+mode_before=
+if [[ "$state" == active ]]; then
+  mode_before="$(hub_mode || true)"
+  read -r m d sw <<< "$mode_before"
+  [[ -n "${m:-}" && "$m" == "${d:-}" && "${sw:-}" == False ]] \
+    || { echo "not run: the hub is in mode '${m:-?}' (start mode '${d:-?}', switching ${sw:-?}); a restart would change it -- switch it back first" | tee -a "$log"; exit 2; }
+fi
+[[ "$(jssh "systemctl --user is-active $CCUNIT" 2>/dev/null | tail -1)" != active ]] \
+  || { echo "not run: $CCUNIT is already running on the Jetson" | tee -a "$log"; exit 2; }
 
 jsync 2>&1 | tee -a "$log"
 for f in "${SOURCES[@]}"; do
@@ -95,28 +150,42 @@ PYTHONPATH=src .venv/bin/python -c 'import numpy, forklift_core.localization.ins
 online="$(cat /sys/devices/system/cpu/online)"
 for c in ${CPUS//,/ }; do [ -e /sys/devices/system/cpu/cpu$c ] && [ "$(cat /sys/devices/system/cpu/cpu$c/online 2>/dev/null || echo 1)" = 1 ] \
   || { echo "PREFLIGHT cpu $c is not online ($online)"; fail=1; }; done
+# both CPUs in the affinity taskset gives (a repeated or offline one is dropped silently -- Codex impl review 1 P2)
+aff="$(taskset -c "$CPUS" sh -c 'grep Cpus_allowed_list /proc/self/status' 2>/dev/null | awk '{print $2}')"
+for c in ${CPUS//,/ }; do echo ",$aff," | grep -q ",$c," || { echo "PREFLIGHT cpu $c is not in the affinity '$aff'"; fail=1; }; done
 echo "PREFLIGHT_EXIT $fail"
 REMOTE
 [[ "$(sed -n 's/^PREFLIGHT_EXIT \([0-9]*\)$/\1/p' "$log" | tail -1)" == 0 ]] \
   || { echo "not run: the preflight failed (above); nothing was stopped" | tee -a "$log"; exit 2; }
 
-restore() {
-  if [[ "$state" == active ]]; then
-    echo "starting the console hub again (LEAD_STEPS=7)" | tee -a "$log"
-    HW_DAY="${HW_DAY:-2026-11-17}" LEAD_STEPS=7 bash "$hw/jetson_lead_morning.sh" 2>&1 | tail -4 | tee -a "$log"
-    echo "console after: $(jssh "systemctl --user is-active $UNIT" 2>/dev/null | tail -1)" | tee -a "$log"
-  fi
-}
-trap restore EXIT
-jssh "systemctl --user stop $UNIT" 2>&1 | tee -a "$log"
-now="$(jssh "systemctl --user is-active $UNIT" 2>/dev/null | tail -1 || true)"
-[[ "$now" == inactive || "$now" == failed ]] || { echo "not run: the console hub is $now" | tee -a "$log"; exit 2; }
-
-jssh "IMG='$IMG' CPUS='$CPUS' bash -s" <<'REMOTE' 2>&1 | tee -a "$log"
+# the job, run on the Jetson in its own unit: it stops the hub and starts it again on every exit
+jssh "mkdir -p ~/ccost/$STAMP && cat > ~/ccost/$STAMP/job.sh" <<'JOB' || { echo "not run: the job could not be written" | tee -a "$log"; exit 2; }
 set -u
 cd ~/forklift || exit 1
-O=~/ccost/$(date +%H%M%S); mkdir -p "$O"
-echo "OUT $O"
+O=~/ccost/$STAMP
+ST=$O/status
+RC=1
+restore() {
+  if [ "$HUB_WAS" = active ]; then
+    systemctl --user reset-failed forklift-console 2>/dev/null
+    systemctl --user start forklift-console
+    echo "hub_after $(systemctl --user is-active forklift-console)" >> "$ST"
+  fi
+  echo "JOB_EXIT $RC" >> "$ST"
+}
+trap restore EXIT
+trap 'exit 143' TERM INT HUP
+echo "started $(date -Is) hub $HUB_WAS" > "$ST"
+now="$(systemctl --user is-active forklift-console)"
+case "$HUB_WAS:$now" in
+  active:active|inactive:inactive|inactive:failed|failed:failed|failed:inactive) ;;
+  *) echo "hub changed since the check ($HUB_WAS -> $now)" >> "$ST"; HUB_WAS=none; exit 3 ;;
+esac
+if [ "$HUB_WAS" = active ]; then
+  systemctl --user stop forklift-console
+  now="$(systemctl --user is-active forklift-console)"
+  [ "$now" = inactive ] || [ "$now" = failed ] || { echo "hub still $now" >> "$ST"; exit 3; }
+fi
 rc=0
 envrec() {
   { echo "== $1 $(date -Is)"; nvpmodel -q 2>&1 | head -3
@@ -126,27 +195,55 @@ envrec() {
   } >> "$O/env.txt"
 }
 envrec bench_before
+echo "step bench" >> "$ST"
 PYTHONPATH=src .venv/bin/python tools/insert_depth_bench.py tests/fixtures/insert_depth/b2a_s3_s40.npz --draws 5 \
-  --json "$O/bench.json" || { echo "STEP_FAIL bench"; rc=1; }
+  --json "$O/bench.json" || { echo "STEP_FAIL bench" >> "$ST"; rc=1; }
 envrec bench_after
 k=0
 for w in 0.5 0.8 0.8 0.5; do
   k=$((k+1)); sets=; [ $w = 0.8 ] && sets=correlation_search_space_dimension=0.8
   envrec "r${k}_w${w}_before"
+  echo "step replay r${k}_w$w" >> "$ST"
   SPARSE_MIN_RETURNS=150 SLAM_IMAGE="$IMG" VENV_PY="$PWD/.venv/bin/python" taskset -c "$CPUS" \
     bash deploy/slurm/slam_cost_replay.sbatch "$O/r${k}_w$w" ~/ccost/in "$sets" --noise-seed 39 \
-    > "$O/r${k}_w$w.log" 2>&1 || { echo "STEP_FAIL replay r${k}_w$w"; rc=1; }
+    > "$O/r${k}_w$w.log" 2>&1 || { echo "STEP_FAIL replay r${k}_w$w" >> "$ST"; rc=1; }
   envrec "r${k}_w${w}_after"
 done
 PYTHONPATH=src .venv/bin/python tools/slam_cost_table.py "$O"/r1_w0.5 "$O"/r2_w0.8 "$O"/r3_w0.8 "$O"/r4_w0.5 \
-  --reference tools/hwday/compute_cost_ws1_reference.json --json "$O/table.json" || { echo "STEP_FAIL table"; rc=1; }
-echo "COST_EXIT $rc"
-REMOTE
-out="$(sed -n 's/^OUT \(\/[A-Za-z0-9_./-]*\)$/\1/p' "$log" | tail -1)"
-if [[ -n "$out" ]]; then jssh "tar -C $out -cf - ." | tar -xf - -C "$RUN" || echo "copy back of $out failed" | tee -a "$log"; fi
-rc="$(sed -n 's/^COST_EXIT \([0-9]*\)$/\1/p' "$log" | tail -1)"
-if [[ "$rc" == 0 && -s "$RUN/bench.json" && -s "$RUN/table.json" ]]; then
+  --inputs ~/ccost/in --reference tools/hwday/compute_cost_ws1_reference.json --json "$O/table.json" \
+  > "$O/table.txt" 2>&1 || { echo "STEP_FAIL table" >> "$ST"; rc=1; }
+RC=$rc
+JOB
+jssh "systemd-run --user --unit=$CCUNIT --collect --quiet --setenv=STAMP=$STAMP --setenv=HUB_WAS=$state --setenv=IMG=$IMG --setenv=CPUS=$CPUS bash -c 'bash ~/ccost/$STAMP/job.sh > ~/ccost/$STAMP/job.log 2>&1'" 2>&1 | tee -a "$log"
+echo "job $STAMP started on the Jetson as $CCUNIT; waiting up to $WAIT_MIN min (an ssh drop does not stop it)" | tee -a "$log"
+
+# after the wait: the hub back in its earlier mode, else LEAD_STEPS=7 -- never while the job still runs
+check_hub() {
+  local running
+  running="$(jssh "systemctl --user is-active $CCUNIT" 2>/dev/null | tail -1)"
+  if [[ "$running" == active ]]; then
+    echo "the job still runs on the Jetson; it starts the hub itself when it ends. Later: ... collect $STAMP" | tee -a "$log"
+    return
+  fi
+  [[ "$state" == active ]] || return 0
+  if [[ "$(hub_mode || true)" == "$mode_before" ]]; then
+    echo "console after: active, mode $mode_before" | tee -a "$log"; return 0
+  fi
+  echo "the hub is not back in '$mode_before': starting it (LEAD_STEPS=7)" | tee -a "$log"
+  HW_DAY="${HW_DAY:-2026-11-17}" LEAD_STEPS=7 bash "$hw/jetson_lead_morning.sh" 2>&1 | tail -4 | tee -a "$log"
+  echo "console after: $(hub_mode || echo unreadable)" | tee -a "$log"
+}
+trap check_hub EXIT
+seen=
+for ((i = 0; i < WAIT_MIN * 4; i++)); do
+  st="$(jssh "cat ~/ccost/$STAMP/status" 2>/dev/null)" || { sleep 15; continue; }
+  last="$(echo "$st" | tail -1)"; [[ "$last" != "$seen" ]] && { echo "  $last"; seen="$last"; }
+  echo "$st" | grep -q '^JOB_EXIT ' && break
+  sleep 15
+done
+echo "$st" | grep -q '^JOB_EXIT ' || { echo "WAIT ENDED before the job did; later: HW_DAY=$HW_DAY bash tools/hwday/jetson_compute_cost.sh collect $STAMP" | tee -a "$log"; exit 1; }
+if collect "$STAMP"; then
   echo "DONE tree $head_rev; results in $RUN (numbers to the lead)" | tee -a "$log"; exit 0
 fi
-echo "FAIL COST_EXIT ${rc:-none}; log $log" | tee -a "$log"
+echo "FAIL; log $log" | tee -a "$log"
 exit 1

@@ -1,6 +1,7 @@
 """tools/hwday/jetson_compute_cost.sh (docs/plans/2026-12-11-jetson-compute-cost.md): refusals before any Jetson
 contact, and the replay's 0.8 SETS line giving PR-2's mapping parameters."""
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -39,6 +40,57 @@ def test_cpus_must_be_two_numbers(tmp_path):
     assert p.returncode == 2 and "COST_CPUS" in p.stdout
 
 
+def test_cpus_must_differ(tmp_path):
+    # taskset folds 4,4 into one CPU: SLAM and the driver would share it (Codex impl review 1 P2)
+    p = tool(tmp_path, "run", env_extra={"COST_CPUS": "4,4"})
+    assert p.returncode == 2 and "different" in p.stdout
+
+
+def ready_tree(tmp_path, answers: str):
+    """A clean origin/main tree with prepared inputs and an ssh stub: ``answers`` is shell matched on the remote
+    command (``$cmd``) -- hostname answers forklift-jetson, the rest as the case says."""
+    import subprocess as sp
+
+    hw = tmp_path / "tools/hwday"
+    shutil.copytree(ROOT / "tools/hwday", hw)
+    shutil.copytree(ROOT / "deploy/ros2", tmp_path / "deploy/ros2")
+    g = {"cwd": tmp_path, "check": True, "capture_output": True}
+    sp.run(["git", "init", "-q"], **g)
+    sp.run(["git", "add", "-A"], **g)
+    sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "t"], **g)
+    sp.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], **g)
+    (tmp_path / ".gitignore").write_text("data/\nbin/\n")
+    sp.run(["git", "add", ".gitignore"], **g)
+    sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"], **g)
+    sp.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], **g)
+    inp = tmp_path / "data/jetson_check/2026-12-31/cost_inputs/clean_line2_s39"
+    inp.mkdir(parents=True)
+    for f in ("slam_records.json", "slam_log.npz"):
+        (inp / f).write_text(f)
+    sp.run("sha256sum slam_records.json slam_log.npz > SHA256SUMS", shell=True, **{**g, "cwd": inp})
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "sshpass").write_text("#!/bin/bash\nfor cmd; do :; done\ncase \"$cmd\" in\n  hostname) echo forklift-jetson ;;\n"
+                                  + answers + "\n  *) exit 255 ;;\nesac\n")
+    (stub / "sshpass").chmod(0o755)
+    env = {"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(tmp_path), "HW_DAY": "2026-12-31",
+           "JETSON_SSH_PASS": "unused-in-test"}
+    return subprocess.run(["bash", str(hw / "jetson_compute_cost.sh"), "run"], env=env, capture_output=True, text=True,
+                          timeout=60, stdin=subprocess.DEVNULL, cwd=tmp_path)
+
+
+def test_an_unreadable_hub_state_stops_the_run(tmp_path):
+    # Codex impl review 1 P1: an empty state let the stop go ahead and skipped the restore
+    p = ready_tree(tmp_path, "")
+    assert p.returncode == 2 and "could not be read" in p.stdout, p.stdout + p.stderr
+    assert "jsync" not in p.stdout and "started on the Jetson" not in p.stdout
+
+
+def test_a_hub_out_of_its_start_mode_stops_the_run(tmp_path):
+    p = ready_tree(tmp_path, '  *pgrep*) echo active ;;\n  *hub/status*) echo "bench teleop False" ;;')
+    assert p.returncode == 2 and "a restart would change it" in p.stdout, p.stdout + p.stderr
+
+
 def test_run_without_prep_stops_before_the_jetson(tmp_path):
     p = tool(tmp_path, "run")
     assert p.returncode == 2 and "run prep first" in p.stdout
@@ -59,3 +111,62 @@ def test_the_sources_it_hashes_exist():
     block = text[text.index("SOURCES=(") + len("SOURCES=("):text.index(")", text.index("SOURCES=("))]
     for f in block.split():
         assert (ROOT / f).is_file(), f
+
+
+def job_env(tmp_path, hub="active"):
+    text = SCRIPT.read_text()
+    start = text.index("<<'JOB'")
+    body = text[text.index("\n", start) + 1:text.index("\nJOB\n", start)]
+    (tmp_path / "forklift").mkdir()
+    (tmp_path / "ccost/S").mkdir(parents=True)
+    job = tmp_path / "job.sh"
+    job.write_text(body)
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    calls = tmp_path / "calls"
+    state = tmp_path / "hub"
+    state.write_text(hub)
+    (stub / "systemctl").write_text(
+        f"#!/bin/bash\necho \"$*\" >> {calls}\ncase \"$*\" in\n"
+        f"  *is-active*) cat {state} ;;\n  *stop*) echo inactive > {state} ;;\n  *start*) echo active > {state} ;;\n"
+        "esac\nexit 0\n")
+    (stub / "systemctl").chmod(0o755)
+    env = {"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(tmp_path), "STAMP": "S", "HUB_WAS": hub, "IMG": "x",
+           "CPUS": "0,1"}
+    return job, env, calls, state
+
+
+def test_the_job_starts_the_hub_again_when_its_steps_fail(tmp_path):
+    job, env, calls, state = job_env(tmp_path)
+    p = subprocess.run(["bash", str(job)], env=env, capture_output=True, text=True, timeout=120,
+                       stdin=subprocess.DEVNULL)
+    st = (tmp_path / "ccost/S/status").read_text()
+    assert "STEP_FAIL bench" in st and st.rstrip().endswith("JOB_EXIT 1"), st + p.stderr
+    assert state.read_text().strip() == "active" and "--user stop forklift-console" in calls.read_text()
+
+
+def test_the_job_starts_the_hub_again_when_killed(tmp_path):
+    import signal
+    import time
+
+    job, env, calls, state = job_env(tmp_path)
+    (tmp_path / "bin/nvpmodel").write_text("#!/bin/bash\nsleep 30\n")  # the first step blocks
+    (tmp_path / "bin/nvpmodel").chmod(0o755)
+    proc = subprocess.Popen(["bash", str(job)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(100):
+        if state.read_text().strip() == "inactive":
+            break
+        time.sleep(0.05)
+    os.killpg(proc.pid, signal.SIGTERM)  # systemd stops a unit's whole group
+    proc.wait(timeout=30)
+    st = (tmp_path / "ccost/S/status").read_text()
+    assert "JOB_EXIT" in st and state.read_text().strip() == "active", st
+
+
+def test_the_job_leaves_a_hub_it_did_not_stop(tmp_path):
+    job, env, calls, state = job_env(tmp_path, hub="active")
+    state.write_text("inactive")  # stopped by someone between the laptop's check and the job
+    subprocess.run(["bash", str(job)], env=env, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+    st = (tmp_path / "ccost/S/status").read_text()
+    assert "hub changed" in st and "start" not in calls.read_text().replace("started", "")

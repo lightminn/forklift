@@ -58,13 +58,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.block_scipy:
         sys.modules["scipy"] = None  # every scipy import raises ImportError
+    # cold, as the truck's first check in a process: nothing of scipy imported or built before the first timed check
+    # (Codex impl review 1 P2); the search path is read from what that check imported
     started = time.monotonic()
-    scipy_info = {"version": None, "error": None}
-    try:
-        import scipy  # noqa: PLC0415
-        scipy_info["version"] = scipy.__version__
-    except ImportError as e:
-        scipy_info["error"] = str(e)
     from forklift_core.localization import insert_depth as d  # noqa: PLC0415
 
     z = np.load(a.fixture)
@@ -75,8 +71,6 @@ def main(argv=None) -> int:
     rows, first = [], None
     for seed in range(a.draws):
         p0, end, odom = draw(z, seed)
-        if seed == 0:
-            search = "tree" if d._reference(p0)[2] is not None else "brute"
         w0, c0 = time.monotonic(), time.process_time()
         m = d.measure_insertion(p0, end, odom, time_limit_s=limit)
         wall, cpu = time.monotonic() - w0, time.process_time() - c0
@@ -94,6 +88,13 @@ def main(argv=None) -> int:
         rows.append(row)
         print(f"seed {seed}: {m.verdict} {m.reason} matched {m.matched_m} wall {wall:.3f} s cpu {cpu:.3f} s"
               + (" DIFFERS from the reference" if row["differs"] else ""))
+    search = "tree" if sys.modules.get("scipy.spatial") is not None else "brute"
+    scipy_info = {"version": None, "error": None}
+    try:
+        import scipy  # noqa: PLC0415 -- after the draws: recorded, not warmed
+        scipy_info["version"] = scipy.__version__
+    except ImportError as e:
+        scipy_info["error"] = str(e)
     out = {"fixture": str(a.fixture), "fixture_sha256": hashlib.sha256(a.fixture.read_bytes()).hexdigest(),
            "machine": platform.machine(), "python": platform.python_version(), "numpy": np.__version__,
            "scipy": scipy_info, "search": search, "time_limit_s": limit, "first_call_wall_s": first, "draws": rows}

@@ -115,3 +115,20 @@ check over the five draws, the first call 0.42 s with its imports, every draw `m
     Jetson part near half an hour (estimate until ws1's times are in).
   - P3: explicit CPUs, `VENV_PY` the interpreter, the preflight before the hub is stopped, a short socket path,
     hashed inputs, the bench console checked and the hub's restart checked. Taken.
+- Codex implementation review 1 (2026-12-11), one P1, five P2:
+  - P1: the hub was stopped from the laptop and restarted only by the laptop's exit trap over a new ssh; a dropped link
+    left it off, and an unreadable first state let the stop go ahead without a restore. Taken: the measurement runs on
+    the Jetson as its own transient user unit (`forklift-ccost`) that stops the hub and starts it again on every exit
+    (a failed step, TERM); the laptop waits on its status file and never restarts the hub while the job runs; the state
+    must read as one of active / inactive / failed (else not run). Tests run the job script with a stub `systemctl`.
+  - P2: a restart returns the hub to its start mode. Taken: the hub's mode (`GET /hub/status`) must equal its start mode
+    and not be switching, else not run; after the job the mode is compared and `LEAD_STEPS=7` runs only if it differs.
+  - P2: the table passed other inputs or settings with the same scan ids. Taken: the ws1 reference carries the two input
+    files' hashes (`--inputs`), each replay's `slam.yaml` must be the online YAML with only the window's line changed as
+    SETS asked, and every replay and the reference must run the same gate.
+  - P2: the bench warmed scipy and the first reference before its timer. Taken: nothing imported or built before the
+    first timed check; the search path is read from what it imported. The fixture is one synthetic scan pair: its
+    numbers are the match's cost on that pair; the truck's whole-check time on A2M12 scans comes from B3's own record.
+  - P2: `COST_CPUS=4,4` passed. Taken: two different CPUs, both in the affinity `taskset` gives.
+  - P2: a broken copy back could still print `DONE`. Taken: the copy's exit status and both JSON files parsing are
+    part of `DONE`; `collect <stamp>` copies a run whose wait ended first.

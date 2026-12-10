@@ -3,6 +3,8 @@
   {
    "dir": "r1_w0.5",
    "window": "0.5",
+   "yaml_window": "0.5",
+   "settings_ok": true,
    "sparse_min_returns": "150",
    "keyframes": 148,
    "mean_s": 0.034062403556261514,
@@ -13,6 +15,8 @@
   {
    "dir": "r2_w0.8",
    "window": "0.8",
+   "yaml_window": "0.8",
+   "settings_ok": true,
    "sparse_min_returns": "150",
    "keyframes": 148,
    "mean_s": 0.06648092845618422,
@@ -23,6 +27,8 @@
   {
    "dir": "r3_w0.8",
    "window": "0.8",
+   "yaml_window": "0.8",
+   "settings_ok": true,
    "sparse_min_returns": "150",
    "keyframes": 148,
    "mean_s": 0.06601287198970346,
@@ -33,6 +39,8 @@
   {
    "dir": "r4_w0.5",
    "window": "0.5",
+   "yaml_window": "0.5",
+   "settings_ok": true,
    "sparse_min_returns": "150",
    "keyframes": 148,
    "mean_s": 0.03480964154634323,
@@ -57,8 +65,15 @@
  },
  "same_scans": true,
  "processed_sha256": "a678f804b260b24dde82e537d10fe866be529de1cf0603e1f788637c90ec1558",
+ "settings_ok": true,
+ "sparse_min_returns": "150",
  "ratio_08_over_05": {
   "mean": 1.9237674770438427,
   "max": 1.6952839071521018
- }
+ },
+ "inputs_sha256": {
+  "slam_records.json": "efd841ea40bb3aef307428705cefa21c58bfcae644737a8a1e093d1328e84b1c",
+  "slam_log.npz": "883a5edf3aaaa5f470adfb1cb7584da2dbccda2a56a79a5ffb3ce3ea31ab96d6"
+ },
+ "machine": "ws1 AMD Ryzen 9 7900X"
 }
