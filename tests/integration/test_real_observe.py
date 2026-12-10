@@ -1270,3 +1270,43 @@ def test_a_failed_owner_close_leaves_the_record_incomplete(model, tmp_path, monk
     assert code == 1 and res["result"] == "imu_stop_failed" and not res["complete"]
     rows = [json.loads(x) for x in out.read_text().splitlines()]
     assert any(r["t"] == "imu_error" and r["stage"] == "stop" for r in rows)
+
+
+def test_an_out_of_range_clock_rate_is_recorded_and_warned_and_observation_goes_on(capsys):
+    """plan 2026-12-10-rate-guard-autonomy-observe D5: observe drives nothing -- a rate found out of range is a row
+    and one warning, never a refusal; the 4b approval reads the row (D5b)."""
+    from types import SimpleNamespace
+
+    from forklift_core.mcu_link.messages import FaultFlag, McuState, RejectReason, StateFlag
+
+    class _Link:
+        link = None
+        ever_connected = True
+
+    obs = ro.Observer(_Link(), ro.Record(io.StringIO()), lidar=lidar_cfg.load_lidar_config())
+    edges = iter([False, True, False])
+    verdicts = iter(["unverified", "out_of_range", "out_of_range"])
+    fake = SimpleNamespace(guard=SimpleNamespace(verdict="unverified"), reset=lambda: None)
+
+    def on_sample():
+        fake.guard.verdict = next(verdicts)
+        return next(edges)
+
+    fake.on_sample = on_sample
+    fake.view = lambda: {"verdict": fake.guard.verdict, "range": [1.01, None]}
+    obs.rate = fake
+
+    def st(t):
+        return McuState(mcu_time_us=t, boot_id=3, arm_gen=0, last_rx_seq=1, mode=Mode.DISARMED,
+                        reject_reason=RejectReason.NONE, fault_flags=FaultFlag(0), wheel_count_left=0,
+                        wheel_count_right=0, wheel_rate_left_rad_s=0.0, wheel_rate_right_rad_s=0.0, steering_rad=0.0,
+                        lift_m=0.0, current_ma=(0, 0, 0, 0), duty_e4=(0, 0, 0, 0), driver_status=(0, 0, 0, 0),
+                        rx_errors=0, cycle_overruns=0, flags=StateFlag(0))
+
+    for k in range(3):
+        obs._on_state(st(1000 * (k + 1)), 10**9 + k * 10**7)  # noqa: SLF001
+    rows = [json.loads(x) for x in obs.rec.f.getvalue().splitlines()]
+    rate = [r for r in rows if r["t"] == "rate"]
+    assert [r["verdict"] for r in rate] == ["out_of_range"] and rate[0]["boot_id"] == 3
+    assert sum(r["t"] == "state" for r in rows) == 3  # every STATE still recorded
+    assert capsys.readouterr().err.count("clock rate is out of range") == 1

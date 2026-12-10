@@ -139,6 +139,25 @@ export function relocalizeView(status) {
   };
 }
 
+// plan 2026-12-10-rate-guard-autonomy-observe D4 (lead 2026-12-10): the MCU clock-rate check at the top of the panel.
+// A submit taken before the verdict waits at its ARM and goes by itself; out of range is a stop with its reason.
+// Returns {text, warn} or null (verified, or a run without the check).
+export function clockRateNotice(status) {
+  const r = status && status.rate;
+  if (!r || !r.strict) return null;
+  if (r.verdict === "out_of_range") {
+    return { text: "보드 시계 속도가 범위를 벗어나 멈췄습니다 · 실행기를 다시 켜고, 또 나면 보드 클록(HSE)을 점검하세요", warn: true };
+  }
+  if (r.verdict === "verified") return null;
+  const p = Array.isArray(r.progress_s) ? r.progress_s : null;
+  const have = p && Number.isFinite(p[0]) ? Math.round(p[0]) : null;
+  if (Number.isFinite(r.holding_arm_s)) {
+    return { text: `보드 시계 확인 중 · ${Math.round(r.holding_arm_s)} s — 확인되면 작업이 자동으로 출발합니다`
+      + (Number.isFinite(r.hold_limit_s) ? ` (최대 ${Math.round(r.hold_limit_s)} s)` : ""), warn: false };
+  }
+  return { text: `보드 시계 확인 중${have === null ? "" : ` · ${have} s`} — 지금 작업을 지시해도 확인 뒤 출발합니다`, warn: false };
+}
+
 // PR 7 design 6.1, 2: the session's manual-only latch (a declaration ended on a failed match). Read from the latch and
 // the slam bypass, never from the SLAM state now: a later ready seed (after an MCU reboot) does not clear it.
 export function manualOnlyNotice(status) {

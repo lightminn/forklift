@@ -79,10 +79,20 @@ def main() -> int:
         claim = {"claim": run_id, "recovery_paths": rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME)}
 
     def factory(device):
-        return LoggedTransport.open(device, opener=opener, allow_pty=True, product_reader=lambda _fd: cfg["product"],
+        # the model's MCU clock follows this host's MONOTONIC (mcu_model.c): its "RAW" twin is MONOTONIC too, as the
+        # HIL run's (plan 2026-12-10-rate-guard-autonomy-observe; the board's own default is a real RAW PairClock)
+        from forklift_core.hostclock import PairClock, mono_ns
+
+        return LoggedTransport.open(device, opener=opener, allow_pty=True, clock=PairClock(raw=mono_ns),
+                                    product_reader=lambda _fd: cfg["product"],
                                     serial_reader=lambda _fd: cfg["serial"], **claim)
 
     args = tool.build_parser().parse_args(cfg["argv"])
+    # the rate guard's bound: the HIL tests' quick 0.05 (the operating 0.001 needs about 30 s of baseline on the pty);
+    # ``rate_rho`` in the config overrides it (the test that checks the operating bound verifies in time)
+    from forklift_core.live import real_run as _rrun
+
+    _rrun.RUN_RATE_RHO = float(cfg.get("rate_rho", 0.05))
     if cfg.get("record_close_fails"):  # PR-c2: the run record's end not written whole (exit 3 on both sides)
         from forklift_core.live import real_run as rrun
 
