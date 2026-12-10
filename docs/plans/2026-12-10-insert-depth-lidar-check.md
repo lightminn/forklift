@@ -98,6 +98,19 @@ Limits of this result: one scene (line_2, a hall), one insertion, simulated scan
 noise added as independent Gaussian). Still open: the real truck's recorded scans when a hardware day gives an insertion
 (real A2M12 noise, reflections, people), and the along-axis information measure for the conveyor case.
 
+Rerun under the bench-measured noise (lead 2026-12-10; `a2_bench`, sigma 3 mm + 0.5 % r cut at max(0.02, 3 sigma),
+drawn on both scans; ws1 job 27021, the same six insertions, insertion start -> end, the odometry guess and +0.085 m):
+
+| Scene | ICP − truth (σ 0.03 / bench) | along the insertion, max abs (bench) | forward-axis information (bench) | general check |
+|---|---|---|---|---|
+| S3 line_2 (spin, held − truth +0.047 m) | −0.0037 / −0.0041 m | 0.0093 m | 391 | accepted |
+| aisle rack ×3 | −0.0016 … −0.0033 / −0.0001 … −0.0026 m | ≤ 0.0033 m | 531-545 | accepted |
+| conveyor ×2 | −0.0003 / +0.0003 … −0.0024 m | -- | 416-425 | `degenerate` (36-39) |
+
+So the check holds under the bench noise: no shortfall over 0.005 m against the 0.03 m tolerance, the S3 over-count
+(0.047 m) seen within 0.005 m, the +0.085 m guess pulled back to the same answer; and the forward-axis information that
+stage B judges is 390-545 in every insertion, the conveyor ones included, where the general check still refuses.
+
 ### Stage B -- correct (rewritten after stage A and Codex plan review 2)
 
 - **Scans and their times (review 2 P2, review 3 P2).** `P0` is a scan whose whole beam-time window (first to last
