@@ -237,3 +237,42 @@ def test_a_fast_turn_inside_the_pair_holds_it():
     g.on_scan(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True)
     p = g.on_scan(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.06), 0.1, processed=True)  # 0.6 rad/s
     assert g.record()["events"][-1]["verdict"] == "held" and p == (0.46, 0.0, 0.06)
+
+
+def _noisy(points, seed, s0=0.003, k=0.005):
+    """The bench-measured A2 spread (a2_bench): sigma = 3 mm + 0.5 % of the range along each beam, cut at 3 sigma."""
+    rng = np.random.default_rng(seed)
+    r = np.hypot(points[:, 0], points[:, 1])
+    sg = s0 + k * r
+    r2 = r + np.clip(rng.normal(0.0, sg), -np.maximum(0.02, 3 * sg), np.maximum(0.02, 3 * sg))
+    return points * (r2 / r)[:, None]
+
+
+def test_a_noisy_wall_stays_one_surface():
+    """Plan 3b (2026-12-10): with the bench noise a 3 cm split broke walls into pieces too short to be lines; the
+    split reads a 5-beam range median and splits over 6 cm, the labels stay on the raw points."""
+    from forklift_core.localization.travel_check import surfaces
+
+    wall = [((2.0, -3.0), (2.0, 3.0))]
+    pts = _noisy(scan(wall, (0, 0, 0), beams=1440), seed=4)
+    labels = surfaces(pts)
+    assert len(labels) == len(pts)
+    assert np.mean(labels >= 0) > 0.9 and len(set(labels[labels >= 0])) == 1
+
+
+def test_most_start_spins_are_caught_under_the_bench_noise():
+    """Plan 3b time box (lead 2026-12-10): at least half the large spins caught under the bench noise. A miss is never
+    a wrong correction: the match is right, the leave-outs find no second structure to corroborate it (unmeasured)."""
+    verdicts = [check_travel(_noisy(scan(ROOM, (0, 0, 0), beams=1440), seed),
+                             _noisy(scan(ROOM, (0.03, 0, 0), beams=1440), seed + 10), (0.46, 0.0, 0.0), mount=MOUNT)
+                for seed in range(1, 11)]
+    caught = [v for v in verdicts if v.verdict == "over"]
+    assert len(caught) >= 5 and all(v.over_m == pytest.approx(0.43, abs=0.02) for v in caught)
+    assert all(v.verdict == "unmeasured" for v in verdicts if v.verdict != "over")
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_normal_drive_is_not_flagged_under_the_bench_noise(seed):
+    v = check_travel(_noisy(scan(ROOM, (0, 0, 0), beams=1440), seed),
+                     _noisy(scan(ROOM, (0.30, 0.02, 0.03), beams=1440), seed + 10), (0.30, 0.02, 0.03), mount=MOUNT)
+    assert v.verdict != "over"

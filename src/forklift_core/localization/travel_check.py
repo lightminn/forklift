@@ -52,8 +52,9 @@ class TravelVerdict:
     axis_information: float | None
 
 
-def surfaces(points: np.ndarray, *, gap_m: float = 0.2, split_m: float = 0.03, min_points: int = 6,
-             min_length_m: float = 0.15, merge_rad: float = 0.087, merge_m: float = 0.05) -> np.ndarray:
+def surfaces(points: np.ndarray, *, gap_m: float = 0.2, split_m: float = 0.06, min_points: int = 6,
+             min_length_m: float = 0.15, merge_rad: float = 0.087, merge_m: float = 0.05,
+             smooth_beams: int = 5) -> np.ndarray:
     """Surface label per laser-frame point in beam order (-1: on no line). Runs split at gaps over ``gap_m``, each
     split at its farthest point from the chord while that is over ``split_m``; pieces of ``min_points`` and
     ``min_length_m`` are lines, and lines on one infinite line (normals within ``merge_rad``, offsets within
@@ -63,6 +64,15 @@ def surfaces(points: np.ndarray, *, gap_m: float = 0.2, split_m: float = 0.03, m
     labels = np.full(n, -1, dtype=int)
     if n == 0:
         return labels
+    # Plan 3b (2026-12-10): under the bench-measured A2 noise (2-3 cm at 4-5 m) a 3 cm split broke walls into pieces too
+    # short to be lines and every leave-out ran out of surface points. The segmentation reads each beam's range as the
+    # median of ``smooth_beams`` neighbours (bearing kept) and splits over 6 cm; the labels index the raw points.
+    if smooth_beams > 1 and n >= smooth_beams:
+        r = np.hypot(points[:, 0], points[:, 1])
+        a = np.arctan2(points[:, 1], points[:, 0])
+        h = smooth_beams // 2
+        rs = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(r, h, mode="edge"), smooth_beams), axis=1)
+        points = np.column_stack((rs * np.cos(a), rs * np.sin(a)))
     jumps = np.flatnonzero(np.hypot(*np.diff(points, axis=0).T) > gap_m) + 1
     stack = [(a_, b_) for a_, b_ in zip(np.r_[0, jumps], np.r_[jumps, n])]
     lines = []
