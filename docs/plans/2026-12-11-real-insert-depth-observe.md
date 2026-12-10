@@ -90,8 +90,8 @@ pose and the transition's pose are passed apart (`end_odom`, `arrival_odom`).
 included entries within 1 mm and 1 mrad of the transition's pose with the generations unchanged (during the lift:
 neither `settled` nor the lift's tolerance applies, since the lift is moving), with its own deadline of 3 s.
 It is **never matched online** (review 3 P2: a stalled diagnostic match in the verdict's job would turn the verdict into
-`wall_time`): its raw scan, the STATE lift range and the IMU tilt change over it go into the insertion's npz, and
-`tools/insert_depth_rerun.py --during-lift` matches it offline. It never sets the verdict or a warning.
+`wall_time`): its raw scan, its pose, the STATE lift range, its tilt against `P0` and `P0` itself go into
+`<run>_<serial>_lift.npz`, which `tools/insert_depth_rerun.py` matches offline on its own. It never sets the verdict or a warning.
 
 **Tilt.** The mean accel over each scan's span (at least 10 samples, the IMU generation unchanged from `P0` to the end
 scan); the angle between the two directions goes to `observe_insertion` as `(0, angle)` against `(0, 0)`; over
@@ -129,6 +129,15 @@ mission generation and an insertion serial; a late result is written to that row
 arrives. A warning (`insert_depth_would_redrive`, `insert_depth_unmeasured`) is raised only if the same mission and
 generation are still current, else the row alone. Each insertion ends with exactly one final row (the verdict, or
 `busy`, `wall_time`, `worker`, `pending_at_close`, `cancelled`).
+
+**Files.** Save-only files (a pair while another match runs or across a generation change, the during-lift scan, a
+`P0` without an end scan) are written by a saver thread of their own, never by the match worker, so a file never holds
+or turns off a verdict (B3-1 impl review 1 P2-5); a failed write is an `npz_error` field, never the verdict. A change of
+the odometry generation or the scan boundary between `P0` and the end scan is `unmeasured` / `generation_change`; an
+IMU generation change only makes the tilt unknown (review 1 P2-2). Among qualifying scans the verdict's is the one with
+the latest `last_s` and the during-lift one the earliest `first_s`, never by arrival order (review 1 P2-4). The
+worker's readiness is fixed at each insertion's start (review 1 P2-6), the wall time judged on the job's completion
+time, and a result already back is taken before the close.
 
 **Record** (P3). The worker writes the raw data -- both scans unrounded with their angles, `valid`, `self_hit`,
 `limit_m`, `range_min`, times and generations, the odometry entries and IMU intervals used, the mount, goal and
@@ -181,6 +190,11 @@ Isaac). Raising the default to `observe` (C14 with the mode on).
 
 ## 6. Self-review
 
+- Codex B3-1 implementation review 1 (2026-12-11): no P1, six P2, one P3, all taken: the per-beam `limit_m` in the
+  filter and the npz; generations compared between `P0` and the end scan; IMU samples wholly inside the window and the
+  matcher's own reason kept under `tilt_unknown`; selection by acquisition time; save-only files on a saver thread and
+  the pair fixed at its deadline; readiness at the insertion's start, the wall time on completion, a result back taken
+  before the close; the during-lift npz self-contained (P3).
 - Codex plan review 3 (2026-12-11, the plan's last): no P1, one P2 still open and one new, both taken:
   - P2 (open from 2-1): the tolerances pass a 0.8 mm creep or the last 2 mm of a lift ramp. Taken: every STATE over
     the window must be `settled` (measured after every movable frame's MCU deadline, no movable command outstanding --

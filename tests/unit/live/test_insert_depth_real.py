@@ -182,12 +182,33 @@ class Sync:
         return running
 
 
-def observer(tmp_path, worker=None, **kw):
-    return idr.InsertDepthObserver(mount=MOUNT, run_id="R", out_dir=tmp_path, worker=worker or Sync(), **kw)
+class SyncSaver:
+    """The saver run at once (or held)."""
+
+    def __init__(self, hold=False):
+        self.hold, self.jobs, self.done = hold, [], []
+
+    def submit(self, tag, job):
+        self.jobs.append(job)
+        if not self.hold:
+            self.done.append((tag, idr.save_npz(job)))
+
+    def poll(self):
+        out, self.done = self.done, []
+        return out
+
+    def close(self, bound_s=2.0):
+        return self.poll()
+
+
+def observer(tmp_path, worker=None, saver=None, **kw):
+    return idr.InsertDepthObserver(mount=MOUNT, run_id="R", out_dir=tmp_path, worker=worker or Sync(),
+                                   saver=saver or SyncSaver(), **kw)
 
 
 def feed_insertion(ob, *, true_end=(0.40, 0.0, 0.0), odom_end=None, p0_still=True, end_scan=True, imu=True,
-                   lift_from=None, mission=("m1", 1)):
+                   lift_from=None, mission=("m1", 1), gens=lambda t: GENS, limit=8.0, before_end=None,
+                   on_tick=None):
     """C-like: standing 0-1 s at the origin (scans every 0.1 s), insert 1.0-3.0 s to ``odom_end`` in odometry
     (``true_end`` in the world), standing 3.0-4.0 s, the lift from 4.0 s (``lift_from``)."""
     odom_end = true_end if odom_end is None else odom_end
@@ -211,14 +232,21 @@ def feed_insertion(ob, *, true_end=(0.40, 0.0, 0.0), odom_end=None, p0_still=Tru
     t = 0.0
     k = 0
     while t < 7.0 - 1e-9:
-        ob.offer_state(entry(t, odom(t), lift=lift(t), settled=settled(t)))
+        g = gens(t)
+        ob.offer_state(entry(t, odom(t), lift=lift(t), settled=settled(t), gens=g))
         if imu:
-            ob.offer_imu(idr.ImuSample(gen=0, lo_s=t, hi_s=t + 0.005, accel=(0.0, 0.0, 9.81)))
+            for d in (0.001, 0.005):
+                ob.offer_imu(idr.ImuSample(gen=g[2], lo_s=t + d, hi_s=t + d + 0.003, accel=(0.0, 0.0, 9.81)))
         if abs(t / 0.1 - round(t / 0.1)) < 1e-6 and t >= 0.1:
             first = t - 0.1
             if end_scan or first < 2.5:
-                ob.offer_scan(layer(true(first + 0.05), first, t - 0.001, scan_id=k))
+                sc = layer(true(first + 0.05), first, t - 0.001, boundary=g[1], scan_id=k)
+                if limit != 8.0:
+                    sc = sc._replace(limit_m=np.full(len(sc.ranges), limit))
+                ob.offer_scan(sc)
             k += 1
+        if on_tick is not None:
+            on_tick(ob, t)
         if abs(t - 1.0) < 1e-6:
             ob.insert_started(t, odom=odom(t), rear=true(t), goal=GOAL, mission_id=mission[0], mission_gen=mission[1])
         if abs(t - 3.5) < 1e-6:
@@ -274,8 +302,8 @@ def test_the_during_lift_scan_is_kept_never_matched(tmp_path):
     ev = feed_insertion(ob, lift_from=3.5)  # the lift starts at the transition: its scans move with the forks
     (r,) = rows(ev)
     assert r["during_lift_kept"] is True
-    kept = [j for j in ob.worker.jobs if j.get("kind") == "during_lift"]
-    assert kept and all(j["match"] is False for j in kept)
+    kept = [j for j in ob.saver.jobs if j["meta"]["kind"] == "during_lift"]
+    assert kept and len(ob.worker.jobs) == 1  # the worker ran the verdict alone
     assert (tmp_path / "insert_depth" / "R_1_lift.npz").exists()
 
 
@@ -303,9 +331,8 @@ def test_a_wall_time_turns_observe_off_for_the_run(tmp_path):
     gate = threading.Event()
     w._fn = lambda job: (gate.wait(5), {})[1]  # noqa: SLF001 -- a job that does not come back
     w.start()
-    w.poll(0.0)
     ob = observer(tmp_path, worker=w)
-    w._await_warm(5.0)  # noqa: SLF001
+    w.await_warm(5.0)  # noqa: SLF001
     feed_insertion(ob)
     clock[0] = 100.0
     ev = ob.poll(8.0, mission_id="m1", mission_gen=1)
@@ -326,6 +353,130 @@ def test_a_worker_not_ready_turns_observe_off_once(tmp_path):
     ob = observer(tmp_path, worker=Sync(ready=False))
     ev = feed_insertion(ob)
     assert rows(ev)[0]["reason"] == "observe_off" and warnings(ev).count("insert_depth_worker_not_ready") == 1
+
+
+def test_readiness_is_fixed_at_the_insertions_start(tmp_path):
+    """Codex B3-1 impl review 1 P2-6: the warm-up ending during the first insertion does not switch it on."""
+    w = Sync(ready=False)
+    ob = observer(tmp_path, worker=w)
+
+    def ready_later(ob_, t):
+        if abs(t - 2.0) < 1e-6:
+            w.state = "ready"
+    ev = feed_insertion(ob, on_tick=ready_later)
+    (warn,) = [e for e in ev if e.get("key") == "insert_depth_worker_not_ready"]
+    assert warn["mission_id"] == "m1" and rows(ev)[0]["reason"] == "observe_off" and w.jobs == []
+
+
+def test_a_job_finished_past_the_wall_time_is_wall_time(tmp_path):
+    clock = [0.0]
+    w = idr.MatchWorker(executor_factory=lambda: ThreadPoolExecutor(1), clock=lambda: clock[0], wall_s=30.0)
+    gate = threading.Event()
+
+    def job(_j):
+        gate.wait(5)
+        return {"verdict": "ok"}
+    w._fn = job  # noqa: SLF001
+    w.start()
+    assert w.await_warm(30.0) == "ready"
+    assert w.submit({})
+    clock[0] = 31.0
+    gate.set()
+    for _ in range(100):
+        if w._job[0].done():  # noqa: SLF001
+            break
+        threading.Event().wait(0.01)
+    clock[0] = 40.0
+    assert w.poll() == ("wall_time",)
+    w.close()
+
+
+def test_close_takes_a_result_already_back(tmp_path):
+    w = Sync(hold=True)
+    ob = observer(tmp_path, worker=w)
+    feed_insertion(ob)
+    w.hold = False
+    (r,) = rows(ob.close(8.0))
+    assert r["verdict"] == "ok"
+
+
+def test_a_per_beam_limit_is_read(tmp_path):
+    """Codex B3-1 impl review 1 P2-1: the real converter gives one limit per beam."""
+    (r,) = rows(feed_insertion(observer(tmp_path), limit=7.5))
+    assert r["verdict"] == "ok"
+    again = idr.rerun(tmp_path / r["npz"])
+    assert again["remaining_m"] == r["remaining_m"]
+
+
+def test_an_odometry_restart_between_p0_and_the_end_refuses_the_pair(tmp_path):
+    (r,) = rows(feed_insertion(observer(tmp_path), gens=lambda t: (1, 0, 0) if t >= 2.0 else GENS))
+    assert r["reason"] == "generation_change"
+
+
+def test_a_scan_source_restart_between_p0_and_the_end_refuses_the_pair(tmp_path):
+    (r,) = rows(feed_insertion(observer(tmp_path), gens=lambda t: (0, 1, 0) if t >= 2.0 else GENS))
+    assert r["reason"] == "generation_change"
+
+
+def test_an_imu_restart_between_p0_and_the_end_makes_the_tilt_unknown(tmp_path):
+    (r,) = rows(feed_insertion(observer(tmp_path), gens=lambda t: (0, 0, 1) if t >= 2.0 else GENS))
+    assert r["reason"] == "tilt_unknown" and r["verdict_if_level"] == "ok"
+
+
+def test_the_newest_scan_by_acquisition_wins_over_arrival_order(tmp_path):
+    """Codex B3-1 impl review 1 P2-4: an older scan arriving later is not chosen."""
+    ob = observer(tmp_path)
+    late = []
+
+    def hold_one(ob_, t):
+        if abs(t - 3.3) < 1e-6:  # the scan [3.2, 3.299] held back and offered after the newer ones
+            late.append(ob_.scans.pop())
+        if abs(t - 3.6) < 1e-6:
+            ob_.offer_scan(late[0])
+    (r,) = rows(feed_insertion(ob, on_tick=hold_one))
+    assert r["end_last_s"] == pytest.approx(3.499, abs=1e-6)
+
+
+def test_a_held_save_does_not_hold_the_verdict(tmp_path):
+    """Codex B3-1 impl review 1 P2-5: files go to the saver, the worker runs only verdicts."""
+    sv = SyncSaver(hold=True)
+    ob = observer(tmp_path, saver=sv)
+    (r,) = rows(feed_insertion(ob))
+    assert r["verdict"] == "ok" and sv.jobs  # the during-lift file waits, the verdict did not
+
+
+def test_a_failed_file_is_a_field_not_the_verdict(tmp_path):
+    (tmp_path / "insert_depth").write_text("a file where the folder should be")
+    (r,) = rows(feed_insertion(observer(tmp_path)))
+    assert r["verdict"] == "ok" and "npz_error" in r
+
+
+def test_tilt_unknown_keeps_the_matchers_reason(tmp_path, monkeypatch):
+    import forklift_core.localization.insert_depth as core_check
+
+    monkeypatch.setattr(core_check, "observe_insertion", lambda *a, **k: {"verdict": "unmeasured", "reason": "one_face"})
+    (r,) = rows(feed_insertion(observer(tmp_path), imu=False))
+    assert r["reason"] == "tilt_unknown" and r["match_reason"] == "one_face"
+
+
+def test_imu_samples_reaching_past_the_window_are_left_out():
+    imu = [idr.ImuSample(gen=0, lo_s=0.5 + i * 0.01, hi_s=0.505 + i * 0.01, accel=(0.0, 0.0, 9.81)) for i in range(9)]
+    imu.append(idr.ImuSample(gen=0, lo_s=0.595, hi_s=0.62, accel=(0.0, 0.0, 9.81)))  # middle inside, end past it
+    assert idr.mean_accel(imu, 0.5, 0.6, 0) is None
+
+
+def test_no_end_scan_keeps_p0_for_the_during_lift_rerun(tmp_path):
+    """Codex B3-1 impl review 1 P3: the during-lift file carries P0 and reruns on its own."""
+    ob = observer(tmp_path)
+
+    def drop_pre_lift(ob_, t):
+        if 3.0 <= t < 3.6 and ob_.scans and ob_.scans[-1].first_s >= 2.9 and ob_.scans[-1].last_s <= 3.5:
+            ob_.scans.pop()
+    (r,) = rows(feed_insertion(ob, on_tick=drop_pre_lift))
+    assert r["reason"] == "no_end_scan_before_lift"
+    assert (tmp_path / "insert_depth" / "R_1.npz").exists()
+    out = idr.rerun(tmp_path / "insert_depth" / "R_1_lift.npz")
+    assert out["verdict"] == "ok" and out["remaining_m"] == pytest.approx(0.0, abs=0.006)
 
 
 def test_a_second_insertion_while_one_runs_is_busy(tmp_path):
@@ -384,7 +535,7 @@ def test_the_spawn_worker_warms_and_runs_a_job(tmp_path):
     w = idr.MatchWorker()
     w.start()
     try:
-        assert w._await_warm(120.0) == "ready", w.warm_info  # noqa: SLF001
+        assert w.await_warm(120.0) == "ready", w.warm_info  # noqa: SLF001
         assert "scipy" in w.warm_info
     finally:
         assert w.close(2.0) is None
@@ -407,5 +558,5 @@ def test_the_rerun_cli_compares_with_the_recorded_row(tmp_path, capsys):
 def test_the_during_lift_scan_reruns_offline(tmp_path):
     ob = observer(tmp_path)
     (r,) = rows(feed_insertion(ob))
-    out = idr.rerun(tmp_path / r["npz"], during_lift=tmp_path / "insert_depth" / "R_1_lift.npz")
+    out = idr.rerun(tmp_path / "insert_depth" / "R_1_lift.npz")
     assert out["verdict"] == "ok" and out["remaining_m"] == pytest.approx(0.0, abs=0.006)

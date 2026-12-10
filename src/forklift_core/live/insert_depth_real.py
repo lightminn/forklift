@@ -77,7 +77,8 @@ def scan_points(scan: RealScan) -> np.ndarray:
     r = np.asarray(scan.ranges, float)
     a = np.asarray(scan.angles, float)
     ok = np.asarray(scan.valid, bool) & ~np.asarray(scan.self_hit, bool) & np.isfinite(r)
-    ok &= (r >= float(scan.range_min)) & (r < float(scan.limit_m))
+    lim = np.broadcast_to(np.asarray(scan.limit_m, float), r.shape)  # per beam on the truck (review 1 P2-1)
+    ok &= (r >= float(scan.range_min)) & (r < lim)
     return np.stack([r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
 
 
@@ -129,8 +130,9 @@ def pose_at(entries, t):
 
 
 def mean_accel(imu, first_s, last_s, gen):
-    """The mean accel of the samples of generation ``gen`` whose interval middle is in the window; None below ten."""
-    vs = [s.accel for s in imu if s.gen == gen and first_s <= (s.lo_s + s.hi_s) / 2.0 <= last_s]
+    """The mean accel of the samples of generation ``gen`` acquired wholly inside the window (review 1 P2-3: a sample
+    whose interval reaches past the window may be from after the lift); None below ten."""
+    vs = [s.accel for s in imu if s.gen == gen and first_s <= s.lo_s and s.hi_s <= last_s]
     if len(vs) < IMU_MIN:
         return None
     v = np.mean(np.asarray(vs, float), axis=0)
@@ -156,10 +158,13 @@ def _inverse(a):
 # --- the worker side -------------------------------------------------------------------------------------------------
 
 def _scan_arrays(prefix: str, scan: RealScan) -> dict:
+    n = len(np.asarray(scan.ranges))
     return {f"{prefix}_angles": np.asarray(scan.angles, float), f"{prefix}_ranges": np.asarray(scan.ranges, float),
             f"{prefix}_valid": np.asarray(scan.valid, bool), f"{prefix}_self_hit": np.asarray(scan.self_hit, bool),
-            f"{prefix}_scalars": np.array([scan.first_s, scan.last_s, scan.limit_m, scan.range_min, scan.boundary,
-                                           scan.scan_id], float)}
+            # the real converter's limit is per beam (Codex B3-1 impl review 1 P2-1)
+            f"{prefix}_limit": np.broadcast_to(np.asarray(scan.limit_m, float), (n,)).copy(),
+            f"{prefix}_scalars": np.array([scan.first_s, scan.last_s, scan.range_min, scan.boundary, scan.scan_id],
+                                          float)}
 
 
 def scan_from_npz(d, prefix: str) -> RealScan:
@@ -167,36 +172,44 @@ def scan_from_npz(d, prefix: str) -> RealScan:
     s = d[f"{prefix}_scalars"]
     return RealScan(first_s=float(s[0]), last_s=float(s[1]), angles=np.array(d[f"{prefix}_angles"]),
                     ranges=np.array(d[f"{prefix}_ranges"]), valid=np.array(d[f"{prefix}_valid"]),
-                    self_hit=np.array(d[f"{prefix}_self_hit"]),
-                    limit_m=float(s[2]), range_min=float(s[3]), boundary=int(s[4]), scan_id=int(s[5]))
+                    self_hit=np.array(d[f"{prefix}_self_hit"]), limit_m=np.array(d[f"{prefix}_limit"]),
+                    range_min=float(s[2]), boundary=int(s[3]), scan_id=int(s[4]))
 
 
 def _match(p0: RealScan, end: RealScan, kw: dict, tilt_known: bool) -> dict:
     from forklift_core.localization.insert_depth import observe_insertion
 
     out = observe_insertion(scan_points(p0), scan_points(end), **kw)
-    if not tilt_known and out.get("verdict") != "unmeasured":
-        out = {**out, "verdict_if_level": out["verdict"], "verdict": "unmeasured", "reason": "tilt_unknown"}
+    if not tilt_known:  # the matcher's own verdict and reason kept apart (Codex B3-1 impl review 1 P2-3)
+        out = {**out, "verdict_if_level": out.get("verdict"), "match_reason": out.get("reason"),
+               "verdict": "unmeasured", "reason": "tilt_unknown"}
     return out
 
 
+def save_npz(job: dict) -> dict:
+    """The raw scans and inputs to ``job['npz']``: ``{"npz", "npz_sha256"}`` or ``{"npz_error"}``, never raising."""
+    try:
+        arrays = {"meta": np.array(json.dumps(job["meta"]))}
+        for name in ("p0", "end", "during_lift"):
+            if job.get(name) is not None:
+                arrays.update(_scan_arrays(name, job[name]))
+        for name in ("states", "imu"):
+            if job.get(name):
+                arrays[name] = np.asarray(job[name], float)
+        path = Path(job["npz"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(path, **arrays)
+        return {"npz": f"{path.parent.name}/{path.name}", "npz_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    except Exception as exc:  # noqa: BLE001 -- a failed file never changes a verdict (review 1 P2-5)
+        return {"npz_error": f"{type(exc).__name__}: {exc}"[:200]}
+
+
 def run_job(job: dict) -> dict:
-    """In the worker: the raw data to ``job['npz']`` first (any size, off the tick), then the match if asked; the
-    summary back with the file's hash."""
+    """In the worker: the raw data first (so a timeout or a dead worker still leaves them; a failed write is a field,
+    not the verdict), then the match; the summary back."""
     started = time.monotonic()
-    arrays = {"meta": np.array(json.dumps(job["meta"]))}
-    for name in ("p0", "end", "during_lift"):
-        if job.get(name) is not None:
-            arrays.update(_scan_arrays(name, job[name]))
-    for name in ("states", "imu"):
-        if job.get(name) is not None:
-            arrays[name] = np.asarray(job[name], float)
-    path = Path(job["npz"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(path, **arrays)
-    out = {"npz": f"{path.parent.name}/{path.name}", "npz_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-    if job.get("match"):
-        out.update(_match(job["p0"], job["end"], _kw(job["meta"]["kw"]), bool(job["meta"]["tilt_known"])))
+    out = save_npz(job)
+    out.update(_match(job["p0"], job["end"], _kw(job["meta"]["kw"]), bool(job["meta"]["tilt_known"])))
     out["wall_s"] = time.monotonic() - started
     return out
 
@@ -205,24 +218,20 @@ def _kw(kw: dict) -> dict:
     return {k: (tuple(v) if isinstance(v, list) else v) for k, v in kw.items()}
 
 
-def rerun(npz, *, during_lift=None) -> dict:
-    """``observe_insertion`` again from an insertion's npz; ``during_lift``: a during-lift npz whose scan stands in for
-    the end scan (its pose as end and arrival)."""
+def rerun(npz) -> dict:
+    """``observe_insertion`` again from one npz: an insertion's (``P0`` and the end scan) or a during-lift one
+    (``P0`` and the scan taken during the lift, with its own pose and tilt)."""
     with np.load(npz, allow_pickle=False) as d:
         meta = json.loads(str(d["meta"]))
-        kw = _kw(meta["kw"])
         p0 = scan_from_npz(d, "p0")
-        end = scan_from_npz(d, "end") if "end_scalars" in d.files else None
-    if during_lift is not None:
-        with np.load(during_lift, allow_pickle=False) as dl:
-            dmeta = json.loads(str(dl["meta"]))
-            end = scan_from_npz(dl, "during_lift")
-        kw.update(end_odom=tuple(dmeta["pose"]), arrival_odom=tuple(dmeta["pose"]))
-    return _match(p0, end, kw, bool(meta["tilt_known"]))
+        end = scan_from_npz(d, "during_lift" if meta.get("kind") == "during_lift" else "end")
+    return _match(p0, end, _kw(meta["kw"]), bool(meta["tilt_known"]))
 
 
 def warm() -> dict:
     """The worker's warm-up: the check's and scipy's imports and one small match."""
+    import sys
+
     started = time.monotonic()
     import scipy.spatial  # noqa: F401 -- the k-d tree the matcher uses
 
@@ -232,10 +241,7 @@ def warm() -> dict:
                            np.stack([np.linspace(-1, 3, 80), np.full(80, 1.5)], 1),
                            np.stack([np.linspace(-1, 3, 80), np.full(80, -1.5)], 1),
                            np.stack([np.full(20, 1.0), np.linspace(-1.5, -0.9, 20)], 1)])
-    moved = room - np.array([0.1, 0.0])
-    measure_insertion(room, moved, 0.1)
-    import sys
-
+    measure_insertion(room, room - np.array([0.1, 0.0]), 0.1)
     return {"scipy": str(Path(sys.modules["scipy.spatial"].__file__).parent), "s": time.monotonic() - started}
 
 
@@ -247,8 +253,9 @@ def _spawn_executor():
 
 
 class MatchWorker:
-    """One worker, warmed at start; ``state``: starting / ready / failed. ``submit`` one job at a time; ``poll(now)``:
-    None, ``("done", summary)``, ``("error", reason)``, ``("wall_time",)`` or ``("worker",)``."""
+    """One worker, warmed at start; ``state``: starting / ready / failed / off. ``submit`` one job at a time;
+    ``poll(now)``: None, ``("done", summary)``, ``("error", reason)``, ``("wall_time",)`` or ``("worker",)``. The
+    wall time is judged on the job's completion time (review 1 P2-6), not on when it is first looked at."""
 
     def __init__(self, *, executor_factory=None, clock=time.monotonic, wall_s: float = WALL_S):
         self._factory = executor_factory or _spawn_executor
@@ -268,21 +275,21 @@ class MatchWorker:
         except Exception as exc:  # noqa: BLE001 -- the check's failure, never the run's
             self.state, self.warm_info = "failed", {"error": type(exc).__name__}
 
-    def _note_warm(self) -> None:
+    def note_warm(self) -> None:
         if self.state == "starting" and self._warm is not None and self._warm.done():
             try:
                 self.warm_info, self.state = self._warm.result(), "ready"
             except Exception as exc:  # noqa: BLE001
                 self.state, self.warm_info = "failed", {"error": type(exc).__name__}
 
-    def _await_warm(self, timeout_s: float) -> str:
-        """Tests and the run's start (before any ARM) only: wait for the warm-up."""
+    def await_warm(self, timeout_s: float) -> str:
+        """The run's start (before any ARM) and tests only: wait for the warm-up."""
         if self._warm is not None:
             try:
                 self._warm.result(timeout=timeout_s)
             except Exception:  # noqa: BLE001 -- noted below
                 pass
-        self._note_warm()
+        self.note_warm()
         return self.state
 
     @property
@@ -290,27 +297,34 @@ class MatchWorker:
         return self._job is not None
 
     def submit(self, job: dict) -> bool:
-        self._note_warm()
+        self.note_warm()
         if self.state != "ready" or self._job is not None:
             return False
         try:
-            self._job = (self._ex.submit(self._fn, job), self._clock())
+            fut = self._ex.submit(self._fn, job)
         except Exception:  # noqa: BLE001 -- a broken pool
             self.state = "failed"
             return False
+        box = {"since": self._clock(), "done_at": None}
+        fut.add_done_callback(lambda _f, b=box: b.__setitem__("done_at", self._clock()))
+        self._job = (fut, box)
         return True
 
     def poll(self, now=None):
-        self._note_warm()
+        self.note_warm()
         if self._job is None:
             return None
-        fut, since = self._job
+        fut, box = self._job
         if not fut.done():
-            if self._clock() - since > self.wall_s:
+            if self._clock() - box["since"] > self.wall_s:
                 self._job, self.state = None, "failed"
                 return ("wall_time",)
             return None
         self._job = None
+        done_at = box["done_at"] if box["done_at"] is not None else self._clock()
+        if done_at - box["since"] > self.wall_s:
+            self.state = "failed"
+            return ("wall_time",)
         try:
             return ("done", fut.result())
         except Exception as exc:  # noqa: BLE001
@@ -329,7 +343,7 @@ class MatchWorker:
         self.state = "off"
         if ex is None:
             return running
-        procs = list(getattr(ex, "_processes", {}).values()) if hasattr(ex, "_processes") else []
+        procs = list((getattr(ex, "_processes", None) or {}).values())
         try:
             ex.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001
@@ -346,6 +360,39 @@ class MatchWorker:
         return running
 
 
+class Saver:
+    """The save-only files (a pair while another match runs, the during-lift scan, a P0 without an end scan) on a
+    thread of their own (review 1 P2-5: never the match worker, so a file never blocks or turns off a verdict).
+    ``poll()``: the finished ``(tag, result)`` pairs."""
+
+    def __init__(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self._ex = ThreadPoolExecutor(max_workers=1, thread_name_prefix="insert-depth-save")
+        self._futs: list = []
+
+    def submit(self, tag, job: dict) -> None:
+        self._futs.append((tag, self._ex.submit(save_npz, job)))
+
+    def poll(self) -> list:
+        done = [(tag, f.result()) for tag, f in self._futs if f.done()]
+        self._futs = [(tag, f) for tag, f in self._futs if not f.done()]
+        return done
+
+    def close(self, bound_s: float = 2.0) -> list:
+        deadline = time.monotonic() + bound_s
+        for _tag, f in self._futs:
+            try:
+                f.result(timeout=max(0.0, deadline - time.monotonic()))
+            except Exception:  # noqa: BLE001 -- recorded as not finished below
+                pass
+        out = self.poll()
+        out += [(tag, {"npz_error": "not finished at close"}) for tag, _f in self._futs]
+        self._futs = []
+        self._ex.shutdown(wait=False, cancel_futures=True)
+        return out
+
+
 # --- the observer ----------------------------------------------------------------------------------------------------
 
 @dataclass
@@ -357,7 +404,8 @@ class _Insertion:
     odom_start: tuple
     rear_start: tuple
     goal: tuple
-    p0: object = None  # (scan, pose, accel) once decided, False when decided absent
+    off: str | None = None  # observe off from its start (the worker not ready then, or off for the run)
+    p0: object = None  # (scan, pose, accel, gens) once decided, False when decided absent
     t_end: float | None = None
     lifted: bool | None = None
     arrival_odom: tuple | None = None
@@ -369,11 +417,13 @@ class _Insertion:
 
 
 class InsertDepthObserver:
-    def __init__(self, *, mount, run_id: str, out_dir, worker, clock=time.monotonic, collect_s: float = COLLECT_S,
-                 diag_s: float = DIAG_S, settings: dict | None = None, revision: str | None = None):
+    def __init__(self, *, mount, run_id: str, out_dir, worker, saver=None, clock=time.monotonic,
+                 collect_s: float = COLLECT_S, diag_s: float = DIAG_S, settings: dict | None = None,
+                 revision: str | None = None):
         self.mount = tuple(float(v) for v in mount)
         self.run_id, self.out_dir = str(run_id), Path(out_dir)
         self.worker = worker
+        self.saver = saver if saver is not None else Saver()
         self.collect_s, self.diag_s = float(collect_s), float(diag_s)
         self.settings, self.revision = dict(settings or {}), revision
         self.scans: deque = deque(maxlen=SCAN_KEEP)
@@ -383,7 +433,6 @@ class InsertDepthObserver:
         self.serial = 0
         self.off: str | None = None
         self._running: _Insertion | None = None
-        self._queue: list = []  # save-only jobs waiting for the worker
         self._out: list = []
 
     # inputs
@@ -398,8 +447,16 @@ class InsertDepthObserver:
 
     def insert_started(self, t, *, odom, rear, goal, mission_id, mission_gen) -> None:
         self.serial += 1
-        self.open.append(_Insertion(self.serial, mission_id, mission_gen, float(t), tuple(odom), tuple(rear),
-                                    tuple(float(v) for v in goal)))
+        ins = _Insertion(self.serial, mission_id, mission_gen, float(t), tuple(odom), tuple(rear),
+                         tuple(float(v) for v in goal))
+        # the worker's readiness fixed at the insertion's start, warned for the mission it belongs to (review 1 P2-6)
+        getattr(self.worker, "note_warm", lambda: None)()
+        if self.off is None and self.worker.state != "ready":
+            self.off = "worker_not_ready"
+            self._out.append({"kind": "warning", "key": "insert_depth_worker_not_ready", "serial": ins.serial,
+                              "mission_id": mission_id, "mission_gen": mission_gen})
+        ins.off = self.off
+        self.open.append(ins)
 
     def insert_ended(self, t, *, lifted: bool, odom, reason: str, candidate: bool) -> None:
         for ins in self.open:
@@ -418,7 +475,12 @@ class InsertDepthObserver:
         if ins.done:
             return
         ins.done = True
-        row = self._row(ins, final=True, during_lift_kept=bool(ins.diag), **fields)
+        scans = {}
+        for name, sel in (("p0", ins.p0), ("end", ins.end)):
+            if sel:
+                scans.update({f"{name}_scan_id": sel[0].scan_id, f"{name}_first_s": sel[0].first_s,
+                              f"{name}_last_s": sel[0].last_s})
+        row = self._row(ins, final=True, during_lift_kept=bool(ins.diag), **scans, **fields)
         self._out.append(row)
         if current == (ins.mission_id, ins.mission_gen):
             v = row.get("verdict")
@@ -427,28 +489,33 @@ class InsertDepthObserver:
             elif v == "unmeasured" and row.get("reason") != "observe_off":
                 self._out.append({"kind": "warning", "key": "insert_depth_unmeasured", "serial": ins.serial})
 
-    def _warn(self, key: str) -> None:
-        self._out.append({"kind": "warning", "key": key})
-
     # selection
     def _newest_standing(self, until_s, *, after_s=None):
-        for s in reversed(self.scans):
+        """The qualifying scan with the latest ``last_s`` (acquisition time, never the arrival order: review 1 P2-4)."""
+        best = None
+        for s in self.scans:
             if s.last_s > until_s or (after_s is not None and s.first_s < after_s):
+                continue
+            if best is not None and s.last_s <= best[0].last_s:
                 continue
             gens = stand_through(self.states, s.first_s, s.last_s, until_s, boundary=s.boundary)
             if gens is not None:
-                mid = (s.first_s + s.last_s) / 2.0
-                return s, pose_at(self.states, mid), mean_accel(self.imu, s.first_s, s.last_s, gens[2]), gens
-        return None
+                best = (s, pose_at(self.states, (s.first_s + s.last_s) / 2.0),
+                        mean_accel(self.imu, s.first_s, s.last_s, gens[2]), gens)
+        return best
 
     def _diag(self, ins: _Insertion):
+        """The qualifying during-lift scan with the earliest ``first_s``."""
+        best = None
         for s in self.scans:
-            if s.first_s < ins.t_end:
+            if s.first_s < ins.t_end or (best is not None and s.first_s >= best[0].first_s):
                 continue
-            if stand_through(self.states, s.first_s, s.last_s, s.last_s, settled=False, lift_tol=None,
-                             ref_pose=ins.arrival_odom, boundary=s.boundary) is not None:
-                return s
-        return None
+            gens = stand_through(self.states, s.first_s, s.last_s, s.last_s, settled=False, lift_tol=None,
+                                 ref_pose=ins.arrival_odom, boundary=s.boundary)
+            if gens is not None:
+                best = (s, pose_at(self.states, (s.first_s + s.last_s) / 2.0),
+                        mean_accel(self.imu, s.first_s, s.last_s, gens[2]), gens)
+        return best
 
     def _path(self, ins: _Insertion, suffix: str = "") -> Path:
         return self.out_dir / "insert_depth" / f"{self.run_id}_{ins.serial}{suffix}.npz"
@@ -457,31 +524,54 @@ class InsertDepthObserver:
         return [(e.lo, e.hi, *e.pose, e.lift_m, e.settled, *e.gens) for e in self.states
                 if e.hi >= first_s - 0.1 and e.lo <= last_s + 0.1 and all(isinstance(g, (int, float)) for g in e.gens)]
 
-    def _job(self, ins: _Insertion, *, match: bool) -> dict:
-        p0s, p0pose, p0acc, _ = ins.p0
-        ends, endpose, endacc, _ = ins.end
-        tilt_known = p0acc is not None and endacc is not None
+    def _imu_used(self, first_s, last_s):
+        return [(s.lo_s, s.hi_s, *s.accel) for s in self.imu if first_s - 0.1 <= s.lo_s <= last_s + 0.1]
+
+    def _kw(self, ins: _Insertion, end) -> tuple[dict, bool, float]:
+        """``observe_insertion``'s arguments for ``P0`` against ``end`` ((scan, pose, accel, gens)); an IMU generation
+        change between the two makes the tilt unknown (review 1 P2-2)."""
+        p0s, p0pose, p0acc, p0gens = ins.p0
+        _s, endpose, endacc, endgens = end
+        tilt_known = p0acc is not None and endacc is not None and p0gens[2] == endgens[2]
         angle = tilt_between(p0acc, endacc) if tilt_known else 0.0
         back = _compose(_inverse(ins.odom_start), p0pose)
-        kw = {"p0_odom": list(p0pose), "end_odom": list(endpose), "arrival_odom": list(ins.arrival_odom),
+        arrival = ins.arrival_odom if end is ins.end else endpose
+        kw = {"p0_odom": list(p0pose), "end_odom": list(endpose), "arrival_odom": list(arrival),
               "p0_map_rear": list(_compose(ins.rear_start, back)), "goal": list(ins.goal), "mount": list(self.mount),
               "p0_tilt": [0.0, 0.0], "end_tilt": [0.0, float(angle)], "candidate": bool(ins.candidate)}
-        meta = {"run": self.run_id, "serial": ins.serial, "mission_id": str(ins.mission_id),
+        return kw, tilt_known, angle
+
+    def _meta(self, ins: _Insertion, kind: str, **extra) -> dict:
+        return {"kind": kind, "run": self.run_id, "serial": ins.serial, "mission_id": str(ins.mission_id),
                 "mission_gen": str(ins.mission_gen), "t_start": ins.t_start, "t_end": ins.t_end,
-                "end_reason": ins.end_reason, "kw": kw, "tilt_known": tilt_known, "tilt_rad": angle,
-                "settings": self.settings, "revision": self.revision}
-        return {"kind": "verdict", "match": match, "npz": str(self._path(ins)), "p0": p0s, "end": ends,
-                "states": self._states_used(p0s.first_s, ends.last_s) or None, "meta": meta,
-                "imu": [(s.lo_s, s.hi_s, *s.accel) for s in self.imu
-                        if p0s.first_s - 0.1 <= s.lo_s <= ends.last_s + 0.1] or None}
+                "end_reason": ins.end_reason, "settings": self.settings, "revision": self.revision, **extra}
+
+    def _job(self, ins: _Insertion) -> dict:
+        p0s, ends = ins.p0[0], ins.end[0]
+        kw, tilt_known, angle = self._kw(ins, ins.end)
+        return {"npz": str(self._path(ins)), "p0": p0s, "end": ends,
+                "states": self._states_used(p0s.first_s, ends.last_s), "imu": self._imu_used(p0s.first_s, ends.last_s),
+                "meta": self._meta(ins, "verdict", kw=kw, tilt_known=tilt_known, tilt_rad=angle)}
+
+    def _save_p0_only(self, ins: _Insertion) -> None:
+        p0s = ins.p0[0]
+        self.saver.submit(ins.serial, {"npz": str(self._path(ins)), "p0": p0s,
+                                       "states": self._states_used(p0s.first_s, p0s.last_s),
+                                       "meta": self._meta(ins, "p0_only", p0_pose=list(ins.p0[1]))})
 
     def _save_diag(self, ins: _Insertion) -> None:
-        s = ins.diag
+        """The during-lift file on its own: ``P0`` (if any), the scan, its pose, lift range and tilt (review 1 P3)."""
+        s, pose = ins.diag[0], ins.diag[1]
         lifts = [e.lift_m for e in self.states if e.hi >= s.first_s and e.lo <= s.last_s]
-        meta = {"run": self.run_id, "serial": ins.serial, "pose": list(pose_at(self.states, (s.first_s + s.last_s) / 2)),
-                "lift_range": [min(lifts), max(lifts)] if lifts else None}
-        self._queue.append({"kind": "during_lift", "match": False, "npz": str(self._path(ins, "_lift")),
-                            "during_lift": s, "meta": meta})
+        extra = {"pose": list(pose), "lift_range": [min(lifts), max(lifts)] if lifts else None}
+        job = {"npz": str(self._path(ins, "_lift")), "during_lift": s,
+               "states": self._states_used(s.first_s, s.last_s), "imu": self._imu_used(s.first_s, s.last_s)}
+        if ins.p0:
+            kw, tilt_known, angle = self._kw(ins, ins.diag)
+            extra.update(kw=kw, tilt_known=tilt_known, tilt_rad=angle)
+            job["p0"] = ins.p0[0]
+        job["meta"] = self._meta(ins, "during_lift", **extra)
+        self.saver.submit(ins.serial, job)
 
     def _step(self, ins: _Insertion, t, current) -> None:
         if ins.done:
@@ -493,37 +583,37 @@ class InsertDepthObserver:
         if not ins.lifted:
             self._final(ins, current, verdict="unmeasured", reason=ins.end_reason)
             return
-        if ins.diag is None and t >= ins.t_end:
+        if ins.diag is None and ins.p0 is not None and t >= ins.t_end:
             d = self._diag(ins)
-            if d is not None:
+            if d is not None and t >= d[0].last_s + self.collect_s / 2:  # an earlier scan may still arrive
                 ins.diag = d
                 self._save_diag(ins)
             elif t >= ins.t_end + self.diag_s:
                 ins.diag = False
         if ins.p0 is None or ins.end is not None or t < ins.t_end + self.collect_s:
             return
-        ins.end = self._newest_standing(ins.t_end, after_s=ins.t_start) or False
-        if self.off is not None:
-            self._final(ins, current, verdict="unmeasured", reason="observe_off")
-            return
-        getattr(self.worker, "_note_warm", lambda: None)()  # the warm-up's end, never a running job's result
-        if self.worker.state != "ready":
-            self.off = "worker_not_ready"
-            self._warn("insert_depth_worker_not_ready")
+        ins.end = self._newest_standing(ins.t_end, after_s=ins.t_start) or False  # fixed at the deadline
+        if ins.off is not None:
             self._final(ins, current, verdict="unmeasured", reason="observe_off")
             return
         if ins.p0 is False or ins.end is False:
+            if ins.p0:
+                self._save_p0_only(ins)
             self._final(ins, current, verdict="unmeasured",
                         reason="no_p0" if ins.p0 is False else "no_end_scan_before_lift")
             return
-        if self.worker.busy and self._running is None:
-            ins.end = None  # a save-only job (milliseconds) runs: decided again on the next tick
+        if ins.p0[3][:2] != ins.end[3][:2]:  # odometry or scan source restarted between the two (review 1 P2-2)
+            self.saver.submit(ins.serial, self._job(ins))
+            self._final(ins, current, verdict="unmeasured", reason="generation_change")
+            return
+        if self.off is not None:
+            self._final(ins, current, verdict="unmeasured", reason="observe_off")
             return
         if self.worker.busy:  # another insertion's match
-            self._queue.append(self._job(ins, match=False))
+            self.saver.submit(ins.serial, self._job(ins))
             self._final(ins, current, verdict="unmeasured", reason="busy")
             return
-        if self.worker.submit(self._job(ins, match=True)):
+        if self.worker.submit(self._job(ins)):
             self._running = ins
         else:
             self._final(ins, current, verdict="unmeasured", reason="worker")
@@ -540,6 +630,11 @@ class InsertDepthObserver:
         if ins is not None:
             self._final(ins, current, verdict="unmeasured", reason=reason)
 
+    def _files(self, done) -> None:
+        for serial, res in done:
+            self._out.append({"kind": "file", "t": "insert_depth_real_file", "run": self.run_id, "serial": serial,
+                              **res})
+
     def poll(self, t, *, mission_id, mission_gen) -> list:
         current = (mission_id, mission_gen)
         if self.worker.busy:
@@ -548,26 +643,28 @@ class InsertDepthObserver:
                 self._take_result(res, current)
         for ins in list(self.open):
             self._step(ins, float(t), current)
-        waiting = any(not i.done and i is not self._running for i in self.open)  # a verdict first, saves after
-        if not self.worker.busy and self._queue and not waiting and self.off is None and self.worker.state == "ready":
-            self.worker.submit(self._queue.pop(0))
+        self._files(self.saver.poll())
         self.open = [i for i in self.open if not i.done or i is self._running]
         out, self._out = self._out, []
         return out
 
     def close(self, t) -> list:
-        running = self.worker.close(2.0)
+        if self.worker.busy:  # a result already back is taken, not overwritten (review 1 P2-6)
+            res = self.worker.poll(t)
+            if res is not None:
+                self._take_result(res, None)
+        self.worker.close(2.0)
         if self._running is not None:
             self._final(self._running, None, verdict="unmeasured", reason="pending_at_close")
             self._running = None
-        del running
         for ins in self.open:
             self._final(ins, None, verdict="unmeasured", reason="run_end")
         self.open = []
+        self._files(self.saver.close(2.0))
         out, self._out = self._out, []
         return out
 
 
 __all__ = ["COLLECT_S", "DIAG_S", "ImuSample", "InsertDepthObserver", "LIFT_STILL_M", "MatchWorker", "RealScan",
-           "StateEntry", "WALL_S", "mean_accel", "pose_at", "rerun", "run_job", "scan_from_npz", "scan_points",
-           "stand_through", "tilt_between", "warm"]
+           "Saver", "StateEntry", "WALL_S", "mean_accel", "pose_at", "rerun", "run_job", "save_npz", "scan_from_npz",
+           "scan_points", "stand_through", "tilt_between", "warm"]

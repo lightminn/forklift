@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """B3 (docs/plans/2026-12-11-real-insert-depth-observe.md): run the insert-depth check again from one real insertion's
-npz (``<run folder>/insert_depth/<run>_<serial>.npz``), or match its during-lift scan against ``P0`` offline
-(``--during-lift <run>_<serial>_lift.npz``: that scan as the end scan, its pose as the end and the arrival). Prints the
+npz (``<run folder>/insert_depth/<run>_<serial>.npz``), or match its during-lift scan against ``P0`` offline from
+``<run>_<serial>_lift.npz`` (which carries ``P0``, that scan, its pose and tilt). Prints the
 verdict and numbers as JSON; ``--compare ROW.json`` exits 1 when a number differs from the recorded row (time fields
 aside)."""
 
@@ -20,10 +20,9 @@ TIME_FIELDS = {"cpu_s", "wall_s"}
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("npz")
-    ap.add_argument("--during-lift", default=None)
     ap.add_argument("--compare", default=None, help="the recorded insert_depth_real row (JSON)")
     a = ap.parse_args(argv)
-    out = rerun(a.npz, during_lift=a.during_lift)
+    out = rerun(a.npz)
     print(json.dumps(out, indent=1, default=float))
     if a.compare is None:
         return 0
