@@ -149,6 +149,18 @@ def test_no_drivable_segment_under_the_forward_limit_is_short_without_a_re_drive
     assert decide(0.047, redrives=0, drivable_m=0.0) == Decision("done", "short", 0.0)
 
 
+def test_matches_whose_spread_crosses_a_verdict_are_unmeasured():
+    """Codex B1 review 3 P2: 10 mm truly left, the full match ok, the lowest leave-out 7 mm less gave a 12 mm
+    re-drive. Each end of the matches' spread decides; when they differ the check lifts as today."""
+    assert decide(0.0193, remaining_least_m=0.0120, redrives=0, drivable_m=0.2) == Decision("done", "unmeasured", 0.0)
+    assert decide(0.012, remaining_least_m=0.005, redrives=0, drivable_m=0.2) == Decision("done", "ok", 0.0)
+
+
+def test_a_re_drive_both_ends_agree_on_takes_the_least_remaining():
+    d = decide(0.047, remaining_least_m=0.040, redrives=0, drivable_m=0.2)
+    assert d.action == "redrive" and d.segment_m == pytest.approx(0.040)
+
+
 def test_an_unmeasured_check_lifts_as_today():
     assert decide(None, redrives=0, drivable_m=0.2) == Decision("done", "unmeasured", 0.0)
 
@@ -184,7 +196,20 @@ def test_a_leave_out_within_the_agreement_bound_still_lowers_the_depth():
     def world(dm):
         return WIDE_SIDES + [((3.0, -3.75), (3.0, 3.75)), ((2.0 + dm, -0.35), (2.0 + dm, 0.35))]
     m = measure_insertion(scan(world(0.0), (0, 0, 0)), scan(world(-0.04), (0.378, 0, 0)), 0.378)
-    assert _no_false_depth(m, 0.378)
+    # Codex B1 review 3 P3: measured, so the lowest-of path is what holds the value
+    assert m.verdict == "measured" and m.matched_m == pytest.approx(0.378, abs=0.005)
+    assert m.highest_m - m.matched_m > 0.004
+
+
+@pytest.mark.parametrize("dm", [0.04, -0.04])
+def test_two_faces_of_one_object_moved_together_are_left_out_together(dm):
+    """Codex B1 review 3 P2: in a corridor along the axis, two faces within 2.8 m moved 40 mm together -- each left out
+    alone, the other still carried the axis and agreed: 360 mm read 400 mm (ok for a 40 mm shortfall), or the
+    opposite way a re-drive at the target. Short units within OBJECT_M of each other go out together as well."""
+    def world(d):
+        return CORRIDOR + [((1.5 + d, -1.4), (1.5 + d, -0.1)), ((2.3 + d, 0.1), (2.3 + d, 1.4))]
+    m = measure_insertion(scan(world(0.0), (0, 0, 0)), scan(world(dm), (0.36, 0, 0)), 0.36)
+    assert m.verdict == "unmeasured" or m.matched_m == pytest.approx(0.36, abs=0.005)
 
 
 def test_faces_eighty_millimetres_apart_disagree_from_the_default_guesses():

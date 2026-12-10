@@ -212,6 +212,16 @@ lowest-of rule reads up to 8 mm short: a full insertion still `ok`, 8 + 5 mm und
 under two noise draws `unmeasured`; CPU 0.5-2.4 s per check on ws1 (the real loop runs it standing still, not in the
 control tick; the Jetson's time is measured with the loop wiring, B3).
 
+Codex B1 review 3 (the last of this PR, taken in without a fourth review; B1 is not wired to the truck, B2 gets its
+own rounds): (P2) two faces of one object moving together each kept the other's false axis when left out alone
+(faces at 1.5 and 2.3 m in a corridor along the axis, 360 mm read 320 / 400 mm) -- from each unit, the nearest
+others are added while the group fits in `OBJECT_M`, and each group goes out as well; (P2) the lowest match alone
+turned a 10 mm remainder, ok on the full match, into a 12 mm re-drive -- `measure_insertion` also returns the
+highest match and `decide` judges both ends: when they decide differently the check is unmeasured (lifts as today),
+a re-drive both agree on takes the least remaining. With groups on the recorded insertions (ws1 job 27115):
+**20 / 24 measured, error -0.0083 ... +0.0012 m**, conveyor_raised under two noise draws and floor_conveyor under
+two `unmeasured`; CPU 0.5-2.9 s per check on ws1.
+
 **Limit to keep in view (lead 2026-12-10):** the reference for depth is the pallet front face as located in the map
 frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects
 the truck's travel since the capture, not the capture.

@@ -54,9 +54,10 @@ def axis_information(reference, live, pose, axis=(1.0, 0.0), inlier_m: float = 0
 class InsertMeasure:
     verdict: str  # "measured" | "unmeasured"
     reason: str
-    matched_m: float | None  # the matched travel along the entry axis
+    matched_m: float | None  # the matched travel along the entry axis: the lowest of the full match and the leave-outs
     axis_information: float
     pose: tuple | None  # the end scan in P0's laser frame
+    highest_m: float | None = None  # the highest of the same matches (``decide`` judges both ends)
 
 
 def _solve(p0, end, guess, axis, inlier_m, axis_min):
@@ -121,12 +122,24 @@ def _faces(points):
     Not covered, a written limit: a short thing shifted under the face split (6 cm) in line with a wall and touching it
     is in no piece of its own. Discs sized to ``OBJECT_M`` covered it but measured only 10 of 18 recorded insertions
     under the bench noise at 2-6 s of CPU each (ws1 job 27103)."""
-    out = []
+    units = []
     for labels in (surfaces(points), surfaces(points, pieces=True)):
         for k in np.unique(labels[labels >= 0]):
             mask = labels == k
-            if _short(points, mask) and not any(np.array_equal(mask, o) for o in out):
-                out.append(mask)
+            if _short(points, mask) and not any(np.array_equal(mask, o) for o in units):
+                units.append(mask)
+    # Codex B1 review 3 P2: two faces of one object moving together each kept the other's false axis when left out
+    # alone. From each unit, the nearest others are added while the group still fits in ``OBJECT_M``; each group
+    # goes out as well.
+    out = list(units)
+    centres = [points[u].mean(0) for u in units]
+    for i, seed in enumerate(units):
+        group = seed.copy()
+        for j in sorted(range(len(units)), key=lambda j: float(np.hypot(*(centres[j] - centres[i])))):
+            if j != i and _short(points, group | units[j]):
+                group |= units[j]
+        if not any(np.array_equal(group, o) for o in out):
+            out.append(group)
     return out
 
 
@@ -150,7 +163,7 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     # and the inlier fraction alone refuses); an end face goes out alone (inliers are counted over the end points)
     owner = _nearest(p0, transform_points(end, m.pose))[0]
     trials = [(p0, end[~out]) for out in end_faces] + [(p0[~out], end[~out[owner]]) for out in p0_faces]
-    lowest = m.matched_m
+    lowest = highest = m.matched_m
     for ref, live in trials:
         if len(ref) < 30 or len(live) < 30:
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
@@ -159,11 +172,11 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
         pose, _, _ = _solve(ref, live, m.pose, axis, inlier_m, axis_min / 2)
         if pose is None or abs(_along(pose, u) - m.matched_m) > agree_m:
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
-        lowest = min(lowest, _along(pose, u))
+        lowest, highest = min(lowest, _along(pose, u)), max(highest, _along(pose, u))
     # the depth reached is the lowest of the matches (Codex B1 review 2 P2: a moved face left out read 9 mm less,
     # inside the agreement bound, and the full match's value turned a 22 mm shortfall into ok); at worst a re-drive of
     # up to ``agree_m`` more, under the same caps
-    return InsertMeasure("measured", "ok", lowest, m.axis_information, m.pose)
+    return InsertMeasure("measured", "ok", lowest, m.axis_information, m.pose, highest)
 
 
 def remaining_depth(target_m: float, depth_at_p0_m: float, matched_m: float) -> float:
@@ -187,14 +200,28 @@ class Decision:
 
 def decide(remaining_m: float | None, *, redrives: int, drivable_m: float, trigger_m: float = TRIGGER_M,
            uncertainty_m: float = MATCH_UNCERTAINTY_M, stopping_allowance_m: float = 0.0,
-           max_redrives: int = MAX_REDRIVES) -> Decision:
+           max_redrives: int = MAX_REDRIVES, remaining_least_m: float | None = None) -> Decision:
     """``drivable_m``: what the forward limit (the real C protection's, the insertion rule and the carriage limit)
     still leaves. ``ok`` when the remaining depth's upper bound is within the trigger (after zero, one or two
     re-drives) -- so a re-drive follows whenever that bound is over the trigger (remaining over 15 mm) and no
     insertion ends unconfirmed between 15 and 20 mm (Codex B1 review P2, the plan aligned); ``short`` after the last
-    re-drive or when no segment is drivable; ``unmeasured`` lifts as today."""
+    re-drive or when no segment is drivable; ``unmeasured`` lifts as today.
+
+    ``remaining_m`` from the lowest match (``InsertMeasure.matched_m``), ``remaining_least_m`` from the highest
+    (``highest_m``): when the two ends decide differently the check is unmeasured (Codex B1 review 3 P2: the lowest
+    alone turned a 10 mm remainder, ok on the full match, into a 12 mm re-drive); a re-drive both agree on is the
+    least remaining's."""
     if remaining_m is None:
         return Decision("done", "unmeasured", 0.0)
+    if remaining_least_m is not None:
+        far = decide(remaining_m, redrives=redrives, drivable_m=drivable_m, trigger_m=trigger_m,
+                     uncertainty_m=uncertainty_m, stopping_allowance_m=stopping_allowance_m, max_redrives=max_redrives)
+        near = decide(remaining_least_m, redrives=redrives, drivable_m=drivable_m, trigger_m=trigger_m,
+                      uncertainty_m=uncertainty_m, stopping_allowance_m=stopping_allowance_m,
+                      max_redrives=max_redrives)
+        if (far.action, far.verdict) != (near.action, near.verdict):
+            return Decision("done", "unmeasured", 0.0)
+        return near
     if remaining_m + uncertainty_m <= trigger_m:
         return Decision("done", "ok", 0.0)
     if redrives >= max_redrives:
