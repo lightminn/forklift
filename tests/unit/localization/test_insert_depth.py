@@ -261,3 +261,39 @@ def test_a_match_still_moving_on_its_second_run_is_not_taken(monkeypatch):
     _matcher_that_never_meets_its_step_rule(monkeypatch, 0.005)
     m = measure_insertion(p0, end, 0.40)
     assert m.verdict == "unmeasured"
+
+
+def test_a_given_reference_index_and_normals_give_the_default_match():
+    """Insert depth cost (lead 2026-12-11, ws1 about 2 s): match_scans and the information rows take the reference's
+    normals and a nearest-neighbour query precomputed; given the defaults' own values they match the same."""
+    from scipy.spatial import cKDTree
+
+    from forklift_core.localization.scan_match import _information_rows, _nearest, _normals, match_scans
+
+    p0, end = scan(RACK, (0, 0, 0)), scan(RACK, (0.37, 0.02, 0.01))
+    tree = cKDTree(p0)
+    a = match_scans(p0, end, initial=(0.4, 0.0, 0.0))
+    b = match_scans(p0, end, initial=(0.4, 0.0, 0.0), normals=_normals(p0), nearest=tree.query)
+    assert a.reason == b.reason and np.allclose(a.pose, b.pose, atol=1e-9)
+    ja = _information_rows(p0, _normals(p0), end, a.pose, 0.05)[0]
+    jb = _information_rows(p0, _normals(p0), end, a.pose, 0.05, nearest=tree.query)[0]
+    assert np.allclose(ja, jb)
+    assert np.array_equal(_nearest(p0, end)[0], tree.query(end)[1])
+
+
+def test_the_check_computes_each_scans_normals_once(monkeypatch):
+    """The profile of seed 40's check (9 s): the brute-force normals of the reference were recomputed in every match
+    and every information row (97 calls, 3.6 s). Now once for P0 (a P0 leave-out takes its rows)."""
+    from forklift_core.localization import insert_depth, scan_match
+
+    calls = {"n": 0}
+    real = scan_match._normals
+
+    def counted(points, *a, **k):
+        calls["n"] += 1
+        return real(points, *a, **k)
+
+    monkeypatch.setattr(scan_match, "_normals", counted)
+    monkeypatch.setattr(insert_depth, "_normals", counted)
+    m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0)), 0.40)
+    assert m.verdict == "measured" and calls["n"] == 1

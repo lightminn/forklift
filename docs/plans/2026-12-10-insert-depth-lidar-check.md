@@ -326,6 +326,19 @@ ranges before noise. Lead decision: observe first, few runs, then B2b (the re-dr
   the scan store the physics step fills). P3 noted: in Isaac no `warn` hook is wired, so the warning is the
   `INSERT_DEPTH` line only; the row holds the matched numbers and stamps, not each scan's odometry, truth pose and tilt.
 
+### Stage B2c -- the check's cost (lead 2026-12-11: about 2 s on ws1)
+
+The B2a runs took 2.4-8.2 s of CPU a check on ws1; a Jetson 3-4x slower would pass the 15 s limit and leave the real
+check unmeasured most of the time. The profile of seed 40's check (9.0 s on the laptop, 48 matches): the brute-force
+nearest-neighbour search 5.2 s, the reference normals recomputed in every match and information row 3.6 s. Change,
+the check's own matches only: `match_scans` and `_information_rows` take the reference's normals and a
+nearest-neighbour query precomputed (unset, both as before, so every other caller is unchanged); the check builds each
+reference once -- P0 with its normals and a `scipy.spatial.cKDTree` query; a P0 leave-out its own tree and the full
+scan's normals at its remaining points. Nothing checked changes (no fewer leave-outs, no fewer points). On seed 40's
+scans with the run's noise, four draws: the same verdicts, the same lowest match (to 0.01 mm), the highest within
+0.16 mm (the normals at a left-out face's edge); 0.14-0.18 s a check against 7.2-8.8 s. The first check in a process
+also pays scipy's import (about 2 s on the laptop, once).
+
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
 **Why.** Learner run b117all3 (ws1 26806): a start spin counted 0.46 m on the encoders while the truck moved 0.03 m

@@ -29,7 +29,7 @@ import time
 import numpy as np
 
 from forklift_core.localization.scan_faces import surfaces
-from forklift_core.localization.scan_match import _information_rows, _nearest, _normals, match_scans, transform_points
+from forklift_core.localization.scan_match import _information_rows, _normals, match_scans, transform_points
 
 # The entry-axis information bar: half the smallest value of stage A's recorded insertions (391 under the bench
 # noise, rack and conveyor; plan 3 stage A rerun 2026-12-10); a corridor along the axis has none.
@@ -38,11 +38,13 @@ TRIGGER_M = 0.02  # a re-drive above this remaining depth (provisional: six reco
 MATCH_UNCERTAINTY_M = 0.005  # stage A: the matched travel within 0.005 m of the truth in every recorded insertion
 MAX_REDRIVES = 2
 AGREE_M = 0.01  # a leave-one-face-out match agrees with the full one within this
-TIME_LIMIT_S = 15.0  # one check's CPU: 0.5-2.9 s on ws1 (job 27115), the Jetson perhaps 3-4x; over it, unmeasured
+TIME_LIMIT_S = 15.0  # one check's CPU: 0.14-0.18 s on the laptop with the shared k-d tree (8-10 s before)
 
 
-def axis_information(reference, live, pose, axis=(1.0, 0.0), inlier_m: float = 0.05) -> float:
-    jac, _, _, _, _ = _information_rows(reference, _normals(reference), live, pose, inlier_m)
+def axis_information(reference, live, pose, axis=(1.0, 0.0), inlier_m: float = 0.05, *, normals=None,
+                     nearest=None) -> float:
+    normals = _normals(reference) if normals is None else normals
+    jac, _, _, _, _ = _information_rows(reference, normals, live, pose, inlier_m, nearest=nearest)
     if len(jac) < 3:
         return 0.0
     u = np.asarray(axis, float)
@@ -76,11 +78,22 @@ MIN_INLIER_FRACTION = 0.6  # match_scans' own acceptance bounds, applied to a se
 MAX_MEDIAN_RESIDUAL_M = 0.03
 
 
-def _match(p0, end, guess, inlier_m):
-    m = match_scans(p0, end, initial=guess, inlier_m=inlier_m)
+def _reference(points, normals=None):
+    """A reference scan with its normals and a k-d tree query, built once for the many matches against it (insert
+    depth cost, lead 2026-12-11: the brute-force search and the normals recomputed in each of 48 matches took 8.8 of
+    9.0 s); a P0 leave-out takes the full scan's normals at its remaining points."""
+    from scipy.spatial import cKDTree  # noqa: PLC0415 -- scipy as the real truck's low layer has it
+
+    points = np.asarray(points, float)
+    return points, (_normals(points) if normals is None else normals), cKDTree(points).query
+
+
+def _match(ref, end, guess, inlier_m):
+    p0, normals, nearest = ref
+    m = match_scans(p0, end, initial=guess, inlier_m=inlier_m, normals=normals, nearest=nearest)
     if m.reason != "not_converged":
         return m
-    again = match_scans(p0, end, initial=m.pose, inlier_m=inlier_m)
+    again = match_scans(p0, end, initial=m.pose, inlier_m=inlier_m, normals=normals, nearest=nearest)
     if again.reason != "not_converged":
         return again
     gap_m = math.hypot(again.pose[0] - m.pose[0], again.pose[1] - m.pose[1])
@@ -91,11 +104,11 @@ def _match(p0, end, guess, inlier_m):
     return dataclasses.replace(again, accepted=True, reason="settled")
 
 
-def _solve(p0, end, guess, axis, inlier_m, axis_min):
-    m = _match(p0, end, guess, inlier_m)
+def _solve(ref, end, guess, axis, inlier_m, axis_min):
+    m = _match(ref, end, guess, inlier_m)
     if not m.accepted and m.reason != "degenerate":
         return None, m.reason, 0.0
-    info = axis_information(p0, end, m.pose, axis, inlier_m)
+    info = axis_information(ref[0], end, m.pose, axis, inlier_m, normals=ref[1], nearest=ref[2])
     if info < axis_min:
         return None, "axis_information", info
     return m.pose, "ok", info
@@ -110,16 +123,17 @@ def _along(pose, u):
 
 def match_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_m: float = 0.05,
                     axis_min: float = AXIS_MIN, agree_m: float = AGREE_M,
-                    guess_offsets_m=GUESS_OFFSETS_M) -> InsertMeasure:
+                    guess_offsets_m=GUESS_OFFSETS_M, reference=None) -> InsertMeasure:
     """The match from the odometry's travel and from it offset along the axis (Codex B1 review P2: with repeated
     parallel faces a single guess converges on its own wrong correspondence): at least two must converge and all that
     converge agree on the axis within ``agree_m``; the first converged (the odometry's when it converges) is reported."""
     p0, end = np.asarray(p0, float), np.asarray(end, float)
+    ref = _reference(p0) if reference is None else reference
     u = np.asarray(axis, float)
     found, why, best_info = [], None, 0.0
     for off in guess_offsets_m:
         t = odom_travel_m + off
-        pose, reason, info = _solve(p0, end, (float(t * u[0]), float(t * u[1]), 0.0), axis, inlier_m, axis_min)
+        pose, reason, info = _solve(ref, end, (float(t * u[0]), float(t * u[1]), 0.0), axis, inlier_m, axis_min)
         best_info = max(best_info, info)
         if pose is None:
             why = why or reason
@@ -184,7 +198,9 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     ones are structure. A scan with no line face cannot be checked: unmeasured. Applied to every measurement, so an ``ok`` is
     as checked as a re-drive."""
     start = time.monotonic()
-    m = match_insertion(p0, end, odom_travel_m, axis=axis, inlier_m=inlier_m, axis_min=axis_min, agree_m=agree_m)
+    full = _reference(p0)
+    m = match_insertion(p0, end, odom_travel_m, axis=axis, inlier_m=inlier_m, axis_min=axis_min, agree_m=agree_m,
+                        reference=full)
     if m.verdict != "measured":
         return m
     # over the time limit the check is unmeasured -- warned by the caller, the insertion lifts as today (lead
@@ -197,15 +213,18 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     end_faces, p0_faces = _faces(end), _faces(p0)
     # a P0 face goes out with the end points that match it at the full pose (else they have nothing left to match
     # and the inlier fraction alone refuses); an end face goes out alone (inliers are counted over the end points)
-    owner = _nearest(p0, transform_points(end, m.pose))[0]
-    trials = [(p0, end[~out]) for out in end_faces] + [(p0[~out], end[~out[owner]]) for out in p0_faces]
+    owner = full[2](transform_points(end, m.pose))[1]
+    trials = ([(full, end[~out]) for out in end_faces]
+              + [((p0[~out], full[1][~out]), end[~out[owner]]) for out in p0_faces])
     lowest = highest = m.matched_m
     poses = [tuple(m.pose)]
     for ref, live in trials:
         if time.monotonic() - start >= time_limit_s:
             return late
-        if len(ref) < 30 or len(live) < 30:
+        if len(ref[0]) < 30 or len(live) < 30:
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
+        if len(ref) == 2:  # a P0 leave-out: its own tree, the full scan's normals
+            ref = _reference(*ref)
         # half the bar: a leave-out corroborates the full match within agree_m, it is not a measurement of its own
         # (as the spin guard's leave-outs); a part that carried the axis alone still falls far below it
         pose, _, _ = _solve(ref, live, m.pose, axis, inlier_m, axis_min / 2)
