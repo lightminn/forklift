@@ -287,6 +287,39 @@ CPU result (UBAI job 1130930, run 20261210T004014Z, planner 0.29 against 0.2283)
 2.12 m aisle is a physical fact. Before an operating default changes, the real form that keeps the curvature (the
 inverse commanding past the AUTO cap) is checked first, and only an aisle still blocked then is looked at on its own.
 
+### 3.5 The wheel radius (26800, 2026-12-10; memo, not implemented)
+
+26800 (radius error 1 % alone, no slip, no play) drove the tour and left map nodes 0.136 m / RMSE 0.060 m off the
+world against clean4's 0.077 / 0.037 -- the same as S2 (slip + radius + A2: 0.132 / 0.057). S2's world-check failure
+is the radius error; the slip's share is negligible. SLAM settings stay as they are (lead).
+
+Today's path for the real truck: S8 (a straight floor run against a tape, three trials) -> `tools/real_calibrate.py
+wheel-radius` -> it patches `config/real/vehicle.yaml` `wheel_radius.left/right` with its provenance ->
+`RealVehicleConfig.wheel_radius_m` -> `RealOdometry` (distance = mean of the two wheels' rotation x radius). Nothing is
+missing in code; the measurement itself waits for the hardware day.
+
+Memo (lead's question, 2026-12-10): a slow on-line estimate of the radius scale from the spin guard's two-scan ICP, so
+a wrong tape reading corrects itself.
+- Input: the spin guard already matches two scans about a metre or more apart and reports the measured travel and its
+  information along the travel. On a straight, constant-speed stretch the guard did not flag, the ratio
+  r = ICP distance / encoder distance is the radius scale.
+- Feasible in principle. Rough size (an estimate, not measured): one pair's ICP distance is good to about 1-2 cm, so
+  one 2 m pair reads the scale to about 1 %, no better than the tape; the median of some 50 pairs gets to about 0.2 %.
+  A survey tour has hundreds of straight metres, so one tour is enough to see a 1 % error.
+- What must be kept out: (1) slip -- it makes the encoder long and r small, so only pairs the guard passed, and only
+  at constant speed (no starting or braking); (2) corridors -- the match is blind along a corridor's axis, so only pairs
+  whose information along the travel clears the guard's own bar; (3) turns -- straight only (|curvature| small), which
+  also means it reads the mean of the two radii, not their difference (the difference shows as heading drift, which
+  the gyro covers; the left / right split stays with the tape).
+- How it would act: recorded as an estimate beside the tape value, applied to the odometry only after N pairs, inside
+  a band around the tape value (say +-3 %), moving slowly (a median over a window, not per pair), and shown to the
+  operator; vehicle.yaml is never rewritten by the truck. A large disagreement with the tape is a warning to re-measure,
+  not a silent override.
+- Check before trusting it: the radius-only run (26800's settings) with the estimator recording only -- it should read
+  0.99-1.01 of the injected scale -- and a defect-free run, where it should read 1.000 within its own spread.
+- Open: whether SLAM's localized pose over 5 m stretches (map-anchored, more accurate per metre) is a better ruler than
+  the two-scan ICP; it is coupled to the odometry prior in mapping mode, less so on an accepted map.
+
 ### 3.3 Traction loss on the plant side (`--wheel-spin-seed`, lead 2026-12-10)
 
 The slip of 1 only changes what the encoders count; the real truck can also spin its wheels without going. With a
