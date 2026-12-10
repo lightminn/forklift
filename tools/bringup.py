@@ -2667,7 +2667,8 @@ def main(argv=None) -> int:
                     help="hold: the least duty toward the error outside the deadband (default by axis: M 0.12, L/R/H 0.05)")
     cm.add_argument("--count-sign", type=int, choices=(1, -1), default=None,
                     help="bench image: +1 when a positive duty raises the source's count, -1 when it lowers it; "
-                         "default +1 for KTH, REQUIRED for an MT run (L/R signs are unconfirmed, plan 4.5 A1c)")
+                         "default +1 for KTH and MT alike: the bench asks no confirmation before a run (user 2026-11-30); "
+                         "-1 is taken with an advisory against the board's encoder sign")
     cm.add_argument("--sensorless", action="store_true",
                     help="fw-single steering/lift with no KTH window (instead of --window): output and stop only")
     cm.add_argument("--wheels-lifted", action="store_true",

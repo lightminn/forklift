@@ -455,13 +455,13 @@ def _bundled_spec():
         return None
 
 
-def _hold_d435i_owner(cfgs):
+def _hold_d435i_owner(cfgs, keep=None):
     """The D435i owner from the configs prep kept (5b-2b): its serial locked, the owner built with that lock; nothing
-    written to the device until the holder starts it."""
+    written to the device until the holder starts it. ``keep``: ``(serial, lock)`` after a #27 reset."""
     from d435i_owner import hold_d435i
 
     return hold_d435i(cfgs.depth, cfgs.camera, accel_hz=cfgs.imu.accel_hz, gyro_hz=cfgs.imu.gyro_hz,
-                      accel_gap_s=cfgs.gap_max_s, provisional_ring=True)
+                      accel_gap_s=cfgs.gap_max_s, provisional_ring=True, keep=keep)
 
 
 def _hold_camera(rr, prep, held, end, owner_factory) -> int | None:
@@ -488,6 +488,54 @@ def _hold_camera(rr, prep, held, end, owner_factory) -> int | None:
         return refuse(changed)
     try:
         hold.start()
+    except (RuntimeError, OSError, ValueError) as err:
+        return refuse([f"camera_start_failed:{type(err).__name__}:{err}"])
+    import d435i_owner as d4  # the factory already imported it (the SDK is imported by hold_d435i, not here)
+
+    missing = hold.owner.wait_first(d4.FIRST_SAMPLE_S)
+    if missing and hold.owner.loss_probe() is None:  # a reported loss is the loss path's, never a reset (r1 P2-2)
+        # #27 (lead 2026-12-07): a stream that never started -- the owner closed with its serial's lock kept, the
+        # device hardware-reset once, a fresh owner on that serial started again; before the sources and the console,
+        # never while driving. What stays wrong is a warning, not a refusal (Codex #27 r1 P2-3): the run goes on and
+        # C7 judges the accelerometer as always (imu:unqualified keeps the autonomy off)
+        t0 = time.monotonic()
+        reset = getattr(owner_factory, "reset_device", None) or d4.reset_device  # a test factory brings its own
+        still, why = list(missing), None
+        try:
+            new, info = d4.reset_and_rehold(
+                hold, lambda serial, lock: owner_factory(cfgs, keep=(serial, lock)), reset=reset,
+                # a loss reported while the owner closed is the loss path's: no reset (Codex #27 r2 P2-4)
+                go=lambda owner: None if owner.loss_probe() is None else f"lost:{owner.loss_probe()}")
+        except Exception as err:  # noqa: BLE001 -- a close, reset or rebuild that failed: the camera is off
+            info, why = {}, f"{type(err).__name__}: {err}"
+            if hold.lock is None:  # the old owner closed and its lock handed on (released by the failure)
+                held.owner_hold = None
+        else:
+            held.owner_hold = hold = new
+            changed = rr.owner_config_changed(prep.paths, prep.hashes)
+            if changed:
+                return refuse(changed)
+            try:
+                hold.start()
+            except Exception as err:  # noqa: BLE001 -- the fresh owner did not start: the camera is off
+                why = f"camera_start_failed:{type(err).__name__}:{err}"
+            else:
+                still = hold.owner.wait_first(d4.FIRST_SAMPLE_S)
+                if hold.owner.loss_probe() is not None:
+                    still = []  # lost meanwhile: the loss path's
+        held.camera_reset = {"missing": list(missing), "still_missing": list(still), "why": why, **info,
+                             "spent_s": time.monotonic() - t0}
+        end["camera_reset"] = dict(held.camera_reset)
+        if why is not None:
+            held.camera_off_reason = f"camera_reset:{why}"  # no owner face, no recognition; the run goes on
+            return None
+        # what stays silent takes away only what rests on it (Codex #27 r2 P2-5): no accel -> no IMU face (C7 reads it
+        # as unqualified at once, not only at the arming gate); no depth -> no recognition feed
+        if "a" in still:
+            held.imu_off_reason = "camera_reset:accel_silent"
+        if "depth" in still:
+            held.recognition_off_reason = "camera_reset:depth_silent"
+    try:
         held.owner_face = hold.owner.imu_face()
     except (RuntimeError, OSError, ValueError) as err:
         return refuse([f"camera_start_failed:{type(err).__name__}:{err}"])
@@ -709,9 +757,15 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         code = _hold_camera(rr, prep, held, end, owner_factory)
         if code is not None:
             return code
-        if stop.is_set() or _remaining(deadline) <= 0:
-            end["reason"] = "signal" if stop.is_set() else "real_startup_slow:camera"
-            return EXIT_FAILED
+        reset = getattr(held, "camera_reset", None)
+        if reset is not None:
+            # #27: the reset's own time is the start's, not a slow step's; what stayed wrong is a warning
+            deadline += float(reset["spent_s"])
+            record.put({"t": "warning", "kind": "camera_reset", **reset})
+            tail = (f"; the camera is off ({reset['why']}): no recognition, C7 keeps the autonomy off" if reset["why"]
+                    else f"; still silent: {','.join(reset['still_missing'])}" if reset["still_missing"] else "")
+            _screen_lines([f"camera_reset: {','.join(reset['missing'])} did not start; the D435i was reset once"
+                           + tail])
     # step 6: the sources, on a copy of the receiver claimed in step 3b
     try:
         sock = _scan_copy(held)
@@ -719,9 +773,12 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
         return 2
     try:
-        owner = None if held.owner_hold is None else held.owner_hold.owner
+        camera_off = getattr(held, "camera_off_reason", None)
+        imu_off = camera_off or getattr(held, "imu_off_reason", None)
+        recognition_off = camera_off or getattr(held, "recognition_off_reason", None)
+        owner = None if held.owner_hold is None or recognition_off else held.owner_hold.owner
         held.sources = sources = rr.make_real_sources(prep, host, tr, scan_sock=sock, slam_socket=held.slam_socket,
-                                                      imu_device=held.owner_face,
+                                                      imu_device=None if imu_off else held.owner_face,
                                                       connect_timeout_s=max(0.001, _remaining(deadline)),
                                                       owner=owner,
                                                       recognition_spec=None if getattr(owner, "ring", None) is None
@@ -729,10 +786,12 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                       record_recognition_dir=Path(args.out_dir) / "recognition"
                                                       if getattr(args, "record_recognition", False) else None)
         if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
-            record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified), "reason": sources.imu_reason})
+            record.put({"t": "imu_c7", "qualified": bool(sources.imu_qualified),
+                        "reason": imu_off or sources.imu_reason})
         # the recognition feed (2026-12-05 feed plan): on, or off with its reason -- never a refusal of the run
         record.put({"t": "recognition_feed", "on": sources.recognition is not None,
-                    "reason": "imu_device_none" if getattr(args, "camera_off", False) else sources.recognition_reason,
+                    "reason": "imu_device_none" if getattr(args, "camera_off", False)
+                    else recognition_off or sources.recognition_reason,
                     "warnings": None if sources.recognition is None or sources.recognition.warnings is None
                     else sources.recognition.warnings(),
                     **({"record": _record_state(sources)} if getattr(args, "record_recognition", False) else {})})
