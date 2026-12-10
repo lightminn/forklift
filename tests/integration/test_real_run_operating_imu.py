@@ -398,6 +398,12 @@ def test_a_silent_stream_at_the_start_is_reset_once_and_the_run_goes_on(mcu_mode
     with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),
                    fake_owner=fake(tmp_path, first_missing=[["g", "a"], []])) as run:
         assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:  # the console's preconditions carry it first (user 2026-12-08: the reason on top)
+            st = c.wait(lambda s: (s.get("preconditions") or {}).get("camera") is not None, 30)
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
         run.bridge.closing()
         run.finish(signal.SIGINT, timeout=60)
     ev = [e["event"] for e in owner_events(tmp_path)]
@@ -405,6 +411,8 @@ def test_a_silent_stream_at_the_start_is_reset_once_and_the_run_goes_on(mcu_mode
     assert ev.count("locked") == 2, ev
     warn = [r for r in run.rows() if r.get("t") == "warning" and r.get("kind") == "camera_reset"]
     assert len(warn) == 1 and warn[0]["missing"] == ["g", "a"] and warn[0]["still_missing"] == [], warn
+    assert st["preconditions"]["camera"] == {"missing": ["g", "a"], "still_missing": [], "why": None,
+                                             "camera_off": False, "imu_off": False, "recognition_off": False}
 
 
 def test_a_reset_that_fails_leaves_the_camera_off_and_the_run_goes_on(mcu_model, tmp_path):
@@ -414,6 +422,12 @@ def test_a_reset_that_fails_leaves_the_camera_off_and_the_run_goes_on(mcu_model,
     with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),
                    fake_owner=fake(tmp_path, first_missing=[["g"]], reset_fails=True)) as run:
         assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            st = c.wait(lambda s: (s.get("preconditions") or {}).get("camera") is not None, 30)
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
         run.bridge.closing()
         run.finish(signal.SIGINT, timeout=60)
     rows = run.rows()
@@ -423,3 +437,5 @@ def test_a_reset_that_fails_leaves_the_camera_off_and_the_run_goes_on(mcu_model,
     assert c7 and c7[0]["qualified"] is False and c7[0]["reason"].startswith("camera_reset:"), c7
     feed = [r for r in rows if r.get("t") == "recognition_feed"]
     assert feed and feed[0]["on"] is False and feed[0]["reason"].startswith("camera_reset:"), feed
+    cam = st["preconditions"]["camera"]
+    assert cam["camera_off"] and cam["imu_off"] and cam["recognition_off"] and "not back within" in cam["why"], cam

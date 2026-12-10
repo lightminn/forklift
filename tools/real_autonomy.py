@@ -798,6 +798,11 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
         run.loop.run_id = held.run_id  # 10b-2 (Codex round 4 P3): the handoff joins the run record by it
+        reset = getattr(held, "camera_reset", None)
+        if reset is not None:  # #27: the console's preconditions show it first (user 2026-12-08: the reason on top)
+            run.loop.camera_notice = {"missing": list(reset["missing"]), "still_missing": list(reset["still_missing"]),
+                                      "why": reset["why"], "camera_off": bool(camera_off),
+                                      "imu_off": bool(imu_off), "recognition_off": bool(recognition_off)}
         # PR-c2 D3 / C10: the session's duration, fixed once the sources (the recognition feed) are known
         held.duration = rr.session_duration(prep, recognition_on=sources.recognition is not None,
                                             requested_s=None if args.duration_s is None else float(args.duration_s))

@@ -425,6 +425,9 @@ class RealLoop:
         # refusal bundle 2 (plan 2.2): the assembly's warnings ({precondition, file, key, line, applied}), shown on the
         # preconditions panel as ``warned`` and warned once at the run's start
         self.precondition_warnings: list = []
+        # #27: the start's D435i reset, what stayed silent and what that turned off (camera, IMU face, recognition)
+        # -- set by the operating CLI before the session; shown first among the preconditions, never a block
+        self.camera_notice: dict | None = None
         self.raised_lift = None  # 17-a: the run's frozen real_lift_plan.RealLift (None or no plan: a floor job)
         self.operator_load: dict | None = None
         self._insert_moving = False
@@ -1598,7 +1601,8 @@ class RealLoop:
         warned = [dict(w) for w in self.precondition_warnings]
         warned_ids = {w["precondition"] for w in warned}
         return {"passed": [c for c in self.preconditions_passed if c not in warned_ids], "warned": warned,
-                "load": self._operator_load_now(), "runtime": rows}
+                "load": self._operator_load_now(), "runtime": rows,
+                "camera": None if self.camera_notice is None else dict(self.camera_notice)}
 
     def _scan_refusal_now(self):
         try:
