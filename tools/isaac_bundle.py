@@ -464,6 +464,7 @@ _ENV_READ = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 SNAPSHOT_LAUNCHERS = ("deploy/console/isaac_live.sbatch", "deploy/console/slam_choice.sh",
                       "deploy/riibotics/riib_scene.sbatch", "deploy/lib/term_relay.sh")
 SNAPSHOT_INPUTS = SNAPSHOT_LAUNCHERS + ("sim/isaac/run_transport.py", "config/slam_map_bundles.yaml",
+                                        "ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml",
                                         "tools/slam_bundle_registry.py", "config/scene_requirements.yaml",
                                         "sim/isaac/scene_requirements.py",
                                         "config/layer_latency_budget.yaml")  # the launchers' default budget file

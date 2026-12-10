@@ -2323,3 +2323,13 @@ def test_a_scene_file_and_its_value_on_one_printed_line_is_refused(tmp_path):
     run = ib.Run(name="a", argv=["bash", str(tmp_path / "f.sh"), str(tmp_path / "o")], cwd=str(tmp_path),
                  env={"SCENE_DIR": str(tmp_path / "s"), "SCENE": "line_2"}, retry_move=[str(tmp_path / "o")])
     assert any("on one line" in p for p in ib.check_runs([run], tmp_path / "runner.py"))
+
+
+def test_the_isaac_mapping_params_are_among_the_inputs(tmp_path):
+    # SLAM window plan PR-2 (Codex implementation review 1 P2): riib's 0.8 mapping YAML is part of the proof
+    rel = "ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml"
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_text("slam_toolbox: {}\n")
+    (tmp_path / "runner.py").write_text("")
+    got = ib.preflight_inputs([ib.Run(name="a", argv=["true"], cwd=str(tmp_path), env={})], tmp_path / "runner.py")
+    assert os.path.realpath(tmp_path / rel) in got

@@ -305,23 +305,6 @@ DOCKING_DEGENERATE_CONTINUE_FROM=launcher  # or EXTRA_ARGS (the runner takes the
 if [ "$MODE" = slam ] && [ "$BASE_NAME" = aisle_rack ]; then SCA_DEFAULT=0.6,1.0; else SCA_DEFAULT=off; fi
 SHORT_CUSP_ARC=${SHORT_CUSP_ARC:-$SCA_DEFAULT}
 SHORT_CUSP_ARC_FROM=launcher  # or EXTRA_ARGS (the runner takes the last --short-cusp-arc)
-# the sparse-scan gate allow list (docs/validation/2026-12-05-conveyor-sparse-scan-gate.md): the final NAME conveyor /
-# conveyor_raised, slam only (the bridge's parameter; the runner's arguments do not change)
-if [ "$MODE" = slam ]; then SMR_DEFAULT=150; SW_DEFAULT=0.8; else SMR_DEFAULT=0; SW_DEFAULT=; fi
-SLAM_WINDOW=${SLAM_WINDOW:-$SW_DEFAULT}
-case "$MODE:$SLAM_WINDOW" in slam:0.5|slam:0.8|truth:) ;; *)
-  echo "SLAM_WINDOW must be 0.5 or 0.8 with MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2;; esac
-SLAM_PARAMS_ARGS=()
-[ "$SLAM_WINDOW" = 0.8 ] \
-  && SLAM_PARAMS_ARGS=(-e SLAM_PARAMS=/workspace/ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml)
-SPARSE_MIN_RETURNS=${SPARSE_MIN_RETURNS:-$SMR_DEFAULT}
-# at most five digits (a scan has 1600 beams): a longer number would wrap in the shell arithmetic below
-[[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] || { echo "SPARSE_MIN_RETURNS must be 0 (off) or a count of returns"; exit 2; }
-SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
-[ "$MODE" = slam ] || [ "$SPARSE_MIN_RETURNS" = 0 ] \
-  || { echo "SPARSE_MIN_RETURNS needs MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2; }
-[ "$SLAM_WINDOW" != 0.8 ] || [ "$SPARSE_MIN_RETURNS" -ge 150 ] \
-  || { echo "SPARSE_MIN_RETURNS must be at least 150 with SLAM_WINDOW=0.8 (a sparse keyframe jumps 2-11 m at 0.8)"; exit 2; }
 # the goal creep band (docs/validation/2026-11-17-goal-band-cusp-retry.md): on in the slam mode, every scene
 if [ "$MODE" = slam ]; then GCB_DEFAULT=on; else GCB_DEFAULT=off; fi
 GOAL_CREEP_BAND=${GOAL_CREEP_BAND:-$GCB_DEFAULT}
@@ -541,6 +524,36 @@ fi
 case "$GOAL_CREEP_BAND" in on|off) ;; *) echo "GOAL_CREEP_BAND (or EXTRA_ARGS --goal-creep-band) must be on or off"; exit 2;; esac
 [ "$GOAL_CREEP_BAND" = off ] || [ "$EXTRA_NEAR_TRACKING" = 0 ] \
   || { echo "--near-tracking needs GOAL_CREEP_BAND=off (its contract was measured off)"; exit 2; }
+# the SLAM window and the sparse-scan gate (docs/plans/2026-12-10-slam-window-08.md 5): 0.8 with the gate 150 in every
+# slam scene; --near-tracking keeps the set-up its contract was measured with (0.5, the gate only on the conveyors: the
+# contract compares slam_mode / map_id alone; Codex PR-2 implementation review 1)
+MAPPING_PARAMS=ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml
+if [ "$MODE" != slam ]; then SMR_DEFAULT=0; SW_DEFAULT=
+elif [ "$EXTRA_NEAR_TRACKING" = 1 ]; then
+  SW_DEFAULT=0.5
+  case "$BASE_NAME" in conveyor|conveyor_raised) SMR_DEFAULT=150 ;; *) SMR_DEFAULT=0 ;; esac
+else SMR_DEFAULT=150; SW_DEFAULT=0.8; fi
+SLAM_WINDOW=${SLAM_WINDOW:-$SW_DEFAULT}
+case "$MODE:$SLAM_WINDOW" in slam:0.5|slam:0.8|truth:) ;; *)
+  echo "SLAM_WINDOW must be 0.5 or 0.8 with MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2;; esac
+[ "$SLAM_WINDOW" != 0.8 ] || [ "$EXTRA_NEAR_TRACKING" = 0 ] \
+  || { echo "--near-tracking needs SLAM_WINDOW=0.5 (its contract was measured at 0.5)"; exit 2; }
+SLAM_PARAMS_ARGS=()
+SLAM_PARAMS_REL=ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml
+if [ "$SLAM_WINDOW" = 0.8 ]; then
+  SLAM_PARAMS_REL=$MAPPING_PARAMS
+  SLAM_PARAMS_ARGS=(-e "SLAM_PARAMS=/workspace/$MAPPING_PARAMS")
+  # an older snapshot would pass the checks below and hand ROS a missing file (Codex PR-2 implementation review 1)
+  [ -f "$SNAP/$MAPPING_PARAMS" ] || { echo "SLAM_WINDOW=0.8: $SNAP has no $MAPPING_PARAMS (an older snapshot)"; exit 2; }
+fi
+SPARSE_MIN_RETURNS=${SPARSE_MIN_RETURNS:-$SMR_DEFAULT}
+# at most five digits (a scan has 1600 beams): a longer number would wrap in the shell arithmetic below
+[[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] || { echo "SPARSE_MIN_RETURNS must be 0 (off) or a count of returns"; exit 2; }
+SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
+[ "$MODE" = slam ] || [ "$SPARSE_MIN_RETURNS" = 0 ] \
+  || { echo "SPARSE_MIN_RETURNS needs MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2; }
+[ "$SLAM_WINDOW" != 0.8 ] || [ "$SPARSE_MIN_RETURNS" -ge 150 ] \
+  || { echo "SPARSE_MIN_RETURNS must be at least 150 with SLAM_WINDOW=0.8 (a sparse keyframe jumps 2-11 m at 0.8)"; exit 2; }
 if [ "$BASE_NAME" = trailer ] && [ -z "$EXIT_CLEARANCE" ] && [ "$EXTRA_SETS_EXIT" = 0 ] \
     && awk -v k="$KEEPOUT" 'BEGIN { exit !(k + 0 == 0) }'; then
   EXIT_CLEARANCE=0.30
@@ -575,6 +588,7 @@ printf 'DOCKING_DEGENERATE_CONTINUE=%s DOCKING_DEGENERATE_CONTINUE_FROM=%s\n' "$
 printf 'SHORT_CUSP_ARC=%s SHORT_CUSP_ARC_FROM=%s\n' "$SHORT_CUSP_ARC" "$SHORT_CUSP_ARC_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SPARSE_MIN_RETURNS=%s\n' "$SPARSE_MIN_RETURNS" >> "$OUT/riib_defaults.txt"
 printf 'SLAM_WINDOW=%s\n' "$SLAM_WINDOW" >> "$OUT/riib_defaults.txt"
+[ "$MODE" != slam ] || printf 'SLAM_PARAMS=%s\n' "$SLAM_PARAMS_REL" >> "$OUT/riib_defaults.txt"
 printf 'TYRE_CONTACT=%s TYRE_CONTACT_FROM=%s\n' "$TYRE_CONTACT" "$TYRE_CONTACT_FROM" >> "$OUT/riib_defaults.txt"
 printf 'GOAL_CREEP_BAND=%s GOAL_CREEP_BAND_FROM=%s\n' "$GOAL_CREEP_BAND" "$GOAL_CREEP_BAND_FROM" >> "$OUT/riib_defaults.txt"
 printf 'SIDE=%s\n' "$SIDE" >> "$OUT/riib_defaults.txt"
