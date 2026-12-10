@@ -225,3 +225,39 @@ def test_faces_eighty_millimetres_apart_disagree_from_the_default_guesses():
     world = CORRIDOR + stubs
     m = match_insertion(scan(world, (0, 0, 0), beams=2880), scan(world, (0.40, 0, 0), beams=2880), 0.40)
     assert m.verdict == "unmeasured" or m.matched_m == pytest.approx(0.40, abs=0.005)
+
+
+def _matcher_that_never_meets_its_step_rule(monkeypatch, drift_m):
+    """match_scans as a noisy scan made it in the B2a Isaac run (s3_s40): the real match, reported not_converged
+    (pairings flipping in a cycle longer than two, the pose still); a second run from its end moves ``drift_m``."""
+    import dataclasses
+
+    from forklift_core.localization import insert_depth, scan_match
+
+    calls = {"n": 0}
+
+    def fake(reference, live, initial=(0.0, 0.0, 0.0), **kw):
+        real = scan_match.match_scans(reference, live, initial=initial, **kw)
+        calls["n"] += 1
+        settled = initial if calls["n"] % 2 == 0 else real.pose
+        pose = (settled[0] + (drift_m if calls["n"] % 2 == 0 else 0.0), settled[1], settled[2])
+        return dataclasses.replace(real, accepted=False, reason="not_converged", pose=tuple(pose))
+
+    monkeypatch.setattr(insert_depth, "match_scans", fake)
+    return calls
+
+
+def test_a_match_that_settles_without_meeting_the_step_rule_is_taken(monkeypatch):
+    """Stage B2a Isaac s3_s40: 4 of 6 noise draws refused a leave-out as not_converged though two runs ended within
+    0.1 mm of each other; the check then said unmeasured on a 24 mm shortfall."""
+    p0, end = scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0))
+    _matcher_that_never_meets_its_step_rule(monkeypatch, 0.0)
+    m = measure_insertion(p0, end, 0.40)
+    assert m.verdict == "measured" and m.matched_m == pytest.approx(0.40, abs=0.005)
+
+
+def test_a_match_still_moving_on_its_second_run_is_not_taken(monkeypatch):
+    p0, end = scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0))
+    _matcher_that_never_meets_its_step_rule(monkeypatch, 0.005)
+    m = measure_insertion(p0, end, 0.40)
+    assert m.verdict == "unmeasured"
