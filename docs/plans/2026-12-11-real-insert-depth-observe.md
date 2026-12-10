@@ -143,13 +143,12 @@ the DISARM confirmation), and the job's scipy search path recorded. A replay or 
 
 **Truth on the day** (Codex P2-6; review 2 P2-4: after the lift, the reversing and the transport the pallet may have
 slid on the forks, which is one of the things B3b is about). A new order-sheet row: before each autonomous insertion
-with the option on, a floor mark at the rear axle and a tape mark on the pallet's side; at the insert's end, before the
-lift, a phone photo of the pallet's side mark against a scale fixed to a fork and of the axle against the floor mark
-(the lift does not wait: the photo is taken in the stand the core already holds, or the insertion has no pre-lift
-truth); later, with the truck still, the axle's travel by tape between the floor marks and the forks' depth read from
-the photo, written with the run folder and the insertion serial the console shows. A measurement after the lowering is
+with the option on, a floor mark at the rear axle and a tape mark on the pallet's side; a phone on a stand filming the side
+(the pallet's mark against a scale taped to a fork, the axle against a floor scale) through the insertion -- the lift
+starts on the tick the stand is confirmed and does not wait, so the truth is the video's last frame before the forks
+rise; the axle's travel and the forks' depth are read from that frame and the first frame of the insertion, written with the run folder and the insertion serial the console shows. A measurement after the lowering is
 written as a separate field (`depth_after_lower`), never as the insertion's truth. An insertion without the pre-lift
-photo is left out of the depth accuracy.
+frame is left out of the depth accuracy.
 
 ## 4. PRs
 
@@ -184,8 +183,9 @@ Isaac). Raising the default to `observe` (C14 with the mode on).
     time within `COLLECT_S`; the diagnostic scan has its own deadline and never holds the verdict's submission.
   - P2-3: giving each scan the reference pose makes the odometry correction zero. Taken: each scan's pose interpolated
     at its middle from the STATE entries.
-  - P2-4: a tape reading after the lowering is not the insertion's depth. Taken: the pre-lift photo against a fork
-    scale is the truth, the after-lowering value a separate field, no photo no grade.
+  - P2-4: a tape reading after the lowering is not the insertion's depth. Taken: the side video's last frame before the
+    lift (a phone on a stand, scales on a fork and the floor) is the truth, the after-lowering value a separate field,
+    no such frame no grade.
   - P2-5: C14 with the mode on can pass with zero matches. Taken: the default needs a matching job inside the C14
     window with its scipy path.
   - Notes taken: the transition snapshot after the send and before `_collect()`, checked against the phase reached;
