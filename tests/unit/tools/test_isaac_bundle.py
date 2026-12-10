@@ -2346,3 +2346,16 @@ def test_the_mapping_params_under_a_runs_own_snap_are_among_the_inputs(tmp_path)
     got = ib.preflight_inputs([ib.Run(name="a", argv=["true"], cwd=str(tmp_path / "cwd"), env={"SNAP": str(snap)})],
                               tmp_path / "runner.py")
     assert os.path.realpath(snap / rel) in got
+
+
+def test_a_snapshot_that_depends_on_the_attempt_is_refused(tmp_path):
+    # the proof hashes $SNAP's mapping YAML before "{attempt}" is filled (Codex SLAM window PR-2 impl review 3 P2)
+    (tmp_path / "runner.py").write_text("")
+    run = ib.Run(name="a", argv=["true"], cwd=str(tmp_path), env={"SNAP": f"{tmp_path}/snap{{attempt}}"},
+                 retry_move=[str(tmp_path / "o")])
+    assert any("may not depend on the attempt" in p for p in ib.check_runs([run], tmp_path / "runner.py"))
+    data = b'{"name": "a", "argv": ["true"]}\n'
+    (tmp_path / "runs.jsonl.preflight.json").write_text(json.dumps(
+        {"list_sha256": hashlib.sha256(data).hexdigest(), "inputs": ib.preflight_inputs([run], tmp_path / "runner.py"),
+         "gpu_persistence": {"allowed_without": True, "boot_id": ib.boot_id(), "modes": {}}}))
+    assert any("may not depend on the attempt" in p for p in ib.verify_preflight(tmp_path / "runs.jsonl", data, [run], {}))

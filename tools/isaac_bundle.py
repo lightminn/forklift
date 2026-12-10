@@ -687,8 +687,8 @@ def verify_preflight(list_path, data: bytes, runs, environ, index=None, line=Non
     # a proof made before the scene candidates were hashed this way (a missing key, unlike a file recorded as absent
     # with None), and per-attempt scene folders, which no proof covers (check_runs refuses them too)
     for run in runs:
-        if any("{attempt}" in run.env.get(k, "") for k in ("SCENE_DIR", "SCENE")):
-            problems.append(f"{run.name}: SCENE_DIR / SCENE may not depend on the attempt")
+        if any("{attempt}" in run.env.get(k, "") for k in ("SCENE_DIR", "SCENE", "SNAP")):
+            problems.append(f"{run.name}: SCENE_DIR / SCENE / SNAP may not depend on the attempt")
     missing = sorted({SCENE_KEY + p for run in runs for p in scene_candidates(run)} - set(inputs))
     if missing:
         problems.append(f"{path} does not cover the scene files {missing}: run isaac_bundle.py check again")
@@ -721,10 +721,10 @@ def check_runs(runs, runner, timeout_s=120.0, info=None, environ=None) -> list[s
     problems = []
     for n, run in enumerate(runs):
         r = run.at(1)
-        if any("{attempt}" in run.env.get(k, "") for k in ("SCENE_DIR", "SCENE")):
+        if any("{attempt}" in run.env.get(k, "") for k in ("SCENE_DIR", "SCENE", "SNAP")):
             # the proof hashes the scene files a riib run may open (scene_candidates); per-attempt scene folders would
-            # put a retry's choice outside it (Codex round 8)
-            problems.append(f"{r.name}: SCENE_DIR / SCENE may not depend on the attempt (not run)")
+            # put a retry's choice outside it (Codex round 8); SNAP likewise for the mapping YAML (SLAM window PR-2)
+            problems.append(f"{r.name}: SCENE_DIR / SCENE / SNAP may not depend on the attempt (not run)")
             continue
         if PATH_DISPLAY_DIAGNOSTIC_ENV in {**environ, **r.env}:
             # path display plan (2026-11-14): the diagnostic display modes put the line into the perception renders
