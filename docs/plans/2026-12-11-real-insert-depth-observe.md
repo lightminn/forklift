@@ -3,7 +3,7 @@
 Lead 2026-12-11 (item 3 of the hardware-day preparation order): the real loop runs stage B's check with the truck's own
 A2M12 scans and records it; nothing about the motion changes. Stage B and its Isaac results:
 `docs/plans/2026-12-10-insert-depth-lidar-check.md` (B1 core, B2a observe, B2c cost, B2b re-drive). Status: plan,
-Codex plan review 1 taken in (section 6).
+Codex plan reviews 1-2 taken in (section 6).
 
 ## 1. What it is for
 
@@ -38,37 +38,55 @@ from the loop is inside a `try`; nothing raises into the tick.
 - every layer scan the run's scan feed takes (`real_run.scan_feed`, beside `standstill.offer`): `first_s` / `last_s`
   (already widened by the stamp uncertainty: the earliest first beam and the latest last beam), angles, ranges,
   `valid`, `self_hit`, `limit_m`, and the layer's `range_min`;
-- every odometry history entry (`loop.odom_listeners`: `(lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok)`
-  per STATE, the loop's own `odom_entry`) with the loop's `odom_gen`;
-- the scan source's boundaries (`loop.scan_boundary`: a feed generation change) and the IMU's generation;
+- every STATE's odometry history entry (the loop's own `odom_entry`: `(lo_s, hi_s, pose, continuous, included,
+  speed_ok, yaw_ok)`) with that STATE's `lift_m` and the loop's `odom_gen`, from `_odom_entry` (one call beside the
+  existing `odom_listeners`, which keep their one-argument form);
+- the scan source's boundary counter (the operating `scan_events` count raised before a scan is handed on; a replay
+  passes its source generation with the scan, which 7r today hands only to SLAM -- B3-2 adds it) and the IMU's
+  generation;
 - every IMU accel interval the loop takes (`_pull_imu`, beside `imu_watch.add_interval`), kept about 10 s;
-- each tick: core time, the core's new phase transitions (`state["transitions"]` since the last look), the mission
-  id, `core.commands.mission_gen`; at the transition into `insert` the applied correction's rear (`core.hooks.rear()`),
+- each tick, after the send and before `_collect()` (where `_standstill_tick` looks): core time, the core's new phase
+  transitions (`state["transitions"]` since the last look, each checked against the phase the core actually reached
+  that tick, since the row is appended before `ms.phase` changes), the mission id, `core.commands.mission_gen`; at the transition into `insert` the applied correction's rear (`core.hooks.rear()`),
   the insert path's goal (`core.paths["insert"].poses[-1]`) and the arrival record at the insert's end (the core's
   `insert_end_off_target`, C's `insert_end_fit`, the end reason);
 - the LiDAR mount in the rear-axle frame (the run's `lidar_mount`, yaw included).
 
-**Still over a scan** (Codex P2-2: a tick's pose is the last STATE read, not the whole beam window). A scan is standing
-against a reference odometry pose when the history holds an entry ending at or before its `first_s` and one starting at
-or after its `last_s`, every entry from the one to the other is continuous, included and within 1 mm and 1 mrad of the
-reference pose, and `odom_gen` and the scan's feed generation did not change between them. Its odometry is that pose.
+**Still over a scan** (Codex P2-2: a tick's pose is the last STATE read, not the whole beam window; review 2 P2-1: a
+constant rear axle does not hold the forks). A scan is standing when the history holds an entry ending at or before its
+`first_s` and one starting at or after its `last_s`, and every entry from the one to the other is continuous and
+included, every one has a finite `lift_m` within `LIFT_STILL_M` (2 mm, the STATE's lift resolution and its noise) of
+the first one's, every pose is within 1 mm and 1 mrad of the first one's, and `odom_gen`, the scan's boundary counter
+and the IMU generation did not change between them. All three are required: a slow approach's small displacement alone
+or a held body while the lift moves is not a stand. **Its odometry** (review 2 P2-3) is the pose interpolated at the
+scan's middle `(first_s + last_s) / 2` from the two entries around it (by their interval midpoints, as `place_scan`
+does at the first beam), not a reference pose; so `end_odom`, `arrival_odom` and `p0_map_rear` carry the real sub-mm
+differences.
 
-**`P0`.** The insertion starts at the transition into `insert`. `P0` is the newest scan that is standing against the
-odometry at the transition and whose standing run reaches the transition (the last entry before the transition is in
-that run), decided at the first entry that leaves the reference (or at the insert's end). C enters `insert` from a
+**Deciding late** (review 2 P2-2: the scan feed runs in `_head()` before `core.arrive()`, so a scan whose window ends
+before a transition, and the STATE after it, can arrive on later ticks). At a transition the observer fixes only the
+time, the odometry pose, the lift, the goal and the generations; it decides each scan once its data are in, within a
+collection deadline of `COLLECT_S` (1.0 s: two A2M12 scan periods, the STATE delay bound and margin) after the bound it
+waits for, and the choice is by acquisition time, never by arrival.
+
+**`P0`.** The insertion starts at the transition into `insert`. The bound is the first STATE entry after the
+transition that leaves the stand (pose, lift or a generation), else the insert's end. `P0` is the newest standing scan
+whose `last_s` is at or before the transition and whose stand runs to the transition, decided once that bound and the
+deadline after it have passed. C enters `insert` from a
 proven stand, so a `P0` is usual there; A's approach has no stand before the insert, and `no_p0` is the normal result
 (the endpoint branch's 1 s stand gives one when it applies). `p0_map_rear` is the correction's rear at the transition
-composed with the odometry from the transition back to `P0` (zero within 1 mm by the rule, still composed).
+composed with the odometry from the transition back to `P0`'s pose (sub-mm by the rule, still composed).
 
-**End scan (the verdict's).** At the transition `insert -> lift`: the newest scan standing against the odometry at the
-transition whose `first_s` is at or after the start of that stand (the first entry of the run that reaches the
-transition) and whose `last_s` is at or before the transition tick. None: `no_end_scan_before_lift` (the verdict is
-`unmeasured`). The odometry at the end scan and at the transition are passed separately (`end_odom`, `arrival_odom`).
+**End scan (the verdict's).** At the transition `insert -> lift`: the newest standing scan whose `first_s` is at or
+after the start of the stand that runs to the transition and whose `last_s` is at or before the transition's time,
+decided `COLLECT_S` after the transition. None: `no_end_scan_before_lift` (the verdict is `unmeasured`). The end scan's
+pose and the transition's pose are passed apart (`end_odom`, `arrival_odom`).
 
 **End scan (diagnostic).** Also the first scan after the transition that is standing against the same reference
-(during the lift, wheels still), decided when it is whole or the odometry leaves; its match is recorded as
-`during_lift` with the STATE lift range and the IMU tilt change over it, so that the hardware day can compare it with
-the tape. It never sets the verdict or a warning.
+(during the lift, wheels still; the lift is allowed to move here), with its own deadline of 3 s after the transition;
+it is matched in the same job only if it is in by the time the verdict's pair is decided, else in a second job after
+the first when the worker is free, and never holds the verdict's submission. Its match is recorded as `during_lift`
+with the STATE lift range and the IMU tilt change over it. It never sets the verdict or a warning.
 
 **Tilt.** The mean accel over each scan's span (at least 10 samples, the IMU generation unchanged from `P0` to the end
 scan); the angle between the two directions goes to `observe_insertion` as `(0, angle)` against `(0, 0)`; over
@@ -93,7 +111,8 @@ process (`concurrent.futures.ProcessPoolExecutor(max_workers=1)`, spawn context)
   match); its result (scipy's search path, the time) is in the run's header row. Not warm by the first insertion:
   observe is off for the run with one warning (`insert_depth_worker_not_ready`);
 - one job at a time; a second insertion while one runs is recorded `unmeasured` / `busy` (its raw scans kept);
-- the loop submits once the verdict's pair (and the diagnostic scan, or its absence) is decided and looks at `done()`
+- the loop submits once the verdict's pair is decided (`P0` and the end scan, or the reason one is missing) and looks
+  at `done()`
   each tick; a result not back 30 s after submission is `unmeasured` / `wall_time`, and a dead or broken worker
   `unmeasured` / `worker`: in both cases observe is off for the rest of the run (no new process during a mission);
 - at the run's end, after the existing DISARM confirmation and device release, the worker is terminated and joined with
@@ -117,13 +136,20 @@ the record's 8 KiB): ids, stamps, reasons, verdict, `matched_m`, `highest_m`, `r
 **Option.** `config/real/autonomy.yaml` `insert_depth_check: off | observe`, the operating file's value **`off`**
 (Codex P2-4: a C HIL comparison does not raise a default; synthetic HIL scans are instantaneous and cannot meet the
 IMU condition). It is switched on for the hardware day's insertions by the lead; the default rises only with C14
-evidence recorded with the mode on (no missed ticks, STATE freshness, the 25 ms send gate, the layer's close, the DISARM
-confirmation) on the same Jetson. A replay or HIL run takes the same key.
+evidence on the same Jetson in which matching jobs actually ran beside the control ticks (review 2 P2-5: a warm-up
+failure or no end scan leaves zero matches and C14 would still pass) -- at least one job's start-to-result span inside
+the C14 window with the ticks there passing (no missed ticks, STATE freshness, the 25 ms send gate, the layer's close,
+the DISARM confirmation), and the job's scipy search path recorded. A replay or HIL run takes the same key.
 
-**Truth on the day** (Codex P2-6). A new order-sheet row: for each autonomous insertion with the option on, with the
-truck standing before the lift (or after the lowering), the forks' depth into the pockets by tape at both forks, and the
-rear axle's travel along the insert by tape between two floor marks, written with the run folder and the insertion
-serial the console shows. Without that, B3's verdicts cannot be graded and B3b is not decided on them.
+**Truth on the day** (Codex P2-6; review 2 P2-4: after the lift, the reversing and the transport the pallet may have
+slid on the forks, which is one of the things B3b is about). A new order-sheet row: before each autonomous insertion
+with the option on, a floor mark at the rear axle and a tape mark on the pallet's side; at the insert's end, before the
+lift, a phone photo of the pallet's side mark against a scale fixed to a fork and of the axle against the floor mark
+(the lift does not wait: the photo is taken in the stand the core already holds, or the insertion has no pre-lift
+truth); later, with the truck still, the axle's travel by tape between the floor marks and the forks' depth read from
+the photo, written with the run folder and the insertion serial the console shows. A measurement after the lowering is
+written as a separate field (`depth_after_lower`), never as the insertion's truth. An insertion without the pre-lift
+photo is left out of the depth accuracy.
 
 ## 4. PRs
 
@@ -150,6 +176,20 @@ Isaac). Raising the default to `observe` (C14 with the mode on).
 
 ## 6. Self-review
 
+- Codex plan review 2 (2026-12-11): no P1, five P2, all taken:
+  - P2-1: a constant rear axle does not prove the forks still (raised A: `raise_pick -> insert`). Taken: the stand needs
+    each STATE's lift within 2 mm too, with the pose and the generations; displacement alone is never enough.
+  - P2-2: deciding on the transition tick loses a pre-lift scan or STATE that arrives a tick later; the diagnostic scan
+    could hold the verdict's job. Taken: the transition fixes its time and pose only, scans are decided by acquisition
+    time within `COLLECT_S`; the diagnostic scan has its own deadline and never holds the verdict's submission.
+  - P2-3: giving each scan the reference pose makes the odometry correction zero. Taken: each scan's pose interpolated
+    at its middle from the STATE entries.
+  - P2-4: a tape reading after the lowering is not the insertion's depth. Taken: the pre-lift photo against a fork
+    scale is the truth, the after-lowering value a separate field, no photo no grade.
+  - P2-5: C14 with the mode on can pass with zero matches. Taken: the default needs a matching job inside the C14
+    window with its scipy path.
+  - Notes taken: the transition snapshot after the send and before `_collect()`, checked against the phase reached;
+    the operating `scan_events` counter as the scan generation; the replay passes its source generation with the scan.
 - Codex plan review 1 (2026-12-11): no P1, six P2, one P3, all taken:
   - P2-1: the end scan during the lift (forks, load, occlusion; an IMU mean cannot rule them out; the D435i is on the
     carriage). Taken: the verdict only from a scan wholly between the stand's start and the lift transition, else
