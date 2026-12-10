@@ -9,10 +9,12 @@ from __future__ import annotations
 import math
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools"))
@@ -169,9 +171,15 @@ class _Owner:
 
     def __init__(self):
         self.src, self.color_tap, self.started = _Src(), None, False
+        self.missing, self.first_wait = [], None
 
     def loss_probe(self):
         return None
+
+    def wait_first(self, timeout_s):
+        if self.first_wait is not None:
+            time.sleep(self.first_wait)
+        return list(self.missing)
 
 
 class _Hold:
@@ -440,3 +448,85 @@ def test_the_start_window_runs_from_the_first_callback_not_the_first_read():
     d.tap(10 * S + 46 * 66 * MS, _rgb(), 2, 66.0)
     d.step(10 * S + 46 * 66 * MS + 10 * MS)
     assert d.off == "camera_restart: frame 46 -> 2, device ms 3036.000 -> 66.000"
+
+
+# --- #27: one hardware reset when a stream never starts -------------------------------------------------------------
+def _holds(*missing):
+    out = []
+    for m in missing:
+        h = _Hold()
+        h.owner.missing = list(m)
+        out.append(h)
+    return out
+
+
+def _factory(holds):
+    it = iter(holds)
+    return lambda: next(it)
+
+
+def test_a_silent_stream_resets_the_device_once_and_opens_it_afresh():
+    a, b = _holds(["g", "a"], [])
+    resets = []
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]),
+                         reset=lambda serial: resets.append(serial) or {"gone_s": 0.5, "back_s": 3.0})
+    assert resets == ["123"] and a.closed.is_set() and not b.closed.is_set()
+    assert got.hold is b and b.owner.color_tap == got.display.tap and b.order == [("start", True)]
+    assert got.reset == {"missing": ["g", "a"], "gone_s": 0.5, "back_s": 3.0, "still_missing": []}
+
+
+def test_no_reset_when_every_stream_came():
+    (a,) = _holds([])
+    resets = []
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a]), reset=lambda s: resets.append(s))
+    assert resets == [] and got.reset is None and got.hold is a
+
+
+def test_colour_still_silent_after_the_reset_is_no_picture_and_both_closed():
+    a, b = _holds(["color"], ["color"])
+    with pytest.raises(tc.CameraUnavailable, match="first_sample_missing_after_reset:color"):
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]), reset=lambda s: {})
+    assert a.closed.is_set() and b.closed.is_set()
+
+
+def test_another_stream_still_silent_keeps_the_picture_and_says_so():
+    a, b = _holds(["a"], ["a"])
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]), reset=lambda s: {})
+    assert got.hold is b and got.reset["still_missing"] == ["a"]
+
+
+def test_a_failed_reset_is_no_picture_with_its_reason():
+    import d435i_owner as d4
+
+    a, b = _holds(["g"], [])
+
+    def reset(serial):
+        raise d4.CameraResetFailed("camera_reset_failed: 123 not back within 15 s")
+
+    with pytest.raises(tc.CameraUnavailable, match="not back within"):
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]), reset=reset)
+    assert a.closed.is_set() and b.order == []
+
+
+def test_past_the_deadline_no_reset_is_made_and_the_started_hold_is_kept_for_the_end():
+    (a,) = _holds(["g"])
+    a.owner.first_wait = 0.4
+    a.started = True  # as OwnerHold after its start: kept for the session's end, not closed by the thread
+    resets = []
+    with pytest.raises(tc.CameraUnavailable, match="open_timeout") as err:
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a]), deadline_s=0.1,
+                       reset=lambda s: resets.append(s))
+    time.sleep(0.6)
+    assert resets == [] and not a.closed.is_set() and err.value.late.hold is a
+
+
+def test_a_reset_under_way_extends_the_start_wait():
+    a, b = _holds(["g"], [])
+
+    def slow_reset(serial):
+        time.sleep(0.4)
+        return {}
+
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]), deadline_s=0.2,
+                         reset_extra_s=5.0, reset=slow_reset)
+    assert got.hold is b and got.reset["missing"] == ["g"]

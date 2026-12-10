@@ -390,3 +390,30 @@ def test_a_failed_close_is_the_final_verdict_the_console_is_shown_and_the_exit(m
     assert kinds[-1] == "final" and kinds.count("final") == 1, kinds[-5:]
     if case == "camera_close":
         assert [e["event"] for e in owner_events(tmp_path)][-2:] == ["closed", "close_failed"]
+
+
+# --- #27: one hardware reset when a stream never starts (lead 2026-12-07) -------------------------------------------
+def test_a_silent_stream_at_the_start_is_reset_once_and_the_run_goes_on(mcu_model, tmp_path):
+    site = owner_site(tmp_path / "site")
+    with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),
+                   fake_owner=fake(tmp_path, first_missing=[["g", "a"], []])) as run:
+        assert run.wait_console() is not None, _explain(run)
+        run.bridge.closing()
+        run.finish(signal.SIGINT, timeout=60)
+    ev = [e["event"] for e in owner_events(tmp_path)]
+    assert ev.index("reset") < ev.index("locked", ev.index("reset")), ev  # closed, reset, then a fresh lock
+    assert ev.count("locked") == 2, ev
+    warn = [r for r in run.rows() if r.get("t") == "warning" and r.get("kind") == "camera_reset"]
+    assert len(warn) == 1 and warn[0]["missing"] == ["g", "a"] and warn[0]["still_missing"] == [], warn
+
+
+def test_a_reset_that_fails_refuses_the_start_before_any_motion_byte(mcu_model, tmp_path):
+    site = owner_site(tmp_path / "site")
+    with operating(mcu_model, tmp_path, site, duration_s=30, extra_argv=owner_argv(site),
+                   fake_owner=fake(tmp_path, first_missing=[["g"]], reset_fails=True)) as run:
+        code = run.finish(timeout=60)
+        end = run.end()
+    assert code == 2, _explain(run)
+    assert end["end"]["refused"] == ["camera_first_sample_missing:g",
+                                     f"camera_reset_failed: {MOUNT[0]} not back within 15 s"], end
+    assert _motion_bytes(run.writes()) == 0

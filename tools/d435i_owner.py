@@ -73,6 +73,8 @@ class D435iOwner:
         self._consumer: tuple | None = None
         self.facts: dict | None = None  # the capture facts the fingerprint was computed from (5b-2a)
         self._received = {s: {"frames": 0, "last_t1_ns": None} for s in ("depth", "color")}
+        # #27: each stream's first arrival (one dict store per stream, from its SDK thread), for the start's wait
+        self._first: dict = {}
         self._running = False
         self.depth_scale: float | None = None
         # teleop console (b): a display's colour tap, set before the start -- called last in the colour callback with
@@ -103,6 +105,8 @@ class D435iOwner:
                 c.add(float(device_time_s), self._now(), payload, domain)
 
     def _on_sample(self, stream, dev_us, ts_ms, dom, xyz) -> None:
+        if stream not in self._first:
+            self._first[stream] = self._now_or_none()
         if stream == "a":
             self._route("accel", ts_ms / 1000.0, tuple(float(v) for v in xyz), str(dom))
         if self._lost_flag is not None:
@@ -113,6 +117,8 @@ class D435iOwner:
                 c[0](stream, dev_us, ts_ms, dom, xyz)  # the consumer's callback: short, never re-enters the owner
 
     def _on_depth(self, n, ts_ms, dom, meta, units, intr, pixels, t1_ns=None) -> None:
+        if "depth" not in self._first:
+            self._first["depth"] = self._now_or_none()
         self.depth_scale = float(units)
         self._route("depth", ts_ms / 1000.0, pixels, str(dom))
         # counted with or without a ring (no camera_owner.yaml: no entry time, the owner's clock instead)
@@ -128,6 +134,8 @@ class D435iOwner:
                     pass
 
     def _on_color(self, n, ts_ms, dom, intr, extr, pixels, t1_ns=None) -> None:
+        if "color" not in self._first:
+            self._first["color"] = self._now_or_none()
         if t1_ns is not None:
             self._count("color", t1_ns)
             self._to_ring("color", t1_ns, n, ts_ms, dom, {"pixels": pixels, "intrinsics": intr, "extrinsics": extr})
@@ -165,6 +173,24 @@ class D435iOwner:
         r = self._received[stream]  # one SDK thread per stream writes its own entry
         r["frames"] += 1
         r["last_t1_ns"] = None if t1_ns is None else int(t1_ns)
+
+    def expected_first(self) -> tuple:
+        """The streams a started owner should deliver: gyro, accel, depth, and colour when it was opened."""
+        return ("g", "a", "depth") + (("color",) if self.src.rgb is not None else ())
+
+    def missing_first(self) -> list:
+        """The expected streams that have not delivered a first sample or frame yet (#27)."""
+        return [s for s in self.expected_first() if s not in self._first]
+
+    def wait_first(self, timeout_s: float, *, clock=time.monotonic, sleep=time.sleep, poll_s: float = 0.05) -> list:
+        """Wait up to ``timeout_s`` for every expected stream's first arrival; the ones still missing ([] = all
+        came). A loss reported meanwhile ends the wait (the loss path owns it; what is missing is returned)."""
+        end = clock() + float(timeout_s)
+        while True:
+            missing = self.missing_first()
+            if not missing or self._lost_flag is not None or clock() >= end:
+                return missing
+            sleep(poll_s)
 
     def stream_counts(self) -> dict:
         """Per ring stream: frames received and the newest entry time (the ring's own counts merge the streams)."""
@@ -472,6 +498,61 @@ def hold_d435i(depth_cfg, camera, *, accel_hz: int, gyro_hz: int, accel_gap_s: f
     return OwnerHold(owner, lock)
 
 
+# --- #27: one hardware reset when a stream never starts (session start only) ------------------------------------------
+FIRST_SAMPLE_S = 3.0   # a started owner's every stream delivers its first sample / frame within this (normally < 1 s)
+RESET_GONE_S = 5.0     # after hardware_reset the device leaves the bus within this (not seen leaving: waited out)
+RESET_BACK_S = 15.0    # ... and is listed again within this
+RESET_POLL_S = 0.25
+
+
+class CameraResetFailed(RuntimeError):
+    """The hardware reset could not be made or the device did not come back (``camera_reset_failed:<why>``)."""
+
+
+def _serials(rs) -> list:
+    return [str(d.get_info(rs.camera_info.serial_number)) for d in rs.context().query_devices()]
+
+
+def reset_device(serial: str, *, rs=None, gone_s: float = RESET_GONE_S, back_s: float = RESET_BACK_S,
+                 clock=time.monotonic, sleep=time.sleep, poll_s: float = RESET_POLL_S) -> dict:
+    """``hardware_reset`` the device of ``serial`` (a fresh device list; no owner of it may be open -- the caller closed
+    it and released its lock), then wait for it to leave the bus and be listed again. Returns the timings; raises
+    ``CameraResetFailed`` when it is not listed, the reset call fails, or it does not come back within ``back_s``."""
+    if rs is None:
+        import pyrealsense2 as rs
+    devs = [d for d in rs.context().query_devices() if str(d.get_info(rs.camera_info.serial_number)) == serial]
+    if not devs:
+        raise CameraResetFailed(f"camera_reset_failed: {serial} not listed")
+    t0 = clock()
+    try:
+        devs[0].hardware_reset()
+    except Exception as exc:  # noqa: BLE001 -- the SDK's own error, named
+        raise CameraResetFailed(f"camera_reset_failed: hardware_reset {type(exc).__name__}: {exc}") from exc
+    gone = None
+    while clock() - t0 < gone_s:
+        if serial not in _serials(rs):
+            gone = clock() - t0
+            break
+        sleep(poll_s)
+    t1 = clock()
+    while clock() - t1 < back_s:
+        if serial in _serials(rs):
+            return {"gone_s": gone, "back_s": clock() - t0}
+        sleep(poll_s)
+    raise CameraResetFailed(f"camera_reset_failed: {serial} not back within {back_s:g} s")
+
+
+def reset_and_rehold(hold: OwnerHold, hold_factory, *, rs=None, reset=reset_device) -> tuple[OwnerHold, dict]:
+    """#27 (lead 2026-12-07): the started ``hold`` whose streams did not all start is closed (stop, then its lock
+    released -- a close that raises is raised, the lock kept, and nothing is reset), its device hardware-reset and
+    waited for, and a fresh hold built by ``hold_factory`` (a new lock on the re-listed device, a new owner; not
+    started). Session start only: never on a running session's loss, which stays the loss path's (final)."""
+    serial = str(hold.owner.serial)  # read before the close
+    hold.close()
+    info = reset(serial, rs=rs)
+    return hold_factory(), info
+
+
 def _machine_id() -> str | None:
     try:
         with open("/etc/machine-id", encoding="ascii") as f:
@@ -502,4 +583,5 @@ def _known(value: str) -> str | None:
     return None if not v or v.startswith("unknown") else v
 
 
-__all__ = ["CameraLockRefused", "D435iOwner", "STREAMS", "StationaryRefused"]
+__all__ = ["CameraLockRefused", "CameraResetFailed", "D435iOwner", "FIRST_SAMPLE_S", "STREAMS", "StationaryRefused",
+           "reset_and_rehold", "reset_device"]

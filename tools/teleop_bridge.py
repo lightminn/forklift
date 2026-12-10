@@ -2,12 +2,15 @@
 """S6 console teleop bridge (docs/design/2026-11-12-teleop-bridge.md): the operator console -> the arbiter -> the
 encoder speed cap -> McuLinkHost, on a real MCU over a serial link, outside the Isaac live runtime.
 
-The floor permission has no scan source yet (bring-up 7 adds the A2M12): it is always 0, so the wheels do not turn
--- the lease, STOP, re-arm, the MCU ARM/DISARM and the zero DRIVEs close now (design 8). The operator states nothing
-at start (lead assignment 2026-12-07; design 7 as changed): the bridge takes empty forks out of any pocket with the lift
-low, shows that on the console as what to look at before driving and writes it into the record header as assumed; it
-reads the recovery record itself and warns, shows and records an open or unreadable one without refusing. The old
-statement flags (``--empty-forks --forks-clear --lift-low --no-open-recovery``) are still taken and change nothing.
+The floor permission is the A2M12 scan permit (bring-up 7b, ``--scan-socket``;
+docs/design/2026-11-16-bridge-scan-permit.md). Without a scan source it is 0 (``no_scan``): a ``--no-degrade`` session
+does not turn the wheels and the console says why, while DEGRADE (below) gives the operator's duty cap instead
+(``--synthetic-permit``: the rehearsal's model-only permission). The lease, STOP, re-arm, the MCU ARM/DISARM and the
+zero DRIVEs hold either way. The operator states nothing at start (lead assignment 2026-12-07; design 7 as changed):
+the bridge takes empty forks out of any pocket with the lift low, shows that on the console as what to look at before
+driving and writes it into the record header as assumed; it reads the recovery record itself and warns, shows and
+records an open or unreadable one without refusing. The old statement flags (``--empty-forks --forks-clear
+--lift-low --no-open-recovery``) are still taken and change nothing.
 
 usage: teleop_bridge.py --device D [--baud B] [--port 8765] [--host 127.0.0.1] [--web-root console/web]
                         [--record run.jsonl [--markers]] [--duration-s S] [--no-degrade] [--duty-cap C]
@@ -1546,10 +1549,15 @@ def start_camera(bridge, store, record, *, opener=None):
         bridge.start_notes.append(f"깊이 화면 없음({depth_why or 'not_made'}) — 조종은 그대로")
     if camera.model is None:
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
+    reset = getattr(camera, "reset", None)
+    if reset is not None:  # #27: the open's one hardware reset
+        still = [m for m in reset.get("still_missing") or [] if m != "color"]
+        bridge.start_notes.append(f"카메라 재설정 1회(첫 표본 없음: {','.join(reset['missing'])})"
+                                  + (f" — 아직 없음: {','.join(still)}" if still else " — 정상"))
     if record is not None:
         record.put_row({"t": "camera", "on": True, "width": camera.width, "model": camera.model,
                         "model_why": camera.model_why, "depth": camera.depth is not None, "depth_why": depth_why,
-                        "host_ns": time.monotonic_ns()})
+                        "reset": reset, "host_ns": time.monotonic_ns()})
     return camera, camera.hold.close
 
 

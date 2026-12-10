@@ -488,6 +488,48 @@ def _hold_camera(rr, prep, held, end, owner_factory) -> int | None:
         return refuse(changed)
     try:
         hold.start()
+    except (RuntimeError, OSError, ValueError) as err:
+        return refuse([f"camera_start_failed:{type(err).__name__}:{err}"])
+    import d435i_owner as d4  # the factory already imported it (the SDK is imported by hold_d435i, not here)
+
+    missing = hold.owner.wait_first(d4.FIRST_SAMPLE_S)
+    if missing:
+        # #27 (lead 2026-12-07): a stream that never started -- the owner closed, the device hardware-reset once, a
+        # fresh lock and owner started again; before any byte to the board and before the sources (session start only)
+        t0 = time.monotonic()
+        serial = str(hold.owner.serial)  # read before the close
+        reset = getattr(owner_factory, "reset_device", None) or d4.reset_device  # a test factory brings its own
+        try:
+            hold.close()
+        except Exception as err:  # noqa: BLE001 -- still held: the cleanup closes it again; nothing is reset
+            return refuse([f"camera_first_sample_missing:{','.join(missing)}",
+                           f"camera_close_failed:{type(err).__name__}:{err}"])
+        held.owner_hold = None
+        try:
+            info = reset(serial)
+        except d4.CameraResetFailed as err:
+            return refuse([f"camera_first_sample_missing:{','.join(missing)}", str(err)])
+        try:
+            held.owner_hold = hold = owner_factory(cfgs)
+        except CameraLockRefused as err:
+            return refuse([f"camera:{err}"])
+        except (RuntimeError, ImportError, OSError) as err:
+            return refuse([f"camera_unopenable:{type(err).__name__}:{err}"])
+        changed = rr.owner_config_changed(prep.paths, prep.hashes)
+        if changed:
+            return refuse(changed)
+        try:
+            hold.start()
+        except (RuntimeError, OSError, ValueError) as err:
+            return refuse([f"camera_start_failed:{type(err).__name__}:{err}"])
+        still = hold.owner.wait_first(d4.FIRST_SAMPLE_S)
+        held.camera_reset = {"missing": list(missing), "still_missing": list(still), **info,
+                             "spent_s": time.monotonic() - t0}
+        end["camera_reset"] = dict(held.camera_reset)
+        if [m for m in still if m != "color"]:
+            # depth or the IMU (the safety watch's input) still silent: the start is refused as any camera failure
+            return refuse([f"camera_first_sample_missing_after_reset:{','.join(still)}"])
+    try:
         held.owner_face = hold.owner.imu_face()
     except (RuntimeError, OSError, ValueError) as err:
         return refuse([f"camera_start_failed:{type(err).__name__}:{err}"])
@@ -709,6 +751,13 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         code = _hold_camera(rr, prep, held, end, owner_factory)
         if code is not None:
             return code
+        reset = getattr(held, "camera_reset", None)
+        if reset is not None:
+            # #27: the reset's own time is the start's, not a slow step's; a colour still silent is a warning only
+            deadline += float(reset["spent_s"])
+            record.put({"t": "warning", "kind": "camera_reset", **reset})
+            _screen_lines([f"camera_reset: {','.join(reset['missing'])} did not start; the D435i was reset once"
+                           + (" (colour still silent: no colour)" if reset["still_missing"] else "")])
         if stop.is_set() or _remaining(deadline) <= 0:
             end["reason"] = "signal" if stop.is_set() else "real_startup_slow:camera"
             return EXIT_FAILED

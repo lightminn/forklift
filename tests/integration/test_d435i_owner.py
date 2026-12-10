@@ -348,3 +348,88 @@ def test_a_window_with_too_few_samples_for_the_opened_rate_is_refused(tmp_path):
     finally:
         owner.close()
     assert e.value.code == "too_few_samples"
+
+
+# --- #27: the start's wait for every stream, and the one hardware reset ----------------------------------------------
+class GyroAccelFrame(MotionFrame):
+    """Gyro and accel by turns, as the real motion module sends both."""
+
+    def get_profile(self):
+        return Profile("stream.gyro" if self.n % 2 else "stream.accel", "format.motion_xyz32f", fps=200)
+
+
+def test_every_stream_s_first_arrival_is_waited_for(tmp_path):
+    owner, _ = make_owner(tmp_path, motion_frame=GyroAccelFrame)
+    assert owner.missing_first() == ["g", "a", "depth"]  # nothing before the start
+    owner.start()
+    try:
+        assert owner.wait_first(2.0) == []
+    finally:
+        owner.close()
+
+
+def test_a_stream_that_never_starts_is_named_after_the_wait(tmp_path):
+    owner, _ = make_owner(tmp_path)  # the plain fake sends accel only: the gyro never comes
+    owner.start()
+    try:
+        t0 = time.monotonic()
+        assert owner.wait_first(0.5) == ["g"]
+        assert time.monotonic() - t0 >= 0.5
+    finally:
+        owner.close()
+
+
+class _Dev:
+    def __init__(self, bus, serial):
+        self.bus, self.serial = bus, serial
+
+    def get_info(self, key):
+        return self.serial
+
+    def hardware_reset(self):
+        self.bus.reset_at = self.bus.clock()
+
+
+class _Bus:
+    """A device list in time: after a reset the serial is gone for ``gone`` s, then back after ``back`` s (None: never)."""
+
+    def __init__(self, serial="SN1", gone=0.6, back=2.0):
+        self.serial, self.gone, self.back, self.t, self.reset_at = serial, gone, back, 0.0, None
+        self.rs = type("rs", (), {"camera_info": type("ci", (), {"serial_number": "sn"}),
+                                  "context": lambda _self=None: self})
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def query_devices(self):
+        if self.reset_at is not None:
+            dt = self.t - self.reset_at
+            if dt >= self.gone and (self.back is None or dt < self.back):
+                return []
+        return [_Dev(self, self.serial)]
+
+
+def test_reset_device_waits_for_the_device_to_leave_and_come_back():
+    bus = _Bus()
+    info = own.reset_device("SN1", rs=bus.rs, clock=bus.clock, sleep=bus.sleep, poll_s=0.1)
+    assert bus.reset_at == 0.0 and info["gone_s"] == pytest.approx(0.6) and info["back_s"] == pytest.approx(2.0)
+
+
+def test_reset_device_refuses_a_device_that_does_not_come_back_or_is_not_listed():
+    bus = _Bus(back=None)
+    with pytest.raises(own.CameraResetFailed, match="not back within"):
+        own.reset_device("SN1", rs=bus.rs, clock=bus.clock, sleep=bus.sleep, poll_s=0.1, back_s=3.0)
+    with pytest.raises(own.CameraResetFailed, match="not listed"):
+        own.reset_device("OTHER", rs=_Bus().rs)
+
+
+def test_reset_and_rehold_closes_first_then_resets_then_builds_afresh():
+    order = []
+    old = type("H", (), {"owner": type("O", (), {"serial": "SN1"})(),
+                         "close": lambda self: order.append("close")})()
+    new, info = own.reset_and_rehold(old, lambda: order.append("build") or "fresh",
+                                     reset=lambda serial, rs=None: order.append(("reset", serial)) or {"back_s": 1})
+    assert order == ["close", ("reset", "SN1"), "build"] and new == "fresh" and info == {"back_s": 1}
