@@ -231,7 +231,7 @@ def with_half_play(result: dict, half_play_rad: float):
         raise ValueError("the result's run already scaled its curvature for a half play")
     from forklift_core.control.steering_play import play_curvature_scale
 
-    g = result["chassis_model"]["drive_geometry"]
+    g = result["arguments"]["drive_geometry"]  # a run result.json keeps it in its arguments
     scale = play_curvature_scale(g["wheelbase_m"], g["track_m"], g["max_steering_rad"], half_play_rad)
     config = {**result["travel_planner_config"]}
     config["curvature_limit_inv_m"] = config["curvature_limit_inv_m"] * scale
@@ -243,7 +243,7 @@ def tour_half_play(result: dict, half_play_rad: float) -> tuple:
     """(half play, curvature scale) the tour is planned for: the option's, else the one its result's run already
     scaled with (Codex curvature review 2 P2: such a tour keeps the scaled limit, so it must say so)."""
     if half_play_rad:
-        g = result["chassis_model"]["drive_geometry"]
+        g = result["arguments"]["drive_geometry"]  # a run result.json keeps it in its arguments
         from forklift_core.control.steering_play import play_curvature_scale
 
         return float(half_play_rad), play_curvature_scale(g["wheelbase_m"], g["track_m"], g["max_steering_rad"],

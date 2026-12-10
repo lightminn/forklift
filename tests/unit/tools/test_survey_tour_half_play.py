@@ -5,7 +5,8 @@ import pytest
 from tools import survey_tour as st
 
 RESULT = {"travel_planner_config": {"curvature_limit_inv_m": 0.29, "clearance_m": 0.1},
-          "chassis_model": {"drive_geometry": {"wheelbase_m": 0.66, "track_m": 0.53, "max_steering_rad": 0.2617993878}}}
+          # the shape of a real run's result.json (scene_s98.json): the geometry sits in its arguments
+          "arguments": {"drive_geometry": {"wheelbase_m": 0.66, "track_m": 0.53, "max_steering_rad": 0.2617993878}}}
 
 
 def test_the_tour_limit_is_scaled_and_the_input_left_alone():
@@ -26,8 +27,8 @@ def test_no_half_play_changes_nothing_and_a_scaled_result_is_refused():
 def test_a_result_scaled_by_its_run_arguments_is_refused():
     """Codex curvature review 1 P2: the runner records the half play in its arguments, not at the top level."""
     with pytest.raises(ValueError, match="already"):
-        st.with_half_play({**RESULT, "arguments": {"steer_half_play_rad": 0.0585}}, 0.0585)
-    same, _ = st.with_half_play({**RESULT, "arguments": {"steer_half_play_rad": 0.0}}, 0.0585)
+        st.with_half_play({**RESULT, "arguments": {**RESULT["arguments"], "steer_half_play_rad": 0.0585}}, 0.0585)
+    same, _ = st.with_half_play({**RESULT, "arguments": {**RESULT["arguments"], "steer_half_play_rad": 0.0}}, 0.0585)
     assert same["travel_planner_config"]["curvature_limit_inv_m"] < 0.29
 
 
@@ -77,7 +78,7 @@ def test_the_survey_verdict_fails_a_tour_whose_half_play_is_not_the_runs():
 def test_a_tour_from_a_scaled_result_records_that_results_half_play():
     """Codex curvature review 2 P2: planned from a run made with h, without the option, the tour kept the scaled limit
     but recorded h 0."""
-    scaled = {**RESULT, "arguments": {"steer_half_play_rad": 0.0585, "curvature_play": {"scale": 0.7872}}}
+    scaled = {**RESULT, "arguments": {**RESULT["arguments"], "steer_half_play_rad": 0.0585, "curvature_play": {"scale": 0.7872}}}
     assert st.tour_half_play(scaled, 0.0) == (0.0585, 0.7872)
     assert st.tour_half_play(RESULT, 0.0585)[0] == 0.0585
     assert st.tour_half_play(RESULT, 0.0) == (0.0, 1.0)
