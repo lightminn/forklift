@@ -289,3 +289,22 @@ These last fixes are unit-tested (each test fails with its fix disabled) but not
   - epoch, lease and unconfigured mode;
   - the gate arguments.
 - The deploy tests (`test_teleop_deploy_files.py`, `test_hwday_lead_morning.py`) are rewritten for the hub unit.
+
+**Codex PR-1b round 1** (no P1; P2 below, all taken; P3 close code browser→backend left: the backends do not act on it):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A service stop during a switch let the switch start the next child after the stop | A switch ends with `closing` once the hub closes. `shutdown` takes the switch lock and stops whatever child is left, once. Lock wait and listen wait end early when closing |
+| P2-2 | A child that ended by itself left its group (the SLAM bridge holding its lock) | Its group gets SIGTERM, the mode's stop limit, then SIGKILL, before any restart. Found with it: asyncio's `proc.wait()` returns only after every pipe closed, so a grandchild holding stdout hid the exit. Exits are now read from `returncode` |
+| P2-3 | A child that listens after its start limit stayed refused (1013) | It is probed each second while it runs; once it answers it is the console and the failure is cleared |
+| P2-4 | Another process on 8770 passed both the probe and the morning row 7 | The switch fails with step `port` if 8770 is not free. Row 7 needs the 8770 listener's parent to be the hub's main pid |
+| P2-5 | A bench `lease: null` was ignored, leaving a stale holder | `state` / `bench_state` / `real_status` with `lease` null clear the holder. A stopped or exited child clears it too |
+| P2-6 | The mode API trusted a client id anyone can read off `/hub/status` | A held lease needs its lease id: the hub reads it from the backend's ack, which goes only to the holder's connection, and never shows it in the status |
+| P2-7 | An HTTP answer arriving in pieces was cut | The hub reads to the backend's close (Connection: close) |
+| P2-8 | `proxy=None` breaks websockets 13–14 (allowed by pyproject) | Passed only from websockets 15 on |
+| P2-9 | A console started by hand beside an active hub was not `manual` | Any `teleop_bridge.py` whose parent is not the hub's main pid is `manual` (lead morning, GPU count) |
+
+The HIL through the hub (`tests/integration/test_console_hub_hil.py`): the real teleop bridge CLI on the model MCU as the hub's child.
+- A page sends hello, takes the lease, enters TELEOP and arms, all through the proxy.
+- A switch is refused from another page, and from the holder's client id without its lease id.
+- The holder's switch stops the armed bridge with a confirmed verdict, and the record ends with its footer.

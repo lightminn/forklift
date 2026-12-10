@@ -79,10 +79,10 @@ host_moved="host.txt changed during the run: run again"
 synced=0
 tainted=0  # the checkout changed during a copy: the Jetson's tree is not a clean commit  # this run copied HEAD to the Jetson: the equal table's tree is then HEAD
 
-# the unit's state, or "manual" when a teleop bridge runs with the hub not active (a console started by hand, field
-# sheet 0-S8); under the hub the bridge is its child
+# the unit's state, or "manual" when a teleop bridge runs that is not the hub's own child (a console started by hand,
+# field sheet 0-S8): the hub stays active in mode off or after a failed start, so its state alone does not say
 teleop_state() {
-  jssh "if pgrep -u \"\$(id -u)\" -f 'tools/[t]eleop_bridge.py' >/dev/null && ! systemctl --user is-active -q $UNIT; then echo manual; else systemctl --user is-active $UNIT; fi" \
+  jssh "hub=\$(systemctl --user show -p MainPID --value $UNIT 2>/dev/null); for p in \$(pgrep -u \"\$(id -u)\" -f 'tools/[t]eleop_bridge.py'); do [ \"\$(ps -o ppid= -p \$p | tr -d ' ')\" = \"\$hub\" ] || { echo manual; exit 0; }; done; systemctl --user is-active $UNIT" \
     2>/dev/null | tail -1
 }
 
@@ -267,7 +267,10 @@ systemctl --user start "$UNIT" || exit 1
 i=0
 while [ "$i" -lt "$WAIT_S" ]; do
   pid=$(systemctl --user show -p MainPID --value "$UNIT")
-  if [ "${pid:-0}" != 0 ] && listener | grep -q "pid=$pid," && [ -n "$(ss -Hltn "sport = :$CPORT" 2>/dev/null)" ]; then
+  # the backend port's listener is the hub's own child (its start script execs the console), not another process
+  cpid=$(ss -Hltnp "sport = :$CPORT" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+  if [ "${pid:-0}" != 0 ] && listener | grep -q "pid=$pid," && [ -n "$cpid" ] \
+      && [ "$(ps -o ppid= -p "$cpid" | tr -d ' ')" = "$pid" ]; then
     echo "CONSOLE_UP port $PORT pid $pid, backend on $CPORT after ${i} s"; exit 0
   fi
   sleep 1; i=$((i + 1))

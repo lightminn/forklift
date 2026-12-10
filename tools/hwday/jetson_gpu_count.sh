@@ -42,7 +42,7 @@ got="$(jssh hostname)"
 [[ "$got" == "$want" ]] || { echo "$JHOST is '$got', not '$want'" | tee "$log"; exit 2; }
 echo "target $JHOST ($got), tree $head_rev, results $RUN" | tee "$log"
 
-state="$(jssh "if pgrep -u \"\$(id -u)\" -f 'tools/[t]eleop_bridge.py' >/dev/null && ! systemctl --user is-active -q $UNIT; then echo manual; else systemctl --user is-active $UNIT; fi" 2>/dev/null | tail -1 || true)"
+state="$(jssh "hub=\$(systemctl --user show -p MainPID --value $UNIT 2>/dev/null); for p in \$(pgrep -u \"\$(id -u)\" -f 'tools/[t]eleop_bridge.py'); do [ \"\$(ps -o ppid= -p \$p | tr -d ' ')\" = \"\$hub\" ] || { echo manual; exit 0; }; done; systemctl --user is-active $UNIT" 2>/dev/null | tail -1 || true)"
 echo "teleop console before: $state" | tee -a "$log"
 [[ "$state" != manual ]] || { echo "not run: a teleop console started by hand is running" | tee -a "$log"; exit 2; }
 restore() {

@@ -36,6 +36,7 @@ import contextlib
 import json
 import os
 import signal
+import socket
 import sys
 import time
 from pathlib import Path
@@ -45,6 +46,7 @@ for p in (REPO, REPO / "src"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+import websockets  # noqa: E402
 from websockets.asyncio.client import connect  # noqa: E402
 from websockets.asyncio.server import ServerConnection, serve  # noqa: E402
 from websockets.datastructures import Headers  # noqa: E402
@@ -67,6 +69,9 @@ TAIL_LINES = 30
 MEDIA_KEEP = 4  # frames a media relay holds for a slow browser; older ones are dropped
 HUB_STATUS, HUB_API = "/hub/status", "/hub/api"
 UPSTREAM_MAX = 1 << 24
+# proxy= exists from websockets 15 (it reads the environment's proxy then); the repository allows 13 and 14, which never
+# use a proxy (Codex PR-1b r1 P2-8)
+NO_PROXY = {"proxy": None} if int(websockets.version.version.split(".")[0]) >= 15 else {}
 HTTP_TIMEOUT_S = 5.0
 
 
@@ -103,6 +108,17 @@ class Child:
         self.fd_r = -1
 
 
+async def exited(proc, timeout_s: float | None = None) -> bool:
+    """True once the process has exited. Not ``proc.wait()``: asyncio's wait returns only after every pipe of the
+    process closed, and a grandchild that outlives it (the teleop SLAM bridge) keeps its stdout open."""
+    end = None if timeout_s is None else time.monotonic() + timeout_s
+    while proc.returncode is None:
+        if end is not None and time.monotonic() >= end:
+            return False
+        await asyncio.sleep(0.05)
+    return True
+
+
 def group_alive(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
@@ -133,6 +149,7 @@ class Hub:
         self.last_exit: dict | None = None
         self.last_stop: dict | None = None
         self.lease_holder: str | None = None
+        self.lease_id: str | None = None  # the holder's lease id, from the backend's ack to its connection
         self.restarts: collections.deque[float] = collections.deque()
         self._lock = asyncio.Lock()
         self._api: set = set()
@@ -180,7 +197,7 @@ class Hub:
         finally:
             os.close(w)
         c = Child(mode, proc, r, self.child_port)
-        self.lease_holder = None
+        self.lease_holder = self.lease_id = None
         log(f"{mode} started, pid {c.pid}, port {c.port}")
         self._spawn(self._pump_output(c))
         self._spawn(self._watch(c))
@@ -206,14 +223,55 @@ class Hub:
         while time.monotonic() < end:
             if c.proc.returncode is not None:
                 return "exited"
+            if self._closing:
+                return "closing"
             if await self._listening(c.port):
                 c.listening = True
                 return None
             await asyncio.sleep(0.2)
         return "start_limit"
 
+    async def _late_listen(self, c: Child) -> None:
+        """A child past its start limit is left running (its start script may be waiting for the board): once it
+        answers, it is the running console and the failure goes (Codex PR-1b r1 P2-3)."""
+        while self.child is c and c.proc.returncode is None and not self._closing:
+            if await self._listening(c.port):
+                c.listening = True
+                if (self.failed or {}).get("step") == "start" and self.failed.get("mode") == c.mode:
+                    self.failed = None
+                log(f"{c.mode} listening on {c.port} after its start limit")
+                self.changed()
+                return
+            await asyncio.sleep(1.0)
+
+    async def _reap_group(self, c: Child) -> None:
+        """What a child that ended by itself left in its process group (the teleop SLAM bridge holding its lock): SIGTERM,
+        the mode's stop limit, then SIGKILL (Codex PR-1b r1 P2-2)."""
+        if not group_alive(c.pid):
+            return
+        log(f"{c.mode} ended but its process group lives: SIGTERM to the group")
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(c.pid, signal.SIGTERM)
+        end = time.monotonic() + self.stop_limits.get(c.mode, 15.0)
+        while group_alive(c.pid) and time.monotonic() < end:
+            await asyncio.sleep(0.1)
+        if group_alive(c.pid):
+            log(f"{c.mode}'s process group outlived the stop limit: SIGKILL")
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(c.pid, signal.SIGKILL)
+
+    def _port_free(self) -> bool:
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as the backends bind (a TIME_WAIT is no holder)
+            try:
+                s.bind(("127.0.0.1", self.child_port))
+            except OSError:
+                return False
+        return True
+
     async def _watch(self, c: Child) -> None:
-        code = await c.proc.wait()
+        await exited(c.proc)
+        code = c.proc.returncode
         c.code = code
         if c.stopping or self._closing:
             return  # the hub's own stop: the switch reads the verdict
@@ -225,8 +283,10 @@ class Hub:
         if self.child is c:
             self.child = None
             self.lease_holder = None  # its lease ended with it: no page holds the next child
+            self.lease_id = None
             self._close_relays(1012, "console ended")
         self.changed()
+        await self._reap_group(c)
         if c.mode in RESTARTS:
             now = time.monotonic()
             while self.restarts and now - self.restarts[0] > RESTART_WINDOW_S:
@@ -251,18 +311,14 @@ class Hub:
         killed = False
         with contextlib.suppress(ProcessLookupError):
             c.proc.send_signal(signal.SIGTERM)
-        try:
-            await asyncio.wait_for(c.proc.wait(), max(0.0, end - time.monotonic()))
-        except asyncio.TimeoutError:
-            pass
+        await exited(c.proc, max(0.0, end - time.monotonic()))
         while group_alive(c.pid) and time.monotonic() < end:
             await asyncio.sleep(0.1)
         if c.proc.returncode is None or group_alive(c.pid):
             killed = True
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(c.pid, signal.SIGKILL)
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(c.proc.wait(), 5.0)
+            await exited(c.proc, 5.0)
         verdict = c.read_verdict()
         c.close_fd()
         stop = {"mode": c.mode, "code": c.proc.returncode, "killed": killed, "verdict": verdict,
@@ -290,9 +346,21 @@ class Hub:
         self.switching = dict(self.switching or {}, to=mode, step="lock")
         self.changed()
         held = await self._lock_free()
+        if self._closing:
+            self.switching = None
+            return False
         if held is not None:
             self.failed = {"step": "lock", "mode": mode, "holder": held,
                            "reason": f"보드를 다른 프로세스가 잡고 있음: pid {held['pid']} ({held['tool']})"}
+            self.switching = None
+            self.changed()
+            return False
+        end = time.monotonic() + self.lock_wait_s
+        while not self._port_free() and time.monotonic() < end:
+            await asyncio.sleep(0.2)
+        if not self._port_free():  # another listener would answer the start probe and the relays (Codex r1 P2-4)
+            self.failed = {"step": "port", "mode": mode,
+                           "reason": f"백엔드 포트 {self.child_port} 을 다른 프로세스가 잡고 있음"}
             self.switching = None
             self.changed()
             return False
@@ -313,22 +381,23 @@ class Hub:
             self.failed = None
             log(f"{mode} listening on {c.port}")
         elif why == "exited":
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(c.proc.wait(), 1.0)
+            await exited(c.proc, 1.0)
             await asyncio.sleep(0.05)  # the last output lines
             self.failed = {"step": "start", "mode": mode, "code": c.proc.returncode, "tail": list(c.tail)[-8:],
                            "reason": f"{mode} 콘솔이 켜지기 전에 종료됨 (exit {c.proc.returncode})"
                                      + (f": {c.tail[-1]}" if c.tail else "")}
-        else:
+        elif why == "start_limit":
             self.failed = {"step": "start", "mode": mode, "tail": list(c.tail)[-8:],
                            "reason": f"{mode} 콘솔이 {int(self.start_limit_s)} s 안에 열리지 않음"
                                      + (f": {c.tail[-1]}" if c.tail else "")}
+            self._spawn(self._late_listen(c))
         self.changed()
         if why is None:
             return True
         return False
 
-    async def switch(self, to: str, *, client_id=None, epoch=None, why: str = "request") -> tuple[bool, str | None]:
+    async def switch(self, to: str, *, client_id=None, lease_id=None, epoch=None,
+                     why: str = "request") -> tuple[bool, str | None]:
         if to not in ("off",) + MODES:
             return False, f"unknown_mode:{to}"
         if to != "off" and to not in self.runners:
@@ -337,7 +406,10 @@ class Hub:
             return False, "switching"
         if epoch is not None and epoch != self.epoch:
             return False, "stale_epoch"
-        if self.lease_holder is not None and client_id != self.lease_holder:
+        # a held lease is the holder's to give up: the request carries the lease id the backend gave that page's own
+        # connection (never shown to the others), not just a client id anyone can read off /hub/status (Codex r1 P2-6)
+        if self.lease_holder is not None and (lease_id is None or lease_id != self.lease_id
+                                              or client_id not in (None, self.lease_holder)):
             return False, "lease_held_by_another"
         async with self._lock:
             self.epoch += 1
@@ -351,7 +423,11 @@ class Hub:
                 self.last_stop = await self._stop_child(old)
                 if self.child is old:
                     self.child = None
-                self.lease_holder = None  # the stopped child's lease ended with it
+                self.lease_holder = self.lease_id = None  # the stopped child's lease ended with it
+            if self._closing:  # the service stopped meanwhile: nothing new starts (Codex r1 P2-1)
+                self.switching = None
+                self.changed()
+                return False, "closing"
             if frm not in (to, "off"):
                 self.previous_mode = frm
             self.mode = to
@@ -371,10 +447,11 @@ class Hub:
     async def shutdown(self) -> None:
         self._closing = True
         self._close_relays(1001, "hub stopping")
-        c = self.child
-        if c is not None:
-            self.last_stop = await self._stop_child(c)
-            self.child = None
+        async with self._lock:  # a switch under way ends first (it starts nothing once closing), then one stop
+            c = self.child
+            if c is not None:
+                self.last_stop = await self._stop_child(c)
+                self.child = None
 
     # --- proxy -------------------------------------------------------------------------------------------------------
     def _close_relays(self, code: int, reason: str) -> None:
@@ -424,7 +501,15 @@ class Hub:
         try:
             w.write(f"GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
             await w.drain()
-            raw = await asyncio.wait_for(r.read(UPSTREAM_MAX), timeout_s)
+            raw = b""
+            end = time.monotonic() + timeout_s
+            while len(raw) <= UPSTREAM_MAX:  # Connection: close -- the body ends at EOF (read(n) gives what came so far)
+                part = await asyncio.wait_for(r.read(65536), max(0.0, end - time.monotonic()))
+                if not part:
+                    break
+                raw += part
+            else:
+                return None  # larger than the hub relays
         except (OSError, asyncio.TimeoutError):
             return None
         finally:
@@ -462,7 +547,7 @@ class Hub:
         origin = f"http://127.0.0.1:{c.port}" if ws.request.headers.get("Origin") is not None else None
         try:
             up = await connect(f"ws://127.0.0.1:{c.port}{path}", origin=origin, compression=None,
-                               max_size=UPSTREAM_MAX, open_timeout=5, close_timeout=1, proxy=None)
+                               max_size=UPSTREAM_MAX, open_timeout=5, close_timeout=1, **NO_PROXY)
         except InvalidStatus as exc:
             await ws.close(1008, f"backend refused ({exc.response.status_code})")
             return
@@ -486,7 +571,7 @@ class Hub:
         async def up_to_down():
             if not media:
                 async for m in up:
-                    if control and isinstance(m, str) and '"lease"' in m:
+                    if control and isinstance(m, str) and '"lease' in m:
                         self._snoop_lease(m)
                     await ws.send(m)
                 return
@@ -527,10 +612,14 @@ class Hub:
             msg = json.loads(text)
         except ValueError:
             return
-        lease = msg.get("lease") if isinstance(msg, dict) else None
-        if not isinstance(lease, dict):
+        if not isinstance(msg, dict):
             return
-        holder = lease.get("holder", lease.get("client_id"))
+        if msg.get("t") in ("ack", "reject") and isinstance(msg.get("lease_id"), str) and msg["lease_id"]:
+            self.lease_id = msg["lease_id"]  # an ack goes to the asking connection only
+        if msg.get("t") not in ("state", "bench_state", "real_status") or "lease" not in msg:
+            return
+        lease = msg["lease"]  # null: nobody holds it (bench, a closed tab or an expired lease; Codex r1 P2-5)
+        holder = lease.get("holder", lease.get("client_id")) if isinstance(lease, dict) else None
         holder = holder if isinstance(holder, str) and holder else None
         if holder != self.lease_holder:
             self.lease_holder = holder
@@ -547,7 +636,7 @@ class Hub:
                     continue
                 if not isinstance(msg, dict):
                     continue
-                kw = {"client_id": msg.get("client_id"), "epoch": msg.get("epoch")}
+                kw = {"client_id": msg.get("client_id"), "lease_id": msg.get("lease_id"), "epoch": msg.get("epoch")}
                 if msg.get("t") == "mode":
                     fn = self.switch(str(msg.get("to")), **kw)
                 elif msg.get("t") == "revert":

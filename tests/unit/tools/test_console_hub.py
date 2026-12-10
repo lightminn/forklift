@@ -195,28 +195,128 @@ def test_the_switch_rules_epoch_lease_and_unconfigured_mode(tmp_path):
             assert (await r.hub.switch("teleop"))[0]
             assert await r.hub.switch("operating") == (False, "mode_not_configured:operating")
             async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
-                await ws.recv()  # the lease the child tells the page
-                assert r.hub.lease_holder == "tab-a"
-                assert await r.hub.switch("bench", client_id="tab-b", epoch=r.hub.epoch) == (
-                    False, "lease_held_by_another")
-                assert await r.hub.switch("bench", client_id="tab-a", epoch=r.hub.epoch - 1) == (False, "stale_epoch")
+                await ws.recv()  # the lease the child tells every page
+                await ws.recv()  # and the ack with the lease id it gives the holder's connection
+                assert r.hub.lease_holder == "tab-a" and r.hub.lease_id == "L-tab-a"
+                held = (False, "lease_held_by_another")
+                assert await r.hub.switch("bench", client_id="tab-b", epoch=r.hub.epoch) == held
+                # the holder's client id alone (anyone reads it off /hub/status) is not the holder (Codex r1 P2-6)
+                assert await r.hub.switch("bench", client_id="tab-a", epoch=r.hub.epoch) == held
+                assert await r.hub.switch("bench", client_id="tab-a", lease_id="L-other") == held
+                assert await r.hub.switch("bench", client_id="tab-a", lease_id="L-tab-a",
+                                          epoch=r.hub.epoch - 1) == (False, "stale_epoch")
             async with connect(f"ws://127.0.0.1:{r.port}/hub/api", origin=r.origin) as api:
                 st = json.loads(await api.recv())
-                assert st["t"] == "hub_status" and st["lease_holder"] == "tab-a"
+                assert st["t"] == "hub_status" and st["lease_holder"] == "tab-a" and "L-tab-a" not in json.dumps(st)
                 await api.send(json.dumps({"t": "mode", "to": "bench", "epoch": st["epoch"], "client_id": "tab-a",
-                                           "request_id": 7}))
+                                           "lease_id": "L-tab-a", "request_id": 7}))
                 while True:
                     m = json.loads(await api.recv())
                     if m["t"] == "hub_reply":
                         break
                 assert m == {"t": "hub_reply", "request_id": 7, "ok": True, "why": None}
             assert r.hub.mode == "bench"
-            # the bench child (also lease=tab-a) is told nobody's page yet; with no child the lease is nobody's: a
-            # switch from any page goes (a stale holder would refuse every page but the gone one)
-            r.hub.lease_holder = "tab-a"
-            assert (await r.hub.switch("off", client_id="tab-a"))[0]
-            assert r.hub.lease_holder is None
+            # with no child the lease is nobody's: a switch from any page goes (a stale holder would refuse every page
+            # but the gone one)
+            r.hub.lease_holder, r.hub.lease_id = "tab-a", "L-tab-a"
+            assert (await r.hub.switch("off", client_id="tab-a", lease_id="L-tab-a"))[0]
+            assert r.hub.lease_holder is None and r.hub.lease_id is None
             assert (await r.hub.switch("teleop", client_id="tab-b"))[0]
+            # a lease given up (bench: lease null) is nobody's either (Codex r1 P2-5)
+            async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
+                await ws.recv()
+                await ws.recv()
+                assert r.hub.lease_holder == "tab-a"
+                await ws.send("release")
+                await ws.recv()
+                assert r.hub.lease_holder is None
+                assert (await r.hub.switch("bench", client_id="tab-b"))[0]
+    run(go())
+
+
+def test_a_child_listening_after_its_start_limit_becomes_the_console(tmp_path):
+    """Codex r1 P2-3: the start script may wait for the board past the limit; once it answers, the failure goes."""
+    async def go():
+        async with Rig(tmp_path, start_limit_s=1.0) as r:
+            r.set_child("slow_listen=2.5")
+            ok, why = await r.hub.switch("teleop")
+            assert not ok and why == "start"
+            for _ in range(80):
+                if r.hub.child.listening:
+                    break
+                await asyncio.sleep(0.1)
+            assert r.hub.child.listening and r.hub.failed is None
+            async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
+                await ws.send("x")
+                assert await ws.recv() == "x"
+    run(go())
+
+
+def test_a_child_that_ends_by_itself_has_its_process_group_ended(tmp_path):
+    """Codex r1 P2-2: what it left in its group (the teleop SLAM bridge holding its lock) does not outlive it."""
+    async def go():
+        async with Rig(tmp_path, modes=("operating",), env={"FAKE_CHILD": "group_stays"}) as r:
+            assert (await r.hub.switch("operating"))[0]
+            pgid = r.hub.child.pid
+            assert ch.group_alive(pgid)
+            r.hub.child.proc.terminate()  # the child alone, as a crash would
+            for _ in range(100):
+                if r.hub.child is None and not ch.group_alive(pgid):
+                    break
+                await asyncio.sleep(0.05)
+            assert r.hub.child is None and not ch.group_alive(pgid)
+    run(go())
+
+
+def test_a_backend_port_held_by_another_process_fails_the_switch(tmp_path):
+    """Codex r1 P2-4: another listener would answer the start probe and take the relays."""
+    async def go():
+        async with Rig(tmp_path) as r:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", r.child_port))
+                s.listen()
+                ok, why = await r.hub.switch("teleop")
+                assert not ok and why == "port" and r.hub.child is None
+                assert str(r.child_port) in r.hub.failed["reason"]
+    run(go())
+
+
+def test_a_service_stop_during_a_switch_starts_nothing(tmp_path):
+    """Codex r1 P2-1: a stop arriving while the switch waits for the old child ends with no new child."""
+    async def go():
+        async with Rig(tmp_path) as r:
+            assert (await r.hub.switch("teleop"))[0]
+            old = r.hub.child
+            sw = asyncio.create_task(r.hub.switch("bench"))
+            await asyncio.sleep(0.05)
+            await r.hub.shutdown()
+            assert await sw == (False, "closing")
+            assert r.hub.child is None and old.proc.returncode is not None
+            assert r.hub.last_stop["mode"] == "teleop"
+    run(go())
+
+
+def test_an_http_answer_in_pieces_is_relayed_whole(tmp_path):
+    """Codex r1 P2-7: read(n) gives what came so far; the body ends at the backend's close."""
+    async def go():
+        body = b"0123456789" * 1000
+
+        async def serve_slow(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: %d\r\n\r\n" % len(body))
+            for i in range(0, len(body), 3000):
+                writer.write(body[i:i + 3000])
+                await writer.drain()
+                await asyncio.sleep(0.05)
+            writer.close()
+
+        server = await asyncio.start_server(serve_slow, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with Rig(tmp_path) as r:
+            resp = await r.hub._http_get(port, "/x.js")
+        server.close()
+        assert resp.status_code == 200 and resp.body == body
+        assert resp.headers["Content-Length"] == str(len(body))
     run(go())
 
 
@@ -225,6 +325,7 @@ def test_a_child_that_ends_by_itself_leaves_no_lease_holder(tmp_path):
         async with Rig(tmp_path, modes=("operating",), env={"FAKE_CHILD": "lease=tab-a"}) as r:
             assert (await r.hub.switch("operating"))[0]
             async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
+                await ws.recv()
                 await ws.recv()
                 assert r.hub.lease_holder == "tab-a"
                 r.hub.child.proc.terminate()  # not the hub's stop: the child ends by itself

@@ -109,7 +109,10 @@ def test_through_the_hub_a_leased_page_arms_the_model_and_the_holders_switch_dis
                 await page.request("lease_request")
                 await until(lambda: page.lease is not None, 10, f"no lease: {page.replies}")
                 await until(lambda: hub.lease_holder == "op", 10, f"the hub did not see the lease: {hub.lease_holder}")
-                assert await hub.switch("off", client_id="tab-b", epoch=hub.epoch) == (False, "lease_held_by_another")
+                assert hub.lease_id == page.lease  # the ack the hub relayed to this page's connection
+                held = (False, "lease_held_by_another")
+                assert await hub.switch("off", client_id="tab-b", epoch=hub.epoch) == held
+                assert await hub.switch("off", client_id="op", epoch=hub.epoch) == held  # no lease id: not the holder
                 await asyncio.sleep(2.0)  # a confirmed stand on this connection (the hand-over gate's evidence)
                 rid = await page.request("mode_request", to="TELEOP")
                 await until(lambda: rid in page.replies, 10, "no answer to the mode request")
@@ -121,7 +124,7 @@ def test_through_the_hub_a_leased_page_arms_the_model_and_the_holders_switch_dis
                     assert time.monotonic() < end, (page.replies.get(last), page.state)
                     last = await page.request("arm")
                     await asyncio.sleep(1.0)
-                ok, why = await hub.switch("off", client_id="op", epoch=hub.epoch)
+                ok, why = await hub.switch("off", client_id="op", lease_id=page.lease, epoch=hub.epoch)
                 assert ok, (why, hub.failed)
                 reader.cancel()
             stop = hub.last_stop

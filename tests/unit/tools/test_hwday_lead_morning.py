@@ -377,7 +377,14 @@ echo "[ ${FAKE_FIRST}.527596] forklift-jetson systemd-timesyncd[457]: Initial cl
     "systemctl": r"""echo "systemctl $*" >> "$FAKE_DIR/remote.log"
 case "$*" in *"show -p MainPID"*) echo 4242;; esac""",
     "ss": r"""grep -q "systemctl --user start" "$FAKE_DIR/remote.log" 2>/dev/null || exit 0
-echo "LISTEN 0 5 127.0.0.1:8765 0.0.0.0:* users:((python,pid=4242,fd=3))"
+case "$*" in
+  *":8770"*) echo "LISTEN 0 5 127.0.0.1:8770 0.0.0.0:* users:((python,pid=4343,fd=7))" ;;
+  *) echo "LISTEN 0 5 127.0.0.1:8765 0.0.0.0:* users:((python,pid=4242,fd=3))" ;;
+esac
+""",
+    # the backend's parent: the hub (4242), unless a test names another process
+    "ps": r"""[ "$*" = "-o ppid= -p 4343" ] || { echo "ps $*" >&2; exit 9; }
+echo " ${FAKE_CPPID:-4242}"
 """,
     "sleep": 'echo "sleep $*" >> "$FAKE_DIR/remote.log"',
 }
@@ -407,6 +414,12 @@ def test_a_console_start_within_five_minutes_of_the_first_sync_waits_then_restar
     assert "NTP_WAIT 150 s (first sync 150 s ago)" in r.stdout and "CONSOLE_UP" in r.stdout
     # the wait comes before the console is stopped and started again
     assert log.index("sleep 150") < log.index("systemctl --user stop u") < log.index("systemctl --user start u")
+
+
+def test_a_backend_port_held_by_another_process_is_not_the_console_up(tmp_path):
+    """Codex PR-1b r1 P2-4: the hub's own port up is not enough; the backend port's listener must be the hub's child."""
+    r, _log = _remote_console(tmp_path, uptime_s=1000, FAKE_FIRST="100", FAKE_CPPID="777")
+    assert r.returncode == 1 and "CONSOLE_UP" not in r.stdout
 
 
 def test_a_settled_clock_starts_at_once(tmp_path):
