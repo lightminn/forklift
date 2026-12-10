@@ -231,7 +231,33 @@ def run_real_precheck(args) -> int:
 # --- the operating REAL run (unlock U3e-1, docs/plans/2026-11-26-real-operating-assembly.md 6.1) ---------------------
 # HIL / replay arguments that have no meaning on the operating run (refused, not ignored)
 REAL_FORBIDDEN = (("hil", False), ("hil_model", None), ("hil_model_arg", None), ("hil_inject", None),
-                  ("hil_slam_bridge", None), ("replay", None), ("allow_synthetic", False), ("map_bundle", None))
+                  ("hil_slam_bridge", None), ("replay", None), ("allow_synthetic", False), ("map_bundle", None),
+                  ("hil_rate_rho", None))
+# the HIL run's MCU clock-rate bound (plan 2026-12-10-rate-guard-autonomy-observe): the pty model's clock follows the
+# host's MONOTONIC, and the operating 0.001 needs about 30 s of baseline on the HIL round trips (the teleop HIL tests'
+# 0.05 verifies in about a second)
+HIL_RATE_RHO = 0.05
+
+
+def _hil_rate_rho(args) -> float:
+    """The HIL run's rate bound: ``--hil-rate-rho``, else 0.05 -- but a replay (7r, a judgement run) keeps the
+    operating 0.001 unless told otherwise (Codex plan r2 P2-2)."""
+    from forklift_core.live import real_run as rr
+
+    if args.hil_rate_rho is not None:
+        return float(args.hil_rate_rho)
+    return rr.RUN_RATE_RHO if getattr(args, "replay", None) is not None else HIL_RATE_RHO
+def _rate_marks(args, prep) -> dict:
+    """The run head's rate bound; a replay on any other bound than the operating one is no evidence (Codex impl r1
+    P2-4: a relaxed bound verifies sooner and narrows nothing, so C14 and every judgement must not read it)."""
+    from forklift_core.live import real_run as rr
+    from forklift_core.live.synthetic import OUTPUT_MARKS
+
+    rho = _hil_rate_rho(args)
+    relaxed = prep.replay is not None and rho != rr.RUN_RATE_RHO
+    return {"rate_rho": rho, **(dict(OUTPUT_MARKS, rate_rho_relaxed=True) if relaxed else {})}
+
+
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -798,6 +824,11 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
         run.loop.run_id = held.run_id  # 10b-2 (Codex round 4 P3): the handoff joins the run record by it
+        reset = getattr(held, "camera_reset", None)
+        if reset is not None:  # #27: the console's preconditions show it first (user 2026-12-08: the reason on top)
+            run.loop.camera_notice = {"missing": list(reset["missing"]), "still_missing": list(reset["still_missing"]),
+                                      "why": reset["why"], "camera_off": bool(camera_off),
+                                      "imu_off": bool(imu_off), "recognition_off": bool(recognition_off)}
         # PR-c2 D3 / C10: the session's duration, fixed once the sources (the recognition feed) are known
         held.duration = rr.session_duration(prep, recognition_on=sources.recognition is not None,
                                             requested_s=None if args.duration_s is None else float(args.duration_s))
@@ -1459,7 +1490,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                                     "duration_s": float(args.duration_s), "injections": injections,
                                     "transport_mode": resolved_mode(args),
                                     # 7r plan 4: what was replayed and the output marks
-                                    **({} if prep.replay is None else prep.replay.head())}))
+                                    **({} if prep.replay is None else prep.replay.head()),
+                                    **_rate_marks(args, prep)}))
     for line in rr.run_warning_lines(prep):
         print(line, file=sys.stderr, flush=True)
     # ④ the host and the transport: the first STATE of a verified HIL board
@@ -1486,7 +1518,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     # ⑤ the sources ⑥ the assembly (the same host and transport)
     try:
         held.sources = sources = rr.make_run_sources(prep, host, transport, slam_socket=args.hil_slam_bridge)
-        held.run = run = rr.assemble_run(prep, sources, events=record.put)
+        held.run = run = rr.assemble_run(prep, sources, events=record.put,
+                                         rate_rho=_hil_rate_rho(args))
     except (AssemblyRefused, SyntheticRefused) as err:
         end["reason"] = f"refused:{getattr(err, 'reasons', err)}"
         return 2
@@ -1706,6 +1739,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--hil-inject", action="append", default=None,
                     help="tests only: name:ms after the first moving DRIVE written "
                          "(scan|scan_lost|slam|tx|tx_keep|tx_partial|tx_release|axis_push)")
+    ap.add_argument("--hil-rate-rho", type=float, default=None,
+                    help=f"--hil: the MCU clock-rate guard's bound (default {HIL_RATE_RHO}; the operating run's is "
+                         "0.001 and refuses this argument)")
     ap.add_argument("--hil-slam-bridge", default=None,
                     help="--hil: the real SLAM source on a real-mode bridge's Unix socket (PR 7 7c-1b-2b) instead of "
                          "the synthetic SLAM")

@@ -74,6 +74,14 @@ const latch = {reason: "not_localized", session_epoch: 3};
 out.manual = [P.manualOnlyNotice(st("OFF", "idle")), P.manualOnlyNotice(st("OFF", "idle", {manual_only: latch,
               manual_only_blocking: true})), P.manualOnlyNotice(st("OFF", "idle", {manual_only: latch,
               manual_only_blocking: false, bypassed: ["slam"]})), P.manualOnlyNotice(null)];
+// plan 2026-12-10 D4: the clock-rate line (strict links only; a held ARM shows its seconds; out of range is a stop)
+const rate = (r) => st("OFF", "idle", {rate: r});
+out.clock = [P.clockRateNotice(rate({strict: true, verdict: "unverified", progress_s: [4.2, 25.0]})),
+             P.clockRateNotice(rate({strict: true, verdict: "unverified", progress_s: [9, 25], holding_arm_s: 7.4,
+                                     hold_limit_s: 90})),
+             P.clockRateNotice(rate({strict: true, verdict: "out_of_range"})),
+             P.clockRateNotice(rate({strict: true, verdict: "verified"})),
+             P.clockRateNotice(rate({strict: false, verdict: "unverified"})), P.clockRateNotice(rate(null))];
 console.log(JSON.stringify(out));
 """
 
@@ -85,6 +93,11 @@ def test_the_panel_decisions(tmp_path):
     script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js").as_posix())
     out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
     assert out["shown"] == [True, False, False]
+    c = out["clock"]
+    assert "보드 시계 확인 중 · 4 s" in c[0]["text"] and not c[0]["warn"]
+    assert "7 s" in c[1]["text"] and "자동으로 출발" in c[1]["text"] and "최대 90 s" in c[1]["text"]
+    assert c[2]["warn"] and "멈췄습니다" in c[2]["text"]
+    assert c[3:] == [None, None, None]
     assert out["rev"] == [5, None, None, None, None]  # a newer list (either message) or another session: again
     assert out["submitWhy"][0] is None and all(isinstance(w, str) for w in out["submitWhy"][1:])
     assert "다시 시작" in out["submitWhy"][4]  # 6a: a failed mission collection asks for a restart
