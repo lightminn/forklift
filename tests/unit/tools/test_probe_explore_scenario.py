@@ -57,7 +57,8 @@ class Clock:
 
 class FakeVehicle:
     def __init__(self, room, clock, scan_moving=False, scan_delay_s=0.0, scans_stop_on_move=False,
-                 blank_on_move=False, valid_every=1, stamps=True, odom_yaw_bias_per_m=0.0):
+                 blank_on_move=False, valid_every=1, stamps=True, odom_yaw_bias_per_m=0.0,
+                 map_jumps=()):
         """``scan_moving``: scans while driving too (each placed at its acquisition pose); ``scan_delay_s``: each scan
         arrives this long after it was taken; ``scans_stop_on_move``: no scan once the truck has moved;
         ``blank_on_move``: scans keep coming once it has moved, every beam NaN; ``valid_every``: only every n-th scan
@@ -65,6 +66,9 @@ class FakeVehicle:
         self.valid_every, self.stamps = valid_every, stamps
         # the odometry integrates its own heading, biased per metre driven (it drifts away from the truth)
         self.odom_bias, self.odom_rel = odom_yaw_bias_per_m, (0.0, 0.0, 0.0)
+        # SLAM corrections: (when, dx, dy) steps of the map pose -- ("moving", n, dx, dy): at the n-th time the truck is
+        # moving, ("time", t, dx, dy): at sim time t
+        self.map_jumps, self.map_shift, self._moving_ticks = list(map_jumps), (0.0, 0.0), 0
         self.room, self.clock, self.blank_on_move = room, clock, blank_on_move
         self.scan_moving, self.scan_delay_s, self.scans_stop_on_move = scan_moving, scan_delay_s, scans_stop_on_move
         self.in_flight, self.commands, self.moving_ids = [], [], set()
@@ -86,6 +90,7 @@ class FakeVehicle:
     def _publish(self):
         self.seq += 1
         x, y, yaw = self.true
+        x, y = x + self.map_shift[0], y + self.map_shift[1]
         o = self._odom(self.true)
         self.state = {"state_seq": self.seq, "mode": self.mode, "armed": self.armed, "arm_gen": self.arm_gen,
                       "rear_axle_speed_mps": self.v, "applied": {"speed_mps": self.v, "curvature_inv_m": self.k},
@@ -137,6 +142,13 @@ class FakeVehicle:
                 self.path.append(self.true)
             self.clock.t += h
             if self.clock.t >= self.next_state:
+                moving = abs(self.v) >= 0.05
+                self._moving_ticks += moving
+                for jump in list(self.map_jumps):
+                    kind, n, dx, dy = jump
+                    if (kind == "moving" and self._moving_ticks == n) or (kind == "time" and self.clock.t >= n):
+                        self.map_shift = (self.map_shift[0] + dx, self.map_shift[1] + dy)
+                        self.map_jumps.remove(jump)
                 self._publish()
                 self.next_state += 0.1
             if (self.scans is not None and (self.scan_moving or abs(self.v) < 0.01) and self.clock.t >= self.next_scan
@@ -308,3 +320,33 @@ def test_the_odometry_pose_remains_selectable(monkeypatch):
     rep = v.report["explore"]
     assert rep["start_t"]["frame"] == "odom" and np.allclose(rep["start_t"]["pose"], ODOM_AT_START, atol=1e-6)
     assert rep["end"] == "complete"
+
+
+def test_a_correction_mid_leg_ends_the_leg_and_the_truck_looks_again(monkeypatch):
+    # Codex PR-2b round 3 P2-1: the leg drives on the odometry under the correction it started with; a 0.15 m SLAM
+    # correction mid-leg ends it (interrupted, no cluster failure) and the explorer looks and replans
+    room, v = _explore(monkeypatch, "explore_crate", map_jumps=[("moving", 30, 0.0, 0.15)])
+    rep = v.report["explore"]
+    assert any(leg["end"] == "correction" and leg["outcome"] == "interrupted" for leg in rep["legs"]), rep["legs"]
+    assert rep["end"] in ("complete", "partial") and rep["legs"][-1]["end"] == "arrived" and not room.overlaps(v.path)
+
+
+def test_a_small_correction_mid_leg_is_taken(monkeypatch):
+    # a 0.02 m step (the size of the drift corrections, well under the leg's 0.04 m): the leg takes it and goes on
+    room, v = _explore(monkeypatch, "explore_crate", map_jumps=[("moving", 30, 0.0, 0.02)])
+    rep = v.report["explore"]
+    # (a step sends the run down another path; complete or partial, it gets home)
+    assert not any(leg["end"] == "correction" for leg in rep["legs"]) and rep["end"] in ("complete", "partial")
+    assert rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived" and not room.overlaps(v.path)
+
+
+def test_a_correction_during_a_look_retakes_it(monkeypatch):
+    # Codex PR-2b round 3 P2-2: the pose moved 3 cm while the truck stood -- those scans are not mapped, the look is
+    # taken again under the new correction
+    # the run is deterministic: a first run without the correction gives when the arrival's look ends, the second
+    # run moves the map pose 0.3 s before that (after the look has confirmed the stand, before it maps its scans)
+    _, plain = _explore(monkeypatch, "explore_wall")
+    look_end = plain.report["explore"]["looks"][1]["wall"]
+    room, v = _explore(monkeypatch, "explore_wall", map_jumps=[("time", look_end - 0.3, 0.03, 0.0)])
+    rep = v.report["explore"]
+    assert rep.get("look_corrections", 0) >= 1 and rep["end"] == "complete"

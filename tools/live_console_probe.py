@@ -1846,6 +1846,21 @@ async def explore_scenario(p: Probe, args):
     # whether a scan was taken at this stand (its acquisition origin against the standing odometry pose)
     pose_of = map_of if args.explore_pose == "map" else odom_of
 
+    def compose_(a, b):
+        c, s_ = math.cos(a[2]), math.sin(a[2])
+        return (a[0] + c * b[0] - s_ * b[1], a[1] + s_ * b[0] + c * b[1], a[2] + b[2])
+
+    def correction(s):
+        """map <- odom now (the identity working in odometry). A leg drives on the odometry under the last correction
+        it took: a small step (the odometry's drift corrected reply by reply) is taken, a jump ends the leg before the
+        steering or the arrival sees it (Codex PR-2b round 3 P2-1)."""
+        o, m = odom_of(s), pose_of(s)
+        if o is None or m is None:
+            return None
+        c, s_ = math.cos(o[2]), math.sin(o[2])
+        inv = (-c * o[0] - s_ * o[1], s_ * o[0] - c * o[1], -o[2])
+        return compose_(m, inv)
+
     odoms, until = [], time.monotonic() + 2.0
     while time.monotonic() < until:
         o = pose_of(p.state) if odom_of(p.state) is not None else None
@@ -1952,6 +1967,16 @@ async def explore_scenario(p: Probe, args):
                         break
                 await asyncio.sleep(0.05)
             still = still and bool(p.state and p.standing(p.state))
+            # one correction for the whole look and the plan after it (Codex PR-2b round 3 P2-2): the pose the
+            # explorer works in must not have moved while the truck stood -- a correction meanwhile, and the look
+            # is taken again
+            now_pose = pose_of(p.state) if still else None
+            if now_pose is None or (math.hypot(now_pose[0] - stand_pose[0], now_pose[1] - stand_pose[1]) > 0.02
+                                    or abs(math.remainder(now_pose[2] - stand_pose[2], 2 * math.pi)) > 0.01):
+                if still:
+                    rep.setdefault("look_corrections", 0)
+                    rep["look_corrections"] += 1
+                still = False
         used, counted = [], ex.map.scans
         if still:
             for sid, _so, head, body in picked:
@@ -2009,10 +2034,36 @@ async def explore_scenario(p: Probe, args):
                                 stall_s=args.tour_stall_s, pacing_wait_s=args.tour_pacing_wait_s, waypoints=[])
             driver.start(time.monotonic())
             leg_end, command = None, None
+            held = [correction(p.state)]
+
+            def leg_state(s, held=held):
+                o = odom_of(s)
+                if s is None or o is None or held[0] is None:
+                    return site_state(s)
+                x, y, yaw = to_site(compose_(held[0], o), start_t)
+                return {**s, "pose": {**(s.get("pose") or {}), "x_m": x, "y_m": y, "yaw_rad": yaw}}
+
+            def jumped(s, held=held):
+                # the live pose against the leg's pose under the correction held: a step past 4 cm or 1 degree ends
+                # the leg and the truck looks again; a smaller one is taken
+                o, m = odom_of(s), pose_of(s)
+                if o is None or m is None:
+                    return False
+                if held[0] is not None:
+                    f = compose_(held[0], o)
+                    if (math.hypot(m[0] - f[0], m[1] - f[1]) > 0.04
+                            or abs(math.remainder(m[2] - f[2], 2 * math.pi)) > math.radians(1.0)):
+                        return True
+                held[0] = correction(s)
+                return False
+
             seen_seq, seen_at = (p.state or {}).get("state_seq"), time.monotonic()
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
-                new, leg_end = driver.step(time.monotonic(), site_state(p.state))
+                if jumped(p.state):
+                    leg_end = "correction"
+                    break
+                new, leg_end = driver.step(time.monotonic(), leg_state(p.state))
                 command = new if new is not None else command
                 if leg_end is None and driver.replan_request is not None:
                     leg_end = "replan"  # the driver stood after a tracker failure or short of the end: the explorer replans
@@ -2052,6 +2103,7 @@ async def explore_scenario(p: Probe, args):
             # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
             outcome = ("arrived" if leg_end == "arrived" or (gave_up and off <= 0.3)
+                       else "interrupted" if leg_end == "correction"  # the map moved under the leg: no cluster failure
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
                        else "stalled" if gave_up else str(leg_end))
             rep["legs"][-1]["goal_off_m"] = off
