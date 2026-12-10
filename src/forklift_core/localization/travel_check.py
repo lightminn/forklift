@@ -175,6 +175,13 @@ class SpinGuard:
             self._epoch += 1
             self._ref, self._offset, self._running, self._last, self._path = None, (0.0, 0.0), False, None, []
 
+    def stop(self) -> None:
+        """The SLAM instance is not (or no longer) ready: priors raw, nothing checked, until ``ready``."""
+        with self._lock:
+            self._active = False
+            self._epoch += 1
+            self._running = False
+
     def prior(self, raw_pose) -> tuple:
         """The pose to publish as slam_toolbox's odometry TF for a scan with this raw odometry."""
         with self._lock:
@@ -245,3 +252,40 @@ class SpinGuard:
     def record(self) -> dict:
         with self._lock:
             return {"offset_m": self._offset, "events": list(self.events), "active": self._active}
+
+
+class LinkGuard:
+    """The runner's spin guard on the SLAM link: base-frame odometry and ranges in, the base-frame prior out; the
+    check itself in the rear-axle frame with the laser ``rear_offset_m + laser_x_m`` ahead of the rear axle. Raw (and
+    no checks) while the SLAM tracker warms up -- the start scans go raw, and a new instance starts afresh."""
+
+    def __init__(self, *, rear_offset_m: float, laser_x_m: float, executor=None, match_range_m: float = 8.0,
+                 **guard_kw) -> None:
+        self.rear_offset_m = abs(float(rear_offset_m))
+        self.match_range_m = float(match_range_m)
+        self.guard = SpinGuard(mount=(self.rear_offset_m + float(laser_x_m), 0.0, 0.0), executor=executor, **guard_kw)
+        self._ready = False
+
+    def update(self, tracker_mode: str) -> None:
+        ready = tracker_mode != "warming_up"
+        if ready and not self._ready:
+            self.guard.ready()
+        elif not ready and self._ready:
+            self.guard.stop()
+        self._ready = ready
+
+    def prior(self, odom_base) -> tuple:
+        return self.guard.prior(odom_base)  # the offset is a translation: the same in the base and rear frames
+
+    def sent(self, scan_id, stamp_s, ranges, angle_min_rad, angle_increment_rad, range_min_m, range_max_m,
+             odom_base) -> None:
+        from forklift_core.localization.global_match import scan_points
+
+        x, y, yaw = (float(v) for v in odom_base)
+        rear = (x - self.rear_offset_m * math.cos(yaw), y - self.rear_offset_m * math.sin(yaw), yaw)
+        pts = scan_points(ranges, angle_min_rad, angle_increment_rad, range_min_m=range_min_m,
+                          range_max_m=range_max_m, match_range_m=self.match_range_m)
+        self.guard.sent(scan_id, pts, rear, stamp_s)
+
+    def record(self) -> dict:
+        return self.guard.record()

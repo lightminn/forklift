@@ -1518,6 +1518,15 @@ def arguments() -> argparse.Namespace:
         "motor target leads by the play learned per side from the gyro-heading odometry's turn (near straight, "
         "capped at the provisional half-play). Needs --odometry-heading gyro.",
     )
+    parser.add_argument(
+        "--spin-guard",
+        choices=("off", "on"),
+        default="off",
+        help="The spin guard (plan 2026-12-10-insert-depth-lidar-check 3b): each scan the SLAM link sends carries a "
+        "prior (the raw odometry plus the over-count two-scan matches found against the encoders) that the bridge "
+        "publishes as slam_toolbox's odometry TF; the correction stays computed from the raw odometry. Needs "
+        "--slam-feedback.",
+    )
     parser.add_argument("--slam-reply-timeout", type=float, default=90.0)
     parser.add_argument(
         "--perception-mount",
@@ -2089,6 +2098,9 @@ def arguments() -> argparse.Namespace:
     if args.steer_play_learn == "on" and args.record_boundary:
         parser.error("--steer-play-learn on is not replayable: the replay does not run the physics step the learner "
                      "is fed in (Codex fix round 5 P2)")
+    if args.spin_guard == "on" and (args.record_boundary or args.slam_feedback is None):
+        parser.error("--spin-guard on needs --slam-feedback and is not replayable with --record-boundary (its checks "
+                     "run off the tick, so what SLAM was sent depends on wall-clock timing)")
     if args.steer_play_learn == "on" and args.odometry_heading != "gyro":
         parser.error("--steer-play-learn on needs --odometry-heading gyro (a turn read from the steering would teach "
                      "the play from the sensor it compensates)")
@@ -7194,6 +7206,13 @@ def drive(S, isaac) -> None:
         }
         if slam_bundle_ is not None:
             slam["bundle"] = slam_bundle_  # localization only: a mapping run's slam dict is as before
+        if getattr(args, "spin_guard", "off") == "on":
+            # plan 2026-12-10-insert-depth-lidar-check 3b: inline on the lockstep link, on a worker once the live
+            # async link opens (an off-tick check, its offset taken when it lands)
+            from forklift_core.localization.relocalization_samples import LASER_X_M
+            from forklift_core.localization.travel_check import LinkGuard
+
+            slam["spin_guard"] = LinkGuard(rear_offset_m=args.rear_axle_offset_m, laser_x_m=LASER_X_M)
         if getattr(args, "odometry_heading", "steering") == "gyro":
             # Gyro-heading plan G2 (A) D1/D2: the simulated gyro (the run's camera mount, the noise seed) and the
             # heading's plain state; a steering run's slam dict is as before
@@ -9026,6 +9045,18 @@ def drive(S, isaac) -> None:
                     bx - off * math.cos(byaw), by - off * math.sin(byaw), byaw
                 )
                 slam["last_scan_odom_base"] = tuple(slam_odom_base())
+            guard_ = slam.get("spin_guard")
+            prior_ = None
+            if guard_ is not None:  # plan 2026-12-10-insert-depth-lidar-check 3b
+                guard_.update(slam["tracker"].mode)
+                prior_ = guard_.prior(slam_odom_base())
+
+            def guard_sent():
+                if guard_ is not None:
+                    guard_.sent(slam["scan_id"], float(stamp_now), sent, scan_pattern.angle_min_rad,
+                                scan_pattern.angle_increment_rad, scan_pattern.range_min_m, scan_pattern.range_max_m,
+                                slam_odom_base())
+
             if slam.get("async_link") is not None:
                 # Real-time plan D9a: the scan and what it was taken with, queued; its reply is applied at a
                 # later tick's start (MissionCore.slam_replies). The obstacle scan runs now, on the correction
@@ -9035,15 +9066,17 @@ def drive(S, isaac) -> None:
                     slam["async_link"].enqueue(
                         link.Scan(slam["scan_id"], float(stamp_now), slam_odom_base(), sent.astype(np.float32),
                                   scan_pattern.angle_min_rad, scan_pattern.angle_increment_rad,
-                                  scan_pattern.range_min_m, scan_pattern.range_max_m),
+                                  scan_pattern.range_min_m, scan_pattern.range_max_m, prior_from_base=prior_),
                         {"scan_id": slam["scan_id"], "stamp_s": float(stamp_now), "phase": ms.phase,
                          "odom_base": list(slam_odom_base()),
+                         **({"prior_base": list(prior_)} if prior_ is not None else {}),
                          "truth_base": [float(now_base[0]), float(now_base[1]), truth_yaw_],
                          "scan_correction": list(slam["tracker"].applied[0])
                          if slam["tracker"].applied is not None else None,
                          "queued_mono": time.monotonic()})
                 except link.SlamLinkFailure as exc:
                     raise SessionFailure(f"slam_link_failed: {exc}") from exc
+                guard_sent()
                 slam["scan_id"] += 1
                 if obstacle is not None and not scan_silenced(stamp_now):
                     obstacle_scan(stamp_now, now_base, now_q, shared_raw)
@@ -9059,6 +9092,7 @@ def drive(S, isaac) -> None:
                         scan_pattern.angle_increment_rad,
                         scan_pattern.range_min_m,
                         scan_pattern.range_max_m,
+                        prior_from_base=prior_,
                     )
                 )
             except link.SlamLinkFailure as exc:
@@ -9078,9 +9112,11 @@ def drive(S, isaac) -> None:
                 if getattr(args, "live", False):
                     raise SessionFailure(slam_reason_) from exc  # the live warm-up's lockstep exchange
                 require(False, slam_reason_)
+            guard_sent()
             m_ = {"scan_id": slam["scan_id"], "stamp_s": float(stamp_now), "phase": ms.phase,
                   "now_base": np.array(now_base, dtype=float), "now_q": np.array(now_q, dtype=float),
-                  "odom_base": tuple(float(v) for v in slam_odom_base())}
+                  "odom_base": tuple(float(v) for v in slam_odom_base()),
+                  **({"prior_base": tuple(prior_)} if prior_ is not None else {})}
             if latency_slam_queue_ is not None and slam["tracker"].mode != "warming_up":
                 # Latency test A (plan 2026-11-11 2.1): queued to the scan tick + n; n = 0 is delivered right here
                 latency_slam_queue_.push((reply, m_), scan_tick=tick, moving=latency_box_["moving"],
@@ -9858,6 +9894,10 @@ def drive(S, isaac) -> None:
                 # (a localization run warms up -- its map checks -- before the server opens either way, plan L4)
                 slam["async_link"] = slam["module"].AsyncSlamLink(
                     slam["link"], deadline_s=SLAM_LIVE_REPLY_DEADLINE_S, queue_max=SLAM_LIVE_QUEUE_MAX)
+                if slam.get("spin_guard") is not None:
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    slam["spin_guard"].guard.executor = ThreadPoolExecutor(1, thread_name_prefix="spin-guard")
                 slam["tracker"].max_age_s = 0.25 + SLAM_LIVE_REPLY_DEADLINE_S * args.live_factor
             if slam.get("bundle") is not None:
                 # L4 passed (the tracker leaves warming up only on the bridge's checked 7th reply, its map confirmed)
@@ -12500,6 +12540,9 @@ def drive(S, isaac) -> None:
                 )
             if getattr(args, "steer_play_learn", "off") == "on" and "core" in locals():
                 state["steer_play"] = core.steer_play_record()  # the learned play at the end (plan 3.1)
+            if isinstance(locals().get("slam"), dict) and slam.get("spin_guard") is not None:
+                # plan 2026-12-10-insert-depth-lidar-check 3b: every check, its verdict and the offset it left
+                state["spin_guard"] = slam["spin_guard"].record()
             if steer_play is not None or counted_wheels is not None or wheel_spin is not None:
                 # plan 2026-12-10-sim-real-defects: what was injected (meta.json plant_defects), the slip events included
                 state["plant_defects"] = {

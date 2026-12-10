@@ -156,3 +156,46 @@ def test_a_check_run_by_an_executor_moves_the_offset_when_it_lands():
     fn, a, k = jobs.pop()
     fn(*a, **k)
     assert g.prior((0.47, 0.0, 0.0))[0] == pytest.approx(0.04, abs=0.01)
+
+
+def ranges(world, laser_pose, beams=720):
+    """Ranges (NaN for no return) of the same ray cast, beam k at -pi + k * 2 pi / beams."""
+    x, y, yaw = laser_pose
+    out = np.full(beams, np.nan)
+    for k, a in enumerate(np.linspace(-math.pi, math.pi, beams, endpoint=False)):
+        dx, dy = math.cos(yaw + a), math.sin(yaw + a)
+        for (ax, ay), (bx, by) in world:
+            ex, ey = bx - ax, by - ay
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-12:
+                continue
+            t = ((ax - x) * ey - (ay - y) * ex) / den
+            u = ((ax - x) * dy - (ay - y) * dx) / den
+            if 0.05 < t < 8.0 and 0.0 <= u <= 1.0 and not t > np.nan_to_num(out[k], nan=np.inf):
+                out[k] = t
+    return out
+
+
+def test_the_runner_guard_starts_once_the_tracker_is_ready_and_works_in_the_base_frame():
+    """LinkGuard: raw until the SLAM tracker leaves warming up (the start scans go raw); then a spin seen through the
+    laser 0.22 m ahead of the rear axle (base 0.34 ahead, laser 0.12 behind base) moves the base prior back."""
+    from forklift_core.localization.travel_check import LinkGuard
+
+    g = LinkGuard(rear_offset_m=0.34, laser_x_m=-0.12)
+    inc = 2 * math.pi / 720
+
+    def send(k, base_true, base_odom, t):
+        lx = base_true[0] - 0.12  # laser in the world, heading 0
+        g.sent(k, t, ranges(ROOM, (lx, base_true[1], 0.0)), -math.pi, inc, 0.2, 12.0, base_odom)
+
+    g.update("warming_up")
+    send(1, (0.0, 0.0), (0.0, 0.0, 0.0), 0.0)
+    send(2, (0.03, 0.0), (0.46, 0.0, 0.0), 1.0)
+    assert g.prior((0.46, 0.0, 0.0)) == (0.46, 0.0, 0.0) and g.record()["events"] == []
+    g.update("tracking")
+    send(3, (0.03, 0.0), (0.46, 0.0, 0.0), 2.0)
+    send(4, (0.06, 0.0), (0.92, 0.0, 0.0), 3.0)  # another 0.46 counted, 0.03 driven
+    assert g.record()["events"][-1]["verdict"] == "over"
+    assert g.prior((0.92, 0.0, 0.0))[0] == pytest.approx(0.49, abs=0.01)
+    g.update("warming_up")  # a new instance: raw again until it is ready
+    assert g.prior((0.92, 0.0, 0.0)) == (0.92, 0.0, 0.0)
