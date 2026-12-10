@@ -278,3 +278,10 @@ def test_a_still_window_holding_a_lost_count_is_dropped():
     speed = np.zeros(len(t))
     assert len(rep.trusted_windows(series, speed, np.array([], dtype=np.int64))) == 1
     assert rep.trusted_windows(series, speed, t[[300]]) == []
+
+
+def test_a_floor_play_of_zero_is_taken(tmp_path):
+    tele, imu = session(tmp_path)
+    p = run(tele, imu, tmp_path / "learn.json", "--floor-play-rad", "0")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert json.loads((tmp_path / "learn.json").read_text())["crossing"]["verdict"] == "crossed"

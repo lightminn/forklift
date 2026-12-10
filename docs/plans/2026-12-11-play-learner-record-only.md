@@ -148,3 +148,6 @@ refused; the batch-shared receipt times do not move the result (timed by the MCU
   - P2: the approach-versus-learned-play check could never fail (the halves are capped at 0.117 in all). Taken: the
     floor play from row 4 (`--floor-play-rad`), `not_checked` without it.
   - P3: the 0.055 rad test also asserts exit 0. Taken.
+- Codex implementation review 3 (2026-12-11, the PR's last): no new P1, two P2, both taken without a fourth round --
+  row 4a's acceptance now separates the day's record (exit 0) from the final use (the rerun with row 4's play, exit 0
+  and `crossing` `crossed`); `--floor-play-rad 0` is accepted (a play not seen on the floor).

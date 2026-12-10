@@ -324,8 +324,8 @@ def main(argv=None) -> int:
     if not (math.isfinite(a.distance_scale) and a.distance_scale > 0):
         print("--distance-scale must be a positive number", file=sys.stderr)
         return 2
-    if a.floor_play_rad is not None and not (math.isfinite(a.floor_play_rad) and a.floor_play_rad > 0):
-        print("--floor-play-rad must be a positive number", file=sys.stderr)
+    if a.floor_play_rad is not None and not (math.isfinite(a.floor_play_rad) and a.floor_play_rad >= 0):
+        print("--floor-play-rad must be a number >= 0", file=sys.stderr)
         return 2
     try:
         r = replay(a.teleop, a.imu, load_real_vehicle(a.vehicle), a.distance_scale, a.floor_play_rad)
