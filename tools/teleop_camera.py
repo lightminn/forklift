@@ -332,6 +332,14 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
                         box["resetting"] = True
                         return None
 
+                def issue_ok():
+                    # right before the command goes out (Codex #27 r3 P2-1): a start that gave up sends no reset
+                    with lock:
+                        if box["abandoned"]:
+                            return False
+                        box["issued_at"] = clock()
+                        return True
+
                 def reset_done():
                     with lock:
                         box["resetting"], box["reset_end"] = False, clock()
@@ -339,7 +347,7 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
                 old = hold
                 try:
                     hold, info = d4.reset_and_rehold(old, lambda serial, lk: hold_factory(keep=(serial, lk)),
-                                                     reset=reset, go=go, reset_done=reset_done)
+                                                     reset=reset, go=go, reset_done=reset_done, issue_ok=issue_ok)
                 except Exception as exc:  # noqa: BLE001 -- the camera stays off, its reason said
                     hold = None
                     if getattr(old, "started", False) and getattr(old, "lock", None) is not None:
@@ -385,17 +393,24 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
             box["abandoned"] = True
             raise CameraUnavailable(f"open_timeout: {deadline_s:g} s", late=late)
     if extend:
-        # #27 (Codex r2 P2-2): an issued reset is waited for while it runs (never overlapping the console's start;
-        # a hard cap only for an SDK call that hangs), then the fresh owner gets reset_extra_s from the reset's end
-        hard = clock() + 2 * reset_extra_s
+        # #27 (Codex r2 P2-2, r3 P2-1/P2-2), by phase: before the command goes out the reset may be given up (past
+        # reset_extra_s; issue_ok then refuses it); once issued it is waited for -- never overlapping the console's
+        # start -- up to the reset's own bound (beyond it the SDK hangs); after it the fresh owner gets reset_extra_s
+        # from the reset's end, no other cap
+        t_ext = clock()
         while True:
             done.wait(0.05)
             with lock:
                 if "out" in box:
                     break
                 now = clock()
-                soft = box["reset_end"] + reset_extra_s if "reset_end" in box else math.inf
-                if (not box["resetting"] and now >= soft) or now >= hard:
+                if box["resetting"] and "issued_at" not in box:
+                    late_now = now >= t_ext + reset_extra_s
+                elif box["resetting"]:
+                    late_now = now >= box["issued_at"] + d4.RESET_GONE_S + d4.RESET_BACK_S + reset_extra_s
+                else:
+                    late_now = now >= box.get("reset_end", t_ext) + reset_extra_s
+                if late_now:
                     box["abandoned"] = True
                     raise CameraUnavailable(f"open_timeout: {deadline_s:g} s + {reset_extra_s:g} s after a reset",
                                             late=late)

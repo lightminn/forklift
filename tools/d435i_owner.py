@@ -526,6 +526,10 @@ class CameraResetFailed(RuntimeError):
     """The hardware reset could not be made or the device did not come back (``camera_reset_failed:<why>``)."""
 
 
+class ResetSkipped(RuntimeError):
+    """The owner was closed for a reset that did not go ahead (``go`` gave a reason): its lock released."""
+
+
 def _sdk(what: str, fn):
     """An SDK call during the reset: any error is the reset's (``CameraResetFailed``), never a generic exception."""
     try:
@@ -537,12 +541,14 @@ def _sdk(what: str, fn):
 
 
 def reset_device(serial: str, *, rs=None, gone_s: float = RESET_GONE_S, back_s: float = RESET_BACK_S,
-                 clock=time.monotonic, sleep=time.sleep, poll_s: float = RESET_POLL_S) -> dict:
+                 clock=time.monotonic, sleep=time.sleep, poll_s: float = RESET_POLL_S, issue_ok=None) -> dict:
     """``hardware_reset`` the device of ``serial`` -- its owner closed, its lock still held by the caller -- then wait
     for evidence that it left the bus (the context's devices-changed callback naming it removed, or a poll of that
     same context not listing it) and for it to be listed again. Returns the timings; raises ``CameraResetFailed`` when
     it is not listed, an SDK call fails, it is never seen leaving within ``gone_s`` (Codex #27 r1 P2-4: the same
-    device still listed is not a reset), or it does not come back within ``back_s``."""
+    device still listed is not a reset), or it does not come back within ``back_s``. ``issue_ok()``: asked right
+    before the reset command is sent (Codex #27 r3 P2-1: a caller that gave up meanwhile sends nothing) -- False raises
+    ``ResetSkipped``."""
     if rs is None:
         import pyrealsense2 as rs
     ctx = _sdk("context", rs.context)
@@ -564,6 +570,8 @@ def reset_device(serial: str, *, rs=None, gone_s: float = RESET_GONE_S, back_s: 
             pass
 
     _sdk("set_devices_changed_callback", lambda: ctx.set_devices_changed_callback(changed))
+    if issue_ok is not None and not issue_ok():
+        raise ResetSkipped("past_deadline")
     t0 = clock()
     _sdk("hardware_reset", dev.hardware_reset)
 
@@ -586,11 +594,8 @@ def reset_device(serial: str, *, rs=None, gone_s: float = RESET_GONE_S, back_s: 
     raise CameraResetFailed(f"camera_reset_failed: {serial} not back within {back_s:g} s")
 
 
-class ResetSkipped(RuntimeError):
-    """The owner was closed for a reset that did not go ahead (``go`` gave a reason): its lock released."""
-
-
-def reset_and_rehold(hold: OwnerHold, rehold, *, reset=reset_device, go=None, reset_done=None) -> tuple[OwnerHold, dict]:
+def reset_and_rehold(hold: OwnerHold, rehold, *, reset=reset_device, go=None, reset_done=None,
+                     issue_ok=None) -> tuple[OwnerHold, dict]:
     """#27 (lead 2026-12-07): the started ``hold`` whose streams did not all start has its owner closed -- the serial's
     lock kept across the reset, so no other camera tool takes the device in between (Codex #27 r1 P2-5); a close that
     raises is raised, nothing reset, the lock left on ``hold`` -- then ``go(owner)`` is asked, after the close (a loss
@@ -609,7 +614,7 @@ def reset_and_rehold(hold: OwnerHold, rehold, *, reset=reset_device, go=None, re
         if why is not None:
             raise ResetSkipped(str(why))
         try:
-            info = reset(serial)
+            info = reset(serial) if issue_ok is None else reset(serial, issue_ok=issue_ok)
         finally:
             if reset_done is not None:
                 reset_done()

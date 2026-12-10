@@ -364,3 +364,28 @@ def test_colour_silent_after_a_reset_declares_no_colour_picture_but_keeps_the_de
     caps = tb.welcome(3, camera={"width": 640, "model": None, "depth": True, "rgb": False})["capabilities"]
     assert "camera_rgb" not in caps["media"] and "camera_depth" in caps["media"]
     assert tb.video_switch(False, None, None, 1.0)[0] is None  # no colour: no video teleop
+
+
+def test_colour_silent_after_the_reset_starts_only_the_depth_picture_and_says_so():
+    """#27 (Codex r3 P2-3): the colour display is neither started nor attached and its tap removed -- a late colour
+    frame is never published; the depth picture and the note go on."""
+    import teleop_bridge as tb
+    import teleop_camera as tc
+    import teleop_depth as td
+
+    store = MediaStore()
+    display = tc.CameraDisplay(store, epoch=1)
+    depth = td.DepthDisplay(store, epoch=1)
+    owner = SimpleNamespace(color_tap=display.tap, depth_tap=depth.tap)
+    opened = tc.OpenedCamera(display, hold=SimpleNamespace(close=lambda: None, owner=owner), width=640,
+                             model={"m": 1}, model_why=None, depth=depth,
+                             reset={"missing": ["color"], "still_missing": ["color"], "gone_s": 0.5, "back_s": 3})
+    b, shown = _cam_bridge()
+    rec = _Rows()
+    try:
+        got, close = tb.start_camera(b, store, rec, opener=lambda: opened)
+        assert got is opened and shown == [depth] and display._thread is None and owner.color_tap is None  # noqa: SLF001
+    finally:
+        depth.stop()
+    assert b.start_notes == ["카메라 재설정 1회(첫 표본 없음: color) — 아직 없음: color"]
+    assert rec.rows[0]["reset"]["still_missing"] == ["color"]

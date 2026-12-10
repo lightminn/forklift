@@ -506,8 +506,21 @@ def _rfactory(log, plan, **owner_kw):
     return make
 
 
-def _reset(log, info=None):
-    return lambda serial: log.append(("reset", serial)) or dict(info or {"gone_s": 0.5, "back_s": 3.0})
+def _issue(issue_ok):
+    import d435i_owner as d4
+
+    if issue_ok is not None and not issue_ok():  # as reset_device: asked right before the command goes out
+        raise d4.ResetSkipped("past_deadline")
+
+
+def _reset(log, info=None, before=None):
+    def reset(serial, issue_ok=None):
+        if before is not None:
+            before()
+        _issue(issue_ok)
+        log.append(("reset", serial))
+        return dict(info or {"gone_s": 0.5, "back_s": 3.0})
+    return reset
 
 
 def test_a_silent_stream_resets_the_device_once_under_the_kept_lock_and_opens_it_afresh():
@@ -555,7 +568,8 @@ def test_a_failed_reset_is_no_picture_with_its_reason_and_the_lock_released():
 
     log = []
 
-    def reset(serial):
+    def reset(serial, issue_ok=None):
+        _issue(issue_ok)
         log.append(("reset", serial))
         raise d4.CameraResetFailed("camera_reset_failed: 123 not back within 15 s")
 
@@ -594,8 +608,9 @@ def test_a_reset_under_way_holds_the_start_even_past_the_soft_extension():
     """Codex #27 r1 P2-1: the console never starts while an issued reset runs (capped at twice the extension)."""
     log = []
 
-    def slow_reset(serial):
-        time.sleep(0.5)
+    def slow_reset(serial, issue_ok=None):
+        _issue(issue_ok)
+        time.sleep(0.5)  # issued: the start waits for it past the soft extension
         log.append(("reset", serial))
         return {}
 
@@ -638,3 +653,39 @@ def test_the_fresh_owner_gets_the_extension_after_a_reset_that_ended_before_the_
     got = tc.open_camera(MediaStore(), epoch=1, hold_factory=make, deadline_s=0.1, reset_extra_s=2.0,
                          reset=_reset(log))
     assert got.hold is f.made[1]
+
+
+def test_a_start_that_gave_up_before_the_command_went_out_sends_no_reset():
+    """Codex #27 r3 P2-1: a slow device lookup before the command, the start gives up meanwhile -- nothing is sent."""
+    log = []
+    f = _rfactory(log, [["g"], []])
+    with pytest.raises(tc.CameraUnavailable, match="open_timeout"):
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=f, deadline_s=0.05, reset_extra_s=0.2,
+                       reset=_reset(log, before=lambda: time.sleep(0.5)))
+    time.sleep(0.6)
+    assert ("reset", "123") not in log and log[-1] == "release"
+
+
+def test_after_the_reset_only_the_fresh_owner_s_deadline_counts():
+    """Codex #27 r3 P2-2: a reset that took long, then the fresh owner within reset_extra_s of its end -- opened."""
+    log = []
+    f = _rfactory(log, [["g"], []])
+
+    def make(**kw):
+        h = f(**kw)
+        if kw.get("keep") is not None:
+            h.owner.first_wait = 0.25
+        return h
+
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=make, deadline_s=0.05, reset_extra_s=0.4,
+                         reset=_slow_issued(log, 0.35))  # 0.35 s issued + 0.25 s fresh start > the old 2x cap
+    assert got.hold is f.made[1]
+
+
+def _slow_issued(log, s):
+    def reset(serial, issue_ok=None):
+        _issue(issue_ok)
+        time.sleep(s)
+        log.append(("reset", serial))
+        return {}
+    return reset

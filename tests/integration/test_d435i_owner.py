@@ -556,3 +556,10 @@ def test_an_empty_device_list_on_the_rehold_releases_the_kept_lock():
     with pytest.raises(RuntimeError, match="no RealSense device"):
         own.hold_d435i(None, None, accel_hz=200, gyro_hz=200, accel_gap_s=0.05, rs=bus.rs, keep=("SN1", _L(log)))
     assert log == ["release"]
+
+
+def test_issue_ok_is_asked_right_before_the_command_and_can_stop_it():
+    bus = _Bus()
+    with pytest.raises(own.ResetSkipped, match="past_deadline"):
+        own.reset_device("SN1", rs=bus.rs, clock=bus.clock, sleep=bus.sleep, issue_ok=lambda: False)
+    assert bus.reset_at is None  # nothing sent

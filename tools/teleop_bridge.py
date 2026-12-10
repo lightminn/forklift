@@ -1523,16 +1523,26 @@ def start_camera(bridge, store, record, *, opener=None):
     except teleop_camera.CameraUnavailable as why:
         off(why)
         return None, None if why.late is None else why.late.close
-    if callable(getattr(camera.display, "tick", None)):
-        camera.display.gated = True  # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
-    try:
-        camera.display.start()
-    except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts without it
-        camera.display.stop()
-        teleop_camera.close_quietly(camera.hold)
-        off(f"{type(exc).__name__}: {exc}")
-        return None, None
-    bridge.attach_display(camera.display)
+    reset = getattr(camera, "reset", None)
+    rgb = "color" not in ((reset or {}).get("still_missing") or [])
+    if not rgb:
+        # #27 (Codex r3 P2-3): the colour stayed silent after the open's reset -- its display is neither started nor
+        # attached and its tap removed, so a late colour frame is never published; the depth picture goes on
+        owner = getattr(camera.hold, "owner", None)
+        if owner is not None:
+            owner.color_tap = None
+    else:
+        if callable(getattr(camera.display, "tick", None)):
+            # before its worker starts: no frame published unregistered (Codex impl r1 P2-6)
+            camera.display.gated = True
+        try:
+            camera.display.start()
+        except Exception as exc:  # noqa: BLE001 -- its worker could not start: closed here, the console starts
+            camera.display.stop()
+            teleop_camera.close_quietly(camera.hold)
+            off(f"{type(exc).__name__}: {exc}")
+            return None, None
+        bridge.attach_display(camera.display)
     depth_why = camera.depth_why
     if camera.depth is not None:
         try:  # teleop console (d): its own worker; a failure here is the depth picture's only (Codex plan P2)
@@ -1549,7 +1559,6 @@ def start_camera(bridge, store, record, *, opener=None):
         bridge.start_notes.append(f"깊이 화면 없음({depth_why or 'not_made'}) — 조종은 그대로")
     if camera.model is None:
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
-    reset = getattr(camera, "reset", None)
     if reset is not None:  # #27: the open's one hardware reset
         still = list(reset.get("still_missing") or [])
         bridge.start_notes.append(f"카메라 재설정 1회(첫 표본 없음: {','.join(reset['missing'])})"
