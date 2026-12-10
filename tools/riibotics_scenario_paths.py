@@ -187,7 +187,7 @@ def trailer_case(scale: float, pallet, case: str, row_gap: float = TRAILER_GAP_M
                       "target": target, "bounds": asdict(bounds)}
 
 
-def cases(only: str | None, row_gaps=(TRAILER_GAP_M,)) -> list[dict]:
+def cases(only: str | None, row_gaps=(TRAILER_GAP_M,), kappa_scale: float = 1.0) -> list[dict]:
     out = []
     for scale in SCALES:
         for pallet in PALLETS:
@@ -207,6 +207,9 @@ def cases(only: str | None, row_gaps=(TRAILER_GAP_M,)) -> list[dict]:
                         for kappa, footprint in ((0.29, "planner"), (0.36, "planner"), (0.29, "tyres")):
                             out.append({**base, "scene": "trailer", "case": case, "kappa": kappa,
                                         "footprint": footprint, "row_gap_m": row_gap})
+    if kappa_scale != 1.0:  # sim real defects plan 3.4: every curvature scaled for a known half steering play
+        for c in out:
+            c["kappa"] = round(c["kappa"] * kappa_scale, 4)
     keys = ("pick_over", "drop_over", "slot_gap_m", "case", "kappa", "align_m", "footprint")
     # Names kept from the first run (row gap 0.10); other row gaps get a suffix.
     for c in out:
@@ -333,9 +336,12 @@ def main() -> None:
     parser.add_argument("--only", choices=("aisle", "trailer"))
     parser.add_argument("--dry", action="store_true", help="write the scenes and goal poses, plan nothing")
     parser.add_argument("--trailer-row-gaps", type=float, nargs="+", default=[TRAILER_GAP_M])
+    parser.add_argument("--kappa-scale", type=float, default=1.0,
+                        help="scale every case's curvature (sim real defects plan 3.4: play_curvature_scale for a half "
+                        "play; names carry the scaled value)")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    todo = cases(args.only, tuple(args.trailer_row_gaps))
+    todo = cases(args.only, tuple(args.trailer_row_gaps), args.kappa_scale)
     (args.output / "cases.json").write_text(json.dumps(todo, indent=1))
     if args.dry:
         for case in todo:
