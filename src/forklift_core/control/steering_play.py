@@ -113,6 +113,7 @@ class SteeringPlayLearner:
         """One step of signed travel (the encoders') and the heading change over the same interval (a source that
         sees the wheels), after this tick's ``target``."""
         ds, dyaw = float(ds_m), float(dyaw_rad)
+        self.last_reading = None
         self._driven_m += abs(ds)
         if abs(ds) < STILL_M:
             self._restart()  # standing: the next start settles again (a start spin counts what is not driven)
@@ -157,6 +158,9 @@ class SteeringPlayLearner:
             return
         # the whole window pushed from one side: the wheel trails the motor by that side's play (none: the motor at or
         # behind the wheel, read as no play -- what brings a value learned too high back down)
+        # (side, the motor's lead before the cap) of this step's reading, recorded only: the real truck's record-only
+        # replay counts the metres read at the cap (docs/plans/2026-12-11-play-learner-record-only.md 2)
+        self.last_reading = (self.side, (motor - wheel) * self.side)
         if self._learned_m[self.side] >= self.learn_m or self._driven_m > self.learn_travel_m:
             return  # this side has its metres (the warm-up's): a later spin or slip moves nothing (round 10 P1)
         gap = min(max(0.0, (motor - wheel) * self.side), self.max_half_rad)
@@ -184,6 +188,7 @@ class SteeringPlayLearner:
         self._direction = None
         self._motor = self._wheel = None
         self._saturated = False
+        self.last_reading = None
         self._restart()
 
     def record(self) -> dict:

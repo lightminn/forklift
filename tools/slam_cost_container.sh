@@ -48,9 +48,13 @@ case $NODE in
   *) echo "unknown node $NODE" > "$OUT/slam_toolbox.log"; exit 2 ;;
 esac
 SLAM=$!
+# SLAM_SPARSE_MIN_RETURNS=<count>: the bridge's sparse-scan gate, as tools/slam_bridge_container.sh (unset: the bridge's
+# own default; docs/plans/2026-12-11-jetson-compute-cost.md 2, Codex plan review 1 P2)
+SPARSE_ARGS=()
+[ -n "${SLAM_SPARSE_MIN_RETURNS:-}" ] && SPARSE_ARGS=(-p sparse_min_returns:="$SLAM_SPARSE_MIN_RETURNS")
 python3 -m forklift_ros.isaac_slam_bridge --ros-args \
   -p socket_path:="$SOCKET" -p output_dir:="$OUT" -p "laser_xyz_yaw:=[-0.12,0.0,1.05,0.0]" -p persistent:=true \
-  "${LOC_ARGS[@]}" > "$OUT/bridge.log" 2>&1
+  "${LOC_ARGS[@]}" "${SPARSE_ARGS[@]}" > "$OUT/bridge.log" 2>&1
 STATUS=$?
 # the libraries the slam_toolbox node really loaded (overlay or apt), read before it is stopped
 for p in $(pgrep -f "slam_toolbox_node|slam_toolbox/lib" 2>/dev/null); do
