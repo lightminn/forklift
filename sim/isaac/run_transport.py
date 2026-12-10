@@ -3736,8 +3736,14 @@ def operator_deadline(args, started: float | None = None) -> float:
 def live_arbiter_config(args, *, lift_limit_m: float, catchup_steps: int):
     """The live arbiter's configuration (the live runtime's and the early console's: B-P2c adopts one arbiter)."""
     from forklift_core.safety.arbiter import ArbiterConfig
+    from forklift_core.safety.teleop_drive import TeleopLimits
 
-    return ArbiterConfig(tick_s=1 / 120, lift_limit_m=lift_limit_m,
+    play_ = getattr(args, "curvature_play", None)
+    # sim real defects 3.4 (Codex curvature review 1 P2): a tour is driven through TELEOP, whose curvature cap the
+    # probe's TourDriver scales its commands by -- with a half play the cap keeps its share of the wheels' reach too
+    teleop_ = {} if not play_ else {"teleop_limits": TeleopLimits(
+        curvature_inv_m=TeleopLimits().curvature_inv_m * float(play_["scale"]))}
+    return ArbiterConfig(tick_s=1 / 120, lift_limit_m=lift_limit_m, **teleop_,
                          command_max_age_s=(0.30 - catchup_steps / 120) / args.live_factor,
                          video_max_age_s=(0.50 - catchup_steps / 120) / args.live_factor,
                          frame_window_s=max(5.0, 2 * 0.50 / args.live_factor),
@@ -12768,6 +12774,9 @@ def validate_before_isaac(args: argparse.Namespace) -> dict:
         from forklift_core.control.steering_play import play_curvature_scale
 
         g_ = args.drive_geometry
+        # the loaded rule's curvature was measured without the play's loss (Codex curvature review 1 P2)
+        require(getattr(args, "loaded_curvature_rule", None) is None,
+                "--steer-half-play-rad: not with --loaded-curvature-rule (its curvature was measured without the play)")
         try:
             scale_ = play_curvature_scale(g_.wheelbase_m, g_.track_m, g_.max_steering_rad, half_play_)
         except ValueError as exc:

@@ -227,7 +227,7 @@ def with_half_play(result: dict, half_play_rad: float):
     geometry), and the record; ``result`` itself and None at 0. A result whose run already scaled it is refused."""
     if not half_play_rad:
         return result, None
-    if result.get("curvature_play"):
+    if result.get("curvature_play") or (result.get("arguments") or {}).get("steer_half_play_rad"):
         raise ValueError("the result's run already scaled its curvature for a half play")
     from forklift_core.control.steering_play import play_curvature_scale
 
@@ -236,7 +236,15 @@ def with_half_play(result: dict, half_play_rad: float):
     config = {**result["travel_planner_config"]}
     config["curvature_limit_inv_m"] = config["curvature_limit_inv_m"] * scale
     record = {"half_play_rad": float(half_play_rad), "scale": scale, "planner_inv_m": config["curvature_limit_inv_m"]}
-    return {**result, "travel_planner_config": config}, record  # what a replan needs of the result, kept in the tour file
+    return {**result, "travel_planner_config": config}, record
+
+
+def half_play_match(tour_half_play_rad: float, arguments: dict) -> dict:
+    """A tour planned for one half play and a run driven with another do not go together (sim real defects plan 3.4,
+    Codex curvature review 1 P2): the tour's (absent: 0) against the run's ``steer_half_play_rad`` (absent: 0)."""
+    tour = float(tour_half_play_rad or 0.0)
+    run = float((arguments or {}).get("steer_half_play_rad") or 0.0)
+    return {"ok": abs(tour - run) < 1e-9, "tour_rad": tour, "run_rad": run}  # what a replan needs of the result, kept in the tour file
 
 
 SURVEY_CLEARANCE_M = 0.30  # the tour's driving clearance, initial plan and every replan (plan L2 v2.5, r6 below)
@@ -919,7 +927,8 @@ def main(argv=None) -> int:
             "judged": judged, "coverage_radius_m": np.asarray(radius), "judged_source": np.asarray(json.dumps(source))}
         np.savez(args.out, poses=plan.poses, directions=plan.directions, curvatures_inv_m=plan.curvatures_inv_m,
                  tour=np.asarray(tour, float), scenario_sha256=np.asarray(scenario_sha256(result)),
-                 plan_input=np.asarray(json.dumps({k: result[k] for k in PLAN_KEYS})), **extra)
+                 plan_input=np.asarray(json.dumps({k: result[k] for k in PLAN_KEYS})),
+                 steer_half_play_rad=np.asarray(float(args.steer_half_play_rad)), **extra)
     print(json.dumps(report))
     (args.out.with_suffix(".json")).write_text(json.dumps(report, indent=1))
     ready = plan.success and (not args.margin_m or report["judged_margin"]["ok"])

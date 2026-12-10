@@ -124,3 +124,31 @@ def test_the_half_play_is_recorded_and_its_absence_reads_as_zero_in_older_runs()
     assert '**({"curvature_play": args.curvature_play} if getattr(args, "curvature_play", None) else {})' in source
     near = (ROOT / "sim/isaac/near_tracking.py").read_text()
     assert '"steer_half_play_rad": 0.0}' in near  # a measurement condition, compared, never run-specific
+
+
+def test_the_tour_driver_and_teleop_steer_within_the_scaled_tracker_cap():
+    """Codex curvature review 1 P2: the tour is driven through TELEOP, whose curvature cap (0.36) is what the probe's
+    TourDriver scales its commands by -- with a half play it is the tracker's scaled cap too."""
+    import types
+
+    import run_transport
+    from forklift_core.safety.teleop_drive import TeleopLimits
+
+    base = dict(live_factor=0.4, live_lease_timeout_s=1.0, live_camera_latency_bound_s=None,
+                live_camera_pixel_lag_s=0.0)
+    plain = run_transport.live_arbiter_config(types.SimpleNamespace(**base), lift_limit_m=0.2, catchup_steps=0)
+    assert plain.teleop_limits == TeleopLimits()
+    a = _args("--steer-half-play-rad", "0.0585")
+    run_transport.validate_before_isaac(a)
+    played = run_transport.live_arbiter_config(types.SimpleNamespace(**base, curvature_play=a.curvature_play),
+                                               lift_limit_m=0.2, catchup_steps=0)
+    assert played.teleop_limits.curvature_inv_m == pytest.approx(TeleopLimits().curvature_inv_m * a.curvature_play["scale"])
+
+
+def test_a_half_play_is_refused_with_the_loaded_curvature_rule():
+    """Codex curvature review 1 P2: the loaded rule's curvature was measured without the play's loss."""
+    import run_transport
+
+    with pytest.raises(RuntimeError, match="--steer-half-play-rad"):
+        run_transport.validate_before_isaac(_args("--steer-half-play-rad", "0.0585", "--loaded-curvature-rule",
+                                                  str(ROOT / "config/loaded_curvature_rule.yaml")))

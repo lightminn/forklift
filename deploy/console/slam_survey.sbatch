@@ -106,6 +106,19 @@ from forklift_core.localization.gyro import launcher_record
 for k, v in launcher_record(*sys.argv[1:]).items(): print(f"{k}={shlex.quote(v)}")' "$ROOT" "$GYRO_MODEL" "$GYRO_LAYER") \
     || { echo "GYRO: the model or its layer's age table does not read"; exit 2; }
 fi
+if [ -n "${TOUR:-}" ]; then
+  # sim real defects 3.4 (Codex curvature review 1 P2): a tour planned for one half play is never driven with another
+  "$VENV_PY" -c 'import sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+import numpy as np, survey_tour
+words = sys.argv[3].split()
+run = float(words[words.index("--steer-half-play-rad") + 1]) if "--steer-half-play-rad" in words else 0.0
+with np.load(sys.argv[2]) as t:
+    tour = float(t["steer_half_play_rad"]) if "steer_half_play_rad" in t.files else 0.0
+m = survey_tour.half_play_match(tour, {"steer_half_play_rad": run})
+sys.exit(0 if m["ok"] else "TOUR planned for half play %s rad, EXTRA_ARGS drive %s rad" % (m["tour_rad"], m["run_rad"]))' \
+    "$ROOT" "$TOUR" "${EXTRA_ARGS:-}" || exit 2
+fi
 {
   printf 'ROOT=%q\nBASE_SCENE=%q\nFORKLIFT_URDF=%q\nVENV_PY=%q\nJOB=%q\nCPU0=%q\n' \
     "$ROOT" "$BASE_SCENE" "$FORKLIFT_URDF" "$VENV_PY" "$JOB" "$CPU0"

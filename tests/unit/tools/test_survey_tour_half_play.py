@@ -21,3 +21,54 @@ def test_no_half_play_changes_nothing_and_a_scaled_result_is_refused():
     assert same is RESULT and record is None
     with pytest.raises(ValueError, match="already"):
         st.with_half_play({**RESULT, "curvature_play": {"half_play_rad": 0.0585}}, 0.0585)
+
+
+def test_a_result_scaled_by_its_run_arguments_is_refused():
+    """Codex curvature review 1 P2: the runner records the half play in its arguments, not at the top level."""
+    with pytest.raises(ValueError, match="already"):
+        st.with_half_play({**RESULT, "arguments": {"steer_half_play_rad": 0.0585}}, 0.0585)
+    same, _ = st.with_half_play({**RESULT, "arguments": {"steer_half_play_rad": 0.0}}, 0.0585)
+    assert same["travel_planner_config"]["curvature_limit_inv_m"] < 0.29
+
+
+def test_the_tour_and_the_run_must_agree_on_the_half_play():
+    """Codex curvature review 1 P2: a tour planned with one half play and driven with another passed silently."""
+    assert st.half_play_match(0.0585, {"steer_half_play_rad": 0.0585}) == {"ok": True, "tour_rad": 0.0585, "run_rad": 0.0585}
+    assert st.half_play_match(0.0, {})["ok"] is True  # neither has one (older tours and runs)
+    assert st.half_play_match(0.0585, {})["ok"] is False
+    assert st.half_play_match(0.0, {"steer_half_play_rad": 0.0585})["ok"] is False
+
+
+def test_the_survey_launcher_refuses_a_tour_driven_with_another_half_play(tmp_path):
+    """Codex curvature review 1 P2: checked before Isaac starts, from the tour file and EXTRA_ARGS."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import numpy as np
+
+    root = Path(__file__).resolve().parents[3]
+    text = (root / "deploy/console/slam_survey.sbatch").read_text()
+    start = text.index("if [ -n \"${TOUR:-}\" ]; then\n  # sim real defects 3.4")
+    block = text[start:text.index("\nfi\n", start) + 4]
+    played, plain = tmp_path / "played.npz", tmp_path / "plain.npz"
+    np.savez(played, steer_half_play_rad=np.asarray(0.0585))
+    np.savez(plain, poses=np.zeros(1))  # an older tour: no half play recorded
+
+    def run(tour, extra):
+        env = {"VENV_PY": sys.executable, "ROOT": str(root), "TOUR": str(tour), "EXTRA_ARGS": extra,
+               "PATH": "/usr/bin:/bin", "PYTHONPATH": str(root / "src")}
+        return subprocess.run(["bash", "-c", block], env=env, capture_output=True, text=True).returncode
+
+    assert run(played, "--steer-play-learn on --steer-half-play-rad 0.0585") == 0
+    assert run(plain, "--steer-play-learn on") == 0
+    assert run(played, "--steer-play-learn on") == 2
+    assert run(plain, "--steer-half-play-rad 0.0585") == 2
+
+
+def test_the_survey_verdict_fails_a_tour_whose_half_play_is_not_the_runs():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[3] / "tools/slam_survey_bundle.py").read_text()
+    assert 'report["tour"]["half_play"] = survey_tour.half_play_match(tour_h_, arguments)' in src
+    assert 'report["tour"]["ok"] = bool(report["tour"]["ok"] and report["tour"]["half_play"]["ok"])' in src

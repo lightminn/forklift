@@ -259,6 +259,14 @@ CPU first (planned paths only, at planner 0.228 against 0.29): `tools/chassis_ad
 not at 0.228 is listed; the lead decides whether the rule goes on with it. Isaac: the b117nospin settings on the new
 tour with h 0.0585, learner off and on, once each (after the map session's PR-2b); the learner PR merges with this.
 
+Codex curvature review 1 (2026-12-10), four P2 taken in: (1) the tour is driven through TELEOP, whose 0.36 cap the
+probe's TourDriver scales by -- with a half play the live arbiter's teleop curvature cap takes the same scale; (2) a
+tour and a run with different half plays went together silently -- the tour file records its half play (absent: 0),
+the survey launcher refuses a TOUR whose half play is not EXTRA_ARGS' before Isaac starts, and the survey verdict's
+tour check fails on it; (3) the runner records the half play in its arguments, so a tour from such a result was
+scaled twice -- refused; (4) the loaded curvature rule was measured without the play's loss -- the two are refused
+together. P3 not taken: the CPU sweep rounds its scaled curvature to four places (names and inputs alike).
+
 CPU result (UBAI job 1130930, run 20261210T004014Z, planner 0.29 against 0.2283):
 
 | Set | 0.29 | 0.2283 | What changes |

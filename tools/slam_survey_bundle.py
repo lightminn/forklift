@@ -437,6 +437,11 @@ def main(argv=None) -> int:
         report["tour"] = {"ok": tour.get("end") == "arrived", "end": tour.get("end"), "progress_m": tour.get("progress_m"),
                           "events": [e for e in tour.get("events") or [] if e.get("event") != "departed"][-20:],
                           "play_warmup": tour.get("play_warmup")}
+        # sim real defects 3.4 (Codex curvature review 1 P2): the tour's half play must be the run's
+        with np.load(args.tour_path) as tour_file_:
+            tour_h_ = float(tour_file_["steer_half_play_rad"]) if "steer_half_play_rad" in tour_file_.files else 0.0
+        report["tour"]["half_play"] = survey_tour.half_play_match(tour_h_, arguments)
+        report["tour"]["ok"] = bool(report["tour"]["ok"] and report["tour"]["half_play"]["ok"])
     rigid = json.loads(args.rigid_bodies.read_text()) if args.rigid_bodies and args.rigid_bodies.exists() else None
     report["moving"] = moving_check(rigid, arguments)
     report["moving"]["provenance"] = rigid_provenance(rigid, run, result, args.rigid_reference_run)
