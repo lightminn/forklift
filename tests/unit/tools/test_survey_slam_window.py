@@ -21,11 +21,21 @@ def _window(name):
         "correlation_search_space_dimension"]
 
 
-def test_only_the_isaac_survey_params_widen_the_window():
+def test_only_the_isaac_survey_and_mapping_params_widen_the_window():
     assert _window("slam_toolbox_isaac_survey.yaml") == 0.8
+    assert _window("slam_toolbox_isaac_online_mapping.yaml") == 0.8
     for name in ("slam_toolbox_isaac_online.yaml", "slam_toolbox_real_survey.yaml",
                  "slam_toolbox_isaac_survey_mitigated.yaml", "slam_toolbox_isaac_replay.yaml"):
         assert _window(name) == 0.5, name
+
+
+def test_the_isaac_mapping_params_are_the_online_ones_but_the_window():
+    """SLAM window plan PR-2: the Riibotics launcher's mapping file differs from the online YAML (localization's base,
+    left unchanged) in the window alone."""
+    load = lambda name: yaml.safe_load((CONFIG / name).read_text())["slam_toolbox"]["ros__parameters"]
+    online, mapping = load("slam_toolbox_isaac_online.yaml"), load("slam_toolbox_isaac_online_mapping.yaml")
+    assert {k for k in online.keys() | mapping.keys() if online.get(k) != mapping.get(k)} == {
+        "correlation_search_space_dimension"}
 
 
 @pytest.fixture

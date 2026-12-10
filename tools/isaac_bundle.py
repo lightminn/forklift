@@ -464,6 +464,7 @@ _ENV_READ = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 SNAPSHOT_LAUNCHERS = ("deploy/console/isaac_live.sbatch", "deploy/console/slam_choice.sh",
                       "deploy/riibotics/riib_scene.sbatch", "deploy/lib/term_relay.sh")
 SNAPSHOT_INPUTS = SNAPSHOT_LAUNCHERS + ("sim/isaac/run_transport.py", "config/slam_map_bundles.yaml",
+                                        "ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml",
                                         "tools/slam_bundle_registry.py", "config/scene_requirements.yaml",
                                         "sim/isaac/scene_requirements.py",
                                         "config/layer_latency_budget.yaml")  # the launchers' default budget file
@@ -500,6 +501,9 @@ def _sha256_file(path) -> str | None:
         return None
 
 
+SNAP_MAPPING_PARAMS = "ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml"
+
+
 def preflight_inputs(runs, runner) -> dict:
     """path -> sha256 of every file a preflight verdict rests on: the runs' launch files, the runner, the snapshots'
     launchers and SLAM bundle registry."""
@@ -513,6 +517,10 @@ def preflight_inputs(runs, runner) -> dict:
             rels.append(run.env["LAYER_BUDGET"])
         for rel in rels:
             path = os.path.join(run.cwd or ".", rel)
+            if os.path.isfile(path):
+                paths.add(os.path.realpath(path))
+        if run.env.get("SNAP"):  # riib reads its mapping YAML under SNAP, which may differ from cwd (Codex PR-2 impl 2)
+            path = os.path.join(run.cwd or ".", run.env["SNAP"], SNAP_MAPPING_PARAMS)
             if os.path.isfile(path):
                 paths.add(os.path.realpath(path))
     out = {p: _sha256_file(p) for p in sorted(paths)}
@@ -679,8 +687,8 @@ def verify_preflight(list_path, data: bytes, runs, environ, index=None, line=Non
     # a proof made before the scene candidates were hashed this way (a missing key, unlike a file recorded as absent
     # with None), and per-attempt scene folders, which no proof covers (check_runs refuses them too)
     for run in runs:
-        if any("{attempt}" in run.env.get(k, "") for k in ("SCENE_DIR", "SCENE")):
-            problems.append(f"{run.name}: SCENE_DIR / SCENE may not depend on the attempt")
+        if any("{attempt}" in run.env.get(k, "") for k in ("SCENE_DIR", "SCENE", "SNAP")):
+            problems.append(f"{run.name}: SCENE_DIR / SCENE / SNAP may not depend on the attempt")
     missing = sorted({SCENE_KEY + p for run in runs for p in scene_candidates(run)} - set(inputs))
     if missing:
         problems.append(f"{path} does not cover the scene files {missing}: run isaac_bundle.py check again")
@@ -713,10 +721,10 @@ def check_runs(runs, runner, timeout_s=120.0, info=None, environ=None) -> list[s
     problems = []
     for n, run in enumerate(runs):
         r = run.at(1)
-        if any("{attempt}" in run.env.get(k, "") for k in ("SCENE_DIR", "SCENE")):
+        if any("{attempt}" in run.env.get(k, "") for k in ("SCENE_DIR", "SCENE", "SNAP")):
             # the proof hashes the scene files a riib run may open (scene_candidates); per-attempt scene folders would
-            # put a retry's choice outside it (Codex round 8)
-            problems.append(f"{r.name}: SCENE_DIR / SCENE may not depend on the attempt (not run)")
+            # put a retry's choice outside it (Codex round 8); SNAP likewise for the mapping YAML (SLAM window PR-2)
+            problems.append(f"{r.name}: SCENE_DIR / SCENE / SNAP may not depend on the attempt (not run)")
             continue
         if PATH_DISPLAY_DIAGNOSTIC_ENV in {**environ, **r.env}:
             # path display plan (2026-11-14): the diagnostic display modes put the line into the perception renders

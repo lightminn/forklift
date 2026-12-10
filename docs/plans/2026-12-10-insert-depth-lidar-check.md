@@ -457,8 +457,9 @@ commit differs only when the record line fails).** `--insert-depth-check redrive
   estimate was off (the start spin, the SLAM window plan's case), and the goal stays where it was put. The check
   measures travel from P0 to the planned goal, so a goal wrong in the world is outside it; the SLAM window plan's PR-2
   is the fix being tested for it (S3 seeds 40-45 at 0.8 with redrive).
-- Noted for later, not done here: the two scans also see the pallet's entry face, so the remaining depth could be read
-  against the face rather than against the planned goal. That is a new rule with its own check, not part of B2b.
+- Correction (2026-12-11): a line here said the two scans also see the pallet's entry face. They do not for a floor
+  pallet -- the laser plane is at 1.05 m, the pallet 0.144 m high; the scans match the surroundings. A shortfall made
+  before P0 is the camera's to see (C3, `--near-recapture-gap-m`); see the SLAM window plan section 5.
 
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
