@@ -841,7 +841,10 @@ class MissionCore:
         try:
             return self._insert_depth_observe_end(t)
         except Exception as exc:  # noqa: BLE001 -- any failure of the observation
-            self._insert_depth = None
+            held_, self._insert_depth = getattr(self, "_insert_depth", None), None
+            if held_ and held_.get("redrives") and getattr(self, "_insert_redrive_done", None) is None:
+                # a re-drive already driven: the extract is still re-made from where the truck stands
+                self._insert_redrive_done = {"line": held_["line"], "remaining_m": held_.get("last_remaining")}
             if len(self.state.get("insert_depth") or []) == before:
                 self.state.setdefault("insert_depth", []).append(
                     {"time_s": float(t), "verdict": "unmeasured", "reason": f"error: {type(exc).__name__}"})
@@ -901,12 +904,17 @@ class MissionCore:
             self._insert_redrive_done = {"line": held["line"],
                                          "remaining_m": held.get("last_remaining") if measured_ is None else measured_}
         self.state.setdefault("insert_depth", []).append(row)
-        self.hooks.echo("INSERT_DEPTH " + self.hooks.record_json(row))
-        warn_ = getattr(self.hooks, "warn", None)
-        if warn_ is not None and row["verdict"] in ("would_redrive", "unmeasured", "short", "redrive"):
-            warn_(t, f"insert_depth_{row['verdict']}", {k: row.get(k) for k in (
-                "reason", "remaining_m", "remaining_least_m", "segment_m", "arrival_reason")}, key="insert_depth")
-        return "redrive" if row["verdict"] == "redrive" else None
+        decision = "redrive" if row["verdict"] == "redrive" else None
+        try:  # the line and the warning record the decision, never change it (Codex B2b impl review 2 P1)
+            self.hooks.echo("INSERT_DEPTH " + self.hooks.record_json(row))
+            warn_ = getattr(self.hooks, "warn", None)
+            if warn_ is not None and row["verdict"] in ("would_redrive", "unmeasured", "short", "redrive"):
+                warn_(t, f"insert_depth_{row['verdict']}", {k: row.get(k) for k in (
+                    "reason", "remaining_m", "remaining_least_m", "segment_m", "arrival_reason")}, key="insert_depth")
+        except Exception:  # noqa: BLE001
+            if decision is None:
+                raise  # B2a's guard: unmeasured row, the lift as with the check off
+        return decision
 
     def insert_redriving(self) -> bool:
         """Stage B2b: a re-drive is installed in this insertion (the runner adds the body and carriage contacts)."""

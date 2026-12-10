@@ -284,3 +284,29 @@ def test_the_install_tick_commands_zero_wheels():
     box["scan"], box["odom_now"] = scan_row(29.97, (0.33, 0.0, 0.0), (0.40, 0.0, 0.0), 107), (0.40, 0.0, 0.0)
     core.arrive(30.0, track())
     assert core.endpoint_stop_t == 30.0
+
+
+def test_a_failing_record_line_after_a_redrive_keeps_the_redrive():
+    """Codex B2b impl review 2 P1: the INSERT_DEPTH line failing after the second re-drive was installed dropped the
+    re-drive state and lifted with the old extract unchecked. A record failure changes no decision."""
+    core, ms, state, log, box, pose = redrive_wired()
+    box["scan"] = scan_row(19.95, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 7)
+    core.arrive(20.0, track())
+    echo = core.hooks.echo
+
+    def broken(line):
+        if line.startswith("INSERT_DEPTH"):
+            raise OSError("log closed")
+        return echo(line)
+
+    core.hooks.echo = broken
+    pose["rear"] = (0.40, 0.0, 0.0)
+    box["scan"], box["odom_now"] = scan_row(29.97, (0.33, 0.0, 0.0), (0.40, 0.0, 0.0), 107), (0.40, 0.0, 0.0)
+    core.arrive(30.0, track())
+    assert ms.phase == "insert" and state["insert_depth"][-1]["verdict"] == "redrive"
+    pose["rear"] = (0.46, 0.0, 0.0)
+    box["scan"], box["odom_now"] = None, (0.46, 0.0, 0.0)
+    core.arrive(40.0, track())
+    assert ms.phase == "lift"
+    core.transition("extract", 45.0)
+    assert core.paths["extract"].poses[0][:2] == pytest.approx([0.46, 0.0], abs=1e-9)

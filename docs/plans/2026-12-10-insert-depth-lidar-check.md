@@ -428,7 +428,9 @@ upper bound). P2: the install tick's wheels are a step 0 (the endpoint stop's pa
 last command; redrive is refused with `--grid-planning`, `--layout factory` and `--new-obstacles` (the extract
 connection is checked as the planner's extract on props in a scene run -- the band-cleared docking grid, the factory's
 pickup bounds and runtime-added boxes are not that). P3 noted: the second check's guess takes the composed transform's
-axis component, as the first check's does.
+axis component, as the first check's does. Review 2 (P1, applied): a failing INSERT_DEPTH line or warning after a
+re-drive was installed dropped it and lifted on the old extract; the record no longer changes the decision, and an
+error after a driven re-drive still re-makes the extract.
 
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
