@@ -211,6 +211,29 @@ def test_the_switch_rules_epoch_lease_and_unconfigured_mode(tmp_path):
                         break
                 assert m == {"t": "hub_reply", "request_id": 7, "ok": True, "why": None}
             assert r.hub.mode == "bench"
+            # the bench child (also lease=tab-a) is told nobody's page yet; with no child the lease is nobody's: a
+            # switch from any page goes (a stale holder would refuse every page but the gone one)
+            r.hub.lease_holder = "tab-a"
+            assert (await r.hub.switch("off", client_id="tab-a"))[0]
+            assert r.hub.lease_holder is None
+            assert (await r.hub.switch("teleop", client_id="tab-b"))[0]
+    run(go())
+
+
+def test_a_child_that_ends_by_itself_leaves_no_lease_holder(tmp_path):
+    async def go():
+        async with Rig(tmp_path, modes=("operating",), env={"FAKE_CHILD": "lease=tab-a"}) as r:
+            assert (await r.hub.switch("operating"))[0]
+            async with connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin) as ws:
+                await ws.recv()
+                assert r.hub.lease_holder == "tab-a"
+                r.hub.child.proc.terminate()  # not the hub's stop: the child ends by itself
+                for _ in range(100):
+                    if r.hub.child is None:
+                        break
+                    await asyncio.sleep(0.05)
+            assert r.hub.child is None and r.hub.lease_holder is None
+            assert (await r.hub.switch("operating", client_id="tab-b"))[0]
     run(go())
 
 

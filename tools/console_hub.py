@@ -224,6 +224,7 @@ class Hub:
         log(f"{c.mode} ended by itself, exit {code}")
         if self.child is c:
             self.child = None
+            self.lease_holder = None  # its lease ended with it: no page holds the next child
             self._close_relays(1012, "console ended")
         self.changed()
         if c.mode in RESTARTS:
@@ -350,6 +351,7 @@ class Hub:
                 self.last_stop = await self._stop_child(old)
                 if self.child is old:
                     self.child = None
+                self.lease_holder = None  # the stopped child's lease ended with it
             if frm not in (to, "off"):
                 self.previous_mode = frm
             self.mode = to
