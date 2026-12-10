@@ -259,6 +259,21 @@ CPU first (planned paths only, at planner 0.228 against 0.29): `tools/chassis_ad
 not at 0.228 is listed; the lead decides whether the rule goes on with it. Isaac: the b117nospin settings on the new
 tour with h 0.0585, learner off and on, once each (after the map session's PR-2b); the learner PR merges with this.
 
+CPU result (UBAI job 1130930, run 20261210T004014Z, planner 0.29 against 0.2283):
+
+| Set | 0.29 | 0.2283 | What changes |
+|---|---|---|---|
+| A-D, measured-basis placements (6) | 6 / 6 | 6 / 6 | B0 backs up first (gear changes 0 -> 1); C0 4.3 -> 9.5 m, C and D longer |
+| A-D, provisional 2 m placements (6) | 6 / 6 | 4 / 6 | B, B0 no_path |
+| Factory, 25 seeds, whole mission | 25 / 25 | 25 / 25 | planning 1.4 -> 3.2 s mean, 5.0 -> 11.3 s max (ladder budget 20 s) |
+| Riibotics trailer | 8 / 8 | 8 / 8 | none |
+| Riibotics narrow aisle | 11 / 11 | 7 / 11 | the width-scale aisle (2.12 m): four cases no_path at transport or return home |
+
+68 of the 204 Riibotics cases are refused at their start pose under both limits. Lead 2026-12-10: the rule goes on
+(default h 0, defect runs only); the four aisle cases are recorded -- a truck that really has this play not passing a
+2.12 m aisle is a physical fact. Before an operating default changes, the real form that keeps the curvature (the
+inverse commanding past the AUTO cap) is checked first, and only an aisle still blocked then is looked at on its own.
+
 ### 3.3 Traction loss on the plant side (`--wheel-spin-seed`, lead 2026-12-10)
 
 The slip of 1 only changes what the encoders count; the real truck can also spin its wheels without going. With a
