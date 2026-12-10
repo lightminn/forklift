@@ -302,6 +302,25 @@ noise, so the replays' coverage claims above hold for noise-free scans only. Nex
 noise as the standard input, then a de-noised match input (e.g. cell-averaged points) with the inlier and the gap
 read against the A2 sigma, before another Isaac run.
 
+**Noise sweep (2026-12-10, ws1 26962; offline, the guard unchanged but for the knobs named).** The run logs' noise-free
+scans with noise drawn on: `a2` = the simulation's A2 spec model, `meas` = 3 mm + 0.2 % of the range (the standing
+A2M12's robust per-beam spread on the bench recordings of 11-17 and 12-07: 0-1 m 0-1.5 mm, 1-3 m 1-11 mm, 3-5 m 5-8 mm,
+5-8 m 36 mm over only 24 beams; the spec model gives 3, 6-12, 32-39, 65 mm). Spins caught / false flags:
+
+| Noise, match range, cell, inlier | sg_b117all (12 caught noise-free) | b117all3 (5) | clean4, sg_clean false |
+|---|---|---|---|
+| none, 8, -, 0.05 | 12 / 0 | 5 / 0 | 0, 0 |
+| a2, 8, -, 0.05 (live) | 0 / 0 | 0 / 0 | 0, 0 |
+| a2, near 4 or 5 m, cell 0.1 or 0.15, inlier 0.05 or 0.08 (7 variants) | 0 / 0 | 0 / 0 | 0, 0 |
+| meas, 8, -, 0.05 | 7 / 0 | 3 / 0 | 0, 0 |
+| meas, 8, cell 0.1, 0.05 | 2 / 0 | 1 / 0 | 0, 0 |
+
+Under the spec model nothing passes: nearer points leave too few (`degenerate`, `too_few_points`), cell averaging
+thins them the same way, a wider inlier hands the miss to `one_structure`. Under the measured-like noise the guard as
+it is catches the large spins (0.42, 0.31, 0.33 m; misses one 0.44 m start spin and the 0.32 m one it misses
+noise-free too) with no false flag. The spec model is per beam and independent at +-2 sigma; the bench says the
+real per-beam spread is 4-6 times smaller at 3-5 m (far range unmeasured: order sheet row 9a).
+
 ## 4. Steps
 
 1. Stage A offline: a tool reading a run's `slam_log.npz` scans, the bridge's kept maps and the truth, giving the
