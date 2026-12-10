@@ -163,9 +163,11 @@ def _scan_arrays(prefix: str, scan: RealScan) -> dict:
 
 
 def scan_from_npz(d, prefix: str) -> RealScan:
+    """A scan read out of an open npz (arrays copied: valid after the file is closed)."""
     s = d[f"{prefix}_scalars"]
-    return RealScan(first_s=float(s[0]), last_s=float(s[1]), angles=d[f"{prefix}_angles"],
-                    ranges=d[f"{prefix}_ranges"], valid=d[f"{prefix}_valid"], self_hit=d[f"{prefix}_self_hit"],
+    return RealScan(first_s=float(s[0]), last_s=float(s[1]), angles=np.array(d[f"{prefix}_angles"]),
+                    ranges=np.array(d[f"{prefix}_ranges"]), valid=np.array(d[f"{prefix}_valid"]),
+                    self_hit=np.array(d[f"{prefix}_self_hit"]),
                     limit_m=float(s[2]), range_min=float(s[3]), boundary=int(s[4]), scan_id=int(s[5]))
 
 
@@ -206,16 +208,17 @@ def _kw(kw: dict) -> dict:
 def rerun(npz, *, during_lift=None) -> dict:
     """``observe_insertion`` again from an insertion's npz; ``during_lift``: a during-lift npz whose scan stands in for
     the end scan (its pose as end and arrival)."""
-    d = np.load(npz, allow_pickle=False)
-    meta = json.loads(str(d["meta"]))
-    kw = _kw(meta["kw"])
-    end = scan_from_npz(d, "end") if "end_scalars" in d.files else None
+    with np.load(npz, allow_pickle=False) as d:
+        meta = json.loads(str(d["meta"]))
+        kw = _kw(meta["kw"])
+        p0 = scan_from_npz(d, "p0")
+        end = scan_from_npz(d, "end") if "end_scalars" in d.files else None
     if during_lift is not None:
-        dl = np.load(during_lift, allow_pickle=False)
-        dmeta = json.loads(str(dl["meta"]))
-        end = scan_from_npz(dl, "during_lift")
+        with np.load(during_lift, allow_pickle=False) as dl:
+            dmeta = json.loads(str(dl["meta"]))
+            end = scan_from_npz(dl, "during_lift")
         kw.update(end_odom=tuple(dmeta["pose"]), arrival_odom=tuple(dmeta["pose"]))
-    return _match(scan_from_npz(d, "p0"), end, kw, bool(meta["tilt_known"]))
+    return _match(p0, end, kw, bool(meta["tilt_known"]))
 
 
 def warm() -> dict:

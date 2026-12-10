@@ -27,7 +27,8 @@ def main(argv=None) -> int:
     print(json.dumps(out, indent=1, default=float))
     if a.compare is None:
         return 0
-    row = json.loads(open(a.compare).read())
+    with open(a.compare) as f:
+        row = json.load(f)
     bad = []
     for k, v in out.items():
         if k in TIME_FIELDS or k not in row:

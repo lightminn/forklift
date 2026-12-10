@@ -369,10 +369,10 @@ def test_the_rerun_tool_reproduces_the_row(tmp_path):
 def test_the_job_equals_the_cores_function(tmp_path):
     """The module's job runs ``observe_insertion`` itself: its numbers are the core's, time fields aside."""
     (r,) = rows(feed_insertion(observer(tmp_path)))
-    d = np.load(tmp_path / r["npz"], allow_pickle=False)
-    meta = json.loads(str(d["meta"]))
-    p0 = idr.scan_points(idr.scan_from_npz(d, "p0"))
-    end = idr.scan_from_npz(d, "end")
+    with np.load(tmp_path / r["npz"], allow_pickle=False) as d:
+        meta = json.loads(str(d["meta"]))
+        p0 = idr.scan_points(idr.scan_from_npz(d, "p0"))
+        end = idr.scan_from_npz(d, "end")
     direct = observe_insertion(p0, idr.scan_points(end), **{k: (tuple(v) if isinstance(v, list) else v)
                                                               for k, v in meta["kw"].items()})
     for k, v in direct.items():
