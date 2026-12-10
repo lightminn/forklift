@@ -146,7 +146,7 @@ stage B judges is 390-545 in every insertion, the conveyor ones included, where 
   47 mm left. Never the previous `short`.
 - **Candidates.** Only an insertion that ended at its path end; a stop by the near tracker's carriage-edge clearance or
   any pocket or obstacle protection is not re-driven (review 1 P1).
-- **Re-drive.** `remaining > 0.02 m` (a trigger value; stage A's matched travel was within 0.005 m in every recorded
+- **Re-drive.** `remaining + 0.005 m > 0.02 m`, i.e. whenever `ok` below cannot be confirmed (aligned with `ok` after Codex B1 review P2, so no insertion ends unconfirmed between 15 and 20 mm; a trigger value; stage A's matched travel was within 0.005 m in every recorded
   insertion -- six insertions do not settle a false-alarm rate, so the value is provisional and recorded): a new short
   insert segment of `remaining` less a stopping allowance, capped by the insertion rule and the carriage limit,
   installed through the existing insert path and its protections (pocket, obstacle, real C forward limit) -- not a
@@ -170,17 +170,34 @@ stage B judges is 390-545 in every insertion, the conveyor ones included, where 
   counts, `I_axis`, remaining depth, each re-drive, the verdict.
 
 **Implementation split (2026-12-10, lead: implement on the entry-axis rule, Codex 1-3).** B1: the core alone
-(`localization/insert_depth.py`, `localization/scan_faces.py`), no wiring and no option -- `axis_information`,
-`measure_insertion` (a `degenerate` refusal re-judged on the entry axis), `confirm_shortfall` (each line face of the
-end scan left out before a re-drive, the shortfall standing only if every one stays measured and agrees within
-0.01 m; run only before a re-drive, so a conveyor scene whose one face carries the axis is still measured when it
-needs no correction), `remaining_depth`, `is_candidate`, `decide`. Values: `AXIS_MIN` 200 (half the smallest of
-stage A's recorded insertions, 391 under the bench noise); trigger 0.02 m; match uncertainty 0.005 m; two re-drives.
-The static-support count against the map is left to the wiring stage (it needs the map; it is recorded, the
-leave-one-face-out test being what clears a moved face). The faces use the 5-beam range median and the 6 cm split
-(the spin guard, held on its record branch `feat/spin-guard`, found that 3 cm breaks walls under the bench noise).
-B2: mission core + Isaac runner (`--insert-depth-check off|on`, near-field contract), Isaac S3 and one `aisle_rack`
-run. B3: the real loop.
+(`localization/insert_depth.py`, `localization/scan_faces.py`), no wiring and no option -- `axis_information`;
+`match_insertion` (a `degenerate` refusal re-judged on the entry axis; from the odometry's travel and from it +-0.1 m,
+at least two converging and all agreeing within 0.01 m); `measure_insertion` (that, then each line face of the end
+scan and of `P0` left out in turn -- a `P0` face with the end points that match it at the full pose -- the value
+standing only if every one stays measured and agrees within 0.01 m; a scan with no line face is `unmeasured`; applied
+to every measurement, an `ok` included); `remaining_depth`, `is_candidate`, `decide`. Values: `AXIS_MIN` 200 (half
+the smallest of stage A's recorded insertions, 391 under the bench noise); trigger 0.02 m; match uncertainty
+0.005 m; two re-drives. The static-support count against the map is left to the wiring stage (it needs the map; it
+is recorded, the leave-one-face-out test being what clears a moved face). The faces use the 5-beam range median and
+the 6 cm split (the spin guard, held on its record branch `feat/spin-guard`, found that 3 cm breaks walls under the
+bench noise). B2: mission core + Isaac runner (`--insert-depth-check off|on`, near-field contract), Isaac S3 and one
+`aisle_rack` run. B3: the real loop.
+
+Codex B1 review 1 (all taken in the code): (P2) an `ok` needs the same face check -- a face moved 40 mm towards the
+truck read 360 mm as 400 mm, a 40 mm shortfall called `ok`; (P2) end faces alone let a re-drive rest on one `P0`
+face seen at the end only as unlabelled pieces -- `P0` faces go out too, and no faces means unmeasured; (P2) one
+guess can stay on its own wrong correspondence in a repeated structure -- three guesses that must agree (a period
+beyond +-0.1 m stays outside this test; the spins seen so far are within 0.12 m); (P2) `decide` re-drove from 15 mm
+while this plan said 20 -- the plan aligned to the code (above); (P3) two tests that did not exercise what they named
+(the degenerate re-judge now on a lone wall the matcher refuses).
+
+B1 on stage A's recorded insertions (the six insertions, no noise and three bench-noise draws, insertion start ->
+end; ws1 jobs 27078-27081). With every face left out, all 24 were refused (`one_face`) though each match was within
+0.004 m of the truth: one face ahead 10.6-13.3 m long (hall wall, rack front, conveyor) carried nearly all the
+entry-axis information, 21-25 without it. With only faces up to `OBJECT_M` = 3 m left out (longer ones are structure,
+the spin guard's written assumption): **22 / 24 measured, error -0.0037 ... +0.0025 m**, the S3 over-count (0.047 m)
+measured in every draw; floor_conveyor under two of the three noise draws `unmeasured` (`one_face`, a short face),
+the safe side (lift as today).
 
 **Limit to keep in view (lead 2026-12-10):** the reference for depth is the pallet front face as located in the map
 frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects

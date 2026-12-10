@@ -9,11 +9,12 @@ supply the scans (later stages):
   matcher's Jacobian projected off the span of the other two by SVD, so one wall square to the axis -- which fixes the
   axis but not lateral motion -- still counts; a forward component alone read 100 on a diagonal wall whose axis
   information was 0);
-- ``measure_insertion``: the match, its own acceptance except that a ``degenerate`` refusal alone is re-judged on the
-  entry axis (the conveyor insertions of stage A: right along the axis, refused by the smallest eigenvalue);
-- ``confirm_shortfall``: before a re-drive, each line face of the end scan is left out in turn and the match redone;
-  the shortfall stands only if every one stays measured on the axis and agrees (a face that moved with the truck
-  otherwise gives a false shortfall at full inliers);
+- ``match_insertion``: the match, its own acceptance except that a ``degenerate`` refusal alone is re-judged on the
+  entry axis (the conveyor insertions of stage A: right along the axis, refused by the smallest eigenvalue), from
+  three guesses that must agree;
+- ``measure_insertion``: that, with each line face of either scan left out in turn and the match redone -- the value
+  stands only if every one stays measured on the axis and agrees (a face that moved with the truck otherwise gives a
+  false shortfall or a false ``ok`` at full inliers);
 - ``remaining_depth``, ``is_candidate``, ``decide``: the arithmetic, the candidate rule and the verdicts.
 """
 
@@ -23,7 +24,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.localization.scan_match import _information_rows, _normals, match_scans
+from forklift_core.localization.scan_faces import surfaces
+from forklift_core.localization.scan_match import _information_rows, _nearest, _normals, match_scans, transform_points
 
 # The entry-axis information bar: half the smallest value of stage A's recorded insertions (391 under the bench
 # noise, rack and conveyor; plan 3 stage A rerun 2026-12-10); a corridor along the axis has none.
@@ -67,37 +69,84 @@ def _solve(p0, end, guess, axis, inlier_m, axis_min):
     return m.pose, "ok", info
 
 
-def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_m: float = 0.05,
-                      axis_min: float = AXIS_MIN) -> InsertMeasure:
+GUESS_OFFSETS_M = (0.0, -0.1, 0.1)  # stage A: a guess up to 0.12 m off came back to the truth in every insertion
+
+
+def _along(pose, u):
+    return float(pose[0] * u[0] + pose[1] * u[1])
+
+
+def match_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_m: float = 0.05,
+                    axis_min: float = AXIS_MIN, agree_m: float = AGREE_M,
+                    guess_offsets_m=GUESS_OFFSETS_M) -> InsertMeasure:
+    """The match from the odometry's travel and from it offset along the axis (Codex B1 review P2: with repeated
+    parallel faces a single guess converges on its own wrong correspondence): at least two must converge and all that
+    converge agree on the axis within ``agree_m``; the first converged (the odometry's when it converges) is reported."""
+    p0, end = np.asarray(p0, float), np.asarray(end, float)
     u = np.asarray(axis, float)
-    guess = (float(odom_travel_m * u[0]), float(odom_travel_m * u[1]), 0.0)
-    pose, why, info = _solve(np.asarray(p0, float), np.asarray(end, float), guess, axis, inlier_m, axis_min)
-    if pose is None:
-        return InsertMeasure("unmeasured", why, None, info, None)
-    return InsertMeasure("measured", "ok", float(pose[0] * u[0] + pose[1] * u[1]), info, tuple(pose))
+    found, why, best_info = [], None, 0.0
+    for off in guess_offsets_m:
+        t = odom_travel_m + off
+        pose, reason, info = _solve(p0, end, (float(t * u[0]), float(t * u[1]), 0.0), axis, inlier_m, axis_min)
+        best_info = max(best_info, info)
+        if pose is None:
+            why = why or reason
+            continue
+        found.append((pose, info))
+    if len(found) < 2:
+        return InsertMeasure("unmeasured", why or "one_guess", None, best_info, None)
+    along = [_along(p, u) for p, _ in found]
+    if max(along) - min(along) > agree_m:
+        return InsertMeasure("unmeasured", "guesses_disagree", None, best_info, None)
+    pose, info = found[0]
+    return InsertMeasure("measured", "ok", along[0], info, tuple(pose))
+
+
+# A face longer than this is structure, not a thing that moves with the truck (the assumption the spin guard wrote
+# down); only faces up to it are left out. Stage A's recorded insertions each had one face ahead 10.6-13.3 m long (hall
+# wall, rack front, conveyor) carrying nearly all the entry-axis information: left out, every one fell to 21-25 and
+# all 24 measurements (four noise draws) were refused although each was within 0.004 m of the truth.
+OBJECT_M = 3.0
 
 
 def _faces(points):
-    from forklift_core.localization.scan_faces import surfaces
-
     labels = surfaces(points)
-    return [labels == k for k in np.unique(labels[labels >= 0])]
+    out = []
+    for k in np.unique(labels[labels >= 0]):
+        mask = labels == k
+        q = points[mask]
+        if float(np.hypot(*(q.max(0) - q.min(0)))) <= OBJECT_M:
+            out.append(mask)
+    return out
 
 
-def confirm_shortfall(p0, end, measure: InsertMeasure, *, axis=(1.0, 0.0), inlier_m: float = 0.05,
-                      axis_min: float = AXIS_MIN, agree_m: float = AGREE_M) -> bool:
-    if measure.verdict != "measured":
-        return False
+def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_m: float = 0.05,
+                      axis_min: float = AXIS_MIN, agree_m: float = AGREE_M) -> InsertMeasure:
+    """``match_insertion``, then each line face of the end scan and of P0 left out in turn and the match redone: the
+    value stands only if every one stays measured on the axis and agrees (Codex B1 review P2: a face that moved with
+    the truck gives a false shortfall -- or, moved towards it, a false ``ok`` -- at full inliers; a P0 face seen only
+    as unlabelled pieces at the end must go out too). Only faces up to ``OBJECT_M`` long go out; longer ones are
+    structure. A scan with no line face cannot be checked: unmeasured. Applied to every measurement, so an ``ok`` is
+    as checked as a re-drive."""
+    m = match_insertion(p0, end, odom_travel_m, axis=axis, inlier_m=inlier_m, axis_min=axis_min, agree_m=agree_m)
+    if m.verdict != "measured":
+        return m
     p0, end = np.asarray(p0, float), np.asarray(end, float)
     u = np.asarray(axis, float)
-    for out in _faces(end):
-        rest = end[~out]
-        if len(rest) < 30:
-            return False
-        pose, _, _ = _solve(p0, rest, measure.pose, axis, inlier_m, axis_min)
-        if pose is None or abs(float(pose[0] * u[0] + pose[1] * u[1]) - measure.matched_m) > agree_m:
-            return False
-    return True
+    if not (surfaces(end) >= 0).any() or not (surfaces(p0) >= 0).any():
+        return InsertMeasure("unmeasured", "no_faces", None, m.axis_information, None)
+    end_faces, p0_faces = _faces(end), _faces(p0)
+    # a P0 face goes out with the end points that match it at the full pose (else they have nothing left to match
+    # and the inlier fraction alone refuses); an end face goes out alone (inliers are counted over the end points)
+    owner = _nearest(p0, transform_points(end, m.pose))[0]
+    trials = [(p0, end[~out]) for out in end_faces] + [(p0[~out], end[~out[owner]]) for out in p0_faces]
+    for ref, live in trials:
+        if len(ref) < 30 or len(live) < 30:
+            return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
+        pose, _, _ = _solve(ref, live, m.pose, axis, inlier_m, axis_min)
+        if pose is None or abs(_along(pose, u) - m.matched_m) > agree_m:
+            return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
+    return m
 
 
 def remaining_depth(target_m: float, depth_at_p0_m: float, matched_m: float) -> float:
@@ -124,7 +173,9 @@ def decide(remaining_m: float | None, *, redrives: int, drivable_m: float, trigg
            max_redrives: int = MAX_REDRIVES) -> Decision:
     """``drivable_m``: what the forward limit (the real C protection's, the insertion rule and the carriage limit)
     still leaves. ``ok`` when the remaining depth's upper bound is within the trigger (after zero, one or two
-    re-drives); ``short`` after the last re-drive or when no segment is drivable; ``unmeasured`` lifts as today."""
+    re-drives) -- so a re-drive follows whenever that bound is over the trigger (remaining over 15 mm) and no
+    insertion ends unconfirmed between 15 and 20 mm (Codex B1 review P2, the plan aligned); ``short`` after the last
+    re-drive or when no segment is drivable; ``unmeasured`` lifts as today."""
     if remaining_m is None:
         return Decision("done", "unmeasured", 0.0)
     if remaining_m + uncertainty_m <= trigger_m:

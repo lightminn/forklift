@@ -10,9 +10,9 @@ from forklift_core.localization.insert_depth import (
     AXIS_MIN,
     Decision,
     axis_information,
-    confirm_shortfall,
     decide,
     is_candidate,
+    match_insertion,
     measure_insertion,
     remaining_depth,
 )
@@ -66,27 +66,51 @@ def test_an_over_counted_insertion_measures_the_real_travel():
 
 
 def test_a_degenerate_refusal_is_re_judged_on_the_entry_axis():
-    """Conveyor insertions: the general check refused (smallest eigenvalue) though the entry axis was well seen."""
-    world = CORRIDOR + FRONT
-    m = measure_insertion(scan(world, (0, 0, 0)), scan(world, (0.40, 0, 0)), 0.40)
+    """Conveyor insertions: the general check refused (smallest eigenvalue: here lateral, a lone wall) though the
+    entry axis was well seen."""
+    from forklift_core.localization.scan_match import match_scans
+
+    wall = [((3.0, -3.0), (3.0, 3.0))]
+    p0, p1 = scan(wall, (0, 0, 0)), scan(wall, (0.40, 0, 0))
+    assert match_scans(p0, p1, initial=(0.40, 0.0, 0.0)).reason == "degenerate"
+    m = match_insertion(p0, p1, 0.40)
     assert m.verdict == "measured" and m.matched_m == pytest.approx(0.40, abs=0.005)
 
 
-def test_a_face_that_moved_with_the_truck_is_caught_by_leaving_one_face_out():
+def test_repeated_structure_that_captures_each_guess_is_unmeasured():
+    """Codex B1 review P2: with repeated parallel faces each guess converged on its own value. Rack-like stubs every
+    0.24 m along both walls: a guess one period off converges one period off, so the guesses disagree."""
+    stubs = [((x, -1.5), (x, -1.2)) for x in np.arange(-3, 5, 0.24)] + [((x, 1.5), (x, 1.2)) for x in np.arange(-3, 5, 0.24)]
+    world = CORRIDOR + stubs
+    p0, p1 = scan(world, (0, 0, 0), beams=2880), scan(world, (0.40, 0, 0), beams=2880)
+    assert match_insertion(p0, p1, 0.40, guess_offsets_m=(0.0, 0.24)).verdict == "unmeasured"
+
+
+def test_a_face_that_moved_away_with_the_truck_is_unmeasured():
     """Plan review 3: a face moved 40 mm gave a 40 mm false shortfall at full inliers; with it left out the entry
-    axis is no longer seen, so the shortfall is not confirmed (unmeasured, no re-drive)."""
-    lone = [((3.0, -1.4), (3.0, 1.4))]  # the only face across the axis
-    p0 = scan(CORRIDOR + lone, (0, 0, 0))
+    axis is no longer seen."""
+    p0 = scan(CORRIDOR + [((3.0, -1.4), (3.0, 1.4))], (0, 0, 0))
     p1 = scan(CORRIDOR + [((3.04, -1.4), (3.04, 1.4))], (0.40, 0, 0))
-    m = measure_insertion(p0, p1, 0.40)
-    assert m.verdict == "measured" and m.matched_m == pytest.approx(0.36, abs=0.005)  # the false shortfall
-    assert not confirm_shortfall(p0, p1, m)
+    assert match_insertion(p0, p1, 0.40).matched_m == pytest.approx(0.36, abs=0.005)  # the false shortfall
+    assert measure_insertion(p0, p1, 0.40).verdict == "unmeasured"
+
+
+def test_a_face_that_moved_towards_the_truck_is_not_a_false_ok():
+    """Codex B1 review P2: moved 40 mm towards the truck, 360 mm driven read 400 mm -- a 40 mm shortfall called ok."""
+    p0 = scan(CORRIDOR + [((3.0, -1.4), (3.0, 1.4))], (0, 0, 0))
+    p1 = scan(CORRIDOR + [((2.96, -1.4), (2.96, 1.4))], (0.36, 0, 0))
+    assert measure_insertion(p0, p1, 0.36).verdict == "unmeasured"
 
 
 def test_a_real_shortfall_survives_every_face_left_out():
-    p0, p1 = scan(RACK, (0, 0, 0)), scan(RACK, (0.362, 0, 0))
-    m = measure_insertion(p0, p1, 0.409)
-    assert confirm_shortfall(p0, p1, m)
+    m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.362, 0, 0)), 0.409)
+    assert m.verdict == "measured" and m.matched_m == pytest.approx(0.362, abs=0.005)
+
+
+def test_a_scan_without_line_faces_cannot_be_checked():
+    """Codex B1 review P2: an end scan of unlabelled pieces gave a shortfall confirmed without one re-match."""
+    pts = np.random.default_rng(0).uniform(-3, 3, (400, 2))
+    assert measure_insertion(pts, pts.copy(), 0.0).verdict == "unmeasured"
 
 
 def test_the_remaining_depth_counts_the_depth_at_p0():
@@ -102,6 +126,12 @@ def test_only_an_insertion_that_ended_at_its_path_end_is_a_candidate(end, ok):
 
 def test_within_the_trigger_is_ok():
     assert decide(0.012, redrives=0, drivable_m=0.2) == Decision("done", "ok", 0.0)
+
+
+def test_a_remaining_depth_whose_bound_is_over_the_trigger_is_re_driven():
+    """Codex B1 review P2: 18 mm left, 23 mm with the match's uncertainty -- re-driven, never ended unconfirmed."""
+    d = decide(0.018, redrives=0, drivable_m=0.2)
+    assert d.action == "redrive" and d.segment_m == pytest.approx(0.018)
 
 
 def test_a_shortfall_gets_a_re_drive_less_the_stopping_allowance_capped_by_the_limit():
@@ -121,3 +151,12 @@ def test_no_drivable_segment_under_the_forward_limit_is_short_without_a_re_drive
 
 def test_an_unmeasured_check_lifts_as_today():
     assert decide(None, redrives=0, drivable_m=0.2) == Decision("done", "unmeasured", 0.0)
+
+
+def test_a_long_structure_carrying_the_axis_alone_is_measured():
+    """Stage A's recorded insertions: one face ahead 10.6-13.3 m long (hall wall, rack front, conveyor) carried nearly
+    all the entry-axis information; a face longer than OBJECT_M is structure, not a thing that moves with the truck,
+    and is not left out."""
+    wide = [((-4.0, -5.0), (6.0, -5.0)), ((-4.0, 5.0), (6.0, 5.0)), ((3.0, -5.0), (3.0, 5.0))]
+    m = measure_insertion(scan(wide, (0, 0, 0)), scan(wide, (0.40, 0, 0)), 0.40)
+    assert m.verdict == "measured" and m.matched_m == pytest.approx(0.40, abs=0.005)
