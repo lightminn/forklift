@@ -1,5 +1,9 @@
 # Bench console as a service (Jetson)
 
+> On the vehicle Jetson the bench console runs as the console hub's bench mode (`deploy/jetson/README.md`, "Console
+> hub"; `console_mode.sh bench`, the page's mode bar following in plan PR-2); `forklift-bench-console.service` below is the standalone
+> unit for a bench machine without the hub, and the hub's `console_mode.sh` disables it.
+
 The bench console (`tools/bench_console.py`) is started by hand after every boot today. These two files make it
 start by itself on the Jetson, on the real board, and come back after it exits:
 

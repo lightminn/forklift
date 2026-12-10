@@ -73,6 +73,9 @@ PREFIXES = {
     "sensor_timeout_s ": SESSION,
     "perception_capture_failed": MISSION, "observation_discarded": MISSION, "near_capture_": MISSION,
     "pocket_check_refused": MISSION,
+    # insert depth B2b (docs/plans/2026-12-10-insert-depth-lidar-check.md): the re-made extract blocked after a re-drive,
+    # and the redrive mode refused with a raised job before Isaac
+    "extract_connection": MISSION, "--insert-depth-check redrive does not go with a raised job": SESSION,
     "pocket_check_missing_at_insert": MISSION,  # a known start's approach arrived with no check (design 2026-11-19)  # the insertion refused (it turns on the observed yaw too; Codex D6 P2-5)
     "near_field_": MISSION, "observe:": MISSION, "observe_replan_failed": MISSION, "docking_": MISSION,
     "observe_start_backoff_": MISSION,  # plan 2026-10-26-observe-start-backoff: short / stopped

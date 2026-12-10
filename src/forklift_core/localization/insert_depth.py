@@ -327,13 +327,19 @@ def _axial(a, b, heading):
 
 
 def observe_insertion(p0_points, end_points, *, p0_odom, end_odom, arrival_odom, p0_map_rear, goal, mount,
-                      p0_tilt, end_tilt, candidate: bool, truth=None, tilt_max_rad: float = TILT_MAX_RAD) -> dict:
+                      p0_tilt, end_tilt, candidate: bool, truth=None, tilt_max_rad: float = TILT_MAX_RAD,
+                      redrives: int | None = None, prior: dict | None = None) -> dict:
     """Stage B2a's observe-only verdict for one insertion. ``p0_odom`` / ``end_odom``: the odometry rear axle at each
     scan's acquisition, ``arrival_odom`` at the arrival tick (the end scan is the last one at or before it);
     ``p0_map_rear``: the rear axle at ``P0`` in the map; ``goal``: the planned insert goal (map); ``mount``: the laser
     in the rear axle's frame; tilts (roll, pitch). The remaining depth is the signed distance along the goal heading
     from ``P0`` to the goal less the matched rear-axle travel and the odometry's motion after the end scan (Codex B2
-    design review P1-1). ``truth`` (simulation): the truth rear axle at both scans, recorded only."""
+    design review P1-1). ``truth`` (simulation): the truth rear axle at both scans, recorded only.
+
+    Stage B2b: ``redrives`` (None: observe only, ``would_redrive``) -- the re-drives so far; the verdict is then
+    ``redrive`` with a segment of the least remaining less the match uncertainty. ``prior`` (from the second check on):
+    the previous check's ``end_odom`` and matched ``laser_rel``; the guess is that transform composed with the
+    odometry's laser motion between the two end scans, not the odometry from P0 (Codex B2b plan review 1-2 P2)."""
     out = {"candidate": bool(candidate)}
     if truth is not None and truth.get("p0_rear") is not None and truth.get("end_rear") is not None:
         out["truth_travel_m"] = _axial(truth["p0_rear"], truth["end_rear"], goal[2])
@@ -343,6 +349,9 @@ def observe_insertion(p0_points, end_points, *, p0_odom, end_odom, arrival_odom,
         return {**out, "verdict": "unmeasured", "reason": "tilt"}
     laser_p0 = _compose(p0_odom, mount)
     rel = _compose(_inverse(laser_p0), _compose(end_odom, mount))  # the odometry's laser motion in P0's laser frame
+    if prior is not None:
+        leg = _compose(_inverse(_compose(tuple(prior["end_odom"]), mount)), _compose(end_odom, mount))
+        rel = _compose(tuple(prior["laser_rel"]), leg)
     yaw_l = float(p0_map_rear[2]) + float(mount[2])
     axis = (math.cos(goal[2] - yaw_l), math.sin(goal[2] - yaw_l))
     out["odom_travel_m"] = rel[0] * axis[0] + rel[1] * axis[1]
@@ -351,6 +360,7 @@ def observe_insertion(p0_points, end_points, *, p0_odom, end_odom, arrival_odom,
     out.update(cpu_s=time.process_time() - started, axis_information=m.axis_information, reason=m.reason)
     if m.verdict != "measured":
         return {**out, "verdict": "unmeasured"}
+    out["laser_rel"] = [float(v) for v in m.trial_poses[0]]
     rear_in_laser = _inverse(mount)
     travels = []
     for pose in m.trial_poses:  # each match turned into the rear axle's motion along the axis (Codex B2a review P2-3)
@@ -364,6 +374,11 @@ def observe_insertion(p0_points, end_points, *, p0_odom, end_odom, arrival_odom,
                after_end_scan_m=after, to_goal_m=to_goal, remaining_m=remaining, remaining_least_m=least)
     if not candidate:
         return {**out, "verdict": "not_candidate"}
-    d = decide(remaining, remaining_least_m=least, redrives=0, drivable_m=math.inf)
-    verdict = "would_redrive" if d.action == "redrive" else d.verdict
+    if redrives is None:
+        d = decide(remaining, remaining_least_m=least, redrives=0, drivable_m=math.inf)
+        verdict = "would_redrive" if d.action == "redrive" else d.verdict
+    else:  # never more travel from P0 than to the goal under the highest match, 5 mm short of it
+        d = decide(remaining, remaining_least_m=least, redrives=int(redrives), drivable_m=max(least, 0.0),
+                   stopping_allowance_m=MATCH_UNCERTAINTY_M)
+        verdict = "redrive" if d.action == "redrive" else d.verdict
     return {**out, "verdict": verdict, "segment_m": d.segment_m}

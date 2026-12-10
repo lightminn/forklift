@@ -345,6 +345,121 @@ ranges to 0.25 mm, and Codex's quantised scan flipped a verdict at the 15 mm bou
 its normal is the brute force's (P2, applied: the tree asks for seven and only tied rows are re-sorted; 48 quantised
 720-slot rings in the test, two with a tie the tree resolved differently).
 
+### Stage B2b -- the re-drive in Isaac (lead 2026-12-10/11: straight after B2a)
+
+**Why.** B2a's seed 42: the encoders counted 0.410 m of a 0.43 m insert, the truck drove 0.324 m, the forks went 136
+mm in and the pallet slipped off at the lift. The check read `would_redrive`, 91 mm remaining, its travel within 2.3 mm
+of the truth. What a re-drive can give there: the forks to about 227 mm, not to the centre -- seed 42's planned goal
+was itself about 90 mm short in the world (at P0 the SLAM estimate was 0.6 m ahead, as seed 40's: the SLAM window
+plan's PR-2). B2b closes the gap to the planned goal; a goal wrong in the world stays PR-2's.
+
+**Rule.**
+- `--insert-depth-check redrive` (batch, `--slam-feedback`, not `--live`, not with `--record-boundary`, as `observe`;
+  default `off`; no launcher default changes). Refused with `--near-tracking` (its S4 verdict keys on each tick's path
+  revision and the corrections' paths, which a re-drive would add outside its contract), with `--pocket-check` (D5's
+  certified volume is the first goal's depth and stop margin: a re-drive would sit in `pocket_unverified` until
+  `pocket_stop`) and with a raised job (`lift_plan` set: its 2 mm sweep is of the first insert path only). All three
+  are opt-in in the Riibotics launcher (EXTRA_ARGS), none default.
+- At the first entry to `insert` the check keeps the P0 scan, the odometry at P0 and the planned goal as installed
+  (the adopted straight's end); every arrival in that insertion is measured from them.
+- At an insert arrival whose reason is the path's end, the observation as in B2a. From the second check on, the
+  match's guess is the previous check's matched laser transform (P0 laser -> previous end scan's laser) composed with
+  the odometry's laser motion from the previous end scan to the new one (Codex B2b plan review 1-2 P2: seed 42's
+  encoders were already 86 mm over at the first arrival, near the +-0.1 m guess band; adding to the rear travel since
+  the previous arrival would also drop the motion between that scan and that arrival and the laser's lever arm). Then
+  `decide(remaining, redrives=n, drivable_m=..., stopping_allowance_m=MATCH_UNCERTAINTY_M,
+  remaining_least_m=remaining_least)`: both ends must agree (as now); a re-drive is `remaining_least - 5 mm` long
+  (`TRIGGER_M` 20 mm with the 5 mm uncertainty: a raw 15 mm triggers; `MAX_REDRIVES` 2), never longer than
+  `drivable_m` = the signed distance from `rear_P0` to the planned goal minus the travel at this arrival under the
+  highest match (`rear_travel_highest_m + after_end_scan_m`, the travel at the arrival, not at the end scan; Codex
+  review 2 P2) -- a re-drive never asks for more travel from P0 than the insert was planned for. Over-insertion bound (Codex B2b plan review P1): the planned goal is the
+  insertion rule's depth, 16 mm before the carriage limit, and the re-drive stops 5 mm short of the goal under the
+  highest match -- 21 mm for the two matches' common error plus the follower's overshoot. B2a measured the common error
+  at 2.3 mm (seed 42) and under 2 mm (clean runs), and the follower stopped 7-11 mm before the end in every clean run.
+  There is no second forward guard in the control (near tracking and D5 refused; the truth is not used to steer).
+  The verdict side is closed instead (Codex review 2 P1): while a re-drive runs, the batch insert's 3D check adds
+  `body_contacts()` (carriage and body) to the fork contact it already fails on, and each check's row records the
+  truth `carriage_face_gap_m` from `insertion_measured()`. The real loop's own C forward limit (`past_forward_limit`) stays for B3.
+- `redrive`: in that same tick the wheels are commanded zero and the arrival returns before `transition("lift")`. The
+  truck stays in `insert` (P0, the SLAM hold and the observation history stay). The new straight -- prepared before
+  anything is replaced: `straight_from_pose` from the truck's pose to the line from the truck's projection on the
+  original insert line to that point plus `segment` along the goal heading (the lateral and heading boxes measured
+  against the original line, so `off_line` can refuse; Codex review 2 P2), lateral box 0.05 m, the near re-draw's heading box, minimum length 10 mm -- and a new follower with the insert
+  follower's config replace the insert path in `paths`, `trackers` and the paths record and display hook (as the
+  return cusp replan does; the original plan and each re-drive kept in the record); then `n += 1` and `phase_started =
+  t`. The straight runs past the planned goal in the estimate frame (the frame the odometry over-counted in) and to it
+  in the world. Outside the box (`straight_from_pose` refuses): `short` with reason `off_line`, warned, the lift as
+  today. A protection that ends the run while the re-drive waits takes precedence as everywhere.
+- The next arrival is checked again the same way (`n` re-drives so far). `ok` lifts; after the second re-drive a
+  remaining over the trigger is `short`, warned, and lifts (the lead's 12-05 rule: warn and go on, stop only for
+  protection); `unmeasured` and `not_candidate` lift as in B2a.
+- After the lift, if a re-drive ran: `extract` is re-made as the straight from the truck's projection on the original
+  insert line back to the original extracted point (the same end; longer by the re-drives) and its swept loaded
+  footprint -- the nominal one lengthened forward by the last check's remaining depth under the lowest match plus the
+  5 mm uncertainty, where a shallow load leaves the pallet (Codex B2b plan review 3 P2) -- is checked from the truck's
+  pose at the lift as the planner checks `extract` (the docking grid or the props, the planner's clearance for it). Not clear: the run ends `extract_connection` before any reverse (Codex review 2 P2: the forward re-drive was
+  unloaded and the old extract's start was checked from the planned goal only).
+- Records: each check's row in `state["insert_depth"]` with `redrive_index`, the matched travel and, for a re-drive,
+  its segment and straight.
+
+**Not in it.** The real loop (B3, observe first). A wrong goal in the world (PR-2). Near tracking, D5, raised jobs.
+
+**Runs and how they are judged.** The clean Riibotics scenes of B2a (line_2 seed 39, aisle_rack, conveyor: no
+re-drive expected -- the clean runs stop 3.6 mm under the raw trigger) and the S3 setting seeds 40-45. Each run: every
+check's remaining to the planned goal against the truth, both forks' `beyond_centre_m`, the carriage clearance, fork
+contact, the lift and any slip; the batch's success stays the delivery verdict -- `short` and `unmeasured` are warned
+and counted in the B2b table, not in the delivery denominator. Replay gate with the option off; Codex review of the
+implementation.
+
+**Codex review of this plan (3 rounds).** Round 1: P1 the re-drive's forward bound; P2 the install sequence and stored
+P0 and goal, D5 and raised jobs, near tracking's S4 verdict, short straights and the extract's start, `ok` not proving
+support depth. Round 2: P1 no independent forward bound (the verdict side closed with `body_contacts()` and the truth
+carriage gap recorded); P2 the straight's line from the projection, the travel at the arrival, the guess from the
+previous laser transform, the extract connection. Round 3: P2 a shallow load's pallet protrudes (applied: the
+footprint lengthened by the measured remaining); P2 the docking grid clears the occupancy in a band around the pallet
+estimate, so an obstacle inside that band is not in the connection's check -- not taken here: it is the planner's own
+`extract` check today, every extract has it, and the connection is at most the two re-drives along the line the truck
+has just driven in on; left for the real loop's obstacle work.
+
+**Codex implementation review 1 (P1 x1, P2 x3, applied).** P1: an arrival after a re-drive that measured nothing
+(no end scan, tilt, a failed match) skipped the extract re-make; now every arrival after a re-drive re-makes it, the
+pallet's protrusion from that check's remaining depth or else the last measured one (taken before the re-drive, an
+upper bound). P2: the install tick's wheels are a step 0 (the endpoint stop's path), not the braking slew from the
+last command; redrive is refused with `--grid-planning`, `--layout factory` and `--new-obstacles` (the extract
+connection is checked as the planner's extract on props in a scene run -- the band-cleared docking grid, the factory's
+pickup bounds and runtime-added boxes are not that). P3 noted: the second check's guess takes the composed transform's
+axis component, as the first check's does. Review 2 (P1, applied): a failing INSERT_DEPTH line or warning after a
+re-drive was installed dropped it and lifted on the old extract; the record no longer changes the decision, and an
+error after a driven re-drive still re-makes the extract.
+Review 3: no new P1/P2.
+
+**Isaac results (ws1, 2026-12-11; snapshots `idb2b_aad5c8104` for the clean runs, `idb2b_8e1f8b027` for S3 -- the later
+commit differs only when the record line fails).** `--insert-depth-check redrive`, riib `line_2_m` with the S3 defects
+(wheel spin, slip, radius 1 %) unless clean.
+
+| Run | outcome | checks (verdict, remaining mm) | forks in, truth (mm) | carriage gap (mm) |
+|---|---|---|---|---|
+| clean line_2 seed 39 | complete | ok 8 | 320 | 26 |
+| clean aisle_rack seed 0 | complete | ok 10 | 320 | -- |
+| clean conveyor seed 0 | complete | ok 9 | 320 | -- |
+| S3 seed 42 | tilt in lift | redrive 52 (segment 47) -> ok 13 | 264 (36 short of centre) | 81 |
+| S3 seed 43 | tilt in lift | redrive 23 (segment 17) -> ok 14 | 292 (8 short) | 53 |
+| S3 seeds 40, 44 | tracking failed in observe (before any insertion) | | | |
+| S3 seed 41 | near capture: perception found no pallet | | | |
+| S3 seed 45 | bottom deck refused | | | |
+
+- Clean runs: no re-drive, unchanged from the check off (the check costs 0.08 s per check after B2c).
+- Both re-drives did what B2b is for: the truck closed the gap to the planned goal (truth travel 0.367 -> 0.406 m in
+  seed 42, 0.393 -> 0.402 m in seed 43) and the second check read 13-14 mm, as the clean runs' 8-10 mm.
+- Both still tipped the pallet at the lift (pallet tilt 0.150 rad), because the **planned goal itself was short in the
+  world**: the forks reached 264 and 292 mm against the clean runs' 320 mm while the check read the goal reached.
+  The SLAM error at the insert's end was small (along 0.2 and 31 mm): the pallet's pose went into the map while the
+  estimate was off (the start spin, the SLAM window plan's case), and the goal stays where it was put. The check
+  measures travel from P0 to the planned goal, so a goal wrong in the world is outside it; the SLAM window plan's PR-2
+  is the fix being tested for it (S3 seeds 40-45 at 0.8 with redrive).
+- Noted for later, not done here: the two scans also see the pallet's entry face, so the remaining depth could be read
+  against the face rather than against the planned goal. That is a new rule with its own check, not part of B2b.
+
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
 **Why.** Learner run b117all3 (ws1 26806): a start spin counted 0.46 m on the encoders while the truck moved 0.03 m

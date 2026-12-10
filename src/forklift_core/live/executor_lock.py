@@ -13,7 +13,7 @@ from __future__ import annotations
 import fcntl
 import os
 
-__all__ = ["DeviceBusy", "holder", "lock_fd"]
+__all__ = ["DeviceBusy", "holder", "lock_fd", "path_holder"]
 
 
 class DeviceBusy(OSError):
@@ -64,3 +64,25 @@ def lock_fd(fd: int, path: str) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise DeviceBusy(path, holder(fd)) from None
+
+
+def path_holder(path: str) -> dict | None:
+    """The executor lock's holder of the device node ``path`` reaches, without opening it (an opening would touch DTR on
+    USB CDC, design 8.1): the node's own device and inode, read by ``stat``, against ``/proc/locks``. None: no holder,
+    no such node, or unreadable. The console hub's hand-over waits on this (plan 2026-12-10-console-hub)."""
+    try:
+        st = os.stat(path)
+        with open("/proc/locks") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 6 and parts[1] == "FLOCK" and parts[3] == "WRITE" and parts[5] == key:
+            try:
+                pid = int(parts[4])
+            except ValueError:
+                continue
+            return {"pid": pid, "tool": _tool(pid)}
+    return None
