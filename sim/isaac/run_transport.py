@@ -1943,6 +1943,12 @@ def arguments() -> argparse.Namespace:
         # stage B2b (Codex plan review 1 P2): near tracking's S4 verdict keys on each tick's path revision; D5's
         # certified volume is the first goal's depth -- a re-drive would sit in pocket_unverified until pocket_stop
         parser.error("--insert-depth-check redrive does not go with --near-tracking or --pocket-check")
+    if getattr(args, "insert_depth_check", "off") == "redrive" and (
+            args.grid_planning or args.layout == "factory" or args.new_obstacles is not None):
+        # Codex B2b impl review 1 P2: the extract connection is checked as the planner's extract on props in a scene
+        # run; the grid's band-cleared occupancy, the factory's pickup bounds and runtime-added boxes are not that
+        parser.error("--insert-depth-check redrive does not go with --grid-planning, --layout factory or "
+                     "--new-obstacles")
     if args.slam_map_bundle is not None and (args.slam_feedback is None or not args.expected_map_id):
         parser.error("--slam-map-bundle requires --slam-feedback and --expected-map-id")
     if args.expected_map_id is not None and args.slam_map_bundle is None:

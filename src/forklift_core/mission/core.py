@@ -855,6 +855,7 @@ class MissionCore:
         reason = str(near_arrival.get("reason", "path"))
         row = {"time_s": float(t), "arrival_reason": reason,
                "insertion_measured": self.state.get("insertion_measured")}
+        redrive_mode = getattr(self.options, "insert_depth_check", "off") == "redrive"
         try:  # as at P0: an error is the check's, the lift as today (Codex B2a review P2)
             scan, snap = self._insert_depth_scan(t)
             if held["p0"] is None or scan is None:
@@ -864,7 +865,6 @@ class MissionCore:
                 # B2b: every check of one insertion against the goal and line as installed before any re-drive
                 line = held.setdefault("line", [tuple(float(v) for v in self.paths["insert"].poses[i]) for i in (0, -1)])
                 goal = line[1]
-                redrive_mode = getattr(self.options, "insert_depth_check", "off") == "redrive"
                 redrives = int(held.get("redrives", 0)) if redrive_mode else None
                 if redrive_mode:
                     row["redrive_index"] = redrives
@@ -878,6 +878,8 @@ class MissionCore:
                 row.update(p0_stamp_s=float(p0["stamp_s"]), end_stamp_s=float(scan["stamp_s"]),
                            p0_scan_id=p0.get("scan_id"), end_scan_id=scan.get("scan_id"),
                            p0_map_rear=list(held["p0_map_rear"]), goal=list(goal))
+                if row.get("remaining_m") is not None:
+                    held["last_remaining"] = float(row["remaining_m"])
                 if row.get("verdict") == "redrive":
                     installed = self._insert_redrive_install(t, float(row["segment_m"]), line)
                     row["redrive"] = installed
@@ -887,14 +889,17 @@ class MissionCore:
                         self._insert_depth = held  # the same P0 for the next arrival's check
                     else:
                         row.update(verdict="short", reason="off_line")
-                elif redrive_mode and held.get("redrives"):
-                    # the extract after the lift starts where the re-driven truck stands (Codex B2b plan review 2-3)
-                    self._insert_redrive_done = {"line": line, "remaining_m": row.get("remaining_m")}
         except Exception as exc:  # noqa: BLE001 -- any failure of the observation
             self._insert_depth = None
             row.update(verdict="unmeasured", reason=f"error: {type(exc).__name__}")
-            if held.get("redrives"):
-                self._insert_redrive_done = {"line": held["line"], "remaining_m": None}
+        if redrive_mode and held.get("redrives") and row.get("verdict") != "redrive":
+            # the extract after the lift starts where the re-driven truck stands (Codex B2b plan review 2-3), whatever
+            # this check read (Codex B2b impl review 1 P1): the pallet's protrusion from this check's remaining depth
+            # if it measured one, else the last measured (before the re-drive, an upper bound: a re-drive only drives
+            # forward)
+            measured_ = row.get("remaining_m") if row.get("verdict") in ("ok", "short", "not_candidate") else None
+            self._insert_redrive_done = {"line": held["line"],
+                                         "remaining_m": held.get("last_remaining") if measured_ is None else measured_}
         self.state.setdefault("insert_depth", []).append(row)
         self.hooks.echo("INSERT_DEPTH " + self.hooks.record_json(row))
         warn_ = getattr(self.hooks, "warn", None)
@@ -940,14 +945,15 @@ class MissionCore:
         hooks.write_paths()
         hooks.show_path(straight, "Insert", (0.2, 0.8, 0.3))
         self.ms.phase_started = t
+        self.endpoint_stop_t = float(t)  # this tick's wheels a step 0, past the braking slew (Codex B2b impl review 1)
         return record
 
     def _insert_redrive_extract(self, t: float) -> None:
         """Stage B2b: after a re-drive the extract is the straight from the truck's projection on the original
         insert line back to the planned extracted point, checked from the truck's pose with the loaded footprint
         lengthened forward by the last measured remaining depth plus the match uncertainty (a shallow load's pallet
-        stands out ahead -- Codex B2b plan review 3 P2), as the planner checks the extract: the docking grid (no
-        clearance), else the obstacles with the planner's clearance. Not clear: the run ends ``extract_connection``
+        stands out ahead -- Codex B2b plan review 3 P2), as the planner checks the extract on props: the obstacles
+        with the planner's clearance. Not clear: the run ends ``extract_connection``
         before any reverse (Codex B2b plan review 2 P2)."""
         from forklift_core.localization.insert_depth import MATCH_UNCERTAINTY_M
         from forklift_core.planning.geometry import Footprint, collision_free_path
@@ -967,15 +973,10 @@ class MissionCore:
         nominal = self.geometry.loaded_footprint
         footprint = Footprint(float(nominal.front_m) + extra, float(nominal.rear_m), float(nominal.half_width_m))
         checked = np.vstack((np.asarray(rear, dtype=float)[None, :], poses))
-        bounds = options.scenario.bounds
-        if options.grid_planning:
-            from forklift_core.planning.grid_collision import GridFootprintChecker
-
-            checker = GridFootprintChecker(hooks.grid_kwargs("docking")["occupancy"], footprint, bounds)
-            clear = all(checker.free(tuple(p_)) for p_ in checked)
-        else:
-            clear = collision_free_path(checked, hooks.truth_obstacles(), footprint, bounds,
-                                        margin_m=float(options.planner_config.clearance_m), max_step_m=0.04)
+        # the planner's extract check in a scene run on props (the runner refuses redrive with the grid, the factory's
+        # pickup bounds and runtime-added boxes -- Codex B2b impl review 1 P2); swept from the truck's pose
+        clear = collision_free_path(checked, hooks.truth_obstacles(), footprint, options.scenario.bounds,
+                                    margin_m=float(options.planner_config.clearance_m), max_step_m=0.04)
         state["insert_depth_extract"] = {"time_s": float(t), "clear": bool(clear), "nose_extra_m": extra,
                                          "start": list(rear), "length_m": float(np.hypot(*(end[:2] - begin)))}
         hooks.require(clear, "extract_connection")

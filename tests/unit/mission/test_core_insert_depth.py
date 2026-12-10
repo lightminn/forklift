@@ -249,3 +249,38 @@ def test_a_blocked_extract_connection_ends_the_run():
     core.hooks.truth_obstacles = lambda: [Rectangle(2.15, 0.0, 0.2, 0.2, 0.0)]  # just past the lengthened nose
     with pytest.raises(RuntimeError, match="extract_connection"):
         core.transition("extract", 45.0)
+
+
+def _redriven_then(core, box, pose, end_scan):
+    box["scan"] = scan_row(19.95, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 7)
+    core.arrive(20.0, track())
+    pose["rear"] = (0.40, 0.0, 0.0)
+    box["scan"], box["odom_now"] = scan_row(29.97, (0.33, 0.0, 0.0), (0.40, 0.0, 0.0), 107), (0.40, 0.0, 0.0)
+    core.arrive(30.0, track())
+    pose["rear"] = (0.46, 0.0, 0.0)
+    box["scan"], box["odom_now"] = end_scan, (0.46, 0.0, 0.0)
+    core.arrive(40.0, track())
+
+
+def test_a_redriven_insertion_without_an_end_scan_still_remakes_the_extract():
+    """Codex B2b impl review 1 P1: no end scan after a re-drive left the old extract (from 0.40 m, truck at 0.46 m)
+    unchecked; the pallet's protrusion is bounded by the last measured remaining depth (before the re-drive)."""
+    core, ms, state, log, box, pose = redrive_wired()
+    _redriven_then(core, box, pose, None)
+    assert state["insert_depth"][-1]["reason"] == "no_end_scan" and ms.phase == "lift"
+    first = state["insert_depth"][0]["remaining_m"]
+    core.transition("extract", 45.0)
+    assert core.paths["extract"].poses[0][:2] == pytest.approx([0.46, 0.0], abs=1e-9)
+    assert state["insert_depth_extract"]["nose_extra_m"] == pytest.approx(first + 0.005, abs=1e-9)
+
+
+def test_the_install_tick_commands_zero_wheels():
+    """Codex B2b impl review 1 P2: the arrival's 0 passes the braking slew -- a gentle deceleration still sends some
+    speed; the install tick is a step stop as an endpoint stop is."""
+    core, ms, state, log, box, pose = redrive_wired()
+    box["scan"] = scan_row(19.95, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 7)
+    core.arrive(20.0, track())
+    pose["rear"] = (0.40, 0.0, 0.0)
+    box["scan"], box["odom_now"] = scan_row(29.97, (0.33, 0.0, 0.0), (0.40, 0.0, 0.0), 107), (0.40, 0.0, 0.0)
+    core.arrive(30.0, track())
+    assert core.endpoint_stop_t == 30.0

@@ -364,3 +364,13 @@ def test_the_insert_depth_redrive_refuses_a_raised_job(tmp_path, monkeypatch):
         assert "redrive does not go with a raised job" in str(exc), exc
     else:
         raise AssertionError("a raised job with redrive was not refused")
+
+
+def test_the_insert_depth_redrive_refuses_the_grid_new_obstacles_and_the_factory(tmp_path):
+    """Codex B2b impl review 1 P2: the extract connection is checked as the planner checks the extract in a scene
+    run on props; the grid's band-cleared occupancy, the factory's pickup bounds and runtime-added boxes are not."""
+    slam = ["--slam-feedback", str(tmp_path / "s.sock")]
+    for i, extra in enumerate((["--grid-planning"], ["--layout", "factory"],
+                               ["--new-obstacles", str(tmp_path / "n.yaml")])):
+        p = _check(*_base(tmp_path / f"r{i}"), *slam, "--insert-depth-check", "redrive", *extra)
+        assert p.returncode == 2 and "redrive does not go with" in p.stderr, (extra, p.stderr)

@@ -421,6 +421,15 @@ estimate, so an obstacle inside that band is not in the connection's check -- no
 `extract` check today, every extract has it, and the connection is at most the two re-drives along the line the truck
 has just driven in on; left for the real loop's obstacle work.
 
+**Codex implementation review 1 (P1 x1, P2 x3, applied).** P1: an arrival after a re-drive that measured nothing
+(no end scan, tilt, a failed match) skipped the extract re-make; now every arrival after a re-drive re-makes it, the
+pallet's protrusion from that check's remaining depth or else the last measured one (taken before the re-drive, an
+upper bound). P2: the install tick's wheels are a step 0 (the endpoint stop's path), not the braking slew from the
+last command; redrive is refused with `--grid-planning`, `--layout factory` and `--new-obstacles` (the extract
+connection is checked as the planner's extract on props in a scene run -- the band-cleared docking grid, the factory's
+pickup bounds and runtime-added boxes are not that). P3 noted: the second check's guess takes the composed transform's
+axis component, as the first check's does.
+
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
 **Why.** Learner run b117all3 (ws1 26806): a start spin counted 0.46 m on the encoders while the truck moved 0.03 m
