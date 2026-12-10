@@ -17,10 +17,17 @@ import numpy as np
 
 
 class IsaacPlant:
-    def __init__(self, robot, action, wheels, steers, lift_index) -> None:
+    def __init__(self, robot, action, wheels, steers, lift_index, play=None) -> None:
         self.robot = robot  # drive()'s current robot (the record proxy when recording)
         self.action = action  # isaac.action: ArticulationAction, or a replay's CPU stand-in
         self.wheels, self.steers, self.lift_index = wheels, steers, lift_index
+        # docs/plans/2026-12-10-sim-real-defects.md: a SteeringPlay (--steer-backlash-rad) or None (every earlier run)
+        self.play = play
+
+    def steering_offset(self):
+        """Motor side minus wheel side of the steering play (zeros without one): add it to a joint angle for what
+        the KTH reads."""
+        return np.zeros(len(self.steers)) if self.play is None else self.play.offset()
 
     def zero_wheels(self) -> None:
         """Every wheel's velocity target to zero at once; steering and lift untouched."""
@@ -36,7 +43,9 @@ class IsaacPlant:
                                             joint_indices=self.wheels))
 
     def steer(self, steering) -> None:
-        """The two front steering joints' position targets."""
+        """The two front steering joints' position targets (with a play: the motor-side command's wheel side)."""
+        if self.play is not None:
+            steering = self.play.wheel_target(steering)
         self.robot.apply_action(self.action(joint_positions=steering, joint_indices=self.steers))
 
     def command(self, cmd, lock_q=None):
@@ -58,7 +67,8 @@ class IsaacPlant:
         from forklift_core.plant.port import PlantSample
 
         q = self.robot.get_joint_positions()
-        return PlantSample(steering=q[self.steers], lift_m=q[self.lift_index[0]], sample_time_s=t, raw_joints=q)
+        steering = q[self.steers] if self.play is None else q[self.steers] + self.play.offset()  # the KTH's side
+        return PlantSample(steering=steering, lift_m=q[self.lift_index[0]], sample_time_s=t, raw_joints=q)
 
     def joint_velocities(self):
         """Isaac only: the joint velocity read drive() makes (one ``get_joint_velocities()``)."""

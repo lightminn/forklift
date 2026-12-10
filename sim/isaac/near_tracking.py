@@ -1252,7 +1252,12 @@ POST_MEASUREMENT_ARGUMENTS = {
                               "pose_diag_capture": False,
                               # 2026-11-08 the vehicle-side F1 block (plan 2026-11-08-f1-vehicle-block 2.5): no earlier
                               # run had it (none placed a start and ran a mission)
-                              "operator_placed_auto": "allow"}
+                              "operator_placed_auto": "allow",
+                              # 2026-12-10 the real-truck defects (plan 2026-12-10-sim-real-defects): none before
+                              "steer_backlash_rad": None, "wheel_slip_seed": None, "wheel_radius_error": None,
+                              "wheel_spin_seed": None, "steer_play_learn": "off",
+                              # plan 2026-12-10-sim-real-defects 3.4: no earlier run scaled its curvature
+                              "steer_half_play_rad": 0.0}
 # Arguments that only add records to a run (M-a0 boundary record, docs/plans/2026-10-15-m-a05-boundary.md
 # section 5): any value matches the measurement condition. The recorder only reads (values are copied before
 # a call runs), so what it can change is wall-clock timing, to which runs are already sensitive (render

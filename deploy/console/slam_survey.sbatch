@@ -19,7 +19,8 @@
 #   LAYER_BUDGET (config/layer_latency_budget.yaml, as isaac_live.sbatch; off: none): a survey made with it still
 #   matches the bundles made before it (the budget is no shared input); compare surveys only at the same value
 #   optional: PORT (8799), FACTOR (0.4), SEED (0), EXTRA_ARGS (split on spaces), TOUR (a tour .npz), TOUR_CONFIG
-#   (config/slam_survey_tour.yaml: the judged region's aisles), CYCLE (P-1:D-1,P-1:D-0, without TOUR: the missions,
+#   (config/slam_survey_tour.yaml: the judged region's aisles), PLAY_WARMUP_M (0: metres of near-straight passes before
+#   the tour for the steering play learner, sim real defects plan 3.1), CYCLE (P-1:D-1,P-1:D-0, without TOUR: the missions,
 #   pallet:destination), REFERENCE_RUN (a run of operational missions: its observation poses, its path recorded),
 #   RIGID_RUN (a run of this scene whose scene.usda the moving check lists when the epoch exported none -- a tour
 #   plans no mission, and the runner exports its stage when a mission plans; its stage provenance must match),
@@ -118,6 +119,20 @@ if [ "$GYRO" = measured ]; then
 from forklift_core.localization.gyro import launcher_record
 for k, v in launcher_record(*sys.argv[1:]).items(): print(f"{k}={shlex.quote(v)}")' "$ROOT" "$GYRO_MODEL" "$GYRO_LAYER") \
     || { echo "GYRO: the model or its layer's age table does not read"; exit 2; }
+fi
+if [ -n "${TOUR:-}" ]; then
+  # sim real defects 3.4 (Codex curvature review 1 P2): a tour planned for one half play is never driven with another
+  "$VENV_PY" -c 'import sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+import argparse, numpy as np, survey_tour
+p = argparse.ArgumentParser(add_help=False)  # read as the runner reads it: = form, the last one wins
+p.add_argument("--steer-half-play-rad", type=float, default=0.0)
+run = p.parse_known_args(sys.argv[3].split())[0].steer_half_play_rad
+with np.load(sys.argv[2]) as t:
+    tour = float(t["steer_half_play_rad"]) if "steer_half_play_rad" in t.files else 0.0
+m = survey_tour.half_play_match(tour, {"steer_half_play_rad": run})
+sys.exit(0 if m["ok"] else "TOUR planned for half play %s rad, EXTRA_ARGS drive %s rad" % (m["tour_rad"], m["run_rad"]))' \
+    "$ROOT" "$TOUR" "${EXTRA_ARGS:-}" || exit 2
 fi
 {
   printf 'ROOT=%q\nBASE_SCENE=%q\nFORKLIFT_URDF=%q\nVENV_PY=%q\nJOB=%q\nCPU0=%q\n' \
@@ -266,7 +281,7 @@ if [ "${EXPLORE:-off}" = on ]; then
   PROBE_SCENARIO=(--scenario explore --explore-zone "${EZ[@]}" --explore-time-s "${EXPLORE_TIME_S:-2400}"
                   --explore-path-m "${EXPLORE_PATH_M:-150}")
 elif [ -n "${TOUR:-}" ]; then
-  PROBE_SCENARIO=(--scenario tour --tour-path "$TOUR")
+  PROBE_SCENARIO=(--scenario tour --tour-path "$TOUR" --tour-play-warmup-m "${PLAY_WARMUP_M:-0}")
 else
   PROBE_SCENARIO=(--scenario cycle --cycle "${CYCLE:-P-1:D-1,P-1:D-0}")
 fi

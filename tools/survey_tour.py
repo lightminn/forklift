@@ -218,7 +218,55 @@ def permit_pickup_zone(result: dict) -> Rectangle:
                      zone.x_max_m - zone.x_min_m + 2 * grow, zone.y_max_m - zone.y_min_m + 2 * grow, 0.0)
 
 
-PLAN_KEYS = ("scenario", "geometry", "travel_planner_config")  # what a replan needs of the result, kept in the tour file
+PLAN_KEYS = ("scenario", "geometry", "travel_planner_config")
+
+
+def with_half_play(result: dict, half_play_rad: float):
+    """``result`` with its travel planner's curvature limit scaled for the truck's known half steering play (sim real
+    defects plan 3.4: the share of the limit's curvature the wheels reach short of it, from the result's own chassis
+    geometry), and the record; ``result`` itself and None at 0. A result whose run already scaled it is refused."""
+    if not half_play_rad:
+        return result, None
+    if result.get("curvature_play") or (result.get("arguments") or {}).get("steer_half_play_rad"):
+        raise ValueError("the result's run already scaled its curvature for a half play")
+    from forklift_core.control.steering_play import play_curvature_scale
+
+    g = result["arguments"]["drive_geometry"]  # a run result.json keeps it in its arguments
+    scale = play_curvature_scale(g["wheelbase_m"], g["track_m"], g["max_steering_rad"], half_play_rad)
+    config = {**result["travel_planner_config"]}
+    config["curvature_limit_inv_m"] = config["curvature_limit_inv_m"] * scale
+    record = {"half_play_rad": float(half_play_rad), "scale": scale, "planner_inv_m": config["curvature_limit_inv_m"]}
+    return {**result, "travel_planner_config": config}, record
+
+
+def tour_half_play(result: dict, half_play_rad: float) -> tuple:
+    """(half play, curvature scale) the tour is planned for: the option's, else the one its result's run already
+    scaled with (Codex curvature review 2 P2: such a tour keeps the scaled limit, so it must say so)."""
+    if half_play_rad:
+        g = result["arguments"]["drive_geometry"]  # a run result.json keeps it in its arguments
+        from forklift_core.control.steering_play import play_curvature_scale
+
+        return float(half_play_rad), play_curvature_scale(g["wheelbase_m"], g["track_m"], g["max_steering_rad"],
+                                                          half_play_rad)
+    arguments = result.get("arguments") or {}
+    h = float(arguments.get("steer_half_play_rad") or 0.0)
+    return (h, float((arguments.get("curvature_play") or {}).get("scale", 1.0))) if h else (0.0, 1.0)
+
+
+def teleop_cap_matches(tour_scale: float, published_cap_inv_m: float) -> bool:
+    """The session's published teleop curvature cap is the default's times the tour's scale (Codex curvature review
+    2 P2: the probe drives a tour through that cap, so a tour for another half play is not driven)."""
+    from forklift_core.safety.teleop_drive import TeleopLimits
+
+    return abs(float(published_cap_inv_m) - TeleopLimits().curvature_inv_m * float(tour_scale)) < 1e-6
+
+
+def half_play_match(tour_half_play_rad: float, arguments: dict) -> dict:
+    """A tour planned for one half play and a run driven with another do not go together (sim real defects plan 3.4,
+    Codex curvature review 1 P2): the tour's (absent: 0) against the run's ``steer_half_play_rad`` (absent: 0)."""
+    tour = float(tour_half_play_rad or 0.0)
+    run = float((arguments or {}).get("steer_half_play_rad") or 0.0)
+    return {"ok": abs(tour - run) < 1e-9, "tour_rad": tour, "run_rad": run}  # what a replan needs of the result, kept in the tour file
 
 
 SURVEY_CLEARANCE_M = 0.30  # the tour's driving clearance, initial plan and every replan (plan L2 v2.5, r6 below)
@@ -851,9 +899,15 @@ def main(argv=None) -> int:
                    help="plan the coverage this much inside the cell radius (gyro plan 4.5 F2): refine aims at it, the "
                    "report adds judged_margin, the tour file carries the judged cells and this radius for the probe's "
                    "coverage-keeping replans (F3), and a tour that misses it exits 1")
+    p.add_argument("--steer-half-play-rad", type=float, default=0.0,
+                   help="plan for a truck with this known half steering play (sim real defects plan 3.4): the curvature "
+                   "limit keeps its share of the wheels' reach short of it; the tour file's plan input carries it, so "
+                   "the probe's replans do too. Drive the tour with the runner's same --steer-half-play-rad")
     args = ap.parse_args(argv)
     radius = CELL_RADIUS_M - args.margin_m
-    result = json.loads(args.result.read_text())
+    loaded_ = json.loads(args.result.read_text())
+    tour_h, tour_scale = tour_half_play(loaded_, args.steer_half_play_rad)
+    result, curvature_play = with_half_play(loaded_, args.steer_half_play_rad)
     config = yaml.safe_load(args.tour.read_text())
     tour = [list(map(float, p)) for p in config["tour"]]
     aisles = [tuple(map(tuple, a)) for a in config["aisles"]]
@@ -876,7 +930,7 @@ def main(argv=None) -> int:
         plan = plan_tour(result, tour)
     report = {"status": plan.status, "length_m": float(plan.length_m) if plan.success else None,
               "waypoints": len(tour), "samples": int(len(plan.poses)), "scenario_sha256": scenario_sha256(result),
-              "result": str(args.result)}
+              "result": str(args.result), **({"curvature_play": curvature_play} if curvature_play else {})}
     if plan.success:
         directions = np.asarray(plan.directions)
         report["cusps"] = int((np.diff(directions) != 0).sum())
@@ -897,7 +951,8 @@ def main(argv=None) -> int:
             "judged": judged, "coverage_radius_m": np.asarray(radius), "judged_source": np.asarray(json.dumps(source))}
         np.savez(args.out, poses=plan.poses, directions=plan.directions, curvatures_inv_m=plan.curvatures_inv_m,
                  tour=np.asarray(tour, float), scenario_sha256=np.asarray(scenario_sha256(result)),
-                 plan_input=np.asarray(json.dumps({k: result[k] for k in PLAN_KEYS})), **extra)
+                 plan_input=np.asarray(json.dumps({k: result[k] for k in PLAN_KEYS})),
+                 steer_half_play_rad=np.asarray(tour_h), curvature_scale=np.asarray(tour_scale), **extra)
     print(json.dumps(report))
     (args.out.with_suffix(".json")).write_text(json.dumps(report, indent=1))
     ready = plan.success and (not args.margin_m or report["judged_margin"]["ok"])
@@ -906,3 +961,56 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+class PlayWarmup:
+    """Before the tour: forward / back passes of ``pass_m`` on the state's pose, the curvature flipped between
+    +``curvature_inv_m`` and its negative every ``flip_m`` -- near straight both ways, where the steering play learner
+    reads (sim real defects plan 3.1, lead 2026-12-10: the learner starts at 0, so a short drive gives it a value before
+    the tour, as the operator's teleop to M1-M3 does on the truck). A reverse pass repeats the forward pattern, which
+    undoes its heading, so the truck ends near where it started: ``total_m`` is rounded up to whole round trips (Codex
+    fix round 9 P2: 4.5 m ended an odd pass 1.5 m away), and ``returned`` checks the pose against the start (within
+    ``return_m`` and ``return_rad``) -- the caller goes on to the tour only then. ``step`` gives (speed ratio,
+    curvature ratio), or None once the passes are driven; zero while there is no pose."""
+
+    def __init__(self, total_m: float, pass_m: float = 1.5, flip_m: float = 0.5, curvature_inv_m: float = 0.06,
+                 kappa: float = 0.36, speed_ratio: float = 0.5, return_m: float = 0.4, return_rad: float = 0.2):
+        self.total_m, self.pass_m, self.flip_m = float(total_m), float(pass_m), float(flip_m)
+        self.n_passes = 2 * math.ceil(self.total_m / (2 * self.pass_m) - 1e-9) if self.total_m > 0 else 0
+        self.return_m, self.return_rad, self._start = float(return_m), float(return_rad), None
+        self.ratio, self.speed = float(curvature_inv_m) / float(kappa), float(speed_ratio)
+        self.done_m, self._pass, self._from, self.passes = 0.0, 0, None, 0
+
+    def step(self, now: float, s: dict | None):
+        if self.passes >= self.n_passes:
+            return None
+        pose = (s or {}).get("pose") or {}
+        if pose.get("x_m") is None:
+            return (0.0, 0.0)
+        xy = (float(pose["x_m"]), float(pose["y_m"]))
+        if self._from is None:
+            self._from = xy
+            self._start = (xy[0], xy[1], float(pose.get("yaw_rad") or 0.0))
+        d = math.hypot(xy[0] - self._from[0], xy[1] - self._from[1])
+        if d >= self.pass_m:
+            self.done_m += d
+            self._pass, self._from, self.passes = self._pass + 1, xy, self.passes + 1
+            if self.passes >= self.n_passes:
+                return None
+            d = 0.0
+        sign = 1.0 if self._pass % 2 == 0 else -1.0
+        flip = 1.0 if int(d / self.flip_m) % 2 == 0 else -1.0
+        return (sign * self.speed, flip * self.ratio)
+
+    def returned(self, s: dict | None) -> bool:
+        pose = (s or {}).get("pose") or {}
+        if self._start is None or pose.get("x_m") is None:
+            return False
+        dyaw = math.atan2(math.sin(float(pose.get("yaw_rad") or 0.0) - self._start[2]),
+                          math.cos(float(pose.get("yaw_rad") or 0.0) - self._start[2]))
+        return (math.hypot(float(pose["x_m"]) - self._start[0], float(pose["y_m"]) - self._start[1]) <= self.return_m
+                and abs(dyaw) <= self.return_rad)
+
+    def record(self) -> dict:
+        return {"total_m": self.total_m, "n_passes": self.n_passes, "pass_m": self.pass_m, "flip_m": self.flip_m, "curvature_ratio": self.ratio,
+                "speed_ratio": self.speed, "driven_m": round(self.done_m, 3), "passes": self.passes}

@@ -67,7 +67,8 @@ import numpy as np
 from forklift_core import determinism
 from forklift_core.control import RearAxlePathTracker, TrackerConfig
 from forklift_core.plant.kinematics import AckermannKinematics
-from forklift_core.plant.real_vehicle import DriveRefusal
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
+from forklift_core.control.steering_play import SteeringPlayLearner
 from forklift_core.safety.truth_access import SafetySpeed, TruthAccessViolation
 from forklift_core.control import cusp_stall as CUSP_STALL
 from forklift_core.mission.baseline import start_digest
@@ -7782,6 +7783,50 @@ class MissionCore:
                 self.options.drive_geometry, lambda: self.settings["steering_command_rate_rad_s"])
         return self._kinematics
 
+    # --- plan 2026-12-10-sim-real-defects 3.1: the steering play inverse (option steer_play_learn) ----------------
+    STEER_PLAY_PHASES = ("observe", "approach", "transport", "return_home")  # path following; never the pocket phases
+
+    @property
+    def steer_play(self) -> SteeringPlayLearner | None:
+        """The learner when ``options.steer_play_learn`` is on (made on first use), else None. Kept for the run: the
+        truck's own play."""
+        if getattr(self.options, "steer_play_learn", "off") != "on":
+            return None
+        if getattr(self, "_steer_play", None) is None:
+            self._steer_play = SteeringPlayLearner(float(self.options.drive_geometry.wheelbase_m),
+                                                   STEERING_BACKLASH_RAD / 2.0)
+        return self._steer_play
+
+    def steer_play_observe(self, ds_m: float, dyaw_rad: float) -> None:
+        """The step since the last tick: signed encoder travel and the heading change from a source that sees the
+        wheels (the runner's gyro heading), before this tick's assembly."""
+        if self.steer_play is not None:
+            self.steer_play.observe(ds_m, dyaw_rad)
+
+    def steer_play_target(self, steering_target, motor_measured):
+        """The motor target for a steering target (a TELEOP tick's): unchanged when off."""
+        if self.steer_play is None:
+            return np.asarray(steering_target, dtype=float)
+        return self.steer_play.target(steering_target, motor_measured, self.options.drive_geometry.max_steering_rad)
+
+    def steer_play_preview(self, steering_target, motor_measured):
+        """What ``steer_play_target`` would command, nothing changed (the TELEOP creep's steering error)."""
+        if self.steer_play is None:
+            return np.asarray(steering_target, dtype=float)
+        return self.steer_play.preview(steering_target, motor_measured, self.options.drive_geometry.max_steering_rad)
+
+    def _steer_play_applies(self) -> bool:
+        near = self.near
+        replan = getattr(self, "scene_replan", None)
+        return (self.ms.phase in self.STEER_PLAY_PHASES
+                and not (near is not None and near.get("tracker") is not None)
+                and getattr(self, "scene_escape", None) is None
+                # a scene replan's standing presteer settles on the nominal angle (Codex fix round 5 P2)
+                and not (replan is not None and replan.active()))
+
+    def steer_play_record(self) -> dict | None:
+        return None if self.steer_play is None else self.steer_play.record()
+
     def _real_vehicle(self) -> bool:
         return bool(getattr(self.options, "real_vehicle", False))
 
@@ -8646,10 +8691,13 @@ class MissionCore:
             requested_speed = 0.0
             wheel_curvature = kin.held_curvature(steering_command)
             drive = kin.stopped(steering_command) if wheel_curvature is None else kin.command(0.0, wheel_curvature)
-        target_steering = (
-            steering_command.copy() if (estop_holding or obstacle_hold or dwell_hold or cusp_hold or refused)
-            else np.asarray(drive.steering_rad)
-        )
+        held_ = estop_holding or obstacle_hold or dwell_hold or cusp_hold or refused
+        target_steering = steering_command.copy() if held_ else np.asarray(drive.steering_rad)
+        if self.steer_play is not None:
+            if not held_ and self._steer_play_applies():
+                target_steering = self.steer_play_target(target_steering, actual_steering)
+            else:
+                self.steer_play.follow(actual_steering)  # another controller or a hold: the model follows
         # Creep while steering catches up; log the measured physical response.
         steering_error = kin.steering_error(target_steering, actual_steering)
         wheel_speed = creep(requested_speed, steering_error, kin.creep_threshold_rad)
