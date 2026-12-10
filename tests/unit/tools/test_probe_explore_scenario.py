@@ -24,12 +24,17 @@ import live_console_probe as lcp  # noqa: E402
 from room_sim import LIDAR_X_M, Room  # noqa: E402
 
 ODOM_AT_START = (5.0, -2.0, 0.7)  # the start's odometry pose: the odometry frame is not the site frame
-MAP_OFFSET = (100.0, 100.0)  # the map pose the state also carries, never the explorer's
+MAP_OFFSET = (100.0, 100.0)  # the map pose the state carries (truth here, offset): the explorer's by default
 
 
 def compose(a, b):
     c, s = math.cos(a[2]), math.sin(a[2])
     return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], a[2] + b[2])
+
+
+def inverse(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (-c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2])
 
 
 class InlineExecutor(concurrent.futures.ThreadPoolExecutor):
@@ -52,12 +57,14 @@ class Clock:
 
 class FakeVehicle:
     def __init__(self, room, clock, scan_moving=False, scan_delay_s=0.0, scans_stop_on_move=False,
-                 blank_on_move=False, valid_every=1, stamps=True):
+                 blank_on_move=False, valid_every=1, stamps=True, odom_yaw_bias_per_m=0.0):
         """``scan_moving``: scans while driving too (each placed at its acquisition pose); ``scan_delay_s``: each scan
         arrives this long after it was taken; ``scans_stop_on_move``: no scan once the truck has moved;
         ``blank_on_move``: scans keep coming once it has moved, every beam NaN; ``valid_every``: only every n-th scan
         has beams (the rest NaN); ``stamps``: False sends neither the state's nor the scans' sim stamps."""
         self.valid_every, self.stamps = valid_every, stamps
+        # the odometry integrates its own heading, biased per metre driven (it drifts away from the truth)
+        self.odom_bias, self.odom_rel = odom_yaw_bias_per_m, (0.0, 0.0, 0.0)
         self.room, self.clock, self.blank_on_move = room, clock, blank_on_move
         self.scan_moving, self.scan_delay_s, self.scans_stop_on_move = scan_moving, scan_delay_s, scans_stop_on_move
         self.in_flight, self.commands, self.moving_ids = [], [], set()
@@ -72,7 +79,9 @@ class FakeVehicle:
         self._publish()
 
     def _odom(self, pose):
-        return compose(ODOM_AT_START, pose)
+        # the odometry's error now (odometry pose relative to the truth) applied to ``pose``
+        err = compose(self.odom_rel, inverse(self.true))
+        return compose(ODOM_AT_START, compose(err, pose))
 
     def _publish(self):
         self.seq += 1
@@ -121,6 +130,9 @@ class FakeVehicle:
             self.v += max(-0.8 * h, min(0.8 * h, tv - self.v))
             x, y, yaw = self.true
             self.true = (x + self.v * math.cos(yaw) * h, y + self.v * math.sin(yaw) * h, yaw + self.v * self.k * h)
+            ox, oy, oyaw = self.odom_rel
+            self.odom_rel = (ox + self.v * math.cos(oyaw) * h, oy + self.v * math.sin(oyaw) * h,
+                             oyaw + (self.v * self.k + self.odom_bias * abs(self.v)) * h)
             if abs(self.v) > 1e-6:
                 self.path.append(self.true)
             self.clock.t += h
@@ -174,7 +186,7 @@ class FakeVehicle:
         return abs(s.get("rear_axle_speed_mps") or 0.0) < 0.01
 
 
-def _explore(monkeypatch, scene, **fake):
+def _explore(monkeypatch, scene, explore_pose="map", **fake):
     room = Room(*explore_scenes.ROOM_SITE, boxes=explore_scenes.BLOCKS_SITE[scene])
     clock = Clock()
     v = FakeVehicle(room, clock, **fake)
@@ -192,7 +204,7 @@ def _explore(monkeypatch, scene, **fake):
     monkeypatch.setattr(lcp.asyncio, "sleep", sleep)
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
                            explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=150.0, tour_cruise_mps=0.30,
-                           tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True)
+                           tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True, explore_pose=explore_pose)
     try:
         asyncio.run(run())
     finally:
@@ -205,7 +217,7 @@ def test_explore_scenario_maps_the_room_and_returns(monkeypatch, scene):
     room, v = _explore(monkeypatch, scene)
     rep = v.report["explore"]
     assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
-    assert np.allclose(rep["start_t_odom"], ODOM_AT_START, atol=1e-6)
+    assert rep["start_t"]["frame"] == "map" and np.allclose(rep["start_t"]["pose"], (*MAP_OFFSET, 0.0), atol=1e-6)
     explored = [leg for leg in rep["legs"] if leg["kind"] == "goto" and leg["outcome"] == "arrived"]
     assert len(explored) >= 1 and rep["legs"][-1] == {**rep["legs"][-1], "kind": "return", "end": "arrived"}
     assert all(len(look["scans"]) == 3 for look in rep["looks"])  # three distinct standing scans per stop
@@ -266,3 +278,33 @@ def test_no_sim_stamps_no_map_no_drive(monkeypatch):
     room, v = _explore(monkeypatch, "explore_wall", stamps=False)
     assert v.report["explore"]["end"] == "no_scans"
     assert all(cmd == (0.0, 0.0) for _, cmd in v.commands) and v.path == [(0.0, 0.0, 0.0)]
+
+
+def _footprint_out_m(path):
+    zx0, zx1, zy0, zy1 = explore_scenes.ZONE_SITE
+    worst = 0.0
+    for x, y, yaw in path:
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        for lx, ly in ((1.29, 0.36), (1.29, -0.36), (-0.17, 0.36), (-0.17, -0.36)):
+            px, py = x + c * lx - s_ * ly, y + s_ * lx + c * ly
+            worst = max(worst, zx0 - px, px - zx1, zy0 - py, py - zy1)
+    return worst
+
+
+def test_the_map_pose_keeps_the_truck_in_the_zone_when_the_odometry_drifts(monkeypatch):
+    # PR-2b Isaac verdict (explore_crate): the odometry 0.6 m off after 23 m, the truth footprint 0.25 m past the zone.
+    # The explorer works in the map pose: with the odometry's heading drifting 2 degrees a metre it still stays in the
+    # zone and gets home
+    room, v = _explore(monkeypatch, "explore_crate", odom_yaw_bias_per_m=math.radians(2.0))
+    rep = v.report["explore"]
+    assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
+    assert _footprint_out_m(v.path) <= 0.02 and not room.overlaps(v.path)
+    x, y, _ = v.true
+    assert math.hypot(x, y) <= 0.4
+
+
+def test_the_odometry_pose_remains_selectable(monkeypatch):
+    room, v = _explore(monkeypatch, "explore_wall", explore_pose="odom")
+    rep = v.report["explore"]
+    assert rep["start_t"]["frame"] == "odom" and np.allclose(rep["start_t"]["pose"], ODOM_AT_START, atol=1e-6)
+    assert rep["end"] == "complete"
