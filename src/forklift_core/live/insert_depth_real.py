@@ -264,6 +264,14 @@ def warm() -> dict:
     return {"scipy": str(Path(sys.modules["scipy.spatial"].__file__).parent), "s": time.monotonic() - started}
 
 
+def _timed(fn, job):
+    """In the worker: the job's result with its own duration, fixed when the result is made (Codex B3-1 impl review
+    3: a completion time read by the caller, even from a done callback, can fall after the bound)."""
+    started = time.monotonic()
+    out = fn(job)
+    return out, time.monotonic() - started
+
+
 def _spawn_executor():
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
@@ -273,8 +281,9 @@ def _spawn_executor():
 
 class MatchWorker:
     """One worker, warmed at start; ``state``: starting / ready / failed / off. ``submit`` one job at a time;
-    ``poll(now)``: None, ``("done", summary)``, ``("error", reason)``, ``("wall_time",)`` or ``("worker",)``. The
-    wall time is judged on the job's completion time (review 1 P2-6), not on when it is first looked at."""
+    ``poll(now)``: None, ``("done", summary)``, ``("error", reason)``, ``("wall_time",)`` or ``("worker",)``. A job
+    back is judged on the duration the worker measured (reviews 1 P2-6, 3), whenever it is looked at; a job not back
+    is wall time once the caller's clock passes the bound since its submission."""
 
     def __init__(self, *, executor_factory=None, clock=time.monotonic, wall_s: float = WALL_S):
         self._factory = executor_factory or _spawn_executor
@@ -320,33 +329,30 @@ class MatchWorker:
         if self.state != "ready" or self._job is not None:
             return False
         try:
-            fut = self._ex.submit(self._fn, job)
+            fut = self._ex.submit(_timed, self._fn, job)
         except Exception:  # noqa: BLE001 -- a broken pool
             self.state = "failed"
             return False
-        box = {"since": self._clock(), "done_at": None}
-        fut.add_done_callback(lambda _f, b=box: b.__setitem__("done_at", self._clock()))
-        self._job = (fut, box)
+        self._job = (fut, self._clock())
         return True
 
     def poll(self, now=None):
         self.note_warm()
         if self._job is None:
             return None
-        fut, box = self._job
+        fut, since = self._job
         if not fut.done():
-            if self._clock() - box["since"] > self.wall_s:
+            if self._clock() - since > self.wall_s:
                 self._job, self.state = None, "failed"
                 return ("wall_time",)
             return None
-        if box["done_at"] is None:  # done, its callback not yet run: taken next poll (review 2 P2-3)
-            return None
         self._job = None
-        if box["done_at"] - box["since"] > self.wall_s:
-            self.state = "failed"
-            return ("wall_time",)
         try:
-            return ("done", fut.result())
+            out, took = fut.result()
+            if took > self.wall_s:
+                self.state = "failed"
+                return ("wall_time",)
+            return ("done", out)
         except Exception as exc:  # noqa: BLE001
             from concurrent.futures.process import BrokenProcessPool
 

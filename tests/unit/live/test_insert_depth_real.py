@@ -369,27 +369,52 @@ def test_readiness_is_fixed_at_the_insertions_start(tmp_path):
     assert warn["mission_id"] == "m1" and rows(ev)[0]["reason"] == "observe_off" and w.jobs == []
 
 
-def test_a_job_finished_past_the_wall_time_is_wall_time(tmp_path):
-    clock = [0.0]
-    w = idr.MatchWorker(executor_factory=lambda: ThreadPoolExecutor(1), clock=lambda: clock[0], wall_s=30.0)
-    gate = threading.Event()
-
-    def job(_j):
-        gate.wait(5)
-        return {"verdict": "ok"}
-    w._fn = job  # noqa: SLF001
+def _thread_worker(fn, wall_s, clock):
+    w = idr.MatchWorker(executor_factory=lambda: ThreadPoolExecutor(1), clock=clock, wall_s=wall_s)
+    w._fn = fn  # noqa: SLF001
     w.start()
-    assert w.await_warm(30.0) == "ready"
-    assert w.submit({})
-    clock[0] = 31.0
-    gate.set()
-    for _ in range(100):
+    assert w.await_warm(60.0) == "ready"
+    return w
+
+
+def _wait_done(w):
+    for _ in range(500):
         if w._job[0].done():  # noqa: SLF001
-            break
+            return
         threading.Event().wait(0.01)
-    clock[0] = 40.0
+
+
+def test_a_job_that_took_past_the_wall_time_is_wall_time():
+    """The worker's own measure of the job: 0.2 s against a 0.05 s bound, looked at before the caller's bound."""
+    w = _thread_worker(lambda j: (threading.Event().wait(0.2), {"verdict": "ok"})[1], 0.05, lambda: 0.0)
+    assert w.submit({})
+    _wait_done(w)
     assert w.poll() == ("wall_time",)
     w.close()
+
+
+def test_a_job_back_within_the_bound_is_done_however_late_it_is_looked_at():
+    """Codex B3-1 impl review 3: a result made within the bound and looked at long after (the clock only forward)."""
+    clock = [0.0]
+    w = _thread_worker(lambda j: {"verdict": "ok"}, 30.0, lambda: clock[0])
+    assert w.submit({})
+    _wait_done(w)
+    clock[0] = 30.1
+    assert w.poll() == ("done", {"verdict": "ok"})
+    w.close()
+
+
+def test_close_takes_a_result_made_in_time_and_looked_at_late(tmp_path):
+    clock = [0.0]
+    w = _thread_worker(idr.run_job, 30.0, lambda: clock[0])
+    ob = observer(tmp_path, worker=w)
+    real_poll = w.poll
+    w.poll = lambda now=None: None  # not looked at during the run
+    feed_insertion(ob, on_tick=lambda ob_, t: _wait_done(w) if w.busy else None)
+    w.poll = real_poll
+    clock[0] = 31.0
+    (r,) = rows(ob.close(8.0))
+    assert r["verdict"] == "ok"
 
 
 def test_close_takes_a_result_already_back(tmp_path):
@@ -562,31 +587,6 @@ def test_the_during_lift_scan_reruns_offline(tmp_path):
     (r,) = rows(feed_insertion(ob))
     out = idr.rerun(tmp_path / "insert_depth" / "R_1_lift.npz")
     assert out["verdict"] == "ok" and out["remaining_m"] == pytest.approx(0.0, abs=0.006)
-
-
-def test_a_result_done_before_its_callback_waits_for_its_completion_time():
-    """Codex B3-1 impl review 2 P2-3: a result ready at 29.9 s, looked at 30.1 s, is not wall time."""
-    from concurrent.futures import Future
-
-    clock = [0.0]
-    w = idr.MatchWorker(clock=lambda: clock[0])
-    w.state = "ready"
-
-    class Ex:
-        def submit(self, fn, job):
-            self.f = Future()
-            return self.f
-    w._ex = Ex()  # noqa: SLF001
-    assert w.submit({})
-    w._ex.f._state = "FINISHED"  # noqa: SLF001 -- done, callbacks not yet run
-    w._ex.f._result = {"verdict": "ok"}  # noqa: SLF001
-    clock[0] = 30.1
-    assert w.poll() is None
-    clock[0] = 29.9
-    for cb in w._ex.f._done_callbacks:  # noqa: SLF001
-        cb(w._ex.f)
-    clock[0] = 30.2
-    assert w.poll() == ("done", {"verdict": "ok"})
 
 
 def test_a_refused_save_keeps_the_verdicts_reason(tmp_path):

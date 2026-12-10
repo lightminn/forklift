@@ -2,8 +2,8 @@
 
 Lead 2026-12-11 (item 3 of the hardware-day preparation order): the real loop runs stage B's check with the truck's own
 A2M12 scans and records it; nothing about the motion changes. Stage B and its Isaac results:
-`docs/plans/2026-12-10-insert-depth-lidar-check.md` (B1 core, B2a observe, B2c cost, B2b re-drive). Status: plan,
-Codex plan reviews 1-3 taken in (section 6).
+`docs/plans/2026-12-10-insert-depth-lidar-check.md` (B1 core, B2a observe, B2c cost, B2b re-drive). Status: B3-1 (the module) done, Codex plan reviews 1-3 and B3-1 implementation reviews 1-3 taken in
+(section 6); B3-2 (the wiring) next.
 
 ## 1. What it is for
 
@@ -190,6 +190,10 @@ Isaac). Raising the default to `observe` (C14 with the mode on).
 
 ## 6. Self-review
 
+- Codex B3-1 implementation review 3 (2026-12-11, the PR's last): no new P1/P2; review 2's completion-time P2 still
+  open (a done callback can record a time after the bound). Taken without a fourth round: the worker returns the job's
+  own duration with its result and that decides the wall time, whenever the result is looked at; tests with the clock
+  only moving forward (a result made in time and looked at late is `done`, also at the close).
 - Codex B3-1 implementation review 2 (2026-12-11): no P1, one P2 left from review 1 and four new, all taken: the
   verdict pair's file on the saver thread too (the worker matches only); selection newest first, stopped at the first
   stand, on array views of the history (one selection on a full ring without a stand: about 1.1 ms on the laptop, was
