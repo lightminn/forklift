@@ -1525,3 +1525,21 @@ def test_the_runtime_records_its_clock_identity_beside_the_log(tmp_path, monkeyp
     assert entries[0] == {"log_writer": "ordered"} and not any("clock" in e for e in entries)
     monkeypatch.setattr(lr.os, "readlink", lambda path: (_ for _ in ()).throw(OSError("no ns")))
     assert lr.clock_identity()["time_ns"] is None
+
+
+def test_the_state_carries_the_runners_planning_curvature():
+    # plan A-v6 6.2 (lead 2026-12-11): the autonomous survey's explorer plans with the runner's own planning curvature
+    # (a half steering play already taken out), read from the state's limits, not a constant of its own
+    import inspect
+    from pathlib import Path
+
+    from sim.isaac import live_runtime
+
+    source = inspect.getsource(live_runtime.LiveRuntime.publish)
+    assert 'msg["limits"]["planner_curvature_inv_m"] = self.planner_curvature_inv_m' in source
+    runner = (Path(__file__).resolve().parents[3] / "sim/isaac/run_transport.py").read_text()
+    set_at = runner.index('live.planner_curvature_inv_m = float(settings["planner_curvature_inv_m"])')
+    assert runner.index("live = LiveRuntime(") < set_at  # once the runtime exists
+    # the settings the run uses are the ones the half play scaled (validate_before_isaac returns them)
+    assert '"planner_curvature_inv_m": settings["planner_curvature_inv_m"] * scale_' in runner
+    assert "settings = validate_before_isaac(args)" in runner

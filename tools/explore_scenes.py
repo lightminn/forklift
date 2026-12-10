@@ -28,6 +28,9 @@ WALL_COLOUR, BLOCK_COLOUR = (0.62, 0.62, 0.66), (0.55, 0.42, 0.30)
 BLOCKS_SITE = {
     "explore_wall": ((3.4, 3.6, -0.4, 3.0),),  # a partition from the north wall, a 2.6 m way round it to the south
     "explore_crate": ((2.2, 3.2, -0.6, 0.6), (5.0, 5.4, 0.8, 1.2)),  # a crate ahead, a pillar beyond it
+    # two partitions from opposite walls, 2.7 m apart (PR-2b, lead 2026-12-10: a room that needs several legs; on the
+    # CPU four goto legs and complete) -- run in Isaac only when explore_crate there takes fewer than three legs
+    "explore_slalom": ((1.9, 2.1, 0.0, 3.0), (4.6, 4.8, -3.0, 0.0)),
 }
 OUTSIDE_PALLET_SITE = (3.0, -4.0, 0.0)  # behind the south wall
 OUTSIDE_DESTINATION_SITE = (5.0, -4.0, 0.0)
