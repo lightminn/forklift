@@ -83,7 +83,22 @@ the lead; no performance pass or fail).
 
 ## 5. Results
 
-(ws1 reference to follow.)
+**ws1 reference** (2026-12-11, AMD Ryzen 9 7900X, snapshot `jc_c36ec196d`, jobs 27366-27369 one after another on an
+otherwise empty queue; `test_runs/jetson_cost_ref/`, the table `tools/hwday/compute_cost_ws1_reference.json`):
+
+| Replay | Window | Keyframes | Mean `slam_wall_s` | Max | Last tenth mean |
+|---|---|---|---|---|---|
+| r1 | 0.5 | 148 | 0.0341 s | 0.0842 s | 0.0393 s |
+| r2 | 0.8 | 148 | 0.0665 s | 0.1535 s | 0.0729 s |
+| r3 | 0.8 | 148 | 0.0660 s | 0.1522 s | 0.0725 s |
+| r4 | 0.5 | 148 | 0.0348 s | 0.0961 s | 0.0405 s |
+
+The four processed the same 148 scans (out of 2363 sent; the bridge's records carry each scan's valid returns, the gate
+at 150 on); 0.8 / 0.5: mean x1.92, max x1.70. Each replay took about 9 s of driving. The Jetson's numbers are read as
+ratios against these on the day.
+
+The insert-depth bench on the laptop (scipy 1.17.1, the tree; the fixture's reference written there): 0.13-0.22 s a
+check over the five draws, the first call 0.42 s with its imports, every draw `measured ok` at 0.3917-0.3931 m.
 
 ## 6. Self-review
 
