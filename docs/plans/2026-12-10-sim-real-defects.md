@@ -335,6 +335,18 @@ Isaac, few: the defect survey with the inverse on at B 0.117 (all four defects),
 baseline (no defects) with the trim on once, to show it changes nothing when there is nothing to trim. If all pass,
 a later PR turns it on in the operating launchers (runs29, HIL).
 
+Learner decision (lead 2026-12-10, answering the user's "does the play have to be learned?"; fixed before the runs):
+two Isaac runs on the tour planned at h 0.0585 (job 26840), b117nospin settings, `--steer-half-play-rad 0.0585`,
+learner off and on, nothing else different.
+- Finished = the probe's tour `end` is `arrived`. Tracking error = the truth base pose's distance to the planned tour
+  path, p95 and max over the run.
+- Off finishes -> the learner is not merged; the real truck takes the hardware day's measured play into its config
+  and uses the curvature allowance alone (a fixed inverse only if that is not enough).
+- Only on finishes, or on lowers the tracking error clearly (p95 lower by at least 30 % and by at least 0.10 m) ->
+  the learner goes in with the curvature rule.
+- Both fail -> reported as is, no merge of the learner; the next step is decided then.
+- No further learner work until this is read.
+
 ## 4. Self-review
 
 - Codex plan review round 1 (2026-12-10), five P2, no P1: (1) the live console's `steering_rad` sent the wheel side
