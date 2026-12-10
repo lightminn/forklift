@@ -15,16 +15,25 @@
 set -u
 OUT=$(realpath -m "$1"); RUN=$(realpath "$2"); SETS=$3; shift 3
 ROOT=$(pwd)
+PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
 # SLAM window plan PR-1: a correlation search window over 0.5 m without the sparse-scan gate broke both conveyor maps;
-# refused before anything is made unless ALLOW_UNGATED_WIDE=1 (the survey params now read 0.8)
+# refused before anything is made unless ALLOW_UNGATED_WIDE=1 (the survey params now read 0.8). The window is read as
+# YAML reads it, the gate as the integer the bridge gets (Codex PR-1 review round 2)
 BASE=${BASE_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml}
-WIN=$(grep -oE "^    correlation_search_space_dimension: [0-9.]+" "$ROOT/$BASE" | awk '{print $2}')
-for kv in $SETS; do [ "${kv%%=*}" = correlation_search_space_dimension ] && WIN=${kv#*=}; done
-if [ "${SPARSE_MIN_RETURNS:-0}" = 0 ] && [ "${ALLOW_UNGATED_WIDE:-0}" != 1 ] \
-   && awk -v w="${WIN:-0.5}" 'BEGIN { exit !(w + 0 > 0.5) }'; then
+case "$BASE" in /*) BASE_PATH=$BASE;; *) BASE_PATH=$ROOT/$BASE;; esac
+[[ "${SPARSE_MIN_RETURNS:-0}" =~ ^[0-9]{1,5}$ ]] || { echo "SPARSE_MIN_RETURNS must be a count of returns"; exit 2; }
+SPARSE_MIN_RETURNS=$((10#${SPARSE_MIN_RETURNS:-0}))
+WIN=$("$PY" -c 'import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))["slam_toolbox"]["ros__parameters"].get("correlation_search_space_dimension", 0.5)
+for kv in sys.argv[2:]:
+    k, _, v = kv.partition("=")
+    if k == "correlation_search_space_dimension":
+        w = yaml.safe_load(v)
+print(float(w))' "$BASE_PATH" $SETS) || { echo "params $BASE do not read"; exit 2; }
+if [ "$SPARSE_MIN_RETURNS" = 0 ] && [ "${ALLOW_UNGATED_WIDE:-0}" != 1 ] \
+   && awk -v w="$WIN" 'BEGIN { exit !(w + 0 > 0.5) }'; then
   echo "window ${WIN} m without the sparse-scan gate: set SPARSE_MIN_RETURNS (150) or ALLOW_UNGATED_WIDE=1"; exit 2
 fi
-PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
 # a fresh directory only: an earlier run's status, graph or replies must never be read as this one's
 if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then echo "output $OUT is not empty"; exit 2; fi
 mkdir -p "$OUT/bridge" "$OUT/sock"
@@ -34,11 +43,11 @@ CPUS=$(taskset -cp $$ | awk -F': ' '{print $2}')
 CPU0=$(echo "$CPUS" | cut -d, -f1 | cut -d- -f1)
 DRV_CPU=$(echo "$CPUS" | tr ',' '\n' | sed 's/-/\n/' | tail -1)
 YAML=$OUT/slam.yaml
-cp "$ROOT/$BASE" "$YAML"
+cp "$BASE_PATH" "$YAML"
 for kv in $SETS; do
   k=${kv%%=*}; v=${kv#*=}
-  grep -qE "^    $k:" "$YAML" || { echo "unknown param $k"; exit 2; }
-  sed -i "s/^    $k: .*/    $k: $v/" "$YAML"
+  grep -qE "^    $k: " "$YAML" || { echo "unknown param $k"; exit 2; }
+  sed -i -E "s/^    $k: +.*/    $k: $v/" "$YAML"
 done
 ODOM=()
 if [ -n "${ODOM_ARGS:-}" ]; then
@@ -50,9 +59,9 @@ if [ -n "${ODOM_ARGS:-}" ]; then
 fi
 NAME=slam_remap_${JOB}
 trap 'docker rm -f "$NAME" >/dev/null 2>&1' EXIT
-echo "job=$JOB run=$RUN sets=[$SETS] odom=[${ODOM_ARGS:-}] sparse_min_returns=${SPARSE_MIN_RETURNS:-0} start $(date -Is)"
+echo "job=$JOB run=$RUN sets=[$SETS] odom=[${ODOM_ARGS:-}] sparse_min_returns=$SPARSE_MIN_RETURNS start $(date -Is)"
 docker run -d --name "$NAME" --network none --cpuset-cpus "$CPU0" --memory 4g --group-add 2000 \
-  -u "$(id -u):$(id -g)" -e HOME=/tmp -e SPARSE_MIN_RETURNS="${SPARSE_MIN_RETURNS:-0}" -v "$ROOT:/workspace:ro" -v "$YAML:/params.yaml:ro" -v "$OUT/bridge:/out" \
+  -u "$(id -u):$(id -g)" -e HOME=/tmp -e SPARSE_MIN_RETURNS="$SPARSE_MIN_RETURNS" -v "$ROOT:/workspace:ro" -v "$YAML:/params.yaml:ro" -v "$OUT/bridge:/out" \
   -v "$OUT/sock:/run/slam" forklift/ros2-dev:jazzy bash /workspace/tools/slam_remap_container.sh /run/slam/slam.sock /out /params.yaml >/dev/null
 taskset -c "$DRV_CPU" "$PY" "$ROOT/tools/slam_remap_drive.py" "$RUN" "$OUT/sock/slam.sock" "$OUT/drive.jsonl" "${ODOM[@]}" "$@" \
   > "$OUT/drive.log" 2>&1

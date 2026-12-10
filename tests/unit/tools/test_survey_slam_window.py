@@ -82,8 +82,14 @@ REMAP = ROOT / "deploy/slurm/slam_remap.sbatch"
 
 
 def _remap(tmp_path, sets, **env):
+    """The remap with a docker that refuses (a check that let a run through must not start a container here)."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    (bin_ / "docker").write_text("#!/bin/bash\nexit 1\n")
+    (bin_ / "docker").chmod(0o755)
     return subprocess.run(["bash", str(REMAP), str(tmp_path / "remap"), str(tmp_path), sets], cwd=ROOT,
-                          env={**os.environ, **env}, capture_output=True, text=True, timeout=60)
+                          env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "VENV_PY": sys.executable, **env},
+                          capture_output=True, text=True, timeout=60)
 
 
 @pytest.mark.parametrize("params, sets", [
@@ -96,3 +102,21 @@ def test_the_offline_remap_refuses_a_wide_window_without_the_gate(tmp_path, para
     out = _remap(tmp_path, sets, BASE_PARAMS=params)
     assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr
     assert not (tmp_path / "remap").exists()
+
+
+@pytest.mark.parametrize("gate", ["00", "-0", "x"])
+def test_the_offline_remap_reads_the_gate_as_the_bridge_does(tmp_path, gate):
+    """Codex PR-1 review round 2: "00" or "-0" passed a string compare but is 0 to ROS."""
+    out = _remap(tmp_path, "", BASE_PARAMS="ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml",
+                 SPARSE_MIN_RETURNS=gate)
+    assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr
+    assert not (tmp_path / "remap").exists()
+
+
+def test_the_offline_remap_reads_the_window_as_yaml_does(tmp_path):
+    """Codex PR-1 review round 2: two spaces after the colon hid 0.8 from a grep."""
+    params = tmp_path / "wide.yaml"
+    params.write_text((CONFIG / "slam_toolbox_isaac_online.yaml").read_text().replace(
+        "correlation_search_space_dimension: 0.5", "correlation_search_space_dimension:  0.8"))
+    out = _remap(tmp_path, "", BASE_PARAMS=str(params))
+    assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr
