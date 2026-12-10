@@ -50,6 +50,7 @@ PREFIXES = {
     "base scene built from another forklift URDF": SESSION, "pocket camera intrinsics differ": SESSION,
     "live video camera intrinsics differ": SESSION, "Perception display clipping range": SESSION,
     "Perception camera local pose differs": SESSION, "--odometry-wheel-radius-m": SESSION,
+    "--steer-half-play-rad": SESSION,  # sim real defects 3.4: a half play outside the steering, or with the loaded rule
     "--settings:": SESSION,
     "Pallet body mass": SESSION,  # model audit (2026-11-01): the engine's pallet body is not the settings' mass  # pallet-mass plan (2026-11-01): a mass table without the run's shape, refused before Isaac
     "probe arm settings": SESSION,  # steering left-asymmetry plan: a probe arm key outside a probe, refused before Isaac

@@ -27,6 +27,12 @@ from websockets.asyncio.client import connect
 API = "console/1"
 
 
+def warmup_wall_limit_s(metres: float, given_s: float | None) -> float:
+    """The warm-up's wall limit: the one given, else 40 s a metre (a 6 m warm-up took 102 s at 0.4 real time), at
+    least 240 s."""
+    return float(given_s) if given_s is not None else max(240.0, 40.0 * float(metres))
+
+
 def clock_identity() -> dict:
     """This process's boot id and time namespace (rv4 registration 1.1): read here, in-process, so the probe and the
     runtime compare their own; a failed read is recorded as None (a mismatch for the verdict, never a value)."""
@@ -1672,7 +1678,7 @@ async def tour_scenario(p: Probe, args):
     import numpy as np
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from survey_tour import TourDriver, replan_tour_bounded
+    from survey_tour import PlayWarmup, TourDriver, replan_tour_bounded
 
     data = np.load(args.tour_path)
     plan_input = json.loads(str(data["plan_input"])) if "plan_input" in data.files else None
@@ -1688,6 +1694,13 @@ async def tour_scenario(p: Probe, args):
     p.report["session"] = {"session_epoch": p.epoch, "lease_id": p.lease_id}
     await p.until(p.standing, 30, label="standing_at_start")
     limits = (p.state or {}).get("limits") or {}
+    from survey_tour import teleop_cap_matches
+
+    scale_ = float(data["curvature_scale"]) if "curvature_scale" in data.files else 1.0
+    if not teleop_cap_matches(scale_, float(limits.get("curvature_inv_m", 0.36))):
+        # sim real defects 3.4 (Codex curvature review 2 P2): a tour for another half play is never driven
+        tour.update(end="half_play_mismatch", curvature_scale=scale_, session_cap_inv_m=limits.get("curvature_inv_m"))
+        return
     driver = TourDriver(data["poses"], data["directions"], data["curvatures_inv_m"],
                         forward_mps=float(limits.get("forward_mps", 0.5)),
                         reverse_mps=float(limits.get("reverse_mps", 0.25)),
@@ -1711,7 +1724,38 @@ async def tour_scenario(p: Probe, args):
     else:
         arm = await p.request("arm")
         p.arm_gen = (arm or {}).get("arm_gen", 0)
-        driver.start(time.monotonic())  # a state from before this instant is not a departure (Codex v2.5 P2-4)
+        warm_m = float(getattr(args, "tour_play_warmup_m", 0.0) or 0.0)  # absent (older callers): no warm-up
+        if warm_m > 0:
+            # the steering play learner's warm-up (sim real defects plan 3.1): near-straight passes, then standing
+            warm = PlayWarmup(warm_m, kappa=float(limits.get("curvature_inv_m", 0.36)))
+            tour["play_warmup"] = warm.record()
+            t_warm = time.monotonic()
+            while p.closed_code is None and time.monotonic() - t_warm < warmup_wall_limit_s(
+                    warm_m, getattr(args, "tour_play_warmup_s", None)):
+                c = warm.step(time.monotonic(), p.state)
+                if c is None:
+                    break
+                await p.teleop(*c, True)
+                await asyncio.sleep(0.05)
+            stood = False
+            for _ in range(200):
+                await p.teleop(0.0, 0.0, True)
+                await asyncio.sleep(0.05)
+                if p.standing(p.state or {}):
+                    stood = True
+                    break
+            finished = warm.step(time.monotonic(), p.state) is None
+            returned = warm.returned(p.state)
+            tour["play_warmup"] = dict(warm.record(), finished=finished, stood=stood, returned=returned,
+                                       wall_s=round(time.monotonic() - t_warm, 1))
+            if p.closed_code is not None:
+                end = "closed"
+            elif not (finished and stood and returned):
+                # a warm-up asked for and not completed (driven, standing, back at the start) is no survey: the
+                # tour does not start (Codex fix round 9 P2)
+                end = "play_warmup_failed"
+        if end is None:
+            driver.start(time.monotonic())  # a state from before this instant is not a departure (Codex v2.5 P2-4)
         command = None
 
         async def rearm_if_asked():
@@ -2896,6 +2940,11 @@ def main():
                     help="place scenario: how long to act as the operator (wall s; the operator budget ends it too)")
     ap.add_argument("--tour-path", type=Path, default=None, help="tour scenario: tools/survey_tour.py's path (.npz)")
     ap.add_argument("--tour-cruise-mps", type=float, default=0.30)
+    ap.add_argument("--tour-play-warmup-m", type=float, default=0.0,
+                    help="before the tour: forward / back near-straight passes of this many metres in all, so the "
+                         "steering play learner has a value (sim real defects plan 3.1); 0 = none")
+    ap.add_argument("--tour-play-warmup-s", type=float, default=None,
+                    help="wall limit of the warm-up (default: 40 s a metre, at least 240 s)")
     ap.add_argument("--explore-zone", type=float, nargs=4, default=(-1.0, 7.0, -2.5, 2.5),
                     metavar=("X_MIN", "X_MAX", "Y_MIN", "Y_MAX"),
                     help="explore scenario: the zone in the site frame (the start's rear axle the origin, its heading +x)")
