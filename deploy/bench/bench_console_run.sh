@@ -9,6 +9,9 @@
 #   BENCH_DEVICE  the board's port                                        (default /dev/forklift-mcu)
 #   BENCH_RUNS    where the runs folders go                               (default ~/bench_runs)
 #   BENCH_PORT    the console's HTTP port, bound to 127.0.0.1             (default 8765)
+# Started by the console hub (forklift-console.service, plan 2026-12-10-console-hub), two more come from the hub and win
+# over the file: CONSOLE_HUB_PORT (the loopback port, in place of BENCH_PORT) and CONSOLE_HUB_ARGS (--handover-gate
+# --hub-fd N; the tools folder must be synced from a commit that has them).
 set -u
 
 ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/forklift-bench/env"
@@ -25,7 +28,7 @@ BENCH_TOOLS="${BENCH_TOOLS:-$HOME/forklift-bench-console}"
 BENCH_PY="${BENCH_PY:-$HOME/forklift/.venv/bin/python}"
 BENCH_DEVICE="${BENCH_DEVICE:-/dev/forklift-mcu}"
 BENCH_RUNS="${BENCH_RUNS:-$HOME/bench_runs}"
-BENCH_PORT="${BENCH_PORT:-8765}"
+BENCH_PORT="${CONSOLE_HUB_PORT:-${BENCH_PORT:-8765}}"
 
 log() { printf '%s bench_console_run: %s\n' "$(date '+%F %T')" "$*"; }
 
@@ -59,5 +62,6 @@ if ! mkdir -p "$runs"; then
 fi
 log "tools $(cat "$BENCH_TOOLS/SYNCED_FROM" 2>/dev/null || echo '?'), device $BENCH_DEVICE, runs $runs, port $BENCH_PORT"
 cd "$BENCH_TOOLS" || exit 2
+read -r -a hub_args <<< "${CONSOLE_HUB_ARGS:-}"
 PYTHONPATH="$BENCH_TOOLS/src" exec "$BENCH_PY" tools/bench_console.py --device "$BENCH_DEVICE" \
-  --runs-root "$runs" --port "$BENCH_PORT"
+  --runs-root "$runs" --port "$BENCH_PORT" "${hub_args[@]}"

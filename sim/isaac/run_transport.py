@@ -497,11 +497,12 @@ def arguments() -> argparse.Namespace:
     )
     parser.add_argument(
         "--insert-depth-check",
-        choices=("off", "observe"),
+        choices=("off", "observe", "redrive"),
         default="off",
         help="Stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): at each insertion's end, measure the "
         "depth reached from two LiDAR scans and record / warn the verdict; the motion is unchanged. Needs "
-        "--slam-feedback; batch runs only.",
+        "--slam-feedback; batch runs only. redrive (stage B2b): a shortfall is driven again, at most twice, from the "
+        "same P0 -- not with --near-tracking, --pocket-check or a raised job.",
     )
     parser.add_argument(
         "--near-inject",
@@ -1938,6 +1939,16 @@ def arguments() -> argparse.Namespace:
     if getattr(args, "insert_depth_check", "off") != "off" and args.record_boundary:
         # Codex B2a review P2: the replay restores only the watched state, not the scan store the physics step fills
         parser.error("--insert-depth-check observe does not go with --record-boundary")
+    if getattr(args, "insert_depth_check", "off") == "redrive" and (args.near_tracking or args.pocket_check):
+        # stage B2b (Codex plan review 1 P2): near tracking's S4 verdict keys on each tick's path revision; D5's
+        # certified volume is the first goal's depth -- a re-drive would sit in pocket_unverified until pocket_stop
+        parser.error("--insert-depth-check redrive does not go with --near-tracking or --pocket-check")
+    if getattr(args, "insert_depth_check", "off") == "redrive" and (
+            args.grid_planning or args.layout == "factory" or args.new_obstacles is not None):
+        # Codex B2b impl review 1 P2: the extract connection is checked as the planner's extract on props in a scene
+        # run; the grid's band-cleared occupancy, the factory's pickup bounds and runtime-added boxes are not that
+        parser.error("--insert-depth-check redrive does not go with --grid-planning, --layout factory or "
+                     "--new-obstacles")
     if args.slam_map_bundle is not None and (args.slam_feedback is None or not args.expected_map_id):
         parser.error("--slam-map-bundle requires --slam-feedback and --expected-map-id")
     if args.expected_map_id is not None and args.slam_map_bundle is None:
@@ -11143,7 +11154,8 @@ def drive(S, isaac) -> None:
                         pq,
                         clearance_m=state["pocket_clearance_margin_m"],
                     )
-                    if live_free_ or clear_out_ or withdraw_watch_:
+                    if live_free_ or clear_out_ or withdraw_watch_ or (checks_phase_ == "insert" and core.insert_redriving()):
+                        # stage B2b (Codex plan review 2 P1): a re-drive's carriage and body are checked too
                         # The rest of the truck too -- body and carriage -- since the outline left the 2D check
                         # (Codex D6 review P2: driven onto the pallet, the underbody met its top boards).
                         joints_ = robot.get_joint_positions()
@@ -12886,6 +12898,9 @@ def validate_before_isaac(args: argparse.Namespace) -> dict:
             require(False, str(refused_))
         if plan_ is not None:
             args.lift_plan, args.lift_plan_record = plan_, record_
+            # stage B2b (Codex plan review 1 P2): a raised job's 2 mm sweep is of the first insert path only
+            require(getattr(args, "insert_depth_check", "off") != "redrive",
+                    "--insert-depth-check redrive does not go with a raised job")
     if getattr(args, "raised_inject", None) is not None:
         import raised_job
 

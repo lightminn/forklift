@@ -6,9 +6,9 @@
 
 > **포크 빼기가 막히면(맨 위 줄, 총괄 2026-12-08).** 내일은 [포크 빼기] 버튼이 없다(항목 7 #845 는 머지 전). 콘솔에
 > "포크 빼기 경로가 막혔습니다 · 현장 복구 절차로 마칩니다"가 뜨면 ① 운영 실행이 끝나기를 기다린다(끝나지 않으면 콘솔 STOP,
-> 그다음 Ctrl-C). 삽입 기록은 열린 채로 남는다. ② `systemctl --user start forklift-teleop-console` — 열린 기록 경고가 떠도 그대로 쓴다.
+> 그다음 Ctrl-C). 삽입 기록은 열린 채로 남는다. ② `systemctl --user start forklift-console` — 열린 기록 경고가 떠도 그대로 쓴다.
 > ③ 포크가 바닥 높이인지 보고, L2 로 천천히 곧게 후진해 포크 끝이 팔레트에서 완전히 나올 때까지 뺀다(조향은 가운데, 팔레트가
-> 따라 끌리면 멈추고 손으로 잡는다). ④ `systemctl --user stop forklift-teleop-console`. ⑤ 운영 실행을 다시 띄우면 열린 기록에서
+> 따라 끌리면 멈추고 손으로 잡는다). ④ `systemctl --user stop forklift-console`. ⑤ 운영 실행을 다시 띄우면 열린 기록에서
 > 현장 복구가 복원된다. DISARM 상태에서 콘솔의 [현장 복구 #N 완료]를 눌러 기록을 닫고 다음 실행으로 간다.
 
 - 기준: main `5c87446d`. 사용자 결정(2026-12-08)에 따라 실행 전 점검은 측정·기록 칸(C5 `scan_load`·`scan_coverage`,
@@ -19,8 +19,8 @@
   프로세스는 BLAS 스레드가 1 이어야 하기 때문이다(점검 10 번, `2026-12-07-read-frame-speed.md` 8 절). 서비스 환경 파일
   (`~/.config/forklift-teleop/env`)은 손으로 띄운 줄에는 적용되지 않는다.
 - `SLAM_BUNDLE_ROOT` 는 조사 현장 한 장의 "Jetson 셸마다 첫 줄"로 정한다.
-- **이 장의 손작업은 텔레옵 서비스를 내린 채로 한다.** 앞 장의 조사가 끝에서 `forklift-teleop-console` 을 다시 켜므로, 시작 전에
-  `systemctl --user stop forklift-teleop-console` 을 치고 이 장이 끝나면 `systemctl --user start forklift-teleop-console` 로 되돌린다.
+- **이 장의 손작업은 텔레옵 서비스를 내린 채로 한다.** 앞 장의 조사가 끝에서 `forklift-console` 을 다시 켜므로, 시작 전에
+  `systemctl --user stop forklift-console` 을 치고 이 장이 끝나면 `systemctl --user start forklift-console` 로 되돌린다.
   서비스가 MCU 와 카메라를 쥐고 있으면 `bringup`·사전 점검·운영 실행·관측이 장치 잠금에, `imu-level` 이 카메라 잠금에 걸린다.
   스캔 서비스(`forklift-scan`)는 관측과 운영에 필요하므로 켜 둔다. 예외는 콘솔이 있어야 하는 두 칸이다. 1.4 의 승강 높이
   맞추기와 1.5 받침대의 콘솔 STOP·게임패드 놓음 시험에서만 콘솔을 켜고, 끝나면 다시 내려 MCU 를 넘긴 뒤 다음 보드 줄을 친다.
@@ -259,7 +259,7 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
   한다(텔레옵 서비스 켬).
   - **Jetson 재부팅은 '갑자기 사라짐'이어야 한다.** 텔레옵 서비스는 SIGTERM 을 받으면 MCU 에 DISARM 을 보내므로
     (`teleop_bridge.py` 882), `sudo reboot` 만으로는 정상 DISARM 정지와 구별되지 않는다. 그래서 Jetson 의 MCU USB 케이블을
-    주행 중에 뽑거나(호스트 소실), `systemctl --user kill -s KILL forklift-teleop-console` 로 브리지를 SIGKILL 한 뒤 재부팅한다.
+    주행 중에 뽑거나(호스트 소실), `systemctl --user kill -s KILL forklift-console` 로 브리지를 SIGKILL 한 뒤 재부팅한다.
     **합격 조건(STATE)**: 주입 직전의 `ARMED` STATE 와 복구 뒤 첫 STATE 가 **같은 `boot_id`·`arm_gen`** 이고, 그 STATE 의
     `fault_flags` 에 `COMMAND_TIMEOUT` 이 있어야 한다(`drive.c` 1458·2724). `DISARMED` 만 보이면 명령 만료·정상 DISARM·MCU
     재부팅을 구별할 수 없다. MCU 가 재부팅됐거나(`boot_id` 바뀜) 그 STATE 를 얻지 못하면 판정 보류로 두고 다시 한다. 텔레옵

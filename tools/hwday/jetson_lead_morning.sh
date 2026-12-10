@@ -8,16 +8,18 @@
 #   1 morning    jetson_morning.sh, then df on the Jetson (home free space at least LEAD_MIN_FREE_GIB, default 10: the
 #                field sheet's floor below which the lead is told and --record-recognition is left out)
 #   2 sync       jetson_sync.sh (jsync and its guard against overwriting a Jetson measurement, dumper, lidar.yaml)
-#   3 teleop     deploy/jetson/console_mode.sh teleop on the Jetson: the console unit reinstalled from the synced tree
+#   3 teleop     deploy/jetson/console_mode.sh teleop on the Jetson: the console hub (forklift-console) reinstalled from
+#                the synced tree, its start mode teleop (the two old console units disabled)
 #   4 gpu        jetson_gpu.sh check, install, smoke; the smoke's JSON lines saved apart
 #   5 equal      teleop console stopped, then docs/validation/2026-12-08-read-frame-exact/equal_table.py operate
 #                (variants off/on, BLAS 1 and default) and its two compares; PASS only with both compares at
 #                "different": 0 and EQUAL_EXIT 0. The four JSONs are copied back. The capture is the folder matching
 #                EQUAL_CAP (default */rehearsal_20261207_1940/cap) under ~/recog_runs, ~/forklift or ~/data.
 #   6 rf_bench   ~/rf_bench/run3.sh (s1fix) on the Jetson, with the teleop console still stopped
-#   7 console    the teleop console started again; PASS when, within LEAD_CONSOLE_WAIT_S (default 120 s; numba's first
-#                compile takes about 20 s), the unit's own process listens on its HTTP port (TELEOP_PORT from
-#                ~/.config/forklift-teleop/env on the Jetson, else 8765). A port still held after the unit stopped
+#   7 console    the console hub started again; PASS when, within LEAD_CONSOLE_WAIT_S (default 120 s; numba's first
+#                compile takes about 20 s), the hub's own process listens on its HTTP port (CONSOLE_PORT from
+#                ~/.config/forklift-console/env on the Jetson, else 8765) and its backend on the loopback port
+#                (CONSOLE_CHILD_PORT, else 8770). A port still held after the unit stopped
 #                (a console started by hand) is FAIL before the start. Before the restart it waits until the Jetson
 #                clock's first NTP sync (timedatectl NTPSynchronized=yes; the journal's "Initial clock synchronization",
 #                CLOCK_MONOTONIC; unread after 10 s of retries, the whole wait) is LEAD_NTP_SETTLE_S old (default 300): systemd-timesyncd slews CLOCK_MONOTONIC up to
@@ -38,7 +40,7 @@ hw="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 RUN="$HW_OUT/lead_morning_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN" || exit 1
 STEPS=" ${LEAD_STEPS:-1 2 3 4 5 6 7} "
-UNIT=forklift-teleop-console
+UNIT=forklift-console  # the console hub (plan 2026-12-10-console-hub); it runs the teleop console as its child
 WAIT_S="${LEAD_CONSOLE_WAIT_S:-120}"
 SETTLE_S="${LEAD_NTP_SETTLE_S:-300}"
 MIN_FREE_GIB="${LEAD_MIN_FREE_GIB:-10}"
@@ -77,9 +79,10 @@ host_moved="host.txt changed during the run: run again"
 synced=0
 tainted=0  # the checkout changed during a copy: the Jetson's tree is not a clean commit  # this run copied HEAD to the Jetson: the equal table's tree is then HEAD
 
-# the unit's state, or "manual" when a teleop bridge runs outside it (a console started by hand, field sheet 0-S8)
+# the unit's state, or "manual" when a teleop bridge runs that is not the hub's own child (a console started by hand,
+# field sheet 0-S8): the hub stays active in mode off or after a failed start, so its state alone does not say
 teleop_state() {
-  jssh "if pgrep -u \"\$(id -u)\" -f 'tools/[t]eleop_bridge.py' >/dev/null; then echo manual; else systemctl --user is-active $UNIT; fi" \
+  jssh "hub=\$(systemctl --user show -p MainPID --value $UNIT 2>/dev/null); for p in \$(pgrep -u \"\$(id -u)\" -f 'tools/[t]eleop_bridge.py'); do [ \"\$(ps -o ppid= -p \$p | tr -d ' ')\" = \"\$hub\" ] || { echo manual; exit 0; }; done; systemctl --user is-active $UNIT" \
     2>/dev/null | tail -1
 }
 
@@ -250,8 +253,9 @@ if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then
 else
   echo "NTP_UNSYNCED"
 fi
-# the port the unit's start script will use: its env file, else its default
-PORT=$(set -a; . "${XDG_CONFIG_HOME:-$HOME/.config}/forklift-teleop/env" >/dev/null 2>&1; echo "${TELEOP_PORT:-8765}")
+# the ports the hub's start script will use: its env file, else its defaults
+PORT=$(set -a; . "${XDG_CONFIG_HOME:-$HOME/.config}/forklift-console/env" >/dev/null 2>&1; echo "${CONSOLE_PORT:-8765}")
+CPORT=$(set -a; . "${XDG_CONFIG_HOME:-$HOME/.config}/forklift-console/env" >/dev/null 2>&1; echo "${CONSOLE_CHILD_PORT:-8770}")
 # a listener the console's 127.0.0.1 bind would collide with: that address or a wildcard (not [::1] or a LAN address)
 listener() {
   ss -Hltnp "sport = :$PORT" 2>/dev/null | awk '$4 ~ /^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]|\[::ffff:127\.0\.0\.1\]):/'
@@ -263,7 +267,12 @@ systemctl --user start "$UNIT" || exit 1
 i=0
 while [ "$i" -lt "$WAIT_S" ]; do
   pid=$(systemctl --user show -p MainPID --value "$UNIT")
-  if [ "${pid:-0}" != 0 ] && listener | grep -q "pid=$pid,"; then echo "CONSOLE_UP port $PORT pid $pid after ${i} s"; exit 0; fi
+  # the backend port's listener is the hub's own child (its start script execs the console), not another process
+  cpid=$(ss -Hltnp "sport = :$CPORT" 2>/dev/null | awk '$4 ~ /^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]|\[::ffff:127\.0\.0\.1\]):/' | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+  if [ "${pid:-0}" != 0 ] && listener | grep -q "pid=$pid," && [ -n "$cpid" ] \
+      && [ "$(ps -o ppid= -p "$cpid" | tr -d ' ')" = "$pid" ]; then
+    echo "CONSOLE_UP port $PORT pid $pid, backend on $CPORT after ${i} s"; exit 0
+  fi
   sleep 1; i=$((i + 1))
 done
 echo "port $PORT not up from the unit after $WAIT_S s"

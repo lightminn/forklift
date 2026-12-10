@@ -678,3 +678,49 @@ def test_a_survey_with_its_bundle_but_no_comparable_map_keeps_its_infra_flag(tmp
                  if n == 20 else ca_better(n))
     r = J.judge(runs, repo)
     assert r["ca"]["pending"] == ["factory_s20: external -- run spare seed 28 for it"]
+
+
+# ---------------------------------------------------------------- one SLAM set-up across the judged C-b pairs
+def test_cb_pairs_on_different_slam_windows_are_not_pooled(tmp_path, repo):
+    # SLAM window plan PR-2 (Codex PR-2 implementation review 1 P2): each pair's arms agree, but pairs at 0.5 and 0.8
+    # in one verdict would pool two set-ups -- undecidable; a record without SLAM_WINDOW ran 0.5
+    def mixed(scene, seed):
+        ks, kg = better(scene, seed)
+        if scene == "aisle_rack":
+            w = {"defaults": {"SLAM_WINDOW": "0.8", "SPARSE_MIN_RETURNS": "150"}}
+            return {**ks, **w}, {**kg, **w}
+        return ks, kg
+    r = J.judge(build(tmp_path, cb=mixed, ca=ca_better), repo)
+    assert r["cb"]["slam_setups"] and r["verdict"] == "판정 불가"
+    assert all(r["items"][k] is None for k in ("Cb1", "Cb2", "Cb3", "Cb4"))
+
+
+def test_cb_pairs_all_on_one_slam_window_still_judge(tmp_path, repo):
+    def same(scene, seed):
+        ks, kg = better(scene, seed)
+        w = {"defaults": {"SLAM_WINDOW": "0.8", "SPARSE_MIN_RETURNS": "150"}}
+        return {**ks, **w}, {**kg, **w}
+    r = J.judge(build(tmp_path, cb=same, ca=ca_better), repo)
+    assert r["verdict"] == "자이로가 낫다"
+
+
+def test_one_scenes_pairs_on_different_sparse_gates_are_not_pooled(tmp_path, repo):
+    def gates(scene, seed):
+        ks, kg = better(scene, seed)
+        if scene == "aisle_rack" and seed == min(n for s, ns, _ in CB_SCENES if s == scene for n in ns):
+            g = {"defaults": {"SPARSE_MIN_RETURNS": "150"}}
+            return {**ks, **g}, {**kg, **g}
+        return ks, kg
+    r = J.judge(build(tmp_path, cb=gates, ca=ca_better), repo)
+    assert r["verdict"] == "판정 불가" and r["cb"]["slam_setups"]
+
+
+def test_the_selection_itself_drops_mixed_slam_setups(tmp_path, repo):
+    # the preliminary C-b entry (docs/validation/2026-12-03-gyro-c-prelim/cb_judge.py) calls select_pairs and cb_items
+    # directly: the mix is refused there, not only in judge() (Codex PR-2 implementation review 2 P2)
+    def mixed(scene, seed):
+        ks, kg = better(scene, seed)
+        w = {"defaults": {"SLAM_WINDOW": "0.8", "SPARSE_MIN_RETURNS": "150"}} if scene == "aisle_rack" else {}
+        return {**ks, **w}, {**kg, **w}
+    sel = J.select_pairs("cb", build(tmp_path, cb=mixed)["cb"], repo)
+    assert sel["judged"] == [] and sel["slam_setups"] and len(sel["excluded"]) > J.EXCLUDED_CAP["cb"]

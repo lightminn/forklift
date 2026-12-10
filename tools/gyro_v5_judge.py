@@ -377,8 +377,12 @@ def attempt_state(kind: str, attempt: dict, scene: str, seed: int, label: str, r
         return {"state": "setup_error", "diffs": diffs}
     metrics = {arm: (cb_metrics(runs[arm]) if kind == "cb" else ca_metrics(runs[arm], scene)) for arm in ARMS}
     missing = {arm: sorted(missing_in(kind, metrics[arm], arm)) for arm in ARMS}
-    return {"state": "missing" if any(missing.values()) else "valid", "missing": missing, "metrics": metrics,
-            "scene": scene}
+    out = {"state": "missing" if any(missing.values()) else "valid", "missing": missing, "metrics": metrics,
+           "scene": scene}
+    if kind == "cb":  # the SLAM set-up (a record before SLAM window plan PR-2 has no SLAM_WINDOW: it ran 0.5)
+        d = runs["steer"]["defaults"] or {}
+        out["slam"] = (d.get("SLAM_WINDOW", "0.5"), d.get("SPARSE_MIN_RETURNS", "0"))
+    return out
 
 
 def check_run_list(kind: str, entries: list[dict]) -> dict:
@@ -479,7 +483,12 @@ def select_pairs(kind: str, entries: list[dict], repo: Path) -> dict:
         for spare in spares:
             if spare not in used_spares and (rows.get((scene, spare)) or {}).get("attempts"):
                 notes.append(f"{scene}_s{spare}: a spare run with no external main pair to replace -- not judged")
-    return {"judged": judged, "excluded": excluded, "pending": pending, "notes": notes, "reruns_left": budget}
+    setups = slam_setup_mix(judged) if kind == "cb" else []
+    if setups:  # pairs on different SLAM set-ups are not pooled: every entry point sees none judged (Codex PR-2 impl 2)
+        excluded += [(p["label"], "SLAM set-up mix: " + "; ".join(setups)) for p in judged]
+        judged = []
+    return {"judged": judged, "excluded": excluded, "pending": pending, "notes": notes, "reruns_left": budget,
+            "slam_setups": setups}
 
 
 # ---------------------------------------------------------------- statistics
@@ -672,6 +681,18 @@ def _merge(a: dict, b: dict) -> dict:
     return out
 
 
+def slam_setup_mix(pairs: list[dict]) -> list[str]:
+    """C-b pools its pairs into one verdict: they share one SLAM window, and each scene one sparse gate (SLAM window
+    plan PR-2, Codex implementation review 1 P2: two pairs each agreeing within itself may still differ)."""
+    windows = sorted({p["slam"][0] for p in pairs if "slam" in p})
+    out = [f"SLAM_WINDOW differs across the pairs: {windows}"] if len(windows) > 1 else []
+    for scene in sorted({p["scene"] for p in pairs}):
+        gates = sorted({p["slam"][1] for p in pairs if p["scene"] == scene and "slam" in p})
+        if len(gates) > 1:
+            out.append(f"{scene}: SPARSE_MIN_RETURNS differs across its pairs: {gates}")
+    return out
+
+
 def per_scene(pairs: list[dict]) -> dict:
     """Recorded only: each C-b scene's complete counts and Cb1 signs over its observed pairs."""
     out = {}
@@ -710,12 +731,15 @@ def judge(runs: dict, repo: Path) -> dict:
         pending += sel["pending"]
         merged = _merge(item_fn(sel["judged"], "drop"), item_fn(sel["judged"], "fill"))
         over = len(sel["excluded"]) > EXCLUDED_CAP[kind]
+        setups = sel["slam_setups"]
+        over = over or bool(setups)
         for n in names:
             items[n] = None if over else merged[n]["pass"]
         report[kind] = {"judged_pairs": len(sel["judged"]), "excluded": [list(x) for x in sel["excluded"]],
                         "excluded_over_cap": over, "pending": sel["pending"], "reruns_left": sel["reruns_left"],
                         "notes": sel["notes"], "items": merged, "runs": run_records(sel["judged"])}
         if kind == "cb":
+            report[kind]["slam_setups"] = setups
             report[kind]["per_scene"] = per_scene(sel["judged"])
             cb1_worse = None if over else merged["Cb1"]["worse"]
     report["items"] = items

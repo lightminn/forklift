@@ -1,0 +1,26 @@
+# The console hub on the vehicle Jetson, started at boot (deploy/jetson/README.md, "Console hub"; plan
+# docs/plans/2026-12-10-console-hub.md). It owns 127.0.0.1:8765 and runs the teleop or the bench console as its child;
+# the mode is switched on the page, and deploy/jetson/console_mode.sh sets the one it starts with. A systemd --user unit:
+# it needs lingering for the account (`loginctl enable-linger`) to start without a login. It replaces
+# forklift-teleop-console.service and forklift-bench-console.service (console_mode.sh disables both).
+[Unit]
+Description=forklift console hub (real board, 127.0.0.1:8765)
+After=network.target
+# as the units it replaces: 10 tries in 2 minutes, then `systemctl --user reset-failed forklift-console`
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=%h/.config/forklift-console/console_run.sh
+Restart=always
+RestartSec=3
+# SIGTERM to the hub alone (KillMode=mixed): it stops its child the way a mode switch does -- the child's own close
+# DISARMs, ends its SLAM bridge child and removes its container (teleop up to 90 s) -- and SIGKILL reaches whatever is
+# left only at the timeout, which is the teleop child's limit plus the hub's own margin
+KillMode=mixed
+TimeoutStopSec=100
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

@@ -68,21 +68,40 @@ Check: `cat $XDG_RUNTIME_DIR/forklift/service_status.json` says `running` with `
 Settings for the start script go in `~/.config/forklift-station/env` (`KEY=value`, read by bash): `SCAN_REPO`,
 `SCAN_PY`. Machine facts stay in `station.yaml`; neither file is tracked.
 
-## Teleop console
+## Console hub
 
-`forklift-teleop-console.service` (systemd `--user`) → `teleop_console_run.sh` → `tools/teleop_bridge.py` from the
-checkout, as `forklift-bench-console.service` starts the bench console. It waits for the board's port, records each
-start into its own `~/teleop_runs/teleop_<date>_<pid>/teleop.jsonl`, binds `$XDG_RUNTIME_DIR/forklift/scan.sock` for
-the scan service's raw scans, and serves the console on 127.0.0.1:8765 (the bench tunnel reaches it the same way). No
-start statement is passed or needed: the console shows what to look at before driving, and an open recovery record is
-warned about and shown, not refused (docs/design/2026-11-12-teleop-bridge.md 7).
+`forklift-console.service` (systemd `--user`) → `console_run.sh` → `tools/console_hub.py` from the checkout
+(docs/plans/2026-12-10-console-hub.md). The hub owns 127.0.0.1:8765 (the bench tunnel reaches it the same way) and runs
+one console at a time as its child on the loopback port 8770: the teleop console (`teleop_console_run.sh`, below) or the
+bench console (`deploy/bench/bench_console_run.sh`). The page's mode bar comes with the next change (plan PR-2); until
+then a mode is chosen with `console_mode.sh` below, which restarts the hub in it.
+A switch stops the running console the way its own end does (DISARM, record footer), waits until the board is free and
+starts the other; a console that does not let go or does not start is shown at the top of the page with its last lines,
+with one button back to the previous mode. Every console the hub starts holds any motion until it has seen the truck
+stand still on its own connection (the hand-over gate). `GET /hub/status` answers the hub's state as JSON.
 
-The two consoles hold the same board and port; one line chooses which one the Jetson starts, now and at boot (it
-installs that unit and its start script from this checkout, stops and disables the other, enables and starts it):
+One line sets the mode a power-up starts in (`CONSOLE_MODE` in `~/.config/forklift-console/env`) and restarts the hub;
+it also installs the hub, its start script and both consoles' start scripts from this checkout, and stops and disables
+the two old per-console units (`forklift-teleop-console`, `forklift-bench-console`), which are no longer installed:
 
 ```bash
-~/forklift/deploy/jetson/console_mode.sh teleop    # or: bench, status
+~/forklift/deploy/jetson/console_mode.sh teleop    # or: bench, off, status
 ```
+
+The hub's own settings (`~/.config/forklift-console/env`): `CONSOLE_MODE`, `CONSOLE_REPO`, `CONSOLE_PY`,
+`CONSOLE_DEVICE`, `CONSOLE_PORT`, `CONSOLE_CHILD_PORT`. Each console keeps its own settings file below; the hub only
+replaces its port and adds `--handover-gate --hub-fd N`. The bench tools folder (`~/forklift-bench-console`) must be
+synced from a commit that has those arguments (#898 or later), or the bench mode fails to start with the console's
+argument error shown. `journalctl --user -u forklift-console -n 50` shows the hub and its console's lines (prefixed
+`[teleop]` / `[bench]`); `systemctl --user stop forklift-console` stops the console the way a switch does. The field
+sheets' `systemctl --user stop|start forklift-console` around a by-hand tool frees and retakes the board.
+
+### Teleop console (the hub's teleop mode)
+
+`teleop_console_run.sh` → `tools/teleop_bridge.py`. It waits for the board's port, records each start into its own
+`~/teleop_runs/teleop_<date>_<pid>/teleop.jsonl`, binds `$XDG_RUNTIME_DIR/forklift/scan.sock` for the scan service's
+raw scans, and serves the console to the hub. No start statement is passed or needed: the console shows what to look at
+before driving, and an open recovery record is warned about and shown, not refused (docs/design/2026-11-12-teleop-bridge.md 7).
 
 Settings go in `~/.config/forklift-teleop/env` (`KEY=value`, read by bash): `TELEOP_REPO`, `TELEOP_PY`,
 `TELEOP_DEVICE`, `TELEOP_RUNS`, `TELEOP_PORT`, `TELEOP_SCAN_SOCKET` (`none`: no lidar), `TELEOP_EXTRA` (more bridge
@@ -90,18 +109,15 @@ arguments, e.g. `--no-degrade`), `TELEOP_ROTATE_S` (default 8 h) and `TELEOP_MIN
 grows about 70 KB/s even idle: after `TELEOP_ROTATE_S` a recording session closes at the first moment the truck is not
 armed (never mid-drive; DISARM, footer) and the next one starts with a new record, and below the free-space floor a session starts without a record, or a running one pauses its record (checked once a
 second; a `record_paused` row, a journal warning and a console note; the session goes on). Nothing is deleted;
-old `teleop_*` folders are cleared by hand. Lingering (`sudo loginctl enable-linger "$USER"`, above) is what starts it at boot.
-`journalctl --user -u forklift-teleop-console -n 30` shows its start line and the bridge's warnings; `systemctl --user
-stop forklift-teleop-console` ends the session the way its own end does (DISARM, the record's footer).
+old `teleop_*` folders are cleared by hand. Lingering (`sudo loginctl enable-linger "$USER"`, above) is what starts the
+hub at boot.
 
 On the registered operating site (`$SLAM_BUNDLE_ROOT`, a measured LiDAR mount and timing, a record) the console also
 shows the truck's live SLAM pose on the survey map (docs/plans/2026-12-07-teleop-console-site-map.md, f-2): it binds
 `scan_sdk.sock` and runs `tools/real_slam_bridge.py` as a child (the bridge container; its output in the session's
 `teleop.slam_bridge/`, its stderr in `teleop.slam_bridge.stderr`). Keep the truck still for a second after the map appears, while
-the SLAM row says it is finding its position. The stop disarms first, then closes the bridge container, so the unit
-waits up to 90 s (`KillMode=mixed`, `TimeoutStopSec=90`): after pulling this change, run `console_mode.sh teleop`
-once to reinstall the unit; the old one signals the bridge child together with the console and kills both 15 s
-later, which can leave the container behind.
+the SLAM row says it is finding its position. The stop disarms first, then closes the bridge container, so the hub
+gives the teleop console up to 90 s before SIGKILL (and its unit 100 s).
 
 ## Power mode and clocks
 
