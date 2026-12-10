@@ -100,6 +100,13 @@ JOB=${SLURM_JOB_ID:-local$$}
 # the survey's mapping params, relative to the repository (the bridge container sees it under /workspace)
 MAP_PARAMS=${MAP_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml}
 [ -f "$ROOT/$MAP_PARAMS" ] || { echo "no mapping params $MAP_PARAMS"; exit 2; }
+# SLAM window plan PR-1 (docs/plans/2026-12-10-slam-window-08.md): the survey params' 0.8 m search window broke both
+# conveyor maps without the sparse-scan gate (11.5 m, 2.3 m), so a survey always passes the gate to its bridge -- 150
+# unless given (outside the conveyors no recorded scan had fewer than 586 returns, so it never acts there); 0 refused
+SPARSE_MIN_RETURNS=${SPARSE_MIN_RETURNS:-150}
+{ [[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$SPARSE_MIN_RETURNS))" -gt 0 ]; } \
+  || { echo "SPARSE_MIN_RETURNS must be a positive count of returns (the survey's 0.8 m window needs the gate)"; exit 2; }
+SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
 # a session scene file (the explore rooms, tools/explore_scenes.py) needs the near re-draw on, as the runner requires
 # of every session (run_transport.py; riib passes it too); added to EXTRA_ARGS so the shared runner.sh stays as it is
 if [ -n "${SCENE_FILE:-}" ]; then
@@ -139,6 +146,7 @@ fi
     "$ROOT" "$BASE_SCENE" "$FORKLIFT_URDF" "$VENV_PY" "$JOB" "$CPU0"
   printf 'PORT=%q\nFACTOR=%q\nSEED=%q\nEXTRA_ARGS=%q\n' "${PORT:-8799}" "${FACTOR:-0.4}" "${SEED:-0}" "${EXTRA_ARGS:-}"
   printf 'MAP_PARAMS=%q\n' "$MAP_PARAMS"
+  printf 'SPARSE_MIN_RETURNS=%q\n' "$SPARSE_MIN_RETURNS"  # the bridge's sparse-scan gate (SLAM window plan PR-1)
   # a survey maps: the runner's localization arguments stay off whatever the submitting shell exported (console P3)
   printf 'MAP_BUNDLE=\nMAP_START_POSE=\n'
   printf 'START_POSE=\n'  # nor does it relocalize: it starts at the scene's start (B-P2)
@@ -167,6 +175,7 @@ cat > "$OUT/bridge.sh" <<'EOT'
 mkdir -p "$2/bridge" "$2/sock"
 docker run -d --name "slam_survey_${JOB}_e$1" --network none --cpuset-cpus "$CPU0" --memory 4g --group-add 2000 \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e SLAM_SERIALIZE=/out/bundle/map -e SLAM_PARAMS="/workspace/$MAP_PARAMS" \
+  -e SLAM_SPARSE_MIN_RETURNS="$SPARSE_MIN_RETURNS" \
   -v "$ROOT:/workspace:ro" -v "$2/bridge:/out" -v "$2/sock:/run/slam" \
   forklift/ros2-dev:jazzy bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "-0.12,0.0,1.05,0.0" persistent >/dev/null
 EOT
