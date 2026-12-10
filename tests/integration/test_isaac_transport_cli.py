@@ -620,7 +620,8 @@ def test_d8b_dwells_hold_the_steering_as_well_as_the_wheels() -> None:
     # (the command assembly moved to the mission core, M-a1 slice 5)
     assert "if estop_holding or obstacle_hold or dwell_hold or cusp_hold:" in command
     # (4a': a latched kinematic refusal, the real kinematics' only, holds the steering the same way)
-    assert "steering_command.copy() if (estop_holding or obstacle_hold or dwell_hold or cusp_hold or refused)" in command
+    assert "held_ = estop_holding or obstacle_hold or dwell_hold or cusp_hold or refused" in command
+    assert "target_steering = steering_command.copy() if held_ else" in command  # (the play inverse, sim defects 3.1)
     # The wheels brake on the held steering's curvature, in the command actually applied.
     assert "wheel_curvature = kappa if (dwell_hold or cusp_hold) else curvature" in command
     # Sim-to-real 4a': the Ackermann arithmetic is the core's injected kinematics (plant/kinematics.py)
