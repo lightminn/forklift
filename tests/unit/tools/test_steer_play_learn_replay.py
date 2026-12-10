@@ -24,18 +24,20 @@ TOOL = ROOT / "tools/steer_play_learn_replay.py"
 HOST0 = 5_000_000_000_000  # the host clock at the MCU's 0, plus the transport delay below
 
 
-def order_sheet_legs(n_each=3, past=0.2):
+def order_sheet_legs(n_each=3, past=0.3):
     """Row 4a: up (from past the play on the right back to the centre), down (from the left), in turn."""
     return [(-past, 0.0), (past, 0.0)] * n_each
 
 
 def session(tmp: Path, *, half_up=0.030, half_down=0.020, legs=None, leg_m=2.0, v=0.15, seed=1, commands=True,
-            port="queued", gyro_gap=None, lost=None, boots=("b", "b"), batch=True):
+            port="queued", gyro_gap=None, lost=None, boots=("b", "b"), batch=True, overshoot=0.0, prefix_legs=()):
     """Records written to ``tmp``: still 12 s, each leg (turn-to, then hold) turned standing for 2 s each and rolled
     ``leg_m`` at the hold, still 12 s. The motor follows the command at 0.5 rad/s, the wheel trails it by ``half_up``
     pushed up and ``half_down`` pushed down, the yaw rate is v x the table's curvature at the wheel. STATE every 10 ms
     of MCU time, read by the console in pairs (``batch``) under one receipt time; gyro 200 Hz. ``gyro_gap`` (t0, t1)
-    s: no gyro there; ``lost`` (t0, t1) s: the left lost-count flag there."""
+    s: no gyro there; ``lost`` (t0, t1) s: the left lost-count flag there. ``overshoot``: each hold approached past
+    itself by this much first. ``prefix_legs``: driven (with a 12 s stand after) before the IMU record starts -- an
+    earlier part in the same console session."""
     legs = order_sheet_legs() if legs is None else legs
     rng = np.random.default_rng(seed)
     dt = 0.01
@@ -58,15 +60,24 @@ def session(tmp: Path, *, half_up=0.030, half_down=0.020, legs=None, leg_m=2.0, 
                        "applied": {"speed_mps": speed, "steering_rad": [cmd]}})
         yaw.append((t, speed * k))
 
-    for _ in range(1200):
-        step(0.0, 0.0)
-    for turn_to, hold in legs:
+    def leg(turn_to, hold):
         for _ in range(200):
             step(turn_to, 0.0)
+        if overshoot:
+            for _ in range(150):
+                step(hold + math.copysign(overshoot, hold - turn_to), 0.0)
         for _ in range(200):
             step(hold, 0.0)
         for _ in range(int(round(leg_m / v / dt))):
             step(hold, v)
+
+    for turn_to, hold in prefix_legs:
+        leg(turn_to, hold)
+    imu_from = t if prefix_legs else 0.0
+    for _ in range(1200):
+        step(0.0, 0.0)
+    for turn_to, hold in legs:
+        leg(turn_to, hold)
     for _ in range(1200):
         step(0.0, 0.0)
     if batch:  # the console's 50 Hz read: two STATEs under the later one's receipt time
@@ -77,6 +88,7 @@ def session(tmp: Path, *, half_up=0.030, half_down=0.020, legs=None, leg_m=2.0, 
     bias = np.column_stack([0.003 + 2e-5 * tg, -0.002 + 1e-5 * tg, 0.001 - 1.5e-5 * tg])
     gyro = om[:, None] * UP + bias + rng.normal(0, 0.002, (len(tg), 3))
     keep = np.ones(len(tg), bool) if gyro_gap is None else ~((tg >= gyro_gap[0]) & (tg <= gyro_gap[1]))
+    keep &= tg >= imu_from
     ta = np.arange(0.0, t, 0.01)
     accel = G * UP + rng.normal(0, 0.02, (len(ta), 3))
     imu_host = lambda x: HOST0 + int(x * 1e9) + 4_000_000  # noqa: E731  the callback, a few ms late
@@ -91,7 +103,7 @@ def session(tmp: Path, *, half_up=0.030, half_down=0.020, legs=None, leg_m=2.0, 
         fh.write(json.dumps({"t": "header", "schema": "imu_record/1", "host_boot_id": boots[1]}) + "\n")
         for tt, (x, y, z) in zip(tg[keep], gyro[keep]):
             fh.write(json.dumps({"t": "imu", "s": "g", "host_ns": imu_host(tt), "x": x, "y": y, "z": z}) + "\n")
-        for tt, (x, y, z) in zip(ta, accel):
+        for tt, (x, y, z) in zip(ta[ta >= imu_from], accel[ta >= imu_from]):
             fh.write(json.dumps({"t": "imu", "s": "a", "host_ns": imu_host(tt), "x": x, "y": y, "z": z}) + "\n")
     return tele, imu
 
@@ -112,8 +124,9 @@ def test_the_learned_play_is_the_sessions_per_side(tmp_path):
     assert r["learner"]["half_down_rad"] == pytest.approx(0.020, abs=0.003)
     assert r["full_play_rad"] == pytest.approx(0.050, abs=0.005)
     for side in ("up", "down"):
-        assert r["sides"][side]["verdict"] == "complete"
-        assert r["sides"][side]["uncrossed_m"] == 0.0 and r["sides"][side]["capped_m"] == 0.0
+        assert r["sides"][side]["verdict"] == "complete" and not r["sides"][side]["at_cap"]
+        assert r["sides"][side]["uncrossed_m"] == 0.0 and r["sides"][side]["mismatch_m"] == 0.0
+    assert r["problems"] == [] and r["approach_short_of_play"] is False
     assert len(r["inputs"]["teleop_sha256"]) == 64 and len(r["inputs"]["imu_sha256"]) == 64
 
 
@@ -142,11 +155,11 @@ def test_a_weave_inside_the_play_is_counted_uncrossed(tmp_path):
 
 
 def test_a_play_past_the_cap_is_counted_capped(tmp_path):
-    tele, imu = session(tmp_path, half_up=0.08, half_down=0.08, legs=order_sheet_legs(past=0.3))
+    tele, imu = session(tmp_path, half_up=0.08, half_down=0.08, legs=order_sheet_legs(past=0.35))
     p = run(tele, imu, tmp_path / "learn.json")
     assert p.returncode == 1
     r = json.loads((tmp_path / "learn.json").read_text())
-    assert r["sides"]["up"]["capped_m"] > 0 and r["sides"]["up"]["median_gap_rad"] > 0.0585
+    assert r["sides"]["up"]["at_cap"] and r["sides"]["up"]["median_gap_rad"] > 0.0585
 
 
 def test_without_an_armed_queued_command_nothing_is_learned(tmp_path):
@@ -181,9 +194,49 @@ def test_the_table_turn_is_the_yaw_to_the_interpolation():
     assert rep.wheel_yaw(VEH, ds, ds * 5.0) is None  # past the table's curvature range
 
 
-def test_mcu_times_follow_the_least_receipt_offset():
-    mcu = np.array([0, 10_000, 20_000, 30_000], dtype=np.int64)  # us
-    host = np.array([5_000, 25_000, 25_000, 33_000], dtype=np.int64) * 1000 + 7  # batches share a receipt
-    t = rep.state_times(mcu, host, np.zeros(4, dtype=np.int64))
-    assert np.all(np.diff(t) == 10_000_000)  # the MCU's spacing kept
-    assert t[3] <= host[3]
+def test_mcu_times_keep_the_mcu_spacing_when_the_batches_change():
+    # 10 ms STATEs read every 20 ms, then every 30 ms (two, then three under one receipt), over 60 s with 30 ppm drift
+    mcu = np.arange(0, 60_000_000, 10_000, dtype=np.int64)  # us
+    host = np.empty_like(mcu)
+    for k in range(len(mcu)):
+        size = 2 if mcu[k] < 30_000_000 else 3
+        last = min(len(mcu) - 1, (k // size) * size + size - 1)
+        host[k] = int(mcu[last] * 1000 * (1 + 30e-6)) + 2_000_000
+    t = rep.state_times(mcu, host, np.zeros(len(mcu), dtype=np.int64))
+    d = np.diff(t)
+    assert np.all(d > 0) and np.abs(d - 10_000_000).max() < 2_000  # within 2 us of the MCU's 10 ms
+    assert np.all(t <= host + 1)
+
+
+def test_an_overshoot_past_the_centre_is_a_mismatch(tmp_path):
+    # each leg's hold approached 15 mrad past itself and back: the last approach is the other way, a short one
+    tele, imu = session(tmp_path, overshoot=0.015)
+    p = run(tele, imu, tmp_path / "learn.json")
+    assert p.returncode == 1
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert any(r["sides"][s]["mismatch_m"] > 0 or r["sides"][s]["uncrossed_m"] > 0 for s in ("up", "down"))
+
+
+def test_a_play_larger_than_the_approach_is_not_passed(tmp_path):
+    # Codex impl review 1: a 0.200 rad play with legs from +-0.151 rad read 0.100 rad and passed
+    tele, imu = session(tmp_path, half_up=0.1, half_down=0.1, legs=order_sheet_legs(past=0.151))
+    p = run(tele, imu, tmp_path / "learn.json")
+    assert p.returncode == 1
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert r["problems"]
+
+
+def test_a_retry_in_the_same_console_session_starts_afresh(tmp_path):
+    # an earlier 12 m part before this part's IMU record: the learner's 13 m count starts at this record
+    tele, imu = session(tmp_path, prefix_legs=order_sheet_legs())
+    p = run(tele, imu, tmp_path / "learn.json")
+    assert p.returncode == 0, p.stdout + p.stderr
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert r["learner"]["half_up_rad"] == pytest.approx(0.030, abs=0.003)
+
+
+def test_a_play_just_under_the_cap_passes(tmp_path):
+    tele, imu = session(tmp_path, half_up=0.055, half_down=0.055, legs=order_sheet_legs(past=0.35))
+    p = run(tele, imu, tmp_path / "learn.json")
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert not r["sides"]["up"]["at_cap"] and not r["sides"]["down"]["at_cap"], p.stdout
