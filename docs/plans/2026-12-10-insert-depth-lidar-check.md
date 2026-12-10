@@ -348,6 +348,26 @@ layer change also moves the occupancy bound (195 -> 85 mm at 5 m) and the planni
 the Isaac comparison runs both sides on `a2_bench` -- the guard off and on, 26861's settings otherwise -- not against
 the spec-layer 26806; and the 0.2 % `meas` sweep row does not carry over (the 0.5 % replay is its own).
 
+**Time box (lead 2026-12-10) -- not met; the guard is held.** Pass bar: under the bench noise at least half of the
+spins over 0.2 m caught and no false flag in the defect-free records. The replay set has five such spins (sg_b117all
+2.9 s 0.416 m, 60.1 s 0.308 m, 195.2 s 0.32 m; learn_b117all3 3.0 s 0.435 m, 60.2 s 0.332 m). The noise-tolerant
+segmentation (5-beam range median, split over 6 cm; d38ff011a) was the best of the variants swept (ws1 27020):
+
+| Noise (seed) | large spins caught | false flags (clean, clean4) |
+|---|---|---|
+| none | 5 / 5 (19 flags in all, 0.32 m at 195.2 s now caught) | 0 |
+| bench (1) | 3 / 5 | 0 |
+| bench (2) | 0 / 5 | 0 |
+| bench (3) | 0 / 5 | 0 |
+| A2 spec (1) | 0 / 5 (most matches `few_inliers`) | 0 |
+
+Across the three bench seeds 3 / 15. Every miss is `unmeasured` (`one_structure`, once `not_converged`): the match
+is right, the leave-outs find no second structure -- the guard never corrected wrongly. The unchanged guard caught
+1 / 5 per seed. So, as the time box set out, the guard stays in the code switched off (`SPIN_GUARD` default `off`, the
+bridge parameter default false) with this record, and the start-spin case goes to the simpler fallback: a wider
+slam_toolbox search window just after the start and after a replan or recovery (lead's plan, 2026-12-10). The
+segmentation change stays with the guard (it only feeds the guard's corroboration and gains noise-free catches).
+
 ## 4. Steps
 
 1. Stage A offline: a tool reading a run's `slam_log.npz` scans, the bridge's kept maps and the truth, giving the
