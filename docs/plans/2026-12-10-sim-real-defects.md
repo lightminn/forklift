@@ -205,8 +205,30 @@ straight where it learns; the steering-table measurement (S4) stays the real fix
 loop feeds the learner in the same place as the simulation (before the command assembly), AUTO path-following ticks
 only, with the same exclusions.
 
+**Record-only first (lead 2026-12-10).** The 3.1b PR adds a record-only mode before the inverse can act on the real
+truck: the learner runs on the gyro input, the inverse is not applied, and the learned value per side and the
+measured curvature are recorded. Truck day (order sheet row ④a): the first 10-15 m of teleop with the record-only
+mode on, and the same day's floor play measurement (row ④) compared with the learned value. If the learned value is
+far from the measured one, or differs by load or by direction beyond the per-side split, the inverse is not turned on.
+
 Out of scope, recorded: a play of 0.15 rad fails even with the inverse -- its worst-side reach (0.29 1/m) is under
 the planner's 0.36 limit; the planner's curvature limit would have to come down (lead 2026-12-10: record only).
+
+### 3.6 Simulation against the real truck (lead 2026-12-10, the user's question)
+
+The defect models here (a play dead band, a spin table, a radius factor) are simplifications; the real truck's will
+differ. What that does and does not affect:
+- In its favour: the learner is not trained on simulation data. It learns on the real truck from the truck's own
+  sensors at the start (the warm-up), so the simulation tests the mechanism, not the value.
+- Assumptions that may not hold on the real truck:
+  - the play is symmetric and constant (the learner splits it per side, but assumes each side stays put);
+  - it does not change with elasticity, friction or load (a loaded truck may twist the linkage more);
+  - the real gyro's noise and bias, and the KTH7801 counts' resolution, are not the simulation's;
+  - the floor's spin pattern (where and how often the wheels spin, how much) is not the seeded table's.
+- How the real truck checks them: the 3.1b record-only mode (above) against the floor play measurement on the same
+  day, unloaded and loaded, both directions; the steering-yaw field sheet (row ⑥) for the turn the steering gives;
+  the spin rows of that sheet (`HW_PART=spin`) for the spin pattern; S8 for the radius. The inverse stays off on the
+  real truck until the learned values agree with the measurement.
 
 ### 3.4 The curvature limit leaves the steering play's reach (lead 2026-12-10)
 
