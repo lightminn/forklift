@@ -92,3 +92,34 @@ def test_with_the_check_off_nothing_is_read():
     core.arrive(20.0, track())
     core.arrive(30.0, track())
     assert "insert_depth" not in state and ms.phase == "lift"
+
+
+def test_a_failing_check_is_unmeasured_and_the_insertion_still_lifts(monkeypatch):
+    """Codex B2a review P2: an exception in the observe path ended the insertion (success false) where off lifted."""
+    from forklift_core.localization import insert_depth
+
+    def broken(*a, **k):
+        raise np.linalg.LinAlgError("SVD did not converge")
+
+    monkeypatch.setattr(insert_depth, "observe_insertion", broken)
+    core, ms, state, log, box = wired()
+    box["scan"] = scan_row(19.95, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 7)
+    core.arrive(20.0, track())
+    box["scan"], box["odom_now"] = scan_row(29.97, (0.40, 0.0, 0.0), (0.40, 0.0, 0.0), 107), (0.40, 0.0, 0.0)
+    core.arrive(30.0, track())
+    row = state["insert_depth"][-1]
+    assert (row["verdict"], row["reason"]) == ("unmeasured", "error: LinAlgError") and ms.phase == "lift"
+
+
+def test_a_failing_p0_hook_is_unmeasured_and_the_insert_starts():
+    core, ms, state, log, box = wired()
+
+    def broken():
+        raise KeyError("odom_now")
+
+    core.hooks.insert_depth_last_scan = broken
+    core.arrive(20.0, track())
+    assert ms.phase == "insert"
+    core.arrive(30.0, track())
+    row = state["insert_depth"][-1]
+    assert (row["verdict"], row["reason"]) == ("unmeasured", "error: KeyError") and ms.phase == "lift"

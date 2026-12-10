@@ -306,10 +306,17 @@ ranges before noise. Lead decision: observe first, few runs, then B2b (the re-dr
   (45-47 leave-outs under noise) -- within the 15 s limit here, over it on a Jetson 3-4x slower: B3's concern, timed
   on the hardware day.
 - **For B2b.** The clean runs stop 7-11 mm before the planned goal (least 5-8 mm); the real shortfall leaves about 25
-  mm. Trigger 15 mm (was 20): a missed re-drive tips the pallet, a needless one drives at most the centimetre left to
-  the planned goal (never past it), so the trigger sits nearer the clean runs -- 3.6 mm above their highest, about 9 mm
-  below the shortfall. The distance is the signed one along the goal heading from `rear_P0` to the planned goal, as
-  observed here.
+  mm. The trigger stays as it is: `decide` takes `ok` when the remaining depth plus the 5 mm match uncertainty is
+  within `TRIGGER_M` 20 mm, i.e. a raw remaining depth of 15 mm (Codex B2a impl review P3: an earlier draft here lowered
+  `TRIGGER_M` itself to 15 mm, which would have made the clean aisle_rack run's two ends disagree -- unmeasured). The
+  clean runs sit 3.6 mm under that raw 15 mm, the shortfall about 10 mm over it; a needless re-drive drives at most
+  the centimetre left to the planned goal, never past it. The distance is the signed one along the goal heading from
+  `rear_P0` to the planned goal, as observed here.
+- **Codex B2a impl review 1 (P2 x2, applied).** An error in the observation path (the hook, the match, the runner's
+  scan store) is the check's: the row is `unmeasured` with `error: <type>` and the insertion lifts as with the check
+  off. `--insert-depth-check observe` is refused with `--record-boundary` (the replay restores only watched state, not
+  the scan store the physics step fills). P3 noted: in Isaac no `warn` hook is wired, so the warning is the
+  `INSERT_DEPTH` line only; the row holds the matched numbers and stamps, not each scan's odometry, truth pose and tilt.
 
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 

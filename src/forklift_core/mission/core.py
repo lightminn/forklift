@@ -812,16 +812,20 @@ class MissionCore:
         """Stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): at the transition into the insert, ``P0`` --
         the last scan within one scan period -- and the rear axle at its acquisition in the map (the control rear now
         less the odometry's motion since that scan)."""
-        scan, snap = self._insert_depth_scan(t)
-        if scan is None:
-            self._insert_depth = {"p0": None, "reason": "no_p0"}
-            return
-        from forklift_core.localization.insert_depth import _compose, _inverse
+        # an error here is the check's, never the insertion's (Codex B2a review P2): unmeasured, the insert as today
+        try:
+            scan, snap = self._insert_depth_scan(t)
+            if scan is None:
+                self._insert_depth = {"p0": None, "reason": "no_p0"}
+                return
+            from forklift_core.localization.insert_depth import _compose, _inverse
 
-        rear_now = tuple(float(v) for v in self.hooks.rear())
-        back = _compose(_inverse(tuple(snap["odom_now"])), tuple(scan["odom_rear"]))
-        self._insert_depth = {"p0": scan, "p0_map_rear": _compose(rear_now, back), "mount": tuple(snap["mount"]),
-                              "transition_s": float(t)}
+            rear_now = tuple(float(v) for v in self.hooks.rear())
+            back = _compose(_inverse(tuple(snap["odom_now"])), tuple(scan["odom_rear"]))
+            self._insert_depth = {"p0": scan, "p0_map_rear": _compose(rear_now, back), "mount": tuple(snap["mount"]),
+                                  "transition_s": float(t)}
+        except Exception as exc:  # noqa: BLE001 -- any failure of the observation
+            self._insert_depth = {"p0": None, "reason": f"error: {type(exc).__name__}"}
 
     def _insert_depth_end(self, t: float) -> None:
         """Stage B2a: at the insert arrival, the end scan (the last within one scan period, before the lift's ramp),
@@ -833,21 +837,24 @@ class MissionCore:
         reason = str(near_arrival.get("reason", "path"))
         row = {"time_s": float(t), "arrival_reason": reason,
                "insertion_measured": self.state.get("insertion_measured")}
-        scan, snap = self._insert_depth_scan(t)
-        if held["p0"] is None or scan is None:
-            row.update(verdict="unmeasured", reason=held.get("reason") if held["p0"] is None else "no_end_scan")
-        else:
-            p0 = held["p0"]
-            goal = tuple(float(v) for v in self.paths["insert"].poses[-1])
-            row.update(observe_insertion(
-                p0["points"], scan["points"], p0_odom=tuple(p0["odom_rear"]), end_odom=tuple(scan["odom_rear"]),
-                arrival_odom=tuple(snap["odom_now"]), p0_map_rear=held["p0_map_rear"], goal=goal,
-                mount=held["mount"], p0_tilt=tuple(p0["tilt"]), end_tilt=tuple(scan["tilt"]),
-                candidate=is_candidate("path_end" if reason == "path" else reason),
-                truth={"p0_rear": p0.get("truth_rear"), "end_rear": scan.get("truth_rear")}))
-            row.update(p0_stamp_s=float(p0["stamp_s"]), end_stamp_s=float(scan["stamp_s"]),
-                       p0_scan_id=p0.get("scan_id"), end_scan_id=scan.get("scan_id"),
-                       p0_map_rear=list(held["p0_map_rear"]), goal=list(goal))
+        try:  # as at P0: an error is the check's, the lift as today (Codex B2a review P2)
+            scan, snap = self._insert_depth_scan(t)
+            if held["p0"] is None or scan is None:
+                row.update(verdict="unmeasured", reason=held.get("reason") if held["p0"] is None else "no_end_scan")
+            else:
+                p0 = held["p0"]
+                goal = tuple(float(v) for v in self.paths["insert"].poses[-1])
+                row.update(observe_insertion(
+                    p0["points"], scan["points"], p0_odom=tuple(p0["odom_rear"]), end_odom=tuple(scan["odom_rear"]),
+                    arrival_odom=tuple(snap["odom_now"]), p0_map_rear=held["p0_map_rear"], goal=goal,
+                    mount=held["mount"], p0_tilt=tuple(p0["tilt"]), end_tilt=tuple(scan["tilt"]),
+                    candidate=is_candidate("path_end" if reason == "path" else reason),
+                    truth={"p0_rear": p0.get("truth_rear"), "end_rear": scan.get("truth_rear")}))
+                row.update(p0_stamp_s=float(p0["stamp_s"]), end_stamp_s=float(scan["stamp_s"]),
+                           p0_scan_id=p0.get("scan_id"), end_scan_id=scan.get("scan_id"),
+                           p0_map_rear=list(held["p0_map_rear"]), goal=list(goal))
+        except Exception as exc:  # noqa: BLE001 -- any failure of the observation
+            row.update(verdict="unmeasured", reason=f"error: {type(exc).__name__}")
         self.state.setdefault("insert_depth", []).append(row)
         self.hooks.echo("INSERT_DEPTH " + self.hooks.record_json(row))
         warn_ = getattr(self.hooks, "warn", None)
