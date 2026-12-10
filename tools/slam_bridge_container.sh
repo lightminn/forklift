@@ -31,7 +31,7 @@ LOC_ARGS=()
 GATE_ARGS=()
 [ -n "${SLAM_KEYFRAME_GATE:-}" ] && GATE_ARGS=(-p keyframe_gate:="$SLAM_KEYFRAME_GATE")
 SPIN_ARGS=()
-[ -n "${SLAM_SPIN_GUARD:-}" ] && SPIN_ARGS=(-p spin_guard:="$SLAM_SPIN_GUARD")  # plan 2026-12-10-insert-depth 3b
+[ -n "${SLAM_SPIN_GUARD:-}" ] && SPIN_ARGS=(-p "spin_guard:=$([ "$SLAM_SPIN_GUARD" = on ] && echo true || echo false)")  # plan 2026-12-10-insert-depth 3b; ROS reads on/off as booleans
 SPARSE_ARGS=()
 [ -n "${SLAM_SPARSE_MIN_RETURNS:-}" ] && SPARSE_ARGS=(-p sparse_min_returns:="$SLAM_SPARSE_MIN_RETURNS")
 SLAM=""

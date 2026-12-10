@@ -228,19 +228,36 @@ occluded face's two pieces are one. The laser mount is the bridge's own `laser_x
 `deploy/console/slam_survey.sbatch` -> the container's `SLAM_SPIN_GUARD` -> the bridge's `spin_guard` parameter; the
 runner and the link are unchanged. Record: `bridge/spin_guard.json` and a summary in `bridge_status.json`.
 
-**Offline replay of the bridge-side guard (2026-12-10, consecutive scans SLAM processed, `idc_a/replay.py` kf; truth
-only grades: an `over` is real when the odometry over-counted the pair by more than 0.025 m).**
+**Codex impl review 2 (2026-12-10), taken in.** (P1) ROS 2 reads `on` / `off` as booleans: the launcher keeps
+`SPIN_GUARD=on|off` and hands the bridge `spin_guard:=true|false`, a boolean parameter. (P1) One object's two faces
+each passed a leave-out (a diamond box across a corridor moving 0.08 m with the truck: over 0.37); the leave-out units
+are now each surface, each run of points without a 0.2 m gap whose extent is at most 3 m (an object of any number of
+faces goes out whole -- the assumption, written down: what moves with the truck is at most 3 m across), and in longer
+runs (a room's walls joined at corners) each two surfaces meeting in beam order; only surface points corroborate (an
+object of short faces on no surface stayed in every leave-out). (P2) The check precedes a scan with a 1 s reply limit
+(`SLAM_LIVE_REPLY_DEADLINE_S`): each scan is thinned to at most 400 points by beam stride (a match took 1.1 s at 1600
+points on one core, 0.03 s at 400; the information bars stay in whole-scan units, the sum times the stride), and past
+0.5 s the check stops before its next match (`unmeasured` / `budget`, the scan goes out with the offset it had). A
+processed scan's reply took at most 0.112 s in 26811, so 0.5 s plus one more match stays under 1 s. Each event
+records `check_s`.
 
-| Run | Defects | Checks | Flags real / false | Offset error after a flag (max) | Held / not measured | Over-counts > 0.05 not flagged |
-|---|---|---|---|---|---|---|
-| learner b117all3 (26806) | play, slip, radius, spin, A2 | 60 | 5 / 0 | 10 mm | 4 / 0 | none |
-| S3b (26764) | slip, radius, spin, A2 | 74 | 5 / 0 | 1 mm | 30 / 6 | 2 (start 0.45 `too_few_points`; 0.105 held turning) |
-| aisle_rack s0 / s1 / s2 | none | 126 / 122 / 127 | 0 / 0 | -- | 21 / 27, 15 / 17, 16 / 19 | -- |
-| conveyor raised s0, floor conveyor s0 | none | 58, 85 | 0 / 0 | -- | 6 / 36, 23 / 46 | -- |
-| survey_1209a (whole) | none | 232 | 0 / 0 | -- | 4 / 8 | -- |
+**Offline replay of the bridge-side guard (2026-12-10, after review 2: consecutive scans SLAM processed, one core,
+budget 0.5 s, `idc_a/replay.py` kf; truth only grades: an `over` is real when the odometry over-counted the pair by
+more than 0.025 m).**
 
-No false flag; on defect-free runs the largest over-count left is 4 mm. The real-truck cadence (every scan processed,
-98 ms apart) does not fit consecutive pairs (about 26 mm each, review 5 P2); its rule is step 6's to settle.
+| Run | Defects | Checks | Flags real / false | Offset error after a flag (max) | Held / not measured | Over-counts > 0.05 not flagged | Check time p50 / max (s) |
+|---|---|---|---|---|---|---|---|
+| learner b117all3 (26806) | play, slip, radius, spin, A2 | 60 | 5 / 0 | 2 mm | 4 / 0 | none | 0.029 / 0.48 |
+| S3b (26764) | slip, radius, spin, A2 | 74 | 0 / 0 | -- | 30 / 13 | 7 (5 `one_structure`: 0.37, 0.33, 0.10, 0.10, 0.25; start 0.45 `too_few_points`; 0.105 held turning) | 0.029 / 0.20 |
+| aisle_rack s0 / s1 / s2 | none | 126 / 122 / 127 | 0 / 0 | -- | 21 / 15, 15 / 12, 16 / 13 | -- | max 0.29 / 0.11 / 0.25 |
+| conveyor raised s0, floor conveyor s0 | none | 58, 85 | 0 / 0 | -- | 6 / 36, 23 / 46 | -- | max 0.14 / 0.35 |
+| survey_1209a (whole) | none | 232 | 0 / 0 | -- | 4 / 7 | -- | 0.047 / 0.13 |
+
+No false flag; on defect-free runs the largest over-count left is 4 mm. The cost of review 2's units is S3b: its five
+spins were caught before (5 / 0) and are now `one_structure` -- one compact object carries the travel axis there, and
+the geometry alone cannot tell that object moving from the truck spinning, so no correction is made. b117's start
+spin, the one that ended its tour, is still caught. The real-truck cadence (every scan processed, 98 ms apart) does
+not fit consecutive pairs (about 26 mm each, review 5 P2); its rule is step 6's to settle.
 
 **Real truck (lead condition 1).** The guard sits where both live and replayed scans become bridge scans --
 `RealSlamSource._prepare` (live `ScanFeed` and the replay run both pass there; review 4 P2: a guard on `ScanFeed`

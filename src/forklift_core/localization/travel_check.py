@@ -19,6 +19,7 @@ odometry is never changed: the correction still comes from it (plan 3b, Codex re
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -108,6 +109,32 @@ def surfaces(points: np.ndarray, *, gap_m: float = 0.2, split_m: float = 0.03, m
     return labels
 
 
+def leave_out_units(points: np.ndarray, labels: np.ndarray, *, gap_m: float = 0.2, object_m: float = 3.0) -> list:
+    """Masks of the points left out one at a time (Codex impl review 2 P1): each run of points without a gap over
+    ``gap_m`` whose extent is at most ``object_m`` (an object of any number of faces -- a box at a corner, a crate of
+    short faces -- goes out whole); in a longer run (a room's walls joined at their corners), each surface and each
+    two surfaces meeting in beam order. A surface also goes out whole wherever it appears (a door across a gap).
+    The assumption, written down: a thing that moves with the truck is at most ``object_m`` across."""
+    n = len(points)
+    units = [labels == k for k in np.unique(labels[labels >= 0])]
+    jumps = np.flatnonzero(np.hypot(*np.diff(points, axis=0).T) > gap_m) + 1
+    for i, j in zip(np.r_[0, jumps], np.r_[jumps, n]):
+        run = points[i:j]
+        if j - i < 2:
+            continue
+        if float(np.hypot(*(run.max(0) - run.min(0)))) <= object_m:
+            m = np.zeros(n, bool)
+            m[i:j] = True
+            units.append(m)
+            continue
+        lab = labels[i:j]
+        idx = np.flatnonzero(lab >= 0) + i
+        pairs = {(min(int(labels[x]), int(labels[y])), max(int(labels[x]), int(labels[y])))
+                 for x, y in zip(idx[:-1], idx[1:]) if labels[x] != labels[y]}
+        units += [(labels == p) | (labels == q) for p, q in sorted(pairs)]
+    return units
+
+
 def _axis_rows(reference, normals, live, pose, axis, inlier_m):
     """Per inlier: the squared travel-axis information left once the other translation and yaw are freed (the axis
     column projected off the span of the other two, by SVD so a rank-deficient remainder still works)."""
@@ -126,10 +153,14 @@ def _axis_rows(reference, normals, live, pose, axis, inlier_m):
 
 def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05, min_net_m: float = 0.1,
                  max_turn_rate: float = 0.2, mixed: bool = False, turn_rate: float = 0.0, agree_m: float = 0.02,
-                 axis_min: float = 50.0, leave_out_min: float = 25.0,
-                 inlier_m: float = 0.05) -> TravelVerdict:
+                 axis_min: float = 50.0, leave_out_min: float = 25.0, inlier_m: float = 0.05,
+                 max_points: int = 400, budget_s: float | None = None) -> TravelVerdict:
     """``reference`` / ``live``: laser-frame points in beam order; ``odom_step``: the odometry's rear-axle step
-    (x, y, yaw) in the reference rear-axle frame; ``mount``: the laser in the rear-axle frame."""
+    (x, y, yaw) in the reference rear-axle frame; ``mount``: the laser in the rear-axle frame. Each scan is thinned
+    to at most ``max_points`` by beam stride (a match's cost grows faster than its points: 1600 took 1.1 s on one
+    core, 400 took 0.03 s). With ``budget_s``, a check past it stops before its next match: ``unmeasured`` /
+    ``budget`` (Codex impl review 2 P2: the scan it precedes has a 1 s reply limit)."""
+    start = time.monotonic()
     dx, dy = float(odom_step[0]), float(odom_step[1])
     travel = math.hypot(dx, dy)
     if travel < min_net_m or mixed or abs(turn_rate) > max_turn_rate:
@@ -137,6 +168,10 @@ def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05
         return TravelVerdict("held", why, travel, None, 0.0, None)
     u = (dx / travel, dy / travel)
     reference, live = np.asarray(reference, float), np.asarray(live, float)
+    reference = reference[::max(1, math.ceil(len(reference) / max_points))]
+    stride = max(1, math.ceil(len(live) / max_points))
+    live = live[::stride]  # the information bars stay in whole-scan units: a thinned scan's sum times its stride
+    late = lambda: budget_s is not None and time.monotonic() - start >= budget_s  # noqa: E731
     inv = _invert(mount)
     to_laser = lambda rear: _compose(_compose(inv, rear), mount)  # noqa: E731
     to_rear = lambda laser: _compose(_compose(mount, laser), inv)  # noqa: E731
@@ -153,7 +188,7 @@ def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05
         if not m.accepted and m.reason != "degenerate":
             return None, m.reason, None, None
         rows, _ = _axis_rows(ref, ref_normals, pts, m.pose, axis_l, inlier_m)
-        info = float(rows.sum())
+        info = float(rows.sum()) * stride
         if not m.accepted and info < bar:
             return None, "degenerate", info, None
         rear = to_rear(m.pose)
@@ -163,6 +198,8 @@ def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05
     if first is not None and info0 >= axis_min and travel - first <= threshold_m:
         return TravelVerdict("ok", "ok", travel, first, travel - first, info0)  # nothing to change: one match
     found = [(first, info0, pose0)] if first is not None else []
+    if late():
+        return TravelVerdict("unmeasured", "budget", travel, None, 0.0, None)
     second, why1, info1, pose1 = solve(reference, normals, live, guesses[1])
     if second is not None:
         found.append((second, info1, pose1))
@@ -176,12 +213,16 @@ def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05
     over = travel - along
     if over <= threshold_m:
         return TravelVerdict("ok", "ok", travel, along, over, info)
-    # a correction is only made if no single surface carries it: with each surface left out the match must still be
-    # measurable (half the travel-axis bar: corroboration within agree_m, not a measurement of its own) and agree;
-    # started from the accepted match (from the odometry guess a match without it may not capture a 0.4 m error)
+    # a correction is only made if no single structure carries it: with each object, surface or corner pair
+    # (leave_out_units) left out the match must still be measurable (half the travel-axis bar: corroboration within agree_m, not a
+    # measurement of its own) and agree; started from the accepted match (from the odometry guess a match without it
+    # may not capture a 0.4 m error). Only surface points corroborate: points on no surface (an object of short faces)
+    # would otherwise stay in every leave-out (Codex impl review 2 P1)
     labels = surfaces(live)
-    for k in np.unique(labels[labels >= 0]):
-        rest = live[labels != k]
+    for out in leave_out_units(live, labels):
+        if late():
+            return TravelVerdict("unmeasured", "budget", travel, along, 0.0, info)
+        rest = live[(labels >= 0) & ~out]
         again = solve(reference, normals, rest, pose, leave_out_min)[0] if len(rest) >= 30 else None
         if again is None:
             return TravelVerdict("unmeasured", "one_structure", travel, along, 0.0, info)
@@ -198,10 +239,11 @@ class SpinGuard:
     last corrected pose plus the prior's change, never sees an error it already absorbed counted again (Codex impl
     review 1 P1). Synchronous: the check precedes the scan it judges. The raw odometry is never changed."""
 
-    def __init__(self, *, mount, reverse_m: float = 0.01, max_turn_rate: float = 0.2, **check_kw) -> None:
+    def __init__(self, *, mount, reverse_m: float = 0.01, max_turn_rate: float = 0.2, budget_s: float = 0.5,
+                 **check_kw) -> None:
         self.mount = tuple(float(v) for v in mount)
         self.reverse_m, self.max_turn_rate = float(reverse_m), float(max_turn_rate)
-        self.check_kw = check_kw
+        self.check_kw = {"budget_s": float(budget_s), **check_kw}
         self._active = False
         self._ref = None  # (scan_id, points, raw): the last processed scan, or the first going back after it
         self._path: list = []  # raw poses since the last processed scan
@@ -239,6 +281,7 @@ class SpinGuard:
             return self._with(raw)
         if self._ref is not None:
             step = relative(self._ref[2], raw)
+            t0 = time.monotonic()
             try:
                 v = check_travel(self._ref[1], points, step, mount=self.mount, turn_rate=self._turn,
                                  max_turn_rate=self.max_turn_rate, **self.check_kw)
@@ -251,7 +294,8 @@ class SpinGuard:
                 self._offset = (self._offset[0] - v.over_m * wx, self._offset[1] - v.over_m * wy)
             self.events.append({"scan_id": scan_id, "ref_id": self._ref[0], "stamp_s": float(stamp_s),
                                 "verdict": v.verdict, "reason": v.reason, "odom_m": v.odom_m,
-                                "matched_m": v.matched_m, "over_m": v.over_m, "offset_m": self._offset})
+                                "matched_m": v.matched_m, "over_m": v.over_m, "offset_m": self._offset,
+                                "check_s": time.monotonic() - t0})
         self._ref, self._path, self._turn = (scan_id, points, raw), [raw], 0.0
         return self._with(raw)
 

@@ -104,6 +104,45 @@ def test_a_door_across_two_bearing_sectors_is_one_surface():
     assert v.verdict != "over"
 
 
+def test_a_box_whose_two_faces_both_move_is_not_a_correction():
+    """Codex impl review 2 P1 (its scene): corridor walls along the travel, a diamond box across the corridor ahead
+    showing two faces, moving 0.08 m with the truck while it drives 0.45 m -- leaving out either face kept the other
+    (over, 0.37); the two faces meet at a corner and go out together."""
+    walls = [((-10.0, -2.5), (10.0, -2.5)), ((-10.0, 2.5), (10.0, 2.5))]
+    def diamond(x):
+        return [((x, 0.0), (x + 1.3, 1.3)), ((x, 0.0), (x + 1.3, -1.3)), ((x + 2.6, 0.0), (x + 1.3, 1.3)),
+                ((x + 2.6, 0.0), (x + 1.3, -1.3))]
+    v = check_travel(scan(walls + diamond(1.0), (0, 0, 0), beams=1600), scan(walls + diamond(1.08), (0.45, 0, 0), beams=1600),
+                     (0.45, 0.0, 0.0), mount=MOUNT)
+    assert v.verdict == "unmeasured"
+
+
+def test_points_on_no_surface_never_corroborate_a_correction():
+    """Codex impl review 2 P1: an object of short faces (each under the line length, so on no surface) moving 0.08 m
+    with the truck -- left in every leave-out, it carried every one of them; only surface points corroborate."""
+    walls = [((-3.0, -1.6), (7.0, -1.6)), ((-3.0, 1.6), (7.0, 1.6))]
+    def crate(dx):  # a zigzag of 0.1 m faces across the corridor, ahead
+        xs = [2.5 + dx + (0.07 if k % 2 else 0.0) for k in range(13)]
+        ys = np.linspace(-1.2, 1.2, 13)
+        return walls + [((xs[k], ys[k]), (xs[k + 1], ys[k + 1])) for k in range(12)]
+    v = check_travel(scan(crate(0.0), (0, 0, 0), beams=1600), scan(crate(0.08), (0.45, 0, 0), beams=1600),
+                     (0.45, 0.0, 0.0), mount=MOUNT)
+    assert v.verdict == "unmeasured"
+
+
+def test_a_check_past_its_time_budget_publishes_unmeasured():
+    """Codex impl review 2 P2: the check precedes the scan within the link's 1 s reply limit; past its budget it
+    stops at the next match and the scan goes out with the offset it had."""
+    v = check_travel(scan(ROOM, (0, 0, 0)), scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), mount=MOUNT, budget_s=0.0)
+    assert (v.verdict, v.reason) == ("unmeasured", "budget")
+    g = SpinGuard(mount=MOUNT, budget_s=0.0)
+    g.ready()
+    g.on_scan(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True)
+    prior = g.on_scan(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 0.5, processed=True)
+    assert prior == pytest.approx((0.46, 0.0, 0.0)) and g.events[-1]["reason"] == "budget"
+    assert g.events[-1]["check_s"] >= 0.0
+
+
 def test_a_check_that_finds_nothing_wrong_needs_one_match():
     """An ok from the odometry guess changes nothing, so no zero guess and no leave-out are run for it."""
     import forklift_core.localization.travel_check as tc
@@ -123,7 +162,7 @@ def test_the_guard_corrects_each_processed_pair_before_its_scan_goes_out():
     published, so the prior's change between two processed scans is exactly that pair's over-count (slam_toolbox
     starts from its last corrected pose plus the prior's change: nothing it absorbed is counted again). Scans SLAM does
     not process go with the current prior and are not checked."""
-    g = SpinGuard(mount=MOUNT)
+    g = SpinGuard(mount=MOUNT, budget_s=30.0)  # the budget is tested on its own
     g.ready()
     assert g.on_scan(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True) == (0.0, 0.0, 0.0)
     assert g.on_scan(2, scan(ROOM, (0.02, 0, 0)), (0.30, 0.0, 0.0), 0.5, processed=False) == (0.30, 0.0, 0.0)
@@ -139,7 +178,7 @@ def test_the_guard_corrects_each_processed_pair_before_its_scan_goes_out():
 
 
 def test_before_ready_the_prior_is_the_raw_pose_and_nothing_is_checked():
-    g = SpinGuard(mount=MOUNT)
+    g = SpinGuard(mount=MOUNT, budget_s=30.0)  # the budget is tested on its own
     g.on_scan(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True)
     assert g.on_scan(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0, processed=True) == (0.46, 0.0, 0.0)
     assert g.record()["events"] == []
@@ -148,7 +187,7 @@ def test_before_ready_the_prior_is_the_raw_pose_and_nothing_is_checked():
 def test_a_reversal_inside_the_pair_moves_the_reference_to_the_first_scan_going_back():
     """Learner run b117all3: the spins came as the truck began to reverse. The pair is checked from the first scan
     going back (one SLAM did not process: still inside the pair, so the prior's change stays this pair's)."""
-    g = SpinGuard(mount=MOUNT)
+    g = SpinGuard(mount=MOUNT, budget_s=30.0)  # the budget is tested on its own
     g.ready()
     g.on_scan(1, scan(ROOM, (0.0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True)
     g.on_scan(2, scan(ROOM, (0.25, 0, 0)), (0.25, 0.0, 0.0), 1.0, processed=False)
@@ -159,7 +198,7 @@ def test_a_reversal_inside_the_pair_moves_the_reference_to_the_first_scan_going_
 
 
 def test_a_fast_turn_inside_the_pair_holds_it():
-    g = SpinGuard(mount=MOUNT)
+    g = SpinGuard(mount=MOUNT, budget_s=30.0)  # the budget is tested on its own
     g.ready()
     g.on_scan(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True)
     p = g.on_scan(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.06), 0.1, processed=True)  # 0.6 rad/s

@@ -501,7 +501,7 @@ def test_the_bridge_guard_is_raw_through_start_up_and_corrects_a_spin_between_pr
                     out[k] = t
         return out
 
-    node = types.SimpleNamespace(spin_guard=SpinGuard(mount=(-0.12, 0.0, 0.0)))
+    node = types.SimpleNamespace(spin_guard=SpinGuard(mount=(-0.12, 0.0, 0.0), budget_s=30.0))  # not timing this
     prior = lambda sid, true_x, odom_x, kind, startup: module.IsaacSlamBridge.guard_prior(  # noqa: E731
         node, module.slam_link.Scan(sid, float(sid), (odom_x, 0.0, 0.0), ranges(true_x - 0.12), -math.pi,
                                     2 * math.pi / 720, 0.2, 12.0), kind, startup)
@@ -510,7 +510,8 @@ def test_the_bridge_guard_is_raw_through_start_up_and_corrects_a_spin_between_pr
     assert prior(3, 0.0, 0.46, "expect_pose", None) == (0.46, 0.0, 0.0)  # the first after: the reference
     assert prior(4, 0.03, 0.92, "local", None) == (0.92, 0.0, 0.0)  # not processed: not checked
     p = prior(5, 0.03, 0.92, "expect_pose", None)
-    assert abs(p[0] - 0.49) < 0.01 and node.spin_guard.record()["events"][-1]["verdict"] == "over"
+    assert node.spin_guard.record()["events"][-1]["verdict"] == "over", node.spin_guard.record()["events"][-1]
+    assert abs(p[0] - 0.49) < 0.01
 
 
 def test_the_survey_launcher_hands_spin_guard_to_the_bridge():
@@ -519,4 +520,14 @@ def test_the_survey_launcher_hands_spin_guard_to_the_bridge():
     container = (root / "tools/slam_bridge_container.sh").read_text()
     assert "SPIN_GUARD=${SPIN_GUARD:-off}" in sbatch and '-e SLAM_SPIN_GUARD="$SPIN_GUARD"' in sbatch
     assert "printf 'SPIN_GUARD=%q\\n' \"$SPIN_GUARD\"" in sbatch  # env.sh: the bridge script sources it
-    assert 'SPIN_ARGS=(-p spin_guard:="$SLAM_SPIN_GUARD")' in container and '"${SPIN_ARGS[@]}"' in container
+    assert '"${SPIN_ARGS[@]}"' in container
+    # Codex impl review 2 P1: ROS 2 parses on / off as booleans, so the shell's on|off goes in as true / false and
+    # the bridge declares a boolean (a string declaration refused the default off at start)
+    import subprocess
+    line = next(x for x in container.splitlines() if x.startswith("[ -n \"${SLAM_SPIN_GUARD:-}\" ]")).split("  #")[0]
+    for value, ros in (("on", "spin_guard:=true"), ("off", "spin_guard:=false")):
+        out = subprocess.run(["bash", "-c", f'SPIN_ARGS=(); {line}; printf "%s\\n" "${{SPIN_ARGS[@]}}"'],
+                             env={"SLAM_SPIN_GUARD": value, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        assert out.stdout.split() == ["-p", ros]
+    bridge = (root / "ros2/src/forklift_ros/forklift_ros/isaac_slam_bridge.py").read_text()
+    assert 'self.declare_parameter("spin_guard", False)' in bridge and 'get_parameter("spin_guard").value is True' in bridge

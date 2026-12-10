@@ -317,7 +317,7 @@ class IsaacSlamBridge(Node):
         # the spin guard (plan 2026-12-10-insert-depth-lidar-check 3b): "on" publishes, for each scan, the raw
         # odometry plus the over-count two-scan matches found between consecutive processed scans as the odom TF
         # slam_toolbox searches around; the reply's correction stays computed from the raw odometry
-        self.declare_parameter("spin_guard", "off")
+        self.declare_parameter("spin_guard", False)  # the launcher passes true / false (ROS reads on / off as booleans)
         self.declare_parameter("sparse_min_returns", 0)
         self.sparse_min_returns = int(self.get_parameter("sparse_min_returns").value)
         if self.sparse_min_returns < 0:
@@ -334,7 +334,7 @@ class IsaacSlamBridge(Node):
         self.output_dir = Path(self.get_parameter("output_dir").value)
         self.laser = [float(v) for v in self.get_parameter("laser_xyz_yaw").value]
         self.spin_guard = None
-        if self.get_parameter("spin_guard").value == "on":
+        if self.get_parameter("spin_guard").value is True:
             from forklift_core.localization.travel_check import SpinGuard
 
             self.spin_guard = SpinGuard(mount=(self.laser[0], self.laser[1], self.laser[3]))
