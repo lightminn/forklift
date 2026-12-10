@@ -117,6 +117,16 @@ def test_a_box_whose_two_faces_both_move_is_not_a_correction():
     assert v.verdict == "unmeasured"
 
 
+def test_an_object_whose_faces_a_gap_separates_goes_out_whole():
+    """Codex impl review 3 P1 (its scene): an open frame 1.9 m across whose two faces are 0.43 m apart in the scan
+    (two runs at the 0.2 m gap) moving 0.08 m with the truck -- leaving out either run kept the other face."""
+    walls = [((-10.0, -2.5), (10.0, -2.5)), ((-10.0, 2.5), (10.0, 2.5))]
+    frame = lambda dx: [((1.0 + dx, -0.95), (1.0 + dx, -0.23)), ((1.14 + dx, 0.20), (1.14 + dx, 0.95))]  # noqa: E731
+    v = check_travel(scan(walls + frame(0.0), (0, 0, 0), beams=1600), scan(walls + frame(0.08), (0.45, 0, 0), beams=1600),
+                     (0.45, 0.0, 0.0), mount=MOUNT)
+    assert v.verdict == "unmeasured"
+
+
 def test_points_on_no_surface_never_corroborate_a_correction():
     """Codex impl review 2 P1: an object of short faces (each under the line length, so on no surface) moving 0.08 m
     with the truck -- left in every leave-out, it carried every one of them; only surface points corroborate."""
@@ -141,6 +151,30 @@ def test_a_check_past_its_time_budget_publishes_unmeasured():
     prior = g.on_scan(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 0.5, processed=True)
     assert prior == pytest.approx((0.46, 0.0, 0.0)) and g.events[-1]["reason"] == "budget"
     assert g.events[-1]["check_s"] >= 0.0
+
+
+def test_a_last_match_that_ends_past_the_budget_commits_nothing(monkeypatch):
+    """Codex impl review 3 P2: the last match started at 0.49 s and ended at 0.51 s -- the offset was still taken."""
+    import types
+
+    import forklift_core.localization.travel_check as tc
+
+    a, b = scan(ROOM, (0, 0, 0)), scan(ROOM, (0.03, 0, 0))
+    clock = {"t": 0.0}
+    real = tc.match_scans
+
+    def timed(*args, **kwargs):
+        clock["t"] += 0.05
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tc, "match_scans", timed)
+    monkeypatch.setattr(tc, "time", types.SimpleNamespace(monotonic=lambda: clock["t"]))
+    v = check_travel(a, b, (0.46, 0.0, 0.0), mount=MOUNT, budget_s=10.0)
+    assert v.verdict == "over"
+    used = clock["t"]  # the whole check's matches at 0.05 s each
+    clock["t"] = 0.0
+    v = check_travel(a, b, (0.46, 0.0, 0.0), mount=MOUNT, budget_s=used - 0.01)  # the last match ends past it
+    assert (v.verdict, v.reason) == ("unmeasured", "budget")
 
 
 def test_a_check_that_finds_nothing_wrong_needs_one_match():

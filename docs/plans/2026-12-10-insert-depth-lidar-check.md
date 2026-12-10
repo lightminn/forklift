@@ -241,7 +241,14 @@ points on one core, 0.03 s at 400; the information bars stay in whole-scan units
 processed scan's reply took at most 0.112 s in 26811, so 0.5 s plus one more match stays under 1 s. Each event
 records `check_s`.
 
-**Offline replay of the bridge-side guard (2026-12-10, after review 2: consecutive scans SLAM processed, one core,
+**Codex impl review 3 (2026-12-10, the last round), taken in without a further round.** (P1) An open frame 1.9 m
+across whose faces are 0.43 m apart in the scan was two runs, each leaving the other face in: a short run's unit is
+now every point within 3 m of its centroid (an object at most 3 m across lies inside that disc whatever splits it).
+(P2) A last match ending past the budget still committed: the budget is checked again before an `over` is returned.
+Both are unit tests (Codex's frame and a clock that puts the last match past the budget); the replay below is
+unchanged by them (b117 5 / 0, S3b 0 / 0, six defect-free runs 0 false; check max 0.45 s on one core).
+
+**Offline replay of the bridge-side guard (2026-12-10, after reviews 2-3: consecutive scans SLAM processed, one core,
 budget 0.5 s, `idc_a/replay.py` kf; truth only grades: an `over` is real when the odometry over-counted the pair by
 more than 0.025 m).**
 

@@ -110,11 +110,13 @@ def surfaces(points: np.ndarray, *, gap_m: float = 0.2, split_m: float = 0.03, m
 
 
 def leave_out_units(points: np.ndarray, labels: np.ndarray, *, gap_m: float = 0.2, object_m: float = 3.0) -> list:
-    """Masks of the points left out one at a time (Codex impl review 2 P1): each run of points without a gap over
-    ``gap_m`` whose extent is at most ``object_m`` (an object of any number of faces -- a box at a corner, a crate of
-    short faces -- goes out whole); in a longer run (a room's walls joined at their corners), each surface and each
-    two surfaces meeting in beam order. A surface also goes out whole wherever it appears (a door across a gap).
-    The assumption, written down: a thing that moves with the truck is at most ``object_m`` across."""
+    """Masks of the points left out one at a time (Codex impl review 2-3 P1): for each run of points without a gap
+    over ``gap_m`` whose extent is at most ``object_m``, every point within ``object_m`` of its centroid -- an object
+    at most ``object_m`` across lies inside that disc whatever gaps split it in the scan (a box at a corner, a crate
+    of short faces, an open frame's faces 0.43 m apart); in a longer run (a room's walls joined at their corners),
+    each surface and each two surfaces meeting in beam order. A surface also goes out whole wherever it appears (a
+    door across a gap). The assumption, written down: a thing that moves with the truck is at most ``object_m``
+    across."""
     n = len(points)
     units = [labels == k for k in np.unique(labels[labels >= 0])]
     jumps = np.flatnonzero(np.hypot(*np.diff(points, axis=0).T) > gap_m) + 1
@@ -123,9 +125,7 @@ def leave_out_units(points: np.ndarray, labels: np.ndarray, *, gap_m: float = 0.
         if j - i < 2:
             continue
         if float(np.hypot(*(run.max(0) - run.min(0)))) <= object_m:
-            m = np.zeros(n, bool)
-            m[i:j] = True
-            units.append(m)
+            units.append(np.hypot(*(points - run.mean(0)).T) <= object_m)
             continue
         lab = labels[i:j]
         idx = np.flatnonzero(lab >= 0) + i
@@ -228,6 +228,8 @@ def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05
             return TravelVerdict("unmeasured", "one_structure", travel, along, 0.0, info)
         if abs(again - along) > agree_m:
             return TravelVerdict("unmeasured", "structure_dependent", travel, along, 0.0, info)
+    if late():  # the last match may have ended past the budget (Codex impl review 3 P2)
+        return TravelVerdict("unmeasured", "budget", travel, along, 0.0, info)
     return TravelVerdict("over", "ok", travel, along, over, info)
 
 
