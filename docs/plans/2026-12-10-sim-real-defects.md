@@ -347,6 +347,20 @@ learner off and on, nothing else different.
 - Both fail -> reported as is, no merge of the learner; the next step is decided then.
 - No further learner work until this is read.
 
+Read (2026-12-10, jobs 26859 off / 26860 on, snapshot defects_3ebb3c350, tour `tour_s98_h0585.npz` 361.6 m):
+
+| | Learner off (26859) | Learner on (26860) |
+|---|---|---|
+| Tour end | replan_failed at 66.7 m | arrived, 384.9 m driven |
+| Tracker failures / replans | 9 / 8 (first at 20.3 m) | 8 / 9 (first at 30.3 m) |
+| Distance to the planned tour p50 / p95 / max | 0.245 / 0.935 / 1.026 m (66.7 m only) | 0.108 / 0.802 / 2.429 m |
+| Map nodes against the world, max / RMSE | 0.051 / 0.020 m (short run) | 0.183 / 0.084 m (world check fails) |
+
+Off does not finish and on does: by the rule above **the learner goes in with the curvature rule**. The on run's world
+check failure is the 1 % radius error (3.5: 26800 alone gave 0.136 m over 330 m; this tour is longer), not the play;
+its max distance to the plan (2.4 m) is a replan's detour, the p50 halves.
+
+
 ## 4. Self-review
 
 - Codex plan review round 1 (2026-12-10), five P2, no P1: (1) the live console's `steering_rad` sent the wheel side
