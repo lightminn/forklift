@@ -1,0 +1,189 @@
+"""tools/steer_play_learn_replay.py (docs/plans/2026-12-11-play-learner-record-only.md): the play learner run offline over
+a teleop console record and a D435i IMU record, on a synthetic session with a known per-side play."""
+
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from forklift_core.plant.real_vehicle import load_real_vehicle
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+import steer_play_learn_replay as rep  # noqa: E402
+
+VEH = load_real_vehicle(ROOT / "config/real/vehicle.yaml")
+MPC = 2 * math.pi * VEH.wheel_radius_m[0] / VEH.counts_per_wheel_rev[0]
+UP = np.array([0.0, -math.cos(0.1), math.sin(0.1)])  # SDK y down, camera pitched 0.1 rad
+G = 9.80665
+TOOL = ROOT / "tools/steer_play_learn_replay.py"
+HOST0 = 5_000_000_000_000  # the host clock at the MCU's 0, plus the transport delay below
+
+
+def order_sheet_legs(n_each=3, past=0.2):
+    """Row 4a: up (from past the play on the right back to the centre), down (from the left), in turn."""
+    return [(-past, 0.0), (past, 0.0)] * n_each
+
+
+def session(tmp: Path, *, half_up=0.030, half_down=0.020, legs=None, leg_m=2.0, v=0.15, seed=1, commands=True,
+            port="queued", gyro_gap=None, lost=None, boots=("b", "b"), batch=True):
+    """Records written to ``tmp``: still 12 s, each leg (turn-to, then hold) turned standing for 2 s each and rolled
+    ``leg_m`` at the hold, still 12 s. The motor follows the command at 0.5 rad/s, the wheel trails it by ``half_up``
+    pushed up and ``half_down`` pushed down, the yaw rate is v x the table's curvature at the wheel. STATE every 10 ms
+    of MCU time, read by the console in pairs (``batch``) under one receipt time; gyro 200 Hz. ``gyro_gap`` (t0, t1)
+    s: no gyro there; ``lost`` (t0, t1) s: the left lost-count flag there."""
+    legs = order_sheet_legs() if legs is None else legs
+    rng = np.random.default_rng(seed)
+    dt = 0.01
+    t, q, w, s_left = 0.0, 0.0, 0.0, 0.0
+    state, cycles, yaw = [], [], []
+
+    def step(cmd, speed):
+        nonlocal t, q, w, s_left
+        t += dt
+        q += float(np.clip(cmd - q, -0.5 * dt, 0.5 * dt))
+        w = min(max(w, q - half_up), q + half_down)
+        k = VEH.steering.curvature(w) if speed else 0.0
+        s_left += speed * (1 - k * VEH.track_m / 2) * dt
+        flags = ["ENCODER_JUMP_L"] if lost and lost[0] <= t <= lost[1] else []
+        delay = 3_000_000 + int(rng.integers(0, 2_000_000))
+        state.append({"t": "state", "mcu_time_us": int(round(t * 1e6)), "boot_id": 7, "host_ns": HOST0 + int(t * 1e9)
+                      + delay, "steering_rad": q + rng.normal(0, 0.0003),
+                      "wheel_count_left": math.floor(s_left / MPC), "fault_flags": flags})
+        cycles.append({"now_ns": HOST0 + int(t * 1e9) + 1_000_000, "armed": True, "port": port,
+                       "applied": {"speed_mps": speed, "steering_rad": [cmd]}})
+        yaw.append((t, speed * k))
+
+    for _ in range(1200):
+        step(0.0, 0.0)
+    for turn_to, hold in legs:
+        for _ in range(200):
+            step(turn_to, 0.0)
+        for _ in range(200):
+            step(hold, 0.0)
+        for _ in range(int(round(leg_m / v / dt))):
+            step(hold, v)
+    for _ in range(1200):
+        step(0.0, 0.0)
+    if batch:  # the console's 50 Hz read: two STATEs under the later one's receipt time
+        for k in range(0, len(state) - 1, 2):
+            state[k]["host_ns"] = state[k + 1]["host_ns"]
+    tg = np.arange(0.0, t, 0.005)
+    om = np.interp(tg, [r[0] for r in yaw], [r[1] for r in yaw])
+    bias = np.column_stack([0.003 + 2e-5 * tg, -0.002 + 1e-5 * tg, 0.001 - 1.5e-5 * tg])
+    gyro = om[:, None] * UP + bias + rng.normal(0, 0.002, (len(tg), 3))
+    keep = np.ones(len(tg), bool) if gyro_gap is None else ~((tg >= gyro_gap[0]) & (tg <= gyro_gap[1]))
+    ta = np.arange(0.0, t, 0.01)
+    accel = G * UP + rng.normal(0, 0.02, (len(ta), 3))
+    imu_host = lambda x: HOST0 + int(x * 1e9) + 4_000_000  # noqa: E731  the callback, a few ms late
+    tele, imu = tmp / "teleop.jsonl", tmp / "imu.jsonl"
+    with tele.open("w") as fh:
+        fh.write(json.dumps({"t": "header", "host_boot_id": boots[0]}) + "\n")
+        for k, s in enumerate(state):
+            fh.write(json.dumps(s) + "\n")
+            if commands:
+                fh.write(json.dumps(cycles[k]) + "\n")
+    with imu.open("w") as fh:
+        fh.write(json.dumps({"t": "header", "schema": "imu_record/1", "host_boot_id": boots[1]}) + "\n")
+        for tt, (x, y, z) in zip(tg[keep], gyro[keep]):
+            fh.write(json.dumps({"t": "imu", "s": "g", "host_ns": imu_host(tt), "x": x, "y": y, "z": z}) + "\n")
+        for tt, (x, y, z) in zip(ta, accel):
+            fh.write(json.dumps({"t": "imu", "s": "a", "host_ns": imu_host(tt), "x": x, "y": y, "z": z}) + "\n")
+    return tele, imu
+
+
+def run(tele, imu, out=None):
+    args = [sys.executable, str(TOOL), "--teleop", str(tele), "--imu", str(imu)]
+    if out is not None:
+        args += ["--out", str(out)]
+    return subprocess.run(args, capture_output=True, text=True, cwd=ROOT)
+
+
+def test_the_learned_play_is_the_sessions_per_side(tmp_path):
+    tele, imu = session(tmp_path)
+    p = run(tele, imu, tmp_path / "learn.json")
+    assert p.returncode == 0, p.stdout + p.stderr
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert r["learner"]["half_up_rad"] == pytest.approx(0.030, abs=0.003)
+    assert r["learner"]["half_down_rad"] == pytest.approx(0.020, abs=0.003)
+    assert r["full_play_rad"] == pytest.approx(0.050, abs=0.005)
+    for side in ("up", "down"):
+        assert r["sides"][side]["verdict"] == "complete"
+        assert r["sides"][side]["uncrossed_m"] == 0.0 and r["sides"][side]["capped_m"] == 0.0
+    assert len(r["inputs"]["teleop_sha256"]) == 64 and len(r["inputs"]["imu_sha256"]) == 64
+
+
+def test_the_receipt_batches_do_not_move_the_result(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = rep.replay(*session(tmp_path / "a", batch=False), VEH)
+    b = rep.replay(*session(tmp_path / "b", batch=True), VEH)
+    assert b["learner"]["half_up_rad"] == pytest.approx(a["learner"]["half_up_rad"], abs=0.001)
+    assert b["learner"]["half_down_rad"] == pytest.approx(a["learner"]["half_down_rad"], abs=0.001)
+
+
+def test_no_play_learns_about_zero(tmp_path):
+    r = rep.replay(*session(tmp_path, half_up=0.0, half_down=0.0), VEH)
+    assert r["learner"]["half_up_rad"] < 0.003 and r["learner"]["half_down_rad"] < 0.003
+
+
+def test_a_weave_inside_the_play_is_counted_uncrossed(tmp_path):
+    # +-0.04 rad legs inside a 0.117 rad play: the wheel never moves, yet the learner fills its metres
+    legs = [(-0.04, -0.04), (0.04, 0.04)] * 3
+    tele, imu = session(tmp_path, half_up=0.0585, half_down=0.0585, legs=legs)
+    p = run(tele, imu, tmp_path / "learn.json")
+    assert p.returncode == 1
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert r["sides"]["up"]["uncrossed_m"] > 0 and r["sides"]["down"]["uncrossed_m"] > 0
+
+
+def test_a_play_past_the_cap_is_counted_capped(tmp_path):
+    tele, imu = session(tmp_path, half_up=0.08, half_down=0.08, legs=order_sheet_legs(past=0.3))
+    p = run(tele, imu, tmp_path / "learn.json")
+    assert p.returncode == 1
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert r["sides"]["up"]["capped_m"] > 0 and r["sides"]["up"]["median_gap_rad"] > 0.0585
+
+
+def test_without_an_armed_queued_command_nothing_is_learned(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    for d, kw in ((tmp_path / "a", {"commands": False}), (tmp_path / "b", {"port": "held"})):
+        r = rep.replay(*session(d, **kw), VEH)
+        assert r["learner"]["learned_m_up"] == 0.0 and r["learner"]["learned_m_down"] == 0.0
+        assert r["intervals"]["not_commanded"] > 0 and r["intervals"]["observed"] == 0
+
+
+def test_a_gyro_gap_and_lost_counts_are_not_observed(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    clean = rep.replay(*session(tmp_path / "a"), VEH)
+    r = rep.replay(*session(tmp_path / "b", gyro_gap=(20.0, 23.0), lost=(50.0, 52.0)), VEH)
+    assert r["intervals"]["gyro_gap"] > 0 and r["intervals"]["lost_count"] > 0
+    assert r["intervals"]["observed"] < clean["intervals"]["observed"]
+
+
+def test_two_host_boots_are_refused(tmp_path):
+    tele, imu = session(tmp_path, boots=("b1", "b2"))
+    p = run(tele, imu)
+    assert p.returncode == 2 and "REFUSED" in p.stderr
+
+
+def test_the_table_turn_is_the_yaw_to_the_interpolation():
+    ds, dpsi = 0.01, 0.01 * 0.05  # 0.05 1/m
+    assert rep.wheel_yaw(VEH, ds, dpsi) == pytest.approx(dpsi, rel=0.02)
+    assert rep.wheel_yaw(VEH, -ds, -dpsi) == pytest.approx(-dpsi, rel=0.02)
+    assert rep.wheel_yaw(VEH, ds, 0.0) == 0.0
+    assert rep.wheel_yaw(VEH, ds, ds * 5.0) is None  # past the table's curvature range
+
+
+def test_mcu_times_follow_the_least_receipt_offset():
+    mcu = np.array([0, 10_000, 20_000, 30_000], dtype=np.int64)  # us
+    host = np.array([5_000, 25_000, 25_000, 33_000], dtype=np.int64) * 1000 + 7  # batches share a receipt
+    t = rep.state_times(mcu, host, np.zeros(4, dtype=np.int64))
+    assert np.all(np.diff(t) == 10_000_000)  # the MCU's spacing kept
+    assert t[3] <= host[3]
