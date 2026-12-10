@@ -1915,18 +1915,39 @@ def _layer_sensors(layer_cfg: dict) -> dict:
     return out
 
 
+def git_head(repo: Path) -> str | None:
+    """The checkout's HEAD commit read from its files (a worktree's ``gitdir``, loose or packed refs); None when it
+    cannot be read. A record field only."""
+    try:
+        git = Path(repo) / ".git"
+        if git.is_file():
+            git = (git.parent / git.read_text().split("gitdir:", 1)[1].strip()).resolve()
+        common = git
+        if (git / "commondir").is_file():
+            common = (git / (git / "commondir").read_text().strip()).resolve()
+        head = (git / "HEAD").read_text().strip()
+        if not head.startswith("ref:"):
+            return head or None
+        ref = head[4:].strip()
+        for base in (git, common):
+            if (base / ref).is_file():
+                return (base / ref).read_text().strip() or None
+        packed = common / "packed-refs"
+        if packed.is_file():
+            for line in packed.read_text().splitlines():
+                if line.endswith(" " + ref):
+                    return line.split(" ", 1)[0]
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def insert_depth_observer(prep: RunPrep, layer, out_dir):
     """B3: the insert-depth observer of an ``observe`` run, its worker started now (warmed during the start-up; not
     ready at an insertion's start: observe off for the run with a warning)."""
-    import subprocess
-
     from forklift_core.live.insert_depth_real import InsertDepthObserver, MatchWorker
 
-    try:
-        rev = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
-                             timeout=5).stdout.strip() or None
-    except Exception:  # noqa: BLE001 -- a record field only
-        rev = None
+    rev = git_head(REPO)  # file reads only (Codex impl round 1 P2-5: no process inside the start-up budget)
     worker = MatchWorker()
     worker.start()
     settings = {"layer_sha256": prep.hashes.get("layer"), "lidar_sha256": prep.hashes.get("lidar"),

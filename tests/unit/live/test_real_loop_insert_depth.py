@@ -40,3 +40,91 @@ def test_the_c_missions_stand_gives_p0_and_the_lift_decides_the_row(c_open, tmp_
     # box outline too little axis information for a verdict -- the match ran on the pair the wiring chose
     assert row["odom_travel_m"] == pytest.approx(0.45, abs=0.01) and row["npz"] == "insert_depth/t_1.npz", row
     assert (row["reason"], row["match_reason"]) == ("tilt_unknown", "axis_information"), row
+
+
+# --- the hooks on a stand-in loop (Codex B3-2 impl round 1) ----------------------------------------------------------
+import subprocess  # noqa: E402
+import types  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+from forklift_core.live import real_run as rr  # noqa: E402
+from forklift_core.live.real_layer import RealScan  # noqa: E402
+from forklift_core.live.real_loop import RealLoop  # noqa: E402
+
+
+class Spy:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        def rec(*a, **k):
+            self.calls.append((name, a, k))
+            return []
+        return rec
+
+
+def stand_in(phase="insert", transitions=()):
+    core = SimpleNamespace(state={"transitions": list(transitions)}, ms=SimpleNamespace(phase=phase),
+                           commands=SimpleNamespace(mission_id="m1", mission_gen=1, status="running", end_reason=None),
+                           paths={"insert": SimpleNamespace(poses=[(1.0, 0.0, 0.0)])},
+                           hooks=SimpleNamespace(rear=lambda: (0.0, 0.0, 0.0)))
+    fake = SimpleNamespace(insert_depth=Spy(), core=core, _t=lambda ns: ns / 1e9, odom_pose=(0.0, 0.0, 0.0),
+                           _id_seen=0, _id_open=None, _id_src_gen=None, _id_src_changes=0, _id_scan_serial=0,
+                           scan_boundaries=0, odom_gen=0, imu_watch=None, real_layer=None, rows=[])
+    for name in ("_insert_depth_tick", "_insert_depth_end", "_insert_depth_event", "_insert_depth_error",
+                 "_insert_depth_gens", "insert_depth_scans", "_insert_depth_state"):
+        setattr(fake, name, types.MethodType(getattr(RealLoop, name), fake))
+    fake._emit = fake.rows.append
+    fake.warn = lambda *a, **k: None
+    return fake
+
+
+def test_a_transition_whose_phase_never_changed_is_no_end():
+    """P2-3: the core appends the row before the phase changes; an exception between leaves the phase in insert --
+    no lifted end, the insertion stays open until the mission's end says how it ended."""
+    f = stand_in(transitions=[{"from": "approach", "to": "insert", "time_s": 1.0}])
+    f._insert_depth_tick(int(1.02e9))
+    f.core.state["transitions"].append({"from": "insert", "to": "lift", "time_s": 2.0})
+    f._insert_depth_tick(int(2.02e9))
+    assert [c[0] for c in f.insert_depth.calls if c[0] != "poll"] == ["insert_started"]
+    f.core.commands.status, f.core.commands.end_reason = "recovery_required", "insert_end:boom"
+    f._insert_depth_tick(int(2.04e9))
+    ended = [c for c in f.insert_depth.calls if c[0] == "insert_ended"]
+    assert len(ended) == 1 and ended[0][2]["lifted"] is False and ended[0][2]["reason"] == "insert_end:boom"
+
+
+def test_the_state_hook_takes_the_ticks_own_look_and_never_asks_the_port():
+    """P2-1: ``port.outstanding`` moves the port's settled-since; the hook reads the tick's own look instead."""
+    f = stand_in()
+
+    class NoPort:
+        def outstanding(self, *_):
+            raise AssertionError("a look of its own")
+    f.port, f._motion_mcu_until, f._outstanding_kind = NoPort(), 100, "settled"
+    state = SimpleNamespace(lift_m=0.01, mcu_time_us=200)
+    f._insert_depth_state((0.0, 0.1, (0.0, 0.0, 0.0), True, True), state, 0)
+    f._outstanding_kind = "pending"
+    f._insert_depth_state((0.1, 0.2, (0.0, 0.0, 0.0), True, True), state, 0)
+    got = [c[1][0].settled for c in f.insert_depth.calls if c[0] == "offer_state"]
+    assert got == [True, False] and not f.rows
+
+
+def test_a_replay_producer_change_is_a_boundary_for_scans_and_states():
+    """P2-4: the replay's scans carry the producer generation told to SLAM; a change bumps the observer's boundary."""
+    f = stand_in()
+    n = 4
+
+    def scan(gen):
+        return RealScan("lidar", 0.0, 0.1, np.zeros(n), np.ones(n), np.ones(n, bool), np.zeros(n, bool),
+                        source_gen=gen)
+    f.insert_depth_scans([scan((1, 7)), scan((1, 7)), scan((1, 8))])
+    got = [c[1][0].boundary for c in f.insert_depth.calls if c[0] == "offer_scan"]
+    assert got == [0, 0, 1] and f._insert_depth_gens()[1] == 1 and not f.rows
+
+
+def test_git_head_reads_the_checkouts_commit_from_its_files():
+    """P2-5: no process inside the start-up budget; the same commit ``git rev-parse`` gives."""
+    want = subprocess.run(["git", "-C", str(rr.REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    assert rr.git_head(rr.REPO) == want.strip()

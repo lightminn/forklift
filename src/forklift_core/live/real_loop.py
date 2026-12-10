@@ -3393,10 +3393,6 @@ class RealLoop:
         return (self.frozen.pallet_id, tuple(float(v) for v in self.frozen.pose), int(self.core.obstacle["version"]))
 
     def scan_boundary(self, now_ns: int, sensor) -> None:
-        self.scan_boundaries += 1  # B3: the scan generation the insert-depth observer binds its scans and STATEs to
-        self._scan_boundary(now_ns, sensor)
-
-    def _scan_boundary(self, now_ns: int, sensor) -> None:
         """The operating run's scan evidence boundary (U3a, plan 2.5; Codex U3 split rounds 1-3): a producer change or a
         lost qualification. The layer's end latches (``scan_generation_changed``: stop, DISARM, no resume of its
         own); its grid, installed result, planning grid and placed scans go and the computing ones are stale by their
@@ -3654,6 +3650,7 @@ class RealLoop:
         the host's validity cap: the MCU stops acting on it there whatever the link's delay) --, with the link fresh,
         the speed reading valid, the lift steady over them, the odometry continuous and SLAM fresh."""
         kind, since = self.port.outstanding(now_ns)
+        self._outstanding_kind = kind  # B3-2: the tick's own look, read by the insert-depth STATE hook (no new look)
         standing = False
         if kind == "settled" and since is not None and self.host.health(now_ns).fresh and self.speed.valid:
             until = self._motion_mcu_until
@@ -4141,8 +4138,8 @@ class RealLoop:
                 continue
             good.append((gen, lo, hi, accel))
         for gen, lo, hi, accel in sorted(good, key=lambda b: b[2]):
-            self.imu_watch.add_interval(gen, lo, hi, accel, upto)
-            if self.insert_depth is not None:
+            refused = self.imu_watch.add_interval(gen, lo, hi, accel, upto)
+            if self.insert_depth is not None and refused is None:  # only the samples the watch counted
                 self._insert_depth_imu(lo, hi, accel)
         current = getattr(self.imu_source, "generation", None)
         if current is not None and not self.imu_backlog:
@@ -5500,8 +5497,10 @@ class RealLoop:
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
     standstill = None  # PR-c2 C-hw: the StandstillScans the run feeds raw scans to (None: no record)
     insert_depth = None  # B3: the InsertDepthObserver of an ``observe`` run (None: off)
-    scan_boundaries = 0
+    _outstanding_kind = None  # the latest ``port.outstanding`` kind the tick's ``_still`` saw
     _id_seen = 0
+    _id_src_gen = None  # the replay source's last producer generation seen on a scan, and its changes so far
+    _id_src_changes = 0
     _id_open = None  # (mission id, insert start s) while the observer holds an insertion open
     _id_scan_serial = 0
 
@@ -5509,7 +5508,7 @@ class RealLoop:
     # changes a command, every call is inside a try and an error is a record row
     def _insert_depth_gens(self) -> tuple:
         imu = getattr(self, "imu_watch", None)
-        return (int(self.odom_gen), int(self.scan_boundaries),
+        return (int(self.odom_gen), int(self.scan_boundaries) + int(self._id_src_changes),
                 int((getattr(imu, "counts", None) or {}).get("generation", 0)))
 
     def _insert_depth_error(self, where: str, exc: Exception) -> None:
@@ -5517,13 +5516,14 @@ class RealLoop:
 
     def _insert_depth_state(self, entry, state, rx_ns: int) -> None:
         """Each STATE's history entry with its lift and the loop's own still evidence (``_still()``'s): measured on the
-        MCU clock after every movable frame's MCU deadline, no movable command outstanding."""
+        MCU clock after every movable frame's MCU deadline, no movable command outstanding at the tick's own look
+        (Codex impl round 1 P2-1: a look of its own would move the port's settled-since and cost a DRIVE-history
+        copy per STATE)."""
         try:
             from forklift_core.live.insert_depth_real import StateEntry
 
-            kind, _since = self.port.outstanding(int(rx_ns))
             until = self._motion_mcu_until
-            settled = kind == "settled" and (until is None or int(state.mcu_time_us) > until)
+            settled = self._outstanding_kind == "settled" and (until is None or int(state.mcu_time_us) > until)
             lift = float("nan") if state.lift_m is None else float(state.lift_m)
             lo, hi, pose, cont, incl = entry[:5]
             self.insert_depth.offer_state(StateEntry(float(lo), float(hi), tuple(float(v) for v in pose), bool(cont),
@@ -5547,11 +5547,16 @@ class RealLoop:
 
             rmin = float(self.real_layer.grid_config.range_min_m) if self.real_layer is not None else 0.0
             for sc in scans:
+                src = getattr(sc, "source_gen", None)
+                if src is not None and src != self._id_src_gen:
+                    if self._id_src_gen is not None:
+                        self._id_src_changes += 1  # a replay producer change: a boundary for the observer
+                    self._id_src_gen = src
                 self._id_scan_serial += 1
                 n = len(sc.ranges_m)
                 lim = sc.limit_m if sc.limit_m is not None else np.full(n, np.inf)
                 self.insert_depth.offer_scan(IdScan(float(sc.first_s), float(sc.last_s), sc.angles_rad, sc.ranges_m,
-                                                    sc.valid, sc.self_hit, lim, rmin, int(self.scan_boundaries),
+                                                    sc.valid, sc.self_hit, lim, rmin, self._insert_depth_gens()[1],
                                                     self._id_scan_serial))
         except Exception as exc:  # noqa: BLE001
             self._insert_depth_error("scan", exc)
@@ -5594,7 +5599,10 @@ class RealLoop:
                                       rear=tuple(float(v) for v in core.hooks.rear()), goal=goal,
                                       mission_id=cmd.mission_id, mission_gen=cmd.mission_gen)
                     self._id_open = (cmd.mission_id, float(tr["time_s"]))
-                elif tr.get("from") == "insert" and tr.get("to") != "insert" and self._id_open is not None:
+                elif (tr.get("from") == "insert" and tr.get("to") != "insert" and self._id_open is not None
+                      and not (tr is trs[-1] and core.ms.phase == "insert")):
+                    # Codex impl round 1 P2-3: the core appends the row before it changes the phase; a transition
+                    # whose phase never changed (an exception between) is not an end -- the mission's end below is
                     lifted = tr.get("to") == "lift"
                     self._insert_depth_end(float(tr["time_s"]), lifted=lifted,
                                            reason=None if lifted else f"to:{tr.get('to')}")
