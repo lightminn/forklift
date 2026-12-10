@@ -554,6 +554,8 @@ SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
   || { echo "SPARSE_MIN_RETURNS needs MODE=slam (MODE=truth runs no SLAM bridge)"; exit 2; }
 [ "$SLAM_WINDOW" != 0.8 ] || [ "$SPARSE_MIN_RETURNS" -ge 150 ] \
   || { echo "SPARSE_MIN_RETURNS must be at least 150 with SLAM_WINDOW=0.8 (a sparse keyframe jumps 2-11 m at 0.8)"; exit 2; }
+[ "$EXTRA_NEAR_TRACKING" = 0 ] || [ "$SPARSE_MIN_RETURNS" = "$SMR_DEFAULT" ] \
+  || { echo "--near-tracking needs SPARSE_MIN_RETURNS=$SMR_DEFAULT on $BASE_NAME (its contract was measured so)"; exit 2; }
 if [ "$BASE_NAME" = trailer ] && [ -z "$EXIT_CLEARANCE" ] && [ "$EXTRA_SETS_EXIT" = 0 ] \
     && awk -v k="$KEEPOUT" 'BEGIN { exit !(k + 0 == 0) }'; then
   EXIT_CLEARANCE=0.30

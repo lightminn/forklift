@@ -713,3 +713,14 @@ def test_one_scenes_pairs_on_different_sparse_gates_are_not_pooled(tmp_path, rep
         return ks, kg
     r = J.judge(build(tmp_path, cb=gates, ca=ca_better), repo)
     assert r["verdict"] == "판정 불가" and r["cb"]["slam_setups"]
+
+
+def test_the_selection_itself_drops_mixed_slam_setups(tmp_path, repo):
+    # the preliminary C-b entry (docs/validation/2026-12-03-gyro-c-prelim/cb_judge.py) calls select_pairs and cb_items
+    # directly: the mix is refused there, not only in judge() (Codex PR-2 implementation review 2 P2)
+    def mixed(scene, seed):
+        ks, kg = better(scene, seed)
+        w = {"defaults": {"SLAM_WINDOW": "0.8", "SPARSE_MIN_RETURNS": "150"}} if scene == "aisle_rack" else {}
+        return {**ks, **w}, {**kg, **w}
+    sel = J.select_pairs("cb", build(tmp_path, cb=mixed)["cb"], repo)
+    assert sel["judged"] == [] and sel["slam_setups"] and len(sel["excluded"]) > J.EXCLUDED_CAP["cb"]

@@ -501,6 +501,9 @@ def _sha256_file(path) -> str | None:
         return None
 
 
+SNAP_MAPPING_PARAMS = "ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml"
+
+
 def preflight_inputs(runs, runner) -> dict:
     """path -> sha256 of every file a preflight verdict rests on: the runs' launch files, the runner, the snapshots'
     launchers and SLAM bundle registry."""
@@ -514,6 +517,10 @@ def preflight_inputs(runs, runner) -> dict:
             rels.append(run.env["LAYER_BUDGET"])
         for rel in rels:
             path = os.path.join(run.cwd or ".", rel)
+            if os.path.isfile(path):
+                paths.add(os.path.realpath(path))
+        if run.env.get("SNAP"):  # riib reads its mapping YAML under SNAP, which may differ from cwd (Codex PR-2 impl 2)
+            path = os.path.join(run.cwd or ".", run.env["SNAP"], SNAP_MAPPING_PARAMS)
             if os.path.isfile(path):
                 paths.add(os.path.realpath(path))
     out = {p: _sha256_file(p) for p in sorted(paths)}

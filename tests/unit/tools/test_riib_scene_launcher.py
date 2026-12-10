@@ -1022,6 +1022,10 @@ def test_the_near_tracking_contract_keeps_its_measured_slam_setup(tmp_path):
     assert out.returncode == 0 and "SPARSE_MIN_RETURNS=150\n" in (tmp_path / "out2/riib_defaults.txt").read_text()
     out = dry_run(tmp_path, scene="line_2", out=tmp_path / "out3", EXTRA_ARGS="--near-tracking", SLAM_WINDOW="0.8", **near)
     assert out.returncode == 2 and "SLAM_WINDOW" in out.stdout + out.stderr
+    # nor another gate than the measured one (Codex PR-2 implementation review 2 P2)
+    out = dry_run(tmp_path, scene="line_2", out=tmp_path / "out4", EXTRA_ARGS="--near-tracking",
+                  SPARSE_MIN_RETURNS="150", **near)
+    assert out.returncode == 2 and "SPARSE_MIN_RETURNS=0" in out.stdout + out.stderr
 
 
 def test_the_08_window_needs_its_params_in_the_snapshot(tmp_path):

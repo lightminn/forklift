@@ -483,7 +483,12 @@ def select_pairs(kind: str, entries: list[dict], repo: Path) -> dict:
         for spare in spares:
             if spare not in used_spares and (rows.get((scene, spare)) or {}).get("attempts"):
                 notes.append(f"{scene}_s{spare}: a spare run with no external main pair to replace -- not judged")
-    return {"judged": judged, "excluded": excluded, "pending": pending, "notes": notes, "reruns_left": budget}
+    setups = slam_setup_mix(judged) if kind == "cb" else []
+    if setups:  # pairs on different SLAM set-ups are not pooled: every entry point sees none judged (Codex PR-2 impl 2)
+        excluded += [(p["label"], "SLAM set-up mix: " + "; ".join(setups)) for p in judged]
+        judged = []
+    return {"judged": judged, "excluded": excluded, "pending": pending, "notes": notes, "reruns_left": budget,
+            "slam_setups": setups}
 
 
 # ---------------------------------------------------------------- statistics
@@ -726,7 +731,7 @@ def judge(runs: dict, repo: Path) -> dict:
         pending += sel["pending"]
         merged = _merge(item_fn(sel["judged"], "drop"), item_fn(sel["judged"], "fill"))
         over = len(sel["excluded"]) > EXCLUDED_CAP[kind]
-        setups = slam_setup_mix(sel["judged"]) if kind == "cb" else []
+        setups = sel["slam_setups"]
         over = over or bool(setups)
         for n in names:
             items[n] = None if over else merged[n]["pass"]

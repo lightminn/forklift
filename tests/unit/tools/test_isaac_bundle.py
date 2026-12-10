@@ -2333,3 +2333,16 @@ def test_the_isaac_mapping_params_are_among_the_inputs(tmp_path):
     (tmp_path / "runner.py").write_text("")
     got = ib.preflight_inputs([ib.Run(name="a", argv=["true"], cwd=str(tmp_path), env={})], tmp_path / "runner.py")
     assert os.path.realpath(tmp_path / rel) in got
+
+
+def test_the_mapping_params_under_a_runs_own_snap_are_among_the_inputs(tmp_path):
+    # riib reads the YAML under $SNAP, not the run's cwd (Codex PR-2 implementation review 2 P2)
+    rel = "ros2/src/forklift_bringup/config/slam_toolbox_isaac_online_mapping.yaml"
+    snap = tmp_path / "snap"
+    (snap / rel).parent.mkdir(parents=True)
+    (snap / rel).write_text("slam_toolbox: {}\n")
+    (tmp_path / "cwd").mkdir()
+    (tmp_path / "runner.py").write_text("")
+    got = ib.preflight_inputs([ib.Run(name="a", argv=["true"], cwd=str(tmp_path / "cwd"), env={"SNAP": str(snap)})],
+                              tmp_path / "runner.py")
+    assert os.path.realpath(snap / rel) in got
