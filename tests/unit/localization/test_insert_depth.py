@@ -329,3 +329,17 @@ def test_the_check_computes_no_brute_force_normals(monkeypatch):
     monkeypatch.setattr(insert_depth, "_normals", counted)
     m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0)), 0.40)
     assert m.verdict == "measured" and calls["n"] == 0
+
+
+def test_an_end_leave_out_still_needs_30_reference_points(monkeypatch):
+    """Codex B2c review 2 P2: with the full P0 as a shared reference the 30-point floor was checked on the live side
+    only; a 29-point P0 passed where it was one_face before."""
+    from forklift_core.localization import insert_depth
+
+    p0, end = scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0))
+    full = insert_depth._reference(p0)
+    monkeypatch.setattr(insert_depth, "_reference", lambda pts: (full[0][:29], full[1][:29], full[2])
+                        if len(np.asarray(pts).reshape(-1, 2)) == len(p0) else full)
+    monkeypatch.setattr(insert_depth, "match_insertion", lambda *a, **k: insert_depth.InsertMeasure(
+        "measured", "ok", 0.40, 500.0, (0.40, 0.0, 0.0)))
+    assert measure_insertion(p0, end, 0.40).reason == "one_face"

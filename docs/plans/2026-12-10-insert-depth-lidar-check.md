@@ -339,7 +339,10 @@ a leave-out's remaining points kept a moved face's pull and moved a synthetic le
 scipy (not a declared dependency; the Jetson's extras do not name it), the brute force as before (Codex review 1 P2).
 Nothing checked changes (no fewer leave-outs, no fewer points). On seed 40's scans with the run's noise, five draws:
 the same verdicts and the same lowest and highest match to 0.01 mm; 0.14-0.19 s a check against 8.1-10.9 s. The first
-check in a process also pays scipy's import (about 2 s on the laptop, once).
+check in a process also pays scipy's import (about 2 s on the laptop, once). Codex review 2: the 30-point floor is checked on
+both sides again (P2, applied); the normals' sixth neighbour under an exact distance tie is the k-d tree's, not the full
+sort's (P2 raised, not taken: it needs points at exactly equal distances, a binary-exact synthetic grid -- the
+recorded noisy scans have none and match the old code to 0.01 mm -- and neither tie order is the more correct).
 
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 

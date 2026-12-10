@@ -231,12 +231,11 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     for ref, live in trials:
         if time.monotonic() - start >= time_limit_s:
             return late
-        if isinstance(ref, np.ndarray):  # a P0 leave-out: its own tree and normals
-            if len(ref) < 30 or len(live) < 30:
-                return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
-            ref = _reference(ref)
-        elif len(live) < 30:
+        points_ = ref if isinstance(ref, np.ndarray) else ref[0]
+        if len(points_) < 30 or len(live) < 30:  # both sides, as before the shared reference (Codex B2c review 2)
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
+        if isinstance(ref, np.ndarray):  # a P0 leave-out: its own tree and normals
+            ref = _reference(ref)
         # half the bar: a leave-out corroborates the full match within agree_m, it is not a measurement of its own
         # (as the spin guard's leave-outs); a part that carried the axis alone still falls far below it
         pose, _, _ = _solve(ref, live, m.pose, axis, inlier_m, axis_min / 2)
