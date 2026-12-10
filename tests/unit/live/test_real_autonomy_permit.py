@@ -465,3 +465,35 @@ def test_a_reject_in_a_batch_is_kept_even_when_a_later_state_of_the_batch_confir
     b.host.tick(b.now)
     b.permit.tick(b.now)
     assert b.permit.reason.startswith("control_stop_rejected")
+
+
+class _Gate:
+    """The console hub's hand-over gate as the permit reads it (plan 2026-12-10-console-hub 3)."""
+
+    def __init__(self, hold):
+        self.hold = hold
+
+    def disarm_hold(self, now_ns):
+        return self.hold
+
+
+def test_a_hub_started_session_disarm_waits_while_the_board_still_brakes_then_starts_by_itself():
+    b = Bench(start=False)
+    b.permit.handover = _Gate("handover:board_stopping")
+    b.permit.start_session(b.now)
+    b.cycle(5)
+    assert not any(isinstance(m, Disarm) for m in b.sent) and not b.permit.session_started
+    assert [e.event for e in b.permit.events].count("session_disarm_held") == 1
+    b.permit.handover.hold = None
+    b.cycle(6)
+    assert any(isinstance(m, Disarm) for m in b.sent) and b.permit.session_started
+
+
+def test_a_held_session_disarm_never_starts_once_the_run_is_closing():
+    b = Bench(start=False)
+    b.permit.handover = _Gate("handover:no_state")
+    b.permit.start_session(b.now)
+    b.permit.cancel_session()
+    b.permit.handover.hold = None
+    b.cycle(5)
+    assert not any(isinstance(m, Disarm) for m in b.sent) and not b.permit.session_started

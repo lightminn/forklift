@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bringup  # noqa: E402
 from forklift_core.hostclock import mono_ceil_ns  # noqa: E402
 from forklift_core.live.bench_link import BenchChannels, BenchLink  # noqa: E402
+from forklift_core.live.handover_gate import HandoverGate, write_close_verdict  # noqa: E402
 from forklift_core.live.real_channels import send_boundary  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
 from forklift_core.mcu_link.messages import (  # noqa: E402
@@ -642,6 +643,7 @@ class Run:
     control_gen: int
     started_ns: int
     phase: str = "recover"
+    handover_wait: str | None = None  # the hub's hand-over gate holds this run's start (plan 2026-12-10-console-hub 3)
     phase_ns: int = 0
     t_stop_us: int | None = None
     run_id: int | None = None
@@ -743,8 +745,12 @@ class BenchConsole:
     """The session: the arbiter's lease and ledger, the board host, one run or one clear at a time."""
 
     def __init__(self, device, *, runs_root: Path, clock=time.monotonic_ns, epoch: int | None = None,
-                 initial_seq: int | None = None) -> None:
+                 initial_seq: int | None = None, handover=None) -> None:
         self.clock = clock
+        # the console hub's hand-over gate (plan 2026-12-10-console-hub 3): a hub-started session starts no run until
+        # its own connection saw the truck stand; ``exit_unconfirmed``: the exit closed a run or clear unconfirmed
+        self.handover = handover
+        self.exit_unconfirmed: str | None = None
         self.runs_root = Path(runs_root).expanduser()
         self.epoch = epoch if epoch is not None else secrets.randbits(48)
         self.arbiter = Arbiter(self.epoch, ArbiterConfig(bench_requests=True, request_tokens=True),
@@ -829,6 +835,8 @@ class BenchConsole:
             self._emit(r, {"t": what, "host_ns": int(self.clock()), **dict(info), **fields, **extra})
 
     def _on_state(self, st, received_ns: int) -> None:
+        if self.handover is not None:
+            self.handover.on_state(int(received_ns), st)
         self.new_states.append((st, received_ns))
         self.recent_rx.append((st.boot_id, st.last_rx_seq & 0xFFFF))
         r = self.run
@@ -1085,6 +1093,8 @@ class BenchConsole:
             # own zero -- refusing it would leave the arming open and the stop zero unqueueable (round 2 P1-2)
             return True
         if f.kind == "BENCH_ARM":
+            if self.handover is not None and self.handover.motion_hold(now) is not None:
+                return False  # never before the hand-over stand (the run waits for it in recover)
             r = self.run
             if r is None or r.arm_seq is None or seq != r.arm_seq or not self._final_before_arm(r):
                 return False  # not this run's ARM, or the last run's result not written down (A1b-1b r2 P2-4)
@@ -1184,6 +1194,8 @@ class BenchConsole:
             self.boundary_from = self.last_seen
             self.boundary_ok = False
             self.reopen = None
+            if self.handover is not None:
+                self.handover.lost("reopened")  # the stand window starts again on this connection
             self._drop_for_boundary("reopened")  # nothing queued for the old connection is this one's to send
             if self.run is not None:
                 self.run.link_reopened = True
@@ -1338,6 +1350,16 @@ class BenchConsole:
             if self._over(r, now, READY_WAIT_S):
                 self._refuse(r, f"not_disarmed:{st.mode.name}", now)
             return
+        hold = None if self.handover is None else self.handover.motion_hold(now)
+        if hold is not None:
+            # the hand-over wait is not the start failure: the run's own limits count from its end (plan 3)
+            if r.handover_wait is None:
+                self._emit(r, {"t": "handover_wait", "host_ns": now, "reason": hold})
+            r.handover_wait, r.phase_ns = hold, now
+            return
+        if r.handover_wait is not None:
+            self._emit(r, {"t": "handover_open", "host_ns": now, "evidence": self.handover.evidence})
+            r.handover_wait = None
         if r.t_stop_us is None:
             r.t_stop_us = st.mcu_time_us
         if not (p.mode in STOPPED and p.boot_id == st.boot_id and p.arm_gen == st.arm_gen
@@ -2353,7 +2375,7 @@ class BenchConsole:
             "bypass_host": list(r.ask.host_bypass) if r.phase == "drive" and r.nonzero_written else [],
             "advice": self._advice(r.ask), **self._b2_stream(r, now),
             "notes": [n for n, on in (("brake_end_unseen", r.brake_notice), ("result_pair_absent", r.pair_wait_noted))
-                      if on]}
+                      if on], "handover_wait": r.handover_wait}
         return {"t": "bench_state", "session_epoch": self.epoch, "mode": a.mode, "control_gen": a.control_gen,
                 "stops": a.stops, "lease": None if lease is None else {
                     "client_id": lease.client_id,
@@ -2361,7 +2383,22 @@ class BenchConsole:
                 "product": self.host.usb_product, "ready": self.not_ready() is None, "not_ready": self.not_ready(),
                 "reopen": self.reopen, "board": board, "bench": bench, "run": run,
                 "clear": None if self.clear is None else {"phase": self.clear.phase, "cause": self.clear.cause},
-                "last_result": self.last_result}
+                "last_result": self.last_result,
+                "handover": None if self.handover is None else self.handover.view(now)}
+
+    def hub_close_stop(self, now: int) -> str | None:
+        """The exit's stop verdict for the console hub (plan 2026-12-10-console-hub 3): None when no run or clear was
+        closed unconfirmed and the board's newest fresh STATE is out of motion (DISARMED, FAULT, ESTOP)."""
+        if self.exit_unconfirmed is not None:
+            return self.exit_unconfirmed
+        st = self.host.state
+        if st is None:
+            return "no_state"
+        if not self.host.health(now).fresh:
+            return "stale"
+        if st.mode not in STOPPED:
+            return f"board_{st.mode.name.lower()}"
+        return None
 
 
 def _stop_name(v: int):
@@ -2463,8 +2500,10 @@ def shutdown(console: "BenchConsole", *, wait_s: float = STOP_WAIT_S + 1.0, slee
         console.cycle()
         sleep(CYCLE_S)
     if console.clear is not None:
+        console.exit_unconfirmed = "clear_unconfirmed_at_exit"
         console._clear_done(console.clear, "unconfirmed", int(console.clock()), "the tool was stopped")
     if console.run is not None:
+        console.exit_unconfirmed = "run_unconfirmed_at_exit"
         r = console.run
         r.aborted = r.aborted or "unconfirmed_at_exit"  # the first cause stays (tool_exit once a cycle ran)
         console._close(r, int(console.clock()), None)
@@ -2485,6 +2524,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--web-root", default=str(REPO / "console" / "web"))
     p.add_argument("--runs-root", default="~/bench_runs")
     p.add_argument("--duration-s", type=float, default=None)
+    p.add_argument("--hub-fd", type=int, default=None,
+                   help="the console hub's pipe (plan 2026-12-10-console-hub 3): the exit's stop verdict as one line")
+    p.add_argument("--handover-gate", action="store_true",
+                   help="hub-started: no run starts until this connection saw the truck stand")
     return p
 
 
@@ -2517,13 +2560,15 @@ def _main(argv, box: dict) -> int:
     signal.signal(signal.SIGTERM, _terminate)
     signal.signal(signal.SIGINT, _terminate)  # Ctrl-C too (round 4 P1): never an exception mid-frame
     holder = {}
+    verdict = {"why": "not_started"}  # the hub's stop verdict: set by the loop's shutdown, else why there was none
     gate = lambda f, w: holder["c"].gate(f, w)  # noqa: E731 -- bound at every opening, a reopening too
     dev = None
     server = None
     try:
         if args.model:
             dev = ModelDevice(args.model, gate)  # the child exists from here: the finally below ends it
-            console = BenchConsole(dev, runs_root=Path(args.runs_root))
+            console = BenchConsole(dev, runs_root=Path(args.runs_root),
+                                   handover=HandoverGate() if args.handover_gate else None)
             holder["c"] = console
             end_wait = time.monotonic() + 3.0
             while console.host.state is None and time.monotonic() < end_wait and not stop_asked["v"]:
@@ -2535,7 +2580,8 @@ def _main(argv, box: dict) -> int:
         else:
             dev = ReconnectingLink(args.device, baud=args.baud, exclusive=True, clock=time.monotonic_ns,
                                    link_factory=lambda fd: BenchTtyLink(fd, gate=gate))
-            console = BenchConsole(dev, runs_root=Path(args.runs_root))
+            console = BenchConsole(dev, runs_root=Path(args.runs_root),
+                                   handover=HandoverGate() if args.handover_gate else None)
             holder["c"] = console
             try:
                 dev.open_first(console.host, time.monotonic_ns())
@@ -2572,6 +2618,7 @@ def _main(argv, box: dict) -> int:
             pass
         finally:
             shutdown(console)
+            verdict["why"] = console.hub_close_stop(int(console.clock()))
     finally:
         def stop_server():
             if server is not None:
@@ -2589,7 +2636,13 @@ def _main(argv, box: dict) -> int:
 
         from real_mcu_link import run_all
 
-        run_all(stop_server, release)  # the release runs even when the server's stop failed (round 4 P2-3)
+        def hub_verdict():
+            if args.hub_fd is not None:
+                why = verdict["why"]
+                write_close_verdict(args.hub_fd, mode="bench", stop="confirmed" if why is None else "unconfirmed",
+                                    reason=why, detail={"release_failed": bool(box.get("release_failed"))})
+
+        run_all(stop_server, release, hub_verdict)  # the release runs even when the server's stop failed (r4 P2-3)
     return 0
 
 

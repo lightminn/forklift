@@ -63,6 +63,10 @@ class AutoPermit:
 
         self._rng = rng or random.SystemRandom()
         self._session: dict | None = None  # the session check: the two DISARMs' seqs and the boot
+        # the console hub's hand-over gate (plan 2026-12-10-console-hub 3; RealLoop.set_handover): the session's first
+        # DISARM waits while the board still says ARMED or STOPPING -- a DISARM then could cut the last brake short
+        self.handover = None
+        self._session_held = False
 
     def bind(self, *, transmit, arbiter_stop, collect) -> None:
         self._transmit, self._arbiter_stop, self._collect = transmit, arbiter_stop, collect
@@ -92,7 +96,15 @@ class AutoPermit:
         """The executor's first act: a DISARM, whatever the last executor left. ``session_started`` only after the
         session check (Codex 4b round 5, the teleop bridge's): a fresh DISARMED naming exactly the first DISARM's
         seq, then a second DISARM written a random distance of 1024 to 64512 seqs on, answered exactly on the same
-        boot -- an earlier executor's late STATEs cannot match both (about 2^-32)."""
+        boot -- an earlier executor's late STATEs cannot match both (about 2^-32). Hub-started: held while the
+        hand-over gate holds the DISARM (``tick`` starts it then)."""
+        hold = None if self.handover is None else self.handover.disarm_hold(now_ns)
+        if hold is not None:
+            if not self._session_held:
+                self._note(now_ns, "session_disarm_held", hold)
+            self._session_held = True
+            return
+        self._session_held = False
         self.port.new_control_generation()
         self.host.request_disarm(now_ns)
         self._asked_disarm(now_ns)
@@ -148,6 +160,8 @@ class AutoPermit:
     def tick(self, now_ns: int) -> None:
         """Each loop cycle after the host's STATEs and ``host.tick``."""
         host = self.host
+        if self._session_held and self.handover.disarm_hold(now_ns) is None:
+            self.start_session(now_ns)  # the hand-over's hold ended: the session check starts now
         s, rx = host.state, host.state_rx_ns
         sess = self._session
         if self._disarm_first_ns is not None and self._disarmed_after_write(now_ns):
@@ -420,8 +434,10 @@ class AutoPermit:
         return None
 
     def cancel_session(self) -> None:
-        """The run is closing (6a-2b design 10.6): a session check under way sends no second DISARM."""
+        """The run is closing (6a-2b design 10.6): a session check under way sends no second DISARM, and one the
+        hand-over still held never starts (the closing's own latch DISARMs)."""
         self._session = None
+        self._session_held = False
 
     def arbiter_callbacks(self):
         """The arbiter's ``rearm_refusal`` and ``on_rearmed`` for this permit: the arbiter passes monotonic **seconds**,

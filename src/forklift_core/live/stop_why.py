@@ -93,6 +93,11 @@ ARM_WAIT_TEXT: dict[str, str] = {
     "older_drive_may_act": "이전 명령이 끝나기를 기다림",
     "not_standing": "차가 멈추기를 기다림",
     "state_unknown": "보드 상태 모름",
+    # the console hub's hand-over (plan 2026-12-10-console-hub 3): the previous mode's stop is checked here first
+    "handover:no_state": "이전 모드 정지 확인 대기 — 보드 상태가 오지 않음",
+    "handover:waiting_disarmed": "이전 모드 정지 확인 대기 — 보드가 DISARMED 가 되기를 기다림",
+    "handover:standing": "이전 모드 정지 확인 중 — 바퀴 정지",
+    "handover:no_wheel_measurement": "이전 모드 정지 확인 중 — 바퀴 측정 없음, DISARMED 유지로 대신함",
 }
 
 
@@ -132,7 +137,7 @@ def stop_text(reason: str) -> str:
 def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[str, int] | None,
              arm_wait: str | None, clock_progress: tuple[float, float] | None = None,
              degrade: bool = False, clear_answer: str | None = None,
-             advisory: str | None = None) -> dict | None:
+             advisory: str | None = None, handover: dict | None = None) -> dict | None:
     """The top line: ``{"tone": "bad" | "wait", "text": str, "faults": [bit names], "clear": bool}`` or None.
 
     Order: the board faulted or in e-stop (CLEAR offered), then the console stopped (with the board's bits at the
@@ -163,6 +168,10 @@ def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[
         w = ARM_WAIT_TEXT.get(arm_wait, arm_wait)
         if arm_wait == "clock_rate_unverified" and clock_progress is not None:
             w += f" {clock_progress[0]:.0f}/{max(clock_progress[1], clock_progress[0]):.0f} s"
+        if arm_wait.startswith("handover:") and handover is not None:
+            w += f" {handover['stand_s']:.1f}/{handover['need_s']:.1f} s"
+            if handover.get("wheel_faults"):
+                w += f" ({', '.join(handover['wheel_faults'])})"
         return {"tone": "wait", "text": f"무장 대기: {w}", "faults": [], "clear": False}
     if advisory is not None:
         return {"tone": "wait", "text": f"장애물 있음(사람 판단) — {stop_text(advisory)}", "faults": [], "clear": False}
