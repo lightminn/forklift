@@ -57,7 +57,8 @@ fi
 # reported on request (its own baselines; never mixed with the default's), nothing else (no other age table).
 ENCODER_MODEL=${ENCODER_MODEL:-team_spec_quantized}
 case "$ENCODER_MODEL" in reported|team_spec_quantized) ;; *) echo "ENCODER_MODEL must be reported or team_spec_quantized"; exit 2;; esac
-case "${EXPLORE:-off}" in off) ;; on) [ -n "${TOUR:-}" ] && { echo "EXPLORE=on drives without a TOUR"; exit 2; } ;;
+case "${EXPLORE:-off}" in off) ;; on) [ -n "${TOUR:-}" ] && { echo "EXPLORE=on drives without a TOUR"; exit 2; }
+  [ -n "${SCENE_FILE:-}" ] || { echo "EXPLORE=on needs SCENE_FILE (its walls are the verdict's truth)"; exit 2; } ;;
   *) echo "EXPLORE must be off or on"; exit 2;; esac
 GYRO=${GYRO:-off}
 # gyro plan v5 A5: GYRO_MODEL / GYRO_LAYER name the model and the obstacle layer carrying the age table made for it
@@ -301,7 +302,8 @@ term_relay_hold probe
 PROBE=$!
 term_relay_add "$PROBE"
 term_relay_wait "$PROBE"
-echo "probe exit $TERM_RELAY_RC $(date -Is)"
+prc=$TERM_RELAY_RC
+echo "probe exit $prc $(date -Is)"
 WD=""
 if [ "${EXPLORE:-off}" = on ]; then
   # the explorer's probe ended the session, or could not (a refused or unanswered session_end, a closed socket): the
@@ -336,12 +338,30 @@ if [ ! -f "$RIGID_FROM" ] && [ -n "${RIGID_RUN:-}" ]; then
 fi
 [ -n "$RIGID_FROM" ] && [ -f "$RIGID_FROM" ] && "$VENV_PY" "$ROOT/tools/list_rigid_bodies.py" "$RIGID_FROM" \
   "$OUT/rigid_bodies.json" > "$OUT/rigid_bodies.log" 2>&1
+EXPLORE_CHECK=()  # an autonomous survey: its verdict from the probe's report, the scene's walls and the zone (plan 6.6)
+[ "${EXPLORE:-off}" = on ] && EXPLORE_CHECK=(--explore-probe "$OUT/probe.json" --scene-file "$SCENE_FILE"
+                                            --explore-zone "${EZ[@]}")
 "$VENV_PY" "$ROOT/tools/slam_survey_bundle.py" --epoch "$EP" --readback "$OUT/readback" \
   --rigid-bodies "$OUT/rigid_bodies.json" "${RIGID_REF[@]}" --tour-config "${TOUR_CONFIG:-$ROOT/config/slam_survey_tour.yaml}" \
   ${TOUR:+--tour-path "$TOUR" --probe "$OUT/probe.json"} --slam-params "$ROOT/$MAP_PARAMS" \
   --image "$(docker image inspect -f '{{.Id}}' forklift/ros2-dev:jazzy)" \
-  ${REFERENCE_RUN:+--reference-run "$REFERENCE_RUN"} --out "$OUT/bundle" --report "$OUT/survey_report.json"
+  ${REFERENCE_RUN:+--reference-run "$REFERENCE_RUN"} "${EXPLORE_CHECK[@]}" \
+  --out "$OUT/bundle" --report "$OUT/survey_report.json"
 brc=$?
 echo "bundle exit $brc $(date -Is)"
+if [ "${EXPLORE:-off}" = on ]; then
+  # plan 6.6 (PR-2b): an autonomous survey's exit is its own verdict -- the probe and the supervisor ended cleanly,
+  # the bundle was written and explore_check passed; report.ok (coverage, moving: tour and mission inputs) is recorded
+  # beside it, its meaning unchanged
+  ec=$("$VENV_PY" -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+print("pass" if r.get("bundle_written") and (r.get("explore_check") or {}).get("ok") else "fail")' \
+    "$OUT/survey_report.json" 2>/dev/null || echo fail)
+  echo "explore check $ec $(date -Is)"
+  [ "$prc" -ne 0 ] && exit "$prc"
+  [ "$rc" -ne 0 ] && exit "$rc"
+  [ "$ec" = pass ] && exit 0
+  exit 1
+fi
 [ "$rc" -eq 0 ] && exit "$brc"
 exit "$rc"

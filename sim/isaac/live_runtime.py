@@ -152,6 +152,7 @@ class LiveRuntime:
         self._unlisted_errors: set = set()  # results with a record error that are out of the book (the log has them)
         self.io_budget_s = 30.0  # the session end's whole wait on the writer (settles and close share it)
         self._io_deadline: float | None = None
+        self.planner_curvature_inv_m = None  # the runner's planning curvature, published in the state's limits
         self.scene = {"damaged": None}  # the runner latches the scene's damage here (plan D6); in every state
         self.started_wall: float | None = None  # when start() opened the server (None: it never did)
         self.slam_info: dict | None = None  # SLAM localization plan L6: set by the runner for a localization session
@@ -597,6 +598,8 @@ class LiveRuntime:
                 msg["plan"] = plan
             msg["last_result"] = self.results.last  # the session's last mission outcome, after its slot is free
             msg["scene"] = self.scene  # a latched damage: automatic work refused until the scene is reset (D6)
+            if self.planner_curvature_inv_m is not None and isinstance(msg.get("limits"), dict):
+                msg["limits"]["planner_curvature_inv_m"] = self.planner_curvature_inv_m
             if self.slam_info is not None:  # SLAM localization plan L6: absent = online mapping (or not known)
                 msg["slam"] = dict(self.slam_info)
             if self.pose_info is not None:  # the unconfirmed position check (plan 2026-11-02-unconfirmed-runner 4)

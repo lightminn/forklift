@@ -3,6 +3,7 @@ and budgets it records in env.sh; EXPLORE with a TOUR, or a value other than off
 Also the explore scenes (tools/explore_scenes.py): sessions the runner loads, the room in the south hall, the zone
 0.5 m inside its walls, no pallet in the room."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -28,7 +29,8 @@ def short_tmp():
     shutil.rmtree(root, ignore_errors=True)
 
 
-def _env(tmp):
+def _env(tmp, report=None):
+    """``report``: what the stand-in bundle tool writes as survey_report.json (none: it writes nothing)."""
     bin_ = tmp / "bin"
     bin_.mkdir(exist_ok=True)
     docker = bin_ / "docker"
@@ -36,8 +38,13 @@ def _env(tmp):
     docker.chmod(0o755)
     fake = tmp / "fakepy"
     # every call's arguments, one call per block (the supervisor, probe and bundle tools only answer)
+    write = ""
+    if report is not None:
+        (tmp / "report.json").write_text(json.dumps(report))
+        write = (f"case \"$1\" in *slam_survey_bundle.py) for a in \"$@\"; do [ \"$prev\" = --report ] && "
+                 f"cp {tmp / 'report.json'} \"$a\"; prev=$a; done;; esac\n")
     fake.write_text(f"#!/bin/bash\nif [ \"$1\" = -c ]; then exec {sys.executable} \"$@\"; fi\n"
-                    f"{{ printf '%s\\n' \"$@\"; echo ---; }} >> {tmp / 'calls'}\n")
+                    f"{{ printf '%s\\n' \"$@\"; echo ---; }} >> {tmp / 'calls'}\n" + write)
     fake.chmod(0o755)
     return {"PATH": f"{bin_}:{os.environ['PATH']}", "BASE_SCENE": "scene.usda",
             "FORKLIFT_URDF": str(ROOT / "sim/models/dls08_measured/forklift.urdf"), "VENV_PY": str(fake),
@@ -48,10 +55,19 @@ def _calls(tmp):
     return [block.strip().splitlines() for block in (tmp / "calls").read_text().split("---\n") if block.strip()]
 
 
+def _scene(tmp):
+    explore_scenes.main(["--output", str(tmp / "scenes")])
+    return str(tmp / "scenes/explore_wall.json")
+
+
+PASS = {"bundle_written": True, "ok": False, "explore_check": {"ok": True}}
+
+
 def test_explore_on_runs_the_explore_scenario_with_its_zone_and_budgets(short_tmp):
     out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT,
-                         env={**_env(short_tmp), "EXPLORE": "on", "EXPLORE_ZONE": "-1.0 6.0 -2.0 2.0",
-                              "EXPLORE_PATH_M": "80"}, capture_output=True, text=True, timeout=120)
+                         env={**_env(short_tmp, PASS), "EXPLORE": "on", "EXPLORE_ZONE": "-1.0 6.0 -2.0 2.0",
+                              "EXPLORE_PATH_M": "80", "SCENE_FILE": _scene(short_tmp)},
+                         capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stdout + out.stderr
     probe = next(c for c in _calls(short_tmp) if any(a.endswith("live_console_probe.py") for a in c))
     i = probe.index("--scenario")
@@ -60,6 +76,28 @@ def test_explore_on_runs_the_explore_scenario_with_its_zone_and_budgets(short_tm
     assert "--end-session" in probe
     env = (short_tmp / "out/env.sh").read_text().splitlines()
     assert "EXPLORE=on" in env and "EXPLORE_PATH_M=80" in env
+    bundle = next(c for c in _calls(short_tmp) if any(a.endswith("slam_survey_bundle.py") for a in c))
+    i = bundle.index("--explore-probe")
+    assert bundle[i:i + 9] == ["--explore-probe", str(short_tmp / "out/probe.json"), "--scene-file", _scene(short_tmp),
+                               "--explore-zone", "-1.0", "6.0", "-2.0", "2.0"]
+    assert "explore check pass" in out.stdout
+
+
+@pytest.mark.parametrize("report", [None, {"bundle_written": True, "ok": False, "explore_check": {"ok": False}},
+                                    {"bundle_written": False, "ok": False, "explore_check": {"ok": True}},
+                                    {"bundle_written": True, "ok": True}])
+def test_an_explore_survey_exits_on_its_own_verdict_not_report_ok(short_tmp, report):
+    # plan 6.6: written bundle + explore_check pass -> 0; anything else -> 1, whatever report.ok says
+    out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT,
+                         env={**_env(short_tmp, report), "EXPLORE": "on", "SCENE_FILE": _scene(short_tmp)},
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 1 and "explore check fail" in out.stdout, out.stdout[-600:]
+
+
+def test_explore_on_without_a_scene_file_is_refused(short_tmp):
+    out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT,
+                         env={**_env(short_tmp), "EXPLORE": "on"}, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 2 and "SCENE_FILE" in out.stdout + out.stderr
 
 
 def test_without_explore_the_survey_probe_is_unchanged(short_tmp):
@@ -109,7 +147,7 @@ def test_explore_on_a_session_room_passes_the_runners_own_checks(short_tmp):
     explore_scenes.main(["--output", str(short_tmp / "scenes")])
     scene = short_tmp / "scenes/explore_wall.json"
     out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT,
-                         env={**_env(short_tmp), "EXPLORE": "on", "SCENE_FILE": str(scene)},
+                         env={**_env(short_tmp, PASS), "EXPLORE": "on", "SCENE_FILE": str(scene)},
                          capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stdout + out.stderr
     assert "EXTRA_ARGS=--near-capture-redraw\\ always" in (short_tmp / "out/env.sh").read_text()
