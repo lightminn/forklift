@@ -190,6 +190,11 @@ Isaac). Raising the default to `observe` (C14 with the mode on).
 
 ## 6. Self-review
 
+- Codex B3-1 implementation review 2 (2026-12-11): no P1, one P2 left from review 1 and four new, all taken: the
+  verdict pair's file on the saver thread too (the worker matches only); selection newest first, stopped at the first
+  stand, on array views of the history (one selection on a full ring without a stand: about 1.1 ms on the laptop, was
+  32-48 ms); a result taken only with its completion time recorded; a refused save a file field after the verdict's
+  row; a pool found dead at submission turns observe off for the run.
 - Codex B3-1 implementation review 1 (2026-12-11): no P1, six P2, one P3, all taken: the per-beam `limit_m` in the
   filter and the npz; generations compared between `P0` and the end scan; IMU samples wholly inside the window and the
   matcher's own reason kept under `tilt_unknown`; selection by acquisition time; save-only files on a saver thread and

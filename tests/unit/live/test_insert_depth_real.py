@@ -269,7 +269,8 @@ def test_a_standing_pair_gives_one_row_with_the_matched_travel(tmp_path):
     (r,) = rows(ev)
     assert r["verdict"] == "ok" and r["remaining_m"] == pytest.approx(0.0, abs=0.006)
     assert r["serial"] == 1 and r["mission_id"] == "m1" and r["final"]
-    assert (tmp_path / r["npz"]).exists() and len(r["npz_sha256"]) == 64
+    (f,) = [e for e in ev if e["kind"] == "file" and e.get("npz") == r["npz"]]
+    assert (tmp_path / r["npz"]).exists() and len(f["npz_sha256"]) == 64
     assert warnings(ev) == []
 
 
@@ -447,8 +448,9 @@ def test_a_held_save_does_not_hold_the_verdict(tmp_path):
 
 def test_a_failed_file_is_a_field_not_the_verdict(tmp_path):
     (tmp_path / "insert_depth").write_text("a file where the folder should be")
-    (r,) = rows(feed_insertion(observer(tmp_path)))
-    assert r["verdict"] == "ok" and "npz_error" in r
+    ev = feed_insertion(observer(tmp_path))
+    (r,) = rows(ev)
+    assert r["verdict"] == "ok" and any("npz_error" in e for e in ev if e["kind"] == "file")
 
 
 def test_tilt_unknown_keeps_the_matchers_reason(tmp_path, monkeypatch):
@@ -560,3 +562,70 @@ def test_the_during_lift_scan_reruns_offline(tmp_path):
     (r,) = rows(feed_insertion(ob))
     out = idr.rerun(tmp_path / "insert_depth" / "R_1_lift.npz")
     assert out["verdict"] == "ok" and out["remaining_m"] == pytest.approx(0.0, abs=0.006)
+
+
+def test_a_result_done_before_its_callback_waits_for_its_completion_time():
+    """Codex B3-1 impl review 2 P2-3: a result ready at 29.9 s, looked at 30.1 s, is not wall time."""
+    from concurrent.futures import Future
+
+    clock = [0.0]
+    w = idr.MatchWorker(clock=lambda: clock[0])
+    w.state = "ready"
+
+    class Ex:
+        def submit(self, fn, job):
+            self.f = Future()
+            return self.f
+    w._ex = Ex()  # noqa: SLF001
+    assert w.submit({})
+    w._ex.f._state = "FINISHED"  # noqa: SLF001 -- done, callbacks not yet run
+    w._ex.f._result = {"verdict": "ok"}  # noqa: SLF001
+    clock[0] = 30.1
+    assert w.poll() is None
+    clock[0] = 29.9
+    for cb in w._ex.f._done_callbacks:  # noqa: SLF001
+        cb(w._ex.f)
+    clock[0] = 30.2
+    assert w.poll() == ("done", {"verdict": "ok"})
+
+
+def test_a_refused_save_keeps_the_verdicts_reason(tmp_path):
+    """Codex B3-1 impl review 2 P2-4."""
+    class Refusing(SyncSaver):
+        def submit(self, tag, job):
+            raise RuntimeError("no thread")
+    ob = observer(tmp_path, saver=Refusing())
+    ev = feed_insertion(ob, end_scan=False)
+    (r,) = rows(ev)
+    assert r["reason"] == "no_end_scan_before_lift"
+    assert any(e.get("npz_error", "").startswith("not submitted") for e in ev if e["kind"] == "file")
+
+
+def test_a_pool_dead_at_submission_turns_observe_off_without_a_warm_up_warning(tmp_path):
+    """Codex B3-1 impl review 2 P2-5."""
+    w = Sync()
+    w.submit = lambda job: (setattr(w, "state", "failed"), False)[1]
+    ob = observer(tmp_path, worker=w)
+    assert rows(feed_insertion(ob))[0]["reason"] == "worker"
+    ev = feed_insertion(ob, mission=("m2", 2))
+    assert rows(ev)[0]["reason"] == "observe_off" and "insert_depth_worker_not_ready" not in warnings(ev)
+
+
+def test_selection_on_a_full_ring_without_a_stand_is_quick(tmp_path):
+    """Codex B3-1 impl review 2 P2-2: one selection within a fraction of the 20 ms tick on a full ring."""
+    import time as _t
+
+    ob = observer(tmp_path)
+    for i in range(idr.STATE_KEEP):
+        ob.offer_state(entry(i * 0.01, (0.0, 0.0, 0.0), settled=False))
+    angles, ranges = ray_scan(RACK, laser((0, 0, 0)), beams=360)
+    for k in range(idr.SCAN_KEEP):
+        ob.offer_scan(idr.RealScan(first_s=k * 0.1 + 1.0, last_s=k * 0.1 + 1.099, angles=angles, ranges=ranges,
+                                   valid=np.isfinite(ranges), self_hit=np.zeros(360, bool), limit_m=8.0,
+                                   range_min=0.05, boundary=0, scan_id=k))
+    times = []
+    for _ in range(5):
+        t0 = _t.perf_counter()
+        assert ob._newest_standing(11.0) is None  # noqa: SLF001
+        times.append(_t.perf_counter() - t0)
+    assert min(times) < 0.010, times

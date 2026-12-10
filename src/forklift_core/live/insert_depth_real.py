@@ -82,36 +82,56 @@ def scan_points(scan: RealScan) -> np.ndarray:
     return np.stack([r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
 
 
-def _yaw_diff(a, b):
-    return abs(math.remainder(float(a) - float(b), math.tau))
+class StateView:
+    """The history as arrays, built once per selection (Codex B3-1 impl review 2 P2-2: one check per scan over the
+    list cost 30-48 ms on a full ring)."""
+
+    def __init__(self, entries):
+        h = list(entries)
+        self.entries = h
+        self.lo = np.array([e.lo for e in h], float)
+        self.hi = np.array([e.hi for e in h], float)
+        self.ok = np.array([bool(e.continuous and e.included) for e in h], bool)
+        self.settled = np.array([bool(e.settled) for e in h], bool)
+        self.lift = np.array([e.lift_m for e in h], float)
+        self.pose = np.array([e.pose for e in h], float).reshape(-1, 3)
+        self.gens = [tuple(e.gens) for e in h]
 
 
 def stand_through(entries, first_s, last_s, until_s, *, settled=True, lift_tol=LIFT_STILL_M, ref_pose=None,
                   boundary=None):
     """The span's generations if the window ``[first_s, last_s]`` stands on the history through ``until_s``, else
-    None (also when the STATE after the window has not arrived)."""
-    h = list(entries)
-    before = [k for k, e in enumerate(h) if e.hi <= first_s]
-    after = [k for k, e in enumerate(h) if e.lo >= last_s]
-    if not before or not after:
+    None (also when the STATE after the window has not arrived). ``entries``: a list or a :class:`StateView`."""
+    v = entries if isinstance(entries, StateView) else StateView(entries)
+    n = len(v.lo)
+    if n == 0:
         return None
-    k, m = before[-1], after[0]
-    through = [j for j, e in enumerate(h) if e.hi <= until_s]
-    end = max(m, through[-1] if through else m)
-    span = h[k:end + 1]
-    base = span[0]
-    ref = tuple(ref_pose) if ref_pose is not None else base.pose
-    for e in span:
-        if not (e.continuous and e.included) or (settled and not e.settled) or e.gens != base.gens:
-            return None
-        if lift_tol is not None and not (math.isfinite(e.lift_m) and math.isfinite(base.lift_m)
-                                         and abs(e.lift_m - base.lift_m) <= lift_tol):
-            return None
-        if math.hypot(e.pose[0] - ref[0], e.pose[1] - ref[1]) > STILL_M or _yaw_diff(e.pose[2], ref[2]) > STILL_RAD:
-            return None
-    if boundary is not None and base.gens[1] != boundary:
+    before = np.flatnonzero(v.hi <= first_s)
+    after = np.flatnonzero(v.lo >= last_s)
+    if before.size == 0 or after.size == 0:
         return None
-    return base.gens
+    k, m = int(before[-1]), int(after[0])
+    through = np.flatnonzero(v.hi <= until_s)
+    end = max(m, int(through[-1]) if through.size else m)
+    sl = slice(k, end + 1)
+    if not v.ok[sl].all() or (settled and not v.settled[sl].all()):
+        return None
+    base_gens = v.gens[k]
+    if any(g != base_gens for g in v.gens[k:end + 1]):
+        return None
+    if lift_tol is not None:
+        lifts = v.lift[sl]
+        if not np.isfinite(lifts).all() or np.abs(lifts - lifts[0]).max() > lift_tol:
+            return None
+    ref = np.asarray(ref_pose, float) if ref_pose is not None else v.pose[k]
+    p = v.pose[sl]
+    if np.hypot(p[:, 0] - ref[0], p[:, 1] - ref[1]).max() > STILL_M:
+        return None
+    if np.abs(np.remainder(p[:, 2] - ref[2] + math.pi, math.tau) - math.pi).max() > STILL_RAD:
+        return None
+    if boundary is not None and base_gens[1] != boundary:
+        return None
+    return base_gens
 
 
 def pose_at(entries, t):
@@ -205,11 +225,10 @@ def save_npz(job: dict) -> dict:
 
 
 def run_job(job: dict) -> dict:
-    """In the worker: the raw data first (so a timeout or a dead worker still leaves them; a failed write is a field,
-    not the verdict), then the match; the summary back."""
+    """In the worker: the match alone (the raw data go to the saver thread at the same time -- review 2 P2-1: a
+    stalled write must not hold the match into its wall time); the summary back."""
     started = time.monotonic()
-    out = save_npz(job)
-    out.update(_match(job["p0"], job["end"], _kw(job["meta"]["kw"]), bool(job["meta"]["tilt_known"])))
+    out = _match(job["p0"], job["end"], _kw(job["meta"]["kw"]), bool(job["meta"]["tilt_known"]))
     out["wall_s"] = time.monotonic() - started
     return out
 
@@ -320,9 +339,10 @@ class MatchWorker:
                 self._job, self.state = None, "failed"
                 return ("wall_time",)
             return None
+        if box["done_at"] is None:  # done, its callback not yet run: taken next poll (review 2 P2-3)
+            return None
         self._job = None
-        done_at = box["done_at"] if box["done_at"] is not None else self._clock()
-        if done_at - box["since"] > self.wall_s:
+        if box["done_at"] - box["since"] > self.wall_s:
             self.state = "failed"
             return ("wall_time",)
         try:
@@ -370,12 +390,17 @@ class Saver:
 
         self._ex = ThreadPoolExecutor(max_workers=1, thread_name_prefix="insert-depth-save")
         self._futs: list = []
+        self._failed: list = []
 
     def submit(self, tag, job: dict) -> None:
-        self._futs.append((tag, self._ex.submit(save_npz, job)))
+        try:
+            self._futs.append((tag, self._ex.submit(save_npz, job)))
+        except Exception as exc:  # noqa: BLE001 -- review 2 P2-4: a refused save is a field, never the verdict
+            self._failed.append((tag, {"npz_error": f"not submitted: {type(exc).__name__}"}))
 
     def poll(self) -> list:
-        done = [(tag, f.result()) for tag, f in self._futs if f.done()]
+        done, self._failed = self._failed, []
+        done += [(tag, f.result()) for tag, f in self._futs if f.done()]
         self._futs = [(tag, f) for tag, f in self._futs if not f.done()]
         return done
 
@@ -490,32 +515,36 @@ class InsertDepthObserver:
                 self._out.append({"kind": "warning", "key": "insert_depth_unmeasured", "serial": ins.serial})
 
     # selection
+    def _chosen(self, s, gens):
+        return (s, pose_at(self.states, (s.first_s + s.last_s) / 2.0),
+                mean_accel(self.imu, s.first_s, s.last_s, gens[2]), gens)
+
     def _newest_standing(self, until_s, *, after_s=None):
-        """The qualifying scan with the latest ``last_s`` (acquisition time, never the arrival order: review 1 P2-4)."""
-        best = None
-        for s in self.scans:
-            if s.last_s > until_s or (after_s is not None and s.first_s < after_s):
-                continue
-            if best is not None and s.last_s <= best[0].last_s:
-                continue
-            gens = stand_through(self.states, s.first_s, s.last_s, until_s, boundary=s.boundary)
+        """The qualifying scan with the latest ``last_s`` (acquisition time, never the arrival order: review 1 P2-4),
+        tried newest first and stopped at the first that qualifies (review 2 P2-2)."""
+        view = StateView(self.states)
+        if not len(view.lo):
+            return None
+        cands = [s for s in self.scans if s.last_s <= until_s and (after_s is None or s.first_s >= after_s)
+                 and s.first_s >= view.hi[0]]
+        for s in sorted(cands, key=lambda c: c.last_s, reverse=True):
+            gens = stand_through(view, s.first_s, s.last_s, until_s, boundary=s.boundary)
             if gens is not None:
-                best = (s, pose_at(self.states, (s.first_s + s.last_s) / 2.0),
-                        mean_accel(self.imu, s.first_s, s.last_s, gens[2]), gens)
-        return best
+                return self._chosen(s, gens)
+        return None
 
     def _diag(self, ins: _Insertion):
         """The qualifying during-lift scan with the earliest ``first_s``."""
-        best = None
-        for s in self.scans:
-            if s.first_s < ins.t_end or (best is not None and s.first_s >= best[0].first_s):
-                continue
-            gens = stand_through(self.states, s.first_s, s.last_s, s.last_s, settled=False, lift_tol=None,
+        cands = sorted((s for s in self.scans if s.first_s >= ins.t_end), key=lambda c: c.first_s)
+        if not cands:
+            return None
+        view = StateView(self.states)
+        for s in cands:
+            gens = stand_through(view, s.first_s, s.last_s, s.last_s, settled=False, lift_tol=None,
                                  ref_pose=ins.arrival_odom, boundary=s.boundary)
             if gens is not None:
-                best = (s, pose_at(self.states, (s.first_s + s.last_s) / 2.0),
-                        mean_accel(self.imu, s.first_s, s.last_s, gens[2]), gens)
-        return best
+                return self._chosen(s, gens)
+        return None
 
     def _path(self, ins: _Insertion, suffix: str = "") -> Path:
         return self.out_dir / "insert_depth" / f"{self.run_id}_{ins.serial}{suffix}.npz"
@@ -555,7 +584,7 @@ class InsertDepthObserver:
 
     def _save_p0_only(self, ins: _Insertion) -> None:
         p0s = ins.p0[0]
-        self.saver.submit(ins.serial, {"npz": str(self._path(ins)), "p0": p0s,
+        self._save(ins.serial, {"npz": str(self._path(ins)), "p0": p0s,
                                        "states": self._states_used(p0s.first_s, p0s.last_s),
                                        "meta": self._meta(ins, "p0_only", p0_pose=list(ins.p0[1]))})
 
@@ -571,7 +600,7 @@ class InsertDepthObserver:
             extra.update(kw=kw, tilt_known=tilt_known, tilt_rad=angle)
             job["p0"] = ins.p0[0]
         job["meta"] = self._meta(ins, "during_lift", **extra)
-        self.saver.submit(ins.serial, job)
+        self._save(ins.serial, job)
 
     def _step(self, ins: _Insertion, t, current) -> None:
         if ins.done:
@@ -597,38 +626,46 @@ class InsertDepthObserver:
             self._final(ins, current, verdict="unmeasured", reason="observe_off")
             return
         if ins.p0 is False or ins.end is False:
-            if ins.p0:
-                self._save_p0_only(ins)
             self._final(ins, current, verdict="unmeasured",
                         reason="no_p0" if ins.p0 is False else "no_end_scan_before_lift")
+            if ins.p0:
+                self._save_p0_only(ins)
             return
+        job = self._job(ins)
+        npz = {"npz": f"insert_depth/{Path(job['npz']).name}"}
         if ins.p0[3][:2] != ins.end[3][:2]:  # odometry or scan source restarted between the two (review 1 P2-2)
-            self.saver.submit(ins.serial, self._job(ins))
-            self._final(ins, current, verdict="unmeasured", reason="generation_change")
-            return
-        if self.off is not None:
-            self._final(ins, current, verdict="unmeasured", reason="observe_off")
-            return
-        if self.worker.busy:  # another insertion's match
-            self.saver.submit(ins.serial, self._job(ins))
-            self._final(ins, current, verdict="unmeasured", reason="busy")
-            return
-        if self.worker.submit(self._job(ins)):
+            self._final(ins, current, verdict="unmeasured", reason="generation_change", **npz)
+        elif self.off is not None:
+            self._final(ins, current, verdict="unmeasured", reason="observe_off", **npz)
+        elif self.worker.busy:  # another insertion's match
+            self._final(ins, current, verdict="unmeasured", reason="busy", **npz)
+        elif self.worker.submit(job):
             self._running = ins
-        else:
-            self._final(ins, current, verdict="unmeasured", reason="worker")
+            self._running_npz = npz
+        else:  # a pool found dead at submission turns observe off for the run (review 2 P2-5)
+            self.off = "worker"
+            self._final(ins, current, verdict="unmeasured", reason="worker", **npz)
+        self._save(ins.serial, job)  # the raw pair on the saver thread, whatever the verdict path
 
     def _take_result(self, res, current) -> None:
         ins, self._running = self._running, None
+        npz = getattr(self, "_running_npz", {})
         if res[0] == "done":
             if ins is not None:
-                self._final(ins, current, **res[1])
+                self._final(ins, current, **npz, **res[1])
             return
         reason = res[1] if res[0] == "error" else res[0]
         if res[0] in ("wall_time", "worker"):
             self.off = res[0]
         if ins is not None:
-            self._final(ins, current, verdict="unmeasured", reason=reason)
+            self._final(ins, current, verdict="unmeasured", reason=reason, **npz)
+
+    def _save(self, tag, job) -> None:
+        try:
+            self.saver.submit(tag, job)
+        except Exception as exc:  # noqa: BLE001 -- review 2 P2-4
+            self._out.append({"kind": "file", "t": "insert_depth_real_file", "run": self.run_id, "serial": tag,
+                              "npz_error": f"not submitted: {type(exc).__name__}"})
 
     def _files(self, done) -> None:
         for serial, res in done:
@@ -655,7 +692,8 @@ class InsertDepthObserver:
                 self._take_result(res, None)
         self.worker.close(2.0)
         if self._running is not None:
-            self._final(self._running, None, verdict="unmeasured", reason="pending_at_close")
+            self._final(self._running, None, verdict="unmeasured", reason="pending_at_close",
+                        **getattr(self, "_running_npz", {}))
             self._running = None
         for ins in self.open:
             self._final(ins, None, verdict="unmeasured", reason="run_end")
