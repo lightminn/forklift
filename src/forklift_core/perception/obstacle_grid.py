@@ -101,6 +101,34 @@ def a2_spec_sigma_m(range_m: np.ndarray) -> np.ndarray:
     return A2_SPEC_SIGMA_PER_ACC * a2_spec_accuracy_m(range_m)
 
 
+# The bench-measured A2 range noise (plan 2026-12-10-insert-depth-lidar-check 3b, lead 2026-12-10): the standing
+# A2M12's per-beam robust spread (1.4826 MAD) on the bench recordings of 2026-11-17 and 2026-12-07 -- range-bin medians
+# 0-1 m 0, 1-2 m 3.0, 2-3 m 3.7, 3-4 m 5.9, 4-5 m 11.9, 5-6.5 m 35.6 mm (24 beams) -- covered at each bin's far edge by
+# sigma = 3 mm + 0.5 % of the range (the lead's conservative envelope; re-fitted once the hall recording, order sheet
+# row 9a, gives the far range), cut at max(0.02, 3 sigma). The A2 spec model above stays as the stress layer.
+A2_BENCH_SIGMA0_M = 0.003
+A2_BENCH_SIGMA_PER_M = 0.005
+A2_BENCH_CUT_PER_SIGMA = 3.0
+
+
+def a2_bench_sigma_m(range_m: np.ndarray) -> np.ndarray:
+    return A2_BENCH_SIGMA0_M + A2_BENCH_SIGMA_PER_M * np.asarray(range_m, dtype=float)
+
+
+def a2_bench_cut_m(range_m: np.ndarray) -> np.ndarray:
+    """The noise cut at a TRUE range (the simulated noise's truncation)."""
+    return np.maximum(A2_SPEC_FLOOR_M, A2_BENCH_CUT_PER_SIGMA * a2_bench_sigma_m(range_m))
+
+
+def a2_bench_bound_m(measured_m: np.ndarray) -> np.ndarray:
+    """The cut at the farthest true range a measurement can come from: d = t - 3 (s0 + k t) gives
+    t = (d + 3 s0) / (1 - 3 k), and the floor's t <= d + 0.02 is covered by the same or the floor itself."""
+    d = np.asarray(measured_m, dtype=float)
+    k = A2_BENCH_CUT_PER_SIGMA
+    far = np.maximum((d + k * A2_BENCH_SIGMA0_M) / (1.0 - k * A2_BENCH_SIGMA_PER_M), d + A2_SPEC_FLOOR_M)
+    return a2_bench_cut_m(far)
+
+
 @dataclass(frozen=True)
 class GridConfig:
     x_min_m: float
@@ -141,7 +169,7 @@ class GridConfig:
     def __post_init__(self) -> None:
         if self.free_use_age_s is not None and not self.free_use_age_s >= self.free_max_age_s:
             raise ValueError("free_use_age_s must be at least free_max_age_s")
-        if self.range_bound_model not in ("const", "a2_spec"):
+        if self.range_bound_model not in ("const", "a2_spec", "a2_bench"):
             raise ValueError(f"unknown range bound model {self.range_bound_model!r}")
 
     def sensor_bound_at(self, measured_m) -> np.ndarray:
@@ -149,6 +177,8 @@ class GridConfig:
         d = np.asarray(measured_m, dtype=float)
         if self.range_bound_model == "const":
             return np.full(d.shape, self.sensor_bound_m)
+        if self.range_bound_model == "a2_bench":
+            return a2_bench_bound_m(d)
         return a2_spec_cut_m(A2_SPEC_MEASURED_FACTOR * d)
 
     @property

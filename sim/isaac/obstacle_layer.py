@@ -27,6 +27,9 @@ from forklift_core.perception.obstacle_grid import (
     GridConfig,
     ObstacleGrid,
     ObstacleScan,
+    a2_bench_bound_m,
+    a2_bench_cut_m,
+    a2_bench_sigma_m,
     a2_spec_cut_m,
     a2_spec_sigma_m,
     snapshot_to_occupancy,
@@ -240,11 +243,13 @@ class ObstacleLayer:
         # noise with sigma = acc / 2 cut at max(0.02, 1.5 acc) of its true range (Slamtec's A2 spec rows, read as
         # +-2 sigma -- an assumption) and gives the grid the same model; absent: the constant sigma / cut above.
         self.range_noise_model = str((config.get("range_noise") or {}).get("model", "const"))
-        if self.range_noise_model not in ("const", "a2_spec"):
+        if self.range_noise_model not in ("const", "a2_spec", "a2_bench"):
             raise ValueError(f"unknown range_noise model {self.range_noise_model!r}")
         if self.range_noise_model == "a2_spec":
             # the widest bound the grid can use (a hit at max_mark_m): what a caller that needs one bound takes
             self.noise_cut_m = float(a2_spec_cut_m(np.array(A2_SPEC_MEASURED_FACTOR * float(config["grid"]["max_mark_m"]))))
+        if self.range_noise_model == "a2_bench":  # the bench-measured spread (plan 2026-12-10-insert-depth 3b)
+            self.noise_cut_m = float(a2_bench_bound_m(np.array(float(config["grid"]["max_mark_m"]))))
         self.band_top_m = float(config["band_top_m"])  # h_det: a beam above it no longer clears
         # Plan v10: the brief's one LiDAR feeds SLAM and this layer from one raw scan.
         self.shared_with_slam = bool(config.get("shared_with_slam", False))
@@ -351,7 +356,7 @@ class ObstacleLayer:
             from forklift_core.perception.planning_memory import PlanningMemory
 
             hit_radius_ = float(g.get("memory_hit_radius_m", 0.1))
-            if self.range_noise_model == "a2_spec":
+            if self.range_noise_model in ("a2_spec", "a2_bench"):
                 # an endpoint marks a fixed disk of cells: at least the widest range bound it can need (Codex P3a
                 # review P2 -- 0.1 m left a hit read 0.135 m short at 4.5 m outside the memory once its scan expired),
                 # plus the quantization (round 2 P2): the endpoint's cell and the memory cell under the planning grid
@@ -403,6 +408,8 @@ class ObstacleLayer:
         if self.range_noise_model == "const":
             return self.noise_std_m, self.noise_cut_m
         d = np.where(np.isfinite(true_m), true_m, 0.0)
+        if self.range_noise_model == "a2_bench":
+            return a2_bench_sigma_m(d), a2_bench_cut_m(d)
         return a2_spec_sigma_m(d), a2_spec_cut_m(d)
 
     def _draw(self, true_m: np.ndarray) -> np.ndarray:
