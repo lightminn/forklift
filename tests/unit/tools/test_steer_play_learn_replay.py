@@ -108,8 +108,8 @@ def session(tmp: Path, *, half_up=0.030, half_down=0.020, legs=None, leg_m=2.0, 
     return tele, imu
 
 
-def run(tele, imu, out=None):
-    args = [sys.executable, str(TOOL), "--teleop", str(tele), "--imu", str(imu)]
+def run(tele, imu, out=None, *extra):
+    args = [sys.executable, str(TOOL), "--teleop", str(tele), "--imu", str(imu), *extra]
     if out is not None:
         args += ["--out", str(out)]
     return subprocess.run(args, capture_output=True, text=True, cwd=ROOT)
@@ -126,7 +126,8 @@ def test_the_learned_play_is_the_sessions_per_side(tmp_path):
     for side in ("up", "down"):
         assert r["sides"][side]["verdict"] == "complete" and not r["sides"][side]["at_cap"]
         assert r["sides"][side]["uncrossed_m"] == 0.0 and r["sides"][side]["mismatch_m"] == 0.0
-    assert r["problems"] == [] and r["approach_short_of_play"] is False
+    assert r["problems"] == [] and r["crossing"]["verdict"] == "not_checked"
+    assert "NOTE: the crossing" in p.stdout
     assert len(r["inputs"]["teleop_sha256"]) == 64 and len(r["inputs"]["imu_sha256"]) == 64
 
 
@@ -240,3 +241,40 @@ def test_a_play_just_under_the_cap_passes(tmp_path):
     p = run(tele, imu, tmp_path / "learn.json")
     r = json.loads((tmp_path / "learn.json").read_text())
     assert not r["sides"]["up"]["at_cap"] and not r["sides"]["down"]["at_cap"], p.stdout
+    assert p.returncode == 0, p.stdout
+
+
+def test_the_floor_play_proves_the_crossing(tmp_path):
+    tele, imu = session(tmp_path)
+    p = run(tele, imu, tmp_path / "learn.json", "--floor-play-rad", "0.05")
+    assert p.returncode == 0, p.stdout
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert r["crossing"]["verdict"] == "crossed" and r["crossing"]["least_span_rad"] >= 0.08
+
+
+def test_a_play_past_the_approach_fails_with_the_floor_play(tmp_path):
+    # Codex impl review 2: a 0.52 rad play approached from +-0.30 rad read 0.079 rad; the halves alone cannot show it
+    tele, imu = session(tmp_path, half_up=0.26, half_down=0.26, legs=order_sheet_legs(past=0.3))
+    p = run(tele, imu, tmp_path / "learn.json", "--floor-play-rad", "0.52")
+    assert p.returncode == 1
+    r = json.loads((tmp_path / "learn.json").read_text())
+    assert r["crossing"]["verdict"] == "short"
+
+
+def test_breaks_are_judged_on_the_mcu_clock():
+    mcu = np.array([0, 50_000, 100_001, 110_001], dtype=np.int64)  # us: exactly 50 ms, then 50.001 ms
+    boot = np.array([1, 1, 1, 2])
+    q = np.array([0.0, 0.0, 0.0, 0.0])
+    assert rep.record_breaks(mcu, boot, q).tolist() == [False, True, True]
+    q[1] = np.nan
+    assert rep.record_breaks(mcu, boot, q).tolist() == [True, True, True]
+
+
+def test_a_still_window_holding_a_lost_count_is_dropped():
+    from forklift_core.plant import steer_yaw as sy
+
+    t = np.arange(0, 12_000_000_000, 20_000_000, dtype=np.int64)  # 12 s of standing STATEs at 50 Hz (min 10 s)
+    series = sy.StateSeries(t, np.zeros(len(t)), np.zeros(len(t), dtype=np.int64), np.ones(len(t), dtype=np.int64))
+    speed = np.zeros(len(t))
+    assert len(rep.trusted_windows(series, speed, np.array([], dtype=np.int64))) == 1
+    assert rep.trusted_windows(series, speed, t[[300]]) == []

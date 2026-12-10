@@ -11,8 +11,10 @@ learner afresh): the console's armed, queued steering target and the motor-side 
 and the gyro's yaw over the interval turned through the truck's steering table. Nothing is commanded. Written beside
 the learned per-side half-play is what taught it: the metres learned on an approach that did not come from at least
 ``CROSS_RAD`` on the other side (``uncrossed_m``) or that came the other way from the side the learner assigned
-(``mismatch_m``), and each side's median gap before the cap. Exit 0 both sides complete with none of those, below the
-cap and the learned full play short of the approach; 1 otherwise (written anyway); 2 a refused input.
+(``mismatch_m``), and each side's median gap before the cap. Whether the approaches crossed the whole play needs the
+play measured on the floor (order sheet row 4, read from that record): ``--floor-play-rad``; without it the crossing is
+``not_checked``. Exit 0 both sides complete with none of those, below the cap and (given the floor play) every approach
+past it; 1 otherwise (written anyway); 2 a refused input.
 """
 
 from __future__ import annotations
@@ -36,8 +38,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OFFSET_BIN_NS = 10_000_000_000  # the receipt offset's floor read per 10 s of MCU time, then a line through the floors
 STEP_GAP_NS = 50_000_000  # an MCU time step past this (a dropped or invalid STATE) breaks the window
 REVERSAL_RAD = 0.005  # the motor's travel since its last reversal, with this hysteresis (KTH count 1.5 mrad)
-# An approach is taken as having crossed the play when the motor came at least this far from its last reversal (the
-# order sheet's legs start at +-17 deg, 0.30 rad); the learned full play must also stay CROSS_MARGIN_RAD under it.
+# An approach counts only when the motor came at least this far from its last reversal (the order sheet's legs start
+# at +-17 deg, 0.30 rad); with the floor play given, also at least that play plus CROSS_MARGIN_RAD (Codex impl review 2
+# P2: the learner's capped halves cannot show a play larger than the approach by themselves).
 CROSS_RAD = 0.25
 CROSS_MARGIN_RAD = 0.03
 LEFT_LOST = {"ENCODER_JUMP_L", "ENCODER_GAP"}
@@ -69,6 +72,23 @@ def state_times(mcu_us: np.ndarray, host_ns: np.ndarray, boot: np.ndarray) -> np
         line = icpt + slope * (m - xs[0])
         out[idx] = m + np.floor(line).astype(np.int64)
     return out
+
+
+def record_breaks(mcu_us: np.ndarray, boot: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Per interval i -> i+1: a break in the record -- a boot change, an MCU time step over STEP_GAP_NS on the MCU's own
+    clock (not the host-time line: Codex impl review 2 P2), or an invalid KTH angle at either end."""
+    m = np.asarray(mcu_us, dtype=np.int64)
+    gap = np.diff(m) * 1000 > STEP_GAP_NS
+    return gap | (boot[1:] != boot[:-1]) | ~np.isfinite(q[:-1]) | ~np.isfinite(q[1:])
+
+
+def trusted_windows(series, speed, lost_t_ns: np.ndarray) -> list:
+    """``steer_yaw.still_windows`` on the rows with a valid angle, less every window that holds a row flagged with a
+    lost left count (Codex impl review 2 P2: dropping those rows first let the rows around them join into one window
+    over a stretch the counts did not see)."""
+    lost_t_ns = np.asarray(lost_t_ns, dtype=np.int64)
+    return [(a, b) for a, b in sy.still_windows(series, speed)
+            if not np.any((lost_t_ns >= a) & (lost_t_ns <= b))]
 
 
 def wheel_yaw(veh, ds: float, dpsi: float) -> float | None:
@@ -144,7 +164,7 @@ class Approach:
         return 0.0 if self.start is None or self.direction == 0 else abs(q - self.start)
 
 
-def replay(teleop: Path, imu_path: Path, veh, distance_scale: float = 1.0) -> dict:
+def replay(teleop: Path, imu_path: Path, veh, distance_scale: float = 1.0, floor_play_rad: float | None = None) -> dict:
     a, cyc, host_boot = load(Path(teleop))
     imu = sy.load_imu(imu_path)
     if host_boot and imu.host_boot and host_boot != imu.host_boot:
@@ -156,12 +176,13 @@ def replay(teleop: Path, imu_path: Path, veh, distance_scale: float = 1.0) -> di
     if keep.sum() < 2:
         raise ValueError("the IMU record does not overlap the console record")
     t, q, count, boot, lost = t_all[keep], a["q"][keep], a["count"][keep], a["boot"][keep], a["lost"][keep]
+    mcu = a["mcu"][keep]
     mpc = 2 * math.pi * veh.wheel_radius_m[0] / veh.counts_per_wheel_rev[0] * float(distance_scale)
-    good = np.isfinite(q) & ~lost  # still windows from rows whose angle and count are both trusted
-    series = sy.StateSeries(t[good], q[good], count[good], boot[good])
+    valid = np.isfinite(q)
+    series = sy.StateSeries(t[valid], q[valid], count[valid], boot[valid])
     if len(series.t_ns) < 2:
-        raise ValueError("no state rows with a trusted angle and count in the IMU record's span")
-    windows = sy.still_windows(series, sy.left_speed(series, mpc))
+        raise ValueError("no state rows with a valid angle in the IMU record's span")
+    windows = trusted_windows(series, sy.left_speed(series, mpc), t[lost])
     biases, up = sy.bias_and_up(imu, windows)
     ends = [b["span_ns"] for b in biases]
     reach = int(sy.BIAS_REACH_S * 1e9)
@@ -173,13 +194,14 @@ def replay(teleop: Path, imu_path: Path, veh, distance_scale: float = 1.0) -> di
              for s in ("up", "down")}
     appr = Approach()
     last_q = None
+    broken = record_breaks(mcu, boot, q)
     for i in range(len(t) - 1):
         same_boot = boot[i + 1] == boot[i]
         dc = int(np.int32(np.int64(count[i + 1]) - np.int64(count[i]))) if same_boot else 0  # int32 counts
         ds_l = dc * mpc
         qi = q[i]
         # a break in the record: the learner's window and the approach both start again (Codex impl review 1 P2)
-        if not same_boot or t[i + 1] - t[i] > STEP_GAP_NS or not math.isfinite(qi) or not math.isfinite(q[i + 1]):
+        if broken[i]:
             fates["state_gap"] += 1
             appr.reset()
             if last_q is not None:
@@ -253,10 +275,16 @@ def replay(teleop: Path, imu_path: Path, veh, distance_scale: float = 1.0) -> di
                            "verdict": "complete" if rec[key] >= learner.learn_m else "short"}
     full = rec["half_up_rad"] + rec["half_down_rad"]
     spans = [s for g in sides.values() for s in g["spans"]]
+    least = float(min(spans)) if spans else None
+    if floor_play_rad is None:
+        crossing = {"floor_play_rad": None, "least_span_rad": least, "verdict": "not_checked"}
+    else:
+        need = float(floor_play_rad) + CROSS_MARGIN_RAD
+        crossing = {"floor_play_rad": float(floor_play_rad), "least_span_rad": least, "needed_rad": need,
+                    "verdict": "crossed" if least is not None and least >= need else "short"}
     off = a["host"][keep] - t
     return {"teleop": str(teleop), "imu": str(imu_path), "learner": rec, "sides": out_sides, "full_play_rad": full,
-            "approach_short_of_play": bool(spans and full > float(min(spans)) - CROSS_MARGIN_RAD),
-            "cross_rad": CROSS_RAD, "intervals": dict(fates),
+            "crossing": crossing, "cross_rad": CROSS_RAD, "intervals": dict(fates),
             "receipt_after_state_ms": {"min": float(off.min() / 1e6), "max": float(off.max() / 1e6)},
             "still_windows": len(biases), "up_axis": up.tolist(), "distance_scale": float(distance_scale),
             "calibration_id": veh.calibration_id,
@@ -277,9 +305,10 @@ def problems(r: dict) -> list[str]:
         if s["at_cap"]:
             out.append(f"{name} median gap {s['median_gap_rad']:.4f} rad past the cap {STEERING_BACKLASH_RAD / 2} rad:"
                        " the play may be larger")
-    if r["approach_short_of_play"]:
-        out.append(f"the learned full play {r['full_play_rad']:.4f} rad is within {CROSS_MARGIN_RAD} rad of the least "
-                   "approach: the play may not have been crossed")
+    c = r["crossing"]
+    if c["verdict"] == "short":
+        out.append(f"the least approach {c['least_span_rad']} rad is under the floor play {c['floor_play_rad']} rad + "
+                   f"{CROSS_MARGIN_RAD}: the play may not have been crossed")
     return out
 
 
@@ -289,13 +318,17 @@ def main(argv=None) -> int:
     ap.add_argument("--imu", required=True, type=Path)
     ap.add_argument("--vehicle", type=Path, default=ROOT / "config/real/vehicle.yaml")
     ap.add_argument("--distance-scale", type=float, default=1.0)
+    ap.add_argument("--floor-play-rad", type=float, help="row 4's full play on the floor (read from its record)")
     ap.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
     if not (math.isfinite(a.distance_scale) and a.distance_scale > 0):
         print("--distance-scale must be a positive number", file=sys.stderr)
         return 2
+    if a.floor_play_rad is not None and not (math.isfinite(a.floor_play_rad) and a.floor_play_rad > 0):
+        print("--floor-play-rad must be a positive number", file=sys.stderr)
+        return 2
     try:
-        r = replay(a.teleop, a.imu, load_real_vehicle(a.vehicle), a.distance_scale)
+        r = replay(a.teleop, a.imu, load_real_vehicle(a.vehicle), a.distance_scale, a.floor_play_rad)
     except ValueError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 2
@@ -309,6 +342,8 @@ def main(argv=None) -> int:
         print(f"  {name}: {s['verdict']} {s['learned_m']:.2f} m, median gap {s['median_gap_rad']}, least approach "
               f"{s['least_span_rad']}")
     print("intervals " + ", ".join(f"{k} {v}" for k, v in sorted(r["intervals"].items())))
+    if r["crossing"]["verdict"] == "not_checked":
+        print("NOTE: the crossing of the whole play is not checked without --floor-play-rad (row 4's play)")
     for p in r["problems"]:
         print(f"PROBLEM: {p}")
     return 1 if r["problems"] else 0

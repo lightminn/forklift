@@ -41,7 +41,8 @@ are kept -- Codex impl review 1 P2: a moving window's minimum mapped two STATEs 
 changed). The IMU's `host_ns` is its callback time (a few ms late); the yaw is
 integrated over each interval's own ends (`gyro_yaw.yaw_change`), a few ms off on both ends alike.
 
-**Bias and axis:** still windows (`steer_yaw.still_windows` on the timed rows whose angle and count are trusted) and
+**Bias and axis:** still windows (`steer_yaw.still_windows` on the timed rows with a valid angle, a window holding a
+row with a lost left count dropped -- Codex impl review 2 P2) and
 `bias_and_up`, the fit's own; a moving interval is used only with a still window ending within `BIAS_REACH_S` (120 s)
 before it and one starting within it after (the fit's rule).
 
@@ -56,7 +57,7 @@ Per STATE interval [tᵢ, tᵢ₊₁] of one boot:
   standing, and the side the motor pushes from must follow it;
 - broken (`follow(qᵢ)` then `observe(ds, 0)`: the learner's window clears and the travel still counts against its 13 m):
   not commanded, a gyro gap, the left lost-count bit, the curvature outside the table, no bias on both sides;
-- a break in the record (a boot change, an MCU time step over 50 ms, an invalid KTH angle): the same, the distance
+- a break in the record (a boot change, an MCU time step over 50 ms on the MCU's own clock, an invalid KTH angle): the same, the distance
   counted only within one boot, and the approach history below starts again;
 - otherwise `observe(ds, dψ')`.
 
@@ -69,16 +70,19 @@ the whole play (a weave inside the play, or legs from +-0.151 rad on a 0.2 rad p
 play and still fills its metres; an overshoot past the centre leaves the learner's side opposite to the push. The
 replay tracks the motor's travel since its last reversal (5 mrad hysteresis). Each learned step must come from a
 reversal at least `CROSS_RAD` = 0.25 rad away (the order sheet's legs start at 17 deg, 0.30 rad) in the direction of
-the learner's side; otherwise its metres count as `uncrossed` or `mismatch`. The learned full play must also stay
-0.03 rad under the least approach (`approach_short_of_play`). Each learning window's gap before the cap is kept
+the learner's side; otherwise its metres count as `uncrossed` or `mismatch`. Whether the approaches crossed the
+whole play needs the play measured on the floor (row 4, its KTH angles read from that record afterwards):
+`--floor-play-rad`, and the least approach must be at least that plus 0.03 rad (`crossing`); without it the crossing
+is `not_checked` and said so (Codex impl review 2 P2: the learner's capped halves cannot show a play larger than the
+approach -- a 0.52 rad play approached from +-0.30 rad read 0.079 rad). Each learning window's gap before the cap is kept
 (`SteeringPlayLearner.last_reading`, recorded only; the learner's values do not change); a side is `at_cap` when its
 median gap is past the cap (Codex impl review 1 P2: one noisy window past it is not a capped side).
 
 Output (`learn.json`): `learner.record()`; per side (`up`: q rising into the angle, `down`: falling) the learned metres,
 `uncrossed_m`, `capped_m`, the median gap before the cap, `complete` (its 4 m) or `short`; `full_play_rad` =
 half_up + half_down (④ measures the full play); the intervals by fate; the time offsets' spread; the inputs' sha256.
-Exit 0: both sides complete with no uncrossed or mismatched metres, neither at the cap, the approach longer than the
-learned play; 1 otherwise, each reason a `PROBLEM` line (written anyway); 2: a refused input (two host boots, no
+Exit 0: both sides complete with no uncrossed or mismatched metres, neither at the cap, and (with the floor play)
+every approach past it; 1 otherwise, each reason a `PROBLEM` line (written anyway); 2: a refused input (two host boots, no
 overlap, no still window, no state).
 
 ## 3. Order sheet row ④a
@@ -136,3 +140,11 @@ refused; the batch-shared receipt times do not move the result (timed by the MCU
   - P2: the bias from rows with lost counts and a loose before/after rule; one noisy window past the cap failed. Taken:
     trusted rows, the fit's strict rule, `at_cap` from the side's median gap.
   - P3: the row's wording in degrees, R2 for the centre return, the retry's folder. Taken.
+- Codex implementation review 2 (2026-12-11): no new P1, three P2.
+  - P2: removing the lost-count rows let the rows around them join into one still window (a 0.030/0.020 play read
+    0.043/0.011 at exit 0). Taken: windows from the valid-angle rows, a window holding a lost row dropped.
+  - P2: the 50 ms break judged on the host-time line (a +30 ppm drift turned an exact 50 ms into a break). Taken: the
+    MCU's own spacing.
+  - P2: the approach-versus-learned-play check could never fail (the halves are capped at 0.117 in all). Taken: the
+    floor play from row 4 (`--floor-play-rad`), `not_checked` without it.
+  - P3: the 0.055 rad test also asserts exit 0. Taken.
