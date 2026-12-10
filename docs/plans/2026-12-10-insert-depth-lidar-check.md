@@ -286,6 +286,22 @@ and off reads the sent prior, the correction, the control pose, the C forward li
 search grows about four times and a spin over 0.5 m is still left; it would also not correct the executor's pose
 between keyframes.
 
+**Isaac with the guard on (2026-12-10, snapshot sg_6848f26a7).** 26861 (26806's settings: play 0.117, slip, radius 1 %,
+spin, A2 range noise, learner on, the old tour) and 26862 (clean4's settings): the guard never moved the prior.
+26861: 22 ok, 77 unmeasured (70 `few_inliers`), no spin caught (all five spins unmeasured); the tour stopped at 31.9 m
+(steering saturation on the 0.29 tour, 3.4), map world max 0.183 m against 26806's 0.217. 26862: 687 ok, 52
+unmeasured, no flag; world max 0.118 against clean4's 0.077 with the offset never moved (run spread, one baseline).
+
+Cause: the replays above read the run log's scans, which are the noise-free ranges (`ranges_from_hits` of the true
+distances); slam_toolbox and the bridge get the layer's A2-spec noisy scan (1 % of the range to 3 m, 2 % to 5 m,
+2.5 % beyond, read as 2 sigma). The same run's log replayed noise-free catches 12 with no false flag (job 26939);
+replayed with the A2 noise drawn onto it (job 26961) it gives inlier 0.05: 69 `few_inliers`, nothing caught -- the
+live result; inlier 0.10: 82 ok, 14 `one_structure`, nothing caught; 0.15: 11 `large_residual`, nothing caught. A
+wider inlier alone does not do it: the segment and leave-out checks also read the noisy points. The real A2 has this
+noise, so the replays' coverage claims above hold for noise-free scans only. Next (lead's decision): the replay with
+noise as the standard input, then a de-noised match input (e.g. cell-averaged points) with the inlier and the gap
+read against the A2 sigma, before another Isaac run.
+
 ## 4. Steps
 
 1. Stage A offline: a tool reading a run's `slam_log.npz` scans, the bridge's kept maps and the truth, giving the
