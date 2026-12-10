@@ -4661,6 +4661,14 @@ class RealLoop:
         self.waiting = None
         self._mark_stop()  # 5d (7.1 6)
         if self.permit.state == ra.LATCHED:
+            if reason in ra.OPERATOR_DISARMS:
+                # the operator's DISARM after an automatic latch: a latch while latched retries the DISARM only, now
+                # explicit -- never held by the hub's hand-over (Codex PR-1a r3 P1)
+                self._bind_permit(now_ns)
+                try:
+                    self.permit.latch(now_ns, reason)
+                except Exception:  # noqa: BLE001 -- as below
+                    pass
             return  # latched already: its DISARM is retried every 100 ms, not renewed each tick (round 2 P2-2)
         # a mission the permit does not collect yet (before its ARM) ends with any latch, whatever the cause (5a,
         # Codex impl round 6 P2-2): read before the latch moves the permit off OFF
@@ -6673,10 +6681,10 @@ class RealLoop:
             gate.keep = False
             if frame.kind == "DISARM":
                 hg = self.handover
-                if hg is not None and not hg.opened and not getattr(self.permit, "explicit_disarm", False) \
-                        and frame is not getattr(self.transport, "partial_frame", None):
+                if hg is not None and not hg.opened and not getattr(self.permit, "explicit_disarm", False):
                     # hub-started, never armed: a DISARM queued before the board's STOPPING arrived waits at the queue
-                    # head while the board brakes (Codex PR-1a r2 P1-2) -- judged at the write, not at the queueing
+                    # head while the board brakes (Codex PR-1a r2 P1-2) -- judged at the write, not at the queueing; a
+                    # half-written one is abandoned (the transport's poison), its episode's retry asks again (r3 P1)
                     if hg.disarm_hold(int(self.clock())) is not None:
                         gate.keep = True
                         return False

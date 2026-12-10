@@ -149,3 +149,14 @@ def test_a_never_armed_hub_session_closes_without_a_disarm_while_the_board_still
     b.host.state = st
     assert b.close(now) is True
     assert b.host.disarms == [] and b.close_stop == "handover:board_stopping" and b.dev.released == ["exit"]
+
+
+def test_a_queued_disarm_is_dropped_not_written_while_the_board_brakes_before_the_handover_opened():
+    """Codex PR-1a r3 P1: a keep-alive DISARM queued before the STOPPING arrived (or handed back by EAGAIN)."""
+    b, gate = gated()
+    b.host.request_disarm(0)
+    assert any(o.kind == "DISARM" for o in b.host._outbox)  # noqa: SLF001
+    for t in range(0, 101, 20):
+        gate.on_state(t * MS, dataclasses.replace(_state(t * 1000), mode=Mode.STOPPING))
+    b.cycle(100 * MS)
+    assert not any(o.kind == "DISARM" for o in b.host._outbox)  # noqa: SLF001

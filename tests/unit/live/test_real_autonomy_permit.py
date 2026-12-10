@@ -524,3 +524,15 @@ def test_the_operators_console_disarm_is_never_held_by_the_handover():
     b.cycle()
     assert any(isinstance(m, Disarm) for m in b.sent)
     assert "disarm_held_handover" not in [e.event for e in b.permit.events]
+
+
+def test_the_operators_disarm_after_an_automatic_latch_goes_at_once():
+    """Codex PR-1a r3 P1: a loop_slow latch held its DISARM; the console's disarm then must not be held."""
+    b = Bench(start=False)
+    b.permit.handover = _Gate("handover:board_armed")
+    b.permit.latch(b.now, "loop_slow")
+    b.cycle(2)
+    assert not any(isinstance(m, Disarm) for m in b.sent)
+    b.permit.latch(b.now, "console_disarm")
+    b.cycle()
+    assert any(isinstance(m, Disarm) for m in b.sent)

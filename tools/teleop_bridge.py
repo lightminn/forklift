@@ -810,6 +810,11 @@ class Bridge:
                 self.channels.put(None, {"t": "event", "kind": why, "reason": why})
         if self.clock is not None:
             t_dec = self.clock()
+        gate = self.core.handover
+        if gate is not None and not gate.opened and gate.disarm_hold(now_ns) is not None:
+            # hub-started, never armed: a keep-alive DISARM queued before the board's STOPPING arrived (or handed back
+            # by EAGAIN) is dropped, not written while the closed console's brake runs (Codex PR-1a r3 P1)
+            self.host.drop_frames(("DISARM",), "handover_hold")
         events += self.dev.transmit(self.host, now_ns)
         for e in events:
             if e.kind == "connected" and e.detail.get("product") != self.usb_product:

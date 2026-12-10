@@ -183,8 +183,8 @@ PR-1 is split. PR-1a puts the parts every backend needs into the three backends,
 
 **Change against Codex plan round 3 ("both wheel measurements valid").** A broken encoder must not lock teleop DEGRADE out after a hub switch (user 2026-12-04: a missing part only cuts that part). So a STATE without both wheel readings does not block the window; it lengthens it.
 - The firmware's STOPPING turns itself DISARMED once the brake ends.
-- 3 s with the outputs off stands this truck.
-- The stop-reason row shows the fallback, and the evidence's `kind` (`wheels_still` / `disarmed_only`) goes into the record.
+- 3 s with the outputs off shows that the previous console's command no longer acts. It does not show that the truck is still: with no wheel readable, a roll (a slope) is not seen. No path checks that today either, and the gate never lets a child arm where it could not without the hub (Codex r3 dropped this to P3).
+- The stop-reason row shows the fallback, and the evidence's `kind` (`wheels_still` / `one_wheel_still` / `outputs_off_only`) goes into the record.
 
 **Rate fields are not read; counts are.** A re-baseline writes a zero rate and the bench image can hold the last rate on a read failure. A read failure that holds the counts is a latched `ENCODER_GAP` (the fault flags are latched | live), which takes the longer window.
 
@@ -228,3 +228,9 @@ The gate never closes again, so the ARM needs no second check right before it is
 - P2 (new): `Bridge.close` read `self.core` before the never-connected check; a close-only bridge has no core. Fixed with `getattr`.
 
 Disputed: P1-1 for the both-wheels-unreadable case (3 s outputs off opens the gate while the wheels might roll on a slope). See round 3.
+
+**Code review, Codex round 3** (the last). The both-wheels case was dropped to P3; the wording above is fixed. Two P1 remained and both are taken:
+- The operator's DISARM after an automatic latch (`loop_slow`) was still held. `_emergency` in a latched permit now re-latches with an operator reason, which retries the DISARM as explicit.
+- A half-written DISARM was let through the send gate. It is now refused too; the transport abandons it (poison), and the episode's retry asks again once the hold clears. Teleop dropped nothing it had queued: `Bridge.cycle` now drops queued DISARMs while the hold lasts and the gate is shut.
+
+These last fixes are unit-tested (each test fails with its fix disabled) but not reviewed again; the round budget is spent.
