@@ -20,6 +20,7 @@ supply the scans (later stages):
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 import math
@@ -65,8 +66,33 @@ class InsertMeasure:
     trial_poses: tuple = ()  # every match's pose, the full one first (stage B2a: each turned into rear-axle travel)
 
 
-def _solve(p0, end, guess, axis, inlier_m, axis_min):
+# A match the matcher calls not_converged is taken as settled when a second run from its end pose ends within these of
+# it (the matcher's own settled-cycle bounds, doubled to a full gap): stage B2a's noisy Isaac scans left the pairings
+# flipping in cycles longer than two with the pose still -- two runs 0.0-0.07 mm apart -- and refused 4 of 6 noise
+# draws of a recorded insertion that every converged leave-out measured within 1 mm.
+SETTLE_M = 2e-3
+SETTLE_RAD = 2e-4
+MIN_INLIER_FRACTION = 0.6  # match_scans' own acceptance bounds, applied to a settled match
+MAX_MEDIAN_RESIDUAL_M = 0.03
+
+
+def _match(p0, end, guess, inlier_m):
     m = match_scans(p0, end, initial=guess, inlier_m=inlier_m)
+    if m.reason != "not_converged":
+        return m
+    again = match_scans(p0, end, initial=m.pose, inlier_m=inlier_m)
+    if again.reason != "not_converged":
+        return again
+    gap_m = math.hypot(again.pose[0] - m.pose[0], again.pose[1] - m.pose[1])
+    gap_rad = abs(math.atan2(math.sin(again.pose[2] - m.pose[2]), math.cos(again.pose[2] - m.pose[2])))
+    if (gap_m > SETTLE_M or gap_rad > SETTLE_RAD or again.inlier_fraction < MIN_INLIER_FRACTION
+            or again.median_residual_m > MAX_MEDIAN_RESIDUAL_M):
+        return again
+    return dataclasses.replace(again, accepted=True, reason="settled")
+
+
+def _solve(p0, end, guess, axis, inlier_m, axis_min):
+    m = _match(p0, end, guess, inlier_m)
     if not m.accepted and m.reason != "degenerate":
         return None, m.reason, 0.0
     info = axis_information(p0, end, m.pose, axis, inlier_m)

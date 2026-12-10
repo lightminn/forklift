@@ -284,6 +284,32 @@ ranges before noise. Lead decision: observe first, few runs, then B2b (the re-dr
   seeds (does it see the real shortfall). Then B2b: the trigger and the goal-distance rule set from them; the
   re-drive kept inside the planned insert segment (never past its goal, lateral offset within the insert tolerance)
   so the first insert's checks cover it -- re-reviewed by Codex then. B3 (real loop) also starts with observe.
+- **First runs (snapshot e0727d971, ws1 27161-27165; runs under `test_runs/insert_depth_b2a/`).**
+
+  | Run | verdict | remaining / least (mm) | rear travel - truth (mm) | forks in (mm) | CPU s |
+  |---|---|---|---|---|---|
+  | line_2 seed 39, no defects | ok | 6.8 / 5.3 | +1.9 | 320 | 8.1 |
+  | aisle_rack seed 0, no defects | ok | 11.4 / 8.2 | -1.6 | 320 | 3.6 |
+  | conveyor seed 0, no defects | ok | 8.3 / 7.9 | +0.2 | 320 | 2.4 |
+  | S3 setting seed 40 (spin, slip, radius 1 %) | unmeasured (`one_face`) | -- | -- | 283 (tipped at lift) | 3.1 |
+  | S3 setting seed 39 | tracking failed in observe, before any insertion | | | | |
+
+  Seed 40 is the shortfall B is for: the encoders counted 0.410 m, the truck drove 0.393 m, the forks stopped 17 mm
+  short of the centre and the pallet tipped. The check refused it. Its two recorded clean scans measure 0.3927 m
+  (truth 0.3928); with the run's 0.02 m range noise the faces split into 45-51 parts and some 7-11-point leave-outs
+  ended `not_converged` -- not a disagreement: a second run from the end pose lands within 0.07 mm, the pairings
+  flipping in a cycle longer than two (the matcher only settles a two-cycle). Fix: a `not_converged` match is taken as
+  settled when a second run from its end pose ends within 2 mm / 0.2 mrad (the matcher's own cycle bounds as a full gap)
+  with its inlier fraction and median residual inside `match_scans`' bounds; still moving, refused as before
+  (`SETTLE_M`, `SETTLE_RAD`). Offline on seed 40's scans, 8 of 8 noise draws are then measured, lowest 0.3901-0.3925 m
+  (remaining about 25 mm: `would_redrive` at the 20 mm trigger); before the fix 2 of 6. CPU 8-10 s a check on the laptop
+  (45-47 leave-outs under noise) -- within the 15 s limit here, over it on a Jetson 3-4x slower: B3's concern, timed
+  on the hardware day.
+- **For B2b.** The clean runs stop 7-11 mm before the planned goal (least 5-8 mm); the real shortfall leaves about 25
+  mm. Trigger 15 mm (was 20): a missed re-drive tips the pallet, a needless one drives at most the centimetre left to
+  the planned goal (never past it), so the trigger sits nearer the clean runs -- 3.6 mm above their highest, about 9 mm
+  below the shortfall. The distance is the signed one along the goal heading from `rear_P0` to the planned goal, as
+  observed here.
 
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 
