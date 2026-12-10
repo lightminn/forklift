@@ -72,10 +72,11 @@ time, the odometry pose, the lift, the goal and the generations; it decides each
 collection deadline of `COLLECT_S` (1.0 s: two A2M12 scan periods, the STATE delay bound and margin) after the bound it
 waits for, and the choice is by acquisition time, never by arrival.
 
-**`P0`.** The insertion starts at the transition into `insert`. The bound is the first STATE entry after the
-transition that leaves the stand (pose, lift or a generation), else the insert's end. `P0` is the newest standing scan
-whose `last_s` is at or before the transition and whose stand runs to the transition, decided once that bound and the
-deadline after it have passed. C enters `insert` from a
+**`P0`.** The insertion starts at the transition into `insert`. `P0` is the newest standing scan whose
+`last_s` is at or before the transition and whose stand runs to the transition (every entry up to the last one ending
+by the transition), decided `COLLECT_S` after the transition: only data from before the transition count, and STATEs
+arrive in order, so by then every entry and scan it can use is in (B3-1: simpler than a bound at the first moving
+STATE, same selection). C enters `insert` from a
 proven stand, so a `P0` is usual there; A's approach has no stand before the insert, and `no_p0` is the normal result
 (the endpoint branch's 1 s stand gives one when it applies). `p0_map_rear` is the correction's rear at the transition
 composed with the odometry from the transition back to `P0`'s pose (sub-mm by the rule, still composed).
@@ -163,8 +164,9 @@ frame is left out of the depth accuracy.
   a scan whose window ends after the lift transition is never the verdict's (diagnostic only); a feed or odometry
   generation change between the two; tilt 0.3 deg -> `tilt`; no IMU -> `tilt_unknown`; a late result after the next
   mission began goes to its own row without a warning; timeout and a raising worker turn observe off; close with a job
-  running -> `pending_at_close`; the rerun tool reproduces the row from the npz. The 24 recorded Isaac P0 / end pairs
-  through the module's worker equal the core's numbers except `cpu_s` and wall time.
+  running -> `pending_at_close`; the rerun tool reproduces the row from the npz. The job's numbers equal a direct `observe_insertion`
+  call on the same scans except `cpu_s` and wall time (the module runs that function itself; the 24 recorded Isaac
+  pairs are point sets without the layer-scan fields, so they do not pass through the module's selection).
 - **B3-2** the wiring (listeners, transitions, polling, warnings, option, record, the order-sheet row), with HIL: the
   check `observe` against `off` on the same C mission -- the same commands and phases tick by tick, the tick time within
   the HIL's spread, a row per insertion (in HIL the verdict is mostly `tilt_unknown` or `no_end_scan_before_lift`; the
