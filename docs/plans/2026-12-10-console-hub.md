@@ -192,6 +192,8 @@ PR-1 is split. PR-1a puts the parts every backend needs into the three backends,
 
 Until the gate opens (the new child never armed), the hold covers every DISARM the new child would send by itself (Codex PR-1a r1 P1-2):
 - **operating:** every `AutoPermit` DISARM (session, latch, retry, `link_reset`, anchor) goes through `_host_disarm`. A held one is noted `disarm_held_handover`, and the episode's retry sends it once the board left STOPPING. So a closing or a `loop_slow` emergency before the first ARM does not cut the closed console's brake.
+  - A DISARM already queued is judged again at its write: `RealLoop`'s send gate keeps it at the queue head while the hold lasts (r2 P1-2).
+  - The operator's own DISARM (`OPERATOR_DISARMS` = `console_disarm`) is never held, nor its episode's retries, nor its frame at the send gate (r2 P1).
 - **teleop:** `Bridge.close` sends no DISARM then, and reports the hold as its `close_stop`.
 - **bench:** sends no DISARM of its own outside a run.
 
@@ -200,7 +202,7 @@ Until the gate opens (the new child never armed), the hold covers every DISARM t
 | Backend | Gate fed in | DISARM held | Motion held | Shown |
 |---|---|---|---|---|
 | teleop (`real_teleop.TeleopBridge`) | `add_sample` | `_ping` | `_arm_blocker`, before the DEGRADE part-fault exception | stop-reason row via `stop_why` (`handover:*` texts + `n/need s`) |
-| bench (`tools/bench_console.py`) | `_on_state`; `lost` on a reopening | no automatic DISARM exists | `_recover` waits; its `phase_ns` is reset only while STATEs stay fresh, so the wait is not the 3 s start failure but a quiet link still fails after it (r1 P2-2); `frame_allowed` refuses `BENCH_ARM` as a backstop | `handover_wait` / `handover_open` rows; `bench_state.handover` (drawn in PR-2) |
+| bench (`tools/bench_console.py`) | `_on_state`; `lost` on a reopening | no automatic DISARM exists | `_recover` waits; its `phase_ns` is reset only while STATEs stay fresh, so the wait is not the 3 s start failure but a quiet link still fails after it (r1 P2-2); the wait is bounded at `NO_WHEEL_STAND_S` + `READY_WAIT_S` from its own start, refused `board_not_ready:<hold>` (r2 P2-2); `frame_allowed` refuses `BENCH_ARM` as a backstop | `handover_wait` / `handover_open` rows; `bench_state.handover` (drawn in PR-2) |
 | operating (`RealLoop.set_handover`) | `_on_state` (record row `handover_open`) | `AutoPermit.start_session` waits; `tick` starts it when the hold ends; `cancel_session` drops a held start | the clock-rate ARM hold (`_arm_hold_reason`: the rate first, then `handover_unconfirmed`), same 90 s limit and work-clock rules | `real_status.handover` |
 
 The gate never closes again, so the ARM needs no second check right before it is sent.
@@ -218,3 +220,11 @@ The gate never closes again, so the ARM needs no second check right before it is
 - HIL: `test_real_run_hil.py::test_a_hub_started_run_arms_only_after_the_handover_stand_and_reports_its_closing_on_the_hub_fd`
 
 **Code review, Codex round 1.** 2 P1 and 2 P2, all taken as written above (P1-1, P1-2, P2-1, P2-2). Of the two P3s, P3-2 is taken. P3-1 (teleop's verdict pairs the DISARM's seq without checking that the frame was written) is left: the next child gates anyway, so only the hub's warning is affected.
+
+**Code review, Codex round 2.** Round 1's P2-1 and P3-2 judged fixed. Taken:
+- P1 (new): the operator's console DISARM was held like an automatic one. It now bypasses the hold.
+- P1-2 rest: a DISARM queued before the STOPPING arrived went out at its write. The send gate now judges it again.
+- P2-2 rest: a link that keeps STATE but loses BENCH_STATE (or spaces STATEs past the gate's 0.1 s) held the bench wait open. The wait now has an upper bound.
+- P2 (new): `Bridge.close` read `self.core` before the never-connected check; a close-only bridge has no core. Fixed with `getattr`.
+
+Disputed: P1-1 for the both-wheels-unreadable case (3 s outputs off opens the gate while the wheels might roll on a slope). See round 3.

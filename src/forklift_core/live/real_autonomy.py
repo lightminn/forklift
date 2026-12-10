@@ -31,6 +31,11 @@ class PermitEvent:
     detail: dict = field(default_factory=dict)
 
 
+# the operator's own DISARM requests (the console's disarm): never held by the hub's hand-over gate (plan 2026-12-10
+# console-hub 3, Codex PR-1a r2 P1)
+OPERATOR_DISARMS = frozenset({"console_disarm"})
+
+
 class AutoPermit:
     """One AUTO permit for the real truck (design 7). ``host``: the ``McuLinkHost``; ``port``: the ``RealPlantPort``.
 
@@ -67,6 +72,7 @@ class AutoPermit:
         # DISARM waits while the board still says ARMED or STOPPING -- a DISARM then could cut the last brake short
         self.handover = None
         self._session_held = False
+        self.explicit_disarm = False  # an operator DISARM episode under way: the hand-over hold never applies to it
 
     def bind(self, *, transmit, arbiter_stop, collect) -> None:
         self._transmit, self._arbiter_stop, self._collect = transmit, arbiter_stop, collect
@@ -166,6 +172,7 @@ class AutoPermit:
         sess = self._session
         if self._disarm_first_ns is not None and self._disarmed_after_write(now_ns):
             self._disarm_first_ns = None  # answered (the episode ends; a later DISARM starts its own)
+            self.explicit_disarm = False
             if self.disarm_unconfirmed:
                 self.disarm_unconfirmed = False  # a late answer clears the mark (4c design 8)
                 self._note(now_ns, "disarm_confirmed_late")
@@ -308,12 +315,16 @@ class AutoPermit:
             self._try(self._arbiter_stop, "disarm_unconfirmed")
 
     # --- stops ------------------------------------------------------------------------------------------------------
-    def _host_disarm(self, now_ns: int) -> None:
+    def _host_disarm(self, now_ns: int, explicit: bool = False) -> None:
         """Every DISARM this permit asks goes through here. Hub-started (plan 2026-12-10-console-hub 3, Codex PR-1a r1
         P1-2): until the hand-over gate opened -- before this run could arm -- no DISARM is queued while the board
-        still says ARMED or STOPPING (the closed console's brake runs to its end); the episode's retry asks again."""
+        still says ARMED or STOPPING (the closed console's brake runs to its end); the episode's retry asks again.
+        ``explicit``: the operator's own DISARM (``OPERATOR_DISARMS``) is never held -- nor its episode's retries, nor
+        its frame at the send gate (Codex PR-1a r2 P1)."""
+        if explicit:
+            self.explicit_disarm = True
         gate = self.handover
-        if gate is not None and not gate.opened:
+        if gate is not None and not gate.opened and not self.explicit_disarm:
             hold = gate.disarm_hold(now_ns)
             if hold is not None:
                 if getattr(self, "_disarm_hold_noted", None) != hold:
@@ -345,7 +356,8 @@ class AutoPermit:
         self.state = LATCHED
         self._stop = None
         self._note(now_ns, "latched", reason, first=first)
-        errors = [self._try(self.port.new_control_generation), self._try(self._host_disarm, now_ns)]
+        errors = [self._try(self.port.new_control_generation),
+                  self._try(self._host_disarm, now_ns, reason in OPERATOR_DISARMS)]
         self._asked_disarm(now_ns, reason)
         errors.append(self._try(self._transmit))
         if first:

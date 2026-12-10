@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bringup  # noqa: E402
 from forklift_core.hostclock import mono_ceil_ns  # noqa: E402
 from forklift_core.live.bench_link import BenchChannels, BenchLink  # noqa: E402
-from forklift_core.live.handover_gate import HandoverGate, write_close_verdict  # noqa: E402
+from forklift_core.live.handover_gate import NO_WHEEL_STAND_S, HandoverGate, write_close_verdict  # noqa: E402
 from forklift_core.live.real_channels import send_boundary  # noqa: E402
 from forklift_core.mcu_link.build_policy import Client  # noqa: E402
 from forklift_core.mcu_link.messages import (  # noqa: E402
@@ -643,7 +643,8 @@ class Run:
     control_gen: int
     started_ns: int
     phase: str = "recover"
-    handover_wait: str | None = None  # the hub's hand-over gate holds this run's start (plan 2026-12-10-console-hub 3)
+    handover_wait: str | None = None
+    handover_since: int = 0  # the hub's hand-over gate holds this run's start (plan 2026-12-10-console-hub 3)
     phase_ns: int = 0
     t_stop_us: int | None = None
     run_id: int | None = None
@@ -1355,10 +1356,15 @@ class BenchConsole:
         if hold is not None:
             # the hand-over wait is not the start failure: the run's own limits count from its end (plan 3) -- but only
             # while the board keeps reporting; a link gone quiet keeps its limit (Codex PR-1a r1 P2-2)
+            # The wait is bounded from its own start: the longest stand (NO_WHEEL_STAND_S) plus the start allowance --
+            # a link that keeps one half of the pair, or STATEs spaced past the gate's gap, cannot hold it open (r2 P2)
             if r.handover_wait is None:
                 self._emit(r, {"t": "handover_wait", "host_ns": now, "reason": hold})
+                r.handover_since = now
             r.handover_wait = hold
-            if self.host.health(now).fresh:
+            if now - r.handover_since > int((NO_WHEEL_STAND_S + READY_WAIT_S) * 1e9):
+                self._refuse(r, f"board_not_ready:{hold}", now)
+            elif self.host.health(now).fresh:
                 r.phase_ns = now
             elif self._over(r, now, READY_WAIT_S):
                 self._refuse(r, f"board_not_ready:no_fresh_state_during_{hold}", now)

@@ -229,3 +229,22 @@ def test_a_handover_stand_that_never_comes_ends_the_mission_with_its_own_reason(
     r.submit()
     run_until(r, lambda rec: r.loop.core.commands.end_reason is not None, limit=500)
     assert r.permit.state == ra.OFF and r.loop.core.commands.end_reason == "handover_unconfirmed"
+
+
+def test_a_queued_disarm_waits_at_the_send_gate_while_the_board_brakes_before_the_handover_opened():
+    """Codex PR-1a r2 P1-2: a DISARM queued before the board's STOPPING arrived is judged again at its write."""
+    r = Rig(frames=True)
+    r.start()
+    g = _Gate()
+    held = {"why": "handover:board_stopping"}
+    g.disarm_hold = lambda now_ns: held["why"]
+    r.loop.handover = g
+    r.permit.host.request_disarm(r.now)  # queued as if just before the STOPPING came in
+    k = len(r.transport.sent)
+    for _ in range(5):
+        r.tick()
+    assert not any(isinstance(m, Disarm) for _, _, _, m in r.transport.sent[k:])
+    held["why"] = None
+    for _ in range(5):
+        r.tick()
+    assert any(isinstance(m, Disarm) for _, _, _, m in r.transport.sent[k:])

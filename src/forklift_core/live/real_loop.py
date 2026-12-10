@@ -6672,6 +6672,14 @@ class RealLoop:
         def gate(frame, write) -> bool:
             gate.keep = False
             if frame.kind == "DISARM":
+                hg = self.handover
+                if hg is not None and not hg.opened and not getattr(self.permit, "explicit_disarm", False) \
+                        and frame is not getattr(self.transport, "partial_frame", None):
+                    # hub-started, never armed: a DISARM queued before the board's STOPPING arrived waits at the queue
+                    # head while the board brakes (Codex PR-1a r2 P1-2) -- judged at the write, not at the queueing
+                    if hg.disarm_hold(int(self.clock())) is not None:
+                        gate.keep = True
+                        return False
                 write()
                 return True
             continuing = frame is getattr(self.transport, "partial_frame", None)

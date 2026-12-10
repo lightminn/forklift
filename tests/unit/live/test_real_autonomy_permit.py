@@ -514,3 +514,13 @@ def test_a_latch_before_the_handover_opened_queues_no_disarm_while_the_board_bra
     for _ in range(int(ra.DISARM_RETRY_S / 0.02) + 3):
         b.cycle()
     assert any(isinstance(m, Disarm) for m in b.sent)
+
+
+def test_the_operators_console_disarm_is_never_held_by_the_handover():
+    """Codex PR-1a r2 P1: an explicit DISARM goes at once even while the board still says ARMED."""
+    b = Bench(start=False)
+    b.permit.handover = _Gate("handover:board_armed")
+    b.permit.latch(b.now, "console_disarm")
+    b.cycle()
+    assert any(isinstance(m, Disarm) for m in b.sent)
+    assert "disarm_held_handover" not in [e.event for e in b.permit.events]

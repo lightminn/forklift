@@ -1152,7 +1152,7 @@ class Bridge:
                 pass
         release = getattr(self.dev, "close", None)  # a test device without a release path: nothing to release
         try:
-            gate = self.core.handover
+            gate = getattr(getattr(self, "core", None), "handover", None)  # absent on a close-only bridge (tests)
             held = None if gate is None or gate.opened else gate.disarm_hold(now_ns)
             if held is not None:
                 # hub-started and never armed (the gate still shut): the closed console's brake is left to run out --
