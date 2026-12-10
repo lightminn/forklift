@@ -553,6 +553,8 @@ class MissionCore:
         if (next_phase == "insert" and ms.phase != "insert"
                 and getattr(self.options, "insert_depth_check", "off") != "off"):
             self._insert_depth_p0(t)  # stage B2a: the scan before the insert's first forward command
+        if next_phase == "extract" and getattr(self, "_insert_redrive_done", None) is not None:
+            self._insert_redrive_extract(t)  # stage B2b: the extract from where the re-driven truck stands
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
@@ -772,7 +774,10 @@ class MissionCore:
             if slam is not None:
                 state["slam_error_insert_end"] = hooks.slam_error()
             if getattr(self.options, "insert_depth_check", "off") != "off":
-                self._insert_depth_end(t)  # stage B2a: observe only -- recorded and warned, the lift as today
+                # stage B2a: observe only -- recorded and warned, the lift as today; B2b (redrive): a shortfall
+                # installs a straight to the goal and the insert goes on (this tick's command is the arrival's 0)
+                if self._insert_depth_end(t) == "redrive":
+                    return SimpleNamespace(stop=False, rear=rear)
             transition("lift", t)
         elif ms.phase == "extract":
             transition("transport", t)
@@ -834,14 +839,15 @@ class MissionCore:
         rows = self.state.get("insert_depth") or []
         before = len(rows)
         try:
-            self._insert_depth_observe_end(t)
+            return self._insert_depth_observe_end(t)
         except Exception as exc:  # noqa: BLE001 -- any failure of the observation
             self._insert_depth = None
             if len(self.state.get("insert_depth") or []) == before:
                 self.state.setdefault("insert_depth", []).append(
                     {"time_s": float(t), "verdict": "unmeasured", "reason": f"error: {type(exc).__name__}"})
+        return None
 
-    def _insert_depth_observe_end(self, t: float) -> None:
+    def _insert_depth_observe_end(self, t: float):
         from forklift_core.localization.insert_depth import is_candidate, observe_insertion
 
         held, self._insert_depth = getattr(self, "_insert_depth", None) or {"p0": None, "reason": "no_p0"}, None
@@ -855,24 +861,132 @@ class MissionCore:
                 row.update(verdict="unmeasured", reason=held.get("reason") if held["p0"] is None else "no_end_scan")
             else:
                 p0 = held["p0"]
-                goal = tuple(float(v) for v in self.paths["insert"].poses[-1])
+                # B2b: every check of one insertion against the goal and line as installed before any re-drive
+                line = held.setdefault("line", [tuple(float(v) for v in self.paths["insert"].poses[i]) for i in (0, -1)])
+                goal = line[1]
+                redrive_mode = getattr(self.options, "insert_depth_check", "off") == "redrive"
+                redrives = int(held.get("redrives", 0)) if redrive_mode else None
+                if redrive_mode:
+                    row["redrive_index"] = redrives
                 row.update(observe_insertion(
                     p0["points"], scan["points"], p0_odom=tuple(p0["odom_rear"]), end_odom=tuple(scan["odom_rear"]),
                     arrival_odom=tuple(snap["odom_now"]), p0_map_rear=held["p0_map_rear"], goal=goal,
                     mount=held["mount"], p0_tilt=tuple(p0["tilt"]), end_tilt=tuple(scan["tilt"]),
                     candidate=is_candidate("path_end" if reason == "path" else reason),
-                    truth={"p0_rear": p0.get("truth_rear"), "end_rear": scan.get("truth_rear")}))
+                    truth={"p0_rear": p0.get("truth_rear"), "end_rear": scan.get("truth_rear")},
+                    redrives=redrives, prior=held.get("prior")))
                 row.update(p0_stamp_s=float(p0["stamp_s"]), end_stamp_s=float(scan["stamp_s"]),
                            p0_scan_id=p0.get("scan_id"), end_scan_id=scan.get("scan_id"),
                            p0_map_rear=list(held["p0_map_rear"]), goal=list(goal))
+                if row.get("verdict") == "redrive":
+                    installed = self._insert_redrive_install(t, float(row["segment_m"]), line)
+                    row["redrive"] = installed
+                    if installed.get("installed"):
+                        held["redrives"] = redrives + 1
+                        held["prior"] = {"end_odom": tuple(scan["odom_rear"]), "laser_rel": tuple(row["laser_rel"])}
+                        self._insert_depth = held  # the same P0 for the next arrival's check
+                    else:
+                        row.update(verdict="short", reason="off_line")
+                elif redrive_mode and held.get("redrives"):
+                    # the extract after the lift starts where the re-driven truck stands (Codex B2b plan review 2-3)
+                    self._insert_redrive_done = {"line": line, "remaining_m": row.get("remaining_m")}
         except Exception as exc:  # noqa: BLE001 -- any failure of the observation
+            self._insert_depth = None
             row.update(verdict="unmeasured", reason=f"error: {type(exc).__name__}")
+            if held.get("redrives"):
+                self._insert_redrive_done = {"line": held["line"], "remaining_m": None}
         self.state.setdefault("insert_depth", []).append(row)
         self.hooks.echo("INSERT_DEPTH " + self.hooks.record_json(row))
         warn_ = getattr(self.hooks, "warn", None)
-        if warn_ is not None and row["verdict"] in ("would_redrive", "unmeasured"):
+        if warn_ is not None and row["verdict"] in ("would_redrive", "unmeasured", "short", "redrive"):
             warn_(t, f"insert_depth_{row['verdict']}", {k: row.get(k) for k in (
                 "reason", "remaining_m", "remaining_least_m", "segment_m", "arrival_reason")}, key="insert_depth")
+        return "redrive" if row["verdict"] == "redrive" else None
+
+    def insert_redriving(self) -> bool:
+        """Stage B2b: a re-drive is installed in this insertion (the runner adds the body and carriage contacts)."""
+        held = getattr(self, "_insert_depth", None)
+        return self.ms.phase == "insert" and bool(held) and int(held.get("redrives", 0)) > 0
+
+    INSERT_REDRIVE_LATERAL_M = 0.05  # the near re-draw's box (Codex v3.7 P1); its heading box is the option's
+    INSERT_REDRIVE_MIN_M = 0.01  # a re-drive is at least 15 mm - 5 mm long
+
+    def _insert_redrive_install(self, t: float, segment: float, line) -> dict:
+        """Stage B2b: the straight from the truck's projection on the original insert line, ``segment`` along the
+        goal heading, judged against that line (``straight_from_pose``'s lateral and heading box) -- prepared, then
+        installed with a new follower of the insert follower's config, the paths record and display as an in-phase
+        replan; ``installed`` False (nothing replaced) when the truck is outside the box."""
+        from forklift_core.planning.pallet_mission import straight_from_pose
+
+        start, goal = line
+        rear = tuple(float(v) for v in self.hooks.rear())
+        u = (math.cos(start[2]), math.sin(start[2]))
+        along = (rear[0] - start[0]) * u[0] + (rear[1] - start[1]) * u[1]
+        end = (start[0] + (along + segment) * u[0], start[1] + (along + segment) * u[1], start[2])
+        straight, offsets = straight_from_pose(
+            PlanningPose(*rear), PlanningPose(*start), PlanningPose(*end), max_lateral_m=self.INSERT_REDRIVE_LATERAL_M,
+            max_yaw_rad=float(getattr(self.options, "near_capture_box_yaw_rad", 0.05)),
+            min_length_m=self.INSERT_REDRIVE_MIN_M)
+        record = {"installed": straight is not None, "offsets": offsets, "time_s": float(t)}
+        if straight is None:
+            return record
+        tracker = RearAxlePathTracker(straight.poses, straight.directions, straight.curvatures_inv_m,
+                                      self.trackers["insert"].config)
+        hooks, state = self.hooks, self.state
+        state.setdefault("insert_depth_paths", {}).setdefault("planned", hooks.path_record(self.paths["insert"]))
+        self.paths["insert"], self.trackers["insert"] = straight, tracker
+        record["path"] = hooks.path_record(straight)
+        state.setdefault("paths", {})["insert"] = record["path"]
+        hooks.write_paths()
+        hooks.show_path(straight, "Insert", (0.2, 0.8, 0.3))
+        self.ms.phase_started = t
+        return record
+
+    def _insert_redrive_extract(self, t: float) -> None:
+        """Stage B2b: after a re-drive the extract is the straight from the truck's projection on the original
+        insert line back to the planned extracted point, checked from the truck's pose with the loaded footprint
+        lengthened forward by the last measured remaining depth plus the match uncertainty (a shallow load's pallet
+        stands out ahead -- Codex B2b plan review 3 P2), as the planner checks the extract: the docking grid (no
+        clearance), else the obstacles with the planner's clearance. Not clear: the run ends ``extract_connection``
+        before any reverse (Codex B2b plan review 2 P2)."""
+        from forklift_core.localization.insert_depth import MATCH_UNCERTAINTY_M
+        from forklift_core.planning.geometry import Footprint, collision_free_path
+
+        done, self._insert_redrive_done = self._insert_redrive_done, None
+        hooks, state, options = self.hooks, self.state, self.options
+        start, goal = done["line"]
+        rear = tuple(float(v) for v in hooks.rear())
+        u = (math.cos(goal[2]), math.sin(goal[2]))
+        along = (rear[0] - goal[0]) * u[0] + (rear[1] - goal[1]) * u[1]
+        begin = np.array([goal[0] + along * u[0], goal[1] + along * u[1]])
+        end = np.asarray(self.paths["extract"].poses[-1], dtype=float)
+        count = max(1, math.ceil(float(np.hypot(*(end[:2] - begin))) / 0.04))
+        xy = begin + np.linspace(0.0, 1.0, count + 1)[:, None] * (end[:2] - begin)
+        poses = np.column_stack((xy, np.full(count + 1, goal[2])))
+        extra = max(float(done["remaining_m"] or 0.0), 0.0) + MATCH_UNCERTAINTY_M
+        nominal = self.geometry.loaded_footprint
+        footprint = Footprint(float(nominal.front_m) + extra, float(nominal.rear_m), float(nominal.half_width_m))
+        checked = np.vstack((np.asarray(rear, dtype=float)[None, :], poses))
+        bounds = options.scenario.bounds
+        if options.grid_planning:
+            from forklift_core.planning.grid_collision import GridFootprintChecker
+
+            checker = GridFootprintChecker(hooks.grid_kwargs("docking")["occupancy"], footprint, bounds)
+            clear = all(checker.free(tuple(p_)) for p_ in checked)
+        else:
+            clear = collision_free_path(checked, hooks.truth_obstacles(), footprint, bounds,
+                                        margin_m=float(options.planner_config.clearance_m), max_step_m=0.04)
+        state["insert_depth_extract"] = {"time_s": float(t), "clear": bool(clear), "nose_extra_m": extra,
+                                         "start": list(rear), "length_m": float(np.hypot(*(end[:2] - begin)))}
+        hooks.require(clear, "extract_connection")
+        directions = -np.ones(count + 1, dtype=np.int8)
+        path = PlanResult(True, "success", poses, directions, np.zeros(count + 1), float(np.hypot(*(end[:2] - begin))), 0)
+        self.trackers["extract"] = RearAxlePathTracker(path.poses, path.directions, path.curvatures_inv_m,
+                                                       self.trackers["extract"].config)
+        self.paths["extract"] = path
+        state.setdefault("paths", {})["extract"] = hooks.path_record(path)
+        hooks.write_paths()
+        hooks.show_path(path, "Extract", (0.9, 0.5, 0.1))
 
     def _withdraw_ask(self, t: float, rear, stage: str, newer_than=None) -> None:
         """Transport plan PR-b 1: the withdraw straight from where the truck stands -- back along its own heading, the
