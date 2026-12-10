@@ -102,21 +102,31 @@ def match_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_m:
     return InsertMeasure("measured", "ok", along[0], info, tuple(pose))
 
 
-# A face longer than this is structure, not a thing that moves with the truck (the assumption the spin guard wrote
-# down); only faces up to it are left out. Stage A's recorded insertions each had one face ahead 10.6-13.3 m long (hall
-# wall, rack front, conveyor) carrying nearly all the entry-axis information: left out, every one fell to 21-25 and
-# all 24 measurements (four noise draws) were refused although each was within 0.004 m of the truth.
+# A thing that moves with the truck is at most this across (the assumption the spin guard wrote down); the parts
+# left out are sized to it. Whole faces failed both ways: stage A's recorded insertions each had one face ahead
+# 10.6-13.3 m long (hall wall, rack front, conveyor) carrying nearly all the entry-axis information -- left out, all
+# 24 measurements were refused though each was within 0.004 m of the truth -- while a short thing in line with a long
+# wall merged into its face and was never left out (Codex B1 review 2).
 OBJECT_M = 3.0
 
 
+def _short(points, mask):
+    q = points[mask]
+    return float(np.hypot(*(q.max(0) - q.min(0)))) <= OBJECT_M
+
+
 def _faces(points):
-    labels = surfaces(points)
+    """The units left out: each merged surface and each line piece before merging, up to ``OBJECT_M`` long (Codex B1
+    review 2 P2: a short thing in line with a long wall merged into the wall's surface; as a piece it goes out alone).
+    Not covered, a written limit: a short thing shifted under the face split (6 cm) in line with a wall and touching it
+    is in no piece of its own. Discs sized to ``OBJECT_M`` covered it but measured only 10 of 18 recorded insertions
+    under the bench noise at 2-6 s of CPU each (ws1 job 27103)."""
     out = []
-    for k in np.unique(labels[labels >= 0]):
-        mask = labels == k
-        q = points[mask]
-        if float(np.hypot(*(q.max(0) - q.min(0)))) <= OBJECT_M:
-            out.append(mask)
+    for labels in (surfaces(points), surfaces(points, pieces=True)):
+        for k in np.unique(labels[labels >= 0]):
+            mask = labels == k
+            if _short(points, mask) and not any(np.array_equal(mask, o) for o in out):
+                out.append(mask)
     return out
 
 
@@ -125,8 +135,8 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     """``match_insertion``, then each line face of the end scan and of P0 left out in turn and the match redone: the
     value stands only if every one stays measured on the axis and agrees (Codex B1 review P2: a face that moved with
     the truck gives a false shortfall -- or, moved towards it, a false ``ok`` -- at full inliers; a P0 face seen only
-    as unlabelled pieces at the end must go out too). Only faces up to ``OBJECT_M`` long go out; longer ones are
-    structure. A scan with no line face cannot be checked: unmeasured. Applied to every measurement, so an ``ok`` is
+    as unlabelled pieces at the end must go out too). Faces and pieces up to ``OBJECT_M`` go out (``_faces``); longer
+    ones are structure. A scan with no line face cannot be checked: unmeasured. Applied to every measurement, so an ``ok`` is
     as checked as a re-drive."""
     m = match_insertion(p0, end, odom_travel_m, axis=axis, inlier_m=inlier_m, axis_min=axis_min, agree_m=agree_m)
     if m.verdict != "measured":
@@ -140,13 +150,20 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     # and the inlier fraction alone refuses); an end face goes out alone (inliers are counted over the end points)
     owner = _nearest(p0, transform_points(end, m.pose))[0]
     trials = [(p0, end[~out]) for out in end_faces] + [(p0[~out], end[~out[owner]]) for out in p0_faces]
+    lowest = m.matched_m
     for ref, live in trials:
         if len(ref) < 30 or len(live) < 30:
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
-        pose, _, _ = _solve(ref, live, m.pose, axis, inlier_m, axis_min)
+        # half the bar: a leave-out corroborates the full match within agree_m, it is not a measurement of its own
+        # (as the spin guard's leave-outs); a part that carried the axis alone still falls far below it
+        pose, _, _ = _solve(ref, live, m.pose, axis, inlier_m, axis_min / 2)
         if pose is None or abs(_along(pose, u) - m.matched_m) > agree_m:
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
-    return m
+        lowest = min(lowest, _along(pose, u))
+    # the depth reached is the lowest of the matches (Codex B1 review 2 P2: a moved face left out read 9 mm less,
+    # inside the agreement bound, and the full match's value turned a 22 mm shortfall into ok); at worst a re-drive of
+    # up to ``agree_m`` more, under the same caps
+    return InsertMeasure("measured", "ok", lowest, m.axis_information, m.pose)
 
 
 def remaining_depth(target_m: float, depth_at_p0_m: float, matched_m: float) -> float:

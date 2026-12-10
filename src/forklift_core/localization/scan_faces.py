@@ -10,7 +10,7 @@ import numpy as np
 
 def surfaces(points: np.ndarray, *, gap_m: float = 0.2, split_m: float = 0.06, min_points: int = 6,
              min_length_m: float = 0.15, merge_rad: float = 0.087, merge_m: float = 0.05,
-             smooth_beams: int = 5) -> np.ndarray:
+             smooth_beams: int = 5, pieces: bool = False) -> np.ndarray:
     """Surface label per laser-frame point in beam order (-1: on no line). Runs split at gaps over ``gap_m``, each
     split at its farthest point from the chord while that is over ``split_m``; pieces of ``min_points`` and
     ``min_length_m`` are lines, and lines on one infinite line (normals within ``merge_rad``, offsets within
@@ -55,6 +55,10 @@ def surfaces(points: np.ndarray, *, gap_m: float = 0.2, split_m: float = 0.06, m
         theta = math.atan2(nrm[1], nrm[0]) % math.pi  # the normal's line, sign folded
         nrm = np.array([math.cos(theta), math.sin(theta)])
         lines.append((i, j, theta, float(nrm @ c)))
+    if pieces:  # each line piece before merging (the insert-depth check's length rule is per piece)
+        for idx, (i, j, _, _) in enumerate(lines):
+            labels[i:j] = idx
+        return labels
     parent = list(range(len(lines)))
 
     def find(x):

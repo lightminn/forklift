@@ -160,3 +160,36 @@ def test_a_long_structure_carrying_the_axis_alone_is_measured():
     wide = [((-4.0, -5.0), (6.0, -5.0)), ((-4.0, 5.0), (6.0, 5.0)), ((3.0, -5.0), (3.0, 5.0))]
     m = measure_insertion(scan(wide, (0, 0, 0)), scan(wide, (0.40, 0, 0)), 0.40)
     assert m.verdict == "measured" and m.matched_m == pytest.approx(0.40, abs=0.005)
+
+
+WIDE_SIDES = [((-4.0, -3.75), (6.0, -3.75)), ((-4.0, 3.75), (6.0, 3.75))]
+
+
+def _no_false_depth(m, truth):
+    return m.verdict == "unmeasured" or m.matched_m <= truth + 0.005
+
+
+def test_a_short_thing_in_line_with_a_long_wall_is_still_left_out():
+    """Codex B1 review 2 P2: a 1.6 m face moved 40 mm towards the truck, in line with the fixed wall either side, was
+    merged into one 7.5 m surface and never left out -- 360 mm read 372 mm. The length rule is per line piece."""
+    def front(dm):  # the moving part split from the wall by a 0.25 m gap either side, then merged with it
+        return [((3.0, -3.75), (3.0, -1.05)), ((3.0 + dm, -0.8), (3.0 + dm, 0.8)), ((3.0, 1.05), (3.0, 3.75))]
+    m = measure_insertion(scan(WIDE_SIDES + front(0.0), (0, 0, 0)), scan(WIDE_SIDES + front(-0.04), (0.36, 0, 0)), 0.36)
+    assert _no_false_depth(m, 0.36)
+
+
+def test_a_leave_out_within_the_agreement_bound_still_lowers_the_depth():
+    """Codex B1 review 2 P2: 378 mm driven, the full match 387 mm, the moved face left out 378 mm -- 9 mm, inside the
+    agreement bound, turned a 22 mm shortfall into ok. The depth reached is the lowest of the matches."""
+    def world(dm):
+        return WIDE_SIDES + [((3.0, -3.75), (3.0, 3.75)), ((2.0 + dm, -0.35), (2.0 + dm, 0.35))]
+    m = measure_insertion(scan(world(0.0), (0, 0, 0)), scan(world(-0.04), (0.378, 0, 0)), 0.378)
+    assert _no_false_depth(m, 0.378)
+
+
+def test_faces_eighty_millimetres_apart_disagree_from_the_default_guesses():
+    """Codex B1 review 2 P3: the review-1 case on the real call path (guesses 0 and +-0.1 m)."""
+    stubs = [((x, -1.5), (x, -1.2)) for x in np.arange(-3, 5, 0.08)] + [((x, 1.5), (x, 1.2)) for x in np.arange(-3, 5, 0.08)]
+    world = CORRIDOR + stubs
+    m = match_insertion(scan(world, (0, 0, 0), beams=2880), scan(world, (0.40, 0, 0), beams=2880), 0.40)
+    assert m.verdict == "unmeasured" or m.matched_m == pytest.approx(0.40, abs=0.005)

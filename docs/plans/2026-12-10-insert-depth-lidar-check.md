@@ -199,6 +199,19 @@ the spin guard's written assumption): **22 / 24 measured, error -0.0037 ... +0.0
 measured in every draw; floor_conveyor under two of the three noise draws `unmeasured` (`one_face`, a short face),
 the safe side (lift as today).
 
+Codex B1 review 2 (taken in): (P2) the 3 m rule on merged surfaces let a short thing in line with a long wall merge
+into it and never go out -- each line piece before merging is now a unit too (a piece moved 40 mm towards the truck
+read 374 mm for 360 mm without the pieces); (P2) a leave-out within the 10 mm agreement bound could still flip the
+verdict (378 mm driven, full match 387 mm, the moved face out 378 mm -> ok) -- the depth reached is now the lowest of
+the full match and every leave-out; leave-outs use half the axis bar (they corroborate, as the spin guard's did).
+Tried and dropped: discs sized to 3 m centred on the axis-facing points (covers a thing under the face split in line
+with a wall) -- 10 / 18 recorded insertions measured under the bench noise at 2-6 s of CPU each (ws1 job 27103).
+Written limit: a short thing shifted under the 6 cm face split, in line with a wall and touching it, is in no unit
+of its own. Final rule on the recorded insertions (job 27112): **22 / 24 measured, error -0.0076 ... +0.0012 m** (the
+lowest-of rule reads up to 8 mm short: a full insertion still `ok`, 8 + 5 mm under the 20 mm trigger), floor_conveyor
+under two noise draws `unmeasured`; CPU 0.5-2.4 s per check on ws1 (the real loop runs it standing still, not in the
+control tick; the Jetson's time is measured with the loop wiring, B3).
+
 **Limit to keep in view (lead 2026-12-10):** the reference for depth is the pallet front face as located in the map
 frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects
 the truck's travel since the capture, not the capture.
