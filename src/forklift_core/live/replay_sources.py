@@ -130,6 +130,11 @@ class ReplayScan(_Anchored):
         out, self._events = self._events, []
         return out
 
+    @property
+    def told_generation(self):
+        """The newest (feed_gen, producer_gen) told to SLAM (B3-2: the insert-depth observer's boundary)."""
+        return self._told_gen
+
     def scans(self, now_ns: int) -> list:
         self._advance(int(now_ns))
         out, self._ready = self._ready, []

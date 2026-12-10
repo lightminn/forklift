@@ -2225,7 +2225,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                 for sc in got:  # PR-c2 C-hw: the raw scans, before the layer (the standstill record's ring)
                     loop_.standstill.offer(sc)
             if loop_.insert_depth is not None:
-                loop_.insert_depth_scans(got)  # B3: the raw scans, before the layer
+                loop_.insert_depth_scans(got, getattr(scans, "told_generation", None))  # B3: before the layer
             deliver_scans(got, layer, now_s=lambda: loop_._t(now_ns),  # noqa: SLF001
                           initial=lambda: (tuple(core.obstacle["applied"]), int(core.obstacle["version"])),
                           slam_feed=sources.slam_feed, counts=counts, mark=mark)
