@@ -8,7 +8,7 @@
 # copied to the Jetson (jsync), and before any read the Jetson's imported sources of the reads (ransac_gpu,
 # instance_fit, geometric_proposals, bundled_recognition, bundled_decision, read_pool and the two table scripts) are
 # hashed against `git show HEAD:<path>` here -- a stale or partial copy stops the run (Codex plan round 1 P2-4).
-# The teleop console is stopped for the reads; if it was running, it is started again on every exit, success or not,
+# The console hub (and its teleop console) is stopped for the reads; if it was running, it is started again on every exit, success or not,
 # through `LEAD_STEPS=7 jetson_lead_morning.sh` (the NTP settle wait and the port check). A console started by hand
 # stops the run before anything is read.
 # On the Jetson, on the capture matching EQUAL_CAP (default */rehearsal_20261207_1940/cap) under ~/recog_runs,
@@ -20,7 +20,7 @@
 # jetson_lib.sh (sshpass -e).
 source "$(dirname -- "${BASH_SOURCE[0]}")/jetson_lib.sh"
 hw="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-UNIT=forklift-teleop-console
+UNIT=forklift-console  # the console hub, running the teleop console as its child
 CAP="${EQUAL_CAP:-*rehearsal_20261207_1940/cap}"
 RUN="$HW_OUT/gpu_count_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$RUN"

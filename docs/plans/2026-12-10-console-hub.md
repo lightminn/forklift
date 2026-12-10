@@ -234,3 +234,58 @@ Disputed: P1-1 for the both-wheels-unreadable case (3 s outputs off opens the ga
 - A half-written DISARM was let through the send gate. It is now refused too; the transport abandons it (poison), and the episode's retry asks again once the hold clears. Teleop dropped nothing it had queued: `Bridge.cycle` now drops queued DISARMs while the hold lasts and the gate is shut.
 
 These last fixes are unit-tested (each test fails with its fix disabled) but not reviewed again; the round budget is spent.
+
+## 4. PR-1b: the hub, its unit and the move off the per-console units (implemented)
+
+**`tools/console_hub.py`.** One asyncio process on websockets (the backends' own library).
+- **Children.** Each mode's backend is started by its existing start script (`teleop_console_run.sh`, `bench_console_run.sh`), in its own process group. The hub adds two settings, which win over the script's settings file:
+  - `CONSOLE_HUB_PORT`: the loopback port the child serves on (8770);
+  - `CONSOLE_HUB_ARGS`: `--handover-gate --hub-fd N`, the write end of a pipe for the PR-1a closing verdict.
+  - The child's output goes to the hub's journal prefixed `[mode]`; the last 30 lines are kept for the stop-reason row.
+- **Switch** (serialized, one at a time): SIGTERM to the child alone; wait for it and its process group up to the mode's stop limit (teleop 90 s, bench 15 s, operating 45 s), then SIGKILL to the group; read the verdict; wait up to 10 s for the board's executor lock to be free; start the new child; wait until it answers an HTTP GET (60 s).
+  - The lock is read from `/proc/locks` against the device node's `stat` (`executor_lock.path_holder`). The device is never opened, so DTR is not touched.
+  - An unconfirmed stop (no verdict, a verdict saying unconfirmed, or a SIGKILL) is kept as `last_stop.warning` ("이전 모드의 정지 확인 없음: …"), and the next child starts; its hand-over gate holds motion.
+  - A failed switch is kept as `failed` (step `lock` | `start` | `restart_limit`, reason, last lines, exit code, and the board's holder pid and command). `revert` starts the previous mode through the same steps.
+  - A child that does not listen within 60 s is reported failed but left running: the start scripts wait for the board's port, and the reason row then shows that wait.
+- **Restarts.** A child that ends by itself: teleop and bench start again after 3 s, at most 10 in 120 s (as the units); operating never.
+- **Proxy.** Every HTTP GET goes to the child; the hub's own `console/web` is served while no child listens. Every WebSocket path is relayed, text and binary.
+  - The browser's Origin must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (plus `--origin-host`). Upstream it becomes the child's own loopback origin; a request without Origin (a tool) goes on to the child's rule.
+  - The media relay keeps at most 4 frames for a slow browser and drops the oldest (each media message is a whole frame).
+- **API.** `GET /hub/status` (JSON). The WebSocket `/hub/api` pushes the status on every change and takes `mode` / `revert` with `epoch` and `client_id`.
+  - Change against the plan's `POST /hub/mode`: the websockets HTTP side takes GET only, and a WebSocket handshake always carries the Origin the check needs.
+  - A request with an older epoch is refused (`stale_epoch`), and so is one while a switch runs (`switching`).
+  - Lease rule (plan r1 P2-4): the hub reads the lease holder from the child's control messages to the page (`lease.holder` for teleop and operating, `lease.client_id` for bench). A switch needs that client id, or no lease held (`lease_held_by_another`).
+- **Operating mode** has no start profile until PR-3. A switch to it is refused as `mode_not_configured:operating`.
+
+**Change against the plan: settings files.** The plan merged the per-console settings files into the hub's. They stay apart instead: each start script keeps its own file and the hub replaces only the port and adds the gate arguments. That keeps the scripts' tested behaviour (record folders, rotation, the free-space floor, the device wait) and needs no migration of the files.
+
+**Deployment.**
+- `deploy/jetson/forklift-console.service`: `KillMode=mixed`, `TimeoutStopSec=100`, restart 3 s, 10 per 120 s.
+- `deploy/jetson/console_run.sh`: `CONSOLE_MODE` / `CONSOLE_*` from `~/.config/forklift-console/env`; a `--child` for each installed start script.
+- `console_mode.sh teleop|bench|off|status`:
+  - installs the hub and both start scripts from the checkout;
+  - stops and disables the two old units, and starts nothing if one does not stop;
+  - writes `CONSOLE_MODE`, keeping the file's other lines;
+  - enables the hub and restarts it.
+  - The old unit files stay in the repository for a bench machine without the hub; they are no longer installed on the Jetson.
+- The truck-day tools follow the unit:
+  - `jetson_lead_morning.sh` (unit, the manual-console check, the console row waiting for the hub's port and its backend's);
+  - `jetson_gpu_count.sh` (unit);
+  - `jetson_morning.sh` (the hub's unit; a hub in bench mode is `bench_mode_holds_the_board`);
+  - `a2m12_7a3.sh` (stops the hub too).
+  - The three current field sheets now say `forklift-console`.
+- The bench tools folder must be synced from a commit with the PR-1a arguments. An older one fails the bench start with its argument error in the reason row.
+
+**Tests.**
+- `tests/unit/tools/test_console_hub.py`, 10 tests against `fake_hub_child.py`:
+  - proxy round trip (text, binary, page, status);
+  - origin refusal and the rewrite;
+  - verdict confirmed / unconfirmed;
+  - SIGKILL at the stop limit;
+  - a board held by another process, then revert;
+  - an exit before listening;
+  - not listening within the limit;
+  - teleop restart and no operating restart;
+  - epoch, lease and unconfigured mode;
+  - the gate arguments.
+- The deploy tests (`test_teleop_deploy_files.py`, `test_hwday_lead_morning.py`) are rewritten for the hub unit.

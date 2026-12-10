@@ -36,7 +36,8 @@ case "$cmd" in
     echo "home_free_kib ${FAKE_FREE_KIB:-20971520}" ;;
   *console_mode.sh\ teleop*)
     echo "call console_mode teleop" >> "$FAKE_DIR/calls.log"
-    printf '%-26s enabled=%s active=%s\n' forklift-teleop-console enabled active
+    printf '%-26s enabled=%s active=%s\n' forklift-console enabled active
+    printf '%-26s enabled=%s active=%s\n' forklift-teleop-console disabled inactive
     printf '%-26s enabled=%s active=%s\n' forklift-bench-console disabled inactive
     rc TELEOP ;;
   *"systemctl --user stop"*)
@@ -70,7 +71,7 @@ case "$cmd" in
     echo "call console_restart $cmd" >> "$FAKE_DIR/calls.log"
     [ -n "${FAKE_NTP_LINE:-}" ] && echo "$FAKE_NTP_LINE"
     case "${FAKE_RC_CONSOLE:-0}" in
-      0) echo "CONSOLE_UP port 8765 pid 4242 after 21 s" ;;
+      0) echo "CONSOLE_UP port 8765 pid 4242, backend on 8770 after 21 s" ;;
       3) echo "port 8765 is held with the unit stopped:"; echo "LISTEN 0 5 127.0.0.1:8765 users:((python,pid=99,fd=3))" ;;
     esac
     rc CONSOLE ;;
@@ -185,7 +186,7 @@ def test_every_step_in_order_and_the_table(rig):
     for f in ("1_morning.txt", "2_sync.txt", "3_teleop_unit.txt", "4_gpu.txt", "5_equal_table", "6_rf_bench.txt",
               "7_console.txt"):
         assert str(out / f) in summary
-    assert "CONSOLE_UP port 8765 pid 4242 after 21 s" in table[7][2]
+    assert "CONSOLE_UP port 8765 pid 4242, backend on 8770 after 21 s" in table[7][2]
     assert (fake / "gpu_host.log").read_text().splitlines() == ["JETSON_HOST=z@jetson"] * 3
 
 

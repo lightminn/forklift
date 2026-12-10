@@ -15,10 +15,10 @@
 ## 현장 (Jetson, `~/forklift`)
 
 1. 콘솔에서 DISARM 한다. 차는 손으로 민다(행 0 과 같음).
-2. 콘솔을 내리고, 촬영 → 콘솔 다시 올리기를 한 줄로 한다. 촬영이 실패해도 마지막 `start` 는 돈다. 그래서 줄 전체의 종료 상태는 콘솔 `start` 의 것이고, 촬영 결과는 줄이 찍는 `CAPTURE_EXIT=` 로 본다(0 이 아니면 실패). 단 `Ctrl+C` 로 끊으면 셸이 줄 전체를 멈추므로 `systemctl --user start forklift-teleop-console` 를 따로 친다.
+2. 콘솔을 내리고, 촬영 → 콘솔 다시 올리기를 한 줄로 한다. 촬영이 실패해도 마지막 `start` 는 돈다. 그래서 줄 전체의 종료 상태는 콘솔 `start` 의 것이고, 촬영 결과는 줄이 찍는 `CAPTURE_EXIT=` 로 본다(0 이 아니면 실패). 단 `Ctrl+C` 로 끊으면 셸이 줄 전체를 멈추므로 `systemctl --user start forklift-console` 를 따로 친다.
 
    ```bash
-   systemctl --user stop forklift-teleop-console; cd ~/forklift && OUT=~/recog_runs/cmp_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_compare_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --profile 848x480 --fps 15 --frames 30 --warmup-s 60; echo "OUT=$OUT CAPTURE_EXIT=$?"; systemctl --user start forklift-teleop-console
+   systemctl --user stop forklift-console; cd ~/forklift && OUT=~/recog_runs/cmp_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_compare_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --profile 848x480 --fps 15 --frames 30 --warmup-s 60; echo "OUT=$OUT CAPTURE_EXIT=$?"; systemctl --user start forklift-console
    ```
 
 3. 도구가 프로필마다 카메라를 한 번 열고 60 s 예열한 뒤 칸마다 묻는다. 순서는 640 B → 640 C → 848 B → 848 C 다.
