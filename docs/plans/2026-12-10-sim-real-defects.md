@@ -359,6 +359,8 @@ Read (2026-12-10, jobs 26859 off / 26860 on, snapshot defects_3ebb3c350, tour `t
 Off does not finish and on does: by the rule above **the learner goes in with the curvature rule**. The on run's world
 check failure is the 1 % radius error (3.5: 26800 alone gave 0.136 m over 330 m; this tour is longer), not the play;
 its max distance to the plan (2.4 m) is a replan's detour, the p50 halves.
+Limit (lead 2026-12-10): one run each way is thin evidence, and the on run still had 8 tracker failures and 9
+replans; where they happen (curves, cusps, starts) is the next robustness item after the merge.
 
 
 ## 4. Self-review
