@@ -333,11 +333,13 @@ check unmeasured most of the time. The profile of seed 40's check (9.0 s on the 
 nearest-neighbour search 5.2 s, the reference normals recomputed in every match and information row 3.6 s. Change,
 the check's own matches only: `match_scans` and `_information_rows` take the reference's normals and a
 nearest-neighbour query precomputed (unset, both as before, so every other caller is unchanged); the check builds each
-reference once -- P0 with its normals and a `scipy.spatial.cKDTree` query; a P0 leave-out its own tree and the full
-scan's normals at its remaining points. Nothing checked changes (no fewer leave-outs, no fewer points). On seed 40's
-scans with the run's noise, four draws: the same verdicts, the same lowest match (to 0.01 mm), the highest within
-0.16 mm (the normals at a left-out face's edge); 0.14-0.18 s a check against 7.2-8.8 s. The first check in a process
-also pays scipy's import (about 2 s on the laptop, once).
+reference once -- P0, and each P0 leave-out, with a `scipy.spatial.cKDTree` query and its own normals from the tree's
+k = 6 nearest (the brute force's covariance and eigenvector; Codex B2c review 1 P2: reusing the full scan's normals at
+a leave-out's remaining points kept a moved face's pull and moved a synthetic least remaining across 15 mm). Without
+scipy (not a declared dependency; the Jetson's extras do not name it), the brute force as before (Codex review 1 P2).
+Nothing checked changes (no fewer leave-outs, no fewer points). On seed 40's scans with the run's noise, five draws:
+the same verdicts and the same lowest and highest match to 0.01 mm; 0.14-0.19 s a check against 8.1-10.9 s. The first
+check in a process also pays scipy's import (about 2 s on the laptop, once).
 
 ## 3b. Spin guard -- the same two-scan match against the encoders (lead approved 2026-12-10)
 

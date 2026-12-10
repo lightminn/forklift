@@ -29,7 +29,7 @@ import time
 import numpy as np
 
 from forklift_core.localization.scan_faces import surfaces
-from forklift_core.localization.scan_match import _information_rows, _normals, match_scans, transform_points
+from forklift_core.localization.scan_match import _information_rows, _normals, _query, match_scans, transform_points
 
 # The entry-axis information bar: half the smallest value of stage A's recorded insertions (391 under the bench
 # noise, rack and conveyor; plan 3 stage A rerun 2026-12-10); a corridor along the axis has none.
@@ -78,14 +78,25 @@ MIN_INLIER_FRACTION = 0.6  # match_scans' own acceptance bounds, applied to a se
 MAX_MEDIAN_RESIDUAL_M = 0.03
 
 
-def _reference(points, normals=None):
-    """A reference scan with its normals and a k-d tree query, built once for the many matches against it (insert
-    depth cost, lead 2026-12-11: the brute-force search and the normals recomputed in each of 48 matches took 8.8 of
-    9.0 s); a P0 leave-out takes the full scan's normals at its remaining points."""
-    from scipy.spatial import cKDTree  # noqa: PLC0415 -- scipy as the real truck's low layer has it
-
-    points = np.asarray(points, float)
-    return points, (_normals(points) if normals is None else normals), cKDTree(points).query
+def _reference(points):
+    """A reference scan with its normals and a nearest-neighbour query, built once for the many matches against it
+    (insert depth cost, lead 2026-12-11: the brute-force search and the normals recomputed in each of 48 matches took
+    8.8 of 9.0 s). Each reference -- a P0 leave-out too -- has its own normals (Codex B2c review P2: the full scan's
+    kept a left-out face's pull on its neighbours): its k = 6 nearest by a k-d tree, the brute force's covariance and
+    eigenvector. Without scipy, the brute force as before (Codex B2c review P2: not a declared dependency)."""
+    points = np.asarray(points, float).reshape(-1, 2)
+    try:
+        from scipy.spatial import cKDTree  # noqa: PLC0415 -- the real truck's low layer has it as well
+    except ImportError:
+        return points, _normals(points), None
+    tree = cKDTree(points)
+    if len(points) >= 6:
+        q = points[tree.query(points, k=6)[1]]
+        q = q - q.mean(1, keepdims=True)
+        normals = np.linalg.eigh(np.einsum("nki,nkj->nij", q, q))[1][:, :, 0]
+    else:
+        normals = _normals(points)
+    return points, normals, tree.query
 
 
 def _match(ref, end, guess, inlier_m):
@@ -213,18 +224,19 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     end_faces, p0_faces = _faces(end), _faces(p0)
     # a P0 face goes out with the end points that match it at the full pose (else they have nothing left to match
     # and the inlier fraction alone refuses); an end face goes out alone (inliers are counted over the end points)
-    owner = full[2](transform_points(end, m.pose))[1]
-    trials = ([(full, end[~out]) for out in end_faces]
-              + [((p0[~out], full[1][~out]), end[~out[owner]]) for out in p0_faces])
+    owner = _query(full[0], full[2])(transform_points(end, m.pose))[0]
+    trials = [(full, end[~out]) for out in end_faces] + [(p0[~out], end[~out[owner]]) for out in p0_faces]
     lowest = highest = m.matched_m
     poses = [tuple(m.pose)]
     for ref, live in trials:
         if time.monotonic() - start >= time_limit_s:
             return late
-        if len(ref[0]) < 30 or len(live) < 30:
+        if isinstance(ref, np.ndarray):  # a P0 leave-out: its own tree and normals
+            if len(ref) < 30 or len(live) < 30:
+                return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
+            ref = _reference(ref)
+        elif len(live) < 30:
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
-        if len(ref) == 2:  # a P0 leave-out: its own tree, the full scan's normals
-            ref = _reference(*ref)
         # half the bar: a leave-out corroborates the full match within agree_m, it is not a measurement of its own
         # (as the spin guard's leave-outs); a part that carried the axis alone still falls far below it
         pose, _, _ = _solve(ref, live, m.pose, axis, inlier_m, axis_min / 2)

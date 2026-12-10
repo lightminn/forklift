@@ -281,9 +281,41 @@ def test_a_given_reference_index_and_normals_give_the_default_match():
     assert np.array_equal(_nearest(p0, end)[0], tree.query(end)[1])
 
 
-def test_the_check_computes_each_scans_normals_once(monkeypatch):
+def test_each_reference_has_its_own_normals_as_the_brute_force_gives():
+    """Codex B2c review P2: a P0 leave-out kept the full scan's normals at its remaining points -- a moved face's
+    neighbours kept its pull and a synthetic case's least remaining crossed 15 mm. Each reference's normals are its
+    own, from the tree's neighbours, equal to the brute force's up to sign."""
+    from forklift_core.localization.insert_depth import _reference
+    from forklift_core.localization.scan_match import _normals
+
+    p0 = scan(RACK, (0, 0, 0))
+    keep = np.ones(len(p0), bool)
+    keep[::7] = False
+    for points in (p0, p0[keep]):
+        mine, brute = _reference(points)[1], _normals(points)
+        assert np.allclose(np.abs((mine * brute).sum(1)), 1.0, atol=1e-6)
+
+
+def test_without_scipy_the_check_falls_back_to_the_brute_force(monkeypatch):
+    """Codex B2c review P2: scipy is not a declared dependency (the Jetson's extras); without it the check measured
+    nothing (error -> unmeasured). It falls back to the brute-force search, slower but the same."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_scipy(name, *a, **k):
+        if name.startswith("scipy"):
+            raise ModuleNotFoundError(name)
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_scipy)
+    m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0)), 0.40)
+    assert m.verdict == "measured" and m.matched_m == pytest.approx(0.40, abs=0.005)
+
+
+def test_the_check_computes_no_brute_force_normals(monkeypatch):
     """The profile of seed 40's check (9 s): the brute-force normals of the reference were recomputed in every match
-    and every information row (97 calls, 3.6 s). Now once for P0 (a P0 leave-out takes its rows)."""
+    and every information row (97 calls, 3.6 s). Now each reference's once, from its tree."""
     from forklift_core.localization import insert_depth, scan_match
 
     calls = {"n": 0}
@@ -296,4 +328,4 @@ def test_the_check_computes_each_scans_normals_once(monkeypatch):
     monkeypatch.setattr(scan_match, "_normals", counted)
     monkeypatch.setattr(insert_depth, "_normals", counted)
     m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0)), 0.40)
-    assert m.verdict == "measured" and calls["n"] == 1
+    assert m.verdict == "measured" and calls["n"] == 0
