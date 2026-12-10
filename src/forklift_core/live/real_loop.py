@@ -3650,7 +3650,9 @@ class RealLoop:
         the host's validity cap: the MCU stops acting on it there whatever the link's delay) --, with the link fresh,
         the speed reading valid, the lift steady over them, the odometry continuous and SLAM fresh."""
         kind, since = self.port.outstanding(now_ns)
-        self._outstanding_kind = (int(now_ns), kind)  # B3-2: the tick's own look, for the insert-depth STATEs
+        # B3-2: the tick's own look with the MCU deadline it was judged against, for the insert-depth STATEs
+        self._look_serial += 1
+        self._outstanding_kind = (self._look_serial, kind, self._motion_mcu_until)
         standing = False
         if kind == "settled" and since is not None and self.host.health(now_ns).fresh and self.speed.valid:
             until = self._motion_mcu_until
@@ -5497,8 +5499,10 @@ class RealLoop:
     _cap_zero_row = None  # C2a: this tick's row, emitted after the assembly with its final send
     standstill = None  # PR-c2 C-hw: the StandstillScans the run feeds raw scans to (None: no record)
     insert_depth = None  # B3: the InsertDepthObserver of an ``observe`` run (None: off)
-    _outstanding_kind = None  # (tick ns, kind): the ``port.outstanding`` look this tick's ``_still`` made
-    _id_states = ()  # the STATE entries received since the last insert-depth tick, judged there
+    _outstanding_kind = None  # (serial, kind, MCU deadline): the latest ``port.outstanding`` look ``_still`` made
+    _look_serial = 0
+    _id_states = ()  # the STATE entries not yet judged: (entry, state, gens at receipt, looks made before receipt)
+    _id_last_state = None  # the last StateEntry offered
     _id_seen = 0
     _id_src_gen = None  # the replay source's last producer generation seen on a scan, and its changes so far
     _id_src_changes = 0
@@ -5517,28 +5521,33 @@ class RealLoop:
 
     def _insert_depth_state(self, entry, state, rx_ns: int) -> None:
         """Each STATE's history entry kept with its generations as received; judged at the tick's insert-depth step."""
-        self._id_states = (*self._id_states, (entry, state, self._insert_depth_gens()))
+        self._id_states = (*self._id_states, (entry, state, self._insert_depth_gens(), self._look_serial))
 
     def _insert_depth_states(self, now_ns: int) -> None:
-        """The STATEs since the last step, judged as ``_still()`` judges the tick's samples (Codex impl rounds 1-2
-        P2-1): no movable command outstanding at this tick's own look (a look of its own would move the port's
-        settled-since; a STATE read before this tick's look is judged by it, as ``_still`` does) and measured on the
-        MCU clock after every movable frame's MCU deadline known now. No look this tick: none settled."""
-        pending, self._id_states = self._id_states, ()
-        if not pending:
-            return
+        """Each STATE judged by the first look ``_still()`` made after its receipt, as ``_still`` judges its samples
+        (Codex impl rounds 1-3 P2-1): no movable command outstanding at that look (a look of its own would move the
+        port's settled-since) and measured on the MCU clock after the movable frames' MCU deadline known at that look
+        (a DRIVE sent later in the tick does not reach back). A STATE received after the newest look waits for the
+        next. Then an odometry or scan boundary seen after the last STATE (a scan boundary or a replay producer change read
+        after this tick's STATEs, round 3 P2-2) is offered as a zero-length, unsettled entry: no stand runs across it."""
+        look = self._outstanding_kind
+        ready = [p for p in self._id_states if look is not None and p[3] < look[0]]
+        self._id_states = tuple(p for p in self._id_states if not (look is not None and p[3] < look[0]))
         try:
             from forklift_core.live.insert_depth_real import StateEntry
 
-            look = self._outstanding_kind
-            ok = look is not None and look[0] == int(now_ns) and look[1] == "settled"
-            until = self._motion_mcu_until
-            for entry, state, gens in pending:
-                settled = ok and (until is None or int(state.mcu_time_us) > until)
+            for entry, state, gens, _ in ready:
+                until = look[2]
+                settled = look[1] == "settled" and (until is None or int(state.mcu_time_us) > until)
                 lift = float("nan") if state.lift_m is None else float(state.lift_m)
                 lo, hi, pose, cont, incl = entry[:5]
-                self.insert_depth.offer_state(StateEntry(float(lo), float(hi), tuple(float(v) for v in pose),
-                                                         bool(cont), bool(incl), lift, bool(settled), gens))
+                self._id_last_state = StateEntry(float(lo), float(hi), tuple(float(v) for v in pose), bool(cont),
+                                                 bool(incl), lift, bool(settled), gens)
+                self.insert_depth.offer_state(self._id_last_state)
+            last, gens = self._id_last_state, self._insert_depth_gens()
+            if last is not None and tuple(last.gens)[:2] != gens[:2]:  # an IMU-only change stays tilt_unknown
+                self._id_last_state = StateEntry(last.hi, last.hi, last.pose, False, False, last.lift_m, False, gens)
+                self.insert_depth.offer_state(self._id_last_state)
         except Exception as exc:  # noqa: BLE001
             self._insert_depth_error("state", exc)
 

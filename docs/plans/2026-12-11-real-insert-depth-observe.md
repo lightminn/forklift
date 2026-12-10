@@ -244,3 +244,21 @@ Isaac). Raising the default to `observe` (C14 with the mode on).
     only for a lift on the path end, the tape row on the order sheet.
   - P3: the record's size and the rerun path. Taken: the raw data in an npz written by the worker, a small summary row,
     `tools/insert_depth_rerun.py`, the Isaac equality without the time fields.
+- B3-2 implementation review 1 (Codex): P2 x5, all taken. P2-1 a STATE hook's own `port.outstanding` look moved the
+  port's settled-since (a rearm refused in observe, allowed in off) and copied the DRIVE history per STATE -- the
+  hook reads `_still()`'s look instead. P2-2 IMU samples the watch refused reached the tilt -- only counted ones go.
+  P2-3 a failed `insert -> lift` (the row appended, the phase unchanged) ended the insertion lifted -- only a moved
+  phase ends it. P2-4 a replay producer change never reached the observer -- `RealScan.source_gen` and the loop's
+  change count. P2-5 `git rev-parse` inside the start-up budget -- `git_head()` reads the files. P3: the boundary was
+  counted twice (the wrapper removed); the scipy warm-up result and C's `insert_end_fit` are not in the rows (left).
+- B3-2 implementation review 2: P2 x3, all taken. The previous tick's look lost a stand -- the STATEs are buffered and
+  judged at the tick's step; a new replay generation whose scans never reach the layer -- the source's told
+  generation; a failed `raise_pick -> insert` entry opened an insertion -- the newest row whose phase never changed is
+  neither a start nor an end.
+- B3-2 implementation review 3: P2 x2, taken without a fourth round (the 1-3 budget). A DRIVE sent after `_still()`
+  reached back over an earlier STATE -- each STATE is judged by the first look after its receipt with the MCU deadline
+  known at that look; a boundary read after the tick's STATEs was missed by a lift in the same tick -- an odometry or
+  scan boundary after the last STATE is offered as a zero-length unsettled entry (an IMU-only change adds none).
+- HIL (ws1): observe against off on S10-A: the same phases and end, tick interval p95 0.02001 s both, one final row
+  (`no_p0`, as written for A). The C mission on the rig: P0 from the proven stand, the end scan, the pair matched
+  (0.45 m odometry; the rig's box outline gives too little axis information for a verdict, and it has no IMU).

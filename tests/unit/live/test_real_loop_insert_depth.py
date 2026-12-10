@@ -73,7 +73,7 @@ def stand_in(phase="insert", transitions=()):
     fake = SimpleNamespace(insert_depth=Spy(), core=core, _t=lambda ns: ns / 1e9, odom_pose=(0.0, 0.0, 0.0),
                            _id_seen=0, _id_open=None, _id_src_gen=None, _id_src_changes=0, _id_scan_serial=0,
                            scan_boundaries=0, odom_gen=0, imu_watch=None, real_layer=None, rows=[], _id_states=(),
-                           _outstanding_kind=None)
+                           _outstanding_kind=None, _look_serial=0, _id_last_state=None)
     for name in ("_insert_depth_tick", "_insert_depth_end", "_insert_depth_event", "_insert_depth_error",
                  "_insert_depth_gens", "insert_depth_scans", "_insert_depth_state", "_insert_depth_states",
                  "insert_depth_source_gen"):
@@ -97,31 +97,55 @@ def test_a_transition_whose_phase_never_changed_is_no_end():
     assert len(ended) == 1 and ended[0][2]["lifted"] is False and ended[0][2]["reason"] == "insert_end:boom"
 
 
-def test_the_states_are_judged_by_the_ticks_own_look_and_never_ask_the_port():
-    """Rounds 1-2 P2-1: ``port.outstanding`` moves the port's settled-since, so the STATEs read before this tick's
-    look wait for it (as ``_still`` judges them); a look from another tick, or none, settles nothing; a STATE measured
-    before the newest movable frame's MCU deadline is not settled."""
+def test_the_states_are_judged_by_the_first_look_after_them_and_never_ask_the_port():
+    """Rounds 1-3 P2-1: ``port.outstanding`` moves the port's settled-since, so a STATE waits for the first look
+    ``_still`` makes after its receipt and is judged by that look's kind and the MCU deadline known then (a DRIVE
+    sent later in the tick does not reach back); a STATE after the newest look waits for the next."""
     f = stand_in()
 
     class NoPort:
         def outstanding(self, *_):
             raise AssertionError("a look of its own")
-    f.port, f._motion_mcu_until = NoPort(), 100
+    f.port, f._look_serial = NoPort(), 0
     late, early = SimpleNamespace(lift_m=0.01, mcu_time_us=200), SimpleNamespace(lift_m=0.01, mcu_time_us=50)
     e = (0.0, 0.1, (0.0, 0.0, 0.0), True, True)
 
-    def judged(look, *states, now=1000):
+    def look(kind, until):
+        f._look_serial += 1
+        f._outstanding_kind = (f._look_serial, kind, until)
+
+    def judged():
+        f._insert_depth_states(0)
+        got = [c[1][0].settled for c in f.insert_depth.calls if c[0] == "offer_state"]
         f.insert_depth.calls.clear()
-        f._outstanding_kind = look
-        for st in states:
-            f._insert_depth_state(e, st, 0)
-        f._insert_depth_states(now)
-        return [c[1][0].settled for c in f.insert_depth.calls if c[0] == "offer_state"]
-    assert judged((1000, "settled"), late, early) == [True, False]
-    assert judged((1000, "pending"), late) == [False]
-    assert judged((980, "settled"), late) == [False]  # the previous tick's look
-    assert judged(None, late) == [False]
+        return got
+    f._insert_depth_state(e, late, 0)
+    f._insert_depth_state(e, early, 0)
+    assert judged() == []  # no look since
+    look("settled", 100)
+    f._motion_mcu_until = 10_000  # the tick's DRIVE after the look
+    assert judged() == [True, False]
+    f._insert_depth_state(e, late, 0)
+    look("pending", 100)
+    assert judged() == [False]
     assert not f.rows
+
+
+def test_a_boundary_after_the_last_state_is_a_zero_length_unsettled_entry():
+    """Round 3 P2-2: the scan source is read after the tick's STATEs; a boundary there reaches the observer before
+    the transitions as an entry no stand runs across. An IMU-only change adds none (tilt_unknown, not a break)."""
+    f = stand_in()
+    f._look_serial, f._outstanding_kind = 0, None
+    f._insert_depth_state((0.0, 0.1, (0.0, 0.0, 0.0), True, True), SimpleNamespace(lift_m=0.0, mcu_time_us=1), 0)
+    f._outstanding_kind, f._motion_mcu_until = (1, "settled", None), None
+    f.scan_boundaries = 1
+    f._insert_depth_states(0)
+    offered = [c[1][0] for c in f.insert_depth.calls if c[0] == "offer_state"]
+    assert [(o.lo, o.hi, o.settled, o.gens[1]) for o in offered] == [(0.0, 0.1, True, 0), (0.1, 0.1, False, 1)]
+    f.insert_depth.calls.clear()
+    f.imu_watch = SimpleNamespace(counts={"generation": 1})
+    f._insert_depth_states(0)
+    assert not [c for c in f.insert_depth.calls if c[0] == "offer_state"]
 
 
 def test_a_replay_producer_change_is_a_boundary_for_scans_and_states():
