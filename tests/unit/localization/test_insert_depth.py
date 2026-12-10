@@ -107,6 +107,13 @@ def test_a_real_shortfall_survives_every_face_left_out():
     assert m.verdict == "measured" and m.matched_m == pytest.approx(0.362, abs=0.005)
 
 
+def test_a_check_over_its_time_limit_is_unmeasured():
+    """Lead 2026-12-10: 0.5-2.9 s per check on ws1, perhaps 3-4x on the Jetson; over the limit the check is
+    unmeasured (warned, the insertion lifts as today) instead of holding the truck."""
+    m = measure_insertion(scan(RACK, (0, 0, 0)), scan(RACK, (0.40, 0, 0)), 0.40, time_limit_s=0.0)
+    assert (m.verdict, m.reason) == ("unmeasured", "time_limit")
+
+
 def test_a_scan_without_line_faces_cannot_be_checked():
     """Codex B1 review P2: an end scan of unlabelled pieces gave a shortfall confirmed without one re-match."""
     pts = np.random.default_rng(0).uniform(-3, 3, (400, 2))

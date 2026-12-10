@@ -222,6 +222,13 @@ a re-drive both agree on takes the least remaining. With groups on the recorded 
 **20 / 24 measured, error -0.0083 ... +0.0012 m**, conveyor_raised under two noise draws and floor_conveyor under
 two `unmeasured`; CPU 0.5-2.9 s per check on ws1.
 
+Time limit (lead 2026-12-10): one check took 0.5-2.9 s of CPU on ws1; the Jetson is estimated at 3-4x (up to about
+10 s, not measured). `measure_insertion` stops at `TIME_LIMIT_S` = 15 s (checked before each leave-out) and returns
+`unmeasured` / `time_limit` -- the caller warns and the insertion lifts as today. The Jetson's time is measured on
+the hardware day: the 24 recorded P0 / end scan pairs replayed through `measure_insertion` on the Jetson, a row in
+the order sheet with the SLAM window timing tool (`tools/hwday/jetson_slam_window.sh`) or, if that is not merged
+first, with B3.
+
 **Limit to keep in view (lead 2026-12-10):** the reference for depth is the pallet front face as located in the map
 frame at the accepted capture. Any error in that capture's pallet position goes straight into the check; it corrects
 the truck's travel since the capture, not the capture.

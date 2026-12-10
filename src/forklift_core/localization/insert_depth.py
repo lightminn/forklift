@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import time
+
 import numpy as np
 
 from forklift_core.localization.scan_faces import surfaces
@@ -34,6 +36,7 @@ TRIGGER_M = 0.02  # a re-drive above this remaining depth (provisional: six reco
 MATCH_UNCERTAINTY_M = 0.005  # stage A: the matched travel within 0.005 m of the truth in every recorded insertion
 MAX_REDRIVES = 2
 AGREE_M = 0.01  # a leave-one-face-out match agrees with the full one within this
+TIME_LIMIT_S = 15.0  # one check's CPU: 0.5-2.9 s on ws1 (job 27115), the Jetson perhaps 3-4x; over it, unmeasured
 
 
 def axis_information(reference, live, pose, axis=(1.0, 0.0), inlier_m: float = 0.05) -> float:
@@ -144,16 +147,21 @@ def _faces(points):
 
 
 def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_m: float = 0.05,
-                      axis_min: float = AXIS_MIN, agree_m: float = AGREE_M) -> InsertMeasure:
+                      axis_min: float = AXIS_MIN, agree_m: float = AGREE_M,
+                      time_limit_s: float = TIME_LIMIT_S) -> InsertMeasure:
     """``match_insertion``, then each line face of the end scan and of P0 left out in turn and the match redone: the
     value stands only if every one stays measured on the axis and agrees (Codex B1 review P2: a face that moved with
     the truck gives a false shortfall -- or, moved towards it, a false ``ok`` -- at full inliers; a P0 face seen only
     as unlabelled pieces at the end must go out too). Faces and pieces up to ``OBJECT_M`` go out (``_faces``); longer
     ones are structure. A scan with no line face cannot be checked: unmeasured. Applied to every measurement, so an ``ok`` is
     as checked as a re-drive."""
+    start = time.monotonic()
     m = match_insertion(p0, end, odom_travel_m, axis=axis, inlier_m=inlier_m, axis_min=axis_min, agree_m=agree_m)
     if m.verdict != "measured":
         return m
+    # over the time limit the check is unmeasured -- warned by the caller, the insertion lifts as today (lead
+    # 2026-12-10); checked before each leave-out, so one solve past the limit at most
+    late = InsertMeasure("unmeasured", "time_limit", None, m.axis_information, None)
     p0, end = np.asarray(p0, float), np.asarray(end, float)
     u = np.asarray(axis, float)
     if not (surfaces(end) >= 0).any() or not (surfaces(p0) >= 0).any():
@@ -165,6 +173,8 @@ def measure_insertion(p0, end, odom_travel_m: float, *, axis=(1.0, 0.0), inlier_
     trials = [(p0, end[~out]) for out in end_faces] + [(p0[~out], end[~out[owner]]) for out in p0_faces]
     lowest = highest = m.matched_m
     for ref, live in trials:
+        if time.monotonic() - start >= time_limit_s:
+            return late
         if len(ref) < 30 or len(live) < 30:
             return InsertMeasure("unmeasured", "one_face", None, m.axis_information, None)
         # half the bar: a leave-out corroborates the full match within agree_m, it is not a measurement of its own
