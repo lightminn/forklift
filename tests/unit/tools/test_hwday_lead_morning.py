@@ -36,7 +36,8 @@ case "$cmd" in
     echo "home_free_kib ${FAKE_FREE_KIB:-20971520}" ;;
   *console_mode.sh\ teleop*)
     echo "call console_mode teleop" >> "$FAKE_DIR/calls.log"
-    printf '%-26s enabled=%s active=%s\n' forklift-teleop-console enabled active
+    printf '%-26s enabled=%s active=%s\n' forklift-console enabled active
+    printf '%-26s enabled=%s active=%s\n' forklift-teleop-console disabled inactive
     printf '%-26s enabled=%s active=%s\n' forklift-bench-console disabled inactive
     rc TELEOP ;;
   *"systemctl --user stop"*)
@@ -70,7 +71,7 @@ case "$cmd" in
     echo "call console_restart $cmd" >> "$FAKE_DIR/calls.log"
     [ -n "${FAKE_NTP_LINE:-}" ] && echo "$FAKE_NTP_LINE"
     case "${FAKE_RC_CONSOLE:-0}" in
-      0) echo "CONSOLE_UP port 8765 pid 4242 after 21 s" ;;
+      0) echo "CONSOLE_UP port 8765 pid 4242, backend on 8770 after 21 s" ;;
       3) echo "port 8765 is held with the unit stopped:"; echo "LISTEN 0 5 127.0.0.1:8765 users:((python,pid=99,fd=3))" ;;
     esac
     rc CONSOLE ;;
@@ -185,7 +186,7 @@ def test_every_step_in_order_and_the_table(rig):
     for f in ("1_morning.txt", "2_sync.txt", "3_teleop_unit.txt", "4_gpu.txt", "5_equal_table", "6_rf_bench.txt",
               "7_console.txt"):
         assert str(out / f) in summary
-    assert "CONSOLE_UP port 8765 pid 4242 after 21 s" in table[7][2]
+    assert "CONSOLE_UP port 8765 pid 4242, backend on 8770 after 21 s" in table[7][2]
     assert (fake / "gpu_host.log").read_text().splitlines() == ["JETSON_HOST=z@jetson"] * 3
 
 
@@ -376,7 +377,15 @@ echo "[ ${FAKE_FIRST}.527596] forklift-jetson systemd-timesyncd[457]: Initial cl
     "systemctl": r"""echo "systemctl $*" >> "$FAKE_DIR/remote.log"
 case "$*" in *"show -p MainPID"*) echo 4242;; esac""",
     "ss": r"""grep -q "systemctl --user start" "$FAKE_DIR/remote.log" 2>/dev/null || exit 0
-echo "LISTEN 0 5 127.0.0.1:8765 0.0.0.0:* users:((python,pid=4242,fd=3))"
+case "$*" in
+  *":8770"*) [ -n "${FAKE_V6:-}" ] && echo "LISTEN 0 5 [::1]:8770 [::]:* users:((other,pid=999,fd=3))"
+             echo "LISTEN 0 5 ${FAKE_CADDR:-127.0.0.1}:8770 0.0.0.0:* users:((python,pid=4343,fd=7))" ;;
+  *) echo "LISTEN 0 5 127.0.0.1:8765 0.0.0.0:* users:((python,pid=4242,fd=3))" ;;
+esac
+""",
+    # the backend's parent: the hub (4242), unless a test names another process
+    "ps": r"""[ "$*" = "-o ppid= -p 4343" ] || { echo "ps $*" >&2; exit 9; }
+echo " ${FAKE_CPPID:-4242}"
 """,
     "sleep": 'echo "sleep $*" >> "$FAKE_DIR/remote.log"',
 }
@@ -406,6 +415,24 @@ def test_a_console_start_within_five_minutes_of_the_first_sync_waits_then_restar
     assert "NTP_WAIT 150 s (first sync 150 s ago)" in r.stdout and "CONSOLE_UP" in r.stdout
     # the wait comes before the console is stopped and started again
     assert log.index("sleep 150") < log.index("systemctl --user stop u") < log.index("systemctl --user start u")
+
+
+def test_a_backend_port_held_by_another_process_is_not_the_console_up(tmp_path):
+    """Codex PR-1b r1 P2-4: the hub's own port up is not enough; the backend port's listener must be the hub's child."""
+    r, _log = _remote_console(tmp_path, uptime_s=1000, FAKE_FIRST="100", FAKE_CPPID="777")
+    assert r.returncode == 1 and "CONSOLE_UP" not in r.stdout
+
+
+def test_a_backend_port_listener_elsewhere_beside_the_childs_does_not_fail_it(tmp_path):
+    """Codex PR-1b r2 P2-5: only the 127.0.0.1 listener (the backend's bind) is checked."""
+    r, _log = _remote_console(tmp_path, uptime_s=1000, FAKE_FIRST="100", FAKE_V6="1")
+    assert r.returncode == 0 and "CONSOLE_UP" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_backend_bound_to_every_address_is_up(tmp_path):
+    """Codex PR-1b r3 P2-4: TELEOP_EXTRA --host 0.0.0.0 still serves the hub on 127.0.0.1."""
+    r, _log = _remote_console(tmp_path, uptime_s=1000, FAKE_FIRST="100", FAKE_CADDR="0.0.0.0")
+    assert r.returncode == 0 and "CONSOLE_UP" in r.stdout, r.stdout + r.stderr
 
 
 def test_a_settled_clock_starts_at_once(tmp_path):

@@ -6,7 +6,7 @@
 # prints the hand cues (still, then four slow turns left and back, then still).
 # - The device is station.yaml's lidar_device (the operating service's own link, so the frames' usb fact is the
 #   service's -- Codex r1 P2-2); DEV=... overrides. A running forklift-scan.service is stopped for the capture and
-#   started again on every exit; so is a running console (forklift-teleop-console / forklift-bench-console), whose
+#   started again on every exit; so is a running console (forklift-console, or an old forklift-teleop-console / forklift-bench-console), whose
 #   camera holds the D435i's lock imu_record needs (office-survey rehearsal Codex r1 P2).
 # - The driver is ended with SIGINT and the receive record's closing E line is waited for before the container goes
 #   (docker stop alone may kill it before its destructor writes E -- Codex r1 P2-1).
@@ -46,7 +46,7 @@ b_cleanup() {
 }
 trap 'b_cleanup; (( restore_failed == 0 )) || exit 4' EXIT
 trap 'b_cleanup; exit 130' INT TERM
-for unit in forklift-scan forklift-teleop-console forklift-bench-console; do
+for unit in forklift-scan forklift-console forklift-teleop-console forklift-bench-console; do
   if systemctl --user is-active --quiet "$unit" 2>/dev/null; then
     # a service that does not stop still holds its device: no capture (Codex r2 P2-3)
     systemctl --user stop "$unit" || { echo "FAIL  $unit did not stop: no capture" >&2; exit 3; }

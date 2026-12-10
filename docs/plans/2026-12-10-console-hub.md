@@ -234,3 +234,99 @@ Disputed: P1-1 for the both-wheels-unreadable case (3 s outputs off opens the ga
 - A half-written DISARM was let through the send gate. It is now refused too; the transport abandons it (poison), and the episode's retry asks again once the hold clears. Teleop dropped nothing it had queued: `Bridge.cycle` now drops queued DISARMs while the hold lasts and the gate is shut.
 
 These last fixes are unit-tested (each test fails with its fix disabled) but not reviewed again; the round budget is spent.
+
+## 4. PR-1b: the hub, its unit and the move off the per-console units (implemented)
+
+**`tools/console_hub.py`.** One asyncio process on websockets (the backends' own library).
+- **Children.** Each mode's backend is started by its existing start script (`teleop_console_run.sh`, `bench_console_run.sh`), in its own process group. The hub adds two settings, which win over the script's settings file:
+  - `CONSOLE_HUB_PORT`: the loopback port the child serves on (8770);
+  - `CONSOLE_HUB_ARGS`: `--handover-gate --hub-fd N`, the write end of a pipe for the PR-1a closing verdict.
+  - The child's output goes to the hub's journal prefixed `[mode]`; the last 30 lines are kept for the stop-reason row.
+- **Switch** (serialized, one at a time): SIGTERM to the child alone; wait for it and its process group up to the mode's stop limit (teleop 90 s, bench 15 s, operating 45 s), then SIGKILL to the group; read the verdict; wait up to 10 s for the board's executor lock to be free; start the new child; wait until it answers an HTTP GET (60 s).
+  - The lock is read from `/proc/locks` against the device node's `stat` (`executor_lock.path_holder`). The device is never opened, so DTR is not touched.
+  - An unconfirmed stop (no verdict, a verdict saying unconfirmed, or a SIGKILL) is kept as `last_stop.warning` ("이전 모드의 정지 확인 없음: …"), and the next child starts; its hand-over gate holds motion.
+  - A failed switch is kept as `failed` (step `lock` | `start` | `restart_limit`, reason, last lines, exit code, and the board's holder pid and command). `revert` starts the previous mode through the same steps.
+  - A child that does not listen within 60 s is reported failed but left running: the start scripts wait for the board's port, and the reason row then shows that wait.
+- **Restarts.** A child that ends by itself: teleop and bench start again after 3 s, at most 10 in 120 s (as the units); operating never.
+- **Proxy.** Every HTTP GET goes to the child; the hub's own `console/web` is served while no child listens. Every WebSocket path is relayed, text and binary.
+  - The browser's Origin must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (plus `--origin-host`). Upstream it becomes the child's own loopback origin; a request without Origin (a tool) goes on to the child's rule.
+  - The media relay keeps at most 4 frames for a slow browser and drops the oldest (each media message is a whole frame).
+- **API.** `GET /hub/status` (JSON). The WebSocket `/hub/api` pushes the status on every change and takes `mode` / `revert` with `epoch` and `client_id`.
+  - Change against the plan's `POST /hub/mode`: the websockets HTTP side takes GET only, and a WebSocket handshake always carries the Origin the check needs.
+  - A request with an older epoch is refused (`stale_epoch`), and so is one while a switch runs (`switching`).
+  - Lease rule (plan r1 P2-4): the hub reads the lease holder from the child's control messages to the page (`lease.holder` for teleop and operating, `lease.client_id` for bench). A switch needs that client id, or no lease held (`lease_held_by_another`).
+- **Operating mode** has no start profile until PR-3. A switch to it is refused as `mode_not_configured:operating`.
+
+**Change against the plan: settings files.** The plan merged the per-console settings files into the hub's. They stay apart instead: each start script keeps its own file and the hub replaces only the port and adds the gate arguments. That keeps the scripts' tested behaviour (record folders, rotation, the free-space floor, the device wait) and needs no migration of the files.
+
+**Deployment.**
+- `deploy/jetson/forklift-console.service`: `KillMode=mixed`, `TimeoutStopSec=100`, restart 3 s, 10 per 120 s.
+- `deploy/jetson/console_run.sh`: `CONSOLE_MODE` / `CONSOLE_*` from `~/.config/forklift-console/env`; a `--child` for each installed start script.
+- `console_mode.sh teleop|bench|off|status`:
+  - installs the hub and both start scripts from the checkout;
+  - stops and disables the two old units, and starts nothing if one does not stop;
+  - writes `CONSOLE_MODE`, keeping the file's other lines;
+  - enables the hub and restarts it.
+  - The old unit files stay in the repository for a bench machine without the hub; they are no longer installed on the Jetson.
+- The truck-day tools follow the unit:
+  - `jetson_lead_morning.sh` (unit, the manual-console check, the console row waiting for the hub's port and its backend's);
+  - `jetson_gpu_count.sh` (unit);
+  - `jetson_morning.sh` (the hub's unit; a hub in bench mode is `bench_mode_holds_the_board`);
+  - `a2m12_7a3.sh` (stops the hub too).
+  - The three current field sheets now say `forklift-console`.
+- The bench tools folder must be synced from a commit with the PR-1a arguments. An older one fails the bench start with its argument error in the reason row.
+
+**Tests.**
+- `tests/unit/tools/test_console_hub.py`, 10 tests against `fake_hub_child.py`:
+  - proxy round trip (text, binary, page, status);
+  - origin refusal and the rewrite;
+  - verdict confirmed / unconfirmed;
+  - SIGKILL at the stop limit;
+  - a board held by another process, then revert;
+  - an exit before listening;
+  - not listening within the limit;
+  - teleop restart and no operating restart;
+  - epoch, lease and unconfigured mode;
+  - the gate arguments.
+- The deploy tests (`test_teleop_deploy_files.py`, `test_hwday_lead_morning.py`) are rewritten for the hub unit.
+
+**Codex PR-1b round 1** (no P1; P2 below, all taken; P3 close code browser→backend left: the backends do not act on it):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A service stop during a switch let the switch start the next child after the stop | A switch ends with `closing` once the hub closes. `shutdown` takes the switch lock and stops whatever child is left, once. Lock wait and listen wait end early when closing |
+| P2-2 | A child that ended by itself left its group (the SLAM bridge holding its lock) | Its group gets SIGTERM, the mode's stop limit, then SIGKILL, before any restart. Found with it: asyncio's `proc.wait()` returns only after every pipe closed, so a grandchild holding stdout hid the exit. Exits are now read from `returncode` |
+| P2-3 | A child that listens after its start limit stayed refused (1013) | It is probed each second while it runs; once it answers it is the console and the failure is cleared |
+| P2-4 | Another process on 8770 passed both the probe and the morning row 7 | The switch fails with step `port` if 8770 is not free. Row 7 needs the 8770 listener's parent to be the hub's main pid |
+| P2-5 | A bench `lease: null` was ignored, leaving a stale holder | `state` / `bench_state` / `real_status` with `lease` null clear the holder. A stopped or exited child clears it too |
+| P2-6 | The mode API trusted a client id anyone can read off `/hub/status` | A held lease needs its lease id: the hub reads it from the backend's ack, which goes only to the holder's connection, and never shows it in the status |
+| P2-7 | An HTTP answer arriving in pieces was cut | The hub reads to the backend's close (Connection: close) |
+| P2-8 | `proxy=None` breaks websockets 13–14 (allowed by pyproject) | Passed only from websockets 15 on |
+| P2-9 | A console started by hand beside an active hub was not `manual` | Any `teleop_bridge.py` whose parent is not the hub's main pid is `manual` (lead morning, GPU count) |
+
+The HIL through the hub (`tests/integration/test_console_hub_hil.py`): the real teleop bridge CLI on the model MCU as the hub's child.
+- A page sends hello, takes the lease, enters TELEOP and arms, all through the proxy.
+- A switch is refused from another page, and from the holder's client id without its lease id.
+- The holder's switch stops the armed bridge with a confirmed verdict, and the record ends with its footer.
+
+**Codex PR-1b round 2** (no P1; all P2 taken):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A stop during the port wait, or during the boot switch (the signal only set an event), still started a child | The signal handler calls `request_close()` at once. The port wait is followed by the same closing check |
+| P2-2 | A manual switch could start a console while an exited child's group was still being ended | The self-exit handling runs under the switch lock. While the group ends, the status shows step `reaping`, a switch is `switching`, and `shutdown` waits |
+| P2-3 | The holder stayed cached after the last page left (the backend takes the lease back; the hub hears nothing more) | When the last control relay closes, the holder is cleared |
+| P2-4 | The holder and the lease id were updated apart (a window, and a late ack overwriting the holder's id) | Lease ids are kept per page, keyed by the client id of the hello on that relay. An ack makes its page the holder only while nobody holds the lease |
+| P2-5 | Morning row 7 read the first listener of any address. Another HTTP server on 8770 could pass the hub's start probe | Row 7 reads the 127.0.0.1 listener. The hub accepts a listener only when its socket belongs to the child's process group (`/proc/net/tcp` inodes against the group's fds) |
+| P2-6 | `close_code` / `close_reason` on the connection exist only from websockets 14.1 | The close code and reason are read from `up.protocol` |
+
+**Codex PR-1b round 3** (no P1; four P2, all taken; the third round is the last per the 2026-12-07 rule, so these are checked by tests, not a fourth review):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A state made before a grant, arriving late on another page's relay, cleared the fresh holder | While the holder's page is connected, only states on its own relay change the holder (that relay is in order after its ack) |
+| P2-2 | Stopping a child already dead sent SIGTERM only to it, so its group (the SLAM bridge) got no SIGTERM before the SIGKILL | A child already exited gets SIGTERM to its group |
+| P2-3 | Without `/proc/net/tcp6` the ownership check gave up and passed any listener | Each table is read on its own; the check gives up only when neither can be read |
+| P2-4 | Morning row 7 refused a backend bound to every address (`--host 0.0.0.0`) | Row 7 takes the same addresses as the console port check (127.0.0.1 or a wildcard) |
+
+Also: the hub closes the pipes of every child it started when it stops (an exited child's transport no longer leaks into `-W error` runs).
