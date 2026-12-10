@@ -94,6 +94,7 @@ KNOWN = {
         "withdraw_tracking_exceeded:", "Perception camera did not produce depth", "Measured pallet solid overlap in ",
         # the layer latency budget (plan 2026-11-11): setup checks before Isaac, and the watchdog's end each tick
         "--latency-layer declared is not combined with a layer latency budget (the budget declares)",
+        "--insert-depth-check redrive does not go with a raised job",  # insert depth B2b
         "--layer-worker-k ", "sensor_timeout_s ", "layer_latency_exceeded",
         # lift-height plan 4.1, 3.2: a raised job's body over a support; Isaac's read of the scene against the
         # frozen one
@@ -103,6 +104,7 @@ KNOWN = {
         "",
     },
     "src/forklift_core/mission/core.py": {
+        "extract_connection",  # insert depth B2b: the re-made extract blocked after a re-drive
         "not_pickable:fork_spacing_adjust",  # the forks do not fit the far reading at this spacing (2026-10-21)
         "obstacle_no_progress in ", "near_capture_realign_held_recovery", "Tracking timeout in ", "Tracking failed in ",
         "perception_capture_failed:", "observation_discarded:", "docking_retry_no_plan:", "docking_unaligned:",

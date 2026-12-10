@@ -326,3 +326,51 @@ def test_the_insert_depth_observe_does_not_go_with_the_boundary_record(tmp_path)
     slam = ["--slam-feedback", str(tmp_path / "s.sock")]
     p = _check(*_base(tmp_path / "a"), *slam, "--insert-depth-check", "observe", "--record-boundary")
     assert p.returncode == 2 and "--insert-depth-check observe does not go with --record-boundary" in p.stderr
+
+
+def test_the_insert_depth_redrive_refuses_near_tracking_and_the_pocket_check(tmp_path):
+    """Stage B2b (Codex plan review 1 P2): near tracking's S4 verdict keys on each tick's path revision, D5's certified
+    volume on the first goal; a re-drive fits neither."""
+    slam = ["--slam-feedback", str(tmp_path / "s.sock")]
+    ok = _check(*_base(tmp_path / "a"), *slam, "--insert-depth-check", "redrive")
+    assert ok.returncode == 0, ok.stderr
+    for extra in ("--near-tracking", "--pocket-check"):
+        p = _check(*_base(tmp_path / extra[2:]), *slam, "--insert-depth-check", "redrive", extra)
+        assert p.returncode == 2 and "redrive does not go with --near-tracking or --pocket-check" in p.stderr, (
+            extra, p.stderr)
+
+
+def test_the_insert_depth_redrive_refuses_a_raised_job(tmp_path, monkeypatch):
+    """A raised job's 2 mm sweep is of the first insert path only. Today a raised job with perception is refused
+    first (no far recognition) and --slam-feedback needs perception, so the freeze is stubbed to reach the guard."""
+    import raised_job
+    import run_transport
+
+    monkeypatch.setattr(raised_job, "freeze", lambda *a, **k: (object(), {}))
+
+    argv = sys.argv
+    sys.argv = ["run_transport.py", *_raised_base(tmp_path / "run", tmp_path), "--layout", "scene",
+                "--scene-file", str(_surface_scene(tmp_path, "conveyor_raised")),
+                "--use-perception", "--planning-target", "perception",
+                "--pallet-prior", str(ROOT / "config/pallet_prior_epal6.yaml"),
+                "--slam-feedback", str(tmp_path / "s.sock"), "--insert-depth-check", "redrive"]
+    try:
+        args = run_transport.arguments()
+    finally:
+        sys.argv = argv
+    try:
+        run_transport.validate_before_isaac(args)
+    except BaseException as exc:  # noqa: BLE001 -- require() ends the run however it is wired
+        assert "redrive does not go with a raised job" in str(exc), exc
+    else:
+        raise AssertionError("a raised job with redrive was not refused")
+
+
+def test_the_insert_depth_redrive_refuses_the_grid_new_obstacles_and_the_factory(tmp_path):
+    """Codex B2b impl review 1 P2: the extract connection is checked as the planner checks the extract in a scene
+    run on props; the grid's band-cleared occupancy, the factory's pickup bounds and runtime-added boxes are not."""
+    slam = ["--slam-feedback", str(tmp_path / "s.sock")]
+    for i, extra in enumerate((["--grid-planning"], ["--layout", "factory"],
+                               ["--new-obstacles", str(tmp_path / "n.yaml")])):
+        p = _check(*_base(tmp_path / f"r{i}"), *slam, "--insert-depth-check", "redrive", *extra)
+        assert p.returncode == 2 and "redrive does not go with" in p.stderr, (extra, p.stderr)
