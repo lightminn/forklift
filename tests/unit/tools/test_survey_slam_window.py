@@ -69,3 +69,30 @@ def test_a_given_gate_is_kept_and_zero_is_refused_before_anything_starts(tmp_pat
         out = _survey(tmp_path, SPARSE_MIN_RETURNS=bad)
         assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr, bad
         assert not (tmp_path / "out").exists()
+
+
+def test_the_survey_refuses_a_gate_under_150(tmp_path):
+    """Codex PR-1 review P2: a gate of 1 lets the conveyor's 8-29-return keyframes into the 0.8 m matcher."""
+    out = _survey(tmp_path, SPARSE_MIN_RETURNS="149")
+    assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr
+    assert not (tmp_path / "out").exists()
+
+
+REMAP = ROOT / "deploy/slurm/slam_remap.sbatch"
+
+
+def _remap(tmp_path, sets, **env):
+    return subprocess.run(["bash", str(REMAP), str(tmp_path / "remap"), str(tmp_path), sets], cwd=ROOT,
+                          env={**os.environ, **env}, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("params, sets", [
+    ("ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml", ""),
+    ("ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml", "correlation_search_space_dimension=0.8"),
+])
+def test_the_offline_remap_refuses_a_wide_window_without_the_gate(tmp_path, params, sets):
+    """Codex PR-1 review P2: the survey params now read 0.8 in an offline remap too, whose gate defaults to 0 -- the
+    combination that broke both conveyor maps. Refused before anything is made unless ALLOW_UNGATED_WIDE=1."""
+    out = _remap(tmp_path, sets, BASE_PARAMS=params)
+    assert out.returncode == 2 and "SPARSE_MIN_RETURNS" in out.stdout + out.stderr
+    assert not (tmp_path / "remap").exists()

@@ -102,10 +102,11 @@ MAP_PARAMS=${MAP_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_sur
 [ -f "$ROOT/$MAP_PARAMS" ] || { echo "no mapping params $MAP_PARAMS"; exit 2; }
 # SLAM window plan PR-1 (docs/plans/2026-12-10-slam-window-08.md): the survey params' 0.8 m search window broke both
 # conveyor maps without the sparse-scan gate (11.5 m, 2.3 m), so a survey always passes the gate to its bridge -- 150
-# unless given (outside the conveyors no recorded scan had fewer than 586 returns, so it never acts there); 0 refused
+# unless given (outside the conveyors no recorded scan had fewer than 586 returns, so it never acts there); under 150
+# refused (the conveyor's breaking keyframes had 8-29 returns)
 SPARSE_MIN_RETURNS=${SPARSE_MIN_RETURNS:-150}
-{ [[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$SPARSE_MIN_RETURNS))" -gt 0 ]; } \
-  || { echo "SPARSE_MIN_RETURNS must be a positive count of returns (the survey's 0.8 m window needs the gate)"; exit 2; }
+{ [[ "$SPARSE_MIN_RETURNS" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$SPARSE_MIN_RETURNS))" -ge 150 ]; } \
+  || { echo "SPARSE_MIN_RETURNS must be a count of returns of at least 150 (the survey's 0.8 m window needs the gate)"; exit 2; }
 SPARSE_MIN_RETURNS=$((10#$SPARSE_MIN_RETURNS))
 # a session scene file (the explore rooms, tools/explore_scenes.py) needs the near re-draw on, as the runner requires
 # of every session (run_transport.py; riib passes it too); added to EXTRA_ARGS so the shared runner.sh stays as it is

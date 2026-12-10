@@ -9,11 +9,21 @@
 #   sbatch deploy/slurm/slam_remap.sbatch OUT RUN_DIR "key=value ..." [driver args]
 #   ODOM_ARGS="--arm gyro --bundle A+ --seed 1000" (environment): build OUT/odom.npz with tools/gyro_heading_offline.py
 #   first and replay with it. Writes OUT/status.json (exit codes, serialize, the driver's sent count) and OUT/v2.json.
-#   SPARSE_MIN_RETURNS=N (environment, default 0 = off): the bridge's sparse-scan gate (slam_link.KeyframeGate).
+#   SPARSE_MIN_RETURNS=N (environment, default 0 = off): the bridge's sparse-scan gate (slam_link.KeyframeGate); a window
+#   over 0.5 m (the survey params, or a set) needs it, or ALLOW_UNGATED_WIDE=1.
 # Run from the repository root (a snapshot); docker image forklift/ros2-dev:jazzy.
 set -u
 OUT=$(realpath -m "$1"); RUN=$(realpath "$2"); SETS=$3; shift 3
 ROOT=$(pwd)
+# SLAM window plan PR-1: a correlation search window over 0.5 m without the sparse-scan gate broke both conveyor maps;
+# refused before anything is made unless ALLOW_UNGATED_WIDE=1 (the survey params now read 0.8)
+BASE=${BASE_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml}
+WIN=$(grep -oE "^    correlation_search_space_dimension: [0-9.]+" "$ROOT/$BASE" | awk '{print $2}')
+for kv in $SETS; do [ "${kv%%=*}" = correlation_search_space_dimension ] && WIN=${kv#*=}; done
+if [ "${SPARSE_MIN_RETURNS:-0}" = 0 ] && [ "${ALLOW_UNGATED_WIDE:-0}" != 1 ] \
+   && awk -v w="${WIN:-0.5}" 'BEGIN { exit !(w + 0 > 0.5) }'; then
+  echo "window ${WIN} m without the sparse-scan gate: set SPARSE_MIN_RETURNS (150) or ALLOW_UNGATED_WIDE=1"; exit 2
+fi
 PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
 # a fresh directory only: an earlier run's status, graph or replies must never be read as this one's
 if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then echo "output $OUT is not empty"; exit 2; fi
@@ -24,7 +34,7 @@ CPUS=$(taskset -cp $$ | awk -F': ' '{print $2}')
 CPU0=$(echo "$CPUS" | cut -d, -f1 | cut -d- -f1)
 DRV_CPU=$(echo "$CPUS" | tr ',' '\n' | sed 's/-/\n/' | tail -1)
 YAML=$OUT/slam.yaml
-cp "$ROOT/${BASE_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml}" "$YAML"
+cp "$ROOT/$BASE" "$YAML"
 for kv in $SETS; do
   k=${kv%%=*}; v=${kv#*=}
   grep -qE "^    $k:" "$YAML" || { echo "unknown param $k"; exit 2; }
