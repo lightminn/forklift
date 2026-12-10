@@ -13,7 +13,7 @@
 # .venv's imports, two different CPUs both in the affinity) runs before anything is stopped. The measurement runs on the
 # Jetson as its own transient user unit (forklift-ccost): it stops the console hub and starts it again when it ends,
 # whatever happens to this laptop's ssh (Codex impl review 1 P1); the laptop waits on its status file, then copies the
-# results back and checks the hub (LEAD_STEPS=7 jetson_lead_morning.sh only if it is not back in its earlier mode). Not
+# results back and reports the hub's state (never restarting it: LEAD_STEPS=7 is the operator's if it is not back). Not
 # run: a teleop or bench console started by hand, the bench console unit active, the hub in a mode other than its
 # start mode (a restart would change it -- review 1 P2), or a hub state that cannot be read. The A2M12 scan service
 # keeps running (the truck's normal load; its state is recorded). Results to $HW_OUT/compute_cost_<stamp>/. Exit 0
@@ -133,6 +133,7 @@ fi
   || { echo "not run: $CCUNIT is already running on the Jetson" | tee -a "$log"; exit 2; }
 
 jsync 2>&1 | tee -a "$log"
+[[ "${PIPESTATUS[0]}" == 0 ]] || { echo "not run: jsync failed (above); nothing was stopped" | tee -a "$log"; exit 2; }
 for f in "${SOURCES[@]}"; do
   here="$(git -C "$HW_REPO" show "HEAD:$f" | sha256sum | cut -d' ' -f1)"
   there="$(jssh "sha256sum ~/forklift/$f" | cut -d' ' -f1)"
@@ -246,27 +247,30 @@ RC=$rc
 JOB
 read -r hub_m _ <<< "$mode_before"
 if ! jssh "systemd-run --user --unit=$CCUNIT --collect --quiet --setenv=STAMP=$STAMP --setenv=HUB_WAS=$state --setenv=HUB_MODE=${hub_m:-none} --setenv=IMG=$IMG --setenv=CPUS=$CPUS bash -c 'bash ~/ccost/$STAMP/job.sh > ~/ccost/$STAMP/job.log 2>&1'" >> "$log" 2>&1; then
-  echo "not run: the job did not start on the Jetson (the hub was not touched)" | tee -a "$log"; exit 2
+  # the request may have reached the Jetson before the link dropped (Codex impl review 3 P2): look before saying
+  sleep 5
+  if jssh "test -s ~/ccost/$STAMP/status || systemctl --user is-active --quiet $CCUNIT" 2>/dev/null; then
+    echo "the start was not confirmed but job $STAMP is there; follow it with: HW_DAY=$HW_DAY bash tools/hwday/jetson_compute_cost.sh collect $STAMP" | tee -a "$log"
+  else
+    echo "the job's start could not be confirmed (no status, no unit seen); if the link is down, check later with: ... collect $STAMP" | tee -a "$log"
+  fi
+  exit 2
 fi
 echo "job $STAMP started on the Jetson as $CCUNIT; waiting up to $WAIT_MIN min (an ssh drop does not stop it)" | tee -a "$log"
 
-# after the wait: the hub back in its earlier mode, else LEAD_STEPS=7 -- never while the job still runs
+# after the wait: the hub's state reported only -- the job alone restarts a hub it stopped (Codex impl review 3 P2: the
+# laptop restarting it overturned the job's refusal to stop a hub switched since the look)
 check_hub() {
   local rc=$? running
   running="$(jssh "systemctl --user is-active $CCUNIT" 2>/dev/null | tail -1)"  # inactive answers non-zero
   case "$running" in
     active|activating|deactivating)
-      echo "the job still runs on the Jetson; it starts the hub itself when it ends. Later: ... collect $STAMP" | tee -a "$log"
-      exit "$rc" ;;
-    inactive|failed|"") ;;
+      echo "the job still runs on the Jetson; it starts the hub itself when it ends. Later: ... collect $STAMP" | tee -a "$log" ;;
+    *)
+      echo "console after: unit $(jssh "systemctl --user is-active $UNIT" 2>/dev/null | tail -1), status '$(hub_mode)' (before: $state '$mode_before')" | tee -a "$log"
+      [[ "$state" != active || "$(hub_mode)" == "$mode_before" ]] \
+        || echo "THE HUB IS NOT AS BEFORE: look at the job's status line; to start it: HW_DAY=$HW_DAY LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh" | tee -a "$log" ;;
   esac
-  [[ "$state" == active ]] || exit "$rc"
-  if [[ "$(hub_mode)" == "$mode_before" ]]; then
-    echo "console after: active, mode $mode_before" | tee -a "$log"; exit "$rc"
-  fi
-  echo "the hub is not back in '$mode_before': starting it (LEAD_STEPS=7)" | tee -a "$log"
-  HW_DAY="${HW_DAY:-2026-11-17}" LEAD_STEPS=7 bash "$hw/jetson_lead_morning.sh" 2>&1 | tail -4 | tee -a "$log"
-  echo "console after: $(hub_mode || echo unreadable)" | tee -a "$log"
   exit "$rc"
 }
 trap check_hub EXIT

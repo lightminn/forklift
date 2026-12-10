@@ -204,3 +204,10 @@ def test_the_affinity_ranges_are_expanded():
         script = f"aff='{aff}'; CPUS='{cpus}'; fail=0\n{block}\necho FAIL=$fail"
         out = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout
         assert ("FAIL=0" in out) == ok, (aff, cpus, out)
+
+
+def test_a_failed_jsync_stops_the_run(tmp_path):
+    # Codex impl review 3 P2: jsync | tee hid jsync's exit status
+    p = ready_tree(tmp_path, '  *pgrep*) echo inactive ;;')
+    assert p.returncode == 2 and "jsync failed" in p.stdout, p.stdout + p.stderr
+    assert "PREFLIGHT" not in p.stdout

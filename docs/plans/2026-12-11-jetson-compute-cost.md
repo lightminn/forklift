@@ -142,3 +142,8 @@ check over the five draws, the first call 0.42 s with its imports, every draw `m
   - P2: the operator could switch the hub's mode between the laptop's look and the stop. Taken: the job reads the mode
     again just before the stop and leaves the hub as it is if it changed.
   - P3: the reference carries the online YAML's hash; a different one is `SETTINGS DIFFER`. Taken.
+- Codex implementation review 3 (2026-12-11, the PR's last): no new P1, three P2, taken without a fourth round:
+  the laptop never restarts the hub (it reports the hub's state and names `LEAD_STEPS=7` when it is not as before --
+  restarting it overturned the job's refusal to stop a hub switched since the look); a failed `jsync` stops the run
+  before the preflight; an unconfirmed start looks for the job's status and unit and points at `collect <stamp>`
+  instead of saying nothing ran.
