@@ -1,6 +1,5 @@
-"""deploy/jetson: the teleop console's systemd --user unit, its start script and the one-line switch between it and the
-bench console (lead assignment 2026-12-07: start the teleop console at boot the way forklift-bench-console.service
-starts the bench console)."""
+"""deploy/jetson: the teleop console's start script, the console hub's systemd --user unit and the one line that sets the
+hub's start mode (lead assignment 2026-12-07; console hub plan 2026-12-10 PR-1b replaced the per-console units)."""
 
 import configparser
 import os
@@ -109,58 +108,81 @@ def _fake_systemctl(tmp_path):
     return fake, calls
 
 
-def test_the_switch_installs_and_starts_the_teleop_console_and_stops_the_bench_one(tmp_path):
+def test_the_hub_unit_stops_its_child_the_way_a_switch_does():
+    cp = configparser.ConfigParser(strict=False, interpolation=None)
+    cp.optionxform = str
+    cp.read(JETSON / "forklift-console.service")
+    assert cp["Service"]["ExecStart"] == "%h/.config/forklift-console/console_run.sh"
+    assert cp["Service"]["Restart"] == "always" and cp["Install"]["WantedBy"] == "default.target"
+    # SIGTERM to the hub alone; it stops the teleop child within that child's 90 s, then the unit's margin
+    assert cp["Service"]["KillMode"] == "mixed" and int(cp["Service"]["TimeoutStopSec"]) > 90
+    run = (JETSON / "console_run.sh").read_text()
+    assert 'exec "$CONSOLE_PY"' in run and "tools/console_hub.py" in run
+    assert os.access(JETSON / "console_run.sh", os.X_OK)
+
+
+def test_the_backends_take_the_hubs_port_and_arguments(tmp_path):
+    """plan 2026-12-10-console-hub PR-1b: the start scripts serve the hub's loopback port and pass its gate and fd."""
+    for script, port_var in ((JETSON / "teleop_console_run.sh", "TELEOP_PORT"),
+                             (REPO / "deploy" / "bench" / "bench_console_run.sh", "BENCH_PORT")):
+        text = script.read_text()
+        assert f'{port_var}="${{CONSOLE_HUB_PORT:-${{{port_var}:-8765}}}}"' in text
+        assert 'read -r -a hub_args <<< "${CONSOLE_HUB_ARGS:-}"' in text and '"${hub_args[@]}"' in text
+
+
+def test_the_switch_installs_the_hub_sets_its_start_mode_and_stops_the_old_units(tmp_path):
     fake, calls = _fake_systemctl(tmp_path)
     env = _env(tmp_path, PATH=f"{fake}:{os.environ['PATH']}")
     script = JETSON / "console_mode.sh"
     assert os.access(script, os.X_OK)
+    env_file = tmp_path / "cfg" / "forklift-console" / "env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("CONSOLE_PORT=8765\nCONSOLE_MODE=bench\n")
     r = subprocess.run(["bash", str(script), "teleop"], env=env, capture_output=True, text=True, timeout=10)
     assert r.returncode == 0, r.stdout + r.stderr
-    # the start script where the unit's %h/.config names it, the unit where systemd --user reads units (Codex r1 P3)
-    run_sh = tmp_path / ".config" / "forklift-teleop" / "teleop_console_run.sh"
-    unit = tmp_path / "cfg" / "systemd" / "user" / "forklift-teleop-console.service"
-    assert run_sh.read_bytes() == (JETSON / "teleop_console_run.sh").read_bytes() and os.access(run_sh, os.X_OK)
-    assert unit.read_bytes() == (JETSON / "forklift-teleop-console.service").read_bytes()
+    cfg = tmp_path / ".config"
+    for rel, src in (("forklift-console/console_run.sh", JETSON / "console_run.sh"),
+                     ("forklift-teleop/teleop_console_run.sh", JETSON / "teleop_console_run.sh"),
+                     ("forklift-bench/bench_console_run.sh", REPO / "deploy" / "bench" / "bench_console_run.sh")):
+        assert (cfg / rel).read_bytes() == src.read_bytes() and os.access(cfg / rel, os.X_OK)
+    unit = tmp_path / "cfg" / "systemd" / "user" / "forklift-console.service"
+    assert unit.read_bytes() == (JETSON / "forklift-console.service").read_bytes()
+    assert env_file.read_text() == "CONSOLE_PORT=8765\nCONSOLE_MODE=teleop\n"  # the other lines kept
     lines = calls.read_text().splitlines()
-    stop = lines.index("--user disable --now forklift-bench-console")
-    start = lines.index("--user enable --now forklift-teleop-console")
-    assert lines.index("--user daemon-reload") < stop < start  # the board is let go before the teleop console opens it
+    stops = [lines.index(f"--user disable --now {u}") for u in ("forklift-teleop-console", "forklift-bench-console")]
+    restart = lines.index("--user restart forklift-console")
+    assert lines.index("--user daemon-reload") < min(stops) and max(stops) < restart  # the board let go first
+    assert "--user enable forklift-console" in lines
 
 
-def test_the_switch_starts_nothing_when_the_other_console_cannot_be_stopped(tmp_path):
-    """Codex teleop r1 P2-2: a known unit that does not stop keeps the board; the switch fails instead of starting a
-    second console into a start-limit loop. A unit systemd does not know is nothing to stop."""
+def test_the_switch_starts_nothing_when_an_old_unit_cannot_be_stopped(tmp_path):
+    """Codex teleop r1 P2-2: a known unit that does not stop keeps the board; the switch fails instead of starting the
+    hub into a start-limit loop. A unit systemd does not know is nothing to stop."""
     fake, calls = _fake_systemctl(tmp_path)
     (fake / "systemctl").write_text(f"#!/usr/bin/env bash\necho \"$*\" >> {calls}\n"
                                     "case \"$*\" in *disable*) exit 1 ;; esac\n")
     env = _env(tmp_path, PATH=f"{fake}:{os.environ['PATH']}")
-    r = subprocess.run(["bash", str(JETSON / "console_mode.sh"), "teleop"], env=env, capture_output=True, text=True,
+    r = subprocess.run(["bash", str(JETSON / "console_mode.sh"), "bench"], env=env, capture_output=True, text=True,
                        timeout=10)
     assert r.returncode == 1 and "could not be stopped" in r.stderr
-    assert not any("enable" in x and "disable" not in x for x in calls.read_text().splitlines())
+    assert not any(("enable" in x and "disable" not in x) or "restart" in x for x in calls.read_text().splitlines())
     calls.unlink()
     (fake / "systemctl").write_text(f"#!/usr/bin/env bash\necho \"$*\" >> {calls}\n"
                                     "case \"$*\" in *\" cat \"*) exit 1 ;; esac\n")
-    r = subprocess.run(["bash", str(JETSON / "console_mode.sh"), "teleop"], env=env, capture_output=True, text=True,
+    r = subprocess.run(["bash", str(JETSON / "console_mode.sh"), "bench"], env=env, capture_output=True, text=True,
                        timeout=10)
     lines = calls.read_text().splitlines()
-    assert r.returncode == 0 and "--user enable --now forklift-teleop-console" in lines
+    assert r.returncode == 0 and "--user restart forklift-console" in lines
     assert not any(x.startswith("--user disable") for x in lines)
 
 
-def test_the_switch_back_to_the_bench_console_and_its_refusals(tmp_path):
+def test_the_switch_status_and_its_refusals(tmp_path):
     fake, calls = _fake_systemctl(tmp_path)
     env = _env(tmp_path, PATH=f"{fake}:{os.environ['PATH']}")
     script = str(JETSON / "console_mode.sh")
-    r = subprocess.run(["bash", script, "bench"], env=env, capture_output=True, text=True, timeout=10)
+    r = subprocess.run(["bash", script, "off"], env=env, capture_output=True, text=True, timeout=10)
     assert r.returncode == 0, r.stdout + r.stderr
-    lines = calls.read_text().splitlines()
-    assert lines.index("--user disable --now forklift-teleop-console") < lines.index(
-        "--user enable --now forklift-bench-console")
-    bench_unit = tmp_path / "cfg" / "systemd" / "user" / "forklift-bench-console.service"
-    assert bench_unit.read_bytes() == (REPO / "deploy" / "bench" / "forklift-bench-console.service").read_bytes()
-    assert (tmp_path / ".config" / "forklift-bench" / "bench_console_run.sh").is_file()
     r = subprocess.run(["bash", script, "status"], env=env, capture_output=True, text=True, timeout=10)
-    assert r.returncode == 0 and "forklift-teleop-console" in r.stdout and "forklift-bench-console" in r.stdout
-    r = subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0 and "forklift-console" in r.stdout and "start mode: off" in r.stdout
+    r = subprocess.run(["bash", script, "operating"], env=env, capture_output=True, text=True, timeout=10)
     assert r.returncode == 2 and "usage" in r.stderr

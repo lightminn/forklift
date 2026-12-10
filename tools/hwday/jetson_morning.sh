@@ -18,13 +18,22 @@ bad=()
 year=$(date -u +%Y)
 echo "clock: $(date -u +%FT%TZ) ntp_synchronized=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo unknown)"
 [ "$year" -ge 2026 ] || bad+=("clock_${year}:timedatectl")
-for u in forklift-scan forklift-teleop-console forklift-bench-console; do
+for u in forklift-scan forklift-console forklift-teleop-console forklift-bench-console; do
   load=$(systemctl --user show -p LoadState --value "$u" 2>/dev/null || echo unknown)
   act=$(systemctl --user is-active "$u" 2>/dev/null || true)
   echo "unit $u: $load $act"
   if [ "$u" = forklift-scan ] && [ "$load" != loaded ]; then bad+=("scan_service_not_installed")
   elif [ "$u" = forklift-scan ] && [ "$act" != active ]; then bad+=("scan_service_${act:-unknown}"); fi
   if [ "$u" = forklift-bench-console ] && [ "$act" = active ]; then bad+=("bench_console_holds_the_board"); fi
+  if [ "$u" = forklift-console ] && [ "$act" = active ]; then
+    # the hub's backend now (plan 2026-12-10-console-hub): a bench one holds the board as the bench unit did
+    port=$(set -a; . "${XDG_CONFIG_HOME:-$HOME/.config}/forklift-console/env" >/dev/null 2>&1; echo "${CONSOLE_PORT:-8765}")
+    hub_mode=$(~/forklift/.venv/bin/python -c 'import json, sys, urllib.request
+s = json.load(urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/hub/status", timeout=3))
+print((s.get("child") or {}).get("mode") or "none")' "$port" 2>/dev/null || echo unread)
+    echo "console hub: backend $hub_mode"
+    if [ "$hub_mode" = bench ]; then bad+=("bench_mode_holds_the_board"); fi
+  fi
 done
 if [ -e /dev/forklift-mcu ]; then
   kind=$(cd ~/forklift && PYTHONPATH=src .venv/bin/python - <<'PY' 2>&1

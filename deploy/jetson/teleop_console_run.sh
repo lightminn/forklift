@@ -18,6 +18,9 @@
 #                                                                       (default 28800 = 8 h)
 #   TELEOP_MIN_FREE_GB  below this much free space under TELEOP_RUNS a session starts without a record, and a
 #                       running one pauses its record (the session goes on)              (default 20)
+# Started by the console hub (forklift-console.service, plan 2026-12-10-console-hub), two more come from the hub and win
+# over the file: CONSOLE_HUB_PORT (the loopback port it serves the hub on, in place of TELEOP_PORT) and CONSOLE_HUB_ARGS
+# (--handover-gate --hub-fd N).
 # A record grows even idle (about 70 KB/s, 2026-12-07): the rotation bounds one file, the free-space floor stops new
 # records before the disk fills. Nothing is ever deleted here.
 set -u
@@ -36,7 +39,7 @@ TELEOP_REPO="${TELEOP_REPO:-$HOME/forklift}"
 TELEOP_PY="${TELEOP_PY:-$HOME/forklift/.venv/bin/python}"
 TELEOP_DEVICE="${TELEOP_DEVICE:-/dev/forklift-mcu}"
 TELEOP_RUNS="${TELEOP_RUNS:-$HOME/teleop_runs}"
-TELEOP_PORT="${TELEOP_PORT:-8765}"
+TELEOP_PORT="${CONSOLE_HUB_PORT:-${TELEOP_PORT:-8765}}"
 TELEOP_SCAN_SOCKET="${TELEOP_SCAN_SOCKET:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/forklift/scan.sock}"
 TELEOP_EXTRA="${TELEOP_EXTRA:-}"
 TELEOP_ROTATE_S="${TELEOP_ROTATE_S:-28800}"
@@ -92,6 +95,8 @@ if [ "$TELEOP_SCAN_SOCKET" != "none" ]; then
 fi
 read -r -a extra <<< "$TELEOP_EXTRA"
 args+=("${extra[@]}")
+read -r -a hub_args <<< "${CONSOLE_HUB_ARGS:-}"
+args+=("${hub_args[@]}")
 log "repo $(git -C "$TELEOP_REPO" rev-parse --short HEAD 2>/dev/null || echo '?'), device $TELEOP_DEVICE, record $runs, port $TELEOP_PORT"
 cd "$TELEOP_REPO" || exit 2
 PYTHONPATH="$TELEOP_REPO/src" exec "$TELEOP_PY" "${args[@]}"

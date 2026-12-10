@@ -1,0 +1,31 @@
+"""The console hub's teleop child for the hub HIL test (docs/plans/2026-12-10-console-hub.md, "each PR passes HIL through
+the hub"): the real ``teleop_bridge.py`` CLI against the model MCU, its link swapped for the model's pty exactly as
+test_teleop_bridge's CLI tests do. The hub starts it as it starts ``teleop_console_run.sh``: ``CONSOLE_HUB_PORT`` and
+``CONSOLE_HUB_ARGS``. ``HUB_MCU_MODEL`` is the model's executable, ``HUB_RECORD`` the session record."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO / "tools"), str(REPO / "tests" / "integration")]
+
+import teleop_bridge as tb  # noqa: E402
+from test_teleop_bridge import Model, PtyDevice  # noqa: E402
+
+
+def main() -> int:
+    model = Model(Path(os.environ["HUB_MCU_MODEL"]))
+    try:
+        dev = PtyDevice(model.master)
+        tb.ReconnectingLink = lambda path, baud=None, clock=None, **kw: dev.use_clock(clock)
+        return tb.main(["--device", "pty", "--port", os.environ["CONSOLE_HUB_PORT"], "--record", os.environ["HUB_RECORD"],
+                        *os.environ.get("CONSOLE_HUB_ARGS", "").split()])
+    finally:
+        model.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
