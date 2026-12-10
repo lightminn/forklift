@@ -123,3 +123,21 @@ def test_a_failing_p0_hook_is_unmeasured_and_the_insert_starts():
     core.arrive(30.0, track())
     row = state["insert_depth"][-1]
     assert (row["verdict"], row["reason"]) == ("unmeasured", "error: KeyError") and ms.phase == "lift"
+
+
+def test_a_failing_record_line_still_lifts():
+    """Codex B2a impl review 2 P2: the INSERT_DEPTH line (and the import) sat outside the guard."""
+    core, ms, state, log, box = wired()
+    box["scan"] = scan_row(19.95, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 7)
+    core.arrive(20.0, track())
+    box["scan"], box["odom_now"] = scan_row(29.97, (0.40, 0.0, 0.0), (0.40, 0.0, 0.0), 107), (0.40, 0.0, 0.0)
+    echo = core.hooks.echo
+
+    def broken(line):
+        if line.startswith("INSERT_DEPTH"):
+            raise OSError("log closed")
+        return echo(line)
+
+    core.hooks.echo = broken
+    core.arrive(30.0, track())
+    assert ms.phase == "lift" and len(state["insert_depth"]) == 1

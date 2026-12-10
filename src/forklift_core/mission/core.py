@@ -829,7 +829,19 @@ class MissionCore:
 
     def _insert_depth_end(self, t: float) -> None:
         """Stage B2a: at the insert arrival, the end scan (the last within one scan period, before the lift's ramp),
-        the observe-only verdict, its record and warning. Nothing else changes."""
+        the observe-only verdict, its record and warning. Nothing else changes: any error in it -- the import, the
+        match, the record line -- is the check's, and the lift goes on (Codex B2a impl review 2 P2)."""
+        rows = self.state.get("insert_depth") or []
+        before = len(rows)
+        try:
+            self._insert_depth_observe_end(t)
+        except Exception as exc:  # noqa: BLE001 -- any failure of the observation
+            self._insert_depth = None
+            if len(self.state.get("insert_depth") or []) == before:
+                self.state.setdefault("insert_depth", []).append(
+                    {"time_s": float(t), "verdict": "unmeasured", "reason": f"error: {type(exc).__name__}"})
+
+    def _insert_depth_observe_end(self, t: float) -> None:
         from forklift_core.localization.insert_depth import is_candidate, observe_insertion
 
         held, self._insert_depth = getattr(self, "_insert_depth", None) or {"p0": None, "reason": "no_p0"}, None
