@@ -116,3 +116,15 @@ def test_the_inputs_are_bound_to_the_reference(tmp_path):
     (inp / "slam_log.npz").write_bytes(b"y")
     p = table(c, "--inputs", inp, "--reference", ref)
     assert p.returncode == 1 and "INPUTS" in p.stdout
+
+
+def test_a_reference_on_another_online_yaml_is_refused(tmp_path):
+    a = replay(tmp_path / "r1", "0.5", [0.03, 0.04])
+    ref = tmp_path / "ref.json"
+    assert table(a, "--json", ref).returncode == 0
+    r = json.loads(ref.read_text())
+    r["base_yaml_sha256"] = "0" * 64
+    ref.write_text(json.dumps(r))
+    c = replay(tmp_path / "j1", "0.5", [0.09, 0.12])
+    p = table(c, "--reference", ref)
+    assert p.returncode == 1 and "online YAML" in p.stdout

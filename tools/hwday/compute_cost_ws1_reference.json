@@ -75,5 +75,6 @@
   "slam_records.json": "efd841ea40bb3aef307428705cefa21c58bfcae644737a8a1e093d1328e84b1c",
   "slam_log.npz": "883a5edf3aaaa5f470adfb1cb7584da2dbccda2a56a79a5ffb3ce3ea31ab96d6"
  },
- "machine": "ws1 AMD Ryzen 9 7900X"
+ "machine": "ws1 AMD Ryzen 9 7900X",
+ "base_yaml_sha256": "701566e91be4ddbe919d62365c870cccc72bb43dd5a7d7dded25a0d2e6386bd6"
 }

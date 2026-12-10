@@ -22,6 +22,9 @@
 # No sudo; ssh through jetson_lib.sh (sshpass -e).
 set -u
 source "$(dirname -- "${BASH_SOURCE[0]}")/jetson_lib.sh"
+# jetson_lib.sh sets -e and pipefail; every step here checks its own result (Codex impl review 2 P2: errexit turned the
+# exit trap's inactive unit into a failure after DONE)
+set +e +o pipefail
 hw="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 UNIT=forklift-console
 WS1_RUN=/home/projects/forklift/test_runs/slam_window_pr2/clean_line2_s39_w0.5/run
@@ -63,7 +66,8 @@ hub_state() {
 hub_mode() {
   jssh "PORT=\$(set -a; . \"\${XDG_CONFIG_HOME:-\$HOME/.config}/forklift-console/env\" >/dev/null 2>&1; echo \"\${CONSOLE_PORT:-8765}\"); ~/forklift/.venv/bin/python -c 'import json,sys,urllib.request; s=json.load(urllib.request.urlopen(\"http://127.0.0.1:%s/hub/status\" % sys.argv[1], timeout=5)); print(s[\"mode\"], s[\"default_mode\"], bool(s[\"switching\"]))' \$PORT" 2>/dev/null | tail -1
 }
-# the results of job $1 into $RUN: the copy must succeed and both JSON files parse (Codex impl review 1 P2)
+# the results of job $1 into $RUN: the copy must succeed, both JSON files parse and, if the hub was running, the job
+# brought it back in its mode (Codex impl review 2 P1)
 collect() {
   local stamp="$1" st rc
   st="$(jssh "cat ~/ccost/$stamp/status" 2>/dev/null)" || { echo "no status for $stamp on the Jetson" | tee -a "$log"; return 1; }
@@ -78,6 +82,9 @@ collect() {
       || { echo "RESULT $f missing or broken" | tee -a "$log"; return 1; }
   done
   [[ -s "$RUN/table.txt" ]] && tee -a "$log" < "$RUN/table.txt"
+  if echo "$st" | grep -q '^hub_after ' && ! echo "$st" | grep -q '^hub_after ok'; then
+    echo "THE HUB DID NOT COME BACK: $(echo "$st" | grep '^hub_after ')" | tee -a "$log"; return 1
+  fi
   rc="$(echo "$st" | sed -n 's/^JOB_EXIT \([0-9]*\)$/\1/p' | tail -1)"
   [[ "$rc" == 0 ]] || { echo "the job ended ${rc:-without JOB_EXIT} (its log: $RUN/job.log)" | tee -a "$log"; return 1; }
 }
@@ -152,7 +159,13 @@ for c in ${CPUS//,/ }; do [ -e /sys/devices/system/cpu/cpu$c ] && [ "$(cat /sys/
   || { echo "PREFLIGHT cpu $c is not online ($online)"; fail=1; }; done
 # both CPUs in the affinity taskset gives (a repeated or offline one is dropped silently -- Codex impl review 1 P2)
 aff="$(taskset -c "$CPUS" sh -c 'grep Cpus_allowed_list /proc/self/status' 2>/dev/null | awk '{print $2}')"
-for c in ${CPUS//,/ }; do echo ",$aff," | grep -q ",$c," || { echo "PREFLIGHT cpu $c is not in the affinity '$aff'"; fail=1; }; done
+# the kernel writes ranges (4-5): expanded before the look-up (Codex impl review 2 P2)
+expanded=","
+for part in ${aff//,/ }; do
+  case "$part" in *-*) for ((x = ${part%-*}; x <= ${part#*-}; x++)); do expanded="$expanded$x,"; done ;;
+                  *) expanded="$expanded$part," ;; esac
+done
+for c in ${CPUS//,/ }; do case "$expanded" in *",$c,"*) ;; *) echo "PREFLIGHT cpu $c is not in the affinity '$aff'"; fail=1 ;; esac; done
 echo "PREFLIGHT_EXIT $fail"
 REMOTE
 [[ "$(sed -n 's/^PREFLIGHT_EXIT \([0-9]*\)$/\1/p' "$log" | tail -1)" == 0 ]] \
@@ -165,11 +178,25 @@ cd ~/forklift || exit 1
 O=~/ccost/$STAMP
 ST=$O/status
 RC=1
+PORT=$(set -a; . "${XDG_CONFIG_HOME:-$HOME/.config}/forklift-console/env" >/dev/null 2>&1; echo "${CONSOLE_PORT:-8765}")
+# "mode switching listening" from the hub's own status, or nothing
+hub_now() {
+  .venv/bin/python -c 'import json,sys,urllib.request; s=json.load(urllib.request.urlopen("http://127.0.0.1:%s/hub/status" % sys.argv[1], timeout=5)); c=s.get("child") or {}; print(s["mode"], bool(s["switching"]), bool(c.get("listening")))' "$PORT" 2>/dev/null
+}
 restore() {
   if [ "$HUB_WAS" = active ]; then
     systemctl --user reset-failed forklift-console 2>/dev/null
     systemctl --user start forklift-console
-    echo "hub_after $(systemctl --user is-active forklift-console)" >> "$ST"
+    # back means the hub answers in its earlier mode with its backend listening, within 90 s (Codex impl review 2 P1)
+    back=
+    for i in $(seq 90); do
+      [ "$(hub_now)" = "$HUB_MODE False True" ] && { back=ok; break; }
+      sleep 1
+    done
+    if [ "$back" = ok ]; then echo "hub_after ok $HUB_MODE" >> "$ST"
+    else echo "hub_after failed: unit $(systemctl --user is-active forklift-console), status '$(hub_now)'" >> "$ST"
+      [ "$RC" = 0 ] && RC=4
+    fi
   fi
   echo "JOB_EXIT $RC" >> "$ST"
 }
@@ -182,6 +209,9 @@ case "$HUB_WAS:$now" in
   *) echo "hub changed since the check ($HUB_WAS -> $now)" >> "$ST"; HUB_WAS=none; exit 3 ;;
 esac
 if [ "$HUB_WAS" = active ]; then
+  # the mode again just before the stop: the operator may have switched it since the laptop's look (review 2 P2)
+  m="$(hub_now)"
+  [ "$m" = "$HUB_MODE False True" ] || { echo "hub mode changed since the check ('$m', expected '$HUB_MODE False True')" >> "$ST"; HUB_WAS=none; exit 3; }
   systemctl --user stop forklift-console
   now="$(systemctl --user is-active forklift-console)"
   [ "$now" = inactive ] || [ "$now" = failed ] || { echo "hub still $now" >> "$ST"; exit 3; }
@@ -214,24 +244,30 @@ PYTHONPATH=src .venv/bin/python tools/slam_cost_table.py "$O"/r1_w0.5 "$O"/r2_w0
   > "$O/table.txt" 2>&1 || { echo "STEP_FAIL table" >> "$ST"; rc=1; }
 RC=$rc
 JOB
-jssh "systemd-run --user --unit=$CCUNIT --collect --quiet --setenv=STAMP=$STAMP --setenv=HUB_WAS=$state --setenv=IMG=$IMG --setenv=CPUS=$CPUS bash -c 'bash ~/ccost/$STAMP/job.sh > ~/ccost/$STAMP/job.log 2>&1'" 2>&1 | tee -a "$log"
+read -r hub_m _ <<< "$mode_before"
+if ! jssh "systemd-run --user --unit=$CCUNIT --collect --quiet --setenv=STAMP=$STAMP --setenv=HUB_WAS=$state --setenv=HUB_MODE=${hub_m:-none} --setenv=IMG=$IMG --setenv=CPUS=$CPUS bash -c 'bash ~/ccost/$STAMP/job.sh > ~/ccost/$STAMP/job.log 2>&1'" >> "$log" 2>&1; then
+  echo "not run: the job did not start on the Jetson (the hub was not touched)" | tee -a "$log"; exit 2
+fi
 echo "job $STAMP started on the Jetson as $CCUNIT; waiting up to $WAIT_MIN min (an ssh drop does not stop it)" | tee -a "$log"
 
 # after the wait: the hub back in its earlier mode, else LEAD_STEPS=7 -- never while the job still runs
 check_hub() {
-  local running
-  running="$(jssh "systemctl --user is-active $CCUNIT" 2>/dev/null | tail -1)"
-  if [[ "$running" == active ]]; then
-    echo "the job still runs on the Jetson; it starts the hub itself when it ends. Later: ... collect $STAMP" | tee -a "$log"
-    return
-  fi
-  [[ "$state" == active ]] || return 0
-  if [[ "$(hub_mode || true)" == "$mode_before" ]]; then
-    echo "console after: active, mode $mode_before" | tee -a "$log"; return 0
+  local rc=$? running
+  running="$(jssh "systemctl --user is-active $CCUNIT" 2>/dev/null | tail -1)"  # inactive answers non-zero
+  case "$running" in
+    active|activating|deactivating)
+      echo "the job still runs on the Jetson; it starts the hub itself when it ends. Later: ... collect $STAMP" | tee -a "$log"
+      exit "$rc" ;;
+    inactive|failed|"") ;;
+  esac
+  [[ "$state" == active ]] || exit "$rc"
+  if [[ "$(hub_mode)" == "$mode_before" ]]; then
+    echo "console after: active, mode $mode_before" | tee -a "$log"; exit "$rc"
   fi
   echo "the hub is not back in '$mode_before': starting it (LEAD_STEPS=7)" | tee -a "$log"
   HW_DAY="${HW_DAY:-2026-11-17}" LEAD_STEPS=7 bash "$hw/jetson_lead_morning.sh" 2>&1 | tail -4 | tee -a "$log"
   echo "console after: $(hub_mode || echo unreadable)" | tee -a "$log"
+  exit "$rc"
 }
 trap check_hub EXIT
 seen=

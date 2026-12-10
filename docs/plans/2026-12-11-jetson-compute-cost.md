@@ -132,3 +132,13 @@ check over the five draws, the first call 0.42 s with its imports, every draw `m
   - P2: `COST_CPUS=4,4` passed. Taken: two different CPUs, both in the affinity `taskset` gives.
   - P2: a broken copy back could still print `DONE`. Taken: the copy's exit status and both JSON files parsing are
     part of `DONE`; `collect <stamp>` copies a run whose wait ended first.
+- Codex implementation review 2 (2026-12-11), one P1, three P2, one P3:
+  - P1: a failed restart was recorded beside `JOB_EXIT 0`. Taken: the job waits up to 90 s for the hub to answer in its
+    earlier mode with its backend listening; otherwise `hub_after failed ...` and `JOB_EXIT 4`, and `collect` refuses
+    `DONE` on any `hub_after` that is not `ok`.
+  - P2: the kernel writes the default CPUs as `4-5`, which the look-up refused. Taken: ranges expanded.
+  - P2: `jetson_lib.sh`'s `-e` and `pipefail` turned the exit trap's inactive unit into a failure after `DONE`. Taken:
+    both off after sourcing, every step checks its own result (the job's start too), the trap keeps the exit code.
+  - P2: the operator could switch the hub's mode between the laptop's look and the stop. Taken: the job reads the mode
+    again just before the stop and leaves the hub as it is if it changed.
+  - P3: the reference carries the online YAML's hash; a different one is `SETTINGS DIFFER`. Taken.

@@ -87,6 +87,7 @@ def main(argv=None) -> int:
     ap.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     out = summarise([read(d) for d in a.dirs])
+    out["base_yaml_sha256"] = hashlib.sha256(BASE_YAML.read_bytes()).hexdigest()
     if a.inputs is not None:
         out["inputs_sha256"] = {f: hashlib.sha256((a.inputs / f).read_bytes()).hexdigest() for f in INPUTS}
     bad = not out["same_scans"] or not out["settings_ok"]
@@ -94,12 +95,14 @@ def main(argv=None) -> int:
         ref = json.loads(a.reference.read_text())
         cmp = {"reference": str(a.reference), "same_scans": ref["processed_sha256"] == out["processed_sha256"],
                "same_gate": ref.get("sparse_min_returns") == out["sparse_min_returns"],
-               "same_inputs": ref.get("inputs_sha256") is None or ref["inputs_sha256"] == out.get("inputs_sha256")}
+               "same_inputs": ref.get("inputs_sha256") is None or ref["inputs_sha256"] == out.get("inputs_sha256"),
+               # the online YAML the replays were checked against (Codex impl review 2 P3: main may move by the day)
+               "same_base_yaml": ref.get("base_yaml_sha256") in (None, out["base_yaml_sha256"])}
         for w, v in out["by_window"].items():
             if w in ref["by_window"]:
                 cmp[w] = {k: v[k + "_s"] / ref["by_window"][w][k + "_s"] for k in ("mean", "max")}
         out["against_reference"] = cmp
-        bad = bad or not (cmp["same_scans"] and cmp["same_gate"] and cmp["same_inputs"])
+        bad = bad or not (cmp["same_scans"] and cmp["same_gate"] and cmp["same_inputs"] and cmp["same_base_yaml"])
     for r in out["replays"]:
         print(f"{Path(r['dir']).name}: window {r['window']} gate {r['sparse_min_returns']} keyframes {r['keyframes']}"
               f" mean {r['mean_s']:.4f} s max {r['max_s']:.4f} s tail {r['tail_mean_s']:.4f} s")
@@ -121,6 +124,8 @@ def main(argv=None) -> int:
     c_ = out.get("against_reference") or {}
     if c_ and not c_["same_gate"]:
         print("SETTINGS DIFFER from the reference's gate")
+    if c_ and not c_["same_base_yaml"]:
+        print("SETTINGS DIFFER: the online YAML is not the one the reference ran")
     if c_ and not c_["same_inputs"]:
         print("INPUTS differ from the reference's record (or were not named with --inputs)")
     if "against_reference" in out and not out["against_reference"]["same_scans"]:
