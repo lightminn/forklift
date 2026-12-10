@@ -321,6 +321,20 @@ it is catches the large spins (0.42, 0.31, 0.33 m; misses one 0.44 m start spin 
 noise-free too) with no false flag. The spec model is per beam and independent at +-2 sigma; the bench says the
 real per-beam spread is 4-6 times smaller at 3-5 m (far range unmeasured: order sheet row 9a).
 
+**Bench-noise layer (lead 2026-12-10, option A; `a2_bench`, 30ca15904).** sigma = 3 mm + 0.5 % of the range, cut at
+max(0.02, 3 sigma), covering every bench bin's median at its far edge (35.5 mm at 6.5 m against the 5-6.5 m bin's
+35.6 mm); the grid bound at the farthest true range a measurement can come from, max(d + 0.02, (d + 0.009) / 0.985).
+The spec model stays the stress layer; no default changes. Codex review 1 (new thread): the bin medians recomputed
+independently (0.00 / 2.97 / 3.71 / 5.93 / 11.86 / 35.58 mm); the bound and the defaults right. Taken as limits, not
+code: (P2) the far bin is 24 beams of one capture at 5.15-5.28 m and nothing was measured beyond 5.28 m -- a pass on
+this layer is provisional until the hall recording (order sheet row 9a) re-fits it; (P2) per-beam independent Gaussian
+noise leaves out the real scan's time correlation (smaller frame-to-frame differences: 14.8 mm robust over ten
+revolutions on a beam whose whole-capture MAD is 35.6 mm) and its surface switches (a beam jumping between 0.9 m and
+5.2 m), so the pass speaks for this synthetic input only and the real check stays the truck's own scans; (P2) the
+layer change also moves the occupancy bound (195 -> 85 mm at 5 m) and the planning memory's disk (301 -> 191 mm), so
+the Isaac comparison runs both sides on `a2_bench` -- the guard off and on, 26861's settings otherwise -- not against
+the spec-layer 26806; and the 0.2 % `meas` sweep row does not carry over (the 0.5 % replay is its own).
+
 ## 4. Steps
 
 1. Stage A offline: a tool reading a run's `slam_log.npz` scans, the bridge's kept maps and the truth, giving the
