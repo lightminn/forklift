@@ -1255,9 +1255,7 @@ POST_MEASUREMENT_ARGUMENTS = {
                               "operator_placed_auto": "allow",
                               # 2026-12-10 the real-truck defects (plan 2026-12-10-sim-real-defects): none before
                               "steer_backlash_rad": None, "wheel_slip_seed": None, "wheel_radius_error": None,
-                              "wheel_spin_seed": None, "steer_play_learn": "off",
-                              # 2026-12-10 the spin guard (plan 2026-12-10-insert-depth-lidar-check 3b): none before
-                              "spin_guard": "off"}
+                              "wheel_spin_seed": None, "steer_play_learn": "off"}
 # Arguments that only add records to a run (M-a0 boundary record, docs/plans/2026-10-15-m-a05-boundary.md
 # section 5): any value matches the measurement condition. The recorder only reads (values are copied before
 # a call runs), so what it can change is wall-clock timing, to which runs are already sensitive (render

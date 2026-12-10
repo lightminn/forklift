@@ -30,6 +30,8 @@ mkdir -p "$OUT"
 LOC_ARGS=()
 GATE_ARGS=()
 [ -n "${SLAM_KEYFRAME_GATE:-}" ] && GATE_ARGS=(-p keyframe_gate:="$SLAM_KEYFRAME_GATE")
+SPIN_ARGS=()
+[ -n "${SLAM_SPIN_GUARD:-}" ] && SPIN_ARGS=(-p spin_guard:="$SLAM_SPIN_GUARD")  # plan 2026-12-10-insert-depth 3b
 SPARSE_ARGS=()
 [ -n "${SLAM_SPARSE_MIN_RETURNS:-}" ] && SPARSE_ARGS=(-p sparse_min_returns:="$SLAM_SPARSE_MIN_RETURNS")
 SLAM=""
@@ -58,7 +60,7 @@ else
 fi
 python3 -m forklift_ros.isaac_slam_bridge --ros-args \
   -p socket_path:="$SOCKET" -p output_dir:="$OUT" -p "laser_xyz_yaw:=[$LASER]" -p persistent:=$PERSIST \
-  "${LOC_ARGS[@]}" "${GATE_ARGS[@]}" "${SPARSE_ARGS[@]}" > "$OUT/bridge.log" 2>&1
+  "${LOC_ARGS[@]}" "${GATE_ARGS[@]}" "${SPARSE_ARGS[@]}" "${SPIN_ARGS[@]}" > "$OUT/bridge.log" 2>&1
 STATUS=$?
 if [ -n "${SLAM_SERIALIZE:-}" ]; then
   mkdir -p "$(dirname "$SLAM_SERIALIZE")"

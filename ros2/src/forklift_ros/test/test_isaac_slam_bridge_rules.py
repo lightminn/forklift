@@ -432,15 +432,7 @@ def test_a_kept_subscription_stores_later_maps_and_leaves_the_adopted_map_alone(
         assert len([k for k in maps.files if k.startswith("map_")]) == stored, (keep, maps.files)
 
 
-def test_the_tf_slam_toolbox_searches_around_is_the_spin_guards_prior_when_sent():
-    """Plan 2026-12-10-insert-depth-lidar-check 3b: odom -> base_link (and /odom) from the prior; without one, from the
-    raw odometry as before. The reply's correction is computed from the raw odometry in serve(), untouched here."""
-    import dataclasses
-
-    import numpy as np
-
-    module = _rules()
-
+def _bag_publishers(module):
     class Bag:
         def __init__(self, **kw):
             self.__dict__.update(kw)
@@ -462,10 +454,69 @@ def test_the_tf_slam_toolbox_searches_around_is_the_spin_guards_prior_when_sent(
     module.TFMessage = lambda transforms: transforms
     module.Clock = lambda clock: clock
     module.ros_time = lambda stamp_s: stamp_s
+    return Bag, Pub, sent
+
+
+def test_the_tf_slam_toolbox_searches_around_is_the_spin_guards_prior_when_given():
+    """Plan 2026-12-10-insert-depth-lidar-check 3b: odom -> base_link (and /odom) from the prior; without one, from
+    the raw odometry as before. The reply's correction is computed from the raw odometry in serve(), untouched."""
+    import numpy as np
+
+    module = _rules()
+    Bag, Pub, sent = _bag_publishers(module)
     node = Bag(clock_pub=Pub(), tf_pub=Pub(), odom_pub=Pub(), scan_pub=Pub())
     scan = module.slam_link.Scan(3, 1.0, (1.0, 0.0, 0.0), np.ones(4, np.float32), 0.0, 0.1, 0.2, 12.0)
-    for s, x in ((scan, 1.0), (dataclasses.replace(scan, prior_from_base=(0.57, 0.0, 0.0)), 0.57)):
+    for prior, x in ((None, 1.0), ((0.57, 0.0, 0.0), 0.57)):
         sent.clear()
-        module.IsaacSlamBridge.publish_scan(node, s, send_scan=False)
+        module.IsaacSlamBridge.publish_scan(node, scan, send_scan=False, prior=prior)
         tf, odom = sent[1][0], sent[2]
         assert tf.transform.translation.x == x and odom.pose.pose.position.x == x
+
+
+def test_the_bridge_guard_is_raw_through_start_up_and_corrects_a_spin_between_processed_scans():
+    """The guard starts on the first processed scan after start-up; a scan SLAM processes 0.46 m on by the encoders
+    but 0.03 m by the scans goes out with its prior already 0.43 back."""
+    import math
+
+    import numpy as np
+
+    from forklift_core.localization.travel_check import SpinGuard
+
+    module = _rules()
+    walls = [((-3.0, -2.0), (4.0, -2.0)), ((4.0, -2.0), (4.0, 2.5)), ((4.0, 2.5), (-3.0, 2.5)),
+             ((-3.0, 2.5), (-3.0, -2.0)), ((1.0, -2.0), (1.0, -1.2)), ((2.5, 2.5), (2.5, 1.6))]
+
+    def ranges(x_laser):
+        out = np.full(720, np.inf, np.float32)
+        for k, a in enumerate(np.linspace(-math.pi, math.pi, 720, endpoint=False)):
+            dx, dy = math.cos(a), math.sin(a)
+            for (ax, ay), (bx, by) in walls:
+                ex, ey = bx - ax, by - ay
+                den = dx * ey - dy * ex
+                if abs(den) < 1e-12:
+                    continue
+                t = ((ax - x_laser) * ey - ay * ex) / den
+                u = ((ax - x_laser) * dy - ay * dx) / den
+                if 0.05 < t < out[k] and 0.0 <= u <= 1.0:
+                    out[k] = t
+        return out
+
+    node = types.SimpleNamespace(spin_guard=SpinGuard(mount=(-0.12, 0.0, 0.0)))
+    prior = lambda sid, true_x, odom_x, kind, startup: module.IsaacSlamBridge.guard_prior(  # noqa: E731
+        node, module.slam_link.Scan(sid, float(sid), (odom_x, 0.0, 0.0), ranges(true_x - 0.12), -math.pi,
+                                    2 * math.pi / 720, 0.2, 12.0), kind, startup)
+    assert prior(1, 0.0, 0.0, "expect_pose", 1) == (0.0, 0.0, 0.0)  # start-up
+    assert prior(2, 0.0, 0.46, "expect_pose", 5) == (0.46, 0.0, 0.0)  # still start-up: raw, not checked
+    assert prior(3, 0.0, 0.46, "expect_pose", None) == (0.46, 0.0, 0.0)  # the first after: the reference
+    assert prior(4, 0.03, 0.92, "local", None) == (0.92, 0.0, 0.0)  # not processed: not checked
+    p = prior(5, 0.03, 0.92, "expect_pose", None)
+    assert abs(p[0] - 0.49) < 0.01 and node.spin_guard.record()["events"][-1]["verdict"] == "over"
+
+
+def test_the_survey_launcher_hands_spin_guard_to_the_bridge():
+    root = Path(__file__).resolve().parents[4]
+    sbatch = (root / "deploy/console/slam_survey.sbatch").read_text()
+    container = (root / "tools/slam_bridge_container.sh").read_text()
+    assert "SPIN_GUARD=${SPIN_GUARD:-off}" in sbatch and '-e SLAM_SPIN_GUARD="$SPIN_GUARD"' in sbatch
+    assert "printf 'SPIN_GUARD=%q\\n' \"$SPIN_GUARD\"" in sbatch  # env.sh: the bridge script sources it
+    assert 'SPIN_ARGS=(-p spin_guard:="$SLAM_SPIN_GUARD")' in container and '"${SPIN_ARGS[@]}"' in container

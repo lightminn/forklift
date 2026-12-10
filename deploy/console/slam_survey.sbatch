@@ -25,6 +25,8 @@
 #   RIGID_RUN (a run of this scene whose scene.usda the moving check lists when the epoch exported none -- a tour
 #   plans no mission, and the runner exports its stage when a mission plans; its stage provenance must match),
 #   MAP_PARAMS (repository path of the mapping params; ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml),
+#   SPIN_GUARD (off; on: the bridge's spin guard moves slam_toolbox's prior by the encoders' over-count, plan
+#   2026-12-10-insert-depth-lidar-check 3b),
 #   SCENE_FILE (a tools/riibotics_isaac_scenes.py scene, as isaac_live.sbatch takes it; unset: the factory hall),
 #   EXPLORE (off; on: the autonomous survey's explorer drives instead of a TOUR or CYCLE, plan 2026-10-27 A-v6) with
 #   EXPLORE_ZONE ("-1.0 7.0 -2.5 2.5": x_min x_max y_min y_max in the site frame), EXPLORE_TIME_S (2400), EXPLORE_PATH_M (150),
@@ -99,6 +101,8 @@ case "$FAR_EXPECTED" in on|off) ;; *) echo "FAR_EXPECTED must be on or off"; exi
 JOB=${SLURM_JOB_ID:-local$$}
 # the survey's mapping params, relative to the repository (the bridge container sees it under /workspace)
 MAP_PARAMS=${MAP_PARAMS:-ros2/src/forklift_bringup/config/slam_toolbox_isaac_survey.yaml}
+SPIN_GUARD=${SPIN_GUARD:-off}  # the bridge's spin guard (plan 2026-12-10-insert-depth-lidar-check 3b)
+case "$SPIN_GUARD" in off|on) ;; *) echo "SPIN_GUARD must be off or on"; exit 2;; esac
 [ -f "$ROOT/$MAP_PARAMS" ] || { echo "no mapping params $MAP_PARAMS"; exit 2; }
 # a session scene file (the explore rooms, tools/explore_scenes.py) needs the near re-draw on, as the runner requires
 # of every session (run_transport.py; riib passes it too); added to EXTRA_ARGS so the shared runner.sh stays as it is
@@ -125,6 +129,7 @@ fi
     "$ROOT" "$BASE_SCENE" "$FORKLIFT_URDF" "$VENV_PY" "$JOB" "$CPU0"
   printf 'PORT=%q\nFACTOR=%q\nSEED=%q\nEXTRA_ARGS=%q\n' "${PORT:-8799}" "${FACTOR:-0.4}" "${SEED:-0}" "${EXTRA_ARGS:-}"
   printf 'MAP_PARAMS=%q\n' "$MAP_PARAMS"
+  printf 'SPIN_GUARD=%q\n' "$SPIN_GUARD"
   # a survey maps: the runner's localization arguments stay off whatever the submitting shell exported (console P3)
   printf 'MAP_BUNDLE=\nMAP_START_POSE=\n'
   printf 'START_POSE=\n'  # nor does it relocalize: it starts at the scene's start (B-P2)
@@ -153,6 +158,7 @@ cat > "$OUT/bridge.sh" <<'EOT'
 mkdir -p "$2/bridge" "$2/sock"
 docker run -d --name "slam_survey_${JOB}_e$1" --network none --cpuset-cpus "$CPU0" --memory 4g --group-add 2000 \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e SLAM_SERIALIZE=/out/bundle/map -e SLAM_PARAMS="/workspace/$MAP_PARAMS" \
+  -e SLAM_SPIN_GUARD="$SPIN_GUARD" \
   -v "$ROOT:/workspace:ro" -v "$2/bridge:/out" -v "$2/sock:/run/slam" \
   forklift/ros2-dev:jazzy bash /workspace/tools/slam_bridge_container.sh /run/slam/slam.sock /out "-0.12,0.0,1.05,0.0" persistent >/dev/null
 EOT

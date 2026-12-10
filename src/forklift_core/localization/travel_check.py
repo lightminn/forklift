@@ -9,7 +9,7 @@ odometry's own direction only (a match may be loose sideways where the scene doe
 - ``held``: the pair cannot fix a direction (net travel under ``min_net_m``, forward and reverse mixed, turning faster
   than ``max_turn_rate`` during a scan);
 - ``unmeasured``: no accepted match, the two guesses disagree, too little information along the travel, that
-  the match unmeasurable or different with any one bearing sector left out.
+  or, for a shortfall, the match unmeasurable or different with any one surface left out.
 
 ``SpinGuard`` keeps the reference (held until ``ref_travel_m`` of raw travel), turns each sent scan's raw odometry
 into the prior slam_toolbox searches around, and commits a candidate only when its scan is actually sent. The raw
@@ -51,15 +51,61 @@ class TravelVerdict:
     axis_information: float | None
 
 
-def sectors(points: np.ndarray, axis) -> np.ndarray:
-    """Bearing sector per laser-frame point about the travel axis: 0 ahead, 1 left, 2 behind, 3 right (90 degrees
-    each, centred on the axis). One object -- a door, a box, a face cut by an occlusion -- sits in one; a room's front
-    and back walls in two (gaps between returns did not separate structures: a closed room is one contour)."""
-    if len(points) == 0:
-        return np.zeros(0, dtype=int)
-    rel = np.arctan2(points[:, 1], points[:, 0]) - math.atan2(axis[1], axis[0])
-    rel = (rel + math.pi / 4) % (2 * math.pi)
-    return (rel // (math.pi / 2)).astype(int) % 4
+def surfaces(points: np.ndarray, *, gap_m: float = 0.2, split_m: float = 0.03, min_points: int = 6,
+             min_length_m: float = 0.15, merge_rad: float = 0.087, merge_m: float = 0.05) -> np.ndarray:
+    """Surface label per laser-frame point in beam order (-1: on no line). Runs split at gaps over ``gap_m``, each
+    split at its farthest point from the chord while that is over ``split_m``; pieces of ``min_points`` and
+    ``min_length_m`` are lines, and lines on one infinite line (normals within ``merge_rad``, offsets within
+    ``merge_m``) are one surface -- a door is one wherever it sits in bearing, and an occluded face's two pieces are
+    one (Codex plan review 6 P1, impl review 1 P1); a room's front and back walls are two."""
+    n = len(points)
+    labels = np.full(n, -1, dtype=int)
+    if n == 0:
+        return labels
+    jumps = np.flatnonzero(np.hypot(*np.diff(points, axis=0).T) > gap_m) + 1
+    stack = [(a_, b_) for a_, b_ in zip(np.r_[0, jumps], np.r_[jumps, n])]
+    lines = []
+    while stack:
+        i, j = stack.pop()
+        if j - i < min_points:
+            continue
+        p0, p1 = points[i], points[j - 1]
+        chord = p1 - p0
+        length = float(np.hypot(*chord))
+        seg = points[i:j]
+        if length < 1e-9:
+            continue
+        d = np.abs((seg[:, 0] - p0[0]) * chord[1] - (seg[:, 1] - p0[1]) * chord[0]) / length
+        k = int(np.argmax(d))
+        if d[k] > split_m and 0 < k < j - i - 1:
+            stack += [(i, i + k + 1), (i + k, j)]
+            continue
+        if length < min_length_m:
+            continue
+        c = seg.mean(0)
+        _, vec = np.linalg.eigh((seg - c).T @ (seg - c))
+        nrm = vec[:, 0]
+        theta = math.atan2(nrm[1], nrm[0]) % math.pi  # the normal's line, sign folded
+        nrm = np.array([math.cos(theta), math.sin(theta)])
+        lines.append((i, j, theta, float(nrm @ c)))
+    parent = list(range(len(lines)))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a_ in range(len(lines)):
+        for b_ in range(a_ + 1, len(lines)):
+            dt = abs(lines[a_][2] - lines[b_][2])
+            dt = min(dt, math.pi - dt)
+            off = lines[b_][3] if abs(lines[a_][2] - lines[b_][2]) <= math.pi / 2 else -lines[b_][3]
+            if dt < merge_rad and abs(lines[a_][3] - off) < merge_m:
+                parent[find(a_)] = find(b_)
+    for idx, (i, j, _, _) in enumerate(lines):
+        labels[i:j] = find(idx)
+    return labels
 
 
 def _axis_rows(reference, normals, live, pose, axis, inlier_m):
@@ -113,179 +159,113 @@ def check_travel(reference, live, odom_step, *, mount, threshold_m: float = 0.05
         rear = to_rear(m.pose)
         return float(rear[0] * u[0] + rear[1] * u[1]), m.reason, info, m.pose
 
-    found = []
-    reasons = []
-    for g in guesses:
-        along, why, info, pose = solve(reference, normals, live, g)
-        reasons.append(why)
-        if along is not None:
-            found.append((along, info, pose))
+    first, why0, info0, pose0 = solve(reference, normals, live, guesses[0])
+    if first is not None and info0 >= axis_min and travel - first <= threshold_m:
+        return TravelVerdict("ok", "ok", travel, first, travel - first, info0)  # nothing to change: one match
+    found = [(first, info0, pose0)] if first is not None else []
+    second, why1, info1, pose1 = solve(reference, normals, live, guesses[1])
+    if second is not None:
+        found.append((second, info1, pose1))
     if not found:
-        return TravelVerdict("unmeasured", reasons[0] or "refused", travel, None, 0.0, None)
+        return TravelVerdict("unmeasured", why0 or why1 or "refused", travel, None, 0.0, None)
     if len(found) == 2 and abs(found[0][0] - found[1][0]) > agree_m:
         return TravelVerdict("unmeasured", "guesses_disagree", travel, None, 0.0, None)
     along, info, pose = found[0]
     if info < axis_min:
         return TravelVerdict("unmeasured", "axis_information", travel, along, 0.0, info)
-    # no single bearing sector may carry the answer: with each left out the match must still be measurable (half the
-    # travel-axis bar: corroboration within agree_m, not a measurement of its own) and give the same travel; started
-    # from the accepted match (from the odometry guess a sector-less match may not capture a 0.4 m error)
-    all_labels = sectors(live, axis_l)
-    for k in np.unique(all_labels):
-        rest = live[all_labels != k]
+    over = travel - along
+    if over <= threshold_m:
+        return TravelVerdict("ok", "ok", travel, along, over, info)
+    # a correction is only made if no single surface carries it: with each surface left out the match must still be
+    # measurable (half the travel-axis bar: corroboration within agree_m, not a measurement of its own) and agree;
+    # started from the accepted match (from the odometry guess a match without it may not capture a 0.4 m error)
+    labels = surfaces(live)
+    for k in np.unique(labels[labels >= 0]):
+        rest = live[labels != k]
         again = solve(reference, normals, rest, pose, leave_out_min)[0] if len(rest) >= 30 else None
         if again is None:
             return TravelVerdict("unmeasured", "one_structure", travel, along, 0.0, info)
         if abs(again - along) > agree_m:
             return TravelVerdict("unmeasured", "structure_dependent", travel, along, 0.0, info)
-    over = travel - along
-    return TravelVerdict("over" if over > threshold_m else "ok", "ok", travel, along, over, info)
+    return TravelVerdict("over", "ok", travel, along, over, info)
 
 
 class SpinGuard:
-    """The prior for each scan sent to SLAM (``prior``: raw + the offset; raw until ``ready``) and the checks on the
-    scans that reached the bridge (``sent``). The reference is the last scan a check ran to (or the first after
-    ``ready``, or the first going back after a reversal); a check runs when the raw travel since it reaches
-    ``ref_travel_m`` (or the turn ``ref_turn_rad``), inline or on ``executor`` (off the tick: the offset moves when
-    the check lands, one check at a time). The raw odometry is never changed (plan 3b, Codex review 4)."""
+    """The prior for each scan the bridge publishes (``on_scan``): raw + the offset, raw until ``ready``. Each scan
+    SLAM processes is checked against the previous one it processed (or the first scan going back, after a reversal
+    inside the pair) before it goes out, and the offset takes that pair's over-count -- so the prior's change between
+    two processed scans is exactly what the match found wrong with that pair, and slam_toolbox, which starts from its
+    last corrected pose plus the prior's change, never sees an error it already absorbed counted again (Codex impl
+    review 1 P1). Synchronous: the check precedes the scan it judges. The raw odometry is never changed."""
 
-    def __init__(self, *, mount, ref_travel_m: float = 0.3, ref_turn_rad: float = 0.5, executor=None,
-                 reverse_m: float = 0.01, **check_kw) -> None:
-        import threading
-
+    def __init__(self, *, mount, reverse_m: float = 0.01, max_turn_rate: float = 0.2, **check_kw) -> None:
         self.mount = tuple(float(v) for v in mount)
-        self.ref_travel_m, self.ref_turn_rad, self.reverse_m = float(ref_travel_m), float(ref_turn_rad), float(reverse_m)
-        self.executor = executor
+        self.reverse_m, self.max_turn_rate = float(reverse_m), float(max_turn_rate)
         self.check_kw = check_kw
-        self._lock = threading.Lock()
         self._active = False
-        self._epoch = 0
-        self._ref = None  # (scan_id, points, raw)
+        self._ref = None  # (scan_id, points, raw): the last processed scan, or the first going back after it
+        self._path: list = []  # raw poses since the last processed scan
+        self._turn = 0.0  # the largest turn rate between scans since the last processed scan
+        self._last = None  # (raw, stamp) of the last scan
         self._offset = (0.0, 0.0)
-        self._running = False
-        self._last = None  # (raw, stamp_s) of the last sent scan
-        self._path: list = []  # raw poses sent since the reference
         self.events: list = []
 
     def ready(self) -> None:
-        """The SLAM instance is ready (its start scans went raw): offset 0, no reference; a check still running from
-        before is dropped when it lands."""
-        with self._lock:
-            self._active = True
-            self._epoch += 1
-            self._ref, self._offset, self._running, self._last, self._path = None, (0.0, 0.0), False, None, []
+        """The SLAM instance is ready (its start scans went raw): offset 0, no reference."""
+        self._active = True
+        self._ref, self._path, self._turn, self._last, self._offset = None, [], 0.0, None, (0.0, 0.0)
 
     def stop(self) -> None:
-        """The SLAM instance is not (or no longer) ready: priors raw, nothing checked, until ``ready``."""
-        with self._lock:
-            self._active = False
-            self._epoch += 1
-            self._running = False
+        self._active = False
 
-    def prior(self, raw_pose) -> tuple:
-        """The pose to publish as slam_toolbox's odometry TF for a scan with this raw odometry."""
-        with self._lock:
-            off = self._offset if self._active else (0.0, 0.0)
-        return (float(raw_pose[0]) + off[0], float(raw_pose[1]) + off[1], float(raw_pose[2]))
+    def _with(self, raw):
+        off = self._offset if self._active else (0.0, 0.0)
+        return (raw[0] + off[0], raw[1] + off[1], raw[2])
 
-    def sent(self, scan_id, points, raw_pose, stamp_s: float) -> None:
-        """A scan reached the bridge: maybe the reference, maybe checked against it."""
+    def on_scan(self, scan_id, points, raw_pose, stamp_s: float, *, processed: bool) -> tuple:
+        """The prior to publish for this scan (as slam_toolbox's odometry TF)."""
         raw = tuple(float(v) for v in raw_pose)
-        with self._lock:
-            if not self._active:
-                return
-            turn_rate = 0.0
-            if self._last is not None and stamp_s > self._last[1]:
-                turn_rate = abs(math.remainder(raw[2] - self._last[0][2], math.tau)) / (stamp_s - self._last[1])
-            self._last = (raw, float(stamp_s))
-            if self._ref is None:
-                self._set_ref(scan_id, points, raw)
-                return
-            step = relative(self._ref[2], raw)
-            if self._reversed(raw):
-                self._set_ref(scan_id, points, raw)
-                return
-            self._path.append(raw)
-            if self._running or (math.hypot(step[0], step[1]) < self.ref_travel_m and abs(step[2]) < self.ref_turn_rad):
-                return
-            self._running = True
-            job = (self._epoch, self._ref, scan_id, points, raw, step, turn_rate)
-        if self.executor is None:
-            self._check(*job)
+        if not self._active:
+            return raw
+        if self._last is not None and stamp_s > self._last[1]:
+            rate = abs(math.remainder(raw[2] - self._last[0][2], math.tau)) / (stamp_s - self._last[1])
+            self._turn = max(self._turn, rate)
+        self._last = (raw, float(stamp_s))
+        if self._ref is not None and self._reversed(raw):
+            self._ref, self._path = (scan_id, points, raw), [raw]  # still inside the pair
         else:
-            self.executor.submit(self._check, *job)
-
-    def _set_ref(self, scan_id, points, raw) -> None:
-        self._ref, self._path = (scan_id, points, raw), [raw]
+            self._path.append(raw)
+        if not processed:
+            return self._with(raw)
+        if self._ref is not None:
+            step = relative(self._ref[2], raw)
+            try:
+                v = check_travel(self._ref[1], points, step, mount=self.mount, turn_rate=self._turn,
+                                 max_turn_rate=self.max_turn_rate, **self.check_kw)
+            except Exception as exc:  # noqa: BLE001 -- a failed check is a warning, never a stop
+                v = TravelVerdict("unmeasured", f"error: {exc!r}"[:200], math.hypot(step[0], step[1]), None, 0.0, None)
+            if v.verdict == "over":
+                yaw = self._ref[2][2]
+                ux, uy = step[0] / v.odom_m, step[1] / v.odom_m
+                wx, wy = math.cos(yaw) * ux - math.sin(yaw) * uy, math.sin(yaw) * ux + math.cos(yaw) * uy
+                self._offset = (self._offset[0] - v.over_m * wx, self._offset[1] - v.over_m * wy)
+            self.events.append({"scan_id": scan_id, "ref_id": self._ref[0], "stamp_s": float(stamp_s),
+                                "verdict": v.verdict, "reason": v.reason, "odom_m": v.odom_m,
+                                "matched_m": v.matched_m, "over_m": v.over_m, "offset_m": self._offset})
+        self._ref, self._path, self._turn = (scan_id, points, raw), [raw], 0.0
+        return self._with(raw)
 
     def _reversed(self, raw) -> bool:
         """The odometry went back against the reference's direction of travel (by more than ``reverse_m``)."""
         ref = self._ref[2]
         pts = self._path + [raw]
         end = relative(ref, pts[-2]) if len(pts) >= 2 else (0.0, 0.0, 0.0)
-        if math.hypot(end[0], end[1]) < self.reverse_m:
+        length = math.hypot(end[0], end[1])
+        if length < self.reverse_m:
             return False
-        u = (end[0] / math.hypot(end[0], end[1]), end[1] / math.hypot(end[0], end[1]))
+        u = (end[0] / length, end[1] / length)
         along = [relative(ref, q)[0] * u[0] + relative(ref, q)[1] * u[1] for q in pts]
         return along[-1] < max(along) - self.reverse_m
 
-    def _check(self, epoch, ref, scan_id, points, raw, step, turn_rate) -> None:
-        try:
-            v = check_travel(ref[1], points, step, mount=self.mount, turn_rate=turn_rate, **self.check_kw)
-        except Exception as exc:  # noqa: BLE001 -- a failed check is a warning, never a stop
-            v = TravelVerdict("unmeasured", f"error: {exc}", math.hypot(step[0], step[1]), None, 0.0, None)
-        with self._lock:
-            self._running = False
-            if epoch != self._epoch:
-                return
-            offset = self._offset
-            if v.verdict == "over":
-                yaw = ref[2][2]
-                ux, uy = step[0] / v.odom_m, step[1] / v.odom_m
-                wx, wy = math.cos(yaw) * ux - math.sin(yaw) * uy, math.sin(yaw) * ux + math.cos(yaw) * uy
-                offset = (offset[0] - v.over_m * wx, offset[1] - v.over_m * wy)
-                self._offset = offset
-            self._set_ref(scan_id, points, raw)
-            self.events.append({"scan_id": scan_id, "ref_id": ref[0], "verdict": v.verdict, "reason": v.reason,
-                                "odom_m": v.odom_m, "matched_m": v.matched_m, "over_m": v.over_m, "offset_m": offset})
-
     def record(self) -> dict:
-        with self._lock:
-            return {"offset_m": self._offset, "events": list(self.events), "active": self._active}
-
-
-class LinkGuard:
-    """The runner's spin guard on the SLAM link: base-frame odometry and ranges in, the base-frame prior out; the
-    check itself in the rear-axle frame with the laser ``rear_offset_m + laser_x_m`` ahead of the rear axle. Raw (and
-    no checks) while the SLAM tracker warms up -- the start scans go raw, and a new instance starts afresh."""
-
-    def __init__(self, *, rear_offset_m: float, laser_x_m: float, executor=None, match_range_m: float = 8.0,
-                 **guard_kw) -> None:
-        self.rear_offset_m = abs(float(rear_offset_m))
-        self.match_range_m = float(match_range_m)
-        self.guard = SpinGuard(mount=(self.rear_offset_m + float(laser_x_m), 0.0, 0.0), executor=executor, **guard_kw)
-        self._ready = False
-
-    def update(self, tracker_mode: str) -> None:
-        ready = tracker_mode != "warming_up"
-        if ready and not self._ready:
-            self.guard.ready()
-        elif not ready and self._ready:
-            self.guard.stop()
-        self._ready = ready
-
-    def prior(self, odom_base) -> tuple:
-        return self.guard.prior(odom_base)  # the offset is a translation: the same in the base and rear frames
-
-    def sent(self, scan_id, stamp_s, ranges, angle_min_rad, angle_increment_rad, range_min_m, range_max_m,
-             odom_base) -> None:
-        from forklift_core.localization.global_match import scan_points
-
-        x, y, yaw = (float(v) for v in odom_base)
-        rear = (x - self.rear_offset_m * math.cos(yaw), y - self.rear_offset_m * math.sin(yaw), yaw)
-        pts = scan_points(ranges, angle_min_rad, angle_increment_rad, range_min_m=range_min_m,
-                          range_max_m=range_max_m, match_range_m=self.match_range_m)
-        self.guard.sent(scan_id, pts, rear, stamp_s)
-
-    def record(self) -> dict:
-        return self.guard.record()
+        return {"offset_m": self._offset, "events": list(self.events), "active": self._active}

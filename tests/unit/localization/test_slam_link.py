@@ -31,20 +31,6 @@ def test_a_scan_round_trips_bit_for_bit():
     assert back.ranges_m.dtype == np.float32
 
 
-def test_a_scan_carries_the_spin_guards_prior_only_when_set():
-    """Plan 2026-12-10-insert-depth-lidar-check 3b: the prior is what slam_toolbox searches around (the bridge's TF);
-    the correction stays computed from odom_from_base. Without a prior the header is as before."""
-    import dataclasses
-    import json
-
-    plain = slam_link.encode_scan(_scan())[4:]
-    assert "prior_from_base" not in json.loads(plain.partition(b"\n")[0])
-    assert slam_link.decode_scan(plain).prior_from_base is None
-    guarded = dataclasses.replace(_scan(), prior_from_base=(0.6, -2.0, 0.25))
-    back = slam_link.decode_scan(slam_link.encode_scan(guarded)[4:])
-    assert back.prior_from_base == (0.6, -2.0, 0.25) and back.odom_from_base == (1.0, -2.0, 0.25)
-
-
 def test_a_reply_round_trips():
     reply = slam_link.Reply(7, 12.5, "processed", (0.1, 0.2, 0.03), 4, 0.014)
     assert slam_link.decode_reply(slam_link.encode_reply(reply)[4:]) == reply

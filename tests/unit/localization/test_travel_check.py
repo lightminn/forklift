@@ -73,7 +73,11 @@ def test_a_repeated_structure_at_the_step_length_is_never_a_spin():
     match, 0.46 apart; the lower residual would have taken 0.46 m off."""
     posts = [seg for x in np.arange(-3.0, 6.0, 0.46) for y in (-1.0, 1.0) for seg in box(x - 0.05, y - 0.05, x + 0.05, y + 0.05)]
     v = check_travel(scan(posts, (0, 0, 0)), scan(posts, (0.46, 0, 0)), (0.46, 0.0, 0.0), mount=MOUNT)
-    assert (v.verdict, v.reason) == ("unmeasured", "guesses_disagree")
+    assert v.verdict == "ok"  # the odometry guess agrees: no correction, the zero guess is not run
+    # and where the odometry guess does not settle it (counted 0.40, the posts' period 0.46), the two guesses
+    # land on different posts: unmeasured, never a correction
+    v = check_travel(scan(posts, (0, 0, 0)), scan(posts, (0.46, 0, 0)), (0.40, 0.0, 0.0), mount=MOUNT)
+    assert v.verdict != "over"
 
 
 def test_one_structure_alone_on_the_travel_axis_is_not_enough():
@@ -89,113 +93,74 @@ def test_one_structure_alone_on_the_travel_axis_is_not_enough():
     assert v.matched_m == pytest.approx(0.22, abs=0.01)  # the match itself was fooled
 
 
-def test_the_guard_moves_only_the_prior_and_acts_on_scans_that_reached_the_bridge():
-    """The reference is held until 0.3 m of raw travel; only a scan that reached the bridge (``sent``) is checked or
-    becomes the reference; the raw pose is never changed; after a flag every later prior carries the offset."""
+def test_a_door_across_two_bearing_sectors_is_one_surface():
+    """Codex impl review 1 P1: corridor walls along the travel, one door face ahead-left (bearings 17-56 degrees,
+    across the 45-degree sector line) moving 0.08 m with the truck while it drives 0.30 m -- leaving out a sector
+    left part of the same face; leaving out the surface leaves nothing on the axis."""
+    walls = [((-3.0, -1.6), (6.0, -1.6)), ((-3.0, 1.6), (6.0, 1.6))]
+    door = lambda dx: [((1.0 + dx, 0.3), (1.0 + dx, 1.5))]  # noqa: E731
+    v = check_travel(scan(walls + door(0.0), (0, 0, 0)), scan(walls + door(0.08), (0.30, 0, 0)), (0.30, 0.0, 0.0),
+                     mount=MOUNT)
+    assert v.verdict != "over"
+
+
+def test_a_check_that_finds_nothing_wrong_needs_one_match():
+    """An ok from the odometry guess changes nothing, so no zero guess and no leave-out are run for it."""
+    import forklift_core.localization.travel_check as tc
+
+    calls = []
+    real = tc.match_scans
+    tc.match_scans = lambda *a, **k: calls.append(1) or real(*a, **k)
+    try:
+        v = check_travel(scan(ROOM, (0, 0, 0)), scan(ROOM, (0.30, 0, 0)), (0.30, 0.0, 0.0), mount=MOUNT)
+    finally:
+        tc.match_scans = real
+    assert v.verdict == "ok" and len(calls) == 1
+
+
+def test_the_guard_corrects_each_processed_pair_before_its_scan_goes_out():
+    """Plan 3b after Codex impl review 1 P1: the check runs on consecutive scans SLAM processes, before the scan is
+    published, so the prior's change between two processed scans is exactly that pair's over-count (slam_toolbox
+    starts from its last corrected pose plus the prior's change: nothing it absorbed is counted again). Scans SLAM does
+    not process go with the current prior and are not checked."""
     g = SpinGuard(mount=MOUNT)
     g.ready()
-    assert g.prior((0.0, 0.0, 0.0)) == (0.0, 0.0, 0.0)
-    g.sent(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
-    g.sent(2, scan(ROOM, (0.01, 0, 0)), (0.20, 0.0, 0.0), 0.5)  # under 0.3 m of raw travel: no check
-    assert g.record()["events"] == [] and g.prior((0.20, 0.0, 0.0)) == (0.20, 0.0, 0.0)
-    g.prior((0.46, 0.0, 0.0))  # a prior for a scan that never reached the bridge changes nothing
-    assert g.record()["offset_m"] == (0.0, 0.0)
-    g.sent(3, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0)
+    assert g.on_scan(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True) == (0.0, 0.0, 0.0)
+    assert g.on_scan(2, scan(ROOM, (0.02, 0, 0)), (0.30, 0.0, 0.0), 0.5, processed=False) == (0.30, 0.0, 0.0)
+    p3 = g.on_scan(3, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0, processed=True)
+    assert p3[0] == pytest.approx(0.03, abs=0.01)  # this scan's own prior already corrected
     ev = g.record()["events"][-1]
-    assert ev["verdict"] == "over" and ev["ref_id"] == 1
-    assert g.record()["offset_m"][0] == pytest.approx(-0.43, abs=0.01)
-    assert g.prior((0.53, 0.0, 0.0))[0] == pytest.approx(0.10, abs=0.015)  # carried, flag or not
-    g.sent(4, scan(ROOM, (0.10, 0, 0)), (0.53, 0.0, 0.0), 1.5)  # the flagged scan is the new reference
-    assert len(g.record()["events"]) == 1
-    g.ready()  # a new instance: start again from the raw pose
-    assert g.prior((0.53, 0.0, 0.0)) == (0.53, 0.0, 0.0)
+    assert (ev["verdict"], ev["ref_id"], ev["scan_id"]) == ("over", 1, 3)
+    p4 = g.on_scan(4, scan(ROOM, (0.50, 0, 0)), (0.93, 0.0, 0.0), 2.0, processed=True)  # a normal 0.47 m
+    assert p4[0] == pytest.approx(0.50, abs=0.01) and g.record()["events"][-1]["verdict"] == "ok"
+    assert g.record()["events"][-1]["ref_id"] == 3
+    g.ready()  # a new instance: raw again
+    assert g.on_scan(5, scan(ROOM, (0.5, 0, 0)), (0.93, 0.0, 0.0), 3.0, processed=True) == (0.93, 0.0, 0.0)
 
 
 def test_before_ready_the_prior_is_the_raw_pose_and_nothing_is_checked():
     g = SpinGuard(mount=MOUNT)
-    g.sent(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
-    g.sent(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0)
-    assert g.prior((0.46, 0.0, 0.0)) == (0.46, 0.0, 0.0) and g.record()["events"] == []
+    g.on_scan(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True)
+    assert g.on_scan(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0, processed=True) == (0.46, 0.0, 0.0)
+    assert g.record()["events"] == []
 
 
-def test_a_reversal_moves_the_reference_so_the_spin_after_it_is_caught():
-    """Learner run b117all3 at the real cadence: the spins came as the truck began to reverse; holding the pair that
-    straddled the reversal threw them away. The first scan going back becomes the reference instead."""
+def test_a_reversal_inside_the_pair_moves_the_reference_to_the_first_scan_going_back():
+    """Learner run b117all3: the spins came as the truck began to reverse. The pair is checked from the first scan
+    going back (one SLAM did not process: still inside the pair, so the prior's change stays this pair's)."""
     g = SpinGuard(mount=MOUNT)
     g.ready()
-    g.sent(1, scan(ROOM, (0.0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
-    g.sent(2, scan(ROOM, (0.25, 0, 0)), (0.25, 0.0, 0.0), 1.0)
-    g.sent(3, scan(ROOM, (0.23, 0, 0)), (0.23, 0.0, 0.0), 1.2)  # the first scan going back (2 cm)
-    g.sent(4, scan(ROOM, (0.20, 0, 0)), (-0.23, 0.0, 0.0), 2.0)  # 0.46 counted backwards, 0.03 driven
-    assert g.record()["events"][-1]["verdict"] == "over" and g.record()["events"][-1]["ref_id"] == 3
-    assert g.prior((-0.23, 0.0, 0.0))[0] == pytest.approx(0.20, abs=0.01)
+    g.on_scan(1, scan(ROOM, (0.0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True)
+    g.on_scan(2, scan(ROOM, (0.25, 0, 0)), (0.25, 0.0, 0.0), 1.0, processed=False)
+    g.on_scan(3, scan(ROOM, (0.23, 0, 0)), (0.23, 0.0, 0.0), 1.2, processed=False)  # the first scan going back
+    p = g.on_scan(4, scan(ROOM, (0.20, 0, 0)), (-0.23, 0.0, 0.0), 2.0, processed=True)  # 0.46 counted back, 0.03 driven
+    ev = g.record()["events"][-1]
+    assert (ev["verdict"], ev["ref_id"]) == ("over", 3) and p[0] == pytest.approx(0.20, abs=0.01)
 
 
-def test_a_fast_turn_during_the_check_holds_it():
+def test_a_fast_turn_inside_the_pair_holds_it():
     g = SpinGuard(mount=MOUNT)
     g.ready()
-    g.sent(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
-    g.sent(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.06), 0.1)  # 0.6 rad/s since the last scan
-    assert g.record()["events"][-1]["verdict"] == "held" and g.record()["offset_m"] == (0.0, 0.0)
-
-
-def test_a_check_run_by_an_executor_moves_the_offset_when_it_lands():
-    """Off the tick: the check runs on the executor; until it lands the prior keeps the old offset."""
-    jobs = []
-
-    class Later:
-        def submit(self, fn, *a, **k):
-            jobs.append((fn, a, k))
-
-    g = SpinGuard(mount=MOUNT, executor=Later())
-    g.ready()
-    g.sent(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0)
-    g.sent(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.0), 1.0)
-    g.sent(3, scan(ROOM, (0.04, 0, 0)), (0.47, 0.0, 0.0), 1.1)  # a check is running: no second one
-    assert len(jobs) == 1 and g.prior((0.47, 0.0, 0.0)) == (0.47, 0.0, 0.0)
-    fn, a, k = jobs.pop()
-    fn(*a, **k)
-    assert g.prior((0.47, 0.0, 0.0))[0] == pytest.approx(0.04, abs=0.01)
-
-
-def ranges(world, laser_pose, beams=720):
-    """Ranges (NaN for no return) of the same ray cast, beam k at -pi + k * 2 pi / beams."""
-    x, y, yaw = laser_pose
-    out = np.full(beams, np.nan)
-    for k, a in enumerate(np.linspace(-math.pi, math.pi, beams, endpoint=False)):
-        dx, dy = math.cos(yaw + a), math.sin(yaw + a)
-        for (ax, ay), (bx, by) in world:
-            ex, ey = bx - ax, by - ay
-            den = dx * ey - dy * ex
-            if abs(den) < 1e-12:
-                continue
-            t = ((ax - x) * ey - (ay - y) * ex) / den
-            u = ((ax - x) * dy - (ay - y) * dx) / den
-            if 0.05 < t < 8.0 and 0.0 <= u <= 1.0 and not t > np.nan_to_num(out[k], nan=np.inf):
-                out[k] = t
-    return out
-
-
-def test_the_runner_guard_starts_once_the_tracker_is_ready_and_works_in_the_base_frame():
-    """LinkGuard: raw until the SLAM tracker leaves warming up (the start scans go raw); then a spin seen through the
-    laser 0.22 m ahead of the rear axle (base 0.34 ahead, laser 0.12 behind base) moves the base prior back."""
-    from forklift_core.localization.travel_check import LinkGuard
-
-    g = LinkGuard(rear_offset_m=0.34, laser_x_m=-0.12)
-    inc = 2 * math.pi / 720
-
-    def send(k, base_true, base_odom, t):
-        lx = base_true[0] - 0.12  # laser in the world, heading 0
-        g.sent(k, t, ranges(ROOM, (lx, base_true[1], 0.0)), -math.pi, inc, 0.2, 12.0, base_odom)
-
-    g.update("warming_up")
-    send(1, (0.0, 0.0), (0.0, 0.0, 0.0), 0.0)
-    send(2, (0.03, 0.0), (0.46, 0.0, 0.0), 1.0)
-    assert g.prior((0.46, 0.0, 0.0)) == (0.46, 0.0, 0.0) and g.record()["events"] == []
-    g.update("tracking")
-    send(3, (0.03, 0.0), (0.46, 0.0, 0.0), 2.0)
-    send(4, (0.06, 0.0), (0.92, 0.0, 0.0), 3.0)  # another 0.46 counted, 0.03 driven
-    assert g.record()["events"][-1]["verdict"] == "over"
-    assert g.prior((0.92, 0.0, 0.0))[0] == pytest.approx(0.49, abs=0.01)
-    g.update("warming_up")  # a new instance: raw again until it is ready
-    assert g.prior((0.92, 0.0, 0.0)) == (0.92, 0.0, 0.0)
+    g.on_scan(1, scan(ROOM, (0, 0, 0)), (0.0, 0.0, 0.0), 0.0, processed=True)
+    p = g.on_scan(2, scan(ROOM, (0.03, 0, 0)), (0.46, 0.0, 0.06), 0.1, processed=True)  # 0.6 rad/s
+    assert g.record()["events"][-1]["verdict"] == "held" and p == (0.46, 0.0, 0.06)

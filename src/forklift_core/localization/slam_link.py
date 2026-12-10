@@ -135,9 +135,6 @@ class Scan:
     angle_increment_rad: float
     range_min_m: float
     range_max_m: float
-    # the spin guard's prior (plan 2026-12-10-insert-depth-lidar-check 3b): the odom -> base the bridge publishes for
-    # slam_toolbox to search around; the correction is still computed from odom_from_base. None: the same as it.
-    prior_from_base: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -176,8 +173,6 @@ def encode_scan(scan: Scan) -> bytes:
         "range_max_m": float(scan.range_max_m),
         "count": int(ranges.size),
     }
-    if scan.prior_from_base is not None:
-        header["prior_from_base"] = [float(v) for v in scan.prior_from_base]
     return _frame(header, ranges.tobytes())
 
 
@@ -198,7 +193,6 @@ def decode_scan(body: bytes) -> Scan:
         header["angle_increment_rad"],
         header["range_min_m"],
         header["range_max_m"],
-        tuple(header["prior_from_base"]) if header.get("prior_from_base") is not None else None,
     )
 
 

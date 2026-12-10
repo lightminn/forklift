@@ -314,6 +314,10 @@ class IsaacSlamBridge(Node):
         self.declare_parameter("keyframe_gate", "live")
         # the sparse-scan gate (slam_link.KeyframeGate.min_valid_returns): 0 = off, today's behaviour; a launcher that
         # turns it on names the count (conveyor delivery approach, 2026-12-05)
+        # the spin guard (plan 2026-12-10-insert-depth-lidar-check 3b): "on" publishes, for each scan, the raw
+        # odometry plus the over-count two-scan matches found between consecutive processed scans as the odom TF
+        # slam_toolbox searches around; the reply's correction stays computed from the raw odometry
+        self.declare_parameter("spin_guard", "off")
         self.declare_parameter("sparse_min_returns", 0)
         self.sparse_min_returns = int(self.get_parameter("sparse_min_returns").value)
         if self.sparse_min_returns < 0:
@@ -329,6 +333,11 @@ class IsaacSlamBridge(Node):
         self.socket_path = self.get_parameter("socket_path").value
         self.output_dir = Path(self.get_parameter("output_dir").value)
         self.laser = [float(v) for v in self.get_parameter("laser_xyz_yaw").value]
+        self.spin_guard = None
+        if self.get_parameter("spin_guard").value == "on":
+            from forklift_core.localization.travel_check import SpinGuard
+
+            self.spin_guard = SpinGuard(mount=(self.laser[0], self.laser[1], self.laser[3]))
         self.reply_timeout_s = float(self.get_parameter("reply_timeout_s").value)
         self.warmup_wait_s = float(self.get_parameter("warmup_wait_s").value)
         self.clock_pub = self.create_publisher(Clock, "/clock", 10)
@@ -438,12 +447,26 @@ class IsaacSlamBridge(Node):
         t.transform.rotation.z, t.transform.rotation.w = qz, qw
         self.tf_static_pub.publish(TFMessage(transforms=[t]))
 
-    def publish_scan(self, scan: slam_link.Scan, *, send_scan: bool = True) -> None:
+    def guard_prior(self, scan: slam_link.Scan, kind: str, startup_index) -> tuple | None:
+        """The spin guard's prior for this scan (None when it is off): raw through the start-up scans, then each
+        processed scan checked against the previous one before it goes out (plan 3b)."""
+        guard = getattr(self, "spin_guard", None)
+        if guard is None:
+            return None
+        if not guard.record()["active"] and kind != "local" and startup_index is None:
+            guard.ready()
+        from forklift_core.localization.global_match import scan_points
+
+        pts = scan_points(scan.ranges_m, scan.angle_min_rad, scan.angle_increment_rad,
+                          range_min_m=scan.range_min_m, range_max_m=scan.range_max_m)
+        return guard.on_scan(scan.scan_id, pts, scan.odom_from_base, scan.stamp_s, processed=kind == "expect_pose")
+
+    def publish_scan(self, scan: slam_link.Scan, *, send_scan: bool = True, prior: tuple | None = None) -> None:
         stamp = ros_time(scan.stamp_s)
         self.clock_pub.publish(Clock(clock=stamp))
-        # the spin guard's prior when the runner sent one (plan 2026-12-10-insert-depth-lidar-check 3b): slam_toolbox
-        # searches around it; the reply's map_from_odom stays computed from the raw odom_from_base
-        x, y, yaw = scan.prior_from_base if scan.prior_from_base is not None else scan.odom_from_base
+        # the spin guard's prior when it is on (plan 2026-12-10-insert-depth-lidar-check 3b): slam_toolbox searches
+        # around it; the reply's map_from_odom stays computed from the raw odom_from_base
+        x, y, yaw = prior if prior is not None else scan.odom_from_base
         qx, qy, qz, qw = yaw_quaternion(yaw)
         t = TransformStamped()
         t.header.stamp, t.header.frame_id, t.child_frame_id = stamp, "odom", "base_link"
@@ -512,7 +535,7 @@ class IsaacSlamBridge(Node):
                 if kind != "local":
                     with self.cond:
                         self.awaited = key
-                self.publish_scan(scan, send_scan=kind != "local")
+                self.publish_scan(scan, send_scan=kind != "local", prior=self.guard_prior(scan, kind, startup_index))
                 expected = kind == "expect_pose"
                 pose, stray = None, []
                 if kind != "local":
@@ -619,6 +642,15 @@ class IsaacSlamBridge(Node):
         loc = getattr(self, "localization", None)  # a bridge built without __init__ (the rule tests) has none
         if loc is not None:
             status["localization"] = loc.record()
+        guard = getattr(self, "spin_guard", None)
+        if guard is not None:
+            record = guard.record()
+            (self.output_dir / "spin_guard.json").write_text(json.dumps(record, indent=1) + "\n")
+            verdicts: dict = {}
+            for event in record["events"]:
+                verdicts[event["verdict"]] = verdicts.get(event["verdict"], 0) + 1
+            status["spin_guard"] = {"checks": len(record["events"]), "verdicts": verdicts,
+                                    "offset_m": list(record["offset_m"])}
         if self.replies.persistent:
             status.update(records_dropped=self.replies.dropped, records_unsettled=self.replies.unsettled)
         self._write_status(status)

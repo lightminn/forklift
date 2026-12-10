@@ -214,26 +214,33 @@ split it (the bridge reads the sent pose, the controller, the C forward limit an
   revolution deforms a 5 m return by about 0.1 m at 0.2 rad/s, review 4 P2); not measurable (too few points,
   refused, too little travel-axis information): no offset change, warning + record. Never a stop;
 - acceptance as in 3 (a lone `degenerate` re-judged on the travel-axis information, lateral and yaw freed).
-**Offline check with the final rules (2026-12-10, `SpinGuard` over each run's scans in their original order, laser
-frame; mode kf = only the scans SLAM processed are sent, as in Isaac; mode all = every scan, the real cadence; truth
-only grades: an `over` is real when the odometry over-counted the pair by more than 0.025 m).** Script
-`idc_a/replay.py` (session scratch; the record that cites this table will carry the script and its output).
+**Moved into the Isaac bridge (Codex impl review 1, 2026-12-10).** A prior corrected late -- after SLAM had
+processed the flagged scan and absorbed part of the error -- is counted twice: slam_toolbox starts each search from
+its last corrected pose plus the prior's change (review 1 P1). So the guard runs where the scans SLAM processes are
+known, in the bridge: each scan the keyframe gate passes to slam_toolbox is checked against the previous one it passed
+(or the first scan going back, after a reversal inside the pair), before it is published, and the offset takes that
+pair's over-count. The prior's change between two processed scans is then exactly what the match found wrong with
+that pair -- nothing SLAM absorbed is counted again. Scans SLAM does not process go with the current prior. The start-up
+scans go raw (the guard starts on the first processed scan after them). The check is synchronous; an ok from the
+odometry guess costs one match (no zero guess, no leave-out: nothing changes). Leave-one-out drops surfaces (line
+segments merged when collinear), not bearing sectors: a door across two sectors is one surface (review 1 P1), an
+occluded face's two pieces are one. The laser mount is the bridge's own `laser_xyz_yaw`. Launch: `SPIN_GUARD=on` for
+`deploy/console/slam_survey.sbatch` -> the container's `SLAM_SPIN_GUARD` -> the bridge's `spin_guard` parameter; the
+runner and the link are unchanged. Record: `bridge/spin_guard.json` and a summary in `bridge_status.json`.
 
-| Run | Defects | Checks kf / all | Flags real / false, kf / all | Offset error after a flag (max) | Not measured kf / all | Over-counts > 0.05 not flagged |
+**Offline replay of the bridge-side guard (2026-12-10, consecutive scans SLAM processed, `idc_a/replay.py` kf; truth
+only grades: an `over` is real when the odometry over-counted the pair by more than 0.025 m).**
+
+| Run | Defects | Checks | Flags real / false | Offset error after a flag (max) | Held / not measured | Over-counts > 0.05 not flagged |
 |---|---|---|---|---|---|---|
-| learner b117all3 (26806) | play, slip, radius, spin, A2 | 48 / 79 | 5/0, 8/0 | 9 mm | 0 / 0 | none |
-| S3b (26764) | slip, radius, spin, A2 | 63 / 101 | 4/0, 5/0 | 1 mm | 36 / 54 | kf 5, all 5 (start 0.30-0.45 `too_few_points`; 0.07-0.17 `one_structure`) |
-| aisle_rack s0 / s1 / s2 | none | 97-111 / 157-169 | 0/0 | -- | 35-40 / 46-57 | -- |
-| conveyor raised s0, floor conveyor s0 | none | 51, 77 / 76, 114 | 0/0 | -- | 49, 63 / 70, 95 | -- |
-| survey_1209a (whole) | none | 209 / 320 | 0/0 | -- | 16 / 26 | -- |
+| learner b117all3 (26806) | play, slip, radius, spin, A2 | 60 | 5 / 0 | 10 mm | 4 / 0 | none |
+| S3b (26764) | slip, radius, spin, A2 | 74 | 5 / 0 | 1 mm | 30 / 6 | 2 (start 0.45 `too_few_points`; 0.105 held turning) |
+| aisle_rack s0 / s1 / s2 | none | 126 / 122 / 127 | 0 / 0 | -- | 21 / 27, 15 / 17, 16 / 19 | -- |
+| conveyor raised s0, floor conveyor s0 | none | 58, 85 | 0 / 0 | -- | 6 / 36, 23 / 46 | -- |
+| survey_1209a (whole) | none | 232 | 0 / 0 | -- | 4 / 8 | -- |
 
-No false flag in either mode; on defect-free runs the largest over-count left is 9 mm. The final rules cost
-coverage, not correctness: S3b's hall gives one structure along the travel in a third of its checks, and there the
-guard says `unmeasured` (warning) and the spin goes to SLAM as today. The conveyor scenes are mostly not measurable
-(too few points within 8 m, single-structure views); defect-free there, so nothing missed. Changes the replay forced,
-each with its unit test: the quarter-share-per-sector rule refused real spins in plain halls (shares 66/22/13 %, all
-leave-outs agreeing) and was dropped -- leave-one-sector-out alone carries the rule, at half the axis bar (25), started
-from the accepted match; and the reversal re-reference above.
+No false flag; on defect-free runs the largest over-count left is 4 mm. The real-truck cadence (every scan processed,
+98 ms apart) does not fit consecutive pairs (about 26 mm each, review 5 P2); its rule is step 6's to settle.
 
 **Real truck (lead condition 1).** The guard sits where both live and replayed scans become bridge scans --
 `RealSlamSource._prepare` (live `ScanFeed` and the replay run both pass there; review 4 P2: a guard on `ScanFeed`
