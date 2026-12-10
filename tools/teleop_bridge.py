@@ -1551,7 +1551,7 @@ def start_camera(bridge, store, record, *, opener=None):
         bridge.start_notes.append(f"카메라 위치를 읽지 못해 화면 위 겹쳐 그리기 없음({camera.model_why})")
     reset = getattr(camera, "reset", None)
     if reset is not None:  # #27: the open's one hardware reset
-        still = [m for m in reset.get("still_missing") or [] if m != "color"]
+        still = list(reset.get("still_missing") or [])
         bridge.start_notes.append(f"카메라 재설정 1회(첫 표본 없음: {','.join(reset['missing'])})"
                                   + (f" — 아직 없음: {','.join(still)}" if still else " — 정상"))
     if record is not None:
@@ -1576,9 +1576,14 @@ def _depth_binder(store, epoch):
             raise made
         return depth_of
 
+    spare = [display]
+
     def depth_of(owner):
-        display.loss_probe = owner.loss_probe
-        return display
+        # the one made here for the first owner; a fresh one for an owner opened again after a #27 reset (its frame
+        # numbers start over -- Codex #27 r1 P2-6)
+        d = spare.pop() if spare else teleop_depth.DepthDisplay(store, epoch=epoch)
+        d.loss_probe = owner.loss_probe
+        return d
     return depth_of
 
 

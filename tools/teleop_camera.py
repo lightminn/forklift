@@ -253,26 +253,29 @@ class OpenedCamera:
 
 def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None,
                 deadline_s: float = OPEN_DEADLINE_S, reset=None, first_s: float | None = None,
-                reset_extra_s: float = RESET_EXTRA_S) -> OpenedCamera:
+                reset_extra_s: float = RESET_EXTRA_S, clock=time.monotonic) -> OpenedCamera:
     """Lock and start the D435i owner with colour in a thread of its own, the display tapped onto its colour callback
     before the start; wait ``deadline_s`` for it. Past the deadline the start goes on without the picture: that thread
     makes no further SDK call after the one it is in (no start once abandoned), lets a hold never started go, and keeps
     a started one in the error's ``late`` for the session's end. ``model_of(owner)`` -> camera_model; its failure
     leaves the picture on without the overlay. Raises ``CameraUnavailable`` with the reason.
 
-    #27 (lead 2026-12-07): a started owner whose streams have not all delivered within ``first_s`` is closed, its
-    device hardware-reset once (``reset``, ``d435i_owner.reset_device``) and opened afresh (a new lock and owner, the
-    taps again); the start then waits ``reset_extra_s`` longer. Never past the deadline (no SDK call once abandoned)
-    and never while driving: the console starts after this returns. Colour still silent after the reset: no picture;
-    another stream still silent: the picture on, the reset and what stayed silent in ``reset``."""
+    #27 (lead 2026-12-07): a started owner whose streams have not all delivered within ``first_s`` (and no loss
+    reported -- a loss stays the loss path's) has its owner closed with the serial's lock kept, its device
+    hardware-reset once (``reset``, ``d435i_owner.reset_device``) and a fresh owner built on that serial
+    (``hold_factory(keep=(serial, lock))``), tapped again (``depth_of`` makes a fresh depth display) and started. The
+    reset starts only before the deadline -- that check and the reset's mark are one step under the lock -- and while
+    the reset call runs the start waits for it (it never overlaps the console's start; capped at twice
+    ``reset_extra_s``), then ``reset_extra_s`` more for the fresh owner. What stays silent after it is said in
+    ``reset`` (``still_missing``); the pictures that do come are kept (Codex #27 r1 P2-6)."""
     import d435i_owner as d4
 
     reset = d4.reset_device if reset is None else reset
     first_s = d4.FIRST_SAMPLE_S if first_s is None else float(first_s)
-    resetting = threading.Event()
     done = threading.Event()
     lock = threading.Lock()
-    box: dict = {"abandoned": False}
+    box: dict = {"abandoned": False, "resetting": False}
+    t_end = clock() + float(deadline_s)
     late = LateOpen()
 
     def abandoned() -> bool:
@@ -290,8 +293,8 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
     def work() -> None:
         hold, out, reset_info, missing = None, None, None, []
         try:
+            hold = hold_factory()
             for attempt in (0, 1):
-                hold = hold_factory()
                 if abandoned():
                     settle(hold)
                     return
@@ -310,28 +313,35 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
                     return
                 hold.start()
                 missing = owner.wait_first(first_s)
+                if owner.loss_probe() is not None:
+                    missing = []  # a reported loss: the loss path's (the display turns itself off), never a reset
                 if not missing or attempt == 1:
                     break
-                with lock:  # the deadline's check and this mark are one step: a reset starts only before it
-                    late_now = box["abandoned"]
-                    if not late_now:
-                        resetting.set()  # the start keeps waiting from here
-                if late_now:  # past the deadline: no reset (an SDK call); a started hold kept for the end
+                with lock:  # the deadline's check and the reset's mark are one step (Codex #27 r1 P2-1)
+                    go = not box["abandoned"] and clock() < t_end
+                    if go:
+                        box["resetting"] = True
+                if not go:  # past the deadline: no reset (an SDK call); a started hold kept for the end
                     settle(hold)
                     return
-                serial = str(owner.serial)
-                h, hold = hold, None
-                h.close()  # a close that raises: the camera stays off, its lock kept (the process end frees it)
-                reset_info = {"missing": list(missing), **reset(serial)}
-                if abandoned():
-                    return
+                old = hold
+                try:
+                    hold, info = d4.reset_and_rehold(old, lambda serial, lk: hold_factory(keep=(serial, lk)),
+                                                     reset=reset)
+                except Exception as exc:  # noqa: BLE001 -- the camera stays off, its reason said
+                    hold = None
+                    if getattr(old, "started", False) and getattr(old, "lock", None) is not None:
+                        late.keep(old)  # its close raised: still streaming, closed (and released) at the end
+                    raise CameraUnavailable(f"camera_reset:{type(exc).__name__}: {exc}") from exc
+                finally:
+                    with lock:
+                        box["resetting"] = False
+                reset_info = {"missing": list(missing), **info}
             intr = getattr(owner.src, "color_intr", None)
             if not intr:
                 raise CameraUnavailable("colour_not_opened")
             if reset_info is not None:
                 reset_info["still_missing"] = list(missing)
-                if "color" in missing:
-                    raise CameraUnavailable(f"first_sample_missing_after_reset:{','.join(missing)}")
             model, model_why = None, None
             if model_of is not None:
                 try:
@@ -359,16 +369,22 @@ def open_camera(store, *, epoch: int, hold_factory, model_of=None, depth_of=None
         raise CameraUnavailable(f"{type(exc).__name__}: {exc}") from exc
     done.wait(deadline_s)
     with lock:
-        extend = "out" not in box and resetting.is_set()
+        extend = "out" not in box and box["resetting"]
         if "out" not in box and not extend:
             box["abandoned"] = True
             raise CameraUnavailable(f"open_timeout: {deadline_s:g} s", late=late)
-    if extend:
-        done.wait(reset_extra_s)  # #27: a hardware reset under way -- its own time, not a slow open
-        with lock:
-            if "out" not in box:
-                box["abandoned"] = True
-                raise CameraUnavailable(f"open_timeout: {deadline_s + reset_extra_s:g} s (after a reset)", late=late)
+    if extend:  # #27: a reset under way -- its own time, not a slow open
+        soft, hard = clock() + reset_extra_s, clock() + 2 * reset_extra_s
+        while True:
+            done.wait(0.05)
+            with lock:
+                if "out" in box:
+                    break
+                now = clock()
+                if (now >= soft and not box["resetting"]) or now >= hard:
+                    box["abandoned"] = True
+                    raise CameraUnavailable(f"open_timeout: {deadline_s + reset_extra_s:g} s (after a reset)",
+                                            late=late)
     out = box["out"]
     if isinstance(out, CameraUnavailable):
         raise out
@@ -384,8 +400,9 @@ def close_quietly(hold) -> None:
         pass
 
 
-def hold_from_files(config: Path = CONFIG):
-    """The owner as the operating entry points build it (the same four files), colour on for the picture."""
+def hold_from_files(config: Path = CONFIG, keep=None):
+    """The owner as the operating entry points build it (the same four files), colour on for the picture. ``keep``:
+    ``(serial, lock)`` after a #27 reset (``hold_d435i``'s)."""
     import yaml
 
     from d435i_owner import hold_d435i
@@ -402,7 +419,7 @@ def hold_from_files(config: Path = CONFIG):
     imu = imu_source_config_from(load("imu.yaml"))
     return hold_d435i(depth_config_from(load("depth.yaml")), camera_owner_from(load("camera_owner.yaml")),
                       accel_hz=imu.accel_hz, gyro_hz=imu.gyro_hz,
-                      accel_gap_s=float(imu_config_from(load("safety_watch.yaml")).gap_max_s), colour=True)
+                      accel_gap_s=float(imu_config_from(load("safety_watch.yaml")).gap_max_s), colour=True, keep=keep)
 
 
 # ==================================================================== the page's camera_model (overlay, display only)

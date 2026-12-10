@@ -407,13 +407,19 @@ def test_a_silent_stream_at_the_start_is_reset_once_and_the_run_goes_on(mcu_mode
     assert len(warn) == 1 and warn[0]["missing"] == ["g", "a"] and warn[0]["still_missing"] == [], warn
 
 
-def test_a_reset_that_fails_refuses_the_start_before_any_motion_byte(mcu_model, tmp_path):
+def test_a_reset_that_fails_leaves_the_camera_off_and_the_run_goes_on(mcu_model, tmp_path):
+    """Codex #27 r1 P2-3: no refusal -- the console opens, C7 reads the camera off as unqualified (the autonomy stays
+    off), recognition is off with the reason; the serial's lock is released by the failed reset."""
     site = owner_site(tmp_path / "site")
-    with operating(mcu_model, tmp_path, site, duration_s=30, extra_argv=owner_argv(site),
+    with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),
                    fake_owner=fake(tmp_path, first_missing=[["g"]], reset_fails=True)) as run:
-        code = run.finish(timeout=60)
-        end = run.end()
-    assert code == 2, _explain(run)
-    assert end["end"]["refused"] == ["camera_first_sample_missing:g",
-                                     f"camera_reset_failed: {MOUNT[0]} not back within 15 s"], end
-    assert _motion_bytes(run.writes()) == 0
+        assert run.wait_console() is not None, _explain(run)
+        run.bridge.closing()
+        run.finish(signal.SIGINT, timeout=60)
+    rows = run.rows()
+    warn = [r for r in rows if r.get("t") == "warning" and r.get("kind") == "camera_reset"]
+    assert len(warn) == 1 and "not back within" in warn[0]["why"], warn
+    c7 = [r for r in rows if r.get("t") == "imu_c7"]
+    assert c7 and c7[0]["qualified"] is False and c7[0]["reason"].startswith("camera_reset:"), c7
+    feed = [r for r in rows if r.get("t") == "recognition_feed"]
+    assert feed and feed[0]["on"] is False and feed[0]["reason"].startswith("camera_reset:"), feed

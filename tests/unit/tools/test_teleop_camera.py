@@ -451,82 +451,154 @@ def test_the_start_window_runs_from_the_first_callback_not_the_first_read():
 
 
 # --- #27: one hardware reset when a stream never starts -------------------------------------------------------------
-def _holds(*missing):
-    out = []
-    for m in missing:
-        h = _Hold()
-        h.owner.missing = list(m)
-        out.append(h)
-    return out
+class _Lock:
+    def __init__(self, log):
+        self.log = log
+
+    def release(self):
+        self.log.append("release")
 
 
-def _factory(holds):
-    it = iter(holds)
-    return lambda: next(it)
+class _ROwner(_Owner):
+    def __init__(self, log, missing, lost=None, close_fails=False):
+        super().__init__()
+        self.log, self.missing, self.lost, self.close_fails = log, list(missing), lost, close_fails
+
+    def loss_probe(self):
+        return self.lost
+
+    def close(self):
+        self.log.append("owner_close")
+        if self.close_fails:
+            raise OSError("stuck")
 
 
-def test_a_silent_stream_resets_the_device_once_and_opens_it_afresh():
-    a, b = _holds(["g", "a"], [])
-    resets = []
-    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]),
-                         reset=lambda serial: resets.append(serial) or {"gone_s": 0.5, "back_s": 3.0})
-    assert resets == ["123"] and a.closed.is_set() and not b.closed.is_set()
-    assert got.hold is b and b.owner.color_tap == got.display.tap and b.order == [("start", True)]
+class _RHold:
+    """As OwnerHold: started on start, close = the owner's close then the lock's release."""
+
+    def __init__(self, log, owner, lock):
+        self.log, self.owner, self.lock, self.started, self.order = log, owner, lock, False, []
+        self.closed = threading.Event()
+
+    def start(self):
+        self.started = True
+        self.order.append(("start", self.owner.color_tap is not None))
+        self.log.append("start")
+
+    def close(self):
+        if self.started:
+            self.owner.close()
+        if self.lock is not None:
+            self.lock.release()
+        self.closed.set()
+
+
+def _rfactory(log, plan, **owner_kw):
+    it = iter(plan)
+    made = []
+
+    def make(keep=None):
+        log.append(("lock", "kept") if keep is not None else "lock")
+        h = _RHold(log, _ROwner(log, next(it), **owner_kw), keep[1] if keep is not None else _Lock(log))
+        made.append(h)
+        return h
+    make.made = made
+    return make
+
+
+def _reset(log, info=None):
+    return lambda serial: log.append(("reset", serial)) or dict(info or {"gone_s": 0.5, "back_s": 3.0})
+
+
+def test_a_silent_stream_resets_the_device_once_under_the_kept_lock_and_opens_it_afresh():
+    log = []
+    f = _rfactory(log, [["g", "a"], []])
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=f, reset=_reset(log))
+    a, b = f.made
+    assert log == ["lock", "start", "owner_close", ("reset", "123"), ("lock", "kept"), "start"]  # no release between
+    assert got.hold is b and b.lock is not None and a.lock is None  # the one lock handed on to the fresh hold
+    assert b.owner.color_tap == got.display.tap
     assert got.reset == {"missing": ["g", "a"], "gone_s": 0.5, "back_s": 3.0, "still_missing": []}
 
 
 def test_no_reset_when_every_stream_came():
-    (a,) = _holds([])
-    resets = []
-    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a]), reset=lambda s: resets.append(s))
-    assert resets == [] and got.reset is None and got.hold is a
+    log = []
+    f = _rfactory(log, [[]])
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=f, reset=_reset(log))
+    assert log == ["lock", "start"] and got.reset is None and got.hold is f.made[0]
 
 
-def test_colour_still_silent_after_the_reset_is_no_picture_and_both_closed():
-    a, b = _holds(["color"], ["color"])
-    with pytest.raises(tc.CameraUnavailable, match="first_sample_missing_after_reset:color"):
-        tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]), reset=lambda s: {})
-    assert a.closed.is_set() and b.closed.is_set()
+def test_a_reported_loss_is_never_reset():
+    log = []
+    f = _rfactory(log, [["g"]], lost="device_removed")
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=f, reset=_reset(log))
+    assert log == ["lock", "start"] and got.reset is None
 
 
-def test_another_stream_still_silent_keeps_the_picture_and_says_so():
-    a, b = _holds(["a"], ["a"])
-    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]), reset=lambda s: {})
-    assert got.hold is b and got.reset["still_missing"] == ["a"]
+def test_colour_still_silent_after_the_reset_keeps_what_does_come_and_says_so():
+    log = []
+    depths = []
+
+    def depth_of(owner):
+        d = SimpleNamespace(tap=lambda *a: None)
+        depths.append(d)
+        return d
+
+    f = _rfactory(log, [["color"], ["color"]])
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=f, reset=_reset(log), depth_of=depth_of)
+    assert got.hold is f.made[1] and got.reset["still_missing"] == ["color"]
+    assert len(depths) == 2 and got.depth is depths[1]  # the fresh owner's own depth display
 
 
-def test_a_failed_reset_is_no_picture_with_its_reason():
+def test_a_failed_reset_is_no_picture_with_its_reason_and_the_lock_released():
     import d435i_owner as d4
 
-    a, b = _holds(["g"], [])
+    log = []
 
     def reset(serial):
+        log.append(("reset", serial))
         raise d4.CameraResetFailed("camera_reset_failed: 123 not back within 15 s")
 
-    with pytest.raises(tc.CameraUnavailable, match="not back within"):
-        tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]), reset=reset)
-    assert a.closed.is_set() and b.order == []
+    f = _rfactory(log, [["g"], []])
+    with pytest.raises(tc.CameraUnavailable, match="camera_reset:CameraResetFailed.*not back within"):
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=f, reset=reset)
+    assert log == ["lock", "start", "owner_close", ("reset", "123"), "release"] and len(f.made) == 1
+
+
+def test_an_owner_that_will_not_close_is_not_reset_and_is_kept_for_the_end():
+    log = []
+    f = _rfactory(log, [["g"]], close_fails=True)
+    with pytest.raises(tc.CameraUnavailable, match="camera_reset:OSError") as err:
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=f, reset=_reset(log))
+    assert ("reset", "123") not in log and err.value.late is None
+    # the hold was handed to the session's late close: its lock is still on it
+    assert f.made[0].lock is not None and f.made[0].started
 
 
 def test_past_the_deadline_no_reset_is_made_and_the_started_hold_is_kept_for_the_end():
-    (a,) = _holds(["g"])
-    a.owner.first_wait = 0.4
-    a.started = True  # as OwnerHold after its start: kept for the session's end, not closed by the thread
-    resets = []
+    log = []
+    f = _rfactory(log, [["g"]])
+    f_slow = lambda **kw: _slow(f(**kw))  # noqa: E731
+
+    def _slow(h):
+        h.owner.first_wait = 0.4
+        return h
+
     with pytest.raises(tc.CameraUnavailable, match="open_timeout") as err:
-        tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a]), deadline_s=0.1,
-                       reset=lambda s: resets.append(s))
+        tc.open_camera(MediaStore(), epoch=1, hold_factory=f_slow, deadline_s=0.1, reset=_reset(log))
     time.sleep(0.6)
-    assert resets == [] and not a.closed.is_set() and err.value.late.hold is a
+    assert ("reset", "123") not in log and not f.made[0].closed.is_set() and err.value.late.hold is f.made[0]
 
 
-def test_a_reset_under_way_extends_the_start_wait():
-    a, b = _holds(["g"], [])
+def test_a_reset_under_way_holds_the_start_even_past_the_soft_extension():
+    """Codex #27 r1 P2-1: the console never starts while an issued reset runs (capped at twice the extension)."""
+    log = []
 
     def slow_reset(serial):
-        time.sleep(0.4)
+        time.sleep(0.5)
+        log.append(("reset", serial))
         return {}
 
-    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=_factory([a, b]), deadline_s=0.2,
-                         reset_extra_s=5.0, reset=slow_reset)
-    assert got.hold is b and got.reset["missing"] == ["g"]
+    f = _rfactory(log, [["g"], []])
+    got = tc.open_camera(MediaStore(), epoch=1, hold_factory=f, deadline_s=0.05, reset_extra_s=0.3, reset=slow_reset)
+    assert got.hold is f.made[1] and got.reset["missing"] == ["g"]

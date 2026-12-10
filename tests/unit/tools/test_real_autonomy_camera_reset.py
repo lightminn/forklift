@@ -1,6 +1,7 @@
 """#27 (lead 2026-12-07): the operating run's camera step (``real_autonomy._hold_camera``) -- a stream that never starts
-is met with one hardware reset at the start (the owner closed first, a fresh lock and owner after), before any byte to
-the board; depth or the IMU still silent refuses the start as any camera failure, colour alone is a warning."""
+is met with one hardware reset at the start (the owner closed with its serial's lock kept, a fresh owner on that serial
+after), before the sources and the console. What stays wrong is a warning, never a refusal (Codex #27 r1 P2-3): C7
+judges the accelerometer as always; a failed reset leaves the camera off. A reported loss is never reset."""
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,36 +12,54 @@ import d435i_owner as d4  # noqa: E402
 import real_autonomy as tool  # noqa: E402
 
 
+class _Lock:
+    def __init__(self, log):
+        self.log = log
+
+    def release(self):
+        self.log.append("release")
+
+
 class _Owner:
     serial = "SN1"
 
-    def __init__(self, missing):
-        self.missing = list(missing)
+    def __init__(self, log, missing, lost=None, close_fails=False):
+        self.log, self.missing, self.lost, self.close_fails = log, list(missing), lost, close_fails
 
     def wait_first(self, timeout_s):
         return list(self.missing)
 
+    def loss_probe(self):
+        return self.lost
+
     def imu_face(self):
         return "face"
 
+    def close(self):
+        self.log.append("owner_close")
+        if self.close_fails:
+            raise OSError("stuck")
+
 
 class _Hold:
-    def __init__(self, log, missing):
-        self.owner, self.log = _Owner(missing), log
+    def __init__(self, log, owner, lock):
+        self.owner, self.log, self.lock, self.started = owner, log, lock, False
 
     def start(self):
+        self.started = True
         self.log.append("start")
 
     def close(self):
         self.log.append("close")
 
 
-def _factory(log, plan, reset=None):
+def _factory(log, plan, reset=None, lost=None, close_fails=False):
     it = iter(plan)
 
-    def make(cfgs):
-        log.append("lock")
-        return _Hold(log, next(it))
+    def make(cfgs, keep=None):
+        log.append(("lock", "kept") if keep is not None else "lock")
+        lock = keep[1] if keep is not None else _Lock(log)
+        return _Hold(log, _Owner(log, next(it), lost=lost, close_fails=close_fails), lock)
 
     def default_reset(serial):
         log.append(("reset", serial))
@@ -50,12 +69,12 @@ def _factory(log, plan, reset=None):
     return make
 
 
-def _run(plan, reset=None, changed=()):
+def _run(plan, changed=(), **kw):
     log = []
     rr = SimpleNamespace(owner_configs=lambda files: "cfgs", owner_config_changed=lambda paths, hashes: list(changed))
     prep = SimpleNamespace(owner_files=None, paths=None, hashes=None)
-    held, end = SimpleNamespace(owner_hold=None), {}
-    code = tool._hold_camera(rr, prep, held, end, _factory(log, plan, reset))  # noqa: SLF001
+    held, end = SimpleNamespace(owner_hold=None, owner_face=None), {}
+    code = tool._hold_camera(rr, prep, held, end, _factory(log, plan, **kw))  # noqa: SLF001
     return code, log, held, end
 
 
@@ -65,46 +84,52 @@ def test_every_stream_came_no_reset():
     assert getattr(held, "camera_reset", None) is None and "camera_reset" not in end
 
 
-def test_a_silent_stream_is_met_with_one_reset_and_a_fresh_owner():
+def test_a_silent_stream_is_met_with_one_reset_on_the_same_serial_under_the_kept_lock():
     code, log, held, end = _run([["g", "a"], []])
-    assert code is None and log == ["lock", "start", "close", ("reset", "SN1"), "lock", "start"]
+    assert code is None
+    assert log == ["lock", "start", "owner_close", ("reset", "SN1"), ("lock", "kept"), "start"]  # no release between
     assert held.camera_reset["missing"] == ["g", "a"] and held.camera_reset["still_missing"] == []
-    assert end["camera_reset"]["back_s"] == 3.0 and held.owner_face == "face"
+    assert held.camera_reset["why"] is None and end["camera_reset"]["back_s"] == 3.0 and held.owner_face == "face"
+    assert getattr(held, "camera_off_reason", None) is None
 
 
-def test_depth_or_imu_still_silent_refuses_the_start():
+def test_a_stream_still_silent_after_the_reset_is_a_warning_and_the_run_goes_on():
     code, log, held, end = _run([["a"], ["a"]])
-    assert code == 2 and end["refused"] == ["camera_first_sample_missing_after_reset:a"]
-    assert held.owner_hold is not None  # the fresh hold: the run's cleanup closes it
+    assert code is None and held.camera_reset["still_missing"] == ["a"] and held.owner_face == "face"
 
 
-def test_colour_alone_still_silent_goes_on_with_its_record():
-    code, log, held, end = _run([["color"], ["color"]])
-    assert code is None and held.camera_reset["still_missing"] == ["color"]
-
-
-def test_a_failed_reset_refuses_with_both_reasons_and_holds_nothing():
+def test_a_failed_reset_leaves_the_camera_off_and_the_run_goes_on():
     def reset(serial):
         raise d4.CameraResetFailed("camera_reset_failed: SN1 not back within 15 s")
 
     code, log, held, end = _run([["g"], []], reset=reset)
-    assert code == 2 and end["refused"] == ["camera_first_sample_missing:g",
-                                            "camera_reset_failed: SN1 not back within 15 s"]
-    assert held.owner_hold is None and log == ["lock", "start", "close"]
+    assert code is None and held.owner_hold is None and log == ["lock", "start", "owner_close", "release"]
+    assert held.camera_off_reason.startswith("camera_reset:CameraResetFailed") and held.owner_face is None
 
 
-def test_the_files_are_judged_again_under_the_fresh_lock():
-    code, log, held, end = _run([["g"], []], changed=())
-    assert code is None
+def test_an_owner_that_will_not_close_is_not_reset_and_keeps_its_lock_for_the_cleanup():
+    resets = []
+    code, log, held, end = _run([["g"]], close_fails=True, reset=lambda s: resets.append(s))
+    assert code is None and resets == [] and held.owner_hold is not None and held.owner_hold.lock is not None
+    assert held.camera_off_reason.startswith("camera_reset:OSError")
+
+
+def test_a_reported_loss_is_never_reset():
+    resets = []
+    code, log, held, end = _run([["g"]], lost="device_removed", reset=lambda s: resets.append(s))
+    assert code is None and resets == [] and log == ["lock", "start"] and held.owner_face == "face"
+
+
+def test_the_files_are_judged_again_under_the_kept_lock():
     calls = {"n": 0}
 
     def changed(paths, hashes):
         calls["n"] += 1
         return [] if calls["n"] == 1 else ["config_changed_since_prep:depth"]
 
-    log2 = []
+    log = []
     rr = SimpleNamespace(owner_configs=lambda files: "cfgs", owner_config_changed=changed)
-    held2, end2 = SimpleNamespace(owner_hold=None), {}
+    held, end = SimpleNamespace(owner_hold=None, owner_face=None), {}
     prep = SimpleNamespace(owner_files=None, paths=None, hashes=None)
-    code2 = tool._hold_camera(rr, prep, held2, end2, _factory(log2, [["g"], []]))  # noqa: SLF001
-    assert code2 == 2 and end2["refused"] == ["config_changed_since_prep:depth"] and calls["n"] == 2
+    code = tool._hold_camera(rr, prep, held, end, _factory(log, [["g"], []]))  # noqa: SLF001
+    assert code == 2 and end["refused"] == ["config_changed_since_prep:depth"] and calls["n"] == 2

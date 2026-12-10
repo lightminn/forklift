@@ -240,7 +240,14 @@ def factory(cfg: dict):
         device_lock.RUN_USER_ROOT = cfg["lock_root"]
         device_lock.in_container = lambda: False
 
-    def make(cfgs):
+    def make(cfgs, keep=None):
+        if keep is not None:  # #27: rebuilt after a reset on the same serial, under the lock held across it
+            log.put("locked", keep=True, serial=keep[0])
+            owner = FakeOwner(cfg, log)
+            plan = cfg.get("first_missing") or []
+            owner.first_missing = plan[made["n"]] if made["n"] < len(plan) else []
+            made["n"] += 1
+            return FakeHold(owner, log, keep[1], close_fails=bool(cfg.get("close_fails")))
         if cfg.get("busy"):
             from forklift_core.sensors.device_lock import CameraBusy
 
