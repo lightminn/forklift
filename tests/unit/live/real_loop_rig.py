@@ -734,6 +734,8 @@ class Rig:
                         np.full(len(angles), np.inf))
         if self.scan_edit is not None:
             scan = self.scan_edit(scan)  # tests: a sparse or empty revolution (bundle 5a)
+        if self.loop.insert_depth is not None:
+            self.loop.insert_depth_scans([scan])  # B3-2: as real_run.scan_feed, before the layer
         self.layer.add_scan(scan, t, initial_correction=tuple(self.core.obstacle["applied"]),
                             initial_version=int(self.core.obstacle["version"]))
 

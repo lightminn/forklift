@@ -694,7 +694,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         lidar_config=args.lidar_config, imu_config=args.imu_config, preconditions=args.preconditions,
                         site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root,
                         imu_owner=args.imu_device is not None, depth=args.depth_config,
-                        camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full")
+                        camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full",
+                        insert_depth_check=args.insert_depth_check,
+                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -1444,7 +1446,9 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         map_bundle=args.map_bundle, hil=True, replay=args.replay, lidar_config=args.lidar_config,
                         imu_config=args.imu_config, allow_synthetic=bool(args.allow_synthetic),
                         full_transport=resolved_mode(args) == "full",
-                        layer_file_inside_free=bool(getattr(args, "layer_file_inside_free", False)))
+                        layer_file_inside_free=bool(getattr(args, "layer_file_inside_free", False)),
+                        insert_depth_check=getattr(args, "insert_depth_check", "off"),
+                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         prep = rr.prepare_run(paths, stop=stop)
     except AssemblyRefused as err:
@@ -1785,6 +1789,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "--replay")
     ap.add_argument("--stop-at-lift", action="store_true",
                     help="S10: the mission stops at the carry height (the replay's mode; PR-c2 C6)")
+    ap.add_argument("--insert-depth-check", choices=("off", "observe"), default="off",
+                    help="--run: the insert-depth check observed on each insertion (B3, records and warnings only; "
+                         "its files under --out-dir/insert_depth); a run argument so that no hashed file changes")
     ap.add_argument("--layer-file-inside-free", action="store_true",
                     help="--run --hil: keep the layer file's inside-body value (the synthetic HIL otherwise frees the "
                          "body's cells on the beams alone; transport plan PR-c1 C5)")

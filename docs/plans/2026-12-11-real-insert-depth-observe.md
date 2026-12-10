@@ -2,8 +2,8 @@
 
 Lead 2026-12-11 (item 3 of the hardware-day preparation order): the real loop runs stage B's check with the truck's own
 A2M12 scans and records it; nothing about the motion changes. Stage B and its Isaac results:
-`docs/plans/2026-12-10-insert-depth-lidar-check.md` (B1 core, B2a observe, B2c cost, B2b re-drive). Status: B3-1 (the module) done, Codex plan reviews 1-3 and B3-1 implementation reviews 1-3 taken in
-(section 6); B3-2 (the wiring) next.
+`docs/plans/2026-12-10-insert-depth-lidar-check.md` (B1 core, B2a observe, B2c cost, B2b re-drive). Status: B3-1 (the module, #909) done, Codex plan reviews 1-3 and B3-1 implementation reviews 1-3 taken in
+(section 6); B3-2 (the wiring, the runner argument, the order-sheet row ⑩) in review.
 
 ## 1. What it is for
 
@@ -147,20 +147,22 @@ the record's 8 KiB): ids, stamps, reasons, verdict, `matched_m`, `highest_m`, `r
 `axis_information`, `cpu_s`, wall time, tilt, lift range, whether a during-lift scan was kept, the npz's name and hash.
 `tools/insert_depth_rerun.py NPZ` runs `observe_insertion` again from the file.
 
-**Option.** `config/real/autonomy.yaml` `insert_depth_check: off | observe`, the operating file's value **`off`**
-(Codex P2-4: a C HIL comparison does not raise a default; synthetic HIL scans are instantaneous and cannot meet the
-IMU condition). It is switched on for the hardware day's insertions by the lead; the default rises only with C14
+**Option.** The runner argument `--insert-depth-check off | observe`, default **`off`**, recorded in the run's header
+(`insert_depth_check`); `observe` puts the npz files under `--out-dir/insert_depth/`. It is an argument, not an
+`autonomy.yaml` key (B3-2): the precondition records bind the hashed files, and switching the check on the hardware
+day must not change one (Codex P2-4: a C HIL comparison does not raise a default; synthetic HIL scans are
+instantaneous and cannot meet the IMU condition). It is switched on for the hardware day's insertions (order sheet ⑩); the default rises only with C14
 evidence on the same Jetson in which matching jobs actually ran beside the control ticks (review 2 P2-5: a warm-up
 failure or no end scan leaves zero matches and C14 would still pass) -- at least one job's start-to-result span inside
 the C14 window with the ticks there passing (no missed ticks, STATE freshness, the 25 ms send gate, the layer's close,
-the DISARM confirmation), and the job's scipy search path recorded. A replay or HIL run takes the same key.
+the DISARM confirmation), and the job's scipy search path recorded. A HIL run takes the same argument.
 
 **Truth on the day** (Codex P2-6; review 2 P2-4: after the lift, the reversing and the transport the pallet may have
 slid on the forks, which is one of the things B3b is about). A new order-sheet row: before each autonomous insertion
 with the option on, a floor mark at the rear axle and a tape mark on the pallet's side; a phone on a stand filming the side
 (the pallet's mark against a scale taped to a fork, the axle against a floor scale) through the insertion -- the lift
 starts on the tick the stand is confirmed and does not wait, so the truth is the video's last frame before the forks
-rise; the axle's travel and the forks' depth are read from that frame and the first frame of the insertion, written with the run folder and the insertion serial the console shows. A measurement after the lowering is
+rise; the axle's travel and the forks' depth are read from that frame and the first frame of the insertion, written with the run folder and the insertion's serial (the row's `serial`: the run's first insertion is 1). A measurement after the lowering is
 written as a separate field (`depth_after_lower`), never as the insertion's truth. An insertion without the pre-lift
 frame is left out of the depth accuracy.
 

@@ -517,6 +517,10 @@ class RunPaths:
     full_transport: bool = False
     # PR-c1 C5 (Cx2-P2-2): the synthetic HIL run keeps the layer file's inside-body value (HIL only)
     layer_file_inside_free: bool = False
+    # B3 (docs/plans/2026-12-11-real-insert-depth-observe.md): the insert-depth check observed (off | observe), a run
+    # argument so that switching it never changes a hashed file; its npz files go under ``insert_depth_dir``
+    insert_depth_check: str = "off"
+    insert_depth_dir: Path | None = None
 
 
 @dataclass
@@ -759,6 +763,10 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         pass  # the vehicle loader below refuses it with its own reason (vehicle_unreadable)
     operating_ = paths.replay is None and not paths.hil
+    if paths.insert_depth_check not in ("off", "observe"):
+        raise AssemblyRefused([f"insert_depth_check_unknown:{paths.insert_depth_check}"])
+    if paths.insert_depth_check == "observe" and paths.insert_depth_dir is None:
+        raise AssemblyRefused(["insert_depth_dir_missing"])
     if paths.full_transport and paths.replay is not None:
         raise AssemblyRefused(["full_transport_not_in_replay"])  # PR-c2 C6: a replay carries no unloading or return
     if paths.layer_file_inside_free and not paths.hil:
@@ -1907,6 +1915,26 @@ def _layer_sensors(layer_cfg: dict) -> dict:
     return out
 
 
+def insert_depth_observer(prep: RunPrep, layer, out_dir):
+    """B3: the insert-depth observer of an ``observe`` run, its worker started now (warmed during the start-up; not
+    ready at an insertion's start: observe off for the run with a warning)."""
+    import subprocess
+
+    from forklift_core.live.insert_depth_real import InsertDepthObserver, MatchWorker
+
+    try:
+        rev = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
+                             timeout=5).stdout.strip() or None
+    except Exception:  # noqa: BLE001 -- a record field only
+        rev = None
+    worker = MatchWorker()
+    worker.start()
+    settings = {"layer_sha256": prep.hashes.get("layer"), "lidar_sha256": prep.hashes.get("lidar"),
+                "range_min_m": float(layer.grid_config.range_min_m)}
+    return InsertDepthObserver(mount=lidar_mount(prep), run_id=f"{prep.epoch}", out_dir=Path(out_dir),
+                               worker=worker, settings=settings, revision=rev)
+
+
 def lidar_mount(prep: RunPrep, sensor: str = "lidar") -> tuple:
     """The scan's mount in the rear-axle frame as the layer places it (the synthetic scan casts from the same)."""
     return _layer_sensors(prep.layer_cfg)[sensor][0]
@@ -2175,6 +2203,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             if loop_.standstill is not None:
                 for sc in got:  # PR-c2 C-hw: the raw scans, before the layer (the standstill record's ring)
                     loop_.standstill.offer(sc)
+            if loop_.insert_depth is not None:
+                loop_.insert_depth_scans(got)  # B3: the raw scans, before the layer
             deliver_scans(got, layer, now_s=lambda: loop_._t(now_ns),  # noqa: SLF001
                           initial=lambda: (tuple(core.obstacle["applied"]), int(core.obstacle["version"])),
                           slam_feed=sources.slam_feed, counts=counts, mark=mark)
@@ -2213,6 +2243,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
                                            "lidar_sha256": prep.hashes.get("lidar")})
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
+        if prep.paths.insert_depth_check == "observe":
+            loop.insert_depth = insert_depth_observer(prep, layer, prep.paths.insert_depth_dir)
         if operating:
             # U3b-1 (plan 2.2, 2.4): the approved placement and the run-time margins (the run sets its deadline)
             loop.check_pallet_pose = None if cfg.check_pallet_pose is None else tuple(cfg.check_pallet_pose)
@@ -2697,8 +2729,13 @@ class RealRun:
         return out
 
     def close_workers(self, timeout_s: float = 2.0) -> list:
-        """The layer worker and the plan worker closed (the plan worker last); what did not end in time."""
+        """The layer worker and the plan worker closed (the plan worker last); what did not end in time. B3's
+        insert-depth worker first: after the closing and the device's release, its last rows into the record."""
         late = []
+        try:
+            self.loop.insert_depth_close()
+        except Exception as err:  # noqa: BLE001
+            late.append(f"insert_depth:{err}")
         for fn in self.sources.closers:
             try:
                 fn()
@@ -2816,6 +2853,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "no_return": None if scan_lidar(prep) is None else policy_head(scan_lidar(prep)),
             "no_return_warnings": no_return_warnings(prep),
             "state_rule": "host_receipt",
+            "insert_depth_check": getattr(prep.paths, "insert_depth_check", "off"),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
                      "load, real sensor delay or USB timing)", **(extra or {})}
