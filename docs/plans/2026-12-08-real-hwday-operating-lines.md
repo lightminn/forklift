@@ -122,18 +122,27 @@
 항목 1 PR)를 맞춘 뒤에 굽는다. C12 기록은 경고 쪽으로 열리지만, C11 은 `firmware_build.binds.board_lift_rate_max_mps` 를
 읽으므로(`real_preconditions.py` 606–610) 이 값은 쓴다. 이 뒤로 다시 구우면 C1·C2·C3·C11·C12 를 다시 확인한다.
 
+### 1.2a 펌웨어 멈추는 보호 다섯만 확인 (1.2 직후, 약 5 분)
+
+`2026-12-11-fw-minimal-stops.md` 3 의 실차 확인이다. 이 이미지에서 펌웨어가 스스로 차를 세우는 것은 명령 끊김·과전류/드라이버·
+조향 끝·비상정지·주기 초과뿐이고, 나머지는 그 부품만 끄고 STATE 비트로 알린다.
+
+- 승강 KTH 커넥터를 뺀 채 전원을 넣고 텔레옵 콘솔에서 일반 ARM 을 한다. DISARMED 에서 받아들여져야 한다(거부되면 이 이미지가
+  아니다). 바퀴(R2·L2)와 조향(왼쪽 스틱)이 답하고, 콘솔 맨 위 줄에 `승강 꺼짐(센서 무효)` 이 보이면 된다. DISARM 뒤 KTH 를 다시
+  꽂는다(승강 다회전 이미지는 원점이 그 전원 동안 없어지므로 승강 높이를 쓰려면 MCU 전원을 다시 넣는다).
+- 과전류 래치 뒤 CLEAR 가 센서·전류 측정 무효에서도 받아들여지는 것은 C·HIL 시험으로 확인했다(`test_drive.c`
+  `clear_takes_a_cut_kth`). 실차에서 일부러 과전류를 내지 않는다.
+
 ### 1.3 C3 `fault_detection` (약 5 분)
 
-- 엔코더 고장 주입: 차를 띄우고 돌리는 동안 엔코더 커넥터를 뽑는다(또는 A/B 를 바꾼다). 정해진 시간 안에 `FAULT` 가 걸리면
-  된다(`2026-11-12-arrival-day-procedure.md` 323–328).
+- 엔코더 고장 주입: 차를 띄우고 돌리는 동안 엔코더 커넥터를 뽑는다(또는 A/B 를 바꾼다). 이 이미지에서는 `FAULT` 가 아니라 그
+  바퀴가 그 무장 동안 개루프(보드 피드포워드)로 바뀌고 STATE 에 `ENCODER_STUCK_*`·`ENCODER_JUMP_*`·`ENCODER_POLARITY_*` 중 하나가
+  뜨면 된다(`2026-12-11-fw-minimal-stops.md` 행 14–15, 콘솔 맨 위 줄 `왼쪽 바퀴 개루프(…)`). 다른 바퀴는 폐루프로 남는다.
   ```bash
   .venv/bin/python tools/bringup.py step --device /dev/forklift-mcu --out $D/run.jsonl --wheel left --target 0.8
   ```
-- 시험 뒤 래치를 푼다. DISARM 으로는 `FAULT` 래치가 지워지지 않는다(`drive.c` 2426). 엔코더를 원복한 뒤 해제하고, 다음 기록에서
-  새 `DISARMED` STATE 를 확인해야 C11·S5 의 ARM 으로 넘어갈 수 있다.
-  ```bash
-  .venv/bin/python tools/bringup.py clear-faults --device /dev/forklift-mcu --out $D/clear.jsonl --cause 'C3 encoder unplugged, restored'
-  ```
+- 래치가 없으므로 CLEAR 는 필요 없다. 엔코더를 원복하고 DISARM → 다시 ARM 하면 그 바퀴는 폐루프로 돌아온다(비트는 마지막 발생
+  1 s 뒤 사라진다).
 - 입력 나이 초과 정지: 실차용 도구가 없다(`--hil-inject` 는 HIL 전용, `real_autonomy.py` 1473–1475). 총괄 결정(2026-12-08)으로
   HIL 근거 `approved_limited` 다. 실차 재확인은 도구가 생기면 한다.
   ```yaml
