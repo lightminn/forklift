@@ -34,6 +34,7 @@ from forklift_core.safety.state import state_message
 
 
 COMMAND_LOG_FIELDS = ("t", "command", "accepted", "reason", "mission_id", "status", "request_id")  # validation v2 H3
+PERMIT_BLOCK_KEEP = 20_000  # PR-2c: the permit blocks kept for permit_blocks.jsonl (a run logged 225; about 0.5 KB each)
 
 
 
@@ -157,6 +158,11 @@ class LiveRuntime:
         # (autonomous survey PR-2c: what a blocked permit met, in the state and once per block in the log)
         self.permit_blocks: dict = {}
         self._permit_block_key = None
+        # ... and the blocks logged, kept in memory and written to permit_blocks.jsonl at the close: never in the live
+        # log, whose writer, queue, rotation and end line the verdicts read (PR-2c, Codex rounds 1-2 P2)
+        self.permit_block_lines: deque = deque(maxlen=PERMIT_BLOCK_KEEP)
+        self.permit_block_count = 0
+        self.permit_blocks_saved = None
         self.scene = {"damaged": None}  # the runner latches the scene's damage here (plan D6); in every state
         self.started_wall: float | None = None  # when start() opened the server (None: it never did)
         self.slam_info: dict | None = None  # SLAM localization plan L6: set by the runner for a localization session
@@ -356,6 +362,15 @@ class LiveRuntime:
                                          "region_calls": TIMERS.long_region_calls, "path": str(path)}
             except Exception as exc:  # noqa: BLE001 -- recorded, never raised over the run's own end
                 self.long_calls_saved = {"error": repr(exc)}
+        if self.permit_block_count:
+            try:  # PR-2c: the permit's blocks, once, beside the live log (the newest PERMIT_BLOCK_KEEP of them)
+                with open(self.output / "permit_blocks.jsonl", "w") as f:
+                    for entry in self.permit_block_lines:
+                        f.write(json.dumps(entry, default=_jsonable) + "\n")
+                self.permit_blocks_saved = {"blocks": self.permit_block_count,
+                                            "written": len(self.permit_block_lines)}
+            except Exception as exc:  # noqa: BLE001 -- recorded, never raised over the run's own end
+                self.permit_blocks_saved = {"error": repr(exc)}
         self.settle_records()
         ended = self.server.stop()
         if self.port_file is not None:
@@ -386,12 +401,6 @@ class LiveRuntime:
     def log(self, entry: dict) -> None:
         entry.setdefault("mono", self.clock())
         self._write_log(json.dumps(entry, default=_jsonable) + "\n")
-
-    def log_optional(self, entry: dict) -> None:
-        """A diagnostic entry, written only while the writer has room to spare (``put_optional_line``)."""
-        entry.setdefault("mono", self.clock())
-        line = json.dumps(entry, default=_jsonable) + "\n"
-        self.io.put_optional_line(lambda: self._append_log(line), len(line))
 
     def _write_log(self, line: str) -> None:
         """The line to the writer (plan U29: the control thread does not wait on the disk)."""
@@ -617,7 +626,8 @@ class LiveRuntime:
         if key != self._permit_block_key:
             self._permit_block_key = key
             if block is not None:
-                self.log_optional({"permit_block": t, **block})
+                self.permit_block_count += 1
+                self.permit_block_lines.append({"permit_block": t, "mono": self.clock(), **block})
         return block
 
     def publish(self, t: float, out, safety: dict, *, pose: dict | None, freshness: dict | None,

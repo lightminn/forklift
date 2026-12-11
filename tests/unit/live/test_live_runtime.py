@@ -1548,8 +1548,12 @@ def test_the_state_carries_the_runners_planning_curvature():
 def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block():
     # autonomous survey PR-2c: what the teleop permit met -- the smallest limit among the latest answers, only when it
     # blocked for the reason the arbiter published; logged when a block starts or changes, the state carries it
-    rt = SimpleNamespace(permit_blocks={}, _permit_block_key=None, logged=[])
-    rt.log_optional = rt.logged.append  # a diagnostic line: only while the writer has room (Codex round 1 P2)
+    from collections import deque
+
+    rt = SimpleNamespace(permit_blocks={}, _permit_block_key=None, permit_block_lines=deque(maxlen=10),
+                         permit_block_count=0, clock=lambda: 7.0)
+    rt.logged = rt.permit_block_lines  # kept apart from the live log (Codex rounds 1-2 P2), written at the close
+    rt.log = lambda entry: pytest.fail(f"a block went to the live log: {entry}")
     rt.permit_block = lambda reason: LiveRuntime.permit_block(rt, reason)
     note = lambda *a: LiveRuntime.note_permit(rt, *a)  # noqa: E731
     log = lambda t, reason: LiveRuntime.log_permit_block(rt, t, reason)  # noqa: E731
@@ -1557,7 +1561,7 @@ def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block()
             "direction": -1}
     note(1.0, 1, 0.2, None)
     note(1.0, -1, 0.0, wall)
-    assert log(1.0, "occupied") == wall and rt.logged == [{"permit_block": 1.0, **wall}]
+    assert log(1.0, "occupied") == wall and list(rt.logged) == [{"permit_block": 1.0, "mono": 7.0, **wall}]
     note(1.1, 1, 0.2, None)
     note(1.1, -1, 0.0, dict(wall))
     assert log(1.1, "occupied") == wall and len(rt.logged) == 1  # unchanged: the state only
@@ -1579,3 +1583,5 @@ def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block()
 
     source = inspect.getsource(live_runtime.LiveRuntime.publish)
     assert 'msg["permit"].update(block)' in source
+    close = inspect.getsource(live_runtime.LiveRuntime.close)
+    assert close.index('"permit_blocks.jsonl"') < close.index("ended = self.server.stop()")

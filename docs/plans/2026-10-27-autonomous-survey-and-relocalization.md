@@ -323,7 +323,8 @@
    `check`(stop_arc·path·arc)·`verified_m`·`first_cell_xy_m`·`cells_xy_m`(가까운 순 ≤ 8, 칸 중심, 자세와 같은 프레임)·
    `outline_m`(가장 가까운 칸과 지금 외곽의 거리)·`layer`(그 칸을 만든 단계: live 스캔 격자·shadow 기억·known 이후 단계;
    계획 기억과 SLAM 정적 층은 허가에 들어가지 않음)·`curvature_inv_m`·`direction`·`pose`, 팔레트 허가면 `layer: pallet`;
-   러너 live 로그에는 막힘이 시작·바뀔 때만 한 줄(`permit_block`). 판단에는 쓰지 않는 진단이다.
+   막힘이 시작·바뀔 때만 한 줄(`permit_block`)을 남기되 live 로그가 아니라 실행 폴더의 `permit_blocks.jsonl`(메모리에 모아 닫을 때
+   한 번 씀)에 둔다 — live 로그의 큐·회전·끝 줄은 판정이 읽으므로 진단 줄이 그것을 흔들지 않게(Codex PR-2c 1–2 회 P2). 판단에는 쓰지 않는 진단이다.
    HIL·실차: 자율 미션 경로는 미션 코어의 8.1 제한 추적(`_limit_trace`, 칸 포함)이 이미 남기고, 실차 teleop 허가는 다른 코드라 후속.
    ② crate 재실행으로 실차-인식 HIL return_home 정체와 같은 기전(고정 반환점 칸이 외곽+여유 안·정지 원호에서만 막힘)인지 확인.
    ③ 같으면 실차 8.1 귀환과 같은 규칙을 쓴다(실차-인식 `docs/plans/2026-12-11-real-blocked-escape.md` 4절, 공용 탈출 함수는

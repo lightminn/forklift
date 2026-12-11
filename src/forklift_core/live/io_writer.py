@@ -59,7 +59,6 @@ class OrderedWriter:
         self._on_end = None  # a timed-out close's callback, for the writer's end
         self.on_end_error = None
         self.dropped_lines = self.dropped_keyed = self.line_errors = 0
-        self.skipped_optional = 0  # optional (diagnostic) lines not queued for want of room; never a dropped line
         self._thread = threading.Thread(target=self._loop, name=name, daemon=True)
         self._freer = threading.Thread(target=self._free_loop, name=f"{name}-free", daemon=True)
         self._thread.start()
@@ -72,21 +71,6 @@ class OrderedWriter:
                 return False
             if self._line_bytes + nbytes > self.max_line_bytes:
                 self.dropped_lines += 1
-                return False
-            self._line_bytes += nbytes
-            self._queue.append((None, job, nbytes))
-            self._cond.notify_all()
-            return True
-
-    def put_optional_line(self, job: Callable[[], None], nbytes: int) -> bool:
-        """A diagnostic line, queued only while the line queue is at most half full afterwards: it never takes the room
-        a required line needs, and one not queued is counted in ``skipped_optional``, not ``dropped_lines`` (a dropped
-        line invalidates a session's log -- autonomous survey PR-2c, Codex round 1 P2)."""
-        with self._cond:
-            if self._closing:
-                return False
-            if self._line_bytes + nbytes > self.max_line_bytes // 2:
-                self.skipped_optional += 1
                 return False
             self._line_bytes += nbytes
             self._queue.append((None, job, nbytes))
