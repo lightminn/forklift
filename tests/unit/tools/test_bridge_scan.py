@@ -518,17 +518,19 @@ def test_a_cut_steering_breaks_the_odometry(bit):
     assert lim == 0.0 and w.permit.status()["breaks"] == 1
 
 
-@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R])
+@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R, FaultFlag.ENCODER_JUMP_L])
 def test_a_wheel_report_held_for_the_arming_does_not_restart_the_layer_each_state(bit):
-    """#914: a stuck or wrong-way wheel is reported for its whole arming on the newer image; as a continuity cut at
-    every STATE the layer never builds. It cuts once, where it rises."""
+    """#914, fw-minimal-stops: a stuck or wrong-way wheel is reported for its whole arming on the newer image (the wheel
+    open loop); as a continuity cut at every STATE the layer never builds. The wheel is taken out instead: the
+    odometry runs on the other one and the layer goes on."""
     w = World()
     w.step(25)
     for _ in range(20):
         w.host += 20 * MS
         w.t_us += 20_000
         w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], faults=bit)), delay_s=0.03)
-    assert w.permit.status()["breaks"] == 1
+    good = 1 if bit in (FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_L, FaultFlag.ENCODER_JUMP_L) else 0
+    assert w.permit.status()["breaks"] == 0 and w.permit.used_wheels == (good,)
 
 
 @pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R])
