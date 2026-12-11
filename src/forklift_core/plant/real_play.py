@@ -184,7 +184,12 @@ class RealPlayModel:
         c = self.comp
         w = self.wheel(m)
         side = 1 if target > w + SIDE_EPS_RAD else -1 if target < w - SIDE_EPS_RAD else self.side
-        out = target + (c.half_up_rad if side > 0 else -c.half_down_rad if side < 0 else 0.0)
+        if side == 0:
+            # inside the band with the motor between the contacts: hold the motor where it is -- the wheel stays on
+            # the target, and a jump to the bare target would read as a steering error and creep (Codex PR-1a r3 P2)
+            out = float(m)
+        else:
+            out = target + (c.half_up_rad if side > 0 else -c.half_down_rad)
         lo, hi = c.ceiling_rad
         return min(max(out, lo), hi)
 

@@ -311,3 +311,12 @@ def test_a_discarded_reversal_candidate_leaves_the_next_target_unchanged():
     m.motor_target(w - 0.2, q)  # a reversal candidate never sent
     assert m.motor_target(w + 0.06, q) == pytest.approx(first)
     assert m.motor_target(w + 0.002, q) == pytest.approx(w + 0.002 + 0.040)  # inside the band: the touching side
+
+
+def test_inside_the_band_between_the_contacts_the_motor_holds():
+    m = model()
+    q = press_known(m, side=1)
+    w = m.wheel(q)
+    m.measured(q - 0.0015)  # one count back: off the up contact, the wheel unchanged
+    assert m.side == 0
+    assert m.motor_target(w - 0.003, q - 0.0015) == pytest.approx(q - 0.0015)
