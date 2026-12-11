@@ -364,29 +364,71 @@ static void arming(void)
     CHECK(out.duty[DRIVE_CH_L] > 0.0f);
 }
 
-static void arming_needs_valid_sensors(void)
+/* plan 2026-12-11-fw-minimal-stops row 17: a normal build arms whatever its sensors read -- the parts decide */
+static void arming_whatever_the_sensors_read(void)
 {
+    /* the steering KTH invalid: armed, the steering cut, the wheels drive */
     boot(0);
     in.abs_fresh[0] = false;
     ticks(3); /* invalid_limit */
     CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID);
     CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* only a status bit while disarmed */
     send(arm_msg(1, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.steer_cut && !d.lift_cut);
+    send(drive_msg(2, 0, 0, 0.1f, 150, echo_now()));
+    send(drive_msg(3, 1.0f, 1.0f, 0.1f, 150, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(out.duty[DRIVE_CH_L] > 0.0f && out.drvoff[DRIVE_CH_M] && out.duty[DRIVE_CH_M] == 0.0f);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID); /* raised while cut */
     in.abs_fresh[0] = true;
-    set_steer(0.7); /* out of range */
-    tick();
-    send(arm_msg(2, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    set_steer(0.01); /* back in range (not raw 0: from 0.7 rad a 0x0000 is a stuck-low frame, abs_axis.h) */
+    set_steer(0.01);
+    ticks(3);
+    CHECK(d.steer_cut && out.drvoff[DRIVE_CH_M]); /* cut for the rest of the arming */
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID);
+
+    /* the current sense invalid: armed */
+    boot(0);
     in.adc_fresh = false;
     ticks(5);
-    send(arm_msg(3, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    in.adc_fresh = true;
-    tick();
-    send(arm_msg(4, d.boot_id, echo_now()));
+    send(arm_msg(1, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_CURRENT_SENSE_INVALID);
+}
+
+/* row 5 (lead Q1): the steering found valid outside its range at the ARM is pulled back in, never pushed out, with
+   no fault until it is inside; from then on the range is judged as always */
+static void steering_outside_recovers_from_the_arm(void)
+{
+    boot(0);
+    set_steer(0.7); /* max_joint 0.5 */
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    send(arm_msg(1, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(d.steer_recover && !d.steer_cut);
+    send(drive_msg(2, 0, 0, 0.6f, 150, echo_now())); /* the target is clipped to 0.5: inward */
+    ticks(5);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(out.duty[DRIVE_CH_M] <= 0.0f); /* never outward (positive) while outside */
+    send(drive_msg(3, 0, 0, 0.6f, 150, echo_now()));
+    set_steer(0.75); /* pushed further out by something else: still no fault in the recovery */
+    tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    set_steer(0.45); /* inside: the recovery ends */
+    tick();
+    CHECK(!d.steer_recover);
+    send(drive_msg(4, 0, 0, 0.4f, 150, echo_now()));
+    set_steer(0.6);
+    tick();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.latched & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    /* CLEAR with the steering still outside is taken (row 18): the next arming recovers it */
+    send(simple(LINK_CLEAR_FAULTS, 5));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
 }
 
 static void arm_rejection_order(void)
@@ -624,6 +666,8 @@ static void overcurrent(void)
     CHECK(!(d.fault_flags & DRIVE_FAULT_OVERCURRENT(DRIVE_CH_R)));
 }
 
+/* plan 2026-12-11-fw-minimal-stops rows 5, 10, 13: while driving the current sense and a lost steering KTH only
+   switch their part off; the steering past its end still faults, also after a cut steering reads valid again */
 static void current_sense_and_sensor_faults(void)
 {
     boot(0);
@@ -632,15 +676,21 @@ static void current_sense_and_sensor_faults(void)
     for (int i = 0; i < 5; i++) {
         send(drive_msg((uint16_t)(50 + i), 0, 0, 0, 150, echo_now()));
     }
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     CHECK(d.fault_flags & DRIVE_FAULT_CURRENT_SENSE_INVALID);
+    CHECK(!(d.latched & DRIVE_FAULT_CURRENT_SENSE_INVALID));
 
     boot(0);
     arm_and_zero();
     in.abs_fresh[0] = false;
     ticks(3);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.steer_cut && (d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID));
+    in.abs_fresh[0] = true;
+    set_steer(0.6); /* the cut steering reads valid again, outside: the steering stop (Codex plan r2 P1) */
+    send(drive_msg(60, 0, 0, 0, 150, echo_now()));
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID);
+    CHECK(d.latched & DRIVE_FAULT_STEER_OUT_OF_RANGE);
 
     boot(0);
     arm_and_zero();
@@ -1325,14 +1375,10 @@ static void clock_wrap_replay(void)
         tick();
     }
     CHECK(d.time_us > (1ull << 32));
-    /* v2: a read gap that long loses wheel counts; clear it to reach the 64-bit check. */
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
-    send(simple(LINK_CLEAR_FAULTS, 89));
-    for (int i = 0; i < 200 && d.mode != DRIVE_MODE_DISARMED; i++) {
-        tick();
-    }
+    /* v2: a read gap that long loses wheel counts -- reported only in a normal build (plan 2026-12-11-fw-minimal-stops
+       row 16), so the board stays DISARMED */
     CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
     arm_and_zero();
     uint64_t aliased = d.time_us - (1ull << 32) + 10000;
     send(drive_msg(90, 0, 0, 0, 150, aliased));
@@ -1378,11 +1424,11 @@ static void fault_on_the_last_stopping_cycle_latches(void)
     ticks(149); /* deadline = now (still valid) */
     tick();     /* STOPPING starts */
     CHECK_EQ_U(d.mode, DRIVE_MODE_STOPPING);
-    ticks(97); /* two cycles before the grace ends */
-    in.abs_fresh[0] = false;
-    ticks(3); /* third failure lands on the cycle the grace ends */
+    ticks(99); /* the next cycle is the one the grace ends */
+    set_steer(0.6); /* the steering past its end (a stop kept by plan 2026-12-11-fw-minimal-stops row 5) */
+    tick();
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    in.abs_fresh[0] = true;
+    set_steer(0.1);
     tick();
     send(arm_msg(5, d.boot_id, echo_now()));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
@@ -1864,7 +1910,8 @@ static void v2_gap_and_jump(void)
     in.now_us += 30000; /* > enc_gap_max_us 20 ms */
     tick();
     CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT); /* latched while disarmed */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* reported, not latched (plan 2026-12-11-fw-minimal-stops row 16) */
+    CHECK(!(d.latched & DRIVE_FAULT_ENCODER_GAP));
     CHECK_EQ_U(d.wheel[0].count, count0); /* the step is dropped */
     CHECK_NEAR(d.wheel[0].rate_rad_s, 0.0, 0.0);
     in.wheel_hw[0] = (uint16_t)(in.wheel_hw[0] + 3); /* counting resumes from the new base */
@@ -1880,12 +1927,10 @@ static void v2_gap_and_jump(void)
     tick();
     CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(1));
     CHECK(!(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0)));
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    send(simple(LINK_CLEAR_FAULTS, 9));
-    for (int i = 0; i < 200 && d.mode != DRIVE_MODE_DISARMED; i++) {
-        tick();
-    }
-    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* reported (row 14): held DRIVE_PART_REPORT_HOLD_MS, never latched */
+    ticks((int)DRIVE_PART_REPORT_HOLD_MS - 2);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(1));
+    ticks(2);
     CHECK(!(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(1)));
 
     /* A cycle right after a late one: the dt floor keeps 30 counts in 0.1 ms legal. */
@@ -1903,7 +1948,8 @@ static void arm_drive(double target)
     send(drive_msg(3, (float)target, (float)target, 0, 150, echo_now()));
 }
 
-/* Keeps the DRIVE fresh with the wheels at rate; stops at the first fault. */
+/* Keeps the DRIVE fresh with the wheels at rate; stops at the first fault or, in a normal build, the first wheel the
+   board put open loop (plan 2026-12-11-fw-minimal-stops row 15). */
 static int drive_run(int ms, double target, double rate, uint16_t *seq)
 {
     for (int t = 0; t < ms; t++) {
@@ -1913,7 +1959,7 @@ static int drive_run(int ms, double target, double rate, uint16_t *seq)
         } else {
             tick_moving(rate, rate, NULL, 0);
         }
-        if (d.mode != DRIVE_MODE_ARMED) {
+        if (d.mode != DRIVE_MODE_ARMED || d.wheel_ol[0] || d.wheel_ol[1]) {
             return t;
         }
     }
@@ -1971,7 +2017,7 @@ static void v2_polarity(void)
     arm_drive(5.0);
     double rate = 0.0;
     int t;
-    for (t = 0; t < 1000 && d.mode == DRIVE_MODE_ARMED; t++) {
+    for (t = 0; t < 1000 && d.mode == DRIVE_MODE_ARMED && !d.wheel_ol[0]; t++) {
         rate -= 0.05; /* -50 rad/s^2 */
         if (t % 50 == 0) {
             link_msg m = drive_msg(seq++, 5.0f, 5.0f, 0, 150, echo_now());
@@ -2017,6 +2063,124 @@ static void v2_polarity(void)
     }
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     CHECK_EQ_U(d.fault_flags & 0x00FE0000u, 0);
+}
+
+/* plan 2026-12-11-fw-minimal-stops rows 14-16: a plain arming's wheel whose encoder jumps, sticks or runs the wrong way
+   goes open loop (the board's feed-forward) for the rest of the arming, the other wheel and the arming go on; the bit
+   is raised while it lasts and a second after; the next arming starts closed loop again */
+static void wheel_open_loop_for_the_arming(void)
+{
+    boot_with(NULL);
+    uint16_t seq = 4;
+    arm_drive(5.0);
+    CHECK(drive_run(200, 5.0, 5.0, &seq) < 0); /* tracking: closed loop */
+    wheel_pos[0] += 3000.0;                   /* a jump on L */
+    {
+        link_msg m = drive_msg(seq++, 5.0f, 5.0f, 0, 150, echo_now());
+        tick_moving(5.0, 5.0, &m, 1);
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.wheel_ol[0] && !d.wheel_ol[1]);
+    CHECK_EQ_U(d.latched, 0);
+    for (int t = 0; t < 1500; t++) { /* L frozen from here (open loop: no stuck judgement), R tracking */
+        if (t % 50 == 0) {
+            link_msg m = drive_msg(seq++, 5.0f, 5.0f, 0, 150, echo_now());
+            tick_moving(0.0, 5.0, &m, 1);
+        } else {
+            tick_moving(0.0, 5.0, NULL, 0);
+        }
+    }
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK_NEAR(out.duty[DRIVE_CH_L], cfg.wheel_pi.kff * 5.0, 1e-6); /* feed-forward */
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0));             /* raised while open loop, past its second */
+    CHECK(!(d.fault_flags & DRIVE_FAULT_ENCODER_STUCK(0)));
+    CHECK(!d.wheel_ol[1] && !(d.fault_flags & DRIVE_FAULT_ENCODER_STUCK(1)));
+    send(simple(LINK_DISARM, seq++));
+    CHECK(!d.wheel_ol[0]);
+    CHECK(!(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0))); /* its second ran from the jump, 1.5 s ago */
+    send(arm_msg(seq++, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(!d.wheel_ol[0] && !d.wheel_ol[1]);
+
+    /* a stuck wheel: the same, the other wheel closed loop */
+    boot_with(NULL);
+    seq = 4;
+    arm_drive(10.0);
+    int t;
+    for (t = 0; t < 1000 && !d.wheel_ol[0]; t++) {
+        if (t % 50 == 0) {
+            link_msg m = drive_msg(seq++, 10.0f, 10.0f, 0, 150, echo_now());
+            tick_moving(0.0, 10.0, &m, 1);
+        } else {
+            tick_moving(0.0, 10.0, NULL, 0);
+        }
+    }
+    CHECK(d.wheel_ol[0] && !d.wheel_ol[1] && d.mode == DRIVE_MODE_ARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_STUCK(0));
+    CHECK_NEAR(out.duty[DRIVE_CH_L], cfg.wheel_pi.kff * 10.0, 1e-6);
+}
+
+/* row 16: a gap restarts both wheels' episodes -- a stuck count building up before it starts again after it */
+static void gap_restarts_the_episodes(void)
+{
+    boot_with(NULL);
+    uint16_t seq = 4;
+    arm_drive(10.0);
+    int t = 0;
+    for (; t < 120; t++) { /* frozen at saturated duty, under the stuck window */
+        if (t % 50 == 0) {
+            link_msg m = drive_msg(seq++, 10.0f, 10.0f, 0, 150, echo_now());
+            tick_moving(0.0, 0.0, &m, 1);
+        } else {
+            tick_moving(0.0, 0.0, NULL, 0);
+        }
+    }
+    CHECK(!d.wheel_ol[0] && !d.wheel_ol[1]);
+    in.now_us += 30000u; /* a gap */
+    send(drive_msg(seq++, 10.0f, 10.0f, 0, 150, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
+    CHECK(!d.wheel_ol[0] && !d.wheel_ol[1]); /* a gap alone keeps the loop closed */
+    int left = drive_run(1000, 10.0, 0.0, &seq);
+    CHECK(left > 150 && left < 260); /* the whole stuck window again, not its rest */
+}
+
+/* row 12: a single-turn lift at or past its end is no FAULT -- it holds and is never pushed further out; a target
+   inside moves it in */
+static void lift_past_its_end_holds(void)
+{
+    boot(0);
+    set_lift(0.32); /* max_joint 0.3 */
+    tick();
+    CHECK(d.fault_flags & DRIVE_FAULT_LIFT_OUT_OF_RANGE);
+    arm_and_zero();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    d.lift_target = d.lift_ref = 0.32f; /* a hold outside (white box: where an ARM's hold would leave it) */
+    for (int i = 0; i < 5; i++) {
+        set_lift(0.31 - 0.002 * i); /* sagging, still outside: the PI pushes up (outward) -- held at 0 */
+        send(drive_msg((uint16_t)(20 + i), 0, 0, 0, 150, echo_now()));
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+        CHECK(out.duty[DRIVE_CH_H] == 0.0f);
+    }
+    CHECK_EQ_U(d.latched, 0);
+    link_msg m = drive_msg(30, 0, 0, 0, 150, echo_now());
+    m.u.drive.flags = 0;
+    m.u.drive.lift_m = 0.1f;
+    send(m);
+    ticks(5);
+    CHECK(out.duty[DRIVE_CH_H] < 0.0f); /* inward (down) with a target inside */
+    /* the bottom: never further down */
+    boot(0);
+    set_lift(-0.02); /* min_joint -0.01 */
+    tick();
+    arm_and_zero();
+    d.lift_target = d.lift_ref = -0.03f;
+    for (int i = 0; i < 5; i++) {
+        set_lift(-0.015 + 0.001 * i);
+        send(drive_msg((uint16_t)(40 + i), 0, 0, 0, 150, echo_now()));
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+        CHECK(out.duty[DRIVE_CH_H] == 0.0f);
+    }
 }
 
 static void v2_slew(void)
@@ -5784,7 +5948,11 @@ static void degrade_arms_without_kth(void)
     in.abs_fresh[0] = in.abs_fresh[1] = false;
     ticks(3); /* invalid_limit */
     send(arm_msg(1, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* the 12 B ARM as before */
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* the 12 B ARM too since plan 2026-12-11-fw-minimal-stops row 17 */
+    CHECK(!d.degrade && d.steer_cut && d.lift_cut);
+    send(simple(LINK_DISARM, 2));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
     dg_arm(LINK_ARM_DEGRADE);
     CHECK(d.degrade);
     CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID);
@@ -5797,13 +5965,14 @@ static void degrade_arms_without_kth(void)
     CHECK(!out.drvoff[DRIVE_CH_L] && !out.drvoff[DRIVE_CH_R]);
     CHECK(out.drvoff[DRIVE_CH_M] && out.drvoff[DRIVE_CH_H]);
     CHECK(out.duty[DRIVE_CH_M] == 0.0f && out.duty[DRIVE_CH_H] == 0.0f);
-    /* the current sense stays a condition */
+    /* the current sense is no condition either (row 13): only the overcurrent judgement pauses */
     send(simple(LINK_DISARM, dg_seq++));
     in.adc_fresh = false;
     ticks(5);
     send(arm_flags_msg(dg_seq++, LINK_ARM_DEGRADE));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_CURRENT_SENSE_INVALID);
 }
 
 static void degrade_wheels_are_open_loop(void)
@@ -5852,8 +6021,9 @@ static void degrade_wheels_are_open_loop(void)
     CHECK(d.limited);
     send(simple(LINK_DISARM, dg_seq++));
     CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
-    CHECK_EQ_U(d.fault_flags & DG_PART_FAULTS, 0);
     CHECK(!d.degrade);
+    ticks((int)DRIVE_PART_REPORT_HOLD_MS); /* reported a second after the last occurrence (row 16), then gone */
+    CHECK_EQ_U(d.fault_flags & DG_PART_FAULTS, 0);
 }
 
 static void degrade_slew_and_sign(void)
@@ -5871,31 +6041,34 @@ static void degrade_slew_and_sign(void)
     CHECK(out.duty[DRIVE_CH_L] == 0.0f && out.duty[DRIVE_CH_R] == 0.0f);
 }
 
-/* An MT gap or jump latched while disarmed: the DEGRADE ARM takes the FAULT, the bits move to the arming. */
+/* An MT gap or jump while disarmed (plan 2026-12-11-fw-minimal-stops rows 14, 16): reported, never latched -- either
+   ARM is taken, and the arming starts closed loop. */
 static void degrade_arm_takes_a_part_fault(void)
 {
     boot(0);
     in.wheel_hw[0] = (uint16_t)(in.wheel_hw[0] + 3000u);
     tick();
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK_EQ_U(d.latched, DRIVE_FAULT_ENCODER_JUMP(0));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK_EQ_U(d.latched, 0);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0));
     send(arm_msg(1, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* the 12 B ARM as before */
-    send(arm_flags_msg(2, LINK_ARM_DEGRADE));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(!d.wheel_ol[0] && !d.wheel_ol[1]);
+    send(simple(LINK_DISARM, 2));
+    send(arm_flags_msg(3, LINK_ARM_DEGRADE));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
-    CHECK_EQ_U(d.latched & DG_PART_FAULTS, 0);
-    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0)); /* carried into the arming's diagnosis */
-    send(simple(LINK_DISARM, 3));
-    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0)); /* still in its report second */
+    send(simple(LINK_DISARM, 4));
+    ticks((int)DRIVE_PART_REPORT_HOLD_MS);
     CHECK_EQ_U(d.fault_flags & DG_PART_FAULTS, 0);
 
     /* the gap bit alone */
     boot(0);
     in.now_us += 30000u;
     tick();
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK_EQ_U(d.latched, DRIVE_FAULT_ENCODER_GAP);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
     send(arm_flags_msg(1, LINK_ARM_DEGRADE));
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
@@ -5914,59 +6087,60 @@ static void degrade_arm_takes_a_part_fault(void)
     CHECK_EQ_U(s.mode, DRIVE_MODE_ARMED);
 }
 
-/* Hardware-day review item 8 (lead 2026-12-08): a KTH that went invalid in a plain arming latches its bit; the plain
-   ARM stays refused, the DEGRADE ARM takes the FAULT and cuts the axis whose KTH is still invalid -- or keeps it when
-   the KTH came back before the ARM. The bit is told by the cut, never as MT diagnosis. */
+/* Plan 2026-12-11-fw-minimal-stops rows 10-11: a KTH that goes invalid in a plain arming cuts its axis for the rest
+   of the arming, no FAULT; the next arming, plain or DEGRADE, cuts it again only if it is still invalid. The bit is
+   told by the cut, never as MT diagnosis. */
 static void degrade_arm_takes_a_latched_kth_fault(void)
 {
     boot(0);
     arm_and_zero();
     in.abs_fresh[0] = false; /* the steering KTH */
     ticks(3);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK(d.latched & DRIVE_FAULT_STEER_SENSOR_INVALID);
-    CHECK_EQ_U(d.latched & ~DRIVE_PART_FAULTS, 0);
-    send(arm_msg(60, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* the plain ARM as before */
-    /* (a CLEAR here is accepted since 2026-12-08: clear_takes_a_cut_kth) */
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.steer_cut && !d.lift_cut);
+    CHECK_EQ_U(d.latched, 0);
+    CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID);
+    send(simple(LINK_DISARM, 60));
     send(arm_flags_msg(62, LINK_ARM_DEGRADE));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     CHECK(d.steer_cut && !d.lift_cut);
-    CHECK_EQ_U(d.latched & DRIVE_PART_FAULTS, 0);
     CHECK_EQ_U(d.mt_diag, 0);
     CHECK(d.fault_flags & DRIVE_FAULT_STEER_SENSOR_INVALID); /* the cut axis */
     CHECK(!(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID));
     send(simple(LINK_DISARM, 63));
     CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
 
-    /* the KTH back before the DEGRADE ARM: the FAULT is still latched, the axis is not cut */
+    /* the KTH back before the next ARM: the axis is not cut */
     boot(0);
     arm_and_zero();
     in.abs_fresh[1] = false; /* the lift KTH */
     ticks(3);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK(d.latched & DRIVE_FAULT_LIFT_SENSOR_INVALID);
+    CHECK(d.lift_cut && d.mode == DRIVE_MODE_ARMED);
     in.abs_fresh[1] = true;
     ticks(3);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    send(arm_msg(70, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
+    CHECK(d.lift_cut); /* cut for the rest of this arming */
+    send(simple(LINK_DISARM, 70));
     send(arm_flags_msg(71, LINK_ARM_DEGRADE));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK(!d.steer_cut && !d.lift_cut);
     CHECK(!(d.fault_flags & (DRIVE_FAULT_STEER_SENSOR_INVALID | DRIVE_FAULT_LIFT_SENSOR_INVALID)));
+    send(simple(LINK_DISARM, 72));
+    send(arm_msg(73, d.boot_id, echo_now())); /* the same for a plain ARM */
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(!d.steer_cut && !d.lift_cut);
 
-    /* the KTH back but out of its range (Codex r1 P2): refused, nothing cleared */
+    /* the cut KTH back but out of its range (Codex plan r2 P1): the steering stop; that latch refuses either ARM */
     boot(0);
     arm_and_zero();
     in.abs_fresh[0] = false;
     ticks(3);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     in.abs_fresh[0] = true;
     set_steer(0.6);
     ticks(3);
-    CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.latched & DRIVE_FAULT_STEER_OUT_OF_RANGE);
     uint32_t latched = d.latched;
     send(arm_flags_msg(80, LINK_ARM_DEGRADE));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
@@ -5975,8 +6149,8 @@ static void degrade_arm_takes_a_latched_kth_fault(void)
 }
 
 /* Lead 2026-12-08 on the truck: DEGRADE with the lift KTH unconnected, an overcurrent on L latched, and CLEAR answered
-   SENSOR_INVALID forever. An invalid KTH no longer keeps a latch (the next ARM decides); a valid KTH out of its range
-   and an invalid current sense still do. */
+   SENSOR_INVALID forever. Plan 2026-12-11-fw-minimal-stops rows 17-18: CLEAR checks no sensor, the next ARM (plain or
+   DEGRADE) is taken and cuts what is invalid; a steering outside its range is the arming's recovery (row 5). */
 static void clear_takes_a_cut_kth(void)
 {
     boot(0);
@@ -5992,7 +6166,7 @@ static void clear_takes_a_cut_kth(void)
     ticks(5);
     CHECK(!d.lift.valid);
     send(arm_flags_msg(200, LINK_ARM_DEGRADE));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* an overcurrent is not a part fault */
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED); /* an overcurrent is one of the five stops */
     send(simple(LINK_CLEAR_FAULTS, 201));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
@@ -6001,50 +6175,52 @@ static void clear_takes_a_cut_kth(void)
     CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
     CHECK(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID); /* still shown as a condition */
     send(arm_msg(202, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID); /* the plain ARM still refuses the axis */
-    CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
-    send(arm_flags_msg(203, LINK_ARM_DEGRADE));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* the plain ARM too: the lift cut */
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     CHECK(d.lift_cut && !d.steer_cut);
     send(simple(LINK_DISARM, 204));
 
-    /* a plain arming whose steering KTH went invalid: CLEAR is accepted too, the plain ARM after it is not */
+    /* the truck-day check (plan section 3): a real overcurrent latch, then CLEAR with the lift KTH and the current
+       sense both invalid -- taken, BOOT, DISARMED, a plain ARM taken */
     boot(0);
-    arm_and_zero();
-    in.abs_fresh[0] = false;
+    in.abs_fresh[1] = false;
     ticks(3);
+    arm_and_zero();
+    in.adc_raw[DRIVE_CH_R] = adc_for(6.0);
+    for (int i = 0; i < 25 && d.mode == DRIVE_MODE_ARMED; i++) {
+        send(drive_msg((uint16_t)(205 + i), 0, 0, 0, 150, echo_now()));
+    }
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    send(simple(LINK_CLEAR_FAULTS, 210));
+    CHECK(d.latched & DRIVE_FAULT_OVERCURRENT(DRIVE_CH_R));
+    in.adc_raw[DRIVE_CH_R] = 0;
+    in.adc_fresh = false;
+    ticks(5);
+    CHECK(!d.adc_valid && !d.lift.valid);
+    send(simple(LINK_CLEAR_FAULTS, 240));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
     ticks(200);
     CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
-    send(arm_msg(211, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+    send(arm_msg(241, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(d.lift_cut);
 
-    /* a valid KTH out of its range still refuses CLEAR, with the other axis invalid or not */
+    /* a steering range fault: CLEAR taken with the steering still outside, the next arming recovers it */
     boot(0);
     arm_and_zero();
     set_steer(0.6);
     tick();
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
     CHECK(d.fault_flags & DRIVE_FAULT_STEER_OUT_OF_RANGE);
-    uint32_t latched = d.latched;
     send(simple(LINK_CLEAR_FAULTS, 220));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK_EQ_U(d.latched, latched);
-    in.abs_fresh[1] = false;
-    ticks(3);
-    send(simple(LINK_CLEAR_FAULTS, 221));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    set_steer(0.01); /* back in range (not raw 0: the zero rule), the lift still invalid: accepted */
-    tick();
-    send(simple(LINK_CLEAR_FAULTS, 222));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+    ticks(200);
+    send(arm_msg(221, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(d.steer_recover);
 
-    /* a range fault latched, then that same KTH drops (Codex r1 P2): refused until an in-range sample */
+    /* a range fault latched, then that same KTH drops: the DEGRADE ARM refuses the latch, CLEAR takes it */
     boot(0);
     arm_and_zero();
     set_steer(0.6);
@@ -6053,28 +6229,15 @@ static void clear_takes_a_cut_kth(void)
     in.abs_fresh[0] = false;
     ticks(3);
     CHECK(!d.steer.valid);
-    send(simple(LINK_CLEAR_FAULTS, 225));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
     send(arm_flags_msg(226, LINK_ARM_DEGRADE));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
-    in.abs_fresh[0] = true;
-    set_steer(0.01);
-    tick();
     send(simple(LINK_CLEAR_FAULTS, 227));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
-
-    /* an invalid current sense still refuses */
-    boot(0);
-    arm_and_zero();
-    in.abs_fresh[1] = false;
-    in.adc_fresh = false;
-    ticks(5);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    send(simple(LINK_CLEAR_FAULTS, 230));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    ticks(200);
+    send(arm_msg(228, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(d.steer_cut && !d.steer_recover);
 }
 
 /* Any other latched bit beside the part faults keeps the FAULT (lead condition (c)): one vector per bit. */
@@ -6089,10 +6252,10 @@ static void degrade_arm_refuses_other_latches(void)
                                DRIVE_FAULT_LIFT_OUT_OF_RANGE}; /* the KTH invalid bits are part faults (item 8) */
     for (size_t k = 0; k < sizeof others / sizeof others[0]; k++) {
         boot(0);
-        in.wheel_hw[1] = (uint16_t)(in.wheel_hw[1] + 3000u);
-        tick();
-        CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-        d.latched |= others[k];
+        /* a normal build no longer latches a jump (plan 2026-12-11-fw-minimal-stops row 14): the latch is set by
+           hand, as an older arming or a commission image would have left it */
+        d.mode = DRIVE_MODE_FAULT;
+        d.latched = DRIVE_FAULT_ENCODER_JUMP(1) | others[k];
         send(arm_flags_msg(1, LINK_ARM_DEGRADE));
         CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
         CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
@@ -6111,19 +6274,20 @@ static void degrade_arm_refuses_other_latches(void)
     CHECK_EQ_U(d.mode, DRIVE_MODE_ESTOP);
 }
 
-/* A part fault during the drivers' initialisation (BOOT -> FAULT): refused, latch kept, until they are ready. */
+/* A part loss during the drivers' initialisation: reported, no FAULT (row 14); the ARM waits for the drivers. */
 static void degrade_arm_waits_for_the_drivers(void)
 {
     reset_world(0);
     CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     in.wheel_hw[0] = (uint16_t)(in.wheel_hw[0] + 3000u);
     tick();
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
     CHECK(!d.drivers_ready);
+    CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_JUMP(0));
     send(arm_flags_msg(1, LINK_ARM_DEGRADE));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_LATCHED);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK_EQ_U(d.latched, DRIVE_FAULT_ENCODER_JUMP(0));
+    CHECK(d.reject_reason != DRIVE_REJECT_NONE);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
+    CHECK_EQ_U(d.latched, 0);
     for (int i = 0; i < 300 && !d.drivers_ready; i++) {
         tick();
     }
@@ -6256,12 +6420,13 @@ static void degrade_stop_paths(void)
     CHECK(d.latched & DRIVE_FAULT_DRIVER(DRIVE_CH_R));
     dg_check_dead();
 
-    dg_all_missing_moving(); /* the current sense itself */
+    dg_all_missing_moving(); /* the current sense itself: no stop (plan 2026-12-11-fw-minimal-stops row 13) */
     in.adc_fresh = false;
     ticks(5);
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK(d.latched & DRIVE_FAULT_CURRENT_SENSE_INVALID);
-    dg_check_dead();
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(!(d.latched & DRIVE_FAULT_CURRENT_SENSE_INVALID));
+    in.adc_fresh = true;
+    send(simple(LINK_DISARM, dg_seq++));
 
     dg_all_missing_moving(); /* the e-stop */
     in.estop_active = true;
@@ -6291,7 +6456,8 @@ int main(void)
 {
     boot_and_retry();
     arming();
-    arming_needs_valid_sensors();
+    arming_whatever_the_sensors_read();
+    steering_outside_recovers_from_the_arm();
     arm_rejection_order();
     freshness_and_deadline(0);
     freshness_and_deadline(0xFFFFFFFFu - 50000u); /* MCU clock wraps around the deadline */
@@ -6334,6 +6500,9 @@ int main(void)
     v2_gap_and_jump();
     v2_stuck();
     v2_polarity();
+    wheel_open_loop_for_the_arming();
+    gap_restarts_the_episodes();
+    lift_past_its_end_holds();
     v2_slew();
     v2_state_carries_reset_cause();
     v2r2_disarm_rearm_does_not_reset_commission_clock();

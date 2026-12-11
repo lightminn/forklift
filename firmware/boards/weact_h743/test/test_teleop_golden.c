@@ -330,15 +330,19 @@ static void arm_in_fault(void)
     CHECK_EQ_U(A.d.mode, DRIVE_MODE_FAULT); /* refused: LATCHED */
 }
 
-/* a missing KTH before arming: the 12 B ARM keeps today's answer */
+/* a missing KTH before arming: the 12 B ARM is taken with that axis cut (plan 2026-12-11-fw-minimal-stops row 17,
+   re-recorded then; the two scenarios above stayed byte-identical) */
 static void arm_without_kth(void)
 {
     boot("arm_without_kth");
     W.no_kth = true;
     ticks(200);
     send(arm12());
+    CHECK_EQ_U(A.d.mode, DRIVE_MODE_ARMED);
+    CHECK(A.d.steer_cut);
+    send(simple(LINK_DISARM));
     ticks(300);
-    CHECK(A.d.mode != DRIVE_MODE_ARMED); /* refused without the steering sensor */
+    CHECK_EQ_U(A.d.mode, DRIVE_MODE_DISARMED);
     W.no_kth = false;
     ticks(200);
     send(arm12());

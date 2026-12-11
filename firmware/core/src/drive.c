@@ -694,8 +694,10 @@ static bool clear_sensors_ok(const drive *d)
     if (d->cfg->commission_build) {
         return d->adc_valid;
     }
-    return d->adc_valid && !clear_range_blocks(&d->steer, d->latched, DRIVE_FAULT_STEER_OUT_OF_RANGE) &&
-           !clear_range_blocks(&d->lift, d->latched, DRIVE_FAULT_LIFT_OUT_OF_RANGE);
+    /* plan 2026-12-11-fw-minimal-stops row 18: a normal build's CLEAR has no sensor condition (the steering outside
+       its range is the next arming's recovery, row 5; a missing KTH or current sense is a part the arming cuts) */
+    (void)clear_range_blocks;
+    return true;
 }
 
 /* The outputs really act on the wheels: not a locked non-HIL build (design 5). */
@@ -863,7 +865,7 @@ static void lift_mt_view(drive *d, const drive_config *c)
    (not switched off), ARMED inside the last DRIVE's deadline, and that DRIVE asking to lower. */
 static bool lift_lower_allowed(const drive *d, const drive_config *c)
 {
-    return LIFT_MT(c) && d->degrade && d->lift_cut && !d->lift_off_asked;
+    return LIFT_MT(c) && d->lift_cut && !d->lift_off_asked; /* any arming (plan 2026-12-11-fw-minimal-stops row 23) */
 }
 
 /* One tick of a press: true while the forks are to be lowered. The press ends (lower_stopped, until a DRIVE without
@@ -922,6 +924,76 @@ static bool lift_lower_step(drive *d, const drive_config *c)
 }
 #endif
 
+/* ---- the parts a normal build switches off instead of a FAULT (plan 2026-12-11-fw-minimal-stops) ------- */
+
+static void report_parts(drive *d, uint32_t bits)
+{
+    for (int i = 0; i < DRIVE_REPORT_COUNT; i++) {
+        if (bits & (1u << (DRIVE_REPORT_BIT0 + i))) {
+            d->report_until_us[i] = d->time_us + (uint64_t)DRIVE_PART_REPORT_HOLD_MS * US_PER_MS;
+        }
+    }
+}
+
+static uint32_t reported_parts(const drive *d)
+{
+    uint32_t bits = d->wheel_ol_bits[0] | d->wheel_ol_bits[1];
+    for (int i = 0; i < DRIVE_REPORT_COUNT; i++) {
+        if (d->report_until_us[i] > d->time_us) {
+            bits |= 1u << (DRIVE_REPORT_BIT0 + i);
+        }
+    }
+    return bits;
+}
+
+static void restart_episodes(drive *d, int i)
+{
+    d->stuck_active[i] = false;
+    d->pol_active[i] = false;
+}
+
+/* A plain arming's wheel goes open loop for the rest of the arming (rows 14-15); a DEGRADE arming's are already. */
+static void wheel_open_loop(drive *d, int i, uint32_t bits)
+{
+    if (driving(d) && !d->degrade) {
+        d->wheel_ol[i] = true;
+        d->wheel_ol_bits[i] |= bits;
+    }
+}
+
+/* Row 16: a gap is a late tick whose step was dropped -- reported, both wheels' episodes restart so the dropped step
+   is never read as stuck (Codex plan r2 #3). Row 14: a jump puts its wheel open loop. A DEGRADE arming also keeps them
+   in mt_diag as before (plan 2026-12-04 1.3). */
+static void wheel_losses(drive *d, uint32_t bits)
+{
+    report_parts(d, bits);
+    for (int i = 0; i < 2; i++) {
+        if (bits & (DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_JUMP(i))) {
+            restart_episodes(d, i);
+        }
+        if (bits & DRIVE_FAULT_ENCODER_JUMP(i)) {
+            wheel_open_loop(d, i, DRIVE_FAULT_ENCODER_JUMP(i));
+        }
+    }
+    if (d->degrade && driving(d)) {
+        d->mt_diag |= bits;
+    }
+}
+
+/* Row 5: the steering past its end while driving -- the one sensor stop left. A valid sample outside faults, except
+   while the ARM's recovery lasts (the ARM found it valid outside); the first valid sample inside ends the recovery. */
+static bool steer_range_fault(drive *d)
+{
+    if (!d->steer.valid) {
+        return false;
+    }
+    if (!d->steer.out_of_range) {
+        d->steer_recover = false;
+        return false;
+    }
+    return !d->steer_recover;
+}
+
 static void read_sensors(drive *d, const drive_inputs *in)
 {
     const drive_config *c = d->cfg;
@@ -961,8 +1033,8 @@ static void read_sensors(drive *d, const drive_inputs *in)
             wheel_enc_update(e, &c->wheel[i], in->wheel_hw[i], in->now_us);
         }
     }
-    if (bits && d->degrade && driving(d)) {
-        d->mt_diag |= bits; /* a DEGRADE arming reports them: its wheels run open loop (plan 1.3) */
+    if (bits && !c->commission_build) {
+        wheel_losses(d, bits); /* plan 2026-12-11-fw-minimal-stops rows 14, 16: reported, never a FAULT */
     } else if (bits) {
         enter_fault(d, bits); /* in every mode: the odometry count lost a step */
     }
@@ -1165,23 +1237,33 @@ static void clear_encoder_episodes(drive *d)
 static void judge_driving_faults(drive *d, const drive_inputs *in)
 {
     const drive_config *c = d->cfg;
-    uint32_t bits = driving_sensor_bits(d);
-    if (d->degrade) {
-        /* plan 1.3: an axis without its KTH is cut for the rest of the arming instead of a FAULT; the open-loop
-           wheels have no stuck or polarity judgement. The current sense still faults. */
-        d->steer_cut = d->steer_cut || !axis_ok(&d->steer);
-        d->lift_cut = d->lift_cut || !axis_ok(&d->lift);
-        bits &= DRIVE_FAULT_CURRENT_SENSE_INVALID;
-        clear_encoder_episodes(d);
-    } else if (outputs_act(d)) {
-        uint32_t enc = judge_encoder(d, 0) | judge_encoder(d, 1);
-        if (c->commission_build) {
-            d->latched |= enc; /* reported only; cleared by the next ARM (design 3.1) */
+    uint32_t bits;
+    if (!c->commission_build) {
+        /* plan 2026-12-11-fw-minimal-stops: an axis without its KTH is cut for the rest of the arming (rows 10-11),
+           the lift outside its range only stops pushing out (row 12, the output), the current sense pauses the
+           overcurrent watch below (row 13), a stuck or wrong-way wheel goes open loop (row 15). The steering past
+           its end is the sensor stop that stays (row 5). */
+        d->steer_cut = d->steer_cut || !d->steer.valid;
+        d->lift_cut = d->lift_cut || !d->lift.valid;
+        bits = steer_range_fault(d) ? DRIVE_FAULT_STEER_OUT_OF_RANGE : 0u;
+        if (d->degrade || !outputs_act(d)) {
+            clear_encoder_episodes(d); /* open-loop wheels have no stuck or polarity judgement (plan 2026-12-04 1.3) */
         } else {
-            bits |= enc;
+            for (int i = 0; i < 2; i++) {
+                uint32_t enc = d->wheel_ol[i] ? 0u : judge_encoder(d, i);
+                if (enc) {
+                    report_parts(d, enc);
+                    wheel_open_loop(d, i, enc);
+                }
+            }
         }
     } else {
-        clear_encoder_episodes(d);
+        bits = driving_sensor_bits(d);
+        if (outputs_act(d)) {
+            d->latched |= judge_encoder(d, 0) | judge_encoder(d, 1); /* reported only; cleared by the next ARM (3.1) */
+        } else {
+            clear_encoder_episodes(d);
+        }
     }
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         if (d->adc_valid && fabsf(d->current_a[ch]) > c->overcurrent_a[ch]) {
@@ -1212,6 +1294,9 @@ static void degrade_end_if_left(drive *d)
         d->degrade = false;
         d->steer_cut = d->lift_cut = false;
         d->mt_diag = 0;
+        d->wheel_ol[0] = d->wheel_ol[1] = false;
+        d->wheel_ol_bits[0] = d->wheel_ol_bits[1] = 0;
+        d->steer_recover = false;
 #if defined(FW_CORE_LIFT_MULTITURN)
         d->lift_off_asked = d->lower_on = d->lower_stopped = false;
 #endif
@@ -1222,7 +1307,10 @@ static void degrade_end_if_left(drive *d)
 static void refresh_flags(drive *d)
 {
     uint32_t live = sensor_bits(d);
-    if (d->degrade) {
+    if (!d->cfg->commission_build) {
+        live |= reported_parts(d); /* plan 2026-12-11-fw-minimal-stops: the wheel reports (rows 14-16) */
+    }
+    if (d->degrade || (!d->cfg->commission_build && driving(d))) {
         /* plan 1.3: in a DEGRADE arming the sensor-invalid bits say the axis is cut, and the MT bits say an anomaly
            was seen in this arming (live, not latched) */
         live &= ~(DRIVE_FAULT_STEER_SENSOR_INVALID | DRIVE_FAULT_LIFT_SENSOR_INVALID);
@@ -1782,7 +1870,9 @@ static uint8_t arm_check(const drive *d, const link_arm *a, bool degrade)
     if (!c->estop_wired && !c->outputs_locked && !c->commission_build && !c->estop_waived) {
         return DRIVE_REJECT_ESTOP_UNWIRED;
     }
-    if (degrade ? !d->adc_valid : !sensors_valid(d)) {
+    /* plan 2026-12-11-fw-minimal-stops row 17: a normal build arms whatever its sensors read (the parts decide); a
+       commission build still needs its current sense */
+    if (c->commission_build && !sensors_valid(d)) {
         return DRIVE_REJECT_SENSOR_INVALID;
     }
     return DRIVE_REJECT_NONE;
@@ -1790,11 +1880,26 @@ static uint8_t arm_check(const drive *d, const link_arm *a, bool degrade)
 
 /* An accepted DEGRADE ARM (plan 1.2-1.3): the axes without a KTH or switched off are cut, and the part faults it
    cleared become the arming's first diagnosis. */
+/* Any accepted ARM of a normal build (plan 2026-12-11-fw-minimal-stops rows 5, 10-11): an axis without its KTH starts
+   cut, the steering found valid outside its range starts its recovery, the wheels start closed loop. */
+static void parts_begin(drive *d)
+{
+    if (d->cfg->commission_build) {
+        return;
+    }
+    d->steer_cut = !d->steer.valid;
+    d->lift_cut = !d->lift.valid;
+    d->steer_recover = d->steer.valid && d->steer.out_of_range;
+    d->wheel_ol[0] = d->wheel_ol[1] = false;
+    d->wheel_ol_bits[0] = d->wheel_ol_bits[1] = 0;
+}
+
 static void degrade_begin(drive *d, uint8_t flags)
 {
     d->degrade = true;
-    d->steer_cut = !axis_ok(&d->steer) || (flags & LINK_ARM_STEER_OFF) != 0u;
-    d->lift_cut = !axis_ok(&d->lift) || (flags & LINK_ARM_LIFT_OFF) != 0u;
+    /* on top of parts_begin: the range no longer cuts an axis (the steering's is row 5, the lift's row 12) */
+    d->steer_cut = d->steer_cut || (flags & LINK_ARM_STEER_OFF) != 0u;
+    d->lift_cut = d->lift_cut || (flags & LINK_ARM_LIFT_OFF) != 0u;
 #if defined(FW_CORE_LIFT_MULTITURN)
     d->lift_off_asked = (flags & LINK_ARM_LIFT_OFF) != 0u;
     d->lower_on = d->lower_stopped = false;
@@ -1823,6 +1928,7 @@ static void handle_arm(drive *d, const link_msg *m)
         return;
     }
     arm_accept(d, a->echo_mcu_time_us, m->seq);
+    parts_begin(d);
     if (degrade) {
         degrade_begin(d, a->teleop_flags);
     }
@@ -1867,6 +1973,7 @@ static void handle_arm(drive *d, const link_msg *m)
     d->has_deadline = true;
     d->deadline_us = m->u.arm.echo_mcu_time_us + (uint64_t)d->cfg->command_timeout_ms * US_PER_MS;
     d->last_rx_seq = m->seq;
+    parts_begin(d);
     if (degrade) {
         degrade_begin(d, a->teleop_flags);
     }
@@ -2889,9 +2996,10 @@ void drive_finish(drive *d, drive_outputs *out)
         float duty[DRIVE_CH_COUNT];
         for (int i = 0; i < 2; i++) {
             float lo, hi;
-            if (d->degrade) {
+            if (d->degrade || d->wheel_ol[i]) {
                 /* plan 1.3: open loop -- the PI's feed-forward alone, capped at kff x max_wheel_rad_s, through the
-                   same slew; the MT count is not used */
+                   same slew; the MT count is not used. A plain arming's wheel the same once its MT was judged bad
+                   (plan 2026-12-11-fw-minimal-stops rows 14-15); the other wheel stays closed loop */
                 float cap = fabsf(c->wheel_pi.kff) * c->max_wheel_rad_s;
                 slew_range(d->wheel_duty[i], c->wheel_duty_slew_per_s * dt, cap, &lo, &hi);
                 duty[i] = clamp_to(c->wheel_pi.kff * d->wheel_target[i], lo, hi);
@@ -2917,6 +3025,25 @@ void drive_finish(drive *d, drive_outputs *out)
             d->steer_cut ? 0.0f
                          : steer_stall_limit(d, pi_step(&c->steer_pi, &d->steer_pi, d->steer_ref, d->steer.position, dt));
         duty[DRIVE_CH_H] = d->lift_cut ? 0.0f : pi_step(&c->lift_pi, &d->lift_pi, d->lift_ref, d->lift.position, dt);
+        /* plan 2026-12-11-fw-minimal-stops row 5: while the ARM's recovery lasts the steering is pulled back in (its
+           target is clipped to the range) but never pushed further out */
+        if (d->steer_recover && d->steer.valid &&
+            ((d->steer.position > c->steer.max_joint && duty[DRIVE_CH_M] > 0.0f) ||
+             (d->steer.position < c->steer.min_joint && duty[DRIVE_CH_M] < 0.0f))) {
+            duty[DRIVE_CH_M] = 0.0f;
+            pi_reset(&d->steer_pi);
+        }
+        /* row 12: a single-turn lift at or past its end holds there instead of a FAULT, as the multi-turn one below */
+        if (
+#if defined(FW_CORE_LIFT_MULTITURN)
+            !LIFT_MT(c) &&
+#endif
+            d->lift.valid &&
+            ((d->lift.position >= c->lift.max_joint && duty[DRIVE_CH_H] > 0.0f) ||
+             (d->lift.position <= c->lift.min_joint && duty[DRIVE_CH_H] < 0.0f))) {
+            duty[DRIVE_CH_H] = 0.0f;
+            pi_reset(&d->lift_pi);
+        }
 #if defined(FW_CORE_LIFT_MULTITURN)
         /* lift L2a-1 (plan 2.2): at or past a travel_m end (the 5 mm fault margin) the PI holds where the forks are
            (ARM and a stop hold the position) but never pushes them further out; inward motion starts with a DRIVE
