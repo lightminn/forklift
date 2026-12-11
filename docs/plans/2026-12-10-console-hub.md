@@ -434,105 +434,172 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 
 ## 7. ③a: flashing from the hub (BOOT0 at power-on)
 
-Lead 2026-12-12: ③a before ② (`docs/plans/2026-12-12-normal-image-bench-duty.md`, paused). The user's 12-07 wish was
-not having to pull the STM to flash during a truck day. With ③a the console flashes the bench image and back without
-removing it. No firmware change. The five-stop rule is untouched: flashing happens only with no child running.
+Lead 2026-12-12: ③a before ② (`docs/plans/2026-12-12-normal-image-bench-duty.md`, paused; the order in "Order for ②
+and ③" above is superseded). The user's 12-07 wish was not having to pull the STM to flash during a truck day. With ③a
+the console flashes the bench image and back without removing it. No firmware change. The five-stop rule is untouched:
+flashing happens only with no child running.
 
-### 7.1 What exists
+### 7.1 What exists and what is assumed
 
 - The truck-day row ② flashes by hand on the Jetson: BOOT0 held at power-on → `dfu-util -D` → `-U` the same length,
-  `cmp` → `:leave` (exit 74 normal). Assembled flashing is the user's 12-08 decision.
+  `cmp` → `:leave`. Assembled flashing is the user's 12-08 decision; the ROM's hold on PB10 / PA6 stays the recorded
+  residual risk of that decision (agy 1), not something ③a changes.
 - On the truck a power cycle also reboots the Jetson (DFU warm-reset record, 12-08), so the flow spans a hub restart.
-- `deploy/udev/99-forklift-mcu.rules` names the app port `/dev/forklift-mcu`. The ROM DFU device (`0483:df11`) gets no
-  rule; today root runs `dfu-util`.
-- Two boards reported the same ROM DFU serial on 11-24, so the DFU serial is not an identity. The app's USB serial is
-  the MCU UID.
+- `deploy/udev/99-forklift-mcu.rules` names the app port `/dev/forklift-mcu` (the last one plugged when there are
+  several). The ROM DFU device `0483:df11` gets no rule; today root runs `dfu-util`.
+- Two boards reported the same ROM DFU serial on 11-24, so nothing identifies the board while it is in ROM DFU. The
+  app's USB serial is the MCU UID. **Site rule (residual, Codex r1 P1-1):** during maintenance nobody swaps the board,
+  the cable or the Jetson's USB port; the hub checks the UID before (app) and after (app), never during.
+- The children already refuse a board whose image does not fit them (`build_policy.drive_refusal` refuses a
+  commissioning build for teleop / operating; `mcu_host.bench_refusal` refuses a non-bench image), so pairing the mode
+  with the flashed image stays the operator's choice without a new check (agy 2).
 
 ### 7.2 Images on the Jetson
 
 `tools/hwday/firmware_push.sh <board build dir> <label>` (laptop):
-- reads `FW_IDENTITY` from the ELF;
-- refuses a dirty describe and any image other than open normal (`waiver=`) or the bench image (`lim=lr1 bench16`);
-- makes `fw.bin` with `objcopy -O binary`;
-- writes `image.json` (`label`, `identity`, `sha256`, `size`, `built_from`, `pushed_at`) and copies both to the Jetson
-  `~/hwday/firmware/<label>/` (rsync through `jssh`).
+- reads `.build_info` from `fw.elf` (`FW_IDENTITY link=<kind> cc=<toolchain>`, main.c) and refuses:
+  - a dirty or unparseable describe;
+  - `link` other than `usb`;
+  - any identity other than `forklift-mcu normal OPEN … waiver=…` or `forklift-mcu commission OPEN … lim=lr1 bench16`;
+  - an ELF whose LOAD segments are not one flash range starting at `0x08000000` inside 2 MB (`readelf -l`; agy 4);
+- makes `fw.bin` with `objcopy -O binary` and checks its size against that range;
+- writes `image.json` (`label`, `identity`, `sha256`, `size`, `elf_sha256`, `built_from`) and uploads both to a temporary
+  folder, then renames it to `~/hwday/firmware/<label>/` (replacing a previous one whole). Nothing half-uploaded is
+  listed.
 
-The hub lists every `~/hwday/firmware/*/image.json` whose `fw.bin` has that size and sha256. Anything else is shown as
-"이미지 손상" and cannot be chosen.
+The hub lists `~/hwday/firmware/*/image.json` where `fw.bin` has that size and sha256 and the identity passes the same
+allow rule (re-checked on the Jetson: a hand-placed `image.json` gets no exception). Others show as "이미지 손상" or
+"허용 안 되는 이미지". The list is read when the page asks for it, never on the hub's boot or status path.
 
 ### 7.3 Flash module (`src/forklift_core/live/firmware_flash.py`, ③a-1)
 
-Pure functions plus one runner, no hub types. The hub calls it and owns the state.
-- `images(root) -> list[Image]`.
-- `udev_ready(rules_dir) -> str | None`: `None` when `/etc/udev/rules.d/99-forklift-dfu.rules` holds the repo's rule;
-  else the reason `DFU udev 규칙 미설치`. `dfu-util` missing gives `dfu-util 없음`.
-- `app_board(dev) -> Board | None`: from sysfs for `/dev/forklift-mcu` — the USB port path (the usb device directory
-  name, e.g. `1-2.3`), `serial`, `product`.
-- `dfu_devices() -> list[DfuDev]`: every sysfs usb device with `idVendor 0483`, `idProduct df11`, and its port path.
-- `flash(image, port_path, workdir, run=subprocess.run) -> FlashResult`, with each step's argv, exit and output
-  recorded:
-  1. `dfu-util -d 0483:df11 -p <path> -a 0 -s 0x08000000 -D fw.bin`;
-  2. `-s 0x08000000:<size> -U readback.bin`, then `cmp`;
-  3. `-s 0x08000000:4:leave -U leave.bin`, where exit 0 or 74 passes.
+Pure functions plus one async runner, no hub types:
+- `images(root)`, `allowed(identity)`;
+- `udev_ready(rules_dir, groups)`: `None` when the rule file holds the repo's rule and the process's groups contain
+  `dialout`; else the reason. A missing `dfu-util` gives `dfu-util 없음`;
+- `usb_location(sysfs_dev)`: the device's controller (the `/sys/devices/…` path up to the root hub, e.g.
+  `platform/3610000.usb`) and its port chain (`2.3`). The bus number is not part of it (it can change across a reboot;
+  Codex r1 P1-2). `dfu_path(dev)`: the current `-p` value (`<bus>-<chain>`), taken when the flash starts;
+- `app_boards()`: every forklift-mcu app tty (`0483:5740`, product `forklift-mcu *`) with its location, serial,
+  product and whether the hub can read and write it;
+- `dfu_devices()`: every `0483:df11` usb device with its location and `/dev/bus/usb` node;
+- `flash(pinned, dev, attempt_dir)` (asyncio subprocesses, each step 120 s, killed on hub stop), all argv / exit /
+  output recorded:
+  1. `dfu-util -d 0483:df11,0483:df11 -p <path> -a 0 -s 0x08000000 -D fw.bin`;
+  2. `-s 0x08000000:<size> -U readback.bin` → compare with the pinned bytes;
+  3. `-s 0x08000000:4:leave -U leave.bin`, where exit 0 or 74 is accepted only because the next check decides.
 
-  Each step has a 120 s timeout. A failed step stops the sequence, and no leave runs after a failed compare.
-- `app_back(port_path, serial, identity, wait_s=30) -> str | None`: the app tty on that port path with that serial and
-  `product == identity`; else the reason.
+  Before each step the DFU device is re-read: exactly one `0483:df11` in the system, at the same location and the same
+  `/dev/bus/usb` node; else stop. Each attempt writes into a new `attempt_dir` (`dfu-util -U` does not overwrite).
+- `app_back(location, serial, identity, wait_s=30)`: exactly one forklift-mcu app, at that location, with that serial,
+  `product == identity`, readable and writable; else the reason.
 
 ### 7.4 Maintenance state in the hub (③a-2)
 
-The state file is `~/.local/state/forklift-hub/maintenance.json` (`--state-dir`), written atomically (temp → rename).
-Stages:
+The state lives in `<state-dir>/maintenance/` (`--state-dir`, default `~/.local/state/forklift-hub`):
+- `state.json`, written temp → `fsync` → rename → `fsync` of the folder;
+- `fw.bin` (the pinned copy);
+- the attempt folders.
+
+The board's identity is `board.json` in the state dir:
+- the site serial and USB location;
+- set from the environment (`CONSOLE_HUB_BOARD_SERIAL`, `CONSOLE_HUB_BOARD_LOCATION`) when given, else from the last
+  `done`;
+- a mismatch with an app seen at entry refuses the entry.
 
 | stage | entered by | hub does | leaves to |
 |---|---|---|---|
-| `waiting_dfu` | page "펌웨어 굽기" with an image | stops the child as a switch does (same stop record and warning); records the app's port path and serial from `app_board` before the stop | `flashing` when exactly one `0483:df11` exists and it is on the recorded path; `cancelled` by the page (nothing written yet) |
-| `flashing` | the watcher | `flash()`; the record goes to `~/hwday/firmware_flash/<ts>.json` | `returning` on success; `failed` |
-| `returning` | flash OK | `app_back()` | `done`; `failed` |
-| `failed` | any step | shows the reason | `waiting_dfu` again (page "다시 시도", any listed image); `cancelled` only if `app_board` finds a board on the recorded path whose serial matches (an app is running) |
-| `done` / `cancelled` | — | the file is moved to the flash record; the hub is in mode `off` | — |
+| `waiting_dfu` | page "펌웨어 굽기" with an image (job id issued) | under the switch lock: checks the entry rules, pins `fw.bin` (sha256 again), stops the child as a switch does (same stop record and warning), waits for the board's lock to free | `writing` when exactly one `0483:df11` exists at the board's location; `cancelled` by the page while `write_started` is false |
+| `writing` | the watcher, under the lock, after re-reading the stage (a cancel that won stops it) | sets `write_started = true` before step 1; runs steps 1-2 | `verified` (readback equal); `failed` |
+| `verified` | readback equal | step 3, then `app_back` | `done`; `failed` |
+| `failed` | any step | shows the reason and the step | `waiting_dfu` (page "다시 시도", any listed image, new pin and job id); `cancelled` only while `write_started` is false |
+| `done` | `app_back` OK | writes `board.json`, keeps `state.json` as `done` | removed by the next mode switch (the hub stays `off` until the operator picks a mode, across restarts too) |
 
-- While the file exists (any stage but done/cancelled):
-  - `switch`, `revert`, the auto-restart and the boot start mode are refused with `maintenance`;
-  - the stop-reason row shows the stage and reason;
-  - the watcher polls sysfs every 0.5 s.
-- A hub restarted with the file in `waiting_dfu`, `flashing` or `returning` goes on from `waiting_dfu`. A flash cut by
-  the power is redone.
-- Entering requires all of the following, else it is refused with the reason:
-  - an image from the list;
+- **While `state.json` exists and is not `done`:**
+  - refused with `maintenance`: switch, revert, the auto-restart (its own check, not only `switch()`) and the boot
+    `--mode` (the state is read before it);
+  - the stop-reason row shows the stage, the reason and what to do;
+  - the watcher polls sysfs every 0.5 s (an async task, never blocking status or requests).
+- **Hub restarted:**
+  - `waiting_dfu` → `waiting_dfu`;
+  - `writing` → `waiting_dfu` with `write_started` kept (no cancel; the flash is redone);
+  - `verified` → `app_back` first, then `waiting_dfu` if the app does not come;
+  - `failed` → `failed`;
+  - an unreadable or empty `state.json` → `failed` (`state 파일 손상`), never a normal boot.
+- **Entry needs all of:**
+  - an allowed, listed image;
   - `udev_ready()`;
-  - a known port path and serial: from `app_board` now, or the last successful flash record's on the same hub;
-  - the lease rule of a switch.
-- After `done`, the hub stays `off`. The page offers the modes as usual; the operator picks the one that matches the
-  image just flashed. No automatic start: the image kind and the mode are the operator's to pair.
-- The page:
-  - the mode bar gets a "펌웨어" control (image select + 굽기);
-  - in `waiting_dfu` the top row says "BOOT0 를 누른 채 전원을 껐다 켜세요 (Jetson 도 다시 켜집니다)" and offers
-    "취소";
-  - in `failed`, the reason and "다시 시도";
-  - the flash control is disabled with the `udev_ready` reason when the rule is missing.
+  - exactly one forklift-mcu app, whose serial and location match `board.json` when it exists, or, with no app,
+    `board.json`;
+  - the lease rule of a switch (the holder, or anybody when nobody holds it).
+
+  Cancel and retry take a job id: a page holding an older job is refused (`stale_job`).
+- **Escape:** `tools/console_hub.py --end-maintenance --why <text>` on the Jetson. It is for a board replaced on purpose
+  or a deliberate stop: the record keeps why and the state, and `board.json` is dropped when the why says
+  `replaced`. The page never ends a maintenance whose write started without a verified flash.
+- **The page:**
+  - the mode bar gets a "펌웨어" control: the image list from `GET /hub/firmware`, and 굽기. Disabled with the
+    `udev_ready` reason, or with "보드 없음" when there is no app and no `board.json`;
+  - in `waiting_dfu` the top row says "BOOT0 를 누른 채 전원을 껐다 켜세요 (Jetson 도 다시 켜집니다). 켜진 뒤 BOOT0
+    를 떼세요" and offers 취소 (only while nothing is written);
+  - in `failed`, the reason and 다시 시도.
 
 ### 7.5 udev rule and the order sheet
 
-- `deploy/udev/99-forklift-dfu.rules`:
-  `SUBSYSTEM=="usb", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="df11", MODE="0660", GROUP="dialout"` (Jetson's serial
-  group, which the console account is in).
-- `deploy/udev/install_dfu_rule.sh` (sudo, run by the lead under the remote-sudo rule or typed by the user) and
-  `deploy/udev/check_dfu_rule.sh`. The check prints the rule state, `dfu-util -V` and, with a board in DFU, `dfu-util -l`
-  with its path.
-- The order sheet gets one row: install and check once. The first hub flash compares `dfu-util -l`'s path form with the
-  sysfs name. If they differ, the module maps them before the next day.
+- `deploy/udev/99-forklift-dfu.rules`: `SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483",
+  ATTR{idProduct}=="df11", MODE="0660", GROUP="dialout"`.
+- `deploy/udev/install_dfu_rule.sh` installs, reloads and triggers it. It needs sudo: the lead runs it under the
+  remote-sudo rule, or the user types it.
+- `deploy/udev/check_dfu_rule.sh` prints:
+  - the rule state;
+  - the console service's groups (`/proc/<pid>/status`);
+  - `dfu-util -V`;
+  - with a board in DFU: the device node's mode and group, `dfu-util -l` (an empty list fails the check), and that
+    list's path next to the sysfs name.
+- The order sheet gets one row: install and check once, with a board in DFU, **before** the first hub flash. Row ②
+  keeps its calibration-ID check (`0xbb39fbea`) after a hub flash.
 
 ### 7.6 Tests
 
-- Module: images (good, wrong size, wrong hash); udev check; sysfs fixtures for `app_board` and `dfu_devices` (a fake
-  sysfs root); `flash` with a fake runner (each step failing, leave 74, compare mismatch → no leave); `app_back`
-  (wrong product, wrong serial, timeout).
-- Hub: state file round trip; refusals while in maintenance; restart resumes `waiting_dfu`; the full flow with a fake
-  sysfs and a fake `dfu-util` script that creates the app device after leave; cancel; failed → retry. Page tests for
-  the control and the top row.
+- Module:
+  - images: good, wrong size, wrong hash, disallowed identity, hand-placed json;
+  - udev: rule present / absent, group present / absent;
+  - a fake sysfs for `usb_location` across a bus renumbering, `app_boards`, `dfu_devices`;
+  - `flash` with a fake runner: each step failing; two DFU devices; a device on another location; the device node
+    changing between steps; a compare mismatch with no leave; a reused attempt folder never written;
+  - `app_back`: wrong product, wrong serial, two apps, no access, timeout.
+- Hub:
+  - no maintenance: boot `--mode`, switch, revert and auto-restart unchanged; no rule, no `dfu-util` or an unreadable
+    image folder only disable the control;
+  - entry refusals;
+  - every restart row of 7.4, with a corrupt state file;
+  - cancel racing the write;
+  - stale job;
+  - the full flow with a fake sysfs and a fake `dfu-util` that creates the app after leave;
+  - failed → retry, and the escape CLI.
+- Page tests for the control and the top row.
 
 ### 7.7 PRs
 
-- ③a-1: module + push tool + udev rule, install and check scripts + order-sheet row + tests.
-- ③a-2: hub + page + tests.
+- ③a-1: module, push tool, udev rule with its install and check scripts, the order-sheet row, tests.
+- ③a-2: hub, page, escape CLI, tests.
+
+### 7.8 Review of the design (round 1)
+
+Reviewers: Codex (r1: 3 P1, 6 P2), agy Gemini 4 Neon (unwritten premises, 12).
+
+| Finding | Change |
+|---|---|
+| Codex P1-1, agy 3: the recorded UID could be a wrong board's; a board swapped while powered off is flashed before the mismatch shows | Entry needs exactly one app matching `board.json` / the site env; the residual no-swap rule is written in 7.1 (the ROM shows no UID) |
+| Codex P1-2, agy 6: bus number can change across a reboot; `-d` alone does not bind DFU mode; re-check before the write | Location = controller + port chain, `-p` computed at flash time; `-d 0483:df11,0483:df11`; exactly one device, same location and node before each step; path check on the Jetson before the first hub flash |
+| Codex P1-3, agy 5: the bytes flashed are not bound to the bytes chosen | `fw.bin` pinned into the maintenance folder at entry with its sha256; push renames a finished folder; the hub re-checks the allow rule |
+| Codex P2-1, agy 7, 10: restart erased write history; cancel after a failed write; durability | `write_started`, `verified` stage, restart table, fsync of file and folder, corrupt file → `failed` |
+| Codex P2-2, agy 12: serialisation, every start path, authority, `off` after `done` across restart | switch lock, job id, auto-restart and boot checks, `done` kept until the next switch |
+| Codex P2-3, agy 10: `-U` does not overwrite; 74 alone is no success; blocking subprocess | attempt folders, success only after readback and `app_back`, asyncio subprocess killed on stop |
+| Codex P2-4, agy 4, 8: uart7 normal passes; flash range | `link=usb` from `.build_info`; one LOAD range at `0x08000000`; identity compared without `link=`/`cc=` |
+| Codex P2-5, agy 11: rule file vs real access | group check of the process, check script with the device node, `ENV{DEVTYPE}` rule |
+| Codex P2-6: no-flash regressions | first block of hub tests; image list off the boot / status path |
+| agy 1: the board's outputs while in ROM DFU | the user's 12-08 decision with its recorded residual risk; unchanged by ③a |
+| agy 9: BOOT0 release timing | the prompt says to release after power-on |
+| agy 2: operator pairs mode and image | the children's existing image refusals (7.1) |
+| Codex P3: order text | 7 says ③a supersedes the older order |
