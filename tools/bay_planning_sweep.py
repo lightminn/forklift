@@ -184,8 +184,9 @@ def _plan_factory(job: dict, attempt: Path, record: dict) -> None:
     _write_atomic(attempt.with_suffix(".scene.json"), record)
     config = make_transport_planner_config(
         curvature_limit_inv_m=job["curvature"], clearance_m=job["clearance"], max_expansions=job["max_expansions"],
+        **_margin(job),
     )
-    travel = replace(config, obstacle_heuristic_resolution_m=0.25)
+    travel = replace(config, obstacle_heuristic_resolution_m=0.25)  # observation, approach and travel share the margin
     budget = SearchBudget(job["search_budget_s"])
     trace = _TraceFile(attempt.with_suffix(".trace.jsonl"))
     started = time.monotonic()
@@ -204,8 +205,15 @@ def _plan_factory(job: dict, attempt: Path, record: dict) -> None:
     _write_atomic(attempt.with_suffix(".json"), record)
 
 
+def _margin(job: dict) -> dict:
+    """The curvature ladder's margin (docs/plans/2026-12-11-mission-curvature-ladder.md), only when --margin-ratio set."""
+    return {} if job.get("margin_ratio") is None else {"margin_ratio": job["margin_ratio"]}
+
+
 def _plan_entry(leg) -> dict:
     """Status, length, gear changes and the ladder of one planned leg (plan D7d record)."""
+    from forklift_core.planning.pallet_mission import margin_record
+
     directions = leg.directions
     return {
         "status": leg.status,
@@ -213,6 +221,7 @@ def _plan_entry(leg) -> dict:
         "expansions": int(leg.expanded_nodes),
         "gear_changes": int((directions[1:] != directions[:-1]).sum()) if len(directions) > 1 else 0,
         "search_attempts": [list(e) for e in leg.search_attempts],
+        **margin_record(leg),
     }
 
 
@@ -278,6 +287,7 @@ def _plan_one(job: dict) -> None:
         curvature_limit_inv_m=job["curvature"],
         clearance_m=job["clearance"],
         max_expansions=job["max_expansions"],
+        **_margin(job),
     )
     trace = _TraceFile(attempt.with_suffix(".trace.jsonl"))
     started = time.monotonic()
@@ -387,6 +397,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Plan an expansion_limit failure once more with this budget; 0 = off",
     )
     parser.add_argument("--timeout-s", type=float, default=600.0)
+    parser.add_argument("--margin-ratio", type=float, default=None,
+                        help="the mission curvature ladder (plan 2026-12-11): every leg search tries this share of "
+                             "the curvature first; unset plans as before")
     # Factory hall (priority-5 plan D7 CPU baseline): defaults are the recorded v10 runs'.
     parser.add_argument("--layout", choices=("bay", "factory"), default="bay")
     parser.add_argument("--factory-layout", type=Path, default=ROOT / "config/factory_south_hall.yaml")
@@ -446,6 +459,8 @@ def main(argv: list[str] | None = None) -> int:
         "obstacles": args.obstacles,
         "return_home": args.return_home,
     }
+    if args.margin_ratio is not None:  # only when set, so an unset run hashes as before
+        inputs["margin_ratio"] = args.margin_ratio
     if args.layout == "factory":
         inputs.update(
             layout="factory",

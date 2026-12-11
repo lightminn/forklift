@@ -30,6 +30,7 @@ from forklift_core.planning import (
     Rectangle,
     plan_hybrid_astar,
 )
+from forklift_core.planning import pallet_mission
 from forklift_core.planning.pallet_mission import make_transport_planner_config
 
 BAY = Bounds(-3.0, 4.7, -1.75, 3.05)
@@ -139,7 +140,10 @@ def _min_gap_m(poses: np.ndarray, block: Rectangle) -> float:
     return min(polygon_gap_m(_footprint_polygon(*pose), rect) for pose in poses)
 
 
-def run_cases() -> list[dict]:
+def run_cases(margin_ratio: float | None = None) -> list[dict]:
+    """Each case planned once per planner curvature: one Hybrid A* call; with ``margin_ratio`` (the mission curvature
+    ladder, docs/plans/2026-12-11-mission-curvature-ladder.md) the mission's leg search instead -- the margin rung, then
+    the ladder at the full limit -- and the row says which planned it."""
     rows = []
     for basis, radius in REFERENCE_RADII_M.items():
         for case, (goal, obstacles) in placements(radius).items():
@@ -148,10 +152,14 @@ def run_cases() -> list[dict]:
                     curvature_limit_inv_m=curvature,
                     clearance_m=0.10,
                     max_expansions=30000,
+                    **({} if margin_ratio is None else {"margin_ratio": margin_ratio}),
                 )
-                result = plan_hybrid_astar(
-                    START, goal, obstacles, FOOTPRINT, BAY, config
-                )
+                if margin_ratio is None:
+                    result = plan_hybrid_astar(
+                        START, goal, obstacles, FOOTPRINT, BAY, config
+                    )
+                else:
+                    result = pallet_mission._search(START, goal, obstacles, FOOTPRINT, BAY, config)
                 row = {
                     "definition": "post_hoc" if case in POST_HOC else "predefined",
                     "basis": basis,
@@ -161,6 +169,7 @@ def run_cases() -> list[dict]:
                     "status": result.status,
                     "length_m": round(float(result.length_m), 3),
                     "expansions": int(result.expanded_nodes),
+                    **pallet_mission.margin_record(result),
                 }
                 if result.success:
                     d = np.asarray(result.directions)
@@ -185,10 +194,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", default=None)
     parser.add_argument("--kappa", type=float, default=None,
                         help="the measured chassis planner's curvature limit (1/m; default 0.29; arm B of the curvature plan)")
+    parser.add_argument("--margin-ratio", type=float, default=None,
+                        help="plan each case through the mission's leg search with this curvature margin first "
+                             "(plan 2026-12-11); unset: one Hybrid A* call, as before")
     args = parser.parse_args(argv)
     if args.kappa is not None:
         PLANNER_CURVATURE["M"] = args.kappa
-    rows = run_cases()
+    rows = run_cases(args.margin_ratio)
     print(
         f"{'def':>10} {'basis':>5} {'case':>4} {'plan':>4} {'goal x':>7} {'status':>16} "
         f"{'first':>5} {'last':>4} {'shift':>5} {'max|yaw|':>8} {'len':>6} {'rear gap':>8}"

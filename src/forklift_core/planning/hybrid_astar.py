@@ -82,6 +82,11 @@ class PlannerConfig:
     # short leg stays. 0 (default): off -- the closed-set key, the records and the search are as before.
     short_cusp_arc_m: float = field(default=0.0, metadata={"record_omit_default": True})
     short_cusp_arc_penalty_m: float = field(default=0.0, metadata={"record_omit_default": True})
+    # The mission ladder's curvature margin (docs/plans/2026-12-11-mission-curvature-ladder.md): set (the runner, only
+    # with a known half steering play), every leg search (pallet_mission._search) first tries one attempt at this share
+    # of curvature_limit_inv_m and takes it when it plans, else runs its ladder at the full limit. plan_hybrid_astar
+    # itself ignores it. None (default): off -- the records and the search are as before.
+    margin_ratio: float | None = field(default=None, metadata={"record_omit_default": True})
 
     def __post_init__(self) -> None:
         positive = (
@@ -128,6 +133,8 @@ class PlannerConfig:
         for name in ("short_cusp_arc_m", "short_cusp_arc_penalty_m"):
             if _finite_scalar(getattr(self, name), name) < 0:
                 raise ValueError(f"{name} must be nonnegative")
+        if self.margin_ratio is not None and not 0.0 < _finite_scalar(self.margin_ratio, "margin_ratio") <= 1.0:
+            raise ValueError("margin_ratio must be in (0, 1]")
 
 
 def short_leg(config: PlannerConfig, leg: tuple) -> bool:
@@ -169,6 +176,8 @@ def planner_config_record(config: PlannerConfig) -> dict:
     for name in _RECORD_OFF:
         if out[name] == 0.0:
             del out[name]
+    if out["margin_ratio"] is None:
+        del out["margin_ratio"]
     return out
 
 
@@ -225,6 +234,10 @@ class PlanResult:
     # the straight reverse put before a return whose start was invalid, or why none was -- on a failed result too. None
     # when no backoff was tried, and then not recorded (replay_codec), as exit_prefix.
     start_backoff: dict | None = field(default=None, metadata={"record_omit_default": True})
+    # The mission ladder's margin rung (pallet_mission._search, PlannerConfig.margin_ratio): its curvature, status,
+    # expansions, wall time and whether its path was taken; carried through the joins that keep the search's path. None
+    # when no rung ran, and then not recorded (replay_codec), as exit_prefix.
+    margin_attempt: dict | None = field(default=None, metadata={"record_omit_default": True})
 
 
 def _wrap(angle):

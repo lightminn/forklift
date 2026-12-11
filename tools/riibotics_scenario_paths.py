@@ -187,7 +187,8 @@ def trailer_case(scale: float, pallet, case: str, row_gap: float = TRAILER_GAP_M
                       "target": target, "bounds": asdict(bounds)}
 
 
-def cases(only: str | None, row_gaps=(TRAILER_GAP_M,), kappa_scale: float = 1.0) -> list[dict]:
+def cases(only: str | None, row_gaps=(TRAILER_GAP_M,), kappa_scale: float = 1.0,
+          margin_ratio: float | None = None) -> list[dict]:
     out = []
     for scale in SCALES:
         for pallet in PALLETS:
@@ -210,6 +211,9 @@ def cases(only: str | None, row_gaps=(TRAILER_GAP_M,), kappa_scale: float = 1.0)
     if kappa_scale != 1.0:  # sim real defects plan 3.4: every curvature scaled for a known half steering play
         for c in out:
             c["kappa"] = round(c["kappa"] * kappa_scale, 4)
+    if margin_ratio is not None:  # the mission curvature ladder (plan 2026-12-11), in the input hash only when set
+        for c in out:
+            c["margin_ratio"] = margin_ratio
     keys = ("pick_over", "drop_over", "slot_gap_m", "case", "kappa", "align_m", "footprint")
     # Names kept from the first run (row gap 0.10); other row gaps get a suffix.
     for c in out:
@@ -261,11 +265,13 @@ def gear_changes(plan) -> int:
 def _stage(plan) -> dict | None:
     if plan is None:
         return None
+    from forklift_core.planning.pallet_mission import margin_record
+
     d = [int(v) for v in plan.directions[1:]]
     return {"success": bool(plan.success), "status": plan.status, "length_m": round(float(plan.length_m), 3),
             "gear_changes_inside": sum(1 for a, b in zip(d, d[1:]) if a != b),
             "poses": [[round(float(v), 4) for v in p] for p in plan.poses],
-            "directions": [int(v) for v in plan.directions]}
+            "directions": [int(v) for v in plan.directions], **margin_record(plan)}
 
 
 def scene_record(case: dict) -> dict:
@@ -293,7 +299,9 @@ def run_case(case: dict, path: Path) -> None:
     path.with_suffix(".scene.json").write_text(json.dumps(record, indent=1, default=str))
     scenario, _, geometry = build(case)
     config = make_transport_planner_config(curvature_limit_inv_m=case["kappa"], clearance_m=0.10,
-                                           max_expansions=30000)
+                                           max_expansions=30000,
+                                           **({} if case.get("margin_ratio") is None else
+                                              {"margin_ratio": case["margin_ratio"]}))
     trace: list = []
     started = time.monotonic()
     plan = plan_transport(scenario, config, geometry=geometry, return_to=scenario.start_rear, trace=trace)
@@ -336,12 +344,15 @@ def main() -> None:
     parser.add_argument("--only", choices=("aisle", "trailer"))
     parser.add_argument("--dry", action="store_true", help="write the scenes and goal poses, plan nothing")
     parser.add_argument("--trailer-row-gaps", type=float, nargs="+", default=[TRAILER_GAP_M])
+    parser.add_argument("--margin-ratio", type=float, default=None,
+                        help="the mission curvature ladder (plan 2026-12-11): every leg search tries this share of the "
+                             "case's curvature first; unset plans as before")
     parser.add_argument("--kappa-scale", type=float, default=1.0,
                         help="scale every case's curvature (sim real defects plan 3.4: play_curvature_scale for a half "
                         "play; names carry the scaled value)")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    todo = cases(args.only, tuple(args.trailer_row_gaps), args.kappa_scale)
+    todo = cases(args.only, tuple(args.trailer_row_gaps), args.kappa_scale, args.margin_ratio)
     (args.output / "cases.json").write_text(json.dumps(todo, indent=1))
     if args.dry:
         for case in todo:

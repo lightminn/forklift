@@ -9384,7 +9384,10 @@ class MissionCore:
     def reapproach_planner_config(self, config):
         """Leg-failures plan B1: the re-approach plans with its curvature limit capped at
         ``d7_reapproach_curvature_inv_m`` when a launcher sets one -- a gentler S whose reversal the steering rate
-        follows (None: the config as given)."""
+        follows (None: the config as given). The curvature ladder's margin is not used here
+        (docs/plans/2026-12-11-mission-curvature-ladder.md D4: its box, length and dry-run checks follow the search)."""
+        if getattr(config, "margin_ratio", None) is not None:
+            config = replace(config, margin_ratio=None)
         cap_ = getattr(self.options, "d7_reapproach_curvature_inv_m", None)
         if cap_ is None:
             return config
