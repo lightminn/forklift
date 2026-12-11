@@ -293,3 +293,15 @@ def test_a_part_bit_raised_with_the_expiry_or_during_the_braking_keeps_the_braki
     r.mcu.faults |= FaultFlag.STEER_OUT_OF_RANGE  # one of the five
     rec = r.cycle()
     assert r.arbiter.mode == "STOPPED" and rec.get("stop") == "video_brake_fault"
+
+
+def test_a_wheel_bit_raised_with_the_expiry_keeps_the_braking():
+    """Codex impl r1 #1: a newer image puts a stuck or wrong-way wheel open loop and keeps braking -- a plain session's
+    invalid speed is no STOP over the board's own STOPPING (its DISARM would cut the braking)."""
+    for bit in (FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R):
+        r = video_rig()
+        drive_on_video(r)
+        expire_now(r, bit)
+        rec = r.cycle()
+        assert r.bridge.video_brake is not None and rec.get("stop") is None, (bit, rec)
+        assert not any(isinstance(m, Disarm) for _t, m in r.sent[-3:])

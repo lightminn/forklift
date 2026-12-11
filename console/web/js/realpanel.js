@@ -208,6 +208,8 @@ function recordWhy(line) {
 }
 function warnedText(w) {
   if (w.file === "record") return `${REC_ITEM[w.key] ?? w.key} ${recordWhy(w.line)} — 경고 후 진행`;
+  // plan 2026-12-11-fw-minimal-stops row 24: the board converts the lift heights with another calibration
+  if (w.file === "board" && w.key === "vehicle_calibration") return "보정값 불일치: 승강 높이 신뢰 낮음 — 경고 후 진행";
   return `${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정 — 공칭값 사용`;
 }
 const BYPASS_NOTE = { imu: " (기울기 감시 꺼짐)" };
@@ -234,6 +236,7 @@ export function preconditionRows(status, rejectText = (r) => r) {
   for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
     out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
       text: w.file === "record" ? `경고 — ${w.precondition} ${warnedText(w)}`
+        : w.file === "board" && w.key === "vehicle_calibration" ? `경고 — ${w.precondition} ${warnedText(w)}`
         : `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
   }
   for (const r of Array.isArray(pre.runtime) ? pre.runtime : []) {

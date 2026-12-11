@@ -917,6 +917,9 @@ class TeleopBridge:
         # the real truck's safety watch (docs/design/2026-11-16-real-safety-watch.md): None = off
         self.watch = safety_watch
         self._watch_rx: int | None = None  # the STATE receipt the watch last judged
+        # a STATE accepted since the last watch step reported its current sense invalid (Codex impl r1 #2: the watch
+        # judges the newest STATE only; an older one of the same cycle still resets the current hold)
+        self._cs_invalid_seen = False
         self._wheel_target: tuple[tuple[float, float], int] = ((0.0, 0.0), 0)  # last queued DRIVE's wheels, expiry
         # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): None = the session as before
         self.parts = parts
@@ -1421,6 +1424,11 @@ class TeleopBridge:
         st = self.host.state
         return z is None or st is None or st.boot_id != z[0] or st.mcu_time_us - z[1] < REVERSE_HOLD_S * 1e6
 
+    def note_state(self, state) -> None:
+        """Every STATE the host accepted (the bridge's on_state, plain and DEGRADE): what the watch must not miss
+        between its steps."""
+        self._cs_invalid_seen = self._cs_invalid_seen or bool(current_skip(state))
+
     def observe_state(self, state) -> dict:
         """DEGRADE (plan 2.6's order): take this STATE into the MT reading and say what the scan permit's odometry
         may rest on -- the steering (cut, off, flagged invalid or unreadable) and each MT (missing)."""
@@ -1579,7 +1587,12 @@ class TeleopBridge:
             rec["permit"] = self.permit_view()
         # design 3/4: an invalid speed while driving, or a bound over the limit, is a STOP (not only the latch); a
         # DEGRADE session's unmeasured speed is neither (plan 2.2: only a measured overspeed stops)
-        if was_driving and not reading.speed.valid and not self._unmeasured(reading):
+        # the board already braking (its STOPPING) is decided by the MCU STOPPING path below -- a newer image raises a
+        # wheel bit there and keeps braking, and this STOP's DISARM would cut it (plan 2026-12-11-fw-minimal-stops 2,
+        # Codex impl r1 #1); anything there that is not the video expiry is today's STOPPED
+        st_now = self.host.state
+        mcu_stopping = st_now is not None and st_now.mode == Mode.STOPPING
+        if was_driving and not reading.speed.valid and not self._unmeasured(reading) and not mcu_stopping:
             self._stop(now_ns, "speed_invalid", rec)
             self._urgent = True
         elif a.armed and reading.speed.valid and reading.speed.bound_mps > self.limit_mps \
@@ -1703,6 +1716,7 @@ class TeleopBridge:
         rx = self.host.state_rx_ns
         new = st is not None and rx is not None and rx != self._watch_rx
         self._watch_rx = rx
+        cs_seen, self._cs_invalid_seen = self._cs_invalid_seen, False
         wheels, expires = self._wheel_target
         target = wheels if now_ns < expires else (0.0, 0.0)  # an expired DRIVE: the MCU's own stop has the wheels
         res = self.watch.step(
@@ -1712,7 +1726,8 @@ class TeleopBridge:
             # plan 2.5: open-loop wheels differ from their targets by design -- the wheel watch is not judged in a
             # DEGRADE session (the current watch is); elsewhere it is judged and only warns. A current sense the board
             # reports invalid is not judged at all (plan 2026-12-11-fw-minimal-stops 2: the STATE keeps its last value)
-            skip=(frozenset({"watch_wheel"}) if self.degrade else frozenset()) | current_skip(st),
+            skip=(frozenset({"watch_wheel"}) if self.degrade else frozenset()) | current_skip(st)
+            | (frozenset({"watch_current"}) if new and cs_seen else frozenset()),
             **({} if self.degrade else {"warn": frozenset({"watch_wheel"})}))
         if res.values:
             rec["watch"] = dict(res.values)
@@ -1840,7 +1855,10 @@ class TeleopBridge:
         # a part bit a newer image raises while it keeps braking is no other stop (plan 2026-12-11-fw-minimal-stops 2)
         if not faults & timeout or faults & ~timeout & ~self._armed_faults & int(FW_STOP_FAULTS):
             return False
-        if a.mode != "TELEOP" or (self._urgent and a.preempt_latch != "stale_video"):
+        # the arbiter's own no_feedback in this cycle, taken only because that part bit made the speed unmeasured, is
+        # the same stop too (Codex impl r1 #1): the braking goes on, under the stale_video latch
+        part_only = a.preempt_latch == "no_feedback" and bool(faults & int(_SPEED_BITS))
+        if a.mode != "TELEOP" or (self._urgent and a.preempt_latch != "stale_video" and not part_only):
             return False
         return True
 

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from forklift_core.hostclock import mono_budget_s
+from forklift_core.live.odom_history import ENCODER_CUT  # one copy (plan 2026-12-11-fw-minimal-stops 2)
 from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, wheel_count_delta
 from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
@@ -35,7 +36,6 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 
 REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
-ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
 _WHEEL_JUMP = (FaultFlag.ENCODER_JUMP_L, FaultFlag.ENCODER_JUMP_R)  # each wheel's own count-jump bit
 HISTORY_S = 2.0
 # The speed the timing table is drawn at when the permit judges (lead 2026-12-09, A'): at the 0.5 m/s teleop limit
@@ -398,7 +398,8 @@ class ScanPermit:
         position from counts that cannot be trusted); a driven wheel whose counts stand starts the scan hold."""
         s = sample.state
         cut = bool(int(s.fault_flags) & int(ENCODER_CUT))
-        steer = s.steering_rad
+        # a steering cut for its arming may report a finite angle again while its bit is set: none (as odometry_step)
+        steer = math.nan if int(s.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID) else s.steering_rad
         use = None  # both wheels
         ref_only = False
         wheels = (0, 1)  # the wheels trusted at both ends of this interval: the scan hold reads only these
