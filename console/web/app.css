@@ -300,6 +300,7 @@ select { border: 1px solid var(--line-2); background: var(--panel-2); border-rad
 .why-banner .btn { font-size: 18px; padding: 8px 18px; }
 .hub-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 6px 18px; background: var(--panel-2); border-bottom: 1px solid var(--line); font-size: 13px; }
 .hub-bar[hidden] { display: none; }
+#hub-gate[data-tone="wait"] { color: var(--warn); border-color: var(--warn); }
 .guidance { color: var(--muted); font-size: 11.5px; }
 .guidance summary { cursor: pointer; }
 .monitor-alert { color: #fff; background: var(--crit); font-weight: 600; padding: 3px 10px; border-radius: 6px; }

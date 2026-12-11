@@ -355,6 +355,21 @@ def test_the_hub_passes_its_gate_and_fd_arguments_to_the_child(tmp_path):
     run(go())
 
 
+def test_the_hub_gives_the_child_its_own_web_root(tmp_path):
+    # Codex PR-2 r1 P2-5: the page comes from the child while it listens -- an older bench tools copy would drop the bar
+    async def go():
+        async with Rig(tmp_path) as r:
+            r.hub.web_root = tmp_path / "web"
+            assert (await r.hub.switch("teleop"))[0]
+            for _ in range(50):
+                line = next((t for t in r.hub.child.tail if t.startswith("fake child up")), None)
+                if line is not None:
+                    break
+                await asyncio.sleep(0.05)
+            assert f"'--web-root', '{tmp_path / 'web'}'" in line
+    run(go())
+
+
 def test_the_lease_ids_are_per_page_and_an_ack_counts_before_its_state():
     """Codex PR-1b r2 P2-4: an ack (to the asking page only) makes that page the holder before the next state; an older
     page's ack arriving late never takes the holder's lease id."""

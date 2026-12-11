@@ -345,3 +345,14 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
   - its one button is "이전 모드로 되돌리기 (<mode>)" after a failed switch (`revert`), or "다시 켜기" after an exit or the restart limit (`mode` to the same mode).
 - **Requests** carry the hub's `epoch`, the page's `client_id` and `request_id`, and the lease id only while this page holds it (`session.generations.lease_id`). A refusal is shown beside the bar in words. A failed step adds nothing there, because the top row already says it.
 - **Tests:** `console/web/test/hub.test.mjs` (9), with `tests/unit/console/test_hub_bar.py` for Node and the wiring. A local run of the hub with the fake children showed the bar in off mode and the failure row after pressing 벤치.
+
+**Codex PR-2 round 1** (no P1; six P2, all taken):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | Pressing the running mode's button restarted its console (the hub stops the child even for the same mode) | The running mode's button is disabled while its console listens without a failure; the top row's "다시 켜기" restarts after an exit or a failure |
+| P2-2 | A failed switch hid the unconfirmed stop of the same switch; a console that ended after its late-listen failure hid its exit | The failure row carries the stop warning and the later exit, offering "다시 켜기" when there is no previous mode |
+| P2-3 | A reopened `/hub/api` could send the old screen's epoch before its first status (a restarted hub counts from 0) | Every control is held from the close until the new socket's first status |
+| P2-4 | A bench entered from the bar did not take the free lease (the take runs only with the bench screen shown) | A bench switch this page asked opens the bench screen once mounted, the operator's own path to it |
+| P2-5 | The page comes from the child while it listens; a bench tools copy from an older commit has no bar | The hub passes its own `--web-root` in `CONSOLE_HUB_ARGS` (both backends take it) |
+| P2-6 | The operator could not tell a measured stand from outputs merely off | `bench_state.handover` is drawn beside the bar: what the gate waits for, or what it opened on (`outputs_off_only` in the waiting colour) |

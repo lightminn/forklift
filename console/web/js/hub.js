@@ -20,20 +20,27 @@ function lastLine(tail) {
 }
 
 // The bar, the top row and the one action from a hub_status; null when it is not the hub's status.
-export function hubView(st, { clientId = null } = {}) {
+// ``live`` false: the /hub/api socket closed and the new one has not sent its first status yet -- every control is
+// held, since a request now would carry the old screen's epoch (a restarted hub counts from 0 again; Codex PR-2 r1 P2-3).
+export function hubView(st, { clientId = null, live = true } = {}) {
   if (!st || st.t !== "hub_status") return null;
   const modes = [...(Array.isArray(st.modes) ? st.modes : []), "off"];
   const switching = st.switching ?? null;
   const other = st.lease_holder != null && st.lease_holder !== clientId;
-  const blocked = switching ? "모드 바꾸는 중" : other ? "다른 화면이 조종 권한을 가짐" : null;
-  const buttons = modes.map((mode) => ({ mode, label: ko(mode), pressed: mode === st.mode, disabled: blocked !== null,
-                                          title: blocked ?? "" }));
+  const blocked = !live ? "허브에 다시 연결하는 중" : switching ? "모드 바꾸는 중"
+    : other ? "다른 화면이 조종 권한을 가짐" : null;
+  // the mode already running is not pressed again: the hub would restart its console (Codex PR-2 r1 P2-1); after an
+  // exit or a failure the top row's own button restarts it
+  const running = (mode) => mode === st.mode && (mode === "off" || Boolean(st.child?.listening && !st.failed));
+  const buttons = modes.map((mode) => ({ mode, label: ko(mode), pressed: mode === st.mode,
+                                          disabled: blocked !== null || running(mode),
+                                          title: blocked ?? (running(mode) ? "실행 중" : "") }));
   let line;
   if (switching && switching.step === "reaping") {
     line = `${ko(switching.from)} 콘솔이 종료됨 · 남은 프로세스 정리 중`;
   } else if (switching) {
     line = `모드 바꾸는 중 · ${switching.from && switching.from !== "off" ? `${ko(switching.from)} 닫는 중(정지 확인) → ` : ""}`
-      + `${ko(switching.to)} 켜는 중`;
+      + (switching.to === "off" ? "콘솔 끄는 중" : `${ko(switching.to)} 켜는 중`);
   } else if (st.mode === "off") {
     line = "콘솔 꺼짐";
   } else if (st.child && st.child.listening) {
@@ -53,9 +60,15 @@ export function hubView(st, { clientId = null } = {}) {
     if (f.holder) parts.push(`보드 보유: pid ${f.holder.pid} (${f.holder.tool ?? "?"})`);
     const tail = lastLine(f.tail);
     if (tail && !String(f.reason ?? "").includes(tail)) parts.push(tail);
+    // a console reported late that has since ended by itself: its exit too (Codex PR-2 r1 P2-2)
+    const endedLate = f.step === "start" && !Number.isInteger(f.code) && !st.child && ex && ex.mode === f.mode;
+    if (endedLate) parts.push(`이후 종료 (exit ${ex.code})${lastLine(ex.tail) ? `: ${lastLine(ex.tail)}` : ""}`);
+    // the stop this switch could not confirm stays beside its failure (Codex PR-2 r1 P2-2)
+    if (st.last_stop?.warning) parts.push(st.last_stop.warning);
     why = { tone: "bad", text: parts.join(" · ") };
-    if (f.step === "restart_limit") action = { kind: "mode", to: f.mode, label: `다시 켜기 (${ko(f.mode)})` };
-    else if (st.previous_mode) action = { kind: "revert", label: `이전 모드로 되돌리기 (${ko(st.previous_mode)})` };
+    if (f.step === "restart_limit" || (endedLate && !st.previous_mode)) {
+      action = { kind: "mode", to: f.mode, label: `다시 켜기 (${ko(f.mode)})` };
+    } else if (st.previous_mode) action = { kind: "revert", label: `이전 모드로 되돌리기 (${ko(st.previous_mode)})` };
   } else if (!switching && !st.child && st.mode !== "off" && ex && ex.mode === st.mode) {
     const tail = lastLine(ex.tail);
     why = { tone: "bad", text: `${ko(ex.mode)} 콘솔이 종료됨 (exit ${ex.code})${tail ? `: ${tail}` : ""}` };
@@ -65,6 +78,32 @@ export function hubView(st, { clientId = null } = {}) {
   }
   if (action) action.disabled = blocked !== null;
   return { buttons, line, hint: switching ? "" : SWITCH_HINT, why, action };
+}
+
+const GATE_KO = {
+  "handover:no_state": "보드 상태가 오지 않음",
+  "handover:waiting_disarmed": "보드가 DISARMED 가 되기를 기다림",
+  "handover:standing": "바퀴 정지 확인 중",
+  "handover:no_wheel_measurement": "바퀴 측정 없음 — DISARMED 유지로 대신함",
+};
+const EVIDENCE_KO = {
+  wheels_still: "두 바퀴 정지",
+  one_wheel_still: "한쪽 바퀴만 읽고 정지",
+  outputs_off_only: "바퀴 측정 없음 · 출력 꺼짐만 확인(차 정지는 재지 않음)",
+};
+
+// The new console's hand-over gate (bench_state.handover, plan 3): what it waits for, or what it opened on -- the
+// operator can tell a measured stand from outputs merely off (Codex PR-2 r1 P2-6). null: no gate.
+export function handoverText(h) {
+  if (!h) return null;
+  if (!h.opened) {
+    const need = Number.isFinite(h.need_s) ? ` · ${(h.stand_s ?? 0).toFixed(1)}/${h.need_s} s` : "";
+    return { tone: "wait", text: `이전 모드 정지 확인 대기 — ${GATE_KO[h.reason] ?? h.reason ?? "?"}${need}` };
+  }
+  const e = h.evidence;
+  if (!e) return null;
+  return { tone: e.kind === "outputs_off_only" ? "wait" : "ok",
+           text: `정지 확인 근거: ${EVIDENCE_KO[e.kind] ?? e.kind} ${Number(e.stand_s ?? 0).toFixed(1)} s` };
 }
 
 // The request a press sends on /hub/api: the hub's own epoch, this page's client id and, while this page holds the

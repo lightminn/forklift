@@ -24,7 +24,12 @@ def test_the_page_draws_the_bar_only_from_the_hubs_status():
     dom = (ROOT / "console" / "web" / "js" / "hub_dom.js").read_text(encoding="utf-8")
     assert 'fetch("/hub/status"' in dom and 'first.t !== "hub_status"' in dom and "/hub/api" in dom
     main = (ROOT / "console" / "web" / "js" / "main.js").read_text(encoding="utf-8")
-    assert "startHub({ clientId, leaseId: () => m.session.generations.lease_id, log })" in main
+    assert "startHub({ clientId, leaseId: () => m.session.generations.lease_id, log, onEntered: openEnteredView })" in main
+    assert "hubGate(m.session.benchState?.handover ?? null)" in main
+    # a bench switch this page asked opens the bench screen (its free-lease take runs): one press (Codex PR-2 r1 P2-4)
+    assert 'document.getElementById("bn-rail")' in main and "rail.click()" in main
+    # requests are held from a closed socket until the new one's first status (Codex PR-2 r1 P2-3)
+    assert "if (!live || !ws" in dom and "live = false;" in dom
     html = (ROOT / "console" / "web" / "index.html").read_text(encoding="utf-8")
     # the hub's top row sits with the stop reason, above the bar
     assert html.index('id="hub-why"') < html.index('id="why-banner"') < html.index('id="hub-bar"')

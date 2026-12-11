@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hubReplyText, hubRequest, hubView } from "../js/hub.js";
+import { handoverText, hubReplyText, hubRequest, hubView } from "../js/hub.js";
 
 const BASE = { t: "hub_status", mode: "teleop", default_mode: "teleop", epoch: 3, modes: ["teleop", "bench"],
                previous_mode: null, child: { mode: "teleop", pid: 10, port: 8770, since: null, listening: true, stopping: false },
@@ -15,7 +15,8 @@ test("not the hub's status draws nothing", () => {
 test("running: the configured modes and off, the current one pressed, one press each", () => {
   const v = hubView(st(), { clientId: "me" });
   assert.deepEqual(v.buttons.map((b) => [b.mode, b.label, b.pressed, b.disabled]),
-                   [["teleop", "원격조종", true, false], ["bench", "벤치", false, false], ["off", "끔", false, false]]);
+                   [["teleop", "원격조종", true, true], ["bench", "벤치", false, false], ["off", "끔", false, false]]);
+  assert.equal(v.buttons[0].title, "실행 중"); // pressing the running mode would restart its console (Codex PR-2 r1 P2-1)
   assert.equal(v.line, "원격조종 실행 중");
   assert.match(v.hint, /DISARM/);
   assert.equal(v.why, null);
@@ -24,7 +25,7 @@ test("running: the configured modes and off, the current one pressed, one press 
 
 test("another page's lease or a switch under way disables every button", () => {
   assert.ok(hubView(st({ lease_holder: "other" }), { clientId: "me" }).buttons.every((b) => b.disabled));
-  assert.ok(hubView(st({ lease_holder: "me" }), { clientId: "me" }).buttons.every((b) => !b.disabled));
+  assert.ok(hubView(st({ lease_holder: "me" }), { clientId: "me" }).buttons.slice(1).every((b) => !b.disabled));
   const v = hubView(st({ switching: { from: "teleop", to: "bench", step: "stopping", why: "request" } }), { clientId: "me" });
   assert.ok(v.buttons.every((b) => b.disabled));
   assert.equal(v.line, "모드 바꾸는 중 · 원격조종 닫는 중(정지 확인) → 벤치 켜는 중");
@@ -83,4 +84,45 @@ test("refusals in words", () => {
   assert.equal(hubReplyText({ ok: false, why: "mode_not_configured:operating" }), "운용 모드는 아직 설정되지 않음");
   assert.equal(hubReplyText({ ok: false, why: "lock" }), null); // the top row has it
   assert.equal(hubReplyText({ ok: false, why: "odd" }), "odd");
+});
+
+test("until the reopened socket sends its first status every control is held (Codex PR-2 r1 P2-3)", () => {
+  const v = hubView(st({ child: null, previous_mode: "bench", failed: { step: "lock", mode: "teleop", reason: "x" } }),
+                    { clientId: "me", live: false });
+  assert.ok(v.buttons.every((b) => b.disabled && b.title === "허브에 다시 연결하는 중"));
+  assert.equal(v.action.disabled, true);
+});
+
+test("a failed or ended running mode can be restarted from its button again", () => {
+  const ended = hubView(st({ child: null, last_exit: { mode: "teleop", code: 1, tail: [] } }), { clientId: "me" });
+  assert.equal(ended.buttons[0].disabled, false);
+  const failed = hubView(st({ failed: { step: "start", mode: "teleop", reason: "x" } }), { clientId: "me" });
+  assert.equal(failed.buttons[0].disabled, false);
+  assert.equal(hubView(st({ mode: "off", child: null }), { clientId: "me" }).buttons[2].disabled, true);
+});
+
+test("a failure keeps the unconfirmed stop beside it, and a late console's own exit (Codex PR-2 r1 P2-2)", () => {
+  const v = hubView(st({ mode: "bench", child: null, previous_mode: "teleop",
+                         last_stop: { mode: "teleop", confirmed: false, warning: "이전 모드의 정지 확인 없음: no closing verdict" },
+                         failed: { step: "port", mode: "bench", reason: "백엔드 포트 8770 을 다른 프로세스가 잡고 있음" } }));
+  assert.match(v.why.text, /백엔드 포트 .* · 이전 모드의 정지 확인 없음: no closing verdict$/);
+  assert.equal(v.action.kind, "revert");
+  const late = hubView(st({ mode: "bench", child: null, previous_mode: null,
+                            failed: { step: "start", mode: "bench", tail: [], reason: "bench 콘솔이 60 s 안에 열리지 않음" },
+                            last_exit: { mode: "bench", code: 4, tail: ["gave up"] } }));
+  assert.match(late.why.text, /이후 종료 \(exit 4\): gave up/);
+  assert.deepEqual([late.action.kind, late.action.to], ["mode", "bench"]);
+  assert.equal(hubView(st({ switching: { from: "teleop", to: "off", step: "stopping", why: "request" } })).line,
+               "모드 바꾸는 중 · 원격조종 닫는 중(정지 확인) → 콘솔 끄는 중");
+});
+
+test("the hand-over gate: what it waits for, and what it opened on (Codex PR-2 r1 P2-6)", () => {
+  assert.equal(handoverText(null), null);
+  assert.deepEqual(handoverText({ opened: false, reason: "handover:standing", stand_s: 0.2, need_s: 0.5 }),
+                   { tone: "wait", text: "이전 모드 정지 확인 대기 — 바퀴 정지 확인 중 · 0.2/0.5 s" });
+  assert.deepEqual(handoverText({ opened: true, evidence: { kind: "wheels_still", stand_s: 0.52 } }),
+                   { tone: "ok", text: "정지 확인 근거: 두 바퀴 정지 0.5 s" });
+  const off = handoverText({ opened: true, evidence: { kind: "outputs_off_only", stand_s: 3.01 } });
+  assert.equal(off.tone, "wait");
+  assert.match(off.text, /출력 꺼짐만 확인\(차 정지는 재지 않음\) 3.0 s$/);
 });

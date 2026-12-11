@@ -28,7 +28,7 @@ import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
 import { caseAViewFor } from "./realpanel.js";
 import { createBenchController } from "./bench.js";
 import { noteLeaseButton, renderBench, syncBench } from "./bench_dom.js";
-import { startHub } from "./hub_dom.js";
+import { hubGate, startHub } from "./hub_dom.js";
 
 const TELEOP_MIN_INTERVAL_MS = 33; // ~30 Hz cap: a fast display must not flood ticks
 // R2-3 (b): a teleop is good for 0.30 s from the tick it echoes -- about 0.2 s from this page's send. Past that the MCU
@@ -214,7 +214,20 @@ const clientId = tabClientId();
 m.session = createSession({ clientId, send, now: () => performance.now(), newId: randomId,
   onStaleToken: () => control?.close() });
 // console hub PR-2: the mode bar, only when the page is served through the hub (its /hub/status answers)
-startHub({ clientId, leaseId: () => m.session.generations.lease_id, log });
+startHub({ clientId, leaseId: () => m.session.generations.lease_id, log, onEntered: openEnteredView });
+
+// a bench switch this page asked: open the bench screen once it is mounted, the operator's own path to it, so its
+// free-lease take runs (Codex PR-2 r1 P2-4); given up after a minute
+function openEnteredView(mode) {
+  if (mode !== "bench") return;
+  const since = Date.now();
+  const tick = () => {
+    const rail = document.getElementById("bn-rail");
+    if (rail) rail.click();
+    else if (Date.now() - since < 60_000) setTimeout(tick, 250);
+  };
+  tick();
+}
 // mission queue plan D7: the queue in this tab's sessionStorage, the saved transports in localStorage (either may be
 // unavailable: the queue then says it is not stored)
 const storage = (name) => {
@@ -1341,6 +1354,7 @@ setInterval(() => {
   render(m);
   renderRealPanel(m, clientId); // 5c-1b: the real truck's operator panel
   renderBench(m, { rejectText }); // the bench screen, when there is one
+  hubGate(m.session.benchState?.handover ?? null); // the bench console's hand-over gate beside the hub bar
   if (m.wz.open && m.session.state?.mode && ["AUTO", "TELEOP", "STOPPED"].includes(m.session.state.mode)) closeWizard();
   refreshWizard();
   const stale = staleness({

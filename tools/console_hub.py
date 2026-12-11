@@ -234,8 +234,13 @@ class Hub:
     async def _start_child(self, mode: str) -> Child:
         r, w = os.pipe()
         os.set_blocking(r, False)
-        env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port),
-                   CONSOLE_HUB_ARGS=f"--handover-gate --hub-fd {w}", PYTHONUNBUFFERED="1")
+        args = f"--handover-gate --hub-fd {w}"
+        # the page the hub serves comes from the child while it listens: the hub's own web root, so a bench tools
+        # copy synced from an older commit still draws the mode bar (Codex PR-2 r1 P2-5). The start scripts split the
+        # value on blanks, so a root with one is left to the child's default.
+        if self.web_root is not None and not any(c.isspace() for c in str(self.web_root)):
+            args += f" --web-root {self.web_root}"
+        env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port), CONSOLE_HUB_ARGS=args, PYTHONUNBUFFERED="1")
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.runners[mode], stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,

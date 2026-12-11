@@ -3,12 +3,26 @@
 // The bar's state comes from /hub/api, which pushes the status on every change; a closed socket (the hub restarting)
 // is opened again every 2 s.
 
-import { hubReplyText, hubRequest, hubView } from "./hub.js";
+import { handoverText, hubReplyText, hubRequest, hubView } from "./hub.js";
 
 const $ = (id) => document.getElementById(id);
 const RETRY_MS = 2000;
 
-export async function startHub({ clientId, leaseId, log = () => {} }) {
+// The new console's hand-over gate beside the bar (bench_state.handover); nothing while no hub bar is drawn.
+export function hubGate(h) {
+  const el = $("hub-gate");
+  if (!el || $("hub-bar").hidden) return;
+  const v = handoverText(h);
+  el.hidden = !v;
+  if (v) {
+    el.textContent = v.text;
+    el.dataset.tone = v.tone;
+  }
+}
+
+// ``onEntered(mode)``: a switch this page asked went through (the bench panel opens, so its own free-lease take runs
+// -- one press, plan r1 P2-4; Codex PR-2 r1 P2-4).
+export async function startHub({ clientId, leaseId, log = () => {}, onEntered = () => {} }) {
   let res;
   try {
     res = await fetch("/hub/status", { cache: "no-store" });
@@ -26,9 +40,11 @@ export async function startHub({ clientId, leaseId, log = () => {} }) {
   let st = first;
   let ws = null;
   let seq = 0;
+  let live = false; // true once this socket's first status came (Codex PR-2 r1 P2-3)
+  const asked = new Map(); // request id -> the mode it asked
 
   function draw() {
-    const v = hubView(st, { clientId });
+    const v = hubView(st, { clientId, live });
     if (!v) return;
     $("hub-bar").hidden = false;
     const seg = $("hub-modes");
@@ -59,13 +75,15 @@ export async function startHub({ clientId, leaseId, log = () => {} }) {
   }
 
   function send(kind, to) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if (!live || !ws || ws.readyState !== WebSocket.OPEN) {
       $("hub-msg").textContent = "허브 연결 없음 · 다시 연결 중";
       return;
     }
     seq += 1;
+    const requestId = `${clientId}-${seq}`;
+    asked.set(requestId, kind === "mode" ? to : st.previous_mode);
     $("hub-msg").textContent = "";
-    ws.send(JSON.stringify(hubRequest(kind, st, { to, clientId, leaseId: leaseId(), requestId: `${clientId}-${seq}` })));
+    ws.send(JSON.stringify(hubRequest(kind, st, { to, clientId, leaseId: leaseId(), requestId })));
   }
 
   function open() {
@@ -80,15 +98,22 @@ export async function startHub({ clientId, leaseId, log = () => {} }) {
       }
       if (msg.t === "hub_status") {
         st = msg;
+        live = true;
         draw();
       } else if (msg.t === "hub_reply") {
+        const mode = asked.get(msg.request_id);
+        asked.delete(msg.request_id);
         const text = hubReplyText(msg);
         $("hub-msg").textContent = text ?? "";
         if (text) log(`모드 요청 · ${text}`, "warn");
+        if (msg.ok && mode) onEntered(mode);
       }
     };
     ws.onclose = () => {
       ws = null;
+      live = false;
+      asked.clear();
+      draw();
       setTimeout(open, RETRY_MS);
     };
   }
