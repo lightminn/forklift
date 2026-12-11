@@ -12852,7 +12852,7 @@ def validate_before_isaac(args: argparse.Namespace) -> dict:
     if half_play_ != 0.0 or not math.isfinite(half_play_):
         # plan 2026-12-10-sim-real-defects 3.4 (lead 2026-12-10): saturated, a played wheel drives the limit minus half
         # the play (26811: 0.24-0.27 against the tracker's 0.36), so both curvatures keep their shares of that reach
-        from forklift_core.control.steering_play import PLAY_REACH_RATIO, play_curvature_scale
+        from forklift_core.control.steering_play import play_curvature_scale
 
         g_ = args.drive_geometry
         # the loaded rule's curvature was measured without the play's loss (Codex curvature review 1 P2)
@@ -12862,11 +12862,9 @@ def validate_before_isaac(args: argparse.Namespace) -> dict:
             scale_ = play_curvature_scale(g_.wheelbase_m, g_.track_m, g_.max_steering_rad, half_play_)
         except ValueError as exc:
             require(False, f"--steer-half-play-rad: {exc}")
-        # the planner also keeps the measured reach ratio (2026-12-11): the tracker keeps the command reach to correct
-        # with, the teleop cap (live_arbiter_config) the plain scale
-        settings = {**settings, "planner_curvature_inv_m": settings["planner_curvature_inv_m"] * scale_ * PLAY_REACH_RATIO,
+        settings = {**settings, "planner_curvature_inv_m": settings["planner_curvature_inv_m"] * scale_,
                     "tracker_curvature_inv_m": settings["tracker_curvature_inv_m"] * scale_}
-        args.curvature_play = {"half_play_rad": half_play_, "scale": scale_, "reach_ratio": PLAY_REACH_RATIO,
+        args.curvature_play = {"half_play_rad": half_play_, "scale": scale_,
                                "planner_inv_m": settings["planner_curvature_inv_m"],
                                "tracker_inv_m": settings["tracker_curvature_inv_m"]}
     if getattr(args, "loaded_curvature_rule", None) is not None:

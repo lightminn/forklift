@@ -327,15 +327,14 @@ def test_last_reading_keeps_the_gap_before_the_cap_and_changes_nothing():
     assert a.last_reading is None  # standing: no reading this step
 
 
-def test_the_planner_scale_keeps_the_measured_reach_ratio_only_with_a_play():
+def test_the_measured_reach_ratio_is_the_survey_tours_and_the_runner_keeps_the_plain_scale():
     """2026-12-11 (lead, pre-registered seed pairs 98 and 20): at full command the truck realized 0.84 of the play
-    rule's curvature (tyre slip ~0.86-0.89 of the kinematic curvature even without defects), so the planner plans at
-    that share; exactly 1.0 without a play, the tracker's scale unchanged."""
-    from forklift_core.control.steering_play import PLAY_REACH_RATIO, play_curvature_scale, play_planner_scale
+    rule's curvature; a played survey tour plans at that share. The runner's mission planner does not (the A-D cases C,
+    D and B0 lost their paths at it) -- its half-play branch uses the plain scale."""
+    from pathlib import Path
+
+    from forklift_core.control.steering_play import PLAY_REACH_RATIO
 
     assert PLAY_REACH_RATIO == 0.84
-    assert play_planner_scale(0.66, 0.53, 0.2617993878, 0.0) == 1.0
-    assert play_planner_scale(0.66, 0.53, 0.2617993878, 0.0585) == pytest.approx(
-        play_curvature_scale(0.66, 0.53, 0.2617993878, 0.0585) * 0.84)
-    with pytest.raises(ValueError):
-        play_planner_scale(0.66, 0.53, 0.2617993878, -0.01)
+    runner = (Path(__file__).resolve().parents[3] / "sim/isaac/run_transport.py").read_text()
+    assert "PLAY_REACH_RATIO" not in runner

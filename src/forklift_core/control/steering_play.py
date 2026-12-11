@@ -199,7 +199,7 @@ class SteeringPlayLearner:
                 "learn_travel_m": self.learn_travel_m, "driven_m": self._driven_m}
 
 
-__all__ = ["PLAY_REACH_RATIO", "SteeringPlayLearner", "play_curvature_scale", "play_planner_scale"]
+__all__ = ["PLAY_REACH_RATIO", "SteeringPlayLearner", "play_curvature_scale"]
 
 
 def play_curvature_scale(wheelbase_m: float, track_m: float, max_steering_rad: float, half_play_rad: float) -> float:
@@ -224,12 +224,8 @@ def play_curvature_scale(wheelbase_m: float, track_m: float, max_steering_rad: f
 # same-seed pairs, seeds 98 and 20): the inner wheel came within 0.007 rad of limit - half play, but the body realized
 # only ~0.86 of that angle's kinematic curvature (tyre slip; ~0.89 even without defects), 0.238 of the 0.283 cap. A
 # planner at the rule's limit left the tracker nothing to correct with; at this share the tracker failures fell 8 -> 2
-# and 8 -> 1 for +7-11 % distance. The planner only: the tracker and teleop caps keep ``play_curvature_scale``.
+# and 8 -> 1 for +7-11 % distance. Applied by the survey tour's planner only (``tools/survey_tour.py``, a played tour's
+# default): the runner's mission planner keeps ``play_curvature_scale`` alone -- at 0.84 of it the measured-basis A-D
+# cases C, D and B0 had no path and factory seed 13's approach timed out (UBAI 20261211T085953Z) -- and the tracker and
+# teleop caps keep the plain scale.
 PLAY_REACH_RATIO = 0.84
-
-
-def play_planner_scale(wheelbase_m: float, track_m: float, max_steering_rad: float, half_play_rad: float) -> float:
-    """The planner's share of the steering limit's curvature with a known half play: ``play_curvature_scale`` times
-    ``PLAY_REACH_RATIO``; exactly 1.0 at ``h`` 0 (no play, no ratio)."""
-    scale = play_curvature_scale(wheelbase_m, track_m, max_steering_rad, half_play_rad)
-    return 1.0 if float(half_play_rad) == 0.0 else scale * PLAY_REACH_RATIO
