@@ -130,6 +130,11 @@ class ReplayScan(_Anchored):
         out, self._events = self._events, []
         return out
 
+    @property
+    def told_generation(self):
+        """The newest (feed_gen, producer_gen) told to SLAM (B3-2: the insert-depth observer's boundary)."""
+        return self._told_gen
+
     def scans(self, now_ns: int) -> list:
         self._advance(int(now_ns))
         out, self._ready = self._ready, []
@@ -237,6 +242,8 @@ class ReplayScan(_Anchored):
             elif i in kept:
                 from forklift_core.sensors.lidar_cfg import taken_source_key
 
+                if self._told_gen is not None:
+                    it[2].source_gen = self._told_gen  # B3-2: the observer's per-scan generation
                 self._ready.append(it[2])
                 self.counts["delivered"] += 1
                 self.counts[taken_source_key(it[1])] += 1  # C14: the image and range format delivered

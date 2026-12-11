@@ -98,6 +98,9 @@ class RealScan:
     # SLAM's count -- ``slam_fraction``), and the guard's closed sectors that held one; None / (): none
     no_return: np.ndarray | None = None
     no_return_closed: tuple = ()
+    # B3-2 (Codex impl round 1 P2-4): the producer generation the replay's source told SLAM when this scan was made
+    # (None: the source has none -- the operating run's boundaries are the loop's own count)
+    source_gen: object = None
     # with a policy, the frame's range format ("nr1", "nan0" or "none": lidar_cfg._ranges_mode); None: no policy
     no_return_mode: str | None = None
     # the adapter's receipt of the frame, core seconds (plan 2026-12-07 D2a: a receipt gap ends a sparse stretch --
