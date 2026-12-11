@@ -16,11 +16,12 @@ input's path is the next check's (design 4.4).
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.control.drive_permission import DrivePermission, arc_poses
+from forklift_core.control.drive_permission import DrivePermission, arc_poses, block_record
 from forklift_core.control.speed_chain import creep, slew_cap_stop
 
 KAPPA_STEP = 0.05  # 1/m between the arcs of the bundle
@@ -275,6 +276,19 @@ class BundlePermit:
     def __init__(self, config, refresh_m: float = REFRESH_M):
         self.config, self.refresh_m = config, refresh_m
         self._cache: dict = {}  # direction -> {"key", "perms": [(kappa, DrivePermission)], "since_m"}
+        # what the last answer's deciding arc met when it was not "ok"/"limit" (drive_permission.block_record; the
+        # autonomous survey's PR-2c diagnostic, nothing decides on it), else None
+        self.last_block: dict | None = None
+        self._installs: list = []  # (direction, arcs, wall ms, main-thread CPU ms) since take_installs
+
+    def take_installs(self) -> dict | None:
+        """The installs since the last call and each direction's installed arc count (plan 2026-12-11-teleop-permit-
+        cycle 4.1: the cycle record's measure of the bundle's cost); None when nothing was installed."""
+        done, self._installs = self._installs, []
+        if not done:
+            return None
+        return {"n": len(done), "arcs": [a for _, a, _, _ in done], "wall_ms": round(sum(w for *_, w, _ in done), 3),
+                "cpu_ms": round(sum(c for *_, c in done), 3), "dirs": [d for d, *_ in done]}
 
     def advance(self, driven_m: float) -> None:
         """Distance driven since the last call (sim distance, both directions count), for every installed arc."""
@@ -290,6 +304,7 @@ class BundlePermit:
         key = (snapshot_key, ends, len(curvatures))
         entry = self._cache.get(direction)
         if entry is None or entry["key"] != key or entry["since_m"] > self.refresh_m:
+            t0, c0 = time.perf_counter(), time.thread_time()
             walk = walk_m(cfg, check_speed_mps) + max(0.0, self.refresh_m - REFRESH_M)
             length = walk + cfg.stopping.distance_m(check_speed_mps) + cfg.step_m
             perms = []
@@ -300,19 +315,48 @@ class BundlePermit:
                             lookahead_m=walk)
                 perms.append((kappa, perm))
             entry = self._cache[direction] = {"key": key, "perms": perms, "since_m": 0.0}
-        best = (math.inf, "ok")
+            if len(self._installs) < 256:  # a caller that never takes them (Isaac live) keeps a bounded list
+                self._installs.append((direction, len(perms), (time.perf_counter() - t0) * 1e3,
+                                       (time.thread_time() - c0) * 1e3))
+        best, why = (math.inf, "ok"), None
         perms = entry["perms"]
-        for index, (_, perm) in enumerate(perms):
+        for index, (kappa, perm) in enumerate(perms):
             if index in (0, len(perms) - 1):
                 kappa_now = curvatures[0] if index == 0 else curvatures[-1]
                 result = perm.allowed_speed(now_s, sensors_last_s, current_pose=pose, curvature_inv_m=kappa_now,
                                             direction=direction, footprint=footprint, own_footprint=own_footprint,
                                             speed_cap_mps=check_speed_mps)
+                found = ("end", kappa_now, perm)
             elif now_s - perm.path_check.oldest_free_s > cfg.evidence_max_age_s:
                 result = (0.0, "evidence_stale")
+                found = ("arc", kappa, None)
             else:
                 left = perm.path_check.verified_m - perm._driven_since_m
                 result = (cfg.stopping.speed_for(left), perm.path_check.blocked or "ok")
+                found = ("arc", kappa, perm, left)
             if result[0] < best[0]:
-                best = result
+                best, why = result, found
+        self.last_block = None if why is None or best[1] in ("ok", "limit") else self._block(
+            snapshot, why, best[1], direction=direction, pose=pose, footprint=footprint)
         return best
+
+    @staticmethod
+    def _block(snapshot, found, reason: str, *, direction: int, pose, footprint) -> dict:
+        """The deciding arc's block record: an end arc by the branch its own answer took (its stop arc or its path),
+        an arc between by its advanced path."""
+        kind, kappa, perm = found[:3]
+        cells, verified, check = (), None, "arc"
+        if perm is not None and kind == "end":
+            ans = perm.last_answer or {}
+            if str(ans.get("branch")) in ("stop_arc", "stop_arc_only", "against_path_arc"):
+                check, cells, verified = "stop_arc", ans.get("arc_cells") or (), ans.get("arc_verified_m")
+            else:  # the path's distance left, as its limit reads it
+                left = None if ans.get("path_verified_m") is None else (
+                    float(ans["path_verified_m"]) - float(ans.get("driven_m") or 0.0))
+                check, cells, verified = "path", ans.get("path_cells") or (), left
+        elif perm is not None:
+            cells, verified = perm.path_check.blocked_cells, found[3]
+        if reason not in ("occupied", "unknown", "edge"):
+            cells = ()  # an answer stopped for another reason (stale evidence, a silent sensor) met no cell
+        return block_record(snapshot, cells, reason=reason, check=check, verified_m=verified, curvature_inv_m=kappa,
+                            direction=direction, pose=pose, footprint=footprint)

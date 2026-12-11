@@ -226,3 +226,25 @@ def test_the_runner_builds_the_worker_config_through_the_one_helper():
     src = (ROOT / "sim/isaac/run_transport.py").read_text()
     assert "obstacle_module.worker_config(layer_config, int(args.layer_worker_k))" in src
     assert 'layer_config["permission"]["latency_s"] = ' not in src  # the D5 latency is the helper's alone
+
+
+def test_a_permission_cell_names_the_stage_that_made_it():
+    # autonomous survey PR-2c: the block record's layer -- the scans' grid, the shadow memory, or a later stage (the
+    # known pallets); a diagnostic over references the install keeps, nothing decides on it
+    from forklift_core.control.drive_permission import RETAINED
+
+    def snap(state):
+        return GridSnapshot(state, np.full(state.shape, np.nan), 0.0, (0.0, 0.0, 0.0), 0, 1, {}, 0.0, 0.0, 0.05)
+
+    raw = np.full((4, 4), FREE, dtype=np.uint8)
+    raw[0, 0] = OCCUPIED
+    shadowed = raw.copy()
+    shadowed[1, 1] = RETAINED
+    final = shadowed.copy()
+    final[2, 2] = OCCUPIED
+    layer = MODULE.ObstacleLayer.__new__(MODULE.ObstacleLayer)
+    object.__setattr__(layer, "snapshot", snap(final))
+    assert layer.cell_source((0, 0)) is None  # no stages kept (a layer that never installed)
+    object.__setattr__(layer, "stage_snapshots", (snap(raw), snap(shadowed)))
+    assert [layer.cell_source(c) for c in ((0, 0), (1, 1), (2, 2), (3, 3), (9, 0))] == [
+        "live", "shadow", "known", "live", None]

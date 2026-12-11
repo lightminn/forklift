@@ -164,7 +164,7 @@ static void lift_zero_keeps_the_gap_rule(void)
     tick();
     CHECK_EQ_U(d.lturns.k.losses, 1);
     CHECK(!d.lift.valid);
-    /* armed: a stuck read faults the lift */
+    /* armed: a stuck read cuts the lift (plan 2026-12-11-fw-minimal-stops row 11), the arming goes on */
     mt_boot(100, 1);
     mt_move(-90);
     arm_and_zero();
@@ -173,7 +173,8 @@ static void lift_zero_keeps_the_gap_rule(void)
         link_msg m = drive_msg((uint16_t)(10 + i), 0, 0, 0, 150, echo_now());
         send(m);
     }
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.lift_cut && out.drvoff[DRIVE_CH_H] && out.duty[DRIVE_CH_H] == 0.0f);
     CHECK(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID);
 }
 
@@ -237,20 +238,22 @@ static void lift_loss_invalidates_until_power_reset(void)
     CHECK(!d.lift.valid);
     CHECK(isnan(s.lift_m));
     send(arm_msg(1, d.boot_id, echo_now()));
-    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
-    dg_arm(LINK_ARM_DEGRADE); /* a DEGRADE arming cuts the lift */
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* a plain arming cuts the lift too (row 17) */
+    CHECK(d.lift_cut);
+    send(simple(LINK_DISARM, 2));
+    dg_arm(LINK_ARM_DEGRADE); /* and a DEGRADE one */
     CHECK(d.lift_cut);
     CHECK(out.drvoff[DRIVE_CH_H] && out.duty[DRIVE_CH_H] == 0.0f);
     ticks(500);
     CHECK(!d.lift.valid); /* for the rest of the boot */
-    /* a loss while armed (not DEGRADE) faults and latches */
+    /* a loss while armed (not DEGRADE) cuts the lift for the arming, no FAULT (row 11) */
     mt_boot(2048, 1);
     arm_and_zero();
     in.abs_fresh[1] = false;
     ticks(4);
     in.abs_fresh[1] = true;
-    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
-    CHECK(d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(d.lift_cut && (d.fault_flags & DRIVE_FAULT_LIFT_SENSOR_INVALID));
     ticks(10);
     CHECK(!d.lift.valid);
 }
@@ -267,7 +270,8 @@ static void lift_non_power_reset_has_no_origin(void)
         drive_fill_state(&d, &s);
         CHECK(isnan(s.lift_m));
         send(arm_msg(1, d.boot_id, echo_now()));
-        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_SENSOR_INVALID);
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE); /* armed with the lift cut (row 17) */
+        CHECK(d.lift_cut);
     }
 }
 
@@ -448,6 +452,33 @@ static void lift_lower_is_refused_outside_a_cut_degrade_lift(void)
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
 }
 
+/* plan 2026-12-11-fw-minimal-stops row 23 (row 11's lift): a plain arming with its lift cut by the sensor lowers on L1
+   as a DEGRADE one does -- the open-loop press, only while held */
+static void lift_lowers_in_a_plain_arming(void)
+{
+    mt_boot(2048, 1);
+    mt_move(3000);
+    in.abs_fresh[1] = false;
+    ticks(4);
+    in.abs_fresh[1] = true;
+    ticks(5);
+    CHECK(!d.lift.valid);
+    dg_seq = 100;
+    send(arm_msg(dg_seq++, d.boot_id, echo_now()));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(!d.degrade && d.lift_cut);
+    send(drive_msg(dg_seq++, 0, 0, 0, 150, echo_now()));
+    uint16_t seq = dg_seq;
+    send(lower_msg(seq++, LOWER));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(h_lowering());
+    lower_run(40, LOWER, &seq, false);
+    CHECK(h_lowering());
+    send(lower_msg(seq++, 0)); /* released */
+    CHECK(h_off());
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+}
+
 static void lift_lowers_only_while_pressed(void)
 {
     for (int dsign = 1; dsign >= -1; dsign -= 2) {
@@ -576,15 +607,19 @@ static void lift_lower_starts_with_the_wheels_at_zero(void)
 
 static void lift_lower_never_below_the_bottom(void)
 {
-    /* a valid count past the 5 mm margin below travel_m: out of range, cut in DEGRADE -- the lowering stays off */
+    /* a valid count past the 5 mm margin below travel_m: out of range, not cut since plan 2026-12-11-fw-minimal-stops
+       row 12 -- it holds and is never pushed further down; L1 is a valid lift's bad value as ever */
     mt_boot(2048, 1);
     mt_move(mt_cnt_of(-0.016));
     CHECK(d.lift.valid && d.lift.out_of_range);
     dg_arm(LINK_ARM_DEGRADE);
-    CHECK(d.lift_cut);
+    CHECK(!d.lift_cut);
     uint16_t seq = dg_seq;
-    lower_run(200, LOWER, &seq, true);
-    CHECK(h_off());
+    send(lower_msg(seq++, LOWER));
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+    lower_run(200, 0, &seq, true);
+    CHECK(out.duty[DRIVE_CH_H] * (float)cfg.duty_sign[DRIVE_CH_H] >= 0.0f); /* never down */
+    CHECK(d.lift.position >= -0.0161f); /* moved inward at most, never further down */
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
 }
 
@@ -636,6 +671,7 @@ int main(void)
     lift_range_margin();
     lift_axis_config_validity();
     lift_lower_is_refused_outside_a_cut_degrade_lift();
+    lift_lowers_in_a_plain_arming();
     lift_lowers_only_while_pressed();
     lift_lower_press_is_capped();
     lift_lower_stops_on_the_bottom_current();

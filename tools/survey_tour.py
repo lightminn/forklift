@@ -805,8 +805,8 @@ class TourDriver:
         permit = s.get("permit") or {}
         blocked = permit.get("limit_mps") == 0.0 and permit.get("reason") in ("occupied", "unknown")
         if blocked and not self._blocked:
-            # the console exposes no blocked arc or cells: the pose, command and steering the permit held it at
-            # (Codex r6 diagnosis: what the next run needs to tell a real approach from arc margins)
+            # the pose, command and steering the permit held it at (Codex r6 diagnosis: what the next run needs to
+            # tell a real approach from arc margins); the permit carries what it met since PR-2c (check, cells, layer)
             self._event(now, "permit_blocked", pose=pose, permit=permit, applied=s.get("applied"),
                         steering_rad=s.get("steering_rad"), leg=self._leg)
         self._blocked = blocked

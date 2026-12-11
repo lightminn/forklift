@@ -10609,6 +10609,21 @@ class MissionCore:
                                                                                 world)],
                 **boxed_backoff_kwargs(self.options)}
 
+    def _blocked_backoff_kwargs(self, world, base: dict) -> dict:
+        """docs/plans/2026-12-11-real-blocked-escape.md D2/D3: a real 8.1 blocked return replan's start backoff -- an
+        invalid start backs straight off up to ``real_blocked_backoff_m``, the straight checked for contact only
+        (``backoff_straight_clearance_m`` 0, against the leg's obstacles and the slot props), its end and the return
+        after it at the planner's own clearance. ``base`` (the run's own return backoff) unchanged when the option is
+        0 or absent."""
+        limit = float(getattr(self.options, "real_blocked_backoff_m", 0.0) or 0.0)
+        if limit <= 0.0:
+            return base
+        slot_ = base.get("backoff_slot_props")
+        if slot_ is None:
+            slot_ = [p_.rectangle for p_ in moved_slot_props(self.options.scenario.destination, world)]
+        return {**base, "return_start_backoff_m": max(limit, float(base.get("return_start_backoff_m", 0.0))),
+                "backoff_slot_props": slot_, "backoff_straight_clearance_m": 0.0}
+
     def _exit_prefix_kwargs(self) -> dict:
         """The worker's transport planners get the run's exit prefix as the hooks' do (the runner binds it there;
         docs/plans/2026-10-22-riibotics-trailer-exit.md D1); none when the run has none."""
@@ -10806,10 +10821,12 @@ class MissionCore:
             sc_ = options.scenario if slam is None else slam.get("return_scenario",
                                                                  slam.get("transport_scenario", options.scenario))
             sc_ = self._placed_world(sc_)
+            backoff_kw_ = self._return_backoff_kwargs(hooks.grid_world(sc_))
+            if blocked_:
+                backoff_kw_ = self._blocked_backoff_kwargs(hooks.grid_world(sc_), backoff_kw_)
             payload = self._leg_payload("return", hooks.grid_world(sc_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
-                                        retry_on=retry_,
-                                        extra_kw=self._return_backoff_kwargs(hooks.grid_world(sc_)))
+                                        retry_on=retry_, extra_kw=backoff_kw_)
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
             # rule, off the control tick)
@@ -10865,11 +10882,18 @@ class MissionCore:
             self.obstacle.setdefault("live_replanned", {})[phase] = True
         self._refresh_for_new_leg(t, rear)
         row.update(status="success", taken_s=float(t), length_m=float(getattr(live, "length_m", 0.0)))
+        backoff_ = getattr(live, "start_backoff", None)
+        if sn.get("kind") == "blocked" and backoff_ is not None:
+            # docs/plans/2026-12-11-real-blocked-escape.md: whether the installed path starts with the backoff straight
+            row["start_backoff"] = dict(backoff_)
         self.stop_need = None
         if sn.get("kind") == "blocked":
             self._blocked_acc = None
             hooks.warn(t, "obstacle_replan", {"phase": phase, "stage": "answered", "status": "success", "installed": True,
-                                              "count": row["count"], "length_m": row["length_m"]},
+                                              "count": row["count"], "length_m": row["length_m"],
+                                              **({} if backoff_ is None else
+                                                 {"backoff_m": float(backoff_.get("length_m", 0.0)),
+                                                  "backoff_status": backoff_.get("status")})},
                        key=(phase, row["count"], "answered"))
 
     # --- 8.1 follow-up: the blocked replan (docs/plans/2026-12-07-real-blocked-replan.md) ------------------------

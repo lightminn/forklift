@@ -1644,6 +1644,7 @@ def plan_return_leg(
     return_start_backoff_m: float = 0.0,
     backoff_slot_props=None,
     return_start_backoff_boxed: bool = False,
+    backoff_straight_clearance_m: float | None = None,
 ) -> PlanResult:
     """The unloaded return leg alone, as plan_transport's return_home stage.
 
@@ -1663,7 +1664,10 @@ def plan_return_leg(
     the straight checked against ``backoff_slot_props`` (the scenario's slot-stage props when None) -- and the
     return, turnaround included, is planned from the backoff's end. ``return_start_backoff_boxed`` (F2'',
     docs/plans/2026-11-02-return-start-backoff-boxed.md): a boxed start backs off as well, the distances checked for a
-    first step on ``travel_config``.
+    first step on ``travel_config``. ``backoff_straight_clearance_m`` (docs/plans/2026-12-11-real-blocked-escape.md D3):
+    the clearance the backoff straight keeps (``config.clearance_m`` when None, as before); the real 8.1 blocked replan
+    gives 0 -- the straight only must not touch, checked against the leg's obstacles (the delivered pallet with them) as
+    well as the slot props -- while its end and everything after keep the planner's own.
     """
     geometry = geometry if geometry is not None else SyntheticMissionGeometry()
     config = config if config is not None else make_transport_planner_config()
@@ -1690,8 +1694,12 @@ def plan_return_leg(
         )
 
     slot_props = scenario_props(scenario, "slot") if backoff_slot_props is None else list(backoff_slot_props)
+    if backoff_straight_clearance_m is not None:
+        slot_props = list(obstacles) + slot_props  # D3: a contact-checked straight is also kept off every leg obstacle
     return _backed_off(start_rear, plan_from(start_rear), plan_from, obstacles, footprint, bounds,
-                       travel_config.clearance_m, slot_props, config.clearance_m, return_start_backoff_m, occupancy,
+                       travel_config.clearance_m, slot_props,
+                       config.clearance_m if backoff_straight_clearance_m is None else float(backoff_straight_clearance_m),
+                       return_start_backoff_m, occupancy,
                        boxed_config=travel_config if return_start_backoff_boxed else None)
 
 

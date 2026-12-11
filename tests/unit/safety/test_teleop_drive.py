@@ -401,3 +401,51 @@ def test_a_speed_lost_right_after_the_output_reached_zero_still_waits():
     assert last == 0.0
     last, _, _ = run(d, cmd(speed=-1.0), permit, last=last, measured=None)
     assert last == 0.0 and d.reverse_wait
+
+
+def test_a_blocked_answer_records_what_it_met_and_a_free_one_clears_it():
+    """Autonomous survey PR-2c: the deciding arc's check, its nearest cells (centres, nearest the pose first, at most
+    eight) and that cell's distance from the outline; nothing decides on it."""
+    from forklift_core.control.drive_permission import BLOCK_CELLS_KEPT
+    from forklift_core.safety.teleop_drive import BundlePermit
+
+    snap = snapshot()
+    for y in np.arange(-0.5, 0.5, 0.05):
+        occupy(snap, 1.33, float(y))  # a wall 4 cm ahead of the outline's front
+    bp = BundlePermit(CONFIG)
+    kw = dict(pose=(0.0, 0.0, 0.0), curvatures=bundle(0.0, 0.0), direction=1, check_speed_mps=0.3, footprint=FOOT,
+              own_footprint=BODY)
+    limit, why = bp.limit(snap, 1, 0.1, {"low": 0.1}, **kw)
+    assert (limit, why) == (0.0, "occupied")
+    rec = bp.last_block
+    assert rec["blocked"] == "occupied" and rec["check"] in ("stop_arc", "path") and rec["direction"] == 1
+    assert rec["curvature_inv_m"] == 0.0 and rec["pose"] == [0.0, 0.0, 0.0]
+    assert 0 < len(rec["cells_xy_m"]) <= BLOCK_CELLS_KEPT
+    assert rec["first_cell_xy_m"] == rec["cells_xy_m"][0]
+    assert rec["first_cell_xy_m"][0] == pytest.approx(1.325) and abs(rec["first_cell_xy_m"][1]) <= 0.05
+    dists = [math.hypot(x, y) for x, y in rec["cells_xy_m"]]
+    assert dists == sorted(dists)
+    assert rec["outline_m"] == pytest.approx(1.325 - 1.29, abs=1e-3)
+    free_ = snapshot()
+    assert bp.limit(free_, 2, 0.1, {"low": 0.1}, **kw)[1] == "ok" and bp.last_block is None
+
+
+def test_the_block_record_of_a_reason_without_cells_has_no_cells():
+    from forklift_core.control.drive_permission import block_record
+
+    rec = block_record(snapshot(), (), reason="evidence_stale", check="arc", verified_m=None, curvature_inv_m=0.1,
+                       direction=-1, pose=(1.0, 2.0, 0.5), footprint=FOOT)
+    assert rec == {"blocked": "evidence_stale", "check": "arc", "verified_m": None, "curvature_inv_m": 0.1,
+                   "direction": -1, "pose": [1.0, 2.0, 0.5]}
+
+
+def test_the_outline_distance_is_zero_inside_and_counts_the_parts():
+    from forklift_core.control.drive_permission import outline_distance_m
+
+    assert outline_distance_m(0.5, 0.0, (0.0, 0.0, 0.0), FOOT) == 0.0
+    assert outline_distance_m(0.0, 0.46, (0.0, 0.0, 0.0), FOOT) == pytest.approx(0.10)
+    assert outline_distance_m(-0.27, 0.0, (0.0, 0.0, 0.0), FOOT) == pytest.approx(0.10)
+    # rotated 90 degrees: the front points along +y
+    assert outline_distance_m(0.0, 1.39, (0.0, 0.0, math.pi / 2), FOOT) == pytest.approx(0.10)
+    blades = [(Footprint(0.5, 0.0, 0.05), 0.2, 0.75), (Footprint(0.5, 0.0, 0.05), -0.2, 0.75)]
+    assert outline_distance_m(1.0, 0.0, (0.0, 0.0, 0.0), blades) == pytest.approx(0.15)

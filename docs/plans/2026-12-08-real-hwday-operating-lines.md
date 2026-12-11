@@ -48,12 +48,13 @@
 순서는 C2 IWDG(시험 이미지, 최종 굽기 **전**) → 최종 이미지 굽기 → C3 → C11 → 초기 S5(C13 값을 정함) → C13 파일 수정 → 최종 S5
 재확인 → 결속 항목 기록이다. 보드 줄은 MCU 가 붙은 Jetson 에서 치고, 장치는 `/dev/forklift-mcu` 다.
 
-### 1.0 (선택) 승강 감속비·부호 예비 측정 — S2 뒤, 조사 앞 (약 10 분, 총괄 2026-12-08)
+### 1.0 승강 감속비·부호 예비 측정 — S2 뒤, 조사 앞 (약 10 분, 총괄 2026-12-08; 2026-12-12 '선택'에서 다음 날 할 일로)
 
 - 왜: 승강 KTH 는 모터축이라 bc0f97f8 의 `STATE lift_m`(한 바퀴 안의 각도)은 감긴다. L2a(`2026-12-08-lift-l2a-multiturn-control.md`)
   는 `vehicle.yaml` `lift` 의 `turns_per_m`·`count_sign`·`duty_sign`·`travel_m` 이 **모두** `measured: true` 일 때만
-  다회전 `lift_m`·승강 PI 를 켠다. 하나라도 아니면 승강은 bc0f97f8 그대로다. 그래서 이 절은 선택이고, 건너뛰면 1.4 는 지금
-  글대로 한다. L2a 가 머지된 main 으로 굽는 이미지에만 효과가 있다.
+  다회전 `lift_m`·승강 PI 를 켠다. 하나라도 아니면 승강은 bc0f97f8 그대로다. 승강 높이 기능과 4b 의 높이 환산이 이 값을 쓰므로 다음 날 한다(총괄
+  2026-12-12). 아래 '막히면'의 벤치 이미지 경로는 굽기가 두 번 더 들어 선택으로 남고, 그 경로로 가야 하면 그날은 건너뛰고
+  1.4 는 지금 글대로 한다. L2a 가 머지된 main 으로 굽는 이미지에만 효과가 있다.
 - 언제: 조사 현장 한 장 0 절의 **0-S2 측정 뒤, 조사 전**. `lift` 절은 보정 ID 에 들어가고 조사 지도는 그 ID 에 묶인다
   (`station/invalidation.py` 58–64). 조사 뒤에 바꾸면 조사를 다시 해야 한다. 값은 0-S2 기입 PR 이나 0-K kff PR 에 같이 싣는다.
 - 재기: bc0f97f8, 0-S2 뒤 텔레옵 콘솔 서비스를 다시 켜서 새 세션 기록(`~/teleop_runs/teleop_<날짜>_<pid>/teleop.jsonl`,
@@ -122,18 +123,27 @@
 항목 1 PR)를 맞춘 뒤에 굽는다. C12 기록은 경고 쪽으로 열리지만, C11 은 `firmware_build.binds.board_lift_rate_max_mps` 를
 읽으므로(`real_preconditions.py` 606–610) 이 값은 쓴다. 이 뒤로 다시 구우면 C1·C2·C3·C11·C12 를 다시 확인한다.
 
+### 1.2a 펌웨어 멈추는 보호 다섯만 확인 (1.2 직후, 약 5 분)
+
+`2026-12-11-fw-minimal-stops.md` 3 의 실차 확인이다. 이 이미지에서 펌웨어가 스스로 차를 세우는 것은 명령 끊김·과전류/드라이버·
+조향 끝·비상정지·주기 초과뿐이고, 나머지는 그 부품만 끄고 STATE 비트로 알린다.
+
+- 승강 KTH 커넥터를 뺀 채 전원을 넣고 텔레옵 콘솔에서 일반 ARM 을 한다. DISARMED 에서 받아들여져야 한다(거부되면 이 이미지가
+  아니다). 바퀴(R2·L2)와 조향(왼쪽 스틱)이 답하고, 콘솔 맨 위 줄에 `승강 꺼짐(센서 무효)` 이 보이면 된다. DISARM 뒤 KTH 를 다시
+  꽂는다(승강 다회전 이미지는 원점이 그 전원 동안 없어지므로 승강 높이를 쓰려면 MCU 전원을 다시 넣는다).
+- 과전류 래치 뒤 CLEAR 가 센서·전류 측정 무효에서도 받아들여지는 것은 C·HIL 시험으로 확인했다(`test_drive.c`
+  `clear_takes_a_cut_kth`). 실차에서 일부러 과전류를 내지 않는다.
+
 ### 1.3 C3 `fault_detection` (약 5 분)
 
-- 엔코더 고장 주입: 차를 띄우고 돌리는 동안 엔코더 커넥터를 뽑는다(또는 A/B 를 바꾼다). 정해진 시간 안에 `FAULT` 가 걸리면
-  된다(`2026-11-12-arrival-day-procedure.md` 323–328).
+- 엔코더 고장 주입: 차를 띄우고 돌리는 동안 엔코더 커넥터를 뽑는다(또는 A/B 를 바꾼다). 이 이미지에서는 `FAULT` 가 아니라 그
+  바퀴가 그 무장 동안 개루프(보드 피드포워드)로 바뀌고 STATE 에 `ENCODER_STUCK_*`·`ENCODER_JUMP_*`·`ENCODER_POLARITY_*` 중 하나가
+  뜨면 된다(`2026-12-11-fw-minimal-stops.md` 행 14–15, 콘솔 맨 위 줄 `왼쪽 바퀴 개루프(…)`). 다른 바퀴는 폐루프로 남는다.
   ```bash
   .venv/bin/python tools/bringup.py step --device /dev/forklift-mcu --out $D/run.jsonl --wheel left --target 0.8
   ```
-- 시험 뒤 래치를 푼다. DISARM 으로는 `FAULT` 래치가 지워지지 않는다(`drive.c` 2426). 엔코더를 원복한 뒤 해제하고, 다음 기록에서
-  새 `DISARMED` STATE 를 확인해야 C11·S5 의 ARM 으로 넘어갈 수 있다.
-  ```bash
-  .venv/bin/python tools/bringup.py clear-faults --device /dev/forklift-mcu --out $D/clear.jsonl --cause 'C3 encoder unplugged, restored'
-  ```
+- 래치가 없으므로 CLEAR 는 필요 없다. 엔코더를 원복하고 DISARM → 다시 ARM 하면 그 바퀴는 폐루프로 돌아온다(비트는 마지막 발생
+  1 s 뒤 사라진다).
 - 입력 나이 초과 정지: 실차용 도구가 없다(`--hil-inject` 는 HIL 전용, `real_autonomy.py` 1473–1475). 총괄 결정(2026-12-08)으로
   HIL 근거 `approved_limited` 다. 실차 재확인은 도구가 생기면 한다.
   ```yaml
@@ -287,6 +297,22 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
 3. 최종 S5(1.5)와 C14(3 절)를 이 확정본 위에서 돌린다.
 4. 마지막으로 `s10_preconditions.yaml` 에 `s5_safety`(binds `board_serial`·`product`·`stop_files`)·`stop_model`(binds
    `stop_files`·`lidar_sha256`)·`jetson_load` 를 쓴다. `stop_files` 의 키는 `layer`·`budget`·`odometry_age`·`vehicle`·`watch`다.
+
+### 1.7 원격조종 루프 주기 기록 (약 5 분, 판정 없음 — 총괄 2026-12-11)
+
+스캔 허가가 새 층마다 곡률 묶음의 호를 다시 설치하는 시간이 주 루프 한 주기에 들어간다
+(`docs/plans/2026-12-11-teleop-permit-cycle.md`). 그 값을 실차에서 기록만 한다. 멈추지 않는다.
+
+1. 차 정지(Jetson 전원만, 실차 날 전에도 된다): `HW_DAY=<날> bash tools/hwday/jetson_compute_cost.sh run`.
+   결과 폴더의 `permit_install.txt` 에 호 3·18·34·65 개 묶음의 양방향 설치 시간이 있다.
+2. 원격조종(운영 브리지, 바닥): 직진 → 반 조향 → 끝 조향을 각각 몇 초씩 몰고 STOP 한다.
+3. 그 기록으로 `python tools/hwday/teleop_cycle_summary.py <기록.jsonl>` 를 돌려 다음을 적는다.
+   - 커널(`numba` 여야 한다)
+   - 무장 중 `cycle_gap_ms` 최대
+   - 1 s 창 안 40 ms 초과 최대 개수(3 이면 `loop_slow` 로 멈춘다)
+   - DRIVE 송신 간격 최대
+   - 설치 횟수·호 수 최대·설치 시간 최대
+4. 수치는 총괄에 보낸다. 비동기 설치 재설계와 호 줄이기 중 무엇을 할지는 총괄이 정한다.
 
 ## 2. 등록 → 운영 인계와 운영 명령 줄
 

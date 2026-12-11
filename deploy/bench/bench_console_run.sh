@@ -63,5 +63,9 @@ fi
 log "tools $(cat "$BENCH_TOOLS/SYNCED_FROM" 2>/dev/null || echo '?'), device $BENCH_DEVICE, runs $runs, port $BENCH_PORT"
 cd "$BENCH_TOOLS" || exit 2
 read -r -a hub_args <<< "${CONSOLE_HUB_ARGS:-}"
+# the hub's own page (absolute, one argument): a tools copy from an older commit would serve a page without its bar
+if [ -n "${CONSOLE_HUB_WEB_ROOT:-}" ]; then
+  hub_args+=(--web-root "$CONSOLE_HUB_WEB_ROOT")
+fi
 PYTHONPATH="$BENCH_TOOLS/src" exec "$BENCH_PY" tools/bench_console.py --device "$BENCH_DEVICE" \
   --runs-root "$runs" --port "$BENCH_PORT" "${hub_args[@]}"
