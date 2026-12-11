@@ -43,6 +43,8 @@ SENSOR = "lidar"
 # ENCODER_CUT (odom_history) is the wider set.
 ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R  # kept for importers
 _WHEEL_JUMP = (FaultFlag.ENCODER_JUMP_L, FaultFlag.ENCODER_JUMP_R)  # each wheel's own count-jump bit
+_WHEEL_LATE = (FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_STUCK_R
+               | FaultFlag.ENCODER_POLARITY_R)  # judged over a window: the counts before the report were wrong already
 _WHEEL_OUT = tuple(FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L if w == 0 else
                    FaultFlag.ENCODER_JUMP_R | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_R for w in (0, 1))
 HISTORY_S = 2.0
@@ -332,6 +334,7 @@ class ScanPermit:
         self.odo_mode: str | None = "both"
         self.used_wheels: tuple[int, ...] = (0, 1)
         self._ok_prev: tuple[int, set] | None = None  # (boot, the wheels trusted at the previous STATE)
+        self._late_prev = 0  # the _WHEEL_LATE bits of the previous STATE
         self.scans_seen = 0  # every scan polled, used or not
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
         self._zero_since_us: int | None = None
@@ -425,7 +428,7 @@ class ScanPermit:
         ok = set() if gap or faulted else {w for w in (0, 1) if not bad[w]}
         # an interval rests on the wheels trusted at both its ends: a wheel coming back counts from the next
         # interval on, not with the increment it gathered while missing (Codex odo r1 P2-1)
-        prev_ok, self._ok_prev = self._ok_prev, (s.boot_id, ok)
+        prev_ok = self._ok_prev
         same_boot = prev_ok is not None and prev_ok[0] == s.boot_id
         both_ends = ok & prev_ok[1] if same_boot else ok
         wheels = tuple(sorted(both_ends))
@@ -437,11 +440,17 @@ class ScanPermit:
             cut = True
         elif len(both_ends) == 1:
             cut, use = False, next(iter(both_ends))
-        self.used_wheels = () if ref_only else wheels if use is None else (use,)
+        late = flags & int(_WHEEL_LATE)
+        if late & ~self._late_prev:
+            # a stuck or wrong-way report rises after a window the wheel's counts were already wrong over: the layer
+            # placed on them goes, once; the odometry goes on with the other wheel from here (Codex fw r3 P2-1)
+            cut, ref_only, use = True, False, None
         step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
                                encoder_cut=cut, use_wheel=use, reference_only=ref_only)
         if step.reason == "time_not_increasing":
-            return
+            return  # an old STATE (a reconnect's) changes nothing the next interval rests on (Codex fw r3 P2-2)
+        self._ok_prev, self._late_prev = (s.boot_id, ok), late
+        self.used_wheels = () if ref_only or cut else wheels if use is None else (use,)
         if self.degrade:
             self.odo_reason = step.reason if step.continuity_broken or step.reason in (
                 "steering_invalid", "encoder_continuity") else None
