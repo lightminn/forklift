@@ -666,3 +666,33 @@ Codex r2: 3 P1, 7 P2, and no new P1/P2 on the no-flash path.
 - Tests: `tests/unit/live/test_firmware_flash.py`, `tests/unit/tools/test_firmware_image.py`.
 - Checked on real ELFs: the waived normal image (bc0f97f8a0fe) and the bench image (bench16) make folders the hub lists
   as good; a locked diag image is refused.
+
+### 7.11 ③a-2 (implemented)
+
+What was built:
+- `src/forklift_core/live/flash_state.py`: the job record, its store, `site_board`, `on_restart`.
+- `tools/console_hub.py`:
+  - `FlashConfig`, `--state-dir`, `--firmware-root`;
+  - `GET /hub/firmware`;
+  - the `flash` / `flash_retry` / `flash_cancel` requests;
+  - the watcher;
+  - `resume_flash` before the boot mode;
+  - `hub.lock`;
+  - `--register-board` / `--replace-board` / `--end-maintenance`.
+- Page (`hub.js`, `hub_dom.js`): the 펌웨어 control and the job's top row.
+- `console_run.sh` passes `--state-dir ~/.local/state/forklift-hub` unless `CONSOLE_STATE_DIR` is empty.
+- Tests: `tests/unit/live/test_flash_state.py`, `tests/unit/tools/test_console_hub_flash.py`, the hub JS tests, and the
+  deploy test.
+
+Choices made while building it, beyond 7.4 and 7.9:
+- **No `--state-dir`.** The hub has no flashing at all: `status.flash` is null, `/hub/firmware` answers
+  `configured: false`, and switches behave as before.
+- **A verified flash whose app has not come back** stays `verified`. The hub keeps waiting and shows "전원을 껐다
+  켜세요 (BOOT0 없이)". A failed leave after an equal readback is the same case. The image is in flash; a plain power
+  cycle starts it, and the hub then reaches `done`. Another UID or product coming back is `failed`.
+- **Retry from the page** goes through the image list, so the shown sha256 is what the request carries. A cancel goes
+  straight to the hub. The job's actions are held only by another page's lease or a closed socket.
+- **A service stop during a dfu-util step** cancels the step; the process is killed. The stage on disk (`writing`)
+  resumes as `waiting_dfu` with `write_started` kept.
+- **`state.json` that does not read** becomes a `failed` job with `write_started`. No cancel is possible: a retry takes
+  the site board as its target, or the escape CLI ends it.
