@@ -1,6 +1,6 @@
 # The real truck's steering play countermeasure (lead 2026-12-12)
 
-Status: plan rev 5 (Codex plan review 5: P1 per-side error bound and its coverage in the permit, P1 presteer on ④'s upper bound; P2 ARM split. Review 4: P1 the wheel angle needs both halves verified -> symmetric trial and learn dropped; P2 presteer room, replan conditions, mismatch tolerance. Review 3: P1 asymmetric range, P1 unknown contact -> standing presteer; P2 frames, ④a at_cap. Review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
+Status: plan rev 6, reported to the lead (Codex plan review 6: (B) conditionally sound, activation on hold until the day's data meet D1; P1 fork-tip rotation in the margin, P1 reading lag and the AUTO range, P2 ④a complete / crossed -- taken in. Review 5: P1 per-side error bound and its coverage in the permit, P1 presteer on ④'s upper bound; P2 ARM split. Review 4: P1 the wheel angle needs both halves verified -> symmetric trial and learn dropped; P2 presteer room, replan conditions, mismatch tolerance. Review 3: P1 asymmetric range, P1 unknown contact -> standing presteer; P2 frames, ④a at_cap. Review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
 left "a separate decision with 3.1b") and `docs/plans/2026-12-11-play-learner-record-only.md`.
 
 ## 1. The question
@@ -64,13 +64,20 @@ through the same approvals as any `vehicle.yaml` change. Modes:
   - the half itself from ④ extended to each contact side (`docs/plans/2026-12-09-steering-backlash-and-yaw.md` ①-2:
     the ruler on the wheel, ~1 mm / 300 mm = 0.0033 rad): the motor q at which the wheel starts moving on that side,
     against the same day's straight zero q0 (③, D435i yaw) -- `half_side = |q_start_side - q0|`, three repeats;
-  - its error bound `e_side` = the repeats' spread + the ruler resolution + q0's uncertainty;
-  - ④a's learned half on that side within `e_side` of it (not `at_cap`, no uncrossed or mismatched metres) as the
-    cross-check; the value entered is ④'s per-side half.
-  The permit covers `e_side` (assembly check, refused otherwise): the stop arc's lateral error from a wheel angle off
-  by e is about `d_stop^2 x dkappa / 2`, `dkappa <= e / (L cos^2 q_max)` (1.6 e at q 0.29, L 0.66); with the stop
-  distance of the AUTO speed cap this must stay within the permit's margin share set for it (e.g. e 0.02 rad, d 0.3 m:
-  1.4 mm). The lead's explicit agreement is recorded with the entry.
+  - its error bound `e_side` = the repeats' spread + the ruler resolution + q0's uncertainty + the reading lag (Codex
+    review 6 P1: a person calls the moment the ruler moves, so the same late reading three times does not show in the
+    spread -- the lag x the steering rate is added as KTH angle), and the bound checked over the AUTO steering range
+    with ⑥'s two-direction drive records (`docs/plans/2026-12-09-steering-backlash-and-yaw.md` ⑥), not only at
+    straight;
+  - ④a's learned half on that side within `e_side` of it as the cross-check -- both sides `complete`, not `at_cap`, no
+    uncrossed or mismatched metres, and the replay with ④ given reading `crossing.verdict = crossed` (Codex review 6
+    P2); the value entered is ④'s per-side half.
+  The permit covers `e_side` (assembly check, refused otherwise; Codex review 6 P1 -- the rear axle alone is not the
+  outline): `dkappa` from the real table's `max_curvature_change` over e, and with R the largest radius of the outline
+  from the rear axle (fork tips and the load included), `(s^2 / 2 + R x s) x dkappa` over the whole stop distance s must
+  stay within the outline's available margin. For e 0.020 rad and s 0.30 m: 1.4 mm at the axle but 13.3 mm at the fork
+  tips 1.29 m ahead -- over today's 10 mm outline margin, so such an e is refused (e must be about 0.015 rad or less at
+  that margin and stop distance). The lead's explicit agreement is recorded with the entry.
 - `learn` is not part of this plan (it needs the gyro samples in the core and a learned sum checked against ④ before
   it may declare contact; a later plan).
 
