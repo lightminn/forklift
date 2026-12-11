@@ -1583,5 +1583,7 @@ def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block()
 
     source = inspect.getsource(live_runtime.LiveRuntime.publish)
     assert 'msg["permit"].update(block)' in source
+    # written last, after the whole close (server stop, port file, log end) has run (Codex round 3 P2)
     close = inspect.getsource(live_runtime.LiveRuntime.close)
-    assert close.index('"permit_blocks.jsonl"') < close.index("ended = self.server.stop()")
+    assert "self._close()" in close and close.index("finally:") < close.index("self._save_permit_blocks()")
+    assert "permit_blocks" not in inspect.getsource(live_runtime.LiveRuntime._close)

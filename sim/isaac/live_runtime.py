@@ -34,7 +34,7 @@ from forklift_core.safety.state import state_message
 
 
 COMMAND_LOG_FIELDS = ("t", "command", "accepted", "reason", "mission_id", "status", "request_id")  # validation v2 H3
-PERMIT_BLOCK_KEEP = 20_000  # PR-2c: the permit blocks kept for permit_blocks.jsonl (a run logged 225; about 0.5 KB each)
+PERMIT_BLOCK_KEEP = 2_000  # PR-2c: the permit blocks kept for permit_blocks.jsonl (a crate run logged 225; ~0.4 KB each)
 
 
 
@@ -344,6 +344,27 @@ class LiveRuntime:
         self._note_archive_errors()
 
     def close(self) -> None:
+        try:
+            self._close()
+        finally:
+            # PR-2c: the permit's blocks, last -- after the server stop, the port file and the live log's end, so the
+            # diagnostic never takes from the writer's deadline nor delays what the verdicts and the supervisor read
+            # (Codex round 3 P2)
+            self._save_permit_blocks()
+
+    def _save_permit_blocks(self) -> None:
+        """The newest PERMIT_BLOCK_KEEP blocks to permit_blocks.jsonl beside the live log, once; never raises."""
+        if not getattr(self, "permit_block_count", 0):  # also a runtime built without __init__ (a test's)
+            return
+        try:
+            with open(self.output / "permit_blocks.jsonl", "w") as f:
+                for entry in self.permit_block_lines:
+                    f.write(json.dumps(entry, default=_jsonable) + "\n")
+            self.permit_blocks_saved = {"blocks": self.permit_block_count, "written": len(self.permit_block_lines)}
+        except Exception as exc:  # noqa: BLE001 -- recorded, never raised over the run's own end
+            self.permit_blocks_saved = {"error": repr(exc)}
+
+    def _close(self) -> None:
         if self.trace is not None:
             # D12a: the table is written once, here, first (a failing server stop below must not lose it).
             try:
@@ -362,15 +383,6 @@ class LiveRuntime:
                                          "region_calls": TIMERS.long_region_calls, "path": str(path)}
             except Exception as exc:  # noqa: BLE001 -- recorded, never raised over the run's own end
                 self.long_calls_saved = {"error": repr(exc)}
-        if self.permit_block_count:
-            try:  # PR-2c: the permit's blocks, once, beside the live log (the newest PERMIT_BLOCK_KEEP of them)
-                with open(self.output / "permit_blocks.jsonl", "w") as f:
-                    for entry in self.permit_block_lines:
-                        f.write(json.dumps(entry, default=_jsonable) + "\n")
-                self.permit_blocks_saved = {"blocks": self.permit_block_count,
-                                            "written": len(self.permit_block_lines)}
-            except Exception as exc:  # noqa: BLE001 -- recorded, never raised over the run's own end
-                self.permit_blocks_saved = {"error": repr(exc)}
         self.settle_records()
         ended = self.server.stop()
         if self.port_file is not None:
