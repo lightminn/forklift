@@ -105,6 +105,13 @@ FALLBACK_TAIL_WALL_S = 30.0
 DEFAULT_TRANSPORT_PRIMITIVE_LENGTH_M = 0.25
 
 
+# The mission ladder's margin rung (docs/plans/2026-12-11-mission-curvature-ladder.md, Codex plan review 1 Q3): under a
+# wall budget or a shared deadline, the rung's own deadline is at most this share of what is left and this many seconds
+# -- the rest stays for the ladder at the full limit (factory seed 13 needed 9.9 s of its 20 there at 0.2283).
+MARGIN_RUNG_SHARE = 0.25
+MARGIN_RUNG_WALL_S = 5.0
+
+
 @dataclass
 class SearchBudget:
     """A wall-clock budget for every search ladder on its own (priority-5 plan D7 CPU
@@ -149,16 +156,81 @@ def _retries(config, extended=True):
         yield replace(fine, primitive_length_m=FALLBACK_FINE_PRIMITIVE_M)
 
 
+def _margin_rung(start, goal, obstacles, footprint, bounds, config, occupancy, deadline):
+    """One attempt at ``config.margin_ratio`` of the curvature limit (docs/plans/2026-12-11-mission-curvature-ladder.md
+    D2): its result and record. Its deadline: under a wall deadline at most MARGIN_RUNG_SHARE of what is left and
+    MARGIN_RUNG_WALL_S; deterministic, the caller's deadline or the cap (the rung's switch is then its expansion cap,
+    not the clock, and a return past the cap ends the run); none otherwise. A path back after its deadline is not taken."""
+    ratio = float(config.margin_ratio)
+    rung = replace(config, curvature_limit_inv_m=config.curvature_limit_inv_m * ratio, margin_ratio=None)
+    begun = time.monotonic()
+    if determinism.enabled():
+        own = deadline if deadline is not None else determinism.deadline(MARGIN_RUNG_WALL_S, now=begun)
+    elif deadline is not None:
+        own = min(deadline, begun + min(max(deadline - begun, 0.0) * MARGIN_RUNG_SHARE, MARGIN_RUNG_WALL_S))
+    else:
+        own = None
+    extra = {} if occupancy is None else {"occupancy": occupancy}
+    if own is not None:
+        extra["deadline"] = own
+    result = plan_hybrid_astar(start, goal, obstacles, footprint, bounds, rung, **extra)
+    ended = time.monotonic()
+    late = own is not None and ended > own
+    if late and determinism.enabled():
+        determinism.timed_out("margin_rung")
+    adopted = bool(result.success) and not late
+    record = {"ratio": ratio, "curvature_inv_m": float(rung.curvature_limit_inv_m),
+              "status": f"{result.status}:late" if (late and result.success) else str(result.status),
+              "expanded": int(result.expanded_nodes), "wall_s": float(ended - begun), "adopted": adopted}
+    return result, record
+
+
+def margin_record(result) -> dict:
+    """A leg record's curvature-ladder fields (docs/plans/2026-12-11-mission-curvature-ladder.md D3): the margin rung's
+    record and the final path's source -- "margin", "limit" (the ladder at the full limit), "turnaround" (the return
+    turnaround replaced the search's path) or None (no path). Empty when no rung ran, so such a record is as before."""
+    margin = getattr(result, "margin_attempt", None)
+    if margin is None:
+        return {}
+    if not getattr(result, "success", False):
+        source = None
+    elif margin.get("replaced_by"):
+        source = str(margin["replaced_by"])
+    else:
+        source = "margin" if margin.get("adopted") else "limit"
+    return {"margin_attempt": margin, "path_source": source}
+
+
 def _search(
     start, goal, obstacles, footprint, bounds, config, extended=True, occupancy=None, deadline=None
 ) -> PlanResult:
     """plan_hybrid_astar, retried on a finer lattice, then at denser analytic
     intervals, then (``extended``) on the fine lattice with more budget and a
-    shorter primitive, if it runs out."""
+    shorter primitive, if it runs out. With ``config.margin_ratio`` set, one
+    attempt at that share of the curvature limit first (``_margin_rung``)."""
     budget = deadline if isinstance(deadline, SearchBudget) else None
     if budget is not None:
         started = time.monotonic()
         deadline = started + float(budget.seconds)
+    margin = cap = None
+    if getattr(config, "margin_ratio", None) is not None:
+        if deadline is None and determinism.enabled():
+            # deterministic with no caller deadline (Codex impl review 1 P2): the cap from the search's start bounds the
+            # rung and is checked when the ladder returns -- the ladder itself still runs without a deadline, as before
+            cap = determinism.deadline(MARGIN_RUNG_WALL_S)
+        rung_result, margin = _margin_rung(start, goal, obstacles, footprint, bounds, config, occupancy,
+                                           deadline if cap is None else cap)
+        if margin["adopted"]:
+            if budget is not None:
+                budget.spent_s.append(time.monotonic() - started)
+            return replace(rung_result, analytic_expansion_interval=config.analytic_expansion_interval,
+                           search_attempts=(), margin_attempt=margin)
+        if deadline is not None and time.monotonic() > deadline:
+            # no time left for the ladder at the limit (Codex plan review 3 P2: a shared deadline is checked too)
+            if budget is not None:
+                budget.spent_s.append(time.monotonic() - started)
+            determinism.timed_out("search_ladder")
+            return replace(_timed_out(rung_result), search_attempts=(), margin_attempt=margin)
     attempts = []
     closed = []  # configs whose queue closed (no_path), budget aside
 
@@ -240,6 +312,15 @@ def _search(
         if ended > deadline and result.status != "timeout":
             determinism.timed_out("search_ladder")
             result = _timed_out(result)
+    elif margin is not None and deadline is not None and time.monotonic() > deadline and result.status != "timeout":
+        # a shared deadline with a rung spent first: a ladder back past it with a kept path is not installed (Codex plan
+        # review 3 P2; without the rung the caller's own deadline handling stands as before)
+        determinism.timed_out("search_ladder")
+        result = _timed_out(result)
+    elif cap is not None and time.monotonic() > cap:
+        determinism.timed_out("search_ladder")  # past the deterministic cap: the run ends here (it is on)
+    if margin is not None:
+        result = replace(result, margin_attempt=margin)
     return replace(
         result, analytic_expansion_interval=interval, search_attempts=tuple(attempts)
     )
@@ -733,6 +814,7 @@ def _append_straight(first, second):
         root_shot=first.root_shot,
         cycles_generated=first.cycles_generated + second.cycles_generated,
         exit_prefix=first.exit_prefix,  # the transport's exit prefix (ExitPrefix) through its delivery straight
+        margin_attempt=first.margin_attempt,  # the search's margin rung, whose path this is (curvature ladder D3)
     )
 
 
@@ -1708,6 +1790,9 @@ def _join_turnaround(start_pose, arc, curvature, arc_m: float, sub: PlanResult, 
         length_m=float(arc_m) + float(sub.length_m),  # both continuous lengths
         analytic_expansion_interval=sub_config.analytic_expansion_interval,
         search_attempts=tuple(direct.search_attempts) + (attempt,),
+        # the direct search's margin rung, its path replaced (curvature ladder D3)
+        margin_attempt=None if direct.margin_attempt is None else
+        {**direct.margin_attempt, "replaced_by": "turnaround"},
     )
 
 
@@ -1870,7 +1955,8 @@ def plan_loaded_delivery(
                           "analytic_expansion_interval": result.analytic_expansion_interval,
                           "search_attempts": [list(entry) for entry in result.search_attempts],
                           "gear_changes": int(np.count_nonzero(np.diff(directions))) if directions.size else 0,
-                          **({} if result.start_backoff is None else {"start_backoff": result.start_backoff})})
+                          **({} if result.start_backoff is None else {"start_backoff": result.start_backoff}),
+                          **margin_record(result)})
         return result
 
     props = scenario_props(scenario)
@@ -2014,6 +2100,7 @@ def plan_transport(
                     if directions.size
                     else 0,
                     **({} if result.start_backoff is None else {"start_backoff": result.start_backoff}),
+                    **margin_record(result),
                 }
             )
         return result

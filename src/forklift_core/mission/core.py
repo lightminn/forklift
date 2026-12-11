@@ -9384,7 +9384,10 @@ class MissionCore:
     def reapproach_planner_config(self, config):
         """Leg-failures plan B1: the re-approach plans with its curvature limit capped at
         ``d7_reapproach_curvature_inv_m`` when a launcher sets one -- a gentler S whose reversal the steering rate
-        follows (None: the config as given)."""
+        follows (None: the config as given). The curvature ladder's margin is not used here
+        (docs/plans/2026-12-11-mission-curvature-ladder.md D4: its box, length and dry-run checks follow the search)."""
+        if getattr(config, "margin_ratio", None) is not None:
+            config = replace(config, margin_ratio=None)
         cap_ = getattr(self.options, "d7_reapproach_curvature_inv_m", None)
         if cap_ is None:
             return config
@@ -11243,6 +11246,12 @@ class MissionCore:
         out = p.answer if p.answer is not None else self.jobs.poll(p.job)
         if out is None:
             return SimpleNamespace(hold=True)
+        if not out[0] and str(out[1]).startswith("DeterministicBroken: "):
+            # the worker reached the deterministic cap (worker_env passes the switch): the run ends as it would here,
+            # before any site's own handling -- prepare and the drop branches included (Codex ladder impl round 2 P2)
+            reason_ = str(out[1]).splitlines()[0][len("DeterministicBroken: "):]
+            determinism.mark(reason_)
+            raise determinism.DeterministicBroken(reason_)
         why = self._job_invalid(p, t, rear)
         if why is None and moving_ and self.real_transport_core() and p.site in ("withdraw", "stop_replan"):
             why = "moving"  # PR-b 1 (Codex PR-b round 9 P1): the adoption's stand is the guard's -- the speed bound too

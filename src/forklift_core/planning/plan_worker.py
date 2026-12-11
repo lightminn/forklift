@@ -45,7 +45,9 @@ from forklift_core import determinism
 
 def worker_env(mode: str) -> dict:
     """The environment for a worker that runs the kernels ``mode`` (persistent console plan D11)."""
-    return {**os.environ, "FORKLIFT_KERNELS": str(mode)}
+    # the parent's deterministic switch too (curvature ladder, Codex impl review 1 P2): a worker's wall budgets then
+    # become the cap and reaching it ends the run, as in the parent
+    return {**os.environ, "FORKLIFT_KERNELS": str(mode), determinism.ENV: "1" if determinism.enabled() else "0"}
 
 
 class WorkerFailure(RuntimeError):
@@ -202,6 +204,7 @@ def main(argv: list[str]) -> int:
                 return
 
     threading.Thread(target=read, name="plan-worker-read", daemon=True).start()
+    determinism.configure_from_env()  # the parent's switch (worker_env)
     # Persistent console plan D11: the kernels the environment names (the live runner passes its own), compiled
     # before the first job -- a new interpreter would otherwise plan on the reference kernels, slower than the live
     # one and so judged differently against the candidates' wall-clock deadline.
