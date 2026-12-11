@@ -1139,7 +1139,9 @@ def test_cusp_position_stall_v7_is_wired_into_the_runner():
     assembly = CORE.read_text()  # the command assembly moved to the mission core (M-a1 slice 5)
     assert "if estop_holding or obstacle_hold or dwell_hold or cusp_hold:" in assembly
     assert "wheel_curvature = kappa if (dwell_hold or cusp_hold) else curvature" in assembly
-    assert "steering_command.copy() if (estop_holding or obstacle_hold or dwell_hold or cusp_hold or refused)" in assembly
+    # the steering play inverse (steer_play_learn) named the hold; the expression is unchanged
+    assert "held_ = estop_holding or obstacle_hold or dwell_hold or cusp_hold or refused" in assembly
+    assert "target_steering = steering_command.copy() if held_ else np.asarray(drive.steering_rad)" in assembly
 
 
 def test_near_protection_prediction_screens_only_the_last_correction():
@@ -1420,7 +1422,10 @@ def test_the_encoder_model_feeds_the_odometry_increments_and_is_part_of_the_cont
     step = source[source.index("            rates_true = robot.get_joint_velocities()[wheels]"):]
     step = step[: step.index("            if recorder is not None:")]
     assert 'slam_log["wheel_angles_rad"].append(wheel_angles)' in step
-    assert "encoder_model.read(wheel_angles[2:4], steer_true)" in step
+    # the defect options (plan 2026-12-10-sim-real-defects) count the rear wheels' angles unless a slip or radius
+    # defect is on, and read the steering on the motor side of a plant play (no offset without one)
+    assert "rear_counted_ = wheel_angles[2:4]" in step and "if counted_wheels is not None:" in step
+    assert "rear_counted_, steer_true + plant.steering_offset())" in step
     team = step[step.index("if slam is not None and encoder_model is not None:"): step.index("elif slam is not None:")]
     assert "update_increments(stamp_now, increments_, steering_measured_)" in team
     assert 'slam["odom_speed"] = slam["odometry"].interval_speed' in team
