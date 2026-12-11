@@ -655,3 +655,14 @@ Codex r2: 3 P1, 7 P2, and no new P1/P2 on the no-flash path.
   Jetson itself and the configured LAN hosts). This is school-level: the console is the team's. The lead may overturn
   it.
 - **P3:** the first-flash check records the root hub too (USB 2 vs USB 3 under one controller).
+
+### 7.10 ③a-1 (implemented)
+
+- `src/forklift_core/live/firmware_flash.py`: images, `check_bytes`, `pin`, `udev_ready`, the sysfs readers and
+  `flash` / `app_back`.
+- `tools/firmware_image.py` and `tools/hwday/firmware_push.sh`.
+- `deploy/udev/99-forklift-dfu.rules` with its install and check scripts.
+- Order-sheet row ②b.
+- Tests: `tests/unit/live/test_firmware_flash.py`, `tests/unit/tools/test_firmware_image.py`.
+- Checked on real ELFs: the waived normal image (bc0f97f8a0fe) and the bench image (bench16) make folders the hub lists
+  as good; a locked diag image is refused.

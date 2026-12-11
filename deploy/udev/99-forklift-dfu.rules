@@ -1,0 +1,5 @@
+# The STM32H743's ROM DFU device (0483:df11), entered by holding BOOT0 at power-on (docs/plans/2026-12-10-console-hub.md
+# 7): the console hub flashes it with dfu-util as the service account, which is in dialout (deploy/jetson/README.md),
+# so no root is needed. Only the USB device node (/dev/bus/usb/BBB/DDD) is matched; the ROM has no tty, so ModemManager
+# has nothing to probe. Install / check: deploy/udev/install_dfu_rule.sh, deploy/udev/check_dfu_rule.sh.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="df11", MODE="0660", GROUP="dialout"
