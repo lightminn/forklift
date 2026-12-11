@@ -269,3 +269,25 @@ def test_a_timed_out_close_after_the_writer_ended_runs_the_end_at_once():
     assert w.close(0.1, on_end=lambda: ended.append(threading.current_thread().name)) is False
     assert ended == [threading.current_thread().name] and w._on_end is None
     gate.set()
+
+
+def test_an_optional_line_takes_only_spare_room_and_is_never_a_dropped_line():
+    # autonomous survey PR-2c (Codex round 1 P2): a diagnostic line never takes the room a required line needs
+    w = OrderedWriter(max_line_bytes=100)
+    gate, done = threading.Event(), []
+    try:
+        assert w.put_line(gate.wait, 40)  # the writer stands on this job, so the bytes stay queued
+        assert w.put_line(lambda: done.append("required"), 10)
+        assert not w.put_optional_line(lambda: done.append("over half"), 1)  # 51 > 50
+        assert w.skipped_optional == 1 and w.dropped_lines == 0
+        assert w.put_line(lambda: done.append("still room"), 50)  # the required line still fits
+        gate.set()
+        w.settle(5.0)
+        deadline = time.monotonic() + 5.0
+        while len(done) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert w.put_optional_line(lambda: done.append("spare"), 20)
+    finally:
+        gate.set()
+        w.close(5.0)
+    assert done == ["required", "still room", "spare"] and w.dropped_lines == 0

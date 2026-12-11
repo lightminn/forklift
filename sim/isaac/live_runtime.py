@@ -387,6 +387,12 @@ class LiveRuntime:
         entry.setdefault("mono", self.clock())
         self._write_log(json.dumps(entry, default=_jsonable) + "\n")
 
+    def log_optional(self, entry: dict) -> None:
+        """A diagnostic entry, written only while the writer has room to spare (``put_optional_line``)."""
+        entry.setdefault("mono", self.clock())
+        line = json.dumps(entry, default=_jsonable) + "\n"
+        self.io.put_optional_line(lambda: self._append_log(line), len(line))
+
     def _write_log(self, line: str) -> None:
         """The line to the writer (plan U29: the control thread does not wait on the disk)."""
         self.io.put_line(lambda: self._append_log(line), len(line))
@@ -592,12 +598,14 @@ class LiveRuntime:
         self.permit_blocks[int(direction)] = (float(t), float(limit), record)
 
     def permit_block(self, reason) -> dict | None:
-        """The block record of the deciding answer -- the smallest limit among the latest answers -- when it blocked
-        for ``reason`` (the arbiter's published one), else None."""
+        """The block record of the deciding answer -- among the latest answers the smallest limit, a tie to the lower
+        direction as TeleopDrive takes it (min over the sorted directions) -- when it blocked for ``reason`` (the
+        arbiter's published one), else None."""
         if not self.permit_blocks or reason is None:
             return None
         latest = max(v[0] for v in self.permit_blocks.values())
-        _, _, rec = min((v for v in self.permit_blocks.values() if v[0] == latest), key=lambda v: v[1])
+        _, _, rec = min((self.permit_blocks[d] for d in sorted(self.permit_blocks)
+                         if self.permit_blocks[d][0] == latest), key=lambda v: v[1])
         return rec if rec is not None and rec.get("blocked") == reason else None
 
     def log_permit_block(self, t: float, reason) -> dict | None:
@@ -605,11 +613,11 @@ class LiveRuntime:
         check, layer, nearest cell or direction -- and otherwise in the state only."""
         block = self.permit_block(reason)
         key = None if block is None else tuple(str(block.get(k)) for k in ("blocked", "check", "layer",
-                                                                           "first_cell_ij", "direction"))
+                                                                           "first_cell_xy_m", "direction"))
         if key != self._permit_block_key:
             self._permit_block_key = key
             if block is not None:
-                self.log({"permit_block": t, **block})
+                self.log_optional({"permit_block": t, **block})
         return block
 
     def publish(self, t: float, out, safety: dict, *, pose: dict | None, freshness: dict | None,
@@ -631,7 +639,7 @@ class LiveRuntime:
             if self.planner_curvature_inv_m is not None and isinstance(msg.get("limits"), dict):
                 msg["limits"]["planner_curvature_inv_m"] = self.planner_curvature_inv_m
             if block is not None and isinstance(msg.get("permit"), dict):
-                msg["permit"].update({k: v for k, v in block.items() if k != "blocked"})
+                msg["permit"].update(block)  # "blocked" equals the published reason (permit_block)
             if self.slam_info is not None:  # SLAM localization plan L6: absent = online mapping (or not known)
                 msg["slam"] = dict(self.slam_info)
             if self.pose_info is not None:  # the unconfirmed position check (plan 2026-11-02-unconfirmed-runner 4)

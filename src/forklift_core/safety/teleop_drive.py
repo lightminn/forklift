@@ -335,9 +335,13 @@ class BundlePermit:
             ans = perm.last_answer or {}
             if str(ans.get("branch")) in ("stop_arc", "stop_arc_only", "against_path_arc"):
                 check, cells, verified = "stop_arc", ans.get("arc_cells") or (), ans.get("arc_verified_m")
-            else:
-                check, cells, verified = "path", ans.get("path_cells") or (), ans.get("path_verified_m")
+            else:  # the path's distance left, as its limit reads it
+                left = None if ans.get("path_verified_m") is None else (
+                    float(ans["path_verified_m"]) - float(ans.get("driven_m") or 0.0))
+                check, cells, verified = "path", ans.get("path_cells") or (), left
         elif perm is not None:
             cells, verified = perm.path_check.blocked_cells, found[3]
+        if reason not in ("occupied", "unknown", "edge"):
+            cells = ()  # an answer stopped for another reason (stale evidence, a silent sensor) met no cell
         return block_record(snapshot, cells, reason=reason, check=check, verified_m=verified, curvature_inv_m=kappa,
                             direction=direction, pose=pose, footprint=footprint)

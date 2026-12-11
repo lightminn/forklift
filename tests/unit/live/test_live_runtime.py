@@ -1549,27 +1549,33 @@ def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block()
     # autonomous survey PR-2c: what the teleop permit met -- the smallest limit among the latest answers, only when it
     # blocked for the reason the arbiter published; logged when a block starts or changes, the state carries it
     rt = SimpleNamespace(permit_blocks={}, _permit_block_key=None, logged=[])
-    rt.log = rt.logged.append
+    rt.log_optional = rt.logged.append  # a diagnostic line: only while the writer has room (Codex round 1 P2)
     rt.permit_block = lambda reason: LiveRuntime.permit_block(rt, reason)
     note = lambda *a: LiveRuntime.note_permit(rt, *a)  # noqa: E731
     log = lambda t, reason: LiveRuntime.log_permit_block(rt, t, reason)  # noqa: E731
-    wall = {"blocked": "occupied", "check": "stop_arc", "layer": "live", "first_cell_ij": [3, 4], "direction": -1}
+    wall = {"blocked": "occupied", "check": "stop_arc", "layer": "live", "first_cell_xy_m": [0.175, 0.225],
+            "direction": -1}
     note(1.0, 1, 0.2, None)
     note(1.0, -1, 0.0, wall)
     assert log(1.0, "occupied") == wall and rt.logged == [{"permit_block": 1.0, **wall}]
     note(1.1, 1, 0.2, None)
     note(1.1, -1, 0.0, dict(wall))
     assert log(1.1, "occupied") == wall and len(rt.logged) == 1  # unchanged: the state only
-    note(1.2, -1, 0.0, dict(wall, first_cell_ij=[3, 5]))
-    assert log(1.2, "occupied")["first_cell_ij"] == [3, 5] and len(rt.logged) == 2  # changed
+    note(1.2, -1, 0.0, dict(wall, first_cell_xy_m=[0.175, 0.275]))  # the map position, not a moving window's index
+    assert log(1.2, "occupied")["first_cell_xy_m"] == [0.175, 0.275] and len(rt.logged) == 2  # changed
     assert log(1.2, "drive_forbidden") is None  # another reason published: not this record
     note(1.3, -1, 0.0, dict(wall))
     note(1.0, 1, 0.0, {"blocked": "unknown", "direction": 1})  # an older answer does not decide
     assert log(1.3, "occupied") == wall and len(rt.logged) == 3  # after a clear, a block starts again
     assert LiveRuntime.permit_block(SimpleNamespace(permit_blocks={}), "occupied") is None
+    # a tie goes to the lower direction, as TeleopDrive's min over the sorted directions (Codex round 1 P3)
+    tie = SimpleNamespace(permit_blocks={})
+    LiveRuntime.note_permit(tie, 2.0, 1, 0.0, {"blocked": "occupied", "direction": 1})
+    LiveRuntime.note_permit(tie, 2.0, -1, 0.0, {"blocked": "occupied", "direction": -1})
+    assert LiveRuntime.permit_block(tie, "occupied")["direction"] == -1
     import inspect
 
     from sim.isaac import live_runtime
 
     source = inspect.getsource(live_runtime.LiveRuntime.publish)
-    assert 'msg["permit"].update({k: v for k, v in block.items() if k != "blocked"})' in source
+    assert 'msg["permit"].update(block)' in source
