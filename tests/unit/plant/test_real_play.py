@@ -291,3 +291,23 @@ def test_refused_when_the_map_end_leaves_no_room_past_the_cap():
     cfg = real_vehicle_from_mapping(mapping(), CHASSIS)  # the old +-0.237 map: the cap's angle sits at its end
     with pytest.raises(ValueError):
         play_for_vehicle(entry(), cfg)
+
+
+def test_a_reading_before_a_loss_never_counts_toward_the_presteer():
+    m = RealPlayModel(parse(entry()))
+    m.segment(direction=1, loaded=True)  # off
+    m.measured(-0.080)
+    m.lost()
+    m.segment(direction=1, loaded=False)  # on
+    m.measured(0.0)
+    assert not m.contact_known
+
+
+def test_a_discarded_reversal_candidate_leaves_the_next_target_unchanged():
+    m = model()
+    q = press_known(m, side=1)
+    w = m.wheel(q)
+    first = m.motor_target(w + 0.06, q)
+    m.motor_target(w - 0.2, q)  # a reversal candidate never sent
+    assert m.motor_target(w + 0.06, q) == pytest.approx(first)
+    assert m.motor_target(w + 0.002, q) == pytest.approx(w + 0.002 + 0.040)  # inside the band: the touching side

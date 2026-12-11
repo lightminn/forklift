@@ -121,6 +121,7 @@ class RealPlayModel:
         """A reading lost (a STATE gap, a KTH sample missing, a reboot) or an off segment: the contact side unknown."""
         self.contact_known = False
         self.side = 0
+        self._last_m: float | None = None  # a reading from before the loss never starts a presteer (Codex PR-1a r2)
         self._w: float | None = None
         self._run: tuple[float, int, float] | None = None  # (start, direction, extreme) of the one-way presteer run
 
@@ -132,6 +133,7 @@ class RealPlayModel:
         w = m if self._w is None else self._w
         self._w = min(max(w, m - c.half_up_rad), m + c.half_down_rad)  # pushed up, the wheel trails half_up below
         if self.contact_known:
+            self.side = self._contact(m)
             return
         if self._run is None:
             self._run = (m, 0, m)
@@ -148,7 +150,16 @@ class RealPlayModel:
         self._run = (start, d, ext)
         if d != 0 and (ext - start) * d >= c.full_play_upper_rad - 1e-12:
             self.contact_known = True
-            self.side = d
+            self.side = self._contact(m)
+
+    def _contact(self, m: float) -> int:
+        """The side the motor touches now by the wheel estimate: +1 pushed up, -1 pushed down, 0 inside the play."""
+        c = self.comp
+        if abs(self._w - (m - c.half_up_rad)) < 1e-9:
+            return 1
+        if abs(self._w - (m + c.half_down_rad)) < 1e-9:
+            return -1
+        return 0
 
     def wheel(self, m: float) -> float:
         """The wheel-side estimate (the motor q while nothing is known)."""
@@ -168,13 +179,12 @@ class RealPlayModel:
         target = float(target)
         if not self.active or not self.contact_known:
             return target
+        # nothing kept: a candidate never sent leaves the next one as it was (Codex PR-1a r2 P2) -- the side is the
+        # target's against the wheel estimate, inside the band the side the motor touches now
         c = self.comp
         w = self.wheel(m)
-        if target > w + SIDE_EPS_RAD:
-            self.side = 1
-        elif target < w - SIDE_EPS_RAD:
-            self.side = -1
-        out = target + (c.half_up_rad if self.side > 0 else -c.half_down_rad if self.side < 0 else 0.0)
+        side = 1 if target > w + SIDE_EPS_RAD else -1 if target < w - SIDE_EPS_RAD else self.side
+        out = target + (c.half_up_rad if side > 0 else -c.half_down_rad if side < 0 else 0.0)
         lo, hi = c.ceiling_rad
         return min(max(out, lo), hi)
 
