@@ -1,6 +1,6 @@
 # The real truck's steering play countermeasure (lead 2026-12-12)
 
-Status: plan rev 4 (Codex plan review 4: P1 the wheel angle needs both halves verified -> symmetric trial and learn dropped; P2 presteer room, replan conditions, mismatch tolerance. Review 3: P1 asymmetric range, P1 unknown contact -> standing presteer; P2 frames, ④a at_cap. Review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
+Status: plan rev 5 (Codex plan review 5: P1 per-side error bound and its coverage in the permit, P1 presteer on ④'s upper bound; P2 ARM split. Review 4: P1 the wheel angle needs both halves verified -> symmetric trial and learn dropped; P2 presteer room, replan conditions, mismatch tolerance. Review 3: P1 asymmetric range, P1 unknown contact -> standing presteer; P2 frames, ④a at_cap. Review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
 left "a separate decision with 3.1b") and `docs/plans/2026-12-11-play-learner-record-only.md`.
 
 ## 1. The question
@@ -58,14 +58,19 @@ value is entered, `steering_control.play_compensation` is added: `{mode: fixed, 
 mechanism_end_rad: 0.529, provenance: {source: <row ④ / ④a record>, measured: true}}`, and the changed file goes
 through the same approvals as any `vehicle.yaml` change. Modes:
 - absent: today's behaviour exactly -- the core's `steer_play` stays None.
-- `fixed` (the only mode of this plan): the learner with fixed halves (learning off), **both halves verified**
-  (Codex review 4 P1: a known contact side pins the wheel angle only when each side's half is right -- a symmetric
-  0.040 / 0.040 for a real 0.055 / 0.025 leaves the wheel estimate 0.015 off). Enabled only when, in every condition
-  listed, ④a gave both sides a valid result (`complete`, not `at_cap`, no uncrossed or mismatched metres) and
-  `|half_up + half_down - ④ full play| <= 0.010 rad` (about 6.5 KTH counts; the ④ measurement's own resolution is the
-  open question for the day), with the lead's explicit agreement recorded with the entry. Otherwise off -- no
-  symmetric trial. The residual wheel-angle error is then within that tolerance, against up to h (0.0585) between
-  motor q and wheels today: the permit's single arc is closer to the wheels than it is now.
+- `fixed` (the only mode of this plan): the learner with fixed halves (learning off), **each half bounded by
+  independent data** (Codex reviews 4-5 P1: a correct sum does not bound each side -- 0.030 / 0.030 for a real
+  0.010 / 0.050 is 0.020 off on one side). Per side and condition:
+  - the half itself from ④ extended to each contact side (`docs/plans/2026-12-09-steering-backlash-and-yaw.md` ①-2:
+    the ruler on the wheel, ~1 mm / 300 mm = 0.0033 rad): the motor q at which the wheel starts moving on that side,
+    against the same day's straight zero q0 (③, D435i yaw) -- `half_side = |q_start_side - q0|`, three repeats;
+  - its error bound `e_side` = the repeats' spread + the ruler resolution + q0's uncertainty;
+  - ④a's learned half on that side within `e_side` of it (not `at_cap`, no uncrossed or mismatched metres) as the
+    cross-check; the value entered is ④'s per-side half.
+  The permit covers `e_side` (assembly check, refused otherwise): the stop arc's lateral error from a wheel angle off
+  by e is about `d_stop^2 x dkappa / 2`, `dkappa <= e / (L cos^2 q_max)` (1.6 e at q 0.29, L 0.66); with the stop
+  distance of the AUTO speed cap this must stay within the permit's margin share set for it (e.g. e 0.02 rad, d 0.3 m:
+  1.4 mm). The lead's explicit agreement is recorded with the entry.
 - `learn` is not part of this plan (it needs the gyro samples in the core and a learned sum checked against ④ before
   it may declare contact; a later plan).
 
@@ -87,7 +92,8 @@ D2. Motor side and wheel side split (Codex review 1 P1).
   reboot, a STATE gap or a lost KTH sample (the corrected odometry's play detector rule): the wheel may be anywhere in
   `[q - h_up, q + h_down]` (pushed up, the wheel trails h_up below; Codex review 3 P1). Three arcs cannot cover the
   curvatures between them (review 3 P1), so the truck does not translate while the side is unknown: a standing
-  presteer turns the motor one full play (④'s measured full play, the independent bound -- never a learned sum)
+  presteer turns the motor one full play at its upper bound (Codex review 5 P1: ④'s largest repeat plus its
+  measurement error, never a learned sum; refused above the 0.117 rad the bounds assume)
   in one direction on continuous valid KTH readings, which fixes the contact side; the direction is the one with room
   for it inside the mechanism ends minus the margin, toward the centre when both have room (Codex review 4 P2: near
   the cap there is no room toward the target); then the target is approached with the wheel model following, and
@@ -106,7 +112,9 @@ D2. Motor side and wheel side split (Codex review 1 P1).
   difference and the raw KTH widened) keeps its bound; a test checks scans are accepted at the compensated full turn.
   Absent option: one pose, the motor q, as today.
 
-D3. Refusals before ARM: a half missing, negative or above `STEERING_BACKLASH_RAD / 2`, provenance not measured,
+D3. Refusals before ARM (Codex review 5 P2): an entry that is present but incomplete refuses ARM -- the evidence
+missing (④ per-side halves, `e_side`, the ④a cross-check, the lead's record) or any of the values below; a valid entry
+whose mission needs a condition outside its list runs with the option off (D1), never refused. The values: a half missing, negative or above `STEERING_BACKLASH_RAD / 2`, provenance not measured,
 `q_auto + h` above `mechanism_end_rad - margin`, the ④a / ④ agreement or the lead's record missing.
 
 D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
