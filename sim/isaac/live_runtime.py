@@ -34,6 +34,7 @@ from forklift_core.safety.state import state_message
 
 
 COMMAND_LOG_FIELDS = ("t", "command", "accepted", "reason", "mission_id", "status", "request_id")  # validation v2 H3
+PERMIT_BLOCK_KEEP = 2_000  # PR-2c: the permit blocks kept for permit_blocks.jsonl (a crate run logged 225; ~0.4 KB each)
 
 
 
@@ -153,6 +154,15 @@ class LiveRuntime:
         self.io_budget_s = 30.0  # the session end's whole wait on the writer (settles and close share it)
         self._io_deadline: float | None = None
         self.planner_curvature_inv_m = None  # the runner's planning curvature, published in the state's limits
+        # The teleop permit's answers by direction, (sim t, limit, block record or None), and the last block logged
+        # (autonomous survey PR-2c: what a blocked permit met, in the state and once per block in the log)
+        self.permit_blocks: dict = {}
+        self._permit_block_key = None
+        # ... and the blocks logged, kept in memory and written to permit_blocks.jsonl at the close: never in the live
+        # log, whose writer, queue, rotation and end line the verdicts read (PR-2c, Codex rounds 1-2 P2)
+        self.permit_block_lines: deque = deque(maxlen=PERMIT_BLOCK_KEEP)
+        self.permit_block_count = 0
+        self.permit_blocks_saved = None
         self.scene = {"damaged": None}  # the runner latches the scene's damage here (plan D6); in every state
         self.started_wall: float | None = None  # when start() opened the server (None: it never did)
         self.slam_info: dict | None = None  # SLAM localization plan L6: set by the runner for a localization session
@@ -334,6 +344,27 @@ class LiveRuntime:
         self._note_archive_errors()
 
     def close(self) -> None:
+        try:
+            self._close()
+        finally:
+            # PR-2c: the permit's blocks, last -- after the server stop, the port file and the live log's end, so the
+            # diagnostic never takes from the writer's deadline nor delays what the verdicts and the supervisor read
+            # (Codex round 3 P2)
+            self._save_permit_blocks()
+
+    def _save_permit_blocks(self) -> None:
+        """The newest PERMIT_BLOCK_KEEP blocks to permit_blocks.jsonl beside the live log, once; never raises."""
+        if not getattr(self, "permit_block_count", 0):  # also a runtime built without __init__ (a test's)
+            return
+        try:
+            with open(self.output / "permit_blocks.jsonl", "w") as f:
+                for entry in self.permit_block_lines:
+                    f.write(json.dumps(entry, default=_jsonable) + "\n")
+            self.permit_blocks_saved = {"blocks": self.permit_block_count, "written": len(self.permit_block_lines)}
+        except Exception as exc:  # noqa: BLE001 -- recorded, never raised over the run's own end
+            self.permit_blocks_saved = {"error": repr(exc)}
+
+    def _close(self) -> None:
         if self.trace is not None:
             # D12a: the table is written once, here, first (a failing server stop below must not lose it).
             try:
@@ -583,12 +614,41 @@ class LiveRuntime:
             self.log({"mission_commands": [{k: r.get(k) for k in COMMAND_LOG_FIELDS} for r in records], "tick_t": t})
         return self.link.end(self.clock(), records, safety, candidate, drive)
 
+    def note_permit(self, t: float, direction: int, limit: float, record: dict | None) -> None:
+        """One teleop permit answer (the runner's live_permit, per direction asked): its limit and what blocked it."""
+        self.permit_blocks[int(direction)] = (float(t), float(limit), record)
+
+    def permit_block(self, reason) -> dict | None:
+        """The block record of the deciding answer -- among the latest answers the smallest limit, a tie to the lower
+        direction as TeleopDrive takes it (min over the sorted directions) -- when it blocked for ``reason`` (the
+        arbiter's published one), else None."""
+        if not self.permit_blocks or reason is None:
+            return None
+        latest = max(v[0] for v in self.permit_blocks.values())
+        _, _, rec = min((self.permit_blocks[d] for d in sorted(self.permit_blocks)
+                         if self.permit_blocks[d][0] == latest), key=lambda v: v[1])
+        return rec if rec is not None and rec.get("blocked") == reason else None
+
+    def log_permit_block(self, t: float, reason) -> dict | None:
+        """This tick's block record (``permit_block``), logged once when a block starts or changes -- its reason,
+        check, layer, nearest cell or direction -- and otherwise in the state only."""
+        block = self.permit_block(reason)
+        key = None if block is None else tuple(str(block.get(k)) for k in ("blocked", "check", "layer",
+                                                                           "first_cell_xy_m", "direction"))
+        if key != self._permit_block_key:
+            self._permit_block_key = key
+            if block is not None:
+                self.permit_block_count += 1
+                self.permit_block_lines.append({"permit_block": t, "mono": self.clock(), **block})
+        return block
+
     def publish(self, t: float, out, safety: dict, *, pose: dict | None, freshness: dict | None,
                 applied: dict | None, speed_mps: float | None, steering_rad: list | None = None,
                 lift_m: float | None = None, plan_key=None, plan_poses: Callable | None = None) -> None:
         """The state (with the command as finally applied), the targets and the log entry due this tick.
         ``plan_key`` names the path being followed (None: none); ``plan_poses()`` gives its poses and directions."""
         now = self.clock()
+        block = self.log_permit_block(t, None if out.permit is None else out.permit[1])
         if self.link.state_due(now):
             msg = state_message(self.arbiter, out, safety, now_mono=now, rear_axle_speed_mps=speed_mps,
                                 applied=applied, pose=pose, freshness=freshness, pacing=self.pacer.report(),
@@ -600,6 +660,8 @@ class LiveRuntime:
             msg["scene"] = self.scene  # a latched damage: automatic work refused until the scene is reset (D6)
             if self.planner_curvature_inv_m is not None and isinstance(msg.get("limits"), dict):
                 msg["limits"]["planner_curvature_inv_m"] = self.planner_curvature_inv_m
+            if block is not None and isinstance(msg.get("permit"), dict):
+                msg["permit"].update(block)  # "blocked" equals the published reason (permit_block)
             if self.slam_info is not None:  # SLAM localization plan L6: absent = online mapping (or not known)
                 msg["slam"] = dict(self.slam_info)
             if self.pose_info is not None:  # the unconfirmed position check (plan 2026-11-02-unconfirmed-runner 4)

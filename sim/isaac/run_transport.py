@@ -3136,6 +3136,8 @@ def source_sha256(repo_root: Path, core_root: Path) -> dict[str, str]:
 
 
 def path_record(path) -> dict:
+    from forklift_core.planning.pallet_mission import margin_record
+
     return {
         "success": path.success,
         "status": path.status,
@@ -3156,6 +3158,8 @@ def path_record(path) -> dict:
         # the return-start backoff's record (docs/plans/2026-10-27-return-start-withdraw-extension.md), only when tried:
         # the riib batch 2 tells a return driven from its backoff straight by the final return path's own record
         **({"start_backoff": path.start_backoff} if getattr(path, "start_backoff", None) is not None else {}),
+        # the curvature ladder's margin rung and the final path's source, only when a rung ran
+        **margin_record(path),
     }
 
 
@@ -3163,11 +3167,14 @@ def path_stats(path) -> dict:
     """Diagnostics of a (re)plan for the priority-5 D7d record: its length, the gear
     changes on it, and every search the ladder ran (status, expansions, pruned and
     superseded nodes)."""
+    from forklift_core.planning.pallet_mission import margin_record
+
     directions = np.asarray(getattr(path, "directions", ()), dtype=int)
     return {
         "length_m": float(getattr(path, "length_m", 0.0)) if getattr(path, "success", False) else None,
         "gear_changes": int(np.count_nonzero(np.diff(directions))) if len(directions) > 1 else 0,
         "search_attempts": [list(entry) for entry in getattr(path, "search_attempts", ())],
+        **margin_record(path),
     }
 
 
@@ -4168,6 +4175,7 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
     from forklift_core.control.rollout import bicycle_rollout
     from forklift_core.control import cusp_stall as CUSP_STALL
     from forklift_core.planning import Pose2D as PlanningPose
+    from forklift_core.control.steering_play import PLAY_REACH_RATIO
     from forklift_core.planning.hybrid_astar import planner_config_record
     from forklift_core.planning.pallet_mission import (
         SyntheticMissionGeometry,
@@ -4336,6 +4344,10 @@ def run(app, args: argparse.Namespace, settings: dict, state: dict) -> None:
         # plan 2026-11-16-aisle-short-cusp-arc: off unless given (the fields then stay at their defaults)
         **({} if getattr(args, "short_cusp_arc", None) is None else
            {"short_cusp_arc_m": args.short_cusp_arc[0], "short_cusp_arc_penalty_m": args.short_cusp_arc[1]}),
+        # the mission curvature ladder (docs/plans/2026-12-11-mission-curvature-ladder.md D1): with a known half play
+        # every leg search tries the measured reach first, then the full limit; unset otherwise (the earlier config).
+        # The factory travel config is derived from this one, so it carries the margin too.
+        **({"margin_ratio": PLAY_REACH_RATIO} if getattr(args, "curvature_play", None) else {}),
     )
     mission_stages = ["approach", "insert", "extract", "transport", "withdraw"]
     if args.return_home:
@@ -9555,6 +9567,12 @@ def drive(S, isaac) -> None:
                     result_ = live_perm.limit(snap_, key_, now_, layer_.last_scan_s, pose=pose_, curvatures=curvatures,
                                               direction=direction, check_speed_mps=check, footprint=fp_,
                                               own_footprint=own_)
+                block_ = live_perm.last_block
+                if block_ is not None and "first_cell_ij" in block_:
+                    # the stage that made the nearest cell (a class lookup: a replayed layer answers only its calls)
+                    source_ = getattr(type(layer_), "cell_source", None)
+                    block_ = dict(block_, layer=None if source_ is None else source_(layer_, block_["first_cell_ij"]))
+                live.note_permit(now_, direction, result_[0], block_)
                 if args.live_test_permit_compare:
                     live_state["permit_calls"] = live_state.get("permit_calls", 0) + 1
                     if live_state["permit_calls"] % 12 == 0:
@@ -9604,6 +9622,9 @@ def drive(S, isaac) -> None:
                                                          check, fp_, key=pkey_)
                     if pallet_[0] < result_[0]:
                         result_ = pallet_
+                        live.note_permit(now_, direction, result_[0], None if result_[1] in ("ok", "limit") else {
+                            "blocked": str(result_[1]), "layer": "pallet", "direction": int(direction),
+                            "pose": [round(v, 4) for v in pose_]})
                 return result_
 
             # Real-time plan S0 (docs/plans/2026-10-17-realtime-sim.md): each region's wall and CPU time, in the

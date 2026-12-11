@@ -386,6 +386,25 @@ class ObstacleLayer:
             self.memory.add_clears(snapshot.origin_x_m + (ii + 0.5) * res, snapshot.origin_y_m + (jj + 0.5) * res,
                                    snapshot.free_stamp[ii, jj])
 
+    stage_snapshots = None  # (raw grid, after the shadow memory) of the installed snapshot
+
+    def cell_source(self, ij) -> str | None:
+        """Which stage gave the installed permission snapshot's cell ``ij`` its state (autonomous survey PR-2c, a
+        diagnostic): "live" -- the scans' own grid already had it; "shadow" -- the shadow-band memory; "known" --
+        later (the known pallets, the docking exemption, the exit prefix). The planning memory and the SLAM static
+        layer never reach the permission. None: no stages kept or the cell is outside them."""
+        stages, final = self.stage_snapshots, self.snapshot
+        if not stages or final is None:
+            return None
+        i, j = (int(v) for v in ij)
+        if not (0 <= i < final.state.shape[0] and 0 <= j < final.state.shape[1]):
+            return None
+        want = final.state[i, j]
+        for name, stage in zip(("live", "shadow"), stages, strict=True):
+            if stage is not None and stage.state.shape == final.state.shape and stage.state[i, j] == want:
+                return name
+        return "known"
+
     def footprints(self, loaded: bool, direction: int = 0) -> tuple[Footprint, Footprint]:
         """(footprint checked, own outline excluded): a carried pallet is part of the truck."""
         if loaded:
@@ -644,6 +663,7 @@ class ObstacleLayer:
                 support = job["support_value"]
             snapshot = self.shadow.apply(snapshot, current_pose, own if isinstance(own, Footprint) else self.body,
                                          extra_support=support)
+        shadowed = snapshot
         known, pconf, kc = job["known"], job["permission_config"], job["known_config"]
         if known:
             from forklift_core.perception.known_obstacles import apply_known, corridor_mask
@@ -670,7 +690,7 @@ class ObstacleLayer:
                 snapshot, job["exit_verified"], self.loaded, self.exit_margin_m, now_s=now_s,
                 max_age_s=float(self.grid_config.free_max_age_s), stamp_back_s=self.exit_stamp_back_s)
             exit_update = {"transformed": skipped is None, "skipped": skipped, "freed": freed, "refresh_s": float(now_s)}
-        return {"raw": raw, "snapshot": snapshot, "exit_update": exit_update}
+        return {"raw": raw, "shadowed": shadowed, "snapshot": snapshot, "exit_update": exit_update}
 
     def _note_install(self, job: dict) -> None:
         """The layer latency budget: the newest scan the installed snapshot holds; its first control use is judged at
@@ -694,6 +714,8 @@ class ObstacleLayer:
         if self.memory is not None:
             self._memory_clears(result["raw"], now_s)
         self.snapshot = result["snapshot"]
+        # the stages the permission's snapshot was made through (references, no copies), for cell_source
+        self.stage_snapshots = (result["raw"], result.get("shadowed"))
         if result["exit_update"] is not None:
             self.exit_status.update(result["exit_update"])
         self.checked_scan_s = dict(job["scan_stamps"])
@@ -717,7 +739,8 @@ class ObstacleLayer:
         new = type(self).__new__(type(self))
         memo[id(self)] = new
         for key, value in self.__dict__.items():
-            object.__setattr__(new, key, None if key == "worker" else _copy.deepcopy(value, memo))
+            # the stage snapshots are a diagnostic of the live layer's install (cell_source), not copied
+            object.__setattr__(new, key, None if key in ("worker", "stage_snapshots") else _copy.deepcopy(value, memo))
         return new
 
     def barrier(self, reason: str) -> None:

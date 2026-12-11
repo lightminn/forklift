@@ -152,3 +152,41 @@ def test_a_half_play_is_refused_with_the_loaded_curvature_rule():
     with pytest.raises(RuntimeError, match="--steer-half-play-rad"):
         run_transport.validate_before_isaac(_args("--steer-half-play-rad", "0.0585", "--loaded-curvature-rule",
                                                   str(ROOT / "config/loaded_curvature_rule.yaml")))
+
+
+def test_a_known_half_play_turns_the_mission_ladder_margin_on_and_the_d7_reapproach_leaves_it_out():
+    """docs/plans/2026-12-11-mission-curvature-ladder.md D1/D4 (Codex plan review 3 P2): the runner's own planner config
+    line, run with the settings validate_before_isaac gives -- with h > 0 it carries PLAY_REACH_RATIO (and the factory
+    travel config derived from it too), with h 0 the field stays unset (the config every earlier run made); the D7
+    curved re-approach plans without it."""
+    import ast
+    import types
+    from dataclasses import replace
+
+    import run_transport
+    from forklift_core.control.steering_play import PLAY_REACH_RATIO
+    from forklift_core.mission.core import MissionCore
+    from forklift_core.planning import pallet_mission
+
+    source = Path(run_transport.__file__).read_text()
+    main = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "run")
+    line = [n for n in main.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "planner_config"]
+    assert len(line) == 1
+
+    def built(*argv):
+        args = _args(*argv)
+        namespace = {**vars(pallet_mission), "PLAY_REACH_RATIO": PLAY_REACH_RATIO,
+                     "settings": run_transport.validate_before_isaac(args), "args": args}
+        exec(compile(ast.Module(body=line, type_ignores=[]), "run_transport", "exec"), namespace)
+        return namespace["planner_config"]
+
+    plain, played = built(), built("--steer-half-play-rad", "0.0585")
+    assert plain.margin_ratio is None and plain.curvature_limit_inv_m == 0.29
+    assert played.margin_ratio == PLAY_REACH_RATIO == 0.84
+    assert played.curvature_limit_inv_m == pytest.approx(0.29 * 0.7872, abs=5e-4)  # the limit the ladder falls back to
+    assert "travel_config = replace(planner_config, obstacle_heuristic_resolution_m=0.25)" in source
+    assert replace(played, obstacle_heuristic_resolution_m=0.25).margin_ratio == 0.84  # the factory travel config
+    core = types.SimpleNamespace(options=types.SimpleNamespace(d7_reapproach_curvature_inv_m=None))
+    assert MissionCore.reapproach_planner_config(core, played).margin_ratio is None
+    assert MissionCore.reapproach_planner_config(core, plain) is plain  # unchanged without the field

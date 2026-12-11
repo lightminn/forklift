@@ -1091,3 +1091,22 @@ def test_a_dropped_re_observation_plan_is_asked_again_from_where_the_truck_stand
     core.job_hold(60.6, REAR, 0.0, False)
     assert len(core.jobs.submitted) == 2 and core.observe_failed_needed is None
     assert core.jobs.submitted[-1][1]["waypoints"] == [(6.0, 1.0, 0.0), (7.0, 1.0, 0.0)]
+
+
+def test_a_worker_answer_past_the_deterministic_cap_ends_the_run_before_any_site_handling():
+    """Curvature ladder plan (Codex impl round 2 P2): the worker takes the deterministic switch (worker_env); its
+    ``DeterministicBroken`` answer ends the run as in the parent and is noted -- a preparation included, whose own
+    handling would otherwise close it as ``prepare:error``."""
+    from forklift_core import determinism
+
+    core, ms, state, started, inputs = preparing_core()
+    core.prepare_request(11.0, REAR, inputs, {"waypoints": inputs["waypoints"]})
+    core.jobs.answers[core.pending.job] = (False, "DeterministicBroken: wall_cap:margin_rung\nTraceback ...")
+    determinism.configure(True)
+    try:
+        with pytest.raises(determinism.DeterministicBroken, match="wall_cap:margin_rung"):
+            core.job_hold(12.0, REAR, 0.0, False)
+        assert determinism.broken() == ["wall_cap:margin_rung"]
+    finally:
+        determinism.configure(False)
+    assert core.commands.status == "preparing"  # not closed as prepare:error
