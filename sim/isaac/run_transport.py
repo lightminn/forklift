@@ -9555,6 +9555,12 @@ def drive(S, isaac) -> None:
                     result_ = live_perm.limit(snap_, key_, now_, layer_.last_scan_s, pose=pose_, curvatures=curvatures,
                                               direction=direction, check_speed_mps=check, footprint=fp_,
                                               own_footprint=own_)
+                block_ = live_perm.last_block
+                if block_ is not None and "first_cell_ij" in block_:
+                    # the stage that made the nearest cell (a class lookup: a replayed layer answers only its calls)
+                    source_ = getattr(type(layer_), "cell_source", None)
+                    block_ = dict(block_, layer=None if source_ is None else source_(layer_, block_["first_cell_ij"]))
+                live.note_permit(now_, direction, result_[0], block_)
                 if args.live_test_permit_compare:
                     live_state["permit_calls"] = live_state.get("permit_calls", 0) + 1
                     if live_state["permit_calls"] % 12 == 0:
@@ -9604,6 +9610,9 @@ def drive(S, isaac) -> None:
                                                          check, fp_, key=pkey_)
                     if pallet_[0] < result_[0]:
                         result_ = pallet_
+                        live.note_permit(now_, direction, result_[0], None if result_[1] in ("ok", "limit") else {
+                            "blocked": str(result_[1]), "layer": "pallet", "direction": int(direction),
+                            "pose": [round(v, 4) for v in pose_]})
                 return result_
 
             # Real-time plan S0 (docs/plans/2026-10-17-realtime-sim.md): each region's wall and CPU time, in the
