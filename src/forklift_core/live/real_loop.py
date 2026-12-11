@@ -5318,10 +5318,11 @@ class RealLoop:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
             return
-        if getattr(self.kin, "play", None) is not None and core.real_play_gate(t, requested_speed):
+        play_wait_ = getattr(self.kin, "play", None) is not None and core.real_play_gate(t, requested_speed)
+        if play_wait_:
             # the play compensation's segment, before its permission (PR-1b): a new direction or load waits standing
-            # for the confirmed standstill that sets it -- a dwell hold, the steering held and the wheels braking on it,
-            # so nothing of the new segment goes out under the old setting (Codex PR-1b r1-r2 P2)
+            # for the confirmed standstill that sets it -- on wait frames (below), wheels 0 at once, so nothing of the
+            # new segment goes out under the old setting (Codex PR-1b r1-r3 P2)
             requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         # the wheels' curvature: through the play compensation's wheel estimate when it is on (PR-1b)
         kappa = float(self.kin.held_wheel_curvature((self._measured_steering() or 0.0,)) or 0.0)
@@ -5427,6 +5428,8 @@ class RealLoop:
             elif c1_wait_ is not None:
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
                 self._wait_reason = c1_wait_  # PR-c1 C1 (c): the wait frame, not a zero that keeps the old motion
+            elif play_wait_:
+                self._wait_reason = "play_segment"  # the wait frame: no decaying DRIVE of the old segment
             elif plan_wait_:
                 self._wait_reason = "plan_wait"
         self._assemble_and_arbitrate(now_ns, t, rear, requested_speed, curvature, dwell_hold, rec,

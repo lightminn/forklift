@@ -48,6 +48,7 @@ class PlayCompensation:
     ceiling_rad: tuple[float, float]  # the motor target's range: the cap's angle plus the half on that side
     evidence: dict = field(default_factory=dict)
     provenance: dict = field(default_factory=dict)
+    angle_range: tuple[float, float] = (-math.inf, math.inf)  # the steering map's: a reading outside it is no reading
 
 
 def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_margin_rad: float):
@@ -96,7 +97,8 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     lo = a_lo - down
     if hi > min(end, hi_q) - m or lo < max(-end, lo_q) + m:
         raise ValueError("play_compensation: the AUTO cap's angle plus a half passes the mechanism end minus the margin")
-    return PlayCompensation(up, down, full, end, frozenset(conds), (lo, hi), dict(ev), dict(prov))
+    return PlayCompensation(up, down, full, end, frozenset(conds), (lo, hi), dict(ev), dict(prov),
+                            (float(angle_range[0]), float(angle_range[1])))
 
 
 def play_for_vehicle(entry, cfg):
@@ -170,10 +172,18 @@ class RealPlayModel:
         """The wheel-side estimate (the motor q while nothing is known)."""
         return float(m) if self._w is None else self._w
 
-    def odometry_angle(self, q: float) -> float:
-        """The angle the odometry turns with: the wheel estimate while on with the contact side known, else q."""
+    def valid(self, q: float) -> bool:
+        """A reading the model may take: finite and within the steering map (outside it the odometry refuses the
+        reading as steering_invalid; the wheel estimate must not hide that, Codex PR-1b r3 P2)."""
         q = float(q)
-        if self.active and self.contact_known and math.isfinite(q):
+        lo, hi = self.comp.angle_range
+        return math.isfinite(q) and lo <= q <= hi
+
+    def odometry_angle(self, q: float) -> float:
+        """The angle the odometry turns with: the wheel estimate while on with the contact side known and the reading
+        valid, else q unchanged (so an invalid q still breaks the odometry as before)."""
+        q = float(q)
+        if self.active and self.contact_known and self.valid(q):
             return self.wheel(q)
         return q
 

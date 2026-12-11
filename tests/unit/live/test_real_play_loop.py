@@ -163,3 +163,54 @@ def test_the_b_and_c_stop_bounds_cover_the_wheel_range():
         p = RealPlayModel(c)
         lo, hi = p.wheel_range(0.2)
         assert 0.2 - STEERING_BACKLASH_RAD <= lo and hi <= 0.2 + STEERING_BACKLASH_RAD
+
+
+def test_a_reading_outside_the_map_still_breaks_the_odometry():
+    """Codex PR-1b r3 P2: q past the steering map's end is steering_invalid with or without the play -- the wheel
+    estimate (inside the map) must not hide it -- and the contact side becomes unknown."""
+    p, q = known_play()
+    end = CFG.steering.angle_range[1]
+    motor, wheel = RealOdometry(CFG, max_gap_s=0.5), RealOdometry(CFG, max_gap_s=0.5)
+    for i, qq in enumerate((q, q, end + 0.005)):
+        st = _state(qq, t=1000 + i * 10000, counts=(i * 10, i * 10))
+        a, b = odometry_step(motor, st), odometry_step(wheel, st, play=p)
+    assert a.continuity_broken and b.continuity_broken
+    assert not p.contact_known
+
+
+def test_the_loop_waits_on_wait_frames_for_a_new_segment(monkeypatch):
+    """Codex PR-1b r2-r3 P2: a request for another segment than the gate holds, before the standstill is confirmed,
+    goes out as the wait frame (wheels 0 at once), not a DRIVE decaying from the old speed; once the gate holds the
+    segment the AUTO DRIVE comes back."""
+    from dataclasses import replace
+
+    from forklift_core.live import real_autonomy as ra
+    from forklift_core.mcu_link.messages import Drive
+    from forklift_core.plant.real_play import PlayCompensation
+
+    import real_loop_rig as rig
+
+    r = rig.Rig(frames=True)
+    r.start()
+    r.submit()
+    for _ in range(4000):
+        r.tick()
+        if r.permit.state == ra.DRIVING and r.loop.book.confirmed is not None and r.loop.book.confirmed.speed_mps:
+            break
+    else:
+        raise AssertionError("not driving")
+    comp = PlayCompensation(0.0, 0.0, 0.01, 1.0, frozenset(), (-1.0, 1.0))  # every condition off: the gate only
+    play = RealPlayModel(comp)
+    monkeypatch.setattr(rig.KIN, "play", play)
+    monkeypatch.setattr(r.core.hooks, "play_standing", lambda: False, raising=False)
+    play.condition = "unloaded_reverse"  # the truck drives forward: another segment, not confirmed standing
+    k = len(r.transport.sent)
+    recs = [r.tick() for _ in range(5)]
+    assert all((x.branch, x.reason) == ("wait", "play_segment") for x in recs)
+    assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive) and m.left_wheel_rad_s]
+    play.condition = "unloaded_forward"
+    for _ in range(200):
+        if r.tick().branch == "auto":
+            break
+    else:
+        raise AssertionError("no AUTO DRIVE after the gate holds the segment")

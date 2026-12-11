@@ -35,7 +35,7 @@ def odometry_step(odometry, state, play=None):
     q = math.nan if flags & int(FaultFlag.STEER_SENSOR_INVALID) else float(state.steering_rad)
     angle = q
     if play is not None:
-        if math.isfinite(q):
+        if play.valid(q):
             play.measured(q)
         else:
             play.lost()
