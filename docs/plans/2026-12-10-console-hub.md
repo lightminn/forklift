@@ -417,4 +417,13 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 | r1 P2-1/2 | `OPERATING_EXTRA` came after the fixed arguments, so its `--device` / `--bundle-root` / `--registry` won | The extra arguments go first; argparse keeps the last, so the hub's board, the pointer's paths, the run folder and the hub's flags are final |
 | r1 P2-3 | The closing verdict still wrote to the unchecked `args.hub_fd` | `main` replaces `args.hub_fd` with the checked fd: both hub writes use it |
 | r1 P2-4 | The cap counted characters (Korean is three bytes each) | The line is bounded in bytes (3500, under one page); the last reasons give way to "+n more" |
-| new | An operating end with no closing verdict (killed, fd lost) could read as finished | Without a verdict the ended row says "종료 판정 없음" and is never in the finished tone (an exit-2 refusal, which opened no board, excepted) |
+| new | An operating end with no closing verdict (killed, fd lost) could read as finished | Without a verdict the ended row says "종료 판정 없음" and is never in the finished tone (exit 2 excepted: the run's refusals end before a motion session, though some after the board opened) |
+
+
+**Codex PR-3 round 3** (no P1; three P2, all taken; the last round, so checked by tests, not a fourth review):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | `OPERATING_EXTRA` could give the run its own LAN console, taking the lease past the hub's switch rule | The script refuses `--console-lan`, `--console-origin-host`, `--host`, `--port`, `--hub-fd`, `--handover-gate` and `--web-root` in it |
+| P2-2 | `hub_close` was unbounded on the same pipe | Its reason keeps 300 characters and its detail 1000 bytes (else `{"truncated": true}`) |
+| P2-3 | A console that ran and ended by itself left `last_stop` at an older mode's verdict, so a later switch lost the warning | A child that listened and then ended by itself sets `last_stop` from its own verdict (the switch's record shape) |

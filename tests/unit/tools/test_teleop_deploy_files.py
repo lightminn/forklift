@@ -306,3 +306,13 @@ def test_the_operating_script_opens_the_hubs_board_and_refuses_a_pointer_from_an
                                                            "registry": str(other / "site_registry.yaml")}))
     r, hub = _run_operating(tmp_path)
     assert r.returncode == 2 and read_end_reason(hub)[0].startswith("pointer_paths"), (r.stdout, hub)
+
+
+def test_the_operating_script_refuses_extra_arguments_that_serve_the_page_itself(tmp_path):
+    """Codex PR-3 r3 P2-1: the hub serves the page and judges the lease; the run never opens its own LAN console."""
+    from forklift_core.live.handover_gate import read_end_reason
+
+    _, _, _, _, env_file = _operating_rig(tmp_path)
+    env_file.write_text(env_file.read_text() + "OPERATING_EXTRA='--console-lan --console-origin-host 10.0.0.2'\n")
+    r, hub = _run_operating(tmp_path)
+    assert r.returncode == 2 and read_end_reason(hub)[0].startswith("OPERATING_EXTRA may not set --console-lan"), r.stdout

@@ -206,3 +206,15 @@ def test_a_long_end_list_is_bounded_well_under_a_pipe_buffer():
     assert all(len(x.encode()) <= 3500 for x in lines) and len(lines) == 2
     assert read_end_reason(lines[0])[-1].endswith("more") and read_end_reason(lines[1])[0].startswith("가")
     assert END_ITEMS_MAX == 24
+
+
+def test_a_long_close_verdict_is_bounded_too():
+    """Codex PR-3 r3 P2-2: a long exception text in the closing verdict never fills the pipe."""
+    r, w = os.pipe()
+    write_close_verdict(w, mode="operating", stop="unconfirmed", reason="x" * 100000, detail={"e": "y" * 100000})
+    os.close(w)
+    with os.fdopen(r) as f:
+        text = f.read()
+    v = read_close_verdict(text)
+    assert len(text) < 2000 and v["stop"] == "unconfirmed" and len(v["reason"]) == 300
+    assert v["detail"] == {"truncated": True}

@@ -189,6 +189,8 @@ def test_a_console_that_ends_by_itself_keeps_its_own_end_reason(tmp_path):
             ex = r.hub.last_exit
             assert ex["pid"] == pid and ex["code"] == 0 and ex["why"] == ["mission_done"], ex
             assert r.hub.child is None and r.hub.mode == "operating"  # operating never starts again by itself
+            # it is the last stop too: its confirmed verdict, no warning (Codex PR-3 r3 P2-3)
+            assert r.hub.last_stop["mode"] == "operating" and r.hub.last_stop["confirmed"], r.hub.last_stop
     run(go())
 
 

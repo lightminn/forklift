@@ -346,6 +346,10 @@ class Hub:
         c.close_fd()
         self.last_exit = {"mode": c.mode, "pid": c.pid, "code": code, "tail": list(c.tail)[-8:], "at": time.time(),
                           "verdict": verdict, **({"why": why} if why else {})}
+        if c.listening:
+            # a console that ran and ended by itself is the last stop too: a later switch keeps its verdict and the
+            # warning when it was not confirmed (Codex PR-3 r3 P2-3); one that never listened had no session to stop
+            self.last_stop = self._stop_record(c, code, verdict, False)
         log(f"{c.mode} ended by itself, exit {code}")
         # under the switch lock: no switch or service stop starts a console beside what the group still holds (its
         # SLAM bridge's lock; Codex PR-1b r2 P2-2) -- a switch asked meanwhile is "switching"
@@ -400,13 +404,18 @@ class Hub:
         verdict = c.read_verdict()
         c.close_fd()
         await finish(c.proc)
-        stop = {"mode": c.mode, "code": c.proc.returncode, "killed": killed, "verdict": verdict,
+        stop = self._stop_record(c, c.proc.returncode, verdict, killed)
+        log(f"{c.mode} stopped: {json.dumps(stop, ensure_ascii=False)}")
+        return stop
+
+    @staticmethod
+    def _stop_record(c: Child, code, verdict, killed: bool) -> dict:
+        stop = {"mode": c.mode, "code": code, "killed": killed, "verdict": verdict,
                 "confirmed": bool(verdict and verdict.get("stop") == "confirmed" and not killed)}
         if not stop["confirmed"]:
             why = "killed after the stop limit" if killed else (
                 "no closing verdict" if verdict is None else f"{verdict.get('reason')}")
             stop["warning"] = f"이전 모드의 정지 확인 없음: {why}"
-        log(f"{c.mode} stopped: {json.dumps(stop, ensure_ascii=False)}")
         return stop
 
     async def _lock_free(self) -> dict | None:

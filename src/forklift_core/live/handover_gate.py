@@ -179,9 +179,10 @@ def write_close_verdict(fd: int | None, *, mode: str, stop: str, reason: str | N
     No fd: nothing. A write error is swallowed -- the child's own close must go on."""
     if fd is None:
         return
-    row = {"t": "hub_close", "mode": mode, "stop": stop, "reason": reason}
+    # bounded like hub_end: the hub reads after the child ended (Codex PR-3 r3 P2-2)
+    row = {"t": "hub_close", "mode": mode, "stop": stop, "reason": None if reason is None else str(reason)[:300]}
     if detail is not None:
-        row["detail"] = detail
+        row["detail"] = detail if len(json.dumps(detail, default=str)) <= 1000 else {"truncated": True}
     try:
         os.write(int(fd), (json.dumps(row, separators=(",", ":")) + "\n").encode())
     except OSError:

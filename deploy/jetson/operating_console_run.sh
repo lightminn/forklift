@@ -120,6 +120,14 @@ out="$OPERATING_RUNS/run_$(date '+%Y%m%d_%H%M%S')_$$"
 # OPERATING_EXTRA first: a later flag wins, so the board the hub waited on and the pointer's paths are final
 # (Codex PR-3 r2 P2-1/P2-2)
 read -r -a extra <<< "$OPERATING_EXTRA"
+# the hub owns the page's address and the lease: a LAN console of the run's own would take the lease past the hub's
+# switch rule (Codex PR-3 r3 P2-1)
+for a in "${extra[@]}"; do
+  case "$a" in
+    --console-lan|--console-origin-host*|--host*|--port*|--hub-fd*|--handover-gate|--web-root*)
+      refuse "OPERATING_EXTRA may not set $a (the hub serves the page)" ;;
+  esac
+done
 args=(tools/real_autonomy.py "${extra[@]}" --run --client real --device "$OPERATING_DEVICE"
       --scan-socket "$OPERATING_SCAN_SOCKET" --s10a "$S10A" --site-record "$SITE_RECORD" --registry "$REGISTRY"
       --bundle-root "$BUNDLE_ROOT" --imu-device "$OPERATING_IMU" --out-dir "$out" --port "$OPERATING_PORT")
