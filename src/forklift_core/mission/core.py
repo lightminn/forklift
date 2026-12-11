@@ -11222,6 +11222,12 @@ class MissionCore:
         out = p.answer if p.answer is not None else self.jobs.poll(p.job)
         if out is None:
             return SimpleNamespace(hold=True)
+        if not out[0] and str(out[1]).startswith("DeterministicBroken: "):
+            # the worker reached the deterministic cap (worker_env passes the switch): the run ends as it would here,
+            # before any site's own handling -- prepare and the drop branches included (Codex ladder impl round 2 P2)
+            reason_ = str(out[1]).splitlines()[0][len("DeterministicBroken: "):]
+            determinism.mark(reason_)
+            raise determinism.DeterministicBroken(reason_)
         why = self._job_invalid(p, t, rear)
         if why is None and moving_ and self.real_transport_core() and p.site in ("withdraw", "stop_replan"):
             why = "moving"  # PR-b 1 (Codex PR-b round 9 P1): the adoption's stand is the guard's -- the speed bound too
@@ -11293,11 +11299,6 @@ class MissionCore:
             return SimpleNamespace(hold=True)
         if not ok and p.site == "scene_replan":
             self.scene_replan.abort("async_plan_failed")  # its record closed (Codex impl round 1 P3)
-        if not ok and str(value).startswith("DeterministicBroken: "):
-            # the worker reached the deterministic cap (worker_env passes the switch): the run ends as it would here
-            reason_ = str(value).splitlines()[0][len("DeterministicBroken: "):]
-            determinism.mark(reason_)
-            raise determinism.DeterministicBroken(reason_)
         hooks.require(ok, f"async_plan_failed:{str(value).splitlines()[0] if value else ''}")
         taken_ = {"observe": self._observe_finish, "release": self._release_finish,
                   "live_leg": self._live_leg_finish, "dock": self._dock_finish,
