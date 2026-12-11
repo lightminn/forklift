@@ -603,3 +603,55 @@ Reviewers: Codex (r1: 3 P1, 6 P2), agy Gemini 4 Neon (unwritten premises, 12).
 | agy 9: BOOT0 release timing | the prompt says to release after power-on |
 | agy 2: operator pairs mode and image | the children's existing image refusals (7.1) |
 | Codex P3: order text | 7 says ③a supersedes the older order |
+
+### 7.9 Review of the design (round 2) — these rules replace the ones above where they differ
+
+Codex r2: 3 P1, 7 P2, and no new P1/P2 on the no-flash path.
+
+- **Board registration (P1-1).** `board.json` is written only by `tools/console_hub.py --register-board`, a CLI on
+  the Jetson run with the hub service stopped. It records the one forklift-mcu app present (serial + location).
+  `--replace-board` overwrites it and keeps the old one in the record.
+  - The site env pair (`CONSOLE_HUB_BOARD_SERIAL` + `CONSOLE_HUB_BOARD_LOCATION`) is an alternative to `board.json`.
+    Only one of the two set, or a pair that disagrees with `board.json`, disables the flash control.
+  - A new flash from the page needs `board.json` and exactly one running app matching it.
+  - With no app, the only flash is a retry of an existing job. A bricked board with no job is flashed by hand (row ②).
+  - A job's target (serial, location) is fixed when it is created.
+  - No learning from a `done`.
+- **Image bytes (P1-2, P2-5).** `.build_info` is merged into `.text` in the final ELF, so `fw.bin` itself contains
+  `<identity> link=usb cc=…` (`g_build_info`). The push tool and the hub both take the identity from the bytes (the one
+  `forklift-mcu …` string followed by ` link=`), not from the json alone. The hub, on the Jetson, also checks:
+  - the json's identity equals the bytes' identity;
+  - `link=usb`;
+  - `allowed()`;
+  - the size is at most 2 MB;
+  - the vector table: the first word is a stack pointer in RAM, the second a Thumb reset address inside the image.
+
+  The page's request carries the sha256 it showed; a different current sha256 is refused (`image_changed`). The
+  pinned copy's sha256 is checked again before every `-D`. The push tool checks the ELF's LOAD rows with file bytes by
+  their physical address (`.data` loads in flash, `.bss` has none), and must pass on both a real normal ELF and a real
+  bench ELF.
+- **Escape CLI (P1-3).** The hub holds an `flock` on `<state-dir>/hub.lock` while it runs. `--end-maintenance` (and
+  `--register-board` / `--replace-board`) take that lock or refuse with "콘솔 서비스를 먼저 멈추세요". Ending a job
+  whose flash was not verified leaves `state.json` as `ended` (with the why). Like `done`, this keeps the hub `off` and
+  blocks the boot mode until the operator picks a mode on the page.
+- **Persistence (P2-1).** `write_started` belongs to the job and is never reset by a retry. The job record, the pin
+  and the new folder are fsynced (the parent folder too) before the BOOT0 prompt is shown. The prompt shows only after
+  the child has stopped and the board's lock is free. The write task and a cancel both re-check the same job id and
+  stage under the lock. In `verified`, an app that comes back with the wrong UID or product is `failed` with that
+  reason, not a wait for DFU.
+- **Boot after `done` / `ended` (P2-2).** The boot `--mode` is blocked in every stage, `done` and `ended` included.
+  Only an explicit mode request from the page clears them.
+- **dfu-util binding (P2-4).** `-d ,0483:df11` (ROM mode only), `-p <bus>-<chain>` and `-n <devnum>` from the same
+  sysfs read as the step's check. `write_started` is set only after the hub has opened the device node read-write
+  (cold boot: sysfs can show before udev sets the mode).
+- **Re-push of a label (P2-6).** The upload goes to `.upload-<pid>`. The old label folder is moved to `.old-<pid>`,
+  the new one renamed into place, then the old one removed. Dot folders are never listed. A request that names the
+  label during the swap finds no image, or a different sha256, and is refused.
+- **Not taken (P2-3):** binding the next console start to the verified UID's device path. The site rule is one board
+  per truck: entry refuses two apps, and the teleop and bench scripts keep their device settings. A second board
+  plugged in after `done` is outside that rule.
+- **Not taken (P2-7):** a flash credential separate from the console's. Flash, retry and cancel follow the mode
+  switch's rule: the lease holder, or any page when nobody holds it. Pages are limited by the hub's origin check (the
+  Jetson itself and the configured LAN hosts). This is school-level: the console is the team's. The lead may overturn
+  it.
+- **P3:** the first-flash check records the root hub too (USB 2 vs USB 3 under one controller).
