@@ -167,3 +167,23 @@ def test_a_lost_ack_of_the_first_arm_still_drives(tmp_path):
     vehicle = FakeVehicle(lose_ack=True)
     tour = _run(vehicle, _tour(tmp_path))
     assert tour["end"] == "arrived" and vehicle.arm_gen == vehicle.server_gen == 1
+
+
+def test_a_tracker_failure_names_its_leg_and_segment(tmp_path, monkeypatch):
+    """26860 follow-up: a failure event carries the tracker's leg end and segment, so the next analysis reads the leg
+    the tracker was on instead of reconstructing it."""
+    def replan(plan_input, left, start, driven=(), judged=None, radius_m=0.0, *, budget_s=60.0, hard_s=120.0, log=None):
+        x0, y0 = start[0], start[1]
+        n = 31
+        poses = np.column_stack((np.linspace(x0, x0 + 1.5, n), np.full(n, y0), np.zeros(n)))
+        return left, SimpleNamespace(success=True, poses=poses, directions=np.ones(n, dtype=np.int8),
+                                     curvatures_inv_m=np.zeros(n), length_m=1.5, clearance_m=0.3, status="success"), \
+            None, None
+
+    monkeypatch.setattr(survey_tour, "replan_tour_bounded", replan)
+    vehicle = FakeVehicle(shift_at_s=2.0)
+    tour = _run(vehicle, _tour(tmp_path, 3.0), limit_s=60.0)
+    failed = [e for e in tour["events"] if e["event"] == "tracker_failed"]
+    assert failed, [e["event"] for e in tour["events"]]
+    assert isinstance(failed[0]["leg_end_index"], int) and isinstance(failed[0]["segment_index"], int)
+    assert 0 <= failed[0]["segment_index"] <= failed[0]["leg_end_index"]
