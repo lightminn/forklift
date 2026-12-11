@@ -1121,14 +1121,25 @@ def test_the_operating_start_scripts_arguments_pass_the_real_runs_own_check(tmp_
     monkeypatch.setattr(tool, "run_real", lambda args: seen.setdefault("args", args) and 0)
     monkeypatch.setattr(tool, "_camera_choice", lambda args: setattr(args, "camera_off", False))
     monkeypatch.setattr(tool, "_HUB_FD", None)
-    code = tool.main(["--run", "--client", "real", "--device", str(dev), "--scan-socket", str(tmp_path / "scan.sock"),
+    r_fd, w_fd = os.pipe()
+    plain = open(tmp_path / "plain", "w")  # noqa: SIM115
+    argv = lambda fd: ["--run", "--client", "real", "--device", str(dev), "--scan-socket", str(tmp_path / "scan.sock"),
                       "--s10a", str(site["s10a"]), "--site-record", str(site["site_record"]),
                       "--registry", str(site["registry"]), "--bundle-root", str(tmp_path), "--imu-device", "d435i",
                       "--out-dir", str(tmp_path / "runs" / "run_1"), "--port", "8770", "--record-recognition",
-                      "--handover-gate", "--hub-fd", "9", "--web-root", str(tmp_path / "web root")])
-    assert code == 0 and "args" in seen, code
+                      "--handover-gate", "--hub-fd", str(fd), "--web-root", str(tmp_path / "web root")]
+    try:
+        code = tool.main(argv(w_fd))
+        assert code == 0 and "args" in seen, code
+        a = seen.pop("args")
+        assert a.handover_gate and a.hub_fd == w_fd and a.port == 8770 and a.web_root == str(tmp_path / "web root")
+        # a number that is not an inherited pipe reaches neither hub write (Codex PR-3 r2 P2-3)
+        assert tool.main(argv(plain.fileno())) == 0 and seen["args"].hub_fd is None and tool._HUB_FD is None
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+        plain.close()
     a = seen["args"]
-    assert a.handover_gate and a.hub_fd == 9 and a.port == 8770 and a.web_root == str(tmp_path / "web root")
     assert a.slam_bridge is None  # launched by the run
 
 

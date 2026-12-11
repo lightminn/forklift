@@ -1910,7 +1910,7 @@ def resolved_mode(args) -> str:
 def main(argv=None) -> int:
     global _HUB_FD
     args = build_parser().parse_args(argv)
-    _HUB_FD = _hub_pipe(args.hub_fd)
+    _HUB_FD = args.hub_fd = _hub_pipe(args.hub_fd)  # the closing verdict writes through the same checked fd (r2 P2-3)
     why = _resolve_or_refuse(args)
     if why is not None:
         # printed only, before any branch can write --out or open a device (PR-c2 C6)

@@ -290,10 +290,15 @@ def test_the_operating_script_opens_the_hubs_board_and_refuses_a_pointer_from_an
     from forklift_core.live.handover_gate import read_end_reason
 
     _, out, _, bundles, _ = _operating_rig(tmp_path)
+    env_file = tmp_path / "cfg" / "forklift-operating" / "env"
+    env_file.write_text(env_file.read_text() + "OPERATING_EXTRA='--device /dev/other --bundle-root /x --registry /y'\n")
     r, _ = _run_operating(tmp_path, CONSOLE_HUB_DEVICE="/dev/hub-board")
     assert r.returncode == 0, r.stdout
     args = out.read_text().splitlines()[3:]
-    assert args[args.index("--device") + 1] == "/dev/hub-board"
+    last = {k: args[len(args) - 1 - args[::-1].index(k) + 1] for k in ("--device", "--bundle-root", "--registry")}
+    # the extra arguments come first: argparse keeps the last, the hub's board and the pointer's paths
+    assert last == {"--device": "/dev/hub-board", "--bundle-root": str(bundles),
+                    "--registry": str(bundles / "site_registry.yaml")}, args
     ptr = json.loads((bundles / "current_site.json").read_text())
     other = tmp_path / "other"
     other.mkdir()

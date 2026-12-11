@@ -201,7 +201,7 @@ def read_close_verdict(text: str) -> dict | None:
     return found
 
 
-END_ITEMS_MAX, END_ITEM_MAX = 24, 200  # a hub_end line stays under 6 KB
+END_ITEMS_MAX, END_ITEM_MAX, END_LINE_BYTES = 24, 200, 3500  # a hub_end line stays under one page (PIPE_BUF 4096)
 
 
 def write_end_reason(fd: int | None, *, mode: str, why: list[str]) -> None:
@@ -214,9 +214,20 @@ def write_end_reason(fd: int | None, *, mode: str, why: list[str]) -> None:
     items = [str(w)[:END_ITEM_MAX] for w in why[:END_ITEMS_MAX]]
     if len(why) > END_ITEMS_MAX:
         items.append(f"+{len(why) - END_ITEMS_MAX} more")
-    row = {"t": "hub_end", "mode": mode, "why": items}
+    def line(rows):
+        return (json.dumps({"t": "hub_end", "mode": mode, "why": rows}, separators=(",", ":"), ensure_ascii=False)
+                + "\n").encode()
+
+    # bytes, not characters (Korean is three each; Codex PR-3 r2 P2-4): the last reasons go until the line fits
+    total = len(why)
+    while len(line(items)) > END_LINE_BYTES and len(items) > 1:
+        items = items[:-2] if items[-1].startswith("+") else items[:-1]
+        items.append(f"+{total - len(items)} more")
+    data = line(items)
+    if len(data) > END_LINE_BYTES:
+        data = line([items[0].encode()[:END_LINE_BYTES // 2].decode(errors="ignore")])
     try:
-        os.write(int(fd), (json.dumps(row, separators=(",", ":"), default=str) + "\n").encode())
+        os.write(int(fd), data)
     except OSError:
         pass
 

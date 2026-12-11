@@ -20,7 +20,8 @@
 #   OPERATING_IMU        d435i | none                                     (default d435i)
 #   OPERATING_RECORD_RECOGNITION  auto | on | off: --record-recognition; auto = on with at least 10 GiB free under
 #                        OPERATING_RUNS (the field sheet's floor)        (default auto)
-#   OPERATING_EXTRA      more real_autonomy.py arguments, split on spaces
+#   OPERATING_EXTRA      more real_autonomy.py arguments, split on spaces (put first: they never replace the board,
+#                        the site paths, the run folder or the hub's flags)
 #   OPENBLAS_NUM_THREADS, OMP_NUM_THREADS  1 unless set (a control loop's process runs BLAS on one thread)
 # From the hub, and winning over the file: CONSOLE_HUB_PORT (the loopback port, else OPERATING_PORT, default 8765),
 # CONSOLE_HUB_ARGS (--handover-gate --hub-fd N) and CONSOLE_HUB_WEB_ROOT. A refusal here goes to the hub's fd as the
@@ -116,7 +117,10 @@ fi
 
 mkdir -p "$OPERATING_RUNS" || refuse "cannot make $OPERATING_RUNS"
 out="$OPERATING_RUNS/run_$(date '+%Y%m%d_%H%M%S')_$$"
-args=(tools/real_autonomy.py --run --client real --device "$OPERATING_DEVICE"
+# OPERATING_EXTRA first: a later flag wins, so the board the hub waited on and the pointer's paths are final
+# (Codex PR-3 r2 P2-1/P2-2)
+read -r -a extra <<< "$OPERATING_EXTRA"
+args=(tools/real_autonomy.py "${extra[@]}" --run --client real --device "$OPERATING_DEVICE"
       --scan-socket "$OPERATING_SCAN_SOCKET" --s10a "$S10A" --site-record "$SITE_RECORD" --registry "$REGISTRY"
       --bundle-root "$BUNDLE_ROOT" --imu-device "$OPERATING_IMU" --out-dir "$out" --port "$OPERATING_PORT")
 record="$OPERATING_RECORD_RECOGNITION"
@@ -132,8 +136,7 @@ fi
 if [ "$record" = on ]; then
   args+=(--record-recognition)
 fi
-read -r -a extra <<< "$OPERATING_EXTRA"
-args+=("${extra[@]}" "${hub_args[@]}")
+args+=("${hub_args[@]}")
 if [ -n "${CONSOLE_HUB_WEB_ROOT:-}" ]; then
   args+=(--web-root "$CONSOLE_HUB_WEB_ROOT")
 fi

@@ -196,4 +196,13 @@ def test_a_long_end_list_is_bounded_well_under_a_pipe_buffer():
     with os.fdopen(r) as f:
         text = f.read()
     why = read_end_reason(text)
-    assert len(text) < 8192 and len(why) == END_ITEMS_MAX + 1 and why[-1] == f"+{500 - END_ITEMS_MAX} more"
+    assert len(text.encode()) <= 3500 and why[-1].endswith("more") and why[0].startswith("xxx")
+    r, w = os.pipe()
+    write_end_reason(w, mode="operating", why=["거부" * 300] * 30)  # Korean: three bytes a character (r2 P2-4)
+    write_end_reason(w, mode="operating", why=["가" * 5000])
+    os.close(w)
+    with os.fdopen(r, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    assert all(len(x.encode()) <= 3500 for x in lines) and len(lines) == 2
+    assert read_end_reason(lines[0])[-1].endswith("more") and read_end_reason(lines[1])[0].startswith("가")
+    assert END_ITEMS_MAX == 24

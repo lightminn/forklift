@@ -409,3 +409,12 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 | P2-4 | A long refusal list could fill the pipe the hub reads only after the exit | A `hub_end` line keeps 24 reasons of 200 characters (+ "n more"), under 6 KB |
 | P2-5 | 45 s could cut the run's closing before its SLAM bridge's 40 s | Operating's stop limit is 90 s, as teleop's |
 | P2-6 | A finished mission whose closing DISARM was unconfirmed showed only `mission_done` | The ended row adds the same run's `hub_close` "정지 확인 없음: reason" and drops the finished tone |
+
+**Codex PR-3 round 2** (no P1; three r1 items not closed and one new P2, all taken; round 3 is the last):
+
+| # | Finding | Change |
+|---|---|---|
+| r1 P2-1/2 | `OPERATING_EXTRA` came after the fixed arguments, so its `--device` / `--bundle-root` / `--registry` won | The extra arguments go first; argparse keeps the last, so the hub's board, the pointer's paths, the run folder and the hub's flags are final |
+| r1 P2-3 | The closing verdict still wrote to the unchecked `args.hub_fd` | `main` replaces `args.hub_fd` with the checked fd: both hub writes use it |
+| r1 P2-4 | The cap counted characters (Korean is three bytes each) | The line is bounded in bytes (3500, under one page); the last reasons give way to "+n more" |
+| new | An operating end with no closing verdict (killed, fd lost) could read as finished | Without a verdict the ended row says "종료 판정 없음" and is never in the finished tone (an exit-2 refusal, which opened no board, excepted) |

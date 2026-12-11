@@ -22,7 +22,10 @@ function lastLine(tail) {
 // the same run's closing verdict when it was not a confirmed stop (Codex PR-3 r1 P2-6): beside whatever ended it
 function unconfirmed(x) {
   const v = x?.verdict;
-  return v && v.stop && v.stop !== "confirmed" ? `정지 확인 없음${v.reason ? `: ${v.reason}` : ""}` : "";
+  if (v && v.stop && v.stop !== "confirmed") return `정지 확인 없음${v.reason ? `: ${v.reason}` : ""}`;
+  // an operating run that left no closing verdict (killed, or its fd lost) is not a confirmed stop (r2 new P2)
+  if (!v && x?.mode === "operating" && x?.code !== 2) return "종료 판정 없음";
+  return "";
 }
 
 // why a console ended in its own words (the operating run's refusal list or end reason, PR-3), else its last line
