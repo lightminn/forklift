@@ -1,6 +1,6 @@
 # The real truck's steering play countermeasure (lead 2026-12-12)
 
-Status: plan rev 1 (Codex plan review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
+Status: plan rev 2 (Codex plan review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
 left "a separate decision with 3.1b") and `docs/plans/2026-12-11-play-learner-record-only.md`.
 
 ## 1. The question
@@ -59,8 +59,12 @@ mechanism_end_rad: 0.529, provenance: {source: <row ④ / ④a record>, measured
 through the same approvals as any `vehicle.yaml` change. Modes:
 - absent: today's behaviour exactly -- the core's `steer_play` stays None.
 - `fixed`: the learner with fixed halves (learning off). Per side only where ④a gave both sides a valid result and
-  their sum agrees with ④'s full play in that load / direction condition (Codex Q3); otherwise one symmetric
-  value, ④'s full play / 2, recorded as a symmetric trial.
+  their sum agrees with ④'s full play in that load / direction condition (Codex Q3); where ④a was not run or not
+  valid, one symmetric value (④'s full play / 2) as a trial. Where ④a and ④ disagree beyond the field sheet's
+  limit (`docs/plans/2026-12-09-truck-day-order-sheet.md` row ④a), the compensation stays off (Codex review 2 P2).
+  The entry lists the conditions it was measured in (`conditions: [unloaded_forward, unloaded_reverse,
+  loaded_forward, loaded_reverse]`, a subset); in any other condition the inverse is not applied (the motor target is
+  the steering target, as today) and the record says so.
 - `learn`: the 3.1b learner live, after the record-only comparison passes and the gyro samples reach the core (today
   `ImuSource` drops them: a qualified C7 alone does not open it).
 
@@ -71,26 +75,36 @@ D2. Motor side and wheel side split (Codex review 1 P1).
   limits (today scalar), and its geometry from the real vehicle, not `drive_geometry`.
 - b. A wheel-side estimate `q_wheel` from the measured motor q's history through the play (the learner's own wheel
   model: the wheel stays put until the motor has crossed the play, `steering_play.py` 84 -- not `q - side x h` at the
-  reversal instant). `RealKinematics.finalize`, the speed re-limit and the rear-wheel frame watch take its curvature
+  reversal instant), updated on every valid STATE. **Contact side unknown** (Codex review 2 P1) at the start, after a
+  reboot, a STATE gap or a lost KTH sample (the corrected odometry's play detector rule): the wheel may be anywhere in
+  `[q - h_down, q + h_up]`; until the motor has moved one full play one way, the inverse is not applied and the drive
+  permission checks the stop arcs at both ends of that range and at `q` (all must pass), the B bound widens over the
+  whole range. `RealKinematics.finalize`, the speed re-limit and the rear-wheel frame watch take its curvature
   for the wheel speeds; the drive permission's stop arc takes `q_wheel`; the B stop bound widens over the measured q,
   `q_wheel`, and the compensated AUTO ends (`q_auto + h`) by the response and the backlash as now; C keeps the sent
   targets (already in it).
-- c. The odometry: `RealOdometry` turns with `q_wheel`'s curvature under the option (raw KTH q kept in the records,
-  the travel judgements' distances unchanged); the scan yaw-rate check then reads the same pose. Absent option: the
-  motor q as today.
+- c. The odometry: two poses under the option (Codex review 2 P2). The existing `RealOdometry` pose (motor q) stays
+  the input of every travel judgement as now -- the SLAM hold's `odom_from_base` XY travel, the first-DRIVE watch's
+  yaw, D5, stand-still. A second pose turning with `q_wheel`'s curvature (same wheel distance) is SLAM's odometry
+  prior and the fork entry alignment's pose. The scan yaw-rate check (`odom_history` 53: the encoder speed
+  difference and the raw KTH widened) keeps its bound; a test checks scans are accepted at the compensated full turn.
+  Absent option: one pose, the motor q, as today.
 
 D3. Refusals before ARM: a half missing, negative or above `STEERING_BACKLASH_RAD / 2`, provenance not measured,
 `q_auto + h` above `mechanism_end_rad - margin`, `learn` without gyro samples reaching the core.
 
-D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus the docking straight where the D5 pocket check runs
-inside `approach` (core 2899), never near tracking, holds or teleop. The planner and tracker curvature do not change.
+D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
+core's own `pocket_phase` condition, core 2899: it starts up to 0.20 m before the docking straight on a known pallet,
+core 2684), never near tracking, holds or teleop. The planner and tracker curvature do not change.
 
 D5. Records: the mode and halves, `q_motor` / `q_wheel` per tick, the clipped ticks, and per AUTO arc the commanded
 against the gyro-measured curvature (the 3.1b record).
 
 ## 4. Checks
 
-- Unit: absent option = identical DRIVE, wheel speeds, permit, odometry; `fixed`: a full-turn target gives q_motor
+- Unit: absent option = identical DRIVE, wheel speeds, permit, odometry; unknown contact side: no inverse, the permit
+  checks three arcs, until one full play of motor travel; a condition outside `conditions`: no inverse; the travel
+  judgements read the motor-q pose with the option on; scans accepted at the compensated full turn; `fixed`: a full-turn target gives q_motor
   0.2326 + h_up with wheel speeds at 0.3616, a reversal's q_wheel holds until the motor crosses the play, the clip at
   the mechanism end; refusals of D3.
 - HIL with the MCU model's play dead band: a transport with `fixed` at the model's play against absent -- arrival and
