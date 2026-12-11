@@ -44,7 +44,9 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
   let seq = 0;
   let live = false; // true once this socket's first status came (Codex PR-2 r1 P2-3)
   const asked = new Map(); // request id -> the mode it asked
-  let lateStart = null; // {mode, epoch}: this page's switch whose console was reported late and still runs
+  // {mode, epoch, pid}: this page's switch whose console was reported late and still runs -- that run only (an
+  // automatic restart is another; Codex PR-2 r3 P2-1), kept across a reopened socket (r3 P2-2)
+  let lateStart = null;
 
   const entered = (mode) => {
     const epoch = st.epoch;
@@ -107,7 +109,7 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
       if (msg.t === "hub_status") {
         st = msg;
         live = true;
-        if (lateStart && st.epoch !== lateStart.epoch) lateStart = null;
+        if (lateStart && (st.epoch !== lateStart.epoch || st.child?.pid !== lateStart.pid)) lateStart = null;
         else if (lateStart && st.child?.listening && st.child.mode === lateStart.mode) {
           const { mode } = lateStart;
           lateStart = null;
@@ -122,7 +124,7 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
         if (text) log(`모드 요청 · ${text}`, "warn");
         if (msg.ok && mode) entered(mode);
         else if (!msg.ok && msg.why === "start" && mode && st.child && st.child.mode === mode) {
-          lateStart = { mode, epoch: st.epoch };
+          lateStart = { mode, epoch: st.epoch, pid: st.child.pid };
         }
       }
     };
@@ -130,7 +132,6 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
       ws = null;
       live = false;
       asked.clear();
-      lateStart = null;
       draw();
       setTimeout(open, RETRY_MS);
     };

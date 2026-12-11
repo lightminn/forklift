@@ -365,3 +365,11 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 | P2-2 | A bench that listened after its start limit lost the open | A start-limit failure whose console still runs keeps this page's intent until that console listens in the same epoch |
 | P2-3 | A web root with a blank or a relative one could not reach the bench backend | The hub sends it resolved, in its own `CONSOLE_HUB_WEB_ROOT`; both start scripts pass it as one `--web-root` argument |
 | P2-4 | A start failure showed an older run's exit | The exit record and the late-listen failure carry the child's pid; only the same pid is shown as "이후 종료" |
+
+**Codex PR-2 round 3** (no P1; three P2, all taken; the last round per the 2026-12-07 rule, so these are checked by tests, not a fourth review):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A bench restarted by the hub in the same epoch inherited an earlier tab's late-start open | The late-start intent also carries the child's pid; another pid cancels it |
+| P2-2 | A reopened `/hub/api` dropped the late-start intent | Kept across the reopen; the first status of the new socket checks epoch and pid |
+| P2-3 | `console_run.sh` built the web root from `CONSOLE_REPO` before its `cd`, so a relative repo pointed twice into it | It passes `console/web` under the `cd`; the hub resolves it |

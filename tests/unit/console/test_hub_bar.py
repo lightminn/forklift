@@ -32,6 +32,10 @@ def test_the_page_draws_the_bar_only_from_the_hubs_status():
     assert "if (!current()) return;" in main
     assert "onEntered(mode, () => live && st.epoch === epoch)" in dom
     assert 'msg.why === "start" && mode && st.child && st.child.mode === mode' in dom
+    # ... for that run only, across a reopened socket (Codex PR-2 r3 P2-1, P2-2)
+    assert "st.child?.pid !== lateStart.pid" in dom and "lateStart = { mode, epoch: st.epoch, pid: st.child.pid }" in dom
+    close = dom[dom.index("ws.onclose"):]
+    assert "lateStart = null" not in close[:close.index("};")]
     # requests are held from a closed socket until the new one's first status (Codex PR-2 r1 P2-3)
     assert "if (!live || !ws" in dom and "live = false;" in dom
     html = (ROOT / "console" / "web" / "index.html").read_text(encoding="utf-8")
