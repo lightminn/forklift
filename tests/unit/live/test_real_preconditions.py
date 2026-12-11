@@ -1197,18 +1197,24 @@ def test_an_unreadable_vehicle_asks_for_the_calibration_bind(site, monkeypatch):
     assert "precondition:C11:lift:binds_missing:vehicle_calibration_id" in judged(f)
 
 
-def test_a_multiturn_lift_needs_the_board_on_its_calibration(site):
-    # Codex L2a impl r1 P1-3: the board converts the lift's counts itself, so it must run this config's calibration
+def _calibration_warned(f) -> bool:
+    return any(w["line"] == "precondition:C1:board:vehicle_calibration" for w in rp.operating_warnings(f))
+
+
+def test_a_multiturn_lift_on_another_calibration_starts_with_a_warning(site):
+    # Codex L2a impl r1 P1-3 made it a refusal (the board converts the lift's counts itself); plan
+    # 2026-12-11-fw-minimal-stops row 24 makes it a warning the run starts with -- a known mismatch and an unknown id
     f = site.facts()
-    assert f.lift_multiturn is True and "precondition:C1:board:vehicle_calibration" not in judged(f)
+    assert f.lift_multiturn is True and not _calibration_warned(f)
     want = rp._short_calibration(f.vehicle_calibration_id)
     for other in (want ^ 1, None):
-        out = rp.operating_preconditions(site.facts({**BOARD, "vehicle_calibration": other}))
-        assert "precondition:C1:board:vehicle_calibration" in out
+        g = site.facts({**BOARD, "vehicle_calibration": other})
+        assert "precondition:C1:board:vehicle_calibration" not in rp.operating_preconditions(g)
+        assert _calibration_warned(g)
     # a single-turn lift (today) does not compare it
     _unmeasure_lift_item(site, "count_sign")
-    out = judged(site.facts({**BOARD, "vehicle_calibration": 0}))
-    assert "precondition:C1:board:vehicle_calibration" not in out
+    g = site.facts({**BOARD, "vehicle_calibration": 0})
+    assert "precondition:C1:board:vehicle_calibration" not in judged(g) and not _calibration_warned(g)
 
 
 def test_c1_matches_the_boards_lift_mode_both_ways(site):

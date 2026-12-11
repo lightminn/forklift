@@ -29,6 +29,7 @@ from forklift_core.live import real_case_a as rca
 from forklift_core.live import real_slam_end
 from forklift_core.live.link_rate import LinkRate
 from forklift_core.live.real_hold import HoldAllowance
+from forklift_core.safety.real_watch import current_skip
 from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_step
 from forklift_core.live.output_book import Frame, OutputBook
 from forklift_core.live.real_assembly import freeze_submit, known_request
@@ -3470,7 +3471,7 @@ class RealLoop:
         res = self.watch.step(st.mcu_time_us / 1e6, armed=self.permit.armed, fresh=True, new_state=True,
                               currents_a=st.current_a, wheel_targets_rad_s=target,
                               wheel_rates_rad_s=(st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
-                              skip=self._tick_bypass & {"watch_current", "watch_wheel"})
+                              skip=(self._tick_bypass & {"watch_current", "watch_wheel"}) | current_skip(st))
         return res.trip
 
     # --- 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real raised pick ------------------------

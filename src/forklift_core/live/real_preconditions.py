@@ -548,12 +548,6 @@ def _c1_board(f: Facts) -> list:
         out.append("precondition:C1:board:dirty_image")
     if not b.get("usb_serial"):
         out.append("precondition:C1:board:no_usb_serial")
-    if b.get("state_seen") and f.lift_multiturn is not False:
-        # lift L2a-1 (Codex L2a impl r1 P1-3): a multi-turn lift's heights are the board's own conversion -- the
-        # board must run the calibration this config makes (STATE.vehicle_calibration, the id's first 32 bits)
-        want = _short_calibration(f.vehicle_calibration_id)
-        if want is None or b.get("vehicle_calibration") != want:
-            out.append("precondition:C1:board:vehicle_calibration")
     if product:
         # the lift mode both ways (Codex L2a impl r2 P1, r3 P1): a multi-turn image's product string carries
         # " lift=mt" from its build, whatever its origin; a single-turn image built from the same yaml has the same
@@ -567,6 +561,18 @@ def _c1_board(f: Facts) -> list:
 
 
 LIFT_MT_TAG = "lift=mt"  # firmware/boards/weact_h743/build_info.h.in FW_LIFT_TAG (lift L2a-1)
+
+
+def calibration_mismatch(f: Facts) -> bool:
+    """A multi-turn (or undetermined) lift whose board does not report this config's calibration
+    (STATE.vehicle_calibration, the id's first 32 bits): the board converts the lift heights with other numbers. Lift
+    L2a-1 made it a refusal; plan 2026-12-11-fw-minimal-stops row 24 made it a warning the run starts with (the
+    image-kind check above stays a refusal: a single-turn image refuses the lowering flag and the whole DRIVE)."""
+    b = f.board
+    if not b.get("state_seen") or f.lift_multiturn is False:
+        return False
+    want = _short_calibration(f.vehicle_calibration_id)
+    return want is None or b.get("vehicle_calibration") != want
 
 
 def _short_calibration(calib) -> int | None:
@@ -621,6 +627,9 @@ def operating_warnings(f: Facts) -> list:
     if m.get("measured") is not True:
         out.append({"precondition": "C5", "file": "lidar", "key": "mount",
                     "line": "precondition:C5:lidar:mount_unmeasured"})
+    if calibration_mismatch(f):
+        out.append({"precondition": "C1", "file": "board", "key": "vehicle_calibration",
+                    "line": "precondition:C1:board:vehicle_calibration"})
     exc = _exceptions(f)
     for key, prov in f.provenance.get("vehicle", ()):
         if _nominal_warned("vehicle", key, prov, exc):
@@ -845,4 +854,4 @@ def operating_preconditions(f: Facts) -> list:
 
 __all__ = ["BOARD_LIFT_RATE_MAX_MPS", "Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "NOMINAL_WARN", "WARN_ITEMS",
            "image_commit", "record_warnings", "RECORD_YAML", "SCHEMA",
-           "STOP_FILES", "gather", "imu_qualified", "load_record", "operating_preconditions", "operating_warnings"]
+           "STOP_FILES", "calibration_mismatch", "gather", "imu_qualified", "load_record", "operating_preconditions", "operating_warnings"]

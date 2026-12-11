@@ -1,0 +1,102 @@
+"""The host side of the firmware's five stops (docs/plans/2026-12-11-fw-minimal-stops.md section 2): the stop class,
+the current watch on an invalid current sense, the odometry's cuts and the console's top line."""
+
+from __future__ import annotations
+
+import math
+from types import SimpleNamespace
+
+from forklift_core.live import stop_why
+from forklift_core.live.odom_history import ENCODER_CUT, odometry_step
+from forklift_core.mcu_link.messages import FW_STOP_FAULTS, FaultFlag, Mode
+from forklift_core.safety import real_watch
+from forklift_core.safety.real_watch import SafetyWatch, WatchConfig, current_skip
+
+FIVE = {"ESTOP_INPUT", "COMMAND_TIMEOUT", "DRIVER_FAULT_L", "DRIVER_FAULT_R", "DRIVER_FAULT_M", "DRIVER_FAULT_H",
+        "OVERCURRENT_L", "OVERCURRENT_R", "OVERCURRENT_M", "OVERCURRENT_H", "DRIVER_NOT_READY", "STEER_OUT_OF_RANGE",
+        "CYCLE_OVERRUN"}
+
+
+def test_the_stop_class_is_the_five_protections():
+    assert {f.name for f in FaultFlag if f & FW_STOP_FAULTS} == FIVE
+
+
+def test_the_watch_reads_the_current_sense_bit_by_its_wire_value():
+    assert real_watch._CURRENT_SENSE_INVALID == int(FaultFlag.CURRENT_SENSE_INVALID)
+    assert current_skip(None) == frozenset()
+    assert current_skip(SimpleNamespace(fault_flags=int(FaultFlag.LIFT_SENSOR_INVALID))) == frozenset()
+    assert current_skip(SimpleNamespace(fault_flags=int(FaultFlag.CURRENT_SENSE_INVALID))) == {"watch_current"}
+
+
+def _watch():
+    cfg = WatchConfig(current_limit_a=(1.0, 1.0, 1.0, 1.0), current_hold_s=0.1, wheel_tol_mps=1.0, wheel_floor_mps=0.0,
+                      wheel_hold_s=1.0, tilt_limit_deg=30.0, tilt_hold_s=1.0, imu_max_age_s=1.0)
+    return SafetyWatch(cfg, wheel_radius_m=(0.1, 0.1))
+
+
+def test_a_stale_current_on_an_invalid_sense_never_trips_and_leaves_no_hold():
+    w = _watch()
+    over = (5.0, 0.0, 0.0, 0.0)
+    invalid = SimpleNamespace(fault_flags=int(FaultFlag.CURRENT_SENSE_INVALID))
+    for i in range(20):  # the board keeps the last value it read; the watch does not judge it
+        r = w.step(i * 0.02, armed=True, fresh=True, new_state=True, currents_a=over, skip=current_skip(invalid))
+        assert r.trip is None
+    # back valid with a normal current: no hold carried over from the invalid stretch
+    r = w.step(0.5, armed=True, fresh=True, new_state=True, currents_a=(0.1, 0.0, 0.0, 0.0), skip=frozenset())
+    assert r.trip is None
+    # and a valid overcurrent still trips after its hold
+    trips = [w.step(0.52 + i * 0.02, armed=True, fresh=True, new_state=True, currents_a=over).trip for i in range(10)]
+    assert "watch_current" in trips
+
+
+class _Odo:
+    def __init__(self):
+        self.calls = []
+
+    def update(self, t, boot, l, r, q, *, encoder_cut):
+        self.calls.append((q, encoder_cut))
+        return SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False)
+
+
+def _state(flags, q=0.1):
+    return SimpleNamespace(mcu_time_us=1000, boot_id=7, wheel_count_left=1, wheel_count_right=2, steering_rad=q,
+                           fault_flags=int(flags))
+
+
+def test_a_wheel_open_loop_cuts_the_odometry_like_a_gap():
+    for f in (FaultFlag.ENCODER_GAP, FaultFlag.ENCODER_JUMP_L, FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_STUCK_R,
+              FaultFlag.ENCODER_POLARITY_L, FaultFlag.ENCODER_POLARITY_R):
+        assert f & ENCODER_CUT
+        o = _Odo()
+        odometry_step(o, _state(f))
+        assert o.calls[-1][1] is True
+    o = _Odo()
+    odometry_step(o, _state(FaultFlag.CURRENT_SENSE_INVALID))
+    assert o.calls[-1] == (0.1, False)
+
+
+def test_a_cut_steering_with_a_finite_angle_is_no_steering():
+    o = _Odo()
+    odometry_step(o, _state(FaultFlag.STEER_SENSOR_INVALID, q=0.2))
+    assert math.isnan(o.calls[-1][0])
+
+
+def _why(**kw):
+    base = dict(mcu_mode=Mode.ARMED, fault_flags=0, mode="TELEOP", stop=None, arm_wait=None)
+    return stop_why.why_view(**{**base, **kw})
+
+
+def test_the_top_line_says_the_current_watch_is_off():
+    cs = int(FaultFlag.CURRENT_SENSE_INVALID)
+    assert _why() is None
+    v = _why(fault_flags=cs)
+    assert v["text"] == stop_why.CURRENT_WATCH_OFF == "전류 감시 꺼짐(칩 보호만)" and v["tone"] == "wait"
+    # after whatever else the line shows
+    v = _why(fault_flags=cs, mode="STOPPED", stop=("stop", 0))
+    assert v["text"].startswith("정지: STOP 버튼") and v["text"].endswith(stop_why.CURRENT_WATCH_OFF)
+    v = _why(fault_flags=cs, mcu_mode=Mode.DISARMED, arm_wait="not_standing")
+    assert v["text"].endswith(stop_why.CURRENT_WATCH_OFF)
+    # an older image's FAULT with the bit: the fault line as before, no extra words
+    v = _why(fault_flags=cs, mcu_mode=Mode.FAULT)
+    assert stop_why.CURRENT_WATCH_OFF not in v["text"] and v["clear"] is True
+    assert _why(fault_flags=cs, mcu_mode=None) is None

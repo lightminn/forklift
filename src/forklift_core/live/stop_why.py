@@ -101,6 +101,16 @@ ARM_WAIT_TEXT: dict[str, str] = {
 }
 
 
+# lead 2026-12-11 (plan 2026-12-11-fw-minimal-stops row 13): an image built after that plan keeps driving with its
+# current sense invalid -- its own overcurrent judgement pauses and only the driver chips' own protection (nFAULT) is
+# left; the top line always says so, after whatever else it shows
+CURRENT_WATCH_OFF = "전류 감시 꺼짐(칩 보호만)"
+
+
+def _current_off(mcu_mode, fault_flags: int) -> bool:
+    return mcu_mode not in (None, Mode.FAULT, Mode.ESTOP) and bool(fault_flags & FaultFlag.CURRENT_SENSE_INVALID)
+
+
 def fault_names(flags: int, degrade: bool = False) -> list[str]:
     """The set bits, the stopping ones first. In DEGRADE a KTH the arming cut is left out when anything else is set
     (it is on for the whole session)."""
@@ -142,7 +152,20 @@ def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[
 
     Order: the board faulted or in e-stop (CLEAR offered), then the console stopped (with the board's bits at the
     stop when the board stopped itself), then what keeps the arming waiting, then an obstacle the DEGRADE session only
-    shows (``advisory``: the truck is not stopped for it, user 2026-12-08)."""
+    shows (``advisory``: the truck is not stopped for it, user 2026-12-08). A current sense the board reports invalid
+    outside FAULT/ESTOP adds ``CURRENT_WATCH_OFF`` to the line, or is the line itself (lead 2026-12-11)."""
+    out = _why_line(mcu_mode=mcu_mode, fault_flags=fault_flags, mode=mode, stop=stop, arm_wait=arm_wait,
+                    clock_progress=clock_progress, degrade=degrade, clear_answer=clear_answer, advisory=advisory,
+                    handover=handover)
+    if not _current_off(mcu_mode, fault_flags):
+        return out
+    if out is None:
+        return {"tone": "wait", "text": CURRENT_WATCH_OFF, "faults": ["CURRENT_SENSE_INVALID"], "clear": False}
+    return {**out, "text": f"{out['text']} · {CURRENT_WATCH_OFF}"}
+
+
+def _why_line(*, mcu_mode, fault_flags, mode, stop, arm_wait, clock_progress, degrade, clear_answer, advisory,
+              handover) -> dict | None:
     if mcu_mode in (Mode.FAULT, Mode.ESTOP):
         names = fault_names(fault_flags, degrade)
         head = "비상정지" if mcu_mode == Mode.ESTOP else "고장"
@@ -178,4 +201,4 @@ def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[
     return None
 
 
-__all__ = ["ARM_WAIT_TEXT", "CLEAR_OUTCOME_TEXT", "CLEAR_REFUSED_TEXT", "FAULT_TEXT", "STOP_TEXT", "fault_line", "fault_names", "stop_text", "why_view"]
+__all__ = ["ARM_WAIT_TEXT", "CLEAR_OUTCOME_TEXT", "CLEAR_REFUSED_TEXT", "CURRENT_WATCH_OFF", "FAULT_TEXT", "STOP_TEXT", "fault_line", "fault_names", "stop_text", "why_view"]

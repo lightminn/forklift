@@ -277,3 +277,19 @@ def test_a_state_gap_inside_the_first_stopping_cycle_goes_to_stopped():
     recs.append(r.cycle())
     assert r.bridge.video_brake is None and r.arbiter.mode == "STOPPED", recs
     assert any(x.get("stop") == "video_brake_link" for x in recs), recs
+
+
+def test_a_part_bit_raised_with_the_expiry_or_during_the_braking_keeps_the_braking():
+    """Plan 2026-12-11-fw-minimal-stops 2 (Codex plan r2 #5): a newer image raises a part bit (the current watch
+    paused, a wheel open loop) and keeps braking -- only the five stop-class bits are another stop."""
+    r = video_rig()
+    drive_on_video(r)
+    expire_now(r, FaultFlag.CURRENT_SENSE_INVALID)
+    r.cycle()
+    assert r.bridge.video_brake is not None and r.arbiter.mode == "TELEOP"
+    r.mcu.faults |= FaultFlag.ENCODER_STUCK_L | FaultFlag.LIFT_OUT_OF_RANGE
+    rec = r.cycle()
+    assert r.bridge.video_brake is not None and rec.get("stop") is None
+    r.mcu.faults |= FaultFlag.STEER_OUT_OF_RANGE  # one of the five
+    rec = r.cycle()
+    assert r.arbiter.mode == "STOPPED" and rec.get("stop") == "video_brake_fault"

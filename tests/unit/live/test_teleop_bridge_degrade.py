@@ -1742,7 +1742,8 @@ def lower_rig(*, calibration=CALIB, board=True, mcu_calib=CALIB, cut=True):
 def test_l1_lowers_a_cut_multiturn_lift_with_the_wheels_at_zero():
     r = lower_rig()
     assert r.recs[-1]["parts"]["lift"] == "missing"
-    assert r.bridge.lift_view()["lower"] == {"available": True, "why": None, "active": False}
+    assert r.bridge.lift_view()["lower"] == {"available": True, "why": None, "active": False,
+                                             "calibration_mismatch": False}
     n, k = len(r.sent), len(r.mcu.lowers)
     r.run(20, teleop=lifting(-1, released=False))
     lowers = [m for _t, m in r.sent[n:] if isinstance(m, Drive) and m.lift_lower]
@@ -1760,7 +1761,6 @@ def test_l1_lowers_a_cut_multiturn_lift_with_the_wheels_at_zero():
 @pytest.mark.parametrize(("kw", "why"), [
     ({"calibration": None}, "unsupported"),
     ({"board": False}, "board_single_turn"),
-    ({"mcu_calib": CALIB ^ 1}, "board_calibration"),
     ({"cut": False}, "not_cut"),
 ])
 def test_l1_never_asks_to_lower_where_the_board_would_refuse(kw, why):
@@ -1769,6 +1769,16 @@ def test_l1_never_asks_to_lower_where_the_board_would_refuse(kw, why):
     r.run(20, teleop=lifting(-1, released=False))
     assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
     assert r.bridge.lift_view()["lower"]["why"] == why
+
+
+def test_l1_lowers_with_a_warning_when_the_board_runs_another_calibration():
+    """Plan 2026-12-11-fw-minimal-stops row 25: a multi-turn image with another calibration still lowers (open loop,
+    the operator watches); the view says the heights are not to be trusted."""
+    r = lower_rig(mcu_calib=CALIB ^ 1)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
+    assert r.bridge.lift_view()["lower"]["calibration_mismatch"] is True
 
 
 def test_the_operators_lift_off_and_r1_never_lower():

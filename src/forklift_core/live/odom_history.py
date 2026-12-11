@@ -17,13 +17,19 @@ import math
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.plant.real_vehicle import wheel_count_delta
 
-ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R  # contract 3.3
+# contract 3.3; plan 2026-12-11-fw-minimal-stops 2: a wheel judged stuck or wrong-way drives open loop on a newer image
+# instead of a FAULT, and its count is not trusted for the arming either
+ENCODER_CUT = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R | FaultFlag.ENCODER_STUCK_L
+               | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_POLARITY_R)
 
 
 def odometry_step(odometry, state):
+    """A steering cut for its arming may report a finite angle again while its bit is still set: no steering then, as
+    for the firmware's NaN (plan 2026-12-11-fw-minimal-stops 2; gate_replay reads the bit the same way)."""
+    flags = int(state.fault_flags)
+    q = math.nan if flags & int(FaultFlag.STEER_SENSOR_INVALID) else float(state.steering_rad)
     return odometry.update(int(state.mcu_time_us), int(state.boot_id), int(state.wheel_count_left),
-                           int(state.wheel_count_right), float(state.steering_rad),
-                           encoder_cut=bool(int(state.fault_flags) & int(ENCODER_CUT)))
+                           int(state.wheel_count_right), q, encoder_cut=bool(flags & int(ENCODER_CUT)))
 
 
 def odom_entry(state, step, *, hi_s: float, delay_b, state_delay_s: float, prev, has_history: bool, params,
