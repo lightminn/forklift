@@ -65,6 +65,9 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     "cusp_heading_motion": (_C, False), "live_mission_ready": (_C, False), "live_mission_start": (_C, False),
     "live_abort": (_C, True),
     "operator_check": (_C, False),  # the operator's answer to a confirmation request (4d-2b-1; the console in 4e-2)
+    # the real play compensation's gate: the vehicle side's confirmed standstill (plan 2026-12-12-real-play-compensation
+    # section 6, PR-1b); absent, the gate never moves
+    "play_standing": (_C, True),
     # records and displays
     "path_record": (_R, False), "write_paths": (_R, False), "record_json": (_R, False), "save_npz": (_R, False),
     # stage B2a (docs/plans/2026-12-10-insert-depth-lidar-check.md): the last scan, its odometry and (simulation)

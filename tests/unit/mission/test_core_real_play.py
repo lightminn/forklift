@@ -1,0 +1,145 @@
+"""The core's command assembly with the real truck's fixed play compensation
+(docs/plans/2026-12-12-real-play-compensation.md D2a, D4, partial use per segment)."""
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from forklift_core.mission.core import MissionCore
+from forklift_core.mission.state import MissionState
+from forklift_core.plant.kinematics import RealKinematics
+from forklift_core.plant.real_play import RealPlayModel, play_for_vehicle
+from forklift_core.plant.real_vehicle import load_real_vehicle
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plant"))
+from test_real_play import entry  # noqa: E402
+
+UP, DOWN = 0.040, 0.030
+
+
+def make(*, phase="transport", steering=0.0, loaded=False, pocket_check=False, conditions=None, known=True):
+    # the operating vehicle file: its +-45 deg map leaves room past the AUTO cap (the old test map does not: refused)
+    kin = RealKinematics(load_real_vehicle(Path(__file__).resolve().parents[3] / "config/real/vehicle.yaml"))
+    over = {} if conditions is None else {"conditions": conditions}
+    kin.play = RealPlayModel(play_for_vehicle(entry(**over), kin.cfg))
+    warns = []
+    meas = {"q": steering}
+    hooks = SimpleNamespace(steering_position=lambda: np.array([meas["q"]]), loaded=lambda: loaded,
+                            play_standing=lambda: meas.get("standing", True),
+                            warn=lambda t, kind, values: warns.append((kind, values)))
+    tracker = SimpleNamespace(_book={"serial": 1}, remaining_to_goal_m=lambda: 0.1, progress_m=lambda: 5.0)
+    options = SimpleNamespace(command_accel_mps2=0.8, obstacle_act=False, kinematics=kin, pocket_check=pocket_check)
+    core = MissionCore(MissionState(phase=phase, phase_started=0.0), state={"transitions": []}, obstacle={},
+                       slam=None, pocket={"check": None}, paths={}, trackers={phase: tracker},
+                       geometry=SimpleNamespace(alignment_straight_m=0.5, delivery_straight_m=0.5),
+                       settings={}, pallet_geometry=None, hooks=hooks, near=None, options=options)
+    core.exit_prefix_m = lambda: 0.0
+    core.scene_replan_allowed = lambda: False
+    core.commands = SimpleNamespace(adopted_id="m1", mission_id="m1", status="running", queue=lambda *_: None)
+    core.warns = warns
+    core.meas = meas
+    if known:
+        press(core)
+    return core, kin
+
+
+def press(core):
+    """Standing presteer stand-in: the measured motor turns one full play upper bound up (the contact side known)."""
+    play = core.kinematics.play
+    play.segment(direction=1, loaded=False)
+    q = core.meas["q"]
+    while q < core.meas["q"] + play.comp.full_play_upper_rad + 0.005:
+        q += 0.005
+        play.measured(q)
+    core.meas["q"] = q
+    core.meas["w"] = q - UP
+
+
+def assemble(core, *, speed=0.3, curvature=0.3, kappa=0.3, holds=(False,) * 5, dt=1.0):
+    steer = np.array([core.meas["q"]])
+    out = core.assemble_command(10.0, dt, speed, curvature, kappa, steer, *holds)
+    return out, steer
+
+
+def test_known_contact_drives_the_motor_past_the_target_by_the_half():
+    core, kin = make()
+    q_target = kin.cfg.steering.angle(0.3)
+    out, steer = assemble(core)  # dt 1 s: the slew reaches the target
+    assert steer[0] == pytest.approx(q_target + UP)
+    assert out.drive.curvature_inv_m == pytest.approx(kin.cfg.steering.curvature(q_target))  # the wheel side's
+
+
+def test_the_cap_angle_goes_past_by_the_half():
+    core, kin = make()
+    cap = kin.cfg.auto_command_curvature_range[1]
+    _, steer = assemble(core, curvature=cap)
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(cap) + UP)
+
+
+def test_unknown_contact_commands_the_target():
+    core, kin = make(known=False)
+    _, steer = assemble(core)
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
+
+
+def test_a_hold_keeps_the_steering_and_no_inverse():
+    core, kin = make()
+    q0 = core.meas["q"]
+    _, steer = assemble(core, holds=(False, True, False, False, False))
+    assert steer[0] == pytest.approx(q0)
+
+
+def test_outside_path_following_no_inverse():
+    core, kin = make(phase="insert")
+    _, steer = assemble(core)
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
+
+
+def test_pocket_check_active_on_the_docking_straight_no_inverse():
+    core, kin = make(phase="approach", pocket_check=True)  # remaining 0.1 m <= the 0.5 m straight
+    _, steer = assemble(core)
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
+
+
+def test_approach_off_the_straight_keeps_the_inverse():
+    core, kin = make(phase="approach", pocket_check=True)
+    core.trackers["approach"].remaining_to_goal_m = lambda: 3.0
+    _, steer = assemble(core)
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3) + UP)
+
+
+def test_an_unlisted_condition_at_a_standing_start_turns_it_off_with_one_warning():
+    core, kin = make(loaded=True, conditions=["unloaded_forward"])
+    _, steer = assemble(core)
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
+    assert not kin.play.active
+    assemble(core)
+    assert [w[0] for w in core.warns] == ["play_compensation_off"]
+    assert core.warns[0][1]["condition"] == "loaded_forward"
+
+
+def test_the_gate_does_not_change_while_moving():
+    core, kin = make(loaded=False, conditions=["unloaded_forward"])
+    core.meas["standing"] = False  # moving (or a motion frame outstanding)
+    core.hooks.loaded = lambda: True
+    _, steer = assemble(core)
+    assert kin.play.active  # still the segment's
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3) + UP)
+
+
+def test_a_lost_reading_makes_the_contact_unknown():
+    core, kin = make()
+    q = core.meas["q"]
+    core.hooks.steering_position = lambda: np.array([float("nan")])
+    core.assemble_command(10.0, 1.0, 0.3, 0.3, 0.3, np.array([q]), *(False,) * 5)  # the core's refusal stops it
+    assert not kin.play.contact_known
+
+
+def test_no_standing_hook_never_moves_the_gate():
+    core, kin = make(loaded=True, conditions=["unloaded_forward"])
+    del core.hooks.play_standing
+    assemble(core)
+    assert kin.play.active  # still the presteer's segment: nothing confirmed a standstill
