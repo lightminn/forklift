@@ -1,0 +1,113 @@
+"""The real 8.1 blocked return replan's start backoff (docs/plans/2026-12-11-real-blocked-escape.md D2/D3): the HIL run
+that stalled (ws1 job 27494) stood at rear (1.837, 0.317, 0.212) with the fixed obstacle's return marked one cell from
+the body. The return search's start is invalid at the planner clearance; the existing backoff finds no straight at that
+clearance but does with ``backoff_straight_clearance_m`` 0 -- the straight only must not touch, its end and the return
+after it keep the planner's own clearance. The grid is rebuilt here from the HIL scene's exact synthetic scan at the
+stall pose and the run's layer configuration, plus the cell the run's record names as the stopping arc's blocked cell
+(``motion_hold`` arc_cells [96, 89] = (2.825, 0.975)): one scan at the stall pose alone does not mark it, the run's
+scans on the way in did."""
+
+import json
+import math
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import yaml
+
+from forklift_core.live import synthetic_sources as ss
+from forklift_core.live.real_layer import real_layer_configs
+from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, ObstacleGrid, ObstacleScan
+from forklift_core.planning import Footprint, Pose2D
+from forklift_core.planning import pallet_mission as pm
+from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
+from forklift_core.planning.pallet_mission import Bounds, PalletSite, SyntheticMissionGeometry, TransportScenario
+
+REPO = Path(__file__).resolve().parents[3]
+STALL = (1.8374441660335499, 0.31719865965753685, 0.21195663014942442)  # 27494's rear pose from 405 s
+RECORDED_CELL = (2.825, 0.975)  # 27494's motion_hold arc_cells [96, 89] (the 5 cm layer grid from (-2.0, -3.5))
+BOX = (2.6, 1.4, 0.3, 0.2, 0.0)  # config/real/s10a_hil.yaml hil.obstacles[0]
+FOOTPRINT = Footprint(1.29, 0.17, 0.36)
+BOUNDS = Bounds(-1.0, 6.0, -2.5, 2.5)
+CURVATURE = 0.3616  # the AUTO command curvature cap of config/real/vehicle.yaml
+GEOMETRY = SyntheticMissionGeometry(unloaded_footprint=FOOTPRINT, alignment_straight_m=2.1, delivery_straight_m=1.5,
+                                    withdrawal_m=0.55, carriage_limit_m=0.346, insertion_reserve_m=0.016)
+
+
+def stall_occupancy(with_box: bool = True) -> OccupancyGrid:
+    layer = yaml.safe_load((REPO / "config/real/obstacle_layer_real.yaml").read_text())
+    t = json.loads((REPO / "config/obstacle_odometry_age_team_spec.json").read_text())
+    table = AgeErrorTable(tuple(t["ages_s"]), tuple(t["position_max_m"]), tuple(t["yaw_max_rad"]))
+    hall = SimpleNamespace(x_min_m=-2.0, x_max_m=7.0, y_min_m=-3.5, y_max_m=3.5)
+    # the HIL run's layer: max_speed 0.15 (v_scan 1.5x), scan period 0.1 s, state delay 0.05 s
+    g, _ = real_layer_configs(layer, error_table=table, budget_s=0.1, scan_period_s=0.10, state_delay_s=0.05,
+                              v_scan_mps=0.225, kappa_max_inv_m=CURVATURE, hall=hall)
+    scan = ss.SyntheticScan.__new__(ss.SyntheticScan)
+    scan.odom_pose, scan.mount, scan.sensor = (lambda: STALL), (0.22, 0.0, 0.0), "lidar"
+    scan._boxes = [BOX] if with_box else []
+    rs = scan._cast(0, 0)
+    grid = ObstacleGrid(g)
+    for i in range(4):
+        grid.add_scan(ObstacleScan(10.0 + 0.1 * i, "lidar", STALL, (0.22, 0.0, 0.0), np.asarray(rs.angles_rad),
+                                   np.asarray(rs.ranges_m), np.zeros(len(rs.ranges_m), bool), True,
+                                   (1.29, 0.17, 0.36)))
+    snap = grid.snapshot(10.35, (0.0, 0.0, 0.0))
+    occupied = snap.state == OCCUPIED
+    if with_box:
+        i, j = (int(math.floor((RECORDED_CELL[0] - snap.origin_x_m) / snap.resolution_m)),
+                int(math.floor((RECORDED_CELL[1] - snap.origin_y_m) / snap.resolution_m)))
+        assert (i, j) == (96, 89)
+        occupied[i, j] = True
+    return OccupancyGrid(snap.origin_x_m, snap.origin_y_m, snap.resolution_m, occupied)
+
+
+@pytest.fixture(scope="module")
+def occ():
+    return stall_occupancy()
+
+
+def scenario() -> TransportScenario:
+    return TransportScenario(seed=0, start_rear=Pose2D(0.0, 0.0, 0.0), pickup=PalletSite(2.6, 0.0, 0.0),
+                             destination=PalletSite(4.0, -1.5, -1.5708), props=(), bounds=BOUNDS)
+
+
+def test_the_stall_start_is_invalid_at_the_planner_clearance_and_clear_of_contact(occ):
+    checker = make_checker([], FOOTPRINT, BOUNDS, occ)
+    assert not checker.free(STALL, 0.10) and checker.free(STALL, 0.0)
+    assert make_checker([], FOOTPRINT, BOUNDS, stall_occupancy(with_box=False)).free(STALL, 0.10)
+
+
+@pytest.mark.parametrize("straight", [0.10, 0.05, 0.0])
+def test_only_a_contact_checked_straight_backs_off_the_stall(occ, straight):
+    got = pm.return_start_backoff(Pose2D(*STALL), [], FOOTPRINT, BOUNDS, 0.10, [], straight, 0.60, occupancy=occ)
+    assert (got["status"] == "prefix") == (straight == 0.0)
+    if straight == 0.0:
+        assert 0.0 < got["advice_m"] < got["length_m"] <= 0.60
+
+
+def plan(occ, **kw):
+    cfg = pm.make_transport_planner_config(curvature_limit_inv_m=CURVATURE)
+    return pm.plan_return_leg(scenario(), Pose2D(*STALL), Pose2D(0.0, 0.0, 0.0), cfg, geometry=GEOMETRY,
+                              occupancy=occ, **kw)
+
+
+def test_the_blocked_return_from_the_stall_backs_off_then_keeps_the_planner_clearance(occ):
+    assert plan(occ).status == "invalid_start"
+    assert plan(occ, return_start_backoff_m=0.60).status == "invalid_start"  # the straight at the planner clearance
+    got = plan(occ, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
+    assert got.success and got.start_backoff["status"] == "prefix"
+    length = got.start_backoff["length_m"]
+    poses = np.asarray(got.poses, dtype=float)
+    checker = make_checker(pm.leg_obstacles("return", scenario(), GEOMETRY)[0], FOOTPRINT, BOUNDS, occ)
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(poses[:, :2], axis=0).T))])
+    after = poses[s >= length + 1e-6]
+    assert len(after) and all(checker.free(tuple(p), 0.10) for p in after)  # past the prefix: the planner clearance
+    assert all(checker.free(tuple(p), 0.0) for p in poses)  # the whole path: no contact
+
+
+def test_none_keeps_the_planner_clearance_on_the_straight():
+    occ_ = stall_occupancy()
+    a = plan(occ_, return_start_backoff_m=0.60)
+    b = plan(occ_, return_start_backoff_m=0.60, backoff_straight_clearance_m=None)
+    assert a.status == b.status and a.start_backoff == b.start_backoff

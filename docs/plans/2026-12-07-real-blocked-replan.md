@@ -55,7 +55,9 @@ D2 One need path, two kinds. `stop_need` gets `kind`: `"stop"` (today's, from `s
 need is asked and submitted by the same code (`_stop_need_tick`, `_stop_replan_submit`): a plan from the measured pose to
 the stage's final goal on the applied correction's grid (the return planner around the put-down pallet for
 `return_home`), with `retry_on=()` for a blocked need (no clearance-0 retry: the clearance is what keeps the detour off
-the cell that stopped the truck; Codex r1 P2-4). Its rows go to `state["blocked_replans"]` (stop rows stay in
+the cell that stopped the truck; Codex r1 P2-4). Amended 2026-12-11 (lead, `docs/plans/2026-12-11-real-blocked-escape.md`
+D5): no clearance-0 retry on the path *apart from its start backoff* -- a return_home invalid start may back straight off
+up to `real_blocked_backoff_m`, that straight checked for contact only, its end and the rest at the planner clearance. Its rows go to `state["blocked_replans"]` (stop rows stay in
 `state["stop_replans"]`); its count `blocked_replans_used` against `real_blocked_replans`, charged at the first submit.
 `real_run.core_options` sets `real_blocked_replans = 5`; the off-core default 0 never opens one.
 
