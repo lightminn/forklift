@@ -239,6 +239,22 @@ def with_half_play(result: dict, half_play_rad: float):
     return {**result, "travel_planner_config": config}, record
 
 
+def with_reach_ratio(result: dict, ratio: float):
+    """``result`` with its travel planner's curvature limit times ``ratio`` (0 < ratio <= 1), and the record; ``result``
+    itself and None at 1. 26860 (lead 2026-12-11): at full command the truck realized 0.224-0.237 1/m against the
+    half-play rule's 0.283 -- the tyres' slip leaves about 0.87 of the wheels' kinematic curvature, and the wheels stop a
+    little short of limit - half play -- so a tour planned at the rule's limit leaves no curvature to correct with. The
+    ratio is applied after the half-play scale; the replans inherit it through the tour file's plan input."""
+    r = float(ratio)
+    if not (math.isfinite(r) and 0.0 < r <= 1.0):
+        raise ValueError(f"reach ratio {ratio} is outside (0, 1]")
+    if r == 1.0:
+        return result, None
+    config = {**result["travel_planner_config"]}
+    config["curvature_limit_inv_m"] = config["curvature_limit_inv_m"] * r
+    return {**result, "travel_planner_config": config}, {"reach_ratio": r, "planner_inv_m": config["curvature_limit_inv_m"]}
+
+
 def tour_half_play(result: dict, half_play_rad: float) -> tuple:
     """(half play, curvature scale) the tour is planned for: the option's, else the one its result's run already
     scaled with (Codex curvature review 2 P2: such a tour keeps the scaled limit, so it must say so)."""
@@ -790,7 +806,8 @@ class TourDriver:
         self.last_cmd = cmd
         progress = self.base_progress + cmd.progress_m
         if cmd.status == "failed":
-            self._event(now, "tracker_failed", failure=cmd.failure, pose=pose, position_error_m=cmd.position_error_m)
+            self._event(now, "tracker_failed", failure=cmd.failure, pose=pose, position_error_m=cmd.position_error_m,
+                        leg_end_index=int(tracker.leg_end_index), segment_index=int(cmd.segment_index))
             if self.can_replan and self.replans < self.max_replans:
                 self.replans += 1
                 self._replan_wait = self.waypoints_left(cmd.segment_index, (pose["x_m"], pose["y_m"]))
@@ -821,7 +838,8 @@ class TourDriver:
               and self.can_replan and self.replans < self.max_replans):
             # stood short of a leg end outside its tolerance, the tracker asking ~nothing (ws1 job 6828: 0.24 m beside
             # a cusp waypoint, the braking profile at zero): a new path from here, the waypoint beside counted passed
-            self._event(now, "stuck", leg_remaining_m=tracker.leg_remaining_m(), position_error_m=cmd.position_error_m)
+            self._event(now, "stuck", leg_remaining_m=tracker.leg_remaining_m(), position_error_m=cmd.position_error_m,
+                        leg_end_index=int(tracker.leg_end_index), segment_index=int(cmd.segment_index))
             self.replans += 1
             self._replan_wait = self.waypoints_left(cmd.segment_index, (pose["x_m"], pose["y_m"]))
             self.stand_since = None
@@ -903,11 +921,16 @@ def main(argv=None) -> int:
                    help="plan for a truck with this known half steering play (sim real defects plan 3.4): the curvature "
                    "limit keeps its share of the wheels' reach short of it; the tour file's plan input carries it, so "
                    "the probe's replans do too. Drive the tour with the runner's same --steer-half-play-rad")
+    p.add_argument("--reach-ratio", type=float, default=1.0,
+                   help="plan the curvature limit at this share (0, 1] of the rule's, after the half play (26860: the "
+                   "truck realized about 0.84 of the rule's reach at full command); the replans inherit it, the "
+                   "session's teleop cap is unchanged")
     args = ap.parse_args(argv)
     radius = CELL_RADIUS_M - args.margin_m
     loaded_ = json.loads(args.result.read_text())
     tour_h, tour_scale = tour_half_play(loaded_, args.steer_half_play_rad)
     result, curvature_play = with_half_play(loaded_, args.steer_half_play_rad)
+    result, reach = with_reach_ratio(result, args.reach_ratio)
     config = yaml.safe_load(args.tour.read_text())
     tour = [list(map(float, p)) for p in config["tour"]]
     aisles = [tuple(map(tuple, a)) for a in config["aisles"]]
@@ -930,7 +953,8 @@ def main(argv=None) -> int:
         plan = plan_tour(result, tour)
     report = {"status": plan.status, "length_m": float(plan.length_m) if plan.success else None,
               "waypoints": len(tour), "samples": int(len(plan.poses)), "scenario_sha256": scenario_sha256(result),
-              "result": str(args.result), **({"curvature_play": curvature_play} if curvature_play else {})}
+              "result": str(args.result), **({"curvature_play": curvature_play} if curvature_play else {}),
+              **({"reach": reach} if reach else {})}
     if plan.success:
         directions = np.asarray(plan.directions)
         report["cusps"] = int((np.diff(directions) != 0).sum())
@@ -952,7 +976,8 @@ def main(argv=None) -> int:
         np.savez(args.out, poses=plan.poses, directions=plan.directions, curvatures_inv_m=plan.curvatures_inv_m,
                  tour=np.asarray(tour, float), scenario_sha256=np.asarray(scenario_sha256(result)),
                  plan_input=np.asarray(json.dumps({k: result[k] for k in PLAN_KEYS})),
-                 steer_half_play_rad=np.asarray(tour_h), curvature_scale=np.asarray(tour_scale), **extra)
+                 steer_half_play_rad=np.asarray(tour_h), curvature_scale=np.asarray(tour_scale),
+                 reach_ratio=np.asarray(float(args.reach_ratio)), **extra)
     print(json.dumps(report))
     (args.out.with_suffix(".json")).write_text(json.dumps(report, indent=1))
     ready = plan.success and (not args.margin_m or report["judged_margin"]["ok"])

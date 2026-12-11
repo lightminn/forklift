@@ -114,3 +114,21 @@ def test_the_launcher_reads_the_half_play_as_the_runner_does(tmp_path):
     for extra, rc in (("--steer-half-play-rad=0.0585", 0), ("--steer-half-play-rad 0.0585 --steer-half-play-rad 0", 2),
                       ("--steer-half-play-rad 0 --steer-half-play-rad=0.0585", 0)):
         assert subprocess.run(["bash", "-c", block], env={**env, "EXTRA_ARGS": extra}, capture_output=True).returncode == rc, extra
+
+
+def test_the_reach_ratio_scales_the_planner_limit_after_the_half_play_and_leaves_the_tour_scale():
+    """26860 (lead 2026-12-11): at full command the truck realized 0.224-0.237 1/m against the rule's 0.283 (tyre slip
+    about 0.87 of the kinematic curvature, the wheels a little short of limit - half play); the tour is planned with a
+    margin under what is realized -- the planner's limit times the ratio, replans inheriting it through the plan input.
+    The half-play scale (the session's teleop cap check) is unchanged."""
+    scaled, record = st.with_half_play(RESULT, 0.0585)
+    reached, rec = st.with_reach_ratio(scaled, 0.84)
+    assert reached["travel_planner_config"]["curvature_limit_inv_m"] == pytest.approx(
+        scaled["travel_planner_config"]["curvature_limit_inv_m"] * 0.84)
+    assert scaled["travel_planner_config"]["curvature_limit_inv_m"] == pytest.approx(0.29 * 0.7872, abs=5e-4)  # a copy
+    assert rec == {"reach_ratio": 0.84, "planner_inv_m": reached["travel_planner_config"]["curvature_limit_inv_m"]}
+    same, none = st.with_reach_ratio(scaled, 1.0)
+    assert same is scaled and none is None
+    for bad in (0.0, -0.1, 1.2, float("nan")):
+        with pytest.raises(ValueError):
+            st.with_reach_ratio(scaled, bad)
