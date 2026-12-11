@@ -4,8 +4,9 @@ hardware-day line in docs/plans/2026-12-08-real-hwday-operating-lines.md).
 
 Reads the bridge's JSONL record and prints: the kernels the bridge took, the largest ``cycle_gap_ms`` while armed, the
 most cycles over 40 ms (``LOOP_SLOW_GAP_S``) inside any 1 s armed window (3 there is ``loop_slow``), the largest
-interval between armed cycle starts (each armed cycle submits one DRIVE), and the scan permit's installs (count, arcs
-per install, the slowest install's wall time). Recorded, not judged.
+interval between armed cycle starts (an upper view of the DRIVE interval, not the send times themselves), and the scan
+permit's installs (count, arcs per install, the slowest cycle's total install time). The cycle that disarms (a stop
+records ``armed`` false) still counts as armed. Recorded, not judged.
 
     python tools/hwday/teleop_cycle_summary.py <record.jsonl> [--json out.json]
 """
@@ -24,7 +25,7 @@ WINDOW_NS = 1_000_000_000  # real_teleop.LOOP_SLOW_WINDOW_S
 
 def summarize(lines) -> dict:
     kernels, gaps, slow, worst_window, starts, installs = None, [], deque(), 0, [], []
-    prev_start = None
+    prev_start, armed_prev = None, False
     broken = 0
     for line in lines:
         try:
@@ -40,7 +41,8 @@ def summarize(lines) -> dict:
         inst = (row.get("scan") or {}).get("install")
         if inst is not None:
             installs.append(inst)
-        if not row.get("armed"):
+        was_armed, armed_prev = armed_prev, bool(row.get("armed"))
+        if not (armed_prev or was_armed):  # the disarming cycle is the last armed one (Codex r1 P3)
             slow.clear()
             prev_start = None
             continue
@@ -61,9 +63,9 @@ def summarize(lines) -> dict:
     return {"kernels": None if kernels is None else kernels.get("mode"), "armed_cycles": len(gaps),
             "cycle_gap_ms_max": max(gaps, default=None),
             "over_40ms": sum(g > SLOW_MS for g in gaps), "over_40ms_in_1s_max": worst_window,
-            "drive_interval_ms_max": round(max(starts), 3) if starts else None,
-            "installs": len(installs), "install_arcs_max": max(arcs, default=None),
-            "install_wall_ms_max": max((i.get("wall_ms", 0.0) for i in installs), default=None),
+            "armed_cycle_interval_ms_max": round(max(starts), 3) if starts else None,
+            "installs": sum(int(i.get("n", 1)) for i in installs), "install_arcs_max": max(arcs, default=None),
+            "install_cycle_wall_ms_max": max((i.get("wall_ms", 0.0) for i in installs), default=None),
             "broken_lines": broken}
 
 

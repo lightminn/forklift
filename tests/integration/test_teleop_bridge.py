@@ -283,10 +283,12 @@ def run(mcu_model):  # noqa: F811
         r = Run(mcu_model, *extra, **kw)
         made.append(r)
         return r
-    yield make
-    for r in made:
-        r.close()
-    kernels.set_mode(before)
+    try:
+        yield make
+        for r in made:
+            r.close()
+    finally:
+        kernels.set_mode(before)  # a close that times out does not leave the next test on these kernels (Codex r1 P2)
 
 
 def test_an_operator_teleop_drives_the_model_under_the_bound_and_a_stop_disarms_it(run):

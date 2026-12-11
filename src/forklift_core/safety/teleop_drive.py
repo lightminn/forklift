@@ -312,8 +312,9 @@ class BundlePermit:
                             lookahead_m=walk)
                 perms.append((kappa, perm))
             entry = self._cache[direction] = {"key": key, "perms": perms, "since_m": 0.0}
-            self._installs.append((direction, len(perms), (time.perf_counter() - t0) * 1e3,
-                                   (time.thread_time() - c0) * 1e3))
+            if len(self._installs) < 256:  # a caller that never takes them (Isaac live) keeps a bounded list
+                self._installs.append((direction, len(perms), (time.perf_counter() - t0) * 1e3,
+                                       (time.thread_time() - c0) * 1e3))
         best = (math.inf, "ok")
         perms = entry["perms"]
         for index, (_, perm) in enumerate(perms):

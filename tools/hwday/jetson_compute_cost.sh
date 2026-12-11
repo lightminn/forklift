@@ -82,12 +82,15 @@ collect() {
     set +o pipefail; echo "COPY BACK of $stamp failed" | tee -a "$log"; return 1
   fi
   set +o pipefail
-  for f in bench.json table.json permit_install.json; do
+  for f in bench.json table.json; do
     /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/$f" 2>/dev/null \
       || { echo "RESULT $f missing or broken" | tee -a "$log"; return 1; }
   done
   [[ -s "$RUN/table.txt" ]] && tee -a "$log" < "$RUN/table.txt"
   [[ -s "$RUN/permit_install.txt" ]] && tee -a "$log" < "$RUN/permit_install.txt"
+  # a run from before the step has none; a failed step is in JOB_EXIT (Codex r1 P3)
+  /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/permit_install.json" 2>/dev/null \
+    || echo "permit_install.json missing or broken (no teleop permit numbers)" | tee -a "$log"
   if echo "$st" | grep -q '^hub_after ' && ! echo "$st" | grep -q '^hub_after ok'; then
     echo "THE HUB DID NOT COME BACK: $(echo "$st" | grep '^hub_after ')" | tee -a "$log"; return 1
   fi

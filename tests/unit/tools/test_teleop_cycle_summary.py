@@ -15,7 +15,7 @@ def rows():
     yield json.dumps({"t": "header", "kernels": {"mode": "numba"}})
     t = 0
     for i, (gap, armed) in enumerate([(20, False), (90, False), (20, True), (45, True), (50, True), (20, True),
-                                      (60, True), (20, False), (45, True)]):
+                                      (60, True), (20, False), (20, False), (45, True)]):
         t += gap * MS
         r = {"now_ns": t, "cycle_gap_ms": gap, "armed": armed, "cycle_start_ns": t}
         if i == 3:
@@ -28,11 +28,23 @@ def rows():
 def test_armed_cycles_only_and_the_1s_window_resets_on_disarm():
     out = tcs.summarize(rows())
     assert out["kernels"] == "numba"
-    assert out["armed_cycles"] == 6 and out["cycle_gap_ms_max"] == 60  # the 90 ms disarmed gap is not counted
+    # the 90 ms gap before arming is not counted; the disarming cycle (20 ms, armed false) is
+    assert out["armed_cycles"] == 7 and out["cycle_gap_ms_max"] == 60
     assert out["over_40ms"] == 4 and out["over_40ms_in_1s_max"] == 3  # 45, 50, 60 inside one armed second
-    assert out["drive_interval_ms_max"] == 60.0  # not across the disarmed cycle
-    assert out["installs"] == 1 and out["install_arcs_max"] == 34 and out["install_wall_ms_max"] == 41.5
+    assert out["armed_cycle_interval_ms_max"] == 60.0  # not across the disarmed gap
+    assert out["installs"] == 2 and out["install_arcs_max"] == 34 and out["install_cycle_wall_ms_max"] == 41.5
     assert out["broken_lines"] == 1
+
+
+def test_the_cycle_a_stop_disarms_in_still_counts():
+    # loop_slow records armed false on the cycle whose gap made the third slow one (Codex r1 P3)
+    def recs():
+        t = 0
+        for gap, armed in [(20, True), (55, True), (50, True), (90, False), (20, False)]:
+            t += gap * MS
+            yield json.dumps({"now_ns": t, "cycle_gap_ms": gap, "armed": armed})
+    out = tcs.summarize(recs())
+    assert out["cycle_gap_ms_max"] == 90 and out["over_40ms_in_1s_max"] == 3
 
 
 def test_the_install_bench_bundles_are_the_real_steering_tables_and_its_scene_publishes_a_layer():
