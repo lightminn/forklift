@@ -27,7 +27,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from forklift_core.live.firmware_flash import (  # noqa: E402
-    FLASH_BASE, FLASH_SIZE, FlashError, check_bytes, identity_in_bytes)
+    FLASH_BASE,
+    FLASH_SIZE,
+    FlashError,
+    check_bytes,
+    identity_in_bytes,
+)
 
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}")
 

@@ -34,7 +34,7 @@ _BUILD_INFO = re.compile(rb"(forklift-mcu [\x20-\x7e]+?) link=([\x21-\x7e]+) cc=
 # the H743's RAM banks [start, end]: an initial stack pointer is at most the end of one (RM0433 memory map)
 RAM_BANKS = ((0x20000000, 0x20020000), (0x24000000, 0x24080000), (0x30000000, 0x30048000), (0x38000000, 0x38010000))
 # git describe --always --long: <tag>-<n>-g<12 hex>, or the 12 hex alone; "unknown" (git failed) is refused
-_DESCRIBE = re.compile(r"(?:.+-\d+-g)?[0-9a-f]{12}")
+_DESCRIBE = re.compile(r"(?:.+-\d+-g)?[0-9a-f]{12,40}")  # --abbrev=12 is a minimum (image_commit reads 12-40)
 _USB_ROOT = re.compile(r"usb\d+")
 
 
@@ -130,19 +130,17 @@ def images(root: Path) -> list[Image]:
             out.append(Image(d.name, d, problem=f"이미지 손상: image.json ({type(exc).__name__})"))
             continue
         problem = None
-        try:
-            if (d / "fw.bin").stat().st_size != size:
-                problem = "이미지 손상: size"
-            elif _sha256(d / "fw.bin") != sha:
-                problem = "이미지 손상: sha256"
+        try:  # one read: the size, the hash and the checks are of the same bytes (Codex 3a-1 r2)
+            data = (d / "fw.bin").read_bytes()
         except OSError:
+            data = None
             problem = "이미지 손상: fw.bin 없음"
-        if problem is None:
-            try:
-                why = check_bytes((d / "fw.bin").read_bytes(), ident)
-            except OSError:  # replaced by a push meanwhile
-                why = "fw.bin 없음"
-            if why is not None:
+        if data is not None:
+            if len(data) != size:
+                problem = "이미지 손상: size"
+            elif hashlib.sha256(data).hexdigest() != sha:
+                problem = "이미지 손상: sha256"
+            elif (why := check_bytes(data, ident)) is not None:
                 problem = f"허용 안 되는 이미지: {why}"
         out.append(Image(d.name, d, ident, sha, size, problem))
     return out

@@ -4,26 +4,13 @@ three dfu-util steps and the app's return -- against a fake sysfs and a fake run
 import asyncio
 import hashlib
 import json
-import os
-import struct
 from pathlib import Path
 
 import pytest
+from fake_usb import BENCH, CTRL, NORMAL, FakeSys, Runner, fw_bytes  # noqa: E402
+from fake_usb import make_image as _image  # noqa: E402
 
 from forklift_core.live import firmware_flash as ff
-
-NORMAL = "forklift-mcu normal OPEN fw-0-gabcdefabcdef rec=1f4207f4 waiver=0a1b2c3d"
-BENCH = "forklift-mcu commission OPEN fw-0-gabcdefabcdef rec=1f4207f4 lim=lr1 bench16"
-CTRL = "platform/3610000.usb"
-
-
-def fw_bytes(ident: str = NORMAL, link: str = "usb", sp: int = 0x20020000, reset: int = 0x08000299,
-             size: int = 1024) -> bytes:
-    """An image's bytes as objcopy makes them: the vector table, then g_build_info somewhere in .text."""
-    body = struct.pack("<II", sp, reset) + b"\0" * 200
-    body += f"{ident} link={link} cc=13.3.rel1".encode() + b"\0"
-    body += f"{ident}".encode() + b"\0"  # the USB descriptor's copy: no link=, not counted
-    return body + b"\xff" * (size - len(body))
 
 
 # ---- images ---------------------------------------------------------------------------------------------------------
@@ -37,22 +24,12 @@ def fw_bytes(ident: str = NORMAL, link: str = "usb", sp: int = 0x20020000, reset
     ("forklift-mcu normal locked fw-0-gabcdefabcdef", False),
     ("forklift-mcu normal OPEN unknown rec=1f4207f4 waiver=0a1b2c3d", False),  # git describe failed
     ("forklift-mcu normal OPEN bc0f97f8a0fe rec=1f4207f4 waiver=0a1b2c3d", True),  # no tag: the 12 hex alone
+    ("forklift-mcu normal OPEN bc0f97f8a0fe1 rec=1f4207f4 waiver=0a1b2c3d", True),  # git lengthened it to be unique
     (NORMAL + " waiver=0a1b2c3d", False),  # two waivers
     ("", False),
 ])
 def test_only_the_open_normal_and_the_bench_image_are_allowed(ident, ok):
     assert (ff.allowed(ident) is None) is ok
-
-
-def _image(root: Path, label: str, ident: str = NORMAL, data: bytes | None = None, **over):
-    data = fw_bytes(ident) if data is None else data
-    d = root / label
-    d.mkdir(parents=True)
-    (d / "fw.bin").write_bytes(data)
-    meta = {"label": label, "identity": ident, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-    meta.update(over)
-    (d / "image.json").write_text(json.dumps(meta))
-    return d
 
 
 def test_the_image_list_marks_each_problem_and_keeps_good_ones(tmp_path):
@@ -102,55 +79,6 @@ def test_udev_ready_needs_the_rule_the_group_and_dfu_util(tmp_path):
 
 
 # ---- sysfs ------------------------------------------------------------------------------------------------------------
-class FakeSys:
-    """A /sys with usb devices under one controller and the bus/usb/devices links, plus /dev nodes."""
-
-    def __init__(self, root: Path):
-        self.root, self.sys, self.dev = root, root / "sys", root / "dev"
-        (self.sys / "bus/usb/devices").mkdir(parents=True)
-        (self.sys / "class/tty").mkdir(parents=True)
-        self.dev.mkdir()
-
-    def usb(self, bus: int, chain: str, vid: str, pid: str, devnum: int = 5, product: str | None = None,
-            serial: str | None = None, ctrl: str = CTRL) -> Path:
-        parts = chain.split(".")
-        d = self.sys / "devices" / ctrl / f"usb{bus}"
-        for k in range(1, len(parts) + 1):
-            d = d / f"{bus}-{'.'.join(parts[:k])}"
-        d.mkdir(parents=True, exist_ok=True)
-        for name, v in (("idVendor", vid), ("idProduct", pid), ("busnum", str(bus)), ("devnum", str(devnum)),
-                        ("product", product), ("serial", serial)):
-            if v is not None:
-                (d / name).write_text(v + "\n")
-        link = self.sys / "bus/usb/devices" / d.name
-        if link.is_symlink():
-            link.unlink()
-        link.symlink_to(os.path.relpath(d, link.parent))
-        node = self.dev / "bus/usb" / f"{bus:03d}" / f"{devnum:03d}"
-        node.parent.mkdir(parents=True, exist_ok=True)
-        node.write_text("")
-        return d
-
-    def app(self, bus: int, chain: str, serial: str, product: str = NORMAL, tty: str = "ttyACM0", **kw) -> Path:
-        d = self.usb(bus, chain, "0483", "5740", product=product, serial=serial, **kw)
-        intf = d / f"{d.name}:1.0"
-        (intf / "tty" / tty).mkdir(parents=True)
-        t = self.sys / "class/tty" / tty
-        t.symlink_to(os.path.relpath(intf / "tty" / tty, t.parent))
-        (self.dev / tty).write_text("")
-        return d
-
-    def remove(self, d: Path):
-        import shutil
-
-        link = self.sys / "bus/usb/devices" / d.name
-        link.unlink()
-        shutil.rmtree(d)
-        for t in list((self.sys / "class/tty").iterdir()):
-            if not t.exists():  # its device is gone
-                t.unlink()
-
-
 @pytest.fixture
 def fs(tmp_path):
     return FakeSys(tmp_path)
@@ -178,30 +106,6 @@ def test_dfu_devices_and_app_boards_read_from_sysfs(fs):
 
 
 # ---- flash ------------------------------------------------------------------------------------------------------------
-class Runner:
-    """A board in DFU: a download keeps the -D file's bytes at its -s address, an upload reads them back (or
-    ``upload``, to fake a mismatch); ``codes`` by step name."""
-
-    def __init__(self, upload: bytes | None = None, codes=None, on_step=None):
-        self.upload, self.codes, self.calls, self.on_step = upload, dict(codes or {}), [], on_step
-        self.written, self.addr = None, None
-
-    async def __call__(self, argv, timeout):
-        step = "download" if "-D" in argv else ("leave" if ":leave" in " ".join(argv) else "upload")
-        self.calls.append((step, list(argv), timeout))
-        if self.on_step:
-            self.on_step(step)
-        if step == "download":
-            self.addr = argv[argv.index("-s") + 1]
-            self.written = Path(argv[argv.index("-D") + 1]).read_bytes()
-        if step != "download" and "-U" in argv:
-            out = Path(argv[argv.index("-U") + 1])
-            assert not out.exists(), "dfu-util -U does not overwrite"
-            back = self.upload if self.upload is not None else (self.written or b"")
-            out.write_bytes(back if step == "upload" else b"\0\0\0\0")
-        return self.codes.get(step, 74 if step == "leave" else 0), f"{step} output"
-
-
 def _setup_flash(tmp_path, fs):
     data = fw_bytes()
     pinned = tmp_path / "pin" / "fw.bin"
@@ -225,6 +129,7 @@ def test_the_three_steps_run_on_the_bound_device_and_the_leave_74_passes(tmp_pat
         assert argv[:7] == ["dfu-util", "-d", ",0483:df11", "-p", "1-2.3", "-n", "7"]
         assert timeout == ff.STEP_TIMEOUT_S
     assert run.calls[1][1][run.calls[1][1].index("-s") + 1] == f"0x08000000:{len(data)}"
+    assert run.calls[2][1][run.calls[2][1].index("-s") + 1] == "0x08000000:4:leave"
     assert json.loads((tmp_path / "a1" / "steps.json").read_text())[0]["step"] == "download"
 
 
@@ -285,8 +190,9 @@ def test_an_attempt_folder_is_never_reused(tmp_path, fs):
 # ---- the app's return -------------------------------------------------------------------------------------------------
 def test_the_app_back_needs_one_app_at_the_location_with_the_serial_and_identity(tmp_path, fs):
     loc = ff.Location(CTRL, "2.3")
-    check = lambda: asyncio.run(ff.app_back(loc, "UID1", NORMAL, wait_s=0.2, sys_root=fs.sys, dev_root=fs.dev,
-                                            poll_s=0.05))
+    def check():
+        return asyncio.run(ff.app_back(loc, "UID1", NORMAL, wait_s=0.2, sys_root=fs.sys, dev_root=fs.dev, poll_s=0.05))
+
     assert check().startswith("앱이 돌아오지 않음")
     a = fs.app(1, "2.3", "UID2")
     assert "UID2" in check()
@@ -310,7 +216,10 @@ def test_a_changed_pin_or_a_node_that_does_not_open_writes_nothing(tmp_path, fs)
     res = asyncio.run(ff.flash(pinned, SHA(b"other"), loc, tmp_path / "a", run=run, sys_root=fs.sys, dev_root=fs.dev))
     assert not res.ok and res.step == "image" and run.calls == [] and not res.write_started
     (fs.dev / "bus/usb/001/007").chmod(0o400)
-    res = asyncio.run(ff.flash(pinned, SHA(data), loc, tmp_path / "b", run=run, sys_root=fs.sys, dev_root=fs.dev))
+    called = []
+    res = asyncio.run(ff.flash(pinned, SHA(data), loc, tmp_path / "b", run=run, sys_root=fs.sys, dev_root=fs.dev,
+                               before_write=lambda: called.append(1)))
+    assert called == []  # a node that does not open never counts as a write started
     assert not res.ok and res.step == "device" and "열 수 없음" in res.reason and run.calls == []
     assert not res.write_started
 
