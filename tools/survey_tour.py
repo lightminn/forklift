@@ -239,20 +239,46 @@ def with_half_play(result: dict, half_play_rad: float):
     return {**result, "travel_planner_config": config}, record
 
 
-def with_reach_ratio(result: dict, ratio: float):
-    """``result`` with its travel planner's curvature limit times ``ratio`` (0 < ratio <= 1), and the record; ``result``
-    itself and None at 1. 26860 (lead 2026-12-11): at full command the truck realized 0.224-0.237 1/m against the
-    half-play rule's 0.283 -- the tyres' slip leaves about 0.87 of the wheels' kinematic curvature, and the wheels stop a
-    little short of limit - half play -- so a tour planned at the rule's limit leaves no curvature to correct with. The
-    ratio is applied after the half-play scale; the replans inherit it through the tour file's plan input."""
-    r = float(ratio)
+def with_reach_ratio(result: dict, ratio: float, recorded: float = 1.0):
+    """``result`` with its travel planner's curvature limit at ``ratio`` (0 < ratio <= 1) of the play-scaled reach in
+    place of the ``recorded`` one its run already applied (Codex plan review P2: replaced, not multiplied), and the
+    record; ``result`` itself and None when the two agree. 26860 (lead 2026-12-11): at full command the truck realized
+    0.224-0.237 1/m against the half-play rule's 0.283 -- the tyres' slip leaves about 0.87 of the wheels' kinematic
+    curvature -- so a tour planned at the rule's limit leaves no curvature to correct with. The replans inherit it
+    through the tour file's plan input."""
+    r, before = float(ratio), float(recorded)
     if not (math.isfinite(r) and 0.0 < r <= 1.0):
         raise ValueError(f"reach ratio {ratio} is outside (0, 1]")
-    if r == 1.0:
+    if not (math.isfinite(before) and 0.0 < before <= 1.0):
+        raise ValueError(f"recorded reach ratio {recorded} is outside (0, 1]")
+    if r == before:
         return result, None
     config = {**result["travel_planner_config"]}
-    config["curvature_limit_inv_m"] = config["curvature_limit_inv_m"] * r
-    return {**result, "travel_planner_config": config}, {"reach_ratio": r, "planner_inv_m": config["curvature_limit_inv_m"]}
+    config["curvature_limit_inv_m"] = config["curvature_limit_inv_m"] * r / before
+    return {**result, "travel_planner_config": config}, {"reach_ratio": r, "recorded_ratio": before,
+                                                         "planner_inv_m": config["curvature_limit_inv_m"]}
+
+
+def recorded_reach_ratio(result: dict) -> float:
+    """The reach ratio ``result``'s run already applied to its planner (its arguments' ``curvature_play``); 1.0 for a run
+    without a play or one older than the ratio (2026-12-11)."""
+    play = (result.get("arguments") or {}).get("curvature_play") or result.get("curvature_play") or {}
+    return float(play.get("reach_ratio", 1.0))
+
+
+def tour_plan_input(result: dict, half_play_rad: float, reach_ratio=None) -> SimpleNamespace:
+    """What a tour is planned from: the result with its planner limit for the half play (the option's) and the reach
+    ratio -- the rule's ``PLAY_REACH_RATIO`` whenever the tour is for a play (the option's or the result's run's) and no
+    ratio is given, 1.0 at h 0; a given ratio replaces the one the run applied. ``tour_h``/``tour_scale`` as
+    ``tour_half_play``; ``reach_ratio`` is the ratio the tour plans at."""
+    from forklift_core.control.steering_play import PLAY_REACH_RATIO
+
+    tour_h, tour_scale = tour_half_play(result, half_play_rad)
+    scaled, curvature_play = with_half_play(result, half_play_rad)
+    target = float(reach_ratio) if reach_ratio is not None else (PLAY_REACH_RATIO if tour_h else 1.0)
+    reached, reach = with_reach_ratio(scaled, target, recorded_reach_ratio(result))
+    return SimpleNamespace(result=reached, tour_h=tour_h, tour_scale=tour_scale, curvature_play=curvature_play,
+                           reach=reach, reach_ratio=target)
 
 
 def tour_half_play(result: dict, half_play_rad: float) -> tuple:
@@ -921,16 +947,16 @@ def main(argv=None) -> int:
                    help="plan for a truck with this known half steering play (sim real defects plan 3.4): the curvature "
                    "limit keeps its share of the wheels' reach short of it; the tour file's plan input carries it, so "
                    "the probe's replans do too. Drive the tour with the runner's same --steer-half-play-rad")
-    p.add_argument("--reach-ratio", type=float, default=1.0,
-                   help="plan the curvature limit at this share (0, 1] of the rule's, after the half play (26860: the "
-                   "truck realized about 0.84 of the rule's reach at full command); the replans inherit it, the "
-                   "session's teleop cap is unchanged")
+    p.add_argument("--reach-ratio", type=float, default=None,
+                   help="plan the curvature limit at this share (0, 1] of the play-scaled reach (default: the play "
+                   "rule's 0.84 when the tour is for a half play, 1 at h 0; 2026-12-11); replaces the ratio the "
+                   "result's run applied; the replans inherit it, the session's teleop cap is unchanged")
     args = ap.parse_args(argv)
     radius = CELL_RADIUS_M - args.margin_m
     loaded_ = json.loads(args.result.read_text())
-    tour_h, tour_scale = tour_half_play(loaded_, args.steer_half_play_rad)
-    result, curvature_play = with_half_play(loaded_, args.steer_half_play_rad)
-    result, reach = with_reach_ratio(result, args.reach_ratio)
+    planned = tour_plan_input(loaded_, args.steer_half_play_rad, args.reach_ratio)
+    tour_h, tour_scale, result = planned.tour_h, planned.tour_scale, planned.result
+    curvature_play, reach = planned.curvature_play, planned.reach
     config = yaml.safe_load(args.tour.read_text())
     tour = [list(map(float, p)) for p in config["tour"]]
     aisles = [tuple(map(tuple, a)) for a in config["aisles"]]
@@ -977,7 +1003,7 @@ def main(argv=None) -> int:
                  tour=np.asarray(tour, float), scenario_sha256=np.asarray(scenario_sha256(result)),
                  plan_input=np.asarray(json.dumps({k: result[k] for k in PLAN_KEYS})),
                  steer_half_play_rad=np.asarray(tour_h), curvature_scale=np.asarray(tour_scale),
-                 reach_ratio=np.asarray(float(args.reach_ratio)), **extra)
+                 reach_ratio=np.asarray(float(planned.reach_ratio)), **extra)
     print(json.dumps(report))
     (args.out.with_suffix(".json")).write_text(json.dumps(report, indent=1))
     ready = plan.success and (not args.margin_m or report["judged_margin"]["ok"])
