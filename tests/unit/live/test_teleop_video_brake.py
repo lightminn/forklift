@@ -309,3 +309,16 @@ def test_a_wheel_bit_raised_with_the_expiry_keeps_the_braking():
         rec = r.cycle()
         assert r.bridge.video_brake is not None and rec.get("stop") is None, (bit, rec)
         assert not any(isinstance(m, Disarm) for _t, m in r.sent[-3:])
+
+
+def test_a_part_bit_does_not_excuse_another_feedback_loss_at_the_expiry():
+    """Codex impl r3 #1: the part exception holds only when the speed's own reason is that part -- with the delay bound
+    gone too, the expiry is today's STOPPED (DISARM sent)."""
+    r = video_rig()
+    drive_on_video(r)
+    expire_now(r, FaultFlag.STEER_SENSOR_INVALID)
+    r.mcu.q = math.nan
+    r.bridge.delays.delay_s = lambda *_a, **_k: None
+    rec = r.cycle()
+    assert rec.get("speed_invalid") == "no_delay_bound", rec
+    assert r.bridge.video_brake is None and r.arbiter.preempt_latch != "stale_video"

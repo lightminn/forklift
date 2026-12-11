@@ -1856,9 +1856,12 @@ class TeleopBridge:
         if not faults & timeout or faults & ~timeout & ~self._armed_faults & int(FW_STOP_FAULTS):
             return False
         # the arbiter's own no_feedback in this cycle, taken only because a part bit (a wheel or the steering) made the
-        # speed unmeasured, is the same stop too (Codex impl r1 #1, r2 #1): the braking goes on, under stale_video
-        part_only = a.preempt_latch == "no_feedback" and bool(
-            faults & (int(_SPEED_BITS) | int(FaultFlag.STEER_SENSOR_INVALID)))
+        # speed unmeasured, is the same stop too (Codex impl r1 #1, r2 #1): the braking goes on, under stale_video --
+        # only when the speed's own reason is that part (r3 #1: a delay bound or a stale STATE is another loss)
+        why = getattr(self.reading, "reason", None)
+        part_only = a.preempt_latch == "no_feedback" and (
+            (why == "encoder_fault" and bool(faults & int(_SPEED_BITS)))
+            or (why == "steering_invalid" and bool(faults & int(FaultFlag.STEER_SENSOR_INVALID))))
         if a.mode != "TELEOP" or (self._urgent and a.preempt_latch != "stale_video" and not part_only):
             return False
         return True
