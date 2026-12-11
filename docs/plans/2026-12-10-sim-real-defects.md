@@ -311,6 +311,36 @@ CPU result (UBAI job 1130930, run 20261210T004014Z, planner 0.29 against 0.2283)
 2.12 m aisle is a physical fact. Before an operating default changes, the real form that keeps the curvature (the
 inverse commanding past the AUTO cap) is checked first, and only an aisle still blocked then is looked at on its own.
 
+### 3.4b The survey tour plans at the measured reach (lead 2026-12-11)
+
+26860 (learner on, play 0.117, h 0.0585) arrived with 8 tracker failures, 1 stall and 9 replans. Classified from its
+records: no failure near the start or an obstacle (nearest occupied cell >= 1.4 m), localization <= 0.09 m except one
+(0.41 m), steering following its command. Four of the five cross-track failures fit one picture: 2-4 m after a cusp on
+an arc planned at the limit 0.228 1/m with the curvature command at its cap 0.283, the truck realizing only
+0.224-0.237 -- no curvature left to correct a cusp's leftover error with. Why the reach falls short of the rule: the
+inner wheel came within 0.007 rad of limit - half play (0.196 against 0.203 rad), but the body realized only ~0.86 of
+that angle's kinematic curvature (tyre slip; clean4, without defects, 0.89): 0.238 / 0.283 = 0.84.
+
+Same-seed pairs (snapshot `reach_47139cc09` = 3ebb3c350 + the `--reach-ratio` change, planner 0.228 against 0.192, drive
+cap 0.283 both; criterion pre-registered in ws1 `test_runs/survey_defects_tour/seed20_criteria.txt` before seed 20):
+
+| | seed 98 0.228 | seed 98 0.192 | seed 20 0.228 | seed 20 0.192 |
+|---|---|---|---|---|
+| End | arrived | arrived | arrived | arrived |
+| Tracker failures / stall | 8 / 1 | 2 / 0 | 8 / 0 | 1 / 0 |
+| Replans | 9 | 2 | 8 | 1 |
+| Cusp stall releases | 18 | 3 | 16 | 7 |
+| Distance (truth) | 400.6 m | 444.3 m | 401.7 m | 429.0 m |
+| Moving sim time | 1825 s | 2048 s | 1821 s | 2000 s |
+
+Lead decision: 0.84 (`steering_play.PLAY_REACH_RATIO`) is the default of a played survey tour's planner (initial plan
+and replans; `survey_tour.py plan --reach-ratio` overrides and replaces the ratio a result's run applied; h 0
+unchanged). The runner's mission planner keeps the plain play scale: on CPU at 0.1917 (UBAI 20261211T085953Z against
+20261210T004014Z) the measured-basis A-D cases went 6/6 -> 3/6 (C, D, B0 no_path), the factory missions 25/25 -> 24/25
+(seed 13 approach timeout), Riibotics unchanged. Next: the mission planner tries 0.84 first and falls back to the full
+play-scaled limit when it finds no path (narrow cases such as C and D at the limit, open ones with the margin), with the
+seed 13 timeout looked at in the same ladder.
+
 ### 3.5 The wheel radius (26800, 2026-12-10; memo, not implemented)
 
 26800 (radius error 1 % alone, no slip, no play) drove the tour and left map nodes 0.136 m / RMSE 0.060 m off the
