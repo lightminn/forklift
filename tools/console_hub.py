@@ -703,13 +703,13 @@ class Hub:
             except (ff.FlashError, OSError) as exc:
                 shutil.rmtree(incoming, ignore_errors=True)
                 return False, f"flash_refused:{exc}"
-            self.store.begin()  # a closed job is archived; the folder starts empty
-            self.job = None
-            os.replace(incoming / "fw.bin", self.store.pin)
+            job = fs.Job(job_id=fs.new_job_id(), stage="waiting_dfu", label=img.label, identity=img.identity,
+                         sha256=img.sha256, size=img.size, serial=board[0], location=board[1].public())
+            # the new job replaces a closed one with a state file on disk at every step (r2 P2): a crash now still
+            # blocks the boot mode
+            self.store.replace(job, incoming / "fw.bin")
             shutil.rmtree(incoming, ignore_errors=True)
-            self.job = fs.Job(job_id=fs.new_job_id(), stage="waiting_dfu", label=img.label, identity=img.identity,
-                              sha256=img.sha256, size=img.size, serial=board[0], location=board[1].public())
-            self.store.save(self.job)  # on disk before the console stops: a crash now still blocks the boot mode
+            self.job = job
             self.epoch += 1
             frm = self.mode
             if frm != "off":
@@ -753,6 +753,8 @@ class Hub:
         if self._lock.locked():
             return False, "switching"
         async with self._lock:
+            if self._closing:  # nothing changes after the service's stop (r2 P2)
+                return False, "closing"
             j = self.job
             if j is None or j.job_id != job_id:
                 return False, "stale_job"
@@ -760,11 +762,6 @@ class Hub:
                 return False, f"flash_refused:{j.stage} 단계에서는 다시 시도할 수 없음"
             if (why := self._flash_ready()) is not None:
                 return False, f"flash_refused:{why}"
-            if j.step == "app":  # another board answered here: confirm the registered one before any BOOT0
-                cfg = self.flash_cfg
-                board, problem = fs.site_board(self.store, self.env)
-                if (why := self._entry_problem(board, problem, ff.app_boards(cfg.sys_root, cfg.dev_root))):
-                    return False, f"flash_refused:{why}"
             img, why = self._image(label, sha256)
             if img is None:
                 return False, why
@@ -773,6 +770,17 @@ class Hub:
                 if board is None:
                     return False, f"flash_refused:{problem}"
                 j.serial, j.location = board[0], board[1].public()
+            cfg = self.flash_cfg
+            # the job's own UID, never the current registration (r2 P1): another UID at its place refuses ...
+            if (why := ff.board_at(j.target, j.serial, sys_root=cfg.sys_root, dev_root=cfg.dev_root)) is not None:
+                if j.stage == "verified":  # ... and decides a verified job before its app wait does
+                    j.stage, j.step, j.reason = "failed", "app", why
+                    self._save_job()
+                return False, f"flash_refused:{why}"
+            if j.step == "app":  # another board answered here: the job's board must be back before any BOOT0
+                apps = ff.app_boards(cfg.sys_root, cfg.dev_root)
+                if not (len(apps) == 1 and apps[0].serial == j.serial and apps[0].location == j.target):
+                    return False, f"flash_refused:작업 대상 보드({j.serial})의 앱이 보이지 않음"
             try:
                 ff.pin(img, self.store.dir)
             except (ff.FlashError, OSError) as exc:
@@ -794,6 +802,8 @@ class Hub:
         if self._lock.locked():
             return False, "switching"
         async with self._lock:
+            if self._closing:
+                return False, "closing"
             j = self.job
             if j is None or j.job_id != job_id:
                 return False, "stale_job"
@@ -843,13 +853,15 @@ class Hub:
                     if self.job is j and j.stage == "verified":
                         self._flash_app_result(j, why)
                 continue
-            if not j.prompt:  # BOOT0 only once the board's lock is free (a retry, a restarted hub; r1 P2)
-                if path_holder(self.device) is None:
-                    j.prompt = True
-                    self._save_job()
-                else:
-                    await asyncio.sleep(cfg.poll_s)
+            if not j.prompt:  # BOOT0 only once no console runs and the board's lock is free (r1 P2, r2 P2)
+                if self.child is None and not self._lock.locked() and path_holder(self.device) is None:
+                    async with self._lock:
+                        if self.job is j and j.stage == "waiting_dfu" and self.child is None:
+                            j.prompt = True
+                            self._save_job()
                     continue
+                await asyncio.sleep(cfg.poll_s)
+                continue
             if j.prompt:
                 devs = ff.dfu_devices(cfg.sys_root, cfg.dev_root)
                 at = [d for d in devs if d.location == j.target]
@@ -857,7 +869,13 @@ class Hub:
                 if len(devs) == 1 and at and not self._lock.locked():
                     async with self._lock:
                         if self.job is j and j.stage == "waiting_dfu" and not self._closing:
-                            await self._flash_write(j)
+                            try:
+                                await self._flash_write(j)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:  # never a watcher gone with the job stuck (r2 P2)
+                                j.stage, j.step, j.reason = "failed", "error", f"{type(exc).__name__}: {exc}"
+                                self._save_job()
                     continue
             await asyncio.sleep(cfg.poll_s)
 
@@ -894,10 +912,12 @@ class Hub:
     def _flash_app_result(self, j: fs.Job, why: str | None) -> None:
         if why is None:
             j.stage, j.step, j.reason = "done", None, None
-        elif why.startswith("앱이 돌아오지 않음"):  # still verified: the board may need a plain power cycle
-            j.reason = f"{why}: 전원을 껐다 켜세요 (BOOT0 없이)"
-        else:  # another board, another product: not this flash's success (Codex 3a r2 P2-1)
+        elif ff.app_mismatch(why):  # another board: a retry needs the job's board back first (Codex 3a r2 P2-1)
             j.stage, j.step, j.reason = "failed", "app", why
+        elif why.startswith("제품 문자열"):  # this board, another image running: retry needs no confirmation
+            j.stage, j.step, j.reason = "failed", "product", why
+        else:  # no app yet, two apps, no access: still verified, the board may need a plain power cycle
+            j.reason = f"{why}: 전원을 껐다 켜세요 (BOOT0 없이)"
         self._save_job()
 
     # --- proxy -------------------------------------------------------------------------------------------------------
@@ -1216,6 +1236,10 @@ def run_cli(args, *, sys_root: Path = Path("/sys"), dev_root: Path = Path("/dev"
             store.save(j)
             out(f"job {j.job_id} ended ({args.why}); the hub stays off until a mode is picked on the page")
             return 0
+        j = store.load()
+        if j is not None and j.stage in fs.ACTIVE:  # a job's target never changes under it (r2 P1)
+            out(f"flash job {j.job_id} is open ({j.stage}): end it first (--end-maintenance)")
+            return 2
         apps = ff.app_boards(sys_root, dev_root)
         if len(apps) != 1:
             out(f"{len(apps)} forklift-mcu apps: exactly one must be plugged in")

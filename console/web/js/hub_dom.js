@@ -98,9 +98,12 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
 
   // the 펌웨어 control: the image list from GET /hub/firmware, read again on every open (plan 7.4)
   let firmware = null;
-  let firmwareFor = null; // the job the list was opened for: another job (or none) closes it (Codex 3a-2 r1 P2)
+  // the job and request kind the list was opened for: another job, none, or the same job turning from a retry into a
+  // finished one closes it (Codex 3a-2 r1 P2, r2 P2)
+  let firmwareFor = null;
+  const firmwareKey = () => `${st.flash?.job?.job_id ?? ""}:${firmwareChoices({ t: "hub_firmware", configured: true }, st)?.kind}`;
   async function openFirmware() {
-    firmwareFor = st.flash?.job?.job_id ?? null;
+    firmwareFor = firmwareKey();
     $("hub-fw-image").replaceChildren(); // a fresh open starts from the preferred image, not the last pick
     let fw = null;
     try {
@@ -115,7 +118,7 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
   }
 
   function drawFirmware() {
-    if (firmware && (st.flash?.job?.job_id ?? null) !== firmwareFor) firmware = null;
+    if (firmware && firmwareKey() !== firmwareFor) firmware = null;
     const c = firmwareChoices(firmware, st);
     $("hub-fw").hidden = !c;
     if (!c) return;

@@ -326,9 +326,12 @@ def test_after_another_board_answered_a_retry_needs_the_registered_board_back_fi
         rig.boot0()
         await until(lambda: hub.job.stage == "failed" and hub.job.step == "app")
         ok, why = await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal"))
-        assert not ok and "등록된 보드가 아님" in why and hub.job.stage == "failed"
-        rig.sysfs.remove(rig.app)
-        rig.app = rig.sysfs.app(1, "2.3", "UID1", product=NORMAL)  # the registered board is back
+        assert not ok and "UID9" in why and hub.job.stage == "failed"
+        rig.sysfs.remove(rig.app)  # no app at all: still not the job's board confirmed
+        rig.app = None
+        ok, why = await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal"))
+        assert not ok and "UID1" in why
+        rig.app = rig.sysfs.app(1, "2.3", "UID1", product=NORMAL)  # the job's board is back
         rig.runner.on_step = rig.power_cycle_on_leave
         assert (await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal")))[0]
         await hub.shutdown()
@@ -465,4 +468,127 @@ def test_the_service_holds_hub_lock_and_does_not_start_the_boot_mode_over_an_ope
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+    asyncio.run(body())
+
+
+def test_a_verified_retry_is_refused_when_another_uid_is_at_the_place_and_the_job_fails(tmp_path):
+    """Codex 3a-2 r2 P1: the retry decides a verified job before its app wait does."""
+    async def body():
+        rig = Rig(tmp_path)
+
+        def no_app(step):
+            if step == "leave":
+                rig.sysfs.remove(rig.dfu)
+                rig.dfu = None
+
+        rig.runner = Runner(on_step=no_app)
+        hub = rig.hub()
+        hub.flash_cfg.app_wait_s = 60.0  # the wait would not end by itself during the test
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "verified")
+        hub.job.reason = "앱이 돌아오지 않음 (30 s): 전원을 껐다 켜세요 (BOOT0 없이)"
+        rig.app = rig.sysfs.app(1, "2.3", "UID9", product=NORMAL)
+        ok, why = await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal"))
+        assert not ok and "UID9" in why
+        assert hub.job.stage == "failed" and hub.job.step == "app"
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_the_board_record_does_not_change_under_an_open_job(tmp_path):
+    rig = Rig(tmp_path)
+    store = fs.Store(rig.state)
+    store.begin()
+    store.save(fs.Job(job_id="j1", stage="failed", label="normal", identity=NORMAL, sha256="0", size=1,
+                      serial="UID1", location=LOC.public(), write_started=True, step="app"))
+    said = []
+    assert ch.run_cli(_args(rig.state, replace_board=True), sys_root=rig.sysfs.sys, dev_root=rig.sysfs.dev,
+                      out=said.append) == 2 and "--end-maintenance" in said[-1]
+
+
+def test_the_same_boards_wrong_product_is_retried_without_confirmation_and_no_access_keeps_waiting(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+        rig.runner = Runner(on_step=lambda step: rig.power_cycle_on_leave(step, product=BENCH))
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "failed")
+        assert hub.job.step == "product"
+        rig.sysfs.remove(rig.app)
+        rig.app = None  # the app gone again: a retry is still allowed (the same UID was seen)
+        rig.runner.on_step = rig.power_cycle_on_leave
+        assert (await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal")))[0]
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_retry_and_cancel_change_nothing_after_the_service_stop(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        hub.request_close()
+        assert await hub.flash_cancel(hub.job.job_id) == (False, "closing")
+        hub.job.stage = "failed"
+        assert await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal")) == (False, "closing")
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_a_new_job_replaces_a_done_one_with_a_state_file_at_every_step(tmp_path):
+    st = fs.Store(tmp_path)
+    st.begin()
+    st.save(fs.Job(job_id="d1", stage="done", label="normal", identity=NORMAL, sha256="0", size=1, serial="UID1",
+                   location=LOC.public(), write_started=True))
+    new = tmp_path / "maintenance.new"
+    new.mkdir()
+    fs.write_json(new / "state.json", fs.Job(job_id="n1", stage="waiting_dfu", label="normal", identity=NORMAL,
+                                             sha256="0", size=1, serial="UID1", location=LOC.public()).public())
+    assert st.load().job_id == "d1"  # cut before the old one moved: the old one still holds
+    import shutil
+
+    shutil.move(str(st.dir), tmp_path / "history-x")
+    assert st.load().job_id == "n1" and not new.exists()  # cut between the renames: the swap is finished
+    pin = tmp_path / "pin.bin"
+    pin.write_bytes(b"x")
+    st.replace(fs.Job(job_id="n2", stage="waiting_dfu", label="normal", identity=NORMAL, sha256="0", size=1,
+                      serial="UID1", location=LOC.public()), pin)
+    assert st.load().job_id == "n2" and (st.dir / "fw.bin").read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("field,value", [("attempts", "1"), ("write_started", 1), ("prompt", "yes"),
+                                         ("history", "a1")])
+def test_a_job_field_of_the_wrong_type_is_a_corrupt_state(tmp_path, field, value):
+    st = fs.Store(tmp_path)
+    st.dir.mkdir(parents=True)
+    data = fs.Job(job_id="a", stage="writing", label="normal", identity=NORMAL, sha256="0", size=1, serial="UID1",
+                  location=LOC.public(), write_started=True).public()
+    data[field] = value
+    st.state.write_text(json.dumps(data))
+    j = st.load()
+    assert j.stage == "failed" and "손상" in j.reason and j.write_started
+
+
+def test_the_watcher_never_shows_boot0_while_a_console_runs_or_a_switch_holds_the_lock(tmp_path, monkeypatch):
+    """Codex 3a-2 r2 P2: a watcher left from an earlier job must not prompt before the new job's console stopped."""
+    async def body():
+        rig = Rig(tmp_path)
+        store = fs.Store(rig.state)
+        store.begin()
+        store.save(fs.Job(job_id="w1", stage="waiting_dfu", label="normal", identity=NORMAL, sha256="0", size=1,
+                          serial="UID1", location=LOC.public()))
+        monkeypatch.setattr(ch, "path_holder", lambda dev: None)
+        hub = rig.hub()
+        hub.child = SimpleNamespace(mode="teleop")  # a console still closing
+        hub.resume_flash()
+        await asyncio.sleep(0.15)
+        assert not hub.job.prompt
+        hub.child = None
+        async with hub._lock:  # a switch under way
+            await asyncio.sleep(0.15)
+            assert not hub.job.prompt
+        await until(lambda: hub.job.prompt)
+        await hub.shutdown()
     asyncio.run(body())

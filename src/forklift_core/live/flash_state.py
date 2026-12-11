@@ -29,6 +29,10 @@ STAGES = ACTIVE + CLOSED
 ENV_SERIAL, ENV_LOCATION = "CONSOLE_HUB_BOARD_SERIAL", "CONSOLE_HUB_BOARD_LOCATION"
 
 
+_TYPES = {"job_id": str, "stage": str, "label": str, "identity": str, "sha256": str, "size": int, "serial": str,
+          "location": dict, "write_started": bool, "prompt": bool, "attempts": int, "history": list}
+
+
 def new_job_id() -> str:
     return secrets.token_hex(6)
 
@@ -94,6 +98,12 @@ class Store:
     def load(self) -> Job | None:
         """The job on disk, or None. A state.json that does not read as a job is a failed job with no target: never a
         normal boot (7.4)."""
+        new = self.root / "maintenance.new"
+        if not self.state.exists() and (new / "state.json").exists():  # a swap cut between its two renames
+            if self.dir.exists():
+                shutil.rmtree(self.dir)
+            os.replace(new, self.dir)
+            _fsync_dir(self.root)
         if not self.state.exists():
             return None
         try:
@@ -101,6 +111,10 @@ class Store:
             if not isinstance(data, dict) or not {"stage", "write_started", "location", "serial"} <= data.keys():
                 raise ValueError("missing fields")  # a missing write_started never defaults to False (r1 P2)
             job = Job(**data)
+            for name, kind in _TYPES.items():  # a wrong type stops nothing later (r2 P2); bool is not an int here
+                v = getattr(job, name)
+                if not isinstance(v, kind) or (kind is not bool and isinstance(v, bool)):
+                    raise ValueError(f"{name}: {v!r}")
             if job.stage not in STAGES:
                 raise ValueError(f"stage {job.stage!r}")
             if Location.of(job.location) is None or not isinstance(job.write_started, bool):
@@ -118,6 +132,22 @@ class Store:
         if fresh:
             _fsync_dir(self.root)
         write_json(self.state, job.public())
+
+    def replace(self, job: Job, pin_src: Path) -> None:
+        """A new job (with its pin) in place of a closed one, a state file on disk at every step: built in
+        ``maintenance.new``, the old folder archived, the new one renamed in; ``load`` finishes a half-done swap."""
+        new = self.root / "maintenance.new"
+        shutil.rmtree(new, ignore_errors=True)
+        self.root.mkdir(parents=True, exist_ok=True)
+        new.mkdir()
+        os.replace(pin_src, new / "fw.bin")
+        job.updated_at = time.time()
+        write_json(new / "state.json", job.public())
+        _fsync_dir(self.root)
+        if self.dir.exists():
+            self.archive()
+        os.replace(new, self.dir)
+        _fsync_dir(self.root)
 
     def begin(self) -> None:
         """A new maintenance: an old (closed) one is archived first, so the folder starts empty."""

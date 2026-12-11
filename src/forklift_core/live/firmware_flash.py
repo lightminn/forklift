@@ -435,10 +435,29 @@ async def flash(pinned: Path, sha256: str, location: Location, attempt_dir: Path
     return res
 
 
+_MISMATCH = ("앱이 다른 자리에 있음", "다른 보드 UID")
+
+
+def app_mismatch(why: str | None) -> bool:
+    """True for an app_back reason that names another board (another place or UID), not one still to come."""
+    return bool(why) and why.startswith(_MISMATCH)
+
+
+def board_at(location: Location, serial: str, *, sys_root: Path = Path("/sys"),
+             dev_root: Path = Path("/dev")) -> str | None:
+    """None unless an app now at ``location`` has another UID: the reason a retry for ``serial`` must not show BOOT0
+    (r2 P1)."""
+    for b in app_boards(sys_root, dev_root):
+        if b.location == location and b.serial != serial:
+            return f"{_MISMATCH[1]}: {b.serial} (기대 {serial})"
+    return None
+
+
 async def app_back(location: Location, serial: str, identity: str, *, wait_s: float = 30.0, poll_s: float = 0.5,
                    sys_root: Path = Path("/sys"), dev_root: Path = Path("/dev")) -> str | None:
     """None once exactly one forklift-mcu app runs at ``location`` with ``serial`` and ``product == identity``, and
-    this process can open it; else, after ``wait_s``, the last reason."""
+    this process can open it; else, after ``wait_s``, the last reason. One app at another place or with another UID
+    is answered at once (``app_mismatch`` is true for it): there is nothing to wait for (Codex 3a-2 r2 P1)."""
     if not serial:
         return "기대하는 보드 UID 가 비어 있음"
     end = time.monotonic() + wait_s
@@ -450,9 +469,9 @@ async def app_back(location: Location, serial: str, identity: str, *, wait_s: fl
         elif boards:
             b = boards[0]
             if b.location != location:
-                why = f"앱이 다른 자리에 있음 ({b.location.chain})"
+                return f"{_MISMATCH[0]} ({b.location.chain})"
             elif b.serial != serial:
-                why = f"다른 보드 UID: {b.serial} (기대 {serial})"
+                return f"{_MISMATCH[1]}: {b.serial} (기대 {serial})"
             elif b.product != identity:
                 why = f"제품 문자열이 구운 이미지와 다름: {b.product}"
             elif not b.access:
