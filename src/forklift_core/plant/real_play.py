@@ -61,7 +61,9 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     half_cap = STEERING_BACKLASH_RAD / 2.0
     up = _finite(entry["half_up_rad"], "half_up_rad", 0.0, half_cap)
     down = _finite(entry["half_down_rad"], "half_down_rad", 0.0, half_cap)
-    full = _finite(entry["full_play_upper_rad"], "full_play_upper_rad", up + down, STEERING_BACKLASH_RAD)
+    # at least two side bands: a smaller play cannot be told from the KTH's noise (and is not worth compensating)
+    full = _finite(entry["full_play_upper_rad"], "full_play_upper_rad", max(up + down, 2 * SIDE_EPS_RAD),
+                   STEERING_BACKLASH_RAD)
     end = _finite(entry["mechanism_end_rad"], "mechanism_end_rad", 0.0, math.pi / 2)
     conds = entry["conditions"]
     if not isinstance(conds, list) or not conds or not set(conds) <= set(CONDITIONS):
@@ -79,8 +81,14 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     for k in ("e_up_rad", "e_down_rad"):
         _finite(ev[k], f"evidence.{k}", 0.0, half_cap)
     cc = ev["cross_check"]
-    if not isinstance(cc, dict) or cc.get("complete") is not True or cc.get("crossed") is not True:
-        raise ValueError("play_compensation.evidence.cross_check must be complete and crossed (row 4a with row 4)")
+    # row 4a's own verdicts (tools/steer_play_learn_replay.problems): both sides complete, not at the cap, no metres
+    # uncrossed or learned with the motor the other way, and the replay with row 4's play crossed (Codex PR-1a r1 P2)
+    if not isinstance(cc, dict) or set(cc) != {"complete", "crossed", "at_cap", "uncrossed_m", "mismatch_m"} \
+            or cc["complete"] is not True or cc["crossed"] is not True or cc["at_cap"] is not False \
+            or any(isinstance(cc[k], bool) or not isinstance(cc[k], (int, float)) or cc[k] != 0
+                   for k in ("uncrossed_m", "mismatch_m")):
+        raise ValueError("play_compensation.evidence.cross_check must be row 4a's clean verdict: complete, crossed, "
+                         "at_cap false, uncrossed_m 0, mismatch_m 0")
     m = float(command_margin_rad)
     lo_q, hi_q = angle_range
     a_lo, a_hi = auto_angle_range
@@ -115,11 +123,11 @@ class RealPlayModel:
         self.side = 0
         self._w: float | None = None
         self._run: tuple[float, int, float] | None = None  # (start, direction, extreme) of the one-way presteer run
-        self._wc: float | None = None  # the command side's wheel: from the measured estimate once the contact is known
 
     def measured(self, m: float) -> None:
         """One valid measured motor q."""
         m = float(m)
+        self._last_m = m
         c = self.comp
         w = m if self._w is None else self._w
         self._w = min(max(w, m - c.half_up_rad), m + c.half_down_rad)  # pushed up, the wheel trails half_up below
@@ -171,11 +179,11 @@ class RealPlayModel:
         return min(max(out, lo), hi)
 
     def command_wheel(self, cmd: float) -> float:
-        """The wheel the slewed motor command holds (the wheel speeds' curvature), started from the measured estimate."""
+        """The wheel a motor command holds (the wheel speeds' curvature): the measured wheel estimate carried through the
+        play to the command. Nothing kept: a candidate command that is never sent leaves no trace (Codex PR-1a r1)."""
         c, cmd = self.comp, float(cmd)
-        w = (cmd if self._w is None else self._w) if self._wc is None else self._wc
-        self._wc = min(max(w, cmd - c.half_up_rad), cmd + c.half_down_rad)
-        return self._wc
+        w = cmd if self._w is None else self._w
+        return min(max(w, cmd - c.half_up_rad), cmd + c.half_down_rad)
 
     # --- partial use (lead 2026-12-12) -----------------------------------------------------------------------------
     def segment(self, *, direction: int, loaded: bool) -> bool:
@@ -187,7 +195,10 @@ class RealPlayModel:
             self._warned.add(cond)
             self.warnings.append({"warning": "play_compensation_off", "condition": cond})
         if on and not self.active:
+            last = getattr(self, "_last_m", None)
             self.lost()
+            if last is not None:
+                self.measured(last)  # this tick's reading starts the presteer run (Codex PR-1a r1 P2)
         self.active = on
         return on
 

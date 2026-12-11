@@ -28,6 +28,7 @@ def make(*, phase="transport", steering=0.0, loaded=False, pocket_check=False, c
     warns = []
     meas = {"q": steering}
     hooks = SimpleNamespace(steering_position=lambda: np.array([meas["q"]]), loaded=lambda: loaded,
+                            play_standing=lambda: meas.get("standing", True),
                             warn=lambda t, kind, values: warns.append((kind, values)))
     tracker = SimpleNamespace(_book={"serial": 1}, remaining_to_goal_m=lambda: 0.1, progress_m=lambda: 5.0)
     options = SimpleNamespace(command_accel_mps2=0.8, obstacle_act=False, kinematics=kin, pocket_check=pocket_check)
@@ -122,7 +123,7 @@ def test_an_unlisted_condition_at_a_standing_start_turns_it_off_with_one_warning
 
 def test_the_gate_does_not_change_while_moving():
     core, kin = make(loaded=False, conditions=["unloaded_forward"])
-    core.state["applied_command"] = (0.3, [0.0])  # moving
+    core.meas["standing"] = False  # moving (or a motion frame outstanding)
     core.hooks.loaded = lambda: True
     _, steer = assemble(core)
     assert kin.play.active  # still the segment's
@@ -135,3 +136,10 @@ def test_a_lost_reading_makes_the_contact_unknown():
     core.hooks.steering_position = lambda: np.array([float("nan")])
     core.assemble_command(10.0, 1.0, 0.3, 0.3, 0.3, np.array([q]), *(False,) * 5)  # the core's refusal stops it
     assert not kin.play.contact_known
+
+
+def test_no_standing_hook_never_moves_the_gate():
+    core, kin = make(loaded=True, conditions=["unloaded_forward"])
+    del core.hooks.play_standing
+    assemble(core)
+    assert kin.play.active  # still the presteer's segment: nothing confirmed a standstill

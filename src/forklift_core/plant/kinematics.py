@@ -172,8 +172,8 @@ class RealKinematics:
         k = self.cfg.steering.curvature(q)
         play = self.play
         if play is not None and k is not None:
-            w = play.command_wheel(q)  # followed on every tick, so a segment turning it on starts from the physics
             if play.active and play.contact_known:
+                w = play.command_wheel(q)
                 # the motor command is the inverse's (target + the half): the wheels run on the curvature the wheel
                 # side holds through the play, not the motor's (plan D2a; Codex plan review 1 P1). Off or the contact
                 # side unknown: no inverse, the motor q as before

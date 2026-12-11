@@ -8036,7 +8036,7 @@ class MissionCore:
 
     def _real_play_target(self, t, play, target_steering, actual_steering, requested_speed: float, held_: bool):
         """The real play compensation's tick: the measured motor q feeds the wheel estimate (a non-finite one: the
-        contact side unknown); at a standing start the segment's condition sets the gate (partial use, lead
+        contact side unknown); at a confirmed standing start the segment's condition sets the gate (partial use, lead
         2026-12-12: a condition not measured runs as before with one warning); on path following outside the pocket
         check, with the contact side known, the motor target goes past the wheel target by the half (D2a, D4)."""
         q = float(np.asarray(actual_steering, dtype=float)[0])
@@ -8044,8 +8044,10 @@ class MissionCore:
             play.measured(q)
         else:
             play.lost()
-        applied = self.state.get("applied_command")
-        if (applied is None or applied[0] == 0.0) and requested_speed != 0.0:
+        # the gate moves only on the vehicle side's confirmed standstill (encoders still, no motion frame
+        # outstanding: the real loop's ``play_standing`` hook, PR-1b); without the hook it never moves (Codex PR-1a r1)
+        standing = getattr(self.hooks, "play_standing", None)
+        if requested_speed != 0.0 and standing is not None and standing():
             n = len(play.warnings)
             play.segment(direction=1 if requested_speed > 0 else -1, loaded=bool(self.hooks.loaded()))
             for w in play.warnings[n:]:

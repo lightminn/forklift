@@ -189,6 +189,8 @@ Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010
   nothing sets `RealKinematics.play`.
 - PR-1b: the wheel side's readers in the real loop -- the drive permission's stop arc, the B and C stop bounds, the
   odometry's second (wheel-side) pose for SLAM / the pallet observation / the B -> C handoff / the entry alignment,
-  the scan acceptance test at the compensated full turn, `lost()` on a STATE gap or a lost KTH sample.
+  the scan acceptance test at the compensated full turn, `lost()` on a STATE gap or a lost KTH sample. The real
+  loop's `play_standing` hook (encoders still and no motion frame outstanding; without it the gate never moves), and
+  the gate settled before the new segment's drive permission check (Codex PR-1a round 1).
 - PR-2: the standing presteer on an unknown contact side, the loader taking the field (with the outline margin check
   in the autonomy assembly), the HIL transport `fixed` against absent, runs29.

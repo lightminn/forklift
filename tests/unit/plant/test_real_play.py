@@ -21,7 +21,9 @@ def entry(**over):
         "mechanism_end_rad": 0.529,
         "conditions": ["unloaded_forward", "unloaded_reverse"],
         "evidence": {"record": "data/jetson_check/2026-12-20/steer_yaw-play", "e_up_rad": 0.010, "e_down_rad": 0.012,
-                     "cross_check": {"complete": True, "crossed": True}, "lead_agreement": "lead 2026-12-20"},
+                     "cross_check": {"complete": True, "crossed": True, "at_cap": False, "uncrossed_m": 0.0,
+                                     "mismatch_m": 0.0},
+                     "lead_agreement": "lead 2026-12-20"},
         "provenance": {"source": "hwday_2026_12_20_row4_row4a", "measured": True, "until": "remeasured"},
     }
     e.update(over)
@@ -51,6 +53,7 @@ def test_parses_a_complete_entry():
     {"half_up_rad": float("nan")},
     {"full_play_upper_rad": 0.069},  # below the two halves
     {"full_play_upper_rad": 0.118},  # above the backlash the bounds assume
+    {"half_up_rad": 0.002, "half_down_rad": 0.002, "full_play_upper_rad": 0.004},  # under two side bands
     {"conditions": []},
     {"conditions": ["loaded_sideways"]},
     {"provenance": {"source": "x", "measured": False, "until": "y"}},
@@ -62,14 +65,16 @@ def test_refuses_a_bad_entry(bad):
 
 
 @pytest.mark.parametrize("path", [("record",), ("e_up_rad",), ("e_down_rad",), ("lead_agreement",),
-                                  ("cross_check", "complete"), ("cross_check", "crossed")])
+                                  ("cross_check", "complete", False), ("cross_check", "crossed", False),
+                                  ("cross_check", "at_cap", True), ("cross_check", "uncrossed_m", 0.3),
+                                  ("cross_check", "mismatch_m", 0.1)])
 def test_refuses_missing_or_failed_evidence(path):
     e = entry()
     ev = copy.deepcopy(e["evidence"])
     if len(path) == 1:
         del ev[path[0]]
     else:
-        ev[path[0]][path[1]] = False
+        ev[path[0]][path[1]] = path[2]
     e["evidence"] = ev
     with pytest.raises(ValueError):
         parse(e)
@@ -155,12 +160,33 @@ def test_a_lost_reading_makes_the_contact_unknown():
     assert m.motor_target(0.1, q) == pytest.approx(0.1)
 
 
-def test_command_wheel_follows_the_command_through_the_play():
-    m = model()  # nothing measured: starts on the command
-    assert m.command_wheel(0.0) == pytest.approx(0.0)
-    assert m.command_wheel(0.10) == pytest.approx(0.10 - 0.040)
-    assert m.command_wheel(0.08) == pytest.approx(0.06)  # inside the play: the wheel stays
-    assert m.command_wheel(0.0) == pytest.approx(0.030)
+def test_command_wheel_carries_the_measured_wheel_to_the_command():
+    m = model()
+    q = press_known(m, side=1)  # wheel at q - 0.040
+    w = q - 0.040
+    assert m.command_wheel(q + 0.02) == pytest.approx(w + 0.02)  # pushed further up
+    assert m.command_wheel(q - 0.03) == pytest.approx(w)  # inside the play: the wheel stays
+    assert m.command_wheel(q - 0.10) == pytest.approx(q - 0.10 + 0.030)
+
+
+def test_a_discarded_candidate_leaves_no_trace():
+    m = model()
+    q = press_known(m, side=1)
+    before = m.command_wheel(q)
+    m.command_wheel(q + 0.05)  # a candidate never sent
+    assert m.command_wheel(q) == pytest.approx(before)
+
+
+def test_off_to_on_keeps_this_ticks_reading_as_the_presteer_start():
+    m = RealPlayModel(parse(entry()))
+    m.segment(direction=1, loaded=True)  # off
+    m.measured(0.0)
+    m.segment(direction=1, loaded=False)  # on: the 0.0 reading starts the run
+    q = 0.0
+    while q < 0.080 - 1e-12:
+        q = round(q + 0.002, 6)
+        m.measured(q)
+    assert m.contact_known
 
 
 def test_segment_gate_per_condition():
