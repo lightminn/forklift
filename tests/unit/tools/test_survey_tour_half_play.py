@@ -126,9 +126,41 @@ def test_the_reach_ratio_scales_the_planner_limit_after_the_half_play_and_leaves
     assert reached["travel_planner_config"]["curvature_limit_inv_m"] == pytest.approx(
         scaled["travel_planner_config"]["curvature_limit_inv_m"] * 0.84)
     assert scaled["travel_planner_config"]["curvature_limit_inv_m"] == pytest.approx(0.29 * 0.7872, abs=5e-4)  # a copy
-    assert rec == {"reach_ratio": 0.84, "planner_inv_m": reached["travel_planner_config"]["curvature_limit_inv_m"]}
+    assert rec == {"reach_ratio": 0.84, "recorded_ratio": 1.0,
+                   "planner_inv_m": reached["travel_planner_config"]["curvature_limit_inv_m"]}
     same, none = st.with_reach_ratio(scaled, 1.0)
     assert same is scaled and none is None
     for bad in (0.0, -0.1, 1.2, float("nan")):
         with pytest.raises(ValueError):
             st.with_reach_ratio(scaled, bad)
+
+
+def _played_run(ratio=None):
+    """A result whose run already scaled its planner for h 0.0585 (and, from 2026-12-11, the reach ratio)."""
+    play = {"half_play_rad": 0.0585, "scale": 0.7872, **({"reach_ratio": ratio} if ratio is not None else {})}
+    return {**RESULT, "travel_planner_config": {**RESULT["travel_planner_config"],
+                                                "curvature_limit_inv_m": 0.29 * 0.7872 * (ratio or 1.0)},
+            "arguments": {**RESULT["arguments"], "steer_half_play_rad": 0.0585, "curvature_play": play}}
+
+
+def test_the_rule_default_reach_ratio_applies_only_with_a_play_and_an_explicit_ratio_replaces_it():
+    """2026-12-11 (lead): 0.84 is the play rule's default for the planner -- with a play (the option's or the result's
+    run's) and no --reach-ratio the tour plans at 0.84 of the play-scaled limit; at h 0 nothing changes; an explicit
+    ratio replaces the one the result's run already applied (Codex plan review P2: limit x target / recorded, an older
+    record without one reading as 1.0); the tour file records the ratio it planned at."""
+    def limit(p):
+        return p.result["travel_planner_config"]["curvature_limit_inv_m"]
+
+    plain = st.tour_plan_input(RESULT, 0.0, None)
+    assert limit(plain) == 0.29 and plain.reach_ratio == 1.0 and plain.reach is None
+    played = st.tour_plan_input(RESULT, 0.0585, None)
+    assert limit(played) == pytest.approx(0.29 * 0.7872 * 0.84, abs=5e-4) and played.reach_ratio == 0.84
+    assert played.tour_h == 0.0585 and played.tour_scale == pytest.approx(0.7872, abs=5e-4)
+    assert limit(st.tour_plan_input(RESULT, 0.0585, 1.0)) == pytest.approx(0.29 * 0.7872, abs=5e-4)
+    assert limit(st.tour_plan_input(RESULT, 0.0, 0.9)) == pytest.approx(0.29 * 0.9)  # an explicit ratio at h 0
+    new = st.tour_plan_input(_played_run(0.84), 0.0, None)  # the run applied 0.84 already: unchanged
+    assert limit(new) == pytest.approx(0.29 * 0.7872 * 0.84) and new.reach_ratio == 0.84 and new.tour_h == 0.0585
+    back = st.tour_plan_input(_played_run(0.84), 0.0, 1.0)  # replaced, not multiplied
+    assert limit(back) == pytest.approx(0.29 * 0.7872) and back.reach_ratio == 1.0
+    old = st.tour_plan_input(_played_run(), 0.0, None)  # an older played run without a ratio: 1.0 recorded
+    assert limit(old) == pytest.approx(0.29 * 0.7872 * 0.84) and old.reach_ratio == 0.84

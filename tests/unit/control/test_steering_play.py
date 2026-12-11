@@ -325,3 +325,17 @@ def test_last_reading_keeps_the_gap_before_the_cap_and_changes_nothing():
     assert max(g for _s, g in gaps) > CAP and {s for s, _g in gaps} == {1, -1}
     a.observe(0.0, 0.0)
     assert a.last_reading is None  # standing: no reading this step
+
+
+def test_the_planner_scale_keeps_the_measured_reach_ratio_only_with_a_play():
+    """2026-12-11 (lead, pre-registered seed pairs 98 and 20): at full command the truck realized 0.84 of the play
+    rule's curvature (tyre slip ~0.86-0.89 of the kinematic curvature even without defects), so the planner plans at
+    that share; exactly 1.0 without a play, the tracker's scale unchanged."""
+    from forklift_core.control.steering_play import PLAY_REACH_RATIO, play_curvature_scale, play_planner_scale
+
+    assert PLAY_REACH_RATIO == 0.84
+    assert play_planner_scale(0.66, 0.53, 0.2617993878, 0.0) == 1.0
+    assert play_planner_scale(0.66, 0.53, 0.2617993878, 0.0585) == pytest.approx(
+        play_curvature_scale(0.66, 0.53, 0.2617993878, 0.0585) * 0.84)
+    with pytest.raises(ValueError):
+        play_planner_scale(0.66, 0.53, 0.2617993878, -0.01)

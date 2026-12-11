@@ -103,9 +103,12 @@ def test_the_curvature_limits_leave_the_known_half_play_out_of_the_steering_reac
     assert (plain["planner_curvature_inv_m"], plain["tracker_curvature_inv_m"]) == (0.29, 0.36)
     a = _args("--steer-half-play-rad", "0.0585")
     s = run_transport.validate_before_isaac(a)
-    assert s["planner_curvature_inv_m"] == pytest.approx(0.29 * 0.7872, abs=5e-4)
+    # the planner also keeps the measured reach ratio (2026-12-11, seeds 98 and 20): the tracker and teleop caps do not
+    assert s["planner_curvature_inv_m"] == pytest.approx(0.29 * 0.7872 * 0.84, abs=5e-4)
     assert s["tracker_curvature_inv_m"] == pytest.approx(0.36 * 0.7872, abs=5e-4)
     assert a.curvature_play["half_play_rad"] == 0.0585 and a.curvature_play["scale"] == pytest.approx(0.7872, abs=5e-4)
+    assert a.curvature_play["reach_ratio"] == 0.84
+    assert a.curvature_play["planner_inv_m"] == pytest.approx(s["planner_curvature_inv_m"])
     assert _args().steer_half_play_rad == 0.0
 
 
