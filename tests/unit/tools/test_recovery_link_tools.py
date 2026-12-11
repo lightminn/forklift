@@ -107,7 +107,7 @@ def test_the_bridge_releases_even_when_its_disarm_cycles_fail():
     dev.receive = broken
     bridge = teleop_bridge.Bridge.__new__(teleop_bridge.Bridge)
     bridge.dev, bridge._gc_cb = dev, None
-    bridge.host = SimpleNamespace(request_disarm=lambda now: None)
+    bridge.host = SimpleNamespace(request_disarm=lambda now: None, queued_disarm_seq=lambda: 1)  # the hub close (#898)
     with pytest.raises(OSError):
         bridge.close(1)
     assert dev.closed == ["exit"]
