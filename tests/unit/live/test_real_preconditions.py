@@ -1012,8 +1012,11 @@ def test_a_missing_or_null_accuracy_provenance_stays_refused(site):
     site.write_record(site.full_record())
     f = site.facts()
     assert "precondition:C12:vehicle:wheel_radius:unmeasured" in judged(f)
-    # the vehicle hash moved under the record: its record items are warned (review item 1), no vehicle key is
-    assert [w for w in rp.operating_warnings(f) if w["file"] != "record"] == []
+    # the vehicle hash moved under the record: its record items are warned (review item 1), no vehicle key is; the
+    # board's calibration no longer matches the edited file -- warned since plan 2026-12-11-fw-minimal-stops row 24
+    assert [w for w in rp.operating_warnings(f) if w["file"] != "record"] == [
+        {"precondition": "C1", "file": "board", "key": "vehicle_calibration",
+         "line": "precondition:C1:board:vehicle_calibration"}]
 
 
 def test_the_mount_unmeasured_is_a_warning(site):

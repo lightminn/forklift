@@ -534,6 +534,7 @@ class Bridge:
         """Only the STATEs the host accepted reach the safety speed (Codex impl P2-7)."""
         self._last_rx_ns = received_ns  # kept here: the host forgets its receipt time on a disconnect
         sample = Sample(received_ns, state)
+        self.core.note_state(state)  # the watch's view of every accepted STATE (plan 2026-12-11-fw-minimal-stops 2)
         # DEGRADE (plan 2.6's order): the MT reading and the steering's state settle first, and the scan permit's
         # odometry rests on them in the same cycle
         parts = self.core.observe_state(state) if self.degrade else None
