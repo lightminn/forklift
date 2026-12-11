@@ -197,6 +197,12 @@ Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010
   (they widen q by the backlash, which covers the wheel range, test `test_the_b_and_c_stop_bounds_cover_the_wheel_range`);
   the confirmed-frame watch reads the booked curvature, already the wheel side's. The scan yaw bound is unchanged
   and accepts the compensated full turn (test). The real loop's `play_standing` (no motion frame outstanding, the
-  encoders still) and `MissionCore.real_play_gate`, asked before the tick's permission.
+  encoders still) and `MissionCore.real_play_gate`, asked before the tick's permission; a request for another
+  direction or load than the gate holds waits at zero wheel speed until the standstill is confirmed (Codex PR-1b r1).
+  The model is fed once per STATE, on the STATE path only. The one-pose choice changes the SLAM hold's travel (it sums
+  `base_link`'s XY, 0.34 m ahead of the axle, whose heading now follows the wheels): Codex's synthetic case gave 1.5017
+  m (motor pose) against 1.4972 m (wheel pose) around the 1.5 m hold limit. Accepted (rule input, not a measured
+  physical value -- the change policy's own call): the hold limit bounds dead-reckoning growth, and the wheel-side
+  travel is the truer one; the difference (0.3 %) is the motor pose's own error, and it exists only while on.
 - PR-2: the standing presteer on an unknown contact side, the loader taking the field (with the outline margin check
   in the autonomy assembly), the HIL transport `fixed` against absent, runs29.

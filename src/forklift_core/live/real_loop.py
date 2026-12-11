@@ -5315,8 +5315,10 @@ class RealLoop:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
             return
-        if getattr(self.kin, "play", None) is not None:
-            core.real_play_gate(t, requested_speed)  # the play compensation's segment, before its permission (PR-1b)
+        if getattr(self.kin, "play", None) is not None and core.real_play_gate(t, requested_speed):
+            # the play compensation's segment, before its permission (PR-1b): a new direction or load waits standing
+            # for the confirmed standstill that sets it (Codex PR-1b r1 P2)
+            requested_speed = 0.0
         # the wheels' curvature: through the play compensation's wheel estimate when it is on (PR-1b)
         kappa = float(self.kin.held_wheel_curvature((self._measured_steering() or 0.0,)) or 0.0)
         obstacle_hold = obstacle_zero_ = False

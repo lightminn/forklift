@@ -108,10 +108,15 @@ def play_for_vehicle(entry, cfg):
                                    command_margin_rad=float(cfg.steering_control["command_margin_rad"]))
 
 
+def condition_of(direction: int, loaded: bool) -> str:
+    return f"{'loaded' if loaded else 'unloaded'}_{'forward' if direction > 0 else 'reverse'}"
+
+
 class RealPlayModel:
     def __init__(self, comp: PlayCompensation) -> None:
         self.comp = comp
         self.active = False
+        self.condition: str | None = None  # the segment the gate was last set for
         self.warnings: list[dict] = []
         self._warned: set[str] = set()
         self.lost()
@@ -211,7 +216,7 @@ class RealPlayModel:
     def segment(self, *, direction: int, loaded: bool) -> bool:
         """A path segment's standing start: on when its condition was measured; an off segment warns once per
         condition, and an on segment after an off one starts with the contact side unknown."""
-        cond = f"{'loaded' if loaded else 'unloaded'}_{'forward' if direction > 0 else 'reverse'}"
+        cond = condition_of(direction, loaded)
         on = cond in self.comp.conditions
         if not on and cond not in self._warned:
             self._warned.add(cond)
@@ -222,6 +227,7 @@ class RealPlayModel:
             if last is not None:
                 self.measured(last)  # this tick's reading starts the presteer run (Codex PR-1a r1 P2)
         self.active = on
+        self.condition = cond
         return on
 
     def record(self) -> dict:
@@ -232,4 +238,4 @@ class RealPlayModel:
                 "side": self.side, "warnings": list(self.warnings)}
 
 
-__all__ = ["CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]
+__all__ = ["condition_of", "CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]

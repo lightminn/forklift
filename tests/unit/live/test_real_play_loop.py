@@ -115,9 +115,7 @@ def test_the_held_wheel_curvature():
     assert kin.held_wheel_curvature((float("nan"),)) is None
 
 
-def test_scans_accepted_at_the_compensated_full_turn():
-    """odom_entry's yaw bound reads the encoders' speed difference and the raw KTH: at the AUTO cap's wheel curvature
-    with the motor q past it by the half, at the AUTO speed cap, the batch is still accepted."""
+def _yaw_oks(q_motor, v, v_scan, kappa_max):
     from forklift_core.live.odom_history import odom_entry
     from forklift_core.live.real_teleop import EncoderSpeedParams
 
@@ -128,23 +126,30 @@ def test_scans_accepted_at_the_compensated_full_turn():
                                 steering_rate_rad_s=float(CFG.steering_control["steering_rate_rad_s"]),
                                 axle_accel_mps2=0.5, max_age_s=0.1, dt_min_s=0.02, dt_max_s=0.2)  # real_run's
     cap = CFG.auto_command_curvature_range[1]
-    q_motor = CFG.steering.angle(cap) + UP
-    v = 0.3
-    d = kin.command(v, cap)
-    left, right = d.wheel_rates_rad_s
-    dt = 0.05
-    cpr = CFG.counts_per_wheel_rev
-    cl = [0, 0]
-    prev = None
-    ok = []
-    for i in range(5):
+    left, right = kin.command(v, cap).wheel_rates_rad_s  # the wheels on the AUTO cap's curvature
+    dt, cpr, cl, prev, oks = 0.05, CFG.counts_per_wheel_rev, [0.0, 0.0], None, []
+    for i in range(6):
         cl = [cl[0] + left * dt * cpr[0] / (2 * math.pi), cl[1] + right * dt * cpr[1] / (2 * math.pi)]
         st = _state(q_motor, t=1000 + i * 50000, counts=(int(round(cl[0])), int(round(cl[1]))))
-        step = SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False)
-        e, prev = odom_entry(st, step, hi_s=i * dt, delay_b=0.005, state_delay_s=0.02, prev=prev, has_history=i > 0,
-                             params=params, v_scan_mps=1.5 * 0.3, kappa_max=max(abs(k) for k in CFG.steering.curvature_range))
-        ok.append(e)
-    assert all(e[6] and e[5] for e in ok[1:])  # yaw_ok and speed_ok
+        e, prev = odom_entry(st, SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False), hi_s=i * dt,
+                             delay_b=0.005, state_delay_s=0.02, prev=prev, has_history=i > 0, params=params,
+                             v_scan_mps=v_scan, kappa_max=kappa_max)
+        oks.append((e[5], e[6]))
+    return oks[1:]
+
+
+@pytest.mark.parametrize("v_max", [0.2, 0.3, 0.4])
+@pytest.mark.parametrize("v", [0.1, 0.2, 0.3])
+def test_scan_acceptance_at_the_full_turn_is_the_same_with_the_compensated_motor_q(v_max, v):
+    """odom_entry's speed and yaw bounds read the encoders and the raw KTH: with the operating loop's kappa_max (the
+    AUTO cap) and v_scan (1.5 x max speed), a batch at the cap's wheel curvature is accepted or refused the same with
+    the motor q at the cap's angle (today) and past it by the half (the compensation) -- the refusals at the higher
+    speeds are today's, not the compensation's (Codex PR-1b r1 P2)."""
+    if v > v_max:
+        pytest.skip("above the speed cap")
+    cap = CFG.auto_command_curvature_range[1]
+    q_auto = CFG.steering.angle(cap)
+    assert _yaw_oks(q_auto + 0.0585, v, 1.5 * v_max, cap) == _yaw_oks(q_auto, v, 1.5 * v_max, cap)
 
 
 def test_the_b_and_c_stop_bounds_cover_the_wheel_range():

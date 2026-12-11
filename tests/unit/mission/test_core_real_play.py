@@ -131,12 +131,23 @@ def test_the_gate_does_not_change_while_moving():
     assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3) + UP)
 
 
-def test_a_lost_reading_makes_the_contact_unknown():
+def test_a_non_finite_reading_gets_no_inverse():
     core, kin = make()
     q = core.meas["q"]
     core.hooks.steering_position = lambda: np.array([float("nan")])
-    core.assemble_command(10.0, 1.0, 0.3, 0.3, 0.3, np.array([q]), *(False,) * 5)  # the core's refusal stops it
-    assert not kin.play.contact_known
+    steer = np.array([q])
+    core.assemble_command(10.0, 1.0, 0.3, 0.3, 0.3, steer, *(False,) * 5)  # the core's refusal stops it
+    assert steer[0] == pytest.approx(q)  # held: no inverse on an unknown reading
+
+
+def test_a_new_direction_waits_for_the_confirmed_standstill():
+    core, kin = make(conditions=["unloaded_forward", "unloaded_reverse"])
+    assert kin.play.condition == "unloaded_forward"
+    core.meas["standing"] = False
+    assert core.real_play_gate(10.0, -0.2) is True  # reverse asked, not confirmed standing: hold
+    assert core.real_play_gate(10.0, 0.2) is False  # the segment it holds: go on
+    core.meas["standing"] = True
+    assert core.real_play_gate(10.0, -0.2) is False and kin.play.condition == "unloaded_reverse"
 
 
 def test_no_standing_hook_never_moves_the_gate():
