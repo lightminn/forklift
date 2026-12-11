@@ -98,7 +98,8 @@ sheets' `systemctl --user stop|start forklift-console` around a by-hand tool fre
 
 ### Operating run (the hub's 운용 mode)
 
-`operating_console_run.sh` → `tools/real_autonomy.py --run --client real`: one operating run per start, on the site the
+`operating_console_run.sh` → `tools/real_autonomy.py --run --client real --full-transport` (`OPERATING_MODE=s10`:
+`--stop-at-lift`): one operating run per start, on the site the
 survey registration made current (`$SLAM_BUNDLE_ROOT/current_site.json`: its S10-A, site record, registry and bundle
 root), into a new `~/hwday/operating/run_<date>_<pid>/`, with the run's own SLAM bridge, the scan service's
 `scan_sdk.sock`, the D435i and `--record-recognition` (left out below 10 GiB free). It is chosen on the mode bar only,
@@ -107,7 +108,7 @@ shows it (or the run's refusal list, in its own words) with "다시 켜기" for 
 
 Settings go in `~/.config/forklift-operating/env`: `OPERATING_REPO`, `OPERATING_PY`, `OPERATING_DEVICE`,
 `OPERATING_RUNS`, `SLAM_BUNDLE_ROOT` (else the teleop console's, from `~/.config/forklift-teleop/env`),
-`OPERATING_SCAN_SOCKET`, `OPERATING_IMU` (`d435i` | `none`), `OPERATING_RECORD_RECOGNITION` (`auto` | `on` | `off`) and
+`OPERATING_SCAN_SOCKET`, `OPERATING_MODE` (`full` | `s10`), `OPERATING_IMU` (`d435i` | `none`), `OPERATING_RECORD_RECOGNITION` (`auto` | `on` | `off`) and
 `OPERATING_EXTRA`. BLAS runs on one thread unless `OPENBLAS_NUM_THREADS` / `OMP_NUM_THREADS` say otherwise.
 
 ### Teleop console (the hub's teleop mode)

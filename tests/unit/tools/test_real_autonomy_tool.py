@@ -1123,7 +1123,7 @@ def test_the_operating_start_scripts_arguments_pass_the_real_runs_own_check(tmp_
     monkeypatch.setattr(tool, "_HUB_FD", None)
     r_fd, w_fd = os.pipe()
     plain = open(tmp_path / "plain", "w")  # noqa: SIM115
-    argv = lambda fd: ["--run", "--client", "real", "--device", str(dev), "--scan-socket", str(tmp_path / "scan.sock"),
+    argv = lambda fd: ["--run", "--client", "real", "--full-transport", "--device", str(dev), "--scan-socket", str(tmp_path / "scan.sock"),
                       "--s10a", str(site["s10a"]), "--site-record", str(site["site_record"]),
                       "--registry", str(site["registry"]), "--bundle-root", str(tmp_path), "--imu-device", "d435i",
                       "--out-dir", str(tmp_path / "runs" / "run_1"), "--port", "8770", "--record-recognition",

@@ -427,3 +427,7 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 | P2-1 | `OPERATING_EXTRA` could give the run its own LAN console, taking the lease past the hub's switch rule | The script refuses `--console-lan`, `--console-origin-host`, `--host`, `--port`, `--hub-fd`, `--handover-gate` and `--web-root` in it |
 | P2-2 | `hub_close` was unbounded on the same pipe | Its reason keeps 300 characters and its detail 1000 bytes (else `{"truncated": true}`) |
 | P2-3 | A console that ran and ended by itself left `last_stop` at an older mode's verdict, so a later switch lost the warning | A child that listened and then ended by itself sets `last_stop` from its own verdict (the switch's record shape) |
+
+- ws1 27721 (b91997f1d): `test_launch_lines_mode` caught the script's launch line without a mode. The script now names it:
+  `OPERATING_MODE=full` (default, `--full-transport`, the operating default) or `s10` (`--stop-at-lift`); a mode flag in
+  `OPERATING_EXTRA` is refused.

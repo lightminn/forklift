@@ -20,6 +20,7 @@
 #   OPERATING_IMU        d435i | none                                     (default d435i)
 #   OPERATING_RECORD_RECOGNITION  auto | on | off: --record-recognition; auto = on with at least 10 GiB free under
 #                        OPERATING_RUNS (the field sheet's floor)        (default auto)
+#   OPERATING_MODE       full (--full-transport: load, drive, unload) | s10 (--stop-at-lift)  (default full)
 #   OPERATING_EXTRA      more real_autonomy.py arguments, split on spaces (put first: they never replace the board,
 #                        the site paths, the run folder or the hub's flags)
 #   OPENBLAS_NUM_THREADS, OMP_NUM_THREADS  1 unless set (a control loop's process runs BLAS on one thread)
@@ -46,6 +47,7 @@ OPERATING_RUNS="${OPERATING_RUNS:-$HOME/hwday/operating}"
 OPERATING_PORT="${CONSOLE_HUB_PORT:-${OPERATING_PORT:-8765}}"
 OPERATING_IMU="${OPERATING_IMU:-d435i}"
 OPERATING_RECORD_RECOGNITION="${OPERATING_RECORD_RECOGNITION:-auto}"
+OPERATING_MODE="${OPERATING_MODE:-full}"
 OPERATING_EXTRA="${OPERATING_EXTRA:-}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}" OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 read -r -a hub_args <<< "${CONSOLE_HUB_ARGS:-}"
@@ -77,6 +79,11 @@ esac
 case "$OPERATING_IMU" in
   d435i|none) ;;
   *) refuse "OPERATING_IMU must be d435i or none ($OPERATING_IMU)" ;;
+esac
+case "$OPERATING_MODE" in
+  full) mode_flag="" ;;  # the launch line's default below: --full-transport
+  s10) mode_flag=--stop-at-lift ;;
+  *) refuse "OPERATING_MODE must be full or s10 ($OPERATING_MODE)" ;;
 esac
 case "$OPERATING_RECORD_RECOGNITION" in
   auto|on|off) ;;
@@ -124,11 +131,11 @@ read -r -a extra <<< "$OPERATING_EXTRA"
 # switch rule (Codex PR-3 r3 P2-1)
 for a in "${extra[@]}"; do
   case "$a" in
-    --console-lan|--console-origin-host*|--host*|--port*|--hub-fd*|--handover-gate|--web-root*)
+    --console-lan|--console-origin-host*|--host*|--port*|--hub-fd*|--handover-gate|--web-root*|--full-transport|--stop-at-lift)
       refuse "OPERATING_EXTRA may not set $a (the hub serves the page)" ;;
   esac
 done
-args=(tools/real_autonomy.py "${extra[@]}" --run --client real --device "$OPERATING_DEVICE"
+args=(tools/real_autonomy.py "${extra[@]}" --run --client real "${mode_flag:---full-transport}" --device "$OPERATING_DEVICE"
       --scan-socket "$OPERATING_SCAN_SOCKET" --s10a "$S10A" --site-record "$SITE_RECORD" --registry "$REGISTRY"
       --bundle-root "$BUNDLE_ROOT" --imu-device "$OPERATING_IMU" --out-dir "$out" --port "$OPERATING_PORT")
 record="$OPERATING_RECORD_RECOGNITION"

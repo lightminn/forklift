@@ -249,7 +249,7 @@ def test_the_operating_script_runs_the_registered_site_into_a_new_run_folder_wit
     assert cwd == str(repo) and pypath == str(repo / "src") and blas == "1" and runs.is_dir()
     assert made[0].parent == runs and made[0].name.startswith("run_") and not made[0].exists() and hub == ""
     w_fd = args[args.index("--hub-fd") + 1]
-    assert args == ["tools/real_autonomy.py", "--run", "--client", "real", "--device", "/dev/forklift-mcu",
+    assert args == ["tools/real_autonomy.py", "--run", "--client", "real", "--full-transport", "--device", "/dev/forklift-mcu",
                     "--scan-socket", "/scan/dir/scan_sdk.sock", "--s10a", str(tmp_path / "survey" / "s10a.yaml"),
                     "--site-record", str(tmp_path / "survey" / "site_record.yaml"),
                     "--registry", str(bundles / "site_registry.yaml"), "--bundle-root", str(bundles),
@@ -316,3 +316,14 @@ def test_the_operating_script_refuses_extra_arguments_that_serve_the_page_itself
     env_file.write_text(env_file.read_text() + "OPERATING_EXTRA='--console-lan --console-origin-host 10.0.0.2'\n")
     r, hub = _run_operating(tmp_path)
     assert r.returncode == 2 and read_end_reason(hub)[0].startswith("OPERATING_EXTRA may not set --console-lan"), r.stdout
+
+
+def test_the_operating_script_runs_s10_when_asked_and_refuses_another_mode(tmp_path):
+    _, out, _, _, env_file = _operating_rig(tmp_path)
+    env_file.write_text(env_file.read_text() + "OPERATING_MODE=s10\n")
+    r, _ = _run_operating(tmp_path)
+    args = out.read_text().splitlines()[3:]
+    assert r.returncode == 0 and "--stop-at-lift" in args and "--full-transport" not in args, r.stdout
+    env_file.write_text(env_file.read_text() + "OPERATING_MODE=fast\n")
+    r, _ = _run_operating(tmp_path)
+    assert r.returncode == 2 and "OPERATING_MODE must be full or s10" in r.stdout
