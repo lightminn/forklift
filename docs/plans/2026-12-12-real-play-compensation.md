@@ -1,6 +1,6 @@
 # The real truck's steering play countermeasure (lead 2026-12-12)
 
-Status: plan rev 6, reported to the lead (Codex plan review 6: (B) conditionally sound, activation on hold until the day's data meet D1; P1 fork-tip rotation in the margin, P1 reading lag and the AUTO range, P2 ④a complete / crossed -- taken in. Review 5: P1 per-side error bound and its coverage in the permit, P1 presteer on ④'s upper bound; P2 ARM split. Review 4: P1 the wheel angle needs both halves verified -> symmetric trial and learn dropped; P2 presteer room, replan conditions, mismatch tolerance. Review 3: P1 asymmetric range, P1 unknown contact -> standing presteer; P2 frames, ④a at_cap. Review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
+Status: plan rev 7, approved by the lead 2026-12-12 ((B), default off; partial use per leg; implementation reviews 1-3 rounds) (Codex plan review 6: (B) conditionally sound, activation on hold until the day's data meet D1; P1 fork-tip rotation in the margin, P1 reading lag and the AUTO range, P2 ④a complete / crossed -- taken in. Review 5: P1 per-side error bound and its coverage in the permit, P1 presteer on ④'s upper bound; P2 ARM split. Review 4: P1 the wheel angle needs both halves verified -> symmetric trial and learn dropped; P2 presteer room, replan conditions, mismatch tolerance. Review 3: P1 asymmetric range, P1 unknown contact -> standing presteer; P2 frames, ④a at_cap. Review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
 left "a separate decision with 3.1b") and `docs/plans/2026-12-11-play-learner-record-only.md`.
 
 ## 1. The question
@@ -81,12 +81,18 @@ through the same approvals as any `vehicle.yaml` change. Modes:
 - `learn` is not part of this plan (it needs the gyro samples in the core and a learned sum checked against ④ before
   it may declare contact; a later plan).
 
-The entry lists the conditions it was verified in (`conditions: [unloaded_forward, unloaded_reverse,
-loaded_forward, loaded_reverse]`). The gate is per run and counts what the mission may add (Codex review 4 P2): the
-full transport mission can add reverse travel in recovery and replans (the 8.1 blocked return backoff up to
-`real_blocked_backoff_m` 0.60, the return start backoff), so it needs all four; a mission that needs a condition outside
-the list runs with the option off for the whole run -- no inverse, no wheel-side pose, today's behaviour -- with a
-warning (never switched mid-run).
+The entry lists the conditions it was verified in (`conditions`, a subset of `[unloaded_forward, unloaded_reverse,
+loaded_forward, loaded_reverse]`). **Partial use, per leg** (lead 2026-12-12, replacing the per-run gate of rev 4: a
+day may not measure all four; the truck tries rather than refuses). The gate is read at each standing start of a
+path segment -- a leg, a cusp, a recovery or replan reverse such as the 8.1 backoff (Codex review 4 P2): every
+direction change and load change happens standing -- from that segment's direction and the current load:
+- listed: the option is on for the segment (inverse, wheel-side estimate for wheel speeds / permit / B bound, the
+  wheel-side pose increments);
+- not listed: today's behaviour for the segment (motor target = steering target, motor q everywhere), a
+  `play_compensation_off` warning once per condition per run, and the run goes on.
+Switching only while standing keeps the poses continuous: the odometry integrates increments, and with no travel the
+increment is zero whichever angle drives it. After an off segment the contact side counts as unknown (the halves are
+not verified in that condition), so an on segment after it starts with the standing presteer of D2b.
 
 D2. Motor side and wheel side split (Codex review 1 P1).
 - a. The inverse changes only the steering target sent in DRIVE: `q_motor = q_target + side x h_side`, clipped
@@ -144,6 +150,26 @@ against the gyro-measured curvature (the 3.1b record).
   affected HIL tests.
 - Hardware day: ④ / ④a give the play; the effect needs AUTO arcs (the M1-M3 profiles are TELEOP and do not run the
   inverse): a short AUTO arc pair at full turn with the gyro-measured curvature against 0.3616, absent vs `fixed`.
+
+## 4b. Hardware-day cost (lead 2026-12-12: can one day measure it?)
+
+Against the order sheet `docs/plans/2026-12-09-truck-day-order-sheet.md` (hands-on minutes, one person driving, one
+reading):
+
+| need | row | already on the sheet | added by this plan |
+|---|---|---|---|
+| straight zero q0 | ⑥ (field sheet B, D435i yaw) | 40 min | 0 |
+| per-side halves + reading lag | ④ play, 3 repeats | 20 min (whole ④) | about 10 min: KTH q noted at each side's ruler start (from the bridge record), slow stick so the lag term stays small |
+| ④a cross-check, unloaded forward | ④a | about 10 min | 0 |
+| ④a unloaded reverse | ④a again (`HW_PART=playr`) | -- | about 10 min |
+| loaded forward + reverse | ④ (one repeat set) + ④a loaded | -- | about 25 min (pallet on the forks, both directions) |
+| outline margin check, e bound | offline (Claude) | -- | 0 on the day |
+| effect check: AUTO arc pair, absent vs fixed | new, after the PR is on the Jetson | -- | about 10 min (optional) |
+
+The unloaded forward condition costs about 10 min over the sheet; all four conditions about 45-55 min, which the
+sheet's day (gyro warm-up, firmware, survey, operating runs) probably cannot spare. So the expected first day is
+partial: unloaded forward on (and unloaded reverse if time allows), loaded off with the warning. If the e bound fails
+the outline margin (e above about 0.015 rad) the option stays off that day, with the record kept for the next.
 
 ## 5. Questions for review
 
