@@ -28,6 +28,7 @@ import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
 import { caseAViewFor } from "./realpanel.js";
 import { createBenchController } from "./bench.js";
 import { noteLeaseButton, renderBench, syncBench } from "./bench_dom.js";
+import { startHub } from "./hub_dom.js";
 
 const TELEOP_MIN_INTERVAL_MS = 33; // ~30 Hz cap: a fast display must not flood ticks
 // R2-3 (b): a teleop is good for 0.30 s from the tick it echoes -- about 0.2 s from this page's send. Past that the MCU
@@ -212,6 +213,8 @@ const clientId = tabClientId();
 // a new one (the close handler reconnects)
 m.session = createSession({ clientId, send, now: () => performance.now(), newId: randomId,
   onStaleToken: () => control?.close() });
+// console hub PR-2: the mode bar, only when the page is served through the hub (its /hub/status answers)
+startHub({ clientId, leaseId: () => m.session.generations.lease_id, log });
 // mission queue plan D7: the queue in this tab's sessionStorage, the saved transports in localStorage (either may be
 // unavailable: the queue then says it is not stored)
 const storage = (name) => {

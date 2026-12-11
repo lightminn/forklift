@@ -330,3 +330,18 @@ The HIL through the hub (`tests/integration/test_console_hub_hil.py`): the real 
 | P2-4 | Morning row 7 refused a backend bound to every address (`--host 0.0.0.0`) | Row 7 takes the same addresses as the console port check (127.0.0.1 or a wildcard) |
 
 Also: the hub closes the pipes of every child it started when it stops (an exited child's transport no longer leaks into `-W error` runs).
+
+## 5. PR-2: the web mode bar (implemented)
+
+- `console/web/js/hub.js` (pure) and `hub_dom.js`. The page asks `GET /hub/status` once. Only if that is the hub's status does it draw the bar and open `/hub/api`, reopening it every 2 s when closed. A page without a hub is unchanged.
+- **Mode bar** `#hub-bar`, under the stop-reason row:
+  - the configured modes plus off, the current one pressed, one press each with no dialog;
+  - the running line ("원격조종 실행 중 · 12:03 부터"), the switching line ("원격조종 닫는 중(정지 확인) → 벤치 켜는 중"), and the cleanup after an exit;
+  - every button is disabled while a switch runs or another page holds the lease.
+- **Top row** `#hub-why`, above `#why-banner`:
+  - a failed switch: its step, reason, exit code, the board's holder and the last line;
+  - a console that ended by itself: its exit and last line, with "다시 켜기";
+  - an unconfirmed stop, as a waiting row;
+  - its one button is "이전 모드로 되돌리기 (<mode>)" after a failed switch (`revert`), or "다시 켜기" after an exit or the restart limit (`mode` to the same mode).
+- **Requests** carry the hub's `epoch`, the page's `client_id` and `request_id`, and the lease id only while this page holds it (`session.generations.lease_id`). A refusal is shown beside the bar in words. A failed step adds nothing there, because the top row already says it.
+- **Tests:** `console/web/test/hub.test.mjs` (9), with `tests/unit/console/test_hub_bar.py` for Node and the wiring. A local run of the hub with the fake children showed the bar in off mode and the failure row after pressing 벤치.
