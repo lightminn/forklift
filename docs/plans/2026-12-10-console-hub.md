@@ -431,3 +431,108 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 - ws1 27721 (b91997f1d): `test_launch_lines_mode` caught the script's launch line without a mode. The script now names it:
   `OPERATING_MODE=full` (default, `--full-transport`, the operating default) or `s10` (`--stop-at-lift`); a mode flag in
   `OPERATING_EXTRA` is refused.
+
+## 7. ③a: flashing from the hub (BOOT0 at power-on)
+
+Lead 2026-12-12: ③a before ② (`docs/plans/2026-12-12-normal-image-bench-duty.md`, paused). The user's 12-07 wish was
+not having to pull the STM to flash during a truck day. With ③a the console flashes the bench image and back without
+removing it. No firmware change. The five-stop rule is untouched: flashing happens only with no child running.
+
+### 7.1 What exists
+
+- The truck-day row ② flashes by hand on the Jetson: BOOT0 held at power-on → `dfu-util -D` → `-U` the same length,
+  `cmp` → `:leave` (exit 74 normal). Assembled flashing is the user's 12-08 decision.
+- On the truck a power cycle also reboots the Jetson (DFU warm-reset record, 12-08), so the flow spans a hub restart.
+- `deploy/udev/99-forklift-mcu.rules` names the app port `/dev/forklift-mcu`. The ROM DFU device (`0483:df11`) gets no
+  rule; today root runs `dfu-util`.
+- Two boards reported the same ROM DFU serial on 11-24, so the DFU serial is not an identity. The app's USB serial is
+  the MCU UID.
+
+### 7.2 Images on the Jetson
+
+`tools/hwday/firmware_push.sh <board build dir> <label>` (laptop):
+- reads `FW_IDENTITY` from the ELF;
+- refuses a dirty describe and any image other than open normal (`waiver=`) or the bench image (`lim=lr1 bench16`);
+- makes `fw.bin` with `objcopy -O binary`;
+- writes `image.json` (`label`, `identity`, `sha256`, `size`, `built_from`, `pushed_at`) and copies both to the Jetson
+  `~/hwday/firmware/<label>/` (rsync through `jssh`).
+
+The hub lists every `~/hwday/firmware/*/image.json` whose `fw.bin` has that size and sha256. Anything else is shown as
+"이미지 손상" and cannot be chosen.
+
+### 7.3 Flash module (`src/forklift_core/live/firmware_flash.py`, ③a-1)
+
+Pure functions plus one runner, no hub types. The hub calls it and owns the state.
+- `images(root) -> list[Image]`.
+- `udev_ready(rules_dir) -> str | None`: `None` when `/etc/udev/rules.d/99-forklift-dfu.rules` holds the repo's rule;
+  else the reason `DFU udev 규칙 미설치`. `dfu-util` missing gives `dfu-util 없음`.
+- `app_board(dev) -> Board | None`: from sysfs for `/dev/forklift-mcu` — the USB port path (the usb device directory
+  name, e.g. `1-2.3`), `serial`, `product`.
+- `dfu_devices() -> list[DfuDev]`: every sysfs usb device with `idVendor 0483`, `idProduct df11`, and its port path.
+- `flash(image, port_path, workdir, run=subprocess.run) -> FlashResult`, with each step's argv, exit and output
+  recorded:
+  1. `dfu-util -d 0483:df11 -p <path> -a 0 -s 0x08000000 -D fw.bin`;
+  2. `-s 0x08000000:<size> -U readback.bin`, then `cmp`;
+  3. `-s 0x08000000:4:leave -U leave.bin`, where exit 0 or 74 passes.
+
+  Each step has a 120 s timeout. A failed step stops the sequence, and no leave runs after a failed compare.
+- `app_back(port_path, serial, identity, wait_s=30) -> str | None`: the app tty on that port path with that serial and
+  `product == identity`; else the reason.
+
+### 7.4 Maintenance state in the hub (③a-2)
+
+The state file is `~/.local/state/forklift-hub/maintenance.json` (`--state-dir`), written atomically (temp → rename).
+Stages:
+
+| stage | entered by | hub does | leaves to |
+|---|---|---|---|
+| `waiting_dfu` | page "펌웨어 굽기" with an image | stops the child as a switch does (same stop record and warning); records the app's port path and serial from `app_board` before the stop | `flashing` when exactly one `0483:df11` exists and it is on the recorded path; `cancelled` by the page (nothing written yet) |
+| `flashing` | the watcher | `flash()`; the record goes to `~/hwday/firmware_flash/<ts>.json` | `returning` on success; `failed` |
+| `returning` | flash OK | `app_back()` | `done`; `failed` |
+| `failed` | any step | shows the reason | `waiting_dfu` again (page "다시 시도", any listed image); `cancelled` only if `app_board` finds a board on the recorded path whose serial matches (an app is running) |
+| `done` / `cancelled` | — | the file is moved to the flash record; the hub is in mode `off` | — |
+
+- While the file exists (any stage but done/cancelled):
+  - `switch`, `revert`, the auto-restart and the boot start mode are refused with `maintenance`;
+  - the stop-reason row shows the stage and reason;
+  - the watcher polls sysfs every 0.5 s.
+- A hub restarted with the file in `waiting_dfu`, `flashing` or `returning` goes on from `waiting_dfu`. A flash cut by
+  the power is redone.
+- Entering requires all of the following, else it is refused with the reason:
+  - an image from the list;
+  - `udev_ready()`;
+  - a known port path and serial: from `app_board` now, or the last successful flash record's on the same hub;
+  - the lease rule of a switch.
+- After `done`, the hub stays `off`. The page offers the modes as usual; the operator picks the one that matches the
+  image just flashed. No automatic start: the image kind and the mode are the operator's to pair.
+- The page:
+  - the mode bar gets a "펌웨어" control (image select + 굽기);
+  - in `waiting_dfu` the top row says "BOOT0 를 누른 채 전원을 껐다 켜세요 (Jetson 도 다시 켜집니다)" and offers
+    "취소";
+  - in `failed`, the reason and "다시 시도";
+  - the flash control is disabled with the `udev_ready` reason when the rule is missing.
+
+### 7.5 udev rule and the order sheet
+
+- `deploy/udev/99-forklift-dfu.rules`:
+  `SUBSYSTEM=="usb", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="df11", MODE="0660", GROUP="dialout"` (Jetson's serial
+  group, which the console account is in).
+- `deploy/udev/install_dfu_rule.sh` (sudo, run by the lead under the remote-sudo rule or typed by the user) and
+  `deploy/udev/check_dfu_rule.sh`. The check prints the rule state, `dfu-util -V` and, with a board in DFU, `dfu-util -l`
+  with its path.
+- The order sheet gets one row: install and check once. The first hub flash compares `dfu-util -l`'s path form with the
+  sysfs name. If they differ, the module maps them before the next day.
+
+### 7.6 Tests
+
+- Module: images (good, wrong size, wrong hash); udev check; sysfs fixtures for `app_board` and `dfu_devices` (a fake
+  sysfs root); `flash` with a fake runner (each step failing, leave 74, compare mismatch → no leave); `app_back`
+  (wrong product, wrong serial, timeout).
+- Hub: state file round trip; refusals while in maintenance; restart resumes `waiting_dfu`; the full flow with a fake
+  sysfs and a fake `dfu-util` script that creates the app device after leave; cancel; failed → retry. Page tests for
+  the control and the top row.
+
+### 7.7 PRs
+
+- ③a-1: module + push tool + udev rule, install and check scripts + order-sheet row + tests.
+- ③a-2: hub + page + tests.
