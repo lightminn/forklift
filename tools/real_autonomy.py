@@ -40,7 +40,7 @@ for _blas in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLI
 from forklift_core.hostclock import PairClock, mono_ns  # noqa: E402
 from forklift_core.live.real_run import map_occupancy, mission_geometry  # noqa: E402,F401 -- re-exported (tests)
 from forklift_core.live.real_loop import mission_counts  # noqa: E402 -- the end record's F1/validation counts
-from forklift_core.live.handover_gate import HandoverGate, write_close_verdict  # noqa: E402
+from forklift_core.live.handover_gate import HandoverGate, write_close_verdict, write_end_reason  # noqa: E402
 
 EXIT_FAILED = 1
 SLAM_LAUNCH = "launch"  # --slam-bridge launch (or omitted): the operating run starts its own bridge
@@ -1233,6 +1233,34 @@ def _is_pty(device: str) -> bool:
     return stat_.S_ISCHR(st.st_mode) and os.major(st.st_rdev) in model_peer.PTY_SLAVE_MAJORS
 
 
+_HUB_FD: int | None = None  # --hub-fd, set by main(): every printed result's reasons also go to the hub (PR-3)
+
+
+def _hub_pipe(fd: int | None) -> int | None:
+    """``--hub-fd`` only when it is an inherited pipe now, before anything is opened: a number that is not one is never
+    written to (a later open, the board's own, could take a closed number; Codex PR-3 r1 P2-3)."""
+    import stat as stat_
+
+    if fd is None:
+        return None
+    try:
+        return fd if stat_.S_ISFIFO(os.fstat(fd).st_mode) else None
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def _end_reasons(record: dict) -> list[str]:
+    """A printed result's reasons for the hub's top row: its refusal list, else its end row's refusals or reason."""
+    if record.get("refused"):
+        return [str(x) for x in record["refused"]]
+    end = record.get("end")
+    if isinstance(end, dict):
+        if end.get("refused"):
+            return [str(x) for x in end["refused"]]
+        return [str(end["reason"])] if end.get("reason") else []
+    return [str(end)] if end else []
+
+
 def _write(record: dict, out: Path | None, exclusive: bool = False) -> bool:
     """The record printed (one JSON document) and, with ``out``, written whole to a regular file only: the file is
     opened without following a link and without blocking, and checked on the opened fd itself before one byte is
@@ -1263,6 +1291,7 @@ def _write(record: dict, out: Path | None, exclusive: bool = False) -> bool:
                 os.close(fd)
     printed = record if err is None else {**record, "out_error": err}
     print(json.dumps(printed, indent=2, default=str), flush=True)
+    write_end_reason(_HUB_FD, mode="operating", why=_end_reasons(record))
     return err is None
 
 
@@ -1879,7 +1908,9 @@ def resolved_mode(args) -> str:
 
 
 def main(argv=None) -> int:
+    global _HUB_FD
     args = build_parser().parse_args(argv)
+    _HUB_FD = args.hub_fd = _hub_pipe(args.hub_fd)  # the closing verdict writes through the same checked fd (r2 P2-3)
     why = _resolve_or_refuse(args)
     if why is not None:
         # printed only, before any branch can write --out or open a device (PR-c2 C6)

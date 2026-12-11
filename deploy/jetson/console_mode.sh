@@ -7,7 +7,7 @@
 # The mode is switched on the console page while it runs (plan docs/plans/2026-12-10-console-hub.md); this sets the
 # one a power-up starts in (CONSOLE_MODE in ~/.config/forklift-console/env) and restarts the hub so it takes effect:
 # the running backend closes the way a switch closes it (DISARM first).
-# The hub, its start script and both backends' start scripts are installed from this checkout each time (a pulled change
+# The hub, its start script and the three backends' start scripts are installed from this checkout each time (a pulled change
 # is picked up by running the line again). The two old units (forklift-teleop-console, forklift-bench-console) hold the
 # same board and port: they are stopped and disabled first, and if one cannot be stopped nothing is started (exit 1).
 # Lingering (`sudo loginctl enable-linger "$USER"`, once) is what starts the hub at boot without a login.
@@ -23,10 +23,12 @@ HUB=forklift-console
 OLD=(forklift-teleop-console forklift-bench-console)
 
 install_all() {
-  mkdir -p "$scripts/forklift-console" "$scripts/forklift-teleop" "$scripts/forklift-bench" "$units"
+  mkdir -p "$scripts/forklift-console" "$scripts/forklift-teleop" "$scripts/forklift-bench" "$scripts/forklift-operating" \
+    "$units"
   install -m 755 "$here/console_run.sh" "$scripts/forklift-console/"
   install -m 755 "$here/teleop_console_run.sh" "$scripts/forklift-teleop/"
   install -m 755 "$here/../bench/bench_console_run.sh" "$scripts/forklift-bench/"
+  install -m 755 "$here/operating_console_run.sh" "$scripts/forklift-operating/"  # switched to on the page only
   install -m 644 "$here/$HUB.service" "$units/"
 }
 

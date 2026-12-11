@@ -72,16 +72,16 @@ Settings for the start script go in `~/.config/forklift-station/env` (`KEY=value
 
 `forklift-console.service` (systemd `--user`) → `console_run.sh` → `tools/console_hub.py` from the checkout
 (docs/plans/2026-12-10-console-hub.md). The hub owns 127.0.0.1:8765 (the bench tunnel reaches it the same way) and runs
-one console at a time as its child on the loopback port 8770: the teleop console (`teleop_console_run.sh`, below) or the
-bench console (`deploy/bench/bench_console_run.sh`). The page's mode bar comes with the next change (plan PR-2); until
-then a mode is chosen with `console_mode.sh` below, which restarts the hub in it.
+one console at a time as its child on the loopback port 8770: the teleop console (`teleop_console_run.sh`, below), the
+bench console (`deploy/bench/bench_console_run.sh`) or the operating run (`operating_console_run.sh`, below). The page's
+mode bar (운용 · 원격조종 · 벤치 · 끔) switches between them; `console_mode.sh` below sets the mode a power-up starts in.
 A switch stops the running console the way its own end does (DISARM, record footer), waits until the board is free and
 starts the other; a console that does not let go or does not start is shown at the top of the page with its last lines,
 with one button back to the previous mode. Every console the hub starts holds any motion until it has seen the truck
 stand still on its own connection (the hand-over gate). `GET /hub/status` answers the hub's state as JSON.
 
 One line sets the mode a power-up starts in (`CONSOLE_MODE` in `~/.config/forklift-console/env`) and restarts the hub;
-it also installs the hub, its start script and both consoles' start scripts from this checkout, and stops and disables
+it also installs the hub, its start script and the three consoles' start scripts from this checkout, and stops and disables
 the two old per-console units (`forklift-teleop-console`, `forklift-bench-console`), which are no longer installed:
 
 ```bash
@@ -89,12 +89,45 @@ the two old per-console units (`forklift-teleop-console`, `forklift-bench-consol
 ```
 
 The hub's own settings (`~/.config/forklift-console/env`): `CONSOLE_MODE`, `CONSOLE_REPO`, `CONSOLE_PY`,
-`CONSOLE_DEVICE`, `CONSOLE_PORT`, `CONSOLE_CHILD_PORT`. Each console keeps its own settings file below; the hub only
+`CONSOLE_DEVICE`, `CONSOLE_PORT`, `CONSOLE_CHILD_PORT`, `CONSOLE_STATE_DIR`, `CONSOLE_FIRMWARE_ROOT`.
+
+**Flashing from the page** (plan 7, ③a). The mode bar's 펌웨어 control flashes an image from `~/hwday/firmware`
+(`tools/hwday/firmware_push.sh` puts it there) without taking the STM32 out: the hub closes the console, the page asks
+for BOOT0 held at power-on (the Jetson restarts too), and the restarted hub writes, reads back, compares and waits for
+the app with the registered board's UID and the image's identity. Once per site, before the first flash: the ROM DFU
+rule (`deploy/udev/install_dfu_rule.sh`, checked with `check_dfu_rule.sh --dfu`) and the board record, with the service
+stopped and the one board plugged in:
+
+```bash
+~/forklift/deploy/jetson/console_mode.sh teleop   # reinstalls console_run.sh (it passes --state-dir) and restarts
+systemctl --user stop forklift-console
+~/forklift/.venv/bin/python ~/forklift/tools/console_hub.py --state-dir ~/.local/state/forklift-hub --register-board
+systemctl --user start forklift-console
+```
+
+While a flash job is open no console runs and a power-up does not start `CONSOLE_MODE`; after `done` a mode press on the
+page goes back to normal. `--end-maintenance --why <text>` (service stopped) ends a job that cannot finish, and
+`--replace-board` records a new board. `CONSOLE_STATE_DIR=` (empty) turns flashing off. Each console keeps its own settings file below; the hub only
 replaces its port and adds `--handover-gate --hub-fd N`. The bench tools folder (`~/forklift-bench-console`) must be
 synced from a commit that has those arguments (#898 or later), or the bench mode fails to start with the console's
 argument error shown. `journalctl --user -u forklift-console -n 50` shows the hub and its console's lines (prefixed
 `[teleop]` / `[bench]`); `systemctl --user stop forklift-console` stops the console the way a switch does. The field
 sheets' `systemctl --user stop|start forklift-console` around a by-hand tool frees and retakes the board.
+
+### Operating run (the hub's 운용 mode)
+
+`operating_console_run.sh` → `tools/real_autonomy.py --run --client real --full-transport` (`OPERATING_MODE=s10`:
+`--stop-at-lift`): one operating run per start, on the site the
+survey registration made current (`$SLAM_BUNDLE_ROOT/current_site.json`: its S10-A, site record, registry and bundle
+root), into a new `~/hwday/operating/run_<date>_<pid>/`, with the run's own SLAM bridge, the scan service's
+`scan_sdk.sock`, the D435i and `--record-recognition` (left out below 10 GiB free). It is chosen on the mode bar only,
+never as a start mode, and the hub does not start it again when it ends: the run's end is its result, and the top row
+shows it (or the run's refusal list, in its own words) with "다시 켜기" for the next run.
+
+Settings go in `~/.config/forklift-operating/env`: `OPERATING_REPO`, `OPERATING_PY`, `OPERATING_DEVICE`,
+`OPERATING_RUNS`, `SLAM_BUNDLE_ROOT` (else the teleop console's, from `~/.config/forklift-teleop/env`),
+`OPERATING_SCAN_SOCKET`, `OPERATING_MODE` (`full` | `s10`), `OPERATING_IMU` (`d435i` | `none`), `OPERATING_RECORD_RECOGNITION` (`auto` | `on` | `off`) and
+`OPERATING_EXTRA`. BLAS runs on one thread unless `OPENBLAS_NUM_THREADS` / `OMP_NUM_THREADS` say otherwise.
 
 ### Teleop console (the hub's teleop mode)
 

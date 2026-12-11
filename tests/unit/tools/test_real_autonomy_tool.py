@@ -1080,3 +1080,77 @@ def test_the_hil_rate_bound_and_a_relaxed_replay_is_marked_not_for_judgement():
     assert tool._rate_marks(a(None, None), p(None)) == {"rate_rho": 0.05}  # noqa: SLF001 -- a plain HIL run: no judgement
     m = tool._rate_marks(a(0.05, "rec"), p(object()))  # noqa: SLF001
     assert m["not_for_judgement"] is True and m["rate_rho_relaxed"] is True and m["rate_rho"] == 0.05
+
+
+# --- console hub PR-3: a printed result's reasons also reach the hub's fd ---------------------------------------------
+def test_a_refusal_printed_under_the_hub_also_goes_to_its_fd_in_the_lists_words(tmp_path, capsys, monkeypatch):
+    from forklift_core.live.handover_gate import read_end_reason
+
+    r, w = os.pipe()
+    monkeypatch.setattr(tool, "_HUB_FD", None)
+    try:
+        assert tool.main(["--run", "--client", "real", "--device", "/dev/null", "--recovery-state",
+                          str(tmp_path / "state"), "--hub-fd", str(w)]) == 2
+    finally:
+        os.close(w)
+    with os.fdopen(r) as f:
+        assert read_end_reason(f.read()) == ["recovery_state_hil_only"]
+    assert json.loads(capsys.readouterr().out)["refused"] == ["recovery_state_hil_only"]
+
+
+@pytest.mark.parametrize("record, why", [
+    ({"run": False, "refused": ["a", "b"]}, ["a", "b"]),
+    ({"run": True, "end": {"reason": "refused:['x']", "refused": ["x"]}}, ["x"]),
+    ({"run": True, "end": {"reason": "real_startup_slow:slam_launch"}}, ["real_startup_slow:slam_launch"]),
+    ({"run": False, "end": "signal_while_preparing"}, ["signal_while_preparing"]),
+    ({"run": True, "end": {"reason": None}}, []),
+])
+def test_the_end_reasons_read_the_refusals_first_then_the_end_row(record, why):
+    assert tool._end_reasons(record) == why
+
+
+def test_the_operating_start_scripts_arguments_pass_the_real_runs_own_check(tmp_path, monkeypatch):
+    """Console hub PR-3: deploy/jetson/operating_console_run.sh's list as the real CLI judges it (the CLI refuses a pty,
+    so the hand-over itself is tested on the HIL path): nothing refused, the run reached with the hub's flags."""
+    site = {k: tmp_path / f"{k}.yaml" for k in ("s10a", "site_record", "registry")}
+    for p in site.values():
+        p.write_text("x: 1\n")
+    dev = tmp_path / "mcu"
+    dev.write_text("")
+    seen = {}
+    monkeypatch.setattr(tool, "run_real", lambda args: seen.setdefault("args", args) and 0)
+    monkeypatch.setattr(tool, "_camera_choice", lambda args: setattr(args, "camera_off", False))
+    monkeypatch.setattr(tool, "_HUB_FD", None)
+    r_fd, w_fd = os.pipe()
+    plain = open(tmp_path / "plain", "w")  # noqa: SIM115
+    argv = lambda fd: ["--run", "--client", "real", "--full-transport", "--device", str(dev), "--scan-socket", str(tmp_path / "scan.sock"),
+                      "--s10a", str(site["s10a"]), "--site-record", str(site["site_record"]),
+                      "--registry", str(site["registry"]), "--bundle-root", str(tmp_path), "--imu-device", "d435i",
+                      "--out-dir", str(tmp_path / "runs" / "run_1"), "--port", "8770", "--record-recognition",
+                      "--handover-gate", "--hub-fd", str(fd), "--web-root", str(tmp_path / "web root")]
+    try:
+        code = tool.main(argv(w_fd))
+        assert code == 0 and "args" in seen, code
+        a = seen.pop("args")
+        assert a.handover_gate and a.hub_fd == w_fd and a.port == 8770 and a.web_root == str(tmp_path / "web root")
+        # a number that is not an inherited pipe reaches neither hub write (Codex PR-3 r2 P2-3)
+        assert tool.main(argv(plain.fileno())) == 0 and seen["args"].hub_fd is None and tool._HUB_FD is None
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+        plain.close()
+    a = seen["args"]
+    assert a.slam_bridge is None  # launched by the run
+
+
+def test_a_hub_fd_that_is_not_an_inherited_pipe_is_never_written(tmp_path):
+    """Codex PR-3 r1 P2-3: a closed or reused number (a later open could be the board's) is dropped at the start."""
+    r, w = os.pipe()
+    f = open(tmp_path / "x", "w")  # noqa: SIM115
+    try:
+        assert tool._hub_pipe(w) == w and tool._hub_pipe(None) is None
+        assert tool._hub_pipe(f.fileno()) is None and tool._hub_pipe(987654) is None
+    finally:
+        os.close(r)
+        os.close(w)
+        f.close()

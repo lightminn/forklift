@@ -41,3 +41,16 @@ def test_the_page_draws_the_bar_only_from_the_hubs_status():
     html = (ROOT / "console" / "web" / "index.html").read_text(encoding="utf-8")
     # the hub's top row sits with the stop reason, above the bar
     assert html.index('id="hub-why"') < html.index('id="why-banner"') < html.index('id="hub-bar"')
+
+
+def test_the_firmware_control_reads_the_list_on_each_open_and_sends_the_shown_hash():
+    dom = (ROOT / "console" / "web" / "js" / "hub_dom.js").read_text(encoding="utf-8")
+    assert 'fetch("/hub/firmware", { cache: "no-store" })' in dom
+    assert "send(c.kind, null, { label: img.label, sha256: img.sha256, jobId: c.jobId })" in dom
+    # a retry goes through the list (the image may have to change), a cancel straight to the hub
+    assert 'v.action.kind === "flash_retry" ? openFirmware()' in dom
+    # the list is bound to the job and the request kind it was opened for (Codex 3a-2 r1 P2, r2 P2)
+    assert "if (firmware && firmwareKey() !== firmwareFor) firmware = null;" in dom
+    html = (ROOT / "console" / "web" / "index.html").read_text(encoding="utf-8")
+    for el in ('id="hub-action2"', 'id="hub-fw-open"', 'id="hub-fw-image"', 'id="hub-fw-go"'):
+        assert el in html

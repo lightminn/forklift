@@ -63,3 +63,19 @@ path with `--baud 460800`). With more than one board plugged in, `/dev/forklift-
 There is no automatic USB reset (lead decision 2026-11-12): if the MCU's USB stack stops, the truck stops by command
 expiry and the teleop bridge's console says so (session row: no STATE — cycle the main power). After the power cycle,
 check `reset_cause` in the first STATE (`tools/bringup.py record`).
+
+## ROM DFU rule (console hub flashing)
+
+`99-forklift-dfu.rules` gives the service account (in `dialout`) the STM32H743's ROM DFU device (`0483:df11`, entered by
+holding BOOT0 at power-on), so the console hub flashes with `dfu-util` without root
+(`docs/plans/2026-12-10-console-hub.md` 7). Only the USB device node is matched; the ROM has no tty.
+
+```bash
+sudo bash deploy/udev/install_dfu_rule.sh   # install, reload, trigger (root)
+bash deploy/udev/check_dfu_rule.sh --dfu    # as the service account, a board held in DFU (without --dfu: no device checks)
+```
+
+The check exits 0 only when the rule is installed as in the repository, `forklift-console` runs in `dialout`,
+`dfu-util` is installed and, with a board in DFU, its node is readable and writable and `dfu-util` sees exactly one
+device. It prints the sysfs name next to `dfu-util`'s `path=`: the hub builds `-p` from sysfs, so they must agree.
+Undo: `sudo rm /etc/udev/rules.d/99-forklift-dfu.rules && sudo udevadm control --reload`.

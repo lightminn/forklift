@@ -3,7 +3,7 @@
 // The bar's state comes from /hub/api, which pushes the status on every change; a closed socket (the hub restarting)
 // is opened again every 2 s.
 
-import { handoverText, hubReplyText, hubRequest, hubView } from "./hub.js";
+import { firmwareChoices, handoverText, hubReplyText, hubRequest, hubView } from "./hub.js";
 
 const $ = (id) => document.getElementById(id);
 const RETRY_MS = 2000;
@@ -80,20 +80,89 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
     if (v.action) {
       act.textContent = v.action.label;
       act.disabled = v.action.disabled;
-      act.onclick = () => send(v.action.kind, v.action.to ?? null);
+      act.onclick = () => (v.action.kind === "flash_retry" ? openFirmware() : send(v.action.kind, v.action.to ?? null));
     }
+    const act2 = $("hub-action2");
+    act2.hidden = !v.action2;
+    if (v.action2) {
+      act2.textContent = v.action2.label;
+      act2.disabled = v.action2.disabled;
+      act2.onclick = () => send(v.action2.kind, null);
+    }
+    const fwBtn = $("hub-fw-open");
+    fwBtn.hidden = !(st.flash);
+    fwBtn.disabled = v.firmware.disabled;
+    fwBtn.title = v.firmware.title;
+    if (firmware) drawFirmware();
   }
 
-  function send(kind, to) {
+  // the 펌웨어 control: the image list from GET /hub/firmware, read again on every open (plan 7.4)
+  let firmware = null;
+  // the job and request kind the list was opened for: another job, none, or the same job turning from a retry into a
+  // finished one closes it (Codex 3a-2 r1 P2, r2 P2)
+  let firmwareFor = null;
+  const firmwareKey = () => `${st.flash?.job?.job_id ?? ""}:${firmwareChoices({ t: "hub_firmware", configured: true }, st)?.kind}`;
+  let firmwareSeq = 0;
+  async function openFirmware() {
+    const seq = ++firmwareSeq; // a later open (or close) wins over a list still on its way (Codex 3a-2 r3 P2)
+    const key = firmwareKey();
+    firmwareFor = key;
+    $("hub-fw-image").replaceChildren(); // a fresh open starts from the preferred image, not the last pick
+    let fw = null;
+    try {
+      const r = await fetch("/hub/firmware", { cache: "no-store" });
+      if (r.ok) fw = await r.json();
+    } catch {
+      fw = null;
+    }
+    if (seq !== firmwareSeq || key !== firmwareKey()) return;
+    firmware = fw;
+    if (!fw) $("hub-msg").textContent = "펌웨어 목록을 읽지 못함";
+    drawFirmware();
+  }
+
+  function drawFirmware() {
+    if (firmware && firmwareKey() !== firmwareFor) firmware = null;
+    const c = firmwareChoices(firmware, st);
+    $("hub-fw").hidden = !c;
+    if (!c) return;
+    const sel = $("hub-fw-image");
+    const keep = sel.value;
+    sel.replaceChildren(...c.images.map((i) => {
+      const o = document.createElement("option");
+      o.value = i.label;
+      o.textContent = i.text;
+      o.disabled = i.disabled;
+      return o;
+    }));
+    const firstOk = c.images.find((i) => !i.disabled);
+    const ok = (label) => c.images.some((i) => i.label === label && !i.disabled);
+    if (ok(keep)) sel.value = keep;
+    else if (ok(c.preferred)) sel.value = c.preferred; // a retry starts on the job's own image
+    else if (firstOk) sel.value = firstOk.label;
+    $("hub-fw-why").textContent = c.why ?? "";
+    const go = $("hub-fw-go");
+    go.disabled = Boolean(c.why) || !live;
+    go.onclick = () => {
+      const img = c.images.find((i) => i.label === sel.value && !i.disabled);
+      if (!img) return;
+      send(c.kind, null, { label: img.label, sha256: img.sha256, jobId: c.jobId });
+      firmware = null;
+      $("hub-fw").hidden = true;
+    };
+  }
+
+  function send(kind, to, extra = {}) {
     if (!live || !ws || ws.readyState !== WebSocket.OPEN) {
       $("hub-msg").textContent = "허브 연결 없음 · 다시 연결 중";
       return;
     }
     seq += 1;
     const requestId = `${clientId}-${seq}`;
-    asked.set(requestId, kind === "mode" ? to : st.previous_mode);
+    asked.set(requestId, kind === "mode" ? to : kind === "revert" ? st.previous_mode : null);
     $("hub-msg").textContent = "";
-    ws.send(JSON.stringify(hubRequest(kind, st, { to, clientId, leaseId: leaseId(), requestId })));
+    const jobId = extra.jobId ?? st.flash?.job?.job_id ?? null;
+    ws.send(JSON.stringify(hubRequest(kind, st, { to, clientId, leaseId: leaseId(), requestId, ...extra, jobId })));
   }
 
   function open() {
@@ -137,6 +206,8 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
     };
   }
 
+  $("hub-fw-open").addEventListener("click", () => (firmware ? ((firmware = null), (firmwareSeq += 1), drawFirmware())
+                                                              : openFirmware()));
   draw();
   open();
   return { get status() { return st; } };
