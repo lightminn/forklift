@@ -55,12 +55,12 @@ from websockets.http11 import Request, Response  # noqa: E402
 
 from console import wire  # noqa: E402
 from forklift_core.live.executor_lock import path_holder  # noqa: E402
-from forklift_core.live.handover_gate import read_close_verdict  # noqa: E402
+from forklift_core.live.handover_gate import read_close_verdict, read_end_reason  # noqa: E402
 
 MODES = ("teleop", "bench", "operating")
 # per-mode stop limits (Codex plan r1 P2-3): teleop's SLAM bridge child and its container (its unit's 90 s), bench's
 # 15 s, operating's SLAM budget
-STOP_LIMIT_S = {"teleop": 90.0, "bench": 15.0, "operating": 45.0}
+STOP_LIMIT_S = {"teleop": 90.0, "bench": 15.0, "operating": 90.0}  # operating: its closing, then the bridge's 40 s
 START_LIMIT_S = 60.0  # listening within this, or the switch is reported failed (the child is left running)
 LOCK_WAIT_S = 10.0  # after the child's group ended, the board's lock must be free within this
 RESTART_DELAY_S, RESTART_BURST, RESTART_WINDOW_S = 3.0, 10, 120.0  # as the units: RestartSec, StartLimit*
@@ -101,6 +101,12 @@ class Child:
                 chunks.append(b)
         self.verdict_text += b"".join(chunks).decode(errors="replace")
         return read_close_verdict(self.verdict_text)
+
+    def end_why(self) -> list[str] | None:
+        """Why the child ended, in its own words (its ``hub_end`` line: the operating run's refusal list), or None."""
+        if self.fd_r >= 0:
+            self.read_verdict()
+        return read_end_reason(self.verdict_text)
 
     def close_fd(self) -> None:
         with contextlib.suppress(OSError):
@@ -234,7 +240,7 @@ class Hub:
     async def _start_child(self, mode: str) -> Child:
         r, w = os.pipe()
         os.set_blocking(r, False)
-        env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port),
+        env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port), CONSOLE_HUB_DEVICE=self.device,
                    CONSOLE_HUB_ARGS=f"--handover-gate --hub-fd {w}", PYTHONUNBUFFERED="1")
         # the page the hub serves comes from the child while it listens: the hub's own web root, absolute and in its
         # own value (the start scripts pass it as one argument, whatever directory they run in), so a bench tools copy
@@ -336,9 +342,14 @@ class Hub:
         if c.stopping or self._closing:
             return  # the hub's own stop: the switch reads the verdict
         verdict = c.read_verdict()
+        why = c.end_why()
         c.close_fd()
         self.last_exit = {"mode": c.mode, "pid": c.pid, "code": code, "tail": list(c.tail)[-8:], "at": time.time(),
-                          "verdict": verdict}
+                          "verdict": verdict, **({"why": why} if why else {})}
+        if c.listening:
+            # a console that ran and ended by itself is the last stop too: a later switch keeps its verdict and the
+            # warning when it was not confirmed (Codex PR-3 r3 P2-3); one that never listened had no session to stop
+            self.last_stop = self._stop_record(c, code, verdict, False)
         log(f"{c.mode} ended by itself, exit {code}")
         # under the switch lock: no switch or service stop starts a console beside what the group still holds (its
         # SLAM bridge's lock; Codex PR-1b r2 P2-2) -- a switch asked meanwhile is "switching"
@@ -393,13 +404,18 @@ class Hub:
         verdict = c.read_verdict()
         c.close_fd()
         await finish(c.proc)
-        stop = {"mode": c.mode, "code": c.proc.returncode, "killed": killed, "verdict": verdict,
+        stop = self._stop_record(c, c.proc.returncode, verdict, killed)
+        log(f"{c.mode} stopped: {json.dumps(stop, ensure_ascii=False)}")
+        return stop
+
+    @staticmethod
+    def _stop_record(c: Child, code, verdict, killed: bool) -> dict:
+        stop = {"mode": c.mode, "code": code, "killed": killed, "verdict": verdict,
                 "confirmed": bool(verdict and verdict.get("stop") == "confirmed" and not killed)}
         if not stop["confirmed"]:
             why = "killed after the stop limit" if killed else (
                 "no closing verdict" if verdict is None else f"{verdict.get('reason')}")
             stop["warning"] = f"이전 모드의 정지 확인 없음: {why}"
-        log(f"{c.mode} stopped: {json.dumps(stop, ensure_ascii=False)}")
         return stop
 
     async def _lock_free(self) -> dict | None:
@@ -458,9 +474,13 @@ class Hub:
         elif why == "exited":
             await exited(c.proc, 1.0)
             await asyncio.sleep(0.05)  # the last output lines
+            said = c.end_why()  # the operating run's refusal list in its own words (PR-3), not its JSON's last line
             self.failed = {"step": "start", "mode": mode, "code": c.proc.returncode, "tail": list(c.tail)[-8:],
-                           "reason": f"{mode} 콘솔이 켜지기 전에 종료됨 (exit {c.proc.returncode})"
-                                     + (f": {c.tail[-1]}" if c.tail else "")}
+                           "reason": (f"{mode} 시작 거부: " + " · ".join(said)) if said else
+                                     (f"{mode} 콘솔이 켜지기 전에 종료됨 (exit {c.proc.returncode})"
+                                      + (f": {c.tail[-1]}" if c.tail else ""))}
+            if said:
+                self.failed["why"] = said
         elif why == "start_limit":
             self.failed = {"step": "start", "mode": mode, "pid": c.pid, "tail": list(c.tail)[-8:],
                            "reason": f"{mode} 콘솔이 {int(self.start_limit_s)} s 안에 열리지 않음"

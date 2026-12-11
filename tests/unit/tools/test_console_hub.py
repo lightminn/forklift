@@ -161,6 +161,39 @@ def test_a_child_exiting_before_it_listens_is_a_failed_start_with_its_last_line(
     run(go())
 
 
+def test_an_operating_refusal_is_shown_in_its_lists_words_not_its_json(tmp_path):
+    """PR-3 (plan: "an operating start refused at assembly is shown in that list's words"): the hub_end line, not the
+    printed JSON's closing brace."""
+    async def go():
+        async with Rig(tmp_path, modes=("operating",)) as r:
+            r.set_child("refuse_now")
+            ok, why = await r.hub.switch("operating")
+            assert not ok and why == "start"
+            f = r.hub.failed
+            assert f["reason"] == "operating 시작 거부: current_site_stale:s10a · device_busy:77", f
+            assert f["why"] == ["current_site_stale:s10a", "device_busy:77"] and f["code"] == 2
+    run(go())
+
+
+def test_a_console_that_ends_by_itself_keeps_its_own_end_reason(tmp_path):
+    async def go():
+        async with Rig(tmp_path, modes=("operating",), env={"FAKE_CHILD": "end_why"}) as r:
+            assert (await r.hub.switch("operating"))[0]
+            pid = r.hub.child.pid
+            async with connect(f"ws://127.0.0.1:{r.child_port}/api/v1/control") as ws:
+                await ws.send("exit")
+            for _ in range(100):
+                if r.hub.last_exit is not None:
+                    break
+                await asyncio.sleep(0.05)
+            ex = r.hub.last_exit
+            assert ex["pid"] == pid and ex["code"] == 0 and ex["why"] == ["mission_done"], ex
+            assert r.hub.child is None and r.hub.mode == "operating"  # operating never starts again by itself
+            # it is the last stop too: its confirmed verdict, no warning (Codex PR-3 r3 P2-3)
+            assert r.hub.last_stop["mode"] == "operating" and r.hub.last_stop["confirmed"], r.hub.last_stop
+    run(go())
+
+
 def test_a_child_not_listening_within_its_limit_is_reported_and_left_running(tmp_path):
     async def go():
         async with Rig(tmp_path, start_limit_s=1.0) as r:

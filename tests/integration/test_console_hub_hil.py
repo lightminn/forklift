@@ -39,6 +39,7 @@ class Page:
     def __init__(self, ws, client_id: str) -> None:
         self.ws, self.client = ws, client_id
         self.welcome = self.state = None
+        self.status = None  # the operating run's real_status (console hub PR-3's three-mode test)
         self.lease = None
         self.replies: dict = {}
         self.seq = 0
@@ -53,6 +54,8 @@ class Page:
                 self.welcome = m
             elif t == "state":
                 self.state = m
+            elif t == "real_status":
+                self.status = m
             elif t == "tick" and self.lease is not None:
                 await self.ws.send(json.dumps({"t": "echo", "session_epoch": self.welcome["session_epoch"],
                                                "lease_id": self.lease,
@@ -69,8 +72,9 @@ class Page:
                "request_token": self.welcome["request_token"], "request_seq": self.seq}
         if self.lease is not None:
             msg["lease_id"] = self.lease
-        if self.state is not None and isinstance(self.state.get("control_gen"), int):
-            msg["control_gen"] = self.state["control_gen"]
+        gen = (self.state or self.status or {}).get("control_gen")
+        if isinstance(gen, int):
+            msg["control_gen"] = gen
         msg.update(fields)
         await self.ws.send(json.dumps(msg))
         return rid

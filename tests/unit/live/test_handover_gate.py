@@ -7,7 +7,7 @@ import os
 from types import SimpleNamespace
 
 from forklift_core.live.handover_gate import (NO_WHEEL_STAND_S, STAND_S, HandoverGate, read_close_verdict,
-                                              write_close_verdict)
+                                              read_end_reason, write_close_verdict, write_end_reason)
 from forklift_core.mcu_link.messages import FaultFlag, Mode
 
 MS = 1_000_000
@@ -167,3 +167,54 @@ def test_write_close_verdict_without_a_fd_does_nothing_and_a_closed_fd_does_not_
     os.close(r)
     os.close(w)
     write_close_verdict(w, mode="bench", stop="unconfirmed", reason="x")  # EBADF swallowed: the close goes on
+
+
+def test_end_reason_rides_the_hub_fd_beside_the_close_verdict():
+    """Console hub PR-3: the operating run's refusal list (or end reason) as a ``hub_end`` line; the close verdict on
+    the same fd is still read as before, and nothing to say writes nothing."""
+    r, w = os.pipe()
+    write_end_reason(w, mode="operating", why=[])
+    write_close_verdict(w, mode="operating", stop="confirmed", reason=None)
+    write_end_reason(w, mode="operating", why=["current_site_stale:s10a", "device_busy:1234"])
+    os.close(w)
+    with os.fdopen(r) as f:
+        text = f.read()
+    assert len(text.splitlines()) == 2
+    assert read_end_reason(text) == ["current_site_stale:s10a", "device_busy:1234"]
+    assert read_close_verdict(text)["stop"] == "confirmed"
+    assert read_end_reason('{"t":"hub_close"}\nnot json\n') is None
+    write_end_reason(None, mode="operating", why=["x"])  # no fd: nothing, no error
+
+
+def test_a_long_end_list_is_bounded_well_under_a_pipe_buffer():
+    """Codex PR-3 r1 P2-4: the hub reads the line after the child ended, so it never fills the pipe."""
+    from forklift_core.live.handover_gate import END_ITEMS_MAX
+
+    r, w = os.pipe()
+    write_end_reason(w, mode="operating", why=["x" * 5000] * 500)
+    os.close(w)
+    with os.fdopen(r) as f:
+        text = f.read()
+    why = read_end_reason(text)
+    assert len(text.encode()) <= 3500 and why[-1].endswith("more") and why[0].startswith("xxx")
+    r, w = os.pipe()
+    write_end_reason(w, mode="operating", why=["거부" * 300] * 30)  # Korean: three bytes a character (r2 P2-4)
+    write_end_reason(w, mode="operating", why=["가" * 5000])
+    os.close(w)
+    with os.fdopen(r, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    assert all(len(x.encode()) <= 3500 for x in lines) and len(lines) == 2
+    assert read_end_reason(lines[0])[-1].endswith("more") and read_end_reason(lines[1])[0].startswith("가")
+    assert END_ITEMS_MAX == 24
+
+
+def test_a_long_close_verdict_is_bounded_too():
+    """Codex PR-3 r3 P2-2: a long exception text in the closing verdict never fills the pipe."""
+    r, w = os.pipe()
+    write_close_verdict(w, mode="operating", stop="unconfirmed", reason="x" * 100000, detail={"e": "y" * 100000})
+    os.close(w)
+    with os.fdopen(r) as f:
+        text = f.read()
+    v = read_close_verdict(text)
+    assert len(text) < 2000 and v["stop"] == "unconfirmed" and len(v["reason"]) == 300
+    assert v["detail"] == {"truncated": True}

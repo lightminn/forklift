@@ -2,7 +2,9 @@
 # The console hub on the vehicle Jetson, as forklift-console.service runs it (deploy/jetson/README.md, "Console hub").
 # Runs tools/console_hub.py from the repository checkout in the foreground. Each mode's backend is started by its own
 # start script with its own settings file, as before: ~/.config/forklift-teleop/teleop_console_run.sh (env
-# ~/.config/forklift-teleop/env) and ~/.config/forklift-bench/bench_console_run.sh (env ~/.config/forklift-bench/env).
+# ~/.config/forklift-teleop/env), ~/.config/forklift-bench/bench_console_run.sh (env ~/.config/forklift-bench/env) and
+# the operating run's ~/.config/forklift-operating/operating_console_run.sh (env ~/.config/forklift-operating/env;
+# switched to on the page only, never a start mode).
 #
 # Settings (environment, or ~/.config/forklift-console/env, KEY=value lines read by bash):
 #   CONSOLE_MODE    the mode at start: teleop | bench | off                  (default teleop; console_mode.sh sets it)
@@ -52,6 +54,9 @@ if [ -x "$scripts/forklift-teleop/teleop_console_run.sh" ]; then
 fi
 if [ -x "$scripts/forklift-bench/bench_console_run.sh" ]; then
   args+=(--child "bench=$scripts/forklift-bench/bench_console_run.sh")
+fi
+if [ -x "$scripts/forklift-operating/operating_console_run.sh" ]; then
+  args+=(--child "operating=$scripts/forklift-operating/operating_console_run.sh")
 fi
 log "repo $(git -C "$CONSOLE_REPO" rev-parse --short HEAD 2>/dev/null || echo '?'), mode $CONSOLE_MODE, port $CONSOLE_PORT"
 cd "$CONSOLE_REPO" || exit 2

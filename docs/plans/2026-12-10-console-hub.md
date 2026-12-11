@@ -242,7 +242,7 @@ These last fixes are unit-tested (each test fails with its fix disabled) but not
   - `CONSOLE_HUB_PORT`: the loopback port the child serves on (8770);
   - `CONSOLE_HUB_ARGS`: `--handover-gate --hub-fd N`, the write end of a pipe for the PR-1a closing verdict.
   - The child's output goes to the hub's journal prefixed `[mode]`; the last 30 lines are kept for the stop-reason row.
-- **Switch** (serialized, one at a time): SIGTERM to the child alone; wait for it and its process group up to the mode's stop limit (teleop 90 s, bench 15 s, operating 45 s), then SIGKILL to the group; read the verdict; wait up to 10 s for the board's executor lock to be free; start the new child; wait until it answers an HTTP GET (60 s).
+- **Switch** (serialized, one at a time): SIGTERM to the child alone; wait for it and its process group up to the mode's stop limit (teleop 90 s, bench 15 s, operating 90 s since PR-3), then SIGKILL to the group; read the verdict; wait up to 10 s for the board's executor lock to be free; start the new child; wait until it answers an HTTP GET (60 s).
   - The lock is read from `/proc/locks` against the device node's `stat` (`executor_lock.path_holder`). The device is never opened, so DTR is not touched.
   - An unconfirmed stop (no verdict, a verdict saying unconfirmed, or a SIGKILL) is kept as `last_stop.warning` ("이전 모드의 정지 확인 없음: …"), and the next child starts; its hand-over gate holds motion.
   - A failed switch is kept as `failed` (step `lock` | `start` | `restart_limit`, reason, last lines, exit code, and the board's holder pid and command). `revert` starts the previous mode through the same steps.
@@ -373,3 +373,61 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 | P2-1 | A bench restarted by the hub in the same epoch inherited an earlier tab's late-start open | The late-start intent also carries the child's pid; another pid cancels it |
 | P2-2 | A reopened `/hub/api` dropped the late-start intent | Kept across the reopen; the first status of the new socket checks epoch and pid |
 | P2-3 | `console_run.sh` built the web root from `CONSOLE_REPO` before its `cd`, so a relative repo pointed twice into it | It passes `console/web` under the `cd`; the hub resolves it |
+
+
+## 6. PR-3: the operating profile (implemented)
+
+- `deploy/jetson/operating_console_run.sh` (installed by `console_mode.sh` to `~/.config/forklift-operating/`,
+  registered by `console_run.sh` as `--child operating=...` when present): `real_autonomy.py --run --client real` on the
+  current-site pointer's four paths (`site_pointer.read_pointer`, so the run's own step-3c check compares the same
+  registered copies), a new `--out-dir` per start (named, not made: the run refuses one that exists), the scan
+  service's `scan_sdk.sock`, `--imu-device d435i`, `--record-recognition` with the field sheet's 10 GiB floor, BLAS on
+  one thread, the hub's port, flags and web root. No `--slam-bridge`: the run launches its own.
+  `SLAM_BUNDLE_ROOT` falls back to the teleop console's env file (one site for both).
+- Not a start mode: `console_mode.sh` and `console_run.sh` keep `teleop | bench | off`, so a power-up never begins a run.
+  The hub already never restarts `operating`.
+- **Refusals in the list's words.** The run prints its result as indented JSON, so the hub's last output line was `}`.
+  Every printed result under `--hub-fd` now also writes a `hub_end` line on that fd (`handover_gate.write_end_reason`):
+  the refusal list, else the end row's refusals, else its end reason. The start script writes the same line for its
+  own refusals (no pointer, no bundle root). The hub keeps it as `failed.why` (a start that ended before listening:
+  "operating 시작 거부: a · b") and `last_exit.why`; the page shows those words in place of the last line, and an
+  operating run that ended with exit 0 in the wait tone ("운용 콘솔이 끝남").
+- Tests: the script's argument list (stand-in Python) and its refusals on the hub's fd; the same list through the real
+  CLI's own check (`main`, `run_real` stubbed); the hub's refusal and end rows (fake child `refuse_now`, `end_why`);
+  page rows (node); and `tests/integration/test_console_hub_three_modes_hil.py`: one page through the hub, teleop armed
+  → operating (lease through the hub, mission submitted, ARM after `handover_open`) → bench → off, the holder alone
+  switching and each closing verdict read before the next start (teleop and operating confirmed). The operating child
+  there is the HIL path (`hub_env_child.py`), since the real CLI refuses a pty.
+
+**Codex PR-3 round 1** (no P1; six P2, all taken):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A pointer copied from another root sent the run to that root's registry and maps | The script refuses `pointer_paths` unless the pointer's `bundle_root` and `registry` resolve to the configured root and its `site_registry.yaml` (the teleop site map's rule) |
+| P2-2 | The hub waited on `CONSOLE_DEVICE` while the run opened `OPERATING_DEVICE` | The hub passes `CONSOLE_HUB_DEVICE`; the operating script opens that board |
+| P2-3 | A `--hub-fd` number that was not an inherited pipe could be a later open's (the board's) | `real_autonomy` keeps it only when it is a FIFO at start (`_hub_pipe`) |
+| P2-4 | A long refusal list could fill the pipe the hub reads only after the exit | A `hub_end` line keeps 24 reasons of 200 characters (+ "n more"), under 6 KB |
+| P2-5 | 45 s could cut the run's closing before its SLAM bridge's 40 s | Operating's stop limit is 90 s, as teleop's |
+| P2-6 | A finished mission whose closing DISARM was unconfirmed showed only `mission_done` | The ended row adds the same run's `hub_close` "정지 확인 없음: reason" and drops the finished tone |
+
+**Codex PR-3 round 2** (no P1; three r1 items not closed and one new P2, all taken; round 3 is the last):
+
+| # | Finding | Change |
+|---|---|---|
+| r1 P2-1/2 | `OPERATING_EXTRA` came after the fixed arguments, so its `--device` / `--bundle-root` / `--registry` won | The extra arguments go first; argparse keeps the last, so the hub's board, the pointer's paths, the run folder and the hub's flags are final |
+| r1 P2-3 | The closing verdict still wrote to the unchecked `args.hub_fd` | `main` replaces `args.hub_fd` with the checked fd: both hub writes use it |
+| r1 P2-4 | The cap counted characters (Korean is three bytes each) | The line is bounded in bytes (3500, under one page); the last reasons give way to "+n more" |
+| new | An operating end with no closing verdict (killed, fd lost) could read as finished | Without a verdict the ended row says "종료 판정 없음" and is never in the finished tone (exit 2 excepted: the run's refusals end before a motion session, though some after the board opened) |
+
+
+**Codex PR-3 round 3** (no P1; three P2, all taken; the last round, so checked by tests, not a fourth review):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | `OPERATING_EXTRA` could give the run its own LAN console, taking the lease past the hub's switch rule | The script refuses `--console-lan`, `--console-origin-host`, `--host`, `--port`, `--hub-fd`, `--handover-gate` and `--web-root` in it |
+| P2-2 | `hub_close` was unbounded on the same pipe | Its reason keeps 300 characters and its detail 1000 bytes (else `{"truncated": true}`) |
+| P2-3 | A console that ran and ended by itself left `last_stop` at an older mode's verdict, so a later switch lost the warning | A child that listened and then ended by itself sets `last_stop` from its own verdict (the switch's record shape) |
+
+- ws1 27721 (b91997f1d): `test_launch_lines_mode` caught the script's launch line without a mode. The script now names it:
+  `OPERATING_MODE=full` (default, `--full-transport`, the operating default) or `s10` (`--stop-at-lift`); a mode flag in
+  `OPERATING_EXTRA` is refused.

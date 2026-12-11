@@ -145,7 +145,8 @@ def test_the_switch_installs_the_hub_sets_its_start_mode_and_stops_the_old_units
     cfg = tmp_path / ".config"
     for rel, src in (("forklift-console/console_run.sh", JETSON / "console_run.sh"),
                      ("forklift-teleop/teleop_console_run.sh", JETSON / "teleop_console_run.sh"),
-                     ("forklift-bench/bench_console_run.sh", REPO / "deploy" / "bench" / "bench_console_run.sh")):
+                     ("forklift-bench/bench_console_run.sh", REPO / "deploy" / "bench" / "bench_console_run.sh"),
+                     ("forklift-operating/operating_console_run.sh", JETSON / "operating_console_run.sh")):
         assert (cfg / rel).read_bytes() == src.read_bytes() and os.access(cfg / rel, os.X_OK)
     unit = tmp_path / "cfg" / "systemd" / "user" / "forklift-console.service"
     assert unit.read_bytes() == (JETSON / "forklift-console.service").read_bytes()
@@ -188,3 +189,141 @@ def test_the_switch_status_and_its_refusals(tmp_path):
     assert r.returncode == 0 and "forklift-console" in r.stdout and "start mode: off" in r.stdout
     r = subprocess.run(["bash", script, "operating"], env=env, capture_output=True, text=True, timeout=10)
     assert r.returncode == 2 and "usage" in r.stderr
+
+
+# --- console hub PR-3: the operating run's start script ---------------------------------------------------------------
+def _operating_rig(tmp_path, pointer=True):
+    """A checkout with real_autonomy.py in place and the real package under src (the pointer is read with it); the
+    Python stand-in runs ``-c`` with this interpreter, answers the scan folder and records the run's arguments."""
+    import json
+    import sys
+
+    repo = tmp_path / "repo"
+    (repo / "tools").mkdir(parents=True)
+    (repo / "tools" / "real_autonomy.py").write_text("")
+    (repo / "src").symlink_to(REPO / "src")
+    out = tmp_path / "args"
+    py = tmp_path / "py"
+    py.write_text("#!/usr/bin/env bash\n"
+                  f"if [ \"$1\" = -c ]; then exec {sys.executable} \"$@\"; fi\n"
+                  "if [ \"$1\" = tools/scan_service.py ]; then echo /scan/dir; exit 0; fi\n"
+                  f"printf '%s\\n' \"$PWD\" \"$PYTHONPATH\" \"$OPENBLAS_NUM_THREADS\" \"$@\" > {out}\n")
+    py.chmod(0o755)
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    if pointer:
+        site = {k: str(tmp_path / "survey" / f"{k}.yaml") for k in ("s10a", "site_record")}
+        (bundles / "current_site.json").write_text(json.dumps({
+            "kind": "current_site/1", **site, "registry": str(bundles / "site_registry.yaml"),
+            "bundle_root": str(bundles), "journal": "j", "map_id": "m", "registration_id": "r",
+            "s10a_sha256": "0" * 64, "site_record_sha256": "1" * 64}))
+    cfg = tmp_path / "cfg" / "forklift-operating"
+    cfg.mkdir(parents=True)
+    runs = tmp_path / "runs"
+    (cfg / "env").write_text(f"OPERATING_REPO={repo}\nOPERATING_PY={py}\nOPERATING_DEVICE=/dev/forklift-mcu\n"
+                             f"OPERATING_RUNS={runs}\nSLAM_BUNDLE_ROOT={bundles}\nOPERATING_RECORD_RECOGNITION=on\n")
+    return repo, out, runs, bundles, cfg / "env"
+
+
+def _run_operating(tmp_path, **env):
+    r_fd, w_fd = os.pipe()
+    script = str(JETSON / "operating_console_run.sh")
+    try:
+        r = subprocess.run(["bash", script], env=_env(tmp_path, CONSOLE_HUB_PORT="8770",
+                                                      CONSOLE_HUB_ARGS=f"--handover-gate --hub-fd {w_fd}", **env),
+                           capture_output=True, text=True, timeout=20, pass_fds=(w_fd,))
+    finally:
+        os.close(w_fd)
+    with os.fdopen(r_fd) as f:
+        return r, f.read()
+
+
+def test_the_operating_script_runs_the_registered_site_into_a_new_run_folder_with_the_hubs_arguments(tmp_path):
+    assert os.access(JETSON / "operating_console_run.sh", os.X_OK)
+    repo, out, runs, bundles, _ = _operating_rig(tmp_path)
+    r, hub = _run_operating(tmp_path, CONSOLE_HUB_WEB_ROOT="/srv/web root")
+    assert r.returncode == 0, r.stdout + r.stderr
+    cwd, pypath, blas, *args = out.read_text().splitlines()
+    made = [Path(args[args.index("--out-dir") + 1])]
+    # the folder is named, not made: the run refuses an --out-dir that exists (a new one per run)
+    assert cwd == str(repo) and pypath == str(repo / "src") and blas == "1" and runs.is_dir()
+    assert made[0].parent == runs and made[0].name.startswith("run_") and not made[0].exists() and hub == ""
+    w_fd = args[args.index("--hub-fd") + 1]
+    assert args == ["tools/real_autonomy.py", "--run", "--client", "real", "--full-transport", "--device", "/dev/forklift-mcu",
+                    "--scan-socket", "/scan/dir/scan_sdk.sock", "--s10a", str(tmp_path / "survey" / "s10a.yaml"),
+                    "--site-record", str(tmp_path / "survey" / "site_record.yaml"),
+                    "--registry", str(bundles / "site_registry.yaml"), "--bundle-root", str(bundles),
+                    "--imu-device", "d435i", "--out-dir", str(made[0]), "--port", "8770", "--record-recognition",
+                    "--handover-gate", "--hub-fd", w_fd, "--web-root", "/srv/web root"]
+    assert "--slam-bridge" not in args  # the run starts its own bridge
+
+
+def test_the_operating_script_says_a_missing_site_on_the_hubs_fd(tmp_path):
+    from forklift_core.live.handover_gate import read_end_reason
+
+    _operating_rig(tmp_path, pointer=False)
+    r, hub = _run_operating(tmp_path)
+    why = read_end_reason(hub)
+    assert r.returncode == 2 and why and why[0].startswith("no_current_site: no readable pointer"), (r.stdout, hub)
+    _, _, _, _, env_file = _operating_rig(tmp_path / "b")
+    env_file.write_text(env_file.read_text().replace("SLAM_BUNDLE_ROOT=", "#"))
+    r, hub = _run_operating(tmp_path / "b")
+    assert r.returncode == 2 and read_end_reason(hub)[0].startswith("SLAM_BUNDLE_ROOT unset"), r.stdout
+    # the teleop console's value is the one site for both
+    teleop_env = tmp_path / "b" / "cfg" / "forklift-teleop" / "env"
+    teleop_env.parent.mkdir(parents=True)
+    teleop_env.write_text(f"TELEOP_PORT=1\nSLAM_BUNDLE_ROOT={tmp_path / 'b' / 'bundles'}\n")
+    r, hub = _run_operating(tmp_path / "b")
+    assert r.returncode == 0 and hub == "", r.stdout + hub
+
+
+def test_the_operating_run_is_a_hub_child_and_never_a_start_mode():
+    run = (JETSON / "console_run.sh").read_text()
+    assert '--child "operating=$scripts/forklift-operating/operating_console_run.sh"' in run
+    assert "teleop|bench|off) ;;" in run  # CONSOLE_MODE=operating is refused at the hub's start
+
+
+def test_the_operating_script_opens_the_hubs_board_and_refuses_a_pointer_from_another_root(tmp_path):
+    """Codex PR-3 r1 P2-1/P2-2: the board the hub waited on, and a pointer naming this root and its registry only."""
+    import json
+
+    from forklift_core.live.handover_gate import read_end_reason
+
+    _, out, _, bundles, _ = _operating_rig(tmp_path)
+    env_file = tmp_path / "cfg" / "forklift-operating" / "env"
+    env_file.write_text(env_file.read_text() + "OPERATING_EXTRA='--device /dev/other --bundle-root /x --registry /y'\n")
+    r, _ = _run_operating(tmp_path, CONSOLE_HUB_DEVICE="/dev/hub-board")
+    assert r.returncode == 0, r.stdout
+    args = out.read_text().splitlines()[3:]
+    last = {k: args[len(args) - 1 - args[::-1].index(k) + 1] for k in ("--device", "--bundle-root", "--registry")}
+    # the extra arguments come first: argparse keeps the last, the hub's board and the pointer's paths
+    assert last == {"--device": "/dev/hub-board", "--bundle-root": str(bundles),
+                    "--registry": str(bundles / "site_registry.yaml")}, args
+    ptr = json.loads((bundles / "current_site.json").read_text())
+    other = tmp_path / "other"
+    other.mkdir()
+    (bundles / "current_site.json").write_text(json.dumps({**ptr, "bundle_root": str(other),
+                                                           "registry": str(other / "site_registry.yaml")}))
+    r, hub = _run_operating(tmp_path)
+    assert r.returncode == 2 and read_end_reason(hub)[0].startswith("pointer_paths"), (r.stdout, hub)
+
+
+def test_the_operating_script_refuses_extra_arguments_that_serve_the_page_itself(tmp_path):
+    """Codex PR-3 r3 P2-1: the hub serves the page and judges the lease; the run never opens its own LAN console."""
+    from forklift_core.live.handover_gate import read_end_reason
+
+    _, _, _, _, env_file = _operating_rig(tmp_path)
+    env_file.write_text(env_file.read_text() + "OPERATING_EXTRA='--console-lan --console-origin-host 10.0.0.2'\n")
+    r, hub = _run_operating(tmp_path)
+    assert r.returncode == 2 and read_end_reason(hub)[0].startswith("OPERATING_EXTRA may not set --console-lan"), r.stdout
+
+
+def test_the_operating_script_runs_s10_when_asked_and_refuses_another_mode(tmp_path):
+    _, out, _, _, env_file = _operating_rig(tmp_path)
+    env_file.write_text(env_file.read_text() + "OPERATING_MODE=s10\n")
+    r, _ = _run_operating(tmp_path)
+    args = out.read_text().splitlines()[3:]
+    assert r.returncode == 0 and "--stop-at-lift" in args and "--full-transport" not in args, r.stdout
+    env_file.write_text(env_file.read_text() + "OPERATING_MODE=fast\n")
+    r, _ = _run_operating(tmp_path)
+    assert r.returncode == 2 and "OPERATING_MODE must be full or s10" in r.stdout

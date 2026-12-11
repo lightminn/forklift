@@ -131,3 +131,31 @@ test("the hand-over gate: what it waits for, and what it opened on (Codex PR-2 r
   assert.equal(off.tone, "wait");
   assert.match(off.text, /출력 꺼짐만 확인\(차 정지는 재지 않음\) 3.0 s$/);
 });
+
+test("an operating refusal and end read in their own words, not the JSON's last line (PR-3)", () => {
+  const refused = hubView(st({ mode: "operating", child: null, previous_mode: "teleop",
+                               failed: { step: "start", mode: "operating", code: 2, tail: ["  ]", "}"],
+                                         why: ["current_site_stale:s10a", "device_busy:77"],
+                                         reason: "operating 시작 거부: current_site_stale:s10a · device_busy:77" } }));
+  assert.equal(refused.why.text, "모드 전환 실패 (새 모드 시작): operating 시작 거부: current_site_stale:s10a · device_busy:77");
+  assert.equal(refused.action.kind, "revert");
+  const done = hubView(st({ mode: "operating", child: null,
+                            last_exit: { mode: "operating", pid: 9, code: 0, tail: ["}"], why: ["mission_done"],
+                                         verdict: { t: "hub_close", stop: "confirmed" } } }));
+  assert.deepEqual([done.why.tone, done.why.text], ["wait", "운용 콘솔이 끝남 (exit 0): mission_done"]);
+  assert.deepEqual([done.action.kind, done.action.to], ["mode", "operating"]);
+  const fault = hubView(st({ mode: "operating", child: null,
+                             last_exit: { mode: "operating", pid: 9, code: 1, tail: ["}"], why: ["real_startup_slow:slam_launch"] } }));
+  assert.deepEqual([fault.why.tone, fault.why.text],
+                   ["bad", "운용 콘솔이 종료됨 (exit 1): real_startup_slow:slam_launch · 종료 판정 없음"]);
+  // exit 0 without a closing verdict is not shown as finished (Codex PR-3 r2 new P2)
+  const lost = hubView(st({ mode: "operating", child: null,
+                            last_exit: { mode: "operating", pid: 9, code: 0, why: ["mission_done"], verdict: null } }));
+  assert.deepEqual([lost.why.tone, lost.why.text], ["bad", "운용 콘솔이 종료됨 (exit 0): mission_done · 종료 판정 없음"]);
+  // a finished mission whose closing DISARM was not confirmed says so beside its end (Codex PR-3 r1 P2-6)
+  const held = hubView(st({ mode: "operating", child: null,
+                            last_exit: { mode: "operating", pid: 9, code: 1, why: ["mission_done"],
+                                         verdict: { t: "hub_close", stop: "unconfirmed", reason: "disarm_unconfirmed" } } }));
+  assert.deepEqual([held.why.tone, held.why.text],
+                   ["bad", "운용 콘솔이 종료됨 (exit 1): mission_done · 정지 확인 없음: disarm_unconfirmed"]);
+});

@@ -322,8 +322,12 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
 - `<조사 폴더>/site_record.yaml`, `$SLAM_BUNDLE_ROOT/site_registry.yaml`
 - `$SLAM_BUNDLE_ROOT/current_site.json` — 지금 운영 현장. 위 세 경로와 해시가 들어 있다.
 
-운영 실행은 아직 이 포인터를 읽지 않고 SLAM 브리지도 띄우지 않는다. 그래서 그날은 **터미널 둘**로 돌린다. 이 임시 절차는
-자동 기동과 `current_site_refusal` 을 넣는 다음 PR 이 머지되면 바뀐다. 그 PR 뒤에도 띄워 둔 브리지 소켓을 넘기는 길은 남는다.
+**콘솔 허브의 "운용" 버튼(허브 PR-3)이 기본 경로다.** 콘솔 맨 위 모드 막대에서 운용을 누르면 허브가 원격조종을 닫고
+`operating_console_run.sh` 로 아래 둘째 줄과 같은 운영 실행을 띄운다(포인터의 네 경로, 실행마다 새 폴더
+`~/hwday/operating/run_<시각>_<pid>/`, 자체 SLAM 브리지, 10 GiB 아래면 `--record-recognition` 뺌). 거부되면 맨 위 줄에
+거부 목록이 그대로 나오고, 실행이 끝나면 "다시 켜기"로 다음 실행을 띄운다. 설정은 `~/.config/forklift-operating/env`
+(`SLAM_BUNDLE_ROOT` 는 없으면 원격조종 env 의 값). 아래 손 줄은 허브 없이 돌릴 때(콘솔을 내린 채)와 띄워 둔 브리지
+소켓을 넘길 때 쓴다.
 
 ```bash
 # 터미널 1: 운영 브리지(현재 현장의 묶음·파라미터·레이저로 뜬다). 준비되면 JSON 한 줄의 "socket" 을 읽는다

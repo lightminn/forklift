@@ -179,9 +179,10 @@ def write_close_verdict(fd: int | None, *, mode: str, stop: str, reason: str | N
     No fd: nothing. A write error is swallowed -- the child's own close must go on."""
     if fd is None:
         return
-    row = {"t": "hub_close", "mode": mode, "stop": stop, "reason": reason}
+    # bounded like hub_end: the hub reads after the child ended (Codex PR-3 r3 P2-2)
+    row = {"t": "hub_close", "mode": mode, "stop": stop, "reason": None if reason is None else str(reason)[:300]}
     if detail is not None:
-        row["detail"] = detail
+        row["detail"] = detail if len(json.dumps(detail, default=str)) <= 1000 else {"truncated": True}
     try:
         os.write(int(fd), (json.dumps(row, separators=(",", ":")) + "\n").encode())
     except OSError:
@@ -201,5 +202,49 @@ def read_close_verdict(text: str) -> dict | None:
     return found
 
 
+END_ITEMS_MAX, END_ITEM_MAX, END_LINE_BYTES = 24, 200, 3500  # a hub_end line stays under one page (PIPE_BUF 4096)
+
+
+def write_end_reason(fd: int | None, *, mode: str, why: list[str]) -> None:
+    """Why a child ended, for the hub's top row (console hub PR-3): one ``hub_end`` JSON line on ``fd`` -- the
+    operating run's refusal list in its own words, or its end reason. No fd or nothing to say: nothing. A write error
+    is swallowed (the child's own end goes on)."""
+    if fd is None or not why:
+        return
+    # bounded far below a pipe's buffer: the hub reads it after the child ends (Codex PR-3 r1 P2-4)
+    items = [str(w)[:END_ITEM_MAX] for w in why[:END_ITEMS_MAX]]
+    if len(why) > END_ITEMS_MAX:
+        items.append(f"+{len(why) - END_ITEMS_MAX} more")
+    def line(rows):
+        return (json.dumps({"t": "hub_end", "mode": mode, "why": rows}, separators=(",", ":"), ensure_ascii=False)
+                + "\n").encode()
+
+    # bytes, not characters (Korean is three each; Codex PR-3 r2 P2-4): the last reasons go until the line fits
+    total = len(why)
+    while len(line(items)) > END_LINE_BYTES and len(items) > 1:
+        items = items[:-2] if items[-1].startswith("+") else items[:-1]
+        items.append(f"+{total - len(items)} more")
+    data = line(items)
+    if len(data) > END_LINE_BYTES:
+        data = line([items[0].encode()[:END_LINE_BYTES // 2].decode(errors="ignore")])
+    try:
+        os.write(int(fd), data)
+    except OSError:
+        pass
+
+
+def read_end_reason(text: str) -> list[str] | None:
+    """The last ``hub_end`` line's reasons, or None."""
+    found = None
+    for line in (text or "").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("t") == "hub_end" and isinstance(row.get("why"), list):
+            found = [str(w) for w in row["why"]]
+    return found
+
+
 __all__ = ["COUNT_TOL", "FRESH_S", "HandoverGate", "disarm_answered", "NO_WHEEL_STAND_S", "SAMPLE_GAP_S", "STAND_S",
-           "read_close_verdict", "write_close_verdict"]
+           "read_close_verdict", "read_end_reason", "write_close_verdict", "write_end_reason"]
