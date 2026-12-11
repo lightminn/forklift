@@ -174,9 +174,18 @@ def test_a_count_burst_before_the_arm_is_reported_and_degrade_arms(run):
     2026-12-11-fw-minimal-stops row 14) -- the board stays DISARMED with the jump bit, and the DEGRADE ARM is taken."""
     r = run("--hand-turn-wheel", "0", "--hand-turn-revs", "20", "--hand-turn-ms", "300", "--hand-turn-duration-ms",
             "5", floor=tb.no_scan, degrade=True)
-    r.cycles(40)
-    st = r.b.host.state
-    assert st.mode == Mode.DISARMED and st.fault_flags & FaultFlag.ENCODER_JUMP_L, st
+    seen = []  # the accepted STATEs' history (Codex fw r2 P2): the bit is held a second, a late cycle may miss it
+
+    def burst(_rec):
+        for smp in r.b.core.samples:
+            st = smp.state
+            assert st.mode != Mode.FAULT, st
+            if st.mode == Mode.DISARMED and st.fault_flags & FaultFlag.ENCODER_JUMP_L:
+                seen.append(st)
+        return bool(seen)
+
+    r.cycles(200, until=burst)
+    assert seen, r.b.host.state
     r.to_ready()
     assert r.b.host.state.mode == Mode.ARMED
 
