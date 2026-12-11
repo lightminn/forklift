@@ -1,6 +1,6 @@
 # The real truck's steering play countermeasure (lead 2026-12-12)
 
-Status: plan rev 3 (Codex plan review 3: P1 asymmetric range, P1 unknown contact -> standing presteer; P2 frames, ④a at_cap. Review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
+Status: plan rev 4 (Codex plan review 4: P1 the wheel angle needs both halves verified -> symmetric trial and learn dropped; P2 presteer room, replan conditions, mismatch tolerance. Review 3: P1 asymmetric range, P1 unknown contact -> standing presteer; P2 frames, ④a at_cap. Review 2: P1 unknown contact side; P2 scan check, travel inputs, pocket condition, conditions of use. Review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
 left "a separate decision with 3.1b") and `docs/plans/2026-12-11-play-learner-record-only.md`.
 
 ## 1. The question
@@ -54,21 +54,27 @@ assume it): (A) or a new bound is then a separate decision. The mechanism's room
 
 D1. Off by absence (Codex review 1 P2): no new field in today's `vehicle.yaml`, so its hash, the C2 / C13 approvals
 and the calibration ID stay as they are (no `measured: false` sub-provenance, which C12 refuses). When the day's
-value is entered, `steering_control.play_compensation` is added: `{mode: fixed | learn, half_up_rad, half_down_rad,
+value is entered, `steering_control.play_compensation` is added: `{mode: fixed, half_up_rad, half_down_rad,
 mechanism_end_rad: 0.529, provenance: {source: <row ④ / ④a record>, measured: true}}`, and the changed file goes
 through the same approvals as any `vehicle.yaml` change. Modes:
 - absent: today's behaviour exactly -- the core's `steer_play` stays None.
-- `fixed`: the learner with fixed halves (learning off). Per side only where ④a gave both sides a valid result and
-  their sum agrees with ④'s full play in that load / direction condition (Codex Q3). Off first (Codex review 3 P2):
-  ④a `at_cap` on either side, or ④a and ④ disagreeing beyond the field sheet's limit
-  (`docs/plans/2026-12-09-truck-day-order-sheet.md` row ④a) -- not a symmetric fallback. Only where ④a was not run,
-  one symmetric value (④'s full play / 2) as a trial. The entry lists the conditions it was measured in
-  (`conditions: [unloaded_forward, unloaded_reverse, loaded_forward, loaded_reverse]`, a subset). The gate is per run:
-  if the mission's legs need a condition outside the list, the option is off for the whole run -- no inverse, no
-  wheel-side pose, no play range in the permit, exactly today's behaviour -- with a warning and the run goes on
-  (never switched mid-run).
-- `learn`: the 3.1b learner live, after the record-only comparison passes and the gyro samples reach the core (today
-  `ImuSource` drops them: a qualified C7 alone does not open it).
+- `fixed` (the only mode of this plan): the learner with fixed halves (learning off), **both halves verified**
+  (Codex review 4 P1: a known contact side pins the wheel angle only when each side's half is right -- a symmetric
+  0.040 / 0.040 for a real 0.055 / 0.025 leaves the wheel estimate 0.015 off). Enabled only when, in every condition
+  listed, ④a gave both sides a valid result (`complete`, not `at_cap`, no uncrossed or mismatched metres) and
+  `|half_up + half_down - ④ full play| <= 0.010 rad` (about 6.5 KTH counts; the ④ measurement's own resolution is the
+  open question for the day), with the lead's explicit agreement recorded with the entry. Otherwise off -- no
+  symmetric trial. The residual wheel-angle error is then within that tolerance, against up to h (0.0585) between
+  motor q and wheels today: the permit's single arc is closer to the wheels than it is now.
+- `learn` is not part of this plan (it needs the gyro samples in the core and a learned sum checked against ④ before
+  it may declare contact; a later plan).
+
+The entry lists the conditions it was verified in (`conditions: [unloaded_forward, unloaded_reverse,
+loaded_forward, loaded_reverse]`). The gate is per run and counts what the mission may add (Codex review 4 P2): the
+full transport mission can add reverse travel in recovery and replans (the 8.1 blocked return backoff up to
+`real_blocked_backoff_m` 0.60, the return start backoff), so it needs all four; a mission that needs a condition outside
+the list runs with the option off for the whole run -- no inverse, no wheel-side pose, today's behaviour -- with a
+warning (never switched mid-run).
 
 D2. Motor side and wheel side split (Codex review 1 P1).
 - a. The inverse changes only the steering target sent in DRIVE: `q_motor = q_target + side x h_side`, clipped
@@ -81,8 +87,12 @@ D2. Motor side and wheel side split (Codex review 1 P1).
   reboot, a STATE gap or a lost KTH sample (the corrected odometry's play detector rule): the wheel may be anywhere in
   `[q - h_up, q + h_down]` (pushed up, the wheel trails h_up below; Codex review 3 P1). Three arcs cannot cover the
   curvatures between them (review 3 P1), so the truck does not translate while the side is unknown: a standing
-  presteer turns the motor one full play (h_up + h_down) toward the next target's side, which fixes the contact side,
-  then driving resumes (a standing steering move, as the presteer the core already does; the wheels at zero). The B
+  presteer turns the motor one full play (④'s measured full play, the independent bound -- never a learned sum)
+  in one direction on continuous valid KTH readings, which fixes the contact side; the direction is the one with room
+  for it inside the mechanism ends minus the margin, toward the centre when both have room (Codex review 4 P2: near
+  the cap there is no room toward the target); then the target is approached with the wheel model following, and
+  driving resumes. After a STATE gap while driving, the existing break handling stops the truck and its standstill is
+  confirmed on the encoders before this presteer. The B
   bound widens over the whole range while unknown. `RealKinematics.finalize`, the speed re-limit and the rear-wheel frame watch take its curvature
   for the wheel speeds; the drive permission's stop arc takes `q_wheel`; the B stop bound widens over the measured q,
   `q_wheel`, and the compensated AUTO ends (`q_auto + h`) by the response and the backlash as now; C keeps the sent
@@ -97,7 +107,7 @@ D2. Motor side and wheel side split (Codex review 1 P1).
   Absent option: one pose, the motor q, as today.
 
 D3. Refusals before ARM: a half missing, negative or above `STEERING_BACKLASH_RAD / 2`, provenance not measured,
-`q_auto + h` above `mechanism_end_rad - margin`, `learn` without gyro samples reaching the core.
+`q_auto + h` above `mechanism_end_rad - margin`, the ④a / ④ agreement or the lead's record missing.
 
 D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
 core's own `pocket_phase` condition, core 2899: it starts up to 0.20 m before the docking straight on a known pallet,
@@ -125,4 +135,4 @@ against the gyro-measured curvature (the 3.1b record).
 Q1. (B) over (A) for this truck, given the cap is software and the mechanism has 0.295 rad of room?
 Q2. (answered, Codex review 1) The operating odometry feeds SLAM and the entry alignment: it turns with the
 wheel-side estimate from the motor history through the play (D2c).
-Q3. (answered) Per side only where ④a and ④ agree in that condition; otherwise symmetric ④ / 2 as a trial (D1).
+Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010 rad with the lead's agreement; no symmetric trial (D1).
