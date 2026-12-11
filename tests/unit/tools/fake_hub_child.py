@@ -1,6 +1,9 @@
 """A backend as the console hub starts it (tests/unit/tools/test_console_hub.py): serves CONSOLE_HUB_PORT, writes its
 closing verdict on the --hub-fd it was given. Behaviour from FAKE_CHILD (comma separated):
   exit_now     exits 3 at once, after a line on stdout
+  refuse_now   exits 2 at once, its refusal list on the hub fd (a hub_end line) and an indented JSON on stdout, as the
+               operating run does (console hub PR-3)
+  end_why      on SIGTERM-less exit (``exit`` sent on a control socket) ends 0 with a hub_end line ``mission_done``
   ignore_term  ignores SIGTERM (the hub must SIGKILL it)
   unconfirmed  its verdict says the stop was not confirmed
   lease=<id>   answers a control client's hello {"t": "hello", "client_id": ...} with a state saying <id> holds the
@@ -34,6 +37,11 @@ def main() -> int:
     if "exit_now" in opts:
         print("refused: fake failure", flush=True)
         return 3
+    if "refuse_now" in opts:
+        print(json.dumps({"run": False, "refused": ["current_site_stale:s10a", "device_busy:77"]}, indent=2), flush=True)
+        if fd is not None:
+            os.write(fd, b'{"t":"hub_end","mode":"operating","why":["current_site_stale:s10a","device_busy:77"]}\n')
+        return 2
     held = None
     for o in opts:
         if o.startswith("hold="):
@@ -54,6 +62,11 @@ def main() -> int:
                 await ws.send(json.dumps({"t": "ack", "of": "lease_request", "request_id": "r1",
                                           "lease_id": f"L-{lease}"}))
                 continue
+            if m == "exit" and "end_why" in opts:
+                if fd is not None:
+                    os.write(fd, b'{"t":"hub_end","mode":"operating","why":["mission_done"]}\n')
+                stop.set()
+                return
             if m == "release":
                 await ws.send(json.dumps({"t": "bench_state", "lease": None}))
                 continue

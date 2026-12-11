@@ -373,3 +373,28 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 | P2-1 | A bench restarted by the hub in the same epoch inherited an earlier tab's late-start open | The late-start intent also carries the child's pid; another pid cancels it |
 | P2-2 | A reopened `/hub/api` dropped the late-start intent | Kept across the reopen; the first status of the new socket checks epoch and pid |
 | P2-3 | `console_run.sh` built the web root from `CONSOLE_REPO` before its `cd`, so a relative repo pointed twice into it | It passes `console/web` under the `cd`; the hub resolves it |
+
+
+## 6. PR-3: the operating profile (implemented)
+
+- `deploy/jetson/operating_console_run.sh` (installed by `console_mode.sh` to `~/.config/forklift-operating/`,
+  registered by `console_run.sh` as `--child operating=...` when present): `real_autonomy.py --run --client real` on the
+  current-site pointer's four paths (`site_pointer.read_pointer`, so the run's own step-3c check compares the same
+  registered copies), a new `--out-dir` per start (named, not made: the run refuses one that exists), the scan
+  service's `scan_sdk.sock`, `--imu-device d435i`, `--record-recognition` with the field sheet's 10 GiB floor, BLAS on
+  one thread, the hub's port, flags and web root. No `--slam-bridge`: the run launches its own.
+  `SLAM_BUNDLE_ROOT` falls back to the teleop console's env file (one site for both).
+- Not a start mode: `console_mode.sh` and `console_run.sh` keep `teleop | bench | off`, so a power-up never begins a run.
+  The hub already never restarts `operating`.
+- **Refusals in the list's words.** The run prints its result as indented JSON, so the hub's last output line was `}`.
+  Every printed result under `--hub-fd` now also writes a `hub_end` line on that fd (`handover_gate.write_end_reason`):
+  the refusal list, else the end row's refusals, else its end reason. The start script writes the same line for its
+  own refusals (no pointer, no bundle root). The hub keeps it as `failed.why` (a start that ended before listening:
+  "operating 시작 거부: a · b") and `last_exit.why`; the page shows those words in place of the last line, and an
+  operating run that ended with exit 0 in the wait tone ("운용 콘솔이 끝남").
+- Tests: the script's argument list (stand-in Python) and its refusals on the hub's fd; the same list through the real
+  CLI's own check (`main`, `run_real` stubbed); the hub's refusal and end rows (fake child `refuse_now`, `end_why`);
+  page rows (node); and `tests/integration/test_console_hub_three_modes_hil.py`: one page through the hub, teleop armed
+  → operating (lease through the hub, mission submitted, ARM after `handover_open`) → bench → off, the holder alone
+  switching and each closing verdict read before the next start (teleop and operating confirmed). The operating child
+  there is the HIL path (`hub_env_child.py`), since the real CLI refuses a pty.

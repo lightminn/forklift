@@ -7,7 +7,7 @@ import os
 from types import SimpleNamespace
 
 from forklift_core.live.handover_gate import (NO_WHEEL_STAND_S, STAND_S, HandoverGate, read_close_verdict,
-                                              write_close_verdict)
+                                              read_end_reason, write_close_verdict, write_end_reason)
 from forklift_core.mcu_link.messages import FaultFlag, Mode
 
 MS = 1_000_000
@@ -167,3 +167,20 @@ def test_write_close_verdict_without_a_fd_does_nothing_and_a_closed_fd_does_not_
     os.close(r)
     os.close(w)
     write_close_verdict(w, mode="bench", stop="unconfirmed", reason="x")  # EBADF swallowed: the close goes on
+
+
+def test_end_reason_rides_the_hub_fd_beside_the_close_verdict():
+    """Console hub PR-3: the operating run's refusal list (or end reason) as a ``hub_end`` line; the close verdict on
+    the same fd is still read as before, and nothing to say writes nothing."""
+    r, w = os.pipe()
+    write_end_reason(w, mode="operating", why=[])
+    write_close_verdict(w, mode="operating", stop="confirmed", reason=None)
+    write_end_reason(w, mode="operating", why=["current_site_stale:s10a", "device_busy:1234"])
+    os.close(w)
+    with os.fdopen(r) as f:
+        text = f.read()
+    assert len(text.splitlines()) == 2
+    assert read_end_reason(text) == ["current_site_stale:s10a", "device_busy:1234"]
+    assert read_close_verdict(text)["stop"] == "confirmed"
+    assert read_end_reason('{"t":"hub_close"}\nnot json\n') is None
+    write_end_reason(None, mode="operating", why=["x"])  # no fd: nothing, no error

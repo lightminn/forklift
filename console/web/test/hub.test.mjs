@@ -131,3 +131,19 @@ test("the hand-over gate: what it waits for, and what it opened on (Codex PR-2 r
   assert.equal(off.tone, "wait");
   assert.match(off.text, /출력 꺼짐만 확인\(차 정지는 재지 않음\) 3.0 s$/);
 });
+
+test("an operating refusal and end read in their own words, not the JSON's last line (PR-3)", () => {
+  const refused = hubView(st({ mode: "operating", child: null, previous_mode: "teleop",
+                               failed: { step: "start", mode: "operating", code: 2, tail: ["  ]", "}"],
+                                         why: ["current_site_stale:s10a", "device_busy:77"],
+                                         reason: "operating 시작 거부: current_site_stale:s10a · device_busy:77" } }));
+  assert.equal(refused.why.text, "모드 전환 실패 (새 모드 시작): operating 시작 거부: current_site_stale:s10a · device_busy:77");
+  assert.equal(refused.action.kind, "revert");
+  const done = hubView(st({ mode: "operating", child: null,
+                            last_exit: { mode: "operating", pid: 9, code: 0, tail: ["}"], why: ["mission_done"] } }));
+  assert.deepEqual([done.why.tone, done.why.text], ["wait", "운용 콘솔이 끝남 (exit 0): mission_done"]);
+  assert.deepEqual([done.action.kind, done.action.to], ["mode", "operating"]);
+  const fault = hubView(st({ mode: "operating", child: null,
+                             last_exit: { mode: "operating", pid: 9, code: 1, tail: ["}"], why: ["real_startup_slow:slam_launch"] } }));
+  assert.deepEqual([fault.why.tone, fault.why.text], ["bad", "운용 콘솔이 종료됨 (exit 1): real_startup_slow:slam_launch"]);
+});

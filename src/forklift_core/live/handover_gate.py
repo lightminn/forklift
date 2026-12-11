@@ -201,5 +201,31 @@ def read_close_verdict(text: str) -> dict | None:
     return found
 
 
+def write_end_reason(fd: int | None, *, mode: str, why: list[str]) -> None:
+    """Why a child ended, for the hub's top row (console hub PR-3): one ``hub_end`` JSON line on ``fd`` -- the
+    operating run's refusal list in its own words, or its end reason. No fd or nothing to say: nothing. A write error
+    is swallowed (the child's own end goes on)."""
+    if fd is None or not why:
+        return
+    row = {"t": "hub_end", "mode": mode, "why": [str(w) for w in why]}
+    try:
+        os.write(int(fd), (json.dumps(row, separators=(",", ":"), default=str) + "\n").encode())
+    except OSError:
+        pass
+
+
+def read_end_reason(text: str) -> list[str] | None:
+    """The last ``hub_end`` line's reasons, or None."""
+    found = None
+    for line in (text or "").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("t") == "hub_end" and isinstance(row.get("why"), list):
+            found = [str(w) for w in row["why"]]
+    return found
+
+
 __all__ = ["COUNT_TOL", "FRESH_S", "HandoverGate", "disarm_answered", "NO_WHEEL_STAND_S", "SAMPLE_GAP_S", "STAND_S",
-           "read_close_verdict", "write_close_verdict"]
+           "read_close_verdict", "read_end_reason", "write_close_verdict", "write_end_reason"]
