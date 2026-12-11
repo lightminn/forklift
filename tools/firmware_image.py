@@ -52,7 +52,7 @@ def load_range(readelf_l: str) -> tuple[int, int]:
     rows.sort()
     start, end = rows[0][0], rows[0][1]
     for a, b in rows[1:]:
-        if a > end + 64:  # objcopy -O binary would fill a large hole: not one image
+        if a > end:  # objcopy -O binary would fill the hole: not the bytes the ELF loads
             raise ValueError(f"LOAD segments not contiguous: gap at 0x{end:08x}..0x{a:08x}")
         end = max(end, b)
     if start != FLASH_BASE:

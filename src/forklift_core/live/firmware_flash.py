@@ -26,12 +26,15 @@ VID, DFU_PID, APP_PID = "0483", "df11", "5740"
 FLASH_BASE = 0x08000000
 FLASH_SIZE = 2 * 1024 * 1024
 STEP_TIMEOUT_S = 120.0
-LEAVE_OK = (0, 74)  # 74: the device left before answering; the readback and the app's return decide
+LEAVE_OK = (0, 74)  # 74 is any I/O error in 0.11 (leaving without an answer among them): the app's return decides
 DFU_UTIL = "dfu-util"
 _WAIVER = re.compile(r"waiver=[0-9a-f]{8}")
 # g_build_info (main.c) lands in .text: "<FW_IDENTITY> link=<kind> cc=<toolchain>", NUL-terminated
 _BUILD_INFO = re.compile(rb"(forklift-mcu [\x20-\x7e]+?) link=([\x21-\x7e]+) cc=[\x20-\x7e]*\x00")
-RAM_SPAN = (0x20000000, 0x38010000)  # DTCM .. SRAM4 end: where an initial stack pointer may point
+# the H743's RAM banks [start, end]: an initial stack pointer is at most the end of one (RM0433 memory map)
+RAM_BANKS = ((0x20000000, 0x20020000), (0x24000000, 0x24080000), (0x30000000, 0x30048000), (0x38000000, 0x38010000))
+# git describe --always --long: <tag>-<n>-g<12 hex>, or the 12 hex alone; "unknown" (git failed) is refused
+_DESCRIBE = re.compile(r"(?:.+-\d+-g)?[0-9a-f]{12}")
 _USB_ROOT = re.compile(r"usb\d+")
 
 
@@ -48,6 +51,8 @@ def allowed(identity: str) -> str | None:
         return "제품 문자열이 아님"
     if t[3].endswith("-dirty"):
         return "dirty 빌드"
+    if not _DESCRIBE.fullmatch(t[3]):
+        return f"커밋을 알 수 없는 빌드 ({t[3]})"
     if t[1:3] == ["normal", "OPEN"]:
         return None if sum(1 for x in t if _WAIVER.fullmatch(x)) == 1 else "normal 이미지에 waiver= 가 하나가 아님"
     if t[1:3] == ["commission", "OPEN"]:
@@ -81,7 +86,7 @@ def check_bytes(data: bytes, identity: str) -> str | None:
     if not 8 <= len(data) <= FLASH_SIZE:
         return f"크기 {len(data)} B"
     sp, reset = struct.unpack_from("<II", data, 0)
-    if not RAM_SPAN[0] <= sp <= RAM_SPAN[1]:
+    if not any(a < sp <= b for a, b in RAM_BANKS):
         return f"벡터 표의 스택 포인터 0x{sp:08x}"
     if not (reset & 1 and FLASH_BASE <= (reset & ~1) < FLASH_BASE + len(data)):
         return f"벡터 표의 리셋 주소 0x{reset:08x}"
@@ -132,8 +137,13 @@ def images(root: Path) -> list[Image]:
                 problem = "이미지 손상: sha256"
         except OSError:
             problem = "이미지 손상: fw.bin 없음"
-        if problem is None and (why := check_bytes((d / "fw.bin").read_bytes(), ident)) is not None:
-            problem = f"허용 안 되는 이미지: {why}"
+        if problem is None:
+            try:
+                why = check_bytes((d / "fw.bin").read_bytes(), ident)
+            except OSError:  # replaced by a push meanwhile
+                why = "fw.bin 없음"
+            if why is not None:
+                problem = f"허용 안 되는 이미지: {why}"
         out.append(Image(d.name, d, ident, sha, size, problem))
     return out
 
@@ -346,10 +356,11 @@ def _opens_rw(node: str) -> bool:
 
 async def flash(pinned: Path, sha256: str, location: Location, attempt_dir: Path, *, run=run_process,
                 sys_root: Path = Path("/sys"), dev_root: Path = Path("/dev"),
-                dfu_util: str = DFU_UTIL) -> FlashResult:
+                dfu_util: str = DFU_UTIL, before_write=None) -> FlashResult:
     """Write, read back and compare, leave -- each step only on exactly one ROM DFU device at ``location`` with the
     node the first step saw. ``attempt_dir`` must be new (dfu-util -U does not overwrite). The pinned copy must still
-    hash to ``sha256``, and the device node must open read-write before anything is written."""
+    hash to ``sha256``, and the device node must open read-write before anything is written. ``before_write()`` runs
+    just before the download step (the hub records ``write_started`` there)."""
     attempt_dir = Path(attempt_dir)
     try:
         attempt_dir.mkdir(parents=True)
@@ -383,6 +394,8 @@ async def flash(pinned: Path, sha256: str, location: Location, attempt_dir: Path
                 record()
                 return False
             res.write_started = True
+            if before_write is not None:
+                before_write()
         try:
             code, out = await run(argv, STEP_TIMEOUT_S)
         except asyncio.TimeoutError:
@@ -394,7 +407,13 @@ async def flash(pinned: Path, sha256: str, location: Location, attempt_dir: Path
             res.step, res.reason = name, f"dfu-util {name} 실패 (exit {code})"
         return ok
 
-    if not await step("download", ["-s", f"0x{FLASH_BASE:08x}", "-D", str(pinned)]):
+    # what is written is the bytes just hashed, put in this attempt's own new folder (Codex 3a-1 r1 P1-1)
+    write = attempt_dir / "write.bin"
+    with open(write, "xb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    if not await step("download", ["-s", f"0x{FLASH_BASE:08x}", "-D", str(write)]):
         return res
     back = attempt_dir / "readback.bin"
     if not await step("upload", ["-s", f"0x{FLASH_BASE:08x}:{len(data)}", "-U", str(back)]):
@@ -419,6 +438,8 @@ async def app_back(location: Location, serial: str, identity: str, *, wait_s: fl
                    sys_root: Path = Path("/sys"), dev_root: Path = Path("/dev")) -> str | None:
     """None once exactly one forklift-mcu app runs at ``location`` with ``serial`` and ``product == identity``, and
     this process can open it; else, after ``wait_s``, the last reason."""
+    if not serial:
+        return "기대하는 보드 UID 가 비어 있음"
     end = time.monotonic() + wait_s
     why = "앱이 돌아오지 않음"
     while True:

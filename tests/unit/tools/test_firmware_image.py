@@ -38,6 +38,8 @@ def test_the_load_range_reads_physical_addresses_and_skips_empty_segments():
     ("  LOAD 0x0 0x08000000 0x08000000 0x100 0x100 R E 0x1000\n"
      "  LOAD 0x0 0x08100000 0x08100000 0x100 0x100 R E 0x1000\n", "not contiguous"),
     ("  LOAD 0x0 0x08000000 0x08000000 0x300000 0x300000 R E 0x1000\n", "over the"),
+    ("  LOAD 0x0 0x08000000 0x08000000 0x100 0x100 R E 0x1000\n"
+     "  LOAD 0x0 0x20000000 0x08000104 0x10 0x10 RW 0x1000\n", "not contiguous"),  # a 4-byte hole
     ("", "no LOAD"),
 ])
 def test_the_load_range_refuses_what_is_not_one_flash_image(text, match):

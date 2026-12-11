@@ -35,6 +35,8 @@ def fw_bytes(ident: str = NORMAL, link: str = "usb", sp: int = 0x20020000, reset
     ("forklift-mcu commission OPEN fw-0-gabcdefabcdef rec=1f4207f4 lim=lr1 sa1", False),  # fw-single
     ("forklift-mcu hil locked fw-0-gabcdefabcdef", False),
     ("forklift-mcu normal locked fw-0-gabcdefabcdef", False),
+    ("forklift-mcu normal OPEN unknown rec=1f4207f4 waiver=0a1b2c3d", False),  # git describe failed
+    ("forklift-mcu normal OPEN bc0f97f8a0fe rec=1f4207f4 waiver=0a1b2c3d", True),  # no tag: the 12 hex alone
     (NORMAL + " waiver=0a1b2c3d", False),  # two waivers
     ("", False),
 ])
@@ -177,20 +179,26 @@ def test_dfu_devices_and_app_boards_read_from_sysfs(fs):
 
 # ---- flash ------------------------------------------------------------------------------------------------------------
 class Runner:
-    """Answers each dfu-util step; ``codes`` by step name, ``upload`` the bytes a -U step writes."""
+    """A board in DFU: a download keeps the -D file's bytes at its -s address, an upload reads them back (or
+    ``upload``, to fake a mismatch); ``codes`` by step name."""
 
-    def __init__(self, upload: bytes, codes=None, on_step=None):
+    def __init__(self, upload: bytes | None = None, codes=None, on_step=None):
         self.upload, self.codes, self.calls, self.on_step = upload, dict(codes or {}), [], on_step
+        self.written, self.addr = None, None
 
     async def __call__(self, argv, timeout):
         step = "download" if "-D" in argv else ("leave" if ":leave" in " ".join(argv) else "upload")
         self.calls.append((step, list(argv), timeout))
         if self.on_step:
             self.on_step(step)
+        if step == "download":
+            self.addr = argv[argv.index("-s") + 1]
+            self.written = Path(argv[argv.index("-D") + 1]).read_bytes()
         if step != "download" and "-U" in argv:
             out = Path(argv[argv.index("-U") + 1])
             assert not out.exists(), "dfu-util -U does not overwrite"
-            out.write_bytes(self.upload if step == "upload" else b"\0\0\0\0")
+            back = self.upload if self.upload is not None else (self.written or b"")
+            out.write_bytes(back if step == "upload" else b"\0\0\0\0")
         return self.codes.get(step, 74 if step == "leave" else 0), f"{step} output"
 
 
@@ -206,9 +214,11 @@ def _setup_flash(tmp_path, fs):
 
 def test_the_three_steps_run_on_the_bound_device_and_the_leave_74_passes(tmp_path, fs):
     data, pinned, loc = _setup_flash(tmp_path, fs)
-    run = Runner(data)
+    run = Runner()
     res = asyncio.run(ff.flash(pinned, SHA(data), loc, tmp_path / "a1", run=run, sys_root=fs.sys, dev_root=fs.dev))
     assert res.ok and res.step == "leave" and res.reason is None
+    assert run.written == data and run.addr == "0x08000000"  # the bytes hashed, at the flash base
+    assert run.calls[0][1][-1] == str(tmp_path / "a1" / "write.bin")  # the attempt's own copy, not the pin
     steps = [c[0] for c in run.calls]
     assert steps == ["download", "upload", "leave"]
     for _, argv, timeout in run.calls:
@@ -236,15 +246,20 @@ def test_a_readback_mismatch_never_leaves(tmp_path, fs):
     assert res.verified is False
 
 
-def test_a_second_dfu_device_or_another_location_writes_nothing(tmp_path, fs):
+def test_a_second_dfu_device_writes_nothing(tmp_path, fs):
     data, pinned, loc = _setup_flash(tmp_path, fs)
     fs.usb(1, "2.4", "0483", "df11", devnum=9)
     run = Runner(data)
     res = asyncio.run(ff.flash(pinned, SHA(data), loc, tmp_path / "a", run=run, sys_root=fs.sys, dev_root=fs.dev))
-    assert not res.ok and res.step == "device" and "2" in res.reason and run.calls == []
-    res = asyncio.run(ff.flash(pinned, SHA(data), ff.Location(CTRL, "9"), tmp_path / "b", run=Runner(data), sys_root=fs.sys,
+    assert not res.ok and res.step == "device" and "2 개" in res.reason and run.calls == []
+
+
+def test_the_one_dfu_device_at_another_location_writes_nothing(tmp_path, fs):
+    data, pinned, _ = _setup_flash(tmp_path, fs)
+    run = Runner(data)
+    res = asyncio.run(ff.flash(pinned, SHA(data), ff.Location(CTRL, "9"), tmp_path / "b", run=run, sys_root=fs.sys,
                                dev_root=fs.dev))
-    assert not res.ok and res.step == "device"
+    assert not res.ok and res.step == "device" and "보드 자리에 있지 않음" in res.reason and run.calls == []
 
 
 def test_the_device_changing_between_steps_stops_before_the_next(tmp_path, fs):
@@ -324,3 +339,24 @@ def test_the_repository_rule_is_the_one_the_hub_accepts_and_its_scripts_parse(tm
     for script in ("install_dfu_rule.sh", "check_dfu_rule.sh"):
         assert subprocess.run(["bash", "-n", str(root / "deploy/udev" / script)]).returncode == 0
     assert subprocess.run(["bash", "-n", str(root / "tools/hwday/firmware_push.sh")]).returncode == 0
+
+
+@pytest.mark.parametrize("sp,ok", [(0x20020000, True), (0x24080000, True), (0x21000000, False), (0x20000000, False),
+                                   (0x38010004, False)])
+def test_the_stack_pointer_is_the_top_of_one_ram_bank(sp, ok):
+    assert (ff.check_bytes(fw_bytes(sp=sp), NORMAL) is None) is ok
+
+
+def test_an_empty_expected_uid_never_matches(tmp_path, fs):
+    fs.app(1, "2.3", "", product=NORMAL)
+    assert "비어 있음" in asyncio.run(ff.app_back(ff.Location(CTRL, "2.3"), "", NORMAL, wait_s=0.1, poll_s=0.05,
+                                                  sys_root=fs.sys, dev_root=fs.dev))
+
+
+def test_before_write_runs_once_just_before_the_download(tmp_path, fs):
+    data, pinned, loc = _setup_flash(tmp_path, fs)
+    seen = []
+    run = Runner(on_step=lambda step: seen.append(step))
+    res = asyncio.run(ff.flash(pinned, SHA(data), loc, tmp_path / "a", run=run, sys_root=fs.sys, dev_root=fs.dev,
+                               before_write=lambda: seen.append("before")))
+    assert res.ok and seen == ["before", "download", "upload", "leave"]

@@ -72,7 +72,7 @@ holding BOOT0 at power-on), so the console hub flashes with `dfu-util` without r
 
 ```bash
 sudo bash deploy/udev/install_dfu_rule.sh   # install, reload, trigger (root)
-bash deploy/udev/check_dfu_rule.sh          # as the service account; with a board in DFU for the device checks
+bash deploy/udev/check_dfu_rule.sh --dfu    # as the service account, a board held in DFU (without --dfu: no device checks)
 ```
 
 The check exits 0 only when the rule is installed as in the repository, `forklift-console` runs in `dialout`,

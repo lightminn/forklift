@@ -2,11 +2,14 @@
 # Check what the console hub needs to flash the board (docs/plans/2026-12-10-console-hub.md 7.5), as the service
 # account on the Jetson, from the repository root. With the board in ROM DFU (BOOT0 held at power-on) it also checks
 # the device node's access and that dfu-util sees exactly one device, printing dfu-util's path next to the sysfs name
-# (the hub computes -p from sysfs: they must be the same form). Exit 0 only when every check passed.
-#   bash deploy/udev/check_dfu_rule.sh
+# (the hub computes -p from sysfs: they must be the same form). Exit 0 only when every check passed; with --dfu, no
+# board in ROM DFU is a failure too (order-sheet row 2b runs it so, the board held in DFU).
+#   bash deploy/udev/check_dfu_rule.sh [--dfu]
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 rc=0
+need_dfu=0
+[ "${1:-}" = --dfu ] && need_dfu=1
 fail() { echo "FAIL  $*"; rc=1; }
 ok() { echo "ok    $*"; }
 if [ ! -e /etc/udev/rules.d/99-forklift-dfu.rules ]; then
@@ -34,8 +37,10 @@ for d in /sys/bus/usb/devices/*; do
   echo "      ROM DFU at sysfs $(basename "$d") ($(readlink -f "$d")), node $node: $(stat -c '%a %G' "$node")"
   [ -r "$node" ] && [ -w "$node" ] && ok "the node is readable and writable" || fail "no read/write access to $node"
 done
-if [ "$n" -eq 0 ]; then
-  echo "      no board in ROM DFU now: hold BOOT0 at power-on and run this again for the device checks"
+if [ "$n" -eq 0 ] && [ "$need_dfu" -eq 1 ]; then
+  fail "no board in ROM DFU (hold BOOT0 at power-on, then run this again)"
+elif [ "$n" -eq 0 ]; then
+  echo "      no board in ROM DFU now: hold BOOT0 at power-on and run this again with --dfu for the device checks"
 elif [ "$n" -ne 1 ]; then
   fail "$n ROM DFU devices (the hub needs exactly one)"
 elif command -v dfu-util >/dev/null; then
