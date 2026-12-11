@@ -330,3 +330,46 @@ The HIL through the hub (`tests/integration/test_console_hub_hil.py`): the real 
 | P2-4 | Morning row 7 refused a backend bound to every address (`--host 0.0.0.0`) | Row 7 takes the same addresses as the console port check (127.0.0.1 or a wildcard) |
 
 Also: the hub closes the pipes of every child it started when it stops (an exited child's transport no longer leaks into `-W error` runs).
+
+## 5. PR-2: the web mode bar (implemented)
+
+- `console/web/js/hub.js` (pure) and `hub_dom.js`. The page asks `GET /hub/status` once. Only if that is the hub's status does it draw the bar and open `/hub/api`, reopening it every 2 s when closed. A page without a hub is unchanged.
+- **Mode bar** `#hub-bar`, under the stop-reason row:
+  - the configured modes plus off, the current one pressed, one press each with no dialog;
+  - the running line ("원격조종 실행 중 · 12:03 부터"), the switching line ("원격조종 닫는 중(정지 확인) → 벤치 켜는 중"), and the cleanup after an exit;
+  - every button is disabled while a switch runs or another page holds the lease.
+- **Top row** `#hub-why`, above `#why-banner`:
+  - a failed switch: its step, reason, exit code, the board's holder and the last line;
+  - a console that ended by itself: its exit and last line, with "다시 켜기";
+  - an unconfirmed stop, as a waiting row;
+  - its one button is "이전 모드로 되돌리기 (<mode>)" after a failed switch (`revert`), or "다시 켜기" after an exit or the restart limit (`mode` to the same mode).
+- **Requests** carry the hub's `epoch`, the page's `client_id` and `request_id`, and the lease id only while this page holds it (`session.generations.lease_id`). A refusal is shown beside the bar in words. A failed step adds nothing there, because the top row already says it.
+- **Tests:** `console/web/test/hub.test.mjs` (9), with `tests/unit/console/test_hub_bar.py` for Node and the wiring. A local run of the hub with the fake children showed the bar in off mode and the failure row after pressing 벤치.
+
+**Codex PR-2 round 1** (no P1; six P2, all taken):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | Pressing the running mode's button restarted its console (the hub stops the child even for the same mode) | The running mode's button is disabled while its console listens without a failure; the top row's "다시 켜기" restarts after an exit or a failure |
+| P2-2 | A failed switch hid the unconfirmed stop of the same switch; a console that ended after its late-listen failure hid its exit | The failure row carries the stop warning and the later exit, offering "다시 켜기" when there is no previous mode |
+| P2-3 | A reopened `/hub/api` could send the old screen's epoch before its first status (a restarted hub counts from 0) | Every control is held from the close until the new socket's first status |
+| P2-4 | A bench entered from the bar did not take the free lease (the take runs only with the bench screen shown) | A bench switch this page asked opens the bench screen once mounted, the operator's own path to it |
+| P2-5 | The page comes from the child while it listens; a bench tools copy from an older commit has no bar | The hub passes its own `--web-root` in `CONSOLE_HUB_ARGS` (both backends take it) |
+| P2-6 | The operator could not tell a measured stand from outputs merely off | `bench_state.handover` is drawn beside the bar: what the gate waits for, or what it opened on (`outputs_off_only` in the waiting colour) |
+
+**Codex PR-2 round 2** (no P1; four P2, all taken):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | An earlier switch's open timer could open (and take the lease of) a bench another tab started | The open is tied to the epoch the switch left; any later switch cancels it |
+| P2-2 | A bench that listened after its start limit lost the open | A start-limit failure whose console still runs keeps this page's intent until that console listens in the same epoch |
+| P2-3 | A web root with a blank or a relative one could not reach the bench backend | The hub sends it resolved, in its own `CONSOLE_HUB_WEB_ROOT`; both start scripts pass it as one `--web-root` argument |
+| P2-4 | A start failure showed an older run's exit | The exit record and the late-listen failure carry the child's pid; only the same pid is shown as "이후 종료" |
+
+**Codex PR-2 round 3** (no P1; three P2, all taken; the last round per the 2026-12-07 rule, so these are checked by tests, not a fourth review):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | A bench restarted by the hub in the same epoch inherited an earlier tab's late-start open | The late-start intent also carries the child's pid; another pid cancels it |
+| P2-2 | A reopened `/hub/api` dropped the late-start intent | Kept across the reopen; the first status of the new socket checks epoch and pid |
+| P2-3 | `console_run.sh` built the web root from `CONSOLE_REPO` before its `cd`, so a relative repo pointed twice into it | It passes `console/web` under the `cd`; the hub resolves it |

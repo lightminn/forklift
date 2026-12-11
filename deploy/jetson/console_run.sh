@@ -46,7 +46,7 @@ case "$CONSOLE_MODE" in
   *) log "CONSOLE_MODE must be teleop, bench or off ($CONSOLE_MODE)"; exit 2 ;;
 esac
 args=(tools/console_hub.py --mode "$CONSOLE_MODE" --device "$CONSOLE_DEVICE" --port "$CONSOLE_PORT"
-      --child-port "$CONSOLE_CHILD_PORT" --web-root "$CONSOLE_REPO/console/web")
+      --child-port "$CONSOLE_CHILD_PORT" --web-root console/web)  # under the cd below; the hub resolves it
 if [ -x "$scripts/forklift-teleop/teleop_console_run.sh" ]; then
   args+=(--child "teleop=$scripts/forklift-teleop/teleop_console_run.sh")
 fi

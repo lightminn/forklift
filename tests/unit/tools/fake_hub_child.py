@@ -30,7 +30,7 @@ def main() -> int:
     hub_args = os.environ.get("CONSOLE_HUB_ARGS", "").split()
     fd = int(hub_args[hub_args.index("--hub-fd") + 1]) if "--hub-fd" in hub_args else None
     port = int(os.environ["CONSOLE_HUB_PORT"])
-    print(f"fake child up, args {hub_args}", flush=True)
+    print(f"fake child up, args {hub_args}, web root {os.environ.get('CONSOLE_HUB_WEB_ROOT')}", flush=True)
     if "exit_now" in opts:
         print("refused: fake failure", flush=True)
         return 3

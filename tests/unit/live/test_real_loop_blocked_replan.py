@@ -469,3 +469,33 @@ def test_the_plan_worker_adds_the_same_path_answer_only_when_asked(monkeypatch):
     assert same["same_path"] is True
     other = plan_worker._run("leg", {**job, "same_as": {"poses": path.poses + [0.0, 0.03, 0.0], "remaining_m": 1.0}})  # noqa: SLF001,E501
     assert other["same_path"] is False
+
+
+def asked_payload(r):
+    r.stop_hold_ticks = 10 ** 9
+    first_hold(r)
+    run_until(r, lambda rec: r.core.pending is not None and r.core.pending.site == "stop_replan")
+    return r.jobs.submitted[-1][1]
+
+
+def test_a_blocked_return_asks_the_contact_checked_start_backoff():
+    """docs/plans/2026-12-11-real-blocked-escape.md D2/D3: an invalid start of the blocked return backs straight off up to
+    real_blocked_backoff_m, the straight checked for contact only; the tight retry stays off."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    payload = asked_payload(r)
+    kw = payload["kwargs"]
+    assert kw["return_start_backoff_m"] == 0.60 and kw["backoff_straight_clearance_m"] == 0.0
+    assert isinstance(kw["backoff_slot_props"], list)
+    assert payload["retry_on"] == ()
+
+
+@pytest.mark.parametrize("options", [{}, {"real_blocked_backoff_m": 0.0}])
+def test_no_backoff_without_the_option(options):
+    r, _ = blocked_return(options)
+    kw = asked_payload(r)["kwargs"]
+    assert "backoff_straight_clearance_m" not in kw and "return_start_backoff_m" not in kw
+
+
+def test_the_operating_options_carry_the_blocked_backoff():
+    from forklift_core.live import real_run
+    assert real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)["real_blocked_backoff_m"] == 0.60

@@ -518,17 +518,35 @@ def test_a_cut_steering_breaks_the_odometry(bit):
     assert lim == 0.0 and w.permit.status()["breaks"] == 1
 
 
-@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R])
+@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R, FaultFlag.ENCODER_JUMP_L])
 def test_a_wheel_report_held_for_the_arming_does_not_restart_the_layer_each_state(bit):
-    """#914: a stuck or wrong-way wheel is reported for its whole arming on the newer image; as a continuity cut at
-    every STATE the layer never builds. It cuts once, where it rises."""
+    """#914, fw-minimal-stops: a stuck or wrong-way wheel is reported for its whole arming on the newer image (the wheel
+    open loop); as a continuity cut at every STATE the layer never builds. The wheel is taken out instead: the
+    odometry runs on the other one and the layer goes on."""
     w = World()
     w.step(25)
     for _ in range(20):
         w.host += 20 * MS
         w.t_us += 20_000
         w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], faults=bit)), delay_s=0.03)
-    assert w.permit.status()["breaks"] == 1
+    good = 1 if bit in (FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_L, FaultFlag.ENCODER_JUMP_L) else 0
+    # a stuck or wrong-way report was judged over a window the counts were wrong over: one break where it rises (Codex
+    # fw r3 P2-1); a jump's own interval is already left out
+    late = bit in (FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R)
+    assert w.permit.status()["breaks"] == (1 if late else 0) and w.permit.used_wheels == (good,)
+
+
+def test_an_old_state_after_a_reconnect_does_not_change_the_wheels_the_next_interval_rests_on():
+    """Codex fw r3 P2-2: a STATE older than the last one (a reconnect's) is dropped by the odometry; the wheels
+    trusted at the previous STATE stay those of the last accepted one, so the next interval keeps its motion."""
+    w = World()
+    w.step(25, speed=0.2)
+    old = state(w.t_us - 40_000, [round(c) for c in w.counts], faults=FaultFlag.ENCODER_GAP)
+    w.permit.on_state(Sample(w.host + 1 * MS, old), delay_s=0.03)
+    assert w.permit.status()["breaks"] == 0 and w.permit.used_wheels == (0, 1)
+    x = w.permit.pose[0]
+    w.step(1, speed=0.2)
+    assert w.permit.pose[0] - x > 0.003 and w.permit.used_wheels == (0, 1)
 
 
 @pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R])
@@ -548,3 +566,16 @@ def test_a_wheel_fault_an_older_image_latched_leaves_no_layer_after_its_clear(bi
     w.t_us += 20_000
     w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts])), delay_s=0.03)
     assert w.ask()[0] == 0.0
+
+
+def test_the_cycle_record_carries_each_install_once_with_its_arc_count():
+    # plan 2026-12-11-teleop-permit-cycle 4.1: the record says what a cycle's install cost and how many arcs it took
+    w = World()
+    w.step(35)
+    w.permit.record_view()  # whatever the warm-up installed
+    assert w.ask()[0] > 0.0
+    inst = w.permit.record_view()["install"]
+    assert inst["n"] >= 1 and set(inst["arcs"]) == {len(CURVS)} and inst["dirs"][0] == 1
+    assert inst["wall_ms"] > 0.0 and inst["cpu_ms"] >= 0.0
+    w.ask()  # the same layer: the arcs are reused, nothing installed
+    assert "install" not in w.permit.record_view()

@@ -270,15 +270,25 @@ class Run:
 
 @pytest.fixture
 def run(mcu_model):  # noqa: F811
+    # the kernels the operating bridge takes before its loop (start_kernels: numba when installed, warmed up), so the
+    # cycle times here are the ones that run (plan 2026-12-11-teleop-permit-cycle 4.1: the reference kernels made
+    # a scan's install 100 ms and the advisory tests flaky)
+    from forklift_core import kernels
+
+    before = kernels.mode()
+    tb.start_kernels()
     made = []
 
     def make(*extra, **kw):
         r = Run(mcu_model, *extra, **kw)
         made.append(r)
         return r
-    yield make
-    for r in made:
-        r.close()
+    try:
+        yield make
+        for r in made:
+            r.close()
+    finally:
+        kernels.set_mode(before)  # a close that times out does not leave the next test on these kernels (Codex r1 P2)
 
 
 def test_an_operator_teleop_drives_the_model_under_the_bound_and_a_stop_disarms_it(run):

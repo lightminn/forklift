@@ -322,7 +322,10 @@ def test_a_one_count_distance_passes_with_or_without_a_driving_sample(rig):  # n
     b.send("bench_run", **M, duty=0.2, seconds=1.0, stop={"turns": 1 / 4096}, count_sign=1)
     assert run_until(lambda: b.results, 8.0), b.replies
     res = b.results[-1]
-    assert res["distance"]["result"] == "reached" and res["verdict"]["run_cleanup"]["ok"], res
+    # a result without "distance" is a run the board did not confirm (refused, aborted, result lost): print it whole
+    # rather than a KeyError (ws1 27528 on 1bdbeadd5 hit one once; five laptop repeats passed)
+    assert (res.get("distance") or {}).get("result") == "reached" and res["verdict"]["run_cleanup"]["ok"], \
+        (res, b.replies)
     if res.get("drive_samples") == 0:
         assert "보드 기록만(구동 표본 없음)" in res["verdict"]["run_cleanup"]["labels"] and res["peak_current_ma"] is None
 
