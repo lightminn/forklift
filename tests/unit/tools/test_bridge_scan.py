@@ -502,3 +502,18 @@ def test_untimed_states_carry_their_speed_and_steering_into_the_next_proven_one(
     p._motion_step(S(20_000, 20_000), 0.02, 0.0)  # noqa: SLF001 -- standing, proven
     entry = p._motion[-1]  # noqa: SLF001
     assert len(p._motion) == 2 and entry[1] == (0.0, 0.3) and entry[2] > 1.0  # noqa: SLF001
+
+
+@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R,
+                                 FaultFlag.STEER_SENSOR_INVALID])
+def test_a_wheel_put_open_loop_or_a_cut_steering_breaks_the_odometry(bit):
+    """Codex impl r1 #3 (plan 2026-12-11-fw-minimal-stops 2): the counts of a wheel a newer image runs open loop, and
+    a cut steering's angle, are not integrated -- the same ENCODER_CUT and NaN steering as the shared odometry."""
+    w = World()
+    w.step(25)
+    assert w.ask()[0] > 0.0
+    w.host += 20 * MS
+    w.t_us += 20_000
+    w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], faults=bit)), delay_s=0.03)
+    lim, _why = w.ask()
+    assert lim == 0.0 and w.permit.status()["breaks"] == 1

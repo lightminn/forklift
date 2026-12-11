@@ -134,6 +134,16 @@ STOP_FAULTS = (FaultFlag.OVERCURRENT_L | FaultFlag.OVERCURRENT_R | FaultFlag.OVE
                | FaultFlag.DRIVER_FAULT_L | FaultFlag.DRIVER_FAULT_R | FaultFlag.DRIVER_FAULT_M
                | FaultFlag.DRIVER_FAULT_H | FaultFlag.ESTOP_INPUT | FaultFlag.CYCLE_OVERRUN
                | FaultFlag.CURRENT_SENSE_INVALID | FaultFlag.COMMAND_TIMEOUT)
+# The five protections the firmware stops the truck for by itself (user 2026-12-11, docs/plans/
+# 2026-12-11-fw-minimal-stops.md): command expiry, overcurrent / driver fault / driver not ready, the steering past its
+# end, the e-stop and the cycle overrun. On an image built after that plan every other bit only reports a part switched
+# off (an axis cut, a wheel open loop, the current watch paused); on an older one those bits came with FAULT, which the
+# host reads from the mode. STOP_FAULTS above stays the DEGRADE ARM's rule for the older image.
+FW_STOP_FAULTS = (FaultFlag.ESTOP_INPUT | FaultFlag.COMMAND_TIMEOUT | FaultFlag.DRIVER_FAULT_L
+                  | FaultFlag.DRIVER_FAULT_R | FaultFlag.DRIVER_FAULT_M | FaultFlag.DRIVER_FAULT_H
+                  | FaultFlag.OVERCURRENT_L | FaultFlag.OVERCURRENT_R | FaultFlag.OVERCURRENT_M
+                  | FaultFlag.OVERCURRENT_H | FaultFlag.DRIVER_NOT_READY | FaultFlag.STEER_OUT_OF_RANGE
+                  | FaultFlag.CYCLE_OVERRUN)
 
 
 class LiftStatus(IntFlag):

@@ -959,3 +959,25 @@ def test_without_a_watch_nothing_is_recorded():
     r.mcu.current_ma = (9000, 0, 0, 0)
     r.run(60, teleop={"speed_ratio": 1.0})
     assert not any("watch" in x for x in r.recs) and r.arbiter.mode == "TELEOP"
+
+
+def test_an_invalid_current_sense_state_earlier_in_the_cycle_still_resets_the_hold():
+    """Codex impl r1 #2 (plan 2026-12-11-fw-minimal-stops 2): the watch judges the cycle's newest STATE, but an older
+    one of the same cycle reporting CURRENT_SENSE_INVALID (the bridge's on_state calls note_state) is not judged and
+    restarts the hold -- a flapping sense never adds up a hold across its invalid samples."""
+    from types import SimpleNamespace
+    from forklift_core.mcu_link.messages import FaultFlag
+    r = armed_rig(watch=_watch())
+    r.run(10, teleop={"speed_ratio": 1.0})
+    r.mcu.current_ma = (4000, 500, 200, 0)
+    invalid = SimpleNamespace(fault_flags=int(FaultFlag.CURRENT_SENSE_INVALID))
+    for _ in range(60):  # 1.2 s, over twice the hold
+        r.bridge.note_state(invalid)
+        rec = r.cycle(teleop={"speed_ratio": 1.0})
+        assert rec.get("stop") is None, rec
+    # without the invalid STATEs the hold runs out and the watch stops as before
+    for _ in range(40):
+        rec = r.cycle(teleop={"speed_ratio": 1.0})
+        if rec.get("stop"):
+            break
+    assert rec["stop"] == "watch_current"

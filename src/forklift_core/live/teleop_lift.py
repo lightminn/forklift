@@ -61,9 +61,10 @@ def teleop_lift_ends(lift_cfg) -> tuple[float, float]:
 
 
 def teleop_lift_lower_calibration(vehicle) -> int | None:
-    """The ``STATE.vehicle_calibration`` a board must report before the DEGRADE L1 lowering may be sent (lift L2a-2,
+    """The ``STATE.vehicle_calibration`` the board is expected to report (lift L2a-2,
     docs/plans/2026-12-08-lift-l2a-multiturn-control.md 3): this vehicle.yaml's short calibration id when its lift is
-    multi-turn, None when the session never lowers (a single-turn image refuses the DRIVE flag as a bad value)."""
+    multi-turn, None when the session never lowers (a single-turn image refuses the DRIVE flag as a bad value). A board
+    on another calibration still gets L1, with a warning (plan 2026-12-11-fw-minimal-stops row 24)."""
     from forklift_core.live.real_preconditions import _short_calibration
     from forklift_core.plant.real_lift import lift_multiturn
 

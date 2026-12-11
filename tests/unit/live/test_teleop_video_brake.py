@@ -4,6 +4,8 @@ last received DRIVE was cut by the video deadline, in the same (boot, arm_gen), 
 fault, on a fresh link. The braking is waited out (no DISARM cuts it); anything abnormal in that wait is today's
 STOPPED path, and the MCU is not armed again before a fresh DISARMED of the same generation."""
 
+import math
+
 from forklift_core.live import real_teleop as rt
 from forklift_core.mcu_link.messages import Arm, Disarm, Drive, FaultFlag, Mode
 
@@ -277,3 +279,46 @@ def test_a_state_gap_inside_the_first_stopping_cycle_goes_to_stopped():
     recs.append(r.cycle())
     assert r.bridge.video_brake is None and r.arbiter.mode == "STOPPED", recs
     assert any(x.get("stop") == "video_brake_link" for x in recs), recs
+
+
+def test_a_part_bit_raised_with_the_expiry_or_during_the_braking_keeps_the_braking():
+    """Plan 2026-12-11-fw-minimal-stops 2 (Codex plan r2 #5): a newer image raises a part bit (the current watch
+    paused, a wheel open loop) and keeps braking -- only the five stop-class bits are another stop."""
+    r = video_rig()
+    drive_on_video(r)
+    expire_now(r, FaultFlag.CURRENT_SENSE_INVALID)
+    r.cycle()
+    assert r.bridge.video_brake is not None and r.arbiter.mode == "TELEOP"
+    r.mcu.faults |= FaultFlag.ENCODER_STUCK_L | FaultFlag.LIFT_OUT_OF_RANGE
+    rec = r.cycle()
+    assert r.bridge.video_brake is not None and rec.get("stop") is None
+    r.mcu.faults |= FaultFlag.STEER_OUT_OF_RANGE  # one of the five
+    rec = r.cycle()
+    assert r.arbiter.mode == "STOPPED" and rec.get("stop") == "video_brake_fault"
+
+
+def test_a_wheel_bit_raised_with_the_expiry_keeps_the_braking():
+    """Codex impl r1 #1: a newer image puts a stuck or wrong-way wheel open loop and keeps braking -- a plain session's
+    invalid speed is no STOP over the board's own STOPPING (its DISARM would cut the braking)."""
+    for bit in (FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R, FaultFlag.STEER_SENSOR_INVALID):
+        r = video_rig()
+        drive_on_video(r)
+        expire_now(r, bit)
+        if bit == FaultFlag.STEER_SENSOR_INVALID:
+            r.mcu.q = math.nan  # a cut steering's angle (Codex impl r2 #1)
+        rec = r.cycle()
+        assert r.bridge.video_brake is not None and rec.get("stop") is None, (bit, rec)
+        assert not any(isinstance(m, Disarm) for _t, m in r.sent[-3:])
+
+
+def test_a_part_bit_does_not_excuse_another_feedback_loss_at_the_expiry():
+    """Codex impl r3 #1: the part exception holds only when the speed's own reason is that part -- with the delay bound
+    gone too, the expiry is today's STOPPED (DISARM sent)."""
+    r = video_rig()
+    drive_on_video(r)
+    expire_now(r, FaultFlag.STEER_SENSOR_INVALID)
+    r.mcu.q = math.nan
+    r.bridge.delays.delay_s = lambda *_a, **_k: None
+    rec = r.cycle()
+    assert rec.get("speed_invalid") == "no_delay_bound", rec
+    assert r.bridge.video_brake is None and r.arbiter.preempt_latch != "stale_video"

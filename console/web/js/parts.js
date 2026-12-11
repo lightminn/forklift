@@ -61,9 +61,11 @@ function liftJogText(j) {
 export function liftLowerText(j) {
   const l = j?.lower;
   if (!l) return "";
-  if (l.active) return " · L1 내리는 중 — 눈으로 보고 내림 · 위치 모름";
-  if (l.why === "release_first") return " · L1 을 뗐다가 다시 누르면 내림";
-  return l.available ? " · L1 로 내릴 수 있음 — 눈으로 보고 내림 · 위치 모름" : "";
+  // plan 2026-12-11-fw-minimal-stops row 25: the board runs another calibration -- it still lowers, with this said
+  const cal = l.calibration_mismatch ? " · 보정값 불일치(승강 높이 신뢰 낮음)" : "";
+  if (l.active) return " · L1 내리는 중 — 눈으로 보고 내림 · 위치 모름" + cal;
+  if (l.why === "release_first") return " · L1 을 뗐다가 다시 누르면 내림" + cal;
+  return l.available ? " · L1 로 내릴 수 있음 — 눈으로 보고 내림 · 위치 모름" + cal : "";
 }
 
 // The board reads the steering sensor's raw 0 since boot as a stuck-low line (firmware abs_axis.h): a small turn by

@@ -21,6 +21,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REASONS = ("watch_current", "watch_wheel", "watch_tilt", "watch_imu_stale")
+_CURRENT_SENSE_INVALID = 1 << 16  # mcu_link FaultFlag.CURRENT_SENSE_INVALID (a test checks the two equal)
+
+
+def current_skip(state) -> frozenset:
+    """``{"watch_current"}`` when the STATE says the board's current sense is invalid: a newer image keeps driving then
+    and its STATE carries the last value it read, so the watch neither judges it nor keeps a hold started on it (plan
+    2026-12-11-fw-minimal-stops 2, Codex plan r1 #6). Empty otherwise, and for no STATE."""
+    if state is not None and int(state.fault_flags) & _CURRENT_SENSE_INVALID:
+        return frozenset({"watch_current"})
+    return frozenset()
 # The longest gap between two judged STATEs a hold may run across: longer, and the hold starts again on the new STATE
 # (a gap is not evidence the condition held; Codex code review P2). Twice the link's 50 ms freshness age.
 STATE_GAP_MAX_S = 0.1

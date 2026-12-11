@@ -20,8 +20,10 @@ import numpy as np
 
 from forklift_core.hostclock import ELAPSED_SCALE, RATE_RHO_MAX, mcu_span_ms, mono_ceil_ns, mono_floor_ns, mono_span_ns
 from forklift_core.mcu_link.messages import (
-    ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, STOP_FAULTS, FaultFlag, Mode, kth_counter_delta, wheel_count_delta,
+    ARM_DEGRADE, ARM_LIFT_OFF, ARM_STEER_OFF, FW_STOP_FAULTS, STOP_FAULTS, FaultFlag, Mode, kth_counter_delta,
+    wheel_count_delta,
 )
+from forklift_core.safety.real_watch import current_skip
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
 from forklift_core.safety.arbiter import PARTS_LEASED, Feedback
@@ -915,6 +917,9 @@ class TeleopBridge:
         # the real truck's safety watch (docs/design/2026-11-16-real-safety-watch.md): None = off
         self.watch = safety_watch
         self._watch_rx: int | None = None  # the STATE receipt the watch last judged
+        # a STATE accepted since the last watch step reported its current sense invalid (Codex impl r1 #2: the watch
+        # judges the newest STATE only; an older one of the same cycle still resets the current hold)
+        self._cs_invalid_seen = False
         self._wheel_target: tuple[tuple[float, float], int] = ((0.0, 0.0), 0)  # last queued DRIVE's wheels, expiry
         # teleop degraded parts (docs/plans/2026-12-04-teleop-degraded-parts.md): None = the session as before
         self.parts = parts
@@ -1419,6 +1424,11 @@ class TeleopBridge:
         st = self.host.state
         return z is None or st is None or st.boot_id != z[0] or st.mcu_time_us - z[1] < REVERSE_HOLD_S * 1e6
 
+    def note_state(self, state) -> None:
+        """Every STATE the host accepted (the bridge's on_state, plain and DEGRADE): what the watch must not miss
+        between its steps."""
+        self._cs_invalid_seen = self._cs_invalid_seen or bool(current_skip(state))
+
     def observe_state(self, state) -> dict:
         """DEGRADE (plan 2.6's order): take this STATE into the MT reading and say what the scan permit's odometry
         may rest on -- the steering (cut, off, flagged invalid or unreadable) and each MT (missing)."""
@@ -1577,7 +1587,12 @@ class TeleopBridge:
             rec["permit"] = self.permit_view()
         # design 3/4: an invalid speed while driving, or a bound over the limit, is a STOP (not only the latch); a
         # DEGRADE session's unmeasured speed is neither (plan 2.2: only a measured overspeed stops)
-        if was_driving and not reading.speed.valid and not self._unmeasured(reading):
+        # the board already braking (its STOPPING) is decided by the MCU STOPPING path below -- a newer image raises a
+        # wheel bit there and keeps braking, and this STOP's DISARM would cut it (plan 2026-12-11-fw-minimal-stops 2,
+        # Codex impl r1 #1); anything there that is not the video expiry is today's STOPPED
+        st_now = self.host.state
+        mcu_stopping = st_now is not None and st_now.mode == Mode.STOPPING
+        if was_driving and not reading.speed.valid and not self._unmeasured(reading) and not mcu_stopping:
             self._stop(now_ns, "speed_invalid", rec)
             self._urgent = True
         elif a.armed and reading.speed.valid and reading.speed.bound_mps > self.limit_mps \
@@ -1701,6 +1716,7 @@ class TeleopBridge:
         rx = self.host.state_rx_ns
         new = st is not None and rx is not None and rx != self._watch_rx
         self._watch_rx = rx
+        cs_seen, self._cs_invalid_seen = self._cs_invalid_seen, False
         wheels, expires = self._wheel_target
         target = wheels if now_ns < expires else (0.0, 0.0)  # an expired DRIVE: the MCU's own stop has the wheels
         res = self.watch.step(
@@ -1708,8 +1724,11 @@ class TeleopBridge:
             currents_a=None if st is None else st.current_a, wheel_targets_rad_s=target,
             wheel_rates_rad_s=None if st is None else (st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
             # plan 2.5: open-loop wheels differ from their targets by design -- the wheel watch is not judged in a
-            # DEGRADE session (the current watch is); elsewhere it is judged and only warns
-            **({"skip": frozenset({"watch_wheel"})} if self.degrade else {"warn": frozenset({"watch_wheel"})}))
+            # DEGRADE session (the current watch is); elsewhere it is judged and only warns. A current sense the board
+            # reports invalid is not judged at all (plan 2026-12-11-fw-minimal-stops 2: the STATE keeps its last value)
+            skip=(frozenset({"watch_wheel"}) if self.degrade else frozenset()) | current_skip(st)
+            | (frozenset({"watch_current"}) if new and cs_seen else frozenset()),
+            **({} if self.degrade else {"warn": frozenset({"watch_wheel"})}))
         if res.values:
             rec["watch"] = dict(res.values)
         if res.warn is not None:
@@ -1833,9 +1852,17 @@ class TeleopBridge:
             return False
         faults = int(st.fault_flags)
         timeout = int(FaultFlag.COMMAND_TIMEOUT)
-        if not faults & timeout or faults & ~timeout & ~self._armed_faults:
+        # a part bit a newer image raises while it keeps braking is no other stop (plan 2026-12-11-fw-minimal-stops 2)
+        if not faults & timeout or faults & ~timeout & ~self._armed_faults & int(FW_STOP_FAULTS):
             return False
-        if a.mode != "TELEOP" or (self._urgent and a.preempt_latch != "stale_video"):
+        # the arbiter's own no_feedback in this cycle, taken only because a part bit (a wheel or the steering) made the
+        # speed unmeasured, is the same stop too (Codex impl r1 #1, r2 #1): the braking goes on, under stale_video --
+        # only when the speed's own reason is that part (r3 #1: a delay bound or a stale STATE is another loss)
+        why = getattr(self.reading, "reason", None)
+        part_only = a.preempt_latch == "no_feedback" and (
+            (why == "encoder_fault" and bool(faults & int(_SPEED_BITS)))
+            or (why == "steering_invalid" and bool(faults & int(FaultFlag.STEER_SENSOR_INVALID))))
+        if a.mode != "TELEOP" or (self._urgent and a.preempt_latch != "stale_video" and not part_only):
             return False
         return True
 
@@ -1866,7 +1893,7 @@ class TeleopBridge:
             why = "link"  # a loss or a STATE gap between two cycles counts too (Codex impl r1 P2-3, r2 P2-2)
         elif st.boot_id != vb["boot"] or st.arm_gen != vb["arm_gen"]:
             why = "generation"
-        elif st.mode in (Mode.FAULT, Mode.ESTOP) or int(st.fault_flags) & ~vb["faults"]:
+        elif st.mode in (Mode.FAULT, Mode.ESTOP) or int(st.fault_flags) & ~vb["faults"] & int(FW_STOP_FAULTS):
             why = "fault"
         elif a.mode == "STOPPED":
             why = "stop"
@@ -2076,8 +2103,10 @@ class TeleopBridge:
         if why is not None:
             return why
         st = self.host.state
-        if st is None or st.mode != Mode.ARMED or int(st.vehicle_calibration) != self.lift_lower_calibration:
-            return "board_calibration"
+        if st is None or st.mode != Mode.ARMED:
+            return "not_armed"
+        # plan 2026-12-11-fw-minimal-stops row 25: another calibration on a multi-turn image lowers with a warning
+        # (lift_view lower.calibration_mismatch) -- the press is open loop, the operator watches the forks
         if self.part_off["lift"] or getattr(self.link, "lift_off_held", False) or self.parts_view()["lift"] != "missing":
             return "not_cut"  # a lift that works jogs; one switched off stays off
         if not self._input_released():
@@ -2196,8 +2225,11 @@ class TeleopBridge:
         v = self.lift_jog.view(self._lift_why)
         s = self._lift_step
         # lift L2a-2: whether L1 may lower the cut lift open loop now, why not, and whether this cycle lowers
+        st = self.host.state
         v["lower"] = {"available": self._lower_why is None, "why": self._lower_why,
-                      "active": s is not None and s.mode == "lower"}
+                      "active": s is not None and s.mode == "lower",
+                      "calibration_mismatch": self.lift_lower_calibration is not None and st is not None
+                      and int(st.vehicle_calibration) != self.lift_lower_calibration}
         return v
 
     def _submit(self, now_ns: int, speed: float, q_cmd: list, q_meas, follow: bool, rec: dict,
