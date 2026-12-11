@@ -185,4 +185,7 @@ def test_a_told_generation_without_a_delivered_scan_is_a_boundary():
 def test_git_head_reads_the_checkouts_commit_from_its_files():
     """P2-5: no process inside the start-up budget; the same commit ``git rev-parse`` gives."""
     want = subprocess.run(["git", "-C", str(rr.REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    if not want.strip():
+        assert rr.git_head(rr.REPO) is None  # a copied tree without .git (ws1's test runs): none, no raise
+        pytest.skip("no git checkout here")
     assert rr.git_head(rr.REPO) == want.strip()

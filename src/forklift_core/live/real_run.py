@@ -2753,8 +2753,10 @@ class RealRun:
         """The layer worker and the plan worker closed (the plan worker last); what did not end in time. B3's
         insert-depth worker first: after the closing and the device's release, its last rows into the record."""
         late = []
+        close_id = getattr(self.loop, "insert_depth_close", None)  # a loop without B3 (stand-ins) has none
         try:
-            self.loop.insert_depth_close()
+            if close_id is not None:
+                close_id()
         except Exception as err:  # noqa: BLE001
             late.append(f"insert_depth:{err}")
         for fn in self.sources.closers:
@@ -2874,7 +2876,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "no_return": None if scan_lidar(prep) is None else policy_head(scan_lidar(prep)),
             "no_return_warnings": no_return_warnings(prep),
             "state_rule": "host_receipt",
-            "insert_depth_check": getattr(prep.paths, "insert_depth_check", "off"),
+            "insert_depth_check": getattr(getattr(prep, "paths", None), "insert_depth_check", "off"),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
                      "load, real sensor delay or USB timing)", **(extra or {})}
