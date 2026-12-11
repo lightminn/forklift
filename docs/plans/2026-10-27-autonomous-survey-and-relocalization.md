@@ -318,6 +318,18 @@
 2. **PR-2a** 시뮬 미디어(scan 머리에 `scan_id`·`stamp_s`·`odom_pose`, state 자세에 `odom`; 러너는 live 표시 경로만 — runs29 재생 게이트),
    탐침 `explore` 시나리오(콘솔 scan → 탐사기 → `TourDriver`), 런처 `EXPLORE=on`(`TOUR` 와 별개), 탐사 장면 생성기 → Isaac 기능 스모크 1 회.
    **PR-2b** 묶음 도구 탐사 모드(`explore_check`)와 런처 종료 코드 → 6.6 의 판정 회차(두 장면 각 1 회).
+   **PR-2c**(총괄 결정 C, 2026-12-11) crate 귀환이 첫 움직임부터 허가 'occupied' 로 막힌 원인.
+   ① 허가 막힘 기록(총괄 승인 형식): teleop 허가(`BundlePermit`)가 0 이 아닌 이유로 막으면 `state.permit` 에 선택 필드
+   `check`(stop_arc·path·arc)·`verified_m`·`first_cell_xy_m`·`cells_xy_m`(가까운 순 ≤ 8, 칸 중심, 자세와 같은 프레임)·
+   `outline_m`(가장 가까운 칸과 지금 외곽의 거리)·`layer`(그 칸을 만든 단계: live 스캔 격자·shadow 기억·known 이후 단계;
+   계획 기억과 SLAM 정적 층은 허가에 들어가지 않음)·`curvature_inv_m`·`direction`·`pose`, 팔레트 허가면 `layer: pallet`;
+   러너 live 로그에는 막힘이 시작·바뀔 때만 한 줄(`permit_block`). 판단에는 쓰지 않는 진단이다.
+   HIL·실차: 자율 미션 경로는 미션 코어의 8.1 제한 추적(`_limit_trace`, 칸 포함)이 이미 남기고, 실차 teleop 허가는 다른 코드라 후속.
+   ② crate 재실행으로 실차-인식 HIL return_home 정체와 같은 기전(고정 반환점 칸이 외곽+여유 안·정지 원호에서만 막힘)인지 확인.
+   ③ 같으면 실차 8.1 귀환과 같은 규칙을 쓴다(실차-인식 `docs/plans/2026-12-11-real-blocked-escape.md` 4절, 공용 탈출 함수는
+   만들지 않기로 바뀜): 출발에서 직선으로 물러서는 접두만 실제 외곽으로 검사하고 그 끝부터 정식 여유로 계획
+   (`planning/pallet_mission.return_start_backoff`, 격자·외곽만 받는 순수 함수). 탐사기 계획기는 crate 에서 출발 무효가 아니었으므로
+   계기는 귀환 다리의 첫 움직임이 허가에 막힌 것(`state.permit`)이고, 탐사기 격자에 막은 칸을 점유로 더해 부른다. 탈출 로직을 따로 만들지 않는다.
 3. **PR-3** 바닥 팔레트 보조(6.5 의 입력 경로 하나) → Isaac 팔레트 장면.
 4. **PR-4** 실차 껍질: 같은 클라이언트를 텔레옵 다리 조사 모드에 붙임("자동 탐사" 넘김, odom 자세, 끝 버튼 뒤 대기), HIL 재생, 현장표 한 줄.
    그 뒤 하드웨어 날.
