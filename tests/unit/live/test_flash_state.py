@@ -29,7 +29,9 @@ def test_a_job_round_trips_and_its_target_is_fixed(tmp_path):
 
 @pytest.mark.parametrize("text", ["", "{", "[]", json.dumps({"job_id": "x"}),
                                   json.dumps(dict(_job().public(), stage="dancing")),
-                                  json.dumps(dict(_job().public(), location="2.3"))])
+                                  json.dumps(dict(_job().public(), location="2.3")),
+                                  json.dumps({k: v for k, v in _job(stage="writing").public().items()
+                                              if k != "write_started"})])
 def test_a_state_file_that_does_not_read_is_a_failed_job_never_a_normal_boot(tmp_path, text):
     st = fs.Store(tmp_path)
     st.dir.mkdir(parents=True)
@@ -51,7 +53,7 @@ def test_a_new_maintenance_archives_the_old_one(tmp_path):
 
 def test_restart_resumes_writing_as_waiting_and_keeps_write_started():
     j = fs.on_restart(_job(stage="writing", write_started=True))
-    assert j.stage == "waiting_dfu" and j.write_started and j.prompt
+    assert j.stage == "waiting_dfu" and j.write_started and not j.prompt  # BOOT0 once the board's lock is free
     for stage in ("verified", "failed", "done", "ended"):
         assert fs.on_restart(_job(stage=stage)).stage == stage
 

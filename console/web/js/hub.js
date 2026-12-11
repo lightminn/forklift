@@ -27,11 +27,15 @@ export function flashView(st) {
     if (job.reason) text += ` · ${job.reason}`;
     if (seen && seen.count > 1) text += ` · ROM DFU 장치 ${seen.count} 개: 보드 하나만 꽂으세요`;
     else if (seen && !seen.at_board) text += " · ROM DFU 장치가 등록된 보드 자리에 있지 않음";
+    // the console this flash closed did not confirm its stop: said beside the prompt (plan 7.4; Codex 3a-2 r1 P2)
+    if (st.last_stop?.warning) text += ` · ${st.last_stop.warning}`;
     action = cancel;
   } else if (job.stage === "writing") {
     text = `펌웨어 쓰는 중 (${job.attempts}회째, ${job.label}) · 전원을 끄지 마세요`;
   } else if (job.stage === "verified") {
     text = `펌웨어 검증 완료 · 앱 복귀 기다리는 중${job.reason ? ` · ${job.reason}` : ""}`;
+    // an app that does not come back after a plain power cycle: write again from the page (r1 P2)
+    if (job.reason) action = { kind: "flash_retry", label: `다시 굽기 (${job.label})` };
   } else if (job.stage === "failed") {
     tone = "bad";
     text = `펌웨어 굽기 실패 (${job.step ?? "?"}): ${job.reason ?? ""}`
@@ -53,7 +57,7 @@ export function flashView(st) {
 export function firmwareChoices(fw, st) {
   if (!fw || fw.t !== "hub_firmware" || !fw.configured) return null;
   const job = st?.flash?.job ?? null;
-  const retry = job?.stage === "failed";
+  const retry = job?.stage === "failed" || (job?.stage === "verified" && Boolean(job.reason));
   const why = job && FLASH_ACTIVE.includes(job.stage) && !retry ? "펌웨어 정비 중"
     : (retry ? fw.ready : fw.entry) ?? null;
   const images = (Array.isArray(fw.images) ? fw.images : []).map((i) => ({
@@ -61,7 +65,8 @@ export function firmwareChoices(fw, st) {
     text: i.problem ? `${i.label} — ${i.problem}` : `${i.label} — ${i.identity}`,
   }));
   const none = images.every((i) => i.disabled) ? "구울 수 있는 이미지 없음 (tools/hwday/firmware_push.sh)" : null;
-  return { images, why: why ?? none, kind: retry ? "flash_retry" : "flash", jobId: retry ? job.job_id : null };
+  return { images, why: why ?? none, kind: retry ? "flash_retry" : "flash", jobId: retry ? job.job_id : null,
+           preferred: retry ? job.label : null };
 }
 
 const ko = (mode) => MODE_KO[mode] ?? String(mode ?? "—");

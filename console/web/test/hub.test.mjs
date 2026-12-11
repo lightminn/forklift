@@ -231,3 +231,16 @@ test("flash requests carry the image's hash or the job id; refusals in words", (
   assert.equal(hubReplyText({ ok: false, why: "flash_refused:DFU udev 규칙 미설치" }), "굽기 거부: DFU udev 규칙 미설치");
   assert.match(hubReplyText({ ok: false, why: "image_changed" }), /다시 여세요/);
 });
+
+test("Codex 3a-2 r1: a stuck verified flash offers a rewrite, an unconfirmed stop stays beside the prompt", () => {
+  const v = hubView(withJob({ stage: "verified", write_started: true, reason: "앱이 돌아오지 않음 (30 s): 전원을 껐다 켜세요" }));
+  assert.equal(v.action.kind, "flash_retry");
+  assert.equal(hubView(withJob({ stage: "verified", write_started: true })).action, null);
+  const w = hubView({ ...withJob(), last_stop: { warning: "이전 모드의 정지 확인 없음: killed after the stop limit" } });
+  assert.match(w.why.text, /BOOT0 를 누른 채.*정지 확인 없음/);
+  const fw = { t: "hub_firmware", configured: true, ready: null, entry: null,
+               images: [{ label: "bench", identity: "b", sha256: "1", problem: null },
+                        { label: "normal", identity: "n", sha256: "2", problem: null }] };
+  const c = firmwareChoices(fw, withJob({ stage: "verified", reason: "x", label: "normal" }));
+  assert.deepEqual([c.kind, c.preferred, c.why], ["flash_retry", "normal", null]);
+});

@@ -99,6 +99,7 @@ rule (`deploy/udev/install_dfu_rule.sh`, checked with `check_dfu_rule.sh --dfu`)
 stopped and the one board plugged in:
 
 ```bash
+~/forklift/deploy/jetson/console_mode.sh teleop   # reinstalls console_run.sh (it passes --state-dir) and restarts
 systemctl --user stop forklift-console
 ~/forklift/.venv/bin/python ~/forklift/tools/console_hub.py --state-dir ~/.local/state/forklift-hub --register-board
 systemctl --user start forklift-console

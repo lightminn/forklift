@@ -98,7 +98,10 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
 
   // the 펌웨어 control: the image list from GET /hub/firmware, read again on every open (plan 7.4)
   let firmware = null;
+  let firmwareFor = null; // the job the list was opened for: another job (or none) closes it (Codex 3a-2 r1 P2)
   async function openFirmware() {
+    firmwareFor = st.flash?.job?.job_id ?? null;
+    $("hub-fw-image").replaceChildren(); // a fresh open starts from the preferred image, not the last pick
     let fw = null;
     try {
       const r = await fetch("/hub/firmware", { cache: "no-store" });
@@ -112,6 +115,7 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
   }
 
   function drawFirmware() {
+    if (firmware && (st.flash?.job?.job_id ?? null) !== firmwareFor) firmware = null;
     const c = firmwareChoices(firmware, st);
     $("hub-fw").hidden = !c;
     if (!c) return;
@@ -125,7 +129,9 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
       return o;
     }));
     const firstOk = c.images.find((i) => !i.disabled);
-    if (c.images.some((i) => i.label === keep && !i.disabled)) sel.value = keep;
+    const ok = (label) => c.images.some((i) => i.label === label && !i.disabled);
+    if (ok(keep)) sel.value = keep;
+    else if (ok(c.preferred)) sel.value = c.preferred; // a retry starts on the job's own image
     else if (firstOk) sel.value = firstOk.label;
     $("hub-fw-why").textContent = c.why ?? "";
     const go = $("hub-fw-go");

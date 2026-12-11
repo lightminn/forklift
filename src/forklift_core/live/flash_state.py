@@ -98,6 +98,8 @@ class Store:
             return None
         try:
             data = json.loads(self.state.read_text())
+            if not isinstance(data, dict) or not {"stage", "write_started", "location", "serial"} <= data.keys():
+                raise ValueError("missing fields")  # a missing write_started never defaults to False (r1 P2)
             job = Job(**data)
             if job.stage not in STAGES:
                 raise ValueError(f"stage {job.stage!r}")
@@ -198,9 +200,9 @@ def site_board(store: Store, env: dict) -> tuple[tuple[str, Location] | None, st
 
 def on_restart(job: Job) -> Job:
     """The stage a restarted hub resumes (7.4): writing -> waiting_dfu with write_started kept; verified stays (the hub
-    checks the app first); the prompt shows again (the child is not running after a restart)."""
+    checks the app first)."""
     if job.stage == "writing":
         job.stage, job.step, job.reason = "waiting_dfu", "restart", "쓰는 중 허브가 다시 켜짐: 다시 굽습니다"
     if job.stage == "waiting_dfu":
-        job.prompt = True
+        job.prompt = False  # the watcher shows BOOT0 again once the board's lock is free
     return job

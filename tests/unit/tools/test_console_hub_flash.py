@@ -314,3 +314,155 @@ def test_the_clis_refuse_beside_a_running_hub_and_record_what_they_did(tmp_path)
     assert ch.run_cli(_args(rig.state, end_maintenance=True, why="board replaced"), out=said.append) == 0
     j = store.load()
     assert j.stage == "ended" and j.why == "board replaced" and j.step == "failed"
+
+
+def test_after_another_board_answered_a_retry_needs_the_registered_board_back_first(tmp_path):
+    """Codex 3a-2 r1 P1: a UID seen to be wrong is never written to by a retry's BOOT0."""
+    async def body():
+        rig = Rig(tmp_path)
+        rig.runner = Runner(on_step=lambda step: rig.power_cycle_on_leave(step, serial="UID9"))
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "failed" and hub.job.step == "app")
+        ok, why = await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal"))
+        assert not ok and "등록된 보드가 아님" in why and hub.job.stage == "failed"
+        rig.sysfs.remove(rig.app)
+        rig.app = rig.sysfs.app(1, "2.3", "UID1", product=NORMAL)  # the registered board is back
+        rig.runner.on_step = rig.power_cycle_on_leave
+        assert (await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal")))[0]
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_a_write_that_raises_is_failed_not_stuck_in_writing(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+
+        async def broken(argv, timeout):
+            raise FileNotFoundError("dfu-util")
+
+        rig.runner = broken
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "failed")
+        assert hub.job.step == "error" and "FileNotFoundError" in hub.job.reason and hub.job.write_started
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_a_refused_pin_or_a_closing_hub_leaves_a_done_job_holding_the_boot_mode(tmp_path, monkeypatch):
+    async def body():
+        rig = Rig(tmp_path)
+        store = fs.Store(rig.state)
+        store.begin()
+        store.save(fs.Job(job_id="d1", stage="done", label="normal", identity=NORMAL, sha256="0", size=1,
+                          serial="UID1", location=LOC.public(), write_started=True))
+        hub = rig.hub()
+        hub.resume_flash()
+
+        def refuse(img, folder):
+            raise ch.ff.FlashError("이미지가 목록 확인 뒤 바뀜: sha256")
+
+        monkeypatch.setattr(ch.ff, "pin", refuse)
+        ok, why = await hub.flash_start("normal", sha(rig, "normal"))
+        assert not ok and "sha256" in why
+        assert hub.job.job_id == "d1" and store.load().stage == "done"
+        hub.request_close()
+        assert await hub.switch("teleop") == (False, "closing")
+        assert store.load().stage == "done"
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_boot0_waits_for_the_boards_lock_after_a_retry_or_a_restart(tmp_path, monkeypatch):
+    async def body():
+        rig = Rig(tmp_path)
+        store = fs.Store(rig.state)
+        store.begin()
+        store.save(fs.Job(job_id="w1", stage="writing", label="normal", identity=NORMAL, sha256="0", size=1,
+                          serial="UID1", location=LOC.public(), write_started=True))
+        held = {"pid": 4242, "tool": "bringup.py"}
+        monkeypatch.setattr(ch, "path_holder", lambda dev: held)
+        hub = rig.hub()
+        j = hub.resume_flash()
+        await asyncio.sleep(0.15)
+        assert j.stage == "waiting_dfu" and not hub.job.prompt
+        monkeypatch.setattr(ch, "path_holder", lambda dev: None)
+        await until(lambda: hub.job.prompt)
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_a_verified_flash_whose_app_never_comes_back_can_be_written_again(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+
+        def no_app(step):  # the leave answers but no app ever enumerates
+            if step == "leave":
+                rig.sysfs.remove(rig.dfu)
+                rig.dfu = None
+
+        rig.runner = Runner(on_step=no_app)
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "verified" and bool(hub.job.reason))
+        rig.runner.on_step = rig.power_cycle_on_leave
+        assert (await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "done")
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_cancel_loses_to_a_write_under_way(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+        gate = asyncio.Event()
+        inner = Runner(on_step=rig.power_cycle_on_leave)
+
+        async def slow(argv, timeout):
+            await gate.wait()
+            return await inner(argv, timeout)
+
+        rig.runner = slow
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "writing")
+        assert await hub.flash_cancel(hub.job.job_id) in ((False, "switching"), (False, "write_started"))
+        gate.set()
+        await until(lambda: hub.job.stage == "done")
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_the_service_holds_hub_lock_and_does_not_start_the_boot_mode_over_an_open_job(tmp_path):
+    """amain itself (not resume_flash called by hand): the CLIs refuse beside it, and CONSOLE_MODE does not start."""
+    async def body():
+        rig = Rig(tmp_path)
+        store = fs.Store(rig.state)
+        store.begin()
+        store.save(fs.Job(job_id="d1", stage="done", label="normal", identity=NORMAL, sha256="0", size=1,
+                          serial="UID1", location=LOC.public(), write_started=True))
+        mark = tmp_path / "started"
+        child = tmp_path / "child.sh"
+        child.write_text(f"#!/bin/sh\ntouch {mark}\nsleep 30\n")
+        child.chmod(0o755)
+        args = ch.build_parser().parse_args(["--port", str(free_port()), "--child-port", str(free_port()),
+                                             "--device", str(tmp_path / "mcu"), "--mode", "teleop",
+                                             "--child", f"teleop={child}", "--web-root", "",
+                                             "--state-dir", str(rig.state), "--firmware-root", str(rig.fw)])
+        task = asyncio.get_running_loop().create_task(ch.amain(args))
+        await until(lambda: rig.state.joinpath("hub.lock").exists())
+        await asyncio.sleep(0.5)
+        said = []
+        assert ch.run_cli(_args(rig.state, register_board=True), sys_root=rig.sysfs.sys, dev_root=rig.sysfs.dev,
+                          out=said.append) == 2 and "멈추세요" in said[-1]
+        assert not mark.exists()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(body())

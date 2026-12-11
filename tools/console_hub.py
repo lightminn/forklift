@@ -551,6 +551,8 @@ class Hub:
         async with self._lock:
             if self._maintenance_refusal(why):  # a flash began while this waited
                 return False, "maintenance"
+            if self._closing:  # nothing ends, nothing starts (r1 P2)
+                return False, "closing"
             if self.job is not None:  # done / ended: the page's explicit choice ends the maintenance (plan 7.9)
                 self.store.archive()
                 self.job, self.dfu_seen = None, None
@@ -694,13 +696,17 @@ class Hub:
             cfg = self.flash_cfg
             if (why := self._entry_problem(board, board_problem, ff.app_boards(cfg.sys_root, cfg.dev_root))):
                 return False, f"flash_refused:{why}"
+            incoming = self.store.root / ".incoming"
+            try:  # pinned before anything changes: a refused pin leaves a done / ended job as it was (r1 P2)
+                shutil.rmtree(incoming, ignore_errors=True)
+                ff.pin(img, incoming)
+            except (ff.FlashError, OSError) as exc:
+                shutil.rmtree(incoming, ignore_errors=True)
+                return False, f"flash_refused:{exc}"
             self.store.begin()  # a closed job is archived; the folder starts empty
             self.job = None
-            try:
-                ff.pin(img, self.store.dir)
-            except (ff.FlashError, OSError) as exc:
-                self.store.archive()
-                return False, f"flash_refused:{exc}"
+            os.replace(incoming / "fw.bin", self.store.pin)
+            shutil.rmtree(incoming, ignore_errors=True)
             self.job = fs.Job(job_id=fs.new_job_id(), stage="waiting_dfu", label=img.label, identity=img.identity,
                               sha256=img.sha256, size=img.size, serial=board[0], location=board[1].public())
             self.store.save(self.job)  # on disk before the console stops: a crash now still blocks the boot mode
@@ -736,8 +742,10 @@ class Hub:
 
     async def flash_retry(self, job_id: str, label: str, sha256: str, *, client_id=None, lease_id=None,
                           epoch=None) -> tuple[bool, str | None]:
-        """A failed job again, with any listed image: a new pin and job id, the same target, write_started kept. The
-        app need not be there (the board may be half written)."""
+        """A failed job (or a verified one whose app has not come back) again, with any listed image: a new pin and job
+        id, the same target, write_started kept. The app need not be there (the board may be half written) -- except
+        after another board's app was seen at the place: then the registered board's app must be back first (Codex
+        3a-2 r1 P1). The BOOT0 prompt waits for the board's lock to be free (the watcher)."""
         if self.store is None:
             return False, "flash_not_configured"
         if (why := self._lease_refusal(client_id, lease_id)) is not None:
@@ -748,10 +756,15 @@ class Hub:
             j = self.job
             if j is None or j.job_id != job_id:
                 return False, "stale_job"
-            if j.stage != "failed":
+            if not (j.stage == "failed" or (j.stage == "verified" and j.reason)):
                 return False, f"flash_refused:{j.stage} 단계에서는 다시 시도할 수 없음"
             if (why := self._flash_ready()) is not None:
                 return False, f"flash_refused:{why}"
+            if j.step == "app":  # another board answered here: confirm the registered one before any BOOT0
+                cfg = self.flash_cfg
+                board, problem = fs.site_board(self.store, self.env)
+                if (why := self._entry_problem(board, problem, ff.app_boards(cfg.sys_root, cfg.dev_root))):
+                    return False, f"flash_refused:{why}"
             img, why = self._image(label, sha256)
             if img is None:
                 return False, why
@@ -765,7 +778,7 @@ class Hub:
             except (ff.FlashError, OSError) as exc:
                 return False, f"flash_refused:{exc}"
             j.history.append(j.job_id)
-            j.job_id, j.stage, j.step, j.reason, j.prompt = fs.new_job_id(), "waiting_dfu", None, None, True
+            j.job_id, j.stage, j.step, j.reason, j.prompt = fs.new_job_id(), "waiting_dfu", None, None, False
             j.label, j.identity, j.sha256, j.size = img.label, img.identity, img.sha256, img.size
             self.epoch += 1
             self._save_job()
@@ -786,6 +799,8 @@ class Hub:
                 return False, "stale_job"
             if j.write_started or j.stage not in ("waiting_dfu", "failed"):
                 return False, "write_started"
+            j.why = f"cancelled at {j.stage}"
+            self.store.save(j)
             self.store.archive()
             self.job, self.dfu_seen = None, None
             self.epoch += 1
@@ -822,10 +837,19 @@ class Hub:
             if j is None or j.stage not in ("waiting_dfu", "verified"):
                 return
             if j.stage == "verified":
-                async with self._lock:
+                why = await ff.app_back(j.target, j.serial, j.identity, wait_s=cfg.app_wait_s, poll_s=cfg.poll_s,
+                                        sys_root=cfg.sys_root, dev_root=cfg.dev_root)
+                async with self._lock:  # a retry or the escape meanwhile wins
                     if self.job is j and j.stage == "verified":
-                        await self._flash_app_back(j)
+                        self._flash_app_result(j, why)
                 continue
+            if not j.prompt:  # BOOT0 only once the board's lock is free (a retry, a restarted hub; r1 P2)
+                if path_holder(self.device) is None:
+                    j.prompt = True
+                    self._save_job()
+                else:
+                    await asyncio.sleep(cfg.poll_s)
+                    continue
             if j.prompt:
                 devs = ff.dfu_devices(cfg.sys_root, cfg.dev_root)
                 at = [d for d in devs if d.location == j.target]
@@ -848,23 +872,26 @@ class Hub:
             j.write_started = True
             self.store.save(j)
 
-        res = await ff.flash(self.store.pin, j.sha256, j.target, self.store.attempt_dir(j), run=cfg.run,
-                             sys_root=cfg.sys_root, dev_root=cfg.dev_root, dfu_util=cfg.dfu_util or ff.DFU_UTIL,
-                             before_write=started)
+        try:
+            res = await ff.flash(self.store.pin, j.sha256, j.target, self.store.attempt_dir(j), run=cfg.run,
+                                 sys_root=cfg.sys_root, dev_root=cfg.dev_root, dfu_util=cfg.dfu_util or ff.DFU_UTIL,
+                                 before_write=started)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # a lost pin, dfu-util not runnable: failed, never stuck in writing (r1 P2)
+            j.stage, j.step, j.reason = "failed", "error", f"{type(exc).__name__}: {exc}"
+            self._save_job()
+            return
         self.dfu_seen = None
         if res.verified:
             j.stage, j.step = "verified", "leave"
             j.reason = None if res.ok else f"{res.reason}: 전원을 껐다 켜세요 (BOOT0 없이)"
-            self._save_job()
-            await self._flash_app_back(j)
+            self._save_job()  # the watcher waits for the app, outside the switch lock
         else:
             j.stage, j.step, j.reason = "failed", res.step, res.reason
             self._save_job()
 
-    async def _flash_app_back(self, j: fs.Job) -> None:
-        cfg = self.flash_cfg
-        why = await ff.app_back(j.target, j.serial, j.identity, wait_s=cfg.app_wait_s, poll_s=cfg.poll_s,
-                                sys_root=cfg.sys_root, dev_root=cfg.dev_root)
+    def _flash_app_result(self, j: fs.Job, why: str | None) -> None:
         if why is None:
             j.stage, j.step, j.reason = "done", None, None
         elif why.startswith("앱이 돌아오지 않음"):  # still verified: the board may need a plain power cycle
