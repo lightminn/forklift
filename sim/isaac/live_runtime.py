@@ -153,6 +153,10 @@ class LiveRuntime:
         self.io_budget_s = 30.0  # the session end's whole wait on the writer (settles and close share it)
         self._io_deadline: float | None = None
         self.planner_curvature_inv_m = None  # the runner's planning curvature, published in the state's limits
+        # The teleop permit's answers by direction, (sim t, limit, block record or None), and the last block logged
+        # (autonomous survey PR-2c: what a blocked permit met, in the state and once per block in the log)
+        self.permit_blocks: dict = {}
+        self._permit_block_key = None
         self.scene = {"damaged": None}  # the runner latches the scene's damage here (plan D6); in every state
         self.started_wall: float | None = None  # when start() opened the server (None: it never did)
         self.slam_info: dict | None = None  # SLAM localization plan L6: set by the runner for a localization session
@@ -583,12 +587,38 @@ class LiveRuntime:
             self.log({"mission_commands": [{k: r.get(k) for k in COMMAND_LOG_FIELDS} for r in records], "tick_t": t})
         return self.link.end(self.clock(), records, safety, candidate, drive)
 
+    def note_permit(self, t: float, direction: int, limit: float, record: dict | None) -> None:
+        """One teleop permit answer (the runner's live_permit, per direction asked): its limit and what blocked it."""
+        self.permit_blocks[int(direction)] = (float(t), float(limit), record)
+
+    def permit_block(self, reason) -> dict | None:
+        """The block record of the deciding answer -- the smallest limit among the latest answers -- when it blocked
+        for ``reason`` (the arbiter's published one), else None."""
+        if not self.permit_blocks or reason is None:
+            return None
+        latest = max(v[0] for v in self.permit_blocks.values())
+        _, _, rec = min((v for v in self.permit_blocks.values() if v[0] == latest), key=lambda v: v[1])
+        return rec if rec is not None and rec.get("blocked") == reason else None
+
+    def log_permit_block(self, t: float, reason) -> dict | None:
+        """This tick's block record (``permit_block``), logged once when a block starts or changes -- its reason,
+        check, layer, nearest cell or direction -- and otherwise in the state only."""
+        block = self.permit_block(reason)
+        key = None if block is None else tuple(str(block.get(k)) for k in ("blocked", "check", "layer",
+                                                                           "first_cell_ij", "direction"))
+        if key != self._permit_block_key:
+            self._permit_block_key = key
+            if block is not None:
+                self.log({"permit_block": t, **block})
+        return block
+
     def publish(self, t: float, out, safety: dict, *, pose: dict | None, freshness: dict | None,
                 applied: dict | None, speed_mps: float | None, steering_rad: list | None = None,
                 lift_m: float | None = None, plan_key=None, plan_poses: Callable | None = None) -> None:
         """The state (with the command as finally applied), the targets and the log entry due this tick.
         ``plan_key`` names the path being followed (None: none); ``plan_poses()`` gives its poses and directions."""
         now = self.clock()
+        block = self.log_permit_block(t, None if out.permit is None else out.permit[1])
         if self.link.state_due(now):
             msg = state_message(self.arbiter, out, safety, now_mono=now, rear_axle_speed_mps=speed_mps,
                                 applied=applied, pose=pose, freshness=freshness, pacing=self.pacer.report(),
@@ -600,6 +630,8 @@ class LiveRuntime:
             msg["scene"] = self.scene  # a latched damage: automatic work refused until the scene is reset (D6)
             if self.planner_curvature_inv_m is not None and isinstance(msg.get("limits"), dict):
                 msg["limits"]["planner_curvature_inv_m"] = self.planner_curvature_inv_m
+            if block is not None and isinstance(msg.get("permit"), dict):
+                msg["permit"].update({k: v for k, v in block.items() if k != "blocked"})
             if self.slam_info is not None:  # SLAM localization plan L6: absent = online mapping (or not known)
                 msg["slam"] = dict(self.slam_info)
             if self.pose_info is not None:  # the unconfirmed position check (plan 2026-11-02-unconfirmed-runner 4)

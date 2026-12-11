@@ -1048,3 +1048,48 @@ class DrivePermission:
 
 __all__ = ["Check", "DrivePermission", "PermissionConfig", "StoppingModel", "arc_poses", "footprint_cells",
            "in_shape", "parts_of", "shape_cells", "shape_meets"]
+
+
+BLOCK_CELLS_KEPT = 8  # the block record's cells (autonomous survey PR-2c): the nearest few, not the check's 20
+
+
+def outline_distance_m(px: float, py: float, pose, shape) -> float:
+    """Distance from a world point to a checked shape at pose (0 on or inside it), the parts' convention of
+    ``in_shape``."""
+    x, y, yaw = (float(v) for v in pose)
+    c, s = cos(yaw), sin(yaw)
+    u = (px - x) * c + (py - y) * s
+    v = -(px - x) * s + (py - y) * c
+    best = math.inf
+    for fp, lat, lon in parts_of(shape):
+        du = max(0.0, -fp.rear_m - (u - lon), (u - lon) - fp.front_m)
+        dv = max(0.0, abs(v - lat) - fp.half_width_m)
+        best = min(best, math.hypot(du, dv))
+    return float(best)
+
+
+def block_record(snapshot, cells, *, reason: str, check: str, verified_m: float | None, curvature_inv_m: float,
+                 direction: int, pose, footprint=None) -> dict:
+    """What a blocked answer met, for the console state and the run log (autonomous survey plan 6.9, PR-2c; a
+    diagnostic only, nothing decides on it): the reason, which check (``stop_arc`` -- an end arc's emergency-stop
+    arc; ``path`` -- an end arc's path ahead; ``arc`` -- an arc between, by its advanced path), how far it was
+    verified, the arc asked, the pose and the cells (grid (i, j) to cell centres in the snapshot's frame, the pose's
+    own), nearest the pose first. ``outline_m`` is the nearest cell's distance from ``footprint`` at the pose -- under
+    the permission's own margin it touches the truck where it stands."""
+    rec = {"blocked": str(reason), "check": check,
+           "verified_m": None if verified_m is None else round(float(verified_m), 3),
+           "curvature_inv_m": round(float(curvature_inv_m), 4), "direction": int(direction),
+           "pose": [round(float(v), 4) for v in pose]}
+    ij = [tuple(int(k) for k in c) for c in (cells or ())]
+    if snapshot is None or not ij:
+        return rec
+    res, ox, oy = float(snapshot.resolution_m), float(snapshot.origin_x_m), float(snapshot.origin_y_m)
+    px, py = float(pose[0]), float(pose[1])
+    xy = sorted(((ox + (i + 0.5) * res, oy + (j + 0.5) * res, (i, j)) for i, j in ij),
+                key=lambda c: math.hypot(c[0] - px, c[1] - py))
+    rec["first_cell_xy_m"] = [round(xy[0][0], 3), round(xy[0][1], 3)]
+    rec["first_cell_ij"] = list(xy[0][2])
+    rec["cells_xy_m"] = [[round(x, 3), round(y, 3)] for x, y, _ in xy[:BLOCK_CELLS_KEPT]]
+    if footprint is not None:
+        rec["outline_m"] = round(outline_distance_m(xy[0][0], xy[0][1], pose, footprint), 3)
+    return rec
