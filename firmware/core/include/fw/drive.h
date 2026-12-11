@@ -68,6 +68,24 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
    still takes no FAULT at all. DRIVE_MT_PART_FAULTS: the MT ones, which become the arming's diagnosis. */
 #define DRIVE_MT_PART_FAULTS (DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_JUMP(0) | DRIVE_FAULT_ENCODER_JUMP(1))
 #define DRIVE_PART_FAULTS (DRIVE_MT_PART_FAULTS | DRIVE_FAULT_STEER_SENSOR_INVALID | DRIVE_FAULT_LIFT_SENSOR_INVALID)
+/* The five protections (user 2026-12-11, docs/plans/2026-12-11-fw-minimal-stops.md): in a normal build only these put
+   the board in FAULT (or ESTOP / the command expiry's STOPPING). Every other bit reports a part switched off: an axis
+   cut (KTH invalid), a wheel open loop (MT jump, stuck, wrong way), the lift's outward drive held at its end, the
+   overcurrent watch paused (current sense invalid). Commission and bench builds keep their own rules. */
+#define DRIVE_STOP_FAULTS                                                                                    \
+    (DRIVE_FAULT_ESTOP_INPUT | DRIVE_FAULT_COMMAND_TIMEOUT | DRIVE_FAULT_DRIVER(0) | DRIVE_FAULT_DRIVER(1) | \
+     DRIVE_FAULT_DRIVER(2) | DRIVE_FAULT_DRIVER(3) | DRIVE_FAULT_OVERCURRENT(0) | DRIVE_FAULT_OVERCURRENT(1) | \
+     DRIVE_FAULT_OVERCURRENT(2) | DRIVE_FAULT_OVERCURRENT(3) | DRIVE_FAULT_DRIVER_NOT_READY |                \
+     DRIVE_FAULT_STEER_OUT_OF_RANGE | DRIVE_FAULT_CYCLE_OVERRUN)
+/* The wheel reports of a normal build: raised while the wheel they put open loop stays so in this arming, and for
+   DRIVE_PART_REPORT_HOLD_MS after their last occurrence in any mode (so a STATE carries a single one), never latched */
+#define DRIVE_WHEEL_REPORT_BITS                                                                                \
+    (DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_STUCK(0) | DRIVE_FAULT_ENCODER_STUCK(1) |                  \
+     DRIVE_FAULT_ENCODER_POLARITY(0) | DRIVE_FAULT_ENCODER_POLARITY(1) | DRIVE_FAULT_ENCODER_JUMP(0) |         \
+     DRIVE_FAULT_ENCODER_JUMP(1))
+#define DRIVE_PART_REPORT_HOLD_MS 1000u
+#define DRIVE_REPORT_BIT0 17 /* DRIVE_FAULT_ENCODER_GAP: the wheel reports are bits 17..23 */
+#define DRIVE_REPORT_COUNT 7
 
 /* Bench extension (contract section 8, bench console plan A1): the checks a BENCH_SET may turn off for one
    run. The stopping side (overcurrent, current sense, driver SPI faults, STOP/DISARM, command expiry, IWDG,
@@ -393,6 +411,13 @@ typedef struct drive {
     uint64_t steer_stall_t0_us;
     bool steer_held;
     uint32_t mt_diag; /* DRIVE_FAULT_ENCODER_GAP / _JUMP(w) seen in this arming (and carried in by its ARM) */
+    /* plan 2026-12-11-fw-minimal-stops, normal builds: per arming, a wheel run open loop since an MT jump, stuck or
+       wrong-way reading and the bits that put it there; the steering found valid outside its range at the ARM (no
+       range fault until it is back inside); and each wheel report's hold (bits 17..23) */
+    bool wheel_ol[2];
+    uint32_t wheel_ol_bits[2];
+    bool steer_recover;
+    uint64_t report_until_us[DRIVE_REPORT_COUNT];
     /* COMMISSION (commission builds). */
     uint8_t cm_axis;
     float cm_duty; /* control coordinates */

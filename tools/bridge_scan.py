@@ -35,16 +35,18 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 
 REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
-# The permit's own continuity cut: the gap and the jumps only. A wheel judged stuck or wrong-way (fw-minimal-stops) is
-# reported for its whole arming -- as a cut it would break the odometry and start a new layer at every STATE, so the
-# cycle overran the MCU's command timeout (main 9da493f52, the DEGRADE advisory e2e); a standing count is the scan
-# hold's (plan 2.6), and the odometry's own ENCODER_CUT (odom_history) keeps the wider set.
-ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
-# ... and the held wheel reports cut once, where they rise, and at every STATE of a FAULT they come with (an older image
-# latches them: the layer built while the truck stood faulted is never judged after its CLEAR, Codex #914 r1 P2)
-WHEEL_HELD = (FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_L
-              | FaultFlag.ENCODER_POLARITY_R)
+# The permit's odometry (fw-minimal-stops): the shared gap bit breaks it; a wheel's own report -- a jump, a stuck or a
+# wrong-way count, held for the arming on the newer image while the wheel runs open loop -- takes that wheel out, the
+# odometry running on the other wheel and the steering (both out: a break), so a held report does not break the
+# odometry and start a new layer at every STATE. An older image latches FAULT on them: every STATE of that FAULT breaks
+# it, and the layer of the faulted stand is never judged after its CLEAR (Codex #914 r1 P2). The odometry's own
+# ENCODER_CUT (odom_history) is the wider set.
+ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R  # kept for importers
 _WHEEL_JUMP = (FaultFlag.ENCODER_JUMP_L, FaultFlag.ENCODER_JUMP_R)  # each wheel's own count-jump bit
+_WHEEL_LATE = (FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_STUCK_R
+               | FaultFlag.ENCODER_POLARITY_R)  # judged over a window: the counts before the report were wrong already
+_WHEEL_OUT = tuple(FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_POLARITY_L if w == 0 else
+                   FaultFlag.ENCODER_JUMP_R | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_R for w in (0, 1))
 HISTORY_S = 2.0
 # The speed the timing table is drawn at when the permit judges (lead 2026-12-09, A'): at the 0.5 m/s teleop limit
 # the table's v dt (0.115 m) left an empty floor unknown around the body (0.3 opens it, 0.35 does not, the
@@ -332,7 +334,7 @@ class ScanPermit:
         self.odo_mode: str | None = "both"
         self.used_wheels: tuple[int, ...] = (0, 1)
         self._ok_prev: tuple[int, set] | None = None  # (boot, the wheels trusted at the previous STATE)
-        self._held_prev = 0  # the WHEEL_HELD bits of the previous STATE
+        self._late_prev = 0  # the _WHEEL_LATE bits of the previous STATE
         self.scans_seen = 0  # every scan polled, used or not
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
         self._zero_since_us: int | None = None
@@ -406,45 +408,49 @@ class ScanPermit:
         per wheel), decided before this call: an unknown steering or a missing MT makes the step invalid (no
         position from counts that cannot be trusted); a driven wheel whose counts stand starts the scan hold."""
         s = sample.state
-        cut = bool(int(s.fault_flags) & int(ENCODER_CUT))
-        held = int(s.fault_flags) & int(WHEEL_HELD)
-        if held and (held & ~self._held_prev or int(s.mode) == int(Mode.FAULT)):
-            cut = True
-        self._held_prev = held
+        cut = False
         # a steering cut for its arming may report a finite angle again while its bit is set: none (as odometry_step)
         steer = math.nan if int(s.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID) else s.steering_rad
         use = None  # both wheels
         ref_only = False
         wheels = (0, 1)  # the wheels trusted at both ends of this interval: the scan hold reads only these
-        if self.degrade and parts is not None:
-            if parts.get("steering_unknown"):
-                steer = math.nan
-            # one MT missing (or its own jump bit): the odometry runs on the other wheel and the steering (lead
-            # 2026-12-09, teleop only -- display and the local map); both missing, or the shared gap bit: invalid
-            flags = int(s.fault_flags)
-            missing = tuple(parts.get("mt_missing") or (False, False))
-            bad = [bool(missing[w]) or bool(flags & int(_WHEEL_JUMP[w])) for w in (0, 1)]
-            gap = bool(flags & int(FaultFlag.ENCODER_GAP))
-            ok = set() if gap else {w for w in (0, 1) if not bad[w]}
-            # an interval rests on the wheels trusted at both its ends: a wheel coming back counts from the next
-            # interval on, not with the increment it gathered while missing (Codex odo r1 P2-1)
-            prev_ok, self._ok_prev = self._ok_prev, (s.boot_id, ok)
-            same_boot = prev_ok is not None and prev_ok[0] == s.boot_id
-            both_ends = ok & prev_ok[1] if same_boot else ok
-            wheels = tuple(sorted(both_ends))
-            if not both_ends and ok and same_boot and not prev_ok[1]:
-                # a wheel back after none was trusted: the previous STATE already broke the odometry; this one is the
-                # reference the next interval integrates from (Codex odo r2 P2-2)
-                cut, ref_only, use = False, True, min(ok)
-            elif not both_ends:
-                cut = True
-            elif len(both_ends) == 1:
-                cut, use = False, next(iter(both_ends))
-        self.used_wheels = () if ref_only else wheels if use is None else (use,)
+        if self.degrade and parts is not None and parts.get("steering_unknown"):
+            steer = math.nan
+        # one MT missing (DEGRADE) or its own report: the odometry runs on the other wheel and the steering (lead
+        # 2026-12-09, teleop only -- display and the local map); both out, the shared gap bit, or a FAULT with a
+        # wheel report (an older image's latch): invalid
+        flags = int(s.fault_flags)
+        missing = tuple(parts.get("mt_missing") or (False, False)) if self.degrade and parts is not None \
+            else (False, False)
+        bad = [bool(missing[w]) or bool(flags & int(_WHEEL_OUT[w])) for w in (0, 1)]
+        gap = bool(flags & int(FaultFlag.ENCODER_GAP))
+        faulted = int(s.mode) == int(Mode.FAULT) and bool(flags & int(_WHEEL_OUT[0] | _WHEEL_OUT[1]))
+        ok = set() if gap or faulted else {w for w in (0, 1) if not bad[w]}
+        # an interval rests on the wheels trusted at both its ends: a wheel coming back counts from the next
+        # interval on, not with the increment it gathered while missing (Codex odo r1 P2-1)
+        prev_ok = self._ok_prev
+        same_boot = prev_ok is not None and prev_ok[0] == s.boot_id
+        both_ends = ok & prev_ok[1] if same_boot else ok
+        wheels = tuple(sorted(both_ends))
+        if not both_ends and ok and same_boot and not prev_ok[1]:
+            # a wheel back after none was trusted: the previous STATE already broke the odometry; this one is the
+            # reference the next interval integrates from (Codex odo r2 P2-2)
+            cut, ref_only, use = False, True, min(ok)
+        elif not both_ends:
+            cut = True
+        elif len(both_ends) == 1:
+            cut, use = False, next(iter(both_ends))
+        late = flags & int(_WHEEL_LATE)
+        if late & ~self._late_prev:
+            # a stuck or wrong-way report rises after a window the wheel's counts were already wrong over: the layer
+            # placed on them goes, once; the odometry goes on with the other wheel from here (Codex fw r3 P2-1)
+            cut, ref_only, use = True, False, None
         step = self.odo.update(s.mcu_time_us, s.boot_id, s.wheel_count_left, s.wheel_count_right, steer,
                                encoder_cut=cut, use_wheel=use, reference_only=ref_only)
         if step.reason == "time_not_increasing":
-            return
+            return  # an old STATE (a reconnect's) changes nothing the next interval rests on (Codex fw r3 P2-2)
+        self._ok_prev, self._late_prev = (s.boot_id, ok), late
+        self.used_wheels = () if ref_only or cut else wheels if use is None else (use,)
         if self.degrade:
             self.odo_reason = step.reason if step.continuity_broken or step.reason in (
                 "steering_invalid", "encoder_continuity") else None
@@ -505,6 +511,8 @@ class ScanPermit:
                      / (veh.counts_per_wheel_rev[w] * dt) for w in (0, 1)]
             if len(self.used_wheels) == 2:
                 v = sum(wheel) / 2.0 + self.accel * dt
+            elif not self.used_wheels:
+                pass  # no wheel trusted over this interval (a break, or the reference after one): v_max
             else:
                 # one wheel (the other MT missing or jumped): a standing count is no speed, and the wheel in use rolls
                 # (1 -+ kappa track/2) of the axle -- bounded as the inner wheel at the curvature the measured steering
