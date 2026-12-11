@@ -2875,7 +2875,7 @@ class RealLoop:
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
                         "battery_adc": state.battery_adc})
-        step = odometry_step(self.odometry, state)
+        step = odometry_step(self.odometry, state, getattr(self.kin, "play", None))  # play: the wheel side (PR-1b)
         before = self.odom_pose
         self.odom_pose = tuple(float(v) for v in step.pose)
         # U3b-2 (Codex round 3 P2): every STATE is judged against the eyes' baseline, latched until the first ARM --
@@ -5315,7 +5315,10 @@ class RealLoop:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
             return
-        kappa = float(self.kin.held_curvature((self._measured_steering() or 0.0,)) or 0.0)
+        if getattr(self.kin, "play", None) is not None:
+            core.real_play_gate(t, requested_speed)  # the play compensation's segment, before its permission (PR-1b)
+        # the wheels' curvature: through the play compensation's wheel estimate when it is on (PR-1b)
+        kappa = float(self.kin.held_wheel_curvature((self._measured_steering() or 0.0,)) or 0.0)
         obstacle_hold = obstacle_zero_ = False
         perm_ = perm_at_ = None
         if (not paused_ and core.obstacle is not None and ms.phase in core.trackers and not plan_wait_
@@ -5925,6 +5928,11 @@ class RealLoop:
             return "near_or_bottom_deck"
         return None
 
+    def play_standing(self) -> bool:
+        """The play compensation's standing start (plan 2026-12-12-real-play-compensation section 6): no motion frame
+        outstanding and the encoders still."""
+        return self.port.outstanding(int(self.clock()))[0] == "settled" and bool(self.core.slam.get("stop_now"))
+
     def _pre_arm_refusal(self, now_ns: int) -> str | None:
         why = self._ready(now_ns, "drive")
         if why is not None and ra.latches(why):
@@ -5945,7 +5953,7 @@ class RealLoop:
         if self.steering_command is None:
             self.steering_command = np.array([q], dtype=float)
         steer = self.steering_command.copy()  # the candidate's own copy (design 2.5 1)
-        kappa = float(self.kin.held_curvature((q,)) or 0.0)
+        kappa = float(self.kin.held_wheel_curvature((q,)) or 0.0)
         try:
             command_ = core.assemble_command(t, TICK_S, requested_speed, curvature, kappa, steer, False,
                                              obstacle_hold, dwell_hold, cusp_hold, safety_hold)

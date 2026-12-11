@@ -165,6 +165,13 @@ class RealPlayModel:
         """The wheel-side estimate (the motor q while nothing is known)."""
         return float(m) if self._w is None else self._w
 
+    def odometry_angle(self, q: float) -> float:
+        """The angle the odometry turns with: the wheel estimate while on with the contact side known, else q."""
+        q = float(q)
+        if self.active and self.contact_known and math.isfinite(q):
+            return self.wheel(q)
+        return q
+
     def wheel_range(self, m: float) -> tuple[float, float]:
         """Where the wheel may be for a measured motor q."""
         c = self.comp

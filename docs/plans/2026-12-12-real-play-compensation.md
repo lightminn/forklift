@@ -187,10 +187,16 @@ Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010
   the pocket check, `MissionCore.pocket_phase_active` shared with the permission tick) and the gate at standing
   starts with one `play_compensation_off` warning per condition. Inert: `vehicle.yaml` still refuses the field, and
   nothing sets `RealKinematics.play`.
-- PR-1b: the wheel side's readers in the real loop -- the drive permission's stop arc, the B and C stop bounds, the
-  odometry's second (wheel-side) pose for SLAM / the pallet observation / the B -> C handoff / the entry alignment,
-  the scan acceptance test at the compensated full turn, `lost()` on a STATE gap or a lost KTH sample. The real
-  loop's `play_standing` hook (encoders still and no motion frame outstanding; without it the gate never moves), and
-  the gate settled before the new segment's drive permission check (Codex PR-1a round 1).
+- PR-1b: the wheel side's readers in the real loop. **One pose, not two** (a deviation from D2c, for review): under
+  the option `odometry_step` feeds every STATE to the model (a missing steering or a broken step: contact unknown)
+  and integrates the wheel estimate's angle while on with the contact known, so every reader of `odom_pose` --
+  the SLAM history, the tracking pose, the pallet observation, the B -> C handoff, the entry alignment, and also the
+  travel and standstill watches -- reads the same frame and no comparison can mix two. The travel watches' distances
+  are the same wheel counts; only their heading follows the wheels, the physically truer one, and only while on.
+  The drive permission's arc and a hold's braking read `RealKinematics.held_wheel_curvature`; B and C are unchanged
+  (they widen q by the backlash, which covers the wheel range, test `test_the_b_and_c_stop_bounds_cover_the_wheel_range`);
+  the confirmed-frame watch reads the booked curvature, already the wheel side's. The scan yaw bound is unchanged
+  and accepts the compensated full turn (test). The real loop's `play_standing` (no motion frame outstanding, the
+  encoders still) and `MissionCore.real_play_gate`, asked before the tick's permission.
 - PR-2: the standing presteer on an unknown contact side, the loader taking the field (with the outline margin check
   in the autonomy assembly), the HIL transport `fixed` against absent, runs29.

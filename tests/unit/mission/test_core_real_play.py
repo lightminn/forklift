@@ -59,6 +59,7 @@ def press(core):
 
 
 def assemble(core, *, speed=0.3, curvature=0.3, kappa=0.3, holds=(False,) * 5, dt=1.0):
+    core.real_play_gate(10.0, speed)  # the real loop asks it before the permission
     steer = np.array([core.meas["q"]])
     out = core.assemble_command(10.0, dt, speed, curvature, kappa, steer, *holds)
     return out, steer

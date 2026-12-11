@@ -8036,25 +8036,30 @@ class MissionCore:
 
     def _real_play_target(self, t, play, target_steering, actual_steering, requested_speed: float, held_: bool):
         """The real play compensation's tick: the measured motor q feeds the wheel estimate (a non-finite one: the
-        contact side unknown); at a confirmed standing start the segment's condition sets the gate (partial use, lead
-        2026-12-12: a condition not measured runs as before with one warning); on path following outside the pocket
-        check, with the contact side known, the motor target goes past the wheel target by the half (D2a, D4)."""
+        contact side unknown); on path following outside the pocket check, while on with the contact side known, the
+        motor target goes past the wheel target by the half (D2a, D4). The gate is ``real_play_gate``'s."""
         q = float(np.asarray(actual_steering, dtype=float)[0])
         if math.isfinite(q):
             play.measured(q)
         else:
             play.lost()
-        # the gate moves only on the vehicle side's confirmed standstill (encoders still, no motion frame
-        # outstanding: the real loop's ``play_standing`` hook, PR-1b); without the hook it never moves (Codex PR-1a r1)
-        standing = getattr(self.hooks, "play_standing", None)
-        if requested_speed != 0.0 and standing is not None and standing():
-            n = len(play.warnings)
-            play.segment(direction=1 if requested_speed > 0 else -1, loaded=bool(self.hooks.loaded()))
-            for w in play.warnings[n:]:
-                self.hooks.warn(t, "play_compensation_off", {"condition": w["condition"], "phase": self.ms.phase})
         if held_ or not math.isfinite(q) or not self._real_play_applies():
             return target_steering
         return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
+
+    def real_play_gate(self, t: float, requested_speed: float) -> None:
+        """The partial-use gate (lead 2026-12-12), asked by the real loop before the tick's drive permission so the
+        permission reads the new segment's setting: at a confirmed standing start (the vehicle side's ``play_standing``:
+        encoders still, no motion frame outstanding; without the hook it never moves, Codex PR-1a r1) the segment's
+        direction and load set it; a condition not measured runs as before, with one warning."""
+        play = getattr(self.kinematics, "play", None)
+        standing = getattr(self.hooks, "play_standing", None)
+        if play is None or requested_speed == 0.0 or standing is None or not standing():
+            return
+        n = len(play.warnings)
+        play.segment(direction=1 if requested_speed > 0 else -1, loaded=bool(self.hooks.loaded()))
+        for w in play.warnings[n:]:
+            self.hooks.warn(t, "play_compensation_off", {"condition": w["condition"], "phase": self.ms.phase})
 
     def _real_play_applies(self) -> bool:
         if not self._steer_play_applies():

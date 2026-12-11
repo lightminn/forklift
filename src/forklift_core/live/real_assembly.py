@@ -48,6 +48,7 @@ STAND_AND_END_HOOKS = frozenset({"known_pocket_frame", "build_pocket_check", "re
 # called, in follow / docking_and_stall / cusp_and_observe_recovery / command / permission / assemble_command).
 TICK_HOOKS = frozenset({
     "require", "rear", "set_rear", "slam_rear", "slam_odom_base", "cusp_holds", "cusp_monitor", "cusp_standing",
+    "play_standing",  # the play compensation's gate (plan 2026-12-12-real-play-compensation section 6)
     "cusp_heading_motion", "loaded", "signed_speed", "held_kappa", "grid_world", "grid_kwargs", "plan_transport_leg",
     "plan_return_leg", "plan_observation_leg", "safety_speed", "steering_position", "dump_tracking", "path_stats",
     "path_record", "wall", "lift_position", "save_npz", "known_pocket_frame", "build_pocket_check", "operator_check",
@@ -182,7 +183,11 @@ class RealHooks:
         return tuple(self._src("steering")())
 
     def held_kappa(self):
-        return float(self._src("kinematics").held_curvature(tuple(self._src("steering")())) or 0.0)
+        # the wheels' curvature: through the play compensation's wheel estimate when it is on (PR-1b), else the map's
+        return float(self._src("kinematics").held_wheel_curvature(tuple(self._src("steering")())) or 0.0)
+
+    def play_standing(self):
+        return bool(self._src("play_standing")())
 
     def loaded(self):
         return bool(self._src("loaded")())
