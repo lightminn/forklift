@@ -20,8 +20,10 @@ export function hubGate(h) {
   }
 }
 
-// ``onEntered(mode)``: a switch this page asked went through (the bench panel opens, so its own free-lease take runs
-// -- one press, plan r1 P2-4; Codex PR-2 r1 P2-4).
+// ``onEntered(mode, current)``: a switch this page asked went through (the bench panel opens, so its own free-lease
+// take runs -- one press, plan r1 P2-4; Codex PR-2 r1 P2-4). ``current()`` stays true only while no later switch began
+// (the hub's epoch is the one that switch left), so another tab's switch cancels it (Codex PR-2 r2 P2-1). A console
+// reported late (start limit) but still running keeps the intent until it listens (r2 P2-2).
 export async function startHub({ clientId, leaseId, log = () => {}, onEntered = () => {} }) {
   let res;
   try {
@@ -42,6 +44,12 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
   let seq = 0;
   let live = false; // true once this socket's first status came (Codex PR-2 r1 P2-3)
   const asked = new Map(); // request id -> the mode it asked
+  let lateStart = null; // {mode, epoch}: this page's switch whose console was reported late and still runs
+
+  const entered = (mode) => {
+    const epoch = st.epoch;
+    onEntered(mode, () => live && st.epoch === epoch);
+  };
 
   function draw() {
     const v = hubView(st, { clientId, live });
@@ -99,6 +107,12 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
       if (msg.t === "hub_status") {
         st = msg;
         live = true;
+        if (lateStart && st.epoch !== lateStart.epoch) lateStart = null;
+        else if (lateStart && st.child?.listening && st.child.mode === lateStart.mode) {
+          const { mode } = lateStart;
+          lateStart = null;
+          entered(mode);
+        }
         draw();
       } else if (msg.t === "hub_reply") {
         const mode = asked.get(msg.request_id);
@@ -106,13 +120,17 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
         const text = hubReplyText(msg);
         $("hub-msg").textContent = text ?? "";
         if (text) log(`모드 요청 · ${text}`, "warn");
-        if (msg.ok && mode) onEntered(mode);
+        if (msg.ok && mode) entered(mode);
+        else if (!msg.ok && msg.why === "start" && mode && st.child && st.child.mode === mode) {
+          lateStart = { mode, epoch: st.epoch };
+        }
       }
     };
     ws.onclose = () => {
       ws = null;
       live = false;
       asked.clear();
+      lateStart = null;
       draw();
       setTimeout(open, RETRY_MS);
     };

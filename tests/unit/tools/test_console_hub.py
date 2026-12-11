@@ -359,14 +359,15 @@ def test_the_hub_gives_the_child_its_own_web_root(tmp_path):
     # Codex PR-2 r1 P2-5: the page comes from the child while it listens -- an older bench tools copy would drop the bar
     async def go():
         async with Rig(tmp_path) as r:
-            r.hub.web_root = tmp_path / "web"
+            (tmp_path / "web dir").mkdir()
+            r.hub.web_root = tmp_path / "web dir"  # a blank in it: its own value, not split (Codex PR-2 r2 P2-3)
             assert (await r.hub.switch("teleop"))[0]
             for _ in range(50):
                 line = next((t for t in r.hub.child.tail if t.startswith("fake child up")), None)
                 if line is not None:
                     break
                 await asyncio.sleep(0.05)
-            assert f"'--web-root', '{tmp_path / 'web'}'" in line
+            assert line.endswith(f"web root {(tmp_path / 'web dir').resolve()}"), line
     run(go())
 
 

@@ -61,7 +61,8 @@ export function hubView(st, { clientId = null, live = true } = {}) {
     const tail = lastLine(f.tail);
     if (tail && !String(f.reason ?? "").includes(tail)) parts.push(tail);
     // a console reported late that has since ended by itself: its exit too (Codex PR-2 r1 P2-2)
-    const endedLate = f.step === "start" && !Number.isInteger(f.code) && !st.child && ex && ex.mode === f.mode;
+    // the same run only: the failure's pid and the exit's (Codex PR-2 r2 P2-4)
+    const endedLate = f.step === "start" && Number.isInteger(f.pid) && !st.child && ex && ex.pid === f.pid;
     if (endedLate) parts.push(`이후 종료 (exit ${ex.code})${lastLine(ex.tail) ? `: ${lastLine(ex.tail)}` : ""}`);
     // the stop this switch could not confirm stays beside its failure (Codex PR-2 r1 P2-2)
     if (st.last_stop?.warning) parts.push(st.last_stop.warning);

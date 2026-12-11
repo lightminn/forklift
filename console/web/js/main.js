@@ -217,11 +217,12 @@ m.session = createSession({ clientId, send, now: () => performance.now(), newId:
 startHub({ clientId, leaseId: () => m.session.generations.lease_id, log, onEntered: openEnteredView });
 
 // a bench switch this page asked: open the bench screen once it is mounted, the operator's own path to it, so its
-// free-lease take runs (Codex PR-2 r1 P2-4); given up after a minute
-function openEnteredView(mode) {
+// free-lease take runs (Codex PR-2 r1 P2-4) -- only while no later switch began (r2 P2-1); given up after a minute
+function openEnteredView(mode, current) {
   if (mode !== "bench") return;
   const since = Date.now();
   const tick = () => {
+    if (!current()) return;
     const rail = document.getElementById("bn-rail");
     if (rail) rail.click();
     else if (Date.now() - since < 60_000) setTimeout(tick, 250);

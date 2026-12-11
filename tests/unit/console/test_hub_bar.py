@@ -28,6 +28,10 @@ def test_the_page_draws_the_bar_only_from_the_hubs_status():
     assert "hubGate(m.session.benchState?.handover ?? null)" in main
     # a bench switch this page asked opens the bench screen (its free-lease take runs): one press (Codex PR-2 r1 P2-4)
     assert 'document.getElementById("bn-rail")' in main and "rail.click()" in main
+    # ... only while no later switch began, and a console reported late keeps the intent (Codex PR-2 r2 P2-1, P2-2)
+    assert "if (!current()) return;" in main
+    assert "onEntered(mode, () => live && st.epoch === epoch)" in dom
+    assert 'msg.why === "start" && mode && st.child && st.child.mode === mode' in dom
     # requests are held from a closed socket until the new one's first status (Codex PR-2 r1 P2-3)
     assert "if (!live || !ws" in dom and "live = false;" in dom
     html = (ROOT / "console" / "web" / "index.html").read_text(encoding="utf-8")

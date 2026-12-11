@@ -356,3 +356,12 @@ Also: the hub closes the pipes of every child it started when it stops (an exite
 | P2-4 | A bench entered from the bar did not take the free lease (the take runs only with the bench screen shown) | A bench switch this page asked opens the bench screen once mounted, the operator's own path to it |
 | P2-5 | The page comes from the child while it listens; a bench tools copy from an older commit has no bar | The hub passes its own `--web-root` in `CONSOLE_HUB_ARGS` (both backends take it) |
 | P2-6 | The operator could not tell a measured stand from outputs merely off | `bench_state.handover` is drawn beside the bar: what the gate waits for, or what it opened on (`outputs_off_only` in the waiting colour) |
+
+**Codex PR-2 round 2** (no P1; four P2, all taken):
+
+| # | Finding | Change |
+|---|---|---|
+| P2-1 | An earlier switch's open timer could open (and take the lease of) a bench another tab started | The open is tied to the epoch the switch left; any later switch cancels it |
+| P2-2 | A bench that listened after its start limit lost the open | A start-limit failure whose console still runs keeps this page's intent until that console listens in the same epoch |
+| P2-3 | A web root with a blank or a relative one could not reach the bench backend | The hub sends it resolved, in its own `CONSOLE_HUB_WEB_ROOT`; both start scripts pass it as one `--web-root` argument |
+| P2-4 | A start failure showed an older run's exit | The exit record and the late-listen failure carry the child's pid; only the same pid is shown as "이후 종료" |

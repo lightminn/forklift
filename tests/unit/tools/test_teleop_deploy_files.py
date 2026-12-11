@@ -128,6 +128,8 @@ def test_the_backends_take_the_hubs_port_and_arguments(tmp_path):
         text = script.read_text()
         assert f'{port_var}="${{CONSOLE_HUB_PORT:-${{{port_var}:-8765}}}}"' in text
         assert 'read -r -a hub_args <<< "${CONSOLE_HUB_ARGS:-}"' in text and '"${hub_args[@]}"' in text
+        # the hub's page, absolute and one argument (console hub PR-2, Codex r2 P2-3)
+        assert '--web-root "$CONSOLE_HUB_WEB_ROOT"' in text
 
 
 def test_the_switch_installs_the_hub_sets_its_start_mode_and_stops_the_old_units(tmp_path):

@@ -108,10 +108,15 @@ test("a failure keeps the unconfirmed stop beside it, and a late console's own e
   assert.match(v.why.text, /백엔드 포트 .* · 이전 모드의 정지 확인 없음: no closing verdict$/);
   assert.equal(v.action.kind, "revert");
   const late = hubView(st({ mode: "bench", child: null, previous_mode: null,
-                            failed: { step: "start", mode: "bench", tail: [], reason: "bench 콘솔이 60 s 안에 열리지 않음" },
-                            last_exit: { mode: "bench", code: 4, tail: ["gave up"] } }));
+                            failed: { step: "start", mode: "bench", pid: 41, tail: [], reason: "bench 콘솔이 60 s 안에 열리지 않음" },
+                            last_exit: { mode: "bench", pid: 41, code: 4, tail: ["gave up"] } }));
   assert.match(late.why.text, /이후 종료 \(exit 4\): gave up/);
   assert.deepEqual([late.action.kind, late.action.to], ["mode", "bench"]);
+  // an older run's exit is not this failure's (Codex PR-2 r2 P2-4)
+  const old = hubView(st({ mode: "bench", child: null, previous_mode: null,
+                           failed: { step: "start", mode: "bench", reason: "시작 못 함: runner missing" },
+                           last_exit: { mode: "bench", pid: 12, code: 23, tail: ["old run board error"] } }));
+  assert.equal(old.why.text, "모드 전환 실패 (새 모드 시작): 시작 못 함: runner missing");
   assert.equal(hubView(st({ switching: { from: "teleop", to: "off", step: "stopping", why: "request" } })).line,
                "모드 바꾸는 중 · 원격조종 닫는 중(정지 확인) → 콘솔 끄는 중");
 });
