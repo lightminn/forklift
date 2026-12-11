@@ -102,8 +102,11 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
   // finished one closes it (Codex 3a-2 r1 P2, r2 P2)
   let firmwareFor = null;
   const firmwareKey = () => `${st.flash?.job?.job_id ?? ""}:${firmwareChoices({ t: "hub_firmware", configured: true }, st)?.kind}`;
+  let firmwareSeq = 0;
   async function openFirmware() {
-    firmwareFor = firmwareKey();
+    const seq = ++firmwareSeq; // a later open (or close) wins over a list still on its way (Codex 3a-2 r3 P2)
+    const key = firmwareKey();
+    firmwareFor = key;
     $("hub-fw-image").replaceChildren(); // a fresh open starts from the preferred image, not the last pick
     let fw = null;
     try {
@@ -112,6 +115,7 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
     } catch {
       fw = null;
     }
+    if (seq !== firmwareSeq || key !== firmwareKey()) return;
     firmware = fw;
     if (!fw) $("hub-msg").textContent = "펌웨어 목록을 읽지 못함";
     drawFirmware();
@@ -202,7 +206,8 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
     };
   }
 
-  $("hub-fw-open").addEventListener("click", () => (firmware ? ((firmware = null), drawFirmware()) : openFirmware()));
+  $("hub-fw-open").addEventListener("click", () => (firmware ? ((firmware = null), (firmwareSeq += 1), drawFirmware())
+                                                              : openFirmware()));
   draw();
   open();
   return { get status() { return st; } };

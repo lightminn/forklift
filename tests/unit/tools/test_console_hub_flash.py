@@ -507,7 +507,7 @@ def test_the_board_record_does_not_change_under_an_open_job(tmp_path):
                       out=said.append) == 2 and "--end-maintenance" in said[-1]
 
 
-def test_the_same_boards_wrong_product_is_retried_without_confirmation_and_no_access_keeps_waiting(tmp_path):
+def test_the_same_boards_wrong_product_is_retried_without_confirmation(tmp_path):
     async def body():
         rig = Rig(tmp_path)
         rig.runner = Runner(on_step=lambda step: rig.power_cycle_on_leave(step, product=BENCH))
@@ -546,9 +546,12 @@ def test_a_new_job_replaces_a_done_one_with_a_state_file_at_every_step(tmp_path)
     new.mkdir()
     fs.write_json(new / "state.json", fs.Job(job_id="n1", stage="waiting_dfu", label="normal", identity=NORMAL,
                                              sha256="0", size=1, serial="UID1", location=LOC.public()).public())
-    assert st.load().job_id == "d1"  # cut before the old one moved: the old one still holds
+    assert st.load().job_id == "d1" and not new.exists()  # cut before the old one moved: dropped, the old holds
     import shutil
 
+    new.mkdir()
+    fs.write_json(new / "state.json", fs.Job(job_id="n1", stage="waiting_dfu", label="normal", identity=NORMAL,
+                                             sha256="0", size=1, serial="UID1", location=LOC.public()).public())
     shutil.move(str(st.dir), tmp_path / "history-x")
     assert st.load().job_id == "n1" and not new.exists()  # cut between the renames: the swap is finished
     pin = tmp_path / "pin.bin"
@@ -592,3 +595,130 @@ def test_the_watcher_never_shows_boot0_while_a_console_runs_or_a_switch_holds_th
         await until(lambda: hub.job.prompt)
         await hub.shutdown()
     asyncio.run(body())
+
+
+def test_an_app_without_access_keeps_the_job_verified_and_waiting(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+
+        def locked_app(step):
+            rig.power_cycle_on_leave(step)
+            if step == "leave":
+                (rig.sysfs.dev / "ttyACM0").chmod(0)
+
+        rig.runner = Runner(on_step=locked_app)
+        hub = rig.hub()
+        hub.flash_cfg.app_wait_s = 0.2
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "verified" and "권한" in (hub.job.reason or ""))
+        (rig.sysfs.dev / "ttyACM0").chmod(0o600)
+        await until(lambda: hub.job.stage == "done")
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_another_uid_seen_by_a_refused_retry_is_kept_after_that_board_turns_dfu(tmp_path):
+    """Codex 3a-2 r3 P1: failed/upload, UID9 at the place refuses a retry; UID9 in DFU still refuses the next."""
+    async def body():
+        rig = Rig(tmp_path)
+        rig.runner = Runner(codes={"upload": 1})
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "failed")
+        rig.sysfs.remove(rig.dfu)
+        rig.dfu = None
+        rig.app = rig.sysfs.app(1, "2.3", "UID9", product=NORMAL)
+        ok, why = await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal"))
+        assert not ok and "UID9" in why and hub.job.mismatch
+        rig.boot0()  # UID9 into DFU: no app to compare any more
+        ok, why = await hub.flash_retry(hub.job.job_id, "normal", sha(rig, "normal"))
+        assert not ok and "UID1" in why and rig.runner.calls[-1][0] == "upload"  # nothing written since
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_another_uid_among_two_apps_fails_the_verified_job(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+
+        def two(step):
+            if step == "leave":
+                rig.sysfs.remove(rig.dfu)
+                rig.dfu = None
+                rig.sysfs.app(1, "2.3", "UID9", product=NORMAL)
+                rig.sysfs.app(1, "2.4", "UID1", product=NORMAL, tty="ttyACM1")
+
+        rig.runner = Runner(on_step=two)
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.boot0()
+        await until(lambda: hub.job.stage == "failed")
+        assert hub.job.step == "app" and "UID9" in hub.job.mismatch
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_another_uid_at_the_place_while_waiting_fails_the_job_before_any_write(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+        hub = rig.hub()
+        assert (await hub.flash_start("normal", sha(rig, "normal")))[0]
+        rig.sysfs.remove(rig.app)
+        rig.app = rig.sysfs.app(1, "2.3", "UID9", product=NORMAL)  # boards swapped before BOOT0
+        await until(lambda: hub.job.stage == "failed")
+        rig.boot0()
+        await asyncio.sleep(0.15)
+        assert hub.job.mismatch and rig.runner.calls == []
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_a_swap_cut_before_the_old_job_moved_never_comes_back_after_a_mode_press(tmp_path):
+    async def body():
+        rig = Rig(tmp_path)
+        store = fs.Store(rig.state)
+        store.begin()
+        store.save(fs.Job(job_id="d1", stage="done", label="normal", identity=NORMAL, sha256="0", size=1,
+                          serial="UID1", location=LOC.public(), write_started=True))
+        new = rig.state / "maintenance.new"
+        new.mkdir()
+        fs.write_json(new / "state.json", fs.Job(job_id="n1", stage="waiting_dfu", label="normal",
+                                                 identity=NORMAL, sha256="0", size=1, serial="UID1",
+                                                 location=LOC.public()).public())
+        hub = rig.hub()
+        assert hub.resume_flash().job_id == "d1" and not new.exists()
+        assert (await hub.switch("off"))[0]
+        await hub.shutdown()
+        assert rig.hub().resume_flash() is None
+    asyncio.run(body())
+
+
+def test_a_failed_swap_leaves_the_hub_on_what_is_on_disk(tmp_path, monkeypatch):
+    async def body():
+        rig = Rig(tmp_path)
+        real = fs.Store.replace
+
+        def then_fail(self, job, pin_src):
+            real(self, job, pin_src)
+            raise OSError("fsync")
+
+        monkeypatch.setattr(fs.Store, "replace", then_fail)
+        hub = rig.hub()
+        ok, why = await hub.flash_start("normal", sha(rig, "normal"))
+        assert not ok and "fsync" in why
+        assert hub.job is not None and hub.job.stage == "waiting_dfu"  # the job on disk holds the hub
+        assert await hub.switch("teleop") == (False, "maintenance")
+        await hub.shutdown()
+    asyncio.run(body())
+
+
+def test_a_step_of_the_wrong_type_is_a_corrupt_state(tmp_path):
+    st = fs.Store(tmp_path)
+    st.dir.mkdir(parents=True)
+    data = fs.Job(job_id="a", stage="failed", label="normal", identity=NORMAL, sha256="0", size=1, serial="UID1",
+                  location=LOC.public(), write_started=True).public()
+    data["step"] = ["app"]
+    st.state.write_text(json.dumps(data))
+    assert "손상" in st.load().reason

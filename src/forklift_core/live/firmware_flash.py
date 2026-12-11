@@ -464,6 +464,8 @@ async def app_back(location: Location, serial: str, identity: str, *, wait_s: fl
     why = "앱이 돌아오지 않음"
     while True:
         boards = app_boards(sys_root, dev_root)
+        if (other := board_at(location, serial, sys_root=sys_root, dev_root=dev_root)) is not None:
+            return other  # another UID at the place, however many apps there are (Codex 3a-2 r3 P1)
         if len(boards) > 1:
             why = f"앱 보드가 {len(boards)} 개"
         elif boards:

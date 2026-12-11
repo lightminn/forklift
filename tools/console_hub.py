@@ -707,7 +707,13 @@ class Hub:
                          sha256=img.sha256, size=img.size, serial=board[0], location=board[1].public())
             # the new job replaces a closed one with a state file on disk at every step (r2 P2): a crash now still
             # blocks the boot mode
-            self.store.replace(job, incoming / "fw.bin")
+            try:
+                self.store.replace(job, incoming / "fw.bin")
+            except Exception as exc:  # the hub follows what is on disk, whichever job that is (r3 P2)
+                shutil.rmtree(incoming, ignore_errors=True)
+                self.job = self.store.load()
+                self.changed()
+                return False, f"flash_refused:상태 파일 쓰기 실패: {exc}"
             shutil.rmtree(incoming, ignore_errors=True)
             self.job = job
             self.epoch += 1
@@ -771,16 +777,19 @@ class Hub:
                     return False, f"flash_refused:{problem}"
                 j.serial, j.location = board[0], board[1].public()
             cfg = self.flash_cfg
-            # the job's own UID, never the current registration (r2 P1): another UID at its place refuses ...
+            # the job's own UID, never the current registration (r2 P1): another UID at its place refuses and is
+            # kept on the job, whatever its stage (r3 P1) ...
             if (why := ff.board_at(j.target, j.serial, sys_root=cfg.sys_root, dev_root=cfg.dev_root)) is not None:
+                j.mismatch = why
                 if j.stage == "verified":  # ... and decides a verified job before its app wait does
                     j.stage, j.step, j.reason = "failed", "app", why
-                    self._save_job()
+                self._save_job()
                 return False, f"flash_refused:{why}"
-            if j.step == "app":  # another board answered here: the job's board must be back before any BOOT0
+            if j.mismatch:  # another board was seen here: the job's board must be back before any BOOT0
                 apps = ff.app_boards(cfg.sys_root, cfg.dev_root)
                 if not (len(apps) == 1 and apps[0].serial == j.serial and apps[0].location == j.target):
-                    return False, f"flash_refused:작업 대상 보드({j.serial})의 앱이 보이지 않음"
+                    return False, f"flash_refused:작업 대상 보드({j.serial})의 앱이 보이지 않음 ({j.mismatch})"
+                j.mismatch = None
             try:
                 ff.pin(img, self.store.dir)
             except (ff.FlashError, OSError) as exc:
@@ -862,13 +871,19 @@ class Hub:
                     continue
                 await asyncio.sleep(cfg.poll_s)
                 continue
-            if j.prompt:
+            if (other := ff.board_at(j.target, j.serial, sys_root=cfg.sys_root, dev_root=cfg.dev_root)) is not None:
+                async with self._lock:  # another UID showed at the place while waiting: nothing is written (r3 P1)
+                    if self.job is j and j.stage == "waiting_dfu":
+                        j.stage, j.step, j.reason, j.mismatch = "failed", "app", other, other
+                        self._save_job()
+                continue
+            if j.prompt and not j.mismatch:
                 devs = ff.dfu_devices(cfg.sys_root, cfg.dev_root)
                 at = [d for d in devs if d.location == j.target]
                 self._set_dfu_seen(None if not devs else {"count": len(devs), "at_board": len(at)})
                 if len(devs) == 1 and at and not self._lock.locked():
                     async with self._lock:
-                        if self.job is j and j.stage == "waiting_dfu" and not self._closing:
+                        if self.job is j and j.stage == "waiting_dfu" and not self._closing and not j.mismatch:
                             try:
                                 await self._flash_write(j)
                             except asyncio.CancelledError:
@@ -913,7 +928,7 @@ class Hub:
         if why is None:
             j.stage, j.step, j.reason = "done", None, None
         elif ff.app_mismatch(why):  # another board: a retry needs the job's board back first (Codex 3a r2 P2-1)
-            j.stage, j.step, j.reason = "failed", "app", why
+            j.stage, j.step, j.reason, j.mismatch = "failed", "app", why, why
         elif why.startswith("제품 문자열"):  # this board, another image running: retry needs no confirmation
             j.stage, j.step, j.reason = "failed", "product", why
         else:  # no app yet, two apps, no access: still verified, the board may need a plain power cycle

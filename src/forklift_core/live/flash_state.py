@@ -30,7 +30,9 @@ ENV_SERIAL, ENV_LOCATION = "CONSOLE_HUB_BOARD_SERIAL", "CONSOLE_HUB_BOARD_LOCATI
 
 
 _TYPES = {"job_id": str, "stage": str, "label": str, "identity": str, "sha256": str, "size": int, "serial": str,
-          "location": dict, "write_started": bool, "prompt": bool, "attempts": int, "history": list}
+          "location": dict, "write_started": bool, "prompt": bool, "attempts": int, "history": list,
+          "step": (str, type(None)), "reason": (str, type(None)), "why": (str, type(None)),
+          "mismatch": (str, type(None))}
 
 
 def new_job_id() -> str:
@@ -52,6 +54,8 @@ class Job:
     step: str | None = None
     reason: str | None = None
     why: str | None = None  # an ended job's why (the escape CLI)
+    # another UID seen at the job's place (any check): no BOOT0 until the job's own board is seen there again
+    mismatch: str | None = None
     attempts: int = 0
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
@@ -99,6 +103,9 @@ class Store:
         """The job on disk, or None. A state.json that does not read as a job is a failed job with no target: never a
         normal boot (7.4)."""
         new = self.root / "maintenance.new"
+        if self.state.exists() and new.exists():  # a swap cut before the old job moved: that request never answered
+            shutil.rmtree(new)
+            _fsync_dir(self.root)
         if not self.state.exists() and (new / "state.json").exists():  # a swap cut between its two renames
             if self.dir.exists():
                 shutil.rmtree(self.dir)
@@ -161,10 +168,14 @@ class Store:
         """Move the maintenance folder to ``history/<time>-<job>`` (kept as the record)."""
         if not self.dir.exists():
             return None
-        job = self.load()
+        try:  # the id only: load() would also tidy maintenance.new, which replace() is building (r3)
+            job_id = str(json.loads(self.state.read_text()).get("job_id", "none"))
+        except (OSError, ValueError, AttributeError):
+            job_id = "none"
+        job_id = "".join(c for c in job_id if c.isalnum() or c in "-_")[:32] or "none"
         hist = self.root / "history"
         hist.mkdir(parents=True, exist_ok=True)
-        dest = hist / f"{time.strftime('%Y%m%dT%H%M%S')}-{job.job_id if job else 'none'}"
+        dest = hist / f"{time.strftime('%Y%m%dT%H%M%S')}-{job_id}"
         n = 0
         while dest.exists():
             n += 1
