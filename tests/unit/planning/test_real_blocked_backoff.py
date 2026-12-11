@@ -111,3 +111,70 @@ def test_none_keeps_the_planner_clearance_on_the_straight():
     a = plan(occ_, return_start_backoff_m=0.60)
     b = plan(occ_, return_start_backoff_m=0.60, backoff_straight_clearance_m=None)
     assert a.status == b.status and a.start_backoff == b.start_backoff
+
+
+def test_the_installed_return_drives_off_the_stall_under_the_permission(occ):
+    """The lead's deterministic check (2026-12-11): from the stall pose, steering where it stood (-0.232 rad), the installed
+    return -- the 0.35 m backoff straight then the search -- is followed home with the real permission on the grid it
+    builds from a synthetic scan every 0.1 s, the recorded cell held occupied throughout (the worst case). The command
+    is the tracker's speed capped by the permission's limit at the measured curvature, ramped at 0.3 m/s^2; the
+    curvature moves at the steering rate (1 rad/s over the 0.66 m wheelbase). The run arrives and the permission never
+    holds the output at zero, so no blocked need would open again on the way."""
+    from dataclasses import replace
+
+    from forklift_core.control.drive_permission import DrivePermission
+    from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConfig
+
+    got = plan(occ, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
+    assert got.success and got.start_backoff["length_m"] == pytest.approx(0.35)
+    layer = yaml.safe_load((REPO / "config/real/obstacle_layer_real.yaml").read_text())
+    tb = json.loads((REPO / "config/obstacle_odometry_age_team_spec.json").read_text())
+    table = AgeErrorTable(tuple(tb["ages_s"]), tuple(tb["position_max_m"]), tuple(tb["yaw_max_rad"]))
+    hall = SimpleNamespace(x_min_m=-2.0, x_max_m=7.0, y_min_m=-3.5, y_max_m=3.5)
+    gcfg, pcfg = real_layer_configs(layer, error_table=table, budget_s=0.1, scan_period_s=0.10, state_delay_s=0.05,
+                                    v_scan_mps=0.225, kappa_max_inv_m=CURVATURE, hall=hall)
+    perm, grid = DrivePermission(pcfg), ObstacleGrid(gcfg)
+
+    def cast(pose, ts):
+        scan = ss.SyntheticScan.__new__(ss.SyntheticScan)
+        scan.odom_pose, scan.mount, scan.sensor, scan._boxes = (lambda: tuple(pose)), (0.22, 0.0, 0.0), "lidar", [BOX]
+        rs = scan._cast(0, 0)
+        grid.add_scan(ObstacleScan(ts, "lidar", tuple(pose), (0.22, 0.0, 0.0), np.asarray(rs.angles_rad),
+                                   np.asarray(rs.ranges_m), np.zeros(len(rs.ranges_m), bool), True,
+                                   (1.29, 0.17, 0.36)))
+
+    def snapshot(ts):
+        snap = grid.snapshot(ts, (0.0, 0.0, 0.0))
+        state = np.array(snap.state, copy=True)
+        state[96, 89] = OCCUPIED  # the recorded cell, held
+        return replace(snap, state=state)
+
+    tracker = RearAxlePathTracker(got.poses, got.directions, got.curvatures_inv_m,
+                                  TrackerConfig(cruise_speed_mps=0.12, max_curvature_inv_m=CURVATURE,
+                                                max_acceleration_mps2=0.3))
+    pose, kappa, v, dt, now = np.array(STALL, dtype=float), math.tan(-0.232) / 0.66, 0.0, 0.02, 10.0
+    for k in range(4):
+        cast(pose, now - 0.4 + 0.1 * k)
+    zero_ticks, status = 0, None
+    for step in range(int(120 / dt)):
+        if step % 5 == 0:
+            cast(pose, now)
+            leg, d = tracker.leg_ahead()
+            perm.update(snapshot(now), leg, FOOTPRINT, FOOTPRINT, current_pose=tuple(pose), direction=int(d))
+        cmd = tracker.update(pose, v, dt)
+        status = cmd.status
+        if status in ("arrived", "failed"):
+            break
+        d = 1 if cmd.speed_mps > 0 else (-1 if cmd.speed_mps < 0 else tracker.leg_ahead()[1])
+        allowed, _ = perm.allowed_speed(now, {"lidar": now}, current_pose=tuple(pose), curvature_inv_m=kappa,
+                                        direction=int(d), footprint=FOOTPRINT, own_footprint=FOOTPRINT,
+                                        speed_cap_mps=max(abs(cmd.speed_mps), abs(v)))
+        zero_ticks += int(allowed <= 0.0 and cmd.speed_mps != 0.0)
+        want = math.copysign(min(abs(cmd.speed_mps), allowed), cmd.speed_mps) if cmd.speed_mps else 0.0
+        v += max(-0.3 * dt, min(0.3 * dt, want - v))
+        kappa += max(-dt / 0.66, min(dt / 0.66, cmd.curvature_inv_m - kappa))
+        pose = pose + np.array([v * math.cos(pose[2]) * dt, v * math.sin(pose[2]) * dt, v * kappa * dt])
+        perm.advance(v * dt)
+        now += dt
+    assert status == "arrived" and tracker.progress_m() > got.start_backoff["length_m"]
+    assert zero_ticks == 0
