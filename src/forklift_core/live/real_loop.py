@@ -2917,10 +2917,13 @@ class RealLoop:
         b = None
         if self.delay_bound is not None:
             b = (self._sample_delay.get((int(state.boot_id), int(state.mcu_time_us))) or (None, None))[1]  # _on_state
+        play = getattr(self.kin, "play", None)
         entry, self._odom_prev = odom_entry(
             state, step, hi_s=self._t(rx_ns), delay_b=b, state_delay_s=self.state_delay_s,
             prev=getattr(self, "_odom_prev", None), has_history=bool(self.odom_history), params=self.params,
-            v_scan_mps=self.v_scan_mps, kappa_max=self.kappa_max)
+            v_scan_mps=self.v_scan_mps, kappa_max=self.kappa_max,
+            # the play compensation: the bound widened around the wheel estimate, not the motor q past it (PR-1b r2)
+            steering_rad=None if play is None else play.odometry_angle(float(state.steering_rad)))
         self.odom_history.append(entry)
         for listener in self.odom_listeners:
             listener(entry)
@@ -5317,8 +5320,9 @@ class RealLoop:
             return
         if getattr(self.kin, "play", None) is not None and core.real_play_gate(t, requested_speed):
             # the play compensation's segment, before its permission (PR-1b): a new direction or load waits standing
-            # for the confirmed standstill that sets it (Codex PR-1b r1 P2)
-            requested_speed = 0.0
+            # for the confirmed standstill that sets it -- a dwell hold, the steering held and the wheels braking on it,
+            # so nothing of the new segment goes out under the old setting (Codex PR-1b r1-r2 P2)
+            requested_speed, curvature, dwell_hold = 0.0, 0.0, True
         # the wheels' curvature: through the play compensation's wheel estimate when it is on (PR-1b)
         kappa = float(self.kin.held_wheel_curvature((self._measured_steering() or 0.0,)) or 0.0)
         obstacle_hold = obstacle_zero_ = False

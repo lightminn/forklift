@@ -48,9 +48,11 @@ def odometry_step(odometry, state, play=None):
 
 
 def odom_entry(state, step, *, hi_s: float, delay_b, state_delay_s: float, prev, has_history: bool, params,
-               v_scan_mps: float, kappa_max: float):
+               v_scan_mps: float, kappa_max: float, steering_rad: float | None = None):
     """``(entry, prev)``: this STATE's entry and the reference the next one compares with (``prev`` is the previous
-    STATE's ``(boot, MCU s, counts)``; ``has_history``: an entry exists before this one)."""
+    STATE's ``(boot, MCU s, counts)``; ``has_history``: an entry exists before this one). ``steering_rad``: the angle
+    the turn bound widens instead of the STATE's (the play compensation's wheel estimate, plan
+    2026-12-12-real-play-compensation section 6; the bound still widens it by the whole backlash)."""
     included = delay_b is not None and delay_b <= state_delay_s
     lo = hi_s - (state_delay_s if delay_b is None else delay_b)
     pose = tuple(float(v) for v in step.pose)
@@ -70,7 +72,7 @@ def odom_entry(state, step, *, hi_s: float, delay_b, state_delay_s: float, prev,
                 v.append(2.0 * math.pi * p.radius_m[w] * dc / (p.counts_per_rev[w] * dt))
             # the interval's own curvatures (the STATE's steering, the backlash and the rate over it; none readable:
             # the whole map) and their change at this interval's axle speed (2026-12-09, Codex #869 r4 P1-2)
-            q = getattr(state, "steering_rad", None)
+            q = getattr(state, "steering_rad", None) if steering_rad is None else steering_rad
             kappa, dkappa = p.turn_bound(None if q is None else (float(q),), dt)
             v_axle = (abs(v[0]) + abs(v[1])) / 2.0 + p.axle_accel_mps2 * dt / 2.0
             e = [p.error(w, dt, 0.0, kappa, dkappa, v_axle) for w in (0, 1)]
