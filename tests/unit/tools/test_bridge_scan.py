@@ -548,3 +548,16 @@ def test_a_wheel_fault_an_older_image_latched_leaves_no_layer_after_its_clear(bi
     w.t_us += 20_000
     w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts])), delay_s=0.03)
     assert w.ask()[0] == 0.0
+
+
+def test_the_cycle_record_carries_each_install_once_with_its_arc_count():
+    # plan 2026-12-11-teleop-permit-cycle 4.1: the record says what a cycle's install cost and how many arcs it took
+    w = World()
+    w.step(35)
+    w.permit.record_view()  # whatever the warm-up installed
+    assert w.ask()[0] > 0.0
+    inst = w.permit.record_view()["install"]
+    assert inst["n"] >= 1 and set(inst["arcs"]) == {len(CURVS)} and inst["dirs"][0] == 1
+    assert inst["wall_ms"] > 0.0 and inst["cpu_ms"] >= 0.0
+    w.ask()  # the same layer: the arcs are reused, nothing installed
+    assert "install" not in w.permit.record_view()

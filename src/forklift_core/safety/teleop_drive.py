@@ -16,6 +16,7 @@ input's path is the next check's (design 4.4).
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -275,6 +276,16 @@ class BundlePermit:
     def __init__(self, config, refresh_m: float = REFRESH_M):
         self.config, self.refresh_m = config, refresh_m
         self._cache: dict = {}  # direction -> {"key", "perms": [(kappa, DrivePermission)], "since_m"}
+        self._installs: list = []  # (direction, arcs, wall ms, main-thread CPU ms) since take_installs
+
+    def take_installs(self) -> dict | None:
+        """The installs since the last call and each direction's installed arc count (plan 2026-12-11-teleop-permit-
+        cycle 4.1: the cycle record's measure of the bundle's cost); None when nothing was installed."""
+        done, self._installs = self._installs, []
+        if not done:
+            return None
+        return {"n": len(done), "arcs": [a for _, a, _, _ in done], "wall_ms": round(sum(w for *_, w, _ in done), 3),
+                "cpu_ms": round(sum(c for *_, c in done), 3), "dirs": [d for d, *_ in done]}
 
     def advance(self, driven_m: float) -> None:
         """Distance driven since the last call (sim distance, both directions count), for every installed arc."""
@@ -290,6 +301,7 @@ class BundlePermit:
         key = (snapshot_key, ends, len(curvatures))
         entry = self._cache.get(direction)
         if entry is None or entry["key"] != key or entry["since_m"] > self.refresh_m:
+            t0, c0 = time.perf_counter(), time.thread_time()
             walk = walk_m(cfg, check_speed_mps) + max(0.0, self.refresh_m - REFRESH_M)
             length = walk + cfg.stopping.distance_m(check_speed_mps) + cfg.step_m
             perms = []
@@ -300,6 +312,8 @@ class BundlePermit:
                             lookahead_m=walk)
                 perms.append((kappa, perm))
             entry = self._cache[direction] = {"key": key, "perms": perms, "since_m": 0.0}
+            self._installs.append((direction, len(perms), (time.perf_counter() - t0) * 1e3,
+                                   (time.thread_time() - c0) * 1e3))
         best = (math.inf, "ok")
         perms = entry["perms"]
         for index, (_, perm) in enumerate(perms):

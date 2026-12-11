@@ -60,6 +60,10 @@ when the bundle spans straight and one end, 65 at the configured limit (Codex r1
    drive with straight, half and full steering, read from the record the kernel, the arc counts, the `cycle_gap_ms`
    maximum, the count over 40 ms in any 1 s armed window (3 there is `loop_slow`), and the DRIVE send interval
    maximum. Recorded, not a stop.
+   Tools: `tools/hwday/permit_install_bench.py` times the install, both directions, on the real permit and the
+   operating kernels at 3 / 18 / 34 / 65 arcs (laptop numba: 4 / 21 / 39 / 75 ms); it runs as a step of
+   `tools/hwday/jetson_compute_cost.sh`, so the Jetson's numbers need the Jetson on and the truck idle, not a drive
+   (lead 2026-12-11). `tools/hwday/teleop_cycle_summary.py` reads a drive's record.
 2. **Then decide on the numbers** (lead): if the Jetson's install at the arc counts actually used passes the cycle
    budget, the choice is between a redesigned asynchronous install (the bindings above) and asking fewer arcs inside a
    wide bundle (changes the safety check; needs its own margin validation). Neither is started before the Jetson
