@@ -156,6 +156,16 @@ class RealKinematics:
     def held_curvature(self, steer) -> float | None:
         return self.cfg.steering.curvature(float(_vec(steer, 1)[0]))
 
+    def held_wheel_curvature(self, steer) -> float | None:
+        """The curvature the wheels hold for a measured q: through the play compensation's wheel estimate while it is
+        on with the contact side known (the drive permission's arc and a hold's braking read it, plan
+        2026-12-12-real-play-compensation section 6), else ``held_curvature``."""
+        play = self.play
+        q = float(_vec(steer, 1)[0])
+        if play is not None and play.active and play.contact_known and math.isfinite(q):
+            return self.cfg.steering.curvature(play.wheel(q))
+        return self.held_curvature(steer)
+
     def curvature_bound(self, steer) -> float | None:
         k = self.held_curvature(steer)
         return None if k is None else abs(k)

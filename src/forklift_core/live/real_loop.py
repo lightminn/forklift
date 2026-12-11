@@ -2875,7 +2875,7 @@ class RealLoop:
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
                         "battery_adc": state.battery_adc})
-        step = odometry_step(self.odometry, state)
+        step = odometry_step(self.odometry, state, getattr(self.kin, "play", None))  # play: the wheel side (PR-1b)
         before = self.odom_pose
         self.odom_pose = tuple(float(v) for v in step.pose)
         # U3b-2 (Codex round 3 P2): every STATE is judged against the eyes' baseline, latched until the first ARM --
@@ -2917,10 +2917,13 @@ class RealLoop:
         b = None
         if self.delay_bound is not None:
             b = (self._sample_delay.get((int(state.boot_id), int(state.mcu_time_us))) or (None, None))[1]  # _on_state
+        play = getattr(self.kin, "play", None)
         entry, self._odom_prev = odom_entry(
             state, step, hi_s=self._t(rx_ns), delay_b=b, state_delay_s=self.state_delay_s,
             prev=getattr(self, "_odom_prev", None), has_history=bool(self.odom_history), params=self.params,
-            v_scan_mps=self.v_scan_mps, kappa_max=self.kappa_max)
+            v_scan_mps=self.v_scan_mps, kappa_max=self.kappa_max,
+            # the play compensation: the bound widened around the wheel estimate, not the motor q past it (PR-1b r2)
+            steering_rad=None if play is None else play.odometry_angle(float(state.steering_rad)))
         self.odom_history.append(entry)
         for listener in self.odom_listeners:
             listener(entry)
@@ -5315,7 +5318,14 @@ class RealLoop:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
             return
-        kappa = float(self.kin.held_curvature((self._measured_steering() or 0.0,)) or 0.0)
+        play_wait_ = getattr(self.kin, "play", None) is not None and core.real_play_gate(t, requested_speed)
+        if play_wait_:
+            # the play compensation's segment, before its permission (PR-1b): a new direction or load waits standing
+            # for the confirmed standstill that sets it -- on wait frames (below), wheels 0 at once, so nothing of the
+            # new segment goes out under the old setting (Codex PR-1b r1-r3 P2)
+            requested_speed, curvature, dwell_hold = 0.0, 0.0, True
+        # the wheels' curvature: through the play compensation's wheel estimate when it is on (PR-1b)
+        kappa = float(self.kin.held_wheel_curvature((self._measured_steering() or 0.0,)) or 0.0)
         obstacle_hold = obstacle_zero_ = False
         perm_ = perm_at_ = None
         if (not paused_ and core.obstacle is not None and ms.phase in core.trackers and not plan_wait_
@@ -5418,6 +5428,8 @@ class RealLoop:
             elif c1_wait_ is not None:
                 requested_speed, curvature, dwell_hold = 0.0, 0.0, True
                 self._wait_reason = c1_wait_  # PR-c1 C1 (c): the wait frame, not a zero that keeps the old motion
+            elif play_wait_:
+                self._wait_reason = "play_segment"  # the wait frame: no decaying DRIVE of the old segment
             elif plan_wait_:
                 self._wait_reason = "plan_wait"
         self._assemble_and_arbitrate(now_ns, t, rear, requested_speed, curvature, dwell_hold, rec,
@@ -5925,6 +5937,11 @@ class RealLoop:
             return "near_or_bottom_deck"
         return None
 
+    def play_standing(self) -> bool:
+        """The play compensation's standing start (plan 2026-12-12-real-play-compensation section 6): no motion frame
+        outstanding and the encoders still."""
+        return self.port.outstanding(int(self.clock()))[0] == "settled" and bool(self.core.slam.get("stop_now"))
+
     def _pre_arm_refusal(self, now_ns: int) -> str | None:
         why = self._ready(now_ns, "drive")
         if why is not None and ra.latches(why):
@@ -5945,7 +5962,7 @@ class RealLoop:
         if self.steering_command is None:
             self.steering_command = np.array([q], dtype=float)
         steer = self.steering_command.copy()  # the candidate's own copy (design 2.5 1)
-        kappa = float(self.kin.held_curvature((q,)) or 0.0)
+        kappa = float(self.kin.held_wheel_curvature((q,)) or 0.0)
         try:
             command_ = core.assemble_command(t, TICK_S, requested_speed, curvature, kappa, steer, False,
                                              obstacle_hold, dwell_hold, cusp_hold, safety_hold)

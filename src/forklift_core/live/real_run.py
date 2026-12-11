@@ -2039,6 +2039,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                            # PR-b 4+0: the replan phases with the transport core (core_options turns it on)
                            cusp_monitor=RealCuspMonitor(replan_phases=REAL_REPLAN_PHASES),
                            standing=lambda: bool(box["loop"].core.slam.get("stop_now")),
+                           play_standing=lambda: box["loop"].play_standing(),
                            now_s=lambda: (int(clock()) - prep.start_ns) / 1e9)
     # the real layer from the configuration files (10.9: the budget, the overdue end, the scan period, the state
     # delay and the sensor timeout read here, not the rig's constants)

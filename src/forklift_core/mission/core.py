@@ -68,6 +68,7 @@ from forklift_core import determinism
 from forklift_core.control import RearAxlePathTracker, TrackerConfig
 from forklift_core.plant.kinematics import AckermannKinematics
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
+from forklift_core.plant.real_play import condition_of
 from forklift_core.control.steering_play import SteeringPlayLearner
 from forklift_core.safety.truth_access import SafetySpeed, TruthAccessViolation
 from forklift_core.control import cusp_stall as CUSP_STALL
@@ -8035,26 +8036,34 @@ class MissionCore:
                 and not (replan is not None and replan.active()))
 
     def _real_play_target(self, t, play, target_steering, actual_steering, requested_speed: float, held_: bool):
-        """The real play compensation's tick: the measured motor q feeds the wheel estimate (a non-finite one: the
-        contact side unknown); at a confirmed standing start the segment's condition sets the gate (partial use, lead
-        2026-12-12: a condition not measured runs as before with one warning); on path following outside the pocket
-        check, with the contact side known, the motor target goes past the wheel target by the half (D2a, D4)."""
-        q = float(np.asarray(actual_steering, dtype=float)[0])
-        if math.isfinite(q):
-            play.measured(q)
-        else:
-            play.lost()
-        # the gate moves only on the vehicle side's confirmed standstill (encoders still, no motion frame
-        # outstanding: the real loop's ``play_standing`` hook, PR-1b); without the hook it never moves (Codex PR-1a r1)
-        standing = getattr(self.hooks, "play_standing", None)
-        if requested_speed != 0.0 and standing is not None and standing():
-            n = len(play.warnings)
-            play.segment(direction=1 if requested_speed > 0 else -1, loaded=bool(self.hooks.loaded()))
-            for w in play.warnings[n:]:
-                self.hooks.warn(t, "play_compensation_off", {"condition": w["condition"], "phase": self.ms.phase})
+        """The real play compensation's tick: on path following outside the pocket check, while on with the contact side
+        known, the motor target goes past the wheel target by the half (D2a, D4). The model is fed once per STATE on
+        the STATE path (``odom_history.odometry_step``: one place judges a reading and re-references, Codex PR-1b r1);
+        the gate is ``real_play_gate``'s."""
+        q = float(np.asarray(actual_steering, dtype=float)[0])  # the model is fed on the STATE path (odometry_step)
         if held_ or not math.isfinite(q) or not self._real_play_applies():
             return target_steering
         return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
+
+    def real_play_gate(self, t: float, requested_speed: float) -> bool:
+        """The partial-use gate (lead 2026-12-12), asked by the real loop before the tick's drive permission so the
+        permission reads the new segment's setting: at a confirmed standing start (the vehicle side's ``play_standing``:
+        encoders still, no motion frame outstanding; without the hook it never moves, Codex PR-1a r1) the segment's
+        direction and load set it; a condition not measured runs as before, with one warning. True: the request needs
+        another condition than the gate holds and the standstill is not yet confirmed -- the loop holds the wheels at
+        zero until it is, so no first DRIVE of a new direction or load inherits the old setting (Codex PR-1b r1 P2)."""
+        play = getattr(self.kinematics, "play", None)
+        if play is None or requested_speed == 0.0:
+            return False
+        direction, loaded = (1 if requested_speed > 0 else -1), bool(self.hooks.loaded())
+        standing = getattr(self.hooks, "play_standing", None)
+        if standing is None or not standing():
+            return play.condition != condition_of(direction, loaded)
+        n = len(play.warnings)
+        play.segment(direction=direction, loaded=loaded)
+        for w in play.warnings[n:]:
+            self.hooks.warn(t, "play_compensation_off", {"condition": w["condition"], "phase": self.ms.phase})
+        return False
 
     def _real_play_applies(self) -> bool:
         if not self._steer_play_applies():

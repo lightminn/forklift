@@ -48,6 +48,7 @@ class PlayCompensation:
     ceiling_rad: tuple[float, float]  # the motor target's range: the cap's angle plus the half on that side
     evidence: dict = field(default_factory=dict)
     provenance: dict = field(default_factory=dict)
+    angle_range: tuple[float, float] = (-math.inf, math.inf)  # the steering map's: a reading outside it is no reading
 
 
 def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_margin_rad: float):
@@ -96,7 +97,8 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     lo = a_lo - down
     if hi > min(end, hi_q) - m or lo < max(-end, lo_q) + m:
         raise ValueError("play_compensation: the AUTO cap's angle plus a half passes the mechanism end minus the margin")
-    return PlayCompensation(up, down, full, end, frozenset(conds), (lo, hi), dict(ev), dict(prov))
+    return PlayCompensation(up, down, full, end, frozenset(conds), (lo, hi), dict(ev), dict(prov),
+                            (float(angle_range[0]), float(angle_range[1])))
 
 
 def play_for_vehicle(entry, cfg):
@@ -108,10 +110,15 @@ def play_for_vehicle(entry, cfg):
                                    command_margin_rad=float(cfg.steering_control["command_margin_rad"]))
 
 
+def condition_of(direction: int, loaded: bool) -> str:
+    return f"{'loaded' if loaded else 'unloaded'}_{'forward' if direction > 0 else 'reverse'}"
+
+
 class RealPlayModel:
     def __init__(self, comp: PlayCompensation) -> None:
         self.comp = comp
         self.active = False
+        self.condition: str | None = None  # the segment the gate was last set for
         self.warnings: list[dict] = []
         self._warned: set[str] = set()
         self.lost()
@@ -165,6 +172,21 @@ class RealPlayModel:
         """The wheel-side estimate (the motor q while nothing is known)."""
         return float(m) if self._w is None else self._w
 
+    def valid(self, q: float) -> bool:
+        """A reading the model may take: finite and within the steering map (outside it the odometry refuses the
+        reading as steering_invalid; the wheel estimate must not hide that, Codex PR-1b r3 P2)."""
+        q = float(q)
+        lo, hi = self.comp.angle_range
+        return math.isfinite(q) and lo <= q <= hi
+
+    def odometry_angle(self, q: float) -> float:
+        """The angle the odometry turns with: the wheel estimate while on with the contact side known and the reading
+        valid, else q unchanged (so an invalid q still breaks the odometry as before)."""
+        q = float(q)
+        if self.active and self.contact_known and self.valid(q):
+            return self.wheel(q)
+        return q
+
     def wheel_range(self, m: float) -> tuple[float, float]:
         """Where the wheel may be for a measured motor q."""
         c = self.comp
@@ -204,7 +226,7 @@ class RealPlayModel:
     def segment(self, *, direction: int, loaded: bool) -> bool:
         """A path segment's standing start: on when its condition was measured; an off segment warns once per
         condition, and an on segment after an off one starts with the contact side unknown."""
-        cond = f"{'loaded' if loaded else 'unloaded'}_{'forward' if direction > 0 else 'reverse'}"
+        cond = condition_of(direction, loaded)
         on = cond in self.comp.conditions
         if not on and cond not in self._warned:
             self._warned.add(cond)
@@ -215,6 +237,7 @@ class RealPlayModel:
             if last is not None:
                 self.measured(last)  # this tick's reading starts the presteer run (Codex PR-1a r1 P2)
         self.active = on
+        self.condition = cond
         return on
 
     def record(self) -> dict:
@@ -225,4 +248,4 @@ class RealPlayModel:
                 "side": self.side, "warnings": list(self.warnings)}
 
 
-__all__ = ["CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]
+__all__ = ["condition_of", "CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]
