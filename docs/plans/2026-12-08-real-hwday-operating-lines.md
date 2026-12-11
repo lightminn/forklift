@@ -288,6 +288,22 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
 4. 마지막으로 `s10_preconditions.yaml` 에 `s5_safety`(binds `board_serial`·`product`·`stop_files`)·`stop_model`(binds
    `stop_files`·`lidar_sha256`)·`jetson_load` 를 쓴다. `stop_files` 의 키는 `layer`·`budget`·`odometry_age`·`vehicle`·`watch`다.
 
+### 1.7 원격조종 루프 주기 기록 (약 5 분, 판정 없음 — 총괄 2026-12-11)
+
+스캔 허가가 새 층마다 곡률 묶음의 호를 다시 설치하는 시간이 주 루프 한 주기에 들어간다
+(`docs/plans/2026-12-11-teleop-permit-cycle.md`). 그 값을 실차에서 기록만 한다. 멈추지 않는다.
+
+1. 차 정지(Jetson 전원만, 실차 날 전에도 된다): `HW_DAY=<날> bash tools/hwday/jetson_compute_cost.sh run`.
+   결과 폴더의 `permit_install.txt` 에 호 3·18·34·65 개 묶음의 양방향 설치 시간이 있다.
+2. 원격조종(운영 브리지, 바닥): 직진 → 반 조향 → 끝 조향을 각각 몇 초씩 몰고 STOP 한다.
+3. 그 기록으로 `python tools/hwday/teleop_cycle_summary.py <기록.jsonl>` 를 돌려 다음을 적는다.
+   - 커널(`numba` 여야 한다)
+   - 무장 중 `cycle_gap_ms` 최대
+   - 1 s 창 안 40 ms 초과 최대 개수(3 이면 `loop_slow` 로 멈춘다)
+   - DRIVE 송신 간격 최대
+   - 설치 횟수·호 수 최대·설치 시간 최대
+4. 수치는 총괄에 보낸다. 비동기 설치 재설계와 호 줄이기 중 무엇을 할지는 총괄이 정한다.
+
 ## 2. 등록 → 운영 인계와 운영 명령 줄
 
 등록(조사 현장 한 장의 "등록")이 쓰는 것은 다음과 같다(`real_survey_register.py` 135·298·500, `site_pointer.py` 22–37).

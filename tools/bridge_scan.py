@@ -795,6 +795,7 @@ class ScanPermit:
         return {"used": self.scans_used, "last_s": self.snap_last_s.get(SENSOR), "breaks": self.breaks,
                 "dropped": sum(self.dropped.values()), "pending_ms": lag,
                 "refresh_ms": self.refresh_ms[-1] if self.refresh_ms else None,
+                **({"install": inst} if (inst := self.bundle.take_installs()) is not None else {}),
                 **({"odometry": self.odo_mode} if self.single_wheel() else {})}
 
     def single_wheel(self) -> str | None:
