@@ -1,6 +1,6 @@
 # Bench duty in the normal (operating) image, protections on
 
-Status: design v2 for review (2026-12-12). Item ② of `docs/plans/2026-12-10-console-hub.md` ("Order for ② and ③").
+Status: design v2, **paused** (2026-12-12, lead): ③a (flash from the hub) goes first; whether ② is still needed is the user's call after ③a merges (with ③a the bench image can be flashed and reverted from the console without removing the STM). v2's Codex round 2 was cancelled unread. Item ② of `docs/plans/2026-12-10-console-hub.md` ("Order for ② and ③").
 Lead instruction 2026-12-12: ② stays inside `docs/plans/2026-12-11-fw-minimal-stops.md` (#916). During a bench run the
 five stops stay exactly as the normal image has them, and nothing else judges or stops. Small PRs, Codex 1-3 rounds
 each, and the non-bench image table on board-file PRs.
