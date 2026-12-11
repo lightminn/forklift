@@ -327,3 +327,28 @@ def test_the_operating_script_runs_s10_when_asked_and_refuses_another_mode(tmp_p
     env_file.write_text(env_file.read_text() + "OPERATING_MODE=fast\n")
     r, _ = _run_operating(tmp_path)
     assert r.returncode == 2 and "OPERATING_MODE must be full or s10" in r.stdout
+
+
+def _run_console(tmp_path, **env_over):
+    """console_run.sh with a fake Python that prints its arguments, one per line."""
+    repo = tmp_path / "repo"
+    (repo / "tools").mkdir(parents=True, exist_ok=True)
+    (repo / "tools" / "console_hub.py").write_text("")
+    py = tmp_path / "py"
+    py.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n')
+    py.chmod(0o755)
+    env = _env(tmp_path, CONSOLE_REPO=str(repo), CONSOLE_PY=str(py), **env_over)
+    r = subprocess.run(["bash", str(JETSON / "console_run.sh")], env=env, capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout.splitlines()
+
+
+def test_the_hub_runs_with_flashing_on_unless_the_state_dir_is_emptied(tmp_path):
+    """plan 2026-12-10-console-hub 7 (③a-2): the hub keeps its flash job under ~/.local/state/forklift-hub."""
+    args = _run_console(tmp_path)
+    home = _env(tmp_path)["HOME"]
+    i = args.index("--state-dir")
+    assert args[i + 1] == f"{home}/.local/state/forklift-hub"
+    assert args[args.index("--firmware-root") + 1] == f"{home}/hwday/firmware"
+    off = _run_console(tmp_path, CONSOLE_STATE_DIR="")
+    assert "--state-dir" not in off and "--firmware-root" not in off

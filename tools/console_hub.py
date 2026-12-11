@@ -25,6 +25,12 @@ settings, ``CONSOLE_HUB_PORT`` (the loopback port it serves on, 8770) and ``CONS
   epoch (an older one is refused) and the lease holder's client id, or no lease held (Codex plan r1 P2-4). The mode
   request goes over a WebSocket rather than a POST: the hub's HTTP side (websockets) takes GET only, and a WebSocket
   handshake always carries the Origin the check needs.
+- **Flashing** (``--state-dir``; plan 7, ③a-2). ``GET /hub/firmware`` lists the images under ``--firmware-root`` with
+  what would refuse a flash; ``{"t":"flash","label","sha256",...}`` stops the console and waits for the board in ROM DFU
+  (BOOT0 held at power-on, which restarts the Jetson and the hub too); ``flash_retry`` / ``flash_cancel`` take the job
+  id. While a job is open no console runs and the boot mode is not started. ``--register-board`` /
+  ``--replace-board`` / ``--end-maintenance`` are CLIs for the Jetson with the service stopped. Without
+  ``--state-dir`` none of this exists and the hub is as before.
 """
 
 from __future__ import annotations
@@ -33,12 +39,15 @@ import argparse
 import asyncio
 import collections
 import contextlib
+import fcntl
 import json
 import os
+import shutil
 import signal
 import socket
 import sys
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -54,8 +63,13 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus  # noqa: E402
 from websockets.http11 import Request, Response  # noqa: E402
 
 from console import wire  # noqa: E402
+from forklift_core.live import firmware_flash as ff  # noqa: E402
+from forklift_core.live import flash_state as fs  # noqa: E402
 from forklift_core.live.executor_lock import path_holder  # noqa: E402
-from forklift_core.live.handover_gate import read_close_verdict, read_end_reason  # noqa: E402
+from forklift_core.live.handover_gate import (  # noqa: E402
+    read_close_verdict,
+    read_end_reason,
+)
 
 MODES = ("teleop", "bench", "operating")
 # per-mode stop limits (Codex plan r1 P2-3): teleop's SLAM bridge child and its container (its unit's 90 s), bench's
@@ -73,6 +87,24 @@ UPSTREAM_MAX = 1 << 24
 # use a proxy (Codex PR-1b r1 P2-8)
 NO_PROXY = {"proxy": None} if int(websockets.version.version.split(".")[0]) >= 15 else {}
 HTTP_TIMEOUT_S = 5.0
+HUB_FIRMWARE = "/hub/firmware"
+BOOT0_PROMPT = "BOOT0 를 누른 채 전원을 껐다 켜세요 (Jetson 도 다시 켜집니다). 켜진 뒤 BOOT0 를 떼세요"
+
+
+@dataclass
+class FlashConfig:
+    """Where the hub keeps its flash job and finds images, and the system it reads (tests point these elsewhere)."""
+    state_dir: Path
+    firmware_root: Path
+    installed_rule: Path = Path("/etc/udev/rules.d/99-forklift-dfu.rules")
+    repo_rule: Path = REPO / "deploy" / "udev" / "99-forklift-dfu.rules"
+    sys_root: Path = Path("/sys")
+    dev_root: Path = Path("/dev")
+    dfu_util: str | None = field(default_factory=lambda: shutil.which("dfu-util"))
+    groups: object = ff.process_groups
+    run: object = ff.run_process
+    poll_s: float = 0.5
+    app_wait_s: float = 30.0
 
 
 def log(msg: str) -> None:
@@ -181,7 +213,8 @@ class Hub:
     def __init__(self, runners: dict[str, list[str]], *, device: str, child_port: int, web_root: Path | None,
                  origins: frozenset, default_mode: str = "off", env: dict | None = None,
                  stop_limits: dict | None = None, start_limit_s: float = START_LIMIT_S,
-                 lock_wait_s: float = LOCK_WAIT_S, restart_delay_s: float = RESTART_DELAY_S) -> None:
+                 lock_wait_s: float = LOCK_WAIT_S, restart_delay_s: float = RESTART_DELAY_S,
+                 flash: FlashConfig | None = None) -> None:
         self.runners = {m: list(a) for m, a in runners.items() if a}
         self.device, self.child_port, self.web_root, self.origins = device, child_port, web_root, origins
         self.default_mode = default_mode
@@ -208,6 +241,11 @@ class Hub:
         self._relays: set = set()
         self._tasks: set = set()
         self._closing = False
+        self.flash_cfg = flash
+        self.store = fs.Store(flash.state_dir) if flash is not None else None
+        self.job: fs.Job | None = None
+        self.dfu_seen: dict | None = None  # ROM DFU devices the watcher sees that it does not write (shown)
+        self._flash_task: asyncio.Task | None = None
 
     # --- status ------------------------------------------------------------------------------------------------------
     def status(self) -> dict:
@@ -219,6 +257,8 @@ class Hub:
                                              "listening": c.listening, "stopping": c.stopping},
             "switching": self.switching, "failed": self.failed, "last_exit": self.last_exit,
             "last_stop": self.last_stop, "lease_holder": self.lease_holder,
+            "flash": None if self.store is None else {"job": None if self.job is None else self.job.public(),
+                                                      "dfu_seen": self.dfu_seen},
         }
 
     def _spawn(self, coro) -> None:
@@ -378,7 +418,7 @@ class Hub:
             self.restarts.append(now)
             await asyncio.sleep(self.restart_delay_s)
             async with self._lock:
-                if self.child is None and self.mode == c.mode and not self._closing:
+                if self.child is None and self.mode == c.mode and not self._closing and self.job is None:
                     await self._bring_up(c.mode, previous=self.previous_mode)
 
     async def _stop_child(self, c: Child) -> dict:
@@ -497,6 +537,8 @@ class Hub:
             return False, f"unknown_mode:{to}"
         if to != "off" and to not in self.runners:
             return False, f"mode_not_configured:{to}"
+        if self._maintenance_refusal(why):
+            return False, "maintenance"
         if self._lock.locked():
             return False, "switching"
         if epoch is not None and epoch != self.epoch:
@@ -507,6 +549,11 @@ class Hub:
                                               or client_id not in (None, self.lease_holder)):
             return False, "lease_held_by_another"
         async with self._lock:
+            if self._maintenance_refusal(why):  # a flash began while this waited
+                return False, "maintenance"
+            if self.job is not None:  # done / ended: the page's explicit choice ends the maintenance (plan 7.9)
+                self.store.archive()
+                self.job, self.dfu_seen = None, None
             self.epoch += 1
             old = self.child
             frm = self.mode
@@ -547,6 +594,11 @@ class Hub:
     async def shutdown(self) -> None:
         self._closing = True
         self._close_relays(1001, "hub stopping")
+        t = self._flash_task
+        if t is not None and not t.done():  # a dfu-util step is killed; the job's stage on disk says where it was
+            t.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
         async with self._lock:  # a switch under way ends first (it starts nothing once closing), then one stop
             c = self.child
             if c is not None:
@@ -558,6 +610,268 @@ class Hub:
                 transport = getattr(proc, "_transport", None)
                 if transport is not None:
                     transport.close()
+
+    # --- flashing (plan 7, 7.9) --------------------------------------------------------------------------------------
+    def _maintenance_refusal(self, why: str) -> bool:
+        """An open job runs no console: refused while it is active, and the boot mode while it is done / ended too."""
+        j = self.job
+        return j is not None and (j.stage in fs.ACTIVE or why == "boot")
+
+    def _lease_refusal(self, client_id, lease_id) -> str | None:
+        if self.lease_holder is not None and (lease_id is None or lease_id != self.lease_id
+                                              or client_id not in (None, self.lease_holder)):
+            return "lease_held_by_another"
+        return None
+
+    def _flash_ready(self) -> str | None:
+        cfg = self.flash_cfg
+        return ff.udev_ready(cfg.installed_rule, cfg.repo_rule, cfg.groups(), cfg.dfu_util)
+
+    def firmware_info(self) -> dict:
+        """``GET /hub/firmware``: the images, the site board and what would refuse a new flash now."""
+        if self.store is None:
+            return {"t": "hub_firmware", "configured": False}
+        cfg = self.flash_cfg
+        board, board_problem = fs.site_board(self.store, self.env)
+        apps = ff.app_boards(cfg.sys_root, cfg.dev_root)
+        return {"t": "hub_firmware", "configured": True,
+                "images": [i.public() for i in ff.images(cfg.firmware_root)],
+                "ready": self._flash_ready(), "board_problem": board_problem,
+                "board": None if board is None else {"serial": board[0], "location": board[1].public()},
+                "apps": [{"serial": a.serial, "product": a.product, "location": a.location.public(), "tty": a.tty}
+                         for a in apps],
+                "entry": self._entry_problem(board, board_problem, apps)}
+
+    def _entry_problem(self, board, board_problem, apps) -> str | None:
+        """Why a new flash from the page is refused now (no image checks): a board registered, exactly one app and
+        that one the registered board (Codex 3a r2 P1-1)."""
+        if (why := self._flash_ready()) is not None:
+            return why
+        if board is None:
+            return board_problem
+        if len(apps) != 1:
+            return "보드 없음 (앱이 보이지 않음)" if not apps else f"앱 보드가 {len(apps)} 개"
+        a = apps[0]
+        if (a.serial, a.location) != board:
+            return f"보이는 보드가 등록된 보드가 아님 ({a.serial} {a.location.chain})"
+        return None
+
+    def _image(self, label: str, sha256: str) -> tuple[ff.Image | None, str | None]:
+        for img in ff.images(self.flash_cfg.firmware_root):
+            if img.label == label:
+                if img.problem is not None:
+                    return None, f"flash_refused:{img.problem}"
+                if img.sha256 != sha256:
+                    return None, "image_changed"
+                return img, None
+        return None, "image_missing"
+
+    def _save_job(self) -> None:
+        self.store.save(self.job)
+        self.changed()
+
+    async def flash_start(self, label: str, sha256: str, *, client_id=None, lease_id=None,
+                          epoch=None) -> tuple[bool, str | None]:
+        if self.store is None:
+            return False, "flash_not_configured"
+        if self.job is not None and self.job.stage in fs.ACTIVE:
+            return False, "maintenance"
+        if self._lock.locked():
+            return False, "switching"
+        if epoch is not None and epoch != self.epoch:
+            return False, "stale_epoch"
+        if (why := self._lease_refusal(client_id, lease_id)) is not None:
+            return False, why
+        async with self._lock:
+            if self.job is not None and self.job.stage in fs.ACTIVE:
+                return False, "maintenance"
+            if self._closing:
+                return False, "closing"
+            img, why = self._image(label, sha256)
+            if img is None:
+                return False, why
+            board, board_problem = fs.site_board(self.store, self.env)
+            cfg = self.flash_cfg
+            if (why := self._entry_problem(board, board_problem, ff.app_boards(cfg.sys_root, cfg.dev_root))):
+                return False, f"flash_refused:{why}"
+            self.store.begin()  # a closed job is archived; the folder starts empty
+            self.job = None
+            try:
+                ff.pin(img, self.store.dir)
+            except (ff.FlashError, OSError) as exc:
+                self.store.archive()
+                return False, f"flash_refused:{exc}"
+            self.job = fs.Job(job_id=fs.new_job_id(), stage="waiting_dfu", label=img.label, identity=img.identity,
+                              sha256=img.sha256, size=img.size, serial=board[0], location=board[1].public())
+            self.store.save(self.job)  # on disk before the console stops: a crash now still blocks the boot mode
+            self.epoch += 1
+            frm = self.mode
+            if frm != "off":
+                self.previous_mode = frm
+            self.mode = "off"
+            self.restarts.clear()
+            self.failed = None
+            old = self.child
+            self.switching = {"from": frm, "to": "flash", "step": "stopping" if old else "lock", "why": "flash"}
+            self.changed()
+            if old is not None:
+                self._close_relays(1012, "firmware flash")
+                self.last_stop = await self._stop_child(old)
+                if self.child is old:
+                    self.child = None
+            self.lease_holder = None
+            self.lease_ids.clear()
+            self.switching = dict(self.switching, step="lock")
+            self.changed()
+            held = await self._lock_free()
+            self.switching = None
+            if held is not None:
+                self.job.stage, self.job.step = "failed", "lock"
+                self.job.reason = f"보드를 다른 프로세스가 잡고 있음: pid {held['pid']} ({held['tool']})"
+            else:
+                self.job.prompt = True  # the console is closed and the board free: BOOT0 now
+            self._save_job()
+        self._start_flash_watch()
+        return True, None
+
+    async def flash_retry(self, job_id: str, label: str, sha256: str, *, client_id=None, lease_id=None,
+                          epoch=None) -> tuple[bool, str | None]:
+        """A failed job again, with any listed image: a new pin and job id, the same target, write_started kept. The
+        app need not be there (the board may be half written)."""
+        if self.store is None:
+            return False, "flash_not_configured"
+        if (why := self._lease_refusal(client_id, lease_id)) is not None:
+            return False, why
+        if self._lock.locked():
+            return False, "switching"
+        async with self._lock:
+            j = self.job
+            if j is None or j.job_id != job_id:
+                return False, "stale_job"
+            if j.stage != "failed":
+                return False, f"flash_refused:{j.stage} 단계에서는 다시 시도할 수 없음"
+            if (why := self._flash_ready()) is not None:
+                return False, f"flash_refused:{why}"
+            img, why = self._image(label, sha256)
+            if img is None:
+                return False, why
+            if not j.serial:  # a state file that did not read: the site board is the target
+                board, problem = fs.site_board(self.store, self.env)
+                if board is None:
+                    return False, f"flash_refused:{problem}"
+                j.serial, j.location = board[0], board[1].public()
+            try:
+                ff.pin(img, self.store.dir)
+            except (ff.FlashError, OSError) as exc:
+                return False, f"flash_refused:{exc}"
+            j.history.append(j.job_id)
+            j.job_id, j.stage, j.step, j.reason, j.prompt = fs.new_job_id(), "waiting_dfu", None, None, True
+            j.label, j.identity, j.sha256, j.size = img.label, img.identity, img.sha256, img.size
+            self.epoch += 1
+            self._save_job()
+        self._start_flash_watch()
+        return True, None
+
+    async def flash_cancel(self, job_id: str, *, client_id=None, lease_id=None, epoch=None) -> tuple[bool, str | None]:
+        """Only while nothing was written: the job is archived and the hub stays off."""
+        if self.store is None:
+            return False, "flash_not_configured"
+        if (why := self._lease_refusal(client_id, lease_id)) is not None:
+            return False, why
+        if self._lock.locked():
+            return False, "switching"
+        async with self._lock:
+            j = self.job
+            if j is None or j.job_id != job_id:
+                return False, "stale_job"
+            if j.write_started or j.stage not in ("waiting_dfu", "failed"):
+                return False, "write_started"
+            self.store.archive()
+            self.job, self.dfu_seen = None, None
+            self.epoch += 1
+            self.changed()
+        return True, None
+
+    def resume_flash(self) -> fs.Job | None:
+        """At start, before the boot mode: the job on disk, resumed (plan 7.4 restart table)."""
+        if self.store is None:
+            return None
+        j = self.store.load()
+        if j is None:
+            return None
+        self.job = fs.on_restart(j)
+        if j.job_id != "corrupt":
+            self.store.save(j)
+        log(f"flash job {j.job_id} at {j.stage}: no console until it ends")
+        self._start_flash_watch()
+        return j
+
+    def _start_flash_watch(self) -> None:
+        if self._flash_task is None or self._flash_task.done():
+            self._flash_task = asyncio.get_running_loop().create_task(self._flash_watch())
+
+    def _set_dfu_seen(self, seen: dict | None) -> None:
+        if seen != self.dfu_seen:
+            self.dfu_seen = seen
+            self.changed()
+
+    async def _flash_watch(self) -> None:
+        cfg = self.flash_cfg
+        while not self._closing:
+            j = self.job
+            if j is None or j.stage not in ("waiting_dfu", "verified"):
+                return
+            if j.stage == "verified":
+                async with self._lock:
+                    if self.job is j and j.stage == "verified":
+                        await self._flash_app_back(j)
+                continue
+            if j.prompt:
+                devs = ff.dfu_devices(cfg.sys_root, cfg.dev_root)
+                at = [d for d in devs if d.location == j.target]
+                self._set_dfu_seen(None if not devs else {"count": len(devs), "at_board": len(at)})
+                if len(devs) == 1 and at and not self._lock.locked():
+                    async with self._lock:
+                        if self.job is j and j.stage == "waiting_dfu" and not self._closing:
+                            await self._flash_write(j)
+                    continue
+            await asyncio.sleep(cfg.poll_s)
+
+    async def _flash_write(self, j: fs.Job) -> None:
+        """Under the switch lock: the three dfu-util steps on the pinned copy, then the app's return."""
+        cfg = self.flash_cfg
+        j.attempts += 1
+        j.stage, j.step, j.reason = "writing", None, None
+        self._save_job()
+
+        def started() -> None:  # on disk before the first byte (cancel is gone from here on)
+            j.write_started = True
+            self.store.save(j)
+
+        res = await ff.flash(self.store.pin, j.sha256, j.target, self.store.attempt_dir(j), run=cfg.run,
+                             sys_root=cfg.sys_root, dev_root=cfg.dev_root, dfu_util=cfg.dfu_util or ff.DFU_UTIL,
+                             before_write=started)
+        self.dfu_seen = None
+        if res.verified:
+            j.stage, j.step = "verified", "leave"
+            j.reason = None if res.ok else f"{res.reason}: 전원을 껐다 켜세요 (BOOT0 없이)"
+            self._save_job()
+            await self._flash_app_back(j)
+        else:
+            j.stage, j.step, j.reason = "failed", res.step, res.reason
+            self._save_job()
+
+    async def _flash_app_back(self, j: fs.Job) -> None:
+        cfg = self.flash_cfg
+        why = await ff.app_back(j.target, j.serial, j.identity, wait_s=cfg.app_wait_s, poll_s=cfg.poll_s,
+                                sys_root=cfg.sys_root, dev_root=cfg.dev_root)
+        if why is None:
+            j.stage, j.step, j.reason = "done", None, None
+        elif why.startswith("앱이 돌아오지 않음"):  # still verified: the board may need a plain power cycle
+            j.reason = f"{why}: 전원을 껐다 켜세요 (BOOT0 없이)"
+        else:  # another board, another product: not this flash's success (Codex 3a r2 P2-1)
+            j.stage, j.step, j.reason = "failed", "app", why
+        self._save_job()
 
     # --- proxy -------------------------------------------------------------------------------------------------------
     def _close_relays(self, code: int, reason: str) -> None:
@@ -581,6 +895,11 @@ class Hub:
         path = request.path.split("?", 1)[0]
         if path == HUB_STATUS:
             body = json.dumps(self.status(), ensure_ascii=False).encode()
+            return Response(200, "OK", Headers([("Content-Type", "application/json; charset=utf-8"),
+                                                ("Content-Length", str(len(body))), ("Cache-Control", "no-store")]),
+                            body)
+        if path == HUB_FIRMWARE:
+            body = json.dumps(self.firmware_info(), ensure_ascii=False).encode()
             return Response(200, "OK", Headers([("Content-Type", "application/json; charset=utf-8"),
                                                 ("Content-Length", str(len(body))), ("Cache-Control", "no-store")]),
                             body)
@@ -777,10 +1096,17 @@ class Hub:
                 if not isinstance(msg, dict):
                     continue
                 kw = {"client_id": msg.get("client_id"), "lease_id": msg.get("lease_id"), "epoch": msg.get("epoch")}
-                if msg.get("t") == "mode":
+                t = msg.get("t")
+                if t == "mode":
                     fn = self.switch(str(msg.get("to")), **kw)
-                elif msg.get("t") == "revert":
+                elif t == "revert":
                     fn = self.revert(**kw)
+                elif t == "flash":
+                    fn = self.flash_start(str(msg.get("label")), str(msg.get("sha256")), **kw)
+                elif t == "flash_retry":
+                    fn = self.flash_retry(str(msg.get("job_id")), str(msg.get("label")), str(msg.get("sha256")), **kw)
+                elif t == "flash_cancel":
+                    fn = self.flash_cancel(str(msg.get("job_id")), **kw)
                 else:
                     continue
                 req = msg.get("request_id")
@@ -815,15 +1141,82 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the page served while no backend listens")
     p.add_argument("--origin-host", action="append", default=[],
                    help="another host a page may come from, besides 127.0.0.1 and localhost")
+    p.add_argument("--state-dir", help="turns flashing on: the flash job, board.json and hub.lock live here")
+    p.add_argument("--firmware-root", default=str(Path.home() / "hwday" / "firmware"),
+                   help="the image folders (tools/hwday/firmware_push.sh)")
+    cli = p.add_mutually_exclusive_group()
+    cli.add_argument("--register-board", action="store_true",
+                     help="record the one forklift-mcu app present as the site's board (service stopped)")
+    cli.add_argument("--replace-board", action="store_true", help="as --register-board, over an existing record")
+    cli.add_argument("--end-maintenance", action="store_true",
+                     help="end the open flash job as 'ended' (service stopped; needs --why)")
+    p.add_argument("--why", help="why --end-maintenance (kept in the job)")
     return p
+
+
+def take_hub_lock(store: fs.Store) -> int | None:
+    """The hub's flock on <state-dir>/hub.lock (the CLIs take it too, so they never run beside the service)."""
+    store.root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(store.lock_file, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def run_cli(args, *, sys_root: Path = Path("/sys"), dev_root: Path = Path("/dev"), out=print) -> int:
+    """--register-board / --replace-board / --end-maintenance (plan 7.9): with the service stopped."""
+    if not args.state_dir:
+        out("--state-dir is needed")
+        return 2
+    store = fs.Store(Path(args.state_dir).expanduser())
+    fd = take_hub_lock(store)
+    if fd is None:
+        out("콘솔 서비스를 먼저 멈추세요 (systemctl --user stop forklift-console)")
+        return 2
+    try:
+        if args.end_maintenance:
+            if not args.why:
+                out("--end-maintenance needs --why")
+                return 2
+            j = store.load()
+            if j is None or j.stage in fs.CLOSED:
+                out("no open flash job")
+                return 1
+            j.why, j.step, j.stage = args.why, j.stage, "ended"
+            store.save(j)
+            out(f"job {j.job_id} ended ({args.why}); the hub stays off until a mode is picked on the page")
+            return 0
+        apps = ff.app_boards(sys_root, dev_root)
+        if len(apps) != 1:
+            out(f"{len(apps)} forklift-mcu apps: exactly one must be plugged in")
+            return 2
+        a = apps[0]
+        try:
+            rec = store.write_board(a.serial, a.location, replace=args.replace_board)
+        except (FileExistsError, ValueError) as exc:
+            out(str(exc))
+            return 2
+        out(json.dumps(rec, ensure_ascii=False))
+        return 0
+    finally:
+        os.close(fd)
 
 
 async def amain(args) -> int:
     hosts = ("127.0.0.1", "localhost") + tuple(args.origin_host)
     origins = frozenset(f"http://{h}:{args.port}" for h in hosts)
     web_root = Path(args.web_root) if args.web_root else None
+    flash = None
+    if args.state_dir:
+        flash = FlashConfig(Path(args.state_dir).expanduser(), Path(args.firmware_root).expanduser())
+        if take_hub_lock(fs.Store(flash.state_dir)) is None:  # held for the process's life
+            log(f"another hub holds {flash.state_dir}/hub.lock")
+            return 2
     hub = Hub(dict(args.child), device=args.device, child_port=args.child_port, web_root=web_root, origins=origins,
-              default_mode=args.mode)
+              default_mode=args.mode, flash=flash)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -831,7 +1224,9 @@ async def amain(args) -> int:
     async with serve(hub.handler, args.host, args.port, process_request=hub.process_request, compression=None,
                      close_timeout=1.0, max_size=64 * 1024):
         log(f"listening on {args.host}:{args.port}, modes {sorted(hub.runners)}, start mode {args.mode}")
-        if args.mode != "off":
+        if hub.resume_flash() is not None:
+            log("a flash job is open: the start mode is not started")
+        elif args.mode != "off":
             ok, why = await hub.switch(args.mode, why="boot")
             if not ok:
                 log(f"start mode {args.mode} failed: {why}")
@@ -843,6 +1238,8 @@ async def amain(args) -> int:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.register_board or args.replace_board or args.end_maintenance:
+        return run_cli(args)
     return asyncio.run(amain(args))
 
 

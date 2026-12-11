@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handoverText, hubReplyText, hubRequest, hubView } from "../js/hub.js";
+import { BOOT0_PROMPT, firmwareChoices, flashView, handoverText, hubReplyText, hubRequest, hubView } from "../js/hub.js";
 
 const BASE = { t: "hub_status", mode: "teleop", default_mode: "teleop", epoch: 3, modes: ["teleop", "bench"],
                previous_mode: null, child: { mode: "teleop", pid: 10, port: 8770, since: null, listening: true, stopping: false },
@@ -158,4 +158,76 @@ test("an operating refusal and end read in their own words, not the JSON's last 
                                          verdict: { t: "hub_close", stop: "unconfirmed", reason: "disarm_unconfirmed" } } }));
   assert.deepEqual([held.why.tone, held.why.text],
                    ["bad", "운용 콘솔이 종료됨 (exit 1): mission_done · 정지 확인 없음: disarm_unconfirmed"]);
+});
+
+// ---- the flash job (plan 7.4, 7.9; ③a-2) ----
+const JOB = { job_id: "j1", stage: "waiting_dfu", label: "normal", identity: "forklift-mcu normal OPEN x", attempts: 0,
+              write_started: false, prompt: true, step: null, reason: null, why: null };
+const withJob = (over = {}, seen = null) => st({ mode: "off", child: null,
+                                                  flash: { job: { ...JOB, ...over }, dfu_seen: seen } });
+
+test("no flash configured: no 펌웨어 control and nothing changes", () => {
+  assert.equal(flashView(st()), null);
+  assert.equal(firmwareChoices({ t: "hub_firmware", configured: false }, st()), null);
+  const v = hubView(st({ flash: { job: null, dfu_seen: null } }), { clientId: "me" });
+  assert.equal(v.line, "원격조종 실행 중");
+  assert.equal(v.firmware.disabled, false);
+});
+
+test("waiting for BOOT0: every mode held, the prompt on top, cancel while nothing is written", () => {
+  const v = hubView(withJob(), { clientId: "me" });
+  assert.ok(v.buttons.every((b) => b.disabled && b.title === "펌웨어 굽는 중"));
+  assert.equal(v.line, "펌웨어 굽기 · BOOT0 대기");
+  assert.equal(v.why.text, BOOT0_PROMPT);
+  assert.deepEqual([v.action.kind, v.action.disabled], ["flash_cancel", false]);
+  assert.equal(hubView(withJob({ write_started: true }), { clientId: "me" }).action, null);
+  assert.match(hubView(withJob({ prompt: false })).why.text, /콘솔 닫는 중/);
+  assert.match(hubView(withJob({}, { count: 2, at_board: 1 })).why.text, /ROM DFU 장치 2 개/);
+  assert.match(hubView(withJob({}, { count: 1, at_board: 0 })).why.text, /등록된 보드 자리에 있지 않음/);
+  // another page's lease holds the job's actions too
+  assert.equal(hubView({ ...withJob(), lease_holder: "other" }, { clientId: "me" }).action.disabled, true);
+});
+
+test("failed: the reason, a retry through the image list, cancel only if nothing was written", () => {
+  const v = hubView(withJob({ stage: "failed", step: "upload", reason: "dfu-util upload 실패 (exit 1)",
+                              write_started: true }));
+  assert.equal(v.why.tone, "bad");
+  assert.match(v.why.text, /^펌웨어 굽기 실패 \(upload\): dfu-util upload 실패 \(exit 1\) · 보드가 일부만/);
+  assert.equal(v.action.kind, "flash_retry");
+  assert.equal(v.action2, null);
+  assert.equal(hubView(withJob({ stage: "failed", step: "lock", reason: "x" })).action2.kind, "flash_cancel");
+});
+
+test("done and ended free the modes: a mode press ends the maintenance", () => {
+  const done = hubView(withJob({ stage: "done", write_started: true }), { clientId: "me" });
+  assert.equal(done.why.tone, "ok");
+  assert.match(done.why.text, /펌웨어 굽기 끝: forklift-mcu normal OPEN x · 모드를 고르세요/);
+  assert.ok(done.buttons.filter((b) => b.mode !== "off").every((b) => !b.disabled));
+  const ended = hubView(withJob({ stage: "ended", why: "board replaced" }));
+  assert.match(ended.why.text, /펌웨어 정비 종료됨: board replaced/);
+});
+
+test("the image list: a refused image is disabled, the entry reason holds 굽기, a retry needs only the rule", () => {
+  const fw = { t: "hub_firmware", configured: true, ready: null, entry: "보드 없음 (앱이 보이지 않음)",
+               images: [{ label: "normal", identity: "forklift-mcu normal OPEN x", sha256: "aa", problem: null },
+                        { label: "old", identity: "", sha256: "bb", problem: "이미지 손상: sha256" }] };
+  const c = firmwareChoices(fw, st());
+  assert.deepEqual(c.images.map((i) => [i.label, i.disabled]), [["normal", false], ["old", true]]);
+  assert.equal(c.why, "보드 없음 (앱이 보이지 않음)");
+  assert.equal(c.kind, "flash");
+  const r = firmwareChoices(fw, withJob({ stage: "failed" }));
+  assert.deepEqual([r.why, r.kind, r.jobId], [null, "flash_retry", "j1"]);
+  assert.equal(firmwareChoices(fw, withJob()).why, "펌웨어 정비 중");
+  assert.match(firmwareChoices({ ...fw, entry: null, images: [fw.images[1]] }, st()).why, /구울 수 있는 이미지 없음/);
+});
+
+test("flash requests carry the image's hash or the job id; refusals in words", () => {
+  assert.deepEqual(hubRequest("flash", st(), { clientId: "me", requestId: "r", label: "normal", sha256: "aa" }),
+                   { t: "flash", epoch: 3, client_id: "me", request_id: "r", label: "normal", sha256: "aa" });
+  assert.deepEqual(hubRequest("flash_cancel", st(), { jobId: "j1" }),
+                   { t: "flash_cancel", epoch: 3, client_id: null, request_id: null, job_id: "j1" });
+  assert.equal(hubRequest("flash_retry", st(), { jobId: "j1", label: "b", sha256: "c" }).job_id, "j1");
+  assert.match(hubReplyText({ ok: false, why: "maintenance" }), /펌웨어 정비 중/);
+  assert.equal(hubReplyText({ ok: false, why: "flash_refused:DFU udev 규칙 미설치" }), "굽기 거부: DFU udev 규칙 미설치");
+  assert.match(hubReplyText({ ok: false, why: "image_changed" }), /다시 여세요/);
 });

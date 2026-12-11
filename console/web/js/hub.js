@@ -6,6 +6,63 @@
 export const MODE_KO = { teleop: "원격조종", bench: "벤치", operating: "운용", off: "끔" };
 const STEP_KO = { lock: "보드 해제 대기", port: "백엔드 포트", start: "새 모드 시작", restart_limit: "재시작 한도" };
 const SWITCH_HINT = "바꾸면 지금 모드는 차를 세우고(DISARM) 닫힌 뒤 새 모드가 켜집니다";
+// the hub's flash job (plan 7.4, 7.9; ③a-2): no console runs while it is active; done / ended wait for a mode press
+const FLASH_ACTIVE = ["waiting_dfu", "writing", "verified", "failed"];
+const FLASH_STAGE_KO = { waiting_dfu: "BOOT0 대기", writing: "쓰는 중", verified: "검증됨 · 앱 복귀 대기", failed: "실패",
+                         done: "끝", ended: "정비 종료됨" };
+export const BOOT0_PROMPT = "BOOT0 를 누른 채 전원을 껐다 켜세요 (Jetson 도 다시 켜집니다). 켜진 뒤 BOOT0 를 떼세요";
+
+// The top row and its actions for an open flash job; null without one.
+export function flashView(st) {
+  const job = st?.flash?.job ?? null;
+  if (!job) return null;
+  const cancel = job.write_started ? null : { kind: "flash_cancel", label: "취소" };
+  const seen = st.flash.dfu_seen;
+  let text;
+  let tone = "wait";
+  let action = null;
+  let action2 = null;
+  if (job.stage === "waiting_dfu") {
+    text = job.prompt ? BOOT0_PROMPT : "콘솔 닫는 중 · 보드 해제 대기";
+    if (job.reason) text += ` · ${job.reason}`;
+    if (seen && seen.count > 1) text += ` · ROM DFU 장치 ${seen.count} 개: 보드 하나만 꽂으세요`;
+    else if (seen && !seen.at_board) text += " · ROM DFU 장치가 등록된 보드 자리에 있지 않음";
+    action = cancel;
+  } else if (job.stage === "writing") {
+    text = `펌웨어 쓰는 중 (${job.attempts}회째, ${job.label}) · 전원을 끄지 마세요`;
+  } else if (job.stage === "verified") {
+    text = `펌웨어 검증 완료 · 앱 복귀 기다리는 중${job.reason ? ` · ${job.reason}` : ""}`;
+  } else if (job.stage === "failed") {
+    tone = "bad";
+    text = `펌웨어 굽기 실패 (${job.step ?? "?"}): ${job.reason ?? ""}`
+      + (job.write_started ? " · 보드가 일부만 쓰였을 수 있음: 다시 시도하세요" : "");
+    action = { kind: "flash_retry", label: `다시 시도 (${job.label || "이미지 고르기"})` };
+    action2 = cancel;
+  } else if (job.stage === "done") {
+    tone = "ok";
+    text = `펌웨어 굽기 끝: ${job.identity} · 모드를 고르세요`;
+  } else {
+    text = `펌웨어 정비 종료됨${job.why ? `: ${job.why}` : ""} · 모드를 고르세요`;
+  }
+  return { active: FLASH_ACTIVE.includes(job.stage), job, why: { tone, text }, action, action2,
+           line: `펌웨어 굽기 · ${FLASH_STAGE_KO[job.stage] ?? job.stage}` };
+}
+
+// The 펌웨어 control from GET /hub/firmware: the images (a refused one disabled with its reason) and why 굽기 is off.
+// A failed job's retry needs no running app (the board may be half written): only the udev reason holds it.
+export function firmwareChoices(fw, st) {
+  if (!fw || fw.t !== "hub_firmware" || !fw.configured) return null;
+  const job = st?.flash?.job ?? null;
+  const retry = job?.stage === "failed";
+  const why = job && FLASH_ACTIVE.includes(job.stage) && !retry ? "펌웨어 정비 중"
+    : (retry ? fw.ready : fw.entry) ?? null;
+  const images = (Array.isArray(fw.images) ? fw.images : []).map((i) => ({
+    label: i.label, sha256: i.sha256, disabled: Boolean(i.problem),
+    text: i.problem ? `${i.label} — ${i.problem}` : `${i.label} — ${i.identity}`,
+  }));
+  const none = images.every((i) => i.disabled) ? "구울 수 있는 이미지 없음 (tools/hwday/firmware_push.sh)" : null;
+  return { images, why: why ?? none, kind: retry ? "flash_retry" : "flash", jobId: retry ? job.job_id : null };
+}
 
 const ko = (mode) => MODE_KO[mode] ?? String(mode ?? "—");
 
@@ -41,7 +98,8 @@ export function hubView(st, { clientId = null, live = true } = {}) {
   const modes = [...(Array.isArray(st.modes) ? st.modes : []), "off"];
   const switching = st.switching ?? null;
   const other = st.lease_holder != null && st.lease_holder !== clientId;
-  const blocked = !live ? "허브에 다시 연결하는 중" : switching ? "모드 바꾸는 중"
+  const fl = flashView(st);
+  const blocked = !live ? "허브에 다시 연결하는 중" : fl?.active ? "펌웨어 굽는 중" : switching ? "모드 바꾸는 중"
     : other ? "다른 화면이 조종 권한을 가짐" : null;
   // the mode already running is not pressed again: the hub would restart its console (Codex PR-2 r1 P2-1); after an
   // exit or a failure the top row's own button restarts it
@@ -55,6 +113,8 @@ export function hubView(st, { clientId = null, live = true } = {}) {
   } else if (switching) {
     line = `모드 바꾸는 중 · ${switching.from && switching.from !== "off" ? `${ko(switching.from)} 닫는 중(정지 확인) → ` : ""}`
       + (switching.to === "off" ? "콘솔 끄는 중" : `${ko(switching.to)} 켜는 중`);
+  } else if (fl) {
+    line = fl.line;
   } else if (st.mode === "off") {
     line = "콘솔 꺼짐";
   } else if (st.child && st.child.listening) {
@@ -66,9 +126,12 @@ export function hubView(st, { clientId = null, live = true } = {}) {
   }
   let why = null;
   let action = null;
+  let action2 = null;
   const f = st.failed ?? null;
   const ex = st.last_exit ?? null;
-  if (f) {
+  if (fl) {
+    ({ why, action, action2 } = fl);
+  } else if (f) {
     const parts = [`모드 전환 실패 (${STEP_KO[f.step] ?? f.step}): ${f.reason ?? ko(f.mode)}`];
     if (Number.isInteger(f.code) && !f.why && !String(f.reason ?? "").includes("exit")) parts.push(`exit ${f.code}`);
     if (f.holder) parts.push(`보드 보유: pid ${f.holder.pid} (${f.holder.tool ?? "?"})`);
@@ -97,8 +160,13 @@ export function hubView(st, { clientId = null, live = true } = {}) {
   } else if (!switching && st.last_stop && st.last_stop.warning) {
     why = { tone: "wait", text: `${st.last_stop.warning} · 새 모드는 정지 확인 뒤에 움직입니다` };
   }
-  if (action) action.disabled = blocked !== null;
-  return { buttons, line, hint: switching ? "" : SWITCH_HINT, why, action };
+  // a flash job's own actions are held only by what holds every request (no live socket, another page's lease)
+  const held = !live ? "허브에 다시 연결하는 중" : other ? "다른 화면이 조종 권한을 가짐" : null;
+  if (action) action.disabled = (fl ? held : blocked) !== null;
+  if (action2) action2.disabled = held !== null;
+  const firmware = { disabled: (fl?.active ? null : blocked) !== null || held !== null,
+                     title: held ?? (fl?.active ? "" : blocked) ?? "" };
+  return { buttons, line, hint: switching || fl?.active ? "" : SWITCH_HINT, why, action, action2, firmware };
 }
 
 const GATE_KO = {
@@ -129,9 +197,12 @@ export function handoverText(h) {
 
 // The request a press sends on /hub/api: the hub's own epoch, this page's client id and, while this page holds the
 // lease, the lease id its backend gave it (the hub never shows it; Codex PR-1b r1 P2-6).
-export function hubRequest(kind, st, { to = null, clientId = null, leaseId = null, requestId = null } = {}) {
+export function hubRequest(kind, st, { to = null, clientId = null, leaseId = null, requestId = null, label = null,
+                                      sha256 = null, jobId = null } = {}) {
   const msg = { t: kind, epoch: st?.epoch ?? null, client_id: clientId, request_id: requestId };
   if (kind === "mode") msg.to = to;
+  if (kind === "flash" || kind === "flash_retry") Object.assign(msg, { label, sha256 });
+  if (kind === "flash_retry" || kind === "flash_cancel") msg.job_id = jobId;
   if (leaseId) msg.lease_id = leaseId;
   return msg;
 }
@@ -142,6 +213,12 @@ const REPLY_KO = {
   lease_held_by_another: "다른 화면이 조종 권한을 가짐",
   no_previous_mode: "되돌릴 이전 모드 없음",
   closing: "허브가 종료 중",
+  maintenance: "펌웨어 정비 중 · 굽기를 끝내거나 취소한 뒤 모드를 고르세요",
+  flash_not_configured: "이 허브는 펌웨어 굽기가 켜져 있지 않음",
+  stale_job: "굽기 작업이 바뀜 · 다시 누르세요",
+  write_started: "이미 쓰기 시작함 · 취소할 수 없음",
+  image_changed: "이미지가 목록을 연 뒤 바뀜 · 펌웨어 목록을 다시 여세요",
+  image_missing: "그 이미지가 없음 · 펌웨어 목록을 다시 여세요",
 };
 
 // A refused request in words (null when it went through, or when it failed at a step the top row shows).
@@ -151,6 +228,7 @@ export function hubReplyText(reply) {
   if (REPLY_KO[why]) return REPLY_KO[why];
   if (why.startsWith("mode_not_configured:")) return `${ko(why.split(":")[1])} 모드는 아직 설정되지 않음`;
   if (why.startsWith("unknown_mode:")) return `모르는 모드: ${why.split(":")[1]}`;
+  if (why.startsWith("flash_refused:")) return `굽기 거부: ${why.slice("flash_refused:".length)}`;
   if (STEP_KO[why]) return null; // a failed step: the top row already says it, with its reason
   return why || "모드 요청 실패";
 }

@@ -89,7 +89,24 @@ the two old per-console units (`forklift-teleop-console`, `forklift-bench-consol
 ```
 
 The hub's own settings (`~/.config/forklift-console/env`): `CONSOLE_MODE`, `CONSOLE_REPO`, `CONSOLE_PY`,
-`CONSOLE_DEVICE`, `CONSOLE_PORT`, `CONSOLE_CHILD_PORT`. Each console keeps its own settings file below; the hub only
+`CONSOLE_DEVICE`, `CONSOLE_PORT`, `CONSOLE_CHILD_PORT`, `CONSOLE_STATE_DIR`, `CONSOLE_FIRMWARE_ROOT`.
+
+**Flashing from the page** (plan 7, ③a). The mode bar's 펌웨어 control flashes an image from `~/hwday/firmware`
+(`tools/hwday/firmware_push.sh` puts it there) without taking the STM32 out: the hub closes the console, the page asks
+for BOOT0 held at power-on (the Jetson restarts too), and the restarted hub writes, reads back, compares and waits for
+the app with the registered board's UID and the image's identity. Once per site, before the first flash: the ROM DFU
+rule (`deploy/udev/install_dfu_rule.sh`, checked with `check_dfu_rule.sh --dfu`) and the board record, with the service
+stopped and the one board plugged in:
+
+```bash
+systemctl --user stop forklift-console
+~/forklift/.venv/bin/python ~/forklift/tools/console_hub.py --state-dir ~/.local/state/forklift-hub --register-board
+systemctl --user start forklift-console
+```
+
+While a flash job is open no console runs and a power-up does not start `CONSOLE_MODE`; after `done` a mode press on the
+page goes back to normal. `--end-maintenance --why <text>` (service stopped) ends a job that cannot finish, and
+`--replace-board` records a new board. `CONSOLE_STATE_DIR=` (empty) turns flashing off. Each console keeps its own settings file below; the hub only
 replaces its port and adds `--handover-gate --hub-fd N`. The bench tools folder (`~/forklift-bench-console`) must be
 synced from a commit that has those arguments (#898 or later), or the bench mode fails to start with the console's
 argument error shown. `journalctl --user -u forklift-console -n 50` shows the hub and its console's lines (prefixed
