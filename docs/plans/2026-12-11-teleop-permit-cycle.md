@@ -27,30 +27,47 @@ in one cycle on the laptop. The Jetson is slower. Past three slow cycles the cor
 too (the harness turns that off). The 12-08 truck day's `COMMAND_TIMEOUT` stops may have had this in them as well as
 the Wi-Fi.
 
-## 2. Options
+## 2. What the operating bridge already does
 
-(a) Same results, less cost: vectorise `footprint_cells` and `_parts_reach` over all poses of a path (one array op per
-path instead of a `meshgrid` and a list per pose), and cache the footprint cell offsets per heading bin. Outputs must be
-identical to the current code (a test compares them over the existing permission fixtures). Expected 3-5x; scaling with
-the arc count stays.
+The operating bridge picks numba at start (`teleop_bridge.start_kernels`, 2026-12-07: `kernels.prefer_compiled` +
+`warm_up`), and the Jetson venv has numba (desk rehearsal 2026-12-07: `kernels: numba (warm-up 0.4 s)`). The e2e
+harness builds the `Bridge` directly and never calls it, so the tests above ran the `reference` kernels. Laptop, both
+directions, warmed-up numba: 3 arcs 5 ms, 7 arcs 10 ms, 11 arcs 16 ms (the plain `numpy` kernels are slower than the
+reference here: 86 / 154 / 214 ms).
 
-(b) Install off the main loop: the main loop posts (snapshot, pose, curvatures, direction, check speed) to a worker
-thread and keeps using the last completed installation, advanced by the distance driven, as it already does between
-installs. Its evidence ages through `evidence_max_age_s` as a late scan would. A direction with no installation at all
-is held at 0 (`permit_pending`). The GIL still serialises the Python parts: the main loop waits up to the switch
-interval (5 ms) per acquisition instead of the whole install.
+The real truck asks more arcs: margin 0.04 1/m and the steering table's +-1.515 1/m give 3-4 arcs straight, 34 arcs
+when the bundle spans straight and one end, 65 at the configured limit (Codex r1). Laptop numba, both directions:
+34 arcs 27-48 ms, 65 arcs 52-94 ms. The Jetson factor is not measured (lead's working figure 3-4x).
 
-(c) Fewer arcs (a coarser grid between the ends, or only the ends): changes the safety check itself -- not proposed.
+## 3. Options weighed (Codex r1)
 
-## 3. Proposal (tentative)
+- (a) vectorising `footprint_cells` / `_parts_reach` further: an equal result needs the existing batch's arithmetic and
+  cell order (a heading-bin offset cache is not equal); at most about 2.2x on the observed cycle. Below numba, which
+  the operating bridge already runs -- dropped.
+- (b) installing in a worker thread and reusing the previous installation is **not** the same as a late scan: the
+  previous installation said 0.155 m/s ok where the new snapshot with a box said 0.054 m/s occupied, at the same pose
+  and time; a changed curvature range leaves arcs unchecked, and the send gate trusts `_perm_arcs` as the checked range.
+  A `permit_pending` 0 in the other direction cuts the output while the speed sign is unsure, and in DEGRADE may enter
+  `_obstacle_zero`. Not taken as written; a redesign would bind generation, snapshot, direction, checked curvatures and
+  the motion since the computation to the result, and put the extra delay into the stop model.
+- The GIL's 5 ms switch interval is a target, not a bound.
 
-1. (a) first: no behaviour change, testable by equality. Then measure again on the laptop (11 arcs both directions).
-2. If (a) leaves more than about 40 ms for 11 arcs (the Jetson being 2-3x slower would then still pass 100 ms), do (b)
-   as a second PR with its own review.
-3. Hardware day: a line in `docs/plans/2026-12-08-real-hwday-operating-lines.md` -- after the teleop drive, read the
-   record's `cycle_gap_ms` maximum and count over 50 ms and over 100 ms; record them with the steering used. Recorded,
-   not a stop (attempt over refusal).
+## 4. Plan
 
-## 4. Self review
+1. **Measure first (this PR).** The cycle record carries the bundle's arc count per direction and the install time of
+   the cycle (main-thread CPU and wall); the e2e harness takes `start_kernels()` like the operating bridge, so the
+   tests measure what runs. Hardware-day line in `docs/plans/2026-12-08-real-hwday-operating-lines.md`: after a teleop
+   drive with straight, half and full steering, read from the record the kernel, the arc counts, the `cycle_gap_ms`
+   maximum, the count over 40 ms in any 1 s armed window (3 there is `loop_slow`), and the DRIVE send interval
+   maximum. Recorded, not a stop.
+2. **Then decide on the numbers** (lead): if the Jetson's install at the arc counts actually used passes the cycle
+   budget, the choice is between a redesigned asynchronous install (the bindings above) and asking fewer arcs inside a
+   wide bundle (changes the safety check; needs its own margin validation). Neither is started before the Jetson
+   numbers.
 
-To be filled after the reviews.
+## 5. Self review
+
+- Codex r1 (adversarial): P1 (b) is not a late scan -- adopted, (b) not taken as written. P2-1 measure the operating
+  kernels before (a) -- adopted (numba numbers above; (a) dropped). P2-2 arc counts on the real steering table --
+  adopted (34 / 65). P2-3 heading-bin cache not equal -- moot with (a) dropped. P2-4 permit_pending in the other
+  direction -- adopted into the (b) conditions. P2-5 GIL wait not bounded -- adopted.
