@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from forklift_core.live import real_teleop as rt
-from forklift_core.mcu_link.messages import Drive, Mode
+from forklift_core.mcu_link.messages import Drive, FaultFlag, Mode
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
@@ -169,17 +169,16 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     assert r.b.core.phase == "ready" and r.b.host.state.mode == Mode.ARMED
 
 
-def test_a_count_burst_before_the_arm_latches_a_fault_and_degrade_arms_from_it(run):
-    """A burst of counts on one wheel before the arm (the model's hand turn, fast): the core latches an MT part
-    fault; the DEGRADE ARM is taken from it and the wheel shows missing."""
+def test_a_count_burst_before_the_arm_is_reported_and_degrade_arms(run):
+    """A burst of counts on one wheel before the arm (the model's hand turn, fast): reported, never latched (plan
+    2026-12-11-fw-minimal-stops row 14) -- the board stays DISARMED with the jump bit, and the DEGRADE ARM is taken."""
     r = run("--hand-turn-wheel", "0", "--hand-turn-revs", "20", "--hand-turn-ms", "300", "--hand-turn-duration-ms",
             "5", floor=tb.no_scan, degrade=True)
     r.cycles(40)
-    assert r.b.host.state.mode == Mode.FAULT, r.b.host.state
+    st = r.b.host.state
+    assert st.mode == Mode.DISARMED and st.fault_flags & FaultFlag.ENCODER_JUMP_L, st
     r.to_ready()
     assert r.b.host.state.mode == Mode.ARMED
-    wheels = r.recs[-1]["parts"]["mt"]["wheels"]
-    assert wheels[0]["state"] == "missing", wheels
 
 
 @pytest.mark.parametrize("opt", ["--encoder-frozen", "--wheel-current-at-ms", "--kth-invalid-at-ms",

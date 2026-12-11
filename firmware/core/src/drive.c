@@ -976,7 +976,7 @@ static void wheel_losses(drive *d, uint32_t bits)
         }
     }
     if (d->degrade && driving(d)) {
-        d->mt_diag |= bits;
+        d->mt_diag |= bits & ~DRIVE_FAULT_ENCODER_GAP; /* a gap is reported its second only, DEGRADE too (Codex fw r1 P2) */
     }
 }
 
@@ -985,6 +985,8 @@ static void wheel_losses(drive *d, uint32_t bits)
 static bool steer_range_fault(drive *d)
 {
     if (!d->steer.valid) {
+        d->steer_recover = false; /* cut by its sensor: the recovery ends -- valid again outside is the stop (Codex fw r1
+                                     P1) */
         return false;
     }
     if (!d->steer.out_of_range) {

@@ -425,8 +425,24 @@ static void steering_outside_recovers_from_the_arm(void)
     tick();
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
     CHECK(d.latched & DRIVE_FAULT_STEER_OUT_OF_RANGE);
-    /* CLEAR with the steering still outside is taken (row 18): the next arming recovers it */
+    /* Codex fw r1 P1: a recovery cut by its KTH ends -- the KTH back valid and outside is the steering stop */
     send(simple(LINK_CLEAR_FAULTS, 5));
+    ticks(200);
+    set_steer(0.7);
+    tick();
+    send(arm_msg(6, d.boot_id, echo_now()));
+    CHECK(d.steer_recover);
+    send(drive_msg(7, 0, 0, 0.4f, 150, echo_now()));
+    in.abs_fresh[0] = false;
+    ticks(3);
+    CHECK(d.steer_cut && !d.steer_recover && d.mode == DRIVE_MODE_ARMED);
+    in.abs_fresh[0] = true;
+    set_steer(0.68);
+    send(drive_msg(8, 0, 0, 0.4f, 150, echo_now()));
+    CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
+    CHECK(d.latched & DRIVE_FAULT_STEER_OUT_OF_RANGE);
+    /* CLEAR with the steering still outside is taken (row 18): the next arming recovers it */
+    send(simple(LINK_CLEAR_FAULTS, 9));
     CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
     CHECK_EQ_U(d.mode, DRIVE_MODE_BOOT);
 }
@@ -6008,8 +6024,10 @@ static void degrade_wheels_are_open_loop(void)
     send(drive_msg(dg_seq++, 10.0f, 10.0f, 0.0f, 150, echo_now()));
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     CHECK(d.fault_flags & DRIVE_FAULT_ENCODER_GAP);
-    dg_drive(10.0f, 10.0f, 0.0f, 50); /* the bits stay for the arming */
+    dg_drive(10.0f, 10.0f, 0.0f, 50); /* the jump stays for the arming, the gap its second (Codex fw r1 P2) */
     CHECK_EQ_U(d.fault_flags & DG_PART_FAULTS, DRIVE_FAULT_ENCODER_GAP | DRIVE_FAULT_ENCODER_JUMP(0));
+    dg_drive(10.0f, 10.0f, 0.0f, (int)DRIVE_PART_REPORT_HOLD_MS);
+    CHECK_EQ_U(d.fault_flags & DG_PART_FAULTS, DRIVE_FAULT_ENCODER_JUMP(0));
     CHECK_NEAR(out.duty[DRIVE_CH_L], 0.5, 1e-6);
     /* a smaller target, then the cap: kff x max_wheel_rad_s */
     dg_drive(-4.0f, 2.0f, 0.0f, 20);
