@@ -81,3 +81,19 @@ calls identical? Which is the least invasive carrier?
 Q2. Is "one attempt at the margin, then the full ladder" right, or should the margin get the fine lattice too (C and
 D are narrow and fail at 0.1917 even with the full ladder; seed 13 needed the fine lattice at 0.2283)?
 Q3. The budget share for the rung (1/4?) against the 20 s ladder budget and the deterministic (budget-free) mode.
+
+## 5. CPU result (UBAI run 20261211T111929Z, code at 254ce80da; the later commits change only deterministic / worker / record handling)
+
+Controls: the play-scaled single-curvature runs of UBAI 20261210T004014Z (`factory_play`, `riib_play`, `ad_play`) and
+the 0.1917 runs of 20261211T085953Z.
+
+| Set | Control 0.2283 | Single 0.1917 | Ladder 0.2283 + margin 0.84 | Planned at the margin |
+|---|---|---|---|---|
+| A-D, measured basis, planner M | 6/6 | 3/6 (C, D, B0 no_path) | 6/6 | A, B, C0; C, D, B0 fell back to the limit |
+| Factory, 25 seeds | 25/25 | 24/25 (seed 13 timeout) | 25/25; longest search 11.3 s (budget 20 s), seed 13 13.0 s whole mission | transport 25/25, return 25/25, approach 17/25, observation 5/25 legs |
+| Riibotics, 0.2283 group (136 cases) | 14 success | -- | identical outcome in every case | 66 planned stages: 47 margin, 19 limit (both groups) |
+| Riibotics, 0.2834 group (68 cases) | 8 success | -- | identical outcome in every case | (above) |
+
+Planning time: Riibotics total wall 9822 s against 8756 s (median case 2.8 s against 1.7 s, the rung's failed
+attempt first); factory per-search wall all within the 20 s budget. No case lost a plan; the narrow cases (C, D, B0, the
+observation legs) keep the full limit, the open legs take the margin -- the lead's "narrow at the limit, open with room".
