@@ -4,6 +4,8 @@ last received DRIVE was cut by the video deadline, in the same (boot, arm_gen), 
 fault, on a fresh link. The braking is waited out (no DISARM cuts it); anything abnormal in that wait is today's
 STOPPED path, and the MCU is not armed again before a fresh DISARMED of the same generation."""
 
+import math
+
 from forklift_core.live import real_teleop as rt
 from forklift_core.mcu_link.messages import Arm, Disarm, Drive, FaultFlag, Mode
 
@@ -298,10 +300,12 @@ def test_a_part_bit_raised_with_the_expiry_or_during_the_braking_keeps_the_braki
 def test_a_wheel_bit_raised_with_the_expiry_keeps_the_braking():
     """Codex impl r1 #1: a newer image puts a stuck or wrong-way wheel open loop and keeps braking -- a plain session's
     invalid speed is no STOP over the board's own STOPPING (its DISARM would cut the braking)."""
-    for bit in (FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R):
+    for bit in (FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R, FaultFlag.STEER_SENSOR_INVALID):
         r = video_rig()
         drive_on_video(r)
         expire_now(r, bit)
+        if bit == FaultFlag.STEER_SENSOR_INVALID:
+            r.mcu.q = math.nan  # a cut steering's angle (Codex impl r2 #1)
         rec = r.cycle()
         assert r.bridge.video_brake is not None and rec.get("stop") is None, (bit, rec)
         assert not any(isinstance(m, Disarm) for _t, m in r.sent[-3:])

@@ -1855,9 +1855,10 @@ class TeleopBridge:
         # a part bit a newer image raises while it keeps braking is no other stop (plan 2026-12-11-fw-minimal-stops 2)
         if not faults & timeout or faults & ~timeout & ~self._armed_faults & int(FW_STOP_FAULTS):
             return False
-        # the arbiter's own no_feedback in this cycle, taken only because that part bit made the speed unmeasured, is
-        # the same stop too (Codex impl r1 #1): the braking goes on, under the stale_video latch
-        part_only = a.preempt_latch == "no_feedback" and bool(faults & int(_SPEED_BITS))
+        # the arbiter's own no_feedback in this cycle, taken only because a part bit (a wheel or the steering) made the
+        # speed unmeasured, is the same stop too (Codex impl r1 #1, r2 #1): the braking goes on, under stale_video
+        part_only = a.preempt_latch == "no_feedback" and bool(
+            faults & (int(_SPEED_BITS) | int(FaultFlag.STEER_SENSOR_INVALID)))
         if a.mode != "TELEOP" or (self._urgent and a.preempt_latch != "stale_video" and not part_only):
             return False
         return True
