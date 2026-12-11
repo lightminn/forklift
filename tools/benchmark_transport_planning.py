@@ -23,6 +23,7 @@ import numpy as np
 
 from forklift_core.perception.pallet_geometry import load_pallet_geometry
 from forklift_core.planning import Footprint
+from forklift_core.planning.hybrid_astar import planner_config_record
 from forklift_core.planning.pallet_mission import (
     AssetSpec,
     SyntheticMissionGeometry,
@@ -135,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
             "copied_to": "assets.json",
         },
         "assets": [asdict(asset) for asset in assets],
-        "planner_config": asdict(config),
+        "planner_config": planner_config_record(config),  # fields added later left out while off, as before
         "approach_clearance_m": min(config.clearance_m, geometry.approach_gap_m / 2),
         "mission_geometry": asdict(geometry),
         "obstacles": args.obstacles,

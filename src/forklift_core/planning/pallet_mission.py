@@ -212,9 +212,14 @@ def _search(
     if budget is not None:
         started = time.monotonic()
         deadline = started + float(budget.seconds)
-    margin = None
+    margin = cap = None
     if getattr(config, "margin_ratio", None) is not None:
-        rung_result, margin = _margin_rung(start, goal, obstacles, footprint, bounds, config, occupancy, deadline)
+        if deadline is None and determinism.enabled():
+            # deterministic with no caller deadline (Codex impl review 1 P2): the cap from the search's start bounds the
+            # rung and is checked when the ladder returns -- the ladder itself still runs without a deadline, as before
+            cap = determinism.deadline(MARGIN_RUNG_WALL_S)
+        rung_result, margin = _margin_rung(start, goal, obstacles, footprint, bounds, config, occupancy,
+                                           deadline if cap is None else cap)
         if margin["adopted"]:
             if budget is not None:
                 budget.spent_s.append(time.monotonic() - started)
@@ -312,6 +317,8 @@ def _search(
         # review 3 P2; without the rung the caller's own deadline handling stands as before)
         determinism.timed_out("search_ladder")
         result = _timed_out(result)
+    elif cap is not None and time.monotonic() > cap:
+        determinism.timed_out("search_ladder")  # past the deterministic cap: the run ends here (it is on)
     if margin is not None:
         result = replace(result, margin_attempt=margin)
     return replace(
@@ -1777,7 +1784,7 @@ def _join_turnaround(start_pose, arc, curvature, arc_m: float, sub: PlanResult, 
         search_attempts=tuple(direct.search_attempts) + (attempt,),
         # the direct search's margin rung, its path replaced (curvature ladder D3)
         margin_attempt=None if direct.margin_attempt is None else
-        {**direct.margin_attempt, "adopted": False, "replaced_by": "turnaround"},
+        {**direct.margin_attempt, "replaced_by": "turnaround"},
     )
 
 

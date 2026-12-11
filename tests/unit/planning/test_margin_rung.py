@@ -168,7 +168,35 @@ def test_a_turnaround_that_replaces_a_margin_path_says_so():
     direct = replace(result(True), margin_attempt={"adopted": True, "status": "success"})
     sub = result(True)
     joined = pallet_mission._join_turnaround(np.zeros(3), [np.zeros(3)], -0.2, 0.5, sub, config(), direct)
-    assert joined.margin_attempt == {"adopted": False, "status": "success", "replaced_by": "turnaround"}
+    assert joined.margin_attempt == {"adopted": True, "status": "success", "replaced_by": "turnaround"}
     assert pallet_mission.margin_record(joined)["path_source"] == "turnaround"
     assert pallet_mission._join_turnaround(np.zeros(3), [np.zeros(3)], -0.2, 0.5, sub, config(),
                                            result(True)).margin_attempt is None
+
+
+def test_deterministic_with_no_caller_deadline_a_fallback_past_the_cap_ends_the_run(monkeypatch):
+    clock = [1000.0]
+
+    def answer(c, n):
+        clock[0] += 250.0 if n == 1 else 70.0  # the rung fails at 250 s, the ladder returns a path at 320 s
+        return result(c.curvature_limit_inv_m >= 0.2283 - 1e-12)
+
+    monkeypatch.setattr(pallet_mission.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pallet_mission, "plan_hybrid_astar", stub([], answer))
+    determinism.configure(True)
+    try:
+        with pytest.raises(determinism.DeterministicBroken):
+            pallet_mission._search(None, None, [], None, None, config(0.84))
+    finally:
+        determinism.configure(False)
+
+
+def test_the_plan_worker_takes_the_deterministic_switch():
+    from forklift_core.planning import plan_worker
+
+    determinism.configure(True)
+    try:
+        assert plan_worker.worker_env("reference")[determinism.ENV] == "1"
+    finally:
+        determinism.configure(False)
+    assert plan_worker.worker_env("reference")[determinism.ENV] == "0"

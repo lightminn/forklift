@@ -11293,6 +11293,11 @@ class MissionCore:
             return SimpleNamespace(hold=True)
         if not ok and p.site == "scene_replan":
             self.scene_replan.abort("async_plan_failed")  # its record closed (Codex impl round 1 P3)
+        if not ok and str(value).startswith("DeterministicBroken: "):
+            # the worker reached the deterministic cap (worker_env passes the switch): the run ends as it would here
+            reason_ = str(value).splitlines()[0][len("DeterministicBroken: "):]
+            determinism.mark(reason_)
+            raise determinism.DeterministicBroken(reason_)
         hooks.require(ok, f"async_plan_failed:{str(value).splitlines()[0] if value else ''}")
         taken_ = {"observe": self._observe_finish, "release": self._release_finish,
                   "live_leg": self._live_leg_finish, "dock": self._dock_finish,
