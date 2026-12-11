@@ -60,7 +60,7 @@ from forklift_core.live.handover_gate import read_close_verdict, read_end_reason
 MODES = ("teleop", "bench", "operating")
 # per-mode stop limits (Codex plan r1 P2-3): teleop's SLAM bridge child and its container (its unit's 90 s), bench's
 # 15 s, operating's SLAM budget
-STOP_LIMIT_S = {"teleop": 90.0, "bench": 15.0, "operating": 45.0}
+STOP_LIMIT_S = {"teleop": 90.0, "bench": 15.0, "operating": 90.0}  # operating: its closing, then the bridge's 40 s
 START_LIMIT_S = 60.0  # listening within this, or the switch is reported failed (the child is left running)
 LOCK_WAIT_S = 10.0  # after the child's group ended, the board's lock must be free within this
 RESTART_DELAY_S, RESTART_BURST, RESTART_WINDOW_S = 3.0, 10, 120.0  # as the units: RestartSec, StartLimit*
@@ -240,7 +240,7 @@ class Hub:
     async def _start_child(self, mode: str) -> Child:
         r, w = os.pipe()
         os.set_blocking(r, False)
-        env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port),
+        env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port), CONSOLE_HUB_DEVICE=self.device,
                    CONSOLE_HUB_ARGS=f"--handover-gate --hub-fd {w}", PYTHONUNBUFFERED="1")
         # the page the hub serves comes from the child while it listens: the hub's own web root, absolute and in its
         # own value (the start scripts pass it as one argument, whatever directory they run in), so a bench tools copy

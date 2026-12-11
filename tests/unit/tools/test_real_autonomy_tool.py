@@ -1130,3 +1130,16 @@ def test_the_operating_start_scripts_arguments_pass_the_real_runs_own_check(tmp_
     a = seen["args"]
     assert a.handover_gate and a.hub_fd == 9 and a.port == 8770 and a.web_root == str(tmp_path / "web root")
     assert a.slam_bridge is None  # launched by the run
+
+
+def test_a_hub_fd_that_is_not_an_inherited_pipe_is_never_written(tmp_path):
+    """Codex PR-3 r1 P2-3: a closed or reused number (a later open could be the board's) is dropped at the start."""
+    r, w = os.pipe()
+    f = open(tmp_path / "x", "w")  # noqa: SIM115
+    try:
+        assert tool._hub_pipe(w) == w and tool._hub_pipe(None) is None
+        assert tool._hub_pipe(f.fileno()) is None and tool._hub_pipe(987654) is None
+    finally:
+        os.close(r)
+        os.close(w)
+        f.close()

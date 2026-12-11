@@ -1236,6 +1236,19 @@ def _is_pty(device: str) -> bool:
 _HUB_FD: int | None = None  # --hub-fd, set by main(): every printed result's reasons also go to the hub (PR-3)
 
 
+def _hub_pipe(fd: int | None) -> int | None:
+    """``--hub-fd`` only when it is an inherited pipe now, before anything is opened: a number that is not one is never
+    written to (a later open, the board's own, could take a closed number; Codex PR-3 r1 P2-3)."""
+    import stat as stat_
+
+    if fd is None:
+        return None
+    try:
+        return fd if stat_.S_ISFIFO(os.fstat(fd).st_mode) else None
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
 def _end_reasons(record: dict) -> list[str]:
     """A printed result's reasons for the hub's top row: its refusal list, else its end row's refusals or reason."""
     if record.get("refused"):
@@ -1897,7 +1910,7 @@ def resolved_mode(args) -> str:
 def main(argv=None) -> int:
     global _HUB_FD
     args = build_parser().parse_args(argv)
-    _HUB_FD = args.hub_fd
+    _HUB_FD = _hub_pipe(args.hub_fd)
     why = _resolve_or_refuse(args)
     if why is not None:
         # printed only, before any branch can write --out or open a device (PR-c2 C6)

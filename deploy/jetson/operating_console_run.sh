@@ -12,7 +12,7 @@
 # Settings (environment, or ~/.config/forklift-operating/env, KEY=value lines read by bash):
 #   OPERATING_REPO       the repository checkout                          (default ~/forklift)
 #   OPERATING_PY         the Python with the console's packages           (default ~/forklift/.venv/bin/python)
-#   OPERATING_DEVICE     the board's port                                 (default /dev/forklift-mcu)
+#   OPERATING_DEVICE     the board's port (the hub's CONSOLE_HUB_DEVICE wins) (default /dev/forklift-mcu)
 #   OPERATING_RUNS       where the run folders go (absolute)              (default ~/hwday/operating)
 #   SLAM_BUNDLE_ROOT     the survey bundles' root, holding current_site.json (else the teleop console's, from
 #                        ~/.config/forklift-teleop/env: one site for both)
@@ -39,7 +39,8 @@ if [ -r "$ENV_FILE" ]; then
 fi
 OPERATING_REPO="${OPERATING_REPO:-$HOME/forklift}"
 OPERATING_PY="${OPERATING_PY:-$HOME/forklift/.venv/bin/python}"
-OPERATING_DEVICE="${OPERATING_DEVICE:-/dev/forklift-mcu}"
+# the board the hub waited on is the one this run opens (Codex PR-3 r1 P2-2)
+OPERATING_DEVICE="${CONSOLE_HUB_DEVICE:-${OPERATING_DEVICE:-/dev/forklift-mcu}}"
 OPERATING_RUNS="${OPERATING_RUNS:-$HOME/hwday/operating}"
 OPERATING_PORT="${CONSOLE_HUB_PORT:-${OPERATING_PORT:-8765}}"
 OPERATING_IMU="${OPERATING_IMU:-d435i}"
@@ -90,12 +91,18 @@ export PYTHONPATH="$OPERATING_REPO/src"
 
 # the registered site, as the pointer names it (its own check refuses a stale one at the run's step 3c)
 site="$("$OPERATING_PY" -c '
-import shlex, sys
+import os, shlex, sys
 from forklift_core.live import site_pointer as sp
+root = os.path.realpath(sys.argv[1])
 try:
-    p = sp.read_pointer(sys.argv[1])
+    p = sp.read_pointer(root)
 except ValueError as err:
     print(f"no_current_site: {err}")
+    sys.exit(2)
+# a pointer copied from another root names that root and its registry: refused, as the teleop site map does
+# (Codex PR-3 r1 P2-1)
+if os.path.realpath(p["bundle_root"]) != root or os.path.realpath(p["registry"]) != os.path.join(root, sp.REGISTRY):
+    print("pointer_paths: the pointer names " + str(p["bundle_root"]) + " / " + str(p["registry"]) + ", not " + root)
     sys.exit(2)
 for k in sp.PATH_FIELDS:
     print(f"{k.upper()}={shlex.quote(str(p[k]))}")

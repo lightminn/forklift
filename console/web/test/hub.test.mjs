@@ -146,4 +146,10 @@ test("an operating refusal and end read in their own words, not the JSON's last 
   const fault = hubView(st({ mode: "operating", child: null,
                              last_exit: { mode: "operating", pid: 9, code: 1, tail: ["}"], why: ["real_startup_slow:slam_launch"] } }));
   assert.deepEqual([fault.why.tone, fault.why.text], ["bad", "운용 콘솔이 종료됨 (exit 1): real_startup_slow:slam_launch"]);
+  // a finished mission whose closing DISARM was not confirmed says so beside its end (Codex PR-3 r1 P2-6)
+  const held = hubView(st({ mode: "operating", child: null,
+                            last_exit: { mode: "operating", pid: 9, code: 1, why: ["mission_done"],
+                                         verdict: { t: "hub_close", stop: "unconfirmed", reason: "disarm_unconfirmed" } } }));
+  assert.deepEqual([held.why.tone, held.why.text],
+                   ["bad", "운용 콘솔이 종료됨 (exit 1): mission_done · 정지 확인 없음: disarm_unconfirmed"]);
 });

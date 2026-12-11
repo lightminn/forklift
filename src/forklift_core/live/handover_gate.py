@@ -201,13 +201,20 @@ def read_close_verdict(text: str) -> dict | None:
     return found
 
 
+END_ITEMS_MAX, END_ITEM_MAX = 24, 200  # a hub_end line stays under 6 KB
+
+
 def write_end_reason(fd: int | None, *, mode: str, why: list[str]) -> None:
     """Why a child ended, for the hub's top row (console hub PR-3): one ``hub_end`` JSON line on ``fd`` -- the
     operating run's refusal list in its own words, or its end reason. No fd or nothing to say: nothing. A write error
     is swallowed (the child's own end goes on)."""
     if fd is None or not why:
         return
-    row = {"t": "hub_end", "mode": mode, "why": [str(w) for w in why]}
+    # bounded far below a pipe's buffer: the hub reads it after the child ends (Codex PR-3 r1 P2-4)
+    items = [str(w)[:END_ITEM_MAX] for w in why[:END_ITEMS_MAX]]
+    if len(why) > END_ITEMS_MAX:
+        items.append(f"+{len(why) - END_ITEMS_MAX} more")
+    row = {"t": "hub_end", "mode": mode, "why": items}
     try:
         os.write(int(fd), (json.dumps(row, separators=(",", ":"), default=str) + "\n").encode())
     except OSError:

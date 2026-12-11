@@ -184,3 +184,16 @@ def test_end_reason_rides_the_hub_fd_beside_the_close_verdict():
     assert read_close_verdict(text)["stop"] == "confirmed"
     assert read_end_reason('{"t":"hub_close"}\nnot json\n') is None
     write_end_reason(None, mode="operating", why=["x"])  # no fd: nothing, no error
+
+
+def test_a_long_end_list_is_bounded_well_under_a_pipe_buffer():
+    """Codex PR-3 r1 P2-4: the hub reads the line after the child ended, so it never fills the pipe."""
+    from forklift_core.live.handover_gate import END_ITEMS_MAX
+
+    r, w = os.pipe()
+    write_end_reason(w, mode="operating", why=["x" * 5000] * 500)
+    os.close(w)
+    with os.fdopen(r) as f:
+        text = f.read()
+    why = read_end_reason(text)
+    assert len(text) < 8192 and len(why) == END_ITEMS_MAX + 1 and why[-1] == f"+{500 - END_ITEMS_MAX} more"

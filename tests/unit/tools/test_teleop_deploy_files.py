@@ -281,3 +281,23 @@ def test_the_operating_run_is_a_hub_child_and_never_a_start_mode():
     run = (JETSON / "console_run.sh").read_text()
     assert '--child "operating=$scripts/forklift-operating/operating_console_run.sh"' in run
     assert "teleop|bench|off) ;;" in run  # CONSOLE_MODE=operating is refused at the hub's start
+
+
+def test_the_operating_script_opens_the_hubs_board_and_refuses_a_pointer_from_another_root(tmp_path):
+    """Codex PR-3 r1 P2-1/P2-2: the board the hub waited on, and a pointer naming this root and its registry only."""
+    import json
+
+    from forklift_core.live.handover_gate import read_end_reason
+
+    _, out, _, bundles, _ = _operating_rig(tmp_path)
+    r, _ = _run_operating(tmp_path, CONSOLE_HUB_DEVICE="/dev/hub-board")
+    assert r.returncode == 0, r.stdout
+    args = out.read_text().splitlines()[3:]
+    assert args[args.index("--device") + 1] == "/dev/hub-board"
+    ptr = json.loads((bundles / "current_site.json").read_text())
+    other = tmp_path / "other"
+    other.mkdir()
+    (bundles / "current_site.json").write_text(json.dumps({**ptr, "bundle_root": str(other),
+                                                           "registry": str(other / "site_registry.yaml")}))
+    r, hub = _run_operating(tmp_path)
+    assert r.returncode == 2 and read_end_reason(hub)[0].startswith("pointer_paths"), (r.stdout, hub)
