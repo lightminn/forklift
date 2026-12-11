@@ -1,0 +1,202 @@
+"""The real truck's fixed steering play compensation (docs/plans/2026-12-12-real-play-compensation.md, approved by the
+lead 2026-12-12 as option (B), default off).
+
+The KTH sensor sits on the motor side of the steering; the wheels follow only once the play is taken up. The AUTO
+curvature cap stays where it is (``steering_control.auto_curvature_inv_m``); on a listed condition the motor target
+goes past the cap's angle by the measured half play on the side it pushes from, so the wheels land on the target.
+
+- :func:`parse_play_compensation` reads ``steering_control.play_compensation`` (absent: None, today's behaviour) and
+  refuses an incomplete entry (D3): halves above ``STEERING_BACKLASH_RAD / 2`` (the stop bounds assume it), a full
+  play upper bound outside [the two halves, the backlash], provenance not measured, the hardware day's evidence (the
+  per-side record, each side's error bound, the 4a cross-check complete and crossed, the lead's agreement) missing,
+  or the cap's angle plus a half past the mechanism end minus the command margin.
+- :class:`RealPlayModel` keeps the wheel-side estimate from the measured motor q (the wheel stays put until the motor
+  has crossed the play), the contact side (unknown at the start, after a lost reading, after an off segment: known
+  once the motor has turned one full play upper bound one way), the inverse with its per-side ceiling, the command
+  side's wheel (the wheel speeds' curvature) and the per-segment gate (partial use, lead 2026-12-12).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
+
+CONDITIONS = ("unloaded_forward", "unloaded_reverse", "loaded_forward", "loaded_reverse")
+_KEYS = {"mode", "half_up_rad", "half_down_rad", "full_play_upper_rad", "mechanism_end_rad", "conditions", "evidence",
+         "provenance"}
+_EVIDENCE = {"record", "e_up_rad", "e_down_rad", "cross_check", "lead_agreement"}
+# The side changes only when the target passes the wheel estimate by more than this (the learner's SIDE_EPS_RAD: above
+# the KTH's 1.5 mrad count); a presteer run reverses only when the motor comes back this far from its extreme.
+SIDE_EPS_RAD = 0.005
+
+
+def _finite(v, name: str, lo: float, hi: float) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        raise ValueError(f"play_compensation.{name} must be a finite value in [{lo}, {hi}]")
+    return float(v)
+
+
+@dataclass(frozen=True)
+class PlayCompensation:
+    half_up_rad: float
+    half_down_rad: float
+    full_play_upper_rad: float
+    mechanism_end_rad: float
+    conditions: frozenset
+    ceiling_rad: tuple[float, float]  # the motor target's range: the cap's angle plus the half on that side
+    evidence: dict = field(default_factory=dict)
+    provenance: dict = field(default_factory=dict)
+
+
+def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_margin_rad: float):
+    """The entry, or None when absent. ``auto_angle_range``: the steering map's angles of the AUTO command range."""
+    if entry is None:
+        return None
+    if not isinstance(entry, dict) or set(entry) != _KEYS:
+        raise ValueError(f"play_compensation must hold exactly {sorted(_KEYS)}")
+    if entry["mode"] != "fixed":
+        raise ValueError("play_compensation.mode must be fixed (learn is not part of this plan)")
+    half_cap = STEERING_BACKLASH_RAD / 2.0
+    up = _finite(entry["half_up_rad"], "half_up_rad", 0.0, half_cap)
+    down = _finite(entry["half_down_rad"], "half_down_rad", 0.0, half_cap)
+    full = _finite(entry["full_play_upper_rad"], "full_play_upper_rad", up + down, STEERING_BACKLASH_RAD)
+    end = _finite(entry["mechanism_end_rad"], "mechanism_end_rad", 0.0, math.pi / 2)
+    conds = entry["conditions"]
+    if not isinstance(conds, list) or not conds or not set(conds) <= set(CONDITIONS):
+        raise ValueError(f"play_compensation.conditions must be a non-empty subset of {list(CONDITIONS)}")
+    prov = entry["provenance"]
+    if not isinstance(prov, dict) or set(prov) != {"source", "measured", "until"} or prov["measured"] is not True \
+            or not isinstance(prov["source"], str) or not prov["source"]:
+        raise ValueError("play_compensation.provenance must be measured: true with a source")
+    ev = entry["evidence"]
+    if not isinstance(ev, dict) or set(ev) != _EVIDENCE:
+        raise ValueError(f"play_compensation.evidence must hold exactly {sorted(_EVIDENCE)}")
+    for k in ("record", "lead_agreement"):
+        if not isinstance(ev[k], str) or not ev[k]:
+            raise ValueError(f"play_compensation.evidence.{k} must name the record")
+    for k in ("e_up_rad", "e_down_rad"):
+        _finite(ev[k], f"evidence.{k}", 0.0, half_cap)
+    cc = ev["cross_check"]
+    if not isinstance(cc, dict) or cc.get("complete") is not True or cc.get("crossed") is not True:
+        raise ValueError("play_compensation.evidence.cross_check must be complete and crossed (row 4a with row 4)")
+    m = float(command_margin_rad)
+    lo_q, hi_q = angle_range
+    a_lo, a_hi = auto_angle_range
+    hi = a_hi + up
+    lo = a_lo - down
+    if hi > min(end, hi_q) - m or lo < max(-end, lo_q) + m:
+        raise ValueError("play_compensation: the AUTO cap's angle plus a half passes the mechanism end minus the margin")
+    return PlayCompensation(up, down, full, end, frozenset(conds), (lo, hi), dict(ev), dict(prov))
+
+
+def play_for_vehicle(entry, cfg):
+    """The entry read against a RealVehicleConfig: its steering map's angles, the angles of its AUTO command range and
+    its command margin."""
+    lo, hi = cfg.auto_command_curvature_range
+    return parse_play_compensation(entry, angle_range=cfg.steering.angle_range,
+                                   auto_angle_range=(cfg.steering.angle(lo), cfg.steering.angle(hi)),
+                                   command_margin_rad=float(cfg.steering_control["command_margin_rad"]))
+
+
+class RealPlayModel:
+    def __init__(self, comp: PlayCompensation) -> None:
+        self.comp = comp
+        self.active = False
+        self.warnings: list[dict] = []
+        self._warned: set[str] = set()
+        self.lost()
+
+    # --- contact side and wheel estimate ---------------------------------------------------------------------------
+    def lost(self) -> None:
+        """A reading lost (a STATE gap, a KTH sample missing, a reboot) or an off segment: the contact side unknown."""
+        self.contact_known = False
+        self.side = 0
+        self._w: float | None = None
+        self._run: tuple[float, int, float] | None = None  # (start, direction, extreme) of the one-way presteer run
+        self._wc: float | None = None  # the command side's wheel: from the measured estimate once the contact is known
+
+    def measured(self, m: float) -> None:
+        """One valid measured motor q."""
+        m = float(m)
+        c = self.comp
+        w = m if self._w is None else self._w
+        self._w = min(max(w, m - c.half_up_rad), m + c.half_down_rad)  # pushed up, the wheel trails half_up below
+        if self.contact_known:
+            return
+        if self._run is None:
+            self._run = (m, 0, m)
+            return
+        start, d, ext = self._run
+        if d == 0:
+            if abs(m - start) > SIDE_EPS_RAD:
+                d = 1 if m > start else -1
+                ext = m
+        elif (m - ext) * d > 0:
+            ext = m
+        elif (ext - m) * d > SIDE_EPS_RAD:
+            start, d, ext = ext, -d, m  # a reversal: the run starts again from its extreme
+        self._run = (start, d, ext)
+        if d != 0 and (ext - start) * d >= c.full_play_upper_rad - 1e-12:
+            self.contact_known = True
+            self.side = d
+
+    def wheel(self, m: float) -> float:
+        """The wheel-side estimate (the motor q while nothing is known)."""
+        return float(m) if self._w is None else self._w
+
+    def wheel_range(self, m: float) -> tuple[float, float]:
+        """Where the wheel may be for a measured motor q."""
+        c = self.comp
+        if self.contact_known:
+            w = self.wheel(m)
+            return w, w
+        return float(m) - c.half_up_rad, float(m) + c.half_down_rad
+
+    # --- command ---------------------------------------------------------------------------------------------------
+    def motor_target(self, target: float, m: float) -> float:
+        """The motor target for a wheel-side steering target: unchanged while off or the contact side is unknown."""
+        target = float(target)
+        if not self.active or not self.contact_known:
+            return target
+        c = self.comp
+        w = self.wheel(m)
+        if target > w + SIDE_EPS_RAD:
+            self.side = 1
+        elif target < w - SIDE_EPS_RAD:
+            self.side = -1
+        out = target + (c.half_up_rad if self.side > 0 else -c.half_down_rad if self.side < 0 else 0.0)
+        lo, hi = c.ceiling_rad
+        return min(max(out, lo), hi)
+
+    def command_wheel(self, cmd: float) -> float:
+        """The wheel the slewed motor command holds (the wheel speeds' curvature), started from the measured estimate."""
+        c, cmd = self.comp, float(cmd)
+        w = (cmd if self._w is None else self._w) if self._wc is None else self._wc
+        self._wc = min(max(w, cmd - c.half_up_rad), cmd + c.half_down_rad)
+        return self._wc
+
+    # --- partial use (lead 2026-12-12) -----------------------------------------------------------------------------
+    def segment(self, *, direction: int, loaded: bool) -> bool:
+        """A path segment's standing start: on when its condition was measured; an off segment warns once per
+        condition, and an on segment after an off one starts with the contact side unknown."""
+        cond = f"{'loaded' if loaded else 'unloaded'}_{'forward' if direction > 0 else 'reverse'}"
+        on = cond in self.comp.conditions
+        if not on and cond not in self._warned:
+            self._warned.add(cond)
+            self.warnings.append({"warning": "play_compensation_off", "condition": cond})
+        if on and not self.active:
+            self.lost()
+        self.active = on
+        return on
+
+    def record(self) -> dict:
+        c = self.comp
+        return {"half_up_rad": c.half_up_rad, "half_down_rad": c.half_down_rad,
+                "full_play_upper_rad": c.full_play_upper_rad, "ceiling_rad": list(c.ceiling_rad),
+                "conditions": sorted(c.conditions), "active": self.active, "contact_known": self.contact_known,
+                "side": self.side, "warnings": list(self.warnings)}
+
+
+__all__ = ["CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]

@@ -2664,6 +2664,18 @@ class MissionCore:
         ) and not docking_straight
         return acting, docking_straight
 
+    def pocket_phase_active(self, docking_straight: bool):
+        """Whether the pocket check is active (the permission tick's ``pocket_phase``; also the real play
+        compensation's exclusion, plan 2026-12-12-real-play-compensation D4)."""
+        ms, options, pocket = self.ms, self.options, self.pocket
+        pocket_phase = options.pocket_check and (ms.phase == "insert" or (ms.phase == "approach" and docking_straight))
+        if (options.pocket_check and ms.phase == "approach" and pocket.get("check") is not None
+                and self.operator_target()):
+            # a known start's check is built before the straight: from then on the depth check answers wherever its
+            # region is waived in the grid (Codex 4a P2) -- the recognised start builds it at the straight's start
+            pocket_phase = True
+        return pocket_phase
+
     KNOWN_FRAME_LEAD_M = 0.20  # the first-frame stand begins this far before the D5 straight (the brake's room)
     KNOWN_FRAME_MAX_AGE_S = 0.5  # the first depth frame's age at most when it is taken
     KNOWN_FRAME_WAIT_S = 5.0  # standing for it at most (work time), as a pocket stop
@@ -2897,12 +2909,7 @@ class MissionCore:
         low = obstacle["min_allowed"]
         low[ms.phase] = min(low.get(ms.phase, float("inf")), allowed)
         acting, docking_straight = self.permission_acting()
-        pocket_phase = options.pocket_check and (ms.phase == "insert" or (ms.phase == "approach" and docking_straight))
-        if (options.pocket_check and ms.phase == "approach" and pocket.get("check") is not None
-                and self.operator_target()):
-            # a known start's check is built before the straight: from then on the depth check answers wherever its
-            # region is waived in the grid (Codex 4a P2) -- the recognised start builds it at the straight's start
-            pocket_phase = True
+        pocket_phase = self.pocket_phase_active(docking_straight)
         first_frame_ = self._known_first_frame(t, rear, speed_)
         if first_frame_ is not None:
             # design 2026-11-19-known-pallet-start 2: a known start has no capture -- the check's first depth frame is
@@ -8027,6 +8034,32 @@ class MissionCore:
                 # a scene replan's standing presteer settles on the nominal angle (Codex fix round 5 P2)
                 and not (replan is not None and replan.active()))
 
+    def _real_play_target(self, t, play, target_steering, actual_steering, requested_speed: float, held_: bool):
+        """The real play compensation's tick: the measured motor q feeds the wheel estimate (a non-finite one: the
+        contact side unknown); at a standing start the segment's condition sets the gate (partial use, lead
+        2026-12-12: a condition not measured runs as before with one warning); on path following outside the pocket
+        check, with the contact side known, the motor target goes past the wheel target by the half (D2a, D4)."""
+        q = float(np.asarray(actual_steering, dtype=float)[0])
+        if math.isfinite(q):
+            play.measured(q)
+        else:
+            play.lost()
+        applied = self.state.get("applied_command")
+        if (applied is None or applied[0] == 0.0) and requested_speed != 0.0:
+            n = len(play.warnings)
+            play.segment(direction=1 if requested_speed > 0 else -1, loaded=bool(self.hooks.loaded()))
+            for w in play.warnings[n:]:
+                self.hooks.warn(t, "play_compensation_off", {"condition": w["condition"], "phase": self.ms.phase})
+        if held_ or not math.isfinite(q) or not self._real_play_applies():
+            return target_steering
+        return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
+
+    def _real_play_applies(self) -> bool:
+        if not self._steer_play_applies():
+            return False
+        docking = self.permission_acting()[1] if self.obstacle is not None else False
+        return not self.pocket_phase_active(docking)
+
     def steer_play_record(self) -> dict | None:
         return None if self.steer_play is None else self.steer_play.record()
 
@@ -8901,6 +8934,9 @@ class MissionCore:
                 target_steering = self.steer_play_target(target_steering, actual_steering)
             else:
                 self.steer_play.follow(actual_steering)  # another controller or a hold: the model follows
+        play = getattr(kin, "play", None)
+        if play is not None:  # the real truck's fixed play compensation (plan 2026-12-12-real-play-compensation)
+            target_steering = self._real_play_target(t, play, target_steering, actual_steering, requested_speed, held_)
         # Creep while steering catches up; log the measured physical response.
         steering_error = kin.steering_error(target_steering, actual_steering)
         wheel_speed = creep(requested_speed, steering_error, kin.creep_threshold_rad)

@@ -120,6 +120,9 @@ class RealKinematics:
         self.teleop_creep_threshold_rad = sc.get("teleop_creep_threshold_rad", sc["creep_threshold_rad"])
         self.presteer_threshold_rad = sc["presteer_threshold_rad"]
         self.straight_threshold_rad = sc["straight_threshold_rad"]
+        # the fixed play compensation (docs/plans/2026-12-12-real-play-compensation.md D2a): a RealPlayModel when
+        # steering_control.play_compensation is given, else None -- every value below exactly as before
+        self.play = None
 
     def command(self, speed_mps: float, curvature_inv_m: float) -> RealDrive | DriveRefusal:
         out = rear_drive_command(speed_mps, curvature_inv_m, self.cfg)
@@ -167,6 +170,14 @@ class RealKinematics:
         brakes both wheels to zero without a curvature (design D1)."""
         q = float(_vec(steering_command, 1, "steering_command")[0])
         k = self.cfg.steering.curvature(q)
+        play = self.play
+        if play is not None and k is not None:
+            w = play.command_wheel(q)  # followed on every tick, so a segment turning it on starts from the physics
+            if play.active and play.contact_known:
+                # the motor command is the inverse's (target + the half): the wheels run on the curvature the wheel
+                # side holds through the play, not the motor's (plan D2a; Codex plan review 1 P1). Off or the contact
+                # side unknown: no inverse, the motor q as before
+                k = self.cfg.steering.curvature(w)
         if k is None:
             return RealDrive(0.0, drive.curvature_inv_m, (q,), (0.0, 0.0), drive.speed_limited)
         out = rear_drive_command(drive.speed_mps, k, self.cfg)
