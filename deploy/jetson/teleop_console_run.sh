@@ -97,6 +97,10 @@ read -r -a extra <<< "$TELEOP_EXTRA"
 args+=("${extra[@]}")
 read -r -a hub_args <<< "${CONSOLE_HUB_ARGS:-}"
 args+=("${hub_args[@]}")
+# the hub's own page (absolute, one argument): it serves what this backend serves while it listens
+if [ -n "${CONSOLE_HUB_WEB_ROOT:-}" ]; then
+  args+=(--web-root "$CONSOLE_HUB_WEB_ROOT")
+fi
 log "repo $(git -C "$TELEOP_REPO" rev-parse --short HEAD 2>/dev/null || echo '?'), device $TELEOP_DEVICE, record $runs, port $TELEOP_PORT"
 cd "$TELEOP_REPO" || exit 2
 PYTHONPATH="$TELEOP_REPO/src" exec "$TELEOP_PY" "${args[@]}"

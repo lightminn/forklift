@@ -236,6 +236,11 @@ class Hub:
         os.set_blocking(r, False)
         env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port),
                    CONSOLE_HUB_ARGS=f"--handover-gate --hub-fd {w}", PYTHONUNBUFFERED="1")
+        # the page the hub serves comes from the child while it listens: the hub's own web root, absolute and in its
+        # own value (the start scripts pass it as one argument, whatever directory they run in), so a bench tools copy
+        # synced from an older commit still draws the mode bar (Codex PR-2 r1 P2-5, r2 P2-3)
+        if self.web_root is not None:
+            env["CONSOLE_HUB_WEB_ROOT"] = str(Path(self.web_root).resolve())
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.runners[mode], stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -332,7 +337,7 @@ class Hub:
             return  # the hub's own stop: the switch reads the verdict
         verdict = c.read_verdict()
         c.close_fd()
-        self.last_exit = {"mode": c.mode, "code": code, "tail": list(c.tail)[-8:], "at": time.time(),
+        self.last_exit = {"mode": c.mode, "pid": c.pid, "code": code, "tail": list(c.tail)[-8:], "at": time.time(),
                           "verdict": verdict}
         log(f"{c.mode} ended by itself, exit {code}")
         # under the switch lock: no switch or service stop starts a console beside what the group still holds (its
@@ -457,7 +462,7 @@ class Hub:
                            "reason": f"{mode} 콘솔이 켜지기 전에 종료됨 (exit {c.proc.returncode})"
                                      + (f": {c.tail[-1]}" if c.tail else "")}
         elif why == "start_limit":
-            self.failed = {"step": "start", "mode": mode, "tail": list(c.tail)[-8:],
+            self.failed = {"step": "start", "mode": mode, "pid": c.pid, "tail": list(c.tail)[-8:],
                            "reason": f"{mode} 콘솔이 {int(self.start_limit_s)} s 안에 열리지 않음"
                                      + (f": {c.tail[-1]}" if c.tail else "")}
             self._spawn(self._late_listen(c))
