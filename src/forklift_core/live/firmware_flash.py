@@ -130,10 +130,13 @@ def images(root: Path) -> list[Image]:
             out.append(Image(d.name, d, problem=f"이미지 손상: image.json ({type(exc).__name__})"))
             continue
         problem = None
+        data = None
         try:  # one read: the size, the hash and the checks are of the same bytes (Codex 3a-1 r2)
-            data = (d / "fw.bin").read_bytes()
+            if not 0 < size <= FLASH_SIZE or (d / "fw.bin").stat().st_size != size:
+                problem = "이미지 손상: size"  # never read past the flash's size (r3)
+            else:
+                data = (d / "fw.bin").read_bytes()
         except OSError:
-            data = None
             problem = "이미지 손상: fw.bin 없음"
         if data is not None:
             if len(data) != size:

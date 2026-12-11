@@ -269,3 +269,12 @@ def test_before_write_runs_once_just_before_the_download(tmp_path, fs):
     res = asyncio.run(ff.flash(pinned, SHA(data), loc, tmp_path / "a", run=run, sys_root=fs.sys, dev_root=fs.dev,
                                before_write=lambda: seen.append("before")))
     assert res.ok and seen == ["before", "download", "upload", "leave"]
+
+
+def test_an_image_over_the_flash_size_is_refused_without_reading_it(tmp_path, monkeypatch):
+    d = _image(tmp_path, "big", size=ff.FLASH_SIZE + 1)
+    with open(d / "fw.bin", "r+b") as f:
+        f.truncate(ff.FLASH_SIZE + 1)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(AssertionError(f"read {self}")))
+    (img,) = ff.images(tmp_path)
+    assert img.problem == "이미지 손상: size"
