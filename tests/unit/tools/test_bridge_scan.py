@@ -504,11 +504,10 @@ def test_untimed_states_carry_their_speed_and_steering_into_the_next_proven_one(
     assert len(p._motion) == 2 and entry[1] == (0.0, 0.3) and entry[2] > 1.0  # noqa: SLF001
 
 
-@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R,
-                                 FaultFlag.STEER_SENSOR_INVALID])
-def test_a_wheel_put_open_loop_or_a_cut_steering_breaks_the_odometry(bit):
-    """Codex impl r1 #3 (plan 2026-12-11-fw-minimal-stops 2): the counts of a wheel a newer image runs open loop, and
-    a cut steering's angle, are not integrated -- the same ENCODER_CUT and NaN steering as the shared odometry."""
+@pytest.mark.parametrize("bit", [FaultFlag.STEER_SENSOR_INVALID])
+def test_a_cut_steering_breaks_the_odometry(bit):
+    """Codex impl r1 #3 (plan 2026-12-11-fw-minimal-stops 2): a cut steering's angle is not integrated -- the same NaN
+    steering as the shared odometry."""
     w = World()
     w.step(25)
     assert w.ask()[0] > 0.0
@@ -517,3 +516,17 @@ def test_a_wheel_put_open_loop_or_a_cut_steering_breaks_the_odometry(bit):
     w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], faults=bit)), delay_s=0.03)
     lim, _why = w.ask()
     assert lim == 0.0 and w.permit.status()["breaks"] == 1
+
+
+@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R])
+def test_a_wheel_report_held_for_the_arming_does_not_restart_the_layer_each_state(bit):
+    """main 9da493f52: a stuck or wrong-way wheel is reported for its whole arming; as a continuity cut it started a
+    new layer at every STATE and the cycle overran the MCU's command timeout. Not a cut for the permit (the standing
+    count is the scan hold's)."""
+    w = World()
+    w.step(25)
+    for _ in range(20):
+        w.host += 20 * MS
+        w.t_us += 20_000
+        w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], faults=bit)), delay_s=0.03)
+    assert w.permit.status()["breaks"] == 0

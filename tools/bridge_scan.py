@@ -25,7 +25,6 @@ from types import SimpleNamespace
 import numpy as np
 
 from forklift_core.hostclock import mono_budget_s
-from forklift_core.live.odom_history import ENCODER_CUT  # one copy (plan 2026-12-11-fw-minimal-stops 2)
 from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, wheel_count_delta
 from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
@@ -36,6 +35,11 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 
 REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
+# The permit's own continuity cut: the gap and the jumps only. A wheel judged stuck or wrong-way (fw-minimal-stops) is
+# reported for its whole arming -- as a cut it would break the odometry and start a new layer at every STATE, so the
+# cycle overran the MCU's command timeout (main 9da493f52, the DEGRADE advisory e2e); a standing count is the scan
+# hold's (plan 2.6), and the odometry's own ENCODER_CUT (odom_history) keeps the wider set.
+ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
 _WHEEL_JUMP = (FaultFlag.ENCODER_JUMP_L, FaultFlag.ENCODER_JUMP_R)  # each wheel's own count-jump bit
 HISTORY_S = 2.0
 # The speed the timing table is drawn at when the permit judges (lead 2026-12-09, A'): at the 0.5 m/s teleop limit
