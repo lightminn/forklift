@@ -1,6 +1,6 @@
 # The real truck's steering play countermeasure (lead 2026-12-12)
 
-Status: plan, Codex review pending. Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
+Status: plan rev 1 (Codex plan review 1: Q1 (B) agreed with conditions; P1 motor / wheel split, stop checks, odometry; P2 off by absence, scope, Q3). Follows `docs/plans/2026-12-10-sim-real-defects.md` 3.1b / 3.4 (the real form
 left "a separate decision with 3.1b") and `docs/plans/2026-12-11-play-learner-record-only.md`.
 
 ## 1. The question
@@ -10,78 +10,99 @@ then the 0.84 margin) because there the steering command limit is the wheel's ow
 the real truck the binding limit is a software cap, far inside the mechanism:
 
 - mechanism ends measured +-30.32 deg (0.529 rad, 2026-12-08), steering map +-45 deg (ideal bicycle, unmeasured);
-- AUTO capped at `auto_curvature_inv_m` 0.3616 1/m = q 0.234 rad (`atan(0.3616 x 0.66)`);
+- AUTO capped at `auto_curvature_inv_m` 0.3616 1/m = q 0.2326 rad (the map is a linear table over sampled
+  tan(q)/0.66, Codex review 1), 0.2911 with h added;
 - play `STEERING_BACKLASH_RAD` 0.117 rad (provisional), half play h 0.0585.
 
-With the play taken up, a motor-side q of 0.234 leaves the wheels near 0.234 - h = 0.176 rad: 0.270 1/m against the
-0.3616 the planner and tracker assume (75 %) -- the same "command on its limit, no margin" that broke the simulated
+With the play taken up, a motor-side q of 0.2326 leaves the wheels near 0.2326 - h = 0.174 rad: about 0.27 1/m against
+the 0.3616 the planner and tracker assume (75 %) -- the same "command on its limit, no margin" that broke the simulated
 tours (26811, 26860). Two forms:
 
 | | (A) lower the curvature (the simulation's form) | (B) keep the cap, let the inverse command past it by the half play |
 |---|---|---|
 | planner / tracker curvature | 0.3616 x tan(0.176)/tan(0.234) = 0.270 1/m | 0.3616 unchanged |
-| motor-side q at full turn | 0.234 | up to 0.234 + h = 0.293 (inside 0.529 by 0.236) |
+| motor-side q at full turn | 0.2326 | up to 0.2326 + h = 0.2911 (inside 0.529 by 0.238) |
 | narrow cases | the 0.84 CPU run (0.1917) lost A-D C, D, B0; 0.75 loses more | unchanged |
 | needs the play known | no (a fixed rule from h) | yes -- a wrong h over- or under-steers by the error |
 | change to the operating curvature | yes (runs29 + HIL, lead condition 2) | no |
 
 **Recommendation: (B)**, default off, the half play from the hardware day's measurement (row ④) or the 3.1b learner
-once its record-only values agree with it. (A) is kept only for a play the inverse cannot cover (3.1b out of scope:
-h 0.15 rad -> 0.234 + 0.15 = 0.384, still inside 0.529, so on this truck the inverse covers it; (A) would be needed
-only if the mechanism end came within h of the cap).
+once its record-only values agree with it -- **on the conditions of section 3** (Codex review 1): the inverse moves
+only the motor-side angle sent in DRIVE; every judgement that reads a curvature from the steering (rear wheel speeds,
+the speed re-limit, the rear-wheel frame watch, the drive permission's stop arc, the B / C stop bounds, the odometry)
+reads the wheel-side estimate instead, and a measured play above `STEERING_BACKLASH_RAD / 2` is refused (the bounds
+assume it): (A) or a new bound is then a separate decision. The mechanism's room alone is not the argument.
 
 ## 2. Where each value binds today (main 8d754bb3c)
 
 | Value | Defined | Read by | Binds | Under (B) |
 |---|---|---|---|---|
 | steering map, +-0.7854 rad, ideal bicycle | `vehicle.yaml` `steering_map` | `RealVehicle.steering` (q <-> curvature) | q range; `FW_STEER_MIN/MAX_RAD` (`tools/real_vehicle_header.py`) | unchanged |
-| mechanism ends +-0.529 rad (measured) | `vehicle.yaml` comment only (2026-12-08) | nothing | the wheels stop physically | new field `steering_control.mechanism_end_rad` {value 0.529, measured: true}: the inverse's ceiling |
-| `command_margin_rad` 0.0031 | `steering_control` | `RealKinematics._command_q` (map ends minus it), `FW_STEER_COMMAND_MARGIN_RAD` | a new q target | unchanged; the compensated q also goes through `_command_q` |
+| mechanism ends +-0.529 rad (KTH ends at low duty, 2026-12-08) | `vehicle.yaml` comment only | nothing on angle; the firmware's end protection is by progress (duty >= 0.8 with < 0.005 rad in 0.3 s -> hold duty 0.3), not angle | the wheels stop physically | new field `steering_control.mechanism_end_rad` {value 0.529, measured: true}: the inverse's ceiling |
+| `command_margin_rad` 0.0031 | `steering_control` | `RealKinematics._command_q` (map ends minus it), firmware DRIVE clip +-(0.7854 - 0.0031); STEER_OUT_OF_RANGE on the *measured* q past the map | a new q target | `_command_q` runs before the inverse (core 8897): D2's clip is applied after it |
 | `auto_curvature_inv_m` 0.3616 (q 0.234) | `steering_control` | `auto_command_curvature_range` -> `real_run.planning_settings` (planner, travel, tracker caps), `real_autonomy` assembly check (`curvature_beyond_steering`), `real_loop` safety kappa bound, `tools/bridge_scan.py` | curvature only; q itself is never clamped at 0.234 | the curvature cap stays; the motor q may exceed 0.234 by at most the half play |
 | `STEERING_BACKLASH_RAD` 0.117 | `real_vehicle.py` constant | `real_loop` safety bound widening, teleop, corrected odometry play detector, the learner's `max_half_rad` (h/2) | bounds, not commands | unchanged (a bound >= the play); the inverse's own h is a separate measured value, refused if > this / 2 |
 | `creep_threshold_rad` 0.05 | `steering_control` | core creep on `target - measured q` | AUTO speed | already reads the compensated target (core 8900 before 8904) |
-| `steering_rate_rad_s` 1.0 | `steering_control` | q slew; premise S1 | target step | a side change adds a step of 2h, slewed like any other |
-| `steer_play_learn` "off" | `real_autonomy.FEATURES_OFF` | core 8900 (`steer_play_target`) | the inverse | the option below; today it would also crash: the real `drive_geometry` is None and `steer_play_target` reads `drive_geometry.max_steering_rad` |
-| legacy odometry pose | `RealOdometry` (motor q x wheel distance) | travel judgements, the uncorrected pose | -- | turns with the motor q, which (B) moves h further from the wheels (already 0..h off today); the gyro-corrected pose is unaffected |
+| `steering_rate_rad_s` 1.0 | `steering_control` | host q slew; premise S1 (the board's own reference slew is 0.5 rad/s) | target step | a side change adds a step of up to 2h, slewed like any other |
+| rear wheel speeds | `RealKinematics.finalize` | the slewed q's curvature | wheel speed difference | **would read the motor q**: 0.2911 gives 0.459 1/m of speed difference (+27 %), a held side near straight 0.09 1/m -- must read the wheel side (D2) |
+| drive permission stop arc, B / C stop bounds | `real_loop` 5318 / 2122 / 3255, `drive_permission` 880 | the measured motor q (B: with the AUTO ends, widened by 0.02 + 0.117) | the permit and the stop checks | must take the wheel-side estimate and the compensated targets (D2b) |
+| scan yaw-rate check 0.3616 | `odom_history` 56 | a scan batch's yaw rate | scan refusal | an odometry turning with the motor q would exceed it; fixed with the odometry (D2c) |
+| `steer_play_learn` "off" | `real_autonomy.FEATURES_OFF` | core 8900 (`steer_play_target`), learner made at core 7993 | the inverse | today switching it on fails: the real `drive_geometry` is None (`wheelbase_m`, then `max_steering_rad`); the learner's start h and limit are scalars; the operating IMU source drops the gyro samples |
+| odometry pose | `RealOdometry` (motor q x wheel distance); operating AUTO builds it without `CorrectedTurn` | travel judgements, **SLAM's odometry and the fork entry alignment** (real_loop 3165) | -- | turns with the motor q: (B) moves it h further from the wheels -- must turn with the wheel-side estimate (D2c) |
 
 ## 3. The default-off option (to fill on the hardware day)
 
-D1. `vehicle.yaml` `steering_control.play_compensation`: `{mode: off, half_up_rad: null, half_down_rad: null,
-provenance: {source: null, measured: false}}`, and `mechanism_end_rad` (0.529, measured). Hashed into the calibration
-ID like the other steering_control fields. Modes:
-- `off` (default): today's behaviour exactly -- no inverse, the core's `steer_play` stays None.
-- `fixed`: the learner with its halves fixed at the measured values (learning off: `learn_m` 0), per side as row ④
-  measures them (unloaded; loaded if measured).
-- `learn`: the 3.1b learner live on the gyro input, starting from the measured halves when given; only after the
-  record-only comparison passes (3.1b condition).
+D1. Off by absence (Codex review 1 P2): no new field in today's `vehicle.yaml`, so its hash, the C2 / C13 approvals
+and the calibration ID stay as they are (no `measured: false` sub-provenance, which C12 refuses). When the day's
+value is entered, `steering_control.play_compensation` is added: `{mode: fixed | learn, half_up_rad, half_down_rad,
+mechanism_end_rad: 0.529, provenance: {source: <row ④ / ④a record>, measured: true}}`, and the changed file goes
+through the same approvals as any `vehicle.yaml` change. Modes:
+- absent: today's behaviour exactly -- the core's `steer_play` stays None.
+- `fixed`: the learner with fixed halves (learning off). Per side only where ④a gave both sides a valid result and
+  their sum agrees with ④'s full play in that load / direction condition (Codex Q3); otherwise one symmetric
+  value, ④'s full play / 2, recorded as a symmetric trial.
+- `learn`: the 3.1b learner live, after the record-only comparison passes and the gyro samples reach the core (today
+  `ImuSource` drops them: a qualified C7 alone does not open it).
 
-D2. The ceiling: the inverse's motor q is clipped at `min(q_auto + h_side, mechanism_end_rad - command_margin_rad,
-map end - command_margin_rad)` per side, where `q_auto` is the angle of `auto_command_curvature_range`. The core takes
-it from the real vehicle (not `drive_geometry.max_steering_rad`, which is None there). The learner's existing `limit`
-argument carries it.
+D2. Motor side and wheel side split (Codex review 1 P1).
+- a. The inverse changes only the steering target sent in DRIVE: `q_motor = q_target + side x h_side`, clipped
+  after `_command_q` at `min(q_auto + h_side, mechanism_end_rad - command_margin_rad, map end - command_margin_rad)`,
+  `q_auto` the table angle of `auto_command_curvature_range` (0.2326). The learner gets per-side halves and per-side
+  limits (today scalar), and its geometry from the real vehicle, not `drive_geometry`.
+- b. A wheel-side estimate `q_wheel` from the measured motor q's history through the play (the learner's own wheel
+  model: the wheel stays put until the motor has crossed the play, `steering_play.py` 84 -- not `q - side x h` at the
+  reversal instant). `RealKinematics.finalize`, the speed re-limit and the rear-wheel frame watch take its curvature
+  for the wheel speeds; the drive permission's stop arc takes `q_wheel`; the B stop bound widens over the measured q,
+  `q_wheel`, and the compensated AUTO ends (`q_auto + h`) by the response and the backlash as now; C keeps the sent
+  targets (already in it).
+- c. The odometry: `RealOdometry` turns with `q_wheel`'s curvature under the option (raw KTH q kept in the records,
+  the travel judgements' distances unchanged); the scan yaw-rate check then reads the same pose. Absent option: the
+  motor q as today.
 
-D3. Refusals before ARM (assembly check): `fixed` with a half missing, negative or above `STEERING_BACKLASH_RAD / 2`
-(the bounds still assume the provisional backlash) or with `provenance.measured` false; `learn` without a qualified
-IMU; `q_auto + h` above `mechanism_end_rad - margin`. Off: no check changes.
+D3. Refusals before ARM: a half missing, negative or above `STEERING_BACKLASH_RAD / 2`, provenance not measured,
+`q_auto + h` above `mechanism_end_rad - margin`, `learn` without gyro samples reaching the core.
 
-D4. Scope as in the simulation: AUTO path-following phases only (`STEER_PLAY_PHASES`), never pocket, near tracking,
-holds or teleop (teleop already reaches the ends). The planner and tracker curvature do not change in any mode.
+D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus the docking straight where the D5 pocket check runs
+inside `approach` (core 2899), never near tracking, holds or teleop. The planner and tracker curvature do not change.
 
-D5. Records: the mode, the halves, the clipped ticks (`saturated`), and per leg the tracker's commanded vs gyro-measured
-curvature (the 3.1b record) so the day can see the effect.
+D5. Records: the mode and halves, `q_motor` / `q_wheel` per tick, the clipped ticks, and per AUTO arc the commanded
+against the gyro-measured curvature (the 3.1b record).
 
 ## 4. Checks
 
-- Unit: off = identical commands; fixed: a full-turn target 0.234 gives motor 0.234 + h_up, a reversal steps by the
-  sum, the ceiling clips at the mechanism end; refusals of D3.
-- HIL (the MCU model with a play dead band): one transport with `fixed` at the model's play -- arrival errors against
-  off. The core and the real loop are touched: runs29 gate (sim unchanged) and the affected HIL tests.
-- Hardware day: row ④ measures the play (both sides, unloaded / loaded); with `fixed`, a few m of M1-M3 arcs at full
-  AUTO turn, the gyro-measured curvature against 0.3616.
+- Unit: absent option = identical DRIVE, wheel speeds, permit, odometry; `fixed`: a full-turn target gives q_motor
+  0.2326 + h_up with wheel speeds at 0.3616, a reversal's q_wheel holds until the motor crosses the play, the clip at
+  the mechanism end; refusals of D3.
+- HIL with the MCU model's play dead band: a transport with `fixed` at the model's play against absent -- arrival and
+  the pose against the model's wheel-side truth (the default HIL's LiDAR and SLAM share the odometry pose, so an
+  independent wheel-side pose is recorded from the model). Core and real loop touched: runs29 (sim unchanged) and the
+  affected HIL tests.
+- Hardware day: ④ / ④a give the play; the effect needs AUTO arcs (the M1-M3 profiles are TELEOP and do not run the
+  inverse): a short AUTO arc pair at full turn with the gyro-measured curvature against 0.3616, absent vs `fixed`.
 
 ## 5. Questions for review
 
 Q1. (B) over (A) for this truck, given the cap is software and the mechanism has 0.295 rad of room?
-Q2. The legacy odometry pose turns with the motor q: should (B) feed it the wheel-side estimate (q - side x h), or
-leave it (the corrected pose is the position estimate; the legacy pose feeds travel judgements only)?
-Q3. `fixed` per side from row ④, or one symmetric h until loaded/unloaded and both directions are measured?
+Q2. (answered, Codex review 1) The operating odometry feeds SLAM and the entry alignment: it turns with the
+wheel-side estimate from the motor history through the play (D2c).
+Q3. (answered) Per side only where ④a and ④ agree in that condition; otherwise symmetric ④ / 2 as a trial (D1).
