@@ -25,9 +25,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from forklift_core.hostclock import mono_budget_s
-from forklift_core.live.odom_history import ENCODER_CUT  # one copy (plan 2026-12-11-fw-minimal-stops 2)
 from forklift_core.live.teleop_parts import PartsConfig
-from forklift_core.mcu_link.messages import FaultFlag, wheel_count_delta
+from forklift_core.mcu_link.messages import FaultFlag, Mode, wheel_count_delta
 from forklift_core.perception.obstacle_grid import AgeErrorTable, ObstacleScan
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
@@ -36,6 +35,15 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 
 REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
+# The permit's own continuity cut: the gap and the jumps only. A wheel judged stuck or wrong-way (fw-minimal-stops) is
+# reported for its whole arming -- as a cut it would break the odometry and start a new layer at every STATE, so the
+# cycle overran the MCU's command timeout (main 9da493f52, the DEGRADE advisory e2e); a standing count is the scan
+# hold's (plan 2.6), and the odometry's own ENCODER_CUT (odom_history) keeps the wider set.
+ENCODER_CUT = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCODER_JUMP_R
+# ... and the held wheel reports cut once, where they rise, and at every STATE of a FAULT they come with (an older image
+# latches them: the layer built while the truck stood faulted is never judged after its CLEAR, Codex #914 r1 P2)
+WHEEL_HELD = (FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_L
+              | FaultFlag.ENCODER_POLARITY_R)
 _WHEEL_JUMP = (FaultFlag.ENCODER_JUMP_L, FaultFlag.ENCODER_JUMP_R)  # each wheel's own count-jump bit
 HISTORY_S = 2.0
 # The speed the timing table is drawn at when the permit judges (lead 2026-12-09, A'): at the 0.5 m/s teleop limit
@@ -324,6 +332,7 @@ class ScanPermit:
         self.odo_mode: str | None = "both"
         self.used_wheels: tuple[int, ...] = (0, 1)
         self._ok_prev: tuple[int, set] | None = None  # (boot, the wheels trusted at the previous STATE)
+        self._held_prev = 0  # the WHEEL_HELD bits of the previous STATE
         self.scans_seen = 0  # every scan polled, used or not
         self._prev: tuple | None = None  # (boot, mcu_time_us, counts, duty) of the previous STATE
         self._zero_since_us: int | None = None
@@ -398,6 +407,10 @@ class ScanPermit:
         position from counts that cannot be trusted); a driven wheel whose counts stand starts the scan hold."""
         s = sample.state
         cut = bool(int(s.fault_flags) & int(ENCODER_CUT))
+        held = int(s.fault_flags) & int(WHEEL_HELD)
+        if held and (held & ~self._held_prev or int(s.mode) == int(Mode.FAULT)):
+            cut = True
+        self._held_prev = held
         # a steering cut for its arming may report a finite angle again while its bit is set: none (as odometry_step)
         steer = math.nan if int(s.fault_flags) & int(FaultFlag.STEER_SENSOR_INVALID) else s.steering_rad
         use = None  # both wheels

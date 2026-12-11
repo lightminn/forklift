@@ -80,9 +80,9 @@ class Feed:
         return out
 
 
-def state(t_us, counts=(0, 0), *, boot=1, steer=0.0, faults=None):
+def state(t_us, counts=(0, 0), *, boot=1, steer=0.0, faults=None, mode=Mode.ARMED):
     faults = FaultFlag(0) if faults is None else faults
-    return McuState(t_us, boot, 1, 0, Mode.ARMED, RejectReason.NONE, faults, int(counts[0]), int(counts[1]), 0.0, 0.0,
+    return McuState(t_us, boot, 1, 0, mode, RejectReason.NONE, faults, int(counts[0]), int(counts[1]), 0.0, 0.0,
                     steer, 0.0, (0,) * 4, (0,) * 4, (0xC0,) * 4, 0, 0, StateFlag.DRIVERS_READY)
 
 
@@ -504,11 +504,10 @@ def test_untimed_states_carry_their_speed_and_steering_into_the_next_proven_one(
     assert len(p._motion) == 2 and entry[1] == (0.0, 0.3) and entry[2] > 1.0  # noqa: SLF001
 
 
-@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R,
-                                 FaultFlag.STEER_SENSOR_INVALID])
-def test_a_wheel_put_open_loop_or_a_cut_steering_breaks_the_odometry(bit):
-    """Codex impl r1 #3 (plan 2026-12-11-fw-minimal-stops 2): the counts of a wheel a newer image runs open loop, and
-    a cut steering's angle, are not integrated -- the same ENCODER_CUT and NaN steering as the shared odometry."""
+@pytest.mark.parametrize("bit", [FaultFlag.STEER_SENSOR_INVALID])
+def test_a_cut_steering_breaks_the_odometry(bit):
+    """Codex impl r1 #3 (plan 2026-12-11-fw-minimal-stops 2): a cut steering's angle is not integrated -- the same NaN
+    steering as the shared odometry."""
     w = World()
     w.step(25)
     assert w.ask()[0] > 0.0
@@ -517,3 +516,35 @@ def test_a_wheel_put_open_loop_or_a_cut_steering_breaks_the_odometry(bit):
     w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], faults=bit)), delay_s=0.03)
     lim, _why = w.ask()
     assert lim == 0.0 and w.permit.status()["breaks"] == 1
+
+
+@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R])
+def test_a_wheel_report_held_for_the_arming_does_not_restart_the_layer_each_state(bit):
+    """#914: a stuck or wrong-way wheel is reported for its whole arming on the newer image; as a continuity cut at
+    every STATE the layer never builds. It cuts once, where it rises."""
+    w = World()
+    w.step(25)
+    for _ in range(20):
+        w.host += 20 * MS
+        w.t_us += 20_000
+        w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], faults=bit)), delay_s=0.03)
+    assert w.permit.status()["breaks"] == 1
+
+
+@pytest.mark.parametrize("bit", [FaultFlag.ENCODER_STUCK_L, FaultFlag.ENCODER_POLARITY_R])
+def test_a_wheel_fault_an_older_image_latched_leaves_no_layer_after_its_clear(bit):
+    """Codex #914 r1 P2: an older image latches FAULT on these bits. The counts and scans of the faulted stand go into
+    no layer: every STATE of the FAULT cuts, and after the CLEAR the permit waits for scans of its own."""
+    w = World()
+    w.step(25)
+    assert w.ask()[0] > 0.0
+    for _ in range(10):
+        w.host += 20 * MS
+        w.t_us += 20_000
+        w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts], faults=bit, mode=Mode.FAULT)),
+                          delay_s=0.03)
+    assert w.permit.status()["breaks"] == 10
+    w.host += 20 * MS
+    w.t_us += 20_000
+    w.permit.on_state(Sample(w.host, state(w.t_us, [round(c) for c in w.counts])), delay_s=0.03)
+    assert w.ask()[0] == 0.0

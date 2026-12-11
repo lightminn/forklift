@@ -325,3 +325,16 @@ def test_last_reading_keeps_the_gap_before_the_cap_and_changes_nothing():
     assert max(g for _s, g in gaps) > CAP and {s for s, _g in gaps} == {1, -1}
     a.observe(0.0, 0.0)
     assert a.last_reading is None  # standing: no reading this step
+
+
+def test_the_measured_reach_ratio_is_the_survey_tours_and_the_runner_keeps_the_plain_scale():
+    """2026-12-11 (lead, pre-registered seed pairs 98 and 20): at full command the truck realized 0.84 of the play
+    rule's curvature; a played survey tour plans at that share. The runner's mission planner does not (the A-D cases C,
+    D and B0 lost their paths at it) -- its half-play branch uses the plain scale."""
+    from pathlib import Path
+
+    from forklift_core.control.steering_play import PLAY_REACH_RATIO
+
+    assert PLAY_REACH_RATIO == 0.84
+    runner = (Path(__file__).resolve().parents[3] / "sim/isaac/run_transport.py").read_text()
+    assert "PLAY_REACH_RATIO" not in runner

@@ -1254,7 +1254,9 @@ def test_a_hub_started_console_starts_a_run_only_after_the_handover_stand(rig):
     t0 = time.monotonic()
     rid = b.send("bench_run", **RUN)
     assert run_until(lambda: c.run is not None and c.run.handover_wait is not None, 1.0)
-    assert c.state_message(int(c.clock()))["handover"]["reason"] == "handover:standing"
+    # the gate's window starts again from the next STATE after the loss (no_state until then): standing once it is in
+    assert run_until(lambda: c.state_message(int(c.clock()))["handover"]["reason"] == "handover:standing", 1.0), \
+        c.state_message(int(c.clock()))["handover"]
     assert run_until(lambda: b.results, 8.0), b.replies
     res = b.results[-1]
     assert b.replies[rid]["t"] == "ack" and res["closed"] == "ended", res
