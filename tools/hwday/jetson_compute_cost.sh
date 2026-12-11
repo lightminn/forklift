@@ -4,7 +4,9 @@
 # 2026-12-11 (plan docs/plans/2026-12-11-jetson-compute-cost.md): the Jetson's compute cost -- the insert-depth check's
 # time and slam_toolbox's mapping cost per keyframe at correlation_search_space_dimension 0.5 and 0.8 on one recorded
 # Isaac run -- against ws1 on the same input (tools/hwday/compute_cost_ws1_reference.json). A measurement only: it
-# does not decide localization at 0.8 on the real truck (the plan's first section).
+# does not decide localization at 0.8 on the real truck (the plan's first section). Also the teleop scan permit's
+# bundle install time at 3 / 18 / 34 / 65 arcs (tools/hwday/permit_install_bench.py; plan
+# docs/plans/2026-12-11-teleop-permit-cycle.md 4): numbers for the lead's choice, no pass or fail.
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh prep   (laptop, ws1 reachable, any day before)
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh run    (laptop, the Jetson on and the truck idle)
 #   HW_DAY=<day> bash tools/hwday/jetson_compute_cost.sh collect <stamp>   (the results of a run whose wait ended)
@@ -40,7 +42,10 @@ SOURCES=(tools/insert_depth_bench.py tools/slam_cost_table.py tools/slam_remap_d
          src/forklift_core/localization/insert_depth.py src/forklift_core/localization/slam_link.py
          ros2/src/forklift_ros/forklift_ros/isaac_slam_bridge.py
          ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml
-         tests/fixtures/insert_depth/b2a_s3_s40.npz tests/fixtures/insert_depth/b2a_s3_s40.reference.json)
+         tests/fixtures/insert_depth/b2a_s3_s40.npz tests/fixtures/insert_depth/b2a_s3_s40.reference.json
+         tools/hwday/permit_install_bench.py tools/bridge_scan.py tools/teleop_bridge.py
+         src/forklift_core/safety/teleop_drive.py src/forklift_core/control/drive_permission.py
+         config/real/obstacle_layer_real.yaml config/real/vehicle.yaml)
 
 case "${1:-}" in
   prep)
@@ -82,6 +87,10 @@ collect() {
       || { echo "RESULT $f missing or broken" | tee -a "$log"; return 1; }
   done
   [[ -s "$RUN/table.txt" ]] && tee -a "$log" < "$RUN/table.txt"
+  [[ -s "$RUN/permit_install.txt" ]] && tee -a "$log" < "$RUN/permit_install.txt"
+  # a run from before the step has none; a failed step is in JOB_EXIT (Codex r1 P3)
+  /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/permit_install.json" 2>/dev/null \
+    || echo "permit_install.json missing or broken (no teleop permit numbers)" | tee -a "$log"
   if echo "$st" | grep -q '^hub_after ' && ! echo "$st" | grep -q '^hub_after ok'; then
     echo "THE HUB DID NOT COME BACK: $(echo "$st" | grep '^hub_after ')" | tee -a "$log"; return 1
   fi
@@ -230,6 +239,10 @@ echo "step bench" >> "$ST"
 PYTHONPATH=src .venv/bin/python tools/insert_depth_bench.py tests/fixtures/insert_depth/b2a_s3_s40.npz --draws 5 \
   --json "$O/bench.json" || { echo "STEP_FAIL bench" >> "$ST"; rc=1; }
 envrec bench_after
+echo "step permit_install" >> "$ST"
+PYTHONPATH=src .venv/bin/python tools/hwday/permit_install_bench.py --json "$O/permit_install.json" \
+  > "$O/permit_install.txt" 2>&1 || { echo "STEP_FAIL permit_install" >> "$ST"; rc=1; }
+envrec permit_install_after
 k=0
 for w in 0.5 0.8 0.8 0.5; do
   k=$((k+1)); sets=; [ $w = 0.8 ] && sets=correlation_search_space_dimension=0.8

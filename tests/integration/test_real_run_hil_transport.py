@@ -260,9 +260,14 @@ def test_the_full_transport_runs_to_complete_with_its_record_closed_as_withdrawn
             if c.status is not None and c.status.get("operator_request") is not None:
                 break
             time.sleep(0.05)
-        answered = answer_until_ended(c, run, FULL_DURATION_S - 60)
+        # one outer limit for the answers and the process, as the layer-file test (docs/plans/2026-12-11-real-blocked-
+        # escape.md D7): the run's own deadline counts from its session start and its closing needs its seconds, so a
+        # run completing before its own 900 s is read rather than cut at 840 s
+        outer = time.monotonic() + FULL_DURATION_S + 180
+        answered = answer_until_ended(c, run, outer - time.monotonic())
         try:
-            code = run.finish(timeout=60)  # no signal: the run ends itself on mission_done (PR-a 8)
+            # no signal: the run ends itself on mission_done (PR-a 8)
+            code = run.finish(timeout=max(1.0, outer - time.monotonic()))
         except subprocess.TimeoutExpired:  # latched and waiting (a FAULT's DISARM never reads DISARMED): judged
             code = run.finish(signal.SIGTERM, timeout=30)  # after a signal, so the message tells the story
     rows = run.rows()
