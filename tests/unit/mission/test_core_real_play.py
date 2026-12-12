@@ -276,3 +276,24 @@ def test_past_the_band_after_settling_the_truck_settles_in_again():
     assert play.wheel(q) == pytest.approx(0.300) and play.outside_auto(q)
     out, _ = assemble(core, curvature=kin.cfg.auto_command_curvature_range[1], dt=0.02)
     assert out.drive.speed_mps == 0.0
+
+
+def test_the_backoff_standing_steer_presteers_an_unknown_contact():
+    """docs/plans/2026-12-11-real-blocked-escape.md section 8 (Codex r5 P2): the standing steer's request is zero, yet
+    with the contact side unknown its motor target is the presteer (one full play one way), not the prefix's angle --
+    a turn to the prefix shorter than the play would never learn the side. Without the stage a zero request keeps the
+    bare target."""
+    core, kin = make(steering=-0.04, known=False)
+    play = kin.play
+    play.segment(direction=1, loaded=False)
+    play.measured(-0.04)
+    need = play.comp.full_play_upper_rad + 0.020
+    core.standing_steer_t = 10.0
+    out, steer = assemble(core, speed=0.0, curvature=0.0, kappa=0.0)
+    assert out.drive.speed_mps == 0.0
+    assert abs(float(steer[0]) + 0.04) == pytest.approx(need)
+    core2, kin2 = make(steering=-0.04, known=False)
+    kin2.play.segment(direction=1, loaded=False)
+    kin2.play.measured(-0.04)
+    _, steer2 = assemble(core2, speed=0.0, curvature=0.0, kappa=0.0)
+    assert float(steer2[0]) == pytest.approx(kin2.cfg.steering.angle(0.0))

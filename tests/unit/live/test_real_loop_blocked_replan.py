@@ -499,3 +499,195 @@ def test_no_backoff_without_the_option(options):
 def test_the_operating_options_carry_the_blocked_backoff():
     from forklift_core.live import real_run
     assert real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)["real_blocked_backoff_m"] == 0.60
+
+
+def backoff_stand(r, *, stage=True, backoffs=5, q=-0.23):
+    """docs/plans/2026-12-11-real-blocked-escape.md section 8 (HIL 28135): the blocked return stands on the old path's
+    steering (-0.23 rad) and every installed path starts with a backoff prefix (a straight reverse); the layer answers
+    ``occupied`` for a reverse whose arc the held steering swings into the cell (|kappa| over 0.2) and ``ok`` for a
+    straight one. ``stage`` False takes the stage away at each install (the loop as before it)."""
+    def answer(pend):
+        p = other_path(pend)
+        p.start_backoff = {"status": "prefix", "length_m": 0.30}
+        return p
+    r.stop_answers = [answer] * backoffs
+    first_hold(r)
+    # the old path's steering, held by every hold frame from here: the stand's axis watch started on it (a fake MCU's
+    # steering set in mid-hold would be a move the watch latches on)
+    r.mcu.q = q
+    if r.loop._axis is not None:  # noqa: SLF001
+        r.loop._axis["q0"] = q  # noqa: SLF001
+    block = {"stand": None}
+
+    def limit(*a, **k):
+        installed = any(row.get("status") == "success" for row in rows(r))
+        if r.core.ms.phase != "return_home":
+            return math.inf, "ok"
+        if not installed:
+            return 0.0, "occupied"
+        if k.get("direction") == -1 and abs(float(k["curvature_inv_m"])) > 0.2:
+            return 0.0, "occupied"
+        return math.inf, "ok"
+    r.core.obstacle["layer"].limit = limit
+    if not stage:
+        r.loop._backoff_steer = lambda *a, **k: (setattr(r.core, "backoff_steer", None), None)[1]  # noqa: SLF001
+    return block
+
+
+def test_an_installed_backoff_prefix_stands_steers_with_the_wheels_at_zero_then_drives():
+    """Section 8: after the install the truck stands (wait frames until the standstill is confirmed), steers to the
+    prefix's straight with zero-wheel DRIVEs (no permission asked, so no hold frame on the old steering), and the
+    permission then allows the reverse at the steering the wheels hold -- the prefix drives and the return completes."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    backoff_stand(r)
+    k = len(r.transport.sent)
+    frames = run_stage(r)
+    statuses = [w["status"] for w in warnings(r, "backoff_steer")]
+    assert statuses[-1] == "steered" and statuses.index("hand_over") < statuses.index("steer"), statuses
+    assert [m for m in frames if m.steering_rad > -0.23 + 1e-6]
+    assert frames and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in frames)
+    assert abs(r.mcu.q) <= r.loop.kin.presteer_threshold_rad
+    x0 = float(r.loop.odom_pose[0])
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    # the first install drove: no second blocked need
+    assert [x["status"] for x in r.loop.session.results[-1]["blocked_replans"]] == ["success"]
+    moving = [m for m in drives_since(r, k) if m.left_wheel_rad_s < 0.0 and m.right_wheel_rad_s < 0.0]
+    assert moving, "the prefix never drove"
+    assert float(r.loop.odom_pose[0]) < x0 - 0.1
+
+
+def test_without_the_stage_the_installed_prefix_never_starts():
+    """The control (the loop before section 8, HIL 28135): the hold frames keep -0.23 rad, the reverse arc stays
+    occupied and every install is followed by another blocked need until the budget is spent."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    backoff_stand(r, stage=False)
+    k = len(r.transport.sent)
+    run_until(r, lambda rec: warnings(r, "obstacle_replans_spent") or r.core.commands.status in ENDED)
+    assert r.core.commands.status == "running"
+    assert not [m for m in drives_since(r, k) if m.left_wheel_rad_s != 0.0 or m.right_wheel_rad_s != 0.0]
+    assert abs(r.mcu.q + 0.23) < 1e-6
+
+
+def test_the_stage_ends_after_its_time_and_the_loop_goes_on_as_before(monkeypatch):
+    """Section 8: a standstill never confirmed (the encoders never read still) -- the stage waits on wait frames, notes
+    ``timeout`` after BACKOFF_STEER_MAX_S of work time and ends after the hand-over's grace; nothing moved meanwhile."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    backoff_stand(r, backoffs=1)
+    monkeypatch.setattr(type(r.loop), "play_standing", lambda self: False)
+    k = len(r.transport.sent)
+    run_until(r, lambda rec: r.core.backoff_steer is not None)
+    run_until(r, lambda rec: r.core.backoff_steer is None or r.core.commands.status in ENDED)
+    statuses = [w["status"] for w in warnings(r, "backoff_steer")]
+    assert statuses == ["stop_wait", "timeout"], statuses
+    assert r.core.backoff_steer is None
+    assert not [m for m in drives_since(r, k) if m.left_wheel_rad_s != 0.0 or m.right_wheel_rad_s != 0.0]
+    assert abs(r.mcu.q + 0.23) < 1e-6  # the steering held where it stood
+
+
+def until_installed(r):
+    run_until(r, lambda rec: any(row.get("status") == "success" for row in rows(r))
+              or r.core.commands.status in ENDED)
+    assert r.core.backoff_steer is not None
+
+
+def run_stage(r):
+    """Ticks until the stage ends; the DRIVEs written by its own ticks (the ending tick drives as before, so its frames
+    are not the stage's)."""
+    frames = []
+    for _ in range(2000):
+        k = len(r.transport.sent)
+        r.tick()
+        ws = warnings(r, "backoff_steer")
+        if (ws and ws[-1]["status"] in ("steered", "timeout")) or r.core.commands.status in ENDED:
+            return frames
+        frames += drives_since(r, k)
+    raise AssertionError("the stage did not end")
+
+
+@pytest.mark.parametrize("case", ["slew", "lift", "drift"])
+def test_the_standing_steer_moves_neither_wheels_nor_lift_and_hands_the_axis_watch_over(case):
+    """Codex r4 (P1, P2): a wheel slew still carried in ``command_speed`` is cut to zero, the lift is held at its
+    measurement (not the mission's target), and a steering that drifted inside the wait's tolerance does not trip the
+    axis watch: a zero-wheel DRIVE at the held steering ends the watch before the steering turns."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    backoff_stand(r)
+    if case == "lift":
+        r.mcu.lift = r.mcu.lift_target = 0.02  # the forks 2 cm up, the mission's target still 0
+        r.loop._axis["h0"] = 0.02  # noqa: SLF001 -- the stand's watch on that height (as q0 in backoff_stand)
+    until_installed(r)
+    if case == "slew":
+        r.core.state["command_speed"] = -0.06
+    if case == "drift":
+        r.mcu.q = -0.226  # 4 mrad inside the watch's 20 mrad
+    frames = run_stage(r)
+    statuses = [w["status"] for w in warnings(r, "backoff_steer")]
+    assert r.core.commands.status == "running", r.core.commands.end_reason
+    assert statuses[-1] == "steered" and statuses.index("hand_over") < statuses.index("steer"), statuses
+    assert frames and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in frames)
+    if case == "lift":
+        assert all(abs(m.lift_m - 0.02) < 1e-3 for m in frames), [m.lift_m for m in frames]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_with_the_play_contact_unknown_the_stage_does_not_end_on_the_motor_angle():
+    """Codex r4 P2: the play compensation on with the contact side unknown -- the motor at the target is not the wheel
+    there; the stage ends only once every angle the wheel may hold is within the tolerance."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    backoff_stand(r)
+    until_installed(r)
+    play = SimpleNamespace(active=True, contact_known=False,
+                           wheel_range=lambda m: (float(m) - 0.04, float(m) + 0.03))
+    r.loop.kin = SimpleNamespace(**{n: getattr(r.loop.kin, n) for n in ("cfg", "presteer_threshold_rad")}, play=play)
+    r.loop._measured_steering = lambda: 0.0  # noqa: SLF001 -- the motor at the prefix's straight
+    r.loop._axis = None  # noqa: SLF001 -- the wait's axis watch already handed over
+    assert r.loop._backoff_steer(r.loop._t(r.now), -0.05, False) is not None  # noqa: SLF001
+    assert r.core.backoff_steer is not None
+    play.contact_known = True
+    play.wheel_range = lambda m: (float(m), float(m))
+    r.loop._backoff_steer(r.loop._t(r.now), -0.05, False)  # noqa: SLF001
+    assert r.core.backoff_steer is None and warnings(r, "backoff_steer")[-1]["status"] == "steered"
+
+
+def test_an_aligned_stand_hands_the_axis_watch_over_before_it_drives():
+    """Codex r5 P2: the held steering already within the tolerance of the prefix's -- the stage still ends the wait's
+    axis watch on a zero-wheel DRIVE at that steering before the first moving DRIVE (else the turn to the prefix's angle
+    in that DRIVE was a move the watch latched on)."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    backoff_stand(r, q=-0.01)
+    until_installed(r)
+    frames = run_stage(r)
+    statuses = [w["status"] for w in warnings(r, "backoff_steer")]
+    assert statuses[-2:] == ["hand_over", "steered"], statuses
+    assert frames and all(m.left_wheel_rad_s == 0.0 == m.right_wheel_rad_s for m in frames)
+    assert all(abs(m.steering_rad + 0.01) < 1e-6 for m in frames)  # the hand-over keeps the held steering
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_past_the_time_limit_the_axis_watch_is_still_handed_over_before_a_normal_drive(monkeypatch):
+    """Codex r6 P2: the standstill unconfirmed until past BACKOFF_STEER_MAX_S (the wait's axis watch on all along) --
+    the stage ends ``timeout`` without steering, yet the first frame after it is the hand-over's zero-wheel DRIVE at the
+    held steering, not a normal DRIVE that moves the steering under the watch."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    backoff_stand(r, backoffs=5)
+    until_installed(r)
+    standing = {"on": False}
+    real_standing = type(r.loop).play_standing
+    monkeypatch.setattr(type(r.loop), "play_standing", lambda self: standing["on"] and real_standing(self))
+    since = r.core.backoff_steer["since_s"]
+    run_until(r, lambda rec: r.loop._t(r.now) - since > r.core.BACKOFF_STEER_MAX_S + 0.5)  # noqa: SLF001
+    assert r.core.backoff_steer is not None  # timed out, still waiting for the hand-over
+    assert r.loop._axis is not None  # noqa: SLF001
+    standing["on"] = True
+    k = len(r.transport.sent)
+    run_until(r, lambda rec: r.core.backoff_steer is None or r.core.commands.status in ENDED)
+    statuses = [w["status"] for w in warnings(r, "backoff_steer")]
+    assert statuses[:3] == ["stop_wait", "timeout", "hand_over"], statuses
+    first = drives_since(r, k)
+    assert first and first[0].left_wheel_rad_s == 0.0 == first[0].right_wheel_rad_s
+    assert abs(first[0].steering_rad + 0.23) < 1e-6
+    for _ in range(300):  # the loop as before from here (the rig's later answers are the same path): no axis latch
+        r.tick()
+    assert r.core.commands.status == "running", r.core.commands.end_reason
