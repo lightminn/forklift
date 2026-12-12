@@ -1,7 +1,7 @@
 """The autonomous survey's real shell replayed on the MCU model (plan 2026-10-27 A-v6 PR-4b, the lead's "HIL 재생"): the
 real teleop bridge (the firmware core as the MCU model over a pty, the scan permit on scans cast in a small room with
 two blocks, the console media and the websocket server, its CLI's own loop) recording a survey with
-``--survey-explore``; the page holds the lease, presses [조사 시작] and the three marks at the start T and gives the
+``--survey-explore``; the page (its own process, explore_handoff_page.py) holds the lease, presses [조사 시작] and the three marks at the start T and gives the
 lease up ([자동 탐사]); the explorer client (tools/live_console_probe.py --explore-handoff, its own process with the
 field sheet's arguments) attached before the start takes it, explores the zone and comes back to the start T, then
 hands the lease back. What it proves: the handover, the start T, the odometry pose and scans the bridge gives, the
@@ -10,7 +10,6 @@ the explorer's coverage (tests/unit/survey)."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import subprocess
@@ -44,7 +43,6 @@ def _room():
 
 
 def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, tmp_path):  # noqa: F811
-    import live_console_probe as lcp
     import teleop_media
 
     from console.live.server import LiveServer, MediaStore
@@ -71,7 +69,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     media.start(period_s=0.02)
     server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True))
     port = server.start()
-    stop, page_report, mcu_stops = threading.Event(), {}, []
+    stop, mcu_stops = threading.Event(), []
     report_path = tmp_path / "explore_report.json"
     # the field sheet's command (4b) with a shorter handover wait and wall-time budget: its own process, as on the
     # truck -- in this process its planning held the GIL past a DRIVE's life (73 ms gap, COMMAND_TIMEOUT, 2026-12-12)
@@ -102,66 +100,41 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
         r.b.cycle = recorded
         tb.run(r.b, duration_s=None, stop=stop.is_set)
 
-    async def page_script():
-        # the operator's page: the lease, [조사 시작] once the rate is verified (an ARM needs it), the three marks at
-        # the start T (the handover pose is the start T here), then [자동 탐사] -- and it stays connected
-        pg = lcp.Probe(port, page_report)
-        pg.client_id = "page"  # its own console client, as the operator's browser is (the explorer is "probe")
-        await pg.open()
-        try:
-            await page_steps(pg)
-        finally:
-            # its connection closed before the loop ends (-W error: an unclosed socket fails the test, ws1 job 28274)
-            for task in (pg._reader, getattr(pg, "_echoer", None)):
-                if task is not None:
-                    task.cancel()
-            await pg.ws.close()
-
-    async def page_steps(pg):
-        await pg.until(lambda s: True, 10, label="first_state")
-        lease = await pg.request("lease_request")
-        pg.lease_id = lease["lease_id"]
-        while r.b.core.rate.verdict != "verified" and not stop.is_set():
-            await asyncio.sleep(0.2)
-        await asyncio.sleep(1.0)
-        page_report["start"] = await pg.request("survey_start")
-        await asyncio.sleep(3.0)  # the start's stand (the explorer's start T: 2 s of it)
-        for mark in ("M1", "M2", "M3"):
-            page_report[mark] = await pg.request("survey_mark", mark=mark)
-            await asyncio.sleep(0.5)
-        await asyncio.sleep(2.0)
-        page_report["release"] = await pg.request("lease_release", handoff="explore")  # [자동 탐사]
-        pg.lease_id = None
-        while not stop.is_set():
-            await asyncio.sleep(0.2)
-
-    cycler, explorer = threading.Thread(target=loop, daemon=True), None
-    page = threading.Thread(target=lambda: asyncio.run(page_script()), daemon=True)
+    cycler, explorer, page = threading.Thread(target=loop, daemon=True), None, None
+    page_path = tmp_path / "page_report.json"
     try:
         cycler.start()
         probe_cmd[probe_cmd.index(None)] = str(port)
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]))
         explorer = subprocess.Popen(probe_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         time.sleep(4.0)  # the explorer attached and sees the survey ready
-        page.start()
+        # the page once the rate is verified (the explorer's ARM needs it), its own process as the browser is
+        end = time.monotonic() + 120.0
+        while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
+            time.sleep(0.2)
+        page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "explore_handoff_page.py"),
+                                 str(port), str(page_path)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             out, _ = explorer.communicate(timeout=480.0)
         except subprocess.TimeoutExpired:
             explorer.kill()
             out, _ = explorer.communicate()
-            raise AssertionError(("the explorer did not end within 480 s", page_report, out[-2000:])) from None
+            raise AssertionError(("the explorer did not end within 480 s", out[-2000:])) from None
+        page_out, _ = page.communicate(timeout=30.0)
         assert explorer.returncode == 0 and report_path.is_file(), (explorer.returncode, out[-3000:])
+        assert page.returncode == 0 and page_path.is_file(), (page.returncode, page_out[-3000:])
     finally:
-        if explorer is not None and explorer.poll() is None:
-            explorer.kill()
-            explorer.wait()
+        for proc in (explorer, page):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
         stop.set()
-        for th in (cycler, page):
-            if th.is_alive():
-                th.join(timeout=5.0)
+        if cycler.is_alive():
+            cycler.join(timeout=5.0)
         server.stop()
         media.stop()
         survey.close(time.monotonic_ns())
+    page_report = json.loads(page_path.read_text())
     report = json.loads(report_path.read_text())
     answers = {k: (page_report.get(k) or {}).get("t") for k in ("start", "M1", "M2", "M3", "release")}
     explore_ = report.get("explore") or {}
