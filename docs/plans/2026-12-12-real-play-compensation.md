@@ -222,9 +222,10 @@ Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010
   plant takes `--steer-play UP:DOWN[:W0]` (KTH on the motor, the wheel within [motor - UP, motor + DOWN]), the runner's
   `--hil-steer-play` passes it and casts the LiDAR and the carried pallet from the wheel-side truth (the dead band
   mirrored on each STATE, its own odometry; the end row's `hil_wheel_truth` is the gap to the loop's pose).
-  `tests/integration/test_real_run_hil_play.py`, the full transport with play 0.04 / 0.03 rad, ws1 2026-12-12: absent
-  -- the loop parted from the truth by up to 0.26 m and 0.25 rad and the run reached its 900 s deadline before done;
-  `fixed` with the matching entry -- `mission_done`, gap below 1e-6. The compensated gap is that small because the
+  `tests/integration/test_real_run_hil_play.py`, the full transport with play 0.04 / 0.03 rad, ws1 2026-12-12, two
+  pairs: absent -- the loop parted from the truth by up to 0.26 m / 0.25 rad (its 900 s deadline before done) and
+  0.47 m / 0.27 rad (done, the pose 0.20 m off at the end); `fixed` with the matching entry -- `mission_done` both
+  times, gap below 1e-6. The mirrored wheel stayed within 0.8 mrad of the plant's on every STATE. The compensated gap is that small because the
   entry's halves are the plant's exactly and the mirror is the same clamp: this checks the wiring and the closed loop,
   not a wrong entry (the e bound and the outline check carry that). S10-A alone does not show it: its approach is the
   pocket phase, where the compensation stays off.
