@@ -7102,6 +7102,10 @@ def drive(S, isaac) -> None:
     # the odometry rear axle at the last scan's acquisition (plan 2026-10-27 A-v6 PR-2a: the live scan media's
     # odom_pose; read by the live display path only, never saved)
     scan_odom_at = [None]
+    # the scans cast this run, counted: the live scan media's scan_id. Not the log's length -- the live record spool
+    # drains slam_log every 10 s, so that length came back within a run and a consumer telling scans apart by their
+    # number took new scans for used ones (autonomous survey PR-4c, Isaac crate match runs 2026-12-13)
+    scan_count = [0]
     # stage B2a: the last scan sent to the SLAM link with its odometry, truth pose and tilt (None: the check is off)
     insert_depth_box = {"scan": None} if getattr(args, "insert_depth_check", "off") != "off" else None
     slam = None
@@ -9058,6 +9062,7 @@ def drive(S, isaac) -> None:
                 )
             ranges = scan_pattern.ranges_from_hits(distances, hits)
             slam_log["scan_stamps_s"].append(stamp_now)
+            scan_count[0] += 1
             slam_log["scan_ranges_m"].append(ranges.astype(np.float32))
             slam_log["laser_pose_world"].append(
                 planar_lidar.laser_pose_2d(now_base, now_q, laser_mount)
@@ -9264,7 +9269,7 @@ def drive(S, isaac) -> None:
                         "angle_increment_rad": scan_pattern.angle_increment_rad,
                         "range_max_m": scan_pattern.range_max_m, "pose": pose_, "frame": "map",
                         "age_s": float(world.current_time - initial_time) - float(slam_log["scan_stamps_s"][-1]),
-                        "scan_id": len(slam_log["scan_stamps_s"]), "stamp_s": float(slam_log["scan_stamps_s"][-1]),
+                        "scan_id": scan_count[0], "stamp_s": float(slam_log["scan_stamps_s"][-1]),
                         "odom_pose": odom_pose_}
 
             freeze_ = None
