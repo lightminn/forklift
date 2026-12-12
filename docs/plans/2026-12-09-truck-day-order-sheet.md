@@ -1,4 +1,8 @@
-# 다음 실차 날 순서표 (한 장, 2026-12-09)
+# 다음 실차 날 순서표 (한 장, 2026-12-09; 2026-12-12 두 날로 나눔)
+
+> **2 일차 전에 R MT 수리와 ⑧ 확인이 꼭 있어야 한다(총괄 2026-12-12).** ⑧ 이 `wheel_count_sign.right` 를 `measured: true` 로
+> 만들지 못하면 C12 가 운영 실행을 거부하고(`precondition:C12:vehicle:wheel_count_sign.right:unmeasured`), 2 일차의 운영 실행과
+> ⑩ 은 할 수 없다. 수리가 안 됐으면 2 일차를 미룬다.
 
 흩어진 절차를 그날 치는 순서대로 모았다. 줄마다 명령 한 줄과 합격 기준만 쓴다. 자세한 근거는 끝의 링크에 있다. 이 장은
 [조사 현장 한 장](2026-12-03-real-survey-field-sheet.md)·[운영 현장 줄](2026-12-08-real-hwday-operating-lines.md)을 대신하지
@@ -12,29 +16,32 @@
 
 | # | 할 일 | 명령 (한 줄) | 합격 |
 |---|---|---|---|
-| ⓪ | 자이로 편향 데움 곡선(차를 세워 30 분, 하루 첫 일) | 카메라 USB 를 뽑아 1 시간 넘게 식힌 상태(밤새 뽑아 두면 됨)에서 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_gyro_g4.sh prep` → 카메라 USB 를 꽂고 30 초 안에 `HW_DAY=<날짜> bash tools/hwday/jetson_gyro_g4.sh static 1830` → 끝나면 `... status`(`footer written`) → `... fetch` | `started pid`, 5 분쯤 뒤 `status` 의 `temperature rows` > 0, 끝에 `fetch` 가 `data/jetson_check/<날짜>/gyro_g4/static.jsonl` 저장 |
-| ① | main 맞추기 → Jetson 동기 → 허브·시작 스크립트 재설치 → 콘솔 재시작 | 노트북: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh; HW_DAY=<날짜> LEAD_STEPS="3 7" bash tools/hwday/jetson_lead_morning.sh` | `jetson_sync` 가 `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 는 진행), 표 3 행·7 행 `PASS` |
-| ①a | 시계 확인(#890 뒤 첫 실차 날 한 번): timesyncd 켠 채 원격조종 5 분 | Jetson 전원을 넣은 직후, 5 분 대기 없이 노트북: `HW_DAY=<날짜> LEAD_NTP_SETTLE_S=0 LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` → 콘솔로 5 분 넘게 원격조종(무장·정지 반복) → Jetson: `.venv/bin/python -c 'import json,sys; C=[r for r in map(json.loads, open(sys.argv[1])) if "t" not in r and "rate" in r]; print([r["rate_changed"] for r in C if "rate_changed" in r], round((C[-1]["now_ns"]-C[0]["now_ns"])/6e10, 1))' $R` | 목록에 `out_of_range` 가 없고 `verified` 가 있다, 뒤 숫자(분) ≥ 5. 통과하면 총괄에 알린다 — ① 의 5 분 대기와 아래 대체 줄을 빼는 PR 은 그 뒤 |
-| ② | main 펌웨어 굽기(조립 상태) → 보정 ID 확인 | Jetson(전원 넣을 때 BOOT0): `sudo dfu-util -a 0 -s 0x08000000 -D $BIN && sudo dfu-util -a 0 -s 0x08000000:$(stat -c %s $BIN) -U rb.bin && cmp $BIN rb.bin && echo VERIFY_OK && sudo dfu-util -a 0 -s 0x08000000:4:leave -U lv.bin` → 콘솔 무장 한 번 뒤 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `VERIFY_OK`(leave 종료 74 는 정상), **`0xbb39fbea`** |
-| ②a | DFU 웜 리셋 무코드 시험(③b 소프트웨어 DFU 진입을 다시 정할 근거, 총괄 2026-12-10) | Jetson: `sudo dmesg -w | grep -iE 'usb|0483|dfu'` 를 띄운 채 ⓐ 보드 전원이 켜진 상태에서 BOOT0 누른 채 RESET → 떼기, 10 s 뒤 `lsusb | grep -i 0483` ⓑ 같은 누름을 USB-C 를 노트북에 꽂고 한 번(노트북 `lsusb`) ⓒ ② 의 전원 투입 BOOT0 로 DFU 에 들어간 동안 멀티미터로 PB10·PA6 전압과 전원 공급기 전류를 읽는다(ROM 이 이 핀을 다시 잡는 상태) ⓓ ST-LINK 를 이을 수 있으면 `STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r16 0x1FF1E7FE 1 -r32 0x5C001000 1`(ROM ID·REV_ID) | ⓐⓑ 의 dmesg·lsusb 줄(`0483:df11` 이 나오는지)과 ⓒ 의 두 전압·전류, ⓓ 의 두 값을 종이에 적어 총괄에 보낸다 — 판정은 뒤에(합격·불합격 없음) |
-| ②b | 허브 굽기 준비(한 번): ROM DFU udev 규칙 설치·확인(③a, `docs/plans/2026-12-10-console-hub.md` 7.5) | Jetson `~/forklift` 에서 설치(sudo, 원격 sudo 규칙대로 총괄이 하거나 사용자가 친다): `sudo bash deploy/udev/install_dfu_rule.sh` → ② 의 전원 투입 BOOT0 로 DFU 에 들어간 동안, 굽기 **전에** 서비스 계정으로 `bash deploy/udev/check_dfu_rule.sh --dfu` → 보드를 앱으로 되돌린 뒤(전원 껐다 켜기) 보드 등록: `systemctl --user stop forklift-console && .venv/bin/python tools/console_hub.py --state-dir ~/.local/state/forklift-hub --register-board && systemctl --user start forklift-console` | 종료 0(규칙 설치·`forklift-console` 이 dialout·노드 읽기쓰기·ROM DFU 1 대·`dfu-util` 이 장치를 봄). 출력의 sysfs 이름(`1-2.3` 꼴)과 `dfu-util` 의 `path=` 가 같은 꼴인지 적어 총괄에 알린다(허브가 `-p` 를 sysfs 에서 만든다). 다르면 허브 굽기를 쓰지 않고 ② 로 굽는다. 등록은 UID·자리 JSON 을 찍고 종료 0 |
-| ③ | 배터리 전압 멀티미터 대조 | 배터리 단자에 멀티미터, 콘솔의 배터리 V 와 같은 순간에 읽는다 | 차이 ≤ 3 %. 넘으면 `config/real/battery.yaml` 의 `divider_ratio` × (멀티미터 ÷ 콘솔), `measured: true` 를 PR 로(재굽기 없음, 동기 뒤 콘솔 재시작) |
-| ④ | 조향 유격 바닥 측정(약 20 분) | DEGRADE 콘솔, 속도 0. 기동 듀티 좌·우 3 번, 30 cm 자로 유격 3 번(바퀴에 자를 대고 스틱을 천천히 움직여 **오른쪽·왼쪽 각각** 바퀴가 움직이기 시작한 순간의 시각을 적는다, 약 +10 분), ±0.4 꺾고 STOP 뒤 2 s 되돌아옴 좌·우 3 번 | 9 묶음의 값과 시각, 유격 3 번의 좌·우 시작 시각을 종이에 적었다(판정은 뒤에 기록으로: 그 시각의 KTH q 에서 ⑥ 의 직진 q0 를 빼 방향별 반유격 `half_up`·`half_down` 과 오차 `e_up`·`e_down` 을 Claude 가 낸다, [유격 보상](2026-12-12-real-play-compensation.md) D1) |
-| ④a | 조향 유격 학습기 기록만(보상은 켜지 않음, [3.1b](2026-12-11-play-learner-record-only.md)) | 콘솔을 `TELEOP_EXTRA='--camera off'` 로 다시 켠 뒤 노트북: `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh check` → `... start` → 20 초 정지 → 전진만, 0.15 m/s 쯤, 번갈아 세 번씩(약 12 m): **위**=선 채로 오른쪽 약 17°(표시)까지 꺾고 스틱을 놓음 → R2 를 아주 살짝 눌러 조향이 0° 로 돌아가 표시가 멈춘 것을 본 뒤(⑥ 직진과 같음) 2 m 굴림, **아래**=왼쪽 약 17° 에서 같게 → 20 초 정지 → `... stop` → `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh fetch` → `python tools/steer_play_learn_replay.py --teleop data/jetson_check/<날짜>/steer_yaw-play/teleop.jsonl --imu data/jetson_check/<날짜>/steer_yaw-play/imu.jsonl --out data/jetson_check/<날짜>/steer_yaw-play/learn.json` (⑥ 뒤면 줄자 확인값을 `--distance-scale` 로; 유격을 다 넘겼는지는 ④ 기록에서 Claude 가 읽은 유격을 `--floor-play-rad` 로 붙여 나중에 확인) | 당일: 종료 0(`PROBLEM` 없음)이면 기록 확보, `full_play_rad`·`half_up`·`half_down` 을 ④ 의 실측 유격 옆에 종이에 적었다. 최종: ④ 값을 넣어 다시 돌린 결과가 종료 0 이고 `crossing.verdict` 가 `crossed` 일 때만 학습값으로 쓴다(Claude). 크게 다르거나 하중·방향마다 다르면 보상은 켜지 않는다(판정은 총괄). 다시 할 땐 다른 소문자 `HW_PART`(예: `playb`, 폴더도 `steer_yaw-playb`). 후진 조건도 켜려면 같은 순서를 후진으로 `HW_PART=playr`(약 10 분), 적재 두 조건은 이날 하지 않는다([유격 보상](2026-12-12-real-play-compensation.md) 4b). 보상 항목: Claude 가 `python tools/play_compensation_entry.py --half-up … --half-down … --e-up … --e-down … --full-play-upper … --learn unloaded_forward=data/jetson_check/<날짜>/steer_yaw-play/learn.json [--learn unloaded_reverse=…/steer_yaw-playr/learn.json] --record … --lead "lead <날짜>" --source hwday_<날짜>_row4_row4a` 로 만든다 — 기록이 깨끗하고 학습 반유격이 ④ 의 방향별 값과 오차 안인 조건만 들어가고(나머지는 꺼진 채 경고), `e` 가 약 0.010 rad 를 넘으면(정착 뒤 허용 폭 5 mrad 를 더해 0.015) 실행 조립이 외곽 여유로 거부한다. 총괄 동의 뒤 `vehicle.yaml` PR |
-| ⑤ | 조향 끝 유지 0.3 확인 | 스틱 끝까지 3 s(좌·우 한 번씩) → `.venv/bin/python -c "$P; [print(r['mcu_time_us']//1000, r['duty_e4'][2]/1e4, r['current_ma'][2]) for r in S[-1500:] if abs(r['duty_e4'][2])>2000]" $R` | 끝마다 \|듀티\| ≥ 0.8 이 약 0.3 s 뒤 **0.30** 으로 내려가 유지, 전류도 준다 |
-| ⑥ | 조향 yaw 현장표 | 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_steer_yaw.sh check` → [현장표](2026-12-09-steering-yaw-field-sheet.md) 대로 직진 6·호 10·원 1, 헛돎 3 은 `HW_PART=spin` 따로 | `fetch` 가 종료 0(q₀·표 제안, `PROBLEM` 없음), 원의 `turns` 가 360° ± 3°(약 1 %, 이 장의 눈대중) 안 — 벗어나면 값을 총괄에 |
-| ⑦ | 조향 최대 속도 기록 추출 | Jetson: `.venv/bin/python tools/steer_rate_from_records.py ~/teleop_runs/teleop_<날짜 YYYYMMDD>_*` | `PREMISE S1 HOLDS`. `DOES NOT HOLD` 면 출력 값을 총괄에(`steering_rate_rad_s` 올리는 PR), `NO VERDICT` 면 끝까지 꺾는 주행을 더 한다 |
-| ⑧ | R MT 수리 뒤 부호 확인 | DISARM 에서 차를 손으로 1 m 앞으로 민 뒤 `.venv/bin/python -c "$P; print(S[-1]['wheel_count_left']-S[0]['wheel_count_left'], S[-1]['wheel_count_right']-S[0]['wheel_count_right'])" $R` (밀기 직전 콘솔 재시작으로 새 기록) | 두 값 모두 **양수**, 크기 비슷. R 이 음수면 `vehicle.yaml` `wheel_count_sign.right: -1`(`measured: true`) PR → 재굽기 → ② 를 새 ID 로 다시. R 이 0·잡음이면 수리 미완 |
-| ⑧a | 승강 감속비·부호(운영 현장 줄 1.0, 약 10 분, 총괄 2026-12-12 '선택'에서 올림) | [운영 현장 줄](2026-12-08-real-hwday-operating-lines.md) 1.0 대로: 무장 뒤 R1/L1 로 포크를 높이 여섯쯤에 차례로 두고 높이마다 1 초 넘게 멈춘 채 줄자 값(cm)을 적는다, R1 을 짧게 눌러 처음 움직이는 방향을 두 번 본다, 원시 0 근처를 위·아래 천천히 지난다 → Jetson: `.venv/bin/python tools/hwday/lift_ratio.py $R --pick … --tape-cm …` | 끝 0, `ok` true, `max_residual_cm` ≤ 0.5, 원시 0 통과에서 `lift_epoch` 가 늘지 않음. 값은 ⑧ 과 **한 PR·한 재굽기**로 `vehicle.yaml` `lift` 에 쓰고 ② 를 새 ID 로 다시 한다. R1/L1 이 범위 결함으로 막히면 벤치 이미지 경로(1.0 의 '막히면')는 굽기가 두 번 더 들어 이날은 하지 않고 총괄에 알린다 |
-| ⑨ | Jetson GPU 측정 | 노트북: `HW_DAY=<날짜> LEAD_STEPS=4 bash tools/hwday/jetson_lead_morning.sh && HW_DAY=<날짜> bash tools/hwday/jetson_gpu_count.sh` | 표 4 행 `PASS`, `jetson_gpu_count` 종료 0(끝에 콘솔을 스스로 다시 켠다) |
-| ⑨a | A2 거리별 빔 잡음(차에 단 채, 홀 벽까지 먼 거리 포함, 헛돎 감시의 잡음 가정 확인, 총괄 2026-12-10) | 콘솔이 라이다를 쓰지 않을 때 차를 홀 가운데 세워 두고 노트북: `bash tools/hwday/jetson_a2m12.sh 1` → 결과 `scan.jsonl` 을 총괄에 | 1 분 기록이 끝났다(분석은 뒤에, 합격·불합격 없음). 책상 기록(11-17·12-07)은 5 m 넘는 빔이 거의 없어 먼 거리 몫을 채운다 |
-| ⑨b | Jetson 계산 시간(삽입 깊이 검사, SLAM 창 0.5/0.8 매핑 비용; 차는 서 있으면 되고 하루 끝도 됨, [계획](2026-12-11-jetson-compute-cost.md)) | 노트북, 전날: `HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh prep` (ws1 접속) → 당일: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh run` (콘솔 허브를 잠시 끄고 끝에 스스로 다시 켠다) | 종료 0, `DONE` 과 결과 폴더(`bench.json`·`table.json`)를 총괄에 보냈다(성능 합격·불합격 없음). `DIFFERENT SCANS` 가 나오면 그 줄도 같이 |
-| ⑩ | 삽입 깊이 관측(B3, 기록만 — 차의 움직임은 바뀌지 않음, [계획](2026-12-11-real-insert-depth-observe.md)) | [운영 현장 줄](2026-12-08-real-hwday-operating-lines.md)의 운영 실행 줄에 `--insert-depth-check observe` 를 더한다. 자율 삽입마다 그 전에: 뒤 차축 아래 바닥 표시, 팔레트 옆면 테이프 표시, 포크 하나에 자, 바닥에 자. 폰을 받침대에 세워 옆에서 삽입 시작부터 들어 올림까지 찍는다(멈추지 않고 바로 들어 올리므로 **포크가 오르기 직전 마지막 프레임**이 참값) | 그 프레임과 삽입 첫 프레임에서 읽은 차축 이동·포크 깊이(mm)를 실행 폴더 이름·그 실행의 몇 번째 삽입인지(1 부터)와 함께 종이에 적었다. 내린 뒤에 잰 값은 따로(`depth_after_lower`). 판정은 뒤에 `run.jsonl` 의 `insert_depth_real` 행·`insert_depth/*.npz` 로(Claude). 실행 중 `insert_depth_would_redrive`·`insert_depth_unmeasured` 경고가 떠도 진행한다 |
-| ⑪ | 미지 칸 정지 빈도 세기(기록만, 첫 자율 운반 뒤, Claude) | 자율 운반 실행 폴더를 노트북으로 가져와 `run.jsonl` 에서 단계별 `tick.reason` 의 `hold:unknown` 틱, `motion_hold` 의 `questions[decided_by]`(검사 갈래·방향·막은 칸), 스캔별 `inside_free.verdict` 를 같은 시각으로 맞춰 센다 | 단계별 `hold:unknown` 틱 수·비율과 막은 칸이 차체 경계인지를 총괄에 보냈다(판정은 뒤에). 이날은 4b 가 없으므로 `inside_free.verdict` 는 모두 off 다 |
+| ⓪ (1일) | 자이로 편향 데움 곡선(차를 세워 30 분, 차·카메라를 쓰는 첫 일 — ①·①a 바로 뒤) | 카메라 USB 를 뽑아 1 시간 넘게 식힌 상태(밤새 뽑아 두면 됨, ①·①a 동안에도 뽑아 둔다)에서 Jetson: `systemctl --user stop forklift-console` → 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_gyro_g4.sh prep` → 카메라 USB 를 꽂고 30 초 안에 `HW_DAY=<날짜> bash tools/hwday/jetson_gyro_g4.sh static 1830` → 끝나면 `... status`(`footer written`) → `... fetch` → `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh`(콘솔을 다시 켠다) | `started pid`, 5 분쯤 뒤 `status` 의 `temperature rows` > 0, 끝에 `fetch` 가 `data/jetson_check/<날짜>/gyro_g4/static.jsonl` 저장 |
+| ① (1일) | main 맞추기 → Jetson 동기 → 허브·시작 스크립트 재설치 → 콘솔 재시작(①a 를 하는 날은 Jetson 전원을 넣은 직후, ⓪ 보다 먼저 `LEAD_NTP_SETTLE_S=0` 을 붙여 친다) | 노트북: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` → 끝 줄이 `synced` 이거나 덤퍼만 없는 `NOT SYNCED: dumper` 일 때만 `HW_DAY=<날짜> LEAD_STEPS="3 7" bash tools/hwday/jetson_lead_morning.sh` | `jetson_sync` 가 `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 는 진행; 그 밖의 `NOT SYNCED`·실패면 뒤 줄을 치지 않고 멈춘다), 표 3 행·7 행 `PASS` |
+| ①a (1일) | 시계 확인(#890 뒤 첫 실차 날 한 번): timesyncd 켠 채 원격조종 5 분 | Jetson 전원을 넣은 직후(카메라는 뽑은 채): ① 의 줄에 `LEAD_NTP_SETTLE_S=0` 을 붙여 친 뒤, 원격조종을 시작하면서 Jetson 에서 `python3 -c 'import time; f=lambda: time.clock_gettime(time.CLOCK_MONOTONIC)-time.clock_gettime(time.CLOCK_MONOTONIC_RAW); s=[(time.sleep(10), f())[1] for _ in range(31)]; print(round(max(abs(b-a) for a, b in zip(s, s[1:]))/10*1e6), "ppm")'` 를 띄우고(10 s 마다 MONOTONIC−RAW 를 재 5 분 동안 가장 큰 10 s 속도 차를 방향과 상관없이 찍는다) 콘솔로 5 분 넘게 원격조종(무장·정지 반복). ⓪ 의 30 분이나 ① 의 5 분 대기 뒤에는 첫 동기의 slew 가 이미 끝나 확인이 되지 않는다(그때는 Jetson 을 재부팅하고 이 줄부터) → Jetson: `.venv/bin/python -c 'import json,sys; C=[r for r in map(json.loads, open(sys.argv[1])) if "t" not in r and "rate" in r]; print([r["rate_changed"] for r in C if "rate_changed" in r], round((C[-1]["now_ns"]-C[0]["now_ns"])/6e10, 1))' $R` | 먼저 slew 가 그 5 분 안에 있었는지 본다: 위 `python3` 줄이 찍은 값이 1000 ppm(옛 검사의 문턱 `RATE_RHO_MAX` 0.001, 12-08 밤 재현에서 첫 보정은 약 −1000 ppm) 이상일 때만 판정한다. 그보다 작으면 옛 코드도 RATE_OUT 을 내지 않았을 구간이니 판정 없이 다른 날 Jetson 재부팅 직후 다시 한다. 판정할 때: 목록에 `out_of_range` 가 없고 `verified` 가 있다, 뒤 숫자(분) ≥ 5. 통과하면 총괄에 알린다 — ① 의 5 분 대기와 아래 대체 줄을 빼는 PR 은 그 뒤 |
+| ② (1일) | main 펌웨어 굽기(조립 상태) → 보정 ID 확인 | Jetson(전원 넣을 때 BOOT0): `sudo dfu-util -a 0 -s 0x08000000 -D $BIN && sudo dfu-util -a 0 -s 0x08000000:$(stat -c %s $BIN) -U rb.bin && cmp $BIN rb.bin && echo VERIFY_OK && sudo dfu-util -a 0 -s 0x08000000:4:leave -U lv.bin` → 콘솔 무장 한 번 뒤 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `VERIFY_OK`(leave 종료 74 는 정상), **`0xbb39fbea`** |
+| ②a (1일) | DFU 웜 리셋 무코드 시험(③b 소프트웨어 DFU 진입을 다시 정할 근거, 총괄 2026-12-10) | Jetson: `sudo dmesg -w \| grep -iE 'usb\|0483\|dfu'` 를 띄운 채 ⓐ 보드 전원이 켜진 상태에서 BOOT0 누른 채 RESET → 떼기, 10 s 뒤 `lsusb \| grep -i 0483` ⓑ 같은 누름을 USB-C 를 노트북에 꽂고 한 번(노트북 `lsusb`) ⓒ ② 의 전원 투입 BOOT0 로 DFU 에 들어간 동안 멀티미터로 PB10·PA6 전압과 전원 공급기 전류를 읽는다(ROM 이 이 핀을 다시 잡는 상태) ⓓ ST-LINK 를 이을 수 있으면 `STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r16 0x1FF1E7FE 1 -r32 0x5C001000 1`(ROM ID·REV_ID) | ⓐⓑ 의 dmesg·lsusb 줄(`0483:df11` 이 나오는지)과 ⓒ 의 두 전압·전류, ⓓ 의 두 값을 종이에 적어 총괄에 보낸다 — 판정은 뒤에(합격·불합격 없음) |
+| ②b (1일) | 허브 굽기 준비(한 번): ROM DFU udev 규칙 설치·확인(③a, `docs/plans/2026-12-10-console-hub.md` 7.5) | Jetson `~/forklift` 에서 설치(sudo, 원격 sudo 규칙대로 총괄이 하거나 사용자가 친다): `sudo bash deploy/udev/install_dfu_rule.sh` → ② 의 전원 투입 BOOT0 로 DFU 에 들어간 동안, 굽기 **전에** 서비스 계정으로 `bash deploy/udev/check_dfu_rule.sh --dfu` → 보드를 앱으로 되돌린 뒤(전원 껐다 켜기) 보드 등록: `systemctl --user stop forklift-console && .venv/bin/python tools/console_hub.py --state-dir ~/.local/state/forklift-hub --register-board && systemctl --user start forklift-console` | 종료 0(규칙 설치·`forklift-console` 이 dialout·노드 읽기쓰기·ROM DFU 1 대·`dfu-util` 이 장치를 봄). 출력의 sysfs 이름(`1-2.3` 꼴)과 `dfu-util` 의 `path=` 가 같은 꼴인지 적어 총괄에 알린다(허브가 `-p` 를 sysfs 에서 만든다). 다르면 허브 굽기를 쓰지 않고 ② 로 굽는다. 등록은 UID·자리 JSON 을 찍고 종료 0 |
+| ③ (1일) | 배터리 전압 멀티미터 대조 | 배터리 단자에 멀티미터, 콘솔의 배터리 V 와 같은 순간에 읽는다 | 차이 ≤ 3 %. 넘으면 `config/real/battery.yaml` 의 `divider_ratio` × (멀티미터 ÷ 콘솔), `measured: true` 를 PR 로(재굽기 없음, 동기 뒤 콘솔 재시작) |
+| ④ (1일) | 조향 유격 바닥 측정(약 20 분) | DEGRADE 콘솔, 속도 0. 기동 듀티 좌·우 3 번, 30 cm 자로 유격 3 번(바퀴에 자를 대고 스틱을 천천히 움직여 **오른쪽·왼쪽 각각** 바퀴가 움직이기 시작한 순간의 시각을 적는다, 약 +10 분), ±0.4 꺾고 STOP 뒤 2 s 되돌아옴 좌·우 3 번 | 9 묶음의 값과 시각, 유격 3 번의 좌·우 시작 시각을 종이에 적었다(판정은 뒤에 기록으로: 그 시각의 KTH q 에서 ⑥ 의 직진 q0 를 빼 방향별 반유격 `half_up`·`half_down` 과 오차 `e_up`·`e_down` 을 Claude 가 낸다, [유격 보상](2026-12-12-real-play-compensation.md) D1) |
+| ④a (1일) | 조향 유격 학습기 기록만(보상은 켜지 않음, [3.1b](2026-12-11-play-learner-record-only.md)) | Jetson `~/.config/forklift-teleop/env` 에 `TELEOP_EXTRA='--camera off'` 를 넣고 콘솔을 다시 켠 뒤(⑥ 과 같다, `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh`) 노트북: `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh check` → `... start` → 20 초 정지 → 전진만, 0.15 m/s 쯤, 번갈아 세 번씩(약 12 m): **위**=선 채로 오른쪽 약 17°(표시)까지 꺾고 스틱을 놓음 → R2 를 아주 살짝 눌러 조향이 0° 로 돌아가 표시가 멈춘 것을 본 뒤(⑥ 직진과 같음) 2 m 굴림, **아래**=왼쪽 약 17° 에서 같게 → 20 초 정지 → `... stop` → `HW_DAY=<날짜> HW_PART=play bash tools/hwday/jetson_steer_yaw.sh fetch` → `python tools/steer_play_learn_replay.py --teleop data/jetson_check/<날짜>/steer_yaw-play/teleop.jsonl --imu data/jetson_check/<날짜>/steer_yaw-play/imu.jsonl --out data/jetson_check/<날짜>/steer_yaw-play/learn.json` (⑥ 뒤면 줄자 확인값을 `--distance-scale` 로; 유격을 다 넘겼는지는 ④ 기록에서 Claude 가 읽은 유격을 `--floor-play-rad` 로 붙여 나중에 확인) | 당일: 종료 0(`PROBLEM` 없음)이면 기록 확보, `full_play_rad`·`half_up`·`half_down` 을 ④ 의 실측 유격 옆에 종이에 적었다. 최종: ④ 값을 넣어 다시 돌린 결과가 종료 0 이고 `crossing.verdict` 가 `crossed` 일 때만 학습값으로 쓴다(Claude). 크게 다르거나 하중·방향마다 다르면 보상은 켜지 않는다(판정은 총괄). 다시 할 땐 다른 소문자 `HW_PART`(예: `playb`, 폴더도 `steer_yaw-playb`). 후진 조건도 켜려면 같은 순서를 후진으로 `HW_PART=playr`(약 10 분), 적재 두 조건은 이날 하지 않는다([유격 보상](2026-12-12-real-play-compensation.md) 4b). 보상 항목: Claude 가 `python tools/play_compensation_entry.py --half-up … --half-down … --e-up … --e-down … --full-play-upper … --learn unloaded_forward=data/jetson_check/<날짜>/steer_yaw-play/learn.json [--learn unloaded_reverse=…/steer_yaw-playr/learn.json] --record … --lead "lead <날짜>" --source hwday_<날짜>_row4_row4a` 로 만든다 — 기록이 깨끗하고 학습 반유격이 ④ 의 방향별 값과 오차 안인 조건만 들어가고(나머지는 꺼진 채 경고), `e` 가 약 0.010 rad 를 넘으면(정착 뒤 허용 폭 5 mrad 를 더해 0.015) 실행 조립이 외곽 여유로 거부한다. 총괄 동의 뒤 `vehicle.yaml` PR |
+| ⑤ (1일) | 조향 끝 유지 0.3 확인 | 스틱 끝까지 3 s(좌·우 한 번씩) → `.venv/bin/python -c "$P; [print(r['mcu_time_us']//1000, r['duty_e4'][2]/1e4, r['current_ma'][2]) for r in S[-1500:] if abs(r['duty_e4'][2])>2000]" $R` | 끝마다 \|듀티\| ≥ 0.8 이 약 0.3 s 뒤 **0.30** 으로 내려가 유지, 전류도 준다 |
+| ⑥ (1일) | 조향 yaw 현장표 | 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_steer_yaw.sh check` → [현장표](2026-12-09-steering-yaw-field-sheet.md) 대로 직진 6·호 10·원 1, 헛돎 3 은 `HW_PART=spin` 따로 | `fetch` 가 종료 0(q₀·표 제안, `PROBLEM` 없음), 원의 `turns` 가 360° ± 3°(약 1 %, 이 장의 눈대중) 안 — 벗어나면 값을 총괄에 |
+| ⑦ (1일) | 조향 최대 속도 기록 추출 | Jetson: `.venv/bin/python tools/steer_rate_from_records.py ~/teleop_runs/teleop_<날짜 YYYYMMDD>_*` | `PREMISE S1 HOLDS`. `DOES NOT HOLD` 면 출력 값을 총괄에(`steering_rate_rad_s` 올리는 PR), `NO VERDICT` 면 끝까지 꺾는 주행을 더 한다 |
+| ⑧ (1일) | R MT 수리 뒤 부호 확인 | DISARM 에서 차를 손으로 1 m 앞으로 민 뒤 `.venv/bin/python -c "$P; print(S[-1]['wheel_count_left']-S[0]['wheel_count_left'], S[-1]['wheel_count_right']-S[0]['wheel_count_right'])" $R` (밀기 직전 콘솔 재시작으로 새 기록) | 두 값 모두 **양수**, 크기 비슷. **조사 0 절의 0-S2 보다 먼저** 한다. R 이 양수면 `vehicle.yaml` `wheel_count_sign.right` 의 `value: 1` 은 두고 provenance 를 `measured: true`(출처 `hwday_<날짜>_row8`)로 고치는 PR(재굽기 없음, C12 가 연다). R 이 음수면 `right: {value: -1, provenance: {…, measured: true}}` PR → 재굽기 → ② 를 새 ID 로 다시 → 그 뒤 0-S2(옛 부호로 구운 채 0-S2 를 하면 `direction_mismatch` 로 실패). R 이 0·잡음이면 수리 미완(C12 거부가 남는다) |
+| ⑧a (1일) | 승강 감속비·부호(운영 현장 줄 1.0, 약 10 분, 총괄 2026-12-12 '선택'에서 올림) | [운영 현장 줄](2026-12-08-real-hwday-operating-lines.md) 1.0 대로: 무장 뒤 R1/L1 로 포크를 높이 여섯쯤에 차례로 두고 높이마다 1 초 넘게 멈춘 채 줄자 값(cm)을 적는다, R1 을 짧게 눌러 처음 움직이는 방향을 두 번 본다, 원시 0 근처를 위·아래 천천히 지난다 → Jetson: `.venv/bin/python tools/hwday/lift_ratio.py $R --pick … --tape-cm …` | 끝 0, `ok` true, `max_residual_cm` ≤ 0.5, 원시 0 통과에서 `lift_epoch` 가 늘지 않음. 값은 `vehicle.yaml` `lift` 에 쓰는 PR 로 조사 전에 머지한다(0-K kff PR 에 같이 싣거나 조사 전 PR 하나로; ⑧ 의 R 부호 수정은 0-S2 전에 따로 한다). 굽기는 최종 굽기에서 한다(아래 주의). R1/L1 이 범위 결함으로 막히면 벤치 이미지 경로(1.0 의 '막히면')는 굽기가 두 번 더 들어 이날은 하지 않고 총괄에 알린다 |
+| ⑨ (차 안 쓰는 때) | Jetson GPU 측정 | 노트북: `HW_DAY=<날짜> LEAD_STEPS=4 bash tools/hwday/jetson_lead_morning.sh && HW_DAY=<날짜> bash tools/hwday/jetson_gpu_count.sh` | 표 4 행 `PASS`, `jetson_gpu_count` 종료 0(끝에 콘솔을 스스로 다시 켠다) |
+| ⑨a (차 안 쓰는 때) | A2 거리별 빔 잡음(차에 단 채, 홀 벽까지 먼 거리 포함, 헛돎 감시의 잡음 가정 확인, 총괄 2026-12-10) | 차를 홀 가운데 세워 두고 Jetson: `systemctl --user stop forklift-console forklift-scan`(이 스크립트는 7a-3 캡처와 달리 스캔 서비스를 멈추지 않는다 — 켜 둔 채면 서비스와 같은 A2 를 연다) → 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_a2m12.sh 1` → Jetson: `systemctl --user start forklift-scan` → 노트북: `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` → 결과(`data/a2m12_check/2026-11-17_jetson/run_<시각>/`)를 총괄에 | 1 분 기록이 끝났다(분석은 뒤에, 합격·불합격 없음). 책상 기록(11-17·12-07)은 5 m 넘는 빔이 거의 없어 먼 거리 몫을 채운다 |
+| ⑨b (차 안 쓰는 때) | Jetson 계산 시간(삽입 깊이 검사, SLAM 창 0.5/0.8 매핑 비용; 차는 서 있으면 되고 하루 끝도 됨, [계획](2026-12-11-jetson-compute-cost.md)) | 노트북, 전날: `HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh prep` (ws1 접속) → 당일: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh run` (콘솔 허브를 잠시 끄고 끝에 스스로 다시 켠다). 운영 현장 줄 1.7 의 1 단계와 같은 명령이다 — 한 번만 친다 | 종료 0, `DONE` 과 결과 폴더(`bench.json`·`table.json`)를 총괄에 보냈다(성능 합격·불합격 없음). `DIFFERENT SCANS` 가 나오면 그 줄도 같이 |
+| ⑩ (2일) | 삽입 깊이 관측(B3, 기록만 — 차의 움직임은 바뀌지 않음, [계획](2026-12-11-real-insert-depth-observe.md)). 운영 실행이 열려야 한다(아래 "운영 실행이 열리는 데 필요한 것") | [운영 현장 줄](2026-12-08-real-hwday-operating-lines.md)의 운영 실행 줄에 `--insert-depth-check observe` 를 더한다. 허브의 "운용" 버튼으로 띄우면 Jetson `~/.config/forklift-operating/env` 에 `OPERATING_EXTRA='--insert-depth-check observe'` 를 넣는다(그 줄이 없으면 관측이 꺼진 채 돈다). 자율 삽입마다 그 전에: 뒤 차축 아래 바닥 표시, 팔레트 옆면 테이프 표시, 포크 하나에 자, 바닥에 자. 폰을 받침대에 세워 옆에서 삽입 시작부터 들어 올림까지 찍는다(멈추지 않고 바로 들어 올리므로 **포크가 오르기 직전 마지막 프레임**이 참값) | 그 프레임과 삽입 첫 프레임에서 읽은 차축 이동·포크 깊이(mm)를 실행 폴더 이름·그 실행의 몇 번째 삽입인지(1 부터)와 함께 종이에 적었다. 내린 뒤에 잰 값은 따로(`depth_after_lower`). 판정은 뒤에 `run.jsonl` 의 `insert_depth_real` 행·`insert_depth/*.npz` 로(Claude). 실행 중 `insert_depth_would_redrive`·`insert_depth_unmeasured` 경고가 떠도 진행한다 |
+| ⑪ (오프라인) | 미지 칸 정지 빈도 세기(기록만, 첫 자율 운반 뒤, Claude) | 자율 운반 실행 폴더를 노트북으로 가져와 `run.jsonl` 에서 단계별 `tick.reason` 의 `hold:unknown` 틱, `motion_hold` 의 `questions[decided_by]`(검사 갈래·방향·막은 칸), 스캔별 `inside_free.verdict` 를 같은 시각으로 맞춰 센다 | 단계별 `hold:unknown` 틱 수·비율과 막은 칸이 차체 경계인지를 총괄에 보냈다(판정은 뒤에). 이날은 4b 가 없으므로 `inside_free.verdict` 는 모두 off 다 |
 
 ## 줄마다 짧은 주의
 
-- ⓪ 은 ① 보다 먼저 한다. ① 이 켜는 콘솔이 D435i 를 잡으면 `imu_record` 가 카메라를 열지 못한다. 30 분 동안 차·포크·카메라를 건드리지 않고
+- ⓪ 은 ①·①a 바로 뒤, 카메라를 쓰는 다른 일보다 먼저 한다. 콘솔(허브)은 Jetson 부팅 때 스스로 켜지고, 카메라가 꽂힌 채
+  켜진 콘솔은 D435i 를 잡아 `imu_record` 가 카메라를 열지 못한다. 그래서 `static` 전에 콘솔을 내리고 `fetch` 뒤에 다시 켠다
+  (첫 NTP 동기에서 30 분 넘게 지나 5 분 대기는 바로 지나간다). `prep` 은 노트북 체크아웃을 그대로 Jetson 에 복사하므로 ① 의
+  `sync_main.sh` 뒤에 친다. 30 분 동안 차·포크·카메라를 건드리지 않고
   차에 기대지도 않는다(노트북 쪽 일만 한다). 데움 모양이 측정 대상이라 차가운 카메라로 시작한다. 꽂은 시각을 적어 둔다. 오도메트리 재생의 데움
   모형(책상 기록 y 축 A = +0.0318 °/s, τ = 451 s, 온도 없음)을 차에 단 카메라의 실측으로 바꾸는 근거다. 10 분(약 1.3τ)으로는 A·τ 맞춤이 약하고 도구의
   최소가 30 분(약 4τ)이라 30 분으로 잡았다. 시간이 남으면 60 분(`static`)이 낫다.
@@ -45,7 +52,8 @@
   쓰지 않는다(시계가 1970 으로 돌아간다).
 - ①a #890(2026-12-10)부터 원격조종 링크는 지연·속도를 CLOCK_MONOTONIC_RAW 로 잰다. 그래서 NTP slew 로는 RATE_OUT 이 나지 않아야
   한다. 다만 실차에서는 아직 확인하지 않았다. 확인 전까지 ① 의 5 분 대기와 아래 대체 줄은 예비로 남긴다. ①a 는 slew 가 실제로 일어나는 첫 동기 직후에
-  돌려야 의미가 있다. `LEAD_NTP_SETTLE_S=0` 이 그 대기를 끈다. ①a 에서 RATE_OUT 이 나면 아래 대체 줄대로 하고 기록 `$R` 을 총괄에
+  돌려야 의미가 있다. `LEAD_NTP_SETTLE_S=0` 이 그 대기를 끈다. 그래서 ①a 를 하는 날의 순서는 Jetson 전원(카메라 뽑은 채) → ①
+  (`LEAD_NTP_SETTLE_S=0`) → ①a → ⓪ 이다(2026-12-12 모의 점검: ⓪ 을 먼저 하면 첫 동기가 30 분 넘게 지나 slew 를 볼 수 없다). ①a 에서 RATE_OUT 이 나면 아래 대체 줄대로 하고 기록 `$R` 을 총괄에
   보낸다. 자율 주행 경로는 아직 MCU 시계 속도를 따로 검사하지 않는다(후속 PR). 이 확인은 원격조종 콘솔에만 해당한다.
 - ① **그래도 RATE_OUT 이 뜨면(대체 줄):** Jetson 에서 `sudo systemctl stop systemd-timesyncd` → 노트북에서 다시
   `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh`. 시계는 이미 맞춰진 상태이고 그날만 멈춘다(재부팅하면
@@ -53,15 +61,72 @@
   `clock_rate`). 사용자 승인으로 이렇게 멈춘 뒤로는 다시 나지 않았다. 근본 수정(링크 시각을 CLOCK_MONOTONIC_RAW 로,
   [계획](2026-12-08-host-clock-monotonic-raw.md))은 #890 으로 main 에 들어갔다. 실차 확인은 ①a.
 - ② `$BIN` 은 총괄이 main 에서 만든 bin(`arm-none-eabi-objcopy -O binary`)이다. `0xbb39fbea` 는 main `1b2564359` 의 `vehicle.yaml`
-  보정 ID(`bb39fbeab1747893`) 앞 32 비트다. `vehicle.yaml` 이 바뀌면 값도 바뀐다 — 노트북에서
+  보정 ID(`bb39fbeab1747893`) 앞 32 비트다(main `fea65d600` 에서도 같다, 2026-12-12 확인). `vehicle.yaml` 이 바뀌면 값도 바뀐다 — 노트북에서
   `PYTHONPATH=src python -c "from pathlib import Path; from forklift_core.plant.real_vehicle import load_real_vehicle as L; print(L(Path('config/real/vehicle.yaml')).calibration_id[:8])"`.
+- ②·②a ⓒ·②b 확인은 **한 번의 DFU 진입**에서 한다: ②b 규칙 설치 → 전원 투입 BOOT0 → ②b `check_dfu_rule.sh --dfu`·②a ⓒ
+  측정 → ② 굽기·대조·leave → 전원 껐다 켜기 → ②b 보드 등록. 표 순서대로 ② 를 먼저 끝내면 ②b 를 위해 DFU 에 다시 들어가야 한다.
 - ④·⑤·⑥ 은 같은 콘솔 세션에서 해도 된다. ⑥ 은 카메라를 IMU 에 쓰므로 영상 콘솔은 끈다(현장표 0 단계). ⑦ 은 ④–⑥ 이 끝난 뒤
   그날 기록 전체로 한 번 친다.
 - ⑤ 끝 유지 값(0.8 넘게 0.3 s → 0.3, 5 mrad 움직이면 풀림)은 운영 이미지에만 있다. 시운전 이미지에서는 나오지 않는다.
 - ⑧a 는 L2a(다회전 `lift_m`·승강 PI)가 켜질 네 값 중 셋(`turns_per_m`·`count_sign`·`duty_sign`)과 `travel_m` 을 정한다. 넷이 다 `measured: true` 여야 켜지고, 승강 높이 기능과 4b 의 높이 환산(`counts_per_m`)이 이 값을 쓴다. 보정 ID 를 바꾸므로 ⑧ 처럼 조사보다 먼저 한다. 켜진 이미지에서는 원점이 MCU 전원을 넣을 때의 포크 높이라 **포크를 바닥까지 내린 뒤 전원을 넣는다**.
 - **4b(차체 안 칸 FREE 승인)는 이날 하지 않는다**(총괄 2026-12-12). 승인 게이트는 `counts_per_m`·`reading_error_m`·`lift_speed_bound_mps` 가 모두 있어야 켜지는데(`inside_free_gate.py` 199·214), 뒤의 둘은 행 3b 의 값이고 3b 를 잴 벤치 이미지 `kth_burst`(승강 다회전 L1b)가 main 에 없다. null 로 승인하면 층 파일만 바뀌고 게이트는 꺼진 채다. 그래서 이날 귀환이 차체 경계의 미지 칸으로 서면 이미 정한 원격조종 보조 귀환으로 마친다. 4b 를 할 날의 선행 조건과 위치: 3b 와 ⑧a 가 측정됐고, **최종 굽기·S5 뒤, 운영 현장 줄 1.6 결속 기록 직전**에 하며, 그 뒤 운영 실행까지 보드를 재부팅하지 않는다 — 승인이 `obstacle_layer_real.yaml`(stop_files 해시)을 고쳐 `s5_safety`·`stop_model`·`jetson_load` 결속을 깨고, 승인은 `boot_id` 에 묶여 재부팅(전원·재굽기·배터리 교체) 뒤에는 꺼지기 때문이다. 다시 승인하면 층 해시가 또 바뀌어 세 결속을 다시 쓴다.
-- ⑧ 은 R MT 가 고쳐진 뒤에만 한다. 부호를 바꾸면 보정 ID 가 바뀌어 조사 지도 묶음도 다시 만들어야 한다. 그래서 가능하면 조사보다
-  먼저 한다.
+- **⑥ 의 표도 보정 ID 를 바꾼다.** 보정 ID 는 `vehicle.yaml` 의 `steering_map`(각도·곡률 표), `lift`, `wheel_count_sign`,
+  `wheel_radius`, `wheel_counts`, 기본값과 다른 kff 를 해시한다(`real_vehicle.py` `resolved_values`). 그래서 ⑥ 의 표·⑧a 도
+  조사 0 절의 S2·S8·kff 처럼 **조사 전에** 머지한다(조사 지도가 그 ID 에 묶인다). S2 → S8 → kff 는 조사 현장 한 장의 순서대로
+  하나씩 머지한다(S8 계산이 S2 를 넣은 `vehicle.yaml` 의 해시를 대조한다). ⑧a 는 S2 뒤에 하고, ⑥ 표·⑧a 는 kff PR 에 같이
+  싣거나 그 뒤 조사 전 PR 하나로 낸다(⑧ 은 R 부호를 바꿀 때 0-S2 앞의 따로 된 PR·굽기다, ⑧ 행). 텔레옵·조사는 보드 ID 를 대조하지 않으므로 굽기는 최종 굽기(운영 현장 줄 1.2)로 미뤄도
+  되지만, S2 의 CPR 이 5 % 넘게 다르거나 kff 의 `duty_per_rad_s` 가 바뀌었으면 폐루프 조사 주행 전에 한 번 더 굽는다(⑧ 의
+  R 부호 굽기는 0-S2 앞에서 이미 했다).
+- **`vehicle.yaml` 의 모든 수정은 운영 현장 줄 1.6 의 결속 기록보다 먼저 끝낸다.** `vehicle.yaml` 은 `stop_files` 다섯 파일의
+  하나라, ④a 의 `play_compensation` PR 이나 ⑦ 의 `steering_rate_rad_s` PR 이 그 뒤에 들어가면 `s5_safety`·`stop_model`·
+  `jetson_load` 를 다시 쓴다(보정 ID 는 바뀌지 않는다: `steering_control` 은 ID 에 들지 않는다).
+- ⑧ 은 R MT 가 고쳐진 뒤에만 한다. 부호를 바꾸면 보정 ID 가 바뀌어 조사 지도 묶음도 다시 만들어야 하고, 옛 부호로 구운 보드에서는
+  0-S2 의 손 돌리기가 `direction_mismatch` 로 실패한다. 그래서 조사 0 절의 0-S2 보다 먼저 한다.
+
+## 두 날로 나눔 (총괄 2026-12-12, 날짜는 사용자가 정한다)
+
+⑩·⑪ 은 자율 운반이 있어야 하고, 운영 실행은 C2·C3·C11·C13 이 채워져야 열린다(`real_preconditions.py`
+`operating_preconditions`, 운영 현장 줄 1 절). 하루 손작업(약 620–650 분)이 사용자 목표(반나절, 약 4 시간)의 두 배를 넘어 두 날로
+나눈다. 표 `#` 칸의 괄호가 그 줄의 날이다.
+
+| 날 | 순서 | 손작업(분, 추정) |
+|---|---|---|
+| 1 일차: 측정·보정·조사 | Jetson 전원 → ①·①a → ⓪ → ②(②a ⓒ·②b 같은 DFU) → ③ → ⑧(R 부호, 0-S2 앞) → 조사 0 절 0-C·0-S2·0-S8·0-K(PR 하나씩) → ④·⑤·⑥·⑦ → ④a → ⑧a → ⑥ 표·⑧a 를 조사 전 PR 로 → 0-A·0-0–0-6 → 조사·빌드·등록 → (선택) 감시 값 기록 | 측정 약 185 + 조사 약 135 = 약 320 |
+| 2 일차: 운영 | 운영 현장 줄 1.1 → 1.2·1.2a → 1.3 → 1.4(팔레트마다) → 1.5 초기 → 4 절 `imu-level` → 1.6(C13 감시 예외 포함, 아래) → 최종 S5 → 결속 기록 → 1.7 → 운영 실행(⑩) | 약 245 |
+| 차 안 쓰는 때 | ⑨·⑨a·⑨b(Jetson 만, 콘솔을 내린다; PR 대기 시간도 된다) | 약 55–85 |
+| 오프라인 | ⑪(2 일차 기록으로) | — |
+
+1 일차가 약 5.3 시간이라 반나절을 넘는다. 모자라면 ②a·②b·③·④a 를 다음 실차 날로 넘긴다(모두 기록·준비 줄이라 조사와
+운영 판정에 들어가지 않는다). 줄마다 숫자는 장에 적힌 값(⓪·④·⑥·⑧a·0 절·조사·1.1·1.3·1.4)이고 나머지는 추정이다.
+C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일차에 더한다.
+
+**C13 감시 값(watch `current`·`wheel`).** 재는 줄이 없다. 사용자 방침(2026-12-05: 정확도·품질 미달은 경고와 기록 뒤 진행)에
+따라 2 일차는 이 둘을 막지 않고 지나간다. 다만 지금 코드에는 C13 의 세션 우회가 없다(`_provenance_reasons` 는 총괄 예외만 건너뛴다).
+그래서 2 일차 운영 실행 전에 `config/real/s10_preconditions.yaml` `config_exceptions` 에 두 줄을 PR 로 넣는다:
+`{file: watch, key: current, decision_id: <총괄 결정 ID>}`·`{file: watch, key: wheel, decision_id: <같은 ID>}`. 예외는 시작 경고에
+나오지 않는다(`operating_warnings` 는 LiDAR 장착·보정 ID 대조·C12 정확도 값만 낸다). 경고로 보이게 하려면 그 둘을 `NOMINAL_WARN` 으로 옮기는 코드 PR 이 따로 든다.
+`s10_preconditions.yaml` 은 `stop_files` 가 아니므로 결속은 깨지지 않는다.
+
+**(선택) 1 일차 끝 감시 값 기록(손작업 0–5 분).** 그날 원격조종 기록(⑥·0-S8·⑧a 의 `~/teleop_runs`)에 채널별 `current_ma`
+와 바퀴 목표·실측 속도가 이미 있다. 더 할 손작업은 필요하면 바퀴를 띄우고 R2 끝까지 10 초 한 번(무부하 최대 전류·속도)뿐이다.
+값과 규칙(정상 주행 최대 대비 여유)은 Claude 가 그 기록으로 제안하고 총괄이 정한다. 정해지면 `safety_watch.yaml` 을 1.6 전에
+고치고 위 예외는 넣지 않는다.
+
+### 운영 실행이 열리는 데 필요한 것 (main `fea65d600` 설정으로 `operating_preconditions` 를 돌린 거부 16 개)
+
+| 거부 | 채우는 줄 |
+|---|---|
+| C1 `board:no_state`·`no_usb_product`·`no_usb_serial` | 보드를 붙이면 사라진다 |
+| C5 `lidar:first_beam_err_s`·`basis`·`applies_to` | 조사 0 절 0-1–0-6(7a-3) |
+| C2 `s5_safety`·`iwdg_evidence` | 운영 현장 줄 1.1·1.5·1.6 |
+| C3 `fault_detection` | 1.3 |
+| C11 `lift` | 1.4 — `binds.test_pallet` 이 등록 S10-A 의 `pallet.id` 와 같아야 하므로 **팔레트마다** 기록을 바꾼다(두 팔레트면 1.4 를 두 번, 실행 전에 그 팔레트의 기록으로) |
+| C13 `stop_model`, layer `latency_s`·`decel_mps2` | 1.5·1.6 |
+| C12 `vehicle:wheel_count_sign.right` | ⑧ — R MT 수리가 선행이다. 안 되면 2 일차 운영 실행 불가(맨 위 주의) |
+| C13 `watch:current`·`watch:wheel` | 재는 줄이 없다 — 2 일차는 총괄 예외 두 줄(위 "C13 감시 값"), 1 일차 끝 선택 기록으로 값이 정해지면 그 값 |
+
+이 밖에 운영 ARM·제출은 C7(`imu:unqualified`, `imu.yaml` 지연 상한 미측정)에 걸린다. 운영 현장 줄 4 절대로 세션 `imu` 우회를
+쓰거나 적격 IMU 근거가 있어야 운반이 돈다. 우회로 돌면 IMU 가 루프에 들어가지 않아 ⑩ 의 깊이 판정은 `unmeasured`(`tilt_unknown`)로 남는다 — 그날 ⑩ 은 사진·자 기록과 원자료 수집까지이고, 판정은 적격 IMU 뒤에 한다.
 
 ## 근거
 
