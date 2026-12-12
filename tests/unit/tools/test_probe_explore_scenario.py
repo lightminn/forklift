@@ -726,3 +726,25 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     keys = [(sc["scan_id"], look["stamp_s"]) for look in rep["looks"] for sc in look["scans"]]
     assert len({sc["scan_id"] for look in rep["looks"] for sc in look["scans"]}) <= 12 < len(keys)
     assert not any((look.get("skipped") or {}).get("used_before") for look in rep["looks"][-3:])
+
+
+def test_the_permit_region_is_moved_into_the_site_frame_by_the_poses_of_one_state():
+    # PR-4d: the permit keeps its own frame (here 2 m and 90 degrees off the site's); a region 1 m ahead and 0.4 m to
+    # the right of the permit's rear axle lands 1 m ahead and 0.4 m to the right of the site pose the leg drove on
+    site = (3.0, 1.0, math.radians(-50))
+    q = (-2.0, 5.0, math.radians(40))
+    c, s = math.cos(q[2]), math.sin(q[2])
+    cell = (q[0] + 1.0 * c + 0.4 * s, q[1] + 1.0 * s - 0.4 * c)
+    events = [{"event": "permit_blocked", "pose": {"x_m": 9.0, "y_m": 9.0, "yaw_rad": 0.0},
+               "permit": {"blocked": "occupied", "pose": [0.0, 0.0, 0.0], "region_xy_m": [[0.0, 0.0, 0.1, 0.1]]}},
+              {"event": "stuck"},
+              {"event": "permit_blocked", "pose": {"x_m": site[0], "y_m": site[1], "yaw_rad": site[2]},
+               "permit": {"blocked": "occupied", "pose": list(q), "region_xy_m": [[*cell, 0.3, 0.1]]}}]
+    (x, y, length, width, yaw), = lcp.permit_region_site(events)
+    cs, ss = math.cos(site[2]), math.sin(site[2])
+    assert (x, y) == pytest.approx((site[0] + 1.0 * cs + 0.4 * ss, site[1] + 1.0 * ss - 0.4 * cs))
+    assert (length, width) == (0.3, 0.1) and yaw == pytest.approx(site[2] - q[2])
+    # the last block decides: one for another reason (or without a region) gives none
+    other = {"event": "permit_blocked", "pose": {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0},
+             "permit": {"blocked": "unknown", "pose": [0, 0, 0], "region_xy_m": [[0, 0, 0.1, 0.1]]}}
+    assert lcp.permit_region_site(events + [other]) == [] and lcp.permit_region_site([{"event": "stuck"}]) == []

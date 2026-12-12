@@ -426,6 +426,12 @@ def test_a_blocked_answer_records_what_it_met_and_a_free_one_clears_it():
     dists = [math.hypot(x, y) for x, y in rec["cells_xy_m"]]
     assert dists == sorted(dists)
     assert rec["outline_m"] == pytest.approx(1.325 - 1.29, abs=1e-3)
+    # PR-4d: the occupied region round the blocked cells -- the whole wall the arc met, 1 m long at x 1.325
+    region = rec["region_xy_m"]
+    assert region and all(len(r) == 4 for r in region)
+    ys = [(r[1] - r[3] / 2, r[1] + r[3] / 2) for r in region]
+    assert all(r[0] == pytest.approx(1.325) and r[2] == pytest.approx(0.05) for r in region)
+    assert min(a for a, _ in ys) < -0.3 and max(b for _, b in ys) > 0.3  # past the arc's own cells, within 0.5 m
     free_ = snapshot()
     assert bp.limit(free_, 2, 0.1, {"low": 0.1}, **kw)[1] == "ok" and bp.last_block is None
 

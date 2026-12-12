@@ -1849,6 +1849,31 @@ async def tour_scenario(p: Probe, args):
 T_REFERENCE_TRIES = 3
 
 
+def permit_region_site(events):
+    """The last permit block of a leg on occupied cells, its region (the permit's snapshot frame, axis-aligned) in
+    the site frame: each rectangle moved by the site pose the leg drove on against the permit's own pose of the same
+    state (both the rear axle), so whatever frame the permit keeps (SLAM o odometry, the bridge's odometry) is
+    never needed. [] when there is none."""
+    for ev in reversed(events or []):
+        if ev.get("event") != "permit_blocked":
+            continue
+        pm, ps = ev.get("permit") or {}, ev.get("pose") or {}
+        if (pm.get("blocked") != "occupied" or not pm.get("region_xy_m") or pm.get("pose") is None
+                or ps.get("x_m") is None):
+            return []
+        q = [float(v) for v in pm["pose"]]
+        site = (float(ps["x_m"]), float(ps["y_m"]), float(ps["yaw_rad"]))
+        c, s_ = math.cos(q[2]), math.sin(q[2])
+        out = []
+        for x, y, length, width in pm["region_xy_m"]:
+            u, v = (x - q[0]) * c + (y - q[1]) * s_, -(x - q[0]) * s_ + (y - q[1]) * c
+            cs, ss = math.cos(site[2]), math.sin(site[2])
+            out.append((site[0] + u * cs - v * ss, site[1] + u * ss + v * cs, float(length), float(width),
+                        site[2] - q[2]))
+        return out
+    return []
+
+
 async def explore_scenario(p: Probe, args):
     """Plan 2026-10-27 A-v6 (PR-2a): the autonomous survey's explorer drives the survey epoch as an automatic operator.
 
@@ -2579,6 +2604,16 @@ async def explore_scenario(p: Probe, args):
                        else "stalled" if gave_up else str(leg_end))
             rep["legs"][-1]["goal_off_m"] = off
             rep["legs"][-1]["outcome"] = outcome
+            if gave_up and outcome != "arrived":
+                # the driver gave the leg up while the drive permit held it on occupied cells (PR-4d, plan 6.7 "재발 시
+                # 적용안"): the occupied region the permit grew round them goes into the next plans as a temporary
+                # obstacle -- else the planner, keeping its own clearance from what it mapped, gives the same path
+                # back (Isaac crate match, 2026-12-13: three returns held at their start on a cell 0.4 m off the side)
+                region = permit_region_site(driver.events)
+                if region:
+                    here_ = pose_of(p.state)
+                    here_ = rear if here_ is None else to_site(here_, start_t)
+                    rep["legs"][-1]["permit_region"] = {"rects": len(region), "cells": ex.hold_region(region, here_)}
             ex.report(outcome)
         rep["summary"] = ex.summary()
     rep["end"] = end or ex.end

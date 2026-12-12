@@ -21,8 +21,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.control.drive_permission import DrivePermission, arc_poses, block_record
+from forklift_core.control.drive_permission import (
+    DrivePermission,
+    arc_poses,
+    block_record,
+)
 from forklift_core.control.speed_chain import creep, slew_cap_stop
+from forklift_core.mission.permit_stop import blocked_rectangles
 
 KAPPA_STEP = 0.05  # 1/m between the arcs of the bundle
 REFRESH_M = 0.25  # BundlePermit installs again after this much driving
@@ -178,6 +183,9 @@ class TeleopLift:
         if loaded and self.loaded_tolerance_m is not None:
             a = max(a, float(self.loaded_tolerance_m))
         return float(min(measured + a, max(measured - a, target)))
+
+
+REGION_RECTS_KEPT = 24  # the block record's region rectangles (PR-4d): a 0.5 m region is a few dozen cells at most
 
 
 class TeleopDrive:
@@ -358,5 +366,13 @@ class BundlePermit:
             cells, verified = perm.path_check.blocked_cells, found[3]
         if reason not in ("occupied", "unknown", "edge"):
             cells = ()  # an answer stopped for another reason (stale evidence, a silent sensor) met no cell
-        return block_record(snapshot, cells, reason=reason, check=check, verified_m=verified, curvature_inv_m=kappa,
-                            direction=direction, pose=pose, footprint=footprint)
+        rec = block_record(snapshot, cells, reason=reason, check=check, verified_m=verified, curvature_inv_m=kappa,
+                           direction=direction, pose=pose, footprint=footprint)
+        if reason == "occupied" and snapshot is not None and cells:
+            # the occupied region the blocked cells belong to (0.5 m, 8-connected, the scene replan's
+            # blocked_rectangles on the same snapshot), axis-aligned [x, y, length, width] in the snapshot's frame
+            # (the pose's own): the autonomous survey's explorer plans its next leg round it (PR-4d)
+            rects = blocked_rectangles(snapshot, cells)[:REGION_RECTS_KEPT]
+            rec["region_xy_m"] = [[round(r.x_m, 3), round(r.y_m, 3), round(r.length_m, 3), round(r.width_m, 3)]
+                                  for r in rects]
+        return rec

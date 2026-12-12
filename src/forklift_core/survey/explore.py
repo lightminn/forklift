@@ -58,6 +58,7 @@ import numpy as np
 from ..planning.geometry import Bounds, Footprint, Pose2D
 from ..planning.grid_collision import OccupancyGrid, make_checker
 from ..planning.hybrid_astar import PlannerConfig, PlanResult, plan_hybrid_astar
+from ..planning.pallet_mission import RETURN_START_BACKOFF_CAP_M, _backed_off
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 
@@ -107,6 +108,9 @@ class ExploreConfig:
     time_budget_s: float = 900.0
     path_budget_m: float = 150.0
     return_attempts: int = 3
+    # a plan from a start the permit's region (PR-4d) leaves inside the clearance backs straight off first, up to this
+    # far (the mission return's backoff, real 8.1 #919: the straight checked against the truck's own outline only)
+    held_backoff_m: float = RETURN_START_BACKOFF_CAP_M
     # a return cut by a look stop (PR-4c) is no attempt, this many times; after them it counts (Codex PR-4c r2 P2-2:
     # refunded without end, the way home had no limit of its own -- at a look every 3 m this is about 24 m)
     return_look_stops: int = 8
@@ -178,6 +182,9 @@ class ExploreMap:
         # in the pass/hit counts (no frontier, no gain, no wall over a known free cell), cleared by the next scan
         # placed with confidence (Codex PR-4c r2 P2-4: counted as hits, two refused scans turned a free cell occupied)
         self.soft = np.zeros((self.nx, self.ny), bool)
+        # the occupied region round the cells the drive permit blocked a stalled leg on (PR-4d), as the permit's own grid
+        # grows them: a temporary obstacle for the next plans only, cleared when a leg arrives or stops to look
+        self.held = np.zeros((self.nx, self.ny), bool)
         cx = self.x0 + (np.arange(self.nx) + 0.5) * r
         cy = self.y0 + (np.arange(self.ny) + 0.5) * r
         self.cx, self.cy = np.meshgrid(cx, cy, indexing="ij")
@@ -323,6 +330,27 @@ class Explorer:
                 free: bool = True) -> dict:
         return self.map.add_scan(lidar, ranges, angle_min_rad, angle_increment_rad, rear, self.footprint, free=free)
 
+    def hold_region(self, rects, rear: tuple) -> int:
+        """The drive permit's occupied region round the cells it held a stalled leg on (PR-4d, plan 6.7 "재발 시
+        적용안"): ``rects`` (x, y, length, width, yaw) in the site frame. Every cell a rectangle (grown half a cell)
+        covers is a temporary obstacle for the next plans -- the planner keeps its own 0.10 m from what it mapped while
+        the permit's grid marks the same things wider (Isaac 27499: 0.18-0.26 m at 1-2 m), so the same path came back
+        from every replan. Cells inside the truck's outline at ``rear`` are left out (the truck stands there). Cleared
+        when a leg arrives or stops to look. Returns the cells added."""
+        m = self.map
+        add = np.zeros_like(m.held)
+        h = self.cfg.resolution_m / 2.0
+        for x, y, length, width, yaw in rects:
+            c, s_ = math.cos(yaw), math.sin(yaw)
+            u = (m.cx - x) * c + (m.cy - y) * s_
+            v = -(m.cx - x) * s_ + (m.cy - y) * c
+            add |= (np.abs(u) <= length / 2 + h) & (np.abs(v) <= width / 2 + h)
+        add &= ~_inside_outline(m.cx, m.cy, rear, self.footprint, 0.0)
+        new = int((add & ~m.held).sum())
+        m.held |= add
+        self._event("permit_region", rects=len(rects), cells=new, held=int(m.held.sum()))
+        return new
+
     def move_start(self, rear: tuple) -> None:
         """The handover pose as the standing-look match placed it (PR-4c: M3 against the start T's reference): the
         planning grid's never-seen cells under the truck are taken there (Codex r2 P2-5)."""
@@ -349,6 +377,7 @@ class Explorer:
         for pose in {self.start, self.home}:
             body |= _inside_outline(self.map.cx, self.map.cy, pose, self.footprint, self.cfg.body_margin_m)
         blocked |= self.map.soft & ~body
+        blocked |= self.map.held
         return OccupancyGrid(self.map.x0, self.map.y0, self.cfg.resolution_m, blocked)
 
     def free_cells(self, states: np.ndarray | None = None) -> int:
@@ -572,6 +601,9 @@ class Explorer:
         """Close the last drive: ``arrived`` or a stall/permit stop reason (standing scans already observed); ``look``
         is a leg cut short on purpose to look and match (PR-4c) -- neither a cluster's failure nor a return attempt."""
         p, self.pending = self.pending, None
+        if outcome in ("arrived", "look") and self.map.held.any():
+            self.map.held[:] = False  # the truck got past it (PR-4d): the permit's region was for the replans only
+            self._event("permit_region_cleared", outcome=outcome)
         if outcome == "look" and p is not None and p["kind"] == "return":
             # the standing-look match's stop on the way home (PR-4c): the truck drove part of the return and stopped
             # to look -- a step home, not a failed attempt (up to return_look_stops); the next decision plans the
@@ -660,8 +692,24 @@ class Explorer:
         import time
 
         limit = self.cfg.plan_deadline_s if deadline_s is None else deadline_s
-        return plan_hybrid_astar(Pose2D(*rear), Pose2D(*goal), (), self.footprint, self.search_bounds(rear),
-                                 planner or self.planner, occupancy=grid, deadline=time.monotonic() + limit)
+        config = planner or self.planner
+        bounds = self.search_bounds(rear)
+
+        def plan_from(start: Pose2D) -> PlanResult:
+            return plan_hybrid_astar(start, Pose2D(*goal), (), self.footprint, bounds, config, occupancy=grid,
+                                     deadline=time.monotonic() + limit)
+
+        start = Pose2D(*rear)
+        direct = plan_from(start)
+        if direct.status != "invalid_start" or not self.map.held.any() or self.cfg.held_backoff_m <= 0.0:
+            return direct
+        # the permit's region (PR-4d) leaves the start inside the clearance: straight back first, the straight checked
+        # against the truck's own outline only, the plan from its end at the full clearance (real 8.1 #919's rule)
+        out = _backed_off(start, direct, plan_from, (), self.footprint, bounds, config.clearance_m, (), 0.0,
+                          self.cfg.held_backoff_m, grid)
+        rec = getattr(out, "start_backoff", None) or {}
+        self._event("start_backoff", status=rec.get("status"), length_m=rec.get("length_m"), plan=out.status)
+        return out
 
     def _goal_key(self, goal: tuple) -> tuple:
         return (round(goal[0], 2), round(goal[1], 2), round(math.remainder(goal[2], 2 * math.pi), 2))
