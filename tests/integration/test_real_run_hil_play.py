@@ -94,19 +94,23 @@ def mirror_error(axis, trace) -> float:
 
 
 def test_the_compensation_keeps_the_loop_on_the_wheel_side_truth(mcu_model, tmp_path):
-    none_end, _, none_axis, _, none_trace = transport_with_play(mcu_model, tmp_path, "none")
+    none_end, _, none_axis, none_code, none_trace = transport_with_play(mcu_model, tmp_path, "none")
     fixed_end, fixed_rows, fixed_axis, code, fixed_trace = transport_with_play(
         mcu_model, tmp_path, "fixed", extra=["--vehicle", str(vehicle_with_entry(tmp_path))])
     n, f = none_end["hil_wheel_truth"], fixed_end["hil_wheel_truth"]
     print(f"\nmirror error none {mirror_error(none_axis, none_trace):.5f} fixed {mirror_error(fixed_axis, fixed_trace):.5f}")
     print(f"\nHIL play none ({none_end['reason']}): {n}\nHIL play fixed ({fixed_end['reason']}): {f}")
-    for end, tr, axis, trace in ((none_end, n, none_axis, none_trace), (fixed_end, f, fixed_axis, fixed_trace)):
+    for end, tr, axis, trace, rc in ((none_end, n, none_axis, none_trace, none_code),
+                                     (fixed_end, f, fixed_axis, fixed_trace, code)):
         # both records complete (the uncompensated run's too: its gap is read from them -- Codex PR-2b r1 P2)
         assert end["record_incomplete"] is None and "hil_truth_log" not in end, end
         base.model_complete(end)
         # ended by itself: done, or its own deadline (the uncompensated run may not finish) -- with its closing
         assert end["reason"] in ("mission_done", "deadline_before_done", "deadline"), end["reason"]
         assert end["closing"] == "confirmed", end
+        # the claim released and the exit code the end reason gives: 0 done, 1 its deadline (Codex PR-2b r3 P2)
+        assert end.get("claim_released") is True, end
+        assert rc == (0 if end["reason"] == "mission_done" else 1), (rc, end["reason"])
         assert tr["steer_play"] == [0.04, 0.03, 0.0] and tr["states"] > 100 and len(trace) == tr["states"]
         assert tr["steer_missing"] == 0, tr  # every STATE's truth checkable
         # the mirror is the plant's wheel on every STATE, driving included (the KTH's counts and the STATE rate apart)
