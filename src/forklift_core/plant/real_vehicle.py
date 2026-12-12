@@ -312,7 +312,7 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     prov["wheel_rate_limit"] = _provenance(rl, "wheel_rate_limit")
     sc = data["steering_control"]
     if not isinstance(sc, dict) or not {*_STEERING_CONTROL, "provenance"} <= set(sc) \
-            or not set(sc) <= {*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL, "provenance"}:
+            or not set(sc) <= {*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL, "provenance", "play_compensation"}:
         raise ValueError(f"steering_control must hold {list(_STEERING_CONTROL)} and provenance "
                          f"(optional {list(_STEERING_CONTROL_OPTIONAL)})")
     control = {k: _positive(sc[k], f"steering_control.{k}") for k in (*_STEERING_CONTROL, *_STEERING_CONTROL_OPTIONAL)
@@ -323,6 +323,10 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
     if q_straight is None or not q_lo + margin < q_straight < q_hi - margin:
         raise ValueError("steering_control.command_margin_rad must leave both sides of straight ahead")
     prov["steering_control"] = _provenance(sc, "steering_control")
+    if "play_compensation" in sc:
+        # the fixed play compensation (docs/plans/2026-12-12-real-play-compensation.md D1): kept as written, read again
+        # below against the finished map and AUTO range; absent is today's behaviour (no key at all)
+        control["play_compensation"] = sc["play_compensation"]
     tl = data["teleop_speed_limit"]
     if not isinstance(tl, dict) or set(tl) != {"mps", "provenance"}:
         raise ValueError("teleop_speed_limit must hold mps and provenance")
@@ -394,6 +398,10 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
                                 jump, lift, duty_sign, kff, start_duty, count_sign)
     if partial.enc_gap_max_us < 2000:
         raise ValueError("encoder_jump_limit.rad_s: the read-gap limit it gives is under 2 ms")
+    if "play_compensation" in control:
+        from forklift_core.plant.real_play import play_for_vehicle  # real_play imports this module
+
+        play_for_vehicle(control["play_compensation"], partial)  # D3: an incomplete entry refuses the file
     return RealVehicleConfig(wheelbase, track, radius, tuple(counts), rate, steering, prov,
                              _calibration_id(partial.resolved_values()), control, teleop, jump, lift, duty_sign, kff,
                              start_duty, count_sign)

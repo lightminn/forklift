@@ -204,5 +204,16 @@ Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010
   m (motor pose) against 1.4972 m (wheel pose) around the 1.5 m hold limit. Accepted (rule input, not a measured
   physical value -- the change policy's own call): the hold limit bounds dead-reckoning growth, and the wheel-side
   travel is the truer one; the difference (0.3 %) is the motor pose's own error, and it exists only while on.
-- PR-2: the standing presteer on an unknown contact side, the loader taking the field (with the outline margin check
-  in the autonomy assembly), the HIL transport `fixed` against absent, runs29.
+- PR-2a: the vehicle file takes `steering_control.play_compensation` (read through the same parser; an incomplete
+  entry refuses the file, so no run is assembled and nothing is armed; host only, the calibration ID unchanged) and
+  `RealKinematics` builds the model from it; the standing presteer (`RealPlayModel.presteer_target`, the core zeroes
+  the wheels and turns the motor one full play upper bound plus two side bands toward the centre, or the way with room,
+  until the contact side is known; one `play_presteer` warning per start; never on a hold or outside path following);
+  the run's assembly refuses an entry whose `e` breaks the outline margin (`play_outline_refusal`: the steering map's
+  steepest change over e, the permit's stop distance at the S10 speed cap, the largest outline radius of the unloaded
+  and loaded footprints, against the permit's envelope -- e about 0.015 rad passes at today's values) and records the
+  entry; `tools/play_compensation_entry.py` turns rows 4 / 4a into the entry (only clean conditions whose learned halves
+  lie within row 4's e; the rest stay off, warned), and the order sheet's rows 4 / 4a say what to note for it.
+- PR-2b: the HIL transport `fixed` against absent. The MCU model has no play and the HIL LiDAR is cast from the loop's
+  own odometry pose, so this needs a dead band in the model's steering plant (KTH on the motor side) and a wheel-side
+  truth pose it records; then a transport each way, runs29.

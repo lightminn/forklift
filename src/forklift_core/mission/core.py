@@ -8041,8 +8041,18 @@ class MissionCore:
         the STATE path (``odom_history.odometry_step``: one place judges a reading and re-references, Codex PR-1b r1);
         the gate is ``real_play_gate``'s."""
         q = float(np.asarray(actual_steering, dtype=float)[0])  # the model is fed on the STATE path (odometry_step)
+        self._play_presteer_t = None  # set again below on a presteer tick only
         if held_ or not math.isfinite(q) or not self._real_play_applies():
             return target_steering
+        if requested_speed != 0.0:
+            fresh = play.presteer_started() is False
+            pre = play.presteer_target(q)
+            if pre is not None:
+                # D2b: the contact side unknown -- no translation; the motor turns one full play one way standing
+                if fresh:
+                    self.hooks.warn(t, "play_presteer", {"from_rad": q, "target_rad": pre, "phase": self.ms.phase})
+                self._play_presteer_t = t
+                return np.array([pre])
         return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
 
     def real_play_gate(self, t: float, requested_speed: float) -> bool:
@@ -8983,6 +8993,10 @@ class MissionCore:
         elif getattr(options, "low_clearance_guard", "off") == "on":
             # no slew without the obstacle layer: the guard's cap as a step (plan D4)
             wheel_speed = self._low_clearance_capped(t, wheel_speed)
+        if play is not None and getattr(self, "_play_presteer_t", None) == t:
+            wheel_speed = 0.0  # the standing presteer (D2b): nothing translates while the contact side is unknown
+            if obstacle is not None and options.obstacle_act:
+                state["command_speed"] = 0.0
         if wheel_curvature is None:  # a latched refusal on an unknown steering: zero wheels, no curvature
             drive = kin.stopped(steering_command)
         else:

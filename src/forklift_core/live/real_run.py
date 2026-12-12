@@ -2074,6 +2074,20 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                             scan_period_s=scan_period_s, state_delay_s=state_delay_s,
                                             v_scan_mps=1.5 * float(cfg.max_speed_mps), kappa_max_inv_m=kappa,
                                             hall=hall)
+    play_ = getattr(kin, "play", None)
+    if play_ is not None:
+        # the fixed play compensation (plan 2026-12-12-real-play-compensation D1, Codex plan review 6 P1): each side's
+        # error bound over the stop distance at the AUTO speed cap must keep the outline (fork tips and load
+        # included) within the permit's envelope, else no run; the entry itself was checked when the file was read
+        from forklift_core.plant.real_play import play_outline_refusal
+
+        why_ = play_outline_refusal(play_.comp, vehicle.steering, perm_cfg.stopping,
+                                    envelope_m=float(perm_cfg.envelope_offset_m),
+                                    footprints=[prep.geometry.unloaded_footprint, prep.geometry.loaded_footprint],
+                                    max_speed_mps=float(cfg.max_speed_mps))
+        if why_ is not None:
+            raise AssemblyRefused([why_])
+        _emit(events, {"t": "play_compensation", **play_.record()})
     grid_cfg = layer_grid_for(grid_cfg, sources.client, replay=prep.replay is not None,
                               keep_file=bool(getattr(prep.paths, "layer_file_inside_free", False)))
     # PR-c1 C5: the per-scan inside-body gate from the layer file's 4b mapping (counts per metre only from a measured

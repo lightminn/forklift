@@ -121,8 +121,14 @@ class RealKinematics:
         self.presteer_threshold_rad = sc["presteer_threshold_rad"]
         self.straight_threshold_rad = sc["straight_threshold_rad"]
         # the fixed play compensation (docs/plans/2026-12-12-real-play-compensation.md D2a): a RealPlayModel when
-        # steering_control.play_compensation is given, else None -- every value below exactly as before
+        # steering_control.play_compensation is given, else None -- every value below exactly as before. Inert until the
+        # real loop's gate turns it on for a listed segment (teleop and the simulation never do)
         self.play = None
+        entry = sc.get("play_compensation")
+        if entry is not None:
+            from forklift_core.plant.real_play import RealPlayModel, play_for_vehicle
+
+            self.play = RealPlayModel(play_for_vehicle(entry, cfg))
 
     def command(self, speed_mps: float, curvature_inv_m: float) -> RealDrive | DriveRefusal:
         out = rear_drive_command(speed_mps, curvature_inv_m, self.cfg)
