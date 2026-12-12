@@ -2527,9 +2527,10 @@ async def explore_scenario(p: Probe, args):
                     leg_end = "odometry_restart"
                     break
                 track_odom(p.state)
-                if permit_region_rel(p.state, (0.0, 0.0, 0.0)):
-                    # kept before the driver's zero goes out: a stand's state may check the other direction (Codex
-                    # PR-4d r2 P2-3)
+                if (permit_region_rel(p.state, (0.0, 0.0, 0.0)) and driver.replan_request is None
+                        and getattr(driver, "_replan_wait", None) is None):
+                    # kept until the driver decides to stop, before its zero goes out: a stand's state may check the
+                    # other direction and block on another cell (Codex PR-4d r2 P2-3, r3 P2-2)
                     ls_ = leg_state(p.state)
                     lp_ = (ls_ or {}).get("pose") or {}
                     if lp_.get("x_m") is not None:
@@ -2618,6 +2619,11 @@ async def explore_scenario(p: Probe, args):
                        else "interrupted" if leg_end in ("correction", "path_budget")
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
                        else "stalled" if gave_up else str(leg_end))
+            need_ = (ex.pending or {}).get("prefix_need_m")
+            if outcome == "arrived" and need_ is not None and float(driver.best) < float(need_) - 0.02:
+                # the backoff leg "arrived" within the tracker's tolerance short of the clear pose (r3 P2-1): no
+                # arrival -- the region is dropped and the next decision plans from where the truck stands
+                outcome = "stalled"
             rep["legs"][-1]["goal_off_m"] = off
             rep["legs"][-1]["outcome"] = outcome
             ex.report(outcome)

@@ -68,6 +68,7 @@ from ..planning.pallet_mission import RETURN_START_BACKOFF_CAP_M, _backed_off
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 _NO_BOUNDS = Bounds(-1e6, 1e6, -1e6, 1e6)  # a rectangle against the outline alone
+PREFIX_PAST_M = 0.12  # a backoff leg is driven this far past its checked distance (the tracker stops within 0.10 m)
 HELD_BACKOFFS = 2  # backoff legs for one permit region (PR-4d): a second when the first stopped short of its end
 
 
@@ -450,6 +451,11 @@ class Explorer:
         finally:
             self._held_now = []
         if d.kind not in ("goto", "return"):
+            if self.held_rects:
+                # what this decision's search found round the region expires with it (Codex PR-4d r3 P2-3: a detour
+                # past the budget left the cluster budget-limited and the next decision ended the exploring)
+                self.tried_goals.clear()
+                self.budget_limited.clear()
             self._drop_region("no_drive")
         return d
 
@@ -758,8 +764,9 @@ class Explorer:
         # the permit's region (PR-4d) leaves the start inside the clearance: straight back first -- its end clear of
         # the region and the map at the full clearance, the straight itself of the region at its own geometry and the
         # map with the outline alone -- and the plan from its end (real 8.1 #919's rule)
+        # (searched PREFIX_PAST_M further than the limit, so the clear run reaches past the tracker's tolerance)
         out = _backed_off(start, direct, plan_from, held, self.footprint, bounds, config.clearance_m, held, 0.0,
-                          self.cfg.held_backoff_m, grid)
+                          self.cfg.held_backoff_m + PREFIX_PAST_M, grid)
         rec = getattr(out, "start_backoff", None) or {}
         self._event("start_backoff", status=rec.get("status"), length_m=rec.get("length_m"), plan=out.status)
         return out
@@ -771,7 +778,13 @@ class Explorer:
         rec = getattr(plan, "start_backoff", None) or {}
         if rec.get("status") != "prefix" or self.pending is None:
             return plan
-        length = float(rec["length_m"])
+        need = float(rec["length_m"])
+        # driven past the tracker's arrival tolerance (10 cm) within the straight's clear run, so the leg ends where
+        # the backoff was checked, not on its first tick standing (Codex PR-4d r3 P2-1); the probe still calls a leg
+        # that fell short of ``need`` no arrival
+        last = rec.get("last_m")
+        length = need if last is None else max(need, min(float(last), need + PREFIX_PAST_M))
+        self.pending["prefix_need_m"] = need
         sx, sy, syaw = (float(v) for v in plan.poses[0])
         n = max(1, int(math.ceil(length / 0.04)))
         f = np.linspace(0.0, 1.0, n + 1)
@@ -779,7 +792,7 @@ class Explorer:
                                  np.full(n + 1, syaw)))
         self.pending["prefix"] = True
         self.held_backoffs += 1
-        self._event("backoff_leg", kind=self.pending["kind"], length_m=length, n=self.held_backoffs)
+        self._event("backoff_leg", kind=self.pending["kind"], length_m=length, need_m=need, n=self.held_backoffs)
         return replace(plan, poses=poses, directions=np.full(n + 1, -1, dtype=np.int8), curvatures_inv_m=np.zeros(n + 1),
                        length_m=length)
 

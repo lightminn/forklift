@@ -4,7 +4,6 @@ decision only, and the straight backoff when it alone leaves the start inside th
 
 from __future__ import annotations
 
-import math
 import sys
 from pathlib import Path
 
@@ -57,8 +56,10 @@ def test_a_region_beside_the_tips_backs_the_return_straight_off_as_its_own_leg()
     ex.hold_region([SIDE], AT)
     d = ex.decide(AT, 0.0, 0.0)
     assert d.kind == "return" and ex.return_tries == 1, ex.events[-3:]
-    length = d.plan.length_m
-    assert 0.0 < length <= ex.cfg.held_backoff_m and ex.pending["prefix"] and ex.held_backoffs == 1
+    length, need = d.plan.length_m, ex.pending["prefix_need_m"]
+    # driven past the tracker's 10 cm tolerance beyond the checked distance, within the straight's clear run (r3 P2-1)
+    assert 0.0 < need <= ex.cfg.held_backoff_m + 0.12 and need + 0.10 < length
+    assert ex.pending["prefix"] and ex.held_backoffs == 1
     assert (d.plan.directions == -1).all() and np.allclose(d.plan.curvatures_inv_m, 0.0)
     assert np.allclose(d.plan.poses[-1], (AT[0] - length, 0.0, 0.0))
     ex.report("arrived")
@@ -92,3 +93,13 @@ def test_clusters_are_not_failed_by_plans_the_region_was_in():
     ex.hold_region(wall, AT)
     ex.decide(AT, 0.0, 0.0)
     assert not any(e["event"] == "cluster_failed" and e["why"] == "plan_failed" for e in ex.events)
+
+
+def test_a_held_detour_past_the_budget_leaves_nothing_behind_once_dropped():
+    # r3 P2-3: the search round the region found only legs past the budget; that is not kept once the region goes
+    ex = _seen_explorer(at=AT)
+    wall = [(AT[0] + x, y, 0.1, 0.1, 0.0) for x in np.arange(-1.0, 2.6, 0.1) for y in (-0.55, 0.55)]
+    ex.hold_region(wall, AT)
+    d = ex.decide(AT, 0.0, ex.cfg.path_budget_m - 0.3)
+    if d.kind == "wait":
+        assert not ex.budget_limited and not ex.tried_goals and ex.held_rects == []
