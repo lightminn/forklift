@@ -2258,7 +2258,8 @@ async def explore_scenario(p: Probe, args):
         picked, still, looked = [], stand is not None, set()
         # why each new scan at this stand was not taken (PR-4c Isaac crate run: four stands in a row took none while
         # the runner logged its scans whole, and the report could not tell why)
-        skipped = {"stamp": 0, "origin": 0, "unusable": 0, "no_pose": 0}
+        skipped = {"stamp": 0, "origin": 0, "unusable": 0, "no_pose": 0, "used_before": 0, "no_id": 0}
+        arrived = set()
         origin_off = [0.0, 0.0]
         if stand is not None:
             origin = laser_at(stand)
@@ -2270,7 +2271,11 @@ async def explore_scenario(p: Probe, args):
                     break
                 for mono, head, body in list(p.scans):
                     sid, lp = head.get("scan_id"), head.get("odom_pose")
-                    if mono < after or sid is None or sid in used_ids or sid in looked:
+                    if mono < after or (sid is not None and sid in looked) or (mono, sid) in arrived:
+                        continue
+                    arrived.add((mono, sid))
+                    if sid is None or sid in used_ids:
+                        skipped["no_id" if sid is None else "used_before"] += 1
                         continue
                     looked.add(sid)
                     if lp is None:
@@ -2381,7 +2386,7 @@ async def explore_scenario(p: Probe, args):
                 used.append({"scan_id": sid, **info})
         counted = ex.map.scans - counted
         rep["looks"].append({"wall": time.monotonic(), "standing": still, "scans": used, "counted": counted,
-                             "skipped": {k: v for k, v in skipped.items() if v},
+                             "arrived": len(arrived), "skipped": {k: v for k, v in skipped.items() if v},
                              "origin_off": [round(v, 4) for v in origin_off] if skipped["origin"] else None,
                              "stamp_s": stand_stamp, "site": None if stand_pose is None or not still
                              else [round(v, 4) for v in to_site(stand_pose, start_t)], "match": match_rec})
