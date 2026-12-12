@@ -75,20 +75,40 @@ def transport_with_play(mcu_model, tmp: Path, name: str, extra=()):
             code = run.finish(signal.SIGTERM, timeout=30)
     rows = run.rows()
     axis = [line.split() for line in (out / "axis.log").read_text().splitlines()]
-    return base.end_of(rows), rows, axis, code
+    trace = [line.split() for line in (out / "hil_truth.log").read_text().splitlines()]
+    return base.end_of(rows), rows, axis, code, trace
+
+
+def mirror_error(axis, trace) -> float:
+    """The largest |mirrored wheel - the plant's wheel| over the STATEs, each against the model's axis rows at its MCU
+    time and one tick either side (a STATE is built on one of them; Codex PR-2b r1 P2)."""
+    import bisect
+
+    t = [int(r[0]) for r in axis]
+    worst = 0.0
+    for r in trace:
+        i = bisect.bisect_left(t, int(r[0]))
+        near = [float(axis[j][9]) for j in (i - 1, i, i + 1) if 0 <= j < len(axis)]
+        worst = max(worst, min(abs(float(r[2]) - w) for w in near))
+    return worst
 
 
 def test_the_compensation_keeps_the_loop_on_the_wheel_side_truth(mcu_model, tmp_path):
-    none_end, _, none_axis, _ = transport_with_play(mcu_model, tmp_path, "none")
-    fixed_end, fixed_rows, fixed_axis, code = transport_with_play(
+    none_end, _, none_axis, _, none_trace = transport_with_play(mcu_model, tmp_path, "none")
+    fixed_end, fixed_rows, fixed_axis, code, fixed_trace = transport_with_play(
         mcu_model, tmp_path, "fixed", extra=["--vehicle", str(vehicle_with_entry(tmp_path))])
     n, f = none_end["hil_wheel_truth"], fixed_end["hil_wheel_truth"]
+    print(f"\nmirror error none {mirror_error(none_axis, none_trace):.5f} fixed {mirror_error(fixed_axis, fixed_trace):.5f}")
     print(f"\nHIL play none ({none_end['reason']}): {n}\nHIL play fixed ({fixed_end['reason']}): {f}")
-    for tr, axis in ((n, none_axis), (f, fixed_axis)):
-        assert tr["steer_play"] == [0.04, 0.03, 0.0] and tr["states"] > 100
-        # the mirror is the plant's wheel (the KTH's counts and the STATE rate apart)
+    for end, tr, axis, trace in ((none_end, n, none_axis, none_trace), (fixed_end, f, fixed_axis, fixed_trace)):
+        # both records complete (the uncompensated run's too: its gap is read from them -- Codex PR-2b r1 P2)
+        assert end["record_incomplete"] is None and "hil_truth_log" not in end, end
+        base.model_complete(end)
+        assert tr["steer_play"] == [0.04, 0.03, 0.0] and tr["states"] > 100 and len(trace) == tr["states"]
+        assert tr["steer_missing"] == 0, tr  # every STATE's truth checkable
+        # the mirror is the plant's wheel on every STATE, driving included (the KTH's counts and the STATE rate apart)
         assert all(len(r) == 10 for r in axis)
-        assert abs(tr["wheel_rad"] - float(axis[-1][9])) < 0.004, (tr["wheel_rad"], axis[-1])
+        assert mirror_error(axis, trace) < 0.004
     # the compensated run completes the mission on the truth
     end = base.complete(fixed_rows, code)
     assert end["reason"] == "mission_done", end["reason"]

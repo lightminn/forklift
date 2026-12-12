@@ -829,10 +829,10 @@ int main(int argc, char **argv)
         /* real play PR-2b: the plant's fixed steering dead band; the wheel starts W0 off the motor (W0 within
            [-UP, DOWN]); the axis log then carries the wheel as a 10th field */
         double up, down, w0 = 0.0;
-        char tail;
-        int got = sscanf(play, "%lf:%lf:%lf%c", &up, &down, &w0, &tail);
-        if (got < 2 || got > 3 || !(up >= 0.0 && up < 0.5) || !(down >= 0.0 && down < 0.5) ||
-            !(w0 >= -up && w0 <= down)) {
+        int n = -1, n3 = -1;
+        bool whole = sscanf(play, "%lf:%lf%n", &up, &down, &n) == 2 && n > 0 &&
+                     (play[n] == '\0' || (sscanf(play + n, ":%lf%n", &w0, &n3) == 1 && n3 > 0 && play[n + n3] == '\0'));
+        if (!whole || !(up >= 0.0 && up < 0.5) || !(down >= 0.0 && down < 0.5) || !(w0 >= -up && w0 <= down)) {
             fprintf(stderr, "--steer-play UP:DOWN[:W0]: 0 <= UP, DOWN < 0.5 rad, -UP <= W0 <= DOWN\n");
             return 2;
         }

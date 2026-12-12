@@ -41,6 +41,12 @@ from forklift_core.mcu_link.messages import LinkDecoder, McuState, StateFlag
 POISON = bytes([0x01]) * 96 + b"\x00"
 READ_CAP = 4096
 _LOST = {errno.EIO, errno.ENXIO, errno.EBADF, errno.ENODEV}
+def _steer_play_arg(spec: str) -> str:
+    from forklift_core.live.hil_truth import steer_play_arg
+
+    return steer_play_arg(spec)
+
+
 RESERVED_MODEL_ARGS = ("--link", "--link-fd", "--duration-ms", "--hil-plant", "--commission-build",
                        "--outputs-locked", "--steer-play")  # --steer-play: only with its truth (--hil-steer-play)
 HIL_FIRST_STATE_S = 2.0
@@ -703,7 +709,7 @@ class HilPty:
                     break
             args = [str(model), "--link-fd", str(master), "--hil-plant", "1",
                     "--duration-ms", str(int(round((float(duration_s) + HIL_MODEL_EXTRA_S) * 1000))),
-                    *map(str, extra_args), *(() if steer_play is None else ("--steer-play", str(steer_play)))]
+                    *map(str, extra_args), *(() if steer_play is None else ("--steer-play", _steer_play_arg(steer_play)))]
             # its own session (process group): a terminal Ctrl-C reaches the runner, which confirms the closing DISARM
             # before it ends the model (6a-2b design 10.3)
             self.proc = subprocess.Popen(args, pass_fds=(master,), start_new_session=True)

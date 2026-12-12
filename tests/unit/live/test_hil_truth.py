@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from forklift_core.live.hil_truth import HilWheelTruth, parse_steer_play
+from forklift_core.live.hil_truth import HilWheelTruth, parse_steer_play, steer_play_arg
 from forklift_core.plant.real_vehicle import RealOdometry, load_real_vehicle
 
 REPO = Path(__file__).resolve().parents[3]
@@ -71,3 +71,19 @@ def test_no_play_is_the_motor_odometry():
         motor.update(s.mcu_time_us, 7, k * 40, k * 40, 0.08)
         tr.on_state(s, motor.pose)
     assert tr.pose == pytest.approx(motor.pose) and tr.summary()["max_gap_m"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_the_models_value_is_the_parsed_numbers():
+    assert steer_play_arg(" 0.04:0.03:0.0 ") == "0.04:0.03:0.0"
+    assert steer_play_arg("4e-2:0.03") == "0.04:0.03:0.0"
+
+
+def test_the_trace_has_each_state_and_a_missing_reading_is_counted():
+    tr = HilWheelTruth(VEHICLE, "0.04:0.03:0.0")
+    tr.on_state(st(0, 0.0), (0.0, 0.0, 0.0))
+    tr.on_state(st(20, 0.10), (0.0, 0.0, 0.0))
+    tr.on_state(st(40, math.nan), (0.0, 0.0, 0.0))
+    lines = [line.split() for line in tr.trace_lines()]
+    assert [int(r[0]) for r in lines] == [0, 20_000, 40_000]
+    assert float(lines[1][2]) == pytest.approx(0.06) and lines[2][1] == "nan" and float(lines[2][2]) == pytest.approx(0.06)
+    assert tr.summary()["steer_missing"] == 1

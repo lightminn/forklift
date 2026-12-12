@@ -1520,6 +1520,11 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
         truth = getattr(held.sources, "hil_truth", None)
         if truth is not None:
             end["hil_wheel_truth"] = truth.summary()  # real play PR-2b: the loop's pose against the wheel side
+            try:  # each STATE's mirrored wheel, compared with the model's axis log (Codex PR-2b r1 P2)
+                with open(Path(args.out_dir) / "hil_truth.log", "w") as fh:
+                    fh.writelines(truth.trace_lines())
+            except OSError as err:
+                end["hil_truth_log"] = f"unwritable:{err}"
         ok = _cleanup(held, prep, record, end)
     return _hil_exit(end, ok, code)
 
