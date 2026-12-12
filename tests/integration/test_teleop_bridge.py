@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from forklift_core.mcu_link.messages import Drive, LinkDecoder, Mode
+from forklift_core.mcu_link.messages import Arm, Drive, LinkDecoder, Mode
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
@@ -851,7 +851,11 @@ def test_a_locked_board_is_never_armed(run):
     r.c.request("arm")
     r.cycles(30)
     assert r.b.host.state.mode == Mode.DISARMED and r.b.arbiter.mode == "STOPPED"
-    assert any(str(x.get("stop", "")).startswith("mcu_arm_refused") for x in r.recs)
+    # refused for the lock, before any ARM reached the board -- not an ARM that failed stale, which stops with the
+    # same mcu_arm_refused prefix (Codex 2026-12-13 P2)
+    assert any(x.get("stop") == "mcu_arm_refused:build_refused: outputs_locked" for x in r.recs), \
+        [x.get("stop") for x in r.recs if x.get("stop")]
+    assert not any(isinstance(m, Arm) for _t, m in r.dev.sent)
 
 
 def test_the_cli_starts_on_the_model_with_an_open_recovery_record_warns_and_records_it(mcu_model, tmp_path,  # noqa: F811
@@ -933,15 +937,30 @@ def test_the_cli_exits_armed_and_leaves_the_mcu_disarmed(mcu_model, tmp_path, mo
                     return
                 time.sleep(tb.CYCLE_S)
 
-        bridge.core.rate.rho_max = 0.05  # D5 3.11: verify within a second of anchors (the operating 0.001 needs tens)
+        # the operating rate guard (rho 0.001), as the shared rig's to_ready: a widened rho 0.05 verified within a
+        # second but made the delay bound's drift up to 5 % of the time since each anchor, so on a loaded ws1 the ARM
+        # met a bound near 0.05 s -- the first ARMED STATE refused stale (job 28274, 0.048 at the ARM, 0.051 at the
+        # receipt) or the link already stale and no arming (job 28280, 0.058): a harness artifact (as job 19326 was
+        # for the rig, 2026-11-16), not the bridge's behaviour
+        a = bridge.arbiter
         cycles(25)
         c.request("lease_request")
         cycles(50)
         c.request("mode_request", to="TELEOP")
         cycles(5)
-        cycles(200, until=lambda r: r.get("rate") == "verified")  # the arrival procedure's order (12.3a)
-        c.request("arm")
-        cycles(60, until=lambda r: r["phase"] == "ready")
+        # the arrival procedure's order (12.3a): the clock verified and no safety latch showing, then the ARM; the
+        # operating check takes ~20 s on the model, 2,500 cycles leave room under ws1 load
+        cycles(2500, until=lambda r: r.get("rate") == "verified" and a.preempt_latch is None)
+        seen["verified"] = bridge.core.rate.verdict == "verified"
+        # each ARM waits for its own end (ready or a stop); only one a host stall ended -- the arbiter's safety latch
+        # (stale / no_feedback) -- is repeated, like the operator, once the latch is released: a retry while an ARM is
+        # still in progress would cancel it with a new arm_gen (Codex 2026-12-13 P2)
+        for _ in range(3):
+            c.request("arm")
+            cycles(300, until=lambda r: r["phase"] == "ready" or bool(r.get("stop")) or a.preempt_latch is not None)
+            if bridge.core.phase == "ready" or a.preempt_latch is None:
+                break
+            cycles(400, until=lambda r: a.preempt_latch is None)
         seen["ready"] = bridge.core.phase == "ready" and bridge.host.state.mode == Mode.ARMED
         seen["seq_at_ready"] = bridge.host._seq
         seen["bridge"] = bridge
@@ -965,7 +984,7 @@ def test_the_cli_exits_armed_and_leaves_the_mcu_disarmed(mcu_model, tmp_path, mo
 
         monkeypatch.setattr(tb, "LiveServer", NoServer)
         code = tb.main(["--device", "pty", "--port", "0", "--record", str(tmp_path / "r.jsonl")])
-        assert code == 0 and seen["ready"]
+        assert code == 0 and seen["verified"] and seen["ready"], seen
         b = seen["bridge"]
         assert b.host.state.mode == Mode.DISARMED
         assert b.host.state.last_rx_seq >= seen["seq_at_ready"]  # a frame queued after READY: the closing DISARM
