@@ -8044,7 +8044,10 @@ class MissionCore:
         self._play_presteer_t = None  # set again below on a presteer tick only
         if held_ or not math.isfinite(q) or not self._real_play_applies():
             return target_steering
-        if requested_speed != 0.0:
+        # docs/plans/2026-12-11-real-blocked-escape.md section 8 (Codex r5 P2): the backoff's standing steer (its request
+        # zeroed) learns an unknown contact side with the same presteer first -- a turn to the prefix shorter than the
+        # play would never show it
+        if requested_speed != 0.0 or getattr(self, "standing_steer_t", None) == t:
             fresh = play.presteer_started() is False
             pre = play.presteer_target(q)
             if pre is not None:

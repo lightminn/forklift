@@ -5958,6 +5958,8 @@ class RealLoop:
             return "near_or_bottom_deck"
         return None
 
+    BACKOFF_HAND_GRACE_S = 1.0  # section 8: the time limit's extra wait for the axis watch's hand-over
+
     def _backoff_steer(self, t: float, requested_speed: float, held: bool):
         """docs/plans/2026-12-11-real-blocked-escape.md section 8: the installed backoff prefix's standing steer. None:
         no stage (or it ended this tick: the tick goes on as before); ``("stop", kappa)``: a wait frame until the
@@ -5989,13 +5991,16 @@ class RealLoop:
             wheel_lo = wheel_hi = float(q)
         wheel_q = None if wheel_lo is None else 0.5 * (wheel_lo + wheel_hi)
         elapsed = core.commands.work_elapsed(st["since_s"], t)
-        if (wheel_lo is not None and target_q is not None
+        # Codex r5 P2: the end (or the time limit) goes on to a normal DRIVE -- not while the wait's axis watch is on:
+        # the hand-over below ends it first (the time limit waits one second more for it, then ends anyway)
+        watched = self._axis is not None
+        if (not watched and wheel_lo is not None and target_q is not None
                 and max(abs(wheel_lo - target_q), abs(wheel_hi - target_q)) <= self.kin.presteer_threshold_rad):
             core.backoff_steer_note(t, "steered", wheel_rad=float(wheel_q), target_rad=float(target_q),
                                     elapsed_s=float(elapsed))
             core.backoff_steer = None
             return None
-        if elapsed > core.BACKOFF_STEER_MAX_S or target_q is None:
+        if (target_q is None or elapsed > core.BACKOFF_STEER_MAX_S + (self.BACKOFF_HAND_GRACE_S if watched else 0.0)):
             core.backoff_steer_note(t, "timeout", wheel_rad=None if wheel_q is None else float(wheel_q),
                                     target_rad=None if target_q is None else float(target_q), elapsed_s=float(elapsed))
             core.backoff_steer = None
