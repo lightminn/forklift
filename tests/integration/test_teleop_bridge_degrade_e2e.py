@@ -185,17 +185,23 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     r.cycles(1000, teleop={"speed_ratio": 0.5}, until=past(FREEZE_MS - 300))
     assert not stops(r) and r.b.host.state.mode == Mode.ARMED, stop_evidence(r, armed_at)
     assert r.b.host.state.mcu_time_us < FREEZE_MS * 1_000, "the freeze passed before the measured check"
-    assert r.recs[-1]["speed"] is not None and r.nonzero(sent_at), r.recs[-1].get("speed_invalid")
-    frozen_at = len(r.dev.sent)
+    # any cycle measured forward (Codex r2 P2: not the last one alone -- a 27 ms STATE gap leaves one cycle unmeasured)
+    assert r.nonzero(sent_at) and any(x.get("speed") and x["speed"]["signed"] > 0.05 for x in r.recs[armed_at:]), \
+        [x.get("speed_invalid") for x in r.recs[-5:]]
+    r.cycles(1000, teleop={"speed_ratio": 0.5}, until=past(FREEZE_MS + 500))
+    st = r.b.host.state
+    counts = (st.wheel_count_left, st.wheel_count_right)
     r.cycles(1000, teleop={"speed_ratio": 0.5}, until=past(FREEZE_MS + 1_500))
-    assert r.b.host.state.mcu_time_us > FREEZE_MS * 1_000
-    assert not stops(r) and r.b.host.state.mode == Mode.ARMED, stop_evidence(r, armed_at)
-    assert r.nonzero(frozen_at), "no wheel duty after the freeze"  # keeps driving
-    wheels = r.recs[-1]["parts"]["mt"]["wheels"]
+    st = r.b.host.state
+    assert st.mcu_time_us > (FREEZE_MS + 1_000) * 1_000
+    assert not stops(r) and st.mode == Mode.ARMED, stop_evidence(r, armed_at)
+    # keeps driving on frozen counts (Codex r2 P2): the board still applies both wheels' duty, the counts stand still
+    assert st.duty_e4[0] != 0 and st.duty_e4[1] != 0, st.duty_e4
+    assert (st.wheel_count_left, st.wheel_count_right) == counts, "the counts moved after the freeze"
+    states = {w["state"] for w in r.recs[-1]["parts"]["mt"]["wheels"]}
     # a STATE with ENCODER_GAP in this arming makes both MTs missing for the arming (teleop_parts): the model's late
-    # tick, not the freeze -- the stop and arm checks still hold, only the MT state is then the gap's
-    want = {"unconfirmed", "missing"} if gap_bits else {"unconfirmed"}
-    assert all(w["state"] in want for w in wheels), (wheels, len(gap_bits))
+    # tick, not the freeze -- the stop, duty and count checks above still hold, only the MT state is then the gap's
+    assert states == {"unconfirmed"} or (gap_bits and states == {"missing"}), (states, len(gap_bits))
     assert r.recs[-1]["speed"] is None and r.recs[-1]["speed_invalid"], r.recs[-1].get("speed_invalid")  # unmeasured
     r.c.stop()
     r.cycles(30)
