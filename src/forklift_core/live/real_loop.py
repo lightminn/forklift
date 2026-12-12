@@ -5322,9 +5322,12 @@ class RealLoop:
             rec.branch = "s10"
             self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
             return
+        play_wait_ = getattr(self.kin, "play", None) is not None and core.real_play_gate(t, requested_speed)
         steer_ = None
         if (tracking is not None and arrival_wait is None and not plan_wait_ and not paused_ and not self._stale_read
-                and permit.state in (ra.READY, ra.DRIVING)):
+                and not play_wait_ and permit.state in (ra.READY, ra.DRIVING)):
+            # (after the play gate, Codex r6 P2: the prefix's own direction and load set at the confirmed standstill
+            # before the stage judges the wheel -- the gate asked with the tracker's request, not the stage's zero)
             # docs/plans/2026-12-11-real-blocked-escape.md section 8: an installed backoff prefix first stands (the stop
             # confirmed) and steers to its own curvature with the wheels at zero; the permission then asks its arc at
             # the steering the wheels hold
@@ -5337,7 +5340,6 @@ class RealLoop:
             # section 8 (Codex r4 P1): this tick's frame is a standing steer -- the core cuts its wheels to zero and
             # ``_auto_drive`` holds the lift at its fresh measurement
             core.standing_steer_t, self._steer_frame_ns = t, int(now_ns)
-        play_wait_ = getattr(self.kin, "play", None) is not None and core.real_play_gate(t, requested_speed)
         if play_wait_:
             # the play compensation's segment, before its permission (PR-1b): a new direction or load waits standing
             # for the confirmed standstill that sets it -- on wait frames (below), wheels 0 at once, so nothing of the
@@ -5958,7 +5960,9 @@ class RealLoop:
             return "near_or_bottom_deck"
         return None
 
-    BACKOFF_HAND_GRACE_S = 1.0  # section 8: the time limit's extra wait for the axis watch's hand-over
+    # section 8: past the time limit, how long a standing stage still hands the wait's axis watch over before the normal
+    # DRIVE (a hand-over that cannot end the watch by then is left to the loop as before)
+    BACKOFF_HAND_GRACE_S = 5.0
 
     def _backoff_steer(self, t: float, requested_speed: float, held: bool):
         """docs/plans/2026-12-11-real-blocked-escape.md section 8: the installed backoff prefix's standing steer. None:
@@ -6000,14 +6004,25 @@ class RealLoop:
                                     elapsed_s=float(elapsed))
             core.backoff_steer = None
             return None
-        if (target_q is None or elapsed > core.BACKOFF_STEER_MAX_S + (self.BACKOFF_HAND_GRACE_S if watched else 0.0)):
+        standing = (requested_speed != 0.0 and not held and wheel_q is not None and self._measured_lift() is not None
+                    and self.play_standing())
+        if target_q is None or elapsed > core.BACKOFF_STEER_MAX_S:
             core.backoff_steer_note(t, "timeout", wheel_rad=None if wheel_q is None else float(wheel_q),
                                     target_rad=None if target_q is None else float(target_q), elapsed_s=float(elapsed))
+            if watched and target_q is not None and elapsed <= core.BACKOFF_STEER_MAX_S + self.BACKOFF_HAND_GRACE_S:
+                # Codex r6 P2: no steering any more, but the normal DRIVE after the limit waits for the watch's end too
+                # (standing: the hand-over; not yet: the wait goes on; another hold's tick: as theirs)
+                if requested_speed == 0.0 or held:
+                    return None
+                if standing:
+                    core.backoff_steer_note(t, "hand_over", wheel_rad=float(wheel_q), target_rad=float(target_q))
+                    return "hand", float(st["kappa_inv_m"])
+                return "stop", float(st["kappa_inv_m"])
             core.backoff_steer = None
             return None
         if requested_speed == 0.0 or held:
             return None  # the tracker asks nothing, or another hold owns this tick: the stage waits
-        if wheel_q is None or self._measured_lift() is None or not self.play_standing():
+        if not standing:
             core.backoff_steer_note(t, "stop_wait", wheel_rad=None if wheel_q is None else float(wheel_q),
                                     target_rad=float(target_q))
             return "stop", float(st["kappa_inv_m"])

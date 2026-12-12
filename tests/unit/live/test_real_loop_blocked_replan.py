@@ -570,14 +570,14 @@ def test_without_the_stage_the_installed_prefix_never_starts():
 
 
 def test_the_stage_ends_after_its_time_and_the_loop_goes_on_as_before(monkeypatch):
-    """Section 8: a standstill never confirmed (the encoders never read still) -- the stage waits on wait frames and
-    ends ``timeout`` after BACKOFF_STEER_MAX_S of work time; nothing moved meanwhile."""
+    """Section 8: a standstill never confirmed (the encoders never read still) -- the stage waits on wait frames, notes
+    ``timeout`` after BACKOFF_STEER_MAX_S of work time and ends after the hand-over's grace; nothing moved meanwhile."""
     r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
     backoff_stand(r, backoffs=1)
     monkeypatch.setattr(type(r.loop), "play_standing", lambda self: False)
     k = len(r.transport.sent)
-    run_until(r, lambda rec: any(w["status"] == "timeout" for w in warnings(r, "backoff_steer"))
-              or r.core.commands.status in ENDED)
+    run_until(r, lambda rec: r.core.backoff_steer is not None)
+    run_until(r, lambda rec: r.core.backoff_steer is None or r.core.commands.status in ENDED)
     statuses = [w["status"] for w in warnings(r, "backoff_steer")]
     assert statuses == ["stop_wait", "timeout"], statuses
     assert r.core.backoff_steer is None
@@ -664,3 +664,30 @@ def test_an_aligned_stand_hands_the_axis_watch_over_before_it_drives():
     assert all(abs(m.steering_rad + 0.01) < 1e-6 for m in frames)  # the hand-over keeps the held steering
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_past_the_time_limit_the_axis_watch_is_still_handed_over_before_a_normal_drive(monkeypatch):
+    """Codex r6 P2: the standstill unconfirmed until past BACKOFF_STEER_MAX_S (the wait's axis watch on all along) --
+    the stage ends ``timeout`` without steering, yet the first frame after it is the hand-over's zero-wheel DRIVE at the
+    held steering, not a normal DRIVE that moves the steering under the watch."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 0.60})
+    backoff_stand(r, backoffs=5)
+    until_installed(r)
+    standing = {"on": False}
+    real_standing = type(r.loop).play_standing
+    monkeypatch.setattr(type(r.loop), "play_standing", lambda self: standing["on"] and real_standing(self))
+    since = r.core.backoff_steer["since_s"]
+    run_until(r, lambda rec: r.loop._t(r.now) - since > r.core.BACKOFF_STEER_MAX_S + 0.5)  # noqa: SLF001
+    assert r.core.backoff_steer is not None  # timed out, still waiting for the hand-over
+    assert r.loop._axis is not None  # noqa: SLF001
+    standing["on"] = True
+    k = len(r.transport.sent)
+    run_until(r, lambda rec: r.core.backoff_steer is None or r.core.commands.status in ENDED)
+    statuses = [w["status"] for w in warnings(r, "backoff_steer")]
+    assert statuses[:3] == ["stop_wait", "timeout", "hand_over"], statuses
+    first = drives_since(r, k)
+    assert first and first[0].left_wheel_rad_s == 0.0 == first[0].right_wheel_rad_s
+    assert abs(first[0].steering_rad + 0.23) < 1e-6
+    for _ in range(300):  # the loop as before from here (the rig's later answers are the same path): no axis latch
+        r.tick()
+    assert r.core.commands.status == "running", r.core.commands.end_reason
