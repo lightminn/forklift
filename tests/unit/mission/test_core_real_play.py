@@ -87,7 +87,7 @@ def test_unknown_contact_gets_no_inverse_but_the_standing_presteer():
     kin.play.measured(0.0)
     out, steer = assemble(core)
     assert out.drive.speed_mps == 0.0
-    assert steer[0] == pytest.approx(kin.play.comp.full_play_upper_rad + 0.010)  # from 0: toward +
+    assert steer[0] == pytest.approx(kin.play.comp.full_play_upper_rad + 0.020)  # from 0: toward +
     assert steer[0] != pytest.approx(kin.cfg.steering.angle(0.3) + UP)
 
 
@@ -170,7 +170,7 @@ def test_an_unknown_contact_presteers_standing_until_it_is_known():
     core.real_play_gate(10.0, 0.3)
     assert play.active and not play.contact_known
     play.measured(core.meas["q"])
-    need = play.comp.full_play_upper_rad + 0.010
+    need = play.comp.full_play_upper_rad + 0.020
     out, steer = assemble(core, dt=0.02)
     assert out.drive.speed_mps == 0.0
     target = 0.10 - need  # toward the centre
@@ -206,3 +206,25 @@ def test_the_presteer_is_recorded_once_per_start():
     kin.play.measured(0.10)
     assemble(core, dt=0.02)
     assert [k for k, _ in core.warns].count("play_presteer") == 2
+
+
+def test_no_drive_while_the_wheel_is_outside_the_auto_range():
+    """Codex PR-2a r1 P1: from KTH 0.450 the presteer leaves the wheel near 0.40, past the AUTO cap; the wheels stay at
+    zero while the inverse turns them in, and drive once inside."""
+    core, kin = make(steering=0.45, known=False)
+    play = kin.play
+    core.real_play_gate(10.0, 0.3)
+    play.measured(0.45)
+    seen_outside = False
+    for _ in range(600):
+        out, steer = assemble(core, dt=0.02)
+        if play.contact_known and play.outside_auto(core.meas["q"]):
+            seen_outside = True
+        if play.contact_known and not play.outside_auto(core.meas["q"]) and out.drive.speed_mps != 0.0:
+            break
+        if out.drive.speed_mps != 0.0:
+            raise AssertionError(f"drove at wheel {play.wheel(core.meas['q'])}")
+        core.meas["q"] = float(steer[0])
+        play.measured(core.meas["q"])
+    assert seen_outside and out.drive.speed_mps != 0.0
+    assert play.wheel(core.meas["q"]) <= play.comp.auto_angle_range[1] + 0.005

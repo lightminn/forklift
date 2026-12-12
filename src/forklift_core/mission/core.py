@@ -8053,6 +8053,8 @@ class MissionCore:
                     self.hooks.warn(t, "play_presteer", {"from_rad": q, "target_rad": pre, "phase": self.ms.phase})
                 self._play_presteer_t = t
                 return np.array([pre])
+            if play.outside_auto(q):
+                self._play_presteer_t = t  # the wheels turned in standing (Codex PR-2a r1 P1); the inverse below
         return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
 
     def real_play_gate(self, t: float, requested_speed: float) -> bool:

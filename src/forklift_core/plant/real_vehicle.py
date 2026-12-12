@@ -324,6 +324,8 @@ def real_vehicle_from_mapping(data: dict, chassis: dict) -> RealVehicleConfig:
         raise ValueError("steering_control.command_margin_rad must leave both sides of straight ahead")
     prov["steering_control"] = _provenance(sc, "steering_control")
     if "play_compensation" in sc:
+        if sc["play_compensation"] is None:  # a key left empty is an incomplete entry, not an absent one (D3)
+            raise ValueError("steering_control.play_compensation is empty: remove the key or give the whole entry")
         # the fixed play compensation (docs/plans/2026-12-12-real-play-compensation.md D1): kept as written, read again
         # below against the finished map and AUTO range; absent is today's behaviour (no key at all)
         control["play_compensation"] = sc["play_compensation"]

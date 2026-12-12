@@ -65,7 +65,7 @@ def test_the_presteer_target_turns_one_full_play_toward_the_centre_and_is_kept()
     p.segment(direction=1, loaded=False)
     p.measured(0.10)
     t = p.presteer_target(0.10)
-    need = p.comp.full_play_upper_rad + 2 * 0.005
+    need = p.comp.full_play_upper_rad + 0.020
     assert t == pytest.approx(0.10 - need)  # toward the centre
     p.measured(0.09)
     assert p.presteer_target(0.09) == pytest.approx(t)  # kept from its start
@@ -84,7 +84,7 @@ def test_the_presteer_goes_the_way_with_room_near_an_end():
     m = -end + 0.02  # little room toward the left end: the presteer goes right
     p.measured(m)
     t = p.presteer_target(m)
-    assert t > m and t == pytest.approx(m + p.comp.full_play_upper_rad + 0.010)
+    assert t > m and t == pytest.approx(m + p.comp.full_play_upper_rad + 0.020)
 
 
 def test_no_presteer_while_off_or_known():
@@ -104,7 +104,7 @@ def test_a_lost_reading_restarts_the_presteer_from_the_new_reading():
     p.presteer_target(0.10)
     p.lost()
     p.measured(-0.20)
-    assert p.presteer_target(-0.20) == pytest.approx(-0.20 + p.comp.full_play_upper_rad + 0.010)
+    assert p.presteer_target(-0.20) == pytest.approx(-0.20 + p.comp.full_play_upper_rad + 0.020)
 
 
 # --- D1's outline margin (Codex plan review 6 P1) -----------------------------------------------------------------
@@ -128,3 +128,50 @@ def test_the_outline_check_passes_a_small_error_and_refuses_a_large_one():
     assert _deviation(v, 0.040, 0.15) > 0.01
     why = play_outline_refusal(bad, v.steering, STOP, envelope_m=0.01, footprints=FP, max_speed_mps=0.15)
     assert why is not None and why.startswith("play_compensation_outline:")
+
+
+def test_a_reversal_mid_presteer_moves_the_target_with_the_restarted_run():
+    """Codex PR-2a r1 P2: 0.100 -> 0.050 -> 0.056 -> 0.010 restarted the run; the target follows it so the motor
+    still crosses one full play from the run's own start."""
+    v = _load(entry())
+    p = RealPlayModel(play_for_vehicle(entry(), v))
+    p.segment(direction=1, loaded=False)
+    for q in (0.100, 0.050, 0.056, 0.010):
+        p.measured(q)
+        t = p.presteer_target(q)
+    assert not p.contact_known
+    assert t == pytest.approx(0.056 - p.comp.full_play_upper_rad - 0.020)
+    q = 0.010
+    while not p.contact_known:
+        q -= 0.005
+        p.measured(q)
+        assert q >= t - 1e-9
+    assert p.presteer_target(q) is None
+
+
+def test_an_empty_key_refuses_the_file():
+    with pytest.raises(ValueError):
+        _load({})
+    from forklift_core.plant.real_vehicle import chassis_path_from
+
+    data = yaml.safe_load(VEHICLE.read_text())
+    chassis = yaml.safe_load(chassis_path_from(VEHICLE, data).read_text())
+    data["steering_control"]["play_compensation"] = None
+    with pytest.raises(ValueError, match="empty"):
+        real_vehicle_from_mapping(data, chassis)
+
+
+def test_outside_the_auto_range_after_the_presteer():
+    v = _load(entry())
+    p = RealPlayModel(play_for_vehicle(entry(), v))
+    p.segment(direction=1, loaded=False)
+    q = 0.45
+    p.measured(q)
+    while not p.contact_known:
+        q -= 0.005
+        p.measured(q)
+    assert p.outside_auto(q)  # the wheel near 0.39: past the AUTO cap's 0.2326
+    while p.outside_auto(q):
+        q -= 0.005
+        p.measured(q)
+    assert p.wheel(q) <= p.comp.auto_angle_range[1] + 0.005

@@ -52,3 +52,11 @@ def test_no_clean_record_prints_nothing(tmp_path, capsys):
     assert pce.main(ARGS + ["--learn", f"unloaded_forward={a}"]) == 1
     out = capsys.readouterr()
     assert out.out == "" and "at the cap" in out.err
+
+
+def test_one_record_never_counts_for_two_conditions(tmp_path, capsys):
+    a = learn(tmp_path, "f")
+    assert pce.main(ARGS + ["--learn", f"unloaded_forward={a}", "--learn", f"unloaded_reverse={a}"]) == 0
+    out = capsys.readouterr()
+    assert yaml.safe_load(out.out)["play_compensation"]["conditions"] == ["unloaded_forward"]
+    assert "same record" in out.err

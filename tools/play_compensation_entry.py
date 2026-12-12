@@ -49,13 +49,20 @@ def learn_problems(cond: str, r: dict, half: dict, e: dict) -> list[str]:
 def entry_for(args) -> tuple[dict | None, list[str]]:
     half = {"up": args.half_up, "down": args.half_down}
     e = {"up": args.e_up, "down": args.e_down}
-    problems, conds = [], []
+    problems, conds, seen = [], [], {}
     for item in args.learn:
         cond, _, path = item.partition("=")
         if cond not in CONDITIONS or not path:
             problems.append(f"--learn {item}: COND=PATH with COND one of {list(CONDITIONS)}")
             continue
         r = json.loads(Path(path).read_text(encoding="utf-8"))
+        key = (r.get("inputs") or {}).get("teleop_sha256") or str(Path(path).resolve())
+        if key in seen or cond in seen.values():
+            # one drive is one condition: the same record (or a condition given twice) never counts twice (Codex
+            # PR-2a r1 P2)
+            problems.append(f"{cond}: {path} is the same record or condition as {seen.get(key, cond)}'s")
+            continue
+        seen[key] = cond
         got = learn_problems(cond, r, half, e)
         problems += got
         if not got:

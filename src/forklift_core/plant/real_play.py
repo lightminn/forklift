@@ -30,6 +30,10 @@ _EVIDENCE = {"record", "e_up_rad", "e_down_rad", "cross_check", "lead_agreement"
 # The side changes only when the target passes the wheel estimate by more than this (the learner's SIDE_EPS_RAD: above
 # the KTH's 1.5 mrad count); a presteer run reverses only when the motor comes back this far from its extreme.
 SIDE_EPS_RAD = 0.005
+# The standing presteer turns past one full play upper bound by this much: the KTH's centre-return stop error was 8-12
+# mrad on the truck (docs/plans/2026-12-09-steering-backlash-and-yaw.md), so a run aimed at the bare bound may stop
+# short of it and never fix the side (Codex PR-2a r1 P2).
+PRESTEER_EXTRA_RAD = 0.020
 
 
 def _finite(v, name: str, lo: float, hi: float) -> float:
@@ -50,6 +54,7 @@ class PlayCompensation:
     provenance: dict = field(default_factory=dict)
     angle_range: tuple[float, float] = (-math.inf, math.inf)  # the steering map's: a reading outside it is no reading
     command_margin_rad: float = 0.0  # steering_control's: a presteer target stays this far inside the ends
+    auto_angle_range: tuple[float, float] = (-math.inf, math.inf)  # the AUTO cap's angles: D1's e holds only inside
 
 
 def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_margin_rad: float):
@@ -99,7 +104,7 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     if hi > min(end, hi_q) - m or lo < max(-end, lo_q) + m:
         raise ValueError("play_compensation: the AUTO cap's angle plus a half passes the mechanism end minus the margin")
     return PlayCompensation(up, down, full, end, frozenset(conds), (lo, hi), dict(ev), dict(prov),
-                            (float(angle_range[0]), float(angle_range[1])), m)
+                            (float(angle_range[0]), float(angle_range[1])), m, (float(a_lo), float(a_hi)))
 
 
 def play_for_vehicle(entry, cfg):
@@ -212,7 +217,7 @@ class RealPlayModel:
         c = self.comp
         lo = max(-c.mechanism_end_rad, c.angle_range[0]) + c.command_margin_rad
         hi = min(c.mechanism_end_rad, c.angle_range[1]) - c.command_margin_rad
-        need = c.full_play_upper_rad + 2 * SIDE_EPS_RAD
+        need = c.full_play_upper_rad + PRESTEER_EXTRA_RAD
         if self._presteer is None:
             a = float(m) if self._run is None or self._run[1] != 0 else self._run[0]
             up, down = hi - a, a - lo
@@ -222,7 +227,21 @@ class RealPlayModel:
                 d = 1 if up >= down else -1
             self._presteer = (a, d)
         a, d = self._presteer
+        if self._run is not None and self._run[1] == d:
+            # the run counts from its own start: after a reversal it restarted, so the target moves with it (Codex
+            # PR-2a r1 P2: a fixed target could be reached with the restarted run still short of the play)
+            a = self._run[0] if d * (self._run[0] - a) > 0 else a
+            self._presteer = (a, d)
         return min(max(a + d * need, lo), hi)
+
+    def outside_auto(self, m: float) -> bool:
+        """On with the contact side known but the wheel estimate outside the AUTO cap's angles: D1's error bound was
+        verified only inside them, so the core turns the wheels in standing before driving (Codex PR-2a r1 P1)."""
+        if not self.active or not self.contact_known:
+            return False
+        w = self.wheel(m)
+        lo, hi = self.comp.auto_angle_range
+        return not lo - SIDE_EPS_RAD <= w <= hi + SIDE_EPS_RAD
 
     # --- command ---------------------------------------------------------------------------------------------------
     def motor_target(self, target: float, m: float) -> float:
