@@ -579,3 +579,38 @@ def test_the_cycle_record_carries_each_install_once_with_its_arc_count():
     assert inst["wall_ms"] > 0.0 and inst["cpu_ms"] >= 0.0
     w.ask()  # the same layer: the arcs are reused, nothing installed
     assert "install" not in w.permit.record_view()
+
+
+def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block():
+    """Autonomous survey v6 PR-4a (the #918 follow-up): among this cycle's answers the smallest limit decides, a tie
+    to the lower direction (TeleopDrive's min over the sorted directions); its block record counts only when it
+    blocked for the arbiter's published reason, is new once per block and is cleared by the next poll."""
+    from types import SimpleNamespace
+
+    def rec(blocked, cell, direction):
+        return {"blocked": blocked, "check": "stop_arc", "first_cell_xy_m": cell, "direction": direction}
+
+    ns = SimpleNamespace(answers={}, _block_key=None)
+    pb = lambda reason: bs.ScanPermit.permit_block(ns, reason)  # noqa: E731
+    ns.permit_block = pb
+    log = lambda reason: bs.ScanPermit.log_permit_block(ns, reason)  # noqa: E731
+    fwd, rev = rec("occupied", [1.0, 0.0], 1), rec("unknown", [-1.0, 0.0], -1)
+    ns.answers = {1: (5, 0.0, fwd), -1: (5, 0.0, rev)}
+    assert pb("unknown") is rev and pb("occupied") is None  # the tie goes to -1, whose reason is unknown
+    ns.answers = {1: (5, 0.0, fwd), -1: (5, 0.3, None)}
+    assert pb("occupied") is fwd and pb(None) is None
+    assert log("occupied") == (fwd, True) and log("occupied") == (fwd, False)  # held: written once
+    ns.answers = {1: (6, 0.0, rec("occupied", [1.05, 0.0], 1))}
+    block, new = log("occupied")
+    assert new and block["first_cell_xy_m"] == [1.05, 0.0]  # a new nearest cell is a new block
+    ns.answers = {1: (7, 0.4, None)}
+    assert log("ok") == (None, False) and ns._block_key is None
+    ns.answers = {1: (8, 0.0, fwd)}
+    assert log("occupied") == (fwd, True)  # the same block again after it cleared
+
+
+def test_a_poll_clears_the_cycles_permit_answers():
+    import inspect
+
+    src = inspect.getsource(bs.ScanPermit.poll)
+    assert src.index("self.answers = {}") < src.index("self._take()")

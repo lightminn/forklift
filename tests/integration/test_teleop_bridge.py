@@ -399,6 +399,17 @@ def test_the_scan_permit_holds_the_truck_before_a_box(run):
     r.to_ready()
     r.cycles(40, teleop={"speed_ratio": 1.0})
     assert r.nonzero() == [] and permit.status()["scans_used"] > 10
+    # what blocked it (autonomous survey v6 PR-4a): the record carries the block once when it starts, with the cells
+    # ahead; the state carries it while it holds, beside the permit's own limit and reason
+    blocks = [x["permit_block"] for x in r.recs if "permit_block" in x]
+    assert blocks, [x.get("scan") for x in r.recs[-3:]]
+    first = blocks[0]
+    assert first["direction"] == 1 and first["check"] in ("stop_arc", "path", "arc")
+    assert first["first_cell_xy_m"] is not None and first["cells_xy_m"]
+    keys = [tuple(str(b.get(k)) for k in ("blocked", "check", "first_cell_xy_m", "direction")) for b in blocks]
+    assert all(a != b for a, b in zip(keys[:-1], keys[1:], strict=True)), keys  # a block that holds is written once
+    held = [s["permit"] for s in r.c.states if (s.get("permit") or {}).get("blocked")]
+    assert held and held[-1]["reason"] == held[-1]["blocked"] and held[-1]["limit_mps"] == 0.0
 
 
 def test_the_console_shows_the_scan_the_grid_and_the_pose_while_driving_and_the_cycle_only_offers(run):
@@ -438,6 +449,17 @@ def test_the_console_shows_the_scan_the_grid_and_the_pose_while_driving_and_the_
     assert grid["head"]["correction_version"] == permit.generation
     pose = r.c.states[-1].get("pose")
     assert pose is not None and pose["frame"] == "odom" and pose["age_s"] < 1.0
+    # PR-4a (plan 2026-10-27 A-v6): the odometry pose with its stamp and restarts, the scan's own number, stamp and
+    # odometry origin on the same clock, and the autonomy planner's curvature in the limits
+    odom = pose["odom"]
+    assert (odom["x_m"], odom["y_m"], odom["yaw_rad"]) == (pose["x_m"], pose["y_m"], pose["yaw_rad"])
+    assert odom["restarts"] == permit.restarts and odom["stamp_s"] > 0
+    head = scan["head"]
+    assert head["scan_id"] >= 1 and head["odom_pose"] == head["pose"] and head["stamp_s"] > 0
+    assert abs(head["stamp_s"] - odom["stamp_s"]) < 1.0  # one clock (host monotonic seconds)
+    kappa = r.c.states[-1]["limits"]["planner_curvature_inv_m"]
+    lo, hi = r.b.vehicle.auto_command_curvature_range
+    assert kappa == min(-lo, hi) and 0 < kappa <= r.c.states[-1]["limits"]["curvature_inv_m"] + 1e-9
     # every armed cycle's share, not a percentile: loop_slow stops the truck on three late cycles in a second
     assert len(spent) >= 50 and max(spent) < 5e-3, sorted(spent)[-5:]
 

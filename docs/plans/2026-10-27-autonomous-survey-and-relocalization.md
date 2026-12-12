@@ -346,6 +346,17 @@
 3. **PR-3** 바닥 팔레트 보조(6.5 의 입력 경로 하나) → Isaac 팔레트 장면.
 4. **PR-4** 실차 껍질: 같은 클라이언트를 텔레옵 다리 조사 모드에 붙임("자동 탐사" 넘김, odom 자세, 끝 버튼 뒤 대기), HIL 재생, 현장표 한 줄.
    그 뒤 하드웨어 날.
+   **실차 조사 모드에는 SLAM map 자세가 없다**(2026-12-12 확인): `teleop_slam.start_status` 는 조사면 `off("surveying")` 이고, f-2
+   LiveSlam·`real_slam_bridge.py` 는 등록된 현장 묶음 위 위치추정 전용이라 지도를 만드는 중에는 돌 수 없다. state 자세는 허가 odom(엔코더만,
+   자이로 없음)이다. 총괄 결정(2026-12-12, 온라인 매핑 추가 B 는 안 함): 4 를 셋으로 나눈다.
+   - **PR-4a** 브리지 쪽: 실차 scan 미디어 머리에 `scan_id`·`stamp_s`·`odom_pose`(시뮬 PR-2a 와 같은 뜻, 보기와 무관하게 odom),
+     state `pose.odom`(x·y·yaw·`stamp_s`·`restarts`, 스캔과 같은 호스트 단조 시계), `limits.planner_curvature_inv_m`(실차 자율 계획기의
+     곡률 = AUTO 명령 범위의 작은 쪽 끝, `real_run.planning_settings`), 허가 막힘 기록(#918 후속: 브리지 허가의 `last_block` 중 결정한
+     답 — 이번 주기 답 중 가장 작은 한계, 같으면 낮은 방향 — 을 막힘이 바뀔 때 주기 기록에 `permit_block` 한 번, 막힌 동안 state `permit` 에).
+   - **PR-4b** 껍질: 위 계획대로, 좌표는 odom 에 안전망(주행거리 비례 구역 여유 + 주행거리 상한).
+   - **PR-4c** 정지 관측 정합(odom+match): 정합은 새로 만들지 않고 삽입 깊이 확인의 `scan_match.match_scans`(진입축 정보량 판정 포함)를
+     쓴다. 정합이 거부되면 그 관측은 odom 으로 두고 경고(멈추지 않음). Isaac crate·wall 에서 참값과 비교해 손해가 작으면 실차 기본을
+     odom+match 로.
 - 각 PR: Codex 1–3 회(P1/P2 는 차 동작·판정만), 영향 시험만 ws1.
 
 ### 6.8 남는 위험
