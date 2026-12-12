@@ -5331,8 +5331,12 @@ class RealLoop:
             steer_ = self._backoff_steer(t, requested_speed, dwell_hold or safety_hold or cusp_hold)
             if steer_ is not None:
                 requested_speed, curvature = 0.0, steer_[1]
-                dwell_hold = steer_[0] == "stop"
-        steering_ = steer_ is not None and steer_[0] == "steer"
+                dwell_hold = steer_[0] in ("stop", "hand")  # the hand-over frame keeps the steering where it is
+        steering_ = steer_ is not None and steer_[0] in ("hand", "steer")
+        if steering_:
+            # section 8 (Codex r4 P1): this tick's frame is a standing steer -- the core cuts its wheels to zero and
+            # ``_auto_drive`` holds the lift at its fresh measurement
+            core.standing_steer_t, self._steer_frame_ns = t, int(now_ns)
         play_wait_ = getattr(self.kin, "play", None) is not None and core.real_play_gate(t, requested_speed)
         if play_wait_:
             # the play compensation's segment, before its permission (PR-1b): a new direction or load waits standing
@@ -5957,10 +5961,12 @@ class RealLoop:
     def _backoff_steer(self, t: float, requested_speed: float, held: bool):
         """docs/plans/2026-12-11-real-blocked-escape.md section 8: the installed backoff prefix's standing steer. None:
         no stage (or it ended this tick: the tick goes on as before); ``("stop", kappa)``: a wait frame until the
-        standstill is confirmed (no motion frame outstanding, the encoders still -- the play gate's); ``("steer",
-        kappa)``: a zero-wheel DRIVE toward the prefix's first curvature, no permission asked (nothing translates). It
-        ends when the wheel-side angle is within the presteer tolerance of the prefix's, or after BACKOFF_STEER_MAX_S of
-        work time (then as before: the permission at the held steering, a blocked need, ...)."""
+        standstill is confirmed (no motion frame outstanding, the encoders still -- the play gate's); ``("hand",
+        kappa)``: while the wait's axis watch is on, a zero-wheel DRIVE at the held steering that ends it;
+        ``("steer", kappa)``: a zero-wheel DRIVE toward the prefix's first curvature. Neither of the last two asks the
+        permission (nothing translates: the wheels cut to zero, the lift held at its measurement). It ends when every
+        angle the wheel may hold is within the presteer tolerance of the prefix's, or after BACKOFF_STEER_MAX_S of work
+        time (then as before: the permission at the held steering, a blocked need, ...)."""
         core = self.core
         st = core.backoff_steer
         if st is None:
@@ -5970,13 +5976,21 @@ class RealLoop:
                 or core.commands.mission_id != st["mission_id"]):
             core.backoff_steer = None  # another path, phase or mission: the stage is not its
             return None
-        steering = self.kin.cfg.steering
         q = self._measured_steering()
-        wheel_k = None if q is None else self.kin.held_wheel_curvature((q,))
-        wheel_q = None if wheel_k is None else steering.angle(float(wheel_k))
-        target_q = steering.angle(float(st["kappa_inv_m"]))
+        target_q = self.kin.cfg.steering.angle(float(st["kappa_inv_m"]))
+        play = getattr(self.kin, "play", None)
+        if q is None or not math.isfinite(q):
+            wheel_lo = wheel_hi = None
+        elif play is not None and play.active:
+            # Codex r4 P2: with the play compensation on, every angle the wheel may hold (its estimate once the contact
+            # side is known, the whole play before) must be within the tolerance
+            wheel_lo, wheel_hi = play.wheel_range(q)
+        else:
+            wheel_lo = wheel_hi = float(q)
+        wheel_q = None if wheel_lo is None else 0.5 * (wheel_lo + wheel_hi)
         elapsed = core.commands.work_elapsed(st["since_s"], t)
-        if wheel_q is not None and target_q is not None and abs(wheel_q - target_q) <= self.kin.presteer_threshold_rad:
+        if (wheel_lo is not None and target_q is not None
+                and max(abs(wheel_lo - target_q), abs(wheel_hi - target_q)) <= self.kin.presteer_threshold_rad):
             core.backoff_steer_note(t, "steered", wheel_rad=float(wheel_q), target_rad=float(target_q),
                                     elapsed_s=float(elapsed))
             core.backoff_steer = None
@@ -5988,10 +6002,15 @@ class RealLoop:
             return None
         if requested_speed == 0.0 or held:
             return None  # the tracker asks nothing, or another hold owns this tick: the stage waits
-        if wheel_q is None or not self.play_standing():
+        if wheel_q is None or self._measured_lift() is None or not self.play_standing():
             core.backoff_steer_note(t, "stop_wait", wheel_rad=None if wheel_q is None else float(wheel_q),
                                     target_rad=float(target_q))
             return "stop", float(st["kappa_inv_m"])
+        if self._axis is not None:
+            # Codex r4 P2: the wait's axis watch ends on a confirmed normal DRIVE and the STATE after it -- a zero-wheel
+            # DRIVE at the held steering first, the steering only after the watch ended (again after a return to wait)
+            core.backoff_steer_note(t, "hand_over", wheel_rad=float(wheel_q), target_rad=float(target_q))
+            return "hand", float(st["kappa_inv_m"])
         core.backoff_steer_note(t, "steer", wheel_rad=float(wheel_q), target_rad=float(target_q),
                                 elapsed_s=float(elapsed))
         return "steer", float(st["kappa_inv_m"])
@@ -6588,6 +6607,11 @@ class RealLoop:
         if speed == 0.0:
             self._mark_stop()  # 5d (7.1 6): a zero DRIVE is this tick's stop
         lift = float(self.core.ms.lift_command)
+        if getattr(self, "_steer_frame_ns", None) == int(now_ns) and self._measured_lift() is not None:
+            # section 8 (Codex r4 P1): a standing steer's frame holds the lift where it stands (no ramp step goes out)
+            if self._lift_before is not None:
+                self.core.ms.lift_command = self._lift_before
+            lift = float(self._measured_lift())
         cmd = port.make_command(now_ns, now_ns + int(DRIVE_LIFE_S * 1e9), drive, steer, lift, "target")
         r = port.command(cmd, now_ns)
         if r.kind != "queued":

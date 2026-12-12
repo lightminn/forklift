@@ -9002,6 +9002,12 @@ class MissionCore:
             wheel_speed = 0.0  # the standing presteer (D2b): nothing translates while the contact side is unknown
             if obstacle is not None and options.obstacle_act:
                 state["command_speed"] = 0.0
+        if getattr(self, "standing_steer_t", None) == t:
+            # docs/plans/2026-12-11-real-blocked-escape.md section 8 (Codex r4 P1): the standing steer's frame turns the
+            # steering only -- both wheels cut to zero whatever the slew carried
+            wheel_speed = 0.0
+            if obstacle is not None:
+                state["command_speed"] = 0.0
         if wheel_curvature is None:  # a latched refusal on an unknown steering: zero wheels, no curvature
             drive = kin.stopped(steering_command)
         else:
@@ -11036,6 +11042,7 @@ class MissionCore:
     # docs/plans/2026-12-11-real-blocked-escape.md section 8: the installed backoff prefix's standing steer (the real loop
     # runs it): None, or the stage's phase, tracker, mission, start, count, the prefix's first curvature and its notes
     backoff_steer = None
+    standing_steer_t = None  # the tick (t) whose frame the real loop made a standing steer: its wheels are cut to zero
     BACKOFF_STEER_MAX_S = 5.0  # work time from the install; past it the stage ends and the loop goes on as before
 
     def backoff_steer_note(self, t: float, status: str, **values) -> None:
