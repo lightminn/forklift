@@ -652,6 +652,10 @@ class Arbiter:
             return self._reply("lease_request", request_id, "no_lease")
         if self.reserved is not None and self.reserved[0] != client_id:
             return self._reply("lease_request", request_id, "lease_reserved")
+        if msg.get("handoff") == "explore" and self.handoff != "explore":
+            # the explorer asks only on a handover; checked here, at the grant, not where it read the state: a page
+            # that took the lease back and released it plainly meanwhile handed nothing over (Codex PR-4b r2 P1)
+            return self._reply("lease_request", request_id, "no_handoff")
         self.reserved = None
         self.handoff = None
         self.lease = Lease(client_id, self._token(), now_mono)

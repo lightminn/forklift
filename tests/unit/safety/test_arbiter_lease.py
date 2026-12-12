@@ -167,3 +167,18 @@ def test_only_a_release_for_the_explorer_marks_the_handoff_and_any_grant_or_loss
     lease(b, "page", 0.2, "L2")
     b.disconnect("page", 0.3)
     assert b.lease is None and b.handoff is None
+
+
+def test_the_explorers_request_is_judged_at_the_grant_not_where_it_read_the_handover():
+    """Codex PR-4b r2 P1: the explorer read handoff "explore", then the page took the lease back and released it
+    plainly -- the explorer's late request (handoff "explore") is refused; a request without it is as before."""
+    a = arbiter()
+    lid = lease(a, "page")
+    leased(a, "page", lid, "lease_release", "R1", 0.1, handoff="explore")
+    lid = lease(a, "page", 0.2, "L2")  # taken back ...
+    leased(a, "page", lid, "lease_release", "R2", 0.3)  # ... and released plainly
+    a.connect("probe", 0.4)
+    msg = {"t": "lease_request", "request_id": "P1", "session_epoch": EPOCH, "handoff": "explore"}
+    reply = a.handle("probe", msg, 0.4)
+    assert (reply["t"], reply["reason"]) == ("reject", "no_handoff") and a.lease is None
+    assert lease(a, "probe", 0.5, "P2")  # an ordinary request: the old rules

@@ -1,20 +1,23 @@
 """The autonomous survey's real shell replayed on the MCU model (plan 2026-10-27 A-v6 PR-4b, the lead's "HIL 재생"): the
 real teleop bridge (the firmware core as the MCU model over a pty, the scan permit on scans cast in a small room with
-two blocks, the console media and the websocket server) recording a survey with ``--survey-explore``; the page holds
-the lease, presses [조사 시작] and the three marks at the start T and gives the lease up ([자동 탐사]); the explorer
-client (tools/live_console_probe.py --explore-handoff) attached before the start takes it, explores the zone
-and comes back to the start T, then hands the lease back. What it proves: the handover, the start T, the
-odometry pose and scans the bridge gives, the legs driven through the real permit and arbiter -- not a real motor's
-stopping (the model's plant is synthetic) nor the explorer's coverage (tests/unit/survey)."""
+two blocks, the console media and the websocket server, its CLI's own loop) recording a survey with
+``--survey-explore``; the page holds the lease, presses [조사 시작] and the three marks at the start T and gives the
+lease up ([자동 탐사]); the explorer client (tools/live_console_probe.py --explore-handoff, its own process with the
+field sheet's arguments) attached before the start takes it, explores the zone and comes back to the start T, then
+hands the lease back. What it proves: the handover, the start T, the odometry pose and scans the bridge gives, the
+legs driven through the real permit and arbiter -- not a real motor's stopping (the model's plant is synthetic) nor
+the explorer's coverage (tests/unit/survey)."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -66,33 +69,33 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     media.start(period_s=0.02)
     server = LiveServer(r.b.channels, store, tb.welcome(r.b.epoch, scan=True))
     port = server.start()
-    stop, report, page_report, mcu_stops = threading.Event(), {}, {}, []
-    args = SimpleNamespace(explore_zone=ZONE, explore_footprint=(1.29, 0.17, 0.36), explore_clearance_m=0.10,
-                           explore_time_s=600.0, explore_path_m=30.0, tour_cruise_mps=0.30, tour_stall_s=30.0,
-                           tour_pacing_wait_s=60.0, end_session=False, explore_pose=None, explore_curvature_inv_m=None,
-                           explore_plan_deadline_s=5.0, explore_handoff=True, explore_handoff_wait_s=180.0,
-                           explore_inset_per_m=0.05, explore_inset_max_m=0.6)
+    stop, page_report, mcu_stops = threading.Event(), {}, []
+    report_path = tmp_path / "explore_report.json"
+    # the field sheet's command (4b) with a shorter handover wait and wall-time budget: its own process, as on the
+    # truck -- in this process its planning held the GIL past a DRIVE's life (73 ms gap, COMMAND_TIMEOUT, 2026-12-12)
+    probe_cmd = [sys.executable, str(REPO / "tools" / "live_console_probe.py"), "--port", None, "--report",
+                 str(report_path), "--scenario", "explore", "--explore-handoff", "--explore-inset-per-m", "0.05",
+                 "--explore-inset-max-m", "0.6", "--explore-path-m", "30", "--explore-handoff-wait-s", "180",
+                 "--explore-time-s", "600"]
+
+    cycle = r.b.cycle
+
+    def recorded(now_ns):
+        # each cycle's record kept, and the MCU model's fault flags if it goes STOPPING (the evidence a failure needs)
+        rec = cycle(now_ns)
+        st = r.b.host.state
+        if st is not None and st.mode == Mode.STOPPING and not mcu_stops:
+            mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
+                              "gap_ms": rec.get("cycle_gap_ms"), "last": {k: rec.get(k) for k in
+                              ("speed", "steer", "drive", "stop", "scan", "delay_s")}})
+        r.recs.append(rec)
+        return rec
 
     def loop():
-        # the bridge's own cycle on its period's grid (as the CLI's loop, not cycle + sleep: three threads here
-        # stretch a cycle-then-sleep loop past a DRIVE's life and the model MCU stops on the command timeout); every
-        # console speaks through the websocket server
-        due = time.monotonic()
-        while not stop.is_set():
-            rec = r.b.cycle(time.monotonic_ns())
-            st = r.b.host.state
-            if st is not None and st.mode == Mode.STOPPING and not mcu_stops:
-                mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
-                                  "gap_ms": rec.get("cycle_gap_ms"), "last": {k: rec.get(k) for k in
-                                  ("speed", "steer", "drive", "stop", "scan", "delay_s")}})
-            r.recs.append(rec)
-            due = max(due + tb.CYCLE_S, time.monotonic() - tb.CYCLE_S)
-            time.sleep(max(0.0, due - time.monotonic()))
-
-    def probe():
-        p = lcp.Probe(port, report)
-        p.scenario_name = "explore"
-        asyncio.run(lcp.explore_scenario(p, args))
+        # the CLI's own loop (tb.run: every cycle a period after the previous one's start, no catching up), not a
+        # copy of it (Codex PR-4b r2 P2-7); every console speaks through the websocket server
+        r.b.cycle = recorded
+        tb.run(r.b, duration_s=None, stop=stop.is_set)
 
     async def page_script():
         # the operator's page: the lease, [조사 시작] once the rate is verified (an ARM needs it), the three marks at
@@ -117,17 +120,26 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
         while not stop.is_set():
             await asyncio.sleep(0.2)
 
-    cycler = threading.Thread(target=loop, daemon=True)
-    explorer = threading.Thread(target=probe, daemon=True)
+    cycler, explorer = threading.Thread(target=loop, daemon=True), None
     page = threading.Thread(target=lambda: asyncio.run(page_script()), daemon=True)
     try:
         cycler.start()
-        explorer.start()
-        time.sleep(2.0)  # the explorer attached and sees the survey ready
+        probe_cmd[probe_cmd.index(None)] = str(port)
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]))
+        explorer = subprocess.Popen(probe_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        time.sleep(4.0)  # the explorer attached and sees the survey ready
         page.start()
-        explorer.join(timeout=480.0)
-        assert not explorer.is_alive(), ("the explorer did not end within 480 s", page_report)
+        try:
+            out, _ = explorer.communicate(timeout=480.0)
+        except subprocess.TimeoutExpired:
+            explorer.kill()
+            out, _ = explorer.communicate()
+            raise AssertionError(("the explorer did not end within 480 s", page_report, out[-2000:])) from None
+        assert explorer.returncode == 0 and report_path.is_file(), (explorer.returncode, out[-3000:])
     finally:
+        if explorer is not None and explorer.poll() is None:
+            explorer.kill()
+            explorer.wait()
         stop.set()
         for th in (cycler, page):
             if th.is_alive():
@@ -135,6 +147,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
         server.stop()
         media.stop()
         survey.close(time.monotonic_ns())
+    report = json.loads(report_path.read_text())
     answers = {k: (page_report.get(k) or {}).get("t") for k in ("start", "M1", "M2", "M3", "release")}
     explore_ = report.get("explore") or {}
     assert set(answers.values()) == {"ack"}, (answers, {k: page_report.get(k) for k in answers},

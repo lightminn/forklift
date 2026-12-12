@@ -58,6 +58,7 @@ class Probe:
         self.ws = None
         self.media = None
         self.client_id = "probe"
+        self.relock = True  # a lost lease taken again on the next request (off for the real survey's explorer)
         self.epoch = None
         self.lease_id = None
         self.control_gen = 0
@@ -242,7 +243,8 @@ class Probe:
     # --- requests -----------------------------------------------------------------------------------------------
     async def request(self, kind, timeout=5.0, **fields):
         reply = await self._request(kind, timeout, **fields)
-        if reply is not None and reply.get("reason") in ("no_lease", "stale_lease") and kind != "lease_request":
+        if (reply is not None and reply.get("reason") in ("no_lease", "stale_lease") and kind != "lease_request"
+                and self.relock):
             # As the console would: the lease was lost (a long tick on the vehicle); take it again, ask once more.
             self.event("lease_lost", kind=kind)
             lease = await self._request("lease_request", timeout)
@@ -1867,6 +1869,10 @@ async def explore_scenario(p: Probe, args):
     # the real truck's survey (PR-4b, plan 6.3): attached from the start as an observer, the start T fixed after
     # [조사 시작], the lease taken only once the operator handed it over after the last mark ([자동 탐사])
     handoff = bool(getattr(args, "explore_handoff", False))
+    if handoff:
+        # a lease lost after the handover (expired, taken back) is not taken again by a later request: the operator
+        # has the truck (Codex PR-4b r2 P1)
+        p.relock = False
     explore_pose = getattr(args, "explore_pose", None) or ("odom" if handoff else "map")
     rep["handoff"], rep["pose_frame"] = handoff, explore_pose
     p.scans = collections.deque(maxlen=64)
@@ -1966,7 +1972,8 @@ async def explore_scenario(p: Probe, args):
             lease_ = (p.state or {}).get("lease") or {}
             free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
             if ids and set(ids) <= set(sv.get("marked") or []) and free and p.standing(p.state):
-                lease_ = await p.request("lease_request")
+                # the arbiter checks the handover again at the grant (r2 P1): this state may be stale by then
+                lease_ = await p.request("lease_request", handoff="explore")
                 if lease_ is not None and lease_.get("t") == "ack":
                     p.lease_id = lease_.get("lease_id")
                     p.report["session"]["lease_id"] = p.lease_id
@@ -2051,7 +2058,8 @@ async def explore_scenario(p: Probe, args):
                       ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
                                     plan_deadline_s=args.explore_plan_deadline_s,
                                     zone_inset_per_m=getattr(args, "explore_inset_per_m", 0.0),
-                                    zone_inset_max_m=max(0.3, getattr(args, "explore_inset_max_m", 0.3)), **extra_),
+                                    zone_inset_max_m=max(0.3, getattr(args, "explore_inset_max_m", 0.3)),
+                                    home_in_bounds=handoff, **extra_),
                       home_rear=(0.0, 0.0, 0.0))
         rep["events"] = ex.events
 
@@ -2204,6 +2212,9 @@ async def explore_scenario(p: Probe, args):
             if d is None:
                 end = "closed"
                 break
+            if restarted(p.state):  # the odometry restarted while it decided: its answer is on the old origin (r2)
+                end = "odometry_restart"
+                break
             if d.kind == "done":
                 break
             if d.kind == "wait":
@@ -2247,6 +2258,13 @@ async def explore_scenario(p: Probe, args):
                 await asyncio.sleep(0.05)
                 if restarted(p.state):
                     leg_end = "odometry_restart"
+                    break
+                now_driven = odom_driven_of(p.state)
+                if (d.kind == "goto" and driven0 is not None and now_driven is not None
+                        and now_driven - driven0 >= float(args.explore_path_m)):
+                    # the path cap read while driving, not only at a leg's end: the goto stops here and the explorer's
+                    # next decision is the way home (Codex PR-4b r2 P2-3); a return is never cut
+                    leg_end = "path_budget"
                     break
                 if jumped(p.state):
                     leg_end = "correction"
@@ -2296,7 +2314,8 @@ async def explore_scenario(p: Probe, args):
             # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
             outcome = ("arrived" if leg_end == "arrived" or (gave_up and off <= 0.3)
-                       else "interrupted" if leg_end == "correction"  # the map moved under the leg: no cluster failure
+                       # the map moved under the leg, or the path cap stopped it: no cluster failure
+                       else "interrupted" if leg_end in ("correction", "path_budget")
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
                        else "stalled" if gave_up else str(leg_end))
             rep["legs"][-1]["goal_off_m"] = off

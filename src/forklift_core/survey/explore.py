@@ -76,6 +76,9 @@ class ExploreConfig:
     zone_inset_m: float = 0.3
     zone_inset_per_m: float = 0.0  # the odometry guard (PR-4b): the inset grown per metre driven
     zone_inset_max_m: float = 0.3  # and its largest value (no growth while it equals zone_inset_m)
+    # the home pose's outline (plus the clearance and a step) always within the bounds, the zone's edge the limit: a
+    # site record's zone may hold the start T closer to its edge than the inset (the real survey, Codex PR-4b r2 P2)
+    home_in_bounds: bool = False
     frontier_min_m: float = 0.6
     standoff_m: tuple = (1.0, 1.5, 2.0, 2.5, 3.0)
     bearings: int = 8
@@ -532,15 +535,21 @@ class Explorer:
         back no further than it started (Codex PR-4b r1 P2-3: clipped to the zone, the grown home made a side wider
         than before the guard)."""
         z, i0 = self.map.zone, self.cfg.zone_inset_m
-        b = Bounds(z[0] + inset, z[1] - inset, z[2] + inset, z[3] - inset)
-        if inset <= i0:
-            return b
-        base = Bounds(z[0] + i0, z[1] - i0, z[2] + i0, z[3] - i0)
         out = _outline(self.home, self.footprint, self.planner.clearance_m + self.planner.primitive_length_m)
-        return Bounds(max(base.x_min_m, min(b.x_min_m, float(out[:, 0].min()))),
-                      min(base.x_max_m, max(b.x_max_m, float(out[:, 0].max()))),
-                      max(base.y_min_m, min(b.y_min_m, float(out[:, 1].min()))),
-                      min(base.y_max_m, max(b.y_max_m, float(out[:, 1].max()))))
+
+        def with_home(b: Bounds, lim) -> Bounds:
+            return Bounds(max(lim[0], min(b.x_min_m, float(out[:, 0].min()))),
+                          min(lim[1], max(b.x_max_m, float(out[:, 0].max()))),
+                          max(lim[2], min(b.y_min_m, float(out[:, 1].min()))),
+                          min(lim[3], max(b.y_max_m, float(out[:, 1].max()))))
+
+        base = Bounds(z[0] + i0, z[1] - i0, z[2] + i0, z[3] - i0)
+        if self.cfg.home_in_bounds:
+            base = with_home(base, z)  # the start T stays a goal however near the zone's edge it stands
+        if inset <= i0:
+            return base
+        b = Bounds(z[0] + inset, z[1] - inset, z[2] + inset, z[3] - inset)
+        return with_home(b, (base.x_min_m, base.x_max_m, base.y_min_m, base.y_max_m))
 
     def _grow_inset(self, driven_m: float) -> None:
         cfg = self.cfg

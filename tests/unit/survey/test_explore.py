@@ -346,3 +346,19 @@ def test_a_guarded_run_at_the_isaac_drift_rate_ends_by_itself_from_the_m3_handov
     assert ex.end in ("complete", "partial", "return_failed")
     assert legs >= 2 and not room.overlaps(path)
     assert any(e["event"] == "inset" for e in ex.events)
+
+
+def test_a_site_zone_tight_on_the_start_t_keeps_the_start_t_a_goal():
+    """Codex PR-4b r2 P2: a site record's zone may hold the start T nearer its edge than the inset (here 0.4 m behind
+    it, the inset 0.3): with ``home_in_bounds`` (the real survey) the home outline plus the clearance and a step is
+    within the bounds, up to the zone's edge -- before, the return to the T was an invalid goal. Off (the default),
+    the bounds are the inset zone as before."""
+    zone, home, m3 = (-0.4, 6.0, -2.5, 2.5), (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)
+    reach = FOOTPRINT.rear_m + PLANNER.clearance_m + PLANNER.primitive_length_m
+    plain = Explorer(zone, m3, FOOTPRINT, PLANNER, ExploreConfig(), home_rear=home)
+    assert plain.bounds.x_min_m == pytest.approx(-0.1) and -reach < -0.1  # the T's outline outside: no way home
+    for cfg in (ExploreConfig(home_in_bounds=True),
+                ExploreConfig(home_in_bounds=True, zone_inset_per_m=0.05, zone_inset_max_m=0.6)):
+        ex = Explorer(zone, m3, FOOTPRINT, PLANNER, cfg, home_rear=home)
+        ex._grow_inset(100.0)
+        assert ex.bounds.x_min_m == pytest.approx(max(-0.4, -reach))

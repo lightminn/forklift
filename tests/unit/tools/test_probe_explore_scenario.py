@@ -372,20 +372,22 @@ class HandoffVehicle(FakeVehicle):
     the odometry's (no map pose in a real survey) with its restart count and the path it drove; the survey gives the
     site record's zone; the LiDAR mount comes from the bridge."""
 
-    def __init__(self, room, clock, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, **kw):
+    def __init__(self, room, clock, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, driven_scale=1.0,
+                 **kw):
         self.survey = {"state": survey_state, "explore": True, "mark_ids": ["M1", "M2", "M3"], "marked": []}
         if zone is not None:
             self.survey["zone"] = [float(v) for v in zone]
         self.holder, self.handoff, self.restarts, self.script, self.released = "page", None, 0, list(script), []
         self.lease_requests, self.timed, self.lost_until = [], [], -1.0
-        self.driven, self._last_odom = 0.0, None
+        self.driven, self._last_odom, self.driven_scale = 0.0, None, float(driven_scale)
         super().__init__(room, clock, **kw)
 
     def _publish(self):
         super()._publish()
         o = self.state["pose"]["odom"]
         if self._last_odom is not None:
-            self.driven += math.hypot(o["x_m"] - self._last_odom[0], o["y_m"] - self._last_odom[1])
+            # ``driven_scale``: the odometry's own path counting more than the plan (wheel slip, a weaving track)
+            self.driven += self.driven_scale * math.hypot(o["x_m"] - self._last_odom[0], o["y_m"] - self._last_odom[1])
         self._last_odom = (o["x_m"], o["y_m"])
         self.state["pose"] = None if self.clock.t < self.lost_until else {
             "frame": "odom", "x_m": o["x_m"], "y_m": o["y_m"], "yaw_rad": o["yaw_rad"],
@@ -425,6 +427,8 @@ class HandoffVehicle(FakeVehicle):
             self.lease_requests.append(self.clock.t)
             if self.holder is not None:
                 return {"t": "reject", "reason": "lease_held"}
+            if fields.get("handoff") == "explore" and self.handoff != "explore":
+                return {"t": "reject", "reason": "no_handoff"}  # the arbiter's check at the grant
             self.holder, self.handoff, self.lease_id = "explorer", None, "L"
             return {"t": "ack", "lease_id": "L"}
         if kind == "lease_release":
@@ -437,10 +441,10 @@ class HandoffVehicle(FakeVehicle):
 HANDOFF_ROOM = ((5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9))
 
 
-def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE):
+def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, path_m=30.0, driven_scale=1.0):
     room = Room(*explore_scenes.ROOM_SITE, boxes=HANDOFF_ROOM)
     clock = Clock()
-    v = HandoffVehicle(room, clock, script, survey_state=survey_state, zone=zone)
+    v = HandoffVehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale)
     monkeypatch.setattr(lcp, "time", SimpleNamespace(monotonic=clock.monotonic))
     orig = asyncio.sleep
 
@@ -454,7 +458,7 @@ def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE
 
     monkeypatch.setattr(lcp.asyncio, "sleep", sleep)
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
-                           explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=30.0, tour_cruise_mps=0.30,
+                           explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=path_m, tour_cruise_mps=0.30,
                            tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=False, explore_pose=None,
                            explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=True,
                            explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6)
@@ -517,8 +521,12 @@ def test_the_site_records_zone_is_the_explorers(monkeypatch):
     room, v = _handoff(monkeypatch, script, zone=zone)
     rep = v.report["explore"]
     assert rep["zone_site"] == list(zone) and rep["end"] in ("complete", "partial"), rep["end"]
-    front = [x + math.cos(yaw) * 1.29 for x, _y, yaw in v.path]
-    assert max(front) <= zone[1] + 1e-6, max(front)
+    # the outline's four corners (front 1.29, rear 0.17, half width 0.36), not only the forks' centre (r2 P2-6)
+    corners = [(x + math.cos(yaw) * a - math.sin(yaw) * b, y + math.sin(yaw) * a + math.cos(yaw) * b)
+               for x, y, yaw in v.path for a in (1.29, -0.17) for b in (0.36, -0.36)]
+    xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+    assert zone[0] - 1e-6 <= min(xs) and max(xs) <= zone[1] + 1e-6, (min(xs), max(xs))
+    assert zone[2] - 1e-6 <= min(ys) and max(ys) <= zone[3] + 1e-6, (min(ys), max(ys))
 
 
 def test_an_odometry_pose_gone_mid_leg_ends_the_survey(monkeypatch):
@@ -538,3 +546,17 @@ def test_an_odometry_restart_ends_the_survey_where_the_truck_stands(monkeypatch)
     rep = v.report["explore"]
     assert rep["end"] in ("odometry_restart", "drive:odometry_restart"), rep["end"]
     assert len(v.released) == 1 and abs(v.v) < 0.01
+
+
+def test_the_path_cap_stops_a_goto_while_it_drives_and_the_truck_still_comes_home(monkeypatch):
+    # Codex PR-4b r2 P2-3: the cap is read from the odometry's own path while a goto drives, not only at its end --
+    # the goto stops there and the explorer's next decision is the way home (a return is never cut). The explorer
+    # budgets each goto by its plan, so the cap is crossed mid-leg only when the odometry counts more than the plan:
+    # here twice (with 30 m the same run drives two gotos to their ends; with 10 m the second, 5.25 m planned, stops)
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    room, v = _handoff(monkeypatch, script, path_m=10.0, driven_scale=2.0)
+    rep = v.report["explore"]
+    cut = [leg for leg in rep["legs"] if leg["end"] == "path_budget"]
+    assert cut and all(leg["kind"] == "goto" for leg in cut), [(x["kind"], x["end"]) for x in rep["legs"]]
+    assert rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived"
+    assert rep["end"] == "partial" and not room.overlaps(v.path)

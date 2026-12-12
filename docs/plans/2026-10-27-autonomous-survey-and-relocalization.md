@@ -365,6 +365,15 @@
      - odom 의 `restarts` 가 바뀌거나 odom 자세가 사라지면(이력 재시작·비움, r1 P2-5) 그 자리에서 끝낸다(`odometry_restart`).
      - 안전망과 주행 상한이 세는 거리는 브리지 odom 이 실제로 간 길(`pose.odom.driven_m`)이다(r1 P2-4). 안쪽 여유를 늘려도 홈
        외곽이 처음 경계보다 넓어지지 않는다(r1 P2-3).
+     - r2 에서 바꾼 것은 다음과 같다.
+       - 탐침의 `lease_request` 에 `handoff: "explore"` 를 싣고, 중재기는 부여하는 순간에 표식을 다시 본다. 그 사이 페이지가
+         되찾았다가 그냥 반납했으면 `no_handoff` 로 거절한다(P1).
+       - 인계 뒤 잃은 조종권은 탐침이 다시 잡지 않는다(`Probe.relock` 꺼짐).
+       - 현장 구역이 시작 T 에 바짝 붙어도 T 가 목표로 남는다(`ExploreConfig.home_in_bounds`, 인계 때만 켬, 구역 가장자리가 한도).
+       - 주행 상한은 goto 를 달리는 도중에도 읽는다. 넘으면 그 다리를 `path_budget` 로 끊고 귀환하며, 귀환 다리는 끊지 않는다.
+       - `decide()` 가 도는 사이 odom 이 재시작했으면 그 결정을 버리고 끝낸다.
+       - 현장 통과 조건은 `explore.end` 가 complete·partial 이고 `explore.paused` 가 ack 인 것이다.
+       - HIL 은 CLI 의 `run()` 루프를 그대로 쓴다.
      - 스캔 원점은 브리지 state 의 `lidar_mount` 로 정한다(덮어쓴 장착 포함, 없으면 옛 `lidar_ahead_m`).
      - 안전망(`ExploreConfig.zone_inset_per_m`·`zone_inset_max_m`): 안쪽 여유 = 0.3 + 0.05 × 주행 m, 최대 0.6 m. 홈 외곽 + 여유
        + 한 걸음은 늘 경계 안에 둔다. 주행 상한은 30 m 다(현장표 4b 명령의 인자, 탐침 기본은 그대로).
