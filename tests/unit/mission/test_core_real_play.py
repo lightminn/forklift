@@ -223,8 +223,42 @@ def test_no_drive_while_the_wheel_is_outside_the_auto_range():
         if play.contact_known and not play.outside_auto(core.meas["q"]) and out.drive.speed_mps != 0.0:
             break
         if out.drive.speed_mps != 0.0:
-            raise AssertionError(f"drove at wheel {play.wheel(core.meas['q'])}")
+            raise AssertionError("drove before settling")
         core.meas["q"] = float(steer[0])
         play.measured(core.meas["q"])
     assert seen_outside and out.drive.speed_mps != 0.0
-    assert play.wheel(core.meas["q"]) <= play.comp.auto_angle_range[1] + 0.005
+    assert play.wheel(core.meas["q"]) <= play.comp.auto_angle_range[1]
+
+
+def _settle_from(core, play, q0, short=0.0):
+    """Presteer and settle from q0 with the motor stopping ``short`` before each target (the truck's 8-12 mrad)."""
+    core.real_play_gate(10.0, 0.3)
+    play.measured(q0)
+    for _ in range(800):
+        out, steer = assemble(core, curvature=core.kinematics.cfg.auto_command_curvature_range[1], dt=0.02)
+        if out.drive.speed_mps != 0.0:
+            assert play.wheel(core.meas["q"]) <= play.comp.auto_angle_range[1] + 1e-12  # never past the cap (r2 P1)
+            return out
+        q, tgt = core.meas["q"], float(steer[0])
+        step = tgt - q
+        core.meas["q"] = q + step - (short if abs(step) > short and step > 0 else -short if abs(step) > short else step)
+        play.measured(core.meas["q"])
+    raise AssertionError("never drove")
+
+
+def test_settling_in_completes_with_a_10_mrad_stop_short_and_never_drives_past_the_cap():
+    core, kin = make(steering=0.45, known=False)
+    _settle_from(core, kin.play, 0.45, short=0.010)
+
+
+def test_after_settling_a_counts_excursion_on_the_cap_does_not_stop_the_truck():
+    core, kin = make(steering=0.45, known=False)
+    play = kin.play
+    _settle_from(core, play, 0.45)
+    hi = play.comp.auto_angle_range[1]
+    q = hi + play.comp.half_up_rad + 0.003  # the motor 3 mrad past its inverse target: the wheel 3 mrad past the cap
+    play.measured(q)
+    core.meas["q"] = q
+    assert play.wheel(q) > hi and not play.outside_auto(q)
+    out, _ = assemble(core, curvature=kin.cfg.auto_command_curvature_range[1], dt=0.02)
+    assert out.drive.speed_mps != 0.0

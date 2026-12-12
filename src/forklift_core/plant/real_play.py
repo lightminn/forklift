@@ -138,6 +138,7 @@ class RealPlayModel:
         self._w: float | None = None
         self._run: tuple[float, int, float] | None = None  # (start, direction, extreme) of the one-way presteer run
         self._presteer: tuple[float, int] | None = None  # (anchor, direction) of the standing presteer's target
+        self._settled = False  # after the side is fixed, the wheel has been inside the AUTO cap's angles once
 
     def measured(self, m: float) -> None:
         """One valid measured motor q."""
@@ -235,13 +236,23 @@ class RealPlayModel:
         return min(max(a + d * need, lo), hi)
 
     def outside_auto(self, m: float) -> bool:
-        """On with the contact side known but the wheel estimate outside the AUTO cap's angles: D1's error bound was
-        verified only inside them, so the core turns the wheels in standing before driving (Codex PR-2a r1 P1)."""
-        if not self.active or not self.contact_known:
+        """On with the contact side just fixed and the wheel estimate not yet inside the AUTO cap's angles: D1's error
+        bound was verified only inside them, so the core turns the wheels in standing before driving (Codex PR-2a r1-r2
+        P1). Exact bounds; once inside, settled until the side is lost again -- a KTH count's excursion while driving
+        on the cap is the ordinary inverse, not a new settle-in (it would stop the truck mid-path)."""
+        if not self.active or not self.contact_known or self._settled:
             return False
-        w = self.wheel(m)
         lo, hi = self.comp.auto_angle_range
-        return not lo - SIDE_EPS_RAD <= w <= hi + SIDE_EPS_RAD
+        if lo <= self.wheel(m) <= hi:
+            self._settled = True
+            return False
+        return True
+
+    def settle_target(self, target: float) -> float:
+        """The wheel target while settling in: inside the AUTO angles by PRESTEER_EXTRA_RAD, so a motor stopping 8-12
+        mrad short still brings the wheel inside (Codex PR-2a r2 P2)."""
+        lo, hi = self.comp.auto_angle_range
+        return min(max(float(target), lo + PRESTEER_EXTRA_RAD), hi - PRESTEER_EXTRA_RAD)
 
     # --- command ---------------------------------------------------------------------------------------------------
     def motor_target(self, target: float, m: float) -> float:

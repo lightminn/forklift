@@ -56,7 +56,8 @@ def entry_for(args) -> tuple[dict | None, list[str]]:
             problems.append(f"--learn {item}: COND=PATH with COND one of {list(CONDITIONS)}")
             continue
         r = json.loads(Path(path).read_text(encoding="utf-8"))
-        key = (r.get("inputs") or {}).get("teleop_sha256") or str(Path(path).resolve())
+        # the IMU record the replay read is the drive (Codex PR-2a r2 P2: the teleop log spans the whole console session)
+        key = (r.get("inputs") or {}).get("imu_sha256") or str(Path(path).resolve())
         if key in seen or cond in seen.values():
             # one drive is one condition: the same record (or a condition given twice) never counts twice (Codex
             # PR-2a r1 P2)
