@@ -294,6 +294,62 @@ def explore_check(probe: dict, scene: dict, zone_site, footprint, base_pose_worl
     return out
 
 
+LOOK_STAMP_TOLERANCE_S = 0.05  # a look's stamp to the truth's step: the truck stands through it (recorded, not judged)
+
+
+def look_pose_error(probe: dict, scene: dict, joint_stamps: np.ndarray, base_pose_world: np.ndarray,
+                    rear_axle_x_in_base_m: float, tolerance_s: float = LOOK_STAMP_TOLERANCE_S) -> dict:
+    """Recorded, not judged (plan 2026-10-27 A-v6 6.7, PR-4c): each standing look's rear axle as the explorer placed
+    it (the probe's ``looks[].site`` at ``looks[].stamp_s``, moved to the world by the scene's start) against the
+    truth's rear axle at that stamp; for the standing-look match's accepted looks, the truth error before (the
+    believed pose) and after (the matched one) -- how many it reduced by 2 cm or more and how many it made worse by
+    more than 5 cm or 1 degree. The truth's final rear axle against the start too (position and heading)."""
+    start = (float(scene["start_rear"]["x_m"]), float(scene["start_rear"]["y_m"]), float(scene["start_rear"]["yaw_rad"]))
+    c0, s0 = math.cos(start[2]), math.sin(start[2])
+
+    def world(site):
+        return (start[0] + c0 * site[0] - s0 * site[1], start[1] + s0 * site[0] + c0 * site[1], start[2] + site[2])
+
+    base = np.asarray(base_pose_world, float)
+    stamps = np.asarray(joint_stamps, float)
+    yaw = yaw_of(base[:, 3:7])
+    rear = np.column_stack((base[:, 0] + rear_axle_x_in_base_m * np.cos(yaw),
+                            base[:, 1] + rear_axle_x_in_base_m * np.sin(yaw), yaw))
+
+    def err(site, row):
+        w = world(site)
+        return (math.hypot(w[0] - rear[row, 0], w[1] - rear[row, 1]),
+                abs(math.remainder(w[2] - rear[row, 2], 2 * math.pi)))
+
+    looks = [lk for lk in ((probe.get("explore") or {}).get("looks") or []) if lk.get("standing") and lk.get("site")]
+    out: dict = {"looks": len(looks), "tolerance_s": tolerance_s}
+    if not looks or not len(stamps):
+        return {**out, "paired": 0}
+    rows = rows_at(np.asarray([math.nan if lk.get("stamp_s") is None else float(lk["stamp_s"]) for lk in looks]),
+                   stamps, tolerance_s)
+    pos, ang, before_after = [], [], []
+    for lk, row in zip(looks, rows, strict=True):
+        if row < 0:
+            continue
+        e = err(lk["site"], int(row))
+        pos.append(e[0])
+        ang.append(e[1])
+        m = lk.get("match") or {}
+        if m.get("status") == "accepted" and m.get("believed_site"):
+            before_after.append((err(m["believed_site"], int(row)), e))
+    out.update(paired=len(pos), unpaired=int(len(looks) - len(pos)))
+    if pos:
+        out.update(position_max_m=round(max(pos), 4), position_median_m=round(float(np.median(pos)), 4),
+                   yaw_max_rad=round(max(ang), 5), position_last_m=round(pos[-1], 4))
+    out["accepted"] = len(before_after)
+    out["reduced"] = sum(1 for (bp, _by), (ap, _ay) in before_after if bp - ap >= 0.02)
+    out["worsened"] = sum(1 for (bp, by), (ap, ay) in before_after if ap - bp > 0.05 or ay - by > math.radians(1.0))
+    home = rear[-1]
+    out["truth_home"] = {"position_m": round(math.hypot(home[0] - start[0], home[1] - start[1]), 4),
+                         "yaw_rad": round(abs(math.remainder(home[2] - start[2], 2 * math.pi)), 5)}
+    return out
+
+
 def judged_coverage(result: dict, nodes: dict, tour_config: dict, reference_runs: list, tour_path: Path | None,
                     grid: dict | None = None) -> dict:
     """L2 v2.5: the judged region (aisle bands, work approaches, observation poses, home) fully within reach of the
@@ -621,6 +677,10 @@ def main(argv=None) -> int:
                 probe, scene, tuple(args.explore_zone), tuple(args.explore_footprint), np.asarray(log["base_pose_world"], float),
                 float(arguments["rear_axle_offset_m"]), grid if written else None, report.get("world"), report.get("start"),
                 hashlib.sha256(raw).hexdigest(), (result.get("scene_layout") or {}).get("sha256"))
+            # recorded beside the verdict, not part of it (PR-4c: the pose the explorer worked in against the truth)
+            report["explore_check"]["look_pose_error"] = look_pose_error(
+                probe, scene, np.asarray(log["joint_stamps_s"], float), np.asarray(log["base_pose_world"], float),
+                float(arguments["rear_axle_offset_m"]))
         except (OSError, ValueError, KeyError) as exc:
             report["explore_check"] = {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
     report["ok"] = bool(written and all(report[k]["ok"] for k in ("world", "start", "coverage", "cost", "moving"))

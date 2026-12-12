@@ -454,6 +454,9 @@ def test_the_console_shows_the_scan_the_grid_and_the_pose_while_driving_and_the_
     odom = pose["odom"]
     assert (odom["x_m"], odom["y_m"], odom["yaw_rad"]) == (pose["x_m"], pose["y_m"], pose["yaw_rad"])
     assert odom["restarts"] == permit.restarts and odom["stamp_s"] > 0
+    # PR-4c: the LiDAR mount with the permit's own-hit angles (here none), which the explorer leaves out as it does
+    mount = r.c.states[-1]["lidar_mount"]
+    assert (mount["x_m"], mount["yaw_rad"], mount["self_mask_rad"]) == (permit.mount[0], permit.mount[3], [])
     head = scan["head"]
     assert head["scan_id"] >= 1 and head["odom_pose"] == head["pose"] and head["stamp_s"] > 0
     assert abs(head["stamp_s"] - odom["stamp_s"]) < 1.0  # one clock (host monotonic seconds)

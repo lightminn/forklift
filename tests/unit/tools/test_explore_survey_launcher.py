@@ -73,9 +73,9 @@ def test_explore_on_runs_the_explore_scenario_with_its_zone_and_budgets(short_tm
     i = probe.index("--scenario")
     assert probe[i:i + 11] == ["--scenario", "explore", "--explore-zone", "-1.0", "6.0", "-2.0", "2.0",
                                "--explore-time-s", "2400", "--explore-path-m", "80"]
-    assert "--end-session" in probe
+    assert "--end-session" in probe and "--explore-pose" not in probe  # unset: the probe's own (the map pose)
     env = (short_tmp / "out/env.sh").read_text().splitlines()
-    assert "EXPLORE=on" in env and "EXPLORE_PATH_M=80" in env
+    assert "EXPLORE=on" in env and "EXPLORE_PATH_M=80" in env and "EXPLORE_POSE=''" in env
     bundle = next(c for c in _calls(short_tmp) if any(a.endswith("slam_survey_bundle.py") for a in c))
     i = bundle.index("--explore-probe")
     assert bundle[i:i + 9] == ["--explore-probe", str(short_tmp / "out/probe.json"), "--scene-file", _scene(short_tmp),
@@ -163,3 +163,23 @@ def test_explore_on_a_session_room_passes_the_runners_own_checks(short_tmp):
                           str(short_tmp / "again/port.json"), "", ""], cwd=ROOT,
                          env={**_env(short_tmp), "RUNNER_CHECK": "1"}, capture_output=True, text=True, timeout=120)
     assert run.returncode == 0 and run.stdout.strip().splitlines()[-1] == "ARGS_OK", run.stdout[-800:] + run.stderr[-1500:]
+
+
+@pytest.mark.parametrize("pose", ["odom", "match"])
+def test_explore_pose_reaches_the_probe_and_env(short_tmp, pose):
+    # PR-4c: the comparison against the truth runs the explorer on the odometry or on it corrected by the matches
+    out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT,
+                         env={**_env(short_tmp, PASS), "EXPLORE": "on", "EXPLORE_POSE": pose,
+                              "SCENE_FILE": _scene(short_tmp)}, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    probe = next(c for c in _calls(short_tmp) if any(a.endswith("live_console_probe.py") for a in c))
+    i = probe.index("--explore-pose")
+    assert probe[i + 1] == pose
+    assert f"EXPLORE_POSE={pose}" in (short_tmp / "out/env.sh").read_text().splitlines()
+
+
+def test_an_unknown_explore_pose_is_refused(short_tmp):
+    out = subprocess.run(["bash", str(SURVEY), str(short_tmp / "out")], cwd=ROOT,
+                         env={**_env(short_tmp), "EXPLORE": "on", "EXPLORE_POSE": "slam", "SCENE_FILE": _scene(short_tmp)},
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 2 and "EXPLORE_POSE" in out.stdout + out.stderr

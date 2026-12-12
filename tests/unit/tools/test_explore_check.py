@@ -138,3 +138,25 @@ def test_a_floor_patch_is_no_wall():
     clean = _check()
     out = _check(record=record)
     assert out["ok"] and out["overlap_poses"] == 0 and out["reachable_cells"] == clean["reachable_cells"]
+
+
+def test_look_pose_error_records_each_looks_truth_error_and_what_the_match_did():
+    """PR-4c (recorded, not judged): each standing look's site pose against the truth's rear axle at its stamp; an
+    accepted match brought 0.10 m back (reduced), another moved the pose 0.08 m away from the truth (worsened)."""
+    path = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 1.0, 0.0), (0.0, 0.0, 0.0)]
+    stamps = np.array([0.0, 1.0, 2.0, 3.0])
+    looks = [
+        {"standing": True, "stamp_s": 0.0, "site": [0.0, 0.0, 0.0], "match": {"status": "first"}},
+        {"standing": True, "stamp_s": 1.0, "site": [2.0, 0.01, 0.0],
+         "match": {"status": "accepted", "believed_site": [2.0, 0.11, 0.0]}},
+        {"standing": True, "stamp_s": 2.0, "site": [2.0, 1.08, 0.0],
+         "match": {"status": "accepted", "believed_site": [2.0, 1.0, 0.0]}},
+        {"standing": False, "stamp_s": 2.5, "site": None},
+        {"standing": True, "stamp_s": 9.0, "site": [0.0, 0.0, 0.0]},  # no truth at that stamp
+    ]
+    out = sb.look_pose_error({"explore": {"looks": looks}}, explore_scenes.scene_record("explore_wall"), stamps,
+                             _base(path), OFFSET)
+    assert out["looks"] == 4 and out["paired"] == 3 and out["unpaired"] == 1
+    assert out["position_max_m"] == pytest.approx(0.08, abs=1e-6) and out["accepted"] == 2
+    assert out["reduced"] == 1 and out["worsened"] == 1
+    assert out["truth_home"] == {"position_m": 0.0, "yaw_rad": 0.0}

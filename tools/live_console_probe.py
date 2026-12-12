@@ -1862,7 +1862,8 @@ async def explore_scenario(p: Probe, args):
 
     from forklift_core.planning.geometry import Footprint
     from forklift_core.planning.hybrid_astar import PlannerConfig
-    from forklift_core.survey.explore import ExploreConfig, Explorer, to_site
+    from forklift_core.survey.explore import ExploreConfig, Explorer, from_site, to_site
+    from forklift_core.survey.standing_match import correction_of
 
     rep = p.report["explore"] = {"zone_site": [float(v) for v in args.explore_zone], "legs": [], "end": None,
                                  "looks": []}
@@ -1901,7 +1902,57 @@ async def explore_scenario(p: Probe, args):
     # and the truth footprint left the zone by 0.25 m while the explorer believed it inside): the console's map pose
     # (the SLAM-corrected rear axle the runner's own tracker drives on) by default; the odometry still decides
     # whether a scan was taken at this stand (its acquisition origin against the standing odometry pose)
-    pose_of = map_of if explore_pose == "map" else odom_of
+    # match (PR-4c): the odometry under the correction C the standing looks' matches set (site <- odom, kept in the
+    # odometry frame; it changes only at a look, so a leg drives on the odometry and jumped() stays quiet)
+    corr = [(0.0, 0.0, 0.0)]
+
+    def matched_of(s):
+        o = odom_of(s)
+        return None if o is None else compose_(corr[0], o)
+
+    pose_of = map_of if explore_pose == "map" else matched_of if explore_pose == "match" else odom_of
+    rep["warnings"] = []
+    odom_path = [0.0, None]  # the odometry path summed from the states (Isaac's state has no driven_m)
+
+    def track_odom(s):
+        o, r = odom_of(s), restarts_of(s)
+        last = odom_path[1]
+        if o is not None and last is not None and last[1] == r:
+            odom_path[0] += math.hypot(o[0] - last[0][0], o[1] - last[0][1])
+        odom_path[1] = None if o is None else (o, r)
+
+    def path_now(s=None):
+        """The odometry path so far: the bridge's own count when the state gives it (the real truck), else summed."""
+        v = odom_driven_of(s if s is not None else p.state)
+        return v if v is not None else odom_path[0]
+
+    def mask_of(s):
+        """The LiDAR's own-hit angle intervals in the scan frame (the real bridge's measured self mask), if given."""
+        m = ((s or {}).get("lidar_mount") or {}).get("self_mask_rad")
+        return [(float(a), float(b)) for a, b in m] if isinstance(m, list) else []
+
+    def masked_ranges(body, head):
+        """A scan's ranges with the masked beams unknown (NaN): neither matched nor marked nor cleared (Codex PR-4c
+        plan r1 P2-4: the media scan is the raw array; the permit alone applied the mask)."""
+        ranges_ = np.frombuffer(body, dtype="<f4").astype(float)
+        m = mask_of(p.state)
+        if m:
+            a = float(head["angle_min_rad"]) + float(head["angle_increment_rad"]) * np.arange(ranges_.size)
+            w = np.arctan2(np.sin(a), np.cos(a))
+            for lo, hi in m:
+                ranges_[(w >= lo) & (w <= hi)] = np.nan
+        return ranges_
+
+    matcher_ = []
+
+    def matcher():
+        if not matcher_:
+            from forklift_core.survey.explore import ExploreConfig as _EC
+            from forklift_core.survey.standing_match import StandingMatcher
+            m = mount_of(p.state)
+            matcher_.append(StandingMatcher(Footprint(*args.explore_footprint),
+                                            m if m is not None else (_EC().lidar_ahead_m, 0.0, 0.0)))
+        return matcher_[0]
 
     def restarts_of(s):
         return (((s or {}).get("pose") or {}).get("odom") or {}).get("restarts")
@@ -1921,6 +1972,29 @@ async def explore_scenario(p: Probe, args):
     def survey_of(s):
         v = (s or {}).get("survey")
         return v if isinstance(v, dict) else None
+
+    start_window = [None]  # the odometry stamp the start T's standing window began at (its scans after it)
+
+    def stand_scans(stand_odom, since_stamp, limit=3):
+        """Scans taken at this standing odometry pose since ``since_stamp`` (their odometry origin within 2 cm /
+        0.01 rad of the stand's scan origin), not used before: (scan_id, ranges, angle_min, angle_increment)."""
+        m = mount_of(p.state)
+        if m is None or since_stamp is None:
+            return []
+        c_, s_ = math.cos(stand_odom[2]), math.sin(stand_odom[2])
+        origin_ = (stand_odom[0] + c_ * m[0] - s_ * m[1], stand_odom[1] + s_ * m[0] + c_ * m[1], stand_odom[2] + m[2])
+        out = []
+        for _mono, head, body in list(p.scans):
+            lp, sid = head.get("odom_pose"), head.get("scan_id")
+            if lp is None or sid is None or head.get("stamp_s") is None or float(head["stamp_s"]) < float(since_stamp):
+                continue
+            if (math.hypot(float(lp["x_m"]) - origin_[0], float(lp["y_m"]) - origin_[1]) > 0.02
+                    or abs(math.remainder(float(lp["yaw_rad"]) - origin_[2], 2 * math.pi)) > 0.01):
+                continue
+            out.append((sid, masked_ranges(body, head), float(head["angle_min_rad"]), float(head["angle_increment_rad"])))
+            if len(out) >= limit:
+                break
+        return out
 
     async def survey_start_t():
         """The real start T (plan 6.3-1): the survey seen ``ready`` then ``started`` (the explorer attached before the
@@ -1948,6 +2022,7 @@ async def explore_scenario(p: Probe, args):
         else:
             return None, None, "closed" if p.closed_code is not None else "survey_not_started"
         poses_, restarts_, until_ = [], set(), time.monotonic() + 2.0
+        start_window[0] = (((p.state or {}).get("pose") or {}).get("odom") or {}).get("stamp_s")
         while time.monotonic() < until_ and p.closed_code is None:
             o = pose_of(p.state)
             if o is not None and p.standing(p.state):
@@ -2006,6 +2081,18 @@ async def explore_scenario(p: Probe, args):
             zone_ = tuple(float(v) for v in survey_of(p.state)["zone"])
             rep["zone_site"] = list(zone_)
             rep["start_t"] = {"frame": explore_pose, "pose": list(start_t), "restarts": start_restarts}
+            if explore_pose == "match":
+                # the standing-look match's first reference at the start T itself, from the scans the observer took
+                # while the truck stood there (Codex PR-4c plan r1 P2-5: a reference begun at M3 would keep the T -> M3
+                # drift in the whole map, the zone and the way home); none, and M3 begins it (a warning)
+                t_scans = stand_scans(start_t, start_window[0])
+                if t_scans:
+                    res = matcher().look((0.0, 0.0, 0.0), [x[1:] for x in t_scans], path_now())
+                    rep["t_reference"] = {"scans": [x[0] for x in t_scans], "status": res.status, "reason": res.reason,
+                                          **res.stats}
+                else:
+                    rep["t_reference"] = None
+                    rep["warnings"].append({"warning": "no_t_reference", "at": "start_t"})
             end = await wait_handoff()
         limits = (p.state or {}).get("limits") or {}
     else:
@@ -2163,20 +2250,57 @@ async def explore_scenario(p: Probe, args):
                     rep.setdefault("look_corrections", 0)
                     rep["look_corrections"] += 1
                 still = False
-        used, counted = [], ex.map.scans
+        used, counted, free, match_rec = [], ex.map.scans, True, None
+        if still and explore_pose == "match" and picked:
+            # the standing-look match (PR-4c): this stand's scans against the accepted looks, from the pose believed
+            # (the odometry under C); off the event loop with the truck held at zero, as the planning is
+            scans_ = [(masked_ranges(body, head), float(head["angle_min_rad"]), float(head["angle_increment_rad"]))
+                      for _sid, _so, head, body in picked]
+            believed, path_ = to_site(stand_pose, start_t), path_now()
+            job = asyncio.get_running_loop().run_in_executor(None, lambda: matcher().look(believed, scans_, path_))
+            while not job.done() and p.closed_code is None:
+                await p.teleop(0.0, 0.0, True)
+                await asyncio.sleep(0.05)
+            res = job.result() if job.done() else None
+            o_now = odom_of(p.state)
+            # the answer is for the stand it was computed at (Codex PR-4c plan r1 P2-6): still standing there on the
+            # same odometry history, or it is dropped and the truck looks again
+            if (res is None or not (p.state and p.standing(p.state)) or restarted(p.state) or o_now is None
+                    or math.hypot(o_now[0] - stand[0], o_now[1] - stand[1]) > 0.02
+                    or abs(math.remainder(o_now[2] - stand[2], 2 * math.pi)) > 0.01):
+                rep["match_discarded"] = rep.get("match_discarded", 0) + 1
+                still = False
+            else:
+                if res.status == "accepted":
+                    corr[0] = correction_of(from_site(res.rear, start_t), stand)
+                    stand_pose = compose_(corr[0], stand)
+                free = res.status != "refused"
+                match_rec = {"status": res.status, "reason": res.reason, "stamp_s": stand_stamp,
+                             "believed_site": [round(v, 4) for v in believed],
+                             "site": [round(v, 4) for v in to_site(stand_pose, start_t)],
+                             "correction": [round(v, 5) for v in res.correction], **res.stats}
+                if res.status == "refused":
+                    # the look stays at the odometry under the last C, its scans add hits only; warned, not stopped
+                    rep["warnings"].append({"warning": "match_refused", "reason": res.reason, "stamp_s": stand_stamp,
+                                            "path_m": round(path_, 3)})
+                if matcher().lost(path_):
+                    ex.go_home("match_lost", path_m=round(path_, 3))
         if still:
             for sid, _so, head, body in picked:
                 used_ids.add(sid)
-                ranges = np.frombuffer(body, dtype="<f4").astype(float)
+                ranges = masked_ranges(body, head)
                 # placed at the stand in the explorer's pose (one standing pose, the scan origin ahead of it)
                 site_rear = to_site(stand_pose, start_t)
                 origin = laser_at(site_rear)
                 info = ex.observe(origin, ranges, float(head["angle_min_rad"]), float(head["angle_increment_rad"]),
-                                  site_rear)
+                                  site_rear, free=free)
                 used.append({"scan_id": sid, **info})
         counted = ex.map.scans - counted
-        rep["looks"].append({"wall": time.monotonic(), "standing": still, "scans": used, "counted": counted})
-        return counted
+        rep["looks"].append({"wall": time.monotonic(), "standing": still, "scans": used, "counted": counted,
+                             "stamp_s": stand_stamp, "site": None if stand_pose is None or not still
+                             else [round(v, 4) for v in to_site(stand_pose, start_t)], "match": match_rec})
+        # a refused look's scans count no evidence toward min_scans, but they were taken: the explorer decides on
+        return counted if free else len(used)
 
     async def decide(rear, elapsed, driven):
         job = asyncio.get_running_loop().run_in_executor(None, lambda: ex.decide(rear, elapsed, driven))
@@ -2192,6 +2316,9 @@ async def explore_scenario(p: Probe, args):
         driven0 = odom_driven_of(p.state) if handoff else None
         while p.closed_code is None:
             n = await look()
+            if restarted(p.state):  # before anything else: a look the restart spoiled must not be taken again
+                end = "odometry_restart"
+                break
             # no new standing scan, no decision (Codex PR-2a round 1 P2-2): the truck stays at zero; 10 s of that ends
             # the survey where it stands (the operator takes over)
             if not n:
@@ -2254,10 +2381,30 @@ async def explore_scenario(p: Probe, args):
                 return False
 
             seen_seq, seen_at = (p.state or {}).get("state_seq"), time.monotonic()
+            track_odom(p.state)
+            leg_path0 = path_now()
+            room_ok = ex.room_checker(rear) if explore_pose == "match" else None
+
+            def roomy(s, room_ok=room_ok, held=held):
+                # the stop's pose (the odometry under the leg's correction, in the site frame) keeps the clearance
+                # and 0.10 m more to anything not known free -- room for the match to move it (a stop in a tight pass
+                # left the next plan an invalid start)
+                o = odom_of(s)
+                if o is None or held[0] is None:
+                    return False
+                return room_ok(to_site(compose_(held[0], o), start_t), 0.10)
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
                 if restarted(p.state):
                     leg_end = "odometry_restart"
+                    break
+                track_odom(p.state)
+                if (room_ok is not None and path_now() - leg_path0 >= float(args.explore_look_every_m)
+                        and float(d.plan.length_m) - float(driver.best) > 1.0 and roomy(p.state)):
+                    # a look stop (PR-4c): the drift within one long leg is never matched -- a 12.6 m leg at the Isaac
+                    # rate ended 0.6 m and 11 degrees off, into a block (CPU room, 2026-12-13); stand, look, match and
+                    # let the explorer plan on from the matched pose (neither a failed cluster nor a return attempt)
+                    leg_end = "look_stop"
                     break
                 now_driven = odom_driven_of(p.state)
                 if (d.kind == "goto" and driven0 is not None and now_driven is not None
@@ -2313,7 +2460,8 @@ async def explore_scenario(p: Probe, args):
             # a leg stopped before it moved 0.3 m (a permit or a stall holding it) is a failure of that cluster, so the
             # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
-            outcome = ("arrived" if leg_end == "arrived" or (gave_up and off <= 0.3)
+            outcome = ("look" if leg_end == "look_stop"
+                       else "arrived" if leg_end == "arrived" or (gave_up and off <= 0.3)
                        # the map moved under the leg, or the path cap stopped it: no cluster failure
                        else "interrupted" if leg_end in ("correction", "path_budget")
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
@@ -3201,9 +3349,13 @@ def main():
                     help="a candidate plan's wall deadline (the truck stands while it plans)")
     ap.add_argument("--explore-curvature-inv-m", type=float, default=None,
                     help="the explorer's planning curvature (default: the runner's, from the state's limits)")
-    ap.add_argument("--explore-pose", choices=("map", "odom"), default=None,
-                    help="the pose the explorer works in: the console's SLAM map pose (default) or the raw odometry "
-                         "(the default with --explore-handoff: a real survey has no map pose)")
+    ap.add_argument("--explore-pose", choices=("map", "odom", "match"), default=None,
+                    help="the pose the explorer works in: the console's SLAM map pose (default), the raw odometry "
+                         "(the default with --explore-handoff: a real survey has no map pose), or the odometry "
+                         "corrected by the standing-look match (PR-4c: each look matched to the accepted ones)")
+    ap.add_argument("--explore-look-every-m", type=float, default=3.0,
+                    help="--explore-pose match: a leg is cut to look and match after this much odometry path when "
+                         "more than a metre of it is left (PR-4c: the drift within one long leg is not matched)")
     ap.add_argument("--explore-handoff", action="store_true",
                     help="the real truck's survey (plan 2026-10-27 A-v6 PR-4b): attached as an observer before "
                          "[조사 시작], the start T fixed after it, the lease taken after the last mark once the page "

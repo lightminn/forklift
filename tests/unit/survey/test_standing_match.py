@@ -1,0 +1,227 @@
+"""The real survey's standing-look match (plan 2026-10-27 A-v6 6.7, PR-4c) on synthetic rooms."""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from room_sim import FOOTPRINT, LIDAR_X_M, Room, run  # noqa: E402
+from test_explore import factory  # noqa: E402
+
+from forklift_core.survey.explore import ExploreConfig  # noqa: E402
+from forklift_core.survey.standing_match import (  # noqa: E402
+    StandingMatcher,
+    compose,
+    correction_of,
+)
+
+MOUNT = (LIDAR_X_M, 0.0, 0.0)
+REAL_ROOM = Room(-1.0, 7.0, -2.5, 2.5, boxes=[(5.0, 5.4, 1.5, 2.5), (1.5, 2.5, -2.5, -1.7)])
+REAL_ZONE = (-1.0, 7.0, -2.5, 2.5)
+
+
+def scans_at(room, rear, mast_deg=0.0):
+    return [room.scan(rear, mast_deg=mast_deg)[1:] for _ in range(3)]
+
+
+def test_the_first_look_seeds_the_reference_and_keeps_the_believed_pose():
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    out = m.look((4.0, 0.0, 0.0), scans_at(REAL_ROOM, (4.0, 0.0, 0.0)), 0.0)
+    assert out.status == "first" and out.rear == (4.0, 0.0, 0.0) and len(m.reference) > 100
+
+
+def test_a_drifted_believed_pose_is_brought_back_to_the_truth():
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    m.look((4.0, 0.0, 0.0), scans_at(REAL_ROOM, (4.0, 0.0, 0.0)), 0.0)
+    true = (2.0, 0.8, math.radians(30.0))
+    believed = (2.08, 0.74, true[2] + math.radians(3.0))  # 3 m of path: within 0.45 m / 8 degrees
+    out = m.look(believed, scans_at(REAL_ROOM, true), 3.0)
+    assert out.status == "accepted", (out.reason, out.stats)
+    assert math.hypot(out.rear[0] - true[0], out.rear[1] - true[1]) < 0.02
+    assert abs(math.remainder(out.rear[2] - true[2], 2 * math.pi)) < math.radians(0.3)
+
+
+def test_a_correction_past_what_the_odometry_can_have_drifted_is_refused():
+    # the same 0.5 m offset: refused right after the last accepted look (bound 0.15 m), taken after 5 m of path
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    m.look((4.0, 0.0, 0.0), scans_at(REAL_ROOM, (4.0, 0.0, 0.0)), 0.0)
+    true = (3.0, 0.5, 0.0)
+    believed = (3.4, 0.2, 0.0)
+    near = m.look(believed, scans_at(REAL_ROOM, true), 0.0)
+    assert near.status == "refused" and near.reason == "bound" and near.rear == believed
+    assert near.stats["shift_m"] == pytest.approx(0.5, abs=0.02)
+    far = m.look(believed, scans_at(REAL_ROOM, true), 5.0)
+    assert far.status == "accepted" and math.hypot(far.rear[0] - true[0], far.rear[1] - true[1]) < 0.02
+
+
+def test_a_corridor_look_is_refused_and_its_points_stay_out_of_the_reference():
+    # two long parallel walls, no end within the 8 m reach: the along-corridor direction is unobserved;
+    # the look keeps the believed pose, the caller warns and goes on
+    hall = Room(-20.0, 20.0, -1.5, 1.5)
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    m.look((0.0, 0.0, 0.0), scans_at(hall, (0.0, 0.0, 0.0)), 0.0)
+    n = len(m.reference)
+    believed = (2.1, 0.05, 0.0)
+    out = m.look(believed, scans_at(hall, (2.0, 0.0, 0.0)), 2.0)
+    # refused by the matcher's own acceptance (unobserved along the corridor: degenerate, or never settling)
+    assert out.status == "refused" and out.reason in ("degenerate", "wide_cycle", "not_converged"), out.reason
+    assert out.rear == believed
+    assert len(m.reference) == n and m.counts == {"first": 1, "accepted": 0, "refused": 1}
+
+
+def _square_wave(y0, sign, period=0.45, x0=-10.0, x1=10.0, step=0.01):
+    xs = np.arange(x0, x1, step)
+    tops = np.column_stack((xs, y0 + sign * 0.2 * (np.floor((xs - x0) / (period / 2)) % 2)))
+    risers = [(x0 + k * period / 2, y0 + sign * t) for k in range(int((x1 - x0) / (period / 2)))
+              for t in np.arange(0.0, 0.2, step)]
+    return np.vstack((tops, np.asarray(risers)))
+
+
+class _Points(StandingMatcher):
+    """The matcher on given rear-frame points (a geometry no ray cast here gives cleanly)."""
+
+    live = None
+
+    def rear_points(self, scans):
+        return self.live
+
+
+@pytest.mark.parametrize("off", [0.0, 0.05, 0.10])
+def test_a_repeated_pattern_matched_from_one_start_only_is_refused_as_not_unique(off):
+    # Codex PR-4c plan r1 P2-1: two square-wave walls of a 0.45 m period -- from a believed pose 5-10 cm off along
+    # them, the believed start alone is accepted with every point an inlier at the wrong pose; the starts about it
+    # end elsewhere and the look is refused
+    ref = np.vstack((_square_wave(1.5, 1), _square_wave(-1.5, -1)))
+    m = _Points(FOOTPRINT, MOUNT)
+    m._add(ref)
+    m.live = ref[np.abs(ref[:, 0] - 0.3) < 3.0] - [0.3, 0.0]
+    out = m.look((0.3 + off, 0.0, 0.0), [], 3.0)
+    if off == 0.0:
+        assert out.status == "accepted" and out.stats["spread_m"] <= m.cfg.agree_m
+    else:
+        assert out.status == "refused" and out.reason == "not_unique", (out.reason, out.stats)
+        assert out.rear == (0.3 + off, 0.0, 0.0)
+
+
+def test_the_correction_bound_is_capped():
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    m.look((4.0, 0.0, 0.0), scans_at(REAL_ROOM, (4.0, 0.0, 0.0)), 0.0)
+    out = m.look((3.0, 0.5, 0.0), scans_at(REAL_ROOM, (3.0, 0.5, 0.0)), 50.0)
+    assert out.stats["bound_m"] == pytest.approx(0.6) and out.stats["bound_rad"] == pytest.approx(math.radians(10.0), abs=1e-5)
+
+
+def test_the_trucks_own_points_are_dropped_before_matching():
+    # a mast in front of the LiDAR (fixed in the scan): dropped, so it cannot pull the match toward no motion
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    pts = m.rear_points(scans_at(REAL_ROOM, (4.0, 0.0, 0.0), mast_deg=10.0))
+    g = m.cfg.body_margin_m
+    inside = ((pts[:, 0] <= FOOTPRINT.front_m + g) & (pts[:, 0] >= -FOOTPRINT.rear_m - g)
+              & (np.abs(pts[:, 1]) <= FOOTPRINT.half_width_m + g))
+    assert len(pts) and not inside.any()
+    m.look((4.0, 0.0, 0.0), scans_at(REAL_ROOM, (4.0, 0.0, 0.0), mast_deg=10.0), 0.0)
+    true = (3.0, 0.0, 0.0)
+    out = m.look((3.12, 0.0, 0.0), scans_at(REAL_ROOM, true, mast_deg=10.0), 1.0)
+    assert out.status == "accepted" and abs(out.rear[0] - 3.0) < 0.02
+
+
+def test_too_few_points_for_a_reference():
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    out = m.look((0.0, 0.0, 0.0), [(np.full(400, np.nan), -math.pi, 2 * math.pi / 400)], 0.0)
+    assert out.status == "refused" and out.reason == "too_few_points" and not len(m.reference)
+
+
+def test_correction_of_composes_back():
+    odom, corrected = (1.0, 2.0, 0.4), (1.3, 1.7, 0.55)
+    c = correction_of(corrected, odom)
+    assert compose(c, odom) == pytest.approx(corrected)
+
+
+@pytest.mark.parametrize("deg_per_m", [0.9, 1.5])
+def test_a_drifting_run_with_matched_look_stops_stays_off_the_walls_and_ends_home_in_truth(deg_per_m):
+    # the Isaac odometry's heading drift (0.9 degree a metre) and past the odometry-only limit (about 1.1, the
+    # 2026-12-12 sweep): matching only at the legs' ends still left a 12.6 m leg 0.6 m and 11 degrees off and into a
+    # block in truth (2026-12-13); stopping every 3 m to look keeps every accepted look on the truth and the run home
+    cfg = ExploreConfig(plan_deadline_s=2.0, zone_inset_per_m=0.05, zone_inset_max_m=0.6, path_budget_m=30.0,
+                        home_in_bounds=True)
+    looks = []
+    ex, path, legs = run(REAL_ROOM, REAL_ZONE, (4.0, 0.0, 0.0), factory(cfg), home=(0.0, 0.0, 0.0),
+                         heading_bias_per_m=math.radians(deg_per_m), matcher=StandingMatcher(FOOTPRINT, MOUNT),
+                         looks=looks, look_every_m=3.0)
+    assert ex.end == "complete", ex.events[-5:]
+    assert legs >= 2 and not REAL_ROOM.overlaps(path)
+    assert any(e["event"] == "look_stop" for e in ex.events)
+    accepted = [(t, a) for t, _b, a, s in looks if s == "accepted"]
+    assert accepted and all(math.hypot(a[0] - t[0], a[1] - t[1]) < 0.03 for t, a in accepted)
+    x, y, _ = path[-1]
+    assert math.hypot(x, y) <= 0.3  # home in truth, not only in the believed frame
+
+
+def test_a_refused_look_adds_hits_only_and_does_not_count():
+    from forklift_core.survey.explore import ExploreMap
+    m1, m2 = ExploreMap(REAL_ZONE, ExploreConfig()), ExploreMap(REAL_ZONE, ExploreConfig())
+    (lx, ly, lyaw), r, a0, da = REAL_ROOM.scan((4.0, 0.0, 0.0))
+    m1.add_scan((lx, ly, lyaw), r, a0, da, (4.0, 0.0, 0.0), FOOTPRINT)
+    m2.add_scan((lx, ly, lyaw), r, a0, da, (4.0, 0.0, 0.0), FOOTPRINT, free=False)
+    assert m1.scans == 1 and m2.scans == 0
+    assert not m2.passes.any() and (m2.hits == m1.hits).all() and m1.passes.any()
+
+
+def test_no_accepted_match_for_ten_metres_sends_the_explorer_home():
+    m = StandingMatcher(FOOTPRINT, MOUNT)
+    m.look((4.0, 0.0, 0.0), scans_at(REAL_ROOM, (4.0, 0.0, 0.0)), 2.0)
+    assert not m.lost(11.9) and m.lost(12.0)
+    ex = factory(ExploreConfig(plan_deadline_s=2.0))(REAL_ZONE, (4.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    ex.go_home("match_lost", driven_m=12.0)
+    assert ex.mode == "return" and ex.result == "partial" and ex.events[-1]["event"] == "match_lost"
+    ex.go_home("match_lost", driven_m=13.0)  # once
+    assert [e["event"] for e in ex.events].count("match_lost") == 1
+
+
+def _seen_explorer(at=(4.0, 0.0, 0.0), home=(0.0, 0.0, 0.0)):
+    ex = factory(ExploreConfig(plan_deadline_s=2.0))(REAL_ZONE, at, home)
+    for _ in range(3):
+        (lx, ly, lyaw), r, a0, da = REAL_ROOM.scan(at)
+        ex.observe((lx, ly, lyaw), r, a0, da, at)
+    return ex
+
+
+def test_a_goto_cut_by_a_look_stop_plans_on_to_the_same_goal_first():
+    ex = _seen_explorer()
+    d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+    assert d.kind == "goto"
+    goal, cluster = tuple(d.plan.poses[-1]), d.cluster
+    mid = tuple(d.plan.poses[len(d.plan.poses) // 3])
+    ex.report("look")
+    assert ex.events[-1]["event"] == "look_stop" and np.allclose(ex.resume["goal"][:2], goal[:2])
+    again = ex.decide(mid, 1.0, 2.0)
+    assert again.kind == "goto" and again.cluster == cluster and ex.events[-1]["event"] == "resume"
+    assert np.allclose(again.plan.poses[-1][:2], goal[:2], atol=0.05)
+    assert ex.resume is None and ex.pending["kind"] == "goto"
+
+
+def test_a_return_cut_by_a_look_stop_is_no_failed_attempt():
+    ex = _seen_explorer()
+    ex.mode, ex.result = "return", "partial"
+    d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+    assert d.kind == "return" and ex.return_tries == 1
+    for _ in range(5):  # more stops than return_attempts: the way home is cut, never given up for that
+        ex.report("look")
+        assert ex.return_tries == 0 and ex.events[-1] == {"event": "look_stop", "kind": "return"}
+        ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+    assert ex.end is None
+
+
+def test_the_room_check_wants_the_clearance_and_the_margin():
+    ex = _seen_explorer()
+    ok = ex.room_checker((4.0, 0.0, 0.0))
+    assert ok((3.0, 0.0, 0.0), 0.10)
+    # beside the block (1.5-2.5, -2.5..-1.7): the footprint's side 0.12 m off its face -- the clearance (0.10) holds,
+    # the clearance and the margin do not
+    y = -1.7 + 0.36 + 0.12
+    assert ok((1.6, y, 0.0), 0.0) and not ok((1.6, y, 0.0), 0.10)

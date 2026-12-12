@@ -219,7 +219,7 @@ def _explore(monkeypatch, scene, explore_pose="map", curvature=None, **fake):
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
                            explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=150.0, tour_cruise_mps=0.30,
                            tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=True, explore_pose=explore_pose,
-                           explore_curvature_inv_m=curvature, explore_plan_deadline_s=5.0)
+                           explore_curvature_inv_m=curvature, explore_plan_deadline_s=5.0, explore_look_every_m=3.0)
     try:
         asyncio.run(run())
     finally:
@@ -373,7 +373,8 @@ class HandoffVehicle(FakeVehicle):
     site record's zone; the LiDAR mount comes from the bridge."""
 
     def __init__(self, room, clock, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, driven_scale=1.0,
-                 **kw):
+                 self_mask=None, **kw):
+        self.self_mask = self_mask  # ``self_mask``: [(lo, hi)] rad the bridge reports, and a phantom return in them
         self.survey = {"state": survey_state, "explore": True, "mark_ids": ["M1", "M2", "M3"], "marked": []}
         if zone is not None:
             self.survey["zone"] = [float(v) for v in zone]
@@ -395,6 +396,19 @@ class HandoffVehicle(FakeVehicle):
         self.state["survey"] = dict(self.survey, marked=list(self.survey["marked"]))
         self.state["lease"] = {"holder": self.holder, "handoff": self.handoff}
         self.state["lidar_mount"] = {"x_m": LIDAR_X_M, "y_m": 0.0, "yaw_rad": 0.0}
+        if self.self_mask is not None:
+            self.state["lidar_mount"]["self_mask_rad"] = [list(m) for m in self.self_mask]
+
+    def _scan(self):
+        super()._scan()
+        if self.self_mask is not None and self.in_flight:
+            # the truck's own part seen 1.2 m out in the masked sector (outside the footprint's box), fixed in the scan
+            t_, head, body = self.in_flight[-1]
+            r = np.frombuffer(body, dtype="<f4").astype(float)
+            a = head["angle_min_rad"] + head["angle_increment_rad"] * np.arange(r.size)
+            for lo, hi in self.self_mask:
+                r[(a >= lo) & (a <= hi)] = 1.2
+            self.in_flight[-1] = (t_, head, struct.pack(f"<{r.size}f", *[float(v) for v in r]))
 
     def advance(self, dt):
         for step in list(self.script):
@@ -404,7 +418,9 @@ class HandoffVehicle(FakeVehicle):
                 if kind == "start":
                     self.survey["state"] = "started"
                 elif kind == "m3":
-                    self.true = self.odom_rel = tuple(step[2:5])
+                    # the operator's drive to M3; an odometry that came there wrong when the step says so (x, y, yaw)
+                    self.true = tuple(step[2:5])
+                    self.odom_rel = tuple(step[5:8]) if len(step) > 5 else self.true
                     self.path.append(self.true)
                 elif kind == "marks":
                     self.survey["marked"] = list(self.survey["mark_ids"])
@@ -441,10 +457,11 @@ class HandoffVehicle(FakeVehicle):
 HANDOFF_ROOM = ((5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9))
 
 
-def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, path_m=30.0, driven_scale=1.0):
+def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, path_m=30.0, driven_scale=1.0,
+             explore_pose=None, **kw):
     room = Room(*explore_scenes.ROOM_SITE, boxes=HANDOFF_ROOM)
     clock = Clock()
-    v = HandoffVehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale)
+    v = HandoffVehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale, **kw)
     monkeypatch.setattr(lcp, "time", SimpleNamespace(monotonic=clock.monotonic))
     orig = asyncio.sleep
 
@@ -459,9 +476,10 @@ def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE
     monkeypatch.setattr(lcp.asyncio, "sleep", sleep)
     args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
                            explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=path_m, tour_cruise_mps=0.30,
-                           tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=False, explore_pose=None,
+                           tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=False, explore_pose=explore_pose,
                            explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=True,
-                           explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6)
+                           explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6,
+                           explore_look_every_m=3.0)
     try:
         asyncio.run(run())
     finally:
@@ -560,3 +578,81 @@ def test_the_path_cap_stops_a_goto_while_it_drives_and_the_truck_still_comes_hom
     assert cut and all(leg["kind"] == "goto" for leg in cut), [(x["kind"], x["end"]) for x in rep["legs"]]
     assert rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived"
     assert rep["end"] == "partial" and not room.overlaps(v.path)
+
+
+def test_the_match_pose_takes_a_drifting_odometry_home_in_truth(monkeypatch):
+    """PR-4c (sim mode, no map pose used): the odometry's heading drifting 2 degrees a metre; the explorer on the
+    odometry corrected by its standing looks' matches stops every 3 m to look, stays in the zone and comes home in
+    truth."""
+    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", odom_yaw_bias_per_m=math.radians(2.0))
+    rep = v.report["explore"]
+    assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:], rep["warnings"][-3:])
+    matched = [look["match"] for look in rep["looks"] if look.get("match")]
+    assert matched[0]["status"] == "first" and sum(m["status"] == "accepted" for m in matched) >= 3
+    assert any(leg["end"] == "look_stop" and leg["outcome"] == "look" for leg in rep["legs"])
+    assert _footprint_out_m(v.path) <= 0.05 and not room.overlaps(v.path)
+    x, y, _ = v.true
+    assert math.hypot(x, y) <= 0.3
+
+
+def test_the_t_reference_takes_the_operators_odometry_error_to_m3_out(monkeypatch):
+    """Codex PR-4c plan r1 P2-5: the operator's drive to M3 left the odometry 0.25 m and 3 degrees off; the scans the
+    observer took at the start T are the first reference, so the first look at M3 is matched against them and the
+    truck comes home to the T in truth (on the raw odometry it would come home 0.25 m off)."""
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0, 4.0, 0.25, math.radians(3.0)), (8.0, "marks"),
+              (10.0, "release")]
+    room, v = _handoff(monkeypatch, script, explore_pose="match")
+    rep = v.report["explore"]
+    assert rep["pose_frame"] == "match" and rep["t_reference"]["status"] == "first"
+    first = next(look["match"] for look in rep["looks"] if look.get("match"))
+    assert first["status"] == "accepted" and math.hypot(*first["correction"][:2]) == pytest.approx(0.25, abs=0.03)
+    assert rep["end"] in ("complete", "partial"), (rep["end"], rep.get("events", [])[-4:])
+    x, y, _ = v.true
+    assert math.hypot(x, y) <= 0.15 and not room.overlaps(v.path)
+
+
+def test_the_bridges_self_mask_keeps_the_trucks_own_returns_out(monkeypatch):
+    # Codex PR-4c plan r1 P2-4: the truck's own part 1.2 m out in a measured masked sector (outside the footprint's
+    # box): its beams are neither matched nor marked
+    mask = [(-0.1, 0.1)]
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    room, v = _handoff(monkeypatch, script, explore_pose="match", self_mask=mask)
+    rep = v.report["explore"]
+    assert rep["end"] in ("complete", "partial"), (rep["end"], rep.get("events", [])[-4:])
+    a = -math.pi + 2 * math.pi * np.arange(400) / 400
+    n_mask = int(((a >= -0.1) & (a <= 0.1)).sum())
+    used = [sc for look in rep["looks"] for sc in look["scans"]]
+    assert used and all(sc["used"] <= sc["beams"] - n_mask for sc in used)
+    x, y, _ = v.true
+    assert math.hypot(x, y) <= 0.3 and not room.overlaps(v.path)
+
+
+def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
+    # Codex PR-4c plan r1 P2-6: the answer is for the stand it was computed at -- the odometry restarted meanwhile,
+    # so it is not taken and the survey ends where the truck stands
+    from forklift_core.survey import standing_match as sm
+    look_ = sm.StandingMatcher.look
+    calls = []
+
+    def look(self, believed, scans, driven):
+        out = look_(self, believed, scans, driven)
+        calls.append(out.status)
+        if len(calls) == 2:  # the first look at M3 (the T reference was the first call)
+            vehicle[0].restarts += 1
+            vehicle[0]._publish()
+        return out
+
+    vehicle = []
+    orig_init = HandoffVehicle.__init__
+
+    def init(self, *a, **k):
+        orig_init(self, *a, **k)
+        vehicle.append(self)
+
+    monkeypatch.setattr(HandoffVehicle, "__init__", init)
+    monkeypatch.setattr(sm.StandingMatcher, "look", look)
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    room, v = _handoff(monkeypatch, script, explore_pose="match")
+    rep = v.report["explore"]
+    assert rep["match_discarded"] == 1 and rep["end"] == "odometry_restart", rep["end"]
+    assert not any(look_["match"] for look_ in rep["looks"])
