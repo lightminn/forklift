@@ -310,6 +310,12 @@ def test_steer_play_logs_the_wheel_behind_the_motor_by_the_fixed_half_plays(mcu_
     assert float(after[9]) == pytest.approx(float(after[4]) - 0.04, abs=1e-6)
 
 
+def test_a_steer_play_without_its_value_refuses_the_start(mcu_model):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-play"], capture_output=True, text=True,
+                       timeout=10)
+    assert r.returncode == 2 and "--steer-play" in r.stderr
+
+
 @pytest.mark.parametrize("bad", ["0.04", "-0.01:0.03", "0.04:0.03:0.05", "0.04:0.03:-0.05", "x:y", "0.04:0.03:bad",
                                  "0.04:0.03:0.0 ", "0.04:0.03x", "0.04:0.03:0:0"])
 def test_a_bad_steer_play_refuses_the_start(mcu_model, bad):

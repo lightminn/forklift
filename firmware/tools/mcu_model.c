@@ -825,6 +825,10 @@ int main(int argc, char **argv)
         B.soft_stall = stall;
     }
     const char *play = arg_str(argc, argv, "--steer-play");
+    if (play == NULL && argc > 1 && strcmp(argv[argc - 1], "--steer-play") == 0) {
+        fprintf(stderr, "--steer-play UP:DOWN[:W0]: no value\n"); /* Codex PR-2b r2 P2: not silently no play */
+        return 2;
+    }
     if (play) {
         /* real play PR-2b: the plant's fixed steering dead band; the wheel starts W0 off the motor (W0 within
            [-UP, DOWN]); the axis log then carries the wheel as a 10th field */

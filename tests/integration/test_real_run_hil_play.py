@@ -64,7 +64,7 @@ def transport_with_play(mcu_model, tmp: Path, name: str, extra=()):
     tp.closed_record(state)
     run = base.Runner(mcu_model, out, duration_s=tp.FULL_DURATION_S, mode="default",
                       extra_args=[*tp.args_for(state), "--hil-steer-play", PLAY, *extra])
-    code = None
+    code, forced = None, False
     with tp.session(run) as c, base.explained(run):
         base.start_s10(c, answer=False)
         outer = time.monotonic() + tp.FULL_DURATION_S + 180
@@ -72,7 +72,9 @@ def transport_with_play(mcu_model, tmp: Path, name: str, extra=()):
         try:
             code = run.finish(timeout=max(1.0, outer - time.monotonic()))
         except subprocess.TimeoutExpired:
+            forced = True  # ended by the test: not a valid run of either kind (Codex PR-2b r2 P2)
             code = run.finish(signal.SIGTERM, timeout=30)
+    assert not forced, "the run did not end by itself"
     rows = run.rows()
     axis = [line.split() for line in (out / "axis.log").read_text().splitlines()]
     trace = [line.split() for line in (out / "hil_truth.log").read_text().splitlines()]
@@ -80,16 +82,14 @@ def transport_with_play(mcu_model, tmp: Path, name: str, extra=()):
 
 
 def mirror_error(axis, trace) -> float:
-    """The largest |mirrored wheel - the plant's wheel| over the STATEs, each against the model's axis rows at its MCU
-    time and one tick either side (a STATE is built on one of them; Codex PR-2b r1 P2)."""
-    import bisect
-
-    t = [int(r[0]) for r in axis]
+    """The largest |mirrored wheel - the plant's wheel| over the STATEs, each against the model's axis row of the same
+    MCU time (the STATE and the row carry the same tick's d.time_us; a STATE with no row fails -- Codex PR-2b r1-r2)."""
+    wheel = {int(r[0]): float(r[9]) for r in axis}
     worst = 0.0
     for r in trace:
-        i = bisect.bisect_left(t, int(r[0]))
-        near = [float(axis[j][9]) for j in (i - 1, i, i + 1) if 0 <= j < len(axis)]
-        worst = max(worst, min(abs(float(r[2]) - w) for w in near))
+        t = int(r[0])
+        assert t in wheel, f"no axis row at MCU {t} us"
+        worst = max(worst, abs(float(r[2]) - wheel[t]))
     return worst
 
 
@@ -104,6 +104,9 @@ def test_the_compensation_keeps_the_loop_on_the_wheel_side_truth(mcu_model, tmp_
         # both records complete (the uncompensated run's too: its gap is read from them -- Codex PR-2b r1 P2)
         assert end["record_incomplete"] is None and "hil_truth_log" not in end, end
         base.model_complete(end)
+        # ended by itself: done, or its own deadline (the uncompensated run may not finish) -- with its closing
+        assert end["reason"] in ("mission_done", "deadline_before_done", "deadline"), end["reason"]
+        assert end["closing"] == "confirmed", end
         assert tr["steer_play"] == [0.04, 0.03, 0.0] and tr["states"] > 100 and len(trace) == tr["states"]
         assert tr["steer_missing"] == 0, tr  # every STATE's truth checkable
         # the mirror is the plant's wheel on every STATE, driving included (the KTH's counts and the STATE rate apart)
