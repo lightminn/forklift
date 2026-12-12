@@ -30,6 +30,14 @@ _EVIDENCE = {"record", "e_up_rad", "e_down_rad", "cross_check", "lead_agreement"
 # The side changes only when the target passes the wheel estimate by more than this (the learner's SIDE_EPS_RAD: above
 # the KTH's 1.5 mrad count); a presteer run reverses only when the motor comes back this far from its extreme.
 SIDE_EPS_RAD = 0.005
+# The standing presteer turns past one full play upper bound by this much: the KTH's centre-return stop error was 8-12
+# mrad on the truck (docs/plans/2026-12-09-steering-backlash-and-yaw.md), so a run aimed at the bare bound may stop
+# short of it and never fix the side (Codex PR-2a r1 P2).
+PRESTEER_EXTRA_RAD = 0.020
+# After settling in, the wheel estimate may pass the AUTO cap's angles by this much while driving (a few KTH counts of
+# the motor's PI around its inverse target) before the core settles it in again; the outline check counts it in each
+# side's error bound (Codex PR-2a r3 P1).
+SETTLE_BAND_RAD = 0.005
 
 
 def _finite(v, name: str, lo: float, hi: float) -> float:
@@ -49,6 +57,8 @@ class PlayCompensation:
     evidence: dict = field(default_factory=dict)
     provenance: dict = field(default_factory=dict)
     angle_range: tuple[float, float] = (-math.inf, math.inf)  # the steering map's: a reading outside it is no reading
+    command_margin_rad: float = 0.0  # steering_control's: a presteer target stays this far inside the ends
+    auto_angle_range: tuple[float, float] = (-math.inf, math.inf)  # the AUTO cap's angles: D1's e holds only inside
 
 
 def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_margin_rad: float):
@@ -98,7 +108,7 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     if hi > min(end, hi_q) - m or lo < max(-end, lo_q) + m:
         raise ValueError("play_compensation: the AUTO cap's angle plus a half passes the mechanism end minus the margin")
     return PlayCompensation(up, down, full, end, frozenset(conds), (lo, hi), dict(ev), dict(prov),
-                            (float(angle_range[0]), float(angle_range[1])))
+                            (float(angle_range[0]), float(angle_range[1])), m, (float(a_lo), float(a_hi)))
 
 
 def play_for_vehicle(entry, cfg):
@@ -131,6 +141,8 @@ class RealPlayModel:
         self._last_m: float | None = None  # a reading from before the loss never starts a presteer (Codex PR-1a r2)
         self._w: float | None = None
         self._run: tuple[float, int, float] | None = None  # (start, direction, extreme) of the one-way presteer run
+        self._presteer: tuple[float, int] | None = None  # (anchor, direction) of the standing presteer's target
+        self._settled = False  # after the side is fixed, the wheel has been inside the AUTO cap's angles once
 
     def measured(self, m: float) -> None:
         """One valid measured motor q."""
@@ -195,6 +207,66 @@ class RealPlayModel:
             return w, w
         return float(m) - c.half_up_rad, float(m) + c.half_down_rad
 
+    def presteer_started(self) -> bool:
+        return self._presteer is not None
+
+    def presteer_target(self, m: float) -> float | None:
+        """While on with the contact side unknown: the motor target of the standing presteer (D2b, Codex plan reviews
+        2-5): one full play upper bound plus two side bands one way from where the run started, so the run crosses
+        the whole play and the side becomes known. Toward the centre when both ways have room inside the mechanism
+        ends and the steering map minus the margin, else the way with more room (near the cap there is none toward
+        the target). Kept from its start until the side is known or a reading is lost; None when off or known."""
+        if not self.active or self.contact_known:
+            self._presteer = None
+            return None
+        c = self.comp
+        lo = max(-c.mechanism_end_rad, c.angle_range[0]) + c.command_margin_rad
+        hi = min(c.mechanism_end_rad, c.angle_range[1]) - c.command_margin_rad
+        need = c.full_play_upper_rad + PRESTEER_EXTRA_RAD
+        if self._presteer is None:
+            a = float(m) if self._run is None or self._run[1] != 0 else self._run[0]
+            up, down = hi - a, a - lo
+            if up >= need and down >= need:
+                d = -1 if a > 0 else 1
+            else:
+                d = 1 if up >= down else -1
+            self._presteer = (a, d)
+        a, d = self._presteer
+        if self._run is not None and self._run[1] == d:
+            # the run counts from its own start: after a reversal it restarted, so the target moves with it (Codex
+            # PR-2a r1 P2: a fixed target could be reached with the restarted run still short of the play)
+            a = self._run[0] if d * (self._run[0] - a) > 0 else a
+            self._presteer = (a, d)
+        return min(max(a + d * need, lo), hi)
+
+    def outside_auto(self, m: float) -> bool:
+        """On with the contact side just fixed and the wheel estimate not yet inside the AUTO cap's angles: D1's error
+        bound was verified only inside them, so the core turns the wheels in standing before driving (Codex PR-2a r1-r2
+        P1). Exact bounds to settle; once inside, the wheel may pass them by SETTLE_BAND_RAD while driving (a few KTH
+        counts of the inverse on the cap would otherwise stop the truck mid-path; the outline check counts the band),
+        and beyond the band it settles in again (Codex PR-2a r3 P1)."""
+        if not self.active or not self.contact_known:
+            return False
+        lo, hi = self.comp.auto_angle_range
+        w = self.wheel(m)
+        if self._settled:
+            if lo - SETTLE_BAND_RAD <= w <= hi + SETTLE_BAND_RAD:
+                return False
+            self._settled = False  # past the band: settle in again (Codex PR-2a r3 P1)
+        if lo <= w <= hi:
+            self._settled = True
+            return False
+        return True
+
+    def settle_target(self, target: float) -> float:
+        """The wheel target while settling in: inside the AUTO angles by PRESTEER_EXTRA_RAD, so a motor stopping 8-12
+        mrad short still brings the wheel inside (Codex PR-2a r2 P2)."""
+        lo, hi = self.comp.auto_angle_range
+        a, b = lo + PRESTEER_EXTRA_RAD, hi - PRESTEER_EXTRA_RAD
+        if a > b:  # an AUTO range narrower than twice the extra: its middle (Codex PR-2a r3 P2)
+            a = b = (lo + hi) / 2.0
+        return min(max(float(target), a), b)
+
     # --- command ---------------------------------------------------------------------------------------------------
     def motor_target(self, target: float, m: float) -> float:
         """The motor target for a wheel-side steering target: unchanged while off or the contact side is unknown."""
@@ -248,4 +320,21 @@ class RealPlayModel:
                 "side": self.side, "warnings": list(self.warnings)}
 
 
-__all__ = ["condition_of", "CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]
+def play_outline_refusal(comp: PlayCompensation, steering, stopping, *, envelope_m: float, footprints,
+                         max_speed_mps: float) -> str | None:
+    """D1's outline margin (Codex plan review 6 P1): each side's error bound ``e`` gives a curvature error ``dk`` (the
+    steering map's steepest change over ``e``); over the stop distance ``s`` at the AUTO speed cap it moves the outline
+    point at radius ``R`` from the rear axle (fork tips and the load included: the largest over ``footprints``) by
+    ``(s^2 / 2 + R s) dk``, which must stay within the permit's outline envelope. None: within; else the reason."""
+    # each side's bound plus the band the wheel may pass the cap by after settling in (Codex PR-2a r3 P1)
+    e = max(float(comp.evidence["e_up_rad"]), float(comp.evidence["e_down_rad"])) + SETTLE_BAND_RAD
+    dk = float(steering.max_curvature_change(e))
+    s = float(stopping.distance_m(float(max_speed_mps)))
+    r = max(math.hypot(max(float(f.front_m), float(f.rear_m)), float(f.half_width_m)) for f in footprints)
+    dev = (s * s / 2.0 + r * s) * dk
+    if dev > float(envelope_m) + 1e-12:
+        return f"play_compensation_outline:e={e:.4f}rad,dev={dev * 1000:.1f}mm>{float(envelope_m) * 1000:.1f}mm"
+    return None
+
+
+__all__ = ["condition_of", "play_outline_refusal", "CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]

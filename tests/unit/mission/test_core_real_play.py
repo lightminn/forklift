@@ -80,10 +80,15 @@ def test_the_cap_angle_goes_past_by_the_half():
     assert steer[0] == pytest.approx(kin.cfg.steering.angle(cap) + UP)
 
 
-def test_unknown_contact_commands_the_target():
+def test_unknown_contact_gets_no_inverse_but_the_standing_presteer():
+    """PR-1a gave the bare target here; PR-2a's presteer replaces it (D2b): no inverse, wheels at zero, the motor
+    turned one full play toward the centre."""
     core, kin = make(known=False)
-    _, steer = assemble(core)
-    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
+    kin.play.measured(0.0)
+    out, steer = assemble(core)
+    assert out.drive.speed_mps == 0.0
+    assert steer[0] == pytest.approx(kin.play.comp.full_play_upper_rad + 0.020)  # from 0: toward +
+    assert steer[0] != pytest.approx(kin.cfg.steering.angle(0.3) + UP)
 
 
 def test_a_hold_keeps_the_steering_and_no_inverse():
@@ -155,3 +160,119 @@ def test_no_standing_hook_never_moves_the_gate():
     del core.hooks.play_standing
     assemble(core)
     assert kin.play.active  # still the presteer's segment: nothing confirmed a standstill
+
+
+def test_an_unknown_contact_presteers_standing_until_it_is_known():
+    """D2b (Codex plan review 2-5 P1): on with the contact side unknown the wheels stay at zero and the motor turns
+    one full play upper bound one way; once the side is known the inverse drives as usual."""
+    core, kin = make(steering=0.10, known=False)
+    play = kin.play
+    core.real_play_gate(10.0, 0.3)
+    assert play.active and not play.contact_known
+    play.measured(core.meas["q"])
+    need = play.comp.full_play_upper_rad + 0.020
+    out, steer = assemble(core, dt=0.02)
+    assert out.drive.speed_mps == 0.0
+    target = 0.10 - need  # toward the centre
+    for _ in range(400):
+        if play.contact_known:
+            break
+        core.meas["q"] = float(steer[0])
+        play.measured(core.meas["q"])  # the STATE path feeds the model
+        out, steer = assemble(core, dt=0.02)
+        assert out.drive.speed_mps == 0.0 or play.contact_known
+        assert float(steer[0]) >= target - 1e-9
+    assert play.contact_known
+    out, steer = assemble(core, dt=1.0)
+    assert out.drive.speed_mps != 0.0
+
+
+def test_no_presteer_on_a_hold_or_outside_path_following():
+    core, kin = make(steering=0.10, known=False)
+    core.real_play_gate(10.0, 0.3)
+    kin.play.measured(0.10)
+    _, steer = assemble(core, holds=(False, False, True, False, False))  # a dwell hold: steering held
+    assert steer[0] == pytest.approx(0.10)
+
+
+def test_the_presteer_is_recorded_once_per_start():
+    core, kin = make(steering=0.10, known=False)
+    core.real_play_gate(10.0, 0.3)
+    kin.play.measured(0.10)
+    for _ in range(3):
+        assemble(core, dt=0.02)
+    assert [k for k, _ in core.warns].count("play_presteer") == 1
+    kin.play.lost()
+    kin.play.measured(0.10)
+    assemble(core, dt=0.02)
+    assert [k for k, _ in core.warns].count("play_presteer") == 2
+
+
+def test_no_drive_while_the_wheel_is_outside_the_auto_range():
+    """Codex PR-2a r1 P1: from KTH 0.450 the presteer leaves the wheel near 0.40, past the AUTO cap; the wheels stay at
+    zero while the inverse turns them in, and drive once inside."""
+    core, kin = make(steering=0.45, known=False)
+    play = kin.play
+    core.real_play_gate(10.0, 0.3)
+    play.measured(0.45)
+    seen_outside = False
+    for _ in range(600):
+        out, steer = assemble(core, dt=0.02)
+        if play.contact_known and play.outside_auto(core.meas["q"]):
+            seen_outside = True
+        if play.contact_known and not play.outside_auto(core.meas["q"]) and out.drive.speed_mps != 0.0:
+            break
+        if out.drive.speed_mps != 0.0:
+            raise AssertionError("drove before settling")
+        core.meas["q"] = float(steer[0])
+        play.measured(core.meas["q"])
+    assert seen_outside and out.drive.speed_mps != 0.0
+    assert play.wheel(core.meas["q"]) <= play.comp.auto_angle_range[1]
+
+
+def _settle_from(core, play, q0, short=0.0):
+    """Presteer and settle from q0 with the motor stopping ``short`` before each target (the truck's 8-12 mrad)."""
+    core.real_play_gate(10.0, 0.3)
+    play.measured(q0)
+    for _ in range(800):
+        out, steer = assemble(core, curvature=core.kinematics.cfg.auto_command_curvature_range[1], dt=0.02)
+        if out.drive.speed_mps != 0.0:
+            assert play.wheel(core.meas["q"]) <= play.comp.auto_angle_range[1] + 1e-12  # never past the cap (r2 P1)
+            return out
+        q, tgt = core.meas["q"], float(steer[0])
+        step = tgt - q
+        core.meas["q"] = q + step - (short if abs(step) > short and step > 0 else -short if abs(step) > short else step)
+        play.measured(core.meas["q"])
+    raise AssertionError("never drove")
+
+
+def test_settling_in_completes_with_a_10_mrad_stop_short_and_never_drives_past_the_cap():
+    core, kin = make(steering=0.45, known=False)
+    _settle_from(core, kin.play, 0.45, short=0.010)
+
+
+def test_after_settling_a_counts_excursion_on_the_cap_does_not_stop_the_truck():
+    core, kin = make(steering=0.45, known=False)
+    play = kin.play
+    _settle_from(core, play, 0.45)
+    hi = play.comp.auto_angle_range[1]
+    q = hi + play.comp.half_up_rad + 0.003  # the motor 3 mrad past its inverse target: the wheel 3 mrad past the cap
+    play.measured(q)
+    core.meas["q"] = q
+    assert play.wheel(q) > hi and not play.outside_auto(q)
+    out, _ = assemble(core, curvature=kin.cfg.auto_command_curvature_range[1], dt=0.02)
+    assert out.drive.speed_mps != 0.0
+
+
+def test_past_the_band_after_settling_the_truck_settles_in_again():
+    """Codex PR-2a r3 P1: a wheel at 0.300 after settling (past the cap 0.2326 by more than the band) stops the wheels
+    and settles in again."""
+    core, kin = make(steering=0.45, known=False)
+    play = kin.play
+    _settle_from(core, play, 0.45)
+    q = 0.300 + play.comp.half_up_rad
+    play.measured(q)
+    core.meas["q"] = q
+    assert play.wheel(q) == pytest.approx(0.300) and play.outside_auto(q)
+    out, _ = assemble(core, curvature=kin.cfg.auto_command_curvature_range[1], dt=0.02)
+    assert out.drive.speed_mps == 0.0
