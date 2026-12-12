@@ -20,7 +20,7 @@
 | ① (1일) | main 맞추기 → Jetson 동기 → 허브·시작 스크립트 재설치 → 콘솔 재시작(①a 를 하는 날은 Jetson 전원을 넣은 직후, ⓪ 보다 먼저 `LEAD_NTP_SETTLE_S=0` 을 붙여 친다) | 노트북: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_sync.sh` → 끝 줄이 `synced` 이거나 덤퍼만 없는 `NOT SYNCED: dumper` 일 때만 `HW_DAY=<날짜> LEAD_STEPS="3 7" bash tools/hwday/jetson_lead_morning.sh` | `jetson_sync` 가 `synced`(덤퍼만 없는 `NOT SYNCED: dumper` 는 진행; 그 밖의 `NOT SYNCED`·실패면 뒤 줄을 치지 않고 멈춘다), 표 3 행·7 행 `PASS` |
 | ①a (1일) | 시계 확인(#890 뒤 첫 실차 날 한 번): timesyncd 켠 채 원격조종 5 분 | Jetson 전원을 넣은 직후(카메라는 뽑은 채): ① 의 줄에 `LEAD_NTP_SETTLE_S=0` 을 붙여 친 뒤, 원격조종을 시작하면서 Jetson 에서 `python3 -c 'import time; f=lambda: time.clock_gettime(time.CLOCK_MONOTONIC)-time.clock_gettime(time.CLOCK_MONOTONIC_RAW); s=[(time.sleep(10), f())[1] for _ in range(31)]; print(round(max(abs(b-a) for a, b in zip(s, s[1:]))/10*1e6), "ppm")'` 를 띄우고(10 s 마다 MONOTONIC−RAW 를 재 5 분 동안 가장 큰 10 s 속도 차를 방향과 상관없이 찍는다) 콘솔로 5 분 넘게 원격조종(무장·정지 반복). ⓪ 의 30 분이나 ① 의 5 분 대기 뒤에는 첫 동기의 slew 가 이미 끝나 확인이 되지 않는다(그때는 Jetson 을 재부팅하고 이 줄부터) → Jetson: `.venv/bin/python -c 'import json,sys; C=[r for r in map(json.loads, open(sys.argv[1])) if "t" not in r and "rate" in r]; print([r["rate_changed"] for r in C if "rate_changed" in r], round((C[-1]["now_ns"]-C[0]["now_ns"])/6e10, 1))' $R` | 먼저 slew 가 그 5 분 안에 있었는지 본다: 위 `python3` 줄이 찍은 값이 1000 ppm(옛 검사의 문턱 `RATE_RHO_MAX` 0.001, 12-08 밤 재현에서 첫 보정은 약 −1000 ppm) 이상일 때만 판정한다. 그보다 작으면 옛 코드도 RATE_OUT 을 내지 않았을 구간이니 판정 없이 다른 날 Jetson 재부팅 직후 다시 한다. 판정할 때: 목록에 `out_of_range` 가 없고 `verified` 가 있다, 뒤 숫자(분) ≥ 5. 통과하면 총괄에 알린다 — ① 의 5 분 대기와 아래 대체 줄을 빼는 PR 은 그 뒤 |
 | ② (1일) | main 펌웨어 굽기(조립 상태) → 보정 ID 확인 | Jetson(전원 넣을 때 BOOT0): `sudo dfu-util -a 0 -s 0x08000000 -D $BIN && sudo dfu-util -a 0 -s 0x08000000:$(stat -c %s $BIN) -U rb.bin && cmp $BIN rb.bin && echo VERIFY_OK && sudo dfu-util -a 0 -s 0x08000000:4:leave -U lv.bin` → 콘솔 무장 한 번 뒤 `.venv/bin/python -c "$P; print(hex(S[-1]['vehicle_calibration']))" $R` | `VERIFY_OK`(leave 종료 74 는 정상), **`0xbb39fbea`** |
-| ②a (1일) | DFU 웜 리셋 무코드 시험(③b 소프트웨어 DFU 진입을 다시 정할 근거, 총괄 2026-12-10) | Jetson: `sudo dmesg -w \| grep -iE 'usb\|0483\|dfu'` 를 띄운 채 ⓐ 보드 전원이 켜진 상태에서 BOOT0 누른 채 RESET → 떼기, 10 s 뒤 `lsusb \| grep -i 0483` ⓑ 같은 누름을 USB-C 를 노트북에 꽂고 한 번(노트북 `lsusb`) ⓒ ② 의 전원 투입 BOOT0 로 DFU 에 들어간 동안 멀티미터로 PB10·PA6 전압과 전원 공급기 전류를 읽는다(ROM 이 이 핀을 다시 잡는 상태) ⓓ ST-LINK 를 이을 수 있으면 `STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r16 0x1FF1E7FE 1 -r32 0x5C001000 1`(ROM ID·REV_ID) | ⓐⓑ 의 dmesg·lsusb 줄(`0483:df11` 이 나오는지)과 ⓒ 의 두 전압·전류, ⓓ 의 두 값을 종이에 적어 총괄에 보낸다 — 판정은 뒤에(합격·불합격 없음) |
+| ②a (1일) | DFU 웜 리셋 무코드 시험(③b 소프트웨어 DFU 진입을 다시 정할 근거, 총괄 2026-12-10; 2026-12-13 개정) | **BOOT0 는 RESET 을 놓은 뒤에 뗀다.** 아래 「②a DFU 웜 리셋 시험」 절의 T1–T6 | T1–T6 의 dmesg 줄·값을 종이에 적어 총괄에 보낸다 — 판정은 뒤에(합격·불합격 없음) |
 | ②b (1일) | 허브 굽기 준비(한 번): ROM DFU udev 규칙 설치·확인(③a, `docs/plans/2026-12-10-console-hub.md` 7.5) | Jetson `~/forklift` 에서 설치(sudo, 원격 sudo 규칙대로 총괄이 하거나 사용자가 친다): `sudo bash deploy/udev/install_dfu_rule.sh` → ② 의 전원 투입 BOOT0 로 DFU 에 들어간 동안, 굽기 **전에** 서비스 계정으로 `bash deploy/udev/check_dfu_rule.sh --dfu` → 보드를 앱으로 되돌린 뒤(전원 껐다 켜기) 보드 등록: `systemctl --user stop forklift-console && .venv/bin/python tools/console_hub.py --state-dir ~/.local/state/forklift-hub --register-board && systemctl --user start forklift-console` | 종료 0(규칙 설치·`forklift-console` 이 dialout·노드 읽기쓰기·ROM DFU 1 대·`dfu-util` 이 장치를 봄). 출력의 sysfs 이름(`1-2.3` 꼴)과 `dfu-util` 의 `path=` 가 같은 꼴인지 적어 총괄에 알린다(허브가 `-p` 를 sysfs 에서 만든다). 다르면 허브 굽기를 쓰지 않고 ② 로 굽는다. 등록은 UID·자리 JSON 을 찍고 종료 0 |
 | ③ (1일) | 배터리 전압 멀티미터 대조 | 배터리 단자에 멀티미터, 콘솔의 배터리 V 와 같은 순간에 읽는다 | 차이 ≤ 3 %. 넘으면 `config/real/battery.yaml` 의 `divider_ratio` × (멀티미터 ÷ 콘솔), `measured: true` 를 PR 로(재굽기 없음, 동기 뒤 콘솔 재시작) |
 | ④ (1일) | 조향 유격 바닥 측정(약 20 분) | DEGRADE 콘솔, 속도 0. 기동 듀티 좌·우 3 번, 30 cm 자로 유격 3 번(바퀴에 자를 대고 스틱을 천천히 움직여 **오른쪽·왼쪽 각각** 바퀴가 움직이기 시작한 순간의 시각을 적는다, 약 +10 분), ±0.4 꺾고 STOP 뒤 2 s 되돌아옴 좌·우 3 번 | 9 묶음의 값과 시각, 유격 3 번의 좌·우 시작 시각을 종이에 적었다(판정은 뒤에 기록으로: 그 시각의 KTH q 에서 ⑥ 의 직진 q0 를 빼 방향별 반유격 `half_up`·`half_down` 과 오차 `e_up`·`e_down` 을 Claude 가 낸다, [유격 보상](2026-12-12-real-play-compensation.md) D1) |
@@ -35,6 +35,40 @@
 | ⑨b (차 안 쓰는 때) | Jetson 계산 시간(삽입 깊이 검사, SLAM 창 0.5/0.8 매핑 비용; 차는 서 있으면 되고 하루 끝도 됨, [계획](2026-12-11-jetson-compute-cost.md)) | 노트북, 전날: `HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh prep` (ws1 접속) → 당일: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh run` (콘솔 허브를 잠시 끄고 끝에 스스로 다시 켠다). 운영 현장 줄 1.7 의 1 단계와 같은 명령이다 — 한 번만 친다 | 종료 0, `DONE` 과 결과 폴더(`bench.json`·`table.json`)를 총괄에 보냈다(성능 합격·불합격 없음). `DIFFERENT SCANS` 가 나오면 그 줄도 같이 |
 | ⑩ (2일) | 삽입 깊이 관측(B3, 기록만 — 차의 움직임은 바뀌지 않음, [계획](2026-12-11-real-insert-depth-observe.md)). 운영 실행이 열려야 한다(아래 "운영 실행이 열리는 데 필요한 것") | [운영 현장 줄](2026-12-08-real-hwday-operating-lines.md)의 운영 실행 줄에 `--insert-depth-check observe` 를 더한다. 허브의 "운용" 버튼으로 띄우면 Jetson `~/.config/forklift-operating/env` 에 `OPERATING_EXTRA='--insert-depth-check observe'` 를 넣는다(그 줄이 없으면 관측이 꺼진 채 돈다). 자율 삽입마다 그 전에: 뒤 차축 아래 바닥 표시, 팔레트 옆면 테이프 표시, 포크 하나에 자, 바닥에 자. 폰을 받침대에 세워 옆에서 삽입 시작부터 들어 올림까지 찍는다(멈추지 않고 바로 들어 올리므로 **포크가 오르기 직전 마지막 프레임**이 참값) | 그 프레임과 삽입 첫 프레임에서 읽은 차축 이동·포크 깊이(mm)를 실행 폴더 이름·그 실행의 몇 번째 삽입인지(1 부터)와 함께 종이에 적었다. 내린 뒤에 잰 값은 따로(`depth_after_lower`). 판정은 뒤에 `run.jsonl` 의 `insert_depth_real` 행·`insert_depth/*.npz` 로(Claude). 실행 중 `insert_depth_would_redrive`·`insert_depth_unmeasured` 경고가 떠도 진행한다 |
 | ⑪ (오프라인) | 미지 칸 정지 빈도 세기(기록만, 첫 자율 운반 뒤, Claude) | 자율 운반 실행 폴더를 노트북으로 가져와 `run.jsonl` 에서 단계별 `tick.reason` 의 `hold:unknown` 틱, `motion_hold` 의 `questions[decided_by]`(검사 갈래·방향·막은 칸), 스캔별 `inside_free.verdict` 를 같은 시각으로 맞춰 센다 | 단계별 `hold:unknown` 틱 수·비율과 막은 칸이 차체 경계인지를 총괄에 보냈다(판정은 뒤에). 이날은 4b 가 없으므로 `inside_free.verdict` 는 모두 off 다 |
+
+## ②a DFU 웜 리셋 시험 (2026-12-13 개정)
+
+> **누르는 순서: BOOT0 를 누른다 → RESET 을 약 1 s 눌렀다 놓는다 → 0.5 s 뒤에 BOOT0 를 뗀다. BOOT0 를 RESET 보다 먼저 떼면 앱으로 부팅한다.**
+
+BOOT0 는 리셋 해제 뒤 SYSCLK 넷째 상승 에지에 읽힌다(RM0433 Rev 9 p.138). 시험 내내 Jetson 에서
+`sudo dmesg -w | grep -iE 'usb|0483|dfu'` 를 띄워 두고, 보이는 줄을 그대로 적는다. 합격·불합격은 없다.
+
+| 시험 | 하는 일 | 적을 것·읽는 법 |
+|---|---|---|
+| T1 대조 | ②·②b 와 같은 DFU 진입 안에서: BOOT0 누른 채 전원 투입 → `0483:df11` 확인 → 위 순서로 RESET(BOOT0 는 계속 누른 채) | dmesg 에 disconnect 뒤 `0483:df11` 이 **새로** 열거되는가. `lsusb` 에 계속 보이기만 하는 것은 판정이 아니다. 새로 열거되면 리셋 경로·Jetson 은 정상이고 의심은 앱이 남긴 상태로 간다. 안 되면 '앱 실행이 필수 조건' 가설이 내려가고 Jetson·리셋 경로 쪽이다 |
+| T2 Jetson | 앱이 돌던 상태(보드 전원 켜짐)에서 위 순서로 누른다 | 아래 dmesg 판정 칸 |
+| T3 노트북 | 같은 누름을 USB-C 를 노트북에 꽂고(노트북 `sudo dmesg -w`) | 같은 판정 칸. T2 와 다르면 Jetson 요인 |
+| T4 ROM ID·REV_ID | ST-LINK 가 있으면 `STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r16 0x1FF1E7FE 1 -r32 0x5C001000 1` | ROM ID 의 부트로더 버전 바이트(0x90·0x91·0x92 …)와 REV_ID = DBGMCU_IDC[31:16](0x1003 rev Y/W, 0x2001 X, 0x2003 V). ST-LINK 가 없으면 '생략' |
+| T5 스코프 | NRST 해제에 맞춰 PB0·PB15·PB11 파형. 스코프가 없으면 '생략' 이라 적는다(멀티미터는 오래 이어지는 low 만 잡는다) | 예상 PB0 low, PB15·PB11 high. PB15·PB11 이 low 면 그 시각과 함께 적는다 |
+| T6 (옛 ⓒ) | T1 의 DFU 동안 멀티미터로 PB10·PA6 전압과 전원 공급기 전류 | 값만 적는다(ROM 이 이 핀을 다시 잡는 상태) |
+
+T2·T3 dmesg 판정 칸:
+
+| 보이는 것 | 뜻 |
+|---|---|
+| 아무 이벤트 없음 | 호스트가 새 USB 연결을 보지 못했다 |
+| `-71`·`-110`·`device descriptor read` 오류 | 열거 중 통신 실패 |
+| `forklift-mcu` 가 다시 나옴 | 앱으로 부팅했다(BOOT0 를 일찍 뗐다 — 순서를 다시) |
+| `0483:df11` 이 나왔다가 사라짐 | DFU 열거 뒤 끊김 |
+| `0483:df11` 이 새로 열거됨 | DFU 정상 |
+
+- **POR 대조 주의**: '전원 투입' 비교를 다시 할 때 USB VBUS 가 WeAct D10 을 거쳐 보드 5 V 를 살릴 수 있다. 주전원만 껐다면 MCU 3.3 V 가
+  실제로 0 V 근처까지 내려갔는지 멀티미터로 보고 적는다. 안 내려갔으면 그 시험은 POR 이 아니다.
+- T1 에서 DFU 가 다시 나오지 않으면 ② 굽기 전에 BOOT0 를 누른 채 전원을 껐다 켜 DFU 에 다시 들어간다.
+- 후보 순위(2026-12-13, Codex 검토 반영): 호스트·USB 재열거 → 누르는 순서 → PB15·PB11 low(ROM V9.1·V9.2 는 PB15 GND 때 USB 예외가
+  없다) → CRS-SOF(REV_ID 0x1003 일 때만) → ROM 이 다른 인터페이스에 붙음(보드에 0x7F·I2C 주소·SPI 동기를 보낼 구동원이 없어 낮다).
+  근거는 AN2606 Rev 71 표 145–146(pp.342–349), RM0433 Rev 9 pp.138·308, ES0392 Rev 16 §2.2.3(p.12), DRV8244-Q1 SLVSG24C pp.14·42·48,
+  메인보드 회로도 V1.0 1·2 쪽이다.
 
 ## 줄마다 짧은 주의
 
@@ -63,8 +97,8 @@
 - ② `$BIN` 은 총괄이 main 에서 만든 bin(`arm-none-eabi-objcopy -O binary`)이다. `0xbb39fbea` 는 main `1b2564359` 의 `vehicle.yaml`
   보정 ID(`bb39fbeab1747893`) 앞 32 비트다(main `fea65d600` 에서도 같다, 2026-12-12 확인). `vehicle.yaml` 이 바뀌면 값도 바뀐다 — 노트북에서
   `PYTHONPATH=src python -c "from pathlib import Path; from forklift_core.plant.real_vehicle import load_real_vehicle as L; print(L(Path('config/real/vehicle.yaml')).calibration_id[:8])"`.
-- ②·②a ⓒ·②b 확인은 **한 번의 DFU 진입**에서 한다: ②b 규칙 설치 → 전원 투입 BOOT0 → ②b `check_dfu_rule.sh --dfu`·②a ⓒ
-  측정 → ② 굽기·대조·leave → 전원 껐다 켜기 → ②b 보드 등록. 표 순서대로 ② 를 먼저 끝내면 ②b 를 위해 DFU 에 다시 들어가야 한다.
+- ②·②a T1·T6·②b 확인은 **한 번의 DFU 진입**에서 한다: ②b 규칙 설치 → 전원 투입 BOOT0 → ②b `check_dfu_rule.sh --dfu`·②a T6
+  측정 → ②a T1(BOOT0 를 누른 채 RESET, DFU 재열거 확인) → ② 굽기·대조·leave → 전원 껐다 켜기 → ②b 보드 등록. 표 순서대로 ② 를 먼저 끝내면 ②b 를 위해 DFU 에 다시 들어가야 한다.
 - ④·⑤·⑥ 은 같은 콘솔 세션에서 해도 된다. ⑥ 은 카메라를 IMU 에 쓰므로 영상 콘솔은 끈다(현장표 0 단계). ⑦ 은 ④–⑥ 이 끝난 뒤
   그날 기록 전체로 한 번 친다.
 - ⑤ 끝 유지 값(0.8 넘게 0.3 s → 0.3, 5 mrad 움직이면 풀림)은 운영 이미지에만 있다. 시운전 이미지에서는 나오지 않는다.
@@ -91,7 +125,7 @@
 
 | 날 | 순서 | 손작업(분, 추정) |
 |---|---|---|
-| 1 일차: 측정·보정·조사 | Jetson 전원 → ①·①a → ⓪ → ②(②a ⓒ·②b 같은 DFU) → ③ → ⑧(R 부호, 0-S2 앞) → 조사 0 절 0-C·0-S2·0-S8·0-K(PR 하나씩) → ④·⑤·⑥·⑦ → ④a → ⑧a → ⑥ 표·⑧a 를 조사 전 PR 로 → 0-A·0-0–0-6 → 조사·빌드·등록 → (선택) 감시 값 기록 | 측정 약 185 + 조사 약 135 = 약 320 |
+| 1 일차: 측정·보정·조사 | Jetson 전원 → ①·①a → ⓪ → ②(②a T1·T6·②b 같은 DFU) → ③ → ⑧(R 부호, 0-S2 앞) → 조사 0 절 0-C·0-S2·0-S8·0-K(PR 하나씩) → ④·⑤·⑥·⑦ → ④a → ⑧a → ⑥ 표·⑧a 를 조사 전 PR 로 → 0-A·0-0–0-6 → 조사·빌드·등록 → (선택) 감시 값 기록 | 측정 약 185 + 조사 약 135 = 약 320 |
 | 2 일차: 운영 | 운영 현장 줄 1.1 → 1.2·1.2a → 1.3 → 1.4(처음 한 번, 대표 팔레트) → 1.5 초기 → 4 절 `imu-level` → 1.6(C13 감시 값은 경고, 아래) → 최종 S5 → 결속 기록 → 1.7 → 운영 실행(⑩) | 약 245 |
 | 차 안 쓰는 때 | ⑨·⑨a·⑨b(Jetson 만, 콘솔을 내린다; PR 대기 시간도 된다) | 약 55–85 |
 | 오프라인 | ⑪(2 일차 기록으로) | — |
