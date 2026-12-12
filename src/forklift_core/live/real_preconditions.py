@@ -449,7 +449,9 @@ def _bind_bad(f: Facts, k: str, v) -> bool:
     if k == "lift_rate_mps":
         return not _num_eq(v, f.settings.get("lift_rate_mps"))
     if k == "test_pallet":
-        return v != f.s10a.pallet_id
+        # user decision 2026-12-12 (via the lead): the lift test is not repeated per pallet -- a named pallet other
+        # than this run's is a warning (``lift_pallet_warning``); a record naming none stays refused
+        return not isinstance(v, str) or not v.strip()
     if k == "lift_mechanism":
         return not isinstance(v, str) or not v.strip()
     if k in ("pallet_mass_kg", "board_lift_rate_max_mps", "approved_max_speed_mps", "tested_speed_mps"):
@@ -640,7 +642,7 @@ def operating_warnings(f: Facts) -> list:
             if _nominal_warned(name, key, prov, exc):
                 out.append({"precondition": c, "file": name, "key": key,
                             "line": f"precondition:{c}:{name}:{key}:unmeasured"})
-    return out + record_warnings(f)
+    return out + record_warnings(f) + lift_pallet_warning(f)
 
 
 def _record_reasons(f: Facts) -> dict:
@@ -667,6 +669,20 @@ def _record_reasons(f: Facts) -> dict:
     if limits:
         out["s10_speed"] = out.get("s10_speed", []) + limits
     return out
+
+
+def lift_pallet_warning(f: Facts) -> list:
+    """C11 (user decision 2026-12-12): a lift test record taken on another pallet than this run's -- the run goes on
+    with one warning naming both; nothing when the record or its pallet is missing or the record is refused otherwise
+    (those are refusals)."""
+    lift = ((f.record or {}).get("items") or {}).get("lift")
+    tested = ((lift.get("binds") or {}) if isinstance(lift, dict) else {}).get("test_pallet")
+    if not isinstance(lift, dict) or lift.get("status") is None or not isinstance(tested, str) or not tested.strip() \
+            or tested == f.s10a.pallet_id or _item_reasons(f, "lift"):
+        return []  # a refused C11 record is told by its refusal alone (Codex C11 r1 P2)
+    line = "precondition:C11:lift:test_pallet"
+    return [{"precondition": "C11", "file": "record", "key": "lift", "line": line, "reasons": [line],
+             "tested_pallet": tested, "pallet": f.s10a.pallet_id}]
 
 
 def record_warnings(f: Facts) -> list:
@@ -858,5 +874,5 @@ def operating_preconditions(f: Facts) -> list:
 
 
 __all__ = ["BOARD_LIFT_RATE_MAX_MPS", "Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "NOMINAL_WARN", "WARN_ITEMS",
-           "image_commit", "record_warnings", "RECORD_YAML", "SCHEMA",
+           "image_commit", "lift_pallet_warning", "record_warnings", "RECORD_YAML", "SCHEMA",
            "STOP_FILES", "calibration_mismatch", "gather", "imu_qualified", "load_record", "operating_preconditions", "operating_warnings"]
