@@ -673,12 +673,13 @@ def _record_reasons(f: Facts) -> dict:
 
 def lift_pallet_warning(f: Facts) -> list:
     """C11 (user decision 2026-12-12): a lift test record taken on another pallet than this run's -- the run goes on
-    with one warning naming both; nothing when the record or its pallet is missing (those stay refusals)."""
+    with one warning naming both; nothing when the record or its pallet is missing or the record is refused otherwise
+    (those are refusals)."""
     lift = ((f.record or {}).get("items") or {}).get("lift")
     tested = ((lift.get("binds") or {}) if isinstance(lift, dict) else {}).get("test_pallet")
     if not isinstance(lift, dict) or lift.get("status") is None or not isinstance(tested, str) or not tested.strip() \
-            or tested == f.s10a.pallet_id:
-        return []
+            or tested == f.s10a.pallet_id or _item_reasons(f, "lift"):
+        return []  # a refused C11 record is told by its refusal alone (Codex C11 r1 P2)
     line = "precondition:C11:lift:test_pallet"
     return [{"precondition": "C11", "file": "record", "key": "lift", "line": line, "reasons": [line],
              "tested_pallet": tested, "pallet": f.s10a.pallet_id}]

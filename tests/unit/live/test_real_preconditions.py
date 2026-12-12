@@ -1312,3 +1312,13 @@ def test_a_lift_record_naming_no_pallet_stays_refused(site, pallet):
 def test_no_lift_record_stays_refused(site):
     out = site.change_record(lambda r: r["items"].update(lift=None))
     assert "precondition:C11:lift:unset" in out
+
+
+def test_a_refused_lift_record_on_another_pallet_is_not_also_warned(site):
+    """Codex C11 r1 P2: the pallet warning only rides a C11 record that passes otherwise."""
+    rec = site.full_record()
+    rec["items"]["lift"]["binds"].update(test_pallet="P-OTHER", board_serial="WRONG")
+    site.write_record(rec)
+    f = site.facts()
+    assert "precondition:C11:lift:board_serial" in rp.operating_preconditions(f)
+    assert not [w for w in rp.operating_warnings(f) if w["precondition"] == "C11"]
