@@ -1449,7 +1449,6 @@ def run_hil(args) -> int:
 
         try:
             parse_steer_play(args.hil_steer_play)
-            model_args += ["--steer-play", str(args.hil_steer_play)]
         except ValueError:
             refused.append("hil_steer_play")
         if args.replay is not None:
@@ -1545,7 +1544,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
 
     # ③ the pty and the model (the model's own end: the duration + HIL_MODEL_EXTRA_S from here)
     try:
-        held.pty = rlt.HilPty(args.hil_model, float(args.duration_s), model_args)
+        held.pty = rlt.HilPty(args.hil_model, float(args.duration_s), model_args,
+                              steer_play=getattr(args, "hil_steer_play", None))
     except rlt.HilRefused as err:
         end["reason"] = str(err)
         return 2
@@ -1554,6 +1554,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                              extra={"model": str(args.hil_model), "model_sha256": _sha(Path(args.hil_model)),
                                     "model_pid": held.pty.proc.pid,
                                     "duration_s": float(args.duration_s), "injections": injections,
+                                    "steer_play": getattr(args, "hil_steer_play", None),
                                     "transport_mode": resolved_mode(args),
                                     # 7r plan 4: what was replayed and the output marks
                                     **({} if prep.replay is None else prep.replay.head()),

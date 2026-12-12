@@ -674,7 +674,10 @@ def _raw(fd: int) -> None:
 class HilPty:
     """The runner's pty and its MCU model child (design 1). ``slave`` is the transport's fd."""
 
-    def __init__(self, model: str | Path, duration_s: float, extra_args=(), *, before_spawn=None) -> None:
+    def __init__(self, model: str | Path, duration_s: float, extra_args=(), *, before_spawn=None,
+                 steer_play: str | None = None) -> None:
+        """``steer_play`` (real play PR-2b): the model's ``--steer-play``, reserved in ``extra_args`` so it comes only
+        with the run's wheel-side truth (``--hil-steer-play``)."""
         if not 0 < float(duration_s) <= 3600:
             raise HilRefused("duration_s")
         for a in extra_args:
@@ -700,7 +703,7 @@ class HilPty:
                     break
             args = [str(model), "--link-fd", str(master), "--hil-plant", "1",
                     "--duration-ms", str(int(round((float(duration_s) + HIL_MODEL_EXTRA_S) * 1000))),
-                    *map(str, extra_args)]
+                    *map(str, extra_args), *(() if steer_play is None else ("--steer-play", str(steer_play)))]
             # its own session (process group): a terminal Ctrl-C reaches the runner, which confirms the closing DISARM
             # before it ends the model (6a-2b design 10.3)
             self.proc = subprocess.Popen(args, pass_fds=(master,), start_new_session=True)
