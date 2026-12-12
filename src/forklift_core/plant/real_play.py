@@ -34,6 +34,10 @@ SIDE_EPS_RAD = 0.005
 # mrad on the truck (docs/plans/2026-12-09-steering-backlash-and-yaw.md), so a run aimed at the bare bound may stop
 # short of it and never fix the side (Codex PR-2a r1 P2).
 PRESTEER_EXTRA_RAD = 0.020
+# After settling in, the wheel estimate may pass the AUTO cap's angles by this much while driving (a few KTH counts of
+# the motor's PI around its inverse target) before the core settles it in again; the outline check counts it in each
+# side's error bound (Codex PR-2a r3 P1).
+SETTLE_BAND_RAD = 0.005
 
 
 def _finite(v, name: str, lo: float, hi: float) -> float:
@@ -238,12 +242,18 @@ class RealPlayModel:
     def outside_auto(self, m: float) -> bool:
         """On with the contact side just fixed and the wheel estimate not yet inside the AUTO cap's angles: D1's error
         bound was verified only inside them, so the core turns the wheels in standing before driving (Codex PR-2a r1-r2
-        P1). Exact bounds; once inside, settled until the side is lost again -- a KTH count's excursion while driving
-        on the cap is the ordinary inverse, not a new settle-in (it would stop the truck mid-path)."""
-        if not self.active or not self.contact_known or self._settled:
+        P1). Exact bounds to settle; once inside, the wheel may pass them by SETTLE_BAND_RAD while driving (a few KTH
+        counts of the inverse on the cap would otherwise stop the truck mid-path; the outline check counts the band),
+        and beyond the band it settles in again (Codex PR-2a r3 P1)."""
+        if not self.active or not self.contact_known:
             return False
         lo, hi = self.comp.auto_angle_range
-        if lo <= self.wheel(m) <= hi:
+        w = self.wheel(m)
+        if self._settled:
+            if lo - SETTLE_BAND_RAD <= w <= hi + SETTLE_BAND_RAD:
+                return False
+            self._settled = False  # past the band: settle in again (Codex PR-2a r3 P1)
+        if lo <= w <= hi:
             self._settled = True
             return False
         return True
@@ -252,7 +262,10 @@ class RealPlayModel:
         """The wheel target while settling in: inside the AUTO angles by PRESTEER_EXTRA_RAD, so a motor stopping 8-12
         mrad short still brings the wheel inside (Codex PR-2a r2 P2)."""
         lo, hi = self.comp.auto_angle_range
-        return min(max(float(target), lo + PRESTEER_EXTRA_RAD), hi - PRESTEER_EXTRA_RAD)
+        a, b = lo + PRESTEER_EXTRA_RAD, hi - PRESTEER_EXTRA_RAD
+        if a > b:  # an AUTO range narrower than twice the extra: its middle (Codex PR-2a r3 P2)
+            a = b = (lo + hi) / 2.0
+        return min(max(float(target), a), b)
 
     # --- command ---------------------------------------------------------------------------------------------------
     def motor_target(self, target: float, m: float) -> float:
@@ -313,7 +326,8 @@ def play_outline_refusal(comp: PlayCompensation, steering, stopping, *, envelope
     steering map's steepest change over ``e``); over the stop distance ``s`` at the AUTO speed cap it moves the outline
     point at radius ``R`` from the rear axle (fork tips and the load included: the largest over ``footprints``) by
     ``(s^2 / 2 + R s) dk``, which must stay within the permit's outline envelope. None: within; else the reason."""
-    e = max(float(comp.evidence["e_up_rad"]), float(comp.evidence["e_down_rad"]))
+    # each side's bound plus the band the wheel may pass the cap by after settling in (Codex PR-2a r3 P1)
+    e = max(float(comp.evidence["e_up_rad"]), float(comp.evidence["e_down_rad"])) + SETTLE_BAND_RAD
     dk = float(steering.max_curvature_change(e))
     s = float(stopping.distance_m(float(max_speed_mps)))
     r = max(math.hypot(max(float(f.front_m), float(f.rear_m)), float(f.half_width_m)) for f in footprints)

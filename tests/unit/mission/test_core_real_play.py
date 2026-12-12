@@ -262,3 +262,17 @@ def test_after_settling_a_counts_excursion_on_the_cap_does_not_stop_the_truck():
     assert play.wheel(q) > hi and not play.outside_auto(q)
     out, _ = assemble(core, curvature=kin.cfg.auto_command_curvature_range[1], dt=0.02)
     assert out.drive.speed_mps != 0.0
+
+
+def test_past_the_band_after_settling_the_truck_settles_in_again():
+    """Codex PR-2a r3 P1: a wheel at 0.300 after settling (past the cap 0.2326 by more than the band) stops the wheels
+    and settles in again."""
+    core, kin = make(steering=0.45, known=False)
+    play = kin.play
+    _settle_from(core, play, 0.45)
+    q = 0.300 + play.comp.half_up_rad
+    play.measured(q)
+    core.meas["q"] = q
+    assert play.wheel(q) == pytest.approx(0.300) and play.outside_auto(q)
+    out, _ = assemble(core, curvature=kin.cfg.auto_command_curvature_range[1], dt=0.02)
+    assert out.drive.speed_mps == 0.0

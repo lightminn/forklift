@@ -208,10 +208,12 @@ Q3. (answered, review 4) Per side, both halves verified against ④ within 0.010
   entry refuses the file, so no run is assembled and nothing is armed; host only, the calibration ID unchanged) and
   `RealKinematics` builds the model from it; the standing presteer (`RealPlayModel.presteer_target`, the core zeroes
   the wheels and turns the motor one full play upper bound plus two side bands toward the centre, or the way with room,
-  until the contact side is known; one `play_presteer` warning per start; never on a hold or outside path following);
+  until the contact side is known; one `play_presteer` warning per start; never on a hold or outside path following;
+  then, standing, the wheel is brought inside the AUTO angles -- the target 20 mrad inside them -- before any drive,
+  and while driving a wheel past them by more than a 5 mrad band settles in again; Codex PR-2a r1-r3);
   the run's assembly refuses an entry whose `e` breaks the outline margin (`play_outline_refusal`: the steering map's
   steepest change over e, the permit's stop distance at the S10 speed cap, the largest outline radius of the unloaded
-  and loaded footprints, against the permit's envelope -- e about 0.015 rad passes at today's values) and records the
+  and loaded footprints, against the permit's envelope; each side's e plus the 5 mrad band the wheel may pass the cap by after settling in, so e about 0.010 rad passes at today's values) and records the
   entry; `tools/play_compensation_entry.py` turns rows 4 / 4a into the entry (only clean conditions whose learned halves
   lie within row 4's e; the rest stay off, warned), and the order sheet's rows 4 / 4a say what to note for it.
 - PR-2b: the HIL transport `fixed` against absent. The MCU model has no play and the HIL LiDAR is cast from the loop's

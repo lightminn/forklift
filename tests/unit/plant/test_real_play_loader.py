@@ -175,3 +175,29 @@ def test_outside_the_auto_range_after_the_presteer():
         q -= 0.005
         p.measured(q)
     assert p.wheel(q) <= p.comp.auto_angle_range[1] + 0.005
+
+
+def test_a_narrow_auto_range_settles_on_its_middle():
+    """Codex PR-2a r3 P2: AUTO angles of about +-0.0065 rad leave no room 0.020 inside: the settle target is the
+    middle, inside the range."""
+    v = _load(entry())
+    c = play_for_vehicle(entry(), v)
+    import dataclasses
+
+    p = RealPlayModel(dataclasses.replace(c, auto_angle_range=(-0.0065, 0.0065)))
+    assert p.settle_target(-0.3) == pytest.approx(0.0) and p.settle_target(0.3) == pytest.approx(0.0)
+
+
+def test_the_outline_check_counts_the_settle_band():
+    from forklift_core.plant.real_play import SETTLE_BAND_RAD
+
+    v = _load(entry())
+    e = 0.012  # passes alone (7.1 mm at R 1.339), fails with the 5 mrad band (8.9 mm < 10 at R 1.339, so use 1.514)
+    fp = [SimpleNamespace(front_m=1.39, rear_m=0.17, half_width_m=0.6)]
+    comp = play_for_vehicle(entry(evidence={**entry()["evidence"], "e_up_rad": e, "e_down_rad": e}), v)
+    s = STOP.distance_m(0.15)
+    r = math.hypot(1.39, 0.6)
+    alone = (s * s / 2 + r * s) * v.steering.max_curvature_change(e)
+    banded = (s * s / 2 + r * s) * v.steering.max_curvature_change(e + SETTLE_BAND_RAD)
+    env = (alone + banded) / 2
+    assert play_outline_refusal(comp, v.steering, STOP, envelope_m=env, footprints=fp, max_speed_mps=0.15) is not None

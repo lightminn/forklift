@@ -10,8 +10,8 @@ in, ``--learn unloaded_forward=PATH`` (repeat for every condition measured). A c
 record is clean (both sides complete, not at the cap, no uncrossed or mismatched metres, the crossing ``crossed``) and
 its learned halves lie within each side's error bound of row 4's; another condition stays off (PROBLEM on stderr, the
 truck runs it as before, lead 2026-12-12 partial use). The entry is printed as YAML and read back through
-the operating parser against ``--vehicle``; the run's assembly checks the outline margin (e about 0.015 rad or less
-passes at today's stop model and speed cap). Exit 0: the entry printed (conditions left off are told on stderr); 1: no entry (nothing on stdout)."""
+the operating parser against ``--vehicle``; the run's assembly checks the outline margin (e about 0.010 rad or less
+passes at today's stop model and speed cap, with the 5 mrad settle band added). Exit 0: the entry printed (conditions left off are told on stderr); 1: no entry (nothing on stdout)."""
 
 from __future__ import annotations
 
