@@ -93,6 +93,10 @@ LIFT_CARRY_M = 0.12
 LIFT_RATE_MPS = 0.06
 
 
+class NoPath(Exception):
+    """No legs reach the next pose (paths.reach found none): the mission fails as no_path."""
+
+
 @dataclass(frozen=True)
 class Config:
     command_max_age_s: float = 0.30
@@ -896,10 +900,14 @@ class MockVehicle:
     def _first_leg_blocked(self) -> str | None:
         """path_rechecked: every remaining leg, sampled along its length (plan rule 14)."""
         m = self.mission
+        return self._legs_blocked(m["legs"][m["leg_index"] :], first_from_index=True)
+
+    def _legs_blocked(self, legs, first_from_index: bool = False) -> str | None:
+        """The first stop reason along ``legs`` (the permission at every fifth point), None when clear."""
         skip = tuple(p.pallet_id for p in self.world.pallets if self._in_pocket_with(p))
         load = self._load()
-        for k, leg in enumerate(m["legs"][m["leg_index"] :]):
-            start = leg.index if k == 0 else 0
+        for k, leg in enumerate(legs):
+            start = leg.index if (k == 0 and first_from_index) else 0
             pts = leg.points[start::5] + [leg.points[-1]]
             for x, y, yaw, _s, kappa in pts:
                 limit, reason = permission(
@@ -1476,31 +1484,62 @@ class MockVehicle:
             )
         return [Pose(7.0, 5.5, 0.0)], Pose(9.2, 6.6, -math.pi / 2)
 
-    @staticmethod
-    def _chain(poses: list[Pose], direction: int, speed: float) -> list[paths.Leg]:
-        return [
-            paths.hermite_leg(a, b, direction, speed)
-            for a, b in zip(poses, poses[1:], strict=False)
-        ]
+    def _chain(self, poses: list[Pose], direction: int, speed: float) -> list[paths.Leg]:
+        """Each hop through paths.reach: a goal behind or too close starts with a straight leg away when that is clear,
+        and no leg that loops (yaw flipped over 90 deg) is driven (lead 2026-12-12: the truck turned about in front of
+        a pallet). A hop with no legs raises NoPath (the mission fails as no_path)."""
+        out: list[paths.Leg] = []
+        for a, b in zip(poses, poses[1:], strict=False):
+            legs = paths.reach(a, b, direction, speed, ok=lambda ls: self._legs_blocked(ls) is None)
+            if legs is None:
+                raise NoPath()
+            out += legs
+        return out
+
+    def _approach_poses(self, p: Pallet) -> list[Pose]:
+        """From home through the scene's via points; teleop'd up to the pallet -- near its pre pose, facing it and on
+        its axis -- straight to the pre pose (Codex r1: elsewhere near it the via route)."""
+        via, _ = self._via(p)
+        pre = self._pre_pose(p)
+        h = p.pose.yaw_rad
+        dx, dy = self.pose.x_m - pre.x_m, self.pose.y_m - pre.y_m
+        lateral = abs(-dx * math.sin(h) + dy * math.cos(h))
+        facing = abs(math.atan2(math.sin(self.pose.yaw_rad - h), math.cos(self.pose.yaw_rad - h)))
+        if math.hypot(dx, dy) < 2.5 and lateral < 0.6 and facing < math.pi / 4:
+            return [self.pose, pre]
+        return [self.pose, *via, pre]
+
+    def _plan_legs(self, make) -> bool:
+        """``m["legs"]`` from ``make()``; on NoPath the mission fails as no_path (the operator teleops and submits
+        again) -- False then."""
+        m = self.mission
+        try:
+            m["legs"] = make()
+        except NoPath:
+            m["status"], m["reason"], m["legs"] = "failed", "no_path", []
+            self._event("mission", mission_id=m["mission_id"], status="failed")
+            self._set_mode("PAUSED")
+            return False
+        return True
 
     def _legs_for(self, phase: str) -> list[paths.Leg]:
         p = self._pallet()
         here = self.pose
-        via, turn = self._via(p)
+        _, turn = self._via(p)
         pre_drop, drop, back = self._drop_poses(p)
         if phase == "approach":
-            return self._chain([here, *via, self._pre_pose(p)], 1, 0.35)
+            return self._chain(self._approach_poses(p), 1, 0.35)
         if phase == "insert":
-            return [paths.hermite_leg(here, self._insert_pose(p), 1, 0.1)]
+            return self._chain([here, self._insert_pose(p)], 1, 0.1)
         if phase == "extract":
-            return [paths.hermite_leg(here, self._pre_pose(p), -1, 0.15)]
+            return self._chain([here, self._pre_pose(p)], -1, 0.15)
         if phase == "transport":
             return [
-                paths.hermite_leg(here, turn, -1, 0.2),
+                *self._chain([here, turn], -1, 0.2),
                 *self._chain([turn, pre_drop, drop], 1, 0.3),
             ]
         if phase == "withdraw":
-            return [paths.hermite_leg(here, back, -1, 0.15)]
+            return self._chain([here, back], -1, 0.15)
         if phase == "return":
             # back away from the delivered load first, then turn home forward
             back = 1.1
@@ -1510,8 +1549,8 @@ class MockVehicle:
                 here.yaw_rad,
             )
             return [
-                paths.hermite_leg(here, away, -1, 0.2),
-                paths.hermite_leg(away, self.world.home, 1, 0.35),
+                paths.line_leg(here, away, -1, 0.2),
+                *self._chain([away, self.world.home], 1, 0.35),
             ]
         return []
 
@@ -1528,15 +1567,14 @@ class MockVehicle:
             if m["phase"] == "transport" and m["leg_index"] > 0:
                 p = self._pallet()
                 pre_drop, drop, _ = self._drop_poses(p)
-                m["legs"] = self._chain([self.pose, pre_drop, drop], 1, 0.3)
+                planned = self._plan_legs(lambda: self._chain([self.pose, pre_drop, drop], 1, 0.3))
             elif m["phase"] == "approach":
-                m["legs"] = [
-                    paths.hermite_leg(
-                        self.pose, self._pre_pose(self._pallet()), 1, 0.35
-                    )
-                ]
+                planned = self._plan_legs(
+                    lambda: self._chain([self.pose, self._pre_pose(self._pallet())], 1, 0.35))
             else:
-                m["legs"] = self._legs_for(m["phase"])
+                planned = self._plan_legs(lambda: self._legs_for(m["phase"]))
+            if not planned:
+                return
             m["leg_index"] = 0
             self.plan_revision += 1
 
@@ -1554,7 +1592,8 @@ class MockVehicle:
             return
         m["phase"] = PHASES[m["phase_index"]]
         m["phase_t"] = 0.0
-        m["legs"] = self._legs_for(m["phase"])
+        if not self._plan_legs(lambda: self._legs_for(m["phase"])):
+            return
         m["leg_index"] = 0
         self.plan_revision += 1
         self.forks_in_pocket = m["phase"] in (
@@ -1608,9 +1647,10 @@ class MockVehicle:
             if math.hypot(self.pose.x_m - x0, self.pose.y_m - y0) > 1e-6:
                 # residual motion moved the truck: start this leg from where it really is
                 x1, y1, yaw1 = leg.points[-1][:3]
-                leg = paths.hermite_leg(
-                    self.pose, Pose(x1, y1, yaw1), leg.direction, leg.speed_mps
-                )
+                end = Pose(x1, y1, yaw1)
+                leg = paths.hermite_leg(self.pose, end, leg.direction, leg.speed_mps)
+                if paths.flips(leg):  # a looping rebuild is not driven: straight instead
+                    leg = paths.line_leg(self.pose, end, leg.direction, leg.speed_mps)
                 legs[m["leg_index"]] = leg
         ramp = min(
             1.0,
