@@ -2215,7 +2215,11 @@ async def explore_scenario(p: Probe, args):
             await asyncio.sleep(0.05)
         return False
 
-    used_ids = set()  # a scan feeds the map once in the session
+    # a scan feeds the map once in the session, known by its number and its acquisition stamp together: the Isaac
+    # runner numbers its media scans by the length of a log the live spool drains every 10 s, so a number comes back
+    # within a run (PR-4c crate match runs: late in the survey every scan at a stand was a number used before, four
+    # stands took none and the survey ended no_scans); the real bridge's numbers never repeat
+    used_ids = set()
     halt = [None]  # a look's reason to end the survey where the truck stands (PR-4c)
 
     def in_control(s):
@@ -2271,13 +2275,14 @@ async def explore_scenario(p: Probe, args):
                     break
                 for mono, head, body in list(p.scans):
                     sid, lp = head.get("scan_id"), head.get("odom_pose")
-                    if mono < after or (sid is not None and sid in looked) or (mono, sid) in arrived:
+                    key = None if sid is None else (sid, head.get("stamp_s"))
+                    if mono < after or (key is not None and key in looked) or (mono, sid) in arrived:
                         continue
                     arrived.add((mono, sid))
-                    if sid is None or sid in used_ids:
-                        skipped["no_id" if sid is None else "used_before"] += 1
+                    if key is None or key in used_ids:
+                        skipped["no_id" if key is None else "used_before"] += 1
                         continue
-                    looked.add(sid)
+                    looked.add(key)
                     if lp is None:
                         skipped["no_pose"] += 1
                         continue
@@ -2376,7 +2381,7 @@ async def explore_scenario(p: Probe, args):
                         halt[0] = "match_lost"
         if still:
             for sid, _so, head, body in picked:
-                used_ids.add(sid)
+                used_ids.add((sid, head.get("stamp_s")))
                 ranges = masked_ranges(body, head)
                 # placed at the stand in the explorer's pose (one standing pose, the scan origin ahead of it)
                 site_rear = to_site(stand_pose, start_t)

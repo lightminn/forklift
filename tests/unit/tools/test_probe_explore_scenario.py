@@ -58,12 +58,13 @@ class Clock:
 class FakeVehicle:
     def __init__(self, room, clock, scan_moving=False, scan_delay_s=0.0, scans_stop_on_move=False,
                  blank_on_move=False, valid_every=1, stamps=True, odom_yaw_bias_per_m=0.0,
-                 map_jumps=()):
+                 map_jumps=(), scan_id_mod=None):
         """``scan_moving``: scans while driving too (each placed at its acquisition pose); ``scan_delay_s``: each scan
         arrives this long after it was taken; ``scans_stop_on_move``: no scan once the truck has moved;
         ``blank_on_move``: scans keep coming once it has moved, every beam NaN; ``valid_every``: only every n-th scan
         has beams (the rest NaN); ``stamps``: False sends neither the state's nor the scans' sim stamps."""
         self.valid_every, self.stamps = valid_every, stamps
+        self.scan_id_mod = scan_id_mod  # the scans' numbers come back every this many (the Isaac runner's, PR-4c)
         # the odometry integrates its own heading, biased per metre driven (it drifts away from the truth)
         self.odom_bias, self.odom_rel = odom_yaw_bias_per_m, (0.0, 0.0, 0.0)
         # SLAM corrections: (when, dx, dy) steps of the map pose -- ("moving", n, dx, dy): at the n-th time the truck is
@@ -118,7 +119,8 @@ class FakeVehicle:
         lidar = self._odom((self.true[0] + LIDAR_X_M * math.cos(self.true[2]),
                             self.true[1] + LIDAR_X_M * math.sin(self.true[2]), 0.0))
         lidar = (lidar[0], lidar[1], self._odom(self.true)[2])
-        head = {"t": "scan", "scan_id": self.scan_id, "angle_min_rad": a0, "angle_increment_rad": da,
+        sid = self.scan_id if self.scan_id_mod is None else self.scan_id % self.scan_id_mod
+        head = {"t": "scan", "scan_id": sid, "angle_min_rad": a0, "angle_increment_rad": da,
                 "stamp_s": self.clock.t, "odom_pose": {"x_m": lidar[0], "y_m": lidar[1], "yaw_rad": lidar[2]}}
         if not self.stamps:
             del head["stamp_s"]
@@ -712,3 +714,15 @@ def test_a_match_finished_after_the_lease_was_lost_is_not_taken(monkeypatch):
     rep = v.report["explore"]
     assert rep["match_discarded"] == 1 and rep["end"] == "left_teleop" and not rep["legs"], rep["end"]
     assert not any(look_["match"] for look_ in rep["looks"])
+
+
+def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch):
+    # PR-4c Isaac crate match runs: the runner's media scan numbers repeat (the length of a log the live spool drains
+    # every 10 s); by the number alone, late in the survey every scan at a stand was "used before" and it ended
+    # no_scans. Known by number and stamp, the survey goes on and no scan feeds the map twice
+    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", scan_id_mod=12)
+    rep = v.report["explore"]
+    assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:])
+    keys = [(sc["scan_id"], look["stamp_s"]) for look in rep["looks"] for sc in look["scans"]]
+    assert len({sc["scan_id"] for look in rep["looks"] for sc in look["scans"]}) <= 12 < len(keys)
+    assert not any((look.get("skipped") or {}).get("used_before") for look in rep["looks"][-3:])
