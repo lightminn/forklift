@@ -79,7 +79,7 @@ class ConsoleMedia:
         self._slot: Offer | None = None
         self.off: str | None = None
         self.counts = {"scan": 0, "grid": 0, "scan_nonuniform": 0, "withdrawn": 0}
-        self._scan_seq = 0  # the scan media's own numbering (head scan_id)
+        self._scan_seq, self._scan_seq_t = 0, None  # the scan media's own numbering (head scan_id) and its scan's time
         self._events: queue.SimpleQueue = queue.SimpleQueue()
         self._gen: int | None = None
         self._scan_t: float | None = None
@@ -303,7 +303,8 @@ class ConsoleMedia:
         # the scan's own number, acquisition time (the state's ``pose.odom.stamp_s`` clock) and origin in odometry
         # whatever the view: the autonomous survey's explorer tells scans apart and keeps only those taken at its
         # stand (plan 2026-10-27 A-v6 PR-4a, as the Isaac runner's scan media since PR-2a)
-        self._scan_seq += 1
+        if float(t) != self._scan_seq_t:  # a scan posted again (a view change) keeps its number (Codex PR-4a r1 P3)
+            self._scan_seq, self._scan_seq_t = self._scan_seq + 1, float(t)
         item = scan_item(np.asarray(ranges, dtype=float).tolist(), float(a[0]), inc, self.range_max_m, laser,
                          session_epoch=self.epoch, frame=frame, age_s=max(0.0, (now_ns - stamp) / 1e9),
                          scan_id=self._scan_seq, stamp_s=float(t), odom_pose=laser_at(*odom))

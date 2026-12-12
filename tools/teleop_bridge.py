@@ -710,10 +710,13 @@ class Bridge:
         self._note_why(rec)
         out = rec.pop("_out")
         block = None
-        if self.scan_permit is not None:
+        log_block = getattr(self.scan_permit, "log_permit_block", None)  # a stand-in permit may have none
+        if log_block is not None:
             # what blocked the floor permit (autonomous survey v6 PR-4a, the #918 follow-up): in the state while it
-            # holds, in the record once when a block starts or changes (its reason, check, nearest cell, direction)
-            block, new_block = self.scan_permit.log_permit_block(None if out.permit is None else out.permit[1])
+            # holds, in the record once when a block starts or changes (its reason, check, nearest cell, direction).
+            # A diagnostic: a later check in the same cycle (the final steering's, the escape's) asking the same
+            # direction for the same reason names its own cells (Codex PR-4a r1 P3, accepted)
+            block, new_block = log_block(None if out.permit is None else out.permit[1])
             if new_block:
                 rec["permit_block"] = block
         now = now_ns / 1e9
