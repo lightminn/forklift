@@ -155,14 +155,17 @@ def test_todays_settings_are_refused_with_their_reasons():
     assert out and "precondition:unlock_incomplete" not in out  # U3e-2: what refuses is S10's own judgement
     for reason in ("precondition:C1:board:no_state", "precondition:C5:lidar:first_beam_err_s",
                    "precondition:C2:s5_safety:unset", "precondition:C11:lift:unset",
-                   "precondition:C13:watch:current:unmeasured"):
+                   "precondition:C13:stop_model:unset"):
         assert reason in out
+    # lead 2026-12-12: the watch thresholds unmeasured are warnings
+    assert not any(":watch:" in r for r in out)
     # refusal bundle 2: the mount and the C12 accuracy keys run on nominal values with a warning
     assert "precondition:C5:lidar:mount_unmeasured" not in out
     assert "precondition:C12:vehicle:wheel_radius:unmeasured" not in out
     lines = [w["line"] for w in rp.operating_warnings(f)]
     assert "precondition:C5:lidar:mount_unmeasured" in lines
     assert "precondition:C12:vehicle:wheel_radius:unmeasured" in lines
+    assert {"precondition:C13:watch:current:unmeasured", "precondition:C13:watch:wheel:unmeasured"} <= set(lines)
     # the teleop bridge's own values are not S10's
     assert not any("teleop_speed_limit" in r or ":watch:tilt:" in r for r in out)
 
@@ -633,13 +636,14 @@ def test_the_decisions_remove_exactly_their_reasons(tmp_path):
     # wheel_feedforward field (2026-12-07, kff, unmeasured until the hardware day's floor row) added one. Hardware-day
     # review item 1 (user 2026-12-08): wheel_feedforward and the six record items C5 scan_load / scan_coverage, C9,
     # C10, C12 firmware_build and C14 became warnings, 7 fewer on both sides. wheel_count_sign (lead 2026-12-09): R
-    # stays +1 unmeasured, one more C12 refusal on both sides until it is measured or the lead takes an exception
+    # stays +1 unmeasured, one more C12 refusal on both sides until it is measured or the lead takes an exception.
+    # The watch thresholds current / wheel (lead 2026-12-12) became warnings, 2 fewer on both sides
     assert "precondition:C12:vehicle:wheel_count_sign.right:unmeasured" in after
     assert not any(":wheel_count_sign.left:" in r for r in after)
     warned = {(w["file"], w["key"]) for w in rp.operating_warnings(_repo_facts(rp.RECORD_YAML))}
     assert ("vehicle", "wheel_feedforward") in warned and not any(":wheel_feedforward:" in r for r in after)
     assert {k for f, k in warned if f == "record"} == set(rp.WARN_ITEMS)
-    assert (len(before), len(after)) == (20, 16), (len(before), len(after))
+    assert (len(before), len(after)) == (18, 14), (len(before), len(after))
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -1233,3 +1237,45 @@ def test_c1_matches_the_boards_lift_mode_both_ways(site):
     assert "precondition:C1:board:lift_multiturn_board" not in out
     out = judged(site.facts())
     assert "precondition:C1:board:lift_multiturn_board" in out
+
+
+def _watch_unmeasured(site, keys):
+    watch = site.root / "config/real/safety_watch.yaml"
+    d = yaml.safe_load(watch.read_text())
+    for k in keys:
+        d[k]["provenance"]["measured"] = False
+    watch.write_text(yaml.safe_dump(d, sort_keys=False))
+    site.write_record(site.full_record())  # the watch hash moved: the record rebuilt on the new stop files
+
+
+def test_the_watch_thresholds_unmeasured_are_warnings_not_refusals(site):
+    """Lead 2026-12-12 (truck-day rehearsal): watch current / wheel have no measuring line; the run goes on on the
+    written thresholds with a C13 warning (the watch itself stays on), as the user's 2026-12-05 rule says."""
+    _watch_unmeasured(site, ["current", "wheel"])
+    f = site.facts()
+    assert rp.operating_preconditions(f) == []
+    assert rp.operating_warnings(f) == [
+        {"precondition": "C13", "file": "watch", "key": k, "line": f"precondition:C13:watch:{k}:unmeasured"}
+        for k in ("current", "wheel")]
+
+
+def test_a_lead_exception_on_a_watch_threshold_leaves_no_warning(site):
+    _watch_unmeasured(site, ["current"])
+    rec = site.full_record()
+    rec["config_exceptions"] = [{"file": "watch", "key": "current", "decision_id": "D-4"}]
+    site.write_record(rec)
+    f = site.facts()
+    assert rp.operating_preconditions(f) == [] and rp.operating_warnings(f) == []
+
+
+def test_the_other_c13_values_unmeasured_stay_refused(site):
+    budget = site.root / "config/real/obstacle_layer.yaml"
+    d = yaml.safe_load(budget.read_text())
+    key, sec = next((k, v) for k, v in d.items() if isinstance(v, dict) and isinstance(v.get("provenance"), dict))
+    sec["provenance"]["measured"] = False
+    budget.write_text(yaml.safe_dump(d, sort_keys=False))
+    site.write_record(site.full_record())
+    f = site.facts()
+    assert any(r.startswith("precondition:C13:budget:") and r.endswith(":unmeasured")
+               for r in rp.operating_preconditions(f))
+    assert not [w for w in rp.operating_warnings(f) if w["file"] == "budget"]

@@ -292,7 +292,8 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
      값의 근거가 아니다)
    - `safety_watch.yaml` `current`(S3)·`wheel`(S8). **이 두 값을 재는 줄은 이 장에도 순서표에도 없다**(2026-12-12 모의 점검:
      S3 무부하 최대 속도·전류 측정 줄이 없고, `wheel` 문턱을 S8 기록에서 내는 방법도 적혀 있지 않다). 둘 다 `measured: false`
-     면 C13 이 거부하므로(`precondition:C13:watch:current|wheel:unmeasured`), 측정 줄을 더하거나 총괄의 예외 결정이 있어야 한다.
+     이어도 거부가 아니라 운영 시작 경고다(`precondition:C13:watch:current|wheel:unmeasured`, `NOMINAL_WARN`, 총괄 2026-12-12).
+     값은 순서표 "C13 감시 값" 대로 1 일차 기록으로 정하고, 정하면 이 단계 전에 고친다.
 2. 0 절의 파일과 4 절 `imu-level`(`safety_watch.yaml` 을 바꾼다)이 모두 확정됐는지 본 뒤 다섯 해시를 낸다.
    ```bash
    sha256sum config/real/obstacle_layer_real.yaml config/real/obstacle_layer.yaml \
