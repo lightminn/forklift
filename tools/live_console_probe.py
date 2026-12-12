@@ -2256,6 +2256,10 @@ async def explore_scenario(p: Probe, args):
                 still_since = None
             await asyncio.sleep(0.05)
         picked, still, looked = [], stand is not None, set()
+        # why each new scan at this stand was not taken (PR-4c Isaac crate run: four stands in a row took none while
+        # the runner logged its scans whole, and the report could not tell why)
+        skipped = {"stamp": 0, "origin": 0, "unusable": 0, "no_pose": 0}
+        origin_off = [0.0, 0.0]
         if stand is not None:
             origin = laser_at(stand)
             after = time.monotonic()
@@ -2266,17 +2270,25 @@ async def explore_scenario(p: Probe, args):
                     break
                 for mono, head, body in list(p.scans):
                     sid, lp = head.get("scan_id"), head.get("odom_pose")
-                    if mono < after or sid is None or sid in used_ids or sid in looked or lp is None:
+                    if mono < after or sid is None or sid in used_ids or sid in looked:
                         continue
                     looked.add(sid)
+                    if lp is None:
+                        skipped["no_pose"] += 1
+                        continue
                     if head.get("stamp_s") is None or float(head["stamp_s"]) < float(since_stamp):
+                        skipped["stamp"] += 1
                         continue
                     so = (float(lp["x_m"]), float(lp["y_m"]), float(lp["yaw_rad"]))
-                    if (math.hypot(so[0] - origin[0], so[1] - origin[1]) > 0.02
-                            or abs(math.remainder(so[2] - origin[2], 2 * math.pi)) > 0.01):
+                    off_m = math.hypot(so[0] - origin[0], so[1] - origin[1])
+                    off_rad = abs(math.remainder(so[2] - origin[2], 2 * math.pi))
+                    if off_m > 0.02 or off_rad > 0.01:
+                        skipped["origin"] += 1
+                        origin_off[0], origin_off[1] = max(origin_off[0], off_m), max(origin_off[1], off_rad)
                         continue
                     ranges_ = np.frombuffer(body, dtype="<f4").astype(float)
                     if not ex.map.usable(ranges_, float(head["angle_min_rad"]), float(head["angle_increment_rad"])):
+                        skipped["unusable"] += 1
                         continue  # a frame that cannot count does not end the look (Codex PR-2a round 3 P2-2)
                     picked.append((sid, so, head, body))
                     if len(picked) >= 3:
@@ -2369,6 +2381,8 @@ async def explore_scenario(p: Probe, args):
                 used.append({"scan_id": sid, **info})
         counted = ex.map.scans - counted
         rep["looks"].append({"wall": time.monotonic(), "standing": still, "scans": used, "counted": counted,
+                             "skipped": {k: v for k, v in skipped.items() if v},
+                             "origin_off": [round(v, 4) for v in origin_off] if skipped["origin"] else None,
                              "stamp_s": stand_stamp, "site": None if stand_pose is None or not still
                              else [round(v, 4) for v in to_site(stand_pose, start_t)], "match": match_rec})
         # a refused look's scans count no evidence toward min_scans, but they were taken: the explorer decides on
