@@ -1478,29 +1478,40 @@ class MockVehicle:
 
     @staticmethod
     def _chain(poses: list[Pose], direction: int, speed: float) -> list[paths.Leg]:
+        # each hop through paths.reach: a goal behind or too close starts with a straight leg away, and no leg that
+        # loops (yaw flipped over 90 deg) is driven (lead 2026-12-12: the truck turned about in front of a pallet)
         return [
-            paths.hermite_leg(a, b, direction, speed)
+            leg
             for a, b in zip(poses, poses[1:], strict=False)
+            for leg in paths.reach(a, b, direction, speed)
         ]
+
+    def _approach_poses(self, p: Pallet) -> list[Pose]:
+        """From home through the scene's via points; from near the pallet (teleop'd there) straight to its pre pose."""
+        via, _ = self._via(p)
+        pre = self._pre_pose(p)
+        if math.hypot(self.pose.x_m - pre.x_m, self.pose.y_m - pre.y_m) < 2.5:
+            return [self.pose, pre]
+        return [self.pose, *via, pre]
 
     def _legs_for(self, phase: str) -> list[paths.Leg]:
         p = self._pallet()
         here = self.pose
-        via, turn = self._via(p)
+        _, turn = self._via(p)
         pre_drop, drop, back = self._drop_poses(p)
         if phase == "approach":
-            return self._chain([here, *via, self._pre_pose(p)], 1, 0.35)
+            return self._chain(self._approach_poses(p), 1, 0.35)
         if phase == "insert":
-            return [paths.hermite_leg(here, self._insert_pose(p), 1, 0.1)]
+            return self._chain([here, self._insert_pose(p)], 1, 0.1)
         if phase == "extract":
-            return [paths.hermite_leg(here, self._pre_pose(p), -1, 0.15)]
+            return self._chain([here, self._pre_pose(p)], -1, 0.15)
         if phase == "transport":
             return [
-                paths.hermite_leg(here, turn, -1, 0.2),
+                *self._chain([here, turn], -1, 0.2),
                 *self._chain([turn, pre_drop, drop], 1, 0.3),
             ]
         if phase == "withdraw":
-            return [paths.hermite_leg(here, back, -1, 0.15)]
+            return self._chain([here, back], -1, 0.15)
         if phase == "return":
             # back away from the delivered load first, then turn home forward
             back = 1.1
@@ -1510,8 +1521,8 @@ class MockVehicle:
                 here.yaw_rad,
             )
             return [
-                paths.hermite_leg(here, away, -1, 0.2),
-                paths.hermite_leg(away, self.world.home, 1, 0.35),
+                paths.line_leg(here, away, -1, 0.2),
+                *self._chain([away, self.world.home], 1, 0.35),
             ]
         return []
 
@@ -1530,11 +1541,7 @@ class MockVehicle:
                 pre_drop, drop, _ = self._drop_poses(p)
                 m["legs"] = self._chain([self.pose, pre_drop, drop], 1, 0.3)
             elif m["phase"] == "approach":
-                m["legs"] = [
-                    paths.hermite_leg(
-                        self.pose, self._pre_pose(self._pallet()), 1, 0.35
-                    )
-                ]
+                m["legs"] = self._chain([self.pose, self._pre_pose(self._pallet())], 1, 0.35)
             else:
                 m["legs"] = self._legs_for(m["phase"])
             m["leg_index"] = 0
@@ -1608,9 +1615,10 @@ class MockVehicle:
             if math.hypot(self.pose.x_m - x0, self.pose.y_m - y0) > 1e-6:
                 # residual motion moved the truck: start this leg from where it really is
                 x1, y1, yaw1 = leg.points[-1][:3]
-                leg = paths.hermite_leg(
-                    self.pose, Pose(x1, y1, yaw1), leg.direction, leg.speed_mps
-                )
+                end = Pose(x1, y1, yaw1)
+                leg = paths.hermite_leg(self.pose, end, leg.direction, leg.speed_mps)
+                if paths.flips(leg):  # a looping rebuild is not driven: straight instead
+                    leg = paths.line_leg(self.pose, end, leg.direction, leg.speed_mps)
                 legs[m["leg_index"]] = leg
         ramp = min(
             1.0,

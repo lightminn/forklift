@@ -1,0 +1,97 @@
+"""The mock truck asked to carry a pallet it is already standing in front of (teleop'd there): its approach to the
+pallet's pre pose -- behind it or too close -- starts with a straight reverse leg, never with a forward Hermite that
+loops and turns the truck about on the spot; no leg of a mission flips the truck's yaw by more than 90 degrees, and no
+tick turns it by much (display mock only; lead 2026-12-12)."""
+
+import itertools
+import math
+
+import pytest
+
+from console.mock_vehicle import paths
+from console.mock_vehicle.core import MockVehicle
+from console.mock_vehicle.world import Pose
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def wrap(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def leg_flips(leg) -> bool:
+    return any(abs(wrap(b[2] - a[2])) > math.pi / 2 for a, b in zip(leg.points, leg.points[1:]))
+
+
+def submit_and_run(v, clock, pallet_id="P-01", dest="D-A", ticks=120 * 300):
+    w = v.connect("a")
+    e = w["session_epoch"]
+    lid = v.handle("a", {"t": "lease_request", "request_id": "l", "session_epoch": e})["lease_id"]
+    r = v.handle("a", {"t": "mission_submit", "request_id": "m", "session_epoch": e, "lease_id": lid,
+                       "control_gen": v.control_gen, "pallet_id": pallet_id, "destination_id": dest,
+                       "targets_revision": v.targets_revision})
+    assert r["t"] == "ack", r
+    approach_legs, worst_tick, legs_seen = None, 0.0, []
+    prev = v.pose.yaw_rad
+    for _ in range(ticks):
+        tick = v.make_tick()
+        v.handle("a", {"t": "echo", "session_epoch": e, "lease_id": lid,
+                       "echo": {"state_seq": tick["state_seq"], "token": tick["token"]}})
+        clock.t += 1 / 120
+        v.step(1 / 120)
+        legs = v.mission.get("legs") or []
+        if v.mission.get("phase") == "approach" and approach_legs is None and legs:
+            approach_legs = list(legs)
+        for leg in legs:
+            if all(leg is not s for s in legs_seen):
+                legs_seen.append(leg)
+        worst_tick = max(worst_tick, abs(wrap(v.pose.yaw_rad - prev)))
+        prev = v.pose.yaw_rad
+        if v.mission["status"] == "done":
+            break
+    return approach_legs, worst_tick, legs_seen
+
+
+@pytest.mark.parametrize("ahead_m", [0.0, 0.3, 0.6])  # past the pre pose, up to the pallet's face
+def test_carry_from_in_front_of_the_pallet_backs_off_first_and_never_spins(ahead_m):
+    clock = Clock()
+    tokens = (f"k{i}" for i in itertools.count())
+    v = MockVehicle(clock, lambda: next(tokens))
+    p = next(p for p in v.world.pallets if p.pallet_id == "P-01")
+    pre = v._pre_pose(p)  # noqa: SLF001
+    h = p.pose.yaw_rad
+    v.pose = Pose(pre.x_m + ahead_m * math.cos(h), pre.y_m + ahead_m * math.sin(h), h)
+    approach, worst_tick, legs = submit_and_run(v, clock)
+    assert v.mission["status"] == "done", (v.mission["phase"], v.permit)
+    assert approach and approach[0].direction == -1, [leg.direction for leg in approach or []]
+    assert not any(leg_flips(leg) for leg in legs)
+    assert worst_tick < 0.05, worst_tick  # rad in one 1/120 s tick
+
+
+def test_a_forward_hermite_to_a_pose_behind_flips_and_the_reach_does_not():
+    here, goal = Pose(10.0, 5.2, 0.0), Pose(9.5, 5.2, 0.0)
+    assert leg_flips(paths.hermite_leg(here, goal, 1, 0.3))
+    legs = paths.reach(here, goal, 1, 0.3)
+    assert legs[0].direction == -1 and legs[-1].direction == 1
+    assert not any(leg_flips(leg) for leg in legs)
+    end = legs[-1].points[-1]
+    assert math.hypot(end[0] - goal.x_m, end[1] - goal.y_m) < 1e-9 and end[2] == goal.yaw_rad
+
+
+def test_the_reach_is_one_plain_leg_when_the_goal_is_well_ahead():
+    here, goal = Pose(4.0, 6.0, 0.0), Pose(7.0, 5.5, 0.0)
+    legs = paths.reach(here, goal, 1, 0.3)
+    assert len(legs) == 1 and legs[0].direction == 1 and not leg_flips(legs[0])
+
+
+def test_a_reverse_reach_to_a_pose_in_front_goes_forward_first():
+    here, goal = Pose(10.0, 5.2, 0.0), Pose(10.4, 5.2, 0.0)  # the reverse goal is ahead
+    legs = paths.reach(here, goal, -1, 0.2)
+    assert legs[0].direction == 1 and legs[-1].direction == -1
+    assert not any(leg_flips(leg) for leg in legs)

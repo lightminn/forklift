@@ -60,6 +60,45 @@ def hermite_leg(p0: Pose, p1: Pose, direction: int, speed_mps: float) -> Leg:
     return Leg(points=pts, direction=direction, speed_mps=speed_mps)
 
 
+FLIP_RAD = math.pi / 2  # a leg whose yaw jumps more than this between points loops: not driven
+MIN_AHEAD_M = 0.8  # a back-off leaves the goal at least this far ahead (in the leg's direction)
+
+
+def flips(leg: Leg) -> bool:
+    """The Hermite looped: its yaw jumps more than FLIP_RAD between two points (the truck would spin on the spot)."""
+    return any(abs(_wrap(b[2] - a[2])) > FLIP_RAD for a, b in zip(leg.points, leg.points[1:]))
+
+
+def line_leg(p0: Pose, p1: Pose, direction: int, speed_mps: float) -> Leg:
+    """A straight leg from p0 to p1 at p0's heading (no turn): the back-off before a reach, and the fallback for a leg
+    that loops."""
+    d = math.hypot(p1.x_m - p0.x_m, p1.y_m - p0.y_m)
+    n = max(2, math.ceil(d / 0.04))
+    pts = [(p0.x_m + (p1.x_m - p0.x_m) * i / n, p0.y_m + (p1.y_m - p0.y_m) * i / n, p0.yaw_rad, d * i / n, 0.0)
+           for i in range(n + 1)]
+    return Leg(points=pts, direction=direction, speed_mps=speed_mps)
+
+
+def reach(p0: Pose, p1: Pose, direction: int, speed_mps: float) -> list[Leg]:
+    """Legs from p0 to p1 driven ``direction``: one Hermite when p1 lies ahead that way and it does not loop; otherwise
+    (p1 behind, or a loop: the goal too close for the turn) first a straight leg the other way along p0's heading, far
+    enough that p1 is MIN_AHEAD_M ahead (plus a margin, more on each retry), then the Hermite. A Hermite that still loops is not driven: a straight leg to
+    p1 at p0's heading instead (a display mock, not a planner -- the real planner's case C)."""
+    c, s = math.cos(p0.yaw_rad), math.sin(p0.yaw_rad)
+    ahead = ((p1.x_m - p0.x_m) * c + (p1.y_m - p0.y_m) * s) * direction
+    if ahead > 0.0:
+        leg = hermite_leg(p0, p1, direction, speed_mps)
+        if not flips(leg):
+            return [leg]
+    for extra in (0.3, 0.8, 1.5):
+        back = max(MIN_AHEAD_M - ahead, 0.0) + extra
+        mid = Pose(p0.x_m - direction * back * c, p0.y_m - direction * back * s, p0.yaw_rad)
+        leg = hermite_leg(mid, p1, direction, speed_mps)
+        if not flips(leg):
+            return [line_leg(p0, mid, -direction, speed_mps), leg]
+    return [line_leg(p0, p1, direction if ahead >= 0 else -direction, speed_mps)]
+
+
 def advance(leg: Leg, ds_m: float) -> Pose:
     leg.s_m = min(leg.length_m, leg.s_m + max(ds_m, 0.0))
     pts = leg.points
