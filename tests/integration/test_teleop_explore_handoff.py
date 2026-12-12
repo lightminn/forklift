@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tools"))
 from test_bringup_tool import mcu_model  # noqa: E402,F401 -- the module-scoped model build
-from test_teleop_bridge import CastFeed, bscan_t, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness and its fixture
+from test_teleop_bridge import CastFeed, bscan_t, run, tb  # noqa: E402,F401,F811 -- the end-to-end harness, its fixture
 
 # the field template's zone and room (config/real/site/line_site_record_explore.template.yaml, field sheet 4b: 9 x 6 m
 # cleared), in the site frame -- the start T's rear axle the origin, its heading +x -- with the probe tests' two blocks
@@ -46,6 +46,7 @@ def _room():
 def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, tmp_path):  # noqa: F811
     import live_console_probe as lcp
     import teleop_media
+
     from console.live.server import LiveServer, MediaStore
     from forklift_core.live import real_teleop as rt
     from forklift_core.live.site_record import load_site_record
