@@ -373,7 +373,12 @@
        - 주행 상한은 goto 를 달리는 도중에도 읽는다. 넘으면 그 다리를 `path_budget` 로 끊고 귀환하며, 귀환 다리는 끊지 않는다.
        - `decide()` 가 도는 사이 odom 이 재시작했으면 그 결정을 버리고 끝낸다.
        - 현장 통과 조건은 `explore.end` 가 complete·partial 이고 `explore.paused` 가 ack 인 것이다.
-       - HIL 은 CLI 의 `run()` 루프를 그대로 쓴다.
+       - HIL 은 CLI 의 `run()` 루프를 그대로 쓴다. 탐침은 현장표 명령 그대로 별도 프로세스로 띄운다(같은 프로세스면 계획이 GIL 을
+         잡아 73 ms 공백 → MCU `COMMAND_TIMEOUT`).
+     - r3 에서 바꾼 것(P1 없음, P2 셋)은 다음과 같다. Codex 는 이 PR 에서 세 번으로 마쳤다.
+       - 좁은 구역에서 안쪽 여유가 폭의 절반을 넘으면 경계가 뒤집혀 예외가 났다. 이제 가운데 2 cm 띠로 남기고 홈 외곽으로 넓힌다.
+       - 현장 통과에는 `lease_release` ack 도 필요하다.
+       - HIL 은 운영의 `loop_slow` 정지를 켠 채 돈다.
      - 스캔 원점은 브리지 state 의 `lidar_mount` 로 정한다(덮어쓴 장착 포함, 없으면 옛 `lidar_ahead_m`).
      - 안전망(`ExploreConfig.zone_inset_per_m`·`zone_inset_max_m`): 안쪽 여유 = 0.3 + 0.05 × 주행 m, 최대 0.6 m. 홈 외곽 + 여유
        + 한 걸음은 늘 경계 안에 둔다. 주행 상한은 30 m 다(현장표 4b 명령의 인자, 탐침 기본은 그대로).

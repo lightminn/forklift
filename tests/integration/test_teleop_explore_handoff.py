@@ -47,6 +47,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     import live_console_probe as lcp
     import teleop_media
     from console.live.server import LiveServer, MediaStore
+    from forklift_core.live import real_teleop as rt
     from forklift_core.live.site_record import load_site_record
     from forklift_core.live.survey_record import SurveyRecorder
     from forklift_core.mcu_link.messages import FaultFlag, Mode
@@ -93,7 +94,10 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
 
     def loop():
         # the CLI's own loop (tb.run: every cycle a period after the previous one's start, no catching up), not a
-        # copy of it (Codex PR-4b r2 P2-7); every console speaks through the websocket server
+        # copy of it (Codex PR-4b r2 P2-7), with the operating loop_slow stop the shared harness turns off (r3 P2:
+        # three 45 ms gaps in a second while armed stop the truck, and here they fail the run as they would on it);
+        # every console speaks through the websocket server
+        r.b.core.loop_slow_count = rt.LOOP_SLOW_COUNT
         r.b.cycle = recorded
         tb.run(r.b, duration_s=None, stop=stop.is_set)
 

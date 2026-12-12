@@ -362,3 +362,16 @@ def test_a_site_zone_tight_on_the_start_t_keeps_the_start_t_a_goal():
         ex = Explorer(zone, m3, FOOTPRINT, PLANNER, cfg, home_rear=home)
         ex._grow_inset(100.0)
         assert ex.bounds.x_min_m == pytest.approx(max(-0.4, -reach))
+
+
+def test_an_inset_past_half_a_narrow_zone_keeps_valid_bounds_with_home_inside():
+    # Codex PR-4b r3 P2: a 1.1 m wide site zone (the truck and its clearance fit) and the guard at 0.6 m -- the
+    # inset bounds would invert (y 0.05 > -0.05) and raise before the return was planned; now a strip on the centre
+    # line, widened by the home outline
+    zone, home = (-1.0, 7.0, -0.55, 0.55), (0.0, 0.0, 0.0)
+    ex = Explorer(zone, (4.0, 0.0, 0.0), FOOTPRINT, PLANNER,
+                  ExploreConfig(home_in_bounds=True, zone_inset_per_m=0.05, zone_inset_max_m=0.6), home_rear=home)
+    ex._grow_inset(6.0)
+    b = ex.bounds
+    assert ex.inset == pytest.approx(0.6) and b.y_min_m < b.y_max_m
+    assert b.y_min_m == pytest.approx(-0.55) and b.y_max_m == pytest.approx(0.55)  # home's outline to the edges

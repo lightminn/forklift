@@ -543,13 +543,18 @@ class Explorer:
                           max(lim[2], min(b.y_min_m, float(out[:, 1].min()))),
                           min(lim[3], max(b.y_max_m, float(out[:, 1].max()))))
 
-        base = Bounds(z[0] + i0, z[1] - i0, z[2] + i0, z[3] - i0)
+        def inset_by(i: float) -> Bounds:
+            # an inset past half the zone's width leaves a 2 cm strip on its centre line, not inverted bounds (a
+            # ValueError that ended the run before its return, Codex PR-4b r3 P2): the home outline then widens it
+            ix, iy = min(i, (z[1] - z[0]) / 2 - 0.01), min(i, (z[3] - z[2]) / 2 - 0.01)
+            return Bounds(z[0] + ix, z[1] - ix, z[2] + iy, z[3] - iy)
+
+        base = inset_by(i0)
         if self.cfg.home_in_bounds:
             base = with_home(base, z)  # the start T stays a goal however near the zone's edge it stands
         if inset <= i0:
             return base
-        b = Bounds(z[0] + inset, z[1] - inset, z[2] + inset, z[3] - inset)
-        return with_home(b, (base.x_min_m, base.x_max_m, base.y_min_m, base.y_max_m))
+        return with_home(inset_by(inset), (base.x_min_m, base.x_max_m, base.y_min_m, base.y_max_m))
 
     def _grow_inset(self, driven_m: float) -> None:
         cfg = self.cfg
