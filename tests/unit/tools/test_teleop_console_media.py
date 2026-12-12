@@ -389,3 +389,25 @@ def test_colour_silent_after_the_reset_starts_only_the_depth_picture_and_says_so
         depth.stop()
     assert b.start_notes == ["카메라 재설정 1회(첫 표본 없음: color) — 아직 없음: color"]
     assert rec.rows[0]["reset"]["still_missing"] == ["color"]
+
+
+def test_a_scan_carries_its_number_stamp_and_odometry_origin_and_a_repost_keeps_its_number():
+    """Autonomous survey v6 PR-4a: the head's ``scan_id`` (one per scan, kept when the same scan is placed again under
+    a new view -- Codex PR-4a r1 P3), ``stamp_s`` (the acquisition time) and ``odom_pose`` (the laser origin in
+    odometry whatever the view)."""
+    store = MediaStore()
+    m = _media(store)
+    m._put_scan(_scan(100.0), 100_100_000_000)
+    _, a = store.get("scan")
+    m.view = ("map", "slam", 3, (5.0, 0.0, math.pi / 2), 0)
+    m._put_scan(_scan(100.0), 100_200_000_000)  # the same scan under a map placement
+    _, b = store.get("scan")
+    m._put_scan(_scan(100.1), 100_300_000_000)
+    _, c = store.get("scan")
+    ha, hb, hc = a["head"], b["head"], c["head"]
+    assert (ha["scan_id"], hb["scan_id"], hc["scan_id"]) == (1, 1, 2)
+    assert ha["stamp_s"] == hb["stamp_s"] == 100.0 and hc["stamp_s"] == 100.1
+    # x 1.0 + 0.40, y 2.0 + 0.05, yaw 0 + 90 deg: the odometry origin, the same under the map view
+    assert ha["odom_pose"] == hb["odom_pose"] == ha["pose"]
+    assert ha["odom_pose"]["x_m"] == 1.4 and ha["odom_pose"]["y_m"] == 2.05
+    assert hb["frame"] == "map" and hb["pose"] != hb["odom_pose"]
