@@ -173,11 +173,16 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     assert r.b.host.state.mcu_time_us < (FREEZE_MS - 2_000) * 1_000, "to_ready ran into the freeze: raise ARM_LEAD_MS"
     armed_at, sent_at = len(r.recs), len(r.dev.sent)
     gap_bits = []  # an armed STATE with ENCODER_GAP: the model's tick ran past the read-gap limit (~31 ms) under load
+    after = {}  # every armed STATE after the freeze: its MCU time -> both wheels' applied duty
 
     def past(ms):
         def until(_rec):
-            gap_bits.extend(s.state.mcu_time_us for s in r.b.core.samples
-                            if s.state.mode == Mode.ARMED and s.state.fault_flags & FaultFlag.ENCODER_GAP)
+            for smp in r.b.core.samples:
+                s = smp.state
+                if s.mode == Mode.ARMED and s.fault_flags & FaultFlag.ENCODER_GAP:
+                    gap_bits.append(s.mcu_time_us)
+                if s.mode == Mode.ARMED and s.mcu_time_us > FREEZE_MS * 1_000:
+                    after[s.mcu_time_us] = (s.duty_e4[0], s.duty_e4[1])
             return r.b.host.state.mcu_time_us > ms * 1_000
         return until
 
@@ -185,7 +190,9 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     r.cycles(1000, teleop={"speed_ratio": 0.5}, until=past(FREEZE_MS - 300))
     assert not stops(r) and r.b.host.state.mode == Mode.ARMED, stop_evidence(r, armed_at)
     assert r.b.host.state.mcu_time_us < FREEZE_MS * 1_000, "the freeze passed before the measured check"
-    # any cycle measured forward (Codex r2 P2: not the last one alone -- a 27 ms STATE gap leaves one cycle unmeasured)
+    # any cycle measured forward (Codex r2 P2: not the last one alone -- a 27 ms STATE gap leaves one cycle unmeasured).
+    # Left open (Codex r3): an ENCODER_GAP before the first measured cycle (a ~31 ms model tick in the drive's first
+    # ~0.5 s) makes both MTs missing for the arming and fails this premise -- a load artefact, rare in that window
     assert r.nonzero(sent_at) and any(x.get("speed") and x["speed"]["signed"] > 0.05 for x in r.recs[armed_at:]), \
         [x.get("speed_invalid") for x in r.recs[-5:]]
     r.cycles(1000, teleop={"speed_ratio": 0.5}, until=past(FREEZE_MS + 500))
@@ -195,8 +202,10 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     st = r.b.host.state
     assert st.mcu_time_us > (FREEZE_MS + 1_000) * 1_000
     assert not stops(r) and st.mode == Mode.ARMED, stop_evidence(r, armed_at)
-    # keeps driving on frozen counts (Codex r2 P2): the board still applies both wheels' duty, the counts stand still
-    assert st.duty_e4[0] != 0 and st.duty_e4[1] != 0, st.duty_e4
+    # keeps driving on frozen counts (Codex r2/r3 P2): every armed STATE since the freeze applies both wheels' duty
+    # (a pause and a resume would leave the end alike), and the counts stand still
+    zero = sorted(t for t, d in after.items() if d[0] == 0 or d[1] == 0)
+    assert len(after) > 50 and not zero, (len(after), zero[:5])
     assert (st.wheel_count_left, st.wheel_count_right) == counts, "the counts moved after the freeze"
     states = {w["state"] for w in r.recs[-1]["parts"]["mt"]["wheels"]}
     # a STATE with ENCODER_GAP in this arming makes both MTs missing for the arming (teleop_parts): the model's late
