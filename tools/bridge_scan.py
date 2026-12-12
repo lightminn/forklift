@@ -829,7 +829,10 @@ class ScanPermit:
         # on the scans' clock and the history's restart count (the autonomous survey's explorer, plan 2026-10-27
         # A-v6 PR-4a: a stand begins at this stamp, a restart moves the odometry's origin)
         return {"x_m": x, "y_m": y, "yaw_rad": yaw, "frame": "odom", "age_s": max(0.0, float(now_s) - float(t)),
-                "odom": {"x_m": x, "y_m": y, "yaw_rad": yaw, "stamp_s": float(t), "restarts": self.restarts}}
+                "odom": {"x_m": x, "y_m": y, "yaw_rad": yaw, "stamp_s": float(t), "restarts": self.restarts,
+                         # the path the odometry has driven (every step, either way): the explorer's guard and path cap
+                         # count what the truck moved, not what it planned (Codex PR-4b r1 P2-4)
+                         "driven_m": self.driven_m}}
 
     def record_view(self) -> dict:
         """What each cycle record carries (small): scans used, the newest scan time and the drops so far."""

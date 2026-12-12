@@ -300,3 +300,78 @@ def test_search_bounds_hold_the_truck_but_never_leave_the_zone():
     assert (b.x_min_m, b.x_max_m, b.y_max_m) == (ex.bounds.x_min_m, ex.bounds.x_max_m, ex.bounds.y_max_m)
     b = ex.search_bounds((6.9, 2.4, 0.0))  # past the zone itself: clipped to it
     assert b.x_max_m == zone[1] and b.y_max_m == zone[3]
+
+
+def test_the_odometry_guard_grows_the_inset_with_the_path_and_keeps_home_inside():
+    """PR-4b (the real truck surveys on odometry): the inset grows 0.05 m per metre driven up to 0.6 m, in 5 cm
+    steps with an event each; the bounds keep the home outline plus clearance and a step, never past the base inset's
+    bounds. The defaults leave the bounds as they were."""
+    zone, home = (-1.0, 7.0, -2.5, 2.5), (0.0, 0.0, 0.0)
+    plain = Explorer(zone, (4.0, 0.0, 0.0), FOOTPRINT, PLANNER, ExploreConfig(), home_rear=home)
+    plain._grow_inset(100.0)
+    b = plain.bounds
+    assert (b.x_min_m, b.x_max_m, b.y_min_m, b.y_max_m) == pytest.approx((-0.7, 6.7, -2.2, 2.2))
+    assert not [e for e in plain.events if e["event"] == "inset"]
+    ex = Explorer(zone, (4.0, 0.0, 0.0), FOOTPRINT, PLANNER,
+                  ExploreConfig(zone_inset_per_m=0.05, zone_inset_max_m=0.6), home_rear=home)
+    ex._grow_inset(0.5)
+    assert ex.inset == pytest.approx(0.3)  # under a 5 cm step: unchanged
+    ex._grow_inset(4.0)
+    grow = PLANNER.clearance_m + PLANNER.primitive_length_m
+    assert ex.inset == pytest.approx(0.5)
+    b = ex.bounds
+    assert b.x_min_m == pytest.approx(-FOOTPRINT.rear_m - grow)  # home's rear outline beats -1.0 + 0.5
+    assert (b.x_max_m, b.y_min_m, b.y_max_m) == pytest.approx((6.5, -2.0, 2.0))
+    for inset in (0.6, 0.45):
+        wide = Explorer(zone, (4.0, 0.0, 0.0), FOOTPRINT, PLANNER, ExploreConfig(), home_rear=(-0.2, 1.9, 0.0))
+        # a home near a corner: its outline reaches past the base bounds (y 2.66 against 2.2), yet every side stays
+        # within them -- the guard never makes a side wider than it started (Codex PR-4b r1 P2-3)
+        g = wide._bounds_for(0.3 + inset)
+        assert g.x_min_m >= -0.7 - 1e-9 and g.x_max_m <= 6.7 + 1e-9 and g.y_min_m >= -2.2 - 1e-9
+        assert g.y_max_m <= 2.2 + 1e-9
+    ex._grow_inset(100.0)
+    assert ex.inset == pytest.approx(0.6) and ex.summary()["inset_m"] == 0.6
+    assert [round(e["inset_m"], 2) for e in ex.events if e["event"] == "inset"] == [0.5, 0.6]
+
+
+def test_a_guarded_run_at_the_isaac_drift_rate_ends_by_itself_from_the_m3_handover():
+    # the Isaac odometry's heading drift (about 0.9 degree per metre, plan 6.2), the real zone and the M3 handover:
+    # the guarded run grows its inset and ends by itself without touching the room. Not a proof of the guard: this
+    # room is also clear without it at this rate, and past about 1.1 degree per metre the map itself goes
+    # inconsistent with or without it (2026-12-12 sweep) -- what PR-4c's standing-look match is for
+    room = Room(-1.0, 7.0, -2.5, 2.5, boxes=[(5.0, 5.4, 1.5, 2.5), (1.5, 2.5, -2.5, -1.7)])
+    cfg = ExploreConfig(plan_deadline_s=2.0, zone_inset_per_m=0.05, zone_inset_max_m=0.6, path_budget_m=30.0)
+    ex, path, legs = run(room, (-1.0, 7.0, -2.5, 2.5), (4.0, 0.0, 0.0), factory(cfg), home=(0.0, 0.0, 0.0),
+                         heading_bias_per_m=math.radians(0.9))
+    assert ex.end in ("complete", "partial", "return_failed")
+    assert legs >= 2 and not room.overlaps(path)
+    assert any(e["event"] == "inset" for e in ex.events)
+
+
+def test_a_site_zone_tight_on_the_start_t_keeps_the_start_t_a_goal():
+    """Codex PR-4b r2 P2: a site record's zone may hold the start T nearer its edge than the inset (here 0.4 m behind
+    it, the inset 0.3): with ``home_in_bounds`` (the real survey) the home outline plus the clearance and a step is
+    within the bounds, up to the zone's edge -- before, the return to the T was an invalid goal. Off (the default),
+    the bounds are the inset zone as before."""
+    zone, home, m3 = (-0.4, 6.0, -2.5, 2.5), (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)
+    reach = FOOTPRINT.rear_m + PLANNER.clearance_m + PLANNER.primitive_length_m
+    plain = Explorer(zone, m3, FOOTPRINT, PLANNER, ExploreConfig(), home_rear=home)
+    assert plain.bounds.x_min_m == pytest.approx(-0.1) and -reach < -0.1  # the T's outline outside: no way home
+    for cfg in (ExploreConfig(home_in_bounds=True),
+                ExploreConfig(home_in_bounds=True, zone_inset_per_m=0.05, zone_inset_max_m=0.6)):
+        ex = Explorer(zone, m3, FOOTPRINT, PLANNER, cfg, home_rear=home)
+        ex._grow_inset(100.0)
+        assert ex.bounds.x_min_m == pytest.approx(max(-0.4, -reach))
+
+
+def test_an_inset_past_half_a_narrow_zone_keeps_valid_bounds_with_home_inside():
+    # Codex PR-4b r3 P2: a 1.1 m wide site zone (the truck and its clearance fit) and the guard at 0.6 m -- the
+    # inset bounds would invert (y 0.05 > -0.05) and raise before the return was planned; now a strip on the centre
+    # line, widened by the home outline
+    zone, home = (-1.0, 7.0, -0.55, 0.55), (0.0, 0.0, 0.0)
+    ex = Explorer(zone, (4.0, 0.0, 0.0), FOOTPRINT, PLANNER,
+                  ExploreConfig(home_in_bounds=True, zone_inset_per_m=0.05, zone_inset_max_m=0.6), home_rear=home)
+    ex._grow_inset(6.0)
+    b = ex.bounds
+    assert ex.inset == pytest.approx(0.6) and b.y_min_m < b.y_max_m
+    assert b.y_min_m == pytest.approx(-0.55) and b.y_max_m == pytest.approx(0.55)  # home's outline to the edges

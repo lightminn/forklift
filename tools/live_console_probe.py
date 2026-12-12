@@ -58,6 +58,7 @@ class Probe:
         self.ws = None
         self.media = None
         self.client_id = "probe"
+        self.relock = True  # a lost lease taken again on the next request (off for the real survey's explorer)
         self.epoch = None
         self.lease_id = None
         self.control_gen = 0
@@ -242,7 +243,8 @@ class Probe:
     # --- requests -----------------------------------------------------------------------------------------------
     async def request(self, kind, timeout=5.0, **fields):
         reply = await self._request(kind, timeout, **fields)
-        if reply is not None and reply.get("reason") in ("no_lease", "stale_lease") and kind != "lease_request":
+        if (reply is not None and reply.get("reason") in ("no_lease", "stale_lease") and kind != "lease_request"
+                and self.relock):
             # As the console would: the lease was lost (a long tick on the vehicle); take it again, ask once more.
             self.event("lease_lost", kind=kind)
             lease = await self._request("lease_request", timeout)
@@ -1864,14 +1866,25 @@ async def explore_scenario(p: Probe, args):
 
     rep = p.report["explore"] = {"zone_site": [float(v) for v in args.explore_zone], "legs": [], "end": None,
                                  "looks": []}
+    # the real truck's survey (PR-4b, plan 6.3): attached from the start as an observer, the start T fixed after
+    # [조사 시작], the lease taken only once the operator handed it over after the last mark ([자동 탐사])
+    handoff = bool(getattr(args, "explore_handoff", False))
+    if handoff:
+        # a lease lost after the handover (expired, taken back) is not taken again by a later request: the operator
+        # has the truck (Codex PR-4b r2 P1)
+        p.relock = False
+    explore_pose = getattr(args, "explore_pose", None) or ("odom" if handoff else "map")
+    rep["handoff"], rep["pose_frame"] = handoff, explore_pose
     p.scans = collections.deque(maxlen=64)
     await p.open()
     await p.until(lambda s: True, 10, label="first_state")
-    lease = await p.request("lease_request")
-    p.lease_id = lease.get("lease_id") if lease else None
+    if not handoff:
+        lease = await p.request("lease_request")
+        p.lease_id = lease.get("lease_id") if lease else None
     p.report["session"] = {"session_epoch": p.epoch, "lease_id": p.lease_id}
     await p.open_media()
-    await p.until(p.standing, 30, label="standing_at_start")
+    if not handoff:
+        await p.until(p.standing, 30, label="standing_at_start")
     limits = (p.state or {}).get("limits") or {}
 
     def odom_of(s):
@@ -1888,7 +1901,86 @@ async def explore_scenario(p: Probe, args):
     # and the truth footprint left the zone by 0.25 m while the explorer believed it inside): the console's map pose
     # (the SLAM-corrected rear axle the runner's own tracker drives on) by default; the odometry still decides
     # whether a scan was taken at this stand (its acquisition origin against the standing odometry pose)
-    pose_of = map_of if args.explore_pose == "map" else odom_of
+    pose_of = map_of if explore_pose == "map" else odom_of
+
+    def restarts_of(s):
+        return (((s or {}).get("pose") or {}).get("odom") or {}).get("restarts")
+
+    def odom_driven_of(s):
+        v = (((s or {}).get("pose") or {}).get("odom") or {}).get("driven_m")
+        return float(v) if isinstance(v, (int, float)) else None
+
+    def mount_of(s):
+        """The LiDAR in the rear-axle frame (x, y, yaw): the bridge's own when its state says it (the real truck,
+        PR-4b), else on the heading ``lidar_ahead_m`` ahead (the Isaac runner's)."""
+        m = (s or {}).get("lidar_mount")
+        if isinstance(m, dict) and all(isinstance(m.get(k), (int, float)) for k in ("x_m", "y_m", "yaw_rad")):
+            return float(m["x_m"]), float(m["y_m"]), float(m["yaw_rad"])
+        return None
+
+    def survey_of(s):
+        v = (s or {}).get("survey")
+        return v if isinstance(v, dict) else None
+
+    async def survey_start_t():
+        """The real start T (plan 6.3-1): the survey seen ``ready`` then ``started`` (the explorer attached before the
+        start), then 2 s of standing states after the button; their median pose and the odometry's restart count."""
+        stop_by = time.monotonic() + args.explore_handoff_wait_s
+        seen_ready = False
+        while p.closed_code is None and time.monotonic() < stop_by:
+            sv = survey_of(p.state)
+            if sv is None:
+                return None, None, "no_survey"
+            if sv.get("explore") is not True:
+                return None, None, "survey_without_explore"
+            z = sv.get("zone")
+            if not (isinstance(z, list) and len(z) == 4 and z[0] < z[1] and z[2] < z[3]):
+                return None, None, "survey_without_zone"  # the site record's zone is the explorer's (r1 P1-2)
+            if sv.get("state") == "ready":
+                seen_ready = True
+            elif sv.get("state") == "started":
+                if not seen_ready:
+                    return None, None, "survey_started_before_explorer"
+                break
+            elif sv.get("state") in ("ending", "ended"):
+                return None, None, "survey_ended_before_start"
+            await asyncio.sleep(0.05)
+        else:
+            return None, None, "closed" if p.closed_code is not None else "survey_not_started"
+        poses_, restarts_, until_ = [], set(), time.monotonic() + 2.0
+        while time.monotonic() < until_ and p.closed_code is None:
+            o = pose_of(p.state)
+            if o is not None and p.standing(p.state):
+                poses_.append(o)
+                restarts_.add(restarts_of(p.state))
+            await asyncio.sleep(0.1)
+        if not poses_ or len(restarts_) != 1:
+            return None, None, "no_start_pose" if not poses_ else "odometry_restart_at_start"
+        return tuple(float(v) for v in np.median(np.asarray(poses_), axis=0)), restarts_.pop(), None
+
+    async def wait_handoff():
+        """Plan 6.3-2: every mark in, the lease given up by the page ([자동 탐사]) and the truck standing -- then the
+        lease is the explorer's. The survey ended meanwhile, or the time is up: no handover."""
+        stop_by = time.monotonic() + args.explore_handoff_wait_s
+        while p.closed_code is None and time.monotonic() < stop_by:
+            sv = survey_of(p.state) or {}
+            if sv.get("state") != "started":
+                return "survey_ended_before_handoff"
+            ids = sv.get("mark_ids") or []
+            # the page gave the lease up with [자동 탐사] (the arbiter's handoff "explore"): a dropped page, a reserve
+            # running out or a plain release leaves it unset and the truck stays (Codex PR-4b r1 P1-1)
+            lease_ = (p.state or {}).get("lease") or {}
+            free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
+            if ids and set(ids) <= set(sv.get("marked") or []) and free and p.standing(p.state):
+                # the arbiter checks the handover again at the grant (r2 P1): this state may be stale by then
+                lease_ = await p.request("lease_request", handoff="explore")
+                if lease_ is not None and lease_.get("t") == "ack":
+                    p.lease_id = lease_.get("lease_id")
+                    p.report["session"]["lease_id"] = p.lease_id
+                    return None
+                p.event("handoff_lease_refused", reply=lease_)
+            await asyncio.sleep(0.2)
+        return "closed" if p.closed_code is not None else "handoff_timeout"
 
     def compose_(a, b):
         c, s_ = math.cos(a[2]), math.sin(a[2])
@@ -1905,18 +1997,44 @@ async def explore_scenario(p: Probe, args):
         inv = (-c * o[0] - s_ * o[1], s_ * o[0] - c * o[1], -o[2])
         return compose_(m, inv)
 
-    odoms, until = [], time.monotonic() + 2.0
-    while time.monotonic() < until:
-        o = pose_of(p.state) if odom_of(p.state) is not None else None
-        if o is not None and p.standing(p.state):
-            odoms.append(o)
-        await asyncio.sleep(0.1)
-    end = None
-    if not odoms:
-        end = "no_odometry_pose"
+    end, start_t, start_restarts = None, None, None
+    zone_ = tuple(float(v) for v in args.explore_zone)
+    if handoff:
+        start_t, start_restarts, end = await survey_start_t()
+        if end is None:
+            # the zone of the site record the bridge's survey copied, not the probe's default (Codex PR-4b r1 P1-2)
+            zone_ = tuple(float(v) for v in survey_of(p.state)["zone"])
+            rep["zone_site"] = list(zone_)
+            rep["start_t"] = {"frame": explore_pose, "pose": list(start_t), "restarts": start_restarts}
+            end = await wait_handoff()
+        limits = (p.state or {}).get("limits") or {}
     else:
-        start_t = tuple(float(v) for v in np.median(np.asarray(odoms), axis=0))
-        rep["start_t"] = {"frame": args.explore_pose, "pose": list(start_t)}
+        odoms, until = [], time.monotonic() + 2.0
+        while time.monotonic() < until:
+            o = pose_of(p.state) if odom_of(p.state) is not None else None
+            if o is not None and p.standing(p.state):
+                odoms.append(o)
+            await asyncio.sleep(0.1)
+        if not odoms:
+            end = "no_odometry_pose"
+        else:
+            start_t = tuple(float(v) for v in np.median(np.asarray(odoms), axis=0))
+            start_restarts = restarts_of(p.state)
+            rep["start_t"] = {"frame": explore_pose, "pose": list(start_t)}
+
+    def restarted(s):
+        # the odometry's history began again (a break, a coast): its origin moved under the start T, every site pose
+        # after it is wrong -- the survey ends where it stands (the operator takes over). On the real truck the history
+        # is empty for a while after it clears (no pose, no count): that is the same break, not a pause to drive
+        # through on the last command (Codex PR-4b r1 P2-5)
+        r = restarts_of(s)
+        if handoff and r is None:
+            return True
+        return r is not None and r != start_restarts
+
+    if end is None and pose_of(p.state) is None:
+        end = "no_odometry_pose"
+    if end is None:
         # the explorer plans with the runner's own planning curvature (the state's limits; a half steering play
         # already taken out), not at the tracker's limit: a leg planned at the limit leaves the tracker no room and
         # its turns sweep the permit's arc ahead at full curvature (PR-2b Isaac verdict, explore_crate: both legs
@@ -1930,11 +2048,25 @@ async def explore_scenario(p: Probe, args):
         planner = PlannerConfig(curvature_limit_inv_m=kappa_plan,
                                 clearance_m=args.explore_clearance_m, max_expansions=20000, primitive_length_m=0.5,
                                 obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp")
-        ex = Explorer(tuple(args.explore_zone), (0.0, 0.0, 0.0), Footprint(*args.explore_footprint), planner,
+        # the handover pose: the start T itself in the sim, where the operator left the truck (M3) on the real one;
+        # the scans' origin from the bridge's LiDAR mount when it gives one (the real truck), the gain scored there
+        here_ = to_site(pose_of(p.state), start_t) if handoff else (0.0, 0.0, 0.0)
+        mount = mount_of(p.state)
+        rep["handover_site"], rep["lidar_mount"] = list(here_), None if mount is None else list(mount)
+        extra_ = {} if mount is None else {"lidar_ahead_m": mount[0]}
+        ex = Explorer(zone_, here_, Footprint(*args.explore_footprint), planner,
                       ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
-                                    plan_deadline_s=args.explore_plan_deadline_s),
+                                    plan_deadline_s=args.explore_plan_deadline_s,
+                                    zone_inset_per_m=getattr(args, "explore_inset_per_m", 0.0),
+                                    zone_inset_max_m=max(0.3, getattr(args, "explore_inset_max_m", 0.3)),
+                                    home_in_bounds=handoff, **extra_),
                       home_rear=(0.0, 0.0, 0.0))
         rep["events"] = ex.events
+
+        def laser_at(rear_):
+            m_ = mount if mount is not None else (ex.cfg.lidar_ahead_m, 0.0, 0.0)
+            c_, s_ = math.cos(rear_[2]), math.sin(rear_[2])
+            return (rear_[0] + c_ * m_[0] - s_ * m_[1], rear_[1] + s_ * m_[0] + c_ * m_[1], rear_[2] + m_[2])
 
         def site_state(s):
             o = pose_of(s)
@@ -1995,8 +2127,7 @@ async def explore_scenario(p: Probe, args):
             await asyncio.sleep(0.05)
         picked, still, looked = [], stand is not None, set()
         if stand is not None:
-            ahead = ex.cfg.lidar_ahead_m
-            origin = (stand[0] + ahead * math.cos(stand[2]), stand[1] + ahead * math.sin(stand[2]), stand[2])
+            origin = laser_at(stand)
             after = time.monotonic()
             while time.monotonic() < after + 3.0 and len(picked) < 3 and p.closed_code is None:
                 await p.teleop(0.0, 0.0, True)
@@ -2039,9 +2170,7 @@ async def explore_scenario(p: Probe, args):
                 ranges = np.frombuffer(body, dtype="<f4").astype(float)
                 # placed at the stand in the explorer's pose (one standing pose, the scan origin ahead of it)
                 site_rear = to_site(stand_pose, start_t)
-                ahead = ex.cfg.lidar_ahead_m
-                origin = (site_rear[0] + ahead * math.cos(site_rear[2]), site_rear[1] + ahead * math.sin(site_rear[2]),
-                          site_rear[2])
+                origin = laser_at(site_rear)
                 info = ex.observe(origin, ranges, float(head["angle_min_rad"]), float(head["angle_increment_rad"]),
                                   site_rear)
                 used.append({"scan_id": sid, **info})
@@ -2058,6 +2187,9 @@ async def explore_scenario(p: Probe, args):
 
     if end is None:
         t0, driven, blind_since = time.monotonic(), 0.0, None
+        # the real bridge counts the odometry's own path (pose.odom.driven_m): from the handover on, that is what the
+        # guard and the path cap read; elsewhere each leg's planned length or its progress, as before
+        driven0 = odom_driven_of(p.state) if handoff else None
         while p.closed_code is None:
             n = await look()
             # no new standing scan, no decision (Codex PR-2a round 1 P2-2): the truck stays at zero; 10 s of that ends
@@ -2069,6 +2201,9 @@ async def explore_scenario(p: Probe, args):
                     break
                 continue
             blind_since = None
+            if restarted(p.state):
+                end = "odometry_restart"
+                break
             rear = to_site(pose_of(p.state), start_t) if pose_of(p.state) is not None else None
             if rear is None:
                 end = "no_odometry_pose"
@@ -2076,6 +2211,9 @@ async def explore_scenario(p: Probe, args):
             d = await decide(rear, time.monotonic() - t0, driven)
             if d is None:
                 end = "closed"
+                break
+            if restarted(p.state):  # the odometry restarted while it decided: its answer is on the old origin (r2)
+                end = "odometry_restart"
                 break
             if d.kind == "done":
                 break
@@ -2118,6 +2256,16 @@ async def explore_scenario(p: Probe, args):
             seen_seq, seen_at = (p.state or {}).get("state_seq"), time.monotonic()
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
+                if restarted(p.state):
+                    leg_end = "odometry_restart"
+                    break
+                now_driven = odom_driven_of(p.state)
+                if (d.kind == "goto" and driven0 is not None and now_driven is not None
+                        and now_driven - driven0 >= float(args.explore_path_m)):
+                    # the path cap read while driving, not only at a leg's end: the goto stops here and the explorer's
+                    # next decision is the way home (Codex PR-4b r2 P2-3); a return is never cut
+                    leg_end = "path_budget"
+                    break
                 if jumped(p.state):
                     leg_end = "correction"
                     break
@@ -2143,10 +2291,15 @@ async def explore_scenario(p: Probe, args):
                     await p.teleop(*command, True)
             await hold_until_standing(15.0)
             moved = float(d.plan.length_m) if leg_end == "arrived" else float(driver.best)
-            driven += moved
+            now_driven = odom_driven_of(p.state)
+            if driven0 is not None and now_driven is not None:
+                driven = max(driven, now_driven - driven0)  # the odometry's own path since the handover (r1 P2-4)
+            else:
+                driven += moved
             rep["legs"].append({"kind": d.kind, "length_m": float(d.plan.length_m), "end": leg_end,
                                 "progress_m": float(driver.best), "events": driver.events})
-            if p.closed_code is not None or leg_end in ("left_teleop", "state_stale", "teleop_not_entered"):
+            if p.closed_code is not None or leg_end in ("left_teleop", "state_stale", "teleop_not_entered",
+                                                        "odometry_restart"):
                 end = f"drive:{leg_end}"
                 break
             await look()  # the arrival's standing scans before the explorer closes the leg
@@ -2161,7 +2314,8 @@ async def explore_scenario(p: Probe, args):
             # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
             outcome = ("arrived" if leg_end == "arrived" or (gave_up and off <= 0.3)
-                       else "interrupted" if leg_end == "correction"  # the map moved under the leg: no cluster failure
+                       # the map moved under the leg, or the path cap stopped it: no cluster failure
+                       else "interrupted" if leg_end in ("correction", "path_budget")
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
                        else "stalled" if gave_up else str(leg_end))
             rep["legs"][-1]["goal_off_m"] = off
@@ -2169,9 +2323,16 @@ async def explore_scenario(p: Probe, args):
             ex.report(outcome)
         rep["summary"] = ex.summary()
     rep["end"] = end or ex.end
-    await hold_until_standing(15.0)
-    if p.closed_code is None:
-        await p.request("mode_request", to="PAUSED")
+    held_ = not handoff or p.lease_id is not None  # an observer that never took the lease leaves the truck alone
+    if held_:
+        await hold_until_standing(15.0)
+    if p.closed_code is None and held_:
+        # its answer kept: a refused PAUSED (a STOP pressed meanwhile) is in the report, not hidden behind the end
+        # (Codex PR-4b r1 P2-6)
+        rep["paused"] = await p.request("mode_request", to="PAUSED")
+    if handoff and p.closed_code is None and p.lease_id is not None:
+        # plan 6.3-3: the operator takes the truck back ([조종 권한]), checks the T and presses [조사 끝]
+        rep["lease_release"] = await p.request("lease_release")
     if args.end_session and p.closed_code is None:
         await p.until(p.standing, 30, label="standing_before_end")
         p.report["session_end"] = await p.request_until_standing("session_end")
@@ -2913,7 +3074,9 @@ def wait_port(port_file: Path, wait_s: float, launcher_pid=None, sleep=time.slee
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port-file", type=Path, required=True)
+    ap.add_argument("--port-file", type=Path, default=None)
+    ap.add_argument("--port", type=int, default=None,
+                    help="a console on this local port (the real teleop bridge's --port) instead of a port file")
     ap.add_argument("--report", type=Path, required=True)
     ap.add_argument("--scenario", choices=("main", "slow", "marker", "approach", "planwait", "cycle", "queue", "lift", "reset",
                                            "restart", "tour", "hold", "place", "reverse", "confirm", "explore"),
@@ -3038,8 +3201,19 @@ def main():
                     help="a candidate plan's wall deadline (the truck stands while it plans)")
     ap.add_argument("--explore-curvature-inv-m", type=float, default=None,
                     help="the explorer's planning curvature (default: the runner's, from the state's limits)")
-    ap.add_argument("--explore-pose", choices=("map", "odom"), default="map",
-                    help="the pose the explorer works in: the console's SLAM map pose (default) or the raw odometry")
+    ap.add_argument("--explore-pose", choices=("map", "odom"), default=None,
+                    help="the pose the explorer works in: the console's SLAM map pose (default) or the raw odometry "
+                         "(the default with --explore-handoff: a real survey has no map pose)")
+    ap.add_argument("--explore-handoff", action="store_true",
+                    help="the real truck's survey (plan 2026-10-27 A-v6 PR-4b): attached as an observer before "
+                         "[조사 시작], the start T fixed after it, the lease taken after the last mark once the page "
+                         "gave it up ([자동 탐사]) and given back at the end; the operator ends the survey")
+    ap.add_argument("--explore-handoff-wait-s", type=float, default=3600.0,
+                    help="--explore-handoff: the longest wait for the start and for the handover (wall s)")
+    ap.add_argument("--explore-inset-per-m", type=float, default=0.0,
+                    help="the odometry guard: the zone inset grown per metre driven (PR-4b; 0 = off)")
+    ap.add_argument("--explore-inset-max-m", type=float, default=0.3,
+                    help="the odometry guard: the largest inset (m)")
     ap.add_argument("--explore-time-s", type=float, default=2400.0, help="explore scenario: wall-time budget")
     ap.add_argument("--explore-path-m", type=float, default=150.0, help="explore scenario: path budget")
     ap.add_argument("--tour-stall-s", type=float, default=60.0, help="tour scenario: no progress this long (wall s)")
@@ -3061,8 +3235,19 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(124))
     if args.scenario == "place" and args.truth is None:
         ap.error("the place scenario needs --truth x,y,yaw")
-    info, why = wait_port(args.port_file, args.wait_port_s, args.launcher_pid,
-                          states=RELOC_PORT_STATES if args.scenario == "place" else ("running",))
+    if (args.port is None) == (args.port_file is None):
+        ap.error("give one of --port-file (a supervised session) or --port (a console already running)")
+    if args.port is not None and args.scenario != "explore":
+        ap.error("--port is for the explore scenario on a running console; other scenarios read a port file")
+    if args.explore_handoff and (args.scenario != "explore" or args.port is None):
+        ap.error("--explore-handoff is the explore scenario on a running real console (--port)")
+    if args.explore_handoff and args.explore_pose == "map":
+        ap.error("--explore-handoff works in odometry: a real survey has no map pose (plan 6.7 PR-4)")
+    if args.port is not None:
+        info, why = {"port": args.port, "state": "running"}, None
+    else:
+        info, why = wait_port(args.port_file, args.wait_port_s, args.launcher_pid,
+                              states=RELOC_PORT_STATES if args.scenario == "place" else ("running",))
     if info is None:
         args.report.write_text(json.dumps({"port_file": None, "error": why}, indent=1) + "\n")
         print(f"probe: no running session ({why})", file=sys.stderr)

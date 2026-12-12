@@ -143,6 +143,22 @@ Jetson 이 켜지면 콘솔 서비스가 바로 뜨고, 그 뒤 systemd-timesync
 4. 구역을 천천히(0.15 m/s 이하) 한 바퀴 돌고 시작 T 근처로 돌아와 **멈춘 채 2 초** 기다린 뒤 **[조사 끝]** 을 누른다(끝의 정지는 단추 **전에** 있어야 한다).
 5. 카드가 `ended`·기록 완료를 보이면 다리를 Ctrl-C 로 끝내고 서비스를 다시 켠다: `systemctl --user start forklift-console`. 조사 폴더에 `survey.jsonl` 과 `survey.jsonl.ok` 가 있어야 한다. [조사 시작] 을 누르지 않은 다리는 끝날 때 폴더째 버려지고, [조사 끝] 전에 끝낸 다리는 끝 없는 기록을 남긴다(빌드가 받지 않는다 — 4 부터 다시).
 
+## 4b. 자동 탐사로 조사 (선택; 자율 조사 계획 2026-10-27 A-v6 PR-4b)
+
+4 의 수동 한 바퀴 대신 탐사기가 M3 부터 구역을 돌고 시작 T 로 돌아온다. 1–2 와 표시 절차는 그대로다. 다른 것만 적는다.
+
+- **바닥**: 구역 + 0.5 m(기본 9 × 6 m)에서 팔레트를 모두 치우고, 구역 안에 차 높이 범위로 튀어나온 것(선반 가로대, 책상 상판 등 LiDAR 면 위로 나온 것)이 없는지 본다. 탐사기는 LiDAR 면 아래·위를 보지 못한다.
+- **3**: 틀은 `config/real/site/line_site_record_explore.template.yaml`(구역 −1–7 × −2.5–2.5 m)이다. 방이 작아 `zone` 을 줄이면 탐사기도 그 구역 안에서만 계획한다. 다만 M3 앞으로 1.6 m 는 남긴다(탐사기의 첫 계획).
+- **4-1**: 다리 명령 끝에 `--survey-explore` 를 붙인다(카드에 [자동 탐사] 가 생긴다). 다리가 뜬 뒤 **[조사 시작] 전에** 두 번째 터미널에서 탐사기를 붙인다:
+
+  ```bash
+  cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/live_console_probe.py --port 8765 --scenario explore --explore-handoff --explore-inset-per-m 0.05 --explore-inset-max-m 0.6 --explore-path-m 30 --report ~/explore_<날짜>_<회차>.json
+  ```
+
+  탐사기는 [조사 시작] 을 본 뒤의 2 초 정지로 시작 T 를 잡는다. 시작 뒤에 붙인 탐사기는 `survey_started_before_explorer` 로 아무것도 하지 않고 끝난다.
+- **4-3**: [M3 도착] 뒤 2 초가 지나면 **[자동 탐사]** 를 누른다. 조종권이 탐사기로 넘어가고, 차가 서서 둘러보고 움직이기를 되풀이한다. 멈추려면 언제든 [STOP] 을 누른다. 탐사기는 odom 으로 움직인다(조사 중에는 SLAM 위치가 없다). 오차가 쌓이는 만큼 구역 안쪽 여유를 0.05 m/m 씩 최대 0.6 m 까지 늘리고, 30 m 를 달리면 돌아온다. 충돌은 허가가 막는다.
+- **4-4**: 탐사기가 시작 T 로 돌아와 조종권을 놓고 터미널이 끝나면, 조종권을 다시 잡는다. T 에 맞는지 보고(어긋나면 텔레옵으로 맞춘다) **멈춘 채 2 초** 기다린 뒤 [조사 끝] 을 누른다. 탐사기 보고서의 `explore.end` 가 `complete`·`partial` 이고 `explore.paused.t` 와 `explore.lease_release.t` 가 모두 `ack` 이면 자동 탐사 통과다. 귀환 뒤 PAUSED 가 거부됐거나(예: 그 사이 STOP 을 누름) 반납 응답이 없으면(예: 그 사이 연결이 끊김. 끊긴 쪽 조종권은 잠시 예약돼 곧바로 되찾지 못할 수 있다) 통과가 아니다. 그 밖(`return_failed`·`aborted`·`odometry_restart` 등)이면 그 자리에서 조종권을 잡고 T 로 몰고 와 끝낸다. 조사 기록은 그대로 빌드한다. 보고서 파일은 조사 폴더 밖(`~`)에 둔다.
+
 ## Jetson 에서 빌드 (하드웨어 날 전에 노트북에서 준비)
 
 계획 [`2026-12-07-jetson-survey-runtime.md`](2026-12-07-jetson-survey-runtime.md). 노트북에서 한 번:

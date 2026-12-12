@@ -65,7 +65,8 @@ def state_message(arbiter, out, safety: dict | None, *, now_mono: float, rear_ax
         "stand_waiver": a.stand_waiver(),
         "lease": {"holder": None if lease is None else lease.client_id,
                   "observers": sum(1 for c in a.clients if lease is None or c != lease.client_id),
-                  "reserved_until_s": reserved},
+                  "reserved_until_s": reserved,
+                  "handoff": getattr(a, "handoff", None)},  # "explore": [자동 탐사] gave it up (A-v6 PR-4b)
         "pose": pose,
         "rear_axle_speed_mps": rear_axle_speed_mps,
         "steering_rad": steering_rad, "lift_m": lift_m,  # measured by the back end, null when it cannot (C3 b)

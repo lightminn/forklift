@@ -358,6 +358,10 @@ class Bridge:
         self.limits = limits
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
+        # the autonomous survey's handover (plan 2026-10-27 A-v6 PR-4b): the survey card offers [자동 탐사] after the
+        # last mark -- the page gives up the lease and the explorer client takes it; the bridge only says so
+        self.survey_explore = False
+        self.survey_zone = None  # the site record's zone the explorer must keep to (the record the survey copied)
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
         self.start_notes: list[str] = []  # what the start went on past (a configuration changed while starting)
@@ -738,6 +742,9 @@ class Bridge:
                 # survey map declared only while it is attached
                 p = self.scan_permit
                 msg["pose"], msg["view"] = self.media.placed_pose(p.shown_pose(now), p.restarts, bool(p.hold))
+                # the LiDAR in the rear-axle frame the scans are placed with (PR-4b: a client that places the scans
+                # itself -- the explorer -- uses the bridge's own, an override included)
+                msg["lidar_mount"] = {"x_m": p.mount[0], "y_m": p.mount[1], "yaw_rad": p.mount[3]}
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site
@@ -753,6 +760,9 @@ class Bridge:
             msg["escape"] = self.core.escape_view()
             if self.survey is not None:
                 msg["survey"] = self.survey.view()  # the survey card (state, marks, scans, drops, write errors)
+                if self.survey_explore:
+                    msg["survey"]["explore"] = True
+                    msg["survey"]["zone"] = self.survey_zone
             if self.degrade:
                 # the parts table, the open-loop cap and the permit as the session reads it (plan 2.7)
                 msg["parts"] = {**self.core.parts_view(), "lidar": self.lidar_view(), "imu": "unused",
@@ -1765,6 +1775,11 @@ def _main(argv, stop_asked: dict) -> int:
     ap.add_argument("--survey-supplement", metavar="FOLDER",
                     help="a supplement drive (plan 2.3-6) into an existing survey folder <root>/NAME_s<n>; with "
                          "--site-record (the folder's own) and --survey-socket; start and end only")
+    ap.add_argument("--survey-explore", action="store_true",
+                    help="the autonomous survey (plan 2026-10-27 A-v6 PR-4b): the survey card offers [자동 탐사] "
+                         "after the last mark, handing the lease to the explorer client (live_console_probe.py "
+                         "--scenario explore --explore-handoff; field sheet 4b); "
+                         "needs --survey and the scan permit (--scan-socket)")
     ap.add_argument("--site-record", help="the survey's site record (site_record/1 YAML; copied into the folder)")
     ap.add_argument("--survey-socket", help="the second scan adapter's socket (--source sdk; bound here, raw frames)")
     ap.add_argument("--bundle-root", default=os.environ.get("SLAM_BUNDLE_ROOT"),
@@ -1805,6 +1820,10 @@ def _main(argv, stop_asked: dict) -> int:
         return 2
     if args.survey_supplement is not None and not (args.site_record and args.survey_socket):
         print("--survey-supplement needs --site-record and --survey-socket", file=sys.stderr)
+        return 2
+    if args.survey_explore and (args.survey is None or not args.scan_socket):
+        print("--survey-explore needs --survey and the scan permit (--scan-socket): the explorer drives on its scans",
+              file=sys.stderr)
         return 2
     surveying = args.survey is not None or args.survey_supplement is not None
     if not surveying and (args.site_record or args.survey_socket):
@@ -1999,6 +2018,12 @@ def _main(argv, stop_asked: dict) -> int:
                         degrade=degrade, duty_cap=args.duty_cap, lidar_note=lidar_note, parts=parts, loaded=loaded,
                         obstacle_advisory=not args.obstacle_stop,
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None)
+        bridge.survey_explore = bool(args.survey_explore)
+        if bridge.survey_explore:
+            # the zone of the site record this survey copied (its own bytes, the hash the record carries): a zone the
+            # operator shrank for the room is the explorer's too (Codex PR-4b r1 P1-2)
+            from forklift_core.live.site_record import load_site_record
+            bridge.survey_zone = [float(v) for v in load_site_record(survey.folder / "site_record.yaml").zone]
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
         knote = kernel_note(kernel_head)

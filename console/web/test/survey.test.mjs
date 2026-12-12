@@ -60,3 +60,16 @@ test("the button's request: start and end bare, a mark with its id, nothing else
   assert.equal(surveyRequest({ part: "lidar" }), null);
   assert.equal(surveyRequest(undefined), null);
 });
+
+test("the autonomous survey's [자동 탐사]: in its place before the end, enabled after the last mark, gives up the lease", () => {
+  const off = surveyCard(view({ state: "started" }), { hasLease: true });
+  assert.ok(!off.buttons.some((b) => b.kind === "explore_handoff"));
+  const early = surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2"] }), { hasLease: true });
+  assert.deepEqual(early.buttons.map((b) => b.kind), ["survey_mark", "survey_mark", "survey_mark", "explore_handoff", "survey_end"]);
+  assert.equal(early.buttons[3].enabled, false);
+  const ready = surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2", "M3"] }), { hasLease: true });
+  assert.equal(ready.buttons[3].enabled, true);
+  assert.equal(ready.buttons[3].label, "자동 탐사");
+  assert.equal(surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2", "M3"] })).buttons[3].enabled, false);
+  assert.deepEqual(surveyRequest({ survey: "explore_handoff" }), { kind: "lease_release", fields: { handoff: "explore" } });
+});

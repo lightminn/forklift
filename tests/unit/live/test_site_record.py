@@ -208,3 +208,18 @@ def test_a_file_that_is_not_yaml_is_a_structured_refusal(tmp_path):
     p.write_text("kind: site_record/1\nzone: [0, 5\n")
     with pytest.raises(sr.SiteFileRefused, match="unreadable"):
         sr.load_site_record(p)
+
+
+def test_the_explore_preset_is_the_line_preset_with_the_explorer_zone(tmp_path):
+    """The autonomous survey's template (plan 2026-10-27 A-v6 PR-4b): the same marks and blanks as the line form, the
+    zone 8 x 5 m (-1..7 x -2.5..2.5) so the explorer's first plan from M3 has room ahead of the forks."""
+    line = (SITE / "line_site_record.template.yaml").read_text()
+    text = (SITE / "line_site_record_explore.template.yaml").read_text()
+    assert text.count("FILL") == 2
+    filled = tmp_path / "site_record.yaml"
+    filled.write_text(text.replace("site: FILL", "site: lab-a").replace('date: "FILL"', 'date: "2026-12-12"'))
+    rec, base = sr.load_site_record(filled), tmp_path / "line.yaml"
+    base.write_text(line.replace("site: FILL", "site: lab-a").replace('date: "FILL"', 'date: "2026-12-12"'))
+    plain = sr.load_site_record(base)
+    assert [(m.id, m.pose) for m in rec.marks] == [(m.id, m.pose) for m in plain.marks]
+    assert tuple(rec.zone) == (-1.0, 7.0, -2.5, 2.5) and tuple(plain.zone) == (-1.0, 5.5, -2.0, 2.0)

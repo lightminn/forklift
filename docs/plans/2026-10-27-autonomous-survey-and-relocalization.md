@@ -354,6 +354,41 @@
      곡률 = AUTO 명령 범위의 작은 쪽 끝, `real_run.planning_settings`), 허가 막힘 기록(#918 후속: 브리지 허가의 `last_block` 중 결정한
      답 — 이번 주기 답 중 가장 작은 한계, 같으면 낮은 방향 — 을 막힘이 바뀔 때 주기 기록에 `permit_block` 한 번, 막힌 동안 state `permit` 에).
    - **PR-4b** 껍질: 위 계획대로, 좌표는 odom 에 안전망(주행거리 비례 구역 여유 + 주행거리 상한).
+     - 인계에는 새 메시지를 만들지 않는다. 브리지 `--survey-explore` 면 state `survey.explore` 와 조사가 복사한 현장 기록의 `survey.zone`
+       이 실린다. 조사 카드에는 [자동 탐사] 가 생긴다(표시 셋이 다 들어가면 켜짐). 누르면 기존 `lease_release` 에 `handoff: "explore"`
+       를 실어 보내고, 중재기가 state `lease.handoff` 로 알린다. 이 값은 누가 조종권을 받거나 다른 이유로 잃으면 지워진다(Codex r1
+       P1-1: 그냥 반납하거나 페이지가 끊긴 경우에는 넘겨받지 않는다). 탐침 `--explore-handoff`(`--port`)는 관찰자로 붙어 `ready →
+       started` 를 본 뒤 2 s 정지 중앙값(`pose.odom`)으로 시작 T 와 `restarts` 를 잡는다. 표시 셋·`handoff: explore`·정지가 맞으면
+       `lease_request` 한다. 탐사기의 구역은 state 의 `survey.zone` 이고(r1 P1-2, 없으면 `survey_without_zone`), 출발점은 그
+       자리(M3), 귀환은 시작 T 다. 끝나면 PAUSED(응답을 보고서 `paused` 에 남김) 뒤 `lease_release`, [조사 끝] 은 운용자가 누른다.
+       시작 뒤에 붙었으면 `survey_started_before_explorer`, 넘김이 없으면 `handoff_timeout` 이고, 둘 다 lease 를 건드리지 않는다.
+     - odom 의 `restarts` 가 바뀌거나 odom 자세가 사라지면(이력 재시작·비움, r1 P2-5) 그 자리에서 끝낸다(`odometry_restart`).
+     - 안전망과 주행 상한이 세는 거리는 브리지 odom 이 실제로 간 길(`pose.odom.driven_m`)이다(r1 P2-4). 안쪽 여유를 늘려도 홈
+       외곽이 처음 경계보다 넓어지지 않는다(r1 P2-3).
+     - r2 에서 바꾼 것은 다음과 같다.
+       - 탐침의 `lease_request` 에 `handoff: "explore"` 를 싣고, 중재기는 부여하는 순간에 표식을 다시 본다. 그 사이 페이지가
+         되찾았다가 그냥 반납했으면 `no_handoff` 로 거절한다(P1).
+       - 인계 뒤 잃은 조종권은 탐침이 다시 잡지 않는다(`Probe.relock` 꺼짐).
+       - 현장 구역이 시작 T 에 바짝 붙어도 T 가 목표로 남는다(`ExploreConfig.home_in_bounds`, 인계 때만 켬, 구역 가장자리가 한도).
+       - 주행 상한은 goto 를 달리는 도중에도 읽는다. 넘으면 그 다리를 `path_budget` 로 끊고 귀환하며, 귀환 다리는 끊지 않는다.
+       - `decide()` 가 도는 사이 odom 이 재시작했으면 그 결정을 버리고 끝낸다.
+       - 현장 통과 조건은 `explore.end` 가 complete·partial 이고 `explore.paused` 가 ack 인 것이다.
+       - HIL 은 CLI 의 `run()` 루프를 그대로 쓴다. 탐침은 현장표 명령 그대로 별도 프로세스로 띄운다(같은 프로세스면 계획이 GIL 을
+         잡아 73 ms 공백 → MCU `COMMAND_TIMEOUT`).
+     - r3 에서 바꾼 것(P1 없음, P2 셋)은 다음과 같다. Codex 는 이 PR 에서 세 번으로 마쳤다.
+       - 좁은 구역에서 안쪽 여유가 폭의 절반을 넘으면 경계가 뒤집혀 예외가 났다. 이제 가운데 2 cm 띠로 남기고 홈 외곽으로 넓힌다.
+       - 현장 통과에는 `lease_release` ack 도 필요하다.
+       - HIL 은 운영의 `loop_slow` 정지를 켠 채 돈다.
+     - 스캔 원점은 브리지 state 의 `lidar_mount` 로 정한다(덮어쓴 장착 포함, 없으면 옛 `lidar_ahead_m`).
+     - 안전망(`ExploreConfig.zone_inset_per_m`·`zone_inset_max_m`): 안쪽 여유 = 0.3 + 0.05 × 주행 m, 최대 0.6 m. 홈 외곽 + 여유
+       + 한 걸음은 늘 경계 안에 둔다. 주행 상한은 30 m 다(현장표 4b 명령의 인자, 탐침 기본은 그대로).
+     - CPU 방 시험(2026-12-12 sweep, M3 인계·방위 표류): 표류 0.9°/m 는 안전망이 있든 없든 벽에 닿지 않는다. 1.1°/m 이상은 있든
+       없든 닿는다(지도 자체가 어긋남). 안전망은 구역 가장자리만 줄이고, 표류 자체는 PR-4c 의 몫이다.
+     - 현장 기록 틀은 계획의 '기본 구역 넓힘' 대신 **새 틀** `line_site_record_explore.template.yaml`(구역 [−1,7]×[−2.5,2.5])로
+       뒀다 — 수동 조사 틀과 그 현장표(트럭 날 1 일차)를 바꾸지 않기 위해서다. 현장표 4b 에 바닥 9×6 m·팔레트 치움·차 높이로
+       튀어나온 것 없음, 탐침 명령, 인계·반납 절차를 적었다.
+     - HIL 재생: `tests/integration/test_teleop_explore_handoff.py` — MCU 모형 pty 위 실 브리지(조사 기록·허가·미디어·웹소켓)에
+       칸막이 있는 작은 방의 투사 스캔, 페이지가 시작·표시·[자동 탐사], 탐침이 넘겨받아 탐사하고 귀환한 뒤 반납한다.
    - **PR-4c** 정지 관측 정합(odom+match): 정합은 새로 만들지 않고 삽입 깊이 확인의 `scan_match.match_scans`(진입축 정보량 판정 포함)를
      쓴다. 정합이 거부되면 그 관측은 odom 으로 두고 경고(멈추지 않음). Isaac crate·wall 에서 참값과 비교해 손해가 작으면 실차 기본을
      odom+match 로.

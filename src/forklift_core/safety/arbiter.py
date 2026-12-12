@@ -191,6 +191,10 @@ class Arbiter:
         self.pacing_ok = True  # the live runner's pacing (M-c plan C2): TELEOP drives only while it holds
         self.lease: Lease | None = None
         self.reserved: tuple[str, float] | None = None  # (client_id, until) during the reconnection grace
+        # the lease given up for the autonomous survey's explorer (plan 2026-10-27 A-v6 PR-4b): a lease_release that
+        # says handoff "explore" ([자동 탐사]) sets it, any grant or other loss clears it -- a dropped page or a plain
+        # release never hands the truck over
+        self.handoff: str | None = None
         self.mode = "PAUSED"
         self.control_gen = 0
         self.arm_gen = 0
@@ -316,6 +320,7 @@ class Arbiter:
         holder = self.lease.client_id
         self.lease = None
         self.reserved = (holder, now_mono + self.config.grace_s) if reserve else None
+        self.handoff = None
         if self.mode == "TELEOP":
             self.preempt_latch = reason
             self._set_mode("PAUSED", now_mono, reason)
@@ -647,7 +652,12 @@ class Arbiter:
             return self._reply("lease_request", request_id, "no_lease")
         if self.reserved is not None and self.reserved[0] != client_id:
             return self._reply("lease_request", request_id, "lease_reserved")
+        if msg.get("handoff") == "explore" and self.handoff != "explore":
+            # the explorer asks only on a handover; checked here, at the grant, not where it read the state: a page
+            # that took the lease back and released it plainly meanwhile handed nothing over (Codex PR-4b r2 P1)
+            return self._reply("lease_request", request_id, "no_handoff")
         self.reserved = None
+        self.handoff = None
         self.lease = Lease(client_id, self._token(), now_mono)
         self.events.append({"t": now_mono, "event": "lease", "client_id": client_id})
         return self._reply("lease_request", request_id, lease_id=self.lease.lease_id,
@@ -657,6 +667,8 @@ class Arbiter:
         if self.lease is None or self.lease.client_id != client_id or msg.get("lease_id") != self.lease.lease_id:
             return self._reply("lease_release", request_id, "no_lease")
         self._lose_lease(now_mono, "lease_released", reserve=False)
+        if msg.get("handoff") == "explore":
+            self.handoff = "explore"
         return self._reply("lease_release", request_id)
 
     def _on_targets_request(self, client_id, request_id, msg, now_mono):
