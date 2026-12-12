@@ -10952,6 +10952,14 @@ class MissionCore:
         if sn.get("kind") == "blocked" and backoff_ is not None:
             # docs/plans/2026-12-11-real-blocked-escape.md: whether the installed path starts with the backoff straight
             row["start_backoff"] = dict(backoff_)
+            if backoff_.get("status") == "prefix":
+                # docs/plans/2026-12-11-real-blocked-escape.md section 8: the backoff straight starts after the real loop's
+                # standing steer -- the truck stands blocked on the old path's steering, whose stop arc the permission
+                # asks (HIL 28135: the prefix installed five times and never started)
+                self.backoff_steer = {"phase": phase, "tracker": id(trackers[phase]), "mission_id": self.commands.mission_id,
+                                      "since_s": float(t), "count": int(row["count"]),
+                                      "kappa_inv_m": float(np.asarray(live.curvatures_inv_m, dtype=float)[0]),
+                                      "noted": []}
         self.stop_need = None
         if sn.get("kind") == "blocked":
             self._blocked_acc = None
@@ -11024,6 +11032,21 @@ class MissionCore:
             self._blocked_tick(t, rear, held, at_goal=True)
 
     _end_refused_t = None
+
+    # docs/plans/2026-12-11-real-blocked-escape.md section 8: the installed backoff prefix's standing steer (the real loop
+    # runs it): None, or the stage's phase, tracker, mission, start, count, the prefix's first curvature and its notes
+    backoff_steer = None
+    BACKOFF_STEER_MAX_S = 5.0  # work time from the install; past it the stage ends and the loop goes on as before
+
+    def backoff_steer_note(self, t: float, status: str, **values) -> None:
+        """One warning per stage and status (``stop_wait``, ``steer``, ``steered``, ``timeout``)."""
+        st = self.backoff_steer
+        if st is None or status in st["noted"]:
+            return
+        st["noted"].append(status)
+        self.hooks.warn(t, "backoff_steer", {"phase": st["phase"], "count": st["count"], "status": status,
+                                             "kappa_inv_m": st["kappa_inv_m"], **values},
+                        key=(st["phase"], st["count"], status))
 
     def note_end_refusal(self, t: float) -> None:
         """8.1 (Codex impl rounds 2-3): the delivery straight's C1 cap refused an obstacle this tick -- an end stall's
@@ -12909,6 +12932,7 @@ class MissionCore:
         self.release_replan_needed = None
         self.stop_need, self.stop_replans_used = None, 0  # PR-b 4+0: per mission
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
+        self.backoff_steer = None
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()
