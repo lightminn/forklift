@@ -66,7 +66,7 @@ MIN_AHEAD_M = 0.8  # a back-off leaves the goal at least this far ahead (in the 
 
 def flips(leg: Leg) -> bool:
     """The Hermite looped: its yaw jumps more than FLIP_RAD between two points (the truck would spin on the spot)."""
-    return any(abs(_wrap(b[2] - a[2])) > FLIP_RAD for a, b in zip(leg.points, leg.points[1:]))
+    return any(abs(_wrap(b[2] - a[2])) > FLIP_RAD for a, b in zip(leg.points, leg.points[1:], strict=False))
 
 
 def line_leg(p0: Pose, p1: Pose, direction: int, speed_mps: float) -> Leg:

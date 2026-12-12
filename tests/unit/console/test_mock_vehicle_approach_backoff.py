@@ -26,7 +26,7 @@ def wrap(a):
 
 
 def leg_flips(leg) -> bool:
-    return any(abs(wrap(b[2] - a[2])) > math.pi / 2 for a, b in zip(leg.points, leg.points[1:]))
+    return any(abs(wrap(b[2] - a[2])) > math.pi / 2 for a, b in zip(leg.points, leg.points[1:], strict=False))
 
 
 def submit_and_run(v, clock, pallet_id="P-01", dest="D-A", ticks=120 * 300):
