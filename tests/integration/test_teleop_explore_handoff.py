@@ -108,6 +108,16 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
         pg = lcp.Probe(port, page_report)
         pg.client_id = "page"  # its own console client, as the operator's browser is (the explorer is "probe")
         await pg.open()
+        try:
+            await page_steps(pg)
+        finally:
+            # its connection closed before the loop ends (-W error: an unclosed socket fails the test, ws1 job 28274)
+            for task in (pg._reader, getattr(pg, "_echoer", None)):
+                if task is not None:
+                    task.cancel()
+            await pg.ws.close()
+
+    async def page_steps(pg):
         await pg.until(lambda s: True, 10, label="first_state")
         lease = await pg.request("lease_request")
         pg.lease_id = lease["lease_id"]
