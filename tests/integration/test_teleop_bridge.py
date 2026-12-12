@@ -939,7 +939,15 @@ def test_the_cli_exits_armed_and_leaves_the_mcu_disarmed(mcu_model, tmp_path, mo
         cycles(50)
         c.request("mode_request", to="TELEOP")
         cycles(5)
-        cycles(200, until=lambda r: r.get("rate") == "verified")  # the arrival procedure's order (12.3a)
+        # the arrival procedure's order (12.3a). The ARM waits for a cycle whose STATE delay bound is at most half the
+        # host's age limit as well: under the test's loose rho the bound grows by up to rho_max per second after
+        # each anchor (2 ms a cycle), so an ARM late in an anchor's reach under load meets a bound near 0.05 s: the
+        # first ARMED STATE is refused stale (ws1 job 28274, delay_s 0.048) or the link is already stale and the
+        # ARM never starts (job 28280, 0.058). The operating rho of 0.001 grows it 50 times slower. Up to 400
+        # cycles: under load the rate verifies late as well.
+        half_age = tb.HOST_CFG.state_max_age_s / 2
+        cycles(400, until=lambda r: r.get("rate") == "verified" and r.get("delay_s") is not None
+               and r["delay_s"] <= half_age)
         c.request("arm")
         cycles(60, until=lambda r: r["phase"] == "ready")
         seen["ready"] = bridge.core.phase == "ready" and bridge.host.state.mode == Mode.ARMED
