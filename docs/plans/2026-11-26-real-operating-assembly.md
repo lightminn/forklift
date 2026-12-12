@@ -293,6 +293,7 @@ lift:
 - 판정이 코드로 보는 것(Codex 8판 검토 P1 둘)
   - 형식, `status`, 근거 문서 파일.
   - `binds` 의 보드 일련번호·`lift_target_m`·`lift_rate_mps`·`test_pallet` 이 지금 값과 같다.
+    사용자 결정 2026-12-12: `test_pallet` 만은 예외 — 비어 있지 않으면 되고, 이번 S10-A `pallet.id` 와 다르면 거부 대신 C11 운영 시작 경고(`lift_pallet_warning`, 시험한 팔레트와 이번 팔레트)다.
   - `lift_rate_mps ≤` 보드 승강 한계다.
   - **유지 높이**: 코어는 승강 도중에도 시간 초과·고장이면 DISARM 한다(`real_loop.py` 1800). 그래서 목표 높이만으로는 부족하다(Codex 8판 검토 2·3 회차 P1).
     - `hold` 에 목표 높이 한 줄(`raised_cm ≥ lift_target_m × 100 − 0.5`)이 있어야 한다.

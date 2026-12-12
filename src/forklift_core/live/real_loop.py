@@ -1564,7 +1564,9 @@ class RealLoop:
             # refusal bundle 2 (plan 2.2): the assembly's nominal-value warnings, ahead of the transport-mode check
             self.warn(t, "precondition_unmeasured", {"precondition": w["precondition"], "file": w["file"],
                                                      "key": w["key"], "applied": w.get("applied"),
-                                                     "line": w.get("line")},
+                                                     "line": w.get("line"),
+                                                     # C11 (2026-12-12): the lift test's pallet and this run's
+                                                     **{k: w[k] for k in ("tested_pallet", "pallet") if k in w}},
                       key=(w["file"], w["key"]))
         if not self.inside_free_start_check or self.transport_mode() != "full":
             return

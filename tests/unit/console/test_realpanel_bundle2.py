@@ -37,6 +37,11 @@ out.warn = P.runWarningRows(st({warnings: [
    line: "precondition:C5:scan_coverage:map_id"}]}));
 out.rec = P.preconditionRows(st({preconditions: {passed: [], runtime: [],
   warned: [{precondition: "C14", file: "record", key: "jetson_load", line: "precondition:C14:jetson_load:unset"}]}}));
+out.lift = [P.preconditionRows(st({preconditions: {passed: [], runtime: [],
+  warned: [{precondition: "C11", file: "record", key: "lift", line: "precondition:C11:lift:test_pallet",
+            tested_pallet: "P-A", pallet: "P-B"}]}})),
+  P.runWarningRows(st({warnings: [{kind: "precondition_unmeasured", precondition: "C11", file: "record", key: "lift",
+    line: "precondition:C11:lift:test_pallet", tested_pallet: "P-A", pallet: "P-B"}]}))];
 out.pre = P.preconditionRows(st({preconditions: {passed: ["C1", "C2"], runtime: [],
   warned: [{precondition: "C5", file: "lidar", key: "mount"},
            {precondition: "C12", file: "vehicle", key: "wheel_counts.left"}]}}));
@@ -97,3 +102,15 @@ def test_the_map_fit_holds_the_adopted_path(tmp_path):
         subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
     assert plain == none and plain["x0"] == pytest.approx(4.0)
     assert with_view["x0"] <= -3.5 and with_view["x0"] + with_view["w"] >= 6.0 and with_view["y0"] + with_view["h"] >= 2.5
+
+
+def test_the_lift_test_on_another_pallet_reads_as_a_warning_naming_both(tmp_path):
+    """User decision 2026-12-12: a C11 record taken on another pallet is warned with both pallets named."""
+    script = tmp_path / "d.mjs"
+    script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
+    out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    pre, warn = out["lift"]
+    (row,) = [r for r in pre if r["key"] == "warned:record:lift"]
+    assert row["cls"] == "warn" and "다른 팔레트" in row["text"] and "P-A" in row["text"] and "P-B" in row["text"]
+    (w,) = warn
+    assert "다른 팔레트" in w["text"] and "P-A" in w["text"] and "P-B" in w["text"]
