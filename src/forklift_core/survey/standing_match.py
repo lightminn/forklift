@@ -54,7 +54,8 @@ class StandingMatchConfig:
     starts_rad: float = math.radians(2.0)
     agree_m: float = 0.02
     agree_rad: float = math.radians(0.5)
-    # and from the bound's own edge (each axis both ways, when the bound is at least twice the near starts): an accepted
+    # and from the bound's own edge (eight directions, and the heading both ways, when the bound is at least twice the
+    # near starts): an accepted
     # answer there that lies within the bound and away from the believed start's is a rival, and the look is refused as
     # ambiguous (Codex PR-4c r2 P2-6: on a 0.45 m repeat, all six near starts met at the wrong lock 0.45 m from the
     # truth while the truth was within the bound too)
@@ -198,18 +199,19 @@ class StandingMatcher:
         if m.accepted and cfg.rivals and not spread_off(spread, cfg):
             edges = []
             if lim_m >= 2 * cfg.starts_m:
-                edges += [(0, lim_m), (1, lim_m)]
+                # eight directions at the bound (Codex r3 P2-6: along the axes only, a repeat at 45 degrees slipped by)
+                for k in range(8):
+                    a = k * math.pi / 4
+                    edges.append((lim_m * math.cos(a), lim_m * math.sin(a), 0.0))
             if lim_rad >= 2 * cfg.starts_rad:
-                edges.append((2, lim_rad))
-            for k, step in edges:
-                for sign in (-1.0, 1.0):
-                    start = list(believed)
-                    start[k] += sign * step
-                    o = solve(tuple(start))
-                    if (o.accepted and within(o.pose)
-                            and (math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]) > cfg.agree_m
-                                 or abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi)) > cfg.agree_rad)):
-                        rivals.append(o.pose)
+                edges += [(0.0, 0.0, lim_rad), (0.0, 0.0, -lim_rad)]
+            for dx, dy, dth in edges:
+                start = (believed[0] + dx, believed[1] + dy, believed[2] + dth)
+                o = solve(start)
+                if (o.accepted and within(o.pose)
+                        and (math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]) > cfg.agree_m
+                             or abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi)) > cfg.agree_rad)):
+                    rivals.append(o.pose)
         stats = {"points": int(len(live)), "reference": int(len(self.reference)),
                  "inlier_fraction": round(m.inlier_fraction, 4), "median_residual_m": round(m.median_residual_m, 5),
                  "min_information": round(m.min_information, 2), "iterations": m.iterations,

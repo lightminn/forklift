@@ -2216,6 +2216,16 @@ async def explore_scenario(p: Probe, args):
         return False
 
     used_ids = set()  # a scan feeds the map once in the session
+    halt = [None]  # a look's reason to end the survey where the truck stands (PR-4c)
+
+    def in_control(s):
+        """TELEOP, and the lease (when the state carries it) held -- by this client, when it has an id to compare."""
+        if not s or s.get("mode") != "TELEOP":
+            return False
+        if "lease" not in s:
+            return True
+        holder, mine = (s.get("lease") or {}).get("holder"), getattr(p, "client_id", None)
+        return holder is not None and (mine is None or holder == mine)
     # the start T's reference: pending until a look at the handover meets it (or it is given up there)
     t_ref = ["pending" if (rep.get("t_reference") or {}).get("status") == "first" else None]
 
@@ -2300,7 +2310,13 @@ async def explore_scenario(p: Probe, args):
             o_now = odom_of(p.state)
             # the answer is for the stand it was computed at (Codex PR-4c plan r1 P2-6): still standing there on the
             # same odometry history, or it is dropped and the truck looks again
-            if (res is None or not (p.state and p.standing(p.state)) or restarted(p.state) or o_now is None
+            if not in_control(p.state):
+                # the lease or TELEOP lost while it matched (Codex PR-4c r3 P2-3): the answer is not taken and the
+                # survey ends where it stands
+                rep["match_discarded"] = rep.get("match_discarded", 0) + 1
+                halt[0] = "left_teleop"
+                still = False
+            elif (res is None or not (p.state and p.standing(p.state)) or restarted(p.state) or o_now is None
                     or math.hypot(o_now[0] - stand[0], o_now[1] - stand[1]) > 0.02
                     or abs(math.remainder(o_now[2] - stand[2], 2 * math.pi)) > 0.01):
                 rep["match_discarded"] = rep.get("match_discarded", 0) + 1
@@ -2308,13 +2324,13 @@ async def explore_scenario(p: Probe, args):
             else:
                 if (res.status == "refused" and t_ref[0] == "pending"
                         and matcher().counts["refused"] + 1 >= T_REFERENCE_TRIES):
-                    # the start T's reference never met at the handover (Codex PR-4c r2 P2-5): given up after this
-                    # many refused looks there, the reference begins again here (the T -> M3 drift stays, warned)
-                    rep["warnings"].append({"warning": "t_reference_dropped", "reason": res.reason,
+                    # the start T's reference never met at the handover (Codex PR-4c r2 P2-5, r3 P2-1): after this
+                    # many refused looks there the explorer gives the truck back where it stands -- begun again at
+                    # M3, the operator's T -> M3 drift stayed in the zone and the way home (0.9 m of it: home 0.86 m
+                    # off in truth, the body 3.6 cm out of the zone, and 'complete')
+                    rep["warnings"].append({"warning": "t_reference_unmatched", "reason": res.reason,
                                             "stamp_s": stand_stamp})
-                    matcher().reset()
-                    t_ref[0] = "dropped"
-                    res = matcher().look(believed, scans_, path_, commit=False)
+                    halt[0] = "t_reference_unmatched"
                 matcher().commit(res)  # the answer taken: the reference and the path since the last accepted one
                 if res.status == "accepted":
                     corr[0] = correction_of(from_site(res.rear, start_t), stand)
@@ -2335,7 +2351,12 @@ async def explore_scenario(p: Probe, args):
                     rep["warnings"].append({"warning": "match_refused", "reason": res.reason, "stamp_s": stand_stamp,
                                             "path_m": round(path_, 3)})
                 if matcher().lost(path_):
-                    ex.go_home("match_lost", path_m=round(path_, 3))
+                    if ex.mode == "explore":
+                        ex.go_home("match_lost", path_m=round(path_, 3))
+                    elif res.status == "refused":
+                        # lost on the way home (r3 P2-2): no leg is driven on an unchecked odometry -- the operator
+                        # takes the truck where it stands
+                        halt[0] = "match_lost"
         if still:
             for sid, _so, head, body in picked:
                 used_ids.add(sid)
@@ -2369,6 +2390,9 @@ async def explore_scenario(p: Probe, args):
             n = await look()
             if restarted(p.state):  # before anything else: a look the restart spoiled must not be taken again
                 end = "odometry_restart"
+                break
+            if halt[0] is not None:
+                end = halt[0]
                 break
             # no new standing scan, no decision (Codex PR-2a round 1 P2-2): the truck stays at zero; 10 s of that ends
             # the survey where it stands (the operator takes over)
@@ -2451,9 +2475,10 @@ async def explore_scenario(p: Probe, args):
                     break
                 track_odom(p.state)
                 since_ = path_now() - leg_path0
-                if room_ok is not None and ex.mode == "explore" and matcher().lost(path_now()):
-                    # ten metres without an accepted match (Codex PR-4c r2 P2-2): stop and look now, where it stands;
-                    # the look's refusal sends the explorer home
+                if room_ok is not None and matcher().lost(path_now()):
+                    # ten metres without an accepted match (Codex PR-4c r2 P2-2, r3 P2-2 on the way home too): stop
+                    # and look now, where it stands; a refusal sends the explorer home, or on the way home hands the
+                    # truck to the operator there
                     leg_end = "look_stop"
                     break
                 if (room_ok is not None and since_ >= float(args.explore_look_every_m)
@@ -2509,6 +2534,9 @@ async def explore_scenario(p: Probe, args):
                 end = f"drive:{leg_end}"
                 break
             await look()  # the arrival's standing scans before the explorer closes the leg
+            if halt[0] is not None:
+                end = halt[0]
+                break
             # a leg the tracker gave up (or wanted replanned) within 0.3 m of its goal stands where the explorer wanted
             # to look from (the LiDAR sees all round; a missed end heading is no failed view); one given up farther is
             # interrupted, not a failed cluster -- the explorer replans from where the truck stands either way

@@ -343,7 +343,12 @@ class Explorer:
         for pose in {self.start, self.home}:  # under the truck at the handover and at the start T: never seen
             under |= _inside_outline(self.map.cx, self.map.cy, pose, self.footprint, self.cfg.start_margin_m)
         blocked &= ~(under & (states != OCCUPIED))
-        blocked |= self.map.soft & ~under
+        # a refused look's hits block the planning everywhere but under the truck's own body (Codex PR-4c r3 P2-4: the
+        # never-seen exemption reaches 1 m round the handover and the T, known free cells within it included)
+        body = np.zeros_like(blocked)
+        for pose in {self.start, self.home}:
+            body |= _inside_outline(self.map.cx, self.map.cy, pose, self.footprint, self.cfg.body_margin_m)
+        blocked |= self.map.soft & ~body
         return OccupancyGrid(self.map.x0, self.map.y0, self.cfg.resolution_m, blocked)
 
     def free_cells(self, states: np.ndarray | None = None) -> int:

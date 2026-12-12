@@ -126,6 +126,23 @@ def test_a_repeat_within_the_bound_is_refused_as_ambiguous(off):
     assert out.rear == (0.3 + off, 0.0, 0.0) and m.counts["accepted"] == 0
 
 
+def test_a_repeat_at_45_degrees_within_the_bound_is_refused_too():
+    # Codex PR-4c r3 P2-5: the same walls turned 45 degrees, believed 0.40 m off along them -- axis-only starts at the
+    # bound found no rival and took the lock 0.45 m from the truth; the diagonal starts find the truth within it
+    c, s_ = math.cos(math.pi / 4), math.sin(math.pi / 4)
+    rot = np.array([[c, -s_], [s_, c]])
+    m = _Points(FOOTPRINT, MOUNT)
+    m.cfg = m.cfg  # defaults
+    ref = np.vstack((_square_wave(1.5, 1), _square_wave(-1.5, -1)))
+    m._add(ref @ rot.T)
+    live = ref[np.abs(ref[:, 0] - 0.3) < 3.0] - [0.3, 0.0]
+    m.live = live
+    truth = (0.3 * c, 0.3 * s_, math.pi / 4)
+    believed = (truth[0] + 0.40 * c, truth[1] + 0.40 * s_, truth[2])
+    out = m.look(believed, [], 3.0)
+    assert out.status == "refused" and out.reason in ("ambiguous", "not_unique"), (out.reason, out.stats)
+
+
 def test_the_correction_bound_is_capped():
     m = StandingMatcher(FOOTPRINT, MOUNT)
     m.look((4.0, 0.0, 0.0), scans_at(REAL_ROOM, (4.0, 0.0, 0.0)), 0.0)
@@ -279,3 +296,14 @@ def test_the_room_check_wants_the_clearance_and_the_margin():
     # the clearance and the margin do not
     y = -1.7 + 0.36 + 0.12
     assert ok((1.6, y, 0.0), 0.0) and not ok((1.6, y, 0.0), 0.10)
+
+
+def test_a_refused_hit_near_the_handover_still_blocks_the_planning():
+    # Codex PR-4c r3 P2-4: the never-seen exemption reaches 1 m round the handover pose; a refused look's hit 0.6 m
+    # ahead of the fork tips (a known free cell inside it) blocks the planning there -- only under the body it does not
+    ex = _seen_explorer()
+    ahead = ex.map.cell(4.0 + FOOTPRINT.front_m + 0.6, 0.0)
+    under = ex.map.cell(4.5, 0.0)
+    ex.map.soft[ahead] = ex.map.soft[under] = True
+    g = ex.planning_grid()
+    assert g.occupied[ahead] and not g.occupied[under]

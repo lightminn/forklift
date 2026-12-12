@@ -669,18 +669,46 @@ def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     assert (len(m.reference), m.driven_at_accept) == (n, at) and m.counts["accepted"] == 0
 
 
-def test_a_start_t_reference_m3_never_meets_is_given_up_and_the_survey_goes_on(monkeypatch):
-    """Codex PR-4c r2 P2-5: the operator's drive left the odometry 0.9 m off (past the bound): the looks at M3 are
-    refused against the T's reference; the third begins the reference there (warned) and the survey goes on instead
-    of holding the lease with no evidence until the time budget."""
+def test_a_start_t_reference_m3_never_meets_gives_the_truck_back_at_m3(monkeypatch):
+    """Codex PR-4c r2 P2-5, r3 P2-1: the operator's drive left the odometry 0.9 m off (past the bound): the looks at
+    M3 are refused against the T's reference; after the third the explorer gives the truck back where it stands
+    (warned) -- neither holding the lease with no evidence until the time budget nor surveying on the 0.9 m."""
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0, 4.9, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
     room, v = _handoff(monkeypatch, script, explore_pose="match")
     rep = v.report["explore"]
     assert rep["t_reference"]["status"] == "first"
     matched = [look["match"] for look in rep["looks"] if look.get("match")]
-    assert [m["status"] for m in matched[:lcp.T_REFERENCE_TRIES - 1]] == ["refused"] * (lcp.T_REFERENCE_TRIES - 1)
-    assert matched[lcp.T_REFERENCE_TRIES - 1]["status"] == "first", matched[:4]
-    assert [w["warning"] for w in rep["warnings"]].count("t_reference_dropped") == 1
-    assert rep["end"] in ("complete", "partial", "return_failed"), (rep["end"], rep.get("events", [])[-4:])
-    assert not room.overlaps(v.path)
+    assert [m["status"] for m in matched] == ["refused"] * lcp.T_REFERENCE_TRIES, matched
+    assert [w["warning"] for w in rep["warnings"]].count("t_reference_unmatched") == 1
+    assert rep["end"] == "t_reference_unmatched" and not rep["legs"]
+    assert (rep.get("lease_release") or {}).get("t") == "ack"
+    x, y, _ = v.true
+    assert math.hypot(x - 4.0, y) <= 0.05  # where the operator left it
 
+def test_a_match_finished_after_the_lease_was_lost_is_not_taken(monkeypatch):
+    # Codex PR-4c r3 P2-3: the page took the truck back (PAUSED) while the first M3 look matched -- the answer is not
+    # taken and the survey ends there, not at the next leg's teleop_not_entered
+    from forklift_core.survey import standing_match as sm
+    look_, calls, vehicle = sm.StandingMatcher.look, [], []
+
+    def look(self, believed, scans, driven, **kw):
+        out = look_(self, believed, scans, driven, **kw)
+        calls.append(out.status)
+        if len(calls) == 2:
+            vehicle[0].mode = "PAUSED"
+            vehicle[0]._publish()
+        return out
+
+    orig_init = HandoffVehicle.__init__
+
+    def init(self, *a, **k):
+        orig_init(self, *a, **k)
+        vehicle.append(self)
+
+    monkeypatch.setattr(HandoffVehicle, "__init__", init)
+    monkeypatch.setattr(sm.StandingMatcher, "look", look)
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    room, v = _handoff(monkeypatch, script, explore_pose="match")
+    rep = v.report["explore"]
+    assert rep["match_discarded"] == 1 and rep["end"] == "left_teleop" and not rep["legs"], rep["end"]
+    assert not any(look_["match"] for look_ in rep["looks"])
