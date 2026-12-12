@@ -143,8 +143,8 @@ ARM_LEAD_MS = 8_000  # to_ready starts this long before the freeze (its lease, s
 
 
 def stop_evidence(r, since=0):
-    """The stop records with the cycle gaps around them: a harness stall shows as a cycle gap over the 150 ms host
-    cap (mcu_disarmed, stale host_gap) or as the MCU's own command timeout (mcu_stopping, after a gap)."""
+    """The stop records with the cycle gaps around them: a harness stall shows as the MCU's own command timeout (a
+    DRIVE lives 100 MCU ms, mcu_stopping) or, past the host's 150 ms cap, as a stale host_gap (mcu_disarmed)."""
     recs = r.recs[since:]
     out = []
     for i, x in enumerate(recs):
@@ -161,7 +161,7 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     DEGRADE ARM is accepted.
 
     The truck is armed only from shortly before the freeze (lead 2026-12-13): arming right after the rate check and
-    driving to the freeze kept it armed 30-40 s, and one harness stall over the 150 ms command validity in that time
+    driving to the freeze kept it armed 30-40 s, and one harness stall past a DRIVE's 100 MCU ms life in that time
     stopped it (ws1 job 27527: mcu_disarmed on a 219 ms host gap; the #942 run: mcu_stopping) -- a load artefact the
     other tests' 1-2 s drives rarely meet."""
     r = run("--encoder-frozen", f"0:{FREEZE_MS}", "--encoder-frozen", f"1:{FREEZE_MS}", floor=tb.no_scan,
@@ -171,13 +171,31 @@ def test_an_encoder_lost_mid_drive_keeps_driving_and_the_next_arm(run):
     assert r.b.host.state is not None and r.b.host.state.mcu_time_us > lead_us, "the model never reached the lead"
     r.to_ready()
     assert r.b.host.state.mcu_time_us < (FREEZE_MS - 2_000) * 1_000, "to_ready ran into the freeze: raise ARM_LEAD_MS"
-    armed_at = len(r.recs)
-    r.cycles(1000, teleop={"speed_ratio": 0.5},
-             until=lambda rec: r.b.host.state.mcu_time_us > (FREEZE_MS + 1_500) * 1_000)
+    armed_at, sent_at = len(r.recs), len(r.dev.sent)
+    gap_bits = []  # an armed STATE with ENCODER_GAP: the model's tick ran past the read-gap limit (~31 ms) under load
+
+    def past(ms):
+        def until(_rec):
+            gap_bits.extend(s.state.mcu_time_us for s in r.b.core.samples
+                            if s.state.mode == Mode.ARMED and s.state.fault_flags & FaultFlag.ENCODER_GAP)
+            return r.b.host.state.mcu_time_us > ms * 1_000
+        return until
+
+    # mid drive (Codex r1 P2): before the freeze the truck is armed, driving and measured
+    r.cycles(1000, teleop={"speed_ratio": 0.5}, until=past(FREEZE_MS - 300))
+    assert not stops(r) and r.b.host.state.mode == Mode.ARMED, stop_evidence(r, armed_at)
+    assert r.b.host.state.mcu_time_us < FREEZE_MS * 1_000, "the freeze passed before the measured check"
+    assert r.recs[-1]["speed"] is not None and r.nonzero(sent_at), r.recs[-1].get("speed_invalid")
+    frozen_at = len(r.dev.sent)
+    r.cycles(1000, teleop={"speed_ratio": 0.5}, until=past(FREEZE_MS + 1_500))
     assert r.b.host.state.mcu_time_us > FREEZE_MS * 1_000
     assert not stops(r) and r.b.host.state.mode == Mode.ARMED, stop_evidence(r, armed_at)
+    assert r.nonzero(frozen_at), "no wheel duty after the freeze"  # keeps driving
     wheels = r.recs[-1]["parts"]["mt"]["wheels"]
-    assert all(w["state"] == "unconfirmed" for w in wheels), wheels
+    # a STATE with ENCODER_GAP in this arming makes both MTs missing for the arming (teleop_parts): the model's late
+    # tick, not the freeze -- the stop and arm checks still hold, only the MT state is then the gap's
+    want = {"unconfirmed", "missing"} if gap_bits else {"unconfirmed"}
+    assert all(w["state"] in want for w in wheels), (wheels, len(gap_bits))
     assert r.recs[-1]["speed"] is None and r.recs[-1]["speed_invalid"], r.recs[-1].get("speed_invalid")  # unmeasured
     r.c.stop()
     r.cycles(30)
