@@ -348,6 +348,10 @@ class ScanPermit:
         self.anchor: tuple | None = None
         self.anchor_restarts: int | None = None
         self.anchor_frozen = False
+        # what blocked the permit (autonomous survey v6 PR-4a, the #918 follow-up): each direction's latest answer
+        # (now_ns, limit, the bundle's block record or None) and the key of the block last written to the record
+        self.answers: dict[int, tuple] = {}
+        self._block_key = None
         self.worker = worker if worker is not None else LayerThread()
         self.snapshot = None  # the newest published snapshot of the current layer (the permit's and the display's)
         self.snap_last_s: dict = {}  # that snapshot's own newest scan per sensor
@@ -623,6 +627,7 @@ class ScanPermit:
     def poll(self, now_ns: int) -> None:
         """The scans received since the last cycle, each into the grid at its pose, then a new snapshot."""
         self.now_ns = int(now_ns)
+        self.answers = {}  # this cycle's permit answers only (permit_block)
         self._poll_t0 = self._clock()
         self._take()
         batch = []
@@ -724,19 +729,44 @@ class ScanPermit:
 
     # ------------------------------------------------------------------ the permit
     def __call__(self, curvatures, direction, check_speed):
+        out, block = self._answer(curvatures, direction, check_speed)
+        self.answers[int(direction)] = (self.now_ns, float(out[0]), block)
+        return out
+
+    def _answer(self, curvatures, direction, check_speed) -> tuple:
         if getattr(self.feed, "synthetic_frames", 0) and not self.allow_synthetic:
-            return 0.0, "synthetic_scan"  # a rehearsal sender's frames never open a real bridge (arrival-day D6)
+            return (0.0, "synthetic_scan"), None  # a rehearsal sender's frames never open a real bridge (arrival-day D6)
         if self.delay_over:
-            return 0.0, "state_delay_over_budget"
+            return (0.0, "state_delay_over_budget"), None
         why = self.health()
         if why is not None:
-            return 0.0, why
+            return (0.0, why), None
         snap = self.snapshot
         key = (id(snap), float(snap.stamp_s), self.generation)
         fp, own = self.layer.footprints(False, direction)
-        return self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, pose=self.pose,
-                                 curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
-                                 footprint=fp, own_footprint=own)
+        out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, pose=self.pose,
+                                curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
+                                footprint=fp, own_footprint=own)
+        return out, self.bundle.last_block
+
+    def permit_block(self, reason) -> dict | None:
+        """The block record of the deciding answer -- among this cycle's answers (``poll`` clears them) the smallest
+        limit, a tie to the lower direction as TeleopDrive takes it (min over the sorted directions) -- when it blocked
+        for ``reason`` (the arbiter's published one), else None (as the Isaac live runtime's, PR-2c)."""
+        if not self.answers or reason is None:
+            return None
+        _, _, rec = min((self.answers[d] for d in sorted(self.answers)), key=lambda v: v[1])
+        return rec if rec is not None and rec.get("blocked") == reason else None
+
+    def log_permit_block(self, reason) -> tuple:
+        """``(block, new)``: this cycle's block record (``permit_block``) and whether it starts or changes a block --
+        its reason, check, nearest cell or direction --, so the record carries it once per block."""
+        block = self.permit_block(reason)
+        key = None if block is None else tuple(str(block.get(k)) for k in ("blocked", "check", "first_cell_xy_m",
+                                                                           "direction"))
+        new = key != self._block_key
+        self._block_key = key
+        return block, new and block is not None
 
     def health(self) -> str | None:
         """Why the layer cannot judge a permit now, None when it can: a dead worker first; in DEGRADE (plan 2.6) the
@@ -795,7 +825,11 @@ class ScanPermit:
         if self.hold or not self.hist:
             return None
         t, (x, y, yaw) = self.hist[-1]
-        return {"x_m": x, "y_m": y, "yaw_rad": yaw, "frame": "odom", "age_s": max(0.0, float(now_s) - float(t))}
+        # ``odom``: the same pose kept in odometry whatever view the console places it in, with its measurement time
+        # on the scans' clock and the history's restart count (the autonomous survey's explorer, plan 2026-10-27
+        # A-v6 PR-4a: a stand begins at this stamp, a restart moves the odometry's origin)
+        return {"x_m": x, "y_m": y, "yaw_rad": yaw, "frame": "odom", "age_s": max(0.0, float(now_s) - float(t)),
+                "odom": {"x_m": x, "y_m": y, "yaw_rad": yaw, "stamp_s": float(t), "restarts": self.restarts}}
 
     def record_view(self) -> dict:
         """What each cycle record carries (small): scans used, the newest scan time and the drops so far."""

@@ -263,6 +263,16 @@ class ProfileChannels(Channels):
         return conns, stops, ordered, [(c, cl, self.runner.rewrite(m)) for c, cl, m in latest]
 
 
+def planner_curvature(vehicle) -> float | None:
+    """The real autonomy planner's curvature cap (``real_run.planning_settings``: AUTO's command range, its smaller
+    end); None for a vehicle without one (a test's stand-in)."""
+    try:
+        low, high = vehicle.auto_command_curvature_range
+        return min(-float(low), float(high))
+    except (AttributeError, TypeError, ValueError, KeyError):
+        return None
+
+
 class Bridge:
     """The bridge's parts on one device and one console (the CLI and the end-to-end test build it the same way)."""
 
@@ -320,6 +330,7 @@ class Bridge:
         else:
             self.vehicle = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
             self.params = rt.load_bridge_params(REPO / "config" / "real" / "teleop_bridge.yaml", self.vehicle)
+        self.planner_curvature_inv_m = planner_curvature(self.vehicle)
         permit_cap = (float(scan_permit.command_cap_mps())
                       if scan_permit is not None and hasattr(scan_permit, "command_cap_mps") else None)
         # the command cap and the overspeed bound the core stops on (rt.teleop_speed_caps): judging teleop keeps the
@@ -698,6 +709,13 @@ class Bridge:
             self._clear_now(now_ns, rec)
         self._note_why(rec)
         out = rec.pop("_out")
+        block = None
+        if self.scan_permit is not None:
+            # what blocked the floor permit (autonomous survey v6 PR-4a, the #918 follow-up): in the state while it
+            # holds, in the record once when a block starts or changes (its reason, check, nearest cell, direction)
+            block, new_block = self.scan_permit.log_permit_block(None if out.permit is None else out.permit[1])
+            if new_block:
+                rec["permit_block"] = block
         now = now_ns / 1e9
         if self.link.state_due(now):
             reading = self.core.reading
@@ -764,6 +782,12 @@ class Bridge:
             if guidance:
                 msg["guidance"] = guidance
             msg["why"] = self.why_view()
+            if self.planner_curvature_inv_m is not None and isinstance(msg.get("limits"), dict):
+                # the autonomy planner's curvature (real_run.planning_settings: AUTO's command range, its smaller
+                # end), for a client that plans the legs a teleop tracker then drives (plan 2026-10-27 A-v6 PR-4a)
+                msg["limits"]["planner_curvature_inv_m"] = self.planner_curvature_inv_m
+            if block is not None and isinstance(msg.get("permit"), dict):
+                msg["permit"] = {**msg["permit"], **block}
             # the console's wire sends standard JSON only and drops a message with a NaN in it (console/wire.encode):
             # a sensor reading NaN anywhere would silence every state (Jetson 2026-12-07, KTH CRC errors) -- each
             # non-finite number goes as null instead

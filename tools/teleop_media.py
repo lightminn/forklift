@@ -79,6 +79,7 @@ class ConsoleMedia:
         self._slot: Offer | None = None
         self.off: str | None = None
         self.counts = {"scan": 0, "grid": 0, "scan_nonuniform": 0, "withdrawn": 0}
+        self._scan_seq = 0  # the scan media's own numbering (head scan_id)
         self._events: queue.SimpleQueue = queue.SimpleQueue()
         self._gen: int | None = None
         self._scan_t: float | None = None
@@ -290,13 +291,22 @@ class ConsoleMedia:
             self.counts["scan_nonuniform"] += 1  # the console's scan frame is angle_min + i * increment
             return
         frame, _source, view_gen, place, _restarts = self.view
-        x, y, yaw = (float(v) for v in pose) if place is None else compose(place, pose)
         mx, my, _mz, myaw = self.mount
-        c, s = math.cos(yaw), math.sin(yaw)
-        laser = {"x_m": x + c * mx - s * my, "y_m": y + s * mx + c * my, "yaw_rad": yaw + myaw}
+
+        def laser_at(x, y, yaw):
+            c, s = math.cos(yaw), math.sin(yaw)
+            return {"x_m": x + c * mx - s * my, "y_m": y + s * mx + c * my, "yaw_rad": yaw + myaw}
+
+        odom = tuple(float(v) for v in pose)
+        laser = laser_at(*(odom if place is None else compose(place, odom)))
         stamp = int(round(float(t) * 1e9))
+        # the scan's own number, acquisition time (the state's ``pose.odom.stamp_s`` clock) and origin in odometry
+        # whatever the view: the autonomous survey's explorer tells scans apart and keeps only those taken at its
+        # stand (plan 2026-10-27 A-v6 PR-4a, as the Isaac runner's scan media since PR-2a)
+        self._scan_seq += 1
         item = scan_item(np.asarray(ranges, dtype=float).tolist(), float(a[0]), inc, self.range_max_m, laser,
-                         session_epoch=self.epoch, frame=frame, age_s=max(0.0, (now_ns - stamp) / 1e9))
+                         session_epoch=self.epoch, frame=frame, age_s=max(0.0, (now_ns - stamp) / 1e9),
+                         scan_id=self._scan_seq, stamp_s=float(t), odom_pose=laser_at(*odom))
         item["head"]["view_gen"] = view_gen
         item["stamp_ns"] = stamp  # the server sends the age as of each send (media_head)
         self.store.put("scan", self._next(), item)
