@@ -107,6 +107,9 @@ class ExploreConfig:
     time_budget_s: float = 900.0
     path_budget_m: float = 150.0
     return_attempts: int = 3
+    # a return cut by a look stop (PR-4c) is no attempt, this many times; after them it counts (Codex PR-4c r2 P2-2:
+    # refunded without end, the way home had no limit of its own -- at a look every 3 m this is about 24 m)
+    return_look_stops: int = 8
     abort_after: int = 5
 
 
@@ -171,6 +174,10 @@ class ExploreMap:
         self.ny = int(math.ceil((self.zone[3] - self.zone[2] + 2 * config.margin_m) / r))
         self.passes = np.zeros((self.nx, self.ny), np.int32)
         self.hits = np.zeros((self.nx, self.ny), np.int32)
+        # the hits of looks the standing-look match refused (PR-4c): a temporary obstacle for the planning only, never
+        # in the pass/hit counts (no frontier, no gain, no wall over a known free cell), cleared by the next scan
+        # placed with confidence (Codex PR-4c r2 P2-4: counted as hits, two refused scans turned a free cell occupied)
+        self.soft = np.zeros((self.nx, self.ny), bool)
         cx = self.x0 + (np.arange(self.nx) + 0.5) * r
         cy = self.y0 + (np.arange(self.ny) + 0.5) * r
         self.cx, self.cy = np.meshgrid(cx, cy, indexing="ij")
@@ -187,9 +194,10 @@ class ExploreMap:
                  footprint: Footprint, *, free: bool = True) -> dict:
         """One standing scan: ``lidar`` (x, y, yaw) is the scan origin, ``rear`` the rear axle at the scan.
 
-        ``free`` False (a look the standing-look match refused, PR-4c): its hits only -- its beams pass through no
-        cell, so a scan placed at a doubtful pose never opens a cell or clears a wall (Codex PR-4c plan r1 P2-3), and
-        it does not count toward ``min_scans``."""
+        ``free`` False (a look the standing-look match refused, PR-4c): its hits only, as temporary obstacles
+        (``soft``) -- its beams pass through no cell, so a scan placed at a doubtful pose never opens a cell or clears
+        a wall (Codex PR-4c plan r1 P2-3), its hits change no count (r2 P2-4), and it does not count toward
+        ``min_scans``; the next scan placed with ``free`` clears them."""
         cfg = self.cfg
         rng = np.asarray(ranges, dtype=float)
         ang = lidar[2] + angle_min_rad + angle_increment_rad * np.arange(rng.size)
@@ -220,7 +228,11 @@ class ExploreMap:
             np.add.at(self.passes.reshape(-1), np.unique(np.concatenate(keys)), 1)
         hx, hy = self.cell(ex[mark], ey[mark])
         inside = (hx >= 0) & (hx < self.nx) & (hy >= 0) & (hy < self.ny)
-        np.add.at(self.hits.reshape(-1), np.unique(hx[inside] * self.ny + hy[inside]), 1)
+        if free:
+            self.soft[:] = False
+            np.add.at(self.hits.reshape(-1), np.unique(hx[inside] * self.ny + hy[inside]), 1)
+        else:
+            self.soft[hx[inside], hy[inside]] = True
         sectors = np.unique(np.floor(np.mod(ang[ok], 2 * math.pi) / (2 * math.pi / 12)).astype(int)).size
         if free and int(ok.sum()) >= cfg.min_used_beams and sectors >= cfg.min_sectors:
             # only a scan with evidence all round counts toward min_scans: a narrow one cannot tell an exhausted
@@ -301,6 +313,7 @@ class Explorer:
         self.budget_limited: set = set()  # clusters with a leg found only past the path budget
         self.tried_goals: dict = {}  # cluster key -> candidate goals already planned without a leg
         self.return_tries = 0
+        self.return_look_stops = 0
         self.resume: dict | None = None  # a goto cut by a look stop: its goal is planned again first (PR-4c)
         self.pending: dict | None = None
         self.events: list = []
@@ -309,6 +322,11 @@ class Explorer:
     def observe(self, lidar: tuple, ranges, angle_min_rad: float, angle_increment_rad: float, rear: tuple, *,
                 free: bool = True) -> dict:
         return self.map.add_scan(lidar, ranges, angle_min_rad, angle_increment_rad, rear, self.footprint, free=free)
+
+    def move_start(self, rear: tuple) -> None:
+        """The handover pose as the standing-look match placed it (PR-4c: M3 against the start T's reference): the
+        planning grid's never-seen cells under the truck are taken there (Codex r2 P2-5)."""
+        self.start = tuple(float(v) for v in rear)
 
     def go_home(self, why: str, **kw) -> None:
         """End the exploring here and go home with a partial survey (the standing-look match lost: no accepted match
@@ -325,6 +343,7 @@ class Explorer:
         for pose in {self.start, self.home}:  # under the truck at the handover and at the start T: never seen
             under |= _inside_outline(self.map.cx, self.map.cy, pose, self.footprint, self.cfg.start_margin_m)
         blocked &= ~(under & (states != OCCUPIED))
+        blocked |= self.map.soft & ~under
         return OccupancyGrid(self.map.x0, self.map.y0, self.cfg.resolution_m, blocked)
 
     def free_cells(self, states: np.ndarray | None = None) -> int:
@@ -394,12 +413,20 @@ class Explorer:
             # partial) -- only if this plan fails does the explorer choose again
             r, self.resume = self.resume, None
             plan = self._plan(rear, r["goal"], self.planning_grid(states), self.cfg.plan_deadline_s)
-            if plan.success:
+            budget_left = self.cfg.path_budget_m - driven_m
+            if plan.success and (plan.length_m < self.cfg.min_leg_m or len(plan.poses) < 2
+                                 or plan.length_m > budget_left):
+                # the same checks as a candidate's leg (Codex PR-4c r2 P2-3): no stand-in-place answer, no leg past
+                # the path budget
+                self._event("resume_failed", cluster=list(r["cluster"]), status="over_budget"
+                            if plan.length_m > budget_left else "zero_length")
+            elif plan.success:
                 self.pending = {"cluster": r["cluster"], "unknown_before": r["unknown_before"], "kind": "goto",
                                 "goal": r["goal"]}
                 self._event("resume", cluster=list(r["cluster"]), length_m=float(plan.length_m))
                 return Decision("goto", plan=plan, cluster=r["cluster"])
-            self._event("resume_failed", cluster=list(r["cluster"]), status=plan.status)
+            else:
+                self._event("resume_failed", cluster=list(r["cluster"]), status=plan.status)
         if self.mode == "explore":
             d = self._explore(states, rear, self.cfg.path_budget_m - driven_m)
             if d is not None:
@@ -542,9 +569,12 @@ class Explorer:
         p, self.pending = self.pending, None
         if outcome == "look" and p is not None and p["kind"] == "return":
             # the standing-look match's stop on the way home (PR-4c): the truck drove part of the return and stopped
-            # to look -- a step home, not a failed attempt; the next decision plans the rest from the matched pose
-            self.return_tries = max(0, self.return_tries - 1)
-            self._event("look_stop", kind="return")
+            # to look -- a step home, not a failed attempt (up to return_look_stops); the next decision plans the
+            # rest from the matched pose
+            self.return_look_stops += 1
+            if self.return_look_stops <= self.cfg.return_look_stops:
+                self.return_tries = max(0, self.return_tries - 1)
+            self._event("look_stop", kind="return", stops=self.return_look_stops)
             return
         if p is None or p["kind"] != "goto":
             return
@@ -620,12 +650,13 @@ class Explorer:
         clearance = self.planner.clearance_m
         return lambda pose, margin: checker.free(tuple(pose), clearance + margin)
 
-    def _plan(self, rear: tuple, goal: tuple, grid: OccupancyGrid, deadline_s: float | None = None) -> PlanResult:
+    def _plan(self, rear: tuple, goal: tuple, grid: OccupancyGrid, deadline_s: float | None = None,
+              planner: PlannerConfig | None = None) -> PlanResult:
         import time
 
         limit = self.cfg.plan_deadline_s if deadline_s is None else deadline_s
         return plan_hybrid_astar(Pose2D(*rear), Pose2D(*goal), (), self.footprint, self.search_bounds(rear),
-                                 self.planner, occupancy=grid, deadline=time.monotonic() + limit)
+                                 planner or self.planner, occupancy=grid, deadline=time.monotonic() + limit)
 
     def _goal_key(self, goal: tuple) -> tuple:
         return (round(goal[0], 2), round(goal[1], 2), round(math.remainder(goal[2], 2 * math.pi), 2))

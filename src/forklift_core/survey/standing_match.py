@@ -54,6 +54,11 @@ class StandingMatchConfig:
     starts_rad: float = math.radians(2.0)
     agree_m: float = 0.02
     agree_rad: float = math.radians(0.5)
+    # and from the bound's own edge (each axis both ways, when the bound is at least twice the near starts): an accepted
+    # answer there that lies within the bound and away from the believed start's is a rival, and the look is refused as
+    # ambiguous (Codex PR-4c r2 P2-6: on a 0.45 m repeat, all six near starts met at the wrong lock 0.45 m from the
+    # truth while the truth was within the bound too)
+    rivals: bool = True
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,8 @@ class LookMatch:
     rear: tuple  # the rear axle to use for this look: the matched one when accepted, the believed one otherwise
     correction: tuple  # (dx, dy, dyaw) from the believed rear to the matched one (the match's own when refused)
     stats: dict = field(default_factory=dict)
+    points: np.ndarray | None = field(default=None, repr=False)  # the look's thinned points, rear frame
+    driven_m: float = 0.0
 
 
 class StandingMatcher:
@@ -76,18 +83,23 @@ class StandingMatcher:
         self.counts = {"first": 0, "accepted": 0, "refused": 0}
 
     def rear_points(self, scans) -> np.ndarray:
-        """The looks' scans ``[(ranges, angle_min_rad, angle_increment_rad), ...]`` as points in the rear-axle frame:
-        finite, within the range limits, outside the truck's grown footprint."""
+        """The looks' scans ``[(ranges, angle_min_rad, angle_increment_rad[, rel]), ...]`` as points in the stand's
+        rear-axle frame: finite, within the range limits, outside the truck's grown footprint. ``rel`` (x, y, yaw), if
+        given, is the rear axle the scan was taken at in the stand's rear frame (its own odometry origin: the scans of
+        one stand differ by up to 2 cm / 0.01 rad, 8 cm at 8 m -- Codex r2 P2-6)."""
         cfg, out = self.cfg, []
         mx, my, myaw = self.mount
-        for ranges, a0, da in scans:
+        for scan in scans:
+            ranges, a0, da = scan[:3]
+            rel = scan[3] if len(scan) > 3 else None
             r = np.asarray(ranges, dtype=float)
             ang = myaw + float(a0) + float(da) * np.arange(r.size)
             ok = np.isfinite(r) & (r >= cfg.range_min_m) & (r <= cfg.range_max_m)
             px, py = mx + r[ok] * np.cos(ang[ok]), my + r[ok] * np.sin(ang[ok])
             fp, g = self.fp, cfg.body_margin_m
             body = (px <= fp.front_m + g) & (px >= -fp.rear_m - g) & (np.abs(py) <= fp.half_width_m + g)
-            out.append(np.column_stack((px[~body], py[~body])))
+            pts = np.column_stack((px[~body], py[~body]))
+            out.append(pts if rel is None else transform_points(pts, tuple(float(v) for v in rel)))
         return np.concatenate(out) if out else np.zeros((0, 2))
 
     def _thin(self, points: np.ndarray) -> np.ndarray:
@@ -123,19 +135,36 @@ class StandingMatcher:
         """No accepted match for ``lost_m`` of path (the first look counts as one)."""
         return float(driven_m) - self.driven_at_accept >= self.cfg.lost_m
 
-    def look(self, believed_rear: tuple, scans, driven_m: float) -> LookMatch:
-        """One standing look at ``believed_rear`` after ``driven_m`` of odometry path in all."""
+    def reset(self) -> None:
+        """Forget the reference (the next look begins it again)."""
+        self.reference, self._cells = np.zeros((0, 2)), set()
+
+    def commit(self, res: LookMatch) -> None:
+        """Take a look's answer: an accepted (or first) look's points join the reference at its rear axle and the
+        path since the last accepted one starts again. Apart from :meth:`look` so a caller can drop an answer the
+        truck moved under (Codex r2 P2-1: a discarded answer had already changed the reference)."""
+        self.counts[res.status] += 1
+        if res.status in ("first", "accepted") and res.points is not None:
+            self._add(transform_points(res.points, res.rear))
+            self.driven_at_accept = float(res.driven_m)
+
+    def look(self, believed_rear: tuple, scans, driven_m: float, *, commit: bool = True) -> LookMatch:
+        """One standing look at ``believed_rear`` after ``driven_m`` of odometry path in all; ``commit`` False leaves
+        the matcher as it was until :meth:`commit`."""
+        res = self._look(believed_rear, scans, driven_m)
+        if commit:
+            self.commit(res)
+        return res
+
+    def _look(self, believed_rear: tuple, scans, driven_m: float) -> LookMatch:
         live = self._thin(self.rear_points(scans))
         believed = tuple(float(v) for v in believed_rear)
         if not len(self.reference):
             if len(live) < 10:
-                self.counts["refused"] += 1
-                return LookMatch("refused", "too_few_points", believed, (0.0, 0.0, 0.0), {"points": int(len(live))})
-            self._add(transform_points(live, believed))
-            self.driven_at_accept = float(driven_m)
-            self.counts["first"] += 1
+                return LookMatch("refused", "too_few_points", believed, (0.0, 0.0, 0.0), {"points": int(len(live))},
+                                 live, float(driven_m))
             return LookMatch("first", "ok", believed, (0.0, 0.0, 0.0),
-                             {"points": int(len(live)), "reference": int(len(self.reference))})
+                             {"points": int(len(live)), "reference": int(len(self.reference))}, live, float(driven_m))
         cfg = self.cfg
         nearest = self._nearest()
 
@@ -160,6 +189,27 @@ class StandingMatcher:
         shift, turn = math.hypot(corr[0], corr[1]), abs(dyaw)
         lim_m = min(cfg.bound_max_m, cfg.bound_m + cfg.bound_per_m * d)
         lim_rad = min(cfg.bound_max_rad, cfg.bound_rad + cfg.bound_rad_per_m * d)
+
+        def within(pose):
+            return (math.hypot(pose[0] - believed[0], pose[1] - believed[1]) <= lim_m
+                    and abs(math.remainder(pose[2] - believed[2], 2 * math.pi)) <= lim_rad)
+
+        rivals = []
+        if m.accepted and cfg.rivals and not spread_off(spread, cfg):
+            edges = []
+            if lim_m >= 2 * cfg.starts_m:
+                edges += [(0, lim_m), (1, lim_m)]
+            if lim_rad >= 2 * cfg.starts_rad:
+                edges.append((2, lim_rad))
+            for k, step in edges:
+                for sign in (-1.0, 1.0):
+                    start = list(believed)
+                    start[k] += sign * step
+                    o = solve(tuple(start))
+                    if (o.accepted and within(o.pose)
+                            and (math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]) > cfg.agree_m
+                                 or abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi)) > cfg.agree_rad)):
+                        rivals.append(o.pose)
         stats = {"points": int(len(live)), "reference": int(len(self.reference)),
                  "inlier_fraction": round(m.inlier_fraction, 4), "median_residual_m": round(m.median_residual_m, 5),
                  "min_information": round(m.min_information, 2), "iterations": m.iterations,
@@ -167,23 +217,25 @@ class StandingMatcher:
                  "bound_m": round(lim_m, 4), "bound_rad": round(lim_rad, 5),
                  "starts_accepted": len(spread),
                  "spread_m": round(max((a for a, _ in spread), default=0.0), 4),
-                 "spread_rad": round(max((b for _, b in spread), default=0.0), 5)}
+                 "spread_rad": round(max((b for _, b in spread), default=0.0), 5),
+                 "rivals": [[round(v, 4) for v in r] for r in rivals]}
         if not m.accepted:
             reason = m.reason
-        elif any(a > cfg.agree_m or b > cfg.agree_rad for a, b in spread):
+        elif spread_off(spread, cfg):
             reason = "not_unique"
+        elif rivals:
+            reason = "ambiguous"
         elif shift > lim_m or turn > lim_rad:
             reason = "bound"
         else:
             reason = "ok"
         if reason != "ok":
-            self.counts["refused"] += 1
-            return LookMatch("refused", reason, believed, corr, stats)
-        rear = tuple(float(v) for v in m.pose)
-        self._add(transform_points(live, rear))
-        self.driven_at_accept = float(driven_m)
-        self.counts["accepted"] += 1
-        return LookMatch("accepted", "ok", rear, corr, stats)
+            return LookMatch("refused", reason, believed, corr, stats, live, float(driven_m))
+        return LookMatch("accepted", "ok", tuple(float(v) for v in m.pose), corr, stats, live, float(driven_m))
+
+
+def spread_off(spread: list, cfg: StandingMatchConfig) -> bool:
+    return any(a > cfg.agree_m or b > cfg.agree_rad for a, b in spread)
 
 
 def correction_of(corrected: tuple, odom: tuple) -> tuple:

@@ -92,21 +92,38 @@ class _Points(StandingMatcher):
         return self.live
 
 
-@pytest.mark.parametrize("off", [0.0, 0.05, 0.10])
-def test_a_repeated_pattern_matched_from_one_start_only_is_refused_as_not_unique(off):
-    # Codex PR-4c plan r1 P2-1: two square-wave walls of a 0.45 m period -- from a believed pose 5-10 cm off along
-    # them, the believed start alone is accepted with every point an inlier at the wrong pose; the starts about it
-    # end elsewhere and the look is refused
+def _periodic():
     ref = np.vstack((_square_wave(1.5, 1), _square_wave(-1.5, -1)))
     m = _Points(FOOTPRINT, MOUNT)
     m._add(ref)
     m.live = ref[np.abs(ref[:, 0] - 0.3) < 3.0] - [0.3, 0.0]
-    out = m.look((0.3 + off, 0.0, 0.0), [], 3.0)
+    return m
+
+
+@pytest.mark.parametrize("off", [0.0, 0.05, 0.10])
+def test_a_repeated_pattern_matched_from_one_start_only_is_refused_as_not_unique(off):
+    # Codex PR-4c plan r1 P2-1: two square-wave walls of a 0.45 m period -- from a believed pose 5-10 cm off along
+    # them, the believed start alone is accepted with every point an inlier at the wrong pose; the starts about it
+    # end elsewhere and the look is refused. 0.5 m since the last accepted look: a bound (0.2 m) short of the
+    # pattern's half-period locks (0.21-0.24 m off, accepted by the matcher too)
+    m = _periodic()
+    out = m.look((0.3 + off, 0.0, 0.0), [], 0.5)
     if off == 0.0:
-        assert out.status == "accepted" and out.stats["spread_m"] <= m.cfg.agree_m
+        assert out.status == "accepted" and out.stats["spread_m"] <= m.cfg.agree_m and not out.stats["rivals"]
     else:
         assert out.status == "refused" and out.reason == "not_unique", (out.reason, out.stats)
         assert out.rear == (0.3 + off, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("off", [0.0, 0.40])
+def test_a_repeat_within_the_bound_is_refused_as_ambiguous(off):
+    # Codex PR-4c r2 P2-6: 3 m since the last accepted look (a 0.45 m bound), believed 0.40 m off -- the near starts
+    # all met at the wrong lock 0.45 m from the truth; the starts at the bound's edge find the other answer within it.
+    # Believed at the truth, the period's next lock is within the bound as well: the look cannot tell them apart
+    m = _periodic()
+    out = m.look((0.3 + off, 0.0, 0.0), [], 3.0)
+    assert out.status == "refused" and out.reason in ("ambiguous", "not_unique"), (out.reason, out.stats)
+    assert out.rear == (0.3 + off, 0.0, 0.0) and m.counts["accepted"] == 0
 
 
 def test_the_correction_bound_is_capped():
@@ -169,7 +186,28 @@ def test_a_refused_look_adds_hits_only_and_does_not_count():
     m1.add_scan((lx, ly, lyaw), r, a0, da, (4.0, 0.0, 0.0), FOOTPRINT)
     m2.add_scan((lx, ly, lyaw), r, a0, da, (4.0, 0.0, 0.0), FOOTPRINT, free=False)
     assert m1.scans == 1 and m2.scans == 0
-    assert not m2.passes.any() and (m2.hits == m1.hits).all() and m1.passes.any()
+    assert not m2.passes.any() and not m2.hits.any() and m1.passes.any()
+    assert (m2.soft == (m1.hits > 0)).all()  # its hits are temporary obstacles, not counted
+
+
+def test_refused_hits_never_turn_a_known_free_cell_and_clear_on_the_next_confident_scan():
+    # Codex PR-4c r2 P2-4: a free cell (two passes) under two refused scans' stray hits stays free -- no frontier or
+    # gain changes -- while the planning grid keeps off it until a scan placed with confidence comes
+    from forklift_core.survey.explore import FREE
+    ex = _seen_explorer()
+    states0 = ex.map.states()
+    i, j = ex.map.cell(2.6, 1.5)  # free, and under neither the handover's nor the home's never-seen outline
+    assert states0[i, j] == FREE and not ex.planning_grid().occupied[i, j]
+    beside = (2.6, 0.5, math.pi / 2)  # a stray scan: from 1 m below, its hit lands on (2.6, 1.5)
+    for _ in range(2):
+        ranges = np.full(360, np.nan)
+        ranges[0] = 1.0
+        ex.observe(beside, ranges, 0.0, 2 * math.pi / 360, (2.6, -0.1, math.pi / 2), free=False)
+    assert ex.map.states()[i, j] == FREE and (ex.map.states() == states0).all()
+    assert ex.planning_grid().occupied[i, j]
+    (lx, ly, lyaw), r, a0, da = REAL_ROOM.scan((4.0, 0.0, 0.0))
+    ex.observe((lx, ly, lyaw), r, a0, da, (4.0, 0.0, 0.0))
+    assert not ex.map.soft.any() and not ex.planning_grid().occupied[i, j]
 
 
 def test_no_accepted_match_for_ten_metres_sends_the_explorer_home():
@@ -210,11 +248,27 @@ def test_a_return_cut_by_a_look_stop_is_no_failed_attempt():
     ex.mode, ex.result = "return", "partial"
     d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
     assert d.kind == "return" and ex.return_tries == 1
-    for _ in range(5):  # more stops than return_attempts: the way home is cut, never given up for that
+    for k in range(ex.cfg.return_look_stops):  # more stops than return_attempts: the way home is not given up for that
         ex.report("look")
-        assert ex.return_tries == 0 and ex.events[-1] == {"event": "look_stop", "kind": "return"}
+        assert ex.return_tries == 0 and ex.events[-1] == {"event": "look_stop", "kind": "return", "stops": k + 1}
         ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
     assert ex.end is None
+    # past return_look_stops a stop counts as an attempt (Codex PR-4c r2 P2-2: the way home keeps a limit)
+    for _ in range(ex.cfg.return_attempts):
+        ex.report("look")
+        ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+    assert ex.end == "return_failed"
+
+
+def test_a_resumed_leg_past_the_path_budget_is_not_driven():
+    # Codex PR-4c r2 P2-3: the resume takes the same length check as a candidate's leg
+    ex = _seen_explorer()
+    d = ex.decide((4.0, 0.0, 0.0), 0.0, 0.0)
+    assert d.kind == "goto"
+    ex.report("look")
+    again = ex.decide((4.0, 0.0, 0.0), 1.0, ex.cfg.path_budget_m - 0.5)
+    assert {"event": "resume_failed", "cluster": list(d.cluster), "status": "over_budget"} in ex.events
+    assert again.kind != "goto" or float(again.plan.length_m) <= 0.5
 
 
 def test_the_room_check_wants_the_clearance_and_the_margin():

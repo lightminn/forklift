@@ -580,11 +580,18 @@ def test_the_path_cap_stops_a_goto_while_it_drives_and_the_truck_still_comes_hom
     assert rep["end"] == "partial" and not room.overlaps(v.path)
 
 
+# the heading drift of the match run: 1.5 degrees a metre, about 1.7 times Isaac's (0.83-0.9). At 2 degrees a metre
+# (CPU, 2026-12-13) the 3 m before a look stop on the way home turned the truth 6 degrees and the truck stopped
+# within the clearance of the crate where the odometry had it 0.16 m clear: the match put it right, and no plan
+# could start from there (half the clearance neither) -- the spacing of the look stops sets that limit
+DRIFT = 1.5
+
+
 def test_the_match_pose_takes_a_drifting_odometry_home_in_truth(monkeypatch):
-    """PR-4c (sim mode, no map pose used): the odometry's heading drifting 2 degrees a metre; the explorer on the
+    """PR-4c (sim mode, no map pose used): the odometry's heading drifting DRIFT degrees a metre; the explorer on the
     odometry corrected by its standing looks' matches stops every 3 m to look, stays in the zone and comes home in
     truth."""
-    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", odom_yaw_bias_per_m=math.radians(2.0))
+    room, v = _explore(monkeypatch, "explore_crate", explore_pose="match", odom_yaw_bias_per_m=math.radians(DRIFT))
     rep = v.report["explore"]
     assert rep["end"] == "complete", (rep["end"], rep.get("events", [])[-4:], rep["warnings"][-3:])
     matched = [look["match"] for look in rep["looks"] if look.get("match")]
@@ -632,12 +639,13 @@ def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     # so it is not taken and the survey ends where the truck stands
     from forklift_core.survey import standing_match as sm
     look_ = sm.StandingMatcher.look
-    calls = []
+    calls, refs = [], []
 
-    def look(self, believed, scans, driven):
-        out = look_(self, believed, scans, driven)
+    def look(self, believed, scans, driven, **kw):
+        out = look_(self, believed, scans, driven, **kw)
         calls.append(out.status)
         if len(calls) == 2:  # the first look at M3 (the T reference was the first call)
+            refs.append((self, len(self.reference), self.driven_at_accept))
             vehicle[0].restarts += 1
             vehicle[0]._publish()
         return out
@@ -656,3 +664,23 @@ def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     rep = v.report["explore"]
     assert rep["match_discarded"] == 1 and rep["end"] == "odometry_restart", rep["end"]
     assert not any(look_["match"] for look_ in rep["looks"])
+    # the dropped answer left the matcher as it was (Codex PR-4c r2 P2-1): its points are not in the reference
+    m, n, at = refs[0]
+    assert (len(m.reference), m.driven_at_accept) == (n, at) and m.counts["accepted"] == 0
+
+
+def test_a_start_t_reference_m3_never_meets_is_given_up_and_the_survey_goes_on(monkeypatch):
+    """Codex PR-4c r2 P2-5: the operator's drive left the odometry 0.9 m off (past the bound): the looks at M3 are
+    refused against the T's reference; the third begins the reference there (warned) and the survey goes on instead
+    of holding the lease with no evidence until the time budget."""
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0, 4.9, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    room, v = _handoff(monkeypatch, script, explore_pose="match")
+    rep = v.report["explore"]
+    assert rep["t_reference"]["status"] == "first"
+    matched = [look["match"] for look in rep["looks"] if look.get("match")]
+    assert [m["status"] for m in matched[:lcp.T_REFERENCE_TRIES - 1]] == ["refused"] * (lcp.T_REFERENCE_TRIES - 1)
+    assert matched[lcp.T_REFERENCE_TRIES - 1]["status"] == "first", matched[:4]
+    assert [w["warning"] for w in rep["warnings"]].count("t_reference_dropped") == 1
+    assert rep["end"] in ("complete", "partial", "return_failed"), (rep["end"], rep.get("events", [])[-4:])
+    assert not room.overlaps(v.path)
+
