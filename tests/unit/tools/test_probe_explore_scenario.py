@@ -728,23 +728,21 @@ def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch)
     assert not any((look.get("skipped") or {}).get("used_before") for look in rep["looks"][-3:])
 
 
-def test_the_permit_region_is_moved_into_the_site_frame_by_the_poses_of_one_state():
+def test_the_permit_region_is_kept_relative_to_the_truck_and_placed_at_the_pose_believed_later():
     # PR-4d: the permit keeps its own frame (here 2 m and 90 degrees off the site's); a region 1 m ahead and 0.4 m to
-    # the right of the permit's rear axle lands 1 m ahead and 0.4 m to the right of the site pose the leg drove on
-    site = (3.0, 1.0, math.radians(-50))
+    # the right of the permit's rear axle in the state the leg stopped on lands 1 m ahead and 0.4 m to the right of
+    # whatever pose the explorer believes after the stand's look (Codex PR-4d r1 P2-3)
     q = (-2.0, 5.0, math.radians(40))
     c, s = math.cos(q[2]), math.sin(q[2])
     cell = (q[0] + 1.0 * c + 0.4 * s, q[1] + 1.0 * s - 0.4 * c)
-    events = [{"event": "permit_blocked", "pose": {"x_m": 9.0, "y_m": 9.0, "yaw_rad": 0.0},
-               "permit": {"blocked": "occupied", "pose": [0.0, 0.0, 0.0], "region_xy_m": [[0.0, 0.0, 0.1, 0.1]]}},
-              {"event": "stuck"},
-              {"event": "permit_blocked", "pose": {"x_m": site[0], "y_m": site[1], "yaw_rad": site[2]},
-               "permit": {"blocked": "occupied", "pose": list(q), "region_xy_m": [[*cell, 0.3, 0.1]]}}]
-    (x, y, length, width, yaw), = lcp.permit_region_site(events)
-    cs, ss = math.cos(site[2]), math.sin(site[2])
-    assert (x, y) == pytest.approx((site[0] + 1.0 * cs + 0.4 * ss, site[1] + 1.0 * ss - 0.4 * cs))
-    assert (length, width) == (0.3, 0.1) and yaw == pytest.approx(site[2] - q[2])
-    # the last block decides: one for another reason (or without a region) gives none
-    other = {"event": "permit_blocked", "pose": {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0},
-             "permit": {"blocked": "unknown", "pose": [0, 0, 0], "region_xy_m": [[0, 0, 0.1, 0.1]]}}
-    assert lcp.permit_region_site(events + [other]) == [] and lcp.permit_region_site([{"event": "stuck"}]) == []
+    state = {"permit": {"limit_mps": 0.0, "blocked": "occupied", "pose": list(q), "region_xy_m": [[*cell, 0.3, 0.1]]}}
+    rel = lcp.permit_region_rel(state, (3.0, 1.0, 0.0))
+    later = (3.1, 0.9, math.radians(-50))  # the look moved the believed pose
+    (x, y, length, width, yaw), = lcp.place_rel(rel, later)
+    cs, ss = math.cos(later[2]), math.sin(later[2])
+    assert (x, y) == pytest.approx((later[0] + 1.0 * cs + 0.4 * ss, later[1] + 1.0 * ss - 0.4 * cs))
+    assert (length, width) == (0.3, 0.1) and yaw == pytest.approx(later[2] - q[2])
+    # only a state the permit holds on occupied cells with a region (r1 P2-2: never an older block's)
+    for pm in ({"limit_mps": 0.1}, {"blocked": "unknown", "limit_mps": 0.0}, {"region_xy_m": []}):
+        assert lcp.permit_region_rel({"permit": {**state["permit"], **pm}}, (0, 0, 0)) == []
+    assert lcp.permit_region_rel(state, None) == [] and lcp.permit_region_rel(None, (0, 0, 0)) == []

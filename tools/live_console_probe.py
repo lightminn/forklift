@@ -1849,29 +1849,31 @@ async def tour_scenario(p: Probe, args):
 T_REFERENCE_TRIES = 3
 
 
-def permit_region_site(events):
-    """The last permit block of a leg on occupied cells, its region (the permit's snapshot frame, axis-aligned) in
-    the site frame: each rectangle moved by the site pose the leg drove on against the permit's own pose of the same
-    state (both the rear axle), so whatever frame the permit keeps (SLAM o odometry, the bridge's odometry) is
-    never needed. [] when there is none."""
-    for ev in reversed(events or []):
-        if ev.get("event") != "permit_blocked":
-            continue
-        pm, ps = ev.get("permit") or {}, ev.get("pose") or {}
-        if (pm.get("blocked") != "occupied" or not pm.get("region_xy_m") or pm.get("pose") is None
-                or ps.get("x_m") is None):
-            return []
-        q = [float(v) for v in pm["pose"]]
-        site = (float(ps["x_m"]), float(ps["y_m"]), float(ps["yaw_rad"]))
-        c, s_ = math.cos(q[2]), math.sin(q[2])
-        out = []
-        for x, y, length, width in pm["region_xy_m"]:
-            u, v = (x - q[0]) * c + (y - q[1]) * s_, -(x - q[0]) * s_ + (y - q[1]) * c
-            cs, ss = math.cos(site[2]), math.sin(site[2])
-            out.append((site[0] + u * cs - v * ss, site[1] + u * ss + v * cs, float(length), float(width),
-                        site[2] - q[2]))
-        return out
-    return []
+def permit_region_rel(state, site_pose) -> list:
+    """The drive permit's occupied region of ``state`` -- the state the leg stopped on (Codex PR-4d r1 P2-2: the
+    driver's block events mark only a block's start, an older or another block's) -- relative to the truck: each
+    rectangle (the permit's snapshot frame, axis-aligned) against the permit's own pose of that state as (u, v, length,
+    width, yaw) in the rear-axle frame. Placed later at the pose the explorer then believes (a standing look may move
+    it; r1 P2-3), whatever frame the permit keeps. [] unless the permit holds the truck (limit 0) on occupied cells
+    with a region, or without ``site_pose``."""
+    pm = (state or {}).get("permit") or {}
+    if (site_pose is None or pm.get("limit_mps") != 0.0 or pm.get("blocked") != "occupied"
+            or not pm.get("region_xy_m") or pm.get("pose") is None):
+        return []
+    q = [float(v) for v in pm["pose"]]
+    c, s_ = math.cos(q[2]), math.sin(q[2])
+    out = []
+    for x, y, length, width in pm["region_xy_m"]:
+        u, v = (x - q[0]) * c + (y - q[1]) * s_, -(x - q[0]) * s_ + (y - q[1]) * c
+        out.append((u, v, float(length), float(width), -q[2]))
+    return out
+
+
+def place_rel(rel, rear) -> list:
+    """``permit_region_rel``'s rectangles at the rear-axle pose ``rear`` (site frame): (x, y, length, width, yaw)."""
+    c, s_ = math.cos(rear[2]), math.sin(rear[2])
+    return [(rear[0] + u * c - v * s_, rear[1] + u * s_ + v * c, length, width, rear[2] + yaw)
+            for u, v, length, width, yaw in rel]
 
 
 async def explore_scenario(p: Probe, args):
@@ -2569,6 +2571,11 @@ async def explore_scenario(p: Probe, args):
                     p.arm_gen, driver.arm_gen = driver.arm_gen, None
                 if command is not None:
                     await p.teleop(*command, True)
+            # the state the leg stopped on, with the site pose it drove on, for the permit's region (PR-4d)
+            stop_state = p.state
+            stop_site = leg_state(stop_state)
+            stop_site = None if stop_site is None or (stop_site.get("pose") or {}).get("x_m") is None else (
+                float(stop_site["pose"]["x_m"]), float(stop_site["pose"]["y_m"]), float(stop_site["pose"]["yaw_rad"]))
             await hold_until_standing(15.0)
             moved = float(d.plan.length_m) if leg_end == "arrived" else float(driver.best)
             now_driven = odom_driven_of(p.state)
@@ -2609,11 +2616,13 @@ async def explore_scenario(p: Probe, args):
                 # 적용안"): the occupied region the permit grew round them goes into the next plans as a temporary
                 # obstacle -- else the planner, keeping its own clearance from what it mapped, gives the same path
                 # back (Isaac crate match, 2026-12-13: three returns held at their start on a cell 0.4 m off the side)
-                region = permit_region_site(driver.events)
+                region = permit_region_rel(stop_state, stop_site)
                 if region:
+                    # placed at the pose the explorer believes now -- after this stand's look, which may have moved it
                     here_ = pose_of(p.state)
-                    here_ = rear if here_ is None else to_site(here_, start_t)
-                    rep["legs"][-1]["permit_region"] = {"rects": len(region), "cells": ex.hold_region(region, here_)}
+                    here_ = stop_site if here_ is None else to_site(here_, start_t)
+                    rep["legs"][-1]["permit_region"] = {"rects": len(region),
+                                                         "held": ex.hold_region(place_rel(region, here_), here_)}
             ex.report(outcome)
         rep["summary"] = ex.summary()
     rep["end"] = end or ex.end

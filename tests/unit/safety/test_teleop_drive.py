@@ -432,6 +432,9 @@ def test_a_blocked_answer_records_what_it_met_and_a_free_one_clears_it():
     ys = [(r[1] - r[3] / 2, r[1] + r[3] / 2) for r in region]
     assert all(r[0] == pytest.approx(1.325) and r[2] == pytest.approx(0.05) for r in region)
     assert min(a for a, _ in ys) < -0.3 and max(b for _, b in ys) > 0.3  # past the arc's own cells, within 0.5 m
+    # asked again on the same snapshot: the same region, not computed again (Codex PR-4d r1 P2-7)
+    bp.limit(snap, 1, 0.1, {"low": 0.1}, **kw)
+    assert bp.last_block["region_xy_m"] is region
     free_ = snapshot()
     assert bp.limit(free_, 2, 0.1, {"low": 0.1}, **kw)[1] == "ok" and bp.last_block is None
 
@@ -455,3 +458,21 @@ def test_the_outline_distance_is_zero_inside_and_counts_the_parts():
     assert outline_distance_m(0.0, 1.39, (0.0, 0.0, math.pi / 2), FOOT) == pytest.approx(0.10)
     blades = [(Footprint(0.5, 0.0, 0.05), 0.2, 0.75), (Footprint(0.5, 0.0, 0.05), -0.2, 0.75)]
     assert outline_distance_m(1.0, 0.0, (0.0, 0.0, 0.0), blades) == pytest.approx(0.15)
+
+
+def test_the_region_keeps_the_rectangles_of_the_blocked_cells_first():
+    # Codex PR-4d r1 P2-7: past the cap, the rectangles holding a blocked cell stay (row order dropped them)
+    from forklift_core.safety import teleop_drive as td
+
+    snap = snapshot()
+    for k in range(40):  # a diagonal wall: one rectangle a cell
+        snap.state[40 + k, 20 + k] = OCCUPIED
+    seeds = [(40 + k, 20 + k) for k in (30, 31)]
+    old = td.REGION_RECTS_KEPT
+    td.REGION_RECTS_KEPT = 4
+    try:
+        rows = td.BundlePermit(CONFIG)._region_rows(snap, seeds)
+    finally:
+        td.REGION_RECTS_KEPT = old
+    centres = {(round(-1.0 + (i + 0.5) * 0.05, 3), round(-3.0 + (j + 0.5) * 0.05, 3)) for i, j in seeds}
+    assert len(rows) == 4 and centres <= {(r[0], r[1]) for r in rows}

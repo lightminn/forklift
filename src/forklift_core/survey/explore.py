@@ -51,16 +51,23 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from ..planning.geometry import Bounds, Footprint, Pose2D
+from ..planning.geometry import (
+    Bounds,
+    Footprint,
+    Pose2D,
+    Rectangle,
+    collision_free_pose,
+)
 from ..planning.grid_collision import OccupancyGrid, make_checker
 from ..planning.hybrid_astar import PlannerConfig, PlanResult, plan_hybrid_astar
 from ..planning.pallet_mission import RETURN_START_BACKOFF_CAP_M, _backed_off
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
+_NO_BOUNDS = Bounds(-1e6, 1e6, -1e6, 1e6)  # a rectangle against the outline alone
 
 
 @dataclass(frozen=True)
@@ -182,9 +189,6 @@ class ExploreMap:
         # in the pass/hit counts (no frontier, no gain, no wall over a known free cell), cleared by the next scan
         # placed with confidence (Codex PR-4c r2 P2-4: counted as hits, two refused scans turned a free cell occupied)
         self.soft = np.zeros((self.nx, self.ny), bool)
-        # the occupied region round the cells the drive permit blocked a stalled leg on (PR-4d), as the permit's own grid
-        # grows them: a temporary obstacle for the next plans only, cleared when a leg arrives or stops to look
-        self.held = np.zeros((self.nx, self.ny), bool)
         cx = self.x0 + (np.arange(self.nx) + 0.5) * r
         cy = self.y0 + (np.arange(self.ny) + 0.5) * r
         self.cx, self.cy = np.meshgrid(cx, cy, indexing="ij")
@@ -322,6 +326,9 @@ class Explorer:
         self.return_tries = 0
         self.return_look_stops = 0
         self.resume: dict | None = None  # a goto cut by a look stop: its goal is planned again first (PR-4c)
+        # the permit's region round a stalled leg (PR-4d): held for the next decision, in force while it plans
+        self.held_rects: list = []
+        self._held_now: list = []
         self.pending: dict | None = None
         self.events: list = []
 
@@ -332,24 +339,23 @@ class Explorer:
 
     def hold_region(self, rects, rear: tuple) -> int:
         """The drive permit's occupied region round the cells it held a stalled leg on (PR-4d, plan 6.7 "재발 시
-        적용안"): ``rects`` (x, y, length, width, yaw) in the site frame. Every cell a rectangle (grown half a cell)
-        covers is a temporary obstacle for the next plans -- the planner keeps its own 0.10 m from what it mapped while
-        the permit's grid marks the same things wider (Isaac 27499: 0.18-0.26 m at 1-2 m), so the same path came back
-        from every replan. Cells inside the truck's outline at ``rear`` are left out (the truck stands there). Cleared
-        when a leg arrives or stops to look. Returns the cells added."""
-        m = self.map
-        add = np.zeros_like(m.held)
-        h = self.cfg.resolution_m / 2.0
+        적용안"): ``rects`` (x, y, length, width, yaw) in the site frame, obstacles at their own geometry for the next
+        decision's plans only -- the planner keeps its 0.10 m from what it mapped while the permit's grid marks the
+        same things wider (Isaac 27499: 0.18-0.26 m at 1-2 m), so the same path came back from every replan. A
+        rectangle under the truck at ``rear`` (it stands there) or on the home T's outline with the clearance (the way
+        home must stay a goal; Codex PR-4d r1 P2-1) is left out. Returns how many are held."""
+        keep = []
         for x, y, length, width, yaw in rects:
-            c, s_ = math.cos(yaw), math.sin(yaw)
-            u = (m.cx - x) * c + (m.cy - y) * s_
-            v = -(m.cx - x) * s_ + (m.cy - y) * c
-            add |= (np.abs(u) <= length / 2 + h) & (np.abs(v) <= width / 2 + h)
-        add &= ~_inside_outline(m.cx, m.cy, rear, self.footprint, 0.0)
-        new = int((add & ~m.held).sum())
-        m.held |= add
-        self._event("permit_region", rects=len(rects), cells=new, held=int(m.held.sum()))
-        return new
+            r = Rectangle(float(x), float(y), max(float(length), 1e-3), max(float(width), 1e-3), float(yaw))
+            if not collision_free_pose(Pose2D(*rear), [r], self.footprint, _NO_BOUNDS, margin_m=0.0):
+                continue
+            if not collision_free_pose(Pose2D(*self.home), [r], self.footprint, _NO_BOUNDS,
+                                       margin_m=self.planner.clearance_m):
+                continue
+            keep.append(r)
+        self.held_rects = keep
+        self._event("permit_region", rects=len(rects), held=len(keep))
+        return len(keep)
 
     def move_start(self, rear: tuple) -> None:
         """The handover pose as the standing-look match placed it (PR-4c: M3 against the start T's reference): the
@@ -377,7 +383,6 @@ class Explorer:
         for pose in {self.start, self.home}:
             body |= _inside_outline(self.map.cx, self.map.cy, pose, self.footprint, self.cfg.body_margin_m)
         blocked |= self.map.soft & ~body
-        blocked |= self.map.held
         return OccupancyGrid(self.map.x0, self.map.y0, self.cfg.resolution_m, blocked)
 
     def free_cells(self, states: np.ndarray | None = None) -> int:
@@ -426,6 +431,15 @@ class Explorer:
 
     # -- decisions ------------------------------------------------------------------------------------------------
     def decide(self, rear: tuple, now_s: float, driven_m: float) -> Decision:
+        # the permit's region (PR-4d) is for this decision's plans only: a region the permit no longer sees (a ghost
+        # of the odometry, a person who walked on) is never kept past it (Codex PR-4d r1 P2-1)
+        self._held_now, self.held_rects = self.held_rects, []
+        try:
+            return self._decide(rear, now_s, driven_m)
+        finally:
+            self._held_now = []
+
+    def _decide(self, rear: tuple, now_s: float, driven_m: float) -> Decision:
         if self.end is not None:
             return Decision("done", end=self.end)
         if self.map.scans < self.cfg.min_scans:
@@ -458,7 +472,7 @@ class Explorer:
                 self.pending = {"cluster": r["cluster"], "unknown_before": r["unknown_before"], "kind": "goto",
                                 "goal": r["goal"]}
                 self._event("resume", cluster=list(r["cluster"]), length_m=float(plan.length_m))
-                return Decision("goto", plan=plan, cluster=r["cluster"])
+                return Decision("goto", plan=self._prefix_leg(plan), cluster=r["cluster"])
             else:
                 self._event("resume_failed", cluster=list(r["cluster"]), status=plan.status)
         if self.mode == "explore":
@@ -545,7 +559,7 @@ class Explorer:
                                     "goal": tuple(goal)}
                     self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score,
                                 length_m=float(plan.length_m), budget_left_m=float(budget_left_m))
-                    return Decision("goto", plan=plan, cluster=key, note={"gain": gain})
+                    return Decision("goto", plan=self._prefix_leg(plan), cluster=key, note={"gain": gain})
             if any(self._goal_key(c[2]) not in done for c in mine):
                 untried_left = True
             else:
@@ -558,6 +572,10 @@ class Explorer:
                 self._fail(key, "no_candidate", free_now)
             elif key in exhausted and key not in self.budget_limited:
                 self.tried_goals.pop(key, None)
+                if self._held_now:
+                    # the permit's region (PR-4d) was in these plans: no failure for a cluster it may have cut off
+                    # -- the region is gone at the next decision (Codex PR-4d r1 P2-6)
+                    continue
                 self._fail(key, "plan_failed", free_now)
         limited = self.budget_limited & {self._key(m) for m in clusters}
         if limited and not untried_left:
@@ -593,7 +611,7 @@ class Explorer:
             if plan.success:
                 self.pending = {"kind": "return"}
                 self._event("return", length_m=float(plan.length_m), try_=self.return_tries)
-                return Decision("return", plan=plan)
+                return Decision("return", plan=self._prefix_leg(plan))
         self._event("return_plan_failed", try_=self.return_tries, status=plan.status)
         return Decision("wait", note={"return_try": self.return_tries})
 
@@ -601,9 +619,15 @@ class Explorer:
         """Close the last drive: ``arrived`` or a stall/permit stop reason (standing scans already observed); ``look``
         is a leg cut short on purpose to look and match (PR-4c) -- neither a cluster's failure nor a return attempt."""
         p, self.pending = self.pending, None
-        if outcome in ("arrived", "look") and self.map.held.any():
-            self.map.held[:] = False  # the truck got past it (PR-4d): the permit's region was for the replans only
-            self._event("permit_region_cleared", outcome=outcome)
+        if p is not None and p.get("prefix") and outcome == "arrived":
+            # the straight backoff driven as its own leg (PR-4d): a step, not the leg -- a goto goes on to its goal
+            # (as after a look stop), a return is no attempt
+            self._event("backoff_done", kind=p["kind"])
+            if p["kind"] == "goto":
+                self.resume = {k: p[k] for k in ("cluster", "unknown_before", "goal")}
+            elif p["kind"] == "return":
+                self.return_tries = max(0, self.return_tries - 1)
+            return
         if outcome == "look" and p is not None and p["kind"] == "return":
             # the standing-look match's stop on the way home (PR-4c): the truck drove part of the return and stopped
             # to look -- a step home, not a failed attempt (up to return_look_stops); the next decision plans the
@@ -695,21 +719,44 @@ class Explorer:
         config = planner or self.planner
         bounds = self.search_bounds(rear)
 
-        def plan_from(start: Pose2D) -> PlanResult:
-            return plan_hybrid_astar(start, Pose2D(*goal), (), self.footprint, bounds, config, occupancy=grid,
+        held = list(self._held_now)
+        start = Pose2D(*rear)
+
+        def plan_from(start_: Pose2D) -> PlanResult:
+            return plan_hybrid_astar(start_, Pose2D(*goal), held, self.footprint, bounds, config, occupancy=grid,
                                      deadline=time.monotonic() + limit)
 
-        start = Pose2D(*rear)
         direct = plan_from(start)
-        if direct.status != "invalid_start" or not self.map.held.any() or self.cfg.held_backoff_m <= 0.0:
+        if (direct.status != "invalid_start" or not held or self.cfg.held_backoff_m <= 0.0
+                or not make_checker((), self.footprint, bounds, grid).free(rear, config.clearance_m)):
+            # (a start the map alone already refuses is not the region's doing: no backoff for it, r1 P2-4)
             return direct
-        # the permit's region (PR-4d) leaves the start inside the clearance: straight back first, the straight checked
-        # against the truck's own outline only, the plan from its end at the full clearance (real 8.1 #919's rule)
-        out = _backed_off(start, direct, plan_from, (), self.footprint, bounds, config.clearance_m, (), 0.0,
+        # the permit's region (PR-4d) leaves the start inside the clearance: straight back first -- its end clear of
+        # the region and the map at the full clearance, the straight itself of the region at its own geometry and the
+        # map with the outline alone -- and the plan from its end (real 8.1 #919's rule)
+        out = _backed_off(start, direct, plan_from, held, self.footprint, bounds, config.clearance_m, held, 0.0,
                           self.cfg.held_backoff_m, grid)
         rec = getattr(out, "start_backoff", None) or {}
         self._event("start_backoff", status=rec.get("status"), length_m=rec.get("length_m"), plan=out.status)
         return out
+
+    def _prefix_leg(self, plan: PlanResult) -> PlanResult:
+        """A plan that starts with the region's straight backoff (PR-4d) is driven in two legs: the straight first,
+        alone -- joined, a rest that also starts in reverse is one gear segment with it and the tracker steers before
+        the straight ends (Codex PR-4d r1 P2-5) -- then the next decision plans on from its end."""
+        rec = getattr(plan, "start_backoff", None) or {}
+        if rec.get("status") != "prefix" or self.pending is None:
+            return plan
+        length = float(rec["length_m"])
+        sx, sy, syaw = (float(v) for v in plan.poses[0])
+        n = max(1, int(math.ceil(length / 0.04)))
+        f = np.linspace(0.0, 1.0, n + 1)
+        poses = np.column_stack((sx - f * length * math.cos(syaw), sy - f * length * math.sin(syaw),
+                                 np.full(n + 1, syaw)))
+        self.pending["prefix"] = True
+        self._event("backoff_leg", kind=self.pending["kind"], length_m=length)
+        return replace(plan, poses=poses, directions=np.full(n + 1, -1, dtype=np.int8), curvatures_inv_m=np.zeros(n + 1),
+                       length_m=length)
 
     def _goal_key(self, goal: tuple) -> tuple:
         return (round(goal[0], 2), round(goal[1], 2), round(math.remainder(goal[2], 2 * math.pi), 2))
