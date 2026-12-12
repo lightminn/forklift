@@ -1,9 +1,10 @@
 """Real play PR-2b (docs/plans/2026-12-12-real-play-compensation.md section 6): the closed loop once with a fixed
-steering dead band in the model's plant and the LiDAR cast from the wheel-side truth -- S10-A with the compensation
-absent against the same run with a matching ``play_compensation`` entry. The wheel starts 0.03 rad off the motor, so
-without the compensation the loop's odometry (on the motor) and the truth part from the first metre; with it the
-standing presteer finds the contact side and the odometry turns with the wheel estimate. The end row's
-``hil_wheel_truth`` is the gap. Synthetic: the play, the start offset and the plant are not truck values.
+steering dead band in the model's plant and the LiDAR cast from the wheel-side truth -- the full transport (its
+transport leg turns to the destination at (4.0, -1.5, -90 deg)) with the compensation absent against the same run with
+a matching ``play_compensation`` entry. The wheel starts in the middle of its play, so the straight approach is the
+same in both; on the turns the wheel lags the motor by the half play, which the loop's odometry (on the motor) does not
+see without the compensation, and does see (and the inverse closes) with it. The end row's ``hil_wheel_truth`` is the
+gap between the loop's pose and the truth. Synthetic: the play and the plant are not truck values.
 CPU: 4 or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -24,9 +26,11 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tests" / "unit" / "plant"))
 import test_real_run_hil as base  # noqa: E402
+import test_real_run_hil_transport as tp  # noqa: E402
 from test_real_play import entry  # noqa: E402
 
-PLAY = "0.04:0.03:0.03"  # the plant: half up 0.04, half down 0.03, the wheel starting 0.03 above the motor
+PLAY = "0.04:0.03:0.0"  # the plant: half up 0.04, half down 0.03, the wheel starting on the motor
+CONDITIONS = ["unloaded_forward", "unloaded_reverse", "loaded_forward", "loaded_reverse"]
 
 
 @pytest.fixture(scope="module")
@@ -47,40 +51,48 @@ def vehicle_with_entry(tmp: Path) -> Path:
     data = yaml.safe_load(src.read_text())
     data["chassis_model"] = str((src.parent / data["chassis_model"]).resolve())
     ev = {**entry()["evidence"], "e_up_rad": 0.005, "e_down_rad": 0.005}  # the plant's play is exact
-    data["steering_control"]["play_compensation"] = entry(half_up_rad=0.04, half_down_rad=0.03, evidence=ev)
+    data["steering_control"]["play_compensation"] = entry(half_up_rad=0.04, half_down_rad=0.03, evidence=ev,
+                                                          conditions=CONDITIONS)
     out = tmp / "vehicle_play.yaml"
     out.write_text(yaml.safe_dump(data, sort_keys=False))
     return out
 
 
-def s10_with_play(mcu_model, out: Path, extra=()):
+def transport_with_play(mcu_model, tmp: Path, name: str, extra=()):
+    out, state = tmp / name, tmp / f"{name}_state"
     out.mkdir()
-    run = base.Runner(mcu_model, out, duration_s=120, extra_args=["--hil-steer-play", PLAY, *extra])
-    c = base.Console(run.port)
-    try:
-        base.start_s10(c)
-        c.wait(lambda s: s["permit"]["state"] == "LATCHED", 90)
-    finally:
-        c.close()
-        code = run.finish(signal.SIGTERM)
+    tp.closed_record(state)
+    run = base.Runner(mcu_model, out, duration_s=tp.FULL_DURATION_S, mode="default",
+                      extra_args=[*tp.args_for(state), "--hil-steer-play", PLAY, *extra])
+    code = None
+    with tp.session(run) as c, base.explained(run):
+        base.start_s10(c, answer=False)
+        outer = time.monotonic() + tp.FULL_DURATION_S + 180
+        tp.answer_until_ended(c, run, outer - time.monotonic())
+        try:
+            code = run.finish(timeout=max(1.0, outer - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            code = run.finish(signal.SIGTERM, timeout=30)
     rows = run.rows()
-    end = base.complete(rows, code)
     axis = [line.split() for line in (out / "axis.log").read_text().splitlines()]
-    return end, rows, axis
+    return base.end_of(rows), rows, axis, code
 
 
 def test_the_compensation_keeps_the_loop_on_the_wheel_side_truth(mcu_model, tmp_path):
-    none_end, _, none_axis = s10_with_play(mcu_model, tmp_path / "none")
-    fixed_end, fixed_rows, fixed_axis = s10_with_play(mcu_model, tmp_path / "fixed",
-                                                      extra=["--vehicle", str(vehicle_with_entry(tmp_path))])
-    for end, axis in ((none_end, none_axis), (fixed_end, fixed_axis)):
-        assert [e["reason"] for e in end["results"]] == ["s10_lifted"], end
-        tr = end["hil_wheel_truth"]
-        assert tr["steer_play"] == [0.04, 0.03, 0.03] and tr["states"] > 100
+    none_end, _, none_axis, _ = transport_with_play(mcu_model, tmp_path, "none")
+    fixed_end, fixed_rows, fixed_axis, code = transport_with_play(
+        mcu_model, tmp_path, "fixed", extra=["--vehicle", str(vehicle_with_entry(tmp_path))])
+    n, f = none_end["hil_wheel_truth"], fixed_end["hil_wheel_truth"]
+    print(f"\nHIL play none ({none_end['reason']}): {n}\nHIL play fixed ({fixed_end['reason']}): {f}")
+    for tr, axis in ((n, none_axis), (f, fixed_axis)):
+        assert tr["steer_play"] == [0.04, 0.03, 0.0] and tr["states"] > 100
         # the mirror is the plant's wheel (the KTH's counts and the STATE rate apart)
         assert all(len(r) == 10 for r in axis)
         assert abs(tr["wheel_rad"] - float(axis[-1][9])) < 0.004, (tr["wheel_rad"], axis[-1])
+    # the compensated run completes the mission on the truth
+    end = base.complete(fixed_rows, code)
+    assert end["reason"] == "mission_done", end["reason"]
     assert any(r.get("t") == "play_compensation" for r in fixed_rows)
-    n, f = none_end["hil_wheel_truth"], fixed_end["hil_wheel_truth"]
-    print(f"\nHIL play none: {n}\nHIL play fixed: {f}")
-    assert f["max_gap_m"] < n["max_gap_m"] and f["final_gap_yaw_rad"] < n["final_gap_yaw_rad"], (n, f)
+    # without it the turns part the loop from the truth; with it the gap stays well under half of that
+    assert n["max_gap_yaw_rad"] > 0.02, n
+    assert f["max_gap_yaw_rad"] < 0.5 * n["max_gap_yaw_rad"] and f["max_gap_m"] < n["max_gap_m"], (n, f)
