@@ -22,8 +22,9 @@
 - **이 장의 손작업은 텔레옵 서비스를 내린 채로 한다.** 앞 장의 조사가 끝에서 `forklift-console` 을 다시 켜므로, 시작 전에
   `systemctl --user stop forklift-console` 을 치고 이 장이 끝나면 `systemctl --user start forklift-console` 로 되돌린다.
   서비스가 MCU 와 카메라를 쥐고 있으면 `bringup`·사전 점검·운영 실행·관측이 장치 잠금에, `imu-level` 이 카메라 잠금에 걸린다.
-  스캔 서비스(`forklift-scan`)는 관측과 운영에 필요하므로 켜 둔다. 예외는 콘솔이 있어야 하는 두 칸이다. 1.4 의 승강 높이
-  맞추기와 1.5 받침대의 콘솔 STOP·게임패드 놓음 시험에서만 콘솔을 켜고, 끝나면 다시 내려 MCU 를 넘긴 뒤 다음 보드 줄을 친다.
+  스캔 서비스(`forklift-scan`)는 관측과 운영에 필요하므로 켜 둔다. 예외는 콘솔이 있어야 하는 칸이다. 1.2a 의 일반 ARM 확인,
+  1.4 의 승강 높이 맞추기, 1.5 받침대의 콘솔 STOP·게임패드 놓음 시험, 1.7 의 원격조종에서만 콘솔을 켜고, 끝나면 다시 내려 MCU 를
+  넘긴 뒤 다음 보드 줄을 친다(예: 1.2a 뒤 1.3 의 `bringup` 전에 `systemctl --user stop forklift-console`).
 - 보드 줄의 `D` 는 실행마다 새 폴더다: `D=~/hwday/<이름>_$(date +%H%M%S) && mkdir -p $D`.
 
 ## 0. 설정 파일을 먼저 확정하고, 결속 항목은 맨 끝에 쓴다
@@ -278,7 +279,7 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
     움직였는지(내려앉음 여부)를 근거에 남긴다(`2026-11-26-real-operating-assembly.md` 311).
   - 재부팅 뒤 Jetson 이 다시 뜨면 텔레옵 서비스를 내렸다가 다음 줄로 간다. 콘솔을 다시 쓸 때는 노트북에서
     `HW_DAY=<날> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` 로 켠다(재부팅 뒤 첫 NTP 동기에서 5 분을 기다린다 —
-    순서표 ①a 로 실차 확인이 끝나기 전에는 이 대기를 빼지 않는다).
+    순서표 ①a 로 실차 확인이 끝나기 전에는 이 대기를 빼지 않는다. 시계가 아직 동기되지 않았으면 이 줄은 기다리지 않으므로, 그 세션에서 `clock_rate` 로 무장이 풀리면 순서표 ① 의 대체 줄대로 한다).
 
 ### 1.6 C13 파일 수정 → 결속 항목 기록 (날 D)
 
@@ -289,14 +290,17 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
    - `obstacle_layer_real.yaml` `permission.latency_s`·`decel_mps2` 와 그 `stop_model` provenance
    - `obstacle_layer.yaml` `latency_budget.seconds` 와 provenance (`tools/real_layer_budget.py` 는 층 계산 시간만 재므로 이
      값의 근거가 아니다)
-   - `safety_watch.yaml` `current`(S3)·`wheel`(S8)
-2. 0 절의 파일이 모두 확정됐는지 본 뒤 다섯 해시를 낸다.
+   - `safety_watch.yaml` `current`(S3)·`wheel`(S8). **이 두 값을 재는 줄은 이 장에도 순서표에도 없다**(2026-12-12 모의 점검:
+     S3 무부하 최대 속도·전류 측정 줄이 없고, `wheel` 문턱을 S8 기록에서 내는 방법도 적혀 있지 않다). 둘 다 `measured: false`
+     면 C13 이 거부하므로(`precondition:C13:watch:current|wheel:unmeasured`), 측정 줄을 더하거나 총괄의 예외 결정이 있어야 한다.
+2. 0 절의 파일과 4 절 `imu-level`(`safety_watch.yaml` 을 바꾼다)이 모두 확정됐는지 본 뒤 다섯 해시를 낸다.
    ```bash
    sha256sum config/real/obstacle_layer_real.yaml config/real/obstacle_layer.yaml \
      config/obstacle_odometry_age_team_spec.json "$(readlink -f config/real/vehicle.yaml)" config/real/safety_watch.yaml \
      config/real/lidar.yaml
    ```
-3. 최종 S5(1.5)와 C14(3 절)를 이 확정본 위에서 돌린다.
+3. 최종 S5(1.5)를 이 확정본 위에서 돌린다. C14(3 절)는 운영 판정의 경고 항목이고, 재생 IMU 상한 PR 전에는 재생이 거부되므로
+   그 PR 이 들어간 날에만 같은 확정본 위에서 돌린다.
 4. 마지막으로 `s10_preconditions.yaml` 에 `s5_safety`(binds `board_serial`·`product`·`stop_files`)·`stop_model`(binds
    `stop_files`·`lidar_sha256`)·`jetson_load` 를 쓴다. `stop_files` 의 키는 `layer`·`budget`·`odometry_age`·`vehicle`·`watch`다.
 
@@ -305,15 +309,14 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
 스캔 허가가 새 층마다 곡률 묶음의 호를 다시 설치하는 시간이 주 루프 한 주기에 들어간다
 (`docs/plans/2026-12-11-teleop-permit-cycle.md`). 그 값을 실차에서 기록만 한다. 멈추지 않는다.
 
-1. 차 정지(Jetson 전원만, 실차 날 전에도 된다): `HW_DAY=<날> bash tools/hwday/jetson_compute_cost.sh run`.
-   결과 폴더의 `permit_install.txt` 에 호 3·18·34·65 개 묶음의 양방향 설치 시간이 있다. 순서표 ⑨b 와 같은 실행이다 — 이미
-   쳤으면 그 결과를 쓴다.
-2. 원격조종(운영 브리지, 바닥): 직진 → 반 조향 → 끝 조향을 각각 몇 초씩 몰고 STOP 한다.
+1. 차 정지(Jetson 전원만, 실차 날 전에도 된다; 순서표 ⑨b 를 이미 쳤으면 건너뛴다): `HW_DAY=<날> bash tools/hwday/jetson_compute_cost.sh run`.
+   결과 폴더의 `permit_install.txt` 에 호 3·18·34·65 개 묶음의 양방향 설치 시간이 있다(순서표 ⑨b 와 같은 실행).
+2. 콘솔을 켜고(`systemctl --user start forklift-console`) 원격조종(운영 브리지, 바닥): 직진 → 반 조향 → 끝 조향을 각각 몇 초씩 몰고 STOP 한다.
 3. 그 기록으로 `python tools/hwday/teleop_cycle_summary.py <기록.jsonl>` 를 돌려 다음을 적는다.
    - 커널(`numba` 여야 한다)
    - 무장 중 `cycle_gap_ms` 최대
    - 1 s 창 안 40 ms 초과 최대 개수(3 이면 `loop_slow` 로 멈춘다)
-   - DRIVE 송신 간격 최대
+   - 무장 주기 시작 간격 최대(`armed_cycle_interval_ms_max`: DRIVE 송신 간격의 위쪽 근사이지 송신 시각 자체가 아니다)
    - 설치 횟수·호 수 최대·설치 시간 최대
 4. 수치는 총괄에 보낸다. 비동기 설치 재설계와 호 줄이기 중 무엇을 할지는 총괄이 정한다.
 
