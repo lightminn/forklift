@@ -158,6 +158,9 @@
 
 ### 1.4 C11 `lift` (약 10 분, 낙하 방지 블록과 함께)
 
+- 처음 한 번, 대표 팔레트로 한다(사용자 결정 2026-12-12). 다른 팔레트를 운반하면 거부 대신 운영 시작 C11 경고(시험한
+  팔레트와 이번 팔레트 이름)로 진행한다. 기록이 없거나 `test_pallet` 이 비면 그대로 거부다.
+
 - 최종 이미지에서 한다(C11 은 그 보드의 일련번호에 묶인다). `bringup.py commission` 은 시운전 이미지에서만 돌고 최종 정상
   이미지에서는 ARM 전에 거부된다(`bringup.py` 840). 그래서 승강 시운전 축으로 높이를 잡아 보는 것은 최종 굽기 **앞**의 예비
   시험으로만 한다.
@@ -192,7 +195,8 @@
     sag_limit_cm: <cm>
     sag_limit_decision_id: lead-2026-12-08-c11-sag-light
   ```
-  `test_pallet` 은 운영 실행이 읽는 S10-A(2 절의 등록본)의 `pallet.id` 와 같아야 하므로 등록 뒤에 쓴다.
+  `test_pallet` 에는 실제로 시험에 쓴 대표 팔레트의 이름(S10-A 등록본의 `pallet.id` 형식)을 쓴다. 이번 운반 팔레트와 다르면
+  C11 경고로 진행한다(사용자 결정 2026-12-12).
 - **0.245 m 행(17-a 받침 집기, 총괄 결정 2026-12-08).** 받침(컨베이어 0.13 m)에서 집는 작업은 운반 높이를 0.24 m 로 올린다.
   `STATE lift_m` 은 다회전 누적이 아니라 한 바퀴 안의 각도(`lift.position`)라, 아직 재지 않은 감속비에서는 높이에 따라 값이
   한 바퀴 돌아(감김) 엉뚱하게 읽힐 수 있다. 그래서 운영 판정은 줄자와 `lift_m` 이 같이 맞은 `hold` 행 가운데 가장 높은 행까지만
@@ -292,7 +296,8 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
      값의 근거가 아니다)
    - `safety_watch.yaml` `current`(S3)·`wheel`(S8). **이 두 값을 재는 줄은 이 장에도 순서표에도 없다**(2026-12-12 모의 점검:
      S3 무부하 최대 속도·전류 측정 줄이 없고, `wheel` 문턱을 S8 기록에서 내는 방법도 적혀 있지 않다). 둘 다 `measured: false`
-     면 C13 이 거부하므로(`precondition:C13:watch:current|wheel:unmeasured`), 측정 줄을 더하거나 총괄의 예외 결정이 있어야 한다.
+     이어도 거부가 아니라 운영 시작 경고다(`precondition:C13:watch:current|wheel:unmeasured`, `NOMINAL_WARN`, 총괄 2026-12-12).
+     값은 순서표 "C13 감시 값" 대로 1 일차 기록으로 정하고, 정하면 이 단계 전에 고친다.
 2. 0 절의 파일과 4 절 `imu-level`(`safety_watch.yaml` 을 바꾼다)이 모두 확정됐는지 본 뒤 다섯 해시를 낸다.
    ```bash
    sha256sum config/real/obstacle_layer_real.yaml config/real/obstacle_layer.yaml \

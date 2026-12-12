@@ -207,6 +207,10 @@ function recordWhy(line) {
   return tail === "unset" ? "기록 없음" : tail ? `어긋남: ${tail}` : "";
 }
 function warnedText(w) {
+  // user decision 2026-12-12: the lift test is not repeated per pallet -- another pallet's test runs warned
+  if (w.file === "record" && w.key === "lift" && w.tested_pallet !== undefined) {
+    return `승강 시험은 다른 팔레트로 함(시험 ${w.tested_pallet} · 이번 ${w.pallet ?? "—"}) — 경고 후 진행`;
+  }
   if (w.file === "record") return `${REC_ITEM[w.key] ?? w.key} ${recordWhy(w.line)} — 경고 후 진행`;
   // plan 2026-12-11-fw-minimal-stops row 24: the board converts the lift heights with another calibration
   if (w.file === "board" && w.key === "vehicle_calibration") return "보정값 불일치: 승강 높이 신뢰 낮음 — 경고 후 진행";

@@ -84,19 +84,23 @@ NOT_C12_C13 = {("vehicle", "teleop_speed_limit"), ("watch", "tilt"), ("watch", "
 NOT_C12_C13_PREFIX = {("vehicle", "lift.")}
 # refusal bundle 2 (docs/plans/2026-12-07-refusal-bundle2-start-placement.md 1.4; user decision 2026-12-05): vehicle
 # accuracy values whose schema-valid ``measured: false`` runs on the written nominal value with a warning
-# (``operating_warnings``) instead of a refusal -- the stop-side ones (encoder_jump_limit.*) and every C13 value stay
-# refusals, and a deleted or null provenance stays ``unmeasured`` / ``provenance_missing``
-NOMINAL_WARN = frozenset(("vehicle", k) for k in ("wheel_counts.left", "wheel_counts.right", "wheel_radius",
-                                                  "steering_map", "wheel_rate_limit", "steering_control",
-                                                  # hardware-day review 1 (b), user decision 2026-12-08: the
-                                                  # feed-forward runs on its written assumption until the floor
-                                                  # duty steps (hw-day row 13)
-                                                  "wheel_feedforward"))
+# (``operating_warnings``) instead of a refusal -- the stop-side ones (encoder_jump_limit.*) and the other C13 values
+# (stop model, latency budget, layer) stay refusals, and a deleted or null provenance stays ``unmeasured`` /
+# ``provenance_missing``
+NOMINAL_WARN = frozenset([("vehicle", k) for k in ("wheel_counts.left", "wheel_counts.right", "wheel_radius",
+                                                   "steering_map", "wheel_rate_limit", "steering_control",
+                                                   # hardware-day review 1 (b), user decision 2026-12-08: the
+                                                   # feed-forward runs on its written assumption until the floor
+                                                   # duty steps (hw-day row 13)
+                                                   "wheel_feedforward")]
+                         # lead 2026-12-12 (truck-day rehearsal, the user's 2026-12-05 rule): no line measures the
+                         # watch thresholds; the watch stays on with its written values and the run starts warned
+                         + [("watch", k) for k in ("current", "wheel")])
 # hardware-day review item 1 (user decision 2026-12-08): the measurement and record items the operating run goes on
 # without, each warned with its reasons (``operating_warnings``) -- C5's load and coverage records, C9's speed approval
 # (and its over_tested / over_approved checks), C10's taped start, C12's firmware build record and C14's Jetson load.
 # The stop-side items stay refusals: C2 (S5 stop test, IWDG), C3, C4, C11 (the lift test and the board's lift rate)
-# and every C13 value (stop model, latency budget, watches)
+# and the C13 values (stop model, latency budget; the watch thresholds are NOMINAL_WARN since 2026-12-12)
 WARN_ITEMS = ("scan_load", "scan_coverage", "s10_speed", "start_taped", "firmware_build", "jetson_load")
 WARN_LIMITS = ("precondition:C9:",)
 SHAPE_WARNINGS = "_warned_shapes"  # load_record's key: a warned item whose shape was wrong (name -> item_shape / binds_shape)
@@ -445,7 +449,9 @@ def _bind_bad(f: Facts, k: str, v) -> bool:
     if k == "lift_rate_mps":
         return not _num_eq(v, f.settings.get("lift_rate_mps"))
     if k == "test_pallet":
-        return v != f.s10a.pallet_id
+        # user decision 2026-12-12 (via the lead): the lift test is not repeated per pallet -- a named pallet other
+        # than this run's is a warning (``lift_pallet_warning``); a record naming none stays refused
+        return not isinstance(v, str) or not v.strip()
     if k == "lift_mechanism":
         return not isinstance(v, str) or not v.strip()
     if k in ("pallet_mass_kg", "board_lift_rate_max_mps", "approved_max_speed_mps", "tested_speed_mps"):
@@ -621,7 +627,7 @@ def _nominal_warned(name: str, key, prov, exc: set) -> bool:
 def operating_warnings(f: Facts) -> list:
     """Refusal bundle 2 (plan 1.4): what the operating run goes on with on nominal values, one
     ``{precondition, file, key, line}`` each -- the LiDAR mount unmeasured, then the C12 accuracy keys in the order the
-    vehicle file lists them. The caller adds the values the run actually applies."""
+    vehicle file lists them, then the C13 watch thresholds (current, wheel). The caller adds the values the run actually applies."""
     out = []
     m = f.lidar.get("mount") if isinstance(f.lidar.get("mount"), dict) else {}
     if m.get("measured") is not True:
@@ -631,11 +637,12 @@ def operating_warnings(f: Facts) -> list:
         out.append({"precondition": "C1", "file": "board", "key": "vehicle_calibration",
                     "line": "precondition:C1:board:vehicle_calibration"})
     exc = _exceptions(f)
-    for key, prov in f.provenance.get("vehicle", ()):
-        if _nominal_warned("vehicle", key, prov, exc):
-            out.append({"precondition": "C12", "file": "vehicle", "key": key,
-                        "line": f"precondition:C12:vehicle:{key}:unmeasured"})
-    return out + record_warnings(f)
+    for name, c in (("vehicle", "C12"), ("watch", "C13")):
+        for key, prov in f.provenance.get(name, ()):
+            if _nominal_warned(name, key, prov, exc):
+                out.append({"precondition": c, "file": name, "key": key,
+                            "line": f"precondition:{c}:{name}:{key}:unmeasured"})
+    return out + record_warnings(f) + lift_pallet_warning(f)
 
 
 def _record_reasons(f: Facts) -> dict:
@@ -662,6 +669,20 @@ def _record_reasons(f: Facts) -> dict:
     if limits:
         out["s10_speed"] = out.get("s10_speed", []) + limits
     return out
+
+
+def lift_pallet_warning(f: Facts) -> list:
+    """C11 (user decision 2026-12-12): a lift test record taken on another pallet than this run's -- the run goes on
+    with one warning naming both; nothing when the record or its pallet is missing or the record is refused otherwise
+    (those are refusals)."""
+    lift = ((f.record or {}).get("items") or {}).get("lift")
+    tested = ((lift.get("binds") or {}) if isinstance(lift, dict) else {}).get("test_pallet")
+    if not isinstance(lift, dict) or lift.get("status") is None or not isinstance(tested, str) or not tested.strip() \
+            or tested == f.s10a.pallet_id or _item_reasons(f, "lift"):
+        return []  # a refused C11 record is told by its refusal alone (Codex C11 r1 P2)
+    line = "precondition:C11:lift:test_pallet"
+    return [{"precondition": "C11", "file": "record", "key": "lift", "line": line, "reasons": [line],
+             "tested_pallet": tested, "pallet": f.s10a.pallet_id}]
 
 
 def record_warnings(f: Facts) -> list:
@@ -853,5 +874,5 @@ def operating_preconditions(f: Facts) -> list:
 
 
 __all__ = ["BOARD_LIFT_RATE_MAX_MPS", "Facts", "GATHER_ERRORS", "HASHED", "ITEMS", "NOMINAL_WARN", "WARN_ITEMS",
-           "image_commit", "record_warnings", "RECORD_YAML", "SCHEMA",
+           "image_commit", "lift_pallet_warning", "record_warnings", "RECORD_YAML", "SCHEMA",
            "STOP_FILES", "calibration_mismatch", "gather", "imu_qualified", "load_record", "operating_preconditions", "operating_warnings"]
