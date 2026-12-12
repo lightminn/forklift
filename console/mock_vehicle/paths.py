@@ -70,8 +70,8 @@ def flips(leg: Leg) -> bool:
 
 
 def line_leg(p0: Pose, p1: Pose, direction: int, speed_mps: float) -> Leg:
-    """A straight leg from p0 to p1 at p0's heading (no turn): the back-off before a reach, and the fallback for a leg
-    that loops."""
+    """A straight leg from p0 to p1 at p0's heading (no turn): the back-off before a reach, and the stand-in for a
+    residual-motion rebuild that loops (a few centimetres)."""
     d = math.hypot(p1.x_m - p0.x_m, p1.y_m - p0.y_m)
     n = max(2, math.ceil(d / 0.04))
     pts = [(p0.x_m + (p1.x_m - p0.x_m) * i / n, p0.y_m + (p1.y_m - p0.y_m) * i / n, p0.yaw_rad, d * i / n, 0.0)
@@ -79,24 +79,32 @@ def line_leg(p0: Pose, p1: Pose, direction: int, speed_mps: float) -> Leg:
     return Leg(points=pts, direction=direction, speed_mps=speed_mps)
 
 
-def reach(p0: Pose, p1: Pose, direction: int, speed_mps: float) -> list[Leg]:
-    """Legs from p0 to p1 driven ``direction``: one Hermite when p1 lies ahead that way and it does not loop; otherwise
-    (p1 behind, or a loop: the goal too close for the turn) first a straight leg the other way along p0's heading, far
-    enough that p1 is MIN_AHEAD_M ahead (plus a margin, more on each retry), then the Hermite. A Hermite that still loops is not driven: a straight leg to
-    p1 at p0's heading instead (a display mock, not a planner -- the real planner's case C)."""
+def reach(p0: Pose, p1: Pose, direction: int, speed_mps: float, ok=None) -> list[Leg] | None:
+    """Legs from p0 to p1 driven ``direction``, or None when there is none (a display mock, not a planner -- the real
+    planner's case C). ``ok(legs)``: the legs are clear (the caller's obstacle check; None: all clear).
+
+    1. One Hermite when p1 lies ahead that way and it does not loop (as before: a blocked one waits on the
+       permission and the resume's path recheck, as every blocked leg of the mock).
+    2. Else (p1 behind, or a loop: the goal too close for the turn) a straight leg the other way along p0's heading
+       so that p1 is MIN_AHEAD_M ahead (+0.3 / 0.8 / 1.5 m), then the Hermite -- the first pair that does not loop and
+       is clear (a back-off is only taken where it can be driven).
+    3. Else the plain Hermite (p1 behind) if it does not loop (what the mock always drove).
+    None otherwise: no straight stand-in, which would end facing the wrong way."""
+    ok = ok or (lambda legs: True)
     c, s = math.cos(p0.yaw_rad), math.sin(p0.yaw_rad)
     ahead = ((p1.x_m - p0.x_m) * c + (p1.y_m - p0.y_m) * s) * direction
-    if ahead > 0.0:
-        leg = hermite_leg(p0, p1, direction, speed_mps)
-        if not flips(leg):
-            return [leg]
+    plain = hermite_leg(p0, p1, direction, speed_mps)
+    if ahead > 0.0 and not flips(plain):
+        return [plain]
     for extra in (0.3, 0.8, 1.5):
         back = max(MIN_AHEAD_M - ahead, 0.0) + extra
         mid = Pose(p0.x_m - direction * back * c, p0.y_m - direction * back * s, p0.yaw_rad)
-        leg = hermite_leg(mid, p1, direction, speed_mps)
-        if not flips(leg):
-            return [line_leg(p0, mid, -direction, speed_mps), leg]
-    return [line_leg(p0, p1, direction if ahead >= 0 else -direction, speed_mps)]
+        legs = [line_leg(p0, mid, -direction, speed_mps), hermite_leg(mid, p1, direction, speed_mps)]
+        if not flips(legs[1]) and ok(legs):
+            return legs
+    if not flips(plain):
+        return [plain]
+    return None
 
 
 def advance(leg: Leg, ds_m: float) -> Pose:

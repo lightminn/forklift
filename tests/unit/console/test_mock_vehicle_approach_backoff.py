@@ -95,3 +95,59 @@ def test_a_reverse_reach_to_a_pose_in_front_goes_forward_first():
     legs = paths.reach(here, goal, -1, 0.2)
     assert legs[0].direction == 1 and legs[-1].direction == -1
     assert not any(leg_flips(leg) for leg in legs)
+
+
+def run_from(pallet_id, dest, pose, ticks=120 * 300):
+    clock = Clock()
+    tokens = (f"k{i}" for i in itertools.count())
+    v = MockVehicle(clock, lambda: next(tokens))
+    v.pose = pose
+    w = v.connect("a")
+    e = w["session_epoch"]
+    lid = v.handle("a", {"t": "lease_request", "request_id": "l", "session_epoch": e})["lease_id"]
+    r = v.handle("a", {"t": "mission_submit", "request_id": "m", "session_epoch": e, "lease_id": lid,
+                       "control_gen": v.control_gen, "pallet_id": pallet_id, "destination_id": dest,
+                       "targets_revision": v.targets_revision})
+    assert r["t"] == "ack", r
+    p = next(p for p in v.world.pallets if p.pallet_id == pallet_id)
+    lift_yaw_err, prev_p = None, (p.pose.x_m, p.pose.y_m)
+    worst_jump = 0.0
+    for _ in range(ticks):
+        tick = v.make_tick()
+        v.handle("a", {"t": "echo", "session_epoch": e, "lease_id": lid,
+                       "echo": {"state_seq": tick["state_seq"], "token": tick["token"]}})
+        clock.t += 1 / 120
+        v.step(1 / 120)
+        if v.mission.get("phase") == "lift" and lift_yaw_err is None:
+            lift_yaw_err = abs(wrap(v.pose.yaw_rad - p.pose.yaw_rad))
+        worst_jump = max(worst_jump, math.hypot(p.pose.x_m - prev_p[0], p.pose.y_m - prev_p[1]))
+        prev_p = (p.pose.x_m, p.pose.y_m)
+        if v.mission["status"] in ("done", "failed"):
+            break
+    return v, lift_yaw_err, worst_jump
+
+
+@pytest.mark.parametrize("pallet_id,dest,pose", [
+    ("P-01", "D-A", Pose(10.5, 3.0, math.pi)),  # near P-01's pre pose but facing away: the via route (Codex r1 P2)
+    ("P-02", "D-A", Pose(9.0, 1.5, -math.pi / 2)),  # a back-off the box would stop: not taken (Codex r1 P2)
+])
+def test_starts_codex_found_still_complete(pallet_id, dest, pose):
+    v, err, jump = run_from(pallet_id, dest, pose)
+    assert v.mission["status"] == "done", (v.mission["phase"], v.mission.get("reason"), v.permit)
+    assert err is not None and err < 0.2 and jump < 0.1, (err, jump)
+
+
+def test_at_the_pre_pose_facing_away_the_truck_never_lifts_crooked_or_moves_the_pallet_through_itself():
+    """Codex r1 P2: a fallback that cannot turn the truck must not end the approach facing away -- the mission reaches
+    the pallet square, waits on a blocked leg (as any blocked leg of the mock) or fails as no_path; the truck never
+    lifts crooked and the pallet never jumps."""
+    clock_v = MockVehicle(Clock(), lambda: "t")
+    p = next(p for p in clock_v.world.pallets if p.pallet_id == "P-01")
+    pre = clock_v._pre_pose(p)  # noqa: SLF001
+    v, err, jump = run_from("P-01", "D-A", Pose(pre.x_m, pre.y_m, wrap(p.pose.yaw_rad + math.pi)))
+    assert jump < 0.1, jump
+    assert err is None or err < 0.2, err
+    if v.mission["status"] == "failed":
+        assert v.mission["reason"] == "no_path", v.mission
+    else:
+        assert v.mission["status"] in ("done", "running"), v.mission
