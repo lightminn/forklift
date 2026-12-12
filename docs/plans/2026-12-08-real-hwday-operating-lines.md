@@ -276,7 +276,9 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
     기록(`--record`)을 켠 채 하면 주입 직전 STATE 가 남는다.
   - 두 시험 모두 전원 복구·재부팅 뒤 **새 ARM 없이** 정지 상태가 유지되는지(`DISARMED` 또는 래치)와, 그동안 포크가 어떻게
     움직였는지(내려앉음 여부)를 근거에 남긴다(`2026-11-26-real-operating-assembly.md` 311).
-  - 재부팅 뒤 Jetson 이 다시 뜨면 텔레옵 서비스를 내렸다가 다음 줄로 간다.
+  - 재부팅 뒤 Jetson 이 다시 뜨면 텔레옵 서비스를 내렸다가 다음 줄로 간다. 콘솔을 다시 쓸 때는 노트북에서
+    `HW_DAY=<날> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` 로 켠다(재부팅 뒤 첫 NTP 동기에서 5 분을 기다린다 —
+    순서표 ①a 로 실차 확인이 끝나기 전에는 이 대기를 빼지 않는다).
 
 ### 1.6 C13 파일 수정 → 결속 항목 기록 (날 D)
 
@@ -304,7 +306,8 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
 (`docs/plans/2026-12-11-teleop-permit-cycle.md`). 그 값을 실차에서 기록만 한다. 멈추지 않는다.
 
 1. 차 정지(Jetson 전원만, 실차 날 전에도 된다): `HW_DAY=<날> bash tools/hwday/jetson_compute_cost.sh run`.
-   결과 폴더의 `permit_install.txt` 에 호 3·18·34·65 개 묶음의 양방향 설치 시간이 있다.
+   결과 폴더의 `permit_install.txt` 에 호 3·18·34·65 개 묶음의 양방향 설치 시간이 있다. 순서표 ⑨b 와 같은 실행이다 — 이미
+   쳤으면 그 결과를 쓴다.
 2. 원격조종(운영 브리지, 바닥): 직진 → 반 조향 → 끝 조향을 각각 몇 초씩 몰고 STOP 한다.
 3. 그 기록으로 `python tools/hwday/teleop_cycle_summary.py <기록.jsonl>` 를 돌려 다음을 적는다.
    - 커널(`numba` 여야 한다)
