@@ -64,11 +64,15 @@ from ..planning.geometry import (
 )
 from ..planning.grid_collision import OccupancyGrid, make_checker
 from ..planning.hybrid_astar import PlannerConfig, PlanResult, plan_hybrid_astar
-from ..planning.pallet_mission import RETURN_START_BACKOFF_CAP_M, _backed_off
+from ..planning.pallet_mission import (
+    RETURN_START_BACKOFF_PAD_M,
+    RETURN_START_BACKOFF_STEP_M,
+)
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 _NO_BOUNDS = Bounds(-1e6, 1e6, -1e6, 1e6)  # a rectangle against the outline alone
 PREFIX_PAST_M = 0.12  # a backoff leg is driven this far past its checked distance (the tracker stops within 0.10 m)
+HELD_DEADLINE_FACTOR = 2.0  # a plan with the permit's region in it gets this many times its deadline
 HELD_BACKOFFS = 2  # backoff legs for one permit region (PR-4d): a second when the first stopped short of its end
 
 
@@ -119,7 +123,10 @@ class ExploreConfig:
     return_attempts: int = 3
     # a plan from a start the permit's region (PR-4d) leaves inside the clearance backs straight off first, up to this
     # far (the mission return's backoff, real 8.1 #919: the straight checked against the truck's own outline only)
-    held_backoff_m: float = RETURN_START_BACKOFF_CAP_M
+    # the straight escape from the permit's region (PR-4d), ahead or back: about the truck's rear overhang plus a
+    # region's reach alongside it (the crate corner by the rear wheel, 2026-12-13, needed ~0.5 m ahead); #919's 0.30 m
+    # is for a backoff from what is ahead of the forks
+    held_backoff_m: float = 0.60
     # a return cut by a look stop (PR-4c) is no attempt, this many times; after them it counts (Codex PR-4c r2 P2-2:
     # refunded without end, the way home had no limit of its own -- at a look every 3 m this is about 24 m)
     return_look_stops: int = 8
@@ -750,6 +757,10 @@ class Explorer:
         bounds = self.search_bounds(rear)
 
         held = list(self._held_now)
+        if held:
+            # the region's small rectangles round the truck make the search work harder: twice the time (Isaac crate
+            # odom 2026-12-13: the return with them timed out at 10 s)
+            limit *= HELD_DEADLINE_FACTOR
         start = Pose2D(*rear)
 
         def plan_from(start_: Pose2D) -> PlanResult:
@@ -761,15 +772,64 @@ class Explorer:
                 or self.held_backoffs >= HELD_BACKOFFS or not make_checker((), self.footprint, bounds, grid).free(rear, config.clearance_m)):
             # (a start the map alone already refuses is not the region's doing: no backoff for it, r1 P2-4)
             return direct
-        # the permit's region (PR-4d) leaves the start inside the clearance: straight back first -- its end clear of
-        # the region and the map at the full clearance, the straight itself of the region at its own geometry and the
-        # map with the outline alone -- and the plan from its end (real 8.1 #919's rule)
-        # (searched PREFIX_PAST_M further than the limit, so the clear run reaches past the tracker's tolerance)
-        out = _backed_off(start, direct, plan_from, held, self.footprint, bounds, config.clearance_m, held, 0.0,
-                          self.cfg.held_backoff_m + PREFIX_PAST_M, grid)
+        # the permit's region (PR-4d) leaves the start inside the clearance: a straight away from it first, then the
+        # plan from its end (real 8.1 #919's rule backs off what is ahead of the forks; here the region may be beside
+        # the truck, behind or ahead -- Isaac crate match 2026-12-13: the crate's corner by the rear wheel, no clear
+        # straight back)
+        out = self._straight_escape(start, direct, plan_from, held, bounds, grid, config.clearance_m)
         rec = getattr(out, "start_backoff", None) or {}
-        self._event("start_backoff", status=rec.get("status"), length_m=rec.get("length_m"), plan=out.status)
+        self._event("start_backoff", status=rec.get("status"), length_m=rec.get("length_m"),
+                    direction=rec.get("direction"), tried=rec.get("tried"), plan=out.status)
         return out
+
+    def _straight_escape(self, start: Pose2D, direct: PlanResult, plan_from, held, bounds, grid,
+                         clearance_m: float) -> PlanResult:
+        """The straight a start the region refuses leaves along: ahead or back, the side away from the region's nearest
+        rectangles first, then the other. In each, the first distance (1 cm steps, up to ``held_backoff_m``) whose pose
+        keeps the full clearance from the region and the explorer's map, the straight to it touching neither (outline
+        alone), searched PREFIX_PAST_M beyond so the leg can be driven past the tracker's tolerance; the escape is that
+        distance plus 3 cm within its clear run (return_start_backoff's rule), the plan from its end the rest.
+        ``direct`` with the record when no side works."""
+        step, pad, limit = RETURN_START_BACKOFF_STEP_M, RETURN_START_BACKOFF_PAD_M, float(self.cfg.held_backoff_m)
+        reach = limit + PREFIX_PAST_M
+        x, y, yaw = start.x_m, start.y_m, start.yaw_rad
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        near = sorted(held, key=lambda r: math.hypot(r.x_m - x, r.y_m - y))[:4]
+        # along the truck from the rear axle: the outline's middle is ahead of it, so the region's side is judged from
+        # there
+        mid = 0.5 * (self.footprint.front_m - self.footprint.rear_m)
+        ahead = sum((r.x_m - x) * c + (r.y_m - y) * s_ - mid for r in near) / max(1, len(near))
+        checker = make_checker(held, self.footprint, bounds, grid)
+        record = {"start": [x, y, yaw], "limit_m": limit, "tried": []}
+        for sign in ((-1, 1) if ahead >= 0.0 else (1, -1)):
+            advice = last = None
+            # the straight swept in 1 cm samples, each outline grown by the half step it moves to the next (the
+            # conservative sweep of collision_free_path at this spacing: a region 1 cm off the side still lets it go)
+            swept = checker.free((x, y, yaw), 0.0)
+            for k in range(1, int(math.floor(reach / step + 1e-9)) + 1):
+                d = round(k * step, 6)
+                end = (x + sign * d * c, y + sign * d * s_, yaw)
+                mid_ = (x + sign * (d - 0.5 * step) * c, y + sign * (d - 0.5 * step) * s_, yaw)
+                swept = swept and checker.free(mid_, 0.5 * step) and checker.free(end, 0.0)
+                if not swept:
+                    break
+                clear = checker.free(end, clearance_m)
+                if clear:
+                    advice = d if advice is None else advice
+                    last = d
+                elif advice is not None:
+                    break
+            if advice is None or advice > limit:
+                record["tried"].append({"direction": sign, "status": "no_advice"})
+                continue
+            need = round(min(advice + pad, last), 6)
+            rest = plan_from(Pose2D(x + sign * need * c, y + sign * need * s_, yaw))
+            if not rest.success:
+                record["tried"].append({"direction": sign, "status": f"search_{rest.status}", "advice_m": advice})
+                continue
+            return replace(rest, start_backoff={**record, "status": "prefix", "direction": sign, "advice_m": advice,
+                                                "last_m": last, "length_m": need})
+        return replace(direct, start_backoff={**record, "status": "unmet"})
 
     def _prefix_leg(self, plan: PlanResult) -> PlanResult:
         """A plan that starts with the region's straight backoff (PR-4d) is driven in two legs: the straight first,
@@ -785,16 +845,17 @@ class Explorer:
         last = rec.get("last_m")
         length = need if last is None else max(need, min(float(last), need + PREFIX_PAST_M))
         self.pending["prefix_need_m"] = need
-        sx, sy, syaw = (float(v) for v in plan.poses[0])
+        sign = int(rec.get("direction", -1))
+        sx, sy, syaw = (float(v) for v in rec["start"])
         n = max(1, int(math.ceil(length / 0.04)))
         f = np.linspace(0.0, 1.0, n + 1)
-        poses = np.column_stack((sx - f * length * math.cos(syaw), sy - f * length * math.sin(syaw),
+        poses = np.column_stack((sx + sign * f * length * math.cos(syaw), sy + sign * f * length * math.sin(syaw),
                                  np.full(n + 1, syaw)))
         self.pending["prefix"] = True
         self.held_backoffs += 1
         self._event("backoff_leg", kind=self.pending["kind"], length_m=length, need_m=need, n=self.held_backoffs)
-        return replace(plan, poses=poses, directions=np.full(n + 1, -1, dtype=np.int8), curvatures_inv_m=np.zeros(n + 1),
-                       length_m=length)
+        return replace(plan, poses=poses, directions=np.full(n + 1, sign, dtype=np.int8),
+                       curvatures_inv_m=np.zeros(n + 1), length_m=length)
 
     def _goal_key(self, goal: tuple) -> tuple:
         return (round(goal[0], 2), round(goal[1], 2), round(math.remainder(goal[2], 2 * math.pi), 2))

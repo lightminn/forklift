@@ -103,3 +103,34 @@ def test_a_held_detour_past_the_budget_leaves_nothing_behind_once_dropped():
     d = ex.decide(AT, 0.0, ex.cfg.path_budget_m - 0.3)
     if d.kind == "wait":
         assert not ex.budget_limited and not ex.tried_goals and ex.held_rects == []
+
+
+def test_a_region_by_the_rear_wheel_is_escaped_ahead_and_one_ahead_of_the_tips_back():
+    # Isaac crate match 2026-12-13: the crate's corner beside the rear wheel, no clear straight back -- the escape
+    # goes the way away from the region first (ahead), and for a region at the fork tips back as before
+    rear = (AT[0] - 0.05, -(FOOTPRINT.half_width_m + 0.06), 0.3, 0.1, 0.0)  # 1 cm off the side by the rear wheel
+    ex = _seen_explorer(at=AT, home=(2.0, 1.2, 0.0))
+    ex.mode, ex.result = "return", "complete"
+    ex.hold_region([rear], AT)
+    d = ex.decide(AT, 0.0, 0.0)
+    assert d.kind == "return" and ex.pending["prefix"], ex.events[-3:]
+    # ahead past the region's end and its clearance (0.38 m), 3 cm more, then past the tracker's tolerance
+    assert (d.plan.directions == 1).all() and np.isclose(ex.pending["prefix_need_m"], 0.41)
+    assert np.isclose(d.plan.poses[-1][0], AT[0] + d.plan.length_m) and d.plan.length_m > 0.51
+    ex.report("arrived")
+    assert ex.held_rects and ex.return_tries == 0
+    ex2 = _returning()
+    ex2.hold_region([SIDE], AT)
+    d2 = ex2.decide(AT, 0.0, 0.0)
+    assert d2.kind == "return" and (d2.plan.directions == -1).all() and d2.plan.poses[-1][0] < AT[0]
+
+
+def test_the_other_way_is_tried_when_the_way_away_is_shut():
+    # a region at the tips (back first) with a wall right behind: back has no clear straight, ahead does not either
+    # (the region) -- unmet both ways, recorded per direction
+    ex = _returning()
+    behind = (AT[0] - FOOTPRINT.rear_m - 0.06, 0.0, 0.05, 1.0, 0.0)
+    ex.hold_region([SIDE, behind], AT)
+    ex.decide(AT, 0.0, 0.0)
+    rec = next(e for e in ex.events if e["event"] == "start_backoff")
+    assert sorted(t["direction"] for t in rec["tried"]) == [-1, 1] and rec["status"] == "unmet"
