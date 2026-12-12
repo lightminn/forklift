@@ -744,7 +744,10 @@ class Bridge:
                 msg["pose"], msg["view"] = self.media.placed_pose(p.shown_pose(now), p.restarts, bool(p.hold))
                 # the LiDAR in the rear-axle frame the scans are placed with (PR-4b: a client that places the scans
                 # itself -- the explorer -- uses the bridge's own, an override included)
-                msg["lidar_mount"] = {"x_m": p.mount[0], "y_m": p.mount[1], "yaw_rad": p.mount[3]}
+                # and its measured own-hit angles in the scan frame (PR-4c: the media scan is the raw array; the
+                # explorer leaves those beams out of its match and its map, as the permit does)
+                msg["lidar_mount"] = {"x_m": p.mount[0], "y_m": p.mount[1], "yaw_rad": p.mount[3],
+                                      "self_mask_rad": [[lo, hi] for lo, hi in p.mask]}
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site

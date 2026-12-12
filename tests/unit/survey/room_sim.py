@@ -78,20 +78,35 @@ class Room:
         return len(poses) == 1 and not ck.free(tuple(poses[0]), 0.0)
 
 
-def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bias_per_m=0.0, mast_deg=0.0):
-    """Drive the explorer to its end in ``room``; returns (explorer, driven path poses, believed-vs-true drift)."""
+def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bias_per_m=0.0, mast_deg=0.0,
+        matcher=None, looks=None, look_every_m=None):
+    """Drive the explorer to its end in ``room``; returns (explorer, driven path poses, believed-vs-true drift).
+
+    ``matcher`` (a ``standing_match.StandingMatcher``, PR-4c): each look's scans are matched first and the believed
+    pose moves to the matched one when the match is taken; ``looks`` (a list) collects each look's (true, believed
+    before, believed after, status); ``look_every_m`` cuts a leg longer than it by more than a metre at that length
+    to look again (reported ``look``), as the probe's match mode does."""
     ex = explorer_factory(zone, start, home)
     true = tuple(start)
     believed = tuple(start)
     driven, path, legs = 0.0, [true], 0
 
     def look():
-        for _ in range(3):
-            _, r, a0, da = room.scan(true, mast_deg=mast_deg)
-            # the ranges are the true ones; the explorer places them at its believed (odometry) pose
+        nonlocal believed
+        scans = [room.scan(true, mast_deg=mast_deg)[1:] for _ in range(3)]
+        before, status = believed, None
+        if matcher is not None:
+            m = matcher.look(believed, scans, driven)
+            believed, status = m.rear, m.status
+            if matcher.lost(driven):
+                ex.go_home("match_lost", driven_m=driven)
+        if looks is not None:
+            looks.append((true, before, believed, status))
+        for r, a0, da in scans:
+            # the ranges are the true ones; the explorer places them at its believed pose
             bx, by, byaw = believed
             lidar = (bx + LIDAR_X_M * math.cos(byaw), by + LIDAR_X_M * math.sin(byaw), byaw)
-            ex.observe(lidar, r, a0, da, believed)
+            ex.observe(lidar, r, a0, da, believed, free=status != "refused")
 
     look()
     for step in range(max_steps):
@@ -102,6 +117,16 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
             look()
             continue
         poses = np.asarray(d.plan.poses)
+        cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(poses[:, 0]), np.diff(poses[:, 1])))))
+        cut = False
+        if look_every_m is not None and cum[-1] > look_every_m + 1.0:
+            room_ok = ex.room_checker(believed)
+            for i in range(int(np.searchsorted(cum, look_every_m)), len(poses)):
+                if cum[-1] - cum[i] <= 1.0:
+                    break
+                if room_ok(poses[i], 0.10):  # a stop with room about it, as the probe takes
+                    poses, cut = poses[:i + 1], True
+                    break
         # the truck drives the plan's increments in its own body frame; a heading bias adds bias x |ds| to the true
         # heading at every increment, so the error accumulates over legs (the believed pose follows the plan)
         tp = [true]
@@ -121,7 +146,7 @@ def run(room, zone, start, explorer_factory, home=None, max_steps=60, heading_bi
         true = tp[-1]
         look()
         legs += 1 if seg > 0 else 0
-        ex.report("arrived")
+        ex.report("look" if cut else "arrived")
     return ex, path, legs
 
 
