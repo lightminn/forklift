@@ -71,5 +71,5 @@ test("the autonomous survey's [자동 탐사]: in its place before the end, enab
   assert.equal(ready.buttons[3].enabled, true);
   assert.equal(ready.buttons[3].label, "자동 탐사");
   assert.equal(surveyCard(view({ state: "started", explore: true, marked: ["M1", "M2", "M3"] })).buttons[3].enabled, false);
-  assert.deepEqual(surveyRequest({ survey: "explore_handoff" }), { kind: "lease_release", fields: {} });
+  assert.deepEqual(surveyRequest({ survey: "explore_handoff" }), { kind: "lease_release", fields: { handoff: "explore" } });
 });

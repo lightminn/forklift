@@ -528,14 +528,19 @@ class Explorer:
     # -- helpers --------------------------------------------------------------------------------------------------
     def _bounds_for(self, inset: float) -> Bounds:
         """The zone inset by ``inset``; past the base inset (the odometry guard) grown back to hold the home pose's
-        outline plus the clearance and a step, never past the zone."""
-        z = self.map.zone
+        outline plus the clearance and a step, never past the base inset's bounds -- a side the guard pulls in comes
+        back no further than it started (Codex PR-4b r1 P2-3: clipped to the zone, the grown home made a side wider
+        than before the guard)."""
+        z, i0 = self.map.zone, self.cfg.zone_inset_m
         b = Bounds(z[0] + inset, z[1] - inset, z[2] + inset, z[3] - inset)
-        if inset <= self.cfg.zone_inset_m:
+        if inset <= i0:
             return b
+        base = Bounds(z[0] + i0, z[1] - i0, z[2] + i0, z[3] - i0)
         out = _outline(self.home, self.footprint, self.planner.clearance_m + self.planner.primitive_length_m)
-        return Bounds(max(z[0], min(b.x_min_m, float(out[:, 0].min()))), min(z[1], max(b.x_max_m, float(out[:, 0].max()))),
-                      max(z[2], min(b.y_min_m, float(out[:, 1].min()))), min(z[3], max(b.y_max_m, float(out[:, 1].max()))))
+        return Bounds(max(base.x_min_m, min(b.x_min_m, float(out[:, 0].min()))),
+                      min(base.x_max_m, max(b.x_max_m, float(out[:, 0].max()))),
+                      max(base.y_min_m, min(b.y_min_m, float(out[:, 1].min()))),
+                      min(base.y_max_m, max(b.y_max_m, float(out[:, 1].max()))))
 
     def _grow_inset(self, driven_m: float) -> None:
         cfg = self.cfg

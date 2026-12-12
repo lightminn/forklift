@@ -1900,6 +1900,10 @@ async def explore_scenario(p: Probe, args):
     def restarts_of(s):
         return (((s or {}).get("pose") or {}).get("odom") or {}).get("restarts")
 
+    def odom_driven_of(s):
+        v = (((s or {}).get("pose") or {}).get("odom") or {}).get("driven_m")
+        return float(v) if isinstance(v, (int, float)) else None
+
     def mount_of(s):
         """The LiDAR in the rear-axle frame (x, y, yaw): the bridge's own when its state says it (the real truck,
         PR-4b), else on the heading ``lidar_ahead_m`` ahead (the Isaac runner's)."""
@@ -1923,6 +1927,9 @@ async def explore_scenario(p: Probe, args):
                 return None, None, "no_survey"
             if sv.get("explore") is not True:
                 return None, None, "survey_without_explore"
+            z = sv.get("zone")
+            if not (isinstance(z, list) and len(z) == 4 and z[0] < z[1] and z[2] < z[3]):
+                return None, None, "survey_without_zone"  # the site record's zone is the explorer's (r1 P1-2)
             if sv.get("state") == "ready":
                 seen_ready = True
             elif sv.get("state") == "started":
@@ -1954,7 +1961,10 @@ async def explore_scenario(p: Probe, args):
             if sv.get("state") != "started":
                 return "survey_ended_before_handoff"
             ids = sv.get("mark_ids") or []
-            free = ((p.state or {}).get("lease") or {}).get("holder") is None
+            # the page gave the lease up with [자동 탐사] (the arbiter's handoff "explore"): a dropped page, a reserve
+            # running out or a plain release leaves it unset and the truck stays (Codex PR-4b r1 P1-1)
+            lease_ = (p.state or {}).get("lease") or {}
+            free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
             if ids and set(ids) <= set(sv.get("marked") or []) and free and p.standing(p.state):
                 lease_ = await p.request("lease_request")
                 if lease_ is not None and lease_.get("t") == "ack":
@@ -1981,9 +1991,13 @@ async def explore_scenario(p: Probe, args):
         return compose_(m, inv)
 
     end, start_t, start_restarts = None, None, None
+    zone_ = tuple(float(v) for v in args.explore_zone)
     if handoff:
         start_t, start_restarts, end = await survey_start_t()
         if end is None:
+            # the zone of the site record the bridge's survey copied, not the probe's default (Codex PR-4b r1 P1-2)
+            zone_ = tuple(float(v) for v in survey_of(p.state)["zone"])
+            rep["zone_site"] = list(zone_)
             rep["start_t"] = {"frame": explore_pose, "pose": list(start_t), "restarts": start_restarts}
             end = await wait_handoff()
         limits = (p.state or {}).get("limits") or {}
@@ -2003,8 +2017,12 @@ async def explore_scenario(p: Probe, args):
 
     def restarted(s):
         # the odometry's history began again (a break, a coast): its origin moved under the start T, every site pose
-        # after it is wrong -- the survey ends where it stands (the operator takes over)
+        # after it is wrong -- the survey ends where it stands (the operator takes over). On the real truck the history
+        # is empty for a while after it clears (no pose, no count): that is the same break, not a pause to drive
+        # through on the last command (Codex PR-4b r1 P2-5)
         r = restarts_of(s)
+        if handoff and r is None:
+            return True
         return r is not None and r != start_restarts
 
     if end is None and pose_of(p.state) is None:
@@ -2029,7 +2047,7 @@ async def explore_scenario(p: Probe, args):
         mount = mount_of(p.state)
         rep["handover_site"], rep["lidar_mount"] = list(here_), None if mount is None else list(mount)
         extra_ = {} if mount is None else {"lidar_ahead_m": mount[0]}
-        ex = Explorer(tuple(args.explore_zone), here_, Footprint(*args.explore_footprint), planner,
+        ex = Explorer(zone_, here_, Footprint(*args.explore_footprint), planner,
                       ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
                                     plan_deadline_s=args.explore_plan_deadline_s,
                                     zone_inset_per_m=getattr(args, "explore_inset_per_m", 0.0),
@@ -2161,6 +2179,9 @@ async def explore_scenario(p: Probe, args):
 
     if end is None:
         t0, driven, blind_since = time.monotonic(), 0.0, None
+        # the real bridge counts the odometry's own path (pose.odom.driven_m): from the handover on, that is what the
+        # guard and the path cap read; elsewhere each leg's planned length or its progress, as before
+        driven0 = odom_driven_of(p.state) if handoff else None
         while p.closed_code is None:
             n = await look()
             # no new standing scan, no decision (Codex PR-2a round 1 P2-2): the truck stays at zero; 10 s of that ends
@@ -2252,7 +2273,11 @@ async def explore_scenario(p: Probe, args):
                     await p.teleop(*command, True)
             await hold_until_standing(15.0)
             moved = float(d.plan.length_m) if leg_end == "arrived" else float(driver.best)
-            driven += moved
+            now_driven = odom_driven_of(p.state)
+            if driven0 is not None and now_driven is not None:
+                driven = max(driven, now_driven - driven0)  # the odometry's own path since the handover (r1 P2-4)
+            else:
+                driven += moved
             rep["legs"].append({"kind": d.kind, "length_m": float(d.plan.length_m), "end": leg_end,
                                 "progress_m": float(driver.best), "events": driver.events})
             if p.closed_code is not None or leg_end in ("left_teleop", "state_stale", "teleop_not_entered",
@@ -2283,7 +2308,9 @@ async def explore_scenario(p: Probe, args):
     if held_:
         await hold_until_standing(15.0)
     if p.closed_code is None and held_:
-        await p.request("mode_request", to="PAUSED")
+        # its answer kept: a refused PAUSED (a STOP pressed meanwhile) is in the report, not hidden behind the end
+        # (Codex PR-4b r1 P2-6)
+        rep["paused"] = await p.request("mode_request", to="PAUSED")
     if handoff and p.closed_code is None and p.lease_id is not None:
         # plan 6.3-3: the operator takes the truck back ([조종 권한]), checks the T and presses [조사 끝]
         rep["lease_release"] = await p.request("lease_release")

@@ -73,7 +73,7 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
 export function surveyRequest(dataset) {
   const kind = dataset?.survey;
   if (kind === "survey_start" || kind === "survey_end") return { kind, fields: {} };
-  if (kind === "explore_handoff") return { kind: "lease_release", fields: {} }; // the explorer takes the lease next
+  if (kind === "explore_handoff") return { kind: "lease_release", fields: { handoff: "explore" } }; // the explorer takes it next
   if (kind === "survey_mark" && typeof dataset.mark === "string" && dataset.mark) return { kind, fields: { mark: dataset.mark } };
   return null;
 }

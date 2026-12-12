@@ -145,3 +145,25 @@ def test_a_config_that_would_disable_an_expiry_is_refused():
             ArbiterConfig(lease_timeout_s=bad)
     with pytest.raises(ValueError):
         ArbiterConfig(lease_timeout_s=0.2)  # below the command age
+
+
+def test_only_a_release_for_the_explorer_marks_the_handoff_and_any_grant_or_loss_clears_it():
+    """The autonomous survey's handover (plan 2026-10-27 A-v6 PR-4b, Codex r1 P1-1): [자동 탐사] is a lease_release
+    with handoff "explore"; the state says so until someone takes the lease. A plain release, a dropped connection's
+    reserve running out or an expiry leave it unset -- none of them hands the truck to the explorer."""
+    a = arbiter()
+    lid = lease(a, "page")
+    assert leased(a, "page", lid, "lease_release", "R1", 0.1)["t"] == "ack" and a.handoff is None
+    lid = lease(a, "page", 0.2, "L2")
+    assert leased(a, "page", lid, "lease_release", "R2", 0.3, handoff="explore")["t"] == "ack"
+    assert a.lease is None and a.handoff == "explore"
+    a.connect("probe", 0.4)
+    reply = a.handle("probe", {"t": "lease_request", "request_id": "P1", "session_epoch": EPOCH}, 0.4)
+    assert reply["t"] == "ack" and a.handoff is None  # the explorer took it: the mark is spent
+    # a lease lost on a dropped connection (the reserve) never marks it, even after a handoff-release earlier
+    b = arbiter()
+    lid = lease(b, "page")
+    leased(b, "page", lid, "lease_release", "R1", 0.1, handoff="explore")
+    lease(b, "page", 0.2, "L2")
+    b.disconnect("page", 0.3)
+    assert b.lease is None and b.handoff is None

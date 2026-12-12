@@ -361,6 +361,7 @@ class Bridge:
         # the autonomous survey's handover (plan 2026-10-27 A-v6 PR-4b): the survey card offers [자동 탐사] after the
         # last mark -- the page gives up the lease and the explorer client takes it; the bridge only says so
         self.survey_explore = False
+        self.survey_zone = None  # the site record's zone the explorer must keep to (the record the survey copied)
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
         self.start_notes: list[str] = []  # what the start went on past (a configuration changed while starting)
@@ -761,6 +762,7 @@ class Bridge:
                 msg["survey"] = self.survey.view()  # the survey card (state, marks, scans, drops, write errors)
                 if self.survey_explore:
                     msg["survey"]["explore"] = True
+                    msg["survey"]["zone"] = self.survey_zone
             if self.degrade:
                 # the parts table, the open-loop cap and the permit as the session reads it (plan 2.7)
                 msg["parts"] = {**self.core.parts_view(), "lidar": self.lidar_view(), "imu": "unused",
@@ -2017,6 +2019,11 @@ def _main(argv, stop_asked: dict) -> int:
                         obstacle_advisory=not args.obstacle_stop,
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None)
         bridge.survey_explore = bool(args.survey_explore)
+        if bridge.survey_explore:
+            # the zone of the site record this survey copied (its own bytes, the hash the record carries): a zone the
+            # operator shrank for the room is the explorer's too (Codex PR-4b r1 P1-2)
+            from forklift_core.live.site_record import load_site_record
+            bridge.survey_zone = [float(v) for v in load_site_record(survey.folder / "site_record.yaml").zone]
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
         knote = kernel_note(kernel_head)

@@ -354,12 +354,17 @@
      곡률 = AUTO 명령 범위의 작은 쪽 끝, `real_run.planning_settings`), 허가 막힘 기록(#918 후속: 브리지 허가의 `last_block` 중 결정한
      답 — 이번 주기 답 중 가장 작은 한계, 같으면 낮은 방향 — 을 막힘이 바뀔 때 주기 기록에 `permit_block` 한 번, 막힌 동안 state `permit` 에).
    - **PR-4b** 껍질: 위 계획대로, 좌표는 odom 에 안전망(주행거리 비례 구역 여유 + 주행거리 상한).
-     - 인계는 새 프로토콜 없이 한다. 브리지 `--survey-explore` 면 state `survey.explore`, 조사 카드에 [자동 탐사](표시 셋이 다 들어가면
-       켜짐, 누르면 기존 `lease_release`)가 생긴다. 탐침 `--explore-handoff`(`--port`)는 관찰자로 붙어 `ready → started` 를 본 뒤
-       2 s 정지 중앙값(`pose.odom`)으로 시작 T 와 `restarts` 를 잡는다. 표시 셋·lease 빔·정지가 맞으면 `lease_request` 하고, 탐사기
-       출발점은 그 자리(M3), 귀환은 시작 T 다. 끝나면 PAUSED 뒤 `lease_release`, [조사 끝] 은 운용자가 누른다. 시작 뒤에 붙었으면
-       `survey_started_before_explorer`, 넘김이 없으면 `handoff_timeout` 이고, 둘 다 lease 를 건드리지 않는다.
-     - odom 의 `restarts` 가 바뀌면(이력 재시작) 그 자리에서 끝낸다(`odometry_restart`).
+     - 인계에는 새 메시지를 만들지 않는다. 브리지 `--survey-explore` 면 state `survey.explore` 와 조사가 복사한 현장 기록의 `survey.zone`
+       이 실린다. 조사 카드에는 [자동 탐사] 가 생긴다(표시 셋이 다 들어가면 켜짐). 누르면 기존 `lease_release` 에 `handoff: "explore"`
+       를 실어 보내고, 중재기가 state `lease.handoff` 로 알린다. 이 값은 누가 조종권을 받거나 다른 이유로 잃으면 지워진다(Codex r1
+       P1-1: 그냥 반납하거나 페이지가 끊긴 경우에는 넘겨받지 않는다). 탐침 `--explore-handoff`(`--port`)는 관찰자로 붙어 `ready →
+       started` 를 본 뒤 2 s 정지 중앙값(`pose.odom`)으로 시작 T 와 `restarts` 를 잡는다. 표시 셋·`handoff: explore`·정지가 맞으면
+       `lease_request` 한다. 탐사기의 구역은 state 의 `survey.zone` 이고(r1 P1-2, 없으면 `survey_without_zone`), 출발점은 그
+       자리(M3), 귀환은 시작 T 다. 끝나면 PAUSED(응답을 보고서 `paused` 에 남김) 뒤 `lease_release`, [조사 끝] 은 운용자가 누른다.
+       시작 뒤에 붙었으면 `survey_started_before_explorer`, 넘김이 없으면 `handoff_timeout` 이고, 둘 다 lease 를 건드리지 않는다.
+     - odom 의 `restarts` 가 바뀌거나 odom 자세가 사라지면(이력 재시작·비움, r1 P2-5) 그 자리에서 끝낸다(`odometry_restart`).
+     - 안전망과 주행 상한이 세는 거리는 브리지 odom 이 실제로 간 길(`pose.odom.driven_m`)이다(r1 P2-4). 안쪽 여유를 늘려도 홈
+       외곽이 처음 경계보다 넓어지지 않는다(r1 P2-3).
      - 스캔 원점은 브리지 state 의 `lidar_mount` 로 정한다(덮어쓴 장착 포함, 없으면 옛 `lidar_ahead_m`).
      - 안전망(`ExploreConfig.zone_inset_per_m`·`zone_inset_max_m`): 안쪽 여유 = 0.3 + 0.05 × 주행 m, 최대 0.6 m. 홈 외곽 + 여유
        + 한 걸음은 늘 경계 안에 둔다. 주행 상한은 30 m 다(현장표 4b 명령의 인자, 탐침 기본은 그대로).

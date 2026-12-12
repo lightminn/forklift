@@ -44,6 +44,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     import live_console_probe as lcp
     import teleop_media
     from console.live.server import LiveServer, MediaStore
+    from forklift_core.live.site_record import load_site_record
     from forklift_core.live.survey_record import SurveyRecorder
     from forklift_core.mcu_link.messages import FaultFlag, Mode
 
@@ -57,7 +58,8 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     survey = SurveyRecorder.open(tmp_path, "hil", site_record=site, header={"tool": "teleop_bridge.py"},
                                  state_row=tb.state_row)
     r = run(scan_permit=permit, survey=survey)  # the arbiter routes the survey requests from its construction
-    r.b.survey_explore = True
+    r.b.survey_explore = True  # as the CLI's --survey-explore: the zone of the record the survey copied
+    r.b.survey_zone = [float(v) for v in load_site_record(survey.folder / "site_record.yaml").zone]
     store = MediaStore()
     media = teleop_media.ConsoleMedia(store, epoch=r.b.epoch, mount=permit.mount, range_max_m=tb.SCAN_RANGE_MAX_M)
     r.b.attach_media(media)
@@ -72,7 +74,10 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
                            explore_inset_per_m=0.05, explore_inset_max_m=0.6)
 
     def loop():
-        # the bridge's own cycle at its period; every console speaks through the websocket server
+        # the bridge's own cycle on its period's grid (as the CLI's loop, not cycle + sleep: three threads here
+        # stretch a cycle-then-sleep loop past a DRIVE's life and the model MCU stops on the command timeout); every
+        # console speaks through the websocket server
+        due = time.monotonic()
         while not stop.is_set():
             rec = r.b.cycle(time.monotonic_ns())
             st = r.b.host.state
@@ -81,7 +86,8 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
                                   "gap_ms": rec.get("cycle_gap_ms"), "last": {k: rec.get(k) for k in
                                   ("speed", "steer", "drive", "stop", "scan", "delay_s")}})
             r.recs.append(rec)
-            time.sleep(tb.CYCLE_S)
+            due = max(due + tb.CYCLE_S, time.monotonic() - tb.CYCLE_S)
+            time.sleep(max(0.0, due - time.monotonic()))
 
     def probe():
         p = lcp.Probe(port, report)
@@ -106,7 +112,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
             page_report[mark] = await pg.request("survey_mark", mark=mark)
             await asyncio.sleep(0.5)
         await asyncio.sleep(2.0)
-        page_report["release"] = await pg.request("lease_release")  # [자동 탐사]
+        page_report["release"] = await pg.request("lease_release", handoff="explore")  # [자동 탐사]
         pg.lease_id = None
         while not stop.is_set():
             await asyncio.sleep(0.2)
@@ -144,7 +150,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     gotos = [leg for leg in rep["legs"] if leg["kind"] == "goto"]
     assert gotos and rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived", (
         rep["end"], rep.get("summary"), rep.get("events", [])[-10:], rep.get("handover_site"))
-    assert rep["lease_release"]["t"] == "ack"
+    assert rep["paused"]["t"] == "ack" and rep["lease_release"]["t"] == "ack"
     x, y, _ = permit.pose
     home = rep["start_t"]["pose"]
     assert ((x - home[0]) ** 2 + (y - home[1]) ** 2) ** 0.5 <= 0.4
