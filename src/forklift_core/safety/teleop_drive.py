@@ -288,7 +288,7 @@ class BundlePermit:
         # autonomous survey's PR-2c diagnostic, nothing decides on it), else None
         self.last_block: dict | None = None
         self._installs: list = []  # (direction, arcs, wall ms, main-thread CPU ms) since take_installs
-        self._region: tuple | None = None  # (snapshot key, seeds, rows): the last block's region (PR-4d), reused
+        self._region: tuple = (None, {})  # (snapshot key, {seeds: rows}): this snapshot's block regions (PR-4d)
 
     def take_installs(self) -> dict | None:
         """The installs since the last call and each direction's installed arc count (plan 2026-12-11-teleop-permit-
@@ -353,11 +353,15 @@ class BundlePermit:
         """The occupied region the blocked ``cells`` belong to (0.5 m, 8-connected: the scene replan's
         blocked_rectangles on the same snapshot) as [x, y, length, width] rows, axis-aligned in the snapshot's frame;
         the rectangles holding a blocked cell first, then at most REGION_RECTS_KEPT. Computed once per snapshot and
-        cells -- a held truck asks again every cycle (Codex PR-4d r1 P2-7)."""
+        cells, for every direction asked on it -- a held truck asks again every cycle, both ways (Codex PR-4d r1
+        P2-7, r2 P2-6)."""
         seeds = tuple(sorted((int(i), int(j)) for i, j in cells))
         key = (id(snapshot), float(getattr(snapshot, "stamp_s", 0.0)))
-        if self._region is not None and self._region[0] == key and self._region[1] == seeds:
-            return self._region[2]
+        if self._region[0] != key:
+            self._region = (key, {})
+        done = self._region[1].get(seeds)
+        if done is not None:
+            return done
         res = float(snapshot.resolution_m)
         centres = [(snapshot.origin_x_m + (i + 0.5) * res, snapshot.origin_y_m + (j + 0.5) * res) for i, j in seeds]
 
@@ -366,7 +370,9 @@ class BundlePermit:
 
         rects = sorted(blocked_rectangles(snapshot, seeds), key=lambda r: not holds_seed(r))[:REGION_RECTS_KEPT]
         rows = [[round(r.x_m, 3), round(r.y_m, 3), round(r.length_m, 3), round(r.width_m, 3)] for r in rects]
-        self._region = (key, seeds, rows)
+        if len(self._region[1]) >= 8:  # a handful of arcs a snapshot; never grows without bound
+            self._region[1].clear()
+        self._region[1][seeds] = rows
         return rows
 
     def _block(self, snapshot, found, reason: str, *, direction: int, pose, footprint) -> dict:

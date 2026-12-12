@@ -26,32 +26,52 @@ def _returning():
     return ex
 
 
-def test_the_region_is_for_the_next_decision_only_and_never_on_the_truck_or_home():
+def test_the_region_lives_until_the_leg_planned_with_it_ends_and_never_on_the_truck_or_home():
     ex = _returning()
     under = (AT[0] + 0.5, 0.0, 0.2, 0.2, 0.0)  # under the truck: it stands there
     home = (ex.home[0] + 0.5, ex.home[1], 0.2, 0.2, 0.0)  # on the home T's outline: home must stay a goal (r1 P2-1)
-    assert ex.hold_region([SIDE, under, home], AT) == 1 and len(ex.held_rects) == 1
-    ex.decide(AT, 0.0, 0.0)
-    assert ex.held_rects == [] and ex._held_now == []
-    assert {"event": "permit_region", "rects": 3, "held": 1} in ex.events
+    far = (2.0, 2.0, 0.2, 0.2, 0.0)
+    assert ex.hold_region([far, under, home], AT) == 1
+    assert ex.decide(AT, 0.0, 0.0).kind == "return" and len(ex.held_rects) == 1  # its leg is driven round it
+    ex.report("look")  # a look stop is a step of that leg (r2 P2-2): kept
+    assert len(ex.held_rects) == 1
+    ex.report("stalled")
+    assert ex.held_rects == [] and ex.events[-1] == {"event": "permit_region_dropped", "why": "leg:stalled"}
+
+
+def test_a_region_that_drives_nothing_is_dropped_and_costs_the_return_no_attempt_once():
+    # r1 P2-1, r2 P2-4: a region round the whole truck leaves no plan -- one wait, no attempt taken, region dropped
+    ex = _returning()
+    ring = [(AT[0] + 0.6, y, 2.6, 0.1, 0.0) for y in (-0.6, 0.6)] + [(AT[0] + x, 0.0, 0.1, 1.3, 0.0) for x in (-0.6, 1.9)]
+    assert ex.hold_region(ring, AT) == 4
+    d = ex.decide(AT, 0.0, 0.0)
+    assert d.kind == "wait" and ex.return_tries == 0 and ex.held_rects == []
+    assert ex.decide(AT, 1.0, 0.0).kind == "return" and ex.return_tries == 1
 
 
 def test_a_region_beside_the_tips_backs_the_return_straight_off_as_its_own_leg():
     # the crate match return (Isaac, 2026-12-13): the region 5 cm off the side leaves the start inside the 0.10 m
     # clearance; the explorer drives the straight backoff alone (a joined reverse rest would be steered before the
-    # straight ends, r1 P2-5), no return attempt for it, then plans home from its end
+    # straight ends, r1 P2-5), no return attempt for it, the region kept for the plan home from its end
     ex = _returning()
     ex.hold_region([SIDE], AT)
     d = ex.decide(AT, 0.0, 0.0)
     assert d.kind == "return" and ex.return_tries == 1, ex.events[-3:]
     length = d.plan.length_m
-    assert 0.0 < length <= ex.cfg.held_backoff_m and ex.pending["prefix"]
+    assert 0.0 < length <= ex.cfg.held_backoff_m and ex.pending["prefix"] and ex.held_backoffs == 1
     assert (d.plan.directions == -1).all() and np.allclose(d.plan.curvatures_inv_m, 0.0)
     assert np.allclose(d.plan.poses[-1], (AT[0] - length, 0.0, 0.0))
     ex.report("arrived")
-    assert ex.return_tries == 0 and ex.events[-1] == {"event": "backoff_done", "kind": "return"}
-    again = ex.decide((AT[0] - length, 0.0, 0.0), 1.0, length)
-    assert again.kind == "return" and not again.plan.start_backoff if hasattr(again.plan, "start_backoff") else True
+    assert ex.return_tries == 0 and ex.events[-1] == {"event": "backoff_done", "kind": "return"} and ex.held_rects
+    # it stopped 2 cm in (r2 P2-1: "arrived" within the tracker's tolerance): the next decision backs off again from
+    # where it stands -- twice at most for one region
+    short = (AT[0] - 0.02, 0.0, 0.0)
+    again = ex.decide(short, 1.0, 0.02)
+    assert again.kind == "return" and ex.pending["prefix"] and ex.held_backoffs == 2
+    ex.report("arrived")
+    n = len(ex.events)
+    ex.decide(short, 2.0, 0.04)  # a third is not taken: the region alone fails the plan, which drops it
+    assert not any(e["event"] == "backoff_leg" for e in ex.events[n:]) and ex.held_rects == []
 
 
 def test_no_backoff_for_a_start_the_map_alone_refuses():

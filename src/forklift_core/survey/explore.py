@@ -68,6 +68,7 @@ from ..planning.pallet_mission import RETURN_START_BACKOFF_CAP_M, _backed_off
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 _NO_BOUNDS = Bounds(-1e6, 1e6, -1e6, 1e6)  # a rectangle against the outline alone
+HELD_BACKOFFS = 2  # backoff legs for one permit region (PR-4d): a second when the first stopped short of its end
 
 
 @dataclass(frozen=True)
@@ -326,9 +327,12 @@ class Explorer:
         self.return_tries = 0
         self.return_look_stops = 0
         self.resume: dict | None = None  # a goto cut by a look stop: its goal is planned again first (PR-4c)
-        # the permit's region round a stalled leg (PR-4d): held for the next decision, in force while it plans
+        # the permit's region round a stalled leg (PR-4d): in force from the next decision until the leg planned with
+        # it ends (look stops and the backoff leg are steps of that leg), dropped by a decision that drives nothing
         self.held_rects: list = []
         self._held_now: list = []
+        self.held_backoffs = 0  # backoff legs taken for the region in force (at most HELD_BACKOFFS)
+        self._held_refund = False  # a return plan the region failed is no attempt, once per region
         self.pending: dict | None = None
         self.events: list = []
 
@@ -339,8 +343,8 @@ class Explorer:
 
     def hold_region(self, rects, rear: tuple) -> int:
         """The drive permit's occupied region round the cells it held a stalled leg on (PR-4d, plan 6.7 "재발 시
-        적용안"): ``rects`` (x, y, length, width, yaw) in the site frame, obstacles at their own geometry for the next
-        decision's plans only -- the planner keeps its 0.10 m from what it mapped while the permit's grid marks the
+        적용안"): ``rects`` (x, y, length, width, yaw) in the site frame, obstacles at their own geometry from the next
+        decision until the leg planned with them ends (``decide``, ``report``) -- the planner keeps its 0.10 m from what it mapped while the permit's grid marks the
         same things wider (Isaac 27499: 0.18-0.26 m at 1-2 m), so the same path came back from every replan. A
         rectangle under the truck at ``rear`` (it stands there) or on the home T's outline with the clearance (the way
         home must stay a goal; Codex PR-4d r1 P2-1) is left out. Returns how many are held."""
@@ -353,9 +357,14 @@ class Explorer:
                                        margin_m=self.planner.clearance_m):
                 continue
             keep.append(r)
-        self.held_rects = keep
+        self.held_rects, self.held_backoffs, self._held_refund = keep, 0, bool(keep)
         self._event("permit_region", rects=len(rects), held=len(keep))
         return len(keep)
+
+    def _drop_region(self, why: str) -> None:
+        if self.held_rects:
+            self._event("permit_region_dropped", why=why)
+        self.held_rects, self.held_backoffs, self._held_refund = [], 0, False
 
     def move_start(self, rear: tuple) -> None:
         """The handover pose as the standing-look match placed it (PR-4c: M3 against the start T's reference): the
@@ -431,13 +440,18 @@ class Explorer:
 
     # -- decisions ------------------------------------------------------------------------------------------------
     def decide(self, rear: tuple, now_s: float, driven_m: float) -> Decision:
-        # the permit's region (PR-4d) is for this decision's plans only: a region the permit no longer sees (a ghost
-        # of the odometry, a person who walked on) is never kept past it (Codex PR-4d r1 P2-1)
-        self._held_now, self.held_rects = self.held_rects, []
+        # the permit's region (PR-4d) is in this decision's plans; a decision that drives nothing drops it -- a region
+        # the permit no longer sees (an odometry ghost, a person who walked on) is never kept past one try (Codex
+        # PR-4d r1 P2-1); one that drives keeps it until that leg ends (r2 P2-2: its look stops and its backoff leg
+        # plan on round the same block)
+        self._held_now = list(self.held_rects)
         try:
-            return self._decide(rear, now_s, driven_m)
+            d = self._decide(rear, now_s, driven_m)
         finally:
             self._held_now = []
+        if d.kind not in ("goto", "return"):
+            self._drop_region("no_drive")
+        return d
 
     def _decide(self, rear: tuple, now_s: float, driven_m: float) -> Decision:
         if self.end is not None:
@@ -578,7 +592,9 @@ class Explorer:
                     continue
                 self._fail(key, "plan_failed", free_now)
         limited = self.budget_limited & {self._key(m) for m in clusters}
-        if limited and not untried_left:
+        if limited and not untried_left and not self._held_now:
+            # (a detour round the permit's region past the budget does not end the exploring: the next decision,
+            # without it, plans again -- Codex PR-4d r2 P2-5)
             # every candidate tried, and the only legs found went past the budget: the budget ends the exploring
             self._event("budget", left_m=float(budget_left_m), clusters=[list(k) for k in limited])
             self.mode, self.result = "return", "partial"
@@ -613,15 +629,23 @@ class Explorer:
                 self._event("return", length_m=float(plan.length_m), try_=self.return_tries)
                 return Decision("return", plan=self._prefix_leg(plan))
         self._event("return_plan_failed", try_=self.return_tries, status=plan.status)
+        if self._held_now and self._held_refund:
+            # the permit's region failed this plan: no attempt, once per region (Codex PR-4d r2 P2-4) -- the region is
+            # dropped and the next decision plans without it
+            self.return_tries -= 1
+            self._held_refund = False
         return Decision("wait", note={"return_try": self.return_tries})
 
     def report(self, outcome: str) -> None:
         """Close the last drive: ``arrived`` or a stall/permit stop reason (standing scans already observed); ``look``
         is a leg cut short on purpose to look and match (PR-4c) -- neither a cluster's failure nor a return attempt."""
         p, self.pending = self.pending, None
+        if not (outcome == "look" or (p is not None and p.get("prefix") and outcome == "arrived")):
+            self._drop_region(f"leg:{outcome}")  # the leg planned round the region ended (PR-4d)
         if p is not None and p.get("prefix") and outcome == "arrived":
             # the straight backoff driven as its own leg (PR-4d): a step, not the leg -- a goto goes on to its goal
-            # (as after a look stop), a return is no attempt
+            # (as after a look stop), a return is no attempt; the next decision plans from where the truck stands,
+            # backing off again if it stopped short of the clear pose (r2 P2-1, at most HELD_BACKOFFS)
             self._event("backoff_done", kind=p["kind"])
             if p["kind"] == "goto":
                 self.resume = {k: p[k] for k in ("cluster", "unknown_before", "goal")}
@@ -728,7 +752,7 @@ class Explorer:
 
         direct = plan_from(start)
         if (direct.status != "invalid_start" or not held or self.cfg.held_backoff_m <= 0.0
-                or not make_checker((), self.footprint, bounds, grid).free(rear, config.clearance_m)):
+                or self.held_backoffs >= HELD_BACKOFFS or not make_checker((), self.footprint, bounds, grid).free(rear, config.clearance_m)):
             # (a start the map alone already refuses is not the region's doing: no backoff for it, r1 P2-4)
             return direct
         # the permit's region (PR-4d) leaves the start inside the clearance: straight back first -- its end clear of
@@ -754,7 +778,8 @@ class Explorer:
         poses = np.column_stack((sx - f * length * math.cos(syaw), sy - f * length * math.sin(syaw),
                                  np.full(n + 1, syaw)))
         self.pending["prefix"] = True
-        self._event("backoff_leg", kind=self.pending["kind"], length_m=length)
+        self.held_backoffs += 1
+        self._event("backoff_leg", kind=self.pending["kind"], length_m=length, n=self.held_backoffs)
         return replace(plan, poses=poses, directions=np.full(n + 1, -1, dtype=np.int8), curvatures_inv_m=np.zeros(n + 1),
                        length_m=length)
 
