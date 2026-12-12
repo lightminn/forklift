@@ -84,19 +84,23 @@ NOT_C12_C13 = {("vehicle", "teleop_speed_limit"), ("watch", "tilt"), ("watch", "
 NOT_C12_C13_PREFIX = {("vehicle", "lift.")}
 # refusal bundle 2 (docs/plans/2026-12-07-refusal-bundle2-start-placement.md 1.4; user decision 2026-12-05): vehicle
 # accuracy values whose schema-valid ``measured: false`` runs on the written nominal value with a warning
-# (``operating_warnings``) instead of a refusal -- the stop-side ones (encoder_jump_limit.*) and every C13 value stay
-# refusals, and a deleted or null provenance stays ``unmeasured`` / ``provenance_missing``
-NOMINAL_WARN = frozenset(("vehicle", k) for k in ("wheel_counts.left", "wheel_counts.right", "wheel_radius",
-                                                  "steering_map", "wheel_rate_limit", "steering_control",
-                                                  # hardware-day review 1 (b), user decision 2026-12-08: the
-                                                  # feed-forward runs on its written assumption until the floor
-                                                  # duty steps (hw-day row 13)
-                                                  "wheel_feedforward"))
+# (``operating_warnings``) instead of a refusal -- the stop-side ones (encoder_jump_limit.*) and the other C13 values
+# (stop model, latency budget, layer) stay refusals, and a deleted or null provenance stays ``unmeasured`` /
+# ``provenance_missing``
+NOMINAL_WARN = frozenset([("vehicle", k) for k in ("wheel_counts.left", "wheel_counts.right", "wheel_radius",
+                                                   "steering_map", "wheel_rate_limit", "steering_control",
+                                                   # hardware-day review 1 (b), user decision 2026-12-08: the
+                                                   # feed-forward runs on its written assumption until the floor
+                                                   # duty steps (hw-day row 13)
+                                                   "wheel_feedforward")]
+                         # lead 2026-12-12 (truck-day rehearsal, the user's 2026-12-05 rule): no line measures the
+                         # watch thresholds; the watch stays on with its written values and the run starts warned
+                         + [("watch", k) for k in ("current", "wheel")])
 # hardware-day review item 1 (user decision 2026-12-08): the measurement and record items the operating run goes on
 # without, each warned with its reasons (``operating_warnings``) -- C5's load and coverage records, C9's speed approval
 # (and its over_tested / over_approved checks), C10's taped start, C12's firmware build record and C14's Jetson load.
 # The stop-side items stay refusals: C2 (S5 stop test, IWDG), C3, C4, C11 (the lift test and the board's lift rate)
-# and every C13 value (stop model, latency budget, watches)
+# and the C13 values (stop model, latency budget; the watch thresholds are NOMINAL_WARN since 2026-12-12)
 WARN_ITEMS = ("scan_load", "scan_coverage", "s10_speed", "start_taped", "firmware_build", "jetson_load")
 WARN_LIMITS = ("precondition:C9:",)
 SHAPE_WARNINGS = "_warned_shapes"  # load_record's key: a warned item whose shape was wrong (name -> item_shape / binds_shape)
@@ -621,7 +625,7 @@ def _nominal_warned(name: str, key, prov, exc: set) -> bool:
 def operating_warnings(f: Facts) -> list:
     """Refusal bundle 2 (plan 1.4): what the operating run goes on with on nominal values, one
     ``{precondition, file, key, line}`` each -- the LiDAR mount unmeasured, then the C12 accuracy keys in the order the
-    vehicle file lists them. The caller adds the values the run actually applies."""
+    vehicle file lists them, then the C13 watch thresholds (current, wheel). The caller adds the values the run actually applies."""
     out = []
     m = f.lidar.get("mount") if isinstance(f.lidar.get("mount"), dict) else {}
     if m.get("measured") is not True:
@@ -631,10 +635,11 @@ def operating_warnings(f: Facts) -> list:
         out.append({"precondition": "C1", "file": "board", "key": "vehicle_calibration",
                     "line": "precondition:C1:board:vehicle_calibration"})
     exc = _exceptions(f)
-    for key, prov in f.provenance.get("vehicle", ()):
-        if _nominal_warned("vehicle", key, prov, exc):
-            out.append({"precondition": "C12", "file": "vehicle", "key": key,
-                        "line": f"precondition:C12:vehicle:{key}:unmeasured"})
+    for name, c in (("vehicle", "C12"), ("watch", "C13")):
+        for key, prov in f.provenance.get(name, ()):
+            if _nominal_warned(name, key, prov, exc):
+                out.append({"precondition": c, "file": name, "key": key,
+                            "line": f"precondition:{c}:{name}:{key}:unmeasured"})
     return out + record_warnings(f)
 
 

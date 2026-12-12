@@ -1863,9 +1863,18 @@ def real_preconditions(prep, host, transport) -> list:
 
 def applied_value(prep, file: str, key: str):
     """Refusal bundle 2 (plan 1.4): the value the run actually applies for a warned precondition -- read from the
-    resolved vehicle (a nominal wheel radius is the chassis model's) and the run's LidarConfig, not the raw YAML."""
+    resolved vehicle (a nominal wheel radius is the chassis model's), the run's LidarConfig and its SafetyWatch config,
+    not the raw YAML."""
     v = prep.vehicle
     try:
+        if file == "watch":  # lead 2026-12-12: the thresholds the run's SafetyWatch judges on
+            c = prep.watches.safety.cfg
+            if key == "current":
+                return {"limit_a": [None if math.isinf(x) else float(x) for x in c.current_limit_a],
+                        "hold_s": float(c.current_hold_s)}
+            if key == "wheel":
+                return {"tol_mps": float(c.wheel_tol_mps), "floor_mps": float(c.wheel_floor_mps),
+                        "hold_s": float(c.wheel_hold_s)}
         if file == "lidar" and key == "mount":
             m = prep.lidar.mount
             return {"xyz_m": [float(m[0]), float(m[1]), float(m[2])], "yaw_deg": float(math.degrees(m[3]))}
