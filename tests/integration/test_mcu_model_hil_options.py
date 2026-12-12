@@ -286,3 +286,32 @@ def test_sigusr1_pushes_the_plants_axes_once(mcu_model, tmp_path):
     jumps = [i for i in range(1, len(lift)) if lift[i] - lift[i - 1] > 0.005]
     assert len(jumps) == 1 and abs(steer[jumps[0]] - steer[jumps[0] - 1] - 0.025) < 0.002
     assert [i for i, r in enumerate(rows) if r[8] == "1"] == jumps  # the marked tick is the jump's
+
+
+def test_steer_play_logs_the_wheel_behind_the_motor_by_the_fixed_half_plays(mcu_model, tmp_path):
+    """Real play PR-2b: ``--steer-play UP:DOWN:W0`` -- the plant's wheel starts W0 off the motor and stays within
+    [motor - UP, motor + DOWN]; the axis log carries it as a 10th field. A steering push of 0.1 rad takes up the play:
+    the wheel then sits UP below the motor."""
+    log = tmp_path / "axis.log"
+    m = Model(mcu_model, "--steer-play", "0.04:0.03:0.01", "--axis-log", log, "--axis-push-steer-rad", "0.1")
+    try:
+        m.states(0.2)
+        m.proc.send_signal(signal.SIGUSR1)
+        m.states(0.2)
+    finally:
+        m.close()
+    rows = [line.split() for line in log.read_text().splitlines()]
+    assert rows and all(len(r) == 10 for r in rows)
+    first = rows[0]
+    assert float(first[9]) == pytest.approx(float(first[4]) + 0.01, abs=1e-6)
+    pushed = [i for i, r in enumerate(rows) if r[8] == "1"]
+    assert pushed, "no push tick"
+    after = rows[pushed[0] + 1]
+    assert float(after[9]) == pytest.approx(float(after[4]) - 0.04, abs=1e-6)
+
+
+@pytest.mark.parametrize("bad", ["0.04", "-0.01:0.03", "0.04:0.03:0.05", "0.04:0.03:-0.05", "x:y"])
+def test_a_bad_steer_play_refuses_the_start(mcu_model, bad):
+    r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--steer-play", bad], capture_output=True, text=True,
+                       timeout=10)
+    assert r.returncode == 2 and "--steer-play" in r.stderr

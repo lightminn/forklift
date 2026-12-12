@@ -1017,6 +1017,8 @@ class RunSources:
     closers: list = field(default_factory=list)  # called once when the run's workers close (sockets the sources hold)
     # the operating run (unlock U2a): whether the IMU qualified (C7, plan 2.7 -- None: not judged, a HIL run)
     imu_qualified: bool | None = None
+    # real play PR-2b: the HIL run's wheel-side truth (``--hil-steer-play``; None: the LiDAR on the loop's pose)
+    hil_truth: object = None
     imu_reason: str | None = None  # 5b-2b: why C7 left the owner's IMU unqualified (a run event), None when it stands
     # the recognition feed (docs/plans/2026-12-05-recognition-feed.md): the loop's ``Setup`` or None, and why it is off
     recognition: object = None
@@ -1077,19 +1079,32 @@ class HilPallet:
         return [(px, py, hl, hw, pyaw)]
 
 
-def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_socket: str | None = None) -> RunSources:
+def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_socket: str | None = None,
+                     steer_play: str | None = None) -> RunSources:
     """The HIL run's synthetic sources (design 10.2) on a transport whose HIL check holds (else ``SyntheticRefused``):
     the LiDAR casts the scene's obstacles and the target pallet from the loop's odometry pose with the layer's mount,
     once the session check has started; the SLAM keeps the epoch contract on those acquisitions; a still IMU.
 
     ``slam_socket`` (PR 7 7c-1b-2b): the real SLAM source on a real-mode bridge listening at that Unix socket instead
     of the synthetic SLAM -- fed the scans the layer takes (``slam_feed``), the session's start at the registered
-    start pose, the loop's odometry history, continuity generation and every history entry (``odom_listeners``)."""
+    start pose, the loop's odometry history, continuity generation and every history entry (``odom_listeners``).
+
+    ``steer_play`` (real play PR-2b, the model's ``--steer-play`` given with it): the LiDAR and the carried pallet
+    follow the wheel-side truth (``HilWheelTruth``: the plant's dead band mirrored on each STATE) instead of the loop's
+    pose, so a pose the loop got wrong shows as the world moving; the SLAM stays on the loop's pose."""
     from forklift_core.live import synthetic_sources as ss
     from forklift_core.localization.start_reloc import base_from_rear
 
     box: dict = {}
     fixed, pallet = list(prep.obstacles), pallet_box(prep.cfg)
+    truth = None
+    if steer_play is not None:
+        from forklift_core.live.hil_truth import HilWheelTruth
+
+        truth = HilWheelTruth(prep.vehicle, steer_play)
+
+    def pose():
+        return truth.pose if truth is not None else box["loop"].odom_pose
     if getattr(prep.paths, "full_transport", False):
         # transport plan PR-a 11 / PR-c1 C5: the box is fixed; the pallet is picked when the mission enters the
         # extract (only after its ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a
@@ -1101,7 +1116,7 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
             loop = box.get("loop")
             if loop is None:
                 return fixed + [pallet]
-            return fixed + box["pallet"].boxes(loop.core.ms.phase, loop.odom_pose)
+            return fixed + box["pallet"].boxes(loop.core.ms.phase, pose())
 
         seen: dict = {}
 
@@ -1111,10 +1126,10 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
             loop = box["loop"]
             if "pose" in seen:
                 box["pallet"].note(loop.core.ms.phase, seen["pose"], getattr(loop.core, "settled_at", None) is not None)
-            seen["pose"] = tuple(loop.odom_pose)
+            seen["pose"] = tuple(pose())
     else:
         boxes = fixed + [pallet]
-    scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=lambda: box["loop"].odom_pose,
+    scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=pose,
                             boxes=boxes, mount=lidar_mount(prep),
                             active=lambda: "loop" in box and bool(box["loop"].permit.session_started))
     # the IMU only where the watches take one (imu: none builds no IMU watch, and the loop refuses a source without it)
@@ -1126,20 +1141,27 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
     else:
         sources = _real_slam_sources(prep, host, transport, scan, imu, box, slam_socket)
     sources.on_assembled.append(lambda loop: box.__setitem__("loop", loop))
+    if truth is not None:
+        sources.hil_truth = truth
+        sources.on_assembled.append(lambda loop: loop.state_listeners.append(lambda st: truth.on_state(st,
+                                                                                                      loop.odom_pose)))
     if "pallet" in box:
         sources.on_assembled.append(lambda loop: loop.odom_listeners.append(note))
     return sources
 
 
-def make_run_sources(prep: RunPrep, host, transport, *, slam_socket: str | None = None) -> RunSources:
+def make_run_sources(prep: RunPrep, host, transport, *, slam_socket: str | None = None,
+                     steer_play: str | None = None) -> RunSources:
     """The HIL run's sources: the replay's (7r) when the run replays a record, else the synthetic ones."""
     if prep.replay is not None:
         from forklift_core.live.replay_assembly import make_replay_sources
 
         if slam_socket is None:
             raise AssemblyRefused(["replay_needs_slam_bridge"])
+        if steer_play is not None:
+            raise AssemblyRefused(["steer_play_on_replay"])  # the replayed record's poses are its own
         return make_replay_sources(prep, host, transport, slam_socket=slam_socket)
-    return make_hil_sources(prep, host, transport, slam_socket=slam_socket)
+    return make_hil_sources(prep, host, transport, slam_socket=slam_socket, steer_play=steer_play)
 
 
 def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket: str, imu_device=None,

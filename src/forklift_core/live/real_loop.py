@@ -562,6 +562,8 @@ class RealLoop:
         # seed's stillness, continuity and inclusion on every one, not only those a poll still finds in the history
         # (Codex 7c-1b-2a rounds 3-4)
         self.odom_listeners: list = []
+        # real play PR-2b: called with every STATE after its odometry step (the HIL run's wheel-side truth)
+        self.state_listeners: list = []
         # 5c-1 (design 5): the session's bypass set (applied at a tick head; this tick's copy judges), the operator's
         # answers by serial (the first only), the last refusal told on real_status
         self.bypass: set = set()
@@ -2878,6 +2880,8 @@ class RealLoop:
         step = odometry_step(self.odometry, state, getattr(self.kin, "play", None))  # play: the wheel side (PR-1b)
         before = self.odom_pose
         self.odom_pose = tuple(float(v) for v in step.pose)
+        for listener in self.state_listeners:
+            listener(state)
         # U3b-2 (Codex round 3 P2): every STATE is judged against the eyes' baseline, latched until the first ARM --
         # a later sample of the same read never hides an earlier one past the tolerance (a broken odometry too)
         self._span_note(float(state.lift_m), bool(step.continuity_broken))

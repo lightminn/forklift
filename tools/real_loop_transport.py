@@ -42,7 +42,7 @@ POISON = bytes([0x01]) * 96 + b"\x00"
 READ_CAP = 4096
 _LOST = {errno.EIO, errno.ENXIO, errno.EBADF, errno.ENODEV}
 RESERVED_MODEL_ARGS = ("--link", "--link-fd", "--duration-ms", "--hil-plant", "--commission-build",
-                       "--outputs-locked")
+                       "--outputs-locked", "--steer-play")  # --steer-play: only with its truth (--hil-steer-play)
 HIL_FIRST_STATE_S = 2.0
 HIL_STARTUP_MAX_S = 5.0  # 6a-2b (design 10.3): the model's start to the session's start (first STATE, assembly, console)
 HIL_MODEL_EXTRA_S = HIL_STARTUP_MAX_S + 1.0 + 5.0  # + the closing DISARM's confirmation + margin: the model's own end
