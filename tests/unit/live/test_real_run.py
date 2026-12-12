@@ -1024,3 +1024,23 @@ def test_the_final_verdict_names_the_last_mission_result():
 def test_a_body_failure_stays_the_final_verdict():
     end = {"reason": "deadline", "verdict": "not_done"}
     assert rr.final_verdict(1, True, end)["exit"] == 1 and rr.final_verdict(1, True, end)["verdict"] == "not_done"
+
+
+def test_the_steer_play_casts_the_lidar_from_the_wheel_side_truth(base_prep):
+    """Real play PR-2b (Codex r1 P2): with ``steer_play`` the loop feeds every STATE to the truth and the synthetic
+    LiDAR reads the truth's pose, not the loop's; without it the LiDAR stays on the loop's pose."""
+    r = Run(base_prep)
+    assert r.sources.hil_truth is None
+    assert r.sources.scans.odom_pose() == r.loop.odom_pose
+    prep = dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs())
+    host = real_host(rr.RUN_HOST_CFG, client=Client.HIL, initial_seq=0xFB80)
+    sources = rr.make_hil_sources(prep, host, HilFake(FreshMcu(flags=HIL_FLAGS)), steer_play="0.04:0.03:0.02")
+    run = rr.assemble_run(prep, sources, events=[].append, clock=lambda: START, layer_worker=SyncWorker())
+    truth = sources.hil_truth
+    now = START
+    for _ in range(5):
+        now += 20 * MS
+        run.loop.cycle(now)
+    assert truth.states > 0 and truth.wheel_rad is not None
+    truth.odometry.pose = (1.0, 0.5, 0.3)  # the truth parted from the loop
+    assert sources.scans.odom_pose() == (1.0, 0.5, 0.3) != tuple(run.loop.odom_pose)

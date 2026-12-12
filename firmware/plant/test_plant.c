@@ -110,6 +110,46 @@ static void steer_and_lift_integrate(void)
     CHECK(fabs(p.lift_m - (0.0223 + 0.5 * PLANT_LIFT_M_S_PER_DUTY * 0.5)) < 1e-6);
 }
 
+/* Real play PR-2b: a fixed steering dead band between the motor (the KTH axis) and the wheel -- the wheel stays put
+   until the motor has taken up the play on that side, then follows it h_up below (turning up) or h_down above. With
+   no play the wheel is the motor. */
+static void steer_play_dead_band(void)
+{
+    drive_config c = config();
+    plant p;
+    plant_init(&p, &c);
+    CHECK(p.steer_wheel_rad == p.steer_rad);
+    drive_outputs out;
+    memset(&out, 0, sizeof out);
+    out.duty[DRIVE_CH_M] = 0.2f;
+    for (int i = 0; i < 100; i++) {
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(p.steer_wheel_rad == p.steer_rad); /* no play: the wheel is the motor */
+    plant_init(&p, &c);
+    p.steer_play_up = 0.04;
+    p.steer_play_down = 0.03;
+    double m0 = p.steer_rad;
+    for (int i = 0; i < 100; i++) { /* +0.02: inside the up play, the wheel stays */
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(fabs(p.steer_wheel_rad - m0) < 1e-12);
+    for (int i = 0; i < 400; i++) { /* to +0.10: the wheel follows 0.04 below */
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(fabs(p.steer_wheel_rad - (p.steer_rad - 0.04)) < 1e-9);
+    double w = p.steer_wheel_rad;
+    out.duty[DRIVE_CH_M] = -0.2f;
+    for (int i = 0; i < 300; i++) { /* back 0.06: inside the 0.07 band, the wheel stays */
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(fabs(p.steer_wheel_rad - w) < 1e-12);
+    for (int i = 0; i < 200; i++) { /* back 0.04 more: the wheel follows 0.03 above */
+        plant_step(&p, &out, 1e-3);
+    }
+    CHECK(fabs(p.steer_wheel_rad - (p.steer_rad + 0.03)) < 1e-9);
+}
+
 static void drv_spi_registers(void)
 {
     drive_config c = config();
@@ -159,6 +199,7 @@ int main(void)
     wheels_follow_duty();
     a_reversed_wheel_turns_against_its_output();
     steer_and_lift_integrate();
+    steer_play_dead_band();
     drv_spi_registers();
     return FW_TEST_RESULT();
 }

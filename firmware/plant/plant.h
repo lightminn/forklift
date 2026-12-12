@@ -29,6 +29,9 @@ typedef struct {
     /* State. */
     double wheel_rad_s[2], wheel_counts[2];
     double steer_rad, lift_m;
+    /* real play PR-2b: a fixed steering dead band (host model only, 0 = none): steer_rad is the motor the KTH reads,
+       steer_wheel_rad the wheel, held within [steer_rad - steer_play_up, steer_rad + steer_play_down] */
+    double steer_play_up, steer_play_down, steer_wheel_rad;
     int enc_flip; /* wheel whose counts run against its motion, -1 none */
     int enc_frozen; /* wheel whose counts never move (no encoder fitted), -1 none */
     uint8_t regs[DRIVE_CH_COUNT][PLANT_DRV_REGS];

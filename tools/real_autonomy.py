@@ -231,7 +231,8 @@ def run_real_precheck(args) -> int:
 
 # --- the operating REAL run (unlock U3e-1, docs/plans/2026-11-26-real-operating-assembly.md 6.1) ---------------------
 # HIL / replay arguments that have no meaning on the operating run (refused, not ignored)
-REAL_FORBIDDEN = (("hil", False), ("hil_model", None), ("hil_model_arg", None), ("hil_inject", None),
+REAL_FORBIDDEN = (("hil", False), ("hil_model", None), ("hil_model_arg", None), ("hil_steer_play", None),
+                  ("hil_inject", None),
                   ("hil_slam_bridge", None), ("replay", None), ("allow_synthetic", False), ("map_bundle", None),
                   ("hil_rate_rho", None))
 # the HIL run's MCU clock-rate bound (plan 2026-12-10-rate-guard-autonomy-observe): the pty model's clock follows the
@@ -1442,6 +1443,16 @@ def run_hil(args) -> int:
         refused.append("out_dir_required")  # a run keeps its record (round 1 P2)
     model_args = list(args.hil_model_arg or ())
     refused += [f"hil_model_arg_reserved:{a}" for a in model_args if str(a) in rlt.RESERVED_MODEL_ARGS]
+    if getattr(args, "hil_steer_play", None) is not None:
+        # real play PR-2b: the plant's dead band and the LiDAR's wheel-side truth from one value
+        from forklift_core.live.hil_truth import parse_steer_play
+
+        try:
+            parse_steer_play(args.hil_steer_play)
+        except ValueError:
+            refused.append("hil_steer_play")
+        if args.replay is not None:
+            refused.append("steer_play_on_replay")
     try:
         injections = parse_injections(args.hil_inject)
     except ValueError as err:
@@ -1506,6 +1517,14 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
         end["reason"] = end["reason"] or f"exception:{type(err).__name__}:{err}"
         code = EXIT_FAILED
     finally:
+        truth = getattr(held.sources, "hil_truth", None)
+        if truth is not None:
+            end["hil_wheel_truth"] = truth.summary()  # real play PR-2b: the loop's pose against the wheel side
+            try:  # each STATE's mirrored wheel, compared with the model's axis log (Codex PR-2b r1 P2)
+                with open(Path(args.out_dir) / "hil_truth.log", "w") as fh:
+                    fh.writelines(truth.trace_lines())
+            except OSError as err:
+                end["hil_truth_log"] = f"unwritable:{err}"
         ok = _cleanup(held, prep, record, end)
     return _hil_exit(end, ok, code)
 
@@ -1530,7 +1549,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
 
     # ③ the pty and the model (the model's own end: the duration + HIL_MODEL_EXTRA_S from here)
     try:
-        held.pty = rlt.HilPty(args.hil_model, float(args.duration_s), model_args)
+        held.pty = rlt.HilPty(args.hil_model, float(args.duration_s), model_args,
+                              steer_play=getattr(args, "hil_steer_play", None))
     except rlt.HilRefused as err:
         end["reason"] = str(err)
         return 2
@@ -1539,6 +1559,7 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
                              extra={"model": str(args.hil_model), "model_sha256": _sha(Path(args.hil_model)),
                                     "model_pid": held.pty.proc.pid,
                                     "duration_s": float(args.duration_s), "injections": injections,
+                                    "steer_play": getattr(args, "hil_steer_play", None),
                                     "transport_mode": resolved_mode(args),
                                     # 7r plan 4: what was replayed and the output marks
                                     **({} if prep.replay is None else prep.replay.head()),
@@ -1568,7 +1589,8 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
         return EXIT_FAILED
     # ⑤ the sources ⑥ the assembly (the same host and transport)
     try:
-        held.sources = sources = rr.make_run_sources(prep, host, transport, slam_socket=args.hil_slam_bridge)
+        held.sources = sources = rr.make_run_sources(prep, host, transport, slam_socket=args.hil_slam_bridge,
+                                                     steer_play=getattr(args, "hil_steer_play", None))
         held.run = run = rr.assemble_run(prep, sources, events=record.put,
                                          rate_rho=_hil_rate_rho(args))
     except (AssemblyRefused, SyntheticRefused) as err:
@@ -1789,6 +1811,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--hil-model", default=None, help="the mcu_model executable")
     ap.add_argument("--hil-model-arg", action="append", default=None,
                     help="one argument for the model (repeat; --hil-model-arg=--accept-log --hil-model-arg=PATH)")
+    ap.add_argument("--hil-steer-play", default=None, metavar="UP:DOWN[:W0]",
+                    help="real play PR-2b: a fixed steering dead band in the model's plant (--steer-play) and the "
+                         "LiDAR cast from the wheel-side truth; the end row's hil_wheel_truth is the loop's pose gap")
     ap.add_argument("--hil-inject", action="append", default=None,
                     help="tests only: name:ms after the first moving DRIVE written "
                          "(scan|scan_lost|slam|tx|tx_keep|tx_partial|tx_release|axis_push)")

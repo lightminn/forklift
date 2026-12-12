@@ -1154,3 +1154,16 @@ def test_a_hub_fd_that_is_not_an_inherited_pipe_is_never_written(tmp_path):
         os.close(r)
         os.close(w)
         f.close()
+
+
+def test_the_steer_play_comes_only_with_its_truth_and_never_on_a_replay_or_the_real_board(capsys):
+    """Real play PR-2b: --steer-play straight to the model is reserved (the LiDAR's truth would not follow it); a bad
+    --hil-steer-play, one with a replay, and one on the operating board are refused before anything opens."""
+    base = ["--run", "--hil", "--hil-model", "/bin/false", "--duration-s", "5"]
+    assert tool.main(base + ["--hil-model-arg=--steer-play", "--hil-model-arg=0.04:0.03"]) == 2
+    assert "hil_model_arg_reserved:--steer-play" in json.loads(capsys.readouterr().out)["refused"]
+    assert tool.main(base + ["--hil-steer-play", "0.04:0.03:0.05"]) == 2
+    assert "hil_steer_play" in json.loads(capsys.readouterr().out)["refused"]
+    assert tool.main(base + ["--hil-steer-play", "0.04:0.03", "--replay", "/nonexistent"]) == 2
+    assert "steer_play_on_replay" in json.loads(capsys.readouterr().out)["refused"]
+    assert "hil_steer_play" in [name for name, _ in tool.REAL_FORBIDDEN]

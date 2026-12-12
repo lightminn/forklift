@@ -32,6 +32,9 @@ void plant_init(plant *p, const drive_config *c)
     p->steer_axis = c->steer;
     p->lift_axis = c->lift;
     p->steer_rad = start_in(&c->steer);
+    p->steer_wheel_rad = p->steer_rad;
+    p->steer_play_up = 0.0;
+    p->steer_play_down = 0.0;
     p->lift_m = start_in(&c->lift);
 #if defined(FW_CORE_LIFT_MULTITURN)
     if (c->lift_axis.counts_per_m > 0.0f) {
@@ -63,6 +66,11 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
         p->wheel_counts[i] += p->wheel_rad_s[i] * dt * p->counts_per_rev[i] / TWO_PI;
     }
     p->steer_rad += applied(out, DRIVE_CH_M) * PLANT_STEER_RAD_S_PER_DUTY * dt;
+    if (p->steer_wheel_rad < p->steer_rad - p->steer_play_up) {
+        p->steer_wheel_rad = p->steer_rad - p->steer_play_up;
+    } else if (p->steer_wheel_rad > p->steer_rad + p->steer_play_down) {
+        p->steer_wheel_rad = p->steer_rad + p->steer_play_down;
+    }
 #if defined(FW_CORE_LIFT_MULTITURN)
     if (p->lift_mt) { /* physical up = the applied duty x the measured sign that raises */
         p->lift_m += applied(out, DRIVE_CH_H) * (double)p->lift_duty_sign * PLANT_LIFT_M_S_PER_DUTY * dt;

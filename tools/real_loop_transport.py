@@ -41,8 +41,14 @@ from forklift_core.mcu_link.messages import LinkDecoder, McuState, StateFlag
 POISON = bytes([0x01]) * 96 + b"\x00"
 READ_CAP = 4096
 _LOST = {errno.EIO, errno.ENXIO, errno.EBADF, errno.ENODEV}
+def _steer_play_arg(spec: str) -> str:
+    from forklift_core.live.hil_truth import steer_play_arg
+
+    return steer_play_arg(spec)
+
+
 RESERVED_MODEL_ARGS = ("--link", "--link-fd", "--duration-ms", "--hil-plant", "--commission-build",
-                       "--outputs-locked")
+                       "--outputs-locked", "--steer-play")  # --steer-play: only with its truth (--hil-steer-play)
 HIL_FIRST_STATE_S = 2.0
 HIL_STARTUP_MAX_S = 5.0  # 6a-2b (design 10.3): the model's start to the session's start (first STATE, assembly, console)
 HIL_MODEL_EXTRA_S = HIL_STARTUP_MAX_S + 1.0 + 5.0  # + the closing DISARM's confirmation + margin: the model's own end
@@ -674,7 +680,10 @@ def _raw(fd: int) -> None:
 class HilPty:
     """The runner's pty and its MCU model child (design 1). ``slave`` is the transport's fd."""
 
-    def __init__(self, model: str | Path, duration_s: float, extra_args=(), *, before_spawn=None) -> None:
+    def __init__(self, model: str | Path, duration_s: float, extra_args=(), *, before_spawn=None,
+                 steer_play: str | None = None) -> None:
+        """``steer_play`` (real play PR-2b): the model's ``--steer-play``, reserved in ``extra_args`` so it comes only
+        with the run's wheel-side truth (``--hil-steer-play``)."""
         if not 0 < float(duration_s) <= 3600:
             raise HilRefused("duration_s")
         for a in extra_args:
@@ -700,7 +709,7 @@ class HilPty:
                     break
             args = [str(model), "--link-fd", str(master), "--hil-plant", "1",
                     "--duration-ms", str(int(round((float(duration_s) + HIL_MODEL_EXTRA_S) * 1000))),
-                    *map(str, extra_args)]
+                    *map(str, extra_args), *(() if steer_play is None else ("--steer-play", _steer_play_arg(steer_play)))]
             # its own session (process group): a terminal Ctrl-C reaches the runner, which confirms the closing DISARM
             # before it ends the model (6a-2b design 10.3)
             self.proc = subprocess.Popen(args, pass_fds=(master,), start_new_session=True)

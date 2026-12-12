@@ -74,7 +74,11 @@
    --axis-log PATH:
    each tick a line "MCU-us wall-gap-ns mode lift-m steer-rad wheel-L wheel-R host-mono-ns pushed" (the plant's own
    values, rad/s; host-mono-ns this host's CLOCK_MONOTONIC at the tick; pushed 1 on the tick a SIGUSR1 push of
-   --axis-push-lift-m / --axis-push-steer-rad was applied in, else 0). */
+   --axis-push-lift-m / --axis-push-steer-rad was applied in, else 0); with --steer-play a 10th field, the plant's
+   wheel steering angle.
+   --steer-play UP:DOWN[:W0] (real play PR-2b, docs/plans/2026-12-12-real-play-compensation.md section 6): a fixed
+   steering dead band -- the KTH reads the motor, the wheel stays within [motor - UP, motor + DOWN] and starts W0 off
+   the motor (-UP <= W0 <= DOWN; 0 <= UP, DOWN < 0.5 rad). */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
 #include <fcntl.h>
@@ -134,6 +138,7 @@ typedef struct {
     double cur_a[4];
     drive_outputs applied; /* what that rule wrote: the plant moves on it */
     bool soft_on;          /* --lift-soft-floor */
+    bool steer_play;       /* --steer-play: the axis log's 10th field is the plant's wheel */
     double soft_floor_m, soft_m, soft_stall; /* the floor (lift m), the softness (m), A per unit duty at full press */
     double soft_creep;     /* the share of the travel the plastic never takes away */
     double lift_cpm;       /* lift KTH counts per lift metre */
@@ -819,6 +824,27 @@ int main(int argc, char **argv)
         B.soft_m = sc / B.lift_cpm;
         B.soft_stall = stall;
     }
+    const char *play = arg_str(argc, argv, "--steer-play");
+    if (play == NULL && argc > 1 && strcmp(argv[argc - 1], "--steer-play") == 0) {
+        fprintf(stderr, "--steer-play UP:DOWN[:W0]: no value\n"); /* Codex PR-2b r2 P2: not silently no play */
+        return 2;
+    }
+    if (play) {
+        /* real play PR-2b: the plant's fixed steering dead band; the wheel starts W0 off the motor (W0 within
+           [-UP, DOWN]); the axis log then carries the wheel as a 10th field */
+        double up, down, w0 = 0.0;
+        int n = -1, n3 = -1;
+        bool whole = sscanf(play, "%lf:%lf%n", &up, &down, &n) == 2 && n > 0 &&
+                     (play[n] == '\0' || (sscanf(play + n, ":%lf%n", &w0, &n3) == 1 && n3 > 0 && play[n + n3] == '\0'));
+        if (!whole || !(up >= 0.0 && up < 0.5) || !(down >= 0.0 && down < 0.5) || !(w0 >= -up && w0 <= down)) {
+            fprintf(stderr, "--steer-play UP:DOWN[:W0]: 0 <= UP, DOWN < 0.5 rad, -UP <= W0 <= DOWN\n");
+            return 2;
+        }
+        B.p.steer_play_up = up;
+        B.p.steer_play_down = down;
+        B.p.steer_wheel_rad = B.p.steer_rad + w0;
+        B.steer_play = true;
+    }
     if (B.p.lift_mt) {
         /* the lift's raw angle at the start: --kth-start-raw's H, else PLANT_LIFT_RAW0; the power-on height is 0 m */
         double h0 = kth_start ? (double)(((unsigned)lroundf(cfg.lift.zero_offset_rad * 4096.0f / (float)TWO_PI)) & 4095u)
@@ -888,10 +914,12 @@ int main(int argc, char **argv)
         if (B.axis_log != NULL) {
             /* + this host's CLOCK_MONOTONIC ns of the tick (6a-2b round 4: compared with the runner's instants
                directly, no receipt-delay offset) */
-            if (fprintf(B.axis_log, "%llu %llu %u %.6f %.6f %.6f %.6f %llu %d\n", (unsigned long long)app.d.time_us,
+            if (fprintf(B.axis_log, "%llu %llu %u %.6f %.6f %.6f %.6f %llu %d", (unsigned long long)app.d.time_us,
                         (unsigned long long)(B.now_ns - prev), (unsigned)app.d.mode, B.p.lift_m, B.p.steer_rad,
                         B.p.wheel_rad_s[0], B.p.wheel_rad_s[1], (unsigned long long)B.now_ns,
-                        pushed_now ? 1 : 0) < 0) {
+                        pushed_now ? 1 : 0) < 0 ||
+                (B.steer_play && fprintf(B.axis_log, " %.6f", B.p.steer_wheel_rad) < 0) ||
+                fputc('\n', B.axis_log) == EOF) {
                 B.log_failed = true;
             }
         }
