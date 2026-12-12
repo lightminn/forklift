@@ -360,3 +360,135 @@ def test_a_correction_during_a_look_retakes_it(monkeypatch):
 def test_the_operator_may_set_the_planning_curvature(monkeypatch):
     room, v = _explore(monkeypatch, "explore_wall", curvature=0.36)
     assert v.report["explore"]["planner_curvature_inv_m"] == 0.36 and v.report["explore"]["end"] == "complete"
+
+
+class HandoffVehicle(FakeVehicle):
+    """The real truck's survey (PR-4b): a console with a survey card and a lease. The page holds the lease until the
+    operator's [자동 탐사]; ``script`` steps the survey by sim time -- (t, "start") the operator's [조사 시작],
+    (t, "m3", x, y, yaw) the operator's drive to M3 (the truck put there, odometry following the truth), (t, "marks")
+    every mark in, (t, "release") the page gives up the lease, (t, "restart") the odometry's history begins again.
+    The state's pose is the odometry's (no map pose in a real survey) with its restart count; the LiDAR mount comes
+    from the bridge."""
+
+    def __init__(self, room, clock, script, survey_state="ready", **kw):
+        self.survey = {"state": survey_state, "explore": True, "mark_ids": ["M1", "M2", "M3"], "marked": []}
+        self.holder, self.restarts, self.script, self.released = "page", 0, list(script), []
+        self.lease_requests, self.timed = [], []
+        super().__init__(room, clock, **kw)
+
+    def _publish(self):
+        super()._publish()
+        o = self.state["pose"]["odom"]
+        self.state["pose"] = {"frame": "odom", "x_m": o["x_m"], "y_m": o["y_m"], "yaw_rad": o["yaw_rad"],
+                              "odom": {**o, "restarts": self.restarts}}
+        self.state["survey"] = dict(self.survey, marked=list(self.survey["marked"]))
+        self.state["lease"] = {"holder": self.holder}
+        self.state["lidar_mount"] = {"x_m": LIDAR_X_M, "y_m": 0.0, "yaw_rad": 0.0}
+
+    def advance(self, dt):
+        for step in list(self.script):
+            if self.clock.t >= step[0]:
+                self.script.remove(step)
+                kind = step[1]
+                if kind == "start":
+                    self.survey["state"] = "started"
+                elif kind == "m3":
+                    self.true = self.odom_rel = tuple(step[2:5])
+                    self.path.append(self.true)
+                elif kind == "marks":
+                    self.survey["marked"] = list(self.survey["mark_ids"])
+                elif kind == "release":
+                    self.holder = None
+                elif kind == "restart":
+                    self.restarts += 1
+        super().advance(dt)
+
+    async def teleop(self, speed, curvature, deadman=True, mode="direct", lift_dir=0):
+        self.timed.append((self.clock.t, float(speed), float(curvature)))
+        await super().teleop(speed, curvature, deadman, mode, lift_dir)
+
+    async def request(self, kind, timeout=5.0, **fields):
+        if kind == "lease_request":
+            self.lease_requests.append(self.clock.t)
+            if self.holder is not None:
+                return {"t": "reject", "reason": "lease_held"}
+            self.holder, self.lease_id = "explorer", "L"
+            return {"t": "ack", "lease_id": "L"}
+        if kind == "lease_release":
+            self.released.append(self.clock.t)
+            self.holder = None
+            return {"t": "ack"}
+        return await super().request(kind, timeout, **fields)
+
+
+HANDOFF_ROOM = ((5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9))
+
+
+def _handoff(monkeypatch, script, survey_state="ready"):
+    room = Room(*explore_scenes.ROOM_SITE, boxes=HANDOFF_ROOM)
+    clock = Clock()
+    v = HandoffVehicle(room, clock, script, survey_state=survey_state)
+    monkeypatch.setattr(lcp, "time", SimpleNamespace(monotonic=clock.monotonic))
+    orig = asyncio.sleep
+
+    async def sleep(s):
+        v.advance(s)
+        await orig(0)
+
+    async def run():
+        asyncio.get_running_loop().set_default_executor(InlineExecutor())
+        await lcp.explore_scenario(v, args)
+
+    monkeypatch.setattr(lcp.asyncio, "sleep", sleep)
+    args = SimpleNamespace(explore_zone=explore_scenes.ZONE_SITE, explore_footprint=(1.29, 0.17, 0.36),
+                           explore_clearance_m=0.10, explore_time_s=1e6, explore_path_m=30.0, tour_cruise_mps=0.30,
+                           tour_stall_s=60.0, tour_pacing_wait_s=900.0, end_session=False, explore_pose=None,
+                           explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=True,
+                           explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6)
+    try:
+        asyncio.run(run())
+    finally:
+        monkeypatch.setattr(lcp.asyncio, "sleep", orig)
+    return room, v
+
+
+def test_the_real_handover_starts_at_m3_after_the_page_gives_up_the_lease_and_returns_to_the_start_t(monkeypatch):
+    """Plan 6.3 on the real truck (PR-4b): attached before [조사 시작], the start T fixed from the odometry after it, no
+    lease asked before every mark is in and the page gave the lease up; then from M3 it explores, comes back to the
+    start T and gives the lease back."""
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    room, v = _handoff(monkeypatch, script)
+    rep = v.report["explore"]
+    assert rep["handoff"] and rep["pose_frame"] == "odom"
+    assert rep["start_t"]["frame"] == "odom" and np.allclose(rep["start_t"]["pose"], ODOM_AT_START, atol=1e-6)
+    assert rep["start_t"]["restarts"] == 0
+    assert np.allclose(rep["handover_site"], (4.0, 0.0, 0.0), atol=1e-6)
+    assert rep["lidar_mount"] == [LIDAR_X_M, 0.0, 0.0]
+    assert v.lease_requests and min(v.lease_requests) >= 10.0  # nothing asked while the page held it
+    assert not [c for c in v.timed if c[0] < min(v.lease_requests)]  # no command at all while the page held it
+    assert rep["end"] in ("complete", "partial"), (rep["end"], rep.get("events", [])[-4:])
+    assert rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived"
+    x, y, _ = v.true
+    assert math.hypot(x, y) <= 0.3 and not room.overlaps(v.path)
+    assert len(v.released) == 1 and v.holder is None  # handed back to the operator
+
+
+@pytest.mark.parametrize("script, state, why", [
+    ([], "started", "survey_started_before_explorer"),
+    ([(1.0, "start"), (3.0, "m3", 4.0, 0.0, 0.0)], "ready", "handoff_timeout"),
+])
+def test_no_handover_no_lease(monkeypatch, script, state, why):
+    # attached after the start (no start T it saw), or the page never gave the lease up: the explorer never asks
+    # for the lease and leaves the truck alone
+    room, v = _handoff(monkeypatch, script, survey_state=state)
+    rep = v.report["explore"]
+    assert rep["end"] == why and v.lease_requests == [] and v.released == [] and v.holder == "page"
+
+
+def test_an_odometry_restart_ends_the_survey_where_the_truck_stands(monkeypatch):
+    # the odometry's origin moved under the start T: the explorer stops, stands and hands the lease back
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "restart")]
+    room, v = _handoff(monkeypatch, script)
+    rep = v.report["explore"]
+    assert rep["end"] in ("odometry_restart", "drive:odometry_restart"), rep["end"]
+    assert len(v.released) == 1 and abs(v.v) < 0.01

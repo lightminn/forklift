@@ -300,3 +300,42 @@ def test_search_bounds_hold_the_truck_but_never_leave_the_zone():
     assert (b.x_min_m, b.x_max_m, b.y_max_m) == (ex.bounds.x_min_m, ex.bounds.x_max_m, ex.bounds.y_max_m)
     b = ex.search_bounds((6.9, 2.4, 0.0))  # past the zone itself: clipped to it
     assert b.x_max_m == zone[1] and b.y_max_m == zone[3]
+
+
+def test_the_odometry_guard_grows_the_inset_with_the_path_and_keeps_home_inside():
+    """PR-4b (the real truck surveys on odometry): the inset grows 0.05 m per metre driven up to 0.6 m, in 5 cm
+    steps with an event each; the bounds keep the home outline plus clearance and a step, never past the zone. The
+    defaults leave the bounds as they were."""
+    zone, home = (-1.0, 7.0, -2.5, 2.5), (0.0, 0.0, 0.0)
+    plain = Explorer(zone, (4.0, 0.0, 0.0), FOOTPRINT, PLANNER, ExploreConfig(), home_rear=home)
+    plain._grow_inset(100.0)
+    b = plain.bounds
+    assert (b.x_min_m, b.x_max_m, b.y_min_m, b.y_max_m) == pytest.approx((-0.7, 6.7, -2.2, 2.2))
+    assert not [e for e in plain.events if e["event"] == "inset"]
+    ex = Explorer(zone, (4.0, 0.0, 0.0), FOOTPRINT, PLANNER,
+                  ExploreConfig(zone_inset_per_m=0.05, zone_inset_max_m=0.6), home_rear=home)
+    ex._grow_inset(0.5)
+    assert ex.inset == pytest.approx(0.3)  # under a 5 cm step: unchanged
+    ex._grow_inset(4.0)
+    grow = PLANNER.clearance_m + PLANNER.primitive_length_m
+    assert ex.inset == pytest.approx(0.5)
+    b = ex.bounds
+    assert b.x_min_m == pytest.approx(-FOOTPRINT.rear_m - grow)  # home's rear outline beats -1.0 + 0.5
+    assert (b.x_max_m, b.y_min_m, b.y_max_m) == pytest.approx((6.5, -2.0, 2.0))
+    ex._grow_inset(100.0)
+    assert ex.inset == pytest.approx(0.6) and ex.summary()["inset_m"] == 0.6
+    assert [round(e["inset_m"], 2) for e in ex.events if e["event"] == "inset"] == [0.5, 0.6]
+
+
+def test_a_guarded_run_at_the_isaac_drift_rate_ends_by_itself_from_the_m3_handover():
+    # the Isaac odometry's heading drift (about 0.9 degree per metre, plan 6.2), the real zone and the M3 handover:
+    # the guarded run grows its inset and ends by itself without touching the room. Not a proof of the guard: this
+    # room is also clear without it at this rate, and past about 1.1 degree per metre the map itself goes
+    # inconsistent with or without it (2026-12-12 sweep) -- what PR-4c's standing-look match is for
+    room = Room(-1.0, 7.0, -2.5, 2.5, boxes=[(5.0, 5.4, 1.5, 2.5), (1.5, 2.5, -2.5, -1.7)])
+    cfg = ExploreConfig(plan_deadline_s=2.0, zone_inset_per_m=0.05, zone_inset_max_m=0.6, path_budget_m=30.0)
+    ex, path, legs = run(room, (-1.0, 7.0, -2.5, 2.5), (4.0, 0.0, 0.0), factory(cfg), home=(0.0, 0.0, 0.0),
+                         heading_bias_per_m=math.radians(0.9))
+    assert ex.end in ("complete", "partial", "return_failed")
+    assert legs >= 2 and not room.overlaps(path)
+    assert any(e["event"] == "inset" for e in ex.events)

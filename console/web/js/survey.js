@@ -34,6 +34,11 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
       const done = marked.has(id);
       buttons.push({ kind: "survey_mark", mark: id, label: done ? `${id} ✓` : `${id} 도착`, enabled: can && !done });
     }
+    // the autonomous survey (plan 2026-10-27 A-v6 PR-4b): after the last mark the page gives up the lease and the
+    // explorer client takes it; always in its place (enabled once every mark is in) so no click lands elsewhere
+    if (survey.explore === true && ids.length > 0) {
+      buttons.push({ kind: "explore_handoff", label: "자동 탐사", enabled: can && ids.every((id) => marked.has(id)) });
+    }
     buttons.push({ kind: "survey_end", label: "조사 끝", enabled: can });
   }
   let wait = null;
@@ -68,6 +73,7 @@ export function surveyCard(survey, { hasLease = false, startedAtMs = null, nowMs
 export function surveyRequest(dataset) {
   const kind = dataset?.survey;
   if (kind === "survey_start" || kind === "survey_end") return { kind, fields: {} };
+  if (kind === "explore_handoff") return { kind: "lease_release", fields: {} }; // the explorer takes the lease next
   if (kind === "survey_mark" && typeof dataset.mark === "string" && dataset.mark) return { kind, fields: { mark: dataset.mark } };
   return null;
 }

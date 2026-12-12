@@ -40,6 +40,11 @@ floor pallets, which the field procedure clears from the zone (plan 6.5).
 - **End**: no cluster left -> "complete"; clusters left but all parked, or the time or path budget spent ->
   "partial". Both return to the start area
   (``return_attempts`` plans, else "return_failed"). ``abort_after`` decisions in a row with no plan -> "aborted".
+- **Odometry guard** (PR-4b, the real truck without a map pose): the inset grows with the path driven,
+  ``zone_inset_m + zone_inset_per_m`` x driven, up to ``zone_inset_max_m`` -- the odometry's position error grows with
+  the distance and the zone is the floor's edge. A grown inset never shuts the home pose out: the bounds always hold
+  its outline plus the planner's clearance and a step (the way back is the one plan the survey cannot do without).
+  The defaults (0 / the base inset) leave the bounds as before.
 """
 
 from __future__ import annotations
@@ -69,6 +74,8 @@ class ExploreConfig:
     body_margin_m: float = 0.10
     start_margin_m: float = 1.0
     zone_inset_m: float = 0.3
+    zone_inset_per_m: float = 0.0  # the odometry guard (PR-4b): the inset grown per metre driven
+    zone_inset_max_m: float = 0.3  # and its largest value (no growth while it equals zone_inset_m)
     frontier_min_m: float = 0.6
     standoff_m: tuple = (1.0, 1.5, 2.0, 2.5, 3.0)
     bearings: int = 8
@@ -276,8 +283,8 @@ class Explorer:
         self.home = self.start if home_rear is None else tuple(float(v) for v in home_rear)  # the start T
         self.footprint = footprint
         self.planner = planner
-        z, k = self.map.zone, self.cfg.zone_inset_m
-        self.bounds = Bounds(z[0] + k, z[1] - k, z[2] + k, z[3] - k)
+        self.inset = self.cfg.zone_inset_m
+        self.bounds = self._bounds_for(self.inset)
         self.failures: dict = {}
         self.parked: dict = {}  # cluster key -> free cells when parked
         self.mode = "explore"
@@ -360,6 +367,7 @@ class Explorer:
                 self._event("no_scans", scans=self.map.scans)
                 return Decision("done", end=self.end)
             return Decision("wait", note={"scans": self.map.scans})
+        self._grow_inset(driven_m)
         states = self.map.states()
         if self.mode == "explore" and (now_s >= self.cfg.time_budget_s or driven_m >= self.cfg.path_budget_m):
             self._event("budget", now_s=now_s, driven_m=driven_m)
@@ -518,6 +526,26 @@ class Explorer:
             self._fail(p["cluster"], f"little_gain:{uncovered}", free_now)
 
     # -- helpers --------------------------------------------------------------------------------------------------
+    def _bounds_for(self, inset: float) -> Bounds:
+        """The zone inset by ``inset``; past the base inset (the odometry guard) grown back to hold the home pose's
+        outline plus the clearance and a step, never past the zone."""
+        z = self.map.zone
+        b = Bounds(z[0] + inset, z[1] - inset, z[2] + inset, z[3] - inset)
+        if inset <= self.cfg.zone_inset_m:
+            return b
+        out = _outline(self.home, self.footprint, self.planner.clearance_m + self.planner.primitive_length_m)
+        return Bounds(max(z[0], min(b.x_min_m, float(out[:, 0].min()))), min(z[1], max(b.x_max_m, float(out[:, 0].max()))),
+                      max(z[2], min(b.y_min_m, float(out[:, 1].min()))), min(z[3], max(b.y_max_m, float(out[:, 1].max()))))
+
+    def _grow_inset(self, driven_m: float) -> None:
+        cfg = self.cfg
+        top = max(cfg.zone_inset_m, cfg.zone_inset_max_m)
+        inset = min(top, cfg.zone_inset_m + max(0.0, cfg.zone_inset_per_m) * max(0.0, float(driven_m)))
+        if inset >= self.inset + 0.05 or (inset == top and self.inset < top):  # in 5 cm steps (one event each)
+            self.inset = inset
+            self.bounds = self._bounds_for(inset)
+            self._event("inset", inset_m=round(inset, 3), driven_m=round(float(driven_m), 2))
+
     def search_bounds(self, rear: tuple) -> Bounds:
         """The planning bounds grown to hold the truck where it stands, never past the zone: a leg that ended a little
         outside the inset (tracking error) must not leave every plan an invalid start -- nor a start whose first steps
@@ -552,7 +580,7 @@ class Explorer:
         zone = self.map.in_zone
         return {"end": self.end, "scans": self.map.scans, "zone_cells": int(zone.sum()),
                 "zone_known": int(((states != UNKNOWN) & zone).sum()),
-                "parked": [list(k) for k in self.parked], "events": len(self.events)}
+                "parked": [list(k) for k in self.parked], "events": len(self.events), "inset_m": round(self.inset, 3)}
 
 
 __all__ = ["from_site", "to_site", "Decision", "ExploreConfig", "ExploreMap", "Explorer", "FREE", "OCCUPIED", "UNKNOWN", "frontier_clusters"]
