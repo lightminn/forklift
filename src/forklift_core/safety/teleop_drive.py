@@ -21,8 +21,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.control.drive_permission import DrivePermission, arc_poses, block_record
+from forklift_core.control.drive_permission import (
+    DrivePermission,
+    arc_poses,
+    block_record,
+)
 from forklift_core.control.speed_chain import creep, slew_cap_stop
+from forklift_core.mission.permit_stop import blocked_rectangles
 
 KAPPA_STEP = 0.05  # 1/m between the arcs of the bundle
 REFRESH_M = 0.25  # BundlePermit installs again after this much driving
@@ -180,6 +185,9 @@ class TeleopLift:
         return float(min(measured + a, max(measured - a, target)))
 
 
+REGION_RECTS_KEPT = 24  # the block record's region rectangles (PR-4d): a 0.5 m region is a few dozen cells at most
+
+
 class TeleopDrive:
     def __init__(self, limits: TeleopLimits, decel_mps2: float, dt: float) -> None:
         self.limits, self.decel_mps2, self.dt = limits, float(decel_mps2), float(dt)
@@ -280,6 +288,7 @@ class BundlePermit:
         # autonomous survey's PR-2c diagnostic, nothing decides on it), else None
         self.last_block: dict | None = None
         self._installs: list = []  # (direction, arcs, wall ms, main-thread CPU ms) since take_installs
+        self._region: tuple = (None, {})  # (snapshot key, {seeds: rows}): this snapshot's block regions (PR-4d)
 
     def take_installs(self) -> dict | None:
         """The installs since the last call and each direction's installed arc count (plan 2026-12-11-teleop-permit-
@@ -340,8 +349,33 @@ class BundlePermit:
             snapshot, why, best[1], direction=direction, pose=pose, footprint=footprint)
         return best
 
-    @staticmethod
-    def _block(snapshot, found, reason: str, *, direction: int, pose, footprint) -> dict:
+    def _region_rows(self, snapshot, cells) -> list:
+        """The occupied region the blocked ``cells`` belong to (0.5 m, 8-connected: the scene replan's
+        blocked_rectangles on the same snapshot) as [x, y, length, width] rows, axis-aligned in the snapshot's frame;
+        the rectangles holding a blocked cell first, then at most REGION_RECTS_KEPT. Computed once per snapshot and
+        cells, for every direction asked on it -- a held truck asks again every cycle, both ways (Codex PR-4d r1
+        P2-7, r2 P2-6)."""
+        seeds = tuple(sorted((int(i), int(j)) for i, j in cells))
+        key = (id(snapshot), float(getattr(snapshot, "stamp_s", 0.0)))
+        if self._region[0] != key:
+            self._region = (key, {})
+        done = self._region[1].get(seeds)
+        if done is not None:
+            return done
+        res = float(snapshot.resolution_m)
+        centres = [(snapshot.origin_x_m + (i + 0.5) * res, snapshot.origin_y_m + (j + 0.5) * res) for i, j in seeds]
+
+        def holds_seed(r) -> bool:
+            return any(abs(x - r.x_m) <= r.length_m / 2 and abs(y - r.y_m) <= r.width_m / 2 for x, y in centres)
+
+        rects = sorted(blocked_rectangles(snapshot, seeds), key=lambda r: not holds_seed(r))[:REGION_RECTS_KEPT]
+        rows = [[round(r.x_m, 3), round(r.y_m, 3), round(r.length_m, 3), round(r.width_m, 3)] for r in rects]
+        if len(self._region[1]) >= 8:  # a handful of arcs a snapshot; never grows without bound
+            self._region[1].clear()
+        self._region[1][seeds] = rows
+        return rows
+
+    def _block(self, snapshot, found, reason: str, *, direction: int, pose, footprint) -> dict:
         """The deciding arc's block record: an end arc by the branch its own answer took (its stop arc or its path),
         an arc between by its advanced path."""
         kind, kappa, perm = found[:3]
@@ -358,5 +392,10 @@ class BundlePermit:
             cells, verified = perm.path_check.blocked_cells, found[3]
         if reason not in ("occupied", "unknown", "edge"):
             cells = ()  # an answer stopped for another reason (stale evidence, a silent sensor) met no cell
-        return block_record(snapshot, cells, reason=reason, check=check, verified_m=verified, curvature_inv_m=kappa,
-                            direction=direction, pose=pose, footprint=footprint)
+        rec = block_record(snapshot, cells, reason=reason, check=check, verified_m=verified, curvature_inv_m=kappa,
+                           direction=direction, pose=pose, footprint=footprint)
+        if reason == "occupied" and snapshot is not None and cells:
+            # the region round the blocked cells, in the snapshot's frame (the pose's own): the autonomous survey's
+            # explorer plans its next decision round it (PR-4d)
+            rec["region_xy_m"] = self._region_rows(snapshot, cells)
+        return rec
