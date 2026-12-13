@@ -178,7 +178,8 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
     assert rep["end"] in ("complete", "partial"), (rep["end"], mcu_stops, a["timing"], rep["legs"][-2:], stops[:6],
                                                   arb[-8:],
                                                   [x.get("permit_block") for x in r.recs if x.get("permit_block")][-3:])
-    assert rep["handoff"] and rep["pose_frame"] == "odom" and rep["start_t"]["restarts"] is not None
+    # the field sheet's command, so the real default: the standing-look match (lead decision 2026-12-13)
+    assert rep["handoff"] and rep["pose_frame"] == "match" and rep["start_t"]["restarts"] is not None
     assert rep["lidar_mount"] == [bscan_t.MOUNT[0], bscan_t.MOUNT[1], bscan_t.MOUNT[3]]
     assert rep["planner_curvature_inv_m"] == pytest.approx(tb.planner_curvature(r.b.vehicle))
     gotos = [leg for leg in rep["legs"] if leg["kind"] == "goto"]
