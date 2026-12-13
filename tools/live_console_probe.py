@@ -1849,6 +1849,33 @@ async def tour_scenario(p: Probe, args):
 T_REFERENCE_TRIES = 3
 
 
+def permit_region_rel(state, site_pose) -> list:
+    """The drive permit's occupied region of ``state`` -- the state the leg stopped on (Codex PR-4d r1 P2-2: the
+    driver's block events mark only a block's start, an older or another block's) -- relative to the truck: each
+    rectangle (the permit's snapshot frame, axis-aligned) against the permit's own pose of that state as (u, v, length,
+    width, yaw) in the rear-axle frame. Placed later at the pose the explorer then believes (a standing look may move
+    it; r1 P2-3), whatever frame the permit keeps. [] unless the permit holds the truck (limit 0) on occupied cells
+    with a region, or without ``site_pose``."""
+    pm = (state or {}).get("permit") or {}
+    if (site_pose is None or pm.get("limit_mps") != 0.0 or pm.get("blocked") != "occupied"
+            or not pm.get("region_xy_m") or pm.get("pose") is None):
+        return []
+    q = [float(v) for v in pm["pose"]]
+    c, s_ = math.cos(q[2]), math.sin(q[2])
+    out = []
+    for x, y, length, width in pm["region_xy_m"]:
+        u, v = (x - q[0]) * c + (y - q[1]) * s_, -(x - q[0]) * s_ + (y - q[1]) * c
+        out.append((u, v, float(length), float(width), -q[2]))
+    return out
+
+
+def place_rel(rel, rear) -> list:
+    """``permit_region_rel``'s rectangles at the rear-axle pose ``rear`` (site frame): (x, y, length, width, yaw)."""
+    c, s_ = math.cos(rear[2]), math.sin(rear[2])
+    return [(rear[0] + u * c - v * s_, rear[1] + u * s_ + v * c, length, width, rear[2] + yaw)
+            for u, v, length, width, yaw in rel]
+
+
 async def explore_scenario(p: Probe, args):
     """Plan 2026-10-27 A-v6 (PR-2a): the autonomous survey's explorer drives the survey epoch as an automatic operator.
 
@@ -2492,12 +2519,23 @@ async def explore_scenario(p: Probe, args):
                 if o is None or held[0] is None:
                     return False
                 return room_ok(to_site(compose_(held[0], o), start_t), margin)
+            held_block = [None]  # (mono, state, site pose): the leg's last state the permit held on occupied cells
+
             while leg_end is None and p.closed_code is None:
                 await asyncio.sleep(0.05)
                 if restarted(p.state):
                     leg_end = "odometry_restart"
                     break
                 track_odom(p.state)
+                if (permit_region_rel(p.state, (0.0, 0.0, 0.0)) and driver.replan_request is None
+                        and getattr(driver, "_replan_wait", None) is None):
+                    # kept until the driver decides to stop, before its zero goes out: a stand's state may check the
+                    # other direction and block on another cell (Codex PR-4d r2 P2-3, r3 P2-2)
+                    ls_ = leg_state(p.state)
+                    lp_ = (ls_ or {}).get("pose") or {}
+                    if lp_.get("x_m") is not None:
+                        held_block[0] = (time.monotonic(), p.state,
+                                         (float(lp_["x_m"]), float(lp_["y_m"]), float(lp_["yaw_rad"])))
                 since_ = path_now() - leg_path0
                 if room_ok is not None and matcher().lost(path_now()):
                     # ten metres without an accepted match (Codex PR-4c r2 P2-2, r3 P2-2 on the way home too): stop
@@ -2544,6 +2582,10 @@ async def explore_scenario(p: Probe, args):
                     p.arm_gen, driver.arm_gen = driver.arm_gen, None
                 if command is not None:
                     await p.teleop(*command, True)
+            # the permit's hold the leg stopped on (PR-4d): its last state on occupied cells, within the stall's last
+            # seconds -- an older block that cleared before an unrelated tracker failure is not it (r1 P2-2)
+            stop_block = held_block[0] if held_block[0] is not None and time.monotonic() - held_block[0][0] <= max(
+                3.0, float(args.tour_stall_s) + 1.0) else None
             await hold_until_standing(15.0)
             moved = float(d.plan.length_m) if leg_end == "arrived" else float(driver.best)
             now_driven = odom_driven_of(p.state)
@@ -2577,9 +2619,29 @@ async def explore_scenario(p: Probe, args):
                        else "interrupted" if leg_end in ("correction", "path_budget")
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
                        else "stalled" if gave_up else str(leg_end))
+            need_ = (ex.pending or {}).get("prefix_need_m")
+            if outcome == "arrived" and need_ is not None and float(driver.best) < float(need_) - 0.02:
+                # the backoff leg "arrived" within the tracker's tolerance short of the clear pose (r3 P2-1): no
+                # arrival -- the region is dropped and the next decision plans from where the truck stands
+                outcome = "stalled"
             rep["legs"][-1]["goal_off_m"] = off
             rep["legs"][-1]["outcome"] = outcome
             ex.report(outcome)
+            if gave_up and outcome != "arrived" and stop_block is not None:
+                # the driver gave the leg up while the drive permit held it on occupied cells (PR-4d, plan 6.7 "재발 시
+                # 적용안"): the occupied region the permit grew round them goes into the next plans as a temporary
+                # obstacle -- else the planner, keeping its own clearance from what it mapped, gives the same path
+                # back (Isaac crate match, 2026-12-13: three returns held at their start on a cell 0.4 m off the side)
+                region = permit_region_rel(stop_block[1], stop_block[2])
+                if region:
+                    # placed at the truck's pose of the block's state as the explorer believes it now -- the stand's
+                    # look may have moved the correction since (r1 P2-3), the truck may have crept; the truck's own
+                    # outline left out where it stands now
+                    then_, now_ = pose_of(stop_block[1]), pose_of(p.state)
+                    then_ = stop_block[2] if then_ is None else to_site(then_, start_t)
+                    now_ = then_ if now_ is None else to_site(now_, start_t)
+                    rep["legs"][-1]["permit_region"] = {"rects": len(region),
+                                                         "held": ex.hold_region(place_rel(region, then_), now_)}
         rep["summary"] = ex.summary()
     rep["end"] = end or ex.end
     held_ = not handoff or p.lease_id is not None  # an observer that never took the lease leaves the truck alone
