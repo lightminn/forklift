@@ -494,7 +494,7 @@ def test_the_real_handover_starts_at_m3_after_the_page_gives_up_the_lease_and_re
     lease asked before every mark is in and the page gave the lease up; then from M3 it explores, comes back to the
     start T and gives the lease back."""
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
-    room, v = _handoff(monkeypatch, script)
+    room, v = _handoff(monkeypatch, script, explore_pose="odom")
     rep = v.report["explore"]
     assert rep["handoff"] and rep["pose_frame"] == "odom"
     assert rep["start_t"]["frame"] == "odom" and np.allclose(rep["start_t"]["pose"], ODOM_AT_START, atol=1e-6)
@@ -574,7 +574,8 @@ def test_the_path_cap_stops_a_goto_while_it_drives_and_the_truck_still_comes_hom
     # budgets each goto by its plan, so the cap is crossed mid-leg only when the odometry counts more than the plan:
     # here twice (with 30 m the same run drives two gotos to their ends; with 10 m the second, 5.25 m planned, stops)
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
-    room, v = _handoff(monkeypatch, script, path_m=10.0, driven_scale=2.0)
+    # (the odometry pose: with the match, a look stop cuts each leg every 3 m before the cap is crossed mid-leg)
+    room, v = _handoff(monkeypatch, script, path_m=10.0, driven_scale=2.0, explore_pose="odom")
     rep = v.report["explore"]
     cut = [leg for leg in rep["legs"] if leg["end"] == "path_budget"]
     assert cut and all(leg["kind"] == "goto" for leg in cut), [(x["kind"], x["end"]) for x in rep["legs"]]
@@ -610,7 +611,7 @@ def test_the_t_reference_takes_the_operators_odometry_error_to_m3_out(monkeypatc
     truck comes home to the T in truth (on the raw odometry it would come home 0.25 m off)."""
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0, 4.0, 0.25, math.radians(3.0)), (8.0, "marks"),
               (10.0, "release")]
-    room, v = _handoff(monkeypatch, script, explore_pose="match")
+    room, v = _handoff(monkeypatch, script)  # the real truck's default (lead decision 2026-12-13): the match
     rep = v.report["explore"]
     assert rep["pose_frame"] == "match" and rep["t_reference"]["status"] == "first"
     first = next(look["match"] for look in rep["looks"] if look.get("match"))

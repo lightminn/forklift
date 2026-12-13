@@ -1906,7 +1906,10 @@ async def explore_scenario(p: Probe, args):
         # a lease lost after the handover (expired, taken back) is not taken again by a later request: the operator
         # has the truck (Codex PR-4b r2 P1)
         p.relock = False
-    explore_pose = getattr(args, "explore_pose", None) or ("odom" if handoff else "map")
+    # the real truck's default is the odometry corrected by the standing-look match (lead decision 2026-12-13, plan
+    # 6.7: match came home on both Isaac scenes, odom on neither crate run; a refused match is that look's odometry
+    # with a warning) -- --explore-pose odom stays selectable
+    explore_pose = getattr(args, "explore_pose", None) or ("match" if handoff else "map")
     rep["handoff"], rep["pose_frame"] = handoff, explore_pose
     p.scans = collections.deque(maxlen=64)
     await p.open()
@@ -3523,9 +3526,10 @@ def main():
     ap.add_argument("--explore-curvature-inv-m", type=float, default=None,
                     help="the explorer's planning curvature (default: the runner's, from the state's limits)")
     ap.add_argument("--explore-pose", choices=("map", "odom", "match"), default=None,
-                    help="the pose the explorer works in: the console's SLAM map pose (default), the raw odometry "
-                         "(the default with --explore-handoff: a real survey has no map pose), or the odometry "
-                         "corrected by the standing-look match (PR-4c: each look matched to the accepted ones)")
+                    help="the pose the explorer works in: the console's SLAM map pose (default), the raw odometry, "
+                         "or the odometry corrected by the standing-look match (PR-4c: each look matched to the "
+                         "accepted ones; the default with --explore-handoff, lead decision 2026-12-13 -- a real "
+                         "survey has no map pose)")
     ap.add_argument("--explore-look-every-m", type=float, default=3.0,
                     help="--explore-pose match: a leg is cut to look and match after this much odometry path when "
                          "more than a metre of it is left (PR-4c: the drift within one long leg is not matched)")
