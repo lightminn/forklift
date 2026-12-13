@@ -574,7 +574,8 @@ def test_the_path_cap_stops_a_goto_while_it_drives_and_the_truck_still_comes_hom
     # budgets each goto by its plan, so the cap is crossed mid-leg only when the odometry counts more than the plan:
     # here twice (with 30 m the same run drives two gotos to their ends; with 10 m the second, 5.25 m planned, stops)
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
-    room, v = _handoff(monkeypatch, script, path_m=10.0, driven_scale=2.0)
+    # (the odometry pose: with the match, a look stop cuts each leg every 3 m before the cap is crossed mid-leg)
+    room, v = _handoff(monkeypatch, script, path_m=10.0, driven_scale=2.0, explore_pose="odom")
     rep = v.report["explore"]
     cut = [leg for leg in rep["legs"] if leg["end"] == "path_budget"]
     assert cut and all(leg["kind"] == "goto" for leg in cut), [(x["kind"], x["end"]) for x in rep["legs"]]
