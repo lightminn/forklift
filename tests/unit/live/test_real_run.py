@@ -351,6 +351,36 @@ def _sched(costs, duration_s=0.2, stop_after=None):
     return loop.starts, why
 
 
+@pytest.mark.parametrize("operating, full, ends_s", [(True, True, 0.3), (True, False, 0.1), (False, True, 0.1)])
+def test_an_operating_run_whose_time_is_up_finishes_the_transport_under_way(operating, full, ends_s):
+    """Lead, 2026-12-17: never closed with the pallet on the forks. The mission keeps its deadline off every gate from
+    its start on, the ticks keep their 20 ms, and the run closes once it has ended; a signal still ends it at once."""
+    loop = FakeClockLoop([])
+    loop.operating, seen, stop = operating, [], threading.Event()
+    loop.mission_running = lambda: 0.04 * 1e9 <= loop.now < 0.3 * 1e9
+    cycle = loop.cycle
+    loop.cycle = lambda now: seen.append((now, loop.run_deadline_ns)) or cycle(now)
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.sources, run.end_reason, run.ticks = loop, SimpleNamespace(transport=SimpleNamespace(lost=None)), None, 0
+    run.prep = SimpleNamespace(paths=SimpleNamespace(full_transport=full))
+    loop.session = SimpleNamespace(results=[])
+    run.clock = lambda: loop.now
+
+    def sleep(s):
+        loop.now += int(round(s * 1e9))
+
+    assert run.run(0.1, stop=stop, sleep=sleep) == "deadline"
+    assert loop.run_ends_ns == 0.1 * 1e9 and abs(loop.now / 1e9 - ends_s) < 0.021
+    assert [b - a for (a, _), (b, _) in zip(seen, seen[1:])] == [20 * MS] * (len(seen) - 1)
+    late = [d for t, d in seen if 0.04 * 1e9 < t]
+    assert set(late) == ({None} if ends_s > 0.1 else {0.1 * 1e9})
+    if ends_s > 0.1:
+        loop.now, loop.mission_running = 0, lambda: True
+        run.clock = lambda: loop.now
+        loop.cycle = lambda now: (stop.set() if now > 0.2 * 1e9 else None) or cycle(now)
+        assert run.run(0.1, stop=stop, sleep=sleep) == "signal"
+
+
 def test_the_schedule_keeps_the_20_ms_boundaries():
     starts, why = _sched([1] * 20, 0.1)
     assert why == "deadline" and starts[:5] == [0, 20 * MS, 40 * MS, 60 * MS, 80 * MS]

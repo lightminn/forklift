@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
@@ -244,4 +244,12 @@ test("a pallet put down stays drawn in the drop after its own place was cleared"
   const s = base({ mission: { status: "running", phase: "withdraw" } });
   s.placement = { ...s.placement, pallet: null, drop: { id: "D1", pose: [5, 1, 0] } };
   assert.deepEqual(shownItems(s).pallet.pose, [5, 1, 0]);
+});
+
+test("the run's time left is shown, and past it that the job under way is still finished", () => {
+  assert.equal(leftText(base()), ""); // a vehicle that does not say
+  assert.equal(leftText(base({ run_left_s: 2530 })), "운영 시간이 42분 남았습니다");
+  assert.equal(leftText(base({ run_left_s: 30 })), "운영 시간이 1분도 남지 않았습니다");
+  assert.match(leftText(base({ run_left_s: 0, mission: { status: "running", phase: "transport" } })), /이 작업을 끝까지 한 뒤 꺼집니다/);
+  assert.match(leftText(base({ run_left_s: 0 })), /꺼지고 있습니다/);
 });

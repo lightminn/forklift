@@ -3,7 +3,7 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, missionActive, nextStep, placeFields, placeGesture,
+import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
   placementOf, poseWaiting, pressKey, registeredNow, shownItems, STAGES, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
@@ -210,6 +210,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       if (!s.local?.sentAt) s.local = null;
     }
     if (s.local?.sentAt && performance.now() - s.local.sentAt > SENT_MS) s.local = null; // no answer: the vehicle's own
+    const left = leftText(st);
+    if ($("op-left").textContent !== left) $("op-left").textContent = left;
     const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending, moving: Boolean(s.local) });
     s.step = step;
     const sig = JSON.stringify([step, step.buttons.map((x) => keyOf(x.do, st)), s.note]);

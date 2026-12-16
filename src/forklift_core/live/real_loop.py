@@ -422,6 +422,7 @@ class RealLoop:
         # and S10-A's approved placement (case A); whether this mission's insert moves now (a resume is the first
         # moving frame after a zero one)
         self.run_deadline_ns: int | None = None
+        self.run_ends_ns: int | None = None  # the planned end, also while a mission puts the deadline off (status)
         self.run_stopping = None
         self.mission_time_budget_s = rca.MISSION_TIME_BUDGET_S
         self.mission_budget_of = None  # (pallet pose, drop pose) -> that budget for what is placed now (the assembly's)
@@ -1593,6 +1594,9 @@ class RealLoop:
             # full transport, what the preconditions covered (C5 start to insert, C11 test pallet, C13 unloaded)
             "transport_mode": self.transport_mode(),
             "warnings": [dict(w) for w in self.warnings],
+            # an operating run's time: at 0 it closes once the running mission has ended
+            "run_left_s": None if not self.operating or self.run_ends_ns is None
+            else max(0, int((self.run_ends_ns - int(now_ns)) // 1e9)),
             "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
             "warning_counts": self.mission_warning_counts(),
             "cap_zero": None if self._cap_zero_now is None
@@ -4474,6 +4478,9 @@ class RealLoop:
     def rear_in_map(self):
         """The rear axle's pose in the map at this tick, or None while the truck's place there is not known."""
         return self._rear_now if self.core.relocalize_generation() is None else None
+
+    def mission_running(self) -> bool:
+        return self.core.commands.status in self.MISSION_ACTIVE
 
     def confirmed_region(self):
         """The region the D5 confirmation used by the running mission named (the bypass check's comparison)."""
