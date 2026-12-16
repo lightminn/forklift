@@ -89,10 +89,12 @@ def main() -> int:
                       "lease_release": (ex.get("lease_release") or {}).get("t"), "keys": sorted(ex)[:40]}
     out["build"] = _last_json(d / "log" / "build.log")
     out["register"] = _last_json(d / "log" / "register.log")
+    started = math.inf  # the operating run's first pose: the pallet is put down for it, after the survey drove there
     rp = w / "robot_pose.csv"
     if rp.exists():
         rows = [x.split(",") for x in rp.read_text().splitlines() if x.count(",") == 4]
         t = np.array([int(r[0]) for r in rows], float)
+        started = t[0] if len(t) else math.inf
         pose, phase = np.array([[float(v) for v in r[1:4]] for r in rows]), np.array([r[4] for r in rows])
         want = np.stack([np.interp(t, truth[:, 0], truth[:, j]) for j in (1, 2, 3)], axis=1)
         dist, yaw = np.hypot(*(pose - want)[:, :2].T), np.degrees(np.abs(wrap(pose[:, 2] - want[:, 2])))
@@ -105,7 +107,8 @@ def main() -> int:
     fin = (operate or {}).get("final") or {}
     lowered = [e for e in out["world"] if e["event"] == "lowered" and e.get("carried")]
     lifted = [e for e in out["world"] if e["event"] == "lifted"]
-    gaps = [e.get("least_gap_m") for e in out["world"] if e["event"] in ("lifted", "forks_out")]
+    gaps = [e.get("least_gap_m") for e in out["world"] if e["event"] in ("lifted", "forks_out")
+            and e["mono_ns"] >= started]
     if lifted:
         e = lifted[-1]
         dx, dy, yaw = e["pallet_in_rear"]
