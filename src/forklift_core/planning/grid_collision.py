@@ -130,6 +130,9 @@ def footprint_cells(grid: OccupancyGrid, footprint: Footprint, pose: Sequence[fl
     ii, jj = np.nonzero(grid.occupied)
     r = grid.resolution_m
     sq_x, sq_y = grid.origin_x_m + (ii + 0.5) * r, grid.origin_y_m + (jj + 0.5) * r
+    close = np.hypot(sq_x - x, sq_y - y) <= hypot(max(footprint.front_m, footprint.rear_m) + margin_m,
+                                                  footprint.half_width_m + margin_m) + r
+    sq_x, sq_y = sq_x[close], sq_y[close]
     got = [(float(a), float(b)) for a, b in zip(sq_x, sq_y)
            if rectangle_hits_squares(x + offset * c, y + offset * s, c, s, (footprint.front_m + footprint.rear_m) / 2 + margin_m,
                                      footprint.half_width_m + margin_m, np.array([a]), np.array([b]), r / 2)]

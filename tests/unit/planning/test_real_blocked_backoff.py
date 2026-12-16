@@ -280,6 +280,10 @@ def test_a_backoff_not_found_says_what_is_in_the_way(kind):
         assert by["at_m"] == pytest.approx(1.20) and all(0.40 < y < 0.45 for _, y in by["cells_xy"])
     else:
         assert 0.7 < by["at_m"] < 0.85 and all(abs(x - 1.025) < 0.06 for x, _ in by["cells_xy"])
+    if kind == "near":  # off a sample of the straight's own check, and still alongside (Codex 2026-12-17)
+        by = plan(occ_, (2.0, 0.0201, 0.0), return_start_backoff_m=1.20,
+                  backoff_straight_clearance_m=0.0).start_backoff["blocked_by"]
+        assert by["kind"] == "near" and by["cells_xy"]
     # the limits the other callers pass carry the record as before
     old = plan(occ_, start, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
     assert "blocked_by" not in old.start_backoff

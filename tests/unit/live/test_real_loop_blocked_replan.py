@@ -230,6 +230,29 @@ def test_a_failed_backoff_is_recorded_and_told_with_the_cell_in_the_way():
     assert r.core.commands.status == "running"
 
 
+@pytest.mark.parametrize("states, cell", [(["free", "occupied"], [2.0, 1.0]), ("not_comparable", None),
+                                          (["free", "free"], None), (None, None)])
+def test_a_cell_that_stopped_the_truck_is_named_only_where_the_plans_grid_holds_it_too(states, cell):
+    row = {"status": "no_path", "cells": {"cells_xy": [[1.0, 1.0], [2.0, 1.0]]},
+           "submits": [] if states is None else [{"states": states}]}
+    assert MissionCore._blocked_why(row).get("cell_xy") == cell  # noqa: SLF001
+
+
+def test_the_search_home_is_told_from_the_distance_it_was_tried_at():
+    back = {**NO_ROOM, "status": "unmet:search_no_path", "advice_m": 0.59, "last_m": 1.2}
+    back.pop("blocked_by")
+    said = MissionCore._blocked_why({"status": "no_path", "start_backoff": back})  # noqa: SLF001
+    assert said["backoff_tried_m"] == pytest.approx(0.62) and said["backoff_need_m"] == 0.59
+
+
+def test_the_spent_budget_tells_only_its_own_stand():
+    """Codex 2026-12-17: the budget is the mission's -- spent in the transport, its reason is not the return's."""
+    core = SimpleNamespace(BLOCKED_RESET_M=MissionCore.BLOCKED_RESET_M)
+    rows_ = [{"status": "no_path", "phase": "transport", "rear": [1.0, 0.0, 0.0]}]
+    for phase, x, same in (("transport", 1.05, True), ("return_home", 1.0, False), ("transport", 1.3, False)):
+        assert MissionCore._same_stand(core, rows_, {"phase": phase, "pose": [x, 0.0, 0.0]}) is same  # noqa: SLF001
+
+
 def test_with_the_budget_spent_the_hold_is_warned_once_and_nothing_ends():
     r, block = blocked_return()
     r.stop_answers = [no_path] * 5

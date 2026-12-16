@@ -11114,8 +11114,8 @@ class MissionCore:
         if self.blocked_replans_used >= limit:
             hooks.warn(t, "obstacle_replans_spent", {**values, "used": int(self.blocked_replans_used),
                                                      "last_status": rows[-1]["status"] if rows else None,
-                                                     **({} if not rows or rows[-1]["status"] == "success" else
-                                                        self._blocked_why(rows[-1]))},
+                                                     **(self._blocked_why(rows[-1]) if self._same_stand(rows, values)
+                                                        else {})},
                        key=(ms.phase,))
             return
         row = {"time_s": float(t), "phase": ms.phase, "leg": values["leg"], "rear": values["pose"],
@@ -11155,10 +11155,18 @@ class MissionCore:
             entry["states"] = states
         row.setdefault("submits", []).append(entry)
 
+    def _same_stand(self, rows: list, values: dict) -> bool:
+        """The last blocked row is this very stand's: its phase and, within the accumulation's travel, its place."""
+        last = rows[-1] if rows else None
+        return (last is not None and last["status"] != "success" and last["phase"] == values["phase"]
+                and math.hypot(last["rear"][0] - values["pose"][0], last["rear"][1] - values["pose"][1])
+                <= self.BLOCKED_RESET_M)
+
     @staticmethod
     def _blocked_why(row: dict | None) -> dict:
-        """What a blocked row that installed nothing tells the operator: the backoff's result, the distance looked over
-        and found, and one cell in the way (world, m) -- the backoff's own, else the one that stopped the truck."""
+        """What a blocked row that installed nothing tells the operator: the backoff's result, the distance looked over,
+        the one the search home was tried from, and one cell in the way (world, m) -- the backoff's own, else one that
+        stopped the truck and was occupied in the plan's grid too."""
         row = row or {}
         back = row.get("start_backoff") or {}
         by = back.get("blocked_by") or {}
@@ -11166,9 +11174,15 @@ class MissionCore:
         if back:
             out.update(backoff_status=back.get("status"), backoff_limit_m=back.get("limit_m"),
                        backoff_need_m=back.get("advice_m"))
+            if str(back.get("status", "")).startswith("unmet:search_"):  # the planner's own length (its record holds 0)
+                out["backoff_tried_m"] = min(back["advice_m"] + back["pad_m"], back["last_m"], back["limit_m"])
         if by:
             out.update(backoff_blocked=by.get("kind"), backoff_blocked_at_m=by.get("at_m"))
-        cells = by.get("cells_xy") if by else (row.get("cells") or {}).get("cells_xy")
+        cells = by.get("cells_xy")
+        if not by:
+            states = ((row.get("submits") or [{}])[-1]).get("states")
+            cells = [c for c, s in zip((row.get("cells") or {}).get("cells_xy") or (), states) if s == "occupied"] \
+                if isinstance(states, list) else None
         if cells:
             out["cell_xy"] = [float(v) for v in cells[0]]
         return out

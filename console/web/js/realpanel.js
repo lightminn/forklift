@@ -527,8 +527,12 @@ const blockedWhy = (w) => {
       ? " · 바로 뒤부터 막힘" : ` · 뒤로 ${m(w.backoff_blocked_at_m)} m 에서 막힘`) : "";
     return ` · 뒤로 ${m(w.backoff_limit_m)} m 안에 빠질 자리가 없습니다${at}${cell ? ` · ${cell}` : ""}`;
   }
-  if (w.backoff_need_m != null && String(w.backoff_status ?? "").startsWith("unmet:")) {
-    return ` · 뒤로 ${m(w.backoff_need_m)} m 물러설 자리는 있지만 거기서 갈 길이 없습니다${cell ? ` · ${cell}` : ""}`;
+  if (w.backoff_status === "unmet:clipped" && w.backoff_need_m != null) {
+    return ` · 뒤로 ${m(w.backoff_need_m)} m 에 자리가 나지만 더 물러설 여유가 모자랍니다`;
+  }
+  if (w.backoff_tried_m != null) {
+    const why = String(w.backoff_status).slice("unmet:search_".length);
+    return ` · 뒤로 ${m(w.backoff_tried_m)} m 물러선 자리에서 귀환 경로를 찾지 못했습니다 (${BLOCKED_STATUS[why] ?? why})`;
   }
   return cell ? ` · ${cell}` : "";
 };
@@ -540,17 +544,18 @@ const blockedEnd = (phase) => (phase === "return_home"
   : "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
 const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
+const THIS_MISSION = new Set([...LATEST_ONLY, "obstacle_replans_spent"]);  // it names a place: an earlier mission's is not this one's
 export function runWarningRows(status) {
   if (!status) return [];
   const rows = [];
   const list = Array.isArray(status.warnings) ? status.warnings : [];
   // the two repeating kinds of this mission only (the rows are the session's last few; Codex #23 impl round 1 P3)
   const mid = status.mission?.mission_id;
-  const mine = (w) => !LATEST_ONLY.has(w.kind) || (mid != null && w.mission_id === mid);
+  const mine = (w) => !THIS_MISSION.has(w.kind) || (mid != null && w.mission_id === mid);
   const last = new Map(list.map((w, i) => [w, i]).filter(([w]) => mine(w)).map(([w, i]) => [w.kind, i]));
   const counts = status.warning_counts ?? {};
   list.forEach((w, i) => {
-    if (LATEST_ONLY.has(w.kind) && (!mine(w) || last.get(w.kind) !== i)) return;
+    if (!mine(w) || (LATEST_ONLY.has(w.kind) && last.get(w.kind) !== i)) return;
     const f = WARN_TEXT[w.kind];
     // a kind can repeat (one row per precondition key, per pallet): the key carries what tells them apart
     const k = w.kind === "precondition_unmeasured" ? `${w.kind}:${w.file}:${w.key}`
