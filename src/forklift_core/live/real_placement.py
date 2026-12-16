@@ -270,7 +270,7 @@ class MapPlacement:
                         standing=loop.stand_since_ns is not None)
         why, self.judge.failure = self.judge.failure, None
         if why is not None:
-            loop.warn(t, "placement_check_failed", {"detail": why[1]}, key=("placement_check", why[0]))
+            loop.warn(t, "placement_check_failed", {"detail": why[1], "rev": why[0]}, key=("placement_check", why[0]))
 
     @staticmethod
     def _is_put_down(core) -> bool:

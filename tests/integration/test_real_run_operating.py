@@ -811,7 +811,7 @@ def _approved_inside_free(identity: dict):
 
 
 def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_shown_then_exit_0(mcu_model, tmp_path):
-    """No signal: the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
+    """No signal (``--one-mission``): the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
     ends on ``mission_done``; the console is shown the result, then the one ``real_final`` (exit 0, the insert
     record closed, the device released), and the process exits 0. The site has both cargo states approved by row 4b
     (bound to the model board), as the hardware day has before the operating full transport is expected to finish by
@@ -821,7 +821,7 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(identity))
     state = tmp_path / "state"
     _closed_record(state)  # the vehicle's record closed: the opening claims it and the insert opens and closes its own
-    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",),
+    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport", "--one-mission"),
                    recovery_state=state, model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
@@ -889,6 +889,65 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     kinds = [k for k, _ in c.seen]
     assert kinds[-1] == "final" and kinds.count("final") == 1, kinds[-5:]
     assert [m for k, m in c.seen if k == "status" and m.get("end_reason") == "complete"], c.seen[-5:]
+
+
+def test_the_next_pallet_goes_in_the_same_operating_run(mcu_model, tmp_path):
+    """Map placement D8: after a completed transport the run stays; its end is released by a rearm, the next pallet is
+    placed, confirmed and carried, and the operator's SIGINT then ends a done run. What both put down is kept."""
+    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)))
+    state = tmp_path / "state"
+    _closed_record(state)
+    with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
+                   recovery_state=state, model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        answered, seen = [], set()
+
+        def carry(reg, put):
+            r = _confirm_pallet(c, reg)
+            assert r["t"] == "ack", r
+            r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10", targets_revision=reg["targets_revision"])
+            assert r["t"] == "ack", r
+            end_at = time.monotonic() + FULL_S
+            while time.monotonic() < end_at:
+                assert run.proc.poll() is None, _explain(run)
+                s = c.status
+                op = s.get("operator_request")
+                if op is not None and op["serial"] not in seen:
+                    seen.add(op["serial"])
+                    a = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
+                    if a["t"] == "ack":
+                        answered.append(op["kind"])
+                if s["permit"]["state"] == "LATCHED" and s["mission"]["status"] == "idle":
+                    break
+                time.sleep(0.05)
+            s = c.wait(lambda s: s["permit"]["start_rearms"], 5)
+            assert len(s["placement"]["put_down"]) == put and s["mission"]["end_reason"] == "complete", s["mission"]
+
+        try:
+            carry(_ready_to_submit(c), 1)
+            time.sleep(2.0)  # past the insert record's close: the run is still there
+            assert run.proc.poll() is None, _explain(run)
+            r = c.ask("rearm")
+            assert r["t"] == "ack", r
+            c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == r["control_gen"], 5)
+            drop = c.status["placement"]["drop"]["pose"]
+            assert c.ask("place", item="drop", id="D-S10", pose=[drop[0], drop[1] + 0.8, drop[2]])["t"] == "ack"
+            carry(_register(c), 2)
+            run.bridge.closing()
+            code = run.finish(signal.SIGINT, timeout=60)
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            if run.proc.poll() is None:
+                run.bridge.closing()
+                run.finish(signal.SIGINT, timeout=60)
+    end = _events(run.rows(), "end")[-1]
+    assert [e["reason"] for e in end["results"]] == ["complete", "complete"], end["results"]
+    assert [r["reason"] for r in _events(run.rows(), "mission_result")] == ["complete", "complete"]
+    assert answered == ["lifted", "settled", "withdrawn"] * 2
+    assert code == 0 and end["reason"] == "signal" and end["verdict"] == "done", end
+    assert end["insert_record"]["state"] == "closed", end
 
 
 # --- case 4: refused before departure ----------------------------------------------------------------------------

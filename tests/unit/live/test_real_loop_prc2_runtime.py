@@ -41,17 +41,24 @@ def test_s10_keeps_the_refusal():
     assert reply["t"] == "reject" and reply["reason"] == "run_time_short", reply
 
 
-def test_a_late_full_transport_submit_is_warned_and_the_deadline_still_stops_every_write():
+def test_a_full_transport_submit_after_the_runs_time_is_not_taken():
+    """Map placement D7 (Codex PR-3 round 3 P1): the run's end waits for a mission under way, so one that came within the
+    tick the time passed in would drive on."""
     r = rig(full_transport=True)
-    r.loop.run_deadline_ns = r.now - int(1e9)  # already past
+    r.loop.run_deadline_ns = r.now - int(1e9)
     reply = submit(r)
-    assert reply["t"] == "ack", reply
-    (w,) = _warnings(r, "run_time_short")
-    assert w["remaining_s"] < 0, w
-    since = len(r.transport.sent)
-    r.tick(150)
-    moving = [d for d in r.loop_drives(since) if d.left_wheel_rad_s or d.right_wheel_rad_s]
-    assert moving == [], moving
+    assert reply["t"] == "reject" and reply["reason"] == "run_time_short", reply
+    assert not r.loop.mission_to_finish()
+
+
+def test_the_runs_end_does_not_wait_for_a_mission_stopped_before_its_arm():
+    """Nothing collects it and it never goes on (round 3 P2): the run ends at its time, as before D7."""
+    r = rig(full_transport=True)
+    assert submit(r)["t"] == "ack" and r.loop.mission_to_finish()
+    r.core.commands.status = "paused"  # as the STOP leaves it between the plan's adoption and the ARM
+    assert r.loop.mission_running() and not r.loop.mission_to_finish()
+    r.core.cargo.pocket_entered = True  # with the forks in, it waits for the collection
+    assert r.loop.mission_to_finish()
 
 
 # --- PR-c2 console and records: real_status carries the mode, the live warnings and the precondition scope ----------

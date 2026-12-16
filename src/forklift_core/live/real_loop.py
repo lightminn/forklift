@@ -1609,7 +1609,7 @@ class RealLoop:
             "warnings": [dict(w) for w in self.warnings],
             # an operating run's time: at 0 it closes once the running mission has ended
             "run_left_s": None if not self.operating or self.run_ends_ns is None
-            else max(0, int((self.run_ends_ns - int(now_ns)) // 1e9)),
+            else max(0, -((int(now_ns) - int(self.run_ends_ns)) // 10 ** 9)),  # rounded up: 0 is over
             "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
             "warning_counts": self.mission_warning_counts(),
             "cap_zero": None if self._cap_zero_now is None
@@ -4495,6 +4495,13 @@ class RealLoop:
     def mission_running(self) -> bool:
         return self.core.commands.status in self.MISSION_ACTIVE
 
+    def mission_to_finish(self) -> bool:
+        """A mission the run's end waits for (map placement D7): one under way -- not one a STOP paused with the forks
+        free before its ARM, which nothing collects and which never goes on."""
+        cargo = self.core.cargo
+        return self.mission_running() and not (self.core.commands.status == "paused" and cargo.relation == "free"
+                                               and not cargo.pocket_entered)
+
     def confirmed_region(self):
         """The region the D5 confirmation used by the running mission named (the bypass check's comparison)."""
         used = None if self.operator_start is None else self.operator_start.used
@@ -4517,6 +4524,8 @@ class RealLoop:
         the run goes on; the insert's minimum-time waits and the absolute deadline before each write still hold."""
         judged = int(self.clock())  # the instant it is judged at, not the tick's start (Codex U3b-1 round 1 P2-3)
         left = rca.remaining_s(self.run_deadline_ns, judged)
+        if left <= 0.0:
+            return "run_time_short"  # the run's time passed within this tick: no new job (map placement D7)
         short = left < self.mission_time_budget_s
         if short and getattr(self.core.options, "s10_stop_at_lift", True):
             return "run_time_short"
