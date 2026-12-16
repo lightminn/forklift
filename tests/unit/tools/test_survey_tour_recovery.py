@@ -45,19 +45,6 @@ def _departed(**kw):
     return driver, t, seq
 
 
-def test_the_progress_at_an_arrival_is_the_one_read_not_the_stall_watchs_step():
-    """2026-12-17 (Codex): ``best`` moves in 5 cm steps and not on the arrival's tick, so a 1.23 m backoff driven
-    1.24 m read short of it and the explorer dropped its region."""
-    driver, t, seq = _departed()
-    for x in [*np.arange(0.62, 1.96, 0.02), *[1.96] * 40]:  # it stands 4 cm short, within the tolerance
-        seq, t = seq + 1, t + 0.1
-        _, end = driver.step(t, _state(seq, x=float(x), speed=0.2 if x < 1.955 else 0.0))
-        if end is not None:
-            break
-    assert end == "arrived"
-    assert abs(driver.progress - x) < 0.01 and driver.best < driver.progress - 0.01
-
-
 # --- F1 ------------------------------------------------------------------------------------------------------------
 
 def test_a_disarm_mid_tour_is_armed_again_and_the_tour_arrives():

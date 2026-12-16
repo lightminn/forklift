@@ -146,6 +146,18 @@ def test_a_stand_farther_ahead_of_the_box_backs_off_within_the_operating_limit(s
     assert all(checker.free(tuple(p), 0.0) for p in poses)
 
 
+def test_a_stand_the_old_limit_freed_keeps_its_prefix():
+    """Codex 2026-12-17: 1 cm more of pad turned this return (reverse all the way, 1.96 m) into a 4.46 m one with two
+    direction changes; where the first clear distance fits 0.60 m the prefix and the path stay the old limit's."""
+    start = (1.93, 0.34002, 0.195)
+    occ_ = stall_occupancy(start=start, age_s=AGED_S)
+    a, b = (plan(occ_, start, return_start_backoff_m=m, backoff_straight_clearance_m=0.0)
+            for m in (0.60, operating_limit_m()))
+    assert a.success and b.success and 0.57 < a.start_backoff["advice_m"] <= 0.59
+    assert b.start_backoff["length_m"] == a.start_backoff["length_m"] == 0.60
+    assert np.array_equal(a.poses, b.poses) and np.array_equal(a.directions, b.directions)
+
+
 @pytest.mark.parametrize("start", FAR_STANDS)
 def test_the_longer_backoff_is_driven_home_under_the_permission(start):
     """From the steering the backoff's standing steer leaves (0, section 8), the cells at the stand held all the way."""

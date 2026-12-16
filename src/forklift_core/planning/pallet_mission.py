@@ -965,6 +965,9 @@ def _transport_search(start, goal, props, footprint, bounds, config, *, occupanc
 RETURN_START_BACKOFF_STEP_M = 0.01
 RETURN_START_BACKOFF_PAD_M = 0.03
 RETURN_START_BACKOFF_CAP_M = 0.30
+# a limit past this one (the real blocked return's 1.20 m, 2026-12-17) keeps the prefixes this one gave: where the first
+# clear distance already fits here the pad is still cut here, so a return that worked plans from the same pose
+RETURN_START_BACKOFF_NEAR_M = 0.60
 
 
 def return_start_backoff(start: Pose2D, obstacles, footprint: Footprint, bounds: Bounds, clearance_m: float,
@@ -1002,7 +1005,8 @@ def return_start_backoff(start: Pose2D, obstacles, footprint: Footprint, bounds:
             break
     if advice is None:
         return {**record, "status": "unmet:no_advice"}
-    length = round(min(advice + pad_m, last, limit_m), 6)
+    near = RETURN_START_BACKOFF_NEAR_M if advice + step_m <= RETURN_START_BACKOFF_NEAR_M + 1e-9 else limit_m
+    length = round(min(advice + pad_m, last, limit_m, near), 6)
     record.update(advice_m=advice, last_m=last)
     if length < advice + step_m - 1e-9:
         return {**record, "status": "unmet:clipped"}

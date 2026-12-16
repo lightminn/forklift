@@ -1849,6 +1849,20 @@ async def tour_scenario(p: Probe, args):
 T_REFERENCE_TRIES = 3
 
 
+def prefix_driven_m(poses, here, fallback_m: float) -> float:
+    """How far along a backoff's straight ``poses`` the truck stands at ``here`` (a state placed in the plan's frame),
+    after the stand's look: the farthest progress read while driving keeps what a later correction took back, and the
+    stall watch's own lags it by up to 5 cm (Codex, 2026-12-17). ``fallback_m`` without a pose."""
+    pose = (here or {}).get("pose") or {}
+    if pose.get("x_m") is None:
+        return float(fallback_m)
+    (x0, y0), (x1, y1) = (tuple(float(v) for v in poses[k][:2]) for k in (0, -1))
+    length = math.hypot(x1 - x0, y1 - y0)
+    if length <= 0.0:
+        return float(fallback_m)
+    return ((float(pose["x_m"]) - x0) * (x1 - x0) + (float(pose["y_m"]) - y0) * (y1 - y0)) / length
+
+
 def permit_region_rel(state, site_pose) -> list:
     """The drive permit's occupied region of ``state`` -- the state the leg stopped on (Codex PR-4d r1 P2-2: the
     driver's block events mark only a block's start, an older or another block's) -- relative to the truck: each
@@ -2623,7 +2637,8 @@ async def explore_scenario(p: Probe, args):
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
                        else "stalled" if gave_up else str(leg_end))
             need_ = (ex.pending or {}).get("prefix_need_m")
-            if outcome == "arrived" and need_ is not None and float(driver.progress) < float(need_) - 0.02:
+            if (outcome == "arrived" and need_ is not None
+                    and prefix_driven_m(d.plan.poses, here, float(driver.best)) < float(need_) - 0.02):
                 # the backoff leg "arrived" within the tracker's tolerance short of the clear pose (r3 P2-1): no
                 # arrival -- the region is dropped and the next decision plans from where the truck stands
                 outcome = "stalled"
