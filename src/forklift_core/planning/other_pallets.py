@@ -17,7 +17,7 @@ from forklift_core.planning.geometry import Rectangle
 
 TOUCH_M = 0.001              # on a turn, a gap not shown to be more than this is a touch
 ROUNDING_M = 1e-9            # a distance this small is none
-DEEPER_M2 = 0.005            # a start overlap may grow by this much on the way out (7 mm over the body's width)
+DEEPER_M, DEEPER_M2 = 0.02, 0.0005  # a start overlap that grows longer or wider by more than both comes deeper in
 FIRST_STEP_M = 0.04          # beside a cut pallet: what the search's first step grows the outline by between its poses
 DETOUR_S = 60.0              # the time a standing truck's plan gives the ways round the other pallets, all together
 
@@ -87,6 +87,37 @@ def _swept(a, b) -> np.ndarray:
     return np.array(half(pts) + half(pts[::-1]))
 
 
+def polygon_distance(pa, pb) -> float:
+    """``b_approach.polygon_distance`` on plain numbers: the withdraw's recheck runs on the control thread (Codex PR B
+    round 2 P2-5)."""
+    pa, pb = [(float(x), float(y)) for x, y in pa], [(float(x), float(y)) for x, y in pb]
+    apart = False
+    for p in (pa, pb):
+        for i, (x0, y0) in enumerate(p):
+            x1, y1 = p[(i + 1) % len(p)]
+            nx, ny = y0 - y1, x1 - x0
+            a, b = [x * nx + y * ny for x, y in pa], [x * nx + y * ny for x, y in pb]
+            if max(a) < min(b) or max(b) < min(a):
+                apart = True
+                break
+        if apart:
+            break
+    if not apart:
+        return 0.0
+    best = math.inf
+    for p, q in ((pa, pb), (pb, pa)):
+        for i, (x0, y0) in enumerate(q):
+            x1, y1 = q[(i + 1) % len(q)]
+            dx, dy = x1 - x0, y1 - y0
+            n = dx * dx + dy * dy
+            for x, y in p:
+                f = 0.0 if n == 0.0 else min(1.0, max(0.0, ((x - x0) * dx + (y - y0) * dy) / n))
+                d = (x - x0 - f * dx) ** 2 + (y - y0 - f * dy) ** 2
+                if d < best:
+                    best = d
+    return math.sqrt(best)
+
+
 def _pieces(poses) -> np.ndarray:
     """The path without the poses inside its straight runs (same heading, same way along one line)."""
     path = np.asarray(poses, float)
@@ -97,7 +128,7 @@ def _pieces(poses) -> np.ndarray:
     a, b = step[:-1], step[1:]
     inside = (np.abs(step[:, 2]) < 1e-9)[:-1] & (np.abs(step[:, 2]) < 1e-9)[1:] \
         & (np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) <= 1e-9) & (a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1] >= 0.0) \
-        & (n[:-1] > 0.0)
+        & (n[:-1] > 1e-9) & (n[1:] > 1e-9)
     return path[np.concatenate(([True], ~inside, [True]))]
 
 
@@ -106,7 +137,7 @@ def part_gap(poses, part, rectangle: Rectangle) -> float:
     or a turn cannot be shown to stay ``TOUCH_M`` apart). A straight piece is its swept outline. On a turn no point comes
     nearer between two poses than what their distances leave of its travel, and a piece this does not clear is
     halved."""
-    from forklift_core.planning.b_approach import _rect_corners, polygon_distance
+    from forklift_core.planning.b_approach import _rect_corners
 
     path, rect = _pieces(poses), _rect_corners(rectangle)
     front, rear, half, lat = part
@@ -182,29 +213,28 @@ def load_part(geometry) -> tuple:
     return (at + half, half - at, float(geometry.pallet_width_m) / 2, 0.0)
 
 
-def _shared_area(a, b) -> float:
-    """The area two convex polygons share."""
-    def way(p):
-        q = np.roll(p, -1, axis=0)
-        return float(np.sum(p[:, 0] * q[:, 1] - q[:, 0] * p[:, 1])) / 2
-
-    b = b if way(b) > 0 else b[::-1]
-    out = [tuple(v) for v in a]
-    for k in range(len(b)):
-        (x0, y0), (x1, y1) = b[k], b[(k + 1) % len(b)]
-        side = [(x1 - x0) * (y - y0) - (y1 - y0) * (x - x0) for x, y in out]
-        kept = []
-        for m, (v, d) in enumerate(zip(out, side)):
-            w, e = out[m - 1], side[m - 1]
-            if (d >= 0.0) != (e >= 0.0):
-                f = e / (e - d)
-                kept.append((w[0] + f * (v[0] - w[0]), w[1] + f * (v[1] - w[1])))
-            if d >= 0.0:
-                kept.append(v)
-        out = kept
-        if len(out) < 3:
-            return 0.0
-    return abs(way(np.array(out)))
+def _shared(poly, rectangle) -> tuple:
+    """(length, width, area) of what a convex polygon covers of the rectangle, along the rectangle's own sides."""
+    c, s = math.cos(rectangle.yaw_rad), math.sin(rectangle.yaw_rad)
+    out = [((x - rectangle.x_m) * c + (y - rectangle.y_m) * s, -(x - rectangle.x_m) * s + (y - rectangle.y_m) * c)
+           for x, y in poly]
+    for axis, half in ((0, rectangle.length_m / 2), (1, rectangle.width_m / 2)):
+        for sign in (1, -1):
+            kept = []
+            for m, v in enumerate(out):
+                w = out[m - 1]
+                d, e = half - sign * v[axis], half - sign * w[axis]
+                if (d >= 0.0) != (e >= 0.0):
+                    f = e / (e - d)
+                    kept.append((w[0] + f * (v[0] - w[0]), w[1] + f * (v[1] - w[1])))
+                if d >= 0.0:
+                    kept.append(v)
+            out = kept
+            if len(out) < 3:
+                return 0.0, 0.0, 0.0
+    xs, ys = [p[0] for p in out], [p[1] for p in out]
+    area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(out, out[1:] + out[:1]))) / 2
+    return max(xs) - min(xs), max(ys) - min(ys), area
 
 
 def _far(path, part, rectangle) -> bool:
@@ -227,12 +257,13 @@ def _meets(path, part, rectangle) -> str | None:
         return None
     if part_gap(path[:1], part, rectangle) > 0.0:
         return "blocking"
-    rect = _rect_corners(rectangle)
-    had = _shared_area(_box(path[0], part), rect)
+    rect, had = _rect_corners(rectangle), _shared(_box(path[0], part), rectangle)
     for k in range(1, len(path)):
-        if part_gap(path[k:k + 1], part, rectangle) > 0.0:
+        box = _box(path[k], part)
+        now = _shared(box, rectangle)
+        if now[2] <= 0.0 and polygon_distance(box, rect) > ROUNDING_M:
             return "blocking" if part_gap(path[k:], part, rectangle) <= 0.0 else "start"
-        if _shared_area(_box(path[k], part), rect) > had + DEEPER_M2:
+        if max(now[0] - had[0], now[1] - had[1]) > DEEPER_M and now[2] - had[2] > DEEPER_M2:
             return "blocking"
     return "start"
 
@@ -277,18 +308,21 @@ def straight(plan, others, parts):
     return _refused("straight_collision", note) if "blocking" in note else replace(plan, other_pallets=note or None)
 
 
-def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_s: float | None = None) -> tuple:
+def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_s: float | None = None,
+         even_failed: bool = False) -> tuple:
     """(the way taken or None, its note, the first try round them) of ``search(extra rectangles, time limit)``.
 
     First the way there would be without them: one that ``judge`` has nothing against even with their error is taken, so
     a pallet that is in nobody's way costs nothing and changes nothing. Otherwise the ways round them share
     ``budget_s``, each a part of what is left, so one hopeless search never takes the next one's time (Codex PR B
-    round 1 P2-5). None found: the first way if only their error touches it, else no way, the note naming them."""
+    round 1 P2-5). None found: the first way if only their error touches it, else no way, the note naming them.
+    ``even_failed``: the ways round are tried after a failed first one too -- a return that backs off first only where
+    its start is not free (Codex PR B round 2 P2-2)"""
     base = search([], None)
-    if not ok(base):
+    if not ok(base) and not even_failed:
         return base, {}, None  # no way even without them: they are not the reason
-    note = judge(base)
-    if not note:
+    note = judge(base) if ok(base) else {}
+    if ok(base) and not note:
         return base, note, None
     first, end = None, time.monotonic() + (DETOUR_S if budget_s is None else budget_s)
     tries = search_rectangles(others, footprint, ends, clearance_m)
@@ -305,13 +339,14 @@ def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_
     return (None if "blocking" in note else base), note, first
 
 
-def route(search, others, parts, footprint, ends, clearance_m: float, budget_s: float | None = None):
+def route(search, others, parts, footprint, ends, clearance_m: float, budget_s: float | None = None,
+          even_failed: bool = False):
     """The planner's ``search(extra rectangles, time limit)`` round the other pallets (``ways``), judged by the truck's
     real outline; with no such way its failure names the pallets in it (``other_pallets``)."""
     if not others:
         return search([], None)
     got, note, first = ways(search, lambda r: r.success, lambda r: judged(r.poses, parts, others), others, footprint,
-                            ends, clearance_m, budget_s)
+                            ends, clearance_m, budget_s, even_failed)
     if got is not None:
         return replace(got, other_pallets=note or None) if got.success else got
     return _refused("path_collision", note) if first is None or first.success else replace(

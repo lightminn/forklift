@@ -197,5 +197,5 @@ def test_the_release_replan_failures_name_the_hidden_attempt():
     from pathlib import Path
 
     source = (Path(pm.__file__).resolve().parents[1] / "mission/core.py").read_text()
-    assert source.count('f"slam_release_replan_failed: {failed_plan_reason(replanned)}"') == 2
+    assert source.count('f"slam_release_replan_failed: {blocked_by(replanned)}{failed_plan_reason(replanned)}"') == 2
     assert 'slam_release_replan_failed: {replanned.status}' not in source

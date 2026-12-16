@@ -205,3 +205,47 @@ def test_a_pallet_at_the_corner_of_the_start_is_gone_round():
                              pm.make_transport_planner_config(curvature_limit_inv_m=0.3616), geometry=GEO)
     assert got.success, (got.status, got.other_pallets)
     assert min(op.gaps(got.poses, EMPTY, [pallet(1.47, 0.40)]).values()) > 0.0
+
+
+# --- Codex PR B round 2 -----------------------------------------------------------------------------------------------
+def test_a_thin_overlap_does_not_let_the_body_slide_in_along_it():
+    """P1-1: 10 mm over the side, the whole pallet deep: little area, all the way in."""
+    half = GEO.unloaded_footprint.half_width_m
+    beside = op.OtherPallet("S2", -GEO.unloaded_footprint.rear_m - 0.14, half + 0.21 - 0.01, 0.0, 0.30, 0.42)
+    line = np.linspace(0.0, 0.55, 15)
+    back = np.column_stack((-line, np.zeros(15), np.zeros(15)))
+    assert op.judged(back, EMPTY, [beside]) == {"blocking": ["S2"]}
+    assert op.judged(-back, EMPTY, [beside])["at_start"] == ["S2"]
+
+
+def test_a_return_with_no_way_still_tries_the_backoff_a_pallet_opens():
+    """P2-2: without the pallet the start is free and there is no way; with it the return backs off first."""
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    cells = np.zeros((200, 160), dtype=bool)
+    cells[85, 60] = True
+    grid = OccupancyGrid(-3.0, -2.539, 0.05, cells)
+    beside = pallet(1.53, -0.45)
+    got = pm.plan_return_leg(replace(world(beside), destination=pm.PalletSite(-2.0, 4.5, 0.0)), HOME,
+                             Pose2D(-1.5, 0.0, 0.0), pm.make_transport_planner_config(curvature_limit_inv_m=0.3616),
+                             geometry=GEO, occupancy=grid, return_start_backoff_m=1.2, backoff_straight_clearance_m=0.0)
+    assert got.success and got.start_backoff["length_m"] > 0.0, got.status
+    assert min(op.gaps(got.poses, EMPTY, [beside]).values()) > 0.1
+
+
+def test_the_quick_distance_is_the_planners():
+    from forklift_core.planning.b_approach import _rect_corners
+    from forklift_core.planning.b_approach import polygon_distance as slow
+
+    rnd = np.random.default_rng(4)
+    for _ in range(400):
+        a, b = (_rect_corners(pallet(*rnd.uniform(-0.6, 0.6, 2), rnd.uniform(-3, 3)).rectangle) for _ in range(2))
+        assert op.polygon_distance(a, b) == pytest.approx(slow(a, b), abs=1e-12)
+
+
+def test_the_loads_close_place_is_told():
+    """P3: only the load is within the error of it."""
+    at = {"pose": (GEO.inserted_offset_m, 0.0, 0.0), "length_m": 0.42, "width_m": 0.35}
+    others = op.OthersOnRoute((pallet(GEO.inserted_offset_m + 0.42 + 0.05, 0.0),), EMPTY)
+    plan, _ = pm.withdraw_from_stop(HOME, 0.5, [], GEO.unloaded_footprint, WORLD.bounds, 0.1, None, at, others)
+    assert plan.success and plan.other_pallets == {"close": ["other_1"]}

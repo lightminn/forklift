@@ -558,10 +558,10 @@ def _others_of(scenario, geometry) -> tuple:
     return tuple(got.pallets), tuple(got.parts), (*got.parts, op.load_part(geometry))
 
 
-def _round(scenario, search, *a) -> PlanResult:
+def _round(scenario, search, *a, even_failed: bool = False) -> PlanResult:
     """``op.route`` within the time the scenario gives the ways round the other pallets."""
     got = getattr(scenario, "others", None)
-    return op.route(search, *a, budget_s=None if got is None else got.budget_s)
+    return op.route(search, *a, budget_s=None if got is None else got.budget_s, even_failed=even_failed)
 
 
 def _failed(stage: str, result: PlanResult) -> MissionPlan:
@@ -799,8 +799,9 @@ def withdraw_from_stop(start, length_m, obstacles, footprint, bounds, clearance_
             return (PlanResult(False, "pallet_outline_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8),
                                np.empty(0), 0.0, 0),
                     {"pallet_outline_blocked": True, "pallet_pose": [float(v) for v in at_]})
-        on_ = [] if others is None else op.judged([at_], ((half_, half_, float(pallet["width_m"]) / 2, 0.0),),
-                                                  others.pallets).get("at_start", [])
+        put_ = {} if others is None else op.judged([at_], ((half_, half_, float(pallet["width_m"]) / 2, 0.0),),
+                                                   others.pallets)
+        on_ = put_.get("at_start", [])
         if on_:  # the load would be put down on another pallet
             return (PlanResult(False, "pallet_outline_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8),
                                np.empty(0), 0.0, 0, other_pallets={"blocking": on_}),
@@ -809,6 +810,8 @@ def withdraw_from_stop(start, length_m, obstacles, footprint, bounds, clearance_
     plan = _straight_plan(start, goal, -1, obstacles, footprint, bounds, clearance_m, occupancy)
     if plan.success:
         plan = op.straight(plan, *((others.pallets, others.parts) if others is not None else ((), ())))
+        if plan.success and pallet is not None and put_.get("close"):
+            plan = op.merged(plan, replace(plan, other_pallets=put_))
         return plan, ({} if plan.success else {"blocking_pallets": list(plan.other_pallets["blocking"])})
     count = max(1, ceil(float(length_m) / 0.04))
     fractions = np.linspace(0, 1, count + 1)
@@ -1783,7 +1786,8 @@ def plan_return_leg(
                            return_start_backoff_m, occupancy,
                            boxed_config=travel_config if return_start_backoff_boxed else None)
 
-    return _round(scenario, home, others, empty, footprint, (start_rear, return_to), travel_config.clearance_m)
+    return _round(scenario, home, others, empty, footprint, (start_rear, return_to), travel_config.clearance_m,
+                  even_failed=return_start_backoff_m > 0.0)
 
 
 
@@ -2083,7 +2087,8 @@ def plan_loaded_delivery(
         scenario.bounds, travel_config, occupancy=grid, deadline=op.sooner(deadline, limit), slot_props=slot_props,
         straight_clearance_m=config.clearance_m, backoff_m=return_start_backoff_m,
         backoff_boxed=return_start_backoff_boxed),
-        others, empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m))
+        others, empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m,
+        even_failed=return_start_backoff_m > 0.0))
     if not return_home.success:
         return _failed("return_home", return_home)
     return MissionPlan(True, "success", None, None, None, transport, withdraw, return_home)
@@ -2363,7 +2368,8 @@ def plan_transport(
             straight_clearance_m=config.clearance_m,
             backoff_m=return_start_backoff_m,
             backoff_boxed=return_start_backoff_boxed,
-        ), others, empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m),
+        ), others, empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m,
+            even_failed=return_start_backoff_m > 0.0),
     )
     if not return_home.success:
         return _failed("return_home", return_home)

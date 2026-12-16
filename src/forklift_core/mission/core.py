@@ -10775,7 +10775,8 @@ class MissionCore:
                      planning_wall_s=hooks.wall() - p.wall, async_taken_s=float(t))
         if not replanned.success:  # ③b: as the batch path (the worker sends the final try only)
             event.update(failed_plan=failed_plan_record(replanned))
-        hooks.require(replanned.success, f"slam_release_replan_failed: {failed_plan_reason(replanned)}")
+        hooks.require(replanned.success,
+                      f"slam_release_replan_failed: {blocked_by(replanned)}{failed_plan_reason(replanned)}")
         paths[leg] = replanned
         state.setdefault("paths", {})[leg] = hooks.path_record(replanned)
         hooks.write_paths()
@@ -10871,13 +10872,15 @@ class MissionCore:
             self._grid_drop(t)
         return False
 
-    STOP_DETOUR_S = 4.0  # a stop need's whole answer has GRID_WAIT_S: what its plan and its retry may each spend
-    # on ways round the other pallets (docs/plans/2026-12-17-other-pallets-as-obstacles.md)
+    STOP_DETOUR_S, STOP_ANSWER_S = 4.0, 1.0  # docs/plans/2026-12-17-other-pallets-as-obstacles.md
 
-    def _stop_world(self, scenario_):
+    def _stop_world(self, scenario_, left_s: float = GRID_WAIT_S):
+        """The stop replan's scenario; with other pallets in it, the ways round them have at most half of what is left
+        of the need's time (the retry may want the other half)."""
         world = self.hooks.grid_world(scenario_)
         others = getattr(world, "others", None)
-        return world if others is None else replace(world, others=replace(others, budget_s=self.STOP_DETOUR_S))
+        return world if others is None else replace(
+            world, others=replace(others, budget_s=min(self.STOP_DETOUR_S, max(left_s, 0.0) / 2)))
 
     def _stop_need_deadline(self, t: float) -> None:
         sn = self.stop_need
@@ -10923,20 +10926,25 @@ class MissionCore:
         # 8.1 follow-up D2: a blocked need has no clearance-0 or newer-grid retry -- the clearance keeps the detour off
         # the cell that stopped the truck
         retry_ = () if blocked_ else ("invalid_start", "no_path")
+        # with other pallets a search may be long: the whole answer keeps the need's limit (Codex PR B round 2 P2-4)
+        left_ = self.GRID_WAIT_S - (t - float(sn["first_s"])) - self.STOP_ANSWER_S
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
-            payload = self._leg_payload("transport", self._stop_world(sc_), start, hooks.grid_kwargs(None),
+            payload = self._leg_payload("transport", self._stop_world(sc_, left_), start, hooks.grid_kwargs(None),
                                         retry_on=retry_)
         else:
             sc_ = options.scenario if slam is None else slam.get("return_scenario",
                                                                  slam.get("transport_scenario", options.scenario))
             sc_ = self._placed_world(sc_)
-            backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_))
+            backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_, left_))
             if blocked_:
-                backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_), backoff_kw_)
-            payload = self._leg_payload("return", self._stop_world(sc_), start,
+                backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_, left_), backoff_kw_)
+            payload = self._leg_payload("return", self._stop_world(sc_, left_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
+        if getattr(payload["args"][0], "others", None) is not None:
+            for kw_ in (payload["kwargs"], payload["tight_kwargs"]):
+                kw_["deadline"] = time.monotonic() + max(left_, 0.0)
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
             # rule, off the control tick)

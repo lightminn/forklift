@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -79,6 +80,7 @@ def test_who_counts(c_open):
     c_submitted(r)
     assert names(r) == []  # the target alone
     put(r, "FAR", 0.0, 2.0, state="available")
+    r.loop._same_pallet = (None, frozenset())  # noqa: SLF001 -- judged at the first plan: before it
     put(r, "ON-IT", 0.02, 0.05)  # the target's own place: the same pallet under another name
     put(r, "GONE", 1.0, 1.0, pose=None)  # carried away: no place
     (o,) = r.loop.others_on_route().pallets
@@ -88,10 +90,13 @@ def test_who_counts(c_open):
 
 
 def test_the_target_lifted_is_no_obstacle_but_its_neighbour_is(c_open):
-    """Carried, the target has no pose, so nothing is measured against where it was."""
+    """What was judged the target under another name stays it for the mission (Codex PR B round 2 P2-3)."""
     r = c_rig()
     c_submitted(r)
     put(r, "BESIDE", 0.0, 0.52)
+    put(r, "ON-IT", 0.02, 0.05)
+    r.loop._same_pallet = (None, frozenset())  # noqa: SLF001 -- both were there before the first plan
+    assert names(r) == ["BESIDE"]
     change(r, PID, last_pose=r.core.targets.pallets[PID].pose, pose=None, state="carried")
     assert names(r) == ["BESIDE"]
 
@@ -175,4 +180,15 @@ def test_a_stop_replan_keeps_its_ten_seconds(c_open):
     r = c_rig()
     put(r, "P2", 0.0, 2.0)
     c_submitted(r)
-    assert r.core._stop_world(r.loop.base_scenario).others.budget_s * 2 < r.core.GRID_WAIT_S  # noqa: SLF001
+    asked = []
+    r.core._request = lambda site, kind, payload, *a, **k: asked.append(payload)  # noqa: SLF001
+    r.core.paths["transport"] = r.plan.approach
+    for spent in (0.0, 8.5):
+        now_ = time.monotonic()
+        r.core._stop_replan_submit(100.0 + spent, (0.0, 0.0, 0.0),  # noqa: SLF001
+                                   {"phase": "transport", "first_s": 100.0, "charged": True})
+        p = asked[-1]
+        left = r.core.GRID_WAIT_S - spent
+        for kw in (p["kwargs"], p["tight_kwargs"]):
+            assert 0.0 < kw["deadline"] - now_ < left  # the first way, those round it and the retry
+        assert 2 * p["args"][0].others.budget_s <= left - r.core.STOP_ANSWER_S
