@@ -240,6 +240,35 @@ def report(synthetic: Path | None, real: Path | None) -> dict:
     return out
 
 
+def summary(rep: dict) -> list:
+    """The tables of the validation record, as lines."""
+    out, share = [], (lambda rows, f: f"{sum(map(f, rows))}/{len(rows)}")
+    for h in RANGES:
+        at = [r for r in rep.get("synthetic", ()) if tuple(r["half"]) == tuple(h)]
+        for kind in COUNTS:
+            rows = [r for r in at if r["kind"] == kind]
+            box = [r for r in rows if max(abs(r["dx"]), abs(r["dy"])) <= h[0] and abs(r["yaw_deg"]) <= h[1]]
+            out.append(f"synthetic {kind:6s} {h}: found {share(rows, lambda r: 0 in r['true'])} (inside the range "
+                       f"{share(box, lambda r: 0 in r['true'])}) | neighbour only "
+                       f"{share(rows, lambda r: r['true'] == [1])} | a false row {share(rows, lambda r: r['false'] > 0)}"
+                       f" | false alone {share(rows, lambda r: r['false'] > 0 and not r['true'])} | several rows "
+                       f"{share(rows, lambda r: r['registrable'] > 1)}")
+        at = [r for r in rep.get("real", ()) if tuple(r["half"]) == tuple(h)]
+        for key in sorted({(r["kind"], r["distance_m"]) for r in at}):
+            for tag, rows in (("centred", [r for r in at if r["pick"] == 0]), ("picked", [r for r in at if r["pick"]])):
+                rows = [r for r in rows if (r["kind"], r["distance_m"]) == key]
+                out.append(f"real {key[0]} {key[1]} m {h} {tag}: found {share(rows, lambda r: bool(r['true']))} | a false row "
+                           f"{share(rows, lambda r: r['false'] > 0)} | several {share(rows, lambda r: r['registrable'] > 1)}")
+    yaws = [r for r in rep.get("synthetic", ()) if tuple(r["half"]) == tuple(RANGES[-1]) and r["kind"] == "single"]
+    for lo in (0, 10, 20, 30, 40):
+        rows = [r for r in yaws if lo <= abs(r["yaw_deg"]) < lo + 10]
+        errs = [e for r in rows for e in r["err"]]
+        out.append(f"synthetic single |yaw| {lo}-{lo + 10}: found {share(rows, lambda r: 0 in r['true'])}; worst error "
+                   + (f"{max(math.hypot(e[0], e[1]) for e in errs) * 1000:.0f} mm {max(abs(e[2]) for e in errs):.1f} deg"
+                      if errs else "-"))
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("cmd", choices=("synthetic", "real", "report"))
@@ -251,7 +280,9 @@ def main(argv=None) -> int:
     ap.add_argument("--real", type=Path)
     a = ap.parse_args(argv)
     if a.cmd == "report":
-        a.json.write_text(json.dumps(report(a.synthetic, a.real)))
+        rep = report(a.synthetic, a.real)
+        a.json.write_text(json.dumps(rep))
+        print("\n".join(summary(rep)))
         return 0
     if a.cmd == "synthetic":
         fn, tasks = _synthetic, [recipe(k, i) for k, n in COUNTS.items() for i in range(min(n, a.limit or n))]

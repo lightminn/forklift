@@ -10,6 +10,9 @@ import math
 # The depth image's half width: 640 x 480 of the D435i is about +-39.7 deg, 848 x 480 +-44.6; the narrower one less a
 # small edge, so a deck edge counted as seen is seen in either profile.
 VIEW_HALF_DEG = 37.0
+# past this turn of the face the synthetic sweep found 14/26 pallets at 1.5-2.0 m, against 36/38 below it (validation
+# 2026-12-17): the guide says so, the observation is not refused
+OBLIQUE_DEG = 20.0
 STATES = ("ok", "too_near", "too_far", "out_of_view", "oblique")
 
 

@@ -1,0 +1,111 @@
+synthetic single (0.15, 15.0): found 4/180 (inside the range 3/3) | neighbour only 0/180 | a false row 0/180 | false alone 0/180 | several rows 0/180
+synthetic pair   (0.15, 15.0): found 1/60 (inside the range 0/0) | neighbour only 1/60 | a false row 0/60 | false alone 0/60 | several rows 0/60
+synthetic other  (0.15, 15.0): found 0/66 (inside the range 0/1) | neighbour only 0/66 | a false row 1/66 | false alone 1/66 | several rows 0/66
+real toy 0.5 m (0.15, 15.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 0.5 m (0.15, 15.0) picked: found 18/240 | a false row 0/240 | several 0/240
+real toy 1.0 m (0.15, 15.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 1.0 m (0.15, 15.0) picked: found 18/240 | a false row 0/240 | several 0/240
+real toy 1.5 m (0.15, 15.0) centred: found 5/6 | a false row 0/6 | several 0/6
+real toy 1.5 m (0.15, 15.0) picked: found 15/240 | a false row 0/240 | several 0/240
+real toy 2.0 m (0.15, 15.0) centred: found 1/6 | a false row 1/6 | several 0/6
+real toy 2.0 m (0.15, 15.0) picked: found 2/240 | a false row 3/240 | several 0/240
+real toy30 0.5 m (0.15, 15.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 0.5 m (0.15, 15.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real toy30 1.0 m (0.15, 15.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 1.0 m (0.15, 15.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 1.0 m (0.15, 15.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 1.0 m (0.15, 15.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 2.0 m (0.15, 15.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 2.0 m (0.15, 15.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 3.0 m (0.15, 15.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 3.0 m (0.15, 15.0) picked: found 0/240 | a false row 0/240 | several 0/240
+synthetic single (0.3, 30.0): found 25/180 (inside the range 23/26) | neighbour only 0/180 | a false row 0/180 | false alone 0/180 | several rows 0/180
+synthetic pair   (0.3, 30.0): found 6/60 (inside the range 6/6) | neighbour only 4/60 | a false row 0/60 | false alone 0/60 | several rows 0/60
+synthetic other  (0.3, 30.0): found 0/66 (inside the range 0/11) | neighbour only 0/66 | a false row 6/66 | false alone 6/66 | several rows 0/66
+real toy 0.5 m (0.3, 30.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 0.5 m (0.3, 30.0) picked: found 72/240 | a false row 0/240 | several 0/240
+real toy 1.0 m (0.3, 30.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 1.0 m (0.3, 30.0) picked: found 84/240 | a false row 0/240 | several 0/240
+real toy 1.5 m (0.3, 30.0) centred: found 5/6 | a false row 0/6 | several 0/6
+real toy 1.5 m (0.3, 30.0) picked: found 62/240 | a false row 0/240 | several 0/240
+real toy 2.0 m (0.3, 30.0) centred: found 1/6 | a false row 1/6 | several 0/6
+real toy 2.0 m (0.3, 30.0) picked: found 13/240 | a false row 15/240 | several 0/240
+real toy30 0.5 m (0.3, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 0.5 m (0.3, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real toy30 1.0 m (0.3, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 1.0 m (0.3, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 1.0 m (0.3, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 1.0 m (0.3, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 2.0 m (0.3, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 2.0 m (0.3, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 3.0 m (0.3, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 3.0 m (0.3, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+synthetic single (0.5, 30.0): found 70/180 (inside the range 65/80) | neighbour only 0/180 | a false row 0/180 | false alone 0/180 | several rows 0/180
+synthetic pair   (0.5, 30.0): found 25/60 (inside the range 24/28) | neighbour only 3/60 | a false row 0/60 | false alone 0/60 | several rows 7/60
+synthetic other  (0.5, 30.0): found 0/66 (inside the range 0/29) | neighbour only 0/66 | a false row 17/66 | false alone 17/66 | several rows 0/66
+real toy 0.5 m (0.5, 30.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 0.5 m (0.5, 30.0) picked: found 186/240 | a false row 0/240 | several 0/240
+real toy 1.0 m (0.5, 30.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 1.0 m (0.5, 30.0) picked: found 198/240 | a false row 0/240 | several 0/240
+real toy 1.5 m (0.5, 30.0) centred: found 5/6 | a false row 0/6 | several 0/6
+real toy 1.5 m (0.5, 30.0) picked: found 157/240 | a false row 0/240 | several 0/240
+real toy 2.0 m (0.5, 30.0) centred: found 1/6 | a false row 1/6 | several 0/6
+real toy 2.0 m (0.5, 30.0) picked: found 29/240 | a false row 33/240 | several 0/240
+real toy30 0.5 m (0.5, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 0.5 m (0.5, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real toy30 1.0 m (0.5, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 1.0 m (0.5, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 1.0 m (0.5, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 1.0 m (0.5, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 2.0 m (0.5, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 2.0 m (0.5, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 3.0 m (0.5, 30.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 3.0 m (0.5, 30.0) picked: found 0/240 | a false row 0/240 | several 0/240
+synthetic single (0.5, 45.0): found 78/180 (inside the range 78/113) | neighbour only 0/180 | a false row 0/180 | false alone 0/180 | several rows 0/180
+synthetic pair   (0.5, 45.0): found 26/60 (inside the range 26/38) | neighbour only 3/60 | a false row 0/60 | false alone 0/60 | several rows 7/60
+synthetic other  (0.5, 45.0): found 0/66 (inside the range 0/43) | neighbour only 0/66 | a false row 18/66 | false alone 18/66 | several rows 0/66
+real toy 0.5 m (0.5, 45.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 0.5 m (0.5, 45.0) picked: found 192/240 | a false row 0/240 | several 0/240
+real toy 1.0 m (0.5, 45.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 1.0 m (0.5, 45.0) picked: found 199/240 | a false row 0/240 | several 0/240
+real toy 1.5 m (0.5, 45.0) centred: found 5/6 | a false row 0/6 | several 0/6
+real toy 1.5 m (0.5, 45.0) picked: found 175/240 | a false row 0/240 | several 0/240
+real toy 2.0 m (0.5, 45.0) centred: found 1/6 | a false row 1/6 | several 0/6
+real toy 2.0 m (0.5, 45.0) picked: found 35/240 | a false row 34/240 | several 0/240
+real toy30 0.5 m (0.5, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 0.5 m (0.5, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real toy30 1.0 m (0.5, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 1.0 m (0.5, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 1.0 m (0.5, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 1.0 m (0.5, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 2.0 m (0.5, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 2.0 m (0.5, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 3.0 m (0.5, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 3.0 m (0.5, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+synthetic single (0.6, 45.0): found 111/180 (inside the range 111/160) | neighbour only 0/180 | a false row 0/180 | false alone 0/180 | several rows 0/180
+synthetic pair   (0.6, 45.0): found 34/60 (inside the range 34/52) | neighbour only 1/60 | a false row 0/60 | false alone 0/60 | several rows 13/60
+synthetic other  (0.6, 45.0): found 0/66 (inside the range 0/57) | neighbour only 0/66 | a false row 22/66 | false alone 22/66 | several rows 0/66
+real toy 0.5 m (0.6, 45.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 0.5 m (0.6, 45.0) picked: found 234/240 | a false row 0/240 | several 0/240
+real toy 1.0 m (0.6, 45.0) centred: found 6/6 | a false row 0/6 | several 0/6
+real toy 1.0 m (0.6, 45.0) picked: found 234/240 | a false row 0/240 | several 0/240
+real toy 1.5 m (0.6, 45.0) centred: found 5/6 | a false row 0/6 | several 0/6
+real toy 1.5 m (0.6, 45.0) picked: found 193/240 | a false row 0/240 | several 0/240
+real toy 2.0 m (0.6, 45.0) centred: found 1/6 | a false row 1/6 | several 0/6
+real toy 2.0 m (0.6, 45.0) picked: found 38/240 | a false row 38/240 | several 0/240
+real toy30 0.5 m (0.6, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 0.5 m (0.6, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real toy30 1.0 m (0.6, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real toy30 1.0 m (0.6, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 1.0 m (0.6, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 1.0 m (0.6, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 2.0 m (0.6, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 2.0 m (0.6, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+real wall 3.0 m (0.6, 45.0) centred: found 0/6 | a false row 0/6 | several 0/6
+real wall 3.0 m (0.6, 45.0) picked: found 0/240 | a false row 0/240 | several 0/240
+synthetic single |yaw| 0-10: found 40/40; worst error 5 mm 3.6 deg
+synthetic single |yaw| 10-20: found 34/44; worst error 10 mm 5.7 deg
+synthetic single |yaw| 20-30: found 19/30; worst error 9 mm 5.9 deg
+synthetic single |yaw| 30-40: found 16/35; worst error 36 mm 8.2 deg
+synthetic single |yaw| 40-50: found 2/31; worst error 19 mm 2.0 deg
+DONE

@@ -31,7 +31,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from forklift_core.live.pick_guide import observe_guide, observe_stand
+from forklift_core.live.pick_guide import OBLIQUE_DEG, observe_guide, observe_stand
 from forklift_core.perception import bundled_decision as bd
 
 
@@ -430,7 +430,7 @@ class PlacementRanges:
                     float(rear_offset_m), map_id, c_stop_distance_m)
         self._view = None if deck_width_m is None or distances_m is None else {
             "deck_width_m": float(deck_width_m), "near_m": float(distances_m[0]), "far_m": float(distances_m[1]),
-            "oblique_deg": self._half["map"][1]}
+            "oblique_deg": OBLIQUE_DEG}
         self._count = 0
         self.range = self.revision = self.b_observe_rear = self.source = None
         if centre is not None:

@@ -16,7 +16,7 @@ BOUNDS = yaml.safe_load(Path("config/real/recognition_bundled.yaml").read_text()
 URDF = next(Path("sim/models/dls08_measured").rglob("*.urdf"))
 DEPTH, WIDTH = 0.295, 0.455  # the bundled pallet
 CAMERA_X, STOP = 0.619, 0.80  # the lens ahead of the axle; C's stop, lens to face
-HULLS = ((0.10, 15), (0.15, 15), (0.30, 30), (0.50, 30), (0.50, 45), (0.60, 45))
+HULLS = ((0.12, 15), (0.15, 15), (0.30, 30), (0.50, 30), (0.50, 45), (0.60, 45))
 
 
 def main():

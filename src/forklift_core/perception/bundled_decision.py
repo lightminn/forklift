@@ -450,23 +450,32 @@ def _low_clusters(every, rng: Range, counts: dict, cm: float, cdeg: float, short
 
 
 SAME_OBJECT_M = 0.20  # two pallets' centres stand at least a deck depth (0.295 m) apart
+# rows whose frames are compared: readings 0.20 m apart in a frame may sit in clusters whose centres are up to two
+# cluster widths (and their yaw's lever) farther apart, about 0.33 m (Codex round 3)
+BESIDE_M = 0.40
 
 
 def _one_per_object(rows, deck_depth_m: float, dropped: dict) -> list:
     """``rows`` (cluster, its frames): readings of one object as its best one -- registrable, then high confidence, then
     shape evidence, then votes, then the order given; the others are counted (``same_object``). One object: pallet
-    centres within ``SAME_OBJECT_M`` and never read in the same frame -- a frame that shows both shows two objects,
-    however near their errors bring them (Codex round 1 P2-6)."""
-    order = sorted(enumerate(rows), key=lambda t: (not t[1][0].registrable, t[1][0].confidence != "high",
-                                                   not t[1][0].shape, -t[1][0].votes, t[0]))
+    centres within ``SAME_OBJECT_M``, and neither row read in a frame beside another row within ``BESIDE_M`` -- such
+    a frame shows two objects, however near their errors bring them, and all of them stay (Codex rounds 1-3)."""
+    at = [pallet_centre((c.x, c.y, c.yaw), deck_depth_m) for c, _ in rows]
+    n = range(len(rows))
+
+    def close(i, reach_m):
+        return [k for k in n if k != i and math.hypot(at[i][0] - at[k][0], at[i][1] - at[k][1]) <= reach_m]
+
+    beside = [any(rows[i][1] & rows[k][1] for k in close(i, BESIDE_M)) for i in n]
+    order = sorted(n, key=lambda i: (not rows[i][0].registrable, rows[i][0].confidence != "high",
+                                     not rows[i][0].shape, -rows[i][0].votes, i))
     kept: list = []
-    for i, (c, frames) in order:
-        p = pallet_centre((c.x, c.y, c.yaw), deck_depth_m)
-        if any(math.hypot(p[0] - q[0], p[1] - q[1]) <= SAME_OBJECT_M and not frames & f for _, _, q, f in kept):
+    for i in order:
+        if not beside[i] and any(k in kept and not beside[k] for k in close(i, SAME_OBJECT_M)):
             dropped["same_object"] = dropped.get("same_object", 0) + 1
             continue
-        kept.append((i, c, p, frames))
-    return [c for _, c, *_ in sorted(kept, key=lambda t: t[0])]
+        kept.append(i)
+    return [rows[i][0] for i in sorted(kept)]
 
 
 HARD_REASONS = ("material_fill", "seen_through", "exterior", "floor_mismatch", "opening_blocked")

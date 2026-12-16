@@ -21,9 +21,9 @@ b_bounds:
   heading_max_deg: 5.0
   stop_error_m: 0.03
   # the observed pallet's own error (plan 2026-12-17 pallet pick range): what the approach keeps clear of around B's
-  # registered pose, whatever range it was searched in. C's search half width (C must find the face inside it) and the
-  # yaw scatter of the 2026-10-16 captures (-11 .. 0 deg at 1.5 m).
-  observed_pose_error_m: 0.10
+  # registered pose when it was picked by hand, whatever range it was searched in. The farthest-off reading of the
+  # 2026-10-16 captures (10.4 cm at 2.0 m) and their yaw scatter (-11 .. 0 deg at 1.5 m).
+  observed_pose_error_m: 0.12
   observed_pose_error_deg: 15.0
 
 # Design 5. The C window's half sizes are fixed from the dev data before row 0 and never widened past the B cluster
@@ -46,7 +46,7 @@ decision:
   range_half_m: 0.15
   range_half_deg: 15.0
   # a pallet picked by hand on the map (plan 2026-12-17 pallet pick range): the search around the pick
-  pick_half_m: 0.50
+  pick_half_m: 0.60
   pick_half_deg: 45.0
   b_distance_min_m: 1.5
   b_distance_max_m: 2.0

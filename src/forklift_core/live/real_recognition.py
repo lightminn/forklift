@@ -371,10 +371,21 @@ class Recognition:
         self.discard("placement_changed", pallet_id)
         if self.busy() and (self._ctx or {}).get("pallet_id") == pallet_id:
             self._drop_observation("placement_changed")
-        if self.handoff is None or self.handoff["pallet_id"] == pallet_id:
-            self.invalidate_handoff("placement_changed")  # without one too: a B end about to publish its own is stale
+        # without a handoff too: a B end about to publish that pallet's own (the registration's) is stale
+        owner = self.handoff["pallet_id"] if self.handoff is not None else getattr(self.registration, "pallet_id", None)
+        if owner == pallet_id:
+            self.invalidate_handoff("placement_changed")
         if self.c_retry is not None and self.c_retry["pallet_id"] == pallet_id:
             self.invalidate_c_retry("placement_changed")
+
+    def targets_moved(self, pallet_id: str, revision: int) -> None:
+        """The targets' revision moved without that pallet moving (its drop-off was placed again): its registration
+        and origin carry the new number, nothing seen is dropped. The caller ends the operator's confirmation."""
+        reg, o = self.registration, self.origin.get(pallet_id)
+        if reg is not None and reg.pallet_id == pallet_id:
+            reg.targets_revision = int(revision)
+        if o is not None:
+            o.targets_revision = int(revision)
 
     def boundary(self, lease_id) -> None:
         """The console lease each tick: a new operator (another lease, or none) does not inherit the candidates."""

@@ -89,6 +89,22 @@ def test_two_readings_in_one_frame_are_two_objects_however_near():
     assert got.status == "several" and len(got.clusters) == 2 and not any(c.suggested for c in got.clusters)
 
 
+def test_a_second_pallet_seen_only_beside_weak_readings_of_the_first_stays():
+    one = [entry(1.75, 0.0)]
+    both = [entry(1.75, 0.0, confirmed=False), entry(1.94, 0.0, confirmed=False)]
+    got = stage(None, True, frames=[one, one, both, both])
+    assert any(abs(c.x - 1.94) < 1e-6 for c in got.clusters) and not any(c.suggested for c in got.clusters)
+
+
+def test_two_pallets_read_together_stay_when_their_rows_drift_apart():
+    weak = lambda x: entry(x, 0.0, confirmed=False)  # noqa: E731
+    one, drift, both = [entry(1.75, 0.0)], [weak(1.72)], [weak(1.75), weak(1.94)]
+    reads = [bd.FrameRead(tuple(e)) for e in [one] * 5 + [drift] * 3 + [both] * 2]
+    got = bd.range_stage(reads, bd.Range(1.9, 0.0, 0.0, 0.6, 45.0, picked=True), {**DEC, "n_b_frames": 10},
+                         deck_depth_m=0.30)
+    assert any(abs(c.x - 1.94) < 1e-6 for c in got.clusters) and not any(c.suggested for c in got.clusters)
+
+
 def test_a_pallet_outside_the_pick_is_listed_but_not_to_be_registered():
     got = stage([entry(1.75, 0.0), entry(1.75, 0.8)], True)
     row = next(c for c in got.clusters if c.y > 0.5)
@@ -119,8 +135,12 @@ def test_a_new_pick_ends_the_open_observation_and_drops_what_was_seen():
     assert rec.handoff is not None
     rec.placement_changed(PID)
     assert rec.handoff is None
-    gen = rec.handoff_gen
+    from types import SimpleNamespace
+
+    rec.registration, gen = SimpleNamespace(pallet_id=PID), rec.handoff_gen
     rec.placement_changed(PID)  # a B end not published yet (the loop's ``_b_done``) is dropped by its generation
+    assert rec.handoff_gen == gen + 1
+    rec.placement_changed("other")
     assert rec.handoff_gen == gen + 1
 
 
@@ -142,6 +162,17 @@ def test_b_starts_where_the_truck_stood_and_stays_clear_of_the_observed_pallet_n
     shape = r.core.targets.shapes[r.core.targets.pallets[PID].kind]
     want = ba.range_rectangle(pose, 0.10, 15.0, *shape, grow_m=along, grow_lateral_m=lateral)
     assert got["hull"][2:4] == pytest.approx((want.length_m, want.width_m))
+
+
+def test_a_moved_drop_off_keeps_the_registration_under_the_new_revision():
+    r = rig()
+    b_registered(r)
+    rec = r.loop.recognition
+    reg, was = rec.registration, rec.registration.targets_revision
+    rec.targets_moved(PID, was + 3)
+    assert rec.registration is reg and reg.targets_revision == rec.origin[PID].targets_revision == was + 3
+    rec.targets_moved("other", 99)
+    assert reg.targets_revision == was + 3
 
 
 def test_a_taped_pallet_keeps_the_taped_range_as_its_hull():
