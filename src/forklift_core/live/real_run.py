@@ -2648,11 +2648,17 @@ class RealRun:
 
             if mission_done(loop.session.results):
                 return "mission_done"  # transport plan PR-a 8: the full transport's own end, through the closing
-        if now_ns >= deadline_ns:
+        if now_ns >= deadline_ns and not self.finishing():
             if note is not None:
                 note("deadline", now_ns)
             return "deadline"
         return None
+
+    def finishing(self) -> bool:
+        """Whether the run's time waits for the mission under way (lead, 2026-12-17): an operating full transport ends
+        between missions, never with the pallet on the forks; a signal still ends it at once."""
+        loop = self.loop
+        return bool(getattr(loop, "operating", False) and self.prep.paths.full_transport and loop.mission_running())
 
     def run(self, duration_s: float, *, stop=None, model_exit=None, record=None, sleep=None, before_tick=None) -> str:
         """Ticks at 50 Hz until a stop reason: each sleep to the next boundary of ``first + k * 20 ms`` (missed
@@ -2669,7 +2675,7 @@ class RealRun:
         first = int(self.clock())
         deadline = first + int(float(duration_s) * 1e9)
         # U3b-1 (plan 2.2): the one deadline the submit, the insert and every write read, and the stop flag
-        self.loop.run_deadline_ns = deadline
+        self.loop.run_deadline_ns = self.loop.run_ends_ns = deadline
         self.loop.run_stopping = (lambda: stop.is_set()) if stop is not None else None
         nxt = first
         self._permit_seen = getattr(self, "_permit_seen", 0)
@@ -2688,6 +2694,8 @@ class RealRun:
             now = int(self.clock())
             if probe is not None:
                 probe.loop_tick(now)
+            late = self.finishing()
+            self.loop.run_deadline_ns = None if late else deadline  # what the submit, the insert and every write read
             why = self.stop_reason(now, deadline, stop, model_exit, record)
             if why is not None:
                 self.end_reason = why
@@ -2719,7 +2727,8 @@ class RealRun:
             after = int(self.clock())
             if after >= nxt:
                 nxt += ((after - nxt) // TICK_NS + 1) * TICK_NS  # missed boundaries skipped
-            wait_s = (min(nxt, deadline) - int(self.clock())) / 1e9  # the last sleep ends at the deadline (round 1 P3)
+            until = nxt if late or self.finishing() else min(nxt, deadline)
+            wait_s = (until - int(self.clock())) / 1e9  # the last sleep ends at the deadline (round 1 P3)
             if wait_s > 0:
                 sleep(wait_s)
 

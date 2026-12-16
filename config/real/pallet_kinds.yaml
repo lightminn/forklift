@@ -9,4 +9,7 @@ default: bundled
 pick_surface_m: 0.0
 drop_surface_m: 0.0
 kinds:
-  bundled: {depth_m: 0.295, width_m: 0.455}   # bundled_pallet_measurements.yaml deck_outline_cm (45.5 the entry face)
+  bundled: {depth_m: 0.295, width_m: 0.455}
+  # bundled: measured (user, tape/ruler, 2026-12-07), item 5 of docs/plans/2026-12-03-bundled-pallet-measurement-sheet.md:
+  # bundled_pallet_measurements.yaml deck_outline_cm, 45.5 the entry face. A kind added with a size nobody measured says
+  # "estimate" and which item of its sheet fills it.
