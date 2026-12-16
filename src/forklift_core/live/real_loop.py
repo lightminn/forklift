@@ -3878,13 +3878,18 @@ class RealLoop:
             self._rate_hold = hold = (cmds.mission_id, int(now_ns), False)
         if hold is None:
             return False
-        if not hold[2] and now_ns - hold[1] > RATE_HOLD_S * 1e9:
+        why = self._arm_hold_reason(now_ns)
+        notice = self._reverse_notice
+        # the limit is for what may never come; a reversing approach already on the channel has only its seconds left
+        showing = (notice is not None and notice[0] == cmds.mission_id and notice[1] is not None
+                   and why in (None, "reverse_notice_unpublished"))
+        if not hold[2] and not showing and now_ns - hold[1] > RATE_HOLD_S * 1e9:
             self._rate_hold = None
             # closes the hold's wait too; the reason is the hold's own (the clock rate first, then the hand-over)
-            cmds.terminate("cancelled", t, self._arm_hold_reason(now_ns) or "clock_rate_unverified")
+            cmds.terminate("cancelled", t, why or "clock_rate_unverified")
             self._rate_wait = None
             return True
-        if self._arm_hold_reason(now_ns) is None:
+        if why is None:
             # verified (or out of range: the ARM's readiness latches it) within the deadline: released, the deadline no
             # longer counts while another wait keeps the ARM back
             self._rate_hold = (hold[0], hold[1], True)
@@ -5174,7 +5179,8 @@ class RealLoop:
         # D3 (lead 2026-12-10): the submit was taken; its ARM waits for a verified clock rate, then goes by itself (an
         # out-of-range verdict is a latch reason, never a wait)
         rate_held = self._rate_hold_step(now_ns, t, ms)
-        held = arm_due and self.parent_read_gate is not None and self.parent_read_gate.hold_arm()
+        held = (arm_due and not self._reverse_notice_on(now_ns) and self.parent_read_gate is not None
+                and self.parent_read_gate.hold_arm())
         if not held:
             self._parent_hold_since_ns = None
         else:

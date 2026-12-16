@@ -189,3 +189,40 @@ def test_a_pause_during_the_notice_ends_the_mission_and_frees_the_next_submit():
     r.tick(5)
     assert r.core.commands.status == "idle", r.core.commands.status  # ended and collected, not left paused
     assert r.permit.reason == "unsupported:mission_paused" and not _armed(r)
+
+
+def test_a_view_that_goes_out_just_inside_the_holds_limit_still_gets_its_notice(monkeypatch):
+    """Codex 2026-12-17: the limit is for getting the view out; the seconds after it are not cut by it."""
+    from forklift_core.live import real_loop as rl
+
+    monkeypatch.setattr(rl, "RATE_HOLD_S", 2.0)  # shorter than the notice itself
+    r = rig()
+    _shown(r)
+    assert _ticks_until(r, lambda: _armed(r), 300), (r.core.commands.status, r.core.commands.end_reason)
+
+
+def test_a_view_that_never_goes_out_ends_the_mission_with_its_reason(monkeypatch):
+    from forklift_core.live import real_loop as rl
+
+    monkeypatch.setattr(rl, "RATE_HOLD_S", 2.0)
+    r = rig()
+    monkeypatch.setattr(type(r.loop), "_view_unsent", lambda self: True)
+    assert submit(r)["t"] == "ack"
+    assert _ticks_until(r, lambda: r.core.commands.end_reason is not None, 600)
+    assert r.core.commands.end_reason == "reverse_notice_unpublished" and not _armed(r)
+
+
+def test_the_parents_frame_read_limit_does_not_run_during_the_notice(monkeypatch):
+    from forklift_core.live import real_loop as rl
+    from forklift_core.live.real_recognition_feed import ParentReadGate
+
+    monkeypatch.setattr(rl, "PARENT_READ_HOLD_S", 1.0)
+    r = rig()
+    r.loop.parent_read_gate = gate = ParentReadGate()
+    r.tick()
+    assert gate.enter()  # a fallback frame read began while disarmed
+    _shown(r)
+    r.tick(200)  # 4 s of the notice, past the read's own limit
+    assert r.core.commands.status == "running", r.core.commands.end_reason
+    gate.leave()
+    assert _ticks_until(r, lambda: _armed(r), 100)
