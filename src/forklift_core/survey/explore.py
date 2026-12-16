@@ -126,7 +126,9 @@ class ExploreConfig:
     # the straight escape from the permit's region (PR-4d), ahead or back: about the truck's rear overhang plus a
     # region's reach alongside it (the crate corner by the rear wheel, 2026-12-13, needed ~0.5 m ahead); #919's 0.30 m
     # is for a backoff from what is ahead of the forks
-    held_backoff_m: float = 0.60
+    # 0.60 until 2026-12-17: the crate room's failed return (2026-12-13, wheel odometry) needed about 1 m back, and the
+    # mission return's own 0.60 m cap left two HIL returns standing (docs/plans/2026-12-11-real-blocked-escape.md 9)
+    held_backoff_m: float = 1.20
     # a return cut by a look stop (PR-4c) is no attempt, this many times; after them it counts (Codex PR-4c r2 P2-2:
     # refunded without end, the way home had no limit of its own -- at a look every 3 m this is about 24 m)
     return_look_stops: int = 8

@@ -75,6 +75,15 @@ def test_a_region_beside_the_tips_backs_the_return_straight_off_as_its_own_leg()
     assert not any(e["event"] == "backoff_leg" for e in ex.events[n:]) and ex.held_rects == []
 
 
+def test_a_region_along_the_forks_is_backed_off_past_the_old_cap():
+    # 2026-12-17: 0.9 m of region beside the forks is cleared about 1 m back (the crate room's return, 2026-12-13)
+    ex = _returning()
+    ex.hold_region([(TIP - 0.45, -(FOOTPRINT.half_width_m + 0.06), 0.90, 0.10, 0.0)], AT)
+    d = ex.decide(AT, 0.0, 0.0)
+    assert d.kind == "return" and ex.pending["prefix"], ex.events[-3:]
+    assert (d.plan.directions == -1).all() and 0.60 < ex.pending["prefix_need_m"] <= ex.cfg.held_backoff_m + 0.03
+
+
 def test_no_backoff_for_a_start_the_map_alone_refuses():
     # r1 P2-4: a start inside the clearance of a mapped obstacle is not the region's doing -- a far region held does
     # not turn it into a backoff

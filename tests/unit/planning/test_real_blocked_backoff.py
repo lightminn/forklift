@@ -27,6 +27,12 @@ from forklift_core.planning.pallet_mission import Bounds, PalletSite, SyntheticM
 REPO = Path(__file__).resolve().parents[3]
 STALL = (1.8374441660335499, 0.31719865965753685, 0.21195663014942442)  # 27494's rear pose from 405 s
 RECORDED_CELL = (2.825, 0.975)  # 27494's motion_hold arc_cells [96, 89] (the 5 cm layer grid from (-2.0, -3.5))
+# HIL 2026-12-17 (ws1 29297): the run that came home stood at the first and recorded advice 0.57 m; 29283 and 29297's
+# other transport stood farther ahead of the box and every replan ended invalid_start under the 0.60 m cap.
+HOME_STAND = (1.8769255546206358, 0.3294634692076155, 0.20923551239239796)
+FAR_STANDS = ((2.06029704828112, 0.33437510988363983, 0.24911999057529788),
+              (2.144436289356169, 0.36674651632273275, 0.23114384766933285))
+MARKED_M = 0.35  # the box's cells marked this far out give the recorded 0.57 m at HOME_STAND
 BOX = (2.6, 1.4, 0.3, 0.2, 0.0)  # config/real/s10a_hil.yaml hil.obstacles[0]
 FOOTPRINT = Footprint(1.29, 0.17, 0.36)
 BOUNDS = Bounds(-1.0, 6.0, -2.5, 2.5)
@@ -86,9 +92,23 @@ def test_only_a_contact_checked_straight_backs_off_the_stall(occ, straight):
         assert 0.0 < got["advice_m"] < got["length_m"] <= 0.60
 
 
-def plan(occ, **kw):
+def marked_occupancy() -> OccupancyGrid:
+    """The layer grid with the box marked as a run's scans left it (MARKED_M), and the recorded cell."""
+    x, y = np.meshgrid(-2.0 + (np.arange(180) + 0.5) * 0.05, -3.5 + (np.arange(140) + 0.5) * 0.05, indexing="ij")
+    occupied = np.hypot(np.maximum(abs(x - BOX[0]) - BOX[2] / 2, 0.0),
+                        np.maximum(abs(y - BOX[1]) - BOX[3] / 2, 0.0)) <= MARKED_M
+    occupied[96, 89] = True
+    return OccupancyGrid(-2.0, -3.5, 0.05, occupied)
+
+
+def operating_limit_m() -> float:
+    from forklift_core.live import real_run
+    return real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)["real_blocked_backoff_m"]
+
+
+def plan(occ, start=STALL, **kw):
     cfg = pm.make_transport_planner_config(curvature_limit_inv_m=CURVATURE)
-    return pm.plan_return_leg(scenario(), Pose2D(*STALL), Pose2D(0.0, 0.0, 0.0), cfg, geometry=GEOMETRY,
+    return pm.plan_return_leg(scenario(), Pose2D(*start), Pose2D(0.0, 0.0, 0.0), cfg, geometry=GEOMETRY,
                               occupancy=occ, **kw)
 
 
@@ -113,6 +133,35 @@ def test_none_keeps_the_planner_clearance_on_the_straight():
     assert a.status == b.status and a.start_backoff == b.start_backoff
 
 
+def test_the_marked_box_gives_the_distance_the_run_recorded():
+    got = plan(marked_occupancy(), HOME_STAND, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
+    assert got.success and got.start_backoff["advice_m"] == pytest.approx(0.57)
+
+
+@pytest.mark.parametrize("start", FAR_STANDS)
+def test_a_stand_farther_ahead_of_the_box_backs_off_within_the_operating_limit(start):
+    """HIL 2026-12-17: these stands need 0.71 and 0.80 m, so the 0.60 m cap left every replan invalid_start."""
+    occ_ = marked_occupancy()
+    old = plan(occ_, start, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
+    assert old.status == "invalid_start" and old.start_backoff["status"] == "unmet:no_advice"
+    got = plan(occ_, start, return_start_backoff_m=operating_limit_m(), backoff_straight_clearance_m=0.0)
+    assert got.success and 0.60 < got.start_backoff["advice_m"] < got.start_backoff["length_m"] <= operating_limit_m()
+    poses = np.asarray(got.poses, dtype=float)
+    checker = make_checker(pm.leg_obstacles("return", scenario(), GEOMETRY)[0], FOOTPRINT, BOUNDS, occ_)
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(poses[:, :2], axis=0).T))])
+    assert all(checker.free(tuple(p), 0.10) for p in poses[s >= got.start_backoff["length_m"] + 1e-6])
+    assert all(checker.free(tuple(p), 0.0) for p in poses)
+
+
+@pytest.mark.parametrize("start", FAR_STANDS)
+def test_the_longer_backoff_is_driven_home_under_the_permission(start):
+    """From the steering the backoff's standing steer leaves (0, section 8), the marked box held all the way."""
+    occ_ = marked_occupancy()
+    got = plan(occ_, start, return_start_backoff_m=operating_limit_m(), backoff_straight_clearance_m=0.0)
+    status, progress, zero_ticks = drive_home(got, start, 0.0, occ_.occupied)
+    assert status == "arrived" and progress > got.start_backoff["length_m"] and zero_ticks == 0
+
+
 def test_the_installed_return_drives_off_the_stall_under_the_permission(occ):
     """The lead's deterministic check (2026-12-11): from the stall pose, steering where it stood (-0.232 rad), the installed
     return -- the 0.35 m backoff straight then the search -- is followed home with the real permission on the grid it
@@ -120,13 +169,23 @@ def test_the_installed_return_drives_off_the_stall_under_the_permission(occ):
     is the tracker's speed capped by the permission's limit at the measured curvature, ramped at 0.3 m/s^2; the
     curvature moves at the steering rate (1 rad/s over the 0.66 m wheelbase). The run arrives and the permission never
     holds the output at zero, so no blocked need would open again on the way."""
+    got = plan(occ, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
+    assert got.success and got.start_backoff["length_m"] == pytest.approx(0.35)
+    held = np.zeros((180, 140), bool)
+    held[96, 89] = True  # the recorded cell, held
+    status, progress, zero_ticks = drive_home(got, STALL, math.tan(-0.232) / 0.66, held)
+    assert status == "arrived" and progress > got.start_backoff["length_m"]
+    assert zero_ticks == 0
+
+
+def drive_home(got, start, kappa, held):
+    """The return followed as the test above says, the ``held`` cells occupied throughout: (status, progress, ticks the
+    permission held a moving command at zero)."""
     from dataclasses import replace
 
     from forklift_core.control.drive_permission import DrivePermission
     from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConfig
 
-    got = plan(occ, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
-    assert got.success and got.start_backoff["length_m"] == pytest.approx(0.35)
     layer = yaml.safe_load((REPO / "config/real/obstacle_layer_real.yaml").read_text())
     tb = json.loads((REPO / "config/obstacle_odometry_age_team_spec.json").read_text())
     table = AgeErrorTable(tuple(tb["ages_s"]), tuple(tb["position_max_m"]), tuple(tb["yaw_max_rad"]))
@@ -146,13 +205,14 @@ def test_the_installed_return_drives_off_the_stall_under_the_permission(occ):
     def snapshot(ts):
         snap = grid.snapshot(ts, (0.0, 0.0, 0.0))
         state = np.array(snap.state, copy=True)
-        state[96, 89] = OCCUPIED  # the recorded cell, held
+        assert state.shape == held.shape
+        state[held] = OCCUPIED
         return replace(snap, state=state)
 
     tracker = RearAxlePathTracker(got.poses, got.directions, got.curvatures_inv_m,
                                   TrackerConfig(cruise_speed_mps=0.12, max_curvature_inv_m=CURVATURE,
                                                 max_acceleration_mps2=0.3))
-    pose, kappa, v, dt, now = np.array(STALL, dtype=float), math.tan(-0.232) / 0.66, 0.0, 0.02, 10.0
+    pose, v, dt, now = np.array(start, dtype=float), 0.0, 0.02, 10.0
     for k in range(4):
         cast(pose, now - 0.4 + 0.1 * k)
     zero_ticks, status = 0, None
@@ -176,5 +236,4 @@ def test_the_installed_return_drives_off_the_stall_under_the_permission(occ):
         pose = pose + np.array([v * math.cos(pose[2]) * dt, v * math.sin(pose[2]) * dt, v * kappa * dt])
         perm.advance(v * dt)
         now += dt
-    assert status == "arrived" and tracker.progress_m() > got.start_backoff["length_m"]
-    assert zero_ticks == 0
+    return status, tracker.progress_m(), zero_ticks
