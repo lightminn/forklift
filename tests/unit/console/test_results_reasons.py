@@ -34,7 +34,7 @@ DYNAMIC = {
     ("src/forklift_core/live/real_loop.py", "kind_"): "_cusp_stand's stop with no replan left: cusp_off_tolerance, "
     "cross_track_off or mid_leg_stall (PR-b 4+0)",
     ("src/forklift_core/live/real_loop.py", "self._arm_hold_reason(now_ns) or 'clock_rate_unverified'"):
-    "_arm_hold_reason: clock_rate_unverified or handover_unconfirmed (#892, hub PR-1a)",
+    "_arm_hold_reason: clock_rate_unverified, handover_unconfirmed or reverse_notice_unpublished (#892, hub PR-1a)",
 }
 
 

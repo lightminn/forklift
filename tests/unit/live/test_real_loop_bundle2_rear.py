@@ -138,3 +138,54 @@ def test_a_reversing_approach_is_shown_five_seconds_before_the_truck_arms_and_th
     assert _ticks_until(r, armed, 60), r.core.commands.status
     since = len(r.transport.sent)
     assert _ticks_until(r, lambda: bool(reverse_moving(r.loop_drives(since))), 600)
+
+
+def _shown(r):
+    """Submitted, and the reversing approach's view put on the console's channel."""
+    assert submit(r)["t"] == "ack"
+    assert _ticks_until(r, lambda: any(x.get("t") == "case_a_view_published" for x in r.rows), 400)
+
+
+def _armed(r):
+    return any(k == "ARM" for _, k, _, _ in r.transport.sent)
+
+
+def test_the_five_seconds_run_from_the_view_put_on_the_channel_not_from_the_adoption():
+    """Codex 2026-12-17: a status that could not go out for a while must not eat the notice."""
+    r = rig()
+    assert submit(r)["t"] == "ack"
+    put = r.loop.channels.put
+
+    def refuse(_to, msg, *a, **k):
+        if isinstance(msg, dict) and msg.get("t") == "real_status":
+            raise RuntimeError("channel")
+        return put(_to, msg, *a, **k)
+
+    r.loop.channels.put = refuse
+    assert _ticks_until(r, lambda: bool(warned(r, "case_a_path")), 400)
+    r.tick(400)  # 8 s unseen
+    assert not _armed(r) and r.core.commands.status == "running"
+    r.loop.channels.put = put
+    r.tick(240)
+    assert not _armed(r)
+    assert _ticks_until(r, lambda: _armed(r), 60)
+
+
+def test_the_notice_is_no_work_time_and_the_lift_ramp_stands_still():
+    r = rig()
+    _shown(r)
+    r.core.ms.lift_command = 0.04
+    waits = r.core.commands.waits
+    r.tick(200)
+    assert r.core.ms.lift_command == 0.04 and waits and waits[-1][1] is None and not _armed(r)
+    assert _ticks_until(r, lambda: r.permit.state == "DRIVING", 400), r.permit.state
+
+
+def test_a_pause_during_the_notice_ends_the_mission_and_frees_the_next_submit():
+    """Codex 2026-12-17: paused before its ARM the mission was neither collected by the permit nor ended."""
+    r = rig()
+    _shown(r)
+    r.say("mission_pause", mission_id=r.core.commands.mission_id)
+    r.tick(5)
+    assert r.core.commands.status == "idle", r.core.commands.status  # ended and collected, not left paused
+    assert r.permit.reason == "unsupported:mission_paused" and not _armed(r)
