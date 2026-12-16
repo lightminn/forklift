@@ -67,7 +67,7 @@ def test_the_item_just_moved_is_named_first_and_an_unplaced_one_is_skipped():
 def test_no_usable_spot_within_reach_gives_no_direction():
     full = {**scene(), "occupancy": rasterize([Rectangle(2.5, 0.0, 7.0, 5.0, 0.0)], BOUNDS, 0.05)}
     assert pc.check_static("pallet", (3.5, 0.0, 0.0), **full) == {
-        "item": "pallet", "state": "bad", "reason": pc.ON_WALL, "move": None}
+        "item": "pallet", "state": "bad", "reason": pc.ON_WALL, "pose": [3.5, 0.0, 0.0], "move": None}
 
 
 def test_the_route_preview_runs_from_the_truck_to_the_drop():

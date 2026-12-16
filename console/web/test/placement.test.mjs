@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, pressKey,
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey,
   registeredNow, shownItems, startLines } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 
@@ -167,4 +167,46 @@ test("a press names what was on the button: another session's question, another 
   assert.notEqual(pressKey("start", s, gens, null), pressKey("start", { ...s, register_serial: 3 }, gens, null));
   assert.notEqual(pressKey("move", s, gens, null), pressKey("move", { ...s, placement: { ...s.placement, rev: 5 } }, gens, null));
   assert.equal(pressKey("confirm", s, gens, null), pressKey("confirm", { ...s, targets_revision: 9 }, gens, null));
+});
+
+test("a camera registration whose pose has not come is not drawn as found and starts nothing; its coming changes the press", () => {
+  const s = base();
+  s.recognition.registration = { candidate_id: "c1", stage: "C", valid: true, targets_revision: 4, register_serial: 3 };
+  const list = (rev) => ({ targets_revision: rev, pallets: [{ pallet_id: "P1", pose: { x_m: 4.1, y_m: 2.9, yaw_rad: 0.1 } }] });
+  assert.equal(poseWaiting(s, list(3)), true);
+  assert.equal(shownItems(s, list(3)).pallet.found, false);
+  const start = (targets) => step(s, { targets }).buttons.find((b) => b.do === "start");
+  assert.equal(start(list(3)).off, true);
+  assert.match(step(s, { targets: list(3) }).text, /받고 있습니다/);
+  assert.equal(poseWaiting(s, list(4)), false);
+  assert.equal(shownItems(s, list(4)).pallet.found, true);
+  const gens = { session_epoch: 7, lease_id: "l", control_gen: 10 };
+  assert.notEqual(pressKey("start", s, gens, list(3)), pressKey("start", s, gens, list(4)));
+});
+
+test("while a pallet is being moved the start waits for the vehicle to have it", () => {
+  const at = (moving) => step(base(), { skipCamera: 4, moving }).buttons.find((b) => b.do === "start").off;
+  assert.equal(at(true), true);
+  assert.match(step(base(), { skipCamera: 4, moving: true }).text, /옮긴 자리/);
+});
+
+test("going on without the camera holds only for the placed pallet's own registration", () => {
+  const s = base();
+  s.recognition.registration = { candidate_id: "c1", stage: "B", valid: true, targets_revision: 3, register_serial: 2 };
+  s.recognition_handoff = { pallet_id: "P1" };
+  assert.deepEqual(step(s, { skipCamera: 4 }).buttons.map((b) => b.do), ["observe_C", "skip_camera"]);
+});
+
+test("a press belongs to the lease it was drawn under, and a suggested move to its own judgement", () => {
+  const gens = { session_epoch: 7, lease_id: "l", control_gen: 10 };
+  const s = base({ operator_request: { kind: "lifted", serial: 1 } });
+  assert.notEqual(pressKey("confirm", s, gens, null), pressKey("confirm", s, { ...gens, lease_id: "l2" }, null));
+  const bad = (x) => ({ ...s, placement: { ...s.placement, check: { item: "pallet", state: "bad", pose: [x, 3, 0], move: [0.2, 0] } } });
+  assert.notEqual(pressKey("move", bad(4), gens, null), pressKey("move", bad(4.1), gens, null));
+});
+
+test("a pallet put down stays drawn in the drop after its own place was cleared", () => {
+  const s = base({ mission: { status: "running", phase: "withdraw" } });
+  s.placement = { ...s.placement, pallet: null, drop: { id: "D1", pose: [5, 1, 0] } };
+  assert.deepEqual(shownItems(s).pallet.pose, [5, 1, 0]);
 });

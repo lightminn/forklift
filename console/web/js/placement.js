@@ -46,6 +46,12 @@ export function cameraRegistration(status, targets) {
   return isCamera(reg) && !reg.invalid ? reg : null;
 }
 
+// Found by the camera, its pose not here yet: it comes with the targets of that revision (asked for by placement_dom).
+export function poseWaiting(status, targets) {
+  const reg = cameraRegistration(status, targets);
+  return Boolean(reg && !reg.pose);
+}
+
 // What is drawn where: the pallet where the mission would go for it (the camera's pose once registered), on the forks
 // the truck's, and once delivered in the drop.
 export function shownItems(status, targets = null, local = null) {
@@ -56,10 +62,12 @@ export function shownItems(status, targets = null, local = null) {
   const out = {};
   for (const item of ["drop", "pallet"]) {
     const pose = local?.item === item ? local.pose : (item === "pallet" && p.pallet && reg?.pose) || p[item]?.pose;
-    if (pose) out[item] = { pose, size: sizeOf(p, item), moving: local?.item === item, found: item === "pallet" && Boolean(reg) };
+    if (pose) out[item] = { pose, size: sizeOf(p, item), moving: local?.item === item, found: item === "pallet" && Boolean(reg?.pose) };
   }
-  if (out.pallet && CARRIED.includes(phase)) delete out.pallet;
-  else if (out.pallet && out.drop && AT_DROP.includes(phase)) out.pallet.pose = out.drop.pose;
+  if (CARRIED.includes(phase)) delete out.pallet;
+  else if (out.drop && AT_DROP.includes(phase)) { // put down; its own place is cleared once that is confirmed
+    out.pallet = { size: sizeOf(p), moving: false, found: false, ...out.pallet, pose: out.drop.pose };
+  }
   return out;
 }
 
@@ -210,7 +218,7 @@ const PHASE_TEXT = { planning: "경로를 계산하고 있습니다", observe: "
   return_home: "출발한 자리로 돌아가고 있습니다" };
 export const STAGES = ["놓기", "카메라 확인", "시작"];
 
-// ctx: {status, targets, mine, arm, skipCamera, pending}. Returns {key, stage, title, text, lines, buttons,
+// ctx: {status, targets, mine, arm, skipCamera, pending, moving}. Returns {key, stage, title, text, lines, buttons,
 // candidates, tone}; a button is {do, label, primary}. Nothing here closes a button the vehicle would take. A bad spot
 // is advice on top of the step it would be anyway: its buttons stay, the suggested move comes first.
 export function nextStep(ctx) {
@@ -224,7 +232,7 @@ export function nextStep(ctx) {
 }
 
 function stepOf(ctx) {
-  const { status, targets, mine, arm = null, skipCamera = null, pending = false } = ctx;
+  const { status, targets, mine, arm = null, skipCamera = null, pending = false, moving = false } = ctx;
   const step = (key, stage, title, more = {}) => ({ key, stage, title, text: "", lines: [], buttons: [], candidates: [], tone: "", ...more });
   const p = placementOf(status);
   if (!p) return step("wait", 0, "차의 상태를 기다리고 있습니다");
@@ -254,7 +262,8 @@ function stepOf(ctx) {
   }
   const rec = recognitionOf(status);
   const reg = registeredNow(status, targets);
-  const camera = rec && !observeOnlyNotice(status) && skipCamera !== p.rev;
+  // without the camera: only while the placed pallet's own registration is the one in force
+  const camera = rec && !observeOnlyNotice(status) && (skipCamera !== p.rev || isCamera(reg));
   const near = Boolean(status.recognition_handoff); // in front of the pallet: the near look comes next
   if (camera && (!isCamera(reg) || reg.invalid || (near && reg.stage !== "C"))) {
     const skip = { do: "skip_camera", label: "카메라 없이 시작" };
@@ -276,27 +285,29 @@ function stepOf(ctx) {
   }
   // the pallet confirmation is what the button itself gives
   const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !r.key.endsWith(":pallet_confirm")).map((r) => r.text);
-  const wait = confirmWaitText(reg, status, targets);
+  const unseen = moving ? "옮긴 자리를 차에 보내면 시작할 수 있습니다" : poseWaiting(status, targets) ? "카메라로 찾은 자리를 받고 있습니다" : "";
+  const wait = unseen || confirmWaitText(reg, status, targets);
   const lines = startLines(status, reg);
   const first = reg?.stage === "B"; // a far look: up to the pallet's front, where the near look follows
   const broke = status.mission?.end_reason === "b_plan_changed" ? "길이 바뀌어 멈췄습니다 · 지도의 새 길을 보세요 · "
     : ["failed", "cancelled"].includes(status.mission?.status) ? "지난 작업이 중간에 끝났습니다 · " : "";
   return step("start", 2, first ? "현장을 보고 팔레트 앞까지 보내세요" : "현장을 보고 시작하세요", { lines,
-    text: broke + (blocked.length ? `아직 시작할 수 없습니다 · ${blocked[0]}${blocked.length > 1 ? ` 외 ${blocked.length - 1}가지` : ""}` : wait ? (Number.isInteger(status.still_serial) ? "차의 새 상태를 기다리고 있습니다" : "차가 멈추기를 기다리고 있습니다") : lines.length ? "아래가 모두 맞으면 누르세요" : ""),
+    text: broke + (blocked.length ? `아직 시작할 수 없습니다 · ${blocked[0]}${blocked.length > 1 ? ` 외 ${blocked.length - 1}가지` : ""}` : unseen ? unseen : wait ? (Number.isInteger(status.still_serial) ? "차의 새 상태를 기다리고 있습니다" : "차가 멈추기를 기다리고 있습니다") : lines.length ? "아래가 모두 맞으면 누르세요" : ""),
     tone: blocked.length ? "bad" : "", more: blocked.length > 0,
     buttons: [{ do: "start", label: first ? "팔레트 앞까지 가기" : "시작", primary: true, off: pending || Boolean(wait) }] });
 }
 
 // What a drawn button acts on: a press that comes after it changed does nothing (Codex PR-1 round 2 P1-2).
 export function pressKey(name, status, gens, targets) {
-  const base = [name, status.session_epoch, status.lease?.holder ?? null];
+  const base = [name, status.session_epoch, gens.lease_id, status.lease?.holder ?? null];
   if (name === "start") {
     const reg = registeredNow(status, targets);
-    return checksKey(status, gens, reg, palletConfirmTexts(status, reg) ?? []);
+    return JSON.stringify([checksKey(status, gens, reg, palletConfirmTexts(status, reg) ?? []), reg?.pose, placementOf(status)?.drop]);
   }
   if (name === "rearm") return JSON.stringify([...base, status.control_gen, gens.control_gen]);
   if (name === "confirm" || name === "reject") return JSON.stringify([...base, answerKey(status)]);
-  return JSON.stringify([...base, placementOf(status)?.rev]);
+  const p = placementOf(status);
+  return JSON.stringify([...base, p?.rev, ...(name === "move" ? [p?.check?.item, p?.check?.pose, p?.check?.move] : [])]);
 }
 
 const isCamera = (reg) => Boolean(reg && (reg.stage === "B" || reg.stage === "C"));

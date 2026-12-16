@@ -89,6 +89,7 @@ def suggest_move(item: str, pose, **scene) -> list | None:
 def check_static(item: str, pose, **scene) -> dict:
     reason = static_reason(item, pose, **scene)
     return {"item": item, "state": "ok" if reason is None else "bad", "reason": reason,
+            "pose": [float(v) for v in pose],  # what was judged, and what ``move`` starts from
             "move": None if reason is None else suggest_move(item, pose, **scene)}
 
 

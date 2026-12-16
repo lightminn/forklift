@@ -125,9 +125,10 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     if (item === "pallet" && found.length && editable && !reg && !local) continue; // the candidates' numbers are there
     const off = (Math.abs(Math.sin(it.pose[2])) * it.size.depth_m + Math.abs(Math.cos(it.pose[2])) * it.size.width_m) / 2;
     const below = Math.sin(it.pose[2]) < -0.5; // entered from the top of the screen: the arrows and handle are there
+    if (item === "drop" && items.pallet?.pose === it.pose) continue; // it lies there: the pallet's own label is enough
     label(item === "drop" ? "내려놓을 자리" : it.found ? "팔레트 · 카메라 확인됨" : "팔레트", x, y + (below ? 1 : -1) * (off * sc + 16), color);
-    if (bad && Array.isArray(check.move)) { // which way to move it
-      const [tx, ty] = P(it.pose[0] + check.move[0], it.pose[1] + check.move[1]);
+    if (bad && Array.isArray(check.move)) { // which way to move it, from where it was judged
+      const [tx, ty] = P(check.pose[0] + check.move[0], check.pose[1] + check.move[1]);
       const ang = Math.atan2(ty - y, tx - x);
       const reach = Math.max(34, Math.hypot(tx - x, ty - y));
       const [ex, ey] = [x + reach * Math.cos(ang), y + reach * Math.sin(ang)];

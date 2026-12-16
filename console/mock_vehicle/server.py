@@ -159,6 +159,8 @@ class Handle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
                 reply = self.vehicle.handle(client_id, msg, conn_id=conn_id)
                 if reply is not None:
                     self._send_control(conn_id, reply)
+                    if msg.get("t") == "targets_request" and reply["t"] == "ack":  # contract 5, as live/link.py
+                        self._send_control(conn_id, self.vehicle.make_targets())
                 for pick in self.vehicle.take_picks(conn_id):  # CT-2: the pick goes out after its ack
                     self._send_control(conn_id, pick)
                 if self.vehicle.session_request is not None:

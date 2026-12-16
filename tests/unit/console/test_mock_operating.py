@@ -176,3 +176,43 @@ def test_a_pallet_put_down_is_not_shown_at_its_old_place_when_the_mission_then_f
     rig.ask("operator_answer", verdict="reject", **ask)
     s = rig.status()
     assert s["mission"]["status"] == "failed" and s["placement"]["pallet"] is None
+
+
+def test_a_pallet_put_down_is_cleared_at_once_and_a_cancel_does_not_bring_it_back(rig):
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0], kind="t11_06")
+    rig.ask("place", item="drop", id="D1", pose=[4.6, 1.2, -math.pi / 2])
+    rig.start()
+    while rig.status()["mission"]["phase"] != "withdraw":
+        if ask := rig.status()["operator_request"]:
+            rig.ask("operator_answer", verdict="confirm", **ask)
+        rig.run(0.5)
+    p = rig.status()["placement"]
+    assert p["pallet"] is None and p["default_kind"] == "t11_06"  # still the size of what lies in the drop
+    assert rig.ask("mission_cancel", mission_id=rig.v.mission["mission_id"])["t"] == "ack"
+    s = rig.status()
+    assert s["mission"]["status"] == "cancelled" and s["placement"]["pallet"] is None and s["operator_request"] is None
+
+
+def test_a_far_look_needs_only_the_way_to_the_pallet_and_is_used_once(rig):
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    rig.ask("place", item="drop", id="D1", pose=[5.2, 5.2, 0.0])  # on the box: no way to it
+    rig.look("B")
+    rig.start()
+    rig.finish()
+    assert rig.status()["mission"]["end_reason"] == "approach_only_done"
+    s = rig.status()
+    bound = {k: s[k] for k in ("targets_revision", "register_serial", "still_serial")}
+    assert rig.ask("operator_start", pallet_id="P1", **bound)["reason"] == "b_inputs_unknown"
+
+
+def test_the_suggested_move_starts_from_the_pose_that_was_judged(rig):
+    rig.ask("place", item="pallet", id="P1", pose=[3.0, 4.8, 0.0])
+    rig.ask("recognize", stage="B", pallet_id="P1")
+    rig.run(2.2)
+    second = rig.status()["recognition"]["candidates"][1]
+    rig.ask("pallet_register", pallet_id="P1", candidate_id=second["candidate_id"])
+    c = rig.status()["placement"]["check"]
+    assert c["state"] == "bad" and c["pose"] == second["pose"] and c["move"]
+    x, y, yaw = c["pose"]
+    rig.ask("place", item="pallet", id="P1", pose=[x + c["move"][0], y + c["move"][1], yaw])
+    assert rig.status()["placement"]["check"]["state"] == "ok"

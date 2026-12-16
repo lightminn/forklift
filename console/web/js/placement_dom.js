@@ -4,9 +4,10 @@
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
 import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, missionActive, nextStep, placeFields, placeGesture,
-  placementOf, pressKey, registeredNow, shownItems, STAGES } from "./placement.js";
+  placementOf, poseWaiting, pressKey, registeredNow, shownItems, STAGES } from "./placement.js";
 
 const SENT_MS = 5000;
+const TARGETS_MS = 1000;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -16,10 +17,12 @@ const el = (tag, cls, text) => {
 };
 
 export function bindPlacement(m, { clientId, rejectText, askLease }) {
-  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, note: "", step: null };
+  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null };
   const home = { parent: $("real-panel").parentElement, next: $("real-panel").nextSibling };
   const status = () => m.session.realStatus;
-  const mine = () => Boolean(m.session.hasLease && status()?.lease?.holder === clientId);
+  // only a status that came under this lease counts, as on the operating panel
+  const mine = () => Boolean(m.session.hasLease && status()?.lease?.holder === clientId
+    && m.session.realStatusLease === m.session.generations.lease_id);
   const editable = () => Boolean(placementOf(status()) && mine() && !missionActive(status()));
   const truck = () => status()?.map?.pose ?? null;
   const say = (text) => { s.note = text; };
@@ -72,14 +75,19 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (name.startsWith("arm_")) { s.arm = name.slice(4); return say(""); }
     if (name === "disarm") { s.arm = null; return undefined; }
     if (name === "rearm") return ask("rearm", {});
+    // a finger still holds the pallet, or its new place is on the way: what is on the map is not the vehicle's yet
+    if (s.local && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
+      return say("옮긴 자리를 차에 보낸 뒤 다시 누르세요");
+    }
     if (name === "skip_camera") {
-      if (!recognitionOf(st)?.registration && !st.recognition_handoff) { s.skipCamera = p.rev; return undefined; }
-      // the camera's registration is not the placed pallet's: placed again as it was, then on without the camera
+      if (!s.picking && !recognitionOf(st)?.registration && !st.recognition_handoff) { s.skipCamera = p.rev; return undefined; }
+      // the camera's registration is not the placed pallet's: placed again as it was (after a
+      // registration still on its way: requests are taken in order), then on without the camera
       return place("pallet", p.pallet.pose).then((r) => { if (r?.t === "ack") s.skipCamera = r.placement_rev; });
     }
     if (name === "move") {
       const c = p.check;
-      const pose = p[c.item]?.pose;
+      const pose = c.pose; // where it was judged: the camera's once registered
       return pose && c.move ? place(c.item, [pose[0] + c.move[0], pose[1] + c.move[1], pose[2]]) : undefined;
     }
     if (name.startsWith("observe_")) return ask("recognize", { stage: name.slice(8), pallet_id: p.pallet.id });
@@ -91,8 +99,10 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     }
     return undefined;
   }
-  const pick = (id) => ask("pallet_register", candidateRegisterFields(placementOf(status()).pallet.id, id))
-    .then(() => m.session.request("targets_request", {}));
+  const pick = (id) => {
+    s.picking += 1;
+    return ask("pallet_register", candidateRegisterFields(placementOf(status()).pallet.id, id)).finally(() => { s.picking -= 1; });
+  };
 
   $("op-card").addEventListener("click", (ev) => {
     const btn = ev.target.closest("button");
@@ -189,7 +199,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       if (!s.local?.sentAt) s.local = null;
     }
     if (s.local?.sentAt && performance.now() - s.local.sentAt > SENT_MS) s.local = null; // no answer: the vehicle's own
-    const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending });
+    const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending, moving: Boolean(s.local) });
     s.step = step;
     const sig = JSON.stringify([step, step.buttons.map((x) => keyOf(x.do, st)), s.note]);
     if ($("op-card").dataset.sig !== sig) {
@@ -248,9 +258,17 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
   // The operating panel, the map's confirm area and B preview, and the start all read this one registration (Codex PR-1
   // round 2 P1-1): what the start names is what is drawn
   function sync() {
-    if (placementOf(status())) m.realPanel.registered = registeredNow(status(), m.session.targets);
+    const st = status();
+    if (!placementOf(st)) return;
+    m.realPanel.registered = registeredNow(st, m.session.targets);
+    // the camera's registration came (a press here, another page's, or the vehicle's own again): its pose is in the
+    // targets, asked for until they are of that revision
+    if (!poseWaiting(st, m.session.targets)) { s.asked = null; return; }
+    if (s.asked !== null && performance.now() - s.asked < TARGETS_MS) return;
+    s.asked = performance.now();
+    m.session.request("targets_request", {});
   }
 
   return { pointer, render, sync, drawing: () => ({ status: status(), targets: m.session.targets, local: s.local, hover: s.hover, editable: editable(), chassis: m.chassis }),
-    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, note: "" }); } };
+    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); } };
 }
