@@ -30,7 +30,7 @@ from .geometry import (
     collision_free_path,
     collision_free_pose,
 )
-from .grid_collision import make_checker
+from .grid_collision import footprint_cells, make_checker
 from .hybrid_astar import (
     PlannerConfig,
     PlanResult,
@@ -1012,6 +1012,24 @@ def return_start_backoff(start: Pose2D, obstacles, footprint: Footprint, bounds:
     return {**record, "status": "prefix", "length_m": length}
 
 
+def backoff_blockers(start: Pose2D, footprint: Footprint, bounds: Bounds, clearance_m: float, slot_props,
+                     straight_clearance_m: float, limit_m: float, occupancy, step_m: float = RETURN_START_BACKOFF_STEP_M) -> dict:
+    """Why no distance back within ``limit_m`` was clear, for the operator: ``behind`` -- the straight itself is stopped
+    ``at_m`` back -- or ``near`` -- it runs to the limit and the pose there is still within ``clearance_m``; with the
+    occupied cells met there (``cells_xy``, at most 20; none: a prop or the bounds)."""
+    at, kind, margin = round(floor(limit_m / step_m + 1e-9) * step_m, 6), "near", clearance_m
+    for k in range(1, int(floor(limit_m / step_m + 1e-9)) + 1):
+        d = round(k * step_m, 6)
+        if not _straight_plan(start, _reversed_by(start, d), -1, slot_props, footprint, bounds, straight_clearance_m,
+                              occupancy).success:
+            at, kind, margin = d, "behind", straight_clearance_m
+            break
+    end = _reversed_by(start, at)
+    grid = getattr(occupancy, "body", occupancy)
+    cells = [] if grid is None else footprint_cells(grid, footprint, (end.x_m, end.y_m, end.yaw_rad), margin)
+    return {"kind": kind, "at_m": at, "cells_xy": [list(c) for c in cells[:20]]}
+
+
 def _return_search(start, goal, props, footprint, bounds, config, *, occupancy=None, deadline=None, slot_props=(),
                    straight_clearance_m: float = 0.0, backoff_m: float = 0.0, backoff_boxed: bool = False) -> PlanResult:
     """The mission plan's return_home search from the withdrawal end; with ``backoff_m`` > 0 an invalid start backs
@@ -1048,6 +1066,9 @@ def _backed_off(start: Pose2D, direct: PlanResult, plan_from, obstacles, footpri
     if boxed_config is not None:
         record["trigger"] = "boxed" if boxed else "invalid_start"
     if record["status"] != "prefix":
+        if limit_m > RETURN_START_BACKOFF_NEAR_M and record["status"] == "unmet:no_advice":  # the real blocked return's
+            record["blocked_by"] = backoff_blockers(start, footprint, bounds, clearance_m, slot_props,
+                                                    straight_clearance_m, limit_m, occupancy)
         return replace(direct, start_backoff=record)
     end = _reversed_by(start, record["length_m"])
     straight = _straight_plan(start, end, -1, slot_props, footprint, bounds, straight_clearance_m, occupancy)

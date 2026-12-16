@@ -504,8 +504,8 @@ const WARN_TEXT = {
     ? `${PHASE_TEXT[w.phase] ?? w.phase} 장애물로 1 s 멈춤 · 우회 경로를 다시 계획합니다 (${w.count}번째)`
     : w.installed
       ? `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로로 바꿨습니다 (${Number(w.length_m).toFixed(1)} m)`
-      : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status}) · 장애물이 치워지기를 기다립니다`),
-  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다 · ${blockedEnd(w.phase)}`,
+      : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status})${blockedWhy(w)} · 장애물이 치워지기를 기다립니다`),
+  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다${blockedWhy(w)} · ${blockedEnd(w.phase)}`,
   obstacle_at_goal: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 목표 바로 앞이 막혔습니다 (남은 ${Number(w.remaining_m).toFixed(2)} m) · ${blockedEnd(w.phase)}`,
   // refusal bundle 1 (plan 2.2-2.5): what a SLAM refusal leaves to the operator -- the refusal itself is unchanged
   slam_not_localized: () => "출발점에서 위치를 찾지 못했습니다 · 이 세션은 자율 불가 · 세션을 끝내고 차를 출발점에 놓은 뒤 다시 시작",
@@ -517,7 +517,21 @@ const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
 const RAISED_UNPROVEN = { d5_floor_based: "D5 포켓 추적은 바닥 기준", no_s9a_tip_test: "S9a 끝단 시험 없음",
   conveyor_sweep_assumed: "받침 아래 빈 공간 가정", lift_rate_above_board: "승강 속도가 보드 한도 초과" };
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
-  dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김" };
+  dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김", invalid_start: "선 자리가 장애물에 너무 가까움" };
+// docs/plans/2026-12-11-real-blocked-escape.md section 9: how far back the plan looked and the cell in the way (map, m)
+const blockedWhy = (w) => {
+  const m = (v) => Number(v).toFixed(2);
+  const cell = Array.isArray(w.cell_xy) ? `막는 칸 (${m(w.cell_xy[0])}, ${m(w.cell_xy[1])})` : null;
+  if (w.backoff_status === "unmet:no_advice" && w.backoff_limit_m != null) {
+    const at = w.backoff_blocked === "behind" ? (Number(w.backoff_blocked_at_m) <= 0.02
+      ? " · 바로 뒤부터 막힘" : ` · 뒤로 ${m(w.backoff_blocked_at_m)} m 에서 막힘`) : "";
+    return ` · 뒤로 ${m(w.backoff_limit_m)} m 안에 빠질 자리가 없습니다${at}${cell ? ` · ${cell}` : ""}`;
+  }
+  if (w.backoff_need_m != null && String(w.backoff_status ?? "").startsWith("unmet:")) {
+    return ` · 뒤로 ${m(w.backoff_need_m)} m 물러설 자리는 있지만 거기서 갈 길이 없습니다${cell ? ` · ${cell}` : ""}`;
+  }
+  return cell ? ` · ${cell}` : "";
+};
 // D5: what the run's end offers while the truck stands on the hold -- a return reaching the run's deadline is judged
 // by #23 C3 at the end (teleop finish or the field recovery, Codex impl r1 P2-5); a transport ends in the field recovery
 // (the operator is not told to stop)

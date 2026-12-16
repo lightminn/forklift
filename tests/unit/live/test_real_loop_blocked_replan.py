@@ -6,6 +6,7 @@ the need without ending the mission, and the next opens after 5 s and a fresh 1 
 loop warns ``obstacle_replans_spent`` once and the truck stands under the permission. Inside the final goal hold (and
 on the delivery straight's C1 cap) an occupied hold is warned ``obstacle_at_goal`` and asks nothing."""
 
+import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -202,6 +203,31 @@ def test_no_path_closes_the_need_without_ending_the_mission():
     assert rows(r)[0]["status"] == "no_path" and r.core.commands.status == "running"
     assert len(r.stop_asked) == 1  # no retry on a newer grid, no clearance-0 retry
     assert r.jobs.submitted[-1][1]["retry_on"] == ()
+
+
+NO_ROOM = {"start": [0.5, 0.0, 0.0], "limit_m": 1.2, "step_m": 0.01, "pad_m": 0.03, "advice_m": None, "last_m": None,
+           "length_m": 0.0, "status": "unmet:no_advice",
+           "blocked_by": {"kind": "behind", "at_m": 0.35, "cells_xy": [[2.825, 0.975], [2.875, 0.975]]}}
+
+
+def no_room(pend):
+    """The planner's answer where no distance back frees the truck (PlanResult, pallet_mission._backed_off)."""
+    return dataclasses.replace(no_path(pend), status="invalid_start", start_backoff=dict(NO_ROOM))
+
+
+def test_a_failed_backoff_is_recorded_and_told_with_the_cell_in_the_way():
+    """Lead 2026-12-17: the row keeps the failed plan's backoff record, and the answer and the spent budget both tell the
+    distance looked over and the cell."""
+    r, _ = blocked_return({"real_blocked_backoff_m": 1.20})
+    r.stop_answers = [no_room] * 5
+    first_hold(r)
+    run_until(r, lambda rec: warnings(r, "obstacle_replans_spent") or now(r) > 200.0, limit=40000)
+    assert all(x["status"] == "invalid_start" and x["start_backoff"] == NO_ROOM for x in rows(r)) and len(rows(r)) == 5
+    answered = [w for w in warnings(r, "obstacle_replan") if w["stage"] == "answered"]
+    for w in (answered[0], warnings(r, "obstacle_replans_spent")[0]):
+        assert (w["backoff_status"], w["backoff_limit_m"], w["backoff_need_m"]) == ("unmet:no_advice", 1.2, None)
+        assert (w["backoff_blocked"], w["backoff_blocked_at_m"], w["cell_xy"]) == ("behind", 0.35, [2.825, 0.975])
+    assert r.core.commands.status == "running"
 
 
 def test_with_the_budget_spent_the_hold_is_warned_once_and_nothing_ends():

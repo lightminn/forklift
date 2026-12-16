@@ -254,3 +254,32 @@ def drive_home(got, start, kappa, held):
         perm.advance(v * dt)
         now += dt
     return status, tracker.progress_m(), zero_ticks
+
+
+def walled(*rects) -> OccupancyGrid:
+    """The stall's own grid without the box, and the cells of ``rects`` (x0, x1, y0, y1)."""
+    free = stall_occupancy(with_box=False)
+    occupied = np.zeros_like(free.occupied)
+    for x0, x1, y0, y1 in rects:
+        (i0, j0), (i1, j1) = free.cell_of(x0, y0), free.cell_of(x1, y1)
+        occupied[i0:i1 + 1, j0:j1 + 1] = True
+    return OccupancyGrid(free.origin_x_m, free.origin_y_m, free.resolution_m, occupied)
+
+
+@pytest.mark.parametrize("kind", ["near", "behind"])
+def test_a_backoff_not_found_says_what_is_in_the_way(kind):
+    """Lead 2026-12-17: an operator sees why the truck stands -- a wall alongside for the whole limit, or one behind."""
+    start = (2.0, 0.0, 0.0)
+    side = (0.0, 4.0, 0.41, 0.44)  # inside the planner clearance, clear of the body itself
+    occ_ = walled(side) if kind == "near" else walled(side, (1.0, 1.04, -0.2, 0.2))
+    got = plan(occ_, start, return_start_backoff_m=1.20, backoff_straight_clearance_m=0.0)
+    assert not got.success and got.start_backoff["status"] == "unmet:no_advice"
+    by = got.start_backoff["blocked_by"]
+    assert by["kind"] == kind and by["cells_xy"]
+    if kind == "near":
+        assert by["at_m"] == pytest.approx(1.20) and all(0.40 < y < 0.45 for _, y in by["cells_xy"])
+    else:
+        assert 0.7 < by["at_m"] < 0.85 and all(abs(x - 1.025) < 0.06 for x, _ in by["cells_xy"])
+    # the limits the other callers pass carry the record as before
+    old = plan(occ_, start, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
+    assert "blocked_by" not in old.start_backoff
