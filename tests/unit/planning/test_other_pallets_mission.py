@@ -2,6 +2,7 @@
 transport, the put-down, the withdraw and the return -- keeps clear of the pallets that are not the target, by what
 would really touch, and a refused one names them."""
 
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -216,6 +217,17 @@ def test_a_thin_overlap_does_not_let_the_body_slide_in_along_it():
     back = np.column_stack((-line, np.zeros(15), np.zeros(15)))
     assert op.judged(back, EMPTY, [beside]) == {"blocking": ["S2"]}
     assert op.judged(-back, EMPTY, [beside])["at_start"] == ["S2"]
+    # round 3 P1-1: 1 mm over the side, and a corner of one turned by 45 degrees
+    thin = replace(beside, y_m=half + 0.21 - 0.001)
+    assert op.judged(back, EMPTY, [thin]) == {"blocking": ["S2"]}
+    assert op.judged(-back, EMPTY, [thin])["at_start"] == ["S2"]
+    # its lowest corner 22 mm inside the body's side, its edge 1 mm past the body's rear corner
+    tip_x, tip_y = -GEO.unloaded_footprint.rear_m - 0.021, half - 0.022
+    turned = replace(beside, x_m=tip_x - (0.21 - 0.15) / math.sqrt(2.0), y_m=tip_y + (0.21 + 0.15) / math.sqrt(2.0),
+                     yaw_rad=math.pi / 4)
+    assert op.part_gap(back[:1], EMPTY[0], turned.rectangle) == 0.0
+    assert op.judged(back, EMPTY, [turned]) == {"blocking": ["S2"]}
+    assert op.judged(-back, EMPTY, [turned])["at_start"] == ["S2"]
 
 
 def test_a_return_with_no_way_still_tries_the_backoff_a_pallet_opens():

@@ -17,7 +17,8 @@ from forklift_core.planning.geometry import Rectangle
 
 TOUCH_M = 0.001              # on a turn, a gap not shown to be more than this is a touch
 ROUNDING_M = 1e-9            # a distance this small is none
-DEEPER_M, DEEPER_M2 = 0.02, 0.0005  # a start overlap that grows longer or wider by more than both comes deeper in
+DEEPER_M = 0.02              # a start overlap that grows longer or wider by more than this comes deeper in ...
+DEEPER_M2 = 1e-6             # ... unless its area does not grow: a corner's line along a side (Codex PR B round 3 P1-1)
 FIRST_STEP_M = 0.04          # beside a cut pallet: what the search's first step grows the outline by between its poses
 DETOUR_S = 60.0              # the time a standing truck's plan gives the ways round the other pallets, all together
 
@@ -128,7 +129,7 @@ def _pieces(poses) -> np.ndarray:
     a, b = step[:-1], step[1:]
     inside = (np.abs(step[:, 2]) < 1e-9)[:-1] & (np.abs(step[:, 2]) < 1e-9)[1:] \
         & (np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) <= 1e-9) & (a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1] >= 0.0) \
-        & (n[:-1] > 1e-9) & (n[1:] > 1e-9)
+        & (n[:-1] > 1e-6) & (n[1:] > 1e-6)
     return path[np.concatenate(([True], ~inside, [True]))]
 
 

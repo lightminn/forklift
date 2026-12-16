@@ -10927,7 +10927,9 @@ class MissionCore:
         # the cell that stopped the truck
         retry_ = () if blocked_ else ("invalid_start", "no_path")
         # with other pallets a search may be long: the whole answer keeps the need's limit (Codex PR B round 2 P2-4)
-        left_ = self.GRID_WAIT_S - (t - float(sn["first_s"])) - self.STOP_ANSWER_S
+        # -- in the last moments half of what is left goes to the first way, none to ways round (round 3 P2-3)
+        rest_ = self.GRID_WAIT_S - (t - float(sn["first_s"]))
+        left_ = rest_ - self.STOP_ANSWER_S
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
             payload = self._leg_payload("transport", self._stop_world(sc_, left_), start, hooks.grid_kwargs(None),
@@ -10944,7 +10946,7 @@ class MissionCore:
                                         retry_on=retry_, extra_kw=backoff_kw_)
         if getattr(payload["args"][0], "others", None) is not None:
             for kw_ in (payload["kwargs"], payload["tight_kwargs"]):
-                kw_["deadline"] = time.monotonic() + max(left_, 0.0)
+                kw_["deadline"] = time.monotonic() + max(left_, rest_ / 2, 0.0)
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
             # rule, off the control tick)

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from forklift_core.live.real_recognition import truck_parts
 from forklift_core.live import recognition_worker as rw
 from forklift_core.mission import core as mc
 from forklift_core.mission.targets import Pose
@@ -101,6 +102,22 @@ def test_the_target_lifted_is_no_obstacle_but_its_neighbour_is(c_open):
     assert names(r) == ["BESIDE"]
 
 
+def test_the_same_pallet_is_judged_by_the_missions_own_size(c_open):
+    """Round 3 P1-2: the first plan is asked while the core still has the run's larger pallet; one 0.29 m away is not
+    the 0.30 x 0.42 target under another name."""
+    r = c_rig()
+    put(r, "ZZ", 0.29, 0.0)
+    change(r, "ZZ", depth_m=0.60, width_m=0.80)
+    assert r.core.geometry.pallet_depth_m == 0.60
+    c_submitted(r)
+    p = mission_plan(r)
+    (o,) = p["args"][0].others.pallets
+    assert (o.name, o.depth_m, o.width_m) == ("ZZ", 0.60, 0.80)
+    load = max(q[0] for q in p["args"][0].others.parts)
+    assert load == pytest.approx(max(q[0] for q in truck_parts(p["kwargs"]["geometry"], None)), abs=1e-9)
+    assert names(r) == ["ZZ"]
+
+
 def test_every_plan_of_the_core_asks_with_them(c_open):
     """The one door: ``grid_world``; the Isaac runner's has none."""
     r = c_rig()
@@ -183,12 +200,12 @@ def test_a_stop_replan_keeps_its_ten_seconds(c_open):
     asked = []
     r.core._request = lambda site, kind, payload, *a, **k: asked.append(payload)  # noqa: SLF001
     r.core.paths["transport"] = r.plan.approach
-    for spent in (0.0, 8.5):
+    for spent in (0.0, 8.5, 9.4):
         now_ = time.monotonic()
         r.core._stop_replan_submit(100.0 + spent, (0.0, 0.0, 0.0),  # noqa: SLF001
                                    {"phase": "transport", "first_s": 100.0, "charged": True})
         p = asked[-1]
         left = r.core.GRID_WAIT_S - spent
         for kw in (p["kwargs"], p["tight_kwargs"]):
-            assert 0.0 < kw["deadline"] - now_ < left  # the first way, those round it and the retry
-        assert 2 * p["args"][0].others.budget_s <= left - r.core.STOP_ANSWER_S
+            assert 0.2 < kw["deadline"] - now_ < left  # the first way, those round it and the retry
+        assert 2 * p["args"][0].others.budget_s <= max(left - r.core.STOP_ANSWER_S, 0.0)

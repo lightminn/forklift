@@ -3024,7 +3024,9 @@ class RealLoop:
         if mission is None:
             return None
         pid, book, g = mission.pallet_id, core.targets.pallets, core.geometry
-        size = core._geometry_outside_c or g  # noqa: SLF001 -- a C mission's geometry is its target's alone
+        if self.frozen is not None and self.frozen.kind == "C" and self.frozen.c is not None:
+            g = core.c_geometry(self.frozen.c)  # its first plan is asked before the core takes it (round 3 P1-2)
+        size = core._geometry_outside_c or core.geometry  # noqa: SLF001 -- a C mission's geometry is its target's alone
         out = [OtherPallet(p.pallet_id, float(p.pose.x_m), float(p.pose.y_m), float(p.pose.yaw_rad),
                            float(p.depth_m or size.pallet_depth_m),
                            float(p.width_m or size.pallet_width_m),
