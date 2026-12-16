@@ -126,7 +126,9 @@ class ExploreConfig:
     # the straight escape from the permit's region (PR-4d), ahead or back: about the truck's rear overhang plus a
     # region's reach alongside it (the crate corner by the rear wheel, 2026-12-13, needed ~0.5 m ahead); #919's 0.30 m
     # is for a backoff from what is ahead of the forks
-    held_backoff_m: float = 0.60
+    # 0.60 until 2026-12-17: the crate room's failed return (2026-12-13, wheel odometry) needed about 1 m back, and the
+    # mission return's own 0.60 m cap left two HIL returns standing (docs/plans/2026-12-11-real-blocked-escape.md 9)
+    held_backoff_m: float = 1.20
     # a return cut by a look stop (PR-4c) is no attempt, this many times; after them it counts (Codex PR-4c r2 P2-2:
     # refunded without end, the way home had no limit of its own -- at a look every 3 m this is about 24 m)
     return_look_stops: int = 8
@@ -490,11 +492,11 @@ class Explorer:
             plan = self._plan(rear, r["goal"], self.planning_grid(states), self.cfg.plan_deadline_s)
             budget_left = self.cfg.path_budget_m - driven_m
             if plan.success and (plan.length_m < self.cfg.min_leg_m or len(plan.poses) < 2
-                                 or plan.length_m > budget_left):
+                                 or self._driven_length_m(plan) > budget_left):
                 # the same checks as a candidate's leg (Codex PR-4c r2 P2-3): no stand-in-place answer, no leg past
                 # the path budget
                 self._event("resume_failed", cluster=list(r["cluster"]), status="over_budget"
-                            if plan.length_m > budget_left else "zero_length")
+                            if self._driven_length_m(plan) > budget_left else "zero_length")
             elif plan.success:
                 self.pending = {"cluster": r["cluster"], "unknown_before": r["unknown_before"], "kind": "goto",
                                 "goal": r["goal"]}
@@ -571,7 +573,7 @@ class Explorer:
                 if plan.success and (plan.length_m < cfg.min_leg_m or len(plan.poses) < 2):
                     tried.setdefault(key, []).append("zero_length")  # a stand-in-place answer is no leg
                     continue
-                if plan.success and plan.length_m > budget_left_m:
+                if plan.success and self._driven_length_m(plan) > budget_left_m:
                     tried.setdefault(key, []).append("over_budget")
                     self.budget_limited.add(key)
                     continue
@@ -791,7 +793,7 @@ class Explorer:
         distance plus 3 cm within its clear run (return_start_backoff's rule), the plan from its end the rest.
         ``direct`` with the record when no side works."""
         step, pad, limit = RETURN_START_BACKOFF_STEP_M, RETURN_START_BACKOFF_PAD_M, float(self.cfg.held_backoff_m)
-        reach = limit + PREFIX_PAST_M
+        reach = limit + pad + PREFIX_PAST_M
         x, y, yaw = start.x_m, start.y_m, start.yaw_rad
         c, s_ = math.cos(yaw), math.sin(yaw)
         near = sorted(held, key=lambda r: math.hypot(r.x_m - x, r.y_m - y))[:4]
@@ -831,6 +833,18 @@ class Explorer:
                                                 "last_m": last, "length_m": need})
         return replace(direct, start_backoff={**record, "status": "unmet"})
 
+    @staticmethod
+    def _prefix_length_m(rec: dict) -> float:
+        """The straight a backoff leg drives: past the tracker's arrival tolerance (10 cm) within its clear run, so the
+        leg ends where the backoff was checked, not on its first tick standing (Codex PR-4d r3 P2-1)."""
+        need, last = float(rec["length_m"]), rec.get("last_m")
+        return need if last is None else max(need, min(float(last), need + PREFIX_PAST_M))
+
+    def _driven_length_m(self, plan: PlanResult) -> float:
+        """What ``plan`` takes of the path budget: its length, and a backoff's straight before it (2026-12-17)."""
+        rec = getattr(plan, "start_backoff", None) or {}
+        return float(plan.length_m) + (self._prefix_length_m(rec) if rec.get("status") == "prefix" else 0.0)
+
     def _prefix_leg(self, plan: PlanResult) -> PlanResult:
         """A plan that starts with the region's straight backoff (PR-4d) is driven in two legs: the straight first,
         alone -- joined, a rest that also starts in reverse is one gear segment with it and the tracker steers before
@@ -839,11 +853,7 @@ class Explorer:
         if rec.get("status") != "prefix" or self.pending is None:
             return plan
         need = float(rec["length_m"])
-        # driven past the tracker's arrival tolerance (10 cm) within the straight's clear run, so the leg ends where
-        # the backoff was checked, not on its first tick standing (Codex PR-4d r3 P2-1); the probe still calls a leg
-        # that fell short of ``need`` no arrival
-        last = rec.get("last_m")
-        length = need if last is None else max(need, min(float(last), need + PREFIX_PAST_M))
+        length = self._prefix_length_m(rec)  # the probe still calls a leg that fell short of ``need`` no arrival
         self.pending["prefix_need_m"] = need
         sign = int(rec.get("direction", -1))
         sx, sy, syaw = (float(v) for v in rec["start"])
