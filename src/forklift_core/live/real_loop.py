@@ -317,8 +317,9 @@ def _excluded(bypassed) -> dict:
 def mission_done(results) -> bool:
     """The full transport's success (transport plan PR-a 8): the session's last mission ended ``done`` with
     ``complete`` and its collection held (a ``collect_failed`` entry is no success). PR-c2 C6: B's
-    ``approach_only_done`` is no end -- the session stays open for C."""
-    rows = list(results)
+    ``approach_only_done`` is no end -- the session stays open for C, and after a transport it changes nothing (map
+    placement D8: a run goes on to the next pallet)."""
+    rows = [r for r in results if r.get("reason") != "approach_only_done"]
     return (bool(rows) and rows[-1].get("outcome") == "done" and rows[-1].get("reason") == "complete"
             and not rows[-1].get("collect_failed"))
 
@@ -422,6 +423,8 @@ class RealLoop:
         # and S10-A's approved placement (case A); whether this mission's insert moves now (a resume is the first
         # moving frame after a zero one)
         self.run_deadline_ns: int | None = None
+        # map placement D8: the arbiter's stops counted at a mission's clean end; the same later: nobody pressed STOP since
+        self._clean_end_stops: int | None = None
         self.run_ends_ns: int | None = None  # the planned end, also while a mission puts the deadline off (status)
         self.run_stopping = None
         self.mission_time_budget_s = rca.MISSION_TIME_BUDGET_S
@@ -824,6 +827,14 @@ class RealLoop:
             return
         if self.recovery_writer is not None:
             self._poll_writer(self._t(now_ns))
+
+    def insert_record_settled(self) -> bool | None:
+        """Whether this claim's insert record is closed (map placement D8: a run goes on only then); None while its close
+        is under way."""
+        ir = self._insert_record
+        if ir is not None and ir["state"] == "closed":
+            return True
+        return None if ir is not None and ir["recovery_id"] in self.closes_under_way() else False
 
     def closes_under_way(self) -> list:
         """The record ids of the closes not answered yet (P4b-2b-3b)."""
@@ -1505,7 +1516,9 @@ class RealLoop:
         return {
             "t": "real_status", "session_epoch": a.session_epoch, "control_gen": a.control_gen,
             "lease": {"holder": None if a.lease is None else a.lease.client_id},
-            "permit": {"state": permit.state, "reason": permit.reason},
+            # start_rearms: latched by nothing but a mission's own clean end -- the next start's press rearms first
+            "permit": {"state": permit.state, "reason": permit.reason,
+                       "start_rearms": permit.state == ra.LATCHED and self._clean_end_stops == a.stops},
             "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id,
                         # 10b-2 (Codex impl round 2 P3): why the last mission ended, for the real panel
                         "end_reason": getattr(core.commands, "end_reason", None), "phase": core.ms.phase},
@@ -6495,11 +6508,16 @@ class RealLoop:
                 # Codex 3b-2 r1 P3 (R1): C is always the D5 bypass form over its region, whatever the session toggle
                 self._mission_bypass.add("d5_pocket")
             used, self._mission_bypass = sorted(self._mission_bypass | self._shown_bypass()), set()
+            self._clean_end_stops, n_ = None, len(self.session.results)
             self.session.end_mission(t, lift_m=self._measured_lift(), release_allowed=release, bypassed=used)
             self._c_retry_note_end()
             # S10's end leaves the authority through its own control stop (STOP_PENDING); any other end latches
             if self.permit.state in (ra.ARMING, ra.READY, ra.DRIVING):
                 self.permit.mission_ended(now_ns, self.core.commands.end_reason or "end")
+            row_ = dict(self.session.results[-1]) if len(self.session.results) > n_ else {}
+            self._emit({"t": "mission_result", **row_})  # on disk at once: the run may go on for an hour
+            if row_.get("outcome") == "done" and not row_.get("collect_failed"):
+                self._clean_end_stops = self.link.a.stops
             self.frozen, self.adopted_for, self.waiting = None, None, None
 
     def _release_allowed(self, now_ns: int):
