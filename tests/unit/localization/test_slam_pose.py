@@ -389,3 +389,62 @@ def test_an_injected_offset_comes_by_the_next_reply_or_the_release():
     assert held.release(odom_from_base=(0.0, 0.0, 0.0))[0] == pytest.approx(0.35)
     held.receive(2, 0.2, "processed", (1.0, 0.0, 0.0))
     assert held.applied[0] == pytest.approx((1.0, 0.35, 0.0))  # once, not twice
+
+
+def _noisy_tracker(**kwargs):
+    tracker = SlamPoseTracker(max_age_s=0.5, hold_limit_m=1.0, bootstrap_scan_id=0, **kwargs)
+    tracker.receive(0, 0.0, "processed", (0.01, -8.2e-16, 0.0))
+    return tracker
+
+
+def test_a_correction_that_moved_only_by_rounding_keeps_the_applied_one_and_its_freshness_goes_on():
+    """Mock day 2026-12-17: the real bridge's correction differs in its last bits on every scan of a standing truck,
+    and each was a new grid generation -- the preparation never got its planning grid."""
+    tracker = _noisy_tracker(same_correction=1e-6)
+    tracker.receive(1, 0.1, "processed", (0.01 - 5e-17, -8.4e-16, 1e-16))
+    assert tracker.applied == ((0.01, -8.2e-16, 0.0), 0.1, 1)
+    assert tracker.received == ((0.01 - 5e-17, -8.4e-16, 1e-16), 0.1, 1)
+    tracker.receive(2, 0.2, "skipped", (0.0, 0.0, 0.0))
+    assert tracker.applied == ((0.01, -8.2e-16, 0.0), 0.2, 2)
+    tracker.map_from_base(0.7, (0.0, 0.0, 0.0))  # fresh on the last reply's stamp
+
+
+def test_small_steps_add_up_to_a_new_correction():
+    tracker = _noisy_tracker(same_correction=1e-6)
+    for i in range(1, 4):
+        tracker.receive(i, 0.1 * i, "processed", (0.01 + 4e-7 * i, 0.0, 0.0))
+    assert tracker.applied[0] == (0.01 + 4e-7 * 3, 0.0, 0.0)  # compared with the applied one, not the last received
+
+
+@pytest.mark.parametrize("pose", [(0.0101, 0.0, 0.0), (0.01, 0.0001, 0.0), (0.01, 0.0, 1e-5)])
+def test_a_real_change_of_the_correction_is_applied(pose):
+    tracker = _noisy_tracker(same_correction=1e-6)
+    tracker.receive(1, 0.1, "processed", pose)
+    assert tracker.applied == (pose, 0.1, 1)
+
+
+def test_the_yaw_is_compared_across_the_turn():
+    tracker = SlamPoseTracker(max_age_s=0.5, hold_limit_m=1.0, bootstrap_scan_id=0, same_correction=1e-6)
+    tracker.receive(0, 0.0, "processed", (0.0, 0.0, np.pi))
+    tracker.receive(1, 0.1, "processed", (0.0, 0.0, -np.pi + 1e-9))
+    assert tracker.applied[0] == (0.0, 0.0, np.pi)
+
+
+def test_a_release_and_a_relocalization_apply_the_received_correction_as_it_is():
+    tracker = _noisy_tracker(same_correction=1e-6)
+    tracker.hold(odom_from_base=(0.0, 0.0, 0.0))
+    tracker.receive(1, 0.1, "processed", (0.01 + 1e-9, 0.0, 0.0))
+    tracker.release(odom_from_base=(0.0, 0.0, 0.0))
+    assert tracker.applied[0] == (0.01 + 1e-9, 0.0, 0.0)
+    tracker.reset_for_relocalization()
+    tracker.receive(2, 0.2, "processed", (0.01 + 2e-9, 0.0, 0.0))
+    assert tracker.applied[0] == (0.01 + 2e-9, 0.0, 0.0)
+
+
+def test_without_the_option_every_correction_is_applied_to_the_last_bit():
+    tracker = _noisy_tracker()
+    tracker.receive(1, 0.1, "processed", (0.01, -8.4e-16, 0.0))
+    assert tracker.applied[0] == (0.01, -8.4e-16, 0.0)
+    del tracker.__dict__["same_correction"]  # a tracker restored from an older record has none
+    tracker.receive(2, 0.2, "processed", (0.01, -8.6e-16, 0.0))
+    assert tracker.applied[0] == (0.01, -8.6e-16, 0.0)

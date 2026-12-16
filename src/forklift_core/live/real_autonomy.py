@@ -662,6 +662,7 @@ def s10a_refusal(cfg: S10AConfig, loaded_map_id: str | None) -> list[str]:
 
 # --- readiness (design 6) ------------------------------------------------------------------------------------------
 SLAM_MAX_AGE_S = 0.5  # a reply that computed a pose, at most this old (provisional, PR 7 measures the link)
+SLAM_SAME_CORRECTION = 1e-6  # m and rad: a correction this near the applied one is the same one (rounding alone)
 HOLD_MAX_M = 1.5  # the travel a mission's hold may cover before it is no longer trusted (provisional)
 SCAN_MAX_AGE_S = 0.35  # the installed snapshot's newest scan (the real layer's free_max_age_s)
 

@@ -2039,7 +2039,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
     port = RealPlantPort(host, kin, lift_motion_counts=True)
     odo = RealOdometry(vehicle, max_gap_s=0.2)
-    tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0)
+    tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0,
+                              same_correction=ra.SLAM_SAME_CORRECTION)
     # the real SLAM source starts by relocalizing (PR 7 design 6.1, 6, 7c-2c): no identity
     # correction -- the session opens a generation the operator confirms (or declares) on the bridge's first instance
     from forklift_core.live.real_slam_source import RealSlamSource
