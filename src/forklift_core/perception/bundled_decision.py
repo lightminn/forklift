@@ -59,12 +59,15 @@ class FrameRead:
 
 @dataclass(frozen=True)
 class Range:
-    """A pick range: centre (x, y), the approach / insertion yaw, half widths (position m, yaw deg)."""
+    """A pick range: centre (x, y), the approach / insertion yaw, half widths (position m, yaw deg). ``picked``: a
+    rough pick by hand searched widely (plan 2026-12-17) -- every object seen is listed and none is suggested when the
+    operator has a choice."""
     x: float
     y: float
     yaw: float
     half_m: float
     half_deg: float
+    picked: bool = False
 
 
 @dataclass(frozen=True)
@@ -336,7 +339,7 @@ def rank_clusters(clusters, rng: Range, deck_depth_m: float) -> tuple:
         return (not c.shape, math.hypot(px - rng.x, py - rng.y), -c.votes, i)
 
     order = [c for _, c in sorted(enumerate(clusters), key=key)]
-    out, suggested = [], False
+    out, suggested = [], rng.picked and sum(c.registrable for c in clusters) > 1  # the operator chooses
     for r, c in enumerate(order):
         sug = c.registrable and not suggested
         suggested = suggested or sug
@@ -367,7 +370,8 @@ def range_stage(reads, rng: Range, decision: dict, *, deck_depth_m: float, frame
     pallet centre (``range_check_c``). Plan docs/plans/2026-12-05-recognition-attempt.md 1: the strict pass first and
     unchanged; only when it gives nothing, a low-confidence pass over every entry with a finite pose. Both passes flag
     the registration blockage of any member. ``frames_wanted``: a window cut short at the deadline -- the frames got
-    are the denominator, every candidate is low confidence with ``frames_short``."""
+    are the denominator, every candidate is low confidence with ``frames_short``. ``rng.picked``: the low-confidence
+    pass runs beside a strict pass that found something too, and each object is listed once (``_one_per_object``)."""
     if frames_wanted is None:
         n = _frames(reads, decision, "n_b_frames")
         wanted = n
@@ -410,10 +414,25 @@ def range_stage(reads, rng: Range, decision: dict, *, deck_depth_m: float, frame
     if groups:
         clusters = [_cluster_of(g, _members(a, every, cm, cdeg), rng, low=short,
                                 extra=("frames_short",) if short else (), **kw) for g, a in groups]
+        if rng.picked:
+            used = {(k, id(e)) for _, acc in groups for k, e in acc}
+            rest = [v for v in every if (v[0], id(v[1])) not in used]
+            rows = [(c, frozenset(k for k, _ in acc)) for c, (_, acc) in zip(clusters, groups)]
+            clusters = _one_per_object(rows + _low_clusters(rest, rng, counts, cm, cdeg, short, kw), deck_depth_m,
+                                       dropped)
         clusters = rank_clusters(clusters, rng, deck_depth_m)
         status = "low_confidence" if short else ("candidate" if len(clusters) == 1 else "several")
         return BDecision(status, clusters, dropped, counts, (n, wanted))
-    # the low-confidence pass: one vote per frame per cluster, the fewest reasons first (a confirmed one first)
+    rows = _low_clusters(every, rng, counts, cm, cdeg, short, kw)
+    clusters = _one_per_object(rows, deck_depth_m, dropped) if rng.picked else [c for c, _ in rows]
+    if not clusters:
+        return BDecision("none", (), dropped, counts, (n, wanted))
+    return BDecision("low_confidence", rank_clusters(clusters, rng, deck_depth_m), dropped, counts, (n, wanted))
+
+
+def _low_clusters(every, rng: Range, counts: dict, cm: float, cdeg: float, short: bool, kw: dict) -> list:
+    """The low-confidence pass: one vote per frame per cluster, the fewest reasons first (a confirmed one first).
+    (cluster, the frames it was read in) each."""
     pool = sorted((v for v in every if not v[1].evidence_only),
                   key=lambda v: (v[0], v[1].identity != "confirmed_shape", len(v[1].reasons)))
     extra = tuple(f for f, on in (("frames_short", short), ("oversize_in_range", counts.get("oversize_in_range")))
@@ -425,10 +444,32 @@ def range_stage(reads, rng: Range, decision: dict, *, deck_depth_m: float, frame
             if k not in frames:
                 frames.add(k)
                 firsts.append((k, e))
-        clusters.append(_cluster_of(firsts, _members(g, every, cm, cdeg), rng, low=True, extra=extra, **kw))
-    if not clusters:
-        return BDecision("none", (), dropped, counts, (n, wanted))
-    return BDecision("low_confidence", rank_clusters(clusters, rng, deck_depth_m), dropped, counts, (n, wanted))
+        clusters.append((_cluster_of(firsts, _members(g, every, cm, cdeg), rng, low=True, extra=extra, **kw),
+                         frozenset(frames)))
+    return clusters
+
+
+SAME_OBJECT_M = 0.20  # two pallets' centres stand at least a deck depth (0.295 m) apart
+
+
+def _one_per_object(rows, deck_depth_m: float, dropped: dict) -> list:
+    """``rows`` (cluster, its frames): readings of one object as its best one -- registrable, then high confidence, then
+    shape evidence, then votes, then the order given; the others are counted (``same_object``). One object: pallet
+    centres within ``SAME_OBJECT_M``, and neither row read in a frame beside any other row -- such a frame shows two
+    objects, wherever their clusters' centres end up, and all of them stay (Codex rounds 1-4)."""
+    at = [pallet_centre((c.x, c.y, c.yaw), deck_depth_m) for c, _ in rows]
+    n = range(len(rows))
+    beside = [any(rows[i][1] & rows[k][1] for k in n if k != i) for i in n]
+    order = sorted(n, key=lambda i: (not rows[i][0].registrable, rows[i][0].confidence != "high",
+                                     not rows[i][0].shape, -rows[i][0].votes, i))
+    kept: list = []
+    for i in order:
+        if not beside[i] and any(not beside[k] and math.hypot(at[i][0] - at[k][0], at[i][1] - at[k][1]) <= SAME_OBJECT_M
+                                 for k in kept):
+            dropped["same_object"] = dropped.get("same_object", 0) + 1
+            continue
+        kept.append(i)
+    return [rows[i][0] for i in sorted(kept)]
 
 
 HARD_REASONS = ("material_fill", "seen_through", "exterior", "floor_mismatch", "opening_blocked")
