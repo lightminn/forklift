@@ -140,6 +140,16 @@ C_MISSION_OPEN = True
 _REGISTRABLE = {"B": rw.B_STATUSES, "C": ("c_result",)}
 
 
+def truck_parts(geometry, blades=None) -> list:
+    """The truck's outline from the rear axle as (front, rear, half width, lateral offset): the body to the carriage's
+    front and the two fork blades (the configured ones, else the nominal real fork)."""
+    from forklift_core.live import fork_trial as ft
+
+    fp, tip = geometry.unloaded_footprint, float(geometry.axle_to_fork_tip_m)
+    return [[tip - float(geometry.carriage_limit_m), float(fp.rear_m), float(fp.half_width_m), 0.0],
+            *([tip, 0.0, float(w) / 2, float(y)] for y, w in (blades or ft.NOMINAL_REAL_FORK["blades"]))]
+
+
 class Recognition:
     def __init__(self, setup: Setup, *, session: str, approved: bool, emit: Callable | None = None,
                  evidence_pending: bool = False):
@@ -770,8 +780,6 @@ class Recognition:
         out += [w for w in reg.extra.get("c_warnings", ()) if w not in out]  # 10b-3a-ii: frozen at the register
         if "c_retry" in reg.extra and "c_hold_retry" not in out:
             out.append("c_hold_retry")  # 10b-3b-3: the same C again after a hold expiry
-        if self.other_pallets(reg.pallet_id, view.correction):
-            out.append("other_pallets_not_avoided_after_b")  # until the C / transport PR (lead 2026-12-17)
         if view.correction is not None:
             fz = reg.result.frozen
             points = [reg.candidate.face_odom, rw.compose(rw.inverse(reg.correction), reg.pose), fz.start_ref_odom]
@@ -903,10 +911,7 @@ class Recognition:
         # what else was seen, in odom: each request puts it in the map under its own correction (plan 2026-12-17)
         reg, others, kept = self.registration, [], self.others
         if reg is not None and reg.pallet_id == pallet_id and reg.stage == "B" and kept is not None:
-            others = [{"name": o["id"], "odom": o["pose"], "depth_m": kept["deck_depth_m"],
-                       "width_m": float(footprint[1] if kept["deck_width_m"] is None else kept["deck_width_m"]),
-                       "error_m": float(s.b_bounds["observed_pose_error_m"]),
-                       "error_deg": float(s.b_bounds["observed_pose_error_deg"])}
+            others = [{"name": o["id"], "odom": o["pose"], **self._other_size(float(footprint[1]))}
                       for o in self.other_pallets(pallet_id, (0.0, 0.0, 0.0))]
         # the planner's stop is the moved stand's (Codex 10b-2 impl round 5 P2): the lens that much farther out
         return {"c_stop_distance_m": float(s.c_stop_distance_m) + back, "c_stop_nominal_m": float(s.c_stop_distance_m),
@@ -917,14 +922,22 @@ class Recognition:
                 **({} if not others else {"others": others, "truck_parts": self._truck_parts(geometry)})}
 
     def _truck_parts(self, geometry) -> list:
-        """The truck's outline from the rear axle as (front, rear, half width, lateral offset): the body to the
-        carriage's front and the two fork blades (the configured ones, else the nominal real fork)."""
-        from forklift_core.live import fork_trial as ft
+        return truck_parts(geometry, self.s.fork_blades)
 
-        fp, tip = geometry.unloaded_footprint, float(geometry.axle_to_fork_tip_m)
-        blades = self.s.fork_blades or ft.NOMINAL_REAL_FORK["blades"]
-        return [[tip - float(geometry.carriage_limit_m), float(fp.rear_m), float(fp.half_width_m), 0.0],
-                *([tip, 0.0, float(w) / 2, float(y)] for y, w in blades)]
+    def _other_size(self, width_m: float) -> dict:
+        """A seen pallet's size and its observation's error; ``width_m`` where the recognised kind names none."""
+        kept = self.others
+        return {"depth_m": kept["deck_depth_m"],
+                "width_m": float(width_m if kept["deck_width_m"] is None else kept["deck_width_m"]),
+                "error_m": float(self.s.b_bounds["observed_pose_error_m"]),
+                "error_deg": float(self.s.b_bounds["observed_pose_error_deg"])}
+
+    def others_for(self, pallet_id: str, correction, geometry) -> list:
+        """The pallets B saw beside ``pallet_id``, for any plan of its mission (other_pallets.OtherPallet)."""
+        from forklift_core.planning.other_pallets import OtherPallet
+
+        return [OtherPallet(o["id"], *o["pose"], **self._other_size(float(geometry.pallet_width_m)))
+                for o in self.other_pallets(pallet_id, correction)]
 
     def recognition_current(self, pallet_id: str | None = None) -> bool:
         """Whether the newest registration (of ``pallet_id``, or any) is a recognition one."""

@@ -344,10 +344,15 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             return done(MissionPlan(False, f"approach:{tail.status}"))
         return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
 
-    if not others:
-        return way()
     from forklift_core.planning import other_pallets as op
 
+    more = getattr(scenario, "others", None)  # the map's, beside what B saw (the same names once)
+    if more is not None:
+        names = {o.name for o in others}
+        others = (*others, *(o for o in more.pallets if o.name not in names))
+        truck_parts = truck_parts or more.parts
+    if not others:
+        return way()
     if not truck_parts:
         raise ValueError("plan_approach: the other pallets need the truck's parts")
 

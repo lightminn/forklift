@@ -3006,6 +3006,38 @@ class RealLoop:
             raise RealRequireFailed("planning_grid_not_ready")
         return grid
 
+    OTHER_PALLET_M = 0.21  # a map pallet whose record names no error: the range registration's own (plan 2026-12-17)
+    OTHER_PALLET_MIN_M, OTHER_PALLET_DEG = 0.12, 15.0  # and never less than an observation's: the map's pose moves too
+
+    def others_on_route(self):
+        """The pallets that are not this mission's target, for its plans (docs/plans/2026-12-17-other-pallets-as-
+        obstacles.md): every other one in the book that has a pose, and what B saw beside the target, under the
+        correction applied now. None: none known. One standing on the target's own place is the target (two pallets
+        cannot), and is left out."""
+        from forklift_core.live.real_recognition import truck_parts
+        from forklift_core.planning.other_pallets import OtherPallet, OthersOnRoute
+
+        core, rec = self.core, self.recognition
+        mission = core.commands.mission
+        pid = None if mission is None else mission.pallet_id
+        book, g = core.targets.pallets, core.geometry
+        out = [OtherPallet(p.pallet_id, *(float(v) for v in p.pose), float(p.depth_m or g.pallet_depth_m),
+                           float(p.width_m or g.pallet_width_m),
+                           max(self.OTHER_PALLET_MIN_M, float(self.OTHER_PALLET_M if p.uncertainty_m is None
+                                                              else p.uncertainty_m)), self.OTHER_PALLET_DEG)
+               for p in book.values() if p.pallet_id != pid and p.pose is not None]
+        if rec is not None and pid is not None:
+            out += rec.others_for(pid, tuple(core._applied_now() or (0.0, 0.0, 0.0)), g)  # noqa: SLF001
+        own = book.get(pid)
+        at = None if own is None else (own.pose or own.last_pose)
+        if at is not None:
+            out = [o for o in out if math.hypot(o.x_m - at[0], o.y_m - at[1])
+                   > min(o.depth_m, o.width_m, g.pallet_depth_m, g.pallet_width_m) / 2]
+        if not out:
+            return None
+        blades = None if rec is None else rec.s.fork_blades
+        return OthersOnRoute(tuple(out), tuple(tuple(q) for q in truck_parts(g, blades)))
+
     def planning_ready(self, newer_than_s=None) -> bool:
         """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer is
         not installing a newer result (transport plan PR-b 3, Codex PR-b round 1 P2-4): the core asks its plans on it.

@@ -1033,6 +1033,8 @@ class MissionCore:
                    "footprint": self.geometry.unloaded_footprint, "bounds": world_.bounds,
                    "clearance_m": float(options.planner_config.clearance_m),
                    "occupancy": hooks.grid_kwargs(None).get("occupancy")}
+        if getattr(world_, "others", None) is not None:  # the pallets that are not the target (plan 2026-12-17)
+            payload["others"] = world_.others
         if stage == "before_lower":
             payload["pallet"] = {"pose": [float(v) for v in self._pallet_at(rear_)[0]],
                                  "length_m": float(self.geometry.pallet_depth_m),
@@ -1076,7 +1078,8 @@ class MissionCore:
         payload_ = self._withdraw_payload(from_, stage, float(p.ctx["length_m"]))
         plan_, evidence_ = withdraw_from_stop(payload_["start"], payload_["length_m"], payload_["obstacles"],
                                               payload_["footprint"], payload_["bounds"], payload_["clearance_m"],
-                                              payload_["occupancy"], payload_.get("pallet"))
+                                              payload_["occupancy"], payload_.get("pallet"),
+                                              **({"others": payload_["others"]} if "others" in payload_ else {}))
         if not plan_.success:
             return {"result": plan_, "start": list(rear_), "evidence": {**evidence_, **seen_}}
         return {**value, "result": plan_, "start": list(rear_),
@@ -11758,7 +11761,8 @@ class MissionCore:
         elif p.ctx.get("kind") == "C" and self._c_replan(p, value, t):
             return  # 10b-3b: asked again on the C rules (moved back, measured terms, shorter straight)
         elif p.ctx.get("known") and not value["result"].success:
-            names = (value.get("b") or {}).get("blocking_pallets") or ()
+            names = (value.get("b") or value.get("c") or {}).get("blocking_pallets") \
+                or getattr(value["result"], "blocking_pallets", None) or ()
             # a planned failure is no plan; the pallets in the way named for the operator (plan 2026-12-17)
             cmds.terminate("failed", t, "prepare:known:" + (f"blocked_by_pallet:{','.join(names)}:" if names else "")
                            + value["result"].status)

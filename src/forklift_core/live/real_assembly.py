@@ -131,7 +131,9 @@ class RealHooks:
                  confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None, grid_ready=None,
                  c_insert_end=None,
                  warn=None, grid_newest=None, lift_sample=None, raise_stand=None, raise_insert_wait=None,
-                 raise_tips=None) -> None:
+                 raise_tips=None, others=None) -> None:
+        # () -> the pallets that are not the target, for every plan (docs/plans/2026-12-17-other-pallets-as-obstacles.md)
+        self._others = others
         # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the loop's wheel stand, its insert run-time check
         # and the tips' distance outside the registered pallet's face
         self._raise_stand, self._raise_insert_wait, self._raise_tips = raise_stand, raise_insert_wait, raise_tips
@@ -300,7 +302,8 @@ class RealHooks:
         return None if self._grid_newest is None else self._grid_newest()
 
     def grid_world(self, scenario):
-        return replace(scenario, props=())  # a grid plan sees no prior props (the plan audit table)
+        # a grid plan sees no prior props (the plan audit table); the other pallets, which the LiDAR passes over
+        return replace(scenario, props=(), others=None if self._others is None else self._others())
 
     def grid_kwargs(self, kind=None, target=None, *args, **kwargs) -> dict:
         """Side-effect free at a preparation (design 4; Codex 4a P3): the layer's occupancy as it is and, for a
@@ -397,7 +400,12 @@ class RealHooks:
         self._started(t, inputs, plan, ready)
 
     def path_record(self, path):
-        return {"length_m": float(getattr(path, "length_m", 0.0)), "poses": len(getattr(path, "poses", ()))}
+        note = getattr(path, "other_pallets", None) or {}
+        names = sorted({*note.get("close", ()), *note.get("at_start", ())})
+        if names:  # a path being installed passes one within its estimate's error: told, driven
+            self.warn(self.now_s(), "other_pallet_close", {"pallets": names}, key=tuple(names))
+        return {"length_m": float(getattr(path, "length_m", 0.0)), "poses": len(getattr(path, "poses", ())),
+                **({"other_pallets": note} if note else {})}
 
     def write_paths(self):
         pass  # the paths go into the record with the state (4c's record)
