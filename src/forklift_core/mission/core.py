@@ -6797,6 +6797,16 @@ class MissionCore:
             path_ahead=leg_now, loaded=loaded, direction=leg_dir_now,
         )
 
+    def slam_stand(self, t: float, standing: bool, loaded) -> None:
+        """The wheel stand for the tracker's stand width (the real truck's, ``SlamPoseTracker.stand_correction``), after
+        the tick's replies (the pose read here is as fresh as they make it); the correction it lets in as the truck
+        starts re-projects the grid as a reply's does."""
+        tracker, obstacle, hooks = self.slam["tracker"], self.obstacle, self.hooks
+        set_stand = getattr(tracker, "set_stand", None)  # the tests' own trackers have none
+        if set_stand is None or not set_stand(hooks.slam_odom_base() if standing else None) or obstacle is None:
+            return
+        self._reproject(t, tuple(float(v) for v in tracker.applied[0]), hooks.slam_rear(t), loaded)
+
     def slam_replies(self, t: float, replies, loaded) -> None:
         """Real-time plan D9a: the SLAM replies in since the last tick, applied at this tick's start -- before any
         mission work, plan or permission reads the pose -- in order, each recorded with its scan's own record and

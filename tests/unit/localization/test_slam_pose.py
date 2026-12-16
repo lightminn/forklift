@@ -455,7 +455,7 @@ STAND = (0.03, np.radians(0.5))
 
 def _standing_tracker(**kwargs):
     tracker = _noisy_tracker(same_correction=1e-6, stand_correction=STAND, **kwargs)
-    tracker.standing = True
+    assert tracker.set_stand((0.0, 0.0, 0.0)) is False
     return tracker
 
 
@@ -466,9 +466,9 @@ def test_a_standing_trucks_correction_inside_the_stand_width_keeps_the_applied_o
     tracker = _standing_tracker()
     tracker.receive(1, 0.1, "processed", pose)
     assert tracker.applied == ((0.01, -8.2e-16, 0.0), 0.1, 1) and tracker.received[0] == pose
-    tracker.standing = False  # it moves: the next reply's correction is applied
-    tracker.receive(2, 0.2, "skipped", (0.0, 0.0, 0.0))
-    assert tracker.applied == (pose, 0.2, 2)
+    assert tracker.set_stand(None) is True  # it moves: the received correction is applied, no reply waited for
+    assert tracker.applied == (pose, 0.1, 1)
+    assert tracker.set_stand(None) is False
 
 
 @pytest.mark.parametrize("pose", [(0.0401, 0.0, 0.0), (0.01, 0.0, np.radians(0.51))])
@@ -498,6 +498,28 @@ def test_a_release_applies_the_received_correction_of_a_standing_truck():
 
 def test_a_tracker_without_the_stand_width_applies_a_standing_trucks_correction():
     tracker = _noisy_tracker(same_correction=1e-6)
-    tracker.standing = True
+    tracker.set_stand((0.0, 0.0, 0.0))
     tracker.receive(1, 0.1, "processed", (0.012, 0.0, 0.0))
     assert tracker.applied[0] == (0.012, 0.0, 0.0)
+
+
+def test_the_stand_width_is_of_the_trucks_place_not_of_the_corrections_numbers():
+    """Codex on #948: the correction turns about the odometry's origin -- 4.6 m from it 0.4 deg alone moves its numbers
+    by 32 mm while the truck's place stays."""
+    odom, tracker = (4.608, 0.0, 0.0), _standing_tracker()
+    tracker.set_stand(odom)
+    here = compose(tracker.applied[0], odom)
+    turned = compose((here[0], here[1], here[2] + np.radians(0.4)), invert(odom))
+    assert np.hypot(turned[0] - 0.01, turned[1]) > 0.03
+    tracker.receive(1, 0.1, "processed", turned)
+    assert tracker.applied[0] == (0.01, -8.2e-16, 0.0)
+    tracker.receive(2, 0.2, "processed", (0.01, 0.0, np.radians(0.4)))  # small numbers, the truck 32 mm aside
+    assert tracker.applied[0] == (0.01, 0.0, np.radians(0.4))
+
+
+def test_a_hold_begun_at_the_stand_keeps_the_applied_correction_when_the_truck_moves():
+    tracker = _standing_tracker()
+    tracker.receive(1, 0.1, "processed", (0.02, 0.0, 0.0))
+    tracker.hold(odom_from_base=(0.0, 0.0, 0.0))  # a capture's pallet was measured under the applied one
+    assert tracker.set_stand(None) is False
+    assert tracker.applied[0] == (0.01, -8.2e-16, 0.0)
