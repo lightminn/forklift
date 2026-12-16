@@ -26,6 +26,9 @@ import { bayCheckKey, candidateAt, pickKey, placeActions, placeFromDrag, placeKe
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
 import { caseAViewFor } from "./realpanel.js";
+import { displayState, placementOf } from "./placement.js";
+import { bindPlacement } from "./placement_dom.js";
+import { drawPlacement } from "./placement_draw.js";
 import { createBenchController } from "./bench.js";
 import { noteLeaseButton, renderBench, syncBench } from "./bench_dom.js";
 import { hubGate, startHub } from "./hub_dom.js";
@@ -135,6 +138,7 @@ const m = {
   mediaEpoch: null,
   frameNote: null,
   chassis: null,
+  realAt: null, // when the newest real_status came
   cameraModel: null,
   camera: { bitmap: null, frameId: null, lastAt: null },
   depthDecl: null, // teleop console (d): the welcome's camera_depth declaration, null when not given
@@ -284,6 +288,7 @@ m.session.subscribe((msg) => {
       m.scan = null;
       m.gridWithdrawn = null;
       m.siteFetch.reset(); // a new session declares its own map (or none)
+      m.placement.reset();
       m.siteMapOff = null;
       m.lastViewGen = null;
       m.mediaEpoch = msg.session_epoch;
@@ -354,6 +359,9 @@ m.session.subscribe((msg) => {
     } catch {
       /* storage unavailable */
     }
+  } else if (msg.t === "real_status") {
+    m.realAt = performance.now();
+    if (msg.map) m.siteFetch.onState(displayState(msg)); // the operating run's survey map (plan 2026-12-17)
   } else if (msg.t === "state") {
     m.stateAt = performance.now();
     m.siteFetch.onState(msg); // teleop console (c): fetches a newly declared survey map once, off the frame loop
@@ -1008,6 +1016,12 @@ mapCv.addEventListener("pointerdown", (e) => {
   }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   press = pointers.size === 1 ? { x: e.clientX, y: e.clientY, moved: false } : null;
+  if (press && m.view.fitted) {
+    const { rc, w, h } = mapSize();
+    press.placing = m.placement.pointer.down({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h);
+  } else {
+    m.placement.pointer.up(null, 0, 0, { click: false, cancelled: true }); // a second finger: a pinch, not a placement
+  }
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) };
@@ -1015,8 +1029,13 @@ mapCv.addEventListener("pointerdown", (e) => {
 });
 mapCv.addEventListener("pointermove", (e) => {
   const prev = pointers.get(e.pointerId);
-  if (!prev || !m.view.fitted) return;
+  if (!m.view.fitted) return;
   const cur = { x: e.clientX, y: e.clientY };
+  if (!prev || press?.placing) {
+    const { rc, w, h } = mapSize();
+    m.placement.pointer.move({ x: cur.x - rc.left, y: cur.y - rc.top }, w, h); // dragging an item, or hovering one
+    return;
+  }
   pointers.set(e.pointerId, cur);
   if (pointers.size === 1 && m.placeMode && press) {
     // F1: in place mode a drag sets the placed pose's heading instead of panning (drawn as it goes)
@@ -1042,6 +1061,12 @@ function endPointer(e) {
   if (!pointers.has(e.pointerId)) return;
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinch = null;
+  if (press && pointers.size === 0) {
+    const { rc, w, h } = mapSize();
+    const taken = m.placement.pointer.up({ x: e.clientX - rc.left, y: e.clientY - rc.top }, w, h,
+                                         { click: !press.moved, cancelled: e.type !== "pointerup" });
+    if (taken) press = null;
+  }
   if (e.type === "pointerup" && press && !press.moved && pointers.size === 0) {
     const { rc, w, h } = mapSize();
     const reloc = relocOf(m.session.state);
@@ -1254,8 +1279,10 @@ function frame(now) {
     if (m.lastViewGen !== null) m.view.fitted = false;
     m.lastViewGen = st.view.gen;
   }
-  const siteMap = siteMapToDraw(st, m.siteFetch.site, m.siteMapOff);
-  const agree = frameAgreement({ gridFrame: grid?.head.frame ?? null, poseFrame: st?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
+  const placing = placementOf(m.session.realStatus); // the operating run: no state, the map and pose in real_status
+  const shown = st ?? displayState(m.session.realStatus);
+  const siteMap = siteMapToDraw(shown, m.siteFetch.site, m.siteMapOff);
+  const agree = frameAgreement({ gridFrame: grid?.head.frame ?? null, poseFrame: shown?.pose?.frame ?? null, scanFrame: m.scan?.frame ?? null });
   m.frameNote = agree.note;
   const scanOk = agree.scan && viewGenMatches(m.scan?.viewGen ?? null, st?.view)
     && scanDrawable(m.scan ? { ageS: (now - m.scan.at) / 1000 } : null);
@@ -1272,8 +1299,9 @@ function frame(now) {
       onSiteMapError: (reason) => m.siteFetch.turnOff(`그리기 실패: ${reason}`),
       scanPoints: scanOk ? m.scan.points : [],
       scanApprox: Boolean(m.scan?.approx),
-      state: st && !agree.pose ? { ...st, pose: null } : st,
-      targets: m.session.targets,
+      state: shown && !agree.pose ? { ...shown, pose: null } : shown,
+      targets: placing ? { pallets: shown?.load ? (m.session.targets?.pallets ?? []).map((p) => ({ ...p, state: "carried" })) : [], destinations: [] }
+        : m.session.targets, // the placed pallet and drop are drawPlacement's
       chassis: m.chassis,
       vehicleId: m.session.welcome?.vehicle_id,
       stale: m.stale,
@@ -1291,6 +1319,7 @@ function frame(now) {
     m.view,
     m.layers,
   ));
+  if (placing && drawn?.ok) safeCall(() => drawPlacement($("map"), m.placement.drawing(), tok, m.view));
   if (drawn && !drawn.ok) {
     m.mapOff = drawn.error;
     log(`지도 표시 꺼짐: ${drawn.error} — 조종은 그대로`, "warn");
@@ -1329,6 +1358,7 @@ function healthTick() {
     siteMap: { shown: Boolean(m.siteFetch.site), off: m.siteMapOff },
     queue: { run: q.run, stopReason: q.stopReason, items: q.items.length, blocked: q.lastPickBlocked },
     bench: m.bench.visible ? { stateAt: m.bench.stateAt } : null,
+    real: m.session.realStatus ? { at: m.realAt, pose: Boolean(m.session.realStatus.map?.pose) } : null,
   });
   const viewing = !$("v-health").hidden && !document.hidden;
   m.alarms.update(m.health.rows, performance.now(), Date.now() / 1000, { epoch: m.session.epoch, viewing });
@@ -1354,19 +1384,23 @@ setInterval(() => {
 setInterval(() => {
   render(m);
   renderRealPanel(m, clientId); // 5c-1b: the real truck's operator panel
+  m.placement.render();
   renderBench(m, { rejectText }); // the bench screen, when there is one
   hubGate(m.session.benchState?.handover ?? null); // the bench console's hand-over gate beside the hub bar
   if (m.wz.open && m.session.state?.mode && ["AUTO", "TELEOP", "STOPPED"].includes(m.session.state.mode)) closeWizard();
   refreshWizard();
+  const placing = !m.session.state && placementOf(m.session.realStatus);
+  const heardAt = placing ? m.realAt : m.stateAt; // the operating run's pose comes with real_status
   const stale = staleness({
-    stateAgeS: m.stateAt === null ? null : (performance.now() - m.stateAt) / 1000,
+    stateAgeS: heardAt === null ? null : (performance.now() - heardAt) / 1000,
     poseAgeS: m.session.state?.pose?.age_s ?? null,
   });
-  m.stale = m.session.state ? stale.stale : false;
+  m.stale = m.session.state || placing ? stale.stale : false;
   $("stale-banner").hidden = !m.stale;
   $("stale-banner").textContent = stale.text;
 }, 100);
 bindRealPanel(m, rejectText, clientId);
+m.placement = bindPlacement(m, { clientId, rejectText, askLease });
 connectControl();
 connectMedia();
 requestAnimationFrame(frame);

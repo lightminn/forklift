@@ -475,7 +475,7 @@ export function drawMap(cv, model, tok, view, layers) {
     const reach = (ch.nose_from_rear_m + 0.1) * sc;
     // teleop console (c): which estimate the pose is (start-referenced odometry, SLAM, local) when the vehicle says
     const source = st.view?.source ? VIEW_SOURCE_TEXT[st.view.source] ?? st.view.source : null;
-    tag(c, `${model.vehicleId ?? "차량"} · ${model.stale ? "위치 지연" : st.mode ?? "관찰"}${source ? ` · ${source}` : ""}`,
+    tag(c, `${model.vehicleId ?? "차량"} · ${model.stale ? "위치 지연" : st.mode_text ?? st.mode ?? "관찰"}${source ? ` · ${source}` : ""}`,
       x, y + Math.max(reach * 0.55, hw) + 8, color, tok);
     c.globalAlpha = 1;
   }

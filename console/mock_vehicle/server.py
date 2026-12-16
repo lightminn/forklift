@@ -9,22 +9,25 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import multiprocessing
 import os
 import secrets
 import struct
 import time
 import uuid
 from http import HTTPStatus
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
+from websockets.datastructures import Headers
 from websockets.http11 import Request, Response
 
 from console import wire
 from console.mock_vehicle import camera
 from console.mock_vehicle.core import API, Config, MockVehicle
+from console.mock_vehicle.operating import OperatingVehicle
 from console.mock_vehicle.world import raycast
 from console.wire import CONTROL_PATH, MEDIA_PATH
 
@@ -69,6 +72,8 @@ class Handle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
             max_workers=1, thread_name_prefix="mock-camera"
         )
         self._targets_revision = None
+        self.worker = None  # the operating mode's planner process
+        self.static: dict[str, bytes] = {}  # url -> PNG (the operating mode's survey map)
         self.done = asyncio.Event()  # set when a session_end ends the fake vehicle (D13: it does not come back)
 
     # ------------------------------------------------------------- lifecycle
@@ -96,6 +101,8 @@ class Handle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
                     sub["ws"].transport.abort()
                 await self.server.wait_closed()
         self.executor.shutdown(wait=False, cancel_futures=True)
+        if self.worker is not None:
+            self.worker.shutdown(wait=False, cancel_futures=True)
 
     # ---------------------------------------------------------------- static
     def process_request(
@@ -109,6 +116,9 @@ class Handle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
             except ValueError as exc:
                 return connection.respond(HTTPStatus.BAD_REQUEST, f"{exc}\n")
             return connection.respond(HTTPStatus.OK, "ok\n")
+        png = self.static.get(path)
+        if png is not None:
+            return Response(200, "OK", Headers([("Content-Type", "image/png"), ("Content-Length", str(len(png)))]), png)
         return wire.static_response(connection, request, self.web_root)
 
     # ------------------------------------------------------------ connection
@@ -209,7 +219,8 @@ class Handle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
     async def _state(self) -> None:
         if not self.control:
             return
-        await self._broadcast_control(self.vehicle.make_state())
+        operating = isinstance(self.vehicle, OperatingVehicle)  # its run sends real_status and no state
+        await self._broadcast_control(self.vehicle.real_status() if operating else self.vehicle.make_state())
         events, self.vehicle.events[:] = list(self.vehicle.events), []
         for ev in events:
             await self._broadcast_control(ev)
@@ -337,11 +348,20 @@ class Handle(wire.ControlOutboxMixin, wire.MediaFanoutMixin):
 
 
 async def start(
-    host: str, port: int, web_root: Path, *, test_frame_pad_bytes: int = 0
+    host: str, port: int, web_root: Path, *, test_frame_pad_bytes: int = 0, operating: bool = False
 ) -> Handle:
     # as the live runner: the request ledger and its tokens (persistent console plan D7/D13)
-    vehicle = MockVehicle(time.monotonic, lambda: secrets.token_hex(8), Config(request_tokens=True))
+    cfg, token = Config(request_tokens=True), lambda: secrets.token_hex(8)
+    worker = None
+    if operating:  # the planner takes seconds: its own process, or the loops stall
+        worker = ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("spawn"))
+        vehicle = OperatingVehicle(time.monotonic, token, cfg, executor=worker)
+    else:
+        vehicle = MockVehicle(time.monotonic, token, cfg)
     h = Handle(vehicle, Path(web_root), test_frame_pad_bytes)
+    h.worker = worker
+    if operating:
+        h.static[vehicle.site_map()["url"]] = vehicle.site_map_png()
     h.server = await serve(
         h.handler,
         host,
@@ -355,16 +375,14 @@ async def start(
         (STEP_HZ, h._step),
         (h.vehicle.cfg.tick_hz, h._tick),
         (STATE_HZ, h._state),
-        (CAMERA_HZ, h._camera),
-        (SCAN_HZ, h._scan),
-        (GRID_HZ, h._grid),
+        *(() if operating else ((CAMERA_HZ, h._camera), (SCAN_HZ, h._scan), (GRID_HZ, h._grid))),
     ):
         h.tasks.append(asyncio.create_task(h._every(hz, fn)))
     return h
 
 
-async def main(host: str, port: int, web_root: Path) -> None:
-    h = await start(host, port, web_root)
+async def main(host: str, port: int, web_root: Path, operating: bool = False) -> None:
+    h = await start(host, port, web_root, operating=operating)
     print(
         f"fake vehicle: http://{host}:{port}/  (session_epoch {h.vehicle.session_epoch})",
         flush=True,
