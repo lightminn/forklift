@@ -64,12 +64,13 @@ class MapPlacement:
             return "unknown_pallet" if item == "pallet" else "unknown_destination", {}
         if msg.get("support", self._support(item)) != self._support(item) or msg.get("kind", self.kind) != self.kind:
             return "unsupported", {}  # another kind or height needs another geometry (plan PR-7)
-        if item == "pallet":
-            why, fields = self.place_pallet(loop, pose)
+        fields = {}
+        if item == "drop":
+            self.place_drop(loop, pose)
         else:
-            why, fields = self.place_drop(loop, pose)
-        if why is not None:
-            return why, {}
+            why, fields = self.place_pallet(loop, pose)
+            if why is not None:
+                return why, {}
         self._save()
         return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision), **fields}
 
@@ -114,7 +115,7 @@ class MapPlacement:
             loop.recognition.note_origin(pid, "A", fields["register_serial"], fields["targets_revision"])
         return fields
 
-    def place_drop(self, loop, pose) -> tuple:
+    def place_drop(self, loop, pose) -> None:
         """The drop put at ``pose`` (None: taken off). The pallet's registration, B / C included, stays: it carries the
         list's new revision, and the start is confirmed again (plan D3)."""
         self.drop = None if pose is None else self._item("drop", pose)
@@ -122,7 +123,6 @@ class MapPlacement:
         self._set_drop(loop)
         if loop.operator_start is not None:
             loop.operator_start.void("placed")
-        return None, {}
 
     def _set_drop(self, loop) -> None:
         tb, was = loop.core.targets, int(loop.core.targets.revision)

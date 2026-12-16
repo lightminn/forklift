@@ -1337,7 +1337,8 @@ class RealLoop:
                 self._handoff_guard(now_ns)  # 10b-3a: a moved handoff is dropped before a C registers on it
                 return self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)
             if self.placement is not None and msg["pallet_id"] == self.placement.pallet_id:
-                return self.placement.request(self, {"item": "pallet", "id": msg["pallet_id"], "pose": msg["pose"]})
+                msg = {"item": "pallet", "id": msg["pallet_id"], "pose": msg["pose"]}  # the numbers are a placing too
+                return self.placement.request(self, msg)
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
             if not self._d5_confirm_required() and self.recognition is None:
                 return None, {"targets_revision": rev_}
@@ -1353,7 +1354,9 @@ class RealLoop:
                 self.recognition.note_origin(msg["pallet_id"], "A", fields["register_serial"], rev_)
             return None, {**fields}
         if kind == "place":
-            return ("unsupported", {}) if self.placement is None else self.placement.request(self, msg)
+            if self.placement is None:
+                return "unsupported", {}
+            return self.placement.request(self, msg)
         if kind == "recognize":
             if self.recognition is None:
                 return "recognition_off", {}
