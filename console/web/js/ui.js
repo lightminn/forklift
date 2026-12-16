@@ -217,6 +217,11 @@ export function render(m) {
       $("mode").dataset.m = bench.mode ?? "NONE";
       $("mode-code").textContent = bench.mode ?? "—";
       $("mode-ko").textContent = `벤치 · 보드 ${bench.board?.mode ?? "—"}`;
+    } else if (m.session.realStatus?.mode) {
+      const mode = m.session.realStatus.mode; // the operating run: its mode comes with real_status
+      $("mode").dataset.m = mode;
+      $("mode-code").textContent = mode;
+      $("mode-ko").textContent = MODE_KO[mode] ?? mode;
     } else {
       // no state and no bench stream: the page's own waiting words (a bench session's words never stay, round 4 P2-2)
       $("mode").dataset.m = "PAUSED";

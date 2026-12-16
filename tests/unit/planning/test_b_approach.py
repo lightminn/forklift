@@ -143,7 +143,7 @@ def test_the_target_obstacle_is_the_given_hull():
 # --- bounds: clearance, envelope, sweep (10b-2 "Range hull" / "B path-following stop") -----------------------------------
 BOUNDS = {"tape_tolerance_m": 0.02, "slam_pose_error_m": 0.075, "slam_pose_error_rad": 0.016,
           "slam_pose_error_qualified": False, "cross_track_max_m": 0.10, "heading_max_deg": 5.0,
-          "stop_error_m": 0.03}
+          "stop_error_m": 0.03, "observed_pose_error_m": 0.10, "observed_pose_error_deg": 15.0}
 
 
 def test_the_clearance_grows_along_by_position_errors_and_sideways_by_the_path_bounds_too():

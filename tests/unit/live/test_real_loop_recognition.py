@@ -31,13 +31,14 @@ PERIOD = 33 * MS
 DEC = {"n_b_frames": 3, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share": 0.5, "n_c_frames": 3,
        "c_cluster_m": 0.03, "c_cluster_deg": 3.0, "c_vote_share": 0.6667, "c_spread_lateral_m": 0.010,
        "c_spread_along_m": 0.015, "c_spread_deg": 1.5, "c_ambiguous_share": 0.3333, "c_search_half_m": 0.10,
-       "c_search_half_deg": 10.0, "range_half_m": 0.15, "range_half_deg": 15.0, "b_distance_min_m": 1.5,
+       "c_search_half_deg": 10.0, "range_half_m": 0.15, "range_half_deg": 15.0, "pick_half_m": 0.5,
+       "pick_half_deg": 45.0, "b_distance_min_m": 1.5,
        "b_distance_max_m": 2.0}
 REAR = 0.2
 DEPTH = 0.30
 B_BOUNDS = {"tape_tolerance_m": 0.02, "slam_pose_error_m": 0.075, "slam_pose_error_rad": 0.016,
             "slam_pose_error_qualified": False, "cross_track_max_m": 0.10, "heading_max_deg": 5.0,
-            "stop_error_m": 0.03}
+            "stop_error_m": 0.03, "observed_pose_error_m": 0.10, "observed_pose_error_deg": 15.0}
 PID = "P-S10"
 
 

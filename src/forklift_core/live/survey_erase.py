@@ -481,13 +481,17 @@ def auto_candidates(first_values: np.ndarray, counts: Counts, zone: np.ndarray, 
     ratio of at most 0.2, in person-sized (0.2-0.8 m) 8-connected components standing apart -- each component's cells.
 
     Standing apart (Codex C3c-2 round 4 (a); ws1 took a grazing corner wall): the component's 8-neighbour ring of one
-    cell holds no other occupied cell of the first map."""
+    cell holds no other occupied cell of the first map. A component in the map's outermost row or column is not shown
+    to: the ring past the edge is not in the map (mock day 2026-12-17: the outer wall on a cell boundary, most of its
+    returns past the last column). It stays in the map; a hand rectangle can still take it."""
     p, h = counts.passes, counts.hits
     occ = occupied(first_values)
     cand = occ & ~np.asarray(zone, bool) & (p >= AUTO_MIN_PASSES) & (h <= AUTO_MAX_HIT_RATIO * p)
     out = []
     for c in components(cand):
         if not PERSON_MIN_M <= diameter_m(c, res) <= PERSON_MAX_M:
+            continue
+        if (c == 0).any() or (c == np.array(occ.shape) - 1).any():
             continue
         own = np.zeros(occ.shape, bool)
         own[c[:, 0], c[:, 1]] = True

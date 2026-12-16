@@ -555,6 +555,16 @@ def test_the_survey_record_is_a_whole_real_survey_drive(tmp_path, adapter_frames
         reg.main(argv)
 
 
+def test_the_refusal_of_a_rehearsals_record_names_no_option_this_tool_lacks(tmp_path, adapter_frames):
+    """The measurement tools' wording offers --allow-synthetic; the registration has no such option (mock day
+    2026-12-17)."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    _rewrite(p, _survey_rows(_survey_head(p, synthetic={"bench": {}}), p["frames"]))
+    with pytest.raises(ValueError, match="rehearsal's: it is never registered as a site") as exc:
+        reg.main(argv)
+    assert "--allow-synthetic" not in str(exc.value)
+
+
 def test_a_record_cut_short_is_refused(tmp_path, adapter_frames):
     argv, p = _site_setup(tmp_path, adapter_frames)
     f = p["survey"] / "survey.jsonl"

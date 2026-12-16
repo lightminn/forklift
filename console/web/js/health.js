@@ -179,7 +179,12 @@ export function healthRows(inp) {
 
   // what arrives since this welcome
   if (!inp.link.up || inp.welcomeAt === null) rows.push(r("state", "unknown", "연결 기다리는 중"), r("pose", "unknown", "—"));
-  else if (!fresh) {
+  else if (!fresh && inp.real && inp.real.at !== null && inp.real.at >= inp.welcomeAt) {
+    // the operating run sends real_status and no state (plan 2026-12-17-map-placement)
+    const age = inp.nowMs - inp.real.at;
+    rows.push(r("state", age <= STALE_S * 1000 ? "ok" : age <= SILENCE_MS ? "warn" : "crit", secs(age)));
+    rows.push(inp.real.pose ? r("pose", age <= STALE_S * 1000 ? "ok" : "warn", secs(age), "map") : r("pose", "unknown", "—"));
+  } else if (!fresh) {
     rows.push(inp.nowMs - inp.welcomeAt <= SILENCE_MS
       ? r("state", "unknown", "첫 상태 기다리는 중") : r("state", "crit", "welcome 뒤 상태가 오지 않음"));
     rows.push(r("pose", "unknown", "—"));

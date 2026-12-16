@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey,
+  registeredNow, shownItems, startLines } from "../js/placement.js";
+import { worldToScreen } from "../js/mapview.js";
+
+const view = { cx: 4, cy: 3, scale: 100, fitted: true };
+const [W, H] = [800, 600];
+const size = { depth_m: 0.4, width_m: 0.3 };
+const P = (x, y) => { const [a, b] = worldToScreen(view, W, H, x, y); return { x: a, y: b }; };
+const near = (a, b, tol = 1e-6) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < tol, `${a} != ${b}`));
+const base = (over = {}) => ({ session_epoch: 7, targets_revision: 3, register_serial: 2, still_serial: 1, mode: "PAUSED",
+  register_region: { pallet_id: "P1", targets_revision: 3, register_serial: 2, region: [4, 3, 1, 1, 0] },
+  placement: { rev: 4, default_kind: "t", kinds: [{ id: "t", ...size, support: "floor" }, { id: "e", depth_m: 0.6, width_m: 0.8, support: "rack" }],
+    supports: [{ id: "floor" }, { id: "rack" }], pallet: { id: "P1", kind: "t", support: "floor", pose: [4, 3, 0], register_serial: 2 },
+    drop: { id: "D1", support: "floor", pose: [6, 1, 0] }, check: { rev: 4, item: null, state: "ok", path: [[0, 0, 1], [1, 0, 1]] } },
+  recognition: { approved: true, observe: null, candidates: [], registration: null, guide: { state: "ok" } }, ...over });
+const step = (status, more = {}) => nextStep({ status, targets: null, mine: true, ...more });
+
+test("a click faces away from the truck, a drag sets the way in", () => {
+  near(placeGesture(view, W, H, P(4, 3), P(4, 3), { x_m: 4, y_m: 1 }), [4, 3, Math.PI / 2]);
+  near(placeGesture(view, W, H, P(4, 3), P(3, 3), { x_m: 4, y_m: 1 }), [4, 3, Math.PI]);
+});
+
+test("the handle is on the entry side, turns the item, the body moves it, elsewhere pans", () => {
+  const items = { pallet: { pose: [4, 3, 0], size } };
+  const handle = handlePoint([4, 3, 0], size);
+  assert.ok(handle[0] < 4);
+  const turn = hitItem(view, W, H, items, P(...handle).x, P(...handle).y);
+  assert.deepEqual(turn, { item: "pallet", part: "turn" });
+  near(dragItem(turn, [4, 3, 0], view, W, H, P(...handle), P(4, 2)), [4, 3, Math.PI / 2]); // handle below: drive up
+  const body = hitItem(view, W, H, items, P(4.1, 3.1).x, P(4.1, 3.1).y);
+  assert.deepEqual(body, { item: "pallet", part: "body" });
+  near(dragItem(body, [4, 3, 0.2], view, W, H, P(4, 3), P(5, 2.5)), [5, 2.5, 0.2]);
+  assert.equal(hitItem(view, W, H, items, P(2, 1).x, P(2, 1).y), null);
+});
+
+test("a place request keeps kind and support, wraps the heading, and a new kind brings its own support only when none is set", () => {
+  const s = base();
+  assert.deepEqual(placeFields(s, "pallet", [1, 2, 0.5]), { item: "pallet", id: "P1", kind: "t", support: "floor", pose: [1, 2, 0.5] });
+  assert.equal(placeFields(s, "pallet", [1, 2, 0], { kind: "e" }).kind, "e");
+  near([placeFields(s, "drop", [1, 2, 4]).pose[2]], [4 - 2 * Math.PI]);
+  assert.deepEqual(placeFields(s, "drop", null), { item: "drop", id: "D1", pose: null });
+  s.placement.pallet = null;
+  s.placement.default_kind = "e";
+  assert.deepEqual(placeFields(s, "pallet", [0, 0, 0]), { item: "pallet", id: "P1", kind: "e", support: "rack", pose: [0, 0, 0] });
+});
+
+test("a bad spot says why and which way on the screen; an older judgement says nothing", () => {
+  const s = base();
+  s.placement.check = { rev: 4, item: "pallet", state: "bad", reason: "on_wall", move: [-0.2, 0.1] };
+  assert.equal(checkLine(s).text, "벽이나 물건과 겹칩니다 · 왼쪽으로 20 cm, 위쪽으로 10 cm 옮기세요");
+  assert.equal(moveText([0, -0.95]), "아래쪽으로 95 cm");
+  s.placement.check.rev = 3;
+  assert.equal(checkLine(s), null);
+});
+
+test("a bad spot is advice: it can be moved at one press, and the step's own buttons stay", () => {
+  const s = base();
+  s.placement.check = { rev: 4, item: "pallet", state: "bad", reason: "on_wall", move: [-0.2, 0] };
+  assert.deepEqual(step(s).buttons.map((b) => [b.do, Boolean(b.primary)]), [["move", true], ["observe_B", false], ["skip_camera", false]]);
+  assert.deepEqual(step(s, { skipCamera: 4 }).buttons.map((b) => b.do), ["move", "start"]); // no press more than without it
+  assert.equal(step(s, { skipCamera: 4 }).key, "start");
+});
+
+test("one step at a time: lease, pallet, drop, camera, pick, start, answers", () => {
+  const s = base();
+  const p = s.placement;
+  assert.equal(step(s, { mine: false }).key, "lease");
+  const [pallet, drop] = [p.pallet, p.drop];
+  p.pallet = null; p.drop = null; p.check = null;
+  assert.equal(step(s).key, "place_pallet");
+  p.pallet = pallet;
+  assert.equal(step(s).key, "place_drop");
+  assert.equal(step(s, { arm: "pallet" }).key, "place_pallet"); // placing again
+  p.drop = drop;
+  assert.equal(step(s).buttons[0].do, "observe_B");
+  assert.equal(step({ ...s, recognition_handoff: { pallet_id: "P1" } }).buttons[0].do, "observe_C");
+  s.recognition.observe = { status: "observing", have: 3, n: 10 };
+  assert.equal(step(s).key, "observing");
+  s.recognition.observe = { status: "done", have: 10, n: 10 };
+  s.recognition.candidates = [{ candidate_id: "c1", registrable: true, suggested: true, face_map: [3.8, 3, 0], placed_off_m: 0.05 }, { candidate_id: "c2", registrable: false, face_map: [5, 3, 0] }];
+  assert.deepEqual(step(s).candidates.map((c) => [c.id, c.primary]), [["c1", true]]);
+  assert.equal(candidatePick(view, W, H, s, P(4, 3).x, P(4, 3).y), "c1");
+  assert.equal(candidatePick(view, W, H, s, P(5, 3).x, P(5, 3).y), null); // not registrable
+  s.recognition.registration = { candidate_id: "c1", stage: "B", valid: true, targets_revision: 3, register_serial: 2 };
+  assert.equal(step(s).key, "start");
+  assert.equal(step(s).buttons[0].label, "팔레트 앞까지 가기"); // a far look starts the approach only
+  assert.equal(step({ ...s, recognition_handoff: { pallet_id: "P1" }, recognition: { ...s.recognition, candidates: [] } }).buttons[0].do, "observe_C");
+  s.recognition.registration.valid = false;
+  assert.equal(step(s).key, "pick");
+  const run = { ...s, mission: { status: "running", phase: "lift" }, operator_request: { kind: "lifted", serial: 5 } };
+  assert.equal(step(run).key, "answer");
+  assert.equal(step({ ...run, operator_request: null }).key, "run");
+});
+
+test("without the camera the placed pallet itself is what the start names", () => {
+  const s = base();
+  assert.equal(step(s, { skipCamera: 4 }).key, "start");
+  assert.equal(step(s, { skipCamera: 3 }).key, "camera"); // placed again since
+  const reg = registeredNow(s, null);
+  assert.deepEqual([reg.pallet, reg.revision, reg.serial, reg.stage, reg.session_epoch], ["P1", 3, 2, undefined, 7]);
+  assert.ok(step({ ...s, recognition: null }).key === "start");
+});
+
+test("the start waits for the truck to stand, and says what blocks it without closing the button", () => {
+  assert.equal(step(base({ still_serial: null }), { skipCamera: 4 }).buttons[0].off, true);
+  assert.equal(step(base(), { skipCamera: 4 }).buttons[0].off, false);
+});
+
+test("the start's lines are plain: no internal names and no dashes for missing values", () => {
+  for (const load of [undefined, { lift_target_m: 0.05, pallet_mass_kg: 3.7, test_pallet: "T" }]) {
+    const lines = startLines(base({ preconditions: { load } }), { stage: "B", pallet: "P1" });
+    assert.equal(lines.length, 6);
+    assert.doesNotMatch(lines.join(" "), /—|C11|S10|관측|undefined|NaN/);
+  }
+  assert.deepEqual(startLines(base({ register_serial: null }), null), []);
+});
+
+test("the pallet on the forks is the truck's, then it lies in the drop", () => {
+  const s = base({ mission: { status: "running", phase: "transport" }, map: { pose: { x_m: 1, y_m: 1, yaw_rad: 0 }, site_map: { map_id: "m" } } });
+  assert.equal(shownItems(s).pallet, undefined);
+  assert.deepEqual(displayState(s).load, { state: "loaded", pallet_id: "P1" });
+  assert.equal(displayState(s).pose.frame, "map");
+  s.mission.phase = "withdraw";
+  assert.deepEqual(shownItems(s).pallet.pose, [6, 1, 0]);
+  assert.equal(displayState(s).load, null);
+  assert.equal(displayState(base()), null);
+});
+
+test("the camera guide says how to drive there from here", () => {
+  assert.equal(guideText({ state: "far", move: { forward_m: -1.2, left_m: 0.2, turn_deg: -10 } }),
+    "지도의 파란 자리에 차를 세우면 팔레트가 잘 보입니다 · 지금 자리에서 뒤로 1.2 m, 왼쪽으로 20 cm, 오른쪽으로 10° 돌려서");
+  assert.equal(guideText({ state: "ok" }), "");
+});
+
+test("a candidate is told by its entry face and drawn and picked at its centre; once registered the pallet is there", () => {
+  const c = { face_map: [4, 3, Math.PI / 2] };
+  near(candidateCentre(c, size), [4, 3.2, Math.PI / 2]);
+  const s = base();
+  s.recognition.registration = { candidate_id: "c1", stage: "B", valid: true, targets_revision: 3, register_serial: 2 };
+  const targets = { targets_revision: 3, pallets: [{ pallet_id: "P1", pose: { x_m: 4.1, y_m: 2.9, yaw_rad: 0.1 } }] };
+  assert.deepEqual(shownItems(s, targets).pallet.pose, [4.1, 2.9, 0.1]);
+  assert.equal(shownItems(s, targets).pallet.found, true);
+  s.recognition.registration.valid = false;
+  assert.deepEqual(shownItems(s, targets).pallet.pose, [4, 3, 0]);
+});
+
+test("the pallet confirmation the start gives is not what blocks the start", () => {
+  const row = (item) => ({ id: "C8", item, state: "blocked", why: "x" });
+  const at = (item) => step(base({ preconditions: { runtime: [row(item)] } }), { skipCamera: 4 });
+  assert.doesNotMatch(at("pallet_confirm").text, /시작할 수 없습니다/);
+  assert.match(at("scan").text, /시작할 수 없습니다/);
+});
+
+test("a changed B plan is named, with what to look at before going on", () => {
+  const s = base({ mission: { status: "failed", end_reason: "b_plan_changed" }, b_preview: { pallet_id: "P1", hash: "h" } });
+  assert.match(step(s, { skipCamera: 4 }).text, /새 길/);
+  assert.equal(startLines(s, { stage: "B", pallet: "P1" }).length, 7);
+});
+
+test("a press names what was on the button: another session's question, another STOP or a moved pallet is not it", () => {
+  const gens = { session_epoch: 7, lease_id: "l", control_gen: 10 };
+  const s = base({ control_gen: 10, lease: { holder: "me" }, operator_request: { kind: "lifted", serial: 1 } });
+  assert.notEqual(pressKey("confirm", s, gens, null), pressKey("confirm", { ...s, session_epoch: 8 }, gens, null));
+  assert.notEqual(pressKey("rearm", s, gens, null), pressKey("rearm", s, { ...gens, control_gen: 11 }, null));
+  assert.notEqual(pressKey("start", s, gens, null), pressKey("start", { ...s, register_serial: 3 }, gens, null));
+  assert.notEqual(pressKey("move", s, gens, null), pressKey("move", { ...s, placement: { ...s.placement, rev: 5 } }, gens, null));
+  assert.equal(pressKey("confirm", s, gens, null), pressKey("confirm", { ...s, targets_revision: 9 }, gens, null));
+});
+
+test("a camera registration whose pose has not come is not drawn as found and starts nothing; its coming changes the press", () => {
+  const s = base();
+  s.recognition.registration = { candidate_id: "c1", stage: "C", valid: true, targets_revision: 4, register_serial: 3 };
+  const list = (rev) => ({ targets_revision: rev, pallets: [{ pallet_id: "P1", pose: { x_m: 4.1, y_m: 2.9, yaw_rad: 0.1 } }] });
+  assert.equal(poseWaiting(s, list(3)), true);
+  assert.equal(shownItems(s, list(3)).pallet.found, false);
+  const start = (targets) => step(s, { targets }).buttons.find((b) => b.do === "start");
+  assert.equal(start(list(3)).off, true);
+  assert.match(step(s, { targets: list(3) }).text, /받고 있습니다/);
+  assert.equal(poseWaiting(s, list(4)), false);
+  assert.equal(shownItems(s, list(4)).pallet.found, true);
+  const gens = { session_epoch: 7, lease_id: "l", control_gen: 10 };
+  assert.notEqual(pressKey("start", s, gens, list(3)), pressKey("start", s, gens, list(4)));
+});
+
+test("while a pallet is being moved the start waits for the vehicle to have it", () => {
+  const at = (moving) => step(base(), { skipCamera: 4, moving }).buttons.find((b) => b.do === "start").off;
+  assert.equal(at(true), true);
+  assert.match(step(base(), { skipCamera: 4, moving: true }).text, /옮긴 자리/);
+});
+
+test("going on without the camera holds only for the placed pallet's own registration", () => {
+  const s = base();
+  s.recognition.registration = { candidate_id: "c1", stage: "B", valid: true, targets_revision: 3, register_serial: 2 };
+  s.recognition_handoff = { pallet_id: "P1" };
+  assert.deepEqual(step(s, { skipCamera: 4 }).buttons.map((b) => b.do), ["observe_C", "skip_camera"]);
+});
+
+test("a press belongs to the lease it was drawn under, and a suggested move to its own judgement", () => {
+  const gens = { session_epoch: 7, lease_id: "l", control_gen: 10 };
+  const s = base({ operator_request: { kind: "lifted", serial: 1 } });
+  assert.notEqual(pressKey("confirm", s, gens, null), pressKey("confirm", s, { ...gens, lease_id: "l2" }, null));
+  const bad = (x) => ({ ...s, placement: { ...s.placement, check: { item: "pallet", state: "bad", pose: [x, 3, 0], move: [0.2, 0] } } });
+  assert.notEqual(pressKey("move", bad(4), gens, null), pressKey("move", bad(4.1), gens, null));
+});
+
+test("a pallet put down stays drawn in the drop after its own place was cleared", () => {
+  const s = base({ mission: { status: "running", phase: "withdraw" } });
+  s.placement = { ...s.placement, pallet: null, drop: { id: "D1", pose: [5, 1, 0] } };
+  assert.deepEqual(shownItems(s).pallet.pose, [5, 1, 0]);
+});

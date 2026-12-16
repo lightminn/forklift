@@ -1,8 +1,10 @@
 """``--record-recognition`` (lead 2026-12-08): each observation's input and result kept by a writer thread that never
 holds the worker up, stops below the free-space floor with one warning row, and reads back as a ``Frozen``."""
 import json
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,6 +12,9 @@ import pytest
 
 from forklift_core.live import recognition_record as rr
 from forklift_core.live import recognition_worker as rw
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests/unit/perception")]  # this file alone finds them too
 
 
 def _frozen(stage="B", n=3):

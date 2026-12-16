@@ -3,7 +3,9 @@
 # record; ids unique across pallets and drop slots. Lists may stay empty.
 kind: site_layout/1
 site: FILL                   # the site record's name
-pallets:                     # the pallet's centre and the direction its fork pockets face; measured size
+# yaw_deg (both): the heading the truck DRIVES IN with to put its forks in the pockets (0 = the start heading +x, 90 =
+# left +y), not the side the pockets face -- the opposite value puts the approach on the far side of the pallet
+pallets:                     # the pallet's centre, the drive-in heading, the measured size
   - {id: FILL, type: FILL, xy: [FILL, FILL], yaw_deg: FILL, depth_m: FILL, width_m: FILL, surface_m: FILL}
 # surface_m (both): the top of what the pallet stands on / is put on, m above the floor (0 = the floor), taped;
 # above 0 the run warns and tries (17-a), above what the lift reaches it refuses
