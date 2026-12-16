@@ -14,6 +14,8 @@ from forklift_core.live import site_placements as sp
 from forklift_core.mission.targets import Pose
 
 ITEMS = ("pallet", "drop")
+# the phases of a mission whose pallet stands at the drop (``MissionCore.refresh_targets``)
+PUT_DOWN = ("withdraw", "settle", "return_home", "home_settle", "complete")
 KIND_TEXT = {"bundled": "기본 제공 팔레트", "epal6": "유로 팔레트 EPAL 6", "t11_06": "T11 0.6배"}
 
 
@@ -36,6 +38,8 @@ class MapPlacement:
         self.drop: dict | None = None if drop_pose is None else self._item("drop", drop_pose)
         self.site_map: dict | None = None  # the picture's declaration, set by the CLI once the server has it
         self._site_pose, self._saved, self._writer = site_pose, dict(saved or {}), writer
+        self._kept = dict(saved or {})  # what the file says: only what was placed or taken off on this map
+        self._put_down: list | None = None  # where the mission put the pallet, until the list has it
         self._warn_due, self._warned = warning, None
 
     # --- the items ---------------------------------------------------------------------------------------------
@@ -48,11 +52,12 @@ class MapPlacement:
         out = {"id": self.pallet_id if item == "pallet" else self.drop_id, "support": self._support(item), "pose": pose}
         return {**out, "kind": self.kind} if item == "pallet" else out
 
-    def _save(self) -> None:
+    def _save(self, item: str) -> None:
+        """``item`` as it is now; the other one stays as the file has it (S10-A's own pose is never written there)."""
+        it = self.pallet if item == "pallet" else self.drop
+        self._kept[item] = None if it is None else {k: it[k] for k in ("id", "kind", "support", "pose") if k in it}
         if self._writer is not None:
-            keep = ("id", "kind", "support", "pose")
-            self._writer.put({name: None if it is None else {k: it[k] for k in keep if k in it}
-                              for name, it in (("pallet", self.pallet), ("drop", self.drop))})
+            self._writer.put(self._kept)
 
     # --- the requests ------------------------------------------------------------------------------------------
     def request(self, loop, msg: dict) -> tuple:
@@ -71,7 +76,7 @@ class MapPlacement:
             why, fields = self.place_pallet(loop, pose)
             if why is not None:
                 return why, {}
-        self._save()
+        self._save(item)
         return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision), **fields}
 
     def place_pallet(self, loop, pose, *, source: str = "map") -> tuple:
@@ -94,6 +99,7 @@ class MapPlacement:
             register_pallet(core, pid, self.pallet["pose"])
             if ranges is not None:
                 ranges.place(pid, self.pallet["pose"], source=source)
+        self._put_down = None
         self.rev += 1
         loop.check_pallet_pose = None if self.pallet is None else tuple(self.pallet["pose"])  # D6: the reference now
         if rec is not None:
@@ -145,20 +151,48 @@ class MapPlacement:
     def tick(self, loop, t: float) -> None:
         """Once a tick, before ``real_status``: the pallet that left its spot is taken off the map, and after a mission
         the placed spots are what the list says again."""
-        core, tb = loop.core, loop.core.targets
-        state = tb.pallets[self.pallet_id].state
-        if self.pallet is not None and state in ("delivered", "unlocated"):
+        core, tb, pid = loop.core, loop.core.targets, self.pallet_id
+        active = core.commands.status in loop.MISSION_ACTIVE
+        if self.pallet is not None:
             # put down at the drop, or taken off the forks by hand: where it stood is empty whatever the mission's end
-            self.pallet = None
-            self.rev += 1
-            self._save()
-        if core.commands.status not in loop.MISSION_ACTIVE:
+            put_down = active and self._is_put_down(core)
+            if put_down or tb.pallets[pid].state in ("delivered", "unlocated"):
+                if put_down:
+                    at = getattr(core, "placed_pallet", None)
+                    self._put_down = None if self.drop is None else list(self.drop["pose"])
+                    if at is not None:
+                        self._put_down = [float(v) for v in at["pose"]]
+                self.pallet = None
+                self.rev += 1
+                self._save("pallet")
+        if not active:
+            if self._put_down is not None:
+                self._deliver(loop)
             self._follow(loop)
         warning = self._warn_due or (None if self._writer is None else self._writer.warning)
         self._warn_due = None
         if warning is not None and warning != self._warned:
             self._warned = warning
             loop.warn(t, warning.split(":", 1)[0], {"detail": warning}, key="placements")
+
+    @staticmethod
+    def _is_put_down(core) -> bool:
+        """Whether the running mission's pallet stands at the drop: the operator's ``settled``, or a phase past it."""
+        ms, settled = core.ms, getattr(core, "settled_at", None)
+        if core.mission_kind == "B" or core.commands.adopted_id != core.commands.mission_id:
+            return False  # B carries nothing; before the adoption the phase is the last mission's
+        return ms.phase in PUT_DOWN or (ms.phase == "lower" and settled is not None
+                                        and float(settled) >= float(ms.phase_started))
+
+    def _deliver(self, loop) -> None:
+        """The ended mission's pallet where it was put down. The list follows the lift only at a mission's end here, so
+        a carried pallet put down before it still stands at its old spot there, under a registration that holds."""
+        tb, pid, pose = loop.core.targets, self.pallet_id, self._put_down
+        self._put_down = None
+        if tb.pallets[pid].state == "available":
+            tb.carried(pid)
+            tb.put_down(pid, Pose(*pose))
+        loop.drop_registration(pid)
 
     def _follow(self, loop) -> None:
         """A mission's end (a release, a docked destination) moved the list on: the operator's spots are the map's, so

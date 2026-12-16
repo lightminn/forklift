@@ -1175,10 +1175,10 @@ class RealLoop:
 
     def _start_bypass(self) -> list:
         """What a start of the placed (A) pallet needs on first (map placement D5): the D5 bypass where the run has no
-        depth source or the pallet stands raised (``_operating_submit_refusal_of``)."""
-        pid = self.placement.pallet_id
-        need = self.operating and self.registration_stage(pid) == "A" and (
-            self._d5_confirm_required() or self.core._raised_plan() is not None)  # noqa: SLF001
+        depth source (a HIL run takes the submit without it and ends at the first pocket frame) or the pallet stands
+        raised (``_operating_submit_refusal_of``)."""
+        need = self.registration_stage(self.placement.pallet_id) == "A" and (
+            self.depth_source is None or self.core._raised_plan() is not None)  # noqa: SLF001
         return ["d5_pocket"] if need and "d5_pocket" not in self.bypass else []
 
     def _register_recognised(self, pallet_id: str, pose: tuple, stage: str, candidate_id: str, *, c=None) -> tuple:

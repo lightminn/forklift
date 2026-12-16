@@ -71,7 +71,7 @@ def read_placements(root, map_id: str) -> tuple[dict, str | None]:
         if body.get("map_id") != map_id:
             raise ValueError(f"made on the map {body.get('map_id')!r}")
         return _checked_items({k: body[k] for k in ITEMS if k in body}), None
-    except ValueError as err:  # JSON and UTF-8 errors are ValueErrors too
+    except (ValueError, OverflowError, RecursionError) as err:  # JSON and UTF-8 errors are ValueErrors too
         return {}, f"placements_unreadable:{err}"
 
 
@@ -96,14 +96,16 @@ class PlacementWriter:
         self._next: dict | None = None
         self._busy = self._closed = False
         self.warning: str | None = None  # the last write's failure; None once one succeeds
-        self._thread = threading.Thread(target=self._run, name="site-placements", daemon=True)
-        self._thread.start()
+        self._thread: threading.Thread | None = None  # started by the first state: a run that places nothing has none
 
     def put(self, items: dict) -> None:
         with self._cond:
             if self._closed:
                 return
             self._next = {k: v if v is None else dict(v) for k, v in items.items()}
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="site-placements", daemon=True)
+                self._thread.start()
             self._cond.notify_all()
 
     def _run(self) -> None:
@@ -131,6 +133,8 @@ class PlacementWriter:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
+        if self._thread is None:
+            return True
         self._thread.join(timeout_s)
         return not self._thread.is_alive()
 

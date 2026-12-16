@@ -74,3 +74,12 @@ def test_what_was_put_is_written_before_the_writer_closes(tmp_path):
     assert w.close(5)
     w.put({"pallet": None})  # after the close: nothing
     assert sp.read_placements(tmp_path, "m") == ({"pallet": PALLET}, None)
+
+
+def test_a_number_too_large_for_a_pose_is_an_unreadable_file(tmp_path):
+    path = sp.placements_path(tmp_path, "m1")
+    path.parent.mkdir(parents=True)
+    path.write_text('{"kind": "site_placements/1", "map_id": "m1", "drop": {"id": "D", "support": "s", "pose": [1'
+                    + "0" * 309 + ", 0, 0]}}")
+    items, warning = sp.read_placements(tmp_path, "m1")
+    assert items == {} and warning.startswith("placements_unreadable:")

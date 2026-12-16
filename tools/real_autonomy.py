@@ -863,7 +863,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         return 2
     # step 9 (console): within what is left of the start, its late bind closed by the cancel flag
     cancel = threading.Event()
-    held.server = server = LiveServer(prep.channels, MediaStore(), prep.welcome, host=args.host, port=args.port,
+    store = MediaStore()
+    _console_map(prep, run, store)
+    held.server = server = LiveServer(prep.channels, store, prep.welcome, host=args.host, port=args.port,
                                       web_root=Path(args.web_root) if args.web_root else None, cancel=cancel,
                                       origin_hosts=real_origin_hosts(args))
     try:
@@ -1633,7 +1635,9 @@ def _hil_body(args, rlt, rr, AssemblyRefused, prep, record, held, end, stop, mod
     from console.live.server import LiveServer, MediaStore
 
     cancel = threading.Event()
-    held.server = server = LiveServer(prep.channels, MediaStore(), prep.welcome, host=args.host, port=args.port,
+    store = MediaStore()
+    _console_map(prep, run, store)
+    held.server = server = LiveServer(prep.channels, store, prep.welcome, host=args.host, port=args.port,
                                       web_root=Path(args.web_root) if args.web_root else None, cancel=cancel)
     left = rlt.HIL_STARTUP_MAX_S - (time.monotonic() - model_start)
     try:

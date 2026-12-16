@@ -10,10 +10,11 @@ from forklift_core.live.real_placement import MapPlacement
 from forklift_core.live.site_placements import PlacementWriter, read_placements, write_placements
 from forklift_core.mission.targets import Pose
 
-from real_loop_rig import PALLET
+from real_loop_rig import PALLET, Rig
 from test_real_loop_console import ask
 from test_real_loop_recognition import PID, candidate, rig as rec_rig
 from test_real_loop_u3b2 import bypass_d5, rig as op_rig, still
+from test_real_loop_withdrawn_close import run_until
 
 DROP = "D-S10"
 SPOT = [PALLET[0] + 0.5, PALLET[1] + 0.4, 0.3]
@@ -235,6 +236,34 @@ def test_a_pallet_that_left_its_spot_is_off_the_map(tmp_path, leave):
     assert r.loop.placement.close()
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+def test_a_pallet_put_down_by_the_mission_is_off_the_map_from_its_settled_answer(tmp_path, cancel):
+    """Codex PR-2 round 1 P1-2: the real loop's list does not follow the lift, so a finished transport left the pallet
+    at its old spot -- and the next run brought it back there."""
+    writer = PlacementWriter(tmp_path, "map-1")
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options={"real_transport_core": True})
+    placed(r, writer=writer)
+    r.start()
+    r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(PALLET)})
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "transport")
+    assert r.loop.placement.pallet is not None
+    run_until(r, lambda rec: r.core.settled_at is not None)
+    assert r.core.commands.status in r.loop.MISSION_ACTIVE and r.loop.placement.pallet is None
+    assert writer.flush() and read_placements(tmp_path, "map-1")[0] == {"pallet": None}
+    at = list(r.core.placed_pallet["pose"])
+    if cancel:
+        r.core.commands.terminate("cancelled", r.core.hooks.now_s(), "test")
+    run_until(r, lambda rec: r.core.commands.status not in r.loop.MISSION_ACTIVE)
+    r.tick(5)
+    got = r.core.targets.pallets[PID]
+    assert got.state in (("delivered", "carried") if cancel else ("delivered",)), got
+    if got.pose is not None:  # where the truck lowered it (the rig's truck stops short of the drop)
+        assert [got.pose.x_m, got.pose.y_m, got.pose.yaw_rad] == pytest.approx(at)
+    assert r.loop.placement.pallet is None and r.loop.registration_stage(PID) is None
+    assert r.loop.placement.close()
+
+
 # --- the file -------------------------------------------------------------------------------------------------------
 def test_a_placement_comes_back_on_the_next_run(tmp_path):
     writer = PlacementWriter(tmp_path, "map-1")
@@ -252,6 +281,19 @@ def test_a_placement_comes_back_on_the_next_run(tmp_path):
     assert st["register_region"]["targets_revision"] == st["targets_revision"]
     r2.tick(30)
     assert confirm_placed(r2)["t"] == "ack"
+
+
+def test_only_what_was_placed_is_kept(tmp_path):
+    """Codex PR-2 round 1 P2-3: S10-A's own pallet written with a placed drop would come back as one set by hand (the
+    wider camera range), and an S10-A drop would outlive a new registration of the same map."""
+    r = placed(op_rig(), writer=PlacementWriter(tmp_path, "map-1"), site_pose=PALLET)
+    r.loop.placement.restore(r.loop)
+    place(r, "drop", [4.0, 1.0, 1.0])
+    assert r.loop.placement.close() and set(read_placements(tmp_path, "map-1")[0]) == {"drop"}
+    r2 = placed(op_rig(), writer=PlacementWriter(tmp_path, "map-2"), site_pose=PALLET)
+    r2.loop.placement.restore(r2.loop)
+    place(r2, "pallet", SPOT)
+    assert r2.loop.placement.close() and set(read_placements(tmp_path, "map-2")[0]) == {"pallet"}
 
 
 @pytest.mark.parametrize("saved, want", [({}, PALLET), ({"pallet": None}, None)])
