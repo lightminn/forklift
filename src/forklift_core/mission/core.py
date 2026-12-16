@@ -3732,12 +3732,15 @@ class MissionCore:
             # outside the tolerance (S2 seed 1 on v3.4, transport).
             # Freeze it there (plan v3.5; approach already holds from
             # the capture). Released at settle as before.
-            self.hold_slam(t, held_frame_pallet=False)
-            slam["holds"].append(
-                {"phase": ms.phase, "time_s": t, "event": "hold", "error": slam_error()}
-            )
-            # 8.1 follow-up D1 scope: an occupied hold inside this hold is the goal's own (warned, no blocked replan)
-            self._goal_hold_key = (self.commands.mission_id, ms.phase, id(trackers[ms.phase]))
+            # A correction the truck's stand kept back goes in first (the goal is a map pose) and the hold begins on
+            # the next tick; the grid it re-projects is installing, so nothing drives on this tick's older pose.
+            if not self.slam_stand(t, False):
+                self.hold_slam(t, held_frame_pallet=False)
+                slam["holds"].append(
+                    {"phase": ms.phase, "time_s": t, "event": "hold", "error": slam_error()}
+                )
+                # 8.1 follow-up D1 scope: an occupied hold inside this hold is the goal's own (warned, no blocked replan)
+                self._goal_hold_key = (self.commands.mission_id, ms.phase, id(trackers[ms.phase]))
         return SimpleNamespace(tracking=tracking, cusp_hold=cusp_hold, scene_raised=False)
 
     # The final goal's creep stall (docs/plans/2026-10-24-goal-creep-stall.md G2).
@@ -6797,15 +6800,17 @@ class MissionCore:
             path_ahead=leg_now, loaded=loaded, direction=leg_dir_now,
         )
 
-    def slam_stand(self, t: float, standing: bool, loaded) -> None:
+    def slam_stand(self, t: float, standing: bool, loaded=None) -> bool:
         """The wheel stand for the tracker's stand width (the real truck's, ``SlamPoseTracker.stand_correction``), after
         the tick's replies (the pose read here is as fresh as they make it); the correction it lets in as the truck
-        starts re-projects the grid as a reply's does."""
+        starts re-projects the grid as a reply's does. True: one came in."""
         tracker, obstacle, hooks = self.slam["tracker"], self.obstacle, self.hooks
         set_stand = getattr(tracker, "set_stand", None)  # the tests' own trackers have none
         if set_stand is None or not set_stand(hooks.slam_odom_base() if standing else None) or obstacle is None:
-            return
-        self._reproject(t, tuple(float(v) for v in tracker.applied[0]), hooks.slam_rear(t), loaded)
+            return False
+        self._reproject(t, tuple(float(v) for v in tracker.applied[0]), hooks.slam_rear(t),
+                        hooks.loaded() if loaded is None else loaded)  # read only now: no new hook call on a recorded tick
+        return True
 
     def slam_replies(self, t: float, replies, loaded) -> None:
         """Real-time plan D9a: the SLAM replies in since the last tick, applied at this tick's start -- before any
