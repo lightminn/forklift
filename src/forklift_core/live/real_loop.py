@@ -424,6 +424,7 @@ class RealLoop:
         self.run_deadline_ns: int | None = None
         self.run_stopping = None
         self.mission_time_budget_s = rca.MISSION_TIME_BUDGET_S
+        self.mission_budget_of = None  # (pallet pose, drop pose) -> that budget for what is placed now (the assembly's)
         self.insert_time_min_s = rca.INSERT_TIME_MIN_S
         self.check_pallet_pose = None
         # map placement (docs/plans/2026-12-17-map-placement.md): the assembly's real_placement.MapPlacement, or None

@@ -102,6 +102,7 @@ class MapPlacement:
         self._put_down = None
         self.rev += 1
         loop.check_pallet_pose = None if self.pallet is None else tuple(self.pallet["pose"])  # D6: the reference now
+        self._reckon(loop)
         if rec is not None:
             rec.placement_changed(pid)
         core.b_preview = None
@@ -111,6 +112,11 @@ class MapPlacement:
             loop.drop_registration(pid)
             return None, {}
         return None, {**self._register(loop)}
+
+    def _reckon(self, loop) -> None:
+        """The submit's run-time margin for what is placed now (D7)."""
+        if loop.mission_budget_of is not None and self.pallet is not None and self.drop is not None:
+            loop.mission_time_budget_s = float(loop.mission_budget_of(self.pallet["pose"], self.drop["pose"]))
 
     def _register(self, loop) -> dict:
         """The placed pallet's own (A) registration on the targets' revision of now."""
@@ -126,6 +132,7 @@ class MapPlacement:
         list's new revision, and the start is confirmed again (plan D3)."""
         self.drop = None if pose is None else self._item("drop", pose)
         self.rev += 1
+        self._reckon(loop)
         self._set_drop(loop)
         if loop.operator_start is not None:
             loop.operator_start.void("placed")

@@ -118,7 +118,7 @@ class Site:
     """A valid temporary operating site (plan 6.1): configs measured, lidar.yaml first, the survey and registry bound
     to it, the S10 precondition record bound to the board this test gives."""
 
-    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None):
+    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True):
         self.root = root
         cfg = self.cfg = root / "cfg"
         cfg.mkdir(parents=True)
@@ -151,6 +151,8 @@ class Site:
         s10a.update(map_id=self.map_id, check_pallet_pose=PALLET, start_rear=[0.0, 0.0, 0.0])
         s10a["pallet"].update(depth_m=0.6, width_m=0.4, surface_m=0.0)
         s10a["destination"].update(surface_m=0.0)
+        if not placed:  # registered before the pallet and the drop had a place (map placement D7)
+            s10a["check_pallet_pose"] = s10a["destination"]["pose"] = None
         (cfg / "s10a.yaml").write_text(yaml.safe_dump(s10a, sort_keys=False))
         self.site_record = root / "site_record.yaml"
         self.site_record.write_text("site: e2e hall\n")
@@ -221,7 +223,7 @@ class Site:
             "port_review": {},
             "scan_load": {"lidar_sha256": f.lidar_sha256, "scan_image": mr.FACTS["image_id"]},
             "scan_coverage": {"lidar_sha256": f.lidar_sha256, "start_rear": list(f.s10a.start_rear),
-                              "check_pallet_pose": list(f.s10a.check_pallet_pose), "corridor_half_width_m": 0.10,
+                              "check_pallet_pose": list(f.s10a.check_pallet_pose or PALLET), "corridor_half_width_m": 0.10,
                               "map_id": f.s10a.map_id, "inserted_offset_m": f.inserted_offset_m},
             "s10_speed": {"approved_max_speed_mps": 0.15, "tested_speed_mps": 0.15, "approved_cases": ["A"]},
             "start_taped": {"start_rear": list(f.s10a.start_rear)},
@@ -638,12 +640,12 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
 
 # --- the pallet and its drop placed on the map (docs/plans/2026-12-17-map-placement.md) ------------------------------
 def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_model, tmp_path):
-    """Placed elsewhere than S10-A names, on the same files and the same registration: the map and its picture are on the
-    console, the pallet's placing is its registration, a drop placed after it keeps that, the start goes in the page's
+    """A site registered with neither a pallet nor a drop (D7) is assembled; with the same files and the same
+    registration the map and its picture are on the console, the pallet's placing is its registration, a drop placed after it keeps that, the start goes in the page's
     order (the bypass seen on, the confirmation, the submit) and the truck drives. The next run opens with both."""
     import urllib.request
 
-    site = Site(tmp_path / "site")
+    site = Site(tmp_path / "site", placed=False)
     spot, drop = [PALLET[0] + 0.30, PALLET[1], PALLET[2]], [4.0, -1.2, -1.5708]
     for name in ("a", "b"):
         (tmp_path / name).mkdir()
@@ -653,7 +655,8 @@ def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_mo
         try:
             s = c.wait(lambda s: s.get("placement") is not None, 10)
             assert s["map"]["pose"] is None  # its place is not confirmed yet
-            assert s["placement"]["pallet"]["pose"] == pytest.approx(list(PALLET))  # never placed here: S10-A's
+            assert s["placement"]["pallet"] is None and s["placement"]["drop"] is None
+            assert (s["placement"]["pallet_id"], s["placement"]["drop_id"]) == ("P-S10", "D-S10")
             site_map = s["map"]["site_map"]
             with urllib.request.urlopen(f"http://127.0.0.1:{run.port}{site_map['url']}", timeout=5) as got:
                 assert got.headers["Content-Type"] == "image/png" and got.read(8) == b"\x89PNG\r\n\x1a\n"

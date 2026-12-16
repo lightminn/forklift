@@ -88,8 +88,7 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
     settings, planner, cap = rr.planning_settings(data, kin)
     try:
         if cfg.pallet_depth_m is None or cfg.pallet_width_m is None:
-            raise asm.AssemblyRefused(ra.s10a_refusal(cfg, map_id) + (["check_pallet_pose_unset"]
-                                                                       if cfg.check_pallet_pose is None else []))
+            raise asm.AssemblyRefused(ra.s10a_refusal(cfg, map_id))
         urdf = chassis_model_path(vehicle_path).parent / "forklift.urdf"
         geometry = rr.mission_geometry(urdf, cfg.pallet_depth_m, cfg.pallet_width_m)
         _, rear_offset, _ = rr.chassis_reference(urdf)
@@ -111,7 +110,8 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
     record.update(asm.assembly_record(core, cfg, {"planner": cap, "tracker": cap, "preview": cap}),
                   assembled=True, check_plan=plan.status, ready="not_ready:link:no_state (dry assembly)")
     written = _write(record, out)
-    return 0 if plan.success and written else 2
+    # nothing placed in the settings is no failure: it is placed on the operating console's map (map placement D7)
+    return 0 if (plan.success or plan.status == rr.NOT_PLACED) and written else 2
 
 
 def run_refused(device: str | None, out: Path | None) -> int:
@@ -297,7 +297,7 @@ def real_run_refused(args) -> list:
         if getattr(args, name) is None:
             out.append(f"real_needs_{name}")
     if args.duration_s is not None and not 0 < float(args.duration_s) <= 3600:
-        out.append("duration_s")  # PR-c2 C10: omitted is the computed session duration (real_run.session_duration)
+        out.append("duration_s")  # PR-c2 C10: omitted is an hour (real_run.session_duration)
     if args.out_dir is not None and os.path.lexists(args.out_dir):
         out.append("out_dir_exists")  # a run's record is never written over an earlier one
     out += _inputs_refused(real_inputs(args))
@@ -833,9 +833,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
             run.loop.camera_notice = {"missing": list(reset["missing"]), "still_missing": list(reset["still_missing"]),
                                       "why": reset["why"], "camera_off": bool(camera_off),
                                       "imu_off": bool(imu_off), "recognition_off": bool(recognition_off)}
-        # PR-c2 D3 / C10: the session's duration, fixed once the sources (the recognition feed) are known
-        held.duration = rr.session_duration(prep, recognition_on=sources.recognition is not None,
-                                            requested_s=None if args.duration_s is None else float(args.duration_s))
+        held.duration = rr.session_duration(requested_s=args.duration_s)  # PR-c2 C10
     except AssemblyRefused as err:
         from forklift_core.live import real_lift_plan as rlp
 
@@ -969,12 +967,6 @@ def _run_session(run, sources, duration_s, stop, record, held, end, duration=Non
         now = time.monotonic_ns()
         run.start_session(now)
         record.put({"t": "session", "ns": now, **({} if duration is None else {"duration": duration})})
-        if duration is not None and duration.get("capped"):
-            try:  # PR-c2 D3: a computed duration over an hour starts with an hour -- shown and recorded
-                run.loop.warn(run.loop._t(now), "duration_capped",  # noqa: SLF001
-                              {"computed_s": duration["computed_s"], "applied_s": duration["applied_s"]})
-            except Exception as err:  # noqa: BLE001 -- the session row above holds the figures
-                end.setdefault("end_fields_error", f"duration_capped:{type(err).__name__}:{err}")
         try:  # PR-c2 4b: the full transport without row 4b's approval starts with that warning
             run.loop.start_warnings(run.loop._t(now))  # noqa: SLF001
             issues = getattr(run.loop, "inside_free_start_issues", None)

@@ -328,6 +328,18 @@ def test_a_file_that_cannot_be_written_is_a_warning_once(tmp_path):
 
 
 # --- the map --------------------------------------------------------------------------------------------------------
+def test_the_run_time_margin_is_for_what_is_placed_now():
+    r = placed(op_rig())
+    asked = []
+    r.loop.mission_budget_of = lambda pallet, drop: asked.append((pallet[0], drop[0])) or 100.0 * len(asked)
+    place(r, "pallet", SPOT)
+    place(r, "drop", (4.0, -1.0, 0.0))
+    assert asked[-1] == (SPOT[0], 4.0) and r.loop.mission_time_budget_s == 100.0 * len(asked)
+    n = len(asked)
+    place(r, "drop", None)
+    assert len(asked) == n
+
+
 def test_the_truck_is_on_the_map_only_while_its_place_is_known():
     r = placed(op_rig())
     r.tick(2)

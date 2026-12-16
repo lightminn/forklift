@@ -20,7 +20,8 @@ A registration:
    and ``hint``; quality failures are warnings the row, the journal and the line carry) and builds the S10-A from the
    template
    ``config/real/s10a.yaml``, the site record (start), the report (map, zone) and the layout's first pallet and drop
-   slot;
+   slot (one it does not have: the size and support of ``config/real/pallet_kinds.yaml`` and no pose, placed on the
+   operating console's map later);
 2. reserves j (``register_b<k>_r<j>.json`` made with ``O_CREAT|O_EXCL``) and writes ``s10a_b<k>_r<j>.yaml``;
 3. checks the candidate row with add-site's own checks (``candidate_site_row``) plus a 128-bit ``registration_id`` and
    the S10-A's ``s10a_sha256``, on a copy of the registry with the REAL ``prepare_run`` (no plan worker);
@@ -70,6 +71,7 @@ from forklift_core.live.real_site import REAL_ENCODER_MODEL  # noqa: E402
 from forklift_core.localization import slam_map as sm  # noqa: E402
 
 TEMPLATE = ROOT / "config" / "real" / "s10a.yaml"
+KINDS = ROOT / "config" / "real" / "pallet_kinds.yaml"
 JOURNAL_KIND = "site_registration/1"
 RETRIES = 3  # steps 3-4: the registry changed under the candidate this many times -> registry_contended
 
@@ -90,8 +92,8 @@ def _warnings_of(row: dict, prep) -> list:
         raise Stop(6, "settings_changed_while_registering", fix="reregister")
     got = rs.merge_warnings(got, c6)
     if getattr(prep, "check_plan_ok", True) is False:
-        # lead 2026-12-08 (hardware-day mock review 15): registered with a warning; an operating run is still refused
-        # until the layout's pallet or drop slot is moved and the survey registered again
+        # lead 2026-12-08 (hardware-day mock review 15): registered with a warning; the pallet or the drop is placed
+        # elsewhere on the operating console's map (map placement D7), or the layout's moved
         got = rs.merge_warnings(got, [{"what": "check_plan_failed", "source": "register",
                                        "status": str(getattr(prep, "check_plan", None)), "fix": "move_layout"}])
     return got
@@ -148,21 +150,48 @@ def reserve(survey: Path, k: int) -> tuple[int, Path]:
         return j, path
 
 
-def s10a_bytes(*, record, layout, map_id: str) -> bytes:
+def unplaced(layout, *, kind=None, pick_surface_m=None, drop_surface_m=None) -> dict:
+    """What the S10-A says of a pallet or a drop slot the layout does not have (map placement D7): the kind's size and
+    the support heights from ``pallet_kinds.yaml`` or the command, no pose -- it is placed on the operating console's
+    map. An option for one the layout has is an argument error: the layout's own is used."""
+    if layout.pallets and (kind is not None or pick_surface_m is not None):
+        raise Stop(2, "arguments: --pallet-kind / --pick-surface-m are for a layout without a pallet")
+    if layout.drop_slots and drop_surface_m is not None:
+        raise Stop(2, "arguments: --drop-surface-m is for a layout without a drop slot")
+    try:
+        book = yaml.safe_load(KINDS.read_bytes().decode("utf-8"))
+        kind = book["default"] if kind is None else kind
+        if kind not in book["kinds"]:
+            raise Stop(2, f"arguments: --pallet-kind {kind}: one of {', '.join(book['kinds'])}")
+        size = book["kinds"][kind]
+        out = {"pallet": {"kind": str(kind), "depth_m": float(size["depth_m"]), "width_m": float(size["width_m"]),
+                          "surface_m": float(book["pick_surface_m"] if pick_surface_m is None else pick_surface_m)},
+               "destination": {"surface_m": float(book["drop_surface_m"] if drop_surface_m is None
+                                                  else drop_surface_m)}}
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as err:
+        raise Stop(2, f"input:{KINDS.name}:{type(err).__name__}:{err}") from err
+    return out
+
+
+def s10a_bytes(*, record, layout, map_id: str, **options) -> bytes:
     """The S10-A of a registration (plan 2.7-2 step 2): the template with the map, the record's start (also the wait
-    pose), the zone as bounds, the layout's first pallet (kind, size, the check pose) and first drop slot."""
-    if not layout.pallets:
-        raise Stop(6, "layout_no_pallet")
-    if not layout.drop_slots:
-        raise Stop(6, "layout_no_drop_slot")
+    pose), the zone as bounds, the layout's first pallet (kind, size, the check pose) and first drop slot -- one the
+    layout does not have under the template's name, without a pose (``unplaced``, its ``options``)."""
     d = yaml.safe_load(TEMPLATE.read_text())
-    pal, slot = layout.pallets[0], layout.drop_slots[0]
+    rest = unplaced(layout, **options)
     start = [float(v) for v in record.start_rear]
     d.update(map_id=map_id, start_rear=start, bounds=[float(v) for v in record.zone], wait_pose=list(start),
-             check_pallet_pose=[float(v) for v in pal.pose])  # layout poses: yaw already in radians
-    d["pallet"] = {"id": pal.id, "kind": pal.type, "depth_m": float(pal.depth_m), "width_m": float(pal.width_m),
-                   "surface_m": float(pal.surface_m)}  # 17-a: the support heights travel with the poses
-    d["destination"] = {"id": slot.id, "pose": [float(v) for v in slot.pose], "surface_m": float(slot.surface_m)}
+             check_pallet_pose=None)
+    d["pallet"] = {"id": d["pallet"]["id"], **rest["pallet"]}
+    d["destination"] = {"id": d["destination"]["id"], "pose": None, **rest["destination"]}
+    if layout.pallets:
+        pal = layout.pallets[0]
+        d["check_pallet_pose"] = [float(v) for v in pal.pose]  # layout poses: yaw already in radians
+        d["pallet"] = {"id": pal.id, "kind": pal.type, "depth_m": float(pal.depth_m), "width_m": float(pal.width_m),
+                       "surface_m": float(pal.surface_m)}  # 17-a: the support heights travel with the poses
+    if layout.drop_slots:
+        slot = layout.drop_slots[0]
+        d["destination"] = {"id": slot.id, "pose": [float(v) for v in slot.pose], "surface_m": float(slot.surface_m)}
     return yaml.safe_dump(d, sort_keys=False).encode("utf-8")
 
 
@@ -471,7 +500,8 @@ def register(a, res: dict) -> int:
         except sm.MapBundleError as err:
             raise Stop(2, f"restore_changed:bundle:{err}") from err
     else:
-        s10a = s10a_bytes(record=record, layout=layout, map_id=map_id)
+        s10a = s10a_bytes(record=record, layout=layout, map_id=map_id, kind=a.pallet_kind,
+                          pick_surface_m=a.pick_surface_m, drop_surface_m=a.drop_surface_m)
     s10a_sha = _sha(s10a)
 
     # a rerun of a finished registration (Codex C3b rounds 1-2)
@@ -484,7 +514,7 @@ def register(a, res: dict) -> int:
         prep = None
         try:
             prep = prepare_run(_run_paths(a, s10a=s10a_path, record=record_path, registry=registry, root=root),
-                               jobs_factory=_NoJobs, check_plan_refuses=False)
+                               jobs_factory=_NoJobs)
             outcome = None
         except AssemblyRefused as err:
             outcome = ";".join(err.reasons)
@@ -540,7 +570,7 @@ def register(a, res: dict) -> int:
         try:
             copy.write_bytes(cand)
             prep = prepare_run(_run_paths(a, s10a=s10a_path, record=record_path, registry=copy, root=root),
-                               jobs_factory=_NoJobs, check_plan_refuses=False)
+                               jobs_factory=_NoJobs)
         except AssemblyRefused as err:
             _refuse(jpath, jr, 6, f"prepare_run:{';'.join(err.reasons)}")
         except OSError as err:
@@ -587,6 +617,11 @@ def main(argv=None) -> int:
     ap.add_argument("--build", type=int, default=None, help="the build k (site_survey_b<k>.json)")
     ap.add_argument("--restore", type=Path, default=None, help="a committed registration journal to register again")
     ap.add_argument("--site-layout", type=Path, required=True)
+    ap.add_argument("--pallet-kind", default=None, help="a layout without a pallet: its kind (pallet_kinds.yaml)")
+    ap.add_argument("--pick-surface-m", type=float, default=None,
+                    help="a layout without a pallet: the top of what it will stand on, m above the floor")
+    ap.add_argument("--drop-surface-m", type=float, default=None,
+                    help="a layout without a drop slot: the top of what the pallet will be put on")
     ap.add_argument("--registry", type=Path, required=True, help="$SLAM_BUNDLE_ROOT/site_registry.yaml")
     ap.add_argument("--vehicle", type=Path, required=True)
     ap.add_argument("--lidar", type=Path, required=True)
