@@ -11,7 +11,8 @@ from forklift_core.perception import bundled_decision as bd
 DEC = {"n_b_frames": 3, "b_cluster_m": 0.05, "b_cluster_deg": 5.0, "b_vote_share": 0.5, "n_c_frames": 3,
        "c_cluster_m": 0.03, "c_cluster_deg": 3.0, "c_vote_share": 0.6667, "c_spread_lateral_m": 0.010,
        "c_spread_along_m": 0.015, "c_spread_deg": 1.5, "c_ambiguous_share": 0.3333, "c_search_half_m": 0.10,
-       "c_search_half_deg": 10.0, "range_half_m": 0.15, "range_half_deg": 15.0, "b_distance_min_m": 1.5,
+       "c_search_half_deg": 10.0, "range_half_m": 0.15, "range_half_deg": 15.0, "pick_half_m": 0.5,
+       "pick_half_deg": 45.0, "b_distance_min_m": 1.5,
        "b_distance_max_m": 2.0}
 SID = StopId("s", 3, (1, 0))
 REAR_OFFSET = 0.34

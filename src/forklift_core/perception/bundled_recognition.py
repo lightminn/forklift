@@ -740,7 +740,7 @@ def bundled_candidates(scene, spec: BundledPalletSpec, *, stage: str, b_openings
 DECISION_KEYS = ("n_b_frames", "b_cluster_m", "b_cluster_deg", "b_vote_share", "n_c_frames", "c_cluster_m",
                  "c_cluster_deg", "c_vote_share", "c_spread_lateral_m", "c_spread_along_m", "c_spread_deg",
                  "c_ambiguous_share", "c_search_half_m", "c_search_half_deg", "range_half_m", "range_half_deg",
-                 "b_distance_min_m", "b_distance_max_m")
+                 "pick_half_m", "pick_half_deg", "b_distance_min_m", "b_distance_max_m")
 
 
 def load_recognition_config(path, *, data: bytes | None = None) -> dict:

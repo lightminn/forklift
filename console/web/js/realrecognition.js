@@ -31,6 +31,7 @@ export const OBSERVE_TEXT = {
   range_revision_changed: "관측 중 인식 범위가 바뀌었습니다",
   lease_changed: "조종 권한이 바뀌어 관측과 후보를 버렸습니다",
   field_recovery: "현장 복구로 관측과 후보를 버렸습니다",
+  placement_changed: "팔레트를 다시 놓아 관측과 후보를 버렸습니다 · 다시 관측하세요",
 };
 
 // A candidate's or registration's warnings (bundle 3, plan docs/plans/2026-12-05-recognition-attempt.md 3): shown,

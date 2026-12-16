@@ -5,6 +5,7 @@ new grid generation: the preparation dropped 327 plans and the transport ended o
 import math
 
 import numpy as np
+from forklift_core.live import real_autonomy as ra
 from real_loop_rig import Plan, Rig
 
 
@@ -72,19 +73,52 @@ def test_the_correction_held_back_at_the_stand_comes_in_with_the_motion_and_the_
 
 def test_a_hold_begun_right_after_the_start_waits_for_no_reply_to_have_the_received_correction():
     """Codex on #948: the approach 0.5 mm longer than the pocket's stand -- the hold begins before the next reply."""
-    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, plan=Plan(1.02, 1.45),
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, plan=Plan(1.0005, 1.4305),
             core_options={"known_approach_late_hold": True})
     r.start()
     r.submit()
-    late = (0.0, 0.02, math.radians(0.3))
+    late = r.slam.correction = (0.0, 0.02, math.radians(0.3))
+    started = None
     for _ in range(800):
-        r.slam.correction = late
-        r.slam.auto = r.loop.stand_since_ns is not None or r.tracker.mode == "holding"  # no reply as it starts
         r.tick()
+        if started is None and r.loop.stand_since_ns is None and r.core.ms.phase == "approach":
+            started, r.slam.auto = r.slam._scan, False  # noqa: SLF001 -- it moves: no reply from here on
         if r.tracker.mode == "holding" or r.core.commands.end_reason is not None:
             break
     assert r.tracker.mode == "holding" and r.core.ms.phase == "approach", r.core.commands.end_reason
+    assert started is not None and r.slam._scan == started  # noqa: SLF001
     assert r.tracker.applied[0] == late == tuple(r.core.obstacle["applied"])
+
+
+def test_a_start_whose_replies_stop_waits_for_slam_and_drives_on():
+    """Codex on #948: the stand ends in the tick the last reply turns stale -- the kept correction is let in on the
+    stale wait's closed read, not on an open one that ends the mission."""
+    stops = set()
+    for silent_before in range(20, 30, 2):  # the last reply's age in ticks as the drive begins
+        r = Rig(frames=True, reloc=True, real_layer=True, operator="confirm_all", full_transport=True,
+                plan=Plan(2.0, 2.43), core_options={"known_approach_late_hold": True})
+        r.start()
+        r.tick(30)
+        r.slam.correction = (0.02, 0.0, 0.0)
+        r.tick(10)
+        r.submit()
+        for _ in range(500):
+            r.tick()
+            if r.core.commands.status == "running" and r.permit.state == ra.DRIVING:
+                break
+        r.slam.auto = False
+        t = r.loop._t(r.now)  # noqa: SLF001
+        r.tracker.received = (r.tracker.received[0], t - 0.02 * silent_before, r.tracker.received[2])
+        r.loop._fresh_ns = int(r.loop.start_ns + (t - 0.02 * silent_before) * 1e9)  # noqa: SLF001
+        for _ in range(60):
+            rec = r.tick()
+            stops.add(rec.reason)
+        assert r.permit.state != ra.LATCHED and r.core.commands.end_reason is None, (silent_before, rec)
+        r.slam.auto = True
+        for _ in range(200):
+            r.tick()
+        assert r.core.commands.end_reason is None and r.tracker.applied[0] == (0.02, 0.0, 0.0)
+    assert "wait:slam_stale" in stops
 
 
 def test_an_approach_that_begins_inside_the_pockets_stand_holds_on_the_received_correction_too():

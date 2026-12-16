@@ -287,7 +287,7 @@ export const REJECT = {
   recognition_busy: "관측이 아직 진행 중입니다 · 끝난 뒤 다시 누르세요",
   recognition_not_approved: "인식 승인 전이라 관측만 됩니다 · 등록·구동은 막혀 있습니다",
   recognition_stage_not_ready: "이 단계의 인식은 아직 열리지 않았습니다",
-  no_recognition_range: "이 팔레트에는 인식 범위가 없습니다",
+  no_recognition_range: "이 팔레트의 자리가 아직 없습니다 · 지도에 놓거나 등록하세요",
   candidate_unknown: "그 후보가 없습니다 · 다시 관측하세요",
   candidate_expired: "후보의 기한이 지났습니다 · 다시 관측하세요",
   candidate_not_registrable: "등록할 수 없는 관측 결과입니다 · 다시 관측하세요",
