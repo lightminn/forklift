@@ -14,8 +14,7 @@ import numpy as np
 
 from forklift_core.planning.geometry import Rectangle
 
-STEP_M = 0.02                # poses between two of the path's, so a corner is not stepped over
-STEP_RAD = math.radians(1.0)
+TOUCH_M = 0.001              # a gap not shown to be more than this is a touch
 
 
 @dataclass(frozen=True)
@@ -42,50 +41,110 @@ class OtherPallet:
                                self.width_m)
 
 
-def _dense(poses) -> np.ndarray:
-    p = np.asarray(poses, float)
-    out = [p[:1]]
-    for a, b in zip(p[:-1], p[1:]):
-        dyaw = math.atan2(math.sin(b[2] - a[2]), math.cos(b[2] - a[2]))
-        n = max(1, math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / STEP_M), math.ceil(abs(dyaw) / STEP_RAD))
-        f = np.arange(1, n + 1)[:, None] / n
-        out.append(np.hstack([a[:2] + f * (b[:2] - a[:2]), a[2] + f * dyaw]))
-    return np.vstack(out)
+def _between(a, b, f: float) -> np.ndarray:
+    """The pose a share ``f`` of the way from ``a`` to ``b`` on the arc through both (a straight without a turn)."""
+    dyaw = math.atan2(math.sin(b[2] - a[2]), math.cos(b[2] - a[2]))
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    if abs(dyaw) < 1e-9:
+        return np.array([a[0] + f * dx, a[1] + f * dy, a[2] + f * dyaw])
+    k, turn = math.sin(f * dyaw / 2) / math.sin(dyaw / 2), -(1.0 - f) * dyaw / 2
+    c, s = math.cos(turn), math.sin(turn)
+    return np.array([a[0] + k * (c * dx - s * dy), a[1] + k * (s * dx + c * dy), a[2] + f * dyaw])
+
+
+def _travel(a, b, reach: float) -> float:
+    """At least as far as any point within ``reach`` of the axle moves from ``a`` to ``b``."""
+    dyaw = abs(math.atan2(math.sin(b[2] - a[2]), math.cos(b[2] - a[2])))
+    chord = math.hypot(b[0] - a[0], b[1] - a[1])
+    return chord * (1.0 if dyaw < 1e-9 else (dyaw / 2) / math.sin(dyaw / 2)) + reach * dyaw
+
+
+def _box(pose, part) -> np.ndarray:
+    front, rear, half, lat = part
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return np.array([(pose[0] + c * u - s * v, pose[1] + s * u + c * v)
+                     for u, v in ((front, lat + half), (front, lat - half), (-rear, lat - half), (-rear, lat + half))])
+
+
+def part_gap(poses, part, rectangle: Rectangle) -> float:
+    """The smallest distance from ``part`` to ``rectangle`` anywhere on the path, between its poses too (0: they touch,
+    or cannot be shown to stay ``TOUCH_M`` apart): no point comes nearer between two poses than what their distances
+    leave of its travel, and a piece that this does not clear is halved."""
+    from forklift_core.planning.b_approach import _rect_corners, polygon_distance
+
+    path, rect = np.asarray(poses, float), _rect_corners(rectangle)
+    front, rear, half, lat = part
+    reach = math.hypot(max(front, rear), abs(lat) + half)
+    c, s = np.cos(path[:, 2]), np.sin(path[:, 2])
+    mid = (front - rear) / 2
+    # a distance no larger than the true one, cheap: only the poses it cannot clear are measured
+    low = np.hypot(path[:, 0] + c * mid - s * lat - rectangle.x_m, path[:, 1] + s * mid + c * lat - rectangle.y_m) \
+        - math.hypot((front + rear) / 2, half) - math.hypot(rectangle.length_m, rectangle.width_m) / 2
+    known: dict = {}
+
+    def at(i):
+        if i not in known:
+            known[i] = polygon_distance(_box(path[i], part), rect)
+        return known[i]
+
+    best = at(int(np.argmin(low)))
+    for i in range(len(path)):
+        if low[i] < best:
+            best = min(best, at(i))
+    for i in range(len(path) - 1):
+        move = _travel(path[i], path[i + 1], reach)
+        if best <= 0.0 or (low[i] + low[i + 1] - move) / 2 >= best:
+            continue
+        todo = [(path[i], at(i), path[i + 1], at(i + 1), move)]
+        while todo and best > 0.0:
+            a, da, b, db, move = todo.pop()
+            best = min(best, da, db)
+            if da + db - move > 2 * TOUCH_M:  # nowhere between them nearer than that
+                continue
+            if move < TOUCH_M / 2:
+                best = 0.0
+                break
+            m = _between(a, b, 0.5)
+            dm, half_move = polygon_distance(_box(m, part), rect), _travel(a, m, reach)
+            todo += [(a, da, m, dm, half_move), (m, dm, b, db, half_move)]
+    return float(best)
 
 
 def gaps(poses, parts, others) -> dict:
     """name -> the smallest distance between the truck and that pallet over the path (0: they touch). ``parts``:
     (front, rear, half width, lateral offset) from the rear axle, one per part of the truck."""
-    from forklift_core.planning.b_approach import _rect_corners, polygon_distance
-
-    path, out = _dense(poses), {}
-    c, s = np.cos(path[:, 2]), np.sin(path[:, 2])
-    for o in others:
-        rect, best = _rect_corners(o.rectangle), math.inf
-        half_diag = math.hypot(o.depth_m, o.width_m) / 2
-        for front, rear, half, lat in parts:
-            # only the poses whose part could come nearer than the best so far
-            mid, reach = (front - rear) / 2, math.hypot((front + rear) / 2, half) + half_diag
-            cx, cy = path[:, 0] + c * mid - s * lat, path[:, 1] + s * mid + c * lat
-            low = np.hypot(cx - o.x_m, cy - o.y_m) - reach
-            for i in np.argsort(low):
-                if low[i] >= best or best == 0.0:
-                    break
-                box = np.array([(path[i, 0] + c[i] * u - s[i] * v, path[i, 1] + s[i] * u + c[i] * v)
-                                for u, v in ((front, lat + half), (front, lat - half), (-rear, lat - half),
-                                             (-rear, lat + half))])
-                best = min(best, polygon_distance(box, rect))
-        out[o.name] = float(best)
-    return out
+    return {o.name: min(part_gap(poses, q, o.rectangle) for q in parts) for o in others}
 
 
 def touched(clear: dict) -> tuple:
     return tuple(n for n, g in clear.items() if g <= 0.0)
 
 
-def near(clear: dict, others) -> tuple:
-    """The pallets the path passes nearer than their own observation's error: worth a word, not a refusal."""
-    return tuple(o.name for o in others if 0.0 < clear.get(o.name, math.inf) < o.error_m)
+def near(poses, parts, others) -> tuple:
+    """The pallets the path would touch if they stood off and turned by their observation's error: worth a word, not a
+    refusal."""
+    return tuple(o.name for o in others if any(part_gap(poses, q, o.grown) <= 0.0 for q in parts))
 
 
-__all__ = ["OtherPallet", "gaps", "near", "touched"]
+def search_rectangles(others, footprint, ends, clearance_m: float) -> tuple:
+    """What a search keeps clear of, one list per try: each pallet with its error; then, for a pallet that one of the
+    search's ``ends`` already stands too near to, as observed -- or not at all when the planner's one wide box still
+    meets it there (the real outline is judged on the path); then every pallet as observed. The others keep theirs, so
+    a pallet beside the start never opens the way through another one (Codex round 2 P2-1)."""
+    from forklift_core.planning.b_approach import _corners, _rect_corners, polygon_distance
+
+    def free(rect):
+        return all(polygon_distance(_corners(e, footprint), _rect_corners(rect)) > clearance_m + TOUCH_M for e in ends)
+
+    seen = {o.name: o.rectangle if free(o.rectangle) else None for o in others}
+    tries = [[o.grown for o in others], [o.grown if free(o.grown) else seen[o.name] for o in others],
+             [seen[o.name] for o in others]]
+    out: list = []
+    for t in tries:
+        t = [r for r in t if r is not None]
+        if t not in out:
+            out.append(t)
+    return tuple(out)
+
+
+__all__ = ["OtherPallet", "gaps", "near", "part_gap", "search_rectangles", "touched"]

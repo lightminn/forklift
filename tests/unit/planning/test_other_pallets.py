@@ -32,7 +32,7 @@ def test_the_gap_is_the_real_outlines_not_the_wide_box():
     beside = pallet(1.15, 0.40)
     clear = op.gaps([(0.0, 0.0, 0.0)], PARTS, [beside])
     assert clear["B2"] == pytest.approx(0.40 - W / 2 - 0.1225, abs=1e-6) and not op.touched(clear)
-    assert op.near(clear, [beside]) == ("B2",)
+    assert op.near([(0.0, 0.0, 0.0)], PARTS, [beside]) == ("B2",)
     assert op.touched(op.gaps([(0.0, 0.0, 0.0)], PARTS, [pallet(1.15, 0.30)])) == ("B2",)
 
 
@@ -51,6 +51,59 @@ def test_a_pallet_on_the_way_is_driven_around():
     alone, got = plan((), **far), plan((pallet(-4.6, 0.0),), **far)
     assert alone.plan.success and alone.other_gaps is None
     assert got.plan.success and got.other_gaps["B2"] >= 0.05
+
+
+def test_a_corner_that_swings_through_between_two_poses_is_a_touch():
+    # turning on the spot by 20 deg: at neither end nor, 1 deg apart, between them is it a matter of luck
+    a, b = (0.0, 0.0, -math.radians(10)), (0.0, 0.0, math.radians(10))
+    part = (1.29, 0.0, 0.02, 0.0)
+    tip = pallet(1.29 + D / 2 - 0.002, 0.0)
+    ends = [op.part_gap([p], part, tip.rectangle) for p in (a, b)]
+    assert min(ends) > 0.005 and op.part_gap([a, b], part, tip.rectangle) == 0.0
+    away = pallet(1.29 + D / 2 + 0.01, 0.0)
+    assert op.part_gap([a, b], part, away.rectangle) > 0.0
+
+
+def test_the_pose_between_is_on_the_arc():
+    def at(s):
+        return math.sin(0.5 * s) / 0.5, (1 - math.cos(0.5 * s)) / 0.5, 0.5 * s
+
+    for s in (0.8, -0.8):
+        assert op._between(at(0.0), at(s), 0.25) == pytest.approx(at(s / 4))  # noqa: SLF001
+        assert op._travel(at(0.0), at(s), 0.0) == pytest.approx(0.8)  # noqa: SLF001
+
+
+def test_a_corner_between_the_planners_poses_refuses_it():
+    """Codex round 2 P1-2: a body corner meets it on the turn; a way that passes is clear between its poses too."""
+    from dataclasses import replace
+
+    start = Pose2D(-3.24957184, 0.05438860, -0.2)
+    geo = SyntheticMissionGeometry(pallet_depth_m=D, pallet_width_m=W)
+    target = PalletSite(0.0, 0.0, 0.0)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=target, destination=PalletSite(2.0, 2.0, 0.0), props=(),
+                           bounds=Bounds(-6.0, 3.0, -3.0, 3.0))
+    other = pallet(-1.6310544, -0.5896066, -0.003333333)
+    parts = ((0.944, *PARTS[0][1:]), *PARTS[1:])
+    got = ba.plan_approach(sc, replace(make_transport_planner_config(), curvature_limit_inv_m=0.3665), geometry=geo,
+                           target_pickup=target, start_rear=start, c_stop_distance_m=0.8, lens_to_fork_tip_m=0.33,
+                           others=(other,), truck_parts=parts)
+    if got.plan.success:  # another way round is as good
+        fine = [op._between(a, b, f / 50) for a, b in zip(got.plan.approach.poses, got.plan.approach.poses[1:])  # noqa: SLF001
+                for f in range(51)]
+        assert min(op.part_gap([p], q, other.rectangle) for p in fine for q in parts) > 0.0
+    else:
+        assert got.blocking_pallets == ("B2",)
+
+
+def test_a_pallet_beside_the_start_does_not_open_the_way_through_another():
+    got = plan((pallet(-7.0, 0.6075, name="near"), pallet(-4.6, 0.0, name="block")), start=(-7.5, 0.0, 0.0),
+               bounds=(-9.0, 3.0, -4.0, 4.0))
+    assert got.plan.success and got.other_gaps["near"] > 0.0 and got.other_gaps["block"] > 0.1
+
+
+def test_a_turn_within_the_error_is_warned_of():
+    got = plan((pallet(-0.47, 0.48),))
+    assert got.plan.success and got.other_gaps["B2"] > 0.12 and "other_pallet_close" in got.warnings
 
 
 def test_a_pallet_before_the_target_fails_the_plan_by_name():

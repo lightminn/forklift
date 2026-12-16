@@ -173,14 +173,17 @@ class SeenPallet:
 
 
 def seen_of(odom_reads, cands, deck_depth_m: float) -> tuple:
-    """The pallets of ``bd.seen_pallets``, each named by the nearest candidate that is the same object."""
-    free, out = list(cands), []
-    for face, n in bd.seen_pallets(odom_reads, deck_depth_m=deck_depth_m):
-        x, y, _ = bd.pallet_centre(face, deck_depth_m)
-        d, i = min(((math.hypot(x - q[0], y - q[1]), i) for i, c in enumerate(free)
-                    for q in (bd.pallet_centre(c.face_odom, deck_depth_m),)), default=(math.inf, -1))
-        out.append(SeenPallet(free.pop(i).candidate_id if d <= bd.SAME_OBJECT_M else f"S{next(_ids)}", face, n))
-    return tuple(out)
+    """The pallets of ``bd.seen_pallets``, each named by the candidate that is the same object: the nearest pairs
+    first, one to one, so two pallets read beside each other keep their own names (Codex round 2 P2-3)."""
+    seen = bd.seen_pallets(odom_reads, deck_depth_m=deck_depth_m)
+    at = [bd.pallet_centre(f, deck_depth_m) for f, _ in seen]
+    to = [bd.pallet_centre(c.face_odom, deck_depth_m) for c in cands]
+    names: dict = {}
+    for d, i, k in sorted((math.hypot(a[0] - b[0], a[1] - b[1]), i, k) for i, a in enumerate(at)
+                          for k, b in enumerate(to)):
+        if d <= bd.SAME_OBJECT_M and i not in names and cands[k].candidate_id not in names.values():
+            names[i] = cands[k].candidate_id
+    return tuple(SeenPallet(names.get(i) or f"S{next(_ids)}", f, n) for i, (f, n) in enumerate(seen))
 
 
 # --- the computation (off the tick) ----------------------------------------------------------------------------------

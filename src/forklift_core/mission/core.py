@@ -11599,7 +11599,11 @@ class MissionCore:
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
             from forklift_core.planning.other_pallets import OtherPallet
 
-            kwargs_.update(others=tuple(OtherPallet(**o) for o in b["others"]),
+            # under the correction of this request, as its grid: a later one asks again (Codex round 2 P1-1)
+            applied_ = tuple(self._applied_now() or (0.0, 0.0, 0.0))
+            kwargs_.update(others=tuple(OtherPallet(o["name"], *(float(v) for v in compose(applied_, o["odom"])),
+                                                    o["depth_m"], o["width_m"], o["error_m"], o["error_deg"])
+                                        for o in b["others"]),
                            truck_parts=tuple(tuple(q) for q in b["truck_parts"]))
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_approach",

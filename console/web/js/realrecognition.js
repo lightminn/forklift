@@ -141,7 +141,7 @@ export function registrationWarnings(status) {
 
 // The running C mission's warnings, as texts (10b-3b-2; never blocking).
 export function missionWarnings(status) {
-  return (status?.c_mission_warnings ?? []).map(warnText);
+  return [...(status?.b_mission_warnings ?? []), ...(status?.c_mission_warnings ?? [])].map(warnText);
 }
 
 // 10b-3b-3: the C hold retry's line, from the vehicle's retry state now (never from the end's reason alone).

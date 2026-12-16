@@ -297,44 +297,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
-    ``others`` (``other_pallets.OtherPallet``, with ``truck_parts``): the pallets seen beside the target. The search
-    keeps their observation's error away; without a way, their observed size; without one either, the way there would
-    be without them is planned and taken when the truck's real outline touches none on it. ``other_pallet_close``
-    warns a way nearer than the error. A way that touches one fails as it would have, naming it."""
-    if not others:
-        return _plan_approach(scenario, config, geometry=geometry, target_pickup=target_pickup, start_rear=start_rear,
-                              c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
-                              pickup_bounds=pickup_bounds, occupancy=occupancy, docking_occupancy=docking_occupancy,
-                              pickup_obstacle=pickup_obstacle, deadline=deadline, trace=trace)
-    from forklift_core.planning import other_pallets as op
-
-    if not truck_parts:
-        raise ValueError("plan_approach: the other pallets need the truck's parts")
-    first = blocked = None
-    for rects in ([o.grown for o in others], [o.rectangle for o in others], []):
-        got = _plan_approach(scenario, config, geometry=geometry, target_pickup=target_pickup, start_rear=start_rear,
-                             c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
-                             pickup_bounds=pickup_bounds, occupancy=occupancy, docking_occupancy=docking_occupancy,
-                             pickup_obstacle=pickup_obstacle, deadline=deadline, trace=trace, search_also=rects)
-        first = got if first is None else first
-        if not got.plan.success:
-            continue
-        clear = op.gaps(got.plan.approach.poses, truck_parts, others)
-        hit = op.touched(clear)
-        if not hit:
-            warn = got.warnings + (("other_pallet_close",) if op.near(clear, others) else ())
-            return replace(got, warnings=warn, other_gaps=clear)
-        blocked = blocked or (hit, clear)
-    if blocked is None:
-        return first  # no way even without them: they are not the reason
-    status = first.plan.status if not first.plan.success else "approach:straight_collision"
-    return replace(first, plan=MissionPlan(False, status), blocking_pallets=blocked[0], other_gaps=blocked[1])
-
-
-def _plan_approach(scenario, config, *, geometry, target_pickup, start_rear, c_stop_distance_m, lens_to_fork_tip_m,
-                   pickup_bounds, occupancy, docking_occupancy, pickup_obstacle, deadline, trace,
-                   search_also=()) -> BApproach:
-    """One plan; ``search_also``: rectangles only the search keeps clear of, not the straight at the target."""
+    ``others`` (``other_pallets.OtherPallet``, with ``truck_parts``): the pallets seen beside the target. The straight
+    at the target is judged by the truck's real outline alone; the search keeps clear of them
+    (``other_pallets.search_rectangles``), and its way is judged by the real outline too. With no such way, the way
+    there would be without them names the ones it touches (``blocking_pallets``), or is taken when it touches none.
+    ``other_pallet_close`` warns a way that the observation's error could make touch."""
     config = config if config is not None else make_transport_planner_config()
     start = Pose2D(float(start_rear.x_m), float(start_rear.y_m), float(start_rear.yaw_rad))
     probe = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
@@ -363,17 +330,50 @@ def _plan_approach(scenario, config, *, geometry, target_pickup, start_rear, c_s
         scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
     bounds = pickup_bounds if pickup_bounds is not None else scenario.bounds
     approach_config = replace(config, clearance_m=min(config.clearance_m, geo.approach_gap_m / 2))
-    approach = note("approach_search", _search(start, pickup["prealign"], search_props + [pallet, *search_also],
-                                               geo.unloaded_footprint, bounds, approach_config,
-                                               occupancy=occupancy, deadline=deadline))
-    if not approach.success:
-        return done(MissionPlan(False, f"approach:{approach.status}"))
-    tail = note("approach_straight", _straight_plan(pickup["prealign"], pickup["approach"], 1, props + [pallet],
-                                                    geo.unloaded_footprint, bounds, approach_config.clearance_m,
-                                                    docking_occupancy if docking_occupancy is not None else occupancy))
-    if not tail.success:
-        return done(MissionPlan(False, f"approach:{tail.status}"))
-    return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
+
+    def way(also=()):
+        approach = note("approach_search", _search(start, pickup["prealign"], search_props + [pallet, *also],
+                                                   geo.unloaded_footprint, bounds, approach_config,
+                                                   occupancy=occupancy, deadline=deadline))
+        if not approach.success:
+            return done(MissionPlan(False, f"approach:{approach.status}"))
+        tail = note("approach_straight", _straight_plan(
+            pickup["prealign"], pickup["approach"], 1, props + [pallet], geo.unloaded_footprint, bounds,
+            approach_config.clearance_m, docking_occupancy if docking_occupancy is not None else occupancy))
+        if not tail.success:
+            return done(MissionPlan(False, f"approach:{tail.status}"))
+        return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
+
+    if not others:
+        return way()
+    from forklift_core.planning import other_pallets as op
+
+    if not truck_parts:
+        raise ValueError("plan_approach: the other pallets need the truck's parts")
+
+    def refused(status, clear):
+        return replace(done(MissionPlan(False, status)), blocking_pallets=op.touched(clear), other_gaps=clear)
+
+    ends = [pickup["prealign"], pickup["approach"]]
+    clear = op.gaps([(p.x_m, p.y_m, p.yaw_rad) for p in ends], truck_parts, others)
+    if op.touched(clear):  # every way ends on this straight
+        return refused("approach:straight_collision", clear)
+    first = blocked = None
+    for rects in (*op.search_rectangles(others, geo.unloaded_footprint, (start, pickup["prealign"]),
+                                        approach_config.clearance_m), []):
+        got = way(rects)
+        first = first or got
+        if not got.plan.success:
+            continue
+        poses = got.plan.approach.poses
+        clear = op.gaps(poses, truck_parts, others)
+        if not op.touched(clear):
+            close = ("other_pallet_close",) if op.near(poses, truck_parts, others) else ()
+            return replace(got, warnings=got.warnings + close, other_gaps=clear)
+        blocked = clear  # the last try's: the way there would be without them
+    if blocked is None:
+        return first  # no way even without them: they are not the reason
+    return refused(first.plan.status if not first.plan.success else "approach:path_collision", blocked)
 
 
 __all__ = ["BOUND_KEYS", "B_MIN_STRAIGHT_M", "BApproach", "Rectangle", "b_clearance", "b_envelope", "b_geometry",

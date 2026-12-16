@@ -536,10 +536,10 @@ class Recognition:
                                          int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
                                          int(fz.range_revision), extra)
         if cand.stage == "B":
-            at = bd.pallet_centre(cand.face_odom, fz.deck_depth_m)
-            self.others = {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m), "rows": tuple(
-                o for o in res.seen for q in (bd.pallet_centre(o.face_odom, fz.deck_depth_m),)
-                if o.name != cand.candidate_id and math.hypot(q[0] - at[0], q[1] - at[1]) > bd.SAME_OBJECT_M)}
+            # their size is the recognised pallet's, whatever the run takes the target to be (Codex round 2 P1-3)
+            self.others = {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
+                           "deck_width_m": getattr(fz.spec, "deck_width_m", None),
+                           "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
         if self._emit is not None:
             ranks = rw.b_ranked(res, view.correction) if cand.stage == "B" else {}
             pos, yaw = rw.projection_drift([cand.face_odom], fz.correction, view.correction)
@@ -900,14 +900,14 @@ class Recognition:
         hull_t = (hull.x_m, hull.y_m, hull.length_m, hull.width_m, hull.yaw_rad)
         area_t = (area.x_m, area.y_m, area.length_m, area.width_m, area.yaw_rad)
         stand_t = (stand.x_m, stand.y_m, stand.yaw_rad)
-        # what else was seen, under the registration's correction like ``pose`` (plan 2026-12-17 other pallets)
-        reg, others = self.registration, []
-        if reg is not None and reg.pallet_id == pallet_id and reg.stage == "B":
-            others = [{"name": o["id"], "x_m": o["pose"][0], "y_m": o["pose"][1], "yaw_rad": o["pose"][2],
-                       "depth_m": float(footprint[0]), "width_m": float(footprint[1]),
+        # what else was seen, in odom: each request puts it in the map under its own correction (plan 2026-12-17)
+        reg, others, kept = self.registration, [], self.others
+        if reg is not None and reg.pallet_id == pallet_id and reg.stage == "B" and kept is not None:
+            others = [{"name": o["id"], "odom": o["pose"], "depth_m": kept["deck_depth_m"],
+                       "width_m": float(footprint[1] if kept["deck_width_m"] is None else kept["deck_width_m"]),
                        "error_m": float(s.b_bounds["observed_pose_error_m"]),
                        "error_deg": float(s.b_bounds["observed_pose_error_deg"])}
-                      for o in self.other_pallets(pallet_id, reg.correction)]
+                      for o in self.other_pallets(pallet_id, (0.0, 0.0, 0.0))]
         # the planner's stop is the moved stand's (Codex 10b-2 impl round 5 P2): the lens that much farther out
         return {"c_stop_distance_m": float(s.c_stop_distance_m) + back, "c_stop_nominal_m": float(s.c_stop_distance_m),
                 "lens_to_fork_tip_m": lens_to_tip,

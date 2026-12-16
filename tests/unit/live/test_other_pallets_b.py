@@ -12,7 +12,7 @@ from forklift_core.perception import bundled_decision as bd
 from forklift_core.planning import plan_worker
 
 from test_real_loop_b_mission import b_rig, b_submitted, run_until
-from test_real_loop_recognition import DEPTH, PID, b_registered, status
+from test_real_loop_recognition import DEPTH, PID, b_registered, set_correction, status
 
 
 def entry(x, y, *, low=False, reasons=(), yaw=0.0):
@@ -133,3 +133,43 @@ def test_the_end_reason_names_it():
     core._prepare_answer(p, None, True, {"result": bad, "b": {}}, 1.0)  # noqa: SLF001
     assert [e[2] for e in ends] == ["prepare:known:blocked_by_pallet:B2,S3:approach:no_path",
                                     "prepare:known:approach:no_path"]
+
+
+def test_a_moved_correction_moves_them_in_the_next_request():
+    """Codex round 2 P1-1: the frozen submit is asked again under the correction of then."""
+    r = with_others(b_rig(), (1.75, 0.50))
+    b_submitted(r)
+    run_until(r, lambda: any(n == "plan_approach" for n, _ in r.jobs.submitted))
+    first = planned(r)[0]["kwargs"]["others"][0]
+    corr = (-0.04, 0.01, 0.0)
+    set_correction(r, corr)
+    asked = []
+    r.core.prepare_request = lambda t, rear, inputs, payload, **kw: asked.append(payload)
+    r.core.known_pallet_refusal = lambda: None
+    r.core.b_approach_request(1.0, (0.0, 0.0, 0.0), {"scenario": r.loop.base_scenario, "pickup_bounds": None},
+                              r.loop.frozen.pose, None, r.loop.frozen.b)
+    (o,) = asked[0]["kwargs"]["others"]
+    assert (o.x_m - first.x_m, o.y_m - first.y_m) == pytest.approx(corr[:2], abs=1e-6)
+
+
+def test_their_size_is_the_recognised_pallets_not_the_runs_target():
+    r = with_others(b_rig(), (1.75, 0.50))
+    for kind in list(r.core.targets.shapes):
+        r.core.targets.shapes[kind] = (0.60, 0.40)
+    b_registered(r)
+    (o,) = r.loop._b_inputs_for(PID)["others"]  # noqa: SLF001
+    assert (o["depth_m"], o["width_m"]) == (DEPTH, 0.42)
+
+
+def test_a_second_pallet_read_beside_the_registered_one_is_kept_however_near():
+    r = with_others(b_rig(), (1.75, 0.19))
+    b_registered(r)
+    assert len(r.loop.recognition.others["rows"]) == 1
+
+
+def test_the_running_bs_close_pass_is_in_the_status():
+    r = b_rig()
+    r.core.mission_kind, r.core.b_plan = "B", {"warnings": ["other_pallet_close"]}
+    assert r.loop.real_status(r.now)["b_mission_warnings"] == ["other_pallet_close"]
+    r.core.mission_kind = "A"
+    assert r.loop.real_status(r.now)["b_mission_warnings"] == []
