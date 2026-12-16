@@ -71,7 +71,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       // without the camera the vehicle takes a start only under its pocket bypass (plan D5): on first, seen on, then the
       // confirmation -- of what was on screen at the press, which the vehicle still compares with its own
       for (const check of placementOf(st).start_bypass ?? []) {
-        if ((await ask("check_bypass", { check, on: true }))?.t !== "ack") return undefined;
+        if ((await ask("check_bypass", { check, on: true, for_start: true }))?.t !== "ack") return undefined;
         for (const t0 = performance.now(); !status()?.bypassed?.includes(check);) {
           if (performance.now() - t0 > BYPASS_MS) return say("차가 아직 준비되지 않았습니다 · 다시 누르세요");
           await new Promise((r) => { setTimeout(r, 50); });

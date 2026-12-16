@@ -461,12 +461,13 @@ def test_the_one_put_down_is_known_again_by_where_the_camera_saw_it(monkeypatch)
     assert book.pallets["P-S10-2"].pose is None and pl.under["P-S10-2"] == "pallet"
 
 
-@pytest.mark.parametrize("how", ["mission", "never_began", "operators_own"])
-def test_the_bypass_a_raised_pick_needed_goes_with_it(monkeypatch, how):
-    """Codex PR-6 rounds 1 and 2: the next pick stands on the floor, with the camera's own check again -- after the
-    mission, or when the submit was refused and another pallet is placed. One the operator turned on before stays."""
+@pytest.mark.parametrize("how, left", [("mission", False), ("never_began", False), ("placed_in_the_same_tick", False),
+                                       ("operators_own", True), ("operators_before_the_start", True)])
+def test_the_bypass_a_raised_pick_needed_goes_with_it(monkeypatch, how, left):
+    """Codex PR-6 rounds 1 to 3: the next pick stands on the floor, with the camera's own check again -- after the
+    mission, or when the submit was refused and another pallet is placed. One the operator turned on stays."""
     r = full_rig()
-    loop, core, raised = r.loop, r.core, how != "operators_own"
+    loop, core, raised = r.loop, r.core, how != "placed_in_the_same_tick"
     loop.depth_source = object()
     monkeypatch.setattr(core, "_raised_plan", lambda: object() if raised else None)
     monkeypatch.setattr(loop, "_bypass_refusal", lambda lease, now: None)
@@ -475,16 +476,18 @@ def test_the_bypass_a_raised_pick_needed_goes_with_it(monkeypatch, how):
         loop._bypass_pending[:] = pending  # noqa: SLF001
         loop._apply_bypass(r.now)  # noqa: SLF001
         return "d5_pocket" in loop.bypass
-    assert head(("d5_pocket", True, "lease"))
-    raised = True
-    assert head() and head()
-    if how != "never_began":
+    if left:
+        assert head(("d5_pocket", True, "lease", False))
+    if how != "operators_own":
+        assert head(("d5_pocket", True, "lease", True)) == raised
+    assert head() == raised
+    if how in ("mission", "operators_before_the_start"):
         was, core.commands.status = core.commands.status, "running"
         assert head()
         core.commands.status = was
     else:
         raised = False
-    assert head() == (how == "operators_own")
+    assert head() == left
 
 
 def test_of_two_put_down_side_by_side_only_the_one_the_camera_took_is_the_pick(monkeypatch):

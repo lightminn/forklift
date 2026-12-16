@@ -1112,16 +1112,16 @@ class RealLoop:
         self.core.d5_bypassed = "d5_pocket" in self._tick_bypass  # 5d (7.2): read by the core's first-frame stand
 
     def _apply_pending(self, now_ns: int) -> None:
-        for check, on, lease_id in self._bypass_pending:
+        for check, on, lease_id, for_start in self._bypass_pending:
             why = self._bypass_refusal(lease_id, now_ns)
             if why is not None:
                 # still off, no mission, the same lease -- else not applied (r4 P1, P2-1); real_status shows the set
                 self.bypass_events.append({"ns": int(now_ns), "event": f"bypass_dropped:{why}", "check": check,
                                            "on": bool(on), "lease_id": lease_id})
                 continue
-            if check == "d5_pocket":
-                self._raised_bypass = "set" if on and check not in self.bypass and self._raised_start() else \
-                    (self._raised_bypass if on else None)
+            if check == "d5_pocket" and not (for_start and check in self.bypass):  # already on: whoever turned it on
+                self._raised_bypass = "set" if on and for_start and self.placement is not None \
+                    and self.depth_source is not None else None
             if on:
                 self.bypass.add(check)
             else:
@@ -1479,7 +1479,8 @@ class RealLoop:
             refusal = self._bypass_refusal(lease_id, now_ns)  # at the instant it is taken (r6 P3-1)
             if refusal is not None:
                 return refusal, {}
-            self._bypass_pending.append((check, bool(msg["on"]), lease_id))  # applied at the next tick head (r3)
+            # applied at the next tick head (r3); ``for_start``: a press of the page's start asked, not the operator
+            self._bypass_pending.append((check, bool(msg["on"]), lease_id, msg.get("for_start") is True))
             return None, {"applies": "next_tick"}
         if kind in ("relocalize_confirm", "relocalize_declare"):
             return self._attempt_request(kind, msg, now_ns)
