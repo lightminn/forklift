@@ -3639,11 +3639,15 @@ class MissionCore:
             self.hooks.dump_tracking("timeout", ms.last_tracking)
         self.hooks.require(elapsed < limit, f"Tracking timeout in {ms.phase}")
 
+    _slam_standing = False  # the real loop's word of this tick (``slam_stand``); the simulation never says it, so its
+    # recorded ticks read the tracker as before
+
     def _goal_hold_due(self, signed_speed: float) -> bool:
-        """The phase's final goal is within the SLAM hold's window (``follow``'s last rule)."""
+        """The SLAM is tracking and the phase's final goal within its hold's window (``follow``'s last rule)."""
         ms = self.ms
         return (
             ms.phase in ("observe", "approach", "transport", "return_home")
+            and self.slam["tracker"].mode == "tracking"
             and self.trackers[ms.phase].remaining_to_goal_m()
             <= max(0.5 + signed_speed**2 / (2 * self.settings["drive_acceleration_mps2"]),
                    self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M
@@ -3667,8 +3671,7 @@ class MissionCore:
         real_diag_ = self.real_transport_core()
         if real_diag_:
             trackers[ms.phase].keep_endpoint = True  # D1: the update's own leg-end judgement (records only)
-        if slam is not None and getattr(slam["tracker"], "stand_odom", None) is not None \
-                and slam["tracker"].mode == "tracking" and self._goal_hold_due(signed_speed):
+        if self._slam_standing and slam is not None and self._goal_hold_due(signed_speed):
             # the real truck at a stand this near the goal: the correction its stand kept back goes in before the
             # follower reads the pose -- an arrival is judged and held on the latest one (Codex on #948)
             if self.slam_stand(t, False):
@@ -3734,7 +3737,6 @@ class MissionCore:
         if (
             slam is not None
             and not retry_stand_
-            and slam["tracker"].mode == "tracking"
             and self._goal_hold_due(signed_speed)
         ):
             # The window grows with the braking distance (Codex v3.5 P2:
@@ -3747,7 +3749,7 @@ class MissionCore:
             # the capture). Released at settle as before.
             # A correction the truck's stand kept back goes in first (the goal is a map pose) and the hold begins on
             # the next tick; the grid it re-projects is installing, so nothing drives on this tick's older pose.
-            if not self.slam_stand(t, False):
+            if not (self._slam_standing and self.slam_stand(t, False)):
                 self.hold_slam(t, held_frame_pallet=False)
                 slam["holds"].append(
                     {"phase": ms.phase, "time_s": t, "event": "hold", "error": slam_error()}
@@ -6818,6 +6820,7 @@ class MissionCore:
         the tick's replies (the pose read here is as fresh as they make it); the correction it lets in as the truck
         starts re-projects the grid as a reply's does. True: one came in."""
         tracker, obstacle, hooks = self.slam["tracker"], self.obstacle, self.hooks
+        self._slam_standing = bool(standing)
         set_stand = getattr(tracker, "set_stand", None)  # the tests' own trackers have none
         if set_stand is None or not set_stand(hooks.slam_odom_base() if standing else None) or obstacle is None:
             return False
