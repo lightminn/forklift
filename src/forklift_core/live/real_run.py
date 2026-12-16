@@ -98,7 +98,7 @@ def operating_verdict(end: dict, closing, reason, results, *, mode: str, insert_
         # the deadline and a signal too: a run that went on after its transport ends there (map placement D8)
         code, why = exit_verdict(closing, reason, results, ("mission_done", "deadline", "signal"), full_transport=True,
                                  insert_record=insert_record, closes_under_way=closes_under_way, operating=True)
-        if code == EXIT_OK and (end.get("end_snapshot") or {}).get("mission_id") is not None:
+        if code == EXIT_OK and (end.get("end_snapshot") or {}).get("status") in RealLoop.MISSION_ACTIVE:
             code, why = EXIT_NOT_DONE, reason  # turned off in the middle of the next one
         verdict = "done" if code == EXIT_OK else ("not_done" if why == reason else why)
     else:

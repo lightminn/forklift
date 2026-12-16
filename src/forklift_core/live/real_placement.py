@@ -138,9 +138,13 @@ class MapPlacement:
 
     # --- what was put down before (D8) --------------------------------------------------------------------------
     def _is_pick(self, put: dict) -> bool:
-        """The placed pallet is this very one, placed (or then seen by the camera) where it was put down."""
-        return self.pallet is not None and any(math.dist(put["pose"][:2], at[:2]) < min(self.size) / 2
-                                               for at in (self.pallet["pose"], self._seen) if at is not None)
+        """The placed pallet is this very one: the nearest to where the camera registered it, else to where it was
+        placed. One at most -- the one beside it stays an obstacle (Codex PR-6 round 2 P1-1)."""
+        if self.pallet is None:
+            return False
+        at = (self._seen or self.pallet["pose"])[:2]
+        near = min(self.put, key=lambda p: math.dist(p["pose"][:2], at), default=None)
+        return near is put and math.dist(put["pose"][:2], at) < min(self.size) / 2
 
     def _camera_pose(self, loop) -> list | None:
         seen = loop.core.targets.pallets[self.pallet_id].pose
@@ -341,6 +345,8 @@ class MapPlacement:
 
     def close(self) -> bool:
         """Whether the file's writer ended, the last state written."""
+        if self.put != self._kept.get(sp.PUT, []):
+            self._save(None)  # moved by a correction since its settled answer (Codex PR-6 round 2 P1-2)
         if self.judge is not None:
             self.judge.close()
         return self._writer is None or self._writer.close()

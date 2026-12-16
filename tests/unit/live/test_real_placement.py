@@ -431,6 +431,8 @@ def test_what_the_mission_put_down_is_in_the_file_while_the_truck_goes_home(tmp_
     r.core._applied_now = lambda: (moved[0] + 0.2, moved[1], moved[2])  # noqa: SLF001
     r.loop.placement.note(r.loop)
     assert r.loop.placement.put[0]["pose"][:2] == pytest.approx([at[0] + 0.2, at[1]])
+    assert r.loop.placement.close()  # the signal's end: the file has it where it is known to be now (round 2 P1-2)
+    assert read_placements(tmp_path, "map-1")[0]["put_down"][0]["pose"][:2] == pytest.approx([at[0] + 0.2, at[1]])
 
 
 def test_a_pallet_put_down_in_an_earlier_run_is_picked_off_the_floor(tmp_path):
@@ -459,19 +461,48 @@ def test_the_one_put_down_is_known_again_by_where_the_camera_saw_it(monkeypatch)
     assert book.pallets["P-S10-2"].pose is None and pl.under["P-S10-2"] == "pallet"
 
 
-def test_the_bypass_a_raised_pick_needed_goes_with_it():
-    """Codex PR-6 round 1 P2-8: the next pick stands on the floor, with the camera's own check again."""
+@pytest.mark.parametrize("how", ["mission", "never_began", "operators_own"])
+def test_the_bypass_a_raised_pick_needed_goes_with_it(monkeypatch, how):
+    """Codex PR-6 rounds 1 and 2: the next pick stands on the floor, with the camera's own check again -- after the
+    mission, or when the submit was refused and another pallet is placed. One the operator turned on before stays."""
     r = full_rig()
-    loop, core = r.loop, r.core
-    for depth, left in ((object(), set()), (None, {"d5_pocket"})):
-        loop.depth_source, loop.bypass = depth, {"d5_pocket"}
-        plan, core._raised_plan = core._raised_plan, lambda: object()  # noqa: SLF001
-        status_, core.commands.status = core.commands.status, "running"
+    loop, core, raised = r.loop, r.core, how != "operators_own"
+    loop.depth_source = object()
+    monkeypatch.setattr(core, "_raised_plan", lambda: object() if raised else None)
+    monkeypatch.setattr(loop, "_bypass_refusal", lambda lease, now: None)
+
+    def head(*pending):
+        loop._bypass_pending[:] = pending  # noqa: SLF001
         loop._apply_bypass(r.now)  # noqa: SLF001
-        assert loop.bypass == {"d5_pocket"}
-        core._raised_plan, core.commands.status = plan, status_  # noqa: SLF001
-        loop._apply_bypass(r.now)  # noqa: SLF001
-        assert loop.bypass == left
+        return "d5_pocket" in loop.bypass
+    assert head(("d5_pocket", True, "lease"))
+    raised = True
+    assert head() and head()
+    if how != "never_began":
+        was, core.commands.status = core.commands.status, "running"
+        assert head()
+        core.commands.status = was
+    else:
+        raised = False
+    assert head() == (how == "operators_own")
+
+
+def test_of_two_put_down_side_by_side_only_the_one_the_camera_took_is_the_pick(monkeypatch):
+    """Codex PR-6 round 2 P1-1: tapped on one, the other registered: the tapped one stays an obstacle."""
+    from forklift_core.live.real_assembly import register_pallet
+
+    side = min(full_rig().loop.placement.size) / 2 + 0.1
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]},
+                                     {"id": "P-S10-3", "pose": [2.0, 1.0 + side, 0.0]}]})
+    pl, book = r.loop.placement, r.core.targets
+    r.tick(2)
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.0, 1.0, 0.0]})[0] is None
+    assert pl.under["P-S10-2"] == "pallet" and pl.under["P-S10-3"] != "pallet"
+    monkeypatch.setattr(r.loop, "registration_stage", lambda pid: "B")
+    register_pallet(r.core, PID, (2.0, 1.0 + side, 0.0))
+    r.tick(1)
+    assert pl.under["P-S10-3"] == "pallet" and pl.under["P-S10-2"] != "pallet"
+    assert book.pallets["P-S10-3"].pose is None and book.pallets["P-S10-2"].pose is not None
 
 
 def test_what_was_put_down_is_there_on_the_next_run():

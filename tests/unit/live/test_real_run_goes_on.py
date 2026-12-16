@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from forklift_core.live import real_run as rr
+from forklift_core.live.real_loop import mission_done
 
 DONE = {"outcome": "done", "reason": "complete"}
 B_END = {"outcome": "done", "reason": "approach_only_done"}
@@ -71,9 +72,16 @@ def test_the_last_transport_decides_what_a_run_ended_by_hand_or_its_time_was(res
 
 
 @pytest.mark.parametrize("snapshot, want", [({"mission_id": None, "status": "idle"}, "done"),
+                                            ({"mission_id": "m1", "status": "done"}, "done"),  # ended on that tick
                                             ({"mission_id": "m2", "status": "running"}, "not_done")])
 def test_a_run_turned_off_in_the_middle_of_the_next_mission_is_not_done(snapshot, want):
     """Codex PR-6 round 1 P2-5."""
     end = {"reason": "signal", "end_snapshot": snapshot}
     code = rr.operating_verdict(end, "confirmed", "signal", [DONE], mode="full", insert_record=CLOSED, closes_under_way=())
     assert end["verdict"] == want and (code == rr.EXIT_OK) == (want == "done")
+
+
+def test_a_camera_approach_that_was_not_collected_is_no_success():
+    """Codex PR-6 round 2 P2-5: only one that ended cleanly leaves the transport before it as the last word."""
+    near = {"outcome": "done", "reason": "approach_only_done"}
+    assert mission_done([DONE, near]) and not mission_done([DONE, {**near, "collect_failed": "RuntimeError: end_reset"}])

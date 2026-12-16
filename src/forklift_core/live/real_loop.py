@@ -319,7 +319,7 @@ def mission_done(results) -> bool:
     ``complete`` and its collection held (a ``collect_failed`` entry is no success). PR-c2 C6: B's
     ``approach_only_done`` is no end -- the session stays open for C, and after a transport it changes nothing (map
     placement D8: a run goes on to the next pallet)."""
-    rows = [r for r in results if r.get("reason") != "approach_only_done"]
+    rows = [r for r in results if r.get("reason") != "approach_only_done" or r.get("collect_failed")]
     return (bool(rows) and rows[-1].get("outcome") == "done" and rows[-1].get("reason") == "complete"
             and not rows[-1].get("collect_failed"))
 
@@ -425,7 +425,8 @@ class RealLoop:
         self.run_deadline_ns: int | None = None
         # map placement D8: the arbiter's stops counted at a mission's clean end; the same later: nobody pressed STOP since
         self._clean_end_stops: int | None = None
-        self._raised_pick = False  # the running mission picks off a support: the D5 bypass it needed goes with it
+        # the D5 bypass a raised pick's start turned on: None, "set", then "used" by its mission -- it goes with it
+        self._raised_bypass: str | None = None
         self._not_still: list = []  # what the last still judgement lacked (an operator check's dropped row names it)
         self._checks_told = 0  # the core's operator_checks rows already in the record
         self.run_ends_ns: int | None = None  # the planned end, also while a mission puts the deadline off (status)
@@ -1093,11 +1094,11 @@ class RealLoop:
             self._apply_pending(int(self.clock()))  # the lease judged at the instant it applies (r8 P2)
         self._bypass_pending.clear()
         active_ = self.core.commands.status in self.MISSION_ACTIVE
-        if active_ and self.placement is not None and self.depth_source is not None:
-            self._raised_pick |= self.core._raised_plan() is not None  # noqa: SLF001
-        elif self._raised_pick and not active_:
-            # the start turned it on for that pick (``_start_bypass``): the next one may stand on the floor
-            self._raised_pick = False
+        if active_ and self._raised_bypass is not None:
+            self._raised_bypass = "used"
+        elif self._raised_bypass == "used" or (self._raised_bypass == "set" and not self._raised_start()):
+            # that pick is over, or never began and another pallet is placed: the next one may stand on the floor
+            self._raised_bypass = None
             if "d5_pocket" in self.bypass:
                 self.bypass.discard("d5_pocket")
                 self.bypass_events.append({"ns": int(now_ns), "event": "bypass_off:raised_pick_over",
@@ -1118,6 +1119,9 @@ class RealLoop:
                 self.bypass_events.append({"ns": int(now_ns), "event": f"bypass_dropped:{why}", "check": check,
                                            "on": bool(on), "lease_id": lease_id})
                 continue
+            if check == "d5_pocket":
+                self._raised_bypass = "set" if on and check not in self.bypass and self._raised_start() else \
+                    (self._raised_bypass if on else None)
             if on:
                 self.bypass.add(check)
             else:
@@ -1198,6 +1202,11 @@ class RealLoop:
             self._register_region = None
         if self.recognition is not None:
             self.recognition.note_origin(pallet_id, "A", self._register_serial, int(self.core.targets.revision))
+
+    def _raised_start(self) -> bool:
+        """The placed pallet stands on a support and the run has the camera's depth: the D5 bypass is this pick's."""
+        return (self.placement is not None and self.depth_source is not None
+                and self.core._raised_plan() is not None)  # noqa: SLF001
 
     def _start_bypass(self) -> list:
         """What a start of the placed (A) pallet needs on first (map placement D5): the D5 bypass where the run has no
