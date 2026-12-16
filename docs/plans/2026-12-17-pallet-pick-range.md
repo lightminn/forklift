@@ -25,7 +25,7 @@
 4. **손으로 찍은 팔레트의 B 출발 기준은 관측할 때 차가 서 있던 자리다.** `b_observe_rear` 는 찍은 값에서 나온 안내라 몇십 cm 틀릴 수 있고, 그 자리를 출발로 두면 확인 영역이 차를 덮지 못한다.
 5. **C 는 B 가 등록한 팔레트 둘레 ±0.15 m·±15° 만 본다.** 이 범위는 얼굴들과 같은 보정으로 옮긴다(`rw.c_range`). 넓은 범위를 그대로 쓰면 옆 팔레트가 `c_ambiguous` 로 삽입을 막는다.
 6. **후보가 둘 이상이면 고르지 않는다.** 확정 후보가 있어도 저신뢰 후보까지 모두 내보내고 `suggested` 를 전부 끈다. 중심이 0.20 m 안이고 **같은 프레임에 함께 읽힌 적이 없는** 판독만 같은 물체로 보고 하나만 낸다. 범위 밖 물체도 이유와 함께 보인다. 등록은 지금처럼 운용자의 후보 ID 로만 된다.
-7. **어디로 옮길지 값으로 낸다.** `real_status.recognition.guide` = `{state, lens_face_m, stand, move}`. `state` 는 `ok`·`too_near`·`too_far`·`out_of_view`·`oblique`. 앞면이 시선에서 30° 넘게 벌어져 있으면 `oblique` 다. 관측을 막지 않는다. 관측 거리 밖에서 본 후보는 줄마다 그 후보 기준의 `guide` 를 함께 낸다. 찍은 자리에서 떨어진 거리는 `placed_off_m` 이다.
+7. **어디로 옮길지 값으로 낸다.** `real_status.recognition.guide` = `{state, lens_face_m, stand, move}`. `state` 는 `ok`·`too_near`·`too_far`·`out_of_view`·`oblique`. 앞면이 시선에서 30° 넘게 벌어져 있으면 `oblique` 다. 관측을 막지 않는다. 찍은 팔레트의 `stand` 는 렌즈–앞면 1.60 m 다(`PICK_OBSERVE_M`): 실촬영은 1.5 m 가 5/6, 2.0 m 가 2/6 을 읽었다. 1.60 m 자체의 실촬영은 없다. 관측 거리 밖에서 본 후보는 줄마다 그 후보 기준의 `guide` 를 함께 낸다. 찍은 자리에서 떨어진 거리는 `placed_off_m` 이다.
 
 ## 3. 바뀌는 곳
 

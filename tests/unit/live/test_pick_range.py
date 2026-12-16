@@ -27,7 +27,7 @@ def test_a_pick_is_a_wider_range_with_a_new_revision_each_time():
     rng, rev, rear = r.recognition_range("P")
     assert (rng.x, rng.y, rng.yaw, rng.half_m, rng.half_deg, rng.picked) == (3.2, 0.4, 0.3, 0.5, 45.0, True)
     assert rev == a != site[1]
-    assert math.dist(rear[:2], (3.2, 0.4)) == pytest.approx(0.15 + 1.75 + 0.6 + 0.34) and rear[2] == 0.3
+    assert math.dist(rear[:2], (3.2, 0.4)) == pytest.approx(0.15 + pg.PICK_OBSERVE_M + 0.6 + 0.34) and rear[2] == 0.3
     assert r.place("P", (3.2, 0.4, 0.3), source="map") != a  # the same pose again is a new pick
     r.clear("P")
     assert r.recognition_range("P") is None and r.guide("P", (0.0, 0.0, 0.0)) is None
@@ -196,6 +196,15 @@ def test_c_is_judged_around_bs_pallet_under_any_correction():
         assert (rng.x, rng.y, rng.yaw) == pytest.approx(rw.compose(corr, (1.90, 0.0, 0.0))) and rng.half_m == 0.15
     fz.range_map = bd.Range(2.4, 0.4, 0.0, 0.15, 15.0)
     assert rw.c_range(fz, (0.3, 0.0, 0.0)) is fz.range_map
+
+
+def test_a_picked_pallets_stand_is_nearer_than_the_taped_ones():
+    r = feed.PlacementRanges(centre=(3.0, 0.0, 0.0), **KW)
+    taped = r.guide("P", (0.0, 0.0, 0.0))["stand"][0]
+    r.place("P", (3.0, 0.0, 0.0), source="map")
+    picked = r.guide("P", (0.0, 0.0, 0.0))["stand"][0]
+    assert picked - taped == pytest.approx(KW["b_observe_distance_m"] - pg.PICK_OBSERVE_M)
+    assert r.b_observe_rear[0] == pytest.approx(picked)
 
 
 # --- the guide -------------------------------------------------------------------------------------------------------
