@@ -121,6 +121,13 @@ def test_a_straight_is_judged_the_same_however_it_is_cut():
         for x in (i / 500 for i in range(501))), abs=1e-4)
 
 
+@pytest.mark.parametrize("shift", [0.0, 0.02, 0.1, 0.37])
+def test_exactly_touching_is_a_touch_wherever_the_map_starts(shift):
+    """Codex round 4 P2-1."""
+    path = [(shift, 0.0, 0.0), (shift + 0.5, 0.0, 0.0)]
+    assert op.touched(op.gaps(path, PARTS, [pallet(shift + 0.5 + 1.29 + D / 2, 0.0)])) == ("B2",)
+
+
 def test_a_turn_within_the_error_is_warned_of():
     got = plan((pallet(-0.47, 0.48),))
     assert got.plan.success and got.other_gaps["B2"] > 0.12 and "other_pallet_close" in got.warnings

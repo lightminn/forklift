@@ -48,6 +48,38 @@ def test_a_reading_of_one_frame_does_not_move_a_repeated_one():
         assert seen([a], second, []) == [((1.25, 0.0, 0.0), 2)]
 
 
+def test_both_of_two_drifting_pallets_stay():
+    """Codex round 4 P1-1: the nearest pair first would leave the other two unpaired."""
+    got = seen([entry(1.22, 0.0), entry(1.52, 0.0)], [entry(1.06, 0.0), entry(1.36, 0.0)])
+    assert sorted(f[0] for f, _ in got) == pytest.approx([1.14, 1.44])
+
+
+def test_the_pairing_is_the_largest_then_the_nearest():
+    import itertools
+    import random
+
+    rnd = random.Random(3)
+    for _ in range(300):
+        n, m = rnd.randint(1, 4), rnd.randint(1, 4)
+        cost = {(i, j): rnd.random() for i in range(n) for j in range(m) if rnd.random() < 0.6}
+        got = bd._pairs(cost)  # noqa: SLF001
+        assert len(set(got.values())) == len(got) and all((i, j) in cost for j, i in got.items())
+        every = [[(i, j) for i, j in zip(p, range(m)) if (i, j) in cost]
+                 for p in itertools.permutations([*range(n), *[None] * m], m)]
+        want = min((-len(q), sum(cost[x] for x in q)) for q in every)
+        assert (-len(got), sum(cost[i, j] for j, i in got.items())) == pytest.approx(want)
+
+
+def test_a_turned_map_gives_the_same_place():
+    """Codex round 4 P1-2."""
+    frames = [bd.FrameRead((entry(*q),)) for q in ((1.26, -0.085), (1.26, 0.085), (1.34, 0.0))]
+    (a,) = bd.seen_pallets(frames, deck_depth_m=DEPTH)
+    for turn in (0.5, math.pi / 4, -2.0):
+        corr = (0.3, -0.2, turn)
+        (b,) = bd.seen_pallets([bd.moved(f, corr) for f in frames], deck_depth_m=DEPTH)
+        assert rw.compose(rw.inverse(corr), b.face) == pytest.approx(a.face)
+
+
 def test_a_row_names_only_the_object_it_shares_readings_with():
     """Codex round 3 P2-3: a row of one frame beside a pallet read twice does not take it."""
     a, b = entry(1.75, 0.0), entry(1.75, 0.19, low=True, yaw=0.7)

@@ -14,7 +14,8 @@ import numpy as np
 
 from forklift_core.planning.geometry import Rectangle
 
-TOUCH_M = 0.001              # a gap not shown to be more than this is a touch
+TOUCH_M = 0.001              # on a turn, a gap not shown to be more than this is a touch
+ROUNDING_M = 1e-9            # a distance this small is none
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,7 @@ def part_gap(poses, part, rectangle: Rectangle) -> float:
             m = _between(a, b, 0.5)
             dm, half_move = polygon_distance(_box(m, part), rect), _travel(a, m, reach)
             todo += [(a, da, m, dm, half_move), (m, dm, b, db, half_move)]
-    return float(best)
+    return float(best) if best > ROUNDING_M else 0.0
 
 
 def gaps(poses, parts, others) -> dict:

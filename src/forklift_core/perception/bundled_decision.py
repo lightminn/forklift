@@ -483,36 +483,53 @@ class Seen:
     reads: tuple  # (frame, Entry) each
 
 
+def _pairs(cost: dict) -> dict:
+    """j -> i, one to one over the allowed pairs ``cost`` ((i, j) -> distance): as many as there can be, and of those
+    the least distance in all (shortest augmenting paths; a greedy nearest first can leave a pair out)."""
+    of_j: dict = {}
+    while True:
+        of_i = {i: j for j, i in of_j.items()}
+        best = {("i", i): (0.0, None) for i, _ in cost if i not in of_i}
+        for _ in range(2 * len(cost) + 1):
+            moved = False
+            for (i, j), d in cost.items():
+                a, b, w = (("j", j), ("i", i), -d) if of_j.get(j) == i else (("i", i), ("j", j), d)
+                if a in best and best[a][0] + w < best.get(b, (math.inf,))[0] - 1e-12:
+                    best[b], moved = (best[a][0] + w, a), True
+            if not moved:
+                break
+        ends = [(best["j", j][0], j) for j in {j for _, j in cost} if j not in of_j and ("j", j) in best]
+        if not ends:
+            return of_j
+        at = ("j", min(ends)[1])
+        while at is not None:  # back along the path: every "i" on it takes the "j" after it
+            before = best[at][1]
+            of_j[at[1]] = before[1]
+            at = best[before][1]
+
+
 def seen_pallets(reads, *, deck_depth_m: float) -> tuple:
     """Every object read as a pallet in ``OTHER_MIN_FRAMES`` frames (plan 2026-12-17: what the paths keep clear of,
     whatever the placement range says). Frame by frame, the readings with their pallet centre within ``SAME_OBJECT_M``
-    of an object's first are that object, the nearest pairs first and one to one -- two in one frame are two, in
-    whatever order they came (Codex round 3 P1). A face judged not to be a pallet's is left out, a blocked opening is
-    not."""
+    of an object's first are that object, one to one (``_pairs``) -- two in one frame are two, in whatever order they
+    came (Codex rounds 3-4 P1). A face judged not to be a pallet's is left out, a blocked opening is not."""
     not_one = set(HARD_REASONS) - {"opening_blocked"}
     groups: list[tuple] = []  # (the first's centre, [(frame, Entry)])
     for k, r in enumerate(reads):
         new = [(pallet_centre((e.x, e.y, e.yaw), deck_depth_m), e) for e in r.entries
                if not e.evidence_only and not set(e.reasons) & not_one
                and all(math.isfinite(v) for v in (e.x, e.y, e.yaw))]
-        pairs = sorted((math.hypot(at[0] - g[0][0], at[1] - g[0][1]), i, j)
-                       for i, g in enumerate(groups) for j, (at, _) in enumerate(new))
-        took, used = set(), set()
-        for d, i, j in pairs:
-            if d <= SAME_OBJECT_M and i not in took and j not in used:
-                groups[i][1].append((k, new[j][1]))
-                took.add(i)
-                used.add(j)
+        used = _pairs({(i, j): d for i, g in enumerate(groups) for j, (at, _) in enumerate(new)
+                       if (d := math.hypot(at[0] - g[0][0], at[1] - g[0][1])) <= SAME_OBJECT_M})
+        for j, i in used.items():
+            groups[i][1].append((k, new[j][1]))
         groups += [(at, [(k, e)]) for j, (at, e) in enumerate(new) if j not in used]
     out = []
     for _, g in groups:
         if len(g) < OTHER_MIN_FRAMES:
             continue
-        es = [e for _, e in g]
-        yaw0 = es[0].yaw
-        turn = float(np.median([math.atan2(math.sin(e.yaw - yaw0), math.cos(e.yaw - yaw0)) for e in es]))
-        out.append(Seen((float(np.median([e.x for e in es])), float(np.median([e.y for e in es])), yaw0 + turn),
-                        tuple(g)))
+        e = g[0][1]
+        out.append(Seen(_median(g, Range(e.x, e.y, e.yaw, 0.0, 0.0)), tuple(g)))  # along its own axes, in any frame
     return tuple(out)
 
 
