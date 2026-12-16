@@ -88,11 +88,10 @@ def test_who_counts(c_open):
 
 
 def test_the_target_lifted_is_no_obstacle_but_its_neighbour_is(c_open):
-    """Carried, the target has no pose: its last one still says which of them it was."""
+    """Carried, the target has no pose, so nothing is measured against where it was."""
     r = c_rig()
     c_submitted(r)
     put(r, "BESIDE", 0.0, 0.52)
-    put(r, "ON-IT", 0.02, 0.05)
     change(r, PID, last_pose=r.core.targets.pallets[PID].pose, pose=None, state="carried")
     assert names(r) == ["BESIDE"]
 
@@ -143,3 +142,37 @@ def test_the_withdraw_check_carries_them_to_the_worker(c_open):
     assert -1.0 < at.x_m < 0.8, at  # on the way back
     got = plan_worker._run("withdraw", payload)["result"]  # noqa: SLF001
     assert not got.success and got.other_pallets["blocking"] == ["BEHIND"]
+
+
+def test_a_correction_never_makes_the_target_of_a_neighbour(c_open):
+    """Codex PR B round 1 P1-3: what B saw moves with the correction, the carried target's last pose does not."""
+    r = with_others(c_rig(), (1.75 + 0.31, 0.0))
+    c_submitted(r)
+    before = names(r)
+    assert len(before) == 1
+    for target in ({}, {"last_pose": r.core.targets.pallets[PID].pose, "pose": None, "state": "carried"}):
+        change(r, PID, **target)
+        for x in (0.0, -0.17, -0.31):
+            r.tracker.applied = ((x, 0.0, 0.0), 0)
+            assert names(r) == before
+
+
+def test_an_unknown_size_is_the_runs_not_the_c_targets(c_open):
+    """Codex PR B round 1 P2-8: the same pallet before and after C's geometry is taken on."""
+    r = c_rig()
+    put(r, "P2", 0.0, 2.0)
+    c_submitted(r)
+    change(r, "P2", depth_m=None, width_m=None)
+    run = (r.core.geometry.pallet_depth_m, r.core.geometry.pallet_width_m)
+    (a,) = r.loop.others_on_route().pallets
+    run_until(r, lambda: r.core.ms.phase == "approach" or ended(r), limit=600)
+    assert r.core.geometry.pallet_depth_m != run[0]
+    (b,) = r.loop.others_on_route().pallets
+    assert (a.depth_m, a.width_m) == (b.depth_m, b.width_m) == run
+
+
+def test_a_stop_replan_keeps_its_ten_seconds(c_open):
+    r = c_rig()
+    put(r, "P2", 0.0, 2.0)
+    c_submitted(r)
+    assert r.core._stop_world(r.loop.base_scenario).others.budget_s * 2 < r.core.GRID_WAIT_S  # noqa: SLF001

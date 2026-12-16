@@ -3012,8 +3012,9 @@ class RealLoop:
     def others_on_route(self):
         """The pallets that are not this mission's target, for its plans (docs/plans/2026-12-17-other-pallets-as-
         obstacles.md): every other one in the book that has a pose, and what B saw beside the target, under the
-        correction applied now. None: none known, or no mission to plan. One standing on the target's own place is
-        the target (two pallets cannot), and is left out."""
+        correction applied now. None: none known, or no mission to plan. One in the book on the target's own place
+        is the target (two pallets cannot), and is left out while the target stands there: both are the map's, so a
+        correction moves neither from the other."""
         from forklift_core.live.real_recognition import truck_parts
         from forklift_core.planning.other_pallets import OtherPallet, OthersOnRoute
 
@@ -3022,19 +3023,20 @@ class RealLoop:
         if mission is None:
             return None
         pid, book, g = mission.pallet_id, core.targets.pallets, core.geometry
+        size = core._geometry_outside_c or g  # noqa: SLF001 -- a C mission's geometry is its target's alone
         out = [OtherPallet(p.pallet_id, float(p.pose.x_m), float(p.pose.y_m), float(p.pose.yaw_rad),
-                           float(p.depth_m or g.pallet_depth_m),
-                           float(p.width_m or g.pallet_width_m),
+                           float(p.depth_m or size.pallet_depth_m),
+                           float(p.width_m or size.pallet_width_m),
                            max(self.OTHER_PALLET_MIN_M, float(self.OTHER_PALLET_M if p.uncertainty_m is None
                                                               else p.uncertainty_m)), self.OTHER_PALLET_DEG)
                for p in book.values() if p.pallet_id != pid and p.pose is not None]
-        if rec is not None:
-            out += rec.others_for(pid, tuple(core._applied_now() or (0.0, 0.0, 0.0)), g)  # noqa: SLF001
         own = book.get(pid)
-        at = None if own is None else (own.pose or own.last_pose)
+        at = None if own is None else own.pose
         if at is not None:
             out = [o for o in out if math.hypot(o.x_m - at.x_m, o.y_m - at.y_m)
                    > min(o.depth_m, o.width_m, g.pallet_depth_m, g.pallet_width_m) / 2]
+        if rec is not None:
+            out += rec.others_for(pid, tuple(core._applied_now() or (0.0, 0.0, 0.0)), g)  # noqa: SLF001
         if not out:
             return None
         blades = None if rec is None else rec.s.fork_blades

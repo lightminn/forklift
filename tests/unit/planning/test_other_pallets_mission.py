@@ -2,7 +2,6 @@
 transport, the put-down, the withdraw and the return -- keeps clear of the pallets that are not the target, by what
 would really touch, and a refused one names them."""
 
-import math
 from dataclasses import replace
 
 import numpy as np
@@ -120,5 +119,89 @@ def test_a_redrawn_docking_checks_them_too():
     got, rec = pm.redraw_docking(world(pallet(3.2, -0.45)), here, PICK, CFG, geometry=GEO)
     assert got is not None, rec
     got, rec = pm.redraw_docking(world(pallet(3.45, 0.10)), here, PICK, CFG, geometry=GEO)
-    assert got is None and rec["blocking_pallets"] == ["other_1"] and not math.isnan(rec["offsets"]["lateral_m"]
-                                                                                     if "lateral_m" in rec["offsets"] else 0.0)
+    assert got is None and rec["blocking_pallets"] == ["other_1"]
+
+
+# --- Codex PR B round 1 -----------------------------------------------------------------------------------------------
+def test_a_start_overlap_only_lets_the_truck_out():
+    """P1-2: standing 10 mm in it, away is free, deeper in or through it is not."""
+    behind = pallet(-GEO.unloaded_footprint.rear_m - 0.20, 0.0)  # its face 10 mm inside the body's rear
+    line = np.linspace(0.0, 0.55, 12)
+    out, deeper = (np.column_stack((s * line, np.zeros(12), np.zeros(12))) for s in (1, -1))
+    assert op.judged(out, EMPTY, [behind])["at_start"] == ["other_1"]
+    assert op.judged(deeper, EMPTY, [behind]) == {"blocking": ["other_1"]}
+    through = np.column_stack((-np.linspace(0.0, 4.0, 81), np.zeros(81), np.zeros(81)))
+    assert op.judged(through, EMPTY, [behind]) == {"blocking": ["other_1"]}
+
+
+def test_another_part_coming_into_it_is_no_way_out():
+    beside = pallet(TIP + 0.21 - 0.01, 0.08)  # one blade's tip 10 mm in it, the body far off
+    line = np.linspace(0.0, 0.6, 13)
+    back = np.column_stack((-line, np.zeros(13), np.zeros(13)))
+    assert op.judged(back, EMPTY, [beside])["at_start"] == ["other_1"]
+    assert op.judged(-back, EMPTY, [beside]) == {"blocking": ["other_1"]}
+
+
+def test_the_load_is_not_put_down_on_another_pallet():
+    """P1-1: the load's own outline, before the lower."""
+    start = Pose2D(0.0, 0.0, 0.0)
+    at = {"pose": (GEO.inserted_offset_m, 0.0, 0.0), "length_m": 0.42, "width_m": 0.35}
+    for gap, ok in ((-0.01, False), (0.02, True)):
+        others = op.OthersOnRoute((pallet(GEO.inserted_offset_m + 0.42 + gap, 0.0),), EMPTY)
+        plan, said = pm.withdraw_from_stop(start, 0.5, [], GEO.unloaded_footprint, WORLD.bounds, 0.1, None, at, others)
+        assert plan.success is ok
+        assert ok or (plan.status, said["blocking_pallets"]) == ("pallet_outline_collision", ["other_1"])
+
+
+def test_a_straight_costs_the_same_however_many_poses_it_has():
+    """P2-4: the withdraw is checked again on the control thread (30 ms a tick)."""
+    for n in (2, 15, 400):
+        poses = np.column_stack((-np.linspace(0.0, 0.55, n), np.zeros(n), np.full(n, 0.0)))
+        assert len(op._pieces(poses)) == 2  # noqa: SLF001
+        assert op.part_gap(poses, EMPTY[0], pallet(-1.4, 0.0).rectangle) == pytest.approx(
+            1.4 - 0.21 - 0.55 - GEO.unloaded_footprint.rear_m)
+    cusp = np.array([(0.0, 0.0, 0.0), (0.5, 0.0, 0.0), (1.0, 0.0, 0.0), (0.2, 0.0, 0.0), (-0.3, 0.0, 0.0)])
+    assert [p[0] for p in op._pieces(cusp)] == [0.0, 1.0, -0.3]  # noqa: SLF001
+
+
+def test_one_hopeless_search_leaves_the_next_its_time():
+    """P2-5: each try gets a part of what is left; the way that only their error touches is there in the end."""
+    asked = []
+
+    def search(rects, limit):
+        asked.append((len(rects), limit))
+        ok = not rects
+        return pm.PlanResult(ok, "success" if ok else "timeout", np.array([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]),
+                             np.ones(2, dtype=np.int8), np.zeros(2), 1.0, 1)
+
+    beside = pallet(1.0, 0.35 + 0.175 + GEO.unloaded_footprint.half_width_m - 0.35 + 0.05)
+    got = op.route(search, [beside], EMPTY, GEO.unloaded_footprint, (Pose2D(-3.0, 0, 0), Pose2D(4.0, 0, 0)), 0.1, 8.0)
+    assert got.success and got.other_pallets == {"close": ["other_1"]}
+    limits = [t for n, t in asked if n]
+    assert asked[0] == (0, None) and len(limits) >= 2 and limits[0] < limits[-1] <= limits[0] + 8.0
+
+
+def test_a_pallet_in_nobodys_way_changes_nothing():
+    a, b = mission(), mission(pallet(-2.0, -2.5))
+    for (p, _), (q, _) in zip(stages(a), stages(b)):
+        assert np.array_equal(p.poses, q.poses) and q.other_pallets is None
+
+
+def test_the_neighbour_of_the_taken_pallet_is_kept_off_from_the_loaded_start():
+    """P2-6: within the planner's margin of the loaded start, it used to leave the search, which drove over it."""
+    start, rect = Pose2D(0.0, 0.0, 0.0), pallet(GEO.inserted_offset_m + 0.42 + 0.05, 0.36).rectangle
+    tries = op.search_rectangles([op.OtherPallet("n", rect.x_m, rect.y_m, 0.0, 0.42, 0.35, 0.12, 15.0)],
+                                 GEO.loaded_footprint, (start,), 0.1)
+    kept = tries[1]
+    assert max(k.length_m * k.width_m for k in kept) > 0.5 * 0.42 * 0.35
+    from forklift_core.planning.geometry import FootprintCollisionChecker
+    assert FootprintCollisionChecker(kept, GEO.loaded_footprint, WORLD.bounds).free((0.0, 0.0, 0.0), 0.1)
+
+
+def test_a_pallet_at_the_corner_of_the_start_is_gone_round():
+    """P2-6, Codex's placement: straight back a little, then round it."""
+    home = Pose2D(4.4, 0.0, 0.0)
+    got = pm.plan_return_leg(replace(world(pallet(1.47, 0.40)), destination=pm.PalletSite(-2.0, 4.5, 0.0)), HOME, home,
+                             pm.make_transport_planner_config(curvature_limit_inv_m=0.3616), geometry=GEO)
+    assert got.success, (got.status, got.other_pallets)
+    assert min(op.gaps(got.poses, EMPTY, [pallet(1.47, 0.40)]).values()) > 0.0

@@ -143,10 +143,15 @@ def moved_slot_props(prepared_destination, world) -> list:
     return props
 
 
-def named_failure(plan) -> str:
-    """A failed leg's status, the pallets in its way named first (docs/plans/2026-12-17-other-pallets-as-obstacles.md)."""
+def blocked_by(plan) -> str:
+    """What a failed leg's reason begins with: the pallets in its way, none: nothing (docs/plans/2026-12-17-other-
+    pallets-as-obstacles.md)."""
     names = (getattr(plan, "other_pallets", None) or {}).get("blocking")
-    return f"blocked_by_pallet:{','.join(names)}:{plan.status}" if names else str(plan.status)
+    return f"blocked_by_pallet:{','.join(names)}:" if names else ""
+
+
+def named_failure(plan) -> str:
+    return f"{blocked_by(plan)}{plan.status}"
 
 
 def boxed_backoff_kwargs(options) -> dict:
@@ -10449,7 +10454,7 @@ class MissionCore:
             event.update(failed_plan=failed_plan_record(replanned))
             if first_ is not replanned:
                 event["first_failed_plan"] = failed_plan_record(first_)
-        require(replanned.success, f"slam_release_replan_failed: {failed_plan_reason(replanned)}")
+        require(replanned.success, f"slam_release_replan_failed: {blocked_by(replanned)}{failed_plan_reason(replanned)}")
         paths[leg] = replanned
         state.setdefault("paths", {})[leg] = path_record(replanned)
         self.hooks.write_paths()
@@ -10866,6 +10871,14 @@ class MissionCore:
             self._grid_drop(t)
         return False
 
+    STOP_DETOUR_S = 4.0  # a stop need's whole answer has GRID_WAIT_S: what its plan and its retry may each spend
+    # on ways round the other pallets (docs/plans/2026-12-17-other-pallets-as-obstacles.md)
+
+    def _stop_world(self, scenario_):
+        world = self.hooks.grid_world(scenario_)
+        others = getattr(world, "others", None)
+        return world if others is None else replace(world, others=replace(others, budget_s=self.STOP_DETOUR_S))
+
     def _stop_need_deadline(self, t: float) -> None:
         sn = self.stop_need
         if sn.get("kind") == "blocked":
@@ -10912,16 +10925,16 @@ class MissionCore:
         retry_ = () if blocked_ else ("invalid_start", "no_path")
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
-            payload = self._leg_payload("transport", hooks.grid_world(sc_), start, hooks.grid_kwargs(None),
+            payload = self._leg_payload("transport", self._stop_world(sc_), start, hooks.grid_kwargs(None),
                                         retry_on=retry_)
         else:
             sc_ = options.scenario if slam is None else slam.get("return_scenario",
                                                                  slam.get("transport_scenario", options.scenario))
             sc_ = self._placed_world(sc_)
-            backoff_kw_ = self._return_backoff_kwargs(hooks.grid_world(sc_))
+            backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_))
             if blocked_:
-                backoff_kw_ = self._blocked_backoff_kwargs(hooks.grid_world(sc_), backoff_kw_)
-            payload = self._leg_payload("return", hooks.grid_world(sc_), start,
+                backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_), backoff_kw_)
+            payload = self._leg_payload("return", self._stop_world(sc_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
         if blocked_:

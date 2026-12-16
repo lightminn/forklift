@@ -548,6 +548,7 @@ class Recognition:
         if cand.stage == "B":
             # their size is the recognised pallet's, whatever the run takes the target to be (Codex round 2 P1-3)
             self.others = {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
+                           "face_odom": tuple(float(v) for v in cand.face_odom),
                            "deck_width_m": getattr(fz.spec, "deck_width_m", None),
                            "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
         if self._emit is not None:
@@ -933,11 +934,20 @@ class Recognition:
                 "error_deg": float(self.s.b_bounds["observed_pose_error_deg"])}
 
     def others_for(self, pallet_id: str, correction, geometry) -> list:
-        """The pallets B saw beside ``pallet_id``, for any plan of its mission (other_pallets.OtherPallet)."""
+        """The pallets B saw beside ``pallet_id``, for any plan of its mission (other_pallets.OtherPallet). A row less
+        than half a pallet from the registered one is that pallet read twice: judged as both were seen, in odom, so no
+        later correction makes a neighbour of it (Codex PR B round 1 P1-3)."""
         from forklift_core.planning.other_pallets import OtherPallet
 
-        return [OtherPallet(o["id"], *o["pose"], **self._other_size(float(geometry.pallet_width_m)))
-                for o in self.other_pallets(pallet_id, correction)]
+        size = None if self.others is None else self._other_size(float(geometry.pallet_width_m))
+        rows = self.other_pallets(pallet_id, correction)
+        if not rows:
+            return []
+        own = self.others["face_odom"]
+        apart = {o.name for o in self.others["rows"]
+                 if math.hypot(o.face_odom[0] - own[0], o.face_odom[1] - own[1])
+                 > min(size["depth_m"], size["width_m"]) / 2}
+        return [OtherPallet(o["id"], *o["pose"], **size) for o in rows if o["id"] in apart]
 
     def recognition_current(self, pallet_id: str | None = None) -> bool:
         """Whether the newest registration (of ``pallet_id``, or any) is a recognition one."""

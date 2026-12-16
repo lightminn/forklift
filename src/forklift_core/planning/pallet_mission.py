@@ -558,6 +558,12 @@ def _others_of(scenario, geometry) -> tuple:
     return tuple(got.pallets), tuple(got.parts), (*got.parts, op.load_part(geometry))
 
 
+def _round(scenario, search, *a) -> PlanResult:
+    """``op.route`` within the time the scenario gives the ways round the other pallets."""
+    got = getattr(scenario, "others", None)
+    return op.route(search, *a, budget_s=None if got is None else got.budget_s)
+
+
 def _failed(stage: str, result: PlanResult) -> MissionPlan:
     return MissionPlan(False, f"{stage}:{result.status}",
                        blocking_pallets=tuple((result.other_pallets or {}).get("blocking", ())))
@@ -793,6 +799,12 @@ def withdraw_from_stop(start, length_m, obstacles, footprint, bounds, clearance_
             return (PlanResult(False, "pallet_outline_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8),
                                np.empty(0), 0.0, 0),
                     {"pallet_outline_blocked": True, "pallet_pose": [float(v) for v in at_]})
+        on_ = [] if others is None else op.judged([at_], ((half_, half_, float(pallet["width_m"]) / 2, 0.0),),
+                                                  others.pallets).get("at_start", [])
+        if on_:  # the load would be put down on another pallet
+            return (PlanResult(False, "pallet_outline_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                               np.empty(0), 0.0, 0, other_pallets={"blocking": on_}),
+                    {"pallet_outline_blocked": True, "pallet_pose": [float(v) for v in at_], "blocking_pallets": on_})
     goal = Pose2D(start.x_m - length_m * cos(start.yaw_rad), start.y_m - length_m * sin(start.yaw_rad), start.yaw_rad)
     plan = _straight_plan(start, goal, -1, obstacles, footprint, bounds, clearance_m, occupancy)
     if plan.success:
@@ -1449,7 +1461,7 @@ def plan_transport_leg(
     props, footprint, bounds = leg_obstacles("transport", scenario, geometry)
     destination = site_poses(scenario.destination, geometry)
     others, _, loaded = _others_of(scenario, geometry)
-    search = op.route(lambda also: _transport_search(
+    search = _round(scenario, lambda also, limit: _transport_search(
         start_rear,
         destination["predelivery"],
         props + also,
@@ -1457,7 +1469,7 @@ def plan_transport_leg(
         bounds,
         travel_config,
         occupancy=occupancy,
-        deadline=deadline,
+        deadline=op.sooner(deadline, limit),
         exit_prefix=keepout_exit_prefix(scenario, geometry, travel_config.clearance_m, exit_prefix),
         straight_props=scenario_props(scenario),
     ), others, loaded, footprint, (start_rear, destination["predelivery"]), travel_config.clearance_m)
@@ -1739,7 +1751,8 @@ def plan_return_leg(
     leg, footprint, bounds = leg_obstacles("return", scenario, geometry)
     others, empty, _ = _others_of(scenario, geometry)
 
-    def home(also) -> PlanResult:
+    def home(also, limit) -> PlanResult:
+        until = op.sooner(deadline, limit)
         obstacles = leg + also
 
         def plan_from(start: Pose2D) -> PlanResult:
@@ -1752,13 +1765,13 @@ def plan_return_leg(
                 bounds,
                 travel_config,
                 occupancy=occupancy,
-                deadline=deadline,
+                deadline=until,
             )
             if not forward_turnaround:
                 return direct
             return _return_turnaround(
                 start, return_to, obstacles, footprint, bounds, travel_config, direct,
-                occupancy=occupancy, deadline=deadline, check=turnaround_check, started=started,
+                occupancy=occupancy, deadline=until, check=turnaround_check, started=started,
             )
 
         slot_props = scenario_props(scenario, "slot") if backoff_slot_props is None else list(backoff_slot_props)
@@ -1770,7 +1783,7 @@ def plan_return_leg(
                            return_start_backoff_m, occupancy,
                            boxed_config=travel_config if return_start_backoff_boxed else None)
 
-    return op.route(home, others, empty, footprint, (start_rear, return_to), travel_config.clearance_m)
+    return _round(scenario, home, others, empty, footprint, (start_rear, return_to), travel_config.clearance_m)
 
 
 
@@ -2040,9 +2053,9 @@ def plan_loaded_delivery(
     others, empty, loaded = _others_of(scenario, geometry)
 
     def transport_from(cfg) -> PlanResult:
-        return op.route(lambda also: _transport_search(
+        return _round(scenario, lambda also, limit: _transport_search(
             start_rear, destination["predelivery"], search_props + also, geometry.loaded_footprint, scenario.bounds, cfg,
-            occupancy=grid, deadline=deadline, exit_prefix=exit_, straight_props=props),
+            occupancy=grid, deadline=op.sooner(deadline, limit), exit_prefix=exit_, straight_props=props),
             others, loaded, geometry.loaded_footprint, (start_rear, destination["predelivery"]), cfg.clearance_m)
 
     transport = note("transport_search", transport_from(loaded_travel))
@@ -2065,9 +2078,9 @@ def plan_loaded_delivery(
         return MissionPlan(True, "success", None, None, None, transport, withdraw)
     delivered = Rectangle(scenario.destination.x_m, scenario.destination.y_m, geometry.pallet_depth_m,
                           geometry.pallet_width_m, scenario.destination.yaw_rad)
-    return_home = note("return_home", op.route(lambda also: _return_search(
+    return_home = note("return_home", _round(scenario, lambda also, limit: _return_search(
         destination["withdrawn"], return_to, search_props + [delivered, *also], geometry.unloaded_footprint,
-        scenario.bounds, travel_config, occupancy=grid, deadline=deadline, slot_props=slot_props,
+        scenario.bounds, travel_config, occupancy=grid, deadline=op.sooner(deadline, limit), slot_props=slot_props,
         straight_clearance_m=config.clearance_m, backoff_m=return_start_backoff_m,
         backoff_boxed=return_start_backoff_boxed),
         others, empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m))
@@ -2200,7 +2213,7 @@ def plan_transport(
     from_ = start_rear if start_rear is not None else scenario.start_rear
     approach = note(
         "approach_search",
-        op.route(lambda also: _search(
+        _round(scenario, lambda also, limit: _search(
             from_,
             pickup["prealign"],
             search_props + [pallet, *also],
@@ -2208,7 +2221,7 @@ def plan_transport(
             near_bounds,
             approach_config,
             occupancy=grid_of("approach", occupancy),
-            deadline=deadline,
+            deadline=op.sooner(deadline, limit),
         ), others, empty, geometry.unloaded_footprint, (from_, pickup["prealign"]), approach_config.clearance_m),
     )
     if not approach.success:
@@ -2271,7 +2284,7 @@ def plan_transport(
     exit_ = keepout_exit_prefix(scenario, geometry, loaded_travel.clearance_m, exit_prefix)
 
     def transport_from(cfg) -> PlanResult:
-        return op.route(lambda also: _transport_search(
+        return _round(scenario, lambda also, limit: _transport_search(
             pickup["extracted"],
             destination["predelivery"],
             search_props + also,
@@ -2279,7 +2292,7 @@ def plan_transport(
             scenario.bounds,
             cfg,
             occupancy=grid_of("later", docking_grid),
-            deadline=deadline,
+            deadline=op.sooner(deadline, limit),
             exit_prefix=exit_,
             straight_props=props,
         ), others, loaded, geometry.loaded_footprint, (pickup["extracted"], destination["predelivery"]), cfg.clearance_m)
@@ -2337,7 +2350,7 @@ def plan_transport(
     )
     return_home = note(
         "return_home",
-        op.route(lambda also: _return_search(
+        _round(scenario, lambda also, limit: _return_search(
             destination["withdrawn"],
             return_to,
             search_props + [delivered, *also],
@@ -2345,7 +2358,7 @@ def plan_transport(
             scenario.bounds,
             travel_config,
             occupancy=grid_of("later", docking_grid),
-            deadline=deadline,
+            deadline=op.sooner(deadline, limit),
             slot_props=slot_props,
             straight_clearance_m=config.clearance_m,
             backoff_m=return_start_backoff_m,

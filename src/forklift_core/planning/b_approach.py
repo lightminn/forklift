@@ -302,6 +302,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     (``other_pallets.search_rectangles``), and its way is judged by the real outline too. With no such way, the way
     there would be without them names the ones it touches (``blocking_pallets``), or is taken when it touches none.
     ``other_pallet_close`` warns a way that the observation's error could make touch."""
+    from forklift_core.planning import other_pallets as op
+
     config = config if config is not None else make_transport_planner_config()
     start = Pose2D(float(start_rear.x_m), float(start_rear.y_m), float(start_rear.yaw_rad))
     probe = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
@@ -331,10 +333,10 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     bounds = pickup_bounds if pickup_bounds is not None else scenario.bounds
     approach_config = replace(config, clearance_m=min(config.clearance_m, geo.approach_gap_m / 2))
 
-    def way(also=()):
+    def way(also=(), limit=None):
         approach = note("approach_search", _search(start, pickup["prealign"], search_props + [pallet, *also],
                                                    geo.unloaded_footprint, bounds, approach_config,
-                                                   occupancy=occupancy, deadline=deadline))
+                                                   occupancy=occupancy, deadline=op.sooner(deadline, limit)))
         if not approach.success:
             return done(MissionPlan(False, f"approach:{approach.status}"))
         tail = note("approach_straight", _straight_plan(
@@ -343,8 +345,6 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         if not tail.success:
             return done(MissionPlan(False, f"approach:{tail.status}"))
         return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
-
-    from forklift_core.planning import other_pallets as op
 
     more = getattr(scenario, "others", None)  # the map's, beside what B saw (the same names once)
     if more is not None:
@@ -363,22 +363,23 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     clear = op.gaps([(p.x_m, p.y_m, p.yaw_rad) for p in ends], truck_parts, others)
     if op.touched(clear):  # every way ends on this straight
         return refused("approach:straight_collision", clear)
-    first = blocked = None
-    for rects in (*op.search_rectangles(others, geo.unloaded_footprint, (start, pickup["prealign"]),
-                                        approach_config.clearance_m), []):
-        got = way(rects)
-        first = first or got
-        if not got.plan.success:
-            continue
+
+    def judge(got):
         poses = got.plan.approach.poses
-        clear = op.gaps(poses, truck_parts, others)
-        if not op.touched(clear):
-            close = ("other_pallet_close",) if op.near(poses, truck_parts, others) else ()
-            return replace(got, warnings=got.warnings + close, other_gaps=clear)
-        blocked = clear  # the last try's: the way there would be without them
-    if blocked is None:
-        return first  # no way even without them: they are not the reason
-    return refused(first.plan.status if not first.plan.success else "approach:path_collision", blocked)
+        gone = op.gaps(poses, truck_parts, others)
+        if op.touched(gone):
+            return {"blocking": gone}
+        return {"close": True} if op.near(poses, truck_parts, others) else {}
+
+    got, met, first = op.ways(way, lambda g: g.plan.success, judge, others, geo.unloaded_footprint,
+                               (start, pickup["prealign"]), approach_config.clearance_m)
+    if got is None:
+        return refused("approach:path_collision" if first is None or first.plan.success else first.plan.status,
+                       met["blocking"])
+    if not got.plan.success:
+        return got
+    return replace(got, warnings=got.warnings + (("other_pallet_close",) if met else ()),
+                   other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
 
 
 __all__ = ["BOUND_KEYS", "B_MIN_STRAIGHT_M", "BApproach", "Rectangle", "b_clearance", "b_envelope", "b_geometry",
