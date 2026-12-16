@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import signal
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,20 +26,39 @@ def test_it_waits_and_tells_like_an_event():
     assert s.wait() is True and s.is_set() and s.wait(10) is True
 
 
-def test_a_handler_never_waits_for_the_thread_it_interrupted():
-    """2000 timer signals, each into a run of short waits (``threading.Event`` never came back within a few dozen)."""
-    if threading.current_thread() is not threading.main_thread():
-        pytest.skip("signals go to the main thread")
-    now = [None]
-    old = signal.signal(signal.SIGALRM, lambda *_: now[0].set())
+LOOP = """
+import signal, sys, time
+from threading import Event
+from forklift_core.live.signal_stop import SignalStop
+kind = {"flag": SignalStop, "event": Event}[sys.argv[1]]
+now = [None]
+signal.signal(signal.SIGALRM, lambda *_: now[0].set())
+for k in range(3000):
+    now[0] = s = kind()
+    signal.setitimer(signal.ITIMER_REAL, 1e-4 + k % 50 * 1e-6)
+    while not s.is_set():
+        s.wait(1e-5)
+"""
+
+
+@pytest.mark.parametrize("kind, ends", [("flag", True), ("event", False)])
+def test_a_handler_never_waits_for_the_thread_it_interrupted(kind, ends):
+    """3000 timer signals, each into a run of short waits: ``threading.Event`` hangs within a few dozen."""
+    argv = [sys.executable, "-c", LOOP, kind]
+    if ends:
+        assert subprocess.run(argv, timeout=60).returncode == 0
+    else:
+        with pytest.raises(subprocess.TimeoutExpired):
+            subprocess.run(argv, timeout=5)
+
+
+def test_a_signal_ends_the_wait_at_once():
+    """The closing's DISARM goes out then, not at the next tick (Codex signal-stop round 1 P2)."""
+    s, at = SignalStop(), []
+    old = signal.signal(signal.SIGALRM, lambda *_: (at.append(time.monotonic()), s.set()))
     try:
-        for k in range(2000):
-            now[0] = s = SignalStop()
-            signal.setitimer(signal.ITIMER_REAL, 1e-4 + k % 50 * 1e-6)
-            end = time.monotonic() + 5
-            while not s.is_set():
-                assert time.monotonic() < end
-                s.wait(1e-5)
+        signal.setitimer(signal.ITIMER_REAL, 0.02)
+        assert s.wait(5) is True and time.monotonic() - at[0] < 0.5
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
