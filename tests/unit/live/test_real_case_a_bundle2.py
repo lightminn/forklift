@@ -120,3 +120,13 @@ def test_a_reverse_ending_inside_the_d5_lead_is_refused_on_a_curve(tail, refused
 def test_the_old_path_refusal_keeps_its_first_reason():
     plan = _plan([(0.0, 0.0), (0.5, 0.0), (0.4, 0.0)], INSERT, adirs=[1, 1, -1])
     assert rca.path_refusal(plan, SEG) == "case_a:approach_reverse"
+
+
+def test_the_figures_say_how_far_the_truck_goes_before_its_first_reverse():
+    xy, dirs = _arc_approach(LEAD + 0.1)
+    assert rca.path_check(_plan(xy, INSERT, adirs=dirs), SEG, d5_lead_m=LEAD).figures["reverse_after_m"] \
+        == pytest.approx(0.8)
+    back = _plan([(0.5, 0.0), (0.0, 0.0), (1.5, 0.0)], INSERT, adirs=[-1, -1, 1])
+    assert rca.path_check(back, SEG, d5_lead_m=LEAD).figures["reverse_after_m"] == 0.0
+    ahead = _plan([(0.0, 0.0), (1.5, 0.0)], INSERT)
+    assert rca.path_check(ahead, SEG, d5_lead_m=LEAD).figures["reverse_after_m"] is None

@@ -327,6 +327,9 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None) -> dict:
             # a registered A approach holds the SLAM correction from the pocket's stand, not from its start (the hold's
             # 1.5 m ended a pallet past about 2.7 m; mock day 2026-12-17)
             "known_approach_late_hold": True,
+            # its plan reversing inside the D5 lead, which the adoption refuses, is planned once more with a longer
+            # straight: the truck backs up first instead of ending there (lead 2026-12-17)
+            "known_approach_lead_retry": True,
             "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,

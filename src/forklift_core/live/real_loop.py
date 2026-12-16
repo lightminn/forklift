@@ -4599,7 +4599,8 @@ class RealLoop:
         if check.warnings:
             self.warn(t, "case_a_path", {"reasons": list(check.warnings), "stage": f["stage"],
                                          "max_off_m": float(f["max_off_m"]), "half_m": float(f["half_m"]),
-                                         "reverse_m": float(f["reverse_m"])})
+                                         "reverse_m": float(f["reverse_m"]),
+                                         "reverse_after_m": f.get("reverse_after_m")})
         poses = []
         for name in ("approach", "insert"):
             stage = getattr(plan, name)

@@ -485,7 +485,9 @@ const WARN_TEXT = {
   // refusal bundle 2 (plan 4): the start and placement allowance
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
-    : `승인 경로에 없는 후진 ${Number(w.reverse_m).toFixed(2)} m — 지도에 점선 표시`)).join(" · "),
+    : Number(w.reverse_after_m) >= 0.01
+      ? `${Number(w.reverse_after_m).toFixed(2)} m 앞으로 간 뒤 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요, 지도에 점선 표시`
+      : `먼저 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요, 지도에 점선 표시`)).join(" · "),
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on

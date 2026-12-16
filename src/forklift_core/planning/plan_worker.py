@@ -30,6 +30,7 @@ died (the jobs it had and nobody discarded are written to the new one).
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import pickle
 import queue
@@ -68,6 +69,27 @@ def _test_death(name: str) -> None:
         os._exit(9)
 
 
+def _lead_retry(pm, payload: dict, first, trace) -> dict:
+    """The mission plan's answer. With ``lead_retry`` ({lead_m, straight_m}, the real truck's registered approach) a
+    plan whose last reverse ends within ``lead_m`` of the approach's end is planned once more with the final straight
+    ``straight_m`` long, so that the reverse is done before the stand for the pocket (mock day 2026-12-17). Taken only
+    when that clears the lead; else the first plan stays the answer, for the adoption to refuse."""
+    from forklift_core.planning.path_compare import reverse_within_end
+
+    ask, answer = payload.get("lead_retry"), {"result": first, "trace": trace}
+    if ask is None or not first.success or not reverse_within_end(first.approach, ask["lead_m"]):
+        return answer
+    kwargs = dict(payload["kwargs"])
+    kwargs["geometry"] = dataclasses.replace(kwargs["geometry"], alignment_straight_m=float(ask["straight_m"]))
+    if trace is not None:
+        kwargs["trace"] = []
+    second = pm.plan_transport(*payload["args"], **kwargs)
+    taken = bool(second.success) and not reverse_within_end(second.approach, ask["lead_m"])
+    if taken:
+        answer = {"result": second, "trace": kwargs.get("trace")}
+    return {**answer, "lead_retry": {**ask, "status": str(second.status), "taken": taken}}
+
+
 def _run(name: str, payload: dict):
     from forklift_core.planning import pallet_mission as pm
 
@@ -77,7 +99,7 @@ def _run(name: str, payload: dict):
         kwargs = dict(payload["kwargs"])
         trace = kwargs.get("trace")
         result = pm.plan_transport(*payload["args"], **kwargs)
-        return {"result": result, "trace": trace}
+        return _lead_retry(pm, payload, result, trace)
     if name == "plan_approach":  # 10b-2: B's approach alone
         from forklift_core.planning import b_approach as ba
 
