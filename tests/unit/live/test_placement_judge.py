@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import threading
-from types import SimpleNamespace
+import time
+from pathlib import Path
 
 import pytest
 
@@ -11,179 +12,206 @@ from forklift_core.live.placement_judge import PlacementJudge
 
 SPOTS = {"pallet": [3.0, 0.0, 0.0], "drop": [4.0, -1.5, -1.57]}
 OK = {"item": None, "state": "ok", "reason": None, "move": None, "path": [[0.0, 0.0, 1], [1.0, 0.0, 1]]}
+HERE = (0.0, 0.0, 0.0)
 
 
-class Worker:
-    def __init__(self):
-        self.asked, self.answers = [], {}
+class World:
+    """The judge on made-up processes: each question waits until it is answered here."""
+
+    def __init__(self, scene=None):
+        self.asked, self.answers, self.made, self.closed = [], {}, 0, 0
+        self.start_error = self.submit_error = None
+        self.ready = threading.Event()
+        self.ready.set()
+        self.j = PlacementJudge(scene=scene or {"bounds": "B"}, home=HERE, make=self.make)
+
+    def make(self):
+        self.made += 1
+        self.ready.wait(5)
+        if self.start_error is not None:
+            raise self.start_error
+        return self
 
     def submit(self, name, payload):
         assert name == "placement_check"
+        if self.submit_error is not None:
+            raise self.submit_error
         self.asked.append(payload)
         return len(self.asked)
 
     def poll(self, job):
         return self.answers.pop(job, None)
 
+    def close(self):
+        self.closed += 1
 
-def judge(ready=True, error=None):
-    w, done = Worker(), threading.Event()
-    if ready:
-        done.set()
-    hand = SimpleNamespace(done=done, error=error, worker=None if error else w, cancelled=0)
-    hand.cancel = lambda: setattr(hand, "cancelled", hand.cancelled + 1)
-    starts = []
-    j = PlacementJudge(scene={"bounds": "B"}, home=(0, 0, 0), start=lambda prepare: starts.append(1) or prepare() or hand)
-    return j, w, hand, starts
+    def tick(self, rev=1, spots=SPOTS, truck=HERE, idle=True, standing=True, first="pallet"):
+        self.j.tick(rev=rev, first=first, spots=spots, truck=truck, idle=idle, standing=standing)
 
+    def until(self, cond, **kw):
+        """Ticks until ``cond``."""
+        end = time.monotonic() + 5
+        while not cond():
+            assert time.monotonic() < end, (self.j.check, len(self.asked), self.made)
+            self.tick(**kw)
+            time.sleep(0.002)
 
-def tick(j, rev=1, spots=SPOTS, truck=(0.0, 0.0, 0.0), idle=True, standing=True, first="pallet"):
-    j.tick(rev=rev, first=first, spots=spots, truck=truck, idle=idle, standing=standing)
+    def settle(self, **kw):
+        for _ in range(15):
+            self.tick(**kw)
+            time.sleep(0.005)
 
-
-def test_nothing_placed_starts_no_process():
-    j, _w, _hand, starts = judge()
-    tick(j, spots={"pallet": None, "drop": None})
-    assert j.check is None and not starts
-    j.close()
-
-
-def test_a_placement_is_judged_once_and_its_answer_shown():
-    j, w, hand, starts = judge(ready=False)
-    tick(j)
-    tick(j)
-    assert j.check["state"] == "checking" and starts == [1] and not w.asked  # its process is still starting
-    hand.done.set()
-    tick(j)
-    tick(j)
-    assert len(w.asked) == 1 and w.asked[0]["truck"] == (0.0, 0.0, 0.0) and w.asked[0]["first"] == "pallet"
-    w.answers[1] = (True, {"result": OK})
-    tick(j)
-    tick(j)
-    assert j.check["state"] == "ok" and j.check["rev"] == 1 and len(j.check["path"]) == 2 and len(w.asked) == 1
-    j.close()
-    assert hand.cancelled == 1
+    def answer(self, n, ok=True, value=None, **kw):
+        """The n-th question answered, its answer read by the tick."""
+        self.until(lambda: len(self.asked) >= n, **kw)
+        was = self.j._answer  # noqa: SLF001
+        self.answers[n] = (ok, {"result": value or OK} if ok else value)
+        self.until(lambda: self.j._read is not was and self.j._read is self.j._answer, **kw)  # noqa: SLF001
 
 
-def test_an_answer_for_an_older_placing_is_not_shown_and_the_new_one_is_judged():
-    j, w, *_ = judge()
-    tick(j)
-    tick(j, rev=2)  # placed again while it is judged: no second job beside it
-    assert len(w.asked) == 1 and j.check["state"] == "checking" and j.check["rev"] == 2
-    w.answers[1] = (True, {"result": OK})
-    tick(j, rev=2)
-    assert j.check["state"] == "checking" and len(w.asked) == 2
-    j.close()
+@pytest.fixture
+def w():
+    world = World()
+    yield world
+    world.ready.set()
+    world.j.close()
+    assert not world.j._thread.is_alive()  # noqa: SLF001
+
+
+def test_nothing_placed_starts_no_process(w):
+    w.settle(spots={"pallet": None, "drop": None})
+    assert w.j.check is None and w.made == 0
+
+
+def test_a_placement_is_judged_once_and_its_answer_shown(w):
+    w.ready.clear()
+    w.settle()
+    assert w.j.check["state"] == "checking" and w.made == 1 and not w.asked  # its process is still starting
+    w.ready.set()
+    w.answer(1)
+    w.settle()
+    assert len(w.asked) == 1 and w.asked[0]["truck"] == HERE and w.asked[0]["first"] == "pallet"
+    assert w.j.check["state"] == "ok" and w.j.check["rev"] == 1 and len(w.j.check["path"]) == 2
+    w.j.close()
+    assert w.closed == 1
+
+
+def test_an_answer_for_an_older_placing_is_not_shown_and_the_new_one_is_judged(w):
+    w.until(lambda: len(w.asked) == 1)
+    w.settle(rev=2)  # placed again while it is judged: no second job beside it
+    assert len(w.asked) == 1 and w.j.check["state"] == "checking" and w.j.check["rev"] == 2
+    w.answer(1, rev=2)
+    assert w.j.check["state"] == "checking"
+    w.answer(2, rev=2)
+    assert w.j.check["state"] == "ok" and w.j.check["rev"] == 2
 
 
 @pytest.mark.parametrize("truck, standing, again", [
     ((0.05, 0.0, 0.0), True, False), ((0.5, 0.0, 0.0), False, False), ((0.5, 0.0, 0.0), True, True),
     ((0.0, 0.0, 0.2), True, True)])
-def test_the_path_is_drawn_again_where_the_truck_stands_now(truck, standing, again):
-    j, w, *_ = judge()
-    tick(j)
-    w.answers[1] = (True, {"result": OK})
-    tick(j, truck=truck, standing=standing)
+def test_the_path_is_drawn_again_where_the_truck_stands_now(w, truck, standing, again):
+    w.answer(1)
+    w.settle(truck=truck, standing=standing)
     assert (len(w.asked) == 2) == again
-    assert j.check["state"] == "ok"  # the last answer stays until the new one
-    j.close()
+    assert w.j.check["state"] == "ok"  # the last answer stays until the new one
 
 
-def test_the_route_follows_once_the_trucks_place_is_known():
-    j, w, *_ = judge()
-    tick(j, truck=None)
-    w.answers[1] = (True, {"result": {**OK, "path": []}})
-    tick(j, truck=None)
-    assert len(w.asked) == 1
-    tick(j, standing=False)
-    assert len(w.asked) == 2 and w.asked[1]["truck"] == (0.0, 0.0, 0.0)
-    assert j.check["state"] == "ok"  # the spots' own answer holds meanwhile
-    j.close()
+def test_a_judgement_goes_when_the_trucks_place_is_lost_or_found_and_is_made_anew(w):
+    """Codex PR-4 rounds 1-2: a path from a place no longer known, a suggestion the truck may stand on -- shown or
+    still being computed, and found again within the moved-distance too."""
+    w.answer(1, truck=None, value={**OK, "state": "bad", "item": "pallet", "move": [-0.15, 0.0], "path": []})
+    assert w.j.check["move"] == [-0.15, 0.0]
+    w.tick(standing=False)
+    assert w.j.check["state"] == "checking" and w.j.check["move"] is None
+    w.answer(2)
+    assert w.asked[1]["truck"] == HERE and w.j.check["path"]
+    w.tick(truck=None)
+    assert w.j.check["state"] == "checking" and w.j.check["path"] == []
+    w.until(lambda: len(w.asked) == 3, truck=None)
+    w.tick(truck=(0.05, 0.0, 0.0))
+    w.answer(3, truck=(0.05, 0.0, 0.0))
+    assert w.j.check["state"] == "checking"  # of the place before
+    w.until(lambda: len(w.asked) == 4, truck=(0.05, 0.0, 0.0))
+    assert w.asked[3]["truck"] == (0.05, 0.0, 0.0)
 
 
-def test_a_path_from_a_place_that_is_lost_goes_and_is_drawn_again_once_found():
-    """Codex PR-4 round 1 P2-2: shown or still being computed, and found again within the moved-distance too."""
-    j, w, *_ = judge()
-    tick(j)
-    w.answers[1] = (True, {"result": OK})
-    tick(j)
-    tick(j, truck=None)
-    assert j.check["state"] == "checking" and j.check["path"] == [] and w.asked[1]["truck"] is None
-    tick(j, truck=(0.05, 0.0, 0.0))
-    w.answers[2] = (True, {"result": {**OK, "path": []}})
-    tick(j, truck=(0.05, 0.0, 0.0))
-    assert w.asked[2]["truck"] == (0.05, 0.0, 0.0) and j.check["state"] == "checking"
-    w.answers[3] = (True, {"result": OK})
-    tick(j, truck=None)  # lost as the answer comes
-    assert j.check["path"] == []
-    j.close()
+def test_nothing_is_asked_during_a_mission(w):
+    w.settle(idle=False)
+    assert not w.asked and w.made == 0
 
 
-def test_nothing_is_asked_during_a_mission():
-    j, w, *_ = judge()
-    tick(j, idle=False)
-    assert not w.asked
+def test_a_failure_is_told_once_for_its_own_placing_and_the_next_gets_a_new_process(w):
+    w.answer(1, ok=False, value="died", truck=None)
+    assert w.j.check["state"] == "failed" and w.j.failure[0] == 1 and "died" in w.j.failure[1]
+    w.j.failure = None
+    for truck in (HERE, (0.5, 0.0, 0.0), None):  # found, moved, lost: still this placing
+        w.settle(truck=truck)
+    assert w.j.failure is None and w.j.check["state"] == "failed" and len(w.asked) == 1 and w.closed == 1
+    w.until(lambda: len(w.asked) == 2, rev=2)
+    assert w.made == 2
+    w.answer(2, ok=False, value="the one before", rev=3)
+    assert w.j.failure is None and w.j.check["state"] == "checking"
+    w.until(lambda: len(w.asked) == 3, rev=3)  # on a process of its own again, not the one that died
+    assert w.made == 3 and w.closed == 2
 
 
-def test_a_failure_is_told_once_for_its_own_placing_and_the_next_gets_a_new_process():
-    """Codex PR-4 round 1 P2-3, P2-5."""
-    j, w, hand, starts = judge()
-    tick(j, truck=None)
-    w.answers[1] = (False, "died")
-    tick(j, truck=None)
-    assert j.check["state"] == "failed" and j.failure == (1, "died")
-    j.failure = None
-    for truck in ((0.0, 0.0, 0.0), (0.5, 0.0, 0.0), None):  # found, moved, lost: still this placing
-        tick(j, truck=truck)
-    assert j.failure is None and j.check["state"] == "failed" and len(w.asked) == 1
-    tick(j, rev=2)
-    assert len(w.asked) == 2 and starts == [1, 1]
-    tick(j, rev=3)
-    w.answers[2] = (False, "the one before")
-    tick(j, rev=3)
-    assert j.failure is None and j.check["state"] == "checking" and len(w.asked) == 3
-    j.close()
+def test_a_start_that_fails_after_the_pallet_was_placed_again_is_not_the_new_placings(w):
+    """Codex PR-4 round 2 P2-2."""
+    w.ready.clear()
+    w.start_error = RuntimeError("none to be had")
+    w.until(lambda: w.made == 1)
+    w.settle(rev=2)
+    w.ready.set()
+    w.until(lambda: w.made == 2, rev=2)  # tried again for it
+    w.until(lambda: w.j.failure is not None, rev=2)
+    assert w.j.failure[0] == 2
 
 
-@pytest.mark.parametrize("where", ["process", "thread", "submit"])
-def test_a_process_that_cannot_start_or_take_the_job_is_one_failure(where):
-    """Codex PR-4 round 1 P2-4."""
-    j, w, _hand, starts = judge(error=RuntimeError("none to be had") if where == "process" else None)
+@pytest.mark.parametrize("where", ["start_error", "submit_error"])
+def test_a_process_that_cannot_start_or_take_the_job_is_one_failure(w, where):
+    setattr(w, where, RuntimeError("none to be had"))
+    w.until(lambda: w.j.check and w.j.check["state"] == "failed")
+    assert "none to be had" in w.j.failure[1]
+    n, w.j.failure = w.made, None
+    w.settle()
+    assert w.j.failure is None and w.made == n
+    w.until(lambda: w.j.failure is not None, rev=2)
+    assert w.j.failure[0] == 2 and w.made == n + 1
 
-    def refuse(*_a):
-        starts.append(1)
-        raise RuntimeError("none to be had")
 
-    if where == "thread":
-        j._start = refuse
-    if where == "submit":
-        w.submit = refuse
-    tick(j)
-    assert j.check["state"] == "failed" and "none to be had" in j.failure[1]
-    n, j.failure = len(starts), None
-    for _ in range(50):
-        tick(j)
-    assert j.failure is None and len(starts) == n
-    tick(j, rev=2)
-    assert j.failure[0] == 2 and len(starts) > n
-    j.close()
+def test_the_tick_waits_for_nothing_the_thread_does(w):
+    """Codex PR-4 round 2 P2-4: a slow start, a slow answer, a slow end."""
+    w.ready.clear()
+    worst = 0.0
+    for k in range(200):
+        t0 = time.perf_counter()
+        w.tick(rev=1 + k // 50, truck=None if k % 40 < 5 else HERE)
+        worst = max(worst, time.perf_counter() - t0)
+        time.sleep(0.0005)
+    assert worst < 0.02
 
 
 def test_the_map_goes_to_the_process_once_and_its_file_goes_with_the_run(monkeypatch):
     """Codex PR-4 round 1 P2-1: a job carries the poses and the map's file, never the map."""
     import pickle
-    from pathlib import Path
 
     from forklift_core.planning import placement_check, plan_worker
 
-    j, w, *_ = judge()
-    j.scene = {"occupancy": bytes(10_000_000)}
-    tick(j)
+    w = World(scene={"occupancy": bytes(10_000_000)})
+    w.until(lambda: len(w.asked) == 1)
     path = Path(w.asked[0]["scene"])
     assert len(pickle.dumps(w.asked[0])) < 2000 and path.exists()
     seen = []
     monkeypatch.setattr(placement_check, "judge", lambda **kw: seen.append(kw) or OK)
     monkeypatch.setattr(plan_worker.os, "setpriority", lambda *a: None)
-    assert plan_worker._run("placement_check", w.asked[0]) == {"result": OK} and seen[0]["scene"] == j.scene
-    j.close()
-    assert not path.exists()
+    assert plan_worker._run("placement_check", w.asked[0]) == {"result": OK} and seen[0]["scene"] == w.j.scene
+    w.j.close()
+    assert not path.exists() and w.closed == 1
+
+
+def test_a_map_that_cannot_be_written_leaves_no_file(monkeypatch, tmp_path):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    w = World(scene={"occupancy": lambda: None})  # not picklable
+    w.until(lambda: w.j.failure is not None)
+    w.j.close()
+    assert list(tmp_path.iterdir()) == [] and w.made == 0

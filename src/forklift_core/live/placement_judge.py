@@ -9,107 +9,155 @@ import os
 import pickle
 import tempfile
 import threading
+from dataclasses import dataclass
 
 MOVED_M, MOVED_RAD = 0.10, math.radians(5.0)  # the truck stood elsewhere since: the path is drawn again
+POLL_S = 0.02
+CLOSE_WAIT_S = 5.0
 
 
 def _empty(rev: int, state: str) -> dict:
     return {"rev": rev, "item": None, "state": state, "reason": None, "pose": None, "move": None, "path": []}
 
 
+@dataclass(frozen=True)
+class _Ask:
+    key: tuple  # (placement rev, the truck's place known, how often it was lost or found)
+    first: str
+    spots: dict
+    truck: tuple | None
+
+
 class PlacementJudge:
-    """``start``: (prepare) -> a ``real_run._Handover`` that runs ``prepare`` on its own thread with the process's start
-    (the survey map is written there once: pickling it with each job would hold the tick). ``check``: what
-    ``real_status.placement.check`` shows."""
+    """The tick leaves the newest question and reads the newest answer; everything that can wait or fail -- the map's
+    file, the process, its jobs and its end -- is one thread's, started here (before the run's first tick). ``make``: the
+    planning process's handle (``plan_worker.PlanWorker``). ``check``: what ``real_status.placement.check`` shows."""
 
-    def __init__(self, *, scene: dict, home, start) -> None:
-        self.scene, self.home, self._start = dict(scene), tuple(float(v) for v in home), start
+    def __init__(self, *, scene: dict, home, make) -> None:
+        self.scene, self.home, self._make = dict(scene), tuple(float(v) for v in home), make
         self.check: dict | None = None
-        self.failure: tuple | None = None  # (placement rev, why): the newest job's, for one warning
-        self._path: str | None = None
-        self._hand = self._job = None
-        self._key = None  # (placement rev, how often the truck's place was lost or found)
-        self._asked = self._judged = None  # (key, the truck then)
+        self.failure: tuple | None = None  # (placement rev, why), for one warning
+        self._key = None
+        self._asked: _Ask | None = None
+        self._judged: _Ask | None = None
         self._failed: int | None = None  # the placement not tried again
+        self._want: _Ask | None = None  # the tick's side writes it, the thread reads it
+        self._answer: tuple | None = None  # (the question, ok, the result or why): the other way round
+        self._read: tuple | None = None  # the newest answer the tick has seen
+        self._wake, self._closing = threading.Event(), threading.Event()
+        self._thread = threading.Thread(target=self._serve, name="placement-judge", daemon=True)
+        self._thread.start()
 
+    # --- the tick's side: nothing here waits ----------------------------------------------------------------------
     def tick(self, *, rev: int, first: str, spots: dict, truck, idle: bool, standing: bool) -> None:
         """Once a tick. ``first``: the item placed last; ``truck``: the rear-axle pose in the map, None while it is not
-        known; ``idle``: no mission runs (none is begun in one, an answer is still taken)."""
+        known; ``idle``: no mission runs (none is asked in one, an answer is still taken)."""
         was = self._key
         turn = 0 if was is None else was[2] + (was[1] != (truck is not None))
         self._key = (rev, truck is not None, turn)
-        self._take()
         if not any(spots.values()):
             self.check = None
             return
-        lost = was is not None and was[1] and truck is None  # a path from where the truck is no longer known to be
-        if self.check is None or self.check["rev"] != rev or (lost and self.check["state"] != "failed"):
-            self.check = _empty(rev, "checking")
-        if not idle or self._job is not None or self._failed == rev or not self._due(truck, standing):
-            return
-        try:
-            self._ask(first, spots, truck)
-        except Exception as err:  # noqa: BLE001 -- no thread, no process, no room for the map: said once
-            self._fail(rev, f"{type(err).__name__}: {err}")
-
-    def _ask(self, first: str, spots: dict, truck) -> None:
-        if self._hand is None:
-            self._hand = self._start(self._write_scene)
-        if not self._hand.done.is_set():
-            return
-        if self._hand.error is not None:
-            raise self._hand.error
-        truck = None if truck is None else tuple(float(v) for v in truck)
-        self._job = self._hand.worker.submit("placement_check", {
-            "spots": {k: None if v is None else tuple(float(x) for x in v) for k, v in spots.items()}, "first": first,
-            "truck": truck, "home": self.home, "scene": self._path})
-        self._asked = (self._key, truck)
-
-    def _write_scene(self) -> None:
-        if self._path is not None:
-            return
-        fd, path = tempfile.mkstemp(prefix="placement-scene-", suffix=".pkl")
-        with os.fdopen(fd, "wb") as handle:
-            pickle.dump(self.scene, handle, protocol=pickle.HIGHEST_PROTOCOL)
-        self._path = path
+        if self.check is None or (was != self._key and self._failed != rev):
+            self.check = _empty(rev, "checking")  # placed again, or the truck's place lost or found: judged anew
+        self._take()
+        if idle and self._failed != rev and self._due(truck, standing):
+            self._asked = self._want = _Ask(
+                self._key, first, {k: None if v is None else tuple(float(x) for x in v) for k, v in spots.items()},
+                None if truck is None else tuple(float(v) for v in truck))
+            self._wake.set()
 
     def _take(self) -> None:
-        got = None if self._job is None else self._hand.worker.poll(self._job)
-        if got is None:
+        got = self._answer
+        if got is None or got is self._read:
             return
-        (ok, value), self._job = got, None
-        if self._asked[0] != self._key:
-            return  # placed again, or the truck's place lost or found meanwhile: that is judged next
-        self._judged = self._asked
+        self._read = got
+        ask, ok, value = got
+        if ask.key != self._key:
+            return  # of another placing, or of the truck's place before: that is judged next
+        self._judged = ask
         if ok:
-            self.check = {"pose": None, "path": [], **value["result"], "rev": self._key[0]}
+            self.check = {"pose": None, "path": [], **value, "rev": ask.key[0]}
         else:
-            self._fail(self._key[0], str(value))
-
-    def _fail(self, rev: int, why: str) -> None:
-        """Said once for this placing; the next one starts with a process of its own."""
-        self.failure, self._failed = (rev, why[:200]), rev
-        self.check = _empty(rev, "failed")
-        hand, self._hand = self._hand, None
-        if hand is not None:
-            threading.Thread(target=hand.cancel, name="placement-judge-end", daemon=True).start()
+            self._failed, self.failure = ask.key[0], (ask.key[0], value)
+            self.check = _empty(ask.key[0], "failed")
 
     def _due(self, truck, standing: bool) -> bool:
-        if self._judged is None or self._judged[0] != self._key:
+        if self._asked is None or self._asked.key != self._key:
             return True
-        was = self._judged[1]
+        if self._judged is not self._asked:
+            return False  # on its way
+        was = self._judged.truck
         return truck is not None and standing and (
             math.hypot(truck[0] - was[0], truck[1] - was[1]) > MOVED_M
             or abs(math.remainder(truck[2] - was[2], math.tau)) > MOVED_RAD)
 
     def close(self) -> None:
-        if self._hand is not None:
-            self._hand.cancel()
-        if self._path is not None:
-            try:
-                os.unlink(self._path)
-            except OSError:
-                pass
+        self._closing.set()
+        self._wake.set()
+        self._thread.join(timeout=CLOSE_WAIT_S)  # a process still starting is left to its daemon thread
+
+    # --- the thread's side ----------------------------------------------------------------------------------------
+    def _serve(self) -> None:
+        worker = path = done = None
+        try:
+            while True:
+                self._wake.wait()
+                self._wake.clear()
+                while not self._closing.is_set() and self._want is not done:
+                    ask = self._want
+                    try:
+                        if path is None:
+                            path = self._write_scene()
+                        if worker is None:
+                            worker = self._make()
+                            ask = self._want  # placed again while it started: only the newest is judged
+                        done, value = ask, self._judge(worker, ask, path)
+                        if value is not None:
+                            self._answer = (ask, True, value)
+                    except Exception as err:  # noqa: BLE001 -- this question's failure; the next gets a new process
+                        done = ask
+                        self._answer = (ask, False, f"{type(err).__name__}: {err}"[:200])
+                        worker = self._end(worker)
+                if self._closing.is_set():
+                    return
+        finally:
+            self._end(worker)
+            if path is not None:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+    def _judge(self, worker, ask: _Ask, path: str) -> dict | None:
+        job = worker.submit("placement_check", {"spots": ask.spots, "first": ask.first, "truck": ask.truck,
+                                                "home": self.home, "scene": path})
+        while (got := worker.poll(job)) is None:
+            if self._closing.wait(POLL_S):
+                return None
+        ok, value = got
+        if not ok:
+            raise RuntimeError(str(value))
+        return value["result"]
+
+    def _write_scene(self) -> str:
+        """The survey map, once: a job carries its file's name, the process reads it once."""
+        fd, path = tempfile.mkstemp(prefix="placement-scene-", suffix=".pkl")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                pickle.dump(self.scene, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        except BaseException:
+            os.unlink(path)
+            raise
+        return path
+
+    @staticmethod
+    def _end(worker) -> None:
+        try:
+            if worker is not None:
+                worker.close()
+        except Exception:  # noqa: BLE001 -- it is given up either way
+            pass
 
 
 __all__ = ["PlacementJudge"]

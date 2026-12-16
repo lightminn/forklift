@@ -540,6 +540,7 @@ export function runWarningRows(status) {
   const counts = status.warning_counts ?? {};
   list.forEach((w, i) => {
     if (LATEST_ONLY.has(w.kind) && (!mine(w) || last.get(w.kind) !== i)) return;
+    if (w.kind === "placement_check_failed" && w.rev !== status.placement?.rev) return; // of a placing before this one
     const f = WARN_TEXT[w.kind];
     // a kind can repeat (one row per precondition key, per pallet): the key carries what tells them apart
     const k = w.kind === "precondition_unmeasured" ? `${w.kind}:${w.file}:${w.key}`

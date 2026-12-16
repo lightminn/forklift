@@ -1801,7 +1801,7 @@ def placement_judge(prep):
 
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
                                  "occupancy": prep.occupancy, "planner": prep.planner},
-                          home=prep.cfg.wait_pose, start=lambda prepare: _Handover(lambda: (prepare(), prep.jobs_factory())[1]))
+                          home=prep.cfg.wait_pose, make=prep.jobs_factory)
 
 
 def _case_a_started(prep, box=None):
