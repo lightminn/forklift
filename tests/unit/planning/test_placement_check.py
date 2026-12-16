@@ -87,3 +87,18 @@ def test_a_route_that_cannot_start_names_the_truck():
                                bounds=BOUNDS, occupancy=scene()["occupancy"])
     assert not plan.success
     assert (got["state"], got["item"], got["reason"], got["path"]) == ("bad", "pallet", "truck_boxed", [])
+
+
+# --- the screen's whole answer (map placement PR-4) -----------------------------------------------------------------
+def test_the_whole_answer_goes_from_the_spots_to_the_route():
+    spot, drop = (3.5, 0.0, 0.0), (4.0, -1.5, -math.pi / 2)
+    given = {k: v for k, v in scene().items() if k != "truck"}
+    ask = {"spots": {"pallet": spot, "drop": None}, "first": "pallet", "truck": TRUCK, "home": TRUCK, "scene": given}
+    got = pc.judge(**ask)
+    assert (got["state"], got["path"]) == ("ok", [])  # one item: the spot only
+    ask["spots"]["drop"] = drop
+    assert pc.judge(**{**ask, "truck": None})["path"] == []  # its place unknown: no route to draw
+    full = pc.judge(**ask)
+    assert full["state"] == "ok" and len(full["path"]) > 5
+    bad = pc.judge(**{**ask, "spots": {"pallet": (5.95, 0.0, 0.0), "drop": drop}})
+    assert (bad["state"], bad["item"], bad["reason"]) == ("bad", "pallet", pc.OUTSIDE) and bad["move"][0] < 0

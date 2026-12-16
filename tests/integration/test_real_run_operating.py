@@ -674,6 +674,10 @@ def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_mo
             assert s["register_region"]["register_serial"] == put["register_serial"]
             reg = {"targets_revision": s["targets_revision"], "register_serial": put["register_serial"]}
             assert s["register_region"]["targets_revision"] == reg["targets_revision"]
+            # judged in its own process on the survey map, with the route from where the truck stands (PR-4)
+            s = c.wait(lambda s: (s["placement"]["check"] or {}).get("state") in ("ok", "bad", "failed"), 60)
+            check = s["placement"]["check"]
+            assert check["state"] == "ok" and check["rev"] == s["placement"]["rev"] and len(check["path"]) > 5, check
             _bypass(c, "d5_pocket")
             r = _confirm_pallet(c, reg)
             assert r["t"] == "ack" and r["region"][:2] == pytest.approx(spot[:2]), r

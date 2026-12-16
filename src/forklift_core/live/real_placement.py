@@ -28,7 +28,8 @@ class MapPlacement:
     support heights are the run's own until a run can change them (plan PR-7)."""
 
     def __init__(self, *, pallet_id: str, drop_id: str, kind: str, size: tuple, pick_surface_m: float,
-                 drop_surface_m: float, drop_pose, site_pose=None, writer=None, saved=None, warning: str | None = None):
+                 drop_surface_m: float, drop_pose, site_pose=None, writer=None, saved=None, warning: str | None = None,
+                 judge=None):
         self.pallet_id, self.drop_id, self.kind = str(pallet_id), str(drop_id), str(kind)
         self.size = (float(size[0]), float(size[1]))
         self.supports = [{"id": f"{item}_support", "item": item, "label": surface_label(float(h)), "surface_m": float(h)}
@@ -41,6 +42,7 @@ class MapPlacement:
         self._kept = dict(saved or {})  # what the file says: only what was placed or taken off on this map
         self._put_down: list | None = None  # where the mission put the pallet, until the list has it
         self._warn_due, self._warned = warning, None
+        self.judge, self._first = judge, "pallet"  # PlacementJudge on an operating run; the item placed last
 
     # --- the items ---------------------------------------------------------------------------------------------
     def _support(self, item: str) -> str:
@@ -70,6 +72,7 @@ class MapPlacement:
         if msg.get("support", self._support(item)) != self._support(item) or msg.get("kind", self.kind) != self.kind:
             return "unsupported", {}  # another kind or height needs another geometry (plan PR-7)
         fields = {}
+        self._first = item
         if item == "drop":
             self.place_drop(loop, pose)
         else:
@@ -191,6 +194,17 @@ class MapPlacement:
         if warning is not None and warning != self._warned:
             self._warned = warning
             loop.warn(t, warning.split(":", 1)[0], {"detail": warning}, key="placements")
+        if self.judge is not None:
+            self._judge(loop, t)
+
+    def _judge(self, loop, t: float) -> None:
+        self.judge.tick(rev=self.rev, first=self._first, truck=loop.rear_in_map(),
+                        spots={"pallet": self.pallet and self.pallet["pose"], "drop": self.drop and self.drop["pose"]},
+                        idle=loop.core.commands.status not in loop.MISSION_ACTIVE,
+                        standing=loop.stand_since_ns is not None)
+        why, self.judge.failure = self.judge.failure, None
+        if why is not None:
+            loop.warn(t, "placement_check_failed", {"detail": why}, key="placement_check")
 
     @staticmethod
     def _is_put_down(core) -> bool:
@@ -228,6 +242,8 @@ class MapPlacement:
 
     def close(self) -> bool:
         """Whether the file's writer ended, the last state written."""
+        if self.judge is not None:
+            self.judge.close()
         return self._writer is None or self._writer.close()
 
     # --- real_status -------------------------------------------------------------------------------------------
@@ -240,7 +256,7 @@ class MapPlacement:
                 "pallet": None if self.pallet is None else dict(self.pallet),
                 "drop": None if self.drop is None else dict(self.drop),
                 # what a start without the camera needs on first (plan D5): the page turns it on, then confirms
-                "start_bypass": list(start_bypass), "check": None}
+                "start_bypass": list(start_bypass), "check": None if self.judge is None else self.judge.check}
 
     def map_view(self, rear) -> dict:
         """``rear``: the rear-axle pose in the map, or None while the truck's place is not known."""
@@ -248,7 +264,7 @@ class MapPlacement:
                 "site_map": None if self.site_map is None else dict(self.site_map)}
 
 
-def make_placement(cfg, *, bundle_root=None, map_id: str | None = None) -> MapPlacement:
+def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=None) -> MapPlacement:
     """The run's placement from its S10-A settings and, with a bundle root, the file the last run on this map left."""
     from forklift_core.live import real_autonomy as ra
 
@@ -261,4 +277,4 @@ def make_placement(cfg, *, bundle_root=None, map_id: str | None = None) -> MapPl
                         pick_surface_m=ra.surface_value(cfg.pallet_surface_m) or 0.0,
                         drop_surface_m=ra.surface_value(cfg.destination_surface_m) or 0.0,
                         drop_pose=cfg.destination, site_pose=cfg.check_pallet_pose, writer=writer, saved=saved,
-                        warning=warning)
+                        warning=warning, judge=judge)
