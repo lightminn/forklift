@@ -20,11 +20,14 @@ export const missionActive = (status) => ACTIVE.includes(status?.mission?.status
 export const MODE_TEXT = { AUTO: "자동 주행", PAUSED: "대기", STOPPED: "정지됨" };
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
+// On the forks: from the lift to the lowering's confirmed end, which takes the pallet off the map.
+const onForks = (status) => missionActive(status) && CARRIED.includes(status.mission.phase) && !(status.mission.phase === "lower" && !placementOf(status)?.pallet);
+
 // The operating run sends no state message: what the map drawing needs of one, from real_status.map (null: no map yet).
 export function displayState(status) {
   const map = status?.map;
   if (!map) return null;
-  const carried = missionActive(status) && CARRIED.includes(status.mission.phase);
+  const carried = onForks(status);
   return { pose: map.pose ? { ...map.pose, frame: "map" } : null, site_map: map.site_map ?? null, view: { frame: "map" },
     mode: status.mode, mode_text: MODE_TEXT[status.mode] ?? null, mission: null, load: carried ? { state: "loaded", pallet_id: status.placement?.pallet?.id } : null };
 }
@@ -64,8 +67,8 @@ export function shownItems(status, targets = null, local = null) {
     const pose = local?.item === item ? local.pose : (item === "pallet" && p.pallet && reg?.pose) || p[item]?.pose;
     if (pose) out[item] = { pose, size: sizeOf(p, item), moving: local?.item === item, found: item === "pallet" && Boolean(reg?.pose) };
   }
-  if (CARRIED.includes(phase)) delete out.pallet;
-  else if (out.drop && AT_DROP.includes(phase)) { // put down; its own place is cleared once that is confirmed
+  if (onForks(status)) delete out.pallet;
+  else if (out.drop && [...AT_DROP, "lower"].includes(phase)) { // put down; its own place is cleared once that is confirmed
     out.pallet = { size: sizeOf(p), moving: false, found: false, ...out.pallet, pose: out.drop.pose };
   }
   return out;

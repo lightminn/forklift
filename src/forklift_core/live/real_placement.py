@@ -148,24 +148,31 @@ class MapPlacement:
         else:
             self.place_pallet(loop, pallet, source="map" if "pallet" in saved else "site")
 
+    def note(self, loop) -> None:
+        """Each tick before the ended mission is collected (the collection resets the mission's own facts, and an end on
+        the answering tick would lose them): the pallet the mission put down leaves its spot, its place kept."""
+        core = loop.core
+        if self.pallet is None or core.mission_kind == "B" or not self._is_put_down(core):
+            return
+        at = getattr(core, "placed_pallet", None)
+        if at is not None:
+            self._put_down = [float(v) for v in at["pose"]]
+        else:
+            self._put_down = None if self.drop is None else list(self.drop["pose"])
+        self._leave()
+
+    def _leave(self) -> None:
+        """Where the pallet stood is empty now, whatever the mission's end."""
+        self.pallet = None
+        self.rev += 1
+        self._save("pallet")
+
     def tick(self, loop, t: float) -> None:
-        """Once a tick, before ``real_status``: the pallet that left its spot is taken off the map, and after a mission
+        """Once a tick, before ``real_status``: a pallet taken off the forks by hand leaves the map, and after a mission
         the placed spots are what the list says again."""
-        core, tb, pid = loop.core, loop.core.targets, self.pallet_id
-        active = core.commands.status in loop.MISSION_ACTIVE
-        if self.pallet is not None:
-            # put down at the drop, or taken off the forks by hand: where it stood is empty whatever the mission's end
-            put_down = active and self._is_put_down(core)
-            if put_down or tb.pallets[pid].state in ("delivered", "unlocated"):
-                if put_down:
-                    at = getattr(core, "placed_pallet", None)
-                    self._put_down = None if self.drop is None else list(self.drop["pose"])
-                    if at is not None:
-                        self._put_down = [float(v) for v in at["pose"]]
-                self.pallet = None
-                self.rev += 1
-                self._save("pallet")
-        if not active:
+        if self.pallet is not None and loop.core.targets.pallets[self.pallet_id].state in ("delivered", "unlocated"):
+            self._leave()
+        if loop.core.commands.status not in loop.MISSION_ACTIVE:
             if self._put_down is not None:
                 self._deliver(loop)
             self._follow(loop)
@@ -177,19 +184,19 @@ class MapPlacement:
 
     @staticmethod
     def _is_put_down(core) -> bool:
-        """Whether the running mission's pallet stands at the drop: the operator's ``settled``, or a phase past it."""
-        ms, settled = core.ms, getattr(core, "settled_at", None)
-        if core.mission_kind == "B" or core.commands.adopted_id != core.commands.mission_id:
-            return False  # B carries nothing; before the adoption the phase is the last mission's
+        """Whether the adopted mission's pallet stands at the drop: the operator's ``settled``, or a phase past it."""
+        ms, settled, cmds = core.ms, getattr(core, "settled_at", None), core.commands
+        if cmds.adopted_id is None or cmds.adopted_id != cmds.mission_id:
+            return False  # before the adoption, or after the collection, the phase is the last mission's
         return ms.phase in PUT_DOWN or (ms.phase == "lower" and settled is not None
                                         and float(settled) >= float(ms.phase_started))
 
     def _deliver(self, loop) -> None:
         """The ended mission's pallet where it was put down. The list follows the lift only at a mission's end here, so
-        a carried pallet put down before it still stands at its old spot there, under a registration that holds."""
+        it has the pallet at its old spot still, or on the forks (an end while the withdraw is being planned)."""
         tb, pid, pose = loop.core.targets, self.pallet_id, self._put_down
         self._put_down = None
-        if tb.pallets[pid].state == "available":
+        if tb.pallets[pid].state in ("available", "carried"):
             tb.carried(pid)
             tb.put_down(pid, Pose(*pose))
         loop.drop_registration(pid)

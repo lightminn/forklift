@@ -169,6 +169,15 @@ test("each item is offered its own supports when the vehicle's two heights diffe
   assert.equal(placeFields(s, "drop", [1, 2, 0]).support, "drop_support");
 });
 
+test("the pallet is drawn in the drop from the moment its lowering is confirmed", () => {
+  const s = base({ mission: { status: "running", phase: "lower" }, map: { pose: { x_m: 0, y_m: 0, yaw_rad: 0 } } });
+  assert.equal(displayState(s).load.state, "loaded");
+  assert.equal(shownItems(s).pallet, undefined);
+  s.placement.pallet = null;
+  assert.equal(displayState(s).load, null);
+  assert.deepEqual(shownItems(s).pallet.pose, [6, 1, 0]);
+});
+
 test("a changed B plan is named, with what to look at before going on", () => {
   const s = base({ mission: { status: "failed", end_reason: "b_plan_changed" }, b_preview: { pallet_id: "P1", hash: "h" } });
   assert.match(step(s, { skipCamera: 4 }).text, /새 길/);

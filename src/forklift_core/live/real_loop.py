@@ -3857,6 +3857,11 @@ class RealLoop:
         # operator_checks (Codex PR-c2 impl round 1 P2-7)
         self._standstill_tick()
         self._insert_depth_tick(now_ns)  # B3: as the standstill record, before the collection
+        if self.placement is not None:  # before the collection too: its reset takes the settled answer with it
+            try:
+                self.placement.note(self)
+            except Exception as err:  # noqa: BLE001 -- as the placement's tick below
+                self._emit({"t": "placement_error", "error": f"{type(err).__name__}: {err}"[:300]})
         try:
             self._collect(now_ns, t, rec)
         except Exception as exc:  # noqa: BLE001 -- 6a impl round 1 P1-2: a failing collection is ① too, DISARM written

@@ -236,10 +236,11 @@ def test_a_pallet_that_left_its_spot_is_off_the_map(tmp_path, leave):
     assert r.loop.placement.close()
 
 
-@pytest.mark.parametrize("cancel", [False, True])
-def test_a_pallet_put_down_by_the_mission_is_off_the_map_from_its_settled_answer(tmp_path, cancel):
+@pytest.mark.parametrize("end", ["complete", "next_tick", "same_tick"])
+def test_a_pallet_put_down_by_the_mission_is_off_the_map_from_its_settled_answer(tmp_path, monkeypatch, end):
     """Codex PR-2 round 1 P1-2: the real loop's list does not follow the lift, so a finished transport left the pallet
-    at its old spot -- and the next run brought it back there."""
+    at its old spot -- and the next run brought it back there. Round 2: an end on the answering tick itself resets the
+    answer before the status, and one while the withdraw is planned has the pallet on the forks in the list."""
     writer = PlacementWriter(tmp_path, "map-1")
     r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options={"real_transport_core": True})
     placed(r, writer=writer)
@@ -248,18 +249,25 @@ def test_a_pallet_put_down_by_the_mission_is_off_the_map_from_its_settled_answer
     r.submit()
     run_until(r, lambda rec: r.core.ms.phase == "transport")
     assert r.loop.placement.pallet is not None
-    run_until(r, lambda rec: r.core.settled_at is not None)
-    assert r.core.commands.status in r.loop.MISSION_ACTIVE and r.loop.placement.pallet is None
+    at, place_at = [], type(r.core)._place_pallet
+
+    def spy(core, t):
+        place_at(core, t)
+        at[:] = core.placed_pallet["pose"]
+        if end == "same_tick":
+            core.commands.terminate("cancelled", t, "test")
+    monkeypatch.setattr(type(r.core), "_place_pallet", spy)
+    run_until(r, lambda rec: bool(at))
+    assert r.loop.placement.pallet is None and (r.core.commands.status in r.loop.MISSION_ACTIVE) == (end != "same_tick")
     assert writer.flush() and read_placements(tmp_path, "map-1")[0] == {"pallet": None}
-    at = list(r.core.placed_pallet["pose"])
-    if cancel:
+    if end == "next_tick":
         r.core.commands.terminate("cancelled", r.core.hooks.now_s(), "test")
     run_until(r, lambda rec: r.core.commands.status not in r.loop.MISSION_ACTIVE)
     r.tick(5)
     got = r.core.targets.pallets[PID]
-    assert got.state in (("delivered", "carried") if cancel else ("delivered",)), got
-    if got.pose is not None:  # where the truck lowered it (the rig's truck stops short of the drop)
-        assert [got.pose.x_m, got.pose.y_m, got.pose.yaw_rad] == pytest.approx(at)
+    assert got.state == "delivered", got
+    # where the truck lowered it (the rig's truck stops short of the drop)
+    assert [got.pose.x_m, got.pose.y_m, got.pose.yaw_rad] == pytest.approx(at)
     assert r.loop.placement.pallet is None and r.loop.registration_stage(PID) is None
     assert r.loop.placement.close()
 

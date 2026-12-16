@@ -83,3 +83,17 @@ def test_a_number_too_large_for_a_pose_is_an_unreadable_file(tmp_path):
                     + "0" * 309 + ", 0, 0]}}")
     items, warning = sp.read_placements(tmp_path, "m1")
     assert items == {} and warning.startswith("placements_unreadable:")
+
+
+def test_a_thread_that_does_not_start_is_a_failed_write_and_is_tried_again(tmp_path, monkeypatch):
+    w = sp.PlacementWriter(tmp_path, "m1")
+
+    def none(self):
+        raise RuntimeError("can't start new thread")
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", none)
+        w.put({"pallet": None})
+    assert w.warning.startswith("placements_not_saved:")
+    w.put({"pallet": None})
+    assert w.flush() and w.warning is None and sp.read_placements(tmp_path, "m1") == ({"pallet": None}, None)
+    assert w.close()

@@ -104,8 +104,13 @@ class PlacementWriter:
                 return
             self._next = {k: v if v is None else dict(v) for k, v in items.items()}
             if self._thread is None:
-                self._thread = threading.Thread(target=self._run, name="site-placements", daemon=True)
-                self._thread.start()
+                thread = threading.Thread(target=self._run, name="site-placements", daemon=True)
+                try:
+                    thread.start()
+                except RuntimeError as err:  # no thread to be had: said as a failed write, tried again with the next state
+                    self.warning = f"placements_not_saved:{err}"
+                    return
+                self._thread = thread
             self._cond.notify_all()
 
     def _run(self) -> None:
