@@ -543,6 +543,12 @@ export function runWarningRows(status) {
       : w.kind === "case_a_placement" ? `${w.kind}:${w.pallet_id}` : w.kind;
     rows.push({ key: k, cls: "note", text: f ? f(w, counts[w.kind] ?? 1) : `경고: ${w.kind}` });
   });
+  const p = status.prepare_wait;
+  if (p) {
+    const what = p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로를 계산하고 있습니다";
+    const dropped = p.dropped > 0 ? ` · 위치 보정이 바뀌어 ${p.dropped}번 다시 시작` : "";
+    rows.push({ key: "prepare_wait", cls: "note", text: `출발 준비 중 ${Math.round(Number(p.since_s))} s · ${what}${dropped}` });
+  }
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
   const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];

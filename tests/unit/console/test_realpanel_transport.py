@@ -124,3 +124,18 @@ def test_bundle1_the_slam_end_line_and_the_slam_warning_rows(tmp_path):
     assert "1.23 m" in hold and "1.00 m" in hold
     assert "다시 선언" in moved and "다시 선언" in stand and "정지 확인" in stand
     assert "세션을 끝내고" in lost and "경고:" not in " ".join(out["slamWarn"])
+
+
+def test_a_long_preparation_names_what_it_waits_on(tmp_path):
+    """Mock day 2026-12-17: 900 s of ``preparing`` with no reason on the screen."""
+    script = tmp_path / "p.mjs"
+    script.write_text("""
+import * as P from "file://%s";
+const rows = (w) => P.runWarningRows({t: "real_status", warnings: [], prepare_wait: w}).map((r) => r.text);
+console.log(JSON.stringify([rows(null), rows({on: "planning_grid", since_s: 12.4, dropped: 0}),
+  rows({on: "plan", since_s: 31, dropped: 3})]));
+""" % (ROOT / "console/web/js/realpanel.js"))
+    none, grid, plan = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    assert none == []
+    assert grid == ["출발 준비 중 12 s · 현재 위치 보정으로 만든 장애물 지도를 기다립니다"]
+    assert plan == ["출발 준비 중 31 s · 경로를 계산하고 있습니다 · 위치 보정이 바뀌어 3번 다시 시작"]
