@@ -27,12 +27,14 @@ from forklift_core.planning.pallet_mission import Bounds, PalletSite, SyntheticM
 REPO = Path(__file__).resolve().parents[3]
 STALL = (1.8374441660335499, 0.31719865965753685, 0.21195663014942442)  # 27494's rear pose from 405 s
 RECORDED_CELL = (2.825, 0.975)  # 27494's motion_hold arc_cells [96, 89] (the 5 cm layer grid from (-2.0, -3.5))
-# HIL 2026-12-17 (ws1 29297): the run that came home stood at the first and recorded advice 0.57 m; 29283 and 29297's
-# other transport stood farther ahead of the box and every replan ended invalid_start under the 0.60 m cap.
+# HIL 2026-12-17: the run that came home (ws1 29297) stood at the first and recorded advice 0.57 m; 29283 and 29297's
+# other transport stood farther ahead of the box and every replan ended invalid_start under the 0.60 m cap. The layer
+# grows a mark with its scan's age: at AGED_S the first gives the recorded 0.57 m and the recorded cell by itself, the
+# others 0.71 and 0.80 m (29297's is past 0.60 m at every age, 29283's only from about 0.25 s).
 HOME_STAND = (1.8769255546206358, 0.3294634692076155, 0.20923551239239796)
 FAR_STANDS = ((2.06029704828112, 0.33437510988363983, 0.24911999057529788),
               (2.144436289356169, 0.36674651632273275, 0.23114384766933285))
-MARKED_M = 0.35  # the box's cells marked this far out give the recorded 0.57 m at HOME_STAND
+AGED_S = 0.31
 BOX = (2.6, 1.4, 0.3, 0.2, 0.0)  # config/real/s10a_hil.yaml hil.obstacles[0]
 FOOTPRINT = Footprint(1.29, 0.17, 0.36)
 BOUNDS = Bounds(-1.0, 6.0, -2.5, 2.5)
@@ -41,7 +43,7 @@ GEOMETRY = SyntheticMissionGeometry(unloaded_footprint=FOOTPRINT, alignment_stra
                                     withdrawal_m=0.55, carriage_limit_m=0.346, insertion_reserve_m=0.016)
 
 
-def stall_occupancy(with_box: bool = True) -> OccupancyGrid:
+def stall_occupancy(with_box: bool = True, start=STALL, age_s: float = 0.05) -> OccupancyGrid:
     layer = yaml.safe_load((REPO / "config/real/obstacle_layer_real.yaml").read_text())
     t = json.loads((REPO / "config/obstacle_odometry_age_team_spec.json").read_text())
     table = AgeErrorTable(tuple(t["ages_s"]), tuple(t["position_max_m"]), tuple(t["yaw_max_rad"]))
@@ -50,15 +52,15 @@ def stall_occupancy(with_box: bool = True) -> OccupancyGrid:
     g, _ = real_layer_configs(layer, error_table=table, budget_s=0.1, scan_period_s=0.10, state_delay_s=0.05,
                               v_scan_mps=0.225, kappa_max_inv_m=CURVATURE, hall=hall)
     scan = ss.SyntheticScan.__new__(ss.SyntheticScan)
-    scan.odom_pose, scan.mount, scan.sensor = (lambda: STALL), (0.22, 0.0, 0.0), "lidar"
+    scan.odom_pose, scan.mount, scan.sensor = (lambda: start), (0.22, 0.0, 0.0), "lidar"
     scan._boxes = [BOX] if with_box else []
     rs = scan._cast(0, 0)
     grid = ObstacleGrid(g)
     for i in range(4):
-        grid.add_scan(ObstacleScan(10.0 + 0.1 * i, "lidar", STALL, (0.22, 0.0, 0.0), np.asarray(rs.angles_rad),
+        grid.add_scan(ObstacleScan(10.0 + 0.1 * i, "lidar", start, (0.22, 0.0, 0.0), np.asarray(rs.angles_rad),
                                    np.asarray(rs.ranges_m), np.zeros(len(rs.ranges_m), bool), True,
                                    (1.29, 0.17, 0.36)))
-    snap = grid.snapshot(10.35, (0.0, 0.0, 0.0))
+    snap = grid.snapshot(10.3 + age_s, (0.0, 0.0, 0.0))
     occupied = snap.state == OCCUPIED
     if with_box:
         i, j = (int(math.floor((RECORDED_CELL[0] - snap.origin_x_m) / snap.resolution_m)),
@@ -90,15 +92,6 @@ def test_only_a_contact_checked_straight_backs_off_the_stall(occ, straight):
     assert (got["status"] == "prefix") == (straight == 0.0)
     if straight == 0.0:
         assert 0.0 < got["advice_m"] < got["length_m"] <= 0.60
-
-
-def marked_occupancy() -> OccupancyGrid:
-    """The layer grid with the box marked as a run's scans left it (MARKED_M), and the recorded cell."""
-    x, y = np.meshgrid(-2.0 + (np.arange(180) + 0.5) * 0.05, -3.5 + (np.arange(140) + 0.5) * 0.05, indexing="ij")
-    occupied = np.hypot(np.maximum(abs(x - BOX[0]) - BOX[2] / 2, 0.0),
-                        np.maximum(abs(y - BOX[1]) - BOX[3] / 2, 0.0)) <= MARKED_M
-    occupied[96, 89] = True
-    return OccupancyGrid(-2.0, -3.5, 0.05, occupied)
 
 
 def operating_limit_m() -> float:
@@ -133,15 +126,15 @@ def test_none_keeps_the_planner_clearance_on_the_straight():
     assert a.status == b.status and a.start_backoff == b.start_backoff
 
 
-def test_the_marked_box_gives_the_distance_the_run_recorded():
-    got = plan(marked_occupancy(), HOME_STAND, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
+def test_the_aged_layer_gives_the_distance_the_run_recorded():
+    got = plan(stall_occupancy(start=HOME_STAND, age_s=AGED_S), HOME_STAND, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
     assert got.success and got.start_backoff["advice_m"] == pytest.approx(0.57)
 
 
 @pytest.mark.parametrize("start", FAR_STANDS)
 def test_a_stand_farther_ahead_of_the_box_backs_off_within_the_operating_limit(start):
     """HIL 2026-12-17: these stands need 0.71 and 0.80 m, so the 0.60 m cap left every replan invalid_start."""
-    occ_ = marked_occupancy()
+    occ_ = stall_occupancy(start=start, age_s=AGED_S)
     old = plan(occ_, start, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
     assert old.status == "invalid_start" and old.start_backoff["status"] == "unmet:no_advice"
     got = plan(occ_, start, return_start_backoff_m=operating_limit_m(), backoff_straight_clearance_m=0.0)
@@ -155,8 +148,8 @@ def test_a_stand_farther_ahead_of_the_box_backs_off_within_the_operating_limit(s
 
 @pytest.mark.parametrize("start", FAR_STANDS)
 def test_the_longer_backoff_is_driven_home_under_the_permission(start):
-    """From the steering the backoff's standing steer leaves (0, section 8), the marked box held all the way."""
-    occ_ = marked_occupancy()
+    """From the steering the backoff's standing steer leaves (0, section 8), the cells at the stand held all the way."""
+    occ_ = stall_occupancy(start=start, age_s=AGED_S)
     got = plan(occ_, start, return_start_backoff_m=operating_limit_m(), backoff_straight_clearance_m=0.0)
     status, progress, zero_ticks = drive_home(got, start, 0.0, occ_.occupied)
     assert status == "arrived" and progress > got.start_backoff["length_m"] and zero_ticks == 0

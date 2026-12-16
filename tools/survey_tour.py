@@ -655,6 +655,7 @@ class TourDriver:
         self.started_wall = self.last_seq = self.last_state_wall = self.last_feedback_wall = None
         self.departed = False
         self.best = 0.0
+        self.progress = 0.0  # the farthest read; ``best`` moves in 5 cm steps for the stall watch and lags an arrival
         self.drivable_idle = self.pacing_idle = 0.0
         self.stand_since = None
         self.command = None
@@ -831,6 +832,7 @@ class TourDriver:
         cmd = tracker.update((pose["x_m"], pose["y_m"], pose["yaw_rad"]), float(speed), dt)
         self.last_cmd = cmd
         progress = self.base_progress + cmd.progress_m
+        self.progress = max(self.progress, progress)
         if cmd.status == "failed":
             self._event(now, "tracker_failed", failure=cmd.failure, pose=pose, position_error_m=cmd.position_error_m,
                         leg_end_index=int(tracker.leg_end_index), segment_index=int(cmd.segment_index))

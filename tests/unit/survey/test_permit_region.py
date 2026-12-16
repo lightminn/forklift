@@ -84,6 +84,18 @@ def test_a_region_along_the_forks_is_backed_off_past_the_old_cap():
     assert (d.plan.directions == -1).all() and 0.60 < ex.pending["prefix_need_m"] <= ex.cfg.held_backoff_m + 0.03
 
 
+def test_a_goto_whose_backoff_is_past_the_path_budget_is_not_driven():
+    # 2026-12-17 (Codex): the budget saw only the plan from the backoff's end -- 0.5 m left, and 1.16 m back was driven
+    near = (AT[0] - 1.35, 0.0, 0.0)  # about 0.3 m past the backoff's end
+    for left, driven in ((0.5, False), (20.0, True)):
+        ex = _seen_explorer(at=AT)
+        ex.hold_region([(TIP - 0.45, -(FOOTPRINT.half_width_m + 0.08), 0.90, 0.10, 0.0)], AT)
+        ex.resume = {"goal": near, "cluster": (3, 1), "unknown_before": 0}
+        d = ex.decide(AT, 0.0, ex.cfg.path_budget_m - left)
+        assert (d.kind == "goto" and bool(ex.pending["prefix"])) == driven, ex.events[-3:]
+        assert driven or any(e["event"] == "resume_failed" and e["status"] == "over_budget" for e in ex.events)
+
+
 def test_no_backoff_for_a_start_the_map_alone_refuses():
     # r1 P2-4: a start inside the clearance of a mapped obstacle is not the region's doing -- a far region held does
     # not turn it into a backoff

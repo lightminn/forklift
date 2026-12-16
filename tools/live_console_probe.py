@@ -2623,7 +2623,7 @@ async def explore_scenario(p: Probe, args):
                        else "interrupted" if gave_up and float(driver.best) >= 0.3
                        else "stalled" if gave_up else str(leg_end))
             need_ = (ex.pending or {}).get("prefix_need_m")
-            if outcome == "arrived" and need_ is not None and float(driver.best) < float(need_) - 0.02:
+            if outcome == "arrived" and need_ is not None and float(driver.progress) < float(need_) - 0.02:
                 # the backoff leg "arrived" within the tracker's tolerance short of the clear pose (r3 P2-1): no
                 # arrival -- the region is dropped and the next decision plans from where the truck stands
                 outcome = "stalled"
