@@ -212,6 +212,11 @@ class Recognition:
             return
         rng, revision, b_observe_rear = ctx["range"]
         h = ctx.get("handoff")
+        start_map = b_observe_rear
+        if rng.picked:
+            # a pallet picked by hand (plan 2026-12-17): the mission starts where the truck stood to see it, not at a
+            # guide drawn from the rough pick (C's range: ``rw.c_range``)
+            start_map = rw.compose(view.correction, view.odom_rear)
         # the deadline's run (plan 1): the frames got are the denominator, ``frames_short`` a warning; C as B since
         # Codex 10b-3a impl round 1 P2-1 (no frame at all ends ``frames_short`` at the collector)
         want = self.s.n_b if h is None else self.s.n_c
@@ -232,7 +237,7 @@ class Recognition:
                 spec=self.s.spec, spec_hash=self.s.spec_hash, config_hash=self.s.config_hash, range_map=rng,
                 range_revision=int(revision), decision=self.s.decision, params=self.s.params,
                 # plan 2.2: B's start reference is the observe tape carried into odom by the freeze's correction
-                **({"start_ref_odom": rw.compose(rw.inverse(view.correction), b_observe_rear)} if h is None
+                **({"start_ref_odom": rw.compose(rw.inverse(view.correction), start_map)} if h is None
                    else c_kw),
                 frames_wanted=want if short else None)
         except (ValueError, TypeError) as exc:
@@ -353,8 +358,23 @@ class Recognition:
                 del self.table._rows[cid]  # noqa: SLF001
                 self._results.pop(cid, None)
         if pallet_id is None and self.busy():
-            self._collector, self._job = None, None  # a result handed over later is not this observation's
-            self._end(reason)
+            self._drop_observation(reason)
+
+    def _drop_observation(self, reason: str) -> None:
+        self._collector, self._job = None, None  # a result handed over later is not this observation's
+        self._end(reason)
+
+    def placement_changed(self, pallet_id: str) -> None:
+        """The pallet was placed again or taken away (``ranges.place`` / ``clear``, called right after it): whatever
+        was seen of it under the old range goes -- the candidates, an open observation, a B handoff and a C retry.
+        Its registration stays and is refused by ``range_revision_changed`` until the next one."""
+        self.discard("placement_changed", pallet_id)
+        if self.busy() and (self._ctx or {}).get("pallet_id") == pallet_id:
+            self._drop_observation("placement_changed")
+        if self.handoff is None or self.handoff["pallet_id"] == pallet_id:
+            self.invalidate_handoff("placement_changed")  # without one too: a B end about to publish its own is stale
+        if self.c_retry is not None and self.c_retry["pallet_id"] == pallet_id:
+            self.invalidate_c_retry("placement_changed")
 
     def boundary(self, lease_id) -> None:
         """The console lease each tick: a new operator (another lease, or none) does not inherit the candidates."""
@@ -762,14 +782,27 @@ class Recognition:
         return o.stage
 
     def b_start_rear(self, pallet_id) -> tuple | None:
-        """B's start reference in the map: the range's ``b_observe_rear`` (plan 10b-2, START_TOL)."""
+        return self._b_start(pallet_id)
+
+    def _b_start(self, pallet_id) -> tuple | None:
+        """B's start reference in the map: the range's ``b_observe_rear`` (plan 10b-2, START_TOL); for a pallet picked
+        by hand, where the truck stood at the registered observation, under the registration's correction like the
+        registered pose (None without one)."""
         got = self.s.ranges.recognition_range(pallet_id)
-        return None if got is None else tuple(float(v) for v in got[2])
+        if got is None:
+            return None
+        if not got[0].picked:
+            return tuple(float(v) for v in got[2])
+        reg = self.registration
+        if reg is None or reg.pallet_id != pallet_id or reg.stage != "B":
+            return None
+        return tuple(float(v) for v in rw.compose(reg.correction, reg.result.frozen.start_ref_odom))
 
     def b_plan_inputs(self, pallet_id, geometry, footprint, pose, start_tol_m: float,
                       stop_reach_m: float = 0.0, hull_reach_m: float = 0.0, fork_margin_m: float = 0.05) -> dict | str:
         """B's ``plan_approach`` inputs or the refusal (plan 10b-2): the lens's stop, the lens-to-fork-tip distance,
-        the range rectangle grown along / across by the clearance (``footprint``: the pallet's (depth, width)), the
+        the range rectangle (a pallet picked by hand: the registered ``pose`` +- the observation's error) grown along /
+        across by the clearance (``footprint``: the pallet's (depth, width)), the
         confirmation's envelope from ``b_observe_rear`` to the stand of the registered ``pose``, the bounds and the
         warnings (``slam_bound_unqualified`` while the localization error is a planning value). The envelope is
         grown by ``stop_reach_m`` too, the transmit sweep's stopping reach, so the area the operator confirms is the
@@ -789,12 +822,22 @@ class Recognition:
             along, lateral = ba.b_clearance(s.b_bounds, axle_to_fork_tip_m=geometry.axle_to_fork_tip_m)
         except ValueError:
             return "clearance_unknown"
-        rng = got[0]
+        start_rear = self._b_start(pallet_id)
+        if start_rear is None:
+            return "b_range_unknown"
         lens_to_tip = float(geometry.axle_to_fork_tip_m) - float(s.camera_xy[0]) - float(s.rear_offset_m)
         if not lens_to_tip < float(s.c_stop_distance_m):
             return "b_stop_inside_forks"
-        hull = ba.range_rectangle((rng.x, rng.y, rng.yaw), rng.half_m, rng.half_deg, float(footprint[0]),
-                                  float(footprint[1]), grow_m=along, grow_lateral_m=lateral)
+        rng = got[0]
+        at, half_m, half_deg = (rng.x, rng.y, rng.yaw), rng.half_m, rng.half_deg
+        if rng.picked:
+            # searched wide around a rough pick (plan 2026-12-17): the pallet as observed and the observation's own
+            # error, so the search never pushes the stand away from C's reach. The taped range stays the hull of a
+            # taped pallet: the tape bounds where it stands whatever B read (Codex round 1 P1-2)
+            at = tuple(float(v) for v in pose)
+            half_m, half_deg = (float(s.b_bounds[f"observed_pose_error_{k}"]) for k in ("m", "deg"))
+        hull = ba.range_rectangle(at, half_m, half_deg, float(footprint[0]), float(footprint[1]), grow_m=along,
+                                  grow_lateral_m=lateral)
         stand_off = (float(geometry.axle_to_fork_tip_m) + float(footprint[0]) / 2
                      + float(s.c_stop_distance_m) - lens_to_tip)
         px, py, pyaw = (float(v) for v in pose)
@@ -810,7 +853,7 @@ class Recognition:
             stand = Pose2D(stand.x_m - short * math.cos(pyaw), stand.y_m - short * math.sin(pyaw), pyaw)
         if back > 0.0:
             warnings.append("b_stand_moved_back")
-        start = Pose2D(*(float(v) for v in got[2]))
+        start = Pose2D(*start_rear)
         reach = max(0.0, float(stop_reach_m))
         area = ba.b_envelope(start, stand, geometry.unloaded_footprint, start_tol_m=float(start_tol_m),
                              grow_m=lateral + reach)
@@ -860,7 +903,9 @@ class Recognition:
                           "warnings": [] if res is None else self.candidate_warnings(c, res, view),
                           "rank": int(rank), "suggested": bool(suggested and registrable),
                           "registrable": registrable, "why": why,
-                          "expires_in_s": round(expires, 1), "stop_id": [c.stop_id.session, c.stop_id.serial]})
+                          "expires_in_s": round(expires, 1), "stop_id": [c.stop_id.session, c.stop_id.serial],
+                          **({} if c.stage != "B" or res is None or face_map is None
+                             else self._pick_fields(c, res, face_map, view))})
         reg = self.registration
         registration = None
         if reg is not None:
@@ -874,7 +919,28 @@ class Recognition:
                 "evidence_pending": self.evidence_pending,
                 "warnings": {} if self.s.warnings is None else dict(self.s.warnings(self._frame_warnings)),
                 "observe": None if self.observe is None else dict(self.observe), "candidates": cands,
-                "registration": registration}
+                "registration": registration, "guide": self._guide(view)}
+
+    def _rear_map(self, view: View) -> tuple:
+        return rw.compose(view.correction, view.odom_rear)
+
+    def _guide(self, view: View) -> dict | None:
+        """Where to stand to see the placed pallet, from where the truck is now (``pick_guide``; plan 2026-12-17)."""
+        guide, pid = getattr(self.s.ranges, "guide", None), getattr(self.s.ranges, "pallet_id", None)
+        if guide is None or view.correction is None:
+            return None
+        got = guide(pid, self._rear_map(view))
+        return None if got is None else {"pallet_id": pid, "source": self.s.ranges.source, **got}
+
+    def _pick_fields(self, c, res, face_map, view: View) -> dict:
+        """A B row's distance from the placement it was searched around, and, seen from outside B's distances, where to
+        stand to see it again."""
+        centre = bd.pallet_centre(face_map, res.frozen.deck_depth_m)
+        rng, guide = res.frozen.range_map, getattr(self.s.ranges, "guide", None)
+        out = {"placed_off_m": round(math.hypot(centre[0] - rng.x, centre[1] - rng.y), 3)}
+        if guide is not None and "distance" in c.flags:
+            out["guide"] = guide(c.pallet_id, self._rear_map(view), centre)
+        return out
 
     def close(self) -> None:
         close = getattr(self.worker, "close", None)

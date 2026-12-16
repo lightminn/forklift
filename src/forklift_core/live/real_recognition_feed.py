@@ -31,6 +31,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from forklift_core.live.pick_guide import observe_guide, observe_stand
 from forklift_core.perception import bundled_decision as bd
 
 
@@ -406,31 +407,82 @@ class RingAdapter:
 
 # --- the range -----------------------------------------------------------------------------------------------------
 class PlacementRanges:
-    """The B range of the S10-A approved placement (``check_pallet_pose``: the pallet centre, its insertion yaw) for
-    ``pallet_id`` only, built once at assembly. ``b_observe_rear`` is a guide (the worker checks the measured lens to
-    face distance): the centre moved back along the yaw by half the deck, the lens distance, the lens's base_link x
-    and the rear -> base_link offset, and sideways by the lens's base_link y. The revision is an int over every input
-    of both, C's stop distance included (Codex feed round 2 P3)."""
+    """The B range of one pallet's placement (the pallet centre, its insertion yaw): the S10-A approved one at the
+    assembly, or placed again while the run goes on (``place`` / ``clear``, plan 2026-12-17 pallet pick range).
+    ``source`` "site": the taped S10-A pose, ``half_m`` / ``half_deg`` around it. "map": picked by hand on the map,
+    searched over ``pick_half_m`` / ``pick_half_deg`` (``bd.Range.picked``). ``b_observe_rear`` is a guide (the worker
+    checks the measured lens to face distance): the centre moved back along the yaw by half the deck, the lens
+    distance, the lens's base_link x and the rear -> base_link offset, and sideways by the lens's base_link y. The
+    revision is an int over every input of both, C's stop distance included (Codex feed round 2 P3), and over the
+    count of placements, so the same pose placed again is a new revision."""
+
+    SOURCES = ("site", "map")
 
     def __init__(self, *, pallet_id: str, centre, half_m: float, half_deg: float, deck_depth_m: float,
-                 b_observe_distance_m: float, camera_xy, rear_offset_m: float, map_id, c_stop_distance_m=None):
-        cx, cy, yaw = (float(v) for v in centre)
+                 b_observe_distance_m: float, camera_xy, rear_offset_m: float, map_id, c_stop_distance_m=None,
+                 pick_half_m: float | None = None, pick_half_deg: float | None = None,
+                 deck_width_m: float | None = None, distances_m: tuple | None = None):
         self.pallet_id = str(pallet_id)
-        self.range = bd.Range(cx, cy, yaw, float(half_m), float(half_deg))
-        back = float(deck_depth_m) / 2 + float(b_observe_distance_m) + float(camera_xy[0]) + float(rear_offset_m)
-        lat = float(camera_xy[1])
-        c, s = math.cos(yaw), math.sin(yaw)
-        self.b_observe_rear = (cx - back * c + lat * s, cy - back * s - lat * c, yaw)
-        key = json.dumps({"map": map_id, "pallet": self.pallet_id, "range": [cx, cy, yaw, float(half_m), float(half_deg)],
-                          "rear": list(self.b_observe_rear), "c_stop": c_stop_distance_m,
-                          "inputs": [float(deck_depth_m), float(b_observe_distance_m), [float(v) for v in camera_xy],
-                                     float(rear_offset_m)]}, sort_keys=True)
-        self.revision = int(hashlib.sha256(key.encode()).hexdigest()[:12], 16)
+        self._half = {"site": (float(half_m), float(half_deg)),
+                      "map": (float(half_m if pick_half_m is None else pick_half_m),
+                              float(half_deg if pick_half_deg is None else pick_half_deg))}
+        self._in = (float(deck_depth_m), float(b_observe_distance_m), tuple(float(v) for v in camera_xy),
+                    float(rear_offset_m), map_id, c_stop_distance_m)
+        self._view = None if deck_width_m is None or distances_m is None else {
+            "deck_width_m": float(deck_width_m), "near_m": float(distances_m[0]), "far_m": float(distances_m[1]),
+            "oblique_deg": self._half["map"][1]}
+        self._count = 0
+        self.range = self.revision = self.b_observe_rear = self.source = None
+        if centre is not None:
+            self._set(centre, "site")
+
+    def _set(self, centre, source: str) -> int:
+        cx, cy, yaw = (float(v) for v in centre)
+        if not all(math.isfinite(v) for v in (cx, cy, yaw)):
+            raise ValueError("a placement is a finite x, y, yaw")
+        half_m, half_deg = self._half[source]
+        depth, observe, cam, rear, map_id, c_stop = self._in
+        self.source = source
+        self.range = bd.Range(cx, cy, yaw, half_m, half_deg, picked=source == "map")
+        self.b_observe_rear = observe_stand((cx, cy, yaw), deck_depth_m=depth, observe_m=observe, camera_xy=cam,
+                                            rear_offset_m=rear)
+        doc = {"map": map_id, "pallet": self.pallet_id, "range": [cx, cy, yaw, half_m, half_deg],
+               "rear": list(self.b_observe_rear), "c_stop": c_stop, "inputs": [depth, observe, list(cam), rear]}
+        if self._count:
+            doc["placed"] = [self._count, source]
+        self.revision = int(hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:12], 16)
+        return self.revision
+
+    def place(self, pallet_id, centre, *, source: str) -> int:
+        """The pallet placed again: a new range, observe pose and revision. Raises ValueError (nothing changed) on
+        another pallet, an unknown source or a pose that is not finite."""
+        if str(pallet_id) != self.pallet_id or source not in self.SOURCES:
+            raise ValueError(f"place: {pallet_id!r} / {source!r}")
+        if len(tuple(centre)) != 3 or not all(math.isfinite(float(v)) for v in centre):
+            raise ValueError("a placement is a finite x, y, yaw")
+        self._count += 1
+        return self._set(centre, source)
+
+    def clear(self, pallet_id) -> None:
+        """The placement taken away: no range until the next ``place``."""
+        if str(pallet_id) == self.pallet_id:
+            self._count += 1
+            self.range = self.revision = self.b_observe_rear = self.source = None
 
     def recognition_range(self, pallet_id):
-        if str(pallet_id) != self.pallet_id:
+        if str(pallet_id) != self.pallet_id or self.range is None:
             return None
         return self.range, self.revision, self.b_observe_rear
+
+    def guide(self, pallet_id, rear, centre=None) -> dict | None:
+        """``pick_guide.observe_guide`` of the truck at ``rear`` for the placement, or for the same pallet seen at
+        ``centre``; None without a placement or the view's values."""
+        if self._view is None or self.recognition_range(pallet_id) is None:
+            return None
+        depth, observe, cam, rear_off, _, _ = self._in
+        at = (self.range.x, self.range.y, self.range.yaw) if centre is None else centre
+        return observe_guide(rear, at, deck_depth_m=depth, observe_m=observe, camera_xy=cam, rear_offset_m=rear_off,
+                             **self._view)
 
 
 # --- the setup -----------------------------------------------------------------------------------------------------
@@ -508,8 +560,6 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     from forklift_core.live import recognition_worker as rw
     from forklift_core.live.real_recognition import Setup
 
-    if check_pallet_pose is None:
-        raise FeedRefused("no_placement")
     decision = dict(recognition["decision"])
     n_b, n_c = check_counts(decision, capacity=int(getattr(ring, "capacity", max(decision["n_b_frames"],
                                                                                  decision["n_c_frames"]))))
@@ -569,7 +619,10 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                                  half_deg=decision["range_half_deg"], deck_depth_m=spec.deck_depth_m,
                                  b_observe_distance_m=recognition["b_observe_distance_m"], camera_xy=camera_xy(mount),
                                  rear_offset_m=rear_offset_m, map_id=map_id,
-                                 c_stop_distance_m=recognition["c_stop_distance_m"])
+                                 c_stop_distance_m=recognition["c_stop_distance_m"],
+                                 pick_half_m=decision["pick_half_m"], pick_half_deg=decision["pick_half_deg"],
+                                 deck_width_m=getattr(spec, "deck_width_m", None),
+                                 distances_m=(decision["b_distance_min_m"], decision["b_distance_max_m"]))
         feed: Feed | None = None
         setup = Setup(ring=adapter, ranges=ranges, spec=spec, spec_hash=spec_hash, config_hash=config_hash,
                       decision=decision, rear_offset_m=float(rear_offset_m), mount_now=lambda: mount.record,
