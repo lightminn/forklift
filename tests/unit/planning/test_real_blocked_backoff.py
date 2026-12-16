@@ -284,6 +284,10 @@ def test_a_backoff_not_found_says_what_is_in_the_way(kind):
         by = plan(occ_, (2.0, 0.0201, 0.0), return_start_backoff_m=1.20,
                   backoff_straight_clearance_m=0.0).start_backoff["blocked_by"]
         assert by["kind"] == "near" and by["cells_xy"]
+    else:  # one ahead the truck already meets is not behind it (Codex 2026-12-17)
+        by = plan(walled(side, (3.25, 3.29, -0.05, 0.0)), start, return_start_backoff_m=1.20,
+                  backoff_straight_clearance_m=0.0).start_backoff["blocked_by"]
+        assert (by["kind"], by["at_m"]) == ("here", 0.0) and by["cells_xy"][0][0] > 3.0
     # the limits the other callers pass carry the record as before
     old = plan(occ_, start, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
     assert "blocked_by" not in old.start_backoff

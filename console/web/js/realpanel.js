@@ -523,8 +523,8 @@ const blockedWhy = (w) => {
   const m = (v) => Number(v).toFixed(2);
   const cell = Array.isArray(w.cell_xy) ? `막는 칸 (${m(w.cell_xy[0])}, ${m(w.cell_xy[1])})` : null;
   if (w.backoff_status === "unmet:no_advice" && w.backoff_limit_m != null) {
-    const at = w.backoff_blocked === "behind" ? (Number(w.backoff_blocked_at_m) <= 0.02
-      ? " · 바로 뒤부터 막힘" : ` · 뒤로 ${m(w.backoff_blocked_at_m)} m 에서 막힘`) : "";
+    const at = w.backoff_blocked === "here" ? " · 선 자리에서 이미 닿아 있음"
+      : w.backoff_blocked === "behind" ? ` · 뒤로 ${m(w.backoff_blocked_at_m)} m 에서 막힘` : "";
     return ` · 뒤로 ${m(w.backoff_limit_m)} m 안에 빠질 자리가 없습니다${at}${cell ? ` · ${cell}` : ""}`;
   }
   if (w.backoff_status === "unmet:clipped" && w.backoff_need_m != null) {
