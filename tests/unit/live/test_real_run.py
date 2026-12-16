@@ -357,7 +357,7 @@ def test_an_operating_run_whose_time_is_up_finishes_the_transport_under_way(oper
     its start on, the ticks keep their 20 ms, and the run closes once it has ended; a signal still ends it at once."""
     loop = FakeClockLoop([])
     loop.operating, seen, stop = operating, [], threading.Event()
-    loop.mission_running = lambda: 0.04 * 1e9 <= loop.now < 0.3 * 1e9
+    loop.mission_to_finish = lambda: 0.04 * 1e9 <= loop.now < 0.3 * 1e9
     cycle = loop.cycle
     loop.cycle = lambda now: seen.append((now, loop.run_deadline_ns)) or cycle(now)
     run = rr.RealRun.__new__(rr.RealRun)
@@ -375,7 +375,7 @@ def test_an_operating_run_whose_time_is_up_finishes_the_transport_under_way(oper
     late = [d for t, d in seen if 0.04 * 1e9 < t]
     assert set(late) == ({None} if ends_s > 0.1 else {0.1 * 1e9})
     if ends_s > 0.1:
-        loop.now, loop.mission_running = 0, lambda: True
+        loop.now, loop.mission_to_finish = 0, lambda: True
         run.clock = lambda: loop.now
         loop.cycle = lambda now: (stop.set() if now > 0.2 * 1e9 else None) or cycle(now)
         assert run.run(0.1, stop=stop, sleep=sleep) == "signal"

@@ -81,7 +81,7 @@ def test_stop_reason_snapshots_the_deadline_and_the_signal_and_nothing_else():
     tr = SimpleNamespace(lost=None, revoked=None, ownership=None)
 
     def run_with(**loop_kw):
-        return SimpleNamespace(sources=SimpleNamespace(transport=tr, replay=None),
+        return SimpleNamespace(finishing=lambda: False, sources=SimpleNamespace(transport=tr, replay=None),
                                loop=SimpleNamespace(fatal_source=None, session=SimpleNamespace(results=[]),
                                                     note_end=lambda cause, ns: noted.append((cause, ns)), **loop_kw),
                                prep=SimpleNamespace(paths=SimpleNamespace(full_transport=True)))

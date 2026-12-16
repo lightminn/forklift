@@ -521,12 +521,12 @@ const RAISED_UNPROVEN = { d5_floor_based: "D5 포켓 추적은 바닥 기준", n
   conveyor_sweep_assumed: "받침 아래 빈 공간 가정", lift_rate_above_board: "승강 속도가 보드 한도 초과" };
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
   dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김" };
-// D5: what the run's end offers while the truck stands on the hold -- a return reaching the run's deadline is judged
-// by #23 C3 at the end (teleop finish or the field recovery, Codex impl r1 P2-5); a transport ends in the field recovery
-// (the operator is not told to stop)
+// D5: what is left while the truck stands on the hold. The run's time does not end a transport under way (map placement
+// D7), so the operator ends the run: a return is then judged by #23 C3 (teleop finish or the field recovery, Codex impl
+// r1 P2-5), a transport goes to the field recovery
 const blockedEnd = (phase) => (phase === "return_home"
-  ? "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 끝나고, 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
-  : "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 현장 복구 절차로 마칩니다");
+  ? "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내세요. 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
+  : "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내고 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
 const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
 export function runWarningRows(status) {

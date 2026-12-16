@@ -250,6 +250,8 @@ test("the run's time left is shown, and past it that the job under way is still 
   assert.equal(leftText(base()), ""); // a vehicle that does not say
   assert.equal(leftText(base({ run_left_s: 2530 })), "운영 시간이 42분 남았습니다");
   assert.equal(leftText(base({ run_left_s: 30 })), "운영 시간이 1분도 남지 않았습니다");
-  assert.match(leftText(base({ run_left_s: 0, mission: { status: "running", phase: "transport" } })), /이 작업을 끝까지 한 뒤 꺼집니다/);
+  const last = { run_left_s: 0, mission: { status: "running", phase: "transport" } };
+  assert.match(leftText(base({ ...last, transport_mode: "full" })), /이 작업을 끝까지 한 뒤 꺼집니다/);
+  assert.match(leftText(base({ ...last, transport_mode: "s10" })), /꺼지고 있습니다/); // ends at its time
   assert.match(leftText(base({ run_left_s: 0 })), /꺼지고 있습니다/);
 });
