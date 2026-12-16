@@ -498,7 +498,7 @@ def test_no_backoff_without_the_option(options):
 
 def test_the_operating_options_carry_the_blocked_backoff():
     from forklift_core.live import real_run
-    assert real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)["real_blocked_backoff_m"] == 0.60
+    assert real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)["real_blocked_backoff_m"] == 1.20
 
 
 def backoff_stand(r, *, stage=True, backoffs=5, q=-0.23):
