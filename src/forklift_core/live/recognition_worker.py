@@ -211,14 +211,15 @@ def _compute(fz: Frozen, *, read) -> Result:
     # in the map at the freeze's correction, as B's range stage: the window on B's registered face, the competitors
     # against the placement range (Codex 10b-3a impl round 1 P1-2, P2-4)
     h = fz.handoff
+    rng = c_range(fz, fz.correction)
     reads_map = [bd.moved(bd.moved(r, base), fz.correction) for r in reads]
-    dec = bd.c_decide(reads_map, compose(fz.correction, b_face_odom(fz)), window, fz.decision, rng=fz.range_map,
+    dec = bd.c_decide(reads_map, compose(fz.correction, b_face_odom(fz)), window, fz.decision, rng=rng,
                       deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted)
     frames = dec.frames
     if dec.status != "c_result":
         return Result(fz, dec.status, (), (), frames=frames)
     face_odom = compose(inverse(fz.correction), dec.face)
-    why = bd.range_check_c(dec.face, fz.range_map, deck_depth_m=fz.deck_depth_m)
+    why = bd.range_check_c(dec.face, rng, deck_depth_m=fz.deck_depth_m)
     if why is not None:
         return Result(fz, why, (), (), frames=frames)
     cand = Candidate(f"C{next(_ids)}", "C", fz.pallet_id, face_odom, fz.stop_id, fz.token, fz.reloc_key,
@@ -258,6 +259,16 @@ def b_face_odom(fz: Frozen) -> tuple:
     return compose(base_pose(fz.odom_rear, fz.rear_offset_m), h.b_face_base)
 
 
+def c_range(fz: Frozen, correction) -> bd.Range:
+    """The placement range C is judged against under ``correction``: the taped one, fixed in the map -- or, for a pallet
+    picked by hand (plan 2026-12-17), the taped range's widths around B's registered pallet, which moves with the
+    correction as the faces do (Codex round 1 P2-4), never the wide search."""
+    if not fz.range_map.picked:
+        return fz.range_map
+    return bd.Range(*bd.pallet_centre(compose(correction, b_face_odom(fz)), fz.deck_depth_m),
+                    float(fz.decision["range_half_m"]), float(fz.decision["range_half_deg"]), picked=True)
+
+
 def c_rival_status(cand: Candidate, res: Result, correction) -> str | None:
     """The frozen rival reads projected with ``correction`` (Codex 10b-3a plan check P1-2): ``c_ambiguous``,
     ``c_competitor_seen`` or None -- the one verdict for the refusal and the warning (impl round 2 P2-2)."""
@@ -265,7 +276,7 @@ def c_rival_status(cand: Candidate, res: Result, correction) -> str | None:
     win = bd.Range(*compose(correction, b_face_odom(fz)), float(fz.decision["c_search_half_m"]),
                    float(fz.decision["c_search_half_deg"]))
     rivals = [bd.Rival(compose(correction, rv.face), rv.frame) for rv in cand.rivals]
-    return bd.rival_status(rivals, win, fz.range_map, fz.deck_depth_m, cluster_m=float(fz.decision["c_cluster_m"]),
+    return bd.rival_status(rivals, win, c_range(fz, correction), fz.deck_depth_m, cluster_m=float(fz.decision["c_cluster_m"]),
                            cluster_deg=float(fz.decision["c_cluster_deg"]))
 
 
@@ -304,8 +315,11 @@ def b_ranked(res: Result, correction) -> dict:
         px, py, _ = bd.pallet_centre(compose(correction, c.face_odom), fz.deck_depth_m)
         rows.append(((not c.shape, math.hypot(px - fz.range_map.x, py - fz.range_map.y), -c.votes, i), c))
     out, suggested = {}, False
+    gates = {c.candidate_id: b_gate(c, res, correction) for c in res.candidates}
+    if fz.range_map.picked and sum(g is None for g in gates.values()) > 1:
+        suggested = True  # picked by hand and more than one to choose from: the operator's choice, none suggested
     for r, (_, c) in enumerate(sorted(rows, key=lambda t: t[0])):
-        sug = not suggested and b_gate(c, res, correction) is None
+        sug = not suggested and gates[c.candidate_id] is None
         suggested = suggested or sug
         out[c.candidate_id] = (r, sug)
     return out
@@ -361,7 +375,8 @@ def recheck(cand: Candidate, res: Result, correction) -> str | None:
     fz = res.frozen
     if cand.stage == "B":
         return None
-    if bd.range_check_c(compose(correction, cand.face_odom), fz.range_map, deck_depth_m=fz.deck_depth_m) is not None:
+    if bd.range_check_c(compose(correction, cand.face_odom), c_range(fz, correction),
+                        deck_depth_m=fz.deck_depth_m) is not None:
         return "range_changed"
     return c_rivals_why(cand, res, correction)
 

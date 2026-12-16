@@ -7,7 +7,8 @@ nothing after it. The approach is ``plan_transport``'s approach search plus its 
 floor with ``b_too_close``; a plan that reverses warns ``b_reverse``).
 
 The target obstacle is ``range_rectangle``: a rectangle in the range frame that contains the pallet footprint at
-every position of the range's box and every yaw of its interval. Its half extents use the exact maximum of the
+every position of the range's box and every yaw of its interval (a pallet picked by hand on the map: of the observed
+pose's own error ``observed_pose_error_*`` around it, plan 2026-12-17). Its half extents use the exact maximum of the
 rotated footprint's reach over the interval, so it is a superset of the plan's continuous Minkowski hull (1 degree
 samples plus the sagitta) and is checked by the planner's rectangle collision as it is.
 """
@@ -90,7 +91,8 @@ def range_rectangle(centre, half_m: float, half_deg: float, depth_m: float, widt
 
 
 BOUND_KEYS = ("tape_tolerance_m", "slam_pose_error_m", "slam_pose_error_rad", "slam_pose_error_qualified",
-              "cross_track_max_m", "heading_max_deg", "stop_error_m")
+              "cross_track_max_m", "heading_max_deg", "stop_error_m", "observed_pose_error_m",
+              "observed_pose_error_deg")
 
 
 def b_clearance(bounds: dict | None, *, axle_to_fork_tip_m: float) -> tuple[float, float]:
