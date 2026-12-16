@@ -109,8 +109,11 @@ TELEOP_MIN_FREE_GB=2
 TELEOP_EXTRA='--bench $W/bench.json $1'
 C
 }
+# one transport ends the day's run: past #964 an operating run waits for the next mission unless told so
+ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
+OPERATING_EXTRA=$ONE
 OPERATING_PY=$HERE/truck_python.sh
 OPERATING_IMU=none
 OPERATING_RECORD_RECOGNITION=off
