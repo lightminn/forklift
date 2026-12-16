@@ -1,6 +1,6 @@
 # S10 case A on the real truck (docs/design/2026-11-19-real-assembly.md 2): taped start -> approach -> insert -> lift
-# to the carry height and stop. A template: every null is still to be set from the surveyed map and the field, and
-# the dry assembly refuses while one is unset. The pallet's map pose is not here -- the operator registers it per
+# to the carry height and stop. A template: the nulls are set from the surveyed map and the field; the dry assembly
+# refuses without the map, the pallet's size or a support height. The pallet's map pose is not here -- it is placed per
 # mission (operator_input), then submits.
 map_id: null              # the surveyed map bundle's identifier (A2M12 -> S6 -> S7 survey); the loaded map must match
 start_rear: [0.0, 0.0, 0.0]        # the floor tape's rear-axle pose in the map (x, y, yaw); to be measured on the field

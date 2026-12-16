@@ -1715,15 +1715,17 @@ def leg_lengths_m(prep, pallet=None, drop=None) -> dict:
     cfg, g = prep.cfg, prep.geometry
     pallet = cfg.check_pallet_pose if pallet is None else pallet
     drop = cfg.destination if drop is None else drop
-    same = all(a is b or (a is not None and b is not None and np.allclose(a, b, atol=1e-6))
-               for a, b in ((pallet, cfg.check_pallet_pose), (drop, cfg.destination)))
     if pallet is None or drop is None:
         return dict.fromkeys(rca.FULL_TRANSPORT_LEGS, 0.0)
-    if same and prep.check_plan_ok:
-        return dict(prep.check_legs_m)
 
     def line(a, b):
         return math.hypot(float(a[0]) - float(b[0]), float(a[1]) - float(b[1]))
+
+    def same(a, b):  # a restored yaw is within +-pi, the settings' as they were written
+        return b is not None and line(a, b) < 1e-6 and abs(math.remainder(float(a[2]) - float(b[2]), math.tau)) < 1e-6
+
+    if prep.check_plan_ok and same(pallet, cfg.check_pallet_pose) and same(drop, cfg.destination):
+        return dict(prep.check_legs_m)
 
     return {"extract": float(g.extraction_m), "transport": line(pallet, drop), "withdraw": float(g.withdrawal_m),
             "return_home": line(drop, cfg.wait_pose)}

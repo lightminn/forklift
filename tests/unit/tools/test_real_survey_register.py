@@ -265,28 +265,34 @@ def test_a_layout_without_a_pallet_or_a_drop_slot_registers_and_the_operating_ru
     assert rr.run_time_budget_s(dataclasses.replace(prep, paths=dataclasses.replace(prep.paths, full_transport=True))) > 0
 
 
-def test_the_kind_and_the_supports_of_what_the_layout_has_not_are_options(tmp_path, adapter_frames, capsys):
+def test_the_supports_of_what_the_layout_has_not_are_options(tmp_path, adapter_frames, capsys):
     a, p = _setup(tmp_path, adapter_frames, layout={"pallets": [], "drop_slots": []})
-    code, out = run([*a, "--pallet-kind", "nope"], capsys)
-    assert code == 2 and "epal6" in out["reason"]
-    code, out = run([*a, "--pallet-kind", "epal6", "--pick-surface-m", "0.05", "--drop-surface-m", "0.0"], capsys)
-    d = yaml.safe_load(next(p["survey"].glob("s10a_b1_r*.yaml")).read_text())
-    assert d["pallet"] == {"id": "P-S10", "kind": "epal6", "depth_m": 0.6, "width_m": 0.8, "surface_m": 0.05}
+    code, out = run([*a, "--pick-surface-m", "0.05", "--drop-surface-m", "0.0"], capsys)
+    assert code == 0 and out["state"] == "committed", out
+    d = yaml.safe_load(Path(out["s10a"]).read_text())
+    assert d["pallet"]["surface_m"] == 0.05 and d["destination"]["surface_m"] == 0.0
     b, q = _setup(tmp_path / "with", adapter_frames)
-    code, out = run([*b, "--pallet-kind", "epal6"], capsys)
+    code, out = run([*b, "--pick-surface-m", "0.05"], capsys)
     assert code == 2 and out["reason"].startswith("arguments") and not journal(q, 1, 1).exists()
 
 
-def test_the_kinds_sizes_are_the_measured_and_the_standard_ones():
+def test_a_name_the_layout_gave_away_is_not_the_unplaced_ones():
+    from types import SimpleNamespace
+
+    from forklift_core.live.site_record import DropSlot
+
+    rec = SimpleNamespace(start_rear=(0.0, 0.0, 0.0), zone=(-1.0, 6.0, -2.5, 2.5))
+    layout = SimpleNamespace(pallets=(), drop_slots=(DropSlot("P-S10", (4.0, -1.5, 0.0), 0.0),), fixed_objects=())
+    d = yaml.safe_load(rsr.s10a_bytes(record=rec, layout=layout, map_id="m"))
+    assert d["destination"]["id"] == "P-S10" and d["pallet"]["id"] == "P-S10-1"
+
+
+def test_the_kinds_size_is_the_measured_one():
     book = yaml.safe_load(rsr.KINDS.read_text())
     width, depth = yaml.safe_load((REPO / "config/real/bundled_pallet_measurements.yaml").read_text())[
         "deck_outline_cm"]["value"]
-    want = {"bundled": (depth / 100, width / 100)}
-    for kind in ("epal6", "t11_06"):
-        g = yaml.safe_load((REPO / f"config/pallet_geometry_{kind}.yaml").read_text())
-        want[kind] = (g["overall_depth_m"], g["overall_width_m"])
-    assert {k: (v["depth_m"], v["width_m"]) for k, v in book["kinds"].items()} == pytest.approx(want)
-    assert book["default"] in book["kinds"]
+    assert book["default"] == "bundled" and list(book["kinds"]) == ["bundled"]
+    assert book["kinds"]["bundled"] == pytest.approx({"depth_m": depth / 100, "width_m": width / 100})
 
 
 def _edit_report(p, change, k=1):

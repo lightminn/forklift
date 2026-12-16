@@ -183,7 +183,7 @@ printf %s "$(realpath <조사 폴더>)/b1/control/sock/slam.sock" | wc -c
 nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layout <현장 배치 YAML>
 ```
 
-- `--site-layout` 은 3 의 현장 기록(`site_record/1`)이 아니라 현장 배치(`site_layout/1`) 파일이다. `config/real/site/site_layout.template.yaml` 을 복사해 `site` 를 현장 기록과 같게 쓴다. 팔레트·하역 자리 목록은 **비워 두어도 등록된다**: 운영 화면의 지도에서 찍는다. 크기는 `config/real/pallet_kinds.yaml` 의 종류에서 오고(기본은 번들 팔레트), 다른 종류나 받침이면 등록에 `--pallet-kind`·`--pick-surface-m`·`--drop-surface-m` 를 준다. 미리 정해 두려면 그 둘의 자리·방향·크기를 줄자로 재어 첫 줄에 적는다(예: `config/real/site/example_site_layout.yaml`). **방향 `yaw_deg` 는 차가 포크를 넣으러 들어가는 방향이다**(출발 때 차가 보는 쪽이 0, 왼쪽이 90). 포켓이 보이는 쪽이 아니다. 출발 자리에서 똑바로 앞에 있는 팔레트면 0 이고, 180 이라고 적으면 차가 팔레트 반대편에서 들어가려 한다. 이 파일은 해시에 묶이지 않아 조사 뒤에 고쳐도 된다.
+- `--site-layout` 은 3 의 현장 기록(`site_record/1`)이 아니라 현장 배치(`site_layout/1`) 파일이다. `config/real/site/site_layout.template.yaml` 을 복사해 `site` 를 현장 기록과 같게 쓴다. 팔레트·하역 자리 목록은 **비워 두어도 등록된다**: 운영 화면의 지도에서 찍는다. 크기는 `config/real/pallet_kinds.yaml` 의 번들 팔레트이고, 받침 위에서 집으면 등록에 `--pick-surface-m` 를 준다(받침 위에 내려놓기는 아직 실차에서 거부되므로 `--drop-surface-m` 는 0 만 된다). 미리 정해 두려면 그 둘의 자리·방향·크기를 줄자로 재어 첫 줄에 적는다(예: `config/real/site/example_site_layout.yaml`). **방향 `yaw_deg` 는 차가 포크를 넣으러 들어가는 방향이다**(출발 때 차가 보는 쪽이 0, 왼쪽이 90). 포켓이 보이는 쪽이 아니다. 출발 자리에서 똑바로 앞에 있는 팔레트면 0 이고, 180 이라고 적으면 차가 팔레트 반대편에서 들어가려 한다. 이 파일은 해시에 묶이지 않아 조사 뒤에 고쳐도 된다.
 
 - 이미지는 운영 런처와 같은 것(arm64 표의 태그)이 기본이다. 운영에서 `FORKLIFT_SLAM_IMAGE` 를 따로 줬다면 `IMAGE=` 도 같게 준다.
 - 컨테이너는 CPU 2 개 상한(`CPU_LIMIT`, 빈 값이면 없음), 빌드 전체는 `nice 10`. 빌드는 한 번에 하나만 돌린다.
