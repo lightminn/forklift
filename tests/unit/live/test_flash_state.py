@@ -31,7 +31,9 @@ def test_a_job_round_trips_and_its_target_is_fixed(tmp_path):
                                   json.dumps(dict(_job().public(), stage="dancing")),
                                   json.dumps(dict(_job().public(), location="2.3")),
                                   json.dumps({k: v for k, v in _job(stage="writing").public().items()
-                                              if k != "write_started"})])
+                                              if k != "write_started"})],
+                         # fixed: the job's own text holds the time, so xdist workers collected different ids
+                         ids=["empty", "open_brace", "list", "id_only", "unknown_stage", "bad_location", "no_write_started"])
 def test_a_state_file_that_does_not_read_is_a_failed_job_never_a_normal_boot(tmp_path, text):
     st = fs.Store(tmp_path)
     st.dir.mkdir(parents=True)
