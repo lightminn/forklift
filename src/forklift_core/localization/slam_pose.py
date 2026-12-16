@@ -198,11 +198,19 @@ class SlamPoseTracker:
     since the hold must stay within ``hold_limit_m``.
     """
 
-    def __init__(self, *, max_age_s: float, hold_limit_m: float, bootstrap_scan_id: int = 4):
+    def __init__(self, *, max_age_s: float, hold_limit_m: float, bootstrap_scan_id: int = 4,
+                 same_correction: float = 0.0):
         """``bootstrap_scan_id``: the processed scan id that ends warming up -- 4 for mapping (the 5th scan), 6 for
         localization, whose bridge sends seven start-up scans and checks the map before answering the 7th (SLAM
-        localization plan L4)."""
+        localization plan L4). ``same_correction`` (m and rad; 0: every one is applied to the last bit): while tracking,
+        a correction this near the applied one is the same one -- the applied pose stays, its stamp and scan id go on.
+        The bridge computes map<-odom anew from every scan, so its last bits (1e-16 m) differ while the truck stands;
+        whoever compares the applied pose exactly (the grid's generation, a plan's answer) took each for a new
+        correction. Compared with the applied one, so small steps in one direction still add up to a new one."""
         self.bootstrap_scan_id = int(bootstrap_scan_id)
+        self.same_correction = _finite_scalar(same_correction, "same_correction")
+        if self.same_correction < 0:
+            raise ValueError("same_correction must not be negative")
         self.max_age_s = _finite_scalar(max_age_s, "max_age_s")
         self.hold_limit_m = _finite_scalar(hold_limit_m, "hold_limit_m")
         if self.max_age_s <= 0 or self.hold_limit_m <= 0:
@@ -236,7 +244,7 @@ class SlamPoseTracker:
             # Liveness only: the correction is the last processed one.
             self.received = (self.received[0], stamp, int(scan_id))
             if self.mode == "tracking":
-                self.applied = self.received
+                self._apply_received()
             self.skipped_replies += 1
             return
         if status != "processed":
@@ -253,7 +261,18 @@ class SlamPoseTracker:
             elif scan_id >= getattr(self, "bootstrap_scan_id", 4):  # a tracker restored from an older record has none
                 self.mode = "tracking"
         elif self.mode == "tracking":
-            self.applied = self.received
+            self._apply_received()
+
+    def _apply_received(self) -> None:
+        """The received correction applied while tracking; within ``same_correction`` of the applied one only its stamp
+        and scan id (a warm-up, a relocalization and a release apply the received one as it is)."""
+        limit = getattr(self, "same_correction", 0.0)  # a tracker restored from an older record has none
+        if limit > 0.0 and self.applied is not None:
+            (x, y, yaw), (ax, ay, ayaw) = self.received[0], self.applied[0]
+            if np.hypot(x - ax, y - ay) <= limit and abs(wrap(yaw - ayaw)) <= limit:
+                self.applied = (self.applied[0], *self.received[1:])
+                return
+        self.applied = self.received
 
     def may_drive(self) -> bool:
         return self.mode != "warming_up"

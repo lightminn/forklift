@@ -362,3 +362,12 @@ test("the auto item's stop reasons and what blocked it read in words (CT-2)", ()
   assert.equal(r.level, "warn");
   assert.match(r.detail, /P-1 때문에 집을 수 없음/);
 });
+
+test("the operating run sends real_status and no state: its age is the state's, silence still alarms", () => {
+  const real = (at) => ({ state: null, stateAt: null, real: { at, pose: true } });
+  assert.equal(lv(real(W + 4_900), "state"), "ok");
+  assert.equal(lv(real(W + 4_900), "pose"), "ok");
+  assert.equal(lv(real(W + 2_500), "state"), "crit");
+  assert.equal(lv(real(null), "state"), "crit");
+  assert.equal(lv(real(W - 1), "state"), "crit"); // an earlier connection's
+});

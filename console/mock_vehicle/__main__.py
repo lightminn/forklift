@@ -18,9 +18,14 @@ def main() -> None:
     parser.add_argument(
         "--web-root", type=Path, default=Path(__file__).resolve().parent.parent / "web"
     )
+    parser.add_argument(
+        "--operating",
+        action="store_true",
+        help="the operating run's screen: place the pallet and the drop on a survey map",
+    )
     args = parser.parse_args()
     try:
-        asyncio.run(server.main(args.host, args.port, args.web_root))
+        asyncio.run(server.main(args.host, args.port, args.web_root, args.operating))
     except KeyboardInterrupt:
         pass
 

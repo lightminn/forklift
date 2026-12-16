@@ -365,7 +365,8 @@ class Rig:
             from forklift_core.localization.slam_pose import SlamPoseTracker
 
             # 5c-2: the real tracker, tracking from the start (its first correction: identity)
-            self.tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0)
+            self.tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0,
+                                           same_correction=ra.SLAM_SAME_CORRECTION)
             self.tracker.receive(0, -1.0, "processed", (0.0, 0.0, 0.0))
         else:
             self.tracker = Tracker()
@@ -620,7 +621,8 @@ class Rig:
         t = loop._t(self.now)
         return SimpleNamespace(scene="SCENE", stamp_s=t, rear=loop.odom_pose, base=(0.0, 0.0, 0.0),
                                mission_gen=loop.core.commands.mission_gen, phase=loop.core.ms.phase,
-                               correction=(0.0, 0.0, 0.0))
+                               # the applied correction, as the real depth source reads it
+                               correction=tuple(float(v) for v in self.tracker.applied[0]))
 
     def _depth_frames(self, now_ns):
         if self.frames is None:
