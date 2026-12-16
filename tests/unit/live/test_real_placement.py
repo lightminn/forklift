@@ -287,8 +287,13 @@ def test_a_placement_comes_back_on_the_next_run(tmp_path):
     assert st["placement"]["pallet"]["pose"] == pytest.approx(SPOT) and st["placement"]["drop"]["pose"] == pytest.approx([4.0, 1.0, 1.0])
     assert st["register_region"]["register_serial"] == st["placement"]["pallet"]["register_serial"]
     assert st["register_region"]["targets_revision"] == st["targets_revision"]
+    # told apart on the page: somebody may have moved it since -- and it is confirmed like any other before a start
+    assert st["placement"]["pallet"]["restored"] and st["placement"]["drop"]["restored"] and st["operator_start_binding"] is None
     r2.tick(30)
     assert confirm_placed(r2)["t"] == "ack"
+    place(r2, "pallet", SPOT)
+    st = status(r2)
+    assert "restored" not in st["placement"]["pallet"] and st["placement"]["drop"]["restored"]
 
 
 def test_only_what_was_placed_is_kept(tmp_path):

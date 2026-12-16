@@ -147,6 +147,9 @@ class MapPlacement:
             self.place_pallet(loop, None)
         else:
             self.place_pallet(loop, pallet, source="map" if "pallet" in saved else "site")
+        for item, it in (("pallet", self.pallet), ("drop", self.drop)):
+            if it is not None and item in saved:
+                it["restored"] = True  # put there in an earlier run: the page says so until it is placed again
 
     def note(self, loop) -> None:
         """Each tick before the ended mission is collected (the collection resets the mission's own facts, and an end on

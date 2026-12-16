@@ -66,6 +66,7 @@ export function shownItems(status, targets = null, local = null) {
   for (const item of ["drop", "pallet"]) {
     const pose = local?.item === item ? local.pose : (item === "pallet" && p.pallet && reg?.pose) || p[item]?.pose;
     if (pose) out[item] = { pose, size: sizeOf(p, item), moving: local?.item === item, found: item === "pallet" && Boolean(reg?.pose) };
+    if (out[item] && p[item]?.restored && !out[item].moving && !out[item].found) out[item].last = true;
   }
   if (onForks(status)) delete out.pallet;
   else if (out.drop && [...AT_DROP, "lower"].includes(phase)) { // put down; its own place is cleared once that is confirmed
@@ -229,6 +230,11 @@ export const STAGES = ["놓기", "카메라 확인", "시작"];
 // is advice on top of the step it would be anyway: its buttons stay, the suggested move comes first.
 export function nextStep(ctx) {
   const step = stepOf(ctx);
+  if (["camera", "start"].includes(step.key)) { // a spot kept from an earlier run: somebody may have moved the pallet
+    const items = shownItems(ctx.status, ctx.targets);
+    const old = ["pallet", "drop"].filter((i) => items[i]?.last).map((i) => ITEM_TEXT[i]);
+    if (old.length) step.text = [`지도의 ${old.join(" · ")}는 지난번에 놓은 자리입니다 · 바뀌었으면 다시 찍으세요`, step.text].filter(Boolean).join(" · ");
+  }
   const c = placementOf(ctx.status)?.check;
   if (checkLine(ctx.status)?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
   const title = c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;

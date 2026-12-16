@@ -178,6 +178,16 @@ test("the pallet is drawn in the drop from the moment its lowering is confirmed"
   assert.deepEqual(shownItems(s).pallet.pose, [6, 1, 0]);
 });
 
+test("a spot kept from an earlier run is told apart until it is placed again or the camera finds it", () => {
+  const s = base({ recognition: null });
+  assert.doesNotMatch(step(s).text, /지난번/);
+  s.placement.pallet.restored = true;
+  assert.ok(shownItems(s).pallet.last && !shownItems(s).drop.last);
+  assert.match(step(s).text, /지난번에 놓은 자리/);
+  assert.equal(step(s).buttons.at(-1).do, "start"); // told, not refused
+  assert.ok(!shownItems(s, null, { item: "pallet", pose: [4, 2, 0] }).pallet.last);
+});
+
 test("a changed B plan is named, with what to look at before going on", () => {
   const s = base({ mission: { status: "failed", end_reason: "b_plan_changed" }, b_preview: { pallet_id: "P1", hash: "h" } });
   assert.match(step(s, { skipCamera: 4 }).text, /새 길/);
