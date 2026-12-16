@@ -31,6 +31,7 @@
 - **차의 상태**: 작업이 끝나면 지금 임무 끝과 똑같이 `permit.mission_ended` 가 걸림(LATCHED)으로 바꾸고 DISARM 을 보낸다. 보드가 DISARMED 로 답한 채 다음 지시를 기다리며, 바퀴·승강에 힘이 없다. 다음 임무의 채택에서 새로 ARM 한다. 기다리는 동안 새로 생기는 움직임은 없다.
 - **다시 무장**: 걸림은 지금처럼 사람의 재무장으로만 풀린다. 다만 이유가 정상 종료(`mission_end:complete`)이고 그 뒤로 제어 세대가 바뀌지 않았을 때는(끝난 뒤 다시 누른 STOP 은 첫 이유를 덮지 않으므로 이유만 보면 안 된다) [정지 풀기]를 따로 묻지 않고, 다음 [시작]이 재무장 → `operator_start` → `mission_submit` 을 차례로(각각 수락을 받고) 보낸다. 재무장은 제어 세대를 올리고 화면은 그 값을 다음 상태에서야 알므로, 수락이 알려 준 세대의 상태를 받은 뒤에 `operator_start` 를 보낸다(바로 보내면 `stale_control`). STOP·고장·취소로 걸린 것은 지금처럼 [정지 풀기]가 먼저다.
 - **기록**: 삽입 기록은 이미 임무마다 하나다(`_insert_record.mission_id`). 포크를 뺐다는 답에서 그 임무의 기록이 `withdrawn` 으로 닫힌다. 운반을 맡은 임무(A 또는 C)가 이어 가는 조건은 "결과가 `complete`, 정리(`collect`) 성공, 그 임무의 삽입 기록이 `closed`"다. 닫는 중이면 답을 기다리고(기존 `RECORD_CLOSE_END_WAIT_S`), 닫지 못했으면 지금처럼 실행을 끝내 다음 실행이 현장 복구로 되살린다. 결과 줄(`results`)도 임무마다 하나씩 쓰고 바로 디스크에 내린다. 실행 기록 파일(틱·이벤트)은 실행 하나에 하나이고 줄마다 임무 번호가 있다.
+- **내려놓은 팔레트는 장애물로 남는다.** 찍는 팔레트는 한 번에 하나(`pallet_id` 하나)라, 다음 팔레트를 같은 이름으로 찍으면 대상 표에서 방금 내려놓은 팔레트의 자리가 사라진다. 다음 팔레트를 찍을 때 내려놓은 것을 새 이름의 항목(`state="delivered"`)으로 옮겨 둔다. 계획은 목표가 아닌 항목 가운데 자세가 있는 것을 모두 장애물로 본다(실차-인식의 옆 팔레트 PR). 화면에도 그려, 그 위에 다시 내려놓으려 하면 판정이 알려 준다.
 - **B 접근 임무**(`approach_only_done`)는 지금처럼 인계를 남기는 중간 결과다. 삽입 기록이 없고 저장된 팔레트도 비우지 않는다. B 끝의 걸림도 정상 종료라 C 의 [시작]이 재무장을 함께 보낸다.
 - **끝 판정**: 실행의 종료 코드는 운반을 맡은 임무가 하나 이상이고 모두 위 조건을 채웠으면 성공이다(B 접근은 세지 않는다. 인계만 남기고 끝난 실행은 지금처럼 `not_done`). 실행 시간이 다 되면 지금처럼 끝난다(임무 사이면 정상 종료).
 - 한 번만 도는 HIL·`--stop-at-lift` 는 그대로 첫 임무에서 끝난다.
@@ -77,7 +78,7 @@ real_status.placement = {
   pallet:{id,kind,support,pose,register_serial} | null, drop:{id,support,pose} | null,
   check:{rev, state:"checking"|"ok"|"bad", item, reason, pose(판정한 자세), move:[dx,dy] | null, path:[[x,y,dir]…]} | null}
 real_status.mission.phase                              지금 단계(지금은 없음 — 들고 있는 팔레트 그림과 안내 글에 씀)
-real_status.recognition.guide = {state, stand:[x,y,yaw], move:{forward_m,left_m,turn_deg}}   실차-인식이 낸다
+real_status.recognition.guide = {state, stand:[x,y,yaw](찍은 자리는 렌즈–앞면 1.60 m, 줄자 배치는 1.75 m), move:{forward_m,left_m,turn_deg}}   실차-인식이 낸다
 real_status.recognition.candidates[].placed_off_m      찍은 자리에서 떨어진 거리
 welcome.capabilities.chassis                            지도 위 차 그림(지금 운영 실행에는 없음)
 ```
@@ -109,7 +110,7 @@ operator_start.void("placed")                # 그 팔레트의 시작 확인이
 | 3 | 빈 배치(D7): 등록 도구·후보 검사·S10-A 파싱·선행 조건·조립·시간 계산·채택 콜백 | `real_survey_register`·`slam_bundle_registry`·`real_autonomy`·`real_preconditions`·`real_run`·`real_assembly` |
 | 4 | 판정과 경로 미리보기, C5 통로 경고를 찍은 자세로 다시 셈 | `real_run`·새 파일 |
 | 5 | (PR-2 에 합침) | |
-| 6 | 작업이 끝나도 이어서(D8). `lift_plan_spent` 는 픽업 등록 번호에 묶어 새 팔레트를 놓으면 새로 시작(내려놓을 자리만 바꾸면 유지) — 이어 나르기의 두 번째 높은 받침에 필요. [시작]의 재무장 순서 | `real_run`·`real_loop`·화면 |
+| 6 | 작업이 끝나도 이어서(D8). `lift_plan_spent` 는 픽업 등록 번호에 묶어 새 팔레트를 놓으면 새로 시작(내려놓을 자리만 바꾸면 유지) — 이어 나르기의 두 번째 높은 받침에 필요. [시작]의 재무장 순서. 내려놓은 팔레트를 장애물 항목으로 남김 | `real_run`·`real_loop`·화면 |
 | 7 | 실행 중 종류·받침 바꾸기: 기하·인식 규격·승강 계획·격자 키·C11 판정을 한 묶음으로 같이 바꿈 | `real_run`·`real_loop` |
 | 8 | 모의 주행을 '지도에서 찍기'로 한 번(모의 센서의 팔레트도 찍은 자리로) | 시험 |
 
