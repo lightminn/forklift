@@ -264,8 +264,12 @@ class MapPlacement:
             self._judge(loop, t)
 
     def _judge(self, loop, t: float) -> None:
+        pallet = self.pallet and self.pallet["pose"]
+        seen = loop.core.targets.pallets[self.pallet_id]
+        if pallet is not None and seen.pose is not None and loop.registration_stage(self.pallet_id) in ("B", "C"):
+            pallet = [seen.pose.x_m, seen.pose.y_m, seen.pose.yaw_rad]  # where the camera found it
         self.judge.tick(rev=self.rev, first=self._first, truck=loop.rear_in_map(),
-                        spots={"pallet": self.pallet and self.pallet["pose"], "drop": self.drop and self.drop["pose"]},
+                        spots={"pallet": pallet, "drop": self.drop and self.drop["pose"]},
                         idle=loop.core.commands.status not in loop.MISSION_ACTIVE,
                         standing=loop.stand_since_ns is not None)
         why, self.judge.failure = self.judge.failure, None

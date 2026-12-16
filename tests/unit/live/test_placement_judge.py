@@ -179,16 +179,56 @@ def test_a_process_that_cannot_start_or_take_the_job_is_one_failure(w, where):
     assert w.j.failure[0] == 2 and w.made == n + 1
 
 
-def test_the_tick_waits_for_nothing_the_thread_does(w):
-    """Codex PR-4 round 2 P2-4: a slow start, a slow answer, a slow end."""
+def test_one_not_begun_yet_is_withdrawn_by_a_mission_and_asked_after_it(w):
+    """Codex PR-4 round 3 P2-2."""
     w.ready.clear()
-    worst = 0.0
-    for k in range(200):
+    w.until(lambda: w.made == 1)
+    w.tick(idle=False)
+    w.ready.set()
+    w.settle(idle=False)
+    assert not w.asked
+    w.answer(1)
+    assert w.j.check["state"] == "ok" and w.made == 1
+
+
+def test_the_pallet_where_the_camera_found_it_is_judged_anew(w):
+    """Codex PR-4 round 3 P2-3: the same placing, another spot."""
+    w.answer(1, value={**OK, "state": "bad", "item": "pallet", "move": [0.05, 0.0]})
+    found = {**SPOTS, "pallet": [3.1, 0.0, 0.0]}
+    w.tick(spots=found)
+    assert w.j.check["state"] == "checking" and w.j.check["rev"] == 1
+    w.answer(2, spots=found)
+    assert w.asked[1]["spots"]["pallet"] == (3.1, 0.0, 0.0) and w.j.check["state"] == "ok"
+
+
+def test_no_thread_to_be_had_is_a_warning_and_the_run_goes_on(monkeypatch):
+    """Codex PR-4 round 3 P2-1."""
+    def none(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", none)
+    w = World()
+    for rev in (1, 1, 2):
+        w.tick(rev=rev)
+        assert w.j.check["state"] == "failed" and w.j.failure == (rev, "RuntimeError: can't start new thread")
+    w.j.close()
+
+
+def test_the_tick_waits_for_nothing_the_thread_does(w):
+    """Codex PR-4 rounds 2-3: a slow start, then a slow answer, then a slow end, each really under way."""
+    slow = 0.15
+    made, closed = w.make, w.close
+    w.j._make = lambda: time.sleep(slow) or made()  # noqa: SLF001
+    w.poll = lambda job: time.sleep(slow) or (False, "died")
+    w.close = lambda: time.sleep(slow) or closed()
+    worst, end = 0.0, time.monotonic() + 5
+    while w.closed < 2:
+        assert time.monotonic() < end
         t0 = time.perf_counter()
-        w.tick(rev=1 + k // 50, truck=None if k % 40 < 5 else HERE)
+        w.tick(rev=1 + w.closed)
         worst = max(worst, time.perf_counter() - t0)
-        time.sleep(0.0005)
-    assert worst < 0.02
+        time.sleep(0.002)
+    assert w.made == 2 and len(w.asked) == 2 and worst < slow / 3
 
 
 def test_the_map_goes_to_the_process_once_and_its_file_goes_with_the_run(monkeypatch):
