@@ -44,6 +44,16 @@ def test_a_close_under_way_is_waited_for_and_no_longer():
     assert run.stop_reason(5 * S + wait, 100 * S, None) == "mission_done"
 
 
+def test_a_close_that_never_came_ends_the_run_whatever_was_asked_for_meanwhile():
+    """Codex PR-6 round 1 P2-4: the next mission, cancelled because the record was still open, hid the first one."""
+    results = [DONE]
+    run = a_run(results, [None])
+    assert run.stop_reason(5 * S, 100 * S, None) is None
+    results.append({"outcome": "cancelled", "reason": "first_byte:arm_wait:wait:recovery_record"})
+    assert run.stop_reason(5 * S + S // 2, 100 * S, None) is None
+    assert run.stop_reason(5 * S + int(rr.RECORD_CLOSE_END_WAIT_S * S), 100 * S, None) == "mission_done"
+
+
 @pytest.mark.parametrize("kw", [{"operating": False}, {"one_mission": True}])
 def test_a_run_told_to_end_after_its_transport_does(kw):
     assert a_run([DONE], [True], **kw).stop_reason(0, 100 * S, None) == "mission_done"
@@ -58,3 +68,12 @@ def test_the_last_transport_decides_what_a_run_ended_by_hand_or_its_time_was(res
         end = {"reason": reason}
         code = rr.operating_verdict(end, "confirmed", reason, results, mode="full", insert_record=record, closes_under_way=())
         assert end == {"reason": reason, "verdict": want} and (code == rr.EXIT_OK) == (want == "done")
+
+
+@pytest.mark.parametrize("snapshot, want", [({"mission_id": None, "status": "idle"}, "done"),
+                                            ({"mission_id": "m2", "status": "running"}, "not_done")])
+def test_a_run_turned_off_in_the_middle_of_the_next_mission_is_not_done(snapshot, want):
+    """Codex PR-6 round 1 P2-5."""
+    end = {"reason": "signal", "end_snapshot": snapshot}
+    code = rr.operating_verdict(end, "confirmed", "signal", [DONE], mode="full", insert_record=CLOSED, closes_under_way=())
+    assert end["verdict"] == want and (code == rr.EXIT_OK) == (want == "done")

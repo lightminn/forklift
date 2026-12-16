@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, shownMode, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { runWarningRows } from "../js/realpanel.js";
 
@@ -262,6 +262,8 @@ test("a mission's own clean end is released by the next start; anything else ask
   assert.equal(step(latched({ start_rearms: true })).key, "camera");
   assert.equal(step(latched({ start_rearms: true }), { skipCamera: 4 }).key, "start");
   assert.equal(step(latched({ start_rearms: false })).key, "rearm");
+  assert.equal(shownMode(latched({ start_rearms: true })), "PAUSED"); // no red stop where nothing is wrong
+  assert.equal(shownMode(latched({ start_rearms: false })), "STOPPED");
   assert.equal(step(latched({})).key, "rearm"); // a vehicle that does not say
   const map = { pose: null, site_map: null };
   assert.equal(displayState({ ...latched({ start_rearms: true }), map }).mode_text, "대기");

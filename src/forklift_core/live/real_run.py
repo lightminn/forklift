@@ -98,6 +98,8 @@ def operating_verdict(end: dict, closing, reason, results, *, mode: str, insert_
         # the deadline and a signal too: a run that went on after its transport ends there (map placement D8)
         code, why = exit_verdict(closing, reason, results, ("mission_done", "deadline", "signal"), full_transport=True,
                                  insert_record=insert_record, closes_under_way=closes_under_way, operating=True)
+        if code == EXIT_OK and (end.get("end_snapshot") or {}).get("mission_id") is not None:
+            code, why = EXIT_NOT_DONE, reason  # turned off in the middle of the next one
         verdict = "done" if code == EXIT_OK else ("not_done" if why == reason else why)
     else:
         code = EXIT_OK if closing == "confirmed" and reason in ("deadline", "signal") else EXIT_NOT_DONE
@@ -2612,23 +2614,27 @@ RECORD_CLOSE_END_WAIT_S = 1.0  # P4b-2b-3b: the end path's wait for a close unde
 RECORD_CLOSE_SEND_S = 0.5  # and the console server's chance to send the answers that came
 
 
-def _goes_on(run, now_ns: int) -> bool:
-    """Map placement D8: the operating run stays for the next pallet once its last transport is settled -- collected, its
-    insert record closed (a close under way is waited for as at the end). One that did not close ends the run as before,
-    for the next run's field recovery."""
-    loop, n = run.loop, len(run.loop.session.results)
+def _transport_ends_run(run, now_ns: int) -> bool:
+    """Whether the last finished transport ends the run. Map placement D8: an operating run stays for the next pallet
+    once that transport's insert record is closed (a close under way is waited for as at the end); one that did not
+    close ends it as before, for the next run's field recovery -- whatever was asked for meanwhile."""
+    loop, results = run.loop, run.loop.session.results
+    from forklift_core.live.real_loop import mission_done
+
     if not getattr(loop, "operating", False) or run.prep.paths.one_mission:
+        return mission_done(results)
+    if len(results) != getattr(run, "_results_seen", 0):
+        run._results_seen = len(results)
+        if getattr(run, "_settling", None) is None and mission_done(results):
+            run._settling = int(now_ns)
+    since = getattr(run, "_settling", None)
+    if since is None:
         return False
-    if getattr(run, "_went_on", None) == n:
-        return True
     settled = loop.insert_record_settled()
-    if settled is None:
-        if getattr(run, "_settling", (None, 0))[0] != n:
-            run._settling = (n, int(now_ns))
-        return now_ns - run._settling[1] < RECORD_CLOSE_END_WAIT_S * 1e9
     if settled:
-        run._went_on = n
-    return settled
+        run._settling = None
+        return False
+    return settled is False or now_ns - since >= RECORD_CLOSE_END_WAIT_S * 1e9
 
 
 class RealRun:
@@ -2680,9 +2686,7 @@ class RealRun:
             return why  # replay_eof: the normal closing (7r plan 2)
         paths = getattr(getattr(self, "prep", None), "paths", None)
         if getattr(paths, "full_transport", False):
-            from forklift_core.live.real_loop import mission_done
-
-            if mission_done(loop.session.results) and not _goes_on(self, now_ns):
+            if _transport_ends_run(self, now_ns):
                 return "mission_done"  # transport plan PR-a 8: the full transport's own end, through the closing
         if now_ns >= deadline_ns and not self.finishing():
             if note is not None:

@@ -12,6 +12,7 @@ import itertools
 import math
 
 from forklift_core.live import site_placements as sp
+from forklift_core.localization.slam_pose import compose
 from forklift_core.mission.targets import Pose
 from forklift_core.safety.pallet_permit import obb_overlap
 
@@ -49,7 +50,8 @@ class MapPlacement:
         self._synced = None  # (rev, the list's revision) it was last brought in line with
         self._listed: set = set()  # their names the list has had (never used for another)
         self._spent = None  # the raised lift plan's use, while another pallet than the one put down is the pick
-        self._put_down: list | None = None  # where the mission put the pallet, until the list has it
+        self._putting: str | None = None  # the one of ``put`` the running mission put down, until the list has it
+        self._seen: list | None = None  # where the camera's registration has the placed pallet, else None
         self._warn_due, self._warned = warning, None
         self.judge, self._first = judge, "pallet"  # PlacementJudge on an operating run; the item placed last
 
@@ -117,10 +119,9 @@ class MapPlacement:
             self.pallet = self._item("pallet", pose)
             core.targets.place_again(pid)
             register_pallet(core, pid, self.pallet["pose"])
-            self._lift_plan(core)
             if ranges is not None:
                 ranges.place(pid, self.pallet["pose"], source=source)
-        self._put_down = None
+        self._putting = None
         self.rev += 1
         self._sync_put(loop)
         loop.check_pallet_pose = None if self.pallet is None else tuple(self.pallet["pose"])  # D6: the reference now
@@ -137,8 +138,15 @@ class MapPlacement:
 
     # --- what was put down before (D8) --------------------------------------------------------------------------
     def _is_pick(self, put: dict) -> bool:
-        """The placed pallet is this very one, placed where it was put down (a fingertip's error apart)."""
-        return self.pallet is not None and math.dist(put["pose"][:2], self.pallet["pose"][:2]) < min(self.size) / 2
+        """The placed pallet is this very one, placed (or then seen by the camera) where it was put down."""
+        return self.pallet is not None and any(math.dist(put["pose"][:2], at[:2]) < min(self.size) / 2
+                                               for at in (self.pallet["pose"], self._seen) if at is not None)
+
+    def _camera_pose(self, loop) -> list | None:
+        seen = loop.core.targets.pallets[self.pallet_id].pose
+        if self.pallet is None or seen is None or loop.registration_stage(self.pallet_id) not in ("B", "C"):
+            return None
+        return [seen.x_m, seen.y_m, seen.yaw_rad]
 
     def _in_drop(self, put: dict) -> bool:
         """The drop lies over it. With the next pallet placed that says it is not there any more (the page says so)."""
@@ -152,6 +160,8 @@ class MapPlacement:
         tb, was = loop.core.targets, int(loop.core.targets.revision)
         if self._synced == (self.rev, was):
             return  # each tick between missions: nothing moved
+        self._seen = self._camera_pose(loop)
+        self._lift_plan(loop.core)
         own = tb.pallets[self.pallet_id]
         self.under = {p["id"]: "pallet" if self._is_pick(p) else "drop" if self.pallet is not None and self._in_drop(p)
                       else None for p in self.put}
@@ -177,8 +187,12 @@ class MapPlacement:
         """A raised pick's plan is used once, for the pallet now on the floor: another pallet stands on the support
         again; that one placed again does not."""
         self._spent = getattr(core, "lift_plan_spent", None) or self._spent
-        if self._spent is not None:
-            core.lift_plan_spent = self._spent if any(self._is_pick(p) for p in self.put) else None
+        plan = getattr(core.options, "lift_plan", None)
+        if self._spent is None and (plan is None or plan.floor):
+            return
+        again = self.pallet is not None and any(self._is_pick(p) for p in self.put)
+        # one an earlier run put down too (Codex PR-6 round 1 P1-3)
+        core.lift_plan_spent = (self._spent or {"time_s": 0.0, "mission_id": None}) if again else None
 
     def _reckon(self, loop) -> None:
         """The submit's run-time margin for what is placed now (D7)."""
@@ -230,18 +244,30 @@ class MapPlacement:
         """Each tick before the ended mission is collected (the collection resets the mission's own facts, and an end on
         the answering tick would lose them): the pallet the mission put down leaves its spot, its place kept."""
         core = loop.core
-        if self.pallet is None or core.mission_kind == "B" or not self._is_put_down(core):
+        if core.mission_kind == "B" or not self._is_put_down(core):
             return
         at = getattr(core, "placed_pallet", None)
-        if at is not None:
-            self._put_down = [float(v) for v in at["pose"]]
+        if at is not None:  # kept in odometry: under the correction of now, as the return's own plans read it
+            pose = [float(v) for v in compose(tuple(core._applied_now() or (0.0, 0.0, 0.0)),  # noqa: SLF001
+                                              tuple(at["pose_odom"]))]
         else:
-            self._put_down = None if self.drop is None else list(self.drop["pose"])
-        self._leave()
+            pose = None if self.drop is None else list(self.drop["pose"])
+        if self.pallet is not None:
+            self._leave(pose)
+        elif self._putting is not None and pose is not None:
+            for p in self.put:
+                if p["id"] == self._putting:
+                    p["pose"] = pose
 
-    def _leave(self) -> None:
-        """Where the pallet stood is empty now, whatever the mission's end."""
+    def _leave(self, pose=None) -> None:
+        """Where the pallet stood is empty now, whatever the mission's end; ``pose``: where it stands since. Both go into
+        the file at once (a signal on the way home ends the run without another tick, Codex PR-6 round 1 P2-6)."""
         self.put = [p for p in self.put if not self._is_pick(p)]  # carried off from where it had been put
+        if pose is not None:
+            used = {p["id"] for p in self.put} | self._listed
+            self._putting = next(n for n in (f"{self.pallet_id}-{k}" for k in itertools.count(2)) if n not in used)
+            self.put = [p for p in self.put if not self._in_drop(p)][-(sp.PUT_MAX - 1):] \
+                + [{"id": self._putting, "pose": list(pose)}]
         self.pallet = None
         self.rev += 1
         self._save("pallet")
@@ -252,7 +278,7 @@ class MapPlacement:
         if self.pallet is not None and loop.core.targets.pallets[self.pallet_id].state in ("delivered", "unlocated"):
             self._leave()
         if loop.core.commands.status not in loop.MISSION_ACTIVE:
-            if self._put_down is not None:
+            if self._putting is not None:
                 self._deliver(loop)
             self._follow(loop)
         warning = self._warn_due or (None if self._writer is None else self._writer.warning)
@@ -265,9 +291,7 @@ class MapPlacement:
 
     def _judge(self, loop, t: float) -> None:
         pallet = self.pallet and self.pallet["pose"]
-        seen = loop.core.targets.pallets[self.pallet_id]
-        if pallet is not None and seen.pose is not None and loop.registration_stage(self.pallet_id) in ("B", "C"):
-            pallet = [seen.pose.x_m, seen.pose.y_m, seen.pose.yaw_rad]  # where the camera found it
+        pallet = self._camera_pose(loop) or pallet
         self.judge.tick(rev=self.rev, first=self._first, truck=loop.rear_in_map(),
                         spots={"pallet": pallet, "drop": self.drop and self.drop["pose"]},
                         idle=loop.core.commands.status not in loop.MISSION_ACTIVE,
@@ -288,11 +312,9 @@ class MapPlacement:
     def _deliver(self, loop) -> None:
         """The ended mission's pallet where it was put down. The list follows the lift only at a mission's end here, so
         it has the pallet at its old spot still, or on the forks (an end while the withdraw is being planned)."""
-        tb, pid, pose = loop.core.targets, self.pallet_id, self._put_down
-        self._put_down = None
-        used = {p["id"] for p in self.put} | self._listed
-        name = next(n for n in (f"{pid}-{k}" for k in itertools.count(2)) if n not in used)
-        self.put = [p for p in self.put if not self._in_drop(p)][-(sp.PUT_MAX - 1):] + [{"id": name, "pose": list(pose)}]
+        tb, pid = loop.core.targets, self.pallet_id
+        pose = next(p["pose"] for p in self.put if p["id"] == self._putting)
+        self._putting = None
         if tb.pallets[pid].state in ("available", "carried"):
             tb.carried(pid)
             tb.put_down(pid, Pose(*pose))

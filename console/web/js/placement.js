@@ -20,6 +20,8 @@ export const missionActive = (status) => ACTIVE.includes(status?.mission?.status
 export const MODE_TEXT = { AUTO: "자동 주행", PAUSED: "대기", STOPPED: "정지됨" };
 // Latched by nothing but a mission's own clean end: the next start's press rearms first (plan D8).
 export const startRearms = (status) => Boolean(status?.permit?.start_rearms);
+// What the top bar and the truck on the map show: a mission's own clean end is no stop anybody has to look into.
+export const shownMode = (status) => (startRearms(status) ? "PAUSED" : status?.mode);
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 // On the forks: from the lift to the lowering's confirmed end, which takes the pallet off the map.
@@ -31,7 +33,7 @@ export function displayState(status) {
   if (!map) return null;
   const carried = onForks(status);
   return { pose: map.pose ? { ...map.pose, frame: "map" } : null, site_map: map.site_map ?? null, view: { frame: "map" },
-    mode: status.mode, mode_text: MODE_TEXT[startRearms(status) ? "PAUSED" : status.mode] ?? null, mission: null, load: carried ? { state: "loaded", pallet_id: status.placement?.pallet?.id } : null };
+    mode: shownMode(status), mode_text: MODE_TEXT[shownMode(status)] ?? null, mission: null, load: carried ? { state: "loaded", pallet_id: status.placement?.pallet?.id } : null };
 }
 
 export function sizeOf(placement, item = "pallet") {

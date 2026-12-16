@@ -425,6 +425,7 @@ class RealLoop:
         self.run_deadline_ns: int | None = None
         # map placement D8: the arbiter's stops counted at a mission's clean end; the same later: nobody pressed STOP since
         self._clean_end_stops: int | None = None
+        self._raised_pick = False  # the running mission picks off a support: the D5 bypass it needed goes with it
         self._not_still: list = []  # what the last still judgement lacked (an operator check's dropped row names it)
         self._checks_told = 0  # the core's operator_checks rows already in the record
         self.run_ends_ns: int | None = None  # the planned end, also while a mission puts the deadline off (status)
@@ -1091,8 +1092,18 @@ class RealLoop:
         with self.channels.lock:
             self._apply_pending(int(self.clock()))  # the lease judged at the instant it applies (r8 P2)
         self._bypass_pending.clear()
+        active_ = self.core.commands.status in self.MISSION_ACTIVE
+        if active_ and self.placement is not None and self.depth_source is not None:
+            self._raised_pick |= self.core._raised_plan() is not None  # noqa: SLF001
+        elif self._raised_pick and not active_:
+            # the start turned it on for that pick (``_start_bypass``): the next one may stand on the floor
+            self._raised_pick = False
+            if "d5_pocket" in self.bypass:
+                self.bypass.discard("d5_pocket")
+                self.bypass_events.append({"ns": int(now_ns), "event": "bypass_off:raised_pick_over",
+                                           "check": "d5_pocket"})
         self._tick_bypass = frozenset(self.bypass)
-        if self.core.commands.status in self.MISSION_ACTIVE:
+        if active_:
             self._mission_bypass |= self._shown_bypass()  # 6.1, 2: every bypass applied while the mission lasted
         if self.real_layer is not None:
             self.real_layer.timing_bypassed = "layer_timing" in self._tick_bypass
@@ -1520,7 +1531,8 @@ class RealLoop:
             "lease": {"holder": None if a.lease is None else a.lease.client_id},
             # start_rearms: latched by nothing but a mission's own clean end -- the next start's press rearms first
             "permit": {"state": permit.state, "reason": permit.reason,
-                       "start_rearms": permit.state == ra.LATCHED and self._clean_end_stops == a.stops},
+                       "start_rearms": permit.state == ra.LATCHED and self._clean_end_stops == a.stops
+                       and self.insert_record_settled() is not None},  # its record's close first: a start waits for it
             "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id,
                         # 10b-2 (Codex impl round 2 P3): why the last mission ended, for the real panel
                         "end_reason": getattr(core.commands, "end_reason", None), "phase": core.ms.phase},
@@ -6544,7 +6556,9 @@ class RealLoop:
                 self.permit.mission_ended(now_ns, self.core.commands.end_reason or "end")
             row_ = dict(self.session.results[-1]) if len(self.session.results) > n_ else {}
             self._emit({"t": "mission_result", **row_})  # on disk at once: the run may go on for an hour
-            if row_.get("outcome") == "done" and not row_.get("collect_failed"):
+            # latched by this end and by nothing before it (a late send latches in the same tick)
+            if row_.get("outcome") == "done" and not row_.get("collect_failed") \
+                    and str(self.permit.reason).startswith("mission_end:"):
                 self._clean_end_stops = self.link.a.stops
             self.frozen, self.adopted_for, self.waiting = None, None, None
 

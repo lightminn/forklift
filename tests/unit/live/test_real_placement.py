@@ -401,6 +401,79 @@ def test_a_pallet_put_down_and_placed_again_is_that_one_and_can_be_taken_off_the
     assert pl.close() and "put_down" not in read_placements(tmp_path, "map-1")[0]
 
 
+def test_only_the_missions_own_end_lets_the_next_start_rearm(monkeypatch):
+    """Codex PR-6 round 1 P1-1: a send that latched late in the mission's last tick is no clean end."""
+    r = full_rig()
+    ended = type(r.permit).mission_ended
+
+    def late(permit, now_ns, reason):
+        permit.latch(now_ns, "tick_late")
+        ended(permit, now_ns, reason)
+    monkeypatch.setattr(type(r.permit), "mission_ended", late)
+    carry(r, 1)
+    assert r.permit.reason == "tick_late" and not status(r)["permit"]["start_rearms"]
+
+
+def test_what_the_mission_put_down_is_in_the_file_while_the_truck_goes_home(tmp_path):
+    """Codex PR-6 round 1 P2-6 and P2-7: a signal on the way home ends the run without another tick; a correction that
+    came meanwhile moves it as it moves the truck."""
+    writer = PlacementWriter(tmp_path, "map-1")
+    r = full_rig(writer=writer)
+    assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(PALLET)})[0] is None
+    r.tick(30)
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "return_home")
+    at = r.core.placed_pallet["pose"]
+    assert writer.flush()
+    kept = read_placements(tmp_path, "map-1")[0]
+    assert kept["pallet"] is None and [p["pose"] for p in kept["put_down"]] == [pytest.approx(at)]
+    moved = tuple(r.core._applied_now() or (0.0, 0.0, 0.0))  # noqa: SLF001
+    r.core._applied_now = lambda: (moved[0] + 0.2, moved[1], moved[2])  # noqa: SLF001
+    r.loop.placement.note(r.loop)
+    assert r.loop.placement.put[0]["pose"][:2] == pytest.approx([at[0] + 0.2, at[1]])
+
+
+def test_a_pallet_put_down_in_an_earlier_run_is_picked_off_the_floor(tmp_path):
+    """Codex PR-6 round 1 P1-3: the raised plan is for what stands on the support; this one does not."""
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}]})
+    r.core.options.lift_plan = SimpleNamespace(floor=False)
+    pl = r.loop.placement
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.05, 1.0, 0.0]})[0] is None
+    assert r.core._raised_plan() is None and status(r)["placement"]["put_down"][0]["under"] == "pallet"  # noqa: SLF001
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": ELSEWHERE})[0] is None
+    assert r.core._raised_plan() is not None  # noqa: SLF001
+
+
+def test_the_one_put_down_is_known_again_by_where_the_camera_saw_it(monkeypatch):
+    """Codex PR-6 round 1 P2-7: tapped 35 cm off, registered by the camera where it stands -- one pallet, not two."""
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}]})
+    pl, book = r.loop.placement, r.core.targets
+    r.tick(2)
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.0, 1.35, 0.0]})[0] is None
+    assert book.pallets["P-S10-2"].pose is not None
+    from forklift_core.live.real_assembly import register_pallet
+
+    monkeypatch.setattr(r.loop, "registration_stage", lambda pid: "B")
+    register_pallet(r.core, PID, (2.0, 1.02, 0.0))
+    r.tick(1)
+    assert book.pallets["P-S10-2"].pose is None and pl.under["P-S10-2"] == "pallet"
+
+
+def test_the_bypass_a_raised_pick_needed_goes_with_it():
+    """Codex PR-6 round 1 P2-8: the next pick stands on the floor, with the camera's own check again."""
+    r = full_rig()
+    loop, core = r.loop, r.core
+    for depth, left in ((object(), set()), (None, {"d5_pocket"})):
+        loop.depth_source, loop.bypass = depth, {"d5_pocket"}
+        plan, core._raised_plan = core._raised_plan, lambda: object()  # noqa: SLF001
+        status_, core.commands.status = core.commands.status, "running"
+        loop._apply_bypass(r.now)  # noqa: SLF001
+        assert loop.bypass == {"d5_pocket"}
+        core._raised_plan, core.commands.status = plan, status_  # noqa: SLF001
+        loop._apply_bypass(r.now)  # noqa: SLF001
+        assert loop.bypass == left
+
+
 def test_what_was_put_down_is_there_on_the_next_run():
     put = [{"id": "P-S10-4", "pose": [1.5, 2.0, 0.1]}]
     r = placed(op_rig(), saved={"put_down": put}, site_pose=PALLET)
