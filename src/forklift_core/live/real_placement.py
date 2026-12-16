@@ -104,7 +104,7 @@ class MapPlacement:
         if self.pallet is None:
             loop.drop_registration(pid)
             return None, {}
-        return None, self._register(loop)
+        return None, {**self._register(loop)}
 
     def _register(self, loop) -> dict:
         """The placed pallet's own (A) registration on the targets' revision of now."""
