@@ -76,7 +76,7 @@ real_status.placement = {
   rev, pallet_id, drop_id, default_kind,               빈 배치에서도 place 에 쓸 이름을 안다
   kinds:[{id,label,depth_m,width_m,support}], supports:[{id,label,surface_m}],
   pallet:{id,kind,support,pose,register_serial} | null, drop:{id,support,pose} | null,
-  check:{rev, state:"checking"|"ok"|"bad", item, reason, pose(판정한 자세), move:[dx,dy] | null, path:[[x,y,dir]…]} | null}
+  check:{rev, state:"checking"|"ok"|"bad"|"failed", item, reason, pose(판정한 자세), move:[dx,dy] | null, path:[[x,y,dir]…]} | null}
 real_status.mission.phase                              지금 단계(지금은 없음 — 들고 있는 팔레트 그림과 안내 글에 씀)
 real_status.recognition.guide = {state, stand:[x,y,yaw](찍은 자리는 렌즈–앞면 1.60 m, 줄자 배치는 1.75 m), move:{forward_m,left_m,turn_deg}}   실차-인식이 낸다
 real_status.recognition.candidates[].placed_off_m      찍은 자리에서 떨어진 거리
@@ -147,3 +147,4 @@ PR-7 전까지 목록에는 시작 때의 종류와 받침만 나온다.
 | Codex PR-2 3 (2026-12-17, 마지막 회차) | 새 P1/P2 없음 | |
 | Codex PR-3 1 (2026-12-17) | P1 다른 종류로 등록하면 카메라·승강은 번들 치수를 씀 · P2 빈 항목의 이름이 배치의 다른 이름과 겹침 · 같은 방향을 달리 적으면 예상 시간이 직선 거리로 바뀜 · 시험 둘이 실패를 놓침 | 고침: 종류 목록은 번들만(나머지는 PR-7), 겹치지 않는 이름, 각도는 한 바퀴를 빼고 비교, 시험 고침 |
 | Codex PR-3 2 (2026-12-17) | 차 동작의 새 지적 없음 · 시험의 import 누락 | 고침 |
+| Codex PR-4 1 (2026-12-17) | P2 지도를 작업마다 제어 틱에서 직렬화 · 위치를 잃어도 옛 경로가 남음 · 지난 배치의 실패가 지금 배치의 경고로 나감 · 시작·제출의 예외가 틱마다 되풀이됨 · 실패한 배치를 다시 시도하거나 새 배치를 시도하지 않음 | 고침: 지도는 시작 스레드가 파일로 한 번, 판정은 배치 번호와 위치를 알고 모름으로 묶음, 실패는 그 배치에 한 번이고 다음 배치는 새 프로세스 |

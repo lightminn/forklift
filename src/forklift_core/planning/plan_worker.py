@@ -32,6 +32,7 @@ died (the jobs it had and nobody discarded are written to the new one).
 
 from __future__ import annotations
 
+import functools
 import os
 import pickle
 import queue
@@ -68,6 +69,13 @@ def _test_death(name: str) -> None:
         with open(marker, "w") as f:
             f.write(str(os.getpid()))
         os._exit(9)
+
+
+@functools.lru_cache(maxsize=1)
+def _scene(path: str) -> dict:
+    """The placement check's survey map, read once a process (its own run wrote it)."""
+    with open(path, "rb") as handle:
+        return pickle.load(handle)
 
 
 def _run(name: str, payload: dict):
@@ -109,7 +117,7 @@ def _run(name: str, payload: dict):
         from forklift_core.planning.placement_check import judge
 
         os.setpriority(os.PRIO_PROCESS, 0, 10)
-        return {"result": judge(**payload)}
+        return {"result": judge(**{**payload, "scene": _scene(payload["scene"])})}
     if name == "dock":  # real-time plan D9b: the delivery docking match
         from forklift_core.localization.scan_docking import dock
 

@@ -341,7 +341,7 @@ def test_what_is_placed_is_judged_where_the_truck_stands_and_a_failure_is_a_warn
     assert got["first"] == "drop" and got["idle"] and got["rev"] == r.loop.placement.rev
     assert got["spots"]["drop"] == [3.8, -1.0, 0.0] and got["truck"] == r.loop.rear_in_map() is not None
     assert status(r)["placement"]["check"] == judge.check
-    judge.failure = "died"
+    judge.failure = (1, "died")
     r.tick(2)
     assert [w["kind"] for w in status(r)["warnings"]].count("placement_check_failed") == 1 and judge.failure is None
     assert r.loop.placement.close() and seen[-1] == "closed"
