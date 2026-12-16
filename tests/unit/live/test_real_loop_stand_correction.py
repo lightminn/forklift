@@ -1,0 +1,70 @@
+"""The SLAM correction of a standing truck (mock day 2026-12-17, md4): the real bridge answers every scan, a standing
+truck's too, and its correction jumped by up to 14 mm (22 mm in all; 10 mm and 0.4 deg on the desk's A2M12). Each was a
+new grid generation: the preparation dropped 327 plans and the transport ended on ``grid_wait_timeout``."""
+
+import math
+
+import numpy as np
+from real_loop_rig import Plan, Rig
+
+
+def rig():
+    r = Rig(frames=True, operator="confirm_all", reloc=True, real_layer=True)
+    r.start()
+    r.tick(30)
+    return r
+
+
+def jitter(r, rng):
+    r.slam.correction = (float(rng.uniform(-0.011, 0.011)), float(rng.uniform(-0.007, 0.007)),
+                         float(math.radians(rng.uniform(-0.2, 0.2))))
+
+
+def test_a_standing_trucks_jitter_is_one_correction_and_the_mission_starts():
+    r, rng = rig(), np.random.default_rng(7)
+    version, applied = r.core.obstacle["version"], r.tracker.applied[0]
+    for i in range(150):
+        if i % 5 == 0:
+            jitter(r, rng)
+        r.tick()
+    assert r.tracker.received[0] != applied  # the replies do move
+    assert r.core.obstacle["version"] == version and r.tracker.applied[0] == applied
+    r.submit()
+    for i in range(400):
+        if i % 5 == 0:
+            jitter(r, rng)
+        r.tick()
+        if r.core.commands.status == "running":
+            break
+    assert r.core.commands.status == "running" and r.core.obstacle["version"] == version
+
+
+def test_the_correction_held_back_at_the_stand_comes_in_with_the_motion_and_the_pockets_hold_has_it():
+    """The worst difference the stand keeps back, let in at once as the truck starts: no latch, no new stop, and the
+    registered pallet's hold (before the pocket) begins on the received correction, not on the stand's old one."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, plan=Plan(2.0, 2.43),
+            core_options={"known_approach_late_hold": True})
+    r.start()
+    r.submit()
+    late = (0.015, 0.02, math.radians(0.4))
+    for _ in range(800):
+        r.slam.correction = late
+        r.tick()
+        if r.loop.stand_since_ns is None and r.core.ms.phase == "approach":
+            break
+        assert r.tracker.applied[0] == (0.0, 0.0, 0.0)
+    r.tick(10)
+    assert r.tracker.applied[0] == late == tuple(r.core.obstacle["applied"])
+    moving = True
+    for _ in range(6000):
+        r.tick()
+        if r.tracker.mode == "holding" or r.core.commands.end_reason is not None:
+            break
+        moving = moving and r.loop.stand_since_ns is None
+    assert moving and r.core.ms.phase == "approach" and r.tracker.mode == "holding", r.core.commands.end_reason
+    assert r.tracker.applied[0] == late
+    for _ in range(6000):
+        r.tick()
+        if r.core.ms.phase == "lift" or r.core.commands.end_reason is not None:
+            break
+    assert r.core.ms.phase == "lift" and r.tracker.applied[0] == late, r.core.commands.end_reason

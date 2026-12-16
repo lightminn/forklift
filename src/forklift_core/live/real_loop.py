@@ -2025,6 +2025,9 @@ class RealLoop:
         """This tick's SLAM replies into the core (the epoch mode: the declaration first, then the filtered replies,
         the applied correction's provenance kept)."""
         raw = self.slam_source.replies(now_ns)
+        tracker_ = self._tracker()
+        if tracker_ is not None:
+            tracker_.standing = self.stand_since_ns is not None  # this tick's wheel stand, no SLAM term
         if not self._epoch_mode:
             self.core.slam_replies(t, raw, loaded)
             return

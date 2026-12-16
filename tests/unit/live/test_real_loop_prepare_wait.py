@@ -40,7 +40,7 @@ def test_the_plans_dropped_by_a_new_correction_are_counted():
     r.core.job_hold = lambda *a, **k: __import__("types").SimpleNamespace(hold=True)  # the plan never comes back
     r.submit()
     for i in range(300):
-        r.slam.correction = (0.002 * (i // 50), 0.0, 0.0)
+        r.slam.correction = (0.04 * (i // 50), 0.0, 0.0)  # past the stand's width
         r.tick()
     w = wait(r)
     assert drops and w["dropped"] == len(drops)
