@@ -504,8 +504,8 @@ const WARN_TEXT = {
     ? `${PHASE_TEXT[w.phase] ?? w.phase} 장애물로 1 s 멈춤 · 우회 경로를 다시 계획합니다 (${w.count}번째)`
     : w.installed
       ? `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로로 바꿨습니다 (${Number(w.length_m).toFixed(1)} m)`
-      : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status}) · 장애물이 치워지기를 기다립니다`),
-  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다 · ${blockedEnd(w.phase)}`,
+      : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status})${blockedWhy(w)} · 장애물이 치워지기를 기다립니다`),
+  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다${blockedWhy(w)} · ${blockedEnd(w.phase)}`,
   obstacle_at_goal: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 목표 바로 앞이 막혔습니다 (남은 ${Number(w.remaining_m).toFixed(2)} m) · ${blockedEnd(w.phase)}`,
   // refusal bundle 1 (plan 2.2-2.5): what a SLAM refusal leaves to the operator -- the refusal itself is unchanged
   slam_not_localized: () => "출발점에서 위치를 찾지 못했습니다 · 이 세션은 자율 불가 · 세션을 끝내고 차를 출발점에 놓은 뒤 다시 시작",
@@ -517,7 +517,25 @@ const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
 const RAISED_UNPROVEN = { d5_floor_based: "D5 포켓 추적은 바닥 기준", no_s9a_tip_test: "S9a 끝단 시험 없음",
   conveyor_sweep_assumed: "받침 아래 빈 공간 가정", lift_rate_above_board: "승강 속도가 보드 한도 초과" };
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
-  dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김" };
+  dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김", invalid_start: "선 자리가 장애물에 너무 가까움" };
+// docs/plans/2026-12-11-real-blocked-escape.md section 9: how far back the plan looked and the cell in the way (map, m)
+const blockedWhy = (w) => {
+  const m = (v) => Number(v).toFixed(2);
+  const cell = Array.isArray(w.cell_xy) ? `막는 칸 (${m(w.cell_xy[0])}, ${m(w.cell_xy[1])})` : null;
+  if (w.backoff_status === "unmet:no_advice" && w.backoff_limit_m != null) {
+    const at = w.backoff_blocked === "here" ? " · 선 자리에서 이미 닿아 있음"
+      : w.backoff_blocked === "behind" ? ` · 뒤로 ${m(w.backoff_blocked_at_m)} m 에서 막힘` : "";
+    return ` · 뒤로 ${m(w.backoff_limit_m)} m 안에 빠질 자리가 없습니다${at}${cell ? ` · ${cell}` : ""}`;
+  }
+  if (w.backoff_status === "unmet:clipped" && w.backoff_need_m != null) {
+    return ` · 뒤로 ${m(w.backoff_need_m)} m 에 자리가 나지만 더 물러설 여유가 모자랍니다`;
+  }
+  if (w.backoff_tried_m != null) {
+    const why = String(w.backoff_status).slice("unmet:search_".length);
+    return ` · 뒤로 ${m(w.backoff_tried_m)} m 물러선 자리에서 귀환 경로를 찾지 못했습니다 (${BLOCKED_STATUS[why] ?? why})`;
+  }
+  return cell ? ` · ${cell}` : "";
+};
 // D5: what the run's end offers while the truck stands on the hold -- a return reaching the run's deadline is judged
 // by #23 C3 at the end (teleop finish or the field recovery, Codex impl r1 P2-5); a transport ends in the field recovery
 // (the operator is not told to stop)
@@ -526,17 +544,18 @@ const blockedEnd = (phase) => (phase === "return_home"
   : "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
 const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
+const THIS_MISSION = new Set([...LATEST_ONLY, "obstacle_replans_spent"]);  // it names a place: an earlier mission's is not this one's
 export function runWarningRows(status) {
   if (!status) return [];
   const rows = [];
   const list = Array.isArray(status.warnings) ? status.warnings : [];
   // the two repeating kinds of this mission only (the rows are the session's last few; Codex #23 impl round 1 P3)
   const mid = status.mission?.mission_id;
-  const mine = (w) => !LATEST_ONLY.has(w.kind) || (mid != null && w.mission_id === mid);
+  const mine = (w) => !THIS_MISSION.has(w.kind) || (mid != null && w.mission_id === mid);
   const last = new Map(list.map((w, i) => [w, i]).filter(([w]) => mine(w)).map(([w, i]) => [w.kind, i]));
   const counts = status.warning_counts ?? {};
   list.forEach((w, i) => {
-    if (LATEST_ONLY.has(w.kind) && (!mine(w) || last.get(w.kind) !== i)) return;
+    if (!mine(w) || (LATEST_ONLY.has(w.kind) && last.get(w.kind) !== i)) return;
     const f = WARN_TEXT[w.kind];
     // a kind can repeat (one row per precondition key, per pallet): the key carries what tells them apart
     const k = w.kind === "precondition_unmeasured" ? `${w.kind}:${w.file}:${w.key}`
