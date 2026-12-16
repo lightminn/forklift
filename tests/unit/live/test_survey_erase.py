@@ -248,6 +248,21 @@ def test_an_auto_candidate_must_have_no_other_occupied_cell_in_its_ring(other, e
         assert len(found) == 1 and len(found[0]) == 36
 
 
+@pytest.mark.parametrize("edge", ["left", "right", "bottom", "top", None])
+def test_an_auto_candidate_on_the_maps_edge_is_not_shown_to_stand_apart(edge):
+    """Mock day 2026-12-17: the outer wall lay on a cell boundary, most of its returns fell past the map's last column,
+    and six cells of it left in that column (hits 13 % of the passes) were erased as a person. What lies past the edge
+    is not in the map, so the ring cannot say that the component stands apart."""
+    h, w = 40, 40
+    rows, cols = {"left": (slice(10, 16), slice(0, 1)), "right": (slice(10, 16), slice(w - 1, w)),
+                  "bottom": (slice(0, 1), slice(10, 16)), "top": (slice(h - 1, h), slice(10, 16)),
+                  None: (slice(10, 16), slice(w - 2, w - 1))}[edge]
+    wall = np.zeros((h, w), bool)
+    wall[rows, cols] = True
+    found = se.auto_candidates(_occ(wall), _counts_on(wall, 1200, 160), np.zeros((h, w), bool), RES)
+    assert bool(found) is (edge is None)
+
+
 def test_a_dilated_mask_touching_the_zone_is_reported_cell_by_cell():
     """Codex C3c round 2 P2-3: nothing is dropped silently -- the touching cells are named."""
     near = _cells(LAT, _blob(-0.35, 0.5, 6))  # ends at x = -0.10: dilated to -0.05, whose square ends at -0.025
