@@ -2658,7 +2658,7 @@ class RealRun:
         """Whether the run's time waits for the mission under way (lead, 2026-12-17): an operating full transport ends
         between missions, never with the pallet on the forks; a signal still ends it at once."""
         loop = self.loop
-        return bool(getattr(loop, "operating", False) and self.prep.paths.full_transport and loop.mission_running())
+        return bool(getattr(loop, "operating", False) and self.prep.paths.full_transport and loop.mission_to_finish())
 
     def run(self, duration_s: float, *, stop=None, model_exit=None, record=None, sleep=None, before_tick=None) -> str:
         """Ticks at 50 Hz until a stop reason: each sleep to the next boundary of ``first + k * 20 ms`` (missed

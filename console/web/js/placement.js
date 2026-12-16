@@ -325,10 +325,10 @@ export function pressKey(name, status, gens, targets) {
 
 const isCamera = (reg) => Boolean(reg && (reg.stage === "B" || reg.stage === "C"));
 
-// How long the run still takes missions; at 0 it goes on to the end of the one under way.
+// How long the run still takes missions; at 0 a full transport under way goes on to its end.
 export function leftText(status) {
   const left = status?.run_left_s;
   if (!Number.isFinite(left)) return "";
   if (left > 0) return left < 60 ? "운영 시간이 1분도 남지 않았습니다" : `운영 시간이 ${Math.floor(left / 60)}분 남았습니다`;
-  return missionActive(status) ? "운영 시간이 다 됐습니다 · 이 작업을 끝까지 한 뒤 꺼집니다" : "운영 시간이 다 돼 꺼지고 있습니다";
+  return missionActive(status) && status.transport_mode === "full" ? "운영 시간이 다 됐습니다 · 이 작업을 끝까지 한 뒤 꺼집니다" : "운영 시간이 다 돼 꺼지고 있습니다";
 }
