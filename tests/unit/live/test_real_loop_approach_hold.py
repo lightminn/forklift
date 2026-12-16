@@ -85,4 +85,7 @@ def test_only_the_registered_a_approach_holds_late(kind, source, late):
 def test_the_real_runs_options_hold_late():
     from forklift_core.live.real_run import core_options
 
-    assert core_options({"drive_acceleration_mps2": 0.3}, 0.2)["known_approach_late_hold"] is True
+    got = core_options({"drive_acceleration_mps2": 0.3}, 0.2)
+    assert got["known_approach_late_hold"] is True and got["known_approach_lead_retry"] is False
+    # only where the adoption refuses a reverse inside the lead: the operating run, never the HIL or a replay
+    assert core_options({"drive_acceleration_mps2": 0.3}, 0.2, lead_retry=True)["known_approach_lead_retry"] is True

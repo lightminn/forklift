@@ -706,6 +706,7 @@ class RealLoop:
         self._plan_start_rear = None
         self.case_a_view: dict | None = None
         self._case_a_paths: tuple = ()
+        self._reverse_notice: tuple | None = None  # (mission id, when its reversing approach was adopted)
         self._view_sent = None
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
         self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
@@ -4587,6 +4588,13 @@ class RealLoop:
 
     VIEW_SPACING_M = 0.05
     VIEW_MAX_POSES = 400
+    REVERSE_NOTICE_S = 5.0  # the adopted approach backs up: shown this long before the ARM, which then goes by itself
+
+    def _reverse_notice_on(self, t: float) -> bool:
+        """The running mission's approach reverses and has been on the screen for less than REVERSE_NOTICE_S (lead
+        2026-12-17: the operator can clear the rear or cancel; no answer is asked)."""
+        n = self._reverse_notice
+        return n is not None and n[0] == self.core.commands.mission_id and t - n[1] < self.REVERSE_NOTICE_S
 
     def case_a_adopted(self, t: float, plan, check, segment) -> None:
         """Refusal bundle 2 (plan 1.2, 4): the operating A adoption passed its structural checks -- the approach's first
@@ -4600,7 +4608,9 @@ class RealLoop:
             self.warn(t, "case_a_path", {"reasons": list(check.warnings), "stage": f["stage"],
                                          "max_off_m": float(f["max_off_m"]), "half_m": float(f["half_m"]),
                                          "reverse_m": float(f["reverse_m"]),
-                                         "reverse_after_m": f.get("reverse_after_m")})
+                                         "reverse_after_m": f.get("reverse_after_m"),
+                                         "starts_after_s": self.REVERSE_NOTICE_S if f["reverse_m"] > 0.0 else 0.0})
+        self._reverse_notice = (mid, float(t)) if f["reverse_m"] > 0.0 else None
         poses = []
         for name in ("approach", "insert"):
             stage = getattr(plan, name)
@@ -5145,6 +5155,7 @@ class RealLoop:
             or bool(self._bypass_pending)  # 5c-1: no ARM while a bypass toggle waits for the next tick head
         arm_due = (cmds.status == "running" and cmds.adopted_id == cmds.mission_id and ms.phase == "approach"
                    and self.adopted_for != cmds.mission_id and permit.state == ra.OFF and not layer_wait
+                   and not self._reverse_notice_on(t)
                    and not (ready_wait or "").startswith("wait:"))  # no ARM while a wait holds (Codex 4c impl P2-3)
         # a frame read in this process holds the ARM to the next tick; none -> the gate shuts in the same step. A hold
         # past PARENT_READ_HOLD_S ends the mission (Codex GIL round 3 P2-2); the read itself is left to finish

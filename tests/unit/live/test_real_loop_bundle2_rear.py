@@ -124,3 +124,17 @@ def test_an_unseen_rear_holds_the_approachs_reverse_at_the_mcu():
         r.scan_edit = None
 
     _held_then_released(r, clear)
+
+
+def test_a_reversing_approach_is_shown_five_seconds_before_the_truck_arms_and_then_goes_by_itself():
+    """Lead 2026-12-17: the operator sees that the truck backs up before it moves; nothing more is asked of them."""
+    r = rig()
+    assert submit(r)["t"] == "ack"
+    assert _ticks_until(r, lambda: bool(warned(r, "case_a_path")), 400), r.core.commands.status
+    assert warned(r, "case_a_path")[0]["starts_after_s"] == 5.0
+    armed = lambda: any(k == "ARM" for _, k, _, _ in r.transport.sent)  # noqa: E731
+    r.tick(245)  # 4.9 s on the 20 ms rig clock
+    assert not armed() and r.core.commands.status == "running"
+    assert _ticks_until(r, armed, 60), r.core.commands.status
+    since = len(r.transport.sent)
+    assert _ticks_until(r, lambda: bool(reverse_moving(r.loop_drives(since))), 600)

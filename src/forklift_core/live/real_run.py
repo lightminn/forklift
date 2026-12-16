@@ -299,7 +299,7 @@ def planning_settings(data: dict, kin) -> tuple:
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
 
 
-def core_options(settings: dict, rear_offset_m: float, lift_plan=None) -> dict:
+def core_options(settings: dict, rear_offset_m: float, lift_plan=None, lead_retry: bool = False) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -327,9 +327,9 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None) -> dict:
             # a registered A approach holds the SLAM correction from the pocket's stand, not from its start (the hold's
             # 1.5 m ended a pallet past about 2.7 m; mock day 2026-12-17)
             "known_approach_late_hold": True,
-            # its plan reversing inside the D5 lead, which the adoption refuses, is planned once more with a longer
-            # straight: the truck backs up first instead of ending there (lead 2026-12-17)
-            "known_approach_lead_retry": True,
+            # its plan reversing inside the D5 lead is planned once more with a longer straight: the truck backs up
+            # first instead of ending there (lead 2026-12-17). The operating run alone, whose adoption refuses it
+            "known_approach_lead_retry": bool(lead_retry),
             "cusp_heading_pending_phases": ("transport", "return_home"), "cusp_heading_pending_rad": 0.08,
             "command_accel_mps2": accel, "mid_still_decel_mps2": accel, "max_cusp_replans": 0,
             "cusp_stop_needed": False, "cusp_stop_yaw_rate_radps": 0.05, "cusp_heading_hold_position_m": 0.03,
@@ -2189,7 +2189,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks,
             extra_options=core_options(prep.settings, prep.rear_offset_m,
-                                       None if prep.lift is None else prep.lift.plan),
+                                       None if prep.lift is None else prep.lift.plan,
+                                       lead_retry=sources.client is Client.REAL),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)

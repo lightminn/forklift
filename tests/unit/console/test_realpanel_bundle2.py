@@ -36,7 +36,7 @@ out.warn = P.runWarningRows(st({warnings: [
   {kind: "precondition_unmeasured", precondition: "C5", file: "record", key: "scan_coverage",
    line: "precondition:C5:scan_coverage:map_id"}]}));
 out.later = P.runWarningRows(st({warnings: [{kind: "case_a_path", reasons: ["case_a:approach_reverse"], max_off_m: 0.05,
-  reverse_m: 1.2, reverse_after_m: 0.72}]}));
+  reverse_m: 1.2, reverse_after_m: 0.72, starts_after_s: 5.0}]}));
 out.rec = P.preconditionRows(st({preconditions: {passed: [], runtime: [],
   warned: [{precondition: "C14", file: "record", key: "jetson_load", line: "precondition:C14:jetson_load:unset"}]}}));
 out.lift = [P.preconditionRows(st({preconditions: {passed: [], runtime: [],
@@ -68,6 +68,7 @@ def test_the_bundle2_texts(tmp_path):
     assert "승인 통로 밖" in w[0]["text"] and "23 cm" in w[0]["text"] and "후진" not in w[0]["text"]
     assert "승인 통로 밖" in w[1]["text"] and "먼저 0.45 m 후진" in w[1]["text"]  # both reasons, split
     assert "0.72 m 앞으로 간 뒤 1.20 m 후진" in out["later"][0]["text"]
+    assert "화면에 나온 지 5초 뒤 출발" in out["later"][0]["text"] and "출발" not in w[0]["text"]
     assert "12 cm" in w[2]["text"] and "1.3°" in w[2]["text"]
     assert "15 cm" in w[4]["text"] and "다시 제출" in w[6]["text"]
     assert w[5]["text"].startswith("C 출발 자세") and "3.2 cm" in w[5]["text"] and "허용 1 cm" in w[5]["text"]

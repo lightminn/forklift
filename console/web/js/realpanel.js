@@ -474,6 +474,7 @@ export function requestText(status) {
 
 // PR-c2 (Cx-P2-4): the run's live warnings, the zero cap holding now and a record close under way -- orange rows
 // beside the preconditions, never blocking.
+const startsAfter = (w) => Number(w.starts_after_s) > 0 ? ` (화면에 나온 지 ${Math.round(Number(w.starts_after_s))}초 뒤 출발)` : "";
 const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
@@ -486,8 +487,8 @@ const WARN_TEXT = {
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
     : Number(w.reverse_after_m) >= 0.01
-      ? `${Number(w.reverse_after_m).toFixed(2)} m 앞으로 간 뒤 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요, 지도에 점선 표시`
-      : `먼저 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요, 지도에 점선 표시`)).join(" · "),
+      ? `${Number(w.reverse_after_m).toFixed(2)} m 앞으로 간 뒤 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요${startsAfter(w)}, 지도에 점선 표시`
+      : `먼저 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요${startsAfter(w)}, 지도에 점선 표시`)).join(" · "),
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on
