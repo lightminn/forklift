@@ -2027,14 +2027,12 @@ class RealLoop:
         raw = self.slam_source.replies(now_ns)
         if not self._epoch_mode:
             self.core.slam_replies(t, raw, loaded)
-            self.core.slam_stand(t, self.stand_since_ns is not None, loaded)
             return
         if self.attempt is not None and self.attempt["kind"] == "declare" and self.attempt["seed_epoch"] is None:
             self._declare_apply(now_ns, t, loaded)
         passed = self._filter_replies(t, raw)
         tr = self._tracker()
         self.core.slam_replies(t, passed, loaded)
-        self.core.slam_stand(t, self.stand_since_ns is not None, loaded)  # this tick's wheel stand, no SLAM term
         if any(it[0].status == "processed" for it in passed):
             # refusal bundle 1 (plan 2.4; Codex impl rounds 1-2 P1): the clock once the tracker has taken this read's
             # processed reply into ``received`` -- no earlier than its receipt; the stale wait ends only on one taken in
@@ -4931,6 +4929,9 @@ class RealLoop:
         self._slam_step(now_ns, t, self.loaded())
         self._hold_extract_grant(t)
         self._stale_read = self._stale_wait_read(now_ns, t, stale_out_)
+        if core.slam is not None:
+            # this tick's wheel stand (no SLAM term), before the control pose and after the stale wait's word on its read
+            core.slam_stand(t, self.stand_since_ns is not None)
         rear = np.asarray(core.hooks.slam_rear(t), dtype=float)
         core.hooks.set_rear(rear)
         self._rear_now = tuple(float(v) for v in rear)
