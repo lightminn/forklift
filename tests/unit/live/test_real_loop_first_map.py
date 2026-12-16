@@ -11,7 +11,16 @@ from real_loop_rig import PALLET, Rig, asm
 
 def rig():
     r = Rig(frames=True, operator="confirm_all", real_layer=True)
-    r.layer.worker.held = True  # the first computation takes its time
+    w = r.layer.worker
+    submit = w.submit
+
+    def slow_with_a_scan(job, fn):  # an empty grid's result comes at once, the first with a scan takes its time
+        if job["newest_scan_s"] is None:
+            w.done.append((job, fn(job)))
+        else:
+            submit(job, fn)
+
+    w.held, w.submit = True, slow_with_a_scan
     r.start()
     return r
 
