@@ -207,10 +207,11 @@ class SlamPoseTracker:
         The bridge computes map<-odom anew from every scan, so its last bits (1e-16 m) differ while the truck stands;
         whoever compares the applied pose exactly (the grid's generation, a plan's answer) took each for a new
         correction. Compared with the applied one, so small steps in one direction still add up to a new one.
-        ``stand_correction`` (m, rad; None: none): the same while ``standing``, which the caller sets before the replies
+        ``stand_correction`` (m, rad; None: none): the same while the truck stands (``set_stand``, after a tick's replies), of
+        the place and heading the two corrections give it, not of their own numbers (they turn about odom's origin)
         -- the real bridge answers a standing truck's scans too, and their matches jump by the search's own steps
         (10 mm, 0.4 deg on a still A2M12; 22 mm in all on the model), while the simulation's bridge sends none of them.
-        The first reply once it moves is applied as it is."""
+        Once it moves the received one is applied as it is."""
         self.bootstrap_scan_id = int(bootstrap_scan_id)
         self.same_correction = _finite_scalar(same_correction, "same_correction")
         if self.same_correction < 0:
@@ -219,7 +220,7 @@ class SlamPoseTracker:
             _finite_scalar(v, "stand_correction") for v in stand_correction)
         if self.stand_correction is not None and not (len(self.stand_correction) == 2 and min(self.stand_correction) > 0):
             raise ValueError("stand_correction must be two positive numbers (m, rad)")
-        self.standing = False
+        self.stand_odom = None  # odom_from_base while the truck stands
         self.max_age_s = _finite_scalar(max_age_s, "max_age_s")
         self.hold_limit_m = _finite_scalar(hold_limit_m, "hold_limit_m")
         if self.max_age_s <= 0 or self.hold_limit_m <= 0:
@@ -273,18 +274,30 @@ class SlamPoseTracker:
             self._apply_received()
 
     def _apply_received(self) -> None:
-        """The received correction applied while tracking; within ``same_correction`` (``stand_correction`` while
-        ``standing``) of the applied one only its stamp and scan id (a warm-up, a relocalization and a release apply the
+        """The received correction applied while tracking; within ``same_correction`` (``stand_correction`` at
+        a stand) of the applied one only its stamp and scan id (a warm-up, a relocalization and a release apply the
         received one as it is)."""
         limit = limit_rad = getattr(self, "same_correction", 0.0)  # a tracker restored from an older record has none
-        if getattr(self, "standing", False) and getattr(self, "stand_correction", None) is not None:
+        here = getattr(self, "stand_odom", None) if getattr(self, "stand_correction", None) is not None else None
+        if here is not None:
             limit, limit_rad = self.stand_correction
         if limit > 0.0 and self.applied is not None:
-            (x, y, yaw), (ax, ay, ayaw) = self.received[0], self.applied[0]
+            new, old = self.received[0], self.applied[0]
+            (x, y, yaw), (ax, ay, ayaw) = (new, old) if here is None else (compose(new, here), compose(old, here))
             if np.hypot(x - ax, y - ay) <= limit and abs(wrap(yaw - ayaw)) <= limit_rad:
                 self.applied = (self.applied[0], *self.received[1:])
                 return
         self.applied = self.received
+
+    def set_stand(self, odom_from_base) -> bool:
+        """The truck stands at ``odom_from_base`` (None: it moves), after this tick's replies. As it starts to move,
+        while tracking, a correction the stand kept back is applied at once, no reply waited for: True then."""
+        was = getattr(self, "stand_odom", None)
+        self.stand_odom = None if odom_from_base is None else tuple(float(v) for v in odom_from_base)
+        if was is None or self.stand_odom is not None or self.mode != "tracking" or self.received is None:
+            return False
+        before, self.applied = self.applied, self.received
+        return before[0] != self.applied[0]
 
     def may_drive(self) -> bool:
         return self.mode != "warming_up"

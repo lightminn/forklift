@@ -2025,17 +2025,16 @@ class RealLoop:
         """This tick's SLAM replies into the core (the epoch mode: the declaration first, then the filtered replies,
         the applied correction's provenance kept)."""
         raw = self.slam_source.replies(now_ns)
-        tracker_ = self._tracker()
-        if tracker_ is not None:
-            tracker_.standing = self.stand_since_ns is not None  # this tick's wheel stand, no SLAM term
         if not self._epoch_mode:
             self.core.slam_replies(t, raw, loaded)
+            self.core.slam_stand(t, self.stand_since_ns is not None, loaded)
             return
         if self.attempt is not None and self.attempt["kind"] == "declare" and self.attempt["seed_epoch"] is None:
             self._declare_apply(now_ns, t, loaded)
         passed = self._filter_replies(t, raw)
         tr = self._tracker()
         self.core.slam_replies(t, passed, loaded)
+        self.core.slam_stand(t, self.stand_since_ns is not None, loaded)  # this tick's wheel stand, no SLAM term
         if any(it[0].status == "processed" for it in passed):
             # refusal bundle 1 (plan 2.4; Codex impl rounds 1-2 P1): the clock once the tracker has taken this read's
             # processed reply into ``received`` -- no earlier than its receipt; the stale wait ends only on one taken in
