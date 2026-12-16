@@ -636,6 +636,70 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
         assert _motion_bytes(run.writes()) > 0
 
 
+# --- the pallet and its drop placed on the map (docs/plans/2026-12-17-map-placement.md) ------------------------------
+def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_model, tmp_path):
+    """Placed elsewhere than S10-A names, on the same files and the same registration: the map and its picture are on the
+    console, the pallet's placing is its registration, a drop placed after it keeps that, the start goes in the page's
+    order (the bypass seen on, the confirmation, the submit) and the truck drives. The next run opens with both."""
+    import urllib.request
+
+    site = Site(tmp_path / "site")
+    spot, drop = [PALLET[0] + 0.30, PALLET[1], PALLET[2]], [4.0, -1.2, -1.5708]
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    with operating(mcu_model, tmp_path / "a", site, duration_s=150) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            s = c.wait(lambda s: s.get("placement") is not None, 10)
+            assert s["map"]["pose"] is None  # its place is not confirmed yet
+            assert s["placement"]["pallet"]["pose"] == pytest.approx(list(PALLET))  # never placed here: S10-A's
+            site_map = s["map"]["site_map"]
+            with urllib.request.urlopen(f"http://127.0.0.1:{run.port}{site_map['url']}", timeout=5) as got:
+                assert got.headers["Content-Type"] == "image/png" and got.read(8) == b"\x89PNG\r\n\x1a\n"
+            assert site_map["map_id"] == site.map_id
+            _lease(c)
+            _confirm_start(c)
+            _bypass(c, "imu")
+            at = c.wait(lambda s: s["map"]["pose"] is not None, 10)["map"]["pose"]
+            assert math.hypot(at["x_m"], at["y_m"]) < 0.05, at
+            put = c.ask("place", item="pallet", id="P-S10", pose=spot)
+            assert put["t"] == "ack" and isinstance(put["register_serial"], int), put
+            assert c.ask("place", item="drop", id="D-S10", pose=drop)["t"] == "ack"
+            s = c.wait(lambda s: s["placement"]["rev"] >= put["placement_rev"] + 1, 5)
+            assert s["placement"]["start_bypass"] == ["d5_pocket"]
+            assert s["register_region"]["register_serial"] == put["register_serial"]
+            reg = {"targets_revision": s["targets_revision"], "register_serial": put["register_serial"]}
+            assert s["register_region"]["targets_revision"] == reg["targets_revision"]
+            _bypass(c, "d5_pocket")
+            r = _confirm_pallet(c, reg)
+            assert r["t"] == "ack" and r["region"][:2] == pytest.approx(spot[:2]), r
+            r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10", targets_revision=reg["targets_revision"])
+            assert r["t"] == "ack", r
+            _moving_accepted(run)
+            s = c.wait(lambda s: s["case_a_view"] is not None, 10)
+            assert not [w for w in s["warnings"] if w["kind"] == "case_a_placement"], s["warnings"]
+            assert c.ask("place", item="pallet", id="P-S10", pose=None)["reason"] == "mission_active"
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            run.bridge.closing()
+            run.finish(signal.SIGINT, timeout=60)
+    with operating(mcu_model, tmp_path / "b", site, duration_s=60) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            s = c.wait(lambda s: s.get("placement") is not None, 10)
+            assert s["placement"]["pallet"]["pose"] == pytest.approx(spot)
+            assert s["placement"]["drop"]["pose"] == pytest.approx(drop)
+            assert s["register_region"]["register_serial"] == s["placement"]["pallet"]["register_serial"]
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            run.bridge.closing()
+            run.finish(signal.SIGINT, timeout=60)
+
+
 # --- PR-c2: the operating full transport ends by itself (Codex PR-c2 impl round 3 P2-3) ----------------------------
 FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds a run that never completes
 

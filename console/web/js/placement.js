@@ -13,7 +13,7 @@ const HANDLE_PX = 16;
 const BODY_PAD_PX = 8;
 const ACTIVE = ["accepted", "preparing", "running", "paused", "resuming", "held", "cancelling", "recovering"];
 const CARRIED = ["lift", "extract", "transport", "lower"];
-const AT_DROP = ["withdraw", "return_home"];
+const AT_DROP = ["withdraw", "settle", "return_home", "home_settle"];
 
 export const placementOf = (status) => status?.placement ?? null;
 export const missionActive = (status) => ACTIVE.includes(status?.mission?.status);
@@ -125,6 +125,9 @@ export function candidatePick(view, w, h, status, px, py) {
   return best?.id ?? null;
 }
 
+// The supports offered for an item: all of them, or the vehicle's own for it (its two heights set at the start).
+export const supportsFor = (p, item) => (p?.supports ?? []).filter((x) => !x.item || x.item === item);
+
 // The request a pose becomes; kind and support as they are unless the caller names others.
 export function placeFields(status, item, pose, change = {}) {
   const p = placementOf(status);
@@ -132,7 +135,7 @@ export function placeFields(status, item, pose, change = {}) {
   const id = now?.id ?? (item === "pallet" ? (p?.pallet_id ?? "P1") : (p?.drop_id ?? "D1"));
   if (pose === null) return { item, id, pose: null };
   const kind = change.kind ?? now?.kind ?? p?.default_kind;
-  const support = change.support ?? now?.support ?? (p?.kinds ?? []).find((k) => k.id === kind)?.support ?? p?.supports?.[0]?.id;
+  const support = change.support ?? now?.support ?? [(p?.kinds ?? []).find((k) => k.id === kind)?.support].find((s) => supportsFor(p, item).some((x) => x.id === s)) ?? supportsFor(p, item)[0]?.id;
   return { item, id, ...(item === "pallet" ? { kind } : {}), support, pose: [pose[0], pose[1], wrap(pose[2])] };
 }
 
@@ -214,7 +217,7 @@ export function startLines(status, reg) {
 // ---------------------------------------------------------------- the one thing to do next
 const PHASE_TEXT = { planning: "경로를 계산하고 있습니다", observe: "출발을 준비하고 있습니다", approach: "팔레트로 가고 있습니다",
   insert: "포크를 넣고 있습니다", lift: "팔레트를 들고 있습니다", extract: "팔레트를 들고 빠져나오고 있습니다",
-  transport: "내려놓을 자리로 가고 있습니다", lower: "팔레트를 내려놓고 있습니다", withdraw: "포크를 빼고 있습니다",
+  transport: "내려놓을 자리로 가고 있습니다", lower: "팔레트를 내려놓고 있습니다", withdraw: "포크를 빼고 있습니다", settle: "포크를 빼고 있습니다", home_settle: "출발한 자리로 돌아가고 있습니다",
   return_home: "출발한 자리로 돌아가고 있습니다" };
 export const STAGES = ["놓기", "카메라 확인", "시작"];
 
@@ -274,7 +277,7 @@ function stepOf(ctx) {
     const again = { do: `observe_${stage}`, label: "다시 찾기" };
     if (found.length) {
       return step("pick", 1, found.length > 1 ? "맞는 팔레트를 고르세요" : "이 팔레트가 맞나요?", {
-        text: "지도의 초록 팔레트를 눌러도 됩니다", buttons: [again, skip],
+        text: "그 자리에 실제 팔레트가 있는지 보고 고르세요 · 지도의 초록 팔레트를 눌러도 됩니다", buttons: [again, skip],
         candidates: found.map((x, i) => ({ id: x.candidate_id, n: i + 1, primary: Boolean(x.suggested) || found.length === 1,
           text: [`${i + 1}번`, Number.isFinite(x.placed_off_m) ? `찍은 자리에서 ${Math.round(x.placed_off_m * 100)} cm` : "", x.confidence === "low" ? "흐릿함" : "또렷함"].filter(Boolean).join(" · ") })) });
     }
@@ -283,8 +286,9 @@ function stepOf(ctx) {
       text: lost + (guideText(rec.guide) || "지금 자리에서 팔레트가 잘 보입니다"),
       buttons: [{ do: `observe_${stage}`, label: "카메라로 확인", primary: true }, skip] });
   }
-  // the pallet confirmation is what the button itself gives
-  const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !r.key.endsWith(":pallet_confirm")).map((r) => r.text);
+  // the pallet confirmation and the bypass a start without the camera needs are what the button itself gives
+  const own = ["pallet_confirm", ...(p.start_bypass ?? [])];
+  const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !own.some((x) => r.key.endsWith(`:${x}`))).map((r) => r.text);
   const unseen = moving ? "옮긴 자리를 차에 보내면 시작할 수 있습니다" : poseWaiting(status, targets) ? "카메라로 찾은 자리를 받고 있습니다" : "";
   const wait = unseen || confirmWaitText(reg, status, targets);
   const lines = startLines(status, reg);

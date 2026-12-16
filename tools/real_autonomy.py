@@ -911,6 +911,37 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         return EXIT_FAILED
 
 
+def _console_map(prep, run, store) -> None:
+    """The survey map for the console's map (docs/plans/2026-12-17-map-placement.md 4), made once before the session: the
+    teleop site map's own picture, put where the server serves it, its declaration in ``real_status.map``. A map that
+    cannot be drawn is a note: the run needs no picture. The truck's outline goes into the welcome with it."""
+    import numpy as np
+
+    from console.vehicle_outline import DLS08_MEASURED_CHASSIS
+
+    prep.welcome["capabilities"]["chassis"] = dict(DLS08_MEASURED_CHASSIS)
+    placement = getattr(run.loop, "placement", None)
+    if placement is None:
+        return
+    try:
+        import teleop_site_map as tsm
+
+        grid, occ = prep.map_grid, prep.occupancy
+        if grid is not None:
+            data, origin, res = np.asarray(grid.data), grid.origin, float(grid.resolution_m)
+        else:
+            data = np.where(np.asarray(occ.occupied).T, 100, 0).astype(np.int8)
+            origin, res = (occ.origin_x_m, occ.origin_y_m), float(occ.resolution_m)
+        h, w = data.shape
+        site = tsm.SiteMap(map_id=prep.map_id, registration_id=None, start_pose=tuple(prep.cfg.start_rear),
+                           origin_m=(float(origin[0]), float(origin[1])), resolution_m=res, width=int(w), height=int(h),
+                           png=tsm.encode_png(data), label=tsm.LABEL_SITE, source="site")
+        store.put_static(site.url, "image/png", site.png)
+        placement.site_map = site.declaration()
+    except Exception as err:  # noqa: BLE001 -- the page shows the truck and the spots without it
+        print(json.dumps({"map_picture": f"off: {type(err).__name__}: {err}"}), file=sys.stderr, flush=True)
+
+
 def _hub_gate(args, run) -> None:
     """A hub-started run (plan 2026-12-10-console-hub 3): the hand-over gate before the session's first act."""
     if getattr(args, "handover_gate", False):

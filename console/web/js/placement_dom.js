@@ -4,10 +4,11 @@
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
 import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, missionActive, nextStep, placeFields, placeGesture,
-  placementOf, poseWaiting, pressKey, registeredNow, shownItems, STAGES } from "./placement.js";
+  placementOf, poseWaiting, pressKey, registeredNow, shownItems, STAGES, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
 const TARGETS_MS = 1000;
+const BYPASS_MS = 3000;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -56,6 +57,16 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (fields === null || revision === null) return say("차의 새 상태를 기다리고 있습니다 · 잠시 뒤 다시 누르세요");
     s.pending = true;
     try {
+      // without the camera the vehicle takes a start only under its pocket bypass (plan D5): on first, seen on, then the
+      // confirmation -- of what was on screen at the press, which the vehicle still compares with its own
+      for (const check of placementOf(st).start_bypass ?? []) {
+        if ((await ask("check_bypass", { check, on: true }))?.t !== "ack") return undefined;
+        for (const t0 = performance.now(); !status()?.bypassed?.includes(check);) {
+          if (performance.now() - t0 > BYPASS_MS) return say("차가 아직 준비되지 않았습니다 · 다시 누르세요");
+          await new Promise((r) => { setTimeout(r, 50); });
+        }
+      }
+      if (held() !== before) return say("그사이 조종 권한이나 정지 상태가 바뀌었습니다 · 다시 누르세요");
       const ok = await ask("operator_start", fields);
       if (ok?.t !== "ack") return undefined;
       if (held() !== before) return say("그사이 조종 권한이나 정지 상태가 바뀌었습니다 · 다시 누르세요");
@@ -247,7 +258,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         [...form.querySelectorAll("input")].forEach((i, k) => { if (i.value !== v[k]) i.value = v[k]; });
       }
       form.querySelector("button").disabled = !on;
-      fill($(`op-support-${item}`), p.supports ?? [], now?.support);
+      fill($(`op-support-${item}`), supportsFor(p, item), now?.support);
       $(`op-support-${item}`).disabled = !on || !now;
     }
     fill($("op-kind"), p.kinds ?? [], p.pallet?.kind ?? p.default_kind);

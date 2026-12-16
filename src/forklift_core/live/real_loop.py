@@ -426,6 +426,8 @@ class RealLoop:
         self.mission_time_budget_s = rca.MISSION_TIME_BUDGET_S
         self.insert_time_min_s = rca.INSERT_TIME_MIN_S
         self.check_pallet_pose = None
+        # map placement (docs/plans/2026-12-17-map-placement.md): the assembly's real_placement.MapPlacement, or None
+        self.placement = None
         # U3c (plan 2.9): the assembly's passed preconditions and the load the pallet confirmation's sixth line shows
         # ({lift_target_m, test_pallet, pallet_mass_kg} from the record the assembly judged) -- the run sets them
         self.preconditions_passed: tuple = ()
@@ -1143,6 +1145,42 @@ class RealLoop:
             fields["region"] = region
         return fields
 
+    def registration_stage(self, pallet_id: str) -> str | None:
+        """The registration in force for ``pallet_id``: A (its placed or typed pose), B, C, or None."""
+        reg = self._register_region
+        if reg is None or reg["pallet_id"] != pallet_id:
+            return None
+        o = None if self.recognition is None else self.recognition.origin.get(pallet_id)
+        return "A" if o is None or o.register_serial != reg["register_serial"] else o.stage
+
+    def registration_revision(self) -> int | None:
+        return None if self._register_region is None else int(self._register_region["targets_revision"])
+
+    def carry_registration(self, pallet_id: str, was: int) -> None:
+        """The list moved on without that pallet (its drop placed again, plan D3): the registration that was good on
+        ``was`` keeps its serial, stage and region on the new revision; one already stale stays so."""
+        if self.registration_stage(pallet_id) is None or self.registration_revision() != int(was):
+            return
+        self._register_region["targets_revision"] = int(self.core.targets.revision)
+        if self.recognition is not None:
+            self.recognition.targets_moved(pallet_id, int(self.core.targets.revision))
+
+    def drop_registration(self, pallet_id: str) -> None:
+        """The pallet was taken off the map: no registration, and none given before comes back."""
+        self._register_serial += 1
+        if self.registration_stage(pallet_id) is not None:
+            self._register_region = None
+        if self.recognition is not None:
+            self.recognition.note_origin(pallet_id, "A", self._register_serial, int(self.core.targets.revision))
+
+    def _start_bypass(self) -> list:
+        """What a start of the placed (A) pallet needs on first (map placement D5): the D5 bypass where the run has no
+        depth source or the pallet stands raised (``_operating_submit_refusal_of``)."""
+        pid = self.placement.pallet_id
+        need = self.operating and self.registration_stage(pid) == "A" and (
+            self._d5_confirm_required() or self.core._raised_plan() is not None)  # noqa: SLF001
+        return ["d5_pocket"] if need and "d5_pocket" not in self.bypass else []
+
     def _register_recognised(self, pallet_id: str, pose: tuple, stage: str, candidate_id: str, *, c=None) -> tuple:
         """A B/C registration inside the ring's lock (plan 3.2 steps 3-4): the serial only when the targets took the
         pose, and the origin noted with it. 10b-3a-ii: a C one freezes its region and nominal budget first (``c``:
@@ -1298,6 +1336,8 @@ class RealLoop:
                 self._rec_boundary()  # round 2 P2-3
                 self._handoff_guard(now_ns)  # 10b-3a: a moved handoff is dropped before a C registers on it
                 return self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)
+            if self.placement is not None and msg["pallet_id"] == self.placement.pallet_id:
+                return self.placement.request(self, {"item": "pallet", "id": msg["pallet_id"], "pose": msg["pose"]})
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
             if not self._d5_confirm_required() and self.recognition is None:
                 return None, {"targets_revision": rev_}
@@ -1312,6 +1352,8 @@ class RealLoop:
             if self.recognition is not None:
                 self.recognition.note_origin(msg["pallet_id"], "A", fields["register_serial"], rev_)
             return None, {**fields}
+        if kind == "place":
+            return ("unsupported", {}) if self.placement is None else self.placement.request(self, msg)
         if kind == "recognize":
             if self.recognition is None:
                 return "recognition_off", {}
@@ -1461,7 +1503,7 @@ class RealLoop:
             "permit": {"state": permit.state, "reason": permit.reason},
             "mission": {"status": core.commands.status, "mission_id": core.commands.mission_id,
                         # 10b-2 (Codex impl round 2 P3): why the last mission ended, for the real panel
-                        "end_reason": getattr(core.commands, "end_reason", None)},
+                        "end_reason": getattr(core.commands, "end_reason", None), "phase": core.ms.phase},
             "operator_request": core.operator_open(),
             "field_recovery": None if recovery is None else recovery.get("id"),
             # P4b-2b-3: a close still under way after 1.0 s (not a failure: it may still close)
@@ -1506,6 +1548,10 @@ class RealLoop:
             else {"hash": core.b_preview["hash"], "pallet_id": core.b_preview["pallet_id"],
                   "poses": list(core.b_preview["poses"]), "area": list(core.b_preview["area"])},
             "targets_revision": core.targets.revision,
+            # the survey map, the truck on it (its rear axle; None while its place is not known) and what is placed
+            "map": None if self.placement is None else self.placement.map_view(
+                self._rear_now if core.relocalize_generation() is None else None),
+            "placement": None if self.placement is None else self.placement.view(start_bypass=self._start_bypass()),
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
             "bypassed": sorted(self._shown_bypass(self.bypass)),
@@ -3835,6 +3881,11 @@ class RealLoop:
         self.records.append(rec)
         self.record(rec)
         n_results = len(self.session.results)
+        if self.placement is not None:
+            try:
+                self.placement.tick(self, self._t(now_ns))
+            except Exception as err:  # noqa: BLE001 -- what the map shows is no reason to stop the truck
+                self._emit({"t": "placement_error", "error": f"{type(err).__name__}: {err}"[:300]})
         view_ = self._case_a_view_now()
         view_key = None if view_ is None else (view_["mission_id"], view_["adopted_s"], view_["replanned_since"])
         if getattr(self.link.a.config, "real_requests", False) and (self.link.state_due(now_ns / 1e9)

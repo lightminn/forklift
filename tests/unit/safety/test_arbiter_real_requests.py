@@ -39,6 +39,7 @@ PAYLOADS = {
     "relocalize_declare": {"generation": 1},
     "recovery": {"recovery_id": 1, "action": "done"},
     "recognize": {"stage": "B", "pallet_id": "P1"},  # 10b plan 3.1
+    "place": {"item": "pallet", "id": "P1", "pose": [3.0, 0.0, 0.0]},  # map placement plan 4
 }
 
 
@@ -204,3 +205,21 @@ def test_submit_carries_the_registration_serial_and_omits_it_from_records_while_
     assert "register_serial" not in [f.name for f in recorded_fields(Submit("P", "D", 0))]
     assert "register_serial" in [f.name for f in recorded_fields(Submit("P", "D", 0, register_serial=4))]
     assert [f.name for f in dataclasses.fields(Submit)][-1] == "kind"
+
+
+@pytest.mark.parametrize("change, ok", [
+    ({}, True), ({"pose": None}, True), ({"item": "drop", "id": "D1", "support": "floor"}, True),
+    ({"item": "wall"}, False), ({"id": ""}, False), ({"pose": [1.0, 2.0]}, False), ({"pose": [1.0, 2.0, float("nan")]}, False),
+    ({"pose": [10 ** 400, 0.0, 0.0]}, False), ({"pose": [True, 0.0, 0.0]}, False), ({"kind": 3}, False),
+])
+def test_a_place_names_its_item_and_a_pose_or_null(change, ok):
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    reply = leased(a, "laptop", lease_id, "place", "r1", 0.1, **{**PAYLOADS["place"], **change})
+    assert (reply["t"] == "ack") is ok and len(calls) == int(ok), reply
+
+
+def test_a_place_without_its_pose_is_not_a_clear():
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    assert leased(a, "laptop", lease_id, "place", "r1", 0.1, item="pallet", id="P1")["reason"] == "invalid" and not calls
