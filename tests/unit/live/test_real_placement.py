@@ -328,6 +328,51 @@ def test_the_next_pallet_goes_in_the_same_run_and_the_one_put_down_stays_on_the_
     assert [e["reason"] for e in r.loop.session.results] == ["complete", "complete"]
 
 
+def test_an_answer_counts_for_the_question_it_was_given_to_and_never_for_the_next_missions():
+    """A question asked again (the stand broke off for a tick, seen on a HIL run) takes a second answer; neither is
+    left for the next mission's questions."""
+    r = full_rig()
+    r.core.hooks.operator_check = r.loop.operator_check  # the console's answers, not the rig's own
+    answered = []
+
+    def submit(at):
+        assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(at)})[0] is None
+        r.tick(30)
+        r.say("mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
+
+    def question(kind):
+        run_until(r, lambda rec: (r.core.operator_open() or {}).get("kind") == kind)
+        return r.core.operator_open()["serial"]
+
+    def answer(kind, serial):
+        return r.loop._real_request("operator_answer", {"kind": kind, "serial": serial, "verdict": "confirm"}, r.now)[0]
+
+    submit(PALLET)
+    for kind in ("lifted", "settled"):
+        answered.append(question(kind))
+        assert answer(kind, answered[-1]) is None
+    first = question("withdrawn")
+    stood, r.core.slam["stop_now"] = r.core.slam["stop_now"], False
+    assert r.core.operator_watch(r.now / 1e9) and stood  # the stand broke: the question goes with its answer
+    assert answer("withdrawn", first) in ("no_operator_request", "stale_operator_request")
+    again = question("withdrawn")
+    assert again == first + 1 and answer("withdrawn", again) is None
+    run_until(r, lambda rec: len(r.loop.session.results) == 1)
+    assert r.loop.session.results[0]["reason"] == "complete" and len(r.loop.placement.put) == 1
+    r.tick(5)
+    r.say("rearm")
+    r.tick(3)
+    submit(ELSEWHERE)
+    new = question("lifted")
+    assert new == again + 1
+    for kind, old in (("lifted", answered[0]), ("withdrawn", first), ("withdrawn", again)):
+        assert answer(kind, old) == "stale_operator_request"
+    r.tick(50)
+    assert r.core.ms.phase == "lift" and r.core.operator_open()["serial"] == new  # still waiting for its own answer
+    assert answer("lifted", new) is None
+    run_until(r, lambda rec: r.core.ms.phase == "extract")
+
+
 def test_a_pallet_put_down_and_placed_again_is_that_one_and_can_be_taken_off_the_map(tmp_path):
     writer = PlacementWriter(tmp_path, "map-1")
     r = full_rig(writer=writer)
