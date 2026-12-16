@@ -1786,14 +1786,16 @@ def _case_a_started(prep, box=None):
             # C's (c_fork_clearance, the judge) -- the taped corridor is A's
             return
         cfg = prep.cfg
-        if cfg.check_pallet_pose is None:
+        loop_ = None if box is None else box.get("loop")
+        # the loop's reference is where the pallet is placed now (map placement D6), fixed while a mission runs
+        pose_ = cfg.check_pallet_pose if loop_ is None else loop_.check_pallet_pose
+        if pose_ is None:
             raise asm.RealRequireFailed("case_a:placement_unset")
-        seg = rca.corridor(cfg.start_rear, cfg.check_pallet_pose, prep.geometry.inserted_offset_m)
+        seg = rca.corridor(cfg.start_rear, pose_, prep.geometry.inserted_offset_m)
         check = rca.path_check(plan, seg, d5_lead_m=float(prep.geometry.alignment_straight_m)
                                + float(MissionCore.KNOWN_FRAME_LEAD_M))
         if check.refusals:
             raise asm.RealRequireFailed(check.refusals[0])
-        loop_ = None if box is None else box.get("loop")
         if loop_ is not None:
             loop_.case_a_adopted(t, plan, check, seg)
 
