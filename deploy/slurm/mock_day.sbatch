@@ -1,0 +1,157 @@
+#!/bin/bash
+#SBATCH --job-name=mock_day
+#SBATCH --partition=compute
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=6G
+#SBATCH --time=01:30:00
+# TEST ONLY: the truck's whole day in one run on the model MCU (docs/plans/2026-12-17-mock-day-chain.md): the console hub
+# -> the survey by hand and [자동 탐사] -> the map build and registration -> the hub's 운용 mode -> relocalize, load,
+# drive, unload, return -> complete. Run from a throw-away copy of the repository (no .git: its config/real is
+# rewritten). The launch scripts of deploy/jetson, the build and the registration run as on the truck; what differs is
+# in the plan's table. Wall-clock: no measurement job beside it.
+#   [MOCK_ARGS="--model-arg=--steer-play --model-arg=0.0585:0.0585"] [MOCK_PALLET=3.0,0.05,0] sbatch -o <dir>/%j.log deploy/slurm/mock_day.sbatch DIR
+# DIR (short: a socket path under it must fit 107 bytes) gets home/ (the truck's ~), steps.tsv (step, exit, seconds),
+# the world's truth and every log. Steps after a failed one still run where they can (STOP_AT_FIRST=1: they do not).
+set -u
+ROOT=$(pwd)
+J=$(realpath -e "$1") && [ -d "$J" ] && [ "$J" != / ] || { echo "no folder $1"; exit 2; }
+HERE=$ROOT/tests/integration/mock_day
+export MOCK_DAY_PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
+export MOCK_DAY_BENCH=$J/world/bench.json
+export HOME=$J/home XDG_RUNTIME_DIR=$J/x
+export GRAPH_DUMP_CACHE=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+unset XDG_CONFIG_HOME
+PORT=${PORT:-$((20000 + 2 * (${SLURM_JOB_ID:-1} % 10000)))}  # two ports a job
+export FORKLIFT_STATE_DIR=$J/home/.local/state/forklift  # this truck's own recovery record: none yet, as on day 2
+PP=$ROOT/src
+run() { PYTHONPATH=$PP "$MOCK_DAY_PY" "$@"; }
+[ -z "$(find "$J" -mindepth 1 -print -quit)" ] || { echo "$J is not empty: one folder a day"; exit 2; }
+unset ${!TELEOP_@} ${!OPERATING_@} ${!CONSOLE_@}  # the launch scripts read these: the day's own files alone give them
+[ -e "$ROOT/.git" ] && { echo "run it from a copy without .git"; exit 2; }
+W=$J/world
+mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR/forklift" "$J/log"
+: > "$J/steps.tsv"
+pids=()
+finish() {
+  for p in "${pids[@]}"; do kill -TERM "$p" 2>/dev/null; done
+  for p in "${pids[@]}"; do wait "$p" 2>/dev/null; done
+  # containers live outside this job's cgroup. Only one with a mount that IS this job's folder or its copy of the
+  # repository, or a path inside them (compared whole, never as a prefix): DIR and the copy are this job's alone
+  local c m
+  for c in $(docker ps -q --no-trunc 2>/dev/null); do
+    while IFS= read -r m; do
+      case "$m" in "$J"|"$J"/*|"$ROOT"|"$ROOT"/*) echo "left container $c ($m)"; docker rm -f "$c"; break ;; esac
+    done < <(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$c" 2>/dev/null)
+  done
+}
+trap finish EXIT
+trap 'exit 143' TERM INT
+step() {  # step NAME COMMAND...: its exit and time kept; the day goes on where it can
+  local name=$1 t0=$SECONDS code; shift
+  echo "=== $name $(date +%T)"
+  "$@" > "$J/log/$name.log" 2>&1; code=$?
+  printf '%s\t%s\t%s\n' "$name" "$code" "$((SECONDS - t0))" >> "$J/steps.tsv"
+  echo "    exit $code, $((SECONDS - t0)) s"; tail -n 3 "$J/log/$name.log" | cut -c1-600
+  [ "$name" = build ] && case "$code" in 1|5) return "$code" ;; esac  # warnings only: the registration decides
+  [ "$code" -ne 0 ] && [ "${STOP_AT_FIRST:-0}" = 1 ] && exit 1
+  return "$code"
+}
+
+# --- the truck after day 1: its repository, its ~, its settings files
+ln -sfn "$ROOT" "$HOME/forklift"
+others() {  # the real bundles of this host: their files, sizes and times, before and after
+  find "${OTHER_BUNDLES:-/home/projects/forklift/artifacts/slam_bundles}" -printf '%p %s %T@\n' 2>/dev/null | sort
+}
+others > "$J/bundles.before"
+step config_day1 run "$HERE/truck_config.py" day1 || exit 1
+export SLAM_BUNDLE_ROOT=$HOME/maps
+mkdir -p "$SLAM_BUNDLE_ROOT" "$HOME/.config"/forklift-{console,teleop,operating,station}
+echo 'lidar_device: /dev/serial/by-id/none' > "$HOME/.config/forklift-station/station.yaml"
+for m in teleop operating; do cp deploy/jetson/${m}_console_run.sh "$HOME/.config/forklift-$m/"; done
+sed "s/^site: FILL/site: mock/; s/^date: \"FILL\"/date: \"2026-12-17\"/" \
+  config/real/site/line_site_record_explore.template.yaml > "$HOME/site_record.yaml"
+export MOCK_PALLET=${MOCK_PALLET:-3.6,0.0,0.0}  # x, y (m), yaw (deg): where the pallet really is and is registered
+IFS=, read -r PX PY PYAW <<< "$MOCK_PALLET"
+cat > "$HOME/site_layout.yaml" <<Y
+kind: site_layout/1
+site: mock
+pallets:
+  - {id: P1, type: s10_pallet, xy: [$PX, $PY], yaw_deg: $PYAW, depth_m: 0.6, width_m: 0.8, surface_m: 0.0}
+drop_slots:
+  - {id: D1, xy: [4.0, -1.5], yaw_deg: -90.0, surface_m: 0.0}
+fixed_objects: []
+photos: []
+Y
+
+# --- the world (the model MCU, the LiDAR), alive to the end
+read -r -a margs <<< "${MOCK_ARGS:-}"
+PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
+  > "$J/log/world.log" 2>&1 & pids+=($!)
+for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
+[ -s "$W/truth_now" ] || { echo "the world did not come up"; cat "$J/log/world.log"; exit 1; }
+DEV=$(run -c 'import json,sys; print(json.load(open(sys.argv[1]))["pts"])' "$W/bench.json")
+S=$XDG_RUNTIME_DIR/forklift
+common="SLAM_BUNDLE_ROOT=$SLAM_BUNDLE_ROOT"
+cat > "$HOME/.config/forklift-console/env" <<C
+CONSOLE_PY=$HERE/truck_python.sh
+CONSOLE_DEVICE=$DEV
+CONSOLE_PORT=$PORT
+CONSOLE_CHILD_PORT=$((PORT + 1))
+CONSOLE_STATE_DIR=
+C
+teleop_env() {
+  cat > "$HOME/.config/forklift-teleop/env" <<C
+$common
+TELEOP_PY=$HERE/truck_python.sh
+TELEOP_DEVICE=$DEV
+TELEOP_MIN_FREE_GB=2
+TELEOP_EXTRA='--bench $W/bench.json $1'
+C
+}
+cat > "$HOME/.config/forklift-operating/env" <<C
+$common
+OPERATING_PY=$HERE/truck_python.sh
+OPERATING_IMU=none
+OPERATING_RECORD_RECOGNITION=off
+C
+
+# --- 1, 2: the hub, the survey with [자동 탐사]
+teleop_env "--survey m --site-record $HOME/site_record.yaml --survey-socket $S/scan_sdk.sock --survey-explore"
+if ss -ltn | grep -q ":$PORT \|:$((PORT + 1)) "; then echo "port $PORT is taken"; exit 1; fi
+bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
+for _ in $(seq 90); do grep -q '{"survey": ' "$J/log/hub.log" && ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
+kill -0 "$HUB" || { echo "the hub did not stay up"; cat "$J/log/hub.log"; exit 1; }
+(
+  PYTHONPATH=$PP "$MOCK_DAY_PY" tools/live_console_probe.py --port "$PORT" --scenario explore --explore-handoff \
+    --explore-inset-per-m 0.05 --explore-inset-max-m 0.6 --explore-path-m 30 --report "$W/explore.json" \
+    > "$J/log/explorer.log" 2>&1
+  echo $? > "$W/explorer.exit"
+) & pids+=($!)
+sleep 5
+step survey run "$HERE/person.py" survey "$PORT" "$W"
+step hub_off run "$HERE/person.py" mode "$PORT" "$W" off
+
+# --- 3: the map, the registration
+SURVEY=$SLAM_BUNDLE_ROOT/$(cat "$W/survey_folder" 2>/dev/null || echo m_s1)
+step build env VENV_PY="$MOCK_DAY_PY" PYTHONPATH=$PP nice -n 10 "$MOCK_DAY_PY" tools/real_survey_build.py all "$SURVEY" \
+  --site-layout "$HOME/site_layout.yaml"
+BUILD_N=$(grep '^{' "$J/log/build.log" | tail -n 1 | run -c 'import json,sys; print((json.loads(sys.stdin.read() or "{}").get("build") or "b1").rsplit("b", 1)[1])')
+step register run "$HERE/register_mock.py" "$SURVEY" --build "$BUILD_N" --site-layout "$HOME/site_layout.yaml" \
+  --registry "$SLAM_BUNDLE_ROOT/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml
+step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+
+# --- 4-6: back to teleop without the survey, then 운용
+teleop_env ""
+step hub_teleop run "$HERE/person.py" mode "$PORT" "$W" teleop
+step look run "$HERE/person.py" look "$PORT" "$W"
+step hub_operating run "$HERE/person.py" mode "$PORT" "$W" operating
+step operate run "$HERE/person.py" operate "$PORT" "$W"
+sleep 5
+step hub_off2 run "$HERE/person.py" mode "$PORT" "$W" off
+echo "=== steps"; cat "$J/steps.tsv"
+finish; pids=()  # the hub and the world end first: the truth is whole
+others > "$J/bundles.after"
+run "$HERE/judge.py" "$J" > "$J/log/judge.log" 2>&1; code=$?
+echo "judge exit $code"; du -sh "$J" | cut -f1
+exit "$code"
