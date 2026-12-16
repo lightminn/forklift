@@ -349,7 +349,7 @@ OPERATING_NOT_BYPASSABLE = ("layer_timing",)
 
 # the layer watchdog's ends: the latch at once (a wait is "layer_overdue"); scan_generation_changed: the operating
 # run's scan evidence boundary (U3a)
-LAYER_ENDS = ("layer_latency_exceeded", "layer_worker_dead", "scan_source_lost", "scan_generation_changed")
+LAYER_ENDS = ("layer_latency_exceeded", "layer_first_map_missing", "layer_worker_dead", "scan_source_lost", "scan_generation_changed")
 
 
 def _evidence(reply) -> tuple:
@@ -5079,7 +5079,8 @@ class RealLoop:
             self._emergency(now_ns, layer_stop)
             if before_arm:
                 self._end_now(now_ns, layer_stop)  # a mission the latch does not collect yet (design 3, round 3 P2-1)
-            if layer_stop in ("layer_latency_exceeded", "scan_source_lost", "scan_generation_changed") \
+            if layer_stop in ("layer_latency_exceeded", "layer_first_map_missing", "scan_source_lost",
+                              "scan_generation_changed") \
                     and hasattr(layer_, "end_taken") \
                     and self.permit.state in (ra.LATCHED, ra.DISARMING):
                 layer_.end_taken()  # latched on it: the next result's deadlines start afresh (a rearm follows)
