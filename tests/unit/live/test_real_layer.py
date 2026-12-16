@@ -242,6 +242,24 @@ def test_an_empty_grid_is_no_first_map():
     assert lay.install_ready(2.71) == 1 and lay.ok(2.71) and lay.counts["first_map_s"] == pytest.approx(1.41)
 
 
+@pytest.mark.parametrize("bypass", [False, True])
+def test_a_result_whose_scans_were_all_too_old_is_no_first_map(bypass):
+    """Codex: the scans went in the computation itself (past the OCCUPIED age), so its grid holds none."""
+    lay = layer()
+    lay.timing_bypassed = bypass
+    t = 1.0
+    while t < 4.0:
+        lay.add_scan(wall(t - 0.4), t)
+        lay.worker.step()
+        assert lay.install_ready(t) == 1 and lay.snapshot.scans_used == 0
+        assert lay.watchdog(t) in (None, "layer_overdue") and not lay.ok(t), t
+        t = round(t + 0.1, 6)
+    lay.add_scan(wall(t - 0.1), t)
+    lay.worker.step()
+    lay.install_ready(t)
+    assert lay.ok(t) and lay.snapshot.scans_used > 0
+
+
 def test_a_new_generations_first_scan_keeps_its_own_clock():
     """Codex: the boundary and the new generation's first scan come in one tick, the loop's latch after both."""
     lay = layer(placer=lambda a, b: None)

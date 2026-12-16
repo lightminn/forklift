@@ -681,7 +681,7 @@ class RealLayer:
                 self._missed_expected = None  # a result holding a scan received after the missed expectation
             self.counts["installs"] += 1
             installed += 1
-            if not self._first_map and job["newest_scan_s"] is not None:  # an empty grid (asked before a scan) is none
+            if not self._first_map and self.snapshot.scans_used > 0:  # a grid without a scan is none
                 self._first_map = True
                 if self._first_scan_at is not None:  # for the record: how long this computer's start took
                     self.counts["first_map_s"] = round(float(now_s) - self._first_scan_at, 3)
