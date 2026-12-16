@@ -8,7 +8,7 @@ pallets at their observed size (``touched``)."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -147,6 +147,82 @@ def near(poses, parts, others) -> tuple:
     return tuple(o.name for o in others if any(part_gap(poses, q, o.grown) <= 0.0 for q in parts))
 
 
+@dataclass(frozen=True)
+class OthersOnRoute:
+    """What a mission's plans carry beside the scenario: the pallets, and the empty truck's parts."""
+    pallets: tuple
+    parts: tuple
+
+
+def load_part(geometry) -> tuple:
+    """The carried pallet as one more part of the truck."""
+    at, half = float(geometry.inserted_offset_m), float(geometry.pallet_depth_m) / 2
+    return (at + half, half - at, float(geometry.pallet_width_m) / 2, 0.0)
+
+
+def judged(poses, parts, others) -> dict:
+    """``blocking``, ``close`` and ``at_start`` of a path (PlanResult.other_pallets). A pallet the outline already meets
+    at the first pose is where the truck stands, so its estimate is what is off: the way out of it is not refused, the
+    way back into it is."""
+    path = np.asarray(poses, float)
+    blocking, start = [], []
+    for o in others:
+        if min(part_gap(path, q, o.rectangle) for q in parts) > 0.0:
+            continue
+        free = next((k for k in range(len(path))
+                     if min(part_gap(path[k:k + 1], q, o.rectangle) for q in parts) > 0.0), None)
+        if free == 0 or (free is not None and min(part_gap(path[free:], q, o.rectangle) for q in parts) <= 0.0):
+            blocking.append(o.name)
+        else:
+            start.append(o.name)
+    close = [n for n in near(path, parts, others) if n not in blocking and n not in start]
+    return {k: v for k, v in (("blocking", blocking), ("close", close), ("at_start", start)) if v}
+
+
+def _refused(status: str, note: dict):
+    from forklift_core.planning.hybrid_astar import PlanResult
+
+    return PlanResult(False, status, np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0,
+                      other_pallets={"blocking": note["blocking"]})
+
+
+def merged(plan, *more):
+    """``plan`` with the notes of the pieces it was joined from."""
+    notes = [n for n in (plan.other_pallets, *(m.other_pallets for m in more)) if n]
+    if not notes:
+        return plan
+    return replace(plan, other_pallets={k: sorted({x for n in notes for x in n.get(k, ())})
+                                        for k in ("blocking", "close", "at_start") if any(n.get(k) for n in notes)})
+
+
+def straight(plan, others, parts):
+    """A fixed straight the other checks passed, judged by the truck's real outline."""
+    if not others or not plan.success:
+        return plan
+    note = judged(plan.poses, parts, others)
+    return _refused("straight_collision", note) if "blocking" in note else replace(plan, other_pallets=note or None)
+
+
+def route(search, others, parts, footprint, ends, clearance_m: float):
+    """``search(extra rectangles)`` round the other pallets, its way judged by the truck's real outline; with no such way,
+    the one there would be without them names the pallets it touches."""
+    if not others:
+        return search([])
+    first = note = None
+    for rects in (*search_rectangles(others, footprint, ends, clearance_m), []):
+        got = search(rects)
+        first = first or got
+        if not got.success:
+            continue
+        note = judged(got.poses, parts, others)
+        if "blocking" not in note:
+            return replace(got, other_pallets=note or None)
+    if note is None:
+        return first  # no way even without them: they are not the reason
+    return _refused("path_collision", note) if first.success else replace(
+        first, other_pallets={"blocking": note["blocking"]})
+
+
 def search_rectangles(others, footprint, ends, clearance_m: float) -> tuple:
     """What a search keeps clear of, one list per try: each pallet with its error; then, for a pallet that one of the
     search's ``ends`` already stands too near to, as observed -- or not at all when the planner's one wide box still
@@ -171,4 +247,5 @@ def search_rectangles(others, footprint, ends, clearance_m: float) -> tuple:
     return tuple(out)
 
 
-__all__ = ["OtherPallet", "gaps", "near", "part_gap", "search_rectangles", "touched"]
+__all__ = ["OtherPallet", "OthersOnRoute", "gaps", "judged", "load_part", "merged", "near", "part_gap", "route",
+           "search_rectangles", "straight", "touched"]
