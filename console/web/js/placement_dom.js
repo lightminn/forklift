@@ -1,11 +1,12 @@
 // Wiring of the map placement (docs/plans/2026-12-17-map-placement.md 3): the pointer on the map, the "what to do now"
 // card and its buttons. The decisions are placement.js's, the drawing placement_draw.js's; the requests are the
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
-import { answerKey, checksKey, palletConfirmTexts, startFields, submitRevision } from "./realpanel.js";
-import { candidateRegisterFields, submitFields } from "./realrecognition.js";
+import { answerKey, startFields, submitRevision } from "./realpanel.js";
+import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
 import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, missionActive, nextStep, placeFields, placeGesture,
-  placementOf, registeredNow, shownItems, STAGES } from "./placement.js";
+  placementOf, pressKey, registeredNow, shownItems, STAGES } from "./placement.js";
 
+const SENT_MS = 5000;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -15,7 +16,8 @@ const el = (tag, cls, text) => {
 };
 
 export function bindPlacement(m, { clientId, rejectText, askLease }) {
-  const s = { arm: null, drag: null, local: null, hover: null, skipBad: null, skipCamera: null, pending: false, note: "", step: null };
+  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, note: "", step: null };
+  const home = { parent: $("real-panel").parentElement, next: $("real-panel").nextSibling };
   const status = () => m.session.realStatus;
   const mine = () => Boolean(m.session.hasLease && status()?.lease?.holder === clientId);
   const editable = () => Boolean(placementOf(status()) && mine() && !missionActive(status()));
@@ -28,7 +30,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
 
   function place(item, pose, change) {
     s.arm = null;
-    const local = pose && { item, pose };
+    const local = pose && { item, pose, sentAt: performance.now() };
     s.local = local; // shown where it was put until the status carries it
     say("");
     return ask("place", placeFields(status(), item, pose, change)).then((r) => {
@@ -41,10 +43,11 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
   }
 
   // One press: the confirmation of what is on screen, then the mission. The vehicle still judges both.
-  async function start(drawn) {
+  async function start() {
     const [st, targets] = [status(), m.session.targets];
     const reg = registeredNow(st, targets);
-    if (drawn !== startKey(st, reg)) return say("그사이 상태가 바뀌었습니다 · 내용을 보고 다시 누르세요");
+    const held = () => JSON.stringify([status()?.session_epoch, m.session.generations.lease_id, m.session.generations.control_gen]);
+    const before = held();
     const fields = startFields(reg, st, targets);
     const revision = submitRevision(reg, st, targets);
     if (fields === null || revision === null) return say("차의 새 상태를 기다리고 있습니다 · 잠시 뒤 다시 누르세요");
@@ -52,34 +55,38 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     try {
       const ok = await ask("operator_start", fields);
       if (ok?.t !== "ack") return undefined;
+      if (held() !== before) return say("그사이 조종 권한이나 정지 상태가 바뀌었습니다 · 다시 누르세요");
       say("");
       return await ask("mission_submit", submitFields(reg, reg.pallet, placementOf(st).drop.id, revision));
     } finally {
       s.pending = false;
     }
   }
-  const startKey = (st, reg) => checksKey(st, m.session.generations, reg, palletConfirmTexts(st, reg) ?? []);
+  const keyOf = (name, st) => pressKey(name, st, m.session.generations, m.session.targets);
 
   function act(name, btn) {
     const st = status();
     const p = placementOf(st);
     if (name === "lease") return askLease();
+    if (btn.dataset.key !== keyOf(name, st)) return say("그사이 상태가 바뀌었습니다 · 내용을 보고 다시 누르세요");
     if (name.startsWith("arm_")) { s.arm = name.slice(4); return say(""); }
     if (name === "disarm") { s.arm = null; return undefined; }
     if (name === "rearm") return ask("rearm", {});
-    if (name === "skip_bad") { s.skipBad = p.rev; return undefined; }
-    if (name === "skip_camera") { s.skipCamera = p.rev; return undefined; }
+    if (name === "skip_camera") {
+      if (!recognitionOf(st)?.registration && !st.recognition_handoff) { s.skipCamera = p.rev; return undefined; }
+      // the camera's registration is not the placed pallet's: placed again as it was, then on without the camera
+      return place("pallet", p.pallet.pose).then((r) => { if (r?.t === "ack") s.skipCamera = r.placement_rev; });
+    }
     if (name === "move") {
       const c = p.check;
       const pose = p[c.item]?.pose;
       return pose && c.move ? place(c.item, [pose[0] + c.move[0], pose[1] + c.move[1], pose[2]]) : undefined;
     }
     if (name.startsWith("observe_")) return ask("recognize", { stage: name.slice(8), pallet_id: p.pallet.id });
-    if (name === "start") return start(btn.dataset.key);
+    if (name === "start") return start();
     if (name === "confirm" || name === "reject") {
       const key = answerKey(st);
-      // the answer goes to the request that was on the button, never to one that came since
-      if (!key || `${key.kind}:${key.serial}` !== btn.dataset.key) return say("확인할 내용이 바뀌었습니다 · 다시 보세요");
+      if (!key) return undefined;
       return ask("operator_answer", { kind: key.kind, serial: key.serial, verdict: name });
     }
     return undefined;
@@ -117,7 +124,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       if (!editable()) return false;
       if (s.arm) s.drag = { arm: s.arm, down: at };
       else {
-        const items = shownItems(status(), s.local);
+        const items = shownItems(status(), m.session.targets, s.local);
         const hit = hitItem(m.view, w, h, items, at.x, at.y);
         if (!hit) return false;
         s.drag = { hit, down: at, pose: items[hit.item].pose };
@@ -128,7 +135,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     move(at, w, h) {
       const d = s.drag;
       if (!d) {
-        s.hover = editable() && !s.arm ? hitItem(m.view, w, h, shownItems(status(), s.local), at.x, at.y) : null;
+        s.hover = editable() && !s.arm ? hitItem(m.view, w, h, shownItems(status(), m.session.targets, s.local), at.x, at.y) : null;
         return false;
       }
       if (!d.arm && !d.moved && Math.hypot(at.x - d.down.x, at.y - d.down.y) < 4) return true; // a click moves nothing
@@ -168,16 +175,23 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     const p = placementOf(st);
     document.body.classList.toggle("operating", Boolean(p));
     $("op-side").hidden = !p;
-    if (!p) return;
     const panel = $("real-panel");
+    if (!p) { // a run without placement on this page again: the panel goes back where it was
+      if (panel.parentElement === $("op-more")) home.parent.insertBefore(panel, home.next);
+      $("op-check").hidden = true;
+      return;
+    }
     if (panel.parentElement !== $("op-more")) $("op-more").append(panel); // the full panel, folded under the card
     if (s.local && !s.drag && Number.isInteger(s.local.rev) && p.rev >= s.local.rev) s.local = null;
-    if (!editable()) { s.arm = null; s.drag = null; }
-    const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipBad: s.skipBad, skipCamera: s.skipCamera, pending: s.pending });
+    if (!editable()) { // a drag cut short was never sent: it must not stay on the map as if it were
+      s.arm = null;
+      s.drag = null;
+      if (!s.local?.sentAt) s.local = null;
+    }
+    if (s.local?.sentAt && performance.now() - s.local.sentAt > SENT_MS) s.local = null; // no answer: the vehicle's own
+    const step = nextStep({ status: st, targets: m.session.targets, mine: mine(), arm: s.arm, skipCamera: s.skipCamera, pending: s.pending });
     s.step = step;
-    const ans = answerKey(st);
-    const key = step.key === "start" ? startKey(st, registeredNow(st, m.session.targets)) : ans ? `${ans.kind}:${ans.serial}` : "";
-    const sig = JSON.stringify([step, key, s.note]);
+    const sig = JSON.stringify([step, step.buttons.map((x) => keyOf(x.do, st)), s.note]);
     if ($("op-card").dataset.sig !== sig) {
       $("op-card").dataset.sig = sig;
       $("op-card").dataset.tone = step.tone;
@@ -194,7 +208,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         const b = el("button", x.primary ? "btn primary op-main" : "btn ghost", x.label);
         b.type = "button";
         b.dataset.do = x.do;
-        b.dataset.key = key;
+        b.dataset.key = keyOf(x.do, st);
         b.disabled = Boolean(x.off);
         buttons.append(b);
       }
@@ -231,6 +245,12 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     $("map").style.cursor = s.arm ? "crosshair" : s.hover ? (s.hover.part === "turn" ? "alias" : "move") : "";
   }
 
-  return { pointer, render, drawing: () => ({ status: status(), local: s.local, hover: s.hover, editable: editable(), chassis: m.chassis }),
-    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipBad: null, skipCamera: null, note: "" }); } };
+  // The operating panel, the map's confirm area and B preview, and the start all read this one registration (Codex PR-1
+  // round 2 P1-1): what the start names is what is drawn
+  function sync() {
+    if (placementOf(status())) m.realPanel.registered = registeredNow(status(), m.session.targets);
+  }
+
+  return { pointer, render, sync, drawing: () => ({ status: status(), targets: m.session.targets, local: s.local, hover: s.hover, editable: editable(), chassis: m.chassis }),
+    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, note: "" }); } };
 }

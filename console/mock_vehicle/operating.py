@@ -27,6 +27,7 @@ MAP_ID = "mock-hall-1"
 MAP_RES_M, MAP_MARGIN_M = 0.05, 0.4
 SPEED_MPS, SLOW_MPS = 0.30, 0.12
 OBSERVE_S, ANSWER_LIFT_M = 2.0, 0.08
+C_STOP_M = 1.5  # where a B mission stops: the rear axle this far from the pallet's centre
 STAND_OFF_M = 1.75  # the camera stand: this far from the pallet's centre to the rear axle
 KINDS = {"bundled": ("기본 제공 팔레트", 0.40, 0.30, "floor"), "epal6": ("유로 팔레트 EPAL 6", 0.60, 0.80, "floor"),
          "t11_06": ("T11 0.6배", 0.66, 0.66, "floor")}
@@ -86,6 +87,7 @@ class OperatingVehicle(MockVehicle):
         self.start_bound = None
         self.candidates: list = []
         self.registration = None
+        self.handoff = None  # the B mission's end in front of the pallet: the next observation is C
         self.observe = None
         self.ask = None  # {"kind", "serial"}
         self.ask_serial = 0
@@ -207,7 +209,8 @@ class OperatingVehicle(MockVehicle):
                 "approved": True, "observe_only": False, "observe": self.observe and {k: v for k, v in self.observe.items() if k != "until"},
                 "candidates": [{**c, "expires_in_s": max(0.0, c["until"] - now), "registrable": not self._active()} for c in self.candidates],
                 "registration": reg and {k: v for k, v in reg.items() if k != "pose"}, "guide": self.guide()},
-            "recognition_handoff": None, "targets_revision": self.targets_revision, "bypassed": [], "mode": self.mode,
+            "recognition_handoff": self.handoff and dict(self.handoff), "b_confirm": self._b_confirm(region), "b_preview": None,
+            "targets_revision": self.targets_revision, "bypassed": [], "mode": self.mode,
             "standing": self.stopped_confirmed, "operating": True, "preconditions": None, "transport_mode": "full", "warnings": [],
             "map": {"pose": asdict(self.pose), "site_map": self.site_map()},
             "placement": {
@@ -234,6 +237,7 @@ class OperatingVehicle(MockVehicle):
         self.start_bound = None
         if item == "pallet":
             self._drop_recognition()
+            self.handoff = None
             self.register_serial += 1
         elif self.registration:  # the camera's pallet stays; only the list moved on
             self.registration["targets_revision"] = self.targets_revision
@@ -241,12 +245,28 @@ class OperatingVehicle(MockVehicle):
         out = {"placement_rev": self.placement_rev, "targets_revision": self.targets_revision}
         return self._reply(msg, **out, **({"register_serial": self.register_serial} if item == "pallet" else {}))
 
+    def _drop_candidates(self) -> None:
+        self.candidates, self.observe = [], None
+
     def _drop_recognition(self) -> None:
-        self.candidates, self.registration, self.observe = [], None, None
+        self._drop_candidates()
+        self.registration = None
+
+    def _b_confirm(self, region) -> dict | None:
+        """What a B confirmation binds, as the vehicle names it: the drawn area and stand, by key."""
+        reg = self.registration
+        if reg is None or reg["stage"] != "B" or self.handoff is not None:
+            return None
+        x, y, yaw = reg["pose"]
+        stand = [x - C_STOP_M * math.cos(yaw), y - C_STOP_M * math.sin(yaw), yaw]
+        return {"pallet_id": "P1", "register_serial": self.register_serial, "key": f"b-{self.register_serial}",
+                "hull": region["region"], "area": region["region"], "stand": stand}
 
     def _req_recognize(self, msg) -> dict:
         if self.placed["pallet"] is None:
             return self._reply(msg, reason="no_recognition_range")
+        if (msg.get("stage") == "C") != (self.handoff is not None):
+            return self._reply(msg, reason="no_handoff" if msg.get("stage") == "C" else "invalid")
         self._drop_recognition()
         self.observe = {"observe_id": self.ask_serial + self.placement_rev, "pallet_id": "P1", "status": "observing",
                         "have": 0, "n": 10, "reason": None, "until": self._now() + OBSERVE_S}
@@ -254,15 +274,21 @@ class OperatingVehicle(MockVehicle):
 
     def _finish_observe(self) -> None:
         x, y, yaw = self.placed["pallet"]["pose"]
+        stage, depth = "B" if self.handoff is None else "C", KINDS[self.placed["pallet"]["kind"]][1]
 
         def at(ahead, left, turn, votes, confidence, first):
-            face = [x + ahead * math.cos(yaw) - left * math.sin(yaw), y + ahead * math.sin(yaw) + left * math.cos(yaw), yaw + turn]
-            return {"candidate_id": f"c{self.placement_rev}-{'1' if first else '2'}", "pallet_id": "P1", "stage": "B",
-                    "pose": [round(v, 4) for v in face], "face_map": [round(v, 4) for v in face], "votes": votes,
+            """A pallet centred (ahead, left) off the placed one; told by its entry face, as the vehicle does."""
+            pose = [x + ahead * math.cos(yaw) - left * math.sin(yaw), y + ahead * math.sin(yaw) + left * math.cos(yaw), yaw + turn]
+            return {"candidate_id": f"{stage.lower()}{self.placement_rev}-{self.register_serial}-{'1' if first else '2'}", "pallet_id": "P1", "stage": stage,
+                    "pose": [round(v, 4) for v in pose], "votes": votes,
+                    "face_map": [round(pose[0] - depth / 2 * math.cos(pose[2]), 4), round(pose[1] - depth / 2 * math.sin(pose[2]), 4),
+                                 round(pose[2], 4)],
                     "confidence": confidence, "suggested": first, "rank": 0 if first else 1, "warnings": [], "why": None,
                     "placed_off_m": round(math.hypot(ahead, left), 2), "until": self._now() + 120.0}
 
-        self.candidates = [at(0.04, -0.03, 0.03, 10, "high", True), at(0.10, 0.55, -0.2, 4, "low", False)]
+        self.candidates = [at(0.04, -0.03, 0.03, 10, "high", True)]
+        if stage == "B":
+            self.candidates.append(at(0.10, 0.55, -0.2, 4, "low", False))
         self.observe.update(status="done", have=10)
 
     def _req_pallet_register(self, msg) -> dict:
@@ -276,18 +302,21 @@ class OperatingVehicle(MockVehicle):
         self.targets_revision += 1
         self.register_serial += 1
         self.start_bound = None
-        self.registration = {"pallet_id": "P1", "candidate_id": cand["candidate_id"], "stage": "B", "valid": True,
+        self.registration = {"pallet_id": "P1", "candidate_id": cand["candidate_id"], "stage": cand["stage"], "valid": True,
                              "targets_revision": self.targets_revision, "register_serial": self.register_serial,
                              "pose": cand["pose"]}
         self._start_check("pallet")
-        return self._reply(msg, targets_revision=self.targets_revision, register_serial=self.register_serial, stage="B",
-                           scope="b", candidate_id=cand["candidate_id"], warnings=[])
+        return self._reply(msg, targets_revision=self.targets_revision, register_serial=self.register_serial, stage=cand["stage"],
+                           scope="approach" if cand["stage"] == "B" else "insert", candidate_id=cand["candidate_id"], warnings=[])
 
     def _req_operator_start(self, msg) -> dict:
         now = {"pallet_id": "P1", "targets_revision": self.targets_revision, "register_serial": self.register_serial,
                "still_serial": self.still_serial if self.stopped_confirmed else None}
         if self.placed["pallet"] is None or any(msg.get(k) != v for k, v in now.items()):
             return self._reply(msg, reason="start_binding_changed")
+        b = self.real_status()["b_confirm"]
+        if b is not None and msg.get("b_key") != b["key"]:
+            return self._reply(msg, reason="b_geometry_changed")
         self.start_bound = {**now, "region": self.real_status()["register_region"]["region"]}
         return self._reply(msg)
 
@@ -299,11 +328,15 @@ class OperatingVehicle(MockVehicle):
         pal, drop = self.placed["pallet"], self.placed["drop"]
         if pal is None or drop is None or msg.get("destination_id") != drop["id"]:
             return self._reply(msg, reason="invalid")
+        if self.registration and msg.get("register_serial") != self.register_serial:
+            return self._reply(msg, reason="registration_changed")
         if self.start_bound is None:
             return self._reply(msg, reason="operator_start")
+        only = self.registration is not None and self.registration["stage"] == "B"
         self.missions_created += 1
         self.mission = {"mission_id": f"M-{self.missions_created:04d}", "pallet_id": "P1", "destination_id": drop["id"],
-                        "status": "running", "reason": None, "phase": "planning", "phase_t": 0.0, "legs": [], "leg_index": 0}
+                        "status": "running", "reason": None, "phase": "planning", "phase_t": 0.0, "approach_only": only, "settled": False}
+        self.handoff = None
         self.end_reason = None
         self._plan_job = self.executor.submit(judge, self._route_args())
         self._set_mode("AUTO")
@@ -314,6 +347,7 @@ class OperatingVehicle(MockVehicle):
             return self._reply(msg, reason="stale")
         self.ask = None
         if msg.get("verdict") == "confirm":
+            self.mission["settled"] = self.mission["settled"] or msg["kind"] == "settled"
             self._next_phase()
         else:
             self._end("failed", "operator_rejected")
@@ -376,7 +410,7 @@ class OperatingVehicle(MockVehicle):
         self.applied_speed_mps = 0.0
         self.start_bound = None
         self._set_mode("PAUSED")
-        if status == "done":  # it lies in the drop now: the next one is placed anew
+        if self.mission["settled"]:  # it lies in the drop now, however the mission ended: the next one is placed anew
             self.placed["pallet"] = None
             self._drop_recognition()
             self.placement_rev += 1
@@ -386,11 +420,19 @@ class OperatingVehicle(MockVehicle):
     def _next_phase(self) -> None:
         names = [n for n, _ in PHASES]
         i = names.index(self.mission["phase"]) + 1 if self.mission["phase"] in names else 0
+        if i and self.mission["approach_only"]:
+            self.handoff = {"pallet_id": "P1", "register_serial": self.register_serial}
+            self._drop_candidates()
+            return self._end("done", "approach_only_done")
         if i >= len(PHASES):
-            return self._end("done", None)
+            return self._end("done", "complete")
         self.mission.update(phase=names[i], phase_t=0.0)
         leg = PHASES[i][1]
         self.legs = [] if leg is None else self._points(getattr(self.planned, leg))
+        if self.mission["approach_only"]:
+            x, y, yaw = self._pose_of("pallet")
+            while self.legs and (x - self.legs[-1][0]) * math.cos(yaw) + (y - self.legs[-1][1]) * math.sin(yaw) < C_STOP_M:
+                self.legs.pop()
 
     @staticmethod
     def _points(result) -> list:
@@ -448,6 +490,6 @@ class OperatingVehicle(MockVehicle):
             to = self.stand()
             if to is None or self._active():
                 raise ValueError("truck_to_stand: place a pallet first")
-            self.pose = Pose(*to)
+            self.pose, self.handoff = Pose(*to), None
             return self._start_check("pallet")
         super().inject(kind)

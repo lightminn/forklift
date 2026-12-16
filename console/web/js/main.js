@@ -1383,6 +1383,7 @@ setInterval(() => {
 }, 250);
 setInterval(() => {
   render(m);
+  m.placement.sync();
   renderRealPanel(m, clientId); // 5c-1b: the real truck's operator panel
   m.placement.render();
   renderBench(m, { rejectText }); // the bench screen, when there is one

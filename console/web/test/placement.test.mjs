@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture,
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, pressKey,
   registeredNow, shownItems, startLines } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 
@@ -55,11 +55,12 @@ test("a bad spot says why and which way on the screen; an older judgement says n
   assert.equal(checkLine(s), null);
 });
 
-test("a bad spot is advice: it can be moved at one press or passed", () => {
+test("a bad spot is advice: it can be moved at one press, and the step's own buttons stay", () => {
   const s = base();
   s.placement.check = { rev: 4, item: "pallet", state: "bad", reason: "on_wall", move: [-0.2, 0] };
-  assert.deepEqual(step(s).buttons.map((b) => b.do), ["move", "skip_bad"]);
-  assert.equal(step(s, { skipBad: 4 }).key, "camera");
+  assert.deepEqual(step(s).buttons.map((b) => [b.do, Boolean(b.primary)]), [["move", true], ["observe_B", false], ["skip_camera", false]]);
+  assert.deepEqual(step(s, { skipCamera: 4 }).buttons.map((b) => b.do), ["move", "start"]); // no press more than without it
+  assert.equal(step(s, { skipCamera: 4 }).key, "start");
 });
 
 test("one step at a time: lease, pallet, drop, camera, pick, start, answers", () => {
@@ -78,12 +79,14 @@ test("one step at a time: lease, pallet, drop, camera, pick, start, answers", ()
   s.recognition.observe = { status: "observing", have: 3, n: 10 };
   assert.equal(step(s).key, "observing");
   s.recognition.observe = { status: "done", have: 10, n: 10 };
-  s.recognition.candidates = [{ candidate_id: "c1", registrable: true, suggested: true, face_map: [4, 3, 0], placed_off_m: 0.05 }, { candidate_id: "c2", registrable: false, face_map: [5, 3, 0] }];
+  s.recognition.candidates = [{ candidate_id: "c1", registrable: true, suggested: true, face_map: [3.8, 3, 0], placed_off_m: 0.05 }, { candidate_id: "c2", registrable: false, face_map: [5, 3, 0] }];
   assert.deepEqual(step(s).candidates.map((c) => [c.id, c.primary]), [["c1", true]]);
   assert.equal(candidatePick(view, W, H, s, P(4, 3).x, P(4, 3).y), "c1");
   assert.equal(candidatePick(view, W, H, s, P(5, 3).x, P(5, 3).y), null); // not registrable
   s.recognition.registration = { candidate_id: "c1", stage: "B", valid: true, targets_revision: 3, register_serial: 2 };
   assert.equal(step(s).key, "start");
+  assert.equal(step(s).buttons[0].label, "팔레트 앞까지 가기"); // a far look starts the approach only
+  assert.equal(step({ ...s, recognition_handoff: { pallet_id: "P1" }, recognition: { ...s.recognition, candidates: [] } }).buttons[0].do, "observe_C");
   s.recognition.registration.valid = false;
   assert.equal(step(s).key, "pick");
   const run = { ...s, mission: { status: "running", phase: "lift" }, operator_request: { kind: "lifted", serial: 5 } };
@@ -129,4 +132,39 @@ test("the camera guide says how to drive there from here", () => {
   assert.equal(guideText({ state: "far", move: { forward_m: -1.2, left_m: 0.2, turn_deg: -10 } }),
     "지도의 파란 자리에 차를 세우면 팔레트가 잘 보입니다 · 지금 자리에서 뒤로 1.2 m, 왼쪽으로 20 cm, 오른쪽으로 10° 돌려서");
   assert.equal(guideText({ state: "ok" }), "");
+});
+
+test("a candidate is told by its entry face and drawn and picked at its centre; once registered the pallet is there", () => {
+  const c = { face_map: [4, 3, Math.PI / 2] };
+  near(candidateCentre(c, size), [4, 3.2, Math.PI / 2]);
+  const s = base();
+  s.recognition.registration = { candidate_id: "c1", stage: "B", valid: true, targets_revision: 3, register_serial: 2 };
+  const targets = { targets_revision: 3, pallets: [{ pallet_id: "P1", pose: { x_m: 4.1, y_m: 2.9, yaw_rad: 0.1 } }] };
+  assert.deepEqual(shownItems(s, targets).pallet.pose, [4.1, 2.9, 0.1]);
+  assert.equal(shownItems(s, targets).pallet.found, true);
+  s.recognition.registration.valid = false;
+  assert.deepEqual(shownItems(s, targets).pallet.pose, [4, 3, 0]);
+});
+
+test("the pallet confirmation the start gives is not what blocks the start", () => {
+  const row = (item) => ({ id: "C8", item, state: "blocked", why: "x" });
+  const at = (item) => step(base({ preconditions: { runtime: [row(item)] } }), { skipCamera: 4 });
+  assert.doesNotMatch(at("pallet_confirm").text, /시작할 수 없습니다/);
+  assert.match(at("scan").text, /시작할 수 없습니다/);
+});
+
+test("a changed B plan is named, with what to look at before going on", () => {
+  const s = base({ mission: { status: "failed", end_reason: "b_plan_changed" }, b_preview: { pallet_id: "P1", hash: "h" } });
+  assert.match(step(s, { skipCamera: 4 }).text, /새 길/);
+  assert.equal(startLines(s, { stage: "B", pallet: "P1" }).length, 7);
+});
+
+test("a press names what was on the button: another session's question, another STOP or a moved pallet is not it", () => {
+  const gens = { session_epoch: 7, lease_id: "l", control_gen: 10 };
+  const s = base({ control_gen: 10, lease: { holder: "me" }, operator_request: { kind: "lifted", serial: 1 } });
+  assert.notEqual(pressKey("confirm", s, gens, null), pressKey("confirm", { ...s, session_epoch: 8 }, gens, null));
+  assert.notEqual(pressKey("rearm", s, gens, null), pressKey("rearm", s, { ...gens, control_gen: 11 }, null));
+  assert.notEqual(pressKey("start", s, gens, null), pressKey("start", { ...s, register_serial: 3 }, gens, null));
+  assert.notEqual(pressKey("move", s, gens, null), pressKey("move", { ...s, placement: { ...s.placement, rev: 5 } }, gens, null));
+  assert.equal(pressKey("confirm", s, gens, null), pressKey("confirm", { ...s, targets_revision: 9 }, gens, null));
 });

@@ -10,14 +10,19 @@ from __future__ import annotations
 
 import math
 
-import numpy as np
-
-from .geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle, collision_free_path
+from .geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle
 from .grid_collision import OccupancyGrid, make_checker
-from .pallet_mission import PalletSite, TransportScenario, make_transport_planner_config, plan_transport, site_poses
+from .pallet_mission import (
+    PalletSite,
+    TransportScenario,
+    _straight_plan,
+    make_transport_planner_config,
+    plan_transport,
+    site_poses,
+)
 
 ITEMS = ("pallet", "drop")
-OUTSIDE, ON_WALL, ON_TRUCK, OVERLAP, NO_ROOM = "outside_zone", "on_wall", "on_truck", "overlaps_other", "no_room_front"
+OUTSIDE, ON_WALL, ON_TRUCK, NO_ROOM = "outside_zone", "on_wall", "on_truck", "no_room_front"
 NO_ROUTE = {"approach": "no_route_to_pallet", "insert": "no_route_to_pallet", "extract": "no_route_out",
             "transport": "no_route_to_drop", "delivery": "no_route_to_drop", "withdraw": "no_route_to_drop",
             "return": "no_route_home", "return_home": "no_route_home"}
@@ -33,16 +38,18 @@ def _rect(pose, geometry) -> Rectangle:
     return Rectangle(pose[0], pose[1], geometry.pallet_depth_m, geometry.pallet_width_m, pose[2])
 
 
-def _line(a: Pose2D, b: Pose2D) -> np.ndarray:
-    n = max(1, math.ceil(math.hypot(b.x_m - a.x_m, b.y_m - a.y_m) / 0.04))
-    f = np.linspace(0.0, 1.0, n + 1)
-    return np.column_stack((a.x_m + f * (b.x_m - a.x_m), a.y_m + f * (b.y_m - a.y_m), np.full(n + 1, a.yaw_rad)))
+def _clearances(planner, geometry) -> dict:
+    """The clearance ``plan_transport`` keeps on each fixed straight when it plans on a grid, and around the truck."""
+    near = min(planner.clearance_m, geometry.approach_gap_m / 2)
+    return {"truck": near, "insert": near, "extract": 0.0, "delivery": planner.clearance_m, "withdraw": planner.clearance_m}
 
 
-def static_reason(item: str, pose, *, geometry, bounds: Bounds, occupancy: OccupancyGrid, truck=None, other=None,
-                  clearance_m: float = 0.05) -> str | None:
-    """Why ``pose`` (pallet centre, the truck's drive-in heading) cannot be used, or None. ``truck``: the rear-axle
-    pose now; ``other``: the other placed item's pose."""
+def static_reason(item: str, pose, *, geometry, bounds: Bounds, occupancy: OccupancyGrid, truck=None,
+                  planner=None) -> str | None:
+    """Why ``pose`` (pallet centre, the truck's drive-in heading) cannot be used, or None: only what ``plan_transport``
+    with ``planner`` fails on too. ``truck``: the rear-axle pose now. The two items may overlap: it is one pallet,
+    before and after."""
+    keep = _clearances(planner or make_transport_planner_config(), geometry)
     if item not in ITEMS:
         raise ValueError(f"unknown item {item!r}")
     outline, pose = _outline(geometry), tuple(float(v) for v in pose)
@@ -50,21 +57,19 @@ def static_reason(item: str, pose, *, geometry, bounds: Bounds, occupancy: Occup
         return OUTSIDE
     if not make_checker([], outline, bounds, occupancy).free(pose, 0.0):
         return ON_WALL
-    if other is not None and not make_checker([_rect(other, geometry)], outline, bounds, occupancy).free(pose, 0.0):
-        return OVERLAP
     if item == "pallet" and truck is not None:
         # the truck may stand at the zone's edge: only the pallet counts here
         wide = Bounds(bounds.x_min_m - 5, bounds.x_max_m + 5, bounds.y_min_m - 5, bounds.y_max_m + 5)
-        if not FootprintCollisionChecker([_rect(pose, geometry)], geometry.unloaded_footprint, wide).free(truck, clearance_m):
+        if not FootprintCollisionChecker([_rect(pose, geometry)], geometry.unloaded_footprint, wide).free(truck, keep["truck"]):
             return ON_TRUCK
     at = site_poses(PalletSite(*pose), geometry)
-    runs = ([("prealign", "inserted", geometry.unloaded_footprint), ("inserted", "extracted", geometry.loaded_footprint)]
+    runs = ((("prealign", "inserted", 1, geometry.unloaded_footprint, "insert"),
+             ("inserted", "extracted", -1, geometry.loaded_footprint, "extract"))
             if item == "pallet" else
-            [("predelivery", "delivery", geometry.loaded_footprint),
-             ("delivery", "withdrawn", geometry.unloaded_footprint)])
-    for a, b, footprint in runs:
-        if not collision_free_path(_line(at[a], at[b]), [], footprint, bounds, margin_m=clearance_m, max_step_m=0.04,
-                                   occupancy=occupancy):
+            (("predelivery", "delivery", 1, geometry.loaded_footprint, "delivery"),
+             ("delivery", "withdrawn", -1, geometry.unloaded_footprint, "withdraw")))
+    for a, b, direction, footprint, leg in runs:
+        if not _straight_plan(at[a], at[b], direction, [], footprint, bounds, keep[leg], occupancy).success:
             return NO_ROOM
     return None
 
@@ -88,14 +93,14 @@ def check_static(item: str, pose, **scene) -> dict:
 
 
 def check_spots(spots: dict, first: str, *, truck=None, **scene) -> dict:
-    """``check_static`` of both placed items against each other, the one just moved (``first``) before the other; the
-    first bad one is the answer. ``spots``: item -> pose, or None while it is not placed."""
+    """``check_static`` of both placed items, the one just moved (``first``) before the other; the first bad one is the
+    answer. ``spots``: item -> pose, or None while it is not placed."""
     other = {"pallet": "drop", "drop": "pallet"}
     got = None
     for item in (first, other[first]):
         if spots.get(item) is None:
             continue
-        got = check_static(item, spots[item], truck=truck, other=spots.get(other[item]), **scene)
+        got = check_static(item, spots[item], truck=truck, **scene)
         if got["state"] == "bad":
             break
     return got

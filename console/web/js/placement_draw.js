@@ -2,12 +2,12 @@
 // forklift enters with its arrows, the turn handle, the judged path, the camera's stand and what the camera found. Drawn
 // after drawMap on the same canvas and view. Display only.
 import { worldToScreen } from "./mapview.js";
-import { handlePoint, moveText, placementOf, shownItems } from "./placement.js";
+import { cameraRegistration, candidateCentre, handlePoint, moveText, placementOf, shownItems, sizeOf } from "./placement.js";
 import { recognitionOf } from "./realrecognition.js";
 
 const COLOR = { pallet: "#f5a524", drop: "#60a5fa", found: "#34d399", stand: "#3b82f6", bad: "#ef4444" };
 
-export function drawPlacement(cv, { status, local, hover, editable, chassis }, tok, view) {
+export function drawPlacement(cv, { status, targets, local, hover, editable, chassis }, tok, view) {
   const p = placementOf(status);
   if (!p || !view.fitted) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -55,7 +55,7 @@ export function drawPlacement(cv, { status, local, hover, editable, chassis }, t
 
   const found = (recognitionOf(status)?.candidates ?? []).filter((x) => x.registrable && Array.isArray(x.face_map));
   const guide = recognitionOf(status)?.guide;
-  const reg = recognitionOf(status)?.registration;
+  const reg = cameraRegistration(status, targets);
   if (editable && guide?.stand && guide.state !== "ok" && !reg && !found.length && chassis && !local && check?.state !== "bad") {
     at(guide.stand, () => {
       c.strokeStyle = COLOR.stand;
@@ -71,7 +71,7 @@ export function drawPlacement(cv, { status, local, hover, editable, chassis }, t
     label("여기에 세우면 잘 보입니다", sx, sy + chassis.half_width_m * sc + 16, "#93c5fd");
   }
 
-  const items = shownItems(status, local);
+  const items = shownItems(status, targets, local);
   for (const item of ["drop", "pallet"]) {
     const it = items[item];
     if (!it) continue;
@@ -146,17 +146,17 @@ export function drawPlacement(cv, { status, local, hover, editable, chassis }, t
   }
 
   if (editable && !reg && !local) {
-    const size = items.pallet?.size;
+    const size = sizeOf(p);
     found.forEach((cand, i) => {
-      if (!size) return;
-      at(cand.face_map, () => {
+      const centre = candidateCentre(cand, size);
+      at(centre, () => {
         c.strokeStyle = COLOR.found;
         c.fillStyle = "rgba(52,211,153,0.20)";
         c.lineWidth = cand.suggested ? 3 : 2;
         c.fillRect((-size.depth_m / 2) * sc, (-size.width_m / 2) * sc, size.depth_m * sc, size.width_m * sc);
         c.strokeRect((-size.depth_m / 2) * sc, (-size.width_m / 2) * sc, size.depth_m * sc, size.width_m * sc);
       });
-      const [x, y] = P(cand.face_map[0], cand.face_map[1]);
+      const [x, y] = P(centre[0], centre[1]);
       label(`${i + 1}번`, x, y, COLOR.found);
     });
   }

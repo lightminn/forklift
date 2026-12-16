@@ -38,8 +38,33 @@ class Rig:
     def start(self):
         s = self.status()
         bound = {k: s[k] for k in ("targets_revision", "register_serial", "still_serial")}
+        if s["b_confirm"]:
+            bound["b_key"] = s["b_confirm"]["key"]
         assert self.ask("operator_start", pallet_id="P1", **bound)["t"] == "ack"
-        return self.ask("mission_submit", pallet_id="P1", destination_id="D1", targets_revision=s["targets_revision"])
+        reg = s["recognition"]["registration"]
+        return self.ask("mission_submit", pallet_id="P1", destination_id="D1", targets_revision=s["targets_revision"],
+                        **({"register_serial": reg["register_serial"]} if reg else {}))
+
+    def look(self, stage):
+        """Observe and take the suggested candidate."""
+        assert self.ask("recognize", stage=stage, pallet_id="P1")["t"] == "ack"
+        self.run(2.2)
+        c = self.status()["recognition"]["candidates"][0]
+        assert c["stage"] == stage
+        return self.ask("pallet_register", pallet_id="P1", candidate_id=c["candidate_id"])
+
+    def finish(self):
+        """Every confirmation given; the kinds asked."""
+        kinds = []
+        for _ in range(400):
+            self.run(1.0)
+            s = self.status()
+            if s["operator_request"]:
+                kinds.append(s["operator_request"]["kind"])
+                assert self.ask("operator_answer", verdict="confirm", **s["operator_request"])["t"] == "ack"
+            if s["mission"]["status"] != "running":
+                break
+        return kinds
 
 
 @pytest.fixture
@@ -98,15 +123,7 @@ def test_one_mission_runs_to_its_end_with_the_three_confirmations(rig):
     rig.run(0.2)
     assert rig.start()["t"] == "ack"
     assert rig.ask("place", item="drop", id="D1", pose=None)["reason"] == "mission_active"
-    kinds = []
-    for _ in range(400):
-        rig.run(1.0)
-        s = rig.status()
-        if s["operator_request"]:
-            kinds.append(s["operator_request"]["kind"])
-            assert rig.ask("operator_answer", verdict="confirm", **s["operator_request"])["t"] == "ack"
-        if s["mission"]["status"] == "done":
-            break
+    kinds, s = rig.finish(), rig.status()
     assert kinds == ["lifted", "settled", "withdrawn"] and s["mission"]["status"] == "done"
     home = rig.v.world.home
     assert math.hypot(rig.v.pose.x_m - home.x_m, rig.v.pose.y_m - home.y_m) < 0.1
@@ -127,3 +144,35 @@ def test_the_survey_map_picture_matches_its_declaration(rig):
 
     d = rig.status()["map"]["site_map"]
     assert decode_png(rig.v.site_map_png()).shape[:2] == (d["height"], d["width"])
+
+
+def test_a_far_look_goes_to_the_front_only_and_the_near_look_carries_on(rig):
+    """As the vehicle: B binds its drawn geometry and its registration and ends in front of the pallet; C loads."""
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    rig.ask("place", item="drop", id="D1", pose=[4.6, 1.2, -math.pi / 2])
+    rig.look("B")
+    s = rig.status()
+    bound = {k: s[k] for k in ("targets_revision", "register_serial", "still_serial")}
+    assert rig.ask("operator_start", pallet_id="P1", **bound)["reason"] == "b_geometry_changed"
+    assert rig.start()["t"] == "ack"
+    assert rig.finish() == []
+    s = rig.status()
+    assert (s["mission"]["status"], s["mission"]["end_reason"]) == ("done", "approach_only_done")
+    assert s["recognition_handoff"] and s["placement"]["pallet"] and 1.4 < 4.44 - rig.v.pose.x_m < 1.7
+    rig.look("C")
+    assert rig.start()["t"] == "ack"
+    assert rig.finish() == ["lifted", "settled", "withdrawn"]
+    assert rig.status()["mission"]["end_reason"] == "complete" and rig.status()["placement"]["pallet"] is None
+
+
+def test_a_pallet_put_down_is_not_shown_at_its_old_place_when_the_mission_then_fails(rig):
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    rig.ask("place", item="drop", id="D1", pose=[4.6, 1.2, -math.pi / 2])
+    rig.start()
+    while (ask := rig.status()["operator_request"]) is None or ask["kind"] != "withdrawn":
+        if ask:
+            rig.ask("operator_answer", verdict="confirm", **ask)
+        rig.run(0.5)
+    rig.ask("operator_answer", verdict="reject", **ask)
+    s = rig.status()
+    assert s["mission"]["status"] == "failed" and s["placement"]["pallet"] is None

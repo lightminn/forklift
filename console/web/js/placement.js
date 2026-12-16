@@ -3,7 +3,7 @@
 // thing to do next. Drawing is placement_draw.js, wiring placement_dom.js. A pose is [x, y, yaw] in the map: the
 // pallet's centre and the direction the truck drives in.
 import { screenToWorld, worldToScreen } from "./mapview.js";
-import { confirmWaitText, palletConfirmTexts, preconditionRows, requestText } from "./realpanel.js";
+import { answerKey, checksKey, confirmWaitText, palletConfirmTexts, preconditionRows, requestText } from "./realpanel.js";
 import { OBSERVE_TEXT, observeOnlyNotice, recognitionOf, registeredPose } from "./realrecognition.js";
 
 export const ITEM_TEXT = { pallet: "팔레트", drop: "내려놓을 자리" };
@@ -34,15 +34,28 @@ export function sizeOf(placement, item = "pallet") {
   return (placement?.kinds ?? []).find((k) => k.id === kind) ?? { depth_m: 0.6, width_m: 0.8, label: "" };
 }
 
-// What is drawn where: the pallet on the forks is the truck's, the delivered one lies in the drop.
-export function shownItems(status, local = null) {
+// The centre of a pallet the camera told by its entry face.
+export function candidateCentre(candidate, size) {
+  const [x, y, yaw] = candidate.face_map;
+  return [x + (size.depth_m / 2) * Math.cos(yaw), y + (size.depth_m / 2) * Math.sin(yaw), yaw];
+}
+
+// The camera's registration in force now, or null.
+export function cameraRegistration(status, targets) {
+  const reg = registeredNow(status, targets);
+  return isCamera(reg) && !reg.invalid ? reg : null;
+}
+
+// What is drawn where: the pallet where the mission would go for it (the camera's pose once registered), on the forks
+// the truck's, and once delivered in the drop.
+export function shownItems(status, targets = null, local = null) {
   const p = placementOf(status);
   if (!p) return {};
   const phase = missionActive(status) ? status.mission.phase : null;
-  const reg = recognitionOf(status)?.registration;
+  const reg = cameraRegistration(status, targets);
   const out = {};
   for (const item of ["drop", "pallet"]) {
-    const pose = local?.item === item ? local.pose : p[item]?.pose;
+    const pose = local?.item === item ? local.pose : (item === "pallet" && p.pallet && reg?.pose) || p[item]?.pose;
     if (pose) out[item] = { pose, size: sizeOf(p, item), moving: local?.item === item, found: item === "pallet" && Boolean(reg) };
   }
   if (out.pallet && CARRIED.includes(phase)) delete out.pallet;
@@ -94,9 +107,10 @@ export function dragItem(hit, pose, view, w, h, down, now) {
 
 export function candidatePick(view, w, h, status, px, py) {
   let best = null;
+  const size = sizeOf(placementOf(status));
   for (const c of recognitionOf(status)?.candidates ?? []) {
     if (!c.registrable || !Array.isArray(c.face_map)) continue;
-    const [x, y] = worldToScreen(view, w, h, c.face_map[0], c.face_map[1]);
+    const [x, y] = worldToScreen(view, w, h, ...candidateCentre(c, size));
     const d = Math.hypot(px - x, py - y);
     if (d <= Math.max(24, 0.3 * view.scale) && (!best || d < best.d)) best = { d, id: c.candidate_id };
   }
@@ -117,7 +131,6 @@ export function placeFields(status, item, pose, change = {}) {
 // ---------------------------------------------------------------- the judgement in words
 const REASON_TEXT = {
   outside_zone: "작업 구역 밖입니다", on_wall: "벽이나 물건과 겹칩니다", on_truck: "차와 너무 가깝습니다",
-  overlaps_other: "팔레트와 내려놓을 자리가 겹칩니다",
   no_route_to_pallet: "팔레트까지 가는 길이 없습니다", no_route_out: "팔레트를 들고 빠져나올 길이 없습니다",
   no_route_to_drop: "내려놓을 자리까지 가는 길이 없습니다", no_route_home: "일을 마치고 돌아올 길이 없습니다",
   no_route: "길을 찾지 못했습니다", truck_boxed: "차가 벽이나 팔레트에 너무 붙어 출발할 수 없습니다",
@@ -176,14 +189,17 @@ export function registeredNow(status, targets) {
 export function startLines(status, reg) {
   if (!palletConfirmTexts(status, reg)) return [];
   const load = status.preconditions?.load ?? {};
+  const last = status.b_preview?.pallet_id === reg?.pallet && status.b_preview?.hash
+    ? ["지도에 새로 그려진 돌아가는 길과 그 둘레에도 사람이나 물건이 없습니다"] : [];
   const up = Number.isFinite(load.carry_m) && Number(load.pick_surface_m) > 0 ? load.carry_m : load.lift_target_m;
   return [
     "포크가 비어 있고, 바닥까지 내려와 팔레트 밖에 있습니다",
     "팔레트의 포크 구멍 두 개가 비어 있습니다",
-    "팔레트가 지도에 그려진 자리에 있고, 그 앞 길에 사람이나 물건이 없습니다",
+    "팔레트가 지도에 그려진 자리에 있고, 지도의 점선 구역에 사람이나 물건이 없습니다",
     "포크를 넣을 때까지 아무도 팔레트를 건드리지 않습니다",
     `팔레트를 들어 올릴 공간이 위로 비어 있습니다${Number.isFinite(up) ? ` (${up} m 들어 올림)` : ""}`,
     `시험용으로 정한 팔레트${load.test_pallet ? `(${load.test_pallet})` : ""}이고, 무게가 ${Number.isFinite(load.pallet_mass_kg) ? `${load.pallet_mass_kg} kg 이하입니다` : "정해 둔 값 이하입니다"}`,
+    ...last,
   ];
 }
 
@@ -194,10 +210,21 @@ const PHASE_TEXT = { planning: "경로를 계산하고 있습니다", observe: "
   return_home: "출발한 자리로 돌아가고 있습니다" };
 export const STAGES = ["놓기", "카메라 확인", "시작"];
 
-// ctx: {status, targets, mine, arm, skipBad, skipCamera, pending}. Returns {key, stage, title, text, lines, buttons,
-// candidates, tone}; a button is {do, label, primary}. Nothing here closes a button the vehicle would take.
+// ctx: {status, targets, mine, arm, skipCamera, pending}. Returns {key, stage, title, text, lines, buttons,
+// candidates, tone}; a button is {do, label, primary}. Nothing here closes a button the vehicle would take. A bad spot
+// is advice on top of the step it would be anyway: its buttons stay, the suggested move comes first.
 export function nextStep(ctx) {
-  const { status, targets, mine, arm = null, skipBad = null, skipCamera = null, pending = false } = ctx;
+  const step = stepOf(ctx);
+  const c = placementOf(ctx.status)?.check;
+  if (checkLine(ctx.status)?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
+  const title = c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
+  const move = Array.isArray(c.move) ? [{ do: "move", label: "추천 자리로 옮기기", primary: true }] : [];
+  return { ...step, title, stage: 0, tone: "bad", text: checkLine(ctx.status).text,
+    buttons: [...move, ...step.buttons.map((b) => ({ ...b, primary: b.primary && !move.length }))] };
+}
+
+function stepOf(ctx) {
+  const { status, targets, mine, arm = null, skipCamera = null, pending = false } = ctx;
   const step = (key, stage, title, more = {}) => ({ key, stage, title, text: "", lines: [], buttons: [], candidates: [], tone: "", ...more });
   const p = placementOf(status);
   if (!p) return step("wait", 0, "차의 상태를 기다리고 있습니다");
@@ -225,19 +252,13 @@ export function nextStep(ctx) {
       text: on ? "지도에서 그 자리를 누르세요 · 누른 채 끌면 지게차가 들어가는 방향이 됩니다" : `${last}실제로 ${item === "pallet" ? "있는" : "내려놓을"} 자리를 지도에서 찍으면 됩니다`,
       buttons: on ? [{ do: "disarm", label: "그만두기" }] : [{ do: `arm_${item}`, label: `${ITEM_TEXT[item]} 놓기`, primary: true }] });
   }
-  const c = p.check;
-  if (c?.state === "bad" && c.rev === p.rev && skipBad !== p.rev) {
-    const item = c.item ?? "pallet";
-    return step("fix", 0, c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : `${item === "pallet" ? "팔레트" : "내려놓을 자리"}를 옮기세요`, {
-      text: checkLine(status).text, tone: "bad",
-      buttons: [...(Array.isArray(c.move) ? [{ do: "move", label: "추천 자리로 옮기기", primary: true }] : []), { do: "skip_bad", label: "이대로 진행" }] });
-  }
   const rec = recognitionOf(status);
   const reg = registeredNow(status, targets);
   const camera = rec && !observeOnlyNotice(status) && skipCamera !== p.rev;
-  if (camera && (!isCamera(reg) || reg.invalid)) {
+  const near = Boolean(status.recognition_handoff); // in front of the pallet: the near look comes next
+  if (camera && (!isCamera(reg) || reg.invalid || (near && reg.stage !== "C"))) {
     const skip = { do: "skip_camera", label: "카메라 없이 시작" };
-    const stage = status.recognition_handoff ? "C" : "B";
+    const stage = near ? "C" : "B";
     const o = rec.observe;
     if (o?.status === "observing") return step("observing", 1, "팔레트를 찾고 있습니다", { text: `사진 ${o.have ?? 0}/${o.n} 장 · 차를 움직이지 마세요` });
     const found = (rec.candidates ?? []).filter((x) => x.registrable);
@@ -253,13 +274,29 @@ export function nextStep(ctx) {
       text: lost + (guideText(rec.guide) || "지금 자리에서 팔레트가 잘 보입니다"),
       buttons: [{ do: `observe_${stage}`, label: "카메라로 확인", primary: true }, skip] });
   }
-  const blocked = preconditionRows(status).filter((r) => r.cls === "blocked").map((r) => r.text);
+  // the pallet confirmation is what the button itself gives
+  const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !r.key.endsWith(":pallet_confirm")).map((r) => r.text);
   const wait = confirmWaitText(reg, status, targets);
   const lines = startLines(status, reg);
-  return step("start", 2, "현장을 보고 시작하세요", { lines,
-    text: blocked.length ? `아직 시작할 수 없습니다 · ${blocked[0]}${blocked.length > 1 ? ` 외 ${blocked.length - 1}가지` : ""}` : wait ? (Number.isInteger(status.still_serial) ? "차의 새 상태를 기다리고 있습니다" : "차가 멈추기를 기다리고 있습니다") : lines.length ? "아래가 모두 맞으면 누르세요" : "",
+  const first = reg?.stage === "B"; // a far look: up to the pallet's front, where the near look follows
+  const broke = status.mission?.end_reason === "b_plan_changed" ? "길이 바뀌어 멈췄습니다 · 지도의 새 길을 보세요 · "
+    : ["failed", "cancelled"].includes(status.mission?.status) ? "지난 작업이 중간에 끝났습니다 · " : "";
+  return step("start", 2, first ? "현장을 보고 팔레트 앞까지 보내세요" : "현장을 보고 시작하세요", { lines,
+    text: broke + (blocked.length ? `아직 시작할 수 없습니다 · ${blocked[0]}${blocked.length > 1 ? ` 외 ${blocked.length - 1}가지` : ""}` : wait ? (Number.isInteger(status.still_serial) ? "차의 새 상태를 기다리고 있습니다" : "차가 멈추기를 기다리고 있습니다") : lines.length ? "아래가 모두 맞으면 누르세요" : ""),
     tone: blocked.length ? "bad" : "", more: blocked.length > 0,
-    buttons: [{ do: "start", label: "시작", primary: true, off: pending || Boolean(wait) }] });
+    buttons: [{ do: "start", label: first ? "팔레트 앞까지 가기" : "시작", primary: true, off: pending || Boolean(wait) }] });
+}
+
+// What a drawn button acts on: a press that comes after it changed does nothing (Codex PR-1 round 2 P1-2).
+export function pressKey(name, status, gens, targets) {
+  const base = [name, status.session_epoch, status.lease?.holder ?? null];
+  if (name === "start") {
+    const reg = registeredNow(status, targets);
+    return checksKey(status, gens, reg, palletConfirmTexts(status, reg) ?? []);
+  }
+  if (name === "rearm") return JSON.stringify([...base, status.control_gen, gens.control_gen]);
+  if (name === "confirm" || name === "reject") return JSON.stringify([...base, answerKey(status)]);
+  return JSON.stringify([...base, placementOf(status)?.rev]);
 }
 
 const isCamera = (reg) => Boolean(reg && (reg.stage === "B" || reg.stage === "C"));

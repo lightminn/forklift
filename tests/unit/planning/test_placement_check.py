@@ -36,8 +36,15 @@ def test_the_reason_names_what_is_wrong_at_the_spot(item, pose, boxes, reason):
     assert pc.static_reason(item, pose, **scene(*boxes)) == reason
 
 
-def test_a_drop_on_the_pallet_is_an_overlap():
-    assert pc.static_reason("drop", (3.5, 0.1, 0.0), **scene(other=(3.5, 0.0, 0.0))) == pc.OVERLAP
+@pytest.mark.parametrize("pallet_x, drop_x", [(5.78, 3.5), (3.5, 5.73), (3.5, 3.7), (3.5, 5.6)])
+def test_the_spots_judgement_is_the_planners_own(pallet_x, drop_x):
+    """Codex PR-1 round 2 P2-4: a spot is bad only where the mission's plan fails too (one pallet, so the two places
+    may overlap), and one the fixed straights cannot use never reads as usable."""
+    s = scene()
+    spots = {"pallet": (pallet_x, 0.0, 0.0), "drop": (drop_x, 0.0, 0.0)}
+    got = pc.check_spots(spots, "pallet", **s)
+    route, plan = pc.check_route(*spots.values(), TRUCK, TRUCK, geometry=GEOMETRY, bounds=BOUNDS, occupancy=s["occupancy"])
+    assert (got["state"] == "ok") == plan.success, (got, plan.status)
 
 
 def test_the_suggested_move_is_usable_and_the_nearest():
