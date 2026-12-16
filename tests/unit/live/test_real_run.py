@@ -920,6 +920,8 @@ def test_the_mission_budget_is_reckoned_for_what_is_placed(base_prep):
     """D7: the settings' own places take their plan's legs, others the straight lines, nothing placed no legs."""
     full, cfg, g = _full(base_prep), base_prep.cfg, base_prep.geometry
     assert rr.leg_lengths_m(full, cfg.check_pallet_pose, cfg.destination) == full.check_legs_m
+    turned = (*cfg.destination[:2], cfg.destination[2] + 2 * np.pi)  # the same heading written another way
+    assert rr.leg_lengths_m(full, cfg.check_pallet_pose, turned) == full.check_legs_m
     pallet = (cfg.wait_pose[0] + 3.0, cfg.wait_pose[1] + 4.0, 0.0)
     drop = (pallet[0], pallet[1] - 4.0, 0.0)
     assert rr.leg_lengths_m(full, pallet, drop) == pytest.approx(

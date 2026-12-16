@@ -150,19 +150,17 @@ def reserve(survey: Path, k: int) -> tuple[int, Path]:
         return j, path
 
 
-def unplaced(layout, *, kind=None, pick_surface_m=None, drop_surface_m=None) -> dict:
-    """What the S10-A says of a pallet or a drop slot the layout does not have (map placement D7): the kind's size and
-    the support heights from ``pallet_kinds.yaml`` or the command, no pose -- it is placed on the operating console's
+def unplaced(layout, *, pick_surface_m=None, drop_surface_m=None) -> dict:
+    """What the S10-A says of a pallet or a drop slot the layout does not have (map placement D7): the default
+    kind's size and the support heights from ``pallet_kinds.yaml`` or the command, no pose -- it is placed on the operating console's
     map. An option for one the layout has is an argument error: the layout's own is used."""
-    if layout.pallets and (kind is not None or pick_surface_m is not None):
-        raise Stop(2, "arguments: --pallet-kind / --pick-surface-m are for a layout without a pallet")
+    if layout.pallets and pick_surface_m is not None:
+        raise Stop(2, "arguments: --pick-surface-m is for a layout without a pallet")
     if layout.drop_slots and drop_surface_m is not None:
         raise Stop(2, "arguments: --drop-surface-m is for a layout without a drop slot")
     try:
         book = yaml.safe_load(KINDS.read_bytes().decode("utf-8"))
-        kind = book["default"] if kind is None else kind
-        if kind not in book["kinds"]:
-            raise Stop(2, f"arguments: --pallet-kind {kind}: one of {', '.join(book['kinds'])}")
+        kind = book["default"]
         size = book["kinds"][kind]
         out = {"pallet": {"kind": str(kind), "depth_m": float(size["depth_m"]), "width_m": float(size["width_m"]),
                           "surface_m": float(book["pick_surface_m"] if pick_surface_m is None else pick_surface_m)},
@@ -182,8 +180,15 @@ def s10a_bytes(*, record, layout, map_id: str, **options) -> bytes:
     start = [float(v) for v in record.start_rear]
     d.update(map_id=map_id, start_rear=start, bounds=[float(v) for v in record.zone], wait_pose=list(start),
              check_pallet_pose=None)
-    d["pallet"] = {"id": d["pallet"]["id"], **rest["pallet"]}
-    d["destination"] = {"id": d["destination"]["id"], "pose": None, **rest["destination"]}
+    used = {item.id for item in (*layout.pallets, *layout.drop_slots, *layout.fixed_objects)}
+
+    def free(name):  # the template's name unless the layout gave it to something else: ids are the run's own
+        while name in used:
+            name += "-1"
+        return name
+
+    d["pallet"] = {"id": free(d["pallet"]["id"]), **rest["pallet"]}
+    d["destination"] = {"id": free(d["destination"]["id"]), "pose": None, **rest["destination"]}
     if layout.pallets:
         pal = layout.pallets[0]
         d["check_pallet_pose"] = [float(v) for v in pal.pose]  # layout poses: yaw already in radians
@@ -500,8 +505,8 @@ def register(a, res: dict) -> int:
         except sm.MapBundleError as err:
             raise Stop(2, f"restore_changed:bundle:{err}") from err
     else:
-        s10a = s10a_bytes(record=record, layout=layout, map_id=map_id, kind=a.pallet_kind,
-                          pick_surface_m=a.pick_surface_m, drop_surface_m=a.drop_surface_m)
+        s10a = s10a_bytes(record=record, layout=layout, map_id=map_id, pick_surface_m=a.pick_surface_m,
+                          drop_surface_m=a.drop_surface_m)
     s10a_sha = _sha(s10a)
 
     # a rerun of a finished registration (Codex C3b rounds 1-2)
@@ -617,7 +622,6 @@ def main(argv=None) -> int:
     ap.add_argument("--build", type=int, default=None, help="the build k (site_survey_b<k>.json)")
     ap.add_argument("--restore", type=Path, default=None, help="a committed registration journal to register again")
     ap.add_argument("--site-layout", type=Path, required=True)
-    ap.add_argument("--pallet-kind", default=None, help="a layout without a pallet: its kind (pallet_kinds.yaml)")
     ap.add_argument("--pick-surface-m", type=float, default=None,
                     help="a layout without a pallet: the top of what it will stand on, m above the floor")
     ap.add_argument("--drop-surface-m", type=float, default=None,
