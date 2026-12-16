@@ -5060,7 +5060,6 @@ class RealLoop:
             if self.frozen is not None and self._planning_ready():
                 self._planning_gen = int(core.obstacle["version"]) if self.real_layer is not None else None
                 known_request(core, t, rear, self.frozen, base_scenario=self.base_scenario, wait_pose=self.wait_pose)
-        self._prepare_note(t)
         if core.end_release_due is not None:
             sl = self.evidence.slam(now_ns)
             if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():
@@ -5108,6 +5107,7 @@ class RealLoop:
             layer_stop is not None or (self._ready(now_ns, "drive") or "").startswith("wait:"))
         plan_wait_ = core.jobs is not None and (defer_ or core.job_hold(t, rear, self.speed, paused_,
                                                                          adopt=not self._stale_read).hold)
+        self._prepare_note(t)  # after a drop and an adoption: the row and the status say the same
         if cmds.status in ("accepted", "preparing"):
             plan_wait_ = True
         if cmds.status in FINAL:
@@ -6350,10 +6350,12 @@ class RealLoop:
             self._emit({"t": "prepare_wait", "time_s": float(t), "mission_id": p["mission_id"], **view})
 
     def _prepare_wait_view(self, t: float) -> dict | None:
-        """What the preparation waits on now: ``plan`` (a plan is being computed or taken) or ``planning_grid`` (the
-        obstacle grid of the applied SLAM correction), since when, and the plans dropped by a newer correction."""
-        p = self._prepare
-        if p is None or t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
+        """What the preparation waits on now: ``plan`` (asked: being computed, or its answer not taken yet) or
+        ``planning_grid`` (the obstacle grid of the applied SLAM correction), since when, and the plans dropped by a
+        newer correction. None once the mission left the preparation, in that very tick too."""
+        p, cmds = self._prepare, self.core.commands
+        if p is None or cmds.status not in ("accepted", "preparing") or p["mission_id"] != cmds.mission_id \
+                or t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"on": "plan" if self.core.job_pending() else "planning_grid", "since_s": float(t - p["t0"]),
                 "dropped": int(p["dropped"])}

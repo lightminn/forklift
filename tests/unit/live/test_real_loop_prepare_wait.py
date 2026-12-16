@@ -54,3 +54,22 @@ def test_a_running_mission_shows_no_preparation_wait():
         if r.core.commands.status == "running":
             break
     assert r.core.commands.status == "running" and wait(r) is None
+
+
+def test_the_wait_is_gone_in_the_tick_the_plan_is_taken():
+    """Codex: the adoption publishes the status in its own tick, after a wait past 5 s."""
+    r = rig()
+    ready, r.loop._planning_ready = r.loop._planning_ready, lambda: False  # noqa: SLF001
+    r.submit()
+    r.tick(300)
+    assert wait(r) is not None
+    r.loop._planning_ready = ready  # noqa: SLF001
+    plain, seen = r.loop.real_status, []
+    r.loop.real_status = lambda n: (lambda s: (seen.append((r.core.commands.status, s["prepare_wait"])), s)[1])(plain(n))
+    for _ in range(400):
+        r.tick()
+        seen.append((r.core.commands.status, wait(r)))
+        if r.core.commands.status == "running":
+            break
+    assert r.core.commands.status == "running"
+    assert all(w is None for status, w in seen if status == "running")
