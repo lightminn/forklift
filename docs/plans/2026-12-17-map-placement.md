@@ -88,9 +88,10 @@ welcome.capabilities.chassis                            지도 위 차 그림(�
 ranges.place(pallet_id, centre, *, source)   # source: "map"(찍음) | "site"(S10-A 자세) → 새 revision
 ranges.clear(pallet_id)                      # 지움: recognition_range() 는 None
 recognition.placement_changed(pallet_id)     # 후보·진행 중 관측·B/C 인계·C 재시도를 같은 틱에 버린다
+operator_start.void("placed")                # 그 팔레트의 시작 확인이 있으면. 놓기·지우기 모두, 이 순서로 같은 틱에
 ```
 
-내려놓을 자리만 바뀌면 부르지 않는다. 범위 번호는 내용 해시가 아니라 놓을 때마다 오르는 값이라, 갔다가 같은 자리로 돌아와도 옛 관측이 붙지 않는다. `recognition_range()` 의 모양 `(Range, revision, b_observe_rear)` 은 그대로다. 손으로 찍은 자리는 줄자보다 거치므로 `source="map"` 의 찾는 폭(지금 ±0.15 m·±15°)은 실차-인식이 잰 뒤 정한다. `build_setup` 은 자세 없이도 시작해야 한다(지금은 `no_placement`).
+시작 확인을 남겨 두면 옛 번호의 제출이 그것을 쓰고, 첫 바이트에서 `range_revision_changed` 로 걸린다(실차-인식의 모의 루프에서 재현). 내려놓을 자리만 바뀌면 앞의 두 줄은 부르지 않고 시작 확인만 무효로 한다(D3). 범위 번호는 내용 해시가 아니라 놓을 때마다 오르는 값이라, 갔다가 같은 자리로 돌아와도 옛 관측이 붙지 않는다. `recognition_range()` 의 모양 `(Range, revision, b_observe_rear)` 은 그대로다. 손으로 찍은 자리는 줄자보다 거치므로 `source="map"` 의 찾는 폭(지금 ±0.15 m·±15°)은 실차-인식이 잰 뒤 정한다. `build_setup` 은 자세 없이도 시작해야 한다(지금은 `no_placement`).
 
 **판정**(`planning/placement_check.py`, 순수) 순서: 구역 밖 → 벽(점유 칸)과 겹침 → 들어갈 앞 공간 부족 → 길 없음. 앞의 셋은 도형 검사라 바로 답하고, 0.05 m 간격으로 가까운 되는 자리를 찾아 `move` 로 준다. 길은 시작 때 쓰는 `check_plan` 과 같은 `plan_transport` 를 지금 차 위치에서 부른다. 노트북에서 여섯 배치에 0.0–3.5 초였으므로 **제어 루프와 따로 도는 계획 프로세스**에서 돌리고, 새로 놓으면 옛 답은 버린다. 임무 중에는 돌리지 않는다. 팔레트만 놓았을 때는 도형 검사까지 한다.
 
