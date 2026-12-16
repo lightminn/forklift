@@ -199,18 +199,27 @@ class SlamPoseTracker:
     """
 
     def __init__(self, *, max_age_s: float, hold_limit_m: float, bootstrap_scan_id: int = 4,
-                 same_correction: float = 0.0):
+                 same_correction: float = 0.0, stand_correction: tuple[float, float] | None = None):
         """``bootstrap_scan_id``: the processed scan id that ends warming up -- 4 for mapping (the 5th scan), 6 for
         localization, whose bridge sends seven start-up scans and checks the map before answering the 7th (SLAM
         localization plan L4). ``same_correction`` (m and rad; 0: every one is applied to the last bit): while tracking,
         a correction this near the applied one is the same one -- the applied pose stays, its stamp and scan id go on.
         The bridge computes map<-odom anew from every scan, so its last bits (1e-16 m) differ while the truck stands;
         whoever compares the applied pose exactly (the grid's generation, a plan's answer) took each for a new
-        correction. Compared with the applied one, so small steps in one direction still add up to a new one."""
+        correction. Compared with the applied one, so small steps in one direction still add up to a new one.
+        ``stand_correction`` (m, rad; None: none): the same while ``standing``, which the caller sets before the replies
+        -- the real bridge answers a standing truck's scans too, and their matches jump by the search's own steps
+        (10 mm, 0.4 deg on a still A2M12; 22 mm in all on the model), while the simulation's bridge sends none of them.
+        The first reply once it moves is applied as it is."""
         self.bootstrap_scan_id = int(bootstrap_scan_id)
         self.same_correction = _finite_scalar(same_correction, "same_correction")
         if self.same_correction < 0:
             raise ValueError("same_correction must not be negative")
+        self.stand_correction = None if stand_correction is None else tuple(
+            _finite_scalar(v, "stand_correction") for v in stand_correction)
+        if self.stand_correction is not None and not (len(self.stand_correction) == 2 and min(self.stand_correction) > 0):
+            raise ValueError("stand_correction must be two positive numbers (m, rad)")
+        self.standing = False
         self.max_age_s = _finite_scalar(max_age_s, "max_age_s")
         self.hold_limit_m = _finite_scalar(hold_limit_m, "hold_limit_m")
         if self.max_age_s <= 0 or self.hold_limit_m <= 0:
@@ -264,12 +273,15 @@ class SlamPoseTracker:
             self._apply_received()
 
     def _apply_received(self) -> None:
-        """The received correction applied while tracking; within ``same_correction`` of the applied one only its stamp
-        and scan id (a warm-up, a relocalization and a release apply the received one as it is)."""
-        limit = getattr(self, "same_correction", 0.0)  # a tracker restored from an older record has none
+        """The received correction applied while tracking; within ``same_correction`` (``stand_correction`` while
+        ``standing``) of the applied one only its stamp and scan id (a warm-up, a relocalization and a release apply the
+        received one as it is)."""
+        limit = limit_rad = getattr(self, "same_correction", 0.0)  # a tracker restored from an older record has none
+        if getattr(self, "standing", False) and getattr(self, "stand_correction", None) is not None:
+            limit, limit_rad = self.stand_correction
         if limit > 0.0 and self.applied is not None:
             (x, y, yaw), (ax, ay, ayaw) = self.received[0], self.applied[0]
-            if np.hypot(x - ax, y - ay) <= limit and abs(wrap(yaw - ayaw)) <= limit:
+            if np.hypot(x - ax, y - ay) <= limit and abs(wrap(yaw - ayaw)) <= limit_rad:
                 self.applied = (self.applied[0], *self.received[1:])
                 return
         self.applied = self.received
