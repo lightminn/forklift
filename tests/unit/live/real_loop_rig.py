@@ -481,6 +481,7 @@ class Rig:
                               c_transition=lambda t: loop_box["loop"].c_transition_check(t),
                               c_insert_end=lambda t: loop_box["loop"].c_insert_end_check(t),  # refusal bundle 4
                               lift_sample=lambda: loop_box["loop"].lift_sample(),  # as real_run
+                              others=lambda: loop_box["loop"].others_on_route(),  # as real_run
                               # 10b-3b (R9): as real_run -- the operating client's C confirmed region, any depth source
                               c_confirmed_region=(lambda: loop_box["loop"].c_confirmed_region()) if operating else None)
         base_cfg = cfg or replace(ra.load_s10a(ROOT / "config/real/s10a.yaml"), map_id="hall-1", pallet_depth_m=0.6,

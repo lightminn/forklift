@@ -143,6 +143,12 @@ def moved_slot_props(prepared_destination, world) -> list:
     return props
 
 
+def named_failure(plan) -> str:
+    """A failed leg's status, the pallets in its way named first (docs/plans/2026-12-17-other-pallets-as-obstacles.md)."""
+    names = (getattr(plan, "other_pallets", None) or {}).get("blocking")
+    return f"blocked_by_pallet:{','.join(names)}:{plan.status}" if names else str(plan.status)
+
+
 def boxed_backoff_kwargs(options) -> dict:
     """F2'' (docs/plans/2026-11-02-return-start-backoff-boxed.md D1): the boxed-start backoff for the same calls as the
     return-start backoff; none unless on, so the calls are as before (a record from before the option: off)."""
@@ -2068,7 +2074,7 @@ class MissionCore:
                 # five times, before giving up (L3c v41 seed 4: no_path at the
                 # first transport plan, which v38 planned through).
                 tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {live.status}")
+                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
                 obstacle["live_replanned"][ms.phase] = False
                 obstacle["live_retry_after_s"] = t + 1.0
             else:
@@ -10790,7 +10796,7 @@ class MissionCore:
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
         if not live.success:
             tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {live.status}")
+            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
             obstacle["live_replanned"][ms.phase] = False
             obstacle["live_retry_after_s"] = t + 1.0  # from now: the wait is not a retry interval (Codex D8 P2-6)
             return
@@ -10952,6 +10958,9 @@ class MissionCore:
                 backoff_ = getattr(live, "start_backoff", None)
                 if backoff_ is not None:
                     row["start_backoff"] = dict(backoff_)  # how far back it looked, what was in the way
+                names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")
+                if names_:
+                    row["blocking_pallets"] = list(names_)
                 self._blocked_close(t, str(live.status))
                 return
             if value.get("same_path"):
@@ -11173,7 +11182,7 @@ class MissionCore:
         row = row or {}
         back = row.get("start_backoff") or {}
         by = back.get("blocked_by") or {}
-        out = {}
+        out = {} if not row.get("blocking_pallets") else {"blocking_pallets": list(row["blocking_pallets"])}
         if back:
             out.update(backoff_status=back.get("status"), backoff_limit_m=back.get("limit_m"),
                        backoff_need_m=back.get("advice_m"))
