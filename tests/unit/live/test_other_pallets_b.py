@@ -1,0 +1,135 @@
+"""What B saw beside the registered pallet, from the observation to B's plan and the console (docs/plans/
+2026-12-17-other-pallets-as-obstacles.md)."""
+
+from __future__ import annotations
+
+import math
+from types import SimpleNamespace
+
+import pytest
+
+from forklift_core.perception import bundled_decision as bd
+from forklift_core.planning import plan_worker
+
+from test_real_loop_b_mission import b_rig, b_submitted, run_until
+from test_real_loop_recognition import DEPTH, PID, b_registered, status
+
+
+def entry(x, y, *, low=False, reasons=(), yaw=0.0):
+    return bd.Entry(x, y, yaw, "unconfirmed" if low or reasons else "confirmed_shape", tuple(reasons), True, x)
+
+
+def seen(*frames):
+    return bd.seen_pallets([bd.FrameRead(tuple(f)) for f in frames], deck_depth_m=DEPTH)
+
+
+def test_every_pallet_read_twice_is_one_wherever_it_stands():
+    a, b = entry(1.75, 0.0), entry(1.2, 0.6, low=True)
+    got = seen([a, b], [a, entry(1.28, 0.66, low=True)], [a])
+    assert [n for _, n in got] == [3, 2] and got[1][0][:2] == pytest.approx((1.24, 0.63))
+
+
+def test_one_frame_a_wall_and_a_failed_fit_are_no_pallet():
+    wall, blocked = entry(1.0, 1.0, reasons=("material_fill",)), entry(1.0, -1.0, reasons=("opening_blocked",))
+    assert [f[:2] for f, _ in seen([wall, blocked], [wall, blocked], [entry(3.0, 0.0)])] == [(1.0, -1.0)]
+
+
+def test_two_side_by_side_in_one_frame_are_two():
+    assert len(seen(*[[entry(1.75, 0.0), entry(1.75, 0.505)]] * 3)) == 2
+    assert len(seen(*[[entry(1.75, 0.0), entry(1.45, 0.0)]] * 3)) == 2
+
+
+def test_a_yaw_across_pi_is_not_averaged_to_zero():
+    ((face, _),) = seen([entry(1.0, 0.0, yaw=math.pi - 0.01)], [entry(1.0, 0.0, yaw=-math.pi + 0.01)])
+    assert abs(math.remainder(face[2] - math.pi, math.tau)) < 0.011
+
+
+class Beside:
+    """The rig's read with other pallets beside the target in every frame."""
+
+    def __init__(self, reads, *more):
+        self.reads, self.more = reads, more
+
+    def __call__(self, *a):
+        return [bd.FrameRead(f.entries + tuple(entry(*m, low=True) for m in self.more)) for f in self.reads(*a)]
+
+
+def with_others(r, *more):
+    worker = r.loop.recognition.s.worker
+    worker._read = Beside(worker._read, *more)  # noqa: SLF001
+    return r
+
+
+def test_a_taped_run_keeps_the_pallet_outside_its_range():
+    r = with_others(b_rig(), (1.75, 0.55))
+    b_registered(r)
+    (o,) = r.loop.recognition.others["rows"]
+    st = status(r)
+    assert [c["votes"] for c in st["candidates"]] == [3]  # the rows are as before
+    assert st["other_pallets"] == [{"id": o.name, "pose": pytest.approx([
+        st["candidates"][0]["face_map"][0] + DEPTH / 2, st["candidates"][0]["face_map"][1] + 0.55, 0.0])}]
+    assert "other_pallets_not_avoided_after_b" in st["registration"]["warnings"]
+
+
+def test_without_one_everything_is_as_before():
+    r = b_rig()
+    b_registered(r)
+    st = status(r)
+    assert st["other_pallets"] == [] and "other_pallets_not_avoided_after_b" not in st["registration"]["warnings"]
+    got = r.loop._b_inputs_for(PID)  # noqa: SLF001
+    assert "others" not in got and "truck_parts" not in got
+
+
+def test_they_stay_through_cs_observation_and_go_with_the_registration():
+    r = with_others(b_rig(), (1.75, 0.55))
+    b_registered(r)
+    rec = r.loop.recognition
+    rec.discard("observe_again", PID)
+    assert status(r)["other_pallets"]
+    rec.placement_changed("other")
+    assert rec.others is not None
+    rec.placement_changed(PID)
+    assert rec.others is None and status(r)["other_pallets"] == []
+    r = with_others(b_rig(), (1.75, 0.55))
+    b_registered(r)
+    r.loop.recognition.note_origin(PID, "A", 9, 9)
+    assert r.loop.recognition.others is None
+
+
+def planned(r):
+    """The request the loop sent to the worker, planned by the worker's own code."""
+    (payload,) = [p for name, p in r.jobs.submitted if name == "plan_approach"]
+    return payload, plan_worker._run("plan_approach", payload)  # noqa: SLF001
+
+
+def test_the_pallet_before_the_chosen_one_refuses_b_by_its_name():
+    """Codex #953 round 1 P1: a far pallet chosen, a nearer one on the straight to it."""
+    r = with_others(b_rig(), (1.10, 0.0))
+    b_submitted(r)
+    run_until(r, lambda: any(n == "plan_approach" for n, _ in r.jobs.submitted))
+    payload, got = planned(r)
+    (o,) = payload["kwargs"]["others"]
+    assert not got["result"].success and got["b"]["blocking_pallets"] == [o.name]
+
+
+@pytest.mark.parametrize("at", [(1.75, 0.50), (1.45, 0.0)])
+def test_one_beside_it_or_past_bs_stop_does_not(at):
+    """Past B's stop it is C's to meet: the registration's warning says C does not avoid it yet."""
+    r = with_others(b_rig(), at)
+    b_submitted(r)
+    run_until(r, lambda: any(n == "plan_approach" for n, _ in r.jobs.submitted))
+    _, got = planned(r)
+    assert got["result"].success and "blocking_pallets" not in got["b"] and got["b"]["other_gaps"]
+
+
+def test_the_end_reason_names_it():
+    r = b_rig()
+    core = r.core
+    ends = []
+    core.commands = SimpleNamespace(terminate=lambda *a, **k: ends.append(a), status="preparing")
+    p = SimpleNamespace(ctx={"known": True, "kind": "B"}, wall=0.0)
+    bad = SimpleNamespace(success=False, status="approach:no_path")
+    core._prepare_answer(p, None, True, {"result": bad, "b": {"blocking_pallets": ["B2", "S3"]}}, 1.0)  # noqa: SLF001
+    core._prepare_answer(p, None, True, {"result": bad, "b": {}}, 1.0)  # noqa: SLF001
+    assert [e[2] for e in ends] == ["prepare:known:blocked_by_pallet:B2,S3:approach:no_path",
+                                    "prepare:known:approach:no_path"]

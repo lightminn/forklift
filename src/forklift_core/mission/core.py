@@ -11596,6 +11596,11 @@ class MissionCore:
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]),
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
+        if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
+            from forklift_core.planning.other_pallets import OtherPallet
+
+            kwargs_.update(others=tuple(OtherPallet(**o) for o in b["others"]),
+                           truck_parts=tuple(tuple(q) for q in b["truck_parts"]))
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_approach",
                              targets_revision=targets_revision)
@@ -11736,7 +11741,10 @@ class MissionCore:
         elif p.ctx.get("kind") == "C" and self._c_replan(p, value, t):
             return  # 10b-3b: asked again on the C rules (moved back, measured terms, shorter straight)
         elif p.ctx.get("known") and not value["result"].success:
-            cmds.terminate("failed", t, f"prepare:known:{value['result'].status}")  # a planned failure is no plan
+            names = (value.get("b") or {}).get("blocking_pallets") or ()
+            # a planned failure is no plan; the pallets in the way named for the operator (plan 2026-12-17)
+            cmds.terminate("failed", t, "prepare:known:" + (f"blocked_by_pallet:{','.join(names)}:" if names else "")
+                           + value["result"].status)
         elif p.ctx.get("kind") == "B" and getattr(value["result"], "approach", None) is None:
             cmds.terminate("failed", t, "prepare:known:no_approach")
         elif p.ctx.get("kind") == "B" and (why_b := self._b_adoption_refusal(value["result"], p.ctx["inputs"])):

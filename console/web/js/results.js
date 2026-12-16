@@ -202,6 +202,7 @@ export const REASONS = {
   "prepare:loaded:start_wait": "출발 준비(승강·첫 구간·도킹)가 60 초 안에 끝나지 않았습니다",
   "prepare:loaded:": "실린 팔레트의 운반을 계획하지 못했습니다",
   // a known-pallet start (design 2026-11-19-known-pallet-start): the operator's map pose, S10 case A
+  "prepare:known:blocked_by_pallet:": "다른 팔레트가 길을 막아 시작하지 못했습니다",
   "prepare:known:": "입력한 팔레트 위치로 시작하지 못했습니다",
   "s10_lifted": "운반 높이 도달 · 현장 복구 필요",
   "insert_end:": "삽입 끝 확인(정지·자세·포켓 깊이)에 실패해 들지 않았습니다 · 현장 복구 필요",
@@ -247,6 +248,8 @@ export function reasonText(code) {
     const parts = [...counts].map(([s, n]) => `${CANDIDATE[s] ?? s} ${n}`).join(" · ");
     return { text: `${REASONS["prepare:all_candidates_failed"]} — ${parts} (${statuses.length} 후보)`, code };
   }
+  const by = "prepare:known:blocked_by_pallet:";
+  if (code.startsWith(by)) return { text: `${REASONS[by]} — ${code.slice(by.length).split(":")[0].split(",").join(", ")}`, code };
   const head = HEADS.find((h) => code.startsWith(h));
   return { text: head ? REASONS[head] : code, code };
 }

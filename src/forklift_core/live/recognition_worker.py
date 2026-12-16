@@ -160,6 +160,27 @@ class Result:
     warnings: dict = field(default_factory=dict)  # the read's own (its frames'), this observation's only
     counts: dict = field(default_factory=dict)    # B: fit failures, evidence-only reads, oversize (the record)
     frames: tuple = ()                            # B: (got, wanted)
+    seen: tuple = ()                              # B: every pallet read, in range or not (``SeenPallet``)
+
+
+@dataclass(frozen=True)
+class SeenPallet:
+    """A pallet B read, whatever the placement range says (plan 2026-12-17 other pallets): its row's candidate ID, or
+    its own name when it has no row, and its face in odom."""
+    name: str
+    face_odom: tuple
+    frames: int
+
+
+def seen_of(odom_reads, cands, deck_depth_m: float) -> tuple:
+    """The pallets of ``bd.seen_pallets``, each named by the nearest candidate that is the same object."""
+    free, out = list(cands), []
+    for face, n in bd.seen_pallets(odom_reads, deck_depth_m=deck_depth_m):
+        x, y, _ = bd.pallet_centre(face, deck_depth_m)
+        d, i = min(((math.hypot(x - q[0], y - q[1]), i) for i, c in enumerate(free)
+                    for q in (bd.pallet_centre(c.face_odom, deck_depth_m),)), default=(math.inf, -1))
+        out.append(SeenPallet(free.pop(i).candidate_id if d <= bd.SAME_OBJECT_M else f"S{next(_ids)}", face, n))
+    return tuple(out)
 
 
 # --- the computation (off the tick) ----------------------------------------------------------------------------------
@@ -204,7 +225,8 @@ def _compute(fz: Frozen, *, read) -> Result:
                       rank=c.rank, shape=c.shape, blocked=c.blocked, range_votes=c.range_votes, members=c.members,
                       reasons=c.reasons)
             for c in (dec.clusters if dec.status in B_STATUSES else ()))
-        return Result(fz, dec.status, cands, odom, dict(dec.dropped), counts=dict(dec.counts), frames=dec.frames)
+        return Result(fz, dec.status, cands, odom, dict(dec.dropped), counts=dict(dec.counts), frames=dec.frames,
+                      seen=seen_of(odom, cands, fz.deck_depth_m))
     if fz.handoff is None:
         raise ValueError("C needs the handover record")
     window = (float(fz.decision["c_search_half_m"]), float(fz.decision["c_search_half_deg"]))

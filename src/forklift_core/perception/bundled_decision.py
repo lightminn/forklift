@@ -472,6 +472,38 @@ def _one_per_object(rows, deck_depth_m: float, dropped: dict) -> list:
     return [rows[i][0] for i in sorted(kept)]
 
 
+OTHER_MIN_FRAMES = 2  # one frame's reading alone is no obstacle
+
+
+def seen_pallets(reads, *, deck_depth_m: float) -> tuple:
+    """Every object read as a pallet, wherever it stands (plan 2026-12-17: what the paths keep clear of, whatever the
+    placement range says): ((x, y, yaw) of its face, frames) each, in the reads' frame. The readings of different
+    frames with their pallet centre within ``SAME_OBJECT_M`` of an object's first are that object; two in one frame
+    are two. A face judged not to be a pallet's is left out, a blocked opening is not."""
+    not_one = set(HARD_REASONS) - {"opening_blocked"}
+    groups: list[dict] = []
+    for k, r in enumerate(reads):
+        for e in r.entries:
+            if e.evidence_only or set(e.reasons) & not_one or not all(math.isfinite(v) for v in (e.x, e.y, e.yaw)):
+                continue
+            px, py, _ = pallet_centre((e.x, e.y, e.yaw), deck_depth_m)
+            near = [(math.hypot(px - g["at"][0], py - g["at"][1]), i) for i, g in enumerate(groups) if k not in g["e"]]
+            d, i = min(near, default=(math.inf, -1))
+            if d <= SAME_OBJECT_M:
+                groups[i]["e"][k] = e
+            else:
+                groups.append({"at": (px, py), "e": {k: e}})
+    out = []
+    for g in groups:
+        es = list(g["e"].values())
+        if len(es) < OTHER_MIN_FRAMES:
+            continue
+        yaw0 = es[0].yaw
+        turn = float(np.median([math.atan2(math.sin(e.yaw - yaw0), math.cos(e.yaw - yaw0)) for e in es]))
+        out.append(((float(np.median([e.x for e in es])), float(np.median([e.y for e in es])), yaw0 + turn), len(es)))
+    return tuple(out)
+
+
 HARD_REASONS = ("material_fill", "seen_through", "exterior", "floor_mismatch", "opening_blocked")
 
 
