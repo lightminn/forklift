@@ -620,7 +620,8 @@ class Rig:
         t = loop._t(self.now)
         return SimpleNamespace(scene="SCENE", stamp_s=t, rear=loop.odom_pose, base=(0.0, 0.0, 0.0),
                                mission_gen=loop.core.commands.mission_gen, phase=loop.core.ms.phase,
-                               correction=(0.0, 0.0, 0.0))
+                               # the applied correction, as the real depth source reads it
+                               correction=tuple(float(v) for v in self.tracker.applied[0]))
 
     def _depth_frames(self, now_ns):
         if self.frames is None:

@@ -907,6 +907,9 @@ def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_mode
             run.scan.sparse_next = 2
             time.sleep(1.5)
             t1 = time.monotonic_ns()
+            # the tick under way at t1 ends before the console closes: a latch is stamped with its tick's start, so the
+            # close's own stop could fall inside the window (ws1 29254, 2026-12-17: the SIGINT came 0.4 ms after it)
+            time.sleep(0.1)
         finally:
             with contextlib.suppress(Exception):
                 c.close()

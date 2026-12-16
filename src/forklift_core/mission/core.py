@@ -614,7 +614,9 @@ class MissionCore:
         # until extract: the docking then runs on odometry relative to what was
         # seen, and a later SLAM correction cannot slide the truck against the
         # pallet estimate (plan v3.5; S2 seed 0 on v3.4 hit a block that way).
-        if ms.phase in ("approach", "insert", "lower") and slam["tracker"].mode == "tracking":
+        # A registered pallet's approach on the real truck holds from the stand for the pocket instead (follow).
+        if ms.phase in ("approach", "insert", "lower") and slam["tracker"].mode == "tracking" \
+                and not (ms.phase == "approach" and self.late_approach_hold()):
             # the capture's estimate was made with this correction; an operator's map pose was not (design
             # 2026-11-19-known-pallet-start 1: it stays a map estimate at the end release)
             self.hold_slam(t, held_frame_pallet=not self.operator_target())
@@ -2681,6 +2683,15 @@ class MissionCore:
     KNOWN_FRAME_MAX_AGE_S = 0.5  # the first depth frame's age at most when it is taken
     KNOWN_FRAME_WAIT_S = 5.0  # standing for it at most (work time), as a pocket stop
 
+    def late_approach_hold(self) -> bool:
+        """``known_approach_late_hold`` (the real truck; mock day 2026-12-17): an A mission's registered pallet is a map
+        pose, not a capture made with one correction, so its approach follows the map's corrections like a transport
+        and the hold begins where the first pocket frame's stand is asked (``follow``: the D5 straight plus its lead).
+        The dead reckoning is then that straight and the insert (about 1.43 m) at any distance to the pallet. B never
+        docks, and a C plan was accepted on a hold over its whole approach: both hold from the start as before."""
+        return bool(getattr(self.options, "known_approach_late_hold", False)) and self.mission_kind == "A" \
+            and self.state.get("planning_target_source") == "operator_input"
+
     def _known_first_frame(self, t: float, rear, speed_):
         """A known start's first pocket-check frame (design 2026-11-19-known-pallet-start 2): from KNOWN_FRAME_LEAD_M
         before the approach's D5 straight until the check is built, the wheels held at 0; once standing, the frame
@@ -3709,7 +3720,9 @@ class MissionCore:
             and ms.phase in ("observe", "approach", "transport", "return_home")
             and slam["tracker"].mode == "tracking"
             and trackers[ms.phase].remaining_to_goal_m()
-            <= 0.5 + signed_speed**2 / (2 * settings["drive_acceleration_mps2"])
+            <= max(0.5 + signed_speed**2 / (2 * settings["drive_acceleration_mps2"]),
+                   self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M
+                   if ms.phase == "approach" and self.late_approach_hold() else 0.0)
         ):
             # The window grows with the braking distance (Codex v3.5 P2:
             # a correction at 0.507 m and 0.55 m/s left no room to stop).
