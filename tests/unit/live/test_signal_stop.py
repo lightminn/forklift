@@ -53,15 +53,21 @@ def test_a_handler_never_waits_for_the_thread_it_interrupted(kind, ends):
 
 
 def test_a_signal_ends_the_wait_at_once():
-    """The closing's DISARM goes out then, not at the next tick (Codex signal-stop round 1 P2)."""
-    s, at = SignalStop(), []
-    old = signal.signal(signal.SIGALRM, lambda *_: (at.append(time.monotonic()), s.set()))
+    """The closing's DISARM goes out then, not at the next tick (Codex signal-stop rounds 1-2 P2): 4 ms into a 20 ms
+    wait, back within 10 ms (a sleep took the 16 ms left)."""
+    at, late = [], []
+    now = [None]
+    old = signal.signal(signal.SIGALRM, lambda *_: (at.append(time.monotonic()), now[0].set()))
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.02)
-        assert s.wait(5) is True and time.monotonic() - at[0] < 0.5
+        for _ in range(9):
+            now[0] = s = SignalStop()
+            signal.setitimer(signal.ITIMER_REAL, 0.004)
+            assert s.wait(0.02) is True
+            late.append(time.monotonic() - at[-1])
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
+    assert sorted(late)[4] < 0.010, late
 
 
 @pytest.mark.parametrize("tool", ["real_autonomy.py", "real_slam_bridge.py"])
