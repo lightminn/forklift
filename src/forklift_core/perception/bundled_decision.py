@@ -473,6 +473,7 @@ def _one_per_object(rows, deck_depth_m: float, dropped: dict) -> list:
     return [rows[i][0] for i in sorted(kept)]
 
 
+SAME_PLACE_M = 0.05  # B's own cluster width (b_cluster_m): a reading this near an object's first is it again
 OTHER_MIN_FRAMES = 2  # one frame's reading alone is no obstacle
 
 
@@ -511,16 +512,19 @@ def _pairs(cost: dict) -> dict:
 def seen_pallets(reads, *, deck_depth_m: float) -> tuple:
     """Every object read as a pallet in ``OTHER_MIN_FRAMES`` frames (plan 2026-12-17: what the paths keep clear of,
     whatever the placement range says). Frame by frame, the readings with their pallet centre within ``SAME_OBJECT_M``
-    of an object's first are that object, one to one (``_pairs``) -- two in one frame are two, in whatever order they
-    came (Codex rounds 3-4 P1). A face judged not to be a pallet's is left out, a blocked opening is not."""
+    of an object's first are that object, one to one (``_pairs``): the ones read again in place (``SAME_PLACE_M``)
+    first, then as many of the others as there can be -- two in one frame are two, in whatever order they came (Codex
+    rounds 3-5 P1). An object's place is the median along its median yaw. A face judged not to be a pallet's is left out, a blocked opening is not."""
     not_one = set(HARD_REASONS) - {"opening_blocked"}
     groups: list[tuple] = []  # (the first's centre, [(frame, Entry)])
     for k, r in enumerate(reads):
         new = [(pallet_centre((e.x, e.y, e.yaw), deck_depth_m), e) for e in r.entries
                if not e.evidence_only and not set(e.reasons) & not_one
                and all(math.isfinite(v) for v in (e.x, e.y, e.yaw))]
-        used = _pairs({(i, j): d for i, g in enumerate(groups) for j, (at, _) in enumerate(new)
-                       if (d := math.hypot(at[0] - g[0][0], at[1] - g[0][1])) <= SAME_OBJECT_M})
+        cost = {(i, j): d for i, g in enumerate(groups) for j, (at, _) in enumerate(new)
+                if (d := math.hypot(at[0] - g[0][0], at[1] - g[0][1])) <= SAME_OBJECT_M}
+        used = _pairs({q: d for q, d in cost.items() if d <= SAME_PLACE_M})
+        used |= _pairs({(i, j): d for (i, j), d in cost.items() if j not in used and i not in used.values()})
         for j, i in used.items():
             groups[i][1].append((k, new[j][1]))
         groups += [(at, [(k, e)]) for j, (at, e) in enumerate(new) if j not in used]
@@ -528,8 +532,9 @@ def seen_pallets(reads, *, deck_depth_m: float) -> tuple:
     for _, g in groups:
         if len(g) < OTHER_MIN_FRAMES:
             continue
-        e = g[0][1]
-        out.append(Seen(_median(g, Range(e.x, e.y, e.yaw, 0.0, 0.0)), tuple(g)))  # along its own axes, in any frame
+        ref = g[0][1]
+        yaw = ref.yaw + float(np.median([_wrap(e.yaw - ref.yaw) for _, e in g]))
+        out.append(Seen(_median(g, Range(ref.x, ref.y, yaw, 0.0, 0.0)), tuple(g)))
     return tuple(out)
 
 

@@ -54,6 +54,22 @@ def test_both_of_two_drifting_pallets_stay():
     assert sorted(f[0] for f, _ in got) == pytest.approx([1.14, 1.44])
 
 
+def test_a_reading_in_the_same_place_is_never_given_up_for_more_pairs():
+    """Codex round 5 P1-1."""
+    got = seen([entry(1.25, 0.0), entry(1.36, 0.14)], [entry(1.25, 0.0), entry(1.36, -0.14)])
+    assert [f for f, _ in got] == [pytest.approx((1.25, 0.0, 0.0))]
+
+
+def test_one_turned_reading_does_not_move_the_place_by_coming_first():
+    """Codex round 5 P1-2."""
+    import itertools
+
+    reads = [(1.27, -0.085, math.radians(12)), (1.27, 0.085, 0.0), (1.34, 0.0, 0.0)]
+    for order in itertools.permutations(reads):
+        ((face, n),) = seen(*[[entry(x, y, yaw=a)] for x, y, a in order])
+        assert n == 3 and face == pytest.approx((1.27, 0.0, 0.0))
+
+
 def test_the_pairing_is_the_largest_then_the_nearest():
     import itertools
     import random
