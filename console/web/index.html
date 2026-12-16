@@ -113,6 +113,7 @@
         </div>
         <div class="map-wrap" id="map-wrap"><canvas id="map"></canvas>
           <div class="stale-banner" id="stale-banner" hidden></div>
+          <div class="op-check" id="op-check" role="status" hidden></div>
           <div class="pose-banner" id="pose-banner" hidden><b id="pose-text"></b></div>
           <div class="pose-banner bad" id="start-banner" hidden><b id="start-text"></b></div>
           <div class="reloc-banner" id="reloc-banner" hidden><b id="reloc-text"></b><span class="reloc-cands" id="reloc-cands"></span><button class="btn" id="reloc-place" type="button" aria-pressed="false" hidden>지도에 놓기</button><button class="btn" id="reloc-place-send" type="button" hidden>이 자세로 맞추기</button><label class="reloc-bay" id="reloc-bay" hidden><input type="checkbox" id="reloc-bay-check"> 칸 번호를 확인했습니다</label><button class="btn" id="reloc-confirm" type="button" hidden>미리보기 확정</button><button class="btn" id="reloc-retry" type="button">다시 시도</button><span class="hint" id="reloc-why"></span></div>
@@ -166,6 +167,23 @@
         <p class="hint">세션을 끝내면 차량 프로그램이 끝나고 다시 열리지 않습니다.</p>
         <div class="row session-row reset-row"><button class="btn" id="s-reset" type="button" hidden>장면 초기화</button><span class="hint" id="s-reset-why"></span></div>
       </section>
+
+      <!-- the operating run: what to do now, the placed pallet and drop (plan 2026-12-17-map-placement) -->
+      <aside class="op-side" id="op-side" aria-label="작업 준비" hidden>
+        <section class="op-card" id="op-card" aria-live="polite"></section>
+        <section class="op-tools">
+          <div class="op-item" id="op-item-pallet"><div class="op-row"><button class="btn" id="op-place-pallet" type="button" aria-pressed="false">팔레트 놓기</button><button class="btn ghost" id="op-clear-pallet" type="button">지우기</button></div>
+          <div class="op-row"><label>종류 <select id="op-kind"></select></label><label>놓인 곳 <select id="op-support-pallet"></select></label></div></div>
+          <div class="op-item" id="op-item-drop"><div class="op-row"><button class="btn" id="op-place-drop" type="button" aria-pressed="false">내려놓을 자리 놓기</button><button class="btn ghost" id="op-clear-drop" type="button">지우기</button></div>
+          <div class="op-row"><label>놓을 곳 <select id="op-support-drop"></select></label></div></div>
+          <details class="op-num"><summary>숫자로 입력</summary>
+            <p class="hint">지도 좌표(m)와 지게차가 들어가는 방향(0° 는 지도 오른쪽, 90° 는 위쪽)</p>
+            <form class="op-row" id="op-num-pallet"><b>팔레트</b><input type="number" step="0.01" aria-label="팔레트 가로 m"><input type="number" step="0.01" aria-label="팔레트 세로 m"><input type="number" step="1" aria-label="팔레트 방향 도"><button class="btn" type="submit">적용</button></form>
+            <form class="op-row" id="op-num-drop"><b>내려놓기</b><input type="number" step="0.01" aria-label="내려놓을 자리 가로 m"><input type="number" step="0.01" aria-label="내려놓을 자리 세로 m"><input type="number" step="1" aria-label="내려놓을 자리 방향 도"><button class="btn" type="submit">적용</button></form>
+          </details>
+        </section>
+        <details class="op-more" id="op-more"><summary>자세한 상태</summary></details>
+      </aside>
 
       <!-- vehicle detail -->
       <aside class="detail" aria-label="차량 상세">

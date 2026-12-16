@@ -1,0 +1,519 @@
+"""The fake vehicle in the operating run's shape (docs/plans/2026-12-17-map-placement.md 5, PR-1): it sends
+``real_status`` and no ``state``, shows a survey map, takes ``place`` and drives the mission the real planner gives.
+
+    python -m console.mock_vehicle --operating
+
+For the page only. The judgement and the path come from ``forklift_core.planning.placement_check`` (the real planner on
+the mock hall); the driving, the camera's candidates and the confirmations are a fake and prove nothing about the truck.
+"""
+
+from __future__ import annotations
+
+import math
+from concurrent.futures import Future
+from dataclasses import asdict
+
+from console.mock_vehicle.core import MockVehicle
+from console.mock_vehicle.world import CHASSIS, Pose, World
+from forklift_core.planning import placement_check as pc
+from forklift_core.planning.b_approach import b_geometry, plan_approach
+from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
+from forklift_core.planning.grid_collision import OccupancyGrid, rasterize
+from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario, site_poses
+
+REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer"})
+HALL = (8.0, 6.0)
+ZONE = Bounds(0.15, HALL[0] - 0.15, 0.15, HALL[1] - 0.15)
+MAP_ID = "mock-hall-1"
+MAP_RES_M, MAP_MARGIN_M = 0.05, 0.4
+SPEED_MPS, SLOW_MPS = 0.30, 0.12
+OBSERVE_S, ANSWER_LIFT_M = 2.0, 0.08
+LENS = {"c_stop_distance_m": 0.70, "lens_to_fork_tip_m": 0.30}  # where a B mission stops: the lens off the entry face
+STAND_OFF_M = 1.75  # the camera stand: this far from the pallet's centre to the rear axle
+KINDS = {"bundled": ("기본 제공 팔레트", 0.40, 0.30, "floor"), "epal6": ("유로 팔레트 EPAL 6", 0.60, 0.80, "floor"),
+         "t11_06": ("T11 0.6배", 0.66, 0.66, "floor")}
+SUPPORTS = {"floor": ("바닥", 0.0), "stand": ("받침대 13 cm", 0.13)}
+PHASES = (("approach", "approach"), ("insert", "insert"), ("lift", None), ("extract", "extract"),
+          ("transport", "transport"), ("lower", None), ("withdraw", "withdraw"), ("return_home", "return_home"))
+ASKS = {"lift": "lifted", "lower": "settled", "withdraw": "withdrawn"}
+
+
+def hall() -> World:
+    return World(size_m=HALL, circles=[(3.1, 4.9, 0.2)], boxes=[(5.2, 5.2, 1.2, 0.6), (6.9, 1.0, 0.7, 0.8)], pallets=[],
+                 destinations={}, home=Pose(1.3, 3.0, 0.0))
+
+
+def geometry_of(kind: str) -> SyntheticMissionGeometry:
+    _, depth, width, _ = KINDS[kind]
+    tip = CHASSIS.nose_from_rear_m
+    return SyntheticMissionGeometry(unloaded_footprint=Footprint(tip, 0.17, 0.36), pallet_depth_m=depth,
+                                    pallet_width_m=width, axle_to_fork_tip_m=tip)
+
+
+def occupancy_of(world: World) -> OccupancyGrid:
+    w, h = world.size_m
+    walls = [Rectangle(w / 2, 0.0, w, 0.1, 0.0), Rectangle(w / 2, h, w, 0.1, 0.0),
+             Rectangle(0.0, h / 2, 0.1, h, 0.0), Rectangle(w, h / 2, 0.1, h, 0.0)]
+    things = [Rectangle(x, y, bw, bh, 0.0) for x, y, bw, bh in world.boxes]
+    things += [Rectangle(x, y, 2 * r, 2 * r, 0.0) for x, y, r in world.circles]
+    return rasterize(walls + things, Bounds(-MAP_MARGIN_M, w + MAP_MARGIN_M, -MAP_MARGIN_M, h + MAP_MARGIN_M), MAP_RES_M)
+
+
+def judge(args: dict) -> tuple:
+    """One worker job: the whole route (the spots themselves are judged at once, in the tick)."""
+    return pc.check_route(**args)
+
+
+def judge_approach(args: dict) -> tuple:
+    """The B mission's own plan: up to the pallet's front, whatever the drop and the way home are like."""
+    start, pickup = Pose2D(*args["truck"]), PalletSite(*args["pallet"])
+    scenario = TransportScenario(0, start, pickup, pickup, (), args["bounds"])
+    plan = plan_approach(scenario, geometry=args["geometry"], target_pickup=pickup, start_rear=start,
+                         occupancy=args["occupancy"], **LENS).plan
+    return {"status": plan.status}, plan
+
+
+class InlineExecutor:
+    """Runs a job where it is submitted (the unit tests); the server gives a process instead."""
+
+    def submit(self, fn, *args) -> Future:
+        f: Future = Future()
+        f.set_result(fn(*args))
+        return f
+
+
+class OperatingVehicle(MockVehicle):
+    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None):
+        super().__init__(clock, token, config, world or hall(), session_epoch)
+        self.executor = executor or InlineExecutor()
+        self.occupancy = occupancy_of(self.world)
+        self.placed: dict = {"pallet": None, "drop": None}
+        self.placement_rev = 0
+        self.last_kind = "bundled"  # offered for the next pallet; also the drop's size while none is placed
+        self.check = None
+        self._job: Future | None = None  # the route search; replaced on every new placement, so an old answer is dropped
+        self.register_serial = 0
+        self.still_serial = 1
+        self._was_still = False
+        self.start_bound = None
+        self.candidates: list = []
+        self.registration = None
+        self.handoff = None  # the B mission's end in front of the pallet: the next observation is C
+        self.observe = None
+        self.ask = None  # {"kind", "serial"}
+        self.ask_serial = 0
+        self.legs: list = []
+        self.end_reason = None
+        self._plan_job: Future | None = None
+
+    # ---------------------------------------------------------------------------------------------------- messages
+    def connect(self, client_id, conn_id=None) -> dict:
+        welcome = super().connect(client_id, conn_id)
+        caps = welcome["capabilities"]
+        caps.update(teleop_direct=False, teleop_video=False, lift=False, sim_reset=False, next_pick=False, relocalize=False)
+        caps["media"] = {}  # the operating run sends none
+        caps["chassis"] = {**caps["chassis"], "rear_overhang_m": 0.17, "half_width_m": 0.36}
+        return welcome
+
+    def _handle(self, client_id, msg, conn_id):
+        t = msg.get("t") if isinstance(msg, dict) else None
+        if t not in REQUESTS:
+            return super()._handle(client_id, msg, conn_id)
+        if not isinstance(msg.get("request_id"), str) or not self._request_ok(msg):
+            return self._reply(msg, reason="invalid")
+        return self._handle_ledger(client_id, msg, conn_id)
+
+    @staticmethod
+    def _request_ok(msg) -> bool:
+        t, pose = msg["t"], msg.get("pose")
+        good = isinstance(pose, list) and len(pose) == 3 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose)
+        if t == "place":
+            return (msg.get("item") in pc.ITEMS and isinstance(msg.get("id"), str) and (pose is None or good)
+                    and msg.get("kind", "bundled") in KINDS and msg.get("support", "floor") in SUPPORTS)
+        if t == "pallet_register":
+            return isinstance(msg.get("candidate_id"), str) or good
+        return True
+
+    def _reliable(self, client_id, msg, conn_id):
+        if msg["t"] == "place" and self._active():
+            return self._reply(msg, reason="mission_active")
+        return super()._reliable(client_id, msg, conn_id)
+
+    def _active(self) -> bool:
+        return self.mission is not None and self.mission["status"] in self.ACTIVE
+
+    def make_targets(self) -> dict:
+        pal, drop = self.placed["pallet"], self.placed["drop"]
+        pose = self.registration["pose"] if self.registration else pal and pal["pose"]
+        out = {"t": "targets", "targets_revision": self.targets_revision, "map_frame": "map", "correction_version": 1,
+               "pallets": [{"pallet_id": "P1", "kind": "bundled", "pose": None, "state": "available"}], "destinations": []}
+        if pal:
+            _, depth, width, _ = KINDS[pal["kind"]]
+            out["pallets"][0].update(kind=pal["kind"], depth_m=depth, width_m=width, pose=asdict(Pose(*pose)))
+        if drop:
+            out["destinations"] = [{"destination_id": drop["id"], "pose": asdict(Pose(*drop["pose"]))}]
+        return out
+
+    def site_map(self) -> dict:
+        nx, ny = self.occupancy.occupied.shape
+        return {"map_id": MAP_ID, "url": f"/media/static/{MAP_ID}.png", "frame": "map",
+                "origin_m": [self.occupancy.origin_x_m, self.occupancy.origin_y_m], "resolution_m": MAP_RES_M,
+                "width": nx, "height": ny, "label": "가짜 작업장"}
+
+    def site_map_png(self) -> bytes:
+        import numpy as np
+
+        from tools.teleop_site_map import encode_png
+
+        grid = np.where(self.occupancy.occupied, 100, 0).astype(np.int8).T  # rows = y
+        pad = round(MAP_MARGIN_M / MAP_RES_M) - 1
+        free = np.zeros_like(grid, bool)
+        free[pad:-pad, pad:-pad] = True
+        return encode_png(np.where(free | (grid > 0), grid, -1).astype(np.int8))
+
+    def stand(self) -> list | None:
+        """Where the rear axle stands to see the placed pallet: on its axis, STAND_OFF_M short of its centre."""
+        pal = self.placed["pallet"]
+        if pal is None:
+            return None
+        x, y, yaw = pal["pose"]
+        return [round(x - STAND_OFF_M * math.cos(yaw), 3), round(y - STAND_OFF_M * math.sin(yaw), 3), yaw]
+
+    def guide(self) -> dict | None:
+        to = self.stand()
+        if to is None:
+            return None
+        p = self.pose
+        dx, dy = to[0] - p.x_m, to[1] - p.y_m
+        ahead, left = (dx * math.cos(p.yaw_rad) + dy * math.sin(p.yaw_rad), -dx * math.sin(p.yaw_rad) + dy * math.cos(p.yaw_rad))
+        turn = math.degrees(math.atan2(math.sin(to[2] - p.yaw_rad), math.cos(to[2] - p.yaw_rad)))
+        x, y, yaw = self.placed["pallet"]["pose"]
+        away = (x - p.x_m) * math.cos(yaw) + (y - p.y_m) * math.sin(yaw)
+        state = ("oblique" if abs(turn) > 25 else "out_of_view" if abs(left) > 0.5 else
+                 "too_far" if away > STAND_OFF_M + 0.35 else "too_near" if away < STAND_OFF_M - 0.35 else "ok")
+        return {"state": state, "lens_face_m": round(away - 0.9, 2), "stand": to,
+                "move": {"forward_m": round(ahead, 2), "left_m": round(left, 2), "turn_deg": round(turn)}}
+
+    def real_status(self) -> dict:
+        m, pal, drop = self.mission, self.placed["pallet"], self.placed["drop"]
+        now = self._now()
+        reg = self.registration
+        pose = reg["pose"] if reg else pal and pal["pose"]
+        still = self.still_serial if self.stopped_confirmed else None
+        region = None
+        if pal:
+            _, depth, width, _ = KINDS[pal["kind"]]
+            region = {"pallet_id": "P1", "targets_revision": self.targets_revision, "register_serial": self.register_serial,
+                      "region": [pose[0], pose[1], depth + 0.2, width + 0.2, pose[2]], "kind": None}
+        return {
+            "t": "real_status", "session_epoch": self.session_epoch, "control_gen": self.control_gen,
+            "lease": {"holder": self.lease["client_id"] if self.lease else None},
+            "permit": {"state": "ARMED" if self._active() else "OFF", "reason": None},
+            "mission": {"status": m["status"] if m else "idle", "mission_id": m["mission_id"] if m else None,
+                        "phase": m["phase"] if m else None, "end_reason": self.end_reason},
+            "operator_request": dict(self.ask) if self.ask else None, "field_recovery": None,
+            "operator_start": {"shown": True} if self.start_bound else None,
+            "operator_start_binding": self.start_bound, "register_serial": self.register_serial, "still_serial": still,
+            "register_region": region, "relocalize_generation": None, "relocalize": {"state": "idle"},
+            "recognition": {
+                "approved": True, "observe_only": False, "observe": self.observe and {k: v for k, v in self.observe.items() if k != "until"},
+                "candidates": [{**c, "expires_in_s": max(0.0, c["until"] - now), "registrable": not self._active()} for c in self.candidates],
+                "registration": reg and {k: v for k, v in reg.items() if k != "pose"}, "guide": self.guide()},
+            "recognition_handoff": self.handoff and dict(self.handoff), "b_confirm": self._b_confirm(region), "b_preview": None,
+            "targets_revision": self.targets_revision, "bypassed": [], "mode": self.mode,
+            "standing": self.stopped_confirmed, "operating": True, "preconditions": None, "transport_mode": "full", "warnings": [],
+            "map": {"pose": asdict(self.pose), "site_map": self.site_map()},
+            "placement": {
+                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind,
+                "kinds": [{"id": k, "label": v[0], "depth_m": v[1], "width_m": v[2], "support": v[3]} for k, v in KINDS.items()],
+                "supports": [{"id": k, "label": v[0], "surface_m": v[1]} for k, v in SUPPORTS.items()],
+                "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
+                "check": self.check},
+        }
+
+    # ---------------------------------------------------------------------------------------------------- requests
+    def _req_place(self, msg) -> dict:
+        item, pose = msg["item"], msg.get("pose")
+        if item == "pallet" and msg["id"] != "P1":
+            return self._reply(msg, reason="unknown_pallet")
+        if pose is None:
+            self.placed[item] = None
+        else:
+            kind = msg.get("kind", self.last_kind)
+            if item == "pallet":
+                self.last_kind = kind
+            self.placed[item] = {"id": msg["id"], "support": msg.get("support", "floor"),
+                                 "pose": [round(float(v), 4) for v in pose], **({"kind": kind} if item == "pallet" else {})}
+        self.placement_rev += 1
+        self.targets_revision += 1
+        self.start_bound = None
+        if item == "pallet":
+            self._drop_recognition()
+            self.handoff = None
+            self.register_serial += 1
+        elif self.registration:  # the camera's pallet stays; only the list moved on
+            self.registration["targets_revision"] = self.targets_revision
+        self._start_check(item)
+        out = {"placement_rev": self.placement_rev, "targets_revision": self.targets_revision}
+        return self._reply(msg, **out, **({"register_serial": self.register_serial} if item == "pallet" else {}))
+
+    def _drop_candidates(self) -> None:
+        self.candidates, self.observe = [], None
+
+    def _drop_recognition(self) -> None:
+        self._drop_candidates()
+        self.registration = None
+
+    def _b_confirm(self, region) -> dict | None:
+        """What a B confirmation binds, as the vehicle names it: the drawn area and stand, by key."""
+        reg = self.registration
+        if reg is None or reg["stage"] != "B" or self.handoff is not None:
+            return None
+        x, y, yaw = reg["pose"]
+        geo = geometry_of(self.placed["pallet"]["kind"])
+        at = site_poses(PalletSite(x, y, yaw), b_geometry(geo, straight_m=geo.alignment_straight_m, **LENS))["approach"]
+        stand = [at.x_m, at.y_m, at.yaw_rad]
+        return {"pallet_id": "P1", "register_serial": self.register_serial, "key": f"b-{self.register_serial}",
+                "hull": region["region"], "area": region["region"], "stand": stand}
+
+    def _req_recognize(self, msg) -> dict:
+        if self.placed["pallet"] is None:
+            return self._reply(msg, reason="no_recognition_range")
+        if (msg.get("stage") == "C") != (self.handoff is not None):
+            return self._reply(msg, reason="no_handoff" if msg.get("stage") == "C" else "invalid")
+        self._drop_recognition()
+        self.observe = {"observe_id": self.ask_serial + self.placement_rev, "pallet_id": "P1", "status": "observing",
+                        "have": 0, "n": 10, "reason": None, "until": self._now() + OBSERVE_S}
+        return self._reply(msg)
+
+    def _finish_observe(self) -> None:
+        x, y, yaw = self.placed["pallet"]["pose"]
+        stage, depth = "B" if self.handoff is None else "C", KINDS[self.placed["pallet"]["kind"]][1]
+
+        def at(ahead, left, turn, votes, confidence, first):
+            """A pallet centred (ahead, left) off the placed one; told by its entry face, as the vehicle does."""
+            pose = [x + ahead * math.cos(yaw) - left * math.sin(yaw), y + ahead * math.sin(yaw) + left * math.cos(yaw), yaw + turn]
+            return {"candidate_id": f"{stage.lower()}{self.placement_rev}-{self.register_serial}-{'1' if first else '2'}", "pallet_id": "P1", "stage": stage,
+                    "pose": [round(v, 4) for v in pose], "votes": votes,
+                    "face_map": [round(pose[0] - depth / 2 * math.cos(pose[2]), 4), round(pose[1] - depth / 2 * math.sin(pose[2]), 4),
+                                 round(pose[2], 4)],
+                    "confidence": confidence, "suggested": first, "rank": 0 if first else 1, "warnings": [], "why": None,
+                    "placed_off_m": round(math.hypot(ahead, left), 2), "until": self._now() + 120.0}
+
+        self.candidates = [at(0.04, -0.03, 0.03, 10, "high", True)]
+        if stage == "B":
+            self.candidates.append(at(0.10, 0.55, -0.2, 4, "low", False))
+        self.observe.update(status="done", have=10)
+
+    def _req_pallet_register(self, msg) -> dict:
+        if self._active():
+            return self._reply(msg, reason="mission_active")
+        if "candidate_id" not in msg:
+            return self._req_place({**msg, "item": "pallet", "id": msg.get("pallet_id")})
+        cand = next((c for c in self.candidates if c["candidate_id"] == msg["candidate_id"]), None)
+        if cand is None:
+            return self._reply(msg, reason="candidate_unknown")
+        self.targets_revision += 1
+        self.register_serial += 1
+        self.start_bound = None
+        self.registration = {"pallet_id": "P1", "candidate_id": cand["candidate_id"], "stage": cand["stage"], "valid": True,
+                             "targets_revision": self.targets_revision, "register_serial": self.register_serial,
+                             "pose": cand["pose"]}
+        self._start_check("pallet")
+        return self._reply(msg, targets_revision=self.targets_revision, register_serial=self.register_serial, stage=cand["stage"],
+                           scope="approach" if cand["stage"] == "B" else "insert", candidate_id=cand["candidate_id"], warnings=[])
+
+    def _req_operator_start(self, msg) -> dict:
+        now = {"pallet_id": "P1", "targets_revision": self.targets_revision, "register_serial": self.register_serial,
+               "still_serial": self.still_serial if self.stopped_confirmed else None}
+        if self.placed["pallet"] is None or any(msg.get(k) != v for k, v in now.items()):
+            return self._reply(msg, reason="start_binding_changed")
+        if self.handoff is not None and self.registration and self.registration["stage"] == "B":
+            return self._reply(msg, reason="b_inputs_unknown")  # that registration has ended in its handoff: C comes next
+        b = self.real_status()["b_confirm"]
+        if b is not None and msg.get("b_key") != b["key"]:
+            return self._reply(msg, reason="b_geometry_changed")
+        self.start_bound = {**now, "region": self.real_status()["register_region"]["region"]}
+        return self._reply(msg)
+
+    def _req_mission_submit(self, msg) -> dict:
+        if self._active():
+            return self._reply(msg, reason="busy")
+        if msg.get("targets_revision") != self.targets_revision:
+            return self._reply(msg, reason="stale_targets")
+        pal, drop = self.placed["pallet"], self.placed["drop"]
+        if pal is None or drop is None or msg.get("destination_id") != drop["id"]:
+            return self._reply(msg, reason="invalid")
+        if self.registration and msg.get("register_serial") != self.register_serial:
+            return self._reply(msg, reason="registration_changed")
+        if self.start_bound is None:
+            return self._reply(msg, reason="operator_start")
+        only = self.registration is not None and self.registration["stage"] == "B"
+        self.missions_created += 1
+        self.mission = {"mission_id": f"M-{self.missions_created:04d}", "pallet_id": "P1", "destination_id": drop["id"],
+                        "status": "running", "reason": None, "phase": "planning", "phase_t": 0.0, "approach_only": only}
+        self.handoff = None
+        self.end_reason = None
+        self._plan_job = self.executor.submit(judge_approach if only else judge, self._route_args())
+        self._set_mode("AUTO")
+        return self._reply(msg, mission_id=self.mission["mission_id"])
+
+    def _req_operator_answer(self, msg) -> dict:
+        if self.ask is None or msg.get("serial") != self.ask["serial"] or msg.get("kind") != self.ask["kind"]:
+            return self._reply(msg, reason="stale")
+        self.ask = None
+        if msg.get("verdict") == "confirm":
+            if msg["kind"] == "settled":
+                self._clear_delivered()
+            self._next_phase()
+        else:
+            self._end("failed", "operator_rejected")
+        return self._reply(msg)
+
+    # --------------------------------------------------------------------------------------------------- judgement
+    def _pose_of(self, item):
+        if item == "pallet" and self.registration:
+            return self.registration["pose"]
+        return self.placed[item] and self.placed[item]["pose"]
+
+    def _scene(self) -> dict:
+        pal = self.placed["pallet"]
+        return {"geometry": geometry_of(pal["kind"] if pal else "bundled"), "bounds": ZONE, "occupancy": self.occupancy}
+
+    def _truck(self) -> tuple:
+        return (self.pose.x_m, self.pose.y_m, self.pose.yaw_rad)
+
+    def _route_args(self) -> dict:
+        home = self.world.home
+        return {**self._scene(), "pallet": tuple(self._pose_of("pallet")), "drop": tuple(self._pose_of("drop")),
+                "truck": self._truck(), "home": (home.x_m, home.y_m, home.yaw_rad)}
+
+    def _start_check(self, item: str) -> None:
+        """The spots first (at once), then the route when both are placed and fine."""
+        spots = {k: self._pose_of(k) and tuple(self._pose_of(k)) for k in pc.ITEMS}
+        if self._job is not None:
+            self._job.cancel()  # a route not begun yet; one running is dropped when it ends
+        self.check, self._job = None, None
+        if not any(spots.values()):
+            return
+        got = pc.check_spots(**self._scene(), spots=spots, first=item, truck=self._truck())
+        self.check = {"path": [], **got, "rev": self.placement_rev}
+        if got["state"] == "ok" and all(spots.values()):
+            self.check.update(item=None, state="checking")
+            self._job = self.executor.submit(judge, self._route_args())
+
+    def _poll_check(self) -> None:
+        if self._job is None or not self._job.done():
+            return
+        job, self._job = self._job, None
+        self.check = {"path": [], **job.result()[0], "rev": self.placement_rev}
+
+    # ----------------------------------------------------------------------------------------------------- mission
+    def step(self, dt_s: float) -> None:
+        super().step(dt_s)
+        self._poll_check()
+        if self.observe and self.observe["status"] == "observing":
+            left = self.observe["until"] - self._now()
+            self.observe["have"] = min(9, int(10 * (1 - max(0.0, left) / OBSERVE_S)))
+            if left <= 0:
+                self._finish_observe()
+        if self.stopped_confirmed and not self._was_still:
+            self.still_serial += 1
+        self._was_still = self.stopped_confirmed
+
+    def _end(self, status: str, reason: str | None) -> None:
+        self.mission.update(status=status, reason=reason, phase=None)
+        self.end_reason, self.legs, self.ask = reason, [], None
+        self.applied_speed_mps = 0.0
+        self.start_bound = None
+        self._set_mode("PAUSED")
+
+    def _clear_delivered(self) -> None:
+        """It lies in the drop now, however the mission ends: the next one is placed anew (plan D2). The mission goes on
+        with the plan it has."""
+        self.placed["pallet"] = None
+        self._drop_recognition()
+        self.placement_rev += 1
+        self.targets_revision += 1
+        self.check, self._job = None, None
+
+    def _req_mission_cancel(self, msg) -> dict:
+        out = super()._req_mission_cancel(msg)
+        if out["t"] == "ack":
+            self.legs, self.ask, self.start_bound, self._plan_job = [], None, None, None
+        return out
+
+    def _next_phase(self) -> None:
+        names = [n for n, _ in PHASES]
+        i = names.index(self.mission["phase"]) + 1 if self.mission["phase"] in names else 0
+        if i and self.mission["approach_only"]:
+            self.handoff = {"pallet_id": "P1", "register_serial": self.register_serial}
+            self._drop_candidates()
+            return self._end("done", "approach_only_done")
+        if i >= len(PHASES):
+            return self._end("done", "complete")
+        self.mission.update(phase=names[i], phase_t=0.0)
+        leg = PHASES[i][1]
+        self.legs = [] if leg is None else self._points(getattr(self.planned, leg))
+
+    @staticmethod
+    def _points(result) -> list:
+        return [(float(p[0]), float(p[1]), float(p[2]), int(d)) for p, d in zip(result.poses, result.directions, strict=True)]
+
+    def _step_mission(self, dt_s: float) -> None:
+        m = self.mission
+        self.applied_speed_mps = 0.0
+        if m is None or m["status"] != "running":
+            return
+        m["phase_t"] += dt_s
+        if self._plan_job is not None:
+            if not self._plan_job.done():
+                return
+            answer, self.planned = self._plan_job.result()
+            self._plan_job = None
+            if not self.planned.success:
+                return self._end("failed", f"plan:{answer['status']}")
+            if not m["approach_only"]:
+                self.check = {**answer, "rev": self.placement_rev}
+            return self._next_phase()
+        if self.ask is not None:
+            return
+        phase = m["phase"]
+        if phase in ("lift", "lower"):
+            goal = ANSWER_LIFT_M if phase == "lift" else 0.0
+            self.lift_m += max(-0.03 * dt_s, min(0.03 * dt_s, goal - self.lift_m))
+            if abs(self.lift_m - goal) > 1e-6:
+                return
+        elif self.legs:
+            return self._drive(dt_s, SLOW_MPS if phase in ("insert", "extract", "withdraw") else SPEED_MPS)
+        if phase in ASKS:
+            self.ask_serial += 1
+            self.ask = {"kind": ASKS[phase], "serial": self.ask_serial}
+            return
+        self._next_phase()
+
+    def _drive(self, dt_s: float, speed: float) -> None:
+        left = speed * dt_s
+        while self.legs and left > 0:
+            x, y, yaw, d = self.legs[0]
+            gap = math.hypot(x - self.pose.x_m, y - self.pose.y_m)
+            if gap <= left:
+                self.pose, left = Pose(x, y, yaw), left - gap
+                self.legs.pop(0)
+            else:
+                f = left / gap
+                turn = math.atan2(math.sin(yaw - self.pose.yaw_rad), math.cos(yaw - self.pose.yaw_rad))
+                self.pose = Pose(self.pose.x_m + f * (x - self.pose.x_m), self.pose.y_m + f * (y - self.pose.y_m),
+                                 self.pose.yaw_rad + f * turn)
+                left = 0
+            self.applied_speed_mps = speed * d
+
+    def inject(self, kind: str) -> None:
+        if kind == "truck_to_stand":  # the page's camera step: the truck put on the marked spot
+            to = self.stand()
+            if to is None or self._active():
+                raise ValueError("truck_to_stand: place a pallet first")
+            self.pose, self.handoff = Pose(*to), None
+            return self._start_check("pallet")
+        super().inject(kind)

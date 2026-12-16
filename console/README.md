@@ -15,6 +15,7 @@
 
     python -m pip install -e '.[console]'
     python -m console.mock_vehicle --port 8765
+    python -m console.mock_vehicle --operating      # 실차 운영 화면: 지도에서 팔레트·내려놓을 자리 찍기
     # 브라우저: http://localhost:8765/
 
 게임패드는 브라우저가 보안 컨텍스트로 보는 `localhost`에서만 확실히 동작한다. 웹 시험에는 Node 18 이상이 필요하다.
