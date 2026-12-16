@@ -92,7 +92,8 @@ def operating_verdict(end: dict, closing, reason, results, *, mode: str, insert_
     """PR-c2 exit contract, the operating run's body verdict: ``end["verdict"]`` set (``done``, ``not_done`` or why a
     done run is no success), the end cause in ``end["reason"]`` never rewritten. Full transport: 0 only on
     ``mission_done`` with this claim's insert record closed. S10 as before: a confirmed closing at the deadline or a
-    signal. The last carrying mission decides (``mission_done``). A record missing its own fields (``end_fields_error``) is no clean run either way."""
+    signal. The last carrying mission decides (``mission_done``). A record missing its own fields
+    (``end_fields_error``) is no clean run either way."""
     if mode == "full":
         # the deadline and a signal too: a run that went on after its transport ends there (map placement D8)
         code, why = exit_verdict(closing, reason, results, ("mission_done", "deadline", "signal"), full_transport=True,

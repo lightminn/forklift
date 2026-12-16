@@ -425,6 +425,8 @@ class RealLoop:
         self.run_deadline_ns: int | None = None
         # map placement D8: the arbiter's stops counted at a mission's clean end; the same later: nobody pressed STOP since
         self._clean_end_stops: int | None = None
+        self._not_still: list = []  # what the last still judgement lacked (an operator check's dropped row names it)
+        self._checks_told = 0  # the core's operator_checks rows already in the record
         self.run_ends_ns: int | None = None  # the planned end, also while a mission puts the deadline off (status)
         self.run_stopping = None
         self.mission_time_budget_s = rca.MISSION_TIME_BUDGET_S
@@ -3730,13 +3732,16 @@ class RealLoop:
         self._look_serial += 1
         self._outstanding_kind = (self._look_serial, kind, self._motion_mcu_until)
         standing = False
-        if kind == "settled" and since is not None and self.host.health(now_ns).fresh and self.speed.valid:
+        lacks = [n for n, ok in (("commands_settled", kind == "settled" and since is not None),
+                                 ("link_fresh", self.host.health(now_ns).fresh), ("speed_valid", self.speed.valid)) if not ok]
+        if not lacks:
             until = self._motion_mcu_until
             after = [x for x in self.samples if until is None or x.state.mcu_time_us > until]
             lifts = [float(x.state.lift_m) for x in after]
             steady = bool(lifts) and all(math.isfinite(v) for v in lifts) \
                 and max(lifts) - min(lifts) <= self.port.lift_still_m
             standing = steady and counts_still(after, self.params)
+            lacks = [] if standing else ["lift_steady"] if not steady else ["wheels_still"]
         stand = standing and self.odom_continuous  # 5c-2 (6, 3): the MCU sample stand, no SLAM term
         if not stand:
             self.stand_since_ns = None
@@ -3745,9 +3750,12 @@ class RealLoop:
         sl = self.evidence.slam(now_ns)
         fresh_slam = sl.pose_reply_ns is not None and now_ns - sl.pose_reply_ns <= ra.SLAM_MAX_AGE_S * 1e9
         still = standing and self.odom_continuous and fresh_slam
+        self._not_still = lacks + [n for n, ok in (("odom_continuous", self.odom_continuous), ("slam_fresh", fresh_slam))
+                                   if not ok]
         lift = lifts[-1] if standing else None
         if still and self.still_since_ns is not None and self._span_moved():
             still = False  # the span ends here; the next still tick starts a new one with a new number
+            self._not_still = ["span_moved"]
         if not still:
             if self.still_since_ns is not None:
                 self._span_ended()
@@ -3797,6 +3805,16 @@ class RealLoop:
         if self.still_since_ns is not None:
             self._span_ended()
         self.still_since_ns = None
+
+    def _operator_check_rows(self) -> None:
+        """The operator's questions as they were put, answered or taken back into the run's record; one taken back with
+        what the stand or the lift lacked then (a question asked twice, HIL 2026-12-17, left no reason)."""
+        rows = self.core.state.get("operator_checks") or []
+        told, self._checks_told = self._checks_told if len(rows) >= self._checks_told else 0, len(rows)  # a new mission's list
+        for row in rows[told:]:
+            why = {"not_still": list(self._not_still), "lift_m": float(self.core.hooks.lift_position())} \
+                if str(row["event"]).startswith("dropped") else {}
+            self._emit({"t": "operator_check", **row, **why})
 
     def _span_ended(self) -> None:
         """A still span ended: on the D5-confirmation run a confirmation given in it and not yet used is void (the
@@ -3873,6 +3891,7 @@ class RealLoop:
         # PR-c2 C-hw: before the collection -- S10 ends on its lifted confirmation's tick and the end resets the core's
         # operator_checks (Codex PR-c2 impl round 1 P2-7)
         self._standstill_tick()
+        self._operator_check_rows()
         self._insert_depth_tick(now_ns)  # B3: as the standstill record, before the collection
         if self.placement is not None:  # before the collection too: its reset takes the settled answer with it
             try:

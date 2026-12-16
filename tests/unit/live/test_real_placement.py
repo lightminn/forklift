@@ -333,7 +333,8 @@ def test_an_answer_counts_for_the_question_it_was_given_to_and_never_for_the_nex
     left for the next mission's questions."""
     r = full_rig()
     r.core.hooks.operator_check = r.loop.operator_check  # the console's answers, not the rig's own
-    answered = []
+    answered, r.events = [], []
+    r.loop.events = r.events.append
 
     def submit(at):
         assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(at)})[0] is None
@@ -356,6 +357,10 @@ def test_an_answer_counts_for_the_question_it_was_given_to_and_never_for_the_nex
     assert r.core.operator_watch(r.now / 1e9) and stood  # the stand broke: the question goes with its answer
     assert answer("withdrawn", first) in ("no_operator_request", "stale_operator_request")
     again = question("withdrawn")
+    told = [e for e in r.events if e.get("t") == "operator_check" and e["kind"] == "withdrawn"]
+    assert [(e["serial"], e["event"]) for e in told[:3]] == [(first, "requested"), (first, "dropped:precondition"),
+                                                             (again, "requested")]
+    assert {"not_still", "lift_m"} <= set(told[1])  # what it was taken back for is in the record
     assert again == first + 1 and answer("withdrawn", again) is None
     run_until(r, lambda rec: len(r.loop.session.results) == 1)
     assert r.loop.session.results[0]["reason"] == "complete" and len(r.loop.placement.put) == 1
