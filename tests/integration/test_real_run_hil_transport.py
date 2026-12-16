@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -385,6 +386,7 @@ def test_the_layer_files_inside_free_value_runs_the_full_transport(mcu_model, tm
     (900 s) is well past the recorded completes (463 s) and the waits below outlast it."""
     out, state = tmp_path / "run", tmp_path / "state"
     out.mkdir()
+    os.environ["FORKLIFT_DIAG_RETURN_DIR"] = str(tmp_path / "diag")
     closed_record(state)
     run = Runner(mcu_model, out, duration_s=FULL_DURATION_S,
                  extra_args=[*args_for(state), "--layer-file-inside-free"], mode="default")

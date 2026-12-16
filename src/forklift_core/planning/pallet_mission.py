@@ -1696,11 +1696,32 @@ def plan_return_leg(
     slot_props = scenario_props(scenario, "slot") if backoff_slot_props is None else list(backoff_slot_props)
     if backoff_straight_clearance_m is not None:
         slot_props = list(obstacles) + slot_props  # D3: a contact-checked straight is also kept off every leg obstacle
-    return _backed_off(start_rear, plan_from(start_rear), plan_from, obstacles, footprint, bounds,
-                       travel_config.clearance_m, slot_props,
-                       config.clearance_m if backoff_straight_clearance_m is None else float(backoff_straight_clearance_m),
-                       return_start_backoff_m, occupancy,
-                       boxed_config=travel_config if return_start_backoff_boxed else None)
+    out = _backed_off(start_rear, plan_from(start_rear), plan_from, obstacles, footprint, bounds,
+                      travel_config.clearance_m, slot_props,
+                      config.clearance_m if backoff_straight_clearance_m is None else float(backoff_straight_clearance_m),
+                      return_start_backoff_m, occupancy,
+                      boxed_config=travel_config if return_start_backoff_boxed else None)
+    _diag_return(start_rear, obstacles, footprint, bounds, travel_config.clearance_m, slot_props, occupancy,
+                 return_start_backoff_m, out)
+    return out
+
+
+def _diag_return(start, obstacles, footprint, bounds, clearance_m, slot_props, occupancy, limit_m, out) -> None:
+    """DIAGNOSTIC BRANCH ONLY (return stall, 2026-12-17): every return replan asked with a backoff, as the worker saw
+    it, one pickle each under FORKLIFT_DIAG_RETURN_DIR. The plan is not touched."""
+    import os
+    import pickle
+
+    where = os.environ.get("FORKLIFT_DIAG_RETURN_DIR")
+    if not where or limit_m <= 0.0:
+        return
+    os.makedirs(where, exist_ok=True)
+    now = time.monotonic_ns()
+    with open(os.path.join(where, f"return_{now}_{os.getpid()}.pkl"), "wb") as f:
+        pickle.dump({"monotonic_ns": now, "start": (start.x_m, start.y_m, start.yaw_rad), "obstacles": list(obstacles),
+                     "footprint": footprint, "bounds": bounds, "clearance_m": clearance_m, "slot_props": list(slot_props),
+                     "occupancy": occupancy, "limit_m": limit_m, "status": out.status,
+                     "start_backoff": getattr(out, "start_backoff", None)}, f)
 
 
 # Return-leg forward preference (2026-10-12, user: prefer driving forward; plan
