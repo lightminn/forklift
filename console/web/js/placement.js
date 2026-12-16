@@ -18,6 +18,8 @@ const AT_DROP = ["withdraw", "settle", "return_home", "home_settle"];
 export const placementOf = (status) => status?.placement ?? null;
 export const missionActive = (status) => ACTIVE.includes(status?.mission?.status);
 export const MODE_TEXT = { AUTO: "자동 주행", PAUSED: "대기", STOPPED: "정지됨" };
+// Latched by nothing but a mission's own clean end: the next start's press rearms first (plan D8).
+export const startRearms = (status) => Boolean(status?.permit?.start_rearms);
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 // On the forks: from the lift to the lowering's confirmed end, which takes the pallet off the map.
@@ -29,7 +31,7 @@ export function displayState(status) {
   if (!map) return null;
   const carried = onForks(status);
   return { pose: map.pose ? { ...map.pose, frame: "map" } : null, site_map: map.site_map ?? null, view: { frame: "map" },
-    mode: status.mode, mode_text: MODE_TEXT[status.mode] ?? null, mission: null, load: carried ? { state: "loaded", pallet_id: status.placement?.pallet?.id } : null };
+    mode: status.mode, mode_text: MODE_TEXT[startRearms(status) ? "PAUSED" : status.mode] ?? null, mission: null, load: carried ? { state: "loaded", pallet_id: status.placement?.pallet?.id } : null };
 }
 
 export function sizeOf(placement, item = "pallet") {
@@ -108,6 +110,22 @@ export function hitItem(view, w, h, items, px, py) {
       && Math.abs(-dx * s + dy * c) <= (it.size.width_m / 2) * view.scale + BODY_PAD_PX) return { item, part: "body" };
   }
   return null;
+}
+
+// The pallets earlier missions put down that lie there still (plan D8); one under the placed pallet or the drop is that
+// pallet, or is gone.
+export const putDown = (status) => (placementOf(status)?.put_down ?? []).filter((p) => !p.under);
+const dropReused = (status) => (placementOf(status)?.put_down ?? []).some((p) => p.under === "drop");
+const PUT_HIT_PX = 13;
+// Where the mark that takes one off the map stands: its upper right corner on the screen.
+export function putMark(view, w, h, pose, size) {
+  const [x, y] = worldToScreen(view, w, h, pose[0], pose[1]);
+  const [c, s] = [Math.abs(Math.cos(pose[2])), Math.abs(Math.sin(pose[2]))];
+  return [x + ((c * size.depth_m + s * size.width_m) / 2) * view.scale, y - ((s * size.depth_m + c * size.width_m) / 2) * view.scale];
+}
+export function putHit(view, w, h, status, px, py) {
+  const size = sizeOf(placementOf(status));
+  return putDown(status).find((p) => { const [x, y] = putMark(view, w, h, p.pose, size); return Math.hypot(px - x, py - y) <= PUT_HIT_PX; })?.id ?? null;
 }
 
 export function dragItem(hit, pose, view, w, h, down, now) {
@@ -233,6 +251,7 @@ export function nextStep(ctx) {
   if (["camera", "start"].includes(step.key)) { // a spot kept from an earlier run: somebody may have moved the pallet
     const items = shownItems(ctx.status, ctx.targets);
     const old = ["pallet", "drop"].filter((i) => items[i]?.last).map((i) => ITEM_TEXT[i]);
+    if (dropReused(ctx.status)) step.text = ["내려놓을 자리에 지난번에 내려놓은 팔레트가 있습니다 · 치웠으면 그대로, 아니면 다시 찍으세요", step.text].filter(Boolean).join(" · ");
     if (old.length) step.text = [`지도의 ${old.join(" · ")}는 지난번에 놓은 자리입니다 · 바뀌었으면 다시 찍으세요`, step.text].filter(Boolean).join(" · ");
   }
   const c = placementOf(ctx.status)?.check;
@@ -257,7 +276,7 @@ function stepOf(ctx) {
   }
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
-  if (status.mode === "STOPPED" || status.permit?.state === "LATCHED") {
+  if ((status.mode === "STOPPED" || status.permit?.state === "LATCHED") && !startRearms(status)) {
     return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
   }
   if (Number.isInteger(status.relocalize_generation)) {

@@ -90,6 +90,9 @@ class OperatingVehicle(MockVehicle):
         self.camera, self.bypassed = camera, set()
         self.placed: dict = {"pallet": None, "drop": None}
         self.placement_rev = 0
+        self.put_down: list = []  # what earlier missions put down, there still (plan D8)
+        self._puts = 0
+        self._latch = None  # (how the last mission ended, its control_gen): the truck stays locked until a rearm
         self.last_kind = "bundled"  # offered for the next pallet; also the drop's size while none is placed
         self.check = None
         self._job: Future | None = None  # the route search; replaced on every new placement, so an old answer is dropped
@@ -139,6 +142,12 @@ class OperatingVehicle(MockVehicle):
     def _reliable(self, client_id, msg, conn_id):
         if msg["t"] == "place" and self._active():
             return self._reply(msg, reason="mission_active")
+        if msg["t"] in REQUESTS and self.mode == "STOPPED":
+            self.mode = "PAUSED"  # the truck takes these locked too: only the mission waits for the rearm
+            try:
+                return super()._reliable(client_id, msg, conn_id)
+            finally:
+                self.mode = "STOPPED"
         return super()._reliable(client_id, msg, conn_id)
 
     def _active(self) -> bool:
@@ -210,7 +219,9 @@ class OperatingVehicle(MockVehicle):
         return {
             "t": "real_status", "session_epoch": self.session_epoch, "control_gen": self.control_gen,
             "lease": {"holder": self.lease["client_id"] if self.lease else None},
-            "permit": {"state": "ARMED" if self._active() else "OFF", "reason": None},
+            "permit": {"state": "ARMED" if self._active() else "LATCHED" if self._latch else "OFF",
+                       "reason": self._latch and self._latch[0],
+                       "start_rearms": self._latch is not None and self._latch[1:] == ("done", self.control_gen)},
             "mission": {"status": m["status"] if m else "idle", "mission_id": m["mission_id"] if m else None,
                         "phase": m["phase"] if m else None, "end_reason": self.end_reason},
             "operator_request": dict(self.ask) if self.ask else None, "field_recovery": None,
@@ -230,12 +241,17 @@ class OperatingVehicle(MockVehicle):
                 "kinds": [{"id": k, "label": v[0], "depth_m": v[1], "width_m": v[2], "support": v[3]} for k, v in KINDS.items()],
                 "supports": [{"id": k, "label": v[0], "surface_m": v[1]} for k, v in SUPPORTS.items()],
                 "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
+                "put_down": [{**q, "under": self._under(q)} for q in self.put_down],
                 "start_bypass": [] if self.camera or self.bypassed else ["d5_pocket"], "check": self.check},
         }
 
     # ---------------------------------------------------------------------------------------------------- requests
     def _req_place(self, msg) -> dict:
         item, pose = msg["item"], msg.get("pose")
+        if item == "pallet" and pose is None and any(q["id"] == msg["id"] for q in self.put_down):
+            self.put_down = [q for q in self.put_down if q["id"] != msg["id"]]
+            self.placement_rev += 1
+            return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and msg["id"] != "P1":
             return self._reply(msg, reason="unknown_pallet")
         if pose is None:
@@ -258,6 +274,21 @@ class OperatingVehicle(MockVehicle):
         self._start_check(item)
         out = {"placement_rev": self.placement_rev, "targets_revision": self.targets_revision}
         return self._reply(msg, **out, **({"register_serial": self.register_serial} if item == "pallet" else {}))
+
+    def _under(self, put: dict) -> str | None:
+        """The placed item over it: the pallet (it is that one), or the drop (somebody took it away)."""
+        for item, near in (("pallet", 0.15), ("drop", 0.35)):
+            at = self.placed["pallet"] and self.placed[item]  # with none placed it lies where it was put
+            if at and math.dist(at["pose"][:2], put["pose"][:2]) < near:
+                return item
+        return None
+
+    def _req_rearm(self, msg) -> dict:
+        out = super()._req_rearm(msg)
+        if out["t"] == "ack":
+            self._latch = None
+            out["control_gen"] = self.control_gen
+        return out
 
     def _drop_candidates(self) -> None:
         self.candidates, self.observe = [], None
@@ -440,11 +471,15 @@ class OperatingVehicle(MockVehicle):
         self.end_reason, self.legs, self.ask = reason, [], None
         self.applied_speed_mps = 0.0
         self.start_bound = None
-        self._set_mode("PAUSED")
+        self._set_mode("STOPPED")  # as the truck: each mission's end locks it
+        self._latch = (f"mission_end:{reason}", status, self.control_gen)
 
     def _clear_delivered(self) -> None:
         """It lies in the drop now, however the mission ends: the next one is placed anew (plan D2). The mission goes on
         with the plan it has."""
+        self.put_down = [q for q in self.put_down if self._under(q) is None]  # (the placed pallet is still set here)
+        self._puts += 1
+        self.put_down.append({"id": f"P1-{self._puts + 1}", "pose": list(self.placed["drop"]["pose"])})
         self.placed["pallet"] = None
         self._drop_recognition()
         self.placement_rev += 1

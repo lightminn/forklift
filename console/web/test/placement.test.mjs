@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
@@ -252,4 +252,28 @@ test("the run's time left is shown, and past it that the job under way is still 
   assert.equal(leftText(base({ run_left_s: 30 })), "운영 시간이 1분도 남지 않았습니다");
   assert.match(leftText(base({ run_left_s: 0, mission: { status: "running", phase: "transport" } })), /이 작업을 끝까지 한 뒤 꺼집니다/);
   assert.match(leftText(base({ run_left_s: 0 })), /꺼지고 있습니다/);
+});
+
+test("a mission's own clean end is released by the next start; anything else asks for it", () => {
+  const latched = (more) => base({ mode: "STOPPED", permit: { state: "LATCHED", reason: "mission_end:complete", ...more } });
+  assert.equal(step(latched({ start_rearms: true })).key, "camera");
+  assert.equal(step(latched({ start_rearms: true }), { skipCamera: 4 }).key, "start");
+  assert.equal(step(latched({ start_rearms: false })).key, "rearm");
+  assert.equal(step(latched({})).key, "rearm"); // a vehicle that does not say
+  const map = { pose: null, site_map: null };
+  assert.equal(displayState({ ...latched({ start_rearms: true }), map }).mode_text, "대기");
+  assert.equal(displayState({ ...latched({}), map }).mode_text, "정지됨");
+});
+
+test("what was put down before is on the map with a mark that takes it off, unless something is placed over it", () => {
+  const s = base();
+  s.placement.put_down = [{ id: "P1-2", pose: [5, 4, Math.PI / 2], under: null }, { id: "P1-3", pose: [6, 1, 0], under: "drop" }];
+  assert.deepEqual(putDown(s).map((p) => p.id), ["P1-2"]);
+  const [x, y] = putMark(view, W, H, [5, 4, Math.PI / 2], size);
+  near([x, y], [P(5.15, 4.2).x, P(5.15, 4.2).y]);
+  assert.equal(putHit(view, W, H, s, x + 5, y - 5), "P1-2");
+  assert.equal(putHit(view, W, H, s, P(5, 4).x, P(5, 4).y), null);
+  assert.match(step(s).text, /^내려놓을 자리에 지난번에 내려놓은 팔레트가 있습니다/); // said, not asked
+  s.placement.put_down.pop();
+  assert.doesNotMatch(step(s).text, /지난번에 내려놓은/);
 });

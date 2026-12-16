@@ -141,7 +141,7 @@ class MapPlacement:
         return self.pallet is not None and math.dist(put["pose"][:2], self.pallet["pose"][:2]) < min(self.size) / 2
 
     def _in_drop(self, put: dict) -> bool:
-        """The next drop lies over it: the operator placed it there, so it is not there any more (the page says so)."""
+        """The drop lies over it. With the next pallet placed that says it is not there any more (the page says so)."""
         half = (self.size[0] / 2, self.size[1] / 2)
         return self.drop is not None and not self._is_pick(put) and bool(obb_overlap(
             [put["pose"][:2]], half, [put["pose"][2]], self.drop["pose"][:2], half, self.drop["pose"][2])[0])
@@ -153,7 +153,8 @@ class MapPlacement:
         if self._synced == (self.rev, was):
             return  # each tick between missions: nothing moved
         own = tb.pallets[self.pallet_id]
-        self.under = {p["id"]: "pallet" if self._is_pick(p) else "drop" if self._in_drop(p) else None for p in self.put}
+        self.under = {p["id"]: "pallet" if self._is_pick(p) else "drop" if self.pallet is not None and self._in_drop(p)
+                      else None for p in self.put}
         want = {}
         for p in self.put:
             here = (own.state == "delivered" and own.pose is not None

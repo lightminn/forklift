@@ -302,6 +302,7 @@ def test_the_next_pallet_goes_in_the_same_run_and_the_one_put_down_stays_on_the_
     (first,) = pl.put
     permit = status(r)["permit"]
     assert (permit["state"], permit["start_rearms"]) == ("LATCHED", True)
+    assert status(r)["placement"]["put_down"][0]["under"] is None
     assert first["id"] not in book.pallets  # the run's own name says it there until the next pick takes that name
     r.say("rearm")
     r.tick(3)

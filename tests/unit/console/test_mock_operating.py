@@ -37,6 +37,8 @@ class Rig:
 
     def start(self):
         s = self.status()
+        if s["permit"]["start_rearms"]:  # the page's one press (plan D8)
+            assert self.ask("rearm")["control_gen"] == self.v.control_gen
         bound = {k: s[k] for k in ("targets_revision", "register_serial", "still_serial")}
         if s["b_confirm"]:
             bound["b_key"] = s["b_confirm"]["key"]
@@ -228,3 +230,29 @@ def test_the_suggested_move_starts_from_the_pose_that_was_judged(rig):
     x, y, yaw = c["pose"]
     rig.ask("place", item="pallet", id="P1", pose=[x + c["move"][0], y + c["move"][1], yaw])
     assert rig.status()["placement"]["check"]["state"] == "ok"
+
+
+def test_the_next_pallet_goes_at_one_press_and_the_one_put_down_stays_on_the_map(rig):
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    rig.ask("place", item="drop", id="D1", pose=[4.6, 1.2, -math.pi / 2])
+    rig.run(0.2)
+    rig.start()
+    rig.finish()
+    s = rig.status()
+    assert s["mode"] == "STOPPED" and s["permit"] == {"state": "LATCHED", "reason": "mission_end:complete", "start_rearms": True}
+    (put,) = s["placement"]["put_down"]
+    assert put["pose"] == pytest.approx([4.6, 1.2, -math.pi / 2], abs=1e-3) and put["under"] is None
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    assert rig.status()["placement"]["put_down"][0]["under"] == "drop"  # the old drop again: the page says what lies there
+    rig.ask("place", item="drop", id="D1", pose=[3.6, 1.2, -math.pi / 2])
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    assert rig.status()["placement"]["put_down"][0]["under"] is None
+    rig.run(0.2)
+    assert rig.start()["t"] == "ack"
+    rig.finish()
+    assert rig.status()["mission"]["end_reason"] == "complete"
+    assert len(rig.status()["placement"]["put_down"]) == 2
+    assert rig.ask("place", item="pallet", id=put["id"], pose=None)["t"] == "ack"
+    assert [q["id"] for q in rig.status()["placement"]["put_down"]] != [put["id"]]
+    rig.ask("stop")
+    assert rig.status()["permit"]["start_rearms"] is False  # the operator's own stop is released by itself
