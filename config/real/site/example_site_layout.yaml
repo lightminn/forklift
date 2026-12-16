@@ -2,8 +2,10 @@
 # (not hashed by the registration). Same site frame as the site record; ids unique across pallets and drop slots.
 kind: site_layout/1
 site: hall-a                 # the site record's name
-pallets:                     # the pallet's centre and the direction its fork pockets face; measured size
-  - {id: P1, type: s10_pallet, xy: [4.5, 1.0], yaw_deg: 180.0, depth_m: 0.4, width_m: 0.3, surface_m: 0.0}
+# yaw_deg (both): the heading the truck DRIVES IN with to put its forks in the pockets (0 = the start heading +x, 90 =
+# left +y), not the side the pockets face -- the opposite value puts the approach on the far side of the pallet
+pallets:                     # the pallet's centre, the drive-in heading, the measured size
+  - {id: P1, type: s10_pallet, xy: [4.5, 1.0], yaw_deg: 0.0, depth_m: 0.4, width_m: 0.3, surface_m: 0.0}
 drop_slots:
   - {id: D1, xy: [4.0, -1.5], yaw_deg: -90.0, surface_m: 0.0}
 fixed_objects:               # boxes and posts inside the zone that stay (a person-sized one is not a person)
