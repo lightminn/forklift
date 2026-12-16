@@ -965,8 +965,8 @@ def _transport_search(start, goal, props, footprint, bounds, config, *, occupanc
 RETURN_START_BACKOFF_STEP_M = 0.01
 RETURN_START_BACKOFF_PAD_M = 0.03
 RETURN_START_BACKOFF_CAP_M = 0.30
-# a limit past this one (the real blocked return's 1.20 m, 2026-12-17) keeps the prefixes this one gave: where the first
-# clear distance already fits here the pad is still cut here, so a return that worked plans from the same pose
+# a limit past this one (the real blocked return's 1.20 m, 2026-12-17) is taken only where this one gives no return
+# (_backed_off): a return that worked under it stays the same plan
 RETURN_START_BACKOFF_NEAR_M = 0.60
 
 
@@ -1005,8 +1005,7 @@ def return_start_backoff(start: Pose2D, obstacles, footprint: Footprint, bounds:
             break
     if advice is None:
         return {**record, "status": "unmet:no_advice"}
-    near = RETURN_START_BACKOFF_NEAR_M if advice + step_m <= RETURN_START_BACKOFF_NEAR_M + 1e-9 else limit_m
-    length = round(min(advice + pad_m, last, limit_m, near), 6)
+    length = round(min(advice + pad_m, last, limit_m), 6)
     record.update(advice_m=advice, last_m=last)
     if length < advice + step_m - 1e-9:
         return {**record, "status": "unmet:clipped"}
@@ -1039,6 +1038,11 @@ def _backed_off(start: Pose2D, direct: PlanResult, plan_from, obstacles, footpri
     boxed = boxed_config is not None and boxed_start(direct)
     if limit_m <= 0.0 or (direct.status != "invalid_start" and not boxed):
         return direct
+    if limit_m > RETURN_START_BACKOFF_NEAR_M:
+        near = _backed_off(start, direct, plan_from, obstacles, footprint, bounds, clearance_m, slot_props,
+                           straight_clearance_m, RETURN_START_BACKOFF_NEAR_M, occupancy, boxed_config=boxed_config)
+        if near.success:
+            return near
     record = return_start_backoff(start, obstacles, footprint, bounds, clearance_m, slot_props, straight_clearance_m,
                                   limit_m, occupancy=occupancy, first_step_config=boxed_config)
     if boxed_config is not None:

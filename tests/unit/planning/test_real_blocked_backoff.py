@@ -148,7 +148,7 @@ def test_a_stand_farther_ahead_of_the_box_backs_off_within_the_operating_limit(s
 
 def test_a_stand_the_old_limit_freed_keeps_its_prefix():
     """Codex 2026-12-17: 1 cm more of pad turned this return (reverse all the way, 1.96 m) into a 4.46 m one with two
-    direction changes; where the first clear distance fits 0.60 m the prefix and the path stay the old limit's."""
+    direction changes; a return the 0.60 m limit gives stays that plan."""
     start = (1.93, 0.34002, 0.195)
     occ_ = stall_occupancy(start=start, age_s=AGED_S)
     a, b = (plan(occ_, start, return_start_backoff_m=m, backoff_straight_clearance_m=0.0)
@@ -156,6 +156,18 @@ def test_a_stand_the_old_limit_freed_keeps_its_prefix():
     assert a.success and b.success and 0.57 < a.start_backoff["advice_m"] <= 0.59
     assert b.start_backoff["length_m"] == a.start_backoff["length_m"] == 0.60
     assert np.array_equal(a.poses, b.poses) and np.array_equal(a.directions, b.directions)
+
+
+def test_a_cut_prefix_with_no_return_from_its_end_is_taken_uncut():
+    """Codex 2026-12-17: clear at 0.59 m, but no path from the 0.60 m cut; the uncut 0.62 m prefix comes home."""
+    start = (1.8955, 0.3334, 0.209)
+    occ_ = stall_occupancy(start=start, age_s=AGED_S)
+    old = plan(occ_, start, return_start_backoff_m=0.60, backoff_straight_clearance_m=0.0)
+    assert not old.success and old.start_backoff["status"].startswith("unmet:search_")
+    got = plan(occ_, start, return_start_backoff_m=operating_limit_m(), backoff_straight_clearance_m=0.0)
+    assert got.success and got.start_backoff["length_m"] == pytest.approx(0.62)
+    status, _, zero_ticks = drive_home(got, start, 0.0, occ_.occupied)
+    assert status == "arrived" and zero_ticks == 0
 
 
 @pytest.mark.parametrize("start", FAR_STANDS)
