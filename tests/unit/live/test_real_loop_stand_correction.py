@@ -142,3 +142,23 @@ def test_an_approach_that_begins_inside_the_pockets_stand_holds_on_the_received_
         if r.core.ms.phase == "lift" or r.core.commands.end_reason is not None:
             break
     assert r.core.ms.phase == "lift" and r.tracker.applied[0] == late, r.core.commands.end_reason
+
+
+def test_a_leg_whose_end_is_at_the_truck_judges_its_arrival_on_the_received_correction():
+    """Codex on #948: 6 mm from the goal at a stand that kept 20 mm back -- the arrival (8 mm) was judged on the older
+    pose and then shifted: a return home ended 25 mm off without driving."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, plan=Plan(0.006, 0.436),
+            core_options={"known_approach_late_hold": True})
+    r.start()
+    r.submit()
+    late = r.slam.correction = (-0.02, 0.0, 0.0)
+    was = None
+    for _ in range(1500):
+        r.tick()
+        ph = r.core.ms.phase
+        if was == "approach" and ph != "approach" or r.core.commands.end_reason is not None:
+            break
+        was = ph
+    x = r.loop.odom_pose[0] + late[0]
+    assert r.tracker.applied[0] == late and r.core.commands.end_reason is None, r.core.commands.end_reason
+    assert was == "approach" and abs(x - 0.006) <= 0.0085, x

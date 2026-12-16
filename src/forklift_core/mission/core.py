@@ -3639,6 +3639,17 @@ class MissionCore:
             self.hooks.dump_tracking("timeout", ms.last_tracking)
         self.hooks.require(elapsed < limit, f"Tracking timeout in {ms.phase}")
 
+    def _goal_hold_due(self, signed_speed: float) -> bool:
+        """The phase's final goal is within the SLAM hold's window (``follow``'s last rule)."""
+        ms = self.ms
+        return (
+            ms.phase in ("observe", "approach", "transport", "return_home")
+            and self.trackers[ms.phase].remaining_to_goal_m()
+            <= max(0.5 + signed_speed**2 / (2 * self.settings["drive_acceleration_mps2"]),
+                   self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M
+                   if ms.phase == "approach" and self.late_approach_hold() else 0.0)
+        )
+
     def follow(self, t: float, rear, signed_speed: float, dt: float) -> SimpleNamespace:
         """The follower's tick: the time limit, the tracker update and the rules that rewrite its result
         before anything else reads it -- the cusp heading holds' records, a re-observation stand, an
@@ -3656,6 +3667,12 @@ class MissionCore:
         real_diag_ = self.real_transport_core()
         if real_diag_:
             trackers[ms.phase].keep_endpoint = True  # D1: the update's own leg-end judgement (records only)
+        if slam is not None and getattr(slam["tracker"], "stand_odom", None) is not None \
+                and slam["tracker"].mode == "tracking" and self._goal_hold_due(signed_speed):
+            # the real truck at a stand this near the goal: the correction its stand kept back goes in before the
+            # follower reads the pose -- an arrival is judged and held on the latest one (Codex on #948)
+            if self.slam_stand(t, False):
+                rear = hooks.slam_rear(t)
         tracking = trackers[ms.phase].update(rear, signed_speed, dt)
         if real_diag_:
             tr_ = trackers[ms.phase]
@@ -3717,12 +3734,8 @@ class MissionCore:
         if (
             slam is not None
             and not retry_stand_
-            and ms.phase in ("observe", "approach", "transport", "return_home")
             and slam["tracker"].mode == "tracking"
-            and trackers[ms.phase].remaining_to_goal_m()
-            <= max(0.5 + signed_speed**2 / (2 * settings["drive_acceleration_mps2"]),
-                   self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M
-                   if ms.phase == "approach" and self.late_approach_hold() else 0.0)
+            and self._goal_hold_due(signed_speed)
         ):
             # The window grows with the braking distance (Codex v3.5 P2:
             # a correction at 0.507 m and 0.55 m/s left no room to stop).
