@@ -22,7 +22,7 @@ def _empty(rev: int, state: str) -> dict:
 
 @dataclass(frozen=True)
 class _Ask:
-    key: tuple  # (placement rev, the truck's place known, how often it was lost or found)
+    key: tuple  # (placement rev, the truck's place known, how often it was lost or found, where the pallet is)
     first: str
     spots: dict
     truck: tuple | None
@@ -45,8 +45,11 @@ class PlacementJudge:
         self._answer: tuple | None = None  # (the question, ok, the result or why): the other way round
         self._read: tuple | None = None  # the newest answer the tick has seen
         self._wake, self._closing = threading.Event(), threading.Event()
-        self._thread = threading.Thread(target=self._serve, name="placement-judge", daemon=True)
-        self._thread.start()
+        self._thread, self._broken = threading.Thread(target=self._serve, name="placement-judge", daemon=True), None
+        try:
+            self._thread.start()
+        except RuntimeError as err:  # no thread to be had: no judgement, and the run goes on
+            self._thread, self._broken = None, f"RuntimeError: {err}"
 
     # --- the tick's side: nothing here waits ----------------------------------------------------------------------
     def tick(self, *, rev: int, first: str, spots: dict, truck, idle: bool, standing: bool) -> None:
@@ -54,14 +57,21 @@ class PlacementJudge:
         known; ``idle``: no mission runs (none is asked in one, an answer is still taken)."""
         was = self._key
         turn = 0 if was is None else was[2] + (was[1] != (truck is not None))
-        self._key = (rev, truck is not None, turn)
+        pallet = spots.get("pallet")  # the camera's registration moves it under the same rev
+        self._key = (rev, truck is not None, turn, None if pallet is None else tuple(float(v) for v in pallet))
         if not any(spots.values()):
             self.check = None
             return
         if self.check is None or (was != self._key and self._failed != rev):
             self.check = _empty(rev, "checking")  # placed again, or the truck's place lost or found: judged anew
         self._take()
-        if idle and self._failed != rev and self._due(truck, standing):
+        if not idle:
+            if self._judged is not self._asked:
+                self._want = self._asked = None  # one not begun yet is withdrawn; asked again after the mission
+            return
+        if self._failed != rev and self._broken is not None:
+            self._failed, self.failure, self.check = rev, (rev, self._broken), _empty(rev, "failed")
+        if self._failed != rev and self._due(truck, standing):
             self._asked = self._want = _Ask(
                 self._key, first, {k: None if v is None else tuple(float(x) for x in v) for k, v in spots.items()},
                 None if truck is None else tuple(float(v) for v in truck))
@@ -95,7 +105,8 @@ class PlacementJudge:
     def close(self) -> None:
         self._closing.set()
         self._wake.set()
-        self._thread.join(timeout=CLOSE_WAIT_S)  # a process still starting is left to its daemon thread
+        if self._thread is not None:
+            self._thread.join(timeout=CLOSE_WAIT_S)  # a process still starting is left to its daemon thread
 
     # --- the thread's side ----------------------------------------------------------------------------------------
     def _serve(self) -> None:
@@ -104,14 +115,15 @@ class PlacementJudge:
             while True:
                 self._wake.wait()
                 self._wake.clear()
-                while not self._closing.is_set() and self._want is not done:
-                    ask = self._want
+                while not self._closing.is_set() and (ask := self._want) is not None and ask is not done:
                     try:
                         if path is None:
                             path = self._write_scene()
                         if worker is None:
                             worker = self._make()
                             ask = self._want  # placed again while it started: only the newest is judged
+                            if ask is None:
+                                break  # a mission began meanwhile
                         done, value = ask, self._judge(worker, ask, path)
                         if value is not None:
                             self._answer = (ask, True, value)

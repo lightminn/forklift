@@ -35,7 +35,8 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     c.fillText(text, x, y + 0.5);
     c.textBaseline = "alphabetic";
   };
-  const check = p.check && p.check.rev === p.rev && !local ? p.check : null;
+  // once a mission has adopted its own path that one is drawn (map.js), not the preview from before the start
+  const check = p.check && p.check.rev === p.rev && !local && !status.case_a_view ? p.check : null;
 
   if (check?.path?.length > 1) {
     for (const dir of [1, -1]) {
