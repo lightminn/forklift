@@ -87,6 +87,7 @@ class Cluster:
     range_votes: tuple = ()      # (gate, member count) for the record
     members: int = 0
     reasons: tuple = ()          # (reason, count) over the members, evidence-only and blocked counted too
+    reads: tuple = field(default=(), compare=False, repr=False)  # (frame, Entry) of each vote: which readings it is
 
 
 @dataclass(frozen=True)
@@ -326,7 +327,7 @@ def _cluster_of(votes, members, rng: Range, *, n, share, lo, hi, deck_depth_m, l
                 rv[why] = rv.get(why, 0) + 1
     return Cluster(*pose, len(votes), through, confidence="low" if low else "high", flags=tuple(sorted(flags)),
                    shape=any(_shape(e) for _, e in votes), blocked=blocked,
-                   registrable=not flags & set(GATES), range_votes=tuple(sorted(rv.items())), members=len(members),
+                   registrable=not flags & set(GATES), range_votes=tuple(sorted(rv.items())), members=len(members), reads=tuple(votes),
                    reasons=tuple(sorted(reasons.items())))
 
 
@@ -475,32 +476,43 @@ def _one_per_object(rows, deck_depth_m: float, dropped: dict) -> list:
 OTHER_MIN_FRAMES = 2  # one frame's reading alone is no obstacle
 
 
+@dataclass(frozen=True)
+class Seen:
+    """An object read as a pallet, wherever it stands: its face in the reads' frame and the readings it is."""
+    face: tuple
+    reads: tuple  # (frame, Entry) each
+
+
 def seen_pallets(reads, *, deck_depth_m: float) -> tuple:
-    """Every object read as a pallet, wherever it stands (plan 2026-12-17: what the paths keep clear of, whatever the
-    placement range says): ((x, y, yaw) of its face, frames) each, in the reads' frame. The readings of different
-    frames with their pallet centre within ``SAME_OBJECT_M`` of an object's first are that object; two in one frame
-    are two. A face judged not to be a pallet's is left out, a blocked opening is not."""
+    """Every object read as a pallet in ``OTHER_MIN_FRAMES`` frames (plan 2026-12-17: what the paths keep clear of,
+    whatever the placement range says). Frame by frame, the readings with their pallet centre within ``SAME_OBJECT_M``
+    of an object's first are that object, the nearest pairs first and one to one -- two in one frame are two, in
+    whatever order they came (Codex round 3 P1). A face judged not to be a pallet's is left out, a blocked opening is
+    not."""
     not_one = set(HARD_REASONS) - {"opening_blocked"}
-    groups: list[dict] = []
+    groups: list[tuple] = []  # (the first's centre, [(frame, Entry)])
     for k, r in enumerate(reads):
-        for e in r.entries:
-            if e.evidence_only or set(e.reasons) & not_one or not all(math.isfinite(v) for v in (e.x, e.y, e.yaw)):
-                continue
-            px, py, _ = pallet_centre((e.x, e.y, e.yaw), deck_depth_m)
-            near = [(math.hypot(px - g["at"][0], py - g["at"][1]), i) for i, g in enumerate(groups) if k not in g["e"]]
-            d, i = min(near, default=(math.inf, -1))
-            if d <= SAME_OBJECT_M:
-                groups[i]["e"][k] = e
-            else:
-                groups.append({"at": (px, py), "e": {k: e}})
+        new = [(pallet_centre((e.x, e.y, e.yaw), deck_depth_m), e) for e in r.entries
+               if not e.evidence_only and not set(e.reasons) & not_one
+               and all(math.isfinite(v) for v in (e.x, e.y, e.yaw))]
+        pairs = sorted((math.hypot(at[0] - g[0][0], at[1] - g[0][1]), i, j)
+                       for i, g in enumerate(groups) for j, (at, _) in enumerate(new))
+        took, used = set(), set()
+        for d, i, j in pairs:
+            if d <= SAME_OBJECT_M and i not in took and j not in used:
+                groups[i][1].append((k, new[j][1]))
+                took.add(i)
+                used.add(j)
+        groups += [(at, [(k, e)]) for j, (at, e) in enumerate(new) if j not in used]
     out = []
-    for g in groups:
-        es = list(g["e"].values())
-        if len(es) < OTHER_MIN_FRAMES:
+    for _, g in groups:
+        if len(g) < OTHER_MIN_FRAMES:
             continue
+        es = [e for _, e in g]
         yaw0 = es[0].yaw
         turn = float(np.median([math.atan2(math.sin(e.yaw - yaw0), math.cos(e.yaw - yaw0)) for e in es]))
-        out.append(((float(np.median([e.x for e in es])), float(np.median([e.y for e in es])), yaw0 + turn), len(es)))
+        out.append(Seen((float(np.median([e.x for e in es])), float(np.median([e.y for e in es])), yaw0 + turn),
+                        tuple(g)))
     return tuple(out)
 
 

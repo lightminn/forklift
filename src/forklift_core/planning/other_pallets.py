@@ -66,10 +66,27 @@ def _box(pose, part) -> np.ndarray:
                      for u, v in ((front, lat + half), (front, lat - half), (-rear, lat - half), (-rear, lat + half))])
 
 
+def _swept(a, b) -> np.ndarray:
+    """The outline of a box moved straight from corners ``a`` to ``b``: the convex hull of both."""
+    pts = sorted({(float(x), float(y)) for x, y in np.vstack([a, b])})
+
+    def half(seq):
+        out: list = []
+        for q in seq:
+            while len(out) > 1 and ((out[-1][0] - out[-2][0]) * (q[1] - out[-2][1])
+                                    - (out[-1][1] - out[-2][1]) * (q[0] - out[-2][0])) <= 0.0:
+                out.pop()
+            out.append(q)
+        return out[:-1]
+
+    return np.array(half(pts) + half(pts[::-1]))
+
+
 def part_gap(poses, part, rectangle: Rectangle) -> float:
     """The smallest distance from ``part`` to ``rectangle`` anywhere on the path, between its poses too (0: they touch,
-    or cannot be shown to stay ``TOUCH_M`` apart): no point comes nearer between two poses than what their distances
-    leave of its travel, and a piece that this does not clear is halved."""
+    or a turn cannot be shown to stay ``TOUCH_M`` apart). A straight piece is its swept outline. On a turn no point comes
+    nearer between two poses than what their distances leave of its travel, and a piece this does not clear is
+    halved."""
     from forklift_core.planning.b_approach import _rect_corners, polygon_distance
 
     path, rect = np.asarray(poses, float), _rect_corners(rectangle)
@@ -94,6 +111,9 @@ def part_gap(poses, part, rectangle: Rectangle) -> float:
     for i in range(len(path) - 1):
         move = _travel(path[i], path[i + 1], reach)
         if best <= 0.0 or (low[i] + low[i + 1] - move) / 2 >= best:
+            continue
+        if abs(math.remainder(path[i + 1, 2] - path[i, 2], math.tau)) < 1e-9:
+            best = min(best, polygon_distance(_swept(_box(path[i], part), _box(path[i + 1], part)), rect))
             continue
         todo = [(path[i], at(i), path[i + 1], at(i + 1), move)]
         while todo and best > 0.0:
@@ -131,10 +151,13 @@ def search_rectangles(others, footprint, ends, clearance_m: float) -> tuple:
     search's ``ends`` already stands too near to, as observed -- or not at all when the planner's one wide box still
     meets it there (the real outline is judged on the path); then every pallet as observed. The others keep theirs, so
     a pallet beside the start never opens the way through another one (Codex round 2 P2-1)."""
-    from forklift_core.planning.b_approach import _corners, _rect_corners, polygon_distance
+    from forklift_core.planning.geometry import Bounds, FootprintCollisionChecker
 
-    def free(rect):
-        return all(polygon_distance(_corners(e, footprint), _rect_corners(rect)) > clearance_m + TOUCH_M for e in ends)
+    far = Bounds(-1e6, 1e6, -1e6, 1e6)
+
+    def free(rect):  # the search's own check of its ends (Codex round 3 P2-1)
+        check = FootprintCollisionChecker([rect], footprint, far)
+        return all(check.free((e.x_m, e.y_m, e.yaw_rad), clearance_m) for e in ends)
 
     seen = {o.name: o.rectangle if free(o.rectangle) else None for o in others}
     tries = [[o.grown for o in others], [o.grown if free(o.grown) else seen[o.name] for o in others],

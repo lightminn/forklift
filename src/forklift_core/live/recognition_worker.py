@@ -172,18 +172,19 @@ class SeenPallet:
     frames: int
 
 
-def seen_of(odom_reads, cands, deck_depth_m: float) -> tuple:
-    """The pallets of ``bd.seen_pallets``, each named by the candidate that is the same object: the nearest pairs
-    first, one to one, so two pallets read beside each other keep their own names (Codex round 2 P2-3)."""
-    seen = bd.seen_pallets(odom_reads, deck_depth_m=deck_depth_m)
-    at = [bd.pallet_centre(f, deck_depth_m) for f, _ in seen]
-    to = [bd.pallet_centre(c.face_odom, deck_depth_m) for c in cands]
+def seen_of(seen, rows, back) -> tuple:
+    """``bd.seen_pallets``' objects in odom (``back``), each named by the row it shares readings with -- the most
+    first, one to one; one that shares none keeps its own name, however near a row stands (Codex round 3 P2-3).
+    ``rows``: (candidate_id, its ``Cluster``)."""
+    ids = [{(k, id(e)) for k, e in s.reads} for s in seen]
+    shared = sorted(((-len(q & {(k, id(e)) for k, e in c.reads}), i, j)
+                     for i, q in enumerate(ids) for j, (_, c) in enumerate(rows)))
     names: dict = {}
-    for d, i, k in sorted((math.hypot(a[0] - b[0], a[1] - b[1]), i, k) for i, a in enumerate(at)
-                          for k, b in enumerate(to)):
-        if d <= bd.SAME_OBJECT_M and i not in names and cands[k].candidate_id not in names.values():
-            names[i] = cands[k].candidate_id
-    return tuple(SeenPallet(names.get(i) or f"S{next(_ids)}", f, n) for i, (f, n) in enumerate(seen))
+    for n, i, j in shared:
+        if n < 0 and i not in names and rows[j][0] not in names.values():
+            names[i] = rows[j][0]
+    return tuple(SeenPallet(names.get(i) or f"S{next(_ids)}", compose(back, s.face), len(s.reads))
+                 for i, s in enumerate(seen))
 
 
 # --- the computation (off the tick) ----------------------------------------------------------------------------------
@@ -218,18 +219,21 @@ def _compute(fz: Frozen, *, read) -> Result:
     reads = read(fz.frames, fz.spec, fz.stage, fz.params, through)
     if fz.stage == "B":
         odom = tuple(bd.moved(r, base) for r in reads)
-        dec = bd.range_stage([bd.moved(r, fz.correction) for r in odom], fz.range_map, fz.decision,
+        in_map = [bd.moved(r, fz.correction) for r in odom]
+        dec = bd.range_stage(in_map, fz.range_map, fz.decision,
                              deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted)
         back = inverse(fz.correction)
+        rows = dec.clusters if dec.status in B_STATUSES else ()
         cands = tuple(
             Candidate(f"B{next(_ids)}", "B", fz.pallet_id, compose(back, (c.x, c.y, c.yaw)), fz.stop_id, fz.token,
                       fz.reloc_key, fz.correction, fz.mount_record, None, c.votes, c.openings_through,
                       confidence=c.confidence, flags=tuple(f for f in c.flags if f not in B_GATES_PROJECTED),
                       rank=c.rank, shape=c.shape, blocked=c.blocked, range_votes=c.range_votes, members=c.members,
                       reasons=c.reasons)
-            for c in (dec.clusters if dec.status in B_STATUSES else ()))
+            for c in rows)
         return Result(fz, dec.status, cands, odom, dict(dec.dropped), counts=dict(dec.counts), frames=dec.frames,
-                      seen=seen_of(odom, cands, fz.deck_depth_m))
+                      seen=seen_of(bd.seen_pallets(in_map, deck_depth_m=fz.deck_depth_m),
+                                   [(c.candidate_id, q) for c, q in zip(cands, rows, strict=True)], back))
     if fz.handoff is None:
         raise ValueError("C needs the handover record")
     window = (float(fz.decision["c_search_half_m"]), float(fz.decision["c_search_half_deg"]))

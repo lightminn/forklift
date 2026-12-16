@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from forklift_core.live import recognition_worker as rw
 from forklift_core.perception import bundled_decision as bd
 from forklift_core.planning import plan_worker
 
@@ -20,7 +21,8 @@ def entry(x, y, *, low=False, reasons=(), yaw=0.0):
 
 
 def seen(*frames):
-    return bd.seen_pallets([bd.FrameRead(tuple(f)) for f in frames], deck_depth_m=DEPTH)
+    got = bd.seen_pallets([bd.FrameRead(tuple(f)) for f in frames], deck_depth_m=DEPTH)
+    return [(s.face, len(s.reads)) for s in got]
 
 
 def test_every_pallet_read_twice_is_one_wherever_it_stands():
@@ -37,6 +39,25 @@ def test_one_frame_a_wall_and_a_failed_fit_are_no_pallet():
 def test_two_side_by_side_in_one_frame_are_two():
     assert len(seen(*[[entry(1.75, 0.0), entry(1.75, 0.505)]] * 3)) == 2
     assert len(seen(*[[entry(1.75, 0.0), entry(1.45, 0.0)]] * 3)) == 2
+
+
+def test_a_reading_of_one_frame_does_not_move_a_repeated_one():
+    """Codex round 3 P1: in whatever order the frame lists them."""
+    stray, a = entry(1.43, 0.08), entry(1.25, 0.0)
+    for second in ([stray, a], [a, stray]):
+        assert seen([a], second, []) == [((1.25, 0.0, 0.0), 2)]
+
+
+def test_a_row_names_only_the_object_it_shares_readings_with():
+    """Codex round 3 P2-3: a row of one frame beside a pallet read twice does not take it."""
+    a, b = entry(1.75, 0.0), entry(1.75, 0.19, low=True, yaw=0.7)
+    got = bd.seen_pallets([bd.FrameRead((a, b)), bd.FrameRead((b2 := entry(1.75, 0.19, low=True, yaw=0.7),))],
+                          deck_depth_m=DEPTH)
+    row = SimpleNamespace(reads=((0, a),))
+    (s,) = rw.seen_of(got, [("B1", row)], (0.0, 0.0, 0.0))
+    assert s.name.startswith("S") and s.frames == 2
+    (s,) = rw.seen_of(got, [("B1", row), ("B2", SimpleNamespace(reads=((1, b2),)))], (0.0, 0.0, 0.0))
+    assert s.name == "B2"
 
 
 def test_a_yaw_across_pi_is_not_averaged_to_zero():

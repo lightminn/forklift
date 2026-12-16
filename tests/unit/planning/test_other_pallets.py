@@ -101,6 +101,26 @@ def test_a_pallet_beside_the_start_does_not_open_the_way_through_another():
     assert got.plan.success and got.other_gaps["near"] > 0.0 and got.other_gaps["block"] > 0.1
 
 
+def test_the_searchs_own_margin_decides_what_stands_too_near_its_ends():
+    """Codex round 3 P2-1: 80 mm off along both axes is 113 mm away, and inside the search's 100 mm all the same."""
+    got = plan((pallet(-2.935, 0.6675, name="near"), pallet(-4.6, 0.0, name="block")), start=(-7.5, 0.0, 0.0),
+               bounds=(-9.0, 3.0, -4.0, 4.0))
+    assert got.plan.success and min(got.other_gaps.values()) > 0.05
+
+
+def test_a_straight_is_judged_the_same_however_it_is_cut():
+    """Codex round 3 P2-2."""
+    path = [(x, 0.0, 0.0) for x in (-2.0, -1.7, -1.2)]
+    o = pallet(-1.10, 0.36 + W / 2 + 0.00119)
+    assert op.gaps(path, PARTS, [o])["B2"] == pytest.approx(0.00119, abs=1e-9)
+    assert op.gaps([path[0], path[-1]], PARTS, [o])["B2"] == pytest.approx(0.00119, abs=1e-9)
+    s = math.radians(37)
+    turn = [(x * math.cos(s), x * math.sin(s), s) for x in (0.0, 1.0)]
+    assert op.part_gap(turn, PARTS[1], pallet(2.0, 1.2).rectangle) == pytest.approx(min(
+        op.part_gap([(x * math.cos(s), x * math.sin(s), s)], PARTS[1], pallet(2.0, 1.2).rectangle)
+        for x in (i / 500 for i in range(501))), abs=1e-4)
+
+
 def test_a_turn_within_the_error_is_warned_of():
     got = plan((pallet(-0.47, 0.48),))
     assert got.plan.success and got.other_gaps["B2"] > 0.12 and "other_pallet_close" in got.warnings
