@@ -85,3 +85,26 @@ def test_a_hold_begun_right_after_the_start_waits_for_no_reply_to_have_the_recei
             break
     assert r.tracker.mode == "holding" and r.core.ms.phase == "approach", r.core.commands.end_reason
     assert r.tracker.applied[0] == late == tuple(r.core.obstacle["applied"])
+
+
+def test_an_approach_that_begins_inside_the_pockets_stand_holds_on_the_received_correction_too():
+    """The hold is due in the first follow tick, the truck still standing: the kept correction first, then the hold."""
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, plan=Plan(0.9, 1.33),
+            core_options={"known_approach_late_hold": True})
+    r.start()
+    r.submit()
+    late = (0.0, 0.02, math.radians(0.3))
+    r.slam.correction = late
+    for _ in range(800):
+        r.tick()
+        if r.tracker.mode == "holding" or r.core.commands.end_reason is not None:
+            break
+        if r.core.ms.phase != "approach":
+            assert r.tracker.applied[0] == (0.0, 0.0, 0.0)
+    assert r.tracker.mode == "holding" and r.loop.stand_since_ns is not None, r.core.commands.end_reason
+    assert r.tracker.applied[0] == late == tuple(r.core.obstacle["applied"])
+    for _ in range(4000):
+        r.tick()
+        if r.core.ms.phase == "lift" or r.core.commands.end_reason is not None:
+            break
+    assert r.core.ms.phase == "lift" and r.tracker.applied[0] == late, r.core.commands.end_reason
