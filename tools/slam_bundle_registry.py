@@ -441,7 +441,8 @@ def check_site_sources(report: dict, report_dir: Path, *, lidar_sha256: str, cha
         try:
             refuse_or_mark([head], allow=False)
         except SyntheticRefused as exc:
-            raise ValueError(f"the survey record {f.name} is a rehearsal's: {exc}") from exc
+            raise ValueError(f"the survey record {f.name} is a rehearsal's: it is never registered as a site "
+                             "(made on the model MCU, not on the truck)") from exc
         if ((head.get("config") or {}).get("vehicle") or {}).get("calibration_id") != calibration_id:
             raise ValueError(f"the survey record {f.name} names another vehicle calibration")
         if (head.get("survey") or {}).get("site_record_sha256") != site_record_sha256:
