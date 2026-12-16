@@ -161,4 +161,4 @@ def test_a_leg_whose_end_is_at_the_truck_judges_its_arrival_on_the_received_corr
         was = ph
     x = r.loop.odom_pose[0] + late[0]
     assert r.tracker.applied[0] == late and r.core.commands.end_reason is None, r.core.commands.end_reason
-    assert was == "approach" and abs(x - 0.006) <= 0.0085, x
+    assert was == "approach" and ph == "insert" and abs(x - 0.006) <= 0.0085, (ph, x)
