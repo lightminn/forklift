@@ -259,13 +259,21 @@ def summary(rep: dict) -> list:
                 rows = [r for r in rows if (r["kind"], r["distance_m"]) == key]
                 out.append(f"real {key[0]} {key[1]} m {h} {tag}: found {share(rows, lambda r: bool(r['true']))} | a false row "
                            f"{share(rows, lambda r: r['false'] > 0)} | several {share(rows, lambda r: r['registrable'] > 1)}")
-    yaws = [r for r in rep.get("synthetic", ()) if tuple(r["half"]) == tuple(RANGES[-1]) and r["kind"] == "single"]
-    for lo in (0, 10, 20, 30, 40):
-        rows = [r for r in yaws if lo <= abs(r["yaw_deg"]) < lo + 10]
-        errs = [e for r in rows for e in r["err"]]
-        out.append(f"synthetic single |yaw| {lo}-{lo + 10}: found {share(rows, lambda r: 0 in r['true'])}; worst error "
-                   + (f"{max(math.hypot(e[0], e[1]) for e in errs) * 1000:.0f} mm {max(abs(e[2]) for e in errs):.1f} deg"
-                      if errs else "-"))
+    def oblique(r):
+        """The face's turn from the view as ``pick_guide`` judges it: off the line from the lens to the face centre."""
+        yaw = math.radians(r["yaw_deg"])
+        x = OBSERVE_M + r["depth_m"] / 2 + r["dx"] - math.cos(yaw) * r["depth_m"] / 2
+        y = r["dy"] - math.sin(yaw) * r["depth_m"] / 2
+        return abs(math.degrees(math.remainder(yaw - math.atan2(y, x), math.tau)))
+
+    last = [r for r in rep.get("synthetic", ()) if tuple(r["half"]) == tuple(RANGES[-1]) and r["kind"] == "single"
+            and max(abs(r["dx"]), abs(r["dy"])) <= RANGES[-1][0] and abs(r["yaw_deg"]) <= RANGES[-1][1]]
+    for near, far in ((0.0, 1.3), (1.3, 1.5), (1.5, 2.0), (2.0, 9.0)):
+        for lo, hi in ((0, 20), (20, 30), (30, 45), (45, 90)):
+            rows = [r for r in last if near <= r["lens_face_m"] < far and lo <= oblique(r) < hi]
+            if rows:
+                out.append(f"synthetic single {RANGES[-1]} lens-face {near}-{far} m, face {lo}-{hi} deg off the view: "
+                           f"found {share(rows, lambda r: 0 in r['true'])}")
     return out
 
 

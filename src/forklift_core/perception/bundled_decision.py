@@ -450,28 +450,22 @@ def _low_clusters(every, rng: Range, counts: dict, cm: float, cdeg: float, short
 
 
 SAME_OBJECT_M = 0.20  # two pallets' centres stand at least a deck depth (0.295 m) apart
-# rows whose frames are compared: readings 0.20 m apart in a frame may sit in clusters whose centres are up to two
-# cluster widths (and their yaw's lever) farther apart, about 0.33 m (Codex round 3)
-BESIDE_M = 0.40
 
 
 def _one_per_object(rows, deck_depth_m: float, dropped: dict) -> list:
     """``rows`` (cluster, its frames): readings of one object as its best one -- registrable, then high confidence, then
     shape evidence, then votes, then the order given; the others are counted (``same_object``). One object: pallet
-    centres within ``SAME_OBJECT_M``, and neither row read in a frame beside another row within ``BESIDE_M`` -- such
-    a frame shows two objects, however near their errors bring them, and all of them stay (Codex rounds 1-3)."""
+    centres within ``SAME_OBJECT_M``, and neither row read in a frame beside any other row -- such a frame shows two
+    objects, wherever their clusters' centres end up, and all of them stay (Codex rounds 1-4)."""
     at = [pallet_centre((c.x, c.y, c.yaw), deck_depth_m) for c, _ in rows]
     n = range(len(rows))
-
-    def close(i, reach_m):
-        return [k for k in n if k != i and math.hypot(at[i][0] - at[k][0], at[i][1] - at[k][1]) <= reach_m]
-
-    beside = [any(rows[i][1] & rows[k][1] for k in close(i, BESIDE_M)) for i in n]
+    beside = [any(rows[i][1] & rows[k][1] for k in n if k != i) for i in n]
     order = sorted(n, key=lambda i: (not rows[i][0].registrable, rows[i][0].confidence != "high",
                                      not rows[i][0].shape, -rows[i][0].votes, i))
     kept: list = []
     for i in order:
-        if not beside[i] and any(k in kept and not beside[k] for k in close(i, SAME_OBJECT_M)):
+        if not beside[i] and any(not beside[k] and math.hypot(at[i][0] - at[k][0], at[i][1] - at[k][1]) <= SAME_OBJECT_M
+                                 for k in kept):
             dropped["same_object"] = dropped.get("same_object", 0) + 1
             continue
         kept.append(i)
