@@ -267,3 +267,24 @@ def test_media_frames_carry_frame_id_and_jpeg(tmp_path, unused_tcp_port):
             await srv.wait_closed()
 
     run(body())
+
+
+def test_a_targets_request_is_answered_with_the_list_itself(tmp_path, unused_tcp_port):
+    """As the vehicle's link: the ack, then the ``targets`` message the page reads."""
+    async def body():
+        srv = await server.start("127.0.0.1", unused_tcp_port, tmp_path)
+        try:
+            a = await _open(unused_tcp_port, "/api/v1/control")
+            await a.send(json.dumps({"t": "hello", "api": "console/1", "client_id": "a"}))
+            welcome = await _until(a, "welcome")
+            await _until(a, "targets")  # the one every connection starts with
+            await a.send(json.dumps({"t": "targets_request", "request_id": "1", "session_epoch": welcome["session_epoch"],
+                                     "request_token": welcome["request_token"], "request_seq": 1}))
+            assert (await _until(a, "ack"))["request_id"] == "1"
+            assert "pallets" in await _until(a, "targets")
+        finally:
+            await _close_clients()
+            srv.close()
+            await srv.wait_closed()
+
+    run(body())
