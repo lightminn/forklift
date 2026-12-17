@@ -93,6 +93,30 @@ def test_a_line_that_cannot_be_written_is_no_failure(run, monkeypatch, capsys):
     assert "no evidence line" in capsys.readouterr().out
 
 
+def test_a_failed_test_s_run_is_kept_once_with_the_model_s_own_files(run, tmp_path):
+    """Whatever the test failed on: the run record under its folder, and what the harness wrote beside it."""
+    _, keep, folder = run
+    (tmp_path / "accept.log").write_text("1 DRIVE\n")
+    kept = rt_evidence.keep_failed("test_next_pallet[a/b]", tmp_path)
+    assert [Path(k).parent for k in kept] == [keep] and "/" not in Path(kept[0]).name
+    assert {"accept.log", "hil_truth.log", "run.jsonl.gz", rt_evidence.KEPT} <= set(os.listdir(kept[0]))
+    assert rt_evidence.keep_failed("test_next_pallet[a/b]", tmp_path) == []  # already kept
+
+
+def test_a_failed_run_its_test_already_kept_is_not_kept_again(run, tmp_path):
+    _, _, folder = run
+    assert rt_evidence.run_end("play_none", {"reason": "deadline"}, ROWS, folder)
+    assert rt_evidence.keep_failed("test_play", tmp_path) == []
+
+
+def test_a_failed_test_without_a_run_or_a_keeping_place_keeps_nothing(run, tmp_path, monkeypatch):
+    _, keep, folder = run
+    (tmp_path / "none").mkdir()
+    assert rt_evidence.keep_failed("test_x", tmp_path / "none") == [] and not keep.exists()
+    monkeypatch.delenv(rt_evidence.KEEP_ENV)
+    assert rt_evidence.keep_failed("test_x", tmp_path) == []
+
+
 def test_a_run_that_never_left_its_start_is_told_from_one_that_stood_on_its_way(run):
     log, _, folder = run
     never = [tick(0, "idle", [0.0, 0.0, 0.0]), tick(2.4, "idle", [0.0, 0.0, 0.0], "prepare:layer:missing"),

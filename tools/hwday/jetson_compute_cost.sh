@@ -43,7 +43,7 @@ SOURCES=(tools/insert_depth_bench.py tools/slam_cost_table.py tools/slam_remap_d
          ros2/src/forklift_ros/forklift_ros/isaac_slam_bridge.py
          ros2/src/forklift_bringup/config/slam_toolbox_isaac_online.yaml
          tests/fixtures/insert_depth/b2a_s3_s40.npz tests/fixtures/insert_depth/b2a_s3_s40.reference.json
-         tools/hwday/permit_install_bench.py tools/bridge_scan.py tools/teleop_bridge.py
+         tools/hwday/permit_install_bench.py tools/hwday/plan_time_bench.py tools/bridge_scan.py tools/teleop_bridge.py
          src/forklift_core/safety/teleop_drive.py src/forklift_core/control/drive_permission.py
          config/real/obstacle_layer_real.yaml config/real/vehicle.yaml)
 
@@ -91,6 +91,9 @@ collect() {
   # a run from before the step has none; a failed step is in JOB_EXIT (Codex r1 P3)
   /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/permit_install.json" 2>/dev/null \
     || echo "permit_install.json missing or broken (no teleop permit numbers)" | tee -a "$log"
+  [[ -s "$RUN/plan_time.txt" ]] && tee -a "$log" < "$RUN/plan_time.txt"
+  /home/light/anaconda3/bin/python -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/plan_time.json" 2>/dev/null \
+    || echo "plan_time.json missing or broken (no plan times)" | tee -a "$log"
   if echo "$st" | grep -q '^hub_after ' && ! echo "$st" | grep -q '^hub_after ok'; then
     echo "THE HUB DID NOT COME BACK: $(echo "$st" | grep '^hub_after ')" | tee -a "$log"; return 1
   fi
@@ -243,6 +246,10 @@ echo "step permit_install" >> "$ST"
 PYTHONPATH=src .venv/bin/python tools/hwday/permit_install_bench.py --json "$O/permit_install.json" \
   > "$O/permit_install.txt" 2>&1 || { echo "STEP_FAIL permit_install" >> "$ST"; rc=1; }
 envrec permit_install_after
+echo "step plan_time" >> "$ST"  # the real run's mission plan, an easy place and one at the zone's edge (2026-12-17)
+PYTHONPATH=src OPENBLAS_NUM_THREADS=1 .venv/bin/python tools/hwday/plan_time_bench.py --json "$O/plan_time.json" \
+  > "$O/plan_time.txt" 2>&1 || { echo "STEP_FAIL plan_time" >> "$ST"; rc=1; }
+envrec plan_time_after
 k=0
 for w in 0.5 0.8 0.8 0.5; do
   k=$((k+1)); sets=; [ $w = 0.8 ] && sets=correlation_search_space_dimension=0.8

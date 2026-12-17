@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -64,6 +65,45 @@ def _gap(rows, parts, rects) -> float:
             theirs = np.broadcast_to(_at(edge(hx, hy), (x, y, yaw)), (len(rows), len(edge(hx, hy)), 2))
             best = min(best, float(_outside(theirs, pose, (phx, phy)).min()))
     return best
+
+
+STOP_WARNINGS = ("cusp_off_tolerance", "cross_track_off", "mid_leg_stall")
+
+
+def cusps(job: Path) -> dict:
+    """The stops on the way the run recorded, by mission: how far off each stood and what came of it (``replanned``,
+    ``went_on``, ``ended``), the replans by stage, and the scans the SLAM bridge sent again (None: it does not say). A
+    cusp taken without a stop leaves no row."""
+    stops, replans, resent = [], {}, None
+    for path in sorted(job.glob("home/hwday/operating/run_*/run.jsonl")):
+        with path.open() as f:
+            for line in f:
+                if not any(f'"{k}"' in line for k in ("cusp_stall", "mission_result", *STOP_WARNINGS)):
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("t") == "cusp_stall":
+                    stops.append({"mission": None, "phase": r["phase"], "leg": r["leg"], "time_s": round(r["time_s"], 1),
+                                  "why": r["reason"], "off_cm": _times(r["position_error_m"], 100.0),
+                                  "off_deg": _times(r["yaw_error_rad"], math.degrees(1.0)), "then": None})
+                elif r.get("t") == "warning" and r.get("kind") in STOP_WARNINGS:
+                    row = next((x for x in reversed(stops) if x["then"] is None
+                                and (x["phase"], x["leg"]) == (r["phase"], r["leg"])), None)
+                    if row is not None:
+                        row.update(mission=r["mission_id"], then="replanned" if r.get("replan_asked") else
+                                   "went_on" if r.get("continued") else "ended")
+                elif r.get("t") == "mission_result":
+                    replans[r["mission_id"]] = dict(Counter(x["phase"] for x in r.get("stop_replans") or []))
+    for path in job.glob("home/hwday/operating/run_*/slam/bridge/events.json"):
+        n = (json.loads(path.read_text()).get("counts") or {}).get("resent")
+        resent = resent if n is None else (resent or 0) + n
+    return {"stops": stops, "replans": replans, "resent": resent}
+
+
+def _times(v, k: float) -> float | None:
+    return None if v is None else round(v * k, 1)
 
 
 def main() -> int:
@@ -134,9 +174,14 @@ def main() -> int:
         and [m["end_reason"] for m in out["missions"]] == ["complete"] * 2
         and all(m["returned"] and m["home"] for m in out["missions"])
         and all(r["taken"] == [True] and "drop_error_m" in r for r in out["pallets"]))
+    out["cusps"] = cusps(w.parent)
     out["what_this_is"] = "the MCU model and a made-up world: no measurement, no camera, no contact"
     (w / "judge_two.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
     print(json.dumps(out, ensure_ascii=False, indent=1))
+    print("mission  phase         leg  off cm  off deg  why            then")
+    for r in out["cusps"]["stops"]:
+        print(f"{r['mission'] or '-':7}  {r['phase']:12}  {r['leg']:3}  {r['off_cm']!s:>6}  {r['off_deg']!s:>7}  {r['why']:13}  {r['then'] or '-'}")
+    print("replans:", out["cusps"]["replans"], " scans sent again:", out["cusps"]["resent"])
     return 0 if out["complete"] and not out["collision"] else 1
 
 

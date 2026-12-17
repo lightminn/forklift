@@ -4,7 +4,7 @@
 
 - 실행: ws1 29797, 23 분 34 초, `ed232f635`(#983·#985 가 든 main 6e5255875 + 두 팔레트 스크립트).
 - 명령: `WN=w1 MOCK_TWO=1 sbatch --time=01:20:00 deploy/slurm/mock_ops.sbatch DIR`. `DIR` 은 `tests/integration/mock_day/copy_day.sh` 로 만든다.
-- 원자료: ws1 `test_runs/mdt2/j/w1/`(`judge_two.json`, `person_two.json`, `cards.jsonl`, `events.jsonl`, `truth.csv`).
+- 원자료: `gdrive:forklift-archive/ws1-cleanup-20261218-a/mdt2.tar.zst` 안의 `test_runs/mdt2/j/w1/`(`judge_two.json`, `person_two.json`, `cards.jsonl`, `events.jsonl`, `truth.csv`).
 
 | 단계 | 결과 |
 |---|---|

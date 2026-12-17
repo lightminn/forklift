@@ -76,6 +76,30 @@ def pytest_configure(config):
         os.environ[_LOOP_ENV] = path
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A failed test's run record is kept where the ws1 wrapper says (rt_evidence.keep_failed)."""
+    import os
+
+    outcome = yield
+    report, tmp = outcome.get_result(), getattr(item, "funcargs", {}).get("tmp_path")
+    if not report.failed or tmp is None or not os.environ.get("FORKLIFT_KEEP_RECORDS"):
+        return
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).parent / "integration"))
+    try:
+        import rt_evidence
+
+        kept = rt_evidence.keep_failed(item.name, Path(tmp))
+    except Exception as err:  # noqa: BLE001 -- a help for the diagnosis, never the test's verdict
+        kept = [f"not kept: {type(err).__name__}: {err}"]
+    finally:
+        sys.path.pop(0)
+    if kept:
+        report.sections.append(("kept run record", "\n".join(kept)))
+
+
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
     import os
 

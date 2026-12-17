@@ -79,15 +79,29 @@ def _standing(rows: list[dict], ticks: list[dict]) -> dict:
             "last_wait": reasons[-1] if reasons else None, "not_ready": ready[-1] if ready else None}
 
 
-def _keep(name: str, folder: Path) -> str:
+_KEPT_FROM: set[str] = set()  # the run folders this process already kept
+
+
+def keep_failed(test: str, tmp: Path) -> list[str]:
+    """A failed test's run records under its ``tmp`` folder (tests/conftest.py calls it on every failure), with the
+    files the harness wrote beside them: pytest leaves only its last three runs (lead 2026-12-17, ws1 job 29835)."""
+    if not os.environ.get(KEEP_ENV):
+        return []
+    name = "".join(ch if ch.isalnum() else "_" for ch in test)[:60]
+    found = [p.parent for p in sorted(Path(tmp).glob("**/run.jsonl")) if str(p.parent) not in _KEPT_FROM]
+    return [_keep(name, folder, *([Path(tmp)] if folder != Path(tmp) else [])) for folder in found]
+
+
+def _keep(name: str, folder: Path, *beside: Path) -> str:
     root = os.environ.get(KEEP_ENV)
     if not root:
         return str(folder)  # no keeping place (a local run): where pytest left it
+    _KEPT_FROM.add(str(folder))
     Path(root).mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix=f"{os.environ.get('SLURM_JOB_ID', os.getpid())}_{name}_", dir=root))
     out.chmod(0o755)
     (out / KEPT).write_text(json.dumps({"name": name, "from": str(folder)}) + "\n")
-    for f in sorted(folder.iterdir()):
+    for f in (f for d in (*beside, folder) for f in sorted(d.iterdir())):
         if not f.is_file() or f.name == "axis.log":  # the plant's row per MCU millisecond: large, and only the mirror's
             continue
         if f.suffix == ".jsonl":
