@@ -77,12 +77,24 @@ def test_lift_lower_sets_the_lowering_flag_and_a_composed_frame_never_lowers():
     composes a keep frame, never another lowering."""
     b = Bench()
     b.arm()
-    b.port.command(b.cmd(speed=0.0, kappa=0.0, lift_mode="lower"), b.now)
+    b.port.command(b.cmd(speed=0.0, kappa=0.0, lift_mode="lower", lift_m=0.0), b.now)
     (msg,) = b.drain()
-    assert msg.lift_lower and not msg.lift_hold
+    assert msg.lift_lower and not msg.lift_hold and msg.lift_m == 0.0  # 0: the board's own duty
     assert b.port.zero_wheels(b.now, b.now + 50 * MS).kind == "queued"
     (msg,) = b.drain()
     assert not msg.lift_lower and msg.lift_hold
+
+
+def test_lift_raise_is_its_own_flag_and_a_composed_frame_never_raises():
+    b = Bench()
+    b.arm()
+    b.port.command(b.cmd(speed=0.0, kappa=0.0, lift_mode="raise", lift_m=0.2), b.now)
+    (msg,) = b.drain()
+    assert msg.lift_raise and not msg.lift_hold and not msg.lift_lower
+    assert msg.lift_m == pytest.approx(0.2)  # the press's duty, no height
+    assert b.port.zero_wheels(b.now, b.now + 50 * MS).kind == "queued"
+    (msg,) = b.drain()
+    assert not msg.lift_raise and msg.lift_hold
 
 
 def test_refusal_and_blocked_are_told_apart():

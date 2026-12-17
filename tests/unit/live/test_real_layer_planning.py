@@ -138,3 +138,76 @@ def test_a_c_layer_job_returns_the_raw_snapshot_and_its_placed_scans():
 
 def test_without_c_raw_the_job_carries_no_raw_snapshot():
     assert _c_layer(False).installed_c_raw() is None
+
+
+# --- plan 2026-12-17-far-growth-replan: a far wall's growth ------------------------------------------------------
+def _leg(occ, drop, near_on=("invalid_goal", "straight_collision")):
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.geometry import Bounds, Pose2D
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    scenario = scenario_of(replace(ra.load_s10a(ROOT / "config/real/s10a.yaml"), check_pallet_pose=PAL))
+    scenario = replace(scenario, destination=PalletSite(*drop), bounds=Bounds(-1.0, 7.0, -3.0, 3.0))
+    return pw._run("leg", {"kind": "transport", "near_on": near_on,
+                           "args": (scenario, Pose2D(0.0, 0.0, 0.0), make_transport_planner_config()),
+                           "kwargs": {"geometry": G, "occupancy": occ}})
+
+
+def test_a_drop_beside_a_far_column_is_planned_as_the_column_looks_from_near():
+    """Mock day 29773: the pose before the put-down clears the column by 0.45 m, the column seen from 3-4 m is grown
+    0.46 m -- five plans said invalid_goal with the pallet on the forks."""
+    from forklift_core.planning.pallet_mission import site_poses
+
+    drop = (3.6, -1.2, -math.pi / 2)
+    at = site_poses(PalletSite(*drop), G)["predelivery"]
+    column = _corners(at.x_m + G.pallet_width_m / 2 + 0.45 + 0.2, at.y_m, 0.0, 0.4, 1.0)
+    occ = _occupancy([column], split=True)
+    assert occ.near is not None and occ.occupied.any()
+    assert not (occ.near & ~occ.occupied).any()  # never more than the grid itself
+    assert occ.near.sum() < occ.occupied.sum()
+    assert occ.near.any()  # the column is still there
+    got = _leg(occ, drop)
+    assert got["result"].success and got["near_growth"] in ("invalid_goal", "straight_collision")
+    assert not _leg(replace(occ, near=None), drop)["result"].success
+
+
+def test_a_column_on_the_drop_stays_refused():
+    from forklift_core.planning.pallet_mission import site_poses
+
+    drop = (3.6, -1.2, -math.pi / 2)
+    at = site_poses(PalletSite(*drop), G)["predelivery"]
+    occ = _occupancy([_corners(at.x_m, at.y_m, 0.0, 0.4, 0.4)], split=True)
+    assert not _leg(occ, drop)["result"].success
+
+
+def test_the_docking_grids_near_one_is_without_the_target_too():
+    occ = docking_occupancy(_occupancy([PALLET], split=False), PalletSite(*PAL), G)
+    assert occ.near is None
+    both = _occupancy([PALLET, _corners(4.5, 1.5, 0.0, 0.4, 0.4)], split=True)
+    got = docking_occupancy(both, PalletSite(*PAL), G)
+    i, j = got.cell_of(PAL[0], PAL[1])
+    assert got.near is not None and not got.near[i, j] and got.near.any()
+
+
+def test_a_withdraw_is_checked_on_the_near_grid_with_the_clearance_then_without():
+    from forklift_core.planning.geometry import Bounds, Pose2D
+    from forklift_core.planning.grid_collision import OccupancyGrid
+    from forklift_core.planning.pallet_mission import withdraw_from_stop
+
+    def column(gap_m):  # beside the load, its near face gap_m off the outline
+        cells = np.zeros((200, 200), bool)
+        cells[100:110, int(round((5.0 + G.loaded_footprint.half_width_m + gap_m) / 0.05)):] = True
+        return cells
+
+    def check(near):
+        grid = OccupancyGrid(-5.0, -5.0, 0.05, column(0.0), near=near)
+        return withdraw_from_stop(Pose2D(0.0, 0.0, 0.0), 0.7, (), G.loaded_footprint, Bounds(-5.0, 5.0, -5.0, 5.0),
+                                  0.10, grid)
+
+    for gap, clearance in ((0.20, 0.10), (0.05, 0.0)):
+        plan, evidence = check(column(gap))
+        assert plan.success and evidence["near_clearance_m"] == clearance
+        assert evidence["near_growth"] == "straight_collision"
+    for near in (None, column(0.0)):
+        plan, evidence = check(near)
+        assert not plan.success and "near_growth" not in evidence and evidence["blocked_samples"] > 0

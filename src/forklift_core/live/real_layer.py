@@ -913,8 +913,11 @@ def _compute(job: dict) -> dict:
     pallet = job.get("planning_pallet")
     if pallet is not None:
         rect, pallet_key = pallet
-        planning = (pallet_key, snapshot_to_occupancy(plan_grid.snapshot(
-            now_s, job["correction"], job["version"], suppress=[(*rect, True)])))
+        suppress = [(*rect, True)]
+        occ = snapshot_to_occupancy(plan_grid.snapshot(now_s, job["correction"], job["version"], suppress=suppress))
+        # plan 2026-12-17-far-growth-replan: the plan worker's second try, with a far wall as it looks from near
+        near = plan_grid.near_occupied(now_s, job["correction"], occ.occupied, suppress=suppress)
+        planning = (pallet_key, replace(occ, near=near))
         # each hit's own range bound grows the pallet for that hit alone (Codex 5a impl round 7 P2): a far scan's
         # wide bound does not clear what only a near scan saw beside the pallet
     path = job["path_ahead"]

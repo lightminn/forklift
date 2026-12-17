@@ -59,8 +59,13 @@ function liftJogText(j) {
 // Lift L2a-2: a multi-turn lift its sensor cut may still be lowered with L1, open loop -- the height is unknown, so
 // the operator watches the forks (the board stops on the bottom current, a standing count or 3 s per press).
 export function liftLowerText(j) {
-  const l = j?.lower;
+  const l = j?.lower, r = j?.raise;
   if (!l) return "";
+  // lift by drive time (docs/plans/2026-12-17-lift-by-drive-time.md 3): R1 raises too, at the file's duty
+  const watch = " — 눈으로 보고 조작 · 높이 모름";
+  if (r?.why === "lift_timed_unreadable") return " · R1/L1 꺼짐: 승강 설정(lift_timed.yaml)을 못 읽음";
+  if (r?.active) return ` · R1 올리는 중(duty ${Number(r.duty).toFixed(2)})` + watch;
+  if (r?.available && !l.active) return " · R1 올리기 · L1 내리기(한 번에 3초)" + watch;
   // plan 2026-12-11-fw-minimal-stops row 25: the board runs another calibration -- it still lowers, with this said
   const cal = l.calibration_mismatch ? " · 보정값 불일치(승강 높이 신뢰 낮음)" : "";
   if (l.active) return " · L1 내리는 중 — 눈으로 보고 내림 · 위치 모름" + cal;
@@ -89,7 +94,7 @@ export function partsRows(parts, estimate = null) {
   const lift = parts.lift === "off_next" ? "정상 · 끔 예약(다음 무장부터)"
     : parts.lift === "on_next" ? "끔(운전자) · 켬 예약(다음 무장부터)"
     : parts.lift === "off" || (off.lift && parts.lift !== "missing") ? "끔(운전자) → 포크 꺼짐"
-    : parts.lift === "missing" ? "없음 → 포크 꺼짐" + liftLowerText(parts.lift_jog) : "정상" + liftJogText(parts.lift_jog);
+    : parts.lift === "missing" ? (parts.lift_jog?.raise?.available || parts.lift_jog?.raise?.active ? "없음" : "없음 → 포크 꺼짐") + liftLowerText(parts.lift_jog) : "정상" + liftJogText(parts.lift_jog);
   const l = parts.lidar ?? { state: "ok" };
   const lidar = l.state === "unconfigured" ? `미구성 · 장애물 정지 꺼짐 (${LIDAR_WHY[l.reason] ?? l.reason})`
     : l.state === "off" ? "끔(운전자) → 장애물 정지 꺼짐 · 운전자 상한"
