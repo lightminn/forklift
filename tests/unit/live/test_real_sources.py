@@ -120,6 +120,24 @@ def test_a_quiet_gap_is_lost_then_connected(frames):
     assert src.scan_source_events(quiet + MS) == [("connected", "lidar")]
 
 
+def test_the_same_lidar_silent_for_less_than_the_end_is_no_gap(frames):
+    """Lead 2026-12-17 (row 2): the layer stands the truck from 0.35 s on; the source calls the lidar lost at 1.0 s."""
+    tx, rx = pair()
+    clock = Clock()
+    src = source(rx, clock, Slam())
+    tx.send(frames[0][1])
+    clock.ns = frames[0][0]
+    src.scans(clock.ns)
+    gen0 = src.feed.generation
+    clock.ns = frames[0][0] + 950 * MS
+    assert src.scan_source_events(clock.ns) == [] and src.feed.generation == gen0
+    tx.send(frames[1][1])
+    clock.ns += MS
+    assert src.scan_source_events(clock.ns) == [] and src.counts["receive_gaps"] == 0
+    clock.ns += 1001 * MS
+    assert src.scan_source_events(clock.ns)[0] == ("lost", "lidar")
+
+
 def test_a_gap_ended_on_the_read_that_ends_it_is_still_opened(frames):
     tx, rx = pair()
     clock = Clock()
@@ -795,6 +813,28 @@ def _reframed(data, **head):
     h, ranges, inten = decode_frame(data)
     h.update(head)
     return encode_frame(h, ranges, inten)
+
+
+@pytest.mark.parametrize("other", ["producer", "clock"])
+def test_another_lidar_run_or_clock_after_a_short_silence_is_a_boundary_before_any_of_its_scans(frames, other):
+    """Lead 2026-12-17 (row 2): only the same lidar on the same clock goes on after the wait."""
+    from forklift_core.sensors.scan_feed import JUMP_NS
+
+    tx, rx = pair()
+    clock, slam = Clock(), Slam()
+    src = source(rx, clock, slam)
+    i = _warm(src, tx, clock, frames)
+    k = next(j for j in range(i, len(frames)) if frames[j][0] - frames[i - 1][0] > 700 * MS)
+    assert frames[k][0] - frames[i - 1][0] < rs.SCAN_GAP_NS
+    log = []
+    for recv, data in frames[k:]:
+        h = decode_frame(data)[0]
+        head = {"gen": int(h.get("gen") or 0) + 1} if other == "producer" else \
+            {"sys_minus_mono_ns": int(h["sys_minus_mono_ns"]) + 2 * JUMP_NS}
+        tx.send(_reframed(data, **head))
+        clock.ns = recv
+        log += [kind for kind, _ in src.scan_source_events(recv)] + ["scan"] * len(src.scans(recv))
+    assert "scan" in log and log[0] == "boundary" and "lost" not in log, log[:5]
 
 
 def test_the_current_producers_clock_jump_is_one_boundary_through_its_re_establishment(frames, monkeypatch):
