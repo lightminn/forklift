@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, shownMode, startLines, supportsFor } from "../js/placement.js";
+import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, markHit, putMark, registeredNow, shownItems, shownMode, standMark, startLines, supportsFor, supportUnder } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { runWarningRows } from "../js/realpanel.js";
 
@@ -339,14 +339,33 @@ test("a mission's own clean end is released by the next start; anything else ask
   assert.equal(displayState({ ...latched({}), map }).mode_text, "정지됨");
 });
 
+test("a support is on the map with a mark of its own, and the placed item's is drawn under it", () => {
+  const s = base();
+  Object.assign(s.placement, { stands: [{ id: "support-1", pose: [5, 4, 0], depth_m: 0.5, width_m: 0.6, surface_m: 0.1 }],
+    drop_height: { chosen_m: 0.1, max_m: 0.162 }, support_size: { pallet: [0.4, 0.3], drop: [0.5, 0.6] } });
+  const [x, y] = standMark(view, W, H, s.placement.stands[0]);
+  near([x, y], [P(4.75, 4.3).x, P(4.75, 4.3).y]);
+  assert.deepEqual(markHit(view, W, H, s, x + 3, y), { item: "support", id: "support-1" });
+  const far = { ...view, scale: 30 }; // the two marks overlap: the nearer is meant
+  s.placement.stands[0] = { ...s.placement.stands[0], depth_m: size.depth_m, width_m: size.width_m };
+  s.placement.put_down = [{ id: "P1-2", pose: [5, 4, 0], under: null }];
+  assert.deepEqual(markHit(far, W, H, s, ...standMark(far, W, H, s.placement.stands[0])), { item: "support", id: "support-1" });
+  assert.deepEqual(markHit(far, W, H, s, ...putMark(far, W, H, [5, 4, 0], size)), { item: "pallet", id: "P1-2" });
+  const under = supportUnder(s, "drop", [6, 1, 0]);
+  near([under.pose[0] - 0.25], [6 - size.depth_m / 2]); // the front edges in line
+  assert.equal(supportUnder(s, "pallet", [4, 3, 0]), null); // on the floor
+  s.placement.drop_height = { chosen_m: 0, max_m: 0.162 };
+  assert.equal(supportUnder(s, "drop", [6, 1, 0]), null);
+});
+
 test("what was put down before is on the map with a mark that takes it off, unless something is placed over it", () => {
   const s = base();
   s.placement.put_down = [{ id: "P1-2", pose: [5, 4, Math.PI / 2], under: null }, { id: "P1-3", pose: [6, 1, 0], under: "drop" }];
   assert.deepEqual(putDown(s).map((p) => p.id), ["P1-2"]);
   const [x, y] = putMark(view, W, H, [5, 4, Math.PI / 2], size);
   near([x, y], [P(5.15, 4.2).x, P(5.15, 4.2).y]);
-  assert.equal(putHit(view, W, H, s, x + 5, y - 5), "P1-2");
-  assert.equal(putHit(view, W, H, s, P(5, 4).x, P(5, 4).y), null);
+  assert.deepEqual(markHit(view, W, H, s, x + 5, y - 5), { item: "pallet", id: "P1-2" });
+  assert.equal(markHit(view, W, H, s, P(5, 4).x, P(5, 4).y), null);
   assert.match(step(s).text, /^내려놓을 자리에 지난번에 내려놓은 팔레트가 있습니다/); // said, not asked
   s.placement.put_down.pop();
   assert.doesNotMatch(step(s).text, /지난번에 내려놓은/);
