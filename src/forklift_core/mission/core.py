@@ -210,6 +210,26 @@ ALIGN_HEADING_RAD = 0.02  # plan D14: the straight reverse's heading tolerance t
 RECOVERY_LOWER_MIN_S = 1.0  # the lowered verdict is read after this much of recover_lower (the lift ramps down first)
 
 
+def steering_room(payload: dict, drop: bool = False) -> bool:
+    """Whether a ``leg`` job's searches first try with steering room (PlannerConfig.margin_ratio), as asked; ``drop``
+    takes the try out, so the job plans as without the option."""
+    found = False
+
+    def bare(c):
+        nonlocal found
+        if getattr(c, "margin_ratio", None) is None:
+            return c
+        found = True
+        return replace(c, margin_ratio=None)
+    for args_, kwargs_ in (("args", "kwargs"), ("tight_args", "tight_kwargs")):
+        if args_ not in payload:
+            continue
+        asked = tuple(bare(v) for v in payload[args_]), {k: bare(v) for k, v in payload[kwargs_].items()}
+        if drop:
+            payload[args_], payload[kwargs_] = asked
+    return found and not drop
+
+
 def slam_may_drive(slam: dict) -> bool:
     """SLAM lets the truck move: the tracker past warming up and, with the gyro heading, a standstill bias found
     (gyro-heading plan G2 (A) D2: no drive before the first bias, on every path)."""
@@ -11207,6 +11227,9 @@ class MissionCore:
             payload = self._leg_payload("return", self._stop_world(sc_, left_, long_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
+        # the need ends after its limit: no first try with steering room in front of the search, which may use it up
+        # (8 s against 22 s for one transport, 2026-12-17)
+        steering_room(payload, drop=True)
         if getattr(payload["args"][0], "others", None) is not None:
             for kw_ in (payload["kwargs"], payload["tight_kwargs"]):
                 kw_["deadline"] = time.monotonic() + max(left_, rest_ / 2, 0.0)
@@ -11542,6 +11565,8 @@ class MissionCore:
         slam = self.slam
         if self.pending is not None:  # one plan waited for at a time (Codex D8 implementation P1)
             self._drop(self.pending, t, "superseded", count=False)
+        # a plan of the grid wait: whether its search tries with steering room first (``job_hold``'s drop)
+        roomy_ = self._asking is not None and steering_room(payload, drop=getattr(self._asking, "bare", False))
         job = self.jobs.submit(name, payload)
         if not (self.real_transport_core() and self._wait_open()):  # PR-b 3: the grid wait's own wait goes on
             self.commands.begin_wait(t)
@@ -11549,7 +11574,7 @@ class MissionCore:
             site=site, job=job, t=float(t), rear=tuple(float(v) for v in rear), applied=applied,
             mode=slam["tracker"].mode if slam is not None else None, hold=self.hold_count(),
             gen=self.commands.mission_gen, phase=self.ms.phase, ctx=ctx, wall=self.hooks.wall(), moving_since=None,
-            answer=None, answered_s=None, grid=self._asking,
+            answer=None, answered_s=None, grid=self._asking, roomy=roomy_,
             # PR-b 3 (Codex PR-b round 2 P2): the grid generation a grid plan was asked on
             version=None if self.obstacle is None else self.obstacle.get("version"))
         self.state.setdefault("async_plans", []).append(
@@ -11730,6 +11755,10 @@ class MissionCore:
         # again inside the same wait -- the first need's limit and the scan floor it waited for go on
         keep_wait_ = keep_wait_ or (self.real_transport_core() and why in ("moving", "drift", "slam_mode")
                                     and p.site in ("withdraw", "stop_replan"))  # round 9 P2-2: drift and slam_mode alike
+        if keep_wait_ and why == "correction" and getattr(p, "roomy", False):
+            # the try with steering room may have used the limit up: asked again as without it, on a limit of its own,
+            # once (Codex 2026-12-17: a correction during a 12 s search ended the mission where a 5 s one went on)
+            p.grid.bare, self.grid_since = True, float(t)
         if p.site == "withdraw":
             p.first_need_s = self.grid_since  # the guard's limit is the wait's (Codex PR-b round 7 P1)
         if (self.real_transport_core() and p.site == "withdraw" and why is None and ok and isinstance(value, dict)
