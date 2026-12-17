@@ -33,6 +33,10 @@ export const REASONS = {
   "real:operator_lost": "화면 연결이 끊긴 뒤 10초 안에 다시 이어지지 않아 끝냈습니다",
   "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
   "real:prepare:odometry_break": "출발 준비 중에 바퀴 읽기가 끊겨 지금 위치를 믿을 수 없습니다 · 위치를 다시 확인하고 정지를 푼 뒤 [시작]을 누르면 됩니다",
+  "real:exception:RealRequireFailed:obstacle_no_progress in insert: blocked": "앞이 1분 동안 막혀 포크를 넣다가 끝냈습니다 · 포크가 팔레트에 걸쳐 있는지 먼저 보세요",
+  "real:exception:RealRequireFailed:obstacle_no_progress in approach: blocked": "앞이 1분 동안 막혀 끝냈습니다 · 치운 뒤 정지를 풀고 [시작]을 누르면 됩니다",
+  "real:exception:RealRequireFailed:obstacle_no_progress in observe: blocked": "앞이 1분 동안 막혀 끝냈습니다 · 치운 뒤 정지를 풀고 [시작]을 누르면 됩니다",
+  "real:exception:RealRequireFailed:obstacle_no_progress in": "1분 동안 나아가지 못해 끝냈습니다 · 바퀴와 앞을 살핀 뒤 정지를 풀고 [시작]을 누르면 됩니다",
   "real:arm_failed": "보드가 출발 허가에 답하지 않아 시작하지 않았습니다 · 정지를 푼 뒤 다시 [시작]을 누르면 됩니다(팔레트와 내려놓을 자리는 그대로입니다)",
   "cusp_off_tolerance": "방향 전환 지점에서 허용보다 벗어나 오래 서 있어 끝냈습니다",
   // PR-b 4+0: a stop the real truck could not replan from (the replans of the mission spent)

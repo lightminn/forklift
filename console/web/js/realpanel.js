@@ -542,7 +542,7 @@ const WARN_TEXT = {
   seed_moved: () => "차가 움직여 선언 무효 · 멈춘 뒤 테이프 출발점 위인지 확인하고 다시 선언",
   relocalize_moved: () => "정지 확인이 끊겨 선언 무효 · 차가 테이프 출발점 위에 서 있는지 확인하고 다시 선언",
 };
-const PHASE_TEXT = { transport: "운반", return_home: "귀환" };
+const PHASE_TEXT = { observe: "팔레트 앞으로 이동", approach: "팔레트 접근", insert: "포크 넣기", transport: "운반", return_home: "귀환" };
 const RAISED_UNPROVEN = { d5_floor_based: "D5 포켓 추적은 바닥 기준", no_s9a_tip_test: "S9a 끝단 시험 없음",
   conveyor_sweep_assumed: "받침 아래 빈 공간 가정", lift_rate_above_board: "승강 속도가 보드 한도 초과" };
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
@@ -627,6 +627,9 @@ export function runWarningRows(status) {
     rows.push({ key: "plan_wait", cls: "note",
       text: `${PHASE_TEXT[d.phase] ?? "다음"} ${d.detour ? "우회 경로를 찾는 중" : "경로를 계산하는 중"} ${Math.round(Number(d.since_s))} s${limit} · 그동안 차는 서 있습니다` });
   }
+  const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
+  if (b) rows.push({ key: "blocked_wait", cls: "note",
+    text: `${PHASE_TEXT[b.phase] ?? b.phase} · 앞이 막혀 기다리는 중 ${Math.round(Number(b.since_s))} s / ${Math.round(Number(b.limit_s))} s · 치우면 이어서 갑니다` });
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
   const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];

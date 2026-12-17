@@ -15,6 +15,9 @@ from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConf
 def real(core, calls):
     core.options.real_transport_core = True
     core.hooks.warn = lambda t, kind, values, key=None: calls.append(("warn", (t, kind, key), dict(values)))
+    for tracker in core.trackers.values():
+        if not hasattr(tracker, "here_to_goal_m"):
+            tracker.here_to_goal_m = lambda tracker=tracker: tracker.remaining_to_goal_m()
     return core
 
 
@@ -52,6 +55,118 @@ def test_the_phases_near_the_pallet_keep_the_end_on_the_real_core(phase):
     core.permission(10.0, REAR, 0.0, 0.3, False, None)
     with pytest.raises(RuntimeError, match=f"obstacle_no_progress in {phase}"):
         core.permission(70.1, REAR, 0.0, 0.3, False, None)
+
+
+def near(phase="approach"):
+    """A real core near the pallet whose truck stands ``left[0]`` m of path before its goal; the follower's own
+    progress (``remaining_to_goal_m``) never goes back."""
+    core, _, _, calls = make(phase, limit=(0.5, "ok"))
+    real(core, calls)
+    left, best = [5.0], [5.0]
+
+    def remaining():
+        best[0] = min(best[0], left[0])
+        return best[0]
+    core.trackers[phase].remaining_to_goal_m = remaining
+    core.trackers[phase].here_to_goal_m = lambda: left[0]
+    return core, calls, left
+
+
+def drive(core, left, track, until):
+    """Tick once a second along ``track`` (time -> metres gone, held between its points)."""
+    for t in range(int(until) + 1):
+        gone = [m for s, m in track if s <= t]
+        left[0] = 5.0 - (gone[-1] if gone else 0.0)
+        core.permission(float(t), REAR, 0.0, 0.3, False, None)
+
+
+@pytest.mark.parametrize("phase", ["approach", "insert"])
+def test_a_slow_approach_goes_on_and_one_standing_for_a_minute_ends(phase):
+    """Lead 2026-12-17: 5 cm nearer in the last 60 s is a slow truck, warned; less is a standing one, the end."""
+    core, calls, left = near(phase)
+    core.permission_acting = lambda: (True, False)  # the insert is watched where its own check acts (pocket check)
+    drive(core, left, [(50, 0.06)], 109)
+    w = warns(calls, "progress_stalled")
+    assert len(w) == 1 and w[0][1][0] == 61.0 and w[0][2]["phase"] == phase
+    assert w[0][2]["remaining_m"] == pytest.approx(4.94)
+    with pytest.raises(RuntimeError, match=f"obstacle_no_progress in {phase}"):
+        core.permission(110.0, REAR, 0.0, 0.3, False, None)  # the pose of 50 s, a minute ago
+
+
+def test_the_last_minute_alone_is_judged():  # Codex P2-1: 5 cm at 50 s, 9 cm at 55 s, 10 cm at 105 s
+    core, calls, left = near()
+    track = [(50, 0.05), (55, 0.09), (105, 0.10)]
+    drive(core, left, track, 110)
+    assert len(warns(calls, "progress_stalled")) == 1
+    core, calls, left = near()
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach"):
+        drive(core, left, track, 117)
+
+
+def test_a_way_gone_and_given_back_is_no_progress():  # Codex P2-2
+    core, calls, left = near()
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach"):
+        drive(core, left, [(20, 0.06), (30, 0.0)], 62)
+    assert not warns(calls, "progress_stalled")
+
+
+def test_a_correction_moves_no_truck_that_stands_before_a_blocked_way():  # Codex round 2 P2-1
+    core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
+    real(core, calls)
+    core._blocked_tick = lambda *a: None
+    left = [5.0]
+    core.trackers["approach"].here_to_goal_m = lambda: left[0]
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach: blocked"):
+        for t in range(62):
+            left[0] = 5.0 if t < 30 else 4.94  # the applied SLAM correction, the wheels at rest
+            core.permission(float(t), REAR, 0.0, 0.3, False, None)
+            if t == 40:
+                assert core.blocked_wait(40.0)["since_s"] == 40.0
+    assert t == 61
+
+
+def test_a_truck_creeping_between_blocked_looks_is_not_standing():
+    core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.1, 0.0))
+    real(core, calls)
+    core._blocked_tick = lambda *a: None
+    core.trackers["approach"].here_to_goal_m = lambda: 5.0 - 0.002 * now[0]
+    now = [0]
+    for now[0] in range(80):
+        core.permission(float(now[0]), REAR, 0.0, 0.3, False, None)
+    assert len(warns(calls, "progress_stalled")) == 1
+
+
+def test_a_short_correction_is_compared_with_the_very_pose_a_minute_ago():  # Codex round 2 P2-2
+    core, calls, left = near()
+    for k in range(int(71 / 0.02)):
+        t = round(k * 0.02, 2)
+        fix = 0.06 if 9.99 <= t < 10.1 or 69.99 <= t < 70.09 else 0.0
+        left[0] = 5.0 - fix - min(0.08, max(0.0, (t - 30.0) * 0.08))
+        core.permission(t, REAR, 0.0, 0.3, False, None)
+
+
+def test_the_wait_before_a_blocked_way_is_told_with_its_limit_while_it_lasts():
+    core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
+    real(core, calls)
+    core._blocked_tick = lambda *a: None
+    core.permission(10.0, REAR, 0.0, 0.3, False, None)
+    assert core.blocked_wait(11.0) is None  # a short stand is not told
+    core.permission(32.0, REAR, 0.0, 0.3, False, None)
+    assert core.blocked_wait(32.0) == {"phase": "approach", "since_s": 22.0, "limit_s": 60.0}
+    assert core.blocked_wait(32.5) is not None and core.blocked_wait(33.5) is None  # a tick or two without the word
+    core.permission(69.9, REAR, 0.0, 0.3, False, None)
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach: blocked"):
+        core.permission(70.1, REAR, 0.0, 0.3, False, None)
+
+
+def test_a_truck_driving_or_off_the_approach_waits_for_nothing():
+    for phase, limit in (("approach", (0.5, "ok")), ("transport", (0.0, "occupied"))):
+        core, _, _, calls = make(phase, limit=limit, velocity=(0.0, 0.0))
+        real(core, calls)
+        core._blocked_tick = lambda *a: None
+        core.permission(10.0, REAR, 0.0, 0.3, False, None)
+        core.permission(30.0, REAR, 0.0, 0.3, False, None)
+        assert core.blocked_wait(30.0) is None, phase
 
 
 def test_off_the_real_core_no_progress_still_ends_the_return():
