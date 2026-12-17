@@ -19,6 +19,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
   let state = null;
   let welcome = null;
   let reclaim = false; // held the lease when the connection dropped
+  let leaseAsk = null; // the answer of the lease request under way, whoever asked: a second one would be refused
   let targets = null;
   let realStatus = null; // the real truck's real_status (5c-1), the newest of this session
   let realStatusLease = null; // the lease this console held when that status came (5c-1b: a status from before a
@@ -157,10 +158,15 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
       msg.request_seq = ++requestSeq; // a resend is this same message
     }
     Object.assign(msg, fields);
-    return new Promise((resolve) => {
+    const answer = new Promise((resolve) => {
       pending.set(msg.request_id, { msg, resolve, lastSent: now() });
       send(msg);
     });
+    if (type === "lease_request") {
+      leaseAsk = { id: msg.request_id, answer };
+      answer.then(() => { if (leaseAsk?.id === msg.request_id) leaseAsk = null; });
+    }
+    return answer;
   }
 
   // Unanswered requests are resent with the same request_id; a stale reject ends the
@@ -190,6 +196,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
   // more for that submit; the request already out cannot be taken back). Its promise never settles.
   function forget(requestId) {
     pending.delete(requestId);
+    if (leaseAsk?.id === requestId) leaseAsk = null;
   }
 
   // The control connection closed: the old lease may not be used any more.
@@ -285,6 +292,9 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
     },
     get hasLease() {
       return leaseId !== null;
+    },
+    get leaseAsk() {
+      return leaseAsk?.answer ?? null;
     },
     get armed() {
       return armed;

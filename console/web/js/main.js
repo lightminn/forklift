@@ -28,6 +28,7 @@ import { bindRealPanel, renderRealPanel } from "./realpanel_dom.js";
 import { caseAViewFor } from "./realpanel.js";
 import { displayState, placementOf } from "./placement.js";
 import { bindPlacement } from "./placement_dom.js";
+import { bindOperatorWait } from "./operatorwait.js";
 import { drawPlacement } from "./placement_draw.js";
 import { createBenchController } from "./bench.js";
 import { noteLeaseButton, renderBench, syncBench } from "./bench_dom.js";
@@ -1386,6 +1387,7 @@ setInterval(() => {
   m.placement.sync();
   renderRealPanel(m, clientId); // 5c-1b: the real truck's operator panel
   m.placement.render();
+  m.operatorWait.render(); // the truck waits for this page's press: on top of everything
   renderBench(m, { rejectText }); // the bench screen, when there is one
   hubGate(m.session.benchState?.handover ?? null); // the bench console's hand-over gate beside the hub bar
   if (m.wz.open && m.session.state?.mode && ["AUTO", "TELEOP", "STOPPED"].includes(m.session.state.mode)) closeWizard();
@@ -1402,6 +1404,7 @@ setInterval(() => {
 }, 100);
 bindRealPanel(m, rejectText, clientId);
 m.placement = bindPlacement(m, { clientId, rejectText, askLease });
+m.operatorWait = bindOperatorWait(m, { clientId, askLease, rejectText, pressStop });
 connectControl();
 connectMedia();
 requestAnimationFrame(frame);

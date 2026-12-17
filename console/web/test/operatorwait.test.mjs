@@ -1,0 +1,104 @@
+// The strip for a lost operator (docs/plans/2026-12-17-operator-loss-pause.md): what it says, and the one press.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createSession } from "../js/protocol.js";
+import { goOn, waitView } from "../js/operatorwait.js";
+import { nextStep } from "../js/placement.js";
+
+const WAIT = { left_s: 7.2, reason: "disconnected", losses: 1, resume: false, phase: "transport", loaded: true };
+const status = (more = {}) => ({ t: "real_status", session_epoch: 3, control_gen: 8, lease: { holder: null }, mode: "AUTO",
+  mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null }, permit: { state: "ARMED" }, operator_wait: WAIT, ...more });
+
+test("the seconds run on between two statuses, and the pallet on the forks is named", () => {
+  const v = waitView(status(), { clientId: "a", ageS: 1.5 });
+  assert.equal(v.kind, "wait");
+  assert.equal(v.left, 6);
+  assert.equal(v.goOn, true);
+  assert.match(v.text, /팔레트를 들고 있습니다/);
+  assert.equal(waitView(status(), { ageS: 60 }).left, 0);
+  assert.equal(waitView(status({ operator_wait: null })), null);
+  assert.equal(waitView(null), null);
+});
+
+test("another page in control: no button that cannot work here", () => {
+  assert.equal(waitView(status({ lease: { holder: "b" } }), { clientId: "a" }).goOn, false);
+  assert.equal(waitView(status({ lease: { holder: "a" } }), { clientId: "a" }).goOn, true);
+});
+
+test("pressed already: it says what it waits for", () => {
+  const v = waitView(status({ operator_wait: { ...WAIT, resume: true } }), { clientId: "a" });
+  assert.equal(v.kind, "going");
+  assert.equal(v.goOn, false);
+});
+
+test("the time ran out: why, what is on the forks, what is next; gone once it is rearmed", () => {
+  const ended = { operator_wait: null, mode: "STOPPED", permit: { state: "LATCHED", reason: "operator_lost" } };
+  const mission = { status: "failed", mission_id: "M1", phase: "transport", end_reason: "real:operator_lost" };
+  const v = waitView(status({ ...ended, mission }));
+  assert.equal(v.kind, "ended");
+  assert.match(v.text, /팔레트를 들고 있습니다 · 주변을 확인하고 정지를 풀어/);
+  assert.match(waitView(status({ ...ended, mission, field_recovery: 2 })).text, /현장 복구 완료/);
+  assert.doesNotMatch(waitView(status({ ...ended, mission: { ...mission, phase: "approach" } })).text, /팔레트/);
+  assert.match(waitView(status({ ...ended, mission: { ...mission, phase: "insert" } })).text, /들어가 있을 수/);
+  assert.equal(waitView(status({ operator_wait: null, mode: "PAUSED", permit: { state: "OFF" }, mission })), null);
+  assert.equal(waitView(status({ ...ended, mission: { ...mission, end_reason: "stop" } })), null);
+});
+
+test("the work card does not say it drives while it waits", () => {
+  const s = status({ placement: { rev: 1, pallet: null, drop: null, kinds: [], supports: [] } });
+  assert.equal(nextStep({ status: s, targets: null, mine: true }).key, "operator_wait");
+});
+
+// a page and a vehicle that answers as told: ``answers`` maps a request kind to its replies in order
+function rig(answers, { lease = null } = {}) {
+  const sent = [];
+  let n = 0;
+  let t = 0;
+  const s = createSession({ clientId: "a", now: () => t, newId: () => `r${++n}`, send: (m) => {
+    sent.push(m);
+    const a = answers[m.t]?.shift();
+    if (a) queueMicrotask(() => { s.onMessage({ request_id: m.request_id, ...a }); a.after?.(); });
+  } });
+  s.onMessage({ t: "welcome", api: "console/1", session_epoch: 3, capabilities: {} });
+  if (lease) s.onMessage({ t: "ack", lease_id: lease });
+  s.onMessage(status({ lease: { holder: lease ? "a" : null } }));
+  const sleep = async (ms) => { t += ms; };
+  return { s, sent, go: () => goOn(s, { askLease: () => s.request("lease_request"), rejectText: (r) => r, sleep, now: () => t }) };
+}
+const held = (more = {}) => status({ control_gen: 9, lease: { holder: "a" }, ...more });
+
+test("in control: one request, with the mission's name", async () => {
+  const r = rig({ mission_resume: [{ t: "ack" }] }, { lease: "L1" });
+  assert.equal(await r.go(), "");
+  assert.deepEqual(r.sent.map((m) => [m.t, m.mission_id, m.lease_id, m.control_gen]), [["mission_resume", "M1", "L1", 8]]);
+});
+
+test("not in control: the control first, then on with the new generation, at one press", async () => {
+  const r = rig({ lease_request: [{ t: "ack", lease_id: "L2", after: () => r.s.onMessage(held()) }], mission_resume: [{ t: "ack" }] });
+  assert.equal(await r.go(), "");
+  assert.deepEqual(r.sent.map((m) => [m.t, m.lease_id, m.control_gen]), [["lease_request", undefined, 8], ["mission_resume", "L2", 9]]);
+});
+
+test("a reloaded page already asks for the control: no second ask", async () => {
+  const r = rig({ mission_resume: [{ t: "ack" }] });
+  r.s.request("lease_request");
+  const done = r.go();
+  r.s.onMessage({ t: "ack", request_id: r.sent[0].request_id, lease_id: "L3" });
+  r.s.onMessage(held());
+  assert.equal(await done, "");
+  assert.deepEqual(r.sent.map((m) => m.t), ["lease_request", "mission_resume"]);
+  assert.equal(r.s.leaseAsk, null);
+});
+
+test("the generation moved on under the request: asked once more on the new one", async () => {
+  const r = rig({ mission_resume: [{ t: "reject", reason: "stale_control", after: () => r.s.onMessage(held({ control_gen: 10 })) }, { t: "ack" }] }, { lease: "L1" });
+  assert.equal(await r.go(), "");
+  assert.deepEqual(r.sent.map((m) => m.control_gen), [8, 10]);
+});
+
+test("refused: it says so, and the wait's own end says nothing", async () => {
+  const r = rig({ lease_request: [{ t: "reject", reason: "lease_reserved" }, { t: "reject", reason: "lease_reserved" }] });
+  assert.match(await r.go(), /조종 권한을 받지 못했습니다/);
+  const q = rig({ mission_resume: [{ t: "reject", reason: "invalid", after: () => q.s.onMessage(held({ operator_wait: null })) }] }, { lease: "L1" });
+  assert.equal(await q.go(), "");
+});
