@@ -5034,6 +5034,8 @@ class RealLoop:
                 lw_ = self.real_layer.watchdog(t)
                 if lw_ in LAYER_ENDS:
                     why_ = f"layer:{lw_}"  # the layer's own end names the cause, not "missing" (round 5 P3)
+                elif why_ == "layer:missing" and self._odom_broken:
+                    why_ = "odometry_break"  # the break emptied the layer this tick (``_reset_layer``): told as it is
                 if why_ == SLAM_OLD and cmds.status == "running":
                     self._start_failed(now_ns, t, why_)  # row 10: passing, the ARM is not asked on it
                 elif why_ is not None and ra.latches(why_):
