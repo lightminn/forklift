@@ -80,7 +80,7 @@ def test_a_receipt_gap_opens_a_generation_and_source_changes_are_counted(tmp_pat
     (a new feed generation) and the adapter source changing along the stream, not only the set of sources."""
     import base64
 
-    from forklift_core.live.real_sources import SCAN_GAP_NS
+    from forklift_core.live.survey_scans import SCAN_GAP_NS
     from forklift_core.sensors import scan_feed as sf
 
     whole = ss.scan_summary([_survey(tmp_path / "a.jsonl", frames)], CFG)
@@ -104,7 +104,7 @@ def test_a_receipt_gap_opens_a_generation_and_source_changes_are_counted(tmp_pat
 def test_a_quiet_lidar_at_either_end_of_the_survey_is_a_receipt_gap(tmp_path, frames):
     """Codex code re-review P2: no frame follows a lidar that went quiet before [survey end] (nor precedes one that
     was quiet after [survey start]) -- the window's edges count, as the operating source counts a quiet call."""
-    from forklift_core.live.real_sources import SCAN_GAP_NS
+    from forklift_core.live.survey_scans import SCAN_GAP_NS
 
     first, last = frames[0][0], frames[-1][0]
     end = {"t": "survey_end", "host_ns": last + 1_000_000}
@@ -123,7 +123,7 @@ def test_a_quiet_lidar_at_either_end_of_the_survey_is_a_receipt_gap(tmp_path, fr
 def test_the_window_gaps_are_judged_on_the_times_not_the_rows_order(tmp_path, frames):
     """Codex code re-review 3 P2: a scan received 10 ms after the button but written before its row, the next one
     355 ms after the button -- the longest quiet stretch is 345 ms, not a gap."""
-    from forklift_core.live.real_sources import SCAN_GAP_NS
+    from forklift_core.live.survey_scans import SCAN_GAP_NS
 
     assert SCAN_GAP_NS == 350_000_000
     ms = 1_000_000

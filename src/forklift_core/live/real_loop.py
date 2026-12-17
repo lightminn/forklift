@@ -5054,7 +5054,9 @@ class RealLoop:
         stale_out_ = self._stale_wait_head(now_ns)  # plan 2.4: before this tick's replies -- a late one undoes nothing
         self._slam_step(now_ns, t, self.loaded())
         self._hold_extract_grant(t)
-        self._stale_read = self._stale_wait_read(now_ns, t, stale_out_)
+        # a lost scan source latches below (the watchdog): the pose it aged is not read open ahead of that
+        self._stale_read = self._stale_wait_read(now_ns, t, stale_out_) or (
+            self.real_layer is not None and self.real_layer.source_ended)
         if core.slam is not None:
             # this tick's wheel stand (no SLAM term), before the control pose and after the stale wait's word on its read
             core.slam_stand(t, self.stand_since_ns is not None)
@@ -6364,10 +6366,16 @@ class RealLoop:
 
     def _stale_now(self, now_ns: int, t: float) -> bool:
         """The SLAM answer is stale now: the readiness's evidence (the first beam of the newest processed reply of this
-        epoch) or the tracker's received stamp older than the limit."""
+        epoch) or the tracker's received stamp older than the limit -- or, after the scans' silence stood the truck, the
+        answer is still of a scan from before it (lead 2026-12-17: it goes on with a new map and a new pose)."""
         sl = self.evidence.slam(now_ns)
         if sl.pose_reply_ns is None or now_ns - sl.pose_reply_ns > ra.SLAM_MAX_AGE_S * 1e9:
             return True
+        quiet = None if self.real_layer is None else self.real_layer.quiet_from_s
+        if quiet is not None:
+            if self._t(sl.pose_reply_ns) <= quiet + 1e-6:
+                return True
+            self.real_layer.quiet_from_s = None
         tr = self._tracker()
         rcv = None if tr is None else getattr(tr, "received", None)
         return rcv is not None and t - float(rcv[1]) > float(getattr(tr, "max_age_s", ra.SLAM_MAX_AGE_S)) + 1e-12

@@ -21,6 +21,9 @@ from pathlib import Path
 
 SUMMARY = "survey_scan_summary/1"
 LOSSES = "survey_scan_losses/1"
+# the survey records' own receipt gap: part of ``survey_scan_summary/1`` -- a report is checked against its records again
+# at its registration, so this stays when the operating source's limit moves (2026-12-17)
+SCAN_GAP_NS = 350_000_000
 
 
 def iter_rows(path):
@@ -60,10 +63,8 @@ def walk(records, feed):
     """Every row of ``records`` (the main record, then its supplement; paths or row iterables) in order, as
     ``(record number, row, receipt ns, scan)``: a ``survey_scan`` row's frame judged by ``feed`` (``scan`` None when
     refused), a receipt gap past ``SCAN_GAP_NS`` opening a new generation before the frame that ends it, as the
-    operating source opens it (``RealScanSource``); any other row with receipt and scan None. The summary and the build
+    operating source opens its own (``RealScanSource``, at 1.0 s); any other row with receipt and scan None. The summary and the build
     read the scans through this one walk."""
-    from forklift_core.live.real_sources import SCAN_GAP_NS
-
     last_rx = None
     for n, rec in enumerate(records):
         for row in (iter_rows(rec) if isinstance(rec, (str, Path)) else rec):
@@ -99,7 +100,6 @@ def scan_summary(records, lidar_cfg) -> dict:
     on the rows' order: the bridge reads the button's time and a scan's receipt each before the record's lock, so a
     scan received just after the button can be written before its row (Codex code re-review 3 P2). The generation opens
     on the receipt gap alone, as the operating source opens it, and so also between a main record and its supplement."""
-    from forklift_core.live.real_sources import SCAN_GAP_NS
     from forklift_core.localization.slam_real_scan import from_feed
     from forklift_core.sensors.lidar_cfg import frame_bound
     from forklift_core.sensors.scan_feed import ScanFeed

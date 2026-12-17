@@ -5,6 +5,8 @@ was still inside its own deadline (no ``layer_overdue``) when the map in use pas
 
 from dataclasses import replace
 
+import pytest
+
 from forklift_core.live import real_autonomy as ra
 
 from real_loop_rig import Rig
@@ -71,6 +73,21 @@ def test_a_lost_scan_stands_the_truck_and_it_drives_on_from_the_next_map():
     assert all(x.branch != "emergency" for x in r.loop.records[k:])
     assert r.core.commands.mission_id == mission and r.core.ms.phase == phase
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running"
+
+
+def test_scans_silent_for_most_of_a_second_stand_the_truck_and_it_drives_on():
+    """Row 2 of the lead's order (2026-12-17): the receive gap of the same lidar is the late scan's wait."""
+    r = driving()
+    mission = r.core.commands.mission_id
+    r.scan_on = False
+    r.tick(45)  # 0.9 s
+    assert confirmed(r) == 0.0 and r.permit.state in (ra.READY, ra.DRIVING), r.loop.records[-1]
+    held, k = r.layer.counts["installs"], len(r.loop.records)
+    r.scan_on, r._next_scan_ns = True, r.now  # noqa: SLF001
+    run_until(r, lambda rec: confirmed(r) != 0.0, 60)
+    assert r.layer.counts["installs"] > held
+    assert all(x.branch != "emergency" for x in r.loop.records[k:])
+    assert r.core.commands.mission_id == mission and r.core.commands.status == "running"
 
 
 def test_the_restart_asks_the_permission_again_on_the_new_map():
@@ -154,3 +171,59 @@ def test_a_lost_scan_in_the_insertion_holds_and_the_insertion_is_finished():
     r.layer.worker.slow = False
     run_until(r, lambda rec: r.permit.state == ra.LATCHED and r.loop.session.results)
     assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
+
+
+def epoch_driving():
+    """Driving on the real SLAM source's contract (epochs, a reply's own first beam)."""
+    r = Rig(frames=True, reloc=True, real_layer=True)
+    r.start()
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING and r.loop.book.confirmed is not None
+              and r.loop.book.confirmed.speed_mps != 0.0)
+    return r
+
+
+@pytest.mark.parametrize("last_one_in_the_map", [True, False])
+def test_after_the_silence_the_truck_waits_for_a_pose_of_a_scan_from_after_it(last_one_in_the_map):
+    """Codex P1: a new map with the pose answer from before the silence, still under its own 0.5 s, drove one tick.
+    Round 2: so did the answer to a last scan the map never took (a late worker, a failed placement)."""
+    r = epoch_driving()
+    r.slam.auto = False
+    taken = []
+    r.scan_edit = lambda scan: taken.append(scan.first_s) or scan
+    run_until(r, lambda rec: taken, 20)
+    r.scan_on, last = False, taken[0]
+    if last_one_in_the_map:
+        run_until(r, lambda rec: r.layer.installed_newest_s() == last, 10)
+    else:
+        r.layer.worker.__class__ = type("Slow", (type(r.layer.worker),), {"take": slow_take})
+        r.layer.worker.slow = True
+    # the rig's replies are not tied to its scans: the last one is made the answer to the last scan
+    r.loop._fresh_ns = r.loop.start_ns + round(last * 1e9)  # noqa: SLF001
+    run_until(r, lambda rec: r.loop._t(r.now) - last > ra.SCAN_MAX_AGE_S, 40)  # noqa: SLF001
+    r.layer.worker.slow = False
+    assert r.permit.state in (ra.READY, ra.DRIVING) and confirmed(r) == 0.0, r.loop.records[-1]
+    held, fresh = r.layer.counts["installs"], r.loop._fresh_ns  # noqa: SLF001
+    r.scan_on, r._next_scan_ns = True, r.now  # noqa: SLF001
+    run_until(r, lambda rec: r.layer.counts["installs"] > held, 10)
+    r.tick()
+    assert r.now - fresh < ra.SLAM_MAX_AGE_S * 1e9 and r.loop._fresh_ns == fresh  # noqa: SLF001
+    for _ in range(40):
+        assert r.loop.records[-1].branch != "emergency", r.loop.records[-1]
+        assert confirmed(r) == 0.0 and r.loop._ready(r.now, "drive").startswith("wait:")  # noqa: SLF001
+        r.tick()
+    r.slam.auto = True
+    run_until(r, lambda rec: confirmed(r) != 0.0, 60)
+    assert r.loop._fresh_ns > fresh and r.core.commands.status == "running"  # noqa: SLF001
+
+
+def test_a_lidar_lost_for_good_ends_on_its_own_boundary_not_on_the_pose_it_aged():
+    """Codex P2: at 1.0 s the boundary voids the pose's evidence; the pose read raised ahead of the layer's end."""
+    r = epoch_driving()
+    r.scan_on = r.slam.auto = False
+    r.tick(50)  # 1.0 s
+    assert r.permit.state in (ra.READY, ra.DRIVING), r.loop.records[-1]
+    r.layer.source_lost("lidar")
+    r.loop.scan_boundary(r.now, "lidar")
+    rec = r.tick()
+    assert (rec.branch, rec.reason) == ("emergency", "scan_generation_changed"), rec
