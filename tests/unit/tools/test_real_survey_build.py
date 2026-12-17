@@ -2448,18 +2448,19 @@ def test_a_final_grid_cell_the_masked_recount_does_not_give_is_no_block(person_b
     assert e.value.reason == "erase_recount_mismatch"
 
 
-@pytest.mark.parametrize("name", ["../../escape.json", "/etc/hostname", "drive/extra.json"])
-def test_a_build_reports_pass_files_never_leave_its_pass(person_build, settings, tmp_path, name):
+@pytest.mark.parametrize("name", ["../../escape.json", "absolute", "drive/extra.json"])
+def test_a_build_reports_pass_files_never_leave_its_pass(person_build, settings, tmp_path, tmp_path_factory, name):
     """P2-4: a build report's ``pass_files`` are exactly the pass files, each inside its pass folder."""
     folder, b = _tree(person_build, tmp_path)
     block = _erase(b, settings, folder)
     fit_raw, final_raw = (b / "fit.json").read_bytes(), (b / "final" / "build_report.json").read_bytes()
     p = b / "control" / "build_report.json"
     rep_ = json.loads(p.read_text())
-    target = (p.parent / name) if not name.startswith("/") else Path(name)
-    if not name.startswith("/"):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("{}")
+    if name == "absolute":  # a file of the test's own outside the survey folder, named by its absolute path
+        name = str(tmp_path_factory.mktemp("elsewhere") / "outside.json")
+    target = p.parent / name  # an absolute name replaces the folder
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("{}")
     rep_["pass_files"][name] = hashlib.sha256(target.read_bytes()).hexdigest()
     p.write_text(json.dumps(rep_))
     block["evidence"]["inputs"]["b1/control/build_report.json"] = hashlib.sha256(p.read_bytes()).hexdigest()
