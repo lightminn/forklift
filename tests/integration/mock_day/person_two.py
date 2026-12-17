@@ -121,6 +121,9 @@ async def two(port: int, out: Path, log: dict) -> None:
         await p.until(lambda: (st().get("permit") or {}).get("state") == "OFF" and st().get("standing"), 90,
                       "the console did not open")
         await p.press("lease_request")
+        if (rid := st().get("field_recovery")) is not None:  # [현장 복구 완료]: a truck with no record of its own yet
+            await p.press("recovery", recovery_id=rid, action="done")
+            await p.until(lambda: st().get("field_recovery") is None, 20, "the field recovery did not close")
         if (st().get("placement") or {}).get("put_down"):
             raise Stopped("the folder still has pallets put down by a run before: start from its own copy of the map")
         end = time.monotonic() + 60.0
