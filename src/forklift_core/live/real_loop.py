@@ -199,6 +199,8 @@ IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_stil
 # verified waits at its ARM for the verdict; past this the mission ends with the reason (about b / rho of baseline:
 # 10-40 s on the real link)
 RATE_HOLD_S = 90.0
+SNAPSHOT_WAIT = "wait:snapshot_installing"
+ROLL_ON_S = 0.07  # a snapshot wait this short (about three ticks) never stands the truck: ``_roll_on``
 
 
 @dataclass
@@ -499,6 +501,11 @@ class RealLoop:
         self.frozen = None
         self.adopted_for = None  # the mission id the ARM was asked for
         self.waiting = None  # the output wait's own target (steering, lift) while one lasts
+        # ``_roll_on``: (the speed commanded before it, since ns) of a wait whose every tick waited for the snapshot
+        # alone -- this tick's, and the one the last tick left
+        self._snapshot_wait: tuple | None = None
+        self._rolling: tuple | None = None
+        self._snapshot_only = True  # nothing else holds the truck this tick
         self._s10_stopping = False
         self.last_start_ns: int | None = None
         self.slow_starts = 0
@@ -3922,6 +3929,7 @@ class RealLoop:
         interval = None if self.last_start_ns is None else (now_ns - self.last_start_ns) / 1e9
         self.last_start_ns = int(now_ns)
         rec = TickRecord(t, interval)
+        self._rolling, self._snapshot_wait = self._snapshot_wait, None  # (``_roll_on``) kept by a snapshot wait's frame
         self._rec = rec
         self._lift_before = None
         self._written_now = []  # the seqs written whole in this tick, in order
@@ -6353,6 +6361,8 @@ class RealLoop:
             self.steering_command = np.array([q], dtype=float)
         steer = self.steering_command.copy()  # the candidate's own copy (design 2.5 1)
         kappa = float(self.kin.held_wheel_curvature((q,)) or 0.0)
+        if not (obstacle_hold or dwell_hold or cusp_hold or safety_hold):
+            self._roll_on(now_ns, requested_speed)
         try:
             command_ = core.assemble_command(t, TICK_S, requested_speed, curvature, kappa, steer, False,
                                              obstacle_hold, dwell_hold, cusp_hold, safety_hold)
@@ -6823,6 +6833,7 @@ class RealLoop:
                 self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 20 P2): the late send's own wait
             if wait is not None or elapsed > SLOW_TICK_S:
                 rec.branch, rec.reason = "wait", wait or "tick_slow"
+                self._snapshot_only = self._snapshot_only and elapsed <= SLOW_TICK_S
                 self._wait_frame(now_ns, rec)
             elif out.source == "auto" and permit.drive_allowed():
                 rec.branch = "auto"
@@ -7018,6 +7029,7 @@ class RealLoop:
 
     def _wait_reason_now(self, now_ns, out) -> str | None:
         hold = self.core.state.pop("motion_hold", None)  # this tick's, consumed whichever reason is returned
+        self._snapshot_only = hold in (None, "snapshot_installing") and getattr(self, "_wait_reason", None) is None
         why = self._ready(now_ns, "drive")
         if why is not None and ra.latches(why):
             self._emergency(now_ns, why)
@@ -7035,6 +7047,18 @@ class RealLoop:
                 self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 19 P2-3): the obstacle side's zero
             return f"hold:{hold}"  # an unconfirmed output beyond what is allowed: wheels 0 now, its queue dropped
         return getattr(self, "_wait_reason", None)
+
+    def _roll_on(self, now_ns: int, requested_speed: float) -> None:
+        """After a wait of a tick or two for the snapshot of a new SLAM correction alone, this tick's speed slew starts
+        from the speed the truck still has (at most the one commanded before), not from the wait's zero frame: the wait
+        never stood it (mock day 2026-12-17: a correction every 0.1-0.3 s halved the speed). Only for a motion this
+        tick's permission left standing, the same way, on a STATE of this tick; the permission was asked at no less
+        than the measured speed's own bound, and what is applied stays the written zero."""
+        if self._rolling is None or now_ns - self._rolling[1] > ROLL_ON_S * 1e9:
+            return
+        before, v = self._rolling[0], float(self.speed.signed_mps)
+        if requested_speed * before > 0.0 and v * before > 0.0 and self.speed.valid and self._hold_sample()[0] is not None:
+            self.core.state["command_speed"] = math.copysign(min(abs(v), abs(before)), before)
 
     def _wait_frame(self, now_ns: int, rec: TickRecord | None) -> None:
         self._mark_stop()  # 5d (7.1 6)
@@ -7073,6 +7097,10 @@ class RealLoop:
         if r.kind != "queued":
             self._emergency(now_ns, f"wait:{r.reason}")
             return
+        if self._snapshot_only and rec is not None and rec.reason == SNAPSHOT_WAIT:
+            # the wait's only cause so far (``_roll_on``); a tick of any other end leaves None
+            self._snapshot_wait = (float(self.core.state.get("command_speed", 0.0)), int(now_ns)) if first \
+                else self._rolling
         self._hold_why = None if rec is None else rec.reason  # bundle 5a: the hold's cause in its frame_queued row
         self._book(now_ns, r.seq, 0.0, 0.0, (q,), lift, False, "hold", steer=(q,))
         self._hold_why = None
@@ -7411,9 +7439,11 @@ class RealLoop:
             if booked is not None and booked.kind == "drive":
                 # a normal DRIVE (moving or a small lift step alike, round 6 P1-3): a wait reason that came up since the
                 # decision, or 30 ms spent (round 4 P1-4)
+                late_ = (ns - now_ns) / 1e9 > SLOW_TICK_S
+                self._snapshot_only = self._snapshot_only and not late_  # told or not behind the snapshot's wait
                 if why is not None:
                     return why, "wait"
-                if (ns - now_ns) / 1e9 > SLOW_TICK_S:
+                if late_:
                     return "tick_slow", "wait"
             # 5d (7.1 6), 6a (design 2, rounds 9-16): the write bound read last, on every frame but DISARM -- the
             # instant the evidence was judged at (ns) for every frame, and the decision's own evidence instant
@@ -7728,6 +7758,7 @@ class RealLoop:
             rec = getattr(self, "_rec", None)
             if rec is not None:
                 rec.branch, rec.reason = "wait", waits[0]
+                self._snapshot_only = self._snapshot_only and set(waits) == {SNAPSHOT_WAIT}
                 gone = {int(q) & 0xFFFF for k_, q in refused}
                 rec.seqs = [q for q in rec.seqs if (int(q) & 0xFFFF) not in gone]
             self._in_transmit = True

@@ -120,3 +120,27 @@ Run 29601 (play +-0.0585, the compensation entry 0.045, the hold as before), onc
 at the insert's end 35 mm, yaw 0.75 deg; SLAM error in the insert at most 21 mm / 1.34 deg, in the transport 21 mm / 0.77 deg; put down at
 (3.993, -0.231, -90.65 deg), 7 mm / 0.49 deg off; return at most 20 mm / 0.59 deg; end (0.002, -0.003, 1.63 deg), inside the return's
 2.7 deg warning. With the entry 0.0585 (29600): tips 8 mm, 0.01 deg. Without an entry (29597): 172 mm, -5.33 deg.
+
+## 7. The first mock day with it: too slow, and what changed
+
+Run 29627 (play +-0.0585, no compensation entry) ended in the approach after 57 s of driving, 0.2 m or so before its end: ``Tracking timeout
+in approach``. No fork-tip figure came of it. Every correction makes the obstacle layer's snapshot again, which takes about one tick; that
+tick's frame is a zero, and the speed slew began again from 0.006 m/s. 305 of 3123 ticks did so, one every 0.1-0.3 s: 0.030 m/s on average
+instead of the cap's 0.060. Before this change the corrections, and the saw-tooth with them, ended about 1 m before the pallet.
+
+1. **The slew goes on from the speed the truck still has** (``real_loop._roll_on``) after such a wait of at most 70 ms: the measured speed, at
+   most the one commanded before it. Only when the snapshot was the wait's only cause in every tick of it, for a motion this tick's permission
+   let through, the same way, on a STATE of this tick. The zero frame still goes out, and the permission is asked as before: its stopping
+   distance is taken at the largest of the asked speed, the command and the measured speed's own bound, so the resumed speed is inside it.
+   Any other cause or a longer wait starts from zero as before.
+2. **The approach and the insert past their time limit go on while the truck does** (lead, 2026-12-17), as the transport and the return
+   already did: a ``tracking_slow`` warning at each multiple of the limit, and the end only when the whole stretch since the last one brought
+   it less than 5 cm nearer. The limit is ``max(30, 3 x path time + 10)`` s at the plan's own 0.12 m/s, so 57 s for this 1.9 m; at the
+   supervised cap of 0.06 m/s the path alone takes 32 s. ``obstacle_no_progress`` (60 s without a metre) stays as it is.
+
+Codex on 1, first round (all taken): P1 the speed was put back before the tick's request was known, so a stop asked in that tick sent a
+moving frame nobody had permitted; P2 a second cause told behind the first did not void it; P2 a missing STATE left an older, faster reading.
+
+Second round (all taken): P2 the first byte's own lateness was not seen behind the snapshot's wait; P2 the way gone was read from the
+follower's progress, which never falls: a truck gone back, or one that began part of the way along, got one more stretch -- now the net way
+along the path from its poses (``here_to_goal_m``); P2 exactly 5 cm counted as less.

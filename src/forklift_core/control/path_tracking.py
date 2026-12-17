@@ -295,6 +295,14 @@ class RearAxlePathTracker:
         """Path length still to drive to the final pose, from current progress."""
         return max(0.0, float(self._distance[-1] - self._progress))
 
+    def here_to_goal_m(self) -> float | None:
+        """Path length from the last update's pose to the final pose: it grows again when the truck goes back or a
+        correction is withdrawn, where ``remaining_to_goal_m`` keeps the nearest there was (None before an update)."""
+        if self._last_eval is None:
+            return None
+        i, fraction, _ = self._project(np.asarray(self._last_eval[0], dtype=float), 0.0, 0.0)
+        return float(self._distance[-1] - self._distance[i] - min(fraction, 1.0) * self._lengths[i])
+
     def progress_m(self) -> float:
         """Path length driven so far (the tracker's progress along its path)."""
         return float(self._progress)

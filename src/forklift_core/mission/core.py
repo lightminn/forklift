@@ -117,6 +117,7 @@ OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-g
 NEAR_LOOSE_DEADLINE_MARGIN_S = OBSERVE_END_STAND_S + 1.0 + 1.0
 STALL_REPLANS = 2  # the stall replans per mission (transport and return; #117's R2 band reads the same count)
 REAL_PROGRESS_WARN_PHASES = ("transport", "return_home")  # #23 C2 (lead 2026-12-07): progress judgements warn here on the real core
+TRACKING_GOES_ON_M = 0.05  # nearer by this in a stretch of the time limit: a slow approach or insert, not a standing one
 CLEAR_OUT_BUDGET_M = 1.0  # plan D4b: the most a cancelled truck backs out to where the next preparation can start
 CLEAR_OUT_MARGIN_M = 0.08  # its end: clear with the arrival and tracking tolerances (0.03 + 0.008 + 0.02 rad x 1.66 m)
 OBSERVE_BACKOFF_LIMIT_M = 0.30  # plan 2026-10-26-observe-start-backoff B3: the most a start backoff goes
@@ -3636,18 +3637,29 @@ class MissionCore:
         """The follower's time limit (M-a1 slice 2): work time in the phase against ``tracking_limit``. Off the real core
         and in the other phases its overrun ends the mission as always; on the real core in transport / return_home
         (#23 C2) it is a ``tracking_slow`` warning at each multiple of the limit, ``phase_started`` untouched, the count
-        restarting with the tracking clock (a site that sets ``phase_started``), each warning its own key."""
+        restarting with the tracking clock (a site that sets ``phase_started``), each warning its own key. The approach
+        and the insert there too while the truck goes on (lead 2026-12-17): less than ``TRACKING_GOES_ON_M`` nearer in
+        the whole stretch since the last multiple is the end."""
         ms = self.ms
         limit = self.tracking_limit(t)
         elapsed = self.commands.work_elapsed(ms.phase_started, t)
-        if self.real_transport_core() and ms.phase in REAL_PROGRESS_WARN_PHASES:
+        docking_ = ms.phase in ("approach", "insert")
+        if self.real_transport_core() and (docking_ or ms.phase in REAL_PROGRESS_WARN_PHASES):
             clock_ = (ms.phase, float(ms.phase_started))
             slow_ = getattr(self, "_tracking_slow", None)
             if slow_ is None or slow_[0] != clock_:
-                slow_ = self._tracking_slow = [clock_, 1]
+                slow_ = self._tracking_slow = [clock_, 1, None]
+            if docking_ and slow_[2] is None:
+                slow_[2] = self.trackers[ms.phase].here_to_goal_m()  # from the first pose the follower read
             if elapsed >= slow_[1] * limit:
                 last_ = ms.last_tracking
                 remaining_ = self.trackers[ms.phase].remaining_to_goal_m() if ms.phase in self.trackers else None
+                if docking_:
+                    here_ = self.trackers[ms.phase].here_to_goal_m()
+                    if here_ is None or slow_[2] - here_ < TRACKING_GOES_ON_M - 1e-9:
+                        self.hooks.dump_tracking("timeout", last_)
+                        self.hooks.require(False, f"Tracking timeout in {ms.phase}")
+                    slow_[2] = here_
                 self.hooks.warn(t, "tracking_slow", {
                     "phase": ms.phase, "elapsed_s": float(elapsed), "limit_s": float(limit), "count": int(slow_[1]),
                     "remaining_m": None if remaining_ is None else float(remaining_),
