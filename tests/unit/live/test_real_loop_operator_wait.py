@@ -443,3 +443,23 @@ def test_the_status_says_how_long_and_with_what():
     w = r.loop.real_status(r.now)["operator_wait"]
     assert w["left_s"] == pytest.approx(8.0, abs=0.1) and w["phase"] == "approach" and w["loaded"] is False
     assert w["reason"] == "disconnected" and w["resume"] is False
+
+
+def test_each_wait_has_its_own_id():
+    """The page sends a press again when its answer was lost: the id keeps it to the wait it was pressed for."""
+    def seen():
+        w = r.loop.real_status(r.now)["operator_wait"]
+        return None if w is None else w["id"]
+
+    r = at("approach")
+    cut(r)
+    first = seen()
+    assert type(first) is int
+    back(r)
+    cut(r)
+    assert seen() == first and r.arbiter.operator_wait.losses == 2
+    back(r)
+    resume(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None)
+    cut(r)
+    assert seen() not in (None, first)

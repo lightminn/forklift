@@ -64,7 +64,7 @@ STOP_TEXT: dict[str, str] = {
     "stale_video": "영상이 늦음",
     "lease_lost": "조종 권한을 잃음",
     "lease_expired": "조종 권한 만료",
-    "operator_lost": "조종자가 10초 안에 이어가기를 누르지 않음",
+    "operator_lost": "조종자 연결이 끊긴 뒤 10초 안에 다시 이어지지 않음",
     "no_feedback": "차량 상태가 끊김",
     "not_stopped": "멈춤 확인 실패",
     "fault_clear": "결함 지우기 — 보드 재시작 뒤 새로 무장",
