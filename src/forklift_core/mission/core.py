@@ -3653,6 +3653,21 @@ class MissionCore:
             self.hooks.dump_tracking("timeout", ms.last_tracking)
         self.hooks.require(elapsed < limit, f"Tracking timeout in {ms.phase}")
 
+    _slam_standing = False  # the real loop's word of this tick (``slam_stand``); the simulation never says it, so its
+    # recorded ticks read the tracker as before
+
+    def _goal_hold_due(self, signed_speed: float) -> bool:
+        """The SLAM is tracking and the phase's final goal within its hold's window (``follow``'s last rule)."""
+        ms = self.ms
+        return (
+            ms.phase in ("observe", "approach", "transport", "return_home")
+            and self.slam["tracker"].mode == "tracking"
+            and self.trackers[ms.phase].remaining_to_goal_m()
+            <= max(0.5 + signed_speed**2 / (2 * self.settings["drive_acceleration_mps2"]),
+                   self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M
+                   if ms.phase == "approach" and self.late_approach_hold() else 0.0)
+        )
+
     def follow(self, t: float, rear, signed_speed: float, dt: float) -> SimpleNamespace:
         """The follower's tick: the time limit, the tracker update and the rules that rewrite its result
         before anything else reads it -- the cusp heading holds' records, a re-observation stand, an
@@ -3670,6 +3685,11 @@ class MissionCore:
         real_diag_ = self.real_transport_core()
         if real_diag_:
             trackers[ms.phase].keep_endpoint = True  # D1: the update's own leg-end judgement (records only)
+        if self._slam_standing and slam is not None and self._goal_hold_due(signed_speed):
+            # the real truck at a stand this near the goal: the correction its stand kept back goes in before the
+            # follower reads the pose -- an arrival is judged and held on the latest one (Codex on #948)
+            if self.slam_stand(t, False):
+                rear = hooks.slam_rear(t)
         tracking = trackers[ms.phase].update(rear, signed_speed, dt)
         if real_diag_:
             tr_ = trackers[ms.phase]
@@ -3731,12 +3751,7 @@ class MissionCore:
         if (
             slam is not None
             and not retry_stand_
-            and ms.phase in ("observe", "approach", "transport", "return_home")
-            and slam["tracker"].mode == "tracking"
-            and trackers[ms.phase].remaining_to_goal_m()
-            <= max(0.5 + signed_speed**2 / (2 * settings["drive_acceleration_mps2"]),
-                   self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M
-                   if ms.phase == "approach" and self.late_approach_hold() else 0.0)
+            and self._goal_hold_due(signed_speed)
         ):
             # The window grows with the braking distance (Codex v3.5 P2:
             # a correction at 0.507 m and 0.55 m/s left no room to stop).
@@ -3746,12 +3761,15 @@ class MissionCore:
             # outside the tolerance (S2 seed 1 on v3.4, transport).
             # Freeze it there (plan v3.5; approach already holds from
             # the capture). Released at settle as before.
-            self.hold_slam(t, held_frame_pallet=False)
-            slam["holds"].append(
-                {"phase": ms.phase, "time_s": t, "event": "hold", "error": slam_error()}
-            )
-            # 8.1 follow-up D1 scope: an occupied hold inside this hold is the goal's own (warned, no blocked replan)
-            self._goal_hold_key = (self.commands.mission_id, ms.phase, id(trackers[ms.phase]))
+            # A correction the truck's stand kept back goes in first (the goal is a map pose) and the hold begins on
+            # the next tick; the grid it re-projects is installing, so nothing drives on this tick's older pose.
+            if not (self._slam_standing and self.slam_stand(t, False)):
+                self.hold_slam(t, held_frame_pallet=False)
+                slam["holds"].append(
+                    {"phase": ms.phase, "time_s": t, "event": "hold", "error": slam_error()}
+                )
+                # 8.1 follow-up D1 scope: an occupied hold inside this hold is the goal's own (warned, no blocked replan)
+                self._goal_hold_key = (self.commands.mission_id, ms.phase, id(trackers[ms.phase]))
         return SimpleNamespace(tracking=tracking, cusp_hold=cusp_hold, scene_raised=False)
 
     # The final goal's creep stall (docs/plans/2026-10-24-goal-creep-stall.md G2).
@@ -6810,6 +6828,19 @@ class MissionCore:
             t, applied_now, obstacle["version"], current_pose=tuple(float(v) for v in rear),
             path_ahead=leg_now, loaded=loaded, direction=leg_dir_now,
         )
+
+    def slam_stand(self, t: float, standing: bool, loaded=None) -> bool:
+        """The wheel stand for the tracker's stand width (the real truck's, ``SlamPoseTracker.stand_correction``), after
+        the tick's replies (the pose read here is as fresh as they make it); the correction it lets in as the truck
+        starts re-projects the grid as a reply's does. True: one came in."""
+        tracker, obstacle, hooks = self.slam["tracker"], self.obstacle, self.hooks
+        self._slam_standing = bool(standing)
+        set_stand = getattr(tracker, "set_stand", None)  # the tests' own trackers have none
+        if set_stand is None or not set_stand(hooks.slam_odom_base() if standing else None) or obstacle is None:
+            return False
+        self._reproject(t, tuple(float(v) for v in tracker.applied[0]), hooks.slam_rear(t),
+                        hooks.loaded() if loaded is None else loaded)  # read only now: no new hook call on a recorded tick
+        return True
 
     def slam_replies(self, t: float, replies, loaded) -> None:
         """Real-time plan D9a: the SLAM replies in since the last tick, applied at this tick's start -- before any
