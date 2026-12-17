@@ -49,7 +49,7 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
     state, axis_log = tmp_path / "state", tmp_path / "axis.log"
     _closed_record(state)
     with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
-                   recovery_state=state, raised_drop=True,
+                   recovery_state=state,
                    model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF, "--axis-log", str(axis_log))) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)

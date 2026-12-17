@@ -4,8 +4,7 @@ docs/plans/2026-12-08-real-raised-surface-17a.md 1.2-1.3).
 A floor job (both surfaces 0) has no plan: the core keeps its floor path and nothing new is read. A raised pick put on
 the floor gets the simulator's ``plan_lift`` targets with the real truck's blades, the board's lift limit as the
 stroke, the bundled pallet's measured entry height as the pocket ceiling and no sag (the real lift holds position).
-Refused: a target the lift cannot reach (``plan_lift``'s own refusals), a raised drop (17-a2) and a carry height above
-the highest C11 hold row whose STATE reading followed the tape (the lead's 2026-12-08 decision: ``STATE.lift_m`` is a
+Refused: a target the lift cannot reach (``plan_lift``'s own refusals) and a carry height above the highest C11 hold row whose STATE reading followed the tape (the lead's 2026-12-08 decision: ``STATE.lift_m`` is a
 single-turn reading of a gearing not yet measured, so a height is used only once a reading there was seen unwrapped).
 Everything else is a warning and the job is tried.
 """
@@ -66,19 +65,12 @@ def proven_height_m(c11_lift) -> float | None:
     return best
 
 
-# docs/plans/2026-12-17-raised-drop.md 0: off until its last PR, when the core lowers onto a support and the planning
-# keeps the truck off the supports; the S10-A file would open such a job past the page
-RAISED_DROP = False
-
-
 def plan_for(*, pick_m: float, drop_m: float, blades: tuple, travel_max_m: float, entry_height_m: float,
              base_carry_m: float, load_kg, lift_rate_mps: float) -> RealLift:
     """The plan and its warning; the C11 proof of the carry height is ``carry_refusal`` (the operating judgement's,
     where the record is read -- a HIL run's lift is the model's sensor, which does not wrap)."""
     if pick_m == 0.0 and drop_m == 0.0:
         return RealLift()
-    if drop_m > 0.0 and not RAISED_DROP:
-        raise RealLiftRefused(["lift_plan:raised_drop_real_later"], {"drop_m": drop_m})
     geometry = LP.LiftGeometry(blade_bottom_m=float(blades[0]), blade_top_m=float(blades[1]),
                                stroke_m=float(travel_max_m), end_margin_m=END_MARGIN_M)
     band = LP.PocketBand(floor_m=0.0, ceiling_m=float(entry_height_m))

@@ -103,10 +103,6 @@ def main() -> int:
             return False
 
         rrun.RunRecord.close = close_fails
-    if cfg.get("raised_drop"):  # refused in a run until docs/plans/2026-12-17-raised-drop.md's last PR
-        from forklift_core.live import real_lift_plan
-
-        real_lift_plan.RAISED_DROP = True
     owner_factory = None
     if cfg.get("fake_owner") is not None:  # 5b-2b: the D435i owner faked (tests/integration/fake_d435i_owner.py)
         sys.path.insert(0, str(REPO / "tests" / "integration"))
