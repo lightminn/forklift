@@ -1,7 +1,8 @@
 """TEST ONLY: ssh logins taken out of the model-peer scan on the shared host (lead 2026-12-17). The scan refuses while
 any process of this user that started after the model cannot be read; every ssh login leaves such an sshd for its whole
 life and some minutes more, so the mock day waited on whoever looked at the queue. An sshd whose parent is root's own
-sshd was forked by the login service: it inherits nothing of ours, so it cannot hold the model's pty. Every other
+sshd was forked by the login service: it inherits nothing of ours, so it cannot hold the model's pty. The same for the
+``(sd-pam)`` helper of the user's systemd, which the first login after a quiet time starts (job 29599). Every other
 process is scanned as before, and one that holds the pty (or cannot be read) still refuses. The truck's check is not
 changed. Run as ``logins.py SCRIPT ARGS``: SCRIPT as __main__ with this in place."""
 
@@ -25,7 +26,11 @@ def parent(pid) -> int:
 def is_login(proc, pid, parent_of=parent) -> bool:
     """An unreadable doubt is no login: the scan judges it."""
     try:
-        if proc.comm(pid) not in NAMES:
+        name = proc.comm(pid)
+        if name == "(sd-pam)":  # the PAM helper of the user's service manager, which the system's own systemd started
+            up = parent_of(pid)
+            return proc.comm(up) == "systemd" and parent_of(up) == 1
+        if name not in NAMES:
             return False
         up = parent_of(pid)
         return proc.uid(up) == 0 and proc.comm(up) in NAMES
@@ -45,7 +50,7 @@ if __name__ == "__main__":
     import fence
 
     install()
-    fence.waive(sys.argv[1], "the model-peer scan of ssh logins", "a login's sshd cannot be read on the shared host; "
+    fence.waive(sys.argv[1], "the model-peer scan of ssh logins", "a login's sshd and (sd-pam) cannot be read on the shared host; "
                 "every other process of this user is still scanned")
     script = os.path.abspath(sys.argv[1])
     sys.argv = sys.argv[1:]

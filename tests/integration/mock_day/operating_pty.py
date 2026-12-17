@@ -94,7 +94,7 @@ def main() -> int:
     pointer = read_pointer(root)
     fence.keep_inside(SLAM_BUNDLE_ROOT=root, **{k: pointer.get(k) for k in PATH_FIELDS if k != "bundle_root"})
     fence.waive("real_autonomy.py --run", "real_device_is_pty", "the board is the model MCU; the model-peer check instead")
-    fence.waive("real_autonomy.py --run", "the model-peer scan of ssh logins", "a login's sshd cannot be read on the "
+    fence.waive("real_autonomy.py --run", "the model-peer scan of ssh logins", "a login's sshd and (sd-pam) cannot be read on the "
                 "shared host; every other process of this user is still scanned")
     fence.waive("real_autonomy.py --run", "USB product and serial", f"a pty has none: {PRODUCT} / {SERIAL}")
 

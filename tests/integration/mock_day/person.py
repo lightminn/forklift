@@ -257,9 +257,15 @@ async def quiet_host(log: dict) -> None:
     the press waits for it."""
     logins.install()
     bench, t0 = json.loads(Path(os.environ["MOCK_DAY_BENCH"]).read_text()), time.monotonic()
-    while model_peer_refusal(bench["pts"], bench) == "peer_scan_incomplete" and time.monotonic() - t0 < 300.0:
+    while True:
+        unread = []
+        why = model_peer_refusal(bench["pts"], bench, detail=unread)
+        if why != "peer_scan_incomplete" or time.monotonic() - t0 >= 300.0:
+            break
         await asyncio.sleep(2.0)
     log.setdefault("waited_for_host_s", []).append(round(time.monotonic() - t0, 1))
+    if why == "peer_scan_incomplete":  # no press can help: the day ends here and says which process it is
+        raise Stopped(f"the host has a process the model-peer check cannot read: {unread[-3:]}")
 
 
 async def mode_once(port: int, out: Path, log: dict, to: str) -> None:

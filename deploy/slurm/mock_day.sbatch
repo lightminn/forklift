@@ -11,7 +11,7 @@
 # in the plan's table. Wall-clock: no measurement job beside it.
 #   [MOCK_ARGS="--model-arg=--steer-play --model-arg=0.0585:0.0585"] [MOCK_PLAY_ENTRY=0.0585] [MOCK_PALLET=3.0,0.05,0] sbatch -o <dir>/%j.log deploy/slurm/mock_day.sbatch DIR
 # DIR (short: a socket path under it must fit 107 bytes) gets home/ (the truck's ~), steps.tsv (step, exit, seconds),
-# the world's truth and every log. Steps after a failed one still run where they can (STOP_AT_FIRST=1: they do not).
+# the world's truth and every log. After a failed step only the hub's end and the judge run.
 set -u
 ROOT=$(pwd)
 J=$(realpath -e "$1") && [ -d "$J" ] && [ "$J" != / ] || { echo "no folder $1"; exit 2; }
@@ -47,14 +47,16 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 143' TERM INT
-step() {  # step NAME COMMAND...: its exit and time kept; the day goes on where it can
+FAILED=
+step() {  # step NAME COMMAND...: its exit and time kept; after a failed one the rest are left out, but for the hub's end
   local name=$1 t0=$SECONDS code; shift
+  [ -n "$FAILED" ] && [ "$name" != hub_off2 ] && { echo "=== $name left out: $FAILED failed"; return 1; }
   echo "=== $name $(date +%T)"
   "$@" > "$J/log/$name.log" 2>&1; code=$?
   printf '%s\t%s\t%s\n' "$name" "$code" "$((SECONDS - t0))" >> "$J/steps.tsv"
   echo "    exit $code, $((SECONDS - t0)) s"; tail -n 3 "$J/log/$name.log" | cut -c1-600
   [ "$name" = build ] && case "$code" in 1|5) return "$code" ;; esac  # warnings only: the registration decides
-  [ "$code" -ne 0 ] && [ "${STOP_AT_FIRST:-0}" = 1 ] && exit 1
+  [ "$code" -ne 0 ] && FAILED=${FAILED:-$name}
   return "$code"
 }
 
@@ -156,5 +158,6 @@ echo "=== steps"; cat "$J/steps.tsv"
 finish; pids=()  # the hub and the world end first: the truth is whole
 others > "$J/bundles.after"
 run "$HERE/judge.py" "$J" > "$J/log/judge.log" 2>&1; code=$?
-echo "judge exit $code"; du -sh "$J" | cut -f1
+echo "judge exit $code${FAILED:+, $FAILED failed}"; du -sh "$J" | cut -f1
+[ -n "$FAILED" ] && exit 1
 exit "$code"
