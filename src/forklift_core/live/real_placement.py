@@ -318,8 +318,10 @@ class MapPlacement:
         if put is not None and loop.core.commands.status not in loop.MISSION_ACTIVE \
                 and loop.core.targets.pallets[self.pallet_id].state != "carried":
             was, put["pose"] = dict(put), self._item("pallet", pose)["pose"]
-            if not any(stands_on(p, put["pose"]) and p["surface_m"] == put.get("surface_m") for p in self.stands):
-                put.pop("surface_m", None)  # moved by hand off the support it was put on: on the floor (Codex #1004 P1)
+            put.pop("surface_m", None)  # moved by hand: on the support that is there, else on the floor (Codex #1004 P1)
+            for p in self.stands:
+                if stands_on(p, put["pose"]):
+                    put["surface_m"] = p["surface_m"]
             why, fields = self.request(loop, {"item": "pallet", "id": self.pallet_id, "pose": pose})
             if why is not None:
                 put.clear()

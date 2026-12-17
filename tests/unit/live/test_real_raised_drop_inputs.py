@@ -132,6 +132,7 @@ def test_the_numbers_of_one_moved_off_its_support_say_the_floor_and_a_refused_on
         m.setattr(pl, "_height_why", lambda *pairs: "lift_plan:surface_too_high")
         assert pl.register(r.loop, put["id"], ELSEWHERE)[0] == "lift_plan:surface_too_high" and pl.put == [was]
     assert pl.register(r.loop, put["id"], ELSEWHERE)[0] is None and now_m(r) == 0.0 and "surface_m" not in pl.put[0]
+    assert pl.register(r.loop, put["id"], was["pose"])[0] is None and now_m(r) == 0.1  # put back up there (round 2)
 
 
 def test_a_pallet_taken_off_the_forks_by_hand_leaves_its_support_too():
