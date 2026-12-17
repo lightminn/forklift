@@ -15,7 +15,7 @@ from dataclasses import asdict
 
 from console.mock_vehicle.core import MockVehicle
 from console.mock_vehicle.world import CHASSIS, Pose, World
-from forklift_core.live.real_placement import gap_pose
+from forklift_core.live.real_placement import GAP_NEAR_M, gap_pose
 from forklift_core.planning import placement_check as pc
 from forklift_core.planning.b_approach import b_geometry, plan_approach
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
@@ -263,8 +263,13 @@ class OperatingVehicle(MockVehicle):
                 return self._reply(msg, reason="pallet_not_registered")
             if not self.stopped_confirmed:
                 return self._reply(msg, reason="not_still")
-            pose, got = gap_pose((self.pose.x_m, self.pose.y_m, self.pose.yaw_rad), self.placed["pallet"]["pose"], gaps,
-                                 tip_m=geometry_of(self.last_kind).axle_to_fork_tip_m, depth_m=KINDS[self.last_kind][1])
+            def put(g):
+                return gap_pose((self.pose.x_m, self.pose.y_m, self.pose.yaw_rad), self.placed["pallet"]["pose"], g,
+                                tip_m=geometry_of(self.last_kind).axle_to_fork_tip_m, depth_m=KINDS[self.last_kind][1])
+
+            if put({k: gaps[k] for k in ("left_m", "right_m")})[1]["tip_to_face_m"] > GAP_NEAR_M:
+                return self._reply(msg, reason="gaps_not_here")
+            pose, got = put(gaps)
             gaps = {**gaps, **got}
         if pose is None:
             self.placed[item] = None

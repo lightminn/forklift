@@ -19,7 +19,7 @@ from test_real_loop_u3b2 import bypass_d5, rig as op_rig
 from test_real_placement import DROP, confirm_placed, place, placed, status
 from test_real_register_on_forks import stood
 
-TIP, DEPTH, WALL = 1.29, 0.295, 0.215  # WALL: the pallet's middle to each pocket's outer wall
+TIP, DEPTH, WALL = 1.29, 0.295, 0.16875  # WALL: the pallet's middle to each pocket's outer wall
 OUTER = FORK_SPAN_M / 2 + 0.0275  # the truck's middle to each fork's outer side
 
 
@@ -60,14 +60,18 @@ def test_where_the_truck_was_off_its_line_is_not_the_registrations():
     assert got["side_m"] == -0.015 and got["moved_m"] == 0.0 and pose == pytest.approx(true, abs=1e-9)
 
 
-@pytest.mark.parametrize("yaw_deg", [0.0, 1.5, -1.5])
+@pytest.mark.parametrize("yaw_deg", [0.0, 1.5, -5.0])
 def test_with_the_tips_distances_the_whole_pose_comes_back(yaw_deg):
     truck, old = (0.2, -0.1, 0.3), None
     a = truck[2] + math.radians(yaw_deg)
     true = (truck[0] + 1.66 * math.cos(0.3) - 0.02 * math.sin(0.3), truck[1] + 1.66 * math.sin(0.3) + 0.02 * math.cos(0.3), a)
     old = (true[0] + 0.03, true[1] - 0.02, truck[2])
     pose, _ = gap_pose(truck, old, taped(truck, true), tip_m=TIP, depth_m=DEPTH)
-    assert pose[:2] == pytest.approx(true[:2], abs=1e-3) and pose[2] == pytest.approx(true[2], abs=1e-3)
+    assert pose == pytest.approx(true, abs=1e-9)
+
+
+def test_the_spacing_is_the_bundled_pallets_not_the_simulated_epals():
+    assert FORK_SPAN_M == pytest.approx(0.19)
 
 
 # --- in the loop ------------------------------------------------------------------------------------------------------
@@ -126,11 +130,33 @@ def test_measured_at_the_stop_it_goes_in_after_backing_off_by_itself():
     assert 2.6 - 0.3 - r.core.geometry.axle_to_fork_tip_m - least > 1.05
 
 
+def test_started_too_near_the_stop_names_the_refusal_the_page_reads():
+    box: dict = {}
+    r = placed(op_rig(started_of=_started_of(box)))
+    box["loop"] = r.loop
+    stood(r)
+    place(r, "pallet", [1.9, 0.0, 0.0])
+    started(r, back_m=0.3)
+    r.tick(60)
+    st = status(r)
+    assert st["mode"] == "STOPPED" and st["permit"]["reason"].endswith("case_a:approach_reverse_in_d5_lead")
+
+
 def test_a_far_one_is_taken_and_said():
     r = stood(placed(op_rig()))
     place(r, "pallet", [2.0, 0.0, 0.0])
     assert gaps(r, left=0.09, right=0.01)["gaps"]["moved_m"] == pytest.approx(0.04, abs=1e-3)
     assert [w["moved_m"] for w in r.loop.warnings if w["kind"] == "gap_correction_far"] == [pytest.approx(0.04, abs=1e-3)]
+
+
+def test_the_numbers_kept_until_the_truck_was_pushed_back_are_not_taken():
+    """Taped before the pockets, sent 1.2 m back (Codex): the registration would follow the truck."""
+    r = stood(placed(op_rig()))
+    place(r, "pallet", [3.0, 0.0, 0.0])
+    before = r.loop.placement.pallet["pose"]
+    for more in ({}, {"face_left_m": 0.2, "face_right_m": 0.2}):
+        assert gaps(r, **more)["reason"] == "gaps_not_here"
+    assert r.loop.placement.pallet["pose"] == before
 
 
 def test_with_no_pallet_registered_or_no_long_stand_it_is_refused():

@@ -58,13 +58,23 @@ test("the pallet on the forks: the depth goes in metres, and the page says to ba
   assert.equal(checkLine(s).text, "차와 너무 가깝습니다");
 });
 
+test("refused for a pallet too near, the page says to push the truck back", () => {
+  const near = (reason) => step(base({ mode: "STOPPED", permit: { state: "LATCHED", reason } }));
+  const got = near("exception:RealRequireFailed:case_a:approach_reverse_in_d5_lead");
+  assert.equal(got.key, "rearm");
+  assert.match(got.text, /2 m 쯤 뒤로 민 뒤/);
+  assert.doesNotMatch(near("stop").text, /2 m/);
+});
+
 test("the taped gaps: half their difference is the side error, 20 mm of it goes in", () => {
   const s = base({ insert_follow: { on: true, why: null } });
   assert.deepEqual(gapsFields(s, ["12", "30", "", ""]).gaps, { left_m: 0.012, right_m: 0.03 });
   assert.deepEqual(gapsFields(s, ["12", "30", "200", "204"]).gaps, { left_m: 0.012, right_m: 0.03, face_left_m: 0.2, face_right_m: 0.204 });
   for (const bad of [["12", "", "", ""], ["12", "30", "200", ""], ["x", "30", "", ""], ["12", "400", "", ""]]) assert.equal(gapsFields(s, bad), null);
-  assert.match(gapsNote(s, ["0", "40", "", ""]).text, /20\.0 mm · 20 mm 안/);
-  assert.equal(gapsNote(s, ["0", "41", "", ""]).tone, "bad");
+  assert.match(gapsNote(s, ["26", "66", "", ""]).text, /20\.0 mm · 20 mm 안/);
+  assert.equal(gapsNote(s, ["26", "67", "", ""]).tone, "bad");
+  assert.match(gapsNote(s, ["13", "-11", "", ""]).text, /오른쪽 포크가 벽에/); // 12 mm aside, and it would not go in
+  assert.match(gapsNote(s, ["-5", "-5", "", ""]).text, /포크 간격부터/);
   s.placement.pallet.gaps = { moved_m: 0.009, tip_to_face_m: 0.22, moving_m: 0 };
   assert.match(gapsNote(s, ["", "", "", ""]).text, /9 mm 옮겼습니다 · 시작하면/);
   s.placement.pallet.gaps.tip_to_face_m = 1.2;

@@ -114,6 +114,9 @@ def test_the_taped_gaps_move_the_pallet_sideways(rig):
     rig.run(0.1)
     got = rig.status()["placement"]["pallet"]["gaps"]
     assert got["side_m"] == got["moved_m"] == pytest.approx(0.01, abs=2e-4)
+    far = ahead + 1.8
+    rig.ask("place", item="pallet", id="P1", pose=[at.x_m + far * math.cos(at.yaw_rad), at.y_m + far * math.sin(at.yaw_rad), at.yaw_rad])
+    assert rig.ask("place", item="pallet", id="P1", gaps={"left_m": 0.03, "right_m": 0.01})["reason"] == "gaps_not_here"
 
 
 def test_both_placed_shows_the_route_and_clearing_removes_it(rig):

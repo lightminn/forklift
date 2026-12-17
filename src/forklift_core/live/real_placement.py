@@ -13,6 +13,7 @@ import statistics
 from collections import deque
 
 from forklift_core.live import site_placements as sp
+from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
 from forklift_core.mission.targets import Pose
 
 ITEMS = ("pallet", "drop")
@@ -29,8 +30,9 @@ FORKS_STAND_S = 3.0   # the truck stands this long before the pallet on its fork
 FORKS_WINDOW_S = 5.0  # ... at the median of its map poses over the newest of it (the SLAM answers every scan, standing too)
 
 
-FORK_SPAN_M = 0.3725  # between the blades' middles (dls08_measured parameters.yaml; set by hand on the truck)
+FORK_SPAN_M = NOMINAL_REAL_FORK["blades"][0][0] - NOMINAL_REAL_FORK["blades"][1][0]  # between the blades' middles
 GAP_WARN_M = 0.03  # a correction by the taped gaps further than this is taken and said
+GAP_NEAR_M = 0.6  # the tips this far from the registered face or further: not where the gaps were taped (15-30 cm)
 
 
 def gap_pose(truck, old, gaps: dict, *, tip_m: float, depth_m: float) -> tuple:
@@ -44,8 +46,9 @@ def gap_pose(truck, old, gaps: dict, *, tip_m: float, depth_m: float) -> tuple:
     side = (gaps["left_m"] - gaps["right_m"]) / 2
     ox, oy, oyaw = (float(v) for v in old)
     if "face_left_m" in gaps:
-        ahead = tip_m + (gaps["face_left_m"] + gaps["face_right_m"]) / 2
-        oyaw = yaw - math.atan2(gaps["face_left_m"] - gaps["face_right_m"], FORK_SPAN_M)
+        turned = -math.atan2(gaps["face_left_m"] - gaps["face_right_m"], FORK_SPAN_M)
+        ahead = tip_m + (gaps["face_left_m"] + gaps["face_right_m"]) / 2 - side * math.tan(turned)  # at the face's middle
+        oyaw = yaw + turned
     else:  # to the old face, along the truck's line
         fx, fy = ox - depth_m / 2 * math.cos(oyaw), oy - depth_m / 2 * math.sin(oyaw)
         c = math.cos(yaw - oyaw)
@@ -183,8 +186,11 @@ class MapPlacement:
         refused, at = self._truck_stood(loop)
         if refused is not None:
             return refused, {}
-        pose, got = gap_pose(at["truck"], self.pallet["pose"], gaps, depth_m=self.size[0],
-                             tip_m=float(loop.core.geometry.axle_to_fork_tip_m))
+        tip = float(loop.core.geometry.axle_to_fork_tip_m)
+        sides = {k: gaps[k] for k in ("left_m", "right_m")}
+        if gap_pose(at["truck"], self.pallet["pose"], sides, depth_m=self.size[0], tip_m=tip)[1]["tip_to_face_m"] > GAP_NEAR_M:
+            return "gaps_not_here", {}  # taped before the pockets, sent after the truck was pushed back
+        pose, got = gap_pose(at["truck"], self.pallet["pose"], gaps, depth_m=self.size[0], tip_m=tip)
         if got["moved_m"] > GAP_WARN_M:
             loop.warn(self._stood[-1][0], "gap_correction_far", {**got, "of_m": GAP_WARN_M}, key=("gaps", self.rev))
         return None, {"pose": pose, "gaps": {**gaps, **got, **at["of"]}}

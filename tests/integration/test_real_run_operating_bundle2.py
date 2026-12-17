@@ -179,32 +179,3 @@ def test_the_assembly_warnings_reach_the_record_stderr_the_status_and_the_panel(
         assert sorted((w["file"], w["key"]) for w in pre["warned"]) == sorted(keys)
         assert "C5" not in pre["passed"] and "C12" not in pre["passed"] and "C1" in pre["passed"]
         assert code == 0, _explain(run)
-
-
-def test_a_start_25_cm_before_the_pallet_backs_off_and_comes_in(mcu_model, tmp_path):
-    """docs/plans/2026-12-17-gap-correction.md: where the truck was stopped to tape the gaps it is started again. The
-    first plan's reverse (0.65 m) ends inside the D5 lead, so it is planned once more with the straight past the lead
-    (``known_approach_lead_retry``): it backs off 0.86 m, is adopted, and both gears are driven."""
-    site = Site(tmp_path / "site")
-    pose = (1.84, 0.0, 0.0)  # its face 25 cm before the tips (1.29 + 0.25 + 0.6 / 2)
-    with operating(mcu_model, tmp_path, site, duration_s=180) as run:
-        assert run.wait_console() is not None, _explain(run)
-        c = OperatingConsole(run.port)
-        try:
-            _ready_to_submit(c)
-            reg = _register_at(c, pose)
-            assert _confirm_pallet(c, reg)["t"] == "ack"
-            r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
-                      targets_revision=reg["targets_revision"])
-            assert r["t"] == "ack", r
-            rows = _wait_rows(run, lambda rs: bool(_moving(rs, -1)) and bool(_moving(rs, 1)), 90)
-            time.sleep(8.0)  # 0.06 m/s forward of the straight's 0.8 m
-        finally:
-            code = _close(run, c)
-        rows = run.rows()
-        path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path"]
-        assert path and "case_a:approach_reverse" in path[0]["reasons"], _explain(run)
-        assert path[0]["reverse_m"] == pytest.approx(0.86, abs=0.1), path[0]
-        back, ahead = _moving(rows, -1), _moving(rows, 1)
-        assert back and ahead and back[0]["seq"] < ahead[0]["seq"] and len(ahead) > 50, _explain(run)
-        assert code == 0, _explain(run)
