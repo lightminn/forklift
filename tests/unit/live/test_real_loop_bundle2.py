@@ -362,6 +362,8 @@ def _stage(xy, dirs=None):
 
 
 class _Loop:
+    check_pallet_pose = (3.0, 0.0, 0.0)  # the assembly gives it S10-A's, a placing on the map its own
+
     def __init__(self):
         self.calls = []
 
@@ -384,6 +386,19 @@ def test_a_corridor_breach_or_an_approach_reverse_is_adopted_with_a_warning():
                                      insert=_stage([(1.0, 0.0), (2.0, 0.0)])), None)
     assert loop.calls[0][1] == ["case_a:approach_outside_corridor"]
     assert loop.calls[1][1] == ["case_a:approach_reverse"] and loop.calls[1][2]["reverse_m"] == pytest.approx(0.1)
+
+
+def test_the_corridor_is_to_where_the_pallet_is_placed_now():
+    """Map placement D6: not to S10-A's spot, which the pallet left."""
+    started, loop = _started(alignment=0.1)
+    straight = SimpleNamespace(approach=_stage([(0.0, 0.0), (1.0, 0.5)]), insert=_stage([(1.0, 0.5), (2.0, 1.0)]))
+    started(0.0, {}, straight, None)
+    loop.check_pallet_pose = (3.0, 1.0, 0.0)
+    started(0.0, {}, straight, None)
+    assert "case_a:approach_outside_corridor" in loop.calls[0][1] and loop.calls[1][1] == []
+    loop.check_pallet_pose = None
+    with pytest.raises(RealRequireFailed, match="case_a:placement_unset"):
+        started(0.0, {}, straight, None)
 
 
 @pytest.mark.parametrize("approach, insert, why", [

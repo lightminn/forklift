@@ -63,6 +63,7 @@ class AutoPermit:
         self._disarm_first_ns: int | None = None  # the unanswered DISARM episode's first ask (retries keep it)
         self.disarm_unconfirmed = False  # past DISARM_DEADLINE_S with no answer: no rearm, no recovery done
         self.last_latch_ns: int | None = None  # #23 C3: the newest latch's first call (every latch cause passes here)
+        self._arm_written = False  # the asked ARM went out whole (``written``)
         self.session_started = False
         import random
 
@@ -145,8 +146,30 @@ class AutoPermit:
         if blocked is not None:
             self.latch(now_ns, f"arm_blocked:{getattr(blocked, 'reason', blocked)}")
             return False
-        self.state = ARMING
+        self.state, self._arm_written = ARMING, False
         self._note(now_ns, "arm_requested")
+        return True
+
+    @property
+    def arm_written(self) -> bool:
+        """This adoption's ARM went out whole (row 10)."""
+        return self._arm_written
+
+    def hold_mission(self) -> None:
+        """A mission whose start is tried again before its ARM: this permit's to collect at any latch, as from
+        ``adopted`` on."""
+        if self.state == OFF:
+            self._collected = False
+
+    def withdraw_arm(self, now_ns: int, reason: str) -> bool:
+        """The asked ARM is taken back before any of its bytes went out (plan 2026-12-17-start-retry): the caller
+        dropped the host's exchange, the MCU never heard of it, so nothing is to be disarmed and the permit is off. The
+        mission stays this permit's to collect at any latch. False, and nothing changes, when the ARM was written or is
+        not being asked."""
+        if self.state != ARMING or self._arm_written:
+            return False
+        self.state = OFF
+        self._note(now_ns, "arm_withdrawn", reason)
         return True
 
     def drove(self, now_ns: int) -> None:
@@ -387,6 +410,8 @@ class AutoPermit:
             self._disarm_written_ns, self._disarm_seq = int(written_ns), int(seq) & 0xFFFF
             st = self.host.state  # the boot it was written to (5c-1 r4 P2-2: another boot's DISARMED is no answer)
             self.disarm_boot = None if st is None else int(st.boot_id)
+        elif kind == "ARM":
+            self._arm_written = True
         elif self._stop is not None and (int(seq) & 0xFFFF) == self._stop["seq"]:
             self._stop["written_ns"] = int(written_ns)
 
@@ -597,10 +622,10 @@ class S10AConfig:
     pallet_depth_m: float | None
     pallet_width_m: float | None
     destination_id: str
-    destination: tuple  # the planning destination (S10 stops at the lift; the planner needs the whole mission)
+    destination: tuple | None  # the planning destination; None: placed on the console's map (map placement D7)
     wait_pose: tuple
     max_speed_mps: float
-    check_pallet_pose: tuple | None  # a reference pallet pose the dry assembly plans once to
+    check_pallet_pose: tuple | None  # a reference pallet pose the assembly plans once to; None as destination's
     # 17-a: the top of what the pallet stands on and of what it is put on (m above the floor, 0 = the floor), as the
     # file gives them (None: absent; anything not a finite number >= 0 is refused by s10a_refusal)
     pallet_surface_m: object = None
@@ -621,7 +646,8 @@ def s10a_from_mapping(d) -> S10AConfig:
     return S10AConfig(map_id=d.get("map_id"), start_rear=tuple(d["start_rear"]), bounds=tuple(d["bounds"]),
                       pallet_id=str(d["pallet"]["id"]), pallet_kind=str(d["pallet"]["kind"]),
                       pallet_depth_m=d["pallet"].get("depth_m"), pallet_width_m=d["pallet"].get("width_m"),
-                      destination_id=str(d["destination"]["id"]), destination=tuple(d["destination"]["pose"]),
+                      destination_id=str(d["destination"]["id"]),
+                      destination=None if d["destination"]["pose"] is None else tuple(d["destination"]["pose"]),
                       wait_pose=tuple(d["wait_pose"]), max_speed_mps=float(d["max_speed_mps"]),
                       check_pallet_pose=None if d.get("check_pallet_pose") is None else tuple(d["check_pallet_pose"]),
                       pallet_surface_m=d["pallet"].get("surface_m"),
@@ -655,7 +681,7 @@ def s10a_refusal(cfg: S10AConfig, loaded_map_id: str | None) -> list[str]:
     if not (x0 < x1 and y0 < y1):
         out.append("bounds_invalid")
     for name, pose in (("start_rear", cfg.start_rear), ("destination", cfg.destination), ("wait_pose", cfg.wait_pose)):
-        if not (x0 <= float(pose[0]) <= x1 and y0 <= float(pose[1]) <= y1):
+        if pose is not None and not (x0 <= float(pose[0]) <= x1 and y0 <= float(pose[1]) <= y1):
             out.append(f"{name}_outside_bounds")
     return out
 

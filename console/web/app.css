@@ -463,6 +463,16 @@ select { border: 1px solid var(--line-2); background: var(--panel-2); border-rad
 .banner.warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 6px 12px; margin: 6px 12px; font-weight: 600; }
 .banner[hidden] { display: none; }
 
+/* the truck stands and waits for its operator: first on the page, and it stays there while the page scrolls */
+.op-wait { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 12px 16px; padding: 14px 16px; background: var(--warn-soft); border-bottom: 3px solid var(--warn); }
+.op-wait[hidden] { display: none; }
+.op-wait[data-kind="ended"] { background: var(--panel); border-bottom-color: var(--crit); }
+.op-wait-left { min-width: 2.6em; font-size: 34px; line-height: 1; font-variant-numeric: tabular-nums; }
+.op-wait-left:empty { display: none; }
+.op-wait-say { flex: 1; min-width: 0; word-break: keep-all; } .op-wait-say h2 { font-size: 20px; line-height: 1.3; margin: 0 0 2px; text-wrap: balance; } .op-wait-say p { margin: 0; font-size: 14px; }
+.op-wait .stop { justify-content: center; } .op-wait .btn, .op-wait .stop { min-height: 52px; padding: 0 22px; font-size: 17px; }
+@media (max-width: 720px) { .op-wait { flex-wrap: wrap; } .op-wait-say { flex-basis: 60%; } .op-wait .btn, .op-wait .stop { flex: 1; } }
+
 /* the real truck's operator panel (5c-1b) */
 .real-panel { position: fixed; right: 12px; bottom: 12px; z-index: 20; background: var(--panel, #111a); border: 1px solid var(--line, #3336); border-radius: 10px; padding: 8px 10px; max-width: 560px; display: flex; flex-direction: column; gap: 6px; }
 .real-panel[hidden] { display: none; }
@@ -510,6 +520,7 @@ body.operating .detail, body.operating .pip, body.operating .map-legend, body.op
 .op-card[data-tone="bad"] { border-left-color: var(--crit); } .op-card[data-tone="ask"] { border-left-color: var(--warn); }
 .op-card h2 { font-size: 20px; line-height: 1.3; margin: 12px 0 6px; text-wrap: balance; }
 .op-card p { margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+.op-left { margin: 0; padding: 6px 16px; font-size: 13px; color: var(--muted); } .op-left:empty { display: none; }
 .op-card .op-note { margin: 10px 0 0; color: var(--warn); }
 .op-stages { list-style: none; display: flex; gap: 4px; margin: 0; padding: 0; font-size: 12px; color: var(--dim); }
 .op-stages li { flex: 1; border-top: 3px solid var(--line-2); padding-top: 4px; }
@@ -527,11 +538,12 @@ body.operating .detail, body.operating .pip, body.operating .map-legend, body.op
 .op-more { padding: 12px 16px; }
 .op-more .real-panel { position: static; max-width: none; border: 0; padding: 8px 0 0; background: none; }
 .op-check { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); padding: 8px 16px; border-radius: 8px; font-weight: 600; font-size: 14px; background: var(--panel-3); box-shadow: 0 6px 18px rgb(0 0 0 / 0.4); pointer-events: none; }
+.stale-banner:not([hidden]) ~ .op-check { display: none; } /* a cut link is told over the last answer */
 .op-check[data-tone="ok"] { background: var(--ok); color: #04210f; } .op-check[data-tone="bad"] { background: var(--crit); color: #fff; }
 @media (max-width: 760px) {
   /* the map first and whole above the fixed STOP bar, the card right under it */
   .op-side { display: contents; } .op-side[hidden] { display: none; }
   body.operating .maptool .hint, body.operating .maptool .sep { display: none; } body.operating #map { height: 42vh; }
   .op-check { order: 4; position: static; transform: none; border-radius: 0; max-width: none; }
-  .op-card { order: 5; padding: 12px 16px; background: var(--panel); } .op-tools { order: 6; background: var(--panel); } .op-more { order: 7; background: var(--panel); }
+  .op-card { order: 5; padding: 12px 16px; background: var(--panel); } .op-left { order: 5; background: var(--panel); } .op-tools { order: 6; background: var(--panel); } .op-more { order: 7; background: var(--panel); }
 }

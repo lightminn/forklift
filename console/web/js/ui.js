@@ -4,6 +4,7 @@
 import { controlProfile, escapeState, forbidText, liftControls, recoveryNote, videoStaleAfterS, palletKindLabel, permitText, rearmState, resumeState, resumeSteps, standWhy, stopInstruction, stopKind } from "./profile.js";
 import { blockReason, carriedLabel, currentDestination, missionProgress, PHASES, selectable, subtaskOf } from "./wizard.js";
 import { badge as alarmBadge, blockedText, queueStopText } from "./health.js";
+import { shownMode } from "./placement.js";
 import { summarize } from "./summary.js";
 import { bypassBanner } from "./realstatus.js";
 import { poseSourceChip } from "./sitemap.js";
@@ -218,7 +219,7 @@ export function render(m) {
       $("mode-code").textContent = bench.mode ?? "—";
       $("mode-ko").textContent = `벤치 · 보드 ${bench.board?.mode ?? "—"}`;
     } else if (m.session.realStatus?.mode) {
-      const mode = m.session.realStatus.mode; // the operating run: its mode comes with real_status
+      const mode = shownMode(m.session.realStatus); // the operating run: its mode comes with real_status
       $("mode").dataset.m = mode;
       $("mode-code").textContent = mode;
       $("mode-ko").textContent = MODE_KO[mode] ?? mode;

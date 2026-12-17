@@ -118,7 +118,7 @@ class Site:
     """A valid temporary operating site (plan 6.1): configs measured, lidar.yaml first, the survey and registry bound
     to it, the S10 precondition record bound to the board this test gives."""
 
-    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None):
+    def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True):
         self.root = root
         cfg = self.cfg = root / "cfg"
         cfg.mkdir(parents=True)
@@ -151,6 +151,8 @@ class Site:
         s10a.update(map_id=self.map_id, check_pallet_pose=PALLET, start_rear=[0.0, 0.0, 0.0])
         s10a["pallet"].update(depth_m=0.6, width_m=0.4, surface_m=0.0)
         s10a["destination"].update(surface_m=0.0)
+        if not placed:  # registered before the pallet and the drop had a place (map placement D7)
+            s10a["check_pallet_pose"] = s10a["destination"]["pose"] = None
         (cfg / "s10a.yaml").write_text(yaml.safe_dump(s10a, sort_keys=False))
         self.site_record = root / "site_record.yaml"
         self.site_record.write_text("site: e2e hall\n")
@@ -221,7 +223,7 @@ class Site:
             "port_review": {},
             "scan_load": {"lidar_sha256": f.lidar_sha256, "scan_image": mr.FACTS["image_id"]},
             "scan_coverage": {"lidar_sha256": f.lidar_sha256, "start_rear": list(f.s10a.start_rear),
-                              "check_pallet_pose": list(f.s10a.check_pallet_pose), "corridor_half_width_m": 0.10,
+                              "check_pallet_pose": list(f.s10a.check_pallet_pose or PALLET), "corridor_half_width_m": 0.10,
                               "map_id": f.s10a.map_id, "inserted_offset_m": f.inserted_offset_m},
             "s10_speed": {"approved_max_speed_mps": 0.15, "tested_speed_mps": 0.15, "approved_cases": ["A"]},
             "start_taped": {"start_rear": list(f.s10a.start_rear)},
@@ -636,6 +638,75 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
         assert _motion_bytes(run.writes()) > 0
 
 
+# --- the pallet and its drop placed on the map (docs/plans/2026-12-17-map-placement.md) ------------------------------
+def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_model, tmp_path):
+    """A site registered with neither a pallet nor a drop (D7) is assembled; with the same files and the same
+    registration the map and its picture are on the console, the pallet's placing is its registration, a drop placed after it keeps that, the start goes in the page's
+    order (the bypass seen on, the confirmation, the submit) and the truck drives. The next run opens with both."""
+    import urllib.request
+
+    site = Site(tmp_path / "site", placed=False)
+    spot, drop = [PALLET[0] + 0.30, PALLET[1], PALLET[2]], [4.0, -1.2, -1.5708]
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    with operating(mcu_model, tmp_path / "a", site, duration_s=150) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            s = c.wait(lambda s: s.get("placement") is not None, 10)
+            assert s["map"]["pose"] is None  # its place is not confirmed yet
+            assert s["placement"]["pallet"] is None and s["placement"]["drop"] is None
+            assert (s["placement"]["pallet_id"], s["placement"]["drop_id"]) == ("P-S10", "D-S10")
+            site_map = s["map"]["site_map"]
+            with urllib.request.urlopen(f"http://127.0.0.1:{run.port}{site_map['url']}", timeout=5) as got:
+                assert got.headers["Content-Type"] == "image/png" and got.read(8) == b"\x89PNG\r\n\x1a\n"
+            assert site_map["map_id"] == site.map_id
+            _lease(c)
+            _confirm_start(c)
+            _bypass(c, "imu")
+            at = c.wait(lambda s: s["map"]["pose"] is not None, 10)["map"]["pose"]
+            assert math.hypot(at["x_m"], at["y_m"]) < 0.05, at
+            put = c.ask("place", item="pallet", id="P-S10", pose=spot)
+            assert put["t"] == "ack" and isinstance(put["register_serial"], int), put
+            assert c.ask("place", item="drop", id="D-S10", pose=drop)["t"] == "ack"
+            s = c.wait(lambda s: s["placement"]["rev"] >= put["placement_rev"] + 1, 5)
+            assert s["placement"]["start_bypass"] == ["d5_pocket"]
+            assert s["register_region"]["register_serial"] == put["register_serial"]
+            reg = {"targets_revision": s["targets_revision"], "register_serial": put["register_serial"]}
+            assert s["register_region"]["targets_revision"] == reg["targets_revision"]
+            # judged in its own process on the survey map, with the route from where the truck stands (PR-4)
+            s = c.wait(lambda s: (s["placement"]["check"] or {}).get("state") in ("ok", "bad", "failed"), 60)
+            check = s["placement"]["check"]
+            assert check["state"] == "ok" and check["rev"] == s["placement"]["rev"] and len(check["path"]) > 5, check
+            _bypass(c, "d5_pocket")
+            r = _confirm_pallet(c, reg)
+            assert r["t"] == "ack" and r["region"][:2] == pytest.approx(spot[:2]), r
+            r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10", targets_revision=reg["targets_revision"])
+            assert r["t"] == "ack", r
+            _moving_accepted(run)
+            s = c.wait(lambda s: s["case_a_view"] is not None, 10)
+            assert not [w for w in s["warnings"] if w["kind"] == "case_a_placement"], s["warnings"]
+            assert c.ask("place", item="pallet", id="P-S10", pose=None)["reason"] == "mission_active"
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            run.bridge.closing()
+            run.finish(signal.SIGINT, timeout=60)
+    with operating(mcu_model, tmp_path / "b", site, duration_s=60) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            s = c.wait(lambda s: s.get("placement") is not None, 10)
+            assert s["placement"]["pallet"]["pose"] == pytest.approx(spot)
+            assert s["placement"]["drop"]["pose"] == pytest.approx(drop)
+            assert s["register_region"]["register_serial"] == s["placement"]["pallet"]["register_serial"]
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            run.bridge.closing()
+            run.finish(signal.SIGINT, timeout=60)
+
+
 # --- PR-c2: the operating full transport ends by itself (Codex PR-c2 impl round 3 P2-3) ----------------------------
 FULL_S = 600  # the run's own budget is computed (D3); the deadline only bounds a run that never completes
 
@@ -740,7 +811,7 @@ def _approved_inside_free(identity: dict):
 
 
 def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_shown_then_exit_0(mcu_model, tmp_path):
-    """No signal: the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
+    """No signal (``--one-mission``): the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
     ends on ``mission_done``; the console is shown the result, then the one ``real_final`` (exit 0, the insert
     record closed, the device released), and the process exits 0. The site has both cargo states approved by row 4b
     (bound to the model board), as the hardware day has before the operating full transport is expected to finish by
@@ -750,7 +821,7 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(identity))
     state = tmp_path / "state"
     _closed_record(state)  # the vehicle's record closed: the opening claims it and the insert opens and closes its own
-    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",),
+    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport", "--one-mission"),
                    recovery_state=state, model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)

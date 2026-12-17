@@ -155,3 +155,28 @@ def test_a_far_capture_bound_to_its_zone_has_its_own_explanation():
     assert head == "observe:all_candidates_exhausted:perception_no_pallet:no_expected_candidate"
     # the inside-the-circle, outside-the-rectangle variant (core: no_expected_candidate:outside_zone) too
     assert next(h for h in heads if (reason.replace("candidate:", "candidate:outside_zone:")).startswith(h)) == head
+
+
+def test_a_leg_that_ended_on_another_pallet_names_it():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("node") is None:
+        pytest.skip("no node")
+    codes = ["grid_wait_timeout:stop_replan: blocked_by_pallet:P-NEXT:", "grid_wait_timeout:stop_replan",
+             "obstacle_live_plan_failed in return_home: blocked_by_pallet:P2,S1:no_path"]
+    js = (f"import {{ reasonText }} from {json.dumps((ROOT / 'console/web/js/results.js').as_uri())};\n"
+          f"console.log(JSON.stringify({json.dumps(codes)}.map((c) => reasonText(c).text)));")
+    got = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert got[0] == "다른 팔레트가 길을 막았습니다 — P-NEXT" and "팔레트" not in got[1]
+    assert got[2] == "다른 팔레트가 귀환 길을 막았습니다 — P2, S1"
+
+
+def test_an_unanswered_arm_says_how_to_start_again():
+    heads = table_heads()
+    assert "real:arm_failed" in heads  # longer than "real:", so results.js picks it
+    line = next(x for x in (ROOT / "console/web/js/results.js").read_text().splitlines() if '"real:arm_failed"' in x)
+    assert "정지를 푼 뒤 다시 [시작]" in line

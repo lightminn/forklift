@@ -12,7 +12,7 @@ movement ban. What it does not: the mission's progress (``forklift_core.mission`
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from forklift_core.localization.slam_pose import StopDetector
@@ -38,7 +38,8 @@ RELIABLE = LEASED + ("stop", "lease_request", "lease_release", "targets_request"
 # with ArbiterConfig.real_requests (off: not reliable -- no answer, as before), answered by ``real_request``
 REAL_LEASED = ("pallet_register", "operator_start", "operator_answer", "check_bypass",
                "relocalize_confirm", "relocalize_declare",  # the last two: 5c-2 (real safety wiring design 6)
-               "recognize")  # 10b plan 3.1: a still observation; it moves nothing, so no drive-refusal set holds it
+               "recognize",  # 10b plan 3.1: a still observation; it moves nothing, so no drive-refusal set holds it
+               "place")  # docs/plans/2026-12-17-map-placement.md 4: the pallet or its drop put on the survey map
 # docs/plans/2026-11-27-bench-console.md 3.1 (B1): the bench session's requests, leased and reliable only with
 # ArbiterConfig.bench_requests (off: not reliable -- no answer, nothing sent), answered by ``bench_request``
 BENCH_LEASED = ("bench_run", "bench_stop", "bench_disarm", "clear_faults")
@@ -93,7 +94,8 @@ class ArbiterConfig:
     lift_limit_m: float = 0.20
     decel_mps2: float = 1.5  # the stopping model's (config/obstacle_layer.yaml), the slew's braking
     # Design 2026-11-19-real-assembly 7: what AUTO does when the lease is lost -- "continue" (the simulation's user
-    # decision, design 2) or "stop" (the real truck, lead decision 2026-11-19: STOPPED, a rearm needed)
+    # decision, design 2), "stop" (lead decision 2026-11-19: STOPPED, a rearm needed) or "wait" (the real truck, lead
+    # decision 2026-12-17: armed and standing for at most ``grace_s``, where ``operator_may_wait`` allows; else "stop")
     auto_lease_loss: str = "continue"
     # docs/design/2026-11-19-real-loop.md 2.1 (the real truck; off: as before): the stand judged from the loop's own
     # evidence (``Arbiter.stop_evidence``) inside the one observe(); a DISARM taken whatever its control generation
@@ -122,8 +124,8 @@ class ArbiterConfig:
     def __post_init__(self):
         if not isinstance(self.video_enabled, bool):
             raise ValueError("video_enabled must be a bool")
-        if self.auto_lease_loss not in ("continue", "stop"):
-            raise ValueError("auto_lease_loss must be 'continue' or 'stop'")
+        if self.auto_lease_loss not in ("continue", "stop", "wait"):
+            raise ValueError("auto_lease_loss must be 'continue', 'stop' or 'wait'")
         for name in ("command_max_age_s", "lease_timeout_s", "grace_s", "video_max_age_s", "camera_latency_bound_s",
                      "feedback_max_age_s", "not_stopped_s", "tick_s", "decel_mps2", "frame_window_s", "lift_limit_m"):
             value = getattr(self, name)
@@ -171,6 +173,19 @@ class Lease:
     client_id: str
     lease_id: str
     renewed_mono: float  # the send time of the tick its last valid reply named (the grant time before any)
+
+
+@dataclass(frozen=True)
+class OperatorWait:
+    """AUTO without its operator (``auto_lease_loss="wait"``, docs/plans/2026-12-17-operator-loss-pause.md): the truck
+    stands armed until the same operator resumes, or stops at ``until``."""
+    client_id: str
+    since: float  # the first loss
+    until: float  # fixed by the first loss: a later one gives no more time
+    lost_at: float  # the newest loss: what goes on must rest on evidence from after it
+    reason: str
+    losses: int = 1
+    resume: bool = False  # the operator asked to go on
 
 
 class Arbiter:
@@ -253,6 +268,9 @@ class Arbiter:
         self.teleop: dict | None = None  # the operator's latest accepted command with its absolute deadline (B10)
         self.teleop_seq = -1  # the last accepted seq within this arm generation
         self.last_teleop_reject: str | None = None
+        self.operator_wait: OperatorWait | None = None  # auto_lease_loss "wait": the lost operator is waited for
+        self.operator_may_wait = lambda lease: False  # the real loop's: may the loss of this lease be waited for
+        self.stopped_for: str | None = None  # the last stop's reason
         self.drive = TeleopDrive(config.teleop_limits, config.decel_mps2, config.tick_s)
         self.lift = TeleopLift(config.teleop_limits, limit_m=config.lift_limit_m, dt=config.tick_s)  # plan D14
         self.lift_m: float | None = None  # this cycle's measured lift and steering (None: not measured)
@@ -317,19 +335,33 @@ class Arbiter:
     def _lose_lease(self, now_mono: float, reason: str, *, reserve: bool) -> None:
         """Expiry, a lost connection or a release: the lease goes and the control generation moves. The mode
         decides the rest -- AUTO keeps working (user decision, design 2), TELEOP stops on a safety preempt."""
-        holder = self.lease.client_id
+        lost, holder = self.lease, self.lease.client_id
         self.lease = None
         self.reserved = (holder, now_mono + self.config.grace_s) if reserve else None
         self.handoff = None
         if self.mode == "TELEOP":
             self.preempt_latch = reason
             self._set_mode("PAUSED", now_mono, reason)
-        elif self.mode == "AUTO" and self.config.auto_lease_loss == "stop":
+        elif (self.mode == "AUTO" and self.config.auto_lease_loss == "wait" and reserve
+              and self.operator_may_wait(lost)):
+            w = self.operator_wait
+            self.operator_wait = (
+                OperatorWait(holder, now_mono, now_mono + self.config.grace_s, now_mono, reason) if w is None
+                else replace(w, lost_at=now_mono, reason=reason, losses=w.losses + 1, resume=False))
+            self._boundary(now_mono, reason)
+        elif self.mode == "AUTO" and self.config.auto_lease_loss in ("stop", "wait"):
             self.stop(now_mono, reason)  # the real truck: STOPPED, one boundary (design 2026-11-19-real-assembly 7)
         else:
             self._boundary(now_mono, reason)
 
+    def end_operator_wait(self, now_mono: float) -> None:
+        """The real loop goes on: the operator resumed and the pose, the map and the readiness are newer than the loss."""
+        self.operator_wait = None
+        self.events.append({"t": now_mono, "event": "operator_wait_end"})
+
     def _expire(self, now_mono: float) -> None:
+        if self.operator_wait is not None and now_mono >= self.operator_wait.until:
+            self.stop(now_mono, "operator_lost")  # first: no lease or resume of this instant saves it
         if self.lease is not None and now_mono > self.lease.renewed_mono + self.config.lease_timeout_s:
             self._lose_lease(now_mono, "lease_expired", reserve=True)
         if self.reserved is not None and now_mono > self.reserved[1]:
@@ -345,6 +377,7 @@ class Arbiter:
             return
         if mode != "TELEOP":
             self._stand_unconfirmed = False
+        self.operator_wait = None  # it belongs to AUTO
         self.events.append({"t": now_mono, "event": "mode", "from": self.mode, "to": mode, "reason": reason})
         self.mode = mode
         self._drive_fresh = mode == "TELEOP"
@@ -533,6 +566,9 @@ class Arbiter:
 
     def _on_pallet_register(self, client_id, request_id, msg, now_mono):
         return self._real("pallet_register", request_id, msg, now_mono)
+
+    def _on_place(self, client_id, request_id, msg, now_mono):
+        return self._real("place", request_id, msg, now_mono)
 
     def _on_recognize(self, client_id, request_id, msg, now_mono):
         return self._real("recognize", request_id, msg, now_mono)
@@ -795,6 +831,7 @@ class Arbiter:
         STOP while stopped is a boundary too -- a rearm made after the first STOP must not run after the second
         (Codex M-b plan review P1)."""
         self.stops += 1
+        self.operator_wait, self.stopped_for = None, reason
         if self.mode == "STOPPED":
             self._disarm(now_mono, reason)
             self._boundary(now_mono, reason)
@@ -1348,10 +1385,16 @@ class Arbiter:
             register_serial=msg.get("register_serial")))  # 10b plan 3.4: the registration the console showed
 
     def _on_mission_resume(self, client_id, request_id, msg, now_mono):
-        if self.mode != "PAUSED":
+        waiting = self.mode == "AUTO" and self.operator_wait is not None
+        if self.mode != "PAUSED" and not waiting:
             return self._reply("mission_resume", request_id, "stopped_locked" if self.mode == "STOPPED" else "invalid")
         if self.mission is not None and msg.get("mission_id") != self.mission.mission_id:
             return self._reply("mission_resume", request_id, "unknown_mission")
+        if waiting:
+            # the mission never paused: the real loop goes on once the truck stands and its evidence is newer than
+            # the loss, so one press is enough
+            self.operator_wait = replace(self.operator_wait, resume=True)
+            return self._reply("mission_resume", request_id)
         refused = self._needs_stand("mission_resume", request_id)
         if refused is not None:
             return refused
@@ -1457,6 +1500,12 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
                                                and math.isfinite(v) for v in pose))
         except OverflowError:
             return False  # an integer too large for a float is not a pose (5c-1 r2 P3-2)
+    if kind == "place":  # map placement plan 4: ``pose`` null takes the item off the map
+        pose = msg.get("pose", False)
+        return (msg.get("item") in ("pallet", "drop") and isinstance(msg.get("id"), str) and bool(msg["id"])
+                and all(isinstance(msg[k], str) and bool(msg[k]) for k in ("kind", "support") if k in msg)
+                and (pose is None or (isinstance(pose, list) and len(pose) == 3 and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e6 for v in pose))))
     if kind == "operator_start":
         return True  # the session epoch is checked with the generations
     if kind == "operator_answer":

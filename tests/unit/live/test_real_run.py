@@ -8,6 +8,7 @@ from __future__ import annotations
 import collections
 import dataclasses
 import itertools
+import math
 import pickle
 import threading
 from types import SimpleNamespace
@@ -348,6 +349,36 @@ def _sched(costs, duration_s=0.2, stop_after=None):
 
     why = run.run(duration_s, stop=stop, sleep=sleep)
     return loop.starts, why
+
+
+@pytest.mark.parametrize("operating, full, ends_s", [(True, True, 0.3), (True, False, 0.1), (False, True, 0.1)])
+def test_an_operating_run_whose_time_is_up_finishes_the_transport_under_way(operating, full, ends_s):
+    """Lead, 2026-12-17: never closed with the pallet on the forks. The mission keeps its deadline off every gate from
+    its start on, the ticks keep their 20 ms, and the run closes once it has ended; a signal still ends it at once."""
+    loop = FakeClockLoop([])
+    loop.operating, seen, stop = operating, [], threading.Event()
+    loop.mission_to_finish = lambda: 0.04 * 1e9 <= loop.now < 0.3 * 1e9
+    cycle = loop.cycle
+    loop.cycle = lambda now: seen.append((now, loop.run_deadline_ns)) or cycle(now)
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.sources, run.end_reason, run.ticks = loop, SimpleNamespace(transport=SimpleNamespace(lost=None)), None, 0
+    run.prep = SimpleNamespace(paths=SimpleNamespace(full_transport=full, one_mission=False))
+    loop.session = SimpleNamespace(results=[])
+    run.clock = lambda: loop.now
+
+    def sleep(s):
+        loop.now += int(round(s * 1e9))
+
+    assert run.run(0.1, stop=stop, sleep=sleep) == "deadline"
+    assert loop.run_ends_ns == 0.1 * 1e9 and abs(loop.now / 1e9 - ends_s) < 0.021
+    assert [b - a for (a, _), (b, _) in zip(seen, seen[1:])] == [20 * MS] * (len(seen) - 1)
+    late = [d for t, d in seen if 0.04 * 1e9 < t]
+    assert set(late) == ({None} if ends_s > 0.1 else {0.1 * 1e9})
+    if ends_s > 0.1:
+        loop.now, loop.mission_to_finish = 0, lambda: True
+        run.clock = lambda: loop.now
+        loop.cycle = lambda now: (stop.set() if now > 0.2 * 1e9 else None) or cycle(now)
+        assert run.run(0.1, stop=stop, sleep=sleep) == "signal"
 
 
 def test_the_schedule_keeps_the_20_ms_boundaries():
@@ -910,31 +941,40 @@ def _full(prep):
     return dataclasses.replace(prep, paths=dataclasses.replace(prep.paths, full_transport=True))
 
 
-def test_an_omitted_duration_is_the_run_budget_plus_the_start_confirmation(base_prep):
-    full = _full(base_prep)
-    d = rr.session_duration(full, recognition_on=False, requested_s=None)
-    assert d == {"requested_s": None, "computed_s": rr.run_time_budget_s(full) + 60.0,
-                 "applied_s": rr.run_time_budget_s(full) + 60.0, "capped": False}
+def test_an_omitted_duration_is_an_hour_and_an_explicit_one_the_operators_choice():
+    """Map placement D7: what the session carries is placed while it runs."""
+    assert rr.session_duration(requested_s=None) == {"requested_s": None, "applied_s": 3600.0}
+    assert rr.session_duration(requested_s=90) == {"requested_s": 90.0, "applied_s": 90.0}
 
 
-def test_the_recognition_feed_adds_one_approach_only_budget_and_the_b_choice(base_prep):
-    full = _full(base_prep)
-    approach = rr.run_time_setting(full.data, "mission_time_budget_s", 300.0)
-    off = rr.session_duration(full, recognition_on=False, requested_s=None)
-    on = rr.session_duration(full, recognition_on=True, requested_s=None)
-    assert on["computed_s"] == pytest.approx(off["computed_s"] + approach + 60.0)
+def test_the_mission_budget_is_reckoned_for_what_is_placed(base_prep):
+    """D7: the settings' own places take their plan's legs, others the straight lines, nothing placed no legs."""
+    full, cfg, g = _full(base_prep), base_prep.cfg, base_prep.geometry
+    assert rr.leg_lengths_m(full, cfg.check_pallet_pose, cfg.destination) == full.check_legs_m
+    turned = (*cfg.destination[:2], cfg.destination[2] + math.tau)  # the same heading written another way
+    assert rr.leg_lengths_m(full, cfg.check_pallet_pose, turned) == full.check_legs_m
+    pallet = (cfg.wait_pose[0] + 3.0, cfg.wait_pose[1] + 4.0, 0.0)
+    drop = (pallet[0], pallet[1] - 4.0, 0.0)
+    assert rr.leg_lengths_m(full, pallet, drop) == pytest.approx(
+        {"extract": g.extraction_m, "transport": 4.0, "withdraw": g.withdrawal_m, "return_home": 3.0})
+    far = (drop[0] + 40.0, drop[1], 0.0)
+    assert rr.run_time_budget_s(full, pallet, far) > rr.run_time_budget_s(full, pallet, drop)
+    failed = dataclasses.replace(full, check_plan_ok=False, check_legs_m={"approach": 1.0})
+    assert rr.run_time_budget_s(failed) > 300.0  # a reference plan that stopped half way
+    empty = dataclasses.replace(full, cfg=dataclasses.replace(cfg, check_pallet_pose=None, destination=None),
+                                check_plan_ok=None, check_legs_m={})
+    assert 300.0 < rr.run_time_budget_s(empty) < rr.run_time_budget_s(empty, pallet, drop)
 
 
-def test_a_computed_duration_over_an_hour_starts_at_an_hour_and_says_so(base_prep):
-    data = {**base_prep.data, "mission_time_budget_s": 3500.0}
-    big = dataclasses.replace(base_prep, data=data)
-    d = rr.session_duration(big, recognition_on=True, requested_s=None)
-    assert d["computed_s"] > 3600.0 and d["applied_s"] == 3600.0 and d["capped"] is True
+def test_a_hil_run_needs_both_places(tmp_path):
+    import yaml
 
-
-def test_an_explicit_duration_is_the_operators_choice(base_prep):
-    d = rr.session_duration(_full(base_prep), recognition_on=True, requested_s=90.0)
-    assert d == {"requested_s": 90.0, "computed_s": None, "applied_s": 90.0, "capped": False}
+    d = yaml.safe_load(HIL_YAML.read_text())
+    d["check_pallet_pose"] = d["destination"]["pose"] = None
+    (tmp_path / "s.yaml").write_text(yaml.safe_dump(d))
+    with pytest.raises(AssemblyRefused) as err:
+        rr.prepare_run(rr.RunPaths(s10a=tmp_path / "s.yaml"), jobs_factory=InlineJobs)
+    assert {"check_pallet_pose_unset", "destination_unset"} <= set(err.value.reasons)
 
 
 # --- PR-c2 exit contract: the operating run's verdict and the one final verdict for the CLI and the console ---------

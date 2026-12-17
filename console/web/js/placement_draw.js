@@ -2,10 +2,10 @@
 // forklift enters with its arrows, the turn handle, the judged path, the camera's stand and what the camera found. Drawn
 // after drawMap on the same canvas and view. Display only.
 import { worldToScreen } from "./mapview.js";
-import { cameraRegistration, candidateCentre, handlePoint, moveText, placementOf, shownItems, sizeOf } from "./placement.js";
+import { cameraRegistration, candidateCentre, handlePoint, moveText, placementOf, putDown, putMark, shownItems, sizeOf } from "./placement.js";
 import { recognitionOf } from "./realrecognition.js";
 
-const COLOR = { pallet: "#f5a524", drop: "#60a5fa", found: "#34d399", stand: "#3b82f6", bad: "#ef4444" };
+const COLOR = { pallet: "#f5a524", drop: "#60a5fa", found: "#34d399", stand: "#3b82f6", bad: "#ef4444", put: "#9aa4b2" };
 
 export function drawPlacement(cv, { status, targets, local, hover, editable, chassis }, tok, view) {
   const p = placementOf(status);
@@ -35,7 +35,8 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     c.fillText(text, x, y + 0.5);
     c.textBaseline = "alphabetic";
   };
-  const check = p.check && p.check.rev === p.rev && !local ? p.check : null;
+  // once a mission has adopted its own path that one is drawn (map.js), not the preview from before the start
+  const check = p.check && p.check.rev === p.rev && !local && !status.case_a_view ? p.check : null;
 
   if (check?.path?.length > 1) {
     for (const dir of [1, -1]) {
@@ -69,6 +70,31 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     });
     const [sx, sy] = P(guide.stand[0], guide.stand[1]);
     label("여기에 세우면 잘 보입니다", sx, sy + chassis.half_width_m * sc + 16, "#93c5fd");
+  }
+
+  for (const put of putDown(status)) { // what earlier missions put down, with the mark that takes it off the map
+    const size = sizeOf(p);
+    at(put.pose, () => {
+      c.fillStyle = "rgba(154,164,178,0.16)";
+      c.strokeStyle = COLOR.put;
+      c.lineWidth = 2;
+      c.fillRect((-size.depth_m / 2) * sc, (-size.width_m / 2) * sc, size.depth_m * sc, size.width_m * sc);
+      c.strokeRect((-size.depth_m / 2) * sc, (-size.width_m / 2) * sc, size.depth_m * sc, size.width_m * sc);
+    });
+    const [x, y] = P(put.pose[0], put.pose[1]);
+    const [mx, my] = putMark(view, w, h, put.pose, size);
+    label("내려놓은 팔레트", x, y + (y - my) + 14, COLOR.put);
+    if (!editable) continue;
+    c.fillStyle = "#161a21";
+    c.strokeStyle = COLOR.put;
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(mx, my, 9, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    for (const k of [1, -1]) { c.moveTo(mx - 3.5, my - 3.5 * k); c.lineTo(mx + 3.5, my + 3.5 * k); }
+    c.stroke();
   }
 
   const items = shownItems(status, targets, local);
@@ -126,7 +152,7 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     const off = (Math.abs(Math.sin(it.pose[2])) * it.size.depth_m + Math.abs(Math.cos(it.pose[2])) * it.size.width_m) / 2;
     const below = Math.sin(it.pose[2]) < -0.5; // entered from the top of the screen: the arrows and handle are there
     if (item === "drop" && items.pallet?.pose === it.pose) continue; // it lies there: the pallet's own label is enough
-    label(item === "drop" ? "내려놓을 자리" : it.found ? "팔레트 · 카메라 확인됨" : "팔레트", x, y + (below ? 1 : -1) * (off * sc + 16), color);
+    label(`${item === "drop" ? "내려놓을 자리" : it.found ? "팔레트 · 카메라 확인됨" : "팔레트"}${it.last ? " · 지난번 자리" : ""}`, x, y + (below ? 1 : -1) * (off * sc + 16), color);
     if (bad && Array.isArray(check.move)) { // which way to move it, from where it was judged
       const [tx, ty] = P(check.pose[0] + check.move[0], check.pose[1] + check.move[1]);
       const ang = Math.atan2(ty - y, tx - x);
