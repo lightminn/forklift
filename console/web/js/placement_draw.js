@@ -100,7 +100,7 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     support(stand, COLOR.put);
     const [x] = P(stand.pose[0], stand.pose[1]);
     const [mx, my] = standMark(view, w, h, stand);
-    label(`받침 ${(stand.surface_m * 100).toFixed(0)} cm`, x, my + 14, COLOR.put);
+    label(`받침 ${(stand.surface_m * 100).toFixed(0)} cm`, x, my - 20, COLOR.put);
     if (editable) cross(mx, my);
   }
   for (const item of ["drop", "pallet"]) {

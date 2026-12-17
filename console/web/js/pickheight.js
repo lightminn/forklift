@@ -73,7 +73,10 @@ export function bindSupportSize(m, item, { editable, send }) {
   };
   const shown = () => (placementOf(status())?.support_size?.[item] ?? []).map(cm);
   form.onsubmit = (ev) => ev.preventDefault();
-  form.onchange = () => {
+  // both at once, when the row is left or at Enter: sent field by field, the second one was typed into a row on its way
+  form.addEventListener("focusout", (ev) => { if (!form.contains(ev.relatedTarget)) push(); });
+  form.addEventListener("keydown", (ev) => { if (ev.key === "Enter") push(); });
+  function push() {
     const texts = inputs.map((i) => i.value);
     const fields = supportFields(status(), item, texts);
     if (fields === null || !editable() || waiting() || texts.join() === shown().join()) return render();
@@ -84,7 +87,7 @@ export function bindSupportSize(m, item, { editable, send }) {
       else if (sent === mine) sent = null;
       render();
     });
-  };
+  }
   function render() {
     form.hidden = !(raisedDrops(status()) && heightOf(status(), item)?.chosen_m > 0);
     inputs.forEach((i, k) => {

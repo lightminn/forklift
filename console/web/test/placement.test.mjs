@@ -344,7 +344,7 @@ test("a support is on the map with a mark of its own, and the placed item's is d
   Object.assign(s.placement, { stands: [{ id: "support-1", pose: [5, 4, 0], depth_m: 0.5, width_m: 0.6, surface_m: 0.1 }],
     drop_height: { chosen_m: 0.1, max_m: 0.162 }, support_size: { pallet: [0.4, 0.3], drop: [0.5, 0.6] } });
   const [x, y] = standMark(view, W, H, s.placement.stands[0]);
-  near([x, y], [P(4.75, 3.7).x, P(4.75, 3.7).y]);
+  near([x, y], [P(4.75, 4.3).x, P(4.75, 4.3).y]);
   assert.equal(standHit(view, W, H, s, x + 3, y), "support-1");
   assert.equal(putHit(view, W, H, s, x + 3, y), null);
   const under = supportUnder(s, "drop", [6, 1, 0]);

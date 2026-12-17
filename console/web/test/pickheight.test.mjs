@@ -82,19 +82,23 @@ test("a support's size goes with its item's spot; no size is no request", () => 
 
 test("the size row is there while its item is off the floor, and holds the start while on its way", async () => {
   const inputs = [{ value: "" }, { value: "" }];
-  const form = { querySelectorAll: () => inputs, contains: () => false };
+  const on = {};
+  const form = { querySelectorAll: () => inputs, contains: (x) => inputs.includes(x), addEventListener: (k, f) => { on[k] = f; } };
   globalThis.document = { getElementById: () => form, activeElement: null };
   try {
     const m = { session: { realStatus: raised() } };
-    let answer; let asked = 0;
-    const size = bindSupportSize(m, "drop", { editable: () => true, send: () => { asked += 1; return new Promise((ok) => { answer = ok; }); } });
+    let answer; let asked = 0; let sent;
+    const size = bindSupportSize(m, "drop", { editable: () => true, send: (f) => { [asked, sent] = [asked + 1, f]; return new Promise((ok) => { answer = ok; }); } });
     size.render();
     assert.deepEqual([form.hidden, inputs.map((i) => i.value)], [false, ["50", "60"]]);
-    form.onchange();
+    on.focusout({ relatedTarget: null });
     assert.equal(asked, 0); // as it is
     inputs[0].value = "55";
-    form.onchange();
-    assert.deepEqual([asked, size.waiting()], [1, true]);
+    on.focusout({ relatedTarget: inputs[1] });
+    assert.equal(asked, 0); // on to the other one: both go together
+    inputs[1].value = "65";
+    on.focusout({ relatedTarget: null });
+    assert.deepEqual([asked, size.waiting(), sent.support_m], [1, true, [0.55, 0.65]]);
     answer({ t: "reject", reason: "mission_active" });
     await new Promise((ok) => { setTimeout(ok, 0); });
     assert.deepEqual([size.waiting(), inputs[0].value], [false, "50"]);

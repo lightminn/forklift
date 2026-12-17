@@ -148,11 +148,10 @@ export function supportUnder(status, item, pose) {
   const back = (size[0] - sizeOf(p, item).depth_m) / 2;
   return { pose: [pose[0] + back * Math.cos(pose[2]), pose[1] + back * Math.sin(pose[2]), pose[2]], depth_m: size[0], width_m: size[1], surface_m: height };
 }
-// Its mark is at the lower left: a pallet still on it has its own at the upper right.
+// Its mark is at the upper left: a pallet still on it has its own at the upper right, and the names are below.
 export function standMark(view, w, h, stand) {
-  const [x, y] = worldToScreen(view, w, h, stand.pose[0], stand.pose[1]);
   const [mx, my] = putMark(view, w, h, stand.pose, stand);
-  return [2 * x - mx, 2 * y - my];
+  return [2 * worldToScreen(view, w, h, stand.pose[0], stand.pose[1])[0] - mx, my];
 }
 export function standHit(view, w, h, status, px, py) {
   return standsOf(status).find((p) => { const [x, y] = standMark(view, w, h, p); return Math.hypot(px - x, py - y) <= PUT_HIT_PX; })?.id ?? null;
