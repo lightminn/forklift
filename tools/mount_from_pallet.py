@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""The camera mount's angle and place on the floor plane, from captures of the bundled pallet at taped poses
+(docs/plans/2026-12-17-mount-from-pallet.md).
+
+``real_calibrate.py camera-mount`` reads the mount's height, pitch and roll off the floor; its x, y and yaw are typed
+from a tape. Here those three are fitted: every capture's pallet front, read by the operating recognition through the
+mount the capture was taken with, is moved by one rigid motion of the floor plane onto where the tape says it is.
+
+  python tools/mount_from_pallet.py DATA [--width 640] [--frames 8] [--jobs 4] [--json OUT]
+
+``DATA`` holds the capture folders of ``tools/capture_d435i_noise.py`` (``setup.mount`` and ``setup.truth`` in each).
+Printed: each capture before and after the fit, the fitted correction, the ``camera-mount`` command that writes it, and
+the verdict. The verdict is on what is left across the insertion at the pallet's lift depth, each capture judged by the
+fit of the others, at the distances the last look is taken from: at most 10 mm is the goal, at most 20 mm the limit.
+Exit 0 within the limit, 1 over it, 2 when there is not enough to judge. Nothing is written but ``--json``.
+
+  python tools/mount_from_pallet.py DATA --widths     the pose taken at two widths, read at both: how far apart
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [p for p in (str(ROOT), str(ROOT / "src")) if p not in sys.path]
+
+GOAL_M, LIMIT_M = 0.010, 0.020   # what is left across the insertion (lead 2026-12-17)
+NEAR_M = 1.1                     # the last look's distances: judged; farther ones are fitted and shown
+INSERT_M = 0.177                 # the bundled pallet's lift depth behind its face (0.295 m x 0.6)
+WINDOW_M, WINDOW_DEG = 0.15, 15.0  # a read this near the taped face is the pallet
+SIGMA = (0.005, 0.003, math.radians(0.5))  # what the tape and a read are worth: along, across, turned
+MIN_CAPTURES, MIN_READS = 4, 3
+
+
+def _wrap(a: float) -> float:
+    return math.remainder(a, math.tau)
+
+
+def moved(move, face) -> tuple:
+    """``face`` (x, y, yaw) under the floor-plane motion ``move`` (dx, dy, dyaw): turned about base_link, then shifted."""
+    dx, dy, w = move
+    c, s = math.cos(w), math.sin(w)
+    return c * face[0] - s * face[1] + dx, s * face[0] + c * face[1] + dy, _wrap(face[2] + w)
+
+
+def left(face, truth) -> tuple:
+    """(along, across, turned) of ``face`` off ``truth``, in the pallet's own frame."""
+    ex, ey = face[0] - truth[0], face[1] - truth[1]
+    c, s = math.cos(truth[2]), math.sin(truth[2])
+    return c * ex + s * ey, -s * ex + c * ey, _wrap(face[2] - truth[2])
+
+
+def across_m(face, truth) -> float:
+    """How far aside forks driven along the read face's line end up at the lift depth."""
+    _, lat, turned = left(face, truth)
+    return lat + INSERT_M * math.sin(turned)
+
+
+def fit(faces, truths) -> tuple:
+    """The motion (dx, dy, dyaw) that puts the read ``faces`` on ``truths``, least squares weighed by ``SIGMA``."""
+    m = np.zeros(3)
+
+    def res(m):
+        return np.array([v / s for f, t in zip(faces, truths, strict=True) for v, s in zip(left(moved(m, f), t), SIGMA)])
+
+    for _ in range(20):
+        r, step = res(m), 1e-6
+        jac = np.stack([(res(m + step * e) - r) / step for e in np.eye(3)], axis=1)
+        d = np.linalg.lstsq(jac, -r, rcond=None)[0]
+        m = m + d
+        if np.abs(d).max() < 1e-10:
+            break
+    return float(m[0]), float(m[1]), _wrap(float(m[2]))
+
+
+def face_of(reads, truth) -> tuple:
+    """(the median face over the frames, frames that had one): of each frame the read nearest the taped face."""
+    got = []
+    for r in reads:
+        near = []
+        for e in r.entries:
+            if e.evidence_only or not all(math.isfinite(v) for v in (e.x, e.y, e.yaw)):
+                continue
+            along, lat, turned = left((e.x, e.y, e.yaw), truth)
+            if max(abs(along), abs(lat)) <= WINDOW_M and abs(turned) <= math.radians(WINDOW_DEG):
+                near.append((math.hypot(along, lat), e))
+        if near:
+            e = min(near, key=lambda n: n[0])[1]
+            got.append((e.x, e.y, truth[2] + _wrap(e.yaw - truth[2])))
+    return (None if not got else tuple(float(v) for v in np.median(np.array(got), axis=0))), len(got)
+
+
+def _spec():
+    import yaml
+
+    from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
+
+    got = build(yaml.safe_load(Path(DEFAULT_MEASUREMENTS).read_text()))
+    return got[0] if isinstance(got, tuple) else got
+
+
+def _read(task):
+    from forklift_core.perception import bundled_decision as bd
+    from forklift_core.perception import bundled_recognition as br
+    from tools import recognition_rejudge as rj
+
+    folder, k, near = task
+    meta = rj.without_truth(json.loads((folder / "capture.json").read_text()))
+    row = (meta.get("frames") or [{"file": p.name} for p in sorted(folder.glob("z16_*.png"))])[k]
+    from PIL import Image
+
+    scene, why = rj.scene_input(meta, np.asarray(Image.open(folder / row["file"])))
+    if scene is None:
+        raise ValueError(f"{folder.name}: {why}")
+    cfg = br.load_recognition_config(ROOT / "config/real/recognition_bundled.yaml")
+    return bd.read_frame(scene, _spec(), stage="C" if near else "B", params=cfg["params"])
+
+
+def captures(data: Path, width: int | None) -> list[dict]:
+    out = []
+    for path in sorted(Path(data).glob("*/capture.json")):
+        meta = json.loads(path.read_text())
+        setup = meta["setup"]
+        w = int(meta["device"]["stream"]["width"])
+        if (width is not None and w != width) or not setup.get("truth") or not setup.get("mount"):
+            continue
+        t = setup["truth"]
+        frames = len(meta.get("frames") or list(path.parent.glob("z16_*.png")))
+        out.append({"cell": setup["label"], "width": w, "folder": path.parent, "label": path.parent.name, "distance_m": float(setup["distance_m"]),
+                    "truth": (float(t["x_m"]), float(t["y_m"]), math.radians(float(t["yaw_deg"]))),
+                    "mount": setup["mount"], "n": frames})
+    return out
+
+
+def judge(rows: list[dict]) -> dict:
+    """``rows``: captures with ``face`` (None: not read). The fit, what is left of each, and the verdict."""
+    use = [r for r in rows if r["face"] is not None]
+    out = {"used": len(use), "unread": [r["label"] for r in rows if r["face"] is None]}
+    if len(use) < MIN_CAPTURES or sum(r["distance_m"] <= NEAR_M for r in use) < 2:
+        return {**out, "verdict": "not_judged"}
+    faces, truths = [r["face"] for r in use], [r["truth"] for r in use]
+    move = fit(faces, truths)
+    table = []
+    for i, r in enumerate(use):
+        rest = fit(faces[:i] + faces[i + 1:], truths[:i] + truths[i + 1:])
+        table.append({"label": r["label"], "distance_m": r["distance_m"], "before_m": across_m(r["face"], r["truth"]),
+                      "after_m": across_m(moved(move, r["face"]), r["truth"]),
+                      "alone_m": across_m(moved(rest, r["face"]), r["truth"]),
+                      "turned_deg": math.degrees(left(moved(move, r["face"]), r["truth"])[2])})
+    worst = max(abs(t["alone_m"]) for t in table if t["distance_m"] <= NEAR_M)
+    return {**out, "move": move, "captures": table, "worst_m": worst,
+            "verdict": "goal" if worst <= GOAL_M else "limit" if worst <= LIMIT_M else "over"}
+
+
+def mount_args(mount: dict, move, rear_axle_offset_m: float) -> tuple:
+    """(X, Y, yaw deg) for ``camera-mount``: its X is taped from the rear axle, its yaw is the optical axis's heading."""
+    x, y, _ = (float(v) for v in mount["xyz_m"])
+    nx, ny, yaw = moved(move, (x, y, float(mount["rpy_rad"][2])))
+    return nx + rear_axle_offset_m, ny, math.degrees(yaw)
+
+
+def read_faces(rows: list[dict], frames: int, jobs: int) -> None:
+    """Each row's ``face`` (None: not read) and ``read`` (frames that had one)."""
+    tasks, owner = [], []
+    for i, r in enumerate(rows):
+        for k in np.unique(np.linspace(0, r["n"] - 1, min(frames, r["n"])).astype(int)):
+            tasks.append((r["folder"], int(k), r["distance_m"] <= NEAR_M))
+            owner.append(i)
+    if jobs > 1:
+        with ProcessPoolExecutor(jobs) as ex:
+            reads = list(ex.map(_read, tasks))
+    else:
+        reads = [_read(t) for t in tasks]
+    for i, r in enumerate(rows):
+        face, n = face_of([q for q, o in zip(reads, owner, strict=True) if o == i], r["truth"])
+        r["face"], r["read"] = (face if n >= MIN_READS else None), n
+
+
+def widths(data: Path, *, frames: int = 8, jobs: int = 4) -> list[str]:
+    """The cells taken at more than one width: what each width reads, off the tape, through the same mount."""
+    rows = captures(data, None)
+    rows = [r for r in rows if len({q["width"] for q in rows if q["cell"] == r["cell"]}) > 1]
+    read_faces(rows, frames, jobs)
+    return [f"{r['cell']} 폭 {r['width']}: " + ("못 읽음" if r["face"] is None else "옆 {:+.1f} mm, 앞뒤 {:+.1f} mm".format(
+        1e3 * across_m(r["face"], r["truth"]), 1e3 * left(r["face"], r["truth"])[0])) + f" ({r['read']} 장)" for r in rows]
+
+
+def run(data: Path, *, width: int = 640, frames: int = 8, jobs: int = 4) -> dict:
+    rows = captures(data, width)
+    if not rows:
+        return {"used": 0, "unread": [], "verdict": "not_judged"}
+    if any(r["mount"] != rows[0]["mount"] for r in rows):
+        raise ValueError("the captures were taken with different mounts")
+    read_faces(rows, frames, jobs)
+    return {**judge(rows), "mount": rows[0]["mount"], "width": width,
+            "reads": {r["label"]: [r["read"], r["face"]] for r in rows}}
+
+
+def report(got: dict, rear_axle_offset_m: float) -> list[str]:
+    if got["verdict"] == "not_judged":
+        return [f"판정 못 함: 팔레트를 읽은 촬영이 {got['used']} 개 (못 읽은 것: {', '.join(got['unread']) or '없음'})"]
+    out = ["촬영                     맞추기 전  맞춘 뒤  그것만 빼고 맞췄을 때 (옆 mm, 삽입 끝)"]
+    for t in got["captures"]:
+        out.append(f"{t['label']:24s} {t['before_m'] * 1e3:8.1f} {t['after_m'] * 1e3:8.1f} {t['alone_m'] * 1e3:8.1f}"
+                   + ("" if t["distance_m"] <= NEAR_M else "  (멀어서 판정에는 안 씀)"))
+    dx, dy, w = got["move"]
+    x, y, yaw = mount_args(got["mount"], got["move"], rear_axle_offset_m)
+    tilt = math.degrees(float(got["mount"]["rpy_rad"][1]))
+    out += [f"장착 보정: 앞 {dx * 1e3:+.1f} mm, 왼쪽 {dy * 1e3:+.1f} mm, 방향 {math.degrees(w):+.2f}°",
+            f"넣을 값: camera-mount --xy {x:.4f} {y:.4f} --yaw-deg {yaw:.2f} --nominal-pitch-deg {tilt:.1f}"]
+    if got["unread"]:
+        out.append("팔레트를 못 읽은 촬영: " + ", ".join(got["unread"]))
+    text = {"goal": "합격 (목표 10 mm 안)", "limit": "합격 (한계 20 mm 안, 목표 10 mm 는 넘음)",
+            "over": "불합격 (20 mm 를 넘음): 카메라로 찾는 등록은 쓰지 않는다"}[got["verdict"]]
+    return [*out, f"남은 옆 오차 최대 {got['worst_m'] * 1e3:.1f} mm — {text}"]
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("data", type=Path)
+    p.add_argument("--width", type=int, default=640)
+    p.add_argument("--frames", type=int, default=8, help="frames read of each capture, spread over it")
+    p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--json", type=Path)
+    p.add_argument("--widths", action="store_true", help="compare the pose taken at two widths instead of fitting")
+    a = p.parse_args(argv)
+    if a.widths:
+        print("\n".join(widths(a.data, frames=a.frames, jobs=a.jobs)) or "두 폭으로 찍은 자세가 없음")
+        return 0
+    from tools.real_calibrate import chassis_frame, default_paths
+
+    got = run(a.data, width=a.width, frames=a.frames, jobs=a.jobs)
+    print("\n".join(report(got, abs(float(chassis_frame(default_paths())["rear_axle_offset_m"])))))
+    if a.json is not None:
+        a.json.write_text(json.dumps(got, indent=1, ensure_ascii=False) + "\n")
+    return {"goal": 0, "limit": 0, "over": 1}.get(got["verdict"], 2)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

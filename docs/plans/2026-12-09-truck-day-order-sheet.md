@@ -34,6 +34,7 @@
 | ⑨a (차 안 쓰는 때) | A2 거리별 빔 잡음(차에 단 채, 홀 벽까지 먼 거리 포함, 헛돎 감시의 잡음 가정 확인, 총괄 2026-12-10) | 차를 홀 가운데 세워 두고 Jetson: `systemctl --user stop forklift-console forklift-scan`(이 스크립트는 7a-3 캡처와 달리 스캔 서비스를 멈추지 않는다 — 켜 둔 채면 서비스와 같은 A2 를 연다) → 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_a2m12.sh 1` → Jetson: `systemctl --user start forklift-scan` → 노트북: `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` → 결과(`data/a2m12_check/2026-11-17_jetson/run_<시각>/`)를 총괄에 | 1 분 기록이 끝났다(분석은 뒤에, 합격·불합격 없음). 책상 기록(11-17·12-07)은 5 m 넘는 빔이 거의 없어 먼 거리 몫을 채운다 |
 | ⑨b (차 안 쓰는 때) | Jetson 계산 시간(삽입 깊이 검사, SLAM 창 0.5/0.8 매핑 비용; 차는 서 있으면 되고 하루 끝도 됨, [계획](2026-12-11-jetson-compute-cost.md)) | 노트북, 전날: `HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh prep` (ws1 접속) → 당일: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh run` (콘솔 허브를 잠시 끄고 끝에 스스로 다시 켠다). 운영 현장 줄 1.7 의 1 단계와 같은 명령이다 — 한 번만 친다 | 종료 0, `DONE` 과 결과 폴더(`bench.json`·`table.json`)를 총괄에 보냈다(성능 합격·불합격 없음). `DIFFERENT SCANS` 가 나오면 그 줄도 같이 |
 | ⑨c (선택, 차 안 쓰는 때) | 비스듬한 팔레트 관측 두 장(약 5 분, 총괄 2026-12-17). 실촬영에 비스듬한 앞면이 하나도 없다([찾는 폭 비교](../validation/2026-12-17-pallet-pick-range.md)) | 동봉 팔레트를 42 cm 면 가운데가 렌즈에서 1.60 m 되게 놓고 약 20° 돌린다(바닥 테이프와 각도기, 눈대중이면 된다) → Jetson: `systemctl --user stop forklift-console; cd ~/forklift && OUT=~/recog_runs/oblique_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_oblique_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --fps 15 --frames 30 --warmup-s 60; echo "OUT=$OUT CAPTURE_EXIT=$?"; systemctl --user start forklift-console` — 첫 물음에 Enter, 팔레트를 약 40° 로 돌리고 둘째 물음에 Enter | `CAPTURE_EXIT=0`, 두 칸(`toy_1p60m_yaw20_640`·`toy_1p60m_yaw40_640`)이 저장됐다. 실제 돌린 각과 `OUT=` 경로를 적는다(판정은 뒤에, 합격·불합격 없음). `camera-mount`(조사 0-C)를 마친 뒤에 한다 |
+| ⑨e (1일, 조사 0-C 바로 뒤) | 카메라 장착 맞추기(팔레트 다섯 자세, 약 20 분, [놓는 기준과 표](2026-12-17-mount-from-pallet.md)). C 를 쓸지 정하는 줄 | 0-C 의 `camera-mount` 를 마친 뒤 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_mount_fit.sh` → 물을 때마다 팔레트를 그 자세로 놓고 Enter(차례: 47/47 cm 가운데 두 번, 왼쪽 5 cm, 45/49 cm, 142/142 cm, 10/10 cm). 합격이면 끝에 찍힌 `넣을 값` 의 `--xy`·`--yaw-deg` 로 0-C 의 `camera-mount` 를 한 번 더 친다(팔레트는 치운다) | 마지막 줄이 `합격`(남은 옆 오차 20 mm 안, 목표 10 mm). `불합격` 이면 C 를 쓰지 않고 첫 운영은 ⑨d(카메라 없이)로 간다. `판정 못 함` 이면 못 읽은 자세와 폴더를 총괄에 보낸다 |
 | ⑨d (2일, ⑩ 바로 앞) | 포크에 끼운 자리로 팔레트 등록(첫 운영의 기본, 카메라 없이, [설명](2026-12-17-register-on-forks.md)) | 아래 「⑨d 팔레트 등록」 절의 1–6 | 포크를 팔레트 앞까지만 보내 잰 옆 어긋남이 두 번 모두 **20 mm 안** → ⑩. 넘으면 다시 끼워 등록하고 한 번 더 잰다 |
 | ⑩ (2일) | 삽입 깊이 관측(B3, 기록만 — 차의 움직임은 바뀌지 않음, [계획](2026-12-11-real-insert-depth-observe.md)). 운영 실행이 열려야 한다(아래 "운영 실행이 열리는 데 필요한 것") | [운영 현장 줄](2026-12-08-real-hwday-operating-lines.md)의 운영 실행 줄에 `--insert-depth-check observe` 를 더한다. 허브의 "운용" 버튼으로 띄우면 Jetson `~/.config/forklift-operating/env` 에 `OPERATING_EXTRA='--insert-depth-check observe'` 를 넣는다(그 줄이 없으면 관측이 꺼진 채 돈다). 자율 삽입마다 그 전에: 뒤 차축 아래 바닥 표시, 팔레트 옆면 테이프 표시, 포크 하나에 자, 바닥에 자. 폰을 받침대에 세워 옆에서 삽입 시작부터 들어 올림까지 찍는다(멈추지 않고 바로 들어 올리므로 **포크가 오르기 직전 마지막 프레임**이 참값) | 그 프레임과 삽입 첫 프레임에서 읽은 차축 이동·포크 깊이(mm)를 실행 폴더 이름·그 실행의 몇 번째 삽입인지(1 부터)와 함께 종이에 적었다. 내린 뒤에 잰 값은 따로(`depth_after_lower`). 판정은 뒤에 `run.jsonl` 의 `insert_depth_real` 행·`insert_depth/*.npz` 로(Claude). 실행 중 `insert_depth_would_redrive`·`insert_depth_unmeasured` 경고가 떠도 진행한다 |
 | ⑪ (오프라인) | 미지 칸 정지 빈도 세기(기록만, 첫 자율 운반 뒤, Claude) | 자율 운반 실행 폴더를 노트북으로 가져와 `run.jsonl` 에서 단계별 `tick.reason` 의 `hold:unknown` 틱, `motion_hold` 의 `questions[decided_by]`(검사 갈래·방향·막은 칸), 스캔별 `inside_free.verdict` 를 같은 시각으로 맞춰 센다 | 단계별 `hold:unknown` 틱 수·비율과 막은 칸이 차체 경계인지를 총괄에 보냈다(판정은 뒤에). 이날은 4b 가 없으므로 `inside_free.verdict` 는 모두 off 다 |
@@ -89,7 +90,7 @@ T2·T3 dmesg 판정 칸:
 6. 판정: 내려놓을 자리를 지도에서 찍고 [시작]을 누른다. 포크 끝이 팔레트 앞 5 cm 쯤에 오면 [정지]를 누르고, 포크마다 포켓의 왼쪽 틈과
    오른쪽 틈을 잰다. (왼쪽 − 오른쪽) ÷ 2 가 옆 어긋남이다. 4 처럼 뒤로 빼고 한 번 더 한다.
 
-카메라로 찾는 등록(C)은 1 일차 촬영의 남은 오차가 20 mm 안일 때만 쓴다.
+카메라로 찾는 등록(C)은 ⑨e 의 남은 오차가 20 mm 안일 때만 쓴다.
 
 ## 줄마다 짧은 주의
 
@@ -146,12 +147,12 @@ T2·T3 dmesg 판정 칸:
 
 | 날 | 순서 | 손작업(분, 추정) |
 |---|---|---|
-| 1 일차: 측정·보정·조사 | Jetson 전원 → ①·①a → ⓪ → ②(②a T1·T6·②b 같은 DFU) → ③ → ⑧(R 부호, 0-S2 앞) → 조사 0 절 0-C·0-S2·0-S8·0-K(PR 하나씩) → ④·⑤·⑥·⑦ → ④a → ⑧a → ⑥ 표·⑧a 를 조사 전 PR 로 → 0-A·0-0–0-6 → 조사·빌드·등록 → (선택) 감시 값 기록 | 측정 약 185 + 조사 약 135 = 약 320 |
+| 1 일차: 측정·보정·조사 | Jetson 전원 → ①·①a → ⓪ → ②(②a T1·T6·②b 같은 DFU) → ③ → ⑧(R 부호, 0-S2 앞) → 조사 0 절 0-C·⑨e·0-S2·0-S8·0-K(PR 하나씩) → ④·⑤·⑥·⑦ → ④a → ⑧a → ⑥ 표·⑧a 를 조사 전 PR 로 → 0-A·0-0–0-6 → 조사·빌드·등록 → (선택) 감시 값 기록 | 측정 약 205 + 조사 약 135 = 약 340 |
 | 2 일차: 운영 | 운영 현장 줄 1.1 → 1.2·1.2a → 1.3 → 1.4(처음 한 번, 대표 팔레트) → 1.5 초기 → 4 절 `imu-level` → 1.6(C13 감시 값은 경고, 아래) → 최종 S5 → 결속 기록 → 1.7 → 운영 실행(⑩) | 약 245 |
 | 차 안 쓰는 때 | ⑨·⑨a·⑨b·(선택) ⑨c(Jetson 만, 콘솔을 내린다; PR 대기 시간도 된다) | 약 55–90 |
 | 오프라인 | ⑪(2 일차 기록으로) | — |
 
-1 일차가 약 5.3 시간이라 반나절을 넘는다. 모자라면 ②a·②b·③·④a 를 다음 실차 날로 넘긴다(모두 기록·준비 줄이라 조사와
+1 일차가 약 5.7 시간이라 반나절을 넘는다. 모자라면 ②a·②b·③·④a 를 다음 실차 날로 넘긴다(모두 기록·준비 줄이라 조사와
 운영 판정에 들어가지 않는다). 줄마다 숫자는 장에 적힌 값(⓪·④·⑥·⑧a·0 절·조사·1.1·1.3·1.4)이고 나머지는 추정이다.
 C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일차에 더한다.
 
