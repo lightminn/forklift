@@ -189,6 +189,11 @@ def motion_allowed(transport) -> bool:
 # The ARM's longest wait on a frame the read pool's fallback reads in this process (one Jetson frame took up to
 # about 8 s on 2026-12-07); past it the mission ends as cancelled "parent_read_hold" (Codex GIL round 3 P2-2)
 PARENT_READ_HOLD_S = 30.0
+# row 10 (plan 2026-12-17-start-retry): before any ARM byte went out, a passing failure of the start is tried again
+# standing, this long from the first one (the limit of the other hold at the same place)
+START_RETRY_S = PARENT_READ_HOLD_S
+START_PASSING = ("not_still", "outstanding")  # the pre-ARM refusals a standing truck passes by itself
+IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_still", "imu_backlog", "imu_generation")
 # plan 2026-12-10-rate-guard-autonomy-observe D3 (lead 2026-12-10): a mission submitted before the MCU clock rate is
 # verified waits at its ARM for the verdict; past this the mission ends with the reason (about b / rho of baseline:
 # 10-40 s on the real link)
@@ -525,6 +530,8 @@ class RealLoop:
         self.rate = None if delay_bound is None else LinkRate(delay_bound, rate_rho)
         self._rate_out_edge = False  # an out-of-range verdict found in this tick's receive: latched before permit.tick
         self._rate_hold: tuple | None = None  # (mission_id, since ns): a submitted mission's ARM waiting for the verdict
+        self._start_retry: dict | None = None  # the start's passing failure: mission_id, since_ns, why, tries
+        self._withdraw_arm: str | None = None  # this send's ARM refused before its first byte for such a failure
         self._rate_wait = None  # the work-clock wait the hold opened (the commands' list entry), None when none
         self._rate_seen = None if self.rate is None else self.rate.guard.verdict
         # the console hub's hand-over gate (plan 2026-12-10-console-hub 3; ``set_handover``): a hub-started run holds
@@ -3910,6 +3917,39 @@ class RealLoop:
             self._rate_wait = cmds.waits[-1]
         return True
 
+    def _start_failed(self, now_ns: int, t: float, why: str) -> None:
+        """Row 10: a passing failure of this mission's start, no ARM byte out: tried again standing. From the first one
+        on the ARM's wait is open, so the work clock stands still, and the lift ramp does not step (``ramp_hold``)."""
+        cmds, r = self.core.commands, self._start_retry
+        if r is None or r["mission_id"] != cmds.mission_id:
+            self._start_retry = r = {"mission_id": cmds.mission_id, "since_ns": int(now_ns), "why": None, "tries": 0}
+            self.warn(t, "arm_retry", {"why": why, "limit_s": START_RETRY_S})
+        if not (cmds.waits and cmds.waits[-1][1] is None):
+            cmds.begin_wait(t)
+            self._arm_wait = cmds.waits[-1]
+        r["tries"] += 1
+        if why != r["why"]:
+            self._emit({"t": "arm_retry", "event": "start" if r["why"] is None else "again", "time": float(t), **r,
+                        "why": why})
+            r["why"] = why
+
+    def _start_retry_tick(self, now_ns: int, t: float) -> str | None:
+        """Each tick before the ARM is asked: the retry is over once armed or its mission gone; its limit, also while
+        another wait keeps the ARM back, gives the last reason the mission ends for."""
+        cmds, r = self.core.commands, self._start_retry
+        if r is None:
+            return None
+        armed = self.permit.state in (ra.READY, ra.DRIVING)
+        gone = cmds.status != "running" or cmds.mission_id != r["mission_id"]
+        late = self.permit.state == ra.OFF and now_ns - r["since_ns"] > START_RETRY_S * 1e9
+        if not (armed or gone or late):
+            return None
+        self._start_retry = None
+        self._emit({"t": "arm_retry", "event": "end", "time": float(t), "mission_id": r["mission_id"],
+                    "why": "armed" if armed else "mission_gone" if gone else r["why"], "tries": r["tries"],
+                    "length_s": (int(now_ns) - r["since_ns"]) / 1e9})
+        return r["why"] if late and not (armed or gone) else None
+
     def _arm_hold_reason(self, now_ns: int) -> str | None:
         """What holds a submitted mission's ARM: the clock-rate verdict (D3), then the hub's hand-over stand."""
         if self.rate is not None and self.rate.strict and self.rate.waiting():
@@ -4182,7 +4222,9 @@ class RealLoop:
 
     def _imu_arm_gate(self, now_ns: int, mission_id, *, not_still: bool = False):
         """Before the ARM (design 4), after the existing refusals: ("ok", baseline), ("wait", reason) within the
-        mission's one deadline for the stand and the baseline to gather, or ("refuse", reason)."""
+        mission's one deadline for the stand and the baseline to gather, or ("refuse", reason). Once the start is
+        being tried again (row 10) that retry's own limit holds instead."""
+        retrying = self._start_retry is not None and self._start_retry["mission_id"] == mission_id
         if self.imu_backlog or self.imu_gen_unknown:
             # samples still waiting or a generation not known: no baseline is frozen on them (Codex 7b round 1 P2)
             base, why = None, "imu_backlog" if self.imu_backlog else "imu_generation"
@@ -4191,13 +4233,13 @@ class RealLoop:
         if why is None:
             until = self._imu_wait_until.get(mission_id)
             # judged on the clock read now, just before the baseline is frozen -- not the tick's start (round 3 P1-2)
-            if until is not None and max(int(now_ns), int(self.clock())) >= until:
+            if not retrying and until is not None and max(int(now_ns), int(self.clock())) >= until:
                 return "refuse", "imu_wait_expired"  # ready only after the mission's one deadline (round 2 P2)
             return "ok", base
         if why in ("not_still", "imu_no_baseline", "imu_not_still", "imu_backlog", "imu_generation"):
             until = self._imu_wait_until.setdefault(
                 mission_id, int(now_ns) + int(self.imu_watch.cfg.baseline_wait_s * 1e9))
-            if int(now_ns) < until:
+            if retrying or int(now_ns) < until:
                 return "wait", why
         return "refuse", why
 
@@ -5186,6 +5228,11 @@ class RealLoop:
         # past PARENT_READ_HOLD_S ends the mission (Codex GIL round 3 P2-2); the read itself is left to finish
         # D3 (lead 2026-12-10): the submit was taken; its ARM waits for a verified clock rate, then goes by itself (an
         # out-of-range verdict is a latch reason, never a wait)
+        expired_ = self._start_retry_tick(now_ns, t)
+        if expired_ is not None:
+            rec.branch, rec.reason = "emergency", f"arm:pre_arm:{expired_}"
+            self._emergency(now_ns, f"pre_arm:{expired_}")
+            return
         rate_held = self._rate_hold_step(now_ns, t, ms)
         held = arm_due and self.parent_read_gate is not None and self.parent_read_gate.hold_arm()
         if not held:
@@ -5203,12 +5250,14 @@ class RealLoop:
                 gate_imu = self._imu_arm_gate(now_ns, cmds.mission_id, not_still=why == "not_still")
                 if gate_imu[0] == "refuse":
                     why = gate_imu[1]
-            if gate_imu[0] != "wait":  # a wait leaves adopted_for unset: the ARM is asked again next tick
+            if gate_imu[0] != "wait" and why in (START_PASSING if gate_imu[0] == "ok" else IMU_PASSING):
+                self._start_failed(now_ns, t, why)  # asked again next tick, 30 s at most (row 10)
+            elif gate_imu[0] != "wait":  # a wait leaves adopted_for unset: the ARM is asked again next tick
                 self.adopted_for = cmds.mission_id
                 if self.imu_watch is not None and why is None and gate_imu[1] is not None:
                     self.imu_watch.arm(gate_imu[1])  # frozen before the ARM is asked (design 4)
-                if not (self._rate_wait is not None and cmds.waits and cmds.waits[-1] is self._rate_wait
-                        and self._rate_wait[1] is None):
+                if not (cmds.waits and cmds.waits[-1][1] is None
+                        and any(cmds.waits[-1] is w for w in (self._rate_wait, self._arm_wait))):
                     cmds.begin_wait(t)
                 # the ARM's own wait: the one the ready permit closes (PR-a 12); after a clock-rate hold, the hold's
                 # wait goes on as the ARM's (impl r2 P2-1: the hold is no work time)
@@ -5326,7 +5375,8 @@ class RealLoop:
         if core.jobs is not None and not plan_wait_ and core.job_pending():
             plan_wait_ = True
         self._lift_before = float(ms.lift_command)  # undone if the output turns into a wait at the first byte
-        ramp_hold = layer_stop is not None or self._stale_read or self._rate_hold is not None or (
+        ramp_hold = layer_stop is not None or self._stale_read or self._rate_hold is not None \
+            or self._start_retry is not None or (
             permit.state in (ra.READY, ra.DRIVING) and (ready_wait or "").startswith("wait:"))
         out_before = (bool(core.cargo.pocket_entered), cmds.mission_id)  # PR-a 7: the withdrawn answer's edge
         stepped_ = not ramp_hold and not paused_ and (not plan_wait_ or core.lift_ramps_in_plan_wait())
@@ -7018,14 +7068,15 @@ class RealLoop:
                     self._note_start(frame, "arm")  # review 18: B / C's residual is a warning
                 if frame.kind == "ARM" and self._d5_confirm_required() and self._d5_disturbed():
                     return "operator_start_moved", "alarm"  # U3b-2: at every ARM written, until the first one
+            again_ = None  # an ARM's passing failure, told only after every alarm below (row 10)
             if frame.kind == "ARM" and why is not None and not ra.latches(why):
-                return f"arm_wait:{why}", "alarm"  # no new ARM while a wait holds: latch, a rearm (design 3)
-            if frame.kind == "ARM":
+                again_ = f"arm_wait:{why}"  # no new ARM while a wait holds
+            elif frame.kind == "ARM" and why is None:
                 # lead #623 decision 1 (7c-2b, Codex design check P1): a start needs this round's real processed
                 # fresh at the ARM's write itself, whatever is bypassed (slam, f1, operator_start)
                 sl_ = self.evidence.slam(ns)
                 if sl_.pose_reply_ns is None or ns - sl_.pose_reply_ns > ra.SLAM_MAX_AGE_S * 1e9:
-                    return "arm_slam_stale", "alarm"
+                    again_ = "arm_slam_stale"
             if why is not None and ra.latches(why):
                 return f"send:{why}", "alarm"
             seq = int(frame.seq) & 0xFFFF
@@ -7041,6 +7092,8 @@ class RealLoop:
             if bound is not None and bound != (None if a.lease is None else a.lease.lease_id, a.control_gen):
                 # (a frame from before the operator was lost, still queued: never sent, no end by itself)
                 return "authority_changed", "drop" if a.operator_wait is not None else "alarm"
+            if again_ is not None:
+                return again_, "retry"
             if arming_ and self.delay_bound is not None:
                 # 6a (design 2, rounds 12-13, premise review; impl round 1 P2-1): an ARM or zero carries its original
                 # echo -- written only within the MCU's echo window from that STATE's acquisition, whether it came
@@ -7327,6 +7380,9 @@ class RealLoop:
                 elif cls == "cancel":
                     refused.pop()
                     self._cancel_arm = why  # given up after the transport sent it back (6a design 2)
+                elif cls == "retry":
+                    refused.pop()
+                    self._cancel_arm = self._withdraw_arm = why  # the same, and the start tried again (row 10)
                 elif cls == "alarm":
                     alarm.append(why)
                 elif cls == "wait":
@@ -7335,7 +7391,7 @@ class RealLoop:
 
         if self.real_layer is not None and not self.closing and permit.anchor_disarm(now_ns):
             pass  # an anchor DISARM queued (design 1.1): written with this send
-        self._cancel_arm = None
+        self._cancel_arm = self._withdraw_arm = None
         moving_before, self._zero_judged, zero_out = self._insert_moving, False, False
         for kind, seq, written_ns in self.transport.transmit(self.host, now_ns, gate):
             self._written_all.append((str(kind), int(seq) & 0xFFFF))  # every frame written whole (C2a / C2b)
@@ -7413,7 +7469,12 @@ class RealLoop:
             self._insert_moving = moving_before  # no byte of the judged zero went out: the motion never stopped
         if self._cancel_arm is not None:
             self.host.cancel_arm(now_ns, self._cancel_arm)  # the permit latches arm_failed / revoked on its tick
-            self._cancel_arm = None
+            if self._withdraw_arm is not None and permit.withdraw_arm(now_ns, self._withdraw_arm):
+                self.adopted_for = None  # asked again by the same path, every start check with it
+                if self.imu_watch is not None:
+                    self.imu_watch.disarm()
+                self._start_failed(now_ns, self._t(now_ns), self._withdraw_arm)
+            self._cancel_arm = self._withdraw_arm = None
         lost_ = getattr(self.transport, "lost", None)
         if lost_ is not None and not self._lost_seen:
             # 6a-2a impl round 2 P2-1: the frames finished before the loss are booked above; the loss itself is ①

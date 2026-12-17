@@ -63,6 +63,7 @@ class AutoPermit:
         self._disarm_first_ns: int | None = None  # the unanswered DISARM episode's first ask (retries keep it)
         self.disarm_unconfirmed = False  # past DISARM_DEADLINE_S with no answer: no rearm, no recovery done
         self.last_latch_ns: int | None = None  # #23 C3: the newest latch's first call (every latch cause passes here)
+        self._arm_written = False  # the asked ARM went out whole (``written``)
         self.session_started = False
         import random
 
@@ -145,8 +146,18 @@ class AutoPermit:
         if blocked is not None:
             self.latch(now_ns, f"arm_blocked:{getattr(blocked, 'reason', blocked)}")
             return False
-        self.state = ARMING
+        self.state, self._arm_written = ARMING, False
         self._note(now_ns, "arm_requested")
+        return True
+
+    def withdraw_arm(self, now_ns: int, reason: str) -> bool:
+        """The asked ARM is taken back before any of its bytes went out (plan 2026-12-17-start-retry): the caller
+        dropped the host's exchange, the MCU never heard of it, so nothing is to be disarmed and the permit is off as
+        before ``adopted``. False, and nothing changes, when the ARM was written or is not being asked."""
+        if self.state != ARMING or self._arm_written:
+            return False
+        self.state, self._collected = OFF, True  # what ``adopted`` sets again
+        self._note(now_ns, "arm_withdrawn", reason)
         return True
 
     def drove(self, now_ns: int) -> None:
@@ -387,6 +398,8 @@ class AutoPermit:
             self._disarm_written_ns, self._disarm_seq = int(written_ns), int(seq) & 0xFFFF
             st = self.host.state  # the boot it was written to (5c-1 r4 P2-2: another boot's DISARMED is no answer)
             self.disarm_boot = None if st is None else int(st.boot_id)
+        elif kind == "ARM":
+            self._arm_written = True
         elif self._stop is not None and (int(seq) & 0xFFFF) == self._stop["seq"]:
             self._stop["written_ns"] = int(written_ns)
 
