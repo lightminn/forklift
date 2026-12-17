@@ -65,7 +65,12 @@ test("the registration on the forks warns when the insertion does not follow the
   const s = base({ insert_follow: { on: false, why: "d5_pocket_on" } });
   s.placement.start_bypass = ["d5_pocket"]; // [시작] turns it on itself
   assert.equal(forksNote(s).tone, "");
-  assert.equal(forksNote(base({ insert_follow: { on: true, why: null } })).tone, "");
+  const ok = base({ insert_follow: { on: true, why: null } });
+  assert.equal(forksNote(ok).tone, "");
+  ok.placement.pallet.forks = { depth_m: 0.175, moving_m: 0.004 };
+  assert.match(forksNote(ok).text, /^등록했습니다/);
+  ok.placement.pallet.forks.moving_m = 0.025;
+  assert.match(forksNote(ok).text, /25 mm .*다시 누르세요/);
 });
 
 test("a bad spot says why and which way on the screen; an older judgement says nothing", () => {

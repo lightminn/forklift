@@ -154,7 +154,9 @@ export function forksFields(status, text) {
 // vehicle that does not say has none). The bypass [시작] turns on by itself is not worth a warning before it.
 export function forksNote(status) {
   const p = placementOf(status);
-  const text = p?.pallet?.forks ? "등록했습니다 · 다시 누르면 새로 등록합니다" : "45.5 cm 면으로 끼우고, 포크마다 좌우 틈이 같게 맞추세요";
+  const moving = Math.round((p?.pallet?.forks?.moving_m ?? 0) * 1000);
+  const text = moving > 10 ? `등록했지만 차 위치가 ${moving} mm 바뀌는 중이었습니다 · 몇 초 뒤 다시 누르세요`
+    : p?.pallet?.forks ? "등록했습니다 · 다시 누르면 새로 등록합니다" : "45.5 cm 면으로 끼우고, 포크마다 좌우 틈이 같게 맞추세요";
   const f = status?.insert_follow;
   if (f?.on || (f?.why === "d5_pocket_on" && p?.start_bypass?.includes("d5_pocket"))) return { tone: "", text };
   const why = f?.why === "d5_pocket_on" ? "포켓 확인 우회를 켜야 들어가는 동안 위치를 보정합니다" : "들어가는 동안 위치 보정이 꺼져 있습니다";
