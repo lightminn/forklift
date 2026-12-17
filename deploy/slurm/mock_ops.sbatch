@@ -3,7 +3,7 @@
 #SBATCH --partition=compute
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=6G
-#SBATCH --time=00:40:00
+#SBATCH --time=00:25:00
 # TEST ONLY: the 운용 half of the mock day alone (deploy/slurm/mock_day.sbatch, docs/plans/2026-12-17-mock-day-chain.md),
 # on the map and the registration a mock day left in DIR: a new world, the hub, 운용 -> relocalize, load, drive, unload,
 # return. Run from the same throw-away copy. Wall-clock: no measurement job beside it.

@@ -3,7 +3,7 @@
 #SBATCH --partition=compute
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=6G
-#SBATCH --time=01:30:00
+#SBATCH --time=00:50:00
 # TEST ONLY: the truck's whole day in one run on the model MCU (docs/plans/2026-12-17-mock-day-chain.md): the console hub
 # -> the survey by hand and [자동 탐사] -> the map build and registration -> the hub's 운용 mode -> relocalize, load,
 # drive, unload, return -> complete. Run from a throw-away copy of the repository (no .git: its config/real is
