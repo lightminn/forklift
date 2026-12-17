@@ -754,7 +754,7 @@ def auto_ready_refusal(now_ns: int, stage: str, ev: Evidence, bypass=frozenset()
                 return f"measurement:{name[:-3]}"
     if "odometry" not in bypass and not ev.odometry_continuous(now_ns):
         return "odometry:cut"
-    stale_wait = False
+    stale_wait = scan_wait = False
     if "slam" not in bypass:
         sl = ev.slam(now_ns)
         allowed = ("tracking",) if stage == "submit" else ("tracking", "holding")
@@ -774,13 +774,19 @@ def auto_ready_refusal(now_ns: int, stage: str, ev: Evidence, bypass=frozenset()
     layer_wait = getattr(sn, "layer_wait", None) if timing else None
     if timing and (sn.newest_scan_ns is None or now_ns - sn.newest_scan_ns > SCAN_MAX_AGE_S * 1e9) \
             and layer_wait is None:
-        return "snapshot:scan_stale"
+        if stage != "drive" or sn.newest_scan_ns is None:
+            return "snapshot:scan_stale"
+        # one lost scan (a frame too long, 2026-12-17) ages the map past the limit before the layer calls it overdue:
+        # the truck stands and drives on from the next map; scans that stay away are the layer's own end
+        scan_wait = True
     if stage == "submit" and "operator_start" not in bypass and not ev.operator_start_ok(now_ns):
         return "operator_start:unconfirmed"
     if stale_wait:
         return "wait:slam_stale"
     if layer_wait is not None:
         return f"wait:{layer_wait}"
+    if scan_wait:
+        return "wait:scan_stale"
     # the correction generation's match is what the snapshot bypass skips; an install still waited for (another
     # mission, path, exemption, load) stays a wait (5c-1 r2 P2-3: the view's ``installing`` ignores the correction then)
     if sn.installing:
