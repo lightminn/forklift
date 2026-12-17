@@ -5,6 +5,7 @@ reverse DRIVE is written; once they are clear and seen, the reverse goes out, an
 and a standstill come before the first forward DRIVE. On the fake truck with a real RealLayer (a few seconds each)."""
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -226,3 +227,36 @@ def test_the_parents_frame_read_limit_does_not_run_during_the_notice(monkeypatch
     assert r.core.commands.status == "running", r.core.commands.end_reason
     gate.leave()
     assert _ticks_until(r, lambda: _armed(r), 100)
+
+
+def test_the_clocks_limit_still_counts_after_the_notice_went_out(monkeypatch):
+    """Codex 2026-12-17: a verdict that comes on the first tick past the limit ends the mission as without a notice."""
+    from test_real_loop_rate import _Waiting
+
+    from forklift_core.live import real_loop as rl
+
+    monkeypatch.setattr(rl, "RATE_HOLD_S", 7.0)
+    r = rig()
+    assert submit(r)["t"] == "ack"
+    clock = _Waiting()
+    clock.on_sample, clock.guard = (lambda: False), SimpleNamespace(verdict="unverified")
+    r.loop.rate = clock
+    assert _ticks_until(r, lambda: any(x.get("t") == "case_a_view_published" for x in r.rows), 400)
+    r.tick(300)  # 6 s: the notice is over, the clock alone holds
+    mid, since, _ = r.loop._rate_hold  # noqa: SLF001
+    r.loop._rate_hold = (mid, since - int(1.5e9), False)  # noqa: SLF001 -- the limit has just passed
+    clock.pending = False
+    r.tick(2)
+    assert r.core.commands.end_reason == "clock_rate_unverified" and not _armed(r)
+
+
+def test_the_start_retrys_limit_runs_through_the_notice():
+    """#973's 30 s count from the first failure; only the clock's and the hand-over's holds start them again."""
+    from forklift_core.live import real_loop as rl
+
+    r = rig()
+    _shown(r)
+    now = r.now
+    r.loop._start_failed(now, now / 1e9, rl.SLAM_OLD)  # noqa: SLF001
+    r.tick(100)  # 2 s of the notice
+    assert r.loop._start_retry is not None and r.loop._start_retry["since_ns"] == now  # noqa: SLF001

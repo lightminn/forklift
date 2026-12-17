@@ -4058,11 +4058,7 @@ class RealLoop:
         if hold is None:
             return False
         why = self._arm_hold_reason(now_ns)
-        notice = self._reverse_notice
-        # the limit is for what may never come; a reversing approach already on the channel has only its seconds left
-        showing = (notice is not None and notice[0] == cmds.mission_id and notice[1] is not None
-                   and why in (None, "reverse_notice_unpublished"))
-        if not hold[2] and not showing and now_ns - hold[1] > RATE_HOLD_S * 1e9:
+        if not hold[2] and now_ns - hold[1] > RATE_HOLD_S * 1e9:
             self._rate_hold = None
             # closes the hold's wait too; the reason is the hold's own (the clock rate first, then the hand-over)
             cmds.terminate("cancelled", t, why or "clock_rate_unverified")
@@ -4073,8 +4069,11 @@ class RealLoop:
             # longer counts while another wait keeps the ARM back
             self._rate_hold = (hold[0], hold[1], True)
             return False
-        if hold[2]:
-            self._rate_hold = hold = (hold[0], hold[1], False)  # a boot change took the verdict back: waiting again
+        # a reversing approach already on the channel has only its own seconds left: the limit, for what may never come,
+        # was kept. Otherwise it counts (again: a boot change took the verdict back)
+        shown = why == "reverse_notice_unpublished" and self._reverse_notice[1] is not None
+        if hold[2] != shown:
+            self._rate_hold = hold = (hold[0], hold[1], shown)
         if not (cmds.waits and cmds.waits[-1][1] is None):
             cmds.begin_wait(t)
             self._rate_wait = cmds.waits[-1]
@@ -4103,7 +4102,8 @@ class RealLoop:
         cmds, r = self.core.commands, self._start_retry
         if r is None:
             return None
-        if self._rate_hold is not None and not self._rate_hold[2]:
+        if self._rate_hold is not None and self._arm_hold_reason(now_ns) in ("clock_rate_unverified",
+                                                                             "handover_unconfirmed"):
             r["since_ns"] = int(now_ns)  # the clock rate's (or the hand-over's) hold keeps the ARM, on its own limit
         armed = self.permit.state in (ra.READY, ra.DRIVING)
         gone = cmds.status != "running" or cmds.mission_id != r["mission_id"]

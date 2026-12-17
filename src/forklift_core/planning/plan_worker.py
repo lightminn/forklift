@@ -90,7 +90,9 @@ def _lead_retry(pm, payload: dict, first, trace) -> dict:
     taken = bool(second.success) and not reverse_within_end(second.approach, ask["lead_m"])
     if taken:
         answer = {"result": second, "trace": kwargs.get("trace")}
-    return {**answer, "lead_retry": {**ask, "status": str(second.status), "taken": taken}}
+    on_ = () if taken else tuple(getattr(second, "blocking_pallets", ()))  # the other pallets in the longer way
+    return {**answer, "lead_retry": {**ask, "status": str(second.status), "taken": taken,
+                                     **({"blocking_pallets": list(on_)} if on_ else {})}}
 
 
 @functools.lru_cache(maxsize=1)

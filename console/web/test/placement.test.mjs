@@ -263,3 +263,15 @@ test("a spot that could not be judged is told of that placing only", () => {
   s.placement.rev = 5;
   assert.equal(runWarningRows(s).length, 0);
 });
+
+test("an approach that backs up says so on the card itself, for its own mission and only on the approach", () => {
+  const w = { kind: "case_a_path", reasons: ["case_a:approach_reverse"], mission_id: "m2", reverse_m: 0.86, reverse_after_m: 0, starts_after_s: 5 };
+  const at = (phase, warnings) => step(base({ mission: { status: "running", mission_id: "m2", phase }, warnings }));
+  const s = at("approach", [w]);
+  assert.match(s.text, /먼저 0\.86 m 후진.*뒤쪽을 비우세요.*5초 뒤 출발/);
+  assert.equal(s.tone, "ask");
+  assert.deepEqual(s.buttons, []); // told, nothing asked
+  assert.equal(at("insert", [w]).text, "");
+  assert.equal(at("approach", [{ ...w, mission_id: "m1" }]).text, "");
+  assert.equal(at("approach", [{ ...w, reasons: ["case_a:approach_outside_corridor"], reverse_m: 0 }]).text, "");
+});
