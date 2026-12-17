@@ -6,7 +6,7 @@ import pytest
 from forklift_core.live import real_autonomy as ra
 
 from real_loop_rig import MS
-from test_real_loop_operator_wait import STAGES, at, cut, drives, run_until, seconds, still
+from test_real_loop_operator_wait import STAGES, at, carrying, cut, drives, run_until, seconds, sink, still
 
 
 def slow(r, ms=40, n=3):
@@ -134,3 +134,61 @@ def test_before_the_arm_slow_ticks_are_only_told():
     assert [w["kind"] for w in r.rows if w.get("t") == "warning"] == ["loop_slow"] and not rows(r)
     r.submit()
     run_until(r, lambda rec: r.permit.state == ra.DRIVING)
+
+
+def test_a_permit_lost_in_the_hold_leaves_nothing_of_it_to_the_next_mission(monkeypatch):
+    """The permit ends the mission by itself (a STATE gap), without the loop's emergency (Codex implementation P2-1)."""
+    r = at("transport")
+    slow(r)
+    start = rows(r)[-1]["time"]
+    with monkeypatch.context() as m:
+        m.setattr(type(r.loop.permit.host), "authorized", property(lambda self: False))
+        r.tick()
+    assert r.core.commands.status != "running" and r.permit.reason == "authorization_revoked"
+    assert r.loop._slow_hold is None and r.loop._lift_back is None  # noqa: SLF001
+    end = rows(r)[-1]
+    assert end["event"] == "end" and [start, end["time"]] in r.loop.session.results[-1]["clock"]["waits"]
+
+
+def test_forks_that_stay_down_have_one_limit_however_often_the_program_is_slow():
+    r = carrying()
+    slow(r)
+    sink(r, 0.012)
+    r.mcu.LIFT_RATE = 0.0
+    t0 = r.now
+    for _ in range(3):  # each inside the raise's 10 s
+        seconds(r, 6.0)
+        slow(r)
+    told = [w for w in r.loop.warnings if w["kind"] == "operator_wait_lift_not_restored"]
+    assert told and told[0]["time_s"] - r.loop._t(t0) < 14.0  # noqa: SLF001
+
+
+def test_the_ten_seconds_are_up_at_ten_seconds_even_with_the_evidence_there():
+    r = at("transport")
+    r.loop._evidence_after = lambda ns: False  # noqa: SLF001
+    slow(r)
+    began = r.loop._slow_hold["ns"]  # noqa: SLF001
+    while r.now + 2 * r.step_ns < began + 10_000 * MS:
+        r.tick()
+    r.loop._evidence_after = lambda ns: True  # noqa: SLF001
+    r.tick_cost_ns = began + 10_000 * MS - r.now - r.step_ns + 4 * MS  # over it by the decision's own instant
+    sent = len(r.transport.sent)
+    r.tick()
+    assert all(still(m) for m in drives(r, sent)) and rows(r)[-1]["event"] != "end"
+    r.tick_cost_ns = 0
+    r.tick()
+    assert rows(r)[-1]["why"] == "loop_slow"
+
+
+def test_the_window_is_a_minute_to_the_nanosecond_and_the_arming_end_comes_first(monkeypatch):
+    r = at("transport")
+    loop = r.loop
+    first = r.now
+    for k in range(9):
+        loop._slow_times.append(first + k * 6_000 * MS)  # noqa: SLF001
+    assert loop._slow_start(first + 60_000 * MS, loop._t(first + 60_000 * MS)) is None  # noqa: SLF001
+    assert len(loop._slow_times) == 9  # noqa: SLF001
+    with monkeypatch.context() as m:
+        m.setattr(loop.permit, "state", ra.ARMING)
+        assert loop._slow_start(first + 60_001 * MS, loop._t(first + 60_001 * MS)) == "loop_slow"  # noqa: SLF001
+    assert loop._slow_start(first + 60_002 * MS, loop._t(first + 60_002 * MS)) == "computer_too_slow"  # noqa: SLF001
