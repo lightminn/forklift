@@ -200,12 +200,12 @@ enum { DRIVE_CH_L, DRIVE_CH_R, DRIVE_CH_M, DRIVE_CH_H, DRIVE_CH_COUNT };
 #define DRIVE_RESET_SOFTWARE 3u
 #define DRIVE_RESET_OTHER 4u
 
-/* Every hardware value is required; there are no defaults (CONTRIBUTING 6). */
 /* An image with the multi-turn lift also has the open-loop press; the operating images have it without (board CMake). */
 #if defined(FW_CORE_LIFT_MULTITURN) && !defined(FW_CORE_LIFT_OPEN)
 #define FW_CORE_LIFT_OPEN 1
 #endif
 
+/* Every hardware value is required; there are no defaults (CONTRIBUTING 6). */
 #if defined(FW_CORE_LIFT_MULTITURN)
 /* Lift L2a-1 (docs/plans/2026-12-08-lift-l2a-multiturn-control.md 2.2-2.3), compiled only into an image whose
    vehicle.yaml lift has turns_per_m, count_sign, duty_sign and travel_m measured, the HIL image and the host model:

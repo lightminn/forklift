@@ -2064,8 +2064,8 @@ static uint8_t drive_check(const drive *d, const link_msg *m, uint32_t window_ms
         (press != 0u &&
          ((c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) ||
           press == (LINK_DRIVE_FLAG_LIFT_LOWER | LINK_DRIVE_FLAG_LIFT_RAISE) ||
-          (press == LINK_DRIVE_FLAG_LIFT_RAISE && !(d->cfg->lift_lower.raise_duty > 0.0f)) || !lift_lower_allowed(d, d->cfg) ||
-          c->left_wheel_rad_s != 0.0f || c->right_wheel_rad_s != 0.0f))) { /* with the wheels at 0 only */
+          (press == LINK_DRIVE_FLAG_LIFT_RAISE && !(d->cfg->lift_lower.raise_duty > 0.0f)) ||
+          !lift_lower_allowed(d, d->cfg) || c->left_wheel_rad_s != 0.0f || c->right_wheel_rad_s != 0.0f))) { /* with the wheels at 0 only */
         return DRIVE_REJECT_BAD_VALUE;
     }
 #else
@@ -3082,7 +3082,8 @@ void drive_finish(drive *d, drive_outputs *out)
 #if defined(FW_CORE_LIFT_OPEN)
         bool lowering = lift_lower_step(d, c); /* L2a-2: a cut lift driven open loop while the press is held */
         if (lowering) {
-            duty[DRIVE_CH_H] = (float)c->lift_lower.sign * (d->lower_on < 0 ? -c->lift_lower.duty : c->lift_lower.raise_duty);
+            float logical = d->lower_on < 0 ? -c->lift_lower.duty : c->lift_lower.raise_duty;
+            duty[DRIVE_CH_H] = (float)c->lift_lower.sign * logical;
         }
 #endif
         for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {

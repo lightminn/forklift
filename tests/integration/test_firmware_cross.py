@@ -125,6 +125,8 @@ def test_build_identity_in_elf(any_build):
                   rb"Arm GNU Toolchain 13\.3\.Rel1", data)
     assert m, "build identity string missing"
     assert b"lim=" not in data  # only the open commissioning image raises its limits
+    # lift by drive time (plan 2026-12-17): the images that take DRIVE drive a lift without its sensor and say so
+    assert (b" lift=ol link=" in data) == (name != "commission")
     assert m.group(1).decode() == BUILDS[name][2]
     assert m.group(2).decode() == BUILDS[name][1]
 
@@ -516,8 +518,8 @@ def _sha8(repo: Path, rel: str) -> str:
 
 def test_normal_build_opens_only_with_the_waiver_record(record_repo, tmp_path):
     """Plan 2026-11-18 (V1.0 e-stop waiver): the open normal build is built only with both
-    committed records, and its identity carries both hashes, waiver= last (the console's host check
-    reads the product string's tokens)."""
+    committed records, and its identity carries both hashes (the console's host check reads the
+    product string's tokens) and the lift tag after them."""
     repo, header = record_repo
     build = tmp_path / "b"
     cfg = _configure_in(repo, header, build, *WAIVED, "-DFW_ESTOP_WAIVER_RECORD=records/waiver.md")
@@ -528,7 +530,7 @@ def test_normal_build_opens_only_with_the_waiver_record(record_repo, tmp_path):
     d = build / "boards" / "weact_h743"
     data = (d / "fw.elf").read_bytes()
     want = (rb"forklift-mcu normal OPEN \S+ rec=" + _sha8(repo, "records/ipropi.md").encode() +
-            rb" waiver=" + _sha8(repo, "records/waiver.md").encode() + rb" link=usb")
+            rb" waiver=" + _sha8(repo, "records/waiver.md").encode() + rb" lift=ol link=usb")
     assert re.search(want, data), "identity without both hashes"
     map_text = (d / "fw.map").read_text()
     assert "motor_out_tim1" in map_text and "motor_out_locked" not in map_text
