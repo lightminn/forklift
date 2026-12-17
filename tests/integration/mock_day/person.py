@@ -28,6 +28,7 @@ for p in ("src", "tests/integration", "tests/integration/mock_day"):
     sys.path.insert(0, str(REPO / p))
 
 from test_console_hub_hil import Page  # noqa: E402 -- the page's side of console/1
+import logins  # noqa: E402
 from world import TRUTH  # noqa: E402
 
 from forklift_core.live.model_peer import model_peer_refusal  # noqa: E402
@@ -254,6 +255,7 @@ async def mode(port: int, out: Path, log: dict, to: str) -> None:
 async def quiet_host(log: dict) -> None:
     """Wait (5 min at most) until the same check the mode will make finds every process readable: the rule is kept, only
     the press waits for it."""
+    logins.install()
     bench, t0 = json.loads(Path(os.environ["MOCK_DAY_BENCH"]).read_text()), time.monotonic()
     while model_peer_refusal(bench["pts"], bench) == "peer_scan_incomplete" and time.monotonic() - t0 < 300.0:
         await asyncio.sleep(2.0)

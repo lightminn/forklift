@@ -1,0 +1,53 @@
+"""TEST ONLY: ssh logins taken out of the model-peer scan on the shared host (lead 2026-12-17). The scan refuses while
+any process of this user that started after the model cannot be read; every ssh login leaves such an sshd for its whole
+life and some minutes more, so the mock day waited on whoever looked at the queue. An sshd whose parent is root's own
+sshd was forked by the login service: it inherits nothing of ours, so it cannot hold the model's pty. Every other
+process is scanned as before, and one that holds the pty (or cannot be read) still refuses. The truck's check is not
+changed. Run as ``logins.py SCRIPT ARGS``: SCRIPT as __main__ with this in place."""
+
+from __future__ import annotations
+
+import os
+import runpy
+import sys
+from pathlib import Path
+
+from forklift_core.live import model_peer
+
+NAMES = ("sshd", "sshd-session")
+
+
+def parent(pid) -> int:
+    text = Path(f"/proc/{pid}/stat").read_text()
+    return int(text[text.rindex(")") + 2:].split()[1])
+
+
+def is_login(proc, pid, parent_of=parent) -> bool:
+    """An unreadable doubt is no login: the scan judges it."""
+    try:
+        if proc.comm(pid) not in NAMES:
+            return False
+        up = parent_of(pid)
+        return proc.uid(up) == 0 and proc.comm(up) in NAMES
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def install() -> None:
+    if getattr(model_peer.SystemProc, "mock_day_logins", False):
+        return
+    every = model_peer.SystemProc.pids
+    model_peer.SystemProc.pids = lambda self: [p for p in every(self) if not is_login(self, p)]
+    model_peer.SystemProc.mock_day_logins = True
+
+
+if __name__ == "__main__":
+    import fence
+
+    install()
+    fence.waive(sys.argv[1], "the model-peer scan of ssh logins", "a login's sshd cannot be read on the shared host; "
+                "every other process of this user is still scanned")
+    script = os.path.abspath(sys.argv[1])
+    sys.argv = sys.argv[1:]
+    sys.path[0] = os.path.dirname(script)  # as python itself sets it
+    runpy.run_path(script, run_name="__main__")

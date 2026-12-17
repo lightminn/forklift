@@ -17,6 +17,7 @@ for p in ("tools", "tests/integration"):
     sys.path.insert(0, str(REPO / p))
 
 import fence  # noqa: E402
+import logins  # noqa: E402
 import real_autonomy as tool  # noqa: E402
 
 from forklift_core.hostclock import PairClock, mono_ns  # noqa: E402
@@ -76,6 +77,7 @@ def main() -> int:
     why = tool._resolve_or_refuse(args)  # noqa: SLF001
     refused = [why] if why is not None else [r for r in tool.real_run_refused(args) if r != "real_device_is_pty"]
     bench = fence.bench()
+    logins.install()
     for _ in range(5):  # a login of this user on the shared host leaves the scan incomplete for some seconds
         peer = model_peer_refusal(args.device, bench)
         if peer != "peer_scan_incomplete":
@@ -92,6 +94,8 @@ def main() -> int:
     pointer = read_pointer(root)
     fence.keep_inside(SLAM_BUNDLE_ROOT=root, **{k: pointer.get(k) for k in PATH_FIELDS if k != "bundle_root"})
     fence.waive("real_autonomy.py --run", "real_device_is_pty", "the board is the model MCU; the model-peer check instead")
+    fence.waive("real_autonomy.py --run", "the model-peer scan of ssh logins", "a login's sshd cannot be read on the "
+                "shared host; every other process of this user is still scanned")
     fence.waive("real_autonomy.py --run", "USB product and serial", f"a pty has none: {PRODUCT} / {SERIAL}")
 
     def factory(rlt, run_id):
