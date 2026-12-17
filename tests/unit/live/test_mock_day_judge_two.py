@@ -59,9 +59,13 @@ def day(tmp_path, monkeypatch, home=((0.0, 0.0, 0.0),) * 2, way_home=None, steps
 def test_both_carried_and_home_is_complete(tmp_path, monkeypatch):
     code, out = day(tmp_path, monkeypatch)
     assert code == 0 and out["complete"] and not out["collision"], out
+    with open(tmp_path / "steps.tsv", "a") as f:
+        f.write("config_s10\t0\t2\n")  # MOCK_PLAY_ENTRY's own step
+    assert judge_two.main() == 0
 
 
 @pytest.mark.parametrize("off", [dict(home=((0.0, 0.0, 0.0), (4.6, 0.3, DOWN))), dict(returned=False), dict(steps_off=1),
+                                 dict(home=((0.0, 0.0, 0.0), (0.1004, 0.0, 0.0))),
                                  dict(stop={"mode": "operating", "confirmed": False})])
 def test_not_home_or_not_ended_is_not_complete(tmp_path, monkeypatch, off):
     code, out = day(tmp_path, monkeypatch, **off)
@@ -78,3 +82,9 @@ def test_a_carried_pallet_counts_as_it_lies_on_the_forks():
     rows, block = np.array([[0.0, 4.02, 0.0, 0.0]] * 5), [(5.8, 0.0, 0.0, 0.2, 1.0)]
     assert judge_two.gap(rows, [(1.27, 0.0, 0.0, 0.3, 0.4)], block) == pytest.approx(0.01, abs=1e-3)
     assert judge_two.gap(rows, [(1.27, 0.0, math.radians(3), 0.3, 0.4)], block) == 0.0
+
+
+def test_a_touch_between_two_tenths_of_a_second_counts():
+    """Codex #999 round 2: the truth comes at 50 Hz, and every row is asked."""
+    rows = np.array([[k, 4.0 + (0.02 if k == 3 else 0.0), 0.0, 0.0] for k in range(6)])
+    assert judge_two.gap(rows, judge_two.TRUCK, [(5.5, 0.0, 0.0, 0.2, 0.2)]) == 0.0

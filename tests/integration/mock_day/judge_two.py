@@ -44,10 +44,15 @@ def _at(points, pose) -> np.ndarray:
 
 def gap(truth, parts, rects) -> float | None:
     """The smallest distance between the truck's boxes (x, y, yaw, half x, half y from the rear axle) and the standing
-    ones (the same on the map), every 2 cm of both outlines over the rows; 0: they met."""
-    rows = truth[::5]
-    if not len(rows) or not len(rects):
+    ones (the same on the map), every 2 cm of both outlines over every row; 0: they met."""
+    if not len(truth) or not len(rects):
         return None
+    moved = np.r_[True, np.any(np.diff(truth[:, 1:4], axis=0) != 0.0, axis=1)]
+    rows = truth[moved]
+    return round(min(_gap(rows[k:k + 2000], parts, rects) for k in range(0, len(rows), 2000)), 4)
+
+
+def _gap(rows, parts, rects) -> float:
     best, (tx, ty, tyaw) = math.inf, rows[:, 1:4].T
     for px, py, pyaw, phx, phy in parts:
         c, s = np.cos(tyaw), np.sin(tyaw)
@@ -58,7 +63,7 @@ def gap(truth, parts, rects) -> float | None:
                                             (hx, hy)).min()))
             theirs = np.broadcast_to(_at(edge(hx, hy), (x, y, yaw)), (len(rows), len(edge(hx, hy)), 2))
             best = min(best, float(_outside(theirs, pose, (phx, phy)).min()))
-    return round(best, 3)
+    return best
 
 
 def main() -> int:
@@ -80,8 +85,9 @@ def main() -> int:
         x, y, yaw = e["truth"][:3]
         x0, y0, yaw0 = truth[0, 1:4]
         out["missions"].append({**{k: e.get(k) for k in ("n", "end_reason", "took_s")},
-                                "home_error_m": round(math.hypot(x - x0, y - y0), 3),
-                                "home_error_deg": round(math.degrees(math.remainder(yaw - yaw0, math.tau)), 2),
+                                "home_error_m": round(home_m := math.hypot(x - x0, y - y0), 4),
+                                "home_error_deg": round(home_deg := math.degrees(math.remainder(yaw - yaw0, math.tau)), 3),
+                                "home": home_m <= HOME_M and abs(home_deg) <= HOME_DEG,
                                 "returned": any(p["n"] == e["n"] and p["phase"] == "return_home"
                                                 for p in of("phase", person["events"], "what"))})
     spans, standing = [(-math.inf, cut), (cut, math.inf)], []
@@ -124,9 +130,9 @@ def main() -> int:
     out["collision"] = min((v for v in asked if v is not None), default=0.0) <= 0
     out["complete"] = bool(
         out["stopped"] is None and out["world_whole"] and None not in asked
-        and out["steps"] == {"hub_operating": 0, "operate": 0, "hub_off2": 0} and not out["stops_not_confirmed"]
+        and {"hub_operating", "operate", "hub_off2"} <= set(out["steps"]) and not any(out["steps"].values()) and not out["stops_not_confirmed"]
         and [m["end_reason"] for m in out["missions"]] == ["complete"] * 2
-        and all(m["returned"] and m["home_error_m"] <= HOME_M and abs(m["home_error_deg"]) <= HOME_DEG for m in out["missions"])
+        and all(m["returned"] and m["home"] for m in out["missions"])
         and all(r["taken"] == [True] and "drop_error_m" in r for r in out["pallets"]))
     out["what_this_is"] = "the MCU model and a made-up world: no measurement, no camera, no contact"
     (w / "judge_two.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
