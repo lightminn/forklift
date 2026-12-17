@@ -62,10 +62,17 @@ def test_only_a_connection_of_the_lease_holder_holds_a_write_back():
     ch.take_cycle()  # handled in the cycle after the batch: still no emergency for the write
     assert not ch.moved_since(serial)
     ch.connect("c2", "op", control=True)
+    link.emergency(2.5)
     assert ch.moved_since(serial) and send_boundary(ch, serial, lambda: wrote.append(2)) is False
     serial = link.emergency(3.0)
-    ch.connect("c9", "watcher", control=False)
-    ch.message("c9", "watcher", msg(a, "stop"))  # anyone's STOP
+    ch.disconnect("c1", "op")  # the replaced connection closing late: the arbiter changes nothing for it either
+    assert not ch.moved_since(serial)
+    for kind in ("stop", "disarm"):  # anyone's
+        serial = link.emergency(3.5)
+        ch.message("c9", "watcher", msg(a, kind))
+        assert ch.moved_since(serial)
+    serial = link.emergency(3.8)
+    ch.disconnect("c2", "op")
     assert ch.moved_since(serial)
     ch.lease_client = lambda: None  # nobody holds it: as before, any event
     serial = link.emergency(4.0)

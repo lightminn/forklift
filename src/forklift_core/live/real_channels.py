@@ -26,7 +26,9 @@ class RealChannels(Channels):
         self._lock = threading.RLock()
         self.emergency_serial = 0
         self._disarms: deque = deque()
-        self._conn_marks: deque = deque(maxlen=64)  # (serial, client id) of each connection change, kept past its batch
+        self._other_at = 0  # the serial of the newest emergency event that is not a connection change
+        self._client_at: dict = {}  # client id -> the serial of its current connection's newest change
+        self._current: dict = {}  # client id -> its current connection (as the arbiter's: an older one closing is none)
         self.lease_client = None  # () -> the lease holder's client id or None; None: every connection counts
 
     @property
@@ -38,23 +40,26 @@ class RealChannels(Channels):
             return self.emergency_serial
 
     def moved_since(self, serial: int) -> bool:
-        """An emergency event since ``serial`` (the last batch's): any STOP or DISARM, a connection change of the lease
-        holder, or any change while nobody holds it or the holder is not known."""
+        """An emergency event since ``serial`` (the last batch's): any STOP or DISARM, a change of the lease holder's
+        current connection, or any change while nobody holds it or the holder is not known."""
         with self._lock:
-            n = self.emergency_serial - int(serial)
-            if n == 0:
+            if self.emergency_serial == serial:
                 return False
-            since = [client_id for at, client_id in self._conn_marks if at > int(serial)]
-            if n != len(since):
-                return True  # something other than a connection
+            if self._other_at > serial:
+                return True
             holder = None if self.lease_client is None else self.lease_client()
-            return holder is None or holder in since
+            return holder is None or self._client_at.get(holder, 0) > serial
+
+    def _other_event(self) -> None:
+        """An emergency event that is not a connection change (under the lock)."""
+        self.emergency_serial += 1
+        self._other_at = self.emergency_serial
 
     def connect(self, conn_id: str, client_id: str, control: bool = True, token: int | None = None) -> None:
         with self._lock:
             self._conns.append(("connect", conn_id, client_id, {"control": control, "token": token}))
             self.emergency_serial += 1
-            self._conn_marks.append((self.emergency_serial, client_id))
+            self._client_at[client_id], self._current[client_id] = self.emergency_serial, conn_id
 
     def disconnect(self, conn_id: str, client_id: str) -> None:
         with self._lock:
@@ -62,7 +67,9 @@ class RealChannels(Channels):
             for key in [k for k in self._latest if k[0] == conn_id]:
                 del self._latest[key]
             self.emergency_serial += 1
-            self._conn_marks.append((self.emergency_serial, client_id))
+            if self._current.get(client_id) == conn_id:
+                self._client_at[client_id] = self.emergency_serial
+                del self._current[client_id]
 
     def message(self, conn_id: str, client_id: str, msg: dict) -> dict | None:
         if problem(msg) is None and msg.get("t") in ("stop", "disarm"):
@@ -71,7 +78,7 @@ class RealChannels(Channels):
                     self._stops.setdefault((conn_id, msg.get("request_id")), (client_id, msg))
                 else:
                     self._disarms.append((conn_id, client_id, msg))
-                self.emergency_serial += 1
+                self._other_event()
             return None
         return super().message(conn_id, client_id, msg)
 
