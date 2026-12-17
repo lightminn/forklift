@@ -85,12 +85,12 @@ def test_a_slow_approach_goes_on_and_one_standing_for_a_minute_ends(phase):
     """Lead 2026-12-17: 5 cm nearer in the last 60 s is a slow truck, warned; less is a standing one, the end."""
     core, calls, left = near(phase)
     core.permission_acting = lambda: (True, False)  # the insert is watched where its own check acts (pocket check)
-    drive(core, left, [(50, 0.06)], 110)
+    drive(core, left, [(50, 0.06)], 109)
     w = warns(calls, "progress_stalled")
     assert len(w) == 1 and w[0][1][0] == 61.0 and w[0][2]["phase"] == phase
     assert w[0][2]["remaining_m"] == pytest.approx(4.94)
     with pytest.raises(RuntimeError, match=f"obstacle_no_progress in {phase}"):
-        core.permission(111.0, REAR, 0.0, 0.3, False, None)
+        core.permission(110.0, REAR, 0.0, 0.3, False, None)  # the pose of 50 s, a minute ago
 
 
 def test_the_last_minute_alone_is_judged():  # Codex P2-1: 5 cm at 50 s, 9 cm at 55 s, 10 cm at 105 s
@@ -140,7 +140,7 @@ def test_a_short_correction_is_compared_with_the_very_pose_a_minute_ago():  # Co
     core, calls, left = near()
     for k in range(int(71 / 0.02)):
         t = round(k * 0.02, 2)
-        fix = 0.06 if 9.99 <= t < 10.1 or 69.99 <= t < 70.2 else 0.0
+        fix = 0.06 if 9.99 <= t < 10.1 or 69.99 <= t < 70.09 else 0.0
         left[0] = 5.0 - fix - min(0.08, max(0.0, (t - 30.0) * 0.08))
         core.permission(t, REAR, 0.0, 0.3, False, None)
 
@@ -154,7 +154,7 @@ def test_the_wait_before_a_blocked_way_is_told_with_its_limit_while_it_lasts():
     core.permission(32.0, REAR, 0.0, 0.3, False, None)
     assert core.blocked_wait(32.0) == {"phase": "approach", "since_s": 22.0, "limit_s": 60.0}
     assert core.blocked_wait(32.5) is not None and core.blocked_wait(33.5) is None  # a tick or two without the word
-    core.permission(70.0, REAR, 0.0, 0.3, False, None)
+    core.permission(69.9, REAR, 0.0, 0.3, False, None)
     with pytest.raises(RuntimeError, match="obstacle_no_progress in approach: blocked"):
         core.permission(70.1, REAR, 0.0, 0.3, False, None)
 

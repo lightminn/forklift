@@ -3734,10 +3734,10 @@ class MissionCore:
             trail.append((float(t), float(here)))
         if not trail:
             return True
-        while len(trail) > 1 and self.commands.work_elapsed(trail[1][0], t) > PROGRESS_LIMIT_S:
+        while len(trail) > 1 and self.commands.work_elapsed(trail[1][0], t) >= PROGRESS_LIMIT_S - 1e-6:
             trail.popleft()
         now_ = trail[-1][1] if here is None else float(here)
-        return self.commands.work_elapsed(trail[0][0], t) <= PROGRESS_LIMIT_S \
+        return self.commands.work_elapsed(trail[0][0], t) < PROGRESS_LIMIT_S - 1e-6 \
             or trail[0][1] - now_ >= TRACKING_GOES_ON_M - 1e-9
 
     def blocked_wait(self, t: float) -> dict | None:
