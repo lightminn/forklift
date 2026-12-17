@@ -256,3 +256,66 @@ def test_the_next_pallet_goes_at_one_press_and_the_one_put_down_stays_on_the_map
     assert [q["id"] for q in rig.status()["placement"]["put_down"]] != [put["id"]]
     rig.ask("stop")
     assert rig.status()["permit"]["start_rearms"] is False  # the operator's own stop is released by itself
+
+
+def _transporting(rig):
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    rig.ask("place", item="drop", id="D1", pose=[4.6, 1.2, -math.pi / 2])
+    rig.run(0.2)
+    assert rig.start()["t"] == "ack"
+    for _ in range(400):
+        rig.run(0.5)
+        s = rig.status()
+        if s["operator_request"]:
+            rig.ask("operator_answer", verdict="confirm", **s["operator_request"])
+        if s["mission"]["phase"] == "transport" and rig.v.applied_speed_mps:
+            return s["mission"]["mission_id"]
+    raise AssertionError(s["mission"])
+
+
+def test_a_lost_operator_is_waited_for_and_one_press_goes_on(rig):
+    """docs/plans/2026-12-17-operator-loss-pause.md: the control back alone moves nothing; [이어가기] does."""
+    mid = _transporting(rig)
+    rig.v.inject("lose_operator")
+    rig.run(1.0)
+    w, at = rig.status()["operator_wait"], rig.v.pose
+    assert w["phase"] == "transport" and w["loaded"] is True and w["resume"] is False and 8.9 < w["left_s"] < 9.1
+    rig.lease = rig.ask("lease_request")["lease_id"]
+    rig.run(1.0)
+    assert rig.v.pose == at and rig.status()["operator_wait"]["resume"] is False
+    assert rig.ask("mission_resume", mission_id="another")["reason"] == "invalid"
+    assert rig.ask("mission_resume", mission_id=mid)["t"] == "ack"
+    assert rig.status()["operator_wait"]["resume"] is True
+    rig.run(3.0)
+    assert rig.status()["operator_wait"] is None and rig.v.pose != at and rig.status()["mission"]["phase"] == "transport"
+
+
+def test_the_wait_ends_the_mission_ten_seconds_after_the_first_loss(rig):
+    mid = _transporting(rig)
+    rig.v.inject("lose_operator")
+    first = rig.status()["operator_wait"]["id"]
+    rig.run(4.0)
+    rig.lease = rig.ask("lease_request")["lease_id"]
+    assert rig.ask("mission_resume", mission_id=mid)["t"] == "ack"
+    rig.v.inject("lose_operator")
+    rig.run(1.0)
+    w = rig.status()["operator_wait"]
+    assert w["id"] == first and w["losses"] == 2 and w["resume"] is False and w["left_s"] < 5.1
+    rig.run(5.5)
+    s = rig.status()
+    assert s["operator_wait"] is None and s["mission"]["end_reason"] == "real:operator_lost" and s["mission"]["phase"] == "transport"
+    assert s["permit"] == {"state": "LATCHED", "reason": "operator_lost", "start_rearms": False}
+
+
+@pytest.mark.parametrize("end", ["stop", "disarm", "lease_release"])
+def test_a_stop_or_the_control_given_up_ends_the_wait(rig, end):
+    mid = _transporting(rig)
+    rig.v.inject("lose_operator")
+    rig.lease = rig.ask("lease_request")["lease_id"]
+    assert rig.ask("mission_resume", mission_id=mid)["t"] == "ack"
+    assert rig.ask(end, source="console")["t"] == "ack"
+    at = rig.v.pose
+    rig.lease = rig.ask("lease_request").get("lease_id", rig.lease)
+    rig.run(3.0)
+    s = rig.status()
+    assert s["operator_wait"] is None and s["mission"]["status"] == "failed" and rig.v.pose == at

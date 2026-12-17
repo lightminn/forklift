@@ -25,7 +25,7 @@ export const shownMode = (status) => (startRearms(status) ? "PAUSED" : status?.m
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 // On the forks: from the lift to the lowering's confirmed end, which takes the pallet off the map.
-const onForks = (status) => missionActive(status) && CARRIED.includes(status.mission.phase) && !(status.mission.phase === "lower" && !placementOf(status)?.pallet);
+export const onForks = (status, ended = false) => (ended || missionActive(status)) && CARRIED.includes(status?.mission?.phase) && !(status.mission.phase === "lower" && !placementOf(status)?.pallet);
 
 // The operating run sends no state message: what the map drawing needs of one, from real_status.map (null: no map yet).
 export function displayState(status) {
@@ -285,6 +285,7 @@ function stepOf(ctx) {
   const p = placementOf(status);
   if (!p) return step("wait", 0, "차의 상태를 기다리고 있습니다");
   if (missionActive(status)) {
+    if (status.operator_wait) return step("operator_wait", 2, "차가 서서 기다리고 있습니다", { text: "맨 위의 안내를 보세요", tone: "ask" });
     if (status.operator_request) {
       return step("answer", 2, "현장을 보고 답해 주세요", { text: requestText(status), tone: "ask",
         buttons: mine ? [{ do: "confirm", label: "확인했습니다", primary: true }, { do: "reject", label: "아닙니다" }] : [{ do: "lease", label: "조종 권한 받기", primary: true }] });
