@@ -56,7 +56,9 @@ from forklift_core.live import recovery_record  # noqa: E402
 from forklift_core.live import stop_why  # noqa: E402
 from forklift_core.live.handover_gate import HandoverGate, disarm_answered, write_close_verdict  # noqa: E402
 from forklift_core.live.teleop_parts import load_parts  # noqa: E402
-from forklift_core.live.teleop_lift import multiturn_board, teleop_lift_ends, teleop_lift_lower_calibration  # noqa: E402
+from forklift_core.live.teleop_lift import (  # noqa: E402
+    multiturn_board, open_press_board, teleop_lift_ends, teleop_lift_lower_calibration,
+)
 from forklift_core.mcu_link.battery import battery_view, load_battery_scale  # noqa: E402
 from forklift_core.live.executor_lock import DeviceBusy  # noqa: E402
 from forklift_core.live.synthetic import SyntheticRefused, bench_opener, device_identity, writer_marker  # noqa: E402
@@ -66,6 +68,7 @@ from forklift_core.mcu_link.messages import McuState, Mode, RejectReason  # noqa
 from forklift_core.plant.bringup import Sample  # noqa: E402
 from forklift_core.plant.kinematics import RealKinematics, teleop_limit_overrides  # noqa: E402
 from forklift_core.plant.mcu_host import HostConfig, McuLinkHost  # noqa: E402
+from forklift_core.plant.lift_timed import LiftPress, parse_lift_press  # noqa: E402
 from forklift_core.plant.markers import marker_input_state, marker_reader  # noqa: E402
 from forklift_core.plant.port import RealPlantPort  # noqa: E402
 from forklift_core.plant.record_rows import state_row  # noqa: E402
@@ -432,7 +435,8 @@ class Bridge:
                                         "duty_cap": duty_cap, "start_duty": rt.open_loop_start_duty(self.vehicle),
                                         "obstacle_advisory": obstacle_advisory,
                                         "lift_ends": teleop_lift_ends(self.vehicle.lift),
-                                        "lift_lower_calibration": teleop_lift_lower_calibration(self.vehicle)}
+                                        "lift_lower_calibration": teleop_lift_lower_calibration(self.vehicle),
+                                        "lift_press": self._lift_press}
                                        if self.degrade else {}))
         self._fresh.target = self.core
         # the console hub (plan 2026-12-10-console-hub 3): the close waits up to HUB_CLOSE_WAIT_S for the board to
@@ -488,6 +492,18 @@ class Bridge:
             self.record.put_row({"t": "profile_start", "host_ns": now_ns, "trial": self.profile.trial,
                                  "profile": self.profile.profile.name, "refused": why})
         return why
+
+    def _lift_press(self) -> LiftPress | None:
+        """The R1/L1 duties and motor direction for a lift without its encoder, read at every arming: the operator's
+        next try after ``tools/hwday/lift_timed.py --up-duty`` needs no restart. A file that cannot be read keeps what
+        was read last; with nothing read yet, None: no press, since the direction is not known."""
+        try:
+            self._lift_press_read = parse_lift_press(LIFT_TIMED_YAML.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            kept = getattr(self, "_lift_press_read", None)
+            print(f"teleop_bridge: {LIFT_TIMED_YAML.name}: {error} -- "
+                  + ("R1/L1 off without a lift encoder" if kept is None else "R1/L1 as read before"), file=sys.stderr)
+        return getattr(self, "_lift_press_read", None)
 
     def _profile_step(self, now_ns: int, rec: dict, out) -> None:
         reading = self.core.reading
@@ -779,7 +795,8 @@ class Bridge:
                 lv = self.core.lift_view()
                 if lv is not None:
                     # L2a-2: a cut multi-turn lift still offers L1 (lowering open loop, by eye)
-                    msg["lift_dirs"] = sorted(set(lv["dirs"]) | ({-1} if lv["lower"]["available"] else set()))
+                    msg["lift_dirs"] = sorted(set(lv["dirs"]) | ({-1} if lv["lower"]["available"] else set())
+                                              | ({1} if lv["raise"]["available"] else set()))
                     msg["parts"]["lift_jog"] = lv
                 msg["speed_estimate"] = None if reading is None else reading.estimate
                 duty = st.duty_e4 if st is not None else (0, 0)
@@ -863,6 +880,7 @@ class Bridge:
                 self.usb_product = e.detail.get("product")
                 if hasattr(self.core, "lift_lower_board"):
                     self.core.lift_lower_board = multiturn_board(self.usb_product)  # lift L2a-2: L1 lowering's board
+                    self.core.lift_open_board = open_press_board(self.usb_product)  # lift by drive time: R1 and L1
                 if self.record is not None:
                     self.record.put_row({"t": "usb_product", "host_ns": now_ns, "product": self.usb_product})
             # an arming whose zero was never seen: the host's own timeout, or the board's expiry first (STOPPING
@@ -1293,6 +1311,7 @@ SAFETY_WATCH_YAML = REPO / "config" / "real" / "safety_watch.yaml"
 LIDAR_YAML = REPO / "config" / "real" / "lidar.yaml"
 TELEOP_PARTS_YAML = REPO / "config" / "real" / "teleop_parts.yaml"
 BATTERY_YAML = REPO / "config" / "real" / "battery.yaml"
+LIFT_TIMED_YAML = REPO / "config" / "real" / "lift_timed.yaml"
 LIDAR_NOTES = {"not_given": "스캔 소켓 없음", "mount_unmeasured": "장착 미측정", "socket_bind_failed": "소켓 바인딩 실패"}
 
 

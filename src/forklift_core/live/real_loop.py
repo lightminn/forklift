@@ -1685,6 +1685,7 @@ class RealLoop:
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "plan_wait": self._plan_wait_view(self._t(now_ns)),
+            "blocked_wait": self.core.blocked_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
             "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,

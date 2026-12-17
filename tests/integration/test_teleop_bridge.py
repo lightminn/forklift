@@ -143,13 +143,13 @@ class Console:
             self.ch.message("c1", "op", {"t": "echo", "session_epoch": self.b.epoch, "lease_id": self.lease,
                                          "echo": {"state_seq": self.tick["state_seq"], "token": self.tick["token"]}})
 
-    def teleop(self, speed_ratio=1.0, curvature_ratio=0.0, deadman=True):
+    def teleop(self, speed_ratio=1.0, curvature_ratio=0.0, deadman=True, **extra):
         a = self.b.arbiter
         self.ch.message("c1", "op", {
             "t": "teleop", "session_epoch": self.b.epoch, "lease_id": self.lease, "control_gen": a.control_gen,
             "arm_gen": a.arm_gen, "seq": next(self.seq), "mode": "direct", "lift_dir": 0, "deadman": deadman,
             "speed_ratio": speed_ratio, "curvature_ratio": curvature_ratio,
-            "echo": {"state_seq": self.tick["state_seq"], "token": self.tick["token"]}})
+            "echo": {"state_seq": self.tick["state_seq"], "token": self.tick["token"]}, **extra})
 
 
 class Run:

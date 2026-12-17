@@ -1,9 +1,9 @@
-"""The next pallet where the first one stood, in one operating run (docs/plans/2026-12-17-gap-correction.md). The truck
-back from its first transport stands off its start by what its return ended with: 8 mm and 0.5 deg gave a plan whose
-reverse ends right before the pallet, which the start refused (ws1 29699) until it was planned once more with the straight
-past the D5 lead; 58 mm and 3 deg (ws1 29714), 197 mm and 9 deg (ws1 29782) gave first plans that go ahead a piece and back
-up early enough by themselves. Either way the truck backs up and comes in; that the second plan is taken is asked from a fixed start (test_real_run_operating_bundle2.py,
-25 cm before the pallet). A file of its own: the realtime shards are dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
+"""The next pallet 15 cm beside where the first one stood, in one operating run
+(docs/plans/2026-12-17-gap-correction.md). The pallet is put aside on purpose: with the planner's steering room the truck comes back to within 1 cm and 0.3 deg of
+its start (ws1 29804), and a pallet straight ahead of it needs no reverse any more. Before that the return itself ended
+58 mm and 3 deg (ws1 29714) or 197 mm and 9 deg (ws1 29782) off, which asked for one. That the second plan is taken is asked
+from a fixed start (test_real_run_operating_bundle2.py, 25 cm before the pallet). A file of its own: the realtime shards are
+dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from test_real_run_operating_bundle2 import _close, _moving  # noqa: E402
 from test_real_run_operating_next_pallet import carry  # noqa: E402
 
 
-def test_the_next_pallet_where_the_first_one_stood_is_started_with_a_reverse(mcu_model, tmp_path):
+def test_the_next_pallet_beside_the_first_ones_place_is_started_with_a_reverse(mcu_model, tmp_path):
     """The first transport whole, the second as far as its reverse and 0.2 m on from there: the SLAM stand-in holds the
     truck 1.5 m on, before the lift."""
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)))
@@ -42,7 +42,7 @@ def test_the_next_pallet_where_the_first_one_stood_is_started_with_a_reverse(mcu
             c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == r["control_gen"], 5)
             drop = c.status["placement"]["drop"]["pose"]
             assert c.ask("place", item="drop", id="D-S10", pose=[drop[0] - 0.8, drop[1], drop[2]])["t"] == "ack"
-            r = c.ask("pallet_register", pallet_id="P-S10", pose=list(PALLET))
+            r = c.ask("pallet_register", pallet_id="P-S10", pose=[PALLET[0], PALLET[1] + 0.15, PALLET[2] + 0.04])
             assert r["t"] == "ack", r
             begun = time.monotonic_ns()
             assert _confirm_pallet(c, r)["t"] == "ack"
