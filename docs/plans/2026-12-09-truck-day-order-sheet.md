@@ -128,12 +128,6 @@
 | ⑪ | 미지 칸 정지 빈도 세기(기록만, 첫 자율 운반 뒤, Claude) | — | 자율 운반 실행 폴더를 노트북으로 가져와 `run.jsonl` 에서 단계별 `tick.reason` 의 `hold:unknown` 틱, `motion_hold` 의 `questions[decided_by]`(검사 갈래·방향·막은 칸), 스캔별 `inside_free.verdict` 를 같은 시각으로 맞춰 센다 | 단계별 `hold:unknown` 틱 수·비율과 막은 칸이 차체 경계인지를 총괄에 보냈다(판정은 뒤에). 이날은 4b 가 없으므로 `inside_free.verdict` 는 모두 off 다 | 다음 운반 기록으로 |
 | ⑫ | 계획 시간(기록만, 첫 자율 운반 뒤, Claude). 옆 팔레트를 돌아가는 길을 찾는 동안 차가 선다 | — | 같은 `run.jsonl` 에서 `plan_wait` 로 이어진 구간의 길이·단계를 뽑고, 임무 결과의 `stop_replans`·`blocked_replans` 줄에서 `second_try_s`(10 s 안에 시간이 모자라 60 s 까지 늘려 다시 찾음)와 답까지 걸린 시간을 본다 | 단계별 가장 긴 계획 대기, `second_try_s` 가 있는 줄의 수와 그 결과를 총괄에 보냈다. 비교: 모의 주행의 귀환 우회 22.5 s(ws1), 노트북 17 s, 세 배 느리게 흉내 내면 31 s([계획](2026-12-17-standing-detour-second-try.md)) | 다음 운반 기록으로 |
 
-## 뒤에 들어올 것 (자리만 — 그 PR 이 main 에 들어간 뒤 맞춘다)
-
-| 무엇 | 고칠 자리 |
-|---|---|
-| 계획의 조향 여유와 Jetson 계획 시간 | ⑨b, ⑫ |
-
 ## ②a DFU 웜 리셋 시험 (2026-12-13 개정)
 
 > **누르는 순서: BOOT0 를 누른다 → RESET 을 약 1 s 눌렀다 놓는다 → 0.5 s 뒤에 BOOT0 를 뗀다. BOOT0 를 RESET 보다 먼저 떼면 앱으로 부팅한다.**
