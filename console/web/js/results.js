@@ -36,7 +36,7 @@ export const REASONS = {
   "cross_track_off": "경로에서 옆으로 벗어나 멈췄고 남은 재계획이 없어 끝냈습니다",
   "mid_leg_stall": "주행 중 명령만큼 움직이지 못해 멈췄고 남은 재계획이 없어 끝냈습니다",
   // transport plan PR-b 1/3/4: the planning grid the plan waited for never came in time
-  "grid_wait_timeout": "계획에 쓸 새 장애물 지도가 제한 시간 안에 오지 않아 끝냈습니다",
+  "grid_wait_timeout": "계획에 쓸 새 장애물 지도가 제한 시간 안에 오지 않아 끝냈습니다 (위치 보정이 계속 바뀌면 지도를 그때마다 다시 만듭니다)",
   "registration_changed": "팔레트 등록이 바뀌어 시작하지 않았습니다 · 새 등록으로 다시 제출하세요",
   "c_mission_not_open": "C 작업은 아직 열리지 않았습니다 · B 접근까지만 됩니다",
   "not_at_start": "출발 위치에서 벗어나 시작하지 않았습니다",
@@ -72,6 +72,7 @@ export const REASONS = {
   "--insert-depth-check redrive does not go with a raised job": "깊이 확인 재진입은 들어 올린 작업과 함께 쓸 수 없는 설정입니다",
   "--steer-half-play-rad": "조향 반유격 설정이 잘못됐습니다",
   "layer_latency_exceeded": "장애물 지도 갱신이 지연 예산보다 늦어 1초 넘게 멈춰 임무를 끝냈습니다",
+  "layer_first_map_missing": "라이다 값은 오는데 첫 장애물 지도가 10초 안에 나오지 않아 멈췄습니다",
   "--latency-layer declared is not combined with a layer latency budget": "지연 예산과 함께 쓸 수 없는 시험 지연 설정입니다",
   "--layer-worker-k ": "장애물 층 작업자의 지연이 지연 예산을 넘는 설정입니다",
   "sensor_timeout_s ": "센서 시간 한도가 스캔 주기와 지연 예산의 합보다 짧은 설정입니다",

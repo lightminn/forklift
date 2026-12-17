@@ -1061,7 +1061,8 @@ def test_a_child_forked_at_the_end_is_ended(tmp_path):
     (tmp_path / "runner.py").write_text(RUNNER_SRC)
     # the launcher ends at once, leaving a child that would fork a grandchild in its own session a moment later
     script = ('# DRY_RUN RUNNER_ARGS\necho RUNNER_ARGS\necho ARGS_OK\n'
-              '(echo $BASHPID > "$0.pid"; sleep 0.3; setsid sleep 30 & echo $! > "$0.grand"; wait) &\nexit 0\n')
+              '(sleep 0.3; setsid sleep 30 & echo $! > "$0.grand"; wait) &\n'
+              'echo $! > "$0.pid"\nexit 0\n')  # the launcher notes the child: it may be killed before it runs a line
     (tmp_path / "f.sh").write_text(script)
     run = ib.Run(name="x", argv=["bash", str(tmp_path / "f.sh"), str(tmp_path / "o")], retry_move=[str(tmp_path / "o")])
     assert ib.check_runs([run], tmp_path / "runner.py") == []

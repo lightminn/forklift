@@ -370,7 +370,8 @@ def test_a_correction_moved_after_the_retry_submit_keeps_the_start(c_open):
     retry_mid = r.core.commands.mission_id
     assert retry_mid != first_mid
     cx, cy, cyaw = r.slam.correction
-    r.slam.correction = (cx + 0.02, cy, cyaw)  # SLAM moves the map 2 cm under a truck that stands
+    r.slam.correction = (cx + 0.04, cy, cyaw)  # SLAM moves the map 4 cm (past the stand's width) under a truck that stands
+    run_until(r, lambda: r.tracker.applied[0] == r.slam.correction, limit=50)
     run_until(r, lambda: r.loop._moved_for == retry_mid or ended(r), limit=6000)  # noqa: SLF001
     assert r.loop._moved_for == retry_mid, r.core.commands.end_reason  # noqa: SLF001 -- past every start gate
 
