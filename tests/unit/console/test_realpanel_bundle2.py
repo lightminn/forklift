@@ -23,7 +23,7 @@ const out = {};
 out.warn = P.runWarningRows(st({warnings: [
   {kind: "case_a_path", reasons: ["case_a:approach_outside_corridor"], max_off_m: 0.234, reverse_m: 0.0},
   {kind: "case_a_path", reasons: ["case_a:approach_outside_corridor", "case_a:approach_reverse"], max_off_m: 0.2,
-   reverse_m: 0.45},
+   reverse_m: 0.45, reverse_after_m: 0.0},
   {kind: "case_a_placement", d_m: 0.12, yaw_deg: 1.25, pallet_id: "P-1"},
   {kind: "case_a_placement", d_m: 0.13, yaw_deg: 0.5, pallet_id: "P-2"},
   {kind: "start_off_tape", start_m: 0.153, start_deg: 2.0, where: "submit"},
@@ -35,6 +35,13 @@ out.warn = P.runWarningRows(st({warnings: [
    line: "precondition:C9:s10_speed:unset"},
   {kind: "precondition_unmeasured", precondition: "C5", file: "record", key: "scan_coverage",
    line: "precondition:C5:scan_coverage:map_id"}]}));
+out.later = P.runWarningRows(st({warnings: [{kind: "case_a_path", reasons: ["case_a:approach_reverse"], max_off_m: 0.05,
+  reverse_m: 1.2, reverse_after_m: 0.72, starts_after_s: 5.0}]}));
+out.play = P.runWarningRows(st({warnings: [{kind: "precondition_unmeasured", precondition: "C12", file: "vehicle",
+    key: "steering_control.play_compensation", applied: {half_rad: 0.045, envelope_m: 0.0296}},
+  {kind: "play_side_unknown", phase: "insert"}]}));
+out.playRow = P.preconditionRows(st({preconditions: {passed: [], runtime: [], warned: [{precondition: "C12", file: "vehicle",
+  key: "steering_control.play_compensation", applied: {half_rad: 0.045, envelope_m: 0.0296}}]}}));
 out.rec = P.preconditionRows(st({preconditions: {passed: [], runtime: [],
   warned: [{precondition: "C14", file: "record", key: "jetson_load", line: "precondition:C14:jetson_load:unset"}]}}));
 out.lift = [P.preconditionRows(st({preconditions: {passed: [], runtime: [],
@@ -56,6 +63,10 @@ def test_the_bundle2_texts(tmp_path):
     script = tmp_path / "d.mjs"
     script.write_text(DRIVER % (ROOT / "console/web/js/realpanel.js"))
     out = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    play = [r["text"] for r in out["play"]]  # the steering play's compensation: said, the run goes on
+    assert play[0].endswith("바퀴 유격 보상 미측정 — 임시 값 0.045 rad 사용 · 장애물 여유 3 cm 로 넓힘")
+    assert "유격 보상 없이 계속 들어갑니다" in play[1]
+    assert out["playRow"][0]["text"] == "경고 — C12 바퀴 유격 보상 미측정 — 임시 값 0.045 rad 사용 · 장애물 여유 3 cm 로 넓힘"
     w = out["warn"]
     assert [r["key"] for r in w] == ["case_a_path", "case_a_path", "case_a_placement:P-1", "case_a_placement:P-2",
                                      "start_off_tape", "start_off_mission", "not_at_plan_start",
@@ -64,7 +75,9 @@ def test_the_bundle2_texts(tmp_path):
                                      "precondition_unmeasured:record:scan_coverage"]
     assert all(not r["text"].startswith("경고: ") for r in w)  # every kind has its own line
     assert "승인 통로 밖" in w[0]["text"] and "23 cm" in w[0]["text"] and "후진" not in w[0]["text"]
-    assert "승인 통로 밖" in w[1]["text"] and "후진 0.45 m" in w[1]["text"]  # both reasons, split
+    assert "승인 통로 밖" in w[1]["text"] and "먼저 0.45 m 후진" in w[1]["text"]  # both reasons, split
+    assert "0.72 m 앞으로 간 뒤 1.20 m 후진" in out["later"][0]["text"]
+    assert "화면에 나온 지 5초 뒤 출발" in out["later"][0]["text"] and "출발" not in w[0]["text"]
     assert "12 cm" in w[2]["text"] and "1.3°" in w[2]["text"]
     assert "15 cm" in w[4]["text"] and "다시 제출" in w[6]["text"]
     assert w[5]["text"].startswith("C 출발 자세") and "3.2 cm" in w[5]["text"] and "허용 1 cm" in w[5]["text"]

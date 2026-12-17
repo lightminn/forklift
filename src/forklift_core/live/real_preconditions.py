@@ -93,6 +93,10 @@ NOMINAL_WARN = frozenset([("vehicle", k) for k in ("wheel_counts.left", "wheel_c
                                                    # feed-forward runs on its written assumption until the floor
                                                    # duty steps (hw-day row 13)
                                                    "wheel_feedforward",
+                                                   # lead 2026-12-17: a day the play could not be measured runs on
+                                                   # the order sheet's 0.045 rad, the permit's outline widened by
+                                                   # its error (real_run.play_outline_envelope)
+                                                   "steering_control.play_compensation",
                                                    # only the gap correction's turn is taken over it (2026-12-17)
                                                    "fork_spacing")]
                          # lead 2026-12-12 (truck-day rehearsal, the user's 2026-12-05 rule): no line measures the

@@ -56,7 +56,8 @@ def test_parses_a_complete_entry():
     {"half_up_rad": 0.002, "half_down_rad": 0.002, "full_play_upper_rad": 0.004},  # under two side bands
     {"conditions": []},
     {"conditions": ["loaded_sideways"]},
-    {"provenance": {"source": "x", "measured": False, "until": "y"}},
+    {"provenance": {"source": "x", "measured": False, "until": "y"}},  # not measured, yet with a cross check
+    {"provenance": {"source": "x", "measured": None, "until": "y"}},
     {"mechanism_end_rad": 0.27},  # q_auto + h_up above the mechanism end minus the margin
 ])
 def test_refuses_a_bad_entry(bad):
@@ -320,3 +321,27 @@ def test_inside_the_band_between_the_contacts_the_motor_holds():
     m.measured(q - 0.0015)  # one count back: off the up contact, the wheel unchanged
     assert m.side == 0
     assert m.motor_target(w - 0.003, q - 0.0015) == pytest.approx(q - 0.0015)
+
+
+UNMEASURED = dict(half_up_rad=0.045, half_down_rad=0.045, full_play_upper_rad=0.117,
+                  evidence={**entry()["evidence"], "e_up_rad": 0.045, "e_down_rad": 0.045, "cross_check": None},
+                  provenance={"source": "seen_2026_12_08", "measured": False, "until": "remeasured"})
+
+
+def test_a_value_not_measured_says_so_and_claims_no_cross_check():
+    """The day the play could not be measured (order sheet, "before the pallet" item 1): 0.045 rad from 12-08's look."""
+    c = parse(entry(**UNMEASURED))
+    assert c.half_up_rad == 0.045 and not c.measured
+    assert parse(entry()).measured
+    with pytest.raises(ValueError):  # a measured entry still needs row 4a's verdict
+        parse(entry(evidence={**entry()["evidence"], "cross_check": None}))
+
+
+@pytest.mark.parametrize("bad", [
+    {"half_down_rad": 0.030},  # a guess knows no sides
+    {"full_play_upper_rad": 0.090},  # nor how wide the play is: the widest the bounds assume
+    {"evidence": {**UNMEASURED["evidence"], "e_up_rad": 0.010}},  # nor that it is near: no play at all is in its error
+])
+def test_a_value_not_measured_claims_no_more_than_it_knows(bad):
+    with pytest.raises(ValueError):
+        parse(entry(**{**UNMEASURED, **bad}))

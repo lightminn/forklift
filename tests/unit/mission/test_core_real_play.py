@@ -110,6 +110,59 @@ def test_pocket_check_active_on_the_docking_straight_no_inverse():
     assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
 
 
+def follows(core):
+    core.docking_follows_slam = lambda: True  # the rule itself: test_real_loop_insert_follow.py
+    return core
+
+
+@pytest.mark.parametrize("phase", ["approach", "insert"])
+def test_a_docking_that_follows_the_slam_keeps_the_inverse(phase):
+    """docs/plans/2026-12-17-insert-follow-slam.md: steered to the end through the bare play, an exact entry left 24 mm."""
+    core, kin = make(phase=phase, pocket_check=True)
+    _, steer = assemble(follows(core))
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3) + UP)
+
+
+@pytest.mark.parametrize("phase", ["lift", "extract", "lower", "withdraw"])
+def test_the_other_pocket_phases_stay_without_it(phase):
+    core, kin = make(phase=phase, pocket_check=True)
+    _, steer = assemble(follows(core))
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
+
+
+def test_the_near_tracker_still_steers_without_it():
+    core, kin = make(phase="insert", pocket_check=True)
+    core.near = {"tracker": object(), "commands": SimpleNamespace(add=lambda *_: None)}
+    _, steer = assemble(follows(core))
+    assert steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
+
+
+def test_the_side_is_found_standing_on_the_docking_straight():
+    core, kin = make(phase="approach", pocket_check=True, known=False)
+    kin.play.measured(0.0)
+    out, steer = assemble(follows(core))
+    assert out.drive.speed_mps == 0.0 and steer[0] == pytest.approx(kin.play.comp.full_play_upper_rad + 0.020)
+
+
+def test_a_side_lost_in_the_pocket_is_warned_and_driven_on_without_it():
+    """Lead 2026-12-17: neither a standing search turn between the pocket's walls nor a hand-over."""
+    core, kin = make(phase="insert", pocket_check=True, known=False)
+    kin.play.measured(0.0)
+    follows(core)
+    for _ in range(2):
+        core.meas["q"] = 0.0
+        out, steer = assemble(core)
+        assert out.drive.speed_mps > 0.0 and steer[0] == pytest.approx(kin.cfg.steering.angle(0.3))
+    assert [k for k, _ in core.warns].count("play_side_unknown") == 1
+
+
+def test_no_standing_turn_in_the_pocket_for_a_wheel_outside_the_auto_range():
+    core, kin = make(phase="insert", pocket_check=True)
+    kin.play.outside_auto = lambda _q: True
+    out, steer = assemble(follows(core))
+    assert out.drive.speed_mps > 0.0 and steer[0] == pytest.approx(kin.cfg.steering.angle(0.3) + UP)
+
+
 def test_approach_off_the_straight_keeps_the_inverse():
     core, kin = make(phase="approach", pocket_check=True)
     core.trackers["approach"].remaining_to_goal_m = lambda: 3.0

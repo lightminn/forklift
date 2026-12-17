@@ -8238,6 +8238,7 @@ class MissionCore:
 
     # --- plan 2026-12-10-sim-real-defects 3.1: the steering play inverse (option steer_play_learn) ----------------
     STEER_PLAY_PHASES = ("observe", "approach", "transport", "return_home")  # path following; never the pocket phases
+    # ... but the approach's docking straight and the insert where the docking follows the SLAM (``_real_play_applies``)
 
     @property
     def steer_play(self) -> SteeringPlayLearner | None:
@@ -8268,10 +8269,10 @@ class MissionCore:
             return np.asarray(steering_target, dtype=float)
         return self.steer_play.preview(steering_target, motor_measured, self.options.drive_geometry.max_steering_rad)
 
-    def _steer_play_applies(self) -> bool:
+    def _steer_play_applies(self, insert: bool = False) -> bool:
         near = self.near
         replan = getattr(self, "scene_replan", None)
-        return (self.ms.phase in self.STEER_PLAY_PHASES
+        return ((self.ms.phase in self.STEER_PLAY_PHASES or (insert and self.ms.phase == "insert"))
                 and not (near is not None and near.get("tracker") is not None)
                 and getattr(self, "scene_escape", None) is None
                 # a scene replan's standing presteer settles on the nominal angle (Codex fix round 5 P2)
@@ -8286,6 +8287,15 @@ class MissionCore:
         self._play_presteer_t = None  # set again below on a presteer tick only
         if held_ or not math.isfinite(q) or not self._real_play_applies():
             return target_steering
+        if self.ms.phase == "insert":
+            # between the pocket's walls no standing turn: a side lost there goes on with the bare target until the
+            # steering shows it again (lead 2026-12-17); it was found on the docking straight
+            if play.active and not play.contact_known and requested_speed != 0.0:
+                key = (self.commands.mission_id, float(self.ms.phase_started))
+                if getattr(self, "_play_unknown_warned", None) != key:
+                    self._play_unknown_warned = key
+                    self.hooks.warn(t, "play_side_unknown", {"phase": self.ms.phase, "motor_rad": q})
+            return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
         # docs/plans/2026-12-11-real-blocked-escape.md section 8 (Codex r5 P2): the backoff's standing steer (its request
         # zeroed) learns an unknown contact side with the same presteer first -- a turn to the prefix shorter than the
         # play would never show it
@@ -8326,8 +8336,14 @@ class MissionCore:
         return False
 
     def _real_play_applies(self) -> bool:
-        if not self._steer_play_applies():
+        """Path following outside the pocket check (D4) -- and, where the docking follows the SLAM to its end, its
+        straight and the insert too: steered there through the bare play, an exact entry still left the tips 24 mm off
+        (docs/plans/2026-12-17-insert-follow-slam.md)."""
+        follows = self.ms.phase in ("approach", "insert") and self.docking_follows_slam()
+        if not self._steer_play_applies(insert=follows):
             return False
+        if follows:
+            return True
         docking = self.permission_acting()[1] if self.obstacle is not None else False
         return not self.pocket_phase_active(docking)
 
@@ -11736,6 +11752,8 @@ class MissionCore:
         if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
             record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
         if p.site == "prepare":
+            if ok and isinstance(value, dict) and value.get("lead_retry") is not None:
+                record["lead_retry"] = value["lead_retry"]
             self._prepare_answer(p, why, ok, value, t)
             return SimpleNamespace(hold=True)
         if why is not None:
@@ -11874,10 +11892,16 @@ class MissionCore:
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
                        travel_config=options.travel_config, trace=[], **hooks.grid_kwargs("mission", target),
                        **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
-        self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
-                                               "kwargs": kwargs_}, job="plan_transport",
-                             targets_revision=targets_revision)
+        payload_ = {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config), "kwargs": kwargs_}
+        if getattr(options, "known_approach_lead_retry", False):
+            # the real truck (mock day 2026-12-17): a plan that reverses inside the D5 lead, which the adoption refuses,
+            # is planned once more with a straight just longer than the lead
+            lead_ = float(self.geometry.alignment_straight_m) + self.KNOWN_FRAME_LEAD_M
+            payload_["lead_retry"] = {"lead_m": lead_, "straight_m": lead_ + self.LEAD_RETRY_MARGIN_M}
+        self.prepare_request(t, rear, inputs, payload_, job="plan_transport", targets_revision=targets_revision)
         return None
+
+    LEAD_RETRY_MARGIN_M = 0.01
 
     B_FORK_MARGIN_M = 0.05  # plan 10b-2: tip-to-hull below stop_error + this refuses the adoption
 

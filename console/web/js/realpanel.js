@@ -198,7 +198,7 @@ const PRE_ITEM = { "lidar:mount": "LiDAR 장착 위치", "vehicle:wheel_counts.l
   "vehicle:wheel_feedforward": "바퀴 피드포워드", "vehicle:fork_spacing": "포크 중심 간격",
   "vehicle:wheel_counts.right": "오른쪽 바퀴 카운트", "vehicle:wheel_radius": "바퀴 반지름",
   "vehicle:steering_map": "조향 맵", "vehicle:wheel_rate_limit": "바퀴 속도 상한",
-  "vehicle:steering_control": "조향 제어 값" };
+  "vehicle:steering_control": "조향 제어 값", "vehicle:steering_control.play_compensation": "바퀴 유격 보상" };
 // hardware-day review item 1 (user 2026-12-08): the record items the run goes on without, and why (unset or a bind)
 const REC_ITEM = { scan_load: "스캔 부하", scan_coverage: "스캔 덮음", s10_speed: "S10 속도 승인",
   start_taped: "시작점 줄자", firmware_build: "펌웨어 빌드 기록", jetson_load: "Jetson 부하" };
@@ -214,6 +214,10 @@ function warnedText(w) {
   if (w.file === "record") return `${REC_ITEM[w.key] ?? w.key} ${recordWhy(w.line)} — 경고 후 진행`;
   // plan 2026-12-11-fw-minimal-stops row 24: the board converts the lift heights with another calibration
   if (w.file === "board" && w.key === "vehicle_calibration") return "보정값 불일치: 승강 높이 신뢰 낮음 — 경고 후 진행";
+  if (w.key === "steering_control.play_compensation") {  // the order sheet's fallback: the permit's outline is wider too
+    const cm = Number(w.applied?.envelope_m) * 100;
+    return `바퀴 유격 보상 미측정 — 임시 값 ${Number(w.applied?.half_rad).toFixed(3)} rad 사용${cm ? ` · 장애물 여유 ${cm.toFixed(0)} cm 로 넓힘` : ""}`;
+  }
   return `${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정 — 공칭값 사용`;
 }
 const BYPASS_NOTE = { imu: " (기울기 감시 꺼짐)" };
@@ -240,7 +244,7 @@ export function preconditionRows(status, rejectText = (r) => r) {
   for (const w of Array.isArray(pre.warned) ? pre.warned : []) {
     out.push({ key: `warned:${w.file}:${w.key}`, cls: "warn",
       text: w.file === "record" ? `경고 — ${w.precondition} ${warnedText(w)}`
-        : w.file === "board" && w.key === "vehicle_calibration" ? `경고 — ${w.precondition} ${warnedText(w)}`
+        : (w.file === "board" && w.key === "vehicle_calibration") || w.key === "steering_control.play_compensation" ? `경고 — ${w.precondition} ${warnedText(w)}`
         : `경고 — 공칭값: ${w.precondition} ${PRE_ITEM[`${w.file}:${w.key}`] ?? `${w.file} ${w.key}`} 미측정` });
   }
   for (const r of Array.isArray(pre.runtime) ? pre.runtime : []) {
@@ -474,11 +478,22 @@ export function requestText(status) {
 
 // PR-c2 (Cx-P2-4): the run's live warnings, the zero cap holding now and a record close under way -- orange rows
 // beside the preconditions, never blocking.
+const startsAfter = (w) => Number(w.starts_after_s) > 0 ? ` (화면에 나온 지 ${Math.round(Number(w.starts_after_s))}초 뒤 출발)` : "";
+export const reverseText = (w) => (Number(w.reverse_after_m) >= 0.01
+  ? `${Number(w.reverse_after_m).toFixed(2)} m 앞으로 간 뒤 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요${startsAfter(w)}, 지도에 점선 표시`
+  : `먼저 ${Number(w.reverse_m).toFixed(2)} m 후진하고 들어갑니다 — 뒤쪽을 비우세요${startsAfter(w)}, 지도에 점선 표시`);
+// The running approach's reverse, from its adopted path: the warnings' list keeps the last few only.
+export function reverseNow(status) {
+  const v = status?.case_a_view;
+  return status?.mission?.phase === "approach" && v?.reverse && !v.replanned_since && v.mission_id === status.mission.mission_id
+    ? reverseText(v.reverse) : null;
+}
 const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
   operator_wait_lift_sank: (w) => `기다리는 동안 포크가 ${Math.round(Number(w.sank_m) * 1000)} mm 내려갔습니다 · 이어가면 먼저 올립니다`,
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
+  play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
   arm_retry: (w) => `출발 조건을 다시 확인하고 있습니다 (최대 ${Math.round(Number(w.limit_s))}초)`,
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
   withdraw_plan_blocked: (w) => `내려놓은 뒤 포크를 뺄 길이나 내려놓을 자리가 막혔습니다${byPallet(w)} · 다시 확인합니다`,
@@ -490,7 +505,7 @@ const WARN_TEXT = {
   // refusal bundle 2 (plan 4): the start and placement allowance
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
-    : `승인 경로에 없는 후진 ${Number(w.reverse_m).toFixed(2)} m — 지도에 점선 표시`)).join(" · "),
+    : reverseText(w))).join(" · "),
   placements_unreadable: () => "저장해 둔 배치를 읽지 못했습니다 · 지도에 다시 놓으면 됩니다",
   placements_not_saved: () => "놓은 자리를 저장하지 못했습니다 · 이번 실행에는 그대로 쓰고, 다음 실행에는 다시 놓아야 합니다",
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
@@ -575,6 +590,8 @@ export function runWarningRows(status) {
       : w.kind === "case_a_placement" ? `${w.kind}:${w.pallet_id}` : w.kind;
     rows.push({ key: k, cls: "note", text: f ? f(w, counts[w.kind] ?? 1) : `경고: ${w.kind}` });
   });
+  const back = reverseNow(status);
+  if (back && !rows.some((r) => r.text.includes(back))) rows.push({ key: "reverse", cls: "note", text: back });
   const p = status.prepare_wait;
   if (p) {
     const what = p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산이 끝나 채택되기를 기다립니다";

@@ -23,8 +23,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from forklift_core.plant.real_play import CONDITIONS, play_for_vehicle  # noqa: E402
-from forklift_core.plant.real_vehicle import load_real_vehicle  # noqa: E402
+from forklift_core.plant.real_play import CONDITIONS, play_for_vehicle, unmeasured_error_rad  # noqa: E402
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, load_real_vehicle  # noqa: E402
+
+MEASURED_ARGS = ("half_up", "half_down", "e_up", "e_down", "full_play_upper")
 
 
 def learn_problems(cond: str, r: dict, half: dict, e: dict) -> list[str]:
@@ -86,10 +88,26 @@ def entry_for(args) -> tuple[dict | None, list[str]]:
     return entry, problems
 
 
+def unmeasured_entry(args) -> dict:
+    """The day's fallback (order sheet, "before the pallet" item 1): one half both ways in every condition, named as not
+    measured; its error bound is the larger of no play at all and the widest play the stop bounds assume."""
+    half = float(args.unmeasured)
+    e = unmeasured_error_rad(half)
+    entry = {"mode": "fixed", "half_up_rad": half, "half_down_rad": half, "full_play_upper_rad": STEERING_BACKLASH_RAD,
+             "mechanism_end_rad": args.mechanism_end, "conditions": list(CONDITIONS),
+             "evidence": {"record": args.record, "e_up_rad": e, "e_down_rad": e, "cross_check": None,
+                          "lead_agreement": args.lead},
+             "provenance": {"source": args.source, "measured": False, "until": "remeasured"}}
+    play_for_vehicle(entry, load_real_vehicle(args.vehicle))
+    return entry
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for name in ("half-up", "half-down", "e-up", "e-down", "full-play-upper"):
-        ap.add_argument(f"--{name}", type=float, required=True)
+        ap.add_argument(f"--{name}", type=float)
+    ap.add_argument("--unmeasured", type=float, metavar="HALF_RAD",
+                    help="the day's fallback when the play could not be measured: this half both ways, no measured value")
     ap.add_argument("--mechanism-end", type=float, default=0.529, help="rad, measured 2026-12-08")
     ap.add_argument("--learn", action="append", default=[], help="COND=row 4a learn.json (repeatable)")
     ap.add_argument("--record", required=True, help="the day's record folder (row 4 sheet and 4a learn.json)")
@@ -97,7 +115,18 @@ def main(argv=None) -> int:
     ap.add_argument("--source", required=True, help="provenance source, e.g. hwday_2026_12_20_row4_row4a")
     ap.add_argument("--vehicle", type=Path, default=REPO / "config/real/vehicle.yaml")
     a = ap.parse_args(argv)
-    entry, problems = entry_for(a)
+    given = [f"--{n.replace('_', '-')}" for n in MEASURED_ARGS if getattr(a, n) is not None]
+    if a.unmeasured is not None:
+        if given or a.learn:
+            ap.error(f"--unmeasured takes no measured value beside it: {', '.join(given + ['--learn'] * bool(a.learn))}")
+        try:
+            entry, problems = unmeasured_entry(a), []
+        except ValueError as err:
+            entry, problems = None, [f"the parser refuses it: {err}"]
+    elif len(given) < len(MEASURED_ARGS):
+        ap.error("a measured entry needs " + ", ".join(f"--{n.replace('_', '-')}" for n in MEASURED_ARGS))
+    else:
+        entry, problems = entry_for(a)
     for p in problems:
         print(f"PROBLEM: {p}", file=sys.stderr)
     if entry is None:

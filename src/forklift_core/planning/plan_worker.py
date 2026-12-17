@@ -35,6 +35,7 @@ died (the jobs it had and nobody discarded are written to the new one).
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 import pickle
@@ -76,6 +77,48 @@ def _test_death(name: str) -> None:
         os._exit(9)
 
 
+def _mission_plan(pm, args, kwargs: dict) -> tuple:
+    """(plan, its trace, None): ``plan_transport`` -- and where it plans nothing on grids that carry their ``near``
+    ones, once more on those; a plan from them comes with the first failure (plan 2026-12-17-far-growth-replan)."""
+    kwargs = dict(kwargs)
+    result = pm.plan_transport(*args, **kwargs)
+    near = None if getattr(result, "success", True) else near_kwargs(kwargs)
+    if near is not None:
+        if kwargs.get("trace") is not None:
+            near["trace"] = []
+        again = pm.plan_transport(*args, **near)
+        if again.success:
+            return again, near.get("trace"), result.status
+    return result, kwargs.get("trace"), None
+
+
+def lead_retry(pm, payload: dict, first, trace, near_from=None) -> dict:
+    """The mission plan's answer. With ``lead_retry`` ({lead_m, straight_m}, the real truck's registered approach) a
+    plan whose last reverse ends within ``lead_m`` of the approach's end is planned once more with the final straight
+    ``straight_m`` long, so that the reverse is done before the stand for the pocket (mock day 2026-12-17). Taken only
+    when that clears the lead; else the first plan stays the answer, for the adoption to refuse. ``near_from``: the
+    failure before ``first`` came from the near grid (``_mission_plan``)."""
+    from forklift_core.planning.path_compare import reverse_within_end
+
+    def answer_(result, trace_, from_):
+        return {"result": result, "trace": trace_, **({} if from_ is None else {"near_growth": from_})}
+
+    ask, answer = payload.get("lead_retry"), answer_(first, trace, near_from)
+    if ask is None or not first.success or not reverse_within_end(first.approach, ask["lead_m"]):
+        return answer
+    kwargs = dict(payload["kwargs"])
+    kwargs["geometry"] = dataclasses.replace(kwargs["geometry"], alignment_straight_m=float(ask["straight_m"]))
+    if trace is not None:
+        kwargs["trace"] = []
+    second, trace_, from_ = _mission_plan(pm, payload["args"], kwargs)
+    taken = bool(second.success) and not reverse_within_end(second.approach, ask["lead_m"])
+    if taken:
+        answer = answer_(second, trace_, from_)
+    on_ = () if taken else tuple(getattr(second, "blocking_pallets", ()))  # the other pallets in the longer way
+    return {**answer, "lead_retry": {**ask, "status": str(second.status), "taken": taken,
+                                     **({"blocking_pallets": list(on_)} if on_ else {})}}
+
+
 @functools.lru_cache(maxsize=1)
 def _scene(path: str) -> dict:
     """The placement check's survey map, read once a process (its own run wrote it)."""
@@ -112,17 +155,7 @@ def _run(name: str, payload: dict):
     _test_death(name)
 
     if name == "plan_transport":
-        kwargs = dict(payload["kwargs"])
-        trace = kwargs.get("trace")
-        result = pm.plan_transport(*payload["args"], **kwargs)
-        near = None if getattr(result, "success", True) else near_kwargs(kwargs)
-        if near is not None:
-            if trace is not None:
-                near["trace"] = []
-            again = pm.plan_transport(*payload["args"], **near)
-            if again.success:
-                return {"result": again, "trace": near.get("trace"), "near_growth": result.status}
-        return {"result": result, "trace": trace}
+        return lead_retry(pm, payload, *_mission_plan(pm, payload["args"], payload["kwargs"]))
     if name == "plan_approach":  # 10b-2: B's approach alone
         from forklift_core.planning import b_approach as ba
 

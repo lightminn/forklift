@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -73,6 +74,16 @@ def play_entry(half_rad: float) -> None:
     (REAL / "vehicle.yaml").write_text(yaml.safe_dump(d, sort_keys=False))
 
 
+def unmeasured_play_entry(half_rad: float) -> None:
+    """``MOCK_PLAY_ENTRY=unmeasured:0.045``: the order sheet's fallback, as its own command prints it."""
+    out = subprocess.run([sys.executable, str(REPO / "tools/play_compensation_entry.py"), "--unmeasured", str(half_rad),
+                          "--record", "mock day", "--lead", "mock day", "--source", "seen_2026_12_08"],
+                         capture_output=True, text=True, check=True, env={**os.environ, "PYTHONPATH": str(REPO / "src")})
+    d = yaml.safe_load((REAL / "vehicle.yaml").read_text())
+    d["steering_control"].update(yaml.safe_load(out.stdout))
+    (REAL / "vehicle.yaml").write_text(yaml.safe_dump(d, sort_keys=False))
+
+
 class Truck(op.Site):
     """The operating test's site with this checkout's own files and the S10-A the registration wrote."""
 
@@ -94,7 +105,8 @@ def main() -> int:
         day1()
     elif len(sys.argv) == 3 and sys.argv[1] == "s10":
         if os.environ.get("MOCK_PLAY_ENTRY"):
-            play_entry(float(os.environ["MOCK_PLAY_ENTRY"]))
+            kind, _, half = os.environ["MOCK_PLAY_ENTRY"].rpartition(":")
+            (unmeasured_play_entry if kind == "unmeasured" else play_entry)(float(half))
         truck = Truck(sys.argv[2])
         truck.write_record(truck.full_record())
         (Path(os.environ["MOCK_DAY_BENCH"]).parent / "truck_s10.yaml").write_bytes(truck.record.read_bytes())

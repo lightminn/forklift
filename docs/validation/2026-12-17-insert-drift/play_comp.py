@@ -3,11 +3,13 @@ phases are left out, from 1.0 m before the approach's end) and on. The real Real
 odometry keeps the wheel estimate of an entry and the motor gets the bare target. Insert run 0.43 m (the mock days' EPAL 6) and 0.28 m
 (the bundled pallet). "side lost": on, but the contact side is unknown from the insert's start -- the bare target with no search turn, until
 the motor has run one whole play one way by itself."""
+import os
 from types import SimpleNamespace as NS
 from play_var import *
 from forklift_core.plant.real_play import RealPlayModel
+FULL=float(os.environ.get("FULL","0"))  # the entry's full play, rad (0.117 for the unmeasured fallback); 0: the two halves
 def model(c,wheel,m):
-    p=RealPlayModel(NS(half_up_rad=c,half_down_rad=c,full_play_upper_rad=2*c,ceiling_rad=(-0.2911,0.2911),angle_range=(-0.78,0.78)))
+    p=RealPlayModel(NS(half_up_rad=c,half_down_rad=c,full_play_upper_rad=FULL or 2*c,ceiling_rad=(-0.2911,0.2911),angle_range=(-0.78,0.78)))
     p.active=p.contact_known=True; p._w=min(max(wheel,m-c),m+c); p.measured(m); return p
 def run(args):
     (y0,yaw0,m,wh),seed,spec,h,c,on,la,run_=args  # h: the truck's half play; c: the entry's half, 0 = none; on: used there

@@ -73,3 +73,28 @@ def test_two_drives_of_one_console_session_are_two_records_and_one_drive_replaye
     out = capsys.readouterr()
     assert yaml.safe_load(out.out)["play_compensation"]["conditions"] == ["unloaded_forward"]
     assert "same record" in out.err
+
+
+UNMEASURED = ["--unmeasured", "0.045", "--record", "order sheet", "--lead", "lead 2026-12-17", "--source",
+              "seen_2026_12_08"]
+
+
+def test_the_days_fallback_is_an_unmeasured_entry_in_every_condition(capsys):
+    assert pce.main(UNMEASURED) == 0
+    out = capsys.readouterr()
+    e = yaml.safe_load(out.out)["play_compensation"]
+    assert e["provenance"]["measured"] is False and e["evidence"]["cross_check"] is None
+    assert len(e["conditions"]) == 4 and e["full_play_upper_rad"] == 0.117
+    # the error it may have: against no play at all, or against the widest play the bounds assume
+    assert e["evidence"]["e_up_rad"] == e["evidence"]["e_down_rad"] == 0.045
+    assert not play_for_vehicle(e, load_real_vehicle(ROOT / "config/real/vehicle.yaml")).measured
+
+
+def test_the_fallback_takes_no_measured_value_beside_it(tmp_path):
+    import pytest
+
+    for extra in (["--half-up", "0.04"], ["--learn", f"unloaded_forward={learn(tmp_path, 'f')}"]):
+        with pytest.raises(SystemExit):
+            pce.main(UNMEASURED + extra)
+    with pytest.raises(SystemExit):
+        pce.main([a for a in ARGS if a not in ("--half-up", "0.040")])  # measured: every value is still needed
