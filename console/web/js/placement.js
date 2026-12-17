@@ -263,8 +263,8 @@ function stepOf(ctx) {
     if (String(status.permit?.reason ?? "").endsWith("case_a:approach_reverse_in_d5_lead")) {
       const up = (v) => (Math.ceil(Number(v) * 10 - 1e-6) / 10).toFixed(1);
       const room = status.case_a_no_room;
-      return step("rearm", 2, "팔레트가 가까운데 물러날 자리가 모자랍니다", { tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }],
-        text: `${room ? `차 뒤로 약 ${up(room.need_m)} m 가 비어 있어야 합니다 · 뒤를 비우거나 차를 ${up(room.push_m)} m 쯤` : "차를 2 m 쯤"} 뒤로 민 뒤 정지를 풀고 [시작]을 누르세요` });
+      return step("rearm", 2, "물러날 자리가 모자랍니다", { tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }],
+        text: `팔레트가 가까워 먼저 물러나야 합니다 · ${room ? `차 뒤로 약 ${up(room.need_m)} m 를 비우거나, 차를 ${up(room.push_m)} m 쯤` : "차를 2 m 쯤"} 뒤로 민 뒤 정지를 풀고 [시작]을 누르세요` });
     }
     return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
   }
