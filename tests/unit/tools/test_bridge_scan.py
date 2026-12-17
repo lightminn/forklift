@@ -593,7 +593,7 @@ def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block()
     ns = SimpleNamespace(answers={}, _block_key=None)
     pb = lambda reason: bs.ScanPermit.permit_block(ns, reason)  # noqa: E731
     ns.permit_block = pb
-    log = lambda reason: bs.ScanPermit.log_permit_block(ns, reason)  # noqa: E731
+    log = lambda reason, limit=0.0: bs.ScanPermit.log_permit_block(ns, reason, limit)  # noqa: E731
     fwd, rev = rec("occupied", [1.0, 0.0], 1), rec("unknown", [-1.0, 0.0], -1)
     ns.answers = {1: (5, 0.0, fwd), -1: (5, 0.0, rev)}
     assert pb("unknown") is rev and pb("occupied") is None  # the tie goes to -1, whose reason is unknown
@@ -604,7 +604,7 @@ def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block()
     block, new = log("occupied")
     assert new and block["first_cell_xy_m"] == [1.05, 0.0]  # a new nearest cell is a new block
     ns.answers = {1: (7, 0.4, None)}
-    assert log("ok") == (None, False) and ns._block_key is None
+    assert log("ok", 0.4) == (None, False) and ns._block_key is None
     ns.answers = {1: (8, 0.0, fwd)}
     assert log("occupied") == (fwd, True)  # the same block again after it cleared
     # a cycle held at 0 for another reason (a late scan, a late STATE) between two of one block: never let go, not new
@@ -613,6 +613,10 @@ def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block()
         assert log(why) == (None, False)
         ns.answers = {1: (10, 0.0, fwd)}
         assert log("occupied") == (fwd, False)
+    ns.answers = {1: (10, 0.0, None)}
+    assert log("scan_stale", 0.1) == (None, False)  # the DEGRADE cap: the truck may go, the block after it is new
+    ns.answers = {1: (10, 0.0, fwd)}
+    assert log("occupied") == (fwd, True)
     ns.answers = {}
     assert log(None) == (None, False)  # nothing asked (the stick let go): asked again, it is told again
     ns.answers = {1: (11, 0.0, fwd)}
