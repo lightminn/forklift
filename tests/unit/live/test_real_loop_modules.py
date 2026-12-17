@@ -4,6 +4,7 @@ written inside a function it can reach is loaded before the first tick."""
 from __future__ import annotations
 
 import ast
+import importlib.util
 import os
 import subprocess
 import sys
@@ -60,7 +61,8 @@ def test_everything_the_loop_can_import_is_loaded_before_it_starts():
     loaded = set(out.stdout.split())
     reached = _reached()
     assert "forklift_core.control.escape" in reached  # the one seen read while driving: the walk does find it
-    missing = {k: v for k, v in reached.items() if k not in loaded and k not in ELSEWHERE}
+    missing = {k: v for k, v in reached.items() if k not in loaded and k not in ELSEWHERE
+               and importlib.util.find_spec(k.split(".")[0]) is not None}  # scipy is optional
     assert missing == {}, "add them to real_run.LOOP_MODULES"
 
 

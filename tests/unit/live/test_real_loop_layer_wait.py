@@ -74,14 +74,16 @@ def test_a_map_late_again_and_again_is_a_computer_too_slow():
     assert r.core.commands.status != "running"
 
 
-def test_forks_that_sank_in_the_wait_are_raised_before_the_wheels_turn():
-    """Codex P1: on the plain wait the first frame after it raised the forks and turned the wheels together."""
+@pytest.mark.parametrize("sank_at_s", [0.5, 1.6])
+def test_forks_that_sank_in_the_wait_are_raised_before_the_wheels_turn(sank_at_s):
+    """Codex P1: on the plain wait the first frame after it raised the forks and turned the wheels together. In its
+    second round: so did forks that sank in the first second, before the hold is opened."""
     r = late_at("transport")
-    seconds(r, 1.6)
-    assert holds(r)[-1]["event"] == "start"
     was = r.loop._measured_lift()  # noqa: SLF001
+    seconds(r, sank_at_s)
     sink(r, 0.012)
-    seconds(r, 1.0)
+    seconds(r, 2.6 - sank_at_s)
+    assert holds(r)[-1]["event"] == "start"
     sent = len(r.transport.sent)
     held(r, False)
     run_until(r, lambda rec: holds(r)[-1]["event"] == "end", 400)
@@ -145,4 +147,6 @@ def test_each_computation_is_a_row_with_whether_it_planned():
     seconds(r, 1.0)
     rows = [e for e in r.rows[n:] if e.get("t") == "layer_compute"]
     assert len(rows) >= 5 and {e["ms"] for e in rows} == {31.0} and {e["planning"] for e in rows} <= {True, False}
-    assert all(0.0 <= e["first_use_ms"] < 200.0 for e in rows)
+    first = [e["first_use_ms"] for e in rows if e["first_use_ms"] is not None]
+    assert first and all(0.0 <= v < 200.0 for v in first)
+    assert len(first) == len({e["scan_id"] for e in rows if e["first_use_ms"] is not None})  # once for each scan

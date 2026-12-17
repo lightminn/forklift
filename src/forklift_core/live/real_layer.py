@@ -672,7 +672,9 @@ class RealLayer:
                 self._compute_rows.append({
                     "t": "layer_compute", "ms": round(1e3 * job["compute_s"], 2),
                     "planning": job.get("planning_pallet") is not None, "scan_id": job["scan_id"],
-                    "first_use_ms": None if last_ is None else round(1e3 * (now_s - last_), 2)})
+                    # its newest scan's first use, as the budget judges it: once for each scan
+                    "first_use_ms": None if last_ is None or job["key"] != self.current_key()
+                    or job["scan_id"] <= self._first_used_id else round(1e3 * (now_s - last_), 2)})
                 del self._compute_rows[:-256]
             if job["key"] != self.current_key():
                 self.counts["stale_results"] += 1
@@ -834,9 +836,10 @@ class RealLayer:
         out, self._compute_rows = self._compute_rows, []
         return out
 
-    def overdue_for(self, now_s: float) -> float | None:
-        """How long the map has been late in a row, or None."""
-        return None if self._overdue_since is None else float(now_s) - self._overdue_since
+    @property
+    def overdue_since(self) -> float | None:
+        """Since when the map has been late in a row, or None."""
+        return self._overdue_since
 
     @property
     def source_ended(self) -> bool:

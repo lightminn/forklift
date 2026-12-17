@@ -530,6 +530,7 @@ class RealLoop:
         self.last_start_ns: int | None = None
         self.slow_starts = 0
         self._slow_times: collections.deque = collections.deque()  # when the starts were slow in a row, the window's
+        self._late_lift: tuple | None = None  # (since when the obstacle map is late, the lift measured then)
         self._slow_hold: dict | None = None  # the hold open on the newest of them: its ``slow_hold`` row
         self.serial = 0
         self.steering_command = None
@@ -7295,8 +7296,12 @@ class RealLoop:
                 or self.permit.state != ra.DRIVING or self.core.commands.status != "running" or self._s10_stopping \
                 or self.closing or self.core.end_release_due is not None:
             return None
-        late = getattr(self.real_layer, "overdue_for", lambda t_: None)(t)
-        if late is None or late <= self.LAYER_HOLD_AFTER_S:
+        since = getattr(self.real_layer, "overdue_since", None)
+        if since is None:
+            return None
+        if self._late_lift is None or self._late_lift[0] != since:  # a wait of its own: the height it began at
+            self._late_lift = (since, self._measured_lift())
+        if t - since <= self.LAYER_HOLD_AFTER_S:
             return None
         times = self._slow_times
         times.append(int(now_ns))
@@ -7304,7 +7309,10 @@ class RealLoop:
             times.popleft()
         if len(times) >= self.SLOW_HOLDS_MAX:
             return "computer_too_slow"
+        opened = self._lift_back is None
         self._slow_hold_open(now_ns, t, len(times), "layer_overdue")
+        if opened:
+            self._lift_back["height_m"] = self._late_lift[1]  # forks that sank in the first second go back up too
         return None
 
     LAYER_WAIT_SHOWN_S = 1.0
@@ -7312,11 +7320,11 @@ class RealLoop:
     def _layer_wait_view(self, now_ns: int) -> dict | None:
         """Waiting for the obstacle map: since when, how long at most, and whether its scans still come."""
         lay = self.real_layer
-        since = None if lay is None else getattr(lay, "overdue_for", lambda t_: None)(self._t(now_ns))
-        if since is None or since < self.LAYER_WAIT_SHOWN_S:
+        since = getattr(lay, "overdue_since", None)
+        if since is None or self._t(now_ns) - since < self.LAYER_WAIT_SHOWN_S:
             return None
         newest = max(lay.last_beam_s.values(), default=None)
-        return {"since_s": since, "limit_s": lay.overdue_end_s,
+        return {"since_s": self._t(now_ns) - since, "limit_s": lay.overdue_end_s,
                 "scans": newest is not None and self._t(now_ns) - newest < 1.0}
 
     def _slow_hold_open(self, now_ns: int, t: float, n: int, why: str) -> None:
