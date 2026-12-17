@@ -89,10 +89,32 @@ def test_freeze_startup_moves_the_startup_objects_out_of_collections():
         gc.unfreeze()
 
 
+def test_what_a_session_keeps_leaves_the_collections_too():
+    """As the operating run (test_real_run.py): the loop's own keeping never makes a whole collection longer and longer."""
+    import gc
+    from types import SimpleNamespace as NS
+
+    now, kept, whole = [0], [], []
+
+    def cycle(_):
+        kept.extend([] for _ in range(200))
+        now[0] += 1_000_000
+
+    def sleep(s):
+        now[0] += int(round(s * 1e9))
+        whole.append(len(gc.get_objects(generation=2)))
+    try:
+        teleop_bridge.run(NS(cycle=cycle, overruns=0), duration_s=30.0, clock=lambda: now[0], sleep=sleep, keep_frozen=True)
+        assert len(kept) > 250_000 and max(whole[1500 // 2:]) < 80_000, (len(kept), max(whole[750:]))
+    finally:
+        gc.unfreeze()
+
+
 def test_main_freezes_before_the_loop():
     src = (REPO / "tools" / "teleop_bridge.py").read_text()
     main = src[src.index("def _main("):]
     assert main.index("freeze_startup()") < main.index("run(bridge, duration_s=args.duration_s")
+    assert "keep_frozen=True" in main
 
 
 def test_a_numba_that_does_not_load_keeps_the_mode_and_says_why(monkeypatch, restore_mode):

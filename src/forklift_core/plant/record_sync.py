@@ -81,6 +81,25 @@ class PauseProbe:
 PROBE = PauseProbe()  # one per process: the console and bringup install its gc callback and drain it into the record
 
 
+class KeptFrozen:
+    """What a control loop has kept for a few seconds leaves the later collections' traversal too (``gc.freeze``), as its
+    start-up did. Without it each whole collection walks all the loop has kept since its start and takes longer every time:
+    on the mock day of 2026-12-17 5 ms at 5 minutes and 38 ms at 40, every one of the 41 tick intervals over 30 ms, one of
+    them the end of a mission (docs/validation/2026-12-18-gc-pauses.md). The young objects are collected first, so what is
+    frozen is in use; a cycle that dies after it is not freed until the process ends."""
+    PERIOD_S = 5.0
+
+    def __init__(self, now_ns: int) -> None:
+        self._next = int(now_ns) + int(self.PERIOD_S * 1e9)
+
+    def tick(self, now_ns: int) -> None:
+        """Once per cycle, after its frames are out."""
+        if now_ns >= self._next:
+            self._next = int(now_ns) + int(self.PERIOD_S * 1e9)
+            gc.collect(1)
+            gc.freeze()
+
+
 def fsync_dir(path) -> None:
     """Put a directory's entries on disk (a new run directory and its record file survive a power cut in the first
     seconds -- 2026-11-30: a run whose directory was a few seconds old vanished with the reset). Errors are ignored:
