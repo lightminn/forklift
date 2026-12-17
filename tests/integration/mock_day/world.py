@@ -61,6 +61,7 @@ BEAMS, SAMPLE_US = 397, 252  # lidar.yaml's Standard mode at 10 Hz
 PLACED_LIFT_M = 0.100 - (0.04 + 0.025 / 2)
 FORK_TIP_M, FORK_Y = 1.29, (0.3725 / 2, 0.055 / 2)  # from the rear axle; each fork's centre and half width
 HALF_DEPTH = 0.3
+BODY_HALF_W = 0.36  # truck_parts: the body's, the widest of the truck
 BLOCKS_Y = ((-0.40, -0.30), (-0.0725, 0.0725), (0.30, 0.40))  # across the entry face, as if along the whole depth
 if os.environ.get("MOCK_KIND") == "bundled":  # the truck's own pallet by its 45.5 cm face, and the forks set to it
     import yaml
@@ -97,9 +98,10 @@ def cast(ox, oy, heading, rects, rmax=12.0) -> np.ndarray:
 
 def fork_gap(rel) -> float | None:
     """The least gap between the forks and the pallet's blocks, and the carriage and its entry face, with the pallet's centre at ``rel`` in the rear-axle
-    frame (below 0: they touch); None: the forks are not in the pallet."""
+    frame (below 0: they touch); None: the forks are not in the pallet, one passed beside the body included."""
     dx, dy, yaw = rel
-    if not dx - HALF_DEPTH < FORK_TIP_M < dx + HALF_DEPTH + 1.0 or abs(dy) > 1.0 or abs(yaw) > 0.8:
+    beside = BODY_HALF_W + BLOCKS_Y[-1][1] * math.cos(yaw) + HALF_DEPTH * abs(math.sin(yaw))
+    if not dx - HALF_DEPTH < FORK_TIP_M < dx + HALF_DEPTH + 1.0 or abs(dy) > beside or abs(yaw) > 0.8:
         return None
     least = dx - HALF_DEPTH - 0.93  # the entry face to the carriage: below 0 the truck pushes the pallet
     for x in (max(dx - HALF_DEPTH, 0.93), FORK_TIP_M):  # straight edges: the two ends decide

@@ -1106,7 +1106,7 @@ class MissionCore:
         if not plan_.success:
             return {"result": plan_, "start": list(rear_), "evidence": {**evidence_, **seen_}}
         return {**value, "result": plan_, "start": list(rear_),
-                "evidence": {**dict(value.get("evidence") or {}), **seen_}}
+                "evidence": {**dict(value.get("evidence") or {}), **evidence_, **seen_}}
 
     def _withdraw_finish(self, p, value, t: float, rear):
         """Transport plan PR-b 1: a checked withdraw is installed and the stage goes on (the lower after (1), the
@@ -2046,6 +2046,7 @@ class MissionCore:
                                                     retry_on=("invalid_start", "no_path"),
                                                     extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
                     obstacle["deadline"] = None
+                    payload["near_on"] = ("invalid_goal", "straight_collision", "no_path")  # plan 2026-12-17 far growth
                     self._request("live_leg", "leg", payload, t_, rear_, self._applied_now(),
                                   ctx={"turnaround": bool(options.return_turnaround and ms.phase == "return_home")})
                 phase_ = ms.phase
@@ -8237,6 +8238,7 @@ class MissionCore:
 
     # --- plan 2026-12-10-sim-real-defects 3.1: the steering play inverse (option steer_play_learn) ----------------
     STEER_PLAY_PHASES = ("observe", "approach", "transport", "return_home")  # path following; never the pocket phases
+    # ... but the approach's docking straight and the insert where the docking follows the SLAM (``_real_play_applies``)
 
     @property
     def steer_play(self) -> SteeringPlayLearner | None:
@@ -8267,10 +8269,10 @@ class MissionCore:
             return np.asarray(steering_target, dtype=float)
         return self.steer_play.preview(steering_target, motor_measured, self.options.drive_geometry.max_steering_rad)
 
-    def _steer_play_applies(self) -> bool:
+    def _steer_play_applies(self, insert: bool = False) -> bool:
         near = self.near
         replan = getattr(self, "scene_replan", None)
-        return (self.ms.phase in self.STEER_PLAY_PHASES
+        return ((self.ms.phase in self.STEER_PLAY_PHASES or (insert and self.ms.phase == "insert"))
                 and not (near is not None and near.get("tracker") is not None)
                 and getattr(self, "scene_escape", None) is None
                 # a scene replan's standing presteer settles on the nominal angle (Codex fix round 5 P2)
@@ -8285,6 +8287,15 @@ class MissionCore:
         self._play_presteer_t = None  # set again below on a presteer tick only
         if held_ or not math.isfinite(q) or not self._real_play_applies():
             return target_steering
+        if self.ms.phase == "insert":
+            # between the pocket's walls no standing turn: a side lost there goes on with the bare target until the
+            # steering shows it again (lead 2026-12-17); it was found on the docking straight
+            if play.active and not play.contact_known and requested_speed != 0.0:
+                key = (self.commands.mission_id, float(self.ms.phase_started))
+                if getattr(self, "_play_unknown_warned", None) != key:
+                    self._play_unknown_warned = key
+                    self.hooks.warn(t, "play_side_unknown", {"phase": self.ms.phase, "motor_rad": q})
+            return np.array([play.motor_target(float(np.asarray(target_steering, dtype=float)[0]), q)])
         # docs/plans/2026-12-11-real-blocked-escape.md section 8 (Codex r5 P2): the backoff's standing steer (its request
         # zeroed) learns an unknown contact side with the same presteer first -- a turn to the prefix shorter than the
         # play would never show it
@@ -8325,8 +8336,14 @@ class MissionCore:
         return False
 
     def _real_play_applies(self) -> bool:
-        if not self._steer_play_applies():
+        """Path following outside the pocket check (D4) -- and, where the docking follows the SLAM to its end, its
+        straight and the insert too: steered there through the bare play, an exact entry still left the tips 24 mm off
+        (docs/plans/2026-12-17-insert-follow-slam.md)."""
+        follows = self.ms.phase in ("approach", "insert") and self.docking_follows_slam()
+        if not self._steer_play_applies(insert=follows):
             return False
+        if follows:
+            return True
         docking = self.permission_acting()[1] if self.obstacle is not None else False
         return not self.pocket_phase_active(docking)
 
@@ -11732,6 +11749,8 @@ class MissionCore:
         record = state["async_plans"][-1]
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
+        if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
+            record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
         if p.site == "prepare":
             if ok and isinstance(value, dict) and value.get("lead_retry") is not None:
                 record["lead_retry"] = value["lead_retry"]

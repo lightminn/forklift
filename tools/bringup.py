@@ -121,6 +121,7 @@ from real_mcu_link import (  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 STEP_MAX_S = 3.0
 CLEANUP_S = 1.0
+SCENARIO_ROLL_S = 1.0  # a scenario's event comes after this long on the asked rate, not on the way up to it
 OBSERVE_S = 2.0
 STATE_GAP_S = 0.2  # after an event, two STATEs further apart than this are an observation failure
 RESULT_PAIR_WAIT_S = 0.15  # a STATE out of ARMED: how long its result pair may lag
@@ -727,16 +728,35 @@ def _observe_stop(b: Bench, kind: str, boot: int | None = None, start_index: int
     return "no_disarm"
 
 
+def rate_at_event(samples, boot_id: int, event_ns: int | None) -> list | None:
+    """Both wheels' rates (rad/s) in the last STATE of ``boot_id`` received by the event, or None without one."""
+    s = None if event_ns is None else next(
+        (x.state for x in reversed(samples) if x.host_ns <= event_ns and x.state.boot_id == boot_id), None)
+    return None if s is None else [s.wheel_rate_left_rad_s, s.wheel_rate_right_rad_s]
+
+
+def duty_zero_sample(samples, kind: str, boot_id: int | None, disarm_seq: int | None):
+    """The first sample after the event with every output at zero. For ``disarm`` it answers that DISARM: the event's
+    boot, DISARMED, and the DISARM's own seq the last received -- a zero duty while still ARMED is not its answer."""
+    if kind != "disarm":
+        return next((s for s in samples if not any(s.state.duty_e4)), None)
+    return next((s for s in samples if disarm_seq is not None and s.state.boot_id == boot_id
+                 and s.state.mode == Mode.DISARMED and s.state.last_rx_seq == disarm_seq
+                 and not any(s.state.duty_e4)), None)
+
+
 def run_scenario(bench: Bench, session: Session, kind: str, rate: float) -> dict:
     b = bench
     if not rate > 0:
         raise Refused("the scenario rolls forward: --rate must be positive")  # Codex re-review P2-4
     session.arm(0.3 + STEP_MAX_S + 1.0)
     session.hold(0.0, 0.0, 0.3)
+    t_roll = time.monotonic()
     rolling = session.aborted is None and b.run_until(
-        lambda: b.state.wheel_rate_left_rad_s > 0.5 * rate and b.state.wheel_rate_right_rad_s > 0.5 * rate, 2.0,
+        lambda: (time.monotonic() - t_roll >= SCENARIO_ROLL_S and b.state.wheel_rate_left_rad_s > 0.5 * rate
+                 and b.state.wheel_rate_right_rad_s > 0.5 * rate), 2.0 + SCENARIO_ROLL_S,
         every=lambda: session.send(rate, rate), period_s=0.01)
-    out = {"kind": kind, "rolling_confirmed": bool(rolling), "worst_case": None}
+    out = {"kind": kind, "rolling_confirmed": bool(rolling), "worst_case": None, "rate_at_event_rad_s": None}
     if not rolling:
         session.aborted = session.aborted or "not_rolling"
         session.cleanup()
@@ -748,7 +768,8 @@ def run_scenario(bench: Bench, session: Session, kind: str, rate: float) -> dict
         t0 = time.monotonic_ns()
         b.host.request_disarm(t0)
         b.run_until(lambda: any(k == "DISARM" and t >= t0 for k, t, _m in b.written.values()), 0.5)
-        event_ns = min((t for k, t, _m in b.written.values() if k == "DISARM" and t >= t0), default=None)
+        event_ns, out["disarm_seq"] = min(((t, q) for q, (k, t, _m) in b.written.items()
+                                           if k == "DISARM" and t >= t0), default=(None, None))
     else:
         # the last DRIVE: on a STATE just received (the largest validity the cap allows), then nothing more
         n0 = len(b.samples)
@@ -775,6 +796,7 @@ def run_scenario(bench: Bench, session: Session, kind: str, rate: float) -> dict
                                  "cap_ms": HOST_CFG.cap_ms, "met": met}
             if not met:
                 out["worst_case_unmet"] = True
+    out["rate_at_event_rad_s"] = rate_at_event(b.samples, boot0, event_ns)
     i0 = len(b.samples)
     why = _observe_stop(b, kind, boot0, i_event)
     if why is not None:
@@ -783,7 +805,7 @@ def run_scenario(bench: Bench, session: Session, kind: str, rate: float) -> dict
         b.run_until(lambda: False, 0.6)  # keep observing the counts after DISARMED
     tail = b.samples[i0:]
     mode_change = next((s for s in tail if s.state.mode != Mode.ARMED), None)
-    duty_zero = next((s for s in tail if not any(s.state.duty_e4)), None)
+    duty_zero = duty_zero_sample(tail, kind, boot0, out.get("disarm_seq"))
     settle = count_settle(b.samples, i0)
     session.cleanup()
     rel = (lambda ns: None if ns is None or event_ns is None else (ns - event_ns) / 1e6)
@@ -2456,7 +2478,8 @@ def analyze(record, marker: int, kind: str, external: dict, *, floor: bool = Fal
     if not official:
         ext = judgement.empty_pass_fields(ext)
     out.update(software={"mode_change_ms": rel(first_mode),
-                         "duty_zero_ms": rel(next((s for s in after if not any(s.state.duty_e4)), None)),
+                         "duty_zero_ms": rel(duty_zero_sample(after, kind, None if ref is None else ref.state.boot_id,
+                                                              None if not kind_runs else (res or {}).get("disarm_seq"))),
                          "new_boot_ms": rel(new_boot),
                          "new_boot_reset_cause": None if new_boot is None else new_boot.state.reset_cause.name,
                          "last_state_before_gap_ms": None if not gaps else (gaps[0][0] - m_ns) / 1e6,

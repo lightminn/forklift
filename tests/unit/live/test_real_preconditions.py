@@ -1323,3 +1323,23 @@ def test_a_refused_lift_record_on_another_pallet_is_not_also_warned(site):
     f = site.facts()
     assert "precondition:C11:lift:board_serial" in rp.operating_preconditions(f)
     assert not [w for w in rp.operating_warnings(f) if w["precondition"] == "C11"]
+
+
+def test_the_truck_days_unmeasured_play_compensation_runs_warned(site):
+    """Lead 2026-12-17: a day the play could not be measured runs on 0.045 rad, named (the order sheet's fallback)."""
+    import argparse
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+    import play_compensation_entry as pce
+
+    p = site.root / "config/real/vehicle.yaml"
+    entry = pce.unmeasured_entry(argparse.Namespace(unmeasured=0.045, mechanism_end=0.529, record="sheet", lead="lead",
+                                                    source="seen", vehicle=REAL / "vehicle.yaml"))
+    d = yaml.safe_load(p.read_text())
+    d["steering_control"]["play_compensation"] = entry
+    p.write_text(yaml.safe_dump(d, sort_keys=False))
+    f = site.facts()
+    key = "steering_control.play_compensation"
+    assert not [r for r in judged(f) if key in r]
+    assert [w["precondition"] for w in rp.operating_warnings(f) if w["key"] == key] == ["C12"]
