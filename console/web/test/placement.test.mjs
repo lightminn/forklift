@@ -432,3 +432,9 @@ test("an open field recovery is the one next thing, its button named and bound t
   const gens = { lease_id: "l", control_gen: 1 };
   assert.notEqual(pressKey("recovery", s, gens, null), pressKey("recovery", { ...s, field_recovery: 2 }, gens, null));
 });
+
+test("the relocalize card says the truck is still finding its place, and asks for the press once it can be taken", () => {
+  const card = (ready) => step(base({ relocalize_generation: 2, standing: true, ...(ready === undefined ? {} : { relocalize_ready: ready }) }));
+  assert.deepEqual([card(false).title, card(false).text, card(false).tone], ["위치를 잡는 중입니다", "차를 세워 두고 잠시 뒤 누르세요", ""]);
+  for (const ready of [true, undefined]) assert.equal(card(ready).title, "차의 위치를 다시 확인해 주세요"); // an older truck sends none
+});

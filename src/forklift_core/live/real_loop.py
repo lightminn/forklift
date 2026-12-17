@@ -1590,6 +1590,9 @@ class RealLoop:
             "record_close_pending": sorted(c["cid"] for c in self._closes.values()
                                            if int(now_ns) - c["since_ns"] >= RECORD_CLOSE_SHOWN_NS),
             "relocalize_generation": core.relocalize_generation(),
+            # whether a [재위치 확인] would be taken as far as the SLAM goes (mock day 29797: 12 s of slam_not_ready)
+            "relocalize_ready": (None if core.relocalize_generation() is None
+                                 else self._source_accepts("relocalize_confirm")),
             "operator_start": None if start is None else self._start_shown(a, reg_why=reg_why),
             # U3b-2: what the D5 confirmation bound (pallet, revision, relocalization generation, region), or None
             "operator_start_binding": None if start is None or start.binding is None else dict(start.binding),
