@@ -301,6 +301,7 @@ test("a pallet too close to drive straight in is told where the camera has no pa
   const s = base();
   s.placement.check.too_close = true;
   assert.equal(checkLine(s, { direct: false }).tone, "ok");
+  assert.match(checkLine(s, { direct: false }).text, /카메라 없이 바로 들어가기에는 너무 가깝습니다/);
   assert.equal(step(s).key, "camera"); // the camera's way goes up to the pallet's front first
   assert.notEqual(step(s).tone, "bad");
   const direct = step(s, { skipCamera: 4 });
@@ -310,4 +311,6 @@ test("a pallet too close to drive straight in is told where the camera has no pa
   delete s.recognition; // no camera on this run
   assert.equal(step(s).tone, "bad");
   assert.equal(checkLine(s).tone, "bad");
+  s.placement.put_down = [{ id: "P1-2", pose: [6, 1, 0], under: "drop" }]; // still where this one goes: said as well
+  assert.match(step(s).text, /너무 가까워.*지난번에 내려놓은 팔레트가 있습니다/);
 });
