@@ -139,6 +139,16 @@ the parser's cap on a measured half does; 12-08 saw only the whole 0.117 (Codex:
 stop the truck beside an unknown or occupied cell 25 mm off its side, docking and withdrawing included: meant, and looked for in the
 confirmation run.
 
+The confirmation on the MCU model, once each, the bundled pallet by its 45.5 cm face (45 mm of room a side; no camera, no contact):
+
+| Run | The model's play / the entry | Fork side error at the lift | Put down off by | Return's end |
+|---|---|---|---|---|
+| 29774, a whole day | +-0.0585 rad / 0.045 unmeasured | 0.7 mm, 0.21 deg (least fork-block gap 41 mm) | 30 mm, 0.57 deg | 1.3 cm, 1.7 deg |
+
+The wider envelope did not make it stand longer: 78 s of `hold:unknown` on the return and 27 s on the carry, against 149 and 79 s, and 27 and
+7 s, in 29709 and 29710 with 10 mm. In the HIL run 29777 the model board's process stood still for about 60 ms (20:51:07), took three
+commands written in time at once and revoked the permit; that test was run again.
+
 D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
 core's own `pocket_phase` condition, core 2899: it starts up to 0.20 m before the docking straight on a known pallet,
 core 2684), never near tracking, holds or teleop. The planner and tracker curvature do not change.
