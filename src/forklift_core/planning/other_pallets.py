@@ -336,7 +336,9 @@ def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_
             break
         own = now + (end - now) / (len(tries) - k)
         got = search(rects, own)
-        short = short or not ok(got) and time.monotonic() >= own
+        # its own part spent, or the caller's deadline before it
+        short = short or not ok(got) and (time.monotonic() >= own or str(
+            getattr(getattr(got, "plan", got), "status", "")).endswith("timeout"))
         first = first or got
         if ok(got):
             around = judge(got)

@@ -1551,6 +1551,7 @@ class RealLoop:
             "case_a_view": self._case_a_view_now(),  # refusal bundle 2 (plan 4): the adopted path while it runs
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
+            "plan_wait": self._plan_wait_view(self._t(now_ns)),
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
             "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
@@ -6408,6 +6409,17 @@ class RealLoop:
             return None
         return {"on": "plan" if self.core.job_pending() else "planning_grid", "since_s": float(t - p["t0"]),
                 "dropped": int(p["dropped"])}
+
+    def _plan_wait_view(self, t: float) -> dict | None:
+        """The truck of a running mission stands for a plan (docs/plans/2026-12-17-standing-detour-second-try.md): the
+        phase, since when (the wait's first need), and, where the way ahead is being replaced (``detour``), the limit."""
+        core = self.core
+        sn = core.stop_need
+        since = core.grid_since if sn is None else sn["first_s"]
+        if core.commands.status != "running" or since is None or t - since < self.PREPARE_WAIT_SHOWN_S:
+            return None
+        return {"phase": core.ms.phase, "since_s": float(t - since), "detour": sn is not None,
+                "limit_s": None if sn is None else float(sn.get("limit_s") or core.GRID_WAIT_S)}
 
     def warn(self, t: float, kind: str, values: dict, key=None) -> None:
         """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes

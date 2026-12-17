@@ -281,6 +281,15 @@ def test_a_failure_for_want_of_time_is_told_from_no_way():
     assert _spent("no_path", False).other_pallets == {"blocking": ["other_1"]}
     for got in (_spent("timeout", True), _spent("no_path", True)):  # a ladder cut short may still say "no_path"
         assert got.other_pallets == {"blocking": ["other_1"], "out_of_time": True}
+    def search(rects, limit):  # the last way round ends with the caller's deadline, before its own part does
+        ok = not rects
+        asked.append(rects)
+        return pm.PlanResult(ok, "success" if ok else ("no_path", "timeout")[len(asked) > 2],
+                             np.array([(0.0, 0.0, 0.0), (4.0, 0.0, 0.0)]), np.ones(2, dtype=np.int8), np.zeros(2), 4.0, 1)
+    asked = []
+    got = op.route(search, [pallet(2.0, 0.0)], EMPTY, GEO.unloaded_footprint,
+                   (Pose2D(0.3, 0.0, 0.0), Pose2D(4.0, 0.0, 0.0)), 0.1, 50.0)
+    assert len(asked) > 2 and got.status == "no_path" and got.other_pallets["out_of_time"] is True
     plan = pm._failed("return", _spent("timeout", True))  # noqa: SLF001
     assert plan.blocking_pallets == ("other_1",)
 

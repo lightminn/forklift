@@ -35,9 +35,10 @@ def payloads(r):
             and p["args"][0].others.budget_s is not None]
 
 
-def test_a_stop_replan_short_of_time_is_asked_once_more_past_the_ten_seconds(beside):
+@pytest.mark.parametrize("status", ["timeout", "no_path"])  # a search cut short may still say "no_path"
+def test_a_stop_replan_short_of_time_is_asked_once_more_past_the_ten_seconds(beside, status):
     r = transport_cusp()
-    r.stop_answers = [late]
+    r.stop_answers = [lambda pend: replace(late(pend), status=status)]
     run_until(r, lambda rec: r.stop_asked)
     r.stop_hold_ticks = int(25.0 / 0.02)
     t0 = r.core.stop_need["first_s"]
@@ -49,6 +50,18 @@ def test_a_stop_replan_short_of_time_is_asked_once_more_past_the_ten_seconds(bes
     assert short["args"][0].others.budget_s <= MissionCore.STOP_DETOUR_S < 30.0 < long_["args"][0].others.budget_s
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_the_console_shows_the_long_search_and_its_time(beside):
+    r = transport_cusp()
+    r.stop_answers = [late]
+    run_until(r, lambda rec: r.core.stop_need is not None and r.core.stop_need.get("limit_s"))
+    r.stop_hold_ticks, t0 = int(25.0 / 0.02), r.core.stop_need["first_s"]
+    run_until(r, lambda rec: r.loop._t(r.now) - t0 >= 20.0)  # noqa: SLF001
+    got = r.loop.real_status(r.now)["plan_wait"]
+    assert got == {"phase": "transport", "since_s": pytest.approx(20.0, abs=0.1), "detour": True, "limit_s": op.DETOUR_S}
+    run_until(r, lambda rec: r.core.stop_need is None)
+    assert r.loop.real_status(r.now)["plan_wait"] is None
 
 
 def test_the_second_try_is_the_last_and_the_end_names_the_pallet(beside):
@@ -130,3 +143,16 @@ def test_a_correction_in_the_second_try_is_asked_again_inside_it(beside, monkeyp
     monkeypatch.setattr(MissionCore, "_job_invalid", once)
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert drops and (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_cancel_between_an_answer_and_the_next_ask_leaves_no_wait_behind():
+    """In the second before a re-ask neither a job nor a grid need is out; the mission's end still clears the wait's
+    start, which would put the next mission's first plan past its limit at once (Codex round 1)."""
+    r = transport_cusp()
+    r.stop_answers = [no_path] * 3
+    run_until(r, lambda rec: r.core.stop_need is not None and r.core.stop_need["row"].get("answers"))
+    assert r.core.pending is None and r.core.grid_need is None and r.core.grid_since is not None
+    r.core.commands.terminate("cancelled", r.loop._t(r.now), "operator")  # noqa: SLF001
+    for _ in range(50):
+        r.tick()
+    assert r.core.stop_need is None and r.core.grid_since is None and not r.core._wait_open()  # noqa: SLF001

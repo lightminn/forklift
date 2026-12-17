@@ -10995,8 +10995,9 @@ class MissionCore:
         retry_ = () if blocked_ else ("invalid_start", "no_path")
         # with other pallets a search may be long: the whole answer keeps the need's limit (Codex PR B round 2 P2-4)
         # -- in the last moments half of what is left goes to the first way, none to ways round (round 3 P2-3)
-        long_ = sn.get("limit_s") is not None  # the second try: a longer limit, most of it for the ways round
-        rest_ = float(sn.get("limit_s", self.GRID_WAIT_S)) - (t - float(sn["first_s"]))
+        limit_ = float(sn.get("limit_s") or self.GRID_WAIT_S)
+        long_ = limit_ > self.GRID_WAIT_S  # the second try: a longer limit, most of it for the ways round
+        rest_ = limit_ - (t - float(sn["first_s"]))
         left_ = rest_ - self.STOP_ANSWER_S
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
@@ -11066,7 +11067,7 @@ class MissionCore:
             if self.stop_need is sn:
                 sn.update(asked=False, retry_after_s=float(t) + 1.0, newer_than=p.ctx.get("grid_newest_s"))
                 if sn.get("limit_s") is not None:
-                    sn["limit_s"] = self.GRID_WAIT_S  # the one longer try is spent: the need ends at its own limit
+                    sn["limit_s"] = self.GRID_WAIT_S  # the one longer try is spent: the ten seconds again
             return
         phase = sn["phase"]
         paths[phase] = live
