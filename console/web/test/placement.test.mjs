@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey,
-  registeredNow, shownItems, startLines } from "../js/placement.js";
+import { candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, registeredNow, shownItems, startLines, supportsFor } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
+import { runWarningRows } from "../js/realpanel.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
 const [W, H] = [800, 600];
@@ -153,6 +153,42 @@ test("the pallet confirmation the start gives is not what blocks the start", () 
   assert.match(at("scan").text, /시작할 수 없습니다/);
 });
 
+test("the bypass a start without the camera turns on itself does not read as blocked", () => {
+  const s = base({ recognition: null, preconditions: { runtime: [{ id: "C8", item: "d5_pocket", state: "blocked", why: "x" }] } });
+  assert.match(step(s).text, /시작할 수 없습니다/); // nothing turns it on
+  s.placement.start_bypass = ["d5_pocket"];
+  assert.doesNotMatch(step(s).text, /시작할 수 없습니다/);
+});
+
+test("each item is offered its own supports when the vehicle's two heights differ", () => {
+  const s = base();
+  s.placement.supports = [{ id: "pallet_support", item: "pallet" }, { id: "drop_support", item: "drop" }];
+  s.placement.kinds[0].support = "pallet_support";
+  assert.deepEqual(supportsFor(s.placement, "drop").map((x) => x.id), ["drop_support"]);
+  Object.assign(s.placement, { pallet: null, drop: null });
+  assert.equal(placeFields(s, "pallet", [1, 2, 0]).support, "pallet_support");
+  assert.equal(placeFields(s, "drop", [1, 2, 0]).support, "drop_support");
+});
+
+test("the pallet is drawn in the drop from the moment its lowering is confirmed", () => {
+  const s = base({ mission: { status: "running", phase: "lower" }, map: { pose: { x_m: 0, y_m: 0, yaw_rad: 0 } } });
+  assert.equal(displayState(s).load.state, "loaded");
+  assert.equal(shownItems(s).pallet, undefined);
+  s.placement.pallet = null;
+  assert.equal(displayState(s).load, null);
+  assert.deepEqual(shownItems(s).pallet.pose, [6, 1, 0]);
+});
+
+test("a spot kept from an earlier run is told apart until it is placed again or the camera finds it", () => {
+  const s = base({ recognition: null });
+  assert.doesNotMatch(step(s).text, /지난번/);
+  s.placement.pallet.restored = true;
+  assert.ok(shownItems(s).pallet.last && !shownItems(s).drop.last);
+  assert.match(step(s).text, /지난번에 놓은 자리/);
+  assert.equal(step(s).buttons.at(-1).do, "start"); // told, not refused
+  assert.ok(!shownItems(s, null, { item: "pallet", pose: [4, 2, 0] }).pallet.last);
+});
+
 test("a changed B plan is named, with what to look at before going on", () => {
   const s = base({ mission: { status: "failed", end_reason: "b_plan_changed" }, b_preview: { pallet_id: "P1", hash: "h" } });
   assert.match(step(s, { skipCamera: 4 }).text, /새 길/);
@@ -209,4 +245,21 @@ test("a pallet put down stays drawn in the drop after its own place was cleared"
   const s = base({ mission: { status: "running", phase: "withdraw" } });
   s.placement = { ...s.placement, pallet: null, drop: { id: "D1", pose: [5, 1, 0] } };
   assert.deepEqual(shownItems(s).pallet.pose, [5, 1, 0]);
+});
+
+test("the run's time left is shown, and past it that the job under way is still finished", () => {
+  assert.equal(leftText(base()), ""); // a vehicle that does not say
+  assert.equal(leftText(base({ run_left_s: 2530 })), "운영 시간이 42분 남았습니다");
+  assert.equal(leftText(base({ run_left_s: 30 })), "운영 시간이 1분도 남지 않았습니다");
+  const last = { run_left_s: 0, mission: { status: "running", phase: "transport" } };
+  assert.match(leftText(base({ ...last, transport_mode: "full" })), /이 작업을 끝까지 한 뒤 꺼집니다/);
+  assert.match(leftText(base({ ...last, transport_mode: "s10" })), /꺼지고 있습니다/); // ends at its time
+  assert.match(leftText(base({ run_left_s: 0 })), /꺼지고 있습니다/);
+});
+
+test("a spot that could not be judged is told of that placing only", () => {
+  const s = base({ warnings: [{ kind: "placement_check_failed", rev: 4, detail: "died" }] });
+  assert.equal(runWarningRows(s).length, 1);
+  s.placement.rev = 5;
+  assert.equal(runWarningRows(s).length, 0);
 });

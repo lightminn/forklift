@@ -131,7 +131,9 @@ class RealHooks:
                  confirmed_region=None, c_grids=None, c_confirmed_region=None, c_transition=None, grid_ready=None,
                  c_insert_end=None,
                  warn=None, grid_newest=None, lift_sample=None, raise_stand=None, raise_insert_wait=None,
-                 raise_tips=None) -> None:
+                 raise_tips=None, others=None) -> None:
+        # () -> the pallets that are not the target, for every plan (docs/plans/2026-12-17-other-pallets-as-obstacles.md)
+        self._others = others
         # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the loop's wheel stand, its insert run-time check
         # and the tips' distance outside the registered pallet's face
         self._raise_stand, self._raise_insert_wait, self._raise_tips = raise_stand, raise_insert_wait, raise_tips
@@ -300,7 +302,8 @@ class RealHooks:
         return None if self._grid_newest is None else self._grid_newest()
 
     def grid_world(self, scenario):
-        return replace(scenario, props=())  # a grid plan sees no prior props (the plan audit table)
+        # a grid plan sees no prior props (the plan audit table); the other pallets, which the LiDAR passes over
+        return replace(scenario, props=(), others=None if self._others is None else self._others())
 
     def grid_kwargs(self, kind=None, target=None, *args, **kwargs) -> dict:
         """Side-effect free at a preparation (design 4; Codex 4a P3): the layer's occupancy as it is and, for a
@@ -397,7 +400,12 @@ class RealHooks:
         self._started(t, inputs, plan, ready)
 
     def path_record(self, path):
-        return {"length_m": float(getattr(path, "length_m", 0.0)), "poses": len(getattr(path, "poses", ()))}
+        note = getattr(path, "other_pallets", None) or {}
+        names = sorted({*note.get("close", ()), *note.get("at_start", ())})
+        if names:  # a path being installed passes one within its estimate's error: told, driven
+            self.warn(self.now_s(), "other_pallet_close", {"pallets": names}, key=tuple(names))
+        return {"length_m": float(getattr(path, "length_m", 0.0)), "poses": len(getattr(path, "poses", ())),
+                **({"other_pallets": note} if note else {})}
 
     def write_paths(self):
         pass  # the paths go into the record with the state (4c's record)
@@ -488,10 +496,15 @@ def build_watches(autonomy: dict, watch_path, wheel_radius_m) -> Watches:
 
 
 def scenario_of(cfg: ra.S10AConfig) -> TransportScenario:
+    """The settings' scenario. A pallet or a destination not placed yet is None (map placement D7): every request has
+    its submit's own (``known_request``)."""
     x0, x1, y0, y1 = (float(v) for v in cfg.bounds)
-    pickup = PalletSite(*(float(v) for v in cfg.check_pallet_pose))
-    return TransportScenario(seed=0, start_rear=Pose2D(*(float(v) for v in cfg.start_rear)), pickup=pickup,
-                             destination=PalletSite(*(float(v) for v in cfg.destination)), props=(),
+
+    def site(pose):
+        return None if pose is None else PalletSite(*(float(v) for v in pose))
+
+    return TransportScenario(seed=0, start_rear=Pose2D(*(float(v) for v in cfg.start_rear)),
+                             pickup=site(cfg.check_pallet_pose), destination=site(cfg.destination), props=(),
                              bounds=Bounds(x0, x1, y0, y1))
 
 
@@ -502,8 +515,6 @@ def assemble(*, cfg: ra.S10AConfig, loaded_map_id, geometry, pallet_geometry, ki
     """The assembled core (design 4b 4-5), or ``AssemblyRefused`` with every structural reason. ``stop_at_lift``
     False: the full transport mission, refused unless ``full_transport_allowed`` (the HIL run, transport plan PR-a)."""
     refusals = ra.s10a_refusal(cfg, loaded_map_id)
-    if cfg.check_pallet_pose is None:
-        refusals.append("check_pallet_pose_unset")
     for key in ("drive_acceleration_mps2", "lift_rate_mps", "lift_target_m", "steering_command_rate_rad_s",
                 "withdraw_speed_mps", "tracker_curvature_inv_m"):
         if key not in settings:
@@ -532,9 +543,11 @@ def assemble(*, cfg: ra.S10AConfig, loaded_map_id, geometry, pallet_geometry, ki
                        pallet_geometry=pallet_geometry, hooks=fail_closed_hooks(hooks), near=None, options=options)
     tb = core.targets
     tb.add_shape(cfg.pallet_kind, cfg.pallet_depth_m, cfg.pallet_width_m)
-    tb.add_destination(cfg.destination_id, TargetPose(*(float(v) for v in cfg.destination)))
+    if cfg.destination is not None:
+        tb.add_destination(cfg.destination_id, TargetPose(*(float(v) for v in cfg.destination)))
     # registered unlocated with no pose: only the operator's map pose (operator_input) makes it a pick (design 2)
-    tb.add_pallet(cfg.pallet_id, cfg.pallet_kind, TargetPose(*(float(v) for v in cfg.check_pallet_pose)))
+    tb.add_pallet(cfg.pallet_id, cfg.pallet_kind,
+                  None if cfg.check_pallet_pose is None else TargetPose(*(float(v) for v in cfg.check_pallet_pose)))
     tb.unlocate(cfg.pallet_id)
     tb.clear_unlocated(cfg.pallet_id)
     core.jobs = jobs
@@ -597,7 +610,7 @@ def known_request(core: MissionCore, t: float, rear, frozen: FrozenSubmit, *, ba
         if cmds.status in ("accepted", "preparing"):
             cmds.terminate("failed", t, "prepare:known:submit_mismatch")
         return "submit_mismatch"
-    scenario = replace(base_scenario, destination=PalletSite(*frozen.destination))
+    scenario = replace(base_scenario, pickup=PalletSite(*frozen.pose), destination=PalletSite(*frozen.destination))
     inputs = {"scenario": scenario, "wait_pose": wait_pose, "pickup_bounds": pickup_bounds, "pickup_zone": pickup_zone}
     if frozen.kind == "B":  # 10b-2: the approach alone
         return core.b_approach_request(t, rear, inputs, frozen.pose, frozen.targets_revision, frozen.b)

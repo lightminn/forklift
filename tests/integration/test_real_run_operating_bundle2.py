@@ -55,12 +55,12 @@ def _close(run, c):
 
 def test_a_pallet_off_the_placement_is_adopted_with_its_warnings_and_view(mcu_model, tmp_path):
     """Plan 6 HIL 1 and 3: the pallet registered 0.05 m short of and 0.12 m beside the approved placement (d 0.13 m)
-    -- first submitted without its own confirmation (refused on the per-pallet D5 confirmation, no placement warning:
-    a refused submit warns nothing), then confirmed and submitted: accepted with ``case_a_placement``, adopted with
-    ``case_a_path`` (the path leaves the 0.10 m corridor), the view's record row before the first moving DRIVE's
+    -- first submitted without its own confirmation (refused on the per-pallet D5 confirmation), then confirmed and
+    submitted: accepted with no ``case_a_placement`` (a typed pose is a placing and the reference from then on, map
+    placement D6), adopted with ``case_a_path`` (the path leaves the 0.10 m corridor), the view's record row before the first moving DRIVE's
     first byte, the console shown the path with its breach, and the run's own closing, exit 0. The first refusal
-    comes with a confirmation bound to the placement's earlier registration (another revision), so the placement
-    warning is shown to reach the per-pallet D5 binding, not to stop before it.
+    comes with a confirmation bound to the placement's earlier registration (another revision): the per-pallet D5
+    binding.
 
     The drive to the lift is not part of this test: at this HIL's distance every offset placement makes the planner
     back up (ws1 probe 2026-12-07, eight poses within 0.12 m / 0.12 rad: three refused as
@@ -79,7 +79,7 @@ def test_a_pallet_off_the_placement_is_adopted_with_its_warnings_and_view(mcu_mo
             reg = _register_at(c, pose)
             r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10",
                       targets_revision=reg["targets_revision"])
-            # the per-pallet D5 binding reached past the placement warning: the confirmation names the old revision
+            # the per-pallet D5 binding: the confirmation names the old revision
             assert r["t"] == "reject" and r["reason"].endswith("operator_start:unconfirmed"), r
             assert not [w for w in _events(run.rows(), "warning") if w["kind"] == "case_a_placement"]
             assert _confirm_pallet(c, reg)["t"] == "ack"
@@ -95,16 +95,17 @@ def test_a_pallet_off_the_placement_is_adopted_with_its_warnings_and_view(mcu_mo
             code = _close(run, c)
         rows = run.rows()
         warns = _events(rows, "warning")
-        placed = [w for w in warns if w["kind"] == "case_a_placement"]
-        assert len(placed) == 1 and placed[0]["d_m"] > 0.10 and placed[0]["request_id"] == r["request_id"], warns
+        # map placement D6 (2026-12-17): a typed pose is a placing, the reference from then on -- no offset to warn of
+        assert not [w for w in warns if w["kind"] == "case_a_placement"], warns
         path = [w for w in warns if w["kind"] == "case_a_path"]
         assert path and any(x.endswith("_outside_corridor") for x in path[0]["reasons"]), warns
         assert path[0]["max_off_m"] > path[0]["half_m"]
-        pub = [x for x in _events(rows, "case_a_view_published") if x["mission_id"] == placed[0]["mission_id"]]
+        mid = path[0]["mission_id"]
+        pub = [x for x in _events(rows, "case_a_view_published") if x["mission_id"] == mid]
         moving = _moving(rows)
         assert pub and moving, _explain(run)
         assert pub[0]["mono_ns"] < (moving[0]["first_byte_ns"] or moving[0]["written_ns"]), (pub[0], moving[0])
-        assert shown["mission_id"] == placed[0]["mission_id"] and len(shown["poses"]) > 1
+        assert shown["mission_id"] == mid and len(shown["poses"]) > 1
         assert code == 0, _explain(run)
 
 

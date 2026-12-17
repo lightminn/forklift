@@ -143,6 +143,17 @@ def moved_slot_props(prepared_destination, world) -> list:
     return props
 
 
+def blocked_by(plan) -> str:
+    """What a failed leg's reason begins with: the pallets in its way, none: nothing (docs/plans/2026-12-17-other-
+    pallets-as-obstacles.md)."""
+    names = (getattr(plan, "other_pallets", None) or {}).get("blocking")
+    return f"blocked_by_pallet:{','.join(names)}:" if names else ""
+
+
+def named_failure(plan) -> str:
+    return f"{blocked_by(plan)}{plan.status}"
+
+
 def boxed_backoff_kwargs(options) -> dict:
     """F2'' (docs/plans/2026-11-02-return-start-backoff-boxed.md D1): the boxed-start backoff for the same calls as the
     return-start backoff; none unless on, so the calls are as before (a record from before the option: off)."""
@@ -1033,6 +1044,8 @@ class MissionCore:
                    "footprint": self.geometry.unloaded_footprint, "bounds": world_.bounds,
                    "clearance_m": float(options.planner_config.clearance_m),
                    "occupancy": hooks.grid_kwargs(None).get("occupancy")}
+        if getattr(world_, "others", None) is not None:  # the pallets that are not the target (plan 2026-12-17)
+            payload["others"] = world_.others
         if stage == "before_lower":
             payload["pallet"] = {"pose": [float(v) for v in self._pallet_at(rear_)[0]],
                                  "length_m": float(self.geometry.pallet_depth_m),
@@ -1076,7 +1089,8 @@ class MissionCore:
         payload_ = self._withdraw_payload(from_, stage, float(p.ctx["length_m"]))
         plan_, evidence_ = withdraw_from_stop(payload_["start"], payload_["length_m"], payload_["obstacles"],
                                               payload_["footprint"], payload_["bounds"], payload_["clearance_m"],
-                                              payload_["occupancy"], payload_.get("pallet"))
+                                              payload_["occupancy"], payload_.get("pallet"),
+                                              **({"others": payload_["others"]} if "others" in payload_ else {}))
         if not plan_.success:
             return {"result": plan_, "start": list(rear_), "evidence": {**evidence_, **seen_}}
         return {**value, "result": plan_, "start": list(rear_),
@@ -2065,7 +2079,7 @@ class MissionCore:
                 # five times, before giving up (L3c v41 seed 4: no_path at the
                 # first transport plan, which v38 planned through).
                 tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {live.status}")
+                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
                 obstacle["live_replanned"][ms.phase] = False
                 obstacle["live_retry_after_s"] = t + 1.0
             else:
@@ -10471,7 +10485,7 @@ class MissionCore:
             event.update(failed_plan=failed_plan_record(replanned))
             if first_ is not replanned:
                 event["first_failed_plan"] = failed_plan_record(first_)
-        require(replanned.success, f"slam_release_replan_failed: {failed_plan_reason(replanned)}")
+        require(replanned.success, f"slam_release_replan_failed: {blocked_by(replanned)}{failed_plan_reason(replanned)}")
         paths[leg] = replanned
         state.setdefault("paths", {})[leg] = path_record(replanned)
         self.hooks.write_paths()
@@ -10792,7 +10806,8 @@ class MissionCore:
                      planning_wall_s=hooks.wall() - p.wall, async_taken_s=float(t))
         if not replanned.success:  # ③b: as the batch path (the worker sends the final try only)
             event.update(failed_plan=failed_plan_record(replanned))
-        hooks.require(replanned.success, f"slam_release_replan_failed: {failed_plan_reason(replanned)}")
+        hooks.require(replanned.success,
+                      f"slam_release_replan_failed: {blocked_by(replanned)}{failed_plan_reason(replanned)}")
         paths[leg] = replanned
         state.setdefault("paths", {})[leg] = hooks.path_record(replanned)
         hooks.write_paths()
@@ -10818,7 +10833,7 @@ class MissionCore:
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
         if not live.success:
             tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {live.status}")
+            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
             obstacle["live_replanned"][ms.phase] = False
             obstacle["live_retry_after_s"] = t + 1.0  # from now: the wait is not a retry interval (Codex D8 P2-6)
             return
@@ -10888,6 +10903,16 @@ class MissionCore:
             self._grid_drop(t)
         return False
 
+    STOP_DETOUR_S, STOP_ANSWER_S = 4.0, 1.0  # docs/plans/2026-12-17-other-pallets-as-obstacles.md
+
+    def _stop_world(self, scenario_, left_s: float = GRID_WAIT_S):
+        """The stop replan's scenario; with other pallets in it, the ways round them have at most half of what is left
+        of the need's time (the retry may want the other half)."""
+        world = self.hooks.grid_world(scenario_)
+        others = getattr(world, "others", None)
+        return world if others is None else replace(
+            world, others=replace(others, budget_s=min(self.STOP_DETOUR_S, max(left_s, 0.0) / 2)))
+
     def _stop_need_deadline(self, t: float) -> None:
         sn = self.stop_need
         if sn.get("kind") == "blocked":
@@ -10932,20 +10957,27 @@ class MissionCore:
         # 8.1 follow-up D2: a blocked need has no clearance-0 or newer-grid retry -- the clearance keeps the detour off
         # the cell that stopped the truck
         retry_ = () if blocked_ else ("invalid_start", "no_path")
+        # with other pallets a search may be long: the whole answer keeps the need's limit (Codex PR B round 2 P2-4)
+        # -- in the last moments half of what is left goes to the first way, none to ways round (round 3 P2-3)
+        rest_ = self.GRID_WAIT_S - (t - float(sn["first_s"]))
+        left_ = rest_ - self.STOP_ANSWER_S
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
-            payload = self._leg_payload("transport", hooks.grid_world(sc_), start, hooks.grid_kwargs(None),
+            payload = self._leg_payload("transport", self._stop_world(sc_, left_), start, hooks.grid_kwargs(None),
                                         retry_on=retry_)
         else:
             sc_ = options.scenario if slam is None else slam.get("return_scenario",
                                                                  slam.get("transport_scenario", options.scenario))
             sc_ = self._placed_world(sc_)
-            backoff_kw_ = self._return_backoff_kwargs(hooks.grid_world(sc_))
+            backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_, left_))
             if blocked_:
-                backoff_kw_ = self._blocked_backoff_kwargs(hooks.grid_world(sc_), backoff_kw_)
-            payload = self._leg_payload("return", hooks.grid_world(sc_), start,
+                backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_, left_), backoff_kw_)
+            payload = self._leg_payload("return", self._stop_world(sc_, left_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
+        if getattr(payload["args"][0], "others", None) is not None:
+            for kw_ in (payload["kwargs"], payload["tight_kwargs"]):
+                kw_["deadline"] = time.monotonic() + max(left_, rest_ / 2, 0.0)
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
             # rule, off the control tick)
@@ -10980,6 +11012,9 @@ class MissionCore:
                 backoff_ = getattr(live, "start_backoff", None)
                 if backoff_ is not None:
                     row["start_backoff"] = dict(backoff_)  # how far back it looked, what was in the way
+                names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")
+                if names_:
+                    row["blocking_pallets"] = list(names_)
                 self._blocked_close(t, str(live.status))
                 return
             if value.get("same_path"):
@@ -11201,7 +11236,7 @@ class MissionCore:
         row = row or {}
         back = row.get("start_backoff") or {}
         by = back.get("blocked_by") or {}
-        out = {}
+        out = {} if not row.get("blocking_pallets") else {"blocking_pallets": list(row["blocking_pallets"])}
         if back:
             out.update(backoff_status=back.get("status"), backoff_limit_m=back.get("limit_m"),
                        backoff_need_m=back.get("advice_m"))
@@ -11826,7 +11861,8 @@ class MissionCore:
         elif p.ctx.get("kind") == "C" and self._c_replan(p, value, t):
             return  # 10b-3b: asked again on the C rules (moved back, measured terms, shorter straight)
         elif p.ctx.get("known") and not value["result"].success:
-            names = (value.get("b") or {}).get("blocking_pallets") or ()
+            names = (value.get("b") or value.get("c") or {}).get("blocking_pallets") \
+                or getattr(value["result"], "blocking_pallets", None) or ()
             # a planned failure is no plan; the pallets in the way named for the operator (plan 2026-12-17)
             cmds.terminate("failed", t, "prepare:known:" + (f"blocked_by_pallet:{','.join(names)}:" if names else "")
                            + value["result"].status)
