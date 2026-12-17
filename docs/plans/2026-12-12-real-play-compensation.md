@@ -129,10 +129,22 @@ D3. Refusals before ARM (Codex review 5 P2): an entry that is present but incomp
 missing (④ per-side halves, `e_side`, the ④a cross-check, the lead's record) or any of the values below; a valid entry
 whose mission needs a condition outside its list runs with the option off (D1), never refused. The values: a half missing, negative or above `STEERING_BACKLASH_RAD / 2`, provenance not measured,
 `q_auto + h` above `mechanism_end_rad - margin`, the ④a / ④ agreement or the lead's record missing.
+Since 2026-12-17 (lead): a day the play could not be measured enters 0.045 rad from 12-08's look as `provenance.measured: false` with
+`cross_check: null` (`tools/play_compensation_entry.py --unmeasured`), one half both ways, the full play 0.117 and an error bound that holds
+no play at all. The operating run warns it (C12, `NOMINAL_WARN`) and goes on. D1's outline margin does not refuse it: the permit's outline
+envelope is widened to what that error may move the outline over the stop distance instead (29.6 mm at the 0.15 m/s cap for 0.045, the
+file's is 10 mm), so the obstacle check covers where the truck may really go (Codex 2026-12-17 P1). With no entry at all nothing is
+widened, as before: the bare play's 0.0585 would be 37.6 mm by the same formula. The bound takes the play as no more than 0.0585 each way, as
+the parser's cap on a measured half does; 12-08 saw only the whole 0.117 (Codex: 0.100 / 0.017 would be past it). A wider envelope can also
+stop the truck beside an unknown or occupied cell 25 mm off its side, docking and withdrawing included: meant, and looked for in the
+confirmation run.
 
 D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
 core's own `pocket_phase` condition, core 2899: it starts up to 0.20 m before the docking straight on a known pallet,
 core 2684), never near tracking, holds or teleop. The planner and tracker curvature do not change.
+Since 2026-12-17 the approach's docking straight and the insert are in it when the insert follows the SLAM to its end
+(`docking_follows_slam()`, [why](2026-12-17-insert-follow-slam.md)); in the insert no standing presteer, and a contact side not known is
+warned (`play_side_unknown`) and driven on with the bare target.
 
 D5. Records: the mode and halves, `q_motor` / `q_wheel` per tick, the clipped ticks, and per AUTO arc the commanded
 against the gyro-measured curvature (the 3.1b record).

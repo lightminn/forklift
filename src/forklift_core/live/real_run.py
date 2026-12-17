@@ -289,6 +289,19 @@ def read_map(bundle, cfg) -> tuple:
         raise AssemblyRefused([f"map:{err}"]) from err
 
 
+def play_outline_envelope(comp, steering, stopping, *, envelope_m: float, footprints, max_speed_mps: float) -> tuple:
+    """(refusal, the permit's outline envelope) of the play compensation's entry at the assembly: a measured entry past
+    the outline margin is refused. One not measured (the order sheet's fallback for a day without the measurement, lead
+    2026-12-17) has the envelope widened by what its error may move the outline instead, so the permit checks where the
+    truck may really go (Codex 2026-12-17 P1)."""
+    from forklift_core.plant.real_play import play_outline_deviation_m, play_outline_refusal
+
+    kw = dict(footprints=footprints, max_speed_mps=max_speed_mps)
+    if comp.measured:
+        return play_outline_refusal(comp, steering, stopping, envelope_m=envelope_m, **kw), float(envelope_m)
+    return None, max(float(envelope_m), play_outline_deviation_m(comp, steering, stopping, **kw))
+
+
 def planning_settings(data: dict, kin) -> tuple:
     """(settings, planner config, curvature cap): every cap is the steering's command range (the map's ends drawn in
     by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
@@ -1985,6 +1998,8 @@ def applied_value(prep, file: str, key: str):
             return float(v.wheel_rate_limit_rad_s)
         if key == "wheel_feedforward":
             return float(v.wheel_kff_duty_per_rad_s)
+        if key == "steering_control.play_compensation":
+            return {"half_rad": float(v.steering_control["play_compensation"]["half_up_rad"])}
         if key == "steering_control":
             return {k: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
                     for k, x in dict(v.steering_control).items()}
@@ -2212,15 +2227,18 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         # the fixed play compensation (plan 2026-12-12-real-play-compensation D1, Codex plan review 6 P1): each side's
         # error bound over the stop distance at the AUTO speed cap must keep the outline (fork tips and load
         # included) within the permit's envelope, else no run; the entry itself was checked when the file was read
-        from forklift_core.plant.real_play import play_outline_refusal
-
-        why_ = play_outline_refusal(play_.comp, vehicle.steering, perm_cfg.stopping,
-                                    envelope_m=float(perm_cfg.envelope_offset_m),
-                                    footprints=[prep.geometry.unloaded_footprint, prep.geometry.loaded_footprint],
-                                    max_speed_mps=float(cfg.max_speed_mps))
+        why_, envelope_ = play_outline_envelope(
+            play_.comp, vehicle.steering, perm_cfg.stopping, envelope_m=float(perm_cfg.envelope_offset_m),
+            footprints=[prep.geometry.unloaded_footprint, prep.geometry.loaded_footprint],
+            max_speed_mps=float(cfg.max_speed_mps))
         if why_ is not None:
             raise AssemblyRefused([why_])
-        _emit(events, {"t": "play_compensation", **play_.record()})
+        perm_cfg = replace(perm_cfg, envelope_offset_m=envelope_)
+        for w in prep.precondition_warnings:  # the entry not measured: the warning says what it widened
+            if w["key"] == "steering_control.play_compensation" and isinstance(w.get("applied"), dict):
+                w["applied"]["envelope_m"] = envelope_
+        _emit(events, {"t": "play_compensation", "measured": play_.comp.measured, "envelope_m": envelope_,
+                       **play_.record()})
     grid_cfg = layer_grid_for(grid_cfg, sources.client, replay=prep.replay is not None,
                               keep_file=bool(getattr(prep.paths, "layer_file_inside_free", False)))
     # PR-c1 C5: the per-scan inside-body gate from the layer file's 4b mapping (counts per metre only from a measured
