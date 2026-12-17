@@ -26,6 +26,9 @@ Rules (design 6.1, 2):
 - one scan in flight; a ``/pose`` for the scan in flight answers it (``processed``); a start scan that expects none is
   answered ``skipped`` after ``WARMUP_S``; a ``/pose`` of the current instance for any other stamp is a protocol
   violation (``fault``); messages of an earlier instance change nothing;
+- slam_toolbox's message filter drops a scan whose transform it did not find within ``transform_timeout`` (0.2 s) and
+  says nothing on a topic (1 of 5243, ws1 29871): a scan of a localized instance with no ``/pose`` after ``RESEND_S`` is
+  published once more, the same stamp; when both are answered the second ``/pose`` changes nothing;
 - ``cancel`` stops the seed's instance whatever its phase and answers ``state(seed_id, void, reason)``; the scan in
   flight is dropped with it.
 """
@@ -44,6 +47,7 @@ STARTUP_SCANS = 7
 EXPECT = (1, 5, 6, 7)
 CHECK = (5, 6, 7)  # the bootstrap scans the localization check reads (L4)
 WARMUP_S = 0.5  # how long a start scan that expects no /pose waits before it is answered skipped
+RESEND_S = 0.5  # a scan of a localized instance still without its /pose is sent once more after this
 
 
 EDGE_MIN_NORMAL_EIG = 0.1  # the matched walls' normals' weakest direction for the edge band to be left out
@@ -193,7 +197,9 @@ class BridgeCore:
         self.correction = (0.0, 0.0, 0.0)  # the last processed reply's map <- odom
         self.laser_checked: str | None = None  # the hello's base_from_laser digest, once compared (U2b)
         self.closed = False
-        self.counts = {"processed": 0, "skipped": 0, "stale_instance": 0, "late_maps": 0}
+        self.counts = {"processed": 0, "skipped": 0, "stale_instance": 0, "late_maps": 0, "resent": 0,
+                       "repeated_poses": 0}
+        self.resent: set[int] = set()  # the stamps of the scans sent twice
         self.failures: list = []  # bring-up failures (no end state: see on_instance_failed)
 
     # --- outputs ---------------------------------------------------------------------------------------------------
@@ -319,6 +325,9 @@ class BridgeCore:
             self.counts["stale_instance"] += 1
             return
         aw = self.awaited
+        if int(stamp_ns) in self.resent and (aw is None or int(stamp_ns) != aw["stamp_ns"]):
+            self.counts["repeated_poses"] += 1  # both sendings were answered: the first answer stands
+            return
         if aw is None or int(stamp_ns) != aw["stamp_ns"]:
             return self.fault(f"protocol: a /pose for stamp {stamp_ns}, not the scan in flight")
         pose = tuple(float(v) for v in pose)
@@ -353,7 +362,8 @@ class BridgeCore:
                 self._start_check()
 
     def tick(self) -> None:
-        """A start scan that expects no /pose is answered skipped after WARMUP_S; a start check still waiting for its
+        """A start scan that expects no /pose is answered skipped after WARMUP_S; a localized instance's scan with no
+        /pose after RESEND_S is published once more; a start check still waiting for its
         map past the deadline ends with no end state."""
         if self.closed:
             return
@@ -361,7 +371,14 @@ class BridgeCore:
         if cur is not None and cur["phase"] == "awaiting_map" and int(self.io.now_ns()) > cur["deadline_ns"]:
             cur["phase"] = "expired"
         aw = self.awaited
-        if aw is None or aw["expect"]:
+        if aw is None:
+            return
+        if aw["expect"]:
+            if (cur is not None and cur["phase"] == "ready" and aw["stamp_ns"] not in self.resent
+                    and int(self.io.now_ns()) - aw["sent_ns"] >= RESEND_S * 1e9):
+                self.resent.add(aw["stamp_ns"])
+                self.counts["resent"] += 1
+                self.io.publish(self.k, aw["scan"], aw["stamp_ns"])
             return
         if int(self.io.now_ns()) - aw["sent_ns"] >= WARMUP_S * 1e9:
             self.awaited = None
@@ -397,6 +414,6 @@ class BridgeCore:
 
 
 __all__ = ["BridgeCore", "CHECK", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "EDGE_SURFACE_DEG",
-           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "STARTUP_SCANS", "WARMUP_S", "karto_cells", "karto_edge_band",
+           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "RESEND_S", "STARTUP_SCANS", "WARMUP_S", "karto_cells", "karto_edge_band",
            "matched_wall_normal_eig", "scan_surface_normal",
            "start_check_fraction"]
