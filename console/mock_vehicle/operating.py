@@ -3,7 +3,7 @@
 
     python -m console.mock_vehicle --operating
 
-For the page only. The judgement and the path come from ``forklift_core.planning.placement_check`` (the real planner on
+``--no-camera``: a run without the depth camera, whose start needs the pocket bypass on first. For the page only. The judgement and the path come from ``forklift_core.planning.placement_check`` (the real planner on
 the mock hall); the driving, the camera's candidates and the confirmations are a fake and prove nothing about the truck.
 """
 
@@ -21,7 +21,7 @@ from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.grid_collision import OccupancyGrid, rasterize
 from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario, site_poses
 
-REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer"})
+REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer", "check_bypass"})
 HALL = (8.0, 6.0)
 ZONE = Bounds(0.15, HALL[0] - 0.15, 0.15, HALL[1] - 0.15)
 MAP_ID = "mock-hall-1"
@@ -83,10 +83,11 @@ class InlineExecutor:
 
 
 class OperatingVehicle(MockVehicle):
-    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None):
+    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None, camera=True):
         super().__init__(clock, token, config, world or hall(), session_epoch)
         self.executor = executor or InlineExecutor()
         self.occupancy = occupancy_of(self.world)
+        self.camera, self.bypassed = camera, set()
         self.placed: dict = {"pallet": None, "drop": None}
         self.placement_rev = 0
         self.last_kind = "bundled"  # offered for the next pallet; also the drop's size while none is placed
@@ -216,12 +217,12 @@ class OperatingVehicle(MockVehicle):
             "operator_start": {"shown": True} if self.start_bound else None,
             "operator_start_binding": self.start_bound, "register_serial": self.register_serial, "still_serial": still,
             "register_region": region, "relocalize_generation": None, "relocalize": {"state": "idle"},
-            "recognition": {
+            "recognition": None if not self.camera else {
                 "approved": True, "observe_only": False, "observe": self.observe and {k: v for k, v in self.observe.items() if k != "until"},
                 "candidates": [{**c, "expires_in_s": max(0.0, c["until"] - now), "registrable": not self._active()} for c in self.candidates],
                 "registration": reg and {k: v for k, v in reg.items() if k != "pose"}, "guide": self.guide()},
             "recognition_handoff": self.handoff and dict(self.handoff), "b_confirm": self._b_confirm(region), "b_preview": None,
-            "targets_revision": self.targets_revision, "bypassed": [], "mode": self.mode,
+            "targets_revision": self.targets_revision, "bypassed": sorted(self.bypassed), "mode": self.mode,
             "standing": self.stopped_confirmed, "operating": True, "preconditions": None, "transport_mode": "full", "warnings": [],
             "map": {"pose": asdict(self.pose), "site_map": self.site_map()},
             "placement": {
@@ -229,7 +230,7 @@ class OperatingVehicle(MockVehicle):
                 "kinds": [{"id": k, "label": v[0], "depth_m": v[1], "width_m": v[2], "support": v[3]} for k, v in KINDS.items()],
                 "supports": [{"id": k, "label": v[0], "surface_m": v[1]} for k, v in SUPPORTS.items()],
                 "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
-                "check": self.check},
+                "start_bypass": [] if self.camera or self.bypassed else ["d5_pocket"], "check": self.check},
         }
 
     # ---------------------------------------------------------------------------------------------------- requests
@@ -278,6 +279,8 @@ class OperatingVehicle(MockVehicle):
                 "hull": region["region"], "area": region["region"], "stand": stand}
 
     def _req_recognize(self, msg) -> dict:
+        if not self.camera:
+            return self._reply(msg, reason="recognition_off")
         if self.placed["pallet"] is None:
             return self._reply(msg, reason="no_recognition_range")
         if (msg.get("stage") == "C") != (self.handoff is not None):
@@ -304,6 +307,8 @@ class OperatingVehicle(MockVehicle):
         self.candidates = [at(0.04, -0.03, 0.03, 10, "high", True)]
         if stage == "B":
             self.candidates.append(at(0.10, 0.55, -0.2, 4, "low", False))
+            for c in self.candidates:  # two in view: the vehicle suggests none of them
+                c["suggested"] = False
         self.observe.update(status="done", have=10)
 
     def _req_pallet_register(self, msg) -> dict:
@@ -323,6 +328,12 @@ class OperatingVehicle(MockVehicle):
         self._start_check("pallet")
         return self._reply(msg, targets_revision=self.targets_revision, register_serial=self.register_serial, stage=cand["stage"],
                            scope="approach" if cand["stage"] == "B" else "insert", candidate_id=cand["candidate_id"], warnings=[])
+
+    def _req_check_bypass(self, msg) -> dict:
+        if self.camera or msg.get("check") != "d5_pocket":
+            return self._reply(msg, reason="unknown_check")
+        (self.bypassed.add if msg.get("on") else self.bypassed.discard)("d5_pocket")
+        return self._reply(msg, applies="next_tick")
 
     def _req_operator_start(self, msg) -> dict:
         now = {"pallet_id": "P1", "targets_revision": self.targets_revision, "register_serial": self.register_serial,
@@ -347,6 +358,8 @@ class OperatingVehicle(MockVehicle):
             return self._reply(msg, reason="invalid")
         if self.registration and msg.get("register_serial") != self.register_serial:
             return self._reply(msg, reason="registration_changed")
+        if not self.camera and not self.bypassed:
+            return self._reply(msg, reason="d5_pocket:no_depth_source")
         if self.start_bound is None:
             return self._reply(msg, reason="operator_start")
         only = self.registration is not None and self.registration["stage"] == "B"

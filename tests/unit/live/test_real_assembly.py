@@ -112,10 +112,22 @@ def test_a_structural_problem_refuses_the_assembly(over, why):
     assert any(r.startswith(why) for r in err.value.reasons)
 
 
-def test_the_check_pallet_pose_is_needed():
-    with pytest.raises(asm.AssemblyRefused) as err:
-        build(cfg=replace(cfg(), check_pallet_pose=None))
-    assert "check_pallet_pose_unset" in err.value.reasons
+def test_nothing_placed_assembles_and_a_submit_needs_both_places():
+    """Map placement D7: no made-up pose stands in; the request's scenario has the submit's own."""
+    core, _hooks, _started = build(cfg=replace(cfg(), check_pallet_pose=None, destination=None))
+    assert core.targets.pallets["P-S10"].pose is None and core.targets.destinations == {}
+    rev = asm.register_pallet(core, "P-S10", PALLET)
+    assert core.targets.check_submit("P-S10", "D-S10", rev) is not None
+    core.targets.set_destination("D-S10", asm.TargetPose(4.0, -1.5, -1.5708))
+    rev = core.targets.revision
+    core.commands.queue(Submit("P-S10", "D-S10", rev))
+    core.commands.apply(10.0)
+    seen = {}
+    core.known_pallet_request = lambda t, rear, inputs, pose, targets_revision: seen.update(inputs)
+    asm.known_request(core, 10.0, (0.0, 0.0, 0.0), asm.freeze_submit(core), base_scenario=core.options.scenario,
+                      wait_pose=None)
+    sc = seen["scenario"]
+    assert (sc.pickup.x_m, sc.destination.x_m, sc.destination.y_m) == (PALLET[0], 4.0, -1.5)
 
 
 def test_the_known_preparation_and_adoption_read_only_the_adoption_hooks():

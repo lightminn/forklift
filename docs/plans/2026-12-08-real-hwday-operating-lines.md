@@ -363,7 +363,7 @@ SCAN_DIR=$(.venv/bin/python tools/scan_service.py --print-scan-dir)
   (총괄 2026-12-08). 쓰기는 별도 스레드이고 제어 루프를 기다리게 하지 않는다. 그 디스크의 여유가 5 GB 아래로 떨어지면 기록만
   멈추고 운영은 계속된다. 그 경고·실패는 `recognition/events.jsonl` 에, 기록 상태(`written`·`dropped`·`stopped`)는
   `run.jsonl` 끝 행의 `recognition_record` 에 남는다. 아침 점검의 Jetson 디스크가 10G 아래면 이 인자를 뺀다.
-- `--out-dir` 은 새 폴더여야 한다. `--duration-s` 는 생략하면 계산된다. 콘솔을 랩톱에서 보려면
+- `--out-dir` 은 새 폴더여야 한다. `--duration-s` 는 생략하면 1 시간이다. 콘솔을 랩톱에서 보려면
   `--host <Jetson 주소> --console-lan --console-origin-host <Jetson 주소>` 를 더하고 랩톱 브라우저로
   `http://<Jetson 주소>:<포트>/` 를 연다. origin 은 브라우저 주소창의 호스트라 랩톱 주소가 아니다(`console/live/server.py` 110·317).
 - 브리지는 연결 하나를 받고 그 연결이 닫히면 끝난다. 실행마다 터미널 1 을 다시 띄운다. 등록을 다시 했으면 `eval` 줄부터

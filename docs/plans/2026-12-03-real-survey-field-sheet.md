@@ -183,7 +183,7 @@ printf %s "$(realpath <조사 폴더>)/b1/control/sock/slam.sock" | wc -c
 nice -n 10 "$VENV_PY" tools/real_survey_build.py all <조사 폴더> --site-layout <현장 배치 YAML>
 ```
 
-- `--site-layout` 은 3 의 현장 기록(`site_record/1`)이 아니라 현장 배치(`site_layout/1`) 파일이다. `config/real/site/site_layout.template.yaml` 을 복사해 `site` 를 현장 기록과 같게 쓴다. 빌드는 팔레트·하역 자리 목록이 비어도 되지만 **등록은 팔레트 하나와 하역 자리 하나가 있어야 한다**(없으면 `layout_no_pallet`·`layout_no_drop_slot`). 그 둘의 자리·방향·크기를 줄자로 재어 첫 줄에 적는다(예: `config/real/site/example_site_layout.yaml`). **방향 `yaw_deg` 는 차가 포크를 넣으러 들어가는 방향이다**(출발 때 차가 보는 쪽이 0, 왼쪽이 90). 포켓이 보이는 쪽이 아니다. 출발 자리에서 똑바로 앞에 있는 팔레트면 0 이고, 180 이라고 적으면 차가 팔레트 반대편에서 들어가려 한다. 이 파일은 해시에 묶이지 않아 조사 뒤에 고쳐도 된다.
+- `--site-layout` 은 3 의 현장 기록(`site_record/1`)이 아니라 현장 배치(`site_layout/1`) 파일이다. `config/real/site/site_layout.template.yaml` 을 복사해 `site` 를 현장 기록과 같게 쓴다. 팔레트·하역 자리 목록은 **비워 두어도 등록된다**: 운영 화면의 지도에서 찍는다. 크기는 `config/real/pallet_kinds.yaml` 의 번들 팔레트이고, 받침 위에서 집으면 등록에 `--pick-surface-m` 를 준다(받침 위에 내려놓기는 아직 실차에서 거부되므로 `--drop-surface-m` 는 0 만 된다). 미리 정해 두려면 그 둘의 자리·방향·크기를 줄자로 재어 첫 줄에 적는다(예: `config/real/site/example_site_layout.yaml`). **방향 `yaw_deg` 는 차가 포크를 넣으러 들어가는 방향이다**(출발 때 차가 보는 쪽이 0, 왼쪽이 90). 포켓이 보이는 쪽이 아니다. 출발 자리에서 똑바로 앞에 있는 팔레트면 0 이고, 180 이라고 적으면 차가 팔레트 반대편에서 들어가려 한다. 이 파일은 해시에 묶이지 않아 조사 뒤에 고쳐도 된다.
 
 - 이미지는 운영 런처와 같은 것(arm64 표의 태그)이 기본이다. 운영에서 `FORKLIFT_SLAM_IMAGE` 를 따로 줬다면 `IMAGE=` 도 같게 준다.
 - 컨테이너는 CPU 2 개 상한(`CPU_LIMIT`, 빈 값이면 없음), 빌드 전체는 `nice 10`. 빌드는 한 번에 하나만 돌린다.
@@ -210,7 +210,7 @@ cd ~/forklift && .venv/bin/python tools/real_survey_register.py "$SLAM_BUNDLE_RO
 | `fit_not_ok`(시작 배치가 0.10 m·5° 를 넘음) | 경고와 함께 등록 | 그대로 써도 된다. 운행 때 재위치·임무 시작 검사에서 멈추면 시작 T 에 다시 세워 4 부터 다시 |
 | `site_check_not_ok`(표시 검사 0.10 m·3°, 또는 출발 검사 하나만 넘음) | 경고와 함께 등록 | 표시 T 가 기준선 위 거리에 있는지, 출발 테이프에 정확히 세웠는지 줄자로 확인한다. 고치려면 4 부터 다시 |
 | `l4_not_passed`(`l4_failed`·`l4_unjudged`) | 경고와 함께 등록 | 첫 조사(`lidar.yaml` 미확정)는 `l4_unjudged` 일 수 있다 |
-| `check_plan_failed`(등록, `fix: move_layout`) | 경고와 함께 등록(총괄 결정 2026-12-08) | 배치 파일의 팔레트·하역 자리로 가는 기준 경로가 없다. 운영 실행은 `check_plan:<status>` 로 거부되므로, 현장 배치의 팔레트·하역 자리를 옮겨 적고 등록을 다시 한다(같은 지도·빌드, 재조사·재빌드 없음; 다음 `j` 에 새 S10-A). 운영 실행에는 **재등록 결과 줄의 `s10a`** 를 넘긴다(옛 S10-A 는 `s10a_mismatch`). 팔레트 자세가 바뀌었으면 C5 `scan_coverage` 를 새 배치에서 다시 확인해 증빙을 갱신한다 |
+| `check_plan_failed`(등록, `fix: move_layout`) | 경고와 함께 등록(총괄 결정 2026-12-08) | 배치 파일의 팔레트·하역 자리로 가는 기준 경로가 없다. 운영 실행은 켜지므로 화면의 지도에서 다른 자리에 놓는다. 배치 파일로 고치려면 현장 배치의 팔레트·하역 자리를 옮겨 적고 등록을 다시 한다(같은 지도·빌드, 재조사·재빌드 없음; 다음 `j` 에 새 S10-A). 운영 실행에는 **재등록 결과 줄의 `s10a`** 를 넘긴다(옛 S10-A 는 `s10a_mismatch`). 팔레트 자세가 바뀌었으면 C5 `scan_coverage` 를 새 배치에서 다시 확인해 증빙을 갱신한다 |
 | `fix: rebuild` | 거부 | [다시 만들기](재주행 없음, 약 2 분) |
 | `fix: resurvey`(`no_scans`) | 거부 | 4 부터 다시 |
 | `fix: restore_settings` | 거부 | 조사 때의 lidar·vehicle 설정으로 되돌린 뒤 다시 만들기 |

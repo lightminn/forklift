@@ -13,18 +13,21 @@ const HANDLE_PX = 16;
 const BODY_PAD_PX = 8;
 const ACTIVE = ["accepted", "preparing", "running", "paused", "resuming", "held", "cancelling", "recovering"];
 const CARRIED = ["lift", "extract", "transport", "lower"];
-const AT_DROP = ["withdraw", "return_home"];
+const AT_DROP = ["withdraw", "settle", "return_home", "home_settle"];
 
 export const placementOf = (status) => status?.placement ?? null;
 export const missionActive = (status) => ACTIVE.includes(status?.mission?.status);
 export const MODE_TEXT = { AUTO: "자동 주행", PAUSED: "대기", STOPPED: "정지됨" };
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
+// On the forks: from the lift to the lowering's confirmed end, which takes the pallet off the map.
+const onForks = (status) => missionActive(status) && CARRIED.includes(status.mission.phase) && !(status.mission.phase === "lower" && !placementOf(status)?.pallet);
+
 // The operating run sends no state message: what the map drawing needs of one, from real_status.map (null: no map yet).
 export function displayState(status) {
   const map = status?.map;
   if (!map) return null;
-  const carried = missionActive(status) && CARRIED.includes(status.mission.phase);
+  const carried = onForks(status);
   return { pose: map.pose ? { ...map.pose, frame: "map" } : null, site_map: map.site_map ?? null, view: { frame: "map" },
     mode: status.mode, mode_text: MODE_TEXT[status.mode] ?? null, mission: null, load: carried ? { state: "loaded", pallet_id: status.placement?.pallet?.id } : null };
 }
@@ -63,9 +66,10 @@ export function shownItems(status, targets = null, local = null) {
   for (const item of ["drop", "pallet"]) {
     const pose = local?.item === item ? local.pose : (item === "pallet" && p.pallet && reg?.pose) || p[item]?.pose;
     if (pose) out[item] = { pose, size: sizeOf(p, item), moving: local?.item === item, found: item === "pallet" && Boolean(reg?.pose) };
+    if (out[item] && p[item]?.restored && !out[item].moving && !out[item].found) out[item].last = true;
   }
-  if (CARRIED.includes(phase)) delete out.pallet;
-  else if (out.drop && AT_DROP.includes(phase)) { // put down; its own place is cleared once that is confirmed
+  if (onForks(status)) delete out.pallet;
+  else if (out.drop && [...AT_DROP, "lower"].includes(phase)) { // put down; its own place is cleared once that is confirmed
     out.pallet = { size: sizeOf(p), moving: false, found: false, ...out.pallet, pose: out.drop.pose };
   }
   return out;
@@ -125,6 +129,9 @@ export function candidatePick(view, w, h, status, px, py) {
   return best?.id ?? null;
 }
 
+// The supports offered for an item: all of them, or the vehicle's own for it (its two heights set at the start).
+export const supportsFor = (p, item) => (p?.supports ?? []).filter((x) => !x.item || x.item === item);
+
 // The request a pose becomes; kind and support as they are unless the caller names others.
 export function placeFields(status, item, pose, change = {}) {
   const p = placementOf(status);
@@ -132,7 +139,7 @@ export function placeFields(status, item, pose, change = {}) {
   const id = now?.id ?? (item === "pallet" ? (p?.pallet_id ?? "P1") : (p?.drop_id ?? "D1"));
   if (pose === null) return { item, id, pose: null };
   const kind = change.kind ?? now?.kind ?? p?.default_kind;
-  const support = change.support ?? now?.support ?? (p?.kinds ?? []).find((k) => k.id === kind)?.support ?? p?.supports?.[0]?.id;
+  const support = change.support ?? now?.support ?? [(p?.kinds ?? []).find((k) => k.id === kind)?.support].find((s) => supportsFor(p, item).some((x) => x.id === s)) ?? supportsFor(p, item)[0]?.id;
   return { item, id, ...(item === "pallet" ? { kind } : {}), support, pose: [pose[0], pose[1], wrap(pose[2])] };
 }
 
@@ -214,7 +221,7 @@ export function startLines(status, reg) {
 // ---------------------------------------------------------------- the one thing to do next
 const PHASE_TEXT = { planning: "경로를 계산하고 있습니다", observe: "출발을 준비하고 있습니다", approach: "팔레트로 가고 있습니다",
   insert: "포크를 넣고 있습니다", lift: "팔레트를 들고 있습니다", extract: "팔레트를 들고 빠져나오고 있습니다",
-  transport: "내려놓을 자리로 가고 있습니다", lower: "팔레트를 내려놓고 있습니다", withdraw: "포크를 빼고 있습니다",
+  transport: "내려놓을 자리로 가고 있습니다", lower: "팔레트를 내려놓고 있습니다", withdraw: "포크를 빼고 있습니다", settle: "포크를 빼고 있습니다", home_settle: "출발한 자리로 돌아가고 있습니다",
   return_home: "출발한 자리로 돌아가고 있습니다" };
 export const STAGES = ["놓기", "카메라 확인", "시작"];
 
@@ -223,6 +230,11 @@ export const STAGES = ["놓기", "카메라 확인", "시작"];
 // is advice on top of the step it would be anyway: its buttons stay, the suggested move comes first.
 export function nextStep(ctx) {
   const step = stepOf(ctx);
+  if (["camera", "start"].includes(step.key)) { // a spot kept from an earlier run: somebody may have moved the pallet
+    const items = shownItems(ctx.status, ctx.targets);
+    const old = ["pallet", "drop"].filter((i) => items[i]?.last).map((i) => ITEM_TEXT[i]);
+    if (old.length) step.text = [`지도의 ${old.join(" · ")}는 지난번에 놓은 자리입니다 · 바뀌었으면 다시 찍으세요`, step.text].filter(Boolean).join(" · ");
+  }
   const c = placementOf(ctx.status)?.check;
   if (checkLine(ctx.status)?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
   const title = c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
@@ -274,7 +286,7 @@ function stepOf(ctx) {
     const again = { do: `observe_${stage}`, label: "다시 찾기" };
     if (found.length) {
       return step("pick", 1, found.length > 1 ? "맞는 팔레트를 고르세요" : "이 팔레트가 맞나요?", {
-        text: "지도의 초록 팔레트를 눌러도 됩니다", buttons: [again, skip],
+        text: "그 자리에 실제 팔레트가 있는지 보고 고르세요 · 지도의 초록 팔레트를 눌러도 됩니다", buttons: [again, skip],
         candidates: found.map((x, i) => ({ id: x.candidate_id, n: i + 1, primary: Boolean(x.suggested) || found.length === 1,
           text: [`${i + 1}번`, Number.isFinite(x.placed_off_m) ? `찍은 자리에서 ${Math.round(x.placed_off_m * 100)} cm` : "", x.confidence === "low" ? "흐릿함" : "또렷함"].filter(Boolean).join(" · ") })) });
     }
@@ -283,8 +295,9 @@ function stepOf(ctx) {
       text: lost + (guideText(rec.guide) || "지금 자리에서 팔레트가 잘 보입니다"),
       buttons: [{ do: `observe_${stage}`, label: "카메라로 확인", primary: true }, skip] });
   }
-  // the pallet confirmation is what the button itself gives
-  const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !r.key.endsWith(":pallet_confirm")).map((r) => r.text);
+  // the pallet confirmation and the bypass a start without the camera needs are what the button itself gives
+  const own = ["pallet_confirm", ...(p.start_bypass ?? [])];
+  const blocked = preconditionRows(status).filter((r) => r.cls === "blocked" && !own.some((x) => r.key.endsWith(`:${x}`))).map((r) => r.text);
   const unseen = moving ? "옮긴 자리를 차에 보내면 시작할 수 있습니다" : poseWaiting(status, targets) ? "카메라로 찾은 자리를 받고 있습니다" : "";
   const wait = unseen || confirmWaitText(reg, status, targets);
   const lines = startLines(status, reg);
@@ -311,3 +324,11 @@ export function pressKey(name, status, gens, targets) {
 }
 
 const isCamera = (reg) => Boolean(reg && (reg.stage === "B" || reg.stage === "C"));
+
+// How long the run still takes missions; at 0 a full transport under way goes on to its end.
+export function leftText(status) {
+  const left = status?.run_left_s;
+  if (!Number.isFinite(left)) return "";
+  if (left > 0) return left < 60 ? "운영 시간이 1분도 남지 않았습니다" : `운영 시간이 ${Math.floor(left / 60)}분 남았습니다`;
+  return missionActive(status) && status.transport_mode === "full" ? "운영 시간이 다 됐습니다 · 이 작업을 끝까지 한 뒤 꺼집니다" : "운영 시간이 다 돼 꺼지고 있습니다";
+}
