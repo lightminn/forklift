@@ -632,7 +632,7 @@ static void lift_lower_config_validity(void)
     cfg.lift_lower.duty = 0.0f;
     CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
-    cfg.lift_lower.duty = cfg.lift_pi.out_max * 1.01f; /* over the lift's own duty cap */
+    cfg.lift_lower.duty = cfg.lift_lower.duty_max * 1.01f; /* over the press's own cap */
     CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
     cfg.lift_lower.duty = NAN;
@@ -657,7 +657,7 @@ static void lift_lower_config_validity(void)
     cfg.lift_lower = (lift_lower_config){0};
     CHECK(drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
-    cfg.lift_lower.raise_duty = cfg.lift_pi.out_max * 1.01f;
+    cfg.lift_lower.raise_duty = cfg.lift_lower.duty_max * 1.01f;
     CHECK(!drive_init(&d, &cfg, &in, BOOT_ID, DRIVE_RESET_POWER));
     cfg = good;
     cfg.lift_lower.sign = 0;

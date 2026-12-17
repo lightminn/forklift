@@ -89,8 +89,9 @@ bool drive_config_valid(const drive_config *c)
         off = off && !LIFT_MT(c);
 #endif
         if (!off &&
-            (!finite_pos(lw->duty) || !(lw->duty <= c->lift_pi.out_max) || lw->press_max_ms == 0u ||
-             !(lw->raise_duty >= 0.0f && lw->raise_duty <= c->lift_pi.out_max) || (lw->sign != 1 && lw->sign != -1) ||
+            (!finite_pos(lw->duty) || !(lw->duty_max <= 1.0f) || !(lw->duty <= lw->duty_max) ||
+             lw->press_max_ms == 0u || !(lw->raise_duty >= 0.0f && lw->raise_duty <= lw->duty_max) ||
+             (lw->sign != 1 && lw->sign != -1) ||
              lw->press_max_ms > 10000u || !finite_pos(lw->bottom_a) || lw->bottom_ms == 0u ||
              lw->bottom_ms > lw->press_max_ms || lw->stall_window_ms == 0u ||
              lw->stall_after_ms + lw->stall_window_ms > lw->press_max_ms)) {
@@ -881,11 +882,19 @@ static bool lift_lower_allowed(const drive *d, const drive_config *c)
 }
 
 /* One tick of a press: true while the forks are to be driven (lower_on: -1 down, +1 up). The press ends
-   (lower_stopped, until a DRIVE without its bit) at its cap, on the bottom current held bottom_ms (down only) and, with
-   a multi-turn lift, at a valid reading's end of travel or on a valid count that stands over a window. */
+   (lower_stopped, until a DRIVE without its bit) at its cap, on the bottom current held bottom_ms (down at the board's own duty
+   only) and, with a multi-turn lift, at a valid reading's end of travel or on a valid count that stands over a window. */
 static bool lift_lower_step(drive *d, const drive_config *c)
 {
     const lift_lower_config *l = &c->lift_lower;
+    if (d->lower_req != d->lower_on) {
+        /* released, or a new press (the other way is one too) -- as the tick's last DRIVE leaves it: a release and a
+           press taken in one tick never turned the output off and start nothing over (Codex lift-by-time r2 P1-1) */
+        d->lower_on = d->lower_req;
+        d->lower_since_us = d->time_us;
+        d->lower_i_on = d->lower_ref_set = false;
+        d->lower_stopped = false;
+    }
     if (d->lower_on == 0 || d->lower_stopped || !lift_lower_allowed(d, c) || d->mode != DRIVE_MODE_ARMED ||
         !d->has_deadline || d->time_us > d->deadline_us) {
         d->lower_i_on = false;
@@ -909,7 +918,7 @@ static bool lift_lower_step(drive *d, const drive_config *c)
         d->lower_stopped = true;
         return false;
     }
-    if (d->lower_on < 0 && d->adc_valid && fabsf(d->current_a[DRIVE_CH_H]) >= l->bottom_a) {
+    if (d->lower_on < 0 && d->lower_duty == 0.0f && d->adc_valid && fabsf(d->current_a[DRIVE_CH_H]) >= l->bottom_a) {
         if (!d->lower_i_on) {
             d->lower_i_on = true;
             d->lower_i_since_us = d->time_us;
@@ -1320,7 +1329,7 @@ static void degrade_end_if_left(drive *d)
         d->steer_recover = false;
 #if defined(FW_CORE_LIFT_OPEN)
         d->lift_off_asked = d->lower_stopped = false;
-        d->lower_on = 0;
+        d->lower_on = d->lower_req = 0;
 #endif
     }
 }
@@ -1914,6 +1923,10 @@ static void parts_begin(drive *d)
     d->steer_recover = d->steer.valid && d->steer.out_of_range;
     d->wheel_ol[0] = d->wheel_ol[1] = false;
     d->wheel_ol_bits[0] = d->wheel_ol_bits[1] = 0;
+#if defined(FW_CORE_LIFT_OPEN)
+    d->lower_stopped = false; /* no press from before this ARM */
+    d->lower_on = d->lower_req = 0;
+#endif
 }
 
 static void degrade_begin(drive *d, uint8_t flags)
@@ -1924,8 +1937,6 @@ static void degrade_begin(drive *d, uint8_t flags)
     d->lift_cut = d->lift_cut || (flags & LINK_ARM_LIFT_OFF) != 0u;
 #if defined(FW_CORE_LIFT_OPEN)
     d->lift_off_asked = (flags & LINK_ARM_LIFT_OFF) != 0u;
-    d->lower_stopped = false;
-    d->lower_on = 0;
 #endif
     d->mt_diag = d->latched & DRIVE_MT_PART_FAULTS; /* a latched KTH bit is told by its axis's cut, not here */
     d->latched &= ~DRIVE_PART_FAULTS;
@@ -2062,7 +2073,7 @@ static uint8_t drive_check(const drive *d, const link_msg *m, uint32_t window_ms
         !isfinite(c->steering_rad) || !isfinite(c->lift_m) || c->valid_after_echo_ms == 0 ||
         (c->flags & ~(LINK_DRIVE_FLAG_LIFT_HOLD | LINK_DRIVE_FLAG_LIFT_LOWER | LINK_DRIVE_FLAG_LIFT_RAISE)) ||
         (press != 0u &&
-         ((c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) ||
+         (c->lift_m < 0.0f || (c->flags & LINK_DRIVE_FLAG_LIFT_HOLD) ||
           press == (LINK_DRIVE_FLAG_LIFT_LOWER | LINK_DRIVE_FLAG_LIFT_RAISE) ||
           (press == LINK_DRIVE_FLAG_LIFT_RAISE && !(d->cfg->lift_lower.raise_duty > 0.0f)) ||
           !lift_lower_allowed(d, d->cfg) || c->left_wheel_rad_s != 0.0f || c->right_wheel_rad_s != 0.0f))) { /* with the wheels at 0 only */
@@ -2277,12 +2288,8 @@ static void handle_drive(drive *d, const link_msg *m)
 #if defined(FW_CORE_LIFT_OPEN)
     {
         int8_t press = (c->flags & LINK_DRIVE_FLAG_LIFT_LOWER) ? -1 : (c->flags & LINK_DRIVE_FLAG_LIFT_RAISE) ? 1 : 0;
-        if (press != d->lower_on) { /* released, or a new press (the other way is one too) */
-            d->lower_since_us = d->time_us;
-            d->lower_i_on = d->lower_ref_set = false;
-            d->lower_stopped = false;
-        }
-        d->lower_on = press;
+        d->lower_req = press; /* a press starts and ends in lift_lower_step, once a tick */
+        d->lower_duty = press != 0 ? clip(c->lift_m, 0.0f, cfg->lift_lower.duty_max, &limited) : 0.0f;
     }
 #endif
     float w = cfg->max_wheel_rad_s;
@@ -3082,7 +3089,8 @@ void drive_finish(drive *d, drive_outputs *out)
 #if defined(FW_CORE_LIFT_OPEN)
         bool lowering = lift_lower_step(d, c); /* L2a-2: a cut lift driven open loop while the press is held */
         if (lowering) {
-            float logical = d->lower_on < 0 ? -c->lift_lower.duty : c->lift_lower.raise_duty;
+            float own = d->lower_on < 0 ? c->lift_lower.duty : c->lift_lower.raise_duty;
+            float logical = (d->lower_on < 0 ? -1.0f : 1.0f) * (d->lower_duty > 0.0f ? d->lower_duty : own);
             duty[DRIVE_CH_H] = (float)c->lift_lower.sign * logical;
         }
 #endif

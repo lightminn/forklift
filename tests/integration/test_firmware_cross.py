@@ -121,12 +121,12 @@ def test_size_within_limits(any_build):
 def test_build_identity_in_elf(any_build):
     name, _, elf = any_build
     data = elf.read_bytes()
-    m = re.search(rb"forklift-mcu (\S+) locked \S+ link=(usb|uart7) cc=[^\x00]*"
+    m = re.search(rb"forklift-mcu (\S+) locked \S+(?: lift=mt)?(?: ol=1)? link=(usb|uart7) cc=[^\x00]*"
                   rb"Arm GNU Toolchain 13\.3\.Rel1", data)
     assert m, "build identity string missing"
     assert b"lim=" not in data  # only the open commissioning image raises its limits
     # lift by drive time (plan 2026-12-17): the images that take DRIVE drive a lift without its sensor and say so
-    assert (b" lift=ol link=" in data) == (name != "commission")
+    assert (b" ol=1 link=" in data) == (name != "commission")
     assert m.group(1).decode() == BUILDS[name][2]
     assert m.group(2).decode() == BUILDS[name][1]
 
@@ -530,7 +530,7 @@ def test_normal_build_opens_only_with_the_waiver_record(record_repo, tmp_path):
     d = build / "boards" / "weact_h743"
     data = (d / "fw.elf").read_bytes()
     want = (rb"forklift-mcu normal OPEN \S+ rec=" + _sha8(repo, "records/ipropi.md").encode() +
-            rb" waiver=" + _sha8(repo, "records/waiver.md").encode() + rb" lift=ol link=usb")
+            rb" waiver=" + _sha8(repo, "records/waiver.md").encode() + rb"(?: lift=mt)? ol=1 link=usb")
     assert re.search(want, data), "identity without both hashes"
     map_text = (d / "fw.map").read_text()
     assert "motor_out_tim1" in map_text and "motor_out_locked" not in map_text
@@ -805,7 +805,7 @@ def test_the_waiver_is_only_for_the_open_normal_build(record_repo, tmp_path, ext
 
 def _identity(build: Path) -> str:
     data = (build / "boards" / "weact_h743" / "fw.elf").read_bytes()
-    m = re.search(rb"forklift-mcu \S+ locked (\S+) link=", data)
+    m = re.search(rb"forklift-mcu \S+ locked (\S+)(?: lift=mt)?(?: ol=1)? link=", data)
     assert m, "build identity string missing"
     return m.group(1).decode()
 

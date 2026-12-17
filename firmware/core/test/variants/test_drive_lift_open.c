@@ -127,6 +127,70 @@ static void a_reading_that_comes_back_does_not_stop_the_press(void)
     }
 }
 
+static void a_release_and_a_press_in_one_tick_are_one_press(void)
+{
+    /* several frames are taken in one tick and the output is made once: a release the output never saw does not start
+       the cap or the bottom current over (Codex lift-by-time r2 P1-1) */
+    for (int way = 0; way < 2; way++) {
+        uint8_t flag = way == 0 ? RAISE : LOWER;
+        no_kth_world(1);
+        for (int k = 0; k < 2; k++) {
+            press_run(2000, flag);
+            CHECK_EQ_I(h_off(), k == 1);
+            link_msg two[2] = {press_msg(0), press_msg(flag)};
+            tick_msgs(two, 2);
+            CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+        }
+        CHECK(h_off());
+        press_run(1, 0); /* a release the output did see */
+        press_run(100, flag);
+        CHECK(!h_off());
+    }
+}
+
+static void press_duty(int n, uint8_t flags, float duty)
+{
+    for (int i = 0; i < n; i++) {
+        if (i % 20 == 0) {
+            link_msg m = press_msg(flags);
+            m.u.drive.lift_m = duty;
+            send(m);
+        } else {
+            tick();
+        }
+    }
+}
+
+static void the_drive_may_give_the_press_its_duty(void)
+{
+    no_kth_world(1);
+    press_duty(50, RAISE, 0.3f);
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+    CHECK(h_at(0.3f) && !d.limited);
+    press_duty(50, RAISE, 0.35f); /* the same press, a little more */
+    CHECK(h_at(0.35f));
+    press_duty(50, RAISE, 0.9f);
+    CHECK(h_at(cfg.lift_lower.duty_max) && d.limited);
+    press_duty(2900, RAISE, 0.3f); /* its cap counts from the first of them */
+    CHECK(h_off());
+    press_run(1, 0);
+    press_duty(50, RAISE, 0.0f);
+    CHECK(h_at(cfg.lift_lower.raise_duty));
+    press_run(1, 0);
+    in.adc_raw[DRIVE_CH_H] = adc_for(0.8); /* what a harder press draws on its way down */
+    press_duty((int)cfg.lift_lower.bottom_ms + 100, LOWER, 0.2f);
+    CHECK(h_at(-0.2f));
+    press_run(1, 0);
+    press_run((int)cfg.lift_lower.bottom_ms + 100, LOWER); /* the board's own duty keeps its bottom stop */
+    CHECK(h_off());
+    in.adc_raw[DRIVE_CH_H] = adc_for(0.0);
+    press_run(1, 0);
+    link_msg bad = press_msg(RAISE);
+    bad.u.drive.lift_m = -0.1f;
+    send(bad);
+    CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_BAD_VALUE);
+}
+
 static void refused(uint8_t flags)
 {
     send(press_msg(flags));
@@ -179,6 +243,8 @@ int main(void)
     the_raise_ends_at_its_cap_and_without_commands();
     the_current_ends_a_lowering_only();
     a_reading_that_comes_back_does_not_stop_the_press();
+    a_release_and_a_press_in_one_tick_are_one_press();
+    the_drive_may_give_the_press_its_duty();
     the_press_is_refused_where_it_may_not_move();
     return FW_TEST_RESULT();
 }

@@ -65,7 +65,7 @@ static drive_config make_config(void)
 #if defined(FW_CORE_LIFT_OPEN)
     c.lift_lower = (lift_lower_config){.duty = 0.06f, .press_max_ms = 3000u, .bottom_a = 0.3f, .bottom_ms = 100u,
                                        .stall_after_ms = 300u, .stall_window_ms = 200u, .stall_counts = 8u,
-                                       .raise_duty = 0.15f, .sign = 1};
+                                       .raise_duty = 0.15f, .duty_max = 0.5f, .sign = 1};
 #endif
     c.vehicle_calibration = 0xA1B2C3D4u;
     /* v2: a normal build with an e-stop pin; slew and encoder limits far from these tests'

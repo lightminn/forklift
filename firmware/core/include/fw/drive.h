@@ -219,20 +219,23 @@ typedef struct {
 
 #if defined(FW_CORE_LIFT_OPEN)
 /* Lift L2a-2 (plan 3): a DEGRADE arming whose lift the sensor cut lowers the forks open loop while the operator holds
-   L1 (DRIVE flags LINK_DRIVE_FLAG_LIFT_LOWER), one press at most press_max_ms, stopped at the bottom by the H current
-   (>= bottom_a for bottom_ms) or, while the count is valid, by a count that stands (|change| <= stall_counts over
+   L1 (DRIVE flags LINK_DRIVE_FLAG_LIFT_LOWER; since 2026-12-11 in any arming), one press at most press_max_ms, stopped
+   at the bottom by the H current (>= bottom_a for bottom_ms) or, while the count is valid, by a count that stands (|change| <= stall_counts over
    stall_window_ms, judged from stall_after_ms into the press). Since the lift-by-drive-time plan (2026-12-17) also on
    a single-turn image (FW_CORE_LIFT_OPEN, duty 0: off), and raising (LINK_DRIVE_FLAG_LIFT_RAISE) by the same press:
-   the same cap and deadline, but no bottom current -- a loaded raise passes that level. */
+   the same cap and deadline, but no bottom current -- a loaded raise passes that level. A DRIVE may give the press's
+   duty in lift_m (what moves the forks is only known on the truck): up to duty_max, and then no bottom current
+   either -- another duty has another running current, and the host ends that press. */
 typedef struct {
-    float duty;               /* the logical down duty's size (before duty_sign); <= lift_pi.out_max */
+    float duty;               /* the logical down duty's size (before duty_sign) when the DRIVE gives none */
     uint32_t press_max_ms;    /* one press's cap, <= 10 s */
     float bottom_a;           /* the H current that says the forks sit on the stop */
     uint32_t bottom_ms;       /* ... held this long */
     uint32_t stall_after_ms;  /* the count's judgement starts this far into a press (the motor's start) */
     uint32_t stall_window_ms; /* the count must move more than stall_counts over each such window */
     uint32_t stall_counts;
-    float raise_duty;         /* the logical up duty's size; 0: no raising; <= lift_pi.out_max */
+    float raise_duty;         /* the same for up; 0: no raising */
+    float duty_max;           /* the largest duty of a press, the DRIVE's clipped to it; <= 1 */
     int8_t sign;              /* on top of duty_sign[H], which a single-turn image leaves at +1 */
 } lift_lower_config;
 #endif
@@ -389,9 +392,11 @@ typedef struct drive {
 #if defined(FW_CORE_LIFT_OPEN)
     /* L2a-2: a cut lift's open-loop press (plan 3), down or up */
     bool lift_off_asked;      /* this DEGRADE ARM switched the lift off (LINK_ARM_LIFT_OFF): no lowering */
-    int8_t lower_on;          /* the last accepted DRIVE's press: -1 lower, +1 raise, 0 none */
+    int8_t lower_req;         /* the last accepted DRIVE's press: -1 lower, +1 raise, 0 none */
+    int8_t lower_on;          /* the press in force, taken from lower_req once a tick */
+    float lower_duty;         /* the duty that DRIVE gave (0: none, the board's own) */
     bool lower_stopped;       /* this press ended (cap, bottom): H off until a DRIVE without the bit */
-    uint64_t lower_since_us;  /* this press's first DRIVE */
+    uint64_t lower_since_us;  /* this press's first tick */
     bool lower_i_on;          /* the H current is at the bottom level, since lower_i_since_us */
     uint64_t lower_i_since_us;
     bool lower_ref_set;       /* the count's reference for the stall window */

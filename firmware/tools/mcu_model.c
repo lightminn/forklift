@@ -463,7 +463,7 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.lift_lower = (lift_lower_config){.duty = 0.06f, .press_max_ms = 3000u,
                                        .bottom_a = (float)FW_LIFT_HOME_BOTTOM_MA_MIN / 1000.0f, .bottom_ms = 100u,
                                        .stall_after_ms = 300u, .stall_window_ms = 200u, .stall_counts = 8u,
-                                       .raise_duty = 0.15f, .sign = 1}; /* raising: plan 2026-12-17, as the board */
+                                       .raise_duty = 0.15f, .duty_max = 0.5f, .sign = 1}; /* raising: plan 2026-12-17, as the board */
     /* mcu-link/2: a normal build with an e-stop input (the model's --estop-at-ms); no slew in
        effect and encoder limits loose enough for the model's own motion. The read-gap limit is
        the longest the 16-bit step stays unambiguous at the model's top speed (design 5). */

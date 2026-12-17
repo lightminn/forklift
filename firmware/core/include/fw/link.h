@@ -30,7 +30,8 @@
    a multi-turn lift image; every other image and state refuses it as bad_value */
 #define LINK_DRIVE_FLAG_LIFT_LOWER 0x02u
 /* lift by drive time (docs/plans/2026-12-17-lift-by-drive-time.md 2): raise them the same way and under the same
-   conditions; never with LIFT_LOWER or LIFT_HOLD */
+   conditions; never with LIFT_LOWER or LIFT_HOLD. With either bit lift_m is no height but the press's duty: 0 the
+   board's own, above 0 that size up to the board's cap */
 #define LINK_DRIVE_FLAG_LIFT_RAISE 0x04u
 
 typedef struct {
