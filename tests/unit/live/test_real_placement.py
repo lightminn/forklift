@@ -351,11 +351,11 @@ def test_the_next_missions_plans_know_the_pallet_put_down_before_it():
     assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": ELSEWHERE})[0] is None
     r.tick(30)
     r.say("mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
-    run_until(r, lambda rec: r.core.ms.phase == "lower")
+    run_until(r, lambda rec: any(w["kind"] == "withdraw_plan_blocked" for w in r.loop.warnings))
+    (told,) = [w for w in r.loop.warnings if w["kind"] == "withdraw_plan_blocked"]
+    assert told["blocking_pallets"] == ["P-S10-2"] and r.core.ms.phase == "transport"
     later = seen[one:]
     assert later and {n for _, n in later} == {("P-S10-2",)}
-    run_until(r, lambda rec: any(w["kind"] == "withdraw_plan_blocked" for w in r.loop.warnings))
-    assert r.loop.warnings[-1]["blocking_pallets"] == ["P-S10-2"]
 
 
 def test_an_answer_counts_for_the_question_it_was_given_to_and_never_for_the_next_missions():
