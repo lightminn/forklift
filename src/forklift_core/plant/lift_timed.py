@@ -89,6 +89,7 @@ class LiftTimedEstimator:
         self.table, self.duty_sign = table, -int(duty_sign) if table.reverse else int(duty_sign)
         self.height_m: float | None = None
         self.travel_m = 0.0  # driven since the height was last set
+        self.moved_s = 0.0  # all the time the forks were driven, every press's start delay off, whatever the height
         self.uncertain = False  # driven while no report was seen, or the board restarted, since then
         self.duty_differs = False  # driven at another duty than the table's since then: the speeds do not hold
         self._last: tuple | None = None  # (boot_id, mcu_time_us, direction)
@@ -128,6 +129,7 @@ class LiftTimedEstimator:
         delay = round(self.table.start_delay_s * 1e6)
         moved_us = max(0, self._press_us + dt - delay) - max(0, self._press_us - delay)
         self._press_us += dt
+        self.moved_s += moved_us * 1e-6
         if self.height_m is not None and moved_us:
             step = moved_us * 1e-6 * self.table.speed(way, loaded=loaded, volts=volts)
             self.height_m = min(max(self.height_m + way * step, 0.0), self.table.top_m)

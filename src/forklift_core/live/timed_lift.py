@@ -1,0 +1,158 @@
+"""The autonomous loop's lift when the board has no lift encoder (docs/plans/2026-12-17-lift-by-drive-time.md 4).
+
+One place answers "how high are the forks" (:meth:`TimedLift.of`): the encoder while it reads, else the height estimated
+from the drive time -- the one of that STATE, never the current one for an older STATE. :meth:`TimedLift.step` turns a
+goal height into presses. The floor is known only from the operator's own confirmations (:meth:`TimedLift.floor`): a
+press the board ended early is no evidence of it. With no measured table nothing here is active."""
+
+from __future__ import annotations
+
+import math
+from collections import OrderedDict
+
+from forklift_core.mcu_link.messages import FaultFlag, Mode
+from forklift_core.plant.lift_timed import H_CHANNEL, LOWER_EXTRA_S, LOWER_FACTOR, LiftPress, LiftTimedEstimator
+
+AT_GOAL_M = 0.004  # no press for less: a tick's worth of travel either way
+RELEASE_US = 150_000  # H off this long between two presses: the board has had a frame without the bit
+PRESS_US = 3_200_000  # a press asked for this long has ended on the board (its cap is 3 s), seen or not
+EXTRA_PRESSES = 4  # presses the board ended early, over the ones the time needs
+KEEP_STATES = 1000
+
+
+class TimedLift:
+    def __init__(self, table, *, duty_sign: int = 1):
+        self.table = table
+        self.est = None if table is None else LiftTimedEstimator(table, duty_sign=duty_sign)
+        self.press = LiftPress() if table is None else LiftPress(table.up_duty, table.down_duty, table.reverse)
+        self.active = False
+        self.lost = False  # the encoder read in this run and then stopped
+        self.short = False  # the last drive ended before the time it needed
+        self._cut_arm: tuple | None = None
+        self._read: float | None = None
+        self._heights: OrderedDict = OrderedDict()
+        self._drive: dict | None = None
+        self._loaded, self._volts = False, None
+
+    @property
+    def source(self) -> str:
+        return "drive_time" if self.active else "encoder"
+
+    @property
+    def height_m(self) -> float | None:
+        return self.est.height_m if self.active else self._read
+
+    @property
+    def error_m(self) -> float:
+        return self.est.error_m if self.active else 0.0
+
+    def floor(self) -> None:
+        """The operator confirmed the forks on the floor."""
+        if self.est is not None:
+            self.est.set_height(0.0)
+            if self._heights:
+                self._heights[next(reversed(self._heights))] = 0.0
+
+    def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
+        """Every STATE, in order."""
+        self._loaded, self._volts = bool(loaded), volts
+        reads = not (FaultFlag(int(state.fault_flags)) & FaultFlag.LIFT_SENSOR_INVALID) and math.isfinite(state.lift_m)
+        arm = (int(state.boot_id), int(state.arm_gen))
+        if self.est is None:
+            self._read = float(state.lift_m) if reads else None
+            return
+        if not reads and state.mode == Mode.ARMED:
+            self._cut_arm = arm  # the board keeps the axis cut for this arming
+        was = self.active
+        self.active = not reads or self._cut_arm == arm
+        if self.active and not was:
+            if self._read is not None:
+                self.est.set_height(self._read)
+                self.lost = True
+            self._drive = None
+        self._read = float(state.lift_m) if reads and not self.active else None
+        h = self.est.feed(state, loaded=self._loaded, volts=volts)
+        if not self.active:
+            self._drive = None
+            return
+        self._heights[(int(state.boot_id), int(state.mcu_time_us))] = h
+        while len(self._heights) > KEEP_STATES:
+            self._heights.popitem(last=False)
+        d = self._drive
+        if d is not None:
+            self._track(d, state)
+
+    def of(self, state) -> float:
+        """The fork height at ``state``; NaN when it is not known."""
+        h = self._heights.get((int(state.boot_id), int(state.mcu_time_us)), math.nan) if self.active else state.lift_m
+        return math.nan if h is None else float(h)
+
+    # ------------------------------------------------------------------ the presses
+    def _goal(self, goal_m: float) -> float:
+        return min(max(float(goal_m), 0.0), self.table.raise_limit_m)
+
+    def _start(self, goal: float, now_us: int) -> dict:
+        h = self.est.height_m
+        way = 1 if goal > h else -1
+        need = abs(goal - h) / self.table.speed(way, loaded=self._loaded, volts=self._volts)
+        if goal == 0.0:
+            need = need * LOWER_FACTOR + LOWER_EXTRA_S  # to the floor whatever the errors of the way up and down
+        each = max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
+        self.short = False
+        return {"goal": goal, "way": way, "need_s": need, "from_s": self.est.moved_s, "phase": "release",
+                "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / each) + EXTRA_PRESSES,
+                "ended": False}
+
+    def _track(self, d: dict, state) -> None:
+        """One STATE of the drive under way."""
+        if d["ended"]:
+            return
+        now, on = int(state.mcu_time_us), int(state.duty_e4[H_CHANNEL]) != 0
+        if d["phase"] == "press":
+            if self.est.moved_s - d["from_s"] >= d["need_s"]:
+                d.update(phase="off", since_us=now)
+            elif (d["ran"] and not on) or now - d["since_us"] >= PRESS_US:
+                d.update(phase="release", since_us=now)  # the board ended it, or a hold went between
+            d["ran"] = d["ran"] or on
+        if d["phase"] in ("release", "off"):
+            if on:
+                d["since_us"] = now
+            elif d["phase"] == "off":
+                d["ended"] = True
+            elif d["presses"] >= d["max"]:
+                d["ended"], self.short = True, True
+
+    def step(self, goal_m: float, state):
+        """The frame that takes the forks to ``goal_m`` now, ``(lift_mode, duty)``; None: no press (there, or between
+        two). Asked only with the wheels standing."""
+        if not self.active or self.est.height_m is None:
+            return None
+        goal, now = self._goal(goal_m), int(state.mcu_time_us)
+        d = self._drive
+        if d is None or d["goal"] != goal:
+            if abs(goal - self.est.height_m) <= AT_GOAL_M:
+                return None
+            d = self._drive = self._start(goal, now)
+            if int(state.duty_e4[H_CHANNEL]) == 0:
+                d["since_us"] = now - RELEASE_US  # nothing was running: the first press needs no gap
+        if d["ended"] or d["phase"] == "off":
+            return None
+        if d["phase"] == "release":
+            if int(state.duty_e4[H_CHANNEL]) != 0 or now - d["since_us"] < RELEASE_US:
+                return None
+            d.update(phase="press", since_us=now, ran=False, presses=d["presses"] + 1)
+        return self.press.frame(d["way"])
+
+    def done(self, goal_m: float) -> bool:
+        """The drive to ``goal_m`` is over and H is off (``short``: it ended before its time), or none was needed."""
+        if not self.active or self.est.height_m is None:
+            return False
+        goal, d = self._goal(goal_m), self._drive
+        if d is not None and d["goal"] == goal:
+            return d["ended"]
+        return abs(goal - self.est.height_m) <= AT_GOAL_M
+
+    def limit_s(self) -> float:
+        """The longest the drive under way may take: every press it may make, with the gaps."""
+        d = self._drive
+        return 0.0 if d is None else d["max"] * (PRESS_US + RELEASE_US) * 1e-6
