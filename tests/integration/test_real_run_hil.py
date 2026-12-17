@@ -108,6 +108,7 @@ class Console:
     def __init__(self, port):
         self.port, self.status, self.replies, self.lease, self.token, self.epoch = port, None, {}, None, None, None
         self.final, self.seen = None, []  # PR-c2: the session's real_final, and the status / final order received
+        self.drove, self.mission_ran, self.ended = False, False, None  # see note_start
         self._seq, self._rid = 0, 0
         self.loop = asyncio.new_event_loop()
         self._ready = threading.Event()
@@ -132,6 +133,7 @@ class Console:
                     await self.ws.send(json.dumps({"t": "echo", "session_epoch": self.epoch, "lease_id": self.lease,
                                                    "echo": {"state_seq": m.get("state_seq"), "token": m.get("token")}}))
                 elif m.get("t") == "real_status":
+                    self.note_start(m)
                     self.status = m
                     self.seen.append(("status", dict(m.get("mission") or {})))
                 elif m.get("t") == "real_final":
@@ -141,6 +143,27 @@ class Console:
                     self.replies[m["request_id"]] = m
         except Exception:  # noqa: BLE001 -- the runner closed the connection
             pass
+
+    def note_start(self, m):
+        """Whether the submitted mission ever drove and, when it ended before that, its first reason: the latch's, or
+        the mission's own end. A start tried again (PR #973, up to 30 s) keeps its mission active and the permit off
+        LATCHED, so it is no end until the retry gives up."""
+        from forklift_core.mission.commands import ACTIVE, FINAL
+
+        permit, mission = m.get("permit") or {}, m.get("mission") or {}
+        self.drove = self.drove or permit.get("state") == "DRIVING"
+        self.mission_ran = self.mission_ran or mission.get("status") in ACTIVE
+        if self.mission_ran and not self.drove and self.ended is None:
+            if permit.get("state") == "LATCHED":
+                self.ended = permit.get("reason") or "latched"
+            elif mission.get("status") in FINAL:
+                self.ended = mission.get("end_reason") or mission["status"]
+
+    def check_started(self):
+        """A test of a whole transport has nothing to wait for once its mission ended without ever driving (ws1 job
+        29594 stood 900 s after one): failed at once with the first reason. Not for a test of a refusal or cancel."""
+        if self.ended is not None:
+            raise AssertionError(f"the mission ended before it ever drove: {self.ended}")
 
     def ask(self, kind, /, timeout=10.0, **fields):
         from forklift_core.safety.arbiter import REAL_LEASED

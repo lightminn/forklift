@@ -15,7 +15,8 @@ import tempfile
 from pathlib import Path
 
 ENV = "FORKLIFT_LOOP_EVIDENCE"  # the same file as the teleop harness's to_ready evidence
-KEEP_ENV = "FORKLIFT_KEEP_RECORDS"  # a folder for the records of runs that stopped short of done (the ws1 wrapper sets it)
+# a folder for the records of runs that stopped short of done (the ws1 wrapper sets it)
+KEEP_ENV = "FORKLIFT_KEEP_RECORDS"
 KEEP_N = 5  # the newest ones stay (about 5-6 MB each)
 KEPT = "kept_by_rt_evidence.json"  # marks a folder this module made: only those are ever removed
 
@@ -37,7 +38,8 @@ def _line(head: dict, fields: dict) -> None:
 
 def run_end(name: str, end: dict, rows: list[dict], folder: Path) -> str | None:
     """How a run ended, on one line whatever the test's verdict: ``mission_done``, or the last phase it reached and why
-    it stopped there: the first latch, whether it ever moved, how long it stood and what it last waited for. A run that stopped short can still pass its test (the play comparison), and then nothing else
+    it stopped there: the first latch, whether it ever moved, how long it stood and what it last waited for.
+    A run that stopped short can still pass its test (the play comparison), and then nothing else
     would show it (lead 2026-12-17: a return_home stand had doubled a test's time unseen). Its record is kept under
     ``KEEP_ENV`` (the path is in the line and returned), the newest ``KEEP_N`` of them."""
     done = end.get("reason") == "mission_done"
@@ -65,7 +67,8 @@ def run_end(name: str, end: dict, rows: list[dict], folder: Path) -> str | None:
 
 def _standing(rows: list[dict], ticks: list[dict]) -> dict:
     """Whether the run ever moved, how long it stood at its end and what it last waited for. A run that never left its
-    start (a host stall while it prepared, ws1 job 29594) and one that stood on its way both wait out the deadline."""
+    start (the model stalled 55 ms while it prepared, ws1 job 29594) and one that stood on its
+    way both wait out the deadline."""
     poses = [(r["ns"], r["odom"]) for r in ticks if r.get("odom") and r.get("ns") is not None]
     moves = [b[0] for a, b in zip(poses, poses[1:], strict=False) if a[1] != b[1]]
     since = moves[-1] if moves else (poses[0][0] if poses else None)
