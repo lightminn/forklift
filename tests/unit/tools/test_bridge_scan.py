@@ -607,6 +607,16 @@ def test_the_permit_block_is_the_deciding_answers_and_is_logged_once_per_block()
     assert log("ok") == (None, False) and ns._block_key is None
     ns.answers = {1: (8, 0.0, fwd)}
     assert log("occupied") == (fwd, True)  # the same block again after it cleared
+    # a cycle held at 0 for another reason (a late scan, a late STATE) between two of one block: never let go, not new
+    for why in ("layer_pending", "state_delay_over_budget"):
+        ns.answers = {1: (9, 0.0, None)}
+        assert log(why) == (None, False)
+        ns.answers = {1: (10, 0.0, fwd)}
+        assert log("occupied") == (fwd, False)
+    ns.answers = {}
+    assert log(None) == (None, False)  # nothing asked (the stick let go): asked again, it is told again
+    ns.answers = {1: (11, 0.0, fwd)}
+    assert log("occupied") == (fwd, True)
 
 
 def test_a_poll_clears_the_cycles_permit_answers():

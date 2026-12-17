@@ -760,8 +760,11 @@ class ScanPermit:
 
     def log_permit_block(self, reason) -> tuple:
         """``(block, new)``: this cycle's block record (``permit_block``) and whether it starts or changes a block --
-        its reason, check, nearest cell or direction --, so the record carries it once per block."""
+        its reason, check, nearest cell or direction --, so the record carries it once per block. A cycle held at 0 for
+        another reason (a late scan, a late STATE) lets nothing go: the block goes on through it."""
         block = self.permit_block(reason)
+        if block is None and reason is not None and self.answers and min(v[1] for v in self.answers.values()) <= 0.0:
+            return None, False
         key = None if block is None else tuple(str(block.get(k)) for k in ("blocked", "check", "first_cell_xy_m",
                                                                            "direction"))
         new = key != self._block_key
