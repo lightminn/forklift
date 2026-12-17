@@ -3,9 +3,9 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { bindPickHeight, heightFields, heightRefusal } from "./pickheight.js";
+import { bindPickHeight, bindSupportSize, heightFields, heightRefusal, raisedDrops } from "./pickheight.js";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
-  placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
+  placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, standHit, startRearms, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
 const TARGETS_MS = 1000;
@@ -34,14 +34,21 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     return r;
   });
 
-  const height = bindPickHeight(m, { editable, send(surface_m) {
+  const heights = ["pallet", "drop"].map((item) => bindPickHeight(m, { item, editable, send(surface_m) {
     s.arm = null;
     say("");
-    return m.session.request("place", heightFields(status(), surface_m)).then((r) => {
+    return m.session.request("place", heightFields(status(), surface_m, item)).then((r) => {
       if (r?.t === "reject" && !heightRefusal(r.reason)) say(`받아들여지지 않았습니다 · ${rejectText(r.reason, r.detail)}`);
       return r;
     });
-  } });
+  } }));
+  const sizes = ["pallet", "drop"].map((item) => bindSupportSize(m, item, { editable, send(fields) {
+    s.arm = null;
+    say("");
+    return ask("place", fields);
+  } }));
+  const height = { render: () => [...heights, ...sizes].forEach((x) => x.render()), held: () => heights.some((x) => x.held()) || sizes.some((x) => x.waiting()),
+    waiting: () => [...heights, ...sizes].some((x) => x.waiting()), reset: () => heights.forEach((x) => x.reset()) };
 
   function place(item, pose, change) {
     s.arm = null;
@@ -188,7 +195,9 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       else {
         const items = shownItems(status(), m.session.targets, s.local);
         const gone = putHit(m.view, w, h, status(), at.x, at.y);
-        if (gone) { s.drag = { gone, down: at }; return true; }
+        if (gone) { s.drag = { gone: { item: "pallet", id: gone }, down: at }; return true; }
+        const stand = standHit(m.view, w, h, status(), at.x, at.y);
+        if (stand) { s.drag = { gone: { item: "support", id: stand }, down: at }; return true; }
         const hit = hitItem(m.view, w, h, items, at.x, at.y);
         if (!hit) return false;
         s.drag = { hit, down: at, pose: items[hit.item].pose };
@@ -214,7 +223,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       s.drag = null;
       if (d) {
         if (cancelled) s.local = null;
-        else if (d.gone) { if (click && editable()) ask("place", { item: "pallet", id: d.gone, pose: null }); }
+        else if (d.gone) { if (click && editable()) ask("place", { ...d.gone, pose: null }); }
         else if (d.moved && s.local) place(s.local.item, s.local.pose);
         else if (click) { const id = candidatePick(m.view, w, h, status(), at.x, at.y); if (id && s.step?.key === "pick") pick(id); }
         return true;
@@ -325,6 +334,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     }
     for (const i of ["pallet", "drop"]) $(`op-support-${i}`).parentElement.hidden = Boolean(p.pick_height); // the height row says both
     height.render();
+    $("op-drop-floor").hidden = raisedDrops(st);
     fill($("op-kind"), p.kinds ?? [], p.pallet?.kind ?? p.default_kind);
     $("op-kind").disabled = !on || !p.pallet;
     $("map").style.cursor = s.arm ? "crosshair" : s.hover ? (s.hover.part === "turn" ? "alias" : "move") : "";

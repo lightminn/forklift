@@ -2,7 +2,7 @@
 // forklift enters with its arrows, the turn handle, the judged path, the camera's stand and what the camera found. Drawn
 // after drawMap on the same canvas and view. Display only.
 import { worldToScreen } from "./mapview.js";
-import { cameraRegistration, candidateCentre, handlePoint, moveText, placementOf, putDown, putMark, shownItems, sizeOf } from "./placement.js";
+import { cameraRegistration, candidateCentre, handlePoint, moveText, placementOf, putDown, putMark, shownItems, sizeOf, standMark, standsOf, supportUnder } from "./placement.js";
 import { recognitionOf } from "./realrecognition.js";
 
 const COLOR = { pallet: "#f5a524", drop: "#60a5fa", found: "#34d399", stand: "#3b82f6", bad: "#ef4444", put: "#9aa4b2" };
@@ -73,6 +73,41 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     label("여기에 세우면 잘 보입니다", sx, sy + chassis.half_width_m * sc + 16, "#93c5fd");
   }
 
+  const cross = (mx, my) => { // the mark that takes one off the map
+    c.fillStyle = "#161a21";
+    c.strokeStyle = COLOR.put;
+    c.lineWidth = 2;
+    c.beginPath();
+    c.arc(mx, my, 9, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    for (const k of [1, -1]) { c.moveTo(mx - 3.5, my - 3.5 * k); c.lineTo(mx + 3.5, my + 3.5 * k); }
+    c.stroke();
+  };
+  const items = shownItems(status, targets, local);
+  const support = (q, color) => at(q.pose, () => {
+    const [d, wd] = [q.depth_m * sc, q.width_m * sc];
+    c.fillStyle = "rgba(154,164,178,0.10)";
+    c.strokeStyle = color;
+    c.lineWidth = 1.5;
+    c.setLineDash([2, 3]);
+    c.fillRect(-d / 2, -wd / 2, d, wd);
+    c.strokeRect(-d / 2, -wd / 2, d, wd);
+    c.setLineDash([]);
+  });
+  for (const stand of standsOf(status)) { // what they stood on, full or empty: the truck keeps off it
+    support(stand, COLOR.put);
+    const [x] = P(stand.pose[0], stand.pose[1]);
+    const [mx, my] = standMark(view, w, h, stand);
+    label(`받침 ${(stand.surface_m * 100).toFixed(0)} cm`, x, my + 14, COLOR.put);
+    if (editable) cross(mx, my);
+  }
+  for (const item of ["drop", "pallet"]) {
+    const under = supportUnder(status, item, items[item]?.pose);
+    if (under) support(under, COLOR[item]);
+  }
+
   for (const put of putDown(status)) { // what earlier missions put down, with the mark that takes it off the map
     const size = sizeOf(p);
     at(put.pose, () => {
@@ -85,20 +120,9 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     const [x, y] = P(put.pose[0], put.pose[1]);
     const [mx, my] = putMark(view, w, h, put.pose, size);
     label("내려놓은 팔레트", x, y + (y - my) + 14, COLOR.put);
-    if (!editable) continue;
-    c.fillStyle = "#161a21";
-    c.strokeStyle = COLOR.put;
-    c.lineWidth = 2;
-    c.beginPath();
-    c.arc(mx, my, 9, 0, Math.PI * 2);
-    c.fill();
-    c.stroke();
-    c.beginPath();
-    for (const k of [1, -1]) { c.moveTo(mx - 3.5, my - 3.5 * k); c.lineTo(mx + 3.5, my + 3.5 * k); }
-    c.stroke();
+    if (editable) cross(mx, my);
   }
 
-  const items = shownItems(status, targets, local);
   for (const item of ["drop", "pallet"]) {
     const it = items[item];
     if (!it) continue;

@@ -293,7 +293,7 @@ def test_the_pick_height_is_chosen_and_the_floor_is_one_put_downs():
     st = rig.v.real_status()["placement"]
     assert (st["pick_height"]["chosen_m"], st["pick_height"]["now_m"], st["start_bypass"]) == (0.12, 0.12, ["d5_pocket"])
     assert rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0], surface_m=0.2)["reason"] == "lift_plan:surface_too_high"
-    assert rig.ask("place", item="drop", id="D1", pose=[4.4, 1.0, 0.0], surface_m=0.1)["reason"] == "unsupported"
+    assert rig.ask("place", item="drop", id="D1", pose=[4.4, 1.0, 0.0], surface_m=0.2)["reason"] == "lift_plan:surface_too_high"
     rig.v.put_down = [{"id": "P1-2", "pose": [4.4, 3.0, 0.0]}]
     assert rig.v.real_status()["placement"]["pick_height"]["now_m"] == 0.0
     assert rig.ask("pallet_register", pallet_id="P1-2", pose=[5.4, 3.0, 0.0], surface_m=0.2)["t"] == "ack"
@@ -303,6 +303,26 @@ def test_the_pick_height_is_chosen_and_the_floor_is_one_put_downs():
     assert rig.ask("place", item="pallet", id="P1-2", pose=None)["t"] == "ack"  # raised now: confirmed again
     assert rig.v.start_bound is None and rig.v.register_serial > serial
     assert rig.ask("place", item="pallet", id="P1", pose=None, surface_m=False)["reason"] == "invalid"
+
+
+def test_a_pallet_put_on_a_support_is_picked_from_it_and_the_support_stays(rig):
+    """docs/plans/2026-12-17-raised-drop.md 2, 3, as the truck's own placement does."""
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    assert rig.ask("place", item="drop", id="D1", pose=[4.6, 1.2, -math.pi / 2], surface_m=0.1, support_m=[0.5, 0.6])["t"] == "ack"
+    st = rig.status()["placement"]
+    assert (st["drop_height"]["chosen_m"], st["support_size"]["drop"], st["stands"]) == (0.1, [0.5, 0.6], [])
+    rig.run(0.2)
+    rig.start()
+    rig.finish()
+    st = rig.status()["placement"]
+    (put,), (stand,) = st["put_down"], st["stands"]
+    assert put["surface_m"] == stand["surface_m"] == 0.1 and (stand["depth_m"], stand["width_m"]) == (0.5, 0.6)
+    assert rig.ask("place", item="drop", id="D1", pose=[3.6, 1.2, -math.pi / 2], surface_m=0)["t"] == "ack"
+    assert rig.ask("place", item="pallet", id="P1", pose=put["pose"])["t"] == "ack"
+    assert rig.status()["placement"]["pick_height"]["now_m"] == 0.1 and rig.status()["placement"]["pick_height"]["chosen_m"] == 0.0
+    assert rig.ask("place", item="support", id="none", pose=None)["reason"] == "unknown_support"
+    assert rig.ask("place", item="support", id=stand["id"], pose=None)["t"] == "ack" and rig.status()["placement"]["stands"] == []
+    assert rig.ask("place", item="support", id=stand["id"])["reason"] == "invalid"
 
 
 def _transporting(rig):

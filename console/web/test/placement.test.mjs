@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, shownMode, startLines, supportsFor } from "../js/placement.js";
+import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, putHit, putMark, registeredNow, shownItems, shownMode, standHit, standMark, startLines, supportsFor, supportUnder } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { runWarningRows } from "../js/realpanel.js";
 
@@ -337,6 +337,21 @@ test("a mission's own clean end is released by the next start; anything else ask
   const map = { pose: null, site_map: null };
   assert.equal(displayState({ ...latched({ start_rearms: true }), map }).mode_text, "대기");
   assert.equal(displayState({ ...latched({}), map }).mode_text, "정지됨");
+});
+
+test("a support is on the map with a mark of its own, and the placed item's is drawn under it", () => {
+  const s = base();
+  Object.assign(s.placement, { stands: [{ id: "support-1", pose: [5, 4, 0], depth_m: 0.5, width_m: 0.6, surface_m: 0.1 }],
+    drop_height: { chosen_m: 0.1, max_m: 0.162 }, support_size: { pallet: [0.4, 0.3], drop: [0.5, 0.6] } });
+  const [x, y] = standMark(view, W, H, s.placement.stands[0]);
+  near([x, y], [P(4.75, 3.7).x, P(4.75, 3.7).y]);
+  assert.equal(standHit(view, W, H, s, x + 3, y), "support-1");
+  assert.equal(putHit(view, W, H, s, x + 3, y), null);
+  const under = supportUnder(s, "drop", [6, 1, 0]);
+  near([under.pose[0] - 0.25], [6 - size.depth_m / 2]); // the front edges in line
+  assert.equal(supportUnder(s, "pallet", [4, 3, 0]), null); // on the floor
+  s.placement.drop_height = { chosen_m: 0, max_m: 0.162 };
+  assert.equal(supportUnder(s, "drop", [6, 1, 0]), null);
 });
 
 test("what was put down before is on the map with a mark that takes it off, unless something is placed over it", () => {
