@@ -91,7 +91,7 @@ class LiftTimedEstimator:
         self.travel_m = 0.0  # driven since the height was last set
         self.uncertain = False  # driven while no report was seen, or the board restarted, since then
         self.duty_differs = False  # driven at another duty than the table's since then: the speeds do not hold
-        self._last: tuple | None = None  # (boot_id, mcu_time_us, direction)
+        self._last: tuple | None = None  # (boot_id, mcu_time_us, direction, arm_gen)
         self._press_us = 0
 
     def set_height(self, height_m: float) -> None:
@@ -110,14 +110,15 @@ class LiftTimedEstimator:
         if way and abs(abs(duty) - 1e4 * (self.table.up_duty if way > 0 else self.table.down_duty)) > DUTY_TOL_E4:
             self.duty_differs = True
         boot, now = int(state.boot_id), int(state.mcu_time_us)
-        last, self._last = self._last, (boot, now, way)
+        arm = int(state.arm_gen)
+        last, self._last = self._last, (boot, now, way, arm)
         if last is None or last[0] != boot or now < last[1]:
             if last is not None:
                 self.uncertain = True
             self._press_us = 0
             return self.height_m
         dt = now - last[1]
-        if dt > REPORT_GAP_US:
+        if dt > REPORT_GAP_US or arm != last[3]:
             if way or last[2]:
                 self.uncertain = True
             self._press_us = 0

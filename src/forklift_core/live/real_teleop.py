@@ -2116,7 +2116,10 @@ class TeleopBridge:
         3), lift by drive time: the firmware takes the DRIVE flag only with the lift cut by its sensor (not switched
         off), upward only on an image that names ``ol=1``, downward before that only on a multi-turn one; any other
         DRIVE with it is a bad value, so the host checks each of those first."""
-        if not self.lift_open_board:
+        if self.lift_open_board:
+            if self.lift_press is None:
+                return "lift_timed_unreadable"  # which way the motor turns is written there
+        else:
             if way > 0:
                 return "board_no_raise"
             if self.lift_lower_calibration is None:
@@ -2199,8 +2202,8 @@ class TeleopBridge:
         lower_why = self._lower_blocker(out, active, held, pressing=True, way=lift_dir or -1)
         self._lower_why = self._lower_blocker(out, active, held, pressing=False)
         self._raise_why = self._lower_blocker(out, active, held, pressing=False, way=1)
-        if lower_why is not None and (lift_dir < 0 or released is False):
-            # L1 held while lowering may not run (lift off, a jog, settling, ...), or a lift button held without a
+        if lower_why is not None and (lift_dir != 0 or released is False):
+            # L1 or R1 held while its press may not run (lift off, a jog, settling, ...), or a lift button held without a
             # release (L1 with R1 sends 0, not released): it lowers only after a release (Codex L2a-2 r2 P1-2, r3 P1-2)
             self._lower_need_release = True
             self._lower_need_msg = msg
@@ -2254,7 +2257,7 @@ class TeleopBridge:
         st = self.host.state
         pressing = self._press_dir if s is not None and s.mode in OPEN_LOOP else 0
         v["raise"] = {"available": self._raise_why is None, "why": self._raise_why, "active": pressing > 0,
-                      "duty": self.lift_press.up_duty}
+                      "duty": None if self.lift_press is None else self.lift_press.up_duty}
         v["lower"] = {"available": self._lower_why is None, "why": self._lower_why,
                       "active": pressing < 0,
                       "calibration_mismatch": self.lift_lower_calibration is not None and st is not None

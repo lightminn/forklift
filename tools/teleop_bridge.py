@@ -493,14 +493,17 @@ class Bridge:
                                  "profile": self.profile.profile.name, "refused": why})
         return why
 
-    def _lift_press(self) -> LiftPress:
-        """The R1/L1 duties for a lift without its encoder, read at every arming: the operator's next try after
-        ``tools/hwday/lift_timed.py --up-duty`` needs no restart. A file that cannot be read keeps the board's own."""
+    def _lift_press(self) -> LiftPress | None:
+        """The R1/L1 duties and motor direction for a lift without its encoder, read at every arming: the operator's
+        next try after ``tools/hwday/lift_timed.py --up-duty`` needs no restart. A file that cannot be read keeps what
+        was read last; with nothing read yet, None: no press, since the direction is not known."""
         try:
-            return parse_lift_press(LIFT_TIMED_YAML.read_text(encoding="utf-8"))
+            self._lift_press_read = parse_lift_press(LIFT_TIMED_YAML.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
-            print(f"teleop_bridge: {LIFT_TIMED_YAML.name}: {error} -- R1/L1 at the default duties", file=sys.stderr)
-            return LiftPress()
+            kept = getattr(self, "_lift_press_read", None)
+            print(f"teleop_bridge: {LIFT_TIMED_YAML.name}: {error} -- "
+                  + ("R1/L1 off without a lift encoder" if kept is None else "R1/L1 as read before"), file=sys.stderr)
+        return getattr(self, "_lift_press_read", None)
 
     def _profile_step(self, now_ns: int, rec: dict, out) -> None:
         reading = self.core.reading

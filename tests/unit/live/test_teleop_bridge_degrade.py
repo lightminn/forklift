@@ -1842,6 +1842,30 @@ def test_the_duty_is_read_again_at_every_arming():
     assert r.bridge.lift_view()["raise"]["duty"] == 0.2
 
 
+@pytest.mark.parametrize("way", (1, -1))
+def test_a_button_held_through_a_blocker_never_starts_by_itself(way):
+    """Codex PR 2 r1 P1-1: held while the wheels settle, the console not saying whether it was released."""
+    r = open_rig()
+    r.run(30, teleop={**lifting(0, released=True), "speed_ratio": 0.5})
+    n = len(r.sent)
+    held = lifting(way, released=None)
+    r.run(150, teleop=held)
+    assert not any(m.lift_raise or m.lift_lower for m in drives(r, n))
+    r.run(3, teleop=lifting(0, released=True))
+    r.run(10, teleop=held)
+    assert any(m.lift_raise or m.lift_lower for m in drives(r, n))
+
+
+def test_no_press_without_its_settings():
+    """Codex PR 2 r1 P1-2: a file never read says nothing about which way the motor turns."""
+    r = open_rig(lambda: None)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(1, released=False))
+    assert not any(m.lift_raise or m.lift_lower for m in drives(r, n))
+    v = r.bridge.lift_view()
+    assert v["raise"]["why"] == v["lower"]["why"] == "lift_timed_unreadable" and v["raise"]["duty"] is None
+
+
 def test_r1_never_asks_an_older_board_to_raise():
     r = lower_rig()
     n = len(r.sent)
