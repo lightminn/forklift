@@ -1599,6 +1599,11 @@ class RealLoop:
             "record_close_pending": sorted(c["cid"] for c in self._closes.values()
                                            if int(now_ns) - c["since_ns"] >= RECORD_CLOSE_SHOWN_NS),
             "relocalize_generation": core.relocalize_generation(),
+            # whether the SLAM would take a [재위치 확인] (mock day 29797: 12 s of slam_not_ready); False only while a seed
+            # is on its way and waiting helps, None where it would not (a seed cancelled by a move: declare again)
+            "relocalize_ready": (None if core.relocalize_generation() is None
+                                 else self._source_accepts("relocalize_confirm")
+                                 or (None if self._source_accepts("relocalize_declare") else False)),
             "operator_start": None if start is None else self._start_shown(a, reg_why=reg_why),
             # U3b-2: what the D5 confirmation bound (pallet, revision, relocalization generation, region), or None
             "operator_start_binding": None if start is None or start.binding is None else dict(start.binding),
@@ -3078,6 +3083,8 @@ class RealLoop:
                         "faults": int(state.fault_flags), "reject": int(state.reject_reason),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
                         "max_age_s": float(self.host.cfg.state_max_age_s),
+                        # whether the wheels turned across a gap of these rows (lead 2026-12-17)
+                        "wheel_l": int(state.wheel_count_left), "wheel_r": int(state.wheel_count_right),
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
                         "battery_adc": state.battery_adc})
