@@ -66,13 +66,18 @@ def proven_height_m(c11_lift) -> float | None:
     return best
 
 
+# docs/plans/2026-12-17-raised-drop.md 0: off until its last PR, when the core lowers onto a support and the planning
+# keeps the truck off the supports; the S10-A file would open such a job past the page
+RAISED_DROP = False
+
+
 def plan_for(*, pick_m: float, drop_m: float, blades: tuple, travel_max_m: float, entry_height_m: float,
              base_carry_m: float, load_kg, lift_rate_mps: float) -> RealLift:
     """The plan and its warning; the C11 proof of the carry height is ``carry_refusal`` (the operating judgement's,
     where the record is read -- a HIL run's lift is the model's sensor, which does not wrap)."""
     if pick_m == 0.0 and drop_m == 0.0:
         return RealLift()
-    if drop_m > 0.0:
+    if drop_m > 0.0 and not RAISED_DROP:
         raise RealLiftRefused(["lift_plan:raised_drop_real_later"], {"drop_m": drop_m})
     geometry = LP.LiftGeometry(blade_bottom_m=float(blades[0]), blade_top_m=float(blades[1]),
                                stroke_m=float(travel_max_m), end_margin_m=END_MARGIN_M)
@@ -92,11 +97,11 @@ def plan_for(*, pick_m: float, drop_m: float, blades: tuple, travel_max_m: float
               "contact_offset_m": plan.contact_offset_m, "rise_pick_m": plan.rise_pick_m,
               "stroke_m": float(travel_max_m), "pocket_ceiling_m": float(entry_height_m), "blades_m": list(blades),
               "sag": None}
-    unproven = ["d5_floor_based", "no_s9a_tip_test", "conveyor_sweep_assumed"]
+    unproven = [*(["d5_floor_based"] if plan.pick_m > 0.0 else []), "no_s9a_tip_test", "conveyor_sweep_assumed"]
     if not (isinstance(lift_rate_mps, (int, float)) and lift_rate_mps <= BOARD_LIFT_RATE_MPS + 1e-12):
         unproven.append("lift_rate_above_board")
     warning = {"kind": "raised_surface_real", "pick_m": plan.pick_m, "carry_command_m": plan.carry_command_m,
-               "unproven": unproven}
+               **({"drop_m": plan.drop_m} if plan.drop_m > 0.0 else {}), "unproven": unproven}
     return RealLift(plan=plan, record=record, warnings=[warning])
 
 
@@ -128,17 +133,24 @@ class LiftInputs:
         out.record["measurements_sha256"] = self.measurements_sha256  # not C6-bound (plan 1.2, a limit)
         return replace(out, blades_xy=self.blades_xy)
 
-    def refusal(self, pick_m: float) -> str | None:
+    def refusal(self, pick_m: float, drop_m: float = 0.0) -> str | None:
         try:
-            self.lift_for(pick_m)
+            self.lift_for(pick_m, drop_m)
         except RealLiftRefused as err:
             return err.reasons[0]
         return None
 
     def max_pick_m(self) -> float:
         """The highest pick surface ``lift_for`` takes, to the millimetre below; 0 when none above the floor is."""
+        return self._highest(lambda m: self.refusal(m))
+
+    def max_drop_m(self) -> float:
+        """The same of the surface it is put on."""
+        return self._highest(lambda m: self.refusal(0.0, m))
+
+    def _highest(self, refusal) -> float:
         top = int(self.travel_max_m * 1000.0 + 1e-6)
-        return next((mm / 1000.0 for mm in range(top, 0, -1) if self.refusal(mm / 1000.0) is None), 0.0)
+        return next((mm / 1000.0 for mm in range(top, 0, -1) if refusal(mm / 1000.0) is None), 0.0)
 
 
 def carry_refusal(plan, c11_lift) -> list:

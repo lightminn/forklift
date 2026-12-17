@@ -328,6 +328,8 @@ export function palletConfirmTexts(status, registered = null) {
     // 17-a: a raised pick names its carry height (above lift_target_m) and the surface the pallet stands on
     Number.isFinite(load.carry_m) && Number(load.pick_surface_m) > 0
       ? `받침 ${num(load.pick_surface_m)} m 위 팔레트 · 운반 높이 ${num(load.carry_m)} m + 팔레트 높이까지 위 공간 비어 있음`
+      : Number.isFinite(load.carry_m) && Number(load.drop_surface_m) > 0
+      ? `${num(load.drop_surface_m)} m 받침에 놓음 · 운반 높이 ${num(load.carry_m)} m + 팔레트 높이까지 위 공간 비어 있음`
       : `승강 목표 ${num(load.lift_target_m)} m + 팔레트 높이까지 위 공간 비어 있음`,
     "빈 포크·승강 내림",
     `C11 에서 승인한 시험 팔레트 ${load.test_pallet ? String(load.test_pallet) : "—"}, 질량 ${num(load.pallet_mass_kg)} kg 이하`,
@@ -501,7 +503,7 @@ const WARN_TEXT = {
   withdraw_blocked: (w) => `포크 빼기 경로가 막혔습니다${byPallet(w)} · 포크가 물린 채라 현장 복구 절차로 마칩니다`,
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
   // 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md): a raised pick is tried with what is not yet proven named
-  raised_surface_real: (w) => `받침 ${Number(w.pick_m).toFixed(2)} m 위 팔레트 · 운반 높이 ${Number(w.carry_command_m).toFixed(2)} m · 미검증: ${(w.unproven ?? []).map((u) => RAISED_UNPROVEN[u] ?? u).join(", ")}`,
+  raised_surface_real: (w) => `${[Number(w.pick_m) > 0 ? `받침 ${Number(w.pick_m).toFixed(2)} m 위 팔레트` : "", Number(w.drop_m) > 0 ? `${Number(w.drop_m).toFixed(2)} m 받침에 놓음` : ""].filter(Boolean).join(" · ")} · 운반 높이 ${Number(w.carry_command_m).toFixed(2)} m · 미검증: ${(w.unproven ?? []).map((u) => RAISED_UNPROVEN[u] ?? u).join(", ")}`,
   insert_clearance_unmeasured: () => "받침 위 포켓 여유는 측정하지 않고 넣습니다 (기록됨)",
   // refusal bundle 2 (plan 4): the start and placement allowance
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")

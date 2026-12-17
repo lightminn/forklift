@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bindPickHeight, heightFields, heightNote, metres, rangeText } from "../js/pickheight.js";
+import { bindPickHeight, bindSupportSize, heightFields, heightNote, metres, raisedDrops, rangeText, spotOf, supportFields } from "../js/pickheight.js";
 import { faceText, nextStep } from "../js/placement.js";
 import { rejectText } from "../js/profile.js";
 
@@ -57,6 +57,66 @@ test("a raised pallet goes to the start without the camera's step", () => {
   seen.recognition.registration = { pallet_id: "P1", stage: "B", valid: true, targets_revision: 3, register_serial: 3, pose: [4, 3, 0] };
   const back = nextStep({ status: seen, targets: { targets_revision: 3, pallets: [], destinations: [] }, mine: true });
   assert.deepEqual([back.key, back.buttons[0].do], ["raised_again", "skip_camera"]); // registered on the full panel all the same
+});
+
+const raised = (h = {}, more = {}) => { const s = base(more); Object.assign(s.placement, { drop_height: { chosen_m: 0.1, max_m: 0.162, off: null, ...h }, support_size: { pallet: [0.4, 0.3], drop: [0.5, 0.6] }, stands: [] }); return s; };
+
+test("the drop's height has its own words, and shows only on a truck that puts pallets up there", () => {
+  assert.equal(raisedDrops(base()), false);
+  assert.equal(raisedDrops(raised({ chosen_m: 0, max_m: 0 })), false);
+  assert.equal(raisedDrops(raised()), true);
+  assert.equal(heightNote(raised({ chosen_m: 0 }), { refused: { cm: "25", reason: "lift_plan:surface_too_high" } }, "drop").text,
+    "25 cm: 승강이 닿지 않는 높이입니다 · 0–16.2 cm 까지 됩니다 · 지금은 바닥에 놓습니다");
+  assert.match(heightNote(raised(), { refused: { cm: "25", reason: "lift_plan:surface_too_high" } }, "drop").text, /지금은 10 cm에 놓습니다$/);
+  assert.deepEqual(heightFields(raised(), 0.1, "drop", [3, 1, 0]).pose, [3, 1, 0]); // moved, the status still from before
+  assert.equal(heightFields(raised(), 0.1, "drop", null).pose, null); // taken off, as well
+  assert.deepEqual([spotOf(raised(), "drop", [3, 1, 0]), spotOf(raised(), "drop", null)], [[3, 1, 0], null]);
+  assert.deepEqual(heightFields(raised(), 0.1, "drop"), { item: "drop", id: "D1", support: "drop_support", pose: [6, 1, 0], surface_m: 0.1 });
+});
+
+test("a pallet put up there is picked from there, whatever is chosen for the next", () => {
+  assert.match(heightNote(raised({}, { chosen_m: 0, now_m: 0.1 })).text, /10 cm에서 집습니다 · 다음 팔레트는 바닥$/);
+});
+
+test("a support's size goes with its item's spot; no size is no request", () => {
+  assert.deepEqual(supportFields(raised(), "drop", ["50", "62,5"]).support_m, [0.5, 0.625]);
+  for (const t of [["", "50"], ["5", "50"], ["50", "400"]]) assert.equal(supportFields(raised(), "drop", t), null);
+});
+
+test("the size row is there while its item is off the floor, and holds the start while on its way", async () => {
+  const inputs = [{ value: "" }, { value: "" }];
+  const on = {};
+  const note = { dataset: {} };
+  const form = { querySelectorAll: () => inputs, contains: (x) => inputs.includes(x), addEventListener: (k, f) => { on[k] = f; } };
+  globalThis.document = { getElementById: (id) => (id.endsWith("-note") ? note : form), activeElement: null, addEventListener: (k, f) => { on[`doc_${k}`] = f; } };
+  try {
+    const m = { session: { realStatus: raised() } };
+    let answer; let asked = 0; let sent;
+    const size = bindSupportSize(m, "drop", { editable: () => true, send: (f) => { [asked, sent] = [asked + 1, f]; return new Promise((ok) => { answer = ok; }); } });
+    size.render();
+    assert.deepEqual([form.hidden, inputs.map((i) => i.value)], [false, ["50", "60"]]);
+    on.focusout({ relatedTarget: null });
+    assert.equal(asked, 0); // as it is
+    inputs[0].value = "55";
+    on.focusout({ relatedTarget: inputs[1] });
+    assert.equal(asked, 0); // on to the other one: both go together
+    inputs[1].value = "65";
+    on.focusout({ relatedTarget: null });
+    assert.deepEqual([asked, size.waiting(), sent.support_m], [1, true, [0.55, 0.65]]);
+    answer({ t: "reject", reason: "mission_active" });
+    await new Promise((ok) => { setTimeout(ok, 0); });
+    assert.deepEqual([size.waiting(), inputs[0].value], [false, "50"]);
+    on.doc_pointerdown(); // on the start button: leaving the row refuses the size, and that press starts nothing
+    inputs[0].value = "55"; inputs[1].value = "9";
+    on.focusout({ relatedTarget: null });
+    assert.deepEqual([asked, size.waiting(), size.held(), note.dataset.tone], [1, false, true, "bad"]);
+    assert.match(note.textContent, /^55 × 9: .*10–300 cm 로 적으세요 · 지금은 50 × 60 cm$/);
+    on.doc_pointerdown();
+    assert.equal(size.held(), false);
+    m.session.realStatus = raised({ chosen_m: 0 });
+    size.render();
+    assert.equal(form.hidden, true);
+  } finally { delete globalThis.document; }
 });
 
 test("the reasons read as words elsewhere too", () => {
