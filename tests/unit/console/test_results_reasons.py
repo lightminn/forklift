@@ -155,3 +155,10 @@ def test_a_far_capture_bound_to_its_zone_has_its_own_explanation():
     assert head == "observe:all_candidates_exhausted:perception_no_pallet:no_expected_candidate"
     # the inside-the-circle, outside-the-rectangle variant (core: no_expected_candidate:outside_zone) too
     assert next(h for h in heads if (reason.replace("candidate:", "candidate:outside_zone:")).startswith(h)) == head
+
+
+def test_an_unanswered_arm_says_how_to_start_again():
+    heads = table_heads()
+    assert "real:arm_failed" in heads  # longer than "real:", so results.js picks it
+    line = next(x for x in (ROOT / "console/web/js/results.js").read_text().splitlines() if '"real:arm_failed"' in x)
+    assert "정지를 푼 뒤 다시 [시작]" in line
