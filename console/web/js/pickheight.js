@@ -51,20 +51,20 @@ export function heightNote(status, { refused = null, open = false } = {}, item =
 
 // The request a height becomes: the item's own spot again, or no spot yet. ``spot``: the one on its way to the vehicle,
 // which the status does not carry yet (null: taken off the map).
-const spotOf = (status, item, spot) => (spot === undefined ? placementOf(status)?.[item]?.pose ?? null : spot);
+export const spotOf = (status, item, spot) => (spot === undefined ? placementOf(status)?.[item]?.pose ?? null : spot);
 export function heightFields(status, surface_m, item = "pallet", spot = undefined) {
   return { ...placeFields(status, item, spotOf(status, item, spot)), surface_m };
 }
 
 // The support's depth and width as typed (cm), or null; and the request they become.
-export function supportFields(status, item, texts, spot = undefined) {
+export function supportFields(status, item, texts) {
   const v = texts.map((t) => metres(t));
   if (!v.every((x) => x !== null && x >= 0.1 && x <= 3)) return null;
-  return { ...placeFields(status, item, spotOf(status, item, spot)), support_m: v };
+  return { ...placeFields(status, item, spotOf(status, item)), support_m: v };
 }
 
 // The row of a support's size: there while its item is off the floor, on a vehicle that uses it.
-export function bindSupportSize(m, item, { editable, send, spot = () => undefined }) {
+export function bindSupportSize(m, item, { editable, send }) {
   const form = document.getElementById(`op-size-${item}`);
   const inputs = [...form.querySelectorAll("input")];
   const note = document.getElementById(`op-size-${item}-note`);
@@ -89,7 +89,7 @@ export function bindSupportSize(m, item, { editable, send, spot = () => undefine
     s.bad = "";
     if (!editable() || texts.join() === shown().join()) return render();
     s.sends += 1;
-    const fields = supportFields(status(), item, texts, spot());
+    const fields = supportFields(status(), item, texts);
     if (fields === null) {
       s.bad = `${texts.map((t) => t || "빈 칸").join(" × ")}: 깊이와 너비를 10–300 cm 로 적으세요 · 지금은 ${shown().join(" × ")} cm`;
       return render();

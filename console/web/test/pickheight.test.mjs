@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bindPickHeight, bindSupportSize, heightFields, heightNote, metres, raisedDrops, rangeText, supportFields } from "../js/pickheight.js";
+import { bindPickHeight, bindSupportSize, heightFields, heightNote, metres, raisedDrops, rangeText, spotOf, supportFields } from "../js/pickheight.js";
 import { faceText, nextStep } from "../js/placement.js";
 import { rejectText } from "../js/profile.js";
 
@@ -70,7 +70,7 @@ test("the drop's height has its own words, and shows only on a truck that puts p
   assert.match(heightNote(raised(), { refused: { cm: "25", reason: "lift_plan:surface_too_high" } }, "drop").text, /지금은 10 cm에 놓습니다$/);
   assert.deepEqual(heightFields(raised(), 0.1, "drop", [3, 1, 0]).pose, [3, 1, 0]); // moved, the status still from before
   assert.equal(heightFields(raised(), 0.1, "drop", null).pose, null); // taken off, as well
-  assert.deepEqual(supportFields(raised(), "drop", ["50", "60"], [3, 1, 0]).pose, [3, 1, 0]);
+  assert.deepEqual([spotOf(raised(), "drop", [3, 1, 0]), spotOf(raised(), "drop", null)], [[3, 1, 0], null]);
   assert.deepEqual(heightFields(raised(), 0.1, "drop"), { item: "drop", id: "D1", support: "drop_support", pose: [6, 1, 0], surface_m: 0.1 });
 });
 

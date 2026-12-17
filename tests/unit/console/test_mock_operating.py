@@ -100,6 +100,7 @@ def test_the_pallet_on_the_forks_goes_where_the_truck_stands(rig):
     rig.run(0.1)
     p, at = rig.status()["placement"], rig.v.pose
     x, y, yaw = p["pallet"]["pose"]
+    assert got["pose"] == p["pallet"]["pose"]  # as the truck answers: the page goes by it before the status comes
     assert math.hypot(x - at.x_m, y - at.y_m) == pytest.approx(geometry_of("bundled").axle_to_fork_tip_m - 0.177 + p["kinds"][0]["depth_m"] / 2, abs=0.01)
     assert yaw == pytest.approx(at.yaw_rad, abs=1e-3) and p["pallet"]["forks"] == {"depth_m": 0.177}
     assert p["check"]["reason"] == "on_truck"  # the page says to back out instead

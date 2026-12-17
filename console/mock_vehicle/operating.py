@@ -354,6 +354,8 @@ class OperatingVehicle(MockVehicle):
             self.registration["targets_revision"] = self.targets_revision
         self._start_check(item)
         out = {"placement_rev": self.placement_rev, "targets_revision": self.targets_revision}
+        if forks or gaps:  # measured by the truck: where, as the truck answers
+            out["pose"] = list(self.placed[item]["pose"])
         return self._reply(msg, **out, **({"register_serial": self.register_serial} if item == "pallet" else {}))
 
     def _pick_m(self) -> float:
