@@ -183,6 +183,13 @@ class SlamPoseEstimator:
 # --- plan v3: received/applied corrections, stop detection, sensor noise ------
 
 
+def correction_move(old, new, at) -> tuple[float, float]:
+    """How far the pose ``at`` (in the odometry frame: the truck's, or a pallet's as it was seen) moves on the map when
+    the correction ``old`` becomes ``new``: (m, rad)."""
+    (ax, ay, ayaw), (x, y, yaw) = compose(old, at), compose(new, at)
+    return float(np.hypot(x - ax, y - ay)), float(abs(wrap(yaw - ayaw)))
+
+
 class SlamPoseTracker:
     """map<-base for control from SLAM replies, in three modes (plan v3.4).
 
@@ -229,6 +236,7 @@ class SlamPoseTracker:
         self.received = None  # (map_from_odom, stamp_s, scan_id)
         self.applied = None
         self.version = 0
+        self.jump = self.jump_watch = self.jump_end = None  # ``watch_jumps``; how the last candidate ended
         self._hold_start = None
         self._hold_last = None
         self._stand = None  # (odom at the stand's start, travel before it) -- plan D15
@@ -254,7 +262,10 @@ class SlamPoseTracker:
             # Liveness only: the correction is the last processed one.
             self.received = (self.received[0], stamp, int(scan_id))
             if self.mode == "tracking":
-                self._apply_received()
+                if getattr(self, "jump", None) is not None:  # liveness: it says nothing about the candidate
+                    self.applied = (self.applied[0], *self.received[1:])
+                else:
+                    self._apply_received()
             self.skipped_replies += 1
             return
         if status != "processed":
@@ -276,7 +287,14 @@ class SlamPoseTracker:
     def _apply_received(self) -> None:
         """The received correction applied while tracking; within ``same_correction`` (``stand_correction`` at
         a stand) of the applied one only its stamp and scan id (a warm-up, a relocalization and a release apply the
-        received one as it is)."""
+        received one as it is). Under ``watch_jumps`` one past its limit waits for a second answer like it."""
+        verdict = self._jump_verdict()
+        if verdict == "wait":
+            self.applied = (self.applied[0], *self.received[1:])
+            return
+        if verdict == "confirmed":  # a stand does not keep it back
+            self.applied = self.received
+            return
         limit = limit_rad = getattr(self, "same_correction", 0.0)  # a tracker restored from an older record has none
         here = getattr(self, "stand_odom", None) if getattr(self, "stand_correction", None) is not None else None
         if here is not None:
@@ -289,6 +307,38 @@ class SlamPoseTracker:
                 return
         self.applied = self.received
 
+    def watch_jumps(self, at, limit: tuple[float, float] | None = None) -> None:
+        """From now a correction that moves the pose ``at`` (odometry frame) more than ``limit`` (m, rad) is not applied
+        until the next processed answer says the same within it (``jump``: the one waiting); one back near the applied
+        correction drops it, one elsewhere takes its place (docs/plans/2026-12-17-insert-follow-slam.md 3.3). Called
+        each tick with the pose of now; None: no watch, the candidate forgotten."""
+        self.jump_watch = None if at is None else (tuple(float(v) for v in at), (float(limit[0]), float(limit[1])))
+        if at is None:
+            self.jump = None
+
+    def _jump_verdict(self) -> str:
+        """The received correction against the watch: ``near`` the applied one, a jump said twice (``confirmed``), or a
+        new candidate (``wait``). A tracker restored from an older record has no watch."""
+        watch = getattr(self, "jump_watch", None)
+        if watch is None or self.applied is None:
+            return "near"
+        at, limit = watch
+
+        def near(a, b):
+            d, yaw = correction_move(a, b, at)
+            return d <= limit[0] and yaw <= limit[1]
+
+        new = self.received[0]
+        if near(self.applied[0], new):
+            self.jump_end = "dropped" if self.jump is not None else self.jump_end
+            self.jump = None
+            return "near"
+        if self.jump is not None and near(self.jump, new):
+            self.jump, self.jump_end = None, "confirmed"
+            return "confirmed"
+        self.jump = new
+        return "wait"
+
     def set_stand(self, odom_from_base) -> bool:
         """The truck stands at ``odom_from_base`` (None: it moves), after this tick's replies. As it starts to move,
         while tracking, a correction the stand kept back is applied at once, no reply waited for: True then."""
@@ -296,6 +346,8 @@ class SlamPoseTracker:
         self.stand_odom = None if odom_from_base is None else tuple(float(v) for v in odom_from_base)
         if was is None or self.stand_odom is not None or self.mode != "tracking" or self.received is None:
             return False
+        if getattr(self, "jump", None) is not None or self._jump_verdict() == "wait":
+            return False  # a jump is an answer's to confirm, never the motion's
         before, self.applied = self.applied, self.received
         return before[0] != self.applied[0]
 
@@ -308,6 +360,7 @@ class SlamPoseTracker:
         replies' time order keep going). Every processed reply meanwhile becomes ``applied`` whatever its scan id."""
         self.mode = "warming_up"
         self._hold_start = self._hold_last = self._stand = None
+        self.watch_jumps(None)
         self.hold_travel_m = 0.0
         self._relocalizing = True
 
@@ -322,6 +375,7 @@ class SlamPoseTracker:
         if self.mode != "tracking":
             raise ValueError("can only hold while tracking")
         self.mode = "holding"
+        self.watch_jumps(None)
         self._hold_start = tuple(float(v) for v in odom_from_base)
         self._hold_last = self._hold_start
         self._stand = None

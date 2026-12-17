@@ -1,0 +1,266 @@
+"""The registered pallet's insert follows the SLAM to its end (docs/plans/2026-12-17-insert-follow-slam.md): with the steering's
+play the motor's angle is not the wheels', and 1.4 m held on the odometry ended 17 cm off inside the pallet (mock day run 29597)."""
+
+import math
+
+import pytest
+from forklift_core.live import real_autonomy as ra
+from real_loop_rig import PALLET, Plan, Rig
+
+FOLLOW = {"known_approach_late_hold": True, "known_insert_follow": True}
+TIP_M = 1.29
+FACE_X = PALLET[0] - 0.3
+APPROACH_X, INSERT_X = FACE_X - 0.10 - TIP_M, FACE_X - TIP_M + 0.33
+
+
+def rig(bypass=True, margin=0.045, **options):
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, plan=Plan(APPROACH_X, INSERT_X),
+            core_options={**FOLLOW, **options})
+    if bypass:
+        r.loop.bypass.add("d5_pocket")
+    r.core.insert_side_margin_m = margin
+    r.start()
+    r.submit()
+    return r
+
+
+def ended(r):
+    return r.permit.state == ra.LATCHED or r.core.commands.end_reason is not None
+
+
+def run_until(r, cond, limit=8000):
+    for _ in range(limit):
+        rec = r.tick()
+        if cond(rec):
+            return rec
+    raise AssertionError(f"not reached: phase {r.core.ms.phase} end {r.core.commands.end_reason} permit {r.permit.state} "
+                         f"mode {r.tracker.mode}")
+
+
+def to_lift(r):
+    run_until(r, lambda rec: r.core.ms.phase == "lift" or ended(r))
+    assert r.core.ms.phase == "lift", (r.core.ms.phase, r.core.commands.end_reason)
+
+
+def holds(r):
+    return [(h["phase"], h["event"]) for h in r.core.slam["holds"]]
+
+
+def test_the_hold_begins_at_the_lift():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    assert r.core.docking_follows_slam() is True and r.tracker.mode == "tracking" and holds(r) == []
+    to_lift(r)
+    assert holds(r) == [("lift", "hold")] and r.tracker.mode == "holding"
+    assert r.core.hold_mission_id == r.core.commands.mission_id
+
+
+def test_a_correction_inside_the_pocket_is_followed():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    r.slam.correction = (0.0, 0.005, 0.0)
+    r.tick(12)
+    assert r.tracker.applied[0] == (0.0, 0.005, 0.0) == tuple(r.core.obstacle["applied"])
+    to_lift(r)
+
+
+def test_only_the_insert_looks_further_ahead():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    assert r.core.trackers["insert"].config.lookahead_m == 0.60 and r.core.trackers["approach"].config.lookahead_m == 0.28
+
+
+@pytest.mark.parametrize("bypass, option", [(False, True), (True, False)])
+def test_with_the_pocket_check_on_or_the_option_off_the_hold_is_as_before(bypass, option):
+    r = rig(bypass=bypass, known_insert_follow=option)
+    to_lift(r)
+    assert r.core.docking_follows_slam() is False
+    assert holds(r) == [("approach", "hold")] and r.core.trackers["insert"].config.lookahead_m == 0.28
+
+
+def test_a_jump_stands_and_is_dropped_when_not_said_again():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < 0.3)
+    r.slam.correction = (0.0, 0.04, 0.0)
+    run_until(r, lambda rec: r.tracker.jump is not None, limit=20)
+    r.slam.correction = (0.0, 0.0, 0.0)
+    r.tick(2)
+    assert r.core.slam_jump_why() == "slam_jump"
+    run_until(r, lambda rec: r.tracker.jump is None, limit=20)
+    assert r.tracker.applied[0] == (0.0, 0.0, 0.0)
+    assert [e["how"] for e in r.core.state["slam_jumps"]] == ["dropped"]
+    to_lift(r)
+
+
+def test_a_jump_said_twice_is_followed():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    r.slam.correction = (0.0, 0.025, 0.0)
+    run_until(r, lambda rec: r.tracker.applied[0] == (0.0, 0.025, 0.0), limit=40)
+    assert [e["how"] for e in r.core.state["slam_jumps"]] == ["confirmed"]
+    to_lift(r)
+
+
+def test_answers_that_never_agree_end_the_insert():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    for k in range(400):
+        r.slam.correction = (0.0, 0.05 if (k // 5) % 2 else -0.05, 0.0)
+        r.tick()
+        if ended(r):
+            break
+    assert "insert_slam_jump" in str(r.core.commands.end_reason), r.core.commands.end_reason
+    assert r.tracker.applied[0] == (0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("phase", ["approach", "insert"])
+def test_a_place_missed_sideways_at_the_end_is_warned_and_the_mission_goes_on(phase):
+    """The tracker arrives within 8 mm only; a correction of the last centimetres left it standing for good."""
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == phase and r.core.trackers[phase].remaining_to_goal_m() < 0.02)
+    r.slam.correction = (0.0, 0.015, 0.0)
+    to_lift(r)
+    rows = r.core.state.get("endpoint_off_tolerance", [])
+    assert [q["phase"] for q in rows] and rows[0]["phase"] == phase and rows[0]["position_error_m"] > 0.008
+
+
+def test_forks_beside_the_pocket_before_the_insert_end_the_mission_with_the_cargo_free():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "approach" and r.core.trackers["approach"].remaining_to_goal_m() < 0.03)
+    for k in range(4):
+        r.slam.correction = (0.0, 0.015 * (k + 1), 0.0)
+        r.tick(6)
+    run_until(r, lambda rec: ended(r) or r.core.ms.phase == "insert")
+    assert r.core.ms.phase != "insert" and r.core.commands.end_reason == "insert_side_margin:before"
+    assert r.core.cargo.relation == "free" and not r.core.cargo.pocket_entered and r.core.field_recovery is None
+    r.tick(50)
+    pallet = next(iter(r.core.targets.pallets.values()))  # still placed where the operator put it, as is the drop
+    assert pallet.state != "unknown" and (pallet.pose.x_m, pallet.pose.y_m) == pytest.approx(PALLET[:2])
+    assert r.core.targets.destinations
+
+
+def test_forks_outside_the_margin_in_the_pocket_stop_for_the_field_recovery():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < 0.2)
+    for k in range(4):
+        r.slam.correction = (0.0, 0.016 * (k + 1), 0.0)
+        r.tick(6)
+    run_until(r, lambda rec: ended(r), limit=100)
+    assert r.core.commands.end_reason == "insert_side_margin:inside"
+    row = r.core.state["insert_side"]
+    assert row["side_m"] > 0.045 == row["margin_m"]
+
+
+def test_a_margin_nobody_knows_is_warned_once_and_limits_nothing():
+    r = rig(margin=None)
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    for k in range(4):
+        r.slam.correction = (0.0, 0.016 * (k + 1), 0.0)
+        r.tick(6)
+    to_lift(r)
+
+
+def test_the_side_is_the_worst_of_the_tips_and_the_face():
+    from forklift_core.mission.insert_follow import fork_side_m
+
+    pallet = (3.0, 0.0, 0.0)
+    tips, face = fork_side_m((1.71, 0.01, 0.0), pallet, tip_m=1.29, pallet_depth_m=0.6)
+    assert tips == pytest.approx(0.01) == face
+    yaw = math.radians(2.0)
+    tips, face = fork_side_m((1.71, 0.0, yaw), pallet, tip_m=1.29, pallet_depth_m=0.6)
+    assert tips == pytest.approx(1.29 * math.sin(yaw)) and face == pytest.approx(0.99 * math.tan(yaw))
+    # the pallet turned by half a turn is entered from its other side: the same line
+    tips, face = fork_side_m((1.71, 0.01, 0.0), (3.0, 0.0, math.pi), tip_m=1.29, pallet_depth_m=0.6)
+    assert abs(tips) == pytest.approx(0.01) == abs(face)
+
+
+def test_a_slam_gone_quiet_in_the_pocket_stands_and_goes_on_with_its_return():
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < 0.3)
+    r.slam.auto = False
+    r.tick(60)
+    x0 = r.loop.odom_pose[0]
+    r.tick(40)
+    assert r.loop.odom_pose[0] == pytest.approx(x0, abs=1e-4) and not ended(r)
+    r.slam.auto = True
+    to_lift(r)
+
+
+def test_the_real_run_follows():
+    from forklift_core.live.real_run import core_options
+
+    assert core_options({"drive_acceleration_mps2": 0.3}, 0.2)["known_insert_follow"] is True
+
+
+def emitted(r):
+    rows, was = [], r.loop._emit  # noqa: SLF001
+    r.loop._emit = lambda row: (rows.append(row), was(row))[1]  # noqa: SLF001
+    return rows
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+def test_the_answers_of_the_approach_and_the_insert_are_recorded_held_or_followed(bypass):
+    r = rig(bypass=bypass)
+    rows = emitted(r)
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    r.slam.correction = (0.0, 0.004, 0.0)
+    to_lift(r)
+    got = [q for q in rows if q["t"] == "docking_slam"]
+    assert {q["phase"] for q in got} == {"approach", "insert"}
+    last = got[-1]
+    assert last["received"] == [0.0, 0.004, 0.0] and last["jump"] is False
+    assert last["applied"] == ([0.0, 0.004, 0.0] if bypass else [0.0, 0.0, 0.0])
+    assert last["mode"] == ("tracking" if bypass else "holding") and len(last["rear"]) == 3 and "odom" in last
+
+
+def test_the_gyro_is_recorded_raw_from_the_approach_to_the_lift():
+    class Gyro:
+        on, n = False, 0
+
+        def keep_gyro(self, on):
+            self.on = on
+
+        def drain_gyro(self):
+            self.n += 40
+            return [(k, None, 0.0, 0.0, 0.01) for k in range(self.n - 40, self.n)] if self.on else []
+
+    r = rig()
+    rows, g = emitted(r), Gyro()
+    r.loop.gyro_source = g
+    run_until(r, lambda rec: r.core.ms.phase == "approach")
+    to_lift(r)
+    r.tick(3)
+    got = [q for q in rows if q["t"] == "imu_gyro"]
+    assert {q["phase"] for q in got} >= {"approach", "insert"} and g.on is False
+    assert all(len(s) == 5 for q in got for s in q["samples"])
+    n = [s[0] for q in got for s in q["samples"]]
+    assert n == sorted(n) and len(got) < len(n)  # batched
+
+
+def test_the_margin_is_the_recognitions_fork_fit():
+    from types import SimpleNamespace
+
+    from forklift_core.live.real_loop import insert_side_margin
+
+    fit = SimpleNamespace(ready=True, m_eff_m=0.045)
+    assert insert_side_margin(SimpleNamespace(fork_fit=fit)) == 0.045
+    assert insert_side_margin(None) is None and insert_side_margin(SimpleNamespace(fork_fit=None)) is None
+    assert insert_side_margin(SimpleNamespace(fork_fit=SimpleNamespace(ready=False, m_eff_m=-0.01))) is None
+
+
+def test_the_run_argument_turns_it_off():
+    from forklift_core.live.real_run import core_options
+
+    assert core_options({"drive_acceleration_mps2": 0.3}, 0.2, insert_follow=False)["known_insert_follow"] is False
+
+
+def test_the_status_says_whether_the_next_registered_pallets_insert_follows():
+    r = rig()
+    r.tick(1)
+    assert r.loop.real_status(r.now)["insert_follow"] == {"on": True, "why": None}
+    r = rig(bypass=False)
+    r.tick(1)
+    assert r.loop.real_status(r.now)["insert_follow"] == {"on": False, "why": "d5_pocket_on"}
+    r = rig(known_insert_follow=False)
+    r.tick(1)
+    assert r.loop.real_status(r.now)["insert_follow"] == {"on": False, "why": "switched_off"}

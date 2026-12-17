@@ -77,6 +77,13 @@ LOWERING = ("lower", "settle")
 OWNER_LOST = "send:recovery_owner_lost"  # the recovery guard's not_owner as the gate's ① (P4b §1-3 ⓑ)
 
 
+def insert_side_margin(setup) -> float | None:
+    """The forks' room to the pocket's walls on each side (m) from the recognition setup's fork fit -- the pallet's spec
+    and the fork setting in use; None: no setup, no fit or one that does not fit."""
+    fit = getattr(setup, "fork_fit", None)
+    return float(fit.m_eff_m) if fit is not None and fit.ready and fit.m_eff_m is not None else None
+
+
 def recovery_verdict(reason: str, *, kind: str, booked_kind: str | None, booked_speed: float | None,
                      continuing: bool) -> tuple | None:
     """The durable recovery record's send guard result for one piece as the gate's (reason, class), or None to pass
@@ -564,6 +571,9 @@ class RealLoop:
             raise ValueError("imu_watch and imu_source go together")
         self.watch = safety  # the real safety watch (currents and wheels, design 3)
         self.imu_watch, self.imu_source, self.imu_policy = imu_watch, imu_source, imu_policy
+        # the raw gyro for the record (``ImuSource.keep_gyro``), judged by nothing: the run sets it, qualified or not
+        self.gyro_source = None
+        self._gyro_on, self._gyro_ns = False, 0
         self.imu_backlog = False  # the last IMU read reached its per-call cap (6a-2b design 10.7)
         self.imu_gen_unknown = False  # the last read could not ask the source's generation (PR 7 design 5)
         self._imu_wait_until: dict = {}  # mission id -> the baseline's wait deadline (host ns), set once
@@ -700,6 +710,7 @@ class RealLoop:
 
             self.recognition = Recognition(recognition, session=f"run-{int(start_ns)}", approved=True,
                                            emit=self._emit, evidence_pending=bool(operating))
+            core.insert_side_margin_m = insert_side_margin(recognition)
             self.recognition.c_preflight = self._c_region_why  # 10b-3a-ii: a C row shows the region check too
             # Codex 10b-1 round 1 P1-1: a submit is classified by the origin it was sent under, before it is queued
             link.a.submit_admit = self._submit_admit
@@ -1062,6 +1073,12 @@ class RealLoop:
                 or self._frame_mission.get(int(frame.seq) & 0xFFFF) != ir["mission_id"]:
             return {}
         return {"recovery_id": ir["recovery_id"], "mission_id": ir["mission_id"]}
+
+    def _insert_follow_view(self) -> dict:
+        """docs/plans/2026-12-17-insert-follow-slam.md: ``MissionCore.docking_follows_slam`` before there is a mission."""
+        why = "switched_off" if not getattr(self.core.options, "known_insert_follow", False) else \
+            "d5_pocket_on" if "d5_pocket" not in self.bypass else None
+        return {"on": why is None, "why": why}
 
     def _shown_bypass(self, bypass=None) -> set:
         """The bypass set as told and recorded: the session's (this tick's by default) with the declaration's mark."""
@@ -1532,6 +1549,8 @@ class RealLoop:
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
             "bypassed": sorted(self._shown_bypass(self.bypass)),
+            # whether a registered pallet's insert, submitted now, follows the SLAM to its end; else why not
+            "insert_follow": self._insert_follow_view(),
             "mode": a.mode,
             "relocalize": dict(self.relocalize_status),  # 5c-2 (6, 8): the last attempt's, kept after the close
             # PR 7 design 6.1, 2: the latch itself and whether it blocks now (the slam bypass off) -- the console's
@@ -2055,6 +2074,7 @@ class RealLoop:
         passed = self._filter_replies(t, raw)
         tr = self._tracker()
         self.core.slam_replies(t, passed, loaded)
+        self._docking_rows(now_ns, t, passed)
         if any(it[0].status == "processed" for it in passed):
             # refusal bundle 1 (plan 2.4; Codex impl rounds 1-2 P1): the clock once the tracker has taken this read's
             # processed reply into ``received`` -- no earlier than its receipt; the stale wait ends only on one taken in
@@ -2065,6 +2085,37 @@ class RealLoop:
         last = next((it[0] for it in reversed(passed) if it[0].status == "processed"), None)
         if last is not None and tr is not None and getattr(tr, "mode", None) != "holding":
             self.provenance = (self.epoch, getattr(last, "attempt", None), int(last.scan_id), _evidence(last)[0])
+
+    GYRO_BATCH_S = 0.2
+
+    def _docking_rows(self, now_ns: int, t: float, passed) -> None:
+        """docs/plans/2026-12-17-insert-follow-slam.md 3.6: what the SLAM said and the gyro measured on the approach and
+        the insert, held or followed -- ``docking_slam`` per processed answer, ``imu_gyro`` in batches of raw samples.
+        Records only."""
+        tr, phase = self._tracker(), self.core.ms.phase
+        on = phase in ("approach", "insert")
+        gyro, keep = self.gyro_source, getattr(self.gyro_source, "keep_gyro", None)
+        if keep is not None:
+            if on and not self._gyro_on:
+                self._gyro_on, self._gyro_ns = True, int(now_ns)
+                keep(True)
+            elif self._gyro_on and (not on or now_ns - self._gyro_ns >= int(self.GYRO_BATCH_S * 1e9)):
+                samples = gyro.drain_gyro()
+                if samples:
+                    self._emit({"t": "imu_gyro", "ns": int(now_ns), "phase": phase, "samples": [list(v) for v in samples]})
+                self._gyro_ns = int(now_ns)
+                if not on:
+                    self._gyro_on = False
+                    keep(False)
+        last = next((it[0] for it in reversed(passed) if it[0].status == "processed"), None)
+        if not on or last is None or tr is None or getattr(tr, "applied", None) is None:
+            return
+        odom = [float(v) for v in self.core.hooks.slam_odom_base()]
+        rear = None if self._rear_now is None else [float(v) for v in self._rear_now]
+        self._emit({"t": "docking_slam", "ns": int(now_ns), "time_s": float(t), "phase": phase,
+                    "scan_id": int(last.scan_id), "stamp_s": float(last.stamp_s),
+                    "received": [float(v) for v in tr.received[0]], "applied": [float(v) for v in tr.applied[0]],
+                    "jump": getattr(tr, "jump", None) is not None, "mode": tr.mode, "odom": odom, "rear": rear})
 
     def _start_gap(self, rear):
         """(distance m, |yaw| rad) of a rear-axle pose from the registered start."""
@@ -5347,6 +5398,15 @@ class RealLoop:
                     rec.branch, rec.reason = fd_end_, fd_end_
                     self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
                     return
+                dock_end_ = core.docking_end(t, rear, tracking)
+                if dock_end_ is not None:
+                    # docs/plans/2026-12-17-insert-follow-slam.md 3: the forks outside the pocket's margin or the SLAM's
+                    # answers never agreeing -- before this tick's arrival, wheels 0 in this tick
+                    cmds.terminate(dock_end_[0], t, dock_end_[1])
+                    self._mark_stop()
+                    rec.branch, rec.reason = dock_end_[1], dock_end_[1]
+                    self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                    return
                 if (core.mission_kind == "B" and ms.phase == "approach" and self.frozen is not None
                         and self.frozen.kind == "B" and self._b_off_path(rear)):
                     # 10b-2: B's own path bounds (cross-track, heading to the local segment) -- the mission ends,
@@ -5364,6 +5424,8 @@ class RealLoop:
                         and rca.remaining_s(self.run_deadline_ns, int(self.clock())) < self.insert_time_min_s):
                     # U3b-1 (plan 2.2): too little run time for the insert -- its entry is withheld, a wait frame
                     arrival_wait = "run_time_short:insert"
+                elif tracking.status == "arrived" and (core.slam_jump_why() or core.insert_side_why()) is not None:
+                    arrival_wait = core.slam_jump_why() or core.insert_side_why()  # the next answers say first
                 elif tracking.status == "arrived":
                     self._stop_clock_close(t)  # PR-b 4+0: an end stall's wait ends with the arrival
                     self._ls_leg_end = self.loaded()  # C2b: a planned loaded leg end's deceleration

@@ -1,0 +1,87 @@
+# The registered pallet's insert follows the SLAM to its end
+
+Lead 2026-12-17, from mock day run 29597: with the steering play of the real truck (half 0.0585 rad, the wheels standing while the motor
+turned, 2026-12-08) and no compensation entry, the truck went into the pallet 5.3 deg and 17 cm (fork tips) off and believed itself straight.
+
+## 1. What happened
+
+The SLAM correction is held from 1.46 m before the insert's end (``late_approach_hold``: the D5 straight + 0.20 m), and from there the pose
+is the wheels' way and the **motor** angle. The wheels stood at -0.052 rad with the motor at 0. On the real truck nothing else looks at the
+alignment there: D5 runs under its bypass (its error budget is null) and near tracking is off.
+
+Until the hold the robot's yaw was within 0.22 deg of the truth; when the hold was released the correction jumped 2.4 deg and the error was
+0.02 deg. The SLAM knew.
+
+## 2. Choice, by calculation
+
+``docs/validation/2026-12-17-insert-drift/play_var.py``: the real ``RearAxlePathTracker`` on a plant with that play (it gives run 29597's
+-5.33 deg back as -5.36), the bundled pallet (42 face, forks 19.0 cm apart, margin 4.6 cm a side; insert run 0.28 m), 54 starts x 2, driven at a constant speed, an end ``failed`` by the
+follower taken as the leg's end. Largest
+true side of the fork tips in the pocket, median / max mm (over 46 mm of 108):
+
+| SLAM error | held at the insert | followed, lookahead 0.28 | followed, 0.60 in the insert |
+|---|---|---|---|
+| as recorded on the mock days (side sd 4.5 mm, yaw 0.08 deg) | 11 / 49 (1) | 7 / 25 (0) | 11 / 32 (0) |
+| x 2 | 19 / 75 (12) | 12 / 36 (0) | 13 / 40 (0) |
+| x 3 | 26 / 92 (23) | 17 / 49 (4) | 11 / 51 (1) |
+| + 20 mm side for good | 19 / 61 (8) | 20 / 42 (0) | 18 / 44 (0) |
+| + 30 mm side for good | 25 / 68 (9) | 29 / 50 (1) | 25 / 55 (7) |
+| leaning 10 mm, 0.25 deg for ~3 s | 44 / 100 (54) | 34 / 98 (26) | 28 / 80 (23) |
+| a jump of 30 mm in the pocket | 11 / 49 (1) | 54 / 70 (100) | 19 / 33 (0) |
+
+Followed with the insert's lookahead 0.60 m: the play is steered out, the steering moves as little as today (0.04 rad median), and a jump
+does not swing the forks. A hold keeps whatever single error the SLAM had as it began. The real LiDAR's moving error is not known: a lean
+of 10 mm for seconds is already too much for any of the three (the camera's re-measurement before the insert is 실차-인식's).
+
+Receiving the SLAM slowly instead (``play_slow.py``, a low-pass of 1-5 s on the applied correction) is no better: leaning 10 mm for 3 s, 23 of
+108 over the margin followed, 24-44 slowly; with the gyro for the heading 9-15. It waits for the gyro's day-1 record.
+
+The held truck's A2M12 (``stand_icp.py``, three standing records of 2026-11-17 and 2026-12-07, 175 s each, ICP to the record's own map): a
+side sd of at most 1.4 mm and 0.05 deg, the 3 s mean within 1.2 mm and 0.06 deg -- no lean at a stand. Moving is not measured.
+
+## 3. What changes
+
+Option ``known_insert_follow`` (``core_options``: on; ``--insert-follow-slam off``: as before; a recorded run or Isaac without it: as before)
+and only where ``late_approach_hold()`` holds (an A mission on the operator's map pose), the truck is real **and** ``d5_bypassed``.
+``MissionCore.docking_follows_slam()`` says it, alone; ``real_status.insert_follow`` tells the console before there is a mission.
+
+1. **No hold** at the approach's end window (``_goal_hold_due``), nor at the transition to ``insert``. The hold begins at the transition to
+   ``lift``, the truck standing: the lift, the extract, its release and the replan after it are as before.
+2. **Lookahead 0.60 m** for the insert's follower alone.
+3. **Jump check** in the approach's last straight (the D5 straight + 0.20 m) and the insert: a correction that moves the truck's pose more than
+   20 mm or 1.0 deg at once is not applied, at a stand either; the wheels are held at 0 and the next processed answer decides -- near it:
+   applied; near the applied one: dropped; neither: it is the new candidate. A skipped answer decides nothing. 3.0 s without a decision end
+   the mission (``insert_slam_jump``). Recorded steps between scans: at most 13 mm, 0.33 deg.
+4. **SLAM late or gone**: the rule of the approach (#969, ``slam:stale`` stands and waits) holds in the insert too, since it is tracking.
+5. **Forks outside the margin**: the forks' side off the registered pallet's axis at the tips and where their line crosses the entry face, by
+   the *received* correction, against the pallet's own margin (``fork_trial.nominal_result``'s ``m_eff``: 45 mm for the bundled pallet;
+   unknown: no limit, one warning). The wheels stand from the first answer over it; the third in a row ends the mission
+   (``insert_side_margin``). Judged once at the approach's end, **before** the transition to ``insert`` -- from that transition on the cargo is
+   constrained and any end is a field recovery -- and on every answer in the insert. ``:before``: the cargo is free, the pallet and the drop
+   stay placed, the screen says back off and start again; ``:inside``: the field recovery, a person takes the forks out. Backing out and
+   trying again by itself (twice at most) is the next PR.
+6. **The end beside the path**: with no hold the last centimetres are not frozen, and the follower calls ``arrived`` only within 8 mm: at its
+   end with a larger miss it stood for ever. It now gets the end stall's second and goes on with ``endpoint_off_tolerance`` -- the margin
+   of 5 decides whether the forks may go in.
+7. **Records**: every processed answer on the approach and the insert (received and applied correction, odometry and rear pose) as
+   ``docking_slam`` rows, held or followed; the gyro's raw samples of both as ``imu_gyro`` rows. Gyro, odometry and SLAM are compared offline,
+   on the day-1 record: the camera's mounting and the gyro's bias are not calibrated, so no online check (lead: a warning at most).
+
+A separate commit: ``--duration-s`` omitted is an hour. The run's clock counts the operator's waits too, and at its budget (22 min on the mock
+days) it could end a slow return.
+
+Not changed: B, C, observed pallets, a run with D5 on, the put-down's hold and the withdraw (0.55 m held from a put-down the truck stands at).
+
+## 4. Tests
+
+Unit: ``test_real_loop_insert_follow.py``, ``test_slam_pose_jump.py``, ``test_imu_source_owner.py``, ``test_real_run.py``. The HIL
+transports (D5 bypassed) run through it. On the mock day's model (ws1), where the corrections move as a real SLAM's do: the play with no entry
+(29597's, to the mission's end), the play with its entry, no play -- each to the lift at least, the true side of the tips against 45 mm. Replay
+gate (mission core changed).
+
+## 5. Review
+
+Codex on the plan (2026-12-17): P1 the end beside the path never ends (3.6), P1 a jump entering through the stand's kept-back correction or a
+skipped answer (3.3), P1 the margin judged after the transition leaves a field recovery although nothing entered (3.5); P2 each correction
+re-installs the layer's grid and the permit may wait for it (seen on the mock runs), P2 the margin is 45 mm on the widest leg and not 46. All
+taken. No defect found in the hold beginning at ``lift``, the stale wait in the insert or the 0.60 m lookahead.
