@@ -211,6 +211,10 @@ RECOVERY_PHASE_LIMIT_S = 20.0
 MANUAL_GROUND_HOLD_S = 1.0  # plan D14: the manual ground verdict holds this long before the reverse opens
 ALIGN_HEADING_RAD = 0.02  # plan D14: the straight reverse's heading tolerance to the pocket axis  # plan D4: each recovery phase's work-clock limit
 RECOVERY_LOWER_MIN_S = 1.0  # the lowered verdict is read after this much of recover_lower (the lift ramps down first)
+# docs/plans/2026-12-18-swing-creep.md: with ``real_swing_creep`` on, the real truck's transport / return_home creep while
+# the steering swings is halved down to this floor (a creep already below it is kept; a picked smaller floor left a
+# cusp stall the 2 s / 1 cm watch would end, Codex plan round 2)
+SWING_CREEP_FLOOR_MPS = 0.015
 
 
 def steering_room(payload: dict, drop: bool = False) -> bool:
@@ -9357,6 +9361,12 @@ class MissionCore:
         # Creep while steering catches up; log the measured physical response.
         steering_error = kin.steering_error(target_steering, actual_steering)
         wheel_speed = creep(requested_speed, steering_error, kin.creep_threshold_rad)
+        if (getattr(options, "real_swing_creep", False) and self.ms.phase in self.STOP_REPLAN_PHASES
+                and steering_error > kin.creep_threshold_rad):
+            # docs/plans/2026-12-18-swing-creep.md: the swing loses less heading -- never faster than the creep, never
+            # below the floor unless the creep was
+            wheel_speed = math.copysign(min(abs(wheel_speed), max(abs(wheel_speed) / 2.0, SWING_CREEP_FLOOR_MPS)),
+                                        wheel_speed)
         if obstacle is not None and options.obstacle_act:
             # A step wheel target locked an odometry wheel (L3c v35/v36 seed 4:
             # the held pose lost 1.85 and 2.80 cm). The final wheel speed is
