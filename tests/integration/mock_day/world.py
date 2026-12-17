@@ -8,6 +8,8 @@ feeds (``scan.sock``: the driver's topic; ``scan_sdk.sock``: the patched driver'
 (z 1.05 m) and never in a scan; it goes with the forks while the lift is up with the forks in it.
 
     python world.py OUT SCAN_DIR [--model-arg ARG ...]
+A person sets the next pallet down by writing OUT/put.json ([x, y, yaw], renamed into place; person_two.py): the one before
+stays where the truck left it.
 OUT gets bench.json (the pty; tools/rehearsal_bench.py's), truth.csv (50 Hz), events.jsonl and ``truth_now`` (the newest
 true pose, 7 doubles: monotonic s, x, y, yaw, v, lift, steering), which the person's script reads as a person's eyes.
 """
@@ -186,6 +188,15 @@ class Truth:
         c, s, dx, dy = math.cos(yaw), math.sin(yaw), self.pallet[0] - x, self.pallet[1] - y
         return dx * c + dy * s, -dx * s + dy * c, math.remainder(self.pallet[2] - yaw, 2 * math.pi)
 
+    def put(self, pose) -> None:
+        """A person sets another pallet down; the truck's forks are from now on judged against this one."""
+        with self.lock:
+            if self.up or fork_gap(self._rel()) is not None:
+                self.event("put_refused", pallet=self.pallet, truck=self.pose)
+                return
+            self.event("put", pallet=tuple(pose), before=self.pallet, truck=self.pose)
+            self.pallet = tuple(pose)
+
     def _insertion(self) -> None:
         gap = None if self.up else fork_gap(self._rel())
         if gap is not None:
@@ -329,6 +340,9 @@ def main() -> int:
     truth.event("world_up", pts=bench["pts"], model_pid=proc.pid, steer_play="--steer-play" in args.model_arg)
     while not stop.wait(0.05) and proc.poll() is None and lidar.is_alive() and reader.is_alive():
         drain_between_programs(hold)
+        if (ask := args.out / "put.json").exists():
+            truth.put([float(v) for v in json.loads(ask.read_text())])
+            ask.unlink()
     whole = proc.poll() is None and lidar.is_alive() and reader.is_alive()
     truth.event("world_down", whole=whole, model=proc.poll(), scans=lidar.n, late_scans=lidar.late,
                 lidar_alive=lidar.is_alive(), truth_alive=reader.is_alive(), truth_lag_max_s=round(truth.lag_max_s, 4),
