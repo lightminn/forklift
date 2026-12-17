@@ -82,6 +82,42 @@ def test_a_reversed_motor_reads_the_presses_the_other_way(site, capsys):
     assert "내림" in capsys.readouterr().out.splitlines()[0]
 
 
+def test_a_press_that_hit_an_end_keeps_its_height_but_not_its_say(site, capsys):
+    """Codex PR 2 r1 P2-3: left out of the list, its travel went into the next press at a residual of 0."""
+    rec, heights, out = site
+    hs = heights.split(",")
+    hs[3] = f"{float(hs[3]) - 1.5:.2f}"  # the third press met the top 1.5 cm early; the rest started lower
+    hs[4:] = [f"{float(x) - 1.5:.2f}" for x in hs[4:]]
+    args = [str(rec), "--yaml", str(out), "--load", "empty", "--write"]
+    assert tool.main([*args, "--pick", "0,1,3,4", "--height-cm", ",".join(hs[:3] + hs[4:])]) == 2
+    assert "--skip" in capsys.readouterr().err
+    assert tool.main([*args, "--pick", "0-4", "--skip", "2", "--height-cm", ",".join(hs), "--top-cm", "27"]) == 0
+    table = parse_lift_timed(out.read_text())
+    assert table.up_mps == pytest.approx(UP, rel=0.02) and table.down_mps == pytest.approx(DOWN, rel=0.02)
+
+
+def test_the_misfit_shown_is_the_stored_models():
+    """Codex PR 2 r1 P2-4: one delay is stored for both ways, so one is judged."""
+    def press(way, s):
+        return tool.Press(index=0, t_s=0.0, way=way, driven_s=s, duty=0.2, current_ma=None, battery_v=None)
+
+    got = tool.fit([press(1, 1), press(1, 2), press(1, 3), press(-1, 1), press(-1, 2)], [0, 1, 4, 9, 7, 3])
+    d = got["start_delay_s"]
+    worst = max(abs(h - got[k] * 100 * (s - d)) for k, s, h in (
+        ("up_mps", 1, 1), ("up_mps", 2, 3), ("up_mps", 3, 5), ("down_mps", 1, 2), ("down_mps", 2, 4)))
+    assert got["residual_cm"] == pytest.approx(worst) and worst > 0.1
+
+
+def test_the_second_load_keeps_the_firsts_delay_and_battery():
+    def press(way, s, v):
+        return tool.Press(index=0, t_s=0.0, way=way, driven_s=s, duty=0.2, current_ma=None, battery_v=v)
+
+    runs = [(1, 1), (1, 2), (-1, 1), (-1, 2)]
+    got = tool.fit([press(w, s, 11.0) for w, s in runs], [0, 1.6, 5.2, 3.4, -0.4], delay_s=0.1, ref_v=12.0)
+    assert got["start_delay_s"] == 0.1 and got["battery_v"] == 12.0
+    assert got["up_mps"] == pytest.approx(0.0187 * 12 / 11, rel=0.03)  # the speed it would have at 12 V
+
+
 def test_without_write_the_file_stays(site):
     rec, heights, out = site
     before = out.read_text()

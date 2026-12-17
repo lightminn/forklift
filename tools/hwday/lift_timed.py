@@ -7,6 +7,7 @@ first and after every press. The teleop console records every session (``~/teleo
 
   python tools/hwday/lift_timed.py <record>                        # the presses, numbered: time, duty, current, battery
   python tools/hwday/lift_timed.py <record> --pick 0-5 --height-cm 0,1.8,5.6,11.4,9.1,4.6,0 --load empty --write
+  python tools/hwday/lift_timed.py <record> --pick 0-6 --skip 3 --height-cm 0,...   # press 3 met an end: height written, not used
   python tools/hwday/lift_timed.py <record> --pick 6-11 --height-cm 0,... --load loaded --write
   python tools/hwday/lift_timed.py --top-cm 27.5 --sink-cm-per-min 0.2 --write
   python tools/hwday/lift_timed.py --up-duty 0.20 --write          # what the next arming's R1 uses
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 from dataclasses import dataclass
@@ -86,7 +88,7 @@ def load_presses(paths, *, duty_sign: int = 1, scale=None) -> list[Press]:
 
     for r in rows:
         d = int(r["duty_e4"][H])
-        if run and (d * run[-1]["duty_e4"][H] <= 0
+        if run and (d * run[-1]["duty_e4"][H] <= 0 or r.get("arm_gen") != run[-1].get("arm_gen")
                     or not 0 < int(r["mcu_time_us"]) - int(run[-1]["mcu_time_us"]) <= REPORT_GAP_US):
             close()
             run = []
@@ -96,32 +98,42 @@ def load_presses(paths, *, duty_sign: int = 1, scale=None) -> list[Press]:
     return out
 
 
-def fit(presses: list[Press], heights_cm: list[float]) -> dict:
+def fit(presses: list[Press], heights_cm: list[float], *, skip=(), delay_s: float | None = None,
+        ref_v: float | None = None) -> dict:
     """The two speeds and the start delay from presses in order and the heights around them; ValueError when they
-    do not settle it."""
+    do not settle it. ``skip``: indexes (of the record) whose own travel is not used. ``delay_s`` / ``ref_v``: the start
+    delay and the battery the other load was measured with -- one of each is stored, so the speeds are fitted to them."""
     if len(heights_cm) != len(presses) + 1:
         raise ValueError(f"누름 {len(presses)}번에는 높이가 {len(presses) + 1}개 필요합니다(처음 높이 포함): {len(heights_cm)}개")
-    speeds, delays, residual = {}, [], []
+    speeds, delays, ways = {}, [], []
     for way, name in ((1, "up"), (-1, "down")):
-        pts = [(p.driven_s, way * (b - a) / 100.0) for p, a, b in zip(presses, heights_cm, heights_cm[1:]) if p.way == way]
+        pts = [(p.driven_s, way * (b - a) / 100.0) for p, a, b in zip(presses, heights_cm, heights_cm[1:]) if p.way == way and p.index not in skip]
         ko = "올림" if way > 0 else "내림"
         if len(pts) < 2 or max(t for t, _ in pts) - min(t for t, _ in pts) < SPREAD_MIN_S:
             raise ValueError(f"{ko}: 길이가 {SPREAD_MIN_S} 초 넘게 다른 누름이 둘 이상 필요합니다")
-        duties = [p.duty for p in presses if p.way == way]
+        duties = [p.duty for p in presses if p.way == way and p.index not in skip]
         if max(duties) - min(duties) > DUTY_TOL_E4 / 1e4:
             raise ValueError(f"{ko}: 고른 누름의 duty 가 서로 다릅니다 {sorted(set(duties))}")
         mt, mh = (sum(x) / len(pts) for x in zip(*pts))
         v = sum((t - mt) * (h - mh) for t, h in pts) / sum((t - mt) ** 2 for t, _ in pts)
         if not v > 0:
             raise ValueError(f"{ko}: 오래 누를수록 더 움직이지 않았습니다. 줄자 값과 누름 번호를 확인하세요")
-        speeds[name] = v
         speeds[f"{name}_duty"] = statistics.median(duties)
         delays.append(max(0.0, mt - mh / v))
-        residual += [abs(h - v * (t - (mt - mh / v))) for t, h in pts]
+        ways.append((name, pts))
+    delay = sum(delays) / 2 if delay_s is None else delay_s
+    residual = []
+    for name, pts in ways:  # each way again with the one delay that is stored; the misfit shown is that model's
+        on = [(max(0.0, t - delay), h) for t, h in pts]
+        speeds[name] = sum(t * h for t, h in on) / sum(t * t for t, _ in on)
+        residual += [abs(h - speeds[name] * t) for t, h in on]
     volts = [p.battery_v for p in presses if p.battery_v is not None]
+    now_v = statistics.median(volts) if volts else None
+    if ref_v is not None and now_v is not None:
+        speeds["up"], speeds["down"] = (speeds[k] * ref_v / now_v for k in ("up", "down"))
     return {"up_mps": speeds["up"], "down_mps": speeds["down"], "up_duty": speeds["up_duty"],
-            "down_duty": speeds["down_duty"], "start_delay_s": sum(delays) / 2,
-            "battery_v": statistics.median(volts) if volts else None, "residual_cm": max(residual) * 100.0}
+            "down_duty": speeds["down_duty"], "start_delay_s": delay,
+            "battery_v": now_v if ref_v is None else ref_v, "residual_cm": max(residual) * 100.0}
 
 
 def _num(v, nd: int) -> str:
@@ -165,6 +177,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("record", nargs="*")
     ap.add_argument("--pick", type=_picks, help="the presses measured, e.g. 0-5 or 1,2,4")
+    ap.add_argument("--skip", type=_picks, default=[], help="of those, the presses that met the floor or the top")
     ap.add_argument("--height-cm", type=lambda s: [float(x) for x in s.split(",")],
                     help="the tape before the first of them and after each")
     ap.add_argument("--load", choices=("empty", "loaded"))
@@ -199,14 +212,18 @@ def main(argv=None) -> int:
                 raise ValueError("--pick 에는 --height-cm 과 --load empty|loaded 가 같이 필요합니다")
             if any(i >= len(presses) for i in a.pick):
                 raise ValueError(f"그런 누름이 없습니다(0–{len(presses) - 1})")
-            got = fit([presses[i] for i in a.pick], a.height_cm)
+            if a.pick != list(range(a.pick[0], a.pick[0] + len(a.pick))):
+                raise ValueError("--pick 은 이어진 번호여야 합니다(빠진 누름이 움직인 만큼이 다음 누름에 섞입니다). "
+                                 "끝에 닿은 누름도 높이를 적고 --skip 번호로 빼세요")
             other = data["loaded" if a.load == "empty" else "empty"]
+            got = fit([presses[i] for i in a.pick], a.height_cm, skip=a.skip,
+                      delay_s=data["start_delay_s"] if other else None, ref_v=data["battery_v"] if other else None)
             if other and (abs(got["up_duty"] - data["up_duty"]) > DUTY_TOL_E4 / 1e4
                           or abs(got["down_duty"] - data["down_duty"]) > DUTY_TOL_E4 / 1e4):
                 raise ValueError(f"빈 포크와 짐의 duty 가 다릅니다: 이번 {got['up_duty']:.2f}/{got['down_duty']:.2f}, "
                                  f"앞서 {data['up_duty']:.2f}/{data['down_duty']:.2f}. 같은 duty 로 재야 합니다")
             data[a.load] = {k: got[k] for k in ("up_mps", "down_mps")}
-            data.update({k: got[k] for k in ("up_duty", "down_duty")}, start_delay_s=max(0.0, got["start_delay_s"]))
+            data.update({k: got[k] for k in ("up_duty", "down_duty")}, start_delay_s=got["start_delay_s"])
             data["battery_v"] = got["battery_v"] if got["battery_v"] is not None else data["battery_v"]
             print(f"올림 {got['up_mps'] * 100:.2f} cm/s, 내림 {got['down_mps'] * 100:.2f} cm/s, "
                   f"출발 지연 {got['start_delay_s']:.2f} 초, 가장 큰 어긋남 {got['residual_cm']:.1f} cm")
@@ -229,7 +246,9 @@ def main(argv=None) -> int:
         print(f"못 썼습니다: {why}", file=sys.stderr)
         return 2
     if a.write:
-        a.yaml.write_text(new, encoding="utf-8")
+        tmp = a.yaml.with_name(a.yaml.name + ".tmp")
+        tmp.write_text(new, encoding="utf-8")
+        os.replace(tmp, a.yaml)  # the console reads it at every arming: never half of it
         print(f"{a.yaml} 에 썼습니다" + ("" if data["measured"] else " (아직 '잰 값'이 아닙니다: 빈 포크 속도와 맨 위 높이가 필요)"))
     return 0
 

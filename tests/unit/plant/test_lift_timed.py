@@ -66,6 +66,16 @@ def test_a_motor_wired_the_other_way_swaps_the_bits_and_the_reading():
     assert est.height_m == pytest.approx(0.02, abs=0.0005)
 
 
+def test_a_press_never_goes_on_into_the_next_arming():
+    """Codex PR 2 r1 P2-5: the start delay is the new press's own, and what ran between is not known."""
+    est, b = made(table=LiftTimedTable(up_mps=0.02, down_mps=0.03, top_m=0.3, start_delay_s=0.5))
+    b.run(1500, 1.0)
+    h = est.height_m
+    b.arm = 2
+    b.run(1500, 0.4)
+    assert est.height_m == h and est.uncertain
+
+
 def test_every_press_has_its_own_start_delay():
     est, b = made()
     for _ in range(3):
