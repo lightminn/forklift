@@ -206,6 +206,22 @@ def test_a_silent_tracker_ends_at_the_limit():
     assert "slam:stale" in rec.reason and (r.now - t0) / 1e9 == pytest.approx(LIMIT_S, abs=0.2)
 
 
+def test_the_limit_does_not_run_while_the_clock_rate_holds_the_arm():
+    """The hold has its own, longer limit: one old pose at its start does not end the mission 30 s later."""
+    r = rig(reloc=True, real_layer=True)
+    r.loop.rate.waiting = lambda: holding[0]
+    r.loop.rate.strict, holding = True, [True]
+    r.submit()
+    run_until(r, lambda rec: r.loop._rate_hold is not None)  # noqa: SLF001
+    r.slam.auto = False
+    run_until(r, lambda rec: r.loop._start_retry is not None, 100)  # noqa: SLF001
+    r.slam.auto = True
+    r.tick(round((LIMIT_S + 5.0) * 1e9 / r.step_ns))
+    assert r.core.commands.status == "running" and r.permit.state == ra.OFF and not arms(r)
+    holding[0] = False
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING, 200)
+
+
 def test_the_limit_is_judged_again_at_the_first_byte():
     r = rig()
     left = old_at_first_byte(r, 10**6)
@@ -267,3 +283,30 @@ def test_an_arm_whose_byte_went_out_is_not_withdrawn():
     r.submit()
     run_until(r, lambda rec: arms(r) and r.permit.state == ra.ARMING)
     assert r.permit.withdraw_arm(r.now, "late") is False and r.permit.state == ra.ARMING
+
+
+def test_after_an_unanswered_arm_the_same_registration_starts_again():
+    """``arm_failed`` ends the mission, nothing else: the stop released and [start] pressed, the pallet and the
+    destination as they were registered (lead 2026-12-17)."""
+    r = rig()
+    take, unheard = r.mcu.receive, []
+
+    def deaf_once(msg, seq):
+        if isinstance(msg, Arm) and not unheard:
+            return unheard.append(msg)
+        return take(msg, seq)
+
+    r.mcu.receive = deaf_once
+    r.submit()
+    run_until(r, lambda rec: r.loop.session.results)
+    assert [e["reason"] for e in r.loop.session.results] == ["real:arm_failed"] and r.permit.state == ra.LATCHED
+    targets = r.core.targets
+    pallets, destinations, rev = dict(targets.pallets), dict(targets.destinations), targets.revision
+    r.tick(60)
+    r.say("rearm")
+    r.tick(30)
+    assert r.arbiter.mode == "PAUSED" and r.permit.state == ra.OFF
+    assert (dict(targets.pallets), dict(targets.destinations), targets.revision) == (pallets, destinations, rev)
+    r.say("mission_submit", pallet_id="P-S10", destination_id="D-S10", targets_revision=rev)
+    run_until(r, lambda rec: len(r.loop.session.results) == 2)
+    assert r.loop.session.results[1]["reason"] == "s10_lifted"

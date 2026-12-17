@@ -3941,6 +3941,8 @@ class RealLoop:
         cmds, r = self.core.commands, self._start_retry
         if r is None:
             return None
+        if self._rate_hold is not None and not self._rate_hold[2]:
+            r["since_ns"] = int(now_ns)  # the clock rate's (or the hand-over's) hold keeps the ARM, on its own limit
         armed = self.permit.state in (ra.READY, ra.DRIVING)
         gone = cmds.status != "running" or cmds.mission_id != r["mission_id"]
         late = self.permit.state == ra.OFF and now_ns - r["since_ns"] > START_RETRY_S * 1e9
