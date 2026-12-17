@@ -81,6 +81,37 @@ class PauseProbe:
 PROBE = PauseProbe()  # one per process: the console and bringup install its gc callback and drain it into the record
 
 
+class KeptFrozen:
+    """What a control loop has kept for a few seconds leaves the later collections' traversal too (``gc.freeze``), as its
+    start-up did. Without it each whole collection walks all the loop has kept since its start and takes longer every time:
+    on the mock days of 2026-12-17 5 ms at 5 minutes and 38 ms at 40, behind every one of the 41 tick intervals over 30 ms
+    (docs/validation/2026-12-18-gc-pauses.md). The young objects are collected first; a dead cycle already old then, or one
+    that dies later, is not freed until the process ends, so the process's memory is told too."""
+    PERIOD_S = 5.0
+    MEMORY_S = 60.0
+
+    def __init__(self, now_ns: int) -> None:
+        self._next = int(now_ns) + int(self.PERIOD_S * 1e9)
+        self._tell = int(now_ns) + int(self.MEMORY_S * 1e9)
+
+    def tick(self, now_ns: int) -> float | None:
+        """Once per cycle, after its frames are out. The process's resident memory (MB) once a minute, for the next cycle's
+        own row: a row more could be the one a full record drops (Codex 2026-12-18)."""
+        if now_ns >= self._next:
+            self._next = int(now_ns) + int(self.PERIOD_S * 1e9)
+            gc.collect(1)
+            gc.freeze()
+        if now_ns < self._tell:
+            return None
+        self._tell = int(now_ns) + int(self.MEMORY_S * 1e9)
+        try:
+            with open("/proc/self/statm", encoding="ascii") as f:
+                pages = int(f.read().split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+        return round(pages * os.sysconf("SC_PAGE_SIZE") / 2**20, 1)
+
+
 def fsync_dir(path) -> None:
     """Put a directory's entries on disk (a new run directory and its record file survive a power cut in the first
     seconds -- 2026-11-30: a run whose directory was a few seconds old vanished with the reset). Errors are ignored:

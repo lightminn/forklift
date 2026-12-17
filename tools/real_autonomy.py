@@ -101,14 +101,14 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
             mission_stages=data["mission_stages"], curvatures={"preview": cap},
             layer=SimpleNamespace(known_enabled=False), applied=(0.0, 0.0, 0.0),
             slam_tracker=SimpleNamespace(mode="none", applied=None), jobs=None, hooks=hooks,
-            extra_options={**rr.core_options(settings, rear_offset), **rr.loaded_planning(planner, kin)},
+            extra_options=rr.core_options(settings, rear_offset),
             stop_at_lift=transport_mode == "s10",
             full_transport_allowed=True)
     except asm.AssemblyRefused as err:
         record.update(assembled=False, refused=err.reasons)
         _write(record, out)
         return 2
-    plan = rr.check_plan(cfg, planner, geometry, occupancy, rr.loaded_planning(planner, kin))
+    plan = rr.check_plan(cfg, planner, geometry, occupancy)
     record.update(asm.assembly_record(core, cfg, {"planner": cap, "tracker": cap, "preview": cap}),
                   assembled=True, check_plan=plan.status, ready="not_ready:link:no_state (dry assembly)")
     written = _write(record, out)
@@ -210,12 +210,12 @@ def run_real_precheck(args) -> int:
             facts = rp.gather(record_path=args.preconditions, lidar_path=args.lidar_config, imu_path=args.imu_config,
                               settings_path=args.settings, s10a_path=args.s10a or REPO / "config/real/s10a.yaml",
                               layer_path=args.layer, budget_path=args.budget, vehicle_path=args.vehicle,
-                              watch_path=args.watch, board=board)
+                              watch_path=args.watch, board=board, lift_timed_path=args.lift_timed)
             record["refused"] = rp.operating_preconditions(facts)
             # 17-a (Codex impl r1 P2-4): a raised pick's plan and C11 carry proof, as the operating run judges them
             record["refused"] += rr.precheck_lift_refusal(
                 args.s10a or REPO / "config/real/s10a.yaml", args.settings, args.vehicle,
-                ((facts.record or {}).get("items") or {}).get("lift"))
+                ((facts.record or {}).get("items") or {}).get("lift"), by_time=facts.lift_by_time)
             # refusal bundle 2 (plan 1.5 #11): what an operating run would go on with on nominal values; the exit
             # code is the refusals' alone
             record["warnings"] = rp.operating_warnings(facts)
@@ -700,7 +700,7 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                         camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full",
                         one_mission=args.one_mission,
                         insert_depth_check=args.insert_depth_check,
-                        insert_follow_slam=args.insert_follow_slam,
+                        insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         held.prep = prep = rr.prepare_run(paths, stop=stop)
@@ -1518,6 +1518,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         layer_file_inside_free=bool(getattr(args, "layer_file_inside_free", False)),
                         insert_depth_check=getattr(args, "insert_depth_check", "off"),
                         insert_follow_slam=getattr(args, "insert_follow_slam", "on"),
+                        lift_timed=getattr(args, "lift_timed", rr.RunPaths.lift_timed),
                         insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
     try:
         prep = rr.prepare_run(paths, stop=stop)
@@ -1884,6 +1885,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--insert-depth-check", choices=("off", "observe"), default="off",
                     help="--run: the insert-depth check observed on each insertion (B3, records and warnings only; "
                          "its files under --out-dir/insert_depth); a run argument so that no hashed file changes")
+    ap.add_argument("--lift-timed", type=Path, default=REPO / "config/real/lift_timed.yaml",
+                    help="--run: the lift's speed by drive time, used only while its encoder does not read "
+                         "(docs/plans/2026-12-17-lift-by-drive-time.md)")
     ap.add_argument("--layer-file-inside-free", action="store_true",
                     help="--run --hil: keep the layer file's inside-body value (the synthetic HIL otherwise frees the "
                          "body's cells on the beams alone; transport plan PR-c1 C5)")

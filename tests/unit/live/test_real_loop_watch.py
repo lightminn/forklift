@@ -24,12 +24,12 @@ def driving(**kw):
     return r
 
 
-def test_three_start_intervals_over_30_ms_are_the_emergency():
+def test_three_start_intervals_over_30_ms_stand_the_truck():
     r = driving()
     r.step_ns = 40 * MS
     recs = [r.tick() for _ in range(3)]
     assert [x.branch for x in recs[:2]] != ["emergency", "emergency"]
-    assert recs[2].reason == "loop_slow" and r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert (recs[2].branch, recs[2].reason) == ("wait", "wait:loop_slow") and r.permit.state == ra.DRIVING
 
 
 def test_one_start_interval_over_60_ms_is_the_emergency():

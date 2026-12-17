@@ -2,7 +2,8 @@
 # TEST ONLY: a folder of one's own from a mock day's map and registration, for mock_ops.sbatch (a run may write DIR: what
 # is placed on the map, the logs). Run it from the throw-away copy of the repository that will run (no .git): its
 # config/real is filled as the mock day's was, for the same registered site.
-#   bash tests/integration/mock_day/copy_day.sh DAY/j NEW/j      NEW/j must not be there yet
+#   bash tests/integration/mock_day/copy_day.sh DAY/j NEW/j [WAS]   NEW/j must not be there yet
+# WAS: where DAY/j was when it was made, for one brought from another machine (its pointer names that path).
 set -eu
 [ -e .git ] && { echo "run it from a copy without .git"; exit 2; }
 from=$(realpath -e "$1"); [ ! -e "$2" ] || { echo "$2 is there already"; exit 2; }
@@ -11,7 +12,7 @@ mkdir -p "$2"; to=$(realpath -e "$2")
 mkdir -p "$to"/{home,log,world,new}
 cp -a "$from/home/maps" "$to/home/maps"
 rm -rf "$to/home/maps/placements"  # nothing is placed on the map yet
-"$PY" - "$from" "$to" <<'P'
+"$PY" - "${3:-$from}" "$to" <<'P'
 import json, sys
 from pathlib import Path
 src, dst = sys.argv[1:]

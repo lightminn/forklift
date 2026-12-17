@@ -7,6 +7,8 @@ ARG DEV_GID=1000
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+# The next build of this image: ros-jazzy-tf2-ros 0.36.23 or later. The ones in use (amd64 and the Jetson's arm64, the IDs in
+# scan_image_base.txt) have 0.36.21, which now and then drops a scan (docs/plans/2026-12-17-slam-standing-wait.md).
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         build-essential \

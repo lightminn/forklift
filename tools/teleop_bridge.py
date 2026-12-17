@@ -72,6 +72,7 @@ from forklift_core.plant.lift_timed import LiftPress, parse_lift_press  # noqa: 
 from forklift_core.plant.markers import marker_input_state, marker_reader  # noqa: E402
 from forklift_core.plant.port import RealPlantPort  # noqa: E402
 from forklift_core.plant.record_rows import state_row  # noqa: E402
+from forklift_core.plant.record_sync import KeptFrozen  # noqa: E402
 from forklift_core.plant.record_writer import InlineRecord, RecordWriter, host_boot_id  # noqa: E402
 from forklift_core.plant.real_vehicle import (  # noqa: E402
     chassis_model_path,
@@ -736,7 +737,7 @@ class Bridge:
             # holds, in the record once when a block starts or changes (its reason, check, nearest cell, direction).
             # A diagnostic: a later check in the same cycle (the final steering's, the escape's) asking the same
             # direction for the same reason names its own cells (Codex PR-4a r1 P3, accepted)
-            block, new_block = log_block(None if out.permit is None else out.permit[1])
+            block, new_block = log_block(*((None,) if out.permit is None else (out.permit[1], out.permit[0])))
             if new_block:
                 rec["permit_block"] = block
         now = now_ns / 1e9
@@ -920,6 +921,8 @@ class Bridge:
             rec["stage_ms"] = {"rx": round((t_rx - t0) / 1e6, 3), "dec": round((t_dec - now_ns) / 1e6, 3),
                                "tx": round((t_tx - t_dec) / 1e6, 3)}
             rec["gc_ms"], self._gc_ms = round(self._gc_ms, 3), 0.0
+            if getattr(self, "rss_mb", None) is not None:
+                rec["rss_mb"] = self.rss_mb  # once a minute (``run``, KeptFrozen)
         if self.displays:
             self._media_step(now_ns)
         rows = self._video_rows(now_ns, rec)  # after the MCU transmit: recording never delays the frames
@@ -1562,15 +1565,17 @@ def freeze_startup() -> dict:
 
 
 def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sleep=time.sleep,
-        stop=lambda: False, rotate_s: float | None = None, idle=lambda: True) -> list[int]:
+        stop=lambda: False, rotate_s: float | None = None, idle=lambda: True, keep_frozen: bool = False) -> list[int]:
     """The 50 Hz wall-clock loop. Every cycle starts at least a period after the previous one started; a late start
     is counted and the schedule restarts from it -- no catching up (Codex impl P2-6: two cycles 5 ms apart each took
     a 20 ms slew). ``stop()``: true ends the loop at a cycle's boundary (SIGTERM from the service manager; the close
     then disarms and writes the footer). ``rotate_s``: after this long the loop ends at the first cycle where
     ``idle()`` holds (the truck not armed) -- the boot service's record rotation, never in the middle of a drive (Codex
-    teleop r2 P2). Returns the start times (tests)."""
+    teleop r2 P2). ``keep_frozen``: what the session keeps leaves the collections as its start-up did (``KeptFrozen``).
+    Returns the start times (tests)."""
     period = int(CYCLE_S * 1e9)
     t0 = clock()
+    kept = KeptFrozen(t0) if keep_frozen else None
     slot = t0
     starts: list[int] = []
     for _ in itertools.count():
@@ -1585,6 +1590,8 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
             break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
         bridge.cycle(now)
+        if kept is not None:
+            bridge.rss_mb = kept.tick(now)
         slot = now + period  # from this cycle's actual start
         delay = (slot - clock()) / 1e9
         if delay > 0:
@@ -2179,7 +2186,7 @@ def _main(argv, stop_asked: dict) -> int:
             if record is not None:
                 record.put_row({**frozen, "host_ns": time.monotonic_ns()})
             run(bridge, duration_s=args.duration_s, stop=lambda: stop_asked["v"], rotate_s=args.rotate_s,
-                idle=lambda: rotation_idle(bridge))
+                idle=lambda: rotation_idle(bridge), keep_frozen=True)
         except KeyboardInterrupt:
             pass
         except DeviceBusy as busy:

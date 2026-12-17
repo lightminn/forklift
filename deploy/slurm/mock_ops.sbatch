@@ -30,6 +30,19 @@ PP=$ROOT/src
 run() { PYTHONPATH=$PP "$MOCK_DAY_PY" "$@"; }
 unset ${!TELEOP_@} ${!OPERATING_@} ${!CONSOLE_@}  # the launch scripts read these: the day's own files alone give them
 [ -e "$ROOT/.git" ] && { echo "run it from a copy without .git"; exit 2; }
+# another hub on these ports would be asked to operate (Codex 2026-12-18)
+at_ports() { ss -ltnpH "( sport = :$PORT or sport = :$((PORT + 1)) )"; }
+hub_ours() {  # the page's port is this day's hub, and whoever listens at either is it or its child
+  local line p now
+  now=$(at_ports) && grep -q ":$PORT " <<< "$now" || { echo "nobody listens at $PORT"; return 1; }
+  while IFS= read -r line; do
+    p=$(grep -o 'pid=[0-9]*' <<< "$line" | head -1 | cut -d= -f2)
+    while [ "${p:-1}" -gt 1 ] && [ "$p" != "$HUB" ]; do p=$(ps -o ppid= -p "$p" | tr -d ' '); done
+    [ "${p:-}" = "$HUB" ] || { echo "not this day's hub: $line"; return 1; }
+  done <<< "$now"
+}
+asked() { hub_ours && run "$@"; }
+[ -z "$(at_ports)" ] || { echo "the ports are taken: $(at_ports)"; exit 1; }
 W=$J/$WN
 mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR/forklift"
 mkdir -p "$J/log.$WN"; [ -L "$J/log" ] || mv "$J/log" "$J/log.first"; ln -sfn "log.$WN" "$J/log"; : > "$J/steps.tsv"; rm -rf "$J/home/.local/state/forklift"
@@ -40,7 +53,7 @@ finish() {
   # containers live outside this job's cgroup. Only one with a mount that IS this job's folder or its copy of the
   # repository, or a path inside them (compared whole, never as a prefix): DIR and the copy are this job's alone
   local c m
-  for c in $(docker ps -q --no-trunc 2>/dev/null); do
+  for c in $(docker ps -aq --no-trunc 2>/dev/null); do
     while IFS= read -r m; do
       case "$m" in "$J"|"$J"/*|"$ROOT"|"$ROOT"/*) echo "left container $c ($m)"; docker rm -f "$c"; break ;; esac
     done < <(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$c" 2>/dev/null)
@@ -70,12 +83,16 @@ mkdir -p "$SLAM_BUNDLE_ROOT" "$HOME/.config"/forklift-{console,teleop,operating,
 echo 'lidar_device: /dev/serial/by-id/none' > "$HOME/.config/forklift-station/station.yaml"
 for m in teleop operating; do cp deploy/jetson/${m}_console_run.sh "$HOME/.config/forklift-$m/"; done
 # --- the world (the model MCU, the LiDAR), alive to the end
+# its settings first: an entry a day before left may be of a form this code refuses
+[ -z "${MOCK_PLAY_ENTRY:-}" ] || run "$HERE/truck_config.py" play || { echo "the play entry was not written"; exit 1; }
 read -r -a margs <<< "${MOCK_ARGS:-}"
 PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
   > "$J/log/world.log" 2>&1 & pids+=($!)
 for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
 [ -s "$W/truth_now" ] || { echo "the world did not come up"; cat "$J/log/world.log"; exit 1; }
 DEV=$(run -c 'import json,sys; print(json.load(open(sys.argv[1]))["pts"])' "$W/bench.json")
+# without the model's own port a launch script would open its default: the real board's (Codex 2026-12-17)
+case "$DEV" in /dev/pts/[0-9]*) ;; *) echo "no model port ($DEV)"; exit 1 ;; esac
 S=$XDG_RUNTIME_DIR/forklift
 common="SLAM_BUNDLE_ROOT=$SLAM_BUNDLE_ROOT"
 cat > "$HOME/.config/forklift-console/env" <<C
@@ -105,16 +122,22 @@ OPERATING_IMU=none
 OPERATING_RECORD_RECOGNITION=off
 C
 
+for m in console teleop operating; do
+  [ "$m" = teleop ] && teleop_env ""
+  [ -s "$HOME/.config/forklift-$m/env" ] || { echo "$m's settings were not written"; exit 1; }
+done
+grep -q -- "^TELEOP_DEVICE=$DEV$" "$HOME/.config/forklift-teleop/env" && grep -q -- "^CONSOLE_DEVICE=$DEV$" "$HOME/.config/forklift-console/env" \
+  && grep -q -- "--bench $W/bench.json" "$HOME/.config/forklift-teleop/env" || { echo "the settings do not name the model's port"; exit 1; }
 [ -n "${MOCK_PLAY_ENTRY:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
-teleop_env ""
 bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
 for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }
-step hub_operating run "$HERE/person.py" mode "$PORT" "$W" operating
-if [ "${MOCK_TWO:-0}" != 0 ]; then step operate run "$HERE/person_two.py" "$PORT" "$W"
-else step operate run "$HERE/person.py" operate "$PORT" "$W"; fi
+hub_ours || exit 1
+step hub_operating asked "$HERE/person.py" mode "$PORT" "$W" operating
+if [ "${MOCK_TWO:-0}" != 0 ]; then step operate asked "$HERE/person_two.py" "$PORT" "$W"
+else step operate asked "$HERE/person.py" operate "$PORT" "$W"; fi
 sleep 5
-step hub_off2 run "$HERE/person.py" mode "$PORT" "$W" off
+step hub_off2 asked "$HERE/person.py" mode "$PORT" "$W" off
 echo "=== steps"; cat "$J/steps.tsv"
 finish; pids=()  # the hub and the world end first: the truth is whole
 [ "${MOCK_TWO:-0}" = 0 ] || run "$HERE/judge_two.py" "$W"

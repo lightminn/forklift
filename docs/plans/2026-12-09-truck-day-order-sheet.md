@@ -122,17 +122,11 @@
 |---|---|---|---|---|---|
 | ⑨ | Jetson GPU 측정 | 15 | 노트북: `HW_DAY=<날짜> LEAD_STEPS=4 bash tools/hwday/jetson_lead_morning.sh && HW_DAY=<날짜> bash tools/hwday/jetson_gpu_count.sh` | 표 4 행 `PASS`, `jetson_gpu_count` 종료 0(끝에 콘솔을 스스로 다시 켠다) | 다른 때 다시 |
 | ⑨a | A2 거리별 빔 잡음(차에 단 채, 홀 벽까지 먼 거리 포함, 헛돎 감시의 잡음 가정 확인, 총괄 2026-12-10) | 10 | 차를 홀 가운데 세워 두고 Jetson: `systemctl --user stop forklift-console forklift-scan`(이 스크립트는 7a-3 캡처와 달리 스캔 서비스를 멈추지 않는다 — 켜 둔 채면 서비스와 같은 A2 를 연다) → 노트북: `HW_DAY=<날짜> bash tools/hwday/jetson_a2m12.sh 1` → Jetson: `systemctl --user start forklift-scan` → 노트북: `HW_DAY=<날짜> LEAD_STEPS=7 bash tools/hwday/jetson_lead_morning.sh` → 결과(`data/a2m12_check/2026-11-17_jetson/run_<시각>/`)를 총괄에 | 1 분 기록이 끝났다(분석은 뒤에, 합격·불합격 없음). 책상 기록(11-17·12-07)은 5 m 넘는 빔이 거의 없어 먼 거리 몫을 채운다 | `forklift-scan` 이 다시 켜졌는지만 보고 넘어간다 |
-| ⑨b | Jetson 계산 시간(삽입 깊이 검사, 작업 계획 시간, SLAM 창 0.5/0.8 매핑 비용; 차는 서 있으면 되고 하루 끝도 됨, [계획](2026-12-11-jetson-compute-cost.md)) | 20 | 노트북, 전날: `HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh prep` (ws1 접속) → 당일: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh run` (콘솔 허브를 잠시 끄고 끝에 스스로 다시 켠다). 운영 현장 줄 1.7 의 1 단계와 같은 명령이다 — 한 번만 친다 | 종료 0, `DONE` 과 결과 폴더(`bench.json`·`table.json`·`plan_time.json`)를 총괄에 보냈다(성능 합격·불합격 없음). `DIFFERENT SCANS` 가 나오면 그 줄도 같이 | 다른 때 다시(운영을 막지 않는다) |
+| ⑨b | Jetson 계산 시간(삽입 깊이 검사, 작업 계획 시간, SLAM 창 0.5/0.8 매핑 비용, 끝에 자율 프로그램 + SLAM 의 주기(모형 보드로 한 작업, [계획](2026-12-17-jetson-loop-timing.md); 실제 보드는 열지 않는다); 차는 서 있으면 되고 하루 끝도 됨, [계획](2026-12-11-jetson-compute-cost.md)) | 30 | 노트북, 전날: `HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh prep` (ws1 접속) → 당일: `bash tools/hwday/sync_main.sh && HW_DAY=<날짜> bash tools/hwday/jetson_compute_cost.sh run` (콘솔 허브를 잠시 끄고 끝에 스스로 다시 켠다). 차는 세워만 두면 된다. 그동안 줄자로 재기처럼 Jetson 을 쓰지 않는 일은 해도 되고, 콘솔·조사·라이다나 카메라 기록은 끝난 뒤에 한다. 운영 현장 줄 1.7 의 1 단계와 같은 명령이다 — 한 번만 친다 | 종료 0, `DONE` 과 결과 폴더(`bench.json`·`table.json`·`plan_time.json`·`loop_ticks.json`)를 총괄에 보냈다(성능 합격·불합격 없음). `DIFFERENT SCANS` 가 나오면 그 줄도 같이 | 다른 때 다시(운영을 막지 않는다) |
 | ⑨c | (선택) 비스듬한 팔레트 관측 두 장(총괄 2026-12-17, 0-C 뒤). 실촬영에 비스듬한 앞면이 하나도 없다([찾는 폭 비교](../validation/2026-12-17-pallet-pick-range.md)) | 5 | 동봉 팔레트를 45.5 cm 면 가운데가 렌즈에서 1.60 m 되게 놓고 약 20° 돌린다(바닥 테이프와 각도기, 눈대중이면 된다) → Jetson: `systemctl --user stop forklift-console; cd ~/forklift && OUT=~/recog_runs/oblique_$(date +%Y%m%d_%H%M) && PYTHONPATH=src .venv/bin/python tools/capture_d435i_noise.py --out $OUT/cap --cells config/real/bundled_pallet_oblique_cells.yaml --distance-method tape --color --mount-from config/real/depth.yaml --profile 640x480 --fps 15 --frames 30 --warmup-s 60; echo "OUT=$OUT CAPTURE_EXIT=$?"; systemctl --user start forklift-console` — 첫 물음에 Enter, 팔레트를 약 40° 로 돌리고 둘째 물음에 Enter | `CAPTURE_EXIT=0`, 두 칸(`toy_1p60m_yaw20_640`·`toy_1p60m_yaw40_640`)이 저장됐다. 실제 돌린 각과 `OUT=` 경로를 적는다(판정은 뒤에, 합격·불합격 없음). `camera-mount`(조사 0-C)를 마친 뒤에 한다 | 건너뛴다 |
 | ⑦ | 조향 최대 속도 기록 추출 | — | Jetson: `.venv/bin/python tools/steer_rate_from_records.py ~/teleop_runs/teleop_<날짜 YYYYMMDD>_*` | `PREMISE S1 HOLDS`. `DOES NOT HOLD` 면 출력 값을 총괄에(`steering_rate_rad_s` 올리는 PR), `NO VERDICT` 면 끝까지 꺾는 주행을 더 한다 | `steering_rate_rad_s` 는 지금 값 |
 | ⑪ | 미지 칸 정지 빈도 세기(기록만, 첫 자율 운반 뒤, Claude) | — | 자율 운반 실행 폴더를 노트북으로 가져와 `run.jsonl` 에서 단계별 `tick.reason` 의 `hold:unknown` 틱, `motion_hold` 의 `questions[decided_by]`(검사 갈래·방향·막은 칸), 스캔별 `inside_free.verdict` 를 같은 시각으로 맞춰 센다 | 단계별 `hold:unknown` 틱 수·비율과 막은 칸이 차체 경계인지를 총괄에 보냈다(판정은 뒤에). 이날은 4b 가 없으므로 `inside_free.verdict` 는 모두 off 다 | 다음 운반 기록으로 |
 | ⑫ | 계획 시간(기록만, 첫 자율 운반 뒤, Claude). 옆 팔레트를 돌아가는 길을 찾는 동안 차가 선다 | — | 같은 `run.jsonl` 에서 `plan_wait` 로 이어진 구간의 길이·단계를 뽑고, 임무 결과의 `stop_replans`·`blocked_replans` 줄에서 `second_try_s`(10 s 안에 시간이 모자라 60 s 까지 늘려 다시 찾음)와 답까지 걸린 시간을 본다 | 단계별 가장 긴 계획 대기, `second_try_s` 가 있는 줄의 수와 그 결과를 총괄에 보냈다. 비교: 모의 주행의 귀환 우회 22.5 s(ws1), 노트북 17 s, 세 배 느리게 흉내 내면 31 s([계획](2026-12-17-standing-detour-second-try.md)) | 다음 운반 기록으로 |
-
-## 뒤에 들어올 것 (자리만 — 그 PR 이 main 에 들어간 뒤 맞춘다)
-
-| 무엇 | 고칠 자리 |
-|---|---|
-| 계획의 조향 여유와 Jetson 계획 시간 | ⑨b, ⑫ |
 
 ## ②a DFU 웜 리셋 시험 (2026-12-13 개정)
 
@@ -263,6 +257,9 @@ T2·T3 dmesg 판정 칸:
      다른 누름이 둘은 남아야 한다. `가장 큰 어긋남`이 1 cm 를 넘으면 줄자 값을 다시 본다.
   4. **맨 위 높이** 하나(cm), 짐을 싣고 세워 둔 채 **1 분·2 분 뒤 높이**를 적는다: `--top-cm 27.5 --sink-cm-per-min 0.2 --write`.
   5. `config/real/lift_timed.yaml` 을 총괄에 보낸다(Claude 가 PR). 이 파일은 보정 ID 에 들지 않으므로 조사 지도와 결속이 깨지지 않는다.
+  6. **자율 운반**은 이 값으로 평소처럼 한다. 실행기를 켜기 전에 포크를 바닥까지 내린다(높이를 0 에서 세기 시작한다).
+     화면에 `승강 엔코더 없음` 경고와 `높이 추정 약 N cm(구동 시간)` 이 보인다. 들림·내려앉음 확인은 포크를 눈으로 보고 누른다.
+     C11 기록은 처짐·짐 값만 채우고 원점(`origin`)은 비워 둔다.
 - **4b(차체 안 칸 FREE 승인)는 이날 하지 않는다**(총괄 2026-12-12). 승인 게이트는 `counts_per_m`·`reading_error_m`·`lift_speed_bound_mps` 가 모두 있어야 켜지는데(`inside_free_gate.py` 199·214), 뒤의 둘은 행 3b 의 값이고 3b 를 잴 벤치 이미지 `kth_burst`(승강 다회전 L1b)가 main 에 없다. null 로 승인하면 층 파일만 바뀌고 게이트는 꺼진 채다. 그래서 이날 귀환이 차체 경계의 미지 칸으로 서면 이미 정한 원격조종 보조 귀환으로 마친다. 4b 를 할 날의 선행 조건과 위치: 3b 와 ⑧a 가 측정됐고, **최종 굽기·S5 뒤, 운영 현장 줄 1.6 결속 기록 직전**에 하며, 그 뒤 운영 실행까지 보드를 재부팅하지 않는다 — 승인이 `obstacle_layer_real.yaml`(stop_files 해시)을 고쳐 `s5_safety`·`stop_model`·`jetson_load` 결속을 깨고, 승인은 `boot_id` 에 묶여 재부팅(전원·재굽기·배터리 교체) 뒤에는 꺼지기 때문이다. 다시 승인하면 층 해시가 또 바뀌어 세 결속을 다시 쓴다.
 - **⑥ 의 영점·표도 보정 ID 를 바꾼다.** 보정 ID 는 `vehicle.yaml` 의 `steering_map`(각도·곡률 표), `lift`, `wheel_count_sign`,
   `wheel_radius`, `wheel_counts`, 기본값과 다른 kff 를 해시한다(`real_vehicle.py` `resolved_values`). 그래서 ⑥ 의 값·⑧a 도

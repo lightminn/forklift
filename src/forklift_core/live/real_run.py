@@ -37,7 +37,8 @@ from forklift_core.live import real_autonomy as ra
 from forklift_core.live.real_assembly import AssemblyRefused
 from forklift_core.live.real_channels import RealChannels, RealLink
 from forklift_core.live.real_placement import make_placement
-from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, RealLoop, RealSession, motion_allowed)
+from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, RealLoop, RealSession, lift_of,
+                                              motion_allowed)
 from forklift_core.mcu_link.build_policy import Client
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.plant.mcu_host import HostConfig
@@ -323,22 +324,6 @@ def planning_margin_ratio(steering, cap: float) -> float | None:
     return room / cap if room > 0.0 else None
 
 
-def loaded_planning(planner, kin) -> dict:
-    """The core's configs for the leg driven with the pallet on, when they are not the run's own: its steering room is
-    for a truck whose play is compensated with the pallet on (lead 2026-12-17: a carry without it is planned as before)."""
-    play = getattr(kin, "play", None)
-    measured = () if play is None else play.comp.conditions
-    if planner.margin_ratio is None or {"loaded_forward", "loaded_reverse"} <= set(measured):
-        return {}
-    loaded = replace(planner, margin_ratio=None)
-    return {"loaded_planner_config": loaded, "loaded_travel_config": loaded}
-
-
-def loaded_route(loaded: dict) -> dict:
-    """``loaded_planning``'s answer as the whole mission's planner takes it (the core's ``loaded_mission_kwargs``)."""
-    return {"transport_travel_config": loaded["loaded_travel_config"]} if loaded else {}
-
-
 def planning_settings(data: dict, kin) -> tuple:
     """(settings, planner config, curvature cap): every cap is the steering's command range (the map's ends drawn in
     by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
@@ -372,7 +357,8 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
     # Transport plan PR-b (real_transport_core): the real truck's transport core -- the final goal's miss warned and
     # taken where it stands, the withdraw checked by the worker, plans asked on the applied correction's grid, and a
     # held stop in transport / return_home (a cusp miss held up to cusp_heading_pending_rad 0.08, a cusp stall, off the
-    # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) per mission
+    # path, a stall elsewhere) replanned from the measured pose after its 5 s stand, real_stop_replans (2) at one place,
+    # MissionCore.STOP_REPLANS_STAGE in one stage
     # (rules, Codex PR-b rounds 14-18). The synchronous cusp replan stays closed (max_cusp_replans 0). PR-c2: the
     # operating default is the full transport (--stop-at-lift for S10). 8.1 follow-up: a transport / return_home held
     # 1 s on an occupied cell is replanned from the measured pose, real_blocked_replans (5) per mission
@@ -484,9 +470,10 @@ def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BU
         raise AssemblyRefused(err.reasons) from err
 
 
-def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> list:
+def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift, *, by_time=False) -> list:
     """17-a (Codex impl r1 P2-4): the real ``--precheck``'s view of a raised pick -- the plan from the S10-A surfaces
-    and its C11 carry proof, as the operating judgement makes them; [] for a floor job."""
+    and its C11 carry proof (``by_time``: none asked of a lift without its encoder), as the operating judgement makes
+    them; [] for a floor job."""
     import yaml
 
     from forklift_core.live import real_lift_plan as rlp
@@ -502,15 +489,14 @@ def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift) -> l
         return list(err.reasons)
     except Exception as err:  # noqa: BLE001 -- what the operating run would refuse at its preparation
         return [f"lift_plan:inputs_unreadable:{type(err).__name__}:{err}"]
-    return rlp.carry_refusal(lift.plan, c11_lift)
+    return [] if by_time else rlp.carry_refusal(lift.plan, c11_lift)
 
 
 NOT_PLACED = "not_placed"
 
 
-def check_plan(cfg, planner, geometry, occupancy, loaded=()):
+def check_plan(cfg, planner, geometry, occupancy):
     """The reference plan to ``check_pallet_pose``; the pallet itself is the pickup obstacle, never occupancy (10.6).
-    ``loaded``: ``loaded_planning``'s, the carry planned as the run will.
     Without a pallet or a destination in the settings there is nothing to plan: ``NOT_PLACED`` (map placement D7)."""
     from forklift_core.planning import Pose2D
     from forklift_core.planning import pallet_mission as pm
@@ -523,7 +509,7 @@ def check_plan(cfg, planner, geometry, occupancy, loaded=()):
                              target_pickup=check, start_rear=Pose2D(*cfg.start_rear),
                              return_to=Pose2D(*cfg.wait_pose), occupancy=occupancy,
                              pickup_obstacle=Rectangle(check.x_m, check.y_m, geometry.pallet_depth_m,
-                                                       geometry.pallet_width_m, check.yaw_rad), **loaded_route(loaded))
+                                                       geometry.pallet_width_m, check.yaw_rad))
 
 
 # --- the HIL scene (design 10.4-10.6) --------------------------------------------------------------------------------
@@ -630,6 +616,8 @@ class RunPaths:
     # docs/plans/2026-12-17-insert-follow-slam.md: with D5 bypassed the registered pallet's insert follows the SLAM to
     # its end (on), or holds one correction from before the pocket as earlier runs did (off)
     insert_follow_slam: str = "on"
+    # docs/plans/2026-12-17-lift-by-drive-time.md: the lift's speed by drive time, for a truck without its encoder
+    lift_timed: Path = REPO / "config/real/lift_timed.yaml"
 
 
 @dataclass
@@ -685,6 +673,9 @@ class RunPrep:
     # map placement D9: what another pick height's plan is made of (real_lift_plan.LiftInputs), or why there is none
     lift_inputs: object = None
     lift_inputs_error: str | None = None
+    lift_timed: object = None  # plant.lift_timed.LiftTimedTable, None while not measured (or unreadable: the error)
+    lift_timed_error: str | None = None
+    lift_by_time: bool = False  # the operating judgement: the lift goes by drive time from the start (C11 waived)
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
     # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
     base_z_m: float | None = None
@@ -1063,12 +1054,13 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     lift = raised_lift(cfg, urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw, inputs=lift_in)  # 17-a
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
-    plan = check_plan(cfg, planner, geometry, occupancy, loaded_planning(planner, kin))
+    plan = check_plan(cfg, planner, geometry, occupancy)
     if not plan.success and not operating_:
         raise AssemblyRefused([f"check_plan:{plan.status}"])
     hashes = {name: _sha_or_none(p) for name, p in _hashed_files(paths)}
     odo = layer_cfg.get("odometry_age") if isinstance(layer_cfg, dict) else None
     hashes["odometry_age"] = _sha_or_none(REPO / odo) if odo else None
+    lift_timed_, lift_timed_why, hashes["lift_timed"] = lift_timed_table(paths.lift_timed)
     hashes["chassis_params"] = _sha_or_none(chassis_p if chassis_p is not None else chassis_model_path(paths.vehicle))
     hashes["chassis_urdf"] = _sha_or_none(urdf)
     moved = [name for name, sha in hashes.items() if name in hashes_at_start and hashes_at_start.get(name) != sha]
@@ -1093,7 +1085,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
                    kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
                    lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=None if plan.status == NOT_PLACED else bool(plan.success),
-                   lift=lift, lift_inputs=lift_in, lift_inputs_error=lift_why, map_grid=map_grid)
+                   lift=lift, lift_inputs=lift_in, lift_inputs_error=lift_why, map_grid=map_grid,
+                   lift_timed=lift_timed_, lift_timed_error=lift_timed_why)
     if jobs_factory is None:
         from forklift_core.planning.plan_worker import PlanWorker
 
@@ -1845,6 +1838,11 @@ def run_time_budget_s(prep, pallet=None, drop=None, *, lift_plan=...) -> float:
     from forklift_core.live import real_case_a as rca
 
     base = run_time_setting(prep.data, "mission_time_budget_s", rca.MISSION_TIME_BUDGET_S)
+    if prep.lift_by_time:  # over the ramped lift's own time: the presses' (Codex PR 3 r1 P2)
+        plan_ = (None if prep.lift is None else prep.lift.plan) if lift_plan is ... else lift_plan
+        base += prep.lift_timed.drive_s(run_time_setting(prep.data, "lift_target_m", 0.2) if plan_ is None
+                                        else float(plan_.carry_command_m), loaded=True,
+                                        lower=prep.paths.full_transport)
     base += raised_extra_s(prep, lift_plan)  # 17-a (Codex plan r2 P2-3): S10 and the full transport alike
     if not prep.paths.full_transport:
         return base
@@ -1912,7 +1910,6 @@ def placement_judge(prep):
     lead = prep.geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
                                  "occupancy": prep.occupancy, "planner": prep.planner,
-                                 "loaded": loaded_route(loaded_planning(prep.planner, prep.kin)).get("transport_travel_config"),
                                  "parts": truck_parts(prep.geometry),
                                  "lead_m": lead, "retry_straight_m": lead + MissionCore.LEAD_RETRY_MARGIN_M},
                           home=prep.cfg.wait_pose, make=prep.jobs_factory)
@@ -1974,6 +1971,8 @@ def board_facts(host, transport) -> dict:
             "state_seen": state is not None, "drive_refusal": refusal,
             "boot_id": None if state is None else int(state.boot_id),
             "vehicle_calibration": None if state is None else int(state.vehicle_calibration),
+            "lift_reads": None if state is None
+            else not (FaultFlag(int(state.fault_flags)) & FaultFlag.LIFT_SENSOR_INVALID),
             "bad_build_seen": bool(getattr(transport, "bad_build_seen", False))}
 
 
@@ -1987,7 +1986,8 @@ def real_preconditions(prep, host, transport) -> list:
     try:
         facts = rp.gather(record_path=p.preconditions, lidar_path=p.lidar_config, imu_path=p.imu_config,
                           settings_path=p.settings, s10a_path=p.s10a, layer_path=p.layer, budget_path=p.budget,
-                          vehicle_path=p.vehicle, watch_path=p.watch, board=board_facts(host, transport))
+                          vehicle_path=p.vehicle, watch_path=p.watch, board=board_facts(host, transport),
+                          lift_timed_path=p.lift_timed)
     except rp.GATHER_ERRORS as err:
         return [f"precondition:facts_unreadable:{type(err).__name__}:{err}"]
     # the corridor end the run will drive is the one prep built from the chassis it loaded, not a second reading
@@ -2003,11 +2003,12 @@ def real_preconditions(prep, host, transport) -> list:
     else:
         changed_calib = False
     facts.vehicle_calibration_id = prep.vehicle.calibration_id
+    prep.lift_by_time = facts.lift_by_time
     out = rp.operating_preconditions(facts)
     c11_lift = ((facts.record or {}).get("items") or {}).get("lift")
     if prep.lift_inputs is not None:
-        prep.lift_inputs = replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=True)
-    if prep.lift is not None and prep.lift.plan is not None:
+        prep.lift_inputs = replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=not facts.lift_by_time)
+    if prep.lift is not None and prep.lift.plan is not None and not facts.lift_by_time:
         # 17-a (lead 2026-12-08): the raised carry height covered by a C11 row whose reading followed the tape
         from forklift_core.live import real_lift_plan as rlp
 
@@ -2173,9 +2174,48 @@ def lidar_mount(prep: RunPrep, sensor: str = "lidar") -> tuple:
     return _layer_sensors(prep.layer_cfg)[sensor][0]
 
 
-def measurement_view(host):
+def lift_timed_table(path) -> tuple:
+    """``(table, why, sha256)`` from one reading of the file: no table while it says it is not measured, or with
+    ``why`` when it is unreadable."""
+    from forklift_core.plant.lift_timed import parse_lift_timed
+
+    sha = None
+    try:
+        data = Path(path).read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        return parse_lift_timed(data.decode("utf-8")), None, sha
+    except (OSError, ValueError) as err:
+        return None, f"{type(err).__name__}:{err}", sha
+
+
+def wire_timed_lift(loop, prep, sources) -> None:
+    """The lift by drive time on the loop (docs/plans/2026-12-17-lift-by-drive-time.md 4): nothing without a measured
+    table, and nothing on a board whose product string does not name the open-loop press (``ol=1``) -- it would refuse
+    every one. A transport without a product string (the model's pty) is taken as having it."""
+    from forklift_core.live.teleop_lift import open_press_board
+    from forklift_core.live.timed_lift import TimedLift
+    from forklift_core.mcu_link.battery import battery_volts, load_battery_scale
+
+    if prep.lift_timed_error is not None:
+        loop.warn(0.0, "lift_timed_unreadable", {"why": prep.lift_timed_error})
+    product = getattr(sources.transport, "usb_product", None)
+    if prep.lift_timed is None or (product is not None and not open_press_board(product)):
+        return
+    lift_ = getattr(prep.vehicle, "lift", None)
+    loop.timed_lift = TimedLift(prep.lift_timed, duty_sign=1 if lift_ is None else int(lift_.value("duty_sign")))
+    loop.timed_lift.waived = bool(prep.lift_by_time)
+    loop.permit.lift_estimated = lambda: loop.timed_lift.active and loop.timed_lift.height_m is not None
+    loop.port.lift_of = lambda state: lift_of(loop, state)  # the port's movable frames read the same height
+    try:
+        scale = load_battery_scale()
+    except (OSError, ValueError):
+        return  # no volts: the measured speeds as they are
+    loop.battery_volts_of = lambda state: battery_volts(state.battery_adc, scale)
+
+
+def measurement_view(host, timed_lift=None):
     """The production measurement evidence from the newest STATE (design 10.1): steering and lift valid and in range,
-    the wheel counts' faults clear."""
+    the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too."""
     s = host.state
     if s is None:
         return ra.MeasurementView(False, False, False, False)
@@ -2184,6 +2224,10 @@ def measurement_view(host):
         float(s.steering_rad))
     lift = not (f & FaultFlag.LIFT_SENSOR_INVALID) and math.isfinite(float(s.lift_m))
     origin = lift and not (f & FaultFlag.LIFT_OUT_OF_RANGE)
+    if timed_lift is not None and timed_lift.active and timed_lift.height_m is not None:
+        lift = origin = True
+    elif timed_lift is not None and timed_lift.unproven:
+        origin = False  # the encoder came back in a run whose C11 went without it (Codex PR 3 r1 P1)
     return ra.MeasurementView(bool(steer), bool(lift), bool(origin), not (f & ENCODER_CUT))
 
 
@@ -2327,7 +2371,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         if inside_gate is not None:
             layer.inside_free_gate = inside_gate.verdict
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
-        hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None else float(host.state.lift_m),
+        hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None
+                              else float(host.state.lift_m if "loop" not in box else lift_of(box["loop"], host.state)),
+                              lift_drive=lambda: box["loop"].lift_drive() if "loop" in box else None,
                               # refusal bundle 4 item 3: the raise's stand is judged on distinct, fresh STATEs
                               lift_sample=lambda: (box["loop"].lift_sample() if "loop" in box
                                                    else (float("nan"), None, None, False, float("nan"),
@@ -2366,11 +2412,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks,
-            extra_options={**core_options(prep.settings, prep.rear_offset_m,
-                                          None if prep.lift is None else prep.lift.plan,
-                                          lead_retry=sources.client is Client.REAL,
-                                          insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
-                           **loaded_planning(prep.planner, kin)},
+            extra_options=core_options(prep.settings, prep.rear_offset_m,
+                                       None if prep.lift is None else prep.lift.plan,
+                                       lead_retry=sources.client is Client.REAL,
+                                       insert_follow=getattr(prep.paths, "insert_follow_slam", "on") != "off"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
@@ -2423,7 +2468,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         evidence = ra.Evidence(
             worker_ok=worker_ok, baseline_ok=lambda n: core.baseline is not None,
             layer_ok=lambda n: layer.ok(t_of(n)), link_reason=link_reason,
-            measurement=lambda n: measurement_view(host),
+            measurement=lambda n: measurement_view(host, box["loop"].timed_lift),
             odometry_continuous=lambda n: box["loop"].odom_continuous,
             # the loop replaces pose_reply_ns with its own epoch's freshness (an epoch-contract source, 5c-2 design 6, 4)
             # the hold's owner is the mission it began in (core.hold_slam) against the running mission -- both mission
@@ -2498,6 +2543,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
         loop.standstill = StandstillScans({"layer_sha256": prep.hashes.get("layer"),
                                            "lidar_sha256": prep.hashes.get("lidar")})
+        wire_timed_lift(loop, prep, sources)
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
         core.insert_side_margin_m = pallet_side_margin(cfg)  # the followed insert's limit (None: warned, none)
         loop.gyro_source = sources.imu  # the record's raw gyro, from an unqualified IMU too
@@ -2848,6 +2894,8 @@ class RealRun:
     def run(self, duration_s: float, *, stop=None, model_exit=None, record=None, sleep=None, before_tick=None) -> str:
         """Ticks at 50 Hz until a stop reason: each sleep to the next boundary of ``first + k * 20 ms`` (missed
         boundaries skipped), ``cycle`` given the clock read just after waking (design 1)."""
+        from forklift_core.plant import record_sync as rs_
+
         sleep = sleep or (lambda s: (stop.wait(s) if stop is not None else time.sleep(s)))
         if getattr(self, "freeze_gc", False):
             # the start-up's objects out of every later collection's traversal, once before the first tick (Codex
@@ -2858,6 +2906,7 @@ class RealRun:
             gc.collect()
             gc.freeze()
         first = int(self.clock())
+        kept, rss_mb = rs_.KeptFrozen(first) if getattr(self, "freeze_gc", False) else None, None
         deadline = first + int(float(duration_s) * 1e9)
         # U3b-1 (plan 2.2): the one deadline the submit, the insert and every write read, and the stop flag
         self.loop.run_deadline_ns = self.loop.run_ends_ns = deadline
@@ -2866,8 +2915,6 @@ class RealRun:
         self._permit_seen = getattr(self, "_permit_seen", 0)
         if getattr(self, "imu_delay", None) is None:
             self.imu_delay = ImuDelayPace()
-        from forklift_core.plant import record_sync as rs_
-
         probe = rs_.PROBE if record is not None else None
         if probe is not None:
             # what stopped the process, in the record (HIL ws1 job 24841: a 44.7 ms transport tick among p99 1.7 ms,
@@ -2902,12 +2949,16 @@ class RealRun:
                            # the layer watchdog's stored first overdue evaluation (core s; the scan judge's 1 s start)
                            overdue_since=getattr(self.layer, "_overdue_since", None),
                            due_ns=int(nxt))  # C14: the 50 Hz boundary this tick ran for (skips are told by it)
+                if rss_mb is not None:
+                    row["rss_mb"] = rss_mb
                 record.put(row)
                 self.permit_events(record)
                 self.imu_delay.tick(getattr(self.sources, "imu", None), record, now)
                 if probe is not None and probe.pending():
                     for p_ in probe.drain():
                         record.put(p_)
+            if kept is not None:
+                rss_mb = kept.tick(now)
             nxt += TICK_NS
             after = int(self.clock())
             if after >= nxt:

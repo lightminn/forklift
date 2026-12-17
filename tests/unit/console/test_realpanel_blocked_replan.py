@@ -60,6 +60,8 @@ out.wait = P.runWarningRows({...st([]), plan_wait: {phase: "return_home", since_
 out.waitPlan = P.runWarningRows({...st([]), plan_wait: {phase: "transport", since_s: 7.2, detour: false, limit_s: null}});
 out.blocked = P.runWarningRows({...st([]), blocked_wait: {phase: "approach", since_s: 22.4, limit_s: 60}});
 out.slam = P.runWarningRows({...st([]), slam_wait: {since_s: 2.4, limit_s: 5}});
+out.slow = P.runWarningRows({...st([{kind: "loop_slow", mission_id: 2, count: 3, window_s: 60, phase: "transport"}]),
+  slow_hold: {since_s: 0.6, limit_s: 10, in_window: 3}});
 out.otherMission = P.runWarningRows(st([
   {kind: "obstacle_replan", mission_id: 1, phase: "return_home", stage: "asked", count: 1}], {}, 3));
 console.log(JSON.stringify(out));
@@ -146,3 +148,9 @@ def test_a_wait_for_the_position_says_how_long_and_that_the_truck_stands(tmp_pat
     rows = run(tmp_path)["slam"]
     assert [r["key"] for r in rows] == ["slam_wait"]
     assert rows[0]["text"] == "위치 계산을 기다리는 중 2 s / 5 s · 그동안 차는 서 있습니다"
+
+
+def test_a_slow_program_says_the_truck_stands_and_how_often(tmp_path):
+    rows = run(tmp_path)["slow"]
+    text = " ".join(r["text"] for r in rows)
+    assert "slow_hold" in [r["key"] for r in rows] and "1 s / 10 s" in text and "60초에 3번" in text

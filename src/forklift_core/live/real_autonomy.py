@@ -61,6 +61,7 @@ class AutoPermit:
         self._disarm_written_ns: int | None = None  # the newest DISARM's write (the transmitter's ``written``)
         self._disarm_seq: int | None = None  # and its seq: the MCU records it in last_rx_seq when it processed it
         self._disarm_first_ns: int | None = None  # the unanswered DISARM episode's first ask (retries keep it)
+        self.lift_estimated = None  # () -> the lift's height comes from the drive time now: its sensor's fault is known
         self.disarm_unconfirmed = False  # past DISARM_DEADLINE_S with no answer: no rearm, no recovery done
         self.last_latch_ns: int | None = None  # #23 C3: the newest latch's first call (every latch cause passes here)
         self._arm_written = False  # the asked ARM went out whole (``written``)
@@ -470,7 +471,10 @@ class AutoPermit:
             return "state_stale"
         if s.mode != Mode.DISARMED:
             return f"mcu_{s.mode.name.lower()}"
-        if int(s.fault_flags) & ~int(FaultFlag.COMMAND_TIMEOUT):
+        known = int(FaultFlag.COMMAND_TIMEOUT)
+        if self.lift_estimated is not None and self.lift_estimated():
+            known |= int(FaultFlag.LIFT_SENSOR_INVALID)  # the board cuts that one axis alone at the next ARM
+        if int(s.fault_flags) & ~known:
             return "mcu_faults"  # a command's expiry (cleared by the next ARM) is no fault for a rearm (4c design 8)
         if self.port.older_nonzero_may_act(now_ns):
             return "old_command_may_act"

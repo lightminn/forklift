@@ -26,3 +26,12 @@ class Proc:
 def test_only_the_login_services_own_processes_are_left_out():
     got = [p for p in (*PROCS, 99) if logins.is_login(Proc(), p, parent_of=lambda p: PROCS[p][2])]
     assert got == [11, 12, 31]
+
+
+def test_a_bridge_without_the_models_port_or_its_record_is_refused():
+    """Codex 2026-12-17: a settings file not written left the launch script its default, the real board's port."""
+    run = ["tools/teleop_bridge.py", "--device"]
+    assert logins.model_port_refusal([*run, "/dev/pts/3", "--bench", "b.json"]) is None
+    assert logins.model_port_refusal([*run, "/dev/pts/3"]) == "mock_day_no_bench_record"
+    assert logins.model_port_refusal([*run, "/dev/forklift-mcu", "--bench", "b"]) == "mock_day_not_a_pty:/dev/forklift-mcu"
+    assert logins.model_port_refusal(["tools/teleop_bridge.py", "--bench", "b"]) == "mock_day_not_a_pty:none"
