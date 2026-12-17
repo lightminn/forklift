@@ -54,6 +54,51 @@ def test_the_phases_near_the_pallet_keep_the_end_on_the_real_core(phase):
         core.permission(70.1, REAR, 0.0, 0.3, False, None)
 
 
+@pytest.mark.parametrize("phase", ["approach", "insert"])
+def test_a_slow_approach_goes_on_and_a_standing_one_ends_a_minute_after_it_last_came_nearer(phase):
+    """Lead 2026-12-17: 5 cm nearer in the last 60 s is a slow truck, warned; less is a standing one, the end."""
+    core, obstacle, _, calls = make(phase, limit=(0.5, "ok"))
+    real(core, calls)
+    core.permission_acting = lambda: (True, False)  # the insert is watched where its own check acts (pocket check)
+    left = [5.0]
+    core.trackers[phase].remaining_to_goal_m = lambda: left[0]
+    core.permission(10.0, REAR, 0.0, 0.3, False, None)
+    left[0] = 4.96  # 4 cm: not yet
+    core.permission(40.0, REAR, 0.0, 0.3, False, None)
+    left[0] = 4.94
+    core.permission(60.0, REAR, 0.0, 0.3, False, None)
+    core.permission(70.1, REAR, 0.0, 0.3, False, None)
+    w = warns(calls, "progress_stalled")
+    assert len(w) == 1 and w[0][2]["phase"] == phase and w[0][2]["remaining_m"] == 4.94
+    core.permission(120.0, REAR, 0.0, 0.3, False, None)
+    with pytest.raises(RuntimeError, match=f"obstacle_no_progress in {phase}"):
+        core.permission(120.1, REAR, 0.0, 0.3, False, None)
+
+
+def test_the_wait_before_a_blocked_way_is_told_with_its_limit_while_it_lasts():
+    core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
+    real(core, calls)
+    core._blocked_tick = lambda *a: None
+    core.permission(10.0, REAR, 0.0, 0.3, False, None)
+    assert core.blocked_wait(11.0) is None  # a short stand is not told
+    core.permission(32.0, REAR, 0.0, 0.3, False, None)
+    assert core.blocked_wait(32.0) == {"phase": "approach", "since_s": 22.0, "limit_s": 60.0}
+    assert core.blocked_wait(32.5) is not None and core.blocked_wait(33.5) is None  # a tick or two without the word
+    core.permission(70.0, REAR, 0.0, 0.3, False, None)
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach: blocked"):
+        core.permission(70.1, REAR, 0.0, 0.3, False, None)
+
+
+def test_a_truck_driving_or_off_the_approach_waits_for_nothing():
+    for phase, limit in (("approach", (0.5, "ok")), ("transport", (0.0, "occupied"))):
+        core, _, _, calls = make(phase, limit=limit, velocity=(0.0, 0.0))
+        real(core, calls)
+        core._blocked_tick = lambda *a: None
+        core.permission(10.0, REAR, 0.0, 0.3, False, None)
+        core.permission(30.0, REAR, 0.0, 0.3, False, None)
+        assert core.blocked_wait(30.0) is None, phase
+
+
 def test_off_the_real_core_no_progress_still_ends_the_return():
     core, obstacle, _, calls = make("return_home", limit=(0.5, "ok"))
     core.hooks.warn = lambda *a, **k: calls.append(("warn", a, k))
