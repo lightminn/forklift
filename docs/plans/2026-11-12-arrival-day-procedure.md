@@ -370,7 +370,7 @@ python tools/bringup.py commission --device /dev/forklift-mcu --out $D/run.jsonl
   - 오실로스코프로 잴 것: MTR_SLEEP·DRVOFF·EN·PH 핀, 모터 단자 전압, 모터 전류. 트리거는 NRST 하강.
   - 합격: 리셋 뒤 MTR_SLEEP 이 low 로 가서 전 채널이 SLEEP(출력 Hi-Z)이 되고, 모터 전류가 0 으로 간다. 리셋 순간의 반대 방향 펄스 유무와 그 길이를 기록한다.
   - 이 실행의 도구 결과는 **중단이 정상**이다. USB 가 끊기면 도구가 먼저 권한을 회수하므로 `aborted == "authorization_revoked"`, `result == "invalid_measurement"` 가 나온다. `metrics.reason` 은 재부팅을 봤는지에 따라 `end_unknown` 또는 `boot_changed` 다. 특정 조합을 기대하지 않는다(Codex). 0절의 공통 합격 조건은 여기 적용하지 않고, 합격은 위 외부 측정으로만 한다. 재부팅 확인은 `new_boot_reset_cause == "PIN"` 으로 한다. USB 재열거로 링크가 끊겨 새 부팅이 기록에 없으면, 리셋 뒤 따로 `record --seconds 10` 을 돌려 `reset_cause == "PIN"` 을 본다.
-- **IWDG 판정**(계획 3.4: 주기 정지부터 출력 정지까지 100 ms): ①의 계산값 최대 53.8 ms + 주기 1 ms + ②에서 잰 리셋→차단 시간이 100 ms 안이어야 한다. 셋을 기록하고, 합이 100 ms 안이라는 근거가 없으면 판정을 보류한다. 한계: NRST 버튼과 IWDG 의 리셋 펄스 길이가 다르다(총괄 결정 (A)). 오실로스코프가 없으면 ②와 이 판정은 미룬다.
+- **IWDG 판정**(계획 3.4: 주기 정지부터 출력 정지까지 100 ms): ①의 계산값 최대 53.8 ms + 주기 1 ms + ②에서 잰 리셋→차단 시간이 100 ms 안이어야 한다. 셋을 기록하고, 합이 100 ms 안이라는 근거가 없으면 판정을 보류한다. 한계: NRST 버튼과 IWDG 의 리셋 펄스 길이가 다르다(총괄 결정 (A)). 오실로스코프가 없으면 ②와 이 판정은 미룬다. (2026-12-17 총괄: 이 판정 대신 [운영 줄](2026-12-08-real-hwday-operating-lines.md) 1.1·1.3 ② 로 본다.)
 - NRST 를 GND 로 붙잡은 상태에서도 위 핀 전압을 잰다. 계산과 다르면 멈추고 올린다(모터 출력 설계 4.1).
 
 **주 전원 차단**(`fw-open`, 받침대):
@@ -389,13 +389,13 @@ python tools/bringup.py commission --device /dev/forklift-mcu --out $D/run.jsonl
 - 0.132 m/s: `--rate 1.06` 으로 같은 두 가지를 한 번씩 더 한다(6번).
 - 면제 이미지도 STATE bit7(`estop_unwired`)은 켜진 채다. 호스트는 열린 tty 의 USB 제품 문자열에 `waiver=` 토큰이 있을 때만 이것을 경고로 본다(콘솔 몫). bit6(`outputs_locked`)은 꺼져 있어야 한다.
 
-합격은 `external.<항목>.pass == true` 로만 한다.
+합격은 `external.<항목>.pass == true` 로만 한다(2026-12-17 부터: `disarm` 의 출력 반응은 오실로스코프가 없으면 `software.duty_zero_ms` ≤ 100).
 - `output_response_ms` 문턱(100 ms)은 `disarm`·`iwdg` 에만 있다(`duty_disarm`·`limit_disarm`·`hold_disarm` 은 `disarm` 의 문턱을 따른다 — 9.1): 받침대에서도 판정한다. `analyze` 는 기록의 실행 종류가 `--kind` 와 다르면 거부하고, 시운전 기록에 `--floor` 를 주면 거부한다. `tx_cut`·`expiry` 에는 출력 반응 문턱이 없다.
 - `stop_time_ms` 500 ms·`stop_distance_mm` 100 mm(잠정, `tx_cut`·`expiry`·`disarm`): 바닥에서만 판정한다.
 - `tx_cut` 은 `worst_case.met == true` 여야 한다.
 - Jetson 강제 재부팅(브라운아웃 → MCU 만료 정지)도 여기서 한다 — 그 전까지 **미완료**. 비상정지 입력 경로는 V1.0 에 없으므로 시험하지 않는다(11절).
 
-**S5 멈춤**: 어느 경우든 문턱 안에 서지 않으면 자율 단계로 가지 않는다.
+**S5 멈춤**: 어느 경우든 문턱 안에 서지 않으면 자율 단계로 가지 않는다. (2026-12-17 총괄: 낮은 속도로 다시 재고 10 cm 안에 서면 그 속도로 진행한다. 낮은 속도에서도 10 cm 를 넘으면 멈춘다 — [순서표](2026-12-09-truck-day-order-sheet.md) 「정지가 길면 속도를 낮춘다」.)
 
 ## 10. 끝나면
 
