@@ -322,6 +322,7 @@ def test_a_pallet_put_on_a_support_is_picked_from_it_and_the_support_stays(rig):
     assert rig.status()["placement"]["pick_height"]["now_m"] == 0.1 and rig.status()["placement"]["pick_height"]["chosen_m"] == 0.0
     assert rig.ask("place", item="support", id="none", pose=None)["reason"] == "unknown_support"
     assert rig.ask("place", item="support", id=stand["id"], pose=None)["t"] == "ack" and rig.status()["placement"]["stands"] == []
+    assert rig.status()["placement"]["pick_height"]["now_m"] == 0.0  # it stands there without it: on the floor
     assert rig.ask("place", item="support", id=stand["id"])["reason"] == "invalid"
 
 

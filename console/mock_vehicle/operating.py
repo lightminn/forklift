@@ -283,8 +283,14 @@ class OperatingVehicle(MockVehicle):
         if item == "support":
             if all(q["id"] != msg["id"] for q in self.stands):
                 return self._reply(msg, reason="unknown_support")
-            self.stands = [q for q in self.stands if q["id"] != msg["id"]]
+            was, gone = self._pick_m(), next(q for q in self.stands if q["id"] == msg["id"])
+            self.stands = [q for q in self.stands if q is not gone]
+            for q in self.put_down:
+                if stands_on(gone, q["pose"]):  # still on the map without it: on the floor there
+                    q["surface_m"] = next((p["surface_m"] for p in self.stands if stands_on(p, q["pose"])), 0.0)
             self.placement_rev += 1
+            if self._pick_m() != was:  # at another height now, placed and confirmed again
+                return self._req_place({**msg, "item": "pallet", "id": "P1", "pose": self.placed["pallet"]["pose"]})
             return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and pose is None and any(q["id"] == msg["id"] for q in self.put_down):
             if "surface_m" in msg:
