@@ -67,8 +67,9 @@ def transport(mcu_model, tmp_path, model_args, timed):
     return rows, axis_rows(out / "axis.log"), shown
 
 
-def heights(rows, axis) -> dict:
-    """The forks' true height above their start at every written moving DRIVE, by stage."""
+def heights(rows, axis, since_us=0) -> dict:
+    """The forks' true height above their start at every written moving DRIVE, by stage (``since_us``: from that tick of
+    the board on)."""
     floor, out, i = axis[0][3], {}, 0
     stages = stage_of_frames(rows)
     for w in events(rows, "frame_written"):
@@ -77,13 +78,15 @@ def heights(rows, axis) -> dict:
             continue
         while i + 1 < len(axis) and axis[i + 1][7] <= w["written_ns"]:
             i += 1
+        if axis[i][0] < since_us:
+            continue
         out.setdefault(ph, []).append(axis[i][3] - floor)
     return out
 
 
-def judge(rows, axis) -> None:
-    h = heights(rows, axis)
-    for leg in ("extract", "transport"):
+def judge(rows, axis, since_us=0, legs=("extract", "transport")) -> None:
+    h = heights(rows, axis, since_us)
+    for leg in legs:
         assert h[leg] and min(h[leg]) > 0.05, (leg, min(h[leg]))
         assert max(h[leg]) - min(h[leg]) < 0.002, (leg, min(h[leg]), max(h[leg]))  # nothing ran while driving
     assert max(h["withdraw"]) < OUT_M, max(h["withdraw"])
@@ -129,5 +132,11 @@ def test_the_encoder_lost_while_carrying_goes_on_by_drive_time(mcu_model, tmp_pa
                                   table(tmp_path, up=0.015, down=0.006))
     src = events(rows, "lift_source")
     assert [s["source"] for s in src] == ["drive_time"] and src[0]["lost"] and src[0]["height_m"] > 0.05, src
-    judge(rows, axis)
+    # from the loss on: before it the encoder's own control is still closing its last millimetres as the truck starts out
+    lost_us = src[0]["mcu_us"]
+    at = next(r for r in axis if r[0] >= lost_us)[3] - axis[0][3]
+    later = heights(rows, axis, lost_us)
+    print("lost at", lost_us, at, {k: (min(v), max(v)) for k, v in later.items()})
+    judge(rows, axis, lost_us, legs=("transport",))
+    assert all(abs(v - at) < 0.002 for leg in ("extract", "transport") for v in later.get(leg, ())), at
     assert shown[0] is None and shown[-1]["lost"] is True, shown
