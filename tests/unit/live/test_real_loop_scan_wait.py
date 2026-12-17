@@ -119,6 +119,29 @@ def test_maps_that_keep_coming_too_old_end_the_run_too():
     assert rec.reason.endswith("layer_latency_exceeded"), rec
 
 
+def test_maps_at_the_limit_never_restart_the_wait_for_ever():
+    """Codex round 2: a map installed a few ms inside the limit and over it at the send restarted the 1.0 s count."""
+    r = driving()
+    r.layer.budget_s = 0.30
+    overdue, now = [], 100.0
+    inst = r.layer._installed  # noqa: SLF001
+    r.layer._deadlines, r.layer._expected_s = {}, None  # noqa: SLF001
+    for _ in range(60):  # 10 ms: a map 0.348 s old goes in, 0.358 s at the write
+        inst["newest_scan_s"] = now - 0.348
+        overdue += [r.layer.watchdog(now), r.layer.watchdog(now + 0.01)]
+        now += 0.02
+    assert "layer_latency_exceeded" in overdue
+    r.layer.end_taken()
+
+
+def test_the_layers_limit_is_never_longer_than_the_readinesss():
+    """Codex round 2: with the configured sensor timeout at 0.40 s the readiness (0.35 s) latched first again."""
+    from forklift_core.live import real_run as rr
+
+    assert rr.layer_max_age_s({"permission": {"sensor_timeout_s": 0.40}}) == ra.SCAN_MAX_AGE_S
+    assert rr.layer_max_age_s({"permission": {"sensor_timeout_s": 0.20}}) == 0.20
+
+
 def test_a_lost_scan_in_the_insertion_holds_and_the_insertion_is_finished():
     """The insertion's own hold and resume: as any other ``layer_overdue`` there."""
     r = driving()
