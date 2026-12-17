@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -21,6 +22,7 @@ MARKS = {"M1": 1.0, "M2": 2.5, "M3": 4.0}
 # from the rear axle (sim/models/dls08_measured/parameters.yaml, rear_axle_x -0.34): the body to the carriage, the
 # forks as one block (tip, outer half width)
 BODY, FORKS = (-0.17, 0.93, 0.36), (0.93, 1.29, 0.214)
+HALF_D, HALF_W = (0.1475, 0.2275) if os.environ.get("MOCK_KIND") == "bundled" else (0.3, 0.4)  # the pallet's
 STEPS = {"config_day1", "survey", "hub_off", "build", "register", "config_s10", "hub_teleop", "look", "hub_operating",
          "operate", "hub_off2"}
 
@@ -112,12 +114,12 @@ def main() -> int:
     if lifted:
         e = lifted[-1]
         dx, dy, yaw = e["pallet_in_rear"]
-        out["insertion"] = {"fork_in_m": round(FORKS[1] - (dx - 0.3), 3), "side_m": round(dy, 4),
+        out["insertion"] = {"fork_in_m": round(FORKS[1] - (dx - HALF_D), 3), "side_m": round(dy, 4),
                             "yaw_deg": round(math.degrees(yaw), 2), "taken": e["taken"], "least_gaps_m": gaps}
         if e["taken"]:  # with the pallet on: its own outline, over the carry
             end = min([x["mono_ns"] for x in lowered if x["mono_ns"] > e["mono_ns"]] or [truth[-1, 0]])
             carry = truth[(truth[:, 0] >= e["mono_ns"]) & (truth[:, 0] <= end)]
-            out["clearance_loaded_m"] = clearance(carry, (dx - 0.3, dx + 0.3, 0.4 + abs(dy))) if len(carry) else None
+            out["clearance_loaded_m"] = clearance(carry, (dx - HALF_D, dx + HALF_D, HALF_W + abs(dy))) if len(carry) else None
     truth_bad = [e for e in out["world"] if e["event"] == "truth_late"]
     modes = [_json(p) or {} for p in sorted(w.glob("person_mode_*.json"))]
     out["stops_not_confirmed"] = [m["stop_not_confirmed"] for m in modes if m.get("stop_not_confirmed")]

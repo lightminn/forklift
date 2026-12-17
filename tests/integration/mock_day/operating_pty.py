@@ -112,7 +112,7 @@ def main() -> int:
     tool._operating_factory = factory  # noqa: SLF001
     from forklift_core.live import real_run
 
-    if hasattr(real_run, "pallet_side_margin"):  # the world's pallet is not the bundled one the run knows the walls of
+    if hasattr(real_run, "pallet_side_margin") and os.environ.get("MOCK_KIND") != "bundled":  # the world's pallet is not the bundled one the run knows the walls of
         real_run.pallet_side_margin = lambda _cfg: 0.045
         fence.waive("real_autonomy.py --run", "the pocket's side margin", "the bundled pallet's 45 mm on the world's "
                     "pallet: the followed insert is judged by the bundled one")

@@ -7,9 +7,10 @@
 # TEST ONLY: the 운용 half of the mock day alone (deploy/slurm/mock_day.sbatch, docs/plans/2026-12-17-mock-day-chain.md),
 # on the map and the registration a mock day left in DIR: a new world, the hub, 운용 -> relocalize, load, drive, unload,
 # return. Run from the same throw-away copy. Wall-clock: no measurement job beside it.
-#   WN=<world's folder name> [MOCK_ARGS=...] [MOCK_PLAY_ENTRY=0.0585] [MOCK_UNTIL=<phase>] sbatch -o <log> mock_ops.sbatch DIR
+#   WN=<world's folder name> [MOCK_ARGS=...] [MOCK_PLAY_ENTRY=0.0585] [MOCK_UNTIL=<phase>] [MOCK_KIND=bundled] sbatch -o <log> mock_ops.sbatch DIR
 # MOCK_PLAY_ENTRY writes the copy's vehicle.yaml entry over the one before; it stays there for the runs after it, so the
 # runs without one come first.
+# MOCK_KIND as the day that left DIR had it (the pallet's size is in its registration).
 # After a failed step only the hub's end runs.
 set -u
 ROOT=$(pwd)
