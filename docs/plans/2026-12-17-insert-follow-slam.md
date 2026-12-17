@@ -15,26 +15,26 @@ Until the hold the robot's yaw was within 0.22 deg of the truth; when the hold w
 ## 2. Choice, by calculation
 
 ``docs/validation/2026-12-17-insert-drift/play_var.py``: the real ``RearAxlePathTracker`` on a plant with that play (it gives run 29597's
--5.33 deg back as -5.36), the bundled pallet (42 face, forks 19.0 cm apart, margin 4.6 cm a side; insert run 0.28 m), 54 starts x 2, driven at a constant speed, an end ``failed`` by the
+-5.33 deg back as -5.36), the bundled pallet (42 face, forks 19.0 cm apart, margin 4.5 cm a side; insert run 0.28 m), 54 starts x 2, driven at a constant speed, an end ``failed`` by the
 follower taken as the leg's end. Largest
-true side of the fork tips in the pocket, median / max mm (over 46 mm of 108):
+true side of the fork tips in the pocket, median / max mm (over 45 mm of 108):
 
 | SLAM error | held at the insert | followed, lookahead 0.28 | followed, 0.60 in the insert |
 |---|---|---|---|
 | as recorded on the mock days (side sd 4.5 mm, yaw 0.08 deg) | 11 / 49 (1) | 7 / 25 (0) | 11 / 32 (0) |
-| x 2 | 19 / 75 (12) | 12 / 36 (0) | 13 / 40 (0) |
-| x 3 | 26 / 92 (23) | 17 / 49 (4) | 11 / 51 (1) |
-| + 20 mm side for good | 19 / 61 (8) | 20 / 42 (0) | 18 / 44 (0) |
-| + 30 mm side for good | 25 / 68 (9) | 29 / 50 (1) | 25 / 55 (7) |
-| leaning 10 mm, 0.25 deg for ~3 s | 44 / 100 (54) | 34 / 98 (26) | 28 / 80 (23) |
-| a jump of 30 mm in the pocket | 11 / 49 (1) | 54 / 70 (100) | 19 / 33 (0) |
+| x 2 | 19 / 75 (13) | 12 / 36 (0) | 13 / 40 (0) |
+| x 3 | 26 / 92 (25) | 17 / 49 (4) | 11 / 51 (1) |
+| + 20 mm side for good | 19 / 61 (9) | 20 / 42 (0) | 18 / 44 (0) |
+| + 30 mm side for good | 25 / 68 (9) | 29 / 50 (2) | 25 / 55 (7) |
+| leaning 10 mm, 0.25 deg for ~3 s | 44 / 100 (54) | 34 / 98 (29) | 28 / 80 (26) |
+| a jump of 30 mm in the pocket | 11 / 49 (1) | 54 / 70 (101) | 19 / 33 (0) |
 
 Followed with the insert's lookahead 0.60 m: the play is steered out, the steering moves as little as today (0.04 rad median), and a jump
 does not swing the forks. A hold keeps whatever single error the SLAM had as it began. The real LiDAR's moving error is not known: a lean
 of 10 mm for seconds is already too much for any of the three (the camera's re-measurement before the insert is 실차-인식's).
 
-Receiving the SLAM slowly instead (``play_slow.py``, a low-pass of 1-5 s on the applied correction) is no better: leaning 10 mm for 3 s, 23 of
-108 over the margin followed, 24-44 slowly; with the gyro for the heading 9-15. It waits for the gyro's day-1 record.
+Receiving the SLAM slowly instead (``play_slow.py``, a low-pass of 1-5 s on the applied correction) is no better: leaning 10 mm for 3 s, 26 of
+108 over the margin followed, 25-46 slowly; with the gyro for the heading 10-15. It waits for the gyro's day-1 record.
 
 The held truck's A2M12 (``stand_icp.py``, three standing records of 2026-11-17 and 2026-12-07, 175 s each, ICP to the record's own map): a
 side sd of at most 1.4 mm and 0.05 deg, the 3 s mean within 1.2 mm and 0.06 deg -- no lean at a stand. Moving is not measured.
@@ -48,8 +48,9 @@ and only where ``late_approach_hold()`` holds (an A mission on the operator's ma
 1. **No hold** at the approach's end window (``_goal_hold_due``), nor at the transition to ``insert``. The hold begins at the transition to
    ``lift``, the truck standing: the lift, the extract, its release and the replan after it are as before.
 2. **Lookahead 0.60 m** for the insert's follower alone.
-   Along the way in the insert drives by the wheels, from the correction it began with (as a hold's): ``insert_follow_pose`` gives the
-   follower the SLAM's side and heading and the odometry's depth. The play does not touch the way driven, and a correction leaning along
+   Along the way in the insert drives by the wheels, on one correction for its whole length: the middle one, along the way in, of the
+   answers the docking's window brought before it. ``insert_follow_pose`` gives the follower, and the drive permission's distance to the
+   path's end, the SLAM's side and heading and the odometry's depth; the permission's obstacle checks keep the map pose. The play does not touch the way driven, and a correction leaning along
    the pallet is seen by neither check below. The map pose itself (the margin, the records, the lift's hold) stays the SLAM's.
 3. **Jump check** in the approach's last straight (the D5 straight + 0.20 m), a raised pick's stand-and-lift
    and the insert: a correction that moves the truck's pose more than
@@ -91,8 +92,13 @@ Codex on the implementation (2026-12-17, six found on the rig): P1 corrections l
 gone and back used the path up 40 mm before its end (both: 3.2's depth by the wheels); P2 the jump's 3 s ran through a silent SLAM -- they
 are counted only while answers come now, and an answer that agrees is taken whenever it comes; P2 the answers counted against one mission
 ended the next one at its first -- bound to the mission; P2 a raised pick's stand had no jump or side check -- it has, up to the insert;
-P2 the table counted over 46 mm -- over 45 now. At the approach's end a correction gone and back along the way still ends the approach
-short: the insert's path then drives the rest, nothing is in the pocket yet.
+P2 the table counted over 46 mm -- over 45 now (26 of 108 at the leaning 10 mm, the other columns by one to three).
+
+Codex, the second round (four, all found again on the rig, with the real obstacle layer where it matters): P1 the depth was set by the one
+answer in hand as the insert began (19 mm gone with the next: 19 mm short), P1 a 60 mm jump confirmed at the approach's end and gone in the
+insert left it 68 mm short (both: the window's middle answer sets the depth); P2 the drive permission measured the path's end by the map
+pose -- a correction 20 mm along the way in stood the truck there until the field recovery (the follower's pose for that distance); P2 each
+end of a silence added up to 0.1 s to the jump's seconds (a gap adds none).
 
 ## 6. The mock day without this change
 

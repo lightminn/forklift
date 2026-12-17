@@ -48,10 +48,10 @@ SP=[("recorded x1",("rec",1.),0,None),("recorded x2",("rec",2.),0,None),("record
     ("rec x1 + side 10",("rec",1.),.01,None),("rec x1 + side 20",("rec",1.),.02,None),("rec x1 + side 30",("rec",1.),.03,None),
     ("rec x1 + jump 20 mm",("rec",1.),0,(.02,0)),("rec x1 + jump 30 mm",("rec",1.),0,(.03,0)),("rec x1 + jump 1.5 deg",("rec",1.),0,(0,1.5))]
 if __name__=="__main__":
-    print("fork tips' largest true side while in the pocket, median/p90/max mm (>46 of 108) [steering range rad, direction changes]")
+    print("fork tips' largest true side while in the pocket, median/p90/max mm (>45 of 108) [steering range rad, direction changes]")
     with Pool(8) as P:
         for nm,sp,by,j in SP:
             print("== "+nm,flush=True)
             for vn,v in VAR.items():
                 R=P.map(run,[(s,1000*i+q,sp,by,v,j) for q,s in enumerate(S) for i in range(2)],chunksize=7); t=np.array([r[0] for r in R])
-                print("  %-36s %3.0f /%4.0f /%4.0f  (%3d) [%.2f, %d]"%(vn,np.median(t),np.percentile(t,90),t.max(),(t>46).sum(),np.median([r[1] for r in R]),np.median([r[2] for r in R])),flush=True)
+                print("  %-36s %3.0f /%4.0f /%4.0f  (%3d) [%.2f, %d]"%(vn,np.median(t),np.percentile(t,90),t.max(),(t>45).sum(),np.median([r[1] for r in R]),np.median([r[2] for r in R])),flush=True)

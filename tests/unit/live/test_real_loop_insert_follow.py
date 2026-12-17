@@ -13,9 +13,9 @@ FACE_X = PALLET[0] - 0.3
 APPROACH_X, INSERT_X = FACE_X - 0.10 - TIP_M, FACE_X - TIP_M + 0.33
 
 
-def rig(bypass=True, margin=0.045, **options):
+def rig(bypass=True, margin=0.045, layer=False, **options):
     r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, plan=Plan(APPROACH_X, INSERT_X),
-            core_options={**FOLLOW, **options})
+            real_layer=layer, core_options={**FOLLOW, **options})
     if bypass:
         r.loop.bypass.add("d5_pocket")
     r.core.insert_side_margin_m = margin
@@ -351,3 +351,57 @@ def test_a_raised_picks_lift_watches_the_jumps_and_the_side_before_the_insert():
         if ended(r):
             break
     assert r.core.commands.end_reason == "insert_side_margin:before"
+
+
+@pytest.mark.parametrize("along", [0.0, 0.02, 0.03, -0.03])
+def test_the_drive_permission_ends_the_insert_where_the_follower_does(along):
+    """With the real obstacle layer: the permission read the path's end by the map pose, the follower by the wheels --
+    a correction 20 mm along the way in stood the truck short of its end until the field recovery (Codex round 2)."""
+    r = rig(layer=True)
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < 0.3)
+    for k in range(3):
+        r.slam.correction = (along * (k + 1) / 3, 0.0, 0.0)
+        r.tick(12)
+    to_lift(r)
+    assert r.loop.odom_pose[0] == pytest.approx(INSERT_X, abs=0.01)
+
+
+def test_one_answer_at_the_inserts_start_does_not_set_its_depth():
+    """Codex round 2 P1-1: an answer 19 mm along the way in just as the insert began, gone with the next, left it short."""
+    first = rig()
+    run_until(first, lambda rec: first.core.ms.phase == "insert")
+    r = rig()
+    r.tick(len(first.loop.records) - len(r.loop.records) - 5)
+    assert r.core.ms.phase == "approach"
+    r.slam.correction = (0.019, 0.0, 0.0)
+    run_until(r, lambda rec: r.tracker.received[0][0] > 0.01, limit=20)
+    r.slam.correction = (0.0, 0.0, 0.0)
+    to_lift(r)
+    assert r.loop.odom_pose[0] == pytest.approx(INSERT_X, abs=0.01)
+
+
+def test_a_jump_confirmed_at_the_approachs_end_and_gone_in_the_insert_does_not_leave_it_short():
+    """Codex round 2 P1-2: 60 mm along the way in ended the approach 68 mm early and set the insert's depth, then went."""
+    r = rig(layer=True)
+    run_until(r, lambda rec: r.core.ms.phase == "approach" and r.core.trackers["approach"].remaining_to_goal_m() < 0.08)
+    r.slam.correction = (0.06, 0.0, 0.0)
+    run_until(r, lambda rec: r.core.ms.phase == "insert" or ended(r), limit=600)
+    assert r.core.ms.phase == "insert" and r.loop.odom_pose[0] < APPROACH_X - 0.05
+    r.tick(2)
+    r.slam.correction = (0.0, 0.0, 0.0)
+    to_lift(r)
+    assert r.loop.odom_pose[0] == pytest.approx(INSERT_X, abs=0.01)
+
+
+def test_the_jumps_seconds_count_no_gap_between_the_ticks_it_is_judged_at():
+    """Codex round 2 P2-4: each end of a silence added up to 0.1 s of it."""
+    r = rig()
+    insert_begun(r)
+    r.slam.correction = (0.0, 0.033, 0.0)
+    run_until(r, lambda rec: r.tracker.jump is not None, limit=20)
+    r.tick(2)
+    stood = r.core._jump_clock[1]
+    t, rear, tracking = r.core._jump_clock[0], r.core.hooks.rear(), r.core.ms.last_tracking
+    assert r.core.docking_end(t + 0.8, rear, tracking) is None and r.core._jump_clock[1] == stood
+    r.core.docking_end(t + 0.82, rear, tracking)
+    assert r.core._jump_clock[1] == pytest.approx(stood + 0.02)

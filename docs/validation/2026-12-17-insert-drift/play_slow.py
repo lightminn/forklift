@@ -12,4 +12,4 @@ if __name__=="__main__":
             print("== "+nm,flush=True)
             for vn,v in VAR.items():
                 R=P.map(run,[(s,1000*i+q,sp,by,v,j) for q,s in enumerate(S) for i in range(2)],chunksize=7); t=np.array([r[0] for r in R])
-                print("  %-36s %3.0f /%4.0f /%4.0f  (%3d)"%(vn,np.median(t),np.percentile(t,90),t.max(),(t>46).sum()),flush=True)
+                print("  %-36s %3.0f /%4.0f /%4.0f  (%3d)"%(vn,np.median(t),np.percentile(t,90),t.max(),(t>45).sum()),flush=True)

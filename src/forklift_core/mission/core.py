@@ -3674,23 +3674,30 @@ class MissionCore:
         return (bool(getattr(self.options, "known_insert_follow", False)) and self._real_vehicle()
                 and bool(getattr(self, "d5_bypassed", False)) and self.late_approach_hold())
 
-    _insert_base = (None, None)  # (the insert: its mission and start, the correction it began with)
+    _insert_base = (None, None)  # (the insert: its mission and start, the correction its depth is driven by)
+    _window_answers: tuple = ()  # the corrections received in the docking's window before the insert
+    _window_seen = None  # the last of them: its scan
 
     def insert_follow_pose(self, rear):
         """The pose the insert's follower drives by: the SLAM's sideways and in heading, the wheels' along the way in --
-        from the correction the insert began with, as a hold's. A correction leaning along the pallet is seen by neither
-        the jump nor the side check and drove the forks deeper, and one gone and back used the path up before its end
-        (Codex implementation review P1-1, P1-2); the play does not touch the way driven."""
+        from one correction for the whole insert, as a hold's: of the answers the docking's window brought before it, the
+        middle one along the way in (one answer, or a jump confirmed at the approach's end and gone in the insert, left
+        the forks up to 68 mm short -- Codex round 2). A correction leaning along the pallet is seen by neither the jump
+        nor the side check and drove the forks deeper, and one gone and back used the path up before its end (round 1);
+        the play does not touch the way driven."""
         ms = self.ms
         if ms.phase != "insert" or not self.docking_follows_slam():
             return rear
         key = (self.commands.mission_id, float(ms.phase_started))
-        if self._insert_base[0] != key:
-            self._insert_base = (key, tuple(float(v) for v in self.slam["tracker"].applied[0]))
-        held = compose(self._insert_base[1], compose(invert(tuple(self.slam["tracker"].applied[0])),
-                                                     tuple(float(v) for v in rear)))
         yaw = float(self.trackers["insert"].path_arrays()[0][-1][2])
         c, s = math.cos(yaw), math.sin(yaw)
+        applied = tuple(float(v) for v in self.slam["tracker"].applied[0])
+        odom = compose(invert(applied), tuple(float(v) for v in rear))
+        if self._insert_base[0] != key:
+            seen = sorted(self._window_answers or [applied],
+                          key=lambda a: (lambda p: p[0] * c + p[1] * s)(compose(a, odom)))
+            self._insert_base = (key, seen[(len(seen) - 1) // 2])
+        held = compose(self._insert_base[1], odom)
         along = (held[0] - float(rear[0])) * c + (held[1] - float(rear[1])) * s
         self.state["insert_along_max_m"] = max(abs(along), float(self.state.get("insert_along_max_m", 0.0)))
         return np.array([float(rear[0]) + along * c, float(rear[1]) + along * s, float(rear[2])])
@@ -3714,20 +3721,26 @@ class MissionCore:
         if self._docking_of != self.commands.mission_id:
             # what a mission before counted and waited for is not this one's (Codex implementation review P2-4)
             self._docking_of, self._side_seen, self._slam_jump = self.commands.mission_id, (None, 0), None
+            self._window_answers = ()
             watch(None)
         if self._docking_window():
             watch(self.hooks.slam_odom_base(), JUMP_LIMIT)
         elif getattr(self.slam["tracker"], "jump_watch", None) is not None:
             watch(None)
-            self._slam_jump = None
+            self._slam_jump, self._window_answers = None, ()
 
     _docking_of = None  # the mission the two below are of
     _slam_jump = None  # the jump waiting for its second answer: its row in ``slam_jumps``
     _jump_clock = (None, 0.0)  # (the last tick ``docking_end`` judged it, the standing counted so far, s)
 
     def _jump_note(self, t: float) -> None:
-        """After this tick's replies: the jump's row opened, or closed with how it ended."""
+        """After this tick's replies: the jump's row opened, or closed with how it ended; an answer kept for the insert's
+        depth."""
         tracker, open_ = self.slam["tracker"], self._slam_jump
+        answer = getattr(tracker, "received", None)
+        if answer is not None and answer[1:] != self._window_seen and self.ms.phase != "insert" and self._docking_window():
+            self._window_seen = answer[1:]
+            self._window_answers = (*self._window_answers, tuple(float(v) for v in answer[0]))
         waiting = getattr(tracker, "jump", None)
         if waiting is not None and open_ is None:
             self._slam_jump = {"phase": self.ms.phase, "time_s": float(t), "correction": [float(v) for v in waiting],
@@ -3762,7 +3775,7 @@ class MissionCore:
         jump = self._slam_jump
         if jump is not None:
             last, stood = self._jump_clock
-            stood += 0.0 if last is None else min(float(t) - last, 0.1)
+            stood += float(t) - last if last is not None and float(t) - last <= 0.1 else 0.0
             self._jump_clock = (float(t), stood)
             return (outcome, f"insert_slam_jump:{where}") if stood >= JUMP_WAIT_S else None
         pickup = self.pocket.get("planning_pickup")
@@ -8968,6 +8981,7 @@ class MissionCore:
         poses, d_ = tracker.leg_ahead()
         if not len(poses):
             return {}
+        rear = self.insert_follow_pose(rear)  # the end the follower drives to: the insert's depth is the wheels'
         ex, ey, eyaw = (float(v) for v in poses[-1])
         ahead = (1 if d_ >= 0 else -1) * ((ex - float(rear[0])) * math.cos(eyaw) + (ey - float(rear[1])) * math.sin(eyaw))
         return {"path_end_slack_m": self.POCKET_END_SLACK_M, "path_end_ahead_m": float(ahead)}
