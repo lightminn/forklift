@@ -32,6 +32,13 @@
   </nav>
 
   <div class="main">
+    <!-- the truck stands and waits for its operator (docs/plans/2026-12-17-operator-loss-pause.md) -->
+    <section class="op-wait" id="op-wait" aria-label="조종자 연결 대기" hidden>
+      <b class="op-wait-left" id="op-wait-left"></b>
+      <div class="op-wait-say" role="alert"><h2 id="op-wait-title"></h2><p id="op-wait-text"></p></div>
+      <button class="btn primary" id="op-wait-go" type="button">이어가기</button>
+      <button class="stop" id="op-wait-stop" type="button"><b>정지</b></button>
+    </section>
     <div class="banner warn" id="real-bypass" role="status" hidden></div>
     <div class="real-panel" id="real-panel" hidden>
       <div class="banner warn" id="rp-unsupported" role="status" hidden>지원하지 않는 브라우저입니다 · 실차 조작은 현행 Chrome 에서 하세요</div>
