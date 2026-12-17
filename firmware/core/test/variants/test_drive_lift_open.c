@@ -148,6 +148,37 @@ static void a_release_and_a_press_in_one_tick_are_one_press(void)
     }
 }
 
+static void a_rearm_in_one_tick_does_not_start_the_press_over(void)
+{
+    /* DISARM, ARM, the zero DRIVE and the press again in one tick: the output never went off (Codex r3 P1) */
+    no_kth_world(1);
+    int driven = 0;
+    for (int k = 0; k < 3; k++) {
+        for (int i = 0; i < 2000; i++) {
+            if (i % 20 == 0) {
+                send(press_msg(RAISE));
+            } else {
+                tick();
+            }
+            driven += h_off() ? 0 : 1;
+        }
+        link_msg m[4] = {simple(LINK_DISARM, dg_seq++), arm_msg(dg_seq++, d.boot_id, echo_now())};
+        for (int i = 2; i < 4; i++) {
+            m[i] = press_msg(i == 2 ? 0 : RAISE);
+            m[i].u.drive.arm_gen = (uint16_t)(d.arm_gen + 1u);
+        }
+        tick_msgs(m, 4);
+        CHECK_EQ_U(d.reject_reason, DRIVE_REJECT_NONE);
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    }
+    CHECK(driven <= (int)cfg.lift_lower.press_max_ms + 1);
+    send(simple(LINK_DISARM, dg_seq++)); /* a DISARM the output did see: the next arming's press is a new one */
+    send(arm_msg(dg_seq++, d.boot_id, echo_now()));
+    press_run(1, 0);
+    press_run(100, RAISE);
+    CHECK(h_at(cfg.lift_lower.raise_duty));
+}
+
 static void press_duty(int n, uint8_t flags, float duty)
 {
     for (int i = 0; i < n; i++) {
@@ -244,6 +275,7 @@ int main(void)
     the_current_ends_a_lowering_only();
     a_reading_that_comes_back_does_not_stop_the_press();
     a_release_and_a_press_in_one_tick_are_one_press();
+    a_rearm_in_one_tick_does_not_start_the_press_over();
     the_drive_may_give_the_press_its_duty();
     the_press_is_refused_where_it_may_not_move();
     return FW_TEST_RESULT();

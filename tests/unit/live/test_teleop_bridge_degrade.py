@@ -1747,7 +1747,7 @@ def test_l1_lowers_a_cut_multiturn_lift_with_the_wheels_at_zero():
     n, k = len(r.sent), len(r.mcu.lowers)
     r.run(20, teleop=lifting(-1, released=False))
     lowers = [m for _t, m in r.sent[n:] if isinstance(m, Drive) and m.lift_lower]
-    assert lowers and all(not m.lift_hold for m in lowers)
+    assert lowers and all(not m.lift_hold and m.lift_m == 0.0 for m in lowers)  # 0: the board's own duty
     assert any(r.mcu.lowers[k:])
     assert not r.nonzero_sent(n)  # the wheels stay at 0 while lowering
     assert r.bridge.lift_view()["lower"]["active"] and r.recs[-1]["lift"]["mode"] == "lower"
