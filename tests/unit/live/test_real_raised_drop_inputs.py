@@ -107,6 +107,19 @@ def test_the_pallet_put_up_there_is_picked_from_there_and_the_support_stays():
     assert pl.stands == [] and pl.rev == rev + 1
 
 
+def test_a_support_taken_off_the_map_leaves_its_pallet_on_the_floor():
+    """Codex #1004 round 3 P1: placed for the next pick already, and one only standing there."""
+    r = full_rig(lift_inputs=inputs())
+    assert ask(r, "pallet", list(PALLET))[0] is None and ask(r, "drop", AT, surface_m=0.1)[0] is None
+    pl = carried_over(r)
+    assert ask(r, "drop", SPOT, surface_m=0)[0] is None and ask(r, "pallet", pl.put[0]["pose"])[0] is None
+    serial = pl.pallet["register_serial"]
+    assert now_m(r) == 0.1
+    assert pl.request(r.loop, {"item": "support", "id": pl.stands[0]["id"], "pose": None})[0] is None
+    assert now_m(r) == 0.0 and "surface_m" not in pl.put[0] and pl.pallet["register_serial"] > serial  # confirmed anew
+    assert r.loop.raised_lift.plan is None  # a floor job's
+
+
 def test_a_raised_pick_leaves_its_own_support_and_a_floor_job_over_one_takes_it_off():
     r = full_rig(lift_inputs=inputs())
     assert ask(r, "pallet", list(PALLET), surface_m=0.12)[0] is None and ask(r, "drop", AT)[0] is None

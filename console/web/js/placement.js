@@ -425,6 +425,9 @@ function stepOf(ctx) {
     }
   }
   if (Number.isInteger(status.relocalize_generation)) {
+    if (status.relocalize_ready === false) {
+      return step("relocalize", 2, "위치를 잡는 중입니다", { text: "차를 세워 두고 잠시 뒤 누르세요", more: true });
+    }
     return step("relocalize", 2, "차의 위치를 다시 확인해 주세요", { text: "아래 '자세한 상태'에서 [재위치 확인]을 누르세요", tone: "bad", more: true });
   }
   for (const item of ["pallet", "drop"]) {

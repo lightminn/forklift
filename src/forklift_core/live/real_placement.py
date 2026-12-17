@@ -242,9 +242,16 @@ class MapPlacement:
                     "pose": support_pose(it["pose"], self.size[0], depth), "surface_m": height,
                     "depth_m": depth, "width_m": width}]
 
+    def _stand_height(self, put: dict) -> None:
+        """One put down earlier stands on the support that is there, else on the floor (Codex #1004 P1)."""
+        put.pop("surface_m", None)
+        for p in self.stands:
+            if stands_on(p, put["pose"]):
+                put["surface_m"] = p["surface_m"]
+
     def _told_anew(self, loop, moved: bool) -> None:
-        """Without a new placing this pick's height became another (the placed pallet was the one put down earlier, on
-        the floor, and that one is gone): as placed again where it is, a camera's registration dropped."""
+        """Without a new placing this pick's height became another (the placed pallet was the one put down earlier, and
+        that one or its support is gone): as placed again where it is, a camera's registration dropped."""
         if moved and self.pallet is not None:
             self.place_pallet(loop, self.pallet["pose"])
 
@@ -259,8 +266,18 @@ class MapPlacement:
         if item == "support":
             if all(p["id"] != msg["id"] for p in self.stands):
                 return "unknown_support", {}
-            self.stands = [p for p in self.stands if p["id"] != msg["id"]]  # the operator took it away
+            was = self.stands, [dict(p) for p in self.put]
+            gone = next(p for p in self.stands if p["id"] == msg["id"])
+            self.stands = [p for p in self.stands if p is not gone]  # the operator took it away
+            for p in self.put:
+                if stands_on(gone, p["pose"]):  # still on the map without it: on the floor there
+                    self._stand_height(p)
+            no_height = self._height_why((self._pick_at(self.pallet and self.pallet["pose"], self.chosen), self.drop_m))
+            if no_height is not None:
+                self.stands, self.put = was
+                return no_height, {}
             self.rev += 1
+            self._told_anew(loop, self._sync_put(loop))
             self._save(None)
             return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision)}
         if item == "pallet" and "pose" in msg and pose is None and any(p["id"] == msg["id"] for p in self.put):
@@ -318,10 +335,7 @@ class MapPlacement:
         if put is not None and loop.core.commands.status not in loop.MISSION_ACTIVE \
                 and loop.core.targets.pallets[self.pallet_id].state != "carried":
             was, put["pose"] = dict(put), self._item("pallet", pose)["pose"]
-            put.pop("surface_m", None)  # moved by hand: on the support that is there, else on the floor (Codex #1004 P1)
-            for p in self.stands:
-                if stands_on(p, put["pose"]):
-                    put["surface_m"] = p["surface_m"]
+            self._stand_height(put)  # moved by hand
             why, fields = self.request(loop, {"item": "pallet", "id": self.pallet_id, "pose": pose})
             if why is not None:
                 put.clear()
