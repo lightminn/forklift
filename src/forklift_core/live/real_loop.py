@@ -1698,9 +1698,11 @@ class RealLoop:
         confirmation's load. Between missions only (``MapPlacement.request``)."""
         self.raised_lift, self.core.options.lift_plan = lift, lift.plan
         if self.operator_load is not None:
-            load = {k: v for k, v in self.operator_load.items() if k not in ("carry_m", "pick_surface_m")}
+            load = {k: v for k, v in self.operator_load.items() if k not in ("carry_m", "pick_surface_m", "drop_surface_m")}
             if lift.plan is not None:
                 load.update(carry_m=float(lift.plan.carry_command_m), pick_surface_m=float(lift.plan.pick_m))
+                if lift.plan.drop_m > 0.0:
+                    load["drop_surface_m"] = float(lift.plan.drop_m)
             self.operator_load = load
 
     def record_pick_lift(self) -> None:
@@ -3791,6 +3793,7 @@ class RealLoop:
         if self.core._raised_plan() is None:  # noqa: SLF001
             load.pop("carry_m", None)
             load.pop("pick_surface_m", None)
+            load.pop("drop_surface_m", None)
         return load
 
     def _measured_lift(self):

@@ -15,7 +15,7 @@ from dataclasses import asdict
 
 from console.mock_vehicle.core import MockVehicle
 from console.mock_vehicle.world import CHASSIS, Pose, World
-from forklift_core.live.real_placement import FORK_SPACING_M, GAP_NEAR_M, gap_pose
+from forklift_core.live.real_placement import FORK_SPACING_M, GAP_NEAR_M, gap_pose, stands_on, support_pose
 from forklift_core.live.real_recognition import truck_parts
 from forklift_core.planning import placement_check as pc
 from forklift_core.planning.b_approach import b_geometry, plan_approach
@@ -36,7 +36,7 @@ LENS = {"c_stop_distance_m": 0.70, "lens_to_fork_tip_m": 0.30}  # where a B miss
 STAND_OFF_M = 1.75  # the camera stand: this far from the pallet's centre to the rear axle
 KINDS = {"bundled": ("기본 제공 팔레트", 0.40, 0.30, "floor"), "epal6": ("유로 팔레트 EPAL 6", 0.60, 0.80, "floor"),
          "t11_06": ("T11 0.6배", 0.66, 0.66, "floor")}
-MAX_PICK_M = 0.162  # the bundled pallet on the measured chassis (real_lift_plan.LiftInputs.max_pick_m)
+MAX_PICK_M = 0.162  # the bundled pallet on the measured chassis (real_lift_plan.LiftInputs.max_pick_m, max_drop_m)
 SUPPORTS = {"floor": ("바닥", 0.0), "stand": ("받침대 13 cm", 0.13)}
 PHASES = (("approach", "approach"), ("insert", "insert"), ("lift", None), ("extract", "extract"),
           ("transport", "transport"), ("lower", None), ("withdraw", "withdraw"), ("return_home", "return_home"))
@@ -101,6 +101,8 @@ class OperatingVehicle(MockVehicle):
         self.wait = None  # the lost operator waited for (docs/plans/2026-12-17-operator-loss-pause.md)
         self._latch = None  # (how the last mission ended, its control_gen): the truck stays locked until a rearm
         self.chosen_m = 0.0  # the height the next pallet stands at (plan D9)
+        self.drop_m = 0.0  # the one it is put on, the supports' sizes as typed and those left there (raised drop 2, 3)
+        self.sizes, self.stands, self._stand_n = {}, [], 0
         self.last_kind = "bundled"  # offered for the next pallet; also the drop's size while none is placed
         self.check = None
         self._job: Future | None = None  # the route search; replaced on every new placement, so an old answer is dropped
@@ -151,7 +153,12 @@ class OperatingVehicle(MockVehicle):
                                                            {"left_m", "right_m", "face_left_m", "face_right_m"})
                     and all(isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= 1 for v in g.values()))
         if t == "place":
+            if msg.get("item") == "support":
+                return isinstance(msg.get("id"), str) and "pose" in msg and pose is None
+            size = msg.get("support_m", [1.0, 1.0])
             return (msg.get("item") in pc.ITEMS and isinstance(msg.get("id"), str) and (pose is None or good)
+                    and isinstance(size, list) and len(size) == 2
+                    and all(type(v) in (int, float) and 0.1 <= v <= 3.0 for v in size)
                     and (type(msg.get("surface_m", 0.0)) in (int, float) and 0.0 <= msg.get("surface_m", 0.0) < 100.0)
                     and msg.get("kind", "bundled") in KINDS and msg.get("support", "floor") in SUPPORTS)
         if t == "pallet_register":
@@ -265,12 +272,26 @@ class OperatingVehicle(MockVehicle):
                 "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
                 "put_down": [{**q, "under": self._under(q)} for q in self.put_down],
                 "pick_height": {"chosen_m": self.chosen_m, "now_m": self._pick_m(), "max_m": MAX_PICK_M, "off": None},
+                "drop_height": {"chosen_m": self.drop_m, "max_m": MAX_PICK_M, "off": None},
+                "support_size": {k: self._size(k) for k in pc.ITEMS}, "stands": [dict(q) for q in self.stands],
                 "start_bypass": [] if (self.camera and not self._pick_m()) or self.bypassed else ["d5_pocket"], "check": self.check},
         }
 
     # ---------------------------------------------------------------------------------------------------- requests
     def _req_place(self, msg) -> dict:
         item, pose = msg["item"], msg.get("pose")
+        if item == "support":
+            if all(q["id"] != msg["id"] for q in self.stands):
+                return self._reply(msg, reason="unknown_support")
+            was, gone = self._pick_m(), next(q for q in self.stands if q["id"] == msg["id"])
+            self.stands = [q for q in self.stands if q is not gone]
+            for q in self.put_down:
+                if stands_on(gone, q["pose"]):  # still on the map without it: on the floor there
+                    q["surface_m"] = next((p["surface_m"] for p in self.stands if stands_on(p, q["pose"])), 0.0)
+            self.placement_rev += 1
+            if self._pick_m() != was:  # at another height now, placed and confirmed again
+                return self._req_place({**msg, "item": "pallet", "id": "P1", "pose": self.placed["pallet"]["pose"]})
+            return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and pose is None and any(q["id"] == msg["id"] for q in self.put_down):
             if "surface_m" in msg:
                 return self._reply(msg, reason="unsupported")
@@ -282,10 +303,14 @@ class OperatingVehicle(MockVehicle):
             return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and msg["id"] != "P1":
             return self._reply(msg, reason="unknown_pallet")
-        if msg.get("surface_m", 0.0) > (MAX_PICK_M if item == "pallet" else 0.0):
-            return self._reply(msg, reason="lift_plan:surface_too_high" if item == "pallet" else "unsupported")
+        if msg.get("surface_m", 0.0) > MAX_PICK_M:
+            return self._reply(msg, reason="lift_plan:surface_too_high")
         if item == "pallet":
             self.chosen_m = float(msg.get("surface_m", self.chosen_m))
+        else:
+            self.drop_m = float(msg.get("surface_m", self.drop_m))
+        if "support_m" in msg:
+            self.sizes[item] = [float(v) for v in msg["support_m"]]
         forks = msg.get("forks")
         if forks is not None:  # on the forks of the standing truck (plan 2026-12-17-register-on-forks)
             if not self.stopped_confirmed:
@@ -329,11 +354,31 @@ class OperatingVehicle(MockVehicle):
             self.registration["targets_revision"] = self.targets_revision
         self._start_check(item)
         out = {"placement_rev": self.placement_rev, "targets_revision": self.targets_revision}
+        if forks or gaps:  # measured by the truck: where, as the truck answers
+            out["pose"] = list(self.placed[item]["pose"])
         return self._reply(msg, **out, **({"register_serial": self.register_serial} if item == "pallet" else {}))
 
     def _pick_m(self) -> float:
-        """This pick's height: the floor for one put down earlier."""
-        return 0.0 if any(self._under(q) == "pallet" for q in self.put_down) else self.chosen_m
+        """This pick's height: where it was put for one put down earlier."""
+        return next((q.get("surface_m", 0.0) for q in self.put_down if self._under(q) == "pallet"), self.chosen_m)
+
+    def _size(self, item: str) -> list:
+        _, depth, width, _ = KINDS[self.last_kind]
+        return list(self.sizes.get(item, (depth, width)))
+
+    def _keep_stands(self) -> None:
+        """What the pallet stood on and what it stands on now stay there (real_placement.MapPlacement._keep_stands)."""
+        for item, height in (("pallet", self._pick_m()), ("drop", self.drop_m)):
+            pose = self.placed[item]["pose"]
+            here = [q for q in self.stands if stands_on(q, pose)]
+            if item == "pallet" and any(q["surface_m"] == height for q in here):
+                continue
+            self.stands = [q for q in self.stands if q not in here]
+            if height > 0.0:
+                depth, width = self._size(item)
+                self._stand_n += 1
+                self.stands.append({"id": f"support-{self._stand_n}", "surface_m": height, "depth_m": depth, "width_m": width,
+                                    "pose": support_pose(pose, KINDS[self.last_kind][1], depth)})
 
     def _under(self, put: dict) -> str | None:
         """The placed item over it: the pallet (it is that one), or the drop (somebody took it away)."""
@@ -409,6 +454,7 @@ class OperatingVehicle(MockVehicle):
             for q in self.put_down:
                 if q["id"] == msg.get("pallet_id"):  # where that one stands now: the next pick there
                     q["pose"] = [float(v) for v in msg["pose"]]
+                    q["surface_m"] = next((p["surface_m"] for p in self.stands if stands_on(p, q["pose"])), 0.0)
                     msg = {**msg, "pallet_id": "P1"}
             return self._req_place({k: msg[k] for k in ("t", "request_id", "pose") if k in msg}
                                    | {"item": "pallet", "id": msg.get("pallet_id")})
@@ -607,9 +653,11 @@ class OperatingVehicle(MockVehicle):
     def _clear_delivered(self) -> None:
         """It lies in the drop now, however the mission ends: the next one is placed anew (plan D2). The mission goes on
         with the plan it has."""
+        self._keep_stands()
         self.put_down = [q for q in self.put_down if self._under(q) is None]  # (the placed pallet is still set here)
         self._puts += 1
-        self.put_down.append({"id": f"P1-{self._puts + 1}", "pose": list(self.placed["drop"]["pose"])})
+        self.put_down.append({"id": f"P1-{self._puts + 1}", "pose": list(self.placed["drop"]["pose"]),
+                              **({"surface_m": self.drop_m} if self.drop_m else {})})
         self.placed["pallet"] = None
         self._drop_recognition()
         self.placement_rev += 1
