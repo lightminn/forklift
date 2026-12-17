@@ -1,22 +1,28 @@
 """The SLAM's answers pause (lead 2026-12-17, ws1 job 29826), through the real source: the truck stands from 0.5 s, goes
 on when they are back within 5 s and ends on the SLAM link past that -- driving, and while the mission is prepared."""
 
+import dataclasses
+import socket
+from types import SimpleNamespace
+
 import pytest
 
 from forklift_core.live import real_autonomy as ra
+from forklift_core.live import real_run as rr
+from forklift_core.live.real_channels import RealChannels
 from forklift_core.live.real_run import RUN_REPLY_WAIT_S
 
 from real_loop_rig import Rig
 from test_real_loop_console import run_until
 from test_real_loop_real_slam import real
 from test_real_loop_stale_wait import HeldAnswers
+from test_real_run import InlineJobs, base_prep  # noqa: F401 -- the fixture
 from test_real_slam_source import _OPEN, _close_sockets  # noqa: F401 -- the fixture closes the pair
 
 
 def paused(stage):
     r = Rig(frames=True, reloc=True, real_layer=True)
-    src, bridge, marks = real(r)
-    src.reply_wait_s = RUN_REPLY_WAIT_S
+    _, bridge, marks = real(r, reply_wait_s=RUN_REPLY_WAIT_S)
     r.start()
     run_until(r, lambda rec: r.loop.provenance is not None, 400)
     if stage == "preparing":
@@ -65,3 +71,24 @@ def test_away_for_6_s_the_run_ends_after_5_on_the_slam_link(stage):
     assert rec.reason == "source_fatal:slam_stale_timeout" and not marks, rec
     assert 0 <= r.now - deadline < 2 * r.step_ns
     assert r.core.commands.status in ("cancelled", "idle")
+
+
+@pytest.mark.parametrize("build", ["hil", "operating"])
+def test_the_run_builds_its_source_with_the_longer_bound(base_prep, monkeypatch, tmp_path, build):
+    """Codex impl review P2-3: the assembled source, not a value set on it afterwards."""
+    prep = dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs())
+    path = tmp_path / "s"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+        srv.bind(str(path))
+        srv.listen(1)
+        host, transport = SimpleNamespace(state=None), SimpleNamespace()
+        if build == "hil":
+            src = rr._real_slam_sources(prep, host, transport, None, None, {}, str(path))  # noqa: SLF001
+        else:
+            monkeypatch.setattr(rr, "bridge_laser_xyz_yaw", lambda *a: (0.0, 0.0, 0.2, 0.0))
+            src = rr._real_slam_operating(prep, host, transport, {}, str(path))  # noqa: SLF001
+        try:
+            assert src.slam.reply_wait_s == rr.RUN_REPLY_WAIT_S == 6.0
+        finally:
+            for close in src.closers:
+                close()
