@@ -936,6 +936,51 @@ def test_a_run_asked_to_freeze_collects_and_freezes_before_its_first_tick(monkey
     assert "freeze" not in calls
 
 
+def test_what_a_run_keeps_leaves_the_collections_too(monkeypatch):
+    """Mock day 2026-12-17: every one of the 41 tick intervals over 30 ms was a whole collection, each longer than the last as
+    the run kept more (5 ms at 5 minutes, 38 ms at 40, which ended the mission). What outlives a few seconds is frozen too."""
+    import gc
+
+    kept, whole = [], []
+    loop = FakeClockLoop([1] * 1500)
+    cycle_ = loop.cycle
+
+    def cycle(now):
+        kept.extend([] for _ in range(200))  # 300,000 over the run; a whole collection of them all is the long pause
+        return cycle_(now)
+    loop.cycle = cycle
+    run = rr.RealRun.__new__(rr.RealRun)
+    run.loop, run.sources, run.end_reason, run.ticks = loop, SimpleNamespace(transport=SimpleNamespace(lost=None)), \
+        None, 0
+    run.clock = lambda: loop.now
+
+    def sleep(s):
+        loop.now += int(round(s * 1e9))
+        whole.append(len(gc.get_objects(generation=2)))
+    run.freeze_gc = True
+    try:
+        run.run(30.0, sleep=sleep)
+        assert len(kept) == 300_000 and max(whole) < 80_000, (len(kept), max(whole))  # at most ~5 s of them
+    finally:
+        gc.unfreeze()
+
+
+def test_the_record_tells_the_process_memory_once_a_minute():
+    """What was frozen in a dead cycle is never freed (lead 2026-12-18): the record shows how fast the process grows."""
+    import gc
+
+    from forklift_core.plant.record_sync import KeptFrozen
+
+    kept = KeptFrozen(0)
+    try:
+        rows = [(t, kept.tick(t * 1_000_000_000)) for t in range(1, 181)]
+    finally:
+        gc.unfreeze()
+    told = [(t, r) for t, r in rows if r is not None]
+    assert [t for t, _ in told] == [60, 120, 180]
+    assert all(r["t"] == "memory" and r["host_ns"] == t * 1_000_000_000 and 10 < r["rss_mb"] < 100_000 for t, r in told)
+
+
 # --- PR-c2 D3 / C10: the session's deadline when --duration-s is omitted --------------------------------------------
 def _full(prep):
     return dataclasses.replace(prep, paths=dataclasses.replace(prep.paths, full_transport=True))

@@ -72,6 +72,7 @@ from forklift_core.plant.lift_timed import LiftPress, parse_lift_press  # noqa: 
 from forklift_core.plant.markers import marker_input_state, marker_reader  # noqa: E402
 from forklift_core.plant.port import RealPlantPort  # noqa: E402
 from forklift_core.plant.record_rows import state_row  # noqa: E402
+from forklift_core.plant.record_sync import KeptFrozen  # noqa: E402
 from forklift_core.plant.record_writer import InlineRecord, RecordWriter, host_boot_id  # noqa: E402
 from forklift_core.plant.real_vehicle import (  # noqa: E402
     chassis_model_path,
@@ -1562,15 +1563,17 @@ def freeze_startup() -> dict:
 
 
 def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sleep=time.sleep,
-        stop=lambda: False, rotate_s: float | None = None, idle=lambda: True) -> list[int]:
+        stop=lambda: False, rotate_s: float | None = None, idle=lambda: True, keep_frozen: bool = False) -> list[int]:
     """The 50 Hz wall-clock loop. Every cycle starts at least a period after the previous one started; a late start
     is counted and the schedule restarts from it -- no catching up (Codex impl P2-6: two cycles 5 ms apart each took
     a 20 ms slew). ``stop()``: true ends the loop at a cycle's boundary (SIGTERM from the service manager; the close
     then disarms and writes the footer). ``rotate_s``: after this long the loop ends at the first cycle where
     ``idle()`` holds (the truck not armed) -- the boot service's record rotation, never in the middle of a drive (Codex
-    teleop r2 P2). Returns the start times (tests)."""
+    teleop r2 P2). ``keep_frozen``: what the session keeps leaves the collections as its start-up did (``KeptFrozen``).
+    Returns the start times (tests)."""
     period = int(CYCLE_S * 1e9)
     t0 = clock()
+    kept = KeptFrozen(t0) if keep_frozen else None
     slot = t0
     starts: list[int] = []
     for _ in itertools.count():
@@ -1585,6 +1588,8 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
             break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
         bridge.cycle(now)
+        if kept is not None and (told := kept.tick(now)) is not None and bridge.record is not None:
+            bridge.record.put_row(told)
         slot = now + period  # from this cycle's actual start
         delay = (slot - clock()) / 1e9
         if delay > 0:
@@ -2179,7 +2184,7 @@ def _main(argv, stop_asked: dict) -> int:
             if record is not None:
                 record.put_row({**frozen, "host_ns": time.monotonic_ns()})
             run(bridge, duration_s=args.duration_s, stop=lambda: stop_asked["v"], rotate_s=args.rotate_s,
-                idle=lambda: rotation_idle(bridge))
+                idle=lambda: rotation_idle(bridge), keep_frozen=True)
         except KeyboardInterrupt:
             pass
         except DeviceBusy as busy:
