@@ -15,7 +15,7 @@ from dataclasses import asdict
 
 from console.mock_vehicle.core import MockVehicle
 from console.mock_vehicle.world import CHASSIS, Pose, World
-from forklift_core.live.real_placement import GAP_NEAR_M, gap_pose
+from forklift_core.live.real_placement import FORK_SPACING_M, GAP_NEAR_M, gap_pose
 from forklift_core.planning import placement_check as pc
 from forklift_core.planning.b_approach import b_geometry, plan_approach
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
@@ -237,7 +237,7 @@ class OperatingVehicle(MockVehicle):
             "standing": self.stopped_confirmed, "operating": True, "preconditions": None, "transport_mode": "full", "warnings": [],
             "map": {"pose": asdict(self.pose), "site_map": self.site_map()},
             "placement": {
-                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind,
+                "rev": self.placement_rev, "pallet_id": "P1", "drop_id": "D1", "default_kind": self.last_kind, "fork_spacing_m": FORK_SPACING_M,
                 "kinds": [{"id": k, "label": v[0], "depth_m": v[1], "width_m": v[2], "support": v[3]} for k, v in KINDS.items()],
                 "supports": [{"id": k, "label": v[0], "surface_m": v[1]} for k, v in SUPPORTS.items()],
                 "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
@@ -265,7 +265,8 @@ class OperatingVehicle(MockVehicle):
                 return self._reply(msg, reason="not_still")
             def put(g):
                 return gap_pose((self.pose.x_m, self.pose.y_m, self.pose.yaw_rad), self.placed["pallet"]["pose"], g,
-                                tip_m=geometry_of(self.last_kind).axle_to_fork_tip_m, depth_m=KINDS[self.last_kind][1])
+                                tip_m=geometry_of(self.last_kind).axle_to_fork_tip_m, depth_m=KINDS[self.last_kind][1],
+                                spacing_m=FORK_SPACING_M)
 
             if put({k: gaps[k] for k in ("left_m", "right_m")})[1]["tip_to_face_m"] > GAP_NEAR_M:
                 return self._reply(msg, reason="gaps_not_here")

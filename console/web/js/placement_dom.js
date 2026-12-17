@@ -3,7 +3,7 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { candidatePick, checkLine, dragItem, forksFields, forksNote, gapsFields, gapsNote, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
+import { candidatePick, checkLine, dragItem, forksFields, forksNote, gapsFields, gapsNote, gapsOfOldStand, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
   placementOf, poseWaiting, pressKey, registeredNow, shownItems, STAGES, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
@@ -18,7 +18,7 @@ const el = (tag, cls, text) => {
 };
 
 export function bindPlacement(m, { clientId, rejectText, askLease }) {
-  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null };
+  const s = { arm: null, drag: null, local: null, hover: null, skipCamera: null, pending: false, picking: 0, asked: null, note: "", step: null, gapStand: null };
   const home = { parent: $("real-panel").parentElement, next: $("real-panel").nextSibling };
   const status = () => m.session.realStatus;
   // only a status that came under this lease counts, as on the operating panel
@@ -268,6 +268,11 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     $("op-forks-note").dataset.tone = note.tone;
     $("op-item-gaps").hidden = !p.pallet;
     $("op-gaps").querySelector("button").disabled = !on;
+    if (gapTexts().every((t) => t === "")) s.gapStand = st?.still_serial ?? null; // the stand the next numbers are of
+    if (gapsOfOldStand(s.gapStand, st, gapTexts())) {
+      $("op-gaps").reset();
+      say("차가 움직여 잰 틈을 지웠습니다 · 선 자리에서 다시 재세요");
+    }
     const gap = gapsNote(st, gapTexts());
     $("op-gaps-note").textContent = gap.text;
     $("op-gaps-note").dataset.tone = gap.tone;

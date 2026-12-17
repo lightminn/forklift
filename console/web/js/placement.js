@@ -178,7 +178,14 @@ export function gapsFields(status, texts) {
   return { item: "pallet", id: p.pallet.id, gaps: { left_m: left / 1000, right_m: right / 1000,
     ...(faces.length ? { face_left_m: faceLeft / 1000, face_right_m: faceRight / 1000 } : {}) } };
 }
+// Numbers typed at one stand (the vehicle's `still_serial`) say nothing once the truck has moved: the form drops them.
+export const gapsOfOldStand = (stand, status, texts) => texts.some((t) => String(t).trim() !== "") && (status?.still_serial ?? null) !== stand;
 export function gapsNote(status, texts) {
+  const note = gapsWords(status, texts);
+  const apart = placementOf(status)?.fork_spacing_m; // the turn is taken over it: a person sees when the truck's differs
+  return Number.isFinite(apart) ? { ...note, text: `${note.text} · 포크 중심 간격 ${(apart * 100).toFixed(1)} cm 기준` } : note;
+}
+function gapsWords(status, texts) {
   const typed = gapsFields(status, texts);
   if (typed) {
     const { left_m: left, right_m: right } = typed.gaps;

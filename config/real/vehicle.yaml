@@ -69,6 +69,12 @@ wheel_duty_sign:
   right: -1
   provenance: {source: user_observed_2026_12_08_truck_r_reversed, measured: true, until: S2}
 
+fork_spacing:
+  # Between the two blades' middles (m), set by hand on the truck (55-380 mm). The gap correction's turn is taken over it
+  # and the console shows it beside the form (plan 2026-12-17-gap-correction). Host only, not in the calibration id.
+  m: 0.19
+  provenance: {source: truck_day_order_sheet_row_10b_setting, measured: false, until: fork_trial}
+
 wheel_count_sign:
   # The wheel encoders' count sign (L, R): the board's wheel_enc sign, a raw MT count times it is the vehicle's count
   # (+ forward); the host and the polarity checks read the counts after it. 2026-12-08 on the truck (lead): L counted

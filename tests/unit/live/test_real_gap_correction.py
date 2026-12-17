@@ -7,9 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from forklift_core.live import real_case_a as rca
-from forklift_core.live.real_placement import FORK_SPAN_M, gap_pose
+from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
+from forklift_core.live.real_placement import gap_pose
 from forklift_core.planning import pallet_mission as pm
 from forklift_core.planning.geometry import Bounds, Pose2D, Rectangle
+from forklift_core.plant.real_vehicle import load_real_vehicle
 
 from real_loop_rig import CuspPath, Path_, Plan
 from test_real_loop_bundle2 import _started_of
@@ -19,8 +21,9 @@ from test_real_loop_u3b2 import bypass_d5, rig as op_rig
 from test_real_placement import DROP, confirm_placed, place, placed, status
 from test_real_register_on_forks import stood
 
+SPACING = load_real_vehicle("config/real/vehicle.yaml").fork_spacing_m
 TIP, DEPTH, WALL = 1.29, 0.295, 0.16875  # WALL: the pallet's middle to each pocket's outer wall
-OUTER = FORK_SPAN_M / 2 + 0.0275  # the truck's middle to each fork's outer side
+OUTER = SPACING / 2 + 0.0275  # the truck's middle to each fork's outer side
 
 
 def taped(truck, pallet, depth=DEPTH) -> dict:
@@ -37,7 +40,7 @@ def taped(truck, pallet, depth=DEPTH) -> dict:
         return a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])
 
     return {"left_m": face(WALL)[1] - OUTER, "right_m": -face(-WALL)[1] - OUTER,
-            "face_left_m": along(FORK_SPAN_M / 2) - TIP, "face_right_m": along(-FORK_SPAN_M / 2) - TIP}
+            "face_left_m": along(SPACING / 2) - TIP, "face_right_m": along(-SPACING / 2) - TIP}
 
 
 @pytest.mark.parametrize("heading", [0.0, 2.0])
@@ -48,7 +51,7 @@ def test_a_pallet_to_the_trucks_left_leaves_the_left_gap_wider_and_moves_there(h
     truck, old, true = at(0.0, 0.0), at(1.7, 0.0), at(1.7, 0.012)
     g = taped(truck, true)
     assert g["left_m"] - g["right_m"] == pytest.approx(0.024)
-    pose, got = gap_pose(truck, old, {k: g[k] for k in ("left_m", "right_m")}, tip_m=TIP, depth_m=DEPTH)
+    pose, got = gap_pose(truck, old, {k: g[k] for k in ("left_m", "right_m")}, tip_m=TIP, depth_m=DEPTH, spacing_m=SPACING)
     assert pose == pytest.approx(true, abs=1e-9) and got["side_m"] == 0.012 == got["moved_m"]
 
 
@@ -56,7 +59,7 @@ def test_where_the_truck_was_off_its_line_is_not_the_registrations():
     """The truck 15 mm left of a line that is right: the gaps say 15 mm, the pallet stays."""
     true = (1.7, 0.0, 0.0)
     g = taped((0.0, 0.015, 0.0), true)
-    pose, got = gap_pose((0.0, 0.015, 0.0), true, {k: g[k] for k in ("left_m", "right_m")}, tip_m=TIP, depth_m=DEPTH)
+    pose, got = gap_pose((0.0, 0.015, 0.0), true, {k: g[k] for k in ("left_m", "right_m")}, tip_m=TIP, depth_m=DEPTH, spacing_m=SPACING)
     assert got["side_m"] == -0.015 and got["moved_m"] == 0.0 and pose == pytest.approx(true, abs=1e-9)
 
 
@@ -66,12 +69,22 @@ def test_with_the_tips_distances_the_whole_pose_comes_back(yaw_deg):
     a = truck[2] + math.radians(yaw_deg)
     true = (truck[0] + 1.66 * math.cos(0.3) - 0.02 * math.sin(0.3), truck[1] + 1.66 * math.sin(0.3) + 0.02 * math.cos(0.3), a)
     old = (true[0] + 0.03, true[1] - 0.02, truck[2])
-    pose, _ = gap_pose(truck, old, taped(truck, true), tip_m=TIP, depth_m=DEPTH)
+    pose, _ = gap_pose(truck, old, taped(truck, true), tip_m=TIP, depth_m=DEPTH, spacing_m=SPACING)
     assert pose == pytest.approx(true, abs=1e-9)
 
 
 def test_the_spacing_is_the_bundled_pallets_not_the_simulated_epals():
-    assert FORK_SPAN_M == pytest.approx(0.19)
+    blades = NOMINAL_REAL_FORK["blades"]  # what the recognition's fit is judged with
+    assert SPACING == pytest.approx(blades[0][0] - blades[1][0]) == pytest.approx(0.19)
+
+
+def test_the_turn_is_taken_over_the_trucks_own_spacing_and_the_status_says_it():
+    r = stood(placed(op_rig()))
+    place(r, "pallet", [1.9, 0.0, 0.0])
+    r.loop.placement.fork_spacing_m = 0.25
+    assert status(r)["placement"]["fork_spacing_m"] == 0.25
+    got = gaps(r, left=0.046, right=0.046, face_left_m=0.30, face_right_m=0.31)
+    assert got["pose"][2] == pytest.approx(math.atan2(0.01, 0.25), abs=1e-3)
 
 
 # --- in the loop ------------------------------------------------------------------------------------------------------
