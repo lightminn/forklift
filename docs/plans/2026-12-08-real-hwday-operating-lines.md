@@ -5,10 +5,13 @@
 명령 줄로 옮긴 것이다. 하드웨어 날 모의 점검(2026-12-08) 1·2·9·21 번의 후속이다.
 
 > **포크 빼기가 막히면(맨 위 줄, 총괄 2026-12-08).** 내일은 [포크 빼기] 버튼이 없다(항목 7 #845 는 머지 전). 콘솔에
-> "포크 빼기 경로가 막혔습니다 · 현장 복구 절차로 마칩니다"가 뜨면 ① 운영 실행이 끝나기를 기다린다(끝나지 않으면 콘솔 STOP,
-> 그다음 Ctrl-C). 삽입 기록은 열린 채로 남는다. ② `systemctl --user start forklift-console` — 열린 기록 경고가 떠도 그대로 쓴다.
+> "포크 빼기 경로가 막혔습니다 · 현장 복구 절차로 마칩니다"가 뜨면 ① 운영 실행이 끝나기를 기다린다(끝나지 않으면 콘솔 STOP.
+> 손 줄로 띄웠으면 그다음 Ctrl-C, 허브면 ② 의 모드 전환이 실행까지 끝낸다). 삽입 기록은 열린 채로 남는다. ② 허브의 [운용]으로 띄웠으면 허브에서
+> **[원격조종]을 누르고** 원격조종 화면이 뜬 것을 본다(허브가 이미 떠 있어 아래 `start` 는 아무것도 하지 않는다). 손 줄로 띄웠으면
+> `systemctl --user start forklift-console`. 열린 기록 경고가 떠도 그대로 쓴다.
 > ③ 포크가 바닥 높이인지 보고, L2 로 천천히 곧게 후진해 포크 끝이 팔레트에서 완전히 나올 때까지 뺀다(조향은 가운데, 팔레트가
-> 따라 끌리면 멈추고 손으로 잡는다). ④ `systemctl --user stop forklift-console`. ⑤ 운영 실행을 다시 띄우면 열린 기록에서
+> 따라 끌리면 멈추고 손으로 잡는다). ④ 손 줄이면
+> `systemctl --user stop forklift-console`(허브면 그대로 둔다). ⑤ 운영 실행을 다시 띄우면(허브면 [운용]) 열린 기록에서
 > 현장 복구가 복원된다. DISARM 상태에서 콘솔의 [현장 복구 #N 완료]를 눌러 기록을 닫고 다음 실행으로 간다.
 
 - 기준: main `5c87446d`. 사용자 결정(2026-12-08)에 따라 실행 전 점검은 측정·기록 칸(C5 `scan_load`·`scan_coverage`,
@@ -304,7 +307,8 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
      config/obstacle_odometry_age_team_spec.json "$(readlink -f config/real/vehicle.yaml)" config/real/safety_watch.yaml \
      config/real/lidar.yaml
    ```
-3. 최종 S5(1.5)를 이 확정본 위에서 돌린다. C14(3 절)는 운영 판정의 경고 항목이고, 재생 IMU 상한 PR 전에는 재생이 거부되므로
+3. 최종 S5 를 이 확정본 위에서 돌린다: **바닥 0.132 m/s 에서 통신 끊김·`DISARM` 한 번씩, 약 10 분**([S10 채우기 표](2026-11-27-s10-precondition-fill-order.md) 10 행의
+   축약 재확인). 받침대 다섯 가지와 주 전원 차단·Jetson 사라짐은 같은 이미지로 한 1.5 의 기록을 쓴다(1.6 은 보드를 바꾸지 않는다). C14(3 절)는 운영 판정의 경고 항목이고, 재생 IMU 상한 PR 전에는 재생이 거부되므로
    그 PR 이 들어간 날에만 같은 확정본 위에서 돌린다.
 4. 마지막으로 `s10_preconditions.yaml` 에 `s5_safety`(binds `board_serial`·`product`·`stop_files`)·`stop_model`(binds
    `stop_files`·`lidar_sha256`)·`jetson_load` 를 쓴다. `stop_files` 의 키는 `layer`·`budget`·`odometry_age`·`vehicle`·`watch`다.
