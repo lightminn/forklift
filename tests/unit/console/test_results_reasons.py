@@ -173,3 +173,10 @@ def test_a_leg_that_ended_on_another_pallet_names_it():
                                     check=True).stdout)
     assert got[0] == "다른 팔레트가 길을 막았습니다 — P-NEXT" and "팔레트" not in got[1]
     assert got[2] == "다른 팔레트가 귀환 길을 막았습니다 — P2, S1"
+
+
+def test_an_unanswered_arm_says_how_to_start_again():
+    heads = table_heads()
+    assert "real:arm_failed" in heads  # longer than "real:", so results.js picks it
+    line = next(x for x in (ROOT / "console/web/js/results.js").read_text().splitlines() if '"real:arm_failed"' in x)
+    assert "정지를 푼 뒤 다시 [시작]" in line
