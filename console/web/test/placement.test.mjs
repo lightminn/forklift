@@ -321,6 +321,9 @@ test("refused for no room to back off, the page says how much room is missing an
   assert.match(got.title, /물러날 자리가 모자랍니다/);
   assert.match(got.text, /차 뒤로 약 0\.9 m.*0\.7 m 쯤 뒤로 민 뒤 정지를 풀고 \[시작\]/);
   assert.match(near(why).text, /2 m 쯤 뒤로 민 뒤/); // a vehicle that does not tell the numbers
+  const behind = near(why, { case_a_no_room: { need_m: 0.86, push_m: 0.65, pallets: ["P1-2"] } });
+  assert.match(behind.text, /내려놓은 팔레트가 물러날 길을 막고 있습니다.*× 를 누르/);
+  assert.doesNotMatch(behind.text, /뒤로 민/); // not into that pallet
   assert.doesNotMatch(near("stop", { case_a_no_room: { need_m: 0.86, push_m: 0.65 } }).text, /뒤로 민/);
 });
 
@@ -338,6 +341,10 @@ test("a pallet too close to drive straight in is told where the camera has no pa
   delete s.recognition; // no camera on this run
   assert.equal(step(s).tone, "bad");
   assert.equal(checkLine(s).tone, "bad");
+  s.placement.check.pallets = ["P1-3"]; // the way back is another pallet's: the truck is not sent back
+  assert.match(checkLine(s).text, /내려놓은 팔레트가 물러날 길을 막고 있습니다/);
+  assert.doesNotMatch(checkLine(s).text, /차를 뒤로 빼/);
+  delete s.placement.check.pallets;
   s.placement.put_down = [{ id: "P1-2", pose: [6, 1, 0], under: "drop" }]; // still where this one goes: said as well
   assert.match(step(s).text, /너무 가까워.*지난번에 내려놓은 팔레트가 있습니다/);
 });

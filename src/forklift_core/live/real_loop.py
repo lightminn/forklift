@@ -744,7 +744,7 @@ class RealLoop:
         self._gate_figs: dict | None = None
         self._plan_start_rear = None
         self.case_a_view: dict | None = None
-        self.case_a_no_room: dict | None = None  # the last start refused for no way back: {need_m, push_m}
+        self.case_a_no_room: dict | None = None  # the last start refused for no way back: {need_m, push_m, pallets}
         self._prepare: dict | None = None  # the preparation under way: its mission, start, dropped plans, last row
         self._case_a_paths: tuple = ()
         self._reverse_notice: list | None = None  # [mission id, since ns: its reversing approach on the channel]
@@ -4929,6 +4929,7 @@ class RealLoop:
                                          "max_off_m": float(f["max_off_m"]), "half_m": float(f["half_m"]),
                                          "reverse_m": float(f["reverse_m"]),
                                          "reverse_after_m": f.get("reverse_after_m"),
+                                         "planned_again": bool(f.get("planned_again")),
                                          "starts_after_s": self.REVERSE_NOTICE_S if f["reverse_m"] > 0.0 else 0.0})
         self._reverse_notice = [mid, None] if f["reverse_m"] > 0.0 else None
         poses = []

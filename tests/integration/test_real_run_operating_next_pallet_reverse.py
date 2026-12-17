@@ -46,7 +46,7 @@ def test_the_next_pallet_where_the_first_one_stood_is_started_with_a_reverse(mcu
             assert _confirm_pallet(c, r)["t"] == "ack"
             r = c.ask("mission_submit", pallet_id="P-S10", destination_id="D-S10", targets_revision=r["targets_revision"])
             assert r["t"] == "ack", r
-            c.wait(lambda s: s["mission"]["status"] == "running", 60)
+            mid = c.wait(lambda s: s["mission"]["status"] == "running", 60)["mission"]["mission_id"]
             end = time.monotonic() + 150
             while time.monotonic() < end and c.status["mission"]["status"] != "idle":
                 xs.append(c.status["map"]["pose"]["x_m"])
@@ -56,7 +56,8 @@ def test_the_next_pallet_where_the_first_one_stood_is_started_with_a_reverse(mcu
         finally:
             _close(run, c)
         rows = run.rows()
-        path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path"][-1]
+        path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path" and w["mission_id"] == mid][-1]
+        assert path["planned_again"] is True, path  # not a first plan that backs up early enough by itself
         assert "case_a:approach_reverse" in path["reasons"] and path["reverse_m"] > 0.05, (path, _explain(run))
         assert xs[0] - min(xs) == pytest.approx(path["reverse_m"], abs=0.1), (xs[0], min(xs), path)
         assert xs[-1] > min(xs) + 0.2, (xs[-1], min(xs), _explain(run))

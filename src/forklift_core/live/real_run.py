@@ -1869,13 +1869,18 @@ def _case_a_started(prep, box=None):
         seg = rca.corridor(cfg.start_rear, pose_, prep.geometry.inserted_offset_m)
         check = rca.path_check(plan, seg, d5_lead_m=float(prep.geometry.alignment_straight_m)
                                + float(MissionCore.KNOWN_FRAME_LEAD_M))
+        core_ = getattr(loop_, "core", None)
+        again = ((core_.state.get("async_plans") or [{}])[-1].get("lead_retry") if core_ is not None else None) or {}
+        check.figures["planned_again"] = bool(again.get("taken"))
         if check.refusals:
             if loop_ is not None and check.refusals[0] == "case_a:approach_reverse_in_d5_lead":
                 # the second plan did not go either: the way back it lacked (its straight is that much longer than the
                 # refused first plan's), and how far back the first plan would have had the truck
                 back = float(check.figures["reverse_m"])
                 loop_.case_a_no_room = {"need_m": back + MissionCore.KNOWN_FRAME_LEAD_M
-                                        + MissionCore.LEAD_RETRY_MARGIN_M, "push_m": back}
+                                        + MissionCore.LEAD_RETRY_MARGIN_M, "push_m": back,
+                                        # put down earlier, in that way back: the truck is not to be pushed there
+                                        "pallets": list(again.get("blocking_pallets", ()))}
             raise asm.RealRequireFailed(check.refusals[0])
         if loop_ is not None:
             loop_.case_a_adopted(t, plan, check, seg)

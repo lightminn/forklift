@@ -183,6 +183,8 @@ export function byCamera({ status, targets, skipCamera = null }) {
   return isCamera(reg) || Boolean(recognitionOf(status) && !observeOnlyNotice(status) && skipCamera !== placementOf(status)?.rev);
 }
 
+// the way back is taken by a pallet put down earlier: the truck is not to be pushed back there
+const BEHIND_TEXT = "앞서 내려놓은 팔레트가 물러날 길을 막고 있습니다 · 치웠으면 지도에서 그 팔레트의 × 를 누르고, 아니면 집을 팔레트를 더 멀리 놓으세요";
 const SEARCH_TELL_S = 3; // an easy spot is answered before: no count flashes by
 const SEARCH_LONG_S = 20; // an easy one takes some 10 s beside another pallet, a tight one minutes (laptop, 2026-12-17)
 
@@ -199,6 +201,7 @@ export function checkLine(status, { direct = true } = {}) {
       ? "좁은 자리라 오래 걸리거나 안 될 수 있습니다 · 구역 끝이나 다른 팔레트에서 더 띄워 보세요" : ""].filter(Boolean).join(" · ") };
   }
   if (c.state === "ok" && c.too_close) { // the numbers typed in the details start without the camera too
+    if (direct && c.pallets?.length) return { tone: "bad", text: `차에서 너무 가까워 먼저 물러나야 합니다 · ${BEHIND_TEXT}` };
     return direct ? { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" }
       : { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
   }
@@ -281,7 +284,7 @@ export function nextStep(ctx) {
   const c = placementOf(ctx.status)?.check;
   const line = checkLine(ctx.status, { direct: !byCamera(ctx) });
   if (line?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
-  const title = c.state === "ok" ? "차와 팔레트 사이를 벌리세요" : c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
+  const title = c.state === "ok" && c.pallets?.length ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : c.state === "ok" ? "차와 팔레트 사이를 벌리세요" : c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
   const move = Array.isArray(c.move) ? [{ do: "move", label: "추천 자리로 옮기기", primary: true }] : [];
   return { ...step, title, stage: 0, tone: "bad", text: [line.text, ...(c.state === "ok" ? notes : [])].join(" · "),
     buttons: [...move, ...step.buttons.map((b) => ({ ...b, primary: b.primary && !move.length }))] };
@@ -309,7 +312,8 @@ function stepOf(ctx) {
       const up = (v) => (Math.ceil(Number(v) * 10 - 1e-6) / 10).toFixed(1);
       const room = status.case_a_no_room;
       return step("rearm", 2, "물러날 자리가 모자랍니다", { tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }],
-        text: `팔레트가 가까워 먼저 물러나야 합니다 · ${room ? `차 뒤로 약 ${up(room.need_m)} m 를 비우거나, 차를 ${up(room.push_m)} m 쯤` : "차를 2 m 쯤"} 뒤로 민 뒤 정지를 풀고 [시작]을 누르세요` });
+        text: room?.pallets?.length ? `팔레트가 가까워 먼저 물러나야 합니다 · ${BEHIND_TEXT} · 그 뒤 정지를 풀고 [시작]을 누르세요`
+          : `팔레트가 가까워 먼저 물러나야 합니다 · ${room ? `차 뒤로 약 ${up(room.need_m)} m 를 비우거나, 차를 ${up(room.push_m)} m 쯤` : "차를 2 m 쯤"} 뒤로 민 뒤 정지를 풀고 [시작]을 누르세요` });
     }
     return step("rearm", 2, "정지를 풀어 주세요", { text: "주변을 확인한 뒤 누르세요", tone: "bad", buttons: [{ do: "rearm", label: "정지 풀기", primary: true }] });
   }

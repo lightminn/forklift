@@ -164,7 +164,8 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=()) -> dict:
     mission's route from where it stands, past the pallets ``put`` down earlier (``others_of``). ``too_close``: a usable
     route that backs up within the scene's ``lead_m`` of the pallet's front, which the start without the camera refuses
     (``real_case_a.path_check``) -- unless the one it plans instead, with the straight ``retry_straight_m`` long
-    (``plan_worker.lead_retry``), backs up before that: then that one is the answer's path."""
+    (``plan_worker.lead_retry``), backs up before that: then that one is the answer's path. ``pallets`` beside
+    ``too_close``: those put down earlier that take its way back."""
     planner = scene.get("planner")
     parts, lead, longer = scene.get("parts", ()), scene.get("lead_m"), scene.get("retry_straight_m")
     got = {"path": [], **check_spots(spots, first, truck=truck,
@@ -177,10 +178,12 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=()) -> dict:
 
         got, plan = route(scene["geometry"])
         if lead is not None and plan.success and reverse_within_end(plan.approach, lead):
-            again = None
+            again, second = None, None
             if longer is not None:
                 again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)))
-                if not second.success or reverse_within_end(second.approach, lead):
-                    again = None
-            got = {**got, "too_close": True} if again is None else again
+            if second is not None and second.success and not reverse_within_end(second.approach, lead):
+                got = again
+            else:
+                on_ = [] if second is None else list(second.blocking_pallets)
+                got = {**got, "too_close": True, **({"pallets": on_} if on_ else {})}
     return got
