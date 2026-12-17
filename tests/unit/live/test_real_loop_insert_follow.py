@@ -402,6 +402,35 @@ def test_the_jumps_seconds_count_no_gap_between_the_ticks_it_is_judged_at():
     r.tick(2)
     stood = r.core._jump_clock[1]
     t, rear, tracking = r.core._jump_clock[0], r.core.hooks.rear(), r.core.ms.last_tracking
-    assert r.core.docking_end(t + 0.8, rear, tracking) is None and r.core._jump_clock[1] == stood
-    r.core.docking_end(t + 0.82, rear, tracking)
+    for k in (1, 2, 3):  # 60 ms of silence: these ticks are the stale wait's, the jump is not judged at them
+        r.core._jump_note(t + 0.02 * k)
+    r.core._jump_note(t + 0.08)
+    assert r.core.docking_end(t + 0.08, rear, tracking) is None and r.core._jump_clock[1] == stood
+    r.core._jump_note(t + 0.10)
+    r.core.docking_end(t + 0.10, rear, tracking)
     assert r.core._jump_clock[1] == pytest.approx(stood + 0.02)
+
+
+def test_answers_the_jump_check_dropped_have_no_say_in_the_inserts_depth():
+    """Codex round 3 P1-1: 60 and 90 mm in turns, never two alike, dropped -- and more than half of the answers kept."""
+    r = rig()
+    run_until(r, lambda rec: getattr(r.tracker, "jump_watch", None) is not None)
+    for k in range(250):
+        r.slam.correction = (-0.06 - 0.03 * (k % 2), 0.0, 0.0) if k % 25 else (0.0, 0.0, 0.0)  # dropped each 2.4 s
+        before = r.tracker.received[1]
+        run_until(r, lambda rec: r.tracker.received[1] != before, limit=20)
+    assert not ended(r) and r.core.ms.phase == "approach" and r.tracker.applied[0] == (0.0, 0.0, 0.0)
+    r.slam.correction = (0.0, 0.0, 0.0)
+    to_lift(r)
+    assert r.loop.odom_pose[0] == pytest.approx(INSERT_X, abs=0.01)
+
+
+def test_the_answers_of_the_window_are_those_received_in_it():
+    """Codex round 3 P2-1: the last answer before the window opened had a vote."""
+    r = rig()
+    run_until(r, lambda rec: getattr(r.tracker, "jump_watch", None) is not None)
+    n = len(r.tracker.watch_taken)
+    last = r.tracker.received[1]
+    assert n == 0 or last > r.loop._t(r.now) - 0.11  # noqa: SLF001
+    run_until(r, lambda rec: r.tracker.received[1] != last, limit=20)
+    assert len(r.tracker.watch_taken) == n + 1

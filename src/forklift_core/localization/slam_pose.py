@@ -237,6 +237,7 @@ class SlamPoseTracker:
         self.applied = None
         self.version = 0
         self.jump = self.jump_watch = self.jump_end = None  # ``watch_jumps``; how the last candidate ended
+        self.watch_taken: list = []  # the corrections processed and taken (near or confirmed) since the watch began
         self._hold_start = None
         self._hold_last = None
         self._stand = None  # (odom at the stand's start, travel before it) -- plan D15
@@ -283,6 +284,8 @@ class SlamPoseTracker:
                 self.mode = "tracking"
         elif self.mode == "tracking":
             self._apply_received()
+            if getattr(self, "jump_watch", None) is not None and self.jump is None:
+                self.watch_taken.append(pose)
 
     def _apply_received(self) -> None:
         """The received correction applied while tracking; within ``same_correction`` (``stand_correction`` at
@@ -314,7 +317,7 @@ class SlamPoseTracker:
         each tick with the pose of now; None: no watch, the candidate forgotten."""
         self.jump_watch = None if at is None else (tuple(float(v) for v in at), (float(limit[0]), float(limit[1])))
         if at is None:
-            self.jump = None
+            self.jump, self.watch_taken = None, []
 
     def _jump_verdict(self) -> str:
         """The received correction against the watch: ``near`` the applied one, a jump said twice (``confirmed``), or a

@@ -49,7 +49,7 @@ and only where ``late_approach_hold()`` holds (an A mission on the operator's ma
    ``lift``, the truck standing: the lift, the extract, its release and the replan after it are as before.
 2. **Lookahead 0.60 m** for the insert's follower alone.
    Along the way in the insert drives by the wheels, on one correction for its whole length: the middle one, along the way in, of the
-   answers the docking's window brought before it. ``insert_follow_pose`` gives the follower, and the drive permission's distance to the
+   answers taken in the docking's window before it (one the jump check drops has no say). ``insert_follow_pose`` gives the follower, and the drive permission's distance to the
    path's end, the SLAM's side and heading and the odometry's depth; the permission's obstacle checks keep the map pose. The play does not touch the way driven, and a correction leaning along
    the pallet is seen by neither check below. The map pose itself (the margin, the records, the lift's hold) stays the SLAM's.
 3. **Jump check** in the approach's last straight (the D5 straight + 0.20 m), a raised pick's stand-and-lift
@@ -99,6 +99,10 @@ answer in hand as the insert began (19 mm gone with the next: 19 mm short), P1 a
 insert left it 68 mm short (both: the window's middle answer sets the depth); P2 the drive permission measured the path's end by the map
 pose -- a correction 20 mm along the way in stood the truck there until the field recovery (the follower's pose for that distance); P2 each
 end of a silence added up to 0.1 s to the jump's seconds (a gap adds none).
+
+Codex, the third round (three, on the rig): P1 answers the jump check had dropped still voted on the depth and, more than half of them, put
+the forks 52 mm deeper; P2 the last answer before the window had a vote (both: the tracker keeps the answers it took while it watched); P2
+gaps under 0.1 s still counted (a tick the jump was not judged at adds nothing, however short).
 
 ## 6. The mock day without this change
 

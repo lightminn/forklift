@@ -3675,12 +3675,10 @@ class MissionCore:
                 and bool(getattr(self, "d5_bypassed", False)) and self.late_approach_hold())
 
     _insert_base = (None, None)  # (the insert: its mission and start, the correction its depth is driven by)
-    _window_answers: tuple = ()  # the corrections received in the docking's window before the insert
-    _window_seen = None  # the last of them: its scan
 
     def insert_follow_pose(self, rear):
         """The pose the insert's follower drives by: the SLAM's sideways and in heading, the wheels' along the way in --
-        from one correction for the whole insert, as a hold's: of the answers the docking's window brought before it, the
+        from one correction for the whole insert, as a hold's: of the answers taken in the docking's window before it, the
         middle one along the way in (one answer, or a jump confirmed at the approach's end and gone in the insert, left
         the forks up to 68 mm short -- Codex round 2). A correction leaning along the pallet is seen by neither the jump
         nor the side check and drove the forks deeper, and one gone and back used the path up before its end (round 1);
@@ -3694,7 +3692,7 @@ class MissionCore:
         applied = tuple(float(v) for v in self.slam["tracker"].applied[0])
         odom = compose(invert(applied), tuple(float(v) for v in rear))
         if self._insert_base[0] != key:
-            seen = sorted(self._window_answers or [applied],
+            seen = sorted(getattr(self.slam["tracker"], "watch_taken", None) or [applied],
                           key=lambda a: (lambda p: p[0] * c + p[1] * s)(compose(a, odom)))
             self._insert_base = (key, seen[(len(seen) - 1) // 2])
         held = compose(self._insert_base[1], odom)
@@ -3721,26 +3719,22 @@ class MissionCore:
         if self._docking_of != self.commands.mission_id:
             # what a mission before counted and waited for is not this one's (Codex implementation review P2-4)
             self._docking_of, self._side_seen, self._slam_jump = self.commands.mission_id, (None, 0), None
-            self._window_answers = ()
             watch(None)
         if self._docking_window():
             watch(self.hooks.slam_odom_base(), JUMP_LIMIT)
         elif getattr(self.slam["tracker"], "jump_watch", None) is not None:
             watch(None)
-            self._slam_jump, self._window_answers = None, ()
+            self._slam_jump = None
 
     _docking_of = None  # the mission the two below are of
     _slam_jump = None  # the jump waiting for its second answer: its row in ``slam_jumps``
     _jump_clock = (None, 0.0)  # (the last tick ``docking_end`` judged it, the standing counted so far, s)
+    _note_times = (None, None)  # the last two ticks' times: a tick the jump was not judged at adds nothing
 
     def _jump_note(self, t: float) -> None:
-        """After this tick's replies: the jump's row opened, or closed with how it ended; an answer kept for the insert's
-        depth."""
+        """After this tick's replies: the jump's row opened, or closed with how it ended."""
         tracker, open_ = self.slam["tracker"], self._slam_jump
-        answer = getattr(tracker, "received", None)
-        if answer is not None and answer[1:] != self._window_seen and self.ms.phase != "insert" and self._docking_window():
-            self._window_seen = answer[1:]
-            self._window_answers = (*self._window_answers, tuple(float(v) for v in answer[0]))
+        self._note_times = (self._note_times[1], float(t))
         waiting = getattr(tracker, "jump", None)
         if waiting is not None and open_ is None:
             self._slam_jump = {"phase": self.ms.phase, "time_s": float(t), "correction": [float(v) for v in waiting],
@@ -3775,7 +3769,7 @@ class MissionCore:
         jump = self._slam_jump
         if jump is not None:
             last, stood = self._jump_clock
-            stood += float(t) - last if last is not None and float(t) - last <= 0.1 else 0.0
+            stood += float(t) - last if last is not None and last == self._note_times[0] else 0.0
             self._jump_clock = (float(t), stood)
             return (outcome, f"insert_slam_jump:{where}") if stood >= JUMP_WAIT_S else None
         pickup = self.pocket.get("planning_pickup")
