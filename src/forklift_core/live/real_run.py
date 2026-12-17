@@ -2906,8 +2906,8 @@ class RealRun:
                 if probe is not None and probe.pending():
                     for p_ in probe.drain():
                         record.put(p_)
-            if kept is not None:
-                kept.tick(now)
+            if kept is not None and (told := kept.tick(now)) is not None and record is not None:
+                record.put(told)
             nxt += TICK_NS
             after = int(self.clock())
             if after >= nxt:

@@ -1588,8 +1588,8 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
             break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
         bridge.cycle(now)
-        if kept is not None:
-            kept.tick(now)
+        if kept is not None and (told := kept.tick(now)) is not None and bridge.record is not None:
+            bridge.record.put_row(told)
         slot = now + period  # from this cycle's actual start
         delay = (slot - clock()) / 1e9
         if delay > 0:

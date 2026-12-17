@@ -86,18 +86,29 @@ class KeptFrozen:
     start-up did. Without it each whole collection walks all the loop has kept since its start and takes longer every time:
     on the mock day of 2026-12-17 5 ms at 5 minutes and 38 ms at 40, every one of the 41 tick intervals over 30 ms, one of
     them the end of a mission (docs/validation/2026-12-18-gc-pauses.md). The young objects are collected first, so what is
-    frozen is in use; a cycle that dies after it is not freed until the process ends."""
+    frozen is in use; a cycle that dies after it is not freed until the process ends, so the process's memory is told too."""
     PERIOD_S = 5.0
+    MEMORY_S = 60.0
 
     def __init__(self, now_ns: int) -> None:
         self._next = int(now_ns) + int(self.PERIOD_S * 1e9)
+        self._tell = int(now_ns) + int(self.MEMORY_S * 1e9)
 
-    def tick(self, now_ns: int) -> None:
-        """Once per cycle, after its frames are out."""
+    def tick(self, now_ns: int) -> dict | None:
+        """Once per cycle, after its frames are out. A record row with the process's resident memory, once a minute."""
         if now_ns >= self._next:
             self._next = int(now_ns) + int(self.PERIOD_S * 1e9)
             gc.collect(1)
             gc.freeze()
+        if now_ns < self._tell:
+            return None
+        self._tell = int(now_ns) + int(self.MEMORY_S * 1e9)
+        try:
+            with open("/proc/self/statm", encoding="ascii") as f:
+                pages = int(f.read().split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+        return {"t": "memory", "host_ns": int(now_ns), "rss_mb": round(pages * os.sysconf("SC_PAGE_SIZE") / 2**20, 1)}
 
 
 def fsync_dir(path) -> None:

@@ -104,7 +104,7 @@ def test_what_a_session_keeps_leaves_the_collections_too():
         now[0] += int(round(s * 1e9))
         whole.append(len(gc.get_objects(generation=2)))
     try:
-        teleop_bridge.run(NS(cycle=cycle, overruns=0), duration_s=30.0, clock=lambda: now[0], sleep=sleep, keep_frozen=True)
+        teleop_bridge.run(NS(cycle=cycle, overruns=0, record=None), duration_s=30.0, clock=lambda: now[0], sleep=sleep, keep_frozen=True)
         assert len(kept) > 250_000 and max(whole[1500 // 2:]) < 80_000, (len(kept), max(whole[750:]))
     finally:
         gc.unfreeze()

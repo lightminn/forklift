@@ -965,6 +965,22 @@ def test_what_a_run_keeps_leaves_the_collections_too(monkeypatch):
         gc.unfreeze()
 
 
+def test_the_record_tells_the_process_memory_once_a_minute():
+    """What was frozen in a dead cycle is never freed (lead 2026-12-18): the record shows how fast the process grows."""
+    import gc
+
+    from forklift_core.plant.record_sync import KeptFrozen
+
+    kept = KeptFrozen(0)
+    try:
+        rows = [(t, kept.tick(t * 1_000_000_000)) for t in range(1, 181)]
+    finally:
+        gc.unfreeze()
+    told = [(t, r) for t, r in rows if r is not None]
+    assert [t for t, _ in told] == [60, 120, 180]
+    assert all(r["t"] == "memory" and r["host_ns"] == t * 1_000_000_000 and 10 < r["rss_mb"] < 100_000 for t, r in told)
+
+
 # --- PR-c2 D3 / C10: the session's deadline when --duration-s is omitted --------------------------------------------
 def _full(prep):
     return dataclasses.replace(prep, paths=dataclasses.replace(prep.paths, full_transport=True))
