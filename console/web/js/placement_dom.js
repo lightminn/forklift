@@ -97,6 +97,9 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (name.startsWith("arm_")) { s.arm = name.slice(4); return say(""); }
     if (name === "disarm") { s.arm = null; return undefined; }
     if (name === "rearm") return ask("rearm", {});
+    if (name === "recovery") {
+      return ask("recovery", { recovery_id: st.field_recovery, action: "done" }).then((r) => { if (r?.t === "ack") say(""); });
+    }
     // a finger still holds the pallet, or its new place is on the way: what is on the map is not the vehicle's yet
     if (s.local && (name === "start" || name === "move" || name === "skip_camera" || name.startsWith("observe_"))) {
       return say("옮긴 자리를 차에 보낸 뒤 다시 누르세요");
