@@ -85,6 +85,26 @@ def test_a_height_the_lift_does_not_do_leaves_all_as_it_was():
     assert (r.loop.placement.rev, r.loop.placement.drop_m, r.loop.placement.drop["pose"]) == (rev, 0.0, AT)
 
 
+def test_the_plans_know_the_supports_of_the_job_and_the_ones_left():
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    assert ask(r, "pallet", list(PALLET))[0] is None and pl.route_supports(r.loop) is None
+    assert ask(r, "drop", AT, surface_m=0.1, support_m=[0.5, 0.6])[0] is None
+    got = pl.route_supports(r.loop)
+    (s,) = got.supports
+    assert (s.name, s.role, s.height_m, s.depth_m, s.width_m) == ("drop_support", "drop", 0.1, 0.5, 0.6)
+    assert [s.x_m, s.y_m, s.yaw_rad] == pytest.approx(support_pose(AT, pl.size[0], 0.5))
+    assert got.drop_m == 0.1 and got.rides_m - s.height_m >= 0.065 - 1e-9
+    pl = carried_over(r)  # put down: the support is on the site's list too, and still one, this job's
+    assert [s.role for s in pl.route_supports(r.loop).supports] == ["drop"]
+    assert ask(r, "drop", SPOT, surface_m=0)[0] is None
+    left = pl.route_supports(r.loop)  # a floor job: what it left is in the way, and the load rides low
+    assert [(s.name, s.role) for s in left.supports] == [(pl.stands[0]["id"], "left")]
+    assert left.drop_m == 0.0 and left.rides_m == pytest.approx(inputs().rides_m())
+    assert ask(r, "pallet", pl.put[0]["pose"])[0] is None
+    assert [(s.name, s.role, s.height_m) for s in pl.route_supports(r.loop).supports] == [("pallet_support", "pick", 0.1)]
+
+
 def test_the_pallet_put_up_there_is_picked_from_there_and_the_support_stays():
     r = full_rig(lift_inputs=inputs())
     assert ask(r, "pallet", list(PALLET))[0] is None

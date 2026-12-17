@@ -128,13 +128,14 @@ def route_poses(plan) -> list:
     return out
 
 
-def others_of(put, geometry, parts):
-    """``put``: (name, (x, y, yaw)) of each pallet put down earlier; ``parts``: the empty truck's outline."""
-    if not put:
+def others_of(put, geometry, parts, supports=None):
+    """``put``: (name, (x, y, yaw)) of each pallet put down earlier; ``parts``: the empty truck's outline;
+    ``supports``: ``SupportsOnRoute``."""
+    if not put and supports is None:
         return None
     return OthersOnRoute(tuple(OtherPallet(str(name), *(float(v) for v in pose), geometry.pallet_depth_m,
                                            geometry.pallet_width_m, PUT_ERROR_M, PUT_ERROR_DEG) for name, pose in put),
-                         tuple(tuple(q) for q in parts))
+                         tuple(tuple(q) for q in parts), supports=supports)
 
 
 def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupancy, planner=None, deadline=None,
@@ -159,7 +160,7 @@ def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupanc
     return {"item": item, "state": "bad", "reason": reason, "move": None, "path": [], "status": plan.status}, plan
 
 
-def judge(*, spots: dict, first: str, truck, home, scene: dict, put=()) -> dict:
+def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports=None) -> dict:
     """The whole answer for the screen: both spots, then -- both placed and usable, the truck's place known -- the
     mission's route from where it stands, past the pallets ``put`` down earlier (``others_of``). ``too_close``: a usable
     route that backs up within the scene's ``lead_m`` of the pallet's front, which the start without the camera refuses
@@ -174,7 +175,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=()) -> dict:
         def route(geometry):
             return check_route(spots["pallet"], spots["drop"], truck, home, geometry=geometry, bounds=scene["bounds"],
                                occupancy=scene["occupancy"], planner=planner,
-                               others=others_of(put, scene["geometry"], parts))
+                               others=others_of(put, scene["geometry"], parts, supports))
 
         got, plan = route(scene["geometry"])
         if lead is not None and plan.success and reverse_within_end(plan.approach, lead):

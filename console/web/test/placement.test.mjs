@@ -124,6 +124,15 @@ test("a pallet put down earlier in the way: the page says it can be taken off th
   assert.match(step(s).title, /치우거나 자리를 바꾸세요/);
 });
 
+test("a support in the way is called one", () => {
+  const s = base();
+  s.placement.check = { rev: 4, item: null, state: "bad", reason: "pallet_in_way", move: null, pallets: ["support-1", "drop_support"] };
+  assert.match(checkLine(s).text, /^받침이 길을 막고 있습니다 · .*받침의 × 를/);
+  assert.equal(step(s).title, "받침을 피해 자리를 바꾸세요");
+  s.placement.check.pallets.push("P1-2");
+  assert.match(checkLine(s).text, /^앞서 내려놓은 팔레트가/);
+});
+
 test("a bad spot is advice: it can be moved at one press, and the step's own buttons stay", () => {
   const s = base();
   s.placement.check = { rev: 4, item: "pallet", state: "bad", reason: "on_wall", move: [-0.2, 0] };

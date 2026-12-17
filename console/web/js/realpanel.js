@@ -566,7 +566,13 @@ const RAISED_UNPROVEN = { d5_floor_based: "D5 포켓 추적은 바닥 기준", n
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",
   dropped: "계획 중 차 움직임", superseded: "정지 재계획으로 넘김", invalid_start: "선 자리가 장애물에 너무 가까움" };
 // docs/plans/2026-12-11-real-blocked-escape.md section 9: how far back the plan looked and the cell in the way (map, m)
-const byPallet = (w) => (w.blocking_pallets?.length ? ` · 다른 팔레트 ${w.blocking_pallets.join(", ")} 가 길을 막습니다` : "");
+// A plan's obstacle by its name: the job's own two supports, the ones earlier jobs left, else a pallet.
+export const isSupport = (name) => /^support-\d+$|^(pallet|drop)_support$/.test(String(name));
+const byPallet = (w) => {
+  const names = w.blocking_pallets ?? [];
+  const pallets = names.filter((n) => !isSupport(n));
+  return [pallets.length ? ` · 다른 팔레트 ${pallets.join(", ")} 가 길을 막습니다` : "", pallets.length < names.length ? " · 받침이 길을 막습니다" : ""].join("");
+};
 const blockedWhy = (w) => {
   if (w.blocking_pallets?.length) return byPallet(w);
   const m = (v) => Number(v).toFixed(2);

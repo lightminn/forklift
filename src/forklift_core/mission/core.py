@@ -11540,7 +11540,7 @@ class MissionCore:
         # the grid the worker sees: a no-path answer's retry waits for one newer than it (Codex PR-b round 19 P2-1)
         self._request("stop_replan", "leg", payload, t, rear, self._applied_now(),
                       ctx={"need": sn, "grid_newest_s": None if newest_ is None else newest_(),
-                           "others": bool(getattr(getattr(payload["args"][0], "others", None), "pallets", ()))})
+                           "others": getattr(payload["args"][0], "others", None) is not None})
         if blocked_:
             self._note_blocked_submit(sn, payload, t)
 

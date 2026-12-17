@@ -133,6 +133,12 @@ class LiftInputs:
         out.record["measurements_sha256"] = self.measurements_sha256  # not C6-bound (plan 1.2, a limit)
         return replace(out, blades_xy=self.blades_xy)
 
+    def rides_m(self, plan=None) -> float:
+        """How high the carried pallet's underside rides, the floor job's without a ``plan``."""
+        if plan is not None:
+            return float(plan.carry_command_m - plan.sag_loaded_m - plan.contact_offset_m)
+        return float(self.base_carry_m) - (float(self.entry_height_m) - float(self.blades[1]))
+
     def refusal(self, pick_m: float, drop_m: float = 0.0) -> str | None:
         try:
             self.lift_for(pick_m, drop_m)

@@ -17,6 +17,7 @@ from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live import site_placements as sp
 from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
 from forklift_core.mission.targets import Pose
+from forklift_core.planning.other_pallets import Support, SupportsOnRoute
 from forklift_core.safety.pallet_permit import obb_overlap
 
 ITEMS = ("pallet", "drop")
@@ -240,6 +241,27 @@ class MapPlacement:
                     "id": next(n for n in (f"support-{k}" for k in itertools.count(1)) if n not in used),
                     "pose": support_pose(it["pose"], self.size[0], depth), "surface_m": height,
                     "depth_m": depth, "width_m": width}]
+
+    def route_supports(self, loop):
+        """The supports for the plans of the job placed now (raised drop 5): the two it uses and what earlier jobs left,
+        one standing where the job's own is being that one. None: none."""
+        own, out = [], []
+        for item, it, height in (("pallet", self.pallet, self._pair[0]), ("drop", self.drop, self.drop_m)):
+            if it is not None and height > 0.0:
+                depth, width = self.support_size[item]
+                own.append(it["pose"])
+                out.append(Support(f"{item}_support", *support_pose(it["pose"], self.size[0], depth), depth, width, height,
+                                   "pick" if item == "pallet" else "drop"))
+        out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
+                        float(p["surface_m"])) for p in self.stands if not any(stands_on(p, at) for at in own)]
+        if not out:
+            return None
+        plan = None if loop.raised_lift is None else loop.raised_lift.plan
+        if self._lift_in is not None:
+            rides = self._lift_in.rides_m(plan)
+        else:
+            rides = 0.0 if plan is None else float(plan.carry_command_m - plan.sag_loaded_m - plan.contact_offset_m)
+        return SupportsOnRoute(tuple(out), rides, self.drop_m)
 
     def drop_overhang_m(self, pose) -> float | None:
         """How far the pallet put down at ``pose`` sticks out over the edge of the drop's support; None without one."""
@@ -643,7 +665,8 @@ class MapPlacement:
                         spots={"pallet": pallet, "drop": self.drop and self.drop["pose"]},
                         idle=loop.core.commands.status not in loop.MISSION_ACTIVE,
                         standing=loop.stand_since_ns is not None,
-                        put=[(p["id"], p["pose"]) for p in self.put if self.under.get(p["id"]) is None])
+                        put=[(p["id"], p["pose"]) for p in self.put if self.under.get(p["id"]) is None],
+                        supports=self.route_supports(loop))
         why, self.judge.failure = self.judge.failure, None
         if why is not None:
             loop.warn(t, "placement_check_failed", {"detail": why[1], "rev": why[0]}, key=("placement_check", why[0]))
