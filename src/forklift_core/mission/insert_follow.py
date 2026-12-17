@@ -1,0 +1,27 @@
+"""The insert that follows the SLAM to its end (docs/plans/2026-12-17-insert-follow-slam.md): its numbers and the forks' side
+against the pallet. ``MissionCore.docking_follows_slam`` says when; nothing here asks what kind of mission it is."""
+
+from __future__ import annotations
+
+import math
+
+INSERT_LOOKAHEAD_M = 0.60  # the insert's follower: at 0.28 a correction that leans for seconds swings the forks
+# a correction that moves the truck's pose more than this at once waits for a second answer: the mock days' largest step
+# between two scans was 13 mm and 0.33 deg, the bundled pallet's margin is 45 mm
+JUMP_LIMIT = (0.02, math.radians(1.0))
+JUMP_WAIT_S = 3.0  # standing for answers that agree, at most
+SIDE_ANSWERS = 3  # processed answers in a row with the forks outside the margin, standing from the first
+
+
+def fork_side_m(rear, pallet, *, tip_m: float, pallet_depth_m: float) -> tuple[float, float]:
+    """The fork centre line's side off the pallet's axis (m, left of the way in positive): at the tips, and where it
+    crosses the entry face. ``rear`` and ``pallet`` (its centre) are map poses; the pallet may be entered from either
+    side along its axis."""
+    (rx, ry, ryaw), (px, py, pyaw) = rear, pallet
+    off = math.remainder(ryaw - pyaw, math.tau)
+    if abs(off) > math.pi / 2:  # the pallet's axis named from its other end
+        pyaw += math.pi
+        off = math.remainder(ryaw - pyaw, math.tau)
+    c, s = math.cos(pyaw), math.sin(pyaw)
+    along, side = c * (rx - px) + s * (ry - py), -s * (rx - px) + c * (ry - py)
+    return side + tip_m * math.sin(off), side + (-pallet_depth_m / 2 - along) * math.tan(off)
