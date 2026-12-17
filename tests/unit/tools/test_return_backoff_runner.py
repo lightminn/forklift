@@ -67,8 +67,8 @@ def test_the_returns_from_the_withdrawal_end_get_the_backoff_and_nothing_else_do
     stop_ = stop_[:stop_.index("    def ", 10)]
     # the stop replan's return takes them too, and a blocked need adds its contact-checked start backoff on top
     # (docs/plans/2026-12-11-real-blocked-escape.md D2)
-    assert "backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_, left_))" in stop_
-    assert "backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_, left_), backoff_kw_)" in stop_
+    assert "backoff_kw_ = self._return_backoff_kwargs(self._stop_world(sc_, left_, long_))" in stop_
+    assert "backoff_kw_ = self._blocked_backoff_kwargs(self._stop_world(sc_, left_, long_), backoff_kw_)" in stop_
     assert "extra_kw=backoff_kw_" in stop_
     release = core[core.index('backoff_kw_ = self._return_backoff_kwargs(grid_world(return_scenario))'):]
     release = release[:release.index("def ")]
