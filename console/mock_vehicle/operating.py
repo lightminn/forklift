@@ -23,7 +23,8 @@ from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.grid_collision import OccupancyGrid, rasterize
 from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario, site_poses
 
-REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer", "check_bypass"})
+REQUESTS = frozenset({"place", "pallet_register", "recognize", "operator_start", "operator_answer", "check_bypass",
+                      "recovery"})
 HALL = (8.0, 6.0)
 ZONE = Bounds(0.15, HALL[0] - 0.15, 0.15, HALL[1] - 0.15)
 MAP_ID = "mock-hall-1"
@@ -87,7 +88,7 @@ class InlineExecutor:
 
 
 class OperatingVehicle(MockVehicle):
-    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None, camera=True):
+    def __init__(self, clock, token, config=None, world=None, session_epoch=None, executor=None, camera=True, first_start=False):
         super().__init__(clock, token, config, world or hall(), session_epoch)
         self.executor = executor or InlineExecutor()
         self.occupancy = occupancy_of(self.world)
@@ -96,6 +97,7 @@ class OperatingVehicle(MockVehicle):
         self.placement_rev = 0
         self.put_down: list = []  # what earlier missions put down, there still (plan D8)
         self._puts = 0
+        self.field_recovery = 1 if first_start else None  # a truck with no recovery record of its own yet
         self.wait = None  # the lost operator waited for (docs/plans/2026-12-17-operator-loss-pause.md)
         self._latch = None  # (how the last mission ended, its control_gen): the truck stays locked until a rearm
         self.chosen_m = 0.0  # the height the next pallet stands at (plan D9)
@@ -244,7 +246,7 @@ class OperatingVehicle(MockVehicle):
             "operator_wait": self.wait and {"left_s": max(0.0, self.wait["until"] - now), "phase": m["phase"],
                                             **{k: self.wait[k] for k in ("id", "reason", "losses", "resume")},
                                             "loaded": m["phase"] in ("lift", "extract", "transport", "lower")},
-            "operator_request": dict(self.ask) if self.ask else None, "field_recovery": None,
+            "operator_request": dict(self.ask) if self.ask else None, "field_recovery": self.field_recovery,
             "operator_start": {"shown": True} if self.start_bound else None,
             "operator_start_binding": self.start_bound, "register_serial": self.register_serial, "still_serial": still,
             "register_region": region, "relocalize_generation": None, "relocalize": {"state": "idle"},
@@ -442,9 +444,17 @@ class OperatingVehicle(MockVehicle):
         self.start_bound = {**now, "region": self.real_status()["register_region"]["region"]}
         return self._reply(msg)
 
+    def _req_recovery(self, msg) -> dict:
+        if self.field_recovery is None or msg.get("recovery_id") != self.field_recovery:
+            return self._reply(msg, reason="no_open_recovery" if self.field_recovery is None else "stale_recovery")
+        self.field_recovery = None
+        return self._reply(msg)
+
     def _req_mission_submit(self, msg) -> dict:
         if self._active():
             return self._reply(msg, reason="busy")
+        if self.field_recovery is not None:
+            return self._reply(msg, reason="recovery_required")
         if msg.get("targets_revision") != self.targets_revision:
             return self._reply(msg, reason="stale_targets")
         pal, drop = self.placed["pallet"], self.placed["drop"]

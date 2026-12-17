@@ -393,3 +393,16 @@ test("a long search says how long, as the vehicle counts it, and what helps", ()
   assert.equal(said(8), "길을 찾고 있습니다 · 8초째");
   assert.match(said(25), /25초째.*좁은 자리라 오래 걸리거나 안 될 수 있습니다.*더 띄워 보세요/);
 });
+
+test("an open field recovery is the one next thing, its button named and bound to that recovery", () => {
+  const s = base({ field_recovery: 1 });
+  const at = step(s);
+  assert.equal(at.key, "recovery");
+  assert.deepEqual(at.buttons.map((b) => [b.do, b.label]), [["recovery", "현장 복구 완료"]]);
+  assert.match(at.text, /처음 켰을 때/);
+  assert.equal(step({ ...s, mode: "STOPPED" }).key, "recovery");
+  assert.equal(step(s, { mine: false }).key, "lease");
+  assert.notEqual(step(base({ field_recovery: null })).key, "recovery");
+  const gens = { lease_id: "l", control_gen: 1 };
+  assert.notEqual(pressKey("recovery", s, gens, null), pressKey("recovery", { ...s, field_recovery: 2 }, gens, null));
+});
