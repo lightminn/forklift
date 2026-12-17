@@ -131,9 +131,34 @@ export function putMark(view, w, h, pose, size) {
   const [c, s] = [Math.abs(Math.cos(pose[2])), Math.abs(Math.sin(pose[2]))];
   return [x + ((c * size.depth_m + s * size.width_m) / 2) * view.scale, y - ((s * size.depth_m + c * size.width_m) / 2) * view.scale];
 }
-export function putHit(view, w, h, status, px, py) {
+
+// The supports earlier jobs' pallets stood on, there until the operator takes one off the map, and the two the placed
+// pallet and the drop stand on (docs/plans/2026-12-17-raised-drop.md 2): the front edge in line with the entry face.
+export const standsOf = (status) => placementOf(status)?.stands ?? [];
+export function supportUnder(status, item, pose) {
+  const p = placementOf(status);
+  const height = item === "pallet" ? p?.pick_height?.now_m : p?.drop_height?.chosen_m;
+  const size = p?.support_size?.[item];
+  if (!(height > 0) || !size || !pose || !(p.drop_height?.max_m > 0)) return null;
+  if (item === "pallet" && (p.put_down ?? []).some((q) => q.under === "pallet")) return null; // on one recorded already
+  const back = (size[0] - sizeOf(p, item).depth_m) / 2;
+  return { pose: [pose[0] + back * Math.cos(pose[2]), pose[1] + back * Math.sin(pose[2]), pose[2]], depth_m: size[0], width_m: size[1], surface_m: height };
+}
+// Its mark is at the upper left: a pallet still on it has its own at the upper right, and the names are below.
+export function standMark(view, w, h, stand) {
+  const [mx, my] = putMark(view, w, h, stand.pose, stand);
+  return [2 * worldToScreen(view, w, h, stand.pose[0], stand.pose[1])[0] - mx, my];
+}
+// What a press on a mark takes off: {item, id}, the nearest mark's -- on a small map a support's and its pallet's overlap.
+export function markHit(view, w, h, status, px, py) {
   const size = sizeOf(placementOf(status));
-  return putDown(status).find((p) => { const [x, y] = putMark(view, w, h, p.pose, size); return Math.hypot(px - x, py - y) <= PUT_HIT_PX; })?.id ?? null;
+  let best = null;
+  for (const [item, p, [x, y]] of [...putDown(status).map((q) => ["pallet", q, putMark(view, w, h, q.pose, size)]),
+    ...standsOf(status).map((q) => ["support", q, standMark(view, w, h, q)])]) {
+    const d = Math.hypot(px - x, py - y);
+    if (d <= PUT_HIT_PX && (!best || d < best.d)) best = { d, item, id: p.id };
+  }
+  return best && { item: best.item, id: best.id };
 }
 
 export function dragItem(hit, pose, view, w, h, down, now) {
@@ -323,7 +348,7 @@ export function startLines(status, reg) {
   const load = status.preconditions?.load ?? {};
   const last = status.b_preview?.pallet_id === reg?.pallet && status.b_preview?.hash
     ? ["지도에 새로 그려진 돌아가는 길과 그 둘레에도 사람이나 물건이 없습니다"] : [];
-  const up = Number.isFinite(load.carry_m) && Number(load.pick_surface_m) > 0 ? load.carry_m : load.lift_target_m;
+  const up = Number.isFinite(load.carry_m) && (Number(load.pick_surface_m) > 0 || Number(load.drop_surface_m) > 0) ? load.carry_m : load.lift_target_m;
   return [
     "포크가 비어 있고, 바닥까지 내려와 팔레트 밖에 있습니다",
     "팔레트의 포크 구멍 두 개가 비어 있습니다",
@@ -400,6 +425,9 @@ function stepOf(ctx) {
     }
   }
   if (Number.isInteger(status.relocalize_generation)) {
+    if (status.relocalize_ready === false) {
+      return step("relocalize", 2, "위치를 잡는 중입니다", { text: "차를 세워 두고 잠시 뒤 누르세요", more: true });
+    }
     return step("relocalize", 2, "차의 위치를 다시 확인해 주세요", { text: "아래 '자세한 상태'에서 [재위치 확인]을 누르세요", tone: "bad", more: true });
   }
   for (const item of ["pallet", "drop"]) {

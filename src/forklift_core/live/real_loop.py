@@ -1594,6 +1594,11 @@ class RealLoop:
             "record_close_pending": sorted(c["cid"] for c in self._closes.values()
                                            if int(now_ns) - c["since_ns"] >= RECORD_CLOSE_SHOWN_NS),
             "relocalize_generation": core.relocalize_generation(),
+            # whether the SLAM would take a [재위치 확인] (mock day 29797: 12 s of slam_not_ready); False only while a seed
+            # is on its way and waiting helps, None where it would not (a seed cancelled by a move: declare again)
+            "relocalize_ready": (None if core.relocalize_generation() is None
+                                 else self._source_accepts("relocalize_confirm")
+                                 or (None if self._source_accepts("relocalize_declare") else False)),
             "operator_start": None if start is None else self._start_shown(a, reg_why=reg_why),
             # U3b-2: what the D5 confirmation bound (pallet, revision, relocalization generation, region), or None
             "operator_start_binding": None if start is None or start.binding is None else dict(start.binding),
@@ -1699,9 +1704,11 @@ class RealLoop:
         confirmation's load. Between missions only (``MapPlacement.request``)."""
         self.raised_lift, self.core.options.lift_plan = lift, lift.plan
         if self.operator_load is not None:
-            load = {k: v for k, v in self.operator_load.items() if k not in ("carry_m", "pick_surface_m")}
+            load = {k: v for k, v in self.operator_load.items() if k not in ("carry_m", "pick_surface_m", "drop_surface_m")}
             if lift.plan is not None:
                 load.update(carry_m=float(lift.plan.carry_command_m), pick_surface_m=float(lift.plan.pick_m))
+                if lift.plan.drop_m > 0.0:
+                    load["drop_surface_m"] = float(lift.plan.drop_m)
             self.operator_load = load
 
     def record_pick_lift(self) -> None:
@@ -3073,6 +3080,8 @@ class RealLoop:
                         "faults": int(state.fault_flags), "reject": int(state.reject_reason),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
                         "max_age_s": float(self.host.cfg.state_max_age_s),
+                        # whether the wheels turned across a gap of these rows (lead 2026-12-17)
+                        "wheel_l": int(state.wheel_count_left), "wheel_r": int(state.wheel_count_right),
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
                         "battery_adc": state.battery_adc})
@@ -3790,6 +3799,7 @@ class RealLoop:
         if self.core._raised_plan() is None:  # noqa: SLF001
             load.pop("carry_m", None)
             load.pop("pick_surface_m", None)
+            load.pop("drop_surface_m", None)
         return load
 
     def _measured_lift(self):
