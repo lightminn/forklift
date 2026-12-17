@@ -310,14 +310,14 @@ def straight(plan, others, parts):
 
 
 class WayLimit(float):
-    """One way's part of the time of ``ways``: what the try with steering room takes of it is given back
-    (``pallet_mission._search``), so the search at the limit has the time it had without that try."""
+    """The end of one way's part of the time of ``ways``. What a try with steering room took of it and found nothing
+    (``pallet_mission._search``, which adds it to ``given_s``) is given back, so the search at the limit has the time it
+    had without that try -- never past the caller's own deadline (``cap``, from ``sooner``)."""
+    given_s = 0.0
+    cap = math.inf
 
-
-def _room_s(got) -> float:
-    """The seconds a try with steering room took that found nothing (``PlannerConfig.margin_ratio``), 0 without one."""
-    tried = getattr(getattr(got, "plan", got), "margin_attempt", None)
-    return 0.0 if tried is None or tried.get("adopted") else float(tried["wall_s"])
+    def now(self) -> float:
+        return min(float(self) + self.given_s, self.cap)
 
 
 def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_s: float | None = None,
@@ -347,9 +347,9 @@ def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_
             break
         own = WayLimit(now + (end - now) / (len(tries) - k))
         got = search(rects, own)
-        own, end = own + _room_s(got), end + _room_s(got)
+        end += own.given_s
         # its own part spent, or the caller's deadline before it
-        short = short or not ok(got) and (time.monotonic() >= own or str(
+        short = short or not ok(got) and (time.monotonic() >= own.now() or str(
             getattr(getattr(got, "plan", got), "status", "")).endswith("timeout"))
         first = first or got
         if ok(got):
@@ -382,7 +382,12 @@ def sooner(deadline, limit):
     """A search's deadline under a ``ways`` time limit: the caller's own (none, a time, or a budget from now) or it."""
     if limit is None or deadline is None:
         return deadline if limit is None else limit
-    return min(limit, time.monotonic() + deadline.seconds if hasattr(deadline, "seconds") else float(deadline))
+    own = time.monotonic() + deadline.seconds if hasattr(deadline, "seconds") else float(deadline)
+    if own <= limit:
+        return own
+    if isinstance(limit, WayLimit):
+        limit.cap = own
+    return limit
 
 
 def cut(rect: Rectangle, free, step_m: float = 0.005) -> list:

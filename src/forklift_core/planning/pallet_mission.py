@@ -213,6 +213,9 @@ def _search(
     if budget is not None:
         started = time.monotonic()
         deadline = started + float(budget.seconds)
+    way = deadline if isinstance(deadline, op.WayLimit) else None
+    if way is not None:
+        deadline = way.now()
     margin = cap = None
     if getattr(config, "margin_ratio", None) is not None:
         if deadline is None and determinism.enabled():
@@ -226,8 +229,9 @@ def _search(
                 budget.spent_s.append(time.monotonic() - started)
             return replace(rung_result, analytic_expansion_interval=config.analytic_expansion_interval,
                            search_attempts=(), margin_attempt=margin)
-        if isinstance(deadline, op.WayLimit):
-            deadline = op.WayLimit(deadline + margin["wall_s"])  # this try's time is not the way's
+        if way is not None:
+            way.given_s += margin["wall_s"]  # this try's time is not the way's
+            deadline = way.now()
         if deadline is not None and time.monotonic() > deadline:
             # no time left for the ladder at the limit (Codex plan review 3 P2: a shared deadline is checked too)
             if budget is not None:
