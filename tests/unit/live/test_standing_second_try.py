@@ -1,0 +1,132 @@
+"""A standing replan that failed for want of time beside other pallets is asked once more with a longer limit
+(docs/plans/2026-12-17-standing-detour-second-try.md): the stop replan and the blocked one, on the real loop."""
+
+from dataclasses import replace
+
+import pytest
+from test_real_loop_blocked_replan import blocked_return, first_hold, other_path, rows
+from test_real_loop_stop_replan import ENDED, no_path, run_until, transport_cusp
+
+from forklift_core.live import real_assembly as asm
+from forklift_core.mission.core import MissionCore
+from forklift_core.planning import other_pallets as op
+
+BY = {"blocking": ["P-NEXT"]}
+
+
+def late(pend):
+    return replace(no_path(pend), status="timeout", other_pallets={**BY, "out_of_time": True})
+
+
+def no_way(pend):
+    return replace(no_path(pend), other_pallets=dict(BY))
+
+
+@pytest.fixture
+def beside(monkeypatch):
+    """One other pallet in every world the core asks on."""
+    own = asm.RealHooks.grid_world
+    at = op.OthersOnRoute((op.OtherPallet("P-NEXT", 50.0, 50.0, 0.0, 0.3, 0.42),), ())
+    monkeypatch.setattr(asm.RealHooks, "grid_world", lambda self, sc: replace(own(self, sc), others=at))
+
+
+def payloads(r):
+    return [p for n, p in r.jobs.submitted if n == "leg" and p["args"][0].others is not None
+            and p["args"][0].others.budget_s is not None]
+
+
+def test_a_stop_replan_short_of_time_is_asked_once_more_past_the_ten_seconds(beside):
+    r = transport_cusp()
+    r.stop_answers = [late]
+    run_until(r, lambda rec: r.stop_asked)
+    r.stop_hold_ticks = int(25.0 / 0.02)
+    t0 = r.core.stop_need["first_s"]
+    run_until(r, lambda rec: r.core.stop_need is None or r.core.commands.status in ENDED)
+    row = r.core.state["stop_replans"][0]
+    assert row["status"] == "success" and len(row["answers"]) == 2 and "blocking_pallets" not in row
+    assert row["taken_s"] - t0 > 2 * MissionCore.GRID_WAIT_S  # the long answer came, and was taken, past the ten
+    short, long_ = payloads(r)[-2:]
+    assert short["args"][0].others.budget_s <= MissionCore.STOP_DETOUR_S < 30.0 < long_["args"][0].others.budget_s
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_the_second_try_is_the_last_and_the_end_names_the_pallet(beside):
+    r = transport_cusp()
+    r.stop_answers = [late]
+    run_until(r, lambda rec: r.stop_asked)
+    r.stop_hold_ticks, r.stop_answers = int(25.0 / 0.02), [late] * 5
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert len(r.stop_asked) == 2
+    assert "grid_wait_timeout:stop_replan: blocked_by_pallet:P-NEXT:" in str(r.core.commands.end_reason)
+    assert r.loop.session.results[-1]["stop_replans"][0]["blocking_pallets"] == ["P-NEXT"]
+
+
+def test_a_second_try_never_answered_ends_at_its_own_limit(beside):
+    r = transport_cusp()
+    r.stop_answers = [late]
+    run_until(r, lambda rec: r.stop_asked)
+    r.stop_hold_ticks, t0 = 10 ** 9, r.core.stop_need["first_s"]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert "grid_wait_timeout:stop_replan" in str(r.core.commands.end_reason)
+    assert op.DETOUR_S <= r.loop._t(r.now) - t0 <= op.DETOUR_S + 0.2  # noqa: SLF001
+
+
+@pytest.mark.parametrize("answer", [no_way, no_path])
+def test_no_way_at_all_keeps_the_ten_seconds(beside, answer):
+    r = transport_cusp()
+    r.stop_answers = [answer] * 40
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    t0 = r.core.stop_need["first_s"]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.loop._t(r.now) - t0 <= MissionCore.GRID_WAIT_S + 0.2  # noqa: SLF001
+    assert ("P-NEXT" in str(r.core.commands.end_reason)) is (answer is no_way)
+
+
+def test_without_other_pallets_nothing_waits_longer():
+    r = transport_cusp()
+    r.stop_answers = [lambda pend: replace(no_path(pend), status="timeout")] * 40
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    t0 = r.core.stop_need["first_s"]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.end_reason and r.loop._t(r.now) - t0 <= MissionCore.GRID_WAIT_S + 0.2  # noqa: SLF001
+
+
+def test_a_blocked_return_short_of_time_is_asked_once_more_and_completes(beside):
+    r, _ = blocked_return()
+    r.stop_answers = [late, other_path]
+    first_hold(r)
+    run_until(r, lambda rec: r.stop_asked)
+    assert r.core.stop_need is not None and rows(r)[0]["status"] == "asked"
+    r.stop_hold_ticks = int(25.0 / 0.02)
+    run_until(r, lambda rec: rows(r)[0]["status"] != "asked")
+    assert rows(r)[0]["status"] == "success" and r.core.blocked_replans_used == 1
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_the_same_blocked_stand_gets_one_longer_try(beside):
+    r, _ = blocked_return()
+    r.stop_answers = [late] * 12
+    first_hold(r)
+    run_until(r, lambda rec: len(rows(r)) == 5 and rows(r)[-1]["status"] != "asked", limit=80000)
+    assert [len(x["answers"]) for x in rows(r)] == [2, 1, 1, 1, 1]
+    assert all(x["status"] == "timeout" and x["blocking_pallets"] == ["P-NEXT"] for x in rows(r))
+    assert r.core.commands.status == "running"
+
+
+def test_a_correction_in_the_second_try_is_asked_again_inside_it(beside, monkeypatch):
+    r = transport_cusp()
+    r.stop_answers = [late]
+    run_until(r, lambda rec: r.core.stop_need is not None and r.core.stop_need.get("limit_s"))
+    r.stop_hold_ticks, drops = int(12.0 / 0.02), []
+    orig = MissionCore._job_invalid  # noqa: SLF001
+
+    def once(self, p, t, rear):
+        if p.site == "stop_replan" and not drops:
+            drops.append(t)
+            return "correction"
+        return orig(self, p, t, rear)
+    monkeypatch.setattr(MissionCore, "_job_invalid", once)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert drops and (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
