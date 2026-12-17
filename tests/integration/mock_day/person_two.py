@@ -89,6 +89,9 @@ async def _carry(p: Person, n: int, pallet: list, drop: list, tried: list | None
     c = await put_drop(drop)
     if c["state"] != "ok" or c.get("too_close"):
         raise Stopped(f"pallet {n} cannot be reached from here: {c}")
+    if (st().get("permit") or {}).get("start_rearms"):  # [시작] lets the truck go after the last one's end, as the page's
+        gen = (await p.press("rearm"))["control_gen"]
+        await p.until(lambda: st()["permit"]["state"] == "OFF" and st()["control_gen"] == gen, 20, "not released")
     for check in ("d5_pocket", "imu"):
         await p.press("check_bypass", check=check, on=True)
     await _again(p, "operator_start", lambda: dict(pallet_id=pid, targets_revision=st()["targets_revision"],
@@ -150,8 +153,6 @@ async def two(port: int, out: Path, log: dict) -> None:
                 raise Stopped(f"the start position was not confirmed: {st().get('relocalize')}")
         for n, (pallet, drop, *tried) in enumerate(TWO, 1):
             if n > 1:
-                gen = (await p.press("rearm"))["control_gen"]  # [정지 풀기]
-                await p.until(lambda: st()["permit"]["state"] == "OFF" and st()["control_gen"] == gen, 20, "not released")
                 await _set_down(p, _pose(pallet))
             await _carry(p, n, _pose(pallet), _pose(drop), _pose(tried[0]) if tried else None)
 

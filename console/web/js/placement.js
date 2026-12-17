@@ -406,7 +406,7 @@ function stepOf(ctx) {
     if (p[item] && arm !== item) continue;
     if (arm && arm !== item) continue;
     const on = arm === item;
-    const last = item === "pallet" && (status.mission?.status === "done" || status.mission?.end_reason === "complete") ? "지난 작업을 마쳤습니다 · " : item === "pallet" && status.mission?.end_reason ? "지난 작업이 중간에 끝났습니다 · " : "";
+    const last = item === "pallet" && (status.mission?.status === "done" || status.mission?.phase === "complete" && status.mission?.end_reason === "complete") ? "지난 작업을 마쳤습니다 · " : item === "pallet" && status.mission?.end_reason ? "지난 작업이 중간에 끝났습니다 · " : "";
     return step(`place_${item}`, 0, item === "pallet" ? "팔레트를 지도에 놓으세요" : "내려놓을 자리를 지도에 놓으세요", {
       text: on ? ["지도에서 그 자리를 누르세요 · 누른 채 끌면 지게차가 들어가는 방향이 됩니다", item === "pallet" ? faceText(p) : ""].filter(Boolean).join(" · ") : `${last}실제로 ${item === "pallet" ? "있는" : "내려놓을"} 자리를 지도에서 찍으면 됩니다`,
       buttons: on ? [{ do: "disarm", label: "그만두기" }] : [{ do: `arm_${item}`, label: `${ITEM_TEXT[item]} 놓기`, primary: true }] });

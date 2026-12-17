@@ -1,7 +1,7 @@
 """TEST ONLY: the two-pallet run in one table (person_two.py): did both go up, down and the truck home, and how far the
 world's pallets were from where the person placed them. ``complete`` is what it asks; the errors are recorded.
 
-    python judge_two.py WORLD      WORLD/judge_two.json and the same on the screen"""
+    python judge_two.py WORLD      WORLD/judge_two.json and the same on the screen (WORLD/../steps.tsv: the job's steps)"""
 
 from __future__ import annotations
 
@@ -17,24 +17,48 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import judge  # noqa: E402
 import world  # noqa: E402
 
-PALLET_HALF = (0.3, 0.4)  # the world's pallet along and across its entry
+PALLET_HALF = (judge.HALF_D, judge.HALF_W)  # the world's pallet along and across its entry
+TRUCK = tuple(((front + back) / 2, 0.0, 0.0, (front - back) / 2, half) for back, front, half in (judge.BODY, judge.FORKS))
+HOME_M, HOME_DEG = 0.10, 5.0  # a truck this near where it started is home
+OUT_S = 2.0  # past the tips' leaving the face: from here the forks count against the pallet too
 
 
-def outline(pose) -> tuple:
-    """The axis-parallel box round a pallet (its drops lie along the axes but for a degree or so: a little large)."""
-    x, y, yaw = pose
-    c, s = abs(math.cos(yaw)), abs(math.sin(yaw))
-    hx, hy = PALLET_HALF[0] * c + PALLET_HALF[1] * s, PALLET_HALF[0] * s + PALLET_HALF[1] * c
-    return (x - hx, x + hx, y - hy, y + hy)
+def edge(half_x: float, half_y: float) -> np.ndarray:
+    xs, ys = (np.linspace(-h, h, max(3, math.ceil(h / 0.01) + 1)) for h in (half_x, half_y))
+    return np.array([(x, y) for x in xs for y in (-half_y, half_y)] + [(x, y) for x in (-half_x, half_x) for y in ys])
 
 
-def clear_of(truth, rects, load=None) -> float | None:
-    real = world.boxes
-    world.boxes = lambda: np.array(rects)
-    try:
-        return judge.clearance(truth, load) if len(truth) else None
-    finally:
-        world.boxes = real
+def _outside(p, pose, half) -> np.ndarray:
+    """How far the points (..., 2) are outside the box at ``pose`` (arrays go with the points' first axis)."""
+    x, y, yaw = (np.asarray(v, float)[..., None] for v in pose)
+    dx, dy = p[..., 0] - x, p[..., 1] - y
+    u, v = np.cos(yaw) * dx + np.sin(yaw) * dy, -np.sin(yaw) * dx + np.cos(yaw) * dy
+    return np.hypot(np.maximum(np.abs(u) - half[0], 0), np.maximum(np.abs(v) - half[1], 0))
+
+
+def _at(points, pose) -> np.ndarray:
+    x, y, yaw = (np.asarray(v, float)[..., None] for v in pose)
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.stack([x + c * points[:, 0] - s * points[:, 1], y + s * points[:, 0] + c * points[:, 1]], axis=-1)
+
+
+def gap(truth, parts, rects) -> float | None:
+    """The smallest distance between the truck's boxes (x, y, yaw, half x, half y from the rear axle) and the standing
+    ones (the same on the map), every 2 cm of both outlines over the rows; 0: they met."""
+    rows = truth[::5]
+    if not len(rows) or not len(rects):
+        return None
+    best, (tx, ty, tyaw) = math.inf, rows[:, 1:4].T
+    for px, py, pyaw, phx, phy in parts:
+        c, s = np.cos(tyaw), np.sin(tyaw)
+        pose = (tx + c * px - s * py, ty + s * px + c * py, tyaw + pyaw)
+        mine = _at(edge(phx, phy), pose)
+        for x, y, yaw, hx, hy in rects:
+            best = min(best, float(_outside(mine, (np.full(len(rows), x), np.full(len(rows), y), np.full(len(rows), yaw)),
+                                            (hx, hy)).min()))
+            theirs = np.broadcast_to(_at(edge(hx, hy), (x, y, yaw)), (len(rows), len(edge(hx, hy)), 2))
+            best = min(best, float(_outside(theirs, pose, (phx, phy)).min()))
+    return round(best, 3)
 
 
 def main() -> int:
@@ -48,11 +72,19 @@ def main() -> int:
     of = lambda kind, rows=ev, key="event": [e for e in rows if e[key] == kind]  # noqa: E731
     put = of("put")
     cut = put[0]["mono_ns"] if put else math.inf
+    walls = [((x0 + x1) / 2, (y0 + y1) / 2, 0.0, (x1 - x0) / 2, (y1 - y0) / 2) for x0, x1, y0, y1 in world.boxes()]
     out: dict = {"stopped": person.get("stopped"), "map_said": [{k: v for k, v in e.items() if k != "mono"}
                                                                  for e in of("the map says", person["events"], "what")],
-                 "missions": [{k: e.get(k) for k in ("n", "end_reason", "took_s")}
-                              for e in of("the mission ended", person["events"], "what")], "pallets": []}
-    spans = [(-math.inf, cut), (cut, math.inf)]
+                 "missions": [], "pallets": []}
+    for e in of("the mission ended", person["events"], "what"):
+        x, y, yaw = e["truth"][:3]
+        x0, y0, yaw0 = truth[0, 1:4]
+        out["missions"].append({**{k: e.get(k) for k in ("n", "end_reason", "took_s")},
+                                "home_error_m": round(math.hypot(x - x0, y - y0), 3),
+                                "home_error_deg": round(math.degrees(math.remainder(yaw - yaw0, math.tau)), 2),
+                                "returned": any(p["n"] == e["n"] and p["phase"] == "return_home"
+                                                for p in of("phase", person["events"], "what"))})
+    spans, standing = [(-math.inf, cut), (cut, math.inf)], []
     for (_pallet, drop, *_tried), (a, b) in zip(person["spots"], spans):
         up = [e for e in of("lifted") if a <= e["mono_ns"] < b]
         down = [e for e in of("lowered") if a <= e["mono_ns"] < b and e["carried"]]
@@ -63,25 +95,39 @@ def main() -> int:
             row.update(fork_in_m=round(world.FORK_TIP_M - (dx - PALLET_HALF[0]), 3), side_m=round(dy, 4),
                        yaw_deg=round(math.degrees(yaw), 2))
         if up and down:
-            x, y, yaw = down[-1]["pallet"]
+            x, y, yaw_down = down[-1]["pallet"]
             row["drop_error_m"] = round(math.hypot(x - drop[0], y - drop[1]), 4)
-            row["drop_yaw_error_deg"] = round(math.degrees(math.remainder(yaw - math.radians(drop[2]), math.tau)), 2)
+            row["drop_yaw_error_deg"] = round(math.degrees(math.remainder(yaw_down - math.radians(drop[2]), math.tau)), 2)
             carry = truth[(truth[:, 0] >= up[-1]["mono_ns"]) & (truth[:, 0] <= down[-1]["mono_ns"])]
-            load = (dx - PALLET_HALF[0], dx + PALLET_HALF[0], PALLET_HALF[1] + abs(dy))
-            row["clearance_loaded_m"] = judge.clearance(carry, load)
-            if a == cut:  # past the first one, with the second on the forks
-                row["loaded_to_first_m"] = clear_of(carry, [outline(put[0]["before"])], load)
+            load = (dx, dy, yaw, *PALLET_HALF)
+            row["clearance_loaded_m"] = gap(carry, [load], walls)
+            if standing:  # past the first one, with the second on the forks
+                row["loaded_to_first_m"] = gap(carry, [*TRUCK, load], standing)
+            # its own pallet once it is down: the body from then on, the forks once they are well out
+            left = [e["mono_ns"] for e in of("forks_out") if e["mono_ns"] > down[-1]["mono_ns"]]
+            here = [(x, y, yaw_down, *PALLET_HALF)]
+            after = [gap(truth[truth[:, 0] > down[-1]["mono_ns"]], TRUCK[:1], here),
+                     gap(truth[truth[:, 0] > left[0] + OUT_S * 1e9], TRUCK, here) if left else None]
+            row["truck_to_it_after_m"] = None if None in after else min(after)
+            standing += here
         out["pallets"].append(row)
-    out["clearance_m"] = judge.clearance(truth)
-    if put:
-        out["truck_to_first_m"] = clear_of(truth[truth[:, 0] >= cut], [outline(put[0]["before"])])
+    out["clearance_m"] = gap(truth, TRUCK, walls)
     down = of("world_down")
     out["world_whole"] = len(down) == 1 and down[0]["whole"] is True and not of("truth_late") and not of("put_refused")
-    near = [out["clearance_m"], out.get("truck_to_first_m"), *(r.get(k) for r in out["pallets"]
-            for k in ("least_gap_m", "clearance_loaded_m", "loaded_to_first_m"))]
-    out["collision"] = min(v for v in near if v is not None) <= 0
-    out["complete"] = bool(out["stopped"] is None and out["world_whole"] and [m["end_reason"] for m in out["missions"]]
-                           == ["complete"] * 2 and all(r["taken"] == [True] and "drop_error_m" in r for r in out["pallets"]))
+    steps = [x.split("\t") for x in (w.parent / "steps.tsv").read_text().splitlines()]
+    out["steps"] = {n: int(c) for n, c, *_ in steps}
+    modes = [json.loads(p.read_text()) for p in sorted(w.glob("person_mode_*.json"))]
+    out["stops_not_confirmed"] = [m["stop_not_confirmed"] for m in modes if m.get("stop_not_confirmed")]
+    asked = [out["clearance_m"], *(r.get(k) for r in out["pallets"]
+             for k in ("least_gap_m", "clearance_loaded_m", "truck_to_it_after_m")),
+             *(r.get("loaded_to_first_m") for r in out["pallets"][1:])]
+    out["collision"] = min((v for v in asked if v is not None), default=0.0) <= 0
+    out["complete"] = bool(
+        out["stopped"] is None and out["world_whole"] and None not in asked
+        and out["steps"] == {"hub_operating": 0, "operate": 0, "hub_off2": 0} and not out["stops_not_confirmed"]
+        and [m["end_reason"] for m in out["missions"]] == ["complete"] * 2
+        and all(m["returned"] and m["home_error_m"] <= HOME_M and abs(m["home_error_deg"]) <= HOME_DEG for m in out["missions"])
+        and all(r["taken"] == [True] and "drop_error_m" in r for r in out["pallets"]))
     out["what_this_is"] = "the MCU model and a made-up world: no measurement, no camera, no contact"
     (w / "judge_two.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
     print(json.dumps(out, ensure_ascii=False, indent=1))

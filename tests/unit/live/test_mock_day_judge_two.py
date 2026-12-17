@@ -1,0 +1,80 @@
+"""The two-pallet mock day's judge (tests/integration/mock_day/judge_two.py) tells a run that did not do it."""
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "integration" / "mock_day"))
+import judge_two  # noqa: E402
+
+DOWN, REL = -math.pi / 2, (1.282, 0.003, 0.0)  # the truck's yaw at a drop; a carried pallet from the rear axle
+S = 10 ** 9
+
+
+def day(tmp_path, monkeypatch, home=((0.0, 0.0, 0.0),) * 2, way_home=None, steps_off=0, returned=True, stop=None, rel=REL):
+    """A run by its poses, 1 s each (the ones of ws1 29797): pick, carry, put down, out, home -- twice."""
+    w = tmp_path / "w1"
+    w.mkdir(parents=True)
+    rows, events, said, t = [(0, 0.0, 0.0, 0.0)], [{"event": "world_up", "mono_ns": 0}], [], 0
+
+    def at(pose):
+        nonlocal t
+        rows.extend((t + k * S // 5, *pose) for k in range(5, 10))
+        t += 2 * S
+
+    for n, x in enumerate((3.5, 4.6), 1):
+        if n == 2:
+            events.append({"event": "put", "mono_ns": t, "pallet": [3.6, 0, 0], "before": [3.5, -1.516, DOWN]})
+        at((2.318, 0.0, 0.0))
+        events.append({"event": "lifted", "mono_ns": t, "pallet_in_rear": list(rel), "taken": True, "least_gap_m": 0.05})
+        at((1.69, 0.0, 0.0))
+        at((x, -0.234, DOWN))
+        events.append({"event": "lowered", "mono_ns": t, "pallet": [x, -1.516, DOWN], "carried": True})
+        at((x, 0.3, DOWN))
+        events.append({"event": "forks_out", "mono_ns": t, "least_gap_m": 0.05})
+        at((x, 0.3, DOWN))
+        at((x, 0.3, DOWN))
+        if way_home and n == 2:
+            at(way_home)
+        at(home[n - 1])
+        if returned:
+            said.append({"what": "phase", "n": n, "phase": "return_home"})
+        said.append({"what": "the mission ended", "n": n, "end_reason": "complete", "took_s": 1.0, "truth": list(home[n - 1])})
+    events.append({"event": "world_down", "mono_ns": t, "whole": True})
+    (w / "events.jsonl").write_text("\n".join(map(json.dumps, events)))
+    (w / "truth.csv").write_text("mono_ns,x,y,yaw\n" + "\n".join(",".join(map(str, r)) for r in rows) + "\n")
+    (w / "person_two.json").write_text(json.dumps({"stopped": None, "events": said, "spots": [
+        [[3.6, 0, 0], [3.5, -1.5, -90]], [[3.6, 0, 0], [4.6, -1.5, -90]]]}))
+    (w / "person_mode_off_1.json").write_text(json.dumps({"stop_not_confirmed": stop} if stop else {}))
+    (tmp_path / "steps.tsv").write_text(f"hub_operating\t0\t3\noperate\t0\t9\nhub_off2\t{steps_off}\t1\n")
+    monkeypatch.setattr(sys, "argv", ["judge_two.py", str(w)])
+    code = judge_two.main()
+    return code, json.loads((w / "judge_two.json").read_text())
+
+
+def test_both_carried_and_home_is_complete(tmp_path, monkeypatch):
+    code, out = day(tmp_path, monkeypatch)
+    assert code == 0 and out["complete"] and not out["collision"], out
+
+
+@pytest.mark.parametrize("off", [dict(home=((0.0, 0.0, 0.0), (4.6, 0.3, DOWN))), dict(returned=False), dict(steps_off=1),
+                                 dict(stop={"mode": "operating", "confirmed": False})])
+def test_not_home_or_not_ended_is_not_complete(tmp_path, monkeypatch, off):
+    code, out = day(tmp_path, monkeypatch, **off)
+    assert code == 1 and not out["complete"]
+
+
+def test_the_way_home_through_its_own_pallet_is_a_collision(tmp_path, monkeypatch):
+    code, out = day(tmp_path, monkeypatch, way_home=(4.6, -1.5, 0.0))
+    assert code == 1 and out["collision"] and out["pallets"][1]["truck_to_it_after_m"] == 0.0
+
+
+def test_a_carried_pallet_counts_as_it_lies_on_the_forks():
+    """Codex #999 round 1: turned by 3 deg on the forks its corner is at x 5.61 m, past the block's face at 5.60."""
+    rows, block = np.array([[0.0, 4.02, 0.0, 0.0]] * 5), [(5.8, 0.0, 0.0, 0.2, 1.0)]
+    assert judge_two.gap(rows, [(1.27, 0.0, 0.0, 0.3, 0.4)], block) == pytest.approx(0.01, abs=1e-3)
+    assert judge_two.gap(rows, [(1.27, 0.0, math.radians(3), 0.3, 0.4)], block) == 0.0
