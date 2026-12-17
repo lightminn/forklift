@@ -124,11 +124,30 @@ else: sys.argv = a; runpy.run_path(a[0], run_name="__main__")' "$@"
     assert (tmp_path / "out/mock/day/which").read_text() == "packed\n"
 
 
-@pytest.mark.parametrize("what", ["taken", "foreign"])
-def test_the_mock_hub_speaks_to_no_other_hub(what):
-    """A hub already on the ports would be asked to operate (Codex 2026-12-18)."""
-    text = (REPO / "deploy/slurm/mock_ops.sbatch").read_text()
-    before = text.index("the ports are taken") if what == "taken" else text.index("is not this day's hub")
-    assert before < text.index('step hub_operating')
-    if what == "taken":
-        assert before < text.index("world.py")
+OWN = (REPO / "deploy/slurm/mock_ops.sbatch").read_text()
+
+
+@pytest.mark.parametrize("lines,ok", [
+    ("H:20002 C:20003", True), ("H:20002", True), ("X:20002 C:20003", False), ("H:20002 X:20003", False), ("C:20003", False),
+    ("-:20002 C:20003", False), ("", False)])
+def test_the_mock_day_speaks_to_its_own_hub_only(tmp_path, lines, ok):
+    """Another hub on the ports would be asked to operate (Codex 2026-12-18): asked before every request of the day. H: this
+    hub, C: its child, X: another program, -: an owner that is not told."""
+    block = OWN[OWN.index("at_ports() {"):OWN.index("\n", OWN.index("at_ports() {"))] + "\n" \
+        + OWN[OWN.index("hub_ours() {"):OWN.index("\n}\n", OWN.index("hub_ours() {")) + 3]
+    out = "\n".join(f"LISTEN 0 1 127.0.0.1:{x.split(':')[1]} 0.0.0.0:*" + ("" if x[0] == "-" else f' users:((\"p\",pid=$' + x[0] + ",fd=3))")
+                    for x in lines.split())
+    script = f"""sleep 30 & X=$!
+bash -c 'sleep 30 & echo $! > {tmp_path}/c; wait' & HUB=$!; H=$HUB
+while [ ! -s {tmp_path}/c ]; do sleep 0.05; done; C=$(cat {tmp_path}/c); PORT=20002
+ss() {{ [ -z "{'x' if out else ''}" ] || printf '%s\\n' "{out.replace(chr(34), chr(92) + chr(34)).replace(chr(92) * 2, chr(92))}" | grep -E "$(echo "$2" | grep -oE '[0-9]{{5}}' | paste -sd'|')"; }}
+{block}
+hub_ours; echo "OURS $?"; kill $X $C $HUB"""
+    p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+    assert f"OURS {0 if ok else 1}" in p.stdout, p.stdout + p.stderr
+
+
+def test_every_request_of_the_day_asks_whose_hub_it_is_and_taken_ports_start_nothing():
+    assert OWN.index("the ports are taken") < OWN.index("world.py")
+    asks = [x for x in OWN.splitlines() if "person.py\"" in x or "person_two.py\"" in x]
+    assert len(asks) == 4 and all(" asked " in x for x in asks), asks

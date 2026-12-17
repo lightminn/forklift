@@ -32,6 +32,16 @@ unset ${!TELEOP_@} ${!OPERATING_@} ${!CONSOLE_@}  # the launch scripts read thes
 [ -e "$ROOT/.git" ] && { echo "run it from a copy without .git"; exit 2; }
 # another hub on these ports would be asked to operate (Codex 2026-12-18)
 at_ports() { ss -ltnpH "( sport = :$PORT or sport = :$((PORT + 1)) )"; }
+hub_ours() {  # the page's port is this day's hub, and whoever listens at either is it or its child
+  local line p
+  at_ports | grep -q ":$PORT " || { echo "nobody listens at $PORT"; return 1; }
+  while IFS= read -r line; do
+    p=$(grep -o 'pid=[0-9]*' <<< "$line" | head -1 | cut -d= -f2)
+    while [ "${p:-1}" -gt 1 ] && [ "$p" != "$HUB" ]; do p=$(ps -o ppid= -p "$p" | tr -d ' '); done
+    [ "${p:-}" = "$HUB" ] || { echo "not this day's hub: $line"; return 1; }
+  done < <(at_ports)
+}
+asked() { hub_ours && run "$@"; }
 [ -z "$(at_ports)" ] || { echo "the ports are taken: $(at_ports)"; exit 1; }
 W=$J/$WN
 mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR/forklift"
@@ -120,16 +130,12 @@ grep -q -- "^TELEOP_DEVICE=$DEV$" "$HOME/.config/forklift-teleop/env" && grep -q
 bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
 for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }
-mapfile -t owners < <(at_ports | grep -o 'pid=[0-9]*' | sort -u); [ "${#owners[@]}" -gt 0 ] || { echo "nobody listens at $PORT"; exit 1; }
-for p in "${owners[@]#pid=}"; do
-  q=$p; while [ "${q:-1}" -gt 1 ] && [ "$q" != "$HUB" ]; do q=$(ps -o ppid= -p "$q" | tr -d ' '); done
-  [ "$q" = "$HUB" ] || { echo "the listener $p is not this day's hub: $(at_ports)"; exit 1; }
-done
-step hub_operating run "$HERE/person.py" mode "$PORT" "$W" operating
-if [ "${MOCK_TWO:-0}" != 0 ]; then step operate run "$HERE/person_two.py" "$PORT" "$W"
-else step operate run "$HERE/person.py" operate "$PORT" "$W"; fi
+hub_ours || exit 1
+step hub_operating asked "$HERE/person.py" mode "$PORT" "$W" operating
+if [ "${MOCK_TWO:-0}" != 0 ]; then step operate asked "$HERE/person_two.py" "$PORT" "$W"
+else step operate asked "$HERE/person.py" operate "$PORT" "$W"; fi
 sleep 5
-step hub_off2 run "$HERE/person.py" mode "$PORT" "$W" off
+step hub_off2 asked "$HERE/person.py" mode "$PORT" "$W" off
 echo "=== steps"; cat "$J/steps.tsv"
 finish; pids=()  # the hub and the world end first: the truth is whole
 [ "${MOCK_TWO:-0}" = 0 ] || run "$HERE/judge_two.py" "$W"

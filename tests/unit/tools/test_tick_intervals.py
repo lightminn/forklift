@@ -94,8 +94,23 @@ def test_the_longest_collection_and_the_memory_are_told():
     rows = ticks([0.02]) + [{"t": "pause", "kind": "gc", "host_ns": 1, "ms": 6.5, "generation": 2},
                             {"t": "pause", "kind": "gc", "host_ns": 2, "ms": 38.4, "generation": 2},
                             {"t": "pause", "kind": "fsync", "host_ns": 2, "ms": 99.0}]
-    rows += [{"t": "memory", "host_ns": int(h * 3600e9), "rss_mb": m} for h, m in ((1.0, 200.0), (1.5, 230.0), (2.0, 210.0))]
+    rows += [{**rows[1], "ns": int(h * 3600e9), "interval_s": 0.02, "rss_mb": m} for h, m in ((1.0, 200.0), (1.5, 230.0), (2.0, 210.0))]
     r = ti.summary(rows)
     assert r["gc"] == {"over_5ms": 2, "max_ms": 38.4}
     assert r["memory"] == {"first_mb": 200.0, "last_mb": 210.0, "max_mb": 230.0, "hours": 1.0, "mb_per_hour": 10.0}
     assert ti.summary(ticks([0.02]))["gc"] == {"over_5ms": 0, "max_ms": None} and ti.summary(ticks([0.02]))["memory"] is None
+
+
+def test_a_record_short_of_rows_says_so():
+    """Codex 2026-12-18: the last rows dropped leave no gap between two rows; the end tells them."""
+    rows = ticks([0.02, 0.02]) + [{"t": "end", "verdict": "done", "reason": "mission_done", "ticks": 6, "record_incomplete": "queue_full"}]
+    r = ti.summary(rows)["record"]
+    assert r == {"tick_rows": 3, "ticks_run": 6, "incomplete": "queue_full"}
+
+
+def test_the_loops_own_slow_count_is_told_beside_the_recount():
+    """40, 40, 80 ms: three in a row here, none for the loop, which ends the mission for the 80 (real_loop._slow_start)."""
+    rows = ticks([0.04, 0.04, 0.08, 0.02])
+    assert ti.summary(rows)["ticks"]["three_in_a_row"] == 1 and ti.summary(rows)["loop_slow"] == {"times": 0, "most_in_60_s": 0}
+    rows += [{"t": "warning", "kind": "loop_slow", "count": n} for n in (1, 2, 1)] + [{"t": "warning", "kind": "start_off_tape", "count": 9}]
+    assert ti.summary(rows)["loop_slow"] == {"times": 3, "most_in_60_s": 2}

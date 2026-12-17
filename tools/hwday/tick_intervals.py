@@ -50,8 +50,9 @@ def summary(rows: list) -> dict:
             host.append((int(r["rx_ns"]) - int(before["rx_ns"])) / 1e6)
         before = r
     gcs = [float(r["ms"]) for r in rows if r.get("t") == "pause" and r.get("kind") == "gc"]
-    mem = [(int(r["host_ns"]), float(r["rss_mb"])) for r in rows if r.get("t") == "memory"]
+    mem = [(int(r["ns"]), float(r["rss_mb"])) for r in rows if r.get("rss_mb") is not None]
     hours = (mem[-1][0] - mem[0][0]) / 3600e9 if mem else 0.0
+    slow = [int(r.get("count") or 0) for r in rows if r.get("t") == "warning" and r.get("kind") == "loop_slow"]
     end = next((r for r in reversed(rows) if r.get("t") in ("real_final", "end")), None)
     return {
         "ticks": {"n": len(ticks), "intervals": len(ms), "rows_missing": len(missing),
@@ -60,6 +61,10 @@ def summary(rows: list) -> dict:
                   **{f"over_{n}ms": sum(v > n * 1_000_000 for _, v, _, _ in timed) for n in LIMITS_MS},
                   "three_in_a_row": len(at), "most_in_60_s": most,
                   "elapsed_max_ms": round(1e3 * max((float(r.get("elapsed_s") or 0.0) for r in ticks), default=0.0), 2)},
+        # the loop's own count of three in a row (real_loop._slow_start: one over 60 ms among them ends the mission instead)
+        "loop_slow": {"times": len(slow), "most_in_60_s": max(slow, default=0)},
+        "record": {"tick_rows": sum(r.get("t") == "tick" for r in rows), "ticks_run": (end or {}).get("ticks"),
+                   "incomplete": (end or {}).get("record_incomplete")},
         "longest": [{"interval_ms": round(v / 1e6, 2), "ns": ns, "permit_before": None if b is None else b.get("permit"),
                      **{k: r.get(k) for k in ("phase", "permit", "branch", "reason")}}
                     for ns, v, r, b in sorted(timed, key=lambda x: -x[1])[:5]],
@@ -86,7 +91,7 @@ def main(argv=None) -> int:
             except ValueError:
                 cut += 1
                 continue
-            if isinstance(r, dict) and r.get("t") in ("tick", "state", "pause", "memory", "real_final", "end"):
+            if isinstance(r, dict) and r.get("t") in ("tick", "state", "pause", "warning", "real_final", "end"):
                 rows.append(r)
     d = {"run": str(args.run), **summary(rows), "cut_lines": cut}
     if not d["ticks"]["intervals"]:
@@ -100,6 +105,10 @@ def main(argv=None) -> int:
           f"(at most {t['most_in_60_s']} in 60 s)")
     print(f"STATE gaps: board {s['board_gap_max_ms']} ms, host {s['host_gap_max_ms']} ms at most; cut lines {cut}, "
           f"ticks' rows missing {t['rows_missing']}; end {d['end']}")
+    k = d["record"]
+    if k["incomplete"] or (k["ticks_run"] or 0) > k["tick_rows"]:
+        print(f"THE RECORD IS NOT WHOLE: {k['tick_rows']} tick rows of {k['ticks_run']}, {k['incomplete']}: the counts may be short")
+    print(f"the loop's own slow count: {d['loop_slow']['times']} times, at most {d['loop_slow']['most_in_60_s']} in 60 s (10 end a mission)")
     g, m = d["gc"], d["memory"]
     print(f"garbage collections of 5 ms or more: {g['over_5ms']}, the longest {g['max_ms']} ms; memory "
           + ("not in the record" if m is None else f"{m['first_mb']} -> {m['last_mb']} MB in {m['hours']} h ({m['mb_per_hour']} MB/h)"))
