@@ -61,6 +61,87 @@ def test_independent_latches_rank_ahead_of_the_stale_wait(over, why):
     assert ra.auto_ready_refusal(NOW, "drive", evidence(**over), slam_wait=lambda: True) == why
 
 
+# --- before the start (lead 2026-12-17, ws1 job 29826) ---------------------------------------------------------------
+class HeldAnswers(dict):
+    """The planner's answers kept back until ``held`` is cleared: the preparation lasts."""
+
+    held = True
+
+    def __contains__(self, key):
+        return self.held or dict.__contains__(self, key)
+
+
+def preparing():
+    r = Rig(frames=True, reloc=True, real_layer=True)
+    r.start()
+    r.jobs.answers = HeldAnswers(r.jobs.answers)
+    r.seen = []
+    r.loop.events = r.seen.append
+    r.submit()
+    run_until(r, lambda rec: r.core.commands.status == "preparing", 60)
+    r.tick(5)
+    return r
+
+
+def test_answers_back_after_1_5_s_in_the_preparation_and_the_mission_starts():
+    r = preparing()
+    w = silence(r)
+    assert w["mission_id"] == r.core.commands.mission_id
+    r.jobs.answers.held = False  # the plan is out: not adopted on an old pose
+    r.tick(50)
+    assert r.core.commands.status == "preparing" and r.permit.state == ra.OFF
+    view = r.loop.real_status(r.now)["slam_wait"]
+    assert view["limit_s"] == 5.0 and 0.9 < view["since_s"] < 1.2
+    assert not [e for e in r.seen if e.get("t") == "frame_written" and e["kind"] in ("ARM", "DRIVE")]
+    r.slam.auto = True
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING and r.loop.book.confirmed is not None
+              and r.loop.book.confirmed.speed_mps != 0.0, 400)
+    assert r.loop.fatal_source is None and r.loop.real_status(r.now)["slam_wait"] is None
+    rows = [(e["event"], e.get("why")) for e in r.seen if e.get("t") == "slam_stale_wait"]
+    assert rows == [("start", None), ("end", "fresh")], rows
+
+
+def test_no_answer_for_5_s_in_the_preparation_ends_the_run_on_the_slam_link():
+    r = preparing()
+    w = silence(r)
+    while r.now + r.step_ns < w["deadline_ns"]:
+        r.tick()
+    assert r.loop.fatal_source is None and r.core.commands.status == "preparing"
+    rec = r.tick()
+    assert rec.reason == "source_fatal:slam_stale_timeout", rec
+    assert r.core.commands.status == "cancelled"
+    assert not [e for e in r.seen if e.get("t") == "frame_written" and e["kind"] in ("ARM", "DRIVE")]
+
+
+def test_a_stop_in_the_preparations_wait_ends_the_mission_at_once():
+    r = preparing()
+    silence(r)
+    r.tick(10)
+    r.say("stop")
+    r.tick(3)
+    assert r.core.commands.status not in ("accepted", "preparing", "running"), r.core.commands.status
+    assert r.loop._stale_wait is None and r.loop.fatal_source is None  # noqa: SLF001
+
+
+def test_a_stop_while_the_planning_map_and_the_answers_are_both_waited_for_starts_nothing():
+    r = Rig(frames=True, reloc=True, real_layer=True)
+    r.start()
+    plain, seen = r.loop._planning_ready, []  # noqa: SLF001
+    r.loop.events = seen.append
+    r.loop._planning_ready = lambda: False  # noqa: SLF001 -- no planning grid yet
+    r.submit()
+    r.tick(5)
+    assert r.core.commands.status == "accepted"
+    silence(r)
+    r.say("stop")
+    r.tick(10)
+    r.loop._planning_ready = plain  # noqa: SLF001
+    r.slam.auto = True
+    r.tick(100)
+    assert r.core.commands.status == "idle" and r.core.commands.end_reason == "prepare:stopped"
+    assert not [e for e in seen if e.get("t") == "frame_written" and e["kind"] in ("ARM", "DRIVE")]
+
+
 # --- the wait on the loop --------------------------------------------------------------------------------------------
 def test_a_quiet_link_while_driving_waits_with_wheels_zero_and_the_mission_frozen():
     r = driving()
