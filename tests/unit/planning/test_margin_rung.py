@@ -200,3 +200,68 @@ def test_the_plan_worker_takes_the_deterministic_switch():
     finally:
         determinism.configure(False)
     assert plan_worker.worker_env("reference")[determinism.ENV] == "0"
+
+
+def ways_round(monkeypatch, needs, wrap=lambda r: r, ok=lambda r: r.success, caller=None, search=None, share=60.0):
+    """``other_pallets.ways`` over the real ``_search`` on a fake clock: each way round needs ``needs[k]`` seconds at the
+    limit and finds nothing with room. (the way taken, its note, what each search took, the clock)"""
+    from forklift_core.planning import other_pallets as op
+
+    now, seen = [100.0], []
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def plan(*args, **kwargs):
+        rects, c, deadline = args[2], args[-1], kwargs.get("deadline")
+        room = c.curvature_limit_inv_m < 0.2283 - 1e-9
+        if not rects:
+            return result(not room)
+        need, found = needs[rects[0]], True
+        if callable(need):  # by where the search starts: (seconds, whether it finds one)
+            need, found = need(args[0])
+        need = 1e9 if room else need
+        took = need if deadline is None else max(0.0, min(need, deadline - now[0]))
+        now[0] += took
+        seen.append((rects[0], room, round(took, 3)))
+        return result(took == need and found, "timeout" if took < need else "invalid_goal")
+    monkeypatch.setattr(pallet_mission, "plan_hybrid_astar", plan)
+    monkeypatch.setattr(op, "search_rectangles", lambda *a: [[k] for k in needs])
+    search = search or (lambda rects, deadline: pallet_mission._search(None, None, rects, None, None, config(0.84),
+                                                                       deadline=deadline))
+    judged = iter([{"blocking": ["B"]}] + [{}] * 9)
+    got, note, _ = op.ways(lambda rects, limit: wrap(search(rects, op.sooner(caller, limit))), ok,
+                           lambda r: next(judged), ["B"], None, (), 0.1, budget_s=share)
+    return got, note, seen, now[0] - 100.0
+
+
+def test_the_try_with_room_takes_no_time_from_the_ways_round_other_pallets(monkeypatch):
+    """Codex review 2026-12-18: two ways round share 60 s; the first is hopeless, the second needs 27 s at the limit.
+    Five seconds of room tried first in each left 25."""
+    got, note, seen, _ = ways_round(monkeypatch, {"hopeless": 1e9, "way": 27.0})
+    assert got is not None and got.success and note == {}, seen
+    assert seen == [("hopeless", True, 5.0), ("hopeless", False, 30.0), ("way", True, 5.0), ("way", False, 27.0)]
+
+
+def test_the_ways_of_bs_approach_keep_their_time_too(monkeypatch):
+    """B's search answers with the plan inside another record."""
+    from types import SimpleNamespace as NS
+
+    got, note, seen, _ = ways_round(monkeypatch, {"hopeless": 1e9, "way": 27.0}, wrap=lambda r: NS(plan=NS(success=r.success)),
+                                    ok=lambda g: g.plan.success)
+    assert got is not None and got.plan.success and note == {}, seen
+
+
+def test_two_searches_of_one_way_both_get_back_what_room_took(monkeypatch):
+    """``_transport_search``: 10 s from the straight's end find nothing, then 18 s from the start do, of 30."""
+    def twice(rects, deadline):
+        out = [pallet_mission._search(start, None, rects, None, None, config(0.84), deadline=deadline)
+               for start in (("end", "start") if rects else ("start",))]
+        return out[-1]
+    got, note, seen, _ = ways_round(monkeypatch, {"way": lambda start: (18.0, True) if start == "start" else (10.0, False)},
+                                    search=twice, share=30.0)
+    assert got is not None and got.success and note == {}, seen
+
+
+def test_the_time_given_back_never_passes_the_callers_own_deadline(monkeypatch):
+    """Codex review 2026-12-18: the way's end at 31 s, the caller's at 33, room 5: the answer came at 35 and was taken."""
+    got, note, seen, spent = ways_round(monkeypatch, {"way": 29.5}, share=31.0, caller=133.0)
+    assert spent <= 33.0 + 1e-9 and (got is None or not got.success) and note.get("out_of_time"), (seen, spent)

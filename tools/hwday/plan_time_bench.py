@@ -1,6 +1,8 @@
 """How long the real run's mission plan takes on this computer: the planner at the steering range's end alone, and with
-the try 0.02 rad inside it first (real_run.planning_settings, 2026-12-17). An empty 8 x 5 m zone, the bundled pallet;
-an easy place and one near the zone's edge (a server's 2 s and 16 s). A measurement only: no pass or fail.
+the try 0.02 rad inside it first on every leg, as the run does (real_run.planning_settings). An empty 8 x 5 m zone, the
+bundled pallet; an easy place, and one near the zone's edge whose carry is searched twice (``searched_twice``: the first
+try finds no way, the range's end is searched after it; a laptop's 29 s). A measurement only: no pass or fail -- these
+plans have no time limit of their own (docs/plans/2026-12-18-stop-replans-by-place.md).
 
     python tools/hwday/plan_time_bench.py [--json OUT] [--places easy,edge]
 """
@@ -8,7 +10,6 @@ an easy place and one near the zone's edge (a server's 2 s and 16 s). A measurem
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import math
 import sys
@@ -34,17 +35,18 @@ PLACES = {"easy": ((3.6, 0.0, 0.0), (4.0, -1.5, DOWN)),
           "edge": ((5.4, -1.7, 0.0), (4.0, -1.5, DOWN))}
 
 
-def plan(pallet, drop, geometry, occupancy, cap, margin, loaded):
+def plan(pallet, drop, geometry, occupancy, cap, margin):
     config = make_transport_planner_config(curvature_limit_inv_m=cap, **({} if margin is None else {"margin_ratio": margin}))
     begun = time.monotonic()
     _, got = pc.check_route(pallet, drop, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), geometry=geometry, bounds=BOUNDS,
-                            occupancy=occupancy, planner=config, loaded=dataclasses.replace(config, margin_ratio=loaded))
+                            occupancy=occupancy, planner=config)
     wall = time.monotonic() - begun
     legs = {n: margin_record(getattr(got, n)) for n in ("approach", "transport", "return_home")
             if getattr(got, n, None) is not None}
     return {"s": round(wall, 2), "found": bool(got.success), "why": str(got.status),
             "first_try_s": round(sum((v.get("margin_attempt") or {}).get("wall_s", 0.0) for v in legs.values()), 2),
-            "kept": {n: v.get("path_source") for n, v in legs.items() if v}}
+            "kept": {n: v.get("path_source") for n, v in legs.items() if v},
+            "searched_twice": sorted(n for n, v in legs.items() if v and not v["margin_attempt"]["adopted"])}
 
 
 def main(argv=None) -> int:
@@ -61,10 +63,8 @@ def main(argv=None) -> int:
     empty = OccupancyGrid(BOUNDS.x_min_m, BOUNDS.y_min_m, 0.05, np.zeros(shape, bool))
     share, rows = rr.planning_margin_ratio(vehicle.steering, cap), []
     for name in a.places.split(","):
-        # no room; the run's own without a loaded compensation (the carry without room); room on every leg
-        for margin, loaded in ((None, None), (share, None), (share, share)):
-            rows.append({"place": name, "margin_ratio": margin, "loaded_margin_ratio": loaded,
-                         **plan(*PLACES[name], geometry, empty, cap, margin, loaded)})
+        for margin in (None, share):  # no room; the run's own
+            rows.append({"place": name, "margin_ratio": margin, **plan(*PLACES[name], geometry, empty, cap, margin)})
             print(json.dumps(rows[-1]), flush=True)
     if a.json:
         a.json.write_text(json.dumps({"cap_inv_m": cap, "rows": rows}, indent=1) + "\n")

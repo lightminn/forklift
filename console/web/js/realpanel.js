@@ -496,6 +496,7 @@ const WARN_TEXT = {
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
   operator_wait_lift_sank: (w) => `기다리는 동안 포크가 ${Math.round(Number(w.sank_m) * 1000)} mm 내려갔습니다 · 이어가면 먼저 올립니다`,
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
+  loop_slow: (w) => `컴퓨터가 느려졌습니다 · 최근 ${Math.round(Number(w.window_s))}초에 ${Number(w.count)}번`,
   play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
   arm_retry: (w) => `출발 조건을 다시 확인하고 있습니다 (최대 ${Math.round(Number(w.limit_s))}초)`,
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
@@ -632,6 +633,9 @@ export function runWarningRows(status) {
   const w = status.slam_wait;  // the SLAM's answers stopped: up to 5 s at rest (lead 2026-12-17)
   if (w) rows.push({ key: "slam_wait", cls: "note",
     text: `위치 계산을 기다리는 중 ${Math.round(Number(w.since_s))} s / ${Math.round(Number(w.limit_s))} s · 그동안 차는 서 있습니다` });
+  const h = status.slow_hold;  // the program itself was slow: at rest until it sees anew (lead 2026-12-17)
+  if (h) rows.push({ key: "slow_hold", cls: "note",
+    text: `컴퓨터가 느려 잠깐 섰습니다 ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · 위치를 다시 확인하면 이어서 갑니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
     text: `${PHASE_TEXT[b.phase] ?? b.phase} · 앞이 막혀 기다리는 중 ${Math.round(Number(b.since_s))} s / ${Math.round(Number(b.limit_s))} s · 치우면 이어서 갑니다` });
