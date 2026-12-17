@@ -182,3 +182,22 @@ def test_an_unanswered_arm_says_how_to_start_again():
     assert "real:arm_failed" in heads  # longer than "real:", so results.js picks it
     line = next(x for x in (ROOT / "console/web/js/results.js").read_text().splitlines() if '"real:arm_failed"' in x)
     assert "정지를 푼 뒤 다시 [시작]" in line
+
+
+def test_a_mission_ended_before_a_blocked_way_says_so_and_how_to_go_on():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("node") is None:
+        pytest.skip("no node")
+    head = "real:exception:RealRequireFailed:obstacle_no_progress in "
+    codes = [head + "approach: blocked", head + "approach", head + "insert: blocked"]
+    js = (f"import {{ reasonText }} from {json.dumps((ROOT / 'console/web/js/results.js').as_uri())};\n"
+          f"console.log(JSON.stringify({json.dumps(codes)}.map((c) => reasonText(c).text)));")
+    got = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert "앞이 1분 동안 막혀" in got[0] and "[시작]" in got[0]
+    assert "막혀" not in got[1] and "[시작]" in got[1]
+    assert "포크" in got[2] and "[시작]" not in got[2]
