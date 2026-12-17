@@ -113,7 +113,8 @@ def test_an_approach_that_backs_up_is_adopted_with_its_warning_and_shown(mcu_mod
     """Plan 6 HIL 1b: a pallet registered 0.9 m beside the approved placement -- the operating run adopts an approach
     that backs up (forward 1.75 m, reverse 2.5 m, forward 1.35 m on this geometry) with a ``case_a_path`` warning
     carrying ``approach_reverse`` and ``reverse_m``, and the console's status carries that path with its reverse
-    piece. The HIL's SLAM stand-in ends a mission past its 1.5 m hold, before
+    piece. Closer offsets put the reverse inside the D5 lead and stay refused (``case_a:approach_reverse_in_d5_lead``,
+    ws1 probe 2026-12-07: five of eight poses). The HIL's SLAM stand-in ends a mission past its 1.5 m hold, before
     this path's first reverse (Codex impl r4 P2), so the reverse DRIVEs, the zero at the gear change and the reverse
     held on an occupied or unseen rear are shown at the MCU boundary on the real layer instead:
     tests/unit/live/test_real_loop_bundle2_rear.py."""
@@ -182,8 +183,8 @@ def test_the_assembly_warnings_reach_the_record_stderr_the_status_and_the_panel(
 
 def test_a_start_25_cm_before_the_pallet_backs_off_and_comes_in(mcu_model, tmp_path):
     """docs/plans/2026-12-17-gap-correction.md: where the truck was stopped to tape the gaps it is started again. The
-    planner backs it off to the last straight (0.65 m) and drives it in; the camera-less run (the pocket check
-    bypassed) adopts that path and both gears are driven."""
+    first plan's reverse (0.65 m) ends inside the D5 lead, so it is planned once more with the straight past the lead
+    (``known_approach_lead_retry``): it backs off 0.86 m, is adopted, and both gears are driven."""
     site = Site(tmp_path / "site")
     pose = (1.84, 0.0, 0.0)  # its face 25 cm before the tips (1.29 + 0.25 + 0.6 / 2)
     with operating(mcu_model, tmp_path, site, duration_s=180) as run:
@@ -203,7 +204,7 @@ def test_a_start_25_cm_before_the_pallet_backs_off_and_comes_in(mcu_model, tmp_p
         rows = run.rows()
         path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path"]
         assert path and "case_a:approach_reverse" in path[0]["reasons"], _explain(run)
-        assert path[0]["reverse_m"] == pytest.approx(0.65, abs=0.1), path[0]
+        assert path[0]["reverse_m"] == pytest.approx(0.86, abs=0.1), path[0]
         back, ahead = _moving(rows, -1), _moving(rows, 1)
         assert back and ahead and back[0]["seq"] < ahead[0]["seq"] and len(ahead) > 50, _explain(run)
         assert code == 0, _explain(run)

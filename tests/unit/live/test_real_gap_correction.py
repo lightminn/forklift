@@ -115,7 +115,7 @@ def test_measured_at_the_stop_it_goes_in_after_backing_off_by_itself():
     assert got["gaps"]["tip_to_face_m"] == pytest.approx(gap, abs=0.02)
     assert not [w for w in r.loop.warnings if w["kind"] == "gap_correction_far"]
     assert ask(r, "rearm")[0]["t"] == "ack"
-    started(r, back_m=0.65)  # the planner's own way (below): back to the straight's start and in again
+    started(r, back_m=0.87)  # the second plan's own way (below): back past the D5 lead and in again
     least = r.loop.rear_in_map()[0]
     for _ in range(8000):
         r.tick()
@@ -123,7 +123,7 @@ def test_measured_at_the_stop_it_goes_in_after_backing_off_by_itself():
         if r.core.cargo.pocket_entered or r.core.commands.status not in r.loop.MISSION_ACTIVE:
             break
     assert r.core.cargo.pocket_entered, (r.core.commands.status, r.core.commands.end_reason, r.core.ms.phase)
-    assert 2.6 - 0.3 - r.core.geometry.axle_to_fork_tip_m - least > 0.8
+    assert 2.6 - 0.3 - r.core.geometry.axle_to_fork_tip_m - least > 1.05
 
 
 def test_a_far_one_is_taken_and_said():
@@ -145,24 +145,24 @@ def test_with_no_pallet_registered_or_no_long_stand_it_is_refused():
 
 @pytest.mark.parametrize("gap, side, yaw_deg", [(0.15, 0.03, 1.0), (0.30, -0.03, -1.0), (0.15, 0.0, 0.0)])
 def test_the_planner_backs_off_from_there_and_comes_in_straight(gap, side, yaw_deg):
-    """The operating search itself, 15-30 cm before the pallet with 1 m free behind the truck, and the adoption check:
-    taken with the pocket check bypassed (no camera), refused with it on."""
-    g = pm.SyntheticMissionGeometry(pallet_depth_m=DEPTH, pallet_width_m=0.455)
+    """The operating search itself, 15-30 cm before the pallet with 1.3 m free behind the truck, and the adoption check:
+    refused with the last straight as it is, taken with the one the lead's retry plans with (1.01 m)."""
+    base = pm.SyntheticMissionGeometry(pallet_depth_m=DEPTH, pallet_width_m=0.455)
     cfg = pm.make_transport_planner_config(curvature_limit_inv_m=0.3616)
-    cfg = replace(cfg, clearance_m=min(cfg.clearance_m, g.approach_gap_m / 2))
-    start = Pose2D(-DEPTH / 2 - gap - g.axle_to_fork_tip_m, side, math.radians(yaw_deg))
-    goal = pm.site_poses(pm.PalletSite(0.0, 0.0, 0.0), g)["prealign"]
-    r = pm._search(start, goal, [Rectangle(0.0, 0.0, DEPTH, 0.455, 0.0)], g.unloaded_footprint,  # noqa: SLF001
-                   Bounds(start.x_m - 0.17 - 1.0, 2.0, -1.5, 1.5), cfg)
-    assert r.success and set(r.directions[1:]) == {-1} and r.length_m < 0.85
-    assert tuple(r.poses[-1]) == pytest.approx((goal.x_m, goal.y_m, goal.yaw_rad), abs=1e-3)
-    end = pm.site_poses(pm.PalletSite(0.0, 0.0, 0.0), g)
-    n = 41
-    xs = [goal.x_m + (end["approach"].x_m - goal.x_m) * k / (n - 1) for k in range(1, n)]
-    path = SimpleNamespace(poses=[tuple(p) for p in r.poses] + [(x, 0.0, 0.0) for x in xs],
-                           directions=[int(d) for d in r.directions] + [1] * (n - 1))
-    plan = SimpleNamespace(approach=path, insert=SimpleNamespace(
-        poses=[(end["approach"].x_m, 0.0, 0.0), (end["inserted"].x_m, 0.0, 0.0)], directions=[1, 1]))
-    seg = ((start.x_m, start.y_m), (end["inserted"].x_m, 0.0))
-    assert rca.path_check(plan, seg, d5_lead_m=None).refusals == []
-    assert rca.path_check(plan, seg, d5_lead_m=1.0).refusals == ["case_a:approach_reverse_in_d5_lead"]
+    cfg = replace(cfg, clearance_m=min(cfg.clearance_m, base.approach_gap_m / 2))
+    start = Pose2D(-DEPTH / 2 - gap - base.axle_to_fork_tip_m, side, math.radians(yaw_deg))
+    lead, got = base.alignment_straight_m + 0.2, []
+    for straight in (base.alignment_straight_m, lead + 0.01):
+        g = replace(base, alignment_straight_m=straight)
+        sites = pm.site_poses(pm.PalletSite(0.0, 0.0, 0.0), g)
+        goal, end, inserted = sites["prealign"], sites["approach"], sites["inserted"]
+        r = pm._search(start, goal, [Rectangle(0.0, 0.0, DEPTH, 0.455, 0.0)], g.unloaded_footprint,  # noqa: SLF001
+                       Bounds(start.x_m - 0.17 - 1.3, 2.0, -1.5, 1.5), cfg)
+        assert r.success and set(r.directions[1:]) == {-1} and r.length_m < 1.05
+        xs = [goal.x_m + (end.x_m - goal.x_m) * k / 40 for k in range(1, 41)]
+        path = SimpleNamespace(poses=[tuple(p) for p in r.poses] + [(x, 0.0, 0.0) for x in xs],
+                               directions=[int(d) for d in r.directions] + [1] * 40)
+        plan = SimpleNamespace(approach=path, insert=SimpleNamespace(
+            poses=[(end.x_m, 0.0, 0.0), (inserted.x_m, 0.0, 0.0)], directions=[1, 1]))
+        got.append(rca.path_check(plan, ((start.x_m, start.y_m), (inserted.x_m, 0.0)), d5_lead_m=lead).refusals)
+    assert got == [["case_a:approach_reverse_in_d5_lead"], []]

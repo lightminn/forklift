@@ -89,7 +89,7 @@ def _piece_lengths(poses) -> list:
     return out
 
 
-def path_check(plan, segment, *, d5_lead_m: float | None) -> PathCheck:
+def path_check(plan, segment, *, d5_lead_m: float) -> PathCheck:
     """Every driven stage read to its end (refusal bundle 2, plan 1.3; Codex plan round 1 P2-2: a warning never hides
     a later refusal).
 
@@ -98,8 +98,6 @@ def path_check(plan, segment, *, d5_lead_m: float | None) -> PathCheck:
     sample lies within ``d5_lead_m`` (equal included) of the approach's end, measured as the sum of the
     sample-to-sample planar lengths (the tracker's ``remaining_to_goal_m``), because the first-frame stand and the D5
     exemption open on that remaining length whether or not the last reverse is done (``core._known_first_frame``).
-    None: the pocket check is bypassed, no frame of the pocket is taken there, and the reverse may end where the last
-    straight begins (the tips 0.9 m before the face, outside the exempted region; plan 2026-12-17-gap-correction).
 
     Warnings: ``case_a:<stage>_outside_corridor`` and ``case_a:approach_reverse``. ``directions[i]`` is the
     direction of the piece ``i-1 -> i`` (``directions[0]`` a copy, never counted). Figures: ``max_off_m`` and its
@@ -127,7 +125,7 @@ def path_check(plan, segment, *, d5_lead_m: float | None) -> PathCheck:
             tail = [0.0] * len(poses)  # the sample-to-sample length from sample i to the stage's end
             for i in range(len(poses) - 2, -1, -1):
                 tail[i] = tail[i + 1] + pieces[i + 1]
-            if d5_lead_m is not None and any(tail[i] <= float(d5_lead_m) + 1e-9 for i in rev):
+            if any(tail[i] <= float(d5_lead_m) + 1e-9 for i in rev):
                 out.refusals.append("case_a:approach_reverse_in_d5_lead")
     return out
 
