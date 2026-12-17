@@ -6,6 +6,7 @@ journal's S10-A again."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -245,12 +246,53 @@ def test_a_registry_that_is_not_operating_is_never_written(tmp_path, adapter_fra
     assert p["registry"].read_bytes() == before and not journal(p, 1, 1).exists()
 
 
-@pytest.mark.parametrize("over, why", [({"pallets": []}, "layout_no_pallet"),
-                                       ({"drop_slots": []}, "layout_no_drop_slot")])
-def test_a_layout_without_a_pallet_or_a_drop_slot_is_refused(tmp_path, adapter_frames, capsys, over, why):
+@pytest.mark.parametrize("over", [{"pallets": []}, {"drop_slots": []}, {"pallets": [], "drop_slots": []}])
+def test_a_layout_without_a_pallet_or_a_drop_slot_registers_and_the_operating_run_starts(tmp_path, adapter_frames,
+                                                                                         capsys, over):
+    """Map placement D7: both are placed on the operating console's map; the S10-A has the size and the support of the
+    kind and no pose -- no made-up one."""
     a, p = _setup(tmp_path, adapter_frames, layout=over)
     code, out = run(a, capsys)
-    assert code == 6 and out["reason"] == why and not journal(p, 1, 1).exists()
+    assert code == 0 and out["state"] == "committed", out
+    assert not [w for w in out["warnings"] if w["what"] == "check_plan_failed"]
+    d = yaml.safe_load(Path(out["s10a"]).read_text())
+    assert (d["check_pallet_pose"] is None) == ("pallets" in over)
+    assert (d["destination"]["pose"] is None) == ("drop_slots" in over)
+    if "pallets" in over:
+        assert d["pallet"] == {"id": "P-S10", "kind": "bundled", "depth_m": 0.295, "width_m": 0.455, "surface_m": 0.0}
+    prep = prepared(p)
+    assert prep.check_plan == "not_placed" and prep.check_plan_ok is None and prep.check_legs_m == {}
+    assert rr.run_time_budget_s(dataclasses.replace(prep, paths=dataclasses.replace(prep.paths, full_transport=True))) > 0
+
+
+def test_the_supports_of_what_the_layout_has_not_are_options(tmp_path, adapter_frames, capsys):
+    a, p = _setup(tmp_path, adapter_frames, layout={"pallets": [], "drop_slots": []})
+    code, out = run([*a, "--pick-surface-m", "0.05", "--drop-surface-m", "0.0"], capsys)
+    assert code == 0 and out["state"] == "committed", out
+    d = yaml.safe_load(Path(out["s10a"]).read_text())
+    assert d["pallet"]["surface_m"] == 0.05 and d["destination"]["surface_m"] == 0.0
+    b, q = _setup(tmp_path / "with", adapter_frames)
+    code, out = run([*b, "--pick-surface-m", "0.05"], capsys)
+    assert code == 2 and out["reason"].startswith("arguments") and not journal(q, 1, 1).exists()
+
+
+def test_a_name_the_layout_gave_away_is_not_the_unplaced_ones():
+    from types import SimpleNamespace
+
+    from forklift_core.live.site_record import DropSlot
+
+    rec = SimpleNamespace(start_rear=(0.0, 0.0, 0.0), zone=(-1.0, 6.0, -2.5, 2.5))
+    layout = SimpleNamespace(pallets=(), drop_slots=(DropSlot("P-S10", (4.0, -1.5, 0.0), 0.0),), fixed_objects=())
+    d = yaml.safe_load(rsr.s10a_bytes(record=rec, layout=layout, map_id="m"))
+    assert d["destination"]["id"] == "P-S10" and d["pallet"]["id"] == "P-S10-1"
+
+
+def test_the_kinds_size_is_the_measured_one():
+    book = yaml.safe_load(rsr.KINDS.read_text())
+    width, depth = yaml.safe_load((REPO / "config/real/bundled_pallet_measurements.yaml").read_text())[
+        "deck_outline_cm"]["value"]
+    assert book["default"] == "bundled" and list(book["kinds"]) == ["bundled"]
+    assert book["kinds"]["bundled"] == pytest.approx({"depth_m": depth / 100, "width_m": width / 100})
 
 
 def _edit_report(p, change, k=1):
@@ -272,11 +314,11 @@ def test_a_report_the_judgement_refuses_is_refused_before_a_journal_with_its_fix
     assert code == 6 and out["reason"] == "report_not_accepted:no_scans" and out["fix"] == "resurvey"
 
 
-def test_a_failed_check_plan_registers_with_a_warning_and_the_operating_run_is_still_refused(tmp_path, adapter_frames,
-                                                                                            capsys, monkeypatch):
+def test_a_failed_check_plan_registers_with_a_warning_and_the_operating_run_starts(tmp_path, adapter_frames, capsys,
+                                                                                   monkeypatch):
     """Lead 2026-12-08 (hardware-day mock review 15): the reference plan to the layout's pallet fails -- the survey is
-    registered with ``check_plan_failed`` on the line and the journal; the operating run's own preparation still
-    refuses ``check_plan`` (the layout's pallet or drop slot is moved and the survey registered again)."""
+    registered with ``check_plan_failed`` on the line and the journal; the operating run starts all the same:
+    the pallet is placed elsewhere on its map (map placement D7)."""
     from types import SimpleNamespace
 
     a, p = _setup(tmp_path, adapter_frames)
@@ -285,9 +327,8 @@ def test_a_failed_check_plan_registers_with_a_warning_and_the_operating_run_is_s
     assert code == 0 and out["state"] == "committed", out
     want = {"what": "check_plan_failed", "source": "register", "status": "no_path", "fix": "move_layout"}
     assert want in out["warnings"] and want in jread(out["journal"])["warnings"]
-    with pytest.raises(AssemblyRefused) as e:
-        prepared(p)
-    assert e.value.reasons == ["check_plan:no_path"]
+    prep = prepared(p)
+    assert prep.check_plan == "no_path" and prep.check_plan_ok is False
     code, again = run(a, capsys)  # the rerun returns it, warning and all
     assert code == 0 and again["journal"] == out["journal"] and want in again["warnings"]
 

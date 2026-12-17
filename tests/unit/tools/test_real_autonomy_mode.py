@@ -125,18 +125,15 @@ class _Run:
         return "confirmed"
 
 
-@pytest.mark.parametrize("capped", [False, True])
-def test_the_session_runs_the_applied_duration_and_a_capped_one_warns(capped):
-    d = {"requested_s": None, "computed_s": 4000.0 if capped else 500.0, "applied_s": 3600.0 if capped else 500.0,
-         "capped": capped}
+def test_the_session_runs_the_applied_duration():
+    d = {"requested_s": None, "applied_s": 3600.0}
     run, rec, end = _Run(), _Rec(), {"reason": None}
     tool._run_session(run, SimpleNamespace(counts={}), d["applied_s"], None, rec,  # noqa: SLF001
                       SimpleNamespace(trace=None), end, duration=d)
     assert run.ran == d["applied_s"]
     (row,) = [r for r in rec.rows if r.get("t") == "session"]
     assert row["duration"] == d
-    want = [("duration_capped", {"computed_s": 4000.0, "applied_s": 3600.0})] if capped else []
-    assert run.loop.warned == want
+    assert run.loop.warned == []
 
 
 # --- PR-c2 "two results, in order": the console gets the record's verdict, then the final one, then stops ----------

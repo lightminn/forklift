@@ -119,6 +119,30 @@ class TargetsBook:
         self.revision += 1
         return True
 
+    def set_destination(self, destination_id: str, pose: Pose | None) -> bool:
+        """The operator's drop on the map (docs/plans/2026-12-17-map-placement.md D2): put there, moved, or (None)
+        taken off -- no submit names it then. The id stays the run's own."""
+        if self.destinations.get(destination_id) == pose:
+            return False
+        if pose is None:
+            del self.destinations[destination_id]
+        else:
+            self._issued.add(destination_id)
+            self.destinations[destination_id] = pose
+        self.revision += 1
+        return True
+
+    def take_off(self, pallet_id: str) -> bool:
+        """The operator took the pallet off the map: no pose, never a pick until it is registered again."""
+        return self._set(pallet_id, state="unlocated", pose=None, at=None, put_down_pose=None)
+
+    def place_again(self, pallet_id: str) -> bool:
+        """The operator places the pallet (the registration of its pose follows): its last delivery says nothing of
+        where it stands now."""
+        if self.pallets[pallet_id].state != "delivered":
+            return False
+        return self._set(pallet_id, state="available", at=None, put_down_pose=None)
+
     def carried(self, pallet_id: str) -> bool:
         last_ = self.pallets[pallet_id].pose or self.pallets[pallet_id].last_pose
         return self._set(pallet_id, pose=None, state="carried", at=None,  # lifted: its verified place is gone

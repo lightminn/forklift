@@ -1,0 +1,377 @@
+"""The operator's placement on the real loop (docs/plans/2026-12-17-map-placement.md D1-D3, D6): ``place`` is the
+registration, the drop moves the planning destination, what was seen at the old spot goes in the same tick, and the file
+brings it back on the next run."""
+
+import math
+from types import SimpleNamespace
+
+import pytest
+
+from forklift_core.live.real_placement import MapPlacement
+from forklift_core.live.site_placements import PlacementWriter, read_placements, write_placements
+from forklift_core.mission.targets import Pose
+
+from real_loop_rig import PALLET, Rig
+from test_real_loop_console import ask
+from test_real_loop_recognition import PID, candidate, rig as rec_rig
+from test_real_loop_u3b2 import bypass_d5, rig as op_rig, still
+from test_real_loop_withdrawn_close import run_until
+
+DROP = "D-S10"
+SPOT = [PALLET[0] + 0.5, PALLET[1] + 0.4, 0.3]
+
+
+def placed(r, **kw):
+    site = kw.pop("site_pose", None)
+    r.loop.placement = MapPlacement(pallet_id=PID, drop_id=DROP, kind="epal6", size=(0.6, 0.8), pick_surface_m=0.0,
+                                    drop_surface_m=0.0, drop_pose=tuple(vars(r.core.targets.destinations[DROP]).values()),
+                                    site_pose=site, **kw)
+    return r
+
+
+def place(r, item, pose, **fields):
+    return ask(r, "place", item=item, id=PID if item == "pallet" else DROP, pose=pose, **fields)[0]
+
+
+def status(r):
+    return r.loop.real_status(r.now)
+
+
+def confirm_placed(r):
+    """The page's start press, its first half: what the status shows now."""
+    st = status(r)
+    return ask(r, "operator_start", pallet_id=PID, targets_revision=st["targets_revision"],
+               register_serial=st["placement"]["pallet"]["register_serial"], still_serial=still(r))[0]
+
+
+# --- the request ----------------------------------------------------------------------------------------------------
+def test_a_run_without_a_placement_takes_none_and_shows_none():
+    r = op_rig()
+    assert place(r, "pallet", SPOT)["reason"] == "unsupported"
+    assert status(r)["placement"] is None and status(r)["map"] is None
+
+
+def test_placing_the_pallet_is_its_registration():
+    r = placed(op_rig())
+    assert status(r)["placement"]["pallet"] is None
+    reply = place(r, "pallet", SPOT, kind="epal6", support="pallet_support")
+    st = status(r)
+    assert reply["t"] == "ack" and reply["placement_rev"] == st["placement"]["rev"] == 1
+    assert st["placement"]["pallet"]["pose"] == pytest.approx(SPOT)
+    assert st["placement"]["pallet"]["register_serial"] == reply["register_serial"] == st["register_region"]["register_serial"]
+    assert r.core.targets.pallets[PID].pose == Pose(*SPOT) and r.core.targets.pallets[PID].basis == "operator_input"
+    assert r.loop.check_pallet_pose == pytest.approx(tuple(SPOT))  # D6: the reference pose from now on
+    r.tick(30)
+    assert confirm_placed(r)["t"] == "ack"
+    again = place(r, "pallet", SPOT)  # the very same spot: another pallet may stand there now
+    assert again["register_serial"] > reply["register_serial"] and again["placement_rev"] == 2
+    assert status(r)["operator_start_binding"] is None
+
+
+def test_the_numbers_go_the_same_way_as_the_map():
+    r = placed(op_rig())
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, pose=SPOT)
+    assert reply["t"] == "ack" and status(r)["placement"]["pallet"]["pose"] == pytest.approx(SPOT)
+
+
+def test_a_moved_drop_keeps_the_registration_and_ends_the_confirmation():
+    r = placed(op_rig())
+    place(r, "pallet", SPOT)
+    r.tick(30)
+    serial = status(r)["placement"]["pallet"]["register_serial"]
+    assert confirm_placed(r)["t"] == "ack"
+    assert place(r, "drop", [4.0, 1.0, 1.0])["t"] == "ack"
+    st = status(r)
+    assert r.core.targets.destinations[DROP] == Pose(4.0, 1.0, 1.0)
+    assert st["operator_start_binding"] is None and st["register_region"]["register_serial"] == serial
+    assert st["register_region"]["targets_revision"] == st["targets_revision"]
+    assert confirm_placed(r)["t"] == "ack"  # the same registration, seen again
+
+
+def test_a_mission_goes_for_what_was_placed():
+    r = placed(op_rig())
+    place(r, "drop", [4.0, 1.0, 1.0])
+    place(r, "pallet", SPOT)
+    bypass_d5(r)
+    r.tick(30)
+    assert status(r)["placement"]["start_bypass"] == []
+    assert confirm_placed(r)["t"] == "ack"
+    r.serial = status(r)["placement"]["pallet"]["register_serial"]
+    reply, _ = ask(r, "mission_submit", pallet_id=PID, destination_id=DROP, targets_revision=r.core.targets.revision)
+    assert reply["t"] == "ack", reply
+    r.tick(3)
+    assert r.loop.frozen is not None and r.loop.frozen.pose == pytest.approx(tuple(SPOT))
+    assert r.loop.frozen.destination == pytest.approx((4.0, 1.0, 1.0))
+    assert not [w for w in r.loop.warnings if w["kind"] == "case_a_placement"]  # the placed pose is the reference
+    assert place(r, "pallet", None)["reason"] == "mission_active"
+
+
+def test_a_start_without_the_camera_names_the_bypass_it_needs():
+    r = placed(op_rig())
+    place(r, "pallet", SPOT)
+    assert status(r)["placement"]["start_bypass"] == ["d5_pocket"]
+    seen = placed(op_rig(no_depth=False))
+    place(seen, "pallet", SPOT)
+    assert status(seen)["placement"]["start_bypass"] == []
+
+
+def test_taken_off_the_map_neither_can_be_started():
+    r = placed(op_rig())
+    place(r, "pallet", SPOT)
+    r.tick(30)
+    old = {"pallet_id": PID, "targets_revision": r.core.targets.revision,
+           "register_serial": status(r)["placement"]["pallet"]["register_serial"], "still_serial": still(r)}
+    assert place(r, "pallet", None)["t"] == "ack"
+    st = status(r)
+    assert st["placement"]["pallet"] is None and st["register_region"] is None
+    assert ask(r, "operator_start", **old)[0]["reason"] == "pallet_not_registered"
+    assert r.core.targets.check_submit(PID, DROP, r.core.targets.revision) == "invalid"
+    place(r, "pallet", SPOT)
+    assert r.core.targets.check_submit(PID, DROP, r.core.targets.revision) is None
+    place(r, "drop", None)
+    assert status(r)["placement"]["drop"] is None
+    assert r.core.targets.check_submit(PID, DROP, r.core.targets.revision) == "invalid"
+
+
+@pytest.mark.parametrize("fields, why", [
+    ({"item": "pallet", "id": "other", "pose": SPOT}, "unknown_pallet"),
+    ({"item": "drop", "id": "other", "pose": SPOT}, "unknown_destination"),
+    ({"item": "pallet", "id": PID, "pose": SPOT, "kind": "t11_06"}, "unsupported"),
+    ({"item": "drop", "id": DROP, "pose": SPOT, "support": "pallet_support"}, "unsupported"),
+])
+def test_what_this_run_cannot_place_changes_nothing(fields, why):
+    r = placed(op_rig())
+    rev = r.core.targets.revision
+    assert ask(r, "place", **fields)[0]["reason"] == why
+    assert status(r)["placement"]["rev"] == 0 and r.core.targets.revision == rev
+
+
+# --- the camera -----------------------------------------------------------------------------------------------------
+class PlacedRanges:
+    """The rig's fake range with the two calls a placement makes."""
+
+    def __init__(self, ranges):
+        self.inner, self.calls = ranges, []
+
+    def recognition_range(self, pallet_id):
+        return self.inner.recognition_range(pallet_id)
+
+    def place(self, pallet_id, centre, *, source):
+        rng, rev, rear = self.inner.rows[pallet_id]
+        self.calls.append((source, tuple(centre)))
+        self.inner.rows[pallet_id] = (rng, rev + 1, rear)
+
+    def clear(self, pallet_id):
+        self.calls.append(("clear", pallet_id))
+        self.inner.rows.pop(pallet_id, None)
+
+
+def camera_rig():
+    r = placed(rec_rig(operating=True))
+    r.loop.recognition.s.ranges = PlacedRanges(r.ranges)
+    return r
+
+
+def test_a_new_spot_takes_what_the_camera_saw_at_the_old_one_with_it():
+    r = camera_rig()
+    c = candidate(r)
+    assert ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])[0]["t"] == "ack"
+    r.core.b_preview = {"hash": "h", "pallet_id": PID}
+    place(r, "pallet", SPOT)
+    st = status(r)
+    assert r.loop.recognition.s.ranges.calls == [("map", tuple(SPOT))]
+    assert st["recognition"]["candidates"] == [] and st["recognition"]["registration"] is None
+    assert r.core.b_preview is None and r.loop.registration_stage(PID) == "A"
+    place(r, "pallet", None)
+    assert r.loop.recognition.s.ranges.calls[-1] == ("clear", PID)
+    assert ask(r, "recognize", stage="B", pallet_id=PID)[0]["reason"] == "no_recognition_range"
+
+
+def test_a_moved_drop_leaves_the_cameras_registration_standing():
+    r = camera_rig()
+    c = candidate(r)
+    reply, _ = ask(r, "pallet_register", pallet_id=PID, candidate_id=c["candidate_id"])
+    assert reply["t"] == "ack", reply
+    place(r, "drop", [4.0, 1.0, 1.0])
+    reg = status(r)["recognition"]["registration"]
+    assert reg["valid"] and reg["register_serial"] == reply["register_serial"]
+    assert reg["targets_revision"] == r.core.targets.revision and r.loop.registration_stage(PID) == "B"
+
+
+# --- after a mission ------------------------------------------------------------------------------------------------
+def test_a_list_that_moved_on_after_a_mission_gets_the_placed_spots_back():
+    r = placed(op_rig())
+    place(r, "pallet", SPOT)
+    place(r, "drop", [4.0, 1.0, 1.0])
+    serial = status(r)["placement"]["pallet"]["register_serial"]
+    tb = r.core.targets
+    tb.update_destination(DROP, Pose(4.1, 1.0, 1.0))  # a docked destination
+    tb.set_correction_version(tb.correction_version + 1)  # a SLAM release
+    r.tick(1)
+    assert tb.destinations[DROP] == Pose(4.0, 1.0, 1.0)
+    st = status(r)
+    assert st["register_region"]["targets_revision"] == st["targets_revision"]
+    assert st["placement"]["pallet"]["register_serial"] > serial  # registered again: confirmed again
+    rev = st["targets_revision"]
+    r.tick(5)
+    assert r.core.targets.revision == rev  # once
+
+
+@pytest.mark.parametrize("leave", ["delivered", "unlocated"])
+def test_a_pallet_that_left_its_spot_is_off_the_map(tmp_path, leave):
+    writer = PlacementWriter(tmp_path, "map-1")
+    r = placed(op_rig(), writer=writer)
+    place(r, "pallet", SPOT)
+    tb = r.core.targets
+    tb.carried(PID)
+    r.tick(2)
+    assert status(r)["placement"]["pallet"] is not None  # on the forks: where it goes back to is not decided yet
+    tb.put_down(PID, Pose(4.0, 1.0, 0.0)) if leave == "delivered" else tb.unlocate(PID)
+    if leave == "delivered":
+        tb.verify_at(PID, DROP)
+    r.tick(1)
+    assert status(r)["placement"]["pallet"] is None and status(r)["placement"]["drop"] is not None
+    assert writer.flush() and read_placements(tmp_path, "map-1")[0]["pallet"] is None
+    place(r, "pallet", SPOT)  # the next one, under the same name
+    assert tb.check_submit(PID, DROP, tb.revision) is None
+    assert r.loop.placement.close()
+
+
+@pytest.mark.parametrize("end", ["complete", "next_tick", "same_tick"])
+def test_a_pallet_put_down_by_the_mission_is_off_the_map_from_its_settled_answer(tmp_path, monkeypatch, end):
+    """Codex PR-2 round 1 P1-2: the real loop's list does not follow the lift, so a finished transport left the pallet
+    at its old spot -- and the next run brought it back there. Round 2: an end on the answering tick itself resets the
+    answer before the status, and one while the withdraw is planned has the pallet on the forks in the list."""
+    writer = PlacementWriter(tmp_path, "map-1")
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options={"real_transport_core": True})
+    placed(r, writer=writer)
+    r.start()
+    r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(PALLET)})
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "transport")
+    assert r.loop.placement.pallet is not None
+    at, place_at = [], type(r.core)._place_pallet
+
+    def spy(core, t):
+        place_at(core, t)
+        at[:] = core.placed_pallet["pose"]
+        if end == "same_tick":
+            core.commands.terminate("cancelled", t, "test")
+    monkeypatch.setattr(type(r.core), "_place_pallet", spy)
+    run_until(r, lambda rec: bool(at))
+    assert r.loop.placement.pallet is None and (r.core.commands.status in r.loop.MISSION_ACTIVE) == (end != "same_tick")
+    assert writer.flush() and read_placements(tmp_path, "map-1")[0] == {"pallet": None}
+    if end == "next_tick":
+        r.core.commands.terminate("cancelled", r.core.hooks.now_s(), "test")
+    run_until(r, lambda rec: r.core.commands.status not in r.loop.MISSION_ACTIVE)
+    r.tick(5)
+    got = r.core.targets.pallets[PID]
+    assert got.state == "delivered", got
+    # where the truck lowered it (the rig's truck stops short of the drop)
+    assert [got.pose.x_m, got.pose.y_m, got.pose.yaw_rad] == pytest.approx(at)
+    assert r.loop.placement.pallet is None and r.loop.registration_stage(PID) is None
+    assert r.loop.placement.close()
+
+
+# --- the file -------------------------------------------------------------------------------------------------------
+def test_a_placement_comes_back_on_the_next_run(tmp_path):
+    writer = PlacementWriter(tmp_path, "map-1")
+    r = placed(op_rig(), writer=writer)
+    place(r, "pallet", SPOT)
+    place(r, "drop", [4.0, 1.0, 1.0])
+    assert r.loop.placement.close()
+    saved, warning = read_placements(tmp_path, "map-1")
+    assert warning is None
+    r2 = placed(op_rig(), saved=saved, site_pose=PALLET)
+    r2.loop.placement.restore(r2.loop)
+    st = status(r2)
+    assert st["placement"]["pallet"]["pose"] == pytest.approx(SPOT) and st["placement"]["drop"]["pose"] == pytest.approx([4.0, 1.0, 1.0])
+    assert st["register_region"]["register_serial"] == st["placement"]["pallet"]["register_serial"]
+    assert st["register_region"]["targets_revision"] == st["targets_revision"]
+    # told apart on the page: somebody may have moved it since -- and it is confirmed like any other before a start
+    assert st["placement"]["pallet"]["restored"] and st["placement"]["drop"]["restored"] and st["operator_start_binding"] is None
+    r2.tick(30)
+    assert confirm_placed(r2)["t"] == "ack"
+    place(r2, "pallet", SPOT)
+    st = status(r2)
+    assert "restored" not in st["placement"]["pallet"] and st["placement"]["drop"]["restored"]
+
+
+def test_only_what_was_placed_is_kept(tmp_path):
+    """Codex PR-2 round 1 P2-3: S10-A's own pallet written with a placed drop would come back as one set by hand (the
+    wider camera range), and an S10-A drop would outlive a new registration of the same map."""
+    r = placed(op_rig(), writer=PlacementWriter(tmp_path, "map-1"), site_pose=PALLET)
+    r.loop.placement.restore(r.loop)
+    place(r, "drop", [4.0, 1.0, 1.0])
+    assert r.loop.placement.close() and set(read_placements(tmp_path, "map-1")[0]) == {"drop"}
+    r2 = placed(op_rig(), writer=PlacementWriter(tmp_path, "map-2"), site_pose=PALLET)
+    r2.loop.placement.restore(r2.loop)
+    place(r2, "pallet", SPOT)
+    assert r2.loop.placement.close() and set(read_placements(tmp_path, "map-2")[0]) == {"pallet"}
+
+
+@pytest.mark.parametrize("saved, want", [({}, PALLET), ({"pallet": None}, None)])
+def test_a_spot_never_placed_is_s10as_and_one_taken_off_stays_off(saved, want):
+    r = placed(op_rig(), saved=saved, site_pose=PALLET)
+    r.loop.placement.restore(r.loop)
+    got = status(r)["placement"]["pallet"]
+    assert got is None if want is None else got["pose"] == pytest.approx(list(want))
+
+
+def test_a_file_that_cannot_be_written_is_a_warning_once(tmp_path):
+    (tmp_path / "placements").write_text("a file where the folder goes")
+    r = placed(op_rig(), writer=PlacementWriter(tmp_path, "map-1"))
+    assert place(r, "pallet", SPOT)["t"] == "ack"
+    r.loop.placement._writer.flush()  # noqa: SLF001
+    r.tick(20)
+    assert [w["kind"] for w in r.loop.warnings if w["kind"].startswith("placements")] == ["placements_not_saved"]
+    r.loop.placement.close()
+
+
+# --- the map --------------------------------------------------------------------------------------------------------
+def test_what_is_placed_is_judged_where_the_truck_stands_and_a_failure_is_a_warning():
+    r = placed(op_rig())
+    seen = []
+    judge = SimpleNamespace(check={"rev": 0, "state": "checking"}, failure=None, tick=lambda **kw: seen.append(kw),
+                            close=lambda: seen.append("closed"))
+    r.loop.placement.judge = judge
+    place(r, "drop", [3.8, -1.0, 0.0])
+    r.tick(1)
+    got = seen[-1]
+    assert got["first"] == "drop" and got["idle"] and got["rev"] == r.loop.placement.rev
+    assert got["spots"]["drop"] == [3.8, -1.0, 0.0] and got["truck"] == r.loop.rear_in_map() is not None
+    assert status(r)["placement"]["check"] == judge.check
+    judge.failure = (1, "died")
+    r.tick(2)
+    assert [w["kind"] for w in status(r)["warnings"]].count("placement_check_failed") == 1 and judge.failure is None
+    assert r.loop.placement.close() and seen[-1] == "closed"
+
+
+def test_the_run_time_margin_is_for_what_is_placed_now():
+    r = placed(op_rig())
+    asked = []
+    r.loop.mission_budget_of = lambda pallet, drop: asked.append((pallet[0], drop[0])) or 100.0 * len(asked)
+    place(r, "pallet", SPOT)
+    place(r, "drop", [3.8, -1.0, 0.0])
+    assert asked[-1] == (SPOT[0], 3.8) and r.loop.mission_time_budget_s == 100.0 * len(asked)
+    n = len(asked)
+    place(r, "drop", None)
+    assert len(asked) == n
+
+
+def test_the_truck_is_on_the_map_only_while_its_place_is_known():
+    r = placed(op_rig())
+    r.tick(2)
+    at = status(r)["map"]["pose"]
+    assert [at["x_m"], at["y_m"], at["yaw_rad"]] == pytest.approx(list(r.loop._rear_now))  # noqa: SLF001
+    assert status(r)["mission"]["phase"] == r.core.ms.phase
+    r.core.require_relocalization(1.0, "session_start")
+    assert status(r)["map"]["pose"] is None
+
+
+def test_the_two_heights_are_named_apart():
+    p = MapPlacement(pallet_id="P", drop_id="D", kind="bundled", size=(0.4, 0.3), pick_surface_m=0.13, drop_surface_m=0.0,
+                     drop_pose=None)
+    v = p.view()
+    assert [(s["item"], s["label"], s["surface_m"]) for s in v["supports"]] == [("pallet", "받침 13 cm", 0.13), ("drop", "바닥", 0.0)]
+    assert v["kinds"][0]["support"] == v["supports"][0]["id"] and v["drop"] is None and math.isclose(v["kinds"][0]["depth_m"], 0.4)

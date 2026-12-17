@@ -35,7 +35,8 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     c.fillText(text, x, y + 0.5);
     c.textBaseline = "alphabetic";
   };
-  const check = p.check && p.check.rev === p.rev && !local ? p.check : null;
+  // once a mission has adopted its own path that one is drawn (map.js), not the preview from before the start
+  const check = p.check && p.check.rev === p.rev && !local && !status.case_a_view ? p.check : null;
 
   if (check?.path?.length > 1) {
     for (const dir of [1, -1]) {
@@ -126,7 +127,7 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
     const off = (Math.abs(Math.sin(it.pose[2])) * it.size.depth_m + Math.abs(Math.cos(it.pose[2])) * it.size.width_m) / 2;
     const below = Math.sin(it.pose[2]) < -0.5; // entered from the top of the screen: the arrows and handle are there
     if (item === "drop" && items.pallet?.pose === it.pose) continue; // it lies there: the pallet's own label is enough
-    label(item === "drop" ? "내려놓을 자리" : it.found ? "팔레트 · 카메라 확인됨" : "팔레트", x, y + (below ? 1 : -1) * (off * sc + 16), color);
+    label(`${item === "drop" ? "내려놓을 자리" : it.found ? "팔레트 · 카메라 확인됨" : "팔레트"}${it.last ? " · 지난번 자리" : ""}`, x, y + (below ? 1 : -1) * (off * sc + 16), color);
     if (bad && Array.isArray(check.move)) { // which way to move it, from where it was judged
       const [tx, ty] = P(check.pose[0] + check.move[0], check.pose[1] + check.move[1]);
       const ang = Math.atan2(ty - y, tx - x);

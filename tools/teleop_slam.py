@@ -281,7 +281,7 @@ class ChildBridge:
 
 def child_argv(*, bundle_root, out_dir, map_id, registration_id, python=sys.executable) -> list:
     argv = [python, str(REPO / "tools" / "real_slam_bridge.py"), "--bundle-root", str(bundle_root),
-            "--out", str(out_dir), "--timeout-s", "60", "--plan-check", "off", "--expect-map-id", str(map_id)]
+            "--out", str(out_dir), "--timeout-s", "60", "--expect-map-id", str(map_id)]
     if registration_id is not None:
         argv += ["--expect-registration-id", str(registration_id)]
     return argv

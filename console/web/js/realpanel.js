@@ -476,7 +476,8 @@ export function requestText(status) {
 // beside the preconditions, never blocking.
 const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
-  run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다`,
+  run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
+  placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
   withdraw_plan_blocked: (w) => `내려놓은 뒤 포크를 뺄 길이나 내려놓을 자리가 막혔습니다${byPallet(w)} · 다시 확인합니다`,
   withdraw_blocked: (w) => `포크 빼기 경로가 막혔습니다${byPallet(w)} · 포크가 물린 채라 현장 복구 절차로 마칩니다`,
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
@@ -487,6 +488,8 @@ const WARN_TEXT = {
   case_a_path: (w) => (w.reasons ?? []).map((r) => (r.endsWith("_outside_corridor")
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
     : `승인 경로에 없는 후진 ${Number(w.reverse_m).toFixed(2)} m — 지도에 점선 표시`)).join(" · "),
+  placements_unreadable: () => "저장해 둔 배치를 읽지 못했습니다 · 지도에 다시 놓으면 됩니다",
+  placements_not_saved: () => "놓은 자리를 저장하지 못했습니다 · 이번 실행에는 그대로 쓰고, 다음 실행에는 다시 놓아야 합니다",
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
   start_off_tape: (w) => `출발점에서 ${Math.round(Number(w.start_m) * 100)} cm·${Number(w.start_deg).toFixed(1)}° 벗어남`,
   // hardware-day review 18: B / C's own start (B's observe stand, C's handoff stand) past its tolerance goes on
@@ -540,12 +543,12 @@ const blockedWhy = (w) => {
   }
   return cell ? ` · ${cell}` : "";
 };
-// D5: what the run's end offers while the truck stands on the hold -- a return reaching the run's deadline is judged
-// by #23 C3 at the end (teleop finish or the field recovery, Codex impl r1 P2-5); a transport ends in the field recovery
-// (the operator is not told to stop)
+// D5: what is left while the truck stands on the hold. The run's time does not end a transport under way (map placement
+// D7), so the operator ends the run: a return is then judged by #23 C3 (teleop finish or the field recovery, Codex impl
+// r1 P2-5), a transport goes to the field recovery
 const blockedEnd = (phase) => (phase === "return_home"
-  ? "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 끝나고, 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
-  : "장애물이 치워지면 이어 갑니다 · 치워지지 않으면 실행 기한에 현장 복구 절차로 마칩니다");
+  ? "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내세요. 원격조종 마무리 여부는 끝난 뒤 판정이 안내합니다"
+  : "장애물이 치워지면 이어 갑니다 · 치울 수 없으면 운영을 끝내고 현장 복구 절차로 마칩니다");
 // #23 (Codex plan r3 P3): these repeat through a stalled leg -- one row each, the latest, with the mission's count
 const LATEST_ONLY = new Set(["progress_stalled", "tracking_slow", "obstacle_replan"]);
 const THIS_MISSION = new Set([...LATEST_ONLY, "obstacle_replans_spent"]);  // it names a place: an earlier mission's is not this one's
@@ -559,6 +562,7 @@ export function runWarningRows(status) {
   const last = new Map(list.map((w, i) => [w, i]).filter(([w]) => mine(w)).map(([w, i]) => [w.kind, i]));
   const counts = status.warning_counts ?? {};
   list.forEach((w, i) => {
+    if (w.kind === "placement_check_failed" && w.rev !== status.placement?.rev) return; // of a placing before this one
     if (!mine(w) || (LATEST_ONLY.has(w.kind) && last.get(w.kind) !== i)) return;
     const f = WARN_TEXT[w.kind];
     // a kind can repeat (one row per precondition key, per pallet): the key carries what tells them apart

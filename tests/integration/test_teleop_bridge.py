@@ -705,7 +705,7 @@ def test_the_live_slam_setup_takes_the_sdk_socket_beside_the_scan_socket_and_the
     argv = made["argv"]
     out = tmp_path / "teleop.slam_bridge"  # named after the record (f-2 impl review r1 P2-5)
     assert argv[argv.index("--out") + 1] == str(out) and not out.exists()
-    assert argv[argv.index("--bundle-root") + 1] == "/bundles" and argv[argv.index("--plan-check") + 1] == "off"
+    assert argv[argv.index("--bundle-root") + 1] == "/bundles"
     assert argv[argv.index("--expect-map-id") + 1] == "m1" and argv[argv.index("--expect-registration-id") + 1] == "r1"
     assert made["stderr"] == tmp_path / "teleop.slam_bridge.stderr"
     args.sdk_socket = "/elsewhere/sdk.sock"
