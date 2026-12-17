@@ -3061,6 +3061,48 @@ class RealLoop:
             raise RealRequireFailed("planning_grid_not_ready")
         return grid
 
+    OTHER_PALLET_M = 0.21  # a map pallet whose record names no error: the range registration's own (plan 2026-12-17)
+    OTHER_PALLET_MIN_M, OTHER_PALLET_DEG = 0.12, 15.0  # and never less than an observation's: the map's pose moves too
+
+    _same_pallet = (None, frozenset())  # (mission, the book's other names of its target)
+
+    def others_on_route(self):
+        """The pallets that are not this mission's target, for its plans (docs/plans/2026-12-17-other-pallets-as-
+        obstacles.md): every other one in the book that has a pose, and what B saw beside the target, under the
+        correction applied now. None: none known, or no mission to plan. One in the book on the target's own place
+        is the target (two pallets cannot), and is left out of the whole mission."""
+        from forklift_core.live.real_recognition import truck_parts
+        from forklift_core.planning.other_pallets import OtherPallet, OthersOnRoute
+
+        core, rec = self.core, self.recognition
+        mission = core.commands.mission
+        if mission is None:
+            return None
+        pid, book, g = mission.pallet_id, core.targets.pallets, core.geometry
+        if self.frozen is not None and self.frozen.kind == "C" and self.frozen.c is not None:
+            g = core.c_geometry(self.frozen.c)  # its first plan is asked before the core takes it (round 3 P1-2)
+        size = core._geometry_outside_c or core.geometry  # noqa: SLF001 -- a C mission's geometry is its target's alone
+        out = [OtherPallet(p.pallet_id, float(p.pose.x_m), float(p.pose.y_m), float(p.pose.yaw_rad),
+                           float(p.depth_m or size.pallet_depth_m),
+                           float(p.width_m or size.pallet_width_m),
+                           max(self.OTHER_PALLET_MIN_M, float(self.OTHER_PALLET_M if p.uncertainty_m is None
+                                                              else p.uncertainty_m)), self.OTHER_PALLET_DEG)
+               for p in book.values() if p.pallet_id != pid and p.pose is not None]
+        # judged once, at the mission's first plan: both stand in the map then (Codex PR B round 2 P2-3)
+        own, mine = book.get(pid), core.commands.mission_id
+        if self._same_pallet[0] != mine and own is not None and own.pose is not None:
+            self._same_pallet = (mine, frozenset(
+                o.name for o in out if math.hypot(o.x_m - own.pose.x_m, o.y_m - own.pose.y_m)
+                <= min(o.depth_m, o.width_m, g.pallet_depth_m, g.pallet_width_m) / 2))
+        if self._same_pallet[0] == mine:
+            out = [o for o in out if o.name not in self._same_pallet[1]]
+        if rec is not None:
+            out += rec.others_for(pid, tuple(core._applied_now() or (0.0, 0.0, 0.0)), g)  # noqa: SLF001
+        if not out:
+            return None
+        blades = None if rec is None else rec.s.fork_blades
+        return OthersOnRoute(tuple(out), tuple(tuple(q) for q in truck_parts(g, blades)))
+
     def planning_ready(self, newer_than_s=None) -> bool:
         """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer is
         not installing a newer result (transport plan PR-b 3, Codex PR-b round 1 P2-4): the core asks its plans on it.

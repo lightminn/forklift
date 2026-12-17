@@ -54,6 +54,8 @@ out.spentOther = P.runWarningRows(st([
   {kind: "obstacle_replans_spent", mission_id: 1, phase: "return_home", used: 5, last_status: "no_path", ...room}]));
 out.spentWhy = P.runWarningRows(st([
   {kind: "obstacle_replans_spent", mission_id: 2, phase: "return_home", used: 5, last_status: "invalid_start", ...room}]));
+out.byPallet = P.runWarningRows(st([{...answered, status: "no_path", ...room, blocking_pallets: ["P2", "S1"]}]));
+out.pastPallet = P.runWarningRows(st([{kind: "other_pallet_close", pallets: ["P2"]}]));
 out.otherMission = P.runWarningRows(st([
   {kind: "obstacle_replan", mission_id: 1, phase: "return_home", stage: "asked", count: 1}], {}, 3));
 console.log(JSON.stringify(out));
@@ -116,3 +118,10 @@ def test_a_failed_backoff_says_how_far_back_and_which_cell(tmp_path):
     assert "여유가 모자랍니다" in texts(out["clipped"]) and "찾지 못했습니다" not in texts(out["clipped"])
     assert out["spentOther"] == []
     assert "null" not in json.dumps(out, ensure_ascii=False) and "NaN" not in json.dumps(out, ensure_ascii=False)
+
+
+def test_the_pallets_in_the_way_are_named(tmp_path):
+    """docs/plans/2026-12-17-other-pallets-as-obstacles.md."""
+    out = run(tmp_path)
+    assert "다른 팔레트 P2, S1 가 길을 막습니다" in texts(out["byPallet"]) and "막는 칸" not in texts(out["byPallet"])
+    assert "다른 팔레트 P2 가까이 지나는 경로입니다 · 계속 진행" in texts(out["pastPallet"])
