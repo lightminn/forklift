@@ -1897,7 +1897,8 @@ class MissionCore:
         """Without a lift encoder the drive ends above or on the support: one step of ``LOWER_NUDGE_M`` down (-1) or up
         (+1) while ``settled`` is asked. The refusal, or None: the question closes and comes again after the drive."""
         req_, drive_ = self._operator["request"], self._lift_drive()
-        if req_ is None or req_["kind"] != "settled" or drive_ is None or not self._raised_drop_real():
+        if (req_ is None or req_["kind"] != "settled" or self._operator["answer"] is not None or drive_ is None
+                or self.ms.phase != "lower" or not self._raised_drop_real()):
             return "no_lift_step"
         at_ = float(self.hooks.lift_position())
         self.lower_nudge = {"goal_m": max(0.0, at_ + way * self.LOWER_NUDGE_M), "way": way}
@@ -8811,7 +8812,7 @@ class MissionCore:
             elif key[0] == "withdrawn":
                 tips_ = (self.state.get("raised_settle") or {}).get("tips_outside_face_m")
                 op["request"].update(drop_surface_m=float(plan_.drop_m),
-                                     tips_over=tips_ is not None and not tips_ >= self.RAISE_TIPS_OUTSIDE_M)
+                                     tips_over=tips_ is not None and tips_ < self.RAISE_TIPS_OUTSIDE_M)
             elif key[0] == "overhang":
                 op["request"]["overhang_m"] = float(self.state["drop_overhang"]["overhang_m"])
         op["answer"] = None

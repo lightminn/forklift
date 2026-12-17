@@ -277,6 +277,7 @@ export const REJECT = {
   slam_stale: "차는 서 있지만 SLAM 응답이 낡았습니다 · 새 응답을 기다리세요",
   stale_relocalization: "그 재위치 세대는 지금 것이 아닙니다 · 화면을 다시 보세요",
   no_operator_request: "지금 열린 확인 요청이 없습니다",
+  no_lift_step: "지금은 포크를 1 cm 씩 움직일 수 없습니다",
   not_bypassable: "이 검사는 우회할 수 없습니다(멈추는 쪽 검사)",
   // U3b-2: the operating run's D5 confirmation (docs/plans/2026-11-26-real-operating-assembly.md 2.6)
   operator_start_needs_registration: "시작 확인에 화면의 팔레트와 등록 번호가 없습니다 · 팔레트를 고르고 다시 확인하세요",
