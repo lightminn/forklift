@@ -67,6 +67,31 @@ def _gap(rows, parts, rects) -> float:
     return best
 
 
+def stands(truth, events) -> list:
+    """What each raised drop's stand came to: the body over the whole run, the forks while they are low enough to meet it,
+    the carried pallet while it rides lower than it; and the forks' height over it while they came out of the pallet."""
+    out, low = [], truth[:, 7] + world.BLADE_BOTTOM_M if truth.shape[1] > 7 else None
+    for x, y, yaw, h, half_d, half_w in world.STANDS:
+        rect = [(x, y, yaw, half_d, half_w)]
+        row = {"surface_m": h, "body_m": gap(truth, TRUCK[:1], rect), "forks_m": gap(truth[low < h], TRUCK[1:], rect)}
+        up = None
+        for e in events:
+            if e["event"] == "lifted" and e["taken"]:
+                up = e
+            elif e["event"] == "lowered" and up is not None:
+                rows = truth[(truth[:, 0] >= up["mono_ns"]) & (truth[:, 0] <= e["mono_ns"])]
+                g = gap(rows[rows[:, 7] - world.PLACED_LIFT_M < h - 0.005], [(*up["pallet_in_rear"], *PALLET_HALF)], rect)
+                row["load_m"] = min((v for v in (row.get("load_m"), g) if v is not None), default=None)
+                up = None
+                if e.get("surface_m") == h:
+                    ends = [o["mono_ns"] for o in events if o["event"] == "forks_out" and o["mono_ns"] > e["mono_ns"]]
+                    lifts = truth[(truth[:, 0] > e["mono_ns"] + 5e9) & (truth[:, 0] <= min(ends, default=0)), 7]
+                    if len(lifts):
+                        row["forks_over_it_m"] = [round(float(v) - h, 4) for v in (lifts.min(), lifts.max())]
+        out.append(row)
+    return out
+
+
 STOP_WARNINGS = ("cusp_off_tolerance", "cross_track_off", "mid_leg_stall")
 
 
@@ -173,11 +198,14 @@ def main() -> int:
              for k in ("least_gap_m", "clearance_loaded_m", "truck_to_it_after_m")),
              *(r.get("loaded_to_first_m") for r in out["pallets"][1:])]
     out["collision"] = min((v for v in asked if v is not None), default=0.0) <= 0
+    out["stands"] = stands(truth, ev)
+    out["collision"] |= any(v == 0 for r in out["stands"] for k, v in r.items() if k in ("body_m", "forks_m", "load_m"))
     out["complete"] = bool(
         out["stopped"] is None and out["world_whole"] and None not in asked
         and {"hub_operating", "operate", "hub_off2"} <= set(out["steps"]) and not any(out["steps"].values()) and not out["stops_not_confirmed"]
         and [m["end_reason"] for m in out["missions"]] == ["complete"] * 2
         and all(m["returned"] and m["home"] for m in out["missions"])
+        and all("forks_over_it_m" in r for r in out["stands"])
         and all(r["taken"] == [True] and "drop_error_m" in r for r in out["pallets"]))
     out["cusps"] = cusps(w.parent)
     out["what_this_is"] = "the MCU model and a made-up world: no measurement, no camera, no contact"

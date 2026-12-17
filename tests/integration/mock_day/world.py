@@ -59,6 +59,7 @@ NOISE_M = 0.01
 BEAMS, SAMPLE_US = 397, 252  # lidar.yaml's Standard mode at 10 Hz
 # the forks' top (parameters.yaml: centre 0.04, 0.025 thick) meets the top deck (EPAL 6: the opening ends at 0.100)
 PLACED_LIFT_M = 0.100 - (0.04 + 0.025 / 2)
+BLADE_BOTTOM_M = 0.04 - 0.025 / 2  # with the lift down
 FORK_TIP_M, FORK_Y = 1.29, (0.3725 / 2, 0.055 / 2)  # from the rear axle; each fork's centre and half width
 HALF_DEPTH = 0.3
 BODY_HALF_W = 0.36  # truck_parts: the body's, the widest of the truck
@@ -74,6 +75,22 @@ if os.environ.get("MOCK_KIND") == "bundled":  # the truck's own pallet by its 45
     HALF_DEPTH, BLOCKS_Y = _d / 2, ((-_w / 2, _y[0]), (_y[1], _y[2]), (_y[3], _w / 2))
     PLACED_LIFT_M = _m["entry_height_cm"]["value"] / 100 - (0.04 + 0.025 / 2)
     FORK_Y = (NOMINAL_REAL_FORK["blades"][0][0], NOMINAL_REAL_FORK["blades"][0][1] / 2)
+# what a person put under a drop (person_two.py's spots with a height: x, y, yaw deg, its height, depth, width): the front
+# edge in line with the pallet's entry face. The plant has no contact: a pallet let down over one stays at its height
+STANDS = [(x + (d / 2 - HALF_DEPTH) * math.cos(math.radians(a)), y + (d / 2 - HALF_DEPTH) * math.sin(math.radians(a)),
+           math.radians(a), h, d / 2, w / 2) for _pallet, (x, y, a, h, d, w), *_tried in (
+               job for job in json.loads(os.environ.get("MOCK_TWO_SPOTS", "[]")) if len(job[1]) > 3)]
+
+
+def surface_under(xy) -> float:
+    """The height of what stands under that point, 0 the floor."""
+    for x, y, yaw, h, half_d, half_w in STANDS:
+        dx, dy, c, s = xy[0] - x, xy[1] - y, math.cos(yaw), math.sin(yaw)
+        if abs(c * dx + s * dy) <= half_d and abs(c * dy - s * dx) <= half_w:
+            return h
+    return 0.0
+
+
 LAG_MAX_S = 0.15  # the FIFO's own block is about 55 ms; what carrying a pose on cost is kept (guess_error_m)
 TRUTH = struct.Struct("<7d")
 
@@ -206,10 +223,12 @@ class Truth:
             self.gap = None
 
     def _pallet(self) -> None:
-        """Lifted past ``PLACED_LIFT_M`` with the pallet over the forks: it goes with them; down again: it stays."""
+        """Lifted past ``PLACED_LIFT_M`` over what the pallet stands on, with it over the forks: it goes with them; down
+        again: it stays."""
         x, y, yaw = self.pose
         c, s = math.cos(yaw), math.sin(yaw)
-        if self.lift > PLACED_LIFT_M and not self.up:
+        meets = PLACED_LIFT_M + surface_under(self.pallet)
+        if self.lift > meets and not self.up:
             self.up = True
             rel = self._rel()
             gap = fork_gap(rel)
@@ -218,9 +237,9 @@ class Truth:
             self.grip = rel if over else None
             self.event("lifted", pallet_in_rear=rel, taken=over, truck=self.pose, gap_m=gap, least_gap_m=self.gap)
             self.gap = None
-        elif self.lift <= PLACED_LIFT_M and self.up:
+        elif self.lift <= meets and self.up:
             self.up = False
-            self.event("lowered", pallet=self.pallet, carried=self.grip is not None, truck=self.pose)
+            self.event("lowered", pallet=self.pallet, surface_m=round(meets - PLACED_LIFT_M, 4), carried=self.grip is not None, truck=self.pose)
             self.grip = None
         if self.grip is not None:
             a, b, th = self.grip
