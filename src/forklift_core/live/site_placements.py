@@ -24,15 +24,32 @@ FOLDER = "placements"
 ITEMS = ("pallet", "drop")
 PUT = "put_down"  # where earlier missions put pallets that are still there: [{"id", "pose"}], none when absent
 _MAP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_TEXTS = {"pallet": ("id", "kind", "support"), "drop": ("id", "support"), PUT: ("id",)}
+# docs/plans/2026-12-17-raised-drop.md 2, 3: the drop's surface, the two supports' sizes as typed, and the supports that
+# stand on the site whatever is on them
+DROP_M, SIZES, STANDS = "drop_surface_m", "support_sizes", "supports"
+_TEXTS = {"pallet": ("id", "kind", "support"), "drop": ("id", "support"), PUT: ("id",), STANDS: ("id",)}
 PUT_MAX = 50
 PICK_M = "pick_surface_m"  # the chosen pick surface (m above the floor), absent until one was chosen (D9)
+_KEYS = {*ITEMS, PUT, PICK_M, DROP_M, SIZES, STANDS}
 
 
 def placements_path(root, map_id: str) -> Path:
     if not isinstance(map_id, str) or _MAP_ID.fullmatch(map_id) is None:
         raise ValueError(f"map_id {map_id!r} does not name a file")
     return Path(root) / FOLDER / f"{map_id}.json"
+
+
+def _height(name: str, v) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0.0:
+        raise ValueError(f"{name} is not a height")
+    return float(v)
+
+
+def _size(name: str, v) -> list:
+    if not (isinstance(v, (list, tuple)) and len(v) == 2 and all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0.0 for x in v)):
+        raise ValueError(f"{name} has no depth and width")
+    return [float(x) for x in v]
 
 
 def _checked(item: str, value) -> dict | None:
@@ -49,6 +66,12 @@ def _checked(item: str, value) -> dict | None:
         if value["by"] != "forks" or item != "pallet":
             raise ValueError(f"{item}.by {value['by']!r}")
         out["by"] = "forks"
+    if item in (PUT, STANDS) and "surface_m" in value:  # absent: on the floor, as in an older file
+        out["surface_m"] = _height(f"{item}.surface_m", value["surface_m"])
+    if item == STANDS:
+        out["depth_m"], out["width_m"] = _size(item, (value.get("depth_m"), value.get("width_m")))
+        if not out.get("surface_m"):
+            raise ValueError(f"{item}.surface_m is not above the floor")
     pose = value.get("pose")
     if not (isinstance(pose, (list, tuple)) and len(pose) == 3 and all(
             isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose)):
@@ -57,17 +80,21 @@ def _checked(item: str, value) -> dict | None:
 
 
 def _checked_items(items: dict) -> dict:
-    unknown = set(items) - {*ITEMS, PUT, PICK_M}
+    unknown = set(items) - _KEYS
     if unknown:
         raise ValueError(f"unknown items {sorted(unknown)}")
     put = items.get(PUT, [])
     if not isinstance(put, list) or len(put) > PUT_MAX or any(p is None for p in put):
         raise ValueError(f"{PUT} is not a list of pallets")
-    pick = items.get(PICK_M, 0.0)
-    if isinstance(pick, bool) or not isinstance(pick, (int, float)) or not math.isfinite(pick) or pick < 0.0:
-        raise ValueError(f"{PICK_M} is not a height")
+    stands, sizes = items.get(STANDS, []), items.get(SIZES, {})
+    if not isinstance(stands, list) or len(stands) > PUT_MAX or any(p is None for p in stands):
+        raise ValueError(f"{STANDS} is not a list of supports")
+    if not isinstance(sizes, dict) or set(sizes) - set(ITEMS):
+        raise ValueError(f"{SIZES} is not of the pallet and the drop")
     return {**{k: _checked(k, items[k]) for k in ITEMS if k in items},
-            **({PICK_M: float(pick)} if PICK_M in items else {}),
+            **{k: _height(k, items[k]) for k in (PICK_M, DROP_M) if k in items},
+            **({SIZES: {k: _size(k, v) for k, v in sizes.items()}} if sizes else {}),
+            **({STANDS: [_checked(STANDS, p) for p in stands]} if stands else {}),
             **({PUT: [_checked(PUT, p) for p in put]} if put else {})}
 
 
@@ -86,7 +113,7 @@ def read_placements(root, map_id: str) -> tuple[dict, str | None]:
             raise ValueError(f"not a {KIND} file")
         if body.get("map_id") != map_id:
             raise ValueError(f"made on the map {body.get('map_id')!r}")
-        return _checked_items({k: body[k] for k in (*ITEMS, PUT, PICK_M) if k in body}), None
+        return _checked_items({k: body[k] for k in _KEYS if k in body}), None
     except (ValueError, OverflowError, RecursionError) as err:  # JSON and UTF-8 errors are ValueErrors too
         return {}, f"placements_unreadable:{err}"
 
