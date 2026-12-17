@@ -3,12 +3,13 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
-  placementOf, poseWaiting, pressKey, registeredNow, shownItems, STAGES, supportsFor } from "./placement.js";
+import { byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
+  placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
 const TARGETS_MS = 1000;
 const BYPASS_MS = 3000;
+const REARM_MS = 3000;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -51,16 +52,26 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     const [st, targets] = [status(), m.session.targets];
     const reg = registeredNow(st, targets);
     const held = () => JSON.stringify([status()?.session_epoch, m.session.generations.lease_id, m.session.generations.control_gen]);
-    const before = held();
+    let before = held();
     const fields = startFields(reg, st, targets);
     const revision = submitRevision(reg, st, targets);
     if (fields === null || revision === null) return say("차의 새 상태를 기다리고 있습니다 · 잠시 뒤 다시 누르세요");
     s.pending = true;
     try {
+      if (startRearms(st)) { // the last mission's own end is all that holds the truck: the same press lets it go (plan D8)
+        const r = await ask("rearm", {});
+        if (r?.t !== "ack") return undefined;
+        for (const t0 = performance.now(); !(status()?.control_gen === r.control_gen && m.session.generations.control_gen === r.control_gen && status().permit?.state === "OFF");) {
+          if (performance.now() - t0 > REARM_MS) return say("차가 아직 준비되지 않았습니다 · 다시 누르세요");
+          await new Promise((ok) => { setTimeout(ok, 50); });
+        }
+        if (JSON.stringify(JSON.parse(held()).slice(0, 2)) !== JSON.stringify(JSON.parse(before).slice(0, 2))) return say("그사이 조종 권한이 바뀌었습니다 · 다시 누르세요");
+        before = held();
+      }
       // without the camera the vehicle takes a start only under its pocket bypass (plan D5): on first, seen on, then the
       // confirmation -- of what was on screen at the press, which the vehicle still compares with its own
       for (const check of placementOf(st).start_bypass ?? []) {
-        if ((await ask("check_bypass", { check, on: true }))?.t !== "ack") return undefined;
+        if ((await ask("check_bypass", { check, on: true, for_start: true }))?.t !== "ack") return undefined;
         for (const t0 = performance.now(); !status()?.bypassed?.includes(check);) {
           if (performance.now() - t0 > BYPASS_MS) return say("차가 아직 준비되지 않았습니다 · 다시 누르세요");
           await new Promise((r) => { setTimeout(r, 50); });
@@ -146,6 +157,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       if (s.arm) s.drag = { arm: s.arm, down: at };
       else {
         const items = shownItems(status(), m.session.targets, s.local);
+        const gone = putHit(m.view, w, h, status(), at.x, at.y);
+        if (gone) { s.drag = { gone, down: at }; return true; }
         const hit = hitItem(m.view, w, h, items, at.x, at.y);
         if (!hit) return false;
         s.drag = { hit, down: at, pose: items[hit.item].pose };
@@ -159,6 +172,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         s.hover = editable() && !s.arm ? hitItem(m.view, w, h, shownItems(status(), m.session.targets, s.local), at.x, at.y) : null;
         return false;
       }
+      if (d.gone) return true;
       if (!d.arm && !d.moved && Math.hypot(at.x - d.down.x, at.y - d.down.y) < 4) return true; // a click moves nothing
       d.moved = true;
       s.local = d.arm ? { item: d.arm, pose: placeGesture(m.view, w, h, d.down, at, truck()) }
@@ -170,6 +184,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       s.drag = null;
       if (d) {
         if (cancelled) s.local = null;
+        else if (d.gone) { if (click && editable()) ask("place", { item: "pallet", id: d.gone, pose: null }); }
         else if (d.moved && s.local) place(s.local.item, s.local.pose);
         else if (click) { const id = candidatePick(m.view, w, h, status(), at.x, at.y); if (id && s.step?.key === "pick") pick(id); }
         return true;
@@ -241,7 +256,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
         ...(step.lines.length ? [lines] : []), buttons, ...(s.note ? [el("p", "op-note", s.note)] : []));
       if (step.more) $("op-more").open = true;
     }
-    const line = checkLine(st);
+    const line = checkLine(st, { direct: !byCamera({ status: st, targets: m.session.targets, skipCamera: s.skipCamera }) });
     $("op-check").hidden = !line || Boolean(s.local && s.drag);
     if (line) { $("op-check").textContent = line.text; $("op-check").dataset.tone = line.tone; }
     const on = editable();

@@ -18,10 +18,14 @@ const AT_DROP = ["withdraw", "settle", "return_home", "home_settle"];
 export const placementOf = (status) => status?.placement ?? null;
 export const missionActive = (status) => ACTIVE.includes(status?.mission?.status);
 export const MODE_TEXT = { AUTO: "자동 주행", PAUSED: "대기", STOPPED: "정지됨" };
+// Latched by nothing but a mission's own clean end: the next start's press rearms first (plan D8).
+export const startRearms = (status) => Boolean(status?.permit?.start_rearms);
+// What the top bar and the truck on the map show: a mission's own clean end is no stop anybody has to look into.
+export const shownMode = (status) => (startRearms(status) ? "PAUSED" : status?.mode);
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 // On the forks: from the lift to the lowering's confirmed end, which takes the pallet off the map.
-const onForks = (status) => missionActive(status) && CARRIED.includes(status.mission.phase) && !(status.mission.phase === "lower" && !placementOf(status)?.pallet);
+export const onForks = (status, ended = false) => (ended || missionActive(status)) && CARRIED.includes(status?.mission?.phase) && !(status.mission.phase === "lower" && !placementOf(status)?.pallet);
 
 // The operating run sends no state message: what the map drawing needs of one, from real_status.map (null: no map yet).
 export function displayState(status) {
@@ -29,7 +33,7 @@ export function displayState(status) {
   if (!map) return null;
   const carried = onForks(status);
   return { pose: map.pose ? { ...map.pose, frame: "map" } : null, site_map: map.site_map ?? null, view: { frame: "map" },
-    mode: status.mode, mode_text: MODE_TEXT[status.mode] ?? null, mission: null, load: carried ? { state: "loaded", pallet_id: status.placement?.pallet?.id } : null };
+    mode: shownMode(status), mode_text: MODE_TEXT[shownMode(status)] ?? null, mission: null, load: carried ? { state: "loaded", pallet_id: status.placement?.pallet?.id } : null };
 }
 
 export function sizeOf(placement, item = "pallet") {
@@ -110,6 +114,22 @@ export function hitItem(view, w, h, items, px, py) {
   return null;
 }
 
+// The pallets earlier missions put down that lie there still (plan D8); one under the placed pallet or the drop is that
+// pallet, or is gone.
+export const putDown = (status) => (placementOf(status)?.put_down ?? []).filter((p) => !p.under);
+const dropReused = (status) => (placementOf(status)?.put_down ?? []).some((p) => p.under === "drop");
+const PUT_HIT_PX = 13;
+// Where the mark that takes one off the map stands: its upper right corner on the screen.
+export function putMark(view, w, h, pose, size) {
+  const [x, y] = worldToScreen(view, w, h, pose[0], pose[1]);
+  const [c, s] = [Math.abs(Math.cos(pose[2])), Math.abs(Math.sin(pose[2]))];
+  return [x + ((c * size.depth_m + s * size.width_m) / 2) * view.scale, y - ((s * size.depth_m + c * size.width_m) / 2) * view.scale];
+}
+export function putHit(view, w, h, status, px, py) {
+  const size = sizeOf(placementOf(status));
+  return putDown(status).find((p) => { const [x, y] = putMark(view, w, h, p.pose, size); return Math.hypot(px - x, py - y) <= PUT_HIT_PX; })?.id ?? null;
+}
+
 export function dragItem(hit, pose, view, w, h, down, now) {
   const [x0, y0] = screenToWorld(view, w, h, down.x, down.y);
   const [x1, y1] = screenToWorld(view, w, h, now.x, now.y);
@@ -148,6 +168,7 @@ const REASON_TEXT = {
   outside_zone: "작업 구역 밖입니다", on_wall: "벽이나 물건과 겹칩니다", on_truck: "차와 너무 가깝습니다",
   no_route_to_pallet: "팔레트까지 가는 길이 없습니다", no_route_out: "팔레트를 들고 빠져나올 길이 없습니다",
   no_route_to_drop: "내려놓을 자리까지 가는 길이 없습니다", no_route_home: "일을 마치고 돌아올 길이 없습니다",
+  pallet_in_way: "앞서 내려놓은 팔레트가 길을 막고 있습니다",
   no_route: "길을 찾지 못했습니다", truck_boxed: "차가 벽이나 팔레트에 너무 붙어 출발할 수 없습니다",
 };
 export function moveText(move) {
@@ -156,12 +177,23 @@ export function moveText(move) {
   return [part(move[0], "오른쪽", "왼쪽"), part(move[1], "위쪽", "아래쪽")].filter(Boolean).join(", ");
 }
 
-// {tone, text} of the newest judgement, or null when nothing is placed or it is of an older placement.
-export function checkLine(status) {
+// Whether the start goes by the camera: it looks from the pallet's front, so the way there may back up.
+export function byCamera({ status, targets, skipCamera = null }) {
+  const reg = registeredNow(status, targets);
+  return isCamera(reg) || Boolean(recognitionOf(status) && !observeOnlyNotice(status) && skipCamera !== placementOf(status)?.rev);
+}
+
+// {tone, text} of the newest judgement, or null when nothing is placed or it is of an older placement. ``direct``: the
+// start goes straight in, without the camera.
+export function checkLine(status, { direct = true } = {}) {
   const p = placementOf(status);
   const c = p?.check;
   if (!c || c.rev !== p.rev || missionActive(status)) return null;
   if (c.state === "checking") return { tone: "wait", text: "놓은 자리를 확인하고 있습니다" };
+  if (c.state === "ok" && c.too_close) { // the numbers typed in the details start without the camera too
+    return direct ? { tone: "bad", text: "차에서 너무 가까워 바로 들어갈 수 없습니다 · 차를 뒤로 빼거나 팔레트를 더 멀리 놓으세요" }
+      : { tone: "ok", text: "갈 수 있습니다 · 카메라 없이 바로 들어가기에는 너무 가깝습니다" };
+  }
   if (c.state === "ok") return { tone: "ok", text: c.path?.length ? "갈 수 있습니다 · 예상 경로를 그렸습니다" : "놓을 수 있는 자리입니다" };
   if (c.state !== "bad") return null;
   let why = REASON_TEXT[c.reason] ?? "쓸 수 없는 자리입니다";
@@ -169,7 +201,7 @@ export function checkLine(status) {
     why = c.item === "drop" ? "지게차가 팔레트를 내려놓고 빠질 자리가 부족합니다" : "지게차가 들어갈 앞자리가 부족합니다";
   }
   const to = moveText(c.move);
-  const turn = c.reason === "no_room_front" ? "또는 방향을 돌려 보세요" : "";
+  const turn = c.reason === "no_room_front" ? "또는 방향을 돌려 보세요" : c.reason === "pallet_in_way" ? "치웠으면 지도에서 그 팔레트의 × 를 누르세요" : "";
   return { tone: "bad", text: [why, to && `${to} 옮기세요`, turn].filter(Boolean).join(" · ") };
 }
 
@@ -230,16 +262,20 @@ export const STAGES = ["놓기", "카메라 확인", "시작"];
 // is advice on top of the step it would be anyway: its buttons stay, the suggested move comes first.
 export function nextStep(ctx) {
   const step = stepOf(ctx);
+  const notes = [];
   if (["camera", "start"].includes(step.key)) { // a spot kept from an earlier run: somebody may have moved the pallet
     const items = shownItems(ctx.status, ctx.targets);
     const old = ["pallet", "drop"].filter((i) => items[i]?.last).map((i) => ITEM_TEXT[i]);
-    if (old.length) step.text = [`지도의 ${old.join(" · ")}는 지난번에 놓은 자리입니다 · 바뀌었으면 다시 찍으세요`, step.text].filter(Boolean).join(" · ");
+    if (old.length) notes.push(`지도의 ${old.join(" · ")}는 지난번에 놓은 자리입니다 · 바뀌었으면 다시 찍으세요`);
+    if (dropReused(ctx.status)) notes.push("내려놓을 자리에 지난번에 내려놓은 팔레트가 있습니다 · 치웠으면 그대로, 아니면 다시 찍으세요");
+    step.text = [...notes, step.text].filter(Boolean).join(" · ");
   }
   const c = placementOf(ctx.status)?.check;
-  if (checkLine(ctx.status)?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
-  const title = c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
+  const line = checkLine(ctx.status, { direct: !byCamera(ctx) });
+  if (line?.tone !== "bad" || !["camera", "pick", "start"].includes(step.key)) return step;
+  const title = c.state === "ok" ? "차와 팔레트 사이를 벌리세요" : c.reason === "truck_boxed" ? "차나 팔레트를 옮기세요" : c.reason === "pallet_in_way" ? "내려놓은 팔레트를 치우거나 자리를 바꾸세요" : `${c.item === "drop" ? "내려놓을 자리" : "팔레트"}를 옮기세요`;
   const move = Array.isArray(c.move) ? [{ do: "move", label: "추천 자리로 옮기기", primary: true }] : [];
-  return { ...step, title, stage: 0, tone: "bad", text: checkLine(ctx.status).text,
+  return { ...step, title, stage: 0, tone: "bad", text: [line.text, ...(c.state === "ok" ? notes : [])].join(" · "),
     buttons: [...move, ...step.buttons.map((b) => ({ ...b, primary: b.primary && !move.length }))] };
 }
 
@@ -249,6 +285,7 @@ function stepOf(ctx) {
   const p = placementOf(status);
   if (!p) return step("wait", 0, "차의 상태를 기다리고 있습니다");
   if (missionActive(status)) {
+    if (status.operator_wait) return step("operator_wait", 2, "차가 서서 기다리고 있습니다", { text: "맨 위의 안내를 보세요", tone: "ask" });
     if (status.operator_request) {
       return step("answer", 2, "현장을 보고 답해 주세요", { text: requestText(status), tone: "ask",
         buttons: mine ? [{ do: "confirm", label: "확인했습니다", primary: true }, { do: "reject", label: "아닙니다" }] : [{ do: "lease", label: "조종 권한 받기", primary: true }] });
@@ -259,7 +296,7 @@ function stepOf(ctx) {
   }
   if (!mine) return step("lease", 0, "조종 권한을 받으세요", { text: "받아야 팔레트를 놓고 차를 움직일 수 있습니다", buttons: [{ do: "lease", label: "조종 권한 받기", primary: true }] });
   if (status.restart_required) return step("restart", 2, "차의 프로그램을 다시 시작하세요", { text: "지난 작업을 정리하지 못했습니다", tone: "bad" });
-  if (status.mode === "STOPPED" || status.permit?.state === "LATCHED") {
+  if ((status.mode === "STOPPED" || status.permit?.state === "LATCHED") && !startRearms(status)) {
     if (String(status.permit?.reason ?? "").endsWith("case_a:approach_reverse_in_d5_lead")) {
       const up = (v) => (Math.ceil(Number(v) * 10 - 1e-6) / 10).toFixed(1);
       const room = status.case_a_no_room;
@@ -311,6 +348,7 @@ function stepOf(ctx) {
   const lines = startLines(status, reg);
   const first = reg?.stage === "B"; // a far look: up to the pallet's front, where the near look follows
   const broke = status.mission?.end_reason === "b_plan_changed" ? "길이 바뀌어 멈췄습니다 · 지도의 새 길을 보세요 · "
+    : /blocked_by_pallet:/.test(status.mission?.end_reason ?? "") ? "다른 팔레트가 길을 막아 끝났습니다 · 지도에서 확인하세요 · "
     : ["failed", "cancelled"].includes(status.mission?.status) ? "지난 작업이 중간에 끝났습니다 · " : "";
   return step("start", 2, first ? "현장을 보고 팔레트 앞까지 보내세요" : "현장을 보고 시작하세요", { lines,
     text: broke + (blocked.length ? `아직 시작할 수 없습니다 · ${blocked[0]}${blocked.length > 1 ? ` 외 ${blocked.length - 1}가지` : ""}` : unseen ? unseen : wait ? (Number.isInteger(status.still_serial) ? "차의 새 상태를 기다리고 있습니다" : "차가 멈추기를 기다리고 있습니다") : lines.length ? "아래가 모두 맞으면 누르세요" : ""),

@@ -813,7 +813,7 @@ def _approved_inside_free(identity: dict):
 
 
 def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_shown_then_exit_0(mcu_model, tmp_path):
-    """No signal: the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
+    """No signal (``--one-mission``): the operator answers lifted / settled / withdrawn, the mission completes, the run collects it and
     ends on ``mission_done``; the console is shown the result, then the one ``real_final`` (exit 0, the insert
     record closed, the device released), and the process exits 0. The site has both cargo states approved by row 4b
     (bound to the model board), as the hardware day has before the operating full transport is expected to finish by
@@ -823,7 +823,7 @@ def test_the_operating_full_transport_ends_by_itself_with_the_final_verdict_show
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(identity))
     state = tmp_path / "state"
     _closed_record(state)  # the vehicle's record closed: the opening claims it and the insert opens and closes its own
-    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport",),
+    with operating(mcu_model, tmp_path, site, duration_s=FULL_S, extra_argv=("--full-transport", "--one-mission"),
                    recovery_state=state, model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)

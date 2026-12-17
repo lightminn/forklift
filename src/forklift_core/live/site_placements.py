@@ -11,6 +11,7 @@ control loop only hands the newest state over (``put``); a writer thread replace
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -21,8 +22,10 @@ from pathlib import Path
 KIND = "site_placements/1"
 FOLDER = "placements"
 ITEMS = ("pallet", "drop")
+PUT = "put_down"  # where earlier missions put pallets that are still there: [{"id", "pose"}], none when absent
 _MAP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_TEXTS = {"pallet": ("id", "kind", "support"), "drop": ("id", "support")}
+_TEXTS = {"pallet": ("id", "kind", "support"), "drop": ("id", "support"), PUT: ("id",)}
+PUT_MAX = 50
 
 
 def placements_path(root, map_id: str) -> Path:
@@ -49,10 +52,14 @@ def _checked(item: str, value) -> dict | None:
 
 
 def _checked_items(items: dict) -> dict:
-    unknown = set(items) - set(ITEMS)
+    unknown = set(items) - {*ITEMS, PUT}
     if unknown:
         raise ValueError(f"unknown items {sorted(unknown)}")
-    return {k: _checked(k, items[k]) for k in ITEMS if k in items}
+    put = items.get(PUT, [])
+    if not isinstance(put, list) or len(put) > PUT_MAX or any(p is None for p in put):
+        raise ValueError(f"{PUT} is not a list of pallets")
+    return {**{k: _checked(k, items[k]) for k in ITEMS if k in items},
+            **({PUT: [_checked(PUT, p) for p in put]} if put else {})}
 
 
 def read_placements(root, map_id: str) -> tuple[dict, str | None]:
@@ -70,7 +77,7 @@ def read_placements(root, map_id: str) -> tuple[dict, str | None]:
             raise ValueError(f"not a {KIND} file")
         if body.get("map_id") != map_id:
             raise ValueError(f"made on the map {body.get('map_id')!r}")
-        return _checked_items({k: body[k] for k in ITEMS if k in body}), None
+        return _checked_items({k: body[k] for k in (*ITEMS, PUT) if k in body}), None
     except (ValueError, OverflowError, RecursionError) as err:  # JSON and UTF-8 errors are ValueErrors too
         return {}, f"placements_unreadable:{err}"
 
@@ -102,7 +109,7 @@ class PlacementWriter:
         with self._cond:
             if self._closed:
                 return
-            self._next = {k: v if v is None else dict(v) for k, v in items.items()}
+            self._next = copy.deepcopy(items)
             if self._thread is None:
                 thread = threading.Thread(target=self._run, name="site-placements", daemon=True)
                 try:

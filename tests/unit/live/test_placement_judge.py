@@ -45,8 +45,8 @@ class World:
     def close(self):
         self.closed += 1
 
-    def tick(self, rev=1, spots=SPOTS, truck=HERE, idle=True, standing=True, first="pallet"):
-        self.j.tick(rev=rev, first=first, spots=spots, truck=truck, idle=idle, standing=standing)
+    def tick(self, rev=1, spots=SPOTS, truck=HERE, idle=True, standing=True, first="pallet", put=()):
+        self.j.tick(put=put, rev=rev, first=first, spots=spots, truck=truck, idle=idle, standing=standing)
 
     def until(self, cond, **kw):
         """Ticks until ``cond``."""
@@ -107,7 +107,7 @@ def test_an_answer_for_an_older_placing_is_not_shown_and_the_new_one_is_judged(w
 
 
 @pytest.mark.parametrize("truck, standing, again", [
-    ((0.05, 0.0, 0.0), True, False), ((0.5, 0.0, 0.0), False, False), ((0.5, 0.0, 0.0), True, True),
+    ((0.003, 0.0, 0.002), True, False), ((0.008, 0.0, 0.0), True, True), ((0.5, 0.0, 0.0), False, False), ((0.5, 0.0, 0.0), True, True),
     ((0.0, 0.0, 0.2), True, True)])
 def test_the_path_is_drawn_again_where_the_truck_stands_now(w, truck, standing, again):
     w.answer(1)
@@ -255,3 +255,12 @@ def test_a_map_that_cannot_be_written_leaves_no_file(monkeypatch, tmp_path):
     w.until(lambda: w.j.failure is not None)
     w.j.close()
     assert list(tmp_path.iterdir()) == [] and w.made == 0
+
+
+def test_a_pallet_taken_off_the_way_is_judged_anew(w):
+    put = [("P-2", [2.0, 0.0, 0.0])]
+    w.until(lambda: len(w.asked) == 1, put=put)
+    assert w.asked[0]["put"] == (("P-2", (2.0, 0.0, 0.0)),)
+    w.answer(1, put=put)
+    w.until(lambda: len(w.asked) == 2, put=[])
+    assert w.asked[1]["put"] == ()

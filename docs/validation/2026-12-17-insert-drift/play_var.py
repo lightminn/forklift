@@ -7,6 +7,7 @@ from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConf
 from play_sim import path,KW,TIP,H,DT
 w=lambda a: math.atan2(math.sin(a),math.cos(a))
 SER=[np.array(s) for s in json.load(open(Path(__file__).with_name("err_series.json"))) if len(s)>=420]
+GYRO=lambda dth: dth  # what the gyro says of the truck's turn (gyro_drift.py gives it an error)
 def noise(rng,spec,n=420):
     kind=spec[0]
     if kind=="rec":
@@ -34,7 +35,7 @@ def run(args):
         q=max(-0.2326,min(0.2326,c.curvature_inv_m/KW)); motor+=max(-DT,min(DT,q-motor)); wheel=max(motor-H,min(motor+H,wheel))
         if leg==1: qs.append(motor)
         ds=v*DT; dth=KW*wheel*ds; x+=ds*math.cos(th+dth/2); y+=ds*math.sin(th+dth/2); th+=dth
-        d=dth if mode.startswith("gyro") else KW*motor*ds
+        d=GYRO(dth) if mode.startswith("gyro") else KW*motor*ds
         r=[r[0]+ds*math.cos(r[2]+d/2),r[1]+ds*math.sin(r[2]+d/2),r[2]+d]; k+=1
         if x+TIP*math.cos(th)-3.302>0: tips.append(y+TIP*math.sin(th))
     dq=np.diff(qs) if len(qs)>2 else np.zeros(1); s=np.sign(dq[np.abs(dq)>1e-4]); 

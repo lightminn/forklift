@@ -36,8 +36,18 @@ of 10 mm for seconds is already too much for any of the three (the camera's re-m
 Receiving the SLAM slowly instead (``play_slow.py``, a low-pass of 1-5 s on the applied correction) is no better: leaning 10 mm for 3 s, 26 of
 108 over the margin followed, 25-46 slowly; with the gyro for the heading 10-15. It waits for the gyro's day-1 record.
 
-The held truck's A2M12 (``stand_icp.py``, three standing records of 2026-11-17 and 2026-12-07, 175 s each, ICP to the record's own map): a
-side sd of at most 1.4 mm and 0.05 deg, the 3 s mean within 1.2 mm and 0.06 deg -- no lean at a stand. Moving is not measured.
+The held truck's A2M12 (``stand_icp.py``, three standing records of 2026-11-17 and 2026-12-07, 175 s each, ICP to the record's own first 60
+scans): one stays within 0.3 mm and 0.02 deg over 3 s means; in the other two the match leans 5-7 mm for tens of seconds. Against a map of
+the whole record all stay within about 0.6 mm, so the lean comes from what the first minute's map lacks, not from the LiDAR's noise; what
+differed in the room is not identified. A standing lean of that size is inside the 45 mm margin. Moving is not measured.
+
+**The gyro for the heading is decided by the SLAM's lean, not by its drift.** ``gyro_drift.py``: with the SLAM received over 4 s behind it, a
+gyro off by up to 0.04 deg/s (0.8 deg over the insert) does not change the table. It helps where the SLAM leans for seconds (26 -> 10 of
+108) and is no better otherwise (the recorded error: median 22 mm against 11, none over the margin either way). Day 1's slow straights
+with the camera's IMU record give that lean: ``moving_slam.py TELEOP IMU`` prints the gyro's turn against the scans' from stand to stand, the
+matching's lean while rolling, and the table again with that lean. Its rule, set before the record: on only if at least 5 of 108 fewer
+starts go over 45 mm and the gyro is within 0.04 deg/s; else it stays off. On made-up records it found 8-9 mm of a 10 mm lean, 0.018 of a
+0.02 deg/s drift, and 0.2 mm with neither.
 
 ## 3. What changes
 
@@ -110,3 +120,42 @@ Run 29601 (play +-0.0585, the compensation entry 0.045, the hold as before), onc
 at the insert's end 35 mm, yaw 0.75 deg; SLAM error in the insert at most 21 mm / 1.34 deg, in the transport 21 mm / 0.77 deg; put down at
 (3.993, -0.231, -90.65 deg), 7 mm / 0.49 deg off; return at most 20 mm / 0.59 deg; end (0.002, -0.003, 1.63 deg), inside the return's
 2.7 deg warning. With the entry 0.0585 (29600): tips 8 mm, 0.01 deg. Without an entry (29597): 172 mm, -5.33 deg.
+
+## 7. The first mock day with it: too slow, and what changed
+
+Run 29627 (play +-0.0585, no compensation entry) ended in the approach after 57 s of driving, 0.2 m or so before its end: ``Tracking timeout
+in approach``. No fork-tip figure came of it. Every correction makes the obstacle layer's snapshot again, which takes about one tick; that
+tick's frame is a zero, and the speed slew began again from 0.006 m/s. 305 of 3123 ticks did so, one every 0.1-0.3 s: 0.030 m/s on average
+instead of the cap's 0.060. Before this change the corrections, and the saw-tooth with them, ended about 1 m before the pallet.
+
+1. **The slew goes on from the speed the truck still has** (``real_loop._roll_on``) after such a wait of at most 70 ms: the measured speed, at
+   most the one commanded before it. Only when the snapshot was the wait's only cause in every tick of it, for a motion this tick's permission
+   let through, the same way, on a STATE of this tick. The zero frame still goes out, and the permission is asked as before: its stopping
+   distance is taken at the largest of the asked speed, the command and the measured speed's own bound, so the resumed speed is inside it.
+   Any other cause or a longer wait starts from zero as before.
+2. **The approach and the insert past their time limit go on while the truck does** (lead, 2026-12-17), as the transport and the return
+   already did: a ``tracking_slow`` warning at each multiple of the limit, and the end only when the whole stretch since the last one brought
+   it less than 5 cm nearer. The limit is ``max(30, 3 x path time + 10)`` s at the plan's own 0.12 m/s, so 57 s for this 1.9 m; at the
+   supervised cap of 0.06 m/s the path alone takes 32 s. ``obstacle_no_progress`` (60 s without a metre) stays as it is.
+
+Codex on 1, first round (all taken): P1 the speed was put back before the tick's request was known, so a stop asked in that tick sent a
+moving frame nobody had permitted; P2 a second cause told behind the first did not void it; P2 a missing STATE left an older, faster reading.
+
+Second round (all taken): P2 the first byte's own lateness was not seen behind the snapshot's wait; P2 the way gone was read from the
+follower's progress, which never falls: a truck gone back, or one that began part of the way along, got one more stretch -- now the net way
+along the path from its poses (``here_to_goal_m``); P2 exactly 5 cm counted as less.
+
+Third round (both taken): P2 another cause told at the hold's own first byte did not void the resume; P2 on a curve the net way read longer
+when the truck had been further on before.
+
+Run 29704 (the same play, no entry, operating only on 29627's map) drove at 0.060 m/s to the insert's end and stood there: 1.1 mm of the way
+left, 9.7 mm off it by the map pose. The follower arrives within 8 mm of the end point only, and its last creep of 0.010 m/s was not let out:
+standing, the encoders' speed bound is 0.017 m/s either way, over the 0.0169 the permission gives so near the end. Five seconds later
+``pocket_stop in insert`` left a field recovery. True pose there (2.324, 0.005, 0.96 deg), so the tips about 27 mm off the axis.
+
+3. **The end beside the path (3.6) begins 8 mm before it**, not at its very end: from there nothing drives the side in, and a truck on the
+   path is called arrived at the same distance. The wheels go to zero, the second's stand follows, ``endpoint_off_tolerance`` is told and the
+   margin of 45 mm decides, as before. The way left there is recorded
+   (``way_left_m``): in the insert it is depth the forks fall short by, out of the 16 mm reserve.
+
+Codex on 3 (taken): P2 the way left was the nearest there had been, so a truck a correction moved 40 mm back still ended there.

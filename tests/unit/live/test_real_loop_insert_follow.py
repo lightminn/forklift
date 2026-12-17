@@ -124,6 +124,41 @@ def test_a_place_missed_sideways_at_the_end_is_warned_and_the_mission_goes_on(ph
     assert [q["phase"] for q in rows] and rows[0]["phase"] == phase and rows[0]["position_error_m"] > 0.008
 
 
+@pytest.mark.parametrize("phase", ["approach", "insert"])
+def test_a_place_missed_sideways_ends_where_the_permission_lets_the_last_millimetres_not_be_crept(phase):
+    """Mock day 29704: 1.1 mm of the way left, 9.7 mm off it, and the permission's own zero until the mission's end."""
+    r = rig()
+    permission = r.core.permission
+
+    def short(*a, **k):
+        out = permission(*a, **k)
+        if r.core.ms.phase == phase and r.core.trackers[phase].remaining_to_goal_m() < 0.003:
+            r.core.state["motion_hold"] = "residual_over_allowed"
+            out.requested_speed, out.obstacle_hold = 0.0, True
+        return out
+
+    r.core.permission = short
+    run_until(r, lambda rec: r.core.ms.phase == phase and r.core.trackers[phase].remaining_to_goal_m() < 0.02)
+    r.slam.correction = (0.0, 0.010, 0.0)
+    to_lift(r)
+    rows = r.core.state.get("endpoint_off_tolerance", [])
+    assert rows and rows[0]["phase"] == phase and rows[0]["position_error_m"] > 0.008
+    assert 0.0 < rows[0]["way_left_m"] <= 0.008  # the depth it falls short by, in the insert
+
+
+def test_a_correction_that_moves_the_truck_back_at_the_approachs_end_drives_on():
+    """Codex round 4 P2: the way left is the present pose's, not the nearest there was."""
+    r = rig()
+    run_until(r, lambda rec: r.core.ms.phase == "approach" and r.core.trackers["approach"].here_to_goal_m() is not None
+              and r.core.trackers["approach"].here_to_goal_m() < 0.02)
+    r.slam.correction = (0.0, 0.010, 0.0)
+    run_until(r, lambda rec: r.core.trackers["approach"].here_to_goal_m() < 0.0079)
+    r.slam.correction = (-0.040, 0.010, 0.0)  # said again by the next answer: a jump agreed
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    rows = r.core.state.get("endpoint_off_tolerance", [])
+    assert rows and rows[0]["way_left_m"] <= 0.008, rows
+
+
 def test_forks_beside_the_pocket_before_the_insert_end_the_mission_with_the_cargo_free():
     r = rig()
     run_until(r, lambda rec: r.core.ms.phase == "approach" and r.core.trackers["approach"].remaining_to_goal_m() < 0.03)

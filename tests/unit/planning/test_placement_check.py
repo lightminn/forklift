@@ -4,6 +4,7 @@ to move it, and the route preview. A 7 x 5 m hall, the truck at the origin facin
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -102,3 +103,51 @@ def test_the_whole_answer_goes_from_the_spots_to_the_route():
     assert full["state"] == "ok" and len(full["path"]) > 5
     bad = pc.judge(**{**ask, "spots": {"pallet": (5.95, 0.0, 0.0), "drop": drop}})
     assert (bad["state"], bad["item"], bad["reason"]) == ("bad", "pallet", pc.OUTSIDE) and bad["move"][0] < 0
+
+
+def test_a_pallet_put_down_earlier_is_gone_round_or_named():
+    """#965 plans round it, so the preview does too; in the way of a straight, that pallet is the reason."""
+    given = {**{k: v for k, v in scene().items() if k != "truck"},
+             "parts": [[0.0, 0.17, 0.36, 0.0], [0.55, 0.0, 0.05, 0.1], [0.55, 0.0, 0.05, -0.1]]}
+    ask = {"spots": {"pallet": (4.6, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, "first": "pallet", "truck": TRUCK,
+           "home": TRUCK, "scene": given}
+
+    def off(got):
+        return max(abs(p[1]) for p in got["path"] if p[0] < 2.3)
+
+    beside = pc.judge(**ask, put=[("P-2", (1.2, -0.3, 0.0))])
+    assert beside["state"] == "ok" and off(beside) > off(pc.judge(**ask)) + 0.2
+    ask["spots"]["pallet"] = (3.5, 0.0, 0.0)
+    assert pc.judge(**ask)["state"] == "ok"
+    got = pc.judge(**ask, put=[("P-2", (1.4, 0.5, 0.0))])
+    assert (got["state"], got["reason"], got["pallets"], got["item"]) == ("bad", pc.PALLET_IN_WAY, ["P-2"], None)
+
+
+@pytest.mark.parametrize("truck, close", [((0.0, 0.0, 0.0), False), ((0.008, 0.0012, 0.0097), True)])
+def test_a_route_backing_up_right_before_the_pallet_is_told(truck, close):
+    """The start without the camera refuses such a route (``case_a:approach_reverse_in_d5_lead``, ws1 29699: the truck
+    back from its first pallet stood 8 mm and 0.5 deg off), so the map tells it before the start."""
+    from forklift_core.live import real_case_a as rca
+    from forklift_core.live import real_run as rr
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+    from forklift_core.plant.real_vehicle import chassis_model_path
+
+    urdf = chassis_model_path(Path("config/real/vehicle.yaml")).parent / "forklift.urdf"
+    g = rr.mission_geometry(urdf, 0.6, 0.4)
+    spot, drop, lead = (2.6, 0.0, 0.0), (3.2, -1.49, -math.pi / 2), g.alignment_straight_m + 0.2
+    given = {"geometry": g, "bounds": BOUNDS, "occupancy": scene()["occupancy"],
+             "planner": make_transport_planner_config(curvature_limit_inv_m=0.3616)}
+    ask = {"spots": {"pallet": spot, "drop": drop}, "first": "pallet", "truck": truck, "home": TRUCK}
+    got = pc.judge(**ask, scene={**given, "lead_m": lead})
+    assert got["state"] == "ok" and got.get("too_close", False) is close
+    # the start plans once more with a longer straight, and so does the map: the reverse it will drive is on it
+    again = pc.judge(**ask, scene={**given, "lead_m": lead, "retry_straight_m": lead + 0.01})
+    assert again["state"] == "ok" and "too_close" not in again
+    assert (again["path"] != got["path"]) is close and any(p[2] < 0 for p in again["path"][:3]) is close
+    # no room for the longer one: the route stays, told as before
+    stuck = pc.judge(**ask, scene={**given, "lead_m": lead, "retry_straight_m": 4.0})
+    assert stuck == got
+    assert "too_close" not in pc.judge(**ask, scene=given)
+    _, plan = pc.check_route(spot, drop, truck, TRUCK, **given)
+    said = rca.path_check(plan, rca.corridor([0.0, 0.0, 0.0], spot, g.inserted_offset_m), d5_lead_m=lead).refusals
+    assert said == (["case_a:approach_reverse_in_d5_lead"] if close else [])  # the start's own answer
