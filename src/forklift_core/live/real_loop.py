@@ -453,6 +453,7 @@ class RealLoop:
         self._clean_end_stops: int | None = None
         # the D5 bypass a raised pick's start turned on: None, "set", then "used" by its mission -- it goes with it
         self._raised_bypass: str | None = None
+        self._withdraw_lift_seen = None  # the withdraw off a support whose lift height was looked at
         self._not_still: list = []  # what the last still judgement lacked (an operator check's dropped row names it)
         self._checks_told = 0  # the core's operator_checks rows already in the record
         self.run_ends_ns: int | None = None  # the planned end, also while a mission puts the deadline off (status)
@@ -948,7 +949,7 @@ class RealLoop:
         slam = core.slam
         if slam is None or slam.get("pending_release") is None:
             return False
-        return not (core.ms.phase == "settle" and core._raised_settle_on())  # noqa: SLF001 -- release_gate's rule
+        return True  # a raised settle schedules it with the forks down (``MissionCore._real_raised_settle``)
 
     def _withdrawn_close(self, now_ns: int, mission_id) -> None:
         """Transport plan PR-a 7: the operator's withdrawn answer was applied (``cargo.confirm_out``) in this mission --
@@ -1264,14 +1265,19 @@ class RealLoop:
     def _raised_start(self) -> bool:
         """The placed pallet stands on a support and the run has the camera's depth: the D5 bypass is this pick's."""
         return (self.placement is not None and self.depth_source is not None
-                and self.core._raised_plan() is not None)  # noqa: SLF001
+                and self._raised_pick())
+
+    def _raised_pick(self) -> bool:
+        """The next pick stands on a support; a job raised only at its drop picks off the floor (raised drop 4)."""
+        plan = self.core._raised_plan()  # noqa: SLF001
+        return plan is not None and plan.pick_m > 0.0
 
     def _start_bypass(self) -> list:
         """What a start of the placed (A) pallet needs on first (map placement D5): the D5 bypass where the run has no
         depth source (a HIL run takes the submit without it and ends at the first pocket frame) or the pallet stands
         raised (``_operating_submit_refusal_of``)."""
         need = self.registration_stage(self.placement.pallet_id) == "A" and (
-            self.depth_source is None or self.core._raised_plan() is not None)  # noqa: SLF001
+            self.depth_source is None or self._raised_pick())
         return ["d5_pocket"] if need and "d5_pocket" not in self.bypass else []
 
     def _register_recognised(self, pallet_id: str, pose: tuple, stage: str, candidate_id: str, *, c=None) -> tuple:
@@ -1523,6 +1529,8 @@ class RealLoop:
                 return "stale_operator_request", {}
             if msg["serial"] in self.operator_answers:
                 return "already_answered", {}
+            if msg["verdict"] in ("lift_down", "lift_up"):
+                return core.nudge_lower(self._t(now_ns), -1 if msg["verdict"] == "lift_down" else 1), {}
             self.operator_answers[msg["serial"]] = msg["verdict"]
             return None, {"received": True}
         if kind == "check_bypass":
@@ -3769,20 +3777,25 @@ class RealLoop:
 
     def raise_tips(self) -> float:
         """Both blade tips' distance outside the registered pallet's entry face (m; NaN without an estimate): this
-        tick's control pose (base = rear + offset forward), the plan's blades and the adopted pickup on the map."""
+        tick's control pose (base = rear + offset forward), the plan's blades and the adopted pickup on the map. After
+        a raised drop: outside the put-down pallet's face and its support's, which is in line with the face of the
+        drop as placed (docs/plans/2026-12-17-raised-drop.md 2)."""
         from forklift_core.live import real_lift_plan as rlp
 
         lift, rear = self.raised_lift, self._rear_now
-        pick = self.core.pocket.get("planning_pickup") if isinstance(self.core.pocket, dict) else None
-        if lift is None or not lift.blades_xy or rear is None or pick is None:
+        if self.core.ms.phase == "settle":
+            at = [p for p in (self.core.placed_pose_now(), self.placement and self.placement.drop and self.placement.drop["pose"]) if p]
+        else:
+            pick = self.core.pocket.get("planning_pickup") if isinstance(self.core.pocket, dict) else None
+            # the real core keeps a Pose2D there (Codex impl r1 P1-1); a tuple (x, y, yaw) is read alike
+            at = [] if pick is None else [(pick.x_m, pick.y_m, pick.yaw_rad) if hasattr(pick, "x_m") else tuple(pick)[:3]]
+        if lift is None or not lift.blades_xy or rear is None or not at:
             return float("nan")
-        # the real core keeps a Pose2D there (Codex impl r1 P1-1); a tuple (x, y, yaw) is read alike
-        px, py, pyaw = ((pick.x_m, pick.y_m, pick.yaw_rad) if hasattr(pick, "x_m") else (pick[0], pick[1], pick[2]))
         off = abs(float(self.core.options.rear_axle_offset_m))
         yaw = float(rear[2])
         base = (float(rear[0]) + off * math.cos(yaw), float(rear[1]) + off * math.sin(yaw))
-        return rlp.tips_outside_face_m(base, yaw, lift.blades_xy, (float(px), float(py)), float(pyaw),
-                                       float(self.core.geometry.pallet_depth_m))
+        return min(rlp.tips_outside_face_m(base, yaw, lift.blades_xy, (float(px), float(py)), float(pyaw),
+                                           float(self.core.geometry.pallet_depth_m)) for px, py, pyaw in at)
 
     def raise_insert_wait(self, t: float):
         """The insert's run-time margin, judged where the stand-and-lift would enter it (Codex plan r2 P2-3)."""
@@ -3877,7 +3890,7 @@ class RealLoop:
             (core.state.get("raised_settle") or {}) if phase == "settle" and core._raised_plan() is not None else None
         if stage is not None and not stage.get("open"):
             return None
-        way = TIMED_LIFT_WAY.get(phase)
+        way = core.lower_way if phase == "lower" else TIMED_LIFT_WAY.get(phase)
         if way is None:
             return None
         if tl.done(goal, way):
@@ -4910,7 +4923,7 @@ class RealLoop:
         except Exception:  # noqa: BLE001 -- no pose now: no submit
             rear = None
         subs_ = [c for c in queued if getattr(c, "kind", None) == "submit"]
-        if (self.core._raised_plan() is not None and self.recognition is not None and subs_  # noqa: SLF001
+        if (self._raised_pick() and self.recognition is not None and subs_
                 and self.recognition.kind_of(subs_[0]) in ("B", "C")):
             # 17-a (Codex impl r1 P2-5): a raised pick is A's alone -- refused here, before any motion
             return "surface_unsupported:real_recognised"
@@ -4952,7 +4965,7 @@ class RealLoop:
         why = rca.placement_refusal(pose, self.check_pallet_pose)
         if why == "case_a:placement_unset":
             return why
-        if self.core._raised_plan() is not None and "d5_pocket" not in self._tick_bypass:  # noqa: SLF001
+        if self._raised_pick() and "d5_pocket" not in self._tick_bypass:
             # 17-a (Codex plan r1 P1-2): the real D5 check is floor-based (17-b); a raised pick runs under its bypass
             return "d5_pocket:raised_floor_based"
         # refusal bundle 2 (plan 1.3 #6): a placement outside the tolerance is warned after the apply
@@ -5642,6 +5655,7 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", "loop_slow"
             self._emergency(now_ns, "loop_slow")
             return
+        self._raised_withdraw_lift(t)
         if (self._operator_wait_tick(now_ns, t, layer_stop) or self._slow_hold_tick(now_ns, t, layer_stop)
                 or self._lift_back_tick(now_ns, t)):
             # plan 2026-12-17: nothing of the mission runs -- no arming, follow, timer, ramp, steer, leg or permission
@@ -5836,7 +5850,9 @@ class RealLoop:
             # 17-a (Codex impl r1 P2-1, r2): the forks left the pick height before the insert's next moving frame (its
             # first or a resume) -- the raised failure, holding where they stand; this tick's request never goes out
             core.raised_insert_lift_lost(t)
-        if ms.phase != "raise_pick" or not stepped_:
+        if ms.phase == "settle" and stepped_ and core._raised_settle_on():  # noqa: SLF001
+            pass  # raised drop 4: the settle counts its own wheel stand through ``raise_stand``
+        elif ms.phase != "raise_pick" or not stepped_:
             self._raise_reset = True  # 17-a: a skipped tick (or another phase) starts the wheel stand again
         elif permit.state in (ra.READY, ra.DRIVING) and not self._stale_read:
             dock_end_ = core.docking_end(t, rear, None)
@@ -7352,6 +7368,19 @@ class RealLoop:
         if back["sank_m"] > WAIT_LIFT_RISE_M:
             self.warn(t, "operator_wait_lift_sank", {"sank_m": back["sank_m"], "height_m": back["height_m"],
                                                      "phase": self.core.ms.phase}, key=back["key"])
+
+    def _raised_withdraw_lift(self, t: float) -> None:
+        """Raised drop 4: forks that sank while the withdraw was planned go back to the drop height before its first
+        moving frame, as after a hold (``_lift_back_tick``)."""
+        core, lift = self.core, self._measured_lift()
+        key = (core.commands.mission_id, core.ms.phase, float(core.ms.phase_started))
+        if core.ms.phase != "withdraw" or self._withdraw_lift_seen == key or not core._raised_drop_real():  # noqa: SLF001
+            return
+        self._withdraw_lift_seen = key
+        goal = float(core._raised_plan().drop_command_m)  # noqa: SLF001
+        if self._lift_back is None and lift is not None and goal - float(lift) > core.LIFT_REACH_M:
+            self._lift_back = {"height_m": goal, "sank_m": goal - float(lift), "since": float(t), "key": float(t),
+                               "raised_s": 0.0}
 
     def _lift_back_tick(self, now_ns: int, t: float) -> bool:
         """After a resume, forks that sank go back to the height held before: True while the wheels still stand for it

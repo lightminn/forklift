@@ -55,14 +55,18 @@ class TimedLift:
         return self.waived and not self.active
 
     def floor(self) -> float:
-        """The operator confirmed the forks on the floor: in the question after a lowering, or by starting a mission.
+        """The operator confirmed the forks on the floor: in the question after a lowering, or by starting a mission."""
+        return self.stands_at(0.0)
+
+    def stands_at(self, height_m: float) -> float:
+        """The operator confirmed the forks at that height (the floor, or the support a pallet was put down on).
         Returns how far the height given out was off. The forks did not move: the heights kept for the earlier STATEs
-        move with the zero, or a stand would read as a lift that moved. While the encoder reads only the count behind
-        it starts again."""
+        move with it, or a stand would read as a lift that moved. While the encoder reads only the count behind it
+        starts again."""
         self._drive, self.short = None, False
-        off = float(self.est.height_m or 0.0) if self.active else 0.0
+        off = float(self.est.height_m or 0.0) - float(height_m) if self.active else 0.0
         if self.est is not None:
-            self.est.set_height(0.0)
+            self.est.set_height(height_m)
         if off:
             for key, h in self._heights.items():
                 self._heights[key] = None if h is None else h - off

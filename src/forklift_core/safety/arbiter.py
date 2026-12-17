@@ -1539,7 +1539,8 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
         return True  # the session epoch is checked with the generations
     if kind == "operator_answer":
         return (isinstance(msg.get("kind"), str) and is_int(msg.get("serial"))
-                and msg.get("verdict") in ("confirm", "reject"))
+                and msg.get("verdict") in ("confirm", "reject",
+                                           "lift_down", "lift_up"))  # raised drop 4: a step, the question asked again
     if kind == "check_bypass":
         return isinstance(msg.get("check"), str) and isinstance(msg.get("on"), bool)
     if kind == "recovery":

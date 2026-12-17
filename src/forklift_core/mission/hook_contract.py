@@ -100,6 +100,7 @@ HOOKS: dict[str, tuple[HookClass, bool]] = {  # noqa: RUF012
     # 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real loop's wheel stand for the stand-and-lift and
     # its run-time check before the insert (absent: no check)
     "raise_stand": (_C, False), "raise_insert_wait": (_C, True),
+    "drop_overhang_m": (_C, True),  # docs/plans/2026-12-17-raised-drop.md 4 (absent: not asked)
     "truth_speed": (_F, True), "truth_velocity": (_F, False), "truth_yaw_rate": (_F, False),
     "test_recovery_blocked": (_T, True), "test_return_correction_drops": (_T, True),
     "stage": (_S, False), "export_scene": (_S, False),
