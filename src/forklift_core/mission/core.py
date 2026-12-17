@@ -10930,12 +10930,12 @@ class MissionCore:
             world, others=replace(others, budget_s=left_ * self.STOP_LONG_DETOUR if long
                                   else min(self.STOP_DETOUR_S, left_ / 2)))
 
-    def _second_try(self, sn: dict, live, asked_others: bool, t: float) -> bool:
+    def _second_try(self, sn: dict, short: bool, t: float) -> bool:
         """A standing replan that failed for want of time with other pallets in its world is asked once more, now, its
         limit ``STOP_LONG_S`` from the first need (docs/plans/2026-12-17-standing-detour-second-try.md). A blocked
         need's only once a stand: five of them never stand that long each."""
         row = sn["row"]
-        if not asked_others or sn.get("limit_s") is not None or not out_of_time(live):
+        if not short or sn.get("limit_s") is not None:
             return False
         if sn.get("kind") == "blocked" and any(
                 r_ is not row and r_.get("second_try_s") is not None and r_["phase"] == row["phase"]
@@ -11050,7 +11050,8 @@ class MissionCore:
             names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")
             if names_:
                 row["blocking_pallets"] = list(names_)
-            if self.stop_need is sn and self._second_try(sn, live, bool(p.ctx.get("others")), t):
+            if self.stop_need is sn and p.ctx.get("others") and self._second_try(
+                    sn, out_of_time(live) or bool(value.get("late")), t):
                 return
         if sn.get("kind") == "blocked" and self.stop_need is sn:
             # 8.1 follow-up D3: no path, or the path the truck is on -- closed, the truck stands under the permission

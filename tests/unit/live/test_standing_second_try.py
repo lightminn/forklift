@@ -156,3 +156,25 @@ def test_a_cancel_between_an_answer_and_the_next_ask_leaves_no_wait_behind():
     for _ in range(50):
         r.tick()
     assert r.core.stop_need is None and r.core.grid_since is None and not r.core._wait_open()  # noqa: SLF001
+
+
+def test_the_worker_tells_a_search_its_deadline_ended(beside, monkeypatch):
+    """Codex round 2: one cut by the deadline may answer "no_path", and nothing in the plan says so."""
+    import time
+
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning import plan_worker
+
+    r = transport_cusp()
+    r.stop_answers = [no_path]
+    run_until(r, lambda rec: r.core.pending is not None and r.core.pending.site == "stop_replan")
+    payload = r.jobs.submitted[-1][1]
+    monkeypatch.setattr(pm, "plan_transport_leg", lambda *a, **k: no_path(None))
+    assert "late" not in plan_worker._run("leg", payload)  # noqa: SLF001
+    for kw in ("kwargs", "tight_kwargs"):
+        payload[kw]["deadline"] = time.monotonic() - 0.1
+    got = plan_worker._run("leg", payload)  # noqa: SLF001
+    assert got["late"] is True
+    r.jobs.answers[r.core.pending.job] = (True, got)
+    run_until(r, lambda rec: r.core.stop_need is None or r.core.stop_need["row"].get("answers"))
+    assert r.core.stop_need["limit_s"] == op.DETOUR_S
