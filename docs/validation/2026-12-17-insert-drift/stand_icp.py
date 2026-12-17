@@ -1,7 +1,7 @@
 """The A2M12's standing records: each scan matched (point-to-line ICP) to a map of the record's own first 60 scans; the pose's wander."""
 import sys,json,base64,math,numpy as np
 from forklift_core.sensors import scan_feed as sf
-from scipy.spatial import cKDTree
+from moving_slam import line_map
 D=sys.argv[1].rstrip("/")+"/"  # the folder of the standing records (data/a2m12_check, not in git)
 def load(f):
     out=[]
@@ -12,8 +12,7 @@ def load(f):
         keep=np.r_[True,np.diff(r)!=0]; out.append((h["ros_stamp_ns"]*1e-9,np.c_[r[keep]*np.cos(a[keep]),r[keep]*np.sin(a[keep])]))
     return out
 for f in sys.argv[2:]:
-    S=load(D+f); P=np.concatenate([p for _,p in S[:60]]); t=cKDTree(P); _,i=t.query(P,k=40); Q=P[i]-P[i].mean(1,keepdims=True)
-    C=np.einsum("nki,nkj->nij",Q,Q); w,v=np.linalg.eigh(C); N=v[:,:,0]; good=w[:,0]<0.05*w[:,1]
+    S=load(D+f); t,P,N,good=line_map([p for _,p in S[:60]])
     out=[]
     for ts,p in S[60:]:
         x=np.zeros(3)

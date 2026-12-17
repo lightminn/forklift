@@ -157,8 +157,11 @@ C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일
    아직 밖이고, '사람이 포크를 빼 주세요'라고 하면 안이다.
 3. **팔레트 놓기**: 포크 중심 간격을 19.0 cm 로 맞춘다. 포크는 **45.5 cm 쪽 면**으로 들어간다. 29.5 cm 쪽 면은 쓰지 않는다(다리 간격이
    12.0 cm 라 포크가 들어가지 않는다). 등록 전에 포크 중심 간격을 자로 한 번 잰다. 19.0 cm 에서 0.5 cm 넘게 다르면 다시 맞춘다.
-4. **1 일차에 천천히 직진하는 기록 한 번**(팔레트 접근 속도 0.06 m/s, 약 1.5 m, 원격조종, 스캔 기록 켠 채). 움직일 때 SLAM 이 얼마나
-   쏠리는지 뽑는다.
+4. **1 일차에 천천히 직진하는 기록**(약 8 분). ⑥ B 와 같은 카메라 설정(콘솔 카메라 끔)에서 `HW_PART=slow bash tools/hwday/jetson_steer_yaw.sh start 600` 으로
+   IMU 기록을 켜고, 원격조종 콘솔에서 조사 시작을 눌러 스캔도 남긴다. 20 초 가만히 → 0.06 m/s(팔레트 접근 속도)로 1.5 m 직진 → 20 초 가만히를
+   3 번 한다. 그동안 주변 사람과 물건은 움직이지 않는다. 끝나면 `... stop`, `HW_PART=slow ... fetch`. 판정(노트북):
+   `PYTHONPATH=src python docs/validation/2026-12-17-insert-drift/moving_slam.py <teleop.jsonl> <imu.jsonl>` 의 끝줄 `VERDICT` 를 총괄에 보낸다.
+   방향을 자이로로 잡을지는 2 일차 운영 전에 이 줄로 정한다(기준은 [계획](2026-12-17-insert-follow-slam.md) 2 절, 기본은 끔).
 5. **운영 실행의 시간 한도**: 지도에서 찍기(#959)가 들어간 main 은 생략해도 1 시간이다. 그보다 옛 트리로 돌리면 팔레트를 놓고 찍는 시간까지
    합쳐 약 22 분에 끝나 귀환 도중에 끊길 수 있으니, Jetson `~/.config/forklift-operating/env` 의 `OPERATING_EXTRA` 에 `--duration-s 3600` 을 더한다.
 
@@ -167,6 +170,9 @@ C14(운영 현장 줄 3 절, 약 20 분)는 재생 IMU 상한 PR 뒤에만 2 일
    모형 프로세스가 55 ms 멈춰 한 번 났다). 실차에서 얼마나 나는지 Jetson 에서 센다:
    `.venv/bin/python -c "$P; g=['ENCODER_GAP' in r['fault_flags'] for r in S]; d=[b['mcu_time_us']-a['mcu_time_us'] for a,b in zip(S,S[1:]) if a['boot_id']==b['boot_id']]; print('ENCODER_GAP', sum(b and not a for a,b in zip([False]+g,g)), '번, STATE 사이 최대', max(d)/1000, 'ms,', round(sum(d)/6e7,1), '분')" $R`
    0 번이 정상이다. 한 번이라도 나면 줄 전체를 총괄에 보낸다. 엔코더를 읽은 간격 자체는 기록에 없어, 최대값은 보드가 STATE 를 보낸 간격이다.
+8. **화면이 끊겼을 때**: 차는 선 채로 최대 10 초 동안 구동 허가가 켜져 있다. 그동안 차에 손대지 않는다. 물리 비상정지는 그대로 듣는다.
+9. **걸리는 시간**: 팔레트 하나에 13–15 분으로 잡는다(모의 주행 760·910 초, 그중 귀환이 약 6 분). 귀환이 느린 것은 고장이 아니다. 배터리는 시작 전에
+   충전하고, 팔레트 사이에 콘솔의 배터리 V 를 적는다.
 
 ### 운영 실행이 열리는 데 필요한 것 (main `fea65d600` 설정으로 `operating_preconditions` 를 돌린 거부 16 개; 그중 watch `current`·`wheel` 둘은 2026-12-12 부터 경고라 지금은 14 개)
 

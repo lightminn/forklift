@@ -36,8 +36,18 @@ of 10 mm for seconds is already too much for any of the three (the camera's re-m
 Receiving the SLAM slowly instead (``play_slow.py``, a low-pass of 1-5 s on the applied correction) is no better: leaning 10 mm for 3 s, 26 of
 108 over the margin followed, 25-46 slowly; with the gyro for the heading 10-15. It waits for the gyro's day-1 record.
 
-The held truck's A2M12 (``stand_icp.py``, three standing records of 2026-11-17 and 2026-12-07, 175 s each, ICP to the record's own map): a
-side sd of at most 1.4 mm and 0.05 deg, the 3 s mean within 1.2 mm and 0.06 deg -- no lean at a stand. Moving is not measured.
+The held truck's A2M12 (``stand_icp.py``, three standing records of 2026-11-17 and 2026-12-07, 175 s each, ICP to the record's own first 60
+scans): one stays within 0.3 mm and 0.02 deg over 3 s means; in the other two the match leans 5-7 mm for tens of seconds. Against a map of
+the whole record all stay within about 0.6 mm, so the lean comes from what the first minute's map lacks, not from the LiDAR's noise; what
+differed in the room is not identified. A standing lean of that size is inside the 45 mm margin. Moving is not measured.
+
+**The gyro for the heading is decided by the SLAM's lean, not by its drift.** ``gyro_drift.py``: with the SLAM received over 4 s behind it, a
+gyro off by up to 0.04 deg/s (0.8 deg over the insert) does not change the table. It helps where the SLAM leans for seconds (26 -> 10 of
+108) and is no better otherwise (the recorded error: median 22 mm against 11, none over the margin either way). Day 1's slow straights
+with the camera's IMU record give that lean: ``moving_slam.py TELEOP IMU`` prints the gyro's turn against the scans' from stand to stand, the
+matching's lean while rolling, and the table again with that lean. Its rule, set before the record: on only if at least 5 of 108 fewer
+starts go over 45 mm and the gyro is within 0.04 deg/s; else it stays off. On made-up records it found 8-9 mm of a 10 mm lean, 0.018 of a
+0.02 deg/s drift, and 0.2 mm with neither.
 
 ## 3. What changes
 
