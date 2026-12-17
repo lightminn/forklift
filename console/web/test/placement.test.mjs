@@ -300,7 +300,7 @@ test("a camera registration whose pose has not come is not drawn as found and st
 test("while a pallet is being moved the start waits for the vehicle to have it", () => {
   const at = (moving) => step(base(), { skipCamera: 4, moving }).buttons.find((b) => b.do === "start").off;
   assert.equal(at(true), true);
-  assert.match(step(base(), { skipCamera: 4, moving: true }).text, /옮긴 자리/);
+  assert.match(step(base(), { skipCamera: 4, moving: true }).text, /바꾼 내용/);
 });
 
 test("going on without the camera holds only for the placed pallet's own registration", () => {
