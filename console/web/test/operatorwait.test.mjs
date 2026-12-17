@@ -130,7 +130,7 @@ test("pressed while the connection is down: on as soon as it is back, however of
   const askLease = () => { const id = `x${++n}`; r.s.request("lease_request", {}, { requestId: id }); r.at(1500, () => r.s.forget(id)); };
   r.at(4000, () => {
     r.s.onMessage({ t: "welcome", api: "console/1", session_epoch: 3, capabilities: {} }); // the page asks again by itself
-    r.at(300, () => { r.s.onMessage({ t: "ack", request_id: r.sent.at(-1).request_id, lease_id: "L4" }); r.s.onMessage(held()); });
+    r.at(300, () => { r.s.onMessage({ t: "ack", request_id: r.sent.at(-1).request_id, lease_id: "L4" }); r.s.onMessage(held({ operator_wait: { ...WAIT, left_s: 2.9 } })); });
   });
   const done = r.go(askLease);
   assert.equal(await done, "");
@@ -156,7 +156,7 @@ test("[정지] goes out at the touch, and takes the press before it back", async
   const $ = (id) => (els[id] ??= { dataset: {}, textContent: "" });
   const stops = [];
   const r = rig({ lease_request: [] });
-  bindOperatorWait({ session: r.s, realAt: null }, { clientId: "a", askLease: () => r.s.request("lease_request"), rejectText: (x) => x, pressStop: (x) => stops.push(x), $ });
+  const w = bindOperatorWait({ session: r.s }, { clientId: "a", askLease: () => r.s.request("lease_request"), rejectText: (x) => x, pressStop: (x) => { w.cancel(); stops.push(x); }, $ });
   const done = els["op-wait-go"].onclick();
   els["op-wait-stop"].onpointerdown();
   els["op-wait-stop"].onclick({ detail: 1 });
@@ -165,4 +165,27 @@ test("[정지] goes out at the touch, and takes the press before it back", async
   r.s.onMessage(held());
   await done;
   assert.equal(r.sent.filter((m) => m.t === "mission_resume").length, 0);
+});
+
+test("the truck went on and waits again: the first press is not the second wait's", async () => {
+  const r = rig({}, { lease: "L1" });
+  r.at(2000, () => {
+    r.s.onDisconnect();
+    r.s.onMessage({ t: "welcome", api: "console/1", session_epoch: 3, capabilities: {} });
+    r.s.onMessage({ t: "ack", request_id: r.sent.at(-1).request_id, lease_id: "L2" });
+    r.s.onMessage(held({ control_gen: 11, operator_wait: { ...WAIT, left_s: 9.9, losses: 1 } })); // 4.7 s more than it had
+    r.s.onMessage({ t: "reject", request_id: r.sent[0].request_id, reason: "stale" });
+  });
+  assert.equal(await r.go(), "");
+  assert.equal(r.sent.filter((m) => m.t === "mission_resume").length, 1);
+});
+
+test("lost again in the same wait: its end stays, and the press still holds", async () => {
+  const r = rig({ mission_resume: [null, { t: "ack" }] }, { lease: "L1" });
+  r.at(2000, () => {
+    r.s.onMessage(held({ control_gen: 11, operator_wait: { ...WAIT, left_s: 5.2, losses: 2 } }));
+    r.s.onMessage({ t: "reject", request_id: r.sent[0].request_id, reason: "stale" });
+  });
+  assert.equal(await r.go(), "");
+  assert.equal(r.sent.filter((m) => m.t === "mission_resume").length, 2);
 });

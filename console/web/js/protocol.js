@@ -22,6 +22,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
   let leaseAsk = null; // the answer of the lease request under way, whoever asked: a second one would be refused
   let targets = null;
   let realStatus = null; // the real truck's real_status (5c-1), the newest of this session
+  let realStatusAt = null; // when it came, by this page's clock
   let realStatusLease = null; // the lease this console held when that status came (5c-1b: a status from before a
   // lease was taken back does not open the real panel's buttons)
   let benchState = null; // the bench console's bench_state (plan 2026-11-27 4.1), the newest of this session
@@ -120,6 +121,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
         const v = applyRealStatus(msg, epoch, clientId);
         if (!v.accepted) return;
         realStatus = msg;
+        realStatusAt = now();
         controlGen = v.controlGen;
         if (!v.leaseHeld) leaseId = null;
         realStatusLease = leaseId;
@@ -277,6 +279,9 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
     },
     get realStatus() {
       return realStatus;
+    },
+    get realStatusAt() {
+      return realStatusAt;
     },
     get realStatusLease() {
       return realStatusLease;

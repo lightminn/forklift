@@ -6,6 +6,7 @@ import { missionActive, onForks } from "./placement.js";
 export const LOST = "real:operator_lost";
 const IN_PALLET = ["insert", "withdraw"];
 const ASK_MS = 500;
+const ANOTHER_MS = 700; // an end this much later is another wait's: going on takes the truck longer than that
 // the connection, the control or its generation moved on under the request: asked again on the new one
 const MOVED = new Set(["stale", "no_lease", "stale_lease", "stale_control", "stale_epoch"]);
 
@@ -33,12 +34,14 @@ export function waitView(status, { clientId = null, ageS = 0 } = {}) {
 }
 
 // One press, good for as long as the truck waits: through a connection that breaks again, a late answer or a late
-// status. Resolves with what to tell the operator ("" when it was taken, or the wait is over).
+// status. Only for that wait: another one of the same mission, after the truck went on, needs its own press. Resolves with what to tell the operator ("" when it was taken, or the wait is over).
 export async function goOn(session, { askLease, rejectText, wanted = () => true, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), now = () => performance.now() }) {
   const id = session.realStatus?.mission?.mission_id;
-  const until = now() + 1000 * (session.realStatus?.operator_wait?.left_s ?? 0);
+  const endsAt = () => session.realStatusAt + 1000 * (session.realStatus?.operator_wait?.left_s ?? 0);
+  const until = endsAt();
   const left = () => until - now();
-  const waiting = () => wanted() && left() > 0 && Boolean(session.realStatus?.operator_wait) && session.realStatus.mission?.mission_id === id;
+  const waiting = () => wanted() && left() > 0 && Boolean(session.realStatus?.operator_wait) && session.realStatus.mission?.mission_id === id
+    && endsAt() < until + ANOTHER_MS;
   while (waiting()) {
     if (!session.hasLease) {
       // a reloaded or reconnected page is already asking: its answer is the one to use, a second ask is refused
@@ -62,7 +65,7 @@ export async function goOn(session, { askLease, rejectText, wanted = () => true,
 export function bindOperatorWait(m, { clientId, askLease, rejectText, pressStop, $ = (id) => document.getElementById(id) }) {
   let pending = false;
   let note = "";
-  let stopped = false; // a [정지] takes the press before it back
+  let stopped = false;
   $("op-wait-go").onclick = async () => {
     if (pending) return;
     pending = true;
@@ -75,12 +78,13 @@ export function bindOperatorWait(m, { clientId, askLease, rejectText, pressStop,
     }
   };
   // at the finger's touch: the strip can go away before it lifts, and then no click comes
-  const stop = () => { stopped = true; pressStop("console"); };
+  const stop = () => pressStop("console");
   $("op-wait-stop").onpointerdown = stop;
   $("op-wait-stop").onclick = (ev) => { if (ev.detail === 0) stop(); }; // the keyboard's
   return {
+    cancel() { stopped = true; }, // any STOP of this page takes the press before it back
     render() {
-      const v = waitView(m.session.realStatus, { clientId, ageS: m.realAt === null || m.realAt === undefined ? 0 : (performance.now() - m.realAt) / 1000 });
+      const v = waitView(m.session.realStatus, { clientId, ageS: (performance.now() - (m.session.realStatusAt ?? performance.now())) / 1000 });
       const box = $("op-wait");
       box.hidden = v === null;
       if (v === null) { note = ""; return; }

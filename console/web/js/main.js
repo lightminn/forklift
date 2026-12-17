@@ -530,6 +530,7 @@ function askDisarm() {
 }
 
 function pressStop(source) {
+  m.operatorWait?.cancel();
   m.queue.operatorAction("stop"); // mission queue plan D4: before anything else
   noteDisarmAsked();
   if (stopIsRefused(m.linkWelcome)) {
