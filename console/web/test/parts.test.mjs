@@ -169,6 +169,16 @@ test("drive_input_released goes only to a DEGRADE session (Codex impl review P2-
   assert.equal(releasedField(null, true), undefined);
 });
 
+test("a lift without its encoder is moved with R1 and L1 by eye (lift by drive time)", () => {
+  const lift = (o) => row(partsRows(parts({ lift: "missing", lift_jog: { lower: { available: true, why: null, active: false },
+    raise: { available: true, why: null, active: false, duty: 0.2 }, ...o } })), "lift").text;
+  assert.equal(lift({}), "없음 · R1 올리기 · L1 내리기(한 번에 3초) — 눈으로 보고 조작 · 높이 모름");
+  assert.match(lift({ raise: { available: true, active: true, duty: 0.25 } }), /^없음 · R1 올리는 중\(duty 0.25\)/);
+  assert.match(lift({ lower: { available: true, active: true } }), /L1 내리는 중/);
+  assert.match(lift({ raise: { available: false, why: "board_no_raise", active: false, duty: 0.15 } }),
+    /^없음 → 포크 꺼짐 · L1 로 내릴 수 있음/);
+});
+
 test("the lift row says the fork stands at an end and why a press waits (item 6)", () => {
   const j = (o) => ({ state: "keep", dir: 0, dirs: [-1, 1], why: null, at_end: null, settled: true, ...o });
   assert.match(row(partsRows(parts({ lift_jog: j({ at_end: "high", dirs: [-1] }) })), "lift").text,

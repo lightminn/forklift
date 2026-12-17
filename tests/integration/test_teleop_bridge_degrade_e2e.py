@@ -75,6 +75,38 @@ def test_no_kth_and_frozen_encoders_arm_drive_both_ways_and_stop(run, tmp_path):
     assert max(w for w, _ in rates) > 0.5 and min(w for w, _ in rates) < -0.5  # the plant turned both ways
 
 
+def test_r1_raises_and_l1_lowers_the_forks_without_the_lift_encoder(run, tmp_path):
+    """Lift by drive time (docs/plans/2026-12-17-lift-by-drive-time.md 3), through the firmware core: the lift KTH
+    invalid from the boot, R1 raises the model's forks at the file's duty for at most 3 s a press, L1 lowers them, the
+    wheels stand -- and the console's record gives hwday/lift_timed.py the two presses."""
+    axis = tmp_path / "axis.log"
+    r = run("--kth-invalid-at-ms", "H:0", "--axis-log", str(axis), floor=tb.no_scan, degrade=True)
+    r.b.core.lift_open_board = True  # the product string's ol=1, which a pty has none of
+    r.to_ready()
+
+    def hands(way):
+        return {"speed_ratio": 0.0, "lift_dir": way, "lift_input_released": way == 0, "drive_input_released": True}
+
+    def forks():
+        rows = [line.split() for line in axis.read_text().splitlines()]
+        return [float(f[3]) for f in rows if len(f) >= 9]
+
+    r.cycles(80, teleop=hands(0))
+    assert r.c.states[-1]["lift_dirs"] == [-1, 1]  # the console greys R1 out without the +1
+    n, duties = len(r.dev.sent), []
+    r.cycles(50, teleop=hands(1), until=lambda rec: duties.append(r.b.host.state.duty_e4[3]) and False)
+    assert max(duties) == pytest.approx(1500, abs=1), duties[-5:]
+    r.cycles(30, teleop=hands(0))
+    up = forks()[-1]
+    assert r.b.host.state.duty_e4[3] == 0 and up > forks()[0] + 0.003
+    r.cycles(50, teleop=hands(-1))
+    r.cycles(30, teleop=hands(0))
+    assert forks()[-1] < up - 0.001
+    r.cycles(250, teleop=hands(1))  # held past the board's 3 s
+    assert r.b.host.state.duty_e4[3] == 0
+    assert not r.nonzero(n) and r.b.host.state.mode == Mode.ARMED
+
+
 def test_no_scan_drives_under_the_cap_and_no_escape_is_offered(run):
     """A DEGRADE session with no scan source drives at the operator's cap (no_scan is unjudgeable); a wall behind
     at a stand offers no escape."""

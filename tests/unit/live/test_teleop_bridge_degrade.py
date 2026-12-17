@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from forklift_core.plant.lift_timed import LiftPress
 from forklift_core.live import real_teleop as rt
 from forklift_core.live.teleop_parts import TeleopParts, PartsConfig
 from forklift_core.mcu_link.messages import (
@@ -1717,12 +1718,13 @@ class LowerMcu(LiftMcu):
 
     def __init__(self, calib=CALIB, **kw):
         super().__init__(**kw)
-        self.calib, self.lowers = calib, []
+        self.calib, self.lowers, self.raises = calib, [], []
 
     def receive(self, msg, seq):
         super().receive(msg, seq)
         if isinstance(msg, Drive):
             self.lowers.append(msg.lift_lower)
+            self.raises.append(msg.lift_raise)
 
     def state(self):
         return replace(super().state(), vehicle_calibration=self.calib)
@@ -1769,6 +1771,107 @@ def test_l1_never_asks_to_lower_where_the_board_would_refuse(kw, why):
     r.run(20, teleop=lifting(-1, released=False))
     assert not any(isinstance(m, Drive) and m.lift_lower for _t, m in r.sent[n:])
     assert r.bridge.lift_view()["lower"]["why"] == why
+
+
+# ---------------------------------------------------------------- lift by drive time: R1 and L1 without the encoder
+def open_rig(press=None, **kw):
+    """A board with the open-loop press (``ol=1``) and no multi-turn lift: this vehicle.yaml never lowered before."""
+    r = Rig(mcu=LowerMcu(), arbiter_kw={"speed_unmeasured_ok": True},
+            bridge_kw={"parts": parts(), "kff": KFF, "duty_cap": 0.30, "lift_lower_calibration": None,
+                       "lift_press": press if callable(press) else (lambda: press or LiftPress()), **kw})
+    r.bridge.lift_open_board = True
+    armed(r)
+    r.mcu.faults = FaultFlag.LIFT_SENSOR_INVALID
+    r.run(60, teleop=lifting(0, released=True))
+    return r
+
+
+def drives(r, n):
+    return [m for _t, m in r.sent[n:] if isinstance(m, Drive)]
+
+
+def test_r1_raises_and_l1_lowers_a_lift_without_its_encoder_at_the_files_duty():
+    r = open_rig(LiftPress(up_duty=0.25, down_duty=0.1))
+    v = r.bridge.lift_view()
+    assert v["raise"] == {"available": True, "why": None, "active": False, "duty": 0.25} and v["lower"]["available"]
+    for way, flag, duty in ((1, "lift_raise", 0.25), (-1, "lift_lower", 0.1)):
+        n = len(r.sent)
+        r.run(20, teleop=lifting(way, released=False))
+        asked = [m for m in drives(r, n) if getattr(m, flag)]
+        assert asked and all(m.lift_m == pytest.approx(duty) and not m.lift_hold for m in asked)
+        assert not r.nonzero_sent(n)
+        v = r.bridge.lift_view()
+        assert v["raise"]["active"] == (way > 0) and v["lower"]["active"] == (way < 0)
+        n = len(r.sent)
+        r.run(5, teleop=lifting(0, released=True))
+        assert not any(m.lift_raise or m.lift_lower for m in drives(r, n)[1:])
+
+
+def test_the_boards_own_lowering_duty_and_a_motor_wired_the_other_way():
+    r = open_rig(LiftPress(up_duty=0.25))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert [m.lift_m for m in drives(r, n) if m.lift_lower] and all(m.lift_m == 0 for m in drives(r, n) if m.lift_lower)
+    r = open_rig(LiftPress(up_duty=0.25, reverse=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(1, released=False))
+    assert any(m.lift_lower and m.lift_m == pytest.approx(0.25) for m in drives(r, n))
+    assert not any(m.lift_raise for m in drives(r, n)) and r.bridge.lift_view()["raise"]["active"]
+
+
+def test_turning_the_press_round_needs_a_release():
+    r = open_rig()
+    r.run(10, teleop=lifting(1, released=False))
+    n = len(r.sent)
+    r.run(20, teleop=lifting(-1, released=False))
+    assert not any(m.lift_lower or m.lift_raise for m in drives(r, n)[1:])
+    r.run(3, teleop=lifting(0, released=True))
+    n = len(r.sent)
+    r.run(10, teleop=lifting(-1, released=False))
+    assert any(m.lift_lower for m in drives(r, n))
+
+
+def test_the_duty_is_read_again_at_every_arming():
+    now = {"press": LiftPress(up_duty=0.15)}
+    r = open_rig(lambda: now["press"])
+    now["press"] = LiftPress(up_duty=0.2)
+    n = len(r.sent)
+    r.run(10, teleop=lifting(1, released=False))
+    assert {round(m.lift_m, 3) for m in drives(r, n) if m.lift_raise} == {0.15}  # this arming keeps its own
+    r.bridge._read_press((99, 1))  # noqa: SLF001 -- the next arming
+    assert r.bridge.lift_view()["raise"]["duty"] == 0.2
+
+
+@pytest.mark.parametrize("way", (1, -1))
+def test_a_button_held_through_a_blocker_never_starts_by_itself(way):
+    """Codex PR 2 r1 P1-1: held while the wheels settle, the console not saying whether it was released."""
+    r = open_rig()
+    r.run(30, teleop={**lifting(0, released=True), "speed_ratio": 0.5})
+    n = len(r.sent)
+    held = lifting(way, released=None)
+    r.run(150, teleop=held)
+    assert not any(m.lift_raise or m.lift_lower for m in drives(r, n))
+    r.run(3, teleop=lifting(0, released=True))
+    r.run(10, teleop=held)
+    assert any(m.lift_raise or m.lift_lower for m in drives(r, n))
+
+
+def test_no_press_without_its_settings():
+    """Codex PR 2 r1 P1-2: a file never read says nothing about which way the motor turns."""
+    r = open_rig(lambda: None)
+    n = len(r.sent)
+    r.run(20, teleop=lifting(1, released=False))
+    assert not any(m.lift_raise or m.lift_lower for m in drives(r, n))
+    v = r.bridge.lift_view()
+    assert v["raise"]["why"] == v["lower"]["why"] == "lift_timed_unreadable" and v["raise"]["duty"] is None
+
+
+def test_r1_never_asks_an_older_board_to_raise():
+    r = lower_rig()
+    n = len(r.sent)
+    r.run(20, teleop=lifting(1, released=False))
+    assert not any(m.lift_raise for m in drives(r, n))
+    assert r.bridge.lift_view()["raise"]["why"] == "board_no_raise"
 
 
 def test_l1_lowers_with_a_warning_when_the_board_runs_another_calibration():

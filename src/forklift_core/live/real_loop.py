@@ -1590,6 +1590,11 @@ class RealLoop:
             "record_close_pending": sorted(c["cid"] for c in self._closes.values()
                                            if int(now_ns) - c["since_ns"] >= RECORD_CLOSE_SHOWN_NS),
             "relocalize_generation": core.relocalize_generation(),
+            # whether the SLAM would take a [재위치 확인] (mock day 29797: 12 s of slam_not_ready); False only while a seed
+            # is on its way and waiting helps, None where it would not (a seed cancelled by a move: declare again)
+            "relocalize_ready": (None if core.relocalize_generation() is None
+                                 else self._source_accepts("relocalize_confirm")
+                                 or (None if self._source_accepts("relocalize_declare") else False)),
             "operator_start": None if start is None else self._start_shown(a, reg_why=reg_why),
             # U3b-2: what the D5 confirmation bound (pallet, revision, relocalization generation, region), or None
             "operator_start_binding": None if start is None or start.binding is None else dict(start.binding),
@@ -1682,6 +1687,7 @@ class RealLoop:
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "plan_wait": self._plan_wait_view(self._t(now_ns)),
+            "blocked_wait": self.core.blocked_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
             "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
