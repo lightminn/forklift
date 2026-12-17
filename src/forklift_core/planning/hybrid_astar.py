@@ -238,6 +238,10 @@ class PlanResult:
     # expansions, wall time and whether its path was taken; carried through the joins that keep the search's path. None
     # when no rung ran, and then not recorded (replay_codec), as exit_prefix.
     margin_attempt: dict | None = field(default=None, metadata={"record_omit_default": True})
+    # The pallets that are not the target (other_pallets, docs/plans/2026-12-17-other-pallets-as-obstacles.md):
+    # "blocking" the ones a refused way touches, "close" the ones the observation's error could make it touch,
+    # "at_start" the ones the truck's outline already meets where the way starts. None: nothing to say, not recorded.
+    other_pallets: dict | None = field(default=None, metadata={"record_omit_default": True})
 
 
 def _wrap(angle):

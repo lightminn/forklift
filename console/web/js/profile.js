@@ -364,6 +364,7 @@ export const REJECT = {
   token_required: "이 요청은 연결 토큰이 있어야 합니다 · 콘솔을 다시 연결하세요",
   unknown_check: "모르는 검사 이름입니다",
   unknown_pallet: "등록 목록에 없는 팔레트입니다",
+  unknown_destination: "이 실행의 내려놓을 자리가 아닙니다",
   unknown_mission: "그 미션은 지금 미션이 아닙니다",
   unsupported: "이 차량이 지원하지 않는 요청입니다",
   stopping: "차가 멈추는 중입니다",

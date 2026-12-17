@@ -67,9 +67,6 @@ and only where ``late_approach_hold()`` holds (an A mission on the operator's ma
    ``docking_slam`` rows, held or followed; the gyro's raw samples of both as ``imu_gyro`` rows. Gyro, odometry and SLAM are compared offline,
    on the day-1 record: the camera's mounting and the gyro's bias are not calibrated, so no online check (lead: a warning at most).
 
-A separate commit: ``--duration-s`` omitted is an hour. The run's clock counts the operator's waits too, and at its budget (22 min on the mock
-days) it could end a slow return.
-
 Not changed: B, C, observed pallets, a run with D5 on, the put-down's hold and the withdraw (0.55 m held from a put-down the truck stands at).
 
 ## 4. Tests
