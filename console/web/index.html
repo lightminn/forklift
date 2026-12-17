@@ -180,7 +180,10 @@
         <section class="op-card" id="op-card" aria-live="polite"></section>
         <p class="op-left" id="op-left"></p>
         <section class="op-tools">
-          <div class="op-item" id="op-item-pallet"><div class="op-row"><button class="btn" id="op-place-pallet" type="button" aria-pressed="false">팔레트 놓기</button><button class="btn ghost" id="op-clear-pallet" type="button">지우기</button></div>
+          <div class="op-item" id="op-item-pallet"><div class="op-row"><button class="btn" id="op-place-pallet" type="button" aria-pressed="false">팔레트 놓기</button><button class="btn ghost" id="op-clear-pallet" type="button">지우기</button></div></div>
+          <div class="op-item"><form class="op-row" id="op-forks"><button class="btn" type="submit">포크에 끼운 팔레트를 여기로 등록</button><label>들어간 깊이 <input type="number" min="1" max="60" step="0.1" aria-label="포크가 들어간 깊이 cm"> cm</label></form>
+          <p class="hint" id="op-forks-note">45.5 cm 면으로 끼우고, 포크마다 좌우 틈이 같게 맞추세요</p></div>
+          <div class="op-item" id="op-item-pallet-kind">
           <div class="op-row"><label>종류 <select id="op-kind"></select></label><label>놓인 곳 <select id="op-support-pallet"></select></label></div></div>
           <div class="op-item" id="op-item-drop"><div class="op-row"><button class="btn" id="op-place-drop" type="button" aria-pressed="false">내려놓을 자리 놓기</button><button class="btn ghost" id="op-clear-drop" type="button">지우기</button></div>
           <div class="op-row"><label>놓을 곳 <select id="op-support-drop"></select></label></div></div>

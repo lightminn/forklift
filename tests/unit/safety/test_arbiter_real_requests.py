@@ -219,6 +219,20 @@ def test_a_place_names_its_item_and_a_pose_or_null(change, ok):
     assert (reply["t"] == "ack") is ok and len(calls) == int(ok), reply
 
 
+@pytest.mark.parametrize("change, ok", [
+    ({}, True), ({"item": "drop", "id": "D1"}, False), ({"pose": [3.0, 0.0, 0.0]}, False), ({"pose": None}, False),
+    ({"forks": {"depth_m": 0.0}}, False), ({"forks": {"depth_m": 1.2}}, False), ({"forks": {"depth_m": True}}, False),
+    ({"forks": {"depth_m": float("nan")}}, False), ({"forks": {"depth_m": "17"}}, False), ({"forks": {}}, False),
+    ({"forks": None}, False), ({"kind": 3}, False),
+])
+def test_a_place_on_the_forks_names_the_pallet_and_a_depth_alone(change, ok):
+    a, calls = real()
+    lease_id = tokened_lease(a)
+    reply = leased(a, "laptop", lease_id, "place", "r1", 0.1,
+                   **{"item": "pallet", "id": "P1", "forks": {"depth_m": 0.177}, **change})
+    assert (reply["t"] == "ack") is ok and len(calls) == int(ok), reply
+
+
 def test_a_place_without_its_pose_is_not_a_clear():
     a, calls = real()
     lease_id = tokened_lease(a)

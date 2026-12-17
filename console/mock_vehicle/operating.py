@@ -137,6 +137,10 @@ class OperatingVehicle(MockVehicle):
         t, pose = msg["t"], msg.get("pose")
         good = isinstance(pose, list) and len(pose) == 3 and all(
             isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose)
+        if t == "place" and "forks" in msg:
+            depth = msg["forks"].get("depth_m") if isinstance(msg["forks"], dict) else None
+            return (msg.get("item") == "pallet" and "pose" not in msg and isinstance(msg.get("id"), str)
+                    and isinstance(depth, (int, float)) and not isinstance(depth, bool) and 0 < depth <= 1)
         if t == "place":
             return (msg.get("item") in pc.ITEMS and isinstance(msg.get("id"), str) and (pose is None or good)
                     and msg.get("kind", "bundled") in KINDS and msg.get("support", "floor") in SUPPORTS)
@@ -262,6 +266,14 @@ class OperatingVehicle(MockVehicle):
             return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and msg["id"] != "P1":
             return self._reply(msg, reason="unknown_pallet")
+        forks = msg.get("forks")
+        if forks is not None:  # on the forks of the standing truck (plan 2026-12-17-register-on-forks)
+            if not self.stopped_confirmed:
+                return self._reply(msg, reason="not_still")
+            depth = KINDS[self.last_kind][1]
+            ahead = geometry_of(self.last_kind).axle_to_fork_tip_m - forks["depth_m"] + depth / 2
+            pose = [self.pose.x_m + ahead * math.cos(self.pose.yaw_rad), self.pose.y_m + ahead * math.sin(self.pose.yaw_rad),
+                    self.pose.yaw_rad]
         if pose is None:
             self.placed[item] = None
         else:
@@ -269,7 +281,8 @@ class OperatingVehicle(MockVehicle):
             if item == "pallet":
                 self.last_kind = kind
             self.placed[item] = {"id": msg["id"], "support": msg.get("support", "floor"),
-                                 "pose": [round(float(v), 4) for v in pose], **({"kind": kind} if item == "pallet" else {})}
+                                 "pose": [round(float(v), 4) for v in pose], **({"kind": kind} if item == "pallet" else {}),
+                                 **({"forks": dict(forks)} if forks else {})}
         self.placement_rev += 1
         self.targets_revision += 1
         self.start_bound = None

@@ -3,7 +3,7 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
-import { byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
+import { forksFields, forksNote, byCamera, candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
   placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
 const SENT_MS = 5000;
@@ -135,6 +135,14 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (btn.dataset.candidate) pick(btn.dataset.candidate);
     else act(btn.dataset.do, btn);
   });
+  $("op-forks").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const fields = forksFields(status(), ev.target.querySelector("input").value);
+    if (fields === null) return say("포크가 들어간 깊이를 cm 로 넣으세요");
+    [s.arm, s.local] = [null, null];
+    say("");
+    return ask("place", fields);
+  });
   for (const item of ["pallet", "drop"]) {
     $(`op-place-${item}`).onclick = () => { s.arm = s.arm === item ? null : item; say(""); };
     $(`op-clear-${item}`).onclick = () => place(item, null);
@@ -263,6 +271,11 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     $("op-check").hidden = !line || Boolean(s.local && s.drag);
     if (line) { $("op-check").textContent = line.text; $("op-check").dataset.tone = line.tone; }
     const on = editable();
+    $("op-forks").querySelector("button").disabled = !on;
+    const note = forksNote(st);
+    $("op-forks-note").textContent = note.text;
+    $("op-forks-note").dataset.tone = note.tone;
+    $("op-item-pallet-kind").hidden = !p.pallet;
     for (const item of ["pallet", "drop"]) {
       const now = p[item];
       const b = $(`op-place-${item}`);

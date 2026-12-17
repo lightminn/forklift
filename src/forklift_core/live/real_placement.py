@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import itertools
 import math
+import statistics
+from collections import deque
 
 from forklift_core.live import site_placements as sp
 from forklift_core.localization.slam_pose import compose
@@ -24,6 +26,20 @@ KIND_TEXT = {"bundled": "기본 제공 팔레트", "epal6": "유로 팔레트 EP
 
 def surface_label(surface_m: float) -> str:
     return "바닥" if surface_m == 0.0 else f"받침 {surface_m * 100:.0f} cm"
+
+
+FORKS_STAND_S = 3.0   # the truck stands this long before the pallet on its forks is registered ...
+FORKS_WINDOW_S = 5.0  # ... at the median of its map poses over the newest of it (the SLAM answers every scan, standing too)
+
+
+def median_pose(poses) -> tuple:
+    """The median of map poses (x, y, yaw), the yaw about the newest one, and how far they spread (m, rad)."""
+    ref = float(poses[-1][2])
+    col = [[float(p[0]) for p in poses], [float(p[1]) for p in poses],
+           [math.remainder(float(p[2]) - ref, math.tau) for p in poses]]
+    x, y, dyaw = (statistics.median(c) for c in col)
+    spread = math.hypot(max(col[0]) - min(col[0]), max(col[1]) - min(col[1])), max(col[2]) - min(col[2])
+    return (x, y, math.remainder(ref + dyaw, math.tau)), spread
 
 
 class MapPlacement:
@@ -53,6 +69,7 @@ class MapPlacement:
         self._putting: str | None = None  # the one of ``put`` the running mission put down, until the list has it
         self._seen: list | None = None  # where the camera's registration has the placed pallet, else None
         self._warn_due, self._warned = warning, None
+        self._stood, self._stood_of = deque(), None  # (time, map pose) of the stand going on (``_stand``)
         self.judge, self._first = judge, "pallet"  # PlacementJudge on an operating run; the item placed last
 
     # --- the items ---------------------------------------------------------------------------------------------
@@ -70,6 +87,8 @@ class MapPlacement:
         if item is not None:
             it = self.pallet if item == "pallet" else self.drop
             self._kept[item] = None if it is None else {k: it[k] for k in ("id", "kind", "support", "pose") if k in it}
+            if it is not None and "forks" in it:
+                self._kept[item]["by"] = "forks"  # the camera's search width comes back with it
         self._kept[sp.PUT] = [dict(p) for p in self.put]
         if self._writer is not None:
             self._writer.put(self._kept)
@@ -79,8 +98,8 @@ class MapPlacement:
         """``place``, after the loop's lease check: (refusal reason or None, the answer's fields)."""
         if loop.core.commands.status in loop.MISSION_ACTIVE:
             return "mission_active", {}
-        item, pose = msg["item"], msg["pose"]
-        if item == "pallet" and pose is None and any(p["id"] == msg["id"] for p in self.put):
+        item, pose, forks = msg["item"], msg.get("pose"), None
+        if item == "pallet" and "pose" in msg and pose is None and any(p["id"] == msg["id"] for p in self.put):
             self.put = [p for p in self.put if p["id"] != msg["id"]]  # the operator took it away
             self.rev += 1
             self._sync_put(loop)
@@ -90,16 +109,57 @@ class MapPlacement:
             return "unknown_pallet" if item == "pallet" else "unknown_destination", {}
         if msg.get("support", self._support(item)) != self._support(item) or msg.get("kind", self.kind) != self.kind:
             return "unsupported", {}  # another kind or height needs another geometry (plan PR-7)
+        if "forks" in msg:
+            refused, found = self._on_forks(loop, float(msg["forks"]["depth_m"]))
+            if refused is not None:
+                return refused, {}
+            pose, forks = found["pose"], found["forks"]
         fields = {}
         self._first = item
         if item == "drop":
             self.place_drop(loop, pose)
         else:
-            why, fields = self.place_pallet(loop, pose)
+            # on the forks the pose is the truck's own, nearer than a pick by hand: the taped search width
+            why, fields = self.place_pallet(loop, pose, source="map" if forks is None else "site")
             if why is not None:
                 return why, {}
+            if forks is not None:
+                self.pallet["forks"] = forks
+                fields = {**fields, "pose": list(self.pallet["pose"]), "forks": dict(forks)}
         self._save(item)
         return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision), **fields}
+
+    def _on_forks(self, loop, depth_m: float) -> tuple:
+        """The pallet a person set squarely on the standing truck's forks, ``depth_m`` in (plan 2026-12-17-register-on-
+        forks): (refusal or None, its centre's map pose and what it came from). The truck is the ruler: a SLAM error that
+        is the same here when the forks come back cancels."""
+        if loop.rear_in_map() is None:
+            return "relocalize_required", {}
+        if loop.still_since_ns is None:
+            return ("slam_stale" if loop.stand_since_ns is not None else "not_still"), {}
+        if not self._stood or self._stood[-1][0] - self._stood[0][0] < FORKS_STAND_S - 1e-6:
+            return "stand_short", {}
+        poses = [p for _, p in self._stood]
+        (x, y, yaw), (spread_m, spread_rad) = median_pose(poses)
+        last = poses[-1]  # the correction the truck takes as it starts to move: how far the place was still moving
+        ahead = float(loop.core.geometry.axle_to_fork_tip_m) - depth_m + self.size[0] / 2
+        return None, {"pose": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw],
+                      "forks": {"depth_m": depth_m, "stood_s": round(self._stood[-1][0] - self._stood[0][0], 2),
+                                "spread_m": round(spread_m, 4), "spread_rad": round(spread_rad, 5),
+                                "moving_m": round(math.hypot(last[0] - x, last[1] - y)
+                                                  + ahead * abs(math.remainder(last[2] - yaw, math.tau)), 4)}}
+
+    def _stand(self, loop, t: float) -> None:
+        """The map poses of the stand going on, the newest ``FORKS_WINDOW_S``, on the newest correction (what the
+        tracker keeps back at a stand is taken once the truck moves)."""
+        rear = loop.rear_received()
+        if rear is None or loop.still_since_ns is None or loop.still_since_ns != self._stood_of:
+            self._stood.clear()
+        self._stood_of = loop.still_since_ns
+        if rear is not None and loop.still_since_ns is not None:
+            self._stood.append((float(t), tuple(float(v) for v in rear)))
+            while self._stood[-1][0] - self._stood[0][0] > FORKS_WINDOW_S:
+                self._stood.popleft()
 
     def place_pallet(self, loop, pose, *, source: str = "map") -> tuple:
         """The pallet put at ``pose`` (None: taken off the map) and registered there: the range, what was seen under
@@ -239,7 +299,8 @@ class MapPlacement:
         if pallet is None:
             self.place_pallet(loop, None)
         else:
-            self.place_pallet(loop, pallet, source="map" if "pallet" in saved else "site")
+            by_hand = "pallet" in saved and saved["pallet"].get("by") != "forks"
+            self.place_pallet(loop, pallet, source="map" if by_hand else "site")
         for item, it in (("pallet", self.pallet), ("drop", self.drop)):
             if it is not None and item in saved:
                 it["restored"] = True  # put there in an earlier run: the page says so until it is placed again
@@ -279,6 +340,7 @@ class MapPlacement:
     def tick(self, loop, t: float) -> None:
         """Once a tick, before ``real_status``: a pallet taken off the forks by hand leaves the map, and after a mission
         the placed spots are what the list says again."""
+        self._stand(loop, t)
         if self.pallet is not None and loop.core.targets.pallets[self.pallet_id].state in ("delivered", "unlocated"):
             self._leave()
         if loop.core.commands.status not in loop.MISSION_ACTIVE:

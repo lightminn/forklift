@@ -8,7 +8,7 @@ import math
 import pytest
 
 from console.mock_vehicle.core import Config
-from console.mock_vehicle.operating import OperatingVehicle
+from console.mock_vehicle.operating import OperatingVehicle, geometry_of
 
 
 class Rig:
@@ -91,6 +91,19 @@ def test_a_bad_spot_is_kept_and_says_why_and_where_to(rig):
     p = rig.status()["placement"]
     assert p["pallet"]["pose"] == [5.2, 5.2, 0.0]
     assert (p["check"]["state"], p["check"]["reason"]) == ("bad", "on_wall") and p["check"]["move"]
+
+
+def test_the_pallet_on_the_forks_goes_where_the_truck_stands(rig):
+    rig.run(1.5)
+    got = rig.ask("place", item="pallet", id="P1", forks={"depth_m": 0.177})
+    assert got["t"] == "ack", got
+    rig.run(0.1)
+    p, at = rig.status()["placement"], rig.v.pose
+    x, y, yaw = p["pallet"]["pose"]
+    assert math.hypot(x - at.x_m, y - at.y_m) == pytest.approx(geometry_of("bundled").axle_to_fork_tip_m - 0.177 + p["kinds"][0]["depth_m"] / 2, abs=0.01)
+    assert yaw == pytest.approx(at.yaw_rad, abs=1e-3) and p["pallet"]["forks"] == {"depth_m": 0.177}
+    assert p["check"]["reason"] == "on_truck"  # the page says to back out instead
+    assert rig.ask("place", item="drop", id="D1", forks={"depth_m": 0.177})["reason"] == "invalid"
 
 
 def test_both_placed_shows_the_route_and_clearing_removes_it(rig):

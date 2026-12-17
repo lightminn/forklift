@@ -358,6 +358,7 @@ export const REJECT = {
   "case_a:": "승인된 배치·경로(사례 A)가 아닙니다",
   not_disarmed: "DISARM 이 아직 확인되지 않았습니다",
   not_still: "차가 멈춰 있지 않습니다",
+  stand_short: "차가 3 초 넘게 서 있어야 합니다 · 잠시 뒤 다시 누르세요",
   stale_operator_request: "그 확인 요청은 이미 바뀌었습니다 · 화면을 다시 보세요",
   stale_recovery: "그 현장 복구 번호는 지금 것이 아닙니다",
   state_unknown: "차량 상태를 알 수 없습니다",
