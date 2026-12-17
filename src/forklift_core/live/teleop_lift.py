@@ -42,6 +42,7 @@ LIFT_SETTLE_GIVE_UP_S = 2.0
 H_CHANNEL = 3  # duty_e4: 0 L, 1 R, 2 M, 3 H
 
 KEEP, JOG, HOLD = "keep", "jog", "hold"
+OPEN_LOOP = ("lower", "raise")  # LiftStep modes whose lift_m is the press's duty, no height
 
 
 def teleop_lift_ends(lift_cfg) -> tuple[float, float]:
@@ -78,6 +79,12 @@ def multiturn_board(usb_product) -> bool:
     return LIFT_MT_TAG in str(usb_product or "").split()
 
 
+def open_press_board(usb_product) -> bool:
+    """Whether a USB product string names an image that raises and lowers a lift without its sensor (``ol=1``, lift by
+    drive time; the lift=mt images from before it lower only)."""
+    return "ol=1" in str(usb_product or "").split()
+
+
 def _seq_before(a: int, b: int) -> bool:
     """16-bit sequence ``a`` is before ``b``."""
     return ((int(a) - int(b)) & 0xFFFF) >= 0x8000
@@ -93,7 +100,7 @@ def _newest(a, b):
 @dataclass(frozen=True)
 class LiftStep:
     lift_m: float
-    mode: str  # "keep", "target" or "lower" (make_command's lift_mode; lower: the L2a-2 open-loop lowering)
+    mode: str  # "keep", "target", "lower" or "raise" (make_command's lift_mode; the last two open loop)
     wheels_zero: bool  # the wheels stay at 0 this cycle (jogging or settling)
     jog: bool  # this cycle's frame is a jog frame
     ended: bool  # a jog ended this cycle: its frames still queued or being written must not reach the board
