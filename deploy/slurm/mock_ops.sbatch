@@ -83,6 +83,8 @@ mkdir -p "$SLAM_BUNDLE_ROOT" "$HOME/.config"/forklift-{console,teleop,operating,
 echo 'lidar_device: /dev/serial/by-id/none' > "$HOME/.config/forklift-station/station.yaml"
 for m in teleop operating; do cp deploy/jetson/${m}_console_run.sh "$HOME/.config/forklift-$m/"; done
 # --- the world (the model MCU, the LiDAR), alive to the end
+# its settings first: an entry a day before left may be of a form this code refuses
+[ -z "${MOCK_PLAY_ENTRY:-}" ] || run "$HERE/truck_config.py" play || { echo "the play entry was not written"; exit 1; }
 read -r -a margs <<< "${MOCK_ARGS:-}"
 PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
   > "$J/log/world.log" 2>&1 & pids+=($!)

@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / "tools" / "hwday"
@@ -161,3 +162,36 @@ def test_every_request_of_the_day_asks_whose_hub_it_is_and_taken_ports_start_not
     assert OWN.index("the ports are taken") < OWN.index("world.py")
     asks = [x for x in OWN.splitlines() if "person.py\"" in x or "person_two.py\"" in x]
     assert len(asks) == 4 and all(" asked " in x for x in asks), asks
+
+
+def test_the_days_play_entry_is_written_anew_before_the_world_reads_it(tmp_path):
+    """A packed day's entry was of the form before the last change and the world refused the file (ws1 29945)."""
+    lines = OWN.splitlines()
+    entry = next(k for k, x in enumerate(lines) if 'truck_config.py" play' in x)
+    assert entry < next(k for k, x in enumerate(lines) if 'world.py" "$W"' in x)
+    repo = tmp_path / "repo"
+    for d in ("src", "tools", "config", "sim/models/dls08_measured", "tests"):
+        shutil.copytree(REPO / d, repo / d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    f = repo / "config/real/vehicle.yaml"
+    d = yaml.safe_load(f.read_text())
+    d["steering_control"]["play_compensation"] = {
+        "mode": "fixed", "half_up_rad": 0.045, "half_down_rad": 0.045, "full_play_upper_rad": 0.117, "mechanism_end_rad": 0.529,
+        "conditions": ["unloaded_forward"], "provenance": {"source": "seen", "measured": True, "until": "remeasured"},
+        "evidence": {"record": "mock day", "e_up_rad": 0.045, "e_down_rad": 0.045, "cross_check": None, "lead_agreement": "mock"}}
+    f.write_text(yaml.safe_dump(d, sort_keys=False))
+    load = "import sys; from forklift_core.plant.real_vehicle import load_real_vehicle as l; l(sys.argv[1])"
+    env = {**os.environ, "PYTHONPATH": str(repo / "src"), "MOCK_PLAY_ENTRY": "unmeasured:0.045"}
+    assert subprocess.run([sys.executable, "-c", load, str(f)], env=env, capture_output=True).returncode != 0
+    p = subprocess.run([sys.executable, str(repo / "tests/integration/mock_day/truck_config.py"), "play"], env=env, cwd=repo,
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    p = subprocess.run([sys.executable, "-c", load, str(f)], env=env, capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+
+
+def test_looking_for_what_is_left_says_nothing_of_others_processes():
+    """Hundreds of "Permission denied" hid why the day stopped (ws1 29945)."""
+    text = (REPO / "tools/hwday/mock_timing.sh").read_text()
+    fn = text[text.index("left() {"):text.index("\n}\n", text.index("left() {")) + 3]
+    p = subprocess.run(["bash", "-c", f"m=/nowhere\n{fn}\nleft"], capture_output=True, text=True, timeout=60)
+    assert p.stdout == "" and p.stderr == "", p.stderr[:300]

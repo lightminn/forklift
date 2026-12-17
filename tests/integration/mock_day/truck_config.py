@@ -4,6 +4,7 @@ numbers and say ``measured`` -- what the day-1 sheet will fill. No judgement cod
 repository that is committed from: it refuses a folder with a .git.
 
     python truck_config.py day1                 config/real measured, the LiDAR's timing bound given
+    python truck_config.py play                 ``MOCK_PLAY_ENTRY`` alone, before anything reads vehicle.yaml
     python truck_config.py s10 BUNDLE_ROOT      after the registration: config/real/s10_preconditions.yaml filled for
                                                 the registered site (current_site.json)
 """
@@ -76,12 +77,20 @@ def play_entry(half_rad: float) -> None:
 
 def unmeasured_play_entry(half_rad: float) -> None:
     """``MOCK_PLAY_ENTRY=unmeasured:0.045``: the order sheet's fallback, as its own command prints it."""
+    d = yaml.safe_load((REAL / "vehicle.yaml").read_text())
+    if d["steering_control"].pop("play_compensation", None) is not None:  # of an older form the command refuses the file
+        (REAL / "vehicle.yaml").write_text(yaml.safe_dump(d, sort_keys=False))
     out = subprocess.run([sys.executable, str(REPO / "tools/play_compensation_entry.py"), "--unmeasured", str(half_rad),
                           "--record", "mock day", "--lead", "mock day", "--source", "seen_2026_12_08"],
                          capture_output=True, text=True, check=True, env={**os.environ, "PYTHONPATH": str(REPO / "src")})
-    d = yaml.safe_load((REAL / "vehicle.yaml").read_text())
     d["steering_control"].update(yaml.safe_load(out.stdout))
     (REAL / "vehicle.yaml").write_text(yaml.safe_dump(d, sort_keys=False))
+
+
+def play_from_environment() -> None:
+    if os.environ.get("MOCK_PLAY_ENTRY"):
+        kind, _, half = os.environ["MOCK_PLAY_ENTRY"].rpartition(":")
+        (unmeasured_play_entry if kind == "unmeasured" else play_entry)(float(half))
 
 
 class Truck(op.Site):
@@ -103,10 +112,10 @@ def main() -> int:
         return 2
     if sys.argv[1:] == ["day1"]:
         day1()
+    elif sys.argv[1:] == ["play"]:
+        play_from_environment()
     elif len(sys.argv) == 3 and sys.argv[1] == "s10":
-        if os.environ.get("MOCK_PLAY_ENTRY"):
-            kind, _, half = os.environ["MOCK_PLAY_ENTRY"].rpartition(":")
-            (unmeasured_play_entry if kind == "unmeasured" else play_entry)(float(half))
+        play_from_environment()
         truck = Truck(sys.argv[2])
         truck.write_record(truck.full_record())
         (Path(os.environ["MOCK_DAY_BENCH"]).parent / "truck_s10.yaml").write_bytes(truck.record.read_bytes())

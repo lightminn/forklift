@@ -39,7 +39,7 @@ export VENV_PY="$PY"
 left() {  # the processes of this day: its HOME is in their environment
   local p
   for p in /proc/[0-9]*; do
-    [ "${p#/proc/}" != $$ ] && tr '\0' '\n' < "$p/environ" 2> /dev/null | grep -qE "^HOME=$m/day/home$" && echo "${p#/proc/}"
+    [ "${p#/proc/}" != $$ ] && { tr '\0' '\n' < "$p/environ"; } 2> /dev/null | grep -qE "^HOME=$m/day/home$" && echo "${p#/proc/}"
   done
 }
 day() {
