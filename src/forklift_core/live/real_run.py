@@ -302,6 +302,13 @@ def play_outline_envelope(comp, steering, stopping, *, envelope_m: float, footpr
     return None, max(float(envelope_m), play_outline_deviation_m(comp, steering, stopping, **kw))
 
 
+# With the play compensation on, the planner first looks for a way this far inside the AUTO steering range, then at the
+# whole of it (PlannerConfig.margin_ratio, docs/plans/2026-12-11-mission-curvature-ladder.md): planned on the range's end
+# the follower has nothing left for an entry a little off the truck's play (lead 2026-12-17,
+# docs/validation/2026-12-17-curvature-room).
+PLAN_STEER_ROOM_RAD = 0.02
+
+
 def planning_settings(data: dict, kin) -> tuple:
     """(settings, planner config, curvature cap): every cap is the steering's command range (the map's ends drawn in
     by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a)."""
@@ -312,7 +319,12 @@ def planning_settings(data: dict, kin) -> tuple:
     settings = {k: data[k] for k in ("lift_target_m", "lift_rate_mps", "drive_acceleration_mps2",
                                      "withdraw_speed_mps")}
     settings.update(steering_command_rate_rad_s=kin.steering_rate_rad_s, tracker_curvature_inv_m=cap)
-    return settings, pm.make_transport_planner_config(curvature_limit_inv_m=cap), cap
+    ratio = {}
+    if getattr(kin, "play", None) is not None:
+        s = kin.cfg.steering
+        room = min(float(s.curvature(s.angle(cap) - PLAN_STEER_ROOM_RAD)), -float(s.curvature(s.angle(-cap) + PLAN_STEER_ROOM_RAD)))
+        ratio = {"margin_ratio": room / cap}
+    return settings, pm.make_transport_planner_config(curvature_limit_inv_m=cap, **ratio), cap
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases

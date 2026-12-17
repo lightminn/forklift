@@ -221,3 +221,20 @@ def test_an_unmeasured_entry_widens_the_permits_outline_by_its_error_a_measured_
     assert why.startswith("play_compensation_outline:") and envelope == 0.01
     small = {**entry()["evidence"], "e_up_rad": 0.005, "e_down_rad": 0.004}
     assert play_outline_envelope(play_for_vehicle(entry(evidence=small), v), v.steering, STOP, **kw) == (None, 0.01)
+
+
+def test_with_the_compensation_on_the_planner_first_tries_0_02_rad_inside_the_auto_cap():
+    """docs/validation/2026-12-17-curvature-room: planned at the cap itself, an entry 0.0135 short left run 29709's return
+    26 cm off with the motor on its stop all along the last leg. The follower keeps the whole range."""
+    from forklift_core.live.real_run import planning_settings
+    from forklift_core.plant.kinematics import RealKinematics
+
+    data = {"lift_target_m": 0.1, "lift_rate_mps": 0.05, "drive_acceleration_mps2": 0.1, "withdraw_speed_mps": 0.05}
+    _, bare, cap = planning_settings(data, RealKinematics(_load()))
+    assert bare.margin_ratio is None and bare.curvature_limit_inv_m == cap
+    v = _load(entry())
+    settings, planner, cap_on = planning_settings(data, RealKinematics(v))
+    assert planner.curvature_limit_inv_m == cap_on == settings["tracker_curvature_inv_m"] == cap
+    s = v.steering
+    assert planner.margin_ratio * cap == pytest.approx(min(s.curvature(s.angle(cap) - 0.02), -s.curvature(s.angle(-cap) + 0.02)))
+    assert 0.9 < planner.margin_ratio < 0.92
