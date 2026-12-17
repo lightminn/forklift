@@ -118,6 +118,29 @@ def test_the_second_load_keeps_the_firsts_delay_and_battery():
     assert got["up_mps"] == pytest.approx(0.0187 * 12 / 11, rel=0.03)  # the speed it would have at 12 V
 
 
+def test_a_skip_outside_the_pick_is_refused(site, capsys):
+    """Codex PR 2 r2 P2-1: ignored, the press that met the top stayed in at 21 % too slow a speed."""
+    rec, heights, out = site
+    before = out.read_text()
+    assert tool.main([str(rec), "--yaml", str(out), "--pick", "0-4", "--skip", "7", "--height-cm", heights, "--load",
+                      "empty", "--write"]) == 2
+    assert "--skip" in capsys.readouterr().err and out.read_text() == before
+
+
+def test_every_press_is_fitted_at_its_own_battery():
+    """Codex PR 2 r2 P2-2: as the estimator drives it -- the misfit shown is the stored model's at each voltage."""
+    def press(i, way, s, v):
+        return tool.Press(index=i, t_s=0.0, way=way, driven_s=s, duty=0.2, current_ma=None, battery_v=v)
+
+    runs = [(1, 1, 10.0), (1, 2, 10.0), (1, 3, 10.0), (-1, 1, 12.0), (-1, 2, 12.0), (-1, 3, 12.0)]
+    heights = [0, 4, 12, 24, 21, 15, 6]
+    got = tool.fit([press(i, *r) for i, r in enumerate(runs)], heights)
+    v = {1: got["up_mps"], -1: got["down_mps"]}
+    worst = max(abs(abs(b - a) - v[w] * 100 * s * u / got["battery_v"])
+                for (w, s, u), a, b in zip(runs, heights, heights[1:]))
+    assert got["residual_cm"] == pytest.approx(worst, abs=1e-6) and worst < 0.01
+
+
 def test_without_write_the_file_stays(site):
     rec, heights, out = site
     before = out.read_text()

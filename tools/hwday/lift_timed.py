@@ -33,7 +33,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from forklift_core.mcu_link.battery import battery_volts, load_battery_scale  # noqa: E402
-from forklift_core.plant.lift_timed import DUTY_TOL_E4, LIFT_TIMED_YAML, REPORT_GAP_US, parse_lift_timed  # noqa: E402
+from forklift_core.plant.lift_timed import (  # noqa: E402
+    DUTY_TOL_E4, LIFT_TIMED_YAML, REPORT_GAP_US, VOLTS_RATIO, parse_lift_timed,
+)
 
 H = 3
 MIN_PRESS_S = 0.1
@@ -105,17 +107,26 @@ def fit(presses: list[Press], heights_cm: list[float], *, skip=(), delay_s: floa
     delay and the battery the other load was measured with -- one of each is stored, so the speeds are fitted to them."""
     if len(heights_cm) != len(presses) + 1:
         raise ValueError(f"누름 {len(presses)}번에는 높이가 {len(presses) + 1}개 필요합니다(처음 높이 포함): {len(heights_cm)}개")
+    used = [p for p in presses if p.index not in skip]
+    volts = [p.battery_v for p in used if p.battery_v is not None]
+    ref = ref_v if ref_v is not None else statistics.median(volts) if volts else None
+
+    def rate(p):  # the battery's share of a press's speed, as the estimator takes it
+        return 1.0 if ref is None or p.battery_v is None else min(max(p.battery_v / ref, VOLTS_RATIO[0]), VOLTS_RATIO[1])
+
     speeds, delays, ways = {}, [], []
     for way, name in ((1, "up"), (-1, "down")):
-        pts = [(p.driven_s, way * (b - a) / 100.0) for p, a, b in zip(presses, heights_cm, heights_cm[1:]) if p.way == way and p.index not in skip]
+        pts = [(p.driven_s, way * (b - a) / 100.0, rate(p)) for p, a, b in zip(presses, heights_cm, heights_cm[1:])
+               if p.way == way and p.index not in skip]
         ko = "올림" if way > 0 else "내림"
-        if len(pts) < 2 or max(t for t, _ in pts) - min(t for t, _ in pts) < SPREAD_MIN_S:
+        if len(pts) < 2 or max(x[0] for x in pts) - min(x[0] for x in pts) < SPREAD_MIN_S:
             raise ValueError(f"{ko}: 길이가 {SPREAD_MIN_S} 초 넘게 다른 누름이 둘 이상 필요합니다")
-        duties = [p.duty for p in presses if p.way == way and p.index not in skip]
+        duties = [p.duty for p in used if p.way == way]
         if max(duties) - min(duties) > DUTY_TOL_E4 / 1e4:
             raise ValueError(f"{ko}: 고른 누름의 duty 가 서로 다릅니다 {sorted(set(duties))}")
-        mt, mh = (sum(x) / len(pts) for x in zip(*pts))
-        v = sum((t - mt) * (h - mh) for t, h in pts) / sum((t - mt) ** 2 for t, _ in pts)
+        even = [(t, h / r) for t, h, r in pts]  # what it would have moved at the reference battery
+        mt, mh = (sum(x) / len(even) for x in zip(*even))
+        v = sum((t - mt) * (h - mh) for t, h in even) / sum((t - mt) ** 2 for t, _ in even)
         if not v > 0:
             raise ValueError(f"{ko}: 오래 누를수록 더 움직이지 않았습니다. 줄자 값과 누름 번호를 확인하세요")
         speeds[f"{name}_duty"] = statistics.median(duties)
@@ -124,16 +135,12 @@ def fit(presses: list[Press], heights_cm: list[float], *, skip=(), delay_s: floa
     delay = sum(delays) / 2 if delay_s is None else delay_s
     residual = []
     for name, pts in ways:  # each way again with the one delay that is stored; the misfit shown is that model's
-        on = [(max(0.0, t - delay), h) for t, h in pts]
+        on = [(max(0.0, t - delay) * r, h) for t, h, r in pts]
         speeds[name] = sum(t * h for t, h in on) / sum(t * t for t, _ in on)
         residual += [abs(h - speeds[name] * t) for t, h in on]
-    volts = [p.battery_v for p in presses if p.battery_v is not None]
-    now_v = statistics.median(volts) if volts else None
-    if ref_v is not None and now_v is not None:
-        speeds["up"], speeds["down"] = (speeds[k] * ref_v / now_v for k in ("up", "down"))
     return {"up_mps": speeds["up"], "down_mps": speeds["down"], "up_duty": speeds["up_duty"],
             "down_duty": speeds["down_duty"], "start_delay_s": delay,
-            "battery_v": now_v if ref_v is None else ref_v, "residual_cm": max(residual) * 100.0}
+            "battery_v": ref, "residual_cm": max(residual) * 100.0}
 
 
 def _num(v, nd: int) -> str:
@@ -215,6 +222,8 @@ def main(argv=None) -> int:
             if a.pick != list(range(a.pick[0], a.pick[0] + len(a.pick))):
                 raise ValueError("--pick 은 이어진 번호여야 합니다(빠진 누름이 움직인 만큼이 다음 누름에 섞입니다). "
                                  "끝에 닿은 누름도 높이를 적고 --skip 번호로 빼세요")
+            if set(a.skip) - set(a.pick):
+                raise ValueError(f"--skip 번호가 --pick 안에 없습니다: {sorted(set(a.skip) - set(a.pick))}")
             other = data["loaded" if a.load == "empty" else "empty"]
             got = fit([presses[i] for i in a.pick], a.height_cm, skip=a.skip,
                       delay_s=data["start_delay_s"] if other else None, ref_v=data["battery_v"] if other else None)
