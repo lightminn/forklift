@@ -663,6 +663,10 @@ def s10a_refusal(cfg: S10AConfig, loaded_map_id: str | None) -> list[str]:
 
 # --- readiness (design 6) ------------------------------------------------------------------------------------------
 SLAM_MAX_AGE_S = 0.5  # a reply that computed a pose, at most this old (provisional, PR 7 measures the link)
+SLAM_SAME_CORRECTION = 1e-6  # m and rad: a correction this near the applied one is the same one (rounding alone)
+# the same while the truck stands (m, rad): three steps of slam_toolbox's 10 mm search. Seen on a still truck: 10 mm and
+# 0.4 deg on the desk's A2M12 (2026-12-07 records through slam_toolbox), 22 x 14 mm and 0.13 deg on the model (2026-12-17)
+SLAM_STAND_CORRECTION = (0.03, math.radians(0.5))
 HOLD_MAX_M = 1.5  # the travel a mission's hold may cover before it is no longer trusted (provisional)
 SCAN_MAX_AGE_S = 0.35  # the installed snapshot's newest scan (the real layer's free_max_age_s)
 

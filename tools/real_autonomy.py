@@ -41,6 +41,7 @@ from forklift_core.hostclock import PairClock, mono_ns  # noqa: E402
 from forklift_core.live.real_run import map_occupancy, mission_geometry  # noqa: E402,F401 -- re-exported (tests)
 from forklift_core.live.real_loop import mission_counts  # noqa: E402 -- the end record's F1/validation counts
 from forklift_core.live.handover_gate import HandoverGate, write_close_verdict, write_end_reason  # noqa: E402
+from forklift_core.live.signal_stop import SignalStop  # noqa: E402
 
 EXIT_FAILED = 1
 SLAM_LAUNCH = "launch"  # --slam-bridge launch (or omitted): the operating run starts its own bridge
@@ -400,7 +401,7 @@ def run_real(args, *, transport_factory=None, owner_factory=None) -> int:
         return 2
     run_id = new_run_id()
     factory = transport_factory or _operating_factory(rlt, run_id)
-    stop = threading.Event()
+    stop = SignalStop()
     old = {s: signal.signal(s, lambda *_: stop.set()) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
         out_dir = Path(args.out_dir)
@@ -1493,7 +1494,7 @@ def run_hil(args) -> int:
     if refused:
         _write({"run": False, "refused": refused, "opened": []}, None)
         return 2
-    stop = threading.Event()
+    stop = SignalStop()
     old = {s: signal.signal(s, lambda *_: stop.set()) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
         return _run_hil(args, rlt, stop, model_args, injections)

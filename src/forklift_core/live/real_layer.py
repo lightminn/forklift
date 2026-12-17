@@ -224,6 +224,11 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
     return grid, permission
 
 
+# the operating start (mock day 2026-12-17): how long after its first scan the first map may take, then the run ends
+# with this reason of its own; a stopped truck waits, so it is far over a cold first computation (seconds)
+FIRST_MAP_MAX_S = 10.0
+
+
 class ManualWorker:
     """Tests: the computation runs when ``step()`` is called (asynchrony made explicit)."""
 
@@ -370,6 +375,8 @@ class RealLayer:
         self._first_use_late = False
         self._first_used_id = 0  # the newest scan id a result was first used for (a re-install is not its first use)
         self._overdue_since = None
+        self._first_map = False  # a result holding a scan was installed: the overdue end counts from there (``watchdog``)
+        self._first_scan_at = None  # when the first scan was received, until then
         self._exceeded = None  # a watchdog end is sticky: an install after it does not undo it (round 2 P1-2)
         self._watch_cache = None
 
@@ -461,6 +468,8 @@ class RealLayer:
         raw odometry must reach past its last beam, so it is placed at a later tick head (``place_pending``) or
         dropped after ``place_wait_s``. Returns why it was dropped at once, or None."""
         self.counts["scans"] += 1
+        if self._first_scan_at is None:
+            self._first_scan_at = float(now_s)
         if self._expected_s is not None and now_s > self._expected_s and self._missed_expected is None:
             # the expectation this receipt comes too late for is recorded before it is replaced (Codex 5a impl
             # P1-2): held until a result holding this or a later scan is installed
@@ -672,6 +681,10 @@ class RealLayer:
                 self._missed_expected = None  # a result holding a scan received after the missed expectation
             self.counts["installs"] += 1
             installed += 1
+            if not self._first_map and self.snapshot.scans_used > 0:  # a grid without a scan is none
+                self._first_map = True
+                if self._first_scan_at is not None:  # for the record: how long this computer's start took
+                    self.counts["first_map_s"] = round(float(now_s) - self._first_scan_at, 3)
         self._watch_cache = None  # the next read sees what was just installed
         return installed
 
@@ -763,13 +776,22 @@ class RealLayer:
         if self.timing_bypassed:
             self._watch_cache = (now_s, None)  # the deadlines are bypassed; the worker and the source were judged
             return None
+        if not self._first_map and self._first_scan_at is not None and now_s - self._first_scan_at > FIRST_MAP_MAX_S:
+            self._exceeded = "layer_first_map_missing"
+            self._watch_cache = (now_s, self._exceeded)
+            return self._exceeded
         passed = any(d < now_s for d, _ in self._deadlines.values())
         if self._expected_s is not None and now_s > self._expected_s and self._missed_expected is None:
             # held until a result holding a later-received scan is installed (a late receipt alone does not release)
             self._missed_expected = (now_s, self._expected_s, self._scan_id)
         overdue = passed or self._missed_expected is not None or self._first_use_late
         reason = None
-        if overdue:
+        if overdue and not self._first_map:
+            # the operating start: the scans queued before the first tick are past their deadlines as they come in and
+            # the first computation is a cold one -- nothing is driven before a map (``ok``), so the wait has its own
+            # bound above and the overdue end counts from the first map on
+            reason = "layer_overdue"
+        elif overdue:
             if self._overdue_since is None:
                 self._overdue_since = float(now_s)
             reason = "layer_latency_exceeded" if now_s - self._overdue_since > self.overdue_end_s else "layer_overdue"
@@ -785,6 +807,7 @@ class RealLayer:
         watchdog's wait for a late scan -- Codex 5a impl round 3 P2-3); the end is sticky until the loop latches on
         it, and the layer is not ok until the source says it is back (round 4 P2-3)."""
         self._exceeded = "scan_source_lost"
+        self._first_scan_at = None
         self._watch_cache = None
         self.counts["sources_lost"] = self.counts.get("sources_lost", 0) + 1
         self.disconnected.add(str(sensor))
@@ -798,21 +821,24 @@ class RealLayer:
         """The operating run's scan evidence boundary (unlock U3a, plan 2.5: a producer change or a lost
         qualification): a sticky end the loop latches on (``scan_generation_changed``); the loop resets the grid."""
         self._exceeded = "scan_generation_changed"
+        self._first_scan_at = None
         self.valid_stats.boundary()
         self._watch_cache = None
         self.counts["evidence_boundaries"] = self.counts.get("evidence_boundaries", 0) + 1
 
     def end_taken(self) -> None:
         """The loop latched on the watchdog's end: the deadlines start again from the next result (a rearm follows)."""
+        if self._exceeded == "layer_first_map_missing":
+            self._first_scan_at = None  # the next scan's clock (a new generation's or source's scan keeps its own)
         self._exceeded = None
         self._overdue_since = None
         self._watch_cache = None
 
     def ok(self, now_s: float) -> bool:
-        """Alive, at least one result installed (an invalidated one is a wait, not a fault) and scans arriving -- a
+        """Alive, the first map in, a result installed (an invalidated one is a wait, not a fault) and scans arriving -- a
         scan late within the watchdog's end is its wait, not this fault (Codex 5a impl round 2 P2-1): a source gone
         for good is the watchdog's ``layer_latency_exceeded`` at its end."""
-        if not self.worker.alive or self._installed is None or self.disconnected:
+        if not self.worker.alive or self._installed is None or not self._first_map or self.disconnected:
             return False
         if self.timing_bypassed:
             return True  # the scan age is bypassed (5c-1); the worker and the source were judged above

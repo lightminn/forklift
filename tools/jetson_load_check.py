@@ -27,7 +27,7 @@ SKIP_FACTOR = 1.5             # an interval this many ticks long skipped a bound
 GATE_BUDGET_NS = 25_000_000   # real_loop tick_slow: SLOW_TICK_S - EVIDENCE_READ_MAX_S after the tick's start
 MIN_CANDIDATES = 500          # row 31: provisional, the normal DRIVE candidates that reached the gate
 GATE_FAILS = ("tick_slow", "write_late", "measurement_stale", "evidence_slow")
-LAYER_EVENTS = ("layer_overdue", "layer_latency_exceeded", "layer_worker_dead")
+LAYER_EVENTS = ("layer_overdue", "layer_latency_exceeded", "layer_first_map_missing", "layer_worker_dead")
 STOP_FILES = ("layer", "budget", "odometry_age", "vehicle", "watch")  # real_preconditions.STOP_FILES
 EXIT_PASS, EXIT_FAIL, EXIT_UNDECIDABLE = 0, 1, 2
 TAKEN_SOURCE = "taken_source:"  # lidar_cfg.TAKEN_SOURCE
@@ -157,7 +157,7 @@ def _layer(rows, head, end, window_start_ns) -> dict:
             txt = "layer_overdue"
         if txt and any(e in txt for e in LAYER_EVENTS):
             ns = _event_ns(r)
-            latch = "layer_latency_exceeded" in txt or "layer_worker_dead" in txt
+            latch = any(e in txt for e in LAYER_EVENTS[1:])
             early = window_start_ns is None or (ns is not None and ns < window_start_ns)
             (start_events if early and not latch else events).append({"t": t, "what": txt, "ns": ns})
     counts = (end or {}).get("layer_counts") or {}
