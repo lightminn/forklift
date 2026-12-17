@@ -119,7 +119,7 @@ def test_the_loops_own_slow_count_is_told_beside_the_recount():
 
 
 def test_the_obstacle_maps_times_are_told_with_and_without_a_planning_map(tmp_path, capsys):
-    rows = ticks([20, 20]) + [
+    rows = [{"t": "head", "kernels": {"mode": "numba", "warm_up_s": 1.0}}] + ticks([20, 20]) + [
         {"t": "layer_compute", "ms": ms, "planning": p, "scan_id": k, "first_use_ms": f}
         for k, (ms, p, f) in enumerate([(30.0, True, 60.0), (40.0, True, 70.0), (120.0, True, 150.0), (9.0, False, None)])
     ] + [{"t": "slow_hold", "event": e, "why_held": "layer_overdue"} for e in ("start", "end")] + [
@@ -133,4 +133,4 @@ def test_the_obstacle_maps_times_are_told_with_and_without_a_planning_map(tmp_pa
     assert ti.main([str(path)]) == 0
     out = capsys.readouterr().out
     assert "during a mission: 3 computations, computing p50 40.0 max 120.0 ms (over 0.1 s 1)" in out
-    assert "late for over a second while driving: 1 times" in out
+    assert "late for over a second while driving: 1 times; kernels numba" in out

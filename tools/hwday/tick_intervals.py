@@ -69,7 +69,9 @@ def summary(rows: list) -> dict:
     maps = [r for r in rows if r.get("t") == "layer_compute"]
     late = [r for r in rows if r.get("t") == "slow_hold" and r.get("why_held") == "layer_overdue" and r["event"] == "start"]
     end = next((r for r in reversed(rows) if r.get("t") in ("real_final", "end")), None)
+    head = next((r for r in rows if r.get("t") == "head"), {})
     return {
+        "kernels": (head.get("kernels") or {}).get("mode"),  # without numba the map's computation takes three times as long
         "ticks": {"n": len(ticks), "intervals": len(ms), "rows_missing": len(missing),
                   "p50_ms": round(float(np.percentile(ms, 50)), 2) if ms else None,
                   "p99_ms": round(float(np.percentile(ms, 99)), 2) if ms else None, "max_ms": round(max(ms), 2) if ms else None,
@@ -108,7 +110,7 @@ def main(argv=None) -> int:
             except ValueError:
                 cut += 1
                 continue
-            if isinstance(r, dict) and r.get("t") in ("tick", "state", "pause", "warning", "layer_compute", "slow_hold", "real_final", "end"):
+            if isinstance(r, dict) and r.get("t") in ("head", "tick", "state", "pause", "warning", "layer_compute", "slow_hold", "real_final", "end"):
                 rows.append(r)
     d = {"run": str(args.run), **summary(rows), "cut_lines": cut}
     if not d["ticks"]["intervals"]:
@@ -134,7 +136,7 @@ def main(argv=None) -> int:
         print(f"obstacle map {label}: " + ("none in the record" if v is None else f"{v['n']} computations, " + ", ".join(
             f"{what} p50 {c['p50_ms']} max {c['max_ms']} ms (over 0.1 s {c['over_100ms']})"
             for what, c in (("computing", v["compute"]), ("scan's end to first use", v["first_use"])) if c)))
-    print(f"obstacle map late for over a second while driving: {d['maps']['waits_over_1_s']} times")
+    print(f"obstacle map late for over a second while driving: {d['maps']['waits_over_1_s']} times; kernels {d['kernels']}")
     for r in d["longest"]:
         print(f"  {r['interval_ms']} ms  {r['phase']} {r['permit_before']}->{r['permit']} {r['branch']} {r['reason']}")
     return 0
