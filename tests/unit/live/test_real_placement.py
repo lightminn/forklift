@@ -446,13 +446,13 @@ def test_only_the_missions_own_end_lets_the_next_start_rearm(monkeypatch):
 
 def test_what_the_mission_put_down_is_in_the_file_while_the_truck_goes_home(tmp_path):
     """Codex PR-6 round 1 P2-6 and P2-7: a signal on the way home ends the run without another tick; a correction that
-    came meanwhile moves it as it moves the truck."""
+    came before the return moves it as it moves the truck."""
     writer = PlacementWriter(tmp_path, "map-1")
     r = full_rig(writer=writer)
     assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(PALLET)})[0] is None
     r.tick(30)
     r.submit()
-    run_until(r, lambda rec: r.core.ms.phase == "return_home")
+    run_until(r, lambda rec: r.core.ms.phase == "settle")
     at = r.core.placed_pallet["pose"]
     assert writer.flush()
     kept = read_placements(tmp_path, "map-1")[0]
@@ -463,6 +463,22 @@ def test_what_the_mission_put_down_is_in_the_file_while_the_truck_goes_home(tmp_
     assert r.loop.placement.put[0]["pose"][:2] == pytest.approx([at[0] + 0.2, at[1]])
     assert r.loop.placement.close()  # the signal's end: the file has it where it is known to be now (round 2 P1-2)
     assert read_placements(tmp_path, "map-1")[0]["put_down"][0]["pose"][:2] == pytest.approx([at[0] + 0.2, at[1]])
+
+
+def test_on_the_way_home_the_odometrys_drift_does_not_move_the_put_down_pallet():
+    """Mock drive 29994: the corrections of the way home hold what the odometry drifted there, and applied to the pose
+    kept in odometry they carried the pallet 0.21 m and 7 deg off; the next job plans around it and picks it there."""
+    r = full_rig()
+    assert r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(PALLET)})[0] is None
+    r.tick(30)
+    r.submit()
+    run_until(r, lambda rec: r.core.ms.phase == "return_home")
+    at = list(r.loop.placement.put[0]["pose"])
+    moved = tuple(r.core._applied_now() or (0.0, 0.0, 0.0))  # noqa: SLF001
+    r.core._applied_now = lambda: (moved[0] + 0.2, moved[1], moved[2] - 0.12)  # noqa: SLF001
+    r.loop.placement.note(r.loop)
+    assert r.loop.placement.put[0]["pose"] == pytest.approx(at)
+    assert list(r.core.placed_pose_now()) == pytest.approx(at)  # what its return plans around too
 
 
 def test_a_pallet_put_down_in_an_earlier_run_is_picked_off_the_floor(tmp_path):
