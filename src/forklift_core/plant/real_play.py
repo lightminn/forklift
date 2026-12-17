@@ -60,6 +60,16 @@ class PlayCompensation:
     command_margin_rad: float = 0.0  # steering_control's: a presteer target stays this far inside the ends
     auto_angle_range: tuple[float, float] = (-math.inf, math.inf)  # the AUTO cap's angles: D1's e holds only inside
 
+    @property
+    def measured(self) -> bool:
+        """False for the day's fallback value (nothing measured: the run warns at its start and goes on)."""
+        return self.provenance.get("measured", True) is True
+
+
+def unmeasured_error_rad(half_rad: float) -> float:
+    """How wrong a half not measured may be: no play at all, or the widest the stop bounds assume."""
+    return max(float(half_rad), STEERING_BACKLASH_RAD / 2.0 - float(half_rad))
+
 
 def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_margin_rad: float):
     """The entry, or None when absent. ``auto_angle_range``: the steering map's angles of the AUTO command range."""
@@ -80,9 +90,9 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     if not isinstance(conds, list) or not conds or not set(conds) <= set(CONDITIONS):
         raise ValueError(f"play_compensation.conditions must be a non-empty subset of {list(CONDITIONS)}")
     prov = entry["provenance"]
-    if not isinstance(prov, dict) or set(prov) != {"source", "measured", "until"} or prov["measured"] is not True \
+    if not isinstance(prov, dict) or set(prov) != {"source", "measured", "until"} or not isinstance(prov["measured"], bool) \
             or not isinstance(prov["source"], str) or not prov["source"]:
-        raise ValueError("play_compensation.provenance must be measured: true with a source")
+        raise ValueError("play_compensation.provenance must be measured: true or false, with a source")
     ev = entry["evidence"]
     if not isinstance(ev, dict) or set(ev) != _EVIDENCE:
         raise ValueError(f"play_compensation.evidence must hold exactly {sorted(_EVIDENCE)}")
@@ -94,7 +104,16 @@ def parse_play_compensation(entry, *, angle_range, auto_angle_range, command_mar
     cc = ev["cross_check"]
     # row 4a's own verdicts (tools/steer_play_learn_replay.problems): both sides complete, not at the cap, no metres
     # uncrossed or learned with the motor the other way, and the replay with row 4's play crossed (Codex PR-1a r1 P2)
-    if not isinstance(cc, dict) or set(cc) != {"complete", "crossed", "at_cap", "uncrossed_m", "mismatch_m"} \
+    # a value not measured (the order sheet's fallback, lead 2026-12-17) has no such verdict and must not claim one
+    if prov["measured"] is False:
+        if cc is not None:
+            raise ValueError("play_compensation.evidence.cross_check must be null for a value not measured")
+        # it knows neither the sides apart, nor how wide the play is, nor that it is near the truth
+        least = unmeasured_error_rad(up)
+        if up != down or full != STEERING_BACKLASH_RAD or min(ev["e_up_rad"], ev["e_down_rad"]) < least:
+            raise ValueError("play_compensation: a value not measured is one half both ways, the full play "
+                             f"{STEERING_BACKLASH_RAD} and an error bound of at least {least:.4f} rad")
+    elif not isinstance(cc, dict) or set(cc) != {"complete", "crossed", "at_cap", "uncrossed_m", "mismatch_m"} \
             or cc["complete"] is not True or cc["crossed"] is not True or cc["at_cap"] is not False \
             or any(isinstance(cc[k], bool) or not isinstance(cc[k], (int, float)) or cc[k] != 0
                    for k in ("uncrossed_m", "mismatch_m")):
@@ -320,21 +339,31 @@ class RealPlayModel:
                 "side": self.side, "warnings": list(self.warnings)}
 
 
-def play_outline_refusal(comp: PlayCompensation, steering, stopping, *, envelope_m: float, footprints,
-                         max_speed_mps: float) -> str | None:
-    """D1's outline margin (Codex plan review 6 P1): each side's error bound ``e`` gives a curvature error ``dk`` (the
-    steering map's steepest change over ``e``); over the stop distance ``s`` at the AUTO speed cap it moves the outline
-    point at radius ``R`` from the rear axle (fork tips and the load included: the largest over ``footprints``) by
-    ``(s^2 / 2 + R s) dk``, which must stay within the permit's outline envelope. None: within; else the reason."""
+def _outline_error_rad(comp: PlayCompensation) -> float:
     # each side's bound plus the band the wheel may pass the cap by after settling in (Codex PR-2a r3 P1)
-    e = max(float(comp.evidence["e_up_rad"]), float(comp.evidence["e_down_rad"])) + SETTLE_BAND_RAD
-    dk = float(steering.max_curvature_change(e))
+    return max(float(comp.evidence["e_up_rad"]), float(comp.evidence["e_down_rad"])) + SETTLE_BAND_RAD
+
+
+def play_outline_deviation_m(comp: PlayCompensation, steering, stopping, *, footprints, max_speed_mps: float) -> float:
+    """D1 (Codex plan review 6 P1): each side's error bound ``e`` gives a curvature error ``dk`` (the steering map's
+    steepest change over ``e``); over the stop distance ``s`` at the AUTO speed cap it moves the outline point at radius
+    ``R`` from the rear axle (fork tips and the load included: the largest over ``footprints``) by
+    ``(s^2 / 2 + R s) dk``."""
+    dk = float(steering.max_curvature_change(_outline_error_rad(comp)))
     s = float(stopping.distance_m(float(max_speed_mps)))
     r = max(math.hypot(max(float(f.front_m), float(f.rear_m)), float(f.half_width_m)) for f in footprints)
-    dev = (s * s / 2.0 + r * s) * dk
+    return (s * s / 2.0 + r * s) * dk
+
+
+def play_outline_refusal(comp: PlayCompensation, steering, stopping, *, envelope_m: float, footprints,
+                         max_speed_mps: float) -> str | None:
+    """D1's outline margin: ``play_outline_deviation_m`` must stay within the permit's outline envelope. None: within;
+    else the reason."""
+    dev = play_outline_deviation_m(comp, steering, stopping, footprints=footprints, max_speed_mps=max_speed_mps)
     if dev > float(envelope_m) + 1e-12:
-        return f"play_compensation_outline:e={e:.4f}rad,dev={dev * 1000:.1f}mm>{float(envelope_m) * 1000:.1f}mm"
+        return (f"play_compensation_outline:e={_outline_error_rad(comp):.4f}rad,dev={dev * 1000:.1f}mm>"
+                f"{float(envelope_m) * 1000:.1f}mm")
     return None
 
 
-__all__ = ["condition_of", "play_outline_refusal", "CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]
+__all__ = ["condition_of", "play_outline_deviation_m", "play_outline_refusal", "unmeasured_error_rad", "CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]

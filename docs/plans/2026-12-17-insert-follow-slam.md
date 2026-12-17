@@ -215,7 +215,7 @@ A contact side lost at the insert's start, the bare target from there and no sea
 28 with 0.045, no truck over 45 mm on the recorded error; it is found again by itself in hardly any (1 of 108; 29-39 of 108 on the leaning
 error), and those end no farther out than the rest.
 
-Leaving it on there is the next small change (Codex agrees with the cause and the direction). Its bounds: the approach's docking straight and
+It is left on there since the change after this one (Codex agrees with the cause and the direction). Its bounds: the approach's docking straight and
 the insert alone, the present exclusions kept (near, escape, replan); the side is found before the insert, where a standing turn is as
 free as anywhere on the approach; not known in the pocket, it is warned and the insert goes on without the compensation, as now (lead).
 

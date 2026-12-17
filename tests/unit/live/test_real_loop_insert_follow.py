@@ -469,3 +469,35 @@ def test_the_answers_of_the_window_are_those_received_in_it():
     assert n == 0 or last > r.loop._t(r.now) - 0.11  # noqa: SLF001
     run_until(r, lambda rec: r.tracker.received[1] != last, limit=20)
     assert len(r.tracker.watch_taken) == n + 1
+
+
+# --- the play compensation through the docking (the same plan, "The compensation stops before the pallet") -----------
+def test_the_play_compensation_runs_from_the_approach_into_the_insert_and_a_lost_side_drives_on(monkeypatch):
+    """Every 20 ms tick of the real loop: the side found on the approach is still known in the insert, the motor gets the
+    half there, and a side lost between the pocket's walls neither stands the truck nor ends it."""
+    import real_loop_rig as rig_
+    from forklift_core.plant.real_play import PlayCompensation, RealPlayModel
+
+    lo, hi = rig_.KIN.cfg.steering.angle_range
+    play = RealPlayModel(PlayCompensation(
+        half_up_rad=0.03, half_down_rad=0.03, full_play_upper_rad=0.066, angle_range=(lo, hi), auto_angle_range=(-0.2326, 0.2326),
+        command_margin_rad=0.01, ceiling_rad=(lo + 0.01, hi - 0.01), mechanism_end_rad=hi,
+        conditions=frozenset({"unloaded_forward", "unloaded_reverse", "loaded_forward", "loaded_reverse"})))
+    r = rig()
+    monkeypatch.setattr(rig_.KIN, "play", play)
+    monkeypatch.setattr(r.core.hooks, "play_standing", lambda: abs(r.loop.speed.signed_mps) < 1e-3, raising=False)
+    asked, motor = [], play.motor_target
+    monkeypatch.setattr(play, "motor_target", lambda q, m: asked.append((r.core.ms.phase, play.contact_known, q, motor(q, m))) or asked[-1][3])
+    run_until(r, lambda rec: r.core.ms.phase == "insert")
+    docked = [a for a in asked if a[0] == "approach"]
+    assert docked and docked[-1][1] and play.contact_known
+    for _ in range(50):
+        r.tick()
+    inside = [a for a in asked if a[0] == "insert"]
+    assert len(inside) > 20 and all(known for _, known, _, _ in inside)
+    assert any(abs(out - q) == pytest.approx(0.03) for _, _, q, out in inside)
+    play.lost()
+    del asked[:]
+    to_lift(r)
+    assert all(out == q for _, known, q, out in asked if not known) and any(not known for _, known, _, _ in asked)
+    assert sum(n for (_, kind, _), n in r.loop.warn_counts.items() if kind == "play_side_unknown") == 1
