@@ -304,7 +304,8 @@ S5 는 두 번 한다. **초기 S5** 에서 C13 의 정지 모델 값을 얻고,
      config/obstacle_odometry_age_team_spec.json "$(readlink -f config/real/vehicle.yaml)" config/real/safety_watch.yaml \
      config/real/lidar.yaml
    ```
-3. 최종 S5(1.5)를 이 확정본 위에서 돌린다. C14(3 절)는 운영 판정의 경고 항목이고, 재생 IMU 상한 PR 전에는 재생이 거부되므로
+3. 최종 S5 를 이 확정본 위에서 돌린다: **바닥 0.132 m/s 에서 통신 끊김·`DISARM` 한 번씩, 약 10 분**([S10 채우기 표](2026-11-27-s10-precondition-fill-order.md) 10 행의
+   축약 재확인). 받침대 다섯 가지와 주 전원 차단·Jetson 사라짐은 같은 이미지로 한 1.5 의 기록을 쓴다(1.6 은 보드를 바꾸지 않는다). C14(3 절)는 운영 판정의 경고 항목이고, 재생 IMU 상한 PR 전에는 재생이 거부되므로
    그 PR 이 들어간 날에만 같은 확정본 위에서 돌린다.
 4. 마지막으로 `s10_preconditions.yaml` 에 `s5_safety`(binds `board_serial`·`product`·`stop_files`)·`stop_model`(binds
    `stop_files`·`lidar_sha256`)·`jetson_load` 를 쓴다. `stop_files` 의 키는 `layer`·`budget`·`odometry_age`·`vehicle`·`watch`다.
