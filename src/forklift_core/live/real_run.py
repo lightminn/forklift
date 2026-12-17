@@ -1931,6 +1931,8 @@ def applied_value(prep, file: str, key: str):
             return float(v.wheel_rate_limit_rad_s)
         if key == "wheel_feedforward":
             return float(v.wheel_kff_duty_per_rad_s)
+        if key == "fork_spacing":
+            return float(v.fork_spacing_m)
         if key == "steering_control":
             return {k: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
                     for k, x in dict(v.steering_control).items()}

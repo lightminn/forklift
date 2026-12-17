@@ -195,7 +195,7 @@ export function relocalizeResult(ack, status) {
 const RUNTIME_LABELS = { imu: "IMU", d5_pocket: "D5 포켓", pallet_confirm: "팔레트 확인", scan: "스캔" };
 // refusal bundle 2: the warned precondition keys in the operator's words
 const PRE_ITEM = { "lidar:mount": "LiDAR 장착 위치", "vehicle:wheel_counts.left": "왼쪽 바퀴 카운트",
-  "vehicle:wheel_feedforward": "바퀴 피드포워드",
+  "vehicle:wheel_feedforward": "바퀴 피드포워드", "vehicle:fork_spacing": "포크 중심 간격",
   "vehicle:wheel_counts.right": "오른쪽 바퀴 카운트", "vehicle:wheel_radius": "바퀴 반지름",
   "vehicle:steering_map": "조향 맵", "vehicle:wheel_rate_limit": "바퀴 속도 상한",
   "vehicle:steering_control": "조향 제어 값" };

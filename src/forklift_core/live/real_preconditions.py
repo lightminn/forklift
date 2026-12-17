@@ -92,7 +92,9 @@ NOMINAL_WARN = frozenset([("vehicle", k) for k in ("wheel_counts.left", "wheel_c
                                                    # hardware-day review 1 (b), user decision 2026-12-08: the
                                                    # feed-forward runs on its written assumption until the floor
                                                    # duty steps (hw-day row 13)
-                                                   "wheel_feedforward")]
+                                                   "wheel_feedforward",
+                                                   # only the gap correction's turn is taken over it (2026-12-17)
+                                                   "fork_spacing")]
                          # lead 2026-12-12 (truck-day rehearsal, the user's 2026-12-05 rule): no line measures the
                          # watch thresholds; the watch stays on with its written values and the run starts warned
                          + [("watch", k) for k in ("current", "wheel")])
