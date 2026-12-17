@@ -1,7 +1,9 @@
 """The next pallet where the first one stood, in one operating run (docs/plans/2026-12-17-gap-correction.md). The truck
-back from its first transport stands some 8 mm and 0.5 deg off its start: the plan's reverse then ends right before
-the pallet, which the start refused (ws1 29699) until it was planned once more with the straight past the D5 lead. A file
-of its own: the realtime shards are dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
+back from its first transport stands off its start by what its return ended with: 8 mm and 0.5 deg gave a plan whose
+reverse ends right before the pallet, which the start refused (ws1 29699) until it was planned once more with the straight
+past the D5 lead; 58 mm and 3 deg gave a first plan that backs up early enough by itself (ws1 29714). Either way the truck
+backs up and comes in; that the second plan is taken is asked from a fixed start (test_real_run_operating_bundle2.py,
+25 cm before the pallet). A file of its own: the realtime shards are dealt by file. CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
 
@@ -57,7 +59,6 @@ def test_the_next_pallet_where_the_first_one_stood_is_started_with_a_reverse(mcu
             _close(run, c)
         rows = run.rows()
         path = [w for w in _events(rows, "warning") if w["kind"] == "case_a_path" and w["mission_id"] == mid][-1]
-        assert path["planned_again"] is True, path  # not a first plan that backs up early enough by itself
         assert "case_a:approach_reverse" in path["reasons"] and path["reverse_m"] > 0.05, (path, _explain(run))
         assert xs[0] - min(xs) == pytest.approx(path["reverse_m"], abs=0.1), (xs[0], min(xs), path)
         assert xs[-1] > min(xs) + 0.2, (xs[-1], min(xs), _explain(run))
