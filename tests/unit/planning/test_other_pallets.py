@@ -73,10 +73,11 @@ def test_the_pose_between_is_on_the_arc():
         assert op._travel(at(0.0), at(s), 0.0) == pytest.approx(0.8)  # noqa: SLF001
 
 
-def test_a_corner_between_the_planners_poses_refuses_it():
+def test_a_corner_between_the_planners_poses_refuses_it(monkeypatch):
     """Codex round 2 P1-2: a body corner meets it on the turn; a way that passes is clear between its poses too."""
     from dataclasses import replace
 
+    monkeypatch.setattr(op, "DETOUR_S", 3.0)
     start = Pose2D(-3.24957184, 0.05438860, -0.2)
     geo = SyntheticMissionGeometry(pallet_depth_m=D, pallet_width_m=W)
     target = PalletSite(0.0, 0.0, 0.0)
@@ -101,8 +102,9 @@ def test_a_pallet_beside_the_start_does_not_open_the_way_through_another():
     assert got.plan.success and got.other_gaps["near"] > 0.0 and got.other_gaps["block"] > 0.1
 
 
-def test_the_searchs_own_margin_decides_what_stands_too_near_its_ends():
+def test_the_searchs_own_margin_decides_what_stands_too_near_its_ends(monkeypatch):
     """Codex round 3 P2-1: 80 mm off along both axes is 113 mm away, and inside the search's 100 mm all the same."""
+    monkeypatch.setattr(op, "DETOUR_S", 6.0)
     got = plan((pallet(-2.935, 0.6675, name="near"), pallet(-4.6, 0.0, name="block")), start=(-7.5, 0.0, 0.0),
                bounds=(-9.0, 3.0, -4.0, 4.0))
     assert got.plan.success and min(got.other_gaps.values()) > 0.05

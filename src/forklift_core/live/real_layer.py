@@ -11,8 +11,8 @@ truck does not import it. This layer puts the S10-A part of it on the shared ``O
 - **limit** answers on the installed result: another key is ``snapshot_installing``, the newest scan too old is
   ``scan_stale``, the watchdog's stop comes next, else ``DrivePermission.allowed_speed``;
 - **watchdog**: a received scan's deadline (last beam + B) passed without a result holding it or a newer one, the
-  expected next scan (last beam + period + B) not arrived, or a result first used later than B after its newest
-  scan -- ``layer_overdue``; held over ``overdue_end_s`` -- ``layer_latency_exceeded``; a dead worker at once;
+  expected next scan (last beam + period + B) not arrived, a result first used later than B after its newest scan, or
+  an installed result's newest scan older than ``scan_max_age_s`` -- ``layer_overdue``; held over ``overdue_end_s`` -- ``layer_latency_exceeded``; a dead worker at once;
 - **planning grid**: the worker also builds the planning snapshot with the frozen pallet's returns suppressed
   (``ObstacleGrid.snapshot(suppress=)``); the driving snapshot keeps them (the D5 exemption covers the pocket).
 - **no-return beams** (bundle 5b): when the copy holds a scan with promoted no-return beams, the worker first computes
@@ -227,6 +227,9 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
 # the operating start (mock day 2026-12-17): how long after its first scan the first map may take, then the run ends
 # with this reason of its own; a stopped truck waits, so it is far over a cold first computation (seconds)
 FIRST_MAP_MAX_S = 10.0
+# a wait for an old map ends on one this much inside the limit: the latest write of a tick (real_loop.WRITE_MARGIN_S)
+# -- one over the limit again at its own write would restart the overdue end for ever
+AGE_RELEASE_S = 0.035
 
 
 class ManualWorker:
@@ -375,6 +378,8 @@ class RealLayer:
         self._first_use_late = False
         self._first_used_id = 0  # the newest scan id a result was first used for (a re-install is not its first use)
         self._overdue_since = None
+        self._taken_s: dict = {}  # sensor -> the newest scan taken in (first beam), placed in the map or not
+        self.quiet_from_s = None  # the last scan before a silence past ``scan_max_age_s`` (the loop clears it)
         self._first_map = False  # a result holding a scan was installed: the overdue end counts from there (``watchdog``)
         self._first_scan_at = None  # when the first scan was received, until then
         self._exceeded = None  # a watchdog end is sticky: an install after it does not undo it (round 2 P1-2)
@@ -501,6 +506,10 @@ class RealLayer:
                                   finite_count(scan), fraction < self.valid_fraction_min)
         if fraction < self.valid_fraction_min:
             self.counts["scans_sparse"] += 1
+        before = self._taken_s.get(scan.sensor)
+        self._taken_s[scan.sensor] = float(scan.first_s)
+        if before is not None and now_s - before > self.scan_max_age_s:  # it stood the truck by its age
+            self.quiet_from_s = before  # the first scan after a silence: a pose of an earlier one is not new
         self._unplaced.append((sid, scan, float(now_s)))
         self.place_pending(now_s)
         return None
@@ -784,7 +793,13 @@ class RealLayer:
         if self._expected_s is not None and now_s > self._expected_s and self._missed_expected is None:
             # held until a result holding a later-received scan is installed (a late receipt alone does not release)
             self._missed_expected = (now_s, self._expected_s, self._scan_id)
-        overdue = passed or self._missed_expected is not None or self._first_use_late
+        # one lost scan ages the map in use past the limit while the next one is still inside its own deadline: that is
+        # late too -- the truck stands and drives on from the next map (two runs latched there, 2026-12-17). 1 us short
+        # of the limit, so the readiness's check of the same instant never comes first; once waiting, AGE_RELEASE_S
+        newest = None if self._installed is None else self._installed["newest_scan_s"]
+        old = newest is not None and now_s - newest > self.scan_max_age_s - (
+            1e-6 if self._overdue_since is None else AGE_RELEASE_S)
+        overdue = passed or old or self._missed_expected is not None or self._first_use_late
         reason = None
         if overdue and not self._first_map:
             # the operating start: the scans queued before the first tick are past their deadlines as they come in and
@@ -801,6 +816,11 @@ class RealLayer:
             self._overdue_since = None
         self._watch_cache = (now_s, reason)
         return reason
+
+    @property
+    def source_ended(self) -> bool:
+        """The scan source's own end (lost, or its evidence boundary) waits for this tick's latch."""
+        return self._exceeded in ("scan_source_lost", "scan_generation_changed")
 
     def source_lost(self, sensor: str) -> None:
         """The scan source said it is disconnected (design 3: an explicit loss is the end at once, not the

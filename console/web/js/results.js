@@ -32,6 +32,8 @@ export const REASONS = {
   // the real loop's other mission ends (10b-2, Codex impl round 2 P3: scanned from real_loop.py too)
   "real:operator_lost": "화면 연결이 끊긴 뒤 10초 안에 다시 이어지지 않아 끝냈습니다",
   "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
+  "real:prepare:odometry_break": "출발 준비 중에 바퀴 읽기가 끊겨 지금 위치를 믿을 수 없습니다 · 위치를 다시 확인하고 정지를 푼 뒤 [시작]을 누르면 됩니다",
+  "real:arm_failed": "보드가 출발 허가에 답하지 않아 시작하지 않았습니다 · 정지를 푼 뒤 다시 [시작]을 누르면 됩니다(팔레트와 내려놓을 자리는 그대로입니다)",
   "cusp_off_tolerance": "방향 전환 지점에서 허용보다 벗어나 오래 서 있어 끝냈습니다",
   // PR-b 4+0: a stop the real truck could not replan from (the replans of the mission spent)
   "cross_track_off": "경로에서 옆으로 벗어나 멈췄고 남은 재계획이 없어 끝냈습니다",
@@ -252,6 +254,9 @@ export function reasonText(code) {
   }
   const by = "prepare:known:blocked_by_pallet:";
   if (code.startsWith(by)) return { text: `${REASONS[by]} — ${code.slice(by.length).split(":")[0].split(",").join(", ")}`, code };
+  // a leg's failure mid-mission names them too (core.named_failure)
+  const leg = /(?:obstacle_live_plan_failed in (\w+)|slam_release_replan_failed): blocked_by_pallet:([^:]+):/.exec(code);
+  if (leg) return { text: `다른 팔레트가 ${{ transport: "운반 ", return_home: "귀환 " }[leg[1]] ?? ""}길을 막았습니다 — ${leg[2].split(",").join(", ")}`, code };
   const head = HEADS.find((h) => code.startsWith(h));
   return { text: head ? REASONS[head] : code, code };
 }
