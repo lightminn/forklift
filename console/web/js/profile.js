@@ -243,7 +243,7 @@ export const REJECT = {
   stale_targets: "대상 목록이 바뀌었습니다 · 다시 고르세요",
   state_forbids_teleop: "지금 상태에서는 수동 조종을 할 수 없습니다",
   stopped_locked: "정지됨 상태입니다 · 재무장을 먼저 하세요",
-  real_rearm_refused: "실차 재무장 조건이 아직 맞지 않습니다 · 정지·DISARM·이전 명령 해소를 확인하세요",
+  real_rearm_refused: "실차 재무장 조건이 아직 맞지 않습니다", // which one: REARM_REFUSED
   "not_ready:": "실차 준비 조건이 맞지 않습니다", // the real truck's submit refusal, its reason after (5c-1b r1 P3)
   // the real truck's console requests (5c-1, real safety wiring design 5)
   already_answered: "이 확인 요청에는 이미 답했습니다",
@@ -444,6 +444,24 @@ function blockersText(detail) {
     return BLOCKER[kind] ? `${BLOCKER[kind]}: ${id}` : b;
   }).join(" · ");
 }
+// the conditions of the real truck's rearm (real_autonomy.rearm_refusal): the run's record has the same word (a
+// "rearm_refused" permit row). A key that ends in "_" is followed by the state it was in.
+export const REARM_REFUSED = {
+  permit_: "아직 무장 절차나 주행 중입니다 · 정지한 뒤 다시 누르세요",
+  disarm_unconfirmed: "무장 해제(DISARM)가 아직 확인되지 않았습니다 · 잠시 뒤 다시 누르세요",
+  state_stale: "보드의 새 상태가 오지 않습니다 · 보드 연결을 확인하세요",
+  mcu_: "보드가 무장 해제 상태가 아닙니다",
+  mcu_faults: "보드에 고장 표시가 남아 있습니다",
+  old_command_may_act: "앞서 보낸 명령이 아직 유효할 수 있습니다 · 잠시 뒤 다시 누르세요",
+  outstanding_: "앞서 보낸 명령이 처리됐는지 아직 확인되지 않았습니다 · 잠시 뒤 다시 누르세요",
+  stop_unconfirmed: "차가 멈췄는지 아직 확인되지 않았습니다 · 잠시 뒤 다시 누르세요",
+  stop_before_settled: "마지막 명령 뒤의 정지가 아직 확인되지 않았습니다 · 잠시 뒤 다시 누르세요",
+};
+function rearmRefusedText(detail) {
+  const d = String(detail);
+  const key = REARM_REFUSED[d] ? d : Object.keys(REARM_REFUSED).find((k) => k.endsWith("_") && d.startsWith(k));
+  return key ? `${REARM_REFUSED[key]} (${d})` : d;
+}
 export function rejectText(reason, detail = null) {
   if (!reason) return reason;
   let text;
@@ -452,6 +470,7 @@ export function rejectText(reason, detail = null) {
     const head = Object.keys(REJECT).find((k) => k.endsWith(":") && reason.startsWith(k));
     text = head ? `${REJECT[head]} (${reason.slice(head.length)})` : reason;
   }
+  if (reason === "real_rearm_refused" && detail) return `${text} · ${rearmRefusedText(detail)}`;
   return reason === "blocked" && detail ? `${text} (${blockersText(detail)})` : text;
 }
 

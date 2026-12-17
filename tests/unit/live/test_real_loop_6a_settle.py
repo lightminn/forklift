@@ -456,6 +456,21 @@ def test_a_console_rearm_is_taken_on_a_fresh_state_and_refused_on_a_stale_one():
     assert stale and stale[-1].get("reason") == "real_rearm_refused" and stale[-1].get("detail") == "state_stale", stale
 
 
+def test_a_refused_rearm_is_in_the_run_record_with_its_condition():
+    """ws1 29943: a rearm 70 ms after a mission's end was refused and the record did not say why (lead 2026-12-18)."""
+    r = ready_to_submit()
+    r.say("disarm")
+    run_until(r, lambda rec: r.permit.state == ra.LATCHED or r.link.a.mode == "STOPPED", limit=50)
+    r.link.a.stop(r.now / 1e9, "test")
+    r.tick(30)
+    r.transport.silent = True
+    r.tick(3)
+    before = len(r.permit.events)
+    r.say("rearm")
+    r.tick()
+    assert [(e.event, e.reason) for e in list(r.permit.events)[before:]] == [("rearm_refused", "state_stale")]
+
+
 def test_the_run_host_takes_the_runs_client():
     from forklift_core.live.real_loop import real_host
     from forklift_core.mcu_link.build_policy import Client

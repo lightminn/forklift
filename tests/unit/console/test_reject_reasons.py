@@ -378,3 +378,18 @@ def test_the_reasons_the_record_close_sets_after_the_scan_have_texts():
     assert "record_closed_core_failed" in found, found
     missing = sorted(r for r in found if not explained(r, table()))
     assert not missing, missing
+
+
+def test_every_condition_that_refuses_the_real_rearm_has_its_own_text():
+    src = (ROOT / "src/forklift_core/live/real_autonomy.py").read_text()
+    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "rearm_refusal")
+    said = set()
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) and n.value.value is not None:
+            said.add(n.value.value)
+        elif isinstance(n, ast.Return) and isinstance(n.value, ast.JoinedStr):
+            said.add(n.value.values[0].value)  # "permit_", "mcu_", "outstanding_": the value after it is shown as it is
+    js = (ROOT / "console/web/js/profile.js").read_text()
+    table = js[js.index("export const REARM_REFUSED = {"):]
+    shown = set(re.findall(r"^  (\w+):", table[:table.index("\n};")], re.M))
+    assert said and said == shown

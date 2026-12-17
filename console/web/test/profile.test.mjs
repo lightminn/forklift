@@ -263,3 +263,12 @@ test("a blocked re-pick names what blocks it in the operator's words", () => {
     "다른 팔레트나 소품이 집거나 내려놓는 길을 막습니다 (집는 길: P-2 · 내려놓는 길: P-1 · 고정 소품)");
   assert.equal(rejectText("stale_targets", null), "대상 목록이 바뀌었습니다 · 다시 고르세요"); // no detail: as before
 });
+
+test("a refused rearm of the real truck names its condition, the record's word after it", async () => {
+  const { rejectText, REARM_REFUSED } = await import("../js/profile.js");
+  assert.match(rejectText("real_rearm_refused", "stop_unconfirmed"), /멈췄는지.*\(stop_unconfirmed\)$/);
+  assert.match(rejectText("real_rearm_refused", "permit_driving"), /\(permit_driving\)$/);
+  assert.match(rejectText("real_rearm_refused", "mcu_estop"), /\(mcu_estop\)$/);
+  assert.ok(!/undefined|null/.test(rejectText("real_rearm_refused")));
+  assert.ok(Object.keys(REARM_REFUSED).length > 8);
+});
