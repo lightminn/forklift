@@ -1383,6 +1383,12 @@ def test_the_speed_table_a_run_moves_by_is_the_one_judged(site, tmp_path):
     assert f.lift_by_time and f.file_hashes["lift_timed"] == hashlib.sha256(timed.read_bytes()).hexdigest()
     g = rp.gather(board={**board, "lift_reads": True}, lift_timed_path=timed, **site.paths())
     assert not g.lift_by_time and g.file_hashes["lift_timed"] == f.file_hashes["lift_timed"]  # for an encoder lost later
+    timed.write_text("schema: [")
+    broken = rp.gather(board={**board, "lift_reads": True}, lift_timed_path=timed, **site.paths())
+    timed.unlink()
+    gone = rp.gather(board={**board, "lift_reads": True}, lift_timed_path=timed, **site.paths())
+    assert broken.file_hashes["lift_timed"] not in (None, f.file_hashes["lift_timed"])  # round 3: told as a change too
+    assert gone.file_hashes["lift_timed"] is None and "lift_timed" in gone.file_hashes
 
 
 def test_the_run_time_margin_holds_the_presses_of_a_slow_lift():

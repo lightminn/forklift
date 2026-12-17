@@ -54,13 +54,18 @@ class TimedLift:
         """The encoder reads now, in a run that started without it: nothing has held its reading against the tape."""
         return self.waived and not self.active
 
-    def floor(self) -> None:
-        """The operator confirmed the forks on the floor: in the question after a lowering, or by starting a mission."""
+    def floor(self) -> float:
+        """The operator confirmed the forks on the floor: in the question after a lowering, or by starting a mission.
+        Returns how far the count was off. The forks did not move: the heights kept for the earlier STATEs move with
+        the zero, or a stand would read as a lift that moved."""
         self._drive, self.short = None, False
+        off = 0.0 if self.est is None else float(self.est.height_m or 0.0)
         if self.est is not None:
             self.est.set_height(0.0)
-            if self._heights:
-                self._heights[next(reversed(self._heights))] = 0.0
+        if off:
+            for key, h in self._heights.items():
+                self._heights[key] = None if h is None else h - off
+        return off
 
     def observe(self, state, *, loaded: bool, volts: float | None = None) -> None:
         """Every STATE, in order."""

@@ -371,12 +371,12 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
     timed = timed_sha = None
     try:
         timed_raw = Path(LIFT_TIMED_YAML if lift_timed_path is None else lift_timed_path).read_bytes()
-        timed, timed_sha = parse_lift_timed(timed_raw.decode("utf-8")), hashlib.sha256(timed_raw).hexdigest()
+        timed_sha = hashlib.sha256(timed_raw).hexdigest()
+        timed = parse_lift_timed(timed_raw.decode("utf-8"))
     except (OSError, ValueError):
         pass
     by_time = lift_by_time(dict(board or {}), timed)
-    if timed_sha is not None:
-        hashes["lift_timed"] = timed_sha  # the run goes by the table it read at its preparation, now or later
+    hashes["lift_timed"] = timed_sha  # None: gone. The run goes by the table it read at its preparation, now or later
     odo = layer.get("odometry_age")
     odo_path = (Path(repo) / odo) if odo else None
     stop = {name: hashes[name] for name in ("layer", "budget", "vehicle", "watch")}

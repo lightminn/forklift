@@ -61,12 +61,14 @@ class OpenLoopMcu(FreshMcu):
                        duty_e4=(*st.duty_e4[:3], h))
 
 
-def rig(monkeypatch, **mcu):
+def rig(monkeypatch, counted=0.0, rig_args=None, **mcu):
+    """``counted``: the height the estimate stands at, the forks on the floor (a last mission stopped with them up)."""
     monkeypatch.setattr(real_loop_rig, "FreshMcu", OpenLoopMcu)
-    r = Rig(frames=True, operator="confirm_all", full_transport=True)
+    r = Rig(**(rig_args or dict(frames=True, operator="confirm_all", full_transport=True)))
     for k, v in mcu.items():
         setattr(r.mcu, k, v)
     r.loop.timed_lift = TimedLift(TABLE)
+    r.loop.timed_lift.est.set_height(counted)
     r.port.lift_of = lambda state: lift_of(r.loop, state)
     hooks = object.__getattribute__(r.core.hooks, "_base")
     hooks._lift_m = lambda: math.nan if r.host.state is None else lift_of(r.loop, r.host.state)  # noqa: SLF001
@@ -191,9 +193,33 @@ def test_the_truck_rearms_and_carries_again_without_the_encoder(monkeypatch):
 
 def test_a_start_counts_from_the_floor_whatever_the_last_mission_left(monkeypatch):
     """Codex PR 3 round 2 P1: a stop with the forks up, lowered by hand, then the next mission."""
-    r = rig(monkeypatch)
-    r.loop.timed_lift.est.set_height(0.08)
+    r = rig(monkeypatch, counted=0.08)
     r.loop.timed_lift._drive = {"goal": 0.08, "way": 1, "ended": True}  # noqa: SLF001
     run(r)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     assert any(m.lift_raise for m in r.loop_drives())
+
+
+@pytest.mark.parametrize("counted", [0.0, 0.08])
+def test_the_count_starting_again_is_not_a_lift_that_moved(monkeypatch, counted):
+    """Codex PR 3 round 3: the zero moved under the operator's start check, and the mission ended before its ARM."""
+    import test_real_loop_u3b2 as u
+
+    r = rig(monkeypatch, counted=counted, rig_args=dict(real_requests=True, operating=True, no_depth=True))
+    r.console_out.clear()
+    r.loop.run_deadline_ns = r.now + int(1000 * 1e9)
+    r.events = []
+    r.loop.events = r.events.append
+    pid, rev = u.register(r)
+    u.bypass_d5(r)
+    reply, _ = u.ask(r, "operator_start", pallet_id=pid, targets_revision=rev, register_serial=r.serial,
+                     still_serial=u.still(r))
+    assert reply["t"] == "ack", reply
+    reply = u.submit(r, rev)
+    assert reply["t"] == "ack", reply
+    for _ in range(400):
+        r.tick()
+        if r.permit.state == "DRIVING" or r.core.commands.status not in ("accepted", "preparing", "running"):
+            break
+    assert r.permit.state == "DRIVING" and r.core.commands.status == "running", r.core.commands.end_reason
+    assert r.loop.timed_lift.height_m == 0.0

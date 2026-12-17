@@ -3822,6 +3822,15 @@ class RealLoop:
         return {"height_m": round(tl.height_m, 4), "error_m": round(tl.error_m, 4), "lost": tl.lost,
                 "uncertain": tl.est.uncertain, "duty_differs": tl.est.duty_differs, "raised": self._lift_raised_fit()}
 
+    def _timed_lift_floor(self) -> None:
+        """The lift's count starts again from the floor; the open still spans' lift goes with it (it did not move)."""
+        tl = self.timed_lift
+        off = 0.0 if tl is None or not tl.active else tl.floor()
+        if off:
+            for b in {id(b): b for b in (self._span_base, self._d5_used_span, self._handoff_span, self._c_retry_span)
+                      if b is not None and b["lo"] is not None}.values():
+                b["lo"], b["hi"] = b["lo"] - off, b["hi"] - off
+
     def _lift_raised_fit(self) -> dict | None:
         """A raised pick by drive time (shown, never blocking): how far the forks may be off at the pick height and
         the room the pocket leaves them there; None for a floor job."""
@@ -5481,15 +5490,14 @@ class RealLoop:
                 if not self.operator_start.take(None if lease is None else lease.lease_id, key, cmds.mission_id):
                     cmds.terminate("cancelled", t, "operator_start_unconfirmed")  # its check was used or voided
                     return
-                if self.timed_lift is not None:
-                    self.timed_lift.floor()  # a start is with the forks down: whatever the last mission left counted
+                self._timed_lift_floor()  # a start is with the forks down: whatever the last mission left counted
                 if self.operator_start.used is not None:
                     self._emit({"t": "operator_start_used", "ns": int(now_ns), **self.operator_start.used})
                     lift_ = float(lift_of(self, self.samples[-1].state)) if self.samples else None
                     self._d5_base = (cmds.mission_id, tuple(float(v) for v in self.odom_pose), lift_)
                     self._d5_used_span = self._span_base  # the same notes go on, until the first ARM is written
-            elif self.timed_lift is not None:
-                self.timed_lift.floor()  # the start's check bypassed: the same footing
+            else:
+                self._timed_lift_floor()  # the start's check bypassed: the same footing
             if kind_ == "B":
                 used_ = None if self.operator_start is None else self.operator_start.used
                 if used_ is None or used_.get("b_key") != b_in_["key"]:
