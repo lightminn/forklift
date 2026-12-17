@@ -129,10 +129,17 @@ D3. Refusals before ARM (Codex review 5 P2): an entry that is present but incomp
 missing (④ per-side halves, `e_side`, the ④a cross-check, the lead's record) or any of the values below; a valid entry
 whose mission needs a condition outside its list runs with the option off (D1), never refused. The values: a half missing, negative or above `STEERING_BACKLASH_RAD / 2`, provenance not measured,
 `q_auto + h` above `mechanism_end_rad - margin`, the ④a / ④ agreement or the lead's record missing.
+Since 2026-12-17 (lead): a day the play could not be measured enters 0.045 rad from 12-08's look as `provenance.measured: false` with
+`cross_check: null` (`tools/play_compensation_entry.py --unmeasured`); the run warns `play_compensation_unmeasured` and goes on, past D1's
+outline margin too. Wrong altogether it moves the outline up to 24 mm over the stop distance; the bare play with no entry, which no check
+stops, 31 mm (a 0.1475 m stop, the margin 10 mm).
 
 D4. Scope: AUTO path following only -- `STEER_PLAY_PHASES` minus every tick where the pocket check is active (the
 core's own `pocket_phase` condition, core 2899: it starts up to 0.20 m before the docking straight on a known pallet,
 core 2684), never near tracking, holds or teleop. The planner and tracker curvature do not change.
+Since 2026-12-17 the approach's docking straight and the insert are in it when the insert follows the SLAM to its end
+(`docking_follows_slam()`, [why](2026-12-17-insert-follow-slam.md)); in the insert no standing presteer, and a contact side not known is
+warned (`play_side_unknown`) and driven on with the bare target.
 
 D5. Records: the mode and halves, `q_motor` / `q_wheel` per tick, the clipped ticks, and per AUTO arc the commanded
 against the gyro-measured curvature (the 3.1b record).
