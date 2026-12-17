@@ -342,7 +342,7 @@ class Arbiter:
             self.preempt_latch = reason
             self._set_mode("PAUSED", now_mono, reason)
         elif (self.mode == "AUTO" and self.config.auto_lease_loss == "wait" and reserve
-              and (self.operator_wait is not None or self.operator_may_wait(holder))):
+              and self.operator_may_wait(holder)):
             w = self.operator_wait
             self.operator_wait = (
                 OperatorWait(holder, now_mono, now_mono + self.config.grace_s, now_mono, reason) if w is None
@@ -376,6 +376,7 @@ class Arbiter:
             return
         if mode != "TELEOP":
             self._stand_unconfirmed = False
+        self.operator_wait = None  # it belongs to AUTO
         self.events.append({"t": now_mono, "event": "mode", "from": self.mode, "to": mode, "reason": reason})
         self.mode = mode
         self._drive_fresh = mode == "TELEOP"
@@ -1385,13 +1386,14 @@ class Arbiter:
             return self._reply("mission_resume", request_id, "stopped_locked" if self.mode == "STOPPED" else "invalid")
         if self.mission is not None and msg.get("mission_id") != self.mission.mission_id:
             return self._reply("mission_resume", request_id, "unknown_mission")
+        if waiting:
+            # the mission never paused: the real loop goes on once the truck stands and its evidence is newer than
+            # the loss, so one press is enough
+            self.operator_wait = replace(self.operator_wait, resume=True)
+            return self._reply("mission_resume", request_id)
         refused = self._needs_stand("mission_resume", request_id)
         if refused is not None:
             return refused
-        if waiting:
-            # the mission never paused: the real loop goes on once its evidence is newer than the loss
-            self.operator_wait = replace(self.operator_wait, resume=True)
-            return self._reply("mission_resume", request_id)
         return self._mission_request(client_id, request_id, "mission_resume", Resume(request_id=request_id))
 
     def _on_mission_pause(self, client_id, request_id, msg, now_mono):

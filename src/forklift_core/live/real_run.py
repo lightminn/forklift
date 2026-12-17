@@ -2197,7 +2197,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
         token_prefix = secrets.token_hex(4)
-        arbiter = Arbiter(prep.epoch, ArbiterConfig(tick_s=0.02, auto_lease_loss="stop", external_stop=True,
+        arbiter = Arbiter(prep.epoch, ArbiterConfig(tick_s=0.02, auto_lease_loss="wait", external_stop=True,
                                                     disarm_ignores_control_gen=True, real_requests=True),
                           lambda: f"{token_prefix}-{next(tokens)}", mission=core.commands)
         link = RealLink(arbiter, prep.channels, tick_period_s=0.05, state_period_s=0.1)

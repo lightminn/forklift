@@ -73,15 +73,14 @@ def test_the_lease_alone_resumes_nothing_and_the_button_only_marks_it():
     assert r.a.operator_wait is None
 
 
-def test_a_resume_needs_the_stand_the_mission_and_the_generation():
+def test_a_resume_needs_the_mission_and_the_generation_and_not_yet_the_stand():
     r = waiting()
     back(r)
     assert resume(r, control_gen=r.a.control_gen - 1)["reason"] == "stale_control"
-    r.stand()
     assert r.a.handle("op", r.msg("mission_resume", mission_id="other"), r.t)["reason"] == "unknown_mission"
-    r.a.stop_confirmed = False
-    assert resume(r)["reason"] == "not_stopped"
     assert not r.a.operator_wait.resume
+    r.a.stop_confirmed = False
+    assert resume(r)["t"] == "ack" and r.a.operator_wait.resume  # the loop waits for the stand
 
 
 def test_nobody_else_takes_the_lease_during_the_wait():
