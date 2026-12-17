@@ -272,6 +272,11 @@ def test_an_auto_range_without_the_room_is_planned_as_before():
     for low, high in ((0.014, 0.014), (0.014, 0.23), (0.23, 0.014)):
         table = replace(s, kind="table", angles_rad=(-low, 0.0, high), curvatures_inv_m=(-low / 1.5, 0.0, high / 1.5))
         assert planning_margin_ratio(table, min(low, high) / 1.5 * 0.9) is None
+    # exactly 0.02 rad from a straight that is not 0: nothing is left by the rounding (round 3)
+    table = replace(s, kind="table", angles_rad=(-0.3, 0.032, 0.0551), curvatures_inv_m=(-0.35, 0.0, 0.035))
+    cap = float(table.curvature(0.052))
+    for k in range(-8, 9):
+        assert planning_margin_ratio(table, cap + k * math.ulp(cap)) != 0.0, k
 
 
 def test_the_map_and_the_start_check_the_route_the_truck_will_drive(monkeypatch):

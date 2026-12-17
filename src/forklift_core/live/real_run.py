@@ -315,8 +315,9 @@ def planning_margin_ratio(steering, cap: float) -> float | None:
     straight, high, low = steering.angle(0.0), steering.angle(cap), steering.angle(-cap)
     if min(high - straight, straight - low) <= PLAN_STEER_ROOM_RAD:
         return None
-    return min(float(steering.curvature(high - PLAN_STEER_ROOM_RAD)),
-               -float(steering.curvature(low + PLAN_STEER_ROOM_RAD))) / cap
+    room = min(float(steering.curvature(high - PLAN_STEER_ROOM_RAD)),
+               -float(steering.curvature(low + PLAN_STEER_ROOM_RAD)))
+    return room / cap if room > 0.0 else None
 
 
 def loaded_planning(planner, kin) -> dict:
