@@ -88,6 +88,10 @@ FLOWS = {
         "direct", None, [("src/forklift_core/live/real_placement.py", frozenset({"request"}))]),
     ("src/forklift_core/live/real_placement.py", "why"): (
         "call", "place_pallet", [("src/forklift_core/live/real_placement.py", frozenset({"place_pallet"}))]),
+    # map placement D9: the pick height; the lift plan's own reasons are read in the test below
+    ("src/forklift_core/live/real_placement.py", "no_height"): (
+        "call", "_height_why", [("src/forklift_core/live/real_placement.py", frozenset({"_height_why"}))]),
+    ("src/forklift_core/live/real_placement.py", "self._lift_in.refusal(surface_m)"): ("direct", None, []),
     (REC, "out['why']"): ("direct", None, [(REC, frozenset({"_register_locked"}))]),
     (REC, "stale"): [("call", "currency", [(REC, frozenset({"currency"}))]),
                      ("call", "candidate_why", [(REC, frozenset({"candidate_why"}))])],
@@ -290,6 +294,13 @@ def test_every_reason_a_vehicle_can_refuse_with_has_a_text():
     assert not unknown, f"run-time refusal reasons with no rule in FLOWS: {unknown}"
     missing = sorted(r for r in found if not explained(r, table()))
     assert not missing, missing
+
+
+def test_every_pick_height_refusal_has_a_text():
+    source = "".join((ROOT / f"src/forklift_core/{p}").read_text() for p in ("live/real_lift_plan.py", "mission/lift_plan.py"))
+    reasons = {f"lift_plan:{r}" for r in re.findall(r'LiftPlanRefused\("(\w+)"', source)}
+    reasons |= set(re.findall(r'"((?:lift_plan|precondition):[\w:]+)"', source))
+    assert len(reasons) >= 4 and [r for r in reasons if not explained(r, table())] == []
 
 
 def test_the_scan_reaches_through_the_flows_and_the_fake_vehicle():

@@ -522,6 +522,7 @@ body.operating .detail, body.operating .pip, body.operating .map-legend, body.op
 .op-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; font-size: 13px; }
 .op-row > .btn:first-child { flex: 1; } .op-item { display: grid; gap: 8px; } .op-row label { white-space: nowrap; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
 .op-row select, .op-row input { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 4px 6px; min-width: 0; }
+#op-height .hint { margin: 0; } #op-height-note[data-tone="bad"] { color: var(--crit); }
 .op-row input { width: 62px; } .op-row b { width: 60px; font-weight: 600; }
 .op-tools .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .op-num summary, .op-more summary { cursor: pointer; color: var(--muted); font-size: 13px; } .op-num form { margin-top: 6px; }

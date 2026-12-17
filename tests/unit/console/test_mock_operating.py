@@ -256,3 +256,15 @@ def test_the_next_pallet_goes_at_one_press_and_the_one_put_down_stays_on_the_map
     assert [q["id"] for q in rig.status()["placement"]["put_down"]] != [put["id"]]
     rig.ask("stop")
     assert rig.status()["permit"]["start_rearms"] is False  # the operator's own stop is released by itself
+
+
+def test_the_pick_height_is_chosen_and_the_floor_is_one_put_downs():
+    rig = Rig()
+    assert rig.ask("place", item="pallet", id="P1", pose=None, surface_m=0.12)["t"] == "ack"
+    assert rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])["t"] == "ack"
+    st = rig.v.real_status()["placement"]
+    assert (st["pick_height"]["chosen_m"], st["pick_height"]["now_m"], st["start_bypass"]) == (0.12, 0.12, ["d5_pocket"])
+    assert rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0], surface_m=0.2)["reason"] == "lift_plan:surface_too_high"
+    assert rig.ask("place", item="drop", id="D1", pose=[4.4, 1.0, 0.0], surface_m=0.1)["reason"] == "unsupported"
+    rig.v.put_down = [{"id": "P1-2", "pose": [4.4, 3.0, 0.0]}]
+    assert rig.v.real_status()["placement"]["pick_height"]["now_m"] == 0.0

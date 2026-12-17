@@ -33,6 +33,7 @@ LENS = {"c_stop_distance_m": 0.70, "lens_to_fork_tip_m": 0.30}  # where a B miss
 STAND_OFF_M = 1.75  # the camera stand: this far from the pallet's centre to the rear axle
 KINDS = {"bundled": ("기본 제공 팔레트", 0.40, 0.30, "floor"), "epal6": ("유로 팔레트 EPAL 6", 0.60, 0.80, "floor"),
          "t11_06": ("T11 0.6배", 0.66, 0.66, "floor")}
+MAX_PICK_M = 0.162  # the bundled pallet on the measured chassis (real_lift_plan.LiftInputs.max_pick_m)
 SUPPORTS = {"floor": ("바닥", 0.0), "stand": ("받침대 13 cm", 0.13)}
 PHASES = (("approach", "approach"), ("insert", "insert"), ("lift", None), ("extract", "extract"),
           ("transport", "transport"), ("lower", None), ("withdraw", "withdraw"), ("return_home", "return_home"))
@@ -94,6 +95,7 @@ class OperatingVehicle(MockVehicle):
         self.put_down: list = []  # what earlier missions put down, there still (plan D8)
         self._puts = 0
         self._latch = None  # (how the last mission ended, its control_gen): the truck stays locked until a rearm
+        self.chosen_m = 0.0  # the height the next pallet stands at (plan D9)
         self.last_kind = "bundled"  # offered for the next pallet; also the drop's size while none is placed
         self.check = None
         self._job: Future | None = None  # the route search; replaced on every new placement, so an old answer is dropped
@@ -135,6 +137,7 @@ class OperatingVehicle(MockVehicle):
             isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose)
         if t == "place":
             return (msg.get("item") in pc.ITEMS and isinstance(msg.get("id"), str) and (pose is None or good)
+                    and (isinstance(msg.get("surface_m", 0.0), (int, float)) and 0.0 <= msg.get("surface_m", 0.0) < 100.0)
                     and msg.get("kind", "bundled") in KINDS and msg.get("support", "floor") in SUPPORTS)
         if t == "pallet_register":
             return isinstance(msg.get("candidate_id"), str) or good
@@ -243,7 +246,8 @@ class OperatingVehicle(MockVehicle):
                 "supports": [{"id": k, "label": v[0], "surface_m": v[1]} for k, v in SUPPORTS.items()],
                 "pallet": pal and {**pal, "register_serial": self.register_serial}, "drop": drop and dict(drop),
                 "put_down": [{**q, "under": self._under(q)} for q in self.put_down],
-                "start_bypass": [] if self.camera or self.bypassed else ["d5_pocket"], "check": self.check},
+                "pick_height": {"chosen_m": self.chosen_m, "now_m": self._pick_m(), "max_m": MAX_PICK_M, "off": None},
+                "start_bypass": [] if (self.camera and not self._pick_m()) or self.bypassed else ["d5_pocket"], "check": self.check},
         }
 
     # ---------------------------------------------------------------------------------------------------- requests
@@ -255,6 +259,10 @@ class OperatingVehicle(MockVehicle):
             return self._reply(msg, placement_rev=self.placement_rev, targets_revision=self.targets_revision)
         if item == "pallet" and msg["id"] != "P1":
             return self._reply(msg, reason="unknown_pallet")
+        if msg.get("surface_m", 0.0) > (MAX_PICK_M if item == "pallet" else 0.0):
+            return self._reply(msg, reason="lift_plan:surface_too_high" if item == "pallet" else "unsupported")
+        if item == "pallet":
+            self.chosen_m = float(msg.get("surface_m", self.chosen_m))
         if pose is None:
             self.placed[item] = None
         else:
@@ -275,6 +283,10 @@ class OperatingVehicle(MockVehicle):
         self._start_check(item)
         out = {"placement_rev": self.placement_rev, "targets_revision": self.targets_revision}
         return self._reply(msg, **out, **({"register_serial": self.register_serial} if item == "pallet" else {}))
+
+    def _pick_m(self) -> float:
+        """This pick's height: the floor for one put down earlier."""
+        return 0.0 if any(self._under(q) == "pallet" for q in self.put_down) else self.chosen_m
 
     def _under(self, put: dict) -> str | None:
         """The placed item over it: the pallet (it is that one), or the drop (somebody took it away)."""
@@ -362,7 +374,7 @@ class OperatingVehicle(MockVehicle):
                            scope="approach" if cand["stage"] == "B" else "insert", candidate_id=cand["candidate_id"], warnings=[])
 
     def _req_check_bypass(self, msg) -> dict:
-        if self.camera or msg.get("check") != "d5_pocket":
+        if (self.camera and not self._pick_m()) or msg.get("check") != "d5_pocket":
             return self._reply(msg, reason="unknown_check")
         (self.bypassed.add if msg.get("on") else self.bypassed.discard)("d5_pocket")
         return self._reply(msg, applies="next_tick")
@@ -390,8 +402,10 @@ class OperatingVehicle(MockVehicle):
             return self._reply(msg, reason="invalid")
         if self.registration and msg.get("register_serial") != self.register_serial:
             return self._reply(msg, reason="registration_changed")
-        if not self.camera and not self.bypassed:
-            return self._reply(msg, reason="d5_pocket:no_depth_source")
+        if self._pick_m() and self.registration:
+            return self._reply(msg, reason="surface_unsupported:real_recognised")
+        if (self._pick_m() or not self.camera) and not self.bypassed:
+            return self._reply(msg, reason="d5_pocket:raised_floor_based" if self._pick_m() else "d5_pocket:no_depth_source")
         if self.start_bound is None:
             return self._reply(msg, reason="operator_start")
         only = self.registration is not None and self.registration["stage"] == "B"
@@ -540,7 +554,8 @@ class OperatingVehicle(MockVehicle):
             return self._drive(dt_s, SLOW_MPS if phase in ("insert", "extract", "withdraw") else SPEED_MPS)
         if phase in ASKS:
             self.ask_serial += 1
-            self.ask = {"kind": ASKS[phase], "serial": self.ask_serial}
+            self.ask = {"kind": ASKS[phase], "serial": self.ask_serial,
+                        **({"pick_surface_m": self._pick_m()} if phase == "lift" and self._pick_m() else {})}
             return
         self._next_phase()
 

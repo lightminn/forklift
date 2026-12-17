@@ -57,7 +57,8 @@ export function drawPlacement(cv, { status, targets, local, hover, editable, cha
   const found = (recognitionOf(status)?.candidates ?? []).filter((x) => x.registrable && Array.isArray(x.face_map));
   const guide = recognitionOf(status)?.guide;
   const reg = cameraRegistration(status, targets);
-  if (editable && guide?.stand && guide.state !== "ok" && !reg && !found.length && chassis && !local && check?.state !== "bad") {
+  const raised = placementOf(status)?.pick_height?.now_m > 0; // picked without the camera: no stand for it
+  if (editable && !raised && guide?.stand && guide.state !== "ok" && !reg && !found.length && chassis && !local && check?.state !== "bad") {
     at(guide.stand, () => {
       c.strokeStyle = COLOR.stand;
       c.fillStyle = "rgba(59,130,246,0.14)";

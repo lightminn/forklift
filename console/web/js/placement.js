@@ -297,7 +297,9 @@ function stepOf(ctx) {
   const rec = recognitionOf(status);
   const reg = registeredNow(status, targets);
   // without the camera: only while the placed pallet's own registration is the one in force
-  const camera = rec && !observeOnlyNotice(status) && (skipCamera !== p.rev || isCamera(reg));
+  // D9: a pallet standing above the floor is picked from its own spot only, never from the camera's
+  const raised = p.pick_height?.now_m > 0 && !isCamera(reg);
+  const camera = rec && !raised && !observeOnlyNotice(status) && (skipCamera !== p.rev || isCamera(reg));
   const near = Boolean(status.recognition_handoff); // in front of the pallet: the near look comes next
   if (camera && (!isCamera(reg) || reg.invalid || (near && reg.stage !== "C"))) {
     const skip = { do: "skip_camera", label: "카메라 없이 시작" };

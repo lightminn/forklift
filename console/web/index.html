@@ -175,6 +175,8 @@
         <section class="op-tools">
           <div class="op-item" id="op-item-pallet"><div class="op-row"><button class="btn" id="op-place-pallet" type="button" aria-pressed="false">팔레트 놓기</button><button class="btn ghost" id="op-clear-pallet" type="button">지우기</button></div>
           <div class="op-row"><label>종류 <select id="op-kind"></select></label><label>놓인 곳 <select id="op-support-pallet"></select></label></div></div>
+          <div class="op-item" id="op-height" hidden><div class="op-row"><label>팔레트가 놓인 높이 <select id="op-height-mode"><option value="floor">바닥</option><option value="cm">높이 입력</option></select></label><label hidden><input id="op-height-cm" type="number" min="0" step="0.1" inputmode="decimal" aria-label="팔레트가 놓인 높이 cm"> cm</label></div>
+          <p class="hint" id="op-height-note" role="status"></p><p class="hint">내려놓는 높이는 아직 바닥만 됩니다</p></div>
           <div class="op-item" id="op-item-drop"><div class="op-row"><button class="btn" id="op-place-drop" type="button" aria-pressed="false">내려놓을 자리 놓기</button><button class="btn ghost" id="op-clear-drop" type="button">지우기</button></div>
           <div class="op-row"><label>놓을 곳 <select id="op-support-drop"></select></label></div></div>
           <details class="op-num"><summary>숫자로 입력</summary>

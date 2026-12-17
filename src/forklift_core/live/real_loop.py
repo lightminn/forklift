@@ -1372,8 +1372,9 @@ class RealLoop:
                 self._rec_boundary()  # round 2 P2-3
                 self._handoff_guard(now_ns)  # 10b-3a: a moved handoff is dropped before a C registers on it
                 return self.recognition.register(msg, self._rec_view(now_ns), self._register_recognised)
-            if self.placement is not None and msg["pallet_id"] == self.placement.pallet_id:
-                msg = {"item": "pallet", "id": msg["pallet_id"], "pose": msg["pose"]}  # the numbers are a placing too
+            if self.placement is not None and self.placement.names(msg["pallet_id"]):
+                # the numbers are a placing too -- one put down earlier is the next pick there (D9: at its own height)
+                msg = {"item": "pallet", "id": self.placement.pallet_id, "pose": msg["pose"]}
                 return self.placement.request(self, msg)
             rev_ = register_pallet(core, msg["pallet_id"], msg["pose"])
             if not self._d5_confirm_required() and self.recognition is None:
@@ -1645,6 +1646,18 @@ class RealLoop:
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
             "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
         }
+
+    def set_pick_lift(self, lift) -> None:
+        """Map placement D9: the next pick's plan, whole -- the core's targets, the tips' geometry, the pallet
+        confirmation's load. Between missions only (``MapPlacement.request``)."""
+        self.raised_lift, self.core.options.lift_plan = lift, lift.plan
+        if self.operator_load is not None:
+            load = {k: v for k, v in self.operator_load.items() if k not in ("carry_m", "pick_surface_m")}
+            if lift.plan is not None:
+                load.update(carry_m=float(lift.plan.carry_command_m), pick_surface_m=float(lift.plan.pick_m))
+            self.operator_load = load
+        self._emit({"t": "lift_plan", "ns": int(self.clock()), "lift_plan": lift.record,
+                    "pick_m": 0.0 if lift.plan is None else float(lift.plan.pick_m)})
 
     def start_warnings(self, t: float) -> None:
         """PR-c2 (plan row 4b): a full transport whose row-4b approval cannot free a cargo state's scans on the board of

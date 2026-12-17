@@ -806,7 +806,7 @@ def test_the_run_keeps_the_load_of_the_record_it_judged(site, monkeypatch):
                                                  watch=None),
                            geometry=SimpleNamespace(inserted_offset_m=f.inserted_offset_m),
                            vehicle=SimpleNamespace(calibration_id=f.vehicle_calibration_id), hashes={},
-                           operator_load=None, lift=None)
+                           operator_load=None, lift=None, lift_inputs=None)
     real_run.real_preconditions(prep, None, None)
     assert prep.operator_load == rp.operator_load(f) and prep.operator_load["pallet_mass_kg"] == 4.5
 

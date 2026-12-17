@@ -40,7 +40,7 @@
 
 - **범위**: 집는 쪽의 받침 높이를 바꾼다. 팔레트 종류는 번들 하나로 둔다: 카메라 인식과 포켓 높이가 번들 것만 있고, 다른 종류는 그 실측이 먼저다. 높은 면에 내려놓기는 다음 차례다(아래 17-a2).
 - **화면**: "놓인 곳"에서 [바닥] 또는 [높이 입력]을 고르고 cm 를 적는다(소수 한 자리). 정해 둔 높이 목록은 두지 않는다. 팔레트를 놓지 않은 때에도 고를 수 있고, 다음 팔레트는 마지막에 고른 높이로 시작한다. 받지 않는 높이면 그 칸 바로 아래에 이유와 가능한 범위를 보인다("승강이 닿지 않는 높이입니다 · 0–16.2 cm 까지 됩니다"). 내려놓는 쪽에는 "내려놓는 높이는 아직 바닥만"이라고 적는다.
-- **고른 높이와 이번 높이를 나눈다.** 고른 높이(`chosen`)는 사람이 정한 값이고, 이번 높이(`applied`)는 지금 찍힌 팔레트를 집을 때 쓰는 값이다. 찍힌 팔레트가 앞서 바닥에 내려놓은 것이면(`_is_pick`) 이번 높이는 바닥이고, 아니면 고른 높이다. 승강 계획, 확인 창, 시간 여유, 화면은 모두 이번 높이만 본다. 코어의 `lift_plan_spent` 는 임무 안에서만 쓰고, 임무 사이에는 이번 높이가 대신한다.
+- **고른 높이와 이번 높이를 나눈다.** 고른 높이(`chosen`)는 사람이 정한 값이고, 이번 높이(`applied`)는 지금 찍힌 팔레트를 집을 때 쓰는 값이다. 찍힌 팔레트가 앞서 바닥에 내려놓은 것이면(`_is_pick`) 이번 높이는 바닥이고, 아니면 고른 높이다. 승강 계획, 확인 창, 시간 여유, 화면은 모두 이번 높이만 본다. 코어에는 고른 높이의 계획을 싣고, 이번 팔레트가 바닥의 것인지는 `lift_plan_spent` 로 켜고 끈다(임무 사이에도). 그래서 이번 높이는 코어의 `_raised_plan()` 하나로 정해진다.
 - **이번 높이는 시작한 작업에서 바뀌지 않는다.** 바꾸는 것은 아직 시작하지 않은 팔레트에만 듣는다. 작업 중의 `place` 는 지금처럼 `mission_active` 로 받지 않고, 화면의 높이 칸도 그동안 잠긴다.
 - **정하는 순서**: ① 지금 있는 거절(작업 중, 다른 이름, 포크 위의 팔레트)과 높이의 판정을 먼저 끝낸다 ② 새 자세와 고른 높이로 이번 높이를 정한다 ③ 이번 높이의 묶음을 만든다 ④ 묶음을 바꾸고 등록·[시작]의 확인·시간 여유를 그 뒤에 다시 만든다. 묶음은 승강 계획(`core.options.lift_plan`), 루프의 계획(`loop.raised_lift`, 블레이드의 평면 자리 포함), 확인 창의 하중 정보(`loop.operator_load` 의 `carry_m`·`pick_surface_m`), 시간 여유(`raised_extra_s`)다. 내려놓은 팔레트를 지도에서 지워 이번 높이가 달라지는 때도 ②–④ 를 거친다.
 - **요청**: `place`(item=pallet)에 `surface_m`(0 이상의 유한수)을 더한다. 없으면 고른 높이 그대로다(옛 화면). 팔레트를 찍어 둔 채 높이만 바꾸면 그 자세를 함께 보내고, 찍지 않은 때에는 `pose: null` 과 함께 보낸다. 내려놓은 팔레트의 이름으로 온 요청에서는 `surface_m` 을 받지 않는다. 내려놓을 자리의 `surface_m` 은 0 만 받는다.
@@ -86,13 +86,16 @@
 ```
 place  {item:"pallet"|"drop", id, kind?, support?, pose:[x,y,yaw] | null}      null = 지우기
   ack  {placement_rev, targets_revision, register_serial?, region?}
+  surface_m?(item=pallet): 놓인 높이(m). 없으면 고른 높이 그대로(D9)
   거부: no_lease · mission_active · unknown_pallet · invalid   (모두 기존 사유)
+        높이: lift_height_off · lift_plan:* · precondition:C11:lift:* (시작 때와 같은 판정)
 
 real_status.map = {pose:{x_m,y_m,yaw_rad} | null, site_map:{map_id,url,origin_m,resolution_m,width,height,label}}
 real_status.placement = {
   rev, pallet_id, drop_id, default_kind,               빈 배치에서도 place 에 쓸 이름을 안다
   kinds:[{id,label,depth_m,width_m,support}], supports:[{id,label,surface_m}],
   pallet:{id,kind,support,pose,register_serial} | null, drop:{id,support,pose} | null,
+  pick_height:{chosen_m, now_m, max_m, off},           고른 높이·이번 높이·되는 범위의 끝(m), off=고를 수 없는 이유(D9). 없으면 옛 차: 화면은 높이 칸을 감춘다
   check:{rev, state:"checking"|"ok"|"bad"|"failed", item, reason, pose(판정한 자세), move:[dx,dy] | null, path:[[x,y,dir]…]} | null}
 real_status.mission.phase                              지금 단계(지금은 없음 — 들고 있는 팔레트 그림과 안내 글에 씀)
 real_status.recognition.guide = {state, stand:[x,y,yaw](찍은 자리는 렌즈–앞면 1.60 m, 줄자 배치는 1.75 m), move:{forward_m,left_m,turn_deg}}   실차-인식이 낸다

@@ -3,6 +3,7 @@
 // operating panel's own (real truck) plus `place`. Shown only while the vehicle's status carries a placement.
 import { answerKey, startFields, submitRevision } from "./realpanel.js";
 import { candidateRegisterFields, recognitionOf, submitFields } from "./realrecognition.js";
+import { bindPickHeight, heightFields, heightRefusal } from "./pickheight.js";
 import { candidatePick, checkLine, dragItem, hitItem, ITEM_TEXT, leftText, missionActive, nextStep, placeFields, placeGesture,
   placementOf, poseWaiting, pressKey, putHit, registeredNow, shownItems, STAGES, startRearms, supportsFor } from "./placement.js";
 
@@ -32,6 +33,15 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
     if (r?.t === "reject") say(`받아들여지지 않았습니다 · ${rejectText(r.reason, r.detail)}`);
     return r;
   });
+
+  const height = bindPickHeight(m, { editable, send(surface_m) {
+    s.arm = null;
+    say("");
+    return m.session.request("place", heightFields(status(), surface_m)).then((r) => {
+      if (r?.t === "reject" && !heightRefusal(r.reason)) say(`받아들여지지 않았습니다 · ${rejectText(r.reason, r.detail)}`);
+      return r;
+    });
+  } });
 
   function place(item, pose, change) {
     s.arm = null;
@@ -278,6 +288,8 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       fill($(`op-support-${item}`), supportsFor(p, item), now?.support);
       $(`op-support-${item}`).disabled = !on || !now;
     }
+    for (const i of ["pallet", "drop"]) $(`op-support-${i}`).parentElement.hidden = Boolean(p.pick_height); // the height row says both
+    height.render();
     fill($("op-kind"), p.kinds ?? [], p.pallet?.kind ?? p.default_kind);
     $("op-kind").disabled = !on || !p.pallet;
     $("map").style.cursor = s.arm ? "crosshair" : s.hover ? (s.hover.part === "turn" ? "alias" : "move") : "";
@@ -298,5 +310,5 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
   }
 
   return { pointer, render, sync, drawing: () => ({ status: status(), targets: m.session.targets, local: s.local, hover: s.hover, editable: editable(), chassis: m.chassis }),
-    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); } };
+    reset() { Object.assign(s, { arm: null, drag: null, local: null, skipCamera: null, asked: null, note: "" }); height.reset(); } };
 }
