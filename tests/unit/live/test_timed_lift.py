@@ -152,3 +152,13 @@ def test_a_goal_over_the_top_is_cut_below_it():
     t = lift(b)
     move(t, b, 0.40)
     assert b.h <= TABLE.top_m + 0.002
+
+
+def test_a_motor_whose_duty_is_negative_upward_is_counted_up():
+    """``vehicle.yaml lift.duty_sign`` -1: the board turns the sign for the press, STATE reports the duty it wrote."""
+    b = Board()
+    plain = b.state
+    b.state = lambda: SimpleNamespace(**{**vars(plain()), "duty_e4": (0, 0, 0, -plain().duty_e4[3])})
+    t = lift(b, duty_sign=-1)
+    move(t, b, 0.1)
+    assert b.h == pytest.approx(0.1, abs=0.003) and t.height_m == pytest.approx(b.h, abs=0.003)

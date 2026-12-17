@@ -99,9 +99,33 @@ def test_the_transport_ends_without_the_lift_encoder(mcu_model, tmp_path, up, do
     assert shown[0] is not None and shown[0]["lost"] is False and shown[-1]["height_m"] == 0.0, shown
 
 
+def rises(rows, axis) -> tuple:
+    """How many separate presses raised the forks (a stand of 50 ms or more between two), and the height they reached."""
+    floor, n, last, up_at = axis[0][3], 0, axis[0][3], None
+    for r in axis:
+        if r[3] > last + 1e-9:
+            n += up_at is None or r[0] - up_at > 50_000
+            up_at = r[0]
+        last = r[3]
+    return n, max(r[3] for r in axis) - floor
+
+
+@pytest.mark.parametrize("up,presses", [(0.1, 1), (0.025, 3)], ids=["one_press", "three_presses"])
+def test_one_press_and_three_presses_raise_the_same_height(mcu_model, tmp_path, up, presses):
+    """Lead, 2026-12-17: every press starts late (0.1 s here), and that is taken off each time. The forks' true height
+    against the target, at the speed measured."""
+    rows, axis, _shown = transport(
+        mcu_model, tmp_path, ("--kth-invalid-at-ms", "H:0", "--lift-open", f"{up}:{DOWN}:{round(DELAY_S * 1000)}"),
+        table(tmp_path, up=up))
+    judge(rows, axis)
+    n, top = rises(rows, axis)
+    assert n == presses and abs(top - 0.20) < 0.006, (n, top)  # lift_target_m
+
+
 def test_the_encoder_lost_while_carrying_goes_on_by_drive_time(mcu_model, tmp_path):
-    """The plant's own speeds (0.1 m/s a unit duty); the encoder goes once the pallet is up and on its way."""
-    rows, axis, shown = transport(mcu_model, tmp_path, ("--kth-invalid-at-ms", "H:75000"),
+    """The plant's own speeds (0.1 m/s a unit duty); the encoder goes once the pallet is up and on
+    its way, and reads again 5 s later: the board keeps the lift cut for that arming, so the estimate stays."""
+    rows, axis, shown = transport(mcu_model, tmp_path, ("--kth-invalid-at-ms", "H:75000:5000"),
                                   table(tmp_path, up=0.015, down=0.006))
     src = events(rows, "lift_source")
     assert [s["source"] for s in src] == ["drive_time"] and src[0]["lost"] and src[0]["height_m"] > 0.05, src
