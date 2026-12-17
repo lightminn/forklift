@@ -3066,6 +3066,8 @@ class RealLoop:
                         "faults": int(state.fault_flags), "reject": int(state.reject_reason),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
                         "max_age_s": float(self.host.cfg.state_max_age_s),
+                        # whether the wheels turned across a gap of these rows (lead 2026-12-17)
+                        "wheel_l": int(state.wheel_count_left), "wheel_r": int(state.wheel_count_right),
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
                         "battery_adc": state.battery_adc})
