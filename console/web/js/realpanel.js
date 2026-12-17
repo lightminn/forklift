@@ -516,6 +516,7 @@ const WARN_TEXT = {
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
   withdraw_plan_blocked: (w) => `내려놓은 뒤 포크를 뺄 길이나 내려놓을 자리가 막혔습니다${byPallet(w)} · 다시 확인합니다`,
   withdraw_blocked: (w) => `포크 빼기 경로가 막혔습니다${byPallet(w)} · 포크가 물린 채라 현장 복구 절차로 마칩니다`,
+  put_down_moved: (w) => `내려놓은 팔레트의 지도 자리가 위치 보정으로 ${Math.round(Number(w.moved_m) * 100)} cm·${Number(w.moved_deg).toFixed(1)}° 옮겨졌습니다 · 다음 작업 전에 지도에서 확인하세요`,
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
   // 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md): a raised pick is tried with what is not yet proven named
   raised_surface_real: (w) => `${[Number(w.pick_m) > 0 ? `받침 ${Number(w.pick_m).toFixed(2)} m 위 팔레트` : "", Number(w.drop_m) > 0 ? `${Number(w.drop_m).toFixed(2)} m 받침에 놓음` : ""].filter(Boolean).join(" · ")} · 운반 높이 ${Number(w.carry_command_m).toFixed(2)} m · 미검증: ${(w.unproven ?? []).map((u) => RAISED_UNPROVEN[u] ?? u).join(", ")}`,
