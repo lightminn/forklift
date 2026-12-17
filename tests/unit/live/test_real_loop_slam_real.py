@@ -133,9 +133,13 @@ def test_a_confirmation_while_the_source_is_not_ready_is_refused_and_changes_not
     gen = open_generation(r)
     src = seeding(r)
     stand(r)
+    assert r.loop.real_status(r.now)["relocalize_ready"] is True
     first, _ = ask(r, "relocalize_declare", generation=gen)
     r.tick(2)
-    assert src.session == "seeding"
+    assert src.session == "seeding" and r.loop.real_status(r.now)["relocalize_ready"] is False
+    src.session = "void"  # the seed cancelled by a move: no wait ends this, the place is declared again
+    assert r.loop.real_status(r.now)["relocalize_ready"] is None
+    src.session = "seeding"
     epoch, attempts = r.loop.epoch, r.loop._attempt_serial
     second, _ = ask(r, "relocalize_confirm", generation=gen)
     assert second["t"] == "reject" and second["reason"] == "slam_not_ready"
