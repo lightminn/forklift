@@ -1106,7 +1106,7 @@ class MissionCore:
         if not plan_.success:
             return {"result": plan_, "start": list(rear_), "evidence": {**evidence_, **seen_}}
         return {**value, "result": plan_, "start": list(rear_),
-                "evidence": {**dict(value.get("evidence") or {}), **seen_}}
+                "evidence": {**dict(value.get("evidence") or {}), **evidence_, **seen_}}
 
     def _withdraw_finish(self, p, value, t: float, rear):
         """Transport plan PR-b 1: a checked withdraw is installed and the stage goes on (the lower after (1), the
