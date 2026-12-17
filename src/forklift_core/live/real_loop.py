@@ -4031,6 +4031,10 @@ class RealLoop:
                     self._emit({"t": "case_a_view_published", "mission_id": view_["mission_id"],
                                 "mono_ns": int(self.clock())})
                 self._view_sent = view_key
+                h_ = self._rate_hold
+                if h_ is not None and not h_[2] and now_ns - h_[1] <= RATE_HOLD_S * 1e9 \
+                        and self._arm_hold_reason(now_ns) == "reverse_notice_unpublished":
+                    self._rate_hold = (h_[0], h_[1], True)  # out in time, the rest met: only its own seconds are left
             except Exception:  # noqa: BLE001 -- a status the console misses is not a reason to stop
                 pass
         return rec
@@ -4882,7 +4886,11 @@ class RealLoop:
             poses = [poses[i] for i in sorted(must | pick)]
         self.case_a_view = {"mission_id": mid, "adopted_s": float(t), "poses": poses,
                             "corridor": [[float(v) for v in segment[0]], [float(v) for v in segment[1]]],
-                            "half_m": float(f["half_m"]), "breach": list(check.warnings) or None}
+                            "half_m": float(f["half_m"]), "breach": list(check.warnings) or None,
+                            # what the operator is told before the ARM: here, not in the last few warnings
+                            "reverse": None if self._reverse_notice is None else {
+                                "reverse_m": float(f["reverse_m"]), "reverse_after_m": f.get("reverse_after_m"),
+                                "starts_after_s": self.REVERSE_NOTICE_S}}
         self._case_a_paths = (self.core.paths.get("approach"), self.core.paths.get("insert"))
 
     def _case_a_view_now(self) -> dict | None:

@@ -265,13 +265,17 @@ test("a spot that could not be judged is told of that placing only", () => {
 });
 
 test("an approach that backs up says so on the card itself, for its own mission and only on the approach", () => {
-  const w = { kind: "case_a_path", reasons: ["case_a:approach_reverse"], mission_id: "m2", reverse_m: 0.86, reverse_after_m: 0, starts_after_s: 5 };
-  const at = (phase, warnings) => step(base({ mission: { status: "running", mission_id: "m2", phase }, warnings }));
-  const s = at("approach", [w]);
+  const reverse = { reverse_m: 0.86, reverse_after_m: 0, starts_after_s: 5 };
+  const at = (phase, view) => base({ mission: { status: "running", mission_id: "m2", phase }, warnings: [], // the list keeps eight
+    case_a_view: { mission_id: "m2", replanned_since: false, reverse, ...view } });
+  const s = step(at("approach", {}));
   assert.match(s.text, /먼저 0\.86 m 후진.*뒤쪽을 비우세요.*5초 뒤 출발/);
   assert.equal(s.tone, "ask");
   assert.deepEqual(s.buttons, []); // told, nothing asked
-  assert.equal(at("insert", [w]).text, "");
-  assert.equal(at("approach", [{ ...w, mission_id: "m1" }]).text, "");
-  assert.equal(at("approach", [{ ...w, reasons: ["case_a:approach_outside_corridor"], reverse_m: 0 }]).text, "");
+  assert.equal(step(at("insert", {})).text, "");
+  for (const view of [{ mission_id: "m1" }, { reverse: null }, { replanned_since: true }]) assert.equal(step(at("approach", view)).text, "");
+  // the full panel keeps it too once the warning has been pushed out of the list, and says it once while it is there
+  assert.equal(runWarningRows(at("approach", {})).filter((r) => r.text.includes("후진")).length, 1);
+  const listed = { ...at("approach", {}), warnings: [{ kind: "case_a_path", mission_id: "m2", reasons: ["case_a:approach_reverse"], ...reverse }] };
+  assert.equal(runWarningRows(listed).filter((r) => r.text.includes("후진")).length, 1);
 });

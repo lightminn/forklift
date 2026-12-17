@@ -8,6 +8,7 @@ import math
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from real_loop_rig import CuspPath, Path_, Plan, Rig
 from test_real_loop_bundle2 import _started_of, submit, warned
@@ -260,3 +261,52 @@ def test_the_start_retrys_limit_runs_through_the_notice():
     r.loop._start_failed(now, now / 1e9, rl.SLAM_OLD)  # noqa: SLF001
     r.tick(100)  # 2 s of the notice
     assert r.loop._start_retry is not None and r.loop._start_retry["since_ns"] == now  # noqa: SLF001
+
+
+def test_the_view_carries_the_reverse_however_many_warnings_follow():
+    """Codex 2026-12-17: the status keeps the last few warnings; what the operator is told before the ARM is not one."""
+    r = rig()
+    _shown(r)
+    for i in range(20):
+        r.loop.warn(1.0, "scan_sparse", {}, key=i)
+    r.console_out.clear()
+    r.tick(60)
+    sent = [m for m in r.console_out if m.get("t") == "real_status"]
+    assert sent and not any(w["kind"] == "case_a_path" for w in sent[-1]["warnings"])
+    back = sent[-1]["case_a_view"]["reverse"]
+    assert back["reverse_m"] > 0.3 and back["starts_after_s"] == 5.0 and back["reverse_after_m"] == pytest.approx(0.0, abs=0.01)
+
+
+@pytest.mark.parametrize("clock_late", [False, True])
+def test_a_view_that_goes_out_on_the_last_tick_of_the_limit_gets_its_notice(monkeypatch, clock_late):
+    """Codex 2026-12-17: in time is judged where the view went out; a clock verified only after the limit still is not."""
+    from test_real_loop_rate import _Waiting
+
+    r = rig()
+    assert submit(r)["t"] == "ack"
+    if clock_late:
+        clock = _Waiting()
+        clock.on_sample, clock.guard = (lambda: False), SimpleNamespace(verdict="unverified")
+        r.loop.rate = clock
+    put = r.loop.channels.put
+
+    def refuse(_to, msg, *a, **k):
+        if isinstance(msg, dict) and msg.get("t") == "real_status":
+            raise RuntimeError("channel")
+        return put(_to, msg, *a, **k)
+
+    r.loop.channels.put = refuse
+    assert _ticks_until(r, lambda: r.loop._rate_hold is not None, 400)  # noqa: SLF001
+    r.loop.channels.put = put
+    from forklift_core.live import real_loop as rl
+
+    mid, _, over = r.loop._rate_hold  # noqa: SLF001
+    r.loop._rate_hold = (mid, r.now + int(0.03e9) - int(rl.RATE_HOLD_S * 1e9), over)  # noqa: SLF001 -- one tick left
+    r.tick()
+    assert any(x.get("t") == "case_a_view_published" for x in r.rows)
+    if clock_late:
+        clock.pending = False
+        r.tick(2)
+        assert r.core.commands.end_reason == "clock_rate_unverified" or r.core.commands.status != "running"
+        return
+    assert _ticks_until(r, lambda: _armed(r), 300), (r.core.commands.status, r.core.commands.end_reason)
