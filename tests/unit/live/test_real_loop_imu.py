@@ -7,6 +7,7 @@ import math
 import pytest
 
 from forklift_core.live import real_autonomy as ra
+from forklift_core.live import real_loop as rl
 from forklift_core.mcu_link.messages import Arm, Drive
 
 from real_loop_rig import Rig
@@ -82,9 +83,9 @@ def test_the_baseline_is_frozen_before_the_arm_and_s10_runs():
     assert not r.loop.imu_watch.armed
 
 
-def test_the_arm_waits_for_the_baseline_within_one_deadline_then_latches():
-    """A stand with no IMU samples yet: the ARM waits (adopted_for unset), then past baseline_wait_s it latches and
-    the mission ends."""
+def test_the_arm_waits_for_the_baseline_within_the_starts_one_limit_then_latches():
+    """A stand with no IMU samples yet: the ARM waits (adopted_for unset), past baseline_wait_s as the start tried
+    again (row 10), and past that limit it latches and the mission ends."""
     r = rig()
     r.imu.paused = True
     r.submit()
@@ -92,8 +93,8 @@ def test_the_arm_waits_for_the_baseline_within_one_deadline_then_latches():
     first = r.now
     r.tick(5)
     assert r.permit.state == ra.OFF and r.mcu.arms == 0 and r.loop.adopted_for is None
-    rec = run_until(r, lambda rec: rec.branch == "emergency", limit=60)
-    assert "imu_no_baseline" in rec.reason and r.now - first >= 0.45e9
+    rec = run_until(r, lambda rec: rec.branch == "emergency", limit=1600)
+    assert "imu_no_baseline" in rec.reason and r.now - first >= (rl.START_RETRY_S + 0.45) * 1e9
     assert r.mcu.arms == 0
     r.tick(2)
     assert r.core.commands.status not in ("running", "accepted", "preparing")
@@ -174,14 +175,26 @@ def test_the_first_byte_judges_the_imu_inside_its_budget():
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Arm)]
 
 
+def test_a_baseline_that_gathers_late_arms_the_same_mission():
+    r = rig()
+    r.imu.paused = True
+    r.submit()
+    run_until(r, lambda rec: r.loop._start_retry is not None)  # noqa: SLF001
+    r.tick(100)
+    assert r.mcu.arms == 0 and r.core.commands.status == "running"
+    r.imu.paused = False
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING)
+    assert r.mcu.arms == 1 and r.loop.imu_watch.armed
+
+
 def test_an_existing_pre_arm_refusal_latches_at_once_even_while_the_imu_gathers():
-    """5b design round 3 P2-2: outstanding / mcu_not_disarmed are judged before the IMU's wait."""
+    """5b design round 3 P2-2: mcu_not_disarmed is judged before the IMU's wait."""
     r = rig()
     r.imu.paused = True  # the baseline would wait
-    r.loop._pre_arm_refusal = lambda now_ns: "outstanding"  # noqa: SLF001
+    r.loop._pre_arm_refusal = lambda now_ns: "mcu_not_disarmed"  # noqa: SLF001
     r.submit()
     rec = run_until(r, lambda rec: rec.branch == "emergency", limit=400)
-    assert "outstanding" in rec.reason and r.mcu.arms == 0
+    assert "mcu_not_disarmed" in rec.reason and r.mcu.arms == 0
 
 
 def test_samples_are_read_up_to_the_clock_at_the_read():
