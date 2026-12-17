@@ -4990,7 +4990,7 @@ class RealLoop:
         self._slam_step(now_ns, t, self.loaded())
         self._hold_extract_grant(t)
         # a lost scan source latches below (the watchdog): the pose it aged is not read open ahead of that
-        self._stale_read = self._stale_wait_read(now_ns, t, stale_out_) or (
+        self._stale_read = self._stale_wait_read(now_ns, t, stale_out_) or self._start_pose_old(now_ns, t) or (
             self.real_layer is not None and self.real_layer.source_ended)
         if core.slam is not None:
             # this tick's wheel stand (no SLAM term), before the control pose and after the stale wait's word on its read
@@ -5032,10 +5032,8 @@ class RealLoop:
                 lw_ = self.real_layer.watchdog(t)
                 if lw_ in LAYER_ENDS:
                     why_ = f"layer:{lw_}"  # the layer's own end names the cause, not "missing" (round 5 P3)
-                if why_ == SLAM_OLD:
-                    # row 10: passing, the ARM is not asked on it; its limit runs once the mission runs
-                    if cmds.status == "running":
-                        self._start_failed(now_ns, t, why_)
+                if why_ == SLAM_OLD and cmds.status == "running":
+                    self._start_failed(now_ns, t, why_)  # row 10: passing, the ARM is not asked on it
                 elif why_ is not None and ra.latches(why_):
                     rec.branch, rec.reason = "emergency", f"prepare:{why_}"
                     self._emergency(now_ns, rec.reason)
@@ -6399,6 +6397,15 @@ class RealLoop:
                 return True
         self._stale_wait_drop(now_ns, "fresh")
         return False
+
+    def _start_pose_old(self, now_ns: int, t: float) -> bool:
+        """Row 10: the adopted mission stands before its ARM and the SLAM answer is old: the control pose is read closed
+        (the wheels are off, the odometry carries it) so that the start's retry judges it, not the read's exception."""
+        cmds, tr = self.core.commands, self._tracker()
+        return (self._epoch_mode and cmds.status == "running" and not self._bypassed("slam") and tr is not None
+                and getattr(tr, "applied", None) is not None
+                and (self.permit.state == ra.OFF or (self.permit.state == ra.ARMING and not self.permit.arm_written))
+                and self._stale_now(now_ns, t))
 
     def mark_fatal(self, why: str, exc=None) -> None:
         """A source's fatal error: the first one is the run's end cause (``fatal_source``), kept with its exception so

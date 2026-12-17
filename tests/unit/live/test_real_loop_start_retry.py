@@ -177,6 +177,35 @@ def test_a_pose_that_ages_on_the_plain_slam_path_is_tried_again(head_s, layer):
     assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
 
 
+def quiet_slam_before_the_arm():
+    """The real tracker, its link silent from the tick the ARM would go out on: the pose itself ages."""
+    r = rig(reloc=True, real_layer=True)
+    plain = r.loop._pre_arm_refusal  # noqa: SLF001
+    r.loop._pre_arm_refusal = lambda ns: plain(ns) or "outstanding"  # noqa: SLF001
+    r.submit()
+    run_until(r, lambda rec: r.loop._start_retry is not None)  # noqa: SLF001
+    r.slam.auto = False
+    r.loop._pre_arm_refusal = lambda ns: plain(ns) or ("outstanding" if r.slam.auto is False else None)  # noqa: SLF001
+    return r
+
+
+def test_the_trackers_own_old_pose_is_read_closed_while_the_start_stands():
+    r = quiet_slam_before_the_arm()
+    r.tick(100)  # 2 s, well past SLAM_MAX_AGE_S
+    assert not arms(r) and r.core.commands.status == "running" and r.permit.state == ra.OFF
+    assert r.loop._start_retry["why"] == "slam:stale"  # noqa: SLF001
+    r.slam.auto = True
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING, 400)
+    assert len(arms(r)) == 1 and not r.loop._stale_read  # noqa: SLF001
+
+
+def test_a_silent_tracker_ends_at_the_limit():
+    r = quiet_slam_before_the_arm()
+    t0 = r.now
+    rec = run_until(r, lambda rec: rec.branch == "emergency", 2000)
+    assert "slam:stale" in rec.reason and (r.now - t0) / 1e9 == pytest.approx(LIMIT_S, abs=0.2)
+
+
 def test_the_limit_is_judged_again_at_the_first_byte():
     r = rig()
     left = old_at_first_byte(r, 10**6)
