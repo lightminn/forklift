@@ -40,6 +40,20 @@ out.goalReturn = P.runWarningRows(st([
   {kind: "obstacle_at_goal", mission_id: 2, phase: "return_home", remaining_m: 0.31}]));
 out.goalTransport = P.runWarningRows(st([
   {kind: "obstacle_at_goal", mission_id: 2, phase: "transport", remaining_m: 0.2}]));
+const answered = {kind: "obstacle_replan", mission_id: 2, phase: "return_home", stage: "answered", count: 2,
+  status: "invalid_start", installed: false};
+const room = {backoff_status: "unmet:no_advice", backoff_limit_m: 1.2, backoff_need_m: null, cell_xy: [2.83, 0.97]};
+out.behind = P.runWarningRows(st([{...answered, ...room, backoff_blocked: "behind", backoff_blocked_at_m: 0.35}]));
+out.near = P.runWarningRows(st([{...answered, ...room, backoff_blocked: "near", backoff_blocked_at_m: 1.2}]));
+out.touching = P.runWarningRows(st([{...answered, ...room, backoff_blocked: "here", backoff_blocked_at_m: 0}]));
+out.noWay = P.runWarningRows(st([{...answered, status: "no_path", backoff_status: "unmet:search_no_path",
+  backoff_limit_m: 1.2, backoff_need_m: 0.59, backoff_tried_m: 0.62}]));
+out.clipped = P.runWarningRows(st([{...answered, backoff_status: "unmet:clipped", backoff_limit_m: 1.2,
+  backoff_need_m: 1.2}]));
+out.spentOther = P.runWarningRows(st([
+  {kind: "obstacle_replans_spent", mission_id: 1, phase: "return_home", used: 5, last_status: "no_path", ...room}]));
+out.spentWhy = P.runWarningRows(st([
+  {kind: "obstacle_replans_spent", mission_id: 2, phase: "return_home", used: 5, last_status: "invalid_start", ...room}]));
 out.otherMission = P.runWarningRows(st([
   {kind: "obstacle_replan", mission_id: 1, phase: "return_home", stage: "asked", count: 1}], {}, 3));
 console.log(JSON.stringify(out));
@@ -89,3 +103,16 @@ def test_no_row_tells_the_operator_to_stop_the_run(tmp_path):
 
 def test_an_earlier_missions_replan_is_not_shown_as_this_ones(tmp_path):
     assert run(tmp_path)["otherMission"] == []
+
+
+def test_a_failed_backoff_says_how_far_back_and_which_cell(tmp_path):
+    out = run(tmp_path)
+    for name in ("behind", "near", "spentWhy"):
+        assert "뒤로 1.20 m 안에 빠질 자리가 없습니다" in texts(out[name])
+        assert "막는 칸 (2.83, 0.97)" in texts(out[name]), name
+    assert "뒤로 0.35 m 에서 막힘" in texts(out["behind"]) and "에서 막힘" not in texts(out["near"])
+    assert "선 자리에서 이미 닿아 있음" in texts(out["touching"])
+    assert "뒤로 0.62 m 물러선 자리에서" in texts(out["noWay"]) and "(경로 없음)" in texts(out["noWay"])
+    assert "여유가 모자랍니다" in texts(out["clipped"]) and "찾지 못했습니다" not in texts(out["clipped"])
+    assert out["spentOther"] == []
+    assert "null" not in json.dumps(out, ensure_ascii=False) and "NaN" not in json.dumps(out, ensure_ascii=False)

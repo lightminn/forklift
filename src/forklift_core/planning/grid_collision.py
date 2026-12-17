@@ -121,6 +121,24 @@ def rectangle_hits_squares(cx, cy, c, s, half_length, half_width, sq_x, sq_y, ha
     return bool(overlap.any())
 
 
+def footprint_cells(grid: OccupancyGrid, footprint: Footprint, pose: Sequence[float], margin_m: float = 0.0) -> list:
+    """The occupied cells the footprint grown by ``margin_m`` touches at ``pose`` (GridFootprintChecker's test), as world
+    centres, nearest the rear axle first."""
+    x, y, yaw = (float(v) for v in pose)
+    c, s = cos(yaw), sin(yaw)
+    offset = (footprint.front_m - footprint.rear_m) / 2
+    ii, jj = np.nonzero(grid.occupied)
+    r = grid.resolution_m
+    sq_x, sq_y = grid.origin_x_m + (ii + 0.5) * r, grid.origin_y_m + (jj + 0.5) * r
+    close = np.hypot(sq_x - x, sq_y - y) <= hypot(max(footprint.front_m, footprint.rear_m) + margin_m,
+                                                  footprint.half_width_m + margin_m) + r
+    sq_x, sq_y = sq_x[close], sq_y[close]
+    got = [(float(a), float(b)) for a, b in zip(sq_x, sq_y)
+           if rectangle_hits_squares(x + offset * c, y + offset * s, c, s, (footprint.front_m + footprint.rear_m) / 2 + margin_m,
+                                     footprint.half_width_m + margin_m, np.array([a]), np.array([b]), r / 2)]
+    return sorted(got, key=lambda p: hypot(p[0] - x, p[1] - y))
+
+
 class GridFootprintChecker:
     """free(pose, margin) of the footprint against the occupied cells and the bounds.
 
@@ -281,6 +299,7 @@ __all__ = [
     "CompositeChecker",
     "GridFootprintChecker",
     "OccupancyGrid",
+    "footprint_cells",
     "make_checker",
     "rasterize",
     "rectangle_hits_squares",
