@@ -191,6 +191,7 @@ With the entry exactly the play the tips stood 24 mm off (29629), without this c
 | 0.045 | 35 mm (29601) | 5 mm (29709) |
 | 0.0585, exact | 8 mm (29600) | 24 mm (29629) |
 | no play, none | 0 mm (29586) | 6 mm (29628) |
+| no play, 0.045 | not run | 8 mm (29710) |
 
 It is not the SLAM: in 29629's insert it was 3 mm and 0.04-0.24 deg off, and the truck itself had the tips 30 mm off. The wheels stood at
 +0.026 rad for five seconds while the motor went from +0.04 to -0.04: no half was added (the lowest steering sent, -0.055 rad, never
@@ -210,6 +211,22 @@ On the bundled pallet's 0.28 m 11 / 24 / 32 off and 4 / 8 / 12 on. With the SLAM
 15 / 32 / 55 (2) on. The lookahead has a part in it while the compensation is off: 0.28 m gives 9 / 18 / 27 on the recorded error, and
 33 / 63 / 98 on the leaning one, which is what 0.60 m was taken for.
 
+A contact side lost at the insert's start, the bare target from there and no search turn (lead): 8 / 23 / 33 with the entry 0.0585, 13 / 22 /
+28 with 0.045, no truck over 45 mm on the recorded error; it is found again by itself in hardly any (1 of 108; 29-39 of 108 on the leaning
+error), and those end no farther out than the rest.
+
 Leaving it on there is the next small change (Codex agrees with the cause and the direction). Its bounds: the approach's docking straight and
-the insert alone, the present exclusions kept (near, escape, replan); a contact side not known in the pocket stands and hands over, no
-search turn there. Codex's other point: the mock pallet (600 x 800) has no known margin, so 3.5's 45 mm ended nothing in these runs.
+the insert alone, the present exclusions kept (near, escape, replan); the side is found before the insert, where a standing turn is as
+free as anywhere on the approach; not known in the pocket, it is warned and the insert goes on without the compensation, as now (lead).
+
+### The runs to the end (29709, 29710)
+
+Play 0.0585, the entry 0.045, this change: complete in 884 s. Tips 5 mm off at the lift, the pallet put down 2.0 cm and 0.4 deg off, one cusp in the
+transport 6.4 cm / 3.1 deg short and replanned. The return ended 25.9 cm / 17.5 deg beside the wait pose, warned (endpoint_off_tolerance) and
+taken. Its wheels stood at the limit for most of its way, at 0.218 rad where the plan may ask 0.2326: the entry is 0.0135 short of the play.
+29601, the same truck without this change, missed a cusp of its return by 7.9 cm, was planned again there and ended within the tolerance.
+That does not clear this change by itself (its resumed speed runs in the return too); a calculation without it misses as far, the plan using
+the whole steering (docs/validation/2026-12-17-curvature-room, with the next change).
+
+No play, the entry 0.045 all the same (29710): complete in 672 s, tips 8 mm off, the pallet put down 3.1 cm and 1.4 deg off, the return's end
+1.7 cm and 0.3 deg off. Either way wrong by that much, 0.045 is usable on a day the play could not be measured.
