@@ -65,7 +65,7 @@ async def _carry(p: Person, n: int, pallet: list, drop: list, tried: list | None
     st = lambda: p.status or {}  # noqa: E731
     place = lambda: st().get("placement") or {}  # noqa: E731
     pid, did = place()["pallet_id"], place()["drop_id"]
-    put = await p.press("place", item="pallet", id=pid, pose=[a + b for a, b in zip(pallet, _pose(PALLET_MISPLACED))])
+    await p.press("place", item="pallet", id=pid, pose=[a + b for a, b in zip(pallet, _pose(PALLET_MISPLACED))])
 
     async def put_drop(at: list) -> dict:
         r = await p.press("place", item="drop", id=did, pose=at)
@@ -95,7 +95,7 @@ async def _carry(p: Person, n: int, pallet: list, drop: list, tried: list | None
     for check in ("d5_pocket", "imu"):
         await p.press("check_bypass", check=check, on=True)
     await _again(p, "operator_start", lambda: dict(pallet_id=pid, targets_revision=st()["targets_revision"],
-                                                   register_serial=put["register_serial"], still_serial=st()["still_serial"]))
+                                                   register_serial=place()["pallet"]["register_serial"], still_serial=st()["still_serial"]))
     await _again(p, "mission_submit", lambda: dict(pallet_id=pid, destination_id=did,
                                                    targets_revision=st()["targets_revision"]))
     t0, answered, last, ran = time.monotonic(), set(), None, False

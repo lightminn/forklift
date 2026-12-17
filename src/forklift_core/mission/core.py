@@ -600,6 +600,9 @@ class MissionCore:
             self._insert_depth_p0(t)  # stage B2a: the scan before the insert's first forward command
         if next_phase == "extract" and getattr(self, "_insert_redrive_done", None) is not None:
             self._insert_redrive_extract(t)  # stage B2b: the extract from where the re-driven truck stands
+        if next_phase == "return_home" and self.placed_pallet is not None:
+            self.placed_pallet["left_under"] = list(self._applied_now() or (0.0, 0.0, 0.0))
+            state["placed_pallet"] = dict(self.placed_pallet)
         state["transitions"].append({"from": ms.phase, "to": next_phase, "time_s": t})
         mission_ = self.commands.mission
         self.cargo.on_transition(ms.phase, next_phase, None if mission_ is None else mission_.pallet_id)
@@ -1291,13 +1294,22 @@ class MissionCore:
                               "source": source_}
         self.state["placed_pallet"] = dict(self.placed_pallet)
 
+    def placed_pose_now(self):
+        """Where the put-down pallet stands on the map; None: none put down on the transport core. Up to the return its
+        odometry pose follows the correction applied (a pose found under a hold, the release's size whatever it is).
+        From the return on it keeps the correction it left with: the later ones hold the odometry's drift since, the
+        truck's and not the pallet's (mock drive 29994: 0.21 m and 7 deg off by the way home)."""
+        at_ = self.placed_pallet
+        if at_ is None:
+            return None
+        return compose(tuple(at_.get("left_under") or self._applied_now() or (0.0, 0.0, 0.0)), tuple(at_["pose_odom"]))
+
     def _placed_world(self, scenario_):
-        """The return's planning scenario with the put-down pallet as its delivered pallet, in the correction applied
-        now (transport plan PR-b 1); the scenario itself when nothing was put down on the transport core."""
+        """The return's planning scenario with the put-down pallet as its delivered pallet, where it stands on the map
+        (transport plan PR-b 1); the scenario itself when nothing was put down on the transport core."""
         if not (self.real_transport_core() and self.placed_pallet is not None):
             return scenario_
-        x_, y_, yaw_ = compose(tuple(self._applied_now() or (0.0, 0.0, 0.0)),
-                               tuple(self.placed_pallet["pose_odom"]))
+        x_, y_, yaw_ = self.placed_pose_now()
         site_ = scenario_.destination
         return replace(scenario_, destination=replace(site_, x_m=float(x_), y_m=float(y_), yaw_rad=float(yaw_)))
 
