@@ -252,8 +252,7 @@ def test_with_the_autonomy_runs_bound_a_reply_three_seconds_late_is_dropped_and_
     from forklift_core.live.real_run import RUN_REPLY_WAIT_S
 
     assert RUN_REPLY_WAIT_S > RealLoop.STALE_WAIT_S + 0.5  # the loop's own wait ends first
-    r = Rig()
-    r.src.reply_wait_s = RUN_REPLY_WAIT_S
+    r = Rig(reply_wait_s=RUN_REPLY_WAIT_S)
     r.started()
     r.src.offer(r.scan(lag_ms=30))
     [sent] = [f for f in r.bridge.frames() if isinstance(f, rl.RealScan)]

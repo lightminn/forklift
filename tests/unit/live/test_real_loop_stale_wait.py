@@ -113,6 +113,22 @@ def test_no_answer_for_5_s_in_the_preparation_ends_the_run_on_the_slam_link():
     assert not [e for e in r.seen if e.get("t") == "frame_written" and e["kind"] in ("ARM", "DRIVE")]
 
 
+def test_no_arm_after_a_scan_silence_until_an_answer_of_a_newer_scan():
+    """Codex impl review P2-1: the plan adopted, the scans silent and back, the answer still one from before them --
+    the ARM went out on the pose's 0.5 s age alone."""
+    r = preparing()
+    r.jobs.answers.held = False
+    run_until(r, lambda rec: r.core.commands.status == "running" and r.permit.state == ra.OFF, 60)
+    r.slam.auto = False
+    r.loop.real_layer.quiet_from_s = r.loop._t(r.now)  # noqa: SLF001 -- a silence ended: every answer so far is older
+    r.tick(10)  # well inside the pose's 0.5 s
+    assert r.core.commands.status == "running"
+    assert not [e for e in r.seen if e.get("t") == "frame_written" and e["kind"] in ("ARM", "DRIVE")]
+    r.slam.auto = True
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING, 400)
+    assert r.loop.fatal_source is None
+
+
 def test_a_stop_in_the_preparations_wait_ends_the_mission_at_once():
     r = preparing()
     silence(r)
@@ -123,22 +139,28 @@ def test_a_stop_in_the_preparations_wait_ends_the_mission_at_once():
     assert r.loop._stale_wait is None and r.loop.fatal_source is None  # noqa: SLF001
 
 
-def test_a_stop_while_the_planning_map_and_the_answers_are_both_waited_for_starts_nothing():
+@pytest.mark.parametrize("how", ["stop", "lease"])
+def test_a_stop_or_a_lost_operator_before_the_planning_map_ends_the_wait_and_starts_nothing(how):
+    """Codex impl review P2-2: the accepted mission was left waiting, or ended as the SLAM's fault."""
     r = Rig(frames=True, reloc=True, real_layer=True)
     r.start()
-    plain, seen = r.loop._planning_ready, []  # noqa: SLF001
+    seen = []
     r.loop.events = seen.append
     r.loop._planning_ready = lambda: False  # noqa: SLF001 -- no planning grid yet
     r.submit()
     r.tick(5)
     assert r.core.commands.status == "accepted"
     silence(r)
-    r.say("stop")
+    if how == "stop":
+        r.say("stop")
+    else:
+        r.channels.disconnect("c1", "op")
+        r.lease = None
     r.tick(10)
-    r.loop._planning_ready = plain  # noqa: SLF001
+    assert r.loop._stale_wait is None and r.core.commands.status in ("idle", "cancelled", "failed")  # noqa: SLF001
     r.slam.auto = True
-    r.tick(100)
-    assert r.core.commands.status == "idle" and r.core.commands.end_reason == "prepare:stopped"
+    r.tick(300)
+    assert r.loop.fatal_source is None and r.loop._stale_read is False  # noqa: SLF001
     assert not [e for e in seen if e.get("t") == "frame_written" and e["kind"] in ("ARM", "DRIVE")]
 
 
