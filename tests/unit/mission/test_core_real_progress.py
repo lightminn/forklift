@@ -15,6 +15,9 @@ from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConf
 def real(core, calls):
     core.options.real_transport_core = True
     core.hooks.warn = lambda t, kind, values, key=None: calls.append(("warn", (t, kind, key), dict(values)))
+    for tracker in core.trackers.values():
+        if not hasattr(tracker, "here_to_goal_m"):
+            tracker.here_to_goal_m = lambda tracker=tracker: tracker.remaining_to_goal_m()
     return core
 
 
@@ -54,25 +57,57 @@ def test_the_phases_near_the_pallet_keep_the_end_on_the_real_core(phase):
         core.permission(70.1, REAR, 0.0, 0.3, False, None)
 
 
-@pytest.mark.parametrize("phase", ["approach", "insert"])
-def test_a_slow_approach_goes_on_and_a_standing_one_ends_a_minute_after_it_last_came_nearer(phase):
-    """Lead 2026-12-17: 5 cm nearer in the last 60 s is a slow truck, warned; less is a standing one, the end."""
-    core, obstacle, _, calls = make(phase, limit=(0.5, "ok"))
+def near(phase="approach"):
+    """A real core near the pallet whose truck stands ``left[0]`` m of path before its goal; the follower's own
+    progress (``remaining_to_goal_m``) never goes back."""
+    core, _, _, calls = make(phase, limit=(0.5, "ok"))
     real(core, calls)
+    left, best = [5.0], [5.0]
+
+    def remaining():
+        best[0] = min(best[0], left[0])
+        return best[0]
+    core.trackers[phase].remaining_to_goal_m = remaining
+    core.trackers[phase].here_to_goal_m = lambda: left[0]
+    return core, calls, left
+
+
+def drive(core, left, track, until):
+    """Tick once a second along ``track`` (time -> metres gone, held between its points)."""
+    for t in range(int(until) + 1):
+        gone = [m for s, m in track if s <= t]
+        left[0] = 5.0 - (gone[-1] if gone else 0.0)
+        core.permission(float(t), REAR, 0.0, 0.3, False, None)
+
+
+@pytest.mark.parametrize("phase", ["approach", "insert"])
+def test_a_slow_approach_goes_on_and_one_standing_for_a_minute_ends(phase):
+    """Lead 2026-12-17: 5 cm nearer in the last 60 s is a slow truck, warned; less is a standing one, the end."""
+    core, calls, left = near(phase)
     core.permission_acting = lambda: (True, False)  # the insert is watched where its own check acts (pocket check)
-    left = [5.0]
-    core.trackers[phase].remaining_to_goal_m = lambda: left[0]
-    core.permission(10.0, REAR, 0.0, 0.3, False, None)
-    left[0] = 4.96  # 4 cm: not yet
-    core.permission(40.0, REAR, 0.0, 0.3, False, None)
-    left[0] = 4.94
-    core.permission(60.0, REAR, 0.0, 0.3, False, None)
-    core.permission(70.1, REAR, 0.0, 0.3, False, None)
+    drive(core, left, [(50, 0.06)], 110)
     w = warns(calls, "progress_stalled")
-    assert len(w) == 1 and w[0][2]["phase"] == phase and w[0][2]["remaining_m"] == 4.94
-    core.permission(120.0, REAR, 0.0, 0.3, False, None)
+    assert len(w) == 1 and w[0][1][0] == 61.0 and w[0][2]["phase"] == phase
+    assert w[0][2]["remaining_m"] == pytest.approx(4.94)
     with pytest.raises(RuntimeError, match=f"obstacle_no_progress in {phase}"):
-        core.permission(120.1, REAR, 0.0, 0.3, False, None)
+        core.permission(111.0, REAR, 0.0, 0.3, False, None)
+
+
+def test_the_last_minute_alone_is_judged():  # Codex P2-1: 5 cm at 50 s, 9 cm at 55 s, 10 cm at 105 s
+    core, calls, left = near()
+    track = [(50, 0.05), (55, 0.09), (105, 0.10)]
+    drive(core, left, track, 110)
+    assert len(warns(calls, "progress_stalled")) == 1
+    core, calls, left = near()
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach"):
+        drive(core, left, track, 117)
+
+
+def test_a_way_gone_and_given_back_is_no_progress():  # Codex P2-2
+    core, calls, left = near()
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach"):
+        drive(core, left, [(20, 0.06), (30, 0.0)], 62)
+    assert not warns(calls, "progress_stalled")
 
 
 def test_the_wait_before_a_blocked_way_is_told_with_its_limit_while_it_lasts():
