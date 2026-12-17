@@ -117,6 +117,18 @@ test("a bad spot says why and which way on the screen; an older judgement says n
   assert.equal(checkLine(s), null);
 });
 
+test("a raised spot on a wall says a support the LiDAR sees is a wall on the map", () => {
+  const s = base();
+  s.placement.drop_height = { chosen_m: 0.1, max_m: 0.16 };
+  s.placement.check = { rev: 4, item: "drop", state: "bad", reason: "on_wall", move: null };
+  assert.match(checkLine(s).text, /^벽이나 물건과 겹칩니다 · 받침이 라이다에 보이면 지도에 벽으로 남아/);
+  s.placement.drop_height.chosen_m = 0;  // on the floor: the wall is a wall
+  assert.equal(checkLine(s).text, "벽이나 물건과 겹칩니다");
+  s.placement.pick_height = { chosen_m: 0.12, now_m: 0.12, max_m: 0.16 };
+  s.placement.check.item = "pallet";
+  assert.match(checkLine(s).text, /라이다보다 낮은 받침만/);
+});
+
 test("a pallet put down earlier in the way: the page says it can be taken off the map", () => {
   const s = base();
   s.placement.check = { rev: 4, item: null, state: "bad", reason: "pallet_in_way", move: null, pallets: ["P-S10-2"] };

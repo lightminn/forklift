@@ -314,6 +314,9 @@ export function checkLine(status, { direct = true } = {}) {
   if (c.reason === "no_room_front") {
     why = c.item === "drop" ? "지게차가 팔레트를 내려놓고 빠질 자리가 부족합니다" : "지게차가 들어갈 앞자리가 부족합니다";
   }
+  // raised drop 2: a support the LiDAR sees is a wall on the survey map -- only one below it can be used
+  const raised = c.item === "drop" ? p.drop_height?.chosen_m : c.item === "pallet" ? p.pick_height?.now_m : 0;
+  if (c.reason === "on_wall" && Number(raised) > 0) why += " · 받침이 라이다에 보이면 지도에 벽으로 남아 쓸 수 없습니다(라이다보다 낮은 받침만)";
   const to = moveText(c.move);
   const turn = c.reason === "no_room_front" ? "또는 방향을 돌려 보세요" : reasonOf(c) === "support_in_way" ? "팔레트나 내려놓을 자리를 옮기고, 받침을 치웠으면 지도에서 그 받침의 × 를 누르세요"
     : c.reason === "pallet_in_way" ? "치웠으면 지도에서 그 팔레트의 × 를 누르세요" : "";
